@@ -1,0 +1,36 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `detect_data_type` in trees.c (preprocessed, comments removed).
+Called from: _tr_flush_block
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  int detect_data_type(deflate_state *s) {
++1      |     unsigned long block_mask = 0xf3ffc07fUL;
++2      |     int n;
++3     L|     for (n = 0; n <= 31; n++, block_mask >>= 1)
++4     I|         if ((block_mask & 1) && (s->dyn_ltree[n]. fc.freq  != 0))
++5      |             return  0 ;
++6     I|     if (s->dyn_ltree[9]. fc.freq  != 0 || s->dyn_ltree[10]. fc.freq  != 0
++7      |             || s->dyn_ltree[13]. fc.freq  != 0)
++8      |         return  1 ;
++9     L|     for (n = 32; n <  256 ; n++)
++10    I|         if (s->dyn_ltree[n]. fc.freq  != 0)
++11     |             return  1 ;
++12     |     return  0 ;
++13     | }

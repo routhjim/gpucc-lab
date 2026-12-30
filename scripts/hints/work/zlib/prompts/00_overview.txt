@@ -1,0 +1,171 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Below are the 150 functions a static ranking (loop nests, position in the call graph)
+puts first, of 157 in the program. For every function you expect to matter give its call count
+(also functions of this program that are not listed); name the ones that will not run at all with `cold`.
+The functions you give the highest counts are shown to you next, one by one.
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+inflate.c: inflate  lines=595 loops=116 called_from=gz_decomp,uncompress2
+inffast.c: inflate_fast  lines=211 loops=7 called_from=inflate,inflateBack
+crc32.c: crc32_z  lines=117 loops=7 called_from=crc32
+inftrees.c: inflate_table  lines=162 loops=11 called_from=inflate,inflateBack
+trees.c: gen_bitlen  lines=52 loops=6 called_from=build_tree
+deflate.c: deflate  lines=255 loops=10 called_from=compress2,deflateParams,gz_comp
+deflate.c: fill_window  lines=63 loops=2 called_from=deflateSetDictionary,deflate_fast,deflate_huff,deflate_rle,deflate_slow
+trees.c: send_tree  lines=36 loops=2 called_from=send_all_trees
+adler32.c: adler32_z  lines=51 loops=5 called_from=adler32
+deflate.c: deflate_rle  lines=53 loops=2 called_from=deflate
+trees.c: build_tree  lines=41 loops=4 called_from=_tr_flush_block,build_bl_tree
+trees.c: init_block  lines=9 loops=3 called_from=_tr_flush_block,_tr_init
+deflate.c: slide_hash  lines=17 loops=2 called_from=deflateParams,fill_window
+trees.c: gen_codes  lines=18 loops=2 called_from=build_tree
+trees.c: detect_data_type  lines=14 loops=2 called_from=_tr_flush_block
+trees.c: pqdownheap  lines=14 loops=1 called_from=build_tree
+trees.c: bi_reverse  lines=8 loops=1 called_from=gen_codes
+crc32.c: crc_word_big  lines=7 loops=1 called_from=crc32_z
+crc32.c: crc_word  lines=6 loops=1 called_from=crc32_z
+trees.c: compress_block  lines=35 loops=1 called_from=_tr_flush_block
+trees.c: scan_tree  lines=34 loops=1 called_from=build_bl_tree
+trees.c: send_all_trees  lines=18 loops=1 called_from=_tr_flush_block
+trees.c: build_bl_tree  lines=12 loops=1 called_from=_tr_flush_block
+deflate.c: longest_match  lines=50 loops=2 called_from=deflate_fast,deflate_slow
+deflate.c: deflate_stored  lines=109 loops=1 called_from=deflate
+deflate.c: deflate_huff  lines=27 loops=1 called_from=deflate
+uncompr.c: uncompress2  lines=46 loops=1 called_from=uncompress
+compress.c: compress2  lines=31 loops=1 called_from=compress
+deflate.c: lm_init  lines=15 loops=1 called_from=deflateReset
+deflate.c: deflate_slow  lines=73 loops=2 called_from=-
+deflate.c: deflate_fast  lines=55 loops=2 called_from=-
+infback.c: fixedtables  lines=90 loops=0 called_from=inflate,inflateBack
+trees.c: _tr_flush_block  lines=40 loops=0 called_from=deflate_fast,deflate_huff,deflate_rle,deflate_slow
+deflate.c: deflateInit2_  lines=68 loops=0 called_from=deflateInit_,gz_init
+deflate.c: read_buf  lines=16 loops=0 called_from=deflate_stored,fill_window
+inflate.c: updatewindow  lines=38 loops=0 called_from=inflate,inflateSetDictionary
+crc32.c: byte_swap  lines=11 loops=0 called_from=crc32_z
+deflate.c: flush_pending  lines=17 loops=0 called_from=deflate,deflate_fast,deflate_huff,deflate_rle,deflate_slow,deflate_stored
+trees.c: bi_flush  lines=11 loops=0 called_from=_tr_align,_tr_flush_bits
+crc32.c: crc32  lines=3 loops=0 called_from=deflate,deflateResetKeep,inflate,read_buf
+trees.c: bi_windup  lines=9 loops=0 called_from=_tr_flush_block,_tr_stored_block
+trees.c: _tr_stored_block  lines=9 loops=0 called_from=_tr_flush_block,deflate,deflate_stored
+deflate.c: deflateStateCheck  lines=17 loops=0 called_from=deflate,deflateBound,deflateCopy,deflateEnd,deflateGetDictionary,deflateParams
+inflate.c: inflateInit2_  lines=29 loops=0 called_from=gz_look,inflateInit_
+inflate.c: inflateReset2  lines=26 loops=0 called_from=inflateInit2_
+deflate.c: deflateResetKeep  lines=24 loops=0 called_from=deflateReset
+trees.c: _tr_flush_bits  lines=3 loops=0 called_from=deflatePrime,flush_pending
+inflate.c: inflateStateCheck  lines=11 loops=0 called_from=inflate,inflateCodesUsed,inflateCopy,inflateEnd,inflateGetDictionary,inflateGetHeader
+inflate.c: inflateResetKeep  lines=22 loops=0 called_from=inflateReset
+trees.c: _tr_align  lines=5 loops=0 called_from=deflate
+deflate.c: putShortMSB  lines=4 loops=0 called_from=deflate
+adler32.c: adler32  lines=3 loops=0 called_from=deflate,deflateResetKeep,deflateSetDictionary,inflate,inflateSetDictionary,read_buf
+deflate.c: deflateEnd  lines=12 loops=0 called_from=compress2,deflateCopy,deflateInit2_,gzclose_w
+trees.c: _tr_init  lines=12 loops=0 called_from=deflateResetKeep
+inflate.c: inflateEnd  lines=11 loops=0 called_from=gzclose_r,uncompress2
+infback.c: inflateBack  lines=318 loops=87 called_from=-
+inflate.c: inflateReset  lines=9 loops=0 called_from=gz_look,inflateReset2,inflateSync
+deflate.c: deflateReset  lines=7 loops=0 called_from=deflateInit2_,gz_comp
+deflate.c: deflateInit_  lines=4 loops=0 called_from=compress2
+inflate.c: inflateInit_  lines=3 loops=0 called_from=uncompress2
+uncompr.c: uncompress  lines=3 loops=0 called_from=-
+trees.c: tr_static_init  lines=2 loops=0 called_from=_tr_init
+zutil.c: zcalloc  lines=5 loops=0 called_from=-
+zutil.c: zcfree  lines=4 loops=0 called_from=-
+gzwrite.c: gz_comp  lines=58 loops=3 called_from=gz_write,gz_zero,gzclose_w,gzflush,gzsetparams,gzvprintf
+deflate.c: deflateSetDictionary  lines=54 loops=3 called_from=-
+gzwrite.c: gz_write  lines=47 loops=2 called_from=gzfwrite,gzputc,gzputs,gzwrite
+deflate.c: deflateBound  lines=46 loops=2 called_from=-
+gzlib.c: gz_open  lines=109 loops=1 called_from=gzdopen,gzopen,gzopen64
+gzread.c: gz_read  lines=50 loops=1 called_from=gzfread,gzgetc,gzread
+gzread.c: gzungetc  lines=43 loops=1 called_from=-
+gzread.c: gzgets  lines=41 loops=1 called_from=-
+inflate.c: inflateSync  lines=39 loops=1 called_from=-
+deflate.c: deflateParams  lines=35 loops=1 called_from=gzsetparams
+gzread.c: gz_decomp  lines=34 loops=1 called_from=gz_fetch,gz_read
+gzread.c: gz_fetch  lines=25 loops=1 called_from=gz_read,gz_skip,gzgets
+gzwrite.c: gz_zero  lines=23 loops=1 called_from=gz_write,gzclose_w,gzflush,gzputc,gzsetparams,gzvprintf
+gzread.c: gz_avail  lines=22 loops=1 called_from=gz_decomp,gz_look
+gzread.c: gz_load  lines=21 loops=1 called_from=gz_avail,gz_fetch,gz_read
+deflate.c: deflatePrime  lines=20 loops=1 called_from=-
+gzread.c: gz_skip  lines=19 loops=1 called_from=gz_read,gzgets,gzungetc
+inflate.c: syncsearch  lines=17 loops=1 called_from=inflateSync
+crc32.c: multmodp  lines=15 loops=1 called_from=crc32_combine64,crc32_combine_op,x2nmodp
+crc32.c: x2nmodp  lines=11 loops=1 called_from=crc32_combine64,crc32_combine_gen64
+gzlib.c: gzseek64  lines=55 loops=0 called_from=gzseek
+gzread.c: gz_look  lines=52 loops=0 called_from=gz_fetch,gzdirect,gzungetc
+gzwrite.c: gzvprintf  lines=39 loops=0 called_from=gzprintf
+inflate.c: inflateCopy  lines=37 loops=0 called_from=-
+gzwrite.c: gz_init  lines=36 loops=0 called_from=gz_comp,gz_write,gzvprintf
+deflate.c: deflateCopy  lines=33 loops=0 called_from=-
+gzwrite.c: gzputc  lines=32 loops=0 called_from=-
+gzwrite.c: gzclose_w  lines=29 loops=0 called_from=gzclose
+infback.c: inflateBackInit_  lines=29 loops=0 called_from=-
+zutil.c: zlibCompileFlags  lines=29 loops=0 called_from=-
+gzwrite.c: gzsetparams  lines=25 loops=0 called_from=-
+inflate.c: inflateSetDictionary  lines=23 loops=0 called_from=-
+gzlib.c: gz_error  lines=21 loops=0 called_from=gz_comp,gz_decomp,gz_init,gz_load,gz_look,gz_reset
+gzread.c: gzclose_r  lines=20 loops=0 called_from=gzclose
+adler32.c: adler32_combine_  lines=19 loops=0 called_from=adler32_combine,adler32_combine64
+gzread.c: gzread  lines=17 loops=0 called_from=-
+gzwrite.c: gzflush  lines=17 loops=0 called_from=-
+inflate.c: inflatePrime  lines=17 loops=0 called_from=-
+gzlib.c: gzbuffer  lines=16 loops=0 called_from=-
+gzread.c: gzfread  lines=16 loops=0 called_from=-
+gzread.c: gzgetc  lines=16 loops=0 called_from=gzgetc_
+gzwrite.c: gzputs  lines=16 loops=0 called_from=-
+deflate.c: deflateGetDictionary  lines=15 loops=0 called_from=-
+gzlib.c: gzoffset64  lines=15 loops=0 called_from=gzoffset
+gzwrite.c: gzfwrite  lines=15 loops=0 called_from=-
+trees.c: _tr_tally  lines=15 loops=0 called_from=-
+gzlib.c: gz_reset  lines=14 loops=0 called_from=gz_open,gzrewind
+inflate.c: inflateGetDictionary  lines=14 loops=0 called_from=-
+gzlib.c: gzrewind  lines=13 loops=0 called_from=gzseek64
+gzlib.c: gzclearerr  lines=13 loops=0 called_from=-
+gzwrite.c: gzwrite  lines=13 loops=0 called_from=-
+gzlib.c: gzerror  lines=12 loops=0 called_from=-
+deflate.c: deflateTune  lines=10 loops=0 called_from=-
+gzlib.c: gzdopen  lines=10 loops=0 called_from=-
+inflate.c: inflateValidate  lines=10 loops=0 called_from=-
+gzlib.c: gztell64  lines=9 loops=0 called_from=gztell
+gzlib.c: gzeof  lines=9 loops=0 called_from=-
+gzread.c: gzdirect  lines=9 loops=0 called_from=-
+inflate.c: inflateGetHeader  lines=9 loops=0 called_from=-
+inflate.c: inflateMark  lines=9 loops=0 called_from=-
+deflate.c: deflatePending  lines=8 loops=0 called_from=-
+gzwrite.c: gzprintf  lines=8 loops=0 called_from=-
+infback.c: inflateBackEnd  lines=8 loops=0 called_from=-
+inflate.c: inflateUndermine  lines=8 loops=0 called_from=-
+gzclose.c: gzclose  lines=7 loops=0 called_from=-
+deflate.c: deflateSetHeader  lines=6 loops=0 called_from=-
+inflate.c: inflateSyncPoint  lines=6 loops=0 called_from=-
+inflate.c: inflateCodesUsed  lines=6 loops=0 called_from=-
+gzlib.c: gzseek  lines=5 loops=0 called_from=-
+gzlib.c: gztell  lines=5 loops=0 called_from=-
+gzlib.c: gzoffset  lines=5 loops=0 called_from=-
+compress.c: compressBound  lines=4 loops=0 called_from=-
+adler32.c: __bswap_16  lines=3 loops=0 called_from=-
+adler32.c: __bswap_32  lines=3 loops=0 called_from=-
+adler32.c: __bswap_64  lines=3 loops=0 called_from=-
+adler32.c: __uint16_identity  lines=3 loops=0 called_from=-
+adler32.c: __uint32_identity  lines=3 loops=0 called_from=-
+adler32.c: __uint64_identity  lines=3 loops=0 called_from=-
+adler32.c: adler32_combine  lines=3 loops=0 called_from=-
+adler32.c: adler32_combine64  lines=3 loops=0 called_from=-
+compress.c: compress  lines=3 loops=0 called_from=-
+crc32.c: get_crc_table  lines=3 loops=0 called_from=-
+crc32.c: crc32_combine64  lines=3 loops=0 called_from=crc32_combine
+crc32.c: crc32_combine  lines=3 loops=0 called_from=-
+crc32.c: crc32_combine_gen64  lines=3 loops=0 called_from=crc32_combine_gen
+crc32.c: crc32_combine_gen  lines=3 loops=0 called_from=-

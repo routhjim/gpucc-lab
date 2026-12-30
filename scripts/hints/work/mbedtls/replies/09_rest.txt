@@ -1,0 +1,2 @@
+# prompts 09..24 are big-number, elliptic-curve and RIPEMD code that a SHA-256 run never enters
+cold mbedtls_mpi_inv_mod ecp_modp mbedtls_mpi_gcd ecp_double_jac ecp_normalize_jac_many mbedtls_mpi_div_mpi ecp_add_mixed ecp_precompute_comb mbedtls_mpi_lsb ecp_select_comb mbedtls_mpi_mul_mod mbedtls_mpi_sub_mod mbedtls_mpi_add_mod mbedtls_mpi_shift_l_mod ecp_mul_comb_core mbedtls_internal_ripemd160_process conf=0.98

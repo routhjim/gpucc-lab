@@ -1,0 +1,4 @@
+fn mbedtls_sha256_ret calls=1
+if mbedtls_sha256_ret +7 p=0.0
+if mbedtls_sha256_ret +10 p=0.0
+if mbedtls_sha256_ret +13 p=0.0

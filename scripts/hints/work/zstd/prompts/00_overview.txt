@@ -1,0 +1,171 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Below are the 150 functions a static ranking (loop nests, position in the call graph)
+puts first, of 1308 in the program. For every function you expect to matter give its call count
+(also functions of this program that are not listed); name the ones that will not run at all with `cold`.
+The functions you give the highest counts are shown to you next, one by one.
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+zstd_decompress.c: ZSTD_loadDEntropy  lines=70 loops=66 called_from=ZSTD_decompress_insertDictionary,ZSTD_loadEntropy_intoDDict
+zstd_decompress_block.c: ZSTD_decodeLiteralsBlock  lines=184 loops=104 called_from=ZSTD_decodeLiteralsBlock_wrapper,ZSTD_decompressBlock_internal
+zstd_decompress_block.c: ZSTD_decompressSequencesLong_body  lines=112 loops=35 called_from=ZSTD_decompressSequencesLong_bmi2,ZSTD_decompressSequencesLong_default
+zstd_decompress.c: ZSTD_decompressFrame  lines=82 loops=49 called_from=ZSTD_decompressMultiFrame
+zstd_compress.c: ZSTD_loadCEntropy  lines=75 loops=66 called_from=ZDICT_getDictHeaderSize,ZSTD_loadZstdDictionary
+zstd_decompress_block.c: ZSTD_decodeSeqHeaders  lines=66 loops=46 called_from=ZSTD_decompressBlock_internal
+huf_decompress.c: HUF_decompress4X2_usingDTable_internal_fast  lines=39 loops=11 called_from=HUF_decompress4X2_usingDTable_internal
+huf_decompress.c: HUF_decompress4X1_usingDTable_internal_fast  lines=38 loops=11 called_from=HUF_decompress4X1_usingDTable_internal
+zstd_decompress_block.c: ZSTD_execSequenceEndSplitLitBuffer  lines=30 loops=20 called_from=ZSTD_execSequenceSplitLitBuffer
+zstd_compress.c: ZSTD_copySequencesToSeqStoreExplicitBlockDelim  lines=71 loops=19 called_from=ZSTD_buildSeqStore
+huf_decompress.c: HUF_decodeStreamX1  lines=19 loops=12 called_from=HUF_decompress1X1_usingDTable_internal_body,HUF_decompress4X1_usingDTable_internal_body,HUF_decompress4X1_usingDTable_internal_fast
+zstd_compress.c: ZSTD_resetCCtx_internal  lines=126 loops=42 called_from=ZSTD_compressBegin_internal,ZSTD_copyCCtx_internal,ZSTD_resetCCtx_byAttachingCDict,ZSTD_resetCCtx_byCopyingCDict
+zstd_compress_sequences.c: ZSTD_buildCTable  lines=38 loops=36 called_from=ZSTD_buildSequencesStatistics
+zstd_decompress_block.c: ZSTD_decompressSequences_bodySplitLitBuffer  lines=102 loops=45 called_from=ZSTD_decompressSequencesSplitLitBuffer_bmi2,ZSTD_decompressSequencesSplitLitBuffer_default
+zstd_compress.c: ZSTD_compress_frameChunk  lines=61 loops=28 called_from=ZSTD_compressContinue_internal
+zstd_decompress_block.c: ZSTD_buildSeqTable  lines=39 loops=32 called_from=ZSTD_decodeSeqHeaders
+zstd_decompress.c: ZSTD_decompressMultiFrame  lines=52 loops=28 called_from=ZSTD_decompress_usingDDict,ZSTD_decompress_usingDict
+zstd_decompress_block.c: ZSTD_execSequenceEnd  lines=30 loops=15 called_from=ZSTD_execSequence
+zstd_decompress_block.c: ZSTD_buildFSETable_body  lines=89 loops=9 called_from=ZSTD_buildFSETable_body_bmi2,ZSTD_buildFSETable_body_default
+zstd_compress.c: ZSTD_compressSeqStore_singleBlock  lines=49 loops=29 called_from=ZSTD_compressBlock_splitBlock_internal
+zstd_decompress.c: ZSTD_getFrameHeader_advanced  lines=87 loops=26 called_from=ZSTD_decodeFrameHeader,ZSTD_decompressStream,ZSTD_findFrameSizeInfo,ZSTD_getFrameHeader
+zstd_compress_superblock.c: ZSTD_compressSubBlock_multi  lines=146 loops=26 called_from=ZSTD_compressSuperBlock
+zstd_compress.c: ZSTD_compressBlock_splitBlock_internal  lines=61 loops=14 called_from=ZSTD_compressBlock_splitBlock
+zstd_compress.c: ZSTD_entropyCompressSeqStore_internal  lines=89 loops=23 called_from=ZSTD_entropyCompressSeqStore
+zstd_ldm.c: ZSTD_ldm_gear_reset  lines=13 loops=7 called_from=ZSTD_ldm_generateSequences_internal
+zstd_compress.c: ZSTD_reset_matchState  lines=59 loops=14 called_from=ZSTD_initCDict_internal,ZSTD_resetCCtx_internal
+zstd_compress.c: ZSTD_validateSequence  lines=8 loops=10 called_from=ZSTD_copySequencesToSeqStoreExplicitBlockDelim,ZSTD_copySequencesToSeqStoreNoBlockDelim
+huf_decompress.c: HUF_readDTableX1_wksp  lines=107 loops=11 called_from=HUF_decompress1X1_DCtx_wksp,HUF_decompress4X1_DCtx_wksp
+zstd_decompress_block.c: ZSTD_decompressSequences_body  lines=49 loops=22 called_from=ZSTD_decompressSequences_bmi2,ZSTD_decompressSequences_default
+zstd_decompress_block.c: ZSTD_decompressBlock_internal  lines=43 loops=17 called_from=ZSTD_decompressBlock_deprecated,ZSTD_decompressContinue,ZSTD_decompressFrame
+fse_compress.c: FSE_buildCTable_wksp  lines=104 loops=10 called_from=HUF_compressWeights,ZSTD_buildCTable,ZSTD_loadCEntropy
+fse_decompress.c: FSE_buildDTable_internal  lines=79 loops=9 called_from=FSE_buildDTable_wksp,FSE_decompress_wksp_body
+huf_decompress.c: HUF_decodeStreamX2  lines=32 loops=15 called_from=HUF_decompress1X2_usingDTable_internal_body,HUF_decompress4X2_usingDTable_internal_body,HUF_decompress4X2_usingDTable_internal_fast
+zstd_compress_sequences.c: ZSTD_encodeSequences_body  lines=74 loops=17 called_from=ZSTD_encodeSequences_bmi2,ZSTD_encodeSequences_default
+zstd_ldm.c: ZSTD_ldm_generateSequences_internal  lines=124 loops=4 called_from=ZSTD_ldm_generateSequences
+huf_decompress.c: HUF_fillDTableX2ForWeight  lines=51 loops=6 called_from=HUF_fillDTableX2,HUF_fillDTableX2Level2
+zstd_compress.c: ZSTD_buildBlockEntropyStats_literals  lines=80 loops=18 called_from=ZSTD_buildBlockEntropyStats
+zstd_compress_superblock.c: ZSTD_compressSubBlock_sequences  lines=58 loops=16 called_from=ZSTD_compressSubBlock
+zstd_compress.c: ZSTD_compressBlock_splitBlock  lines=22 loops=22 called_from=ZSTD_compress_frameChunk
+zstd_compress_superblock.c: ZSTD_compressSubBlock  lines=31 loops=11 called_from=ZSTD_compressSubBlock_multi
+zstd_decompress.c: ZSTD_copyRawBlock  lines=10 loops=11 called_from=ZSTD_decompressContinue,ZSTD_decompressFrame
+zstd_compress.c: ZSTD_buildBlockEntropyStats  lines=20 loops=10 called_from=ZSTD_buildEntropyStatisticsAndEstimateSubBlockSize,ZSTD_compressSuperBlock
+zstd_decompress.c: ZSTD_decodeFrameHeader  lines=14 loops=10 called_from=ZSTD_decompressContinue,ZSTD_decompressFrame,ZSTD_decompressStream
+zstd_decompress_block.c: ZSTD_getcBlockSize  lines=12 loops=10 called_from=ZSTD_decompressContinue,ZSTD_decompressFrame,ZSTD_findFrameSizeInfo
+zstd_decompress.c: ZSTD_setRleBlock  lines=9 loops=10 called_from=ZSTD_decompressContinue,ZSTD_decompressFrame
+zstd_decompress.c: ZSTD_decompressBegin_usingDict  lines=7 loops=10 called_from=ZSTD_decompressMultiFrame
+zstd_compress.c: ZSTD_cwksp_internal_advance_phase  lines=26 loops=6 called_from=ZSTD_cwksp_reserve_internal,ZSTD_cwksp_reserve_table
+zstd_compress.c: ZSTD_cwksp_create  lines=7 loops=6 called_from=ZSTD_resetCCtx_internal
+zstd_decompress_block.c: ZSTD_execSequence  lines=57 loops=5 called_from=ZSTD_decompressSequencesLong_body,ZSTD_decompressSequences_body,ZSTD_decompressSequences_bodySplitLitBuffer
+zstd_decompress_block.c: ZSTD_execSequenceSplitLitBuffer  lines=55 loops=5 called_from=ZSTD_decompressSequencesLong_body,ZSTD_decompressSequences_bodySplitLitBuffer
+zstd_decompress.c: ZSTD_decompress_insertDictionary  lines=15 loops=5 called_from=ZSTD_decompressBegin_usingDict
+zstd_decompress.c: readSkippableFrameSize  lines=12 loops=15 called_from=ZSTD_decompressMultiFrame,ZSTD_findDecompressedSize,ZSTD_findFrameSizeInfo,ZSTD_readSkippableFrame
+zstd_ldm.c: ZSTD_ldm_gear_feed  lines=19 loops=7 called_from=ZSTD_ldm_fillHashTable,ZSTD_ldm_generateSequences_internal
+zstd_compress.c: ZSTD_buildSeqStore  lines=121 loops=29 called_from=ZSTD_compressBlock_internal,ZSTD_compressBlock_splitBlock,ZSTD_compressBlock_targetCBlockSize
+zstd_compress_literals.c: ZSTD_compressLiterals  lines=77 loops=10 called_from=ZSTD_entropyCompressSeqStore_internal
+zstd_compress.c: ZSTD_compress_insertDictionary  lines=21 loops=12 called_from=ZSTD_compressBegin_internal,ZSTD_initCDict_internal
+zstd_compress.c: ZSTD_compressBegin_internal  lines=37 loops=11 called_from=ZSTD_CCtx_init_compressStream2,ZSTD_compressBegin_advanced_internal,ZSTD_compressBegin_usingCDict_internal,ZSTD_compressBegin_usingDict_deprecated,ZSTD_compress_advanced_internal
+zstd_compress.c: ZSTD_compressBlock_targetCBlockSize  lines=12 loops=11 called_from=ZSTD_compress_frameChunk
+zstd_compress.c: ZSTD_loadZstdDictionary  lines=21 loops=10 called_from=ZSTD_compress_insertDictionary
+zstd_compress_literals.c: ZSTD_noCompressLiterals  lines=23 loops=7 called_from=ZSTD_compressLiterals,ZSTD_compressSubBlock_literal
+zstd_compress.c: ZSTD_entropyCompressSeqStore  lines=18 loops=7 called_from=ZSTD_compressBlock_internal,ZSTD_compressSeqStore_singleBlock,ZSTD_compressSequences_internal
+zstd_decompress.c: ZSTD_decompressBegin_usingDDict  lines=17 loops=7 called_from=ZSTD_decompressMultiFrame,ZSTD_decompressStream
+zstd_compress.c: ZSTD_compressContinue_internal  lines=49 loops=22 called_from=ZSTD_compressBlock_deprecated,ZSTD_compressContinue_public,ZSTD_compressEnd_public
+zstd_compress.c: ZSTD_writeEpilogue  lines=30 loops=22 called_from=ZSTD_compressEnd_public
+zstd_compress.c: ZSTD_buildBlockEntropyStats_sequences  lines=23 loops=6 called_from=ZSTD_buildBlockEntropyStats
+zstd_compress.c: ZSTD_noCompressBlock  lines=9 loops=6 called_from=ZSTD_compressBlock_splitBlock,ZSTD_compressBlock_targetCBlockSize_body,ZSTD_compressSeqStore_singleBlock,ZSTD_compressSequences_internal,ZSTD_compressSubBlock_multi,ZSTD_compress_frameChunk
+fse_compress.c: FSE_writeNCount_generic  lines=82 loops=5 called_from=FSE_writeNCount
+zstd_decompress.c: ZSTD_frameHeaderSize_internal  lines=12 loops=5 called_from=ZSTD_decompressContinue,ZSTD_decompressFrame,ZSTD_frameHeaderSize,ZSTD_getFrameHeader_advanced
+zstd_compress.c: ZSTD_rleCompressBlock  lines=8 loops=5 called_from=ZSTD_compressBlock_targetCBlockSize_body,ZSTD_compressSeqStore_singleBlock,ZSTD_compressSequences_internal
+zstd_compress_sequences.c: ZSTD_NCountCost  lines=7 loops=5 called_from=ZSTD_selectEncodingType
+huf_compress.c: HUF_compressWeights  lines=25 loops=6 called_from=HUF_writeCTable_wksp
+huf_compress.c: HUF_setMaxHeight  lines=71 loops=9 called_from=HUF_buildCTable_wksp
+zstd_compress.c: ZSTD_compressBlock_internal  lines=43 loops=16 called_from=ZSTD_compressContinue_internal,ZSTD_compress_frameChunk
+zstd_compress.c: ZSTD_compressEnd_public  lines=22 loops=16 called_from=ZSTDMT_compressionJob,ZSTD_compressEnd,ZSTD_compressStream_generic,ZSTD_compress_advanced_internal,ZSTD_compress_usingCDict_internal
+zstd_compress.c: ZSTD_postProcessSequenceProducerResult  lines=23 loops=15 called_from=ZSTD_buildSeqStore
+zstd_common.c: ZSTD_wildcopy  lines=22 loops=5 called_from=ZSTD_execSequence,ZSTD_execSequenceSplitLitBuffer,ZSTD_safecopy,ZSTD_safecopyDstBeforeSrc,ZSTD_safecopyLiterals,ZSTD_storeSeq
+zstd_lazy.c: ZSTD_dedicatedDictSearch_lazy_loadDictionary  lines=85 loops=8 called_from=ZSTD_loadDictionaryContent
+huf_decompress.c: HUF_readDTableX2_wksp  lines=63 loops=6 called_from=HUF_decompress1X2_DCtx_wksp,HUF_decompress4X2_DCtx_wksp,ZSTD_loadDEntropy
+zstd_compress.c: ZSTD_resetCCtx_byAttachingCDict  lines=42 loops=8 called_from=ZSTD_resetCCtx_usingCDict
+zstd_compress.c: ZSTD_checkCParams  lines=10 loops=42 called_from=ZBUFF_compressInit_advanced,ZSTD_CCtxParams_init_advanced,ZSTD_CCtx_setCParams,ZSTD_CCtx_setParams,ZSTD_compressBegin_advanced_internal,ZSTD_compress_advanced
+zstd_compress.c: ZSTD_compressBlock_targetCBlockSize_body  lines=26 loops=7 called_from=ZSTD_compressBlock_targetCBlockSize
+zstd_compress.c: ZSTD_copyBlockSequences  lines=60 loops=6 called_from=ZSTD_compressBlock_internal,ZSTD_compressSeqStore_singleBlock
+zstd_compress.c: ZSTD_resetCCtx_byCopyingCDict  lines=57 loops=6 called_from=ZSTD_resetCCtx_usingCDict
+zstd_compress.c: ZSTD_buildEntropyStatisticsAndEstimateSubBlockSize  lines=20 loops=6 called_from=ZSTD_deriveBlockSplitsHelper
+zstd_compress_superblock.c: ZSTD_compressSuperBlock  lines=20 loops=5 called_from=ZSTD_compressBlock_targetCBlockSize_body
+huf_compress.c: HUF_compress1X_usingCTable_internal_body_loop  lines=37 loops=5 called_from=HUF_compress1X_usingCTable_internal_body
+zstd_compress.c: ZSTD_CCtxParams_setParameter  lines=176 loops=201 called_from=ZSTDMT_CCtxParam_setNbWorkers,ZSTDMT_compressionJob,ZSTD_CCtx_setParameter
+huf_decompress.c: HUF_fillDTableX2  lines=33 loops=2 called_from=HUF_readDTableX2_wksp
+huf_compress.c: HUF_insertionSort  lines=14 loops=2 called_from=HUF_simpleQuickSort
+zstd_compress.c: ZSTD_writeFrameHeader  lines=44 loops=6 called_from=ZSTD_compressContinue_internal,ZSTD_compressSequences,ZSTD_writeEpilogue
+zstd_compress.c: ZSTD_compress_advanced_internal  lines=9 loops=6 called_from=ZSTD_compress_advanced,ZSTD_compress_usingDict
+zstd_compress.c: ZSTD_CCtx_reset  lines=15 loops=5 called_from=ZBUFF_compressInitDictionary,ZBUFF_compressInit_advanced,ZSTD_compress2,ZSTD_compressStream_generic,ZSTD_initCCtx,ZSTD_initCStream
+zstd_decompress.c: ZSTD_freeDCtx  lines=15 loops=5 called_from=ZSTD_decompress,ZSTD_freeDStream
+zstd_decompress.c: ZSTD_decompress  lines=8 loops=5 called_from=-
+zstd_compress.c: ZSTD_CCtxParams_init  lines=7 loops=5 called_from=ZSTD_CCtxParams_reset,ZSTD_createCCtxParams_advanced,ZSTD_createCDict_advanced,ZSTD_initStaticCDict,ZSTD_makeCCtxParamsFromCParams
+huf_compress.c: HUF_optimalTableLog  lines=35 loops=3 called_from=HUF_compress_internal,ZSTD_buildBlockEntropyStats_literals
+zstd_compress_sequences.c: ZSTD_fseBitCost  lines=25 loops=3 called_from=ZSTD_estimateBlockSize_symbolType,ZSTD_estimateSubBlockSize_symbolType,ZSTD_selectEncodingType
+zstd_compress_superblock.c: ZSTD_compressSubBlock_literal  lines=71 loops=9 called_from=ZSTD_compressSubBlock
+zstd_compress.c: ZSTD_isRLE  lines=20 loops=2 called_from=ZSTD_compressBlock_internal,ZSTD_compressBlock_targetCBlockSize_body,ZSTD_compressSeqStore_singleBlock,ZSTD_compressSequences_internal
+huf_decompress.c: HUF_decompress1X1_usingDTable_internal_body  lines=13 loops=2 called_from=HUF_decompress1X1_usingDTable_internal_bmi2,HUF_decompress1X1_usingDTable_internal_default
+huf_decompress.c: HUF_decompress1X2_usingDTable_internal_body  lines=13 loops=2 called_from=HUF_decompress1X2_usingDTable_internal_bmi2,HUF_decompress1X2_usingDTable_internal_default
+huf_decompress.c: HUF_decompress4X2_usingDTable_internal_fast_c_loop  lines=55 loops=41 called_from=-
+zstd_compress_sequences.c: ZSTD_selectEncodingType  lines=61 loops=8 called_from=ZSTD_buildSequencesStatistics
+huf_decompress.c: HUF_decompress4X1_usingDTable_internal_fast_c_loop  lines=49 loops=35 called_from=-
+fse_compress.c: FSE_normalizeM2  lines=69 loops=5 called_from=FSE_normalizeCount
+zstd_compress.c: ZSTD_count_2segments  lines=11 loops=5 called_from=ZSTD_DUBT_findBestMatch,ZSTD_DUBT_findBetterDictMatch,ZSTD_HcFindBestMatch,ZSTD_RowFindBestMatch,ZSTD_compressBlock_doubleFast_dictMatchState_generic,ZSTD_compressBlock_doubleFast_extDict_generic
+fse_decompress.c: FSE_decompress_usingDTable_generic  lines=39 loops=4 called_from=FSE_decompress_wksp_body
+huf_compress.c: HUF_buildTree  lines=30 loops=7 called_from=HUF_buildCTable_wksp
+zstd_compress.c: ZSTD_compressBegin_usingCDict_internal  lines=28 loops=6 called_from=ZSTD_compressBegin_usingCDict_advanced,ZSTD_compressBegin_usingCDict_deprecated,ZSTD_compress_usingCDict_internal
+zstd_ldm.c: ZSTD_ldm_blockCompress  lines=45 loops=4 called_from=ZSTD_buildSeqStore
+zstd_opt.c: ZSTD_compressBlock_opt_generic  lines=273 loops=32 called_from=ZSTD_compressBlock_opt0,ZSTD_compressBlock_opt2
+zstd_ldm.c: ZSTD_ldm_fillHashTable  lines=29 loops=3 called_from=ZSTDMT_serialState_reset,ZSTD_loadDictionaryContent
+zstd_compress.c: ZSTD_buildSequencesStatistics  lines=106 loops=6 called_from=ZSTD_buildBlockEntropyStats_sequences,ZSTD_entropyCompressSeqStore_internal
+entropy_common.c: FSE_readNCount_body  lines=109 loops=2 called_from=FSE_readNCount_body_bmi2,FSE_readNCount_body_default
+fse_decompress.c: FSE_decompress_wksp_body  lines=32 loops=2 called_from=FSE_decompress_wksp_body_bmi2,FSE_decompress_wksp_body_default
+zdict.c: ZDICT_analyzeEntropy  lines=149 loops=37 called_from=ZDICT_addEntropyTablesFromBuffer_advanced,ZDICT_finalizeDictionary
+zstd_double_fast.c: ZSTD_fillDoubleHashTableForCDict  lines=27 loops=2 called_from=ZSTD_fillDoubleHashTable
+zstd_double_fast.c: ZSTD_fillDoubleHashTableForCCtx  lines=25 loops=2 called_from=ZSTD_fillDoubleHashTable
+zstd_compress.c: ZSTD_reduceTable_internal  lines=22 loops=2 called_from=ZSTD_reduceTable,ZSTD_reduceTable_btlazy2
+zstd_fast.c: ZSTD_fillHashTableForCDict  lines=22 loops=2 called_from=ZSTD_fillHashTable
+zstd_fast.c: ZSTD_fillHashTableForCCtx  lines=22 loops=2 called_from=ZSTD_fillHashTable
+huf_compress.c: HUF_writeCTable_wksp  lines=29 loops=4 called_from=HUF_compress_internal,HUF_optimalTableLog,ZDICT_analyzeEntropy,ZSTD_buildBlockEntropyStats_literals
+zstd_lazy.c: ZSTD_insertDUBT1  lines=69 loops=5 called_from=ZSTD_DUBT_findBestMatch
+huf_decompress.c: HUF_decompress4X1_usingDTable_internal_body  lines=75 loops=37 called_from=HUF_decompress4X1_usingDTable_internal_bmi2,HUF_decompress4X1_usingDTable_internal_default
+huf_decompress.c: HUF_fillDTableX2Level2  lines=44 loops=2 called_from=HUF_fillDTableX2
+zstd_ldm.c: ZSTD_ldm_countBackwardsMatch_2segments  lines=10 loops=2 called_from=ZSTD_ldm_generateSequences_internal
+zstd_compress.c: ZSTD_copySequencesToSeqStoreNoBlockDelim  lines=96 loops=17 called_from=-
+hist.c: HIST_count_parallel_wksp  lines=55 loops=4 called_from=HIST_countFast_wksp,HIST_count_wksp
+zstd_compress.c: ZSTD_initCDict_internal  lines=40 loops=16 called_from=ZSTD_createCDict_advanced2,ZSTD_initStaticCDict
+huf_compress.c: HUF_compress4X_usingCTable_internal  lines=39 loops=4 called_from=HUF_compress4X_usingCTable,HUF_compressCTable_internal
+huf_compress.c: HUF_readCTable  lines=36 loops=6 called_from=ZSTD_loadCEntropy
+huf_compress.c: HUF_sort  lines=32 loops=4 called_from=HUF_buildCTable_wksp
+huf_compress.c: HUF_buildCTableFromTree  lines=20 loops=4 called_from=HUF_buildCTable_wksp
+zstd_compress.c: ZSTD_compressBlock_deprecated  lines=6 loops=6 called_from=ZDICT_countEStats,ZSTD_compressBlock
+zstd_compress.c: ZSTD_compress_usingCDict_internal  lines=4 loops=5 called_from=ZSTD_compress_usingCDict,ZSTD_compress_usingCDict_advanced
+hist.c: HIST_count_simple  lines=19 loops=3 called_from=HIST_countFast_wksp,HUF_compressWeights,HUF_compress_internal,ZSTD_rescaleFreqs
+huf_decompress.c: HUF_rescaleStats  lines=18 loops=3 called_from=HUF_readDTableX1_wksp
+zstd_decompress.c: ZSTD_DDictHashSet_getDDict  lines=16 loops=3 called_from=ZSTD_DCtx_selectFrameDDict
+zdict.c: ZDICT_countEStats  lines=39 loops=8 called_from=ZDICT_analyzeEntropy
+zdict.c: ZDICT_finalizeDictionary  lines=50 loops=10 called_from=COVER_selectDict,ZDICT_trainFromBuffer_cover,ZDICT_trainFromBuffer_fastCover
+zstd_compress.c: ZSTD_cwksp_reserve_table  lines=28 loops=2 called_from=ZSTD_reset_matchState
+zstd_decompress_block.c: ZSTD_safecopy  lines=28 loops=2 called_from=ZSTD_execSequenceEnd,ZSTD_execSequenceEndSplitLitBuffer
+zstd_compress.c: ZSTD_deriveBlockSplitsHelper  lines=33 loops=4 called_from=ZSTD_deriveBlockSplits
+xxhash.c: XXH64_finalize  lines=23 loops=2 called_from=XXH64_endian_align,ZSTD_XXH64_digest
+zstd_compress.c: ZSTD_cwksp_reserve_internal_buffer_space  lines=18 loops=2 called_from=ZSTD_cwksp_reserve_internal
+zstd_decompress_block.c: ZSTD_safecopyDstBeforeSrc  lines=14 loops=2 called_from=ZSTD_decompressSequencesLong_body,ZSTD_decompressSequences_bodySplitLitBuffer,ZSTD_execSequenceEndSplitLitBuffer
+zstd_lazy.c: ZSTD_compressBlock_lazy_generic  lines=208 loops=10 called_from=ZSTD_compressBlock_btlazy2,ZSTD_compressBlock_btlazy2_dictMatchState,ZSTD_compressBlock_greedy,ZSTD_compressBlock_greedy_dedicatedDictSearch,ZSTD_compressBlock_greedy_dedicatedDictSearch_row,ZSTD_compressBlock_greedy_dictMatchState
+huf_decompress.c: HUF_decompress4X2_usingDTable_internal_body  lines=77 loops=25 called_from=HUF_decompress4X2_usingDTable_internal_bmi2,HUF_decompress4X2_usingDTable_internal_default
+zstd_fast.c: ZSTD_compressBlock_fast_dictMatchState_generic  lines=152 loops=8 called_from=ZSTD_compressBlock_fast_dictMatchState_4_0,ZSTD_compressBlock_fast_dictMatchState_5_0,ZSTD_compressBlock_fast_dictMatchState_6_0,ZSTD_compressBlock_fast_dictMatchState_7_0
+zstd_lazy.c: ZSTD_searchMax  lines=13 loops=17 called_from=ZSTD_compressBlock_lazy_extDict_generic,ZSTD_compressBlock_lazy_generic

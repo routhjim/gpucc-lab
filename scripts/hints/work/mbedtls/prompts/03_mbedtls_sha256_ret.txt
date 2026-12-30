@@ -1,0 +1,42 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_sha256_ret` in sha256.c (preprocessed, comments removed).
+Called from: mbedtls_md, mbedtls_sha256
+Calls: mbedtls_sha256_finish_ret, mbedtls_sha256_free, mbedtls_sha256_init, mbedtls_sha256_starts_ret, mbedtls_sha256_update_ret
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2      |     mbedtls_sha256_context ctx;
++3     L|      do { } while (0) ;
++4     L|      do { } while (0) ;
++5     L|      do { } while (0) ;
++6      |     mbedtls_sha256_init(&ctx);
++7     I|     if ((ret = mbedtls_sha256_starts_ret(&ctx, is224)) != 0) {
++8      |         goto exit;
++9      |     }
++10    I|     if ((ret = mbedtls_sha256_update_ret(&ctx, input, ilen)) != 0) {
++11     |         goto exit;
++12     |     }
++13    I|     if ((ret = mbedtls_sha256_finish_ret(&ctx, output)) != 0) {
++14     |         goto exit;
++15     |     }
++16     | exit:
++17     |     mbedtls_sha256_free(&ctx);
++18     |     return ret;
++19     | }

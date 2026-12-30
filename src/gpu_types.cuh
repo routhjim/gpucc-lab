@@ -1,5 +1,6 @@
 #pragma once
 #include "common.cuh"
+#include "gpu_prof.cuh"
 
 // ============================================================
 // C99 Type System, Struct/Union/Bitfield & SysV AMD64 ABI Layout
@@ -233,6 +234,7 @@ struct TuEnv {
     uint32_t      sym_hash_ro;    // 1 during parallel Phase 3B (sym_hash is immutable -> L1D-cached non-volatile reads!)
     uint32_t      compile_flags;
     uint32_t      place;          // gpucc_place_knobs(): function alignment / pad (0 = defaults)
+    ProfEnv       prof;           // -fprofile / -fprofile-use (gpu_prof.cuh); all zero without them
 
     // Arbitrary ELF custom sections (__attribute__((section("..."))))
     CustomSecRec*   custom_secs;
@@ -258,6 +260,30 @@ struct TuEnv {
     uint8_t         pack_stk[8];
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
 };
+
+// -fprofile-use: the profile's entry for function symbol `sid`, and the extra IR room a hot or warm
+// function gets for the larger inlining budget (0 without a profile).
+__host__ __device__ inline const ProfEnt* prof_fn_ent(const TuEnv& env, uint32_t sid) {
+    if (!(env.prof.mode & 2u) || sid >= env.num_syms) return nullptr;
+    return prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
+}
+// Callee tokens a hot or warm function (or chunk) of `toks` body tokens may absorb with PROF_USE_INLINE:
+// the knob, but never more than the steepest growth the IR arena is sized for (7 x its own tokens, see
+// exact_ir_need in gpu_run_backend_arch_d). 0: no profile, or the function is not hot.
+__host__ __device__ inline uint32_t prof_fn_budget(const TuEnv& env, uint32_t sid, uint32_t toks) {
+    if (!(env.prof.mode & 2u) || !(env.prof.use & PROF_USE_INLINE)) return 0u;
+    const ProfEnt* pe = prof_fn_ent(env, sid);
+    if (!pe || pe->heat < PROF_HEAT_WARM) return 0u;
+    const uint32_t b = (uint32_t)env.prof.inl_hot_budget * 256u, g = INL5_REL_BASE + 7u * toks;
+    return (g < b) ? g : b;
+}
+// The IR room that budget needs beyond inl5_ir_allow() (which the caller has added already).
+__host__ __device__ inline uint32_t prof_ir_allow(const TuEnv& env, uint32_t sid, uint32_t toks) {
+    const uint32_t t = prof_fn_budget(env, sid, toks);
+    if (t == 0u) return 0u;
+    const uint32_t need = (t + (t >> 1) + 64u) * 6u, have = inl5_ir_allow(env.compile_flags, toks);
+    return (need > have) ? (need - have) : 0u;
+}
 
 // Conditions under which gpucc cannot produce a correct object for a translation unit. The device
 // code only sets a bit (tu_diag); the back-end driver turns the bits into error messages and a

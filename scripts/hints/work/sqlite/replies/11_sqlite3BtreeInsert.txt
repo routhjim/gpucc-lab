@@ -1,0 +1,6 @@
+fn sqlite3BtreeInsert calls=300000
+if sqlite3BtreeInsert +11 p=0.0 conf=0.6
+if sqlite3BtreeInsert +18 p=0.0 conf=0.6
+if sqlite3BtreeInsert +29 p=1.0 conf=0.9
+if sqlite3BtreeInsert +31 p=0.0
+if sqlite3BtreeInsert +80 p=0.01 conf=0.4

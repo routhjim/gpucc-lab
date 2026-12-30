@@ -1,0 +1,171 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Below are the 150 functions a static ranking (loop nests, position in the call graph)
+puts first, of 3019 in the program. For every function you expect to matter give its call count
+(also functions of this program that are not listed); name the ones that will not run at all with `cold`.
+The functions you give the highest counts are shown to you next, one by one.
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+sqlite3.c: wherePathSatisfiesOrderBy  lines=247 loops=8 called_from=wherePathSolver
+sqlite3.c: sqlite3Pragma  lines=1458 loops=50 called_from=yy_reduce
+sqlite3.c: whereScanNext  lines=87 loops=4 called_from=sqlite3WhereFindTerm,whereLoopAddBtreeIndex,whereScanInit,whereScanInitIndexExpr,whereShortCut
+sqlite3.c: whereLoopAddOr  lines=92 loops=5 called_from=whereLoopAddAll
+sqlite3.c: wherePathSolver  lines=248 loops=8 called_from=sqlite3WhereBegin
+sqlite3.c: sqlite3UpsertAnalyzeTarget  lines=100 loops=4 called_from=sqlite3Insert
+sqlite3.c: exprMightBeIndexed2  lines=23 loops=3 called_from=exprMightBeIndexed
+sqlite3.c: sqlite3FkLocateIndex  lines=66 loops=4 called_from=fkActionTrigger,sqlite3FkCheck,sqlite3FkOldmask,sqlite3Pragma
+sqlite3.c: patternCompare  lines=107 loops=7 called_from=likeFunc,sqlite3_strglob,sqlite3_strlike
+sqlite3.c: sqlite3ColumnsFromExprList  lines=91 loops=5 called_from=resolveFromTermToCte,sqlite3ExpandSubquery,sqlite3ResultSetOfSelect,viewGetColumnNames
+sqlite3.c: sqlite3FindInIndex  lines=156 loops=6 called_from=codeINTerm,sqlite3ExprCodeIN
+sqlite3.c: whereShortCut  lines=80 loops=4 called_from=sqlite3WhereBegin
+sqlite3.c: sqlite3WhereEnd  lines=240 loops=6 called_from=fkScanChildren,sqlite3DeleteFrom,sqlite3Select,sqlite3Update,sqlite3WhereCodeOneLoopStart,sqlite3WhereRightJoinLoop
+sqlite3.c: sqlite3GenerateConstraintChecks  lines=574 loops=12 called_from=sqlite3Insert,sqlite3Update
+sqlite3.c: sqlite3WhereCodeOneLoopStart  lines=900 loops=14 called_from=sqlite3WhereBegin
+sqlite3.c: exprAnalyzeOrTerm  lines=182 loops=8 called_from=exprAnalyze
+sqlite3.c: allocateIndexInfo  lines=170 loops=7 called_from=whereLoopAddVirtual
+sqlite3.c: sqlite3Update  lines=570 loops=13 called_from=codeTriggerProgram,sqlite3UpsertDoUpdate,yy_reduce
+sqlite3.c: flattenSubquery  lines=247 loops=7 called_from=sqlite3Select
+sqlite3.c: balance_nonroot  lines=477 loops=26 called_from=balance
+sqlite3.c: sqlite3LeaveMutexAndCloseZombie  lines=71 loops=6 called_from=sqlite3Close,sqlite3_backup_finish,sqlite3_finalize
+sqlite3.c: sqlite3VdbeExec  lines=4202 loops=30 called_from=blobSeekToRow,sqlite3Step
+sqlite3.c: sqlite3ConstructBloomFilter  lines=96 loops=4 called_from=sqlite3WhereBegin
+sqlite3.c: sqlite3Select  lines=783 loops=15 called_from=codeTriggerProgram,generateWithRecursiveQuery,multiSelect,multiSelectOrderBy,sqlite3CodeRhsOfIN,sqlite3CodeSubselect
+sqlite3.c: removeUnindexableInClauseTerms  lines=58 loops=3 called_from=codeINTerm
+sqlite3.c: indexMightHelpWithOrderBy  lines=27 loops=3 called_from=whereLoopAddBtree
+sqlite3.c: xferOptimization  lines=271 loops=6 called_from=sqlite3Insert
+sqlite3.c: sqlite3BtreeTableMoveto  lines=116 loops=3 called_from=btreeMoveto,sqlite3BtreeInsert,sqlite3VdbeExec,sqlite3VdbeFinishMoveto
+sqlite3.c: sqlite3BtreeOpen  lines=200 loops=5 called_from=attachFunc,openDatabase,sqlite3OpenTempDatabase,sqlite3VdbeExec
+sqlite3.c: sqlite3SubqueryColumnTypes  lines=81 loops=5 called_from=selectAddSubqueryTypeInfo,sqlite3ResultSetOfSelect,viewGetColumnNames
+sqlite3.c: computeMxChoice  lines=36 loops=4 called_from=wherePathSolver
+sqlite3.c: sqlite3Insert  lines=479 loops=9 called_from=codeTriggerProgram,yy_reduce
+sqlite3.c: vtabCallConstructor  lines=108 loops=4 called_from=sqlite3VtabCallConnect,sqlite3VtabCallCreate,sqlite3VtabEponymousTableInit
+sqlite3.c: sqlite3FkOldmask  lines=21 loops=4 called_from=sqlite3GenerateRowDelete,sqlite3Update
+sqlite3.c: whereLoopCheaperProperSubset  lines=28 loops=2 called_from=whereLoopAdjustCost
+sqlite3.c: sqlite3_str_vappendf  lines=629 loops=25 called_from=checkAppendMsg,renderLogMsg,sqlite3VMPrintf,sqlite3_snprintf,sqlite3_str_appendf,sqlite3_vmprintf
+sqlite3.c: sqlite3WhereBegin  lines=360 loops=6 called_from=fkScanChildren,sqlite3DeleteFrom,sqlite3Select,sqlite3Update,sqlite3WhereCodeOneLoopStart,sqlite3WhereRightJoinLoop
+sqlite3.c: updateAccumulator  lines=139 loops=4 called_from=sqlite3Select
+sqlite3.c: whereLoopAddVirtual  lines=94 loops=2 called_from=whereLoopAddAll,whereLoopAddOr
+sqlite3.c: sqlite3FkCheck  lines=117 loops=4 called_from=sqlite3GenerateRowDelete,sqlite3Insert,sqlite3Update
+sqlite3.c: whereLoopOutputAdjust  lines=54 loops=2 called_from=whereLoopAddBtree,whereLoopAddBtreeIndex
+sqlite3.c: adjustOrderByCol  lines=17 loops=2 called_from=removeUnindexableInClauseTerms
+sqlite3.c: analyzeOneTable  lines=158 loops=3 called_from=analyzeDatabase,analyzeTable
+sqlite3.c: windowAggStep  lines=87 loops=3 called_from=windowCodeOp,windowFullScan
+sqlite3.c: whereOmitNoopJoin  lines=63 loops=3 called_from=sqlite3WhereBegin
+sqlite3.c: finalizeAggFunctions  lines=52 loops=3 called_from=sqlite3Select
+sqlite3.c: pushDownWhereTerms  lines=76 loops=5 called_from=sqlite3Select
+sqlite3.c: whereLoopAddBtreeIndex  lines=259 loops=2 called_from=whereLoopAddBtree
+sqlite3.c: sqlite3ExprDataType  lines=59 loops=2 called_from=sqlite3SubqueryColumnTypes
+sqlite3.c: exprSelectUsage  lines=27 loops=2 called_from=exprAnalyze,sqlite3WhereExprUsageFull
+sqlite3.c: unsetJoinExpr  lines=23 loops=2 called_from=pushDownWhereTerms,sqlite3Select
+sqlite3.c: substSelect  lines=23 loops=2 called_from=flattenSubquery,substExpr
+sqlite3.c: sqlite3SetJoinExpr  lines=20 loops=2 called_from=flattenSubquery,sqlite3ProcessJoin,sqlite3WhereTabFuncArgs,substExpr
+sqlite3.c: srclistRenumberCursors  lines=19 loops=2 called_from=renumberCursors
+sqlite3.c: columnIsGoodIndexCandidate  lines=14 loops=2 called_from=termCanDriveIndex
+sqlite3.c: sqlite3GetToken  lines=301 loops=17 called_from=findNextHostParameter,getToken,sqlite3RunParser,sqlite3_declare_vtab
+sqlite3.c: disableUnusedSubqueryResultColumns  lines=56 loops=4 called_from=sqlite3Select
+sqlite3.c: sqlite3CreateIndex  lines=405 loops=9 called_from=convertToWithoutRowidTable,sqlite3AddPrimaryKey,yy_reduce
+sqlite3.c: multiSelectOrderBy  lines=233 loops=6 called_from=multiSelect
+sqlite3.c: allocateBtreePage  lines=228 loops=3 called_from=balance_deeper,balance_nonroot,balance_quick,btreeCreateTable,fillInCell,incrVacuumStep
+sqlite3.c: whereLoopAddBtree  lines=209 loops=3 called_from=whereLoopAddAll,whereLoopAddOr
+sqlite3.c: convertToWithoutRowidTable  lines=120 loops=7 called_from=sqlite3EndTable
+sqlite3.c: columnTypeImpl  lines=66 loops=2 called_from=generateColumnTypes,sqlite3SubqueryColumnTypes
+sqlite3.c: sqlite3WhereTabFuncArgs  lines=42 loops=2 called_from=sqlite3WhereBegin
+sqlite3.c: exprMightBeIndexed  lines=24 loops=2 called_from=exprAnalyze
+sqlite3.c: compoundHasDifferentAffinities  lines=23 loops=2 called_from=flattenSubquery
+sqlite3.c: sqlite3ComputeGeneratedColumns  lines=70 loops=4 called_from=sqlite3GenerateConstraintChecks,sqlite3Insert,sqlite3Update
+sqlite3.c: pageFreeArray  lines=48 loops=4 called_from=editPage
+sqlite3.c: multiSelect  lines=267 loops=3 called_from=sqlite3Select
+sqlite3.c: isDistinctRedundant  lines=29 loops=3 called_from=sqlite3WhereBegin
+sqlite3.c: sqlite3_exec  lines=89 loops=5 called_from=bind_table_init,createSelftestTable,do_meta_command,expertSchemaSql,idxBuildSampleTable,idxCreateFromCons
+sqlite3.c: whereLoopAddAll  lines=61 loops=2 called_from=sqlite3WhereBegin
+sqlite3.c: sqlite3ExprCollSeq  lines=59 loops=2 called_from=codeDistinct,multiSelectCollSeq,multiSelectOrderByKeyInfo,pushDownWhereTerms,sqlite3BinaryCompareCollSeq,sqlite3CodeRhsOfIN
+sqlite3.c: readsTable  lines=28 loops=2 called_from=sqlite3Insert
+sqlite3.c: whereInterstageHeuristic  lines=21 loops=2 called_from=sqlite3WhereBegin
+sqlite3.c: sqlite3_complete  lines=120 loops=6 called_from=line_is_complete,printSchemaLine,process_input,sqlite3_complete16
+sqlite3.c: sqlite3ExpandReturning  lines=32 loops=2 called_from=codeReturningTrigger
+sqlite3.c: fkParentIsModified  lines=18 loops=2 called_from=sqlite3FkActions,sqlite3FkCheck,sqlite3FkRequired
+sqlite3.c: subjRequiresPage  lines=16 loops=2 called_from=subjournalPageIfRequired
+sqlite3.c: exprAnalyze  lines=328 loops=5 called_from=exprAnalyzeOrTerm,sqlite3WhereExprAnalyze,whereCombineDisjuncts
+sqlite3.c: sqlite3CreateForeignKey  lines=110 loops=4 called_from=yy_reduce
+sqlite3.c: whereLoopAddVirtualOne  lines=133 loops=3 called_from=whereLoopAddVirtual
+sqlite3.c: constructAutomaticIndex  lines=199 loops=5 called_from=sqlite3WhereBegin
+sqlite3.c: sqlite3VdbeExpandSql  lines=90 loops=4 called_from=sqlite3VdbeExec,sqlite3_expanded_sql
+sqlite3.c: sqlite3BitvecClear  lines=33 loops=3 called_from=sqlite3BitvecBuiltinTest,sqlite3PagerMovepage
+sqlite3.c: keywordCode  lines=165 loops=2 called_from=sqlite3GetToken,sqlite3KeywordCode
+sqlite3.c: sqlite3AddPrimaryKey  lines=64 loops=2 called_from=yy_reduce
+sqlite3.c: sqlite3JoinType  lines=52 loops=2 called_from=yy_reduce
+sqlite3.c: checkList  lines=50 loops=2 called_from=checkTreePage,sqlite3BtreeIntegrityCheck
+sqlite3.c: walFindFrame  lines=41 loops=2 called_from=sqlite3WalFindFrame,walFrames
+sqlite3.c: destroyTable  lines=26 loops=2 called_from=sqlite3CodeDropTable
+sqlite3.c: sqlite3FixTriggerStep  lines=25 loops=2 called_from=sqlite3FinishTrigger
+sqlite3.c: sqlite3Utf8CharLen  lines=16 loops=2 called_from=likeFunc,sqlite3AlterRenameTable,sqlite3Prepare16
+sqlite3.c: reindexDatabases  lines=15 loops=2 called_from=sqlite3Reindex
+sqlite3.c: selectInnerLoop  lines=248 loops=4 called_from=generateWithRecursiveQuery,multiSelect,multiSelectValues,sqlite3Select
+sqlite3.c: sqlite3WhereRightJoinLoop  lines=92 loops=3 called_from=sqlite3WhereEnd
+sqlite3.c: sqlite3ExprCodeIN  lines=171 loops=5 called_from=sqlite3ExprCodeTarget,sqlite3ExprIfFalse,sqlite3ExprIfTrue
+shell.c: idxFindCompatible  lines=52 loops=5 called_from=idxCreateFromCons
+shell.c: translateForDisplayAndDup  lines=96 loops=8 called_from=exec_prepared_stmt_columnar
+sqlite3.c: btreeBeginTrans  lines=107 loops=3 called_from=sqlite3BtreeBeginTrans
+sqlite3.c: walMergesort  lines=41 loops=3 called_from=walIteratorInit
+sqlite3.c: sqlite3VdbeNextOpcode  lines=70 loops=4 called_from=sqlite3VdbeList
+sqlite3.c: codeINTerm  lines=111 loops=3 called_from=codeEqualityTerm
+sqlite3.c: sqlite3BtreeIndexMoveto  lines=161 loops=2 called_from=btreeMoveto,sqlite3BtreeInsert,sqlite3VdbeExec
+sqlite3.c: clearSelect  lines=24 loops=2 called_from=sqlite3SelectDelete,sqlite3SelectDeleteGeneric,sqlite3SelectNew
+sqlite3.c: walIteratorNext  lines=23 loops=2 called_from=walCheckpoint
+sqlite3.c: sqlite3AnalysisLoad  lines=42 loops=3 called_from=sqlite3InitOne,sqlite3VdbeExec
+sqlite3.c: sqlite3AtoF  lines=142 loops=15 called_from=applyNumericAffinity,codeReal,computeNumericType,exprProbability,isLikeOrGlob,jsonReturnFromBlob
+sqlite3.c: pagerPlaybackSavepoint  lines=65 loops=4 called_from=sqlite3PagerSavepoint
+shell.c: do_meta_command  lines=2845 loops=59 called_from=main,process_input
+shell.c: shell_callback  lines=384 loops=25 called_from=callback,exec_prepared_stmt
+sqlite3.c: sqlite3VdbeMemTranslate  lines=102 loops=7 called_from=sqlite3VdbeChangeEncoding
+sqlite3.c: wherePathMatchSubqueryOB  lines=41 loops=2 called_from=wherePathSatisfiesOrderBy
+sqlite3.c: walIndexRecover  lines=151 loops=3 called_from=walIndexReadHdr
+sqlite3.c: updateVirtualTable  lines=123 loops=3 called_from=sqlite3Update
+sqlite3.c: sqlite3RowSetTest  lines=50 loops=3 called_from=sqlite3VdbeExec
+sqlite3.c: sqlite3VtabUsesAllSchemas  lines=12 loops=2 called_from=vtabBestIndex
+sqlite3.c: vdbeSorterSort  lines=40 loops=3 called_from=sqlite3VdbeSorterRewind,vdbeSorterListToPMA
+sqlite3.c: pcacheSortDirtyList  lines=28 loops=3 called_from=sqlite3PcacheDirtyList
+sqlite3.c: rowSetEntrySort  lines=21 loops=3 called_from=sqlite3RowSetNext,sqlite3RowSetTest
+sqlite3.c: fkLookupParent  lines=83 loops=3 called_from=sqlite3FkCheck
+sqlite3.c: updateFromSelect  lines=57 loops=3 called_from=sqlite3Update,updateVirtualTable
+sqlite3.c: sqlite3FindFunction  lines=54 loops=3 called_from=analyzeAggregate,exprNodeCanReturnSubtype,exprNodeIsConstantFunction,resolveExprStep,sqlite3CreateFunc,sqlite3ExprCodeTarget
+sqlite3.c: fillInCell  lines=112 loops=2 called_from=sqlite3BtreeInsert
+sqlite3.c: pager_playback  lines=108 loops=2 called_from=pagerUnlockAndRollback,sqlite3PagerRollback,sqlite3PagerSharedLock
+sqlite3.c: sqlite3BtreeTransferRow  lines=90 loops=2 called_from=sqlite3VdbeExec
+sqlite3.c: walIteratorInit  lines=56 loops=2 called_from=walCheckpoint
+sqlite3.c: vdbeSorterMergeTreeBuild  lines=53 loops=2 called_from=vdbeSorterSetupMerge
+sqlite3.c: sqlite3BtreeCount  lines=35 loops=2 called_from=sqlite3VdbeExec
+sqlite3.c: sqlite3FkClearTriggerCache  lines=13 loops=2 called_from=sqlite3VdbeExec
+shell.c: idxFindIndexes  lines=55 loops=5 called_from=sqlite3_expert_analyze
+sqlite3.c: whereOrInsert  lines=27 loops=2 called_from=whereLoopAddOr,whereLoopInsert
+sqlite3.c: sqlite3GetInt32  lines=46 loops=4 called_from=sqlite3AffinityType,sqlite3Atoi,sqlite3DequoteNumber,sqlite3ExprAlloc,sqlite3Pragma,sqlite3VdbeExpandSql
+shell.c: testcase_glob  lines=72 loops=10 called_from=do_meta_command
+sqlite3.c: sqlite3BitvecSet  lines=56 loops=3 called_from=addToSavepointBitvecs,btreeSetHasContent,getPageNormal,pagerAddPageToRollbackJournal,pager_playback_one_page,sqlite3BitvecBuiltinTest
+sqlite3.c: sqlite3LogEst  lines=12 loops=3 called_from=computeLimitRegisters,decodeIntArray,estLog,estimateIndexWidth,estimateTableWidth,multiSelect
+sqlite3.c: sqlite3ExprCodeTarget  lines=611 loops=2 called_from=codeEqualityTerm,exprCodeBetween,exprCodeInlineFunction,exprPartidxExprLookup,isLikeOrGlob,sqlite3ExprCode
+sqlite3.c: sqlite3SrcListEnlarge  lines=35 loops=2 called_from=flattenSubquery,sqlite3SrcListAppend,sqlite3SrcListAppendList
+sqlite3.c: whereUsablePartialIndex  lines=24 loops=2 called_from=whereLoopAddBtree
+sqlite3.c: sqlite3DecOrHexToI64  lines=21 loops=2 called_from=codeInteger,jsonReturnFromBlob,sqlite3Pragma,sqlite3_uri_int64,valueFromExpr
+sqlite3.c: sqlite3FinishCoding  lines=97 loops=4 called_from=yy_reduce
+sqlite3.c: explainAppendTerm  lines=18 loops=2 called_from=explainIndexRange
+sqlite3.c: whereInfoFree  lines=16 loops=2 called_from=sqlite3WhereBegin,sqlite3WhereEnd
+sqlite3.c: sqlite3AddColumn  lines=85 loops=4 called_from=yy_reduce
+sqlite3.c: isLikeOrGlob  lines=109 loops=2 called_from=exprAnalyze
+sqlite3.c: yy_reduce  lines=1568 loops=0 called_from=sqlite3Parser
+sqlite3.c: codeAllEqualityTerms  lines=82 loops=2 called_from=filterPullDown,sqlite3WhereCodeOneLoopStart
+sqlite3.c: fkScanChildren  lines=70 loops=2 called_from=sqlite3FkCheck
+shell.c: output_quoted_escaped_string  lines=58 loops=4 called_from=shell_callback
+sqlite3.c: triggersReallyExist  lines=50 loops=2 called_from=sqlite3TriggersExist

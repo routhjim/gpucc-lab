@@ -1,0 +1,23 @@
+gpucc-profile 1
+fn prof.c clamp entries=1073 src=measured
+if prof.c clamp +1.0 reached=1073 taken=100 src=measured
+if prof.c clamp +2.0 reached=973 taken=673 src=measured
+fn prof.c collatz entries=50 src=measured
+loop prof.c collatz +2.0 entries=50 iters=1840 src=measured
+if prof.c collatz +3.0 reached=1840 taken=599 src=measured
+fn prof.c kinds entries=50 src=measured
+loop prof.c kinds +2.0 entries=50 iters=1073 src=measured
+if prof.c kinds +3.0 reached=1073 taken=374 src=measured
+if prof.c kinds +4.0 reached=699 taken=362 src=measured
+loop prof.c kinds +6.0 entries=1073 iters=1073 src=measured
+if prof.c kinds +6.0 reached=1073 taken=524 src=measured
+if prof.c kinds +6.1 reached=1073 taken=512 src=measured
+loop prof.c kinds +8.0 entries=50 iters=1073 src=measured
+loop prof.c kinds +9.0 entries=50 iters=923 src=measured
+if prof.c kinds +9.0 reached=923 taken=50 src=measured
+fn prof.c main entries=1 src=measured
+loop prof.c main +3.0 entries=1 iters=50 src=measured
+if prof.c main +7.0 reached=1 taken=0 src=measured
+fn prof.c mix entries=50 src=measured
+fn prof.c never_called entries=0 src=measured
+loop prof.c never_called +1.0 entries=0 iters=0 src=measured

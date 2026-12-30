@@ -1,0 +1,231 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `inflate` in inflate.c (preprocessed, comments removed).
+Called from: gz_decomp, uncompress2
+Calls: adler32, crc32, fixedtables, inflateStateCheck, inflate_fast, inflate_table, memcpy, updatewindow
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | int   inflate(z_streamp strm, int flush) {
++1      |     struct inflate_state   *state;
++2      |       unsigned char   *next;
++3      |     unsigned char   *put;
++4      |     unsigned have, left;
++5      |     unsigned long hold;
++6      |     unsigned bits;
++7      |     unsigned in, out;
++8      |     unsigned copy;
++9      |     unsigned char   *from;
++10     |     code here;
++11     |     code last;
++12     |     unsigned len;
++13     |     int ret;
++14     |     unsigned char hbuf[4];
++15     |     static const unsigned short order[19] =
++16     |         {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
++17    I|     if (inflateStateCheck(strm) || strm->next_out ==  0  ||
++18     |         (strm->next_in ==  0  && strm->avail_in != 0))
++19     |         return  (-2) ;
++20     |     state = (struct inflate_state   *)strm->state;
++21    I|     if (state->mode == TYPE) state->mode = TYPEDO;
++22    L|      do { put = strm->next_out; left = strm->avail_out; next = strm->next_in; have = strm->avail_in; hold = state->hold; bits = state->bits; } while (0) ;
++23     |     in = have;
++24     |     out = left;
++25     |     ret =  0 ;
++26    L|     for (;;)
++27     |         switch (state->mode) {
++28     |         case HEAD:
++29    I|             if (state->wrap == 0) {
++30     |                 state->mode = TYPEDO;
++31     |                 break;
++32     |             }
++33   IL|              do { while (bits < (unsigned)(16))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } while (0) ; 
++34    I|             if ((state->wrap & 2) && hold == 0x8b1f) {
++35    I|                 if (state->wbits == 0)
++36     |                     state->wbits = 15;
++37     |                 state->check = crc32(0L,  0 , 0);
++38    L|                  do { hbuf[0] = (unsigned char)(hold); hbuf[1] = (unsigned char)((hold) >> 8); state->check = crc32(state->check, hbuf, 2); } while (0) ;
++39    L|                  do { hold = 0; bits = 0; } while (0) ;
++40     |                 state->mode = FLAGS;
++41     |                 break;
++42     |             }
++43    I|             if (state->head !=  0 )
++44     |                 state->head->done = -1;
++45    I|             if (!(state->wrap & 1) ||
++46     |                 (( ((unsigned)hold & ((1U << (8)) - 1))  << 8) + (hold >> 8)) % 31) {
++47     |                 strm->msg = (char *)"incorrect header check";
++48     |                 state->mode = BAD;
++49     |                 break;
++50     |             }
++51    I|             if ( ((unsigned)hold & ((1U << (4)) - 1))  !=  8 ) {
++52     |                 strm->msg = (char *)"unknown compression method";
++53     |                 state->mode = BAD;
++54     |                 break;
++55     |             }
++56    L|              do { hold >>= (4); bits -= (unsigned)(4); } while (0) ;
++57     |             len =  ((unsigned)hold & ((1U << (4)) - 1))  + 8;
++58    I|             if (state->wbits == 0)
++59     |                 state->wbits = len;
++60    I|             if (len > 15 || len > state->wbits) {
++61     |                 strm->msg = (char *)"invalid window size";
++62     |                 state->mode = BAD;
++63     |                 break;
++64     |             }
++65     |             state->dmax = 1U << len;
++66     |             state->flags = 0;
++67     |               ;
++68     |             strm->adler = state->check = adler32(0L,  0 , 0);
++69     |             state->mode = hold & 0x200 ? DICTID : TYPE;
++70    L|              do { hold = 0; bits = 0; } while (0) ;
++71     |             break;
++72     |         case FLAGS:
++73   IL|              do { while (bits < (unsigned)(16))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } while (0) ; 
++74     |             state->flags = (int)(hold);
++75    I|             if ((state->flags & 0xff) !=  8 ) {
++76     |                 strm->msg = (char *)"unknown compression method";
++77     |                 state->mode = BAD;
++78     |                 break;
++79     |             }
++80    I|             if (state->flags & 0xe000) {
++81     |                 strm->msg = (char *)"unknown header flags set";
++82     |                 state->mode = BAD;
++83     |                 break;
++84     |             }
++85    I|             if (state->head !=  0 )
++86     |                 state->head->text = (int)((hold >> 8) & 1);
++87    I|             if ((state->flags & 0x0200) && (state->wrap & 4))
++88    L|                  do { hbuf[0] = (unsigned char)(hold); hbuf[1] = (unsigned char)((hold) >> 8); state->check = crc32(state->check, hbuf, 2); } while (0) ;
++89    L|              do { hold = 0; bits = 0; } while (0) ;
++90     |             state->mode = TIME;
++91     |         case TIME:
++92   IL|              do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } while (0) ; 
++93    I|             if (state->head !=  0 )
++94     |                 state->head->time = hold;
++95    I|             if ((state->flags & 0x0200) && (state->wrap & 4))
++96    L|                  do { hbuf[0] = (unsigned char)(hold); hbuf[1] = (unsigned char)((hold) >> 8); hbuf[2] = (unsigned char)((hold) >> 16); hbuf[3] = (unsigned char
++97    L|              do { hold = 0; bits = 0; } while (0) ;
++98     |             state->mode = OS;
++99     |         case OS:
++100  IL|              do { while (bits < (unsigned)(16))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } while (0) ; 
++101   I|             if (state->head !=  0 ) {
++102    |                 state->head->xflags = (int)(hold & 0xff);
++103    |                 state->head->os = (int)(hold >> 8);
++104    |             }
++105   I|             if ((state->flags & 0x0200) && (state->wrap & 4))
++106   L|                  do { hbuf[0] = (unsigned char)(hold); hbuf[1] = (unsigned char)((hold) >> 8); state->check = crc32(state->check, hbuf, 2); } while (0) ;
++107   L|              do { hold = 0; bits = 0; } while (0) ;
++108    |             state->mode = EXLEN;
++109    |         case EXLEN:
++110   I|             if (state->flags & 0x0400) {
++111  IL|                  do { while (bits < (unsigned)(16))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } while (0
++112    |                 state->length = (unsigned)(hold);
++113   I|                 if (state->head !=  0 )
++114    |                     state->head->extra_len = (unsigned)hold;
++115   I|                 if ((state->flags & 0x0200) && (state->wrap & 4))
++116   L|                      do { hbuf[0] = (unsigned char)(hold); hbuf[1] = (unsigned char)((hold) >> 8); state->check = crc32(state->check, hbuf, 2); } while (0) ;
++117   L|                  do { hold = 0; bits = 0; } while (0) ;
++118    |             }
++119   I|             else if (state->head !=  0 )
+... (475 more lines not shown; loops on them:
++149   L| do {
++170   L| do {
++188   L| do { while (bits < (unsigned)(16))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++188   L| do { while (bits < (unsigned)(16))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++188   L| do { while (bits < (unsigned)(16))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++194   L| do { hold = 0; bits = 0; } while (0) ;
++204   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++204   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++204   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++206   L| do { hold = 0; bits = 0; } while (0) ;
++210   L| do { strm->next_out = put; strm->avail_out = left; strm->next_in = next; strm->avail_in = have; stat
++219   L| do { hold >>= bits & 7; bits -= bits & 7; } while (0) ;
++223   L| do { while (bits < (unsigned)(3))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lon
++223   L| do { while (bits < (unsigned)(3))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lon
++223   L| do { while (bits < (unsigned)(3))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lon
++225   L| do { hold >>= (1); bits -= (unsigned)(1); } while (0) ;
++236   L| do { hold >>= (2); bits -= (unsigned)(2); } while (0) ;
++248   L| do { hold >>= (2); bits -= (unsigned)(2); } while (0) ;
++251   L| do { hold >>= bits & 7; bits -= bits & 7; } while (0) ;
++252   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++252   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++252   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++260   L| do { hold = 0; bits = 0; } while (0) ;
++283   L| do { while (bits < (unsigned)(14))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++283   L| do { while (bits < (unsigned)(14))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++283   L| do { while (bits < (unsigned)(14))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++285   L| do { hold >>= (5); bits -= (unsigned)(5); } while (0) ;
++287   L| do { hold >>= (5); bits -= (unsigned)(5); } while (0) ;
++289   L| do { hold >>= (4); bits -= (unsigned)(4); } while (0) ;
++299   L| while (state->have < state->ncode) {
++300   L| do { while (bits < (unsigned)(3))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lon
++300   L| do { while (bits < (unsigned)(3))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lon
++300   L| do { while (bits < (unsigned)(3))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lon
++302   L| do { hold >>= (3); bits -= (unsigned)(3); } while (0) ;
++304   L| while (state->have < 19)
++320   L| while (state->have < state->nlen + state->ndist) {
++321   L| for (;;) {
++324   L| do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } w
++327   L| do { hold >>= (here.bits); bits -= (unsigned)(here.bits); } while (0) ;
++332   L| do { while (bits < (unsigned)(here.bits + 2))  do { if (have == 0) goto inf_leave; have--; hold += (
++332   L| do { while (bits < (unsigned)(here.bits + 2))  do { if (have == 0) goto inf_leave; have--; hold += (
++332   L| do { while (bits < (unsigned)(here.bits + 2))  do { if (have == 0) goto inf_leave; have--; hold += (
++333   L| do { hold >>= (here.bits); bits -= (unsigned)(here.bits); } while (0) ;
++341   L| do { hold >>= (2); bits -= (unsigned)(2); } while (0) ;
++344   L| do { while (bits < (unsigned)(here.bits + 3))  do { if (have == 0) goto inf_leave; have--; hold += (
++344   L| do { while (bits < (unsigned)(here.bits + 3))  do { if (have == 0) goto inf_leave; have--; hold += (
++344   L| do { while (bits < (unsigned)(here.bits + 3))  do { if (have == 0) goto inf_leave; have--; hold += (
++345   L| do { hold >>= (here.bits); bits -= (unsigned)(here.bits); } while (0) ;
++348   L| do { hold >>= (3); bits -= (unsigned)(3); } while (0) ;
++351   L| do { while (bits < (unsigned)(here.bits + 7))  do { if (have == 0) goto inf_leave; have--; hold += (
++351   L| do { while (bits < (unsigned)(here.bits + 7))  do { if (have == 0) goto inf_leave; have--; hold += (
++351   L| do { while (bits < (unsigned)(here.bits + 7))  do { if (have == 0) goto inf_leave; have--; hold += (
++352   L| do { hold >>= (here.bits); bits -= (unsigned)(here.bits); } while (0) ;
++355   L| do { hold >>= (7); bits -= (unsigned)(7); } while (0) ;
++362   L| while (copy--)
++398   L| do { strm->next_out = put; strm->avail_out = left; strm->next_in = next; strm->avail_in = have; stat
++400   L| do { put = strm->next_out; left = strm->avail_out; next = strm->next_in; have = strm->avail_in; hold
++406   L| for (;;) {
++409   L| do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } w
++413   L| for (;;) {
++417   L| do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } w
++419   L| do { hold >>= (last.bits); bits -= (unsigned)(last.bits); } while (0) ;
++422   L| do { hold >>= (here.bits); bits -= (unsigned)(here.bits); } while (0) ;
++445   L| do { while (bits < (unsigned)(state->extra))  do { if (have == 0) goto inf_leave; have--; hold += (u
++445   L| do { while (bits < (unsigned)(state->extra))  do { if (have == 0) goto inf_leave; have--; hold += (u
++445   L| do { while (bits < (unsigned)(state->extra))  do { if (have == 0) goto inf_leave; have--; hold += (u
++447   L| do { hold >>= (state->extra); bits -= (unsigned)(state->extra); } while (0) ;
++454   L| for (;;) {
++457   L| do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } w
++461   L| for (;;) {
++465   L| do { if (have == 0) goto inf_leave; have--; hold += (unsigned long)(*next++) << bits; bits += 8; } w
++467   L| do { hold >>= (last.bits); bits -= (unsigned)(last.bits); } while (0) ;
++470   L| do { hold >>= (here.bits); bits -= (unsigned)(here.bits); } while (0) ;
++482   L| do { while (bits < (unsigned)(state->extra))  do { if (have == 0) goto inf_leave; have--; hold += (u
++482   L| do { while (bits < (unsigned)(state->extra))  do { if (have == 0) goto inf_leave; have--; hold += (u
++482   L| do { while (bits < (unsigned)(state->extra))  do { if (have == 0) goto inf_leave; have--; hold += (u
++484   L| do { hold >>= (state->extra); bits -= (unsigned)(state->extra); } while (0) ;
++516   L| do {
++529   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++529   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++529   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++544   L| do { hold = 0; bits = 0; } while (0) ;
++550   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++550   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++550   L| do { while (bits < (unsigned)(32))  do { if (have == 0) goto inf_leave; have--; hold += (unsigned lo
++556   L| do { hold = 0; bits = 0; } while (0) ;
++573   L| do { strm->next_out = put; strm->avail_out = left; strm->next_in = next; strm->avail_in = have; stat
+)

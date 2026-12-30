@@ -1,0 +1,9 @@
+fn mbedtls_sha256_ret calls=1
+fn mbedtls_sha256_init calls=1
+fn mbedtls_sha256_starts_ret calls=1
+fn mbedtls_sha256_update_ret calls=1
+fn mbedtls_sha256_finish_ret calls=1
+fn mbedtls_sha256_free calls=1
+fn mbedtls_platform_zeroize calls=2 conf=0.5
+fn mbedtls_internal_sha256_process calls=1048577 conf=0.95
+cold-rest conf=0.95

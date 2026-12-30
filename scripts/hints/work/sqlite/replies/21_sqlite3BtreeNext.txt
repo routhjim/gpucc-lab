@@ -1,0 +1,4 @@
+fn sqlite3BtreeNext calls=600000 conf=0.6
+if sqlite3BtreeNext +7 p=0.0 conf=0.7
+if sqlite3BtreeNext +9 p=0.006 conf=0.6
+if sqlite3BtreeNext +13 p=1.0 conf=0.8

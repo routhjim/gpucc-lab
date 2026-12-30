@@ -1,0 +1,152 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `deflate` in deflate.c (preprocessed, comments removed).
+Called from: compress2, deflateParams, gz_comp
+Calls: _tr_align, _tr_stored_block, adler32, crc32, deflateStateCheck, deflate_huff, deflate_rle, deflate_stored, flush_pending, memcpy, memset, putShortMSB
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | int   deflate(z_streamp strm, int flush) {
++1      |     int old_flush;
++2      |     deflate_state *s;
++3     I|     if (deflateStateCheck(strm) || flush >  5  || flush < 0) {
++4      |         return  (-2) ;
++5      |     }
++6      |     s = strm->state;
++7     I|     if (strm->next_out ==  0  ||
++8      |         (strm->avail_in != 0 && strm->next_in ==  0 ) ||
++9      |         (s->status ==  666  && flush !=  4 )) {
++10     |          return (strm->msg =  z_errmsg[((-2)) < -6 || ((-2)) > 2 ? 9 : 2 - ((-2))] , ( (-2) )) ;
++11     |     }
++12    I|     if (strm->avail_out == 0)  return (strm->msg =  z_errmsg[((-5)) < -6 || ((-5)) > 2 ? 9 : 2 - ((-5))] , ( (-5) )) ;
++13     |     old_flush = s->last_flush;
++14     |     s->last_flush = flush;
++15    I|     if (s->pending != 0) {
++16     |         flush_pending(strm);
++17    I|         if (strm->avail_out == 0) {
++18     |             s->last_flush = -1;
++19     |             return  0 ;
++20     |         }
++21    I|     } else if (strm->avail_in == 0 &&  (((flush) * 2) - ((flush) > 4 ? 9 : 0))  <=  (((old_flush) * 2) - ((old_flush) > 4 ? 9 : 0))  &&
++22     |                flush !=  4 ) {
++23     |          return (strm->msg =  z_errmsg[((-5)) < -6 || ((-5)) > 2 ? 9 : 2 - ((-5))] , ( (-5) )) ;
++24     |     }
++25    I|     if (s->status ==  666  && strm->avail_in != 0) {
++26     |          return (strm->msg =  z_errmsg[((-5)) < -6 || ((-5)) > 2 ? 9 : 2 - ((-5))] , ( (-5) )) ;
++27     |     }
++28    I|     if (s->status ==  42  && s->wrap == 0)
++29     |         s->status =  113 ;
++30    I|     if (s->status ==  42 ) {
++31     |         uInt header = ( 8  + ((s->w_bits - 8) << 4)) << 8;
++32     |         uInt level_flags;
++33    I|         if (s->strategy >=  2  || s->level < 2)
++34     |             level_flags = 0;
++35    I|         else if (s->level < 6)
++36     |             level_flags = 1;
++37    I|         else if (s->level == 6)
++38     |             level_flags = 2;
++39     |         else
++40     |             level_flags = 3;
++41     |         header |= (level_flags << 6);
++42    I|         if (s->strstart != 0) header |=  0x20 ;
++43     |         header += 31 - (header % 31);
++44     |         putShortMSB(s, header);
++45    I|         if (s->strstart != 0) {
++46     |             putShortMSB(s, (uInt)(strm->adler >> 16));
++47     |             putShortMSB(s, (uInt)(strm->adler & 0xffff));
++48     |         }
++49     |         strm->adler = adler32(0L,  0 , 0);
++50     |         s->status =  113 ;
++51     |         flush_pending(strm);
++52    I|         if (s->pending != 0) {
++53     |             s->last_flush = -1;
++54     |             return  0 ;
++55     |         }
++56     |     }
++57    I|     if (s->status ==  57 ) {
++58     |         strm->adler = crc32(0L,  0 , 0);
++59     |          {s->pending_buf[s->pending++] = (Bytef)(31);} ;
++60     |          {s->pending_buf[s->pending++] = (Bytef)(139);} ;
++61     |          {s->pending_buf[s->pending++] = (Bytef)(8);} ;
++62    I|         if (s->gzhead ==  0 ) {
++63     |              {s->pending_buf[s->pending++] = (Bytef)(0);} ;
++64     |              {s->pending_buf[s->pending++] = (Bytef)(0);} ;
++65     |              {s->pending_buf[s->pending++] = (Bytef)(0);} ;
++66     |              {s->pending_buf[s->pending++] = (Bytef)(0);} ;
++67     |              {s->pending_buf[s->pending++] = (Bytef)(0);} ;
++68     |              {s->pending_buf[s->pending++] = (Bytef)(s->level == 9 ? 2 :
++69     |                      (s->strategy >=  2  || s->level < 2 ?
++70     |                       4 : 0));}
++71     | ;
++72     |              {s->pending_buf[s->pending++] = (Bytef)( 3 );} ;
++73     |             s->status =  113 ;
++74     |             flush_pending(strm);
++75    I|             if (s->pending != 0) {
++76     |                 s->last_flush = -1;
++77     |                 return  0 ;
++78     |             }
++79     |         }
++80     |         else {
++81     |              {s->pending_buf[s->pending++] = (Bytef)((s->gzhead->text ? 1 : 0) +
++82     |                      (s->gzhead->hcrc ? 2 : 0) +
++83     |                      (s->gzhead->extra ==  0  ? 0 : 4) +
++84     |                      (s->gzhead->name ==  0  ? 0 : 8) +
++85     |                      (s->gzhead->comment ==  0  ? 0 : 16));}
++86     | ;
++87     |              {s->pending_buf[s->pending++] = (Bytef)((Byte)(s->gzhead->time & 0xff));} ;
++88     |              {s->pending_buf[s->pending++] = (Bytef)((Byte)((s->gzhead->time >> 8) & 0xff));} ;
++89     |              {s->pending_buf[s->pending++] = (Bytef)((Byte)((s->gzhead->time >> 16) & 0xff));} ;
++90     |              {s->pending_buf[s->pending++] = (Bytef)((Byte)((s->gzhead->time >> 24) & 0xff));} ;
++91     |              {s->pending_buf[s->pending++] = (Bytef)(s->level == 9 ? 2 :
++92     |                      (s->strategy >=  2  || s->level < 2 ?
++93     |                       4 : 0));}
++94     | ;
++95     |              {s->pending_buf[s->pending++] = (Bytef)(s->gzhead->os & 0xff);} ;
++96    I|             if (s->gzhead->extra !=  0 ) {
++97     |                  {s->pending_buf[s->pending++] = (Bytef)(s->gzhead->extra_len & 0xff);} ;
++98     |                  {s->pending_buf[s->pending++] = (Bytef)((s->gzhead->extra_len >> 8) & 0xff);} ;
++99     |             }
++100   I|             if (s->gzhead->hcrc)
++101    |                 strm->adler = crc32(strm->adler, s->pending_buf,
++102    |                                     s->pending);
++103    |             s->gzindex = 0;
++104    |             s->status =  69 ;
++105    |         }
++106    |     }
++107   I|     if (s->status ==  69 ) {
++108   I|         if (s->gzhead->extra !=  0 ) {
++109    |             ulg beg = s->pending;
++110    |             uInt left = (s->gzhead->extra_len & 0xffff) - s->gzindex;
++111   L|             while (s->pending + left > s->pending_buf_size) {
++112    |                 uInt copy = s->pending_buf_size - s->pending;
++113    |                  memcpy (s->pending_buf + s->pending,
++114    |                         s->gzhead->extra + s->gzindex, copy);
++115    |                 s->pending = s->pending_buf_size;
++116  IL|                  do { if (s->gzhead->hcrc && s->pending > (beg)) strm->adler = crc32(strm->adler, s->pending_buf + (beg), s->pending - (beg)); } while (0) ;
++117    |                 s->gzindex += copy;
++118    |                 flush_pending(strm);
++119   I|                 if (s->pending != 0) {
+... (135 more lines not shown; loops on them:
++129   L| do { if (s->gzhead->hcrc && s->pending > (beg)) strm->adler = crc32(strm->adler, s->pending_buf + (b
++138   L| do {
++140   L| do { if (s->gzhead->hcrc && s->pending > (beg)) strm->adler = crc32(strm->adler, s->pending_buf + (b
++151   L| do { if (s->gzhead->hcrc && s->pending > (beg)) strm->adler = crc32(strm->adler, s->pending_buf + (b
++160   L| do {
++162   L| do { if (s->gzhead->hcrc && s->pending > (beg)) strm->adler = crc32(strm->adler, s->pending_buf + (b
++173   L| do { if (s->gzhead->hcrc && s->pending > (beg)) strm->adler = crc32(strm->adler, s->pending_buf + (b
++219   L| do { s->head[s->hash_size - 1] =  0 ;  memset((Bytef *)s->head, 0, (unsigned)(s->hash_size - 1)*size
+)

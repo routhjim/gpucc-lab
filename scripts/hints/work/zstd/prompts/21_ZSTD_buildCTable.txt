@@ -1,0 +1,60 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_buildCTable` in zstd_compress_sequences.c (preprocessed, comments removed).
+Called from: ZSTD_buildSequencesStatistics
+Calls: ERR_isError, FSE_buildCTable_rle, FSE_buildCTable_wksp, FSE_normalizeCount, FSE_optimalTableLog, FSE_writeNCount, ZSTD_useLowProbCount, __builtin_memcpy, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     BYTE* op = (BYTE*)dst;
++2      |     const BYTE* const oend = op + dstCapacity;
++3     L|      do { } while (0) ;
++4      |     switch (type) {
++5      |     case set_rle:
++6    IL|          do { size_t const err_code = (FSE_buildCTable_rle(nextCTable, (BYTE)max)); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_f
++7    IL|          do { if (dstCapacity==0) {  do { } while (0) ;  do { if (0) { _force_has_format_string("not enough space"); } } while (0) ;  do { } while (0) ;  do { }
++8      |         *op = codeTable[0];
++9      |         return 1;
++10     |     case set_repeat:
++11     |          __builtin_memcpy((nextCTable),(prevCTable),(prevCTableSize)) ;
++12     |         return 0;
++13     |     case set_basic:
++14   IL|          do { size_t const err_code = (FSE_buildCTable_wksp(nextCTable, defaultNorm, defaultMax, defaultNormLog, entropyWorkspace, entropyWorkspaceSize)); if (E
++15     |         return 0;
++16     |     case set_compressed: {
++17     |         ZSTD_BuildCTableWksp* wksp = (ZSTD_BuildCTableWksp*)entropyWorkspace;
++18     |         size_t nbSeq_1 = nbSeq;
++19     |         const U32 tableLog = FSE_optimalTableLog(FSELog, nbSeq, max);
++20    I|         if (count[codeTable[nbSeq-1]] > 1) {
++21     |             count[codeTable[nbSeq-1]]--;
++22     |             nbSeq_1--;
++23     |         }
++24     |          ((void)0) ;
++25     |          ((void)0) ;
++26     |         (void)entropyWorkspaceSize;
++27   IL|          do { size_t const err_code = (FSE_normalizeCount(wksp->norm, tableLog, count, nbSeq_1, max, ZSTD_useLowProbCount(nbSeq_1))); if (ERR_isError(err_code))
++28     |          ((void)0) ;
++29     |         {   size_t const NCountSize = FSE_writeNCount(op, (size_t)(oend - op), wksp->norm, max, tableLog);
++30   IL|              do { size_t const err_code = (NCountSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("FSE_writeNCoun
++31   IL|              do { size_t const err_code = (FSE_buildCTable_wksp(nextCTable, wksp->norm, max, tableLog, wksp->wksp, sizeof(wksp->wksp))); if (ERR_isError(err_cod
++32     |             return NCountSize;
++33     |         }
++34     |     }
++35   IL|     default:  ((void)0) ;  do {  do { } while (0) ;  do { if (0) { _force_has_format_string("impossible to reach"); } } while (0) ;  do { } while (0) ;  do { } 
++36     |     }
++37     | }

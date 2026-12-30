@@ -1,0 +1,5 @@
+fn sqlite3GetToken calls=6000000 conf=0.7
+loop sqlite3GetToken +9 trip=0.2 conf=0.3
+loop sqlite3GetToken +125 trip=9 conf=0.4
+loop sqlite3GetToken +170 trip=5 conf=0.3
+loop sqlite3GetToken +208 trip=4 conf=0.4

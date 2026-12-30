@@ -1,0 +1,48 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `lua_settop` in lapi.c (preprocessed, comments removed).
+Called from: add_value, addreturn, addtoclib, auxresume, auxsort, checkclib, checktab, createmeta, createmetatable, db_debug
+Calls: luaF_close
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  extern  void lua_settop (lua_State *L, int idx) {
++1      |   CallInfo *ci;
++2      |   StkId func, newtop;
++3      |   ptrdiff_t diff;
++4      |    ((void) 0) ;
++5      |   ci = L->ci;
++6      |   func = ci->func.p;
++7     I|   if (idx >= 0) {
++8      |       ((void)L,  ((void)0) )  ;
++9      |     diff = ((func + 1) + idx) - L->top.p;
++10    L|     for (; diff > 0; diff--)
++11     |         (((&(L->top.p++)->val))->tt_=(  (( 0 ) | ((0) << 4))  ))  ;
++12     |   }
++13     |   else {
++14     |       ((void)L,  ((void)0) )  ;
++15     |     diff = idx + 1;
++16     |   }
++17     |     ((void)L,  ((void)0) )  ;
++18     |   newtop = L->top.p + diff;
++19    I|   if (diff < 0 && L->tbclist.p >= newtop) {
++20     |      ((void)0) ;
++21     |     newtop = luaF_close(L, newtop,  (-1) , 0);
++22     |   }
++23     |   L->top.p = newtop;
++24     |    ((void) 0) ;
++25     | }

@@ -1,0 +1,88 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_decodeSeqHeaders` in zstd_decompress_block.c (preprocessed, comments removed).
+Called from: ZSTD_decompressBlock_internal
+Calls: ERR_isError, MEM_readLE16, ZSTD_DCtx_get_bmi2, ZSTD_buildSeqTable, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     const BYTE* const istart = (const BYTE*)src;
++2      |     const BYTE* const iend = istart + srcSize;
++3      |     const BYTE* ip = istart;
++4      |     int nbSeq;
++5     L|      do { } while (0) ;
++6    IL|      do { if (srcSize <  1 ) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; return  
++7      |     nbSeq = *ip++;
++8     I|     if (nbSeq > 0x7F) {
++9     I|         if (nbSeq == 0xFF) {
++10   IL|              do { if (ip+2 > iend) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; re
++11     |             nbSeq = MEM_readLE16(ip) +  0x7F00 ;
++12     |             ip+=2;
++13     |         } else {
++14   IL|              do { if (ip >= iend) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; ret
++15     |             nbSeq = ((nbSeq-0x80)<<8) + *ip++;
++16     |         }
++17     |     }
++18     |     *nbSeqPtr = nbSeq;
++19    I|     if (nbSeq == 0) {
++20   IL|          do { if (ip != iend) {  do { } while (0) ;  do { if (0) { _force_has_format_string("extraneous data present in the Sequences section"); } } while (0) ;
++21     | ;
++22     |         return (size_t)(ip - istart);
++23     |     }
++24   IL|      do { if (ip+1 > iend) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; return   (
++25   IL|      do { if (*ip & 3) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; return   ((siz
++26     |     {   symbolEncodingType_e const LLtype = (symbolEncodingType_e)(*ip >> 6);
++27     |         symbolEncodingType_e const OFtype = (symbolEncodingType_e)((*ip >> 4) & 3);
++28     |         symbolEncodingType_e const MLtype = (symbolEncodingType_e)((*ip >> 2) & 3);
++29     |         ip++;
++30     |         {   size_t const llhSize = ZSTD_buildSeqTable(dctx->entropy.LLTable, &dctx->LLTptr,
++31     |                                                       LLtype,  35 ,  9 ,
++32     |                                                       ip, iend-ip,
++33     |                                                       LL_base, LL_bits,
++34     |                                                       LL_defaultDTable, dctx->fseEntropy,
++35     |                                                       dctx->ddictIsCold, nbSeq,
++36     |                                                       dctx->workspace, sizeof(dctx->workspace),
++37     |                                                       ZSTD_DCtx_get_bmi2(dctx));
++38   IL|              do { if ( ERR_isError (llhSize)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_buildSeqTable failed"); } } while (0) ;  do { 
++39     |             ip += llhSize;
++40     |         }
++41     |         {   size_t const ofhSize = ZSTD_buildSeqTable(dctx->entropy.OFTable, &dctx->OFTptr,
++42     |                                                       OFtype,  31 ,  8 ,
++43     |                                                       ip, iend-ip,
++44     |                                                       OF_base, OF_bits,
++45     |                                                       OF_defaultDTable, dctx->fseEntropy,
++46     |                                                       dctx->ddictIsCold, nbSeq,
++47     |                                                       dctx->workspace, sizeof(dctx->workspace),
++48     |                                                       ZSTD_DCtx_get_bmi2(dctx));
++49   IL|              do { if ( ERR_isError (ofhSize)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_buildSeqTable failed"); } } while (0) ;  do { 
++50     |             ip += ofhSize;
++51     |         }
++52     |         {   size_t const mlhSize = ZSTD_buildSeqTable(dctx->entropy.MLTable, &dctx->MLTptr,
++53     |                                                       MLtype,  52 ,  9 ,
++54     |                                                       ip, iend-ip,
++55     |                                                       ML_base, ML_bits,
++56     |                                                       ML_defaultDTable, dctx->fseEntropy,
++57     |                                                       dctx->ddictIsCold, nbSeq,
++58     |                                                       dctx->workspace, sizeof(dctx->workspace),
++59     |                                                       ZSTD_DCtx_get_bmi2(dctx));
++60   IL|              do { if ( ERR_isError (mlhSize)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_buildSeqTable failed"); } } while (0) ;  do { 
++61     |             ip += mlhSize;
++62     |         }
++63     |     }
++64     |     return ip-istart;
++65     | }

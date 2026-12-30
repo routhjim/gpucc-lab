@@ -1,0 +1,114 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_mpi_div_mpi` in bignum.c (preprocessed, comments removed).
+Called from: mbedtls_mpi_div_int, mbedtls_mpi_mod_mpi, mbedtls_mpi_self_test, mbedtls_rsa_deduce_primes, mbedtls_rsa_deduce_private_exponent, mbedtls_rsa_gen_key
+Calls: mbedtls_int_div_int, mbedtls_mpi_add_mpi, mbedtls_mpi_bitlen, mbedtls_mpi_cmp_abs, mbedtls_mpi_cmp_int, mbedtls_mpi_cmp_mpi, mbedtls_mpi_copy, mbedtls_mpi_free, mbedtls_mpi_grow, mbedtls_mpi_init, mbedtls_mpi_lset, mbedtls_mpi_mul_int, mbedtls_mpi_shift_l, mbedtls_mpi_shift_r, mbedtls_mpi_sub_mpi, mbedtls_platform_zeroize
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2      |     size_t i, n, t, k;
++3      |     mbedtls_mpi X, Y, Z, T1, T2;
++4      |     mbedtls_mpi_uint TP2[3];
++5     L|      do { } while (0) ;
++6     L|      do { } while (0) ;
++7     I|     if (mbedtls_mpi_cmp_int(B, 0) == 0) {
++8      |         return  -0x000C ;
++9      |     }
++10     |     mbedtls_mpi_init(&X); mbedtls_mpi_init(&Y); mbedtls_mpi_init(&Z);
++11     |     mbedtls_mpi_init(&T1);
++12     |     T2.s = 1;
++13     |     T2.n = sizeof(TP2) / sizeof(*TP2);
++14     |     T2.p = TP2;
++15    I|     if (mbedtls_mpi_cmp_abs(A, B) < 0) {
++16    I|         if (Q !=  ((void *)0) ) {
++17   IL|              do { if ((ret = (mbedtls_mpi_lset(Q, 0))) != 0) goto cleanup; } while (0) ;
++18     |         }
++19    I|         if (R !=  ((void *)0) ) {
++20   IL|              do { if ((ret = (mbedtls_mpi_copy(R, A))) != 0) goto cleanup; } while (0) ;
++21     |         }
++22     |         return 0;
++23     |     }
++24   IL|      do { if ((ret = (mbedtls_mpi_copy(&X, A))) != 0) goto cleanup; } while (0) ;
++25   IL|      do { if ((ret = (mbedtls_mpi_copy(&Y, B))) != 0) goto cleanup; } while (0) ;
++26     |     X.s = Y.s = 1;
++27   IL|      do { if ((ret = (mbedtls_mpi_grow(&Z, A->n + 2))) != 0) goto cleanup; } while (0) ;
++28   IL|      do { if ((ret = (mbedtls_mpi_lset(&Z,  0))) != 0) goto cleanup; } while (0) ;
++29   IL|      do { if ((ret = (mbedtls_mpi_grow(&T1, A->n + 2))) != 0) goto cleanup; } while (0) ;
++30     |     k = mbedtls_mpi_bitlen(&Y) %  ( (sizeof(mbedtls_mpi_uint))  << 3) ;
++31    I|     if (k <  ( (sizeof(mbedtls_mpi_uint))  << 3)  - 1) {
++32     |         k =  ( (sizeof(mbedtls_mpi_uint))  << 3)  - 1 - k;
++33   IL|          do { if ((ret = (mbedtls_mpi_shift_l(&X, k))) != 0) goto cleanup; } while (0) ;
++34   IL|          do { if ((ret = (mbedtls_mpi_shift_l(&Y, k))) != 0) goto cleanup; } while (0) ;
++35     |     } else {
++36     |         k = 0;
++37     |     }
++38     |     n = X.n - 1;
++39     |     t = Y.n - 1;
++40   IL|      do { if ((ret = (mbedtls_mpi_shift_l(&Y,  ( (sizeof(mbedtls_mpi_uint))  << 3)  * (n - t)))) != 0) goto cleanup; } while (0) ;
++41    L|     while (mbedtls_mpi_cmp_mpi(&X, &Y) >= 0) {
++42     |         Z.p[n - t]++;
++43   IL|          do { if ((ret = (mbedtls_mpi_sub_mpi(&X, &X, &Y))) != 0) goto cleanup; } while (0) ;
++44     |     }
++45   IL|      do { if ((ret = (mbedtls_mpi_shift_r(&Y,  ( (sizeof(mbedtls_mpi_uint))  << 3)  * (n - t)))) != 0) goto cleanup; } while (0) ;
++46    L|     for (i = n; i > t; i--) {
++47    I|         if (X.p[i] >= Y.p[t]) {
++48     |             Z.p[i - t - 1] = ~(mbedtls_mpi_uint) 0u;
++49     |         } else {
++50     |             Z.p[i - t - 1] = mbedtls_int_div_int(X.p[i], X.p[i - 1],
++51     |                                                  Y.p[t],  ((void *)0) );
++52     |         }
++53     |         T2.p[0] = (i < 2) ? 0 : X.p[i - 2];
++54     |         T2.p[1] = (i < 1) ? 0 : X.p[i - 1];
++55     |         T2.p[2] = X.p[i];
++56     |         Z.p[i - t - 1]++;
++57    L|         do {
++58     |             Z.p[i - t - 1]--;
++59   IL|              do { if ((ret = (mbedtls_mpi_lset(&T1, 0))) != 0) goto cleanup; } while (0) ;
++60     |             T1.p[0] = (t < 1) ? 0 : Y.p[t - 1];
++61     |             T1.p[1] = Y.p[t];
++62   IL|              do { if ((ret = (mbedtls_mpi_mul_int(&T1, &T1, Z.p[i - t - 1]))) != 0) goto cleanup; } while (0) ;
++63     |         } while (mbedtls_mpi_cmp_mpi(&T1, &T2) > 0);
++64   IL|          do { if ((ret = (mbedtls_mpi_mul_int(&T1, &Y, Z.p[i - t - 1]))) != 0) goto cleanup; } while (0) ;
++65   IL|          do { if ((ret = (mbedtls_mpi_shift_l(&T1,   ( (sizeof(mbedtls_mpi_uint))  << 3)  * (i - t - 1)))) != 0) goto cleanup; } while (0) ;
++66   IL|          do { if ((ret = (mbedtls_mpi_sub_mpi(&X, &X, &T1))) != 0) goto cleanup; } while (0) ;
++67    I|         if (mbedtls_mpi_cmp_int(&X, 0) < 0) {
++68   IL|              do { if ((ret = (mbedtls_mpi_copy(&T1, &Y))) != 0) goto cleanup; } while (0) ;
++69   IL|              do { if ((ret = (mbedtls_mpi_shift_l(&T1,  ( (sizeof(mbedtls_mpi_uint))  << 3)  * (i - t - 1)))) != 0) goto cleanup; } while (0) ;
++70   IL|              do { if ((ret = (mbedtls_mpi_add_mpi(&X, &X, &T1))) != 0) goto cleanup; } while (0) ;
++71     |             Z.p[i - t - 1]--;
++72     |         }
++73     |     }
++74    I|     if (Q !=  ((void *)0) ) {
++75   IL|          do { if ((ret = (mbedtls_mpi_copy(Q, &Z))) != 0) goto cleanup; } while (0) ;
++76     |         Q->s = A->s * B->s;
++77     |     }
++78    I|     if (R !=  ((void *)0) ) {
++79   IL|          do { if ((ret = (mbedtls_mpi_shift_r(&X, k))) != 0) goto cleanup; } while (0) ;
++80     |         X.s = A->s;
++81   IL|          do { if ((ret = (mbedtls_mpi_copy(R, &X))) != 0) goto cleanup; } while (0) ;
++82    I|         if (mbedtls_mpi_cmp_int(R, 0) == 0) {
++83     |             R->s = 1;
++84     |         }
++85     |     }
++86     | cleanup:
++87     |     mbedtls_mpi_free(&X); mbedtls_mpi_free(&Y); mbedtls_mpi_free(&Z);
++88     |     mbedtls_mpi_free(&T1);
++89     |     mbedtls_platform_zeroize(TP2, sizeof(TP2));
++90     |     return ret;
++91     | }

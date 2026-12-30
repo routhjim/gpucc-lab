@@ -1,0 +1,3 @@
+fn insertCell calls=300000 conf=0.6
+if insertCell +14 p=0.006 conf=0.5
+if insertCell +48 p=0.0 conf=0.7

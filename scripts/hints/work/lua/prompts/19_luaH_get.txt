@@ -1,0 +1,36 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `luaH_get` in ltable.c (preprocessed, comments removed).
+Called from: addk, luaH_set, luaV_execute, luaV_finishget, luaV_finishset, lua_gettable, lua_rawget, lua_rawgetp, lua_settable
+Calls: getgeneric, luaH_getint, luaH_getshortstr, luaV_flttointeger
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | const TValue *luaH_get (Table *t, const TValue *key) {
++1      |   switch (  (( ((key)->tt_) ) & 0x3F)  ) {
++2      |     case   (( 4 ) | ((0) << 4))  : return luaH_getshortstr(t,   (  (&((  ((union GCUnion *)((((key)->value_) .gc)))  )->ts))  )  );
++3      |     case   (( 3 ) | ((0) << 4))  : return luaH_getint(t,   ( ((key)->value_) .i)  );
++4      |     case   (( 0 ) | ((0) << 4))  : return &absentkey;
++5      |     case   (( 3 ) | ((1) << 4))  : {
++6      |       lua_Integer k;
++7     I|       if (luaV_flttointeger(  ( ((key)->value_) .n)  , &k, F2Ieq))
++8      |         return luaH_getint(t, k);
++9      |     }
++10     |     default:
++11     |       return getgeneric(t, key, 0);
++12     |   }
++13     | }

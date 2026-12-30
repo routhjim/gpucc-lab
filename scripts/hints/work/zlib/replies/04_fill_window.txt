@@ -1,0 +1,8 @@
+fn fill_window calls=2700 conf=0.5
+loop fill_window +5 trip=1 conf=0.7
+if fill_window +14 p=0.9 conf=0.5
+if fill_window +19 p=0.01
+if fill_window +24 p=0.01 conf=0.6
+if fill_window +28 p=0.99
+loop fill_window +32 trip=0.1 conf=0.4
+if fill_window +43 p=0.3 conf=0.3

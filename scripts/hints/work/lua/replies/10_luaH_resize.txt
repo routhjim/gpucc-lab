@@ -1,0 +1,4 @@
+fn luaH_resize calls=60 conf=0.5
+if luaH_resize +6 p=0.02 conf=0.5
+if luaH_resize +17 p=0.0
+loop luaH_resize +24 trip=1 conf=0.3

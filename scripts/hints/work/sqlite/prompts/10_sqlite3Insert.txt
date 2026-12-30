@@ -1,0 +1,150 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3Insert` in sqlite3.c (preprocessed, comments removed).
+Called from: codeTriggerProgram, yy_reduce
+Calls: autoIncBegin, autoIncStep, memset, readsTable, sqlite3AuthCheck, sqlite3AutoincrementEnd, sqlite3BeginWriteOperation, sqlite3CodeChangeCount, sqlite3CodeRowTrigger, sqlite3ColumnExpr, sqlite3CompleteInsertion, sqlite3ComputeGeneratedColumns, sqlite3DbMallocRawNN, sqlite3DbNNFreeNN, sqlite3ErrorMsg, sqlite3ExprCode, sqlite3ExprCodeFactorable, sqlite3ExprCodeTarget, sqlite3ExprListDelete, sqlite3FkCheck, sqlite3GenerateConstraintChecks, sqlite3GetTempRange, sqlite3GetTempReg, sqlite3GetVTable, sqlite3GetVdbe
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   sqlite3 *db;
++2      |   Table *pTab;
++3      |   int i, j;
++4      |   Vdbe *v;
++5      |   Index *pIdx;
++6      |   int nColumn;
++7      |   int nHidden = 0;
++8      |   int iDataCur = 0;
++9      |   int iIdxCur = 0;
++10     |   int ipkColumn = -1;
++11     |   int endOfLoop;
++12     |   int srcTab = 0;
++13     |   int addrInsTop = 0;
++14     |   int addrCont = 0;
++15     |   SelectDest dest;
++16     |   int iDb;
++17     |   u8 useTempTable = 0;
++18     |   u8 appendFlag = 0;
++19     |   u8 withoutRowid;
++20     |   u8 bIdListInOrder;
++21     |   ExprList *pList = 0;
++22     |   int iRegStore;
++23     |   int regFromSelect = 0;
++24     |   int regAutoinc = 0;
++25     |   int regRowCount = 0;
++26     |   int regIns;
++27     |   int regRowid;
++28     |   int regData;
++29     |   int *aRegIdx = 0;
++30     |   int isView;
++31     |   Trigger *pTrigger;
++32     |   int tmask;
++33     |   db = pParse->db;
++34     |    ( (void)  (0)) ;
++35    I|   if( pParse->nErr ){
++36     |     goto insert_cleanup;
++37     |   }
++38     |    ( (void)  (0)) ;
++39     |   dest.iSDParm = 0;
++40    I|   if( pSelect && (pSelect->selFlags &  0x0000200 )!=0 && pSelect->pPrior==0 ){
++41     |     pList = pSelect->pEList;
++42     |     pSelect->pEList = 0;
++43     |     sqlite3SelectDelete(db, pSelect);
++44     |     pSelect = 0;
++45     |   }
++46     |    ( (void)  (0)) ;
++47     |   pTab = sqlite3SrcListLookup(pParse, pTabList);
++48    I|   if( pTab==0 ){
++49     |     goto insert_cleanup;
++50     |   }
++51     |   iDb = sqlite3SchemaToIndex(db, pTab->pSchema);
++52     |    ( (void)  (0)) ;
++53    I|   if( sqlite3AuthCheck(pParse,  18 , pTab->zName, 0,
++54     |                        db->aDb[iDb].zDbSName) ){
++55     |     goto insert_cleanup;
++56     |   }
++57     |   withoutRowid = ! (((pTab)->tabFlags &  0x00000080 )==0) ;
++58     |   pTrigger = sqlite3TriggersExist(pParse, pTab,  128 , 0, &tmask);
++59     |   isView =  ((pTab)->eTabType== 2 ) ;
++60     |    ( (void)  (0)) ;
++61    I|   if( sqlite3ViewGetColumnNames(pParse, pTab) ){
++62     |     goto insert_cleanup;
++63     |   }
++64    I|   if( sqlite3IsReadOnly(pParse, pTab, pTrigger) ){
++65     |     goto insert_cleanup;
++66     |   }
++67     |   v = sqlite3GetVdbe(pParse);
++68    I|   if( v==0 ) goto insert_cleanup;
++69    I|   if( pParse->nested==0 ) sqlite3VdbeCountChanges(v);
++70     |   sqlite3BeginWriteOperation(pParse, pSelect || pTrigger, iDb);
++71    I|   if( pColumn==0
++72     |    && pSelect!=0
++73     |    && pTrigger==0
++74     |    && xferOptimization(pParse, pTab, pSelect, onError, iDb)
++75     |   ){
++76     |      ( (void)  (0)) ;
++77     |      ( (void)  (0)) ;
++78     |     goto insert_end;
++79     |   }
++80     |   regAutoinc = autoIncBegin(pParse, iDb, pTab);
++81     |   regRowid = regIns = pParse->nMem+1;
++82     |   pParse->nMem += pTab->nCol + 1;
++83    I|   if(  ((pTab)->eTabType== 1 )  ){
++84     |     regRowid++;
++85     |     pParse->nMem++;
++86     |   }
++87     |   regData = regRowid+1;
++88     |   bIdListInOrder = (pTab->tabFlags & ( 0x00000400 | 0x00000040 ))==0;
++89    I|   if( pColumn ){
++90     |      ( (void)  (0)) ;
++91     |     pColumn->eU4 =  1 ;
++92    L|     for(i=0; i<pColumn->nId; i++){
++93     |       pColumn->a[i].u4.idx = -1;
++94     |     }
++95    L|     for(i=0; i<pColumn->nId; i++){
++96    L|       for(j=0; j<pTab->nCol; j++){
++97    I|         if( sqlite3StrICmp(pColumn->a[i].zName, pTab->aCol[j].zCnName)==0 ){
++98     |           pColumn->a[i].u4.idx = j;
++99    I|           if( i!=j ) bIdListInOrder = 0;
++100   I|           if( j==pTab->iPKey ){
++101    |             ipkColumn = i;   ( (void)  (0)) ;
++102    |           }
++103   I|           if( pTab->aCol[j].colFlags & ( 0x0040 | 0x0020 ) ){
++104    |             sqlite3ErrorMsg(pParse,
++105    |                "cannot INSERT into generated column \"%s\"",
++106    |                pTab->aCol[j].zCnName);
++107    |             goto insert_cleanup;
++108    |           }
++109    |           break;
++110    |         }
++111    |       }
++112   I|       if( j>=pTab->nCol ){
++113   I|         if( sqlite3IsRowid(pColumn->a[i].zName) && !withoutRowid ){
++114    |           ipkColumn = i;
++115    |           bIdListInOrder = 0;
++116    |         }else{
++117    |           sqlite3ErrorMsg(pParse, "table %S has no column named %s",
++118    |               pTabList->a, pColumn->a[i].zName);
++119    |           pParse->checkSchema = 1;
+... (359 more lines not shown; loops on them:
++204   L| for(i=ipkColumn-1; i>=0; i--){
++216   L| for(i=0; i<pTab->nCol; i++){
++247   L| for(i=0, pIdx=pTab->pIndex; i<nIdx; pIdx=pIdx->pNext, i++){
++270   L| do{
++296   L| for(i=0; i<pTab->nCol; i++, iRegStore++){
++323   L| for(j=0; j<pColumn->nId && pColumn->a[j].u4.idx!=i; j++){}
+)

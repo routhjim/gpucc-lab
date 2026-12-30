@@ -1,0 +1,2 @@
+fn mbedtls_platform_zeroize calls=2 conf=0.5
+if mbedtls_platform_zeroize +2 p=1.0

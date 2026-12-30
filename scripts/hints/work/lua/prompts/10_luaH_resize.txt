@@ -1,0 +1,51 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `luaH_resize` in ltable.c (preprocessed, comments removed).
+Called from: init_registry, luaH_resizearray, luaV_execute, lua_createtable, rehash
+Calls: exchangehashpart, freehash, luaD_throw, luaH_setint, luaM_realloc_, reinsert, setlimittosize, setnodevector
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |                                           unsigned int nhsize) {
++1      |   unsigned int i;
++2      |   Table newt;
++3      |   unsigned int oldasize = setlimittosize(t);
++4      |   TValue *newarray;
++5      |   setnodevector(L, &newt, nhsize);
++6     I|   if (newasize < oldasize) {
++7      |     t->alimit = newasize;
++8      |     exchangehashpart(t, &newt);
++9     L|     for (i = newasize; i < oldasize; i++) {
++10    I|       if (!   ( ( (( (((&t->array[i]))->tt_) ) & 0x0F) )  == ( 0 ))   )
++11     |         luaH_setint(L, t, i + 1, &t->array[i]);
++12     |     }
++13     |     t->alimit = oldasize;
++14     |     exchangehashpart(t, &newt);
++15     |   }
++16     |   newarray =  ( ((TValue *)(luaM_realloc_(L, t->array,   ((size_t)((oldasize)))   * sizeof(TValue),   ((size_t)((newasize)))   * sizeof(TValue)))) ) ;
++17    I|   if ( (newarray ==  ((void *)0)  && newasize > 0) ) {
++18     |     freehash(L, &newt);
++19     |      luaD_throw(L,  4 ) ;
++20     |   }
++21     |   exchangehashpart(t, &newt);
++22     |   t->array = newarray;
++23     |   t->alimit = newasize;
++24    L|   for (i = oldasize; i < newasize; i++)
++25     |        ((&t->array[i])->tt_=(  (( 0 ) | ((1) << 4))  ))  ;
++26     |   reinsert(L, &newt, t);
++27     |   freehash(L, &newt);
++28     | }

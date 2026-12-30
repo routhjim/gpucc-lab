@@ -1,0 +1,104 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_decompressFrame` in zstd_decompress.c (preprocessed, comments removed).
+Called from: ZSTD_decompressMultiFrame
+Calls: ERR_isError, MEM_readLE32, ZSTD_DCtx_trace_end, ZSTD_XXH64_digest, ZSTD_XXH64_update, ZSTD_copyRawBlock, ZSTD_decodeFrameHeader, ZSTD_decompressBlock_internal, ZSTD_frameHeaderSize_internal, ZSTD_getcBlockSize, ZSTD_setRleBlock, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     const BYTE* const istart = (const BYTE*)(*srcPtr);
++2      |     const BYTE* ip = istart;
++3      |     BYTE* const ostart = (BYTE*)dst;
++4      |     BYTE* const oend = dstCapacity != 0 ? ostart + dstCapacity : ostart;
++5      |     BYTE* op = ostart;
++6      |     size_t remainingSrcSize = *srcSizePtr;
++7     L|      do { } while (0) ;
++8    IL|      do { if (remainingSrcSize <  ((dctx->format) == ZSTD_f_zstd1 ? 6 : 2) +ZSTD_blockHeaderSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(
++9      | ;
++10     |     {   size_t const frameHeaderSize = ZSTD_frameHeaderSize_internal(
++11     |                 ip,  ((dctx->format) == ZSTD_f_zstd1 ? 5 : 1) , dctx->format);
++12    I|         if ( ERR_isError (frameHeaderSize)) return frameHeaderSize;
++13   IL|          do { if (remainingSrcSize < frameHeaderSize+ZSTD_blockHeaderSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  d
++14     | ;
++15   IL|          do { size_t const err_code = (ZSTD_decodeFrameHeader(dctx, ip, frameHeaderSize)); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _forc
++16     |         ip += frameHeaderSize; remainingSrcSize -= frameHeaderSize;
++17     |     }
++18    I|     if (dctx->maxBlockSizeParam != 0)
++19     |         dctx->fParams.blockSizeMax =  ((dctx->fParams.blockSizeMax)<((unsigned)dctx->maxBlockSizeParam) ? (dctx->fParams.blockSizeMax) : ((unsigned)dctx->maxBlo
++20    L|     while (1) {
++21     |         BYTE* oBlockEnd = oend;
++22     |         size_t decodedSize;
++23     |         blockProperties_t blockProperties;
++24     |         size_t const cBlockSize = ZSTD_getcBlockSize(ip, remainingSrcSize, &blockProperties);
++25    I|         if ( ERR_isError (cBlockSize)) return cBlockSize;
++26     |         ip += ZSTD_blockHeaderSize;
++27     |         remainingSrcSize -= ZSTD_blockHeaderSize;
++28   IL|          do { if (cBlockSize > remainingSrcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } 
++29    I|         if (ip >= op && ip < oBlockEnd) {
++30     |             oBlockEnd = op + (ip - op);
++31     |         }
++32     |         switch(blockProperties.blockType)
++33     |         {
++34     |         case bt_compressed:
++35     |              ((void)0) ;
++36     |             decodedSize = ZSTD_decompressBlock_internal(dctx, op, (size_t)(oBlockEnd-op), ip, cBlockSize, not_streaming);
++37     |             break;
++38     |         case bt_raw :
++39     |             decodedSize = ZSTD_copyRawBlock(op, (size_t)(oend-op), ip, cBlockSize);
++40     |             break;
++41     |         case bt_rle :
++42     |             decodedSize = ZSTD_setRleBlock(op, (size_t)(oBlockEnd-op), *ip, blockProperties.origSize);
++43     |             break;
++44     |         case bt_reserved :
++45     |         default:
++46   IL|              do {  do { } while (0) ;  do { if (0) { _force_has_format_string("invalid block type"); } } while (0) ;  do { } while (0) ;  do { } while (0) ; ret
++47     |         }
++48   IL|          do { size_t const err_code = (decodedSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("Block decompressi
++49    L|          do { } while (0) ;
++50    I|         if (dctx->validateChecksum) {
++51     |                ZSTD_XXH64_update   (&dctx->xxhState, op, decodedSize);
++52     |         }
++53    I|         if (decodedSize)   {
++54     |             op += decodedSize;
++55     |         }
++56     |          ((void)0) ;
++57     |         ip += cBlockSize;
++58     |         remainingSrcSize -= cBlockSize;
++59    I|         if (blockProperties.lastBlock) break;
++60     |     }
++61    I|     if (dctx->fParams.frameContentSize !=  (0ULL - 1) ) {
++62   IL|          do { if ((U64)(op-ostart) != dctx->fParams.frameContentSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { }
++63     | ;
++64     |     }
++65    I|     if (dctx->fParams.checksumFlag) {
++66   IL|          do { if (remainingSrcSize<4) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ;
++67    I|         if (!dctx->forceIgnoreChecksum) {
++68     |             U32 const checkCalc = (U32)   ZSTD_XXH64_digest   (&dctx->xxhState);
++69     |             U32 checkRead;
++70     |             checkRead = MEM_readLE32(ip);
++71   IL|              do { if (checkRead != checkCalc) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } whi
++72     |         }
++73     |         ip += 4;
++74     |         remainingSrcSize -= 4;
++75     |     }
++76     |     ZSTD_DCtx_trace_end(dctx, (U64)(op-ostart), (U64)(ip-istart),   0);
++77    L|      do { } while (0) ;
++78     |     *srcPtr = ip;
++79     |     *srcSizePtr = remainingSrcSize;
++80     |     return (size_t)(op-ostart);
++81     | }

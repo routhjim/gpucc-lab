@@ -1,0 +1,41 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `computesizes` in ltable.c (preprocessed, comments removed).
+Called from: rehash
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static unsigned int computesizes (unsigned int nums[], unsigned int *pna) {
++1      |   int i;
++2      |   unsigned int twotoi;
++3      |   unsigned int a = 0;
++4      |   unsigned int na = 0;
++5      |   unsigned int optimal = 0;
++6     L|   for (i = 0, twotoi = 1;
++7      |        twotoi > 0 && *pna > twotoi / 2;
++8      |        i++, twotoi *= 2) {
++9      |     a += nums[i];
++10    I|     if (a > twotoi/2) {
++11     |       optimal = twotoi;
++12     |       na = a;
++13     |     }
++14     |   }
++15     |    ((void)0) ;
++16     |   *pna = na;
++17     |   return optimal;
++18     | }

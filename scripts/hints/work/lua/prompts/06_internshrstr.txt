@@ -1,0 +1,48 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `internshrstr` in lstring.c (preprocessed, comments removed).
+Called from: luaS_newlstr
+Calls: createstrobj, growstrtab, luaS_hash, memcmp, memcpy
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static TString *internshrstr (lua_State *L, const char *str, size_t l) {
++1      |   TString *ts;
++2      |   global_State *g =  (L->l_G) ;
++3      |   stringtable *tb = &g->strt;
++4      |   unsigned int h = luaS_hash(str, l, g->seed);
++5      |   TString **list = &tb->hash[ ( ((  ((int)(((h) & ((tb->size)-1))))  )) ) ];
++6      |    ((void)0) ;
++7     L|   for (ts = *list; ts !=  ((void *)0) ; ts = ts->u.hnext) {
++8     I|     if (l == ts->shrlen && (memcmp(str,   ((ts)->contents)  , l * sizeof(char)) == 0)) {
++9     I|       if (  (((ts)->marked) & ( ((g)->currentwhite ^   ( (1<<(3))  |  (1<<(4)) )  ) ))  )
++10     |          ((ts)->marked ^=   ( (1<<(3))  |  (1<<(4)) )  ) ;
++11     |       return ts;
++12     |     }
++13     |   }
++14    I|   if (tb->nuse >= tb->size) {
++15     |     growstrtab(L, tb);
++16     |     list = &tb->hash[ ( ((  ((int)(((h) & ((tb->size)-1))))  )) ) ];
++17     |   }
++18     |   ts = createstrobj(L, l,   (( 4 ) | ((0) << 4))  , h);
++19     |   ts->shrlen =   ((lu_byte)((l)))  ;
++20     |   memcpy(  ((ts)->contents)  , str, l * sizeof(char));
++21     |   ts->u.hnext = *list;
++22     |   *list = ts;
++23     |   tb->nuse++;
++24     |   return ts;
++25     | }

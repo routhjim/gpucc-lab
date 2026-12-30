@@ -1,0 +1,171 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Below are the 150 functions a static ranking (loop nests, position in the call graph)
+puts first, of 1671 in the program. For every function you expect to matter give its call count
+(also functions of this program that are not listed); name the ones that will not run at all with `cold`.
+The functions you give the highest counts are shown to you next, one by one.
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+bignum.c: mbedtls_mpi_inv_mod  lines=67 loops=36 called_from=dhm_update_blinding,ecdsa_sign_restartable,ecdsa_verify_restartable,ecp_normalize_jac,ecp_normalize_jac_many,ecp_normalize_mxz
+ecp.c: ecp_modp  lines=19 loops=5 called_from=mbedtls_mpi_mul_mod
+bignum.c: mbedtls_mpi_gcd  lines=37 loops=14 called_from=mbedtls_mpi_inv_mod,mbedtls_mpi_self_test,mbedtls_rsa_deduce_primes,mbedtls_rsa_deduce_private_exponent,mbedtls_rsa_gen_key
+ecp.c: ecp_double_jac  lines=42 loops=32 called_from=ecp_add_mixed,ecp_mul_comb_core,ecp_precompute_comb
+ecp.c: ecp_normalize_jac_many  lines=45 loops=16 called_from=ecp_precompute_comb
+bignum.c: mbedtls_mpi_div_mpi  lines=92 loops=28 called_from=mbedtls_mpi_div_int,mbedtls_mpi_mod_mpi,mbedtls_mpi_self_test,mbedtls_rsa_deduce_primes,mbedtls_rsa_deduce_private_exponent,mbedtls_rsa_gen_key
+ecp.c: ecp_add_mixed  lines=51 loops=22 called_from=ecp_mul_comb_core,ecp_precompute_comb,mbedtls_ecp_muladd_restartable
+ecp.c: ecp_precompute_comb  lines=39 loops=11 called_from=ecp_mul_comb
+bignum.c: mbedtls_mpi_lsb  lines=12 loops=3 called_from=mbedtls_mpi_gcd,mbedtls_rsa_deduce_primes,mpi_miller_rabin
+ecp.c: ecp_select_comb  lines=12 loops=4 called_from=ecp_mul_comb_core
+ecp.c: mbedtls_mpi_mul_mod  lines=7 loops=3 called_from=ecp_add_mixed,ecp_check_pubkey_sw,ecp_double_add_mxz,ecp_double_jac,ecp_normalize_jac,ecp_normalize_jac_many
+ecp.c: mbedtls_mpi_sub_mod  lines=7 loops=3 called_from=ecp_add_mixed,ecp_double_add_mxz,ecp_double_jac
+ecp.c: mbedtls_mpi_add_mod  lines=7 loops=3 called_from=ecp_check_pubkey_sw,ecp_double_add_mxz,ecp_double_jac
+ecp.c: mbedtls_mpi_shift_l_mod  lines=7 loops=3 called_from=ecp_add_mixed,ecp_double_jac
+ecp.c: ecp_mul_comb_core  lines=26 loops=7 called_from=ecp_mul_comb_after_precomp
+ripemd160.c: mbedtls_internal_ripemd160_process  lines=114 loops=240 called_from=mbedtls_md_process,mbedtls_ripemd160_process,mbedtls_ripemd160_update_ret
+ecp.c: ecp_mul_mxz  lines=44 loops=16 called_from=mbedtls_ecp_mul_restartable
+sha256.c: mbedtls_internal_sha256_process  lines=56 loops=23 called_from=mbedtls_md_process,mbedtls_sha256_finish_ret,mbedtls_sha256_process,mbedtls_sha256_update_ret
+ecp.c: ecp_double_add_mxz  lines=30 loops=18 called_from=ecp_mul_mxz
+ecp.c: ecp_comb_recode_core  lines=20 loops=3 called_from=ecp_comb_recode_scalar
+ecp.c: mbedtls_ecp_copy  lines=10 loops=5 called_from=ecdh_get_params_internal,ecp_add_mixed,ecp_mul_mxz,ecp_precompute_comb,mbedtls_ecdsa_from_keypair,mbedtls_ecp_mul_shortcuts
+ecp.c: ecp_randomize_jac  lines=17 loops=6 called_from=ecp_mul_comb_after_precomp,ecp_mul_comb_core
+bignum.c: mbedtls_mpi_random  lines=32 loops=8 called_from=dhm_random_below,ecp_randomize_jac,ecp_randomize_mxz,mbedtls_ecp_gen_privkey_sw
+ecp.c: mbedtls_ecp_set_zero  lines=9 loops=4 called_from=ecp_add_mixed,mbedtls_ecp_mul_shortcuts,mbedtls_ecp_point_read_binary
+ecp.c: ecp_check_pubkey_sw  lines=26 loops=8 called_from=mbedtls_ecp_check_pubkey
+ecp.c: ecp_normalize_jac  lines=17 loops=6 called_from=ecp_mul_comb_after_precomp,ecp_normalize_jac_many,mbedtls_ecp_muladd_restartable
+constant_time.c: mbedtls_mpi_safe_cond_assign  lines=16 loops=4 called_from=ecp_comb_recode_scalar,ecp_safe_invert_jac,ecp_select_comb,mpi_select
+bignum.c: mbedtls_mpi_mod_mpi  lines=18 loops=8 called_from=dhm_update_blinding,ecdsa_sign_restartable,ecdsa_verify_restartable,ecp_modp,mbedtls_dhm_calc_secret,mbedtls_mpi_exp_mod
+constant_time.c: mbedtls_mpi_safe_cond_swap  lines=24 loops=5 called_from=ecp_mul_mxz
+ecp.c: ecp_check_bad_points_mx  lines=32 loops=4 called_from=ecp_check_pubkey_mx
+ecdsa.c: ecdsa_sign_restartable  lines=55 loops=15 called_from=ecdsa_sign_det_restartable,mbedtls_ecdsa_sign
+ecp.c: ecp_safe_invert_jac  lines=12 loops=2 called_from=ecp_mul_comb_after_precomp,ecp_select_comb
+sha512.c: mbedtls_internal_sha512_process  lines=43 loops=15 called_from=mbedtls_md_process,mbedtls_sha512_finish_ret,mbedtls_sha512_process,mbedtls_sha512_update_ret
+bignum.c: mbedtls_mpi_shrink  lines=31 loops=2 called_from=ecp_normalize_jac_many,mbedtls_mpi_get_mont_r2_unsafe
+ecp.c: ecp_mul_comb_after_precomp  lines=20 loops=5 called_from=ecp_mul_comb
+bignum.c: mbedtls_mpi_exp_mod  lines=147 loops=29 called_from=dhm_make_common,dhm_update_blinding,mbedtls_dhm_calc_secret,mbedtls_mpi_self_test,mbedtls_rsa_deduce_primes,mbedtls_rsa_private
+ecp.c: ecp_comb_recode_scalar  lines=18 loops=3 called_from=ecp_mul_comb_after_precomp
+constant_time.c: mbedtls_mpi_lt_mpi_ct  lines=24 loops=4 called_from=mbedtls_mpi_random
+bignum.c: mpi_select  lines=11 loops=2 called_from=mbedtls_mpi_exp_mod
+rsa_internal.c: mbedtls_rsa_deduce_primes  lines=74 loops=14 called_from=mbedtls_rsa_complete
+ecp.c: ecp_mul_comb  lines=66 loops=5 called_from=mbedtls_ecp_mul_restartable
+sha1.c: mbedtls_internal_sha1_process  lines=115 loops=82 called_from=mbedtls_md_process,mbedtls_sha1_finish_ret,mbedtls_sha1_process,mbedtls_sha1_update_ret
+ecp.c: mbedtls_ecp_mul_restartable  lines=23 loops=8 called_from=ecdh_compute_shared_restartable,ecdh_gen_public_restartable,ecdsa_sign_restartable,mbedtls_ecp_mul,mbedtls_ecp_mul_shortcuts
+md5.c: mbedtls_internal_md5_process  lines=95 loops=64 called_from=mbedtls_md5_finish_ret,mbedtls_md5_process,mbedtls_md5_update_ret,mbedtls_md_process
+ecp.c: ecp_randomize_mxz  lines=14 loops=3 called_from=ecp_mul_mxz
+ecp.c: ecp_normalize_mxz  lines=8 loops=3 called_from=ecp_mul_mxz
+bignum.c: mpi_miller_rabin  lines=54 loops=12 called_from=mbedtls_mpi_gen_prime,mbedtls_mpi_is_prime_ext
+ecp.c: mbedtls_ecp_gen_privkey_mx  lines=16 loops=6 called_from=mbedtls_ecp_gen_privkey
+des.c: mbedtls_des3_crypt_ecb  lines=24 loops=11 called_from=des3_crypt_ecb_wrap,mbedtls_des3_crypt_cbc,mbedtls_des_self_test
+rsa.c: rsa_prepare_blinding  lines=32 loops=12 called_from=mbedtls_rsa_private
+bignum.c: mbedtls_mpi_fill_random  lines=13 loops=3 called_from=dhm_make_common,mbedtls_ecp_gen_privkey_mx,mbedtls_mpi_gen_prime,mbedtls_rsa_private,mpi_miller_rabin,rsa_prepare_blinding
+ccm.c: ccm_auth_crypt  lines=89 loops=14 called_from=mbedtls_ccm_star_auth_decrypt,mbedtls_ccm_star_encrypt_and_tag
+bignum.c: mbedtls_mpi_add_int  lines=11 loops=2 called_from=ecp_check_bad_points_mx,mbedtls_mpi_gen_prime,mbedtls_mpi_read_string,mbedtls_rsa_deduce_primes,mbedtls_rsa_gen_key
+bignum.c: mbedtls_mpi_sub_int  lines=11 loops=2 called_from=dhm_check_range,dhm_random_below,ecp_check_pubkey_sw,ecp_use_curve25519,ecp_use_curve448,mbedtls_rsa_deduce_crt
+constant_time.c: mbedtls_ct_mpi_uint_cond_assign  lines=7 loops=1 called_from=mbedtls_mpi_montmul,mbedtls_mpi_safe_cond_assign
+ctr_drbg.c: block_cipher_df  lines=75 loops=5 called_from=mbedtls_ctr_drbg_random_with_add,mbedtls_ctr_drbg_reseed_internal,mbedtls_ctr_drbg_update_ret
+ecp.c: mbedtls_ecp_gen_privkey  lines=12 loops=3 called_from=ecdh_gen_public_restartable,ecdsa_sign_restartable,mbedtls_ecp_gen_keypair_base
+des.c: mbedtls_des_crypt_ecb  lines=16 loops=5 called_from=des_crypt_ecb_wrap,mbedtls_des_crypt_cbc,mbedtls_des_self_test
+ecp.c: mbedtls_ecp_check_privkey  lines=24 loops=2 called_from=mbedtls_ecp_mul_restartable,mbedtls_ecp_read_key,pk_parse_key_sec1_der
+ecp.c: mbedtls_ecp_check_pubkey  lines=14 loops=2 called_from=mbedtls_ecp_mul_restartable,mbedtls_ecp_mul_shortcuts,mbedtls_psa_ecp_load_representation,pk_get_ecpubkey
+sha256.c: mbedtls_sha256_update_ret  lines=37 loops=3 called_from=mbedtls_md_update,mbedtls_psa_hash_update,mbedtls_sha256_ret,mbedtls_sha256_self_test,mbedtls_sha256_update,ssl_update_checksum_sha256
+aes.c: mbedtls_internal_aes_encrypt  lines=39 loops=4 called_from=mbedtls_aes_crypt_ecb,mbedtls_aes_encrypt
+aes.c: mbedtls_internal_aes_decrypt  lines=39 loops=4 called_from=mbedtls_aes_crypt_ecb,mbedtls_aes_decrypt
+sha256.c: mbedtls_sha256_ret  lines=20 loops=3 called_from=mbedtls_md,mbedtls_sha256
+ecp.c: mbedtls_ecp_mul_shortcuts  lines=22 loops=8 called_from=mbedtls_ecp_muladd_restartable
+bignum.c: mbedtls_mpi_add_abs  lines=39 loops=9 called_from=add_sub_mpi,ecp_mod_koblitz,ecp_mod_p255,ecp_mod_p521
+bignum.c: mbedtls_mpi_get_bit  lines=7 loops=1 called_from=ecp_comb_recode_core,ecp_comb_recode_scalar,ecp_mul_mxz,mbedtls_ecp_check_privkey,mbedtls_ecp_point_write_binary,mbedtls_mpi_gcd
+x509_crt.c: mbedtls_x509_crt_free  lines=67 loops=7 called_from=mbedtls_ssl_cache_set,mbedtls_ssl_parse_certificate,mbedtls_x509_self_test,ssl_clear_peer_cert,ssl_session_load,x509_crt_parse_der_core
+bignum.c: mbedtls_mpi_sub_abs  lines=38 loops=6 called_from=add_sub_mpi,ecp_double_jac,ecp_modp,ecp_mul_mxz,mbedtls_mpi_add_mod,mbedtls_mpi_gcd
+blowfish.c: mbedtls_blowfish_setkey  lines=43 loops=9 called_from=blowfish_setkey_wrap
+ecp.c: ecp_drbg_seed  lines=18 loops=1 called_from=ecp_mul_comb,ecp_mul_mxz
+bignum.c: mbedtls_mpi_read_binary  lines=16 loops=3 called_from=derive_mpi,dhm_read_bignum,ecp_use_curve25519,ecp_use_curve448,mbedtls_asn1_get_mpi,mbedtls_dhm_read_public
+sha256.c: mbedtls_sha256_finish_ret  lines=37 loops=2 called_from=mbedtls_md_finish,mbedtls_psa_hash_finish,mbedtls_sha256_finish,mbedtls_sha256_ret,mbedtls_sha256_self_test,ssl_calc_finished_tls_sha256
+bignum.c: mbedtls_mpi_cmp_mpi  lines=39 loops=5 called_from=derive_mpi,dhm_check_range,dhm_update_blinding,ecdsa_sign_restartable,ecdsa_verify_restartable,ecp_check_bad_points_mx
+md.c: mbedtls_md_setup  lines=37 loops=5 called_from=mbedtls_ct_hmac,mbedtls_hkdf_expand,mbedtls_hmac_drbg_seed,mbedtls_hmac_drbg_seed_buf,mbedtls_md_file,mbedtls_md_hmac
+sha256.c: mbedtls_sha256_starts_ret  lines=27 loops=2 called_from=mbedtls_md_starts,mbedtls_psa_hash_setup,mbedtls_sha256_ret,mbedtls_sha256_self_test,mbedtls_sha256_starts,mbedtls_ssl_reset_checksum
+bignum.c: mbedtls_mpi_mul_mpi  lines=45 loops=10 called_from=dhm_update_blinding,ecdsa_sign_restartable,ecdsa_verify_restartable,ecp_mod_koblitz,mbedtls_dhm_calc_secret,mbedtls_mpi_mul_mod
+ecp.c: mbedtls_ecp_muladd_restartable  lines=27 loops=10 called_from=ecdsa_verify_restartable,mbedtls_ecp_muladd
+rsa.c: mbedtls_rsa_private  lines=93 loops=26 called_from=mbedtls_rsa_rsaes_oaep_decrypt,mbedtls_rsa_rsaes_oaep_encrypt,mbedtls_rsa_rsaes_pkcs1_v15_decrypt,mbedtls_rsa_rsaes_pkcs1_v15_encrypt,mbedtls_rsa_rsassa_pkcs1_v15_sign,mbedtls_rsa_rsassa_pkcs1_v15_verify
+aes.c: mbedtls_aes_crypt_xts  lines=65 loops=11 called_from=aes_crypt_xts_wrap,mbedtls_aes_self_test
+x509_crt.c: x509_get_subject_alt_name  lines=63 loops=2 called_from=x509_get_crt_ext
+aes.c: mbedtls_aes_crypt_cbc  lines=47 loops=9 called_from=aes_crypt_cbc_wrap,mbedtls_aes_self_test,pem_aes_decrypt
+blowfish.c: mbedtls_blowfish_crypt_cbc  lines=38 loops=9 called_from=blowfish_crypt_cbc_wrap
+camellia.c: mbedtls_camellia_crypt_cbc  lines=38 loops=9 called_from=camellia_crypt_cbc_wrap,mbedtls_camellia_self_test
+gcm.c: mbedtls_gcm_starts  lines=59 loops=8 called_from=mbedtls_cipher_update_ad,mbedtls_gcm_crypt_and_tag,mbedtls_gcm_self_test
+bignum.c: mpi_mul_hlp  lines=32 loops=4 called_from=mbedtls_mpi_montmul,mbedtls_mpi_mul_int,mbedtls_mpi_mul_mpi
+bignum.c: mbedtls_mpi_copy  lines=31 loops=4 called_from=dhm_update_blinding,ecdh_compute_shared_restartable,ecdh_get_params_internal,ecp_add_mixed,ecp_check_bad_points_mx,ecp_comb_recode_scalar
+bignum.c: mbedtls_mpi_write_binary  lines=26 loops=4 called_from=ecdh_calc_secret_internal,ecdsa_sign_det_restartable,ecp_drbg_seed,mbedtls_asn1_write_mpi,mbedtls_dhm_calc_secret,mbedtls_dhm_make_params
+gcm.c: mbedtls_gcm_update  lines=46 loops=6 called_from=mbedtls_cipher_update,mbedtls_gcm_crypt_and_tag,mbedtls_gcm_self_test
+ssl_tls.c: tls1_prf  lines=130 loops=4 called_from=-
+camellia.c: mbedtls_camellia_setkey_enc  lines=67 loops=18 called_from=camellia_setkey_enc_wrap,mbedtls_camellia_self_test,mbedtls_camellia_setkey_dec
+des.c: mbedtls_des_crypt_cbc  lines=41 loops=4 called_from=des_crypt_cbc_wrap,mbedtls_des_self_test,pem_des_decrypt
+des.c: mbedtls_des3_crypt_cbc  lines=41 loops=4 called_from=des3_crypt_cbc_wrap,mbedtls_des_self_test,pem_des3_decrypt
+des.c: mbedtls_des_setkey_dec  lines=9 loops=3 called_from=des_setkey_dec_wrap,mbedtls_des_self_test,pem_des_decrypt
+bignum.c: mpi_fill_random_internal  lines=14 loops=1 called_from=mbedtls_mpi_fill_random,mbedtls_mpi_random
+bignum.c: mbedtls_mpi_cmp_int  lines=10 loops=1 called_from=asn1_get_nonzero_mpi,dhm_check_range,dhm_make_common,dhm_update_blinding,ecdsa_sign_restartable,ecdsa_verify_restartable
+aes.c: mbedtls_aes_crypt_ctr  lines=35 loops=8 called_from=aes_crypt_ctr_wrap,mbedtls_aes_self_test
+blowfish.c: mbedtls_blowfish_crypt_ctr  lines=30 loops=8 called_from=blowfish_crypt_ctr_wrap
+camellia.c: mbedtls_camellia_crypt_ctr  lines=30 loops=8 called_from=camellia_crypt_ctr_wrap,mbedtls_camellia_self_test
+bignum.c: add_sub_mpi  lines=22 loops=6 called_from=mbedtls_mpi_add_mpi,mbedtls_mpi_sub_mpi
+sha512.c: mbedtls_sha512_update_ret  lines=36 loops=3 called_from=entropy_update,mbedtls_entropy_func,mbedtls_md_update,mbedtls_psa_hash_update,mbedtls_sha512_ret,mbedtls_sha512_self_test
+bignum.c: mbedtls_mpi_mod_int  lines=35 loops=3 called_from=mbedtls_mpi_gen_prime,mpi_check_small_factors,mpi_write_hlp
+rsa.c: mbedtls_rsa_rsaes_pkcs1_v15_encrypt  lines=47 loops=7 called_from=mbedtls_rsa_pkcs1_encrypt
+chacha20.c: mbedtls_chacha20_update  lines=39 loops=7 called_from=chacha20_stream_wrap,mbedtls_chacha20_crypt,mbedtls_chachapoly_starts,mbedtls_chachapoly_update
+asn1write.c: mbedtls_asn1_write_mpi  lines=25 loops=3 called_from=ecdsa_signature_to_asn1,mbedtls_pk_write_key_der,mbedtls_x509write_crt_der,pk_write_rsa_pubkey
+sha512.c: mbedtls_sha512_ret  lines=20 loops=3 called_from=entropy_update,mbedtls_entropy_func,mbedtls_md,mbedtls_sha512
+ecdsa.c: derive_mpi  lines=14 loops=3 called_from=ecdsa_sign_det_restartable,ecdsa_sign_restartable,ecdsa_verify_restartable
+camellia.c: mbedtls_camellia_crypt_ecb  lines=50 loops=5 called_from=camellia_crypt_ecb_wrap,mbedtls_camellia_crypt_cbc,mbedtls_camellia_crypt_cfb128,mbedtls_camellia_crypt_ctr,mbedtls_camellia_self_test
+bignum.c: mbedtls_mpi_cmp_abs  lines=33 loops=5 called_from=add_sub_mpi,mbedtls_mpi_div_mpi
+bignum.c: mbedtls_mpi_shift_l  lines=31 loops=5 called_from=ecp_mod_p448,ecp_use_curve25519,ecp_use_curve448,mbedtls_mpi_div_mpi,mbedtls_mpi_gcd,mbedtls_mpi_get_mont_r2_unsafe
+x509.c: x509_date_is_valid  lines=28 loops=5 called_from=x509_parse_time
+bignum.c: mbedtls_mpi_mul_int  lines=17 loops=5 called_from=ecp_double_jac,ecp_mod_p255,mbedtls_mpi_div_mpi,mbedtls_mpi_read_string
+aes.c: mbedtls_aes_setkey_dec  lines=34 loops=4 called_from=aes_setkey_dec_wrap,mbedtls_aes_self_test,mbedtls_aes_xts_setkey_dec,pem_aes_decrypt
+ecp_curves.c: ecp_use_curve448  lines=27 loops=11 called_from=mbedtls_ecp_group_load
+entropy.c: mbedtls_entropy_func  lines=53 loops=3 called_from=mbedtls_entropy_self_test,mbedtls_entropy_write_seed_file
+x509.c: mbedtls_x509_get_name  lines=49 loops=3 called_from=mbedtls_x509_crl_parse_der,mbedtls_x509_csr_parse_der,x509_crt_parse_der_core
+gcm.c: gcm_gen_table  lines=38 loops=3 called_from=mbedtls_gcm_setkey
+ctr_drbg.c: ctr_drbg_update_internal  lines=31 loops=3 called_from=mbedtls_ctr_drbg_random_with_add,mbedtls_ctr_drbg_reseed_internal,mbedtls_ctr_drbg_update_ret
+bignum.c: mpi_uint_bigendian_to_host_c  lines=10 loops=1 called_from=mpi_uint_bigendian_to_host
+ecdsa.c: ecdsa_sign_det_restartable  lines=49 loops=4 called_from=mbedtls_ecdsa_sign_det,mbedtls_ecdsa_sign_det_ext,mbedtls_ecdsa_write_signature_restartable
+bignum.c: mbedtls_mpi_shift_r  lines=27 loops=4 called_from=derive_mpi,ecp_mod_koblitz,ecp_mod_p255,ecp_mod_p448,ecp_mod_p521,mbedtls_ecp_gen_privkey_mx
+ssl_tls.c: tls_prf_generic  lines=78 loops=2 called_from=tls_prf_sha256,tls_prf_sha384
+rsa.c: rsa_unblind  lines=19 loops=4 called_from=mbedtls_rsa_private
+blowfish.c: mbedtls_blowfish_crypt_ecb  lines=18 loops=4 called_from=blowfish_crypt_ecb_wrap,mbedtls_blowfish_crypt_cbc,mbedtls_blowfish_crypt_cfb64,mbedtls_blowfish_crypt_ctr
+ecdsa.c: ecdsa_signature_to_asn1  lines=16 loops=4 called_from=mbedtls_ecdsa_write_signature_restartable
+rsa_internal.c: mbedtls_rsa_validate_params  lines=63 loops=9 called_from=mbedtls_rsa_check_privkey
+ctr_drbg.c: mbedtls_ctr_drbg_random_with_add  lines=55 loops=2 called_from=mbedtls_ctr_drbg_random
+rsa_internal.c: mbedtls_rsa_validate_crt  lines=54 loops=9 called_from=mbedtls_rsa_check_privkey
+aes.c: mbedtls_aes_crypt_ecb  lines=12 loops=4 called_from=aes_crypt_ecb_wrap,block_cipher_df,ctr_drbg_update_internal,mbedtls_aes_crypt_cbc,mbedtls_aes_crypt_cfb128,mbedtls_aes_crypt_cfb8
+bignum.c: mbedtls_mpi_get_mont_r2_unsafe  lines=9 loops=4 called_from=mbedtls_mpi_exp_mod,rsa_unblind
+ecp.c: mbedtls_ecp_point_read_binary  lines=44 loops=9 called_from=mbedtls_ecp_tls_read_point,mbedtls_psa_ecp_load_representation,pk_get_ecpubkey,pk_group_from_specified
+ecp.c: mbedtls_ecp_mul  lines=7 loops=4 called_from=mbedtls_ecp_check_pub_priv,mbedtls_ecp_gen_keypair_base,mbedtls_ecp_self_test,mbedtls_psa_ecdsa_verify_hash,mbedtls_psa_ecp_export_key,pk_parse_key_sec1_der
+rsa.c: mgf_mask  lines=38 loops=2 called_from=mbedtls_rsa_rsaes_oaep_decrypt,mbedtls_rsa_rsaes_oaep_encrypt,mbedtls_rsa_rsassa_pss_verify_ext,rsa_rsassa_pss_sign
+pkparse.c: pk_group_id_from_group  lines=27 loops=2 called_from=pk_group_id_from_specified
+bignum.c: mpi_check_small_factors  lines=19 loops=2 called_from=mbedtls_mpi_gen_prime,mbedtls_mpi_is_prime_ext
+constant_time.c: mbedtls_ct_mem_move_to_left  lines=16 loops=2 called_from=mbedtls_ct_rsaes_pkcs1_v15_unpadding
+platform_util.c: mbedtls_platform_zeroize  lines=6 loops=1 called_from=block_cipher_df,chacha20_block,ctr_drbg_update_internal,ecp_drbg_seed,entropy_gather_internal,entropy_update
+sha256.c: mbedtls_sha256_init  lines=4 loops=1 called_from=mbedtls_md_setup,mbedtls_psa_hash_setup,mbedtls_sha256_ret,mbedtls_sha256_self_test,ssl_calc_finished_tls_sha256,ssl_calc_verify_tls_sha256
+sha512.c: mbedtls_sha512_finish_ret  lines=39 loops=2 called_from=mbedtls_entropy_func,mbedtls_md_finish,mbedtls_psa_hash_finish,mbedtls_sha512_finish,mbedtls_sha512_ret,mbedtls_sha512_self_test
+sha512.c: mbedtls_sha512_starts_ret  lines=27 loops=2 called_from=entropy_update,mbedtls_entropy_func,mbedtls_md_starts,mbedtls_psa_hash_setup,mbedtls_sha512_ret,mbedtls_sha512_self_test
+ecp_curves.c: ecp_mod_koblitz  lines=52 loops=8 called_from=ecp_mod_p192k1,ecp_mod_p224k1,ecp_mod_p256k1
+aes.c: mbedtls_aes_crypt_cfb128  lines=45 loops=8 called_from=aes_crypt_cfb128_wrap,mbedtls_aes_self_test
+ecdsa.c: ecdsa_verify_restartable  lines=43 loops=8 called_from=mbedtls_ecdsa_read_signature_restartable,mbedtls_ecdsa_verify
+ecp_curves.c: ecp_mod_p448  lines=38 loops=8 called_from=-
+blowfish.c: mbedtls_blowfish_crypt_cfb64  lines=36 loops=8 called_from=blowfish_crypt_cfb64_wrap
+camellia.c: mbedtls_camellia_crypt_cfb128  lines=36 loops=8 called_from=camellia_crypt_cfb128_wrap
+ecp_curves.c: ecp_use_curve25519  lines=21 loops=8 called_from=mbedtls_ecp_group_load
+bignum.c: mbedtls_mpi_lset  lines=10 loops=2 called_from=dhm_update_blinding,ecp_mul_comb_core,ecp_mul_mxz,ecp_normalize_jac,ecp_normalize_mxz,ecp_use_curve25519
+rsa.c: mbedtls_rsa_rsaes_oaep_decrypt  lines=86 loops=7 called_from=mbedtls_rsa_pkcs1_decrypt,psa_asymmetric_decrypt
+x509.c: x509_parse_time  lines=33 loops=7 called_from=mbedtls_x509_get_time

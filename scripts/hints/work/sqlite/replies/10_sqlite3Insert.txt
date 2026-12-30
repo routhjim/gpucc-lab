@@ -1,0 +1,10 @@
+fn sqlite3Insert calls=300000
+if sqlite3Insert +35 p=0.0
+if sqlite3Insert +40 p=0.0
+if sqlite3Insert +48 p=0.0
+if sqlite3Insert +61 p=0.0
+if sqlite3Insert +64 p=0.0
+if sqlite3Insert +68 p=0.0
+if sqlite3Insert +83 p=0.0
+if sqlite3Insert +89 p=0.0
+loop sqlite3Insert +204 trip=0 conf=0.5

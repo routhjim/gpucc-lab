@@ -1,0 +1,6 @@
+fn build_tree calls=120 conf=0.5
+loop build_tree +8 trip=110 conf=0.5
+if build_tree +9 p=0.15 conf=0.4
+loop build_tree +16 trip=0.3 conf=0.3
+loop build_tree +23 trip=8 conf=0.4
+loop build_tree +25 trip=15 conf=0.4

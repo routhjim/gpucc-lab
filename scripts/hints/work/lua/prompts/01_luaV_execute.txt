@@ -1,0 +1,147 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `luaV_execute` in lvm.c (preprocessed, comments removed).
+Called from: ccall, resume, unroll
+Calls: LEnum, LTnum, floatforloop, floor, forprep, lessequalothers, lessthanothers, luaC_barrier_, luaC_barrierback_, luaC_step, luaD_call, luaD_hookcall, luaD_poscall, luaD_precall, luaD_pretailcall, luaF_close, luaF_closeupval, luaF_newtbcupval, luaG_tracecall, luaG_traceexec, luaH_get, luaH_getint, luaH_getshortstr, luaH_getstr, luaH_new
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | void luaV_execute (lua_State *L, CallInfo *ci) {
++1      |   LClosure *cl;
++2      |   TValue *k;
++3      |   StkId base;
++4      |   const Instruction *pc;
++5      |   int trap;
++6      |  startfunc:
++7      |   trap = L->hookmask;
++8      |  returning:
++9      |   cl =  (  (  (&((  ((union GCUnion *)(((((&((ci)->func.p)->val))->value_) .gc)))  )->cl.l))  )  ) ;
++10     |   k = cl->p->k;
++11     |   pc = ci->u.l.savedpc;
++12    I|   if ( (trap) )
++13     |     trap = luaG_tracecall(L);
++14     |   base = ci->func.p + 1;
++15    L|   for (;;) {
++16     |     Instruction i;
++17    I|      { if ( (trap) ) { trap = luaG_traceexec(L, pc);  (base = ci->func.p + 1) ; } i = *(pc++); } ;
++18     |      ((void)0) ;
++19     |      ((void)0) ;
++20     |      ((void)0) ;
++21     |      switch( ( ((OpCode)(((i)>> 0 ) &  ((~((~(Instruction)0)<<( 7 )))<<(0)) )) ) )  {
++22     |        case OP_MOVE:  {
++23     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++24     |           { TValue *io1=( (&(ra)->val) ); const TValue *io2=( (&((base+  ( (  ((int)((((i)>>( ( ( ( 0  +  7 )  +  8 )  + 1) )) &  ((~((~(Instruction)0)<<(8)))<<
++25     |          break ;
++26     |       }
++27     |        case OP_LOADI:  {
++28     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++29     |         lua_Integer b =   ( (  ((int)((((i)>>( ( ( 0  +  7 )  +  8 ) )) &  ((~((~(Instruction)0)<<(( 8  +  8  + 1))))<<(0)) )))  )  -  ( ((1<< ( 8  +  8  + 1) )
++30     |          { TValue *io=( (&(ra)->val) );  ((io)->value_) .i=(b);  ((io)->tt_=(  (( 3 ) | ((0) << 4))  )) ; } ;
++31     |          break ;
++32     |       }
++33     |        case OP_LOADF:  {
++34     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++35     |         int b =   ( (  ((int)((((i)>>( ( ( 0  +  7 )  +  8 ) )) &  ((~((~(Instruction)0)<<(( 8  +  8  + 1))))<<(0)) )))  )  -  ( ((1<< ( 8  +  8  + 1) )-1) >>1)
++36     |          { TValue *io=( (&(ra)->val) );  ((io)->value_) .n=(  ((lua_Number)((b)))  );  ((io)->tt_=(  (( 3 ) | ((1) << 4))  )) ; } ;
++37     |          break ;
++38     |       }
++39     |        case OP_LOADK:  {
++40     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++41     |         TValue *rb = k +   ( (  ((int)((((i)>>( ( ( 0  +  7 )  +  8 ) )) &  ((~((~(Instruction)0)<<(( 8  +  8  + 1))))<<(0)) )))  ) )  ;
++42     |           { TValue *io1=( (&(ra)->val) ); const TValue *io2=(rb); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0) ) ;  ((void)0) ; }
++43     |          break ;
++44     |       }
++45     |        case OP_LOADKX:  {
++46     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++47     |         TValue *rb;
++48     |         rb = k +   ( (  ((int)((((*pc)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(( ( 8  +  8  + 1)  +  8 ))))<<(0)) )))  ) )  ; pc++;
++49     |           { TValue *io1=( (&(ra)->val) ); const TValue *io2=(rb); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0) ) ;  ((void)0) ; }
++50     |          break ;
++51     |       }
++52     |        case OP_LOADFALSE:  {
++53     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++54     |           (((&(ra)->val))->tt_=(  (( 1 ) | ((0) << 4))  ))  ;
++55     |          break ;
++56     |       }
++57     |        case OP_LFALSESKIP:  {
++58     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++59     |           (((&(ra)->val))->tt_=(  (( 1 ) | ((0) << 4))  ))  ;
++60     |         pc++;
++61     |          break ;
++62     |       }
++63     |        case OP_LOADTRUE:  {
++64     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++65     |           (((&(ra)->val))->tt_=(  (( 1 ) | ((1) << 4))  ))  ;
++66     |          break ;
++67     |       }
++68     |        case OP_LOADNIL:  {
++69     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++70     |         int b =   ( (  ((int)((((i)>>( ( ( ( 0  +  7 )  +  8 )  + 1) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  ) )  ;
++71    L|         do {
++72     |             (((&(ra++)->val))->tt_=(  (( 0 ) | ((0) << 4))  ))  ;
++73     |         } while (b--);
++74     |          break ;
++75     |       }
++76     |        case OP_GETUPVAL:  {
++77     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++78     |         int b =   ( (  ((int)((((i)>>( ( ( ( 0  +  7 )  +  8 )  + 1) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  ) )  ;
++79     |           { TValue *io1=( (&(ra)->val) ); const TValue *io2=(cl->upvals[b]->v.p); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0) ) 
++80     |          break ;
++81     |       }
++82     |        case OP_SETUPVAL:  {
++83     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++84     |         UpVal *uv = cl->upvals[  ( (  ((int)((((i)>>( ( ( ( 0  +  7 )  +  8 )  + 1) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  ) )  ];
++85     |          { TValue *io1=(uv->v.p); const TValue *io2=( (&(ra)->val) ); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0) ) ;  ((void)0)
++86     |          (  ( (((&(ra)->val))->tt_)  &  (1 << 6) )  ?  ( (   (((uv)->marked) & ( (1<<(5)) ))    &&   (((( (((&(ra)->val))->value_) .gc))->marked) & (  ( (1<<(3)
++87     |          break ;
++88     |       }
++89     |        case OP_GETTABUP:  {
++90     |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++91     |         const TValue *slot;
++92     |         TValue *upval = cl->upvals[  ( (  ((int)((((i)>>( ( ( ( 0  +  7 )  +  8 )  + 1) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  ) )  ]->v.p;
++93     |         TValue *rc =  (k+  ( (  ((int)((((i)>>( ( ( ( ( 0  +  7 )  +  8 )  + 1)  +  8 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  ) )  ) ;
++94     |         TString *key =   (  (&((  ((union GCUnion *)((((rc)->value_) .gc)))  )->ts))  )  ;
++95    I|         if ( (!  ( (((upval))->tt_)  == ( ((  (( 5 ) | ((0) << 4))  ) |  (1 << 6) ) ))   ? (slot =  ((void *)0) , 0) : (slot = luaH_getshortstr(  (  (&((  ((uni
++96     |             { TValue *io1=( (&(ra)->val) ); const TValue *io2=(slot); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0) ) ;  ((void)0)
++97     |         }
++98     |         else
++99     |            ( ( (ci->u.l.savedpc = pc) , L->top.p = ci->top.p) , (luaV_finishget(L, upval, rc, ra, slot)),  (trap = ci->u.l.trap) ) ;
++100    |          break ;
++101    |       }
++102    |        case OP_GETTABLE:  {
++103    |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++104    |         const TValue *slot;
++105    |         TValue *rb =   (&( (base+  ( (  ((int)((((i)>>( ( ( ( 0  +  7 )  +  8 )  + 1) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  ) )  ) )->val)  ;
++106    |         TValue *rc =   (&( (base+  ( (  ((int)((((i)>>( ( ( ( ( 0  +  7 )  +  8 )  + 1)  +  8 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  ) )  ) )->val)  ;
++107    |         lua_Unsigned n;
++108   I|         if (  ( (((rc))->tt_)  == (  (( 3 ) | ((0) << 4))  ))
++109    |             ? (  ((void)((n =   ( ((rc)->value_) .i)  )))  ,  (!  ( (((rb))->tt_)  == ( ((  (( 5 ) | ((0) << 4))  ) |  (1 << 6) ) ))   ? (slot =  ((void *)0) , 
++110    |             :  (!  ( (((rb))->tt_)  == ( ((  (( 5 ) | ((0) << 4))  ) |  (1 << 6) ) ))   ? (slot =  ((void *)0) , 0) : (slot = luaH_get(  (  (&((  ((union GCUnio
++111    |             { TValue *io1=( (&(ra)->val) ); const TValue *io2=(slot); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0) ) ;  ((void)0)
++112    |         }
++113    |         else
++114    |            ( ( (ci->u.l.savedpc = pc) , L->top.p = ci->top.p) , (luaV_finishget(L, rb, rc, ra, slot)),  (trap = ci->u.l.trap) ) ;
++115    |          break ;
++116    |       }
++117    |        case OP_GETI:  {
++118    |         StkId ra =  (base+  (  ((int)((((i)>>( ( 0  +  7 ) )) &  ((~((~(Instruction)0)<<(8)))<<(0)) )))  )  ) ;
++119    |         const TValue *slot;
+... (607 more lines not shown; loops on them:
++586   L| for (nres = ci->nresults;  (nres > 0) ; nres--)
++608   L| for (;  (nres > 1) ; nres--)
++690   L| for (; n > 0; n--) {
+)

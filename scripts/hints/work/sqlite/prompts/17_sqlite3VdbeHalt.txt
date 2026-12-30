@@ -1,0 +1,144 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3VdbeHalt` in sqlite3.c (preprocessed, comments removed).
+Called from: sqlite3VdbeExec, sqlite3VdbeReset
+Calls: closeAllCursors, sqlite3CloseSavepoints, sqlite3CommitInternalChanges, sqlite3DbFree, sqlite3RollbackAll, sqlite3SystemError, sqlite3VdbeCheckFk, sqlite3VdbeCloseStatement, sqlite3VdbeEnter, sqlite3VdbeLeave, sqlite3VdbeSetChanges, vdbeCommit
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  int sqlite3VdbeHalt(Vdbe *p){
++1      |   int rc;
++2      |   sqlite3 *db = p->db;
++3      |    ( (void)  (0)) ;
++4     I|   if( db->mallocFailed ){
++5      |     p->rc =  7 ;
++6      |   }
++7      |   closeAllCursors(p);
++8      |     ;
++9     I|   if( p->bIsReader ){
++10     |     int mrc;
++11     |     int eStatementOp = 0;
++12     |     int isSpecialError;
++13     |     sqlite3VdbeEnter(p);
++14    I|     if( p->rc ){
++15     |       mrc = p->rc & 0xff;
++16     |       isSpecialError = mrc== 7
++17     |                     || mrc== 10
++18     |                     || mrc== 9
++19     |                     || mrc== 13 ;
++20     |     }else{
++21     |       mrc = isSpecialError = 0;
++22     |     }
++23    I|     if( isSpecialError ){
++24    I|       if( !p->readOnly || mrc!= 9  ){
++25    I|         if( (mrc== 7  || mrc== 13 ) && p->usesStmtJournal ){
++26     |           eStatementOp =  2 ;
++27     |         }else{
++28     |           sqlite3RollbackAll(db,  ( 4  | (2<<8)) );
++29     |           sqlite3CloseSavepoints(db);
++30     |           db->autoCommit = 1;
++31     |           p->nChange = 0;
++32     |         }
++33     |       }
++34     |     }
++35    I|     if( p->rc== 0  || (p->errorAction== 3  && !isSpecialError) ){
++36     |       (void)sqlite3VdbeCheckFk(p, 0);
++37     |     }
++38    I|     if( ! ((db)->nVTrans>0 && (db)->aVTrans==0)
++39     |      && db->autoCommit
++40     |      && db->nVdbeWrite==(p->readOnly==0)
++41     |     ){
++42    I|       if( p->rc== 0  || (p->errorAction== 3  && !isSpecialError) ){
++43     |         rc = sqlite3VdbeCheckFk(p, 1);
++44    I|         if( rc!= 0  ){
++45    I|           if(  (p->readOnly)  ){
++46     |             sqlite3VdbeLeave(p);
++47     |             return  1 ;
++48     |           }
++49     |           rc =  ( 19  | (3<<8)) ;
++50    I|         }else if( db->flags &   ((u64)(0x00002)<<32)   ){
++51     |           rc =  11 ;
++52     |           db->flags &= ~  ((u64)(0x00002)<<32)  ;
++53     |         }else{
++54     |           rc = vdbeCommit(db, p);
++55     |         }
++56    I|         if( rc== 5  && p->readOnly ){
++57     |           sqlite3VdbeLeave(p);
++58     |           return  5 ;
++59    I|         }else if( rc!= 0  ){
++60     |           sqlite3SystemError(db, rc);
++61     |           p->rc = rc;
++62     |           sqlite3RollbackAll(db,  0 );
++63     |           p->nChange = 0;
++64     |         }else{
++65     |           db->nDeferredCons = 0;
++66     |           db->nDeferredImmCons = 0;
++67     |           db->flags &= ~(u64) 0x00080000 ;
++68     |           sqlite3CommitInternalChanges(db);
++69     |         }
++70    I|       }else if( p->rc== 17  && db->nVdbeActive>1 ){
++71     |         p->nChange = 0;
++72     |       }else{
++73     |         sqlite3RollbackAll(db,  0 );
++74     |         p->nChange = 0;
++75     |       }
++76     |       db->nStatement = 0;
++77    I|     }else if( eStatementOp==0 ){
++78    I|       if( p->rc== 0  || p->errorAction== 3  ){
++79     |         eStatementOp =  1 ;
++80    I|       }else if( p->errorAction== 2  ){
++81     |         eStatementOp =  2 ;
++82     |       }else{
++83     |         sqlite3RollbackAll(db,  ( 4  | (2<<8)) );
++84     |         sqlite3CloseSavepoints(db);
++85     |         db->autoCommit = 1;
++86     |         p->nChange = 0;
++87     |       }
++88     |     }
++89    I|     if( eStatementOp ){
++90     |       rc = sqlite3VdbeCloseStatement(p, eStatementOp);
++91    I|       if( rc ){
++92    I|         if( p->rc== 0  || (p->rc&0xff)== 19  ){
++93     |           p->rc = rc;
++94     |           sqlite3DbFree(db, p->zErrMsg);
++95     |           p->zErrMsg = 0;
++96     |         }
++97     |         sqlite3RollbackAll(db,  ( 4  | (2<<8)) );
++98     |         sqlite3CloseSavepoints(db);
++99     |         db->autoCommit = 1;
++100    |         p->nChange = 0;
++101    |       }
++102    |     }
++103   I|     if( p->changeCntOn ){
++104   I|       if( eStatementOp!= 2  ){
++105    |         sqlite3VdbeSetChanges(db, p->nChange);
++106    |       }else{
++107    |         sqlite3VdbeSetChanges(db, 0);
++108    |       }
++109    |       p->nChange = 0;
++110    |     }
++111    |     sqlite3VdbeLeave(p);
++112    |   }
++113    |   db->nVdbeActive--;
++114   I|   if( !p->readOnly ) db->nVdbeWrite--;
++115   I|   if( p->bIsReader ) db->nVdbeRead--;
++116    |    ( (void)  (0)) ;
++117    |    ( (void)  (0)) ;
++118    |    ( (void)  (0)) ;
++119    |   p->eVdbeState =  3 ;
+... (10 more lines not shown; loops on them:
+)

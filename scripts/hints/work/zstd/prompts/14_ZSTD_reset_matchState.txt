@@ -1,0 +1,81 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_reset_matchState` in zstd_compress.c (preprocessed, comments removed).
+Called from: ZSTD_initCDict_internal, ZSTD_resetCCtx_internal
+Calls: ZSTD_advanceHashSalt, ZSTD_allocateChainTable, ZSTD_cwksp_clean_tables, ZSTD_cwksp_clear_tables, ZSTD_cwksp_mark_tables_dirty, ZSTD_cwksp_reserve_aligned, ZSTD_cwksp_reserve_aligned_init_once, ZSTD_cwksp_reserve_failed, ZSTD_cwksp_reserve_table, ZSTD_invalidateMatchState, ZSTD_rowMatchFinderUsed, ZSTD_window_init, __builtin_memset, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     size_t const chainSize = ZSTD_allocateChainTable(cParams->strategy, useRowMatchFinder,
++2      |                                                      ms->dedicatedDictSearch && (forWho == ZSTD_resetTarget_CDict))
++3      |                                 ? ((size_t)1 << cParams->chainLog)
++4      |                                 : 0;
++5      |     size_t const hSize = ((size_t)1) << cParams->hashLog;
++6      |     U32    const hashLog3 = ((forWho == ZSTD_resetTarget_CCtx) && cParams->minMatch==3) ?  (( 17 )<(cParams->windowLog) ? ( 17 ) : (cParams->windowLog))  : 0;
++7      |     size_t const h3Size = hashLog3 ? ((size_t)1) << hashLog3 : 0;
++8     L|      do { } while (0) ;
++9      |      ((void)0) ;
++10    I|     if (forceResetIndex == ZSTDirp_reset) {
++11     |         ZSTD_window_init(&ms->window);
++12     |         ZSTD_cwksp_mark_tables_dirty(ws);
++13     |     }
++14     |     ms->hashLog3 = hashLog3;
++15     |     ms->lazySkipping = 0;
++16     |     ZSTD_invalidateMatchState(ms);
++17     |      ((void)0) ;
++18     |     ZSTD_cwksp_clear_tables(ws);
++19    L|      do { } while (0) ;
++20     |     ms->hashTable = (U32*)ZSTD_cwksp_reserve_table(ws, hSize * sizeof(U32));
++21     |     ms->chainTable = (U32*)ZSTD_cwksp_reserve_table(ws, chainSize * sizeof(U32));
++22     |     ms->hashTable3 = (U32*)ZSTD_cwksp_reserve_table(ws, h3Size * sizeof(U32));
++23   IL|      do { if (ZSTD_cwksp_reserve_failed(ws)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("failed a workspace allocation in ZSTD_reset_matchSta
++24     | ;
++25    L|      do { } while (0) ;
++26    I|     if (crp!=ZSTDcrp_leaveDirty) {
++27     |         ZSTD_cwksp_clean_tables(ws);
++28     |     }
++29    I|     if (ZSTD_rowMatchFinderUsed(cParams->strategy, useRowMatchFinder)) {
++30     |         size_t const tagTableSize = hSize;
++31    I|         if(forWho == ZSTD_resetTarget_CCtx) {
++32     |             ms->tagTable = (BYTE*) ZSTD_cwksp_reserve_aligned_init_once(ws, tagTableSize);
++33     |             ZSTD_advanceHashSalt(ms);
++34     |         } else {
++35     |             ms->tagTable = (BYTE*) ZSTD_cwksp_reserve_aligned(ws, tagTableSize);
++36     |              __builtin_memset((ms->tagTable),(0),(tagTableSize)) ;
++37     |             ms->hashSalt = 0;
++38     |         }
++39     |         {
++40     |             U32 const rowLog =  ( ((4)>( ((cParams->searchLog)<(6) ? (cParams->searchLog) : (6)) ) ? (4) : ( ((cParams->searchLog)<(6) ? (cParams->searchLog) : 
++41     |              ((void)0) ;
++42     |             ms->rowHashLog = cParams->hashLog - rowLog;
++43     |         }
++44     |     }
++45    I|     if ((forWho == ZSTD_resetTarget_CCtx) && (cParams->strategy >= ZSTD_btopt)) {
++46    L|          do { } while (0) ;
++47     |         ms->opt.litFreq = (unsigned*)ZSTD_cwksp_reserve_aligned(ws, (1<< 8 ) * sizeof(unsigned));
++48     |         ms->opt.litLengthFreq = (unsigned*)ZSTD_cwksp_reserve_aligned(ws, ( 35 +1) * sizeof(unsigned));
++49     |         ms->opt.matchLengthFreq = (unsigned*)ZSTD_cwksp_reserve_aligned(ws, ( 52 +1) * sizeof(unsigned));
++50     |         ms->opt.offCodeFreq = (unsigned*)ZSTD_cwksp_reserve_aligned(ws, ( 31 +1) * sizeof(unsigned));
++51     |         ms->opt.matchTable = (ZSTD_match_t*)ZSTD_cwksp_reserve_aligned(ws,  ( (1<<12) +3)  * sizeof(ZSTD_match_t));
++52     |         ms->opt.priceTable = (ZSTD_optimal_t*)ZSTD_cwksp_reserve_aligned(ws,  ( (1<<12) +3)  * sizeof(ZSTD_optimal_t));
++53     |     }
++54     |     ms->cParams = *cParams;
++55   IL|      do { if (ZSTD_cwksp_reserve_failed(ws)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("failed a workspace allocation in ZSTD_reset_matchSta
++56     | ;
++57     |     return 0;
++58     | }

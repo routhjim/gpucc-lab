@@ -1,4 +1,5 @@
 #include "compiler_api.hpp"
+#include "prof.hpp"
 #include "gpu_x86_enc.cuh"
 #include "gpu_types.cuh"
 #include "gpu_decl_pass.cuh"
@@ -1286,7 +1287,19 @@ __global__ void k_classify_trivial(
     if ((env.compile_flags & CF_INLINE_SMALL) && !(env.compile_flags & CF_KERNEL_MODEL)) {
         uint32_t facts = is_si ? 0u : (uint32_t)INLF_NO_INLINE;
         if (tlen < 4u || __ldg(f_kind + body_s) != TK_LBRACE) facts |= INLF_SHAPE;
-        if (tlen > inl5_max_toks(env.compile_flags)) facts |= INLF_BIG;
+        // -fprofile-use, inlining by heat (docs/profile.md): a function the profile ranks hot or warm may
+        // be larger and may contain loops; one that is cold or never ran is inlined only when tiny.
+        uint32_t pgo_max = inl5_max_toks(env.compile_flags);
+        bool pgo_hot = false;
+        if ((env.prof.mode & 2u) && (env.prof.use & PROF_USE_INLINE)) {
+            const ProfEnt* pe = prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
+            if (prof_inline_hot(env.prof, pe)) { pgo_hot = true; if (env.prof.inl_hot_toks > pgo_max) pgo_max = env.prof.inl_hot_toks; }
+            else if (pe && pe->heat < PROF_HEAT_WARM && pgo_max > env.prof.inl_cold_toks) pgo_max = env.prof.inl_cold_toks;
+            // one call of it does so much (a loop over a whole buffer) that the call costs nothing, and the
+            // loop gets better registers in a function of its own than as part of its caller
+            if (pe && env.prof.inl_heavy && pe->bias >= env.prof.inl_heavy) pgo_max = 0u;
+        }
+        if (tlen > pgo_max) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
         if (!(facts & (INLF_BIG | INLF_SIG | INLF_SHAPE))) {
@@ -1328,7 +1341,7 @@ __global__ void k_classify_trivial(
                 }
             }
         }
-        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS)) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
@@ -2639,7 +2652,7 @@ __global__ void k_icf_verify_canons(
         const IrOp* ops = d_ir_arena + fm.ir_off;
         for (uint32_t k = lane; k < fm.ir_len && !bad; k += 32u) {
             const IrOp o = ops[k];
-            if (o.op == IR_INLINE_ASM || o.op == IR_CLABEL || o.op == IR_ASM_BARRIER) {
+            if (o.op == IR_INLINE_ASM || o.op == IR_CLABEL || o.op == IR_ASM_BARRIER || o.op == IR_PROF_INC) {
                 bad = 1u;
             } else if (o.op == IR_LEA_RIP_RELOC) {
                 if (o.r2 != REL_SYM) {
@@ -4313,7 +4326,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         FuncJob& fj = d_jobs[jid];
 
-        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len);
+        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len)
+                        + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, fj.tok_len);
         if (est_ir > 512 * 1024u) est_ir = 512 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
         if (ir_off + est_ir > ir_arena_cap) {
@@ -4343,6 +4357,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         fc.field_cache_ptr  = s_field_cache[w_in_blk];
         fc.field_cache_mask = 15u;
         fc.func_sym_id  = fj.sym_id;
+        fc.pgo_tok0     = fj.body_start;
         fc.func_type_id = fj.type_id;
         fc.tu_id        = fj.tu_id;
         fc.prof         = d_trace ? &local_prof : nullptr;
@@ -4381,7 +4396,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         const FuncJob& fj = d_jobs[pd.jid];
         uint32_t c_tlen = (cr.tok_end > cr.tok_start) ? (cr.tok_end - cr.tok_start) : 1u;
-        uint32_t est_ir = c_tlen * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, c_tlen);
+        uint32_t est_ir = c_tlen * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, c_tlen)
+                        + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, c_tlen);
         if (est_ir > 256 * 1024u) est_ir = 256 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
         if (ir_off + est_ir > ir_arena_cap) {
@@ -4410,6 +4426,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         fc.field_cache_ptr  = s_field_cache[w_in_blk];
         fc.field_cache_mask = 15u;
         fc.func_sym_id  = fj.sym_id;
+        fc.pgo_tok0     = fj.body_start;
         fc.func_type_id = fj.type_id;
         fc.tu_id        = fj.tu_id;
         fc.prof         = d_trace ? &local_prof : nullptr;
@@ -5604,7 +5621,9 @@ static bool arch_d_backend_pass(
     const uint32_t MAX_PARAMS_TU  = single_giant ? 131072 : (wide_heavy ? 49152 : (heavy_tu ? 98304 : 16384));
     const uint32_t MAX_SYMS_TU    = single_giant ? 65536 : (wide_heavy ? 40960 : (heavy_tu ? 49152 : 8192));
     const uint32_t MAX_RODATA_TU  = single_giant ? (8 * 1024 * 1024) : (wide_heavy ? (192 * 1024) : (256 * 1024));
-    const uint32_t MAX_DATA_TU    = single_giant ? (8 * 1024 * 1024) : (wide_heavy ? (512 * 1024) : (640 * 1024));
+    // (-fprofile keeps its counter records in .data: 48 bytes per function, loop and `if`)
+    const uint32_t MAX_DATA_TU    = single_giant ? (8 * 1024 * 1024) : (wide_heavy ? (512 * 1024) : (640 * 1024))
+                                  * (prof_host().instrument ? (num_tus <= 256u ? 6u : 2u) : 1u);
     const uint32_t MAX_DRELOC_TU  = single_giant ? 65536 : (heavy_tu ? 16384 : 4096);
     const uint32_t MAX_SYNTH_TU   = single_giant ? (1024 * 1024) : (64 * 1024);
     const uint32_t MAX_ASM_TXT_TU = (compile_flags & CF_KERNEL_MODEL) ? (wide_heavy ? (256 * 1024) : (512 * 1024)) : (16 * 1024);
@@ -5674,6 +5693,7 @@ static bool arch_d_backend_pass(
         e.wave_src        = ts.d_src;
         e.pch_src         = pch_ts.d_src;
     }
+    prof_fill_envs(h_envs.data(), num_tus);   // -fprofile / -fprofile-use
     CUDA_CHECK(cudaMemcpy(d_envs, h_envs.data(), sizeof(TuEnv) * num_tus, cudaMemcpyHostToDevice));
 
     float fms = 0;

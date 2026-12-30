@@ -1,0 +1,4 @@
+fn luaH_getshortstr calls=1200 conf=0.5
+loop luaH_getshortstr +3 trip=1.4 conf=0.5
+if luaH_getshortstr +4 p=0.6 conf=0.4
+if luaH_getshortstr +8 p=0.7 conf=0.4

@@ -1,0 +1,138 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3BtreeTableMoveto` in sqlite3.c (preprocessed, comments removed).
+Called from: btreeMoveto, sqlite3BtreeInsert, sqlite3VdbeExec, sqlite3VdbeFinishMoveto
+Calls: getCellInfo, moveToChild, moveToRoot, sqlite3BtreeNext, sqlite3CorruptError, sqlite3Get4byte, sqlite3GetVarint
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   int rc;
++2      |    ( (void)  (0)) ;
++3      |    ( (void)  (0)) ;
++4      |    ( (void)  (0)) ;
++5      |    ( (void)  (0)) ;
++6      |    ( (void)  (0)) ;
++7     I|   if( pCur->eState== 0  && (pCur->curFlags &  0x02 )!=0 ){
++8     I|     if( pCur->info.nKey==intKey ){
++9      |       *pRes = 0;
++10     |       return  0 ;
++11     |     }
++12    I|     if( pCur->info.nKey<intKey ){
++13    I|       if( (pCur->curFlags &  0x08 )!=0 ){
++14     |          ( (void)  (0)) ;
++15     |         *pRes = -1;
++16     |         return  0 ;
++17     |       }
++18    I|       if( pCur->info.nKey+1==intKey ){
++19     |         *pRes = 0;
++20     |         rc = sqlite3BtreeNext(pCur, 0);
++21    I|         if( rc== 0  ){
++22     |           getCellInfo(pCur);
++23    I|           if( pCur->info.nKey==intKey ){
++24     |             return  0 ;
++25     |           }
++26    I|         }else if( rc!= 101  ){
++27     |           return rc;
++28     |         }
++29     |       }
++30     |     }
++31     |   }
++32     |   rc = moveToRoot(pCur);
++33    I|   if( rc ){
++34    I|     if( rc== 16  ){
++35     |        ( (void)  (0)) ;
++36     |       *pRes = -1;
++37     |       return  0 ;
++38     |     }
++39     |     return rc;
++40     |   }
++41     |    ( (void)  (0)) ;
++42     |    ( (void)  (0)) ;
++43     |    ( (void)  (0)) ;
++44     |    ( (void)  (0)) ;
++45     |    ( (void)  (0)) ;
++46     |    ( (void)  (0)) ;
++47    L|   for(;;){
++48     |     int lwr, upr, idx, c;
++49     |     Pgno chldPg;
++50     |     MemPage *pPage = pCur->pPage;
++51     |     u8 *pCell;
++52     |      ( (void)  (0)) ;
++53     |      ( (void)  (0)) ;
++54     |     lwr = 0;
++55     |     upr = pPage->nCell-1;
++56     |      ( (void)  (0)) ;
++57     |     idx = upr>>(1-biasRight);
++58    L|     for(;;){
++59     |       i64 nCellKey;
++60     |       pCell =  ((pPage)->aDataOfst + ((pPage)->maskPage &  ((&(pPage)->aCellIdx[2*(idx)])[0]<<8 | (&(pPage)->aCellIdx[2*(idx)])[1]) )) ;
++61    I|       if( pPage->intKeyLeaf ){
++62    L|         while( 0x80 <= *(pCell++) ){
++63    I|           if( pCell>=pPage->aDataEnd ){
++64     |             return   sqlite3CorruptError(76482)  ;
++65     |           }
++66     |         }
++67     |       }
++68     |        sqlite3GetVarint (pCell, (u64*)&nCellKey);
++69    I|       if( nCellKey<intKey ){
++70     |         lwr = idx+1;
++71    I|         if( lwr>upr ){ c = -1; break; }
++72    I|       }else if( nCellKey>intKey ){
++73     |         upr = idx-1;
++74    I|         if( lwr>upr ){ c = +1; break; }
++75     |       }else{
++76     |          ( (void)  (0)) ;
++77     |         pCur->ix = (u16)idx;
++78    I|         if( !pPage->leaf ){
++79     |           lwr = idx;
++80     |           goto moveto_table_next_layer;
++81     |         }else{
++82     |           pCur->curFlags |=  0x02 ;
++83     |           pCur->info.nKey = nCellKey;
++84     |           pCur->info.nSize = 0;
++85     |           *pRes = 0;
++86     |           return  0 ;
++87     |         }
++88     |       }
++89     |        ( (void)  (0)) ;
++90     |       idx = (lwr+upr)>>1;
++91     |     }
++92     |      ( (void)  (0)) ;
++93     |      ( (void)  (0)) ;
++94    I|     if( pPage->leaf ){
++95     |        ( (void)  (0)) ;
++96     |       pCur->ix = (u16)idx;
++97     |       *pRes = c;
++98     |       rc =  0 ;
++99     |       goto moveto_table_finish;
++100    |     }
++101    | moveto_table_next_layer:
++102   I|     if( lwr>=pPage->nCell ){
++103    |       chldPg =  sqlite3Get4byte (&pPage->aData[pPage->hdrOffset+8]);
++104    |     }else{
++105    |       chldPg =  sqlite3Get4byte ( ((pPage)->aData + ((pPage)->maskPage &  ((&(pPage)->aCellIdx[2*(lwr)])[0]<<8 | (&(pPage)->aCellIdx[2*(lwr)])[1]) )) );
++106    |     }
++107    |     pCur->ix = (u16)lwr;
++108    |     rc = moveToChild(pCur, chldPg);
++109   I|     if( rc ) break;
++110    |   }
++111    | moveto_table_finish:
++112    |   pCur->info.nSize = 0;
++113    |    ( (void)  (0)) ;
++114    |   return rc;
++115    | }

@@ -1,0 +1,12 @@
+# OP_CALL of a Lua function jumps back to the label above the dispatch loop, so the loop statement is
+# re-entered about twice per fib call (call and return): 60 million times, about 5 instructions each.
+fn luaV_execute calls=3 conf=0.7
+if luaV_execute +12 p=0.0 x=20000000 conf=0.6
+loop luaV_execute +15 trip=5 x=20000000 conf=0.5
+if luaV_execute +17 p=0.0 conf=0.9
+loop luaV_execute +71 trip=1 conf=0.3
+if luaV_execute +95 p=0.99 conf=0.5
+if luaV_execute +108 p=0.5 conf=0.2
+loop luaV_execute +586 trip=1 conf=0.3
+loop luaV_execute +608 trip=0 conf=0.3
+loop luaV_execute +690 trip=2 conf=0.2

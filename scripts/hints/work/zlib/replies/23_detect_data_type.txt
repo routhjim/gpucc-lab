@@ -1,0 +1,5 @@
+fn detect_data_type calls=20 conf=0.5
+loop detect_data_type +3 trip=32 conf=0.6
+if detect_data_type +4 p=0.05 conf=0.4
+loop detect_data_type +9 trip=10 conf=0.4
+if detect_data_type +10 p=0.1 conf=0.4

@@ -49,6 +49,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
     switch (o.op) {
         case IR_NOP: d.prop = O2P_PURE; break;
         case IR_FRAME_KILL: break;   // a marker for the frame-slot stage: no code, no register effect
+        case IR_PROF_INC: d.def = O2_FLAGS; break;   // -fprofile counter: a store to its own static word, never removable
         case IR_UD2: d.prop = O2P_STOP | O2P_STACK; break;
         case IR_RET:
             // opt2 records the registers that carry the return value in `aux` (bit 16 = recorded)
@@ -1937,6 +1938,7 @@ __host__ __device__ inline uint32_t o2_ifconv_chunk(IrOp* ops, const uint32_t* L
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp jc = ops[i];
         if (jc.op != IR_JCC || (jc.flags & 0x30u) || jc.r1 > 15u) continue;
+        if (jc.flags & 0x40u) continue;   // -fprofile-use: measured to go one way nearly always; it stays a branch
         const uint32_t tA = (uint32_t)jc.imm;
         if (tA <= i || tA > c_e) continue;
         const uint32_t x1 = next_real(i + 1u);

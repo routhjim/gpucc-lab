@@ -1,0 +1,2 @@
+fn bi_reverse calls=2500 conf=0.4
+loop bi_reverse +2 trip=6 conf=0.5

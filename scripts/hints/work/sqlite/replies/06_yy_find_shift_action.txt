@@ -1,0 +1,5 @@
+fn yy_find_shift_action calls=8000000 conf=0.5
+if yy_find_shift_action +2 p=0.3 conf=0.4
+loop yy_find_shift_action +4 trip=1.05 conf=0.5
+if yy_find_shift_action +13 p=0.3 conf=0.4
+if yy_find_shift_action +17 p=0.1 conf=0.3

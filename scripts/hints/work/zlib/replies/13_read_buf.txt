@@ -1,0 +1,4 @@
+fn read_buf calls=2700 conf=0.5
+if read_buf +2 p=0.99 conf=0.6
+if read_buf +3 p=0.001
+if read_buf +6 p=1.0 conf=0.8

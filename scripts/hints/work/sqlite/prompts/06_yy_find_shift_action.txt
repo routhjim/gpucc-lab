@@ -1,0 +1,58 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `yy_find_shift_action` in sqlite3.c (preprocessed, comments removed).
+Called from: sqlite3Parser
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   int i;
++2     I|   if( stateno> 582  ) return stateno;
++3      |    ( (void)  (0)) ;
++4     L|   do{
++5      |     i = yy_shift_ofst[stateno];
++6      |      ( (void)  (0)) ;
++7      |      ( (void)  (0)) ;
++8      |      ( (void)  (0)) ;
++9      |      ( (void)  (0)) ;
++10     |      ( (void)  (0)) ;
++11     |     i += iLookAhead;
++12     |      ( (void)  (0)) ;
++13    I|     if( yy_lookahead[i]!=iLookAhead ){
++14     |        unsigned short int  iFallback;
++15     |        ( (void)  (0)) ;
++16     |       iFallback = yyFallback[iLookAhead];
++17    I|       if( iFallback!=0 ){
++18     |          ( (void)  (0)) ;
++19     |         iLookAhead = iFallback;
++20     |         continue;
++21     |       }
++22     |       {
++23     |         int j = i - iLookAhead +  102 ;
++24     |          ( (void)  (0)) ;
++25    I|         if( yy_lookahead[j]== 102  && iLookAhead>0 ){
++26     |           return yy_action[j];
++27     |         }
++28     |       }
++29     |       return yy_default[stateno];
++30     |     }else{
++31     |        ( (void)  (0)) ;
++32     |       return yy_action[i];
++33     |     }
++34     |   }while(1);
++35     | }

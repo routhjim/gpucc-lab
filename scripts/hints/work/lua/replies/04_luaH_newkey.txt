@@ -1,0 +1,8 @@
+fn luaH_newkey calls=500 conf=0.5
+if luaH_newkey +3 p=0.0
+if luaH_newkey +5 p=0.0 conf=0.8
+if luaH_newkey +15 p=0.0 conf=0.6
+if luaH_newkey +18 p=0.4 conf=0.4
+if luaH_newkey +21 p=0.1 conf=0.4
+if luaH_newkey +28 p=0.3 conf=0.4
+loop luaH_newkey +29 trip=1 conf=0.4

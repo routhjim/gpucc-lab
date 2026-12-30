@@ -1,0 +1,4 @@
+fn luaL_setfuncs calls=12
+loop luaL_setfuncs +2 trip=18 conf=0.6
+if luaL_setfuncs +3 p=0.05 conf=0.5
+loop luaL_setfuncs +7 trip=0.1 conf=0.5

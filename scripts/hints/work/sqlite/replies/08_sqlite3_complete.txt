@@ -1,0 +1,5 @@
+fn sqlite3_complete calls=300010 conf=0.6
+loop sqlite3_complete +13 trip=22 conf=0.5
+loop sqlite3_complete +61 trip=9 conf=0.4
+if sqlite3_complete +67 p=0.9 conf=0.3
+loop sqlite3_complete +69 trip=4 conf=0.4

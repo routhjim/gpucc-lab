@@ -1,0 +1,56 @@
+# The data repeats with period 8192, so deflate finds maximal (258-byte) matches almost everywhere:
+# about 16,000 matches per 4 MB pass, one deflate block per pass, and inflate copies long matches.
+fn compress2 calls=20
+fn uncompress calls=20
+fn uncompress2 calls=20
+fn deflateInit_ calls=20
+fn deflateInit2_ calls=20
+fn deflateReset calls=20
+fn deflateResetKeep calls=20
+fn lm_init calls=20
+fn _tr_init calls=20
+fn deflateEnd calls=20
+fn deflateStateCheck calls=100
+fn deflate calls=40
+fn deflate_slow calls=40
+fn fill_window calls=5000 conf=0.5
+fn read_buf calls=5000 conf=0.5
+fn slide_hash calls=2500 conf=0.6
+fn longest_match calls=500000 conf=0.5
+fn adler32_z calls=5100 conf=0.5
+fn adler32 calls=5100 conf=0.5
+fn _tr_flush_block calls=40 conf=0.5
+fn compress_block calls=40 conf=0.5
+fn build_tree calls=120 conf=0.5
+fn gen_bitlen calls=120 conf=0.5
+fn gen_codes calls=120 conf=0.5
+fn pqdownheap calls=40000 conf=0.4
+fn bi_reverse calls=20000 conf=0.4
+fn build_bl_tree calls=40 conf=0.5
+fn scan_tree calls=80 conf=0.5
+fn send_all_trees calls=40 conf=0.5
+fn send_tree calls=80 conf=0.5
+fn init_block calls=60 conf=0.5
+fn detect_data_type calls=20 conf=0.5
+fn bi_windup calls=40 conf=0.4
+fn bi_flush calls=60 conf=0.4
+fn _tr_flush_bits calls=60 conf=0.4
+fn flush_pending calls=80 conf=0.5
+fn putShortMSB calls=60
+fn zcalloc calls=120
+fn zcfree calls=120
+fn inflateInit_ calls=20
+fn inflateInit2_ calls=20
+fn inflateReset2 calls=20
+fn inflateReset calls=20
+fn inflateResetKeep calls=20
+fn inflateStateCheck calls=120
+fn inflateEnd calls=20
+fn inflate calls=40
+fn inflate_fast calls=100 conf=0.5
+fn inflate_table calls=120 conf=0.5
+fn updatewindow calls=40 conf=0.4
+fn crc32_z calls=1 conf=0.3
+fn crc32 calls=1 conf=0.3
+cold-rest conf=0.8
+show longest_match deflate_slow slide_hash fill_window inflate_fast inflate adler32_z compress_block inflate_table build_tree gen_bitlen pqdownheap read_buf deflate gen_codes bi_reverse

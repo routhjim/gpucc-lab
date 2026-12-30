@@ -1,0 +1,4 @@
+fn ZSTD_decompressBlock_internal calls=1920
+if ZSTD_decompressBlock_internal +23 p=0.0 conf=0.6
+if ZSTD_decompressBlock_internal +34 p=0.0 conf=0.6
+if ZSTD_decompressBlock_internal +37 p=0.0 conf=0.6

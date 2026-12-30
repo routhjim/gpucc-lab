@@ -1,0 +1,34 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_hashPtr` in zstd_compress.c (preprocessed, comments removed).
+Called from: ZSTD_DUBT_findBestMatch, ZSTD_DUBT_findBetterDictMatch, ZSTD_HcFindBestMatch, ZSTD_RowFindBestMatch, ZSTD_compressBlock_doubleFast_dictMatchState_generic, ZSTD_compressBlock_doubleFast_extDict_generic, ZSTD_compressBlock_doubleFast_noDict_generic, ZSTD_compressBlock_fast_dictMatchState_generic, ZSTD_compressBlock_fast_extDict_generic, ZSTD_compressBlock_fast_noDict_generic
+Calls: ZSTD_hash4Ptr, ZSTD_hash5Ptr, ZSTD_hash6Ptr, ZSTD_hash7Ptr, ZSTD_hash8Ptr
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |      ((void)0) ;
++2      |     switch(mls)
++3      |     {
++4      |     default:
++5      |     case 4: return ZSTD_hash4Ptr(p, hBits);
++6      |     case 5: return ZSTD_hash5Ptr(p, hBits);
++7      |     case 6: return ZSTD_hash6Ptr(p, hBits);
++8      |     case 7: return ZSTD_hash7Ptr(p, hBits);
++9      |     case 8: return ZSTD_hash8Ptr(p, hBits);
++10     |     }
++11     | }

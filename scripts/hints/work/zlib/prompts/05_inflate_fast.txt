@@ -1,0 +1,149 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `inflate_fast` in inffast.c (preprocessed, comments removed).
+Called from: inflate, inflateBack
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | void   inflate_fast(z_streamp strm, unsigned start) {
++1      |     struct inflate_state   *state;
++2      |       unsigned char   *in;
++3      |       unsigned char   *last;
++4      |     unsigned char   *out;
++5      |     unsigned char   *beg;
++6      |     unsigned char   *end;
++7      |     unsigned wsize;
++8      |     unsigned whave;
++9      |     unsigned wnext;
++10     |     unsigned char   *window;
++11     |     unsigned long hold;
++12     |     unsigned bits;
++13     |     code const   *lcode;
++14     |     code const   *dcode;
++15     |     unsigned lmask;
++16     |     unsigned dmask;
++17     |     code const *here;
++18     |     unsigned op;
++19     |     unsigned len;
++20     |     unsigned dist;
++21     |     unsigned char   *from;
++22     |     state = (struct inflate_state   *)strm->state;
++23     |     in = strm->next_in;
++24     |     last = in + (strm->avail_in - 5);
++25     |     out = strm->next_out;
++26     |     beg = out - (start - strm->avail_out);
++27     |     end = out + (strm->avail_out - 257);
++28     |     wsize = state->wsize;
++29     |     whave = state->whave;
++30     |     wnext = state->wnext;
++31     |     window = state->window;
++32     |     hold = state->hold;
++33     |     bits = state->bits;
++34     |     lcode = state->lencode;
++35     |     dcode = state->distcode;
++36     |     lmask = (1U << state->lenbits) - 1;
++37     |     dmask = (1U << state->distbits) - 1;
++38    L|     do {
++39    I|         if (bits < 15) {
++40     |             hold += (unsigned long)(*in++) << bits;
++41     |             bits += 8;
++42     |             hold += (unsigned long)(*in++) << bits;
++43     |             bits += 8;
++44     |         }
++45     |         here = lcode + (hold & lmask);
++46     |       dolen:
++47     |         op = (unsigned)(here->bits);
++48     |         hold >>= op;
++49     |         bits -= op;
++50     |         op = (unsigned)(here->op);
++51    I|         if (op == 0) {
++52     | ;
++53     |             *out++ = (unsigned char)(here->val);
++54     |         }
++55    I|         else if (op & 16) {
++56     |             len = (unsigned)(here->val);
++57     |             op &= 15;
++58    I|             if (op) {
++59    I|                 if (bits < op) {
++60     |                     hold += (unsigned long)(*in++) << bits;
++61     |                     bits += 8;
++62     |                 }
++63     |                 len += (unsigned)hold & ((1U << op) - 1);
++64     |                 hold >>= op;
++65     |                 bits -= op;
++66     |             }
++67     |               ;
++68    I|             if (bits < 15) {
++69     |                 hold += (unsigned long)(*in++) << bits;
++70     |                 bits += 8;
++71     |                 hold += (unsigned long)(*in++) << bits;
++72     |                 bits += 8;
++73     |             }
++74     |             here = dcode + (hold & dmask);
++75     |           dodist:
++76     |             op = (unsigned)(here->bits);
++77     |             hold >>= op;
++78     |             bits -= op;
++79     |             op = (unsigned)(here->op);
++80    I|             if (op & 16) {
++81     |                 dist = (unsigned)(here->val);
++82     |                 op &= 15;
++83    I|                 if (bits < op) {
++84     |                     hold += (unsigned long)(*in++) << bits;
++85     |                     bits += 8;
++86    I|                     if (bits < op) {
++87     |                         hold += (unsigned long)(*in++) << bits;
++88     |                         bits += 8;
++89     |                     }
++90     |                 }
++91     |                 dist += (unsigned)hold & ((1U << op) - 1);
++92     |                 hold >>= op;
++93     |                 bits -= op;
++94     |                   ;
++95     |                 op = (unsigned)(out - beg);
++96    I|                 if (dist > op) {
++97     |                     op = dist - op;
++98    I|                     if (op > whave) {
++99    I|                         if (state->sane) {
++100    |                             strm->msg =
++101    |                                 (char *)"invalid distance too far back";
++102    |                             state->mode = BAD;
++103    |                             break;
++104    |                         }
++105    |                     }
++106    |                     from = window;
++107   I|                     if (wnext == 0) {
++108    |                         from += wsize - op;
++109   I|                         if (op < len) {
++110    |                             len -= op;
++111   L|                             do {
++112    |                                 *out++ = *from++;
++113    |                             } while (--op);
++114    |                             from = out - dist;
++115    |                         }
++116    |                     }
++117   I|                     else if (wnext < op) {
++118    |                         from += wsize + wnext - op;
++119    |                         op -= wnext;
+... (91 more lines not shown; loops on them:
++122   L| do {
++129   L| do {
++140   L| do {
++146   L| while (len > 2) {
++160   L| do {
+)

@@ -1,0 +1,5 @@
+fn sqlite3DbMallocRawNN calls=6000000 conf=0.5
+if sqlite3DbMallocRawNN +5 p=0.05 conf=0.4
+if sqlite3DbMallocRawNN +13 p=0.8 conf=0.4
+if sqlite3DbMallocRawNN +14 p=0.9 conf=0.4
+if sqlite3DbMallocRawNN +24 p=0.9 conf=0.4

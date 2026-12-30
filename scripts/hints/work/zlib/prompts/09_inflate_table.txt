@@ -1,0 +1,145 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `inflate_table` in inftrees.c (preprocessed, comments removed).
+Called from: inflate, inflateBack
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |                                 unsigned   *bits, unsigned short   *work) {
++1      |     unsigned len;
++2      |     unsigned sym;
++3      |     unsigned min, max;
++4      |     unsigned root;
++5      |     unsigned curr;
++6      |     unsigned drop;
++7      |     int left;
++8      |     unsigned used;
++9      |     unsigned huff;
++10     |     unsigned incr;
++11     |     unsigned fill;
++12     |     unsigned low;
++13     |     unsigned mask;
++14     |     code here;
++15     |     code   *next;
++16     |     const unsigned short   *base;
++17     |     const unsigned short   *extra;
++18     |     unsigned match;
++19     |     unsigned short count[ 15 +1];
++20     |     unsigned short offs[ 15 +1];
++21     |     static const unsigned short lbase[31] = {
++22     |         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
++23     |         35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258, 0, 0};
++24     |     static const unsigned short lext[31] = {
++25     |         16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18,
++26     |         19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 16, 203, 77};
++27     |     static const unsigned short dbase[32] = {
++28     |         1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
++29     |         257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
++30     |         8193, 12289, 16385, 24577, 0, 0};
++31     |     static const unsigned short dext[32] = {
++32     |         16, 16, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22,
++33     |         23, 23, 24, 24, 25, 25, 26, 26, 27, 27,
++34     |         28, 28, 29, 29, 64, 64};
++35    L|     for (len = 0; len <=  15 ; len++)
++36     |         count[len] = 0;
++37    L|     for (sym = 0; sym < codes; sym++)
++38     |         count[lens[sym]]++;
++39     |     root = *bits;
++40    L|     for (max =  15 ; max >= 1; max--)
++41    I|         if (count[max] != 0) break;
++42    I|     if (root > max) root = max;
++43    I|     if (max == 0) {
++44     |         here.op = (unsigned char)64;
++45     |         here.bits = (unsigned char)1;
++46     |         here.val = (unsigned short)0;
++47     |         *(*table)++ = here;
++48     |         *(*table)++ = here;
++49     |         *bits = 1;
++50     |         return 0;
++51     |     }
++52    L|     for (min = 1; min < max; min++)
++53    I|         if (count[min] != 0) break;
++54    I|     if (root < min) root = min;
++55     |     left = 1;
++56    L|     for (len = 1; len <=  15 ; len++) {
++57     |         left <<= 1;
++58     |         left -= count[len];
++59    I|         if (left < 0) return -1;
++60     |     }
++61    I|     if (left > 0 && (type == CODES || max != 1))
++62     |         return -1;
++63     |     offs[1] = 0;
++64    L|     for (len = 1; len <  15 ; len++)
++65     |         offs[len + 1] = offs[len] + count[len];
++66    L|     for (sym = 0; sym < codes; sym++)
++67    I|         if (lens[sym] != 0) work[offs[lens[sym]]++] = (unsigned short)sym;
++68     |     switch (type) {
++69     |     case CODES:
++70     |         base = extra = work;
++71     |         match = 20;
++72     |         break;
++73     |     case LENS:
++74     |         base = lbase;
++75     |         extra = lext;
++76     |         match = 257;
++77     |         break;
++78     |     default:
++79     |         base = dbase;
++80     |         extra = dext;
++81     |         match = 0;
++82     |     }
++83     |     huff = 0;
++84     |     sym = 0;
++85     |     len = min;
++86     |     next = *table;
++87     |     curr = root;
++88     |     drop = 0;
++89     |     low = (unsigned)(-1);
++90     |     used = 1U << root;
++91     |     mask = used - 1;
++92    I|     if ((type == LENS && used >  852 ) ||
++93     |         (type == DISTS && used >  592 ))
++94     |         return 1;
++95    L|     for (;;) {
++96     |         here.bits = (unsigned char)(len - drop);
++97    I|         if (work[sym] + 1U < match) {
++98     |             here.op = (unsigned char)0;
++99     |             here.val = work[sym];
++100    |         }
++101   I|         else if (work[sym] >= match) {
++102    |             here.op = (unsigned char)(extra[work[sym] - match]);
++103    |             here.val = base[work[sym] - match];
++104    |         }
++105    |         else {
++106    |             here.op = (unsigned char)(32 + 64);
++107    |             here.val = 0;
++108    |         }
++109    |         incr = 1U << (len - drop);
++110    |         fill = 1U << curr;
++111    |         min = fill;
++112   L|         do {
++113    |             fill -= incr;
++114    |             next[(huff >> drop) + fill] = here;
++115    |         } while (fill != 0);
++116    |         incr = 1U << (len - 1);
++117   L|         while (huff & incr)
++118    |             incr >>= 1;
++119   I|         if (incr != 0) {
+... (42 more lines not shown; loops on them:
++136   L| while (curr + drop < max) {
+)

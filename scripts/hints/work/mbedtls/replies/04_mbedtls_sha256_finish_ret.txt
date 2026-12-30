@@ -1,0 +1,4 @@
+fn mbedtls_sha256_finish_ret calls=1
+if mbedtls_sha256_finish_ret +8 p=1.0
+if mbedtls_sha256_finish_ret +22 p=0.0
+if mbedtls_sha256_finish_ret +32 p=1.0

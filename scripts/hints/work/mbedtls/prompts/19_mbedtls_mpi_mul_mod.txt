@@ -1,0 +1,29 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_mpi_mul_mod` in ecp.c (preprocessed, comments removed).
+Called from: ecp_add_mixed, ecp_check_pubkey_sw, ecp_double_add_mxz, ecp_double_jac, ecp_normalize_jac, ecp_normalize_jac_many, ecp_normalize_mxz, ecp_randomize_jac, ecp_randomize_mxz
+Calls: ecp_modp, mbedtls_mpi_mul_mpi
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2    IL|      do { if ((ret = (mbedtls_mpi_mul_mpi(X, A, B))) != 0) goto cleanup; } while (0) ;
++3    IL|      do {  do { if ((ret = (ecp_modp(&(*X), grp))) != 0) goto cleanup; } while (0) ;  mul_count++;  } while (0) ;
++4      | cleanup:
++5      |     return ret;
++6      | }

@@ -1,0 +1,39 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `one_input_line` in shell.c (preprocessed, comments removed).
+Called from: process_input
+Calls: dynamicContinuePrompt, fflush, fputs, local_getline, sqlite3_sleep
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static char *one_input_line(FILE *in, char *zPrior, int isContinuation){
++1      |   char *zPrompt;
++2      |   char *zResult;
++3     I|   if( in!=0 ){
++4      |     zResult = local_getline(zPrior, in);
++5      |   }else{
++6      |     zPrompt = isContinuation ?  dynamicContinuePrompt()  : mainPrompt;
++7      |       fputs (zPrompt,  stdout  ) ;
++8      |     fflush( stdout );
++9     L|     do{
++10     |       zResult = local_getline(zPrior,  stdin );
++11     |       zPrior = 0;
++12    I|       if( zResult==0 ) sqlite3_sleep(50);
++13     |     }while( zResult==0 && seenInterrupt>0 );
++14     |   }
++15     |   return zResult;
++16     | }

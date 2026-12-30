@@ -1,0 +1,71 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_decompressSequences_body` in zstd_decompress_block.c (preprocessed, comments removed).
+Called from: ZSTD_decompressSequences_bmi2, ZSTD_decompressSequences_default
+Calls: BIT_endOfDStream, BIT_initDStream, ERR_isError, ZSTD_decodeSequence, ZSTD_execSequence, ZSTD_initFseState, ZSTD_maybeNullPtrAdd, __asm__, __builtin_expect, __builtin_memcpy, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     const BYTE* ip = (const BYTE*)seqStart;
++2      |     const BYTE* const iend = ip + seqSize;
++3      |     BYTE* const ostart = (BYTE*)dst;
++4      |     BYTE* const oend = dctx->litBufferLocation == ZSTD_not_in_dst ? ZSTD_maybeNullPtrAdd(ostart, maxDstSize) : dctx->litBuffer;
++5      |     BYTE* op = ostart;
++6      |     const BYTE* litPtr = dctx->litPtr;
++7      |     const BYTE* const litEnd = litPtr + dctx->litSize;
++8      |     const BYTE* const prefixStart = (const BYTE*)(dctx->prefixStart);
++9      |     const BYTE* const vBase = (const BYTE*)(dctx->virtualStart);
++10     |     const BYTE* const dictEnd = (const BYTE*)(dctx->dictEnd);
++11    L|      do { } while (0) ;
++12    I|     if (nbSeq) {
++13     |         seqState_t seqState;
++14     |         dctx->fseEntropy = 1;
++15    L|         { U32 i; for (i = 0; i <  3 ; i++) seqState.prevOffset[i] = dctx->entropy.rep[i]; }
++16   IL|          do { if (ERR_isError(BIT_initDStream(&seqState.DStream, ip, iend - ip))) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (
++17     | ;
++18     |         ZSTD_initFseState(&seqState.stateLL, &seqState.DStream, dctx->LLTptr);
++19     |         ZSTD_initFseState(&seqState.stateOffb, &seqState.DStream, dctx->OFTptr);
++20     |         ZSTD_initFseState(&seqState.stateML, &seqState.DStream, dctx->MLTptr);
++21     |          ((void)0) ;
++22     |             __asm__(".p2align 6");
++23     |             __asm__("nop");
++24     |             __asm__(".p2align 4");
++25     |             __asm__("nop");
++26     |             __asm__(".p2align 3");
++27    L|         for ( ; nbSeq ; nbSeq--) {
++28     |             seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);
++29     |             size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litEnd, prefixStart, vBase, dictEnd);
++30    I|             if ( (__builtin_expect(( ERR_isError (oneSeqSize)), 0)) )
++31     |                 return oneSeqSize;
++32    L|              do { } while (0) ;
++33     |             op += oneSeqSize;
++34     |         }
++35     |          ((void)0) ;
++36   IL|          do { if (!BIT_endOfDStream(&seqState.DStream)) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  
++37    L|         { U32 i; for (i=0; i< 3 ; i++) dctx->entropy.rep[i] = (U32)(seqState.prevOffset[i]); }
++38     |     }
++39     |     {   size_t const lastLLSize = (size_t)(litEnd - litPtr);
++40    L|          do { } while (0) ;
++41   IL|          do { if (lastLLSize > (size_t)(oend-op)) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { }
++42    I|         if (op !=  ((void *)0) ) {
++43     |              __builtin_memcpy((op),(litPtr),(lastLLSize)) ;
++44     |             op += lastLLSize;
++45     |     }   }
++46    L|      do { } while (0) ;
++47     |     return (size_t)(op - ostart);
++48     | }

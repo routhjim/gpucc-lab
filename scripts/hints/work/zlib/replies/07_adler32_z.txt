@@ -1,0 +1,9 @@
+fn adler32_z calls=2700 conf=0.5
+if adler32_z +5 p=0.0
+if adler32_z +14 p=0.001
+if adler32_z +16 p=0.0
+loop adler32_z +26 trip=12 conf=0.4
+loop adler32_z +29 trip=347 conf=0.95
+if adler32_z +36 p=0.95 conf=0.5
+loop adler32_z +37 trip=250 conf=0.4
+loop adler32_z +42 trip=1 conf=0.3

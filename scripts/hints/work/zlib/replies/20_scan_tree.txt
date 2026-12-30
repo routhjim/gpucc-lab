@@ -1,0 +1,6 @@
+fn scan_tree calls=80 conf=0.5
+loop scan_tree +10 trip=150 conf=0.5
+if scan_tree +12 p=0.85 conf=0.4
+if scan_tree +14 p=0.4 conf=0.3
+if scan_tree +16 p=0.3 conf=0.3
+if scan_tree +25 p=0.7 conf=0.3

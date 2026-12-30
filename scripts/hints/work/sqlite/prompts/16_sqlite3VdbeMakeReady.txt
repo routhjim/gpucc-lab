@@ -1,0 +1,88 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3VdbeMakeReady` in sqlite3.c (preprocessed, comments removed).
+Called from: sqlite3FinishCoding, sqlite3_blob_open
+Calls: allocSpace, initMemArray, memset, resolveP2Values, sqlite3DbMallocRawNN, sqlite3VdbeRewind
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   sqlite3 *db;
++2      |   int nVar;
++3      |   int nMem;
++4      |   int nCursor;
++5      |   int nArg;
++6      |   int n;
++7      |   struct ReusableSpace x;
++8      |    ( (void)  (0)) ;
++9      |    ( (void)  (0)) ;
++10     |    ( (void)  (0)) ;
++11     |    ( (void)  (0)) ;
++12     |    ( (void)  (0)) ;
++13     |   p->pVList = pParse->pVList;
++14     |   pParse->pVList =  0;
++15     |   db = p->db;
++16     |    ( (void)  (0)) ;
++17     |   nVar = pParse->nVar;
++18     |   nMem = pParse->nMem;
++19     |   nCursor = pParse->nTab;
++20     |   nArg = pParse->nMaxArg;
++21     |   nMem += nCursor;
++22    I|   if( nCursor==0 && nMem>0 ) nMem++;
++23     |   n =  (sizeof(Op)*p->nOp) ;
++24     |   x.pSpace = &((u8*)p->aOp)[n];
++25     |    ( (void)  (0)) ;
++26     |   x.nFree =  ((pParse->szOpAlloc - n)&~7) ;
++27     |    ( (void)  (0)) ;
++28     |    ( (void)  (0)) ;
++29     |   resolveP2Values(p, &nArg);
++30     |   p->usesStmtJournal = (u8)(pParse->isMultiWrite && pParse->mayAbort);
++31    I|   if( pParse->explain ){
++32    I|     if( nMem<10 ) nMem = 10;
++33     |     p->explain = pParse->explain;
++34     |     p->nResColumn = 12 - 4*p->explain;
++35     |   }
++36     |   p->expired = 0;
++37     |   x.nNeeded = 0;
++38     |   p->aMem = allocSpace(&x, 0, nMem*sizeof(Mem));
++39     |   p->aVar = allocSpace(&x, 0, nVar*sizeof(Mem));
++40     |   p->apArg = allocSpace(&x, 0, nArg*sizeof(Mem*));
++41     |   p->apCsr = allocSpace(&x, 0, nCursor*sizeof(VdbeCursor*));
++42    I|   if( x.nNeeded ){
++43     |     x.pSpace = p->pFree = sqlite3DbMallocRawNN(db, x.nNeeded);
++44     |     x.nFree = x.nNeeded;
++45    I|     if( !db->mallocFailed ){
++46     |       p->aMem = allocSpace(&x, p->aMem, nMem*sizeof(Mem));
++47     |       p->aVar = allocSpace(&x, p->aVar, nVar*sizeof(Mem));
++48     |       p->apArg = allocSpace(&x, p->apArg, nArg*sizeof(Mem*));
++49     |       p->apCsr = allocSpace(&x, p->apCsr, nCursor*sizeof(VdbeCursor*));
++50     |     }
++51     |   }
++52    I|   if( db->mallocFailed ){
++53     |     p->nVar = 0;
++54     |     p->nCursor = 0;
++55     |     p->nMem = 0;
++56     |   }else{
++57     |     p->nCursor = nCursor;
++58     |     p->nVar = (ynVar)nVar;
++59     |     initMemArray(p->aVar, nVar, db,  0x0001 );
++60     |     p->nMem = nMem;
++61     |     initMemArray(p->aMem, nMem, db,  0x0000 );
++62     |     memset(p->apCsr, 0, nCursor*sizeof(VdbeCursor*));
++63     |   }
++64     |   sqlite3VdbeRewind(p);
++65     | }

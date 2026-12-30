@@ -1,0 +1,28 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_platform_zeroize` in platform_util.c (preprocessed, comments removed).
+Called from: block_cipher_df, chacha20_block, ctr_drbg_update_internal, ecp_drbg_seed, entropy_gather_internal, entropy_update, hmac_drbg_reseed_core, load_file, mbedtls_aes_free, mbedtls_arc4_free
+Calls: memset_func
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1     L|      do { } while (0) ;
++2     I|     if (len > 0) {
++3      |         memset_func(buf, 0, len);
++4      |     }
++5      | }

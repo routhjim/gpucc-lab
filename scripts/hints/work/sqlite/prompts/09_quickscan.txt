@@ -1,0 +1,98 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `quickscan` in shell.c (preprocessed, comments removed).
+Called from: line_is_command_terminator, process_input
+Calls: __assert_fail, __assert_single_arg, __ctype_b_loc, setLexemeOpen, trackParenLevel
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |                                  t_DynaPromptRef  pst){
++1      |   char cin;
++2      |   char cWait = (char)qss;
++3     I|   if( cWait==0 ){
++4      |   PlainScan:
++5     L|     while( (cin = *zLine++)!=0 ){
++6     I|       if(    ((*__ctype_b_loc ())[(int) (((unsigned char)cin))] & (unsigned short int) _ISspace)    )
++7      |         continue;
++8      |       switch (cin){
++9      |       case '-':
++10    I|         if( *zLine!='-' )
++11     |           break;
++12    L|         while((cin = *++zLine)!=0 )
++13    I|           if( cin=='\n')
++14     |             goto PlainScan;
++15     |         return qss;
++16     |       case ';':
++17     |         qss |= QSS_EndingSemi;
++18     |         continue;
++19     |       case '/':
++20    I|         if( *zLine=='*' ){
++21     |           ++zLine;
++22     |           cWait = '*';
++23    I|            if(pst && stdin_is_interactive) setLexemeOpen(pst, "/*", 0) ;
++24     |           qss =  ((cWait) | ((qss) & QSS_ScanMask)) ;
++25     |           goto TermScan;
++26     |         }
++27     |         break;
++28     |       case '[':
++29     |         cin = ']';
++30     |          ;
++31     |       case '`': case '\'': case '"':
++32     |         cWait = cin;
++33     |         qss = QSS_HasDark | cWait;
++34    I|          if(pst && stdin_is_interactive) setLexemeOpen(pst, 0, cin) ;
++35     |         goto TermScan;
++36     |       case '(':
++37    I|          if(pst && stdin_is_interactive) (trackParenLevel(pst,1)) ;
++38     |         break;
++39     |       case ')':
++40    I|          if(pst && stdin_is_interactive) (trackParenLevel(pst,-1)) ;
++41     |         break;
++42     |       default:
++43     |         break;
++44     |       }
++45     |       qss = (qss & ~QSS_EndingSemi) | QSS_HasDark;
++46     |     }
++47     |   }else{
++48     |   TermScan:
++49    L|     while( (cin = *zLine++)!=0 ){
++50    I|       if( cin==cWait ){
++51     |         switch( cWait ){
++52     |         case '*':
++53    I|           if( *zLine != '/' )
++54     |             continue;
++55     |           ++zLine;
++56    I|            if(pst && stdin_is_interactive) setLexemeOpen(pst, 0, 0) ;
++57     |           qss =  ((0) | ((qss) & QSS_ScanMask)) ;
++58     |           goto PlainScan;
++59     |         case '`': case '\'': case '"':
++60    I|           if(*zLine==cWait){
++61     |             ++zLine;
++62     |             continue;
++63     |           }
++64     |            ;
++65     |         case ']':
++66    I|            if(pst && stdin_is_interactive) setLexemeOpen(pst, 0, 0) ;
++67     |           qss =  ((0) | ((qss) & QSS_ScanMask)) ;
++68     |           goto PlainScan;
++69     |         default:  (((void) sizeof (__assert_single_arg (0)), 0) ?  (void)  (0) : __assert_fail ("0", "/home/jrouth/src/gpucc-wt/profiler/benchmarks/sqlite-amalg
++70     |         }
++71     |       }
++72     |     }
++73     |   }
++74     |   return qss;
++75     | }

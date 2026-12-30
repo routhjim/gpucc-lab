@@ -1,0 +1,145 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_resetCCtx_internal` in zstd_compress.c (preprocessed, comments removed).
+Called from: ZSTD_compressBegin_internal, ZSTD_copyCCtx_internal, ZSTD_resetCCtx_byAttachingCDict, ZSTD_resetCCtx_byCopyingCDict
+Calls: ERR_isError, ZSTD_XXH64_reset, ZSTD_compressBound, ZSTD_cwksp_bump_oversized_duration, ZSTD_cwksp_check_wasteful, ZSTD_cwksp_clear, ZSTD_cwksp_create, ZSTD_cwksp_free, ZSTD_cwksp_reserve_aligned, ZSTD_cwksp_reserve_buffer, ZSTD_cwksp_reserve_object, ZSTD_cwksp_sizeof, ZSTD_dictTooBig, ZSTD_estimateCCtxSize_usingCCtxParams_internal, ZSTD_hasExtSeqProd, ZSTD_indexTooCloseToMax, ZSTD_ldm_adjustParameters, ZSTD_ldm_getMaxNbSeq, ZSTD_maxNbSeq, ZSTD_referenceExternalSequences, ZSTD_reset_compressedBlockState, ZSTD_reset_matchState, ZSTD_sequenceBound, ZSTD_window_init, __builtin_memset
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     ZSTD_cwksp* const ws = &zc->workspace;
++2     L|      do { } while (0)
++3      | ;
++4      |      ((void)0) ;
++5      |     zc->isFirstBlock = 1;
++6      |     zc->appliedParams = *params;
++7      |     params = &zc->appliedParams;
++8      |      ((void)0) ;
++9      |      ((void)0) ;
++10     |      ((void)0) ;
++11     |      ((void)0) ;
++12    I|     if (params->ldmParams.enableLdm == ZSTD_ps_enable) {
++13     |         ZSTD_ldm_adjustParameters(&zc->appliedParams.ldmParams, &params->cParams);
++14     |          ((void)0) ;
++15     |          ((void)0) ;
++16     |     }
++17     |     {   size_t const windowSize =  ((1)>((size_t) ((((U64)1 << params->cParams.windowLog))<(pledgedSrcSize) ? (((U64)1 << params->cParams.windowLog)) : (pledged
++18     |         size_t const blockSize =  ((params->maxBlockSize)<(windowSize) ? (params->maxBlockSize) : (windowSize)) ;
++19     |         size_t const maxNbSeq = ZSTD_maxNbSeq(blockSize, params->cParams.minMatch, ZSTD_hasExtSeqProd(params));
++20     |         size_t const buffOutSize = (zbuff == ZSTDb_buffered && params->outBufferMode == ZSTD_bm_buffered)
++21     |                 ? ZSTD_compressBound(blockSize) + 1
++22     |                 : 0;
++23     |         size_t const buffInSize = (zbuff == ZSTDb_buffered && params->inBufferMode == ZSTD_bm_buffered)
++24     |                 ? windowSize + blockSize
++25     |                 : 0;
++26     |         size_t const maxNbLdmSeq = ZSTD_ldm_getMaxNbSeq(params->ldmParams, blockSize);
++27     |         int const indexTooClose = ZSTD_indexTooCloseToMax(zc->blockState.matchState.window);
++28     |         int const dictTooBig = ZSTD_dictTooBig(loadedDictSize);
++29     |         ZSTD_indexResetPolicy_e needsIndexReset =
++30     |             (indexTooClose || dictTooBig || !zc->initialized) ? ZSTDirp_reset : ZSTDirp_continue;
++31     |         size_t const neededSpace =
++32     |             ZSTD_estimateCCtxSize_usingCCtxParams_internal(
++33     |                 &params->cParams, &params->ldmParams, zc->staticSize != 0, params->useRowMatchFinder,
++34     |                 buffInSize, buffOutSize, pledgedSrcSize, ZSTD_hasExtSeqProd(params), params->maxBlockSize);
++35   IL|          do { size_t const err_code = (neededSpace); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("cctx size estimat
++36    I|         if (!zc->staticSize) ZSTD_cwksp_bump_oversized_duration(ws, 0);
++37     |         {
++38     |             int const workspaceTooSmall = ZSTD_cwksp_sizeof(ws) < neededSpace;
++39     |             int const workspaceWasteful = ZSTD_cwksp_check_wasteful(ws, neededSpace);
++40     |             int resizeWorkspace = workspaceTooSmall || workspaceWasteful;
++41    L|              do { } while (0) ;
++42    L|              do { } while (0) ;
++43    I|             if (resizeWorkspace) {
++44    L|                  do { } while (0)
++45     | ;
++46   IL|                  do { if (zc->staticSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string("static cctx : no resize"); } } while (0) ;  do { } whil
++47     |                 needsIndexReset = ZSTDirp_reset;
++48     |                 ZSTD_cwksp_free(ws, zc->customMem);
++49   IL|                  do { size_t const err_code = (ZSTD_cwksp_create(ws, neededSpace, zc->customMem)); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0)
++50    L|                  do { } while (0) ;
++51     |                  ((void)0) ;
++52     |                 zc->blockState.prevCBlock = (ZSTD_compressedBlockState_t*) ZSTD_cwksp_reserve_object(ws, sizeof(ZSTD_compressedBlockState_t));
++53   IL|                  do { if (zc->blockState.prevCBlock ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format_string("couldn't allocate prevCBloc
++54     |                 zc->blockState.nextCBlock = (ZSTD_compressedBlockState_t*) ZSTD_cwksp_reserve_object(ws, sizeof(ZSTD_compressedBlockState_t));
++55   IL|                  do { if (zc->blockState.nextCBlock ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format_string("couldn't allocate nextCBloc
++56     |                 zc->entropyWorkspace = (U32*) ZSTD_cwksp_reserve_object(ws,  ( ((8 << 10) + 512 )  +  (sizeof(unsigned) * (  (( 35 )>( 52 ) ? ( 35 ) : ( 52 ))  
++57   IL|                  do { if (zc->entropyWorkspace ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format_string("couldn't allocate entropyWorkspa
++58     |         }   }
++59     |         ZSTD_cwksp_clear(ws);
++60     |         zc->blockState.matchState.cParams = params->cParams;
++61     |         zc->blockState.matchState.prefetchCDictTables = params->prefetchCDictTables == ZSTD_ps_enable;
++62     |         zc->pledgedSrcSizePlusOne = pledgedSrcSize+1;
++63     |         zc->consumedSrcSize = 0;
++64     |         zc->producedCSize = 0;
++65    I|         if (pledgedSrcSize ==  (0ULL - 1) )
++66     |             zc->appliedParams.fParams.contentSizeFlag = 0;
++67    L|          do { } while (0)
++68     | ;
++69     |         zc->blockSize = blockSize;
++70     |            ZSTD_XXH64_reset   (&zc->xxhState, 0);
++71     |         zc->stage = ZSTDcs_init;
++72     |         zc->dictID = 0;
++73     |         zc->dictContentSize = 0;
++74     |         ZSTD_reset_compressedBlockState(zc->blockState.prevCBlock);
++75    L|          do { size_t const err_code = (ZSTD_reset_matchState(
++76     |                 &zc->blockState.matchState,
++77     |                 ws,
++78     |                 &params->cParams,
++79     |                 params->useRowMatchFinder,
++80     |                 crp,
++81     |                 needsIndexReset,
++82   IL|                 ZSTD_resetTarget_CCtx)); if (ERR_isError(err_code)) {  do { } while (0)
++83   IL| ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; return err_code; } } while(0)
++84     | ;
++85     |         zc->seqStore.sequencesStart = (seqDef*)ZSTD_cwksp_reserve_aligned(ws, maxNbSeq * sizeof(seqDef));
++86    I|         if (params->ldmParams.enableLdm == ZSTD_ps_enable) {
++87     |             size_t const ldmHSize = ((size_t)1) << params->ldmParams.hashLog;
++88     |             zc->ldmState.hashTable = (ldmEntry_t*)ZSTD_cwksp_reserve_aligned(ws, ldmHSize * sizeof(ldmEntry_t));
++89     |              __builtin_memset((zc->ldmState.hashTable),(0),(ldmHSize * sizeof(ldmEntry_t))) ;
++90     |             zc->ldmSequences = (rawSeq*)ZSTD_cwksp_reserve_aligned(ws, maxNbLdmSeq * sizeof(rawSeq));
++91     |             zc->maxNbLdmSequences = maxNbLdmSeq;
++92     |             ZSTD_window_init(&zc->ldmState.window);
++93     |             zc->ldmState.loadedDictEnd = 0;
++94     |         }
++95    I|         if (ZSTD_hasExtSeqProd(params)) {
++96     |             size_t const maxNbExternalSeq = ZSTD_sequenceBound(blockSize);
++97     |             zc->extSeqBufCapacity = maxNbExternalSeq;
++98     |             zc->extSeqBuf =
++99     |                 (ZSTD_Sequence*)ZSTD_cwksp_reserve_aligned(ws, maxNbExternalSeq * sizeof(ZSTD_Sequence));
++100    |         }
++101    |         zc->seqStore.litStart = ZSTD_cwksp_reserve_buffer(ws, blockSize +  32 );
++102    |         zc->seqStore.maxNbLit = blockSize;
++103    |         zc->bufferedPolicy = zbuff;
++104    |         zc->inBuffSize = buffInSize;
++105    |         zc->inBuff = (char*)ZSTD_cwksp_reserve_buffer(ws, buffInSize);
++106    |         zc->outBuffSize = buffOutSize;
++107    |         zc->outBuff = (char*)ZSTD_cwksp_reserve_buffer(ws, buffOutSize);
++108   I|         if (params->ldmParams.enableLdm == ZSTD_ps_enable) {
++109    |             size_t const numBuckets =
++110    |                   ((size_t)1) << (params->ldmParams.hashLog -
++111    |                                   params->ldmParams.bucketSizeLog);
++112    |             zc->ldmState.bucketOffsets = ZSTD_cwksp_reserve_buffer(ws, numBuckets);
++113    |              __builtin_memset((zc->ldmState.bucketOffsets),(0),(numBuckets)) ;
++114    |         }
++115    |         ZSTD_referenceExternalSequences(zc,  ((void *)0) , 0);
++116    |         zc->seqStore.maxNbSeq = maxNbSeq;
++117    |         zc->seqStore.llCode = ZSTD_cwksp_reserve_buffer(ws, maxNbSeq * sizeof(BYTE));
++118    |         zc->seqStore.mlCode = ZSTD_cwksp_reserve_buffer(ws, maxNbSeq * sizeof(BYTE));
++119    |         zc->seqStore.ofCode = ZSTD_cwksp_reserve_buffer(ws, maxNbSeq * sizeof(BYTE));
+... (6 more lines not shown; loops on them:
++120   L| do { } while (0) ;
+)

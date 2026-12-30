@@ -1,0 +1,6 @@
+fn local_getline calls=300010
+loop local_getline +3 trip=1 conf=0.8
+if local_getline +4 p=0.0 conf=0.7
+if local_getline +9 p=0.000003
+loop local_getline +17 trip=45 conf=0.6
+if local_getline +18 p=1.0

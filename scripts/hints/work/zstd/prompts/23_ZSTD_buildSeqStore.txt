@@ -1,0 +1,144 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_buildSeqStore` in zstd_compress.c (preprocessed, comments removed).
+Called from: ZSTD_compressBlock_internal, ZSTD_compressBlock_splitBlock, ZSTD_compressBlock_targetCBlockSize
+Calls: ERR_isError, ZSTD_assertEqualCParams, ZSTD_copySequencesToSeqStoreExplicitBlockDelim, ZSTD_fastSequenceLengthSum, ZSTD_hasExtSeqProd, ZSTD_ldm_blockCompress, ZSTD_ldm_generateSequences, ZSTD_ldm_skipRawSeqStoreBytes, ZSTD_ldm_skipSequences, ZSTD_matchState_dictMode, ZSTD_postProcessSequenceProducerResult, ZSTD_resetSeqStore, ZSTD_selectBlockCompressor, ZSTD_storeLastLiterals, _force_has_format_string, blockCompressor
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     ZSTD_matchState_t* const ms = &zc->blockState.matchState;
++2     L|      do { } while (0) ;
++3      |      ((void)0) ;
++4      |     ZSTD_assertEqualCParams(zc->appliedParams.cParams, ms->cParams);
++5     I|     if (srcSize <  (1 + 1 ) +ZSTD_blockHeaderSize+1+1) {
++6     I|         if (zc->appliedParams.cParams.strategy >= ZSTD_btopt) {
++7      |             ZSTD_ldm_skipRawSeqStoreBytes(&zc->externSeqStore, srcSize);
++8      |         } else {
++9      |             ZSTD_ldm_skipSequences(&zc->externSeqStore, srcSize, zc->appliedParams.cParams.minMatch);
++10     |         }
++11     |         return ZSTDbss_noCompress;
++12     |     }
++13     |     ZSTD_resetSeqStore(&(zc->seqStore));
++14     |     ms->opt.symbolCosts = &zc->blockState.prevCBlock->entropy;
++15     |     ms->opt.literalCompressionMode = zc->appliedParams.literalCompressionMode;
++16     |      ((void)0) ;
++17     |     {   const BYTE* const base = ms->window.base;
++18     |         const BYTE* const istart = (const BYTE*)src;
++19     |         const U32 curr = (U32)(istart-base);
++20    I|         if (sizeof(ptrdiff_t)==8)  ((void)0) ;
++21    I|         if (curr > ms->nextToUpdate + 384)
++22     |             ms->nextToUpdate = curr -  ((192)<((U32)(curr - ms->nextToUpdate - 384)) ? (192) : ((U32)(curr - ms->nextToUpdate - 384))) ;
++23     |     }
++24     |     {   ZSTD_dictMode_e const dictMode = ZSTD_matchState_dictMode(ms);
++25     |         size_t lastLLSize;
++26     |         {   int i;
++27    L|             for (i = 0; i <  3 ; ++i)
++28     |                 zc->blockState.nextCBlock->rep[i] = zc->blockState.prevCBlock->rep[i];
++29     |         }
++30    I|         if (zc->externSeqStore.pos < zc->externSeqStore.size) {
++31     |              ((void)0) ;
++32   IL|              do { if (ZSTD_hasExtSeqProd(&zc->appliedParams)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("Long-distance matching with externa
++33     | ;
++34     |             lastLLSize =
++35     |                 ZSTD_ldm_blockCompress(&zc->externSeqStore,
++36     |                                        ms, &zc->seqStore,
++37     |                                        zc->blockState.nextCBlock->rep,
++38     |                                        zc->appliedParams.useRowMatchFinder,
++39     |                                        src, srcSize);
++40     |              ((void)0) ;
++41    I|         } else if (zc->appliedParams.ldmParams.enableLdm == ZSTD_ps_enable) {
++42     |             rawSeqStore_t ldmSeqStore = kNullRawSeqStore;
++43   IL|              do { if (ZSTD_hasExtSeqProd(&zc->appliedParams)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("Long-distance matching with externa
++44     | ;
++45     |             ldmSeqStore.seq = zc->ldmSequences;
++46     |             ldmSeqStore.capacity = zc->maxNbLdmSequences;
++47    L|              do { size_t const err_code = (ZSTD_ldm_generateSequences(&zc->ldmState, &ldmSeqStore,
++48     |                                                &zc->appliedParams.ldmParams,
++49   IL|                                                src, srcSize)); if (ERR_isError(err_code)) {  do { } while (0)
++50   IL| ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; return err_code; } } while(0)
++51     | ;
++52     |             lastLLSize =
++53     |                 ZSTD_ldm_blockCompress(&ldmSeqStore,
++54     |                                        ms, &zc->seqStore,
++55     |                                        zc->blockState.nextCBlock->rep,
++56     |                                        zc->appliedParams.useRowMatchFinder,
++57     |                                        src, srcSize);
++58     |              ((void)0) ;
++59    I|         } else if (ZSTD_hasExtSeqProd(&zc->appliedParams)) {
++60     |              ((void)0)
++61     | ;
++62     |              ((void)0) ;
++63     |             {   U32 const windowSize = (U32)1 << zc->appliedParams.cParams.windowLog;
++64     |                 size_t const nbExternalSeqs = (zc->appliedParams.extSeqProdFunc)(
++65     |                     zc->appliedParams.extSeqProdState,
++66     |                     zc->extSeqBuf,
++67     |                     zc->extSeqBufCapacity,
++68     |                     src, srcSize,
++69     |                      ((void *)0) , 0,
++70     |                     zc->appliedParams.compressionLevel,
++71     |                     windowSize
++72     |                 );
++73     |                 size_t const nbPostProcessedSeqs = ZSTD_postProcessSequenceProducerResult(
++74     |                     zc->extSeqBuf,
++75     |                     nbExternalSeqs,
++76     |                     zc->extSeqBufCapacity,
++77     |                     srcSize
++78     |                 );
++79    I|                 if (! ERR_isError (nbPostProcessedSeqs)) {
++80     |                     ZSTD_sequencePosition seqPos = {0,0,0};
++81     |                     size_t const seqLenSum = ZSTD_fastSequenceLengthSum(zc->extSeqBuf, nbPostProcessedSeqs);
++82   IL|                      do { if (seqLenSum > srcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string("External sequences imply too large a block!");
++83    L|                      do { size_t const err_code = (ZSTD_copySequencesToSeqStoreExplicitBlockDelim(
++84     |                             zc, &seqPos,
++85     |                             zc->extSeqBuf, nbPostProcessedSeqs,
++86     |                             src, srcSize,
++87     |                             zc->appliedParams.searchForExternalRepcodes
++88   IL|                         )); if (ERR_isError(err_code)) {  do { } while (0)
++89   IL| ;  do { if (0) { _force_has_format_string("Failed to copy external sequences to seqStore!"); } } while (0) ;  do { } while (0) ;  do { } while (0) ; return err_
++90     | ;
++91     |                     ms->ldmSeqStore =  ((void *)0) ;
++92    L|                      do { } while (0) ;
++93     |                     return ZSTDbss_compress;
++94     |                 }
++95    I|                 if (!zc->appliedParams.enableMatchFinderFallback) {
++96     |                     return nbPostProcessedSeqs;
++97     |                 }
++98     |                 {   ZSTD_blockCompressor const blockCompressor =
++99     |                         ZSTD_selectBlockCompressor(
++100    |                             zc->appliedParams.cParams.strategy,
++101    |                             zc->appliedParams.useRowMatchFinder,
++102    |                             dictMode);
++103    |                     ms->ldmSeqStore =  ((void *)0) ;
++104   L|                      do { } while (0)
++105    | ;
++106    |                     lastLLSize = blockCompressor(ms, &zc->seqStore, zc->blockState.nextCBlock->rep, src, srcSize);
++107    |             }   }
++108    |         } else {
++109    |             ZSTD_blockCompressor const blockCompressor = ZSTD_selectBlockCompressor(
++110    |                     zc->appliedParams.cParams.strategy,
++111    |                     zc->appliedParams.useRowMatchFinder,
++112    |                     dictMode);
++113    |             ms->ldmSeqStore =  ((void *)0) ;
++114    |             lastLLSize = blockCompressor(ms, &zc->seqStore, zc->blockState.nextCBlock->rep, src, srcSize);
++115    |         }
++116    |         {   const BYTE* const lastLiterals = (const BYTE*)src + srcSize - lastLLSize;
++117    |             ZSTD_storeLastLiterals(&zc->seqStore, lastLiterals, lastLLSize);
++118    |     }   }
++119    |     return ZSTDbss_compress;
+... (1 more lines not shown; loops on them:
+)

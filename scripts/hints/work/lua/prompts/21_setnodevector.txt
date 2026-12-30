@@ -1,0 +1,45 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `setnodevector` in ltable.c (preprocessed, comments removed).
+Called from: luaH_new, luaH_resize
+Calls: luaG_runerror, luaM_malloc_, luaO_ceillog2
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static void setnodevector (lua_State *L, Table *t, unsigned int size) {
++1     I|   if (size == 0) {
++2      |     t->node =  ((Node *)( (&dummynode_) )) ;
++3      |     t->lsizenode = 0;
++4      |     t->lastfree =  ((void *)0) ;
++5      |   }
++6      |   else {
++7      |     int i;
++8      |     int lsize = luaO_ceillog2(size);
++9     I|     if (lsize >  (   ((int)((sizeof(int) *  8  - 1)))    - 1)  || (1u << lsize) >   ((  ((size_t)((1u <<  (   ((int)((sizeof(int) *  8  - 1)))    - 1))))   <=  
++10     |       luaG_runerror(L, "table overflow");
++11     |     size =  (1<<(lsize)) ;
++12     |     t->node =   ((Node*)(luaM_malloc_(L, (size)*sizeof(Node), 0)))  ;
++13    L|     for (i = 0; i <   ((int)((size)))  ; i++) {
++14     |       Node *n =  (&(t)->node[i]) ;
++15     |        ((n)->u.next)  = 0;
++16     |        ( ((n)->u.key_tt)  =  0 ) ;
++17     |         (((&(n)->i_val))->tt_=(  (( 0 ) | ((1) << 4))  ))  ;
++18     |     }
++19     |     t->lsizenode =   ((lu_byte)((lsize)))  ;
++20     |     t->lastfree =  (&(t)->node[size]) ;
++21     |   }
++22     | }

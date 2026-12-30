@@ -1,0 +1,145 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_compressBlock_doubleFast_noDict_generic` in zstd_double_fast.c (preprocessed, comments removed).
+Called from: ZSTD_compressBlock_doubleFast_noDict_4, ZSTD_compressBlock_doubleFast_noDict_5, ZSTD_compressBlock_doubleFast_noDict_6, ZSTD_compressBlock_doubleFast_noDict_7
+Calls: MEM_read32, MEM_read64, ZSTD_count, ZSTD_getLowestPrefixIndex, ZSTD_hashPtr, ZSTD_storeSeq, __builtin_prefetch
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     ZSTD_compressionParameters const* cParams = &ms->cParams;
++2      |     U32* const hashLong = ms->hashTable;
++3      |     const U32 hBitsL = cParams->hashLog;
++4      |     U32* const hashSmall = ms->chainTable;
++5      |     const U32 hBitsS = cParams->chainLog;
++6      |     const BYTE* const base = ms->window.base;
++7      |     const BYTE* const istart = (const BYTE*)src;
++8      |     const BYTE* anchor = istart;
++9      |     const U32 endIndex = (U32)((size_t)(istart - base) + srcSize);
++10     |     const U32 prefixLowestIndex = ZSTD_getLowestPrefixIndex(ms, endIndex, cParams->windowLog);
++11     |     const BYTE* const prefixLowest = base + prefixLowestIndex;
++12     |     const BYTE* const iend = istart + srcSize;
++13     |     const BYTE* const ilimit = iend -  8 ;
++14     |     U32 offset_1=rep[0], offset_2=rep[1];
++15     |     U32 offsetSaved1 = 0, offsetSaved2 = 0;
++16     |     size_t mLength;
++17     |     U32 offset;
++18     |     U32 curr;
++19     |     const size_t kStepIncr = 1 <<  8 ;
++20     |     const BYTE* nextStep;
++21     |     size_t step;
++22     |     size_t hl0;
++23     |     size_t hl1;
++24     |     U32 idxl0;
++25     |     U32 idxl1;
++26     |     const BYTE* matchl0;
++27     |     const BYTE* matchs0;
++28     |     const BYTE* matchl1;
++29     |     const BYTE* ip = istart;
++30     |     const BYTE* ip1;
++31    L|      do { } while (0) ;
++32     |     ip += ((ip - prefixLowest) == 0);
++33     |     {
++34     |         U32 const current = (U32)(ip - base);
++35     |         U32 const windowLow = ZSTD_getLowestPrefixIndex(ms, current, cParams->windowLog);
++36     |         U32 const maxRep = current - windowLow;
++37    I|         if (offset_2 > maxRep) offsetSaved2 = offset_2, offset_2 = 0;
++38    I|         if (offset_1 > maxRep) offsetSaved1 = offset_1, offset_1 = 0;
++39     |     }
++40    L|     while (1) {
++41     |         step = 1;
++42     |         nextStep = ip + kStepIncr;
++43     |         ip1 = ip + step;
++44    I|         if (ip1 > ilimit) {
++45     |             goto _cleanup;
++46     |         }
++47     |         hl0 = ZSTD_hashPtr(ip, hBitsL, 8);
++48     |         idxl0 = hashLong[hl0];
++49     |         matchl0 = base + idxl0;
++50    L|         do {
++51     |             const size_t hs0 = ZSTD_hashPtr(ip, hBitsS, mls);
++52     |             const U32 idxs0 = hashSmall[hs0];
++53     |             curr = (U32)(ip-base);
++54     |             matchs0 = base + idxs0;
++55     |             hashLong[hl0] = hashSmall[hs0] = curr;
++56    I|             if ((offset_1 > 0) & (MEM_read32(ip+1-offset_1) == MEM_read32(ip+1))) {
++57     |                 mLength = ZSTD_count(ip+1+4, ip+1+4-offset_1, iend) + 4;
++58     |                 ip++;
++59     |                 ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend,   ( ((void)0) ,  ((void)0) , (1))  , mLength);
++60     |                 goto _match_stored;
++61     |             }
++62     |             hl1 = ZSTD_hashPtr(ip1, hBitsL, 8);
++63    I|             if (idxl0 > prefixLowestIndex) {
++64    I|                 if (MEM_read64(matchl0) == MEM_read64(ip)) {
++65     |                     mLength = ZSTD_count(ip+8, matchl0+8, iend) + 8;
++66     |                     offset = (U32)(ip-matchl0);
++67    L|                     while (((ip>anchor) & (matchl0>prefixLowest)) && (ip[-1] == matchl0[-1])) { ip--; matchl0--; mLength++; }
++68     |                     goto _match_found;
++69     |                 }
++70     |             }
++71     |             idxl1 = hashLong[hl1];
++72     |             matchl1 = base + idxl1;
++73    I|             if (idxs0 > prefixLowestIndex) {
++74    I|                 if (MEM_read32(matchs0) == MEM_read32(ip)) {
++75     |                     goto _search_next_long;
++76     |                 }
++77     |             }
++78    I|             if (ip1 >= nextStep) {
++79     |                  __builtin_prefetch((ip1 + 64), 0 , 3 ) ;
++80     |                  __builtin_prefetch((ip1 + 128), 0 , 3 ) ;
++81     |                 step++;
++82     |                 nextStep += kStepIncr;
++83     |             }
++84     |             ip = ip1;
++85     |             ip1 += step;
++86     |             hl0 = hl1;
++87     |             idxl0 = idxl1;
++88     |             matchl0 = matchl1;
++89     |         } while (ip1 <= ilimit);
++90     | _cleanup:
++91     |         offsetSaved2 = ((offsetSaved1 != 0) && (offset_1 != 0)) ? offsetSaved1 : offsetSaved2;
++92     |         rep[0] = offset_1 ? offset_1 : offsetSaved1;
++93     |         rep[1] = offset_2 ? offset_2 : offsetSaved2;
++94     |         return (size_t)(iend - anchor);
++95     | _search_next_long:
++96    I|         if (idxl1 > prefixLowestIndex) {
++97    I|             if (MEM_read64(matchl1) == MEM_read64(ip1)) {
++98     |                 ip = ip1;
++99     |                 mLength = ZSTD_count(ip+8, matchl1+8, iend) + 8;
++100    |                 offset = (U32)(ip-matchl1);
++101   L|                 while (((ip>anchor) & (matchl1>prefixLowest)) && (ip[-1] == matchl1[-1])) { ip--; matchl1--; mLength++; }
++102    |                 goto _match_found;
++103    |             }
++104    |         }
++105    |         mLength = ZSTD_count(ip+4, matchs0+4, iend) + 4;
++106    |         offset = (U32)(ip - matchs0);
++107   L|         while (((ip>anchor) & (matchs0>prefixLowest)) && (ip[-1] == matchs0[-1])) { ip--; matchs0--; mLength++; }
++108    | _match_found:
++109    |         offset_2 = offset_1;
++110    |         offset_1 = offset;
++111   I|         if (step < 4) {
++112    |             hashLong[hl1] = (U32)(ip1 - base);
++113    |         }
++114    |         ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend,  ( ((void)0) , offset +  3 ) , mLength);
++115    | _match_stored:
++116    |         ip += mLength;
++117    |         anchor = ip;
++118   I|         if (ip <= ilimit) {
++119    |             {   U32 const indexToInsert = curr+2;
+... (20 more lines not shown; loops on them:
++125   L| while ( (ip <= ilimit)
+)

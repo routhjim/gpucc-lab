@@ -1,0 +1,2 @@
+fn one_input_line calls=300010
+if one_input_line +3 p=1.0 conf=0.9

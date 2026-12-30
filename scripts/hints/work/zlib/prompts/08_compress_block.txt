@@ -1,0 +1,57 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `compress_block` in trees.c (preprocessed, comments removed).
+Called from: _tr_flush_block
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |                           const ct_data *dtree) {
++1      |     unsigned dist;
++2      |     int lc;
++3      |     unsigned sx = 0;
++4      |     unsigned code;
++5      |     int extra;
++6    IL|     if (s->sym_next != 0) do {
++7      |         dist = s->sym_buf[sx++] & 0xff;
++8      |         dist += (unsigned)(s->sym_buf[sx++] & 0xff) << 8;
++9      |         lc = s->sym_buf[sx++];
++10    I|         if (dist == 0) {
++11    I|               { int len = ltree[lc]. dl.len ; if (s->bi_valid > (int) 16  - len) { int val = (int)ltree[lc]. fc.code ; s->bi_buf |= (ush)val << s->bi_valid;  { 
++12     |               ;
++13     |         } else {
++14     |             code = _length_code[lc];
++15    I|               { int len = ltree[code +  256  + 1]. dl.len ; if (s->bi_valid > (int) 16  - len) { int val = (int)ltree[code +  256  + 1]. fc.code ; s->bi_buf |= 
++16     |             extra = extra_lbits[code];
++17    I|             if (extra != 0) {
++18     |                 lc -= base_length[code];
++19    I|                  { int len = extra; if (s->bi_valid > (int) 16  - len) { int val = (int)lc; s->bi_buf |= (ush)val << s->bi_valid;  {  {s->pending_buf[s->pending
++20     |             }
++21     |             dist--;
++22     |             code =  ((dist) < 256 ? _dist_code[dist] : _dist_code[256+((dist)>>7)]) ;
++23     |               ;
++24    I|               { int len = dtree[code]. dl.len ; if (s->bi_valid > (int) 16  - len) { int val = (int)dtree[code]. fc.code ; s->bi_buf |= (ush)val << s->bi_valid;
++25     |             extra = extra_dbits[code];
++26    I|             if (extra != 0) {
++27     |                 dist -= (unsigned)base_dist[code];
++28    I|                  { int len = extra; if (s->bi_valid > (int) 16  - len) { int val = (int)dist; s->bi_buf |= (ush)val << s->bi_valid;  {  {s->pending_buf[s->pendi
++29     |             }
++30     |         }
++31     |           ;
++32     |     } while (sx < s->sym_next);
++33    I|       { int len = ltree[ 256 ]. dl.len ; if (s->bi_valid > (int) 16  - len) { int val = (int)ltree[ 256 ]. fc.code ; s->bi_buf |= (ush)val << s->bi_valid;  {  {
++34     | }
