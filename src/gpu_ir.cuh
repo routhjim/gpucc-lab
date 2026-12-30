@@ -763,7 +763,15 @@ __device__ inline void opt_regalloc_warp(
             const uint32_t k = ws.ht_state[s] >> 24;
             if (ws.ht_disp[s] < 0 && (k == 5u || k == 6u) && (ws.ht_state[s] & 0x00FFFFFFu) > 1u) my_fp = 1u;
         }
-        if (__any_sync(0xFFFFFFFFu, my_fp) && ws.ht_fail == 0u && ws.lea_ovf == 0u) {
+        // (checked rather than assumed: no op of this function mentions XMM8 or above)
+        uint32_t my_hi = 0u;
+        if (__any_sync(0xFFFFFFFFu, my_fp)) {
+            for (uint32_t i = lane; i < n; i += 32u) {
+                const O2Du du = o2_du(ops[i]);
+                if ((du.use | du.def) & 0xFE000000u) my_hi = 1u;
+            }
+        } else my_hi = 1u;
+        if (!__any_sync(0xFFFFFFFFu, my_hi) && ws.ht_fail == 0u && ws.lea_ovf == 0u) {
             int32_t fdisp[6]; uint8_t fkind[6]; int nf = 0;
             for (int r = 0; r < 6; r++) {
                 uint32_t best_u = 1u; // require >=2 uses

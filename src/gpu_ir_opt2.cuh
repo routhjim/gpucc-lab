@@ -1119,6 +1119,23 @@ __host__ __device__ inline uint32_t o2_narrow_chunk(IrOp* ops, const uint32_t* L
             return 0u;
         };
 
+        // a repeated extension / copy: the register still holds exactly this value
+        if (!seg && (o.op == IR_MOVSXD_RR || o.op == IR_MOV_RR32 || o.op == IR_MOV_RR64 ||
+                     o.op == IR_MOVZX_RR8 || o.op == IR_MOVZX_RR16 || o.op == IR_MOVSX_RR8 || o.op == IR_MOVSX_RR16) &&
+            o.r1 != o.r2 && o.r1 < 16 && o.r2 < 16) {
+            const uint32_t both = O2_G(o.r1) | O2_G(o.r2);
+            uint32_t j = i; bool okp = true, dup = false;
+            for (int back = 0; back < 8 && okp; back++) {
+                j = prev_op(j, okp);
+                if (!okp) break;
+                const IrOp q = ops[j];
+                if (q.op == o.op && q.r1 == o.r1 && q.r2 == o.r2) { dup = true; break; }
+                const O2Du qd = o2_du(q);
+                if ((qd.def & both) || (qd.prop & (O2P_STOP | O2P_BRANCH | O2P_BAIL))) break;
+            }
+            if (dup) { ops[i].op = IR_NOP; nchg++; continue; }
+        }
+
         // XMM copies
         if (!seg && (passes & 128u)) {
             const bool mrg = (o.op == IR_MOVSD_RR || o.op == IR_MOVSS_RR);
