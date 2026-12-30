@@ -97,6 +97,23 @@ __attribute__((noinline)) static long leaf(const int *v, int n) {
     }
     return s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7;
 }
+// calls at every stack depth: the callee needs a 16-byte aligned stack (printf with doubles does)
+__attribute__((noinline)) static double fmt(char *buf, double a, double b) { return (double)sprintf(buf, "%.3f %.3f", a, b); }
+__attribute__((noinline)) static long nine(long a, long b, long c, long d, long e, long f, long g, long h, long i) {
+    char buf[64]; return a + b + c + d + e + f + g + h + i + (long)fmt(buf, (double)g, (double)i);
+}
+__attribute__((noinline)) static long depths(long a, int n) {
+    char buf[64];
+    long r = (long)fmt(buf, 1.5, 2.5) + a * ((long)fmt(buf, 3.25, a) + a * ((long)fmt(buf, a, 4.75) + (a ^ id((long)fmt(buf, 0.5, 0.25)))));
+    r += nine(1, 2, 3, 4, 5, 6, 7, 8, a) * (id(2) + nine(a, 1, 1, 1, 1, 1, 1, 1, id(r & 7)));
+    double x = 0.5 + fmt(buf, 1.0, 2.0) * (0.25 + fmt(buf, 3.0, 4.0));
+    return r + n + (long)(x * 8) + buf[0];
+}
+__attribute__((noinline)) static long vlas(long a, int n) {
+    char buf[64]; long vla[n + 1];
+    for (int i = 0; i <= n; i++) vla[i] = id(i) * a + (long)fmt(buf, (double)i, 0.5);
+    return vla[n] + vla[n / 2] * (1 + (long)fmt(buf, (double)a, 1.0 + fmt(buf, 2.0, 3.0)));
+}
 static int sw(int op, long *acc) {
     switch (op) {
         case 0: { long t = id(*acc) + 1; *acc = t * 2; break; }
@@ -120,6 +137,8 @@ int main(void) {
     printf("back %ld\n", back(5));
     printf("widths %ld\n", widths(123456789));
     printf("leaf %ld\n", leaf(v, 64));
+    printf("depths %ld %ld\n", depths(3, 5), depths(-2, 0));
+    printf("vlas %ld %ld\n", vlas(3, 5), vlas(-2, 0));
     long acc = 17; for (int op = 0, k = 0; k < 40; k++) op = sw(op % 5, &acc);
     printf("sw %ld\n", acc);
     return 0;

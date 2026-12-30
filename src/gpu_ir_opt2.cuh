@@ -1585,7 +1585,7 @@ __host__ __device__ __forceinline__ O2Pre o2_pre(const IrOp& o, const O2Du& du, 
 //         bit 10 return-value registers from the function type, bit 11 rotates,
 //         bit 12 frame-slot stage (dead frame stores, registers for frame slots), bit 13 flow-sensitive
 //         address escapes in it, bit 14 it may claim more callee-saved registers, bit 15 it honours
-//         IR_FRAME_KILL markers
+//         IR_FRAME_KILL markers, bit 16 static call alignment
 // S: 4 * n words of scratch for the frame-slot stage (null: skip it); fm: the function's metadata.
 // ret_use: registers a RET reads besides the preserved ones, with bit 16 set; 0 = unknown.
 // The driver runs in two settings, selected by the sync policy SY:
@@ -2157,6 +2157,109 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
     return sy.any(my_chg != 0u);
 }
 
+// ---- call alignment ----
+// The code generator aligns the stack before every call at run time:
+//     mov r11,rsp; sub rsp,16; and rsp,-16; mov [rsp],r11; [sub rsp,args]; ...; call; [add rsp,args]; mov rsp,[rsp]
+// At function entry rsp is 8 mod 16 (SysV), the prologue's `push rbp` and frame (a multiple of 16) make
+// it 0 mod 16, and afterwards only PUSH / POP / `sub|add rsp,8` (expression temporaries) change it. So
+// rsp mod 16 at each call site is a small forward dataflow problem: bit 0 = may be 0, bit 1 = may be 8.
+// Where it is known the sequence shrinks to nothing (0) or to `sub rsp,8` ... `add rsp,8` (8).
+// A function that moves rsp in any other way (alloca, variable-length arrays) is left alone.
+// Scratch: S[4i] = rsp mod 16 before op i, S[4i + 1] = role of op i in an alignment sequence (1..5).
+// Returns true (in every chunk alike) when it changed the function.
+template <class SY>
+__device__ inline bool o2_align_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n,
+                                      const O2Pre* __restrict__ P, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
+    for (uint32_t i = c_s; i < c_e; i++) { S[4u * i] = 0u; S[4u * i + 1u] = 0u; }
+    sy.sync();
+    uint32_t my_bad = 0u, my_dance = 0u, my_var = 0u;
+    if (lane == 0u && !(c_e > 0u && ops[0].op == IR_PUSH && ops[0].r1 == RBP)) my_bad = 1u;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp o = ops[i];
+        if (o.op == IR_NOP) continue;
+        const O2Du du = o2_du(o);
+        if (du.prop & O2P_BAIL) { my_bad = 1u; continue; }
+        if (o.op == IR_AND_RI64 && o.r1 == RSP) {
+            // the whole head must be there, in a straight line (only its first op may be a branch target)
+            uint32_t p1 = i, p2 = i, nx = i; bool ok = ((int64_t)o.imm == -16) && (o.flags & 0x31u) == 0u;
+            if (ok) { ok = false; for (p1 = i; p1-- > 0u;) { if (ops[p1].op != IR_NOP) { ok = true; break; } if (ops[p1].flags & 1u) break; } }
+            if (ok) ok = ops[p1].op == IR_SUB_RI64 && ops[p1].r1 == RSP && ops[p1].imm == 16ull && (ops[p1].flags & 0x31u) == 0u;
+            if (ok) { ok = false; for (p2 = p1; p2-- > 0u;) { if (ops[p2].op != IR_NOP) { ok = true; break; } if (ops[p2].flags & 1u) break; } }
+            if (ok) ok = ops[p2].op == IR_MOV_RR64 && ops[p2].r1 == R11 && ops[p2].r2 == RSP && (ops[p2].flags & 0x30u) == 0u;
+            if (ok) { ok = false; for (nx = i + 1u; nx < n; nx++) { if (ops[nx].flags & 1u) break; if (ops[nx].op != IR_NOP) { ok = true; break; } } }
+            if (ok) ok = ops[nx].op == IR_MOV_MR64 && ops[nx].r1 == RSP && ops[nx].r2 == R11 && ops[nx].imm == 0ull &&
+                         !ir_has_idx(ops[nx]) && (ops[nx].flags & 0x30u) == 0u;
+            if (!ok) { my_bad = 1u; continue; }
+            atomicOr(&S[4u * p2 + 1u], 1u); atomicOr(&S[4u * p1 + 1u], 2u);
+            atomicOr(&S[4u * i + 1u], 3u);  atomicOr(&S[4u * nx + 1u], 4u);
+            my_dance = 1u;
+            continue;
+        }
+        if (o.op == IR_MOV_RM64 && o.r1 == RSP) {
+            if (o.r2 == RSP && o.imm == 0ull && !ir_has_idx(o) && (o.flags & 0x30u) == 0u) atomicOr(&S[4u * i + 1u], 5u);
+            else my_bad = 1u;
+            continue;
+        }
+        if (!(du.def & O2_G(RSP))) continue;
+        switch (o.op) {
+            case IR_PUSH: if (o.r1 == RSP) my_bad = 1u; else if (i != 0u) my_var = 1u; break;
+            case IR_POP:  if (o.r1 == RSP) my_bad = 1u; else my_var = 1u; break;
+            case IR_SUB_RI64: case IR_ADD_RI64:
+                if (o.r1 != RSP || (o.flags & 0x30u)) my_bad = 1u;
+                else if ((o.imm & 15ull) == 8ull) my_var = 1u;
+                else if ((o.imm & 15ull) != 0ull) my_bad = 1u;
+                break;
+            case IR_PROLOGUE_SUB_RSP: if (o.imm & 15ull) my_bad = 1u; break;
+            case IR_LEAVE: break;
+            default: my_bad = 1u; break;
+        }
+    }
+    if (sy.any(my_bad != 0u)) return false;
+    if (!sy.any(my_dance != 0u)) return false;
+    const bool var = sy.any(my_var != 0u);
+    if (var) {
+        if (lane == 0u && c_e > 0u) S[0] = 2u;
+        sy.sync();
+        bool again = true; uint32_t iters = 0u;
+        while (again && iters < 400u) {
+            uint32_t my_ch = 0u;
+            for (uint32_t i = c_s; i < c_e; i++) {
+                uint32_t a = S[4u * i];
+                if (a == 0u) continue;
+                const IrOp o = ops[i];
+                if (o.op != IR_NOP && S[4u * i + 1u] == 0u) {
+                    if (o.op == IR_PUSH || o.op == IR_POP ||
+                        ((o.op == IR_SUB_RI64 || o.op == IR_ADD_RI64) && o.r1 == RSP && (o.imm & 15ull) == 8ull))
+                        a = ((a & 1u) << 1) | ((a >> 1) & 1u);
+                    else if (o.op == IR_LEAVE) a = 2u;
+                }
+                const O2Pre p = P[i];
+                if (!(p.nx & O2_NX_STOP) && i + 1u < n && (a & ~S[4u * (i + 1u)])) { atomicOr(&S[4u * (i + 1u)], a); my_ch = 1u; }
+                const uint32_t bt = p.nx & O2_NX_OUT;
+                if (bt && bt != O2_NX_OUT && (a & ~S[4u * (bt - 1u)])) { atomicOr(&S[4u * (bt - 1u)], a); my_ch = 1u; }
+            }
+            again = sy.any(my_ch != 0u);
+            iters++;
+        }
+        if (again) return false;
+        uint32_t my_conf = 0u;
+        for (uint32_t i = c_s; i < c_e; i++) if (S[4u * i + 1u] != 0u && S[4u * i] == 3u) my_conf = 1u;
+        if (sy.any(my_conf != 0u)) return false;
+    }
+    uint32_t my_chg = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const uint32_t role = S[4u * i + 1u];
+        if (role == 0u || role > 5u) continue;
+        const uint32_t a = var ? S[4u * i] : 1u;
+        if (a != 1u && a != 2u) continue;   // not reached
+        if (a == 2u && role == 2u) ops[i].imm = 8ull;
+        else if (a == 2u && role == 5u) ops[i] = IrOp{IR_ADD_RI64, RSP, 0, ops[i].flags, 0u, 8ull};
+        else ops[i].op = IR_NOP;
+        my_chg = 1u;
+    }
+    return sy.any(my_chg != 0u);
+}
+
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use,
@@ -2219,6 +2322,9 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         if (round <= 1) {
             if (passes & 1u) o2_pushpop_chunk(ops, L, n, c_s, c_e);
             sy.sync();
+            // Once the expression temporaries are off the stack. (It only removes uses and definitions
+            // of RSP, R11 and EFLAGS in front of a call, so the liveness of this round stays an upper bound.)
+            if (round == 1 && S != nullptr && (passes & 65536u)) o2_align_stage(sy, lane, ops, n, P, S, c_s, c_e);
         }
         if (round <= 1 || vals_again) {
             vals_again = false;

@@ -6291,7 +6291,7 @@ void gpu_run_backend_arch_d(
     }
     uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
-    static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)atoi(e) : 0xFFFFu; }();
+    static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0xFFFFFFFFu; }();
     static const uint32_t s_opt2_lo = []() { const char* e = getenv("GPUCC_OPT2_LO"); return e ? (uint32_t)atoi(e) : 0u; }();
     static const uint32_t s_opt2_hi = []() { const char* e = getenv("GPUCC_OPT2_HI"); return e ? (uint32_t)atoi(e) : 0xFFFFFFFFu; }();
     // GPUCC_OPT2_BIG: 0 = never use k_opt2_big, 1 (default) = when it pays off, N > 1 = whenever the
@@ -6315,7 +6315,7 @@ void gpu_run_backend_arch_d(
             CUDA_CHECK(cudaMemcpy(h_ctl, d_o2_ctl, sizeof(h_ctl), cudaMemcpyDeviceToHost));
             const uint32_t n_max = h_ctl[O2C_MAX_LEN];
             d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + 16);
-            if (s_opt2 & 4096u) d_o2_slot = P.opt2_slot.ensure<uint32_t>(4u * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
+            if (s_opt2 & (4096u | 65536u)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(4u * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
             // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
             // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
             // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
