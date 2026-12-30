@@ -7,7 +7,7 @@
 //   GPUCC_TARGET=<same syntax>            environment default; -mtune wins
 //   --print-target                        print the resulting table (and what the host reports) and exit
 //
-// Presets: `generic` (baseline x86-64, the default: output runs on any x86-64 CPU), `znver4`,
+// Presets: `znver4` (the default in this lab build), `generic` (baseline x86-64: output runs on any x86-64 CPU),
 // `native` (the host's instruction sets and caches from CPUID/sysfs, on top of the preset whose
 // family matches, else generic).
 //

@@ -89,8 +89,10 @@ struct CliOpts {
     bool nostdinc = false;
     bool is_c11 = false;
     bool show_help = false;
-    // CPU the output is tuned for (src/target_desc.hpp). Default: generic x86-64, or GPUCC_TARGET.
-    TargetDesc target = target_preset_generic();
+    // CPU the output is tuned for (src/target_desc.hpp). This lab build defaults to znver4: output may
+    // use Zen 4 instruction sets. --target=generic, -march=x86-64 or GPUCC_TARGET=generic for portable output.
+    // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
+    TargetDesc target = target_preset_znver4();
     bool print_target = false;
     std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
@@ -188,7 +190,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             // gcc spellings. -march=znver4|native: instruction sets and tuning. -mtune=: tuning only,
             // the instruction sets stay as they were. CPU names we have no table for are ignored.
             const std::string cpu = a.substr(7);
-            if (cpu == "znver4" || cpu == "native") {
+            if (cpu == "znver4" || cpu == "native" || cpu == "x86-64" || cpu == "generic") {
                 const TargetDesc old = opt.target; std::string e;
                 target_parse(opt.target, cpu, e);
                 if (a[2] == 't') {
