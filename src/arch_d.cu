@@ -3533,10 +3533,13 @@ __global__ void k_par_stitch(
     __shared__ uint32_t s_final_ir_off;
     __shared__ int32_t  s_final_default_pos;
     __shared__ uint32_t s_sw_bsearch;   // number of cases when the dispatch is a binary search, else 0
+    __shared__ uint32_t s_sw_tab_range; // number of entries when the dispatch is a jump table, else 0
+    __shared__ int64_t  s_sw_tab_min;   // ... and the case value of entry 0
 
     if (tid == 0) {
         s_ok = 0u;
         s_sw_bsearch = 0u;
+        s_sw_tab_range = 0u; s_sw_tab_min = 0;
         if (!pd.skel_ok) {
             // Skeleton never hit split point (e.g. constant switch or dead branch):
             // If skeleton compiled cleanly, d_meta[jid] already holds the complete valid IR!
@@ -3552,6 +3555,7 @@ __global__ void k_par_stitch(
             uint32_t disp_ops = 0;
             uint32_t sw_total_cases = 0u;
             bool sw_all_i32 = true;
+            int64_t sw_min = INT64_MAX, sw_max = INT64_MIN;
 
             bool prev_dead = false;
             for (uint32_t c = 0; c < pd.num_chunks; c++) {
@@ -3571,6 +3575,8 @@ __global__ void k_par_stitch(
                         int64_t v = cr.cases[i].val;
                         disp_ops += (v >= -2147483648LL && v <= 2147483647LL) ? 2u : 3u;
                         if (!(v >= -2147483648LL && v <= 2147483647LL)) sw_all_i32 = false;
+                        if (v < sw_min) sw_min = v;
+                        if (v > sw_max) sw_max = v;
                     }
                     sw_total_cases += cr.num_cases;
                 }
@@ -3589,6 +3595,18 @@ __global__ void k_par_stitch(
                         // Binary search: at most 3 ops per case, plus N scratch slots at the end for sorting.
                         s_sw_bsearch = sw_total_cases;
                         total_disp = 1u + 4u * sw_total_cases + 3u;
+                    }
+                    // Dense case values: a jump table instead (same rule as gen_switch; see IR_JTAB).
+                    // Area: the load, sub / cmp / ja, the dispatch, the entries, a closing jump, and the
+                    // N scratch slots the sorted case list needs while the table is written.
+                    const uint32_t sw_cf = d_envs[d_jobs[jid].tu_id].compile_flags;
+                    if (sw_all_i32 && sw_total_cases >= 5u && (sw_cf & CF_INLINE_SMALL) && !(sw_cf & CF_KERNEL_MODEL)) {
+                        const uint64_t range = (uint64_t)(sw_max - sw_min) + 1ull;
+                        if (sw_jtab_dense(sw_total_cases, range)) {
+                            s_sw_bsearch = sw_total_cases;
+                            s_sw_tab_range = (uint32_t)range; s_sw_tab_min = sw_min;
+                            total_disp = 1u + 5u + (uint32_t)range + sw_total_cases;
+                        }
                     }
                     s_suffix_base  = s_disp_pos + total_disp;
                 } else {
@@ -3698,6 +3716,22 @@ __global__ void k_par_stitch(
                 uint32_t st_lo[16], st_hi[16], st_patch[16];
                 int sp = 1;
                 st_lo[0] = 0u; st_hi[0] = nr; st_patch[0] = UINT32_MAX;
+                if (s_sw_tab_range) {
+                    sp = 0;   // no search tree
+                    dst[wp++] = (s_sw_tab_min != 0) ? IrOp{IR_SUB_RI64, RAX, 0, 0, 0, (uint64_t)s_sw_tab_min}
+                                                    : IrOp{IR_NOP, 0, 0, 0, 0, 0};
+                    dst[wp++] = {IR_CMP_RI64, RAX, 0, 0, 0, (uint64_t)(s_sw_tab_range - 1u)};
+                    dst[wp++] = {IR_JCC, CC_A, 0, 0, 0, (uint64_t)miss};
+                    dst[wp++] = {IR_JTAB, RAX, RCX, 0, 0, 0};
+                    uint32_t ci = 0u;
+                    for (uint32_t k = 0; k < s_sw_tab_range; k++) {
+                        const int64_t v = s_sw_tab_min + (int64_t)k;
+                        while (ci < nr && (int64_t)rec[ci].imm < v) ci++;
+                        const uint32_t tgt = (ci < nr && (int64_t)rec[ci].imm == v) ? rec[ci].aux : miss;
+                        dst[wp++] = {IR_JCC, (uint8_t)IR_CC_JTAB, 0, 0, k, (uint64_t)tgt};
+                    }
+                    dst[wp++] = {IR_JMP, 0, 0, 0, 0, (uint64_t)miss};   // never taken; ends the table
+                }
                 while (sp > 0) {
                     sp--;
                     uint32_t lo = st_lo[sp], hi = st_hi[sp];

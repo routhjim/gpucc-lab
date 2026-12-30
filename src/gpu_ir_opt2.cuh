@@ -119,6 +119,9 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_CMOV64: d.def = g1; d.use = g1 | g2 | O2_FLAGS; d.prop = O2P_PURE; break;
         case IR_JMP: d.prop = O2P_STOP | O2P_BRANCH | O2P_STACK; break;
         case IR_JCC: d.use = O2_FLAGS; d.prop = O2P_BRANCH | O2P_STACK; break;
+        // Jump table dispatch: control goes on into the table entries behind it (IR_JCCs with
+        // r1 = IR_CC_JTAB, which no pass may rewrite: o2_eval_cc() knows nothing about them).
+        case IR_JTAB: d.use = g1; d.def = g1 | g2 | O2_FLAGS; d.prop = O2P_STACK; break;
         case IR_CALL_SYM: case IR_CALL_R64:
             // opt2 records the registers a call reads in `aux` (bit 16 = recorded) before rewriting anything.
             if (o.aux & O2_FLAGS) d.use = (o.aux & ~O2_FLAGS) | O2_G(RSP) | O2_G(RBP);
@@ -156,7 +159,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_CVTTSD2SI64: case IR_CVTTSS2SI64:
             d.def = g1; d.use = o2_x(o.r2); d.prop = O2P_PURE; break;
 
-        case IR_CLABEL:   // a C label marker: no code. gpucc has no indirect jump, so plain gotos are IR_JMPs.
+        case IR_CLABEL:   // a C label marker: no code. Plain gotos are IR_JMPs (the only indirect jump is IR_JTAB).
             break;
         default: // IR_ASM_BARRIER, IR_INLINE_ASM, IR_RAW_BYTES, anything new
             d.prop = O2P_BAIL; break;
@@ -552,7 +555,7 @@ __host__ __device__ __forceinline__ uint8_t o2_flags_and(uint64_t a, uint64_t b,
 }
 // 1 = condition true, 0 = false, -1 = cannot tell
 __host__ __device__ __forceinline__ int o2_eval_cc(uint8_t f, uint8_t cc) {
-    if (!(f & 0x80u)) return -1;
+    if (!(f & 0x80u) || cc > 15u) return -1;   // (cc > 15: a jump table entry)
     const bool zf = f & 1u, sf = (f & 2u) != 0, cf = (f & 4u) != 0, of = (f & 8u) != 0;
     bool v;
     switch (cc & 0xEu) {
@@ -1821,7 +1824,7 @@ __host__ __device__ inline uint32_t o2_ifconv_chunk(IrOp* ops, const uint32_t* L
     };
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp jc = ops[i];
-        if (jc.op != IR_JCC || (jc.flags & 0x30u)) continue;
+        if (jc.op != IR_JCC || (jc.flags & 0x30u) || jc.r1 > 15u) continue;
         const uint32_t tA = (uint32_t)jc.imm;
         if (tA <= i || tA > c_e) continue;
         const uint32_t x1 = next_real(i + 1u);
@@ -2801,7 +2804,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             for (; hj < i && hj < t + 12u; hj++) {
                 const IrOp q = ops[hj];
                 if (q.op == IR_NOP) continue;
-                if (q.op == IR_JCC) { ok = true; break; }
+                if (q.op == IR_JCC) { ok = (q.r1 <= 15u); break; }
                 const uint32_t pr = o2_du(q).prop;
                 if (k >= 3 || q.op == IR_CLABEL || (pr & (O2P_STOP | O2P_BRANCH | O2P_BAIL | O2P_CALL))) break;
                 h[k++] = q;

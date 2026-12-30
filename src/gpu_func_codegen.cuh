@@ -4201,9 +4201,19 @@ struct FuncCompilerT {
                 a.mov_rr64(RAX, RCX);
                 uint32_t esz = env->types[lt.base].size;
                 if (esz > 1) {
-                    a.mov_ri64(RCX, esz);
-                    a.cqo();
-                    a.idiv64(RCX);
+                    // The difference is a multiple of the element size, so the division is exact:
+                    // an arithmetic shift for the power of two in the size, then a multiplication by
+                    // the inverse (modulo 2^64) of the odd part that is left.
+                    uint8_t tz = 0;
+                    while (!((esz >> tz) & 1u)) tz++;
+                    const uint64_t odd = (uint64_t)(esz >> tz);
+                    if (tz) a.sar_i64(RAX, tz);
+                    if (odd > 1) {
+                        uint64_t inv = odd;                                  // correct to 3 bits
+                        for (int it = 0; it < 5; it++) inv *= 2ull - odd * inv;   // 6, 12, 24, 48, 96 bits
+                        a.mov_ri64(RCX, inv);
+                        a.imul_rr64(RAX, RCX);
+                    }
                 }
                 return TID_I64;
             } else {
@@ -7880,12 +7890,11 @@ struct FuncCompilerT {
             // Larger switches: binary search over the sorted case values instead of a linear chain.
             const uint32_t sw_nc = sf.case_count;
             SwitchCaseRec* sw_cs = &sc->cases[sf.case_start];
-            bool sw_bsearch = (sw_nc >= 8u) && (env->compile_flags & CF_INLINE_SMALL) &&
-                              (sf.default_pos >= 0 || num_breaks + (sw_nc >> 1) + 2u < FC_MAX_BREAKS);
-            for (uint32_t i = 0; sw_bsearch && i < sw_nc; i++) {
-                if (sw_cs[i].val < -2147483648LL || sw_cs[i].val > 2147483647LL) sw_bsearch = false;
+            bool sw_sorted = (sw_nc >= 5u) && (env->compile_flags & CF_INLINE_SMALL);
+            for (uint32_t i = 0; sw_sorted && i < sw_nc; i++) {
+                if (sw_cs[i].val < -2147483648LL || sw_cs[i].val > 2147483647LL) sw_sorted = false;
             }
-            if (sw_bsearch) {
+            if (sw_sorted) {
                 for (uint32_t gap = sw_nc >> 1; gap > 0u; gap >>= 1) {       // shell sort by value
                     for (uint32_t i = gap; i < sw_nc; i++) {
                         SwitchCaseRec t = sw_cs[i];
@@ -7894,6 +7903,42 @@ struct FuncCompilerT {
                         sw_cs[j] = t;
                     }
                 }
+            }
+            // Dense case values: a jump table (bounds check, then an indirect jump through a table of
+            // 32-bit offsets that sits in the code right behind it; see IR_JTAB). Not in kernel builds,
+            // which must not contain bare indirect jumps.
+            bool sw_table = false;
+            uint64_t sw_range = 0ull;
+#ifdef GPUCC_ARCH_D_ONLY
+            if (sw_sorted && !(env->compile_flags & CF_KERNEL_MODEL)) {
+                sw_range = (uint64_t)(sw_cs[sw_nc - 1u].val - sw_cs[0].val) + 1ull;
+                sw_table = sw_jtab_dense(sw_nc, sw_range) && (sf.default_pos >= 0 || num_breaks < FC_MAX_BREAKS);
+            }
+            if (sw_table) {
+                const int64_t mn = sw_cs[0].val;
+                if (mn != 0) a.sub_ri64(RAX, (int32_t)mn);
+                a.cmp_ri64(RAX, (int32_t)(sw_range - 1ull));
+                const uint32_t ja = a.jcc_rel32(CC_A);
+                a.jtab(RAX, RCX);
+                const uint32_t miss_ir = a.pos + (uint32_t)sw_range;   // the jump behind the table
+                const uint32_t miss = (sf.default_pos >= 0) ? (uint32_t)sf.default_pos : miss_ir;
+                uint32_t ci = 0u;
+                for (uint64_t k = 0; k < sw_range; k++) {
+                    const int64_t v = mn + (int64_t)k;
+                    while (ci < sw_nc && sw_cs[ci].val < v) ci++;
+                    const uint32_t e = a.jtab_ent((uint32_t)k);
+                    a.patch_branch(e, (ci < sw_nc && sw_cs[ci].val == v) ? sw_cs[ci].target_pos : miss);
+                }
+                a.patch_branch(ja, miss);
+                const uint32_t jd = a.jmp_rel32();    // never taken; ends the table for the control-flow passes
+                if (sf.default_pos >= 0) a.patch_branch(jd, (uint32_t)sf.default_pos);
+                else sc->break_patches[num_breaks++] = jd;
+            }
+#endif
+            const bool sw_bsearch = sw_sorted && !sw_table && (sw_nc >= 8u) &&
+                              (sf.default_pos >= 0 || num_breaks + (sw_nc >> 1) + 2u < FC_MAX_BREAKS);
+            if (sw_table) {
+            } else if (sw_bsearch) {
                 uint32_t st_lo[16], st_hi[16], st_patch[16];
                 int sp = 0;
                 st_lo[0] = 0u; st_hi[0] = sw_nc; st_patch[0] = UINT32_MAX; sp = 1;
