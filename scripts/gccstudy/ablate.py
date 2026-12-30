@@ -304,7 +304,7 @@ def build_variant(name, cpu, cflags, mode="gcc", only=None):
 def measure_variant(name, cpu, reps=3):
     """Run the kept executables of a variant `reps` times under the counters. Returns CSV rows.
     Instructions, branches and misses are those of the run with the fewest cycles; cycles is that
-    minimum (other jobs on the machine can only add cycles). 'ok' is an md5 prefix of the program
+    minimum (other jobs on the machine can only add cycles); see best() for the stopping rule. 'ok' is an md5 prefix of the program
     output, to be compared with the reference variant; FAIL / BUILDFAIL otherwise."""
     cnt, kc = tools()
     K = os.path.join(WORK, "keep", name)
@@ -318,14 +318,20 @@ def measure_variant(name, cpu, reps=3):
         rows.append("%s,%s,%s,%s,%s,%s,%s,%s,%s,%s" % (name, w, c[0], c[1], c[2], c[3], c[4], tb, ok, fl))
 
     def best(cmd, stdin=None, preload=None, split_dump=False):
-        bc, bout, bk = None, b"", None
-        for _ in range(reps):
+        """At least `reps` runs, then more (up to 3 * reps) until the two lowest cycle counts agree
+        within 1.5%: a burst of interference from another job cannot pass as a result."""
+        bc, bout, bk, cyc = None, b"", None, []
+        for it in range(3 * reps):
             c, out, k = counted(cmd, cpu, cnt, stdin=stdin, preload=preload, split_dump=split_dump)
             if c is None:
                 return None, b"", []
+            cyc.append(c[1])
             if bc is None or c[1] < bc[1]:
                 bc, bout = c, out
             bk = k if bk is None or len(bk) != len(k) else [(a[0], min(a[1], b[1])) for a, b in zip(k, bk)]
+            cyc.sort()
+            if it + 1 >= reps and cyc[1] <= cyc[0] * 1.015:
+                break
         return bc, bout, bk
 
     runs = [("zlib", "zlib", [], None), ("zstd", "zstd", [], None), ("mbedtls", "mbedtls", [], None),

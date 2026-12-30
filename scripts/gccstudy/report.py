@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Turn the ablation CSV (ablate.py) into the markdown tables of docs/gcc-gap-plan.md.
 
-  report.py <results.csv> [section ...]      sections: levels gpucc loo o2plus o1 groups noise kernels all
+  report.py <results.csv> [section ...]      sections: levels bare bareplus loo groups o2plus o1plus o1minus
+                                             noise kernels abs, or all
+  report.py <results.csv> --update <doc.md>  regenerate the marked tables of the document in place
 
 Every number is relative to the variant named O3 in the same CSV: +x% means x% more executed
 instructions (or cycles) than gcc -O3. Rows whose program output differs from the O3 output are
@@ -99,15 +101,43 @@ def score(R, v):
     return max(vals) if vals else 0
 
 
-def five_score(R, v):
-    _, fi, _, _ = groups(R, v, 0)
-    _, fc, _, _ = groups(R, v, 1)
+def five_score(R, v, ref="O3"):
+    _, fi, _, _ = groups(R, v, 0, ref)
+    _, fc, _, _ = groups(R, v, 1, ref)
     return (fi or 0, fc or 0)
+
+
+def render(R, secs):
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        sections(R, secs)
+    return buf.getvalue()
+
+
+def update(R, doc):
+    """Replace every block  <!-- gccstudy:NAME --> ... <!-- /gccstudy -->  of the document by the
+    freshly generated section NAME (heading lines of the generated text are dropped)."""
+    import re
+    text = open(doc).read()
+
+    def sub(m):
+        body = "\n".join(l for l in render(R, [m.group(1)]).splitlines() if not l.startswith("### ")).strip()
+        return "<!-- gccstudy:%s -->\n%s\n<!-- /gccstudy -->" % (m.group(1), body)
+
+    text = re.sub(r"<!-- gccstudy:(\w+) -->.*?<!-- /gccstudy -->", sub, text, flags=re.S)
+    open(doc, "w").write(text)
 
 
 def main():
     R = load(sys.argv[1])
-    secs = sys.argv[2:] or ["all"]
+    if len(sys.argv) > 3 and sys.argv[2] == "--update":
+        update(R, sys.argv[3])
+    else:
+        sys.stdout.write(render(R, sys.argv[2:] or ["all"]))
+
+
+def sections(R, secs):
     allv = list(R)
     want = lambda s: s in secs or "all" in secs
     if want("levels"):
@@ -127,9 +157,9 @@ def main():
         names = [v for v in allv if v.startswith("O3-no-") and len(R[v]["flags"].split()) == 2]
         names.sort(key=lambda v: -score(R, v))
         big = [v for v in names if score(R, v) >= 1.01 or min([x for x in groups(R, v, 0)[0] + groups(R, v, 1)[0] if x] or [1]) <= 0.99]
-        print(table(R, big, pct, labels={v: "-fno-" + v[6:] for v in big}))
+        print(table(R, big, pct, labels={v: R[v]["flags"].split()[1] for v in big}))
         rest = [v for v in names if v not in big]
-        print("\nWithin 1 percent of -O3 on every program and on both suite means ({} flags): {}\n".format(len(rest), ", ".join(v[6:] for v in rest)))
+        print("\nWithin 1 percent of -O3 on every program and on both suite means ({} flags): {}\n".format(len(rest), ", ".join(R[v]["flags"].split()[1][5:] for v in rest)))
     if want("groups"):
         print("### Groups, semantic switches, registers and parameters at -O3 (% change vs -O3)\n")
         names = [v for v in allv if v.startswith("O3-") and not (v.startswith("O3-no-") and len(R[v]["flags"].split()) == 2)
@@ -144,14 +174,17 @@ def main():
         names = [v for v in allv if v.startswith("O2+")] + [v for v in ["O2-no-tree-vectorize", "O3"] if v in R]
         print(table(R, names, pct, ref="O2"))
         print()
-    if want("o1"):
+    if want("o1") or want("o1plus"):
         print("### -O1 plus one flag (leave-one-in; % change vs plain -O1)\n")
         names = [v for v in allv if v.startswith("O1+")] + [v for v in ["O2", "O3"] if v in R]
-        names.sort(key=lambda v: five_score(R, v))
+        
+        names.sort(key=lambda v: five_score(R, v, "O1"))
         print(table(R, names, pct, ref="O1"))
-        print("\n### -O1 minus one flag (% change vs plain -O1)\n")
-        names = [v for v in allv if v.startswith("O1-no-")] + ["O0"]
-        names.sort(key=lambda v: -score(R, v))
+        print()
+    if want("o1") or want("o1minus"):
+        print("### -O1 minus one flag (% change vs plain -O1)\n")
+        names = [v for v in allv if v.startswith("O1-no-")]
+        names.sort(key=lambda v: -(five_score(R, v, "O1")[0]))
         print(table(R, names, pct, ref="O1"))
         print()
     if want("kernels"):
@@ -173,6 +206,20 @@ def main():
             d = R["O3"]["w"].get(w)
             if d:
                 print("| %s | %d | %d | %.2f | %s | %s | %s |" % (w, d[0], d[1], d[0] / d[1], d[4], d[5], d[3]))
+        print()
+    if want("bare"):
+        print("### The -O1 core (ratio to gcc -O3; instructions / cycles)\n")
+        names = [v for v in ["O0", "O1bare", "O1bare+jump-tables", "O1bare+inline", "O1bare+inline+jt", "O1bare+inline+jt+gbp",
+                             "O1bare+ssa-core", "O1bare+ssa-core+inline", "O1bare+ssa-core+inline+jt+gbp",
+                             "O1bare+ssa-core+inline+jt+gbp+rtl", "O1bare+loops", "Og", "O1", "O2", "O3"] if v in R]
+        names += [v for v in allv if v.startswith("gpucc")]
+        print(table(R, names, xr))
+        print()
+    if want("bareplus"):
+        print("### Bare -O1 plus one flag (% change vs bare -O1)\n")
+        names = [v for v in allv if v.startswith("O1bare+")]
+        names.sort(key=lambda v: five_score(R, v, "O1bare"))
+        print(table(R, names, pct, ref="O1bare"))
         print()
 
 
