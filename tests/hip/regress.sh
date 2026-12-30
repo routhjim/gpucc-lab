@@ -74,6 +74,26 @@ for f in tests/hip/correct/errors/*.c; do
   timeout 60 $G -c $f -o $W/$t.o >$W/$t.log 2>&1; rc=$?
   [ $rc != 0 ] && [ $rc != 124 ] && [ ! -e $W/$t.o ] && grep -q "gpucc: error: $f: .*$want" $W/$t.log && ok "$t" || bad "$t"
 done
+# Speed guard: executed instructions of the programs built above must not rise more than 3% over
+# tests/hip/perf_baseline.txt (instruction counts do not depend on machine load). Skipped when hardware
+# counters are not available.
+if gcc -O2 tests/hip/icount.c -o $W/icount 2>/dev/null && [ "$($W/icount true 2>&1 | tail -1)" -gt 0 ] 2>/dev/null; then
+  perf_chk() { # name command...
+    local name=$1; shift
+    local base=$(awk -v n=$name '$1 == n {print $2}' tests/hip/perf_baseline.txt)
+    local got=$($W/icount "$@" 2>&1 >/dev/null | tail -1)
+    if [ -z "$base" ] || [ -z "$got" ] || [ "$got" -le 0 ] 2>/dev/null; then bad "perf $name (no count)"; return; fi
+    if [ $((got * 100)) -gt $((base * 103)) ]; then bad "perf $name: $got instructions, baseline $base (+$(( (got - base) * 100 / base ))%)"
+    elif [ $((got * 100)) -lt $((base * 97)) ]; then ok "perf $name: $got instructions, $(( (base - got) * 100 / base ))% below baseline $base: lower the baseline"
+    else ok "perf $name"; fi
+  }
+  [ -x $W/loops.gpu ] && perf_chk loops $W/loops.gpu
+  [ -x $W/zs/exe ] && perf_chk zstd $W/zs/exe
+  [ -x $W/lua_gpu ] && perf_chk lua $W/lua_gpu tests/hip/lua_mix.lua
+  [ -x $W/sql_gpu ] && perf_chk sqlite sh -c "$W/sql_gpu :memory: < tests/hip/sqlite_mix.sql"
+else
+  echo "skip  perf (no hardware counters)"
+fi
 # Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
