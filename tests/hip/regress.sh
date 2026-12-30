@@ -47,5 +47,7 @@ if [ -d $B/sqlite-amalgamation-3470200 ]; then
   timeout 120 $W/sql_gcc :memory: < tests/hip/sqlite_mix.sql >$W/sql.gcc.out 2>&1; timeout 120 $W/sql_gpu :memory: < tests/hip/sqlite_mix.sql >$W/sql.gpu.out 2>&1
   cmp -s $W/sql.gcc.out $W/sql.gpu.out && ok sqlite || bad sqlite
 fi
+# Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
+tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
 exit $fail

@@ -126,4 +126,16 @@ __device__ inline void gpucc_syncwarp() { __syncwarp(); }
 #define __syncwarp(...) gpucc_syncwarp()
 #endif
 #define GPUCC_REJOIN() gpucc_syncwarp()
+// Reads of memory that another thread may be writing in the same kernel. On NVIDIA gpucc marks them
+// `volatile`, which makes the load bypass the per-SM L1 cache. On AMD `volatile` does not do that:
+// each compute unit has its own L1 data cache, it is not kept coherent with stores made on other
+// compute units, and a plain (or volatile) load can keep returning a stale copy for as long as the
+// line stays cached. Only atomic loads bypass the L1, and only an agent-scope acquire invalidates it.
+//   GPUCC_VLOAD(p)      fresh value of *p (counters, flags polled in a loop)
+//   GPUCC_VLOAD_ACQ(p)  fresh value of *p, then drop this compute unit's L1 so that the plain loads
+//                       that follow (the record that *p publishes) are fresh too
+//   GPUCC_ACQUIRE()     only the invalidation (after an atomic op returned another thread's value)
+#define GPUCC_VLOAD(p) __atomic_load_n((p), __ATOMIC_RELAXED)
+#define GPUCC_VLOAD_ACQ(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define GPUCC_ACQUIRE() __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent")
 #endif
