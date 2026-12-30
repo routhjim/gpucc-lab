@@ -1863,7 +1863,8 @@ __host__ __device__ __forceinline__ O2Pre o2_pre(const IrOp& o, const O2Du& du, 
 //         move into frame slots, bit 19 byte and word scalars are frame slots too, bit 20 loads of a
 //         slot that only ever holds one frame address become that address, bit 21 loop-weighted slot
 //         priorities, bit 22 no save / restore for a callee-saved register that ended up unused,
-//         bit 23 if-conversion of arms that load from the frame
+//         bit 23 if-conversion of arms that load from the frame, bit 24 the value pass runs again
+//         once more after the frame-slot stage when if-conversion or narrowing changed something
 // S: O2S_W * n words of scratch for the frame-slot and call-alignment stages (null: skip them);
 // fm: the function's metadata.
 // ret_use: registers a RET reads besides the preserved ones, with bit 16 set; 0 = unknown.
@@ -2966,7 +2967,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     if (sy.any(my_bail != 0u)) return;
 
     bool slots_done = (S == nullptr) || (W == nullptr) || !(passes & 4096u);
-    bool vals_again = false;
+    bool vals_again = false, vals_rerun = false;
     uint32_t slot_batch = 0u;
     int max_round = 4;
     // Debug aid: bits 28..30 of the pass mask, inverted, stop the driver after that many rounds
@@ -3071,6 +3072,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             continue;        // liveness is stale now: recompute before the next step
         }
         uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
+        uint32_t rem_late = 0u;   // changes by if-conversion and narrowing (they run behind the value pass)
         sy.sync();
         // (after dead code is gone, so that related ops are adjacent)
         if (passes & (16u | 256u)) {
@@ -3091,12 +3093,21 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                     }
                 }
                 sy.sync();
-                rem += o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes);
+                rem_late += o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes);
             }
-            if (passes & 16u) rem += o2_narrow_chunk(ops, L, n, c_s, c_e, nup, passes);
+            if (passes & 16u) rem_late += o2_narrow_chunk(ops, L, n, c_s, c_e, nup, passes);
+            rem += rem_late;
             sy.sync();
         }
-        if (round >= 2 && !sy.any(rem != 0u) && slots_done) break;
+        {
+            const bool more = sy.any(rem != 0u);
+            const bool late = sy.any(rem_late != 0u);
+            if (round >= 2 && !more && slots_done) break;
+            // What dead code removal, if-conversion and narrowing just changed (an index folded into an
+            // operand, a copy gone) is input for the value pass: it runs again in the next round.
+            // (once, when the frame-slot stage is through: later rounds only tidy up)
+            if (late && slots_done && !vals_rerun && (passes & 16777216u)) { vals_again = true; vals_rerun = true; }
+        }
     }
 
     // 7. loop inversion: `top: <h1..hk>; jcc exit; body...; jmp top; exit:` gets the test at the bottom.
