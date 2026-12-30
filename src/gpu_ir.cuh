@@ -72,7 +72,10 @@ enum IrOpcode : uint8_t {
     IR_ASM_BARRIER,
     IR_INLINE_ASM,   // imm = ((uint64_t)len << 32) | off in env.asm_text
     IR_CLABEL,       // imm = ((uint64_t)len << 32) | off in ts.d_src
-    IR_RAW_BYTES     // r1 = len (1..8), imm = packed LE machine bytes (Tier-1 GPU inline asm!)
+    IR_RAW_BYTES,    // r1 = len (1..8), imm = packed LE machine bytes (Tier-1 GPU inline asm!)
+    // Added by opt2 (never produced by the code generator):
+    IR_LEA_IDX,      // r1 = dst, r2 = base, imm = disp, aux = index operand (see ir_has_idx)
+    IR_MOVAPS_XX     // r1 = dst xmm, r2 = src xmm: whole-register copy
 };
 
 struct alignas(16) IrOp {
@@ -83,6 +86,30 @@ struct alignas(16) IrOp {
     uint32_t aux;     // addend or secondary field
     uint64_t imm;     // imm64, disp32, target IR idx, or sym_id
 };
+
+// Indexed memory operands. opt2 may give a load, store or IR_LEA_IDX the address
+// [base + index * 2^scale + disp] by setting aux = IR_IDX_MAGIC | (scale << 8) | index register.
+// The code generator leaves aux = 0 on those ops, and index never is RSP.
+#define IR_IDX_MAGIC 0x49440000u
+__host__ __device__ __forceinline__ bool ir_is_mem_op(uint8_t op) {
+    switch (op) {
+        case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM:
+        case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
+        case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
+        case IR_MOVSD_XM: case IR_MOVSD_MX: case IR_MOVSS_XM: case IR_MOVSS_MX:
+        case IR_LEA_IDX:
+            return true;
+        default: return false;
+    }
+}
+__host__ __device__ __forceinline__ bool ir_has_idx(const IrOp& o) {
+    return (o.aux & 0xFFFF0000u) == IR_IDX_MAGIC && ir_is_mem_op(o.op);
+}
+__host__ __device__ __forceinline__ uint8_t  ir_idx_reg(const IrOp& o)   { return (uint8_t)(o.aux & 15u); }
+__host__ __device__ __forceinline__ uint8_t  ir_idx_scale(const IrOp& o) { return (uint8_t)((o.aux >> 8) & 3u); }
+__host__ __device__ __forceinline__ uint32_t ir_mk_idx(uint8_t idx, uint8_t scale) {
+    return IR_IDX_MAGIC | ((uint32_t)(scale & 3u) << 8) | (uint32_t)(idx & 15u);
+}
 
 // ============================================================
 // X64IrRec: Drop-in IR Recorder matching X64Asm's API for Kernel D1
@@ -932,7 +959,7 @@ __global__ void k_arch_d_opt_regalloc(
     IrFuncMeta* __restrict__ d_meta,
     OptTraceRec* __restrict__ d_opt_tr = nullptr,
     uint32_t* __restrict__ d_opt2_scratch = nullptr,   // one word per IR op, or null to skip opt2
-    uint32_t opt2_passes = 15u, uint32_t opt2_lo = 0u, uint32_t opt2_hi = 0xFFFFFFFFu)
+    uint32_t opt2_passes = 0xFFFFu, uint32_t opt2_lo = 0u, uint32_t opt2_hi = 0xFFFFFFFFu)
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -961,7 +988,10 @@ __global__ void k_arch_d_opt_regalloc(
 // ============================================================
 __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& fm, X64Asm& a) {
     static const uint8_t CALLEE_REGS[5] = {RBX, R12, R13, R14, R15};
+    if (ir_has_idx(o)) a.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
     switch (o.op) {
+            case IR_LEA_IDX:   a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
+            case IR_MOVAPS_XX: a.movaps_xx(o.r1, o.r2); break;
             case IR_NOP:
             case IR_ASM_BARRIER:
             case IR_INLINE_ASM:

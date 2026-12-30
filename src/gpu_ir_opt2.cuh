@@ -73,6 +73,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
             d.use = g1 | g2; break;
         case IR_LEA: d.def = g1; d.use = g2; d.prop = O2P_PURE; break;
+        case IR_LEA_IDX: d.def = g1; d.use = g2; d.prop = O2P_PURE; break;   // + index, added below
 
         case IR_ADD_RR64: case IR_AND_RR64: case IR_OR_RR64:
         case IR_ADD_RR32: case IR_AND_RR32: case IR_OR_RR32:
@@ -126,6 +127,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_ADDSS: case IR_SUBSS: case IR_MULSS: case IR_DIVSS:
         case IR_CVTSS2SD: case IR_CVTSD2SS:
             d.def = o2_x(o.r1); d.use = o2_x(o.r1) | o2_x(o.r2); d.prop = O2P_PURE; break;
+        case IR_MOVAPS_XX: d.def = o2_x(o.r1); d.use = o2_x(o.r2); d.prop = O2P_PURE; break;
         case IR_PXOR_XX:
             d.def = o2_x(o.r1); d.use = (o.r1 == o.r2) ? 0u : (o2_x(o.r1) | o2_x(o.r2)); d.prop = O2P_PURE; break;
         case IR_UCOMISD: case IR_UCOMISS:
@@ -146,6 +148,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         default: // IR_ASM_BARRIER, IR_INLINE_ASM, IR_RAW_BYTES, anything new
             d.prop = O2P_BAIL; break;
     }
+    if (ir_has_idx(o)) d.use |= O2_G(ir_idx_reg(o));
     if ((d.use | d.def) & O2_G(RSP)) d.prop |= O2P_STACK;
     return d;
 }
@@ -398,6 +401,13 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
             uint32_t dm0 = du0.def & 0xFFFFu;
             while (dm0) { int r = 0; while (!((dm0 >> r) & 1u)) r++; dm0 &= ~(1u << r); V.kill((uint8_t)r); }
             if (du0.def & O2_FLAGS) V.fl_known = 0;
+            continue;
+        }
+        if (ir_has_idx(o)) {   // indexed operand (made by the narrowing pass): only apply its effects
+            const O2Du du0 = o2_du(o);
+            uint32_t dm0 = du0.def & 0xFFFFu;
+            while (dm0) { int r = 0; while (!((dm0 >> r) & 1u)) r++; dm0 &= ~(1u << r); V.kill((uint8_t)r); }
+            if (du0.def == 0u) V.mem_clear();   // a store through a computed address
             continue;
         }
         const uint8_t fl = o.flags;
@@ -739,7 +749,7 @@ __host__ __device__ inline uint32_t o2_upper_use(const IrOp& o, uint32_t up_out,
         case IR_MOV_RI64: case IR_MOV_RI32: case IR_SETCC:
             return 0u;
         case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
-            return g1;                                   // the address is 64-bit, the stored value is not
+            return g1 | (ir_has_idx(o) ? O2_G(ir_idx_reg(o)) : 0u);   // the address is 64-bit, the stored value is not
         case IR_MOV_RR64: return (up_out & g1) ? g2 : 0u;
         case IR_LEA:      return (up_out & g1) ? g2 : 0u;
         case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_XOR_RR64: case IR_IMUL_RR64:
@@ -794,7 +804,7 @@ __host__ __device__ inline int o2_chain_op(const IrOp& o, uint8_t T, uint8_t P) 
 //     64-bit arithmetic whose upper half and flags nobody reads becomes 32-bit arithmetic;
 //   * `mov T,P; op T,..; mov P,T` with T dead afterwards becomes `op P,..`.
 __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, uint32_t n,
-                                                uint32_t c_s, uint32_t c_e, uint32_t nup) {
+                                                uint32_t c_s, uint32_t c_e, uint32_t nup, uint32_t passes) {
     uint32_t live_next = (c_e < n) ? L[c_e] : O2_ALL;
     uint32_t up_next = live_next & 0xFFFFu & ~nup;
     for (uint32_t i = c_e; i-- > c_s;) {
@@ -828,6 +838,22 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
                 if (k != 2) all32 = false;
                 idx[cn++] = j;
             }
+            // commutative form: `op T,P; mov P,T` -> `op P,T`
+            if (cn == 0 && !ok && j < i && j >= c_s) {
+                const IrOp q = ops[j];
+                const bool c64 = (q.op == IR_ADD_RR64 || q.op == IR_AND_RR64 || q.op == IR_OR_RR64 ||
+                                  q.op == IR_XOR_RR64 || q.op == IR_IMUL_RR64);
+                const bool c32 = (q.op == IR_ADD_RR32 || q.op == IR_AND_RR32 || q.op == IR_OR_RR32 ||
+                                  q.op == IR_XOR_RR32 || q.op == IR_IMUL_RR32);
+                if ((c64 || c32) && (q.flags & 0x31u) == 0u && q.r1 == T && q.r2 == P &&
+                    ((c64 && o.op == IR_MOV_RR64) || (c32 && o.op != IR_MOVSXD_RR) || (c32 && o.op == IR_MOVSXD_RR))) {
+                    ops[j].r1 = P; ops[j].r2 = T;
+                    if (o.op == IR_MOVSXD_RR) ops[i].r2 = P; else ops[i].op = IR_NOP;
+                    o = ops[i];
+                    if (o.op == IR_NOP) continue;
+                    du = o2_du(o);
+                }
+            }
             if (ok && head >= 0 && cn > 0) {
                 const bool head64 = (ops[head].op == IR_MOV_RR64);
                 if (head64 || all32) {
@@ -843,6 +869,72 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
                     o = ops[i];
                     if (o.op == IR_NOP) continue;
                     du = o2_du(o);
+                }
+            }
+        }
+
+        // indexed addressing
+        if (!seg && (passes & 64u)) {
+            // previous real op, provided no branch lands between it and this op
+            auto prev_op = [&](uint32_t from, bool& okp) -> uint32_t {
+                okp = false;
+                if (ops[from].flags & 1u) return 0u;
+                uint32_t j = from;
+                while (j-- > c_s) {
+                    if (ops[j].op == IR_NOP) { if (ops[j].flags & 1u) return 0u; continue; }
+                    if (ops[j].op == IR_CLABEL || (ops[j].flags & 0x30u)) return 0u;
+                    okp = true; return j;
+                }
+                return 0u;
+            };
+            // `shl A,k` (k = 1..3) or `imul A,A,2^k`
+            auto scale_of = [&](const IrOp& q, uint8_t A) -> int {
+                if (q.op == IR_SHL_I64 && q.r1 == A && q.r2 >= 1u && q.r2 <= 3u) return (int)q.r2;
+                if (q.op == IR_IMUL_RRI64 && q.r1 == A && q.r2 == A) {
+                    if (q.imm == 2ull) return 1; if (q.imm == 4ull) return 2; if (q.imm == 8ull) return 3;
+                }
+                return -1;
+            };
+            const bool is_load = (o.op == IR_MOV_RM64 || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM ||
+                                  o.op == IR_MOVSX_RM8 || o.op == IR_MOVZX_RM8 || o.op == IR_MOVSX_RM16 ||
+                                  o.op == IR_MOVZX_RM16 || o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM);
+            const bool is_gstore = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8);
+            const bool is_xstore = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
+            if ((is_load || is_gstore || is_xstore) && !ir_has_idx(o)) {
+                // fold the address computation into the operand when the address register dies here
+                const uint8_t A = is_load ? o.r2 : o.r1;
+                const bool a_dies = !(out & O2_G(A)) || ((du.def & O2_G(A)) != 0u);
+                bool okp; const uint32_t j = prev_op(i, okp);
+                if (okp && A != RSP && A != RBP && a_dies && !(is_gstore && o.r2 == A)) {
+                    const IrOp q = ops[j];
+                    const int64_t d0 = (int64_t)(int32_t)(int64_t)o.imm;
+                    uint8_t nb = 0xFFu; uint32_t naux = 0u; int64_t nd = d0; uint32_t kill2 = 0xFFFFFFFFu;
+                    if (q.op == IR_LEA_IDX && q.r1 == A && q.r2 != RSP && q.r2 != RBP) {
+                        nb = q.r2; naux = q.aux; nd = d0 + (int64_t)(int32_t)(int64_t)q.imm;
+                    } else if (q.op == IR_ADD_RR64 && q.r1 == A && q.r2 != A && q.r2 != RSP && q.r2 != RBP && fdead) {
+                        nb = q.r2; naux = ir_mk_idx(A, 0);
+                        bool okq; const uint32_t j2 = prev_op(j, okq);
+                        if (okq) { const int sc = scale_of(ops[j2], A); if (sc > 0) { naux = ir_mk_idx(A, (uint8_t)sc); kill2 = j2; } }
+                    }
+                    if (nb != 0xFFu && o2_fits32(nd)) {
+                        ops[j].op = IR_NOP;
+                        if (kill2 != 0xFFFFFFFFu) ops[kill2].op = IR_NOP;
+                        if (is_load) o.r2 = nb; else o.r1 = nb;
+                        o.aux = naux; o.imm = (uint64_t)nd;
+                        ops[i] = o; du = o2_du(o);
+                    }
+                }
+            } else if (o.op == IR_ADD_RR64 && fdead && o.r1 != o.r2 && o.r1 != RSP && o.r1 != RBP &&
+                       o.r2 != RSP && o.r2 != RBP) {
+                // `shl A,k; add A,B` -> `lea A,[B + A*2^k]`
+                bool okp; const uint32_t j = prev_op(i, okp);
+                if (okp) {
+                    const int sc = scale_of(ops[j], o.r1);
+                    if (sc > 0) {
+                        ops[j].op = IR_NOP;
+                        o = IrOp{IR_LEA_IDX, o.r1, o.r2, o.flags, ir_mk_idx(o.r1, (uint8_t)sc), 0ull};
+                        ops[i] = o; du = o2_du(o);
+                    }
                 }
             }
         }
@@ -889,7 +981,7 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
 // ---- driver: 32 lanes, one function ----
 // L: n words of scratch. Returns nothing; leaves ops untouched when the function is not eligible.
 // passes: bit 0 push/pop, bit 1 copy propagation, bit 2 dead code, bit 3 jump-to-next,
-//         bit 4 narrowing and in-place update
+//         bit 4 narrowing and in-place update, bit 5 loop inversion, bit 6 indexed addressing
 __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t passes) {
     if (n < 8u || L == nullptr) return;
     // Small functions stay on few lanes: PUSH..POP regions and basic blocks must not straddle chunks.
@@ -954,6 +1046,9 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
             }
             continue;        // liveness is stale now: recompute before the next step
         }
+        const uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
+        __syncwarp();
+        // (after dead code is gone, so that related ops are adjacent)
         if (passes & 16u) {
             // Registers whose upper half no op reads (flow-insensitive; only callee-saved ones matter:
             // a promoted 32-bit local is only ever read through 32-bit moves and extensions).
@@ -965,12 +1060,67 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
             }
             for (int off = 16; off > 0; off >>= 1) my_up |= __shfl_xor_sync(0xFFFFFFFFu, my_up, off);
             const uint32_t nup = O2_CALLEE_SAVED & ~my_up;
-            o2_narrow_chunk(ops, L, n, c_s, c_e, nup);
+            o2_narrow_chunk(ops, L, n, c_s, c_e, nup, passes);
             __syncwarp();
         }
-        const uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
-        __syncwarp();
         if (round >= 2 && !__any_sync(0xFFFFFFFFu, rem != 0u)) break;
+    }
+
+    // 7. loop inversion: `top: <h1..hk>; jcc exit; body...; jmp top; exit:` gets the test at the bottom.
+    //    The header (at most 3 ops and the JCC) is copied over the JMP and the dead slots before it:
+    //    `...; <h1..hk>; j!cc body; exit:`. Headers are never written here (a header holds no JMP, so
+    //    none of its NOPs is one of the slots in front of a JMP), which makes the copies race-free.
+    if (passes & 32u) {
+        uint32_t my_inv = 0u;
+        for (uint32_t i = c_s; i < c_e; i++) {
+            if (ops[i].op != IR_JMP || (ops[i].flags & 0x31u) != 0u) continue;
+            const uint32_t t = (uint32_t)ops[i].imm;
+            if (t >= i) continue;
+            // header
+            IrOp h[4]; int k = 0; uint32_t hj = t; bool ok = false;
+            for (; hj < i && hj < t + 12u; hj++) {
+                const IrOp q = ops[hj];
+                if (q.op == IR_NOP) continue;
+                if (q.op == IR_JCC) { ok = true; break; }
+                const uint32_t pr = o2_du(q).prop;
+                if (k >= 3 || q.op == IR_CLABEL || (pr & (O2P_STOP | O2P_BRANCH | O2P_BAIL | O2P_CALL))) break;
+                h[k++] = q;
+            }
+            if (!ok) continue;
+            // the conditional exit must be the code right after the JMP
+            const uint32_t ex = (uint32_t)ops[hj].imm;
+            if (ex <= i || ex > n) continue;
+            bool gap = true;
+            for (uint32_t x = i + 1u; x < ex; x++) if (ops[x].op != IR_NOP) { gap = false; break; }
+            if (!gap) continue;
+            // k dead slots directly before the JMP; only the first may be a branch target
+            if (i < c_s + (uint32_t)k || i - (uint32_t)k <= hj) continue;
+            const uint32_t s0 = i - (uint32_t)k;
+            bool free_slots = true;
+            for (uint32_t x = s0; x < i; x++)
+                if (ops[x].op != IR_NOP || (x > s0 && (ops[x].flags & 1u))) { free_slots = false; break; }
+            if (!free_slots) continue;
+            for (int c = 0; c < k; c++) {
+                IrOp q = h[c];
+                q.flags = (uint8_t)((q.flags & 0x30u) | (ops[s0 + (uint32_t)c].flags & 1u));
+                ops[s0 + (uint32_t)c] = q;
+            }
+            ops[i] = IrOp{IR_JCC, (uint8_t)(ops[hj].r1 ^ 1u), 0, (uint8_t)(ops[i].flags & 1u), 0u, (uint64_t)(hj + 1u)};
+            my_inv = 1u;
+        }
+        __syncwarp();
+        if (__any_sync(0xFFFFFFFFu, my_inv)) {
+            // the new branches need their target marks (the host assembler path prints labels from them)
+            for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~1u;
+            __syncwarp();
+            for (uint32_t i = c_s; i < c_e; i++) {
+                if (ops[i].op == IR_JMP || ops[i].op == IR_JCC) {
+                    const uint32_t t = (uint32_t)ops[i].imm;
+                    if (t < n) ops[t].flags |= 1u;
+                }
+            }
+            __syncwarp();
+        }
     }
 
     // 5. JMP to the next real op

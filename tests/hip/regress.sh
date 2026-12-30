@@ -20,6 +20,14 @@ for t in switch structcopy memops loopopt loops; do
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
 done
+# The same loop test through the two host assembler back ends (a TU with inline asm is not encoded on the GPU):
+# top-level asm goes through the text emitter and `as`, an asm statement with operands through the in-process encoder.
+(echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/loopopt.c) > $W/loopopt_as.c
+(cat tests/hip/loopopt.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/loopopt_enc.c
+for t in loopopt_as loopopt_enc; do
+  timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/loopopt.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
+done
 if [ -d $B/zlib-1.3.1 ]; then
   mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")
   timeout 120 $G --outdir $W/z -I$B/zlib-1.3.1 -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 $ZF >/dev/null 2>&1
