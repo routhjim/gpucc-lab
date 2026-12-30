@@ -206,7 +206,7 @@ private:
         } else if (eat("for")) {
             st.k = Stmt::FOR;
             if (!eat("(")) return -1;
-            // init: [int | unsigned [int] | long | unsigned long] v = 0
+            // init: [int | unsigned [int] | long | unsigned long | <one type name, e.g. size_t>] v = 0
             uint32_t d0 = pos;
             while (is(pos, "int") || is(pos, "unsigned") || is(pos, "long")) pos++;
             std::string ty = text(d0, pos);
@@ -214,6 +214,9 @@ private:
                 bool ok = false;
                 for (const char* t : {"int", "unsigned", "unsigned int", "long", "unsigned long", "long int", "unsigned long int"}) ok |= (squeeze(ty) == t);
                 if (!ok) return -1;
+                st.declares = true;
+            } else if (is_name(pos) && is_name(pos + 1)) {
+                st.type = std::string(tx(pos++));   // the test checks that it names a plain integer type
                 st.declares = true;
             }
             if (!is_name(pos)) return -1;
@@ -348,7 +351,7 @@ private:
     bool ta = false, tb = false;
     std::string alpha, beta, bp, bq, bz;               // scale factors and the three bounds as text
     std::vector<std::pair<std::string, std::string>> finals;   // counters declared outside the nest, with their bounds
-    std::vector<std::string> pre_counters, bounds_to_check, scalar_types;
+    std::vector<std::string> pre_counters, bounds_to_check, scalar_types, counter_types;
     std::string order;
 
     // Scaling statement on C: "C = 0", "C *= b", "C = C * b". Sets beta.
@@ -381,7 +384,7 @@ private:
 
     bool analyze(int f1) {
         counters.clear(); temps.clear(); acc_name.clear(); acc_type.clear(); outer_names.clear();
-        finals.clear(); pre_counters.clear(); bounds_to_check.clear(); scalar_types.clear();
+        finals.clear(); pre_counters.clear(); bounds_to_check.clear(); scalar_types.clear(); counter_types.clear();
         alpha.clear(); beta = "1";
         // The path of three loops: the last statement of each of the two outer bodies is the next loop
         // (after it only the accumulator's store may follow).
@@ -512,6 +515,7 @@ private:
             for (int f : {f1, f2, f3}) if (S[f].declares && S[f].var == o) return false;
             if (fi >= 0 && S[fi].declares && S[fi].var == o) return false;
         }
+        for (int f : {f1, f2, f3, fi}) if (f >= 0 && !S[f].type.empty()) counter_types.push_back(S[f].type);
         order = counters[0] + "," + counters[1] + "," + counters[2];
         return true;
     }
@@ -539,6 +543,7 @@ private:
                     g += " && !__builtin_types_compatible_p(__typeof__((" + r->name + ")[0]), " + t + ")";
         for (auto& t : uniq(scalar_types)) g += " && _Generic(" + elem0(C) + ", " + t + "*: 1, default: 0)";
         for (auto& v : uniq(pre_counters)) g += " && _Generic((" + v + "), " + INTS + ")";
+        for (auto& t : uniq(counter_types)) g += " && _Generic((" + t + ")0, " + INTS + ")";
         for (auto& v : uniq(bounds_to_check)) g += " && _Generic((" + v + ") + 0, " + INTS + ")";
         g += " && ((long)(" + bp + ") >= gpucc_rt_gemm_min_dim || (long)(" + bq + ") >= gpucc_rt_gemm_min_dim || (long)(" + bz + ") >= gpucc_rt_gemm_min_dim)";
         g += " && gpucc_rt_gemm(" + tc + ", " + (ta ? "1" : "0") + ", " + (tb ? "1" : "0") + ", (long)(" + bp + "), (long)(" + bq + "), (long)(" + bz + "), " +
@@ -547,6 +552,7 @@ private:
         std::string fin;
         for (auto& f : finals) fin += " " + f.first + " = (" + f.second + ");";
         m.names = uniq(outer_names);
+        for (auto& t : counter_types) m.names.push_back(t);
         for (auto& v : pre_counters) m.names.push_back(v);
         m.guard_open = "{ if (" + g + ") {" + fin + " } else ";
         m.guard_close = " }";

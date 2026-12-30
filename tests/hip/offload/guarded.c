@@ -30,6 +30,8 @@ static void w_overlap_a(void) { memcpy(big, A, sizeof A); memcpy(big + 2 * N * N
 static void w_overlap_b(void) { memcpy(big, A, sizeof A); memcpy(big + N * N, B, sizeof B); g_flat(big + N * N, big, big + N * N, N, N); memcpy(C, big + N * N, sizeof C); }
 static void w_stride(void) { g_flat(&C[0][0], &A[0][0], &B[0][0], N, N - 1); }   /* rows of C overlap each other */
 static void g_short(void) { short i, j, k; for (i = 0; i < N; i++) for (j = 0; j < N; j++) for (k = 0; k < N; k++) C[i][j] += A[i][k] * B[k][j]; }
+typedef short small_t;
+static void g_small_t(void) { for (small_t i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] += A[i][k] * B[k][j]; }
 static void g_dbound(double n) { for (int i = 0; i < n; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] += A[i][k] * B[k][j]; }
 static void w_dbound(void) { g_dbound(N - 0.5); }
 static void g_narrow(void) { for (int i = 0; i < N; i++) for (int k = 0; k < N; k++) { float t = A[i][k]; for (int j = 0; j < N; j++) C[i][j] += t * B[k][j]; } }
@@ -43,7 +45,7 @@ static void w_dot(void)   { g_dot(&C[0][0], &A[0][0], &B[0][0], N * N); }
 static void g_tiny(void)  { for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) for (int k = 0; k < 4; k++) C[i][j] += A[i][k] * B[k][j]; }
 static void g_thin(void)  { for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) for (int k = 0; k < N; k++) C[i][j] += A[i][k] * B[k][j]; }   /* one long side, small product */
 
-static void (*const fns[])(void) = { g_int, w_long, w_rows, g_rowarr, g_mixed, w_overlap_a, w_overlap_b, w_stride, g_short, w_dbound, g_narrow,
+static void (*const fns[])(void) = { g_int, w_long, w_rows, g_rowarr, g_mixed, w_overlap_a, w_overlap_b, w_stride, g_short, g_small_t, w_dbound, g_narrow,
                                      g_volatile, g_volatile2, w_vscale, w_dot, g_tiny, g_thin };
 
 static unsigned long long hash(unsigned long long h, const void* p, size_t n) {

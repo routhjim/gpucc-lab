@@ -26,7 +26,9 @@ enum {
     GPUCC_RT_BAD_ARGS  = 4, /* a dimension under 1 or over INT_MAX, a row stride under the row length,
                                a result of one element, an unknown element type */
     GPUCC_RT_TOO_BIG   = 5, /* over the device-memory budget (GPUCC_OFFLOAD_MAX_MB) */
-    GPUCC_RT_GPU_ERROR = 6  /* a device allocation, copy or the multiply itself failed */
+    GPUCC_RT_GPU_ERROR = 6, /* a device allocation, copy or the multiply itself failed */
+    GPUCC_RT_WARMUP    = 7  /* the GPU is not started yet and the work seen so far does not justify
+                               starting it (GPUCC_OFFLOAD_MIN_FIRST) */
 };
 
 int gpucc_rt_gemm_f64(int ta, int tb, long n, long m, long k, double alpha, const double* A, long lda,

@@ -8,6 +8,9 @@
  * Environment:
  *   GPUCC_OFFLOAD=0            never use the GPU
  *   GPUCC_OFFLOAD_MIN=<count>  smallest n*m*k worth sending to the GPU (default below)
+ *   GPUCC_OFFLOAD_MIN_FIRST=<count>  the GPU is started (about 0.12 s, once per process) only when
+ *                              the multiplies that qualified so far add up to this much n*m*k
+ *   GPUCC_OFFLOAD_WARM=1       start the GPU from a background thread when the program starts
  *   GPUCC_OFFLOAD_MAX_MB=<mb>  largest total size of the three matrices (default 4096)
  *   GPUCC_OFFLOAD_ROCM_LIB=<dir>  directory holding libamdhip64.so and librocblas.so; when set, no
  *                              other place is tried
@@ -24,10 +27,15 @@
 #include <string.h>
 #include <time.h>
 
-/* Measured on an RX 7900 XTX against gpucc's and gcc -O3's code for the plain loop
- * (docs/gpu-offload.md): the GPU path wins from about n = 96 for square double matrices. */
+/* Measured on an RX 7900 XTX (docs/gpu-offload.md): for square double matrices a GPU call, copies
+ * included, beats gpucc's own code for the loop from about n = 48 and gcc -O3's from about n = 120.
+ * The loop that runs instead is gpucc's, so the default sits just above its break-even: 64^3.
+ * Starting the GPU costs about 0.12 s, which is what gpucc's loop needs for about 1e8 steps. */
 #ifndef GPUCC_OFFLOAD_DEFAULT_MIN
-#define GPUCC_OFFLOAD_DEFAULT_MIN 2000000L
+#define GPUCC_OFFLOAD_DEFAULT_MIN 262144L
+#endif
+#ifndef GPUCC_OFFLOAD_DEFAULT_MIN_FIRST
+#define GPUCC_OFFLOAD_DEFAULT_MIN_FIRST 1e8
 #endif
 #ifndef GPUCC_ROCM_LIBDIR
 #define GPUCC_ROCM_LIBDIR ""
@@ -40,18 +48,28 @@ static long cube_root_floor(double v) {
 }
 
 static double g_min_work = (double)GPUCC_OFFLOAD_DEFAULT_MIN;
-long gpucc_rt_gemm_min_dim = 125; /* cube_root_floor(GPUCC_OFFLOAD_DEFAULT_MIN), reset by rt_config */
+static double g_min_first = GPUCC_OFFLOAD_DEFAULT_MIN_FIRST, g_pending_work;
+long gpucc_rt_gemm_min_dim = 64; /* cube_root_floor(GPUCC_OFFLOAD_DEFAULT_MIN), reset by rt_config */
 static double g_max_bytes = 4096.0 * 1048576.0;
-static int g_verbose, g_disabled;
+static int g_verbose, g_disabled, g_warm;
+static void* rt_warm_thread(void* arg);
 static unsigned long g_n_ok, g_n_refused;
+
+static void rt_after_fork_in_child(void);
 
 __attribute__((constructor)) static void rt_config(void) {
     const char* s;
+    pthread_atfork(NULL, NULL, rt_after_fork_in_child);
     if ((s = getenv("GPUCC_OFFLOAD_MIN")) && *s) { g_min_work = atof(s); if (g_min_work < 1) g_min_work = 1; }
     if ((s = getenv("GPUCC_OFFLOAD_MAX_MB")) && *s) g_max_bytes = atof(s) * 1048576.0;
     if ((s = getenv("GPUCC_OFFLOAD_VERBOSE")) && *s) g_verbose = atoi(s);
+    if ((s = getenv("GPUCC_OFFLOAD_MIN_FIRST")) && *s) g_min_first = atof(s);
     if ((s = getenv("GPUCC_OFFLOAD")) && s[0] == '0') g_disabled = 1;
     gpucc_rt_gemm_min_dim = cube_root_floor(g_min_work);
+    if ((s = getenv("GPUCC_OFFLOAD_WARM")) && s[0] == '1' && !g_disabled) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, rt_warm_thread, NULL) == 0) { pthread_detach(t); g_warm = 1; }
+    }
 }
 
 /* ---- the GPU libraries, by hand: no ROCm header or library is needed to build this file ---- */
@@ -139,6 +157,22 @@ static int rt_init_locked(void) {
     return 1;
 }
 
+/* A forked child does not inherit a usable GPU context: it keeps to its own loops. */
+static void rt_after_fork_in_child(void) {
+    pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+    g_lock = fresh;
+    g_disabled = 1;
+    G.state = -1;
+}
+
+static void* rt_warm_thread(void* arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_lock);
+    rt_init_locked();
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+
 static int dev_reserve(int i, size_t bytes) {
     if (G.dev_cap[i] >= bytes) return 0;
     if (G.dev[i]) { G.hipFree(G.dev[i]); G.dev[i] = NULL; G.dev_cap[i] = 0; }
@@ -149,8 +183,8 @@ static int dev_reserve(int i, size_t bytes) {
 
 static const char* why(int rc) {
     static const char* const t[] = { "ok", "no GPU", "below threshold", "arrays overlap", "bad arguments",
-                                     "over memory budget", "GPU error" };
-    return (rc >= 0 && rc <= 6) ? t[rc] : "?";
+                                     "over memory budget", "GPU error", "GPU not started yet (too little work so far)" };
+    return (rc >= 0 && rc <= 7) ? t[rc] : "?";
 }
 
 static int gemm_impl(int tc, int ta, int tb, long n, long m, long k, double alpha, const void* A, long lda,
@@ -178,6 +212,11 @@ static int gemm_impl(int tc, int ta, int tb, long n, long m, long k, double alph
     double t0 = now_ms(), t1 = 0, t2 = 0, t3 = 0;
     pthread_mutex_lock(&g_lock);
     int first = (G.state == 0);
+    if (first && !g_warm) {
+        /* Not worth starting the GPU for yet? Count the work and let the caller's loop do this one. */
+        g_pending_work += (double)n * (double)m * (double)k;
+        if (g_pending_work < g_min_first) { pthread_mutex_unlock(&g_lock); return GPUCC_RT_WARMUP; }
+    }
     if (rt_init_locked() != 1) { pthread_mutex_unlock(&g_lock); return GPUCC_RT_NO_GPU; }
     if (G.stage_cap < nc) {
         free(G.stage); G.stage = malloc(nc); G.stage_cap = G.stage ? nc : 0;
@@ -186,9 +225,8 @@ static int gemm_impl(int tc, int ta, int tb, long n, long m, long k, double alph
     if (dev_reserve(0, na) || dev_reserve(1, nb) || dev_reserve(2, nc)) goto out;
     if (G.hipMemcpy(G.dev[0], A, na, HIP_H2D) != 0) goto out;
     if (G.hipMemcpy(G.dev[1], B, nb, HIP_H2D) != 0) goto out;
-    /* beta == 0: the old values of C are not used. They are still sent when C has gaps between its
-     * rows, so that the bytes in the gaps come back unchanged. */
-    if ((beta != 0.0 || ldc != m) && G.hipMemcpy(G.dev[2], C, nc, HIP_H2D) != 0) goto out;
+    /* beta == 0: the old values of C are not used (rocBLAS does not read them), so they stay here. */
+    if (beta != 0.0 && G.hipMemcpy(G.dev[2], C, nc, HIP_H2D) != 0) goto out;
     t1 = now_ms();
     /* Row-major C = A'B' is column-major C^T = B'^T A'^T: a row-major matrix read column-major is
      * its transpose, so the operands swap and each keeps its own transpose flag. */
@@ -204,7 +242,11 @@ static int gemm_impl(int tc, int ta, int tb, long n, long m, long k, double alph
     if (st != 0 || G.hipSync() != 0) goto out;
     t2 = now_ms();
     if (G.hipMemcpy(G.stage, G.dev[2], nc, HIP_D2H) != 0) goto out;
-    memcpy(C, G.stage, nc); /* only now is C written */
+    /* Only now is C written, and only the elements the loop would have written: the bytes between
+     * the rows of a C with a larger stride may belong to someone else (another thread's half of a
+     * matrix, say) and are left alone. */
+    if (ldc == m) memcpy(C, G.stage, nc);
+    else for (long r = 0; r < n; r++) memcpy((char*)C + (size_t)r * ldc * es, (char*)G.stage + (size_t)r * ldc * es, (size_t)m * es);
     t3 = now_ms();
     rc = GPUCC_RT_OK;
 out:

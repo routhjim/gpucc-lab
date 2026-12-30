@@ -47,6 +47,25 @@ int main(void) {
                 bad += one(tc, ta, tb, 33, 65, 17, 2, 3, 4, 1.5, 0.0);
                 bad += one(tc, ta, tb, 64, 20, 90, 1, 0, 5, -0.5, 1.2);
             }
+    /* beta == 0 must not read the old C: fill it with NaN (padded rows, so that it is sent to the device) */
+    {
+        enum { n = 40, m = 30, k = 20, ld = 33 };
+        static double a[n * k], b[k * m], c[n * ld];
+        static float fa[n * k], fb[k * m], fc[n * ld];
+        for (int i = 0; i < n * k; i++) fa[i] = (float)(a[i] = rnd());
+        for (int i = 0; i < k * m; i++) fb[i] = (float)(b[i] = rnd());
+        for (int i = 0; i < n * ld; i++) fc[i] = (float)(c[i] = NAN);
+        int r1 = gpucc_rt_gemm_f64(0, 0, n, m, k, 1.0, a, k, b, m, 0.0, c, ld);
+        int r2 = gpucc_rt_gemm_f32(0, 0, n, m, k, 1.0f, fa, k, fb, m, 0.0f, fc, ld);
+        int finite = 1, pad = 1;
+        for (int i = 0; i < n; i++) for (int j = 0; j < ld; j++) {
+            if (j < m) finite &= isfinite(c[i * ld + j]) && isfinite(fc[i * ld + j]);
+            else if (i < n - 1) pad &= isnan(c[i * ld + j]) && isnan(fc[i * ld + j]);
+        }
+        int good = r1 == 0 && r2 == 0 && finite && pad;
+        printf("%s beta=0 over NaN: rc=%d,%d finite=%d padding kept=%d\n", good ? "ok  " : "FAIL", r1, r2, finite, pad);
+        bad += !good;
+    }
     /* refusals: nothing may be written to C */
     double x[64], y[64], z[64];
     for (int i = 0; i < 64; i++) x[i] = y[i] = z[i] = i;

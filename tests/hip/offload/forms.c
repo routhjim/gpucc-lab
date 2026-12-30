@@ -6,6 +6,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define N 37
 #define M 29
@@ -18,7 +20,7 @@ static int ci, cj, ck;              /* counter values after the nest, when the f
 
 /* ---- two-dimensional arrays, the six loop orders ---- */
 static void f_ijk(void) { int i, j, k; for (i = 0; i < N; i++) for (j = 0; j < M; j++) for (k = 0; k < K; k++) C[i][j] += A[i][k] * B[k][j]; ci = i; cj = j; ck = k; }
-static void f_ikj(void) { for (int i = 0; i < N; i++) for (int k = 0; k < K; k++) for (int j = 0; j < M; j++) C[i][j] += A[i][k] * B[k][j]; }
+static void f_ikj(void) { for (size_t i = 0; i < N; i++) for (int k = 0; k < K; k++) for (int j = 0; j < M; j++) C[i][j] += A[i][k] * B[k][j]; }
 static void f_jik(void) { for (int j = 0; j < M; j++) for (int i = 0; i < N; i++) for (int k = 0; k < K; k++) C[i][j] += A[i][k] * B[k][j]; }
 static void f_jki(void) { for (int j = 0; j < M; j++) for (int k = 0; k < K; k++) for (int i = 0; i < N; i++) C[i][j] += A[i][k] * B[k][j]; }
 static void f_kij(void) { for (int k = 0; k < K; k++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) C[i][j] += A[i][k] * B[k][j]; }
@@ -182,5 +184,21 @@ int main(void) {
         unsigned long long h = F->fl ? hash(fC, sizeof fC) : F->wide ? hash(W, sizeof W) : hash(C, sizeof C);
         printf("%-11s %016llx counters %d %d %d gaps %d err %.3e\n", F->name, h, ci, cj, ck, gaps, worst);
     }
+    /* a forked child must still get the right answer (it has no GPU context and computes on the CPU) */
+    fflush(stdout);
+    memcpy(C, C0, sizeof C);
+    f_ijk();
+    memcpy(R, C, sizeof C);
+    pid_t pid = fork();
+    if (pid == 0) {
+        double worst = 0;
+        memcpy(C, C0, sizeof C);
+        f_ikj();
+        i = 0; while (i < N) { j = 0; while (j < M) { double d = fabs(C[i][j] - R[i][j]) / (fabs(R[i][j]) + 1.0); if (d > worst) worst = d; j++; } i++; }
+        _exit(worst <= 1e-12 ? 0 : 1);
+    }
+    int st = 1;
+    waitpid(pid, &st, 0);
+    printf("fork        child %s\n", WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "ok" : "failed");
     return 0;
 }
