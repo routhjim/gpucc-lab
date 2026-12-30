@@ -8375,9 +8375,20 @@ struct FuncCompilerT {
                         } else if (sret_rbp_off != 0) {
                             // Copy struct at [RAX] to hidden sret ptr at [rbp + sret_rbp_off] and return sret ptr in RAX!
                             a.mov_rm64(RDI, RBP, sret_rbp_off);
-                            a.mov_rr64(RSI, RAX);
-                            a.mov_ri64(RCX, env->types[ret_tid].size);
-                            a.rep_movsb();
+                            const uint32_t rsz = env->types[ret_tid].size;
+                            if ((env->compile_flags & CF_INLINE_SMALL) && rsz <= 64u) {
+                                // Small fixed-size copy from [RAX] to [RDI]: plain moves through RCX (a short
+                                // `rep movsb` costs a microcode start-up on every call).
+                                uint32_t o = 0u;
+                                while (rsz - o >= 8u) { a.mov_rm64(RCX, RAX, (int32_t)o); a.mov_mr64(RDI, (int32_t)o, RCX); o += 8u; }
+                                if (rsz - o >= 4u)    { a.mov_rm32(RCX, RAX, (int32_t)o); a.mov_mr32(RDI, (int32_t)o, RCX); o += 4u; }
+                                if (rsz - o >= 2u)    { a.movzx_rm16(RCX, RAX, (int32_t)o); a.mov_mr16(RDI, (int32_t)o, RCX); o += 2u; }
+                                if (rsz - o >= 1u)    { a.movzx_rm8(RCX, RAX, (int32_t)o); a.mov_mr8(RDI, (int32_t)o, RCX); o += 1u; }
+                            } else {
+                                a.mov_rr64(RSI, RAX);
+                                a.mov_ri64(RCX, rsz);
+                                a.rep_movsb();
+                            }
                             a.mov_rm64(RAX, RBP, sret_rbp_off);
                         } else {
                             SysvClass rc = classify_sysv_agg(*env, ret_tid);
