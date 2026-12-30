@@ -1586,8 +1586,10 @@ __host__ __device__ __forceinline__ O2Pre o2_pre(const IrOp& o, const O2Du& du, 
 //         bit 12 frame-slot stage (dead frame stores, registers for frame slots), bit 13 flow-sensitive
 //         address escapes in it, bit 14 it may claim more callee-saved registers, bit 15 it honours
 //         IR_FRAME_KILL markers, bit 16 static call alignment,
+//         bit 24 shifted chunk boundaries for the second push/pop pass,
 //         bit 20 loop stage (loop-invariant code motion), bit 21 it may take a free register for a
-//         hoisted value
+//         hoisted value, bit 22 or a new frame slot, bit 23 it uses a loop counter directly as index
+//         in place of its sign-extended copies
 // S: O2S_W * n words of scratch for the frame-slot and call-alignment stages (null: skip them);
 // fm: the function's metadata.
 // ret_use: registers a RET reads besides the preserved ones, with bit 16 set; 0 = unknown.
@@ -2327,7 +2329,8 @@ __device__ inline bool o2_align_stage(SY& sy, uint32_t lane, IrOp* __restrict__ 
 // ============================================================
 // Runs last (after loop inversion), on the cleaned-up code. `passes` bit 20 turns it on, bit 21 lets
 // it give a hoisted value a register of its own (off: only values whose register is free anyway move),
-// bit 22 lets it keep a hoisted value in a new frame slot when no register is free.
+// bit 22 lets it keep a hoisted value in a new frame slot when no register is free, bit 23 turns on
+// the use of loop counters as 64-bit index registers (o2l_counter).
 //
 // Region. A back edge is a JMP / JCC at index e to an index t <= e. The region of t is the index
 // range [t, e_max], e_max being the last back edge to t. Regions are used only when they nest
@@ -2386,11 +2389,13 @@ __device__ inline bool o2_align_stage(SY& sy, uint32_t lane, IrOp* __restrict__ 
 // Heights 0, 1 and 2 get a round each; a last round moves, without renaming, at every height.
 //
 // Scratch: S (O2S_W words per op). Per op: word 0 = innermost region, as header index + 1.
-// Per header: word 1 = last back edge + 1, word 2 = parent header + 1 | flags | depth | height, 3 = registers written
+// Per header: word 1 = last back edge + 1 | (counter register + 1) << 24, word 2 = parent header + 1 | flags | depth | height, 3 = registers written
 // in the region, 4 = written by two or more ops, 5 = registers read, 6 = frame bytes stored directly
 // (hashed, 8-byte cells), later the new loop top.
 #define O2L_LP(i)  S[O2S_W * (i)]
-#define O2L_E(i)   S[O2S_W * (i) + 1u]
+#define O2L_EW(i)  S[O2S_W * (i) + 1u]
+#define O2L_E(i)   (O2L_EW(i) & 0x007FFFFFu)
+#define O2L_CTR(i) ((O2L_EW(i) >> 24) & 31u)   // loop counter register + 1 (see o2l_counter), 0 = none
 #define O2L_PF(i)  S[O2S_W * (i) + 2u]
 #define O2L_D1(i)  S[O2S_W * (i) + 3u]
 #define O2L_D2(i)  S[O2S_W * (i) + 4u]
@@ -2560,6 +2565,131 @@ __host__ __device__ inline uint32_t o2l_slice(IrOp* ops, uint32_t blk, uint32_t 
     }
     return k;
 }
+// Is the slice of `need` before op from + 1 (see o2l_slice) the same k ops, in the same order, as
+// ops[last - k + 1 .. last]? any_dst: the result register of the last op may differ.
+__host__ __device__ inline bool o2l_slice_eq(const IrOp* ops, uint32_t blk, uint32_t from, uint32_t need, uint32_t inv0,
+                                             uint32_t last, uint32_t k, bool any_dst) {
+    uint32_t m = 0u, steps = 0u;
+    need &= ~inv0;
+    if (!need) return false;
+    for (uint32_t j = from; ; j--) {
+        const IrOp o = ops[j];
+        if (o.op != IR_NOP && o.op != IR_FRAME_KILL) {
+            const O2Du du = o2_du(o);
+            if (du.def & need) {
+                if (m >= k) return false;
+                const IrOp q = ops[last - m];
+                if (q.op != o.op || q.r2 != o.r2 || q.imm != o.imm || q.aux != o.aux || ((q.flags ^ o.flags) & 0x30u) ||
+                    (q.r1 != o.r1 && !(m == 0u && any_dst))) return false;
+                m++;
+                need = (need & ~du.def) | (du.use & ~inv0);
+            }
+        }
+        if (!need) break;
+        if (j <= blk || ++steps > 160u) return false;
+    }
+    return m == k;
+}
+// Every group of slots filled for one value is described in the scratch words of its last slot
+// (unless that is the header itself), so that a later reader of the same value can share it:
+// word 3 = slots in the group, word 4 = kind | home register << 8 | slice ops << 16, word 5 = frame displacement.
+#define O2L_G_REG   1u   // the slice, its last op writing the home register
+#define O2L_G_REGMV 2u   // the slice, then `mov H,X`
+#define O2L_G_FRAME 3u   // the slice, then a store to the frame slot
+#define O2L_G_ADDR  4u   // the slice, then `lea H,[base + index * scale]`
+#define O2L_G_MOVED 5u   // a moved op with its slice
+// The loop counter of region t: a register C whose only definition in the region is an `add C32,1`
+// that leads in a straight line to the closing `cmp C32,x; jl t`, and which is in [0, INT_MAX - 1]
+// with a zero upper half whenever control is in the region and not between that add and the jl. Then C as a 64-bit
+// value equals the C `int` it holds, and so does C + c for small c - which lets an index register
+// that was computed as (int)(C + c), sign-extended, be replaced by C itself.
+// Proof, from the code alone: by induction C < x (signed, 32 bits) holds after every back edge, so
+// the increment cannot wrap. On entry the same holds because the region is entered by falling out of
+// a guard `cmp C32,y; jge <behind the region>`, with only ops that leave C alone in between, and C
+// was set before the guard in the same straight line to a constant in [0, INT_MAX - 1], or copied
+// (plus 1 at most) from the counter of an enclosing region - which is at most INT_MAX - 1 there.
+// Returns C, or 0xFF.
+__host__ __device__ inline uint32_t o2l_counter(const IrOp* ops, const uint32_t* S, uint32_t n, uint32_t t) {
+    uint32_t want = 0xFFu, res = 0xFFu;
+    for (int level = 0; level < 4; level++) {
+        const uint32_t e = O2L_E(t);
+        if (e < 3u || e > n || (O2L_PF(t) & O2L_BAD)) return 0xFFu;
+        // closing test
+        uint32_t j = e - 1u;
+        if (ops[j].op != IR_JCC || ops[j].r1 != 0xCu || (uint32_t)ops[j].imm != t || (ops[j].flags & 0x31u)) return 0xFFu;
+        uint32_t st = 0u;
+        do { if (j <= t + 1u || ++st > 8u) return 0xFFu; j--; } while (ops[j].op == IR_NOP && !(ops[j].flags & 1u));
+        if ((ops[j].op != IR_CMP_RR32 && ops[j].op != IR_CMP_RI32) || (ops[j].flags & 0x31u)) return 0xFFu;
+        const uint32_t C = ops[j].r1;
+        if (C == RSP || C == RBP || C > 15u) return 0xFFu;
+        if (ops[j].op == IR_CMP_RR32 && ops[j].r2 == C) return 0xFFu;
+        // (the bound may be computed between the increment and the test)
+        for (;;) {
+            if (ops[j].flags & 1u) return 0xFFu;
+            if (j <= t || ++st > 24u) return 0xFFu;
+            j--;
+            const IrOp o = ops[j];
+            if (o.op == IR_NOP || o.op == IR_FRAME_KILL) continue;
+            const O2Du du = o2_du(o);
+            if ((du.prop & (O2P_STOP | O2P_BRANCH | O2P_BAIL | O2P_CALL)) || o.op == IR_CLABEL) return 0xFFu;
+            if (du.def & O2_G(C)) break;
+        }
+        if (ops[j].op != IR_ADD_RI32 || ops[j].r1 != C || ops[j].imm != 1ull || (ops[j].flags & 0x30u)) return 0xFFu;
+        if (!(O2L_D1(t) & O2_G(C)) || (O2L_D2(t) & O2_G(C))) return 0xFFu;
+        if (want != 0xFFu && want != C) {
+            // not the counter asked for: try the region around this one
+            const uint32_t par = O2L_PF(t) & O2L_PMASK;
+            if (!par) return 0xFFu;
+            t = par - 1u;
+            continue;
+        }
+        if (res == 0xFFu) res = C;
+        // entry: the guard
+        if (t == 0u) return 0xFFu;
+        j = t; st = 0u;
+        for (;;) {
+            if (j == 0u || ++st > 96u) return 0xFFu;
+            j--;
+            const IrOp o = ops[j];
+            if (o.flags & 1u) return 0xFFu;
+            if (o.op == IR_NOP || o.op == IR_FRAME_KILL) continue;
+            if (o.op == IR_JCC) break;
+            const O2Du du = o2_du(o);
+            if ((du.prop & (O2P_STOP | O2P_BRANCH | O2P_BAIL)) || (du.def & O2_G(C)) || o.op == IR_CLABEL) return 0xFFu;
+        }
+        if (ops[j].r1 != 0xDu || (uint32_t)ops[j].imm < e || (ops[j].flags & 0x30u)) return 0xFFu;
+        st = 0u;
+        do { if (j == 0u || ++st > 8u) return 0xFFu; j--; } while (ops[j].op == IR_NOP && !(ops[j].flags & 1u));
+        if ((ops[j].op != IR_CMP_RR32 && ops[j].op != IR_CMP_RI32) || ops[j].r1 != C || (ops[j].flags & 0x30u)) return 0xFFu;
+        if (ops[j].op == IR_CMP_RR32 && ops[j].r2 == C) return 0xFFu;
+        // entry: the initial value, set in the same straight line (no branch target from there to the guard)
+        bool plus1 = false;
+        st = 0u;
+        for (;;) {
+            if (ops[j].flags & 1u) return 0xFFu;
+            if (j == 0u || ++st > 48u) return 0xFFu;
+            j--;
+            const IrOp o = ops[j];
+            if (o.op == IR_NOP || o.op == IR_FRAME_KILL) continue;
+            const O2Du du = o2_du(o);
+            if ((du.prop & (O2P_STOP | O2P_BRANCH | O2P_BAIL)) || o.op == IR_CLABEL || (o.flags & 0x30u)) return 0xFFu;
+            if (!(du.def & O2_G(C))) continue;
+            if ((o.op == IR_MOV_RI32 || o.op == IR_MOV_RI64) && o.r1 == C && o.imm <= (plus1 ? 0x7FFFFFFDull : 0x7FFFFFFEull)) return res;
+            if (o.op == IR_ADD_RI32 && o.r1 == C && o.imm == 1ull && !plus1) { plus1 = true; continue; }
+            if (o.op == IR_MOV_RR32 && o.r1 == C && o.r2 != C && o.r2 < 16u && o.r2 != RSP && o.r2 != RBP) {
+                // a copy of another register: that one must be the counter of a region around this op
+                want = o.r2;
+                const uint32_t in = O2L_LP(j);
+                if (!in) return 0xFFu;
+                t = in - 1u;
+                break;
+            }
+            return 0xFFu;
+        }
+        if (want == 0xFFu) return 0xFFu;
+    }
+    return 0xFFu;
+}
 __host__ __device__ inline uint32_t o2l_pick_gpr(uint32_t cand) {
     static const uint8_t pref[14] = {R11, R10, R9, R8, RSI, RDI, RDX, RCX, RAX, RBX, R12, R13, R14, R15};
     for (int c = 0; c < 14; c++) if (cand & O2_G(pref[c])) return pref[c];
@@ -2585,16 +2715,69 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
         while (s_end + 1u < e && ops[s_end].op == IR_NOP && (s_end == t || !(ops[s_end].flags & 1u))) s_end++;
     }
     const uint32_t lt0 = lt;
+    bool chg = false;
+    // loop counter and the register that currently holds counter + aoff (see o2l_counter)
+    const uint32_t C = O2L_CTR(t) ? (O2L_CTR(t) - 1u) : 0xFFu;
+    // ... and the counters of the regions around this one: they hold everywhere in here. (Not in a dry
+    // run: their owners are still writing them.)
+    uint32_t cmask = (C != 0xFFu) ? O2_G(C) : 0u;
+    if (!dry) {
+        uint32_t guard = 0u;
+        for (uint32_t a = O2L_PF(t) & O2L_PMASK; a && guard++ < 8u; a = O2L_PF(a - 1u) & O2L_PMASK)
+            if (O2L_CTR(a - 1u) && !(O2L_PF(a - 1u) & O2L_BAD)) cmask |= O2_G(O2L_CTR(a - 1u) - 1u);
+        cmask &= ~(d1 & ~((C != 0xFFu) ? O2_G(C) : 0u));   // (an outer counter is never written in here; make sure)
+    }
+    bool a64 = false;
+    uint32_t A = 0xFFu, AB = 0xFFu; int64_t aoff = 0;   // register A == counter AB + aoff
     uint32_t inv = inv0, blk = s_end;
     for (uint32_t i = s_end; i < e; i++) {
         if (i != t && O2L_E(i) != 0u) {      // an inner region: not ours
-            i = O2L_E(i) - 1u; inv = inv0; blk = i + 1u;
+            i = O2L_E(i) - 1u; inv = inv0; blk = i + 1u; A = 0xFFu;
             continue;
         }
         IrOp o = ops[i];
-        if ((o.flags & 1u) || o.op == IR_CLABEL) { inv = inv0; blk = i; }
+        if ((o.flags & 1u) || o.op == IR_CLABEL) { inv = inv0; blk = i; A = 0xFFu; }
         if (o.op == IR_NOP || o.op == IR_CLABEL || o.op == IR_FRAME_KILL) continue;
+        // ---- the loop counter as index ----
+        bool alias_op = false;
+        if (cmask && (o.flags & 0x30u) == 0u) {
+            if ((o.op == IR_MOVSXD_RR || o.op == IR_MOV_RR32 || o.op == IR_MOV_RR64) && o.r2 < 16u && (cmask & O2_G(o.r2)) &&
+                o.r1 < 16u && !(cmask & O2_G(o.r1))) {
+                if (dry && o.op == IR_MOVSXD_RR) return 1u;
+                A = o.r1; AB = o.r2; aoff = 0; a64 = true; alias_op = true;   // the register equals the counter in all 64 bits
+            } else if (A != 0xFFu) {
+                const bool add = (o.op == IR_ADD_RI32 || o.op == IR_ADD_RI64), sub = (o.op == IR_SUB_RI32 || o.op == IR_SUB_RI64);
+                if ((add || sub) && o.r1 == A) {
+                    const bool w64 = (o.op == IR_ADD_RI64 || o.op == IR_SUB_RI64);
+                    const int64_t c = (int64_t)(int32_t)(uint32_t)o.imm;
+                    aoff += add ? c : -c;
+                    if (!w64) a64 = false;   // only the low 32 bits are counter + aoff now
+                    if (aoff < -0x100000 || aoff > 0x100000) A = 0xFFu;
+                    alias_op = true;
+                } else if (o.op == IR_MOVSXD_RR && o.r2 == A && o.r1 < 16u && !(cmask & O2_G(o.r1))) {
+                    // (int)(counter + aoff), sign-extended: exact when it cannot exceed INT_MAX
+                    if (aoff <= 1) { A = o.r1; a64 = true; alias_op = true; } else A = 0xFFu;
+                } else if (a64 && ir_is_mem_op(o.op) && ir_has_idx(o) && ir_idx_reg(o) == A) {
+                    const int64_t nd = (int64_t)(int32_t)(int64_t)o.imm + aoff * (int64_t)(1u << ir_idx_scale(o));
+                    if (o2_fits32(nd) && !dry) {
+                        o.aux = (o.aux & ~15u) | AB; o.imm = (uint64_t)nd;
+                        ops[i] = o; chg = true;
+                    }
+                }
+                if (A != 0xFFu && !alias_op && a64 && aoff == 0 && !dry) {
+                    // any other plain read of the copy: read the counter
+                    const O2Du du0 = o2_du(o);
+                    if (du0.use & O2_G(A)) {
+                        const IrOp o0 = o;
+                        o2l_rename_use(o, du0, O2_G(A), (uint8_t)AB);
+                        if (o.r1 != o0.r1 || o.r2 != o0.r2 || o.aux != o0.aux) { ops[i] = o; chg = true; }
+                    }
+                }
+            }
+        }
         const O2Du du = o2_du(o);
+        if (cmask && !alias_op && A != 0xFFu && (du.def & O2_G(A))) A = 0xFFu;
+        if (C != 0xFFu && (du.def & O2_G(C))) { cmask &= ~O2_G(C); if (AB == C) A = 0xFFu; }   // behind the increment
         const uint32_t X = o2l_simple(o, du, fsta);
         uint32_t cf, cr; bool heavy;
         if (X && !(du.use & ~inv)) {
@@ -2607,6 +2790,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
                     if (k && s + k <= s_end && !(((cf & ~X) | cr) & lt)) {
                         o2l_slice(ops, blk, i, X, inv0, cf, cr, heavy, s, k);
                         s += k;
+                        if (s - 1u > t) { O2L_D1(s - 1u) = k; O2L_D2(s - 1u) = O2L_G_MOVED; }
                         ops[i].op = IR_NOP;
                         inv0 |= X; inv |= X; lt |= X; nl |= X;
                         continue;
@@ -2627,12 +2811,28 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
                 const uint32_t k = o2l_slice(ops, blk, i - 1u, ab, inv0, cf, cr, heavy, 0xFFFFFFFFu, 0u);
                 if (k && (k >= 2u || heavy)) {
                     if (dry) return 1u;
-                    const uint32_t cand = ~ref & ~lt & 0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)) & (O2_CALLER_SAVED | saved);
-                    const uint32_t H = o2l_pick_gpr(cand);
-                    if (H != 0xFFu && s + k + 1u <= s_end && !((cf | cr) & lt)) {
-                        o2l_slice(ops, blk, i - 1u, ab, inv0, cf, cr, heavy, s, k);
-                        o2l_put(ops, s + k, IrOp{IR_LEA_IDX, (uint8_t)H, base, 0, o.aux, 0ull});
-                        s += k + 1u;
+                    // the same address already in a register?
+                    uint32_t H = 0xFFu; bool shared = false;
+                    for (uint32_t g = s; g > t + 1u;) {
+                        g--;
+                        const uint32_t len = O2L_D1(g), rec = O2L_D2(g);
+                        if (len == 0u || len > g - t + 1u) break;
+                        if ((rec & 0xFFu) == O2L_G_ADDR && (rec >> 16) == k && ops[g].r2 == base && ops[g].aux == o.aux &&
+                            o2l_slice_eq(ops, blk, i - 1u, ab, inv0, g - 1u, k, false)) { H = (rec >> 8) & 0xFFu; shared = true; break; }
+                        g -= len - 1u;
+                    }
+                    if (!shared) {
+                        const uint32_t cand = ~ref & ~lt & 0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)) & (O2_CALLER_SAVED | saved);
+                        H = o2l_pick_gpr(cand);
+                        if (H != 0xFFu && !(s + k + 1u <= s_end && !((cf | cr) & lt))) H = 0xFFu;
+                    }
+                    if (H != 0xFFu) {
+                        if (!shared) {
+                            o2l_slice(ops, blk, i - 1u, ab, inv0, cf, cr, heavy, s, k);
+                            o2l_put(ops, s + k, IrOp{IR_LEA_IDX, (uint8_t)H, base, 0, o.aux, 0ull});
+                            s += k + 1u;
+                            O2L_D1(s - 1u) = k + 1u; O2L_D2(s - 1u) = O2L_G_ADDR | (H << 8) | (k << 16);
+                        }
                         if (o2l_is_store(o.op)) o.r1 = (uint8_t)H; else o.r2 = (uint8_t)H;
                         o.aux = 0u;
                         if (o.op == IR_LEA_IDX) o.op = IR_LEA;
@@ -2669,6 +2869,35 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
             if ((pdu.def & O2_FLAGS) && (fl_out & O2_FLAGS)) continue;
             const uint32_t clob = cr | (cf & ~xb) | (nd ? 0u : xb);
             uint32_t H = 0xFFu;
+            // the same value already hoisted in this round? Then share its register or frame slot.
+            {
+                bool shared = false;
+                for (uint32_t g = s; g > t + 1u;) {
+                    g--;
+                    const uint32_t len = O2L_D1(g), rec = O2L_D2(g), kd = rec & 0xFFu;
+                    if (len == 0u || len > g - t + 1u) break;
+                    if ((rec >> 16) == k && kd >= O2L_G_REG && kd <= O2L_G_FRAME) {
+                        const bool gx = (kd == O2L_G_REG) ? (((o2l_roles(ops[g].op) & 3u) == 2u)) :
+                                        (kd == O2L_G_REGMV) ? (ops[g].op == IR_MOVAPS_XX) : (ops[g].op == IR_MOVSD_MX);
+                        if (gx == xmm && o2l_slice_eq(ops, blk, p, xb, inv0, (kd == O2L_G_REG) ? g : (g - 1u), k, kd == O2L_G_REG)) {
+                            if (kd == O2L_G_FRAME) {
+                                ops[p] = IrOp{(uint8_t)(xmm ? IR_MOVSD_XM : IR_MOV_RM64), po.r1, RBP, (uint8_t)(po.flags & 9u), 0u, (uint64_t)(int64_t)(int32_t)O2L_U(g)};
+                                chg = true;
+                            } else {
+                                const uint32_t Hs = (rec >> 8) & 0xFFu;
+                                ops[p] = IrOp{(uint8_t)(xmm ? IR_MOVAPS_XX : IR_MOV_RR64), po.r1, (uint8_t)Hs, (uint8_t)(po.flags & 9u), 0u, 0ull};
+                                o2l_rename_use(o, du, xb, (uint8_t)Hs);
+                                wr = true;
+                                nl |= xmm ? o2_x((uint8_t)Hs) : O2_G(Hs);
+                            }
+                            shared = true;
+                            break;
+                        }
+                    }
+                    g -= len - 1u;
+                }
+                if (shared) continue;
+            }
             if (xmm) {
                 const uint32_t cand = ~ref & ~lt & 0x7FFE0000u;
                 for (uint32_t r = 13u; ; r--) { if (cand & o2_x((uint8_t)r)) { H = r; break; } if (r == 0u) break; }
@@ -2685,6 +2914,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
                 o2l_slice(ops, blk, p, xb, inv0, cf, cr, heavy, s, k);
                 o2l_put(ops, s + k, IrOp{(uint8_t)(xmm ? IR_MOVSD_MX : IR_MOV_MR64), RBP, po.r1, 0, 0u, D});
                 s += k + 1u;
+                O2L_D1(s - 1u) = k + 1u; O2L_D2(s - 1u) = O2L_G_FRAME | (k << 16); O2L_U(s - 1u) = (uint32_t)D;
                 ops[p] = IrOp{(uint8_t)(xmm ? IR_MOVSD_XM : IR_MOV_RM64), po.r1, RBP, (uint8_t)(po.flags & 9u), 0u, D};
                 continue;
             }
@@ -2693,6 +2923,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
             if (nd) ops[s + k - 1u].r1 = (uint8_t)H;
             else o2l_put(ops, s + k, IrOp{(uint8_t)(xmm ? IR_MOVAPS_XX : IR_MOV_RR64), (uint8_t)H, po.r1, 0, 0u, 0ull});
             s += k + (nd ? 0u : 1u);
+            if (s - 1u > t) { O2L_D1(s - 1u) = k + (nd ? 0u : 1u); O2L_D2(s - 1u) = (nd ? O2L_G_REG : O2L_G_REGMV) | (H << 8) | (k << 16); }
             ops[p] = IrOp{(uint8_t)(xmm ? IR_MOVAPS_XX : IR_MOV_RR64), po.r1, (uint8_t)H, (uint8_t)(po.flags & 9u), 0u, 0ull};
             o2l_rename_use(o, du, xb, (uint8_t)H);
             wr = true;
@@ -2708,7 +2939,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
     uint32_t us = 0u;
     for (uint32_t i = t; i < s; i++) { const O2Du du = o2_du(ops[i]); us |= (du.use | du.def) & ~O2_FLAGS; }
     O2L_D1(t) = nl; O2L_D2(t) = lt0; O2L_U(t) = us;
-    return (s != t || nl != 0u) ? s : 0xFFFFFFFFu;
+    return (s != t || nl != 0u || chg) ? s : 0xFFFFFFFFu;
 }
 
 // Register liveness of the whole function into L (the same iteration as in opt2_run). False: no fixed point.
@@ -2779,7 +3010,7 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
         for (uint32_t i = c_s; i < c_e; i++) {
             ops[i].flags &= (uint8_t)~9u;
             if (round == 0) { O2L_LP(i) = 0u; O2L_PF(i) = 0u; }
-            O2L_E(i) = 0u; O2L_D1(i) = 0u; O2L_D2(i) = 0u; O2L_U(i) = 0u; O2L_X(i) = 0u;
+            O2L_EW(i) = 0u; O2L_D1(i) = 0u; O2L_D2(i) = 0u; O2L_U(i) = 0u; O2L_X(i) = 0u;
         }
         // The originals of what the round before copied are dead: remove them. (L is an upper bound
         // of the liveness by then, see below.)
@@ -2791,7 +3022,7 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
             if (ops[i].op != IR_JMP && ops[i].op != IR_JCC) continue;
             const uint32_t t = (uint32_t)ops[i].imm;
             if (t < n) o2_mark_target(ops, t, false);
-            if (t <= i) { atomicMax(&O2L_E(t), i + 1u); my_be = 1u; }
+            if (t <= i) { atomicMax(&O2L_EW(t), i + 1u); my_be = 1u; }
         }
         if (!sy.any(my_be != 0u)) break;
         // innermost region of every op and parent of every region: each chunk continues from the state
@@ -2871,6 +3102,10 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
         uint32_t my_pot = 0u, fhu = 0u;
         for (uint32_t t = c_s; t < c_e; t++) {
             if (O2L_E(t) == 0u || (O2L_PF(t) & O2L_BAD) || O2L_DEPTH(O2L_PF(t)) >= 15u) continue;
+            if (passes & (1u << 23)) {
+                const uint32_t ctr = o2l_counter(ops, S, n, t);
+                if (ctr < 16u) atomicOr(&O2L_EW(t), (ctr + 1u) << 24);
+            }
             if (o2l_region(ops, L, S, n, t, fa, saved, own_reg, true, 0, fhu)) {
                 atomicOr(&O2L_PF(t), O2L_POT);
                 const uint32_t h = o2l_height(O2L_PF(t));
@@ -2968,6 +3203,8 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
 }
 #undef O2L_LP
 #undef O2L_E
+#undef O2L_EW
+#undef O2L_CTR
 #undef O2L_PF
 #undef O2L_D1
 #undef O2L_D2
@@ -3035,6 +3272,23 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         if (round <= 1) {
             if (passes & 1u) o2_pushpop_chunk(ops, L, n, c_s, c_e);
             sy.sync();
+            // A PUSH..POP pair that straddles a chunk boundary is not converted above; in a long loop
+            // body that costs a push, a pop and the stack traffic of everything nested inside on every
+            // iteration. So once more with the boundaries half a chunk further up (bit 24).
+            // Only in round 0, which ends by recomputing the liveness: dead code removal trusts L at
+            // its own chunk boundaries, and a pair converted here keeps a register alive across one.
+            // The choice of registers stays sound on this round's L: a pair converted here cannot lie
+            // inside a pair converted above (that one would straddle the same boundary), pairs inside
+            // it show their registers in the ops, and pairs beside it do not overlap it.
+            if (round == 0 && (passes & 1u) && (passes & (1u << 24)) && n > chunk) {
+                const uint32_t h = chunk >> 1;
+                uint32_t p_s = lane ? (lane * chunk - h) : 0u;
+                uint32_t p_e = (lane == 31u) ? n : ((lane + 1u) * chunk - h);
+                if (p_s > n) p_s = n;
+                if (p_e > n) p_e = n;
+                o2_pushpop_chunk(ops, L, n, p_s, p_e);
+                sy.sync();
+            }
             // Once the expression temporaries are off the stack. (It only removes uses and definitions
             // of RSP, R11 and EFLAGS in front of a call, so the liveness of this round stays an upper bound.)
             if (round == 1 && S != nullptr && (passes & 65536u)) o2_align_stage(sy, lane, ops, n, P, S, c_s, c_e);

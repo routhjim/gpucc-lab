@@ -201,6 +201,52 @@ l2:
     return s;
 }
 
+/* loop counters used as indices: the sign extension must survive wherever the counter can be negative,
+   wrap, or change inside the body */
+int H[40];
+#define HM (H + 20)   /* indices -20 .. 19 are valid */
+long ctr_plain(int n) { long s = 0; for (int i = 1; i < n - 1; i++) s += HM[i] * 3 + HM[i + 1] - HM[i - 1] + HM[i - 2]; return s; }
+long ctr_neg_start(int n) { long s = 0; for (int i = -7; i < n; i++) s += HM[i] * (i + 9) + HM[i + 1]; return s; }
+long ctr_neg_var(int a, int n) { long s = 0; for (int i = a; i < n; i++) s += HM[i] + HM[i - 1] * 2; return s; }
+long ctr_step2(int n) { long s = 0; for (int i = 0; i < n; i += 2) s += HM[i] + HM[i + 1] * 5; return s; }
+long ctr_down(int n) { long s = 0; for (int i = n - 1; i >= -3; i--) s += HM[i] * 7 + HM[i + 1]; return s; }
+long ctr_le(int n) { long s = 0; for (int i = 0; i <= n; i++) s += HM[i] + HM[i - 1]; return s; }
+long ctr_body(int n) {
+    long s = 0; int fuel = 60;
+    for (int i = 0; i < n; i++) { s += HM[i]; if (--fuel < 0) break; if (HM[i] == 4 || (fuel % 9) == 0) i -= 12; if (i < -15) i = 10; s += HM[i + 1]; }
+    return s;
+}
+long ctr_body2(int n) { long s = 0; for (int i = 0; i < n; i++) { s += HM[i]; if ((s & 7) == 3) continue; i++; s += HM[i - 3]; } return s; }
+long ctr_uns(unsigned n) { long s = 0; for (unsigned i = 0; i < n; i++) s += HM[(int)(i - 3)] + HM[(int)i]; return s; }
+long ctr_char(int n) { long s = 0; for (signed char c = 0; c < n; c++) s += HM[c] + HM[c - 5]; return s; }
+long ctr_long(long n) { long s = 0; for (long i = -4; i < n; i++) s += HM[i] ^ HM[i + 1]; return s; }
+long ctr_nest(int n) {
+    long s = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = i; j < n; j++) {
+            for (int k = j + 1; k < n; k++) s += HM[k] * HM[j - i] + HM[k - 1] + HM[i - 1];
+            for (int k = i - 2; k < j; k++) s -= HM[k] + HM[k + 1];
+        }
+    return s;
+}
+long ctr_after(int n) { int i; long s = 0; for (i = 0; i < n; i++) { if (HM[i] == 11) break; s += HM[i + 1]; } return s * 100 + i + HM[i - 1]; }
+long ctr_big(int lo) {   /* counts up to INT_MAX - 1 */
+    long s = 0;
+    for (int i = lo; i < 2147483647; i++) s += (i & 15) + HM[(i & 7) - 1];
+    return s;
+}
+long ctr_wrap_uns(unsigned lo) {   /* an unsigned counter that passes 2^31 */
+    long s = 0;
+    for (unsigned i = lo; i < 2147483660u; i++) s += HM[(int)(i - 2147483648u)] + (long)(int)i;
+    return s;
+}
+long ctr_cmp_other(int n, int m) {   /* the closing test is on another variable */
+    long s = 0; int j = 0;
+    for (int i = -5; j < m; i++) { s += HM[i] + HM[i + 1]; j += 2; if (i > n) i = -6; }
+    return s;
+}
+long ctr_two(int n) { long s = 0; for (int i = 0, j = -4; i < n; i++, j++) s += HM[i] * HM[j] + HM[j + 1]; return s; }
+
 /* other shapes */
 long while_do(int n, int a, int b) {
     long s = 0; int i = n;
@@ -318,6 +364,15 @@ int main(void) {
     for (int n = 0; n < 7; n++) out("duff", duff(n, 3 + n));
     out("goto_loop", goto_loop(25, 3, 5));
     out("overlap", overlap(6, 4));
+    for (int i = 0; i < 40; i++) H[i] = (i * 13) % 19 - 6;
+    out("ctr_plain", ctr_plain(19)); out("ctr_plain 0", ctr_plain(0) + ctr_plain(2));
+    out("ctr_neg_start", ctr_neg_start(15)); out("ctr_neg_var", ctr_neg_var(-12, 9) + ctr_neg_var(3, 3));
+    out("ctr_step2", ctr_step2(17)); out("ctr_down", ctr_down(18)); out("ctr_le", ctr_le(18));
+    out("ctr_body", ctr_body(14)); out("ctr_body2", ctr_body2(16));
+    out("ctr_uns", ctr_uns(17)); out("ctr_char", ctr_char(15)); out("ctr_long", ctr_long(12));
+    out("ctr_nest", ctr_nest(13)); out("ctr_after", ctr_after(18)); out("ctr_after none", ctr_after(3));
+    out("ctr_big", ctr_big(2147483600)); out("ctr_wrap_uns", ctr_wrap_uns(2147483640u));
+    out("ctr_cmp_other", ctr_cmp_other(9, 30)); out("ctr_two", ctr_two(16));
     out("while_do", while_do(17, 5, 6));
     out("vol_local", vol_local(6));
     out("vol_global", vol_global(7));
