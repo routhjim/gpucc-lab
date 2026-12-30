@@ -254,12 +254,29 @@ finders that input uses never ran in training, and the cold rule took their help
 the threshold, 8 to 12 %: SQLite and mbedTLS, with either profile. With the cold rule off no cell is
 slower than the default by more than the noise.
 
+**After merging the rest of `hip-port`** (commit aec705f: tidy, correctness, autotune, gpu-offload). The
+tables above were measured on the base this branch started from (569a70f). Since then the default
+compiler stopped inlining helpers that contain loops, which is what the heavy-callee rule did for the
+loop kernels, so that gain is now in the default and the profile adds nothing there. One run of five
+repetitions on the merged compiler, fresh profiles, default knobs (run time / `.text` against default):
+
+| | zlib | Lua | zstd | mbedTLS | SQLite | loop kernels |
+|---|---|---|---|---|---|---|
+| `-fprofile` (instrumented) | 1.11 / +26 % | 1.13 / +17 % | 1.30 / +36 % | 1.07 / +22 % | 1.31 / +26 % | 1.84 / +10 % |
+| `-fprofile-use`, measured profile | 0.95 / -2 % | 0.92 / -12 % | 0.94 / -9 % | 0.95 / -1 % | 0.97 / -7 % | 1.01 / -32 % |
+| the same, cold rule off | 1.00 / 0 % | 0.98 / 0 % | 0.95 / +1 % | 0.95 / 0 % | 0.95 / +24 % | 0.97 / 0 % |
+| predicted hints only | 1.01 / 0 % | 0.98 / 0 % | 1.00 / 0 % | 0.96 / -1 % | 0.96 / +7 % | (none written) |
+
+Every program is 3 to 8 % faster with its measured profile and none is slower, but no single figure
+clears the 10 % that the noise demands. The train/test table was not measured again on the merged
+compiler.
+
 ## Limits and open ends
 
 * Keys are positions in preprocessed text, not file lines (see above).
-* `gpucc` only warns when the IR arena overflows and still exits 0 with an incomplete object. The
-  profile's larger inlining budget ran into that before it was capped; the cap is in, the silent
-  failure is not fixed.
+* On the base this branch started from, `gpucc` only warned when the IR arena overflowed and exited 0
+  with an incomplete object; the profile's larger inlining budget ran into that before it was capped
+  at the growth the arena is sized for. `hip-port` has since made a function that does not fit an error.
 * Thresholds are read with `getenv` in the compiling process: a resident daemon uses its own environment,
   not the client's.
 * Not consumed yet: loop trip counts (unrolling, choosing between a counted loop and a pointer loop),
