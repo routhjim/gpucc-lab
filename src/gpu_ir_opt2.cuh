@@ -585,11 +585,15 @@ __host__ __device__ __forceinline__ IrOp o2_mk_movi(uint8_t d, uint64_t c, uint8
 //                       (o2t_fuse); `movsxd a,b; test a,a` tests b
 //   bit 29 (O2T_RANGE)  value ranges (< 2^8, < 2^16, < 2^31) through masks, zero extensions, right
 //                       shifts and copies: extensions and masks that change nothing are dropped
+//   bit 28 (O2T_COAL)   a value computed in one register and copied to another is computed there
+//   bit 27 (O2T_JUMPS)  `jcc A; jmp B; A:` -> `j!cc B`; a jump to a jump goes to the final target
 // All three live inside the value pass (hooks o2t_fuse / o2t_pre / o2t_range / o2t_apply).
 // ============================================================
 #define O2T_FOLD  0x80000000u
 #define O2T_FUSE  0x40000000u
 #define O2T_RANGE 0x20000000u
+#define O2T_COAL  0x10000000u   // bit 28: o2t_coalesce_chunk
+#define O2T_JUMPS 0x08000000u   // bit 27: o2t_jumps (jcc over jmp, jumps to jumps)
 
 // range class of a constant: bit 0 = < 2^8, bit 1 = < 2^16, bit 2 = < 2^31, bit 3 = < 2^32
 __host__ __device__ __forceinline__ uint32_t o2t_cls_const(uint64_t c) {
@@ -753,6 +757,114 @@ __host__ __device__ inline void o2t_pre(IrOp* ops, O2Vals& V, IrOp& o, uint32_t 
         default: break;
         }
     }
+}
+
+// ---- copy coalescing (one chunk; uses no liveness, only the straight run it looks at) ----
+//     A = <def>; mov B,A; ...uses of A...; <A redefined>
+// The accumulator-style generator computes into RAX / RCX and then moves the value to where it is
+// wanted. When every read of A between the copy and A's next definition can read B instead (B is not
+// rewritten before, and the run reaches that definition without a label, branch or unknown op), the
+// value is computed in B directly and the copy goes:
+//     B = <def>; ...uses of B...
+// <def> is any op that writes A without reading it through the same field (load, mov, lea, extension,
+// setcc, imul r,r,imm, ...); `add A,imm` / `sub A,imm` become `lea B,[A+imm]` when their flags are dead.
+// A renamed op is accepted only if o2_du() says that it reads B where it read A and writes what it wrote.
+__host__ __device__ inline bool o2t_rename_use(const IrOp& q, const O2Du& dq, uint8_t A, uint8_t B, IrOp& out) {
+    const bool idx = ir_has_idx(q);
+    const bool f1 = (q.r1 == A), f2 = (q.r2 == A), fi = idx && ir_idx_reg(q) == A;
+    const uint32_t want_use = (dq.use & ~O2_G(A)) | O2_G(B);
+    // every non-empty subset of the fields that hold A (r2 first: the usual source field)
+    for (uint32_t m = 1u; m < 8u; m++) {
+        if (((m & 1u) && !f2) || ((m & 2u) && !f1) || ((m & 4u) && !fi)) continue;
+        IrOp t = q;
+        if (m & 1u) t.r2 = B;
+        if (m & 2u) t.r1 = B;
+        if (m & 4u) t.aux = ir_mk_idx(B, ir_idx_scale(q));
+        const O2Du dt = o2_du(t);
+        if (dt.use == want_use && dt.def == dq.def && dt.prop == dq.prop) { out = t; return true; }
+    }
+    return false;
+}
+__host__ __device__ inline uint32_t o2t_coalesce_chunk(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e) {
+    uint32_t nchg = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp o = ops[i];
+        if (o.op != IR_MOV_RR64 || (o.flags & 0x31u) || o.r1 == o.r2) continue;
+        const uint8_t B = o.r1, A = o.r2;
+        if (A >= 16 || B >= 16 || A == RSP || A == RBP || B == RSP || B == RBP) continue;
+        // the op in front, with no jump landing in between
+        uint32_t j = i; bool okp = false;
+        while (j > c_s) {
+            j--;
+            if (ops[j].op == IR_NOP || ops[j].op == IR_FRAME_KILL) { if (ops[j].flags & 1u) break; continue; }
+            okp = true; break;
+        }
+        if (!okp) continue;
+        const IrOp d = ops[j];
+        if ((d.flags & 0x30u) || d.op == IR_CLABEL) continue;
+        const O2Du dd = o2_du(d);
+        if ((dd.def & 0xFFFFu) != O2_G(A) || (dd.def & O2_XMM_ALL) ||
+            (dd.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL | O2P_STACK))) continue;
+        // the definition, retargeted to B
+        IrOp d2 = d; bool have = false, need_fl_dead = false;
+        if ((d.op == IR_ADD_RI64 || d.op == IR_SUB_RI64) && d.r1 == A) {
+            const int64_t v = (int64_t)d.imm, dv = (d.op == IR_ADD_RI64) ? v : -v;
+            if (o2_fits32(dv) && dv != -2147483648LL) {
+                d2 = IrOp{IR_LEA, B, A, d.flags, 0u, (uint64_t)dv}; have = true; need_fl_dead = true;
+            }
+        } else {
+            for (int f = 0; f < 2 && !have; f++) {
+                IrOp t = d;
+                if (f == 0) { if (d.r1 != A) continue; t.r1 = B; } else { if (d.r2 != A) continue; t.r2 = B; }
+                const O2Du dt = o2_du(t);
+                if (dt.use == dd.use && dt.def == ((dd.def & ~O2_G(A)) | O2_G(B)) && dt.prop == dd.prop) { d2 = t; have = true; }
+            }
+        }
+        if (!have) continue;
+        // the run behind the copy, up to the next definition of A
+        uint32_t ren[6]; IrOp rq[6]; int nr = 0;
+        bool dead = false, b_gone = false, fl_def = false, fl_used = false;
+        uint32_t k = i + 1u;
+        for (; k < c_e && k < i + 14u; k++) {
+            const IrOp q = ops[k];
+            if ((q.flags & 1u) || q.op == IR_CLABEL) break;
+            if (q.op == IR_NOP) continue;
+            const O2Du dq = o2_du(q);
+            if (dq.prop & O2P_BAIL) break;
+            if (!fl_def) { if (dq.use & O2_FLAGS) fl_used = true; if (dq.def & O2_FLAGS) fl_def = true; }
+            if (q.op == IR_RET) { dead = !(dq.use & O2_G(A)); fl_def = true; break; }
+            if (dq.use & O2_G(A)) {
+                if (b_gone || nr == 6 || (q.flags & 0x30u) || !o2t_rename_use(q, dq, A, B, rq[nr])) break;
+                ren[nr++] = k;
+            }
+            if (dq.def & O2_G(A)) { dead = true; break; }
+            if (dq.def & O2_G(B)) b_gone = true;
+            if (dq.prop & (O2P_STOP | O2P_BRANCH)) break;
+        }
+        if (!dead) continue;
+        if (need_fl_dead && !fl_def && !fl_used) {
+            // the flags of the add / sub: follow the run until something rewrites them. Where the run
+            // ends at a label or a jump, the liveness of EFLAGS there decides (no pass of this round
+            // changes it at a block boundary, see the value pass's flags_dead).
+            for (k++; k < c_e && k < i + 30u; k++) {
+                const IrOp q = ops[k];
+                if ((q.flags & 1u) || q.op == IR_CLABEL) { fl_def = !(L[k] & O2_FLAGS); break; }
+                if (q.op == IR_NOP) continue;
+                const O2Du dq = o2_du(q);
+                if ((dq.prop & O2P_BAIL) || (dq.use & O2_FLAGS)) break;
+                if ((dq.def & O2_FLAGS) || q.op == IR_RET) { fl_def = true; break; }
+                if (q.op == IR_JMP) { const uint32_t t = (uint32_t)q.imm; fl_def = (t < n) && !(L[t] & O2_FLAGS); break; }
+                if (dq.prop & (O2P_STOP | O2P_BRANCH)) break;
+            }
+            if (k == c_e && !fl_def) fl_def = (c_e >= n) || !(L[c_e] & O2_FLAGS);
+        }
+        if (need_fl_dead && (fl_used || !fl_def)) continue;
+        ops[j] = d2;
+        for (int r = 0; r < nr; r++) ops[ren[r]] = rq[r];
+        ops[i].op = IR_NOP;
+        nchg++;
+    }
+    return nchg;
 }
 
 // Branches on a materialised boolean (block-local, inside the value pass):
@@ -1907,7 +2019,7 @@ __host__ __device__ __forceinline__ O2Pre o2_pre(const IrOp& o, const O2Du& du, 
 //         bit 12 frame-slot stage (dead frame stores, registers for frame slots), bit 13 flow-sensitive
 //         address escapes in it, bit 14 it may claim more callee-saved registers, bit 15 it honours
 //         IR_FRAME_KILL markers, bit 16 static call alignment,
-//         bits 29-31 "tidy" (O2T_RANGE / O2T_FUSE / O2T_FOLD, see there)
+//         bits 27-31 "tidy" (O2T_JUMPS / O2T_COAL / O2T_RANGE / O2T_FUSE / O2T_FOLD, see there)
 // S: O2S_W * n words of scratch for the frame-slot and call-alignment stages (null: skip them);
 // fm: the function's metadata.
 // ret_use: registers a RET reads besides the preserved ones, with bit 16 set; 0 = unknown.
@@ -2786,6 +2898,9 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             if (passes & 16u) rem += o2_narrow_chunk(ops, L, n, c_s, c_e, nup, passes);
             sy.sync();
         }
+        // tidy: last in the round, because it lengthens live ranges behind the liveness computed above.
+        // (Not counted in `rem`: it leaves nothing behind that another round would have to clean up.)
+        if (passes & O2T_COAL) { o2t_coalesce_chunk(ops, L, n, c_s, c_e); sy.sync(); }
         if (round >= 2 && !sy.any(rem != 0u) && slots_done) break;
     }
 
@@ -2843,6 +2958,43 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             }
             sy.sync();
         }
+    }
+
+    // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
+    // holds the new targets between the step that reads other chunks' ops and the step that writes.
+    if (passes & O2T_JUMPS) {
+        for (uint32_t i = c_s; i < c_e; i++) {
+            const IrOp jc = ops[i];
+            if (jc.op != IR_JCC || jc.r1 > 15u || (jc.flags & 0x30u)) continue;
+            uint32_t x = i + 1u;
+            while (x < c_e && ops[x].op == IR_NOP && !(ops[x].flags & 1u)) x++;
+            if (x >= c_e || ops[x].op != IR_JMP || (ops[x].flags & 0x31u)) continue;
+            const uint32_t tA = (uint32_t)jc.imm;
+            if (tA <= x || tA > c_e || tA - x > 8u) continue;
+            bool gap = true;
+            for (uint32_t k = x + 1u; k < tA; k++) if (ops[k].op != IR_NOP) { gap = false; break; }
+            if (!gap) continue;
+            ops[i].r1 = (uint8_t)(jc.r1 ^ 1u); ops[i].imm = ops[x].imm;
+            ops[x].op = IR_NOP;
+        }
+        sy.sync();
+        for (uint32_t i = c_s; i < c_e; i++) {
+            if (ops[i].op != IR_JMP && ops[i].op != IR_JCC) continue;
+            uint32_t t = (uint32_t)ops[i].imm;
+            for (int hop = 0; hop < 4 && t < n; hop++) {
+                uint32_t a = t;
+                while (a < n && (ops[a].op == IR_NOP || ops[a].op == IR_FRAME_KILL)) a++;
+                if (a >= n || a == i || ops[a].op != IR_JMP || (ops[a].flags & 0x30u) || (uint32_t)ops[a].imm == t) break;
+                t = (uint32_t)ops[a].imm;
+            }
+            L[i] = t;
+        }
+        sy.sync();
+        for (uint32_t i = c_s; i < c_e; i++) {
+            if ((ops[i].op == IR_JMP || ops[i].op == IR_JCC) && (ops[i].flags & 0x30u) == 0u && (uint32_t)ops[i].imm < n)
+                ops[i].imm = (uint64_t)L[i];
+        }
+        sy.sync();
     }
 
     // 5. JMP to the next real op

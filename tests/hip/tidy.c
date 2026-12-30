@@ -23,12 +23,12 @@ NOINLINE TV* idx(TV* base, Instruction i) { return base + ((i >> 16) & MASK1(8,0
 NOINLINE long negc(long x) { long m = -(long)16; return x & m; }
 NOINLINE unsigned long notc(unsigned long x) { return x ^ ~(unsigned long)0xF0; }
 NOINLINE unsigned notc32(unsigned x) { return (~(unsigned)0 << 4) | (x & ~(~0u << 3)); }
-NOINLINE int addc(int x) { int c = 1000; return c + x; }
+NOINLINE int addc(int x) { unsigned c = 1000; return (int)(c + (unsigned)x); }
 NOINLINE long orc(long x) { long c = 0x70; return c | x; }
 NOINLINE unsigned xorc(unsigned x) { unsigned c = 0xFFFFFFFFu; return c ^ x; }
-NOINLINE long mul16(long x) { return x * 16; }
-NOINLINE long mulneg(long x) { return x * -8; }
-NOINLINE long mulbig(long x) { return x * 0x40000000L; }
+NOINLINE long mul16(unsigned long x) { return (long)(x * 16); }
+NOINLINE long mulneg(unsigned long x) { return (long)(x * -8L); }
+NOINLINE long mulbig(unsigned long x) { return (long)(x * 0x40000000L); }
 
 // ---- booleans ----
 NOINLINE int andand(int a, int b, int c) { if (a > 1 && b != 0 && !c) return 1; return 2; }
@@ -54,6 +54,14 @@ NOINLINE long ext5(long v) { int x = (int)(v & 0x7FFFFFFF); int y = (int)(v & 0x
 NOINLINE unsigned ext6(unsigned a, unsigned b) { unsigned char x = (unsigned char)a; unsigned short y = (unsigned short)b; return (unsigned)(unsigned char)(x | 0x100) + (unsigned short)(y ^ x) + ((x & y) & 0xFF); }
 NOINLINE long ext7(int a) { long r = (a & 0xFF) | 0x80000000u; return r + (long)(int)r; }
 NOINLINE int tblidx(const int* t, unsigned char c, signed char d) { return t[c] + t[(c >> 1) & 127] + t[d & 15]; }
+
+// ---- copies: a value computed in the accumulator and moved to where it is used ----
+typedef struct Node { struct Node* next; long key; int cnt; unsigned char tag; short h; } Node;
+NOINLINE long coal1(Node* p, long v) { p->key = (long)((unsigned long)v + 3); p->cnt = (int)v; p->tag = 7; p->h = (short)(v >> 2); return p->key - p->cnt; }
+NOINLINE long coal2(Node* p) { long s = 0; while (p) { s += p->key * 3 + p->cnt; if (p->tag & 1) s ^= p->h; p = p->next; } return s; }
+NOINLINE long coal3(long* a, long i, long j) { long* q = a + i; long* r = q + j; *q += 5; *r -= *q; return r[-1] + q[1]; }
+NOINLINE long coal4(unsigned long a, unsigned long b, long c) { unsigned long t = a + 8; unsigned long u = t; t = b; if (c > 0) u -= 16; return (long)(u * 2 + t); }
+NOINLINE long coal5(Node* p, int k) { Node* q = p + k; q->key += k; (q + 1)->key -= q->key; return (q - p) + q[1].key; }
 
 // ---- pointer differences: exact division by the element size ----
 typedef struct { char c[3]; } S3;   typedef struct { long a, b, c; } S24;   typedef struct { int a[10]; } S40;
@@ -116,8 +124,8 @@ out:
     return r;
 }
 // a small interpreter: the shape of the dispatch loops this is for
-NOINLINE long sw_vm(const unsigned char* code, int n, long acc) {
-    long st[8]; int sp = 0;
+NOINLINE long sw_vm(const unsigned char* code, int n, unsigned long acc) {
+    unsigned long st[8]; int sp = 0;
     for (int pc = 0; pc < n; pc++) {
         switch (code[pc] & 15) {
             case 0: acc += 1; break;
@@ -129,14 +137,14 @@ NOINLINE long sw_vm(const unsigned char* code, int n, long acc) {
             case 6: acc = -acc; break;
             case 7: if (acc & 1) pc++; break;
             case 8: acc |= 0x100; break;
-            case 9: acc &= ~0x30L; break;
+            case 9: acc &= ~0x30UL; break;
             case 10: acc += pc; break;
             case 11: acc <<= 1; break;
             case 13: acc += sp; break;
             default: acc += 1000; break;
         }
     }
-    return acc;
+    return (long)acc;
 }
 
 int main(void) {
@@ -149,55 +157,71 @@ int main(void) {
         h = (h ^ (unsigned long)(long long)(expr)) * 1099511628211UL; } printf(#name " %lu\n", h);
 #define RUN2(name, expr) h = 14695981039346656037UL; for (int i = 0; i < NE; i++) for (int j = 0; j < NE; j++) { \
         long long a = edge[i] + sink, b = edge[j] + sink; h = (h ^ (unsigned long)(long long)(expr)) * 1099511628211UL; } printf(#name " %lu\n", h);
-    RUN1(geta, geta((Instruction)a))
-    RUN1(getk, getk((Instruction)a))
-    RUN2(seta, seta((Instruction)a, (int)b))
+    RUN1(geta, (unsigned long)geta((Instruction)a))
+    RUN1(getk, (unsigned long)getk((Instruction)a))
+    RUN2(seta, (unsigned long)seta((Instruction)a, (int)b))
     RUN1(idx, idx(tv, (Instruction)a) - tv)
-    RUN1(negc, negc(a))
-    RUN1(notc, notc((unsigned long)a))
-    RUN1(notc32, notc32((unsigned)a))
-    RUN1(addc, addc((int)a))
-    RUN1(orc, orc(a))
-    RUN1(xorc, xorc((unsigned)a))
-    RUN1(mul16, mul16(a))
-    RUN1(mulneg, mulneg(a))
-    RUN1(mulbig, mulbig(a))
-    RUN2(andand, andand((int)a, (int)b, (int)(a ^ b) & 1) + andand((int)b, (int)a, 0))
-    RUN2(oror, oror(a, b, (unsigned)a))
+
+    RUN1(negc, (unsigned long)negc(a))
+    RUN1(notc, (unsigned long)notc((unsigned long)a))
+    RUN1(notc32, (unsigned long)notc32((unsigned)a))
+    RUN1(addc, (unsigned long)addc((int)a))
+    RUN1(orc, (unsigned long)orc(a))
+    RUN1(xorc, (unsigned long)xorc((unsigned)a))
+    RUN1(mul16, (unsigned long)mul16(a))
+    RUN1(mulneg, (unsigned long)mulneg(a))
+    RUN1(mulbig, (unsigned long)mulbig(a))
+    RUN2(andand, (unsigned long)andand((int)a, (int)b, (int)(a ^ b) & 1) + andand((int)b, (int)a, 0))
+    RUN2(oror, (unsigned long)oror(a, b, (unsigned)a))
     RUN1(notnot, (tv[0].tt = (unsigned char)a, notnot(tv)))
-    RUN2(notnot2, notnot2(a, b))
-    RUN2(boolval, boolval(a, b, (int)(a & 1)))
-    RUN2(booluse, booluse((unsigned)a, (unsigned)b))
-    RUN2(boolsel, boolsel((int)a, (int)b, 5, 6))
-    RUN2(boolsel2, boolsel2((double)a, (double)b))
-    RUN2(trap, trap((int)a, (int)b))
-    RUN2(signs, signs((int)a, b))
-    RUN2(chain, chain((int)a, (int)b))
-    RUN1(cmpcopy, cmpcopy(a))
-    RUN1(ub, ub(bytes, (int)(a & 63)))
-    RUN1(ext1, ext1((unsigned char)a))
-    RUN2(ext2, ext2((unsigned short)a, (int)b))
-    RUN1(ext3, ext3((unsigned long)a))
-    RUN1(ext4, ext4((unsigned)a))
-    RUN1(ext5, ext5(a))
-    RUN2(ext6, ext6((unsigned)a, (unsigned)b))
-    RUN1(ext7, ext7((int)a))
-    RUN2(tblidx, tblidx(tab, (unsigned char)a, (signed char)b))
-    RUN1(sw_dense, sw_dense((int)a) + sw_dense((int)(a & 15) - 3))
-    RUN1(sw_holes, sw_holes(a) + 3 * sw_holes((a & 31) - 8))
-    RUN1(sw_five, sw_five((unsigned char)a) + sw_five((unsigned char)('a' + (a & 15))))
-    RUN1(sw_min, sw_min((int)a) + 7 * sw_min((int)(-2147483647 - 1 + (a & 7))))
-    RUN1(sw_wide, sw_wide(a) + sw_wide(a + 0x100000000L) + sw_wide(a & 7))
-    RUN1(sw_sparse, sw_sparse((int)a) + sw_sparse((int)(a * 100)))
-    RUN2(sw_nested, sw_nested((int)(a & 7) - 1, (int)(b & 7) - 1))
-    RUN1(sw_vm, sw_vm(bytes, 64, a) + sw_vm(bytes + (a & 15), 40, a))
+
+    RUN2(notnot2, (unsigned long)notnot2(a, b))
+    RUN2(boolval, (unsigned long)boolval(a, b, (int)(a & 1)))
+    RUN2(booluse, (unsigned long)booluse((unsigned)a, (unsigned)b))
+    RUN2(boolsel, (unsigned long)boolsel((int)a, (int)b, 5, 6))
+    RUN2(boolsel2, (unsigned long)boolsel2((double)a, (double)b))
+    RUN2(trap, (unsigned long)trap((int)a, (int)b))
+    RUN2(signs, (unsigned long)signs((int)a, b))
+    RUN2(chain, (unsigned long)chain((int)a, (int)b))
+    RUN1(cmpcopy, (unsigned long)cmpcopy(a))
+    RUN1(ub, (unsigned long)ub(bytes, (int)(a & 63)))
+    RUN1(ext1, (unsigned long)ext1((unsigned char)a))
+    RUN2(ext2, (unsigned long)ext2((unsigned short)a, (int)b))
+    RUN1(ext3, (unsigned long)ext3((unsigned long)a))
+    RUN1(ext4, (unsigned long)ext4((unsigned)a))
+    RUN1(ext5, (unsigned long)ext5(a))
+    RUN2(ext6, (unsigned long)ext6((unsigned)a, (unsigned)b))
+    RUN1(ext7, (unsigned long)ext7((int)a))
+    RUN2(tblidx, (unsigned long)tblidx(tab, (unsigned char)a, (signed char)b))
+    RUN1(sw_dense, (unsigned long)sw_dense((int)a) + sw_dense((int)(a & 15) - 3))
+    RUN1(sw_holes, (unsigned long)sw_holes(a) + 3 * sw_holes((a & 31) - 8))
+    RUN1(sw_five, (unsigned long)sw_five((unsigned char)a) + sw_five((unsigned char)('a' + (a & 15))))
+    RUN1(sw_min, (unsigned long)sw_min((int)a) + 7 * sw_min((int)(-2147483647 - 1 + (a & 7))))
+    RUN1(sw_wide, (unsigned long)sw_wide(a) + sw_wide((long)((unsigned long)a + 0x100000000UL)) + sw_wide(a & 7))
+    RUN1(sw_sparse, (unsigned long)sw_sparse((int)a) + sw_sparse((int)((unsigned)a * 100u)))
+    RUN2(sw_nested, (unsigned long)sw_nested((int)(a & 7) - 1, (int)(b & 7) - 1))
+    RUN1(sw_vm, (unsigned long)sw_vm(bytes, 64, a) + sw_vm(bytes + (a & 15), 40, a))
+    {
+        static Node nd[40]; static long la[64];
+        h = 14695981039346656037UL;
+        for (int i = 0; i < 40; i++) { nd[i].next = (i % 7 == 6) ? 0 : &nd[(i * 3 + 1) % 40 > i ? (i * 3 + 1) % 40 : i + 1 < 40 ? i + 1 : 0]; if (nd[i].next == &nd[0]) nd[i].next = 0; }
+        for (int i = 0; i < NE; i++) {
+            long a = (long)(edge[i] + sink) >> 8;
+            unsigned long r = (unsigned long)coal1(&nd[i % 40], a);
+            for (int j = 0; j < 64; j++) la[j] = (long)((unsigned long)a * (j + 1) + j) >> 8;
+            r += 3UL * coal2(&nd[(i * 5) % 40]) + 5UL * coal3(la + 8, i % 9, (i * 3) % 11) + 7UL * coal4(a, a >> 3, a & 3 ? 1 : -1)
+               + 11UL * coal5(nd + 2, i % 30);
+            h = (h ^ (unsigned long)r) * 1099511628211UL;
+        }
+        printf("coalesce %lu\n", h);
+    }
     {
         static char arena[1 << 16];
         static const int at[] = { 0, 1, 2, 5, 17, 100, 255, 256, 300, 511 };
         h = 14695981039346656037UL;
         for (int i = 0; i < 10; i++) for (int j = 0; j < 10; j++) {
             int x = at[i] + (int)sink, y = at[j] + (int)sink;
-            long r = pd1(arena + x, arena + y) + 3 * pd2((short*)arena + x, (short*)arena + y)
+            unsigned long r = (unsigned long)pd1(arena + x, arena + y) + 3 * pd2((short*)arena + x, (short*)arena + y)
                    + 5 * pd16((TV*)arena + x, (TV*)arena + y) + 7 * pd3((S3*)arena + x, (S3*)arena + y)
                    + 11 * pd7((S7*)arena + x, (S7*)arena + y) + 13 * pd24((S24*)arena + x, (S24*)arena + y)
                    + 17 * pd40((S40*)arena + x, (S40*)arena + y) + 19 * pd56((S56*)arena + x, (S56*)arena + y)
