@@ -121,6 +121,9 @@ struct CompiledObjResult {
     std::function<void(uint8_t*& pinned_buf, size_t& pinned_cap)> ensure_pinned_ready;
     // Optional wave-overlapped async finalizer (runs hybrid in-process + Mini-GAS + ELF64 merge + disk/archive write!)
     std::function<bool(const OutputSink&, bool /*append_archive*/)> async_finalize_and_write;
+    // Compile errors: (index of the TU in the wave, or UINT32_MAX for the whole wave; message).
+    // The objects of the TUs named here are wrong and must not be kept.
+    std::vector<std::pair<uint32_t, std::string>> errors;
 };
 
 struct GpuPchContext {
@@ -162,6 +165,11 @@ void gpu_run_frontend(
     TokenStreamSoA& ts,
     CompileProfile& prof,
     const int8_t* d_tu_pch_id = nullptr);
+
+// -fgpu-offload (src/gpu_offload_rewrite.hpp): 0 = off, 1 = rewrite matrix-multiply nests in the
+// preprocessed text before it is lexed, 2 = also report each nest on stderr. Applies to the
+// gpu_run_frontend calls that follow.
+void gpu_frontend_set_offload(int mode);
 
 void gpu_run_frontend_pchs(
     const GpuVfs& vfs,

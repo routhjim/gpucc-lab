@@ -320,6 +320,8 @@ static __global__ void k_elf_layout_tus(
     __syncthreads();
 
     // 1. Assign 16-byte aligned code offsets & exact reloc offsets for all functions!
+    // (GPUCC_FUNC_ALIGN / GPUCC_FUNC_PAD, see gpucc_place_knobs: other alignment, start `fpad` bytes after it)
+    const uint32_t fam = place_func_mask(env.place), fpad = env.place & 255u;
     uint32_t fc = td.func_count;
     uint32_t fs_base = td.func_start;
     for (uint32_t base = 0u; base < fc; base += 256u) {
@@ -354,9 +356,9 @@ static __global__ void k_elf_layout_tus(
         int any_cust = __syncthreads_or(fsec >= SEC_FIRST_CUSTOM);
         if (!any_cust) {
             // Fast 256-thread parallel path (100% of zlib/SQLite/FFmpeg & 95%+ of Linux chunks!)
-            uint32_t cur_base     = (s_text_off + 15u) & ~15u;
+            uint32_t cur_base     = (s_text_off + fam) & ~fam;
             uint32_t trelocs_base = s_trelocs;
-            uint32_t alen  = (fsec == SEC_TEXT) ? ((clen + 15u) & ~15u) : 0u;
+            uint32_t alen  = (fsec == SEC_TEXT) ? ((clen + fpad + fam) & ~fam) : 0u;
             uint32_t rc_in = (fsec == SEC_TEXT) ? rcnt : 0u;
             uint32_t tot_a = 0u, tot_r = 0u;
             uint32_t ex_a = elf_block_exc_sum_256(alen, s_warp, tot_a);
@@ -366,7 +368,7 @@ static __global__ void k_elf_layout_tus(
 
             uint32_t my_end = 0u;
             if (fsec == SEC_TEXT) {
-                uint32_t my_off = cur_base + ex_a;
+                uint32_t my_off = cur_base + ex_a + fpad;
                 my_end = my_off + clen;
                 FuncJob& fj = d_jobs[fs_base + j];
                 fj.text_sec_off = my_off;
@@ -406,7 +408,7 @@ static __global__ void k_elf_layout_tus(
                         if (s_csec_align[cidx] < 16u) s_csec_align[cidx] = 16u;
                         s_has_cust_exec = 1u;
                     } else {
-                        toff = (toff + 15u) & ~15u;
+                        toff = ((toff + fam) & ~fam) + fpad;
                         s_fn_off[k]  = toff;
                         s_fn_roff[k] = trel;
                         toff += s_fn_len[k];
@@ -767,7 +769,7 @@ static __global__ void k_elf_emit_tus(
 
         // Emit Section Headers
         Elf64_Shdr_Dev* sh = (Elf64_Shdr_Dev*)(out + s_shdr_off);
-        sh[1] = {1,  1, 6, 0, s_text_off,   text_sz,         0, 0, 16, 0};
+        sh[1] = {1,  1, 6, 0, s_text_off,   text_sz,         0, 0, place_func_mask(env.place) + 1u, 0};
         sh[2] = {7,  1, 2, 0, s_rodata_off, env.rodata_size, 0, 0, 16, 0};
         sh[3] = {15, 1, 3, 0, s_data_off,   env.data_size,   0, 0, 16, 0};
         sh[4] = {21, 8, 3, 0, s_data_off + env.data_size, env.bss_size, 0, 0, 16, 0};

@@ -274,6 +274,7 @@ __global__ void k_clone_pch_envs(
             dst.top_asm_lens[i] = src.top_asm_lens[i];
         }
         dst.has_real_asm    = src.has_real_asm;
+        dst.diag            = src.diag;
         dst.pack_align      = src.pack_align;
         dst.pack_sp         = src.pack_sp;
         for (int i = 0; i < 8; i++) dst.pack_stk[i] = src.pack_stk[i];
@@ -1340,7 +1341,7 @@ __global__ void k_classify_trivial(
                 }
             }
         }
-        if ((facts & INLF_LOOP) && tlen > INL5_SMALL_TOKS && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
@@ -3545,10 +3546,13 @@ __global__ void k_par_stitch(
     __shared__ uint32_t s_final_ir_off;
     __shared__ int32_t  s_final_default_pos;
     __shared__ uint32_t s_sw_bsearch;   // number of cases when the dispatch is a binary search, else 0
+    __shared__ uint32_t s_sw_tab_range; // number of entries when the dispatch is a jump table, else 0
+    __shared__ int64_t  s_sw_tab_min;   // ... and the case value of entry 0
 
     if (tid == 0) {
         s_ok = 0u;
         s_sw_bsearch = 0u;
+        s_sw_tab_range = 0u; s_sw_tab_min = 0;
         if (!pd.skel_ok) {
             // Skeleton never hit split point (e.g. constant switch or dead branch):
             // If skeleton compiled cleanly, d_meta[jid] already holds the complete valid IR!
@@ -3564,6 +3568,7 @@ __global__ void k_par_stitch(
             uint32_t disp_ops = 0;
             uint32_t sw_total_cases = 0u;
             bool sw_all_i32 = true;
+            int64_t sw_min = INT64_MAX, sw_max = INT64_MIN;
 
             bool prev_dead = false;
             for (uint32_t c = 0; c < pd.num_chunks; c++) {
@@ -3583,6 +3588,8 @@ __global__ void k_par_stitch(
                         int64_t v = cr.cases[i].val;
                         disp_ops += (v >= -2147483648LL && v <= 2147483647LL) ? 2u : 3u;
                         if (!(v >= -2147483648LL && v <= 2147483647LL)) sw_all_i32 = false;
+                        if (v < sw_min) sw_min = v;
+                        if (v > sw_max) sw_max = v;
                     }
                     sw_total_cases += cr.num_cases;
                 }
@@ -3601,6 +3608,18 @@ __global__ void k_par_stitch(
                         // Binary search: at most 3 ops per case, plus N scratch slots at the end for sorting.
                         s_sw_bsearch = sw_total_cases;
                         total_disp = 1u + 4u * sw_total_cases + 3u;
+                    }
+                    // Dense case values: a jump table instead (same rule as gen_switch; see IR_JTAB).
+                    // Area: the load, sub / cmp / ja, the dispatch, the entries, a closing jump, and the
+                    // N scratch slots the sorted case list needs while the table is written.
+                    const uint32_t sw_cf = d_envs[d_jobs[jid].tu_id].compile_flags;
+                    if (sw_all_i32 && sw_total_cases >= 5u && (sw_cf & CF_INLINE_SMALL) && !(sw_cf & CF_KERNEL_MODEL)) {
+                        const uint64_t range = (uint64_t)(sw_max - sw_min) + 1ull;
+                        if (sw_jtab_dense(sw_total_cases, range)) {
+                            s_sw_bsearch = sw_total_cases;
+                            s_sw_tab_range = (uint32_t)range; s_sw_tab_min = sw_min;
+                            total_disp = 1u + 5u + (uint32_t)range + sw_total_cases;
+                        }
                     }
                     s_suffix_base  = s_disp_pos + total_disp;
                 } else {
@@ -3710,6 +3729,22 @@ __global__ void k_par_stitch(
                 uint32_t st_lo[16], st_hi[16], st_patch[16];
                 int sp = 1;
                 st_lo[0] = 0u; st_hi[0] = nr; st_patch[0] = UINT32_MAX;
+                if (s_sw_tab_range) {
+                    sp = 0;   // no search tree
+                    dst[wp++] = (s_sw_tab_min != 0) ? IrOp{IR_SUB_RI64, RAX, 0, 0, 0, (uint64_t)s_sw_tab_min}
+                                                    : IrOp{IR_NOP, 0, 0, 0, 0, 0};
+                    dst[wp++] = {IR_CMP_RI64, RAX, 0, 0, 0, (uint64_t)(s_sw_tab_range - 1u)};
+                    dst[wp++] = {IR_JCC, CC_A, 0, 0, 0, (uint64_t)miss};
+                    dst[wp++] = {IR_JTAB, RAX, RCX, 0, 0, 0};
+                    uint32_t ci = 0u;
+                    for (uint32_t k = 0; k < s_sw_tab_range; k++) {
+                        const int64_t v = s_sw_tab_min + (int64_t)k;
+                        while (ci < nr && (int64_t)rec[ci].imm < v) ci++;
+                        const uint32_t tgt = (ci < nr && (int64_t)rec[ci].imm == v) ? rec[ci].aux : miss;
+                        dst[wp++] = {IR_JCC, (uint8_t)IR_CC_JTAB, 0, 0, k, (uint64_t)tgt};
+                    }
+                    dst[wp++] = {IR_JMP, 0, 0, 0, 0, (uint64_t)miss};   // never taken; ends the table
+                }
                 while (sp > 0) {
                     sp--;
                     uint32_t lo = st_lo[sp], hi = st_hi[sp];
@@ -4793,6 +4828,96 @@ __device__ __forceinline__ void mini_sym_name_slice(
     len = s.name_len;
 }
 
+// Which per-TU tables of `e` overflowed (bit i = table i of TU_LIMIT_NAMES). Byte arenas and the
+// type/field/parameter tables keep counting past their capacity; the others stop at it, so for those
+// "full" is taken as "overflowed".
+static constexpr uint32_t TUL_DATA = 1u, TUL_RODATA = 2u, TUL_DRELOC = 4u;
+__host__ __device__ inline uint32_t tu_limit_mask(const TuEnv& e) {
+    uint32_t m = 0;
+    if (e.data_size       >  e.data_cap)        m |= TUL_DATA;
+    if (e.rodata_size     >  e.rodata_cap)      m |= TUL_RODATA;
+    if (e.num_data_relocs >= e.max_data_relocs) m |= TUL_DRELOC;
+    if (e.num_types       >  e.max_types)       m |= 1u << 3;
+    if (e.num_fields      >  e.max_fields)      m |= 1u << 4;
+    if (e.num_params      >  e.max_params)      m |= 1u << 5;
+    if (e.num_syms        >= e.max_syms)        m |= 1u << 6;
+    if (e.synth_used      >  e.synth_cap)       m |= 1u << 7;
+    if (e.num_custom_secs >  e.max_custom_secs) m |= 1u << 8;
+    if (e.max_cdata_items && e.num_cdata_items >= e.max_cdata_items) m |= 1u << 9;
+    if (e.asm_text_cap && e.asm_text_used > e.asm_text_cap) m |= 1u << 10;
+    return m;
+}
+
+// d_flags[0] |= table-overflow mask over all TUs, d_flags[1] |= TuEnv::diag over all TUs.
+__global__ void k_check_tu_limits(
+    const TuEnv* __restrict__ d_envs,
+    uint32_t num_tus,
+    uint32_t* __restrict__ d_flags)
+{
+    uint32_t tu = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tu >= num_tus) return;
+    uint32_t m = tu_limit_mask(d_envs[tu]);
+    if (m) atomicOr(d_flags + 0, m);
+    uint32_t d = d_envs[tu].diag;
+    if (d) atomicOr(d_flags + 1, d);
+}
+
+// Keywords of features gpucc does not implement, wherever they occur in a TU's own tokens: the
+// declaration parsers skip them, which would silently give an ordinary shared variable for __thread
+// and a real type for _Complex.
+__global__ void k_scan_unsupported_tokens(
+    const uint8_t* __restrict__ d_kind,
+    const TuDesc* __restrict__ d_tus,
+    uint32_t num_tus,
+    TuEnv* __restrict__ d_envs)
+{
+    uint32_t tu = blockIdx.x;
+    if (tu >= num_tus) return;
+    uint32_t s = d_tus[tu].tok_start, n = d_tus[tu].tok_count;
+    uint32_t bits = 0;
+    for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
+        uint8_t k = __ldg(d_kind + s + i);
+        if (k == TK_THREAD) bits |= TUD_THREAD_LOCAL;
+        else if (k == TK_COMPLEX) {
+            // A typedef or an extern declaration that merely mentions _Complex (glibc's <bits/floatn.h>
+            // has `typedef _Complex float __cfloat128 ...` for GNU C) generates no code: only a
+            // definition or a use in a function body is refused.
+            bool decl_only = false;
+            for (uint32_t b = i, steps = 0; steps < 48u; steps++) {
+                if (b == 0) break;
+                b--;
+                const uint8_t pk = __ldg(d_kind + s + b);
+                if (pk == TK_SEMI || pk == TK_LBRACE || pk == TK_RBRACE) break;
+                if (pk == TK_TYPEDEF || pk == TK_EXTERN) { decl_only = true; break; }
+            }
+            if (!decl_only) bits |= TUD_COMPLEX;
+        }
+    }
+    if (bits) atomicOr(&d_envs[tu].diag, bits);
+}
+
+// A function whose IR could not be produced (IR buffer or arena overflow) would be emitted empty.
+__global__ void k_check_job_errors(
+    const FuncJob* __restrict__ d_jobs,
+    uint32_t total_funcs,
+    TuEnv* __restrict__ d_envs)
+{
+    uint32_t j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= total_funcs) return;
+    if (d_jobs[j].error_code != 0) atomicOr(&d_envs[d_jobs[j].tu_id].diag, (uint32_t)TUD_FUNC_FAILED);
+}
+
+// After an unrecoverable overflow: make the sizes safe for the ELF stage (the objects of these TUs
+// are discarded by the caller).
+__global__ void k_clamp_tu_sizes(TuEnv* __restrict__ d_envs, uint32_t num_tus) {
+    uint32_t tu = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tu >= num_tus) return;
+    TuEnv& e = d_envs[tu];
+    if (e.data_size > e.data_cap) e.data_size = e.data_cap;
+    if (e.rodata_size > e.rodata_cap) e.rodata_size = e.rodata_cap;
+    if (e.num_data_relocs > e.max_data_relocs) e.num_data_relocs = e.max_data_relocs;
+}
+
 // Fast 1-block check for whether ANY TU in wave needs Mini-GAS (1) or Full-GAS (2)
 // Eliminates 945KB h_envs_post D2H on non-kernel builds (FFmpeg, SQLite, zlib, single_c99)!
 __global__ void k_check_real_asm(
@@ -5276,6 +5401,7 @@ void gpu_build_multi_pch(
         e.synth_names     = (char*)out_pch.d_slab_synth        + (size_t)k * P_SYNTH;   e.synth_cap       = P_SYNTH;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
+        e.place           = gpucc_place_knobs();
         e.custom_secs     = (CustomSecRec*)out_pch.d_slab_csecs  + (size_t)k * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = (CustomDataItem*)out_pch.d_slab_cdata + (size_t)k * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
         e.asm_text        = (char*)out_pch.d_slab_asmtxt       + (size_t)k * P_ASMTXT;  e.asm_text_cap    = P_ASMTXT;
@@ -5408,6 +5534,51 @@ void gpu_release_multi_pch(GpuPchContext& p) {
     p.num_pchs = 0;
 }
 
+// What one pass of the back end learned about per-TU table sizes, for the next pass over the same wave.
+struct ArchDRetry {
+    int  pass = 0;
+    int  tier = 0;                 // 0: sizes by heuristics, 1: "heavy" sizes, 2: "single giant" sizes
+    bool pin_started = false;
+    std::vector<uint32_t> data_cap, rodata_cap, dreloc_cap, cdata_cap, asm_cap;   // per TU; empty: defaults
+};
+
+static const char* const TU_LIMIT_NAMES[11] = {
+    "initialized data (bytes)", "read-only data (bytes)", "relocations in initialized data", "types",
+    "struct/union members", "function parameters", "symbols", "generated symbol names (bytes)",
+    "named sections", "objects in named sections", "inline assembly text (bytes)" };
+
+static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint32_t, std::string>>& errs) {
+    static const struct { uint32_t bit; const char* msg; } T[] = {
+        { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer overflow)" },
+        { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
+        { TUD_VECTOR,        "unsupported: GNU vector types (__attribute__((vector_size)))" },
+        { TUD_COMPLEX,       "unsupported: _Complex types" },
+        { TUD_LONG_DOUBLE,   "unsupported: long double passed to or returned from the C library or another file (gpucc computes long double in double precision)" },
+        { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
+        { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
+        { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins" },
+        { TUD_MS_STRUCT,     "unsupported: __attribute__((ms_struct)) layout" },
+        { TUD_VA_ARG_AGG,    "unsupported: va_arg of this struct or union type" },
+        { TUD_VLA,           "unsupported: this use of a variable-length array" },
+        { TUD_PACKED_BITFIELD, "unsupported: a packed bit-field that spans more bytes than its type has" },
+        { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
+        { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
+        { TUD_TENTATIVE_ARRAY, "unsupported: this redeclaration of an array" },
+        { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
+    };
+    for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
+}
+
+static bool arch_d_backend_pass(
+    const TokenStreamSoA& ts,
+    TuDesc* d_tus, uint32_t num_tus,
+    CompileProfile& prof,
+    CompiledObjResult& out,
+    uint32_t compile_flags,
+    const GpuPchContext* pch,
+    const int8_t* d_tu_pch_id,
+    ArchDRetry& rt);
+
 void gpu_run_backend_arch_d(
     const TokenStreamSoA& ts,
     TuDesc* d_tus, uint32_t num_tus,
@@ -5416,6 +5587,21 @@ void gpu_run_backend_arch_d(
     uint32_t compile_flags,
     const GpuPchContext* pch,
     const int8_t* d_tu_pch_id)
+{
+    // A pass returns false when a per-TU table was too small and it has put larger sizes in `rt`.
+    ArchDRetry rt;
+    while (!arch_d_backend_pass(ts, d_tus, num_tus, prof, out, compile_flags, pch, d_tu_pch_id, rt)) rt.pass++;
+}
+
+static bool arch_d_backend_pass(
+    const TokenStreamSoA& ts,
+    TuDesc* d_tus, uint32_t num_tus,
+    CompileProfile& prof,
+    CompiledObjResult& out,
+    uint32_t compile_flags,
+    const GpuPchContext* pch,
+    const int8_t* d_tu_pch_id,
+    ArchDRetry& rt)
 {
     ArchDPool& P = g_arch_d_pool;
     P.init_events();
@@ -5427,7 +5613,9 @@ void gpu_run_backend_arch_d(
     uint32_t avg_tok = ts.total_tokens / (num_tus ? num_tus : 1);
     bool heavy_tu = (avg_tok > 120000) || (use_pch && pch->max_pch_syms > 6000) || (num_tus <= 8 && ts.total_tokens > 200000);
     bool single_giant = (num_tus <= 8 && ts.total_tokens > 200000);
-    bool wide_heavy = heavy_tu && (num_tus >= 200);
+    if (rt.tier >= 1) heavy_tu = true;
+    if (rt.tier >= 2) single_giant = true;
+    bool wide_heavy = heavy_tu && !single_giant && (num_tus >= 200);
     const uint32_t MAX_TYPES_TU   = single_giant ? 65536 : (wide_heavy ? 32768 : (heavy_tu ? 49152 : 8192));
     const uint32_t MAX_FIELDS_TU  = single_giant ? 131072 : (wide_heavy ? 57344 : (heavy_tu ? 98304 : 16384));
     const uint32_t MAX_PARAMS_TU  = single_giant ? 131072 : (wide_heavy ? 49152 : (heavy_tu ? 98304 : 16384));
@@ -5447,13 +5635,29 @@ void gpu_run_backend_arch_d(
     SymRec*       d_all_syms    = P.syms.ensure<SymRec>((size_t)num_tus * MAX_SYMS_TU);
     int32_t*      d_all_shash   = P.shash.ensure<int32_t>((size_t)num_tus * TU_SYM_HASH_CAP);
     int32_t*      d_all_thash   = P.thash.ensure<int32_t>((size_t)num_tus * TU_SYM_HASH_CAP);
-    uint8_t*      d_all_rodata  = P.rodata.ensure<uint8_t>((size_t)num_tus * MAX_RODATA_TU);
-    uint8_t*      d_all_data    = P.data.ensure<uint8_t>((size_t)num_tus * MAX_DATA_TU);
-    RelocRec*     d_all_drelocs = P.drelocs.ensure<RelocRec>((size_t)num_tus * MAX_DRELOC_TU);
+    // .data, .rodata and the data relocations may have a larger arena for individual TUs (ArchDRetry):
+    // a TU's arena starts at tu_*_off[t] and holds tu_*_cap[t]; the last entry of *_off is the total.
+    std::vector<uint32_t> tu_ro_cap(num_tus, MAX_RODATA_TU), tu_da_cap(num_tus, MAX_DATA_TU), tu_dr_cap(num_tus, MAX_DRELOC_TU), tu_cd_cap(num_tus, MAX_CDATA_ITEMS_TU), tu_as_cap(num_tus, MAX_ASM_TXT_TU);
+    std::vector<size_t>   tu_ro_off(num_tus + 1), tu_da_off(num_tus + 1), tu_dr_off(num_tus + 1), tu_cd_off(num_tus + 1), tu_as_off(num_tus + 1);
+    for (uint32_t t = 0; t < num_tus; t++) {
+        if (t < rt.rodata_cap.size() && rt.rodata_cap[t] > tu_ro_cap[t]) tu_ro_cap[t] = rt.rodata_cap[t];
+        if (t < rt.data_cap.size()   && rt.data_cap[t]   > tu_da_cap[t]) tu_da_cap[t] = rt.data_cap[t];
+        if (t < rt.dreloc_cap.size() && rt.dreloc_cap[t] > tu_dr_cap[t]) tu_dr_cap[t] = rt.dreloc_cap[t];
+        tu_ro_off[t + 1] = tu_ro_off[t] + tu_ro_cap[t];
+        tu_da_off[t + 1] = tu_da_off[t] + tu_da_cap[t];
+        if (t < rt.cdata_cap.size()  && rt.cdata_cap[t]  > tu_cd_cap[t]) tu_cd_cap[t] = rt.cdata_cap[t];
+        tu_dr_off[t + 1] = tu_dr_off[t] + tu_dr_cap[t];
+        if (t < rt.asm_cap.size()    && rt.asm_cap[t]    > tu_as_cap[t]) tu_as_cap[t] = rt.asm_cap[t];
+        tu_cd_off[t + 1] = tu_cd_off[t] + tu_cd_cap[t];
+        tu_as_off[t + 1] = tu_as_off[t] + tu_as_cap[t];
+    }
+    uint8_t*      d_all_rodata  = P.rodata.ensure<uint8_t>(tu_ro_off[num_tus]);
+    uint8_t*      d_all_data    = P.data.ensure<uint8_t>(tu_da_off[num_tus]);
+    RelocRec*     d_all_drelocs = P.drelocs.ensure<RelocRec>(tu_dr_off[num_tus]);
     char*         d_all_synth   = P.synth.ensure<char>((size_t)num_tus * MAX_SYNTH_TU);
     CustomSecRec* d_all_csecs   = P.csecs.ensure<CustomSecRec>((size_t)num_tus * MAX_CUSTOM_SECS_TU);
-    CustomDataItem* d_all_cdata = P.cdata.ensure<CustomDataItem>((size_t)num_tus * MAX_CDATA_ITEMS_TU);
-    char*         d_all_asm_txt = P.asm_text.ensure<char>((size_t)num_tus * MAX_ASM_TXT_TU);
+    CustomDataItem* d_all_cdata = P.cdata.ensure<CustomDataItem>(tu_cd_off[num_tus]);
+    char*         d_all_asm_txt = P.asm_text.ensure<char>(tu_as_off[num_tus]);
     TuEnv*        d_envs        = P.envs.ensure<TuEnv>(num_tus);
 
     auto be_t0 = std::chrono::high_resolution_clock::now();
@@ -5462,7 +5666,7 @@ void gpu_run_backend_arch_d(
     if (!use_pch) {
         CUDA_CHECK(cudaMemsetAsync(d_all_shash, 0xFF, (size_t)num_tus * TU_SYM_HASH_CAP * sizeof(int32_t)));
         CUDA_CHECK(cudaMemsetAsync(d_all_thash, 0xFF, (size_t)num_tus * TU_SYM_HASH_CAP * sizeof(int32_t)));
-        CUDA_CHECK(cudaMemsetAsync(d_all_data,  0x00, (size_t)num_tus * MAX_DATA_TU));
+        CUDA_CHECK(cudaMemsetAsync(d_all_data,  0x00, tu_da_off[num_tus]));
         CUDA_CHECK(cudaMemsetAsync(d_all_syms,  0x00, (size_t)num_tus * MAX_SYMS_TU * sizeof(SymRec)));
     }
 
@@ -5476,15 +5680,16 @@ void gpu_run_backend_arch_d(
         e.syms            = d_all_syms    + (size_t)t * MAX_SYMS_TU;    e.max_syms        = MAX_SYMS_TU;
         e.sym_hash        = d_all_shash   + (size_t)t * TU_SYM_HASH_CAP;
         e.tag_hash        = d_all_thash   + (size_t)t * TU_SYM_HASH_CAP;
-        e.rodata          = d_all_rodata  + (size_t)t * MAX_RODATA_TU;  e.rodata_cap      = MAX_RODATA_TU;
-        e.data            = d_all_data    + (size_t)t * MAX_DATA_TU;    e.data_cap        = MAX_DATA_TU;
-        e.data_relocs     = d_all_drelocs + (size_t)t * MAX_DRELOC_TU;  e.max_data_relocs = MAX_DRELOC_TU;
+        e.rodata          = d_all_rodata  + tu_ro_off[t];  e.rodata_cap      = tu_ro_cap[t];
+        e.data            = d_all_data    + tu_da_off[t];  e.data_cap        = tu_da_cap[t];
+        e.data_relocs     = d_all_drelocs + tu_dr_off[t];  e.max_data_relocs = tu_dr_cap[t];
         e.synth_names     = d_all_synth   + (size_t)t * MAX_SYNTH_TU;   e.synth_cap       = MAX_SYNTH_TU;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
+        e.place           = gpucc_place_knobs();
         e.custom_secs     = d_all_csecs   + (size_t)t * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
-        e.cdata_items     = d_all_cdata   + (size_t)t * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
-        e.asm_text        = d_all_asm_txt + (size_t)t * MAX_ASM_TXT_TU;     e.asm_text_cap    = MAX_ASM_TXT_TU;
+        e.cdata_items     = d_all_cdata   + tu_cd_off[t]; e.max_cdata_items = tu_cd_cap[t];
+        e.asm_text        = d_all_asm_txt + tu_as_off[t];     e.asm_text_cap    = tu_as_cap[t];
         e.wave_src        = ts.d_src;
         e.pch_src         = pch_ts.d_src;
     }
@@ -5620,7 +5825,73 @@ void gpu_run_backend_arch_d(
     };
     bool tr = (getenv("GPUCC_TRACE") != nullptr);
     // Start background pinned-host alloc NOW (all PCH + Frontend + ArchDPool cudaMallocs are DONE -> zero lock contention!)
-    if (out.start_bg_pin) out.start_bg_pin();
+    if (out.start_bg_pin && !rt.pin_started) { rt.pin_started = true; out.start_bg_pin(); }
+
+    // Per-TU table check, run after the declaration pass and again after code generation. Returns
+    // 0: all fine, or errors were recorded in out.errors and the pass goes on (the TUs' objects are
+    // not to be used); 1: rt holds larger sizes, the caller must return false to rerun the wave.
+    const bool force_retry = (getenv("GPUCC_FORCE_RETRY") != nullptr);   // testing: exercise the rerun path
+    auto check_tu_limits = [&](bool final_check) -> int {
+        uint32_t h_fl[2] = {0, 0};
+        CUDA_CHECK(cudaMemsetAsync(d_bumps + 40, 0, sizeof(uint32_t) * 2));
+        k_check_tu_limits<<<(num_tus + 63u) / 64u, 64>>>(d_envs, num_tus, d_bumps + 40);
+        CUDA_CHECK(cudaMemcpy(h_fl, d_bumps + 40, sizeof(uint32_t) * 2, cudaMemcpyDeviceToHost));
+        if (force_retry && rt.pass == 0 && final_check) { rt.data_cap.assign(num_tus, MAX_DATA_TU + 4096u); return 1; }
+        if (h_fl[0] == 0u && (h_fl[1] == 0u || !final_check)) return 0;
+        std::vector<TuEnv> he(num_tus);
+        CUDA_CHECK(cudaMemcpy(he.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
+        static const uint32_t ARENA_HARD_MAX = 1024u * 1024u * 1024u;   // per TU, .data or .rodata
+        bool grow = false, hard = false, tier_up = false;
+        std::vector<std::pair<uint32_t, std::string>> errs;
+        for (uint32_t t = 0; t < num_tus; t++) {
+            const TuEnv& e = he[t];
+            uint32_t m = tu_limit_mask(e);
+            if (!m) continue;
+            const uint32_t used[11] = { e.data_size, e.rodata_size, e.num_data_relocs, e.num_types, e.num_fields, e.num_params,
+                                        e.num_syms, e.synth_used, e.num_custom_secs, e.num_cdata_items, e.asm_text_used };
+            const uint32_t caps[11] = { e.data_cap, e.rodata_cap, e.max_data_relocs, e.max_types, e.max_fields, e.max_params,
+                                        e.max_syms, e.synth_cap, e.max_custom_secs, e.max_cdata_items, e.asm_text_cap };
+            for (int k = 0; k < 11; k++) {
+                if (!(m & (1u << k))) continue;
+                // Tables with a per-TU size: 0, 1, 10 (bytes, the need is known or nearly), 2, 9 (entries, counting stops at the cap).
+                std::vector<uint32_t>* v = (k == 0) ? &rt.data_cap : (k == 1) ? &rt.rodata_cap : (k == 2) ? &rt.dreloc_cap : (k == 9) ? &rt.cdata_cap : (k == 10) ? &rt.asm_cap : nullptr;
+                bool by_bytes = (k <= 1 || k == 10);
+                uint32_t hard_max = (k <= 1) ? ARENA_HARD_MAX : (k == 2) ? (1u << 26) : (k == 9) ? (1u << 20) : (k == 10) ? (64u << 20) : caps[k];
+                // Types, members, parameters, symbols, names: sized for the whole wave by tier.
+                bool tiered = (k >= 3 && k <= 7);
+                bool can = v ? ((k <= 1) ? (used[k] <= hard_max) : (caps[k] < hard_max))
+                             : (tiered && (rt.tier == 0 || (rt.tier == 1 && num_tus <= 16u)));
+                if (rt.pass >= 8) can = false;
+                if (!can) {
+                    hard = true;
+                    char b[256];
+                    snprintf(b, sizeof(b), "per-file limit exceeded: %s: %s%u, limit %u%s", TU_LIMIT_NAMES[k],
+                             (used[k] > caps[k]) ? "" : "at least ", used[k], hard_max,
+                             (tiered && num_tus > 16u) ? " (the limit is higher when at most 16 files are compiled per batch: --batch-size)" : "");
+                    errs.push_back({t, b});
+                } else if (v) {
+                    grow = true;
+                    if (v->size() < num_tus) v->resize(num_tus, 0u);
+                    uint64_t want = (k <= 1) ? (((uint64_t)used[k] + used[k] / 8u + 65536u) & ~(uint64_t)65535u) : (uint64_t)caps[k] * 4u;
+                    if (want > hard_max) want = hard_max;
+                    if (want > (*v)[t]) (*v)[t] = (uint32_t)want;
+                } else {
+                    tier_up = true;
+                }
+            }
+        }
+        if (!hard && (grow || tier_up)) {
+            if (tier_up) rt.tier++;
+            if (tr) { fprintf(stderr, "[TRACE] per-TU table overflow (mask 0x%x): rerunning the wave with larger tables (pass %d, tier %d)\n", h_fl[0], rt.pass + 1, rt.tier); fflush(stderr); }
+            return 1;
+        }
+        // Errors are recorded once, by the final check.
+        if (!final_check) return 0;
+        out.errors.insert(out.errors.end(), errs.begin(), errs.end());
+        for (uint32_t t = 0; t < num_tus; t++) tu_diag_text(t, he[t].diag, out.errors);
+        if (hard) k_clamp_tu_sizes<<<(num_tus + 63u) / 64u, 64>>>(d_envs, num_tus);
+        return 0;
+    };
     // Phase 3: Optional Multi-PCH Clone (~2ms) + LPT Work-Stealing Decl Pass (non-atomic/non-volatile!)
     if (tr) {
         double setup_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - be_t0).count();
@@ -5738,6 +6009,10 @@ void gpu_run_backend_arch_d(
             d_deferred, tr ? (d_bumps + 32) : nullptr);
     }
     if (tr) CUDA_CHECK(cudaEventRecord(de_3i));
+    // Most of a TU's static data is laid out by the declaration pass: find an arena that was too
+    // small now, before any code is generated.
+    if (check_tu_limits(false) == 1) return false;
+    k_scan_unsupported_tokens<<<num_tus, 256>>>(ts.d_kind, d_tus, num_tus, d_envs);
     size_t tb = 0;
     CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, tb, d_fcnt, d_foff, num_tus + 1));
     void* d_tmp = P.cub_tmp.ensure<uint8_t>(tb + 16);
@@ -6496,9 +6771,12 @@ void gpu_run_backend_arch_d(
     OptTraceRec* d_otr = tr ? P.opt_trace.ensure<OptTraceRec>(1) : nullptr;
     if (tr) CUDA_CHECK(cudaMemsetAsync(d_otr, 0, sizeof(OptTraceRec)));
     uint32_t ir_used = 0;
+    // (the lowering stage reuses FuncJob::error_code, so collect code generation failures here)
+    if (total_funcs > 0u) k_check_job_errors<<<(total_funcs + 255u) / 256u, 256>>>(d_jobs, total_funcs, d_envs);
     CUDA_CHECK(cudaMemcpy(&ir_used, d_bumps + 1, sizeof(uint32_t), cudaMemcpyDeviceToHost));
     if (ir_used > IR_ARENA_CAP) {
-        fprintf(stderr, "gpucc WARNING: IR_ARENA_CAP overflow (%u > %u)!\n", ir_used, IR_ARENA_CAP);
+        char b[128]; snprintf(b, sizeof(b), "IR arena overflow (%u > %u ops): some functions were not compiled", ir_used, IR_ARENA_CAP);
+        out.errors.push_back({UINT32_MAX, b});
         ir_used = IR_ARENA_CAP;
     }
     uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
@@ -6539,7 +6817,7 @@ void gpu_run_backend_arch_d(
             d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + 16);
             // (work areas: one per warp of the main kernel, then one per block of k_opt2_big)
             if (s_opt2 & 4096u) d_o2_work = P.opt2_work.ensure<uint32_t>(O2S_WORK * ((size_t)warp_blocks * 4u + O2_BIG_CAP));
-            if (s_opt2 & (4096u | 65536u)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
+            if (s_opt2 & (4096u | 65536u | (1u << 20))) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
             // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
             // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
             // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
@@ -6585,7 +6863,7 @@ void gpu_run_backend_arch_d(
         k_arch_d_lower_x86<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, total_funcs, d_bumps + 5, d_ir_arena, d_meta, d_ir_to_byte,
             d_code_arena, d_bumps + 2, CODE_ARENA_CAP,
-            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP);
+            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP, gpucc_place_knobs());
         if (enable_icf) {
             const TuEnv* d_pch_envs_ptr = use_pch ? (const TuEnv*)pch->d_pch_envs : nullptr;
             uint32_t icf_blocks = (total_funcs + 255u) / 256u;
@@ -6603,9 +6881,13 @@ void gpu_run_backend_arch_d(
     {
         uint32_t h_cr[2] = {0, 0};
         CUDA_CHECK(cudaMemcpy(h_cr, d_bumps + 2, sizeof(uint32_t) * 2, cudaMemcpyDeviceToHost));
-        if (h_cr[0] > CODE_ARENA_CAP)  fprintf(stderr, "gpucc WARNING: CODE_ARENA_CAP overflow (%u > %u)!\n", h_cr[0], CODE_ARENA_CAP);
-        if (h_cr[1] > RELOC_ARENA_CAP) fprintf(stderr, "gpucc WARNING: RELOC_ARENA_CAP overflow (%u > %u)!\n", h_cr[1], RELOC_ARENA_CAP);
+        char b[128];
+        if (h_cr[0] > CODE_ARENA_CAP)  { snprintf(b, sizeof(b), "code arena overflow (%u > %u bytes): some functions were not emitted", h_cr[0], CODE_ARENA_CAP); out.errors.push_back({UINT32_MAX, b}); }
+        if (h_cr[1] > RELOC_ARENA_CAP) { snprintf(b, sizeof(b), "relocation arena overflow (%u > %u): some relocations were dropped", h_cr[1], RELOC_ARENA_CAP); out.errors.push_back({UINT32_MAX, b}); }
     }
+    // Strings and static locals are added to the data arenas during code generation, and that is
+    // also where unsupported constructs are noticed.
+    if (check_tu_limits(true) == 1) return false;
 
     // Fast 8-byte GPU check for Mini-GAS (1) / Full-GAS (2): skips 945KB h_envs_post D2H on non-kernel builds!
     auto tm_t0 = std::chrono::high_resolution_clock::now();
@@ -7111,6 +7393,7 @@ void gpu_run_backend_arch_d(
         };
     }
     prof.total_code_bytes = code_sum;
+    return true;
 }
 #endif // GPUCC_PART_HOST
 

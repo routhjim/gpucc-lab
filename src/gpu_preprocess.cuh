@@ -1878,6 +1878,12 @@ __device__ __noinline__ void pp_expand_buffer(
                         eff_hs = hop_hs;
                         pp_follow_obj_alias<TRACK_MUT>(ctx, in, in_len, j, mid, hop_hs, eff_hs_len);
                         if constexpr (TRACK_MUT) { if (ctx.hit_mut && *ctx.hit_mut) { scr.restore(alias_hs_mark); return; } }
+                        // The alias chain ended in a function-like macro that is being called. Its `(` and
+                        // arguments are not part of the alias's replacement, so the alias is no longer
+                        // being expanded: it must expand again inside the arguments and in the result
+                        // (`#define DIV_ROUND_UP __KERNEL_DIV_ROUND_UP`, used as DIV_ROUND_UP(n, COLS) where
+                        // COLS itself uses DIV_ROUND_UP).
+                        if (sh.defs[st.macros[mid].def_id].num_params >= 0) { eff_hs = hideset; eff_hs_len = hs_len; }
                     }
                 }
                 const VfsMacroDef& m = sh.defs[st.macros[mid].def_id];
@@ -3353,6 +3359,8 @@ __device__ __noinline__ bool pp_iter_dispatch_obj_ni(
             for (int h_i = 0; h_i < f.hs_len && h_i < PP_MAX_HIDESET; h_i++) hop_hs[h_i] = f.hs[h_i];
             eff_hs = hop_hs;
             pp_follow_obj_alias<false>(ctx, in, in_len, j, mid, hop_hs, eff_hs_len);
+            // (see pp_expand_buffer: an alias that led to a function-like macro call is not hidden in it)
+            if (sh.defs[st.macros[mid].def_id].num_params >= 0) { eff_hs = f.hs; eff_hs_len = f.hs_len; }
         }
     }
     uint32_t m_def_id = st.macros[mid].def_id;

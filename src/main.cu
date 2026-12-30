@@ -84,6 +84,11 @@ struct CliOpts {
     std::string builtin_inc = resolve_builtin_inc();
     GpuArchMode arch = ARCH_D_IR_PIPELINE;
     uint32_t batch_size = 96;
+    // -fgpu-offload: matrix-multiply loop nests try the GPU run-time library first. A host-side source
+    // rewrite in the front end (docs/gpu-offload.md); the back end never hears of it, so this is not
+    // one of the compile_flags bits.
+    bool gpu_offload = false;
+    bool offload_report = false;   // -fgpu-offload-report
     bool profile = false;
     bool compile_only = false;
     bool nostdinc = false;
@@ -142,6 +147,16 @@ static inline void make_obj_names(
     }
 }
 
+// Where libgpucc_offload.so/.a live: GPUCC_OFFLOAD_LIBDIR, else the directory of this executable.
+static std::string offload_lib_dir() {
+    if (const char* e = getenv("GPUCC_OFFLOAD_LIBDIR")) if (e[0]) return e;
+    char exe[4096];
+    ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0) return ".";
+    exe[n] = '\0';
+    return std::filesystem::path(exe).parent_path().string();
+}
+
 static void print_usage(FILE* fp) {
     fprintf(fp,
         "Usage: gpucc [options] file1.c [file2.c ...] [@filelist.txt]\n"
@@ -156,6 +171,8 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
+        "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
+        "                         -fgpu-offload-report also lists the nests found\n"
         "  -h, --help             Show this help message\n"
         "\n"
         "Advanced & daemon options:\n"
@@ -220,6 +237,9 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
+        else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
+        else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
+        else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -805,6 +825,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
 
     std::thread writer_thr;
     bool writer_err = false;
+    bool compile_err = false;
+    std::vector<uint32_t> failed_outputs;   // positions in all_out_paths
     double async_wait_ms = 0.0;
 
     TuDesc* d_tus = nullptr;
@@ -845,6 +867,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             if (ph.instrument || !ph.use_file.empty())
                 for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
         }
+        gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
         // arrays) for this wave, to compare runs when hunting nondeterminism.
@@ -903,6 +926,18 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                                                             (active_pch && active_pch->num_pchs) ? active_pch : nullptr, d_tu_pch_id); break;
         }
         auto tw_s3 = std::chrono::high_resolution_clock::now();
+        // Compile errors from the back end: report them by input file; the objects of those TUs are
+        // removed once they have been written, and the exit status is non-zero.
+        for (const auto& er : obj_out.errors) {
+            compile_err = true;
+            if (er.first < w_count) {
+                fprintf(stderr, "gpucc: error: %s: %s\n", opt.inputs[wave_order[w_start + er.first]].c_str(), er.second.c_str());
+                failed_outputs.push_back(w_start + er.first);
+            } else {
+                fprintf(stderr, "gpucc: error: %s\n", er.second.c_str());
+                for (uint32_t i = 0; i < w_count; i++) failed_outputs.push_back(w_start + i);
+            }
+        }
 
         double this_join_ms = 0.0;
         if (writer_thr.joinable()) {
@@ -1009,9 +1044,16 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         async_wait_ms += std::chrono::duration<double, std::milli>(tw1 - tw0).count();
     }
     precreator.join_all();
+    if (compile_err && opt.emit_archive.empty()) {
+        for (uint32_t pos : failed_outputs) {
+            if (total_tus == 1 && !opt.out_file.empty()) ::unlink(all_out_paths[pos].c_str());
+            else if (out_dir_fd >= 0) ::unlinkat(out_dir_fd, all_rel_names[pos].c_str(), 0);
+            else ::unlink(all_out_paths[pos].c_str());
+        }
+    }
     if (out_dir_fd >= 0) ::close(out_dir_fd);
     tot.host_write_ms += async_wait_ms;
-    if (writer_err) {
+    if (writer_err || compile_err) {
         join_bg_pin();
         return 1;
     }
@@ -1411,6 +1453,15 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);
+        if (opt.gpu_offload) {
+            // The run-time library the rewritten loop nests call (runtime/build.sh puts it next to gpucc).
+            std::string dir = offload_lib_dir();
+            args.push_back("-L" + dir);
+            args.push_back("-lgpucc_offload");
+            args.push_back("-Wl,-rpath," + dir);
+            args.push_back("-ldl");
+            args.push_back("-lpthread");
+        }
 
         std::vector<char*> argv_c;
         argv_c.reserve(args.size() + 1);

@@ -338,8 +338,24 @@ static inline void emit_ir_func_body(
                 out.push_back('\n');
                 break;
             }
+            case IR_JTAB:
+                out.append("\tleaq .Ljt_", 11); app_u64(out, sym_id); out.push_back('_'); app_u64(out, i);
+                out.append("(%rip), ", 8); out.append(reg64(o.r2));
+                out.append("\n\tmovslq (", 10); out.append(reg64(o.r2)); out.push_back(','); out.append(reg64(o.r1));
+                out.append(",4), ", 5); out.append(reg64(o.r1));
+                out.append("\n\taddq ", 7); out.append(reg64(o.r2)); out.append(", ", 2); out.append(reg64(o.r1));
+                out.append("\n\tjmp *", 7); out.append(reg64(o.r1));
+                out.append("\n.Ljt_", 6); app_u64(out, sym_id); out.push_back('_'); app_u64(out, i); out.append(":\n", 2);
+                break;
             case IR_JCC: {
                 uint32_t tgt = (uint32_t)o.imm;
+                if (o.r1 == IR_CC_JTAB) {   // entry o.aux of the table that starts after op i - aux - 1
+                    out.append("\t.long .Lir_", 12); app_u64(out, sym_id); out.push_back('_');
+                    if (tgt < n) app_u64(out, tgt); else out.append("end", 3);
+                    out.append(" - .Ljt_", 8); app_u64(out, sym_id); out.push_back('_'); app_u64(out, i - o.aux - 1u);
+                    out.push_back('\n');
+                    break;
+                }
                 out.append("\tj", 2); out.append(cc_name(o.r1)); out.append(" .Lir_", 6); app_u64(out, sym_id); out.push_back('_');
                 if (tgt < n) app_u64(out, tgt); else out.append("end", 3);
                 out.push_back('\n');
@@ -1068,7 +1084,8 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_SAR_I64:  enc.shift_i64(7, o.r1, o.r2); break;
                 case IR_SETCC:    enc.setcc(o.r1, o.r2); break;
                 case IR_JMP:      enc.jmp_rel32(); break;
-                case IR_JCC:      enc.jcc_rel32(o.r1); break;
+                case IR_JCC:      if (o.r1 == IR_CC_JTAB) enc.emit32(0u); else enc.jcc_rel32(o.r1); break;
+                case IR_JTAB:     ir_emit_jtab(enc, o.r1, o.r2); break;
                 case IR_CALL_SYM: enc.call_sym(elf.intern_sym(sv_from_packed(o.imm))); break;
                 case IR_CALL_R64: enc.call_r64(o.r1); break;
                 case IR_REP_MOVSB: enc.rep_movsb(); break;
@@ -1127,6 +1144,10 @@ static inline bool assemble_mini_funcs_inproc(
             if (op == IR_JMP || op == IR_JCC) {
                 uint32_t tgt_ir = (uint32_t)ops[i].imm;
                 uint32_t tgt_byte = (tgt_ir < n) ? ir_pos[tgt_ir] : fn_end;
+                if (op == IR_JCC && ops[i].r1 == IR_CC_JTAB) {   // table entry: offset from the start of the table
+                    enc.patch32(ir_pos[i], tgt_byte - (ir_pos[i] - 4u * ops[i].aux));
+                    continue;
+                }
                 uint32_t disp_at = ir_pos[i] + ((op == IR_JMP) ? 1u : 2u);
                 enc.patch_branch(disp_at, tgt_byte);
             }

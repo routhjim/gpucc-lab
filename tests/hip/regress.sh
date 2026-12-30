@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -68,10 +68,25 @@ for t in loopopt_as loopopt_enc; do
   timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   [ -x $W/$t.gpu ] && [ "$($W/loopopt.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
 done
+# The tidy test (jump tables among others) through the same two host back ends.
+(echo '__asm__(".globl gpucc_asm_marker2\n.set gpucc_asm_marker2, 1");'; cat tests/hip/tidy.c) > $W/tidy_as.c
+(cat tests/hip/tidy.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/tidy_enc.c
+for t in tidy_as tidy_enc; do
+  timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/tidy.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
+done
 if [ -d $B/zlib-1.3.1 ]; then
   mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")
   timeout 120 $G --outdir $W/z -I$B/zlib-1.3.1 -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 $ZF >/dev/null 2>&1
   gcc -O2 -I$B/zlib-1.3.1 tests/hip/zlib_roundtrip.c $W/z/*.o -o $W/z/exe 2>/dev/null && timeout 60 $W/z/exe >/dev/null 2>&1 && ok zlib || bad zlib
+fi
+if [ -d $B/zstd-1.5.6 ]; then
+  # zstd in its GCC-compatible configuration (as scripts/bench_runtime_hip.py builds it): every file must compile.
+  mkdir -p $W/zs; ZS=$B/zstd-1.5.6/lib; zs_ok=1
+  for f in $(find $ZS -name "*.c" | grep -v /legacy/ | sort); do
+    timeout 120 $G -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" $f -o $W/zs/$(basename $f .c).o >/dev/null 2>&1 || zs_ok=0
+  done
+  [ $zs_ok = 1 ] && gcc -O2 -I$ZS tests/hip/zstd_roundtrip.c $W/zs/*.o -lpthread -o $W/zs/exe 2>/dev/null && timeout 60 $W/zs/exe >/dev/null 2>&1 && ok zstd || bad zstd
 fi
 if [ -d $B/lua-5.4.7 ]; then
   mkdir -p $W/lg $W/lc; LF=$(ls $B/lua-5.4.7/src/*.c | grep -v luac.c)
@@ -87,7 +102,43 @@ if [ -d $B/sqlite-amalgamation-3470200 ]; then
   timeout 120 $W/sql_gcc :memory: < tests/hip/sqlite_mix.sql >$W/sql.gcc.out 2>&1; timeout 120 $W/sql_gpu :memory: < tests/hip/sqlite_mix.sql >$W/sql.gpu.out 2>&1
   cmp -s $W/sql.gcc.out $W/sql.gpu.out && ok sqlite || bad sqlite
 fi
+# Reduced wrong-code cases that were fixed (tests/hip/correct/*.c): stdout and exit code must equal
+# those of the gcc build.
+for f in tests/hip/correct/*.c; do
+  t=c_$(basename $f .c)
+  gcc -O1 -w $f -o $W/$t.gcc -lm -pthread && timeout 60 $G -c $f -o $W/$t.o >/dev/null 2>&1 && gcc $W/$t.o -o $W/$t.gpu -lm -pthread 2>/dev/null
+  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc 2>&1; echo "exit $?")" = "$(timeout 20 $W/$t.gpu 2>&1; echo "exit $?")" ] && ok "$t" || bad "$t"
+done
+# What gpucc cannot compile correctly it must refuse (tests/hip/correct/errors/*.c): non-zero exit, a
+# message naming the file and the reason given on the test's first line, and no object left behind.
+for f in tests/hip/correct/errors/*.c; do
+  t=e_$(basename $f .c); want=$(head -1 $f | sed -n 's|^// ERROR: ||p')
+  timeout 60 $G -c $f -o $W/$t.o >$W/$t.log 2>&1; rc=$?
+  [ $rc != 0 ] && [ $rc != 124 ] && [ ! -e $W/$t.o ] && grep -q "gpucc: error: $f: .*$want" $W/$t.log && ok "$t" || bad "$t"
+done
+# Speed guard: executed instructions of the programs built above must not rise more than 3% over
+# tests/hip/perf_baseline.txt (instruction counts do not depend on machine load). Skipped when hardware
+# counters are not available.
+if gcc -O2 tests/hip/icount.c -o $W/icount 2>/dev/null && [ "$($W/icount true 2>&1 | tail -1)" -gt 0 ] 2>/dev/null; then
+  perf_chk() { # name command...
+    local name=$1; shift
+    local base=$(awk -v n=$name '$1 == n {print $2}' tests/hip/perf_baseline.txt)
+    local got=$($W/icount "$@" 2>&1 >/dev/null | tail -1)
+    if [ -z "$base" ] || [ -z "$got" ] || [ "$got" -le 0 ] 2>/dev/null; then bad "perf $name (no count)"; return; fi
+    if [ $((got * 100)) -gt $((base * 103)) ]; then bad "perf $name: $got instructions, baseline $base (+$(( (got - base) * 100 / base ))%)"
+    elif [ $((got * 100)) -lt $((base * 97)) ]; then ok "perf $name: $got instructions, $(( (base - got) * 100 / base ))% below baseline $base: lower the baseline"
+    else ok "perf $name"; fi
+  }
+  [ -x $W/loops.gpu ] && perf_chk loops $W/loops.gpu
+  [ -x $W/zs/exe ] && perf_chk zstd $W/zs/exe
+  [ -x $W/lua_gpu ] && perf_chk lua $W/lua_gpu tests/hip/lua_mix.lua
+  [ -x $W/sql_gpu ] && perf_chk sqlite sh -c "$W/sql_gpu :memory: < tests/hip/sqlite_mix.sql"
+else
+  echo "skip  perf (no hardware counters)"
+fi
 # Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
+# -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
+tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
 exit $fail
