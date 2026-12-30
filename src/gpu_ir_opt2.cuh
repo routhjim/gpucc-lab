@@ -1755,6 +1755,12 @@ __host__ __device__ inline uint32_t o2_ifconv_chunk(IrOp* ops, const uint32_t* L
                 src = q.r2; return q.r2 != RSP;
             case IR_MOV_RI64: src = 0xFFu; return q.imm != 0ull;
             case IR_MOV_RI32: src = 0xFFu; return (uint32_t)q.imm != 0u;
+            // A plain load from the frame neither faults nor has a side effect: it may run on both
+            // paths. (While a local still lives in its slot this is what `c ? a : b` reads; once the
+            // slot has a register every caller-saved register may be taken and no temporary is left.)
+            case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM:
+            case IR_MOVZX_RM8: case IR_MOVSX_RM8: case IR_MOVZX_RM16: case IR_MOVSX_RM16:
+                src = 0xFFu; return (passes & 8388608u) && q.r2 == RBP && !ir_has_idx(q);
             default: return false;
         }
     };
@@ -1856,7 +1862,8 @@ __host__ __device__ __forceinline__ O2Pre o2_pre(const IrOp& o, const O2Du& du, 
 //         removal in front of the frame-slot stage, bit 18 stack temporaries that the pair pass left
 //         move into frame slots, bit 19 byte and word scalars are frame slots too, bit 20 loads of a
 //         slot that only ever holds one frame address become that address, bit 21 loop-weighted slot
-//         priorities, bit 22 no save / restore for a callee-saved register that ended up unused
+//         priorities, bit 22 no save / restore for a callee-saved register that ended up unused,
+//         bit 23 if-conversion of arms that load from the frame
 // S: O2S_W * n words of scratch for the frame-slot and call-alignment stages (null: skip them);
 // fm: the function's metadata.
 // ret_use: registers a RET reads besides the preserved ones, with bit 16 set; 0 = unknown.
@@ -2134,7 +2141,8 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
     // Loop depth of every op, for the weights: an access inside a loop counts 4x per level (up to 4
     // levels). A backward branch from b to t puts [t, b] one level deeper: +1 at t, -1 behind b in the
     // (still unused) LO word, then a running sum over the function; W carries the sums across chunks.
-    const bool loopw = (passes & 2097152u) != 0u;
+    // (only for the first batch: the later ones pick among what is left, where plain counts will do)
+    const bool loopw = (passes & 2097152u) != 0u && batch == 0u;
     uint32_t depth = 0u;
     if (loopw) {
         for (uint32_t i = c_s; i < c_e; i++) {

@@ -48,7 +48,15 @@ NOINL long zf64(long a, long b) { long d = a - b; if (d) return d * 2; return (a
 /* the low half of a 64-bit result is zero while the result is not, and a zero between op and test */
 NOINL int zfhalf(unsigned long a, unsigned long b) { unsigned long d = a - b; int z = 0; if ((unsigned)d) return 1; z += (int)(d >> 40); if (d) return 2 + z; return 3; }
 NOINL int zfclob(int a, int b) { int d = a + b; int k = 0; int e = a * 3; if (d == 0) k = 5; if (e - b) k += 2; return k + (d != 0) + !e; }
+/* `c ? a : b` on locals that are still in the frame when if-conversion first sees them */
+NOINL void byte_scale(unsigned char* dst, const unsigned char* src, int n, int num, int shift) {
+    for (int i = 0; i < n; i++) { int v = (src[i] * num) >> shift; dst[i] = (unsigned char)(v > 255 ? 255 : v); }
+}
+NOINL long pick3(long a, long b, long c, int k) { long r = a; if (k & 1) r = b; long t = (k & 2) ? c : r; short s = (short)k; int u = (k > 5) ? s : -s; return t * 3 + u; }
 int main(void) {
+    { unsigned char src[48], dst[48]; for (int i = 0; i < 48; i++) src[i] = (unsigned char)(i * 11 + 3); byte_scale(dst, src, 48, 333, 8);
+      unsigned h = 0; for (int i = 0; i < 48; i++) h = h * 33 + dst[i]; printf("byte_scale %u\n", h); }
+    for (int k = 0; k < 8; k++) printf("pick3 %ld\n", pick3(10, 20, 30, k));
     { Pos tab[9] = {0, 1, 100, 300, 301, 65535, 299, 5000, 12}; slide(tab + 9, 9, 300); long h = 0; for (int i = 0; i < 9; i++) h = h * 131 + tab[i]; printf("slide %ld\n", h); }
     printf("cnt40 %d %d\n", cnt40((const unsigned char*)"Hello, World @ 42 xyz"), cnt40((const unsigned char*)""));
     printf("zf %ld %ld %ld %d %d %d %d %d %d\n", zf64(5, 5), zf64(8, 8), zf64(9, 2), zfhalf(1ULL << 40, 0), zfhalf(7, 7), zfhalf(9, 2),
