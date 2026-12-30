@@ -1,5 +1,7 @@
 #!/bin/bash
-# Build gpucc against ROCm/HIP (AMD). Usage: ./build-hip.sh [obj...]
+# Build gpucc against ROCm/HIP (AMD). Usage: ./build-hip.sh [obj...|link]
+# With no arguments all four objects are built and linked; "link" only links.
+# OPT= overrides the optimisation level, EXTRA= adds flags, BUILD= selects the output directory.
 set -e
 cd "$(dirname "$0")"
 # ROCM: root of a ROCm SDK (contains lib/llvm/bin/clang++, include/hip, lib/libamdhip64.so).
@@ -16,8 +18,15 @@ fi
 FLAGS="-x hip --offload-arch=$ARCH $COMMON -std=c++17 ${OPT:--O3} -mavx2 -Ihip-compat -isystem $R/include -DGPUCC_HIP=1 -Wno-everything ${EXTRA}"
 B=${BUILD:-build-hip}; mkdir -p $B
 objs=${@:-frontend arch_abc arch_d main}
+[ "$objs" = link ] && objs=
+# ROCm clang 22 crashes in code generation for k_pp_expand_misses (src/gpu_preprocess.cuh) at -O2 and
+# -O3: "Post-RA pseudo instruction expansion pass" hits a copy it cannot lower. The AMDGPU load/store
+# vectorizer produces that copy; turning that one pass off for the preprocessor object avoids the
+# crash and keeps the rest of -O3.
+FLAGS_frontend="-mllvm -amdgpu-load-store-vectorizer=0"
 for o in $objs; do
-  ( /usr/bin/time -f "$o: %es %MKB" $CXX $FLAGS -c src/$o.cu -o $B/$o.o 2> $B/$o.log; echo "$o rc=$? $(tail -1 $B/$o.log)" ) &
+  per=FLAGS_$o
+  ( /usr/bin/time -f "$o: %es %MKB" $CXX $FLAGS ${!per} -c src/$o.cu -o $B/$o.o 2> $B/$o.log; echo "$o rc=$? $(tail -1 $B/$o.log)" ) &
 done
 wait
 ls $B/*.o 2>/dev/null | wc -l
