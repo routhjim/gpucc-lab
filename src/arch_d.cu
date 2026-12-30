@@ -1286,7 +1286,16 @@ __global__ void k_classify_trivial(
     if ((env.compile_flags & CF_INLINE_SMALL) && !(env.compile_flags & CF_KERNEL_MODEL)) {
         uint32_t facts = is_si ? 0u : (uint32_t)INLF_NO_INLINE;
         if (tlen < 4u || __ldg(f_kind + body_s) != TK_LBRACE) facts |= INLF_SHAPE;
-        if (tlen > inl5_max_toks(env.compile_flags)) facts |= INLF_BIG;
+        // -fprofile-use, inlining by heat (docs/profile.md): a function the profile ranks hot or warm may
+        // be larger and may contain loops; one that is cold or never ran is inlined only when tiny.
+        uint32_t pgo_max = inl5_max_toks(env.compile_flags);
+        bool pgo_hot = false;
+        if ((env.prof.mode & 2u) && (env.prof.use & PROF_USE_INLINE)) {
+            const ProfEnt* pe = prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
+            if (pe && pe->heat >= PROF_HEAT_WARM) { pgo_hot = true; if (env.prof.inl_hot_toks > pgo_max) pgo_max = env.prof.inl_hot_toks; }
+            else if (pe && pgo_max > env.prof.inl_cold_toks) pgo_max = env.prof.inl_cold_toks;
+        }
+        if (tlen > pgo_max) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
         if (!(facts & (INLF_BIG | INLF_SIG | INLF_SHAPE))) {
@@ -1328,7 +1337,7 @@ __global__ void k_classify_trivial(
                 }
             }
         }
-        if ((facts & INLF_LOOP) && tlen > INL5_SMALL_TOKS && !(env.compile_flags & CF_INLINE_LOOPS)) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && tlen > INL5_SMALL_TOKS && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
@@ -4279,7 +4288,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         FuncJob& fj = d_jobs[jid];
 
-        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len);
+        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len)
+                        + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id);
         if (est_ir > 512 * 1024u) est_ir = 512 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
         if (ir_off + est_ir > ir_arena_cap) {
@@ -4348,7 +4358,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         const FuncJob& fj = d_jobs[pd.jid];
         uint32_t c_tlen = (cr.tok_end > cr.tok_start) ? (cr.tok_end - cr.tok_start) : 1u;
-        uint32_t est_ir = c_tlen * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, c_tlen);
+        uint32_t est_ir = c_tlen * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, c_tlen)
+                        + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id);
         if (est_ir > 256 * 1024u) est_ir = 256 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
         if (ir_off + est_ir > ir_arena_cap) {

@@ -77,7 +77,9 @@ struct ProfEnv {
     uint16_t       inl_hot_budget;  // callee tokens a hot function may absorb, in units of 256
     uint8_t        loop_align;      // alignment of hot loop heads (16 / 32 / 64), 0 = none
     uint8_t        align_min_trip;  // ... for loops that average at least this many iterations per entry
-    uint8_t        pad[6];
+    uint8_t        inl_cold_toks;   // largest body inlined into, or from, a function that is cold or never ran
+    uint8_t        bias_keep;       // an `if` taken at least / at most this share of the time (percent) stays a branch
+    uint8_t        pad[4];
     char           file[40];    // base name of the TU's source file, NUL padded
 };
 

@@ -199,6 +199,15 @@ struct X64IrRec {
         emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below);
         next_seg = seg;
     }
+    // -fprofile-use: ask for the target of backward jump `idx` to be aligned (code 1 / 2 / 3 = 16 / 32 / 64 bytes)
+    __device__ __forceinline__ void mark_align(uint32_t idx, uint8_t code) {
+        if (idx < cap && idx < pos) ops[idx].flags |= (uint8_t)((code & 3u) << 6);
+    }
+    // -fprofile-use: forward conditional jump `idx` belongs to an `if` that goes one way nearly always:
+    // if-conversion leaves it a branch (flag bit 6; on a backward jump the bit is part of the alignment code)
+    __device__ __forceinline__ void mark_biased(uint32_t idx) {
+        if (idx < cap && idx < pos && ops[idx].op == IR_JCC) ops[idx].flags |= 0x40u;
+    }
     __device__ __forceinline__ void prof_inc(uint32_t data_off) {
         const uint8_t seg = next_seg; next_seg = 0;
         emit_ir(IR_PROF_INC, 0, REL_DATA, data_off);
@@ -452,7 +461,7 @@ __device__ inline void opt_regalloc_warp(
     uint32_t nsyms = env.num_syms;
     for (uint32_t i = lane; i < n; i += 32u) {
         uint8_t op = ops[i].op;
-        ops[i].flags &= 0x30u; // preserve segment prefix bits (4..5)!
+        ops[i].flags &= 0xF0u; // preserve segment prefix bits (4..5) and the loop alignment code (6..7, IR_FL_ALIGN)!
         if (op == IR_CALL_SYM || op == IR_CALL_R64) my_call = 1u;
         if (op == IR_INLINE_ASM || op == IR_ASM_BARRIER || op == IR_RAW_BYTES) my_asm = 1u;
         else if (op == IR_CALL_SYM) {
@@ -1340,9 +1349,31 @@ __device__ inline void lower_x86_warp(
     const IrOp* ops = d_ir_arena + fm.ir_off;
     uint32_t* ir_pos = d_ir_to_byte + fm.ir_off;
 
+    // -fprofile-use, hot loop heads (docs/profile.md): a backward jump that carries an alignment code in
+    // flag bits 6-7 asks for its target to be padded with NOPs to 16 / 32 / 64 bytes from the function
+    // start. The padding depends on the byte position, so lane 0 then lowers the whole function. Until
+    // the emit pass overwrites it, ir_pos[i] != 0 marks op i as such a loop head and holds its alignment.
+    // Without a profile no op carries the code and nothing here changes the output.
+    uint32_t pgo_al = 0u;
+    for (uint32_t i = lane; i < n; i += 32u) {
+        const IrOp& o = ops[i];
+        if ((o.flags & 0xC0u) && (o.op == IR_JMP || o.op == IR_JCC) && (uint32_t)o.imm <= i) pgo_al = 1u;
+    }
+    pgo_al = __ballot_sync(0xFFFFFFFFu, pgo_al != 0u);
+    if (pgo_al) {
+        for (uint32_t i = lane; i < n; i += 32u) ir_pos[i] = 0u;
+        __syncwarp();
+        for (uint32_t i = lane; i < n; i += 32u) {
+            const IrOp& o = ops[i];
+            if ((o.flags & 0xC0u) && (o.op == IR_JMP || o.op == IR_JCC) && (uint32_t)o.imm <= i)
+                ir_pos[(uint32_t)o.imm] = 8u << (o.flags >> 6);
+        }
+        __syncwarp();
+    }
+
     // Unified 32-lane Warp-Cooperative Lowering (for n < 128 only lane 0 does work; eliminates 3rd switch copy!)
     uint32_t c_s = 0u, c_e = 0u;
-    if (n < 128u) {
+    if (n < 128u || pgo_al) {
         if (lane == 0u) { c_s = 0u; c_e = n; }
     } else {
         uint32_t chunk = (n + 31u) >> 5;
@@ -1352,7 +1383,10 @@ __device__ inline void lower_x86_warp(
 
     // Pass 1A: Zero-write exact sizing per chunk
     X64Asm sizer{nullptr, 0, 0, nullptr, 0, 0, false};
-    for (uint32_t i = c_s; i < c_e; i++) emit_one_ir_op(ops[i], fm, sizer);
+    for (uint32_t i = c_s; i < c_e; i++) {
+        if (pgo_al && ir_pos[i]) sizer.pos += (0u - sizer.pos) & (ir_pos[i] - 1u);
+        emit_one_ir_op(ops[i], fm, sizer);
+    }
     uint32_t my_cb = sizer.pos;
     uint32_t my_rc = sizer.num_relocs;
 
@@ -1383,6 +1417,17 @@ __device__ inline void lower_x86_warp(
     // Pass 1B: Parallel emit into exact disjoint slices!
     X64Asm a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
     for (uint32_t i = c_s; i < c_e; i++) {
+        if (pgo_al && ir_pos[i]) {
+            // multi-byte NOPs, at most 8 bytes each
+            for (uint32_t k = (0u - a.pos) & (ir_pos[i] - 1u); k != 0u; ) {
+                uint32_t c = k > 8u ? 8u : k; k -= c;
+                if (c <= 2u) { if (c == 2u) a.emit8(0x66); a.emit8(0x90); continue; }
+                if (c == 6u) { a.emit8(0x66); c = 5u; }
+                a.emit8(0x0F); a.emit8(0x1F);
+                a.emit8(c == 3u ? 0x00 : c == 4u ? 0x40 : c == 5u ? 0x44 : c == 7u ? 0x80 : 0x84);
+                for (uint32_t z = 3u; z < c; z++) a.emit8(0x00);
+            }
+        }
         ir_pos[i] = a.pos;
         emit_one_ir_op(ops[i], fm, a);
     }

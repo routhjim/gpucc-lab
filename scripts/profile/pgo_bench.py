@@ -224,19 +224,32 @@ def normalize(prog, out):
 
 def run_once(prog, name, workload, env, cpu=None, lock=False):
     cmd, inp = command(prog, name, workload)
+    tf = None
     if cpu is not None:
         cmd = ["taskset", "-c", str(cpu)] + cmd
     if lock:
-        cmd = ["flock", LOCK] + cmd
+        # the clock runs inside the lock: waiting for another job's measurement is not part of the time
+        tf = f"{WORK}/.time.{os.getpid()}"
+        cmd = ["flock", LOCK, sys.executable, os.path.abspath(__file__), "_timed", tf] + cmd
     t0 = time.perf_counter()
     r = subprocess.run(cmd, input=inp, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=envmap(env))
     dt = time.perf_counter() - t0
+    if tf:
+        try:
+            dt = float(open(tf).read().split()[-1])
+        except (OSError, ValueError, IndexError):
+            pass
     if r.returncode != 0:
         return None, f"FAILED rc={r.returncode} {r.stderr[:200]}"
     return dt, r.stdout
 
 
 def main():
+    if len(sys.argv) > 3 and sys.argv[1] == "_timed":     # internal: run a command, write its wall time
+        t0 = time.perf_counter()
+        rc = subprocess.run(sys.argv[3:]).returncode
+        open(sys.argv[2], "w").write(f"{time.perf_counter() - t0:.6f}\n")
+        sys.exit(rc)
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["build", "run", "time", "objsum"])
     ap.add_argument("prog")

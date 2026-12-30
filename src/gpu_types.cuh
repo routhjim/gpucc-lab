@@ -259,6 +259,20 @@ struct TuEnv {
     uint8_t         pack_stk[8];
 };
 
+// -fprofile-use: the profile's entry for function symbol `sid`, and the extra IR room a hot or warm
+// function gets for the larger inlining budget (0 without a profile).
+__host__ __device__ inline const ProfEnt* prof_fn_ent(const TuEnv& env, uint32_t sid) {
+    if (!(env.prof.mode & 2u) || sid >= env.num_syms) return nullptr;
+    return prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
+}
+__host__ __device__ inline uint32_t prof_ir_allow(const TuEnv& env, uint32_t sid) {
+    if (!(env.prof.mode & 2u) || !(env.prof.use & PROF_USE_INLINE)) return 0u;
+    const ProfEnt* pe = prof_fn_ent(env, sid);
+    if (!pe || pe->heat < PROF_HEAT_WARM) return 0u;
+    const uint32_t t = (uint32_t)env.prof.inl_hot_budget * 256u;
+    return (t + (t >> 1) + 64u) * 6u;
+}
+
 // ============================================================
 // Type Pool & C99 Type Rule Helpers (__device__)
 // ============================================================

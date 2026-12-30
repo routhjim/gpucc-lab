@@ -266,6 +266,8 @@ struct X64Asm {
         add_reloc(pos, target_id, addend - 4, R_X86_64_PC32, tkind);
         emit32(0);
     }
+    __device__ __forceinline__ void mark_align(uint32_t, uint8_t) {}   // only the IR recorder keeps alignment requests
+    __device__ __forceinline__ void mark_biased(uint32_t) {}
     // -fprofile counter: `add qword [rip + .data + data_off], 1` (IR_PROF_INC)
     __device__ __forceinline__ void prof_inc(uint32_t data_off) {
         emit8(0x48); emit8(0x83); emit8(0x05);

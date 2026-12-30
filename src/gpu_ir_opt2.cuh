@@ -1553,6 +1553,7 @@ __host__ __device__ inline uint32_t o2_ifconv_chunk(IrOp* ops, const uint32_t* L
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp jc = ops[i];
         if (jc.op != IR_JCC || (jc.flags & 0x30u)) continue;
+        if (jc.flags & 0x40u) continue;   // -fprofile-use: measured to go one way nearly always; it stays a branch
         const uint32_t tA = (uint32_t)jc.imm;
         if (tA <= i || tA > c_e) continue;
         const uint32_t x1 = next_real(i + 1u);

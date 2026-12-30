@@ -146,12 +146,18 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         p.use            = prof_env_num("GPUCC_PGO", PROF_USE_INLINE | PROF_USE_ALIGN);
         p.inl_hot_toks   = (uint16_t)std::min(prof_env_num("GPUCC_PGO_INLINE_TOKS", 384u), 8160u);
         p.inl_hot_budget = (uint16_t)std::min((prof_env_num("GPUCC_PGO_INLINE_BUDGET", 8192u) + 255u) / 256u, 255u);
-        uint32_t la = prof_env_num("GPUCC_PGO_LOOP_ALIGN", 32u);
+        uint32_t la = prof_env_num("GPUCC_PGO_LOOP_ALIGN", 16u);
         p.loop_align     = (uint8_t)((la == 16u || la == 32u || la == 64u) ? la : 0u);
         p.align_min_trip = (uint8_t)std::min(prof_env_num("GPUCC_PGO_ALIGN_MIN_TRIP", 4u), 255u);
+        p.inl_cold_toks  = (uint8_t)std::min(prof_env_num("GPUCC_PGO_COLD_TOKS", 24u), 255u);
+        p.bias_keep      = (uint8_t)std::min(std::max(prof_env_num("GPUCC_PGO_BIAS", 95u), 51u), 100u);
+        // A prediction is believed only when it is confident enough: "this is hot" from 0.3 on (the cost of
+        // being wrong is code size), "this is cold" from 0.9 on (the cost of being wrong is speed).
+        const double cold_conf = getenv("GPUCC_PGO_COLD_CONF") ? atof(getenv("GPUCC_PGO_COLD_CONF")) : 0.9;
         for (size_t i = 0; i < h.recs.size(); i++) {
             const ProfRec& r = h.recs[i];
             if (r.file != "*" && r.file != p.file) continue;
+            if (!r.measured && r.conf < (h.heat[i] >= PROF_HEAT_WARM ? 0.3 : cold_conf)) continue;
             ProfEnt e{};
             e.key  = prof_site_key(prof_name_hash(r.func.data(), (uint32_t)r.func.size()), r.kind, r.line, r.seq);
             e.heat = h.heat[i];

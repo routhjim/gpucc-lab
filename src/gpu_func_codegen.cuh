@@ -360,6 +360,7 @@ struct FuncCompilerT {
     uint32_t     pgo_c_line;     //   the lines with code on them between the function's brace and that offset,
     uint32_t     pgo_c_lstart;   //   the offset at which the current line starts,
     uint32_t     pgo_c_code;     //   and whether there is code on it before pgo_c_off
+    uint8_t      pgo_heat;       // -fprofile-use: heat of this function (ProfHeat; 0 = not in the profile)
 
     // The function whose source text is being generated (the callee inside an inlined body) and the
     // token of its opening brace. UINT32_MAX: not known (inlined deeper than is recorded).
@@ -446,6 +447,50 @@ struct FuncCompilerT {
         pgo_count(pgo_site(PROF_K_FN, cur.pos));
     }
     __device__ __forceinline__ void pgo_count(uint32_t ctr) { if (ctr != UINT32_MAX) a.prof_inc(ctr); }
+    // -fprofile-use, at the start of a function or chunk: its heat, and the larger inlining budget of a
+    // hot or warm function (PROF_USE_INLINE).
+    __device__ inline void pgo_fn_setup() {
+        pgo_heat = 0;
+        if (!(env->prof.mode & 2u)) return;
+        const ProfEnt* pe = prof_fn_ent(*env, func_sym_id);
+        if (!pe) return;
+        pgo_heat = pe->heat;
+        if ((env->prof.use & PROF_USE_INLINE) && pgo_heat >= PROF_HEAT_WARM) {
+            const uint32_t b = (uint32_t)env->prof.inl_hot_budget * 256u;
+            if (b > inl5_cap) inl5_cap = b;
+        }
+    }
+    // -fprofile-use, PROF_USE_ALIGN: the alignment code (1 / 2 / 3 = 16 / 32 / 64 bytes) for the head of the
+    // loop whose keyword is token `pos`: non-zero when the profile ranks the loop hot and it averages
+    // enough iterations per entry to pay for the padding. 0 without a profile.
+    __device__ inline uint8_t pgo_loop_align(uint32_t pos) {
+        if (!(env->prof.mode & 2u) || !(env->prof.use & PROF_USE_ALIGN) || env->prof.loop_align == 0) return 0;
+        const ProfEnt* pe = pgo_lookup(PROF_K_LOOP, pos);
+        if (!pe || pe->heat < PROF_HEAT_HOT || pe->val < (uint32_t)env->prof.align_min_trip * 16u) return 0;
+        return (uint8_t)(env->prof.loop_align == 64 ? 3 : (env->prof.loop_align == 32 ? 2 : 1));
+    }
+    // -fprofile-use, PROF_USE_BRANCH: true when the `if` at token `pos` ran often enough to matter and its
+    // condition came out the same way in at least bias_keep percent of the runs. Such a branch is
+    // predicted well, and a conditional move in its place would only add a dependency.
+    __device__ inline bool pgo_if_biased(uint32_t pos) {
+        if (!(env->prof.mode & 2u) || !(env->prof.use & PROF_USE_BRANCH)) return false;
+        const ProfEnt* pe = pgo_lookup(PROF_K_IF, pos);
+        if (!pe || pe->heat < PROF_HEAT_WARM) return false;
+        const uint32_t k = (uint32_t)env->prof.bias_keep * 10u;
+        return pe->bias >= k || pe->bias <= 1000u - k;
+    }
+    // -fprofile-use, inlining by heat at a call site of a class 5 callee. 0: no opinion (no profile, or
+    // the pair is unknown), 1: refuse (the caller is cold, or the body only qualified because it is hot
+    // and this caller is not), 2: hot caller and hot callee: the "outside a loop" limit does not apply.
+    __device__ inline uint32_t pgo_inline_rule(int32_t callee, uint32_t callee_toks) const {
+        if (!(env->prof.mode & 2u) || !(env->prof.use & PROF_USE_INLINE)) return 0u;
+        const bool caller_hot = pgo_heat >= PROF_HEAT_WARM;
+        if (pgo_heat != 0 && !caller_hot && callee_toks > env->prof.inl_cold_toks) return 1u;
+        const ProfEnt* ce = prof_fn_ent(*env, (uint32_t)callee);
+        const bool callee_hot = ce && ce->heat >= PROF_HEAT_WARM;
+        if (callee_toks > inl5_max_toks(env->compile_flags) && !(caller_hot && callee_hot)) return 1u;
+        return (caller_hot && callee_hot) ? 2u : 0u;
+    }
     // -fprofile at a loop / `if` keyword (token `pos`): count the statement as reached, and return the
     // counter to pass to pgo_count() where the body / the true arm begins. UINT32_MAX without -fprofile.
     __device__ __forceinline__ uint32_t pgo_reach(uint32_t kind, uint32_t pos) {
@@ -2276,10 +2321,12 @@ struct FuncCompilerT {
                     const uint32_t budget = inl5_cap;
                     const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
                     int rej = -1;
+                    const uint32_t pgo_rule = pgo_inline_rule(direct_sym, callee_toks);   // 0 without -fprofile-use
                     if (nargs != (int)nparams || nparams > 8u) rej = 2;
                     else if (a.pos + need_ir + 256u >= a.cap) rej = 3;
                     else if (inl5_toks + callee_toks > lim) rej = 4;
-                    else if (callee_toks > inl5_cold_toks(env->compile_flags) && !inl5_in_loop()) rej = 7;
+                    else if (pgo_rule == 1u) rej = 7;
+                    else if (pgo_rule != 2u && callee_toks > inl5_cold_toks(env->compile_flags) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
                     else {
                         for (uint32_t i = 0; i < inline_depth && i < INL5_MAX_DEPTH; i++) {
@@ -8198,6 +8245,7 @@ struct FuncCompilerT {
                     cur.pos = save_lp;
                 }
                 const uint32_t pgo_if = pgo_reach(PROF_K_IF, cur.pos ? cur.pos - 1u : 0u);   // -fprofile
+                const bool pgo_biased = pgo_if_biased(cur.pos ? cur.pos - 1u : 0u);          // -fprofile-use
                 cur.match(TK_LPAREN);
                 uint32_t j_else = 0u;
                 bool fast_if = false;
@@ -8238,6 +8286,7 @@ struct FuncCompilerT {
                     j_else = emit_branch_cond(ty_decay(*env, cv.type_id), true);
                 }
                 branch_depth++;
+                if (pgo_biased) a.mark_biased(j_else);
                 pgo_count(pgo_if);
                 gen_stmt(depth + 1);
                 if (cur.match(TK_ELSE)) {
@@ -8288,6 +8337,7 @@ struct FuncCompilerT {
         if (k == TK_WHILE) {
             invalidate_mutated_locals(cur.pos, cur.end);
             const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, cur.pos);   // -fprofile
+            const uint8_t pgo_al = pgo_loop_align(cur.pos);            // -fprofile-use
             cur.pos++; cur.match(TK_LPAREN);
             uint32_t loop_top = a.pos;
             ExprVal cv = gen_expr(depth + 1);
@@ -8304,6 +8354,7 @@ struct FuncCompilerT {
 
             uint32_t j_back = a.jmp_rel32();
             a.patch_branch(j_back, loop_top);
+            if (pgo_al) a.mark_align(j_back, pgo_al);
             uint32_t exit_pos = a.pos;
             a.patch_branch(j_exit, exit_pos);
             for (uint32_t i = c_start; i < num_conts; i++) a.patch_branch(sc->cont_patches[i], loop_top);
@@ -8317,6 +8368,7 @@ struct FuncCompilerT {
         if (k == TK_DO) {
             invalidate_mutated_locals(cur.pos, cur.end);
             const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, cur.pos);   // -fprofile
+            const uint8_t pgo_al = pgo_loop_align(cur.pos);            // -fprofile-use
             cur.pos++;
             uint32_t loop_top = a.pos;
             uint32_t b_start = num_breaks, c_start = num_conts;
@@ -8336,6 +8388,7 @@ struct FuncCompilerT {
             cur.match(TK_RPAREN); cur.match(TK_SEMI);
             uint32_t j_back = emit_branch_cond(ty_decay(*env, cv.type_id), false);
             a.patch_branch(j_back, loop_top);
+            if (pgo_al && j_back != UINT32_MAX) a.mark_align(j_back, pgo_al);
 
             uint32_t exit_pos = a.pos;
             for (uint32_t i = b_start; i < num_breaks; i++) a.patch_branch(sc->break_patches[i], exit_pos);
@@ -8357,6 +8410,7 @@ struct FuncCompilerT {
             invalidate_mutated_locals(cur.pos, cur.end);
 
             const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, pgo_for_tok);   // -fprofile
+            const uint8_t pgo_al = pgo_loop_align(pgo_for_tok);            // -fprofile-use
             uint32_t cond_pos = a.pos;
             uint32_t j_exit = UINT32_MAX;
             if (cur.kind() != TK_SEMI) {
@@ -8399,6 +8453,7 @@ struct FuncCompilerT {
             branch_depth--;
             uint32_t j_back = a.jmp_rel32();
             a.patch_branch(j_back, cond_pos);
+            if (pgo_al) a.mark_align(j_back, pgo_al);
 
             uint32_t exit_pos = a.pos;
             if (j_exit != UINT32_MAX) a.patch_branch(j_exit, exit_pos);
@@ -8575,6 +8630,7 @@ struct FuncCompilerT {
         inline_depth = 0;
         inl5_toks = 0;
         inl5_cap = inl5_fn_budget(env->compile_flags, (cur.end > cur.pos) ? (cur.end - cur.pos) : 0u);
+        pgo_fn_setup();
         inl5_chunk = false;
         vis_local_base = vis_ltd_base = 0;
         inline_seq = 0;
@@ -8826,6 +8882,7 @@ struct FuncCompilerT {
         inline_depth          = 0;
         inl5_toks             = 0;
         inl5_cap              = inl5_fn_budget(env->compile_flags, (cur.end > cur.pos) ? (cur.end - cur.pos) : 0u);
+        pgo_fn_setup();
         inl5_chunk            = true;
         vis_local_base = vis_ltd_base = 0;
         cur_inline_id         = 0;
