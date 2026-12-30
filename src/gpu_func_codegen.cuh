@@ -2379,6 +2379,43 @@ struct FuncCompilerT {
     // memcpy / memmove / memset with a small constant size: plain moves instead of a library call.
     // `which`: 0 = memcpy, 1 = memmove, 2 = memset. `cur` is at the '('. Returns false (cursor untouched)
     // when the call does not qualify.
+    // abs / labs / llabs of the C library as four register instructions instead of a call.
+    // On entry cur is at the `(` of the call. wide: the argument and result are 64-bit.
+    __device__ __noinline__ bool try_gen_abs_builtin(bool wide, int depth, ExprVal& out_val) {
+        if (cur.kind() != TK_LPAREN) return false;
+        uint32_t q = cur.pos + 1u, rp = 0u;
+        const uint32_t as = q;
+        {
+            int pd = 0, bd = 0;
+            while (q < cur.end) {
+                const uint8_t tk = cur.kinds[q];
+                if (tk == TK_LPAREN) pd++;
+                else if (tk == TK_RPAREN) { if (pd == 0) { rp = q; break; } pd--; }
+                else if (tk == TK_LBRACE) bd++;
+                else if (tk == TK_RBRACE) { if (bd > 0) bd--; }
+                else if (tk == TK_COMMA && pd == 0 && bd == 0) return false;   // not one argument
+                q++;
+            }
+        }
+        if (rp == 0u || as >= rp) return false;
+        TokCursor saved = cur;
+        cur.pos = as; cur.end = rp;
+        ExprVal av = gen_assign(depth + 1);          // RAX = argument
+        const uint32_t dt = ty_decay(*env, av.type_id);
+        if (dt >= env->max_types || ty_is_agg(env->types[dt]) || ty_is_float(env->types[dt])) { cur = saved; return false; }
+        emit_cast(dt, wide ? TID_I64 : TID_I32);
+        if (!wide) emit_cast(TID_I32, TID_I64);     // sign-extend, then work in 64 bits
+        a.mov_rr64(RCX, RAX);
+        a.sar_i64(RCX, 63);
+        a.xor_rr64(RAX, RCX);
+        a.sub_rr64(RAX, RCX);
+        if (!wide) emit_cast(TID_I64, TID_I32);     // abs(INT_MIN) wraps to INT_MIN like the library's
+        cur = saved;
+        cur.pos = rp + 1u;
+        out_val = {wide ? (uint32_t)TID_I64 : (uint32_t)TID_I32, false, 0, 0};
+        return true;
+    }
+
     __device__ __noinline__ bool try_gen_mem_builtin(int which, int depth, ExprVal& out_val) {
         if (cur.kind() != TK_LPAREN) return false;
         uint32_t arg_s[4], arg_e[4];
@@ -2516,6 +2553,16 @@ struct FuncCompilerT {
             if (which >= 0) {
                 ExprVal mr{};
                 if (try_gen_mem_builtin(which, depth + 1, mr)) return mr;
+            }
+            if (!env->syms[direct_sym].is_defined) {   // the library's, not a function of this file
+                int aw = -1;
+                if (nl == 3u && nh == fc_cexpr_hash("abs")) aw = 0;
+                else if (nl == 4u && nh == fc_cexpr_hash("labs")) aw = 1;
+                else if (nl == 5u && nh == fc_cexpr_hash("llabs")) aw = 1;
+                if (aw >= 0) {
+                    ExprVal ar{};
+                    if (try_gen_abs_builtin(aw == 1, depth + 1, ar)) return ar;
+                }
             }
         }
         // Outlined GPU-side constant/symbol-propagating inlining for `is_inline_asm == 1` & `is_inline_asm == 4`!
