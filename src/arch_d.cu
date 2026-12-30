@@ -3524,7 +3524,7 @@ __global__ void k_par_stitch(
                     s_j_after_body = after_chunks;
                     s_disp_pos     = after_chunks + 1u;
                     uint32_t total_disp = 1u + disp_ops + (def_pos >= 0 ? 1u : 0u);
-                    if (sw_all_i32 && sw_total_cases >= 8u) {
+                    if (sw_all_i32 && sw_total_cases >= 8u && (d_envs[d_jobs[jid].tu_id].compile_flags & CF_INLINE_SMALL)) {
                         // Binary search: at most 3 ops per case, plus N scratch slots at the end for sorting.
                         s_sw_bsearch = sw_total_cases;
                         total_disp = 1u + 4u * sw_total_cases + 3u;

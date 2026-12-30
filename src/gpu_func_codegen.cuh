@@ -1601,7 +1601,8 @@ struct FuncCompilerT {
             case TY_F32: a.movss_mx(base_reg, disp, XMM0); break;
             case TY_F64: case TY_F80: a.movsd_mx(base_reg, disp, XMM0); break;
             case TY_STRUCT: case TY_UNION: case TY_I128: case TY_U128:
-                if (t.size > 0 && t.size <= 64u && base_reg != RSP && base_reg != R11 && base_reg != RAX &&
+                if ((env->compile_flags & CF_INLINE_SMALL) &&
+                    t.size > 0 && t.size <= 64u && base_reg != RSP && base_reg != R11 && base_reg != RAX &&
                     (int64_t)disp + (int64_t)t.size < 2147483647LL) {
                     // Small fixed-size copy from [RAX] to [base+disp]: plain moves through one scratch register.
                     a.push(R11);
@@ -3386,7 +3387,8 @@ struct FuncCompilerT {
             uint32_t flen = (k == TK_BUILTIN_MEMMOVE) ? 7u : 6u;
             uint32_t rt = (k == TK_BUILTIN_MEMCMP) ? TID_I32 :
                           (k == TK_BUILTIN_STRLEN) ? TID_U64 : TID_VOIDPTR;
-            if (k == TK_BUILTIN_MEMCPY || k == TK_BUILTIN_MEMMOVE || k == TK_BUILTIN_MEMSET) {
+            if ((env->compile_flags & CF_INLINE_SMALL) &&
+                (k == TK_BUILTIN_MEMCPY || k == TK_BUILTIN_MEMMOVE || k == TK_BUILTIN_MEMSET)) {
                 ExprVal mr{};
                 if (try_gen_mem_builtin((k == TK_BUILTIN_MEMCPY) ? 0 : (k == TK_BUILTIN_MEMMOVE) ? 1 : 2, depth + 1, mr)) return mr;
             }
@@ -7613,7 +7615,7 @@ struct FuncCompilerT {
             // Larger switches: binary search over the sorted case values instead of a linear chain.
             const uint32_t sw_nc = sf.case_count;
             SwitchCaseRec* sw_cs = &sc->cases[sf.case_start];
-            bool sw_bsearch = (sw_nc >= 8u) &&
+            bool sw_bsearch = (sw_nc >= 8u) && (env->compile_flags & CF_INLINE_SMALL) &&
                               (sf.default_pos >= 0 || num_breaks + (sw_nc >> 1) + 2u < FC_MAX_BREAKS);
             for (uint32_t i = 0; sw_bsearch && i < sw_nc; i++) {
                 if (sw_cs[i].val < -2147483648LL || sw_cs[i].val > 2147483647LL) sw_bsearch = false;
