@@ -50,7 +50,10 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_NOP: d.prop = O2P_PURE; break;
         case IR_UD2: d.prop = O2P_STOP | O2P_STACK; break;
         case IR_RET:
-            d.use = O2_G(RAX) | O2_G(RDX) | O2_G(RSP) | O2_G(RBP) | O2_CALLEE_SAVED | o2_x(XMM0) | o2_x(XMM1);
+            // opt2 records the registers that carry the return value in `aux` (bit 16 = recorded)
+            // when the function's return type is known to be void, an integer / pointer, or float / double.
+            if (o.aux & O2_FLAGS) d.use = (o.aux & ~O2_FLAGS) | O2_G(RSP) | O2_G(RBP) | O2_CALLEE_SAVED;
+            else d.use = O2_G(RAX) | O2_G(RDX) | O2_G(RSP) | O2_G(RBP) | O2_CALLEE_SAVED | o2_x(XMM0) | o2_x(XMM1);
             d.prop = O2P_STOP | O2P_STACK; break;
         case IR_LEAVE:
             d.use = O2_G(RBP); d.def = O2_G(RSP) | O2_G(RBP) | O2_CALLEE_SAVED; d.prop = O2P_STACK; break;
@@ -200,6 +203,8 @@ __host__ __device__ inline void o2_pushpop_chunk(IrOp* ops, const uint32_t* L, u
     uint32_t st_mask[MAXD];
     uint32_t dirty = 0u;   // bit d: open region d is not convertible
     uint32_t isx = 0u;     // bit d: open region d holds an XMM register (`sub rsp,8; movsd [rsp],x`)
+    uint32_t pk_idx[MAXD][2];   // `mov X,[rsp]` inside region d: reads the pushed value back
+    uint32_t pk_n[MAXD];
     uint32_t depth = 0u, lost = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
@@ -212,7 +217,7 @@ __host__ __device__ inline void o2_pushpop_chunk(IrOp* ops, const uint32_t* L, u
             ops[i + 1u].op == IR_MOVSD_MX && ops[i + 1u].r1 == RSP && ops[i + 1u].imm == 0ull &&
             (ops[i + 1u].flags & 0x31u) == 0u && !ir_has_idx(ops[i + 1u])) {
             if (depth < MAXD) {
-                st_idx[depth] = i; st_mask[depth] = 0u;
+                st_idx[depth] = i; st_mask[depth] = 0u; pk_n[depth] = 0u;
                 dirty &= ~(1u << depth); isx |= (1u << depth);
                 depth++;
             } else { lost++; dirty = 0xFFu; }
@@ -258,9 +263,15 @@ __host__ __device__ inline void o2_pushpop_chunk(IrOp* ops, const uint32_t* L, u
             i++;
             continue;
         }
+        if (o.op == IR_MOV_RM64 && o.r2 == RSP && o.imm == 0ull && !ir_has_idx(o) && o.r1 != RSP &&
+            depth > 0u && lost == 0u && !((isx >> (depth - 1u)) & 1u) && pk_n[depth - 1u] < 2u) {
+            pk_idx[depth - 1u][pk_n[depth - 1u]++] = i;
+            for (uint32_t d = 0; d < depth; d++) st_mask[d] |= O2_G(o.r1);
+            continue;
+        }
         if (o.op == IR_PUSH) {
             if (depth < MAXD) {
-                st_idx[depth] = i; st_mask[depth] = 0u;
+                st_idx[depth] = i; st_mask[depth] = 0u; pk_n[depth] = 0u;
                 dirty &= ~(1u << depth); isx &= ~(1u << depth);
                 depth++;
             } else { lost++; dirty = 0xFFu; }
@@ -291,6 +302,10 @@ __host__ __device__ inline void o2_pushpop_chunk(IrOp* ops, const uint32_t* L, u
                 ops[pi] = {IR_MOV_RR64, T, A, ops[pi].flags, 0u, 0ull};
                 if (T == B) ops[i].op = IR_NOP;
                 else ops[i] = {IR_MOV_RR64, B, T, o.flags, 0u, 0ull};
+                for (uint32_t k = 0; k < pk_n[depth]; k++) {
+                    const uint32_t x = pk_idx[depth][k];
+                    ops[x] = IrOp{IR_MOV_RR64, ops[x].r1, T, ops[x].flags, 0u, 0ull};
+                }
                 m |= O2_G(T);
             }
             m |= O2_G(A) | O2_G(B);
@@ -993,11 +1008,25 @@ __host__ __device__ inline uint32_t o2_narrow_chunk(IrOp* ops, const uint32_t* L
                               o.op == IR_MOVAPS_XX || mrg);
             const bool rdx = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX || o.op == IR_MOVQ_RX || o.op == IR_MOVD_RX ||
                               o.op == IR_CVTTSD2SI64 || o.op == IR_CVTTSS2SI64);
+            // (a merging `movsd S,T` / `movss S,T` counts as a copy: only the scalar is read; the copy
+            //  may sit up to three ops back when the ops in between leave S and T alone)
             if (((rd2 && o.r1 != o.r2) || rdx) && !(out & o2_x(o.r2))) {
-                bool okp; const uint32_t j = prev_op(i, okp);
-                if (okp && ops[j].op == IR_MOVAPS_XX && ops[j].r1 == o.r2 && ops[j].r2 != o.r2) {
-                    o.r2 = ops[j].r2; ops[i] = o; ops[j].op = IR_NOP;
-                    du = o2_du(o);
+                const uint8_t S = o.r2;
+                uint32_t defd = 0u; uint32_t j = i; bool okp = true;
+                for (int back = 0; back < 4 && okp; back++) {
+                    j = prev_op(j, okp);
+                    if (!okp) break;
+                    const IrOp q = ops[j];
+                    const O2Du qd = o2_du(q);
+                    if ((q.op == IR_MOVAPS_XX || q.op == IR_MOVSD_RR || q.op == IR_MOVSS_RR) && q.r1 == S && q.r2 != S) {
+                        if (!(defd & o2_x(q.r2)) && q.r2 < 14u && S < 14u) {
+                            o.r2 = q.r2; ops[i] = o; ops[j].op = IR_NOP;
+                            du = o2_du(o);
+                        }
+                        break;
+                    }
+                    if (((qd.use | qd.def) & o2_x(S)) || (qd.prop & (O2P_CALL | O2P_STOP | O2P_BRANCH | O2P_BAIL))) break;
+                    defd |= qd.def;
                 }
             }
             // `<def S>; movaps D,S` (S dead) -> `<def D>`
@@ -1014,6 +1043,32 @@ __host__ __device__ inline uint32_t o2_narrow_chunk(IrOp* ops, const uint32_t* L
                 }
             }
             if (o.op == IR_MOVAPS_XX && o.r1 == o.r2) { ops[i].op = IR_NOP; continue; }
+        }
+
+        // `<R = ...>; mov D,R` (R dead) -> `<D = ...>`
+        if (!seg && (passes & 128u) && (o.op == IR_MOV_RR64 || o.op == IR_MOV_RR32) && o.r1 != o.r2 &&
+            o.r1 != RSP && o.r2 != RSP && !(out & O2_G(o.r2))) {
+            bool okp; const uint32_t j = prev_op(i, okp);
+            if (okp && ops[j].r1 == o.r2) {
+                const IrOp q = ops[j];
+                bool z32 = false, full = false;   // q writes r1 only: zero-extended 32-bit result / any result
+                switch (q.op) {
+                    case IR_MOV_RM32: case IR_MOV_RR32: case IR_MOVZX_RM8: case IR_MOVZX_RM16:
+                    case IR_MOVZX_RR8: case IR_MOVZX_RR16: case IR_MOV_RI32:
+                        z32 = true; break;
+                    case IR_MOV_RI64: z32 = (q.imm <= 0xFFFFFFFFull); full = true; break;
+                    case IR_LEA: case IR_LEA_IDX: case IR_MOV_RM64: case IR_MOVSXD_RM: case IR_MOVSX_RM8: case IR_MOVSX_RM16:
+                    case IR_MOVSXD_RR: case IR_MOVSX_RR8: case IR_MOVSX_RR16: case IR_MOV_RR64:
+                    case IR_LEA_RIP_RELOC: case IR_MOV_RIP_GOT: case IR_MOV_SYM_32S: case IR_IMUL_RRI64:
+                        full = true; break;
+                    default: break;
+                }
+                if (z32 || (full && o.op == IR_MOV_RR64)) {
+                    ops[j].r1 = o.r1;
+                    ops[i].op = IR_NOP; nchg++;
+                    continue;
+                }
+            }
         }
 
         // indexed addressing
@@ -1035,20 +1090,33 @@ __host__ __device__ inline uint32_t o2_narrow_chunk(IrOp* ops, const uint32_t* L
                 // fold the address computation into the operand when the address register dies here
                 const uint8_t A = is_load ? o.r2 : o.r1;
                 const bool a_dies = !(out & O2_G(A)) || ((du.def & O2_G(A)) != 0u);
-                bool okp; const uint32_t j = prev_op(i, okp);
+                bool okp; uint32_t j = prev_op(i, okp);
                 if (okp && A != RSP && A != RBP && a_dies && !(is_gstore && o.r2 == A)) {
-                    const IrOp q = ops[j];
-                    const int64_t d0 = (int64_t)(int32_t)(int64_t)o.imm;
+                    int64_t d0 = (int64_t)(int32_t)(int64_t)o.imm;
+                    // `add A,imm` in front (its flags die with ours): part of the displacement
+                    uint32_t kadd[2]; int nadd = 0;
+                    while (okp && nadd < 2 && fdead && (ops[j].op == IR_ADD_RI64 || ops[j].op == IR_SUB_RI64) && ops[j].r1 == A) {
+                        const int64_t v = (int64_t)ops[j].imm;
+                        d0 += (ops[j].op == IR_ADD_RI64) ? v : -v;
+                        kadd[nadd++] = j;
+                        j = prev_op(j, okp);
+                    }
+                    const IrOp q = okp ? ops[j] : IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
                     uint8_t nb = 0xFFu; uint32_t naux = 0u; int64_t nd = d0; uint32_t kill2 = 0xFFFFFFFFu;
+                    if (nadd > 0 && o2_fits32(d0)) { nb = A; naux = o.aux; }   // at least the displacement
+                    bool kill_j = false;
                     if (q.op == IR_LEA_IDX && q.r1 == A && q.r2 != RSP && q.r2 != RBP) {
+                        kill_j = true;
                         nb = q.r2; naux = q.aux; nd = d0 + (int64_t)(int32_t)(int64_t)q.imm;
                     } else if (q.op == IR_ADD_RR64 && q.r1 == A && q.r2 != A && q.r2 != RSP && q.r2 != RBP && fdead) {
+                        kill_j = true;
                         nb = q.r2; naux = ir_mk_idx(A, 0);
                         bool okq; const uint32_t j2 = prev_op(j, okq);
                         if (okq) { const int sc = scale_of(ops[j2], A); if (sc > 0) { naux = ir_mk_idx(A, (uint8_t)sc); kill2 = j2; } }
                     }
                     if (nb != 0xFFu && o2_fits32(nd)) {
-                        ops[j].op = IR_NOP;
+                        if (kill_j) ops[j].op = IR_NOP;
+                        for (int c = 0; c < nadd; c++) ops[kadd[c]].op = IR_NOP;
                         if (kill2 != 0xFFFFFFFFu) ops[kill2].op = IR_NOP;
                         if (is_load) o.r2 = nb; else o.r1 = nb;
                         o.aux = naux; o.imm = (uint64_t)nd;
@@ -1298,8 +1366,11 @@ __host__ __device__ inline uint32_t o2_ifconv_chunk(IrOp* ops, const uint32_t* L
 // L: n words of scratch. Returns nothing; leaves ops untouched when the function is not eligible.
 // passes: bit 0 push/pop, bit 1 copy propagation, bit 2 dead code, bit 3 jump-to-next,
 //         bit 4 narrowing and in-place update, bit 5 loop inversion, bit 6 indexed addressing,
-//         bit 7 XMM copy cleanup, bit 8 branch threading and unreachable code, bit 9 if-conversion
-__device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t passes) {
+//         bit 7 XMM copy cleanup, bit 8 branch threading and unreachable code, bit 9 if-conversion,
+//         bit 10 return-value registers from the function type
+// ret_use: registers a RET reads besides the preserved ones, with bit 16 set; 0 = unknown.
+__device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t passes,
+                                 uint32_t ret_use = 0u) {
     if (n < 8u || L == nullptr) return;
     // Small functions stay on few lanes: PUSH..POP regions and basic blocks must not straddle chunks.
     const uint32_t chunk = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5);
@@ -1312,6 +1383,7 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
         const uint32_t pr = o2_du(ops[i]).prop;
         if (pr & O2P_BAIL) my_bail = 1u;
         if (pr & O2P_CALL) ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS;
+        if (ops[i].op == IR_RET && (ret_use & O2_FLAGS) && (passes & 1024u)) ops[i].aux = ret_use;
         L[i] = 0u;
     }
     __syncwarp();

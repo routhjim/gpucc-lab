@@ -1053,7 +1053,19 @@ __global__ void k_arch_d_opt_regalloc(
         __syncwarp();
         if (d_opt2_scratch && ws.opt2_ok && slot >= opt2_lo && slot < opt2_hi) {
             const uint32_t o2_off = d_meta[jid].ir_off;
-            opt2_warp(lane, d_ir_arena + o2_off, d_meta[jid].ir_len, d_opt2_scratch + o2_off, opt2_passes);
+            // What a RET of this function hands back, from its type (0 = unknown: assume everything).
+            uint32_t ret_use = 0u;
+            if (!(d_jobs[jid].func_flags & 256u)) {   // not for functions whose types live in a PCH environment
+                const TuEnv& renv = d_envs[d_jobs[jid].tu_id];
+                const uint32_t ftid = d_jobs[jid].type_id;
+                if (ftid < renv.num_types && renv.types[ftid].kind == TY_FUNC && renv.types[ftid].base < renv.num_types) {
+                    const uint8_t rk = renv.types[renv.types[ftid].base].kind;
+                    if (rk == TY_VOID) ret_use = O2_FLAGS;
+                    else if ((rk >= TY_BOOL && rk <= TY_U64) || rk == TY_PTR || rk == TY_ENUM) ret_use = O2_FLAGS | O2_G(RAX);
+                    else if (rk == TY_F32 || rk == TY_F64) ret_use = O2_FLAGS | o2_x(XMM0);
+                }
+            }
+            opt2_warp(lane, d_ir_arena + o2_off, d_meta[jid].ir_len, d_opt2_scratch + o2_off, opt2_passes, ret_use);
         }
         GPUCC_REJOIN();
     }
