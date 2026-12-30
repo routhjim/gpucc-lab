@@ -40,7 +40,19 @@ NOINL uint64_t shflags(uint64_t a, unsigned n, int64_t d) {
     if (d < 0) r ^= 0x55;     /* must test d, not what the shifts left in EFLAGS */
     return r;
 }
+/* tests of an arithmetic result: the flags of the operation are reused where nothing overwrote them */
+typedef unsigned short Pos;
+NOINL void slide(Pos* p, unsigned n, unsigned wsize) { do { unsigned m = *--p; *p = (Pos)(m >= wsize ? m - wsize : 0); } while (--n); }
+NOINL int cnt40(const unsigned char* s) { int n = 0; while (*s) { if (*s++ & 0x40) n++; } return n; }
+NOINL long zf64(long a, long b) { long d = a - b; if (d) return d * 2; return (a & 7) ? 1 : 0; }
+/* the low half of a 64-bit result is zero while the result is not, and a zero between op and test */
+NOINL int zfhalf(unsigned long a, unsigned long b) { unsigned long d = a - b; int z = 0; if ((unsigned)d) return 1; z += (int)(d >> 40); if (d) return 2 + z; return 3; }
+NOINL int zfclob(int a, int b) { int d = a + b; int k = 0; int e = a * 3; if (d == 0) k = 5; if (e - b) k += 2; return k + (d != 0) + !e; }
 int main(void) {
+    { Pos tab[9] = {0, 1, 100, 300, 301, 65535, 299, 5000, 12}; slide(tab + 9, 9, 300); long h = 0; for (int i = 0; i < 9; i++) h = h * 131 + tab[i]; printf("slide %ld\n", h); }
+    printf("cnt40 %d %d\n", cnt40((const unsigned char*)"Hello, World @ 42 xyz"), cnt40((const unsigned char*)""));
+    printf("zf %ld %ld %ld %d %d %d %d %d %d\n", zf64(5, 5), zf64(8, 8), zf64(9, 2), zfhalf(1ULL << 40, 0), zfhalf(7, 7), zfhalf(9, 2),
+           zfclob(3, -3), zfclob(0, 0), zfclob(4, 12));
     struct TV base[256]; for (int i = 0; i < 256; i++) { base[i].v = i * 1000003L; base[i].tt = (unsigned char)i; }
     long acc = 0;
     for (Instruction i = 1; i < 4000000000u - 77777777u; i += 77777777u) acc += getarg(i, base) + setarg(i, i >> 5);
