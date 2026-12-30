@@ -50,7 +50,7 @@ struct ProfEnt {
     uint64_t key;               // prof_site_key(...)
     uint8_t  heat;              // PROF_HEAT_*
     uint8_t  conf;              // 255 = measured, else confidence of the prediction * 254
-    uint16_t bias;              // PROF_K_IF: share of `taken` in 1/1000; PROF_K_LOOP: 0
+    uint16_t bias;              // PROF_K_IF: share of `taken` in 1/1000; PROF_K_FN: counted events per call (saturating)
     uint32_t val;               // PROF_K_LOOP: average trip count * 16 (saturating); PROF_K_FN: entries (saturating)
 };
 enum ProfHeat : uint8_t {
@@ -79,7 +79,8 @@ struct ProfEnv {
     uint8_t        align_min_trip;  // ... for loops that average at least this many iterations per entry
     uint8_t        inl_cold_toks;   // largest body inlined into, or from, a function that is cold or never ran
     uint8_t        bias_keep;       // an `if` taken at least / at most this share of the time (percent) stays a branch
-    uint8_t        pad[4];
+    uint16_t       inl_heavy;       // a callee that averages at least this many counted events per call is never inlined (0 = off)
+    uint16_t       inl_max_work;    // a callee gets the hot limits only up to this many counted events per call (0 = any)
     char           file[40];    // base name of the TU's source file, NUL padded
 };
 
@@ -101,6 +102,12 @@ __host__ __device__ inline uint64_t prof_fn_key(uint64_t name_hash, uint64_t sal
 // Key of a table entry. The file is not part of it: each TU gets only the entries of its own file.
 __host__ __device__ inline uint64_t prof_site_key(uint64_t name_hash, uint32_t kind, uint32_t line, uint32_t seq) {
     return prof_mix64(name_hash + prof_mix64(((uint64_t)kind << 56) | ((uint64_t)(seq & 255u) << 32) | (uint64_t)line));
+}
+// PROF_USE_INLINE: does the profile make this function worth inlining beyond the default limits? It must
+// rank hot or warm, and a call of it must be short: when one call does thousands of loop iterations the
+// call itself costs nothing, and its loops are better off with the registers of a function of their own.
+__host__ __device__ inline bool prof_inline_hot(const ProfEnv& p, const ProfEnt* pe) {
+    return pe && pe->heat >= PROF_HEAT_WARM && (p.inl_max_work == 0u || pe->bias <= p.inl_max_work);
 }
 __host__ __device__ inline const ProfEnt* prof_find(const ProfEnv& p, uint64_t key) {
     if (!(p.mode & 2u) || p.n == 0u) return nullptr;

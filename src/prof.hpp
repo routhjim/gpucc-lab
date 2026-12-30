@@ -30,6 +30,7 @@ struct ProfHost {
     bool        loaded = false;
     std::vector<ProfRec> recs;           // one per key, measured data preferred over predictions
     std::vector<uint8_t> heat;           // per rec
+    std::vector<uint64_t> fn_work;       // per rec of kind fn: everything counted in the function
     ProfEnt*    d_tab = nullptr;         // device copy of all per-TU tables, one after the other
     size_t      d_cap = 0;
 };
@@ -97,6 +98,7 @@ inline bool prof_load(ProfHost& h) {
     // Hot = the largest ones that together make up 90 % of the total, warm = up to 99 %.
     const size_t n = h.recs.size();
     h.heat.assign(n, PROF_HEAT_NEVER);
+    h.fn_work.assign(n, 0);
     std::unordered_map<std::string, uint64_t> fn_w;
     for (const ProfRec& r : h.recs) fn_w[r.file + ' ' + r.func] += (r.kind == PROF_K_LOOP) ? r.c0 + r.c1 : r.c0;
     for (uint32_t kind = PROF_K_FN; kind <= PROF_K_IF; kind++) {
@@ -106,6 +108,7 @@ inline bool prof_load(ProfHost& h) {
             const ProfRec& r = h.recs[i];
             if (r.kind != kind) continue;
             const uint64_t wt = (kind == PROF_K_FN) ? fn_w[r.file + ' ' + r.func] : (kind == PROF_K_LOOP ? r.c1 : r.c0);
+            if (kind == PROF_K_FN) h.fn_work[i] = wt;
             v.emplace_back(wt, i); total += wt;
         }
         std::sort(v.begin(), v.end(), [](const std::pair<uint64_t, size_t>& a, const std::pair<uint64_t, size_t>& b) {
@@ -150,6 +153,8 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         p.loop_align     = (uint8_t)((la == 16u || la == 32u || la == 64u) ? la : 0u);
         p.align_min_trip = (uint8_t)std::min(prof_env_num("GPUCC_PGO_ALIGN_MIN_TRIP", 4u), 255u);
         p.inl_cold_toks  = (uint8_t)std::min(prof_env_num("GPUCC_PGO_COLD_TOKS", 24u), 255u);
+        p.inl_max_work   = (uint16_t)std::min(prof_env_num("GPUCC_PGO_INLINE_WORK", 64u), 65535u);
+        p.inl_heavy      = (uint16_t)std::min(prof_env_num("GPUCC_PGO_HEAVY", 1024u), 65535u);
         p.bias_keep      = (uint8_t)std::min(std::max(prof_env_num("GPUCC_PGO_BIAS", 95u), 51u), 100u);
         // A prediction is believed only when it is confident enough: "this is hot" from 0.3 on (the cost of
         // being wrong is code size), "this is cold" from 0.9 on (the cost of being wrong is speed).
@@ -162,7 +167,10 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
             e.key  = prof_site_key(prof_name_hash(r.func.data(), (uint32_t)r.func.size()), r.kind, r.line, r.seq);
             e.heat = h.heat[i];
             e.conf = r.measured ? 255 : (uint8_t)(r.conf * 254.0);
-            if (r.kind == PROF_K_FN) e.val = (uint32_t)std::min<uint64_t>(r.c0, 0xFFFFFFFFull);
+            if (r.kind == PROF_K_FN) {
+                e.val  = (uint32_t)std::min<uint64_t>(r.c0, 0xFFFFFFFFull);
+                e.bias = (uint16_t)std::min<uint64_t>(h.fn_work[i] / std::max<uint64_t>(r.c0, 1), 0xFFFFull);
+            }
             else if (r.kind == PROF_K_LOOP) e.val = r.c0 ? (uint32_t)std::min<uint64_t>(r.c1 * 16u / r.c0, 0xFFFFFFFFull) : 0u;
             else e.bias = r.c0 ? (uint16_t)std::min<uint64_t>(r.c1 * 1000u / r.c0, 1000u) : 500;
             all.push_back(e);

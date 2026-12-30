@@ -265,12 +265,22 @@ __host__ __device__ inline const ProfEnt* prof_fn_ent(const TuEnv& env, uint32_t
     if (!(env.prof.mode & 2u) || sid >= env.num_syms) return nullptr;
     return prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
 }
-__host__ __device__ inline uint32_t prof_ir_allow(const TuEnv& env, uint32_t sid) {
+// Callee tokens a hot or warm function (or chunk) of `toks` body tokens may absorb with PROF_USE_INLINE:
+// the knob, but never more than the steepest growth the IR arena is sized for (7 x its own tokens, see
+// exact_ir_need in gpu_run_backend_arch_d). 0: no profile, or the function is not hot.
+__host__ __device__ inline uint32_t prof_fn_budget(const TuEnv& env, uint32_t sid, uint32_t toks) {
     if (!(env.prof.mode & 2u) || !(env.prof.use & PROF_USE_INLINE)) return 0u;
     const ProfEnt* pe = prof_fn_ent(env, sid);
     if (!pe || pe->heat < PROF_HEAT_WARM) return 0u;
-    const uint32_t t = (uint32_t)env.prof.inl_hot_budget * 256u;
-    return (t + (t >> 1) + 64u) * 6u;
+    const uint32_t b = (uint32_t)env.prof.inl_hot_budget * 256u, g = INL5_REL_BASE + 7u * toks;
+    return (g < b) ? g : b;
+}
+// The IR room that budget needs beyond inl5_ir_allow() (which the caller has added already).
+__host__ __device__ inline uint32_t prof_ir_allow(const TuEnv& env, uint32_t sid, uint32_t toks) {
+    const uint32_t t = prof_fn_budget(env, sid, toks);
+    if (t == 0u) return 0u;
+    const uint32_t need = (t + (t >> 1) + 64u) * 6u, have = inl5_ir_allow(env.compile_flags, toks);
+    return (need > have) ? (need - have) : 0u;
 }
 
 // ============================================================

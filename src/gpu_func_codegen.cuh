@@ -455,10 +455,8 @@ struct FuncCompilerT {
         const ProfEnt* pe = prof_fn_ent(*env, func_sym_id);
         if (!pe) return;
         pgo_heat = pe->heat;
-        if ((env->prof.use & PROF_USE_INLINE) && pgo_heat >= PROF_HEAT_WARM) {
-            const uint32_t b = (uint32_t)env->prof.inl_hot_budget * 256u;
-            if (b > inl5_cap) inl5_cap = b;
-        }
+        const uint32_t b = prof_fn_budget(*env, func_sym_id, (cur.end > cur.pos) ? (cur.end - cur.pos) : 0u);
+        if (b > inl5_cap) inl5_cap = b;
     }
     // -fprofile-use, PROF_USE_ALIGN: the alignment code (1 / 2 / 3 = 16 / 32 / 64 bytes) for the head of the
     // loop whose keyword is token `pos`: non-zero when the profile ranks the loop hot and it averages
@@ -487,7 +485,7 @@ struct FuncCompilerT {
         const bool caller_hot = pgo_heat >= PROF_HEAT_WARM;
         if (pgo_heat != 0 && !caller_hot && callee_toks > env->prof.inl_cold_toks) return 1u;
         const ProfEnt* ce = prof_fn_ent(*env, (uint32_t)callee);
-        const bool callee_hot = ce && ce->heat >= PROF_HEAT_WARM;
+        const bool callee_hot = prof_inline_hot(env->prof, ce);
         if (callee_toks > inl5_max_toks(env->compile_flags) && !(caller_hot && callee_hot)) return 1u;
         return (caller_hot && callee_hot) ? 2u : 0u;
     }
