@@ -31,6 +31,36 @@ __global__ void k_compact_func_jobs_c(
     }
 }
 
+// Before the ELF stage: a TU whose data arenas overflowed, or that used a construct gpucc does not
+// implement, gets an error (out.errors) instead of a silently wrong object. These back ends do not
+// grow the arenas and rerun as arch_d does.
+static void abc_check_tu_limits(TuEnv* d_envs, uint32_t num_tus, CompiledObjResult& out) {
+    std::vector<TuEnv> he(num_tus);
+    CUDA_CHECK(cudaMemcpy(he.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
+    bool clamp = false;
+    for (uint32_t t = 0; t < num_tus; t++) {
+        TuEnv& e = he[t];
+        char b[200];
+        if (e.data_size > e.data_cap) {
+            snprintf(b, sizeof(b), "per-file limit exceeded: initialized data (bytes): %u, limit %u (the default back end has no such limit)", e.data_size, e.data_cap);
+            out.errors.push_back({t, b}); e.data_size = e.data_cap; clamp = true;
+        }
+        if (e.rodata_size > e.rodata_cap) {
+            snprintf(b, sizeof(b), "per-file limit exceeded: read-only data (bytes): %u, limit %u (the default back end has no such limit)", e.rodata_size, e.rodata_cap);
+            out.errors.push_back({t, b}); e.rodata_size = e.rodata_cap; clamp = true;
+        }
+        if (e.num_data_relocs >= e.max_data_relocs) {
+            snprintf(b, sizeof(b), "per-file limit exceeded: relocations in initialized data: at least %u, limit %u", e.num_data_relocs, e.max_data_relocs);
+            out.errors.push_back({t, b}); e.num_data_relocs = e.max_data_relocs; clamp = true;
+        }
+        if (e.diag) {
+            snprintf(b, sizeof(b), "unsupported construct (code 0x%x; the default back end names it)", e.diag);
+            out.errors.push_back({t, b});
+        }
+    }
+    if (clamp) CUDA_CHECK(cudaMemcpy(d_envs, he.data(), sizeof(TuEnv) * num_tus, cudaMemcpyHostToDevice));
+}
+
 void gpu_run_backend_arch_c(
     const TokenStreamSoA& ts,
     TuDesc* d_tus, uint32_t num_tus,
@@ -207,6 +237,7 @@ void gpu_run_backend_arch_c(
     CUDA_CHECK(cudaMalloc(&d_sym_map,  (size_t)num_tus * MAX_SYMS_TU * sizeof(uint32_t)));
     CUDA_CHECK(cudaMemset(d_elf_szs, 0, sizeof(uint32_t) * (num_tus + 1)));
 
+    abc_check_tu_limits(d_envs, num_tus, out);
     CUDA_CHECK(cudaEventRecord(ev0));
     k_elf_layout_tus<<<num_tus, 256>>>(d_tus, num_tus, d_envs, d_jobs, total_funcs, ts.d_src, d_elf_out, d_elf_szs);
 
@@ -531,6 +562,7 @@ static void run_arch_ab_common(
     CUDA_CHECK(cudaMalloc(&d_sym_map,  (size_t)num_tus * MAX_SYMS_TU * sizeof(uint32_t)));
     CUDA_CHECK(cudaMemset(d_elf_szs, 0, sizeof(uint32_t) * (num_tus + 1)));
 
+    abc_check_tu_limits(d_envs, num_tus, out);
     CUDA_CHECK(cudaEventRecord(ev0));
     k_elf_layout_tus<<<num_tus, 256>>>(d_tus, num_tus, d_envs, d_raw_jobs, num_tus * MAX_JOBS_TU, ts.d_src, d_elf_out, d_elf_szs);
     size_t tb_e = 0;

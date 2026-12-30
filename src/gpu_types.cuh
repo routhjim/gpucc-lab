@@ -255,7 +255,34 @@ struct TuEnv {
     uint8_t         pack_align;     // active #pragma pack(N) alignment cap (0 = natural)
     uint8_t         pack_sp;        // #pragma pack(push/pop) stack depth
     uint8_t         pack_stk[8];
+    uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
 };
+
+// Conditions under which gpucc cannot produce a correct object for a translation unit. The device
+// code only sets a bit (tu_diag); the back-end driver turns the bits into error messages and a
+// non-zero exit status (tu_diag_text in arch_d.cu). Table overflows are found from the counters.
+enum TuDiag : uint32_t {
+    TUD_FUNC_FAILED   = 1u << 0,   // a function was too large for its IR buffer or the IR arena
+    TUD_FLOAT_INIT    = 1u << 1,   // static initializer: floating expression that could not be evaluated
+    TUD_VECTOR        = 1u << 2,   // __attribute__((vector_size)) types
+    TUD_COMPLEX       = 1u << 3,   // _Complex
+    TUD_LONG_DOUBLE   = 1u << 4,   // long double arithmetic
+    TUD_THREAD_LOCAL  = 1u << 5,   // __thread / _Thread_local
+    TUD_COMPUTED_GOTO = 1u << 6,   // &&label, goto *expr
+    TUD_SYNC_BUILTIN  = 1u << 7,   // __sync_* / __atomic_* builtins
+    TUD_MS_STRUCT     = 1u << 8,   // __attribute__((ms_struct))
+    TUD_VA_ARG_AGG    = 1u << 9,   // va_arg of a struct or union type that is not supported
+    TUD_VLA           = 1u << 10,  // variable-length array use that is not supported
+    TUD_PACKED_BITFIELD = 1u << 11,
+    TUD_INTRINSIC     = 1u << 12,  // SSE/AVX intrinsic (_mm_*) or other compiler builtin without an implementation
+    TUD_TENTATIVE_ARRAY = 1u << 13,
+    TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
+};
+
+__device__ __forceinline__ void tu_diag(TuEnv& env, uint32_t bit) {
+    if (env.single_threaded) env.diag |= bit;
+    else if (!(env.diag & bit)) atomicOr(&env.diag, bit);
+}
 
 // ============================================================
 // Type Pool & C99 Type Rule Helpers (__device__)
@@ -730,28 +757,32 @@ __device__ inline uint32_t tu_add_tag(TuEnv& env, const SymRec& rec)
     return rec.type_id;
 }
 
+static constexpr uint32_t TU_ARENA_SAT = 0xFFFFFF00u;   // arena sizes saturate here instead of wrapping
 // Allocate aligned bytes in TU's .rodata / .data / .bss (aligns BOTH start offset AND size!)
 __device__ inline uint32_t tu_alloc_aligned(uint32_t* size_ptr, uint32_t cap, uint32_t bytes, uint32_t align, bool single_threaded) {
     if (align == 0) align = 1u;
     uint32_t padded = (bytes + align - 1u) & ~(align - 1u);
     if (padded == 0) padded = align;
+    // A request that does not fit still advances the size (saturating), so that afterwards
+    // size > cap says "overflowed" and the size is what the TU needs: the back-end driver then
+    // reruns the wave with a larger arena for this TU instead of emitting overlapping objects.
     if (single_threaded) {
-        uint32_t off = (*size_ptr + align - 1u) & ~(align - 1u);
-        if (off + padded > cap) return 0;
-        *size_ptr = off + padded;
-        return off;
+        uint64_t off = ((uint64_t)*size_ptr + align - 1u) & ~(uint64_t)(align - 1u);
+        uint64_t nxt = off + padded;
+        *size_ptr = (nxt > TU_ARENA_SAT) ? TU_ARENA_SAT : (uint32_t)nxt;
+        return (nxt > cap) ? 0u : (uint32_t)off;
     }
     if (align <= 1u) {
         uint32_t off = atomicAdd(size_ptr, padded);
-        return (off + padded <= cap) ? off : 0;
+        return ((uint64_t)off + padded <= cap) ? off : 0;
     }
     uint32_t old = *size_ptr;
     while (true) {
-        uint32_t off = (old + align - 1u) & ~(align - 1u);
-        uint32_t nxt = off + padded;
-        if (nxt > cap) return 0;
-        uint32_t prev = atomicCAS(size_ptr, old, nxt);
-        if (prev == old) return off;
+        uint64_t off = ((uint64_t)old + align - 1u) & ~(uint64_t)(align - 1u);
+        uint64_t nxt = off + padded;
+        uint32_t nxt32 = (nxt > TU_ARENA_SAT) ? TU_ARENA_SAT : (uint32_t)nxt;
+        uint32_t prev = atomicCAS(size_ptr, old, nxt32);
+        if (prev == old) return (nxt > cap) ? 0u : (uint32_t)off;
         old = prev;
     }
 }
@@ -774,6 +805,27 @@ __device__ inline uint32_t tu_alloc_asm_text(TuEnv& env, uint32_t bytes) {
                                        : atomicAdd(&env.asm_text_used, bytes);
     if (off + bytes > env.asm_text_cap) return UINT32_MAX;
     return off;
+}
+
+// Record one file-scope asm statement whose decoded text is asm_text[aoff .. aoff+w) (ends in '\n',
+// followed by a NUL). TuEnv has 64 slots; further statements are appended to the last slot's text,
+// which works because consecutive statements are adjacent in asm_text. If they are not, the TU gets
+// an error instead of losing the statement (the kernel's drivers/pci/quirks.c has 700 of them).
+__device__ inline void tu_add_top_asm(TuEnv& env, uint32_t aoff, uint32_t w) {
+    if (env.num_top_asms < 64u) {
+        uint32_t ti = env.num_top_asms++;
+        env.top_asm_offs[ti] = aoff;
+        env.top_asm_lens[ti] = w;
+    } else {
+        uint32_t lo = env.top_asm_offs[63], ll = env.top_asm_lens[63];
+        if (lo + ll + 1u == aoff) {
+            env.asm_text[lo + ll] = '\n';            // the NUL between the two texts
+            env.top_asm_lens[63] = (aoff + w) - lo;
+        } else {
+            tu_diag(env, TUD_TOP_ASM);
+        }
+    }
+    env.has_real_asm = 1;
 }
 
 __device__ inline uint32_t tu_alloc_synth(TuEnv& env, uint32_t bytes) {

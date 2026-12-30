@@ -121,6 +121,9 @@ struct CompiledObjResult {
     std::function<void(uint8_t*& pinned_buf, size_t& pinned_cap)> ensure_pinned_ready;
     // Optional wave-overlapped async finalizer (runs hybrid in-process + Mini-GAS + ELF64 merge + disk/archive write!)
     std::function<bool(const OutputSink&, bool /*append_archive*/)> async_finalize_and_write;
+    // Compile errors: (index of the TU in the wave, or UINT32_MAX for the whole wave; message).
+    // The objects of the TUs named here are wrong and must not be kept.
+    std::vector<std::pair<uint32_t, std::string>> errors;
 };
 
 struct GpuPchContext {

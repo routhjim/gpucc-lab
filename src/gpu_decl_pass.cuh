@@ -5154,7 +5154,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         }
                         cur.pos++;
                     }
-                    if (dec_len > 0 && env.num_top_asms < 64) {
+                    if (dec_len > 0) {
                         uint32_t aoff = tu_alloc_asm_text(env, dec_len + 2);
                         if (aoff != UINT32_MAX) {
                             cur.pos = a_s;
@@ -5174,10 +5174,9 @@ __device__ inline void run_tu_decl_pass_dev(
                             env.asm_text[aoff + w] = '\0';
                             if (!try_emit_export_symbol_dev(env, ts.d_src, env.asm_text + aoff, w) &&
                                 !try_emit_initcall_dev(env, ts.d_src, env.asm_text + aoff, w)) {
-                                uint32_t ti = env.num_top_asms++;
-                                env.top_asm_offs[ti] = aoff;
-                                env.top_asm_lens[ti] = w;
-                                env.has_real_asm = 1;
+                                tu_add_top_asm(env, aoff, w);
+                            } else if (env.single_threaded && env.asm_text_used == aoff + dec_len + 2u) {
+                                env.asm_text_used = aoff;   // handled natively: give the text back (keeps top-level asm adjacent)
                             }
                         }
                     }
@@ -7661,30 +7660,11 @@ __device__ inline void exec_top_asm_fast_dev(
     const TokenStreamSoA& ts, TuEnv& env, uint32_t first_str, uint32_t after_last_str)
 {
     if (!env.asm_text || first_str >= after_last_str) return;
-    // If we already hit the 64 top_asm cap, peek ONLY at the first 48 bytes to see if it's `.export_symbol` or `.initcall`!
-    bool at_cap = (env.num_top_asms >= 64u);
-    if (at_cap) {
-        bool maybe_special = false;
-        uint32_t lim_t = (first_str + 2u < after_last_str) ? (first_str + 2u) : after_last_str;
-        for (uint32_t t = first_str; t < lim_t && !maybe_special; t++) {
-            const char* s = ts.d_src + __ldg(ts.d_off + t);
-            uint32_t l = __ldg(ts.d_len + t);
-            uint32_t e = (l > 0u) ? (l - 1u) : 0u;
-            uint32_t check_e = (e < 48u) ? e : 48u;
-            for (uint32_t i = 1u; i + 8u <= check_e; i++) {
-                if (s[i] == '.' && (dev_streq_cstr(s + i, 9u, ".initcall") ||
-                                    (i + 14u <= check_e && dev_streq_cstr(s + i, 14u, ".export_symbol")))) {
-                    maybe_special = true; break;
-                }
-            }
-        }
-        if (!maybe_special) return;
-    }
-
     // Single-pass decode directly into scratch tail `env.asm_text + env.asm_text_used`!
     uint32_t aoff = env.asm_text_used;
     uint32_t cap  = env.asm_text_cap;
-    if (aoff + 4u >= cap) return;
+    // (no room: asm_text_used past the cap makes the driver report it instead of dropping the statement)
+    if (aoff + 4u >= cap) { env.asm_text_used = cap + 1u; return; }
     uint32_t w = 0u;
     for (uint32_t t = first_str; t < after_last_str; t++) {
         const char* s = ts.d_src + __ldg(ts.d_off + t);
@@ -7693,7 +7673,7 @@ __device__ inline void exec_top_asm_fast_dev(
         uint32_t e = (l > 0u) ? (l - 1u) : 0u;
         while (i < e) {
             int ch = (s[i] == '\\') ? (i++, decode_escape_char(s, i, e)) : (unsigned char)s[i++];
-            if (aoff + w + 2u >= cap) return;
+            if (aoff + w + 2u >= cap) { env.asm_text_used = cap + 1u; return; }
             env.asm_text[aoff + w++] = (char)ch;
         }
     }
@@ -7709,13 +7689,8 @@ __device__ inline void exec_top_asm_fast_dev(
         if (try_emit_export_symbol_dev(env, ts.d_src, buf, w)) return;
         if (try_emit_initcall_dev(env, ts.d_src, buf, w)) return;
     }
-    if (!at_cap) {
-        env.asm_text_used = aoff + w + 1u;
-        uint32_t ti = env.num_top_asms++;
-        env.top_asm_offs[ti] = aoff;
-        env.top_asm_lens[ti] = w;
-        env.has_real_asm = 1;
-    }
+    env.asm_text_used = aoff + w + 1u;
+    tu_add_top_asm(env, aoff, w);
 }
 
 // Inline fast `[__extension__] typedef <simple_type> [*] IDENT;` executor (lane 0)!
@@ -10395,7 +10370,9 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                         } else {
                             uint32_t padded = (ws.st_sz + ws.st_al - 1u) & ~(ws.st_al - 1u);
                             if (padded == 0) padded = ws.st_al;
-                            if (ws.st_doff + padded <= env.data_cap) env.data_size = ws.st_doff + padded;
+                            // (past the cap too: data_size > data_cap is how the driver learns the need)
+                            uint64_t dend = (uint64_t)ws.st_doff + padded;
+                            env.data_size = (dend > TU_ARENA_SAT) ? TU_ARENA_SAT : (uint32_t)dend;
                         }
                     }
                     cur.pos = ws.st_rbrace + 1u;

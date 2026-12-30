@@ -54,6 +54,13 @@ for f in tests/hip/correct/*.c; do
   gcc -O1 -w $f -o $W/$t.gcc -lm -pthread && timeout 60 $G -c $f -o $W/$t.o >/dev/null 2>&1 && gcc $W/$t.o -o $W/$t.gpu -lm -pthread 2>/dev/null
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc 2>&1; echo "exit $?")" = "$(timeout 20 $W/$t.gpu 2>&1; echo "exit $?")" ] && ok "$t" || bad "$t"
 done
+# What gpucc cannot compile correctly it must refuse (tests/hip/correct/errors/*.c): non-zero exit, a
+# message naming the file and the reason given on the test's first line, and no object left behind.
+for f in tests/hip/correct/errors/*.c; do
+  t=e_$(basename $f .c); want=$(head -1 $f | sed -n 's|^// ERROR: ||p')
+  timeout 60 $G -c $f -o $W/$t.o >$W/$t.log 2>&1; rc=$?
+  [ $rc != 0 ] && [ $rc != 124 ] && [ ! -e $W/$t.o ] && grep -q "gpucc: error: $f: .*$want" $W/$t.log && ok "$t" || bad "$t"
+done
 # Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
