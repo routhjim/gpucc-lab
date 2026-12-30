@@ -566,6 +566,8 @@ struct FuncCompilerT {
             out_f = fe.field; out_ex = fe.extra_off; return true;
         }
         if (tu_find_field(*env, cur.ts->d_src, agg_tid, h, nm, nl, out_f, out_ex)) {
+            // A packed bit-field wider than one access unit can reach (see the struct layout).
+            if (out_f.pad & 2) tu_diag(*env, TUD_PACKED_BITFIELD);
             fe.agg_tid = agg_tid; fe.name_len = nl; fe.extra_off = out_ex; fe.pad = cache_epoch; fe.name_hash = h; fe.field = out_f;
             return true;
         }

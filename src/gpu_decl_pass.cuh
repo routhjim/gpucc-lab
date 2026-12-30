@@ -2299,7 +2299,8 @@ __device__ inline bool layout_struct_fields_dev(
         if (field_align_ov > fal) fal = field_align_ov;
         if (pack_align > 0 && fal > pack_align) fal = pack_align;
         uint32_t fsz = ft.size;
-        if (fal > max_align) max_align = fal;
+        // (an unnamed bit-field, `int : 3` or `int : 0`, does not raise the alignment of the struct)
+        if (fal > max_align && !(f.bit_width != 0 && f.name_len == 0)) max_align = fal;
 
         if (is_union) {
             f.offset = 0;
@@ -2310,17 +2311,39 @@ __device__ inline bool layout_struct_fields_dev(
             if (f.bit_width != 0) {
                 uint32_t unit_bits = (fsz > 0 ? fsz : 4) * 8;
                 if (f.bit_width == 255) {
+                    // `type : 0` ends the current unit: the next field starts at a multiple of the type's
+                    // natural alignment, also under #pragma pack / packed (as GCC does).
+                    uint32_t zal = ft.align ? ft.align : 1;
                     if (cur_bit > 0) { cur_off += (cur_bit + 7) / 8; cur_bit = 0; }
-                    cur_off = (cur_off + fal - 1) & ~(fal - 1);
+                    cur_off = (cur_off + zal - 1) & ~(zal - 1);
                     f.offset = cur_off; f.bit_offset = 0; f.bit_width = 0;
                 } else {
                     uint32_t bw = f.bit_width;
                     uint32_t total_bit = cur_off * 8 + cur_bit;
-                    uint32_t unit_start_bit = (total_bit / unit_bits) * unit_bits;
-                    if (!packed && pack_align != 1 && (total_bit + bw > unit_start_bit + unit_bits)) {
-                        total_bit = unit_start_bit + unit_bits;
+                    // A bit-field is read and written through one object of its declared type ("unit").
+                    // GCC's layout: normally the field must lie inside a naturally aligned unit and starts
+                    // at the next one if it does not fit after the previous field. While a #pragma pack
+                    // is in effect (any value), and with __attribute__((packed)), fields simply follow
+                    // each other bit by bit.
+                    bool contiguous = field_packed || pack_align > 0;
+                    uint32_t base_bit = (total_bit / unit_bits) * unit_bits;
+                    if (total_bit + bw > base_bit + unit_bits) {
+                        if (!contiguous) {
+                            total_bit = base_bit + unit_bits;
+                            base_bit = total_bit;
+                        } else {
+                            base_bit = total_bit & ~7u;      // a unit starting at the field's first byte
+                            // Spanning more bytes than the type has cannot be accessed as one unit:
+                            // any use of the field is then reported (FieldRec::pad bit 1).
+                            if (total_bit + bw > base_bit + unit_bits) {
+                                // A char-sized field across two bytes: use a 16-bit unit of the same
+                                // signedness (it promotes to int just the same).
+                                if (unit_bits == 8u && (ft.kind == TY_I8 || ft.kind == TY_U8)) f.type_id = (ft.kind == TY_U8) ? TID_U16 : TID_I16;
+                                else f.pad = 2;
+                            }
+                        }
                     }
-                    uint32_t base_byte = (total_bit / unit_bits) * (unit_bits / 8);
+                    uint32_t base_byte = base_bit / 8u;
                     f.offset = base_byte;
                     f.bit_offset = (uint8_t)(total_bit - base_byte * 8);
                     total_bit += bw;
@@ -4779,6 +4802,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
                 if (fidx < t.members_count) {
                     const FieldRec& f = env.fields[t.members_start + fidx];
                     if (f.bit_width > 0) {
+                        if (f.pad & 2) tu_diag(env, TUD_PACKED_BITFIELD);
                         GlobalInitVal v = eval_global_scalar_init(cur, env, depth + 1, ltabs);
                         uint64_t mask = (f.bit_width >= 64) ? ~0ULL : ((1ULL << f.bit_width) - 1ULL);
                         uint64_t bits = ((uint64_t)v.ival & mask) << f.bit_offset;

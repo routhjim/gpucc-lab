@@ -5436,7 +5436,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_MS_STRUCT,     "unsupported: __attribute__((ms_struct)) layout" },
         { TUD_VA_ARG_AGG,    "unsupported: va_arg of this struct or union type" },
         { TUD_VLA,           "unsupported: this use of a variable-length array" },
-        { TUD_PACKED_BITFIELD, "unsupported: this bit-field layout" },
+        { TUD_PACKED_BITFIELD, "unsupported: a packed bit-field that spans more bytes than its type has" },
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
         { TUD_TENTATIVE_ARRAY, "unsupported: this redeclaration of an array" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },

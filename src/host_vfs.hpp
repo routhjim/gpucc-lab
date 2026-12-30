@@ -529,6 +529,13 @@ struct HostVfsBuilder {
                     // TU redefines pr_fmt at its own epoch after PCH state, NEVER changes header ABI/types!)
                     const char* m = p + 6;
                     while (m < le && (*m == ' ' || *m == '\t' || *m == '\r')) m++;
+                    // `#define __attribute__(x)` (glibc's <sys/cdefs.h> and many programs do this when
+                    // __GNUC__ is not defined, as here) would silently remove packed, aligned, section,
+                    // ... from everything that follows. gpucc implements attributes: drop the directive.
+                    if (m + 14 <= le && memcmp(m, "__attribute__", 13) == 0 && m[13] == '(' && le[-1] != '\\') {
+                        for (char* z = const_cast<char*>(hp); z < le; z++) *z = ' ';
+                        return;
+                    }
                     bool is_pr_fmt = (m + 6 <= le && memcmp(m, "pr_fmt", 6) == 0 &&
                                       (m + 6 == le || m[6] == '(' || m[6] == ' ' || m[6] == '\t' || m[6] == '\r'));
                     if (!is_pr_fmt) seen_def = true;
