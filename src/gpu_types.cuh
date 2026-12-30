@@ -232,6 +232,7 @@ struct TuEnv {
     uint32_t      single_threaded;
     uint32_t      sym_hash_ro;    // 1 during parallel Phase 3B (sym_hash is immutable -> L1D-cached non-volatile reads!)
     uint32_t      compile_flags;
+    uint32_t      place;          // gpucc_place_knobs(): function alignment / pad (0 = defaults)
 
     // Arbitrary ELF custom sections (__attribute__((section("..."))))
     CustomSecRec*   custom_secs;

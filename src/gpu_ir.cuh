@@ -1344,7 +1344,8 @@ __device__ inline void lower_x86_warp(
     uint32_t code_arena_cap,
     RelocRec* __restrict__ d_reloc_arena,
     uint32_t* __restrict__ d_reloc_bump,
-    uint32_t reloc_arena_cap)
+    uint32_t reloc_arena_cap,
+    uint32_t place)
 {
     FuncJob& fj = d_jobs[jid];
     if (fj.func_flags & 512u) return; // FJ_ICF_DUP: receives code/reloc from canonical in k_icf_scatter_code!
@@ -1357,9 +1358,34 @@ __device__ inline void lower_x86_warp(
     const IrOp* ops = d_ir_arena + fm.ir_off;
     uint32_t* ir_pos = d_ir_to_byte + fm.ir_off;
 
+    // GPUCC_LOOP_ALIGN (gpucc_place_knobs; off by default): pad every loop head, i.e. every target of a
+    // backward jump, to `la` bytes. The padding depends on the byte position, so lane 0 lowers the whole
+    // function. Until the emit pass overwrites it, ir_pos[i] != 0 marks op i as a loop head and is the
+    // number of ops up to and including the nearest backward jump to it.
+    const uint32_t la = (place >> 16) & 255u, la_bias = place & 255u;
+    if (la) {
+        for (uint32_t i = lane; i < n; i += 32u) ir_pos[i] = 0xFFFFFFFFu;
+        __syncwarp();
+        for (uint32_t i = lane; i < n; i += 32u) {
+            uint8_t op = ops[i].op;
+            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
+        }
+        __syncwarp();
+        for (uint32_t i = lane; i < n; i += 32u) if (ir_pos[i] == 0xFFFFFFFFu) ir_pos[i] = 0u;
+        __syncwarp();
+    }
+    // Bytes of padding in front of loop head i when the assembler stands at byte `pos`.
+    auto loop_pad = [&](uint32_t i, uint32_t pos) -> uint32_t {
+        uint32_t at = pos + la_bias;
+        if (la != 1u) return (0u - at) & (la - 1u);
+        X64Asm lz{nullptr, 0, 0, nullptr, 0, 0, false};   // "fit": size the loop body
+        for (uint32_t k = i; k < i + ir_pos[i] && lz.pos <= 64u; k++) emit_one_ir_op(ops[k], fm, lz);
+        return (lz.pos <= 64u && (at & 63u) + lz.pos > 64u) ? ((0u - at) & 63u) : 0u;
+    };
+
     // Unified 32-lane Warp-Cooperative Lowering (for n < 128 only lane 0 does work; eliminates 3rd switch copy!)
     uint32_t c_s = 0u, c_e = 0u;
-    if (n < 128u) {
+    if (n < 128u || la) {
         if (lane == 0u) { c_s = 0u; c_e = n; }
     } else {
         uint32_t chunk = (n + 31u) >> 5;
@@ -1369,7 +1395,10 @@ __device__ inline void lower_x86_warp(
 
     // Pass 1A: Zero-write exact sizing per chunk
     X64Asm sizer{nullptr, 0, 0, nullptr, 0, 0, false};
-    for (uint32_t i = c_s; i < c_e; i++) emit_one_ir_op(ops[i], fm, sizer);
+    for (uint32_t i = c_s; i < c_e; i++) {
+        if (la && ir_pos[i]) sizer.pos += loop_pad(i, sizer.pos);
+        emit_one_ir_op(ops[i], fm, sizer);
+    }
     uint32_t my_cb = sizer.pos;
     uint32_t my_rc = sizer.num_relocs;
 
@@ -1400,6 +1429,17 @@ __device__ inline void lower_x86_warp(
     // Pass 1B: Parallel emit into exact disjoint slices!
     X64Asm a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
     for (uint32_t i = c_s; i < c_e; i++) {
+        if (la && ir_pos[i]) {
+            // multi-byte NOPs, at most 8 bytes each
+            for (uint32_t k = loop_pad(i, a.pos); k != 0u; ) {
+                uint32_t c = k > 8u ? 8u : k; k -= c;
+                if (c <= 2u) { if (c == 2u) a.emit8(0x66); a.emit8(0x90); continue; }
+                if (c == 6u) { a.emit8(0x66); c = 5u; }
+                a.emit8(0x0F); a.emit8(0x1F);
+                a.emit8(c == 3u ? 0x00 : c == 4u ? 0x40 : c == 5u ? 0x44 : c == 7u ? 0x80 : 0x84);
+                for (uint32_t z = 3u; z < c; z++) a.emit8(0x00);
+            }
+        }
         ir_pos[i] = a.pos;
         emit_one_ir_op(ops[i], fm, a);
     }
@@ -1444,7 +1484,8 @@ __global__ void k_arch_d_lower_x86(
     uint32_t code_arena_cap,
     RelocRec* __restrict__ d_reloc_arena,
     uint32_t* __restrict__ d_reloc_bump,
-    uint32_t reloc_arena_cap)
+    uint32_t reloc_arena_cap,
+    uint32_t place)
 {
     uint32_t lane = threadIdx.x & 31u;
     while (true) {
@@ -1455,7 +1496,7 @@ __global__ void k_arch_d_lower_x86(
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
         lower_x86_warp(jid, lane, d_jobs, d_ir_arena, d_meta, d_ir_to_byte,
                        d_code_arena, d_code_bump, code_arena_cap,
-                       d_reloc_arena, d_reloc_bump, reloc_arena_cap);
+                       d_reloc_arena, d_reloc_bump, reloc_arena_cap, place);
         GPUCC_REJOIN();  // AMD: all lanes must re-join before the next pass reads lane 0's slot
     }
 }
