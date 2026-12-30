@@ -47,6 +47,13 @@ if [ -d $B/sqlite-amalgamation-3470200 ]; then
   timeout 120 $W/sql_gcc :memory: < tests/hip/sqlite_mix.sql >$W/sql.gcc.out 2>&1; timeout 120 $W/sql_gpu :memory: < tests/hip/sqlite_mix.sql >$W/sql.gpu.out 2>&1
   cmp -s $W/sql.gcc.out $W/sql.gpu.out && ok sqlite || bad sqlite
 fi
+# Reduced wrong-code cases that were fixed (tests/hip/correct/*.c): stdout and exit code must equal
+# those of the gcc build.
+for f in tests/hip/correct/*.c; do
+  t=c_$(basename $f .c)
+  gcc -O1 -w $f -o $W/$t.gcc -lm -pthread && timeout 60 $G -c $f -o $W/$t.o >/dev/null 2>&1 && gcc $W/$t.o -o $W/$t.gpu -lm -pthread 2>/dev/null
+  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc 2>&1; echo "exit $?")" = "$(timeout 20 $W/$t.gpu 2>&1; echo "exit $?")" ] && ok "$t" || bad "$t"
+done
 # Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"

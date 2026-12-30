@@ -3767,9 +3767,10 @@ struct FuncCompilerT {
             ExprVal v = gen_unary(depth + 1);
             uint32_t dt = ty_decay(*env, v.type_id);
             if (ty_is_float(env->types[dt])) {
-                a.pxor_xx(XMM1, XMM1);
-                if (env->types[dt].kind == TY_F32) { a.subss(XMM1, XMM0); a.movss_rr(XMM0, XMM1); }
-                else { a.subsd(XMM1, XMM0); a.movsd_rr(XMM0, XMM1); }
+                // Negation flips the sign bit (0 - x would turn -x into +0.0 for x == 0.0).
+                if (env->types[dt].kind == TY_F32) { a.mov_ri32(RAX, 0x80000000u); a.movd_xr(XMM1, RAX); }
+                else { a.mov_ri64(RAX, 0x8000000000000000ULL); a.movq_xr(XMM1, RAX); }
+                a.pxor_xx(XMM0, XMM1);
             } else {
                 uint32_t pt = ty_int_promote(*env, dt);
                 emit_cast(dt, pt);
@@ -8443,6 +8444,15 @@ struct FuncCompilerT {
                     a.patch_branch(gp.jmp_disp_at, lr.code_pos);
                     break;
                 }
+            }
+        }
+
+        // C99 5.1.2.2.3: reaching the closing brace of main returns 0 (return statements jump past this).
+        {
+            const SymRec& ms = env->syms[func_sym_id];
+            if (ms.name_len == 4u && ty_is_int(env->types[ret_tid])) {
+                const char* mn = tu_str_ptr(*env, cur.ts->d_src, ms.name_off);
+                if (mn[0] == 'm' && mn[1] == 'a' && mn[2] == 'i' && mn[3] == 'n') a.mov_ri32(RAX, 0);
             }
         }
 

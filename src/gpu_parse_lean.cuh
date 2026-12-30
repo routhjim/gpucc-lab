@@ -1605,6 +1605,13 @@ struct LeanCompiler {
             a.patch_branch(wb->goto_ir[g], tgt);
         }
 
+        {   // main returns 0 when it reaches its closing brace (C99 5.1.2.2.3)
+            const SymRec& ms = env->syms[func_sym_id];
+            if (ms.name_len == 4u) {
+                const char* mn = tu_str_ptr(*env, wave_src, ms.name_off);
+                if (mn[0] == 'm' && mn[1] == 'a' && mn[2] == 'i' && mn[3] == 'n') a.mov_ri32(RAX, 0);
+            }
+        }
         uint32_t epil = a.pos;
         for (uint32_t i = 0; i < nret; i++) a.patch_branch(wb->ret_p[i], epil);
         a.leave();
