@@ -856,19 +856,26 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
     opt2_run(sy, lane, ops, n, L, P, passes);
 }
 
-// The functions k_arch_d_opt_regalloc set aside as too long for one warp:
-// d_big[0] = how many, then {ir_off, ir_len} of each. One block per function.
+// Control words shared by the opt2 kernels (see k_opt2_measure and k_arch_d_opt_regalloc).
+#define O2C_MAX_LEN  0u   // longest function of the batch, in IR ops
+#define O2C_SUM_LEN  1u   // IR ops of all functions together: the size of the O2Pre buffer
+#define O2C_PRE_BUMP 2u   // O2Pre records handed out so far
+#define O2C_BIG_CNT  3u   // functions set aside for k_opt2_big (may exceed O2_BIG_CAP)
+#define O2C_LIST     4u   // {ir_off, ir_len, pre_off} of each function set aside
+
 #define O2_BIG_THREADS 1024
 #define O2_BIG_MIN 2048u         // never set aside a function shorter than this
 #define O2_BIG_CAP 256u          // room in the list; functions beyond it stay in the main kernel
 #define O2_BIG_BATCH_DIV 3480u   // set aside only if the longest function has >= (reserved IR ops) / this
-__global__ void k_opt2_big(const uint32_t* __restrict__ d_big, IrOp* __restrict__ d_ir_arena,
+// One block per function set aside as too long for one warp, one warp per chunk.
+__global__ void k_opt2_big(const uint32_t* __restrict__ d_list, IrOp* __restrict__ d_ir_arena,
                            uint32_t* __restrict__ d_opt2_scratch, O2Pre* __restrict__ d_opt2_pre, uint32_t passes) {
     __shared__ uint32_t s_f[3];
     if (threadIdx.x & 31u) return;
-    const uint32_t off = d_big[1u + 2u * blockIdx.x], len = d_big[2u + 2u * blockIdx.x];
+    const uint32_t* e = d_list + 3u * blockIdx.x;
+    const uint32_t off = e[0], len = e[1], pre_off = e[2];
     if (threadIdx.x == 0u) { s_f[0] = 0u; s_f[1] = 0u; s_f[2] = 0u; }
     __syncthreads();
     O2SyncBlock sy{s_f, 0u, threadIdx.x == 0u};
-    opt2_run(sy, threadIdx.x >> 5, d_ir_arena + off, len, d_opt2_scratch + off, d_opt2_pre + off, passes);
+    opt2_run(sy, threadIdx.x >> 5, d_ir_arena + off, len, d_opt2_scratch + off, d_opt2_pre + pre_off, passes);
 }
