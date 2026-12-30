@@ -634,6 +634,8 @@ struct FuncCompilerT {
             out_f = fe.field; out_ex = fe.extra_off; return true;
         }
         if (tu_find_field(*env, cur.ts->d_src, agg_tid, h, nm, nl, out_f, out_ex)) {
+            // A packed bit-field wider than one access unit can reach (see the struct layout).
+            if (out_f.pad & 2) tu_diag(*env, TUD_PACKED_BITFIELD);
             fe.agg_tid = agg_tid; fe.name_len = nl; fe.extra_off = out_ex; fe.pad = cache_epoch; fe.name_hash = h; fe.field = out_f;
             return true;
         }
@@ -1524,6 +1526,13 @@ struct FuncCompilerT {
 
     // Check if a dead-branch token range contains a C statement label (`ident:`) that a `goto` might target
     // (e.g. Linux 6.12 `scoped_guard`: `if (0) { __UNIQUE_ID_label: break; } else { ... }`)!
+    __device__ __noinline__ bool inl5_arg_has_arith(uint32_t s, uint32_t e) const {
+        for (uint32_t p = s; p < e; p++) {
+            const uint8_t k = cur.kinds[p];
+            if (k == TK_PLUS || k == TK_MINUS || k == TK_LBRACK) return true;
+        }
+        return false;
+    }
     __device__ __noinline__ bool range_has_label(uint32_t s, uint32_t e) const {
         int pd = 0;
         for (uint32_t p = s; p + 1 < e; p++) {
@@ -2044,6 +2053,28 @@ struct FuncCompilerT {
             }
         }
 
+        // `(&sym)->field...` and `(ptr)->field...` (the kernel's static_branch_likely(&key) passes
+        // `&(&key)->key`): continue at the identifier; the `) ->` after it then reads as a `.`.
+        uint32_t arrow_at = UINT32_MAX;     // position of that `->`
+        bool arrow_amp = false;             // the parenthesized operand was `&sym`
+        if (p + 3 < e && cur.kinds[p] == TK_LPAREN) {
+            uint32_t q = p + 1;
+            while (q < e && cur.kinds[q] == TK_LPAREN) q++;
+            uint32_t depth_p = q - p;
+            bool amp = (q < e && cur.kinds[q] == TK_AMP);
+            uint32_t id = amp ? q + 1 : q;
+            if (id < e && cur.kinds[id] == TK_IDENT) {
+                uint32_t r = id + 1, got = 0;
+                while (r < e && cur.kinds[r] == TK_RPAREN && got < depth_p) { r++; got++; }
+                if (got == depth_p && r + 1 < e && cur.kinds[r] == TK_ARROW && cur.kinds[r + 1] == TK_IDENT) {
+                    arrow_at = r; arrow_amp = amp; p = id;
+                }
+            }
+        }
+        if (arrow_at == UINT32_MAX && p + 2 < e && cur.kinds[p] == TK_IDENT && cur.kinds[p + 1] == TK_ARROW && cur.kinds[p + 2] == TK_IDENT) {
+            arrow_at = p + 1;               // `ptr->field` with a local pointer whose target is known
+        }
+
         if (p < e && cur.kinds[p] == TK_IDENT) {
             uint64_t h = cur.vals[p];
             const char* nm = cur.src + cur.offs[p];
@@ -2065,12 +2096,22 @@ struct FuncCompilerT {
             } else {
                 sid = tu_find_sym(*env, cur.src, env->sym_hash, h, nm, nl);
             }
+            // `(x)->f` needs x to be a pointer whose target is known: `&sym`, or a local known to hold one.
+            if (arrow_at != UINT32_MAX && !arrow_amp && !from_known_ptr) return false;
             if (sid >= 0 && (env->syms[sid].kind == SYM_VAR || env->syms[sid].kind == SYM_FUNC)) {
                 uint32_t ctid = env->syms[sid].type_id;
                 p++;
+                if (arrow_at != UINT32_MAX) {
+                    p = arrow_at;
+                    // through a known pointer the field belongs to the pointed-to type
+                    if (!arrow_amp && li >= 0) {
+                        uint32_t ltid = sc->locals[li].type_id;
+                        if (ltid < env->max_types && env->types[ltid].kind == TY_PTR) ctid = env->types[ltid].base;
+                    }
+                }
                 // Follow `.field` and `[const_idx]`!
                 while (p < e) {
-                    if (cur.kinds[p] == TK_DOT && p + 1 < e && cur.kinds[p + 1] == TK_IDENT) {
+                    if ((cur.kinds[p] == TK_DOT || p == arrow_at) && p + 1 < e && cur.kinds[p + 1] == TK_IDENT) {
                         FieldRec f{}; uint32_t ex = 0;
                         if (tu_find_field(*env, cur.src, ctid, cur.vals[p + 1], cur.src + cur.offs[p + 1], cur.lens[p + 1], f, ex)) {
                             out_add += (int64_t)(f.offset + ex);
@@ -2220,7 +2261,10 @@ struct FuncCompilerT {
                             emit_store(pr.type_id, RBP, pslot[i]);
                             pknown[i] = 1;
                             pcval[i] = cv;
-                        } else if (!ty_is_agg(pt) && hs.is_inline_asm != 5 &&   // (its `sym + n` is in bytes: wrong for `array + n`)
+                        } else if (!ty_is_agg(pt) &&
+                                   // (its `sym + n` is in bytes: wrong for `array + n`, so a plain helper only
+                                   // takes this path for an argument without arithmetic, e.g. `&obj.member`)
+                                   (hs.is_inline_asm != 5 || !inl5_arg_has_arith(arg_s[i], arg_e[i])) &&
                                    try_extract_global_sym_expr(arg_s[i], arg_e[i], false, gsid, gadd)) {
                             emit_sym_addr(RAX, gsid);
                             if (gadd != 0) a.add_ri64(RAX, (int32_t)gadd);
@@ -2408,6 +2452,26 @@ struct FuncCompilerT {
     // ---- Expression Parser & Codegen (Precedence Climbing!) ----
     // Emit function call! `fn_val` has either callee function type or fn-ptr type;
     // If `direct_sym >= 0`, emit direct `call sym@PLT`, else callee addr is pushed on stack!
+    // long double is computed in double precision and stored as a double in its 16-byte slot. That is
+    // self-consistent inside one file but not what the C library expects: passing one through `...`
+    // (printf("%Lf")), or to / from a function this file does not define (strtold, sinl, powl, ...),
+    // would silently give wrong values, so it is an error. (That also refuses calls between two
+    // gpucc-compiled files, which would work.)
+    __device__ __noinline__ void diag_long_double_call(int32_t direct_sym, bool variadic_part) {
+        if (variadic_part) { tu_diag(*env, TUD_LONG_DOUBLE); return; }
+        if (direct_sym < 0 || (uint32_t)direct_sym >= env->num_syms) return;
+        if (!env->syms[direct_sym].is_defined) tu_diag(*env, TUD_LONG_DOUBLE);
+    }
+
+    // A call to a compiler builtin or intrinsic that gpucc has no implementation for would be left as
+    // an undefined function: name the reason at compile time.
+    __device__ __noinline__ void diag_unknown_builtin(const char* nm, uint32_t nl) {
+        if (nl >= 8 && dev_streq_cstr(nm, 7, "__sync_")) tu_diag(*env, TUD_SYNC_BUILTIN);
+        else if (nl >= 10 && dev_streq_cstr(nm, 9, "__atomic_")) tu_diag(*env, TUD_SYNC_BUILTIN);
+        else if (nl >= 5 && (dev_streq_cstr(nm, 4, "_mm_") || (nl >= 8 && (dev_streq_cstr(nm, 7, "_mm256_") || dev_streq_cstr(nm, 7, "_mm512_"))))) tu_diag(*env, TUD_INTRINSIC);
+        else if (nl >= 11 && dev_streq_cstr(nm, 10, "__builtin_")) tu_diag(*env, TUD_BUILTIN);
+    }
+
     __device__ __noinline__ ExprVal gen_call(uint32_t fn_tid, int32_t direct_sym, int depth) {
         // Skip calls to empty `[static inline] void foo(...) {}` (`is_inline_asm == 3`) when args have no side effects!
         // Prevents references to undefined linker symbols like `__retpoline_sites` / `__cfi_sites` passed to disabled stubs!
@@ -2471,6 +2535,7 @@ struct FuncCompilerT {
         uint32_t nparams = (ft.kind == TY_FUNC) ? ft.members_count : 0;
 
         bool ret_mem = (ty_is_agg(env->types[rtid]) && classify_sysv_agg(*env, rtid).n_eightbytes == 0 && env->types[rtid].size > 0);
+        if (env->types[rtid].kind == TY_F80) diag_long_double_call(direct_sym, false);
         int32_t ret_slot = 0;
         if (ty_is_agg(env->types[rtid]) && env->types[rtid].size > 0) {
             ret_slot = alloc_stack(env->types[rtid].size, env->types[rtid].align);
@@ -2537,6 +2602,7 @@ struct FuncCompilerT {
             if (!arg_fast) av = gen_assign(depth + 1);
             if (frame_used != f_pre_arg) any_arg_expr_alloc = true;
             uint32_t atid = ty_decay(*env, av.type_id);
+            if (env->types[atid].kind == TY_F80) diag_long_double_call(direct_sym, nargs >= (int)nparams);
 
             // Convert argument to parameter type (or default argument promotions for variadics!)
             if (nargs < (int)nparams) {
@@ -3037,6 +3103,7 @@ struct FuncCompilerT {
 
             // Implicit external function call (C89/legacy compatibility)
             if (cur.kind() == TK_LPAREN) {
+                diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;
                 TypeRec ft{}; ft.kind = TY_FUNC; ft.base = TID_I32; ft.is_complete = 1; ft.size = 8; ft.align = 8;
@@ -3281,11 +3348,43 @@ struct FuncCompilerT {
                 a.patch_branch(j_load, a.pos);
                 emit_load(vtid, RDX, 0);
             } else {
-                // Aggregate via overflow_arg_area (rounded to 8B)
+                // Aggregate. One of up to 16 bytes whose eightbytes are INTEGER / SSE class was passed in
+                // registers if enough of them were left for the whole object (SysV AMD64 3.5.7): fetch
+                // each eightbyte from the register save area into a temporary. Otherwise, and for larger
+                // or MEMORY class objects, it is in the overflow area. Result: its address in RAX.
                 uint32_t step = (vt.size + 7u) & ~7u;
+                SysvClass pc = classify_sysv_agg(*env, vtid);
+                int need_gp = 0, need_fp = 0;
+                if (pc.n_eightbytes > 0) {
+                    need_gp = (pc.lo == SYSV_INT ? 1 : 0) + (pc.n_eightbytes == 2 && pc.hi == SYSV_INT ? 1 : 0);
+                    need_fp = (pc.lo == SYSV_SSE ? 1 : 0) + (pc.n_eightbytes == 2 && pc.hi == SYSV_SSE ? 1 : 0);
+                }
+                uint32_t j_ovf1 = UINT32_MAX, j_ovf2 = UINT32_MAX, j_done = UINT32_MAX;
+                if (need_gp + need_fp > 0) {
+                    int32_t tmp = alloc_stack(16, 8);
+                    if (need_gp) { a.mov_rm32(RCX, R10, 0); a.cmp_ri32(RCX, 48 - 8 * need_gp); j_ovf1 = a.jcc_rel32(CC_A); }
+                    if (need_fp) { a.mov_rm32(RCX, R10, 4); a.cmp_ri32(RCX, 176 - 16 * need_fp); j_ovf2 = a.jcc_rel32(CC_A); }
+                    for (int eb = 0; eb < (int)pc.n_eightbytes; eb++) {
+                        bool sse = ((eb == 0 ? pc.lo : pc.hi) == SYSV_SSE);
+                        int32_t fld = sse ? 4 : 0;               // fp_offset : gp_offset
+                        a.mov_rm32(RCX, R10, fld);
+                        a.mov_rm64(RDX, R10, 16);                // reg_save_area
+                        a.add_rr64(RDX, RCX);
+                        a.mov_rm64(RAX, RDX, 0);
+                        a.mov_mr64(RBP, tmp + eb * 8, RAX);
+                        a.add_ri64(RCX, sse ? 16 : 8);
+                        a.mov_mr32(R10, fld, RCX);
+                    }
+                    a.lea(RAX, RBP, tmp);
+                    j_done = a.jmp_rel32();
+                    if (j_ovf1 != UINT32_MAX) a.patch_branch(j_ovf1, a.pos);
+                    if (j_ovf2 != UINT32_MAX) a.patch_branch(j_ovf2, a.pos);
+                }
                 a.mov_rm64(RAX, R10, 8);
+                if (vt.align > 8) { a.add_ri64(RAX, 15); a.and_ri64(RAX, -16); }
                 a.lea(RCX, RAX, (int32_t)step);
                 a.mov_mr64(R10, 8, RCX);
+                if (j_done != UINT32_MAX) a.patch_branch(j_done, a.pos);
             }
             return {vtid, false, 0, 0};
         }
@@ -3847,6 +3946,25 @@ struct FuncCompilerT {
                     cur.pos = save;
                 }
             }
+            // sizeof of a variable-length array `T a[n]` (`sizeof a`, `sizeof(a)`): its byte size is kept
+            // in the slot after the array's pointer slot.
+            if (!is_al) {
+                uint32_t np = 0;
+                while (cur.kind(np) == TK_LPAREN) np++;
+                if (cur.kind(np) == TK_IDENT) {
+                    bool closed = true;
+                    for (uint32_t q = 0; q < np; q++) if (cur.kind(np + 1 + q) != TK_RPAREN) closed = false;
+                    uint8_t ak = cur.kind(np + 1 + np);
+                    if (closed && ak != TK_LBRACK && ak != TK_DOT && ak != TK_ARROW && ak != TK_LPAREN && ak != TK_INC && ak != TK_DEC) {
+                        int32_t li = find_local(cur.tok_val(np), cur.tok_str(np), cur.tok_len(np));
+                        if (li >= 0 && sc->locals[li].kind == 4) {
+                            cur.pos += 2 * np + 1;
+                            a.mov_rm64(RAX, RBP, sc->locals[li].rbp_off + 8);
+                            return {TID_U64, false, 0, 0};
+                        }
+                    }
+                }
+            }
             // sizeof(expr): parse expression for its type WITHOUT emitting code!
             uint32_t save_code = a.pos;
             uint32_t save_rel  = a.num_relocs;
@@ -3900,9 +4018,10 @@ struct FuncCompilerT {
             ExprVal v = gen_unary(depth + 1);
             uint32_t dt = ty_decay(*env, v.type_id);
             if (ty_is_float(env->types[dt])) {
-                a.pxor_xx(XMM1, XMM1);
-                if (env->types[dt].kind == TY_F32) { a.subss(XMM1, XMM0); a.movss_rr(XMM0, XMM1); }
-                else { a.subsd(XMM1, XMM0); a.movsd_rr(XMM0, XMM1); }
+                // Negation flips the sign bit (0 - x would turn -x into +0.0 for x == 0.0).
+                if (env->types[dt].kind == TY_F32) { a.mov_ri32(RAX, 0x80000000u); a.movd_xr(XMM1, RAX); }
+                else { a.mov_ri64(RAX, 0x8000000000000000ULL); a.movq_xr(XMM1, RAX); }
+                a.pxor_xx(XMM0, XMM1);
             } else {
                 uint32_t pt = ty_int_promote(*env, dt);
                 emit_cast(dt, pt);
@@ -6193,12 +6312,15 @@ struct FuncCompilerT {
                 cur.match(TK_LBRACK);
                 gen_expr(depth + 1); // count in RAX
                 cur.match(TK_RBRACK);
+                // Only `T a[n]` is implemented: a second dimension (`T a[n][m]`) is not.
+                if (cur.kind() == TK_LBRACK) tu_diag(*env, TUD_VLA);
                 uint32_t esz = env->types[base_tid].size ? env->types[base_tid].size : 1;
                 if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
+                int32_t ptr_slot = alloc_stack(16, 8);       // [slot] = address, [slot + 8] = size in bytes (for sizeof)
+                a.mov_mr64(RBP, ptr_slot + 8, RAX);
                 a.add_ri64(RAX, 15);
                 a.and_ri64(RAX, -16);
                 a.sub_rr64(RSP, RAX);
-                int32_t ptr_slot = alloc_stack(8, 8);
                 a.mov_mr64(RBP, ptr_slot, RSP);
                 add_local(cur.ts->d_val[name_tok], cur.ts->d_off[name_tok], cur.ts->d_len[name_tok],
                           tu_make_ptr(*env, base_tid), ptr_slot, 4);
@@ -6207,6 +6329,8 @@ struct FuncCompilerT {
             }
 
             decl_tid = parse_declarator(cur, *env, base_tid, name_tok, false, 0, &lt);
+            // A variably modified type other than the plain `T a[n]` above (`T *a[n]`, `T (*p)[n]`, ...).
+            if (ty_has_vla(*env, decl_tid) && !(flags & SF_EXTERN)) tu_diag(*env, TUD_VLA);
             DeclAttrInfo dattr = base_attr;
             uint16_t dflags = flags, dalign = align_ov;
             skip_gnu_attrs(cur, *env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
@@ -8324,6 +8448,11 @@ struct FuncCompilerT {
         }
         if (k == TK_GOTO) {
             cur.pos++;
+            if (cur.kind() == TK_STAR) {
+                // `goto *expr;` (GNU computed goto) is not implemented: without this the statement would be dropped.
+                tu_diag(*env, TUD_COMPUTED_GOTO);
+                while (cur.pos < cur.end && cur.kind() != TK_SEMI) cur.pos++;
+            }
             if (cur.kind() == TK_IDENT) {
                 {
                     // a backward goto that keeps a later-declared local alive: IR_FRAME_KILL is off for this function
@@ -8536,6 +8665,8 @@ struct FuncCompilerT {
         for (uint32_t i = 0; i < ft.members_count; i++) {
             const FuncParamRec& pr = env->params[ft.members_start + i];
             const TypeRec& pt = env->types[pr.type_id];
+            // A parameter of variably modified type (`double a[n][m]`): element sizes would be wrong.
+            if (ty_has_vla(*env, pr.type_id)) tu_diag(*env, TUD_VLA);
             int32_t slot = alloc_stack(pt.size ? pt.size : 8, pt.align ? pt.align : 8);
 
             if (ty_is_agg(pt)) {
@@ -8601,6 +8732,15 @@ struct FuncCompilerT {
                     a.patch_branch(gp.jmp_disp_at, lr.code_pos);
                     break;
                 }
+            }
+        }
+
+        // C99 5.1.2.2.3: reaching the closing brace of main returns 0 (return statements jump past this).
+        {
+            const SymRec& ms = env->syms[func_sym_id];
+            if (ms.name_len == 4u && ty_is_int(env->types[ret_tid])) {
+                const char* mn = tu_str_ptr(*env, cur.ts->d_src, ms.name_off);
+                if (mn[0] == 'm' && mn[1] == 'a' && mn[2] == 'i' && mn[3] == 'n') a.mov_ri32(RAX, 0);
             }
         }
 

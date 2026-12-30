@@ -804,6 +804,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
 
     std::thread writer_thr;
     bool writer_err = false;
+    bool compile_err = false;
+    std::vector<uint32_t> failed_outputs;   // positions in all_out_paths
     double async_wait_ms = 0.0;
 
     TuDesc* d_tus = nullptr;
@@ -895,6 +897,18 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                                                             (active_pch && active_pch->num_pchs) ? active_pch : nullptr, d_tu_pch_id); break;
         }
         auto tw_s3 = std::chrono::high_resolution_clock::now();
+        // Compile errors from the back end: report them by input file; the objects of those TUs are
+        // removed once they have been written, and the exit status is non-zero.
+        for (const auto& er : obj_out.errors) {
+            compile_err = true;
+            if (er.first < w_count) {
+                fprintf(stderr, "gpucc: error: %s: %s\n", opt.inputs[wave_order[w_start + er.first]].c_str(), er.second.c_str());
+                failed_outputs.push_back(w_start + er.first);
+            } else {
+                fprintf(stderr, "gpucc: error: %s\n", er.second.c_str());
+                for (uint32_t i = 0; i < w_count; i++) failed_outputs.push_back(w_start + i);
+            }
+        }
 
         double this_join_ms = 0.0;
         if (writer_thr.joinable()) {
@@ -1001,9 +1015,16 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         async_wait_ms += std::chrono::duration<double, std::milli>(tw1 - tw0).count();
     }
     precreator.join_all();
+    if (compile_err && opt.emit_archive.empty()) {
+        for (uint32_t pos : failed_outputs) {
+            if (total_tus == 1 && !opt.out_file.empty()) ::unlink(all_out_paths[pos].c_str());
+            else if (out_dir_fd >= 0) ::unlinkat(out_dir_fd, all_rel_names[pos].c_str(), 0);
+            else ::unlink(all_out_paths[pos].c_str());
+        }
+    }
     if (out_dir_fd >= 0) ::close(out_dir_fd);
     tot.host_write_ms += async_wait_ms;
-    if (writer_err) {
+    if (writer_err || compile_err) {
         join_bg_pin();
         return 1;
     }

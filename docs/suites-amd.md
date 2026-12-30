@@ -4,7 +4,7 @@ How gpucc (HIP build, RX 7900 XTX, branch `hip-port` at f8b6a93) does on PolyBen
 programs of Rodinia 3.1 `openmp/`, and the single-file C programs of the LLVM test-suite.
 Correctness first, then run time of the generated code. Measured 2026-12-30 on a Ryzen 9 8945HX with
 gcc 16.2.1 as the reference compiler. The scripts are in `scripts/suites/` (see its README), the
-small reproducers for the defects found are in `tests/hip/findings/`.
+small reproducers for the defects found were in `tests/hip/findings/` and are now regression tests (section 7).
 
 Method, the same for all three: every source file gets its own `gpucc -c` process and gcc links;
 the reference is `gcc -O1 -ffp-contract=off`; a program that does not reproduce the reference is
@@ -298,3 +298,39 @@ None of these is tied to one input file; all went away on retry.
 - LLVM files needing other architectures, AVX-512, or clang-only extensions.
 - Compile time: nothing here measures how fast gpucc compiles.
 - Per-file causes for the 122 torture run-time failures (only the text-search hint above).
+
+## 7. After the `correctness` branch
+
+The failure groups of section 3 were worked through on the branch `correctness`: each one is now
+either compiled correctly or refused with `gpucc: error: <file>: unsupported: ...` and a non-zero
+exit status. The reduced cases moved from `tests/hip/findings/` to `tests/hip/correct/` (output must
+equal gcc's) and `tests/hip/correct/errors/` (the message must appear); `tests/hip/regress.sh` runs
+both.
+
+| group | now |
+|---|---|
+| static initializers that are floating constant expressions | fixed |
+| negative zero | fixed (unary minus flips the sign bit) |
+| `main` without `return` | fixed |
+| backslash CR LF continuation | fixed |
+| tentative array definition completed later | fixed |
+| `va_arg` of a struct type | fixed |
+| bit-field layout under `#pragma pack` / `packed`; attributes after a libc header | fixed (glibc defined `__attribute__` away); a packed field wider than its unit can reach is an error |
+| VLA `sizeof`; `T a[n]` | fixed; other variably modified types (`a[n][m]`, pointers to VLA) are an error |
+| GNU vector types, SSE intrinsics, `_Complex`, `__thread`, computed goto, `__sync_*`, `ms_struct`, unknown `__builtin_*` | error |
+| `long double` | computed in double precision inside a file; passing one to the C library or another file is an error |
+
+LLVM SingleSource Benchmarks + UnitTests, 228 files, same script (2026-12-30, other jobs on the GPU):
+
+| result | before (section 3) | after |
+|---|---:|---:|
+| match on the first attempt | 193 | 198 |
+| match on a later attempt | 3 | 1 |
+| wrong output | 21 | 2 |
+| program dies on a signal | 6 | 0 |
+| refused or not linked | 5 (link errors, no diagnostic) | 27 (all with an `unsupported:` message) |
+
+Still wrong without a message: `Benchmarks/Misc/flops.c` (one printed value differs in the sign of
+a rounded zero) and `UnitTests/2006-01-23-UnionInit.c` (a string member of a union initializer is
+empty). `Stanford/Treesort.c` timed out once and matched on the retry. PolyBench: 30 of 30 match, as
+before.

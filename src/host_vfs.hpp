@@ -529,6 +529,13 @@ struct HostVfsBuilder {
                     // TU redefines pr_fmt at its own epoch after PCH state, NEVER changes header ABI/types!)
                     const char* m = p + 6;
                     while (m < le && (*m == ' ' || *m == '\t' || *m == '\r')) m++;
+                    // `#define __attribute__(x)` (glibc's <sys/cdefs.h> and many programs do this when
+                    // __GNUC__ is not defined, as here) would silently remove packed, aligned, section,
+                    // ... from everything that follows. gpucc implements attributes: drop the directive.
+                    if (m + 14 <= le && memcmp(m, "__attribute__", 13) == 0 && m[13] == '(' && le[-1] != '\\') {
+                        for (char* z = const_cast<char*>(hp); z < le; z++) *z = ' ';
+                        return;
+                    }
                     bool is_pr_fmt = (m + 6 <= le && memcmp(m, "pr_fmt", 6) == 0 &&
                                       (m + 6 == le || m[6] == '(' || m[6] == ' ' || m[6] == '\t' || m[6] == '\r'));
                     if (!is_pr_fmt) seen_def = true;
@@ -556,6 +563,12 @@ struct HostVfsBuilder {
             reqs.push_back({open_ch == '"', is_next, (!seen_def && if_depth == 0), std::string(ns, (size_t)(ne - ns))});
         };
 
+        // A carriage return becomes a space. In a DOS-format file a line continuation is backslash CR LF:
+        // write it as space backslash LF, so that every place that looks for backslash-newline finds it.
+        auto fix_cr = [&](size_t pos) {
+            base[pos] = ' ';
+            if (pos > 0 && base[pos - 1] == '\\' && pos + 1 < rd && base[pos + 1] == '\n') { base[pos - 1] = ' '; base[pos] = '\\'; }
+        };
         size_t i = 0;
 #if defined(__AVX2__)
         const __m256i v_cr   = _mm256_set1_epi8('\r');
@@ -565,7 +578,7 @@ struct HostVfsBuilder {
             uint32_t m_cr = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v_cr));
             while (__builtin_expect(m_cr != 0, 0)) {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
-                base[i + bit] = ' ';
+                fix_cr(i + bit);
                 m_cr &= m_cr - 1;
             }
             uint32_t m_h = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v_hash));
@@ -583,7 +596,7 @@ struct HostVfsBuilder {
             uint32_t m_cr = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_cr));
             while (__builtin_expect(m_cr != 0, 0)) {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
-                base[i + bit] = ' ';
+                fix_cr(i + bit);
                 m_cr &= m_cr - 1;
             }
             uint32_t m_h = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_hash));
@@ -595,7 +608,7 @@ struct HostVfsBuilder {
         }
 #endif
         for (; i < rd; i++) {
-            if (base[i] == '\r') base[i] = ' ';
+            if (base[i] == '\r') fix_cr(i);
             else if (base[i] == '#') handle_hash(base + i);
         }
     }

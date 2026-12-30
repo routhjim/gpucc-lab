@@ -1,3 +1,4 @@
+// ERROR: unsupported: thread-local storage
 #include <stdio.h>
 #include <pthread.h>
 static __thread int tv = 1;

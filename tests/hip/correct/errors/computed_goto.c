@@ -1,3 +1,4 @@
+// ERROR: unsupported: computed goto
 #include <stdio.h>
 int main(void) { static void* tab[] = { &&a, &&b, &&c }; int i = 0, s = 0;
   goto *tab[i];
