@@ -2225,6 +2225,12 @@ struct FuncCompilerT {
                 ret_tid = hft.base;
                 fn_local_base = num_locals;
                 cur_inline_id = ++inline_seq;
+                // Struct tags declared in the inlined body are local to this inlined instance: without
+                // its own salt, `struct T` from one inlined helper would be visible in the next one.
+                DeclScratchHdr* inl_tag_d = (DeclScratchHdr*)cur.dscr;
+                const uint32_t saved_tag_salt = inl_tag_d ? inl_tag_d->func_tag_salt : 0u;
+                if (inl_tag_d && saved_tag_salt)
+                    inl_tag_d->func_tag_salt = (saved_tag_salt ^ (cur_inline_id * 0x9E3779B1u)) | 0x80000000u;
                 sret_rbp_off = 0;
                 const TypeRec& inl_rt = env->types[hft.base];
                 bool inl_is_agg = (ty_is_agg(inl_rt) && inl_rt.size > 0);
@@ -2278,6 +2284,7 @@ struct FuncCompilerT {
                 ret_tid = saved_ret_tid;
                 fn_local_base = saved_fn_lbase;
                 cur_inline_id = saved_inline_id;
+                if (inl_tag_d) inl_tag_d->func_tag_salt = saved_tag_salt;
                 sret_rbp_off = saved_sret;
                 stmt_terminated = saved_term;
                 pop_scope(false, !inl_is_agg);

@@ -1,4 +1,4 @@
-/* NOT in the gate: fails on hip-port f8b6a93 and later with the dataflow optimizer on (GPUCC_OPT2 default),
+/* Was wrong on hip-port f8b6a93..d3b86e0 with the dataflow optimizer on (fixed: flags check in the value pass),
  * passes with GPUCC_OPT2=0 or with bit 512 (if-conversion) or bit 2 (value tracking) off.
  * Expected output (gcc): "0 0", "8 8", "8 8". gpucc prints "0 0" three times.
  *

@@ -561,7 +561,18 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
             continue;
         }
         const uint8_t fl = o.flags;
-        const bool flags_dead = !(((i + 1u < n) ? L[i + 1u] : O2_ALL) & O2_FLAGS);
+        // Flags are dead after this op if liveness says so AND no op further down this straight run
+        // reads them before they are rewritten. The second test matters because earlier passes of the
+        // same round (if-conversion) add flag readers after L was computed; L alone would be stale.
+        bool flags_dead = !(((i + 1u < n) ? L[i + 1u] : O2_ALL) & O2_FLAGS);
+        if (flags_dead) {
+            for (uint32_t k = i + 1u; k < c_e && k < i + 24u; k++) {
+                if (ops[k].op == IR_NOP) continue;
+                const O2Du fd = o2_du(ops[k]);
+                if (fd.use & O2_FLAGS) { flags_dead = false; break; }
+                if ((fd.def & O2_FLAGS) || (fd.prop & (O2P_STOP | O2P_BRANCH | O2P_CALL))) break;
+            }
+        }
         bool changed = false;
 
         // ---- rotates: `(v << k) | (v >> (w - k))` with the second shift directly in front of the OR ----
