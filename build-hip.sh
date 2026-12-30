@@ -5,6 +5,9 @@
 #                                  date, plus whatever else is out of date; <unit>.<PART> names one piece
 #   ./build-hip.sh link            only link
 # OPT= overrides the optimisation level, EXTRA= adds flags, BUILD= selects the output directory.
+# SKIP="<unit>..." links the named units as they were last built, even if out of date: for example
+# SKIP=arch_abc while working on code that the default back end (arch_d) shares with the other three,
+# whose one indivisible piece takes longest. Build without SKIP before relying on those units.
 #
 # A unit is one src/<unit>.cu. Its host side is compiled once. Its device side is compiled once per
 # part listed in PARTS_<unit> (see src/build_parts.cuh), all at the same time, and the pieces are
@@ -98,17 +101,28 @@ unit() {
   piece $u $u.host $B/$u.host.o --cuda-host-only $gpubin &
   wait
   for p in $devs $B/$u.host.o; do [ -f $p ] || return 1; done
-  [ -f $B/$u.o ] && return 0
+  [ -f $B/$u.o ] && [ "$(cat $B/$u.parts 2>/dev/null)" = "$devs" ] && return 0
+  rm -f $B/$u.o; echo "$devs" > $B/$u.parts
   if [ -z "$devs" ]; then cp $B/$u.host.o $B/$u.o; return; fi
   # What "clang -c" does after compiling the device side: link it into a shared object, wrap that in
   # an offload bundle, and embed the bundle in the host object's .hip_fatbin section.
-  $LLVM/lld -flavor gnu -m elf64_amdgpu --no-undefined -shared -o $B/$u.dev.out $devs &&
+  $LLVM/lld -flavor gnu -m elf64_amdgpu --no-undefined -shared -o $B/$u.dev.out $devs || return 1
+  # Every kernel the host object can launch (it has a stub function and a handle named like the
+  # kernel) must be in the image.
+  local n m
+  n=$($LLVM/llvm-nm $B/$u.host.o | grep -c ' [TtW] .*__device_stub__')
+  m=$(comm -12 <($LLVM/llvm-nm $B/$u.host.o | awk '$2 ~ /^[DdVBb]$/ {print $3}' | sort -u) \
+               <($LLVM/llvm-nm $B/$u.dev.out | awk '$2 == "T" {print $3}' | sort -u) | wc -l)
+  [ $n = $m ] || { echo "$u: $((n - m)) kernel(s) missing from the device image: is every part named in the sources listed in PARTS_$u?" >&2; return 1; }
   $LLVM/clang-offload-bundler -type=o -bundle-align=4096 -targets=host-x86_64-unknown-linux-gnu,hipv4-amdgcn-amd-amdhsa--$ARCH \
       -input=/dev/null -input=$B/$u.dev.out -output=$B/$u.hipfb &&
   $LLVM/llvm-objcopy --update-section .hip_fatbin=$B/$u.hipfb $B/$u.host.o $B/$u.o.tmp && mv $B/$u.o.tmp $B/$u.o
 }
 
-for u in $UNITS; do unit $u & done
+for u in $UNITS; do
+  case " $SKIP " in *" $u "*) [ -f $B/$u.o ] && { echo "$u skipped"; continue; } ;; esac
+  unit $u &
+done
 wait
 objs=$(echo $B/{frontend,arch_abc,arch_d,main}.o)
 for o in $objs; do [ -f $o ] || { echo "not linked: $o missing (see $B/*.log)" >&2; exit 1; }; done
