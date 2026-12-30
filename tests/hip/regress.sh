@@ -38,6 +38,14 @@ if [ -d $B/zlib-1.3.1 ]; then
   timeout 120 $G --outdir $W/z -I$B/zlib-1.3.1 -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 $ZF >/dev/null 2>&1
   gcc -O2 -I$B/zlib-1.3.1 tests/hip/zlib_roundtrip.c $W/z/*.o -o $W/z/exe 2>/dev/null && timeout 60 $W/z/exe >/dev/null 2>&1 && ok zlib || bad zlib
 fi
+if [ -d $B/zstd-1.5.6 ]; then
+  # zstd in its GCC-compatible configuration (as scripts/bench_runtime_hip.py builds it): every file must compile.
+  mkdir -p $W/zs; ZS=$B/zstd-1.5.6/lib; zs_ok=1
+  for f in $(find $ZS -name "*.c" | grep -v /legacy/ | sort); do
+    timeout 120 $G -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" $f -o $W/zs/$(basename $f .c).o >/dev/null 2>&1 || zs_ok=0
+  done
+  [ $zs_ok = 1 ] && gcc -O2 -I$ZS tests/hip/zstd_roundtrip.c $W/zs/*.o -lpthread -o $W/zs/exe 2>/dev/null && timeout 60 $W/zs/exe >/dev/null 2>&1 && ok zstd || bad zstd
+fi
 if [ -d $B/lua-5.4.7 ]; then
   mkdir -p $W/lg $W/lc; LF=$(ls $B/lua-5.4.7/src/*.c | grep -v luac.c)
   timeout 120 $G --outdir $W/lg -I$B/lua-5.4.7/src -DLUA_USE_POSIX $LF >/dev/null 2>&1; gcc $W/lg/*.o -lm -o $W/lua_gpu 2>/dev/null

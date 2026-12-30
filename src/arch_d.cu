@@ -1328,7 +1328,7 @@ __global__ void k_classify_trivial(
                 }
             }
         }
-        if ((facts & INLF_LOOP) && tlen > INL5_SMALL_TOKS && !(env.compile_flags & CF_INLINE_LOOPS)) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS)) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
@@ -4827,7 +4827,20 @@ __global__ void k_scan_unsupported_tokens(
     for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
         uint8_t k = __ldg(d_kind + s + i);
         if (k == TK_THREAD) bits |= TUD_THREAD_LOCAL;
-        else if (k == TK_COMPLEX) bits |= TUD_COMPLEX;
+        else if (k == TK_COMPLEX) {
+            // A typedef or an extern declaration that merely mentions _Complex (glibc's <bits/floatn.h>
+            // has `typedef _Complex float __cfloat128 ...` for GNU C) generates no code: only a
+            // definition or a use in a function body is refused.
+            bool decl_only = false;
+            for (uint32_t b = i, steps = 0; steps < 48u; steps++) {
+                if (b == 0) break;
+                b--;
+                const uint8_t pk = __ldg(d_kind + s + b);
+                if (pk == TK_SEMI || pk == TK_LBRACE || pk == TK_RBRACE) break;
+                if (pk == TK_TYPEDEF || pk == TK_EXTERN) { decl_only = true; break; }
+            }
+            if (!decl_only) bits |= TUD_COMPLEX;
+        }
     }
     if (bits) atomicOr(&d_envs[tu].diag, bits);
 }
