@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops; do
+for t in switch structcopy memops loopopt loops localtags; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"

@@ -120,6 +120,16 @@ __global__ void k_tag_pch_env_offsets(
         tag(env.syms[i].asm_name_off, env.syms[i].asm_name_len);
         tag(env.syms[i].alias_off, env.syms[i].alias_len);
     }
+    // A struct type's `base` is its index (+1) in the deferred-struct list of the build that laid it
+    // out. The header's list is gone once the header is built, and a TU that clones these types has
+    // a list of its own: left in place, the index would make the TU's layout passes wait for an
+    // unrelated struct of the TU (dep_ready), in an order that changes from run to run, and a struct
+    // that runs out of passes is laid out with members of size 0.
+    uint32_t nt = (env.num_types <= env.max_types) ? env.num_types : env.max_types;
+    for (uint32_t i = tid; i < nt; i += bsz) {
+        TypeRec& t = env.types[i];
+        if (t.kind == TY_STRUCT || t.kind == TY_UNION) t.base = 0u;
+    }
     uint32_t nf = (env.num_fields <= env.max_fields) ? env.num_fields : env.max_fields;
     for (uint32_t i = tid; i < nf; i += bsz) {
         tag(env.fields[i].name_off, env.fields[i].name_len);
@@ -4229,6 +4239,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         my_sc->dscr.field_sp = 0;
         my_sc->dscr.param_sp = 0;
         my_sc->if_jmp_sp     = 0;
+        my_sc->dscr.func_tag_salt   = fj.sym_id + 1u;
+        my_sc->dscr.func_local_tags = 0;
 
         bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
         fc = {};
@@ -4293,6 +4305,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         my_sc->dscr.field_sp = 0;
         my_sc->dscr.param_sp = 0;
         my_sc->if_jmp_sp     = 0;
+        my_sc->dscr.func_tag_salt   = fj.sym_id + 1u;   // same salt as the skeleton: its tags are visible here
+        my_sc->dscr.func_local_tags = pd.snap_local_tags;
 
         bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
         fc = {};
@@ -5263,6 +5277,21 @@ void gpu_build_multi_pch(
     for (uint32_t k = 0; k < K; k++) {
         if (hp_post[k].num_syms > max_syms) max_syms = hp_post[k].num_syms;
     }
+    // Debug: GPUCC_DUMP_DIR=<dir> also writes each precompiled header's type and field tables.
+    if (const char* dd = getenv("GPUCC_DUMP_DIR")) {
+        for (uint32_t k = 0; k < K; k++) {
+            const TuEnv& e = hp_post[k];
+            auto wr = [&](const char* what, const void* dptr, size_t bytes) {
+                std::vector<char> h(bytes);
+                if (bytes) CUDA_CHECK(cudaMemcpy(h.data(), dptr, bytes, cudaMemcpyDeviceToHost));
+                FILE* f = fopen((std::string(dd) + "/pch" + std::to_string(k) + "_" + what + ".bin").c_str(), "wb");
+                if (f) { fwrite(h.data(), 1, bytes, f); fclose(f); }
+            };
+            wr("types",  e.types,  sizeof(TypeRec)  * (e.num_types  < e.max_types  ? e.num_types  : e.max_types));
+            wr("fields", e.fields, sizeof(FieldRec) * (e.num_fields < e.max_fields ? e.num_fields : e.max_fields));
+            wr("syms",   e.syms,   sizeof(SymRec)   * (e.num_syms   < e.max_syms   ? e.num_syms   : e.max_syms));
+        }
+    }
     // Defer copying 40-50MB pch_ts.d_src to host until rare Full-GAS fallback actually needs it (0ms on 100% of builds!)
     out_pch.h_pch_src.clear();
     cudaFree(d_ptus);
@@ -5458,11 +5487,18 @@ void gpu_run_backend_arch_d(
     };
     auto be_dump = [&](const char* stage, const FuncJob* dj, uint32_t nj, const IrFuncMeta* dm, const IrOp* dir, const uint8_t* dcode) {
         if (!be_dd) return;
+        const char* only_s = getenv("GPUCC_DUMP_TU_IDX");
+        const int only = only_s ? atoi(only_s) : -1;   // -1: every TU, -2: none in this wave
+        if (only == -2) return;
+        // GPUCC_DUMP_STAGES=<list>, e.g. "1decl,3ir": the device synchronisation a dump needs can
+        // hide a timing-dependent fault, so allow dumping only some stages.
+        if (const char* stg = getenv("GPUCC_DUMP_STAGES")) { if (!strstr(stg, stage)) return; }
         CUDA_CHECK(cudaDeviceSynchronize());
         std::string st = std::string("be_") + stage + "_";
         std::vector<TuEnv> he(num_tus);
         CUDA_CHECK(cudaMemcpy(he.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
         for (uint32_t t = 0; t < num_tus; t++) {
+            if (only >= 0 && t != (uint32_t)only) continue;
             const TuEnv& e = he[t];
             std::string pt = st + "tu" + std::to_string(t) + "_";
             uint32_t cnt[10] = { e.num_types, e.num_fields, e.num_params, e.num_syms, e.rodata_size, e.data_size,
@@ -5489,6 +5525,7 @@ void gpu_run_backend_arch_d(
                 if (f) { fwrite(hm.data(), 1, sizeof(IrFuncMeta) * nj, f); fclose(f); }
             }
             for (uint32_t j = 0; j < nj; j++) {
+                if (only >= 0 && hj[j].tu_id != (uint32_t)only) continue;
                 std::string pf = st + "f" + std::to_string(j) + "_tu" + std::to_string(hj[j].tu_id) + "_sym" + std::to_string(hj[j].sym_id);
                 if (dm && dir && hm[j].ir_len && hm[j].ir_len < (1u << 24)) be_wr(pf + "_ir.bin", dir + hm[j].ir_off, sizeof(IrOp) * hm[j].ir_len);
                 if (dcode && hj[j].code_len && hj[j].code_len < (1u << 24)) be_wr(pf + "_code.bin", dcode + hj[j].code_off, hj[j].code_len);

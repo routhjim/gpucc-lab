@@ -689,6 +689,47 @@ __device__ inline int32_t tu_add_sym(
     return (int32_t)idx;
 }
 
+// Register a struct/union/enum tag that a lookup has just missed, and return the type id to use.
+// While one thread owns the TU this is a plain insert. In the parallel phases two threads can miss
+// the same tag at the same time; each would add its own incomplete type, and a later definition
+// completes only one of them, leaving every pointer and member made from the other with an
+// incomplete type (field offsets 0, size 0). So the insert is made atomic with the lookup: before
+// linking, and again after every lost CAS, the part of the chain not yet seen is searched for the
+// same tag, and if another thread got there first its type is returned (ours stays unlinked).
+__device__ inline uint32_t tu_add_tag(TuEnv& env, const SymRec& rec)
+{
+    int32_t* htab = env.tag_hash;
+    if (env.single_threaded) { tu_add_sym(env, htab, rec); return rec.type_id; }
+    uint32_t idx = atomicAdd(&env.num_syms, 1u);
+    if (idx >= env.max_syms) return rec.type_id;
+    env.syms[idx] = rec;
+    env.syms[idx].next_hash = -1;
+    uint32_t slot = (uint32_t)(rec.name_hash & (TU_SYM_HASH_CAP - 1));
+    int32_t old = GPUCC_VLOAD(&htab[slot]);
+    int32_t seen = -1;   // chain entries from here on have been compared already
+    for (int tries = 0; tries < 1024; tries++) {
+        GPUCC_ACQUIRE();
+        int32_t c = old;
+        int steps = 0;
+        while (c >= 0 && c != seen && (uint32_t)c < env.max_syms && steps++ < 4096) {
+            const SymRec& s = env.syms[c];
+            if (s.name_hash == rec.name_hash && s.name_len == rec.name_len) {
+                env.syms[idx].name_len = 0;   // ours was never linked: leave an empty, nameless record
+                env.syms[idx].name_hash = 0;
+                return s.type_id;
+            }
+            c = s.next_hash;
+        }
+        seen = old;
+        env.syms[idx].next_hash = old;
+        __threadfence();
+        int32_t prev = atomicCAS(&htab[slot], old, (int32_t)idx);
+        if (prev == old) break;
+        old = prev;
+    }
+    return rec.type_id;
+}
+
 // Allocate aligned bytes in TU's .rodata / .data / .bss (aligns BOTH start offset AND size!)
 __device__ inline uint32_t tu_alloc_aligned(uint32_t* size_ptr, uint32_t cap, uint32_t bytes, uint32_t align, bool single_threaded) {
     if (align == 0) align = 1u;

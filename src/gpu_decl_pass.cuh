@@ -88,6 +88,11 @@ struct DeclScratchHdr {
     uint32_t           max_deferred_structs;
     uint32_t           cur_tu_id;
     uint32_t           is_hdr_only;
+    // Function bodies only (0 at file scope): struct/union/enum tags declared inside a function are
+    // local to it. They live in the TU's tag table under a hash salted with the function, so that
+    // two functions that each define `struct rec { ... }` never share (and overwrite) one type.
+    uint32_t           func_tag_salt;
+    uint32_t           func_local_tags;  // tags this function has declared so far (0: skip the local lookup)
 };
 
 struct DeclScratch {
@@ -103,6 +108,8 @@ struct DeclScratch {
     uint32_t           max_deferred_structs;
     uint32_t           cur_tu_id;
     uint32_t           is_hdr_only;
+    uint32_t           func_tag_salt;
+    uint32_t           func_local_tags;
     FieldRec           field_stack[2048];
     FuncParamRec       param_stack[256];
 
@@ -123,6 +130,8 @@ struct DeclScratch {
         max_deferred_structs = max_dstr;
         cur_tu_id            = tu_id;
         is_hdr_only          = 0;
+        func_tag_salt        = 0;
+        func_local_tags      = 0;
     }
 };
 
@@ -186,6 +195,38 @@ struct TokCursor {
         }
     }
 };
+
+// ---- Function-local struct/union/enum tags (see DeclScratchHdr::func_tag_salt) ----
+__device__ __forceinline__ uint64_t tag_local_hash(uint64_t h, uint32_t salt) {
+    return h ^ ((uint64_t)salt * 0x9E3779B97F4A7C15ull) ^ 0x6C6F63616C746167ull;
+}
+// Look a tag up from the cursor's scope: the enclosing function's own tags first, then the file's.
+__device__ __forceinline__ bool tag_lookup_scoped(
+    const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid)
+{
+    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
+    if (d && d->func_tag_salt && d->func_local_tags &&
+        tu_lookup_tag_tid(env, cur.src, tag_local_hash(h, d->func_tag_salt), name, len, out_tid)) return true;
+    return tu_lookup_tag_tid(env, cur.src, h, name, len, out_tid);
+}
+// Only the enclosing function's own tags (false at file scope).
+__device__ __forceinline__ bool tag_lookup_local(
+    const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid)
+{
+    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
+    return d && d->func_tag_salt && d->func_local_tags &&
+           tu_lookup_tag_tid(env, cur.src, tag_local_hash(h, d->func_tag_salt), name, len, out_tid);
+}
+__device__ __forceinline__ bool tag_in_function(const TokCursor& cur) {
+    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
+    return d && d->func_tag_salt;
+}
+// The hash to register a tag under that is declared at the cursor: salted inside a function.
+__device__ __forceinline__ uint64_t tag_decl_hash(TokCursor& cur, uint64_t h) {
+    DeclScratchHdr* d = (DeclScratchHdr*)cur.dscr;
+    if (d && d->func_tag_salt) { d->func_local_tags++; return tag_local_hash(h, d->func_tag_salt); }
+    return h;
+}
 
 // Parsed storage class & specifiers flags
 enum SpecFlags : uint16_t {
@@ -1285,7 +1326,7 @@ struct ConstEval {
                 cur.pos += 2u;
             } else if ((cur.kind() == TK_STRUCT || cur.kind() == TK_UNION) &&
                        cur.kind(1) == TK_IDENT && cur.kind(2) == TK_COMMA &&
-                       tu_lookup_tag_tid(env, cur.src, cur.tok_val(1), cur.tok_str(1), cur.tok_len(1), tid)) {
+                       tag_lookup_scoped(cur, env, cur.tok_val(1), cur.tok_str(1), cur.tok_len(1), tid)) {
                 cur.pos += 3u;
             } else {
                 tid = parse_type_name(cur, env, depth + 1, ltabs);
@@ -2025,14 +2066,14 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
         uint32_t off = __ldg(cur.offs + pos);
         uint32_t len = __ldg(cur.lens + pos);
         pos++;
-        if (!tu_lookup_tag_tid(env, cur.src, h, cur.src + off, len, enum_tid)) {
+        if (!tag_lookup_scoped(cur, env, h, cur.src + off, len, enum_tid)) {
             TypeRec tr{};
             tr.kind = TY_ENUM; tr.is_complete = 1; tr.size = 4; tr.align = 4;
             enum_tid = tu_alloc_type(env, tr);
             SymRec sr{};
-            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
+            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
             sr.type_id = enum_tid; sr.kind = SYM_TAG; sr.is_defined = 1;
-            tu_add_sym(env, env.tag_hash, sr);
+            enum_tid = tu_add_tag(env, sr);
         }
     }
 
@@ -2546,7 +2587,7 @@ static __device__ __noinline__ bool try_parse_fast_fnptr_field_dev(
                         SymRec sr{};
                         sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                         sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                        tu_add_sym(env, env.tag_hash, sr);
+                        ttid = tu_add_tag(env, sr);
                     }
                     ctid = ttid;
                     p += 2u;
@@ -2711,7 +2752,7 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                         uint32_t to = __ldg(cur.offs + p + 1);
                         uint32_t tl = __ldg(cur.lens + p + 1);
                         uint32_t ttid = 0;
-                        if (!tu_lookup_tag_tid(env, cur.src, th, cur.src + to, tl, ttid)) {
+                        if (!tag_lookup_scoped(cur, env, th, cur.src + to, tl, ttid)) {
                             TypeRec tr{};
                             tr.kind = (pk == TK_ENUM) ? TY_ENUM : ((pk == TK_UNION) ? TY_UNION : TY_STRUCT);
                             tr.is_complete = (pk == TK_ENUM) ? 1 : 0;
@@ -2719,9 +2760,9 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                             tr.size  = (pk == TK_ENUM) ? 4 : 0;
                             ttid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
+                            sr.name_hash = tag_decl_hash(cur, th); sr.name_off = to; sr.name_len = tl;
                             sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                            tu_add_sym(env, env.tag_hash, sr);
+                            ttid = tu_add_tag(env, sr);
                         }
                         ctid = ttid;
                         p += 2;
@@ -2892,6 +2933,12 @@ static __device__ __noinline__ void ensure_type_complete(
     if ((t.kind == TY_STRUCT || t.kind == TY_UNION) && !t.is_complete && t.base > 0 && dscr && ts) {
         DeclScratchHdr* ds = (DeclScratchHdr*)dscr;
         if (!ds->deferred_structs) return;
+        // Completing a deferred struct on demand is only safe while one thread owns the TU (Phase
+        // 3A). In the parallel struct kernels another thread may be parsing this very struct, and
+        // `done` is set below before the layout exists, so a second thread that needs the same
+        // struct would take it as complete and read size 0. There the struct stays incomplete: the
+        // caller defers its own layout and the layout passes order the two (dep_ready).
+        if (!env.single_threaded) return;
         DeferredStructDef& def = ds->deferred_structs[t.base - 1u];
         if (def.done) return;
         def.done = 1;
@@ -2943,15 +2990,28 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
         uint64_t h = cur.tok_val();
         uint32_t off = cur.tok_off(), len = cur.tok_len();
         cur.pos++;
-        if (!tu_lookup_tag_tid(env, cur.src, h, cur.src + off, len, tid)) {
+        // A definition inside a function body declares a tag of that function: it never completes
+        // or redefines the file's tag of the same name, nor another function's (which the thread
+        // compiling that function may be using right now). It only completes the function's own
+        // forward declaration.
+        bool found, shadow = false;
+        if (tag_in_function(cur) && cur.kind() == TK_LBRACE) {
+            found = tag_lookup_local(cur, env, h, cur.src + off, len, tid);
+            if (found && (env.types[tid].is_complete || env.types[tid].members_count != 0)) {
+                found = false; shadow = true;   // a second definition in this function: a new type
+            }
+        } else {
+            found = tag_lookup_scoped(cur, env, h, cur.src + off, len, tid);
+        }
+        if (!found) {
             TypeRec tr{};
             tr.kind = is_union ? TY_UNION : TY_STRUCT;
             tr.is_complete = 0; tr.align = 1; tr.size = 0;
             tid = tu_alloc_type(env, tr);
             SymRec sr{};
-            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
+            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 0;
-            tu_add_sym(env, env.tag_hash, sr);
+            if (shadow) tu_add_sym(env, env.tag_hash, sr); else tid = tu_add_tag(env, sr);
         }
     } else {
         TypeRec tr{};
@@ -3061,7 +3121,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                         uint32_t to = __ldg(cur.offs + p + 1);
                         uint32_t tl = __ldg(cur.lens + p + 1);
                         uint32_t ttid = 0;
-                        if (!tu_lookup_tag_tid(env, cur.src, th, cur.src + to, tl, ttid)) {
+                        if (!tag_lookup_scoped(cur, env, th, cur.src + to, tl, ttid)) {
                             TypeRec tr{};
                             tr.kind = (pk == TK_ENUM) ? TY_ENUM : ((pk == TK_UNION) ? TY_UNION : TY_STRUCT);
                             tr.is_complete = (pk == TK_ENUM) ? 1 : 0;
@@ -3069,9 +3129,9 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                             tr.size  = (pk == TK_ENUM) ? 4 : 0;
                             ttid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
+                            sr.name_hash = tag_decl_hash(cur, th); sr.name_off = to; sr.name_len = tl;
                             sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                            tu_add_sym(env, env.tag_hash, sr);
+                            ttid = tu_add_tag(env, sr);
                         }
                         ctid = ttid;
                         p += 2;
@@ -3364,15 +3424,15 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                         uint32_t off = __ldg(cur.offs + pos + 1);
                         uint32_t len = __ldg(cur.lens + pos + 1);
                         uint32_t tid = 0;
-                        if (!tu_lookup_tag_tid(env, cur.src, h, cur.src + off, len, tid)) {
+                        if (!tag_lookup_scoped(cur, env, h, cur.src + off, len, tid)) {
                             TypeRec tr{};
                             tr.kind = (k == TK_UNION) ? TY_UNION : TY_STRUCT;
                             tr.is_complete = 0; tr.align = 1; tr.size = 0;
                             tid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
+                            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
                             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 0;
-                            tu_add_sym(env, env.tag_hash, sr);
+                            tid = tu_add_tag(env, sr);
                         }
                         custom_tid = tid;
                         pos += 2;
@@ -3392,14 +3452,14 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                         uint32_t off = __ldg(cur.offs + pos + 1);
                         uint32_t len = __ldg(cur.lens + pos + 1);
                         uint32_t tid = 0;
-                        if (!tu_lookup_tag_tid(env, cur.src, h, cur.src + off, len, tid)) {
+                        if (!tag_lookup_scoped(cur, env, h, cur.src + off, len, tid)) {
                             TypeRec tr{};
                             tr.kind = TY_ENUM; tr.is_complete = 1; tr.size = 4; tr.align = 4;
                             tid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
+                            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
                             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 1;
-                            tu_add_sym(env, env.tag_hash, sr);
+                            tid = tu_add_tag(env, sr);
                         }
                         custom_tid = tid;
                         pos += 2;
@@ -3640,7 +3700,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
                                     uint32_t to = __ldg(cur.offs + p + 1);
                                     uint32_t tl = __ldg(cur.lens + p + 1);
                                     uint32_t tid = 0;
-                                    if (!tu_lookup_tag_tid(env, cur.src, th, cur.src + to, tl, tid)) {
+                                    if (!tag_lookup_scoped(cur, env, th, cur.src + to, tl, tid)) {
                                         TypeRec tr{};
                                         tr.kind = (pk == TK_ENUM) ? TY_ENUM : ((pk == TK_UNION) ? TY_UNION : TY_STRUCT);
                                         tr.is_complete = (pk == TK_ENUM) ? 1 : 0;
@@ -3648,9 +3708,9 @@ static __device__ __noinline__ uint32_t parse_declarator(
                                         tr.size  = (pk == TK_ENUM) ? 4 : 0;
                                         tid = tu_alloc_type(env, tr);
                                         SymRec sr{};
-                                        sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
+                                        sr.name_hash = tag_decl_hash(cur, th); sr.name_off = to; sr.name_len = tl;
                                         sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                                        tu_add_sym(env, env.tag_hash, sr);
+                                        tid = tu_add_tag(env, sr);
                                     }
                                     ctid = tid;
                                     p += 2;
@@ -7446,7 +7506,7 @@ __device__ inline bool try_exec_fast_typedef_dev(
                     SymRec sr{};
                     sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                     sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                    tu_add_sym(env, env.tag_hash, sr);
+                    ttid = tu_add_tag(env, sr);
                 }
                 ctid = ttid;
                 p += 2u;
@@ -7593,7 +7653,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
                 SymRec sr{};
                 sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                 sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                tu_add_sym(env, env.tag_hash, sr);
+                ttid = tu_add_tag(env, sr);
             }
             ctid = ttid;
             p += 2u;
@@ -7696,7 +7756,7 @@ __device__ inline void exec_fast_enum_warp_dev(
             SymRec sr{};
             sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
             sr.type_id = enum_tid; sr.kind = SYM_TAG; sr.is_defined = 1;
-            tu_add_sym(env, env.tag_hash, sr);
+            enum_tid = tu_add_tag(env, sr);
         }
     }
     int64_t next_val = 0;
@@ -7990,7 +8050,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
                                             SymRec sr{};
                                             sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                                             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 0;
-                                            tu_add_sym(env, env.tag_hash, sr);
+                                            tid = tu_add_tag(env, sr);
                                         }
                                     } else {
                                         TypeRec tr{};
@@ -8096,7 +8156,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
                     SymRec sr{};
                     sr.name_hash = h; sr.name_off = o; sr.name_len = l;
                     sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = (fk == TK_ENUM) ? 1 : 0;
-                    tu_add_sym(env, env.tag_hash, sr);
+                    tid = tu_add_tag(env, sr);
                 }
             }
             cur_pos += 3u;
@@ -8158,7 +8218,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
                     SymRec sr{};
                     sr.name_hash = h; sr.name_off = o; sr.name_len = l;
                     sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 0;
-                    tu_add_sym(env, env.tag_hash, sr);
+                    tid = tu_add_tag(env, sr);
                 }
                 if (!env.types[tid].is_complete && env.types[tid].base == 0) {
                     uint32_t ds_idx = atomicAdd(deferred_struct_cnt, 1u);
@@ -8807,7 +8867,7 @@ __device__ inline void run_deferred_func_decl_dev(
                     SymRec sr{};
                     sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                     sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                    tu_add_sym(env, env.tag_hash, sr);
+                    ttid = tu_add_tag(env, sr);
                 }
                 ctid = ttid;
                 pos += 2u;
@@ -9649,7 +9709,7 @@ static __device__ __noinline__ void warp_exec_pre_stream(
                         SymRec sr{};
                         sr.name_hash = h; sr.name_off = o; sr.name_len = l;
                         sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = (fk == TK_ENUM) ? 1 : 0;
-                        tu_add_sym(env, env.tag_hash, sr);
+                        tid = tu_add_tag(env, sr);
                     }
                     io_n_decls++;
                 }
@@ -9687,7 +9747,7 @@ static __device__ __noinline__ void warp_exec_pre_stream(
                             SymRec sr{};
                             sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 0;
-                            tu_add_sym(env, env.tag_hash, sr);
+                            tid = tu_add_tag(env, sr);
                         }
                     } else {
                         TypeRec tr{};
