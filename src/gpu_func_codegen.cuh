@@ -6615,6 +6615,34 @@ struct FuncCompilerT {
             return;
         }
 
+        // Alignment directives and plain `nop`s without operands change nothing a program can observe.
+        // Hosted builds drop them: any inline asm keeps the optimizer away from the whole function,
+        // and zstd pads its hot decode loop this way (`__asm__(".p2align 6"); __asm__("nop");`).
+        if (!is_goto && cur.pos >= cur.end && (env->compile_flags & CF_INLINE_SMALL) && !(env->compile_flags & CF_KERNEL_MODEL)) {
+            bool only_pad = true, any_pad = false;
+            uint32_t i = 0;
+            while (only_pad) {
+                while (i < tpl_len && (tpl[i] == ' ' || tpl[i] == '\t' || tpl[i] == '\n' || tpl[i] == '\r' || tpl[i] == ';')) i++;
+                if (i >= tpl_len) break;
+                auto word = [&](const char* w, uint32_t wl) -> bool {
+                    if (i + wl > tpl_len) return false;
+                    for (uint32_t k = 0; k < wl; k++) if (tpl[i + k] != w[k]) return false;
+                    const char nc = (i + wl < tpl_len) ? tpl[i + wl] : '\n';
+                    return nc == ' ' || nc == '\t' || nc == '\n' || nc == '\r' || nc == ';';
+                };
+                if (word("nop", 3)) { i += 3; any_pad = true; }
+                else if (word(".p2align", 8) || word(".balign", 7) || word(".align", 6)) {
+                    while (i < tpl_len && tpl[i] != '\n' && tpl[i] != ';') i++;
+                    any_pad = true;
+                } else only_pad = false;
+            }
+            if (only_pad && any_pad) {
+                cur = saved_cur;
+                cur.pos = after_semi;
+                return;
+            }
+        }
+
         // Real inline assembly -> mark TU for hybrid GAS `.s` + `/usr/bin/as`!
         atomicOr(&env->has_real_asm, 1u);
 
