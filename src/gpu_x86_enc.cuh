@@ -70,6 +70,8 @@ struct X64Asm {
     uint32_t  num_relocs;
     uint32_t  max_relocs;
     bool      overflow;
+    uint8_t   idx_reg = 0xFFu;   // pending index register for the next memory operand (0xFF = none)
+    uint8_t   idx_scale = 0;
 
     __device__ __forceinline__ void emit8(uint8_t b) {
         if (pos < cap) buf[pos] = b;
@@ -114,13 +116,20 @@ struct X64Asm {
     }
 
     __device__ __forceinline__ void rex(bool w, uint8_t r, uint8_t x, uint8_t b) {
+        if (idx_reg != 0xFFu) x = idx_reg;
         uint8_t v = 0x40 | (w ? 8 : 0) | ((r >> 3) << 2) | ((x >> 3) << 1) | (b >> 3);
         if (v != 0x40) emit8(v);
     }
     __device__ __forceinline__ void rex_force(bool w, uint8_t r, uint8_t x, uint8_t b) {
+        if (idx_reg != 0xFFu) x = idx_reg;
         uint8_t v = 0x40 | (w ? 8 : 0) | ((r >> 3) << 2) | ((x >> 3) << 1) | (b >> 3);
         emit8(v);
     }
+    // The next memory operand gets this index register (consumed by emit_mem_disp).
+    __device__ __forceinline__ void set_next_index(uint8_t idx, uint8_t scale) { idx_reg = idx; idx_scale = scale; }
+    __device__ __forceinline__ void movaps_xx(uint8_t d, uint8_t s) { rex(false, d, 0, s); emit8(0x0F); emit8(0x28); modrm(3, d, s); }
+    __device__ __forceinline__ void cmov64(uint8_t cc, uint8_t d, uint8_t s) { rex(true, d, 0, s); emit8(0x0F); emit8(0x40 + (cc & 15)); modrm(3, d, s); }
+    __device__ __forceinline__ void rol_i(bool w, uint8_t d, uint8_t imm) { rex(w, 0, 0, d); emit8(0xC1); modrm(3, 0, d); emit8(imm); }
     __device__ __forceinline__ void modrm(uint8_t mod, uint8_t reg, uint8_t rm) {
         emit8((uint8_t)((mod << 6) | ((reg & 7) << 3) | (rm & 7)));
     }
@@ -131,6 +140,14 @@ struct X64Asm {
     // Emit ModR/M (+ SIB if RSP/R12) + disp for [base + disp]
     __device__ __forceinline__ void emit_mem_disp(uint8_t reg_field, uint8_t base, int32_t disp) {
         uint8_t b3 = base & 7;
+        if (idx_reg != 0xFFu) {   // [base + index * 2^scale + disp]: always a SIB byte
+            const uint8_t ix = idx_reg, sc = idx_scale;
+            idx_reg = 0xFFu;
+            if (disp == 0 && b3 != 5) { modrm(0, reg_field, 4); sib(sc, ix, base); }
+            else if (disp >= -128 && disp <= 127) { modrm(1, reg_field, 4); sib(sc, ix, base); emit8((uint8_t)(int8_t)disp); }
+            else { modrm(2, reg_field, 4); sib(sc, ix, base); emit32((uint32_t)disp); }
+            return;
+        }
         if (disp == 0 && b3 != 5) { // RBP/R13 require disp8=0
             modrm(0, reg_field, base);
             if (b3 == 4) sib(0, 4, base);
@@ -216,7 +233,7 @@ struct X64Asm {
         emit8(0x66); rex(false, src, 0, base); emit8(0x89); emit_mem_disp(src, base, disp);
     }
     __device__ __forceinline__ void mov_mr8(uint8_t base, int32_t disp, uint8_t src) {
-        if (src >= 4 || base >= 8) rex_force(false, src, 0, base);
+        if (src >= 4 || base >= 8 || idx_reg != 0xFFu) rex_force(false, src, 0, base);
         emit8(0x88); emit_mem_disp(src, base, disp);
     }
 

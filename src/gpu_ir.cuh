@@ -72,7 +72,13 @@ enum IrOpcode : uint8_t {
     IR_ASM_BARRIER,
     IR_INLINE_ASM,   // imm = ((uint64_t)len << 32) | off in env.asm_text
     IR_CLABEL,       // imm = ((uint64_t)len << 32) | off in ts.d_src
-    IR_RAW_BYTES     // r1 = len (1..8), imm = packed LE machine bytes (Tier-1 GPU inline asm!)
+    IR_RAW_BYTES,    // r1 = len (1..8), imm = packed LE machine bytes (Tier-1 GPU inline asm!)
+    // Added by opt2 (never produced by the code generator):
+    IR_LEA_IDX,      // r1 = dst, r2 = base, imm = disp, aux = index operand (see ir_has_idx)
+    IR_MOVAPS_XX,    // r1 = dst xmm, r2 = src xmm: whole-register copy
+    IR_CMOV64,       // r1 = dst, r2 = src, imm = condition code: 64-bit conditional move
+    IR_ROL32_I,      // r1 = reg, r2 = count (1..31): 32-bit rotate left, result zero-extended
+    IR_ROL64_I       // r1 = reg, r2 = count (1..63)
 };
 
 struct alignas(16) IrOp {
@@ -83,6 +89,30 @@ struct alignas(16) IrOp {
     uint32_t aux;     // addend or secondary field
     uint64_t imm;     // imm64, disp32, target IR idx, or sym_id
 };
+
+// Indexed memory operands. opt2 may give a load, store or IR_LEA_IDX the address
+// [base + index * 2^scale + disp] by setting aux = IR_IDX_MAGIC | (scale << 8) | index register.
+// The code generator leaves aux = 0 on those ops, and index never is RSP.
+#define IR_IDX_MAGIC 0x49440000u
+__host__ __device__ __forceinline__ bool ir_is_mem_op(uint8_t op) {
+    switch (op) {
+        case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM:
+        case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
+        case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
+        case IR_MOVSD_XM: case IR_MOVSD_MX: case IR_MOVSS_XM: case IR_MOVSS_MX:
+        case IR_LEA_IDX:
+            return true;
+        default: return false;
+    }
+}
+__host__ __device__ __forceinline__ bool ir_has_idx(const IrOp& o) {
+    return (o.aux & 0xFFFF0000u) == IR_IDX_MAGIC && ir_is_mem_op(o.op);
+}
+__host__ __device__ __forceinline__ uint8_t  ir_idx_reg(const IrOp& o)   { return (uint8_t)(o.aux & 15u); }
+__host__ __device__ __forceinline__ uint8_t  ir_idx_scale(const IrOp& o) { return (uint8_t)((o.aux >> 8) & 3u); }
+__host__ __device__ __forceinline__ uint32_t ir_mk_idx(uint8_t idx, uint8_t scale) {
+    return IR_IDX_MAGIC | ((uint32_t)(scale & 3u) << 8) | (uint32_t)(idx & 15u);
+}
 
 // ============================================================
 // X64IrRec: Drop-in IR Recorder matching X64Asm's API for Kernel D1
@@ -349,6 +379,7 @@ struct OptWarpSmem {
     uint32_t lea_ovf;
     uint32_t ht_count;
     uint32_t opt2_ok;          // set by lane 0 when the function may go through opt2 (no asm, no setjmp)
+    uint32_t ht_fail;          // a frame slot did not fit in the table: slot overlap can no longer be ruled out
 };
 
 __device__ inline void opt_regalloc_warp(
@@ -378,7 +409,7 @@ __device__ inline void opt_regalloc_warp(
         ws.ht_state[s]    = 0u;
         ws.ht_lea_span[s] = 0;
     }
-    if (lane == 0) { ws.n_leas = 0u; ws.lea_ovf = 0u; ws.ht_count = 0u; }
+    if (lane == 0) { ws.n_leas = 0u; ws.lea_ovf = 0u; ws.ht_count = 0u; ws.ht_fail = 0u; }
 
     // Step 0a (32-lane coalesced): clear flags, detect inline-asm/barrier AND setjmp!
     const TuEnv& env = d_envs[d_jobs[jid].tu_id];
@@ -390,11 +421,12 @@ __device__ inline void opt_regalloc_warp(
     const uint64_t H_SETJMP    = cexpr_fnv("setjmp");
     const uint64_t H__SETJMP   = cexpr_fnv("_setjmp");
     const uint64_t H_SIGSETJMP = cexpr_fnv("__sigsetjmp");
-    uint32_t my_asm = 0u, my_sj = 0u;
+    uint32_t my_asm = 0u, my_sj = 0u, my_call = 0u;
     uint32_t nsyms = env.num_syms;
     for (uint32_t i = lane; i < n; i += 32u) {
         uint8_t op = ops[i].op;
         ops[i].flags &= 0x30u; // preserve segment prefix bits (4..5)!
+        if (op == IR_CALL_SYM || op == IR_CALL_R64) my_call = 1u;
         if (op == IR_INLINE_ASM || op == IR_ASM_BARRIER || op == IR_RAW_BYTES) my_asm = 1u;
         else if (op == IR_CALL_SYM) {
             uint32_t sid = (uint32_t)ops[i].imm;
@@ -406,6 +438,7 @@ __device__ inline void opt_regalloc_warp(
     }
     bool has_asm    = (__any_sync(0xFFFFFFFFu, my_asm) != 0);
     bool has_setjmp = (__any_sync(0xFFFFFFFFu, my_sj) != 0);
+    bool has_call   = (__any_sync(0xFFFFFFFFu, my_call) != 0);
     __syncwarp();
 
     // Step 0b (32-lane coalesced): mark branch targets (bit 0) & loop-bucket bitmask in SMEM!
@@ -613,13 +646,16 @@ __device__ inline void opt_regalloc_warp(
         else if (op == IR_MOVSXD_RM && o.r2 == RBP) req_k = 2;
         else if (op == IR_MOV_RM32 && o.r2 == RBP) req_k = 3;
         else if (op == IR_MOV_MR32 && o.r1 == RBP) req_k = 4;
-        else if ((op == IR_MOVSX_RM8 || op == IR_MOVZX_RM8 || op == IR_MOVSX_RM16 || op == IR_MOVZX_RM16 ||
-                  op == IR_MOVSD_XM || op == IR_MOVSS_XM) && o.r2 == RBP) req_k = 255;
-        else if ((op == IR_MOV_MR8 || op == IR_MOV_MR16 || op == IR_MOVSD_MX || op == IR_MOVSS_MX) &&
-                 o.r1 == RBP) req_k = 255;
+        else if ((op == IR_MOVSX_RM8 || op == IR_MOVZX_RM8 || op == IR_MOVSX_RM16 || op == IR_MOVZX_RM16) &&
+                 o.r2 == RBP) req_k = 255;
+        else if ((op == IR_MOV_MR8 || op == IR_MOV_MR16) && o.r1 == RBP) req_k = 255;
+        // kind 5 / 6: a slot only ever read and written as a double / as a float (see Step 2B')
+        else if ((op == IR_MOVSD_XM && o.r2 == RBP) || (op == IR_MOVSD_MX && o.r1 == RBP)) req_k = 5;
+        else if ((op == IR_MOVSS_XM && o.r2 == RBP) || (op == IR_MOVSS_MX && o.r1 == RBP)) req_k = 6;
         else continue;
 
         int slot = ht_find_or_add(d, lea_sp == 0);
+        if (slot < 0 && lea_sp == 0) ws.ht_fail = 1u;
         if (lea_sp > 0) {
             if (slot >= 0) {
                 // Deduplicate identical LEAs directly in SMEM hash slot!
@@ -715,6 +751,83 @@ __device__ inline void opt_regalloc_warp(
         }
     }
     __syncwarp();
+
+    // Step 2B' : floating-point locals -> XMM8..XMM13, in functions that make no call.
+    // Every XMM register is caller-saved, so a promoted value could not survive a call; without calls
+    // nothing else in the function touches XMM8 and up (the code generator only uses XMM0..XMM7).
+    // A slot qualifies when all its accesses are movsd (kind 5) or all are movss (kind 6), no LEA
+    // covers it (Step 2B), and no other frame access overlaps its bytes.
+    if (!has_call) {
+        uint32_t my_fp = 0u;
+        for (uint32_t s = lane; s < 256u; s += 32u) {
+            const uint32_t k = ws.ht_state[s] >> 24;
+            if (ws.ht_disp[s] < 0 && (k == 5u || k == 6u) && (ws.ht_state[s] & 0x00FFFFFFu) > 1u) my_fp = 1u;
+        }
+        // (checked rather than assumed: no op of this function mentions XMM8 or above)
+        uint32_t my_hi = 0u;
+        if (__any_sync(0xFFFFFFFFu, my_fp)) {
+            for (uint32_t i = lane; i < n; i += 32u) {
+                const O2Du du = o2_du(ops[i]);
+                if ((du.use | du.def) & 0xFE000000u) my_hi = 1u;
+            }
+        } else my_hi = 1u;
+        if (!__any_sync(0xFFFFFFFFu, my_hi) && ws.ht_fail == 0u && ws.lea_ovf == 0u) {
+            int32_t fdisp[6]; uint8_t fkind[6]; int nf = 0;
+            for (int r = 0; r < 6; r++) {
+                uint32_t best_u = 1u; // require >=2 uses
+                int32_t  best_s = -1;
+                for (uint32_t s = lane; s < 256u; s += 32u) {
+                    if (ws.ht_disp[s] < 0) {
+                        const uint32_t st = ws.ht_state[s];
+                        const uint8_t k = (uint8_t)(st >> 24);
+                        const uint32_t u = st & 0x00FFFFFFu;
+                        if ((k == 5u || k == 6u) && u > best_u) { best_u = u; best_s = (int32_t)s; }
+                    }
+                }
+                for (int off = 16; off > 0; off >>= 1) {
+                    uint32_t ou = __shfl_xor_sync(0xFFFFFFFFu, best_u, off);
+                    int32_t  os = __shfl_xor_sync(0xFFFFFFFFu, best_s, off);
+                    if (os >= 0 && (best_s < 0 || ou > best_u || (ou == best_u && os < best_s))) { best_u = ou; best_s = os; }
+                }
+                if (best_s < 0) break;
+                const int32_t d = ws.ht_disp[best_s];
+                const uint8_t k = (uint8_t)(ws.ht_state[best_s] >> 24);
+                const int32_t w = (k == 5u) ? 8 : 4;
+                uint32_t my_ov = 0u;
+                for (uint32_t s = lane; s < 256u; s += 32u) {
+                    const int32_t e = ws.ht_disp[s];
+                    if (e < 0 && (int32_t)s != best_s) {
+                        const uint32_t ek = ws.ht_state[s] >> 24;
+                        const int32_t ew = ((ek >= 2u && ek <= 4u) || ek == 6u) ? 4 : 8;
+                        if (d < e + ew && e < d + w) my_ov = 1u;
+                    }
+                }
+                const bool ov = (__any_sync(0xFFFFFFFFu, my_ov) != 0);
+                if (lane == 0) ws.ht_state[best_s] = (ov ? 255u : 254u) << 24;
+                __syncwarp();
+                if (!ov) { fdisp[nf] = d; fkind[nf] = k; nf++; }
+            }
+            if (nf > 0) {
+                for (uint32_t i = lane; i < n; i += 32u) {
+                    const IrOp o = ops[i];
+                    if ((o.flags & 0x30u) != 0) continue;
+                    const bool ld = (o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) && o.r2 == RBP;
+                    const bool st = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX) && o.r1 == RBP;
+                    if (!ld && !st) continue;
+                    const int32_t d = (int32_t)(int64_t)o.imm;
+                    for (int r = 0; r < nf; r++) {
+                        if (fdisp[r] == d) {
+                            const uint8_t preg = (uint8_t)(XMM8 + r);
+                            if (ld) ops[i] = {IR_MOVAPS_XX, o.r1, preg, o.flags, 0, 0};
+                            else    ops[i] = {IR_MOVAPS_XX, preg, o.r2, o.flags, 0, 0};
+                            break;
+                        }
+                    }
+                }
+            }
+            __syncwarp();
+        }
+    }
 
     uint64_t t_s2rew = (d_opt_tr && lane == 0) ? clock64() : 0ULL;
     // Step 2C (32-lane warp reduction): Pick top 5 hottest eligible locals -> RBX, R12, R13, R14, R15!
@@ -943,10 +1056,10 @@ __global__ void k_arch_d_opt_regalloc(
     IrFuncMeta* __restrict__ d_meta,
     OptTraceRec* __restrict__ d_opt_tr = nullptr,
     uint32_t* __restrict__ d_opt2_scratch = nullptr,   // one word per IR op, or null to skip opt2
-    uint32_t opt2_passes = 15u, uint32_t opt2_lo = 0u, uint32_t opt2_hi = 0xFFFFFFFFu,
+    uint32_t opt2_passes = 0xFFFFu, uint32_t opt2_lo = 0u, uint32_t opt2_hi = 0xFFFFFFFFu,
     O2Pre* __restrict__ d_opt2_pre = nullptr,             // opt2 scratch, handed out through ctl[O2C_PRE_BUMP]
     // Functions of at least opt2_big_min IR ops are left to k_opt2_big while its list
-    // (ctl[O2C_BIG_CNT] entries of {ir_off, ir_len, pre_off} from ctl[O2C_LIST]) has room.
+    // (ctl[O2C_BIG_CNT] entries of {ir_off, ir_len, pre_off, ret_use} from ctl[O2C_LIST]) has room.
     uint32_t* __restrict__ d_opt2_ctl = nullptr,
     uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u)
 {
@@ -966,6 +1079,18 @@ __global__ void k_arch_d_opt_regalloc(
         __syncwarp();
         if (d_opt2_scratch && ws.opt2_ok && slot >= opt2_lo && slot < opt2_hi) {
             const uint32_t o2_off = d_meta[jid].ir_off, o2_len = d_meta[jid].ir_len;
+            // What a RET of this function hands back, from its type (0 = unknown: assume everything).
+            uint32_t ret_use = 0u;
+            if (!(d_jobs[jid].func_flags & 256u)) {   // not for functions whose types live in a PCH environment
+                const TuEnv& renv = d_envs[d_jobs[jid].tu_id];
+                const uint32_t ftid = d_jobs[jid].type_id;
+                if (ftid < renv.num_types && renv.types[ftid].kind == TY_FUNC && renv.types[ftid].base < renv.num_types) {
+                    const uint8_t rk = renv.types[renv.types[ftid].base].kind;
+                    if (rk == TY_VOID) ret_use = O2_FLAGS;
+                    else if ((rk >= TY_BOOL && rk <= TY_U64) || rk == TY_PTR || rk == TY_ENUM) ret_use = O2_FLAGS | O2_G(RAX);
+                    else if (rk == TY_F32 || rk == TY_F64) ret_use = O2_FLAGS | o2_x(XMM0);
+                }
+            }
             // this function's part of the O2Pre buffer, and its place in the list for k_opt2_big
             uint32_t pre_off = 0u, big_k = 0xFFFFFFFFu;
             if (lane == 0u) {
@@ -976,11 +1101,11 @@ __global__ void k_arch_d_opt_regalloc(
             big_k   = __shfl_sync(0xFFFFFFFFu, big_k, 0);
             if (big_k < opt2_big_cap) {
                 if (lane == 0u) {
-                    uint32_t* e = d_opt2_ctl + O2C_LIST + 3u * big_k;
-                    e[0] = o2_off; e[1] = o2_len; e[2] = pre_off;
+                    uint32_t* e = d_opt2_ctl + O2C_LIST + O2C_ENT * big_k;
+                    e[0] = o2_off; e[1] = o2_len; e[2] = pre_off; e[3] = ret_use;
                 }
             } else {
-                opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes);
+                opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use);
             }
         }
         GPUCC_REJOIN();
@@ -992,7 +1117,13 @@ __global__ void k_arch_d_opt_regalloc(
 // ============================================================
 __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& fm, X64Asm& a) {
     static const uint8_t CALLEE_REGS[5] = {RBX, R12, R13, R14, R15};
+    if (ir_has_idx(o)) a.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
     switch (o.op) {
+            case IR_LEA_IDX:   a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
+            case IR_MOVAPS_XX: a.movaps_xx(o.r1, o.r2); break;
+            case IR_CMOV64:    a.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
+            case IR_ROL32_I:   a.rol_i(false, o.r1, o.r2); break;
+            case IR_ROL64_I:   a.rol_i(true, o.r1, o.r2); break;
             case IR_NOP:
             case IR_ASM_BARRIER:
             case IR_INLINE_ASM:

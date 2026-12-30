@@ -141,19 +141,20 @@ static inline void emit_ir_func_body(
     auto app_ri = [&](const char* op, int32_t imm, const char* d) {
         out.push_back('\t'); out.append(op); out.append(" $", 2); app_i64(out, imm); out.append(", ", 2); out.append(d); out.push_back('\n');
     };
+    std::string mem_idx;   // ",%index,scale" of the current op's memory operand, or empty
     auto app_rm = [&](const char* op, int32_t disp, const char* base, const char* d, uint8_t seg = 0) {
         out.push_back('\t'); out.append(op); out.push_back(' ');
         if (seg == 1) out.append("%gs:", 4);
         else if (seg == 2) out.append("%fs:", 4);
         if (disp != 0) app_i64(out, disp);
-        out.push_back('('); out.append(base); out.append("), ", 3); out.append(d); out.push_back('\n');
+        out.push_back('('); out.append(base); out.append(mem_idx); out.append("), ", 3); out.append(d); out.push_back('\n');
     };
     auto app_mr = [&](const char* op, const char* s, int32_t disp, const char* base, uint8_t seg = 0) {
         out.push_back('\t'); out.append(op); out.push_back(' '); out.append(s); out.append(", ", 2);
         if (seg == 1) out.append("%gs:", 4);
         else if (seg == 2) out.append("%fs:", 4);
         if (disp != 0) app_i64(out, disp);
-        out.push_back('('); out.append(base); out.append(")\n", 2);
+        out.push_back('('); out.append(base); out.append(mem_idx); out.append(")\n", 2);
     };
     auto app_u1 = [&](const char* op, const char* r) {
         out.push_back('\t'); out.append(op); out.push_back(' '); out.append(r); out.push_back('\n');
@@ -166,7 +167,22 @@ static inline void emit_ir_func_body(
             out.append(".Lir_", 5); app_u64(out, sym_id); out.push_back('_'); app_u64(out, i); out.append(":\n", 2);
         }
         int32_t d32 = (int32_t)(int64_t)o.imm;
+        mem_idx.clear();
+        if (ir_has_idx(o)) {
+            mem_idx.push_back(','); mem_idx.append(reg64(ir_idx_reg(o))); mem_idx.push_back(',');
+            mem_idx.push_back((char)('0' + (1 << ir_idx_scale(o))));
+        }
         switch (o.op) {
+            case IR_LEA_IDX: app_rm("leaq", d32, reg64(o.r2), reg64(o.r1)); break;
+            case IR_MOVAPS_XX: out.append("\tmovaps ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_ROL32_I: app_ri("roll", (int32_t)o.r2, reg32(o.r1)); break;
+            case IR_ROL64_I: app_ri("rolq", (int32_t)o.r2, reg64(o.r1)); break;
+            case IR_CMOV64: {
+                static const char* const CCN[16] = {"o","no","b","ae","e","ne","be","a","s","ns","p","np","l","ge","le","g"};
+                out.append("\tcmov", 5); out.append(CCN[o.imm & 15u]); out.append("q ", 2);
+                out.append(reg64(o.r2)); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n');
+                break;
+            }
             case IR_NOP: case IR_ASM_BARRIER: break;
             case IR_UD2: out.append("\tud2\n", 5); break;
             case IR_RET: out.append("\tret\n", 5); break;
@@ -338,10 +354,10 @@ static inline void emit_ir_func_body(
             case IR_POPCNT64:app_rr("popcntq", reg64(o.r2), reg64(o.r1)); break;
             case IR_MOVSD_RR: out.append("\tmovsd ", 7); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_MOVSS_RR: out.append("\tmovss ", 7); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
-            case IR_MOVSD_XM: out.append("\tmovsd ", 7); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r2)); out.append("), ", 3); app_xmm(o.r1); out.push_back('\n'); break;
-            case IR_MOVSD_MX: out.append("\tmovsd ", 7); app_xmm(o.r2); out.append(", ", 2); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r1)); out.append(")\n", 2); break;
-            case IR_MOVSS_XM: out.append("\tmovss ", 7); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r2)); out.append("), ", 3); app_xmm(o.r1); out.push_back('\n'); break;
-            case IR_MOVSS_MX: out.append("\tmovss ", 7); app_xmm(o.r2); out.append(", ", 2); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r1)); out.append(")\n", 2); break;
+            case IR_MOVSD_XM: out.append("\tmovsd ", 7); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r2)); out.append(mem_idx); out.append("), ", 3); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_MOVSD_MX: out.append("\tmovsd ", 7); app_xmm(o.r2); out.append(", ", 2); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r1)); out.append(mem_idx); out.append(")\n", 2); break;
+            case IR_MOVSS_XM: out.append("\tmovss ", 7); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r2)); out.append(mem_idx); out.append("), ", 3); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_MOVSS_MX: out.append("\tmovss ", 7); app_xmm(o.r2); out.append(", ", 2); app_i64(out, d32); out.push_back('('); out.append(reg64(o.r1)); out.append(mem_idx); out.append(")\n", 2); break;
             case IR_MOVQ_XR:  out.append("\tmovq ", 6); out.append(reg64(o.r2)); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_MOVQ_RX:  out.append("\tmovq ", 6); app_xmm(o.r2); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n'); break;
             case IR_MOVD_XR:  out.append("\tmovd ", 6); out.append(reg32(o.r2)); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
@@ -888,7 +904,13 @@ static inline bool assemble_mini_funcs_inproc(
             ir_pos[i] = enc.pos();
             const IrOp& o = ops[i];
             int32_t d32 = (int32_t)(int64_t)o.imm;
+            if (ir_has_idx(o)) enc.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
             switch (o.op) {
+                case IR_LEA_IDX:   enc.lea(o.r1, o.r2, d32); break;
+                case IR_MOVAPS_XX: enc.movaps_xx(o.r1, o.r2); break;
+                case IR_CMOV64:    enc.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
+                case IR_ROL32_I:   enc.rol_i(false, o.r1, o.r2); break;
+                case IR_ROL64_I:   enc.rol_i(true, o.r1, o.r2); break;
                 case IR_NOP: case IR_ASM_BARRIER: break;
                 case IR_CLABEL: {
                     std::string lbl;

@@ -6291,7 +6291,7 @@ void gpu_run_backend_arch_d(
     }
     uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
-    static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)atoi(e) : 15u; }();
+    static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)atoi(e) : 0xFFFFu; }();
     static const uint32_t s_opt2_lo = []() { const char* e = getenv("GPUCC_OPT2_LO"); return e ? (uint32_t)atoi(e) : 0u; }();
     static const uint32_t s_opt2_hi = []() { const char* e = getenv("GPUCC_OPT2_HI"); return e ? (uint32_t)atoi(e) : 0xFFFFFFFFu; }();
     // GPUCC_OPT2_BIG: 0 = never use k_opt2_big, 1 (default) = when it pays off, N > 1 = whenever the
@@ -6302,7 +6302,7 @@ void gpu_run_backend_arch_d(
         // d_ir_to_byte doubles as opt2's liveness scratch (one word per IR op) before lowering fills it.
         uint32_t* d_o2_L   = s_opt2 ? d_ir_to_byte : nullptr;
         O2Pre*    d_o2_pre = nullptr;
-        uint32_t* d_o2_ctl = P.opt2_ctl.ensure<uint32_t>(O2C_LIST + 3 * O2_BIG_CAP);
+        uint32_t* d_o2_ctl = P.opt2_ctl.ensure<uint32_t>(O2C_LIST + O2C_ENT * O2_BIG_CAP);
         uint32_t  big_min  = 0xFFFFFFFFu;
         if (s_opt2) {
             // Longest function and total IR length of the batch. The IR arena is reserved from an

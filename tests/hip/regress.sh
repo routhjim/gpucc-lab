@@ -15,9 +15,18 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops; do
-  gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc && timeout 60 $G tests/hip/$t.c -o $W/$t.gpu >/dev/null 2>&1
-  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
+for t in switch structcopy memops loopopt loops; do
+  gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  # the last column of loops.c is a time: compare name and checksum only
+  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
+done
+# The same loop test through the two host assembler back ends (a TU with inline asm is not encoded on the GPU):
+# top-level asm goes through the text emitter and `as`, an asm statement with operands through the in-process encoder.
+(echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/loopopt.c) > $W/loopopt_as.c
+(cat tests/hip/loopopt.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/loopopt_enc.c
+for t in loopopt_as loopopt_enc; do
+  timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/loopopt.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
 done
 if [ -d $B/zlib-1.3.1 ]; then
   mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")
