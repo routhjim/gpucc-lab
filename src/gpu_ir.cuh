@@ -76,7 +76,9 @@ enum IrOpcode : uint8_t {
     // Added by opt2 (never produced by the code generator):
     IR_LEA_IDX,      // r1 = dst, r2 = base, imm = disp, aux = index operand (see ir_has_idx)
     IR_MOVAPS_XX,    // r1 = dst xmm, r2 = src xmm: whole-register copy
-    IR_CMOV64        // r1 = dst, r2 = src, imm = condition code: 64-bit conditional move
+    IR_CMOV64,       // r1 = dst, r2 = src, imm = condition code: 64-bit conditional move
+    IR_ROL32_I,      // r1 = reg, r2 = count (1..31): 32-bit rotate left, result zero-extended
+    IR_ROL64_I       // r1 = reg, r2 = count (1..63)
 };
 
 struct alignas(16) IrOp {
@@ -1081,6 +1083,8 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_LEA_IDX:   a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
             case IR_MOVAPS_XX: a.movaps_xx(o.r1, o.r2); break;
             case IR_CMOV64:    a.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
+            case IR_ROL32_I:   a.rol_i(false, o.r1, o.r2); break;
+            case IR_ROL64_I:   a.rol_i(true, o.r1, o.r2); break;
             case IR_NOP:
             case IR_ASM_BARRIER:
             case IR_INLINE_ASM:

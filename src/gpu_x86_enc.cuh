@@ -129,6 +129,7 @@ struct X64Asm {
     __device__ __forceinline__ void set_next_index(uint8_t idx, uint8_t scale) { idx_reg = idx; idx_scale = scale; }
     __device__ __forceinline__ void movaps_xx(uint8_t d, uint8_t s) { rex(false, d, 0, s); emit8(0x0F); emit8(0x28); modrm(3, d, s); }
     __device__ __forceinline__ void cmov64(uint8_t cc, uint8_t d, uint8_t s) { rex(true, d, 0, s); emit8(0x0F); emit8(0x40 + (cc & 15)); modrm(3, d, s); }
+    __device__ __forceinline__ void rol_i(bool w, uint8_t d, uint8_t imm) { rex(w, 0, 0, d); emit8(0xC1); modrm(3, 0, d); emit8(imm); }
     __device__ __forceinline__ void modrm(uint8_t mod, uint8_t reg, uint8_t rm) {
         emit8((uint8_t)((mod << 6) | ((reg & 7) << 3) | (rm & 7)));
     }

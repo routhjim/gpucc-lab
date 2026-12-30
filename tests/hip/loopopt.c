@@ -214,6 +214,32 @@ static NOINL int minmax(const int* a, int n, int* lo_out) {
     return hi ^ best ^ (int)sum;
 }
 
+#define ROTR32(x, n) ((((x) & 0xFFFFFFFF) >> (n)) | ((x) << (32 - (n))))
+static NOINL uint32_t sigma(uint32_t* st, const uint32_t* w, int n) {
+    for (int i = 0; i < n; i++) {
+        uint32_t t1 = st[7] + (ROTR32(st[4], 6) ^ ROTR32(st[4], 11) ^ ROTR32(st[4], 25)) + (st[6] ^ (st[4] & (st[5] ^ st[6]))) + w[i];
+        uint32_t t2 = (ROTR32(st[0], 2) ^ ROTR32(st[0], 13) ^ ROTR32(st[0], 22)) + ((st[0] & st[1]) | (st[2] & (st[0] | st[1])));
+        st[7] = st[6]; st[6] = st[5]; st[5] = st[4]; st[4] = st[3] + t1;
+        st[3] = st[2]; st[2] = st[1]; st[1] = st[0]; st[0] = t1 + t2;
+    }
+    return st[0] ^ st[3] ^ st[5];
+}
+// things that look like rotates but are not
+static NOINL uint64_t not_rot(const uint64_t* a, int n) {
+    uint64_t h = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t x = a[i];
+        uint32_t lo = (uint32_t)x, y = (uint32_t)(x >> 7);
+        h += (uint32_t)(x << 7) | (uint32_t)(x >> 25);          /* x is 64 bits wide: bits 32.. leak in */
+        h ^= (uint64_t)((lo << 7) | (lo >> 24)) << 1;            /* counts add up to 31 */
+        h += (lo << 9) | (y >> 23);                              /* two different values */
+        h ^= (uint64_t)(((int32_t)lo >> 27) | (int32_t)(lo << 5)); /* arithmetic shift */
+        uint32_t z = lo << 11; lo += 3; h += z | (lo >> 21);     /* value changed in between */
+        h = (h << 17) + (h >> 47) + ((x << 40) ^ (x >> 24));     /* real 64-bit rotates */
+    }
+    return h;
+}
+
 int main(void) {
     static int ia[256]; static short sa[64]; static unsigned char ba[200], bb[200];
     static uint32_t ua[128]; static uint64_t qa[64]; static double da[128]; static float fa[128];
@@ -248,6 +274,8 @@ int main(void) {
     printf("two_d %ld\n", two_d(12, 9));
     printf("ptr_walk %lu\n", ptr_walk("the quick brown fox jumps over the lazy dog"));
     printf("big_step %ld\n", big_step(0x500000000L));
+    { uint32_t st[8]; for (int i = 0; i < 8; i++) st[i] = ua[i + 9]; printf("sigma %u\n", sigma(st, ua, 128)); }
+    printf("not_rot %llu\n", (unsigned long long)not_rot(qa, 64));
     printf("sel_mix %ld %ld\n", sel_mix(ia, 256, 9000000L), sel_mix(ia, 3, -5L));
     printf("cond_wrap %ld\n", cond_wrap(ia, 256));
     printf("pun %lu\n", pun(3.25, 40));

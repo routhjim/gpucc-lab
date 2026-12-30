@@ -110,6 +110,10 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64:
             // r2 is the constant count: a non-zero count always rewrites EFLAGS, a zero count never does.
             d.def = g1 | ((o.r2 & 63u) ? O2_FLAGS : 0u); d.use = g1; d.prop = O2P_PURE; break;
+        case IR_ROL32_I: case IR_ROL64_I:
+            // A rotate rewrites only CF and OF. opt2 creates one only where EFLAGS are dead after it
+            // (in place of a shift, which had overwritten them all), so it counts as a full redefinition.
+            d.def = g1 | O2_FLAGS; d.use = g1; d.prop = O2P_PURE; break;
         case IR_SETCC: d.def = g2; d.use = O2_FLAGS; d.prop = O2P_PURE; break;
         case IR_CMOV64: d.def = g1; d.use = g1 | g2 | O2_FLAGS; d.prop = O2P_PURE; break;
         case IR_JMP: d.prop = O2P_STOP | O2P_BRANCH | O2P_STACK; break;
@@ -341,11 +345,32 @@ struct O2Vals {
     uint8_t  mbytes[12]; // 0 = free
     uint8_t  mreg[12];
     uint8_t  mnext;
+    // Shifted values, for rotate recognition: register r holds `v << k` or `v >> k` (logical), where v is
+    // the current value of register sh_src[r], or of the 32-bit frame slot [rbp + sh_src[r]] (sh_slot).
+    //   sh_32: holds for the low 32 bits of r, with v the low 32 bits of the source, zero-extended
+    //   sh_64: holds in all 64 bits (register sources only)
+    uint16_t sh_32, sh_64, sh_right, sh_slot;
+    uint8_t  sh_k[16];
+    int32_t  sh_src[16];
+    uint32_t sh_idx[16];   // IR index of the shift op
+    int32_t  sh_vnext;     // sources 16.. name values no register holds any more (see sh_name_shift)
+    uint16_t sh_own;       // bit r: r is the register that op sh_idx[r] shifted (not a copy of it) and no op
+                           // other than `mov r32,r32` has read r, or any flag, since
 
-    __host__ __device__ __forceinline__ void mem_clear() { for (int k = 0; k < 12; k++) mbytes[k] = 0; }
+    __host__ __device__ __forceinline__ void sh_drop(int x) { sh_32 &= (uint16_t)~(1u << x); sh_64 &= (uint16_t)~(1u << x); }
+    __host__ __device__ __forceinline__ void mem_clear() {
+        for (int k = 0; k < 12; k++) mbytes[k] = 0;
+        sh_32 &= (uint16_t)~sh_slot; sh_64 &= (uint16_t)~sh_slot;
+    }
     __host__ __device__ __forceinline__ void mem_kill_range(int32_t d, int32_t bytes) {
         for (int k = 0; k < 12; k++)
             if (mbytes[k] && d < mdisp[k] + (int32_t)mbytes[k] && mdisp[k] < d + bytes) mbytes[k] = 0;
+        uint16_t m = (uint16_t)((sh_32 | sh_64) & sh_slot);
+        while (m) {
+            int x = 0; while (!((m >> x) & 1u)) x++;
+            m &= (uint16_t)~(1u << x);
+            if (d < sh_src[x] + 4 && sh_src[x] < d + bytes) sh_drop(x);
+        }
     }
     __host__ __device__ __forceinline__ void mem_add(int32_t d, uint8_t bytes, uint8_t reg) {
         if (reg >= 16 || reg == RSP) return;
@@ -361,6 +386,7 @@ struct O2Vals {
     __host__ __device__ __forceinline__ void reset() {
         for (int r = 0; r < 16; r++) { root[r] = (uint8_t)r; off[r] = 0; deps[r] = 0; }
         full = 0; cst = 0; fl_known = 0; zx = 0; mnext = 0;
+        sh_32 = 0; sh_64 = 0; sh_right = 0; sh_slot = 0; sh_own = 0; sh_vnext = 16;
         mem_clear();
     }
     __host__ __device__ __forceinline__ bool is_const(uint8_t r) const { return r < 16 && ((cst >> r) & 1u); }
@@ -401,6 +427,55 @@ struct O2Vals {
         cst &= (uint16_t)~(1u << r);
         zx  &= (uint16_t)~(1u << r);
         for (int k = 0; k < 12; k++) if (mbytes[k] && mreg[k] == r) mbytes[k] = 0;
+        sh_drop(r);
+        uint16_t sm = (uint16_t)((sh_32 | sh_64) & ~sh_slot);
+        while (sm) {
+            int x = 0; while (!((sm >> x) & 1u)) x++;
+            sm &= (uint16_t)~(1u << x);
+            if (sh_src[x] == (int32_t)r) sh_drop(x);
+        }
+    }
+    // Names the value register r holds right now: returns 0 = cannot, 1 = the low 32 bits of r equal those
+    // of the source, 2 = r equals the source register in all 64 bits.
+    __host__ __device__ inline int sh_name(uint8_t r, bool& is_slot, int32_t& src) const {
+        if (r >= 16) return 0;
+        if (root[r] != r && off[r] == 0 && root[r] != RSP) { is_slot = false; src = (int32_t)root[r]; return ((full >> r) & 1u) ? 2 : 1; }
+        for (int k = 0; k < 12; k++) if (mbytes[k] == 4 && mreg[k] == r) { is_slot = true; src = mdisp[k]; return 1; }
+        return 0;
+    }
+    // The same for a register that is about to be shifted in place. Besides sh_name's cases: another
+    // register may hold a copy of r (the copy then names the value), or r may itself be the source of
+    // existing relations - those are moved to a fresh name for "the value r had before this shift".
+    __host__ __device__ inline int sh_name_shift(uint8_t r, bool& is_slot, int32_t& src) {
+        const int nm = sh_name(r, is_slot, src);
+        if (nm != 0 || r >= 16) return nm;
+        uint16_t dm = deps[r];
+        while (dm) {
+            int x = 0; while (!((dm >> x) & 1u)) x++;
+            dm &= (uint16_t)~(1u << x);
+            if (off[x] == 0 && x != RSP) { is_slot = false; src = x; return ((full >> x) & 1u) ? 2 : 1; }
+        }
+        uint16_t sm = (uint16_t)((sh_32 | sh_64) & ~sh_slot);
+        bool any = false;
+        const int32_t vid = sh_vnext;
+        while (sm) {
+            int x = 0; while (!((sm >> x) & 1u)) x++;
+            sm &= (uint16_t)~(1u << x);
+            if (sh_src[x] == (int32_t)r && x != (int)r) { sh_src[x] = vid; any = true; }
+        }
+        if (!any) return 0;
+        sh_vnext++;
+        is_slot = false; src = vid;
+        return 2;
+    }
+    __host__ __device__ __forceinline__ void sh_set(uint8_t r, bool right, bool is_slot, bool r32, bool r64,
+                                                    int32_t src, uint8_t k, uint32_t idx) {
+        const uint16_t b = (uint16_t)(1u << r);
+        sh_32    = r32     ? (uint16_t)(sh_32 | b)    : (uint16_t)(sh_32 & ~b);
+        sh_64    = r64     ? (uint16_t)(sh_64 | b)    : (uint16_t)(sh_64 & ~b);
+        sh_right = right   ? (uint16_t)(sh_right | b) : (uint16_t)(sh_right & ~b);
+        sh_slot  = is_slot ? (uint16_t)(sh_slot | b)  : (uint16_t)(sh_slot & ~b);
+        sh_k[r] = k; sh_src[r] = src; sh_idx[r] = idx; sh_own &= (uint16_t)~b;
     }
     __host__ __device__ __forceinline__ bool is_zx(uint8_t r) const {
         return r < 16 && (((zx >> r) & 1u) || (((cst >> r) & 1u) && cval[r] <= 0xFFFFFFFFull));
@@ -463,7 +538,7 @@ __host__ __device__ __forceinline__ IrOp o2_mk_movi(uint8_t d, uint64_t c, uint8
 }
 
 __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, uint32_t n,
-                                                uint32_t c_s, uint32_t c_e) {
+                                                uint32_t c_s, uint32_t c_e, uint32_t passes = 0u) {
     O2Vals V; V.reset();
     for (uint32_t i = c_s; i < c_e; i++) {
         IrOp o = ops[i];
@@ -474,6 +549,7 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
             uint32_t dm0 = du0.def & 0xFFFFu;
             while (dm0) { int r = 0; while (!((dm0 >> r) & 1u)) r++; dm0 &= ~(1u << r); V.kill((uint8_t)r); }
             if (du0.def & O2_FLAGS) V.fl_known = 0;
+            V.sh_own = (du0.use & O2_FLAGS) ? (uint16_t)0 : (uint16_t)(V.sh_own & ~du0.use);
             continue;
         }
         if (ir_has_idx(o)) {   // indexed operand (made by the narrowing pass): only apply its effects
@@ -481,11 +557,60 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
             uint32_t dm0 = du0.def & 0xFFFFu;
             while (dm0) { int r = 0; while (!((dm0 >> r) & 1u)) r++; dm0 &= ~(1u << r); V.kill((uint8_t)r); }
             if (du0.def == 0u) V.mem_clear();   // a store through a computed address
+            V.sh_own = (uint16_t)(V.sh_own & ~du0.use);
             continue;
         }
         const uint8_t fl = o.flags;
         const bool flags_dead = !(((i + 1u < n) ? L[i + 1u] : O2_ALL) & O2_FLAGS);
         bool changed = false;
+
+        // ---- rotates: `(v << k) | (v >> (w - k))` with the second shift directly in front of the OR ----
+        // The shift becomes the rotate and the OR disappears; the other half is left for dead code removal.
+        if ((passes & 2048u) && flags_dead && o.r1 < 16 && o.r2 < 16 && o.r1 != o.r2 &&
+            (o.op == IR_OR_RR32 || o.op == IR_XOR_RR32 || o.op == IR_ADD_RR32 ||
+             o.op == IR_OR_RR64 || o.op == IR_XOR_RR64 || o.op == IR_ADD_RR64)) {
+            const uint8_t D = o.r1, E = o.r2;
+            const uint16_t bd = (uint16_t)(1u << D), be = (uint16_t)(1u << E);
+            const bool w64 = (o.op == IR_OR_RR64 || o.op == IR_XOR_RR64 || o.op == IR_ADD_RR64);
+            const uint16_t rel = w64 ? V.sh_64 : V.sh_32;
+            if ((rel & bd) && (rel & be) && (V.sh_own & bd) &&
+                ((V.sh_slot & bd) != 0) == ((V.sh_slot & be) != 0) && V.sh_src[D] == V.sh_src[E] &&
+                ((V.sh_right & bd) != 0) != ((V.sh_right & be) != 0) &&
+                (uint32_t)V.sh_k[D] + (uint32_t)V.sh_k[E] == (w64 ? 64u : 32u)) {
+                const uint8_t kl = (V.sh_right & bd) ? V.sh_k[E] : V.sh_k[D];
+                const uint32_t si = V.sh_idx[D];
+                ops[si] = IrOp{(uint8_t)(w64 ? IR_ROL64_I : IR_ROL32_I), D, kl, ops[si].flags, 0u, 0ull};
+                ops[i].op = IR_NOP;
+                V.kill(D);
+                if (!w64) V.zx |= bd;
+                V.fl_known = 0;
+                continue;
+            }
+        }
+        // a shift by a constant: note what is shifted, before the op's effects are applied
+        bool sh_a32 = false, sh_a64 = false, sh_is_slot = false; int32_t sh_from = 0;
+        if ((passes & 2048u) && (o.op == IR_SHL_I64 || o.op == IR_SHR_I64) && o.r1 < 16 && (o.r2 & 63u) != 0u) {
+            const int nm = V.sh_name_shift(o.r1, sh_is_slot, sh_from);
+            // low-32 relation: a left shift needs equal low halves, a right shift a zero-extended value
+            sh_a32 = (nm >= 1) && (o.r2 & 63u) < 32u && (o.op == IR_SHL_I64 || V.is_zx(o.r1));
+            sh_a64 = (nm == 2);
+        }
+        // a copy of a shifted value carries the relation along
+        int cp_from = -1;
+        // (`mov r32,r32` on the shifted register itself keeps the low-32 relation)
+        if ((passes & 2048u) && (o.op == IR_MOV_RR64 || o.op == IR_MOV_RR32) && o.r1 < 16 && o.r2 < 16 &&
+            (o.r1 != o.r2 || o.op == IR_MOV_RR32) && (((V.sh_32 | V.sh_64) >> o.r2) & 1u)) cp_from = (int)o.r2;
+        const bool cp_self = (cp_from >= 0 && o.r1 == o.r2);
+        const bool cp_own = cp_self && ((V.sh_own >> o.r1) & 1u);
+        bool cp_32 = false, cp_64 = false, cp_right = false, cp_slot = false; uint8_t cp_k = 0; int32_t cp_src = 0; uint32_t cp_idx = 0;
+        if (cp_from >= 0) {
+            const uint16_t bs = (uint16_t)(1u << cp_from);
+            cp_right = (V.sh_right & bs) != 0; cp_slot = (V.sh_slot & bs) != 0;
+            cp_k = V.sh_k[cp_from]; cp_src = V.sh_src[cp_from]; cp_idx = V.sh_idx[cp_from];
+            if (o.op == IR_MOV_RR64) { cp_32 = (V.sh_32 & bs) != 0; cp_64 = (V.sh_64 & bs) != 0; }
+            else cp_32 = ((V.sh_32 & bs) != 0) || (((V.sh_64 & bs) != 0) && !cp_right && cp_k < 32u);
+        }
+        const uint8_t sh_op = o.op, sh_reg = o.r1, sh_cnt = (uint8_t)(o.r2 & 63u);
 
         // result of this op for its destination register
         int      res = 0;          // 0 unknown, 1 constant, 2 relation
@@ -763,6 +888,7 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
         }
         if (new_fl != 0xFFu) V.fl_known = new_fl;
         else if (du.def & O2_FLAGS) V.fl_known = 0;
+        V.sh_own = (du.use & O2_FLAGS) ? (uint16_t)0 : (uint16_t)(V.sh_own & ~du.use);
 
         // the destination register of every op that produced a result
         const uint8_t dst = (o.op == IR_SETCC) ? o.r2 : o.r1;
@@ -773,6 +899,17 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
         }
         if (res_zx && dst < 16 && (du.def & O2_G(dst))) V.zx |= (uint16_t)(1u << dst);
         if (rec_bytes && rec_reg < 16) V.mem_add(rec_disp, rec_bytes, rec_reg);
+
+        // shift relations (set after the kills above; only when the op was left as it was)
+        if ((sh_a32 || sh_a64) && o.op == sh_op && o.r1 == sh_reg && (sh_is_slot || sh_from != (int32_t)sh_reg)) {
+            V.sh_set(sh_reg, sh_op == IR_SHR_I64, sh_is_slot, sh_a32, sh_a64, sh_from, sh_cnt, i);
+            V.sh_own |= (uint16_t)(1u << sh_reg);
+        } else if (cp_from >= 0 && (cp_32 || cp_64) && (o.op == IR_MOV_RR64 || o.op == IR_MOV_RR32) &&
+                   o.r1 == sh_reg && (cp_slot || cp_src != (int32_t)sh_reg)) {
+            // (the copy may have been redirected to the root of its source: the value copied is the same)
+            V.sh_set(sh_reg, cp_right, cp_slot, cp_32, cp_64 && o.op == IR_MOV_RR64, cp_src, cp_k, cp_idx);
+            if (cp_self && o.r2 == sh_reg && cp_own) V.sh_own |= (uint16_t)(1u << sh_reg);
+        }
     }
 }
 
@@ -818,7 +955,7 @@ __host__ __device__ inline uint32_t o2_upper_use(const IrOp& o, uint32_t up_out,
         case IR_CMP_RR32: case IR_TEST_RR32: case IR_IMUL_RR32:
         case IR_ADD_RI32: case IR_OR_RI32: case IR_AND_RI32: case IR_SUB_RI32: case IR_XOR_RI32: case IR_CMP_RI32:
         case IR_NEG32: case IR_NOT32: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
-        case IR_BSWAP32: case IR_MOVD_XR: case IR_CDQ: case IR_IDIV32: case IR_DIV32:
+        case IR_BSWAP32: case IR_MOVD_XR: case IR_CDQ: case IR_IDIV32: case IR_DIV32: case IR_ROL32_I:
         case IR_MOV_RI64: case IR_MOV_RI32: case IR_SETCC:
             return 0u;
         case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
@@ -1367,7 +1504,7 @@ __host__ __device__ inline uint32_t o2_ifconv_chunk(IrOp* ops, const uint32_t* L
 // passes: bit 0 push/pop, bit 1 copy propagation, bit 2 dead code, bit 3 jump-to-next,
 //         bit 4 narrowing and in-place update, bit 5 loop inversion, bit 6 indexed addressing,
 //         bit 7 XMM copy cleanup, bit 8 branch threading and unreachable code, bit 9 if-conversion,
-//         bit 10 return-value registers from the function type
+//         bit 10 return-value registers from the function type, bit 11 rotates
 // ret_use: registers a RET reads besides the preserved ones, with bit 16 set; 0 = unknown.
 __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t passes,
                                  uint32_t ret_use = 0u) {
@@ -1414,7 +1551,7 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
         if (round <= 1) {
             if (passes & 1u) o2_pushpop_chunk(ops, L, n, c_s, c_e);
             __syncwarp();
-            if (passes & 2u) o2_values_chunk(ops, L, n, c_s, c_e);
+            if (passes & 2u) o2_values_chunk(ops, L, n, c_s, c_e, passes);
             __syncwarp();
         }
         if (round == 0) {
@@ -1443,7 +1580,7 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
                     o2_ifconv_chunk(ops, L, n, c_s, c_e, O2_CALLEE_SAVED & ~my_up, passes);
                     __syncwarp();
                 }
-                o2_values_chunk(ops, L, n, c_s, c_e);
+                o2_values_chunk(ops, L, n, c_s, c_e, passes);
                 __syncwarp();
             }
             continue;        // liveness is stale now: recompute before the next step
