@@ -1,0 +1,16 @@
+fn deflate_slow calls=40
+loop deflate_slow +3 trip=16000 conf=0.5
+if deflate_slow +4 p=0.004 conf=0.5
+if deflate_slow +6 p=0.01 conf=0.4
+if deflate_slow +9 p=0.01 conf=0.4
+if deflate_slow +12 p=0.999
+if deflate_slow +17 p=0.5 conf=0.6
+if deflate_slow +20 p=0.01 conf=0.5
+if deflate_slow +27 p=0.5 conf=0.6
+loop deflate_slow +34 trip=250 conf=0.5
+if deflate_slow +35 p=0.99
+if deflate_slow +42 p=0.0001 conf=0.5
+if deflate_slow +43 p=0.03 conf=0.4
+if deflate_slow +51 p=0.0001
+if deflate_slow +59 p=0.5 conf=0.3
+if deflate_slow +65 p=0.5 conf=0.5

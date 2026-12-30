@@ -1,0 +1,5 @@
+fn ZSTD_storeSeq calls=6000 conf=0.5
+if ZSTD_storeSeq +7 p=0.99
+if ZSTD_storeSeq +10 p=0.05 conf=0.5
+if ZSTD_storeSeq +17 p=0.0
+if ZSTD_storeSeq +26 p=0.3 conf=0.4

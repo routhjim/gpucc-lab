@@ -1,0 +1,67 @@
+# fib(35) makes about 30 million Lua-to-Lua calls and runs about 300 million VM instructions, all
+# inside one activation of luaV_execute. Everything else is start-up (libraries, parsing one line).
+fn luaV_execute calls=3 conf=0.7
+fn luaD_precall calls=30000000 conf=0.8
+fn luaD_poscall calls=10 conf=0.4
+fn luaD_call calls=30 conf=0.4
+fn ccall calls=30 conf=0.4
+fn luaD_callnoyield calls=20 conf=0.4
+fn precallC calls=30 conf=0.4
+fn luaE_extendCI calls=40 conf=0.5
+fn luaD_growstack calls=3 conf=0.4
+fn luaD_reallocstack calls=3 conf=0.4
+fn luaT_trybinTM calls=0 conf=0.8
+fn luaD_pretailcall calls=0 conf=0.8
+fn luaV_concat calls=1 conf=0.4
+fn luaL_openlibs calls=1
+fn luaL_requiref calls=10
+fn luaL_setfuncs calls=12
+fn luaL_checkversion_ calls=12 conf=0.5
+fn lua_pushcclosure calls=250 conf=0.5
+fn lua_setfield calls=260 conf=0.5
+fn auxsetstr calls=260 conf=0.5
+fn lua_createtable calls=20 conf=0.5
+fn luaH_new calls=30 conf=0.5
+fn luaH_newkey calls=500 conf=0.5
+fn luaH_getshortstr calls=1200 conf=0.5
+fn luaH_getstr calls=300 conf=0.4
+fn luaH_get calls=600 conf=0.4
+fn luaH_resize calls=60 conf=0.5
+fn rehash calls=50 conf=0.5
+fn numusearray calls=50 conf=0.5
+fn numusehash calls=50 conf=0.5
+fn computesizes calls=50 conf=0.5
+fn setnodevector calls=80 conf=0.5
+fn getfreepos calls=200 conf=0.4
+fn luaS_new calls=600 conf=0.5
+fn luaS_newlstr calls=700 conf=0.5
+fn internshrstr calls=700 conf=0.5
+fn luaS_hash calls=800 conf=0.5
+fn luaS_resize calls=3 conf=0.4
+fn tablerehash calls=3 conf=0.4
+fn luaS_init calls=1
+fn luaM_malloc_ calls=1200 conf=0.5
+fn luaM_realloc_ calls=200 conf=0.4
+fn luaM_free_ calls=300 conf=0.4
+fn luaC_newobj calls=1000 conf=0.5
+fn luaC_step calls=2 conf=0.3
+fn lua_newstate calls=1
+fn lua_settop calls=300 conf=0.4
+fn lua_pushstring calls=300 conf=0.4
+fn index2value calls=3000 conf=0.4
+fn llex calls=40 conf=0.6
+fn luaX_next calls=36 conf=0.6
+fn read_numeral calls=4 conf=0.5
+fn luaY_parser calls=1
+fn luaK_code calls=30 conf=0.5
+fn luaF_newLclosure calls=2
+fn luaF_findupval calls=1 conf=0.4
+fn pushclosure calls=1
+fn luaB_print calls=1
+fn luaO_tostring calls=1 conf=0.5
+fn main calls=1
+fn pmain calls=1
+fn dostring calls=1
+fn docall calls=1
+cold clearbyvalues convergeephemerons clearbykeys traverseephemeron traverseweakvalue str_pack byteoffset partition read_line read_string tmove loadDebug dumpDebug luaT_getvarargs luaT_adjustvarargs unpackint packint max_expand utf8_decode matchbalance matchbracketclass add_s luaB_warn hash_search luaH_next lastlevel findfield collectvalidlines luaO_utf8esc readutf8esc read_long_string test_then_block forlist luaV_finishset
+show luaV_execute luaD_precall luaE_extendCI luaH_newkey luaH_getshortstr internshrstr luaS_hash luaL_setfuncs llex luaH_resize

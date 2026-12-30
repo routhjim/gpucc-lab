@@ -1,0 +1,5 @@
+fn ZSTD_decompressSequences_body calls=1920 conf=0.6
+if ZSTD_decompressSequences_body +12 p=0.99
+loop ZSTD_decompressSequences_body +15 trip=3
+loop ZSTD_decompressSequences_body +27 trip=2.5 conf=0.4
+loop ZSTD_decompressSequences_body +37 trip=3

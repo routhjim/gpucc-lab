@@ -1,0 +1,45 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `lua_pushcclosure` in lapi.c (preprocessed, comments removed).
+Called from: aux_lines, createclibstable, createsearcherstable, docall, gmatch, iter_codes, lookforfunc, luaB_cowrap, luaB_ipairs, luaB_pairs
+Calls: luaC_step, luaF_newCclosure
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  extern  void lua_pushcclosure (lua_State *L, lua_CFunction fn, int n) {
++1      |    ((void) 0) ;
++2     I|   if (n == 0) {
++3      |      { TValue *io=( (&(L->top.p)->val) );  ((io)->value_) .f=(fn);  ((io)->tt_=(  (( 6 ) | ((1) << 4))  )) ; } ;
++4      |      {L->top.p++;   ((void)L,  ((void)0) )  ;} ;
++5      |   }
++6      |   else {
++7      |     CClosure *cl;
++8      |        ((void)L,  ((void)0) )   ;
++9      |       ((void)L,  ((void)0) )  ;
++10     |     cl = luaF_newCclosure(L, n);
++11     |     cl->f = fn;
++12     |     L->top.p -= n;
++13    L|     while (n--) {
++14     |        { TValue *io1=(&cl->upvalue[n]); const TValue *io2=( (&(L->top.p + n)->val) ); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0
++15     |        ((void)0) ;
++16     |     }
++17     |      { TValue *io = ( (&(L->top.p)->val) ); CClosure *x_ = (cl);  ((io)->value_) .gc =   (&(  ((union GCUnion *)((x_)))  ->gc))  ;  ((io)->tt_=( ((  (( 6 ) | ((
++18     |      {L->top.p++;   ((void)L,  ((void)0) )  ;} ;
++19    I|       { if ( (L->l_G) ->GCdebt > 0) { (void)0; luaC_step(L); (void)0;};  ((void)0) ; }  ;
++20     |   }
++21     |    ((void) 0) ;
++22     | }

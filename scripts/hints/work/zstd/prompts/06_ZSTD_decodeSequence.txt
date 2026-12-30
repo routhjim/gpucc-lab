@@ -1,0 +1,100 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_decodeSequence` in zstd_decompress_block.c (preprocessed, comments removed).
+Called from: ZSTD_decompressSequencesLong_body, ZSTD_decompressSequences_body, ZSTD_decompressSequences_bodySplitLitBuffer
+Calls: BIT_readBitsFast, BIT_reloadDStream, MEM_32bits, MEM_64bits, ZSTD_updateFseStateWithDInfo, __builtin_expect
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     seq_t seq;
++2      |     const ZSTD_seqSymbol* const llDInfo = seqState->stateLL.table + seqState->stateLL.state;
++3      |     const ZSTD_seqSymbol* const mlDInfo = seqState->stateML.table + seqState->stateML.state;
++4      |     const ZSTD_seqSymbol* const ofDInfo = seqState->stateOffb.table + seqState->stateOffb.state;
++5      |     seq.matchLength = mlDInfo->baseValue;
++6      |     seq.litLength = llDInfo->baseValue;
++7      |     {   U32 const ofBase = ofDInfo->baseValue;
++8      |         BYTE const llBits = llDInfo->nbAdditionalBits;
++9      |         BYTE const mlBits = mlDInfo->nbAdditionalBits;
++10     |         BYTE const ofBits = ofDInfo->nbAdditionalBits;
++11     |         BYTE const totalBits = llBits+mlBits+ofBits;
++12     |         U16 const llNext = llDInfo->nextState;
++13     |         U16 const mlNext = mlDInfo->nextState;
++14     |         U16 const ofNext = ofDInfo->nextState;
++15     |         U32 const llnbBits = llDInfo->nbBits;
++16     |         U32 const mlnbBits = mlDInfo->nbBits;
++17     |         U32 const ofnbBits = ofDInfo->nbBits;
++18     |          ((void)0) ;
++19     |          ((void)0) ;
++20     |          ((void)0) ;
++21     |         {   size_t offset;
++22    I|             if (ofBits > 1) {
++23     |                   (void)sizeof(char[(ZSTD_lo_isLongOffset == 1) ? 1 : -1])  ;
++24     |                   (void)sizeof(char[(( 30  >  25  ?  30  -  25  : 0)  == 5) ? 1 : -1])  ;
++25     |                   (void)sizeof(char[(25  >  ( 30  >  25  ?  30  -  25  : 0)) ? 1 : -1])  ;
++26     |                   (void)sizeof(char[(25  -  ( 30  >  25  ?  30  -  25  : 0)  >=  16) ? 1 : -1])  ;
++27    I|                 if (MEM_32bits() && longOffsets && (ofBits >=  25 )) {
++28     |                     U32 const extraBits =  ( 30  >  25  ?  30  -  25  : 0) ;
++29     |                     offset = ofBase + (BIT_readBitsFast(&seqState->DStream, ofBits - extraBits) << extraBits);
++30     |                     BIT_reloadDStream(&seqState->DStream);
++31     |                     offset += BIT_readBitsFast(&seqState->DStream, extraBits);
++32     |                 } else {
++33     |                     offset = ofBase + BIT_readBitsFast(&seqState->DStream, ofBits );
++34    I|                     if (MEM_32bits()) BIT_reloadDStream(&seqState->DStream);
++35     |                 }
++36     |                 seqState->prevOffset[2] = seqState->prevOffset[1];
++37     |                 seqState->prevOffset[1] = seqState->prevOffset[0];
++38     |                 seqState->prevOffset[0] = offset;
++39     |             } else {
++40     |                 U32 const ll0 = (llDInfo->baseValue == 0);
++41    I|                 if ( (__builtin_expect(((ofBits == 0)), 1)) ) {
++42     |                     offset = seqState->prevOffset[ll0];
++43     |                     seqState->prevOffset[1] = seqState->prevOffset[!ll0];
++44     |                     seqState->prevOffset[0] = offset;
++45     |                 } else {
++46     |                     offset = ofBase + ll0 + BIT_readBitsFast(&seqState->DStream, 1);
++47     |                     {   size_t temp = (offset==3) ? seqState->prevOffset[0] - 1 : seqState->prevOffset[offset];
++48     |                         temp -= !temp;
++49    I|                         if (offset != 1) seqState->prevOffset[2] = seqState->prevOffset[1];
++50     |                         seqState->prevOffset[1] = seqState->prevOffset[0];
++51     |                         seqState->prevOffset[0] = offset = temp;
++52     |             }   }   }
++53     |             seq.offset = offset;
++54     |         }
++55    I|         if (mlBits > 0)
++56     |             seq.matchLength += BIT_readBitsFast(&seqState->DStream, mlBits );
++57    I|         if (MEM_32bits() && (mlBits+llBits >=  25 - ( 30  >  25  ?  30  -  25  : 0) ))
++58     |             BIT_reloadDStream(&seqState->DStream);
++59    I|         if (MEM_64bits() &&  (__builtin_expect((totalBits >=  57 -( 9 + 9 + 8 )), 0)) )
++60     |             BIT_reloadDStream(&seqState->DStream);
++61     |           (void)sizeof(char[(16+ 9 + 9 + 8  <  57) ? 1 : -1])  ;
++62    I|         if (llBits > 0)
++63     |             seq.litLength += BIT_readBitsFast(&seqState->DStream, llBits );
++64    I|         if (MEM_32bits())
++65     |             BIT_reloadDStream(&seqState->DStream);
++66    L|          do { } while (0)
++67     | ;
++68    I|         if (!isLastSeq) {
++69     |             ZSTD_updateFseStateWithDInfo(&seqState->stateLL, &seqState->DStream, llNext, llnbBits);
++70     |             ZSTD_updateFseStateWithDInfo(&seqState->stateML, &seqState->DStream, mlNext, mlnbBits);
++71    I|             if (MEM_32bits()) BIT_reloadDStream(&seqState->DStream);
++72     |             ZSTD_updateFseStateWithDInfo(&seqState->stateOffb, &seqState->DStream, ofNext, ofnbBits);
++73     |             BIT_reloadDStream(&seqState->DStream);
++74     |         }
++75     |     }
++76     |     return seq;
++77     | }

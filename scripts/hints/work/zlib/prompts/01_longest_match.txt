@@ -1,0 +1,72 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `longest_match` in deflate.c (preprocessed, comments removed).
+Called from: deflate_fast, deflate_slow
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  uInt longest_match(deflate_state *s, IPos cur_match) {
++1      |     unsigned chain_length = s->max_chain_length;
++2      |     register Bytef *scan = s->window + s->strstart;
++3      |     register Bytef *match;
++4      |     register int len;
++5      |     int best_len = (int)s->prev_length;
++6      |     int nice_match = s->nice_match;
++7      |     IPos limit = s->strstart > (IPos) ((s)->w_size- ( 258 + 3 +1) )  ?
++8      |         s->strstart - (IPos) ((s)->w_size- ( 258 + 3 +1) )  :  0 ;
++9      |     Posf *prev = s->prev;
++10     |     uInt wmask = s->w_mask;
++11     |     register Bytef *strend = s->window + s->strstart +  258 ;
++12     |     register Byte scan_end1  = scan[best_len - 1];
++13     |     register Byte scan_end   = scan[best_len];
++14     |       ;
++15    I|     if (s->prev_length >= s->good_match) {
++16     |         chain_length >>= 2;
++17     |     }
++18    I|     if ((uInt)nice_match > s->lookahead) nice_match = (int)s->lookahead;
++19     | ;
++20    L|     do {
++21     |           ;
++22     |         match = s->window + cur_match;
++23    I|         if (match[best_len]     != scan_end  ||
++24     |             match[best_len - 1] != scan_end1 ||
++25     |             *match              != *scan     ||
++26     |             *++match            != scan[1])      continue;
++27     |         scan += 2, match++;
++28     |           ;
++29    L|         do {
++30     |         } while (*++scan == *++match && *++scan == *++match &&
++31     |                  *++scan == *++match && *++scan == *++match &&
++32     |                  *++scan == *++match && *++scan == *++match &&
++33     |                  *++scan == *++match && *++scan == *++match &&
++34     |                  scan < strend);
++35     | ;
++36     |         len =  258  - (int)(strend - scan);
++37     |         scan = strend -  258 ;
++38    I|         if (len > best_len) {
++39     |             s->match_start = cur_match;
++40     |             best_len = len;
++41    I|             if (len >= nice_match) break;
++42     |             scan_end1  = scan[best_len - 1];
++43     |             scan_end   = scan[best_len];
++44     |         }
++45     |     } while ((cur_match = prev[cur_match & wmask]) > limit
++46     |              && --chain_length != 0);
++47    I|     if ((uInt)best_len <= s->lookahead) return (uInt)best_len;
++48     |     return s->lookahead;
++49     | }

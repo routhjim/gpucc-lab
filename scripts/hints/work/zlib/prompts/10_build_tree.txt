@@ -1,0 +1,63 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `build_tree` in trees.c (preprocessed, comments removed).
+Called from: _tr_flush_block, build_bl_tree
+Calls: gen_bitlen, gen_codes, pqdownheap
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  void build_tree(deflate_state *s, tree_desc *desc) {
++1      |     ct_data *tree         = desc->dyn_tree;
++2      |     const ct_data *stree  = desc->stat_desc->static_tree;
++3      |     int elems             = desc->stat_desc->elems;
++4      |     int n, m;
++5      |     int max_code = -1;
++6      |     int node;
++7      |     s->heap_len = 0, s->heap_max =  (2* ( 256 +1+ 29 ) +1) ;
++8     L|     for (n = 0; n < elems; n++) {
++9     I|         if (tree[n]. fc.freq  != 0) {
++10     |             s->heap[++(s->heap_len)] = max_code = n;
++11     |             s->depth[n] = 0;
++12     |         } else {
++13     |             tree[n]. dl.len  = 0;
++14     |         }
++15     |     }
++16    L|     while (s->heap_len < 2) {
++17     |         node = s->heap[++(s->heap_len)] = (max_code < 2 ? ++max_code : 0);
++18     |         tree[node]. fc.freq  = 1;
++19     |         s->depth[node] = 0;
++20    I|         s->opt_len--; if (stree) s->static_len -= stree[node]. dl.len ;
++21     |     }
++22     |     desc->max_code = max_code;
++23    L|     for (n = s->heap_len/2; n >= 1; n--) pqdownheap(s, tree, n);
++24     |     node = elems;
++25    L|     do {
++26     |          { n = s->heap[ 1 ]; s->heap[ 1 ] = s->heap[s->heap_len--]; pqdownheap(s, tree,  1 ); } ;
++27     |         m = s->heap[ 1 ];
++28     |         s->heap[--(s->heap_max)] = n;
++29     |         s->heap[--(s->heap_max)] = m;
++30     |         tree[node]. fc.freq  = tree[n]. fc.freq  + tree[m]. fc.freq ;
++31     |         s->depth[node] = (uch)((s->depth[n] >= s->depth[m] ?
++32     |                                 s->depth[n] : s->depth[m]) + 1);
++33     |         tree[n]. dl.dad  = tree[m]. dl.dad  = (ush)node;
++34     |         s->heap[ 1 ] = node++;
++35     |         pqdownheap(s, tree,  1 );
++36     |     } while (s->heap_len >= 2);
++37     |     s->heap[--(s->heap_max)] = s->heap[ 1 ];
++38     |     gen_bitlen(s, (tree_desc *)desc);
++39     |     gen_codes ((ct_data *)tree, max_code, s->bl_count);
++40     | }

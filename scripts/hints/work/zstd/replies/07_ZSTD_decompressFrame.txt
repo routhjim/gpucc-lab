@@ -1,0 +1,5 @@
+fn ZSTD_decompressFrame calls=60
+loop ZSTD_decompressFrame +20 trip=32 conf=0.9
+if ZSTD_decompressFrame +29 p=0.0
+if ZSTD_decompressFrame +50 p=0.0 conf=0.7
+if ZSTD_decompressFrame +59 p=0.03 conf=0.9

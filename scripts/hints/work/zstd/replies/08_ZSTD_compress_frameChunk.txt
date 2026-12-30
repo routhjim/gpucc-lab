@@ -1,0 +1,6 @@
+fn ZSTD_compress_frameChunk calls=60
+if ZSTD_compress_frameChunk +9 p=0.0 conf=0.7
+loop ZSTD_compress_frameChunk +11 trip=32 conf=0.9
+if ZSTD_compress_frameChunk +16 p=0.0 conf=0.6
+if ZSTD_compress_frameChunk +23 p=0.0 conf=0.7
+if ZSTD_compress_frameChunk +28 p=0.0 conf=0.5

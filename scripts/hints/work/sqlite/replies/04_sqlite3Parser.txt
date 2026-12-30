@@ -1,0 +1,5 @@
+fn sqlite3Parser calls=4200000 conf=0.7
+loop sqlite3Parser +7 trip=2.2 conf=0.5
+if sqlite3Parser +11 p=0.55 conf=0.5
+if sqlite3Parser +13 p=0.1 conf=0.3
+if sqlite3Parser +22 p=0.98 conf=0.5

@@ -1,0 +1,8 @@
+fn ZSTD_wildcopy calls=10000 conf=0.5
+if ZSTD_wildcopy +5 p=0.001 conf=0.6
+loop ZSTD_wildcopy +6 trip=8 conf=0.3
+if ZSTD_wildcopy +12 p=0.4 conf=0.4
+loop ZSTD_wildcopy +15 trip=2000 conf=0.4
+loop ZSTD_wildcopy +16 trip=1
+loop ZSTD_wildcopy +17 trip=1
+noalias ZSTD_wildcopy +15 a=op b=ip conf=0.3

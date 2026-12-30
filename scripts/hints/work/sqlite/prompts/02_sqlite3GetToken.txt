@@ -1,0 +1,158 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3GetToken` in sqlite3.c (preprocessed, comments removed).
+Called from: findNextHostParameter, getToken, sqlite3RunParser, sqlite3_declare_vtab
+Calls: keywordCode
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  int sqlite3GetToken(const unsigned char *z, int *tokenType){
++1      |   int i, c;
++2      |   switch( aiClass[*z] ){
++3      |     case  7 : {
++4      |         ;
++5      |         ;
++6      |         ;
++7      |         ;
++8      |         ;
++9     L|       for(i=1;  (sqlite3CtypeMap[(unsigned char)(z[i])]&0x01) ; i++){}
++10     |       *tokenType =  184 ;
++11     |       return i;
++12     |     }
++13     |     case  11 : {
++14    I|       if( z[1]=='-' ){
++15    L|         for(i=2; (c=z[i])!=0 && c!='\n'; i++){}
++16     |         *tokenType =  184 ;
++17     |         return i;
++18    I|       }else if( z[1]=='>' ){
++19     |         *tokenType =  113 ;
++20     |         return 2 + (z[2]=='>');
++21     |       }
++22     |       *tokenType =  108 ;
++23     |       return 1;
++24     |     }
++25     |     case  17 : {
++26     |       *tokenType =  22 ;
++27     |       return 1;
++28     |     }
++29     |     case  18 : {
++30     |       *tokenType =  23 ;
++31     |       return 1;
++32     |     }
++33     |     case  19 : {
++34     |       *tokenType =  1 ;
++35     |       return 1;
++36     |     }
++37     |     case  20 : {
++38     |       *tokenType =  107 ;
++39     |       return 1;
++40     |     }
++41     |     case  21 : {
++42     |       *tokenType =  109 ;
++43     |       return 1;
++44     |     }
++45     |     case  16 : {
++46    I|       if( z[1]!='*' || z[2]==0 ){
++47     |         *tokenType =  110 ;
++48     |         return 1;
++49     |       }
++50    L|       for(i=3, c=z[2]; (c!='*' || z[i]!='/') && (c=z[i])!=0; i++){}
++51    I|       if( c ) i++;
++52     |       *tokenType =  184 ;
++53     |       return i;
++54     |     }
++55     |     case  22 : {
++56     |       *tokenType =  111 ;
++57     |       return 1;
++58     |     }
++59     |     case  14 : {
++60     |       *tokenType =  54 ;
++61     |       return 1 + (z[1]=='=');
++62     |     }
++63     |     case  12 : {
++64    I|       if( (c=z[1])=='=' ){
++65     |         *tokenType =  56 ;
++66     |         return 2;
++67    I|       }else if( c=='>' ){
++68     |         *tokenType =  53 ;
++69     |         return 2;
++70    I|       }else if( c=='<' ){
++71     |         *tokenType =  105 ;
++72     |         return 2;
++73     |       }else{
++74     |         *tokenType =  57 ;
++75     |         return 1;
++76     |       }
++77     |     }
++78     |     case  13 : {
++79    I|       if( (c=z[1])=='=' ){
++80     |         *tokenType =  58 ;
++81     |         return 2;
++82    I|       }else if( c=='>' ){
++83     |         *tokenType =  106 ;
++84     |         return 2;
++85     |       }else{
++86     |         *tokenType =  55 ;
++87     |         return 1;
++88     |       }
++89     |     }
++90     |     case  15 : {
++91    I|       if( z[1]!='=' ){
++92     |         *tokenType =  185 ;
++93     |         return 1;
++94     |       }else{
++95     |         *tokenType =  53 ;
++96     |         return 2;
++97     |       }
++98     |     }
++99     |     case  10 : {
++100   I|       if( z[1]!='|' ){
++101    |         *tokenType =  104 ;
++102    |         return 1;
++103    |       }else{
++104    |         *tokenType =  112 ;
++105    |         return 2;
++106    |       }
++107    |     }
++108    |     case  23 : {
++109    |       *tokenType =  25 ;
++110    |       return 1;
++111    |     }
++112    |     case  24 : {
++113    |       *tokenType =  103 ;
++114    |       return 1;
++115    |     }
++116    |     case  25 : {
++117    |       *tokenType =  115 ;
++118    |       return 1;
++119    |     }
+... (181 more lines not shown; loops on them:
++125   L| for(i=1; (c=z[i])!=0; i++){
++159   L| for(i=3; 1; i++){
++170   L| for(i=0; 1; i++){
++181   L| for(i++; 1; i++){
++197   L| for(i+=2; 1; i++){
++208   L| while(  ((sqlite3CtypeMap[(unsigned char)z[i]]&0x46)!=0)  ){
++215   L| for(i=1, c=z[0]; c!=']' && (c=z[i])!=0; i++){}
++221   L| for(i=1;  (sqlite3CtypeMap[(unsigned char)(z[i])]&0x04) ; i++){}
++230   L| for(i=1; (c=z[i])!=0; i++){
++234   L| do{
++254   L| for(i=2; aiClass[z[i]]<= 2 ; i++){}
++266   L| for(i=2;  (sqlite3CtypeMap[(unsigned char)(z[i])]&0x08) ; i++){}
++269   L| while( z[i] && z[i]!='\'' ){ i++; }
++297   L| while(  ((sqlite3CtypeMap[(unsigned char)z[i]]&0x46)!=0)  ){ i++; }
+)

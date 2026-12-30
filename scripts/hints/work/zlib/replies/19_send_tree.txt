@@ -1,0 +1,8 @@
+fn send_tree calls=80 conf=0.5
+loop send_tree +9 trip=150 conf=0.5
+if send_tree +11 p=0.85 conf=0.4
+if send_tree +13 p=0.4 conf=0.3
+loop send_tree +14 trip=1.5 conf=0.3
+if send_tree +15 p=0.3 conf=0.3
+if send_tree +21 p=0.3 conf=0.3
+if send_tree +27 p=0.7 conf=0.3

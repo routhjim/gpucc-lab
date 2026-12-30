@@ -1,0 +1,5 @@
+fn llex calls=40 conf=0.6
+loop llex +2 trip=1.8 conf=0.5
+if llex +93 p=0.6 conf=0.4
+loop llex +95 trip=4 conf=0.5
+if llex +101 p=0.35 conf=0.4

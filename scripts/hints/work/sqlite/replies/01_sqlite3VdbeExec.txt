@@ -1,0 +1,13 @@
+# one sqlite3_step per INSERT runs about a dozen opcodes; the two SELECTs add a few million more
+fn sqlite3VdbeExec calls=300020 conf=0.6
+fn sqlite3_step calls=300020 conf=0.6
+fn sqlite3Step calls=300020 conf=0.6
+if sqlite3VdbeExec +17 p=0.0 conf=0.6
+if sqlite3VdbeExec +20 p=0.0 conf=0.8
+if sqlite3VdbeExec +27 p=0.0
+if sqlite3VdbeExec +37 p=0.0
+loop sqlite3VdbeExec +39 trip=30 conf=0.5
+loop sqlite3VdbeExec +762 trip=3 conf=0.3
+loop sqlite3VdbeExec +1084 trip=3 conf=0.3
+loop sqlite3VdbeExec +1321 trip=3 conf=0.3
+loop sqlite3VdbeExec +1334 trip=3 conf=0.3

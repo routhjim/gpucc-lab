@@ -1,0 +1,9 @@
+fn ZSTD_compressBlock_doubleFast_noDict_generic calls=1920 conf=0.7
+loop ZSTD_compressBlock_doubleFast_noDict_generic +40 trip=2.5 conf=0.4
+if ZSTD_compressBlock_doubleFast_noDict_generic +44 p=0.3 conf=0.3
+loop ZSTD_compressBlock_doubleFast_noDict_generic +50 trip=2 conf=0.3
+if ZSTD_compressBlock_doubleFast_noDict_generic +56 p=0.4 conf=0.3
+if ZSTD_compressBlock_doubleFast_noDict_generic +63 p=0.9 conf=0.4
+if ZSTD_compressBlock_doubleFast_noDict_generic +64 p=0.4 conf=0.3
+loop ZSTD_compressBlock_doubleFast_noDict_generic +67 trip=0.5 conf=0.3
+loop ZSTD_compressBlock_doubleFast_noDict_generic +125 trip=0.5 conf=0.3

@@ -1,0 +1,65 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_decompressBlock_internal` in zstd_decompress_block.c (preprocessed, comments removed).
+Called from: ZSTD_decompressBlock_deprecated, ZSTD_decompressContinue, ZSTD_decompressFrame
+Calls: ERR_isError, MEM_32bits, MEM_64bits, ZSTD_blockSizeMax, ZSTD_decodeLiteralsBlock, ZSTD_decodeSeqHeaders, ZSTD_decompressSequences, ZSTD_decompressSequencesLong, ZSTD_decompressSequencesSplitLitBuffer, ZSTD_getOffsetInfo, ZSTD_maxShortOffset, ZSTD_maybeNullPtrAdd, ZSTD_totalHistorySize, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     const BYTE* ip = (const BYTE*)src;
++2     L|      do { } while (0) ;
++3    IL|      do { if (srcSize > ZSTD_blockSizeMax(dctx)) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } 
++4      |     {   size_t const litCSize = ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity, streaming);
++5     L|          do { } while (0) ;
++6     I|         if ( ERR_isError (litCSize)) return litCSize;
++7      |         ip += litCSize;
++8      |         srcSize -= litCSize;
++9      |     }
++10     |     {
++11     |         size_t const blockSizeMax =  ((dstCapacity)<(ZSTD_blockSizeMax(dctx)) ? (dstCapacity) : (ZSTD_blockSizeMax(dctx))) ;
++12     |         size_t const totalHistorySize = ZSTD_totalHistorySize(ZSTD_maybeNullPtrAdd((BYTE*)dst, blockSizeMax), (BYTE const*)dctx->virtualStart);
++13     |         ZSTD_longOffset_e isLongOffset = (ZSTD_longOffset_e)(MEM_32bits() && (totalHistorySize > ZSTD_maxShortOffset()));
++14     |         int usePrefetchDecoder = dctx->ddictIsCold;
++15     |         int nbSeq;
++16     |         size_t const seqHSize = ZSTD_decodeSeqHeaders(dctx, &nbSeq, ip, srcSize);
++17    I|         if ( ERR_isError (seqHSize)) return seqHSize;
++18     |         ip += seqHSize;
++19     |         srcSize -= seqHSize;
++20   IL|          do { if ((dst ==  ((void *)0)  || dstCapacity == 0) && nbSeq > 0) {  do { } while (0) ;  do { if (0) { _force_has_format_string("NULL not handled"); } 
++21   IL|          do { if (MEM_64bits() && sizeof(size_t) == sizeof(void*) && (size_t)(-1) - (size_t)dst < (size_t)(1 << 20)) {  do { } while (0) ;  do { if (0) { _force
++22     | ;
++23    I|         if (isLongOffset || (!usePrefetchDecoder && (totalHistorySize > (1u << 24)) && (nbSeq > 8))) {
++24     |             ZSTD_OffsetInfo const info = ZSTD_getOffsetInfo(dctx->OFTptr, nbSeq);
++25    I|             if (isLongOffset && info.maxNbAdditionalBits <=  ((U32)(MEM_32bits() ?  25  :  57 )) ) {
++26     |                 isLongOffset = ZSTD_lo_isRegularOffset;
++27     |             }
++28    I|             if (!usePrefetchDecoder) {
++29     |                 U32 const minShare = MEM_64bits() ? 7 : 20;
++30     |                 usePrefetchDecoder = (info.longOffsetShare >= minShare);
++31     |             }
++32     |         }
++33     |         dctx->ddictIsCold = 0;
++34    I|         if (usePrefetchDecoder) {
++35     |             return ZSTD_decompressSequencesLong(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
++36     |         }
++37    I|         if (dctx->litBufferLocation == ZSTD_split)
++38     |             return ZSTD_decompressSequencesSplitLitBuffer(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
++39     |         else
++40     |             return ZSTD_decompressSequences(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
++41     |     }
++42     | }

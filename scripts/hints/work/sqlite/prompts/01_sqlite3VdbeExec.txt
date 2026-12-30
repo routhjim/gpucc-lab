@@ -1,0 +1,172 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3VdbeExec` in sqlite3.c (preprocessed, comments removed).
+Called from: blobSeekToRow, sqlite3Step
+Calls: __builtin_offsetof, allocateCursor, applyAffinity, applyNumericAffinity, filterHash, memcpy, memset, numericType, out2Prerelease, sqlite3AddInt64, sqlite3AnalysisLoad, sqlite3BtreeBeginStmt, sqlite3BtreeBeginTrans, sqlite3BtreeClearCursor, sqlite3BtreeClearTable, sqlite3BtreeClearTableOfCursor, sqlite3BtreeClose, sqlite3BtreeCount, sqlite3BtreeCreateTable, sqlite3BtreeCursor, sqlite3BtreeCursorHasHint, sqlite3BtreeCursorHasMoved, sqlite3BtreeCursorHintFlags, sqlite3BtreeCursorIsValidNN, sqlite3BtreeCursorPin
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   Op *aOp = p->aOp;
++2      |   Op *pOp = aOp;
++3      |   int rc =  0 ;
++4      |   sqlite3 *db = p->db;
++5      |   u8 resetSchemaOnFault = 0;
++6      |   u8 encoding =  ((db)->enc) ;
++7      |   int iCompare = 0;
++8      |   u64 nVmStep = 0;
++9      |   u64 nProgressLimit;
++10     |   Mem *aMem = p->aMem;
++11     |   Mem *pIn1 = 0;
++12     |   Mem *pIn2 = 0;
++13     |   Mem *pIn3 = 0;
++14     |   Mem *pOut = 0;
++15     |   u32 colCacheCtr = 0;
++16     |    ( (void)  (0)) ;
++17    I|   if(  ((p->lockMask)!=0)  ){
++18     |     sqlite3VdbeEnter(p);
++19     |   }
++20    I|   if( db->xProgress ){
++21     |     u32 iPrior = p->aCounter[ 4 ];
++22     |      ( (void)  (0)) ;
++23     |     nProgressLimit = db->nProgressOps - (iPrior % db->nProgressOps);
++24     |   }else{
++25     |     nProgressLimit =  (0xffffffff|(((u64)0xffffffff)<<32)) ;
++26     |   }
++27    I|   if( p->rc== 7  ){
++28     |     goto no_mem;
++29     |   }
++30     |    ( (void)  (0)) ;
++31     |     ;
++32     |   p->rc =  0 ;
++33     |    ( (void)  (0)) ;
++34     |   p->iCurrentTime = 0;
++35     |    ( (void)  (0)) ;
++36     |   db->busyHandler.nBusy = 0;
++37    I|   if(  (*(&db->u1.isInterrupted))  ) goto abort_due_to_interrupt;
++38     |     ;
++39    L|   for(pOp=&aOp[p->pc]; 1; pOp++){
++40     |      ( (void)  (0)) ;
++41     |      ( (void)  (0)) ;
++42     |     nVmStep++;
++43     |     switch( pOp->opcode ){
++44     | case  9 : {
++45     | jump_to_p2_and_check_for_interrupt:
++46     |   pOp = &aOp[pOp->p2 - 1];
++47     | check_for_interrupt:
++48    I|   if(  (*(&db->u1.isInterrupted))  ) goto abort_due_to_interrupt;
++49    L|   while( nVmStep>=nProgressLimit && db->xProgress!=0 ){
++50     |      ( (void)  (0)) ;
++51     |     nProgressLimit += db->nProgressOps;
++52    I|     if( db->xProgress(db->pProgressArg) ){
++53     |       nProgressLimit =  (0xffffffff|(((u64)0xffffffff)<<32)) ;
++54     |       rc =  9 ;
++55     |       goto abort_due_to_error;
++56     |     }
++57     |   }
++58     |   break;
++59     | }
++60     | case  10 : {
++61     |    ( (void)  (0)) ;
++62     |   pIn1 = &aMem[pOp->p1];
++63     |    ( (void)  (0)) ;
++64     |     ;
++65     |   pIn1->flags =  0x0004 ;
++66     |   pIn1->u.i = (int)(pOp-aOp);
++67     |     ;
++68     |   goto jump_to_p2_and_check_for_interrupt;
++69     | }
++70     | case  67 : {
++71     |   pIn1 = &aMem[pOp->p1];
++72    I|   if( pIn1->flags &  0x0004  ){
++73    I|     if( pOp->p3 ){   ; }
++74     |     pOp = &aOp[pIn1->u.i];
++75    I|   }else if(  (pOp->p3)  ){
++76     |       ;
++77     |   }
++78     |   break;
++79     | }
++80     | case  11 : {
++81     |    ( (void)  (0)) ;
++82     |    ( (void)  (0)) ;
++83     |    ( (void)  (0)) ;
++84     |   pOut = &aMem[pOp->p1];
++85     |    ( (void)  (0)) ;
++86     |   pOut->u.i = pOp->p3 - 1;
++87     |   pOut->flags =  0x0004 ;
++88    I|   if( pOp->p2==0 ) break;
++89     | jump_to_p2:
++90     |    ( (void)  (0)) ;
++91     |    ( (void)  (0)) ;
++92     |   pOp = &aOp[pOp->p2 - 1];
++93     |   break;
++94     | }
++95     | case  68 : {
++96     |   VdbeOp *pCaller;
++97     |   pIn1 = &aMem[pOp->p1];
++98     |    ( (void)  (0)) ;
++99     |    ( (void)  (0)) ;
++100    |   pCaller = &aOp[pIn1->u.i];
++101    |    ( (void)  (0)) ;
++102    |    ( (void)  (0)) ;
++103    |   pIn1->u.i = (int)(pOp - p->aOp) - 1;
++104    |   pOp = &aOp[pCaller->p2 - 1];
++105    |   break;
++106    | }
++107    | case  12 : {
++108    |   int pcDest;
++109    |   pIn1 = &aMem[pOp->p1];
++110    |    ( (void)  (0)) ;
++111    |   pIn1->flags =  0x0004 ;
++112    |   pcDest = (int)pIn1->u.i;
++113    |   pIn1->u.i = (int)(pOp - aOp);
++114    |     ;
++115    |   pOp = &aOp[pcDest];
++116    |   break;
++117    | }
++118    | case  69 : {
++119    |   pIn3 = &aMem[pOp->p3];
+... (4082 more lines not shown; loops on them:
++248   L| while( cnt>0 ){
++303   L| do{
++322   L| while( 1 ){
++762   L| for(i=0; i<n; i++){
++1084  L| do{
++1199  L| for(i=0; i<pTab->nCol; i++){
++1266  L| while( 1   ){
++1321  L| do{
++1334  L| do{
++1451  L| while( 1   ){
++1565  L| for(
++1603  L| for(ii=0; ii<db->nDb; ii++){
++1613  L| for(ii=0; ii<db->nDb; ii++){
++1626  L| while( db->pSavepoint!=pSavepoint ){
++2198  L| while(1){
++2310  L| for(ii=0; ii<r.nField; ii++){
++2419  L| for(pFrame=p->pFrame; pFrame->pParent; pFrame=pFrame->pParent);
++2443  L| do{
++3308  L| for(pFrame=p->pFrame; pFrame && pFrame->token!=t; pFrame=pFrame->pParent);
++3345  L| for(pMem= ((Mem *)&((u8 *)pFrame)[ (((sizeof(VdbeFrame))+7)&~7) ]) ; pMem!=pEnd; pMem++){
++3410  L| for(pFrame=p->pFrame; pFrame->pParent; pFrame=pFrame->pParent);
++3505  L| for(i=pCtx->argc-1; i>=0; i--) pCtx->argv[i] = &aMem[pOp->p2+i];
++3574  L| for(i=0, pMem = &aMem[pOp->p3]; i<3; i++, pMem++){
++3841  L| for(i = 0; i<nArg; i++){
++3972  L| for(i=0; i<nArg; i++){
++4028  L| for(i=pCtx->argc-1; i>=0; i--) pCtx->argv[i] = &aMem[pOp->p2+i];
++4133  L| for(i=1; i<p->nOp; i++){
++4173  L| while( nVmStep>=nProgressLimit && db->xProgress!=0 ){
+)

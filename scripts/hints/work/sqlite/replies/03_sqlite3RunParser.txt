@@ -1,0 +1,9 @@
+fn sqlite3RunParser calls=300010
+loop sqlite3RunParser +26 trip=18 conf=0.6
+if sqlite3RunParser +29 p=0.0
+if sqlite3RunParser +34 p=0.3 conf=0.5
+if sqlite3RunParser +37 p=0.0
+if sqlite3RunParser +42 p=0.85 conf=0.5
+if sqlite3RunParser +78 p=0.0
+if sqlite3RunParser +82 p=0.0
+if sqlite3RunParser +85 p=0.0

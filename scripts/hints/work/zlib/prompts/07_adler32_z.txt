@@ -1,0 +1,73 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `adler32_z` in adler32.c (preprocessed, comments removed).
+Called from: adler32
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | uLong   adler32_z(uLong adler, const Bytef *buf, z_size_t len) {
++1      |     unsigned long sum2;
++2      |     unsigned n;
++3      |     sum2 = (adler >> 16) & 0xffff;
++4      |     adler &= 0xffff;
++5     I|     if (len == 1) {
++6      |         adler += buf[0];
++7     I|         if (adler >=  65521U )
++8      |             adler -=  65521U ;
++9      |         sum2 += adler;
++10    I|         if (sum2 >=  65521U )
++11     |             sum2 -=  65521U ;
++12     |         return adler | (sum2 << 16);
++13     |     }
++14    I|     if (buf ==  0 )
++15     |         return 1L;
++16    I|     if (len < 16) {
++17    L|         while (len--) {
++18     |             adler += *buf++;
++19     |             sum2 += adler;
++20     |         }
++21    I|         if (adler >=  65521U )
++22     |             adler -=  65521U ;
++23     |          sum2 %=  65521U  ;
++24     |         return adler | (sum2 << 16);
++25     |     }
++26    L|     while (len >=  5552 ) {
++27     |         len -=  5552 ;
++28     |         n =  5552  / 16;
++29    L|         do {
++30     |                  {adler += (buf)[0]; sum2 += adler;} ;  {adler += (buf)[0+1]; sum2 += adler;} ; ;   {adler += (buf)[0+2]; sum2 += adler;} ;  {adler += (buf)[0+2
++31     |             buf += 16;
++32     |         } while (--n);
++33     |          adler %=  65521U  ;
++34     |          sum2 %=  65521U  ;
++35     |     }
++36    I|     if (len) {
++37    L|         while (len >= 16) {
++38     |             len -= 16;
++39     |                  {adler += (buf)[0]; sum2 += adler;} ;  {adler += (buf)[0+1]; sum2 += adler;} ; ;   {adler += (buf)[0+2]; sum2 += adler;} ;  {adler += (buf)[0+2
++40     |             buf += 16;
++41     |         }
++42    L|         while (len--) {
++43     |             adler += *buf++;
++44     |             sum2 += adler;
++45     |         }
++46     |          adler %=  65521U  ;
++47     |          sum2 %=  65521U  ;
++48     |     }
++49     |     return adler | (sum2 << 16);
++50     | }

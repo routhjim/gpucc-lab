@@ -1,0 +1,179 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_decodeLiteralsBlock` in zstd_decompress_block.c (preprocessed, comments removed).
+Called from: ZSTD_decodeLiteralsBlock_wrapper, ZSTD_decompressBlock_internal
+Calls: ERR_isError, HUF_decompress1X1_DCtx_wksp, HUF_decompress1X_usingDTable, HUF_decompress4X_hufOnly_wksp, HUF_decompress4X_usingDTable, MEM_readLE16, MEM_readLE24, MEM_readLE32, ZSTD_DCtx_get_bmi2, ZSTD_allocateLiteralsBuffer, ZSTD_blockSizeMax, __builtin_memcpy, __builtin_memmove, __builtin_memset, __builtin_prefetch, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1     L|      do { } while (0) ;
++2    IL|      do { if (srcSize <  (1 + 1 ) ) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while (0) ; r
++3      |     {   const BYTE* const istart = (const BYTE*) src;
++4      |         symbolEncodingType_e const litEncType = (symbolEncodingType_e)(istart[0] & 3);
++5      |         size_t const blockSizeMax = ZSTD_blockSizeMax(dctx);
++6      |         switch(litEncType)
++7      |         {
++8      |         case set_repeat:
++9     L|              do { } while (0) ;
++10   IL|              do { if (dctx->litEntropy==0) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { } while 
++11     |              ;
++12     |         case set_compressed:
++13   IL|              do { if (srcSize < 5) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CBLOCK_SIZE == 2; here we need up to 5 for case
++14     |             {   size_t lhSize, litSize, litCSize;
++15     |                 U32 singleStream=0;
++16     |                 U32 const lhlCode = (istart[0] >> 2) & 3;
++17     |                 U32 const lhc = MEM_readLE32(istart);
++18     |                 size_t hufSuccess;
++19     |                 size_t expectedWriteSize =  ((blockSizeMax)<(dstCapacity) ? (blockSizeMax) : (dstCapacity)) ;
++20     |                 int const flags = 0
++21     |                     | (ZSTD_DCtx_get_bmi2(dctx) ? HUF_flags_bmi2 : 0)
++22     |                     | (dctx->disableHufAsm ? HUF_flags_disableAsm : 0);
++23     |                 switch(lhlCode)
++24     |                 {
++25     |                 case 0: case 1: default:
++26     |                     singleStream = !lhlCode;
++27     |                     lhSize = 3;
++28     |                     litSize  = (lhc >> 4) & 0x3FF;
++29     |                     litCSize = (lhc >> 14) & 0x3FF;
++30     |                     break;
++31     |                 case 2:
++32     |                     lhSize = 4;
++33     |                     litSize  = (lhc >> 4) & 0x3FFF;
++34     |                     litCSize = lhc >> 18;
++35     |                     break;
++36     |                 case 3:
++37     |                     lhSize = 5;
++38     |                     litSize  = (lhc >> 4) & 0x3FFFF;
++39     |                     litCSize = (lhc >> 22) + ((size_t)istart[4] << 10);
++40     |                     break;
++41     |                 }
++42   IL|                  do { if (litSize > 0 && dst ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format_string("NULL not handled"); } } while (0) 
++43   IL|                  do { if (litSize > blockSizeMax) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { }
++44    I|                 if (!singleStream)
++45   IL|                      do { if (litSize <  6 ) {  do { } while (0) ;  do { if (0) { _force_has_format_string("Not enough literals (%zu) for the 4-streams mode (mi
++46     |                         litSize,  6); } } while (0)
++47    L| ;  do { } while (0)
++48    L| ;  do { } while (0) ; return   ((size_t)- ZSTD_error_literals_headerWrong )  ; } } while (0)
++49     | ;
++50   IL|                  do { if (litCSize + lhSize > srcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  d
++51   IL|                  do { if (expectedWriteSize < litSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  d
++52     |                 ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming, expectedWriteSize, 0);
++53    I|                 if (dctx->ddictIsCold && (litSize > 768  )) {
++54    L|                      do { const char* const _ptr = (const char*)(dctx->HUFptr); size_t const _size = (size_t)(sizeof(dctx->entropy.hufTable)); size_t _pos; for 
++55     |                 }
++56    I|                 if (litEncType==set_repeat) {
++57    I|                     if (singleStream) {
++58     |                         hufSuccess = HUF_decompress1X_usingDTable(
++59     |                             dctx->litBuffer, litSize, istart+lhSize, litCSize,
++60     |                             dctx->HUFptr, flags);
++61     |                     } else {
++62     |                          ((void)0) ;
++63     |                         hufSuccess = HUF_decompress4X_usingDTable(
++64     |                             dctx->litBuffer, litSize, istart+lhSize, litCSize,
++65     |                             dctx->HUFptr, flags);
++66     |                     }
++67     |                 } else {
++68    I|                     if (singleStream) {
++69     |                         hufSuccess = HUF_decompress1X1_DCtx_wksp(
++70     |                             dctx->entropy.hufTable, dctx->litBuffer, litSize,
++71     |                             istart+lhSize, litCSize, dctx->workspace,
++72     |                             sizeof(dctx->workspace), flags);
++73     |                     } else {
++74     |                         hufSuccess = HUF_decompress4X_hufOnly_wksp(
++75     |                             dctx->entropy.hufTable, dctx->litBuffer, litSize,
++76     |                             istart+lhSize, litCSize, dctx->workspace,
++77     |                             sizeof(dctx->workspace), flags);
++78     |                     }
++79     |                 }
++80    I|                 if (dctx->litBufferLocation == ZSTD_split)
++81     |                 {
++82     |                      ((void)0) ;
++83     |                      __builtin_memcpy((dctx->litExtraBuffer),(dctx->litBufferEnd -   ( ((64)>( (((1 << 16))<((128 << 10)) ? ((1 << 16)) : ((128 << 10))) ) ? (64
++84     |                      __builtin_memmove((dctx->litBuffer +   ( ((64)>( (((1 << 16))<((128 << 10)) ? ((1 << 16)) : ((128 << 10))) ) ? (64) : ( (((1 << 16))<((128 
++85     |                     dctx->litBuffer +=   ( ((64)>( (((1 << 16))<((128 << 10)) ? ((1 << 16)) : ((128 << 10))) ) ? (64) : ( (((1 << 16))<((128 << 10)) ? ((1 << 16
++86     |                     dctx->litBufferEnd -=  32 ;
++87     |                      ((void)0) ;
++88     |                 }
++89   IL|                  do { if ( ERR_isError (hufSuccess)) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do 
++90     |                 dctx->litPtr = dctx->litBuffer;
++91     |                 dctx->litSize = litSize;
++92     |                 dctx->litEntropy = 1;
++93    I|                 if (litEncType==set_compressed) dctx->HUFptr = dctx->entropy.hufTable;
++94     |                 return litCSize + lhSize;
++95     |             }
++96     |         case set_basic:
++97     |             {   size_t litSize, lhSize;
++98     |                 U32 const lhlCode = ((istart[0]) >> 2) & 3;
++99     |                 size_t expectedWriteSize =  ((blockSizeMax)<(dstCapacity) ? (blockSizeMax) : (dstCapacity)) ;
++100    |                 switch(lhlCode)
++101    |                 {
++102    |                 case 0: case 2: default:
++103    |                     lhSize = 1;
++104    |                     litSize = istart[0] >> 3;
++105    |                     break;
++106    |                 case 1:
++107    |                     lhSize = 2;
++108    |                     litSize = MEM_readLE16(istart) >> 4;
++109    |                     break;
++110    |                 case 3:
++111    |                     lhSize = 3;
++112  IL|                      do { if (srcSize<3) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CBLOCK_SIZE == 2; here we need lhSize = 3
++113    |                     litSize = MEM_readLE24(istart) >> 4;
++114    |                     break;
++115    |                 }
++116  IL|                  do { if (litSize > 0 && dst ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format_string("NULL not handled"); } } while (0) 
++117  IL|                  do { if (litSize > blockSizeMax) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  do { }
++118  IL|                  do { if (expectedWriteSize < litSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); } } while (0) ;  do { } while (0) ;  d
++119    |                 ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming, expectedWriteSize, 1);
+... (64 more lines not shown; loops on them:
++121   L| do { if (litSize+lhSize > srcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string("")
++121   L| do { if (litSize+lhSize > srcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string("")
++121   L| do { if (litSize+lhSize > srcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string("")
++121   L| do { if (litSize+lhSize > srcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string("")
++121   L| do { if (litSize+lhSize > srcSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string("")
++153   L| do { if (srcSize<3) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++153   L| do { if (srcSize<3) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++153   L| do { if (srcSize<3) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++153   L| do { if (srcSize<3) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++153   L| do { if (srcSize<3) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++158   L| do { if (srcSize<4) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++158   L| do { if (srcSize<4) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++158   L| do { if (srcSize<4) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++158   L| do { if (srcSize<4) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++158   L| do { if (srcSize<4) {  do { } while (0) ;  do { if (0) { _force_has_format_string("srcSize >= MIN_CB
++162   L| do { if (litSize > 0 && dst ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format
++162   L| do { if (litSize > 0 && dst ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format
++162   L| do { if (litSize > 0 && dst ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format
++162   L| do { if (litSize > 0 && dst ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format
++162   L| do { if (litSize > 0 && dst ==  ((void *)0) ) {  do { } while (0) ;  do { if (0) { _force_has_format
++163   L| do { if (litSize > blockSizeMax) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); 
++163   L| do { if (litSize > blockSizeMax) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); 
++163   L| do { if (litSize > blockSizeMax) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); 
++163   L| do { if (litSize > blockSizeMax) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); 
++163   L| do { if (litSize > blockSizeMax) {  do { } while (0) ;  do { if (0) { _force_has_format_string(""); 
++164   L| do { if (expectedWriteSize < litSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(
++164   L| do { if (expectedWriteSize < litSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(
++164   L| do { if (expectedWriteSize < litSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(
++164   L| do { if (expectedWriteSize < litSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(
++164   L| do { if (expectedWriteSize < litSize) {  do { } while (0) ;  do { if (0) { _force_has_format_string(
++180   L| do {  do { } while (0) ;  do { if (0) { _force_has_format_string("impossible"); } } while (0) ;  do 
++180   L| do {  do { } while (0) ;  do { if (0) { _force_has_format_string("impossible"); } } while (0) ;  do 
++180   L| do {  do { } while (0) ;  do { if (0) { _force_has_format_string("impossible"); } } while (0) ;  do 
++180   L| do {  do { } while (0) ;  do { if (0) { _force_has_format_string("impossible"); } } while (0) ;  do 
++180   L| do {  do { } while (0) ;  do { if (0) { _force_has_format_string("impossible"); } } while (0) ;  do 
+)

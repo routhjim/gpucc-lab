@@ -1,0 +1,4 @@
+fn pqdownheap calls=4000 conf=0.4
+loop pqdownheap +3 trip=3 conf=0.4
+if pqdownheap +4 p=0.8 conf=0.4
+if pqdownheap +8 p=0.3 conf=0.4

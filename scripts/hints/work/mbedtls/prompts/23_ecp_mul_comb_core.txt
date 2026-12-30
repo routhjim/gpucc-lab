@@ -1,0 +1,48 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `ecp_mul_comb_core` in ecp.c (preprocessed, comments removed).
+Called from: ecp_mul_comb_after_precomp
+Calls: ecp_add_mixed, ecp_double_jac, ecp_randomize_jac, ecp_select_comb, mbedtls_ecp_point_free, mbedtls_ecp_point_init, mbedtls_mpi_lset
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2      |     mbedtls_ecp_point Txi;
++3      |     size_t i;
++4      |     mbedtls_ecp_point_init(&Txi);
++5      |     (void) rs_ctx;
++6      |     {
++7      |         int have_rng = 1;
++8      |         i = d;
++9    IL|          do { if ((ret = (ecp_select_comb(grp, R, T, T_size, x[i]))) != 0) goto cleanup; } while (0) ;
++10   IL|          do { if ((ret = (mbedtls_mpi_lset(&R->Z, 1))) != 0) goto cleanup; } while (0) ;
++11    I|         if (have_rng) {
++12   IL|              do { if ((ret = (ecp_randomize_jac(grp, R, f_rng, p_rng))) != 0) goto cleanup; } while (0) ;
++13     |         }
++14     |     }
++15    L|     while (i != 0) {
++16     |           ;
++17     |         --i;
++18   IL|          do { if ((ret = (ecp_double_jac(grp, R, R))) != 0) goto cleanup; } while (0) ;
++19   IL|          do { if ((ret = (ecp_select_comb(grp, &Txi, T, T_size, x[i]))) != 0) goto cleanup; } while (0) ;
++20   IL|          do { if ((ret = (ecp_add_mixed(grp, R, R, &Txi))) != 0) goto cleanup; } while (0) ;
++21     |     }
++22     | cleanup:
++23     |     mbedtls_ecp_point_free(&Txi);
++24     |     return ret;
++25     | }

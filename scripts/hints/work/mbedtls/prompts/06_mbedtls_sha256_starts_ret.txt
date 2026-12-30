@@ -1,0 +1,49 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_sha256_starts_ret` in sha256.c (preprocessed, comments removed).
+Called from: mbedtls_md_starts, mbedtls_psa_hash_setup, mbedtls_sha256_ret, mbedtls_sha256_self_test, mbedtls_sha256_starts, mbedtls_ssl_reset_checksum, ssl_handshake_params_init
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1     L|      do { } while (0) ;
++2     L|      do { } while (0) ;
++3      |     ctx->total[0] = 0;
++4      |     ctx->total[1] = 0;
++5     I|     if (is224 == 0) {
++6      |         ctx->state[0] = 0x6A09E667;
++7      |         ctx->state[1] = 0xBB67AE85;
++8      |         ctx->state[2] = 0x3C6EF372;
++9      |         ctx->state[3] = 0xA54FF53A;
++10     |         ctx->state[4] = 0x510E527F;
++11     |         ctx->state[5] = 0x9B05688C;
++12     |         ctx->state[6] = 0x1F83D9AB;
++13     |         ctx->state[7] = 0x5BE0CD19;
++14     |     } else {
++15     |         ctx->state[0] = 0xC1059ED8;
++16     |         ctx->state[1] = 0x367CD507;
++17     |         ctx->state[2] = 0x3070DD17;
++18     |         ctx->state[3] = 0xF70E5939;
++19     |         ctx->state[4] = 0xFFC00B31;
++20     |         ctx->state[5] = 0x68581511;
++21     |         ctx->state[6] = 0x64F98FA7;
++22     |         ctx->state[7] = 0xBEFA4FA4;
++23     |     }
++24     |     ctx->is224 = is224;
++25     |     return 0;
++26     | }

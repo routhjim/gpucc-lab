@@ -1,0 +1,144 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `yy_reduce` in sqlite3.c (preprocessed, comments removed).
+Called from: sqlite3Parser
+Calls: attachWithToSelect, binaryToUnaryIfNull, disableLookaside, parserAddExprIdListTerm, parserDoubleLinkSelect, sqlite3AddCheckConstraint, sqlite3AddCollateType, sqlite3AddColumn, sqlite3AddDefaultValue, sqlite3AddGenerated, sqlite3AddNotNull, sqlite3AddPrimaryKey, sqlite3AddReturning, sqlite3AlterBeginAddColumn, sqlite3AlterDropColumn, sqlite3AlterFinishAddColumn, sqlite3AlterRenameColumn, sqlite3AlterRenameTable, sqlite3Analyze, sqlite3Attach, sqlite3BeginTransaction, sqlite3BeginTrigger, sqlite3CreateForeignKey, sqlite3CreateIndex, sqlite3CreateView
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   int yygoto;
++2      |    unsigned short int  yyact;
++3      |   yyStackEntry *yymsp;
++4      |   int yysize;
++5      |   (void)yyLookahead;
++6      |   (void)yyLookaheadToken;
++7      |   yymsp = yypParser->yytos;
++8      |   switch( yyruleno ){
++9      |         YYMINORTYPE yylhsminor;
++10     |       case 0:
++11    I| { if( pParse->pReprepare==0 ) pParse->explain = 1; }
++12     |         break;
++13     |       case 1:
++14    I| { if( pParse->pReprepare==0 ) pParse->explain = 2; }
++15     |         break;
++16     |       case 2:
++17     | { sqlite3FinishCoding(pParse); }
++18     |         break;
++19     |       case 3:
++20     | {sqlite3BeginTransaction(pParse, yymsp[-1].minor.yy144);}
++21     |         break;
++22     |       case 4:
++23     | {yymsp[1].minor.yy144 =  7 ;}
++24     |         break;
++25     |       case 5:
++26     |       case 6:     ;
++27     |       case 7:     ;
++28     |       case 324:     ;
++29     | {yymsp[0].minor.yy144 = yymsp[0].major;  }
++30     |         break;
++31     |       case 8:
++32     |       case 9:     ;
++33     | {sqlite3EndTransaction(pParse,yymsp[-1].major);}
++34     |         break;
++35     |       case 10:
++36     | {
++37     |   sqlite3Savepoint(pParse,  0 , &yymsp[0].minor.yy0);
++38     | }
++39     |         break;
++40     |       case 11:
++41     | {
++42     |   sqlite3Savepoint(pParse,  1 , &yymsp[0].minor.yy0);
++43     | }
++44     |         break;
++45     |       case 12:
++46     | {
++47     |   sqlite3Savepoint(pParse,  2 , &yymsp[0].minor.yy0);
++48     | }
++49     |         break;
++50     |       case 13:
++51     | {
++52     |    sqlite3StartTable(pParse,&yymsp[-1].minor.yy0,&yymsp[0].minor.yy0,yymsp[-4].minor.yy144,0,0,yymsp[-2].minor.yy144);
++53     | }
++54     |         break;
++55     |       case 14:
++56     | {disableLookaside(pParse);}
++57     |         break;
++58     |       case 15:
++59     |       case 18:     ;
++60     |       case 47:     ;
++61     |       case 62:     ;
++62     |       case 72:     ;
++63     |       case 81:     ;
++64     |       case 100:     ;
++65     |       case 246:     ;
++66     | {yymsp[1].minor.yy144 = 0;}
++67     |         break;
++68     |       case 16:
++69     | {yymsp[-2].minor.yy144 = 1;}
++70     |         break;
++71     |       case 17:
++72     | {yymsp[0].minor.yy144 = pParse->db->init.busy==0;}
++73     |         break;
++74     |       case 19:
++75     | {
++76     |   sqlite3EndTable(pParse,&yymsp[-2].minor.yy0,&yymsp[-1].minor.yy0,yymsp[0].minor.yy391,0);
++77     | }
++78     |         break;
++79     |       case 20:
++80     | {
++81     |   sqlite3EndTable(pParse,0,0,0,yymsp[0].minor.yy555);
++82     |   sqlite3SelectDelete(pParse->db, yymsp[0].minor.yy555);
++83     | }
++84     |         break;
++85     |       case 21:
++86     | {yymsp[1].minor.yy391 = 0;}
++87     |         break;
++88     |       case 22:
++89     | {yylhsminor.yy391 = yymsp[-2].minor.yy391|yymsp[0].minor.yy391;}
++90     |   yymsp[-2].minor.yy391 = yylhsminor.yy391;
++91     |         break;
++92     |       case 23:
++93     | {
++94    I|   if( yymsp[0].minor.yy0.n==5 && sqlite3_strnicmp(yymsp[0].minor.yy0.z,"rowid",5)==0 ){
++95     |     yymsp[-1].minor.yy391 =  0x00000080  |  0x00000200 ;
++96     |   }else{
++97     |     yymsp[-1].minor.yy391 = 0;
++98     |     sqlite3ErrorMsg(pParse, "unknown table option: %.*s", yymsp[0].minor.yy0.n, yymsp[0].minor.yy0.z);
++99     |   }
++100    | }
++101    |         break;
++102    |       case 24:
++103    | {
++104   I|   if( yymsp[0].minor.yy0.n==6 && sqlite3_strnicmp(yymsp[0].minor.yy0.z,"strict",6)==0 ){
++105    |     yylhsminor.yy391 =  0x00010000 ;
++106    |   }else{
++107    |     yylhsminor.yy391 = 0;
++108    |     sqlite3ErrorMsg(pParse, "unknown table option: %.*s", yymsp[0].minor.yy0.n, yymsp[0].minor.yy0.z);
++109    |   }
++110    | }
++111    |   yymsp[0].minor.yy391 = yylhsminor.yy391;
++112    |         break;
++113    |       case 25:
++114    | {sqlite3AddColumn(pParse,yymsp[-1].minor.yy0,yymsp[0].minor.yy0);}
++115    |         break;
++116    |       case 26:
++117    |       case 65:     ;
++118    |       case 106:     ;
++119    | {yymsp[1].minor.yy0.n = 0; yymsp[1].minor.yy0.z = 0;}
+... (1448 more lines not shown; loops on them:
+)

@@ -1,0 +1,5 @@
+fn sqlite3VdbeHalt calls=300010 conf=0.6
+if sqlite3VdbeHalt +4 p=0.0
+if sqlite3VdbeHalt +9 p=1.0 conf=0.7
+if sqlite3VdbeHalt +14 p=0.0
+if sqlite3VdbeHalt +23 p=0.0

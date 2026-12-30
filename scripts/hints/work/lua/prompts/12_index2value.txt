@@ -1,0 +1,51 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `index2value` in lapi.c (preprocessed, comments removed).
+Called from: gettable, getupvalref, lua_compare, lua_copy, lua_getfield, lua_geti, lua_getiuservalue, lua_getmetatable, lua_gettable, lua_getupvalue
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static TValue *index2value (lua_State *L, int idx) {
++1      |   CallInfo *ci = L->ci;
++2     I|   if (idx > 0) {
++3      |     StkId o = ci->func.p + idx;
++4      |       ((void)L,  ((void)0) )  ;
++5     I|     if (o >= L->top.p) return & (L->l_G) ->nilvalue;
++6      |     else return  (&(o)->val) ;
++7      |   }
++8     I|   else if (! ((idx) <=  (- 1000000  - 1000) ) ) {
++9      |       ((void)L,  ((void)0) )
++10     | ;
++11     |     return  (&(L->top.p + idx)->val) ;
++12     |   }
++13    I|   else if (idx ==  (- 1000000  - 1000) )
++14     |     return & (L->l_G) ->l_registry;
++15     |   else {
++16     |     idx =  (- 1000000  - 1000)  - idx;
++17     |       ((void)L,  ((void)0) )  ;
++18    I|     if (  ( ((( (&(ci->func.p)->val) ))->tt_)  == ( ((  (( 6 ) | ((2) << 4))  ) |  (1 << 6) ) ))  ) {
++19     |       CClosure *func =   (  (&((  ((union GCUnion *)(((((&(ci->func.p)->val))->value_) .gc)))  )->cl.c))  )  ;
++20     |       return (idx <= func->nupvalues) ? &func->upvalue[idx-1]
++21     |                                       : & (L->l_G) ->nilvalue;
++22     |     }
++23     |     else {
++24     |         ((void)L,  ((void)0) )  ;
++25     |       return & (L->l_G) ->nilvalue;
++26     |     }
++27     |   }
++28     | }

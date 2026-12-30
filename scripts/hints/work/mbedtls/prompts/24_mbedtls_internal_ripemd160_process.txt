@@ -1,0 +1,136 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_internal_ripemd160_process` in ripemd160.c (preprocessed, comments removed).
+Called from: mbedtls_md_process, mbedtls_ripemd160_process, mbedtls_ripemd160_update_ret
+Calls: mbedtls_platform_zeroize
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     struct {
++2      |         uint32_t A, B, C, D, E, Ap, Bp, Cp, Dp, Ep, X[16];
++3      |     } local;
++4      |     local.X[0] =  ( ((uint32_t) (data)[(0)]) | ((uint32_t) (data)[(0) + 1] << 8) | ((uint32_t) (data)[(0) + 2] << 16) | ((uint32_t) (data)[(0) + 3] << 24) ) ;
++5      |     local.X[1] =  ( ((uint32_t) (data)[(4)]) | ((uint32_t) (data)[(4) + 1] << 8) | ((uint32_t) (data)[(4) + 2] << 16) | ((uint32_t) (data)[(4) + 3] << 24) ) ;
++6      |     local.X[2] =  ( ((uint32_t) (data)[(8)]) | ((uint32_t) (data)[(8) + 1] << 8) | ((uint32_t) (data)[(8) + 2] << 16) | ((uint32_t) (data)[(8) + 3] << 24) ) ;
++7      |     local.X[3] =  ( ((uint32_t) (data)[(12)]) | ((uint32_t) (data)[(12) + 1] << 8) | ((uint32_t) (data)[(12) + 2] << 16) | ((uint32_t) (data)[(12) + 3] << 24) )
++8      |     local.X[4] =  ( ((uint32_t) (data)[(16)]) | ((uint32_t) (data)[(16) + 1] << 8) | ((uint32_t) (data)[(16) + 2] << 16) | ((uint32_t) (data)[(16) + 3] << 24) )
++9      |     local.X[5] =  ( ((uint32_t) (data)[(20)]) | ((uint32_t) (data)[(20) + 1] << 8) | ((uint32_t) (data)[(20) + 2] << 16) | ((uint32_t) (data)[(20) + 3] << 24) )
++10     |     local.X[6] =  ( ((uint32_t) (data)[(24)]) | ((uint32_t) (data)[(24) + 1] << 8) | ((uint32_t) (data)[(24) + 2] << 16) | ((uint32_t) (data)[(24) + 3] << 24) )
++11     |     local.X[7] =  ( ((uint32_t) (data)[(28)]) | ((uint32_t) (data)[(28) + 1] << 8) | ((uint32_t) (data)[(28) + 2] << 16) | ((uint32_t) (data)[(28) + 3] << 24) )
++12     |     local.X[8] =  ( ((uint32_t) (data)[(32)]) | ((uint32_t) (data)[(32) + 1] << 8) | ((uint32_t) (data)[(32) + 2] << 16) | ((uint32_t) (data)[(32) + 3] << 24) )
++13     |     local.X[9] =  ( ((uint32_t) (data)[(36)]) | ((uint32_t) (data)[(36) + 1] << 8) | ((uint32_t) (data)[(36) + 2] << 16) | ((uint32_t) (data)[(36) + 3] << 24) )
++14     |     local.X[10] =  ( ((uint32_t) (data)[(40)]) | ((uint32_t) (data)[(40) + 1] << 8) | ((uint32_t) (data)[(40) + 2] << 16) | ((uint32_t) (data)[(40) + 3] << 24) 
++15     |     local.X[11] =  ( ((uint32_t) (data)[(44)]) | ((uint32_t) (data)[(44) + 1] << 8) | ((uint32_t) (data)[(44) + 2] << 16) | ((uint32_t) (data)[(44) + 3] << 24) 
++16     |     local.X[12] =  ( ((uint32_t) (data)[(48)]) | ((uint32_t) (data)[(48) + 1] << 8) | ((uint32_t) (data)[(48) + 2] << 16) | ((uint32_t) (data)[(48) + 3] << 24) 
++17     |     local.X[13] =  ( ((uint32_t) (data)[(52)]) | ((uint32_t) (data)[(52) + 1] << 8) | ((uint32_t) (data)[(52) + 2] << 16) | ((uint32_t) (data)[(52) + 3] << 24) 
++18     |     local.X[14] =  ( ((uint32_t) (data)[(56)]) | ((uint32_t) (data)[(56) + 1] << 8) | ((uint32_t) (data)[(56) + 2] << 16) | ((uint32_t) (data)[(56) + 3] << 24) 
++19     |     local.X[15] =  ( ((uint32_t) (data)[(60)]) | ((uint32_t) (data)[(60) + 1] << 8) | ((uint32_t) (data)[(60) + 2] << 16) | ((uint32_t) (data)[(60) + 3] << 24) 
++20     |     local.A = local.Ap = ctx->state[0];
++21     |     local.B = local.Bp = ctx->state[1];
++22     |     local.C = local.Cp = ctx->state[2];
++23     |     local.D = local.Dp = ctx->state[3];
++24     |     local.E = local.Ep = ctx->state[4];
++25    L|      do {  do { ((local.A)) +=   ((((local.B))) ^ (((local.C))) ^ (((local.D))))  + local.X[(0)] + ( 0x00000000 ); ((local.A)) =  (((((local.A))) << (((11)))) |
++26    L|      do {  do { ((local.E)) +=   ((((local.A))) ^ (((local.B))) ^ (((local.C))))  + local.X[(1)] + ( 0x00000000 ); ((local.E)) =  (((((local.E))) << (((14)))) |
++27    L|      do {  do { ((local.D)) +=   ((((local.E))) ^ (((local.A))) ^ (((local.B))))  + local.X[(2)] + ( 0x00000000 ); ((local.D)) =  (((((local.D))) << (((15)))) |
++28    L|      do {  do { ((local.C)) +=   ((((local.D))) ^ (((local.E))) ^ (((local.A))))  + local.X[(3)] + ( 0x00000000 ); ((local.C)) =  (((((local.C))) << (((12)))) |
++29    L|      do {  do { ((local.B)) +=   ((((local.C))) ^ (((local.D))) ^ (((local.E))))  + local.X[(4)] + ( 0x00000000 ); ((local.B)) =  (((((local.B))) << (((5)))) | 
++30    L|      do {  do { ((local.A)) +=   ((((local.B))) ^ (((local.C))) ^ (((local.D))))  + local.X[(5)] + ( 0x00000000 ); ((local.A)) =  (((((local.A))) << (((8)))) | 
++31    L|      do {  do { ((local.E)) +=   ((((local.A))) ^ (((local.B))) ^ (((local.C))))  + local.X[(6)] + ( 0x00000000 ); ((local.E)) =  (((((local.E))) << (((7)))) | 
++32    L|      do {  do { ((local.D)) +=   ((((local.E))) ^ (((local.A))) ^ (((local.B))))  + local.X[(7)] + ( 0x00000000 ); ((local.D)) =  (((((local.D))) << (((9)))) | 
++33    L|      do {  do { ((local.C)) +=   ((((local.D))) ^ (((local.E))) ^ (((local.A))))  + local.X[(8)] + ( 0x00000000 ); ((local.C)) =  (((((local.C))) << (((11)))) |
++34    L|      do {  do { ((local.B)) +=   ((((local.C))) ^ (((local.D))) ^ (((local.E))))  + local.X[(9)] + ( 0x00000000 ); ((local.B)) =  (((((local.B))) << (((13)))) |
++35    L|      do {  do { ((local.A)) +=   ((((local.B))) ^ (((local.C))) ^ (((local.D))))  + local.X[(10)] + ( 0x00000000 ); ((local.A)) =  (((((local.A))) << (((14)))) 
++36    L|      do {  do { ((local.E)) +=   ((((local.A))) ^ (((local.B))) ^ (((local.C))))  + local.X[(11)] + ( 0x00000000 ); ((local.E)) =  (((((local.E))) << (((15)))) 
++37    L|      do {  do { ((local.D)) +=   ((((local.E))) ^ (((local.A))) ^ (((local.B))))  + local.X[(12)] + ( 0x00000000 ); ((local.D)) =  (((((local.D))) << (((6)))) |
++38    L|      do {  do { ((local.C)) +=   ((((local.D))) ^ (((local.E))) ^ (((local.A))))  + local.X[(13)] + ( 0x00000000 ); ((local.C)) =  (((((local.C))) << (((7)))) |
++39    L|      do {  do { ((local.B)) +=   ((((local.C))) ^ (((local.D))) ^ (((local.E))))  + local.X[(14)] + ( 0x00000000 ); ((local.B)) =  (((((local.B))) << (((9)))) |
++40    L|      do {  do { ((local.A)) +=   ((((local.B))) ^ (((local.C))) ^ (((local.D))))  + local.X[(15)] + ( 0x00000000 ); ((local.A)) =  (((((local.A))) << (((8)))) |
++41    L|      do {  do { ((local.E)) +=   (((((local.A))) & (((local.B)))) | (~(((local.A))) & (((local.C)))))  + local.X[(7)] + ( 0x5A827999 ); ((local.E)) =  (((((loca
++42    L|      do {  do { ((local.D)) +=   (((((local.E))) & (((local.A)))) | (~(((local.E))) & (((local.B)))))  + local.X[(4)] + ( 0x5A827999 ); ((local.D)) =  (((((loca
++43    L|      do {  do { ((local.C)) +=   (((((local.D))) & (((local.E)))) | (~(((local.D))) & (((local.A)))))  + local.X[(13)] + ( 0x5A827999 ); ((local.C)) =  (((((loc
++44    L|      do {  do { ((local.B)) +=   (((((local.C))) & (((local.D)))) | (~(((local.C))) & (((local.E)))))  + local.X[(1)] + ( 0x5A827999 ); ((local.B)) =  (((((loca
++45    L|      do {  do { ((local.A)) +=   (((((local.B))) & (((local.C)))) | (~(((local.B))) & (((local.D)))))  + local.X[(10)] + ( 0x5A827999 ); ((local.A)) =  (((((loc
++46    L|      do {  do { ((local.E)) +=   (((((local.A))) & (((local.B)))) | (~(((local.A))) & (((local.C)))))  + local.X[(6)] + ( 0x5A827999 ); ((local.E)) =  (((((loca
++47    L|      do {  do { ((local.D)) +=   (((((local.E))) & (((local.A)))) | (~(((local.E))) & (((local.B)))))  + local.X[(15)] + ( 0x5A827999 ); ((local.D)) =  (((((loc
++48    L|      do {  do { ((local.C)) +=   (((((local.D))) & (((local.E)))) | (~(((local.D))) & (((local.A)))))  + local.X[(3)] + ( 0x5A827999 ); ((local.C)) =  (((((loca
++49    L|      do {  do { ((local.B)) +=   (((((local.C))) & (((local.D)))) | (~(((local.C))) & (((local.E)))))  + local.X[(12)] + ( 0x5A827999 ); ((local.B)) =  (((((loc
++50    L|      do {  do { ((local.A)) +=   (((((local.B))) & (((local.C)))) | (~(((local.B))) & (((local.D)))))  + local.X[(0)] + ( 0x5A827999 ); ((local.A)) =  (((((loca
++51    L|      do {  do { ((local.E)) +=   (((((local.A))) & (((local.B)))) | (~(((local.A))) & (((local.C)))))  + local.X[(9)] + ( 0x5A827999 ); ((local.E)) =  (((((loca
++52    L|      do {  do { ((local.D)) +=   (((((local.E))) & (((local.A)))) | (~(((local.E))) & (((local.B)))))  + local.X[(5)] + ( 0x5A827999 ); ((local.D)) =  (((((loca
++53    L|      do {  do { ((local.C)) +=   (((((local.D))) & (((local.E)))) | (~(((local.D))) & (((local.A)))))  + local.X[(2)] + ( 0x5A827999 ); ((local.C)) =  (((((loca
++54    L|      do {  do { ((local.B)) +=   (((((local.C))) & (((local.D)))) | (~(((local.C))) & (((local.E)))))  + local.X[(14)] + ( 0x5A827999 ); ((local.B)) =  (((((loc
++55    L|      do {  do { ((local.A)) +=   (((((local.B))) & (((local.C)))) | (~(((local.B))) & (((local.D)))))  + local.X[(11)] + ( 0x5A827999 ); ((local.A)) =  (((((loc
++56    L|      do {  do { ((local.E)) +=   (((((local.A))) & (((local.B)))) | (~(((local.A))) & (((local.C)))))  + local.X[(8)] + ( 0x5A827999 ); ((local.E)) =  (((((loca
++57    L|      do {  do { ((local.D)) +=   (((((local.E))) | ~(((local.A)))) ^ (((local.B))))  + local.X[(3)] + ( 0x6ED9EBA1 ); ((local.D)) =  (((((local.D))) << (((11)))
++58    L|      do {  do { ((local.C)) +=   (((((local.D))) | ~(((local.E)))) ^ (((local.A))))  + local.X[(10)] + ( 0x6ED9EBA1 ); ((local.C)) =  (((((local.C))) << (((13))
++59    L|      do {  do { ((local.B)) +=   (((((local.C))) | ~(((local.D)))) ^ (((local.E))))  + local.X[(14)] + ( 0x6ED9EBA1 ); ((local.B)) =  (((((local.B))) << (((6)))
++60    L|      do {  do { ((local.A)) +=   (((((local.B))) | ~(((local.C)))) ^ (((local.D))))  + local.X[(4)] + ( 0x6ED9EBA1 ); ((local.A)) =  (((((local.A))) << (((7))))
++61    L|      do {  do { ((local.E)) +=   (((((local.A))) | ~(((local.B)))) ^ (((local.C))))  + local.X[(9)] + ( 0x6ED9EBA1 ); ((local.E)) =  (((((local.E))) << (((14)))
++62    L|      do {  do { ((local.D)) +=   (((((local.E))) | ~(((local.A)))) ^ (((local.B))))  + local.X[(15)] + ( 0x6ED9EBA1 ); ((local.D)) =  (((((local.D))) << (((9)))
++63    L|      do {  do { ((local.C)) +=   (((((local.D))) | ~(((local.E)))) ^ (((local.A))))  + local.X[(8)] + ( 0x6ED9EBA1 ); ((local.C)) =  (((((local.C))) << (((13)))
++64    L|      do {  do { ((local.B)) +=   (((((local.C))) | ~(((local.D)))) ^ (((local.E))))  + local.X[(1)] + ( 0x6ED9EBA1 ); ((local.B)) =  (((((local.B))) << (((15)))
++65    L|      do {  do { ((local.A)) +=   (((((local.B))) | ~(((local.C)))) ^ (((local.D))))  + local.X[(2)] + ( 0x6ED9EBA1 ); ((local.A)) =  (((((local.A))) << (((14)))
++66    L|      do {  do { ((local.E)) +=   (((((local.A))) | ~(((local.B)))) ^ (((local.C))))  + local.X[(7)] + ( 0x6ED9EBA1 ); ((local.E)) =  (((((local.E))) << (((8))))
++67    L|      do {  do { ((local.D)) +=   (((((local.E))) | ~(((local.A)))) ^ (((local.B))))  + local.X[(0)] + ( 0x6ED9EBA1 ); ((local.D)) =  (((((local.D))) << (((13)))
++68    L|      do {  do { ((local.C)) +=   (((((local.D))) | ~(((local.E)))) ^ (((local.A))))  + local.X[(6)] + ( 0x6ED9EBA1 ); ((local.C)) =  (((((local.C))) << (((6))))
++69    L|      do {  do { ((local.B)) +=   (((((local.C))) | ~(((local.D)))) ^ (((local.E))))  + local.X[(13)] + ( 0x6ED9EBA1 ); ((local.B)) =  (((((local.B))) << (((5)))
++70    L|      do {  do { ((local.A)) +=   (((((local.B))) | ~(((local.C)))) ^ (((local.D))))  + local.X[(11)] + ( 0x6ED9EBA1 ); ((local.A)) =  (((((local.A))) << (((12))
++71    L|      do {  do { ((local.E)) +=   (((((local.A))) | ~(((local.B)))) ^ (((local.C))))  + local.X[(5)] + ( 0x6ED9EBA1 ); ((local.E)) =  (((((local.E))) << (((7))))
++72    L|      do {  do { ((local.D)) +=   (((((local.E))) | ~(((local.A)))) ^ (((local.B))))  + local.X[(12)] + ( 0x6ED9EBA1 ); ((local.D)) =  (((((local.D))) << (((5)))
++73    L|      do {  do { ((local.C)) +=   (((((local.D))) & (((local.A)))) | ((((local.E))) & ~(((local.A)))))  + local.X[(1)] + ( 0x8F1BBCDC ); ((local.C)) =  (((((loca
++74    L|      do {  do { ((local.B)) +=   (((((local.C))) & (((local.E)))) | ((((local.D))) & ~(((local.E)))))  + local.X[(9)] + ( 0x8F1BBCDC ); ((local.B)) =  (((((loca
++75    L|      do {  do { ((local.A)) +=   (((((local.B))) & (((local.D)))) | ((((local.C))) & ~(((local.D)))))  + local.X[(11)] + ( 0x8F1BBCDC ); ((local.A)) =  (((((loc
++76    L|      do {  do { ((local.E)) +=   (((((local.A))) & (((local.C)))) | ((((local.B))) & ~(((local.C)))))  + local.X[(10)] + ( 0x8F1BBCDC ); ((local.E)) =  (((((loc
++77    L|      do {  do { ((local.D)) +=   (((((local.E))) & (((local.B)))) | ((((local.A))) & ~(((local.B)))))  + local.X[(0)] + ( 0x8F1BBCDC ); ((local.D)) =  (((((loca
++78    L|      do {  do { ((local.C)) +=   (((((local.D))) & (((local.A)))) | ((((local.E))) & ~(((local.A)))))  + local.X[(8)] + ( 0x8F1BBCDC ); ((local.C)) =  (((((loca
++79    L|      do {  do { ((local.B)) +=   (((((local.C))) & (((local.E)))) | ((((local.D))) & ~(((local.E)))))  + local.X[(12)] + ( 0x8F1BBCDC ); ((local.B)) =  (((((loc
++80    L|      do {  do { ((local.A)) +=   (((((local.B))) & (((local.D)))) | ((((local.C))) & ~(((local.D)))))  + local.X[(4)] + ( 0x8F1BBCDC ); ((local.A)) =  (((((loca
++81    L|      do {  do { ((local.E)) +=   (((((local.A))) & (((local.C)))) | ((((local.B))) & ~(((local.C)))))  + local.X[(13)] + ( 0x8F1BBCDC ); ((local.E)) =  (((((loc
++82    L|      do {  do { ((local.D)) +=   (((((local.E))) & (((local.B)))) | ((((local.A))) & ~(((local.B)))))  + local.X[(3)] + ( 0x8F1BBCDC ); ((local.D)) =  (((((loca
++83    L|      do {  do { ((local.C)) +=   (((((local.D))) & (((local.A)))) | ((((local.E))) & ~(((local.A)))))  + local.X[(7)] + ( 0x8F1BBCDC ); ((local.C)) =  (((((loca
++84    L|      do {  do { ((local.B)) +=   (((((local.C))) & (((local.E)))) | ((((local.D))) & ~(((local.E)))))  + local.X[(15)] + ( 0x8F1BBCDC ); ((local.B)) =  (((((loc
++85    L|      do {  do { ((local.A)) +=   (((((local.B))) & (((local.D)))) | ((((local.C))) & ~(((local.D)))))  + local.X[(14)] + ( 0x8F1BBCDC ); ((local.A)) =  (((((loc
++86    L|      do {  do { ((local.E)) +=   (((((local.A))) & (((local.C)))) | ((((local.B))) & ~(((local.C)))))  + local.X[(5)] + ( 0x8F1BBCDC ); ((local.E)) =  (((((loca
++87    L|      do {  do { ((local.D)) +=   (((((local.E))) & (((local.B)))) | ((((local.A))) & ~(((local.B)))))  + local.X[(6)] + ( 0x8F1BBCDC ); ((local.D)) =  (((((loca
++88    L|      do {  do { ((local.C)) +=   (((((local.D))) & (((local.A)))) | ((((local.E))) & ~(((local.A)))))  + local.X[(2)] + ( 0x8F1BBCDC ); ((local.C)) =  (((((loca
++89    L|      do {  do { ((local.B)) +=   ((((local.C))) ^ ((((local.D))) | ~(((local.E)))))  + local.X[(4)] + ( 0xA953FD4E ); ((local.B)) =  (((((local.B))) << (((9))))
++90    L|      do {  do { ((local.A)) +=   ((((local.B))) ^ ((((local.C))) | ~(((local.D)))))  + local.X[(0)] + ( 0xA953FD4E ); ((local.A)) =  (((((local.A))) << (((15)))
++91    L|      do {  do { ((local.E)) +=   ((((local.A))) ^ ((((local.B))) | ~(((local.C)))))  + local.X[(5)] + ( 0xA953FD4E ); ((local.E)) =  (((((local.E))) << (((5))))
++92    L|      do {  do { ((local.D)) +=   ((((local.E))) ^ ((((local.A))) | ~(((local.B)))))  + local.X[(9)] + ( 0xA953FD4E ); ((local.D)) =  (((((local.D))) << (((11)))
++93    L|      do {  do { ((local.C)) +=   ((((local.D))) ^ ((((local.E))) | ~(((local.A)))))  + local.X[(7)] + ( 0xA953FD4E ); ((local.C)) =  (((((local.C))) << (((6))))
++94    L|      do {  do { ((local.B)) +=   ((((local.C))) ^ ((((local.D))) | ~(((local.E)))))  + local.X[(12)] + ( 0xA953FD4E ); ((local.B)) =  (((((local.B))) << (((8)))
++95    L|      do {  do { ((local.A)) +=   ((((local.B))) ^ ((((local.C))) | ~(((local.D)))))  + local.X[(2)] + ( 0xA953FD4E ); ((local.A)) =  (((((local.A))) << (((13)))
++96    L|      do {  do { ((local.E)) +=   ((((local.A))) ^ ((((local.B))) | ~(((local.C)))))  + local.X[(10)] + ( 0xA953FD4E ); ((local.E)) =  (((((local.E))) << (((12))
++97    L|      do {  do { ((local.D)) +=   ((((local.E))) ^ ((((local.A))) | ~(((local.B)))))  + local.X[(14)] + ( 0xA953FD4E ); ((local.D)) =  (((((local.D))) << (((5)))
++98    L|      do {  do { ((local.C)) +=   ((((local.D))) ^ ((((local.E))) | ~(((local.A)))))  + local.X[(1)] + ( 0xA953FD4E ); ((local.C)) =  (((((local.C))) << (((12)))
++99    L|      do {  do { ((local.B)) +=   ((((local.C))) ^ ((((local.D))) | ~(((local.E)))))  + local.X[(3)] + ( 0xA953FD4E ); ((local.B)) =  (((((local.B))) << (((13)))
++100   L|      do {  do { ((local.A)) +=   ((((local.B))) ^ ((((local.C))) | ~(((local.D)))))  + local.X[(8)] + ( 0xA953FD4E ); ((local.A)) =  (((((local.A))) << (((14)))
++101   L|      do {  do { ((local.E)) +=   ((((local.A))) ^ ((((local.B))) | ~(((local.C)))))  + local.X[(11)] + ( 0xA953FD4E ); ((local.E)) =  (((((local.E))) << (((11))
++102   L|      do {  do { ((local.D)) +=   ((((local.E))) ^ ((((local.A))) | ~(((local.B)))))  + local.X[(6)] + ( 0xA953FD4E ); ((local.D)) =  (((((local.D))) << (((8))))
++103   L|      do {  do { ((local.C)) +=   ((((local.D))) ^ ((((local.E))) | ~(((local.A)))))  + local.X[(15)] + ( 0xA953FD4E ); ((local.C)) =  (((((local.C))) << (((5)))
++104   L|      do {  do { ((local.B)) +=   ((((local.C))) ^ ((((local.D))) | ~(((local.E)))))  + local.X[(13)] + ( 0xA953FD4E ); ((local.B)) =  (((((local.B))) << (((6)))
++105    |     local.C       = ctx->state[1] + local.C + local.Dp;
++106    |     ctx->state[1] = ctx->state[2] + local.D + local.Ep;
++107    |     ctx->state[2] = ctx->state[3] + local.E + local.Ap;
++108    |     ctx->state[3] = ctx->state[4] + local.A + local.Bp;
++109    |     ctx->state[4] = ctx->state[0] + local.B + local.Cp;
++110    |     ctx->state[0] = local.C;
++111    |     mbedtls_platform_zeroize(&local, sizeof(local));
++112    |     return 0;
++113    | }

@@ -1,0 +1,111 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_entropyCompressSeqStore_internal` in zstd_compress.c (preprocessed, comments removed).
+Called from: ZSTD_entropyCompressSeqStore
+Calls: ERR_isError, MEM_writeLE16, ZSTD_buildSequencesStatistics, ZSTD_compressLiterals, ZSTD_encodeSequences, ZSTD_literalsCompressionIsDisabled, __builtin_memcpy, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     ZSTD_strategy const strategy = cctxParams->cParams.strategy;
++2      |     unsigned* count = (unsigned*)entropyWorkspace;
++3      |     FSE_CTable* CTable_LitLength = nextEntropy->fse.litlengthCTable;
++4      |     FSE_CTable* CTable_OffsetBits = nextEntropy->fse.offcodeCTable;
++5      |     FSE_CTable* CTable_MatchLength = nextEntropy->fse.matchlengthCTable;
++6      |     const seqDef* const sequences = seqStorePtr->sequencesStart;
++7      |     const size_t nbSeq = (size_t)(seqStorePtr->sequences - seqStorePtr->sequencesStart);
++8      |     const BYTE* const ofCodeTable = seqStorePtr->ofCode;
++9      |     const BYTE* const llCodeTable = seqStorePtr->llCode;
++10     |     const BYTE* const mlCodeTable = seqStorePtr->mlCode;
++11     |     BYTE* const ostart = (BYTE*)dst;
++12     |     BYTE* const oend = ostart + dstCapacity;
++13     |     BYTE* op = ostart;
++14     |     size_t lastCountSize;
++15     |     int longOffsets = 0;
++16     |     entropyWorkspace = count + (  (( 35 )>( 52 ) ? ( 35 ) : ( 52 ))   + 1);
++17     |     entropyWkspSize -= (  (( 35 )>( 52 ) ? ( 35 ) : ( 52 ))   + 1) * sizeof(*count);
++18    L|      do { } while (0) ;
++19     |       (void)sizeof(char[(((8 << 10) + 512 )  >= (1<< (( 9 )>( 9 ) ? ( 9 ) : ( 9 )) )) ? 1 : -1])  ;
++20     |      ((void)0) ;
++21     |     {   const BYTE* const literals = seqStorePtr->litStart;
++22     |         size_t const numSequences = (size_t)(seqStorePtr->sequences - seqStorePtr->sequencesStart);
++23     |         size_t const numLiterals = (size_t)(seqStorePtr->lit - seqStorePtr->litStart);
++24     |         unsigned const suspectUncompressible = (numSequences == 0) || (numLiterals / numSequences >=  20 );
++25     |         size_t const litSize = (size_t)(seqStorePtr->lit - literals);
++26     |         size_t const cSize = ZSTD_compressLiterals(
++27     |                                     op, dstCapacity,
++28     |                                     literals, litSize,
++29     |                                     entropyWorkspace, entropyWkspSize,
++30     |                                     &prevEntropy->huf, &nextEntropy->huf,
++31     |                                     cctxParams->cParams.strategy,
++32     |                                     ZSTD_literalsCompressionIsDisabled(cctxParams),
++33     |                                     suspectUncompressible, bmi2);
++34   IL|          do { size_t const err_code = (cSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_compressLiterals f
++35     |          ((void)0) ;
++36     |         op += cSize;
++37     |     }
++38   IL|      do { if ((oend-op) < 3   + 1  ) {  do { } while (0) ;  do { if (0) { _force_has_format_string("Can't fit seq hdr in output buf!"); } } while (0) ;  do { } 
++39     | ;
++40    I|     if (nbSeq < 128) {
++41     |         *op++ = (BYTE)nbSeq;
++42    I|     } else if (nbSeq <  0x7F00 ) {
++43     |         op[0] = (BYTE)((nbSeq>>8) + 0x80);
++44     |         op[1] = (BYTE)nbSeq;
++45     |         op+=2;
++46     |     } else {
++47     |         op[0]=0xFF;
++48     |         MEM_writeLE16(op+1, (U16)(nbSeq -  0x7F00 ));
++49     |         op+=3;
++50     |     }
++51     |      ((void)0) ;
++52    I|     if (nbSeq==0) {
++53     |          __builtin_memcpy((&nextEntropy->fse),(&prevEntropy->fse),(sizeof(prevEntropy->fse))) ;
++54     |         return (size_t)(op - ostart);
++55     |     }
++56     |     {   BYTE* const seqHead = op++;
++57     |         const ZSTD_symbolEncodingTypeStats_t stats =
++58     |                 ZSTD_buildSequencesStatistics(seqStorePtr, nbSeq,
++59     |                                              &prevEntropy->fse, &nextEntropy->fse,
++60     |                                               op, oend,
++61     |                                               strategy, count,
++62     |                                               entropyWorkspace, entropyWkspSize);
++63   IL|          do { size_t const err_code = (stats.size); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_buildSequence
++64     |         *seqHead = (BYTE)((stats.LLtype<<6) + (stats.Offtype<<4) + (stats.MLtype<<2));
++65     |         lastCountSize = stats.lastCountSize;
++66     |         op += stats.size;
++67     |         longOffsets = stats.longOffsets;
++68     |     }
++69     |     {   size_t const bitstreamSize = ZSTD_encodeSequences(
++70     |                                         op, (size_t)(oend - op),
++71     |                                         CTable_MatchLength, mlCodeTable,
++72     |                                         CTable_OffsetBits, ofCodeTable,
++73     |                                         CTable_LitLength, llCodeTable,
++74     |                                         sequences, nbSeq,
++75     |                                         longOffsets, bmi2);
++76   IL|          do { size_t const err_code = (bitstreamSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_encodeSequ
++77     |         op += bitstreamSize;
++78     |          ((void)0) ;
++79    I|         if (lastCountSize && (lastCountSize + bitstreamSize) < 4) {
++80     |              ((void)0) ;
++81    L|              do { } while (0)
++82     | ;
++83     |             return 0;
++84     |         }
++85     |     }
++86    L|      do { } while (0) ;
++87     |     return (size_t)(op - ostart);
++88     | }

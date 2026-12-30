@@ -1,0 +1,13 @@
+fn inflate_table calls=120 conf=0.5
+loop inflate_table +35 trip=16
+loop inflate_table +37 trip=110 conf=0.5
+loop inflate_table +40 trip=6 conf=0.4
+loop inflate_table +52 trip=2 conf=0.4
+loop inflate_table +56 trip=15
+loop inflate_table +64 trip=14
+loop inflate_table +66 trip=110 conf=0.5
+if inflate_table +67 p=0.2 conf=0.4
+loop inflate_table +95 trip=25 conf=0.4
+loop inflate_table +112 trip=30 conf=0.3
+loop inflate_table +117 trip=1.5 conf=0.4
+loop inflate_table +136 trip=1 conf=0.3

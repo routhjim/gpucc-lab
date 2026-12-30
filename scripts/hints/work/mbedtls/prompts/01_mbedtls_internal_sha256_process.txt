@@ -1,0 +1,78 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_internal_sha256_process` in sha256.c (preprocessed, comments removed).
+Called from: mbedtls_md_process, mbedtls_sha256_finish_ret, mbedtls_sha256_process, mbedtls_sha256_update_ret
+Calls: mbedtls_platform_zeroize
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     struct {
++2      |         uint32_t temp1, temp2, W[64];
++3      |         uint32_t A[8];
++4      |     } local;
++5      |     unsigned int i;
++6     L|      do { } while (0) ;
++7     L|      do { } while (0) ;
++8     L|     for (i = 0; i < 8; i++) {
++9      |         local.A[i] = ctx->state[i];
++10     |     }
++11    L|     for (i = 0; i < 16; i++) {
++12     |         local.W[i] =  ( ((uint32_t) (data)[(4 * i)] << 24) | ((uint32_t) (data)[(4 * i) + 1] << 16) | ((uint32_t) (data)[(4 * i) + 2] << 8) | ((uint32_t) (data)
++13     |     }
++14    L|     for (i = 0; i < 16; i += 8) {
++15    L|          do { local.temp1 = (local.A[7]) +  ( ( (((local.A[4]) & 0xFFFFFFFF) >> (6))  | ((local.A[4]) << (32 - (6))))  ^  ( (((local.A[4]) & 0xFFFFFFFF) >> (11)
++16     | ;
++17    L|          do { local.temp1 = (local.A[6]) +  ( ( (((local.A[3]) & 0xFFFFFFFF) >> (6))  | ((local.A[3]) << (32 - (6))))  ^  ( (((local.A[3]) & 0xFFFFFFFF) >> (11)
++18     | ;
++19    L|          do { local.temp1 = (local.A[5]) +  ( ( (((local.A[2]) & 0xFFFFFFFF) >> (6))  | ((local.A[2]) << (32 - (6))))  ^  ( (((local.A[2]) & 0xFFFFFFFF) >> (11)
++20     | ;
++21    L|          do { local.temp1 = (local.A[4]) +  ( ( (((local.A[1]) & 0xFFFFFFFF) >> (6))  | ((local.A[1]) << (32 - (6))))  ^  ( (((local.A[1]) & 0xFFFFFFFF) >> (11)
++22     | ;
++23    L|          do { local.temp1 = (local.A[3]) +  ( ( (((local.A[0]) & 0xFFFFFFFF) >> (6))  | ((local.A[0]) << (32 - (6))))  ^  ( (((local.A[0]) & 0xFFFFFFFF) >> (11)
++24     | ;
++25    L|          do { local.temp1 = (local.A[2]) +  ( ( (((local.A[7]) & 0xFFFFFFFF) >> (6))  | ((local.A[7]) << (32 - (6))))  ^  ( (((local.A[7]) & 0xFFFFFFFF) >> (11)
++26     | ;
++27    L|          do { local.temp1 = (local.A[1]) +  ( ( (((local.A[6]) & 0xFFFFFFFF) >> (6))  | ((local.A[6]) << (32 - (6))))  ^  ( (((local.A[6]) & 0xFFFFFFFF) >> (11)
++28     | ;
++29    L|          do { local.temp1 = (local.A[0]) +  ( ( (((local.A[5]) & 0xFFFFFFFF) >> (6))  | ((local.A[5]) << (32 - (6))))  ^  ( (((local.A[5]) & 0xFFFFFFFF) >> (11)
++30     | ;
++31     |     }
++32    L|     for (i = 16; i < 64; i += 8) {
++33    L|          do { local.temp1 = (local.A[7]) +  ( ( (((local.A[4]) & 0xFFFFFFFF) >> (6))  | ((local.A[4]) << (32 - (6))))  ^  ( (((local.A[4]) & 0xFFFFFFFF) >> (11)
++34     | ;
++35    L|          do { local.temp1 = (local.A[6]) +  ( ( (((local.A[3]) & 0xFFFFFFFF) >> (6))  | ((local.A[3]) << (32 - (6))))  ^  ( (((local.A[3]) & 0xFFFFFFFF) >> (11)
++36     | ;
++37    L|          do { local.temp1 = (local.A[5]) +  ( ( (((local.A[2]) & 0xFFFFFFFF) >> (6))  | ((local.A[2]) << (32 - (6))))  ^  ( (((local.A[2]) & 0xFFFFFFFF) >> (11)
++38     | ;
++39    L|          do { local.temp1 = (local.A[4]) +  ( ( (((local.A[1]) & 0xFFFFFFFF) >> (6))  | ((local.A[1]) << (32 - (6))))  ^  ( (((local.A[1]) & 0xFFFFFFFF) >> (11)
++40     | ;
++41    L|          do { local.temp1 = (local.A[3]) +  ( ( (((local.A[0]) & 0xFFFFFFFF) >> (6))  | ((local.A[0]) << (32 - (6))))  ^  ( (((local.A[0]) & 0xFFFFFFFF) >> (11)
++42     | ;
++43    L|          do { local.temp1 = (local.A[2]) +  ( ( (((local.A[7]) & 0xFFFFFFFF) >> (6))  | ((local.A[7]) << (32 - (6))))  ^  ( (((local.A[7]) & 0xFFFFFFFF) >> (11)
++44     | ;
++45    L|          do { local.temp1 = (local.A[1]) +  ( ( (((local.A[6]) & 0xFFFFFFFF) >> (6))  | ((local.A[6]) << (32 - (6))))  ^  ( (((local.A[6]) & 0xFFFFFFFF) >> (11)
++46     | ;
++47    L|          do { local.temp1 = (local.A[0]) +  ( ( (((local.A[5]) & 0xFFFFFFFF) >> (6))  | ((local.A[5]) << (32 - (6))))  ^  ( (((local.A[5]) & 0xFFFFFFFF) >> (11)
++48     | ;
++49     |     }
++50    L|     for (i = 0; i < 8; i++) {
++51     |         ctx->state[i] += local.A[i];
++52     |     }
++53     |     mbedtls_platform_zeroize(&local, sizeof(local));
++54     |     return 0;
++55     | }

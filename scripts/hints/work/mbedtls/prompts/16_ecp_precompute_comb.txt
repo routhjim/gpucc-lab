@@ -1,0 +1,61 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `ecp_precompute_comb` in ecp.c (preprocessed, comments removed).
+Called from: ecp_mul_comb
+Calls: ecp_add_mixed, ecp_double_jac, ecp_normalize_jac_many, mbedtls_ecp_copy
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2      |     unsigned char i;
++3      |     size_t j = 0;
++4      |     const unsigned char T_size = 1U << (w - 1);
++5      |     mbedtls_ecp_point *cur, *TT[ (1 << ( 4  - 1))  - 1];
++6      |     (void) rs_ctx;
++7    IL|      do { if ((ret = (mbedtls_ecp_copy(&T[0], P))) != 0) goto cleanup; } while (0) ;
++8      |     j = 0;
++9     L|     for (; j < d * (w - 1); j++) {
++10     |           ;
++11     |         i = 1U << (j / d);
++12     |         cur = T + i;
++13    I|         if (j % d == 0) {
++14   IL|              do { if ((ret = (mbedtls_ecp_copy(cur, T + (i >> 1)))) != 0) goto cleanup; } while (0) ;
++15     |         }
++16   IL|          do { if ((ret = (ecp_double_jac(grp, cur, cur))) != 0) goto cleanup; } while (0) ;
++17     |     }
++18     |     j = 0;
++19    L|     for (i = 1; i < T_size; i <<= 1) {
++20     |         TT[j++] = T + i;
++21     |     }
++22     |       ;
++23   IL|      do { if ((ret = (ecp_normalize_jac_many(grp, TT, j))) != 0) goto cleanup; } while (0) ;
++24     |       ;
++25    L|     for (i = 1; i < T_size; i <<= 1) {
++26     |         j = i;
++27    L|         while (j--) {
++28   IL|              do { if ((ret = (ecp_add_mixed(grp, &T[i + j], &T[j], &T[i]))) != 0) goto cleanup; } while (0) ;
++29     |         }
++30     |     }
++31    L|     for (j = 0; j + 1 < T_size; j++) {
++32     |         TT[j] = T + j + 1;
++33     |     }
++34     |       ;
++35   IL|      do { if ((ret = (ecp_normalize_jac_many(grp, TT, j))) != 0) goto cleanup; } while (0) ;
++36     | cleanup:
++37     |     return ret;
++38     | }

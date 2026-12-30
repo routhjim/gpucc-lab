@@ -1,0 +1,5 @@
+fn quickscan calls=300010 conf=0.5
+if quickscan +3 p=1.0 conf=0.8
+loop quickscan +5 trip=45 conf=0.6
+if quickscan +6 p=0.1 conf=0.5
+loop quickscan +49 trip=0 conf=0.5

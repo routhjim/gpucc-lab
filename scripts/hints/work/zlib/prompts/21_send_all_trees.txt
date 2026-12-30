@@ -1,0 +1,40 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `send_all_trees` in trees.c (preprocessed, comments removed).
+Called from: _tr_flush_block
+Calls: send_tree
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |                           int blcodes) {
++1      |     int rank;
++2      |       ;
++3      | ;
++4      |       ;
++5     I|      { int len = 5; if (s->bi_valid > (int) 16  - len) { int val = (int)lcodes - 257; s->bi_buf |= (ush)val << s->bi_valid;  {  {s->pending_buf[s->pending++] = 
++6     I|      { int len = 5; if (s->bi_valid > (int) 16  - len) { int val = (int)dcodes - 1; s->bi_buf |= (ush)val << s->bi_valid;  {  {s->pending_buf[s->pending++] = (B
++7     I|      { int len = 4; if (s->bi_valid > (int) 16  - len) { int val = (int)blcodes - 4; s->bi_buf |= (ush)val << s->bi_valid;  {  {s->pending_buf[s->pending++] = (
++8     L|     for (rank = 0; rank < blcodes; rank++) {
++9      |           ;
++10    I|          { int len = 3; if (s->bi_valid > (int) 16  - len) { int val = (int)s->bl_tree[bl_order[rank]]. dl.len ; s->bi_buf |= (ush)val << s->bi_valid;  {  {s->p
++11     |     }
++12     |       ;
++13     |     send_tree(s, (ct_data *)s->dyn_ltree, lcodes - 1);
++14     |       ;
++15     |     send_tree(s, (ct_data *)s->dyn_dtree, dcodes - 1);
++16     |       ;
++17     | }

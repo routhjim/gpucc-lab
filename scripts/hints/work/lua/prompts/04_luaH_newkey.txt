@@ -1,0 +1,74 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `luaH_newkey` in ltable.c (preprocessed, comments removed).
+Called from: luaH_finishset, luaH_setint
+Calls: getfreepos, luaC_barrierback_, luaG_runerror, luaH_set, luaV_flttointeger, mainpositionTV, mainpositionfromnode, rehash
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |                                                  TValue *value) {
++1      |   Node *mp;
++2      |   TValue aux;
++3     I|   if ( (  ( ( (( (((key))->tt_) ) & 0x0F) )  == ( 0 ))  ) )
++4      |     luaG_runerror(L, "table index is nil");
++5     I|   else if (  ( (((key))->tt_)  == (  (( 3 ) | ((1) << 4))  ))  ) {
++6      |     lua_Number f =   ( ((key)->value_) .n)  ;
++7      |     lua_Integer k;
++8     I|     if (luaV_flttointeger(f, &k, F2Ieq)) {
++9      |        { TValue *io=(&aux);  ((io)->value_) .i=(k);  ((io)->tt_=(  (( 3 ) | ((0) << 4))  )) ; } ;
++10     |       key = &aux;
++11     |     }
++12    I|     else if ( ( (! (((f))==((f))) ) ) )
++13     |       luaG_runerror(L, "table index is NaN");
++14     |   }
++15    I|   if (  ( ( (( (((value))->tt_) ) & 0x0F) )  == ( 0 ))  )
++16     |     return;
++17     |   mp = mainpositionTV(t, key);
++18    I|   if (!   ( ( (( ((((&(mp)->i_val)))->tt_) ) & 0x0F) )  == ( 0 ))    ||  ((t)->lastfree ==  ((void *)0) ) ) {
++19     |     Node *othern;
++20     |     Node *f = getfreepos(t);
++21    I|     if (f ==  ((void *)0) ) {
++22     |       rehash(L, t, key);
++23     |       luaH_set(L, t, key, value);
++24     |       return;
++25     |     }
++26     |      ((void)0) ;
++27     |     othern = mainpositionfromnode(t, mp);
++28    I|     if (othern != mp) {
++29    L|       while (othern +  ((othern)->u.next)  != mp)
++30     |         othern +=  ((othern)->u.next) ;
++31     |        ((othern)->u.next)  =   ((int)((f - othern)))  ;
++32     |       *f = *mp;
++33    I|       if ( ((mp)->u.next)  != 0) {
++34     |          ((f)->u.next)  +=   ((int)((mp - f)))  ;
++35     |          ((mp)->u.next)  = 0;
++36     |       }
++37     |         (((&(mp)->i_val))->tt_=(  (( 0 ) | ((1) << 4))  ))  ;
++38     |     }
++39     |     else {
++40    I|       if ( ((mp)->u.next)  != 0)
++41     |          ((f)->u.next)  =   ((int)(((mp +  ((mp)->u.next) ) - f)))  ;
++42     |       else  ((void)0) ;
++43     |        ((mp)->u.next)  =   ((int)((f - mp)))  ;
++44     |       mp = f;
++45     |     }
++46     |   }
++47     |    { Node *n_=(mp); const TValue *io_=(key); n_->u.key_val = io_->value_; n_->u.key_tt = io_->tt_;  ((void)L,  ((void)0) ) ; } ;
++48     |    (  ( ((key)->tt_)  &  (1 << 6) )  ?  ( (   ((((&(  ((union GCUnion *)((t)))  ->gc)))->marked) & ( (1<<(5)) ))    &&   (((( ((key)->value_) .gc))->marked) & (
++49     |    ((void)0) ;
++50     |    { TValue *io1=( (&(mp)->i_val) ); const TValue *io2=(value); io1->value_ = io2->value_;  ((io1)->tt_=(io2->tt_)) ;  ((void)L,  ((void)0) ) ;  ((void)0) ; } ;
++51     | }

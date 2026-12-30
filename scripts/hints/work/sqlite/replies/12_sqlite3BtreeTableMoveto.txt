@@ -1,0 +1,8 @@
+fn sqlite3BtreeTableMoveto calls=300000 conf=0.6
+if sqlite3BtreeTableMoveto +7 p=0.5 conf=0.3
+if sqlite3BtreeTableMoveto +33 p=0.0
+loop sqlite3BtreeTableMoveto +47 trip=2.5 conf=0.4
+loop sqlite3BtreeTableMoveto +58 trip=6 conf=0.4
+if sqlite3BtreeTableMoveto +61 p=0.5 conf=0.4
+loop sqlite3BtreeTableMoveto +62 trip=1.5 conf=0.4
+if sqlite3BtreeTableMoveto +69 p=0.9 conf=0.5

@@ -1,0 +1,83 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `allocateSpace` in sqlite3.c (preprocessed, comments removed).
+Called from: insertCell, insertCellFast
+Calls: defragmentPage, pageFindSlot, sqlite3CorruptError
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static   int allocateSpace(MemPage *pPage, int nByte, int *pIdx){
++1      |   const int hdr = pPage->hdrOffset;
++2      |   u8 * const data = pPage->aData;
++3      |   int top;
++4      |   int rc =  0 ;
++5      |   u8 *pTmp;
++6      |   int gap;
++7      |    ( (void)  (0)) ;
++8      |    ( (void)  (0)) ;
++9      |    ( (void)  (0)) ;
++10     |    ( (void)  (0)) ;
++11     |    ( (void)  (0)) ;
++12     |    ( (void)  (0)) ;
++13     |    ( (void)  (0)) ;
++14     |    ( (void)  (0)) ;
++15     |   gap = pPage->cellOffset + 2*pPage->nCell;
++16     |    ( (void)  (0)) ;
++17     |   pTmp = &data[hdr+5];
++18     |   top =  ((pTmp)[0]<<8 | (pTmp)[1]) ;
++19    I|   if( gap>top ){
++20    I|     if( top==0 && pPage->pBt->usableSize==65536 ){
++21     |       top = 65536;
++22     |     }else{
++23     |       return   sqlite3CorruptError(72509)  ;
++24     |     }
++25    I|   }else if( top>(int)pPage->pBt->usableSize ){
++26     |     return   sqlite3CorruptError(72512)  ;
++27     |   }
++28     |     ;
++29     |     ;
++30     |     ;
++31    I|   if( (data[hdr+2] || data[hdr+1]) && gap+2<=top ){
++32     |     u8 *pSpace = pageFindSlot(pPage, nByte, &rc);
++33    I|     if( pSpace ){
++34     |       int g2;
++35     |        ( (void)  (0)) ;
++36     |       *pIdx = g2 = (int)(pSpace-data);
++37    I|       if( g2<=gap ){
++38     |         return   sqlite3CorruptError(72529)  ;
++39     |       }else{
++40     |         return  0 ;
++41     |       }
++42    I|     }else if( rc ){
++43     |       return rc;
++44     |     }
++45     |   }
++46     |     ;
++47    I|   if( gap+2+nByte>top ){
++48     |      ( (void)  (0)) ;
++49     |      ( (void)  (0)) ;
++50     |     rc = defragmentPage(pPage,  ((4)<(pPage->nFree - (2+nByte))?(4):(pPage->nFree - (2+nByte))) );
++51    I|     if( rc ) return rc;
++52     |     top =  (((((int) ((&data[hdr+5])[0]<<8 | (&data[hdr+5])[1]) )-1)&0xffff)+1) ;
++53     |      ( (void)  (0)) ;
++54     |   }
++55     |   top -= nByte;
++56     |    ((&data[hdr+5])[0] = (u8)((top)>>8), (&data[hdr+5])[1] = (u8)(top)) ;
++57     |    ( (void)  (0)) ;
++58     |   *pIdx = top;
++59     |   return  0 ;
++60     | }

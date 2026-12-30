@@ -1,0 +1,138 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `llex` in llex.c (preprocessed, comments removed).
+Called from: luaX_lookahead, luaX_next
+Calls: check_next1, inclinenumber, lexerror, luaX_newstring, luaZ_fill, read_long_string, read_numeral, read_string, save, skip_sep
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static int llex (LexState *ls, SemInfo *seminfo) {
++1      |    ((ls->buff)->n = 0) ;
++2     L|   for (;;) {
++3      |     switch (ls->current) {
++4      |       case '\n': case '\r': {
++5      |         inclinenumber(ls);
++6      |         break;
++7      |       }
++8      |       case ' ': case '\f': case '\t': case '\v': {
++9      |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++10     |         break;
++11     |       }
++12     |       case '-': {
++13     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++14    I|         if (ls->current != '-') return '-';
++15     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++16    I|         if (ls->current == '[') {
++17     |           size_t sep = skip_sep(ls);
++18     |            ((ls->buff)->n = 0) ;
++19    I|           if (sep >= 2) {
++20     |             read_long_string(ls,  ((void *)0) , sep);
++21     |              ((ls->buff)->n = 0) ;
++22     |             break;
++23     |           }
++24     |         }
++25    L|         while (! (ls->current == '\n' || ls->current == '\r')  && ls->current !=  (-1) )
++26     |            (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++27     |         break;
++28     |       }
++29     |       case '[': {
++30     |         size_t sep = skip_sep(ls);
++31    I|         if (sep >= 2) {
++32     |           read_long_string(ls, seminfo, sep);
++33     |           return TK_STRING;
++34     |         }
++35    I|         else if (sep == 0)
++36     |           lexerror(ls, "invalid long string delimiter", TK_STRING);
++37     |         return '[';
++38     |       }
++39     |       case '=': {
++40     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++41    I|         if (check_next1(ls, '=')) return TK_EQ;
++42     |         else return '=';
++43     |       }
++44     |       case '<': {
++45     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++46    I|         if (check_next1(ls, '=')) return TK_LE;
++47    I|         else if (check_next1(ls, '<')) return TK_SHL;
++48     |         else return '<';
++49     |       }
++50     |       case '>': {
++51     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++52    I|         if (check_next1(ls, '=')) return TK_GE;
++53    I|         else if (check_next1(ls, '>')) return TK_SHR;
++54     |         else return '>';
++55     |       }
++56     |       case '/': {
++57     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++58    I|         if (check_next1(ls, '/')) return TK_IDIV;
++59     |         else return '/';
++60     |       }
++61     |       case '~': {
++62     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++63    I|         if (check_next1(ls, '=')) return TK_NE;
++64     |         else return '~';
++65     |       }
++66     |       case ':': {
++67     |          (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++68    I|         if (check_next1(ls, ':')) return TK_DBCOLON;
++69     |         else return ':';
++70     |       }
++71     |       case '"': case '\'': {
++72     |         read_string(ls, ls->current, seminfo);
++73     |         return TK_STRING;
++74     |       }
++75     |       case '.': {
++76     |          (save(ls, ls->current),  (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ) ;
++77    I|         if (check_next1(ls, '.')) {
++78    I|           if (check_next1(ls, '.'))
++79     |             return TK_DOTS;
++80     |           else return TK_CONCAT;
++81     |         }
++82    I|         else if (!  (luai_ctype_[(ls->current)+1] & ( (1 << ( 1 )) ))  ) return '.';
++83     |         else return read_numeral(ls, seminfo);
++84     |       }
++85     |       case '0': case '1': case '2': case '3': case '4':
++86     |       case '5': case '6': case '7': case '8': case '9': {
++87     |         return read_numeral(ls, seminfo);
++88     |       }
++89     |       case  (-1) : {
++90     |         return TK_EOS;
++91     |       }
++92     |       default: {
++93    I|         if (  (luai_ctype_[(ls->current)+1] & ( (1 << ( 0 )) ))  ) {
++94     |           TString *ts;
++95    L|           do {
++96     |              (save(ls, ls->current),  (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ) ;
++97     |           } while (  (luai_ctype_[(ls->current)+1] & (( (1 << ( 0 ))  |  (1 << ( 1 )) )))  );
++98     |           ts = luaX_newstring(ls,  ((ls->buff)->buffer) ,
++99     |                                    ((ls->buff)->n) );
++100    |           seminfo->ts = ts;
++101   I|           if ( ((ts)->tt ==   (( 4 ) | ((0) << 4))   && (ts)->extra > 0) )
++102    |             return ts->extra - 1 +  ( 255  + 1) ;
++103    |           else {
++104    |             return TK_NAME;
++105    |           }
++106    |         }
++107    |         else {
++108    |           int c = ls->current;
++109    |            (ls->current =  (((ls->z)->n--)>0 ?    ((unsigned char)((*(ls->z)->p++)))   : luaZ_fill(ls->z)) ) ;
++110    |           return c;
++111    |         }
++112    |       }
++113    |     }
++114    |   }
++115    | }

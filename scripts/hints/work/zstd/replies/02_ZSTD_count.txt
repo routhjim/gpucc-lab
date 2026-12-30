@@ -1,0 +1,5 @@
+fn ZSTD_count calls=8000 conf=0.5
+if ZSTD_count +3 p=0.99
+if ZSTD_count +5 p=0.03 conf=0.5
+loop ZSTD_count +7 trip=4000 conf=0.4
+if ZSTD_count +9 p=0.9997 conf=0.6

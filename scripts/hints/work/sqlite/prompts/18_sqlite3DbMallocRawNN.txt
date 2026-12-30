@@ -1,0 +1,59 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3DbMallocRawNN` in sqlite3.c (preprocessed, comments removed).
+Called from: analyzeOneTable, attachFunc, autoIncBegin, dbReallocFinish, exprAnalyzeOrTerm, exprDup, multiSelectOrderBy, rowSetEntryAlloc, sqlite3CodeRhsOfIN, sqlite3DbMallocRaw
+Calls: dbMallocRawFinish
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  void *sqlite3DbMallocRawNN(sqlite3 *db, u64 n){
++1      |   LookasideSlot *pBuf;
++2      |    ( (void)  (0)) ;
++3      |    ( (void)  (0)) ;
++4      |    ( (void)  (0)) ;
++5     I|   if( n>db->lookaside.sz ){
++6     I|     if( !db->lookaside.bDisable ){
++7      |       db->lookaside.anStat[1]++;
++8     I|     }else if( db->mallocFailed ){
++9      |       return 0;
++10     |     }
++11     |     return dbMallocRawFinish(db, n);
++12     |   }
++13    I|   if( n<= 128  ){
++14    I|     if( (pBuf = db->lookaside.pSmallFree)!=0 ){
++15     |       db->lookaside.pSmallFree = pBuf->pNext;
++16     |       db->lookaside.anStat[0]++;
++17     |       return (void*)pBuf;
++18    I|     }else if( (pBuf = db->lookaside.pSmallInit)!=0 ){
++19     |       db->lookaside.pSmallInit = pBuf->pNext;
++20     |       db->lookaside.anStat[0]++;
++21     |       return (void*)pBuf;
++22     |     }
++23     |   }
++24    I|   if( (pBuf = db->lookaside.pFree)!=0 ){
++25     |     db->lookaside.pFree = pBuf->pNext;
++26     |     db->lookaside.anStat[0]++;
++27     |     return (void*)pBuf;
++28    I|   }else if( (pBuf = db->lookaside.pInit)!=0 ){
++29     |     db->lookaside.pInit = pBuf->pNext;
++30     |     db->lookaside.anStat[0]++;
++31     |     return (void*)pBuf;
++32     |   }else{
++33     |     db->lookaside.anStat[2]++;
++34     |   }
++35     |   return dbMallocRawFinish(db, n);
++36     | }

@@ -1,0 +1,45 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `numusearray` in ltable.c (preprocessed, comments removed).
+Called from: rehash
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | static unsigned int numusearray (const Table *t, unsigned int *nums) {
++1      |   int lg;
++2      |   unsigned int ttlg;
++3      |   unsigned int ause = 0;
++4      |   unsigned int i = 1;
++5      |   unsigned int asize =   (t->alimit)  ;
++6     L|   for (lg = 0, ttlg = 1; lg <=    ((int)((sizeof(int) *  8  - 1)))   ; lg++, ttlg *= 2) {
++7      |     unsigned int lc = 0;
++8      |     unsigned int lim = ttlg;
++9     I|     if (lim > asize) {
++10     |       lim = asize;
++11    I|       if (i > lim)
++12     |         break;
++13     |     }
++14    L|     for (; i <= lim; i++) {
++15    I|       if (!   ( ( (( (((&t->array[i-1]))->tt_) ) & 0x0F) )  == ( 0 ))   )
++16     |         lc++;
++17     |     }
++18     |     nums[lg] += lc;
++19     |     ause += lc;
++20     |   }
++21     |   return ause;
++22     | }

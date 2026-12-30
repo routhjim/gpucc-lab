@@ -1,0 +1,78 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `insertCell` in sqlite3.c (preprocessed, comments removed).
+Called from: balance_nonroot, balance_quick, sqlite3BtreeDelete
+Calls: allocateSpace, memcpy, memmove, ptrmapPutOvflPtr, sqlite3PagerWrite, sqlite3Put4byte
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   int idx = 0;
++2      |   int j;
++3      |   u8 *data;
++4      |   u8 *pIns;
++5      |    ( (void)  (0)) ;
++6      |    ( (void)  (0)) ;
++7      |    ( (void)  (0)) ;
++8      |    ( (void)  (0)) ;
++9      |    ( (void)  (0)) ;
++10     |    ( (void)  (0)) ;
++11     |    ( (void)  (0)) ;
++12     |    ( (void)  (0)) ;
++13     |    ( (void)  (0)) ;
++14    I|   if( pPage->nOverflow || sz+2>pPage->nFree ){
++15    I|     if( pTemp ){
++16     |       memcpy(pTemp, pCell, sz);
++17     |       pCell = pTemp;
++18     |     }
++19     |      sqlite3Put4byte (pCell, iChild);
++20     |     j = pPage->nOverflow++;
++21     |      ( (void)  (0)) ;
++22     |     pPage->apOvfl[j] = pCell;
++23     |     pPage->aiOvfl[j] = (u16)i;
++24     |      ( (void)  (0)) ;
++25     |      ( (void)  (0)) ;
++26     |   }else{
++27     |     int rc = sqlite3PagerWrite(pPage->pDbPage);
++28    I|     if(  (rc!= 0 )  ){
++29     |       return rc;
++30     |     }
++31     |      ( (void)  (0)) ;
++32     |     data = pPage->aData;
++33     |      ( (void)  (0)) ;
++34     |     rc = allocateSpace(pPage, sz, &idx);
++35    I|     if( rc ){ return rc; }
++36     |      ( (void)  (0)) ;
++37     |      ( (void)  (0)) ;
++38     |      ( (void)  (0)) ;
++39     |     pPage->nFree -= (u16)(2 + sz);
++40     |     memcpy(&data[idx+4], pCell+4, sz-4);
++41     |      sqlite3Put4byte (&data[idx], iChild);
++42     |     pIns = pPage->aCellIdx + i*2;
++43     |     memmove(pIns+2, pIns, 2*(pPage->nCell - i));
++44     |      ((pIns)[0] = (u8)((idx)>>8), (pIns)[1] = (u8)(idx)) ;
++45     |     pPage->nCell++;
++46    I|     if( (++data[pPage->hdrOffset+4])==0 ) data[pPage->hdrOffset+3]++;
++47     |      ( (void)  (0)) ;
++48    I|     if( pPage->pBt->autoVacuum ){
++49     |       int rc2 =  0 ;
++50     |       ptrmapPutOvflPtr(pPage, pPage, pCell, &rc2);
++51    I|       if( rc2 ) return rc2;
++52     |     }
++53     |   }
++54     |   return  0 ;
++55     | }

@@ -1,0 +1,3 @@
+fn ZSTD_decodeSeqHeaders calls=1920
+if ZSTD_decodeSeqHeaders +8 p=0.0 conf=0.8
+if ZSTD_decodeSeqHeaders +19 p=0.01 conf=0.6

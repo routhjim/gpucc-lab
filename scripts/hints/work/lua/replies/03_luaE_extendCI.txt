@@ -1,0 +1,1 @@
+fn luaE_extendCI calls=40 conf=0.5

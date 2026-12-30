@@ -1,0 +1,59 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_mpi_gcd` in bignum.c (preprocessed, comments removed).
+Called from: mbedtls_mpi_inv_mod, mbedtls_mpi_self_test, mbedtls_rsa_deduce_primes, mbedtls_rsa_deduce_private_exponent, mbedtls_rsa_gen_key
+Calls: mbedtls_mpi_cmp_int, mbedtls_mpi_cmp_mpi, mbedtls_mpi_copy, mbedtls_mpi_free, mbedtls_mpi_get_bit, mbedtls_mpi_init, mbedtls_mpi_lsb, mbedtls_mpi_shift_l, mbedtls_mpi_shift_r, mbedtls_mpi_sub_abs
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2      |     size_t lz, lzt;
++3      |     mbedtls_mpi TA, TB;
++4     L|      do { } while (0) ;
++5     L|      do { } while (0) ;
++6     L|      do { } while (0) ;
++7      |     mbedtls_mpi_init(&TA); mbedtls_mpi_init(&TB);
++8    IL|      do { if ((ret = (mbedtls_mpi_copy(&TA, A))) != 0) goto cleanup; } while (0) ;
++9    IL|      do { if ((ret = (mbedtls_mpi_copy(&TB, B))) != 0) goto cleanup; } while (0) ;
++10     |     lz = mbedtls_mpi_lsb(&TA);
++11     |     lzt = mbedtls_mpi_lsb(&TB);
++12    I|     if (lzt == 0 && mbedtls_mpi_get_bit(&TB, 0) == 0) {
++13     |         ret = mbedtls_mpi_copy(G, A);
++14     |         goto cleanup;
++15     |     }
++16    I|     if (lzt < lz) {
++17     |         lz = lzt;
++18     |     }
++19     |     TA.s = TB.s = 1;
++20    L|     while (mbedtls_mpi_cmp_int(&TA, 0) != 0) {
++21   IL|          do { if ((ret = (mbedtls_mpi_shift_r(&TA, mbedtls_mpi_lsb(&TA)))) != 0) goto cleanup; } while (0) ;
++22   IL|          do { if ((ret = (mbedtls_mpi_shift_r(&TB, mbedtls_mpi_lsb(&TB)))) != 0) goto cleanup; } while (0) ;
++23    I|         if (mbedtls_mpi_cmp_mpi(&TA, &TB) >= 0) {
++24   IL|              do { if ((ret = (mbedtls_mpi_sub_abs(&TA, &TA, &TB))) != 0) goto cleanup; } while (0) ;
++25   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&TA, 1))) != 0) goto cleanup; } while (0) ;
++26     |         } else {
++27   IL|              do { if ((ret = (mbedtls_mpi_sub_abs(&TB, &TB, &TA))) != 0) goto cleanup; } while (0) ;
++28   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&TB, 1))) != 0) goto cleanup; } while (0) ;
++29     |         }
++30     |     }
++31   IL|      do { if ((ret = (mbedtls_mpi_shift_l(&TB, lz))) != 0) goto cleanup; } while (0) ;
++32   IL|      do { if ((ret = (mbedtls_mpi_copy(G, &TB))) != 0) goto cleanup; } while (0) ;
++33     | cleanup:
++34     |     mbedtls_mpi_free(&TA); mbedtls_mpi_free(&TB);
++35     |     return ret;
++36     | }

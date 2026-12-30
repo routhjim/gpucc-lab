@@ -1,0 +1,74 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `gen_bitlen` in trees.c (preprocessed, comments removed).
+Called from: build_tree
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  void gen_bitlen(deflate_state *s, tree_desc *desc) {
++1      |     ct_data *tree        = desc->dyn_tree;
++2      |     int max_code         = desc->max_code;
++3      |     const ct_data *stree = desc->stat_desc->static_tree;
++4      |     const intf *extra    = desc->stat_desc->extra_bits;
++5      |     int base             = desc->stat_desc->extra_base;
++6      |     int max_length       = desc->stat_desc->max_length;
++7      |     int h;
++8      |     int n, m;
++9      |     int bits;
++10     |     int xbits;
++11     |     ush f;
++12     |     int overflow = 0;
++13    L|     for (bits = 0; bits <=  15 ; bits++) s->bl_count[bits] = 0;
++14     |     tree[s->heap[s->heap_max]]. dl.len  = 0;
++15    L|     for (h = s->heap_max + 1; h <  (2* ( 256 +1+ 29 ) +1) ; h++) {
++16     |         n = s->heap[h];
++17     |         bits = tree[tree[n]. dl.dad ]. dl.len  + 1;
++18    I|         if (bits > max_length) bits = max_length, overflow++;
++19     |         tree[n]. dl.len  = (ush)bits;
++20    I|         if (n > max_code) continue;
++21     |         s->bl_count[bits]++;
++22     |         xbits = 0;
++23    I|         if (n >= base) xbits = extra[n - base];
++24     |         f = tree[n]. fc.freq ;
++25     |         s->opt_len += (ulg)f * (unsigned)(bits + xbits);
++26    I|         if (stree) s->static_len += (ulg)f * (unsigned)(stree[n]. dl.len  + xbits);
++27     |     }
++28    I|     if (overflow == 0) return;
++29     |       ;
++30    L|     do {
++31     |         bits = max_length - 1;
++32    L|         while (s->bl_count[bits] == 0) bits--;
++33     |         s->bl_count[bits]--;
++34     |         s->bl_count[bits + 1] += 2;
++35     |         s->bl_count[max_length]--;
++36     |         overflow -= 2;
++37     |     } while (overflow > 0);
++38    L|     for (bits = max_length; bits != 0; bits--) {
++39     |         n = s->bl_count[bits];
++40    L|         while (n != 0) {
++41     |             m = s->heap[--h];
++42    I|             if (m > max_code) continue;
++43    I|             if ((unsigned) tree[m]. dl.len  != (unsigned) bits) {
++44     |                   ;
++45     |                 s->opt_len += ((ulg)bits - tree[m]. dl.len ) * tree[m]. fc.freq ;
++46     |                 tree[m]. dl.len  = (ush)bits;
++47     |             }
++48     |             n--;
++49     |         }
++50     |     }
++51     | }

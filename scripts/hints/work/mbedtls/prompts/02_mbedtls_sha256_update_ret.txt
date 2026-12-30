@@ -1,0 +1,59 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_sha256_update_ret` in sha256.c (preprocessed, comments removed).
+Called from: mbedtls_md_update, mbedtls_psa_hash_update, mbedtls_sha256_ret, mbedtls_sha256_self_test, mbedtls_sha256_update, ssl_update_checksum_sha256, ssl_update_checksum_start
+Calls: mbedtls_internal_sha256_process, memcpy
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2      |     size_t fill;
++3      |     uint32_t left;
++4     L|      do { } while (0) ;
++5     L|      do { } while (0) ;
++6     I|     if (ilen == 0) {
++7      |         return 0;
++8      |     }
++9      |     left = ctx->total[0] & 0x3F;
++10     |     fill = 64 - left;
++11     |     ctx->total[0] += (uint32_t) ilen;
++12     |     ctx->total[0] &= 0xFFFFFFFF;
++13    I|     if (ctx->total[0] < (uint32_t) ilen) {
++14     |         ctx->total[1]++;
++15     |     }
++16    I|     if (left && ilen >= fill) {
++17     |         memcpy((void *) (ctx->buffer + left), input, fill);
++18    I|         if ((ret = mbedtls_internal_sha256_process(ctx, ctx->buffer)) != 0) {
++19     |             return ret;
++20     |         }
++21     |         input += fill;
++22     |         ilen  -= fill;
++23     |         left = 0;
++24     |     }
++25    L|     while (ilen >= 64) {
++26    I|         if ((ret = mbedtls_internal_sha256_process(ctx, input)) != 0) {
++27     |             return ret;
++28     |         }
++29     |         input += 64;
++30     |         ilen  -= 64;
++31     |     }
++32    I|     if (ilen > 0) {
++33     |         memcpy((void *) (ctx->buffer + left), input, ilen);
++34     |     }
++35     |     return 0;
++36     | }

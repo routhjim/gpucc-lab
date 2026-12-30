@@ -1,0 +1,2 @@
+fn luaS_hash calls=800 conf=0.5
+loop luaS_hash +2 trip=7 conf=0.6

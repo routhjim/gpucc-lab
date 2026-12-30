@@ -1,0 +1,5 @@
+fn vdbeSorterCompareInt calls=5000000 conf=0.3
+if vdbeSorterCompareInt +10 p=0.9 conf=0.4
+loop vdbeSorterCompareInt +15 trip=1.5 conf=0.4
+if vdbeSorterCompareInt +16 p=0.6 conf=0.4
+if vdbeSorterCompareInt +40 p=0.4 conf=0.3

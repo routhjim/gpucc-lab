@@ -1,0 +1,5 @@
+fn uncompress2 calls=20
+if uncompress2 +7 p=1.0
+loop uncompress2 +24 trip=2 conf=0.5
+if uncompress2 +25 p=0.5 conf=0.5
+if uncompress2 +29 p=0.5 conf=0.5

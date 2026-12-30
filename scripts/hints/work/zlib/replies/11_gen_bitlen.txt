@@ -1,0 +1,6 @@
+fn gen_bitlen calls=120 conf=0.5
+loop gen_bitlen +13 trip=16
+loop gen_bitlen +15 trip=30 conf=0.4
+if gen_bitlen +18 p=0.01
+if gen_bitlen +20 p=0.5 conf=0.5
+if gen_bitlen +28 p=0.98 conf=0.5

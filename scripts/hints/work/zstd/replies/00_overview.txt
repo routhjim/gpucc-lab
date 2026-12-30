@@ -1,0 +1,75 @@
+# Level 3 on 4 MB uses the double-fast match finder. The data has period 8192, so after the first few
+# kilobytes each 128 KB block is one or two sequences with very long matches: time goes to counting
+# match lengths (ZSTD_count), to the overlapping match copy on decompression (ZSTD_wildcopy), and to
+# setting up the contexts. 32 blocks per pass, 60 passes.
+fn ZSTD_compress calls=60
+fn ZSTD_compressCCtx calls=60
+fn ZSTD_compress_usingDict calls=60
+fn ZSTD_compress_advanced_internal calls=60
+fn ZSTD_compressBegin_internal calls=60
+fn ZSTD_resetCCtx_internal calls=60
+fn ZSTD_reset_matchState calls=60
+fn ZSTD_compressEnd_public calls=60
+fn ZSTD_compressContinue_internal calls=60
+fn ZSTD_compress_frameChunk calls=60
+fn ZSTD_writeFrameHeader calls=60
+fn ZSTD_writeEpilogue calls=60
+fn ZSTD_getCParams_internal calls=120 conf=0.5
+fn ZSTD_compressBlock_internal calls=1920
+fn ZSTD_buildSeqStore calls=1920
+fn ZSTD_compressBlock_doubleFast calls=1920 conf=0.7
+fn ZSTD_compressBlock_doubleFast_noDict_generic calls=1920 conf=0.7
+fn ZSTD_compressBlock_doubleFast_noDict_5 calls=1920 conf=0.5
+fn ZSTD_count calls=8000 conf=0.5
+fn ZSTD_storeSeq calls=6000 conf=0.5
+fn ZSTD_hashPtr calls=300000 conf=0.3
+fn ZSTD_hash8Ptr calls=150000 conf=0.3
+fn ZSTD_hash5Ptr calls=150000 conf=0.3
+fn MEM_read64 calls=3000000 conf=0.3
+fn MEM_read32 calls=400000 conf=0.3
+fn MEM_readST calls=30000000 conf=0.3
+fn ZSTD_entropyCompressSeqStore calls=1920
+fn ZSTD_entropyCompressSeqStore_internal calls=1920
+fn ZSTD_compressLiterals calls=1920 conf=0.6
+fn ZSTD_noCompressLiterals calls=1900 conf=0.5
+fn ZSTD_buildSequencesStatistics calls=1920 conf=0.6
+fn ZSTD_selectEncodingType calls=5760 conf=0.6
+fn ZSTD_buildCTable calls=5760 conf=0.6
+fn ZSTD_seqToCodes calls=1920 conf=0.6
+fn ZSTD_encodeSequences calls=1920 conf=0.6
+fn ZSTD_encodeSequences_body calls=1920 conf=0.5
+fn ZSTD_isRLE calls=1920 conf=0.4
+fn ZSTD_noCompressBlock calls=10 conf=0.3
+fn ZSTD_blockState_confirmRepcodesAndEntropyTables calls=1920 conf=0.4
+fn ZSTD_decompress calls=60
+fn ZSTD_decompressDCtx calls=60
+fn ZSTD_decompressMultiFrame calls=60
+fn ZSTD_decompressFrame calls=60
+fn ZSTD_getFrameHeader_advanced calls=180 conf=0.6
+fn ZSTD_frameHeaderSize_internal calls=180 conf=0.5
+fn ZSTD_decodeFrameHeader calls=60
+fn ZSTD_findFrameSizeInfo calls=60 conf=0.5
+fn ZSTD_getcBlockSize calls=3900 conf=0.6
+fn ZSTD_decompressBlock_internal calls=1920
+fn ZSTD_decodeLiteralsBlock calls=1920
+fn ZSTD_decodeSeqHeaders calls=1920
+fn ZSTD_buildSeqTable calls=5760
+fn ZSTD_decompressSequences calls=1920 conf=0.6
+fn ZSTD_decompressSequences_body calls=1920 conf=0.6
+fn ZSTD_decompressSequences_default calls=1920 conf=0.5
+fn ZSTD_execSequence calls=5000 conf=0.5
+fn ZSTD_execSequenceEnd calls=100 conf=0.4
+fn ZSTD_wildcopy calls=10000 conf=0.5
+fn ZSTD_safecopy calls=200 conf=0.3
+fn ZSTD_decodeSequence calls=5000 conf=0.5
+fn ZSTD_copy16 calls=15000000 conf=0.4
+fn BIT_reloadDStream calls=10000 conf=0.4
+fn BIT_readBits calls=30000 conf=0.3
+fn ZSTD_createDCtx_internal calls=60 conf=0.5
+fn ZSTD_freeDCtx calls=60 conf=0.5
+fn ZSTD_customMalloc calls=300 conf=0.5
+fn ZSTD_customFree calls=300 conf=0.5
+fn ZSTD_isError calls=20000 conf=0.4
+fn ERR_isError calls=40000 conf=0.4
+cold-rest conf=0.6
+show ZSTD_compressBlock_doubleFast_noDict_generic ZSTD_count ZSTD_wildcopy ZSTD_execSequence ZSTD_decompressSequences_body ZSTD_decodeSequence ZSTD_decompressFrame ZSTD_compress_frameChunk ZSTD_storeSeq ZSTD_decompressBlock_internal ZSTD_decodeLiteralsBlock ZSTD_decodeSeqHeaders ZSTD_buildSeqTable ZSTD_reset_matchState ZSTD_encodeSequences_body ZSTD_entropyCompressSeqStore_internal ZSTD_resetCCtx_internal

@@ -1,0 +1,37 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Function `lua_pushstring` in lapi.c (preprocessed, comments removed).
+Called from: auxresume, auxupvalue, checkfield, checkload, createargtable, createmetatable, db_gethook, db_getlocal, db_sethook, db_setlocal
+Calls: luaC_step, luaS_new
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  extern  const char *lua_pushstring (lua_State *L, const char *s) {
++1      |    ((void) 0) ;
++2     I|   if (s ==  ((void *)0) )
++3      |       (((&(L->top.p)->val))->tt_=(  (( 0 ) | ((0) << 4))  ))  ;
++4      |   else {
++5      |     TString *ts;
++6      |     ts = luaS_new(L, s);
++7      |       { TValue *io = ( (&(L->top.p)->val) ); TString *x_ = (ts);  ((io)->value_) .gc =   (&(  ((union GCUnion *)((x_)))  ->gc))  ;  ((io)->tt_=( ((x_->tt) |  (1
++8      |     s =  ((ts)->contents) ;
++9      |   }
++10     |    {L->top.p++;   ((void)L,  ((void)0) )  ;} ;
++11    I|     { if ( (L->l_G) ->GCdebt > 0) { (void)0; luaC_step(L); (void)0;};  ((void)0) ; }  ;
++12     |    ((void) 0) ;
++13     |   return s;
++14     | }

@@ -1,0 +1,5 @@
+fn internshrstr calls=700 conf=0.5
+loop internshrstr +7 trip=0.6 conf=0.4
+if internshrstr +8 p=0.3 conf=0.4
+if internshrstr +9 p=0.0
+if internshrstr +14 p=0.005 conf=0.5

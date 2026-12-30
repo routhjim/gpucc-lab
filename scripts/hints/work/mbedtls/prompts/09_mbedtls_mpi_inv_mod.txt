@@ -1,0 +1,89 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `mbedtls_mpi_inv_mod` in bignum.c (preprocessed, comments removed).
+Called from: dhm_update_blinding, ecdsa_sign_restartable, ecdsa_verify_restartable, ecp_normalize_jac, ecp_normalize_jac_many, ecp_normalize_mxz, mbedtls_mpi_self_test, mbedtls_rsa_deduce_crt, mbedtls_rsa_deduce_private_exponent, mbedtls_rsa_gen_key
+Calls: mbedtls_mpi_add_mpi, mbedtls_mpi_cmp_int, mbedtls_mpi_cmp_mpi, mbedtls_mpi_copy, mbedtls_mpi_free, mbedtls_mpi_gcd, mbedtls_mpi_init, mbedtls_mpi_lset, mbedtls_mpi_mod_mpi, mbedtls_mpi_shift_r, mbedtls_mpi_sub_mpi
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2      |     mbedtls_mpi G, TA, TU, U1, U2, TB, TV, V1, V2;
++3     L|      do { } while (0) ;
++4     L|      do { } while (0) ;
++5     L|      do { } while (0) ;
++6     I|     if (mbedtls_mpi_cmp_int(N, 1) <= 0) {
++7      |         return  -0x0004 ;
++8      |     }
++9      |     mbedtls_mpi_init(&TA); mbedtls_mpi_init(&TU); mbedtls_mpi_init(&U1); mbedtls_mpi_init(&U2);
++10     |     mbedtls_mpi_init(&G); mbedtls_mpi_init(&TB); mbedtls_mpi_init(&TV);
++11     |     mbedtls_mpi_init(&V1); mbedtls_mpi_init(&V2);
++12   IL|      do { if ((ret = (mbedtls_mpi_gcd(&G, A, N))) != 0) goto cleanup; } while (0) ;
++13    I|     if (mbedtls_mpi_cmp_int(&G, 1) != 0) {
++14     |         ret =  -0x000E ;
++15     |         goto cleanup;
++16     |     }
++17   IL|      do { if ((ret = (mbedtls_mpi_mod_mpi(&TA, A, N))) != 0) goto cleanup; } while (0) ;
++18   IL|      do { if ((ret = (mbedtls_mpi_copy(&TU, &TA))) != 0) goto cleanup; } while (0) ;
++19   IL|      do { if ((ret = (mbedtls_mpi_copy(&TB, N))) != 0) goto cleanup; } while (0) ;
++20   IL|      do { if ((ret = (mbedtls_mpi_copy(&TV, N))) != 0) goto cleanup; } while (0) ;
++21   IL|      do { if ((ret = (mbedtls_mpi_lset(&U1, 1))) != 0) goto cleanup; } while (0) ;
++22   IL|      do { if ((ret = (mbedtls_mpi_lset(&U2, 0))) != 0) goto cleanup; } while (0) ;
++23   IL|      do { if ((ret = (mbedtls_mpi_lset(&V1, 0))) != 0) goto cleanup; } while (0) ;
++24   IL|      do { if ((ret = (mbedtls_mpi_lset(&V2, 1))) != 0) goto cleanup; } while (0) ;
++25    L|     do {
++26    L|         while ((TU.p[0] & 1) == 0) {
++27   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&TU, 1))) != 0) goto cleanup; } while (0) ;
++28    I|             if ((U1.p[0] & 1) != 0 || (U2.p[0] & 1) != 0) {
++29   IL|                  do { if ((ret = (mbedtls_mpi_add_mpi(&U1, &U1, &TB))) != 0) goto cleanup; } while (0) ;
++30   IL|                  do { if ((ret = (mbedtls_mpi_sub_mpi(&U2, &U2, &TA))) != 0) goto cleanup; } while (0) ;
++31     |             }
++32   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&U1, 1))) != 0) goto cleanup; } while (0) ;
++33   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&U2, 1))) != 0) goto cleanup; } while (0) ;
++34     |         }
++35    L|         while ((TV.p[0] & 1) == 0) {
++36   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&TV, 1))) != 0) goto cleanup; } while (0) ;
++37    I|             if ((V1.p[0] & 1) != 0 || (V2.p[0] & 1) != 0) {
++38   IL|                  do { if ((ret = (mbedtls_mpi_add_mpi(&V1, &V1, &TB))) != 0) goto cleanup; } while (0) ;
++39   IL|                  do { if ((ret = (mbedtls_mpi_sub_mpi(&V2, &V2, &TA))) != 0) goto cleanup; } while (0) ;
++40     |             }
++41   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&V1, 1))) != 0) goto cleanup; } while (0) ;
++42   IL|              do { if ((ret = (mbedtls_mpi_shift_r(&V2, 1))) != 0) goto cleanup; } while (0) ;
++43     |         }
++44    I|         if (mbedtls_mpi_cmp_mpi(&TU, &TV) >= 0) {
++45   IL|              do { if ((ret = (mbedtls_mpi_sub_mpi(&TU, &TU, &TV))) != 0) goto cleanup; } while (0) ;
++46   IL|              do { if ((ret = (mbedtls_mpi_sub_mpi(&U1, &U1, &V1))) != 0) goto cleanup; } while (0) ;
++47   IL|              do { if ((ret = (mbedtls_mpi_sub_mpi(&U2, &U2, &V2))) != 0) goto cleanup; } while (0) ;
++48     |         } else {
++49   IL|              do { if ((ret = (mbedtls_mpi_sub_mpi(&TV, &TV, &TU))) != 0) goto cleanup; } while (0) ;
++50   IL|              do { if ((ret = (mbedtls_mpi_sub_mpi(&V1, &V1, &U1))) != 0) goto cleanup; } while (0) ;
++51   IL|              do { if ((ret = (mbedtls_mpi_sub_mpi(&V2, &V2, &U2))) != 0) goto cleanup; } while (0) ;
++52     |         }
++53     |     } while (mbedtls_mpi_cmp_int(&TU, 0) != 0);
++54    L|     while (mbedtls_mpi_cmp_int(&V1, 0) < 0) {
++55   IL|          do { if ((ret = (mbedtls_mpi_add_mpi(&V1, &V1, N))) != 0) goto cleanup; } while (0) ;
++56     |     }
++57    L|     while (mbedtls_mpi_cmp_mpi(&V1, N) >= 0) {
++58   IL|          do { if ((ret = (mbedtls_mpi_sub_mpi(&V1, &V1, N))) != 0) goto cleanup; } while (0) ;
++59     |     }
++60   IL|      do { if ((ret = (mbedtls_mpi_copy(X, &V1))) != 0) goto cleanup; } while (0) ;
++61     | cleanup:
++62     |     mbedtls_mpi_free(&TA); mbedtls_mpi_free(&TU); mbedtls_mpi_free(&U1); mbedtls_mpi_free(&U2);
++63     |     mbedtls_mpi_free(&G); mbedtls_mpi_free(&TB); mbedtls_mpi_free(&TV);
++64     |     mbedtls_mpi_free(&V1); mbedtls_mpi_free(&V2);
++65     |     return ret;
++66     | }

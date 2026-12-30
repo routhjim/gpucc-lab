@@ -1,0 +1,142 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3_complete` in sqlite3.c (preprocessed, comments removed).
+Called from: line_is_complete, printSchemaLine, process_input, sqlite3_complete16
+Calls: sqlite3_strnicmp
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |   int sqlite3_complete(const char *zSql){
++1      |   u8 state = 0;
++2      |   u8 token;
++3      |   static const u8 trans[8][8] = {
++4      |        {    1,  0,     2,       3,      4,    2,       2,   2, },
++5      |        {    1,  1,     2,       3,      4,    2,       2,   2, },
++6      |        {    1,  2,     2,       2,      2,    2,       2,   2, },
++7      |        {    1,  3,     3,       2,      4,    2,       2,   2, },
++8      |        {    1,  4,     2,       2,      2,    4,       5,   2, },
++9      |        {    6,  5,     5,       5,      5,    5,       5,   5, },
++10     |        {    6,  6,     5,       5,      5,    5,       5,   7, },
++11     |        {    1,  7,     5,       5,      5,    5,       5,   5, },
++12     |   };
++13    L|   while( *zSql ){
++14     |     switch( *zSql ){
++15     |       case ';': {
++16     |         token =  0 ;
++17     |         break;
++18     |       }
++19     |       case ' ':
++20     |       case '\r':
++21     |       case '\t':
++22     |       case '\n':
++23     |       case '\f': {
++24     |         token =  1 ;
++25     |         break;
++26     |       }
++27     |       case '/': {
++28    I|         if( zSql[1]!='*' ){
++29     |           token =  2 ;
++30     |           break;
++31     |         }
++32     |         zSql += 2;
++33    L|         while( zSql[0] && (zSql[0]!='*' || zSql[1]!='/') ){ zSql++; }
++34    I|         if( zSql[0]==0 ) return 0;
++35     |         zSql++;
++36     |         token =  1 ;
++37     |         break;
++38     |       }
++39     |       case '-': {
++40    I|         if( zSql[1]!='-' ){
++41     |           token =  2 ;
++42     |           break;
++43     |         }
++44    L|         while( *zSql && *zSql!='\n' ){ zSql++; }
++45    I|         if( *zSql==0 ) return state==1;
++46     |         token =  1 ;
++47     |         break;
++48     |       }
++49     |       case '[': {
++50     |         zSql++;
++51    L|         while( *zSql && *zSql!=']' ){ zSql++; }
++52    I|         if( *zSql==0 ) return 0;
++53     |         token =  2 ;
++54     |         break;
++55     |       }
++56     |       case '`':
++57     |       case '"':
++58     |       case '\'': {
++59     |         int c = *zSql;
++60     |         zSql++;
++61    L|         while( *zSql && *zSql!=c ){ zSql++; }
++62    I|         if( *zSql==0 ) return 0;
++63     |         token =  2 ;
++64     |         break;
++65     |       }
++66     |       default: {
++67    I|         if(  ((sqlite3CtypeMap[(unsigned char)(u8)*zSql]&0x46)!=0)  ){
++68     |           int nId;
++69    L|           for(nId=1;  ((sqlite3CtypeMap[(unsigned char)zSql[nId]]&0x46)!=0) ; nId++){}
++70     |           switch( *zSql ){
++71     |             case 'c': case 'C': {
++72    I|               if( nId==6 &&  sqlite3_strnicmp (zSql, "create", 6)==0 ){
++73     |                 token =  4 ;
++74     |               }else{
++75     |                 token =  2 ;
++76     |               }
++77     |               break;
++78     |             }
++79     |             case 't': case 'T': {
++80    I|               if( nId==7 &&  sqlite3_strnicmp (zSql, "trigger", 7)==0 ){
++81     |                 token =  6 ;
++82    I|               }else if( nId==4 &&  sqlite3_strnicmp (zSql, "temp", 4)==0 ){
++83     |                 token =  5 ;
++84    I|               }else if( nId==9 &&  sqlite3_strnicmp (zSql, "temporary", 9)==0 ){
++85     |                 token =  5 ;
++86     |               }else{
++87     |                 token =  2 ;
++88     |               }
++89     |               break;
++90     |             }
++91     |             case 'e':  case 'E': {
++92    I|               if( nId==3 &&  sqlite3_strnicmp (zSql, "end", 3)==0 ){
++93     |                 token =  7 ;
++94     |               }else
++95    I|               if( nId==7 &&  sqlite3_strnicmp (zSql, "explain", 7)==0 ){
++96     |                 token =  3 ;
++97     |               }else
++98     |               {
++99     |                 token =  2 ;
++100    |               }
++101    |               break;
++102    |             }
++103    |             default: {
++104    |               token =  2 ;
++105    |               break;
++106    |             }
++107    |           }
++108    |           zSql += nId-1;
++109    |         }else{
++110    |           token =  2 ;
++111    |         }
++112    |         break;
++113    |       }
++114    |     }
++115    |     state = trans[state][token];
++116    |     zSql++;
++117    |   }
++118    |   return state==1;
++119    | }

@@ -1,0 +1,9 @@
+fn longest_match calls=500000 conf=0.5
+if longest_match +15 p=0.02 conf=0.5
+if longest_match +18 p=0.001
+loop longest_match +20 trip=100 conf=0.4
+if longest_match +23 p=0.5 conf=0.4
+loop longest_match +29 trip=12 conf=0.4
+if longest_match +38 p=0.1 conf=0.4
+if longest_match +41 p=0.1 conf=0.3
+if longest_match +47 p=0.999

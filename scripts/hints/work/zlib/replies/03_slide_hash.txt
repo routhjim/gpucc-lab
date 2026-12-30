@@ -1,0 +1,3 @@
+fn slide_hash calls=2500 conf=0.6
+loop slide_hash +6 trip=32768 conf=0.9
+loop slide_hash +12 trip=32768 conf=0.9

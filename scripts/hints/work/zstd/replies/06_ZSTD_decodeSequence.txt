@@ -1,0 +1,5 @@
+fn ZSTD_decodeSequence calls=5000 conf=0.5
+if ZSTD_decodeSequence +22 p=0.5 conf=0.4
+if ZSTD_decodeSequence +55 p=0.9 conf=0.4
+if ZSTD_decodeSequence +62 p=0.2 conf=0.4
+if ZSTD_decodeSequence +68 p=0.6 conf=0.4

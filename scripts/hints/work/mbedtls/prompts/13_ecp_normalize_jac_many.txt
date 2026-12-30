@@ -1,0 +1,67 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `ecp_normalize_jac_many` in ecp.c (preprocessed, comments removed).
+Called from: ecp_precompute_comb
+Calls: calloc, ecp_normalize_jac, free, mbedtls_mpi_copy, mbedtls_mpi_free, mbedtls_mpi_init, mbedtls_mpi_inv_mod, mbedtls_mpi_mul_mod, mbedtls_mpi_shrink
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1     I|     if (T_size < 2) {
++2      |         return ecp_normalize_jac(grp, *T);
++3      |     }
++4      |     int ret =  -0x006E ;
++5      |     size_t i;
++6      |     mbedtls_mpi *c, u, Zi, ZZi;
++7     I|     if ((c =  calloc (T_size, sizeof(mbedtls_mpi))) ==  ((void *)0) ) {
++8      |         return  -0x4D80 ;
++9      |     }
++10    L|     for (i = 0; i < T_size; i++) {
++11     |         mbedtls_mpi_init(&c[i]);
++12     |     }
++13     |     mbedtls_mpi_init(&u); mbedtls_mpi_init(&Zi); mbedtls_mpi_init(&ZZi);
++14   IL|      do { if ((ret = (mbedtls_mpi_copy(&c[0], &T[0]->Z))) != 0) goto cleanup; } while (0) ;
++15    L|     for (i = 1; i < T_size; i++) {
++16   IL|          do { if ((ret = (mbedtls_mpi_mul_mod(grp, &c[i], &c[i-1], &T[i]->Z))) != 0) goto cleanup; } while (0) ;
++17     |     }
++18   IL|      do { if ((ret = (mbedtls_mpi_inv_mod(&u, &c[T_size-1], &grp->P))) != 0) goto cleanup; } while (0) ;
++19    L|     for (i = T_size - 1;; i--) {
++20    I|         if (i == 0) {
++21   IL|              do { if ((ret = (mbedtls_mpi_copy(&Zi, &u))) != 0) goto cleanup; } while (0) ;
++22     |         } else {
++23   IL|              do { if ((ret = (mbedtls_mpi_mul_mod(grp, &Zi, &u, &c[i-1]))) != 0) goto cleanup; } while (0) ;
++24   IL|              do { if ((ret = (mbedtls_mpi_mul_mod(grp, &u,  &u, &T[i]->Z))) != 0) goto cleanup; } while (0) ;
++25     |         }
++26   IL|          do { if ((ret = (mbedtls_mpi_mul_mod(grp, &ZZi,     &Zi,      &Zi))) != 0) goto cleanup; } while (0) ;
++27   IL|          do { if ((ret = (mbedtls_mpi_mul_mod(grp, &T[i]->X, &T[i]->X, &ZZi))) != 0) goto cleanup; } while (0) ;
++28   IL|          do { if ((ret = (mbedtls_mpi_mul_mod(grp, &T[i]->Y, &T[i]->Y, &ZZi))) != 0) goto cleanup; } while (0) ;
++29   IL|          do { if ((ret = (mbedtls_mpi_mul_mod(grp, &T[i]->Y, &T[i]->Y, &Zi))) != 0) goto cleanup; } while (0) ;
++30   IL|          do { if ((ret = (mbedtls_mpi_shrink(&T[i]->X, grp->P.n))) != 0) goto cleanup; } while (0) ;
++31   IL|          do { if ((ret = (mbedtls_mpi_shrink(&T[i]->Y, grp->P.n))) != 0) goto cleanup; } while (0) ;
++32     |         mbedtls_mpi_free(&T[i]->Z);
++33    I|         if (i == 0) {
++34     |             break;
++35     |         }
++36     |     }
++37     | cleanup:
++38     |     mbedtls_mpi_free(&u); mbedtls_mpi_free(&Zi); mbedtls_mpi_free(&ZZi);
++39    L|     for (i = 0; i < T_size; i++) {
++40     |         mbedtls_mpi_free(&c[i]);
++41     |     }
++42     |      free (c);
++43     |     return ret;
++44     | }

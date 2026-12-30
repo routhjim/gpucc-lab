@@ -1,0 +1,41 @@
+You are predicting an execution profile for the C program `mbedtls` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls mbedtls_sha256_ret() once over a 64 MB buffer. Nothing else of the library is used.
+
+Function `ecp_modp` in ecp.c (preprocessed, comments removed).
+Called from: mbedtls_mpi_mul_mod
+Calls: mbedtls_mpi_add_mpi, mbedtls_mpi_bitlen, mbedtls_mpi_cmp_int, mbedtls_mpi_cmp_mpi, mbedtls_mpi_mod_mpi, mbedtls_mpi_sub_abs, modp
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     int ret =  -0x006E ;
++2     I|     if (grp->modp ==  ((void *)0) ) {
++3      |         return mbedtls_mpi_mod_mpi(N, N, &grp->P);
++4      |     }
++5     I|     if ((N->s < 0 && mbedtls_mpi_cmp_int(N, 0) != 0) ||
++6      |         mbedtls_mpi_bitlen(N) > 2 * grp->pbits) {
++7      |         return  -0x4F80 ;
++8      |     }
++9    IL|      do { if ((ret = (grp->modp(N))) != 0) goto cleanup; } while (0) ;
++10    L|     while (N->s < 0 && mbedtls_mpi_cmp_int(N, 0) != 0) {
++11   IL|          do { if ((ret = (mbedtls_mpi_add_mpi(N, N, &grp->P))) != 0) goto cleanup; } while (0) ;
++12     |     }
++13    L|     while (mbedtls_mpi_cmp_mpi(N, &grp->P) >= 0) {
++14   IL|          do { if ((ret = (mbedtls_mpi_sub_abs(N, N, &grp->P))) != 0) goto cleanup; } while (0) ;
++15     |     }
++16     | cleanup:
++17     |     return ret;
++18     | }

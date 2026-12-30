@@ -1,0 +1,5 @@
+fn deflate calls=40
+if deflate +3 p=0.0
+if deflate +30 p=0.5 conf=0.5
+if deflate +57 p=0.0 conf=0.8
+if deflate +107 p=0.0 conf=0.8

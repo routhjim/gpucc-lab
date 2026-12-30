@@ -1,0 +1,126 @@
+# 300,000 one-row INSERT statements, each read by the shell, tokenized, parsed, compiled to a short
+# VDBE program, run and finalized; then two full-table scans, the second with a sort for GROUP BY.
+# Parsing and statement set-up outweigh the b-tree work.
+fn main calls=1
+fn process_input calls=1
+fn one_input_line calls=300010
+fn local_getline calls=300010
+fn quickscan calls=300010 conf=0.5
+fn line_is_complete calls=300010 conf=0.4
+fn line_contains_semicolon calls=300010 conf=0.4
+fn sqlite3_complete calls=300010 conf=0.6
+fn runOneSqlLine calls=300006
+fn shell_exec calls=300006
+fn exec_prepared_stmt calls=300006
+fn sqlite3_prepare_v2 calls=300010
+fn sqlite3LockAndPrepare calls=300010
+fn sqlite3Prepare calls=300010
+fn sqlite3RunParser calls=300010
+fn sqlite3GetToken calls=6000000 conf=0.7
+fn keywordCode calls=1500000 conf=0.6
+fn sqlite3Parser calls=4200000 conf=0.7
+fn yy_reduce calls=5000000 conf=0.6
+fn yy_shift calls=4000000 conf=0.5
+fn yy_find_shift_action calls=8000000 conf=0.5
+fn yy_destructor calls=600000 conf=0.3
+fn sqlite3Insert calls=300000
+fn sqlite3SrcListLookup calls=300000 conf=0.6
+fn sqlite3LocateTableItem calls=300000 conf=0.6
+fn sqlite3LocateTable calls=300000 conf=0.6
+fn sqlite3FindTable calls=300010 conf=0.6
+fn sqlite3HashFind calls=700000 conf=0.5
+fn findElementWithHash calls=700000 conf=0.5
+fn sqlite3StrICmp calls=1500000 conf=0.4
+fn sqlite3ExprCode calls=900000 conf=0.6
+fn sqlite3ExprCodeTarget calls=900000 conf=0.6
+fn sqlite3VdbeAddOp3 calls=4000000 conf=0.6
+fn sqlite3VdbeAddOp2 calls=1500000 conf=0.5
+fn sqlite3VdbeAddOp4 calls=600000 conf=0.5
+fn sqlite3GetVdbe calls=600000 conf=0.4
+fn sqlite3FinishCoding calls=300010
+fn sqlite3VdbeMakeReady calls=300010
+fn sqlite3ExprDelete calls=900000 conf=0.5
+fn sqlite3ExprDeleteNN calls=900000 conf=0.5
+fn sqlite3ExprListDelete calls=300000 conf=0.5
+fn sqlite3SrcListDelete calls=300000 conf=0.5
+fn sqlite3PExpr calls=10 conf=0.3
+fn sqlite3ExprAlloc calls=900000 conf=0.5
+fn sqlite3ExprListAppend calls=900000 conf=0.5
+fn sqlite3DbMallocRawNN calls=6000000 conf=0.5
+fn sqlite3DbMallocZero calls=1500000 conf=0.4
+fn sqlite3DbFreeNN calls=5000000 conf=0.5
+fn sqlite3DbFree calls=2000000 conf=0.4
+fn sqlite3Malloc calls=1500000 conf=0.4
+fn sqlite3_free calls=2500000 conf=0.4
+fn sqlite3MemMalloc calls=1500000 conf=0.4
+fn sqlite3MemFree calls=1500000 conf=0.4
+fn sqlite3MallocSize calls=1500000 conf=0.3
+fn sqlite3_mutex_enter calls=5000000 conf=0.4
+fn sqlite3_mutex_leave calls=5000000 conf=0.4
+fn sqlite3_step calls=600020 conf=0.6
+fn sqlite3Step calls=600020 conf=0.6
+fn sqlite3VdbeExec calls=600020 conf=0.6
+fn sqlite3VdbeHalt calls=300010 conf=0.6
+fn sqlite3_finalize calls=300010
+fn sqlite3VdbeFinalize calls=300010 conf=0.6
+fn sqlite3VdbeReset calls=300010 conf=0.6
+fn sqlite3VdbeDelete calls=300010 conf=0.6
+fn sqlite3VdbeClearObject calls=300010 conf=0.5
+fn vdbeFreeOpArray calls=300010 conf=0.5
+fn sqlite3BtreeInsert calls=300000
+fn sqlite3BtreeTableMoveto calls=300000 conf=0.6
+fn sqlite3BtreeCursor calls=300010 conf=0.5
+fn sqlite3BtreeCloseCursor calls=300010 conf=0.5
+fn moveToRoot calls=300010 conf=0.4
+fn fillInCell calls=300000 conf=0.6
+fn insertCell calls=300000 conf=0.6
+fn insertCellFast calls=300000 conf=0.3
+fn allocateSpace calls=300000 conf=0.6
+fn sqlite3PagerWrite calls=310000 conf=0.5
+fn pager_write calls=3000 conf=0.3
+fn sqlite3PcacheFetch calls=5000 conf=0.3
+fn balance calls=300000 conf=0.4
+fn balance_quick calls=1800 conf=0.4
+fn balance_nonroot calls=30 conf=0.3
+fn balance_deeper calls=3 conf=0.3
+fn allocateBtreePage calls=1900 conf=0.4
+fn sqlite3BtreeNext calls=600000 conf=0.6
+fn btreeNext calls=3600 conf=0.3
+fn sqlite3BtreeFirst calls=2 conf=0.4
+fn sqlite3VdbeMemGrow calls=300000 conf=0.3
+fn sqlite3VdbeMemClearAndResize calls=300000 conf=0.3
+fn sqlite3VdbeSerialGet calls=1200000 conf=0.4
+fn sqlite3VdbeMemFromBtree calls=10 conf=0.2
+fn sqlite3GetInt32 calls=600000 conf=0.5
+fn sqlite3Atoi64 calls=10 conf=0.3
+fn sqlite3DecOrHexToI64 calls=10 conf=0.3
+fn sqlite3GetVarint calls=600000 conf=0.3
+fn sqlite3PutVarint calls=600000 conf=0.3
+fn sqlite3VdbeSorterWrite calls=300000 conf=0.5
+fn vdbeSorterSort calls=2 conf=0.4
+fn vdbeSorterMerge calls=300000 conf=0.3
+fn vdbeSorterCompareInt calls=5000000 conf=0.3
+fn sqlite3VdbeSorterNext calls=300000 conf=0.4
+fn sqlite3VdbeSorterRowkey calls=300000 conf=0.3
+fn sumStep calls=225000 conf=0.5
+fn countStep calls=525000 conf=0.4
+fn avgFinalize calls=1 conf=0.5
+fn sqlite3Select calls=2
+fn sqlite3WhereBegin calls=2
+fn sqlite3WhereEnd calls=2
+fn wherePathSolver calls=4 conf=0.5
+fn whereLoopAddBtree calls=2 conf=0.5
+fn selectInnerLoop calls=3 conf=0.4
+fn updateAccumulator calls=2 conf=0.5
+fn finalizeAggFunctions calls=2 conf=0.5
+fn sqlite3_exec calls=3 conf=0.4
+fn sqlite3_str_vappendf calls=20 conf=0.3
+fn shell_callback calls=6 conf=0.5
+fn do_meta_command calls=0 conf=0.8
+fn sqlite3BtreeOpen calls=2 conf=0.5
+fn sqlite3BtreeBeginTrans calls=300010 conf=0.4
+fn btreeBeginTrans calls=3 conf=0.3
+fn sqlite3VdbeMemTranslate calls=0 conf=0.5
+fn sqlite3AtoF calls=0 conf=0.5
+cold sqlite3Pragma whereScanNext whereLoopAddOr sqlite3UpsertAnalyzeTarget sqlite3FkLocateIndex patternCompare sqlite3FindInIndex sqlite3GenerateConstraintChecks sqlite3Update flattenSubquery sqlite3ConstructBloomFilter xferOptimization vtabCallConstructor sqlite3FkOldmask whereLoopAddVirtual sqlite3FkCheck analyzeOneTable windowAggStep sqlite3CreateIndex multiSelectOrderBy convertToWithoutRowidTable multiSelect sqlite3CreateForeignKey whereLoopAddVirtualOne constructAutomaticIndex sqlite3VdbeExpandSql walFindFrame walMergesort walIteratorNext walIteratorInit walIndexRecover updateVirtualTable sqlite3RowSetTest fkLookupParent updateFromSelect pager_playback pagerPlaybackSavepoint sqlite3BtreeTransferRow sqlite3BtreeCount idxFindCompatible idxFindIndexes testcase_glob translateForDisplayAndDup output_quoted_escaped_string fkScanChildren isLikeOrGlob sqlite3AnalysisLoad reindexDatabases destroyTable sqlite3FixTriggerStep sqlite3BtreeIndexMoveto sqlite3WhereRightJoinLoop sqlite3ExprCodeIN codeINTerm exprAnalyzeOrTerm
+show sqlite3VdbeExec sqlite3GetToken sqlite3RunParser sqlite3Parser yy_reduce yy_find_shift_action keywordCode sqlite3_complete quickscan sqlite3Insert sqlite3BtreeInsert sqlite3BtreeTableMoveto fillInCell insertCell allocateSpace sqlite3VdbeMakeReady sqlite3VdbeHalt sqlite3DbMallocRawNN sqlite3VdbeAddOp3 vdbeSorterCompareInt sqlite3BtreeNext one_input_line local_getline sqlite3ExprCodeTarget

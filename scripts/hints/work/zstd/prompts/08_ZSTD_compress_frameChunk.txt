@@ -1,0 +1,83 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_compress_frameChunk` in zstd_compress.c (preprocessed, comments removed).
+Called from: ZSTD_compressContinue_internal
+Calls: ERR_isError, MEM_writeLE24, ZSTD_XXH64_update, ZSTD_blockSplitterEnabled, ZSTD_checkDictValidity, ZSTD_compressBlock_internal, ZSTD_compressBlock_splitBlock, ZSTD_compressBlock_targetCBlockSize, ZSTD_noCompressBlock, ZSTD_overflowCorrectIfNeeded, ZSTD_useTargetCBlockSize, ZSTD_window_enforceMaxDist, _force_has_format_string
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     size_t blockSize = cctx->blockSize;
++2      |     size_t remaining = srcSize;
++3      |     const BYTE* ip = (const BYTE*)src;
++4      |     BYTE* const ostart = (BYTE*)dst;
++5      |     BYTE* op = ostart;
++6      |     U32 const maxDist = (U32)1 << cctx->appliedParams.cParams.windowLog;
++7      |      ((void)0) ;
++8     L|      do { } while (0) ;
++9     I|     if (cctx->appliedParams.fParams.checksumFlag && srcSize)
++10     |            ZSTD_XXH64_update   (&cctx->xxhState, src, srcSize);
++11    L|     while (remaining) {
++12     |         ZSTD_matchState_t* const ms = &cctx->blockState.matchState;
++13     |         U32 const lastBlock = lastFrameChunk & (blockSize >= remaining);
++14   IL|          do { if (dstCapacity < ZSTD_blockHeaderSize +  (1 + 1 )  + 1) {  do { } while (0) ;  do { if (0) { _force_has_format_string("not enough space to store 
++15     | ;
++16    I|         if (remaining < blockSize) blockSize = remaining;
++17     |         ZSTD_overflowCorrectIfNeeded(
++18     |             ms, &cctx->workspace, &cctx->appliedParams, ip, ip + blockSize);
++19     |         ZSTD_checkDictValidity(&ms->window, ip + blockSize, maxDist, &ms->loadedDictEnd, &ms->dictMatchState);
++20     |         ZSTD_window_enforceMaxDist(&ms->window, ip, maxDist, &ms->loadedDictEnd, &ms->dictMatchState);
++21    I|         if (ms->nextToUpdate < ms->window.lowLimit) ms->nextToUpdate = ms->window.lowLimit;
++22     |         {   size_t cSize;
++23    I|             if (ZSTD_useTargetCBlockSize(&cctx->appliedParams)) {
++24     |                 cSize = ZSTD_compressBlock_targetCBlockSize(cctx, op, dstCapacity, ip, blockSize, lastBlock);
++25   IL|                  do { size_t const err_code = (cSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_compressBl
++26     |                  ((void)0) ;
++27     |                  ((void)0) ;
++28    I|             } else if (ZSTD_blockSplitterEnabled(&cctx->appliedParams)) {
++29     |                 cSize = ZSTD_compressBlock_splitBlock(cctx, op, dstCapacity, ip, blockSize, lastBlock);
++30   IL|                  do { size_t const err_code = (cSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_compressBl
++31     |                  ((void)0) ;
++32     |             } else {
++33     |                 cSize = ZSTD_compressBlock_internal(cctx,
++34     |                                         op+ZSTD_blockHeaderSize, dstCapacity-ZSTD_blockHeaderSize,
++35     |                                         ip, blockSize, 1  );
++36   IL|                  do { size_t const err_code = (cSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_compressBl
++37    I|                 if (cSize == 0) {
++38     |                     cSize = ZSTD_noCompressBlock(op, dstCapacity, ip, blockSize, lastBlock);
++39   IL|                      do { size_t const err_code = (cSize); if (ERR_isError(err_code)) {  do { } while (0) ;  do { if (0) { _force_has_format_string("ZSTD_noComp
++40     |                 } else {
++41     |                     U32 const cBlockHeader = cSize == 1 ?
++42     |                         lastBlock + (((U32)bt_rle)<<1) + (U32)(blockSize << 3) :
++43     |                         lastBlock + (((U32)bt_compressed)<<1) + (U32)(cSize << 3);
++44     |                     MEM_writeLE24(op, cBlockHeader);
++45     |                     cSize += ZSTD_blockHeaderSize;
++46     |                 }
++47     |             }
++48     |             ip += blockSize;
++49     |              ((void)0) ;
++50     |             remaining -= blockSize;
++51     |             op += cSize;
++52     |              ((void)0) ;
++53     |             dstCapacity -= cSize;
++54     |             cctx->isFirstBlock = 0;
++55    L|              do { } while (0)
++56     | ;
++57     |     }   }
++58    I|     if (lastFrameChunk && (op>ostart)) cctx->stage = ZSTDcs_ending;
++59     |     return (size_t)(op-ostart);
++60     | }

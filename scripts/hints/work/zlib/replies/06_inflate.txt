@@ -1,0 +1,9 @@
+fn inflate calls=40
+if inflate +17 p=0.0
+loop inflate +26 trip=40 conf=0.3
+loop inflate +299 trip=16 conf=0.5
+loop inflate +304 trip=3 conf=0.4
+loop inflate +320 trip=60 conf=0.3
+loop inflate +321 trip=1.2 conf=0.3
+loop inflate +362 trip=30 conf=0.3
+loop inflate +516 trip=80 conf=0.3

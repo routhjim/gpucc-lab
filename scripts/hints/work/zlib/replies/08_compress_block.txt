@@ -1,0 +1,10 @@
+fn compress_block calls=40 conf=0.5
+if compress_block +6 p=1.0
+loop compress_block +6 trip=16000 conf=0.5
+if compress_block +10 p=0.01 conf=0.6
+if compress_block +11 p=0.5 conf=0.3
+if compress_block +15 p=0.5 conf=0.3
+if compress_block +17 p=0.05 conf=0.4
+if compress_block +24 p=0.4 conf=0.3
+if compress_block +26 p=0.98 conf=0.5
+if compress_block +28 p=0.7 conf=0.3

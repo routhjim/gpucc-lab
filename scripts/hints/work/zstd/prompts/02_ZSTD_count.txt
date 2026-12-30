@@ -1,0 +1,40 @@
+You are predicting an execution profile for the C program `zstd` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls ZSTD_compress() at level 3 and then ZSTD_decompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 60 times.
+
+Function `ZSTD_count` in zstd_compress.c (preprocessed, comments removed).
+Called from: ZSTD_DUBT_findBestMatch, ZSTD_HcFindBestMatch, ZSTD_RowFindBestMatch, ZSTD_compressBlock_doubleFast_dictMatchState_generic, ZSTD_compressBlock_doubleFast_noDict_generic, ZSTD_compressBlock_fast_dictMatchState_generic, ZSTD_compressBlock_fast_noDict_generic, ZSTD_compressBlock_lazy_generic, ZSTD_count_2segments, ZSTD_insertBt1
+Calls: MEM_64bits, MEM_read16, MEM_read32, MEM_readST, ZSTD_NbCommonBytes
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | {
++1      |     const BYTE* const pStart = pIn;
++2      |     const BYTE* const pInLoopLimit = pInLimit - (sizeof(size_t)-1);
++3     I|     if (pIn < pInLoopLimit) {
++4      |         { size_t const diff = MEM_readST(pMatch) ^ MEM_readST(pIn);
++5     I|           if (diff) return ZSTD_NbCommonBytes(diff); }
++6      |         pIn+=sizeof(size_t); pMatch+=sizeof(size_t);
++7     L|         while (pIn < pInLoopLimit) {
++8      |             size_t const diff = MEM_readST(pMatch) ^ MEM_readST(pIn);
++9     I|             if (!diff) { pIn+=sizeof(size_t); pMatch+=sizeof(size_t); continue; }
++10     |             pIn += ZSTD_NbCommonBytes(diff);
++11     |             return (size_t)(pIn - pStart);
++12     |     }   }
++13    I|     if (MEM_64bits() && (pIn<(pInLimit-3)) && (MEM_read32(pMatch) == MEM_read32(pIn))) { pIn+=4; pMatch+=4; }
++14    I|     if ((pIn<(pInLimit-1)) && (MEM_read16(pMatch) == MEM_read16(pIn))) { pIn+=2; pMatch+=2; }
++15    I|     if ((pIn<pInLimit) && (*pMatch == *pIn)) pIn++;
++16     |     return (size_t)(pIn - pStart);
++17     | }

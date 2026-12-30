@@ -1,0 +1,127 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3RunParser` in sqlite3.c (preprocessed, comments removed).
+Called from: renameParseSql, sqlite3NestedParse, sqlite3Prepare, sqlite3_declare_vtab
+Calls: analyzeFilterKeyword, analyzeOverKeyword, analyzeWindowKeyword, sqlite3DbNNFreeNN, sqlite3DeleteTable, sqlite3DeleteTrigger, sqlite3ErrStr, sqlite3ErrorMsg, sqlite3GetToken, sqlite3MPrintf, sqlite3Parser, sqlite3ParserFinalize, sqlite3ParserInit, sqlite3_free, sqlite3_log
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  int sqlite3RunParser(Parse *pParse, const char *zSql){
++1      |   int nErr = 0;
++2      |   void *pEngine;
++3      |   int n = 0;
++4      |   int tokenType;
++5      |   int lastTokenParsed = -1;
++6      |   sqlite3 *db = pParse->db;
++7      |   int mxSqlLen;
++8      |   Parse *pParentParse = 0;
++9      |   yyParser sEngine;
++10     |     ;
++11     |    ( (void)  (0)) ;
++12     |   mxSqlLen = db->aLimit[ 1 ];
++13    I|   if( db->nVdbeActive==0 ){
++14     |      (*(&db->u1.isInterrupted) = (0)) ;
++15     |   }
++16     |   pParse->rc =  0 ;
++17     |   pParse->zTail = zSql;
++18     |   pEngine = &sEngine;
++19     |   sqlite3ParserInit(pEngine, pParse);
++20     |    ( (void)  (0)) ;
++21     |    ( (void)  (0)) ;
++22     |    ( (void)  (0)) ;
++23     |    ( (void)  (0)) ;
++24     |   pParentParse = db->pParse;
++25     |   db->pParse = pParse;
++26    L|   while( 1 ){
++27     |     n = sqlite3GetToken((u8*)zSql, &tokenType);
++28     |     mxSqlLen -= n;
++29    I|     if( mxSqlLen<0 ){
++30     |       pParse->rc =  18 ;
++31     |       pParse->nErr++;
++32     |       break;
++33     |     }
++34    I|     if( tokenType>= 165  ){
++35     |        ( (void)  (0))
++36     | ;
++37    I|       if(  (*(&db->u1.isInterrupted))  ){
++38     |         pParse->rc =  9 ;
++39     |         pParse->nErr++;
++40     |         break;
++41     |       }
++42    I|       if( tokenType== 184  ){
++43     |         zSql += n;
++44     |         continue;
++45     |       }
++46    I|       if( zSql[0]==0 ){
++47    I|         if( lastTokenParsed== 1  ){
++48     |           tokenType = 0;
++49    I|         }else if( lastTokenParsed==0 ){
++50     |           break;
++51     |         }else{
++52     |           tokenType =  1 ;
++53     |         }
++54     |         n = 0;
++55    I|       }else if( tokenType== 165  ){
++56     |          ( (void)  (0)) ;
++57     |         tokenType = analyzeWindowKeyword((const u8*)&zSql[6]);
++58    I|       }else if( tokenType== 166  ){
++59     |          ( (void)  (0)) ;
++60     |         tokenType = analyzeOverKeyword((const u8*)&zSql[4], lastTokenParsed);
++61    I|       }else if( tokenType== 167  ){
++62     |          ( (void)  (0)) ;
++63     |         tokenType = analyzeFilterKeyword((const u8*)&zSql[6], lastTokenParsed);
++64    I|       }else if( tokenType!= 183  ){
++65     |         Token x;
++66     |         x.z = zSql;
++67     |         x.n = n;
++68     |         sqlite3ErrorMsg(pParse, "unrecognized token: \"%T\"", &x);
++69     |         break;
++70     |       }
++71     |     }
++72     |     pParse->sLastToken.z = zSql;
++73     |     pParse->sLastToken.n = n;
++74     |     sqlite3Parser(pEngine, tokenType, pParse->sLastToken);
++75     |     lastTokenParsed = tokenType;
++76     |     zSql += n;
++77     |      ( (void)  (0)) ;
++78    I|     if( pParse->rc!= 0  ) break;
++79     |   }
++80     |    ( (void)  (0)) ;
++81     |   sqlite3ParserFinalize(pEngine);
++82    I|   if( db->mallocFailed ){
++83     |     pParse->rc =  7 ;
++84     |   }
++85    I|   if( pParse->zErrMsg || (pParse->rc!= 0  && pParse->rc!= 101 ) ){
++86    I|     if( pParse->zErrMsg==0 ){
++87     |       pParse->zErrMsg = sqlite3MPrintf(db, "%s", sqlite3ErrStr(pParse->rc));
++88     |     }
++89     |     sqlite3_log(pParse->rc, "%s in \"%s\"", pParse->zErrMsg, pParse->zTail);
++90     |     nErr++;
++91     |   }
++92     |   pParse->zTail = zSql;
++93     |   sqlite3_free(pParse->apVtabLock);
++94    I|   if( pParse->pNewTable && ! (pParse->eParseMode!= 0 )  ){
++95     |     sqlite3DeleteTable(db, pParse->pNewTable);
++96     |   }
++97    I|   if( pParse->pNewTrigger && ! (pParse->eParseMode>= 2 )  ){
++98     |     sqlite3DeleteTrigger(db, pParse->pNewTrigger);
++99     |   }
++100   I|   if( pParse->pVList ) sqlite3DbNNFreeNN(db, pParse->pVList);
++101    |   db->pParse = pParentParse;
++102    |    ( (void)  (0)) ;
++103    |   return nErr;
++104    | }

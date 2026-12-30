@@ -1,0 +1,144 @@
+You are predicting an execution profile for the C program `sqlite` before it is run, to guide an
+optimizing compiler.
+Workload: the sqlite3 shell on an in-memory database reads SQL from stdin: CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER, v TEXT); BEGIN; 300,000 statements of the form INSERT INTO t VALUES(i,(i*37)%1000,'row_i'); COMMIT; then SELECT COUNT(*), SUM(k), AVG(k) FROM t WHERE k > 250; and SELECT k, COUNT(*) FROM t GROUP BY k ORDER BY COUNT(*) DESC LIMIT 5;
+
+Function `sqlite3BtreeInsert` in sqlite3.c (preprocessed, comments removed).
+Called from: sqlite3VdbeExec
+Calls: balance, btreeComputeFreeSpace, btreeMoveto, btreeOverwriteCell, btreeReleaseAllCursorPages, clearCellOverflow, dropCell, fillInCell, getCellInfo, insertCellFast, invalidateIncrblobCursors, memcpy, moveToRoot, ptrmapPut, saveAllCursors, sqlite3BtreeIndexMoveto, sqlite3BtreeTableMoveto, sqlite3CorruptError, sqlite3Get4byte, sqlite3Malloc, sqlite3PagerWrite, xParseCell
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      | ){
++1      |   int rc;
++2      |   int loc = seekResult;
++3      |   int szNew = 0;
++4      |   int idx;
++5      |   MemPage *pPage;
++6      |   Btree *p = pCur->pBtree;
++7      |   unsigned char *oldCell;
++8      |   unsigned char *newCell = 0;
++9      |    ( (void)  (0)) ;
++10     |    ( (void)  (0)) ;
++11    I|   if( pCur->curFlags &  0x20  ){
++12     |     rc = saveAllCursors(p->pBt, pCur->pgnoRoot, pCur);
++13    I|     if( rc ) return rc;
++14    I|     if( loc && pCur->iPage<0 ){
++15     |       return  sqlite3CorruptError(80022) ;
++16     |     }
++17     |   }
++18    I|   if( pCur->eState>= 3  ){
++19     |       ;
++20     |       ;
++21     |     rc = moveToRoot(pCur);
++22    I|     if( rc && rc!= 16  ) return rc;
++23     |   }
++24     |    ( (void)  (0)) ;
++25     |    ( (void)  (0))
++26     | ;
++27     |    ( (void)  (0)) ;
++28     |    ( (void)  (0)) ;
++29    I|   if( pCur->pKeyInfo==0 ){
++30     |      ( (void)  (0)) ;
++31    I|     if( p->hasIncrblobCur ){
++32     |       invalidateIncrblobCursors(p, pCur->pgnoRoot, pX->nKey, 0);
++33     |     }
++34    I|     if( (pCur->curFlags& 0x02 )!=0 && pX->nKey==pCur->info.nKey ){
++35     |        ( (void)  (0)) ;
++36    I|       if( pCur->info.nSize!=0
++37     |        && pCur->info.nPayload==(u32)pX->nData+pX->nZero
++38     |       ){
++39     |         return btreeOverwriteCell(pCur, pX);
++40     |       }
++41     |        ( (void)  (0)) ;
++42    I|     }else if( loc==0 ){
++43     |       rc = sqlite3BtreeTableMoveto(pCur, pX->nKey,
++44     |                (flags &  0x08 )!=0, &loc);
++45    I|       if( rc ) return rc;
++46     |     }
++47     |   }else{
++48     |      ( (void)  (0)) ;
++49    I|     if( loc==0 && (flags &  0x02 )==0 ){
++50    I|       if( pX->nMem ){
++51     |         UnpackedRecord r;
++52     |         r.pKeyInfo = pCur->pKeyInfo;
++53     |         r.aMem = pX->aMem;
++54     |         r.nField = pX->nMem;
++55     |         r.default_rc = 0;
++56     |         r.eqSeen = 0;
++57     |         rc = sqlite3BtreeIndexMoveto(pCur, &r, &loc);
++58     |       }else{
++59     |         rc = btreeMoveto(pCur, pX->pKey, pX->nKey,
++60     |                     (flags &  0x08 )!=0, &loc);
++61     |       }
++62    I|       if( rc ) return rc;
++63     |     }
++64    I|     if( loc==0 ){
++65     |       getCellInfo(pCur);
++66    I|       if( pCur->info.nKey==pX->nKey ){
++67     |         BtreePayload x2;
++68     |         x2.pData = pX->pKey;
++69     |         x2.nData = pX->nKey;
++70     |         x2.nZero = 0;
++71     |         return btreeOverwriteCell(pCur, &x2);
++72     |       }
++73     |     }
++74     |   }
++75     |    ( (void)  (0))
++76     | ;
++77     |   pPage = pCur->pPage;
++78     |    ( (void)  (0)) ;
++79     |    ( (void)  (0)) ;
++80    I|   if( pPage->nFree<0 ){
++81    I|     if(  (pCur->eState> 1 )  ){
++82     |       rc =   sqlite3CorruptError(80145)  ;
++83     |     }else{
++84     |       rc = btreeComputeFreeSpace(pPage);
++85     |     }
++86    I|     if( rc ) return rc;
++87     |   }
++88     | ;
++89     |    ( (void)  (0)) ;
++90     |   newCell = p->pBt->pTmpSpace;
++91     |    ( (void)  (0)) ;
++92     |    ( (void)  (0)) ;
++93    I|   if( flags &  0x80  ){
++94     |     rc =  0 ;
++95     |     szNew = p->pBt->nPreformatSize;
++96    I|     if( szNew<4 ){
++97     |       szNew = 4;
++98     |       newCell[3] = 0;
++99     |     }
++100   I|     if(  (p->pBt->autoVacuum)  && szNew>pPage->maxLocal ){
++101    |       CellInfo info;
++102    |       pPage->xParseCell(pPage, newCell, &info);
++103   I|       if( info.nPayload!=info.nLocal ){
++104    |         Pgno ovfl =  sqlite3Get4byte (&newCell[szNew-4]);
++105    |         ptrmapPut(p->pBt, ovfl,  3 , pPage->pgno, &rc);
++106   I|         if(  (rc)  ) goto end_insert;
++107    |       }
++108    |     }
++109    |   }else{
++110    |     rc = fillInCell(pPage, newCell, pX, &szNew);
++111   I|     if( rc ) goto end_insert;
++112    |   }
++113    |    ( (void)  (0)) ;
++114    |    ( (void)  (0)) ;
++115    |   idx = pCur->ix;
++116    |   pCur->info.nSize = 0;
++117   I|   if( loc==0 ){
++118    |     CellInfo info;
++119    |      ( (void)  (0)) ;
+... (64 more lines not shown; loops on them:
+)

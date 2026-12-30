@@ -1,0 +1,56 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `scan_tree` in trees.c (preprocessed, comments removed).
+Called from: build_bl_tree
+Calls: nothing
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  void scan_tree(deflate_state *s, ct_data *tree, int max_code) {
++1      |     int n;
++2      |     int prevlen = -1;
++3      |     int curlen;
++4      |     int nextlen = tree[0]. dl.len ;
++5      |     int count = 0;
++6      |     int max_count = 7;
++7      |     int min_count = 4;
++8     I|     if (nextlen == 0) max_count = 138, min_count = 3;
++9      |     tree[max_code + 1]. dl.len  = (ush)0xffff;
++10    L|     for (n = 0; n <= max_code; n++) {
++11     |         curlen = nextlen; nextlen = tree[n + 1]. dl.len ;
++12    I|         if (++count < max_count && curlen == nextlen) {
++13     |             continue;
++14    I|         } else if (count < min_count) {
++15     |             s->bl_tree[curlen]. fc.freq  += count;
++16    I|         } else if (curlen != 0) {
++17    I|             if (curlen != prevlen) s->bl_tree[curlen]. fc.freq ++;
++18     |             s->bl_tree[ 16 ]. fc.freq ++;
++19    I|         } else if (count <= 10) {
++20     |             s->bl_tree[ 17 ]. fc.freq ++;
++21     |         } else {
++22     |             s->bl_tree[ 18 ]. fc.freq ++;
++23     |         }
++24     |         count = 0; prevlen = curlen;
++25    I|         if (nextlen == 0) {
++26     |             max_count = 138, min_count = 3;
++27    I|         } else if (curlen == nextlen) {
++28     |             max_count = 6, min_count = 3;
++29     |         } else {
++30     |             max_count = 7, min_count = 4;
++31     |         }
++32     |     }
++33     | }

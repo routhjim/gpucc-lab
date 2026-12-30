@@ -1,0 +1,171 @@
+You are predicting an execution profile for the C program `lua` before it is run, to guide an
+optimizing compiler.
+Workload: the stand-alone lua interpreter runs: lua -e 'local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))'
+
+Below are the 150 functions a static ranking (loop nests, position in the call graph)
+puts first, of 1080 in the program. For every function you expect to matter give its call count
+(also functions of this program that are not listed); name the ones that will not run at all with `cold`.
+The functions you give the highest counts are shown to you next, one by one.
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+lvm.c: luaV_execute  lines=727 loops=5 called_from=ccall,resume,unroll
+ltable.c: numusearray  lines=23 loops=2 called_from=rehash
+lstring.c: tablerehash  lines=16 loops=3 called_from=luaS_init,luaS_resize
+lgc.c: clearbyvalues  lines=19 loops=3 called_from=atomic
+lvm.c: luaV_concat  lines=40 loops=2 called_from=luaV_execute,luaV_finishOp,lua_concat,pushstr
+lgc.c: traverseproto  lines=13 loops=4 called_from=propagatemark
+lgc.c: traversethread  lines=25 loops=3 called_from=propagatemark
+lgc.c: remarkupvals  lines=25 loops=2 called_from=atomic
+lgc.c: convergeephemerons  lines=20 loops=2 called_from=atomic
+lgc.c: clearbykeys  lines=13 loops=2 called_from=atomic
+lstring.c: luaS_clearcache  lines=8 loops=2 called_from=atomic
+lgc.c: traverseephemeron  lines=37 loops=2 called_from=convergeephemerons,traversetable
+lobject.c: l_str2int  lines=30 loops=4 called_from=luaO_str2num
+lgc.c: traversestrongtable  lines=17 loops=2 called_from=traversetable
+ldo.c: luaD_pretailcall  lines=33 loops=2 called_from=luaV_execute
+ltable.c: luaH_resize  lines=29 loops=2 called_from=init_registry,luaH_resizearray,luaV_execute,lua_createtable,rehash
+ltable.c: hash_search  lines=22 loops=2 called_from=luaH_getn
+ltm.c: luaT_getvarargs  lines=13 loops=2 called_from=luaV_execute
+ltablib.c: partition  lines=22 loops=3 called_from=auxsort
+lgc.c: traverseweakvalue  lines=18 loops=1 called_from=traversetable
+lgc.c: traverseLclosure  lines=9 loops=1 called_from=propagatemark
+lgc.c: traverseudata  lines=8 loops=1 called_from=propagatemark
+lgc.c: traverseCclosure  lines=6 loops=1 called_from=propagatemark
+ltable.c: luaH_newkey  lines=52 loops=1 called_from=luaH_finishset,luaH_setint
+ldo.c: moveresults  lines=43 loops=2 called_from=luaD_poscall
+ldo.c: correctstack  lines=14 loops=2 called_from=luaD_reallocstack
+lstring.c: luaS_new  lines=13 loops=2 called_from=auxgetstr,auxsetstr,luaT_init,luaT_objtypename,luaX_init,luaY_parser
+ldo.c: relstack  lines=12 loops=2 called_from=luaD_reallocstack
+ltable.c: computesizes  lines=19 loops=1 called_from=rehash
+ltable.c: rehash  lines=17 loops=1 called_from=luaH_newkey
+lobject.c: luaO_ceillog2  lines=16 loops=1 called_from=countint,luaK_settablesize,setnodevector
+ltable.c: numusehash  lines=15 loops=1 called_from=rehash
+lfunc.c: luaF_findupval  lines=12 loops=1 called_from=pushclosure
+lstate.c: freeCI  lines=10 loops=1 called_from=freestack
+ltable.c: getfreepos  lines=10 loops=1 called_from=luaH_newkey
+lvm.c: copy2buff  lines=9 loops=1 called_from=luaV_concat
+lstring.c: luaS_remove  lines=8 loops=1 called_from=freeobj
+lgc.c: propagateall  lines=6 loops=1 called_from=atomic,convergeephemerons
+llex.c: read_string  lines=59 loops=2 called_from=llex
+liolib.c: read_line  lines=18 loops=2 called_from=g_read
+lauxlib.c: luaL_setfuncs  lines=15 loops=2 called_from=createmeta,createmetatable,luaopen_base,luaopen_coroutine,luaopen_debug,luaopen_io
+lutf8lib.c: byteoffset  lines=38 loops=5 called_from=-
+llex.c: llex  lines=116 loops=3 called_from=luaX_lookahead,luaX_next
+lstrlib.c: str_pack  lines=95 loops=3 called_from=-
+lvm.c: luaV_finishset  lines=32 loops=1 called_from=auxsetstr,luaV_execute,lua_seti,lua_settable
+lvm.c: luaV_finishget  lines=30 loops=1 called_from=auxgetstr,luaV_execute,lua_geti,lua_gettable
+lstring.c: internshrstr  lines=26 loops=1 called_from=luaS_newlstr
+ltable.c: setnodevector  lines=23 loops=1 called_from=luaH_new,luaH_resize
+ltable.c: luaH_getint  lines=23 loops=1 called_from=hash_search,luaH_get,luaH_getn,luaH_setint,luaV_execute,lua_geti
+lgc.c: sweeplist  lines=21 loops=1 called_from=sweepstep,sweeptolive
+lvm.c: l_strcmp  lines=21 loops=1 called_from=lessequalothers,lessthanothers
+ldebug.c: changedline  lines=17 loops=1 called_from=luaG_traceexec
+lobject.c: luaO_utf8esc  lines=16 loops=1 called_from=luaO_pushvfstring,utf8esc
+ltm.c: luaT_adjustvarargs  lines=15 loops=1 called_from=luaV_execute
+lvm.c: pushclosure  lines=15 loops=1 called_from=luaV_execute
+ltable.c: luaH_getshortstr  lines=14 loops=1 called_from=luaH_get,luaH_getstr,luaT_gettm,luaT_gettmbyobj,luaT_objtypename,luaV_execute
+ltable.c: getgeneric  lines=13 loops=1 called_from=findindex,luaH_get,luaH_getstr
+lfunc.c: luaF_newtbcupval  lines=12 loops=1 called_from=luaV_execute,lua_toclose
+ltable.c: reinsert  lines=12 loops=1 called_from=luaH_resize
+lgc.c: markbeingfnz  lines=9 loops=1 called_from=atomic,restartcollection
+lfunc.c: luaF_newLclosure  lines=8 loops=1 called_from=luaU_undump,luaY_parser,pushclosure
+lfunc.c: poptbclist  lines=8 loops=1 called_from=luaF_close
+lobject.c: l_str2dloc  lines=8 loops=1 called_from=l_str2d
+ltable.c: binsearch  lines=8 loops=1 called_from=luaH_getn
+lgc.c: runafewfinalizers  lines=7 loops=1 called_from=singlestep
+lstring.c: luaS_hash  lines=6 loops=1 called_from=internshrstr,luaS_hashlongstr,luai_makeseed
+lgc.c: markmt  lines=5 loops=1 called_from=atomic,restartcollection
+lobject.c: luaO_pushvfstring  lines=67 loops=1 called_from=luaG_runerror,luaO_pushfstring,lua_pushfstring,lua_pushvfstring
+lstate.c: lua_newstate  lines=53 loops=1 called_from=luaL_newstate
+ldebug.c: findsetreg  lines=43 loops=1 called_from=basicgetobjname
+lgc.c: sweepgen  lines=33 loops=1 called_from=youngcollection
+ldo.c: luaD_precall  lines=29 loops=1 called_from=ccall,luaV_execute
+lgc.c: correctgraylist  lines=28 loops=1 called_from=correctgraylists
+lapi.c: lua_settop  lines=26 loops=1 called_from=add_value,addreturn,addtoclib,auxresume,auxsort,checkclib
+ldo.c: luaD_reallocstack  lines=24 loops=1 called_from=luaD_growstack,luaD_shrinkstack,luaE_resetthread
+lapi.c: lua_pushcclosure  lines=23 loops=1 called_from=aux_lines,createclibstable,createsearcherstable,docall,gmatch,iter_codes
+lgc.c: sweep2old  lines=23 loops=1 called_from=atomic2gen
+lgc.c: separatetobefnz  lines=18 loops=1 called_from=atomic,luaC_freeallobjects
+lstate.c: luaE_shrinkCI  lines=18 loops=1 called_from=luaD_shrinkstack
+lgc.c: incstep  lines=17 loops=1 called_from=luaC_step
+ldebug.c: getbaseline  lines=15 loops=1 called_from=luaG_getfuncline
+ldo.c: luaD_closeprotected  lines=15 loops=1 called_from=close_state,luaD_pcall,luaE_resetthread
+lfunc.c: luaF_closeupval  lines=15 loops=1 called_from=luaE_freethread,luaF_close,luaV_execute
+ldebug.c: luaG_getfuncline  lines=13 loops=1 called_from=changedline,getcurrentline,luaG_traceexec,nextline
+ldo.c: stackinuse  lines=13 loops=1 called_from=luaD_shrinkstack
+ldo.c: tryfuncTM  lines=13 loops=1 called_from=luaD_precall,luaD_pretailcall
+ldebug.c: getupvalname  lines=11 loops=1 called_from=varinfo
+lfunc.c: luaF_close  lines=11 loops=1 called_from=closepaux,finishpcallk,luaV_execute,lua_closeslot,lua_settop,moveresults
+lfunc.c: luaF_getlocalname  lines=11 loops=1 called_from=basicgetobjname,luaG_findlocal,lua_getlocal
+lgc.c: markold  lines=11 loops=1 called_from=youngcollection
+ldebug.c: instack  lines=9 loops=1 called_from=varinfo
+lstring.c: luaS_init  lines=13 loops=2 called_from=f_luaopen
+lgc.c: sweeptolive  lines=7 loops=1 called_from=entersweep,luaC_checkfinalizer
+lgc.c: deletelist  lines=7 loops=1 called_from=luaC_freeallobjects
+lgc.c: callallpendingfinalizers  lines=5 loops=1 called_from=finishgencycle,luaC_freeallobjects
+lgc.c: findlast  lines=5 loops=1 called_from=separatetobefnz
+lgc.c: whitelist  lines=5 loops=1 called_from=enterinc
+lgc.c: luaC_runtilstate  lines=5 loops=1 called_from=entergen,fullinc,stepgenfull
+lstrlib.c: unpackint  lines=23 loops=2 called_from=str_unpack
+lstrlib.c: packint  lines=14 loops=2 called_from=str_pack
+lstrlib.c: max_expand  lines=11 loops=2 called_from=match
+lundump.c: loadDebug  lines=29 loops=4 called_from=loadFunction
+lparser.c: test_then_block  lines=34 loops=1 called_from=ifstat
+lparser.c: constructor  lines=22 loops=1 called_from=funcargs,simpleexp
+llex.c: readutf8esc  lines=16 loops=1 called_from=utf8esc
+llex.c: skip_sep  lines=13 loops=1 called_from=llex,read_long_string
+lparser.c: registerlocalvar  lines=12 loops=1 called_from=adjustlocalvars
+llex.c: readdecesc  lines=11 loops=1 called_from=read_string
+llex.c: utf8esc  lines=6 loops=1 called_from=read_string
+ldump.c: dumpDebug  lines=23 loops=3 called_from=dumpFunction
+ldebug.c: auxgetinfo  lines=53 loops=1 called_from=lua_getinfo
+lundump.c: loadConstants  lines=34 loops=2 called_from=loadFunction
+ltablib.c: tmove  lines=30 loops=2 called_from=-
+ltable.c: luaH_next  lines=20 loops=2 called_from=lua_next
+lparser.c: localstat  lines=39 loops=1 called_from=statement
+lundump.c: loadProtos  lines=13 loops=2 called_from=loadFunction
+lundump.c: loadUpvalues  lines=13 loops=2 called_from=loadFunction
+lauxlib.c: lastlevel  lines=11 loops=2 called_from=luaL_traceback
+lbaselib.c: luaB_warn  lines=11 loops=2 called_from=-
+llex.c: read_long_string  lines=37 loops=1 called_from=llex
+lparser.c: check_conflict  lines=34 loops=1 called_from=restassign
+lparser.c: suffixedexp  lines=33 loops=1 called_from=exprstat,restassign,simpleexp
+liolib.c: read_number  lines=32 loops=1 called_from=g_read
+llex.c: read_numeral  lines=30 loops=1 called_from=llex
+ldebug.c: collectvalidlines  lines=29 loops=1 called_from=lua_getinfo
+lparser.c: parlist  lines=28 loops=1 called_from=body
+lstrlib.c: add_s  lines=27 loops=1 called_from=add_value
+lutf8lib.c: utf8_decode  lines=27 loops=1 called_from=codepoint,iter_aux,utflen
+lparser.c: forlist  lines=23 loops=1 called_from=forstat
+lstrlib.c: classend  lines=22 loops=1 called_from=match
+lauxlib.c: findfield  lines=21 loops=1 called_from=pushglobalfuncname
+lstrlib.c: matchbracketclass  lines=21 loops=1 called_from=match,singlematch
+lstrlib.c: addquoted  lines=21 loops=1 called_from=addliteral
+lstrlib.c: matchbalance  lines=17 loops=1 called_from=match
+loslib.c: checkoption  lines=16 loops=1 called_from=os_date
+ldebug.c: lua_getstack  lines=15 loops=1 called_from=auxstatus,db_getinfo,db_getlocal,db_setlocal,lastlevel,luaL_argerror
+lparser.c: addprototype  lines=15 loops=1 called_from=body
+lparser.c: searchvar  lines=14 loops=1 called_from=singlevaraux
+lua.c: multiline  lines=14 loops=1 called_from=loadline
+lparser.c: solvegoto  lines=12 loops=1 called_from=solvegotos
+lundump.c: loadUnsigned  lines=12 loops=1 called_from=loadInt,loadSize
+lcode.c: finaltarget  lines=11 loops=1 called_from=luaK_finish
+liolib.c: read_all  lines=11 loops=1 called_from=g_read
+lparser.c: adjustlocalvars  lines=11 loops=1 called_from=body,forbody,forlist,fornum,localfunc,localstat
+lparser.c: ifstat  lines=11 loops=1 called_from=statement
+lparser.c: funcname  lines=11 loops=1 called_from=funcstat
+lstrlib.c: getnum  lines=11 loops=1 called_from=getnumlimit,getoption
+ltablib.c: l_randomizePivot  lines=11 loops=1 called_from=auxsort
+ldump.c: dumpSize  lines=10 loops=1 called_from=dumpInt,dumpString
+lparser.c: findlabel  lines=10 loops=1 called_from=checkrepeated,gotostat

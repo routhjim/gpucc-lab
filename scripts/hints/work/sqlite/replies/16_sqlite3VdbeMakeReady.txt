@@ -1,0 +1,4 @@
+fn sqlite3VdbeMakeReady calls=300010
+if sqlite3VdbeMakeReady +31 p=0.0
+if sqlite3VdbeMakeReady +42 p=0.5 conf=0.3
+if sqlite3VdbeMakeReady +52 p=0.0

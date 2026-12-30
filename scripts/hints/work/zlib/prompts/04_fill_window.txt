@@ -1,0 +1,85 @@
+You are predicting an execution profile for the C program `zlib` before it is run, to guide an
+optimizing compiler.
+Workload: a small main() calls compress2() at level 6 and then uncompress() on one 4 MB buffer of highly repetitive bytes (values 0..63 in a simple arithmetic pattern), 20 times, then memcmp.
+
+Function `fill_window` in deflate.c (preprocessed, comments removed).
+Called from: deflateSetDictionary, deflate_fast, deflate_huff, deflate_rle, deflate_slow
+Calls: memcpy, memset, read_buf, slide_hash
+
+Answer with one prediction per line, nothing else:
+  fn <function> calls=<N>             how many times the function runs in the workload (0 = never)
+  loop <function> +<line> trip=<T>    average iterations each time the loop statement is reached
+  if <function> +<line> p=<P>         probability that the condition is true
+  cold <function> <function> ...      functions that do not run in the workload
+  cold-rest                           every function of the program you gave no `fn` line for does not run
+  show <function> <function> ...      (overview only) the functions you want to see next, most important first
+  noalias <function> +<line> a=<expr> b=<expr>    only if you believe two pointers never overlap; never trusted
+Add conf=<0..1> to a line when unsure. +<line> is the number printed at the left of the code line;
+when a line holds two loops (or two ifs) write +<line>.1 for the second. Order of magnitude is what
+counts for calls; skip sites you have no opinion about.
+
+L marks a line with a loop, I a line with an `if`.
+
++0      |  static  void fill_window(deflate_state *s) {
++1      |     unsigned n;
++2      |     unsigned more;
++3      |     uInt wsize = s->w_size;
++4      |       ;
++5     L|     do {
++6      |         more = (unsigned)(s->window_size -(ulg)s->lookahead -(ulg)s->strstart);
++7     I|         if (sizeof(int) <= 2) {
++8     I|             if (more == 0 && s->strstart == 0 && s->lookahead == 0) {
++9      |                 more = wsize;
++10    I|             } else if (more == (unsigned)(-1)) {
++11     |                 more--;
++12     |             }
++13     |         }
++14    I|         if (s->strstart >= wsize +  ((s)->w_size- ( 258 + 3 +1) ) ) {
++15     |              memcpy (s->window, s->window + wsize, (unsigned)wsize - more);
++16     |             s->match_start -= wsize;
++17     |             s->strstart    -= wsize;
++18     |             s->block_start -= (long) wsize;
++19    I|             if (s->insert > s->strstart)
++20     |                 s->insert = s->strstart;
++21     |             slide_hash(s);
++22     |             more += wsize;
++23     |         }
++24    I|         if (s->strm->avail_in == 0) break;
++25     |           ;
++26     |         n = read_buf(s->strm, s->window + s->strstart + s->lookahead, more);
++27     |         s->lookahead += n;
++28    I|         if (s->lookahead + s->insert >=  3 ) {
++29     |             uInt str = s->strstart - s->insert;
++30     |             s->ins_h = s->window[str];
++31     |              (s->ins_h = (((s->ins_h) << s->hash_shift) ^ (s->window[str + 1])) & s->hash_mask) ;
++32    L|             while (s->insert) {
++33     |                  (s->ins_h = (((s->ins_h) << s->hash_shift) ^ (s->window[str +  3 -1])) & s->hash_mask) ;
++34     |                 s->prev[str & s->w_mask] = s->head[s->ins_h];
++35     |                 s->head[s->ins_h] = (Pos)str;
++36     |                 str++;
++37     |                 s->insert--;
++38    I|                 if (s->lookahead + s->insert <  3 )
++39     |                     break;
++40     |             }
++41     |         }
++42     |     } while (s->lookahead <  ( 258 + 3 +1)  && s->strm->avail_in != 0);
++43    I|     if (s->high_water < s->window_size) {
++44     |         ulg curr = s->strstart + (ulg)(s->lookahead);
++45     |         ulg init;
++46    I|         if (s->high_water < curr) {
++47     |             init = s->window_size - curr;
++48    I|             if (init >  258 )
++49     |                 init =  258 ;
++50     |              memset(s->window + curr, 0, (unsigned)init) ;
++51     |             s->high_water = curr + init;
++52     |         }
++53    I|         else if (s->high_water < (ulg)curr +  258 ) {
++54     |             init = (ulg)curr +  258  - s->high_water;
++55    I|             if (init > s->window_size - s->high_water)
++56     |                 init = s->window_size - s->high_water;
++57     |              memset(s->window + s->high_water, 0, (unsigned)init) ;
++58     |             s->high_water += init;
++59     |         }
++60     |     }
++61     | ;
++62     | }
