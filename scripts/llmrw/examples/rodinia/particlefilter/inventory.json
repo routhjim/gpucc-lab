@@ -1,0 +1,539 @@
+[
+ {
+  "name": "get_time",
+  "hash": "2be6c0619256de9d4e90",
+  "loops": []
+ },
+ {
+  "name": "elapsed_time",
+  "hash": "45d252e557c6a274ba6b",
+  "loops": []
+ },
+ {
+  "name": "roundDouble",
+  "hash": "7ce5522847db0e1c1e00",
+  "loops": []
+ },
+ {
+  "name": "setIf",
+  "hash": "cf6a7b505041dfc83883",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < *dimX; x++)",
+    "status": "rejected",
+    "why": "unary operator"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "y",
+    "header": "(y = 0; y < *dimY; y++)",
+    "status": "rejected",
+    "why": "unary operator"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "z",
+    "header": "(z = 0; z < *dimZ; z++)",
+    "status": "rejected",
+    "why": "unary operator"
+   }
+  ]
+ },
+ {
+  "name": "randu",
+  "hash": "ae5fd97dea43532caa21",
+  "loops": []
+ },
+ {
+  "name": "randn",
+  "hash": "1870890bebcea48265e5",
+  "loops": []
+ },
+ {
+  "name": "addNoise",
+  "hash": "f84be50892a57014643e",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < *dimX; x++)",
+    "status": "rejected",
+    "why": "unary operator"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "y",
+    "header": "(y = 0; y < *dimY; y++)",
+    "status": "rejected",
+    "why": "unary operator"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "z",
+    "header": "(z = 0; z < *dimZ; z++)",
+    "status": "rejected",
+    "why": "unary operator"
+   }
+  ]
+ },
+ {
+  "name": "strelDisk",
+  "hash": "c11f174c81e164e985b2",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < diameter; x++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = 0; y < diameter; y++)",
+    "status": "rejected",
+    "why": "call"
+   }
+  ]
+ },
+ {
+  "name": "dilate_matrix",
+  "hash": "ecdff8ad72c6b63352da",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "while",
+    "depth": 0,
+    "innermost": true,
+    "var": "",
+    "header": "(startX < 0)",
+    "status": "rejected",
+    "why": "not a `for` statement (while loop)"
+   },
+   {
+    "key": "+5",
+    "kind": "while",
+    "depth": 0,
+    "innermost": true,
+    "var": "",
+    "header": "(startY < 0)",
+    "status": "rejected",
+    "why": "not a `for` statement (while loop)"
+   },
+   {
+    "key": "+8",
+    "kind": "while",
+    "depth": 0,
+    "innermost": true,
+    "var": "",
+    "header": "(endX > dimX)",
+    "status": "rejected",
+    "why": "not a `for` statement (while loop)"
+   },
+   {
+    "key": "+11",
+    "kind": "while",
+    "depth": 0,
+    "innermost": true,
+    "var": "",
+    "header": "(endY > dimY)",
+    "status": "rejected",
+    "why": "not a `for` statement (while loop)"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = startX; x < endX; x++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = startY; y < endY; y++)",
+    "status": "rejected",
+    "why": "call"
+   }
+  ]
+ },
+ {
+  "name": "imdilate_disk",
+  "hash": "0b2ea7a6aa44e72f918d",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "z",
+    "header": "(z = 0; z < dimZ; z++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < dimX; x++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = 0; y < dimY; y++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   }
+  ]
+ },
+ {
+  "name": "getneighbors",
+  "hash": "029c45750e10ad5b4b76",
+  "loops": [
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < diameter; x++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = 0; y < diameter; y++)",
+    "status": "rejected",
+    "why": "conditional store"
+   }
+  ]
+ },
+ {
+  "name": "videoSequence",
+  "hash": "3744fd9587952120ea3a",
+  "loops": [
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 1; k < Nfr; k++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+18",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < IszX; x++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+19",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "y",
+    "header": "(y = 0; y < IszY; y++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+20",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < Nfr; k++)",
+    "status": "rejected",
+    "why": "a name read in the loop is global or has its address taken, and the loop stores to memory"
+   }
+  ]
+ },
+ {
+  "name": "calcLikelihoodSum",
+  "hash": "b0180a97f3c7362667e9",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = 0; y < numOnes; y++)",
+    "status": "rejected",
+    "why": "call"
+   }
+  ]
+ },
+ {
+  "name": "findIndex",
+  "hash": "c6b9f58a030753336a91",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < lengthCDF; x++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "findIndexBin",
+  "hash": "cb5e1e6752b2fbc7d153",
+  "loops": [
+   {
+    "key": "+12",
+    "kind": "while",
+    "depth": 0,
+    "innermost": true,
+    "var": "",
+    "header": "(middleIndex > 0 && CDF[middleIndex-1] == value)",
+    "status": "rejected",
+    "why": "not a `for` statement (while loop)"
+   }
+  ]
+ },
+ {
+  "name": "particleFilter",
+  "hash": "da953e5cc00efec1ede1",
+  "loops": [
+   {
+    "key": "+11",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < diameter; x++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = 0; y < diameter; y++)",
+    "status": "vec",
+    "why": "loop over y: 8 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+22",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "vec",
+    "why": "loop over x: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+35",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "vec",
+    "why": "loop over x: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   },
+   {
+    "key": "+42",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "k",
+    "header": "(k = 1; k < Nfr; k++)",
+    "status": "rejected",
+    "why": "call"
+   },
+   {
+    "key": "+44",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "rejected",
+    "why": "call"
+   },
+   {
+    "key": "+50",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+51",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = 0; y < countOnes; y++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+59",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "y",
+    "header": "(y = 0; y < countOnes; y++)",
+    "status": "rejected",
+    "why": "call"
+   },
+   {
+    "key": "+65",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "rejected",
+    "why": "call"
+   },
+   {
+    "key": "+71",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "vec-reassoc",
+    "why": "loop over x: 4 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+76",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "vec",
+    "why": "loop over x: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+83",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "vec-reassoc",
+    "why": "loop over x: 4 elements per vector x4, 3 array reference(s), 2 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+94",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 1; x < Nparticles; x++)",
+    "status": "vec",
+    "why": "loop over x: 4 elements per vector x2, 3 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   },
+   {
+    "key": "+100",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+106",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < Nparticles; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+115",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < Nparticles; x++)",
+    "status": "vec",
+    "why": "loop over x: 4 elements per vector x2, 5 array reference(s), 0 reduction(s), 9 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "2981e27eb223d9c2e995",
+  "loops": [
+   {
+    "key": "+54",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Nparticles; i++)",
+    "status": "rejected",
+    "why": "call"
+   }
+  ]
+ }
+]

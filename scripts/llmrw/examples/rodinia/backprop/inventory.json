@@ -1,0 +1,383 @@
+[
+ {
+  "name": "drnd",
+  "hash": "5af8e0988b5da5b957d0",
+  "loops": []
+ },
+ {
+  "name": "dpn1",
+  "hash": "d889a5cb142b276f9a5d",
+  "loops": []
+ },
+ {
+  "name": "squash",
+  "hash": "a4f49fad2754010ceed2",
+  "loops": []
+ },
+ {
+  "name": "alloc_1d_dbl",
+  "hash": "561d1d43a4a156b777fc",
+  "loops": []
+ },
+ {
+  "name": "alloc_2d_dbl",
+  "hash": "ec38a41421303bb2d469",
+  "loops": [
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < m; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_randomize_weights",
+  "hash": "eb86ab3fac243e2fa8e0",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= m; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j <= n; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_randomize_row",
+  "hash": "255e1479ddf2bee1cbd2",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i <= m; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_zero_weights",
+  "hash": "7f15fba4e46f5d1bc222",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= m; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j <= n; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_initialize",
+  "hash": "75d16a19cbea4e7835a7",
+  "loops": []
+ },
+ {
+  "name": "bpnn_internal_create",
+  "hash": "744bc2acaa24d2697c68",
+  "loops": []
+ },
+ {
+  "name": "bpnn_free",
+  "hash": "7e26f860cb5102c423f1",
+  "loops": [
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i <= n1; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+16",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i <= n2; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_create",
+  "hash": "c54170923e627384971e",
+  "loops": []
+ },
+ {
+  "name": "bpnn_layerforward",
+  "hash": "b34882423773f4fa75bf",
+  "loops": [
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 1; j <= n2; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k <= n1; k++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_output_error",
+  "hash": "55be82a988390c2b9978",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 1; j <= nj; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_hidden_error",
+  "hash": "ac79dda959c7572219f3",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 1; j <= nh; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 1; k <= no; k++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_adjust_weights",
+  "hash": "75c667be1deeeb4f2e73",
+  "loops": [
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 1; j <= ndelta; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k <= nly; k++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_feedforward",
+  "hash": "d5399a8e9d723370c27e",
+  "loops": []
+ },
+ {
+  "name": "bpnn_train",
+  "hash": "9b53d86182cabaabaedc",
+  "loops": []
+ },
+ {
+  "name": "bpnn_save",
+  "hash": "cb56e589151ff12b8fb9",
+  "loops": [
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= n1; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j <= n2; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+17",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "_i",
+    "header": "(_i = 0; _i < _l; _i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+26",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= n2; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+27",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j <= n3; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+29",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "_i",
+    "header": "(_i = 0; _i < _l; _i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ },
+ {
+  "name": "bpnn_read",
+  "hash": "c1f1236a55ffb3fb1edf",
+  "loops": [
+   {
+    "key": "+19",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= n1; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+20",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j <= n2; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+21",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "_i",
+    "header": "(_i = 0; _i < _l; _i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+30",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= n2; i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+31",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j <= n3; j++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   },
+   {
+    "key": "+32",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "_i",
+    "header": "(_i = 0; _i < _l; _i++)",
+    "status": "rejected",
+    "why": "not reached by the recogniser"
+   }
+  ]
+ }
+]

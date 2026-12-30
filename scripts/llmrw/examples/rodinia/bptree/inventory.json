@@ -1,0 +1,48 @@
+[
+ {
+  "name": "kernel_cpu",
+  "hash": "d1e8e420195112cda396",
+  "loops": [
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "bid",
+    "header": "(bid = 0; bid < count; bid++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < maxheight; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+16",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "thid",
+    "header": "(thid = 0; thid < threadsPerBlock; thid++)",
+    "status": "rejected",
+    "why": "indirect subscript"
+   },
+   {
+    "key": "+25",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "thid",
+    "header": "(thid = 0; thid < threadsPerBlock; thid++)",
+    "status": "rejected",
+    "why": "indirect subscript"
+   }
+  ]
+ }
+]

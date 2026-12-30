@@ -1,0 +1,185 @@
+[
+ {
+  "name": "init_array",
+  "hash": "1c7f772bc396586dded0",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nk; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nk; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nj; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nj; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+11",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nl; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+13",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nl; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "6bbef3180863fa1f1f4d",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nl; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_2mm",
+  "hash": "57ddb328ab97e197b781",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,j,k: tmp[i][j] = alpha * sum(A[i][k] * B[k][j])"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < nj; j++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,j,k: tmp[i][j] = alpha * sum(A[i][k] * B[k][j])"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < nk; ++k)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,j,k: tmp[i][j] = alpha * sum(A[i][k] * B[k][j])"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,j,k: D[i][j] = beta * D[i][j] + sum(tmp[i][k] * C[k][j])"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < nl; j++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,j,k: D[i][j] = beta * D[i][j] + sum(tmp[i][k] * C[k][j])"
+   },
+   {
+    "key": "+13",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < nj; ++k)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,j,k: D[i][j] = beta * D[i][j] + sum(tmp[i][k] * C[k][j])"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "de3e1e6efc8be2cf90ec",
+  "loops": []
+ }
+]

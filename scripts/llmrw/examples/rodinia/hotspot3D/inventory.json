@@ -1,0 +1,197 @@
+[
+ {
+  "name": "fatal",
+  "hash": "6093a06fe11a5c70d5cb",
+  "loops": []
+ },
+ {
+  "name": "readinput",
+  "hash": "550859a4bba9b8238e29",
+  "loops": [
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i <= grid_rows-1; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j <= grid_cols-1; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k=0; k <= layers-1; k++)",
+    "status": "rejected",
+    "why": "call"
+   }
+  ]
+ },
+ {
+  "name": "writeoutput",
+  "hash": "71125a443fe604999d0f",
+  "loops": [
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i < grid_rows; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j < grid_cols; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k=0; k < layers; k++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "computeTempCPU",
+  "hash": "e7a40a440ce390f6997c",
+  "loops": [
+   {
+    "key": "+9",
+    "kind": "do",
+    "depth": 0,
+    "innermost": false,
+    "var": "",
+    "header": "",
+    "status": "rejected",
+    "why": "not a `for` statement (do loop)"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "z",
+    "header": "(z = 0; z < nz; z++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+11",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "y",
+    "header": "(y = 0; y < ny; y++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < nx; x++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "accuracy",
+  "hash": "dfddce5a72c1322d3d31",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < len; i++)",
+    "status": "vec-reassoc",
+    "why": "loop over i: 8 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "computeTempOMP",
+  "hash": "ee2bab861475ba1f0697",
+  "loops": [
+   {
+    "key": "+12",
+    "kind": "do",
+    "depth": 0,
+    "innermost": false,
+    "var": "",
+    "header": "",
+    "status": "rejected",
+    "why": "not a `for` statement (do loop)"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "z",
+    "header": "(z = 0; z < nz; z++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   },
+   {
+    "key": "+16",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "y",
+    "header": "(y = 0; y < ny; y++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   },
+   {
+    "key": "+18",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "x",
+    "header": "(x = 0; x < nx; x++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   }
+  ]
+ },
+ {
+  "name": "usage",
+  "hash": "654f6fc2ff0b38725a7b",
+  "loops": []
+ },
+ {
+  "name": "main",
+  "hash": "53def73ba08bef13c76b",
+  "loops": []
+ }
+]

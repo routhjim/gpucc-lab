@@ -1,0 +1,764 @@
+[
+ {
+  "name": "get_time",
+  "hash": "527bef1c9b5562fac184",
+  "loops": []
+ },
+ {
+  "name": "get_frame",
+  "hash": "813fa6bcb47e66de2f1e",
+  "loops": []
+ },
+ {
+  "name": "chop_flip_image",
+  "hash": "9b1af4833ee0433bf8fd",
+  "loops": [
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= (bottom - top); i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j <= (right - left); j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i <= (bottom - top); i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j <= (right - left); j++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "ellipsematching",
+  "hash": "dd964b82b6166e4ce802",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "n",
+    "header": "(n = 0; n < 150; n++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "k",
+    "header": "(k = 0; k < 7; k++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+11",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "n",
+    "header": "(n = 0; n < 150; n++)",
+    "status": "rejected",
+    "why": "call"
+   },
+   {
+    "key": "+19",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = MaxR; i < width - MaxR; i++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   },
+   {
+    "key": "+22",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = MaxR; j < height - MaxR; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+24",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "k",
+    "header": "(k = 0; k < 7; k++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+25",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "n",
+    "header": "(n = 0; n < 150; n++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+31",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "n",
+    "header": "(n = 0; n < 150; n++)",
+    "status": "vec-reassoc",
+    "why": "loop over n: 4 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+34",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "n",
+    "header": "(n = 0; n < 150; n++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "structuring_element",
+  "hash": "59e983f2e012ccfb6871",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < result->m; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < result->n; j++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   }
+  ]
+ },
+ {
+  "name": "dilate_f",
+  "hash": "8f16260256bc22cce74e",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < img_in->m; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < img_in->n; j++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "el_i",
+    "header": "(el_i = 0; el_i < strel->m; el_i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "el_j",
+    "header": "(el_j = 0; el_j < strel->n; el_j++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   }
+  ]
+ },
+ {
+  "name": "TMatrix",
+  "hash": "8f56fa7acfa9fbb67268",
+  "loops": [
+   {
+    "key": "+18",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 1; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+21",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+23",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-1; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+26",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-2; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+32",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < N; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+35",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < M; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+49",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "m",
+    "header": "(m = i*M; m < (i+1)*M; m++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+50",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "n",
+    "header": "(n = 0; n < N; n++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "uniformseg",
+  "hash": "b55f04a18737b19211a3",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 1; i <= 36; i++)",
+    "status": "rejected",
+    "why": "remainder"
+   },
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 1; i < 36; i++)",
+    "status": "vec",
+    "why": "loop over i: 4 elements per vector x2, 3 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 36; i++)",
+    "status": "rejected",
+    "why": "long double constant"
+   },
+   {
+    "key": "+19",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < 36; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+30",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < 36; i++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "m_min",
+  "hash": "97a2d429eef07d39cea2",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < m->m; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < m->n; j++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   }
+  ]
+ },
+ {
+  "name": "m_max",
+  "hash": "5c008f027abbec356426",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < m->m; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < m->n; j++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   }
+  ]
+ },
+ {
+  "name": "getsampling",
+  "hash": "f3690cdd7fcea0e960fb",
+  "loops": [
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 1; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-1; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+17",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-2; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+21",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < N; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+23",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < M; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "getfdriv",
+  "hash": "db32186fc4ee97dc8f45",
+  "loops": [
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 1; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-1; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+17",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-2; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+21",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < N; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+23",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < M; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "linear_interp2",
+  "hash": "438db93b08afa9ba05a8",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < X->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   }
+  ]
+ },
+ {
+  "name": "splineenergyform01",
+  "hash": "6f3ad8e8e09d6dce42c8",
+  "loops": [
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Nx->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Ny->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < X1->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+18",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Y1->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+21",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < X2->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+24",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Y2->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+43",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 1; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+46",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+48",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-1; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+51",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < N-2; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+56",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Xs->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+59",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Xs->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+62",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Xs->dim; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+66",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < Cx->m; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+68",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ns; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+128",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Cx->n; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+130",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Cy->n; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+135",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Cx->n; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+137",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < Cy->n; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   }
+  ]
+ }
+]

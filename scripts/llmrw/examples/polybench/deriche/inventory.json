@@ -1,0 +1,185 @@
+[
+ {
+  "name": "init_array",
+  "hash": "2aa580763391462604cb",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < w; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < h; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "8858786b31f14ed50a82",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < w; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < h; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_deriche",
+  "hash": "6229c68b0533f8146e72",
+  "loops": [
+   {
+    "key": "+17",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<w; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+21",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<h; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+28",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<w; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+33",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=h-1; j>=0; j--)",
+    "status": "rejected",
+    "why": "header is not `for (i = start; i < bound; i++)` over a local int/long counter"
+   },
+   {
+    "key": "+41",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<w; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+42",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<h; j++)",
+    "status": "vec",
+    "why": "loop over j: 8 elements per vector x2, 3 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   },
+   {
+    "key": "+45",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j<h; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+49",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<w; i++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+56",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j<h; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+61",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=w-1; i>=0; i--)",
+    "status": "rejected",
+    "why": "header is not `for (i = start; i < bound; i++)` over a local int/long counter"
+   },
+   {
+    "key": "+69",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<w; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+70",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<h; j++)",
+    "status": "vec",
+    "why": "loop over j: 8 elements per vector x2, 3 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "e66b83a7620048b36ef5",
+  "loops": []
+ }
+]

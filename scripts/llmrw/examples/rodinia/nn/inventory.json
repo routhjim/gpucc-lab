@@ -1,0 +1,68 @@
+[
+ {
+  "name": "main",
+  "hash": "063b422aee4b86b55bb7",
+  "loops": [
+   {
+    "key": "+32",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "j",
+    "header": "( j = 0 ; j < k ; j++ )",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+48",
+    "kind": "while",
+    "depth": 0,
+    "innermost": false,
+    "var": "",
+    "header": "(!done)",
+    "status": "rejected",
+    "why": "not a `for` statement (while loop)"
+   },
+   {
+    "key": "+73",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < rec_count; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+79",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "( i = 0 ; i < rec_count ; i++ )",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+82",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "( j = 0 ; j < k ; j++ )",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+98",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "j",
+    "header": "( j = 0 ; j < k ; j++ )",
+    "status": "rejected",
+    "why": "unary operator"
+   }
+  ]
+ }
+]

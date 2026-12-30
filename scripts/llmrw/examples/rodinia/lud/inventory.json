@@ -1,0 +1,234 @@
+[
+ {
+  "name": "lud_diagonal_omp",
+  "hash": "05934b1bdfb4771bff68",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 16; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = i; j < 16; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < i ; k++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = i+1; j < 16; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < i ; k++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   }
+  ]
+ },
+ {
+  "name": "lud_omp",
+  "hash": "7660929988a6152a2097",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "offset",
+    "header": "(offset = 0; offset < size - 16 ; offset += 16)",
+    "status": "rejected",
+    "why": "header is not `for (i = start; i < bound; i++)` over a local int/long counter"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "chunk_idx",
+    "header": "( chunk_idx = 0; chunk_idx < chunks_in_inter_row; chunk_idx++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 16; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "j",
+    "header": "(j =0; j < 16; j++)",
+    "status": "vec",
+    "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   },
+   {
+    "key": "+22",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < 16; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+23",
+    "kind": "for",
+    "depth": 3,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 16; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+25",
+    "kind": "for",
+    "depth": 4,
+    "innermost": true,
+    "var": "k",
+    "header": "(k=0; k < i; k++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+35",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 16; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+36",
+    "kind": "for",
+    "depth": 3,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < 16; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+38",
+    "kind": "for",
+    "depth": 4,
+    "innermost": true,
+    "var": "k",
+    "header": "(k=0; k < j; k++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+48",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "chunk_idx",
+    "header": "(chunk_idx =0; chunk_idx < chunks_per_inter; chunk_idx++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   },
+   {
+    "key": "+56",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 16; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+57",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "j",
+    "header": "(j =0; j < 16; j++)",
+    "status": "vec",
+    "why": "loop over j: 8 elements per vector x2, 4 array reference(s), 0 reduction(s), 5 overlap test(s)"
+   },
+   {
+    "key": "+62",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 16; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+64",
+    "kind": "for",
+    "depth": 3,
+    "innermost": false,
+    "var": "k",
+    "header": "(k=0; k < 16; k++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+65",
+    "kind": "for",
+    "depth": 4,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < 16; j++)",
+    "status": "vec",
+    "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   },
+   {
+    "key": "+69",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < 16; j++)",
+    "status": "vec",
+    "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   }
+  ]
+ }
+]

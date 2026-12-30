@@ -1,0 +1,2303 @@
+[
+ {
+  "name": "loops",
+  "root": "@repo",
+  "src": "tests/hip/loops.c",
+  "licence": "MIT (this repository)",
+  "strip": "[ \\t]+[0-9.]+$",
+  "inputs": [
+   {
+    "name": "own"
+   }
+  ],
+  "skip": [
+   "main",
+   "now_ms"
+  ]
+ },
+ {
+  "name": "polybench/correlation",
+  "root": "PolyBenchC-4.2.1",
+  "src": "datamining/correlation/correlation.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_correlation"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/covariance",
+  "root": "PolyBenchC-4.2.1",
+  "src": "datamining/covariance/covariance.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_covariance"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/2mm",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/2mm/2mm.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_2mm"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNI=7",
+     "-DNJ=9",
+     "-DNK=5",
+     "-DNL=11"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNI=1",
+     "-DNJ=1",
+     "-DNK=1",
+     "-DNL=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/3mm",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/3mm/3mm.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_3mm"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNI=7",
+     "-DNJ=9",
+     "-DNK=5",
+     "-DNL=11",
+     "-DNM=13"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNI=1",
+     "-DNJ=1",
+     "-DNK=1",
+     "-DNL=1",
+     "-DNM=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/atax",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/atax/atax.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_atax"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/bicg",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/bicg/bicg.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_bicg"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/doitgen",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/doitgen/doitgen.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_doitgen"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNQ=7",
+     "-DNR=9",
+     "-DNP=5"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNQ=1",
+     "-DNR=1",
+     "-DNP=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/mvt",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/mvt/mvt.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_mvt"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/gemm",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/gemm/gemm.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_gemm"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNI=7",
+     "-DNJ=9",
+     "-DNK=5"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DNI=1",
+     "-DNJ=1",
+     "-DNK=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/gemver",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/gemver/gemver.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_gemver"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/gesummv",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/gesummv/gesummv.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_gesummv"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/symm",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/symm/symm.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_symm"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/syr2k",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/syr2k/syr2k.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_syr2k"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/syrk",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/syrk/syrk.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_syrk"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/trmm",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/trmm/trmm.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_trmm"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/cholesky",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/cholesky/cholesky.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_cholesky"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/durbin",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/durbin/durbin.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_durbin"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/gramschmidt",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/gramschmidt/gramschmidt.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_gramschmidt"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/lu",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/lu/lu.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_lu"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/ludcmp",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/ludcmp/ludcmp.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_ludcmp"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/trisolv",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/trisolv/trisolv.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_trisolv"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/deriche",
+  "root": "PolyBenchC-4.2.1",
+  "src": "medley/deriche/deriche.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_deriche"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DW=7",
+     "-DH=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DW=1",
+     "-DH=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/floyd-warshall",
+  "root": "PolyBenchC-4.2.1",
+  "src": "medley/floyd-warshall/floyd-warshall.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_floyd_warshall"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/nussinov",
+  "root": "PolyBenchC-4.2.1",
+  "src": "medley/nussinov/nussinov.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_nussinov"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/adi",
+  "root": "PolyBenchC-4.2.1",
+  "src": "stencils/adi/adi.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_adi"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=4",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/fdtd-2d",
+  "root": "PolyBenchC-4.2.1",
+  "src": "stencils/fdtd-2d/fdtd-2d.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_fdtd_2d"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTMAX=7",
+     "-DNX=9",
+     "-DNY=5"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTMAX=1",
+     "-DNX=1",
+     "-DNY=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/heat-3d",
+  "root": "PolyBenchC-4.2.1",
+  "src": "stencils/heat-3d/heat-3d.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_heat_3d"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=4",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/jacobi-1d",
+  "root": "PolyBenchC-4.2.1",
+  "src": "stencils/jacobi-1d/jacobi-1d.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_jacobi_1d"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=4",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/jacobi-2d",
+  "root": "PolyBenchC-4.2.1",
+  "src": "stencils/jacobi-2d/jacobi-2d.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_jacobi_2d"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=4",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "polybench/seidel-2d",
+  "root": "PolyBenchC-4.2.1",
+  "src": "stencils/seidel-2d/seidel-2d.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_seidel_2d"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=4",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DTSTEPS=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "rodinia/bptree",
+  "root": "gpu-rodinia/openmp",
+  "src": "b+tree/kernel/kernel_cpu.c",
+  "others": [
+   "b+tree/main.c",
+   "b+tree/kernel/kernel_cpu_2.c",
+   "b+tree/util/timer/timer.c",
+   "b+tree/util/num/num.c"
+  ],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/b+tree",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "core",
+   "2",
+   "file",
+   "../../data/b+tree/mil.txt",
+   "command",
+   "../../data/b+tree/command.txt"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/backprop",
+  "root": "gpu-rodinia/openmp",
+  "src": "backprop/backprop.c",
+  "others": [
+   "backprop/facetrain.c",
+   "backprop/imagenet.c",
+   "backprop/backprop_kernel.c"
+  ],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/backprop",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "65536"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/heartwall",
+  "root": "gpu-rodinia/openmp",
+  "src": "heartwall/main.c",
+  "others": [
+   "heartwall/AVI/avilib.c",
+   "heartwall/AVI/avimod.c"
+  ],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub",
+   "-DOUTPUT",
+   "-I",
+   "heartwall/AVI"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/heartwall",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "../../data/heartwall/test.avi",
+   "20",
+   "4"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/hotspot3D",
+  "root": "gpu-rodinia/openmp",
+  "src": "hotspot3D/3D.c",
+  "others": [],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/hotspot3D",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "512",
+   "8",
+   "100",
+   "../../data/hotspot3D/power_512x8",
+   "../../data/hotspot3D/temp_512x8",
+   "output.out"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/kmeans",
+  "root": "gpu-rodinia/openmp",
+  "src": "kmeans/kmeans_openmp/kmeans_clustering.c",
+  "others": [
+   "kmeans/kmeans_openmp/cluster.c",
+   "kmeans/kmeans_openmp/getopt.c",
+   "kmeans/kmeans_openmp/kmeans.c"
+  ],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/kmeans",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "-n",
+   "4",
+   "-i",
+   "../../data/kmeans/kdd_cup"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/lavaMD",
+  "root": "gpu-rodinia/openmp",
+  "src": "lavaMD/kernel/kernel_cpu.c",
+  "others": [
+   "lavaMD/main.c",
+   "lavaMD/util/num/num.c",
+   "lavaMD/util/timer/timer.c"
+  ],
+  "stubs": [
+   "rodinia_stub/omp_stub.c",
+   "rodinia_stub/fixed_time.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub",
+   "-DOUTPUT"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/lavaMD",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "-cores",
+   "4",
+   "-boxes1d",
+   "10"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/leukocyte",
+  "root": "gpu-rodinia/openmp",
+  "src": "leukocyte/OpenMP/find_ellipse.c",
+  "others": [
+   "leukocyte/OpenMP/detect_main.c",
+   "leukocyte/OpenMP/avilib.c",
+   "leukocyte/OpenMP/track_ellipse.c",
+   "leukocyte/OpenMP/misc_math.c",
+   "leukocyte/meschach_lib/arnoldi.c",
+   "leukocyte/meschach_lib/bdfactor.c",
+   "leukocyte/meschach_lib/bkpfacto.c",
+   "leukocyte/meschach_lib/chfactor.c",
+   "leukocyte/meschach_lib/conjgrad.c",
+   "leukocyte/meschach_lib/copy.c",
+   "leukocyte/meschach_lib/err.c",
+   "leukocyte/meschach_lib/fft.c",
+   "leukocyte/meschach_lib/givens.c",
+   "leukocyte/meschach_lib/hessen.c",
+   "leukocyte/meschach_lib/hsehldr.c",
+   "leukocyte/meschach_lib/init.c",
+   "leukocyte/meschach_lib/iter0.c",
+   "leukocyte/meschach_lib/iternsym.c",
+   "leukocyte/meschach_lib/itersym.c",
+   "leukocyte/meschach_lib/ivecop.c",
+   "leukocyte/meschach_lib/lanczos.c",
+   "leukocyte/meschach_lib/lufactor.c",
+   "leukocyte/meschach_lib/machine.c",
+   "leukocyte/meschach_lib/matlab.c",
+   "leukocyte/meschach_lib/matop.c",
+   "leukocyte/meschach_lib/matrixio.c",
+   "leukocyte/meschach_lib/meminfo.c",
+   "leukocyte/meschach_lib/memory.c",
+   "leukocyte/meschach_lib/memstat.c",
+   "leukocyte/meschach_lib/mfunc.c",
+   "leukocyte/meschach_lib/norm.c",
+   "leukocyte/meschach_lib/otherio.c",
+   "leukocyte/meschach_lib/pxop.c",
+   "leukocyte/meschach_lib/qrfactor.c",
+   "leukocyte/meschach_lib/schur.c",
+   "leukocyte/meschach_lib/solve.c",
+   "leukocyte/meschach_lib/sparse.c",
+   "leukocyte/meschach_lib/sparseio.c",
+   "leukocyte/meschach_lib/spbkp.c",
+   "leukocyte/meschach_lib/spchfctr.c",
+   "leukocyte/meschach_lib/splufctr.c",
+   "leukocyte/meschach_lib/sprow.c",
+   "leukocyte/meschach_lib/spswap.c",
+   "leukocyte/meschach_lib/submat.c",
+   "leukocyte/meschach_lib/svd.c",
+   "leukocyte/meschach_lib/symmeig.c",
+   "leukocyte/meschach_lib/update.c",
+   "leukocyte/meschach_lib/vecop.c",
+   "leukocyte/meschach_lib/version.c",
+   "leukocyte/meschach_lib/zcopy.c",
+   "leukocyte/meschach_lib/zfunc.c",
+   "leukocyte/meschach_lib/zgivens.c",
+   "leukocyte/meschach_lib/zhessen.c",
+   "leukocyte/meschach_lib/zhsehldr.c",
+   "leukocyte/meschach_lib/zlufctr.c",
+   "leukocyte/meschach_lib/zmachine.c",
+   "leukocyte/meschach_lib/zmatio.c",
+   "leukocyte/meschach_lib/zmatlab.c",
+   "leukocyte/meschach_lib/zmatop.c",
+   "leukocyte/meschach_lib/zmemory.c",
+   "leukocyte/meschach_lib/znorm.c",
+   "leukocyte/meschach_lib/zqrfctr.c",
+   "leukocyte/meschach_lib/zschur.c",
+   "leukocyte/meschach_lib/zsolve.c",
+   "leukocyte/meschach_lib/zvecop.c"
+  ],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub",
+   "-DOUTPUT",
+   "-DHAVE_CONFIG_H",
+   "-I",
+   "leukocyte/meschach_lib"
+  ],
+  "std": [
+   "-std=gnu89",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/leukocyte",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "5",
+   "4",
+   "../../data/leukocyte/testfile.avi"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/lud",
+  "root": "gpu-rodinia/openmp",
+  "src": "lud/omp/lud_omp.c",
+  "others": [
+   "lud/omp/lud.c",
+   "lud/common/common.c"
+  ],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub",
+   "-I",
+   "lud/common"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/lud",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "-i",
+   "../../data/lud/2048.dat"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/myocyte",
+  "root": "gpu-rodinia/openmp",
+  "src": "myocyte/main.c",
+  "others": [],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/myocyte",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "100",
+   "1",
+   "0",
+   "4"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/nn",
+  "root": "gpu-rodinia/openmp",
+  "src": "nn/nn_openmp.c",
+  "others": [],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/nn",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [
+   "nn/filelist_4"
+  ],
+  "args": [
+   "filelist_4",
+   "5",
+   "30",
+   "90"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/particlefilter",
+  "root": "gpu-rodinia/openmp",
+  "src": "particlefilter/ex_particle_OPENMP_seq.c",
+  "others": [],
+  "stubs": [
+   "rodinia_stub/omp_stub.c",
+   "rodinia_stub/fixed_time.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/particlefilter",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "-x",
+   "128",
+   "-y",
+   "128",
+   "-z",
+   "10",
+   "-np",
+   "10000"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "rodinia/srad_v1",
+  "root": "gpu-rodinia/openmp",
+  "src": "srad/srad_v1/main.c",
+  "others": [],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": null,
+  "rundir": "openmp/srad/srad_v1",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "100",
+   "0.5",
+   "502",
+   "458",
+   "4"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ }
+]
