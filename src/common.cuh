@@ -96,6 +96,26 @@ enum CompileFlags : uint32_t {
     CF_INL_BUDGET_SHIFT = 24,   // 8 bits: callee tokens one function may absorb, in units of 256 tokens
 };
 
+// Code placement knobs for measurement-driven tuning (scripts/autotune, docs/autotune.md). All are off
+// by default and then change nothing. Packed into one word: bits 0-7 pad, 8-15 function alignment
+// (0 = the built-in 16), 16-23 loop alignment (0 = none).
+//   GPUCC_FUNC_ALIGN=16|32|64  alignment of every function start and of .text
+//   GPUCC_FUNC_PAD=<0..255>    every function starts this many bytes after an aligned address
+//   GPUCC_LOOP_ALIGN=16|32|64  loop heads (targets of backward jumps) are padded with NOPs to this
+//                              alignment, counted from the aligned address before the function
+inline __host__ uint32_t gpucc_place_knobs() {
+    static const uint32_t v = []() -> uint32_t {
+        auto num = [](const char* n) -> uint32_t { const char* e = getenv(n); return e ? (uint32_t)atoi(e) : 0u; };
+        uint32_t fa = num("GPUCC_FUNC_ALIGN"), la = num("GPUCC_LOOP_ALIGN"), pad = num("GPUCC_FUNC_PAD");
+        if (fa != 32u && fa != 64u) fa = 0u;
+        if (la != 16u && la != 32u && la != 64u) la = 0u;
+        if (pad > 255u) pad = 255u;
+        return pad | (fa << 8) | (la << 16);
+    }();
+    return v;
+}
+inline __host__ __device__ uint32_t place_func_mask(uint32_t place) { uint32_t fa = (place >> 8) & 255u; return fa ? fa - 1u : 15u; }
+
 // Inlining limits (class 5). A callee body of at most INL5_SMALL_TOKS tokens is "small".
 static constexpr uint32_t INL5_SMALL_TOKS    = 96u;
 static constexpr uint32_t INL5_DEF_MAX_TOKS  = 96u;
