@@ -527,8 +527,8 @@ understudy; tables 1.5 and 1.8 are the cross-check.
   still loses 15%. The size limits around the
   default make no difference (auto limit 10 or 60 instead of 30: within 1.5%); raising all limits gains nothing.
 - **Unrolling**: GCC's default -O3 only unrolls small loops completely; unrolling every loop
-  (`O3-unroll-all`) cuts 38% of the instructions and 15% of the cycles on loops.c, 26% / 6% on PolyBench, 1% on
-  the programs. This is a place where plain -O3 leaves speed on the table.
+  (`O3-unroll-all`) cuts 38% of the instructions and 14% of the cycles on loops.c, 26% / 5% on PolyBench, 1% of
+  the instructions on the programs. This is a place where plain -O3 leaves speed on the table.
 - **Language rules**: `-fno-strict-aliasing`, `-fwrapv`, `-fno-delete-null-pointer-checks` each cost under 1% on
   the five programs. gpucc loses nothing by not exploiting undefined behaviour.
 - Alignment and the scheduler: no instruction change and no cycle change above the noise. Block reordering,
@@ -679,8 +679,9 @@ PolyBench -30%) and more inlining (lua_mix, SQLite). None of the thirteen -O3-on
 - Kernels that gcc -O3 does not vectorise with SSE2 (the `-fno-tree-loop-vectorize` column is 1.00x): dot_i32,
   histogram, prefix_sum, xorshift_mix, lu, floyd-warshall. gpucc is at 1.3x to 4.4x on those too, so the kernel
   gap is not only the vectoriser: it is the same register and addressing work as on the programs, inside loops.
-- Unrolling every loop (`-funroll-loops` without the x86 small-loop restriction) helps exactly the kernels that
-  were not vectorised.
+- Unrolling every loop (`-funroll-loops` without the x86 small-loop restriction) removes 30% to 50% of the
+  instructions of the kernels that were not vectorised, but cycles follow only on some (floyd-warshall 0.75x,
+  dot_i32 0.87x, prefix_sum 0.91x; histogram and lu unchanged).
 - One outlier in the reference: saxpy_f32 at -O3 needs about as many cycles as instructions and six times the
   cycles of the -O2 code with the same instruction count. The cause was not investigated (the two float arrays
   come from consecutive `malloc` calls of the same size, which invites address aliasing between the load and
@@ -1123,8 +1124,8 @@ estimated_unrolled_size`; `loop-unroll.cc: decide_unrolling, unroll_loop_runtime
 Does: a loop with a small constant trip count is replaced by its iterations (up to 16, if the result is not
 larger than 200 instructions); with -funroll-loops a loop body is repeated up to 8 times with a remainder loop,
 induction variables split so the copies do not depend on each other.
-Measured: default -O3 unrolling 0 to -0.1% on everything. Unrolling all loops: -38% instructions / -15% cycles
-on loops.c, -26% / -6% on PolyBench, -1% on the programs.
+Measured: default -O3 unrolling 0 to -0.1% on everything. Unrolling all loops: -38% instructions / -14% cycles
+on loops.c, -26% / -5% on PolyBench, -1% on the programs.
 gpucc: **(c), I** (it duplicates code). Low priority for parity; listed in section 5 as a way past gcc -O3.
 
 **26. The vectoriser** (`tree-vect-loop.cc: vect_analyze_loop, vect_is_simple_reduction,
@@ -1341,7 +1342,7 @@ programs is 1.15x-1.2x in executed instructions.
 - **gcc -O3 does not use the CPU by default.** Plain -O3 emits SSE2. The same GCC with `-march=znver4` runs
   loops.c in 0.65x and PolyBench in 0.72x the cycles. gpucc defaults to znver4, so a vectoriser that emits
   AVX2 competes with plain -O3 from ahead on any loop it handles. Against `-O3 -march=znver4` it is level.
-- **gcc -O3 does not unroll.** `-funroll-loops` on all loops is worth 15% of cycles on loops.c and 6% on
+- **gcc -O3 does not unroll.** `-funroll-loops` on all loops is worth 14% of cycles on loops.c and 5% on
   PolyBench in GCC's own hands. gpucc can afford to unroll by measurement, since a recompile costs milliseconds.
 - **Runtime-checked speculation.** GCC inserts runtime overlap tests mainly for the vectoriser, and only up to
   a fixed number of pointer pairs per loop. The same guard can license remembered loads and store motion across
