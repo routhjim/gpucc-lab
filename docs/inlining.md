@@ -56,6 +56,7 @@ measured again once more locals get registers.
 
 With `GPUCC_TRACE=1` the line `[TRACE] inline5 call sites:` counts inlined calls and calls refused by reason.
 
-Cost: inlining makes the largest functions larger, and those set the parse time. SQLite (two files): parse
-22.5 -> about 44 ms, optimizer 37 -> 52 ms, `.text` +46 %. `GPUCC_INLINE_BUDGET=256` keeps the parse at 28 ms
-and `.text` at +31 %, at the price of the gain in programs whose hot functions are large (zstd).
+Cost: inlining makes the largest functions larger, and those set the parse time. SQLite (two files, RX 7900
+XTX, best of 3): ParseIR 24 -> 45 ms, OptRA 37 -> 52 ms, GPU total 154 -> 192 ms, `.text` 1878 -> 2804 KB
+(+49 %). Lua grows 22 % without getting faster. `GPUCC_INLINE_BUDGET=256` gave ParseIR 28 ms and `.text`
++31 % on SQLite in one measurement, at the price of the gain in programs whose hot functions are large (zstd).
