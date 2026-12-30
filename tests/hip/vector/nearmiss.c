@@ -21,7 +21,7 @@ NI int32_t ext(int32_t x) { return x * 3 + 1; }
 
 NI void nm_stride2(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i += 2) d[i] = a[i] + 1; }
 NI void nm_down(int32_t* d, const int32_t* a, int n) { for (int i = n - 1; i >= 0; i--) d[i] = a[i] + 1; }
-NI void nm_le(int32_t* d, const int32_t* a, int n) { for (int i = 0; i <= n - 1; i++) d[i] = a[i] + 1; }
+NI void nm_cond_inv(int32_t* d, const int32_t* a, const int32_t* k, int n) { for (int i = 0; i < n; i++) d[i] = a[i] > 0 ? k[0] : 1; }   // k[0] may not be readable
 NI void nm_ne(int32_t* d, const int32_t* a, int n) { for (int i = 0; i != n; i++) d[i] = a[i] + 1; }
 NI void nm_call(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = ext(a[i]); }
 NI void nm_call_bound(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < ext(n) / 4; i++) d[i] = a[i] + 1; }
@@ -49,7 +49,10 @@ NI int nm_acc_mixed(const int32_t* a, int n) { int s = 1; for (int i = 0; i < n;
 NI uint32_t nm_hash(const uint32_t* a, int n) { uint32_t h = 2166136261u; for (int i = 0; i < n; i++) h = (h ^ a[i]) * 16777619u; return h; }
 NI float nm_fp_sum(const float* a, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }           // no reassociation without the switch
 NI double nm_fp_dot(const float* a, const float* b, int n) { double s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
-NI int nm_max(const int32_t* a, int n) { int m = a[0]; for (int i = 1; i < n; i++) if (a[i] > m) m = a[i]; return m; }
+NI long nm_max64(const int64_t* a, int n) { long m = a[0]; for (int i = 1; i < n; i++) if (a[i] > m) m = a[i]; return m; }
+NI float nm_fmax(const float* a, int n) { float m = a[0]; for (int i = 1; i < n; i++) if (a[i] > m) m = a[i]; return m; }   // NaN order: only with the switch
+NI int nm_max_other(const int32_t* a, const int32_t* b, int n) { int m = a[0]; for (int i = 1; i < n; i++) if (a[i] > m) m = b[i]; return m; }
+NI int nm_argmax(const int32_t* a, int n) { int m = a[0], k = 0; for (int i = 1; i < n; i++) if (a[i] > m) { m = a[i]; k = i; } return k + m; }
 NI void nm_cond_store(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) if (a[i] > 0) d[i] = a[i]; }
 NI void nm_cond_load(int32_t* d, const int32_t* a, const int32_t* b, int n) { for (int i = 0; i < n; i++) d[i] = a[i] > 0 ? b[i] : 0; }   // b[i] may not be readable
 NI void nm_div(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] / 3; }
@@ -99,7 +102,7 @@ static void reset(void) {
 int main(void) {
     static uint32_t hist[256]; static uint8_t ix[N]; static char ca[N], cb[N]; static int64_t qa[N], qb[N];
     for (int i = 0; i < N; i++) { ix[i] = (uint8_t)(rnd() % N); ca[i] = (char)rnd(); qa[i] = (int64_t)rnd() * rnd() - 5; }
-    T("stride2", nm_stride2(gc, ga, N)); T("down", nm_down(gc, ga, N)); T("le", nm_le(gc, ga, N)); T("ne", nm_ne(gc, ga, N));
+    T("stride2", nm_stride2(gc, ga, N)); T("down", nm_down(gc, ga, N)); T("cond_inv", nm_cond_inv(gc, ga, gb, N)); T("ne", nm_ne(gc, ga, N));
     T("call", nm_call(gc, ga, N)); T("call_bound", nm_call_bound(gc, ga, 100)); T("volatile", nm_volatile(gc, N));
     T("volatile_td", nm_volatile_td(gc, gv, N)); T("volatile_n", nm_volatile_n(gc, ga, N)); T("break", r_ = nm_break(ga, N));
     T("return", r_ = nm_return(ga, N)); T("counter_mod", nm_counter_mod(gc, ga, N)); T("indirect", nm_indirect(gc, ga, ix, N));
@@ -111,7 +114,7 @@ int main(void) {
     T("addr_acc", r_ = nm_addr_acc(ga, N)); T("acc_used", r_ = nm_acc_used(ga, N)); T("acc_mul", r_ = nm_acc_mul(ga, N));
     T("acc_mixed", r_ = nm_acc_mixed(ga, N)); T("hash", r_ = nm_hash((uint32_t*)ga, N));
     T("fp_sum", { float f = nm_fp_sum(gf, N); memcpy(&r_, &f, 4); }); T("fp_dot", { double f = nm_fp_dot(gf, gg, N); memcpy(&r_, &f, 8); });
-    T("max", r_ = nm_max(ga, N)); T("cond_store", nm_cond_store(gc, ga, N)); T("cond_load", nm_cond_load(gc, ga, gb, N));
+    T("max64", r_ = nm_max64(qa, N)); T("fmax", { float f = nm_fmax(gf, N); memcpy(&r_, &f, 4); }); T("max_other", r_ = nm_max_other(ga, gb, N)); T("argmax", r_ = nm_argmax(ga, N)); T("cond_store", nm_cond_store(gc, ga, N)); T("cond_load", nm_cond_load(gc, ga, gb, N));
     T("div", nm_div(gc, ga, N)); T("mod", nm_mod(gc, ga, N)); T("iota", nm_iota(gc, N)); T("not", nm_not(gc, ga, N));
     T("cmp_value", nm_cmp_value(gc, ga, N)); T("struct", nm_struct(gs, N)); T("ptr_walk", nm_ptr_walk(gc, ga, N));
     T("short_ctr", nm_short_ctr(gc, ga, N)); T("char_plain", { nm_char_plain(cb, ca, N); r_ = (long)h64(cb, N); });

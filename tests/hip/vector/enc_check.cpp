@@ -23,6 +23,7 @@ int main(int argc, char** argv) {
     static const uint8_t regs[][3] = {{0, 1, 2}, {9, 3, 4}, {5, 10, 6}, {7, 1, 11}, {15, 14, 13}, {8, 8, 8}};
     static const uint8_t bases[] = {0, 3, 4, 5, 12, 13, 9};
     static const int32_t disps[] = {0, 8, -128, 127, 128, -4096};
+    unsigned slot = 0;
     for (uint32_t k = 0; k < VI_COUNT; k++) {
         const uint32_t in = vec_insn_info(k), form = VX_FORM(in);
         const char* nm = vec_insn_name(k);
@@ -39,7 +40,12 @@ int main(int argc, char** argv) {
                     for (uint8_t base : bases) for (int32_t disp : disps) {
                         Buf b;
                         const uint32_t imm = (VX_FLAGS(in) & VXF_IS4) ? 0x30u : 1u;
-                        vec_encode(b, r[0], base, disp, vec_mk_aux(k, l, r[1], r[2], imm, mem != 0));
+                        uint32_t aux = vec_mk_aux(k, l, r[1], r[2], imm, mem != 0);
+                        // every third memory operand also gets an index register (never RSP) and a scale
+                        static const uint8_t idxs[] = {1, 9, 5, 13, 0, 15};
+                        if (mem && (slot % 3) == 1) aux = (aux & ~(15u << 24)) | VX_IDX | ((uint32_t)idxs[(slot / 3) % 6] << 24) | ((uint32_t)(slot % 4) << 29);
+                        slot++;
+                        vec_encode(b, r[0], base, disp, aux);
                         const size_t n = b.b.size();
                         if (n > 15) { fprintf(stderr, "too long: %s\n", vec_insn_name(k)); return 1; }
                         while (b.b.size() < 16) b.b.push_back(0x90);

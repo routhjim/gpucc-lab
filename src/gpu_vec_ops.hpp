@@ -15,6 +15,8 @@
 //   r2    = base GPR of the memory operand (when VX_MEM is set), else 0
 //   imm   = displacement of the memory operand
 //   aux   = insn | s1 << 8 | L << 12 | mem << 13 | imm8 << 16 | s2 << 24
+//           with a memory operand s2 is free; the optimizer may then put an index register there:
+//           aux |= VX_IDX | index << 24 | scale << 29, for [base + index * 2^scale + disp]
 // Operand roles by form (reg / vvvv / rm are the fields of the VEX encoding):
 //   VF_RVM   d = op(s1, s2 or memory)             reg = d,  vvvv = s1, rm = s2 | mem
 //   VF_RM    d = op(s2 or memory)                 reg = d,             rm = s2 | mem
@@ -197,8 +199,12 @@ enum VecInsn : uint8_t {
     // Pseudo instructions of the builtin (never in the IR):
     //   VI_BCAST  d = every lane set to the scalar `expr` converted to element kind imm (VK_*); L = width
     //   VI_OUT    the builtin's value: lane 0 of s1 as a scalar of element kind imm
+    //   VI_COPY   two expressions follow, dst and src: copy imm bytes (16, 32, 48 or 64) with 16-byte
+    //             moves, all loads before all stores (so correct for overlapping ranges too); the
+    //             builtin's value is dst
     VI_BCAST = 250,
-    VI_OUT   = 251
+    VI_OUT   = 251,
+    VI_COPY  = 252
 };
 // element kinds of VI_BCAST / VI_OUT
 enum VecKind : uint8_t { VK_F32 = 0, VK_F64, VK_I8, VK_U8, VK_I16, VK_U16, VK_I32, VK_U32, VK_I64, VK_U64 };
@@ -223,6 +229,8 @@ GPUCC_VEC_HD inline uint32_t vec_insn_info(uint32_t k) {
 #define VX_OPC(i)   (((i) >> 16) & 0xFFu)
 
 #define VX_MEM 0x2000u
+#define VX_IDX 0x10000000u
+#define VX_AUX_SCALE(a) (((a) >> 29) & 3u)
 GPUCC_VEC_HD inline uint32_t vec_mk_aux(uint32_t insn, uint32_t l, uint32_t s1, uint32_t s2, uint32_t imm8, bool mem) {
     return (insn & 0xFFu) | ((s1 & 15u) << 8) | ((l & 1u) << 12) | (mem ? VX_MEM : 0u) | ((imm8 & 0xFFu) << 16) | ((s2 & 15u) << 24);
 }
@@ -241,6 +249,7 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
     const uint32_t s1 = VX_AUX_S1(aux), s2 = VX_AUX_S2(aux), fl = VX_FLAGS(in);
     const bool mem = (aux & VX_MEM) != 0u;
     if (mem) r.guse |= 1u << (base & 15u);
+    if (mem && (aux & VX_IDX)) r.guse |= 1u << s2;
     switch (VX_FORM(in)) {
         case VF_RVM: r.xdef = 1u << d; r.xuse = 1u << s1; if (!mem) r.xuse |= 1u << s2; r.load = mem; break;
         case VF_RM:  r.xdef = 1u << d; if (!mem) r.xuse |= 1u << s2; r.load = mem; break;
@@ -272,13 +281,15 @@ GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t dis
         case VF_XG:  reg = s1; rm = d; break;
         default: break;
     }
-    const uint32_t R = (reg >> 3) & 1u, B = (rm >> 3) & 1u, W = VX_W(in), L = VX_AUX_L(aux), pp = VX_PP(in), map = VX_MAP(in);
-    if (!B && !W && map == 1u) {
+    const bool idx = mem && (aux & VX_IDX) != 0u;
+    const uint32_t R = (reg >> 3) & 1u, B = (rm >> 3) & 1u, X = idx ? ((s2 >> 3) & 1u) : 0u;
+    const uint32_t W = VX_W(in), L = VX_AUX_L(aux), pp = VX_PP(in), map = VX_MAP(in);
+    if (!B && !X && !W && map == 1u) {
         a.emit8(0xC5);
         a.emit8((uint8_t)(((R ^ 1u) << 7) | ((~vvvv & 15u) << 3) | (L << 2) | pp));
     } else {
         a.emit8(0xC4);
-        a.emit8((uint8_t)(((R ^ 1u) << 7) | (1u << 6) | ((B ^ 1u) << 5) | map));
+        a.emit8((uint8_t)(((R ^ 1u) << 7) | ((X ^ 1u) << 6) | ((B ^ 1u) << 5) | map));
         a.emit8((uint8_t)((W << 7) | ((~vvvv & 15u) << 3) | (L << 2) | pp));
     }
     a.emit8((uint8_t)VX_OPC(in));
@@ -288,8 +299,13 @@ GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t dis
     } else {
         const uint32_t b3 = rm & 7u;
         const uint32_t mod = (disp == 0 && b3 != 5u) ? 0u : (disp >= -128 && disp <= 127) ? 1u : 2u;
-        a.emit8((uint8_t)((mod << 6) | ((reg & 7u) << 3) | b3));
-        if (b3 == 4u) a.emit8(0x24);
+        if (idx) {   // [base + index * 2^scale + disp]: always a SIB byte (the index is never RSP)
+            a.emit8((uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u));
+            a.emit8((uint8_t)((VX_AUX_SCALE(aux) << 6) | ((s2 & 7u) << 3) | b3));
+        } else {
+            a.emit8((uint8_t)((mod << 6) | ((reg & 7u) << 3) | b3));
+            if (b3 == 4u) a.emit8(0x24);
+        }
         if (mod == 1u) a.emit8((uint8_t)(int8_t)disp);
         else if (mod == 2u) {
             a.emit8((uint8_t)disp); a.emit8((uint8_t)(disp >> 8)); a.emit8((uint8_t)(disp >> 16)); a.emit8((uint8_t)(disp >> 24));

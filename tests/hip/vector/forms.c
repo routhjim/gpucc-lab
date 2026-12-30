@@ -98,7 +98,15 @@ RED(cnt_ne, int, int32_t, int32_t, 0, if (a[i] != b[i]) s++)
 RED(csum_i32, int32_t, int32_t, int32_t, 0, if (a[i] > 0) s += a[i])
 RED(csub_i32, int32_t, int32_t, int32_t, 0, if (a[i] < b[i]) { s -= a[i] * 2; })
 RED(sum_u8acc, uint8_t, uint8_t, uint8_t, 0, s += a[i])
-#define REDS(X) X(sum_i32, int32_t, int32_t) X(sum_u32, uint32_t, uint32_t) X(sum_i64, int64_t, int64_t) X(sum_u64, uint64_t, uint64_t) \
+RED(max_i32, int32_t, int32_t, int32_t, -100, if (a[i] > s) s = a[i])
+RED(min_i32, int, int32_t, int32_t, 7, if (a[i] + b[i] < s) s = a[i] + b[i])
+RED(max_u32, uint32_t, uint32_t, uint32_t, 5, if (s <= a[i]) s = a[i])
+RED(min_u32, unsigned, uint32_t, uint32_t, 0x7fffffffu, if (s > (a[i] ^ b[i])) s = a[i] ^ b[i])
+RED(max_u8, int, uint8_t, uint8_t, -1, if (a[i] >= s) s = a[i])
+RED(min_u8acc, uint8_t, uint8_t, uint8_t, 200, if (a[i] < s) s = a[i])
+RED(max_i16, int32_t, int16_t, int16_t, 0, if (a[i] * b[i] > s) s = (a[i] * b[i]))
+#define REDS(X) X(max_i32, int32_t, int32_t) X(min_i32, int32_t, int32_t) X(max_u32, uint32_t, uint32_t) X(min_u32, uint32_t, uint32_t) \
+    X(max_u8, uint8_t, uint8_t) X(min_u8acc, uint8_t, uint8_t) X(max_i16, int16_t, int16_t) X(sum_i32, int32_t, int32_t) X(sum_u32, uint32_t, uint32_t) X(sum_i64, int64_t, int64_t) X(sum_u64, uint64_t, uint64_t) \
     X(wsum_u32, uint32_t, uint32_t) X(wsum_i32, int32_t, int32_t) X(wsum_u8, uint8_t, uint8_t) X(wsum_i16, int16_t, int16_t) \
     X(wsum_u8q, uint8_t, uint8_t) X(dot_i32, int32_t, int32_t) X(dot_wide, int32_t, int32_t) X(dot_uwide, uint32_t, uint32_t) \
     X(sub_i32, int32_t, int32_t) X(or_u32, uint32_t, uint32_t) X(xor_u64, uint64_t, uint64_t) X(and_u32, uint32_t, uint32_t) \
@@ -160,6 +168,16 @@ NI u64 two_acc(const int32_t* a, const int32_t* b, int n) {
     for (int i = 0; i < n; i++) { s += a[i]; if (b[i] > a[i]) c++; }
     return (u64)s * 31 + (u64)c;
 }
+// an element with invariant subscripts is read once before the loop, unless a store of the loop may hit it
+NI void inv_elem(int32_t* d, const int32_t* a, const int32_t* k, int n) { for (int i = 0; i < n; i++) d[i] = a[i] * k[2] + k[0]; }
+NI void inv_elem_f(float* d, const float* a, int n) { for (int i = 0; i < n; i++) d[i] = d[i] * a[1] - a[i]; }
+NI void gemm_row(int nk, int nj, double C[4][100], double A[4][100], double B[100][100], double alpha) {
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < nk; k++)
+            for (int j = 0; j < nj; j++) C[i][j] += alpha * A[i][k] * B[k][j];
+}
+NI long le_bound(int32_t* d, const int32_t* a, int n) { int i; for (i = 0; i <= n - 1; i++) d[i] = a[i] + 1; return i; }
+NI long le_bound_u(int32_t* d, const int32_t* a, unsigned n) { unsigned i; for (i = 1; i <= n; i++) d[i - 1] = a[i] - a[i - 1]; return i; }
 // signed overflow and unsigned wrap: large values everywhere
 NI u64 wrap_u32(const uint32_t* a, int n) { uint32_t s = 0xfffffff0u; for (int i = 0; i < n; i++) s += a[i] * 0x9e3779b9u; return s; }
 NI void wrap_i32(int32_t* d, const uint32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = (int32_t)(a[i] * 3u + 0x7fffffffu); }
@@ -169,12 +187,14 @@ static uint32_t rnd(void) { rs = rs * 1664525u + 1013904223u; return rs >> 3; }
 static u64 H(u64 h, const void* p, size_t n) { const unsigned char* c = p; for (size_t i = 0; i < n; i++) h = (h ^ c[i]) * 1099511628211ull; return h; }
 
 #define CAP 1100
-static union { double d; unsigned char c[(CAP + 16) * 8]; } A, B, D, E;   // 8-byte aligned storage
+static union { double d; unsigned char c[(CAP + 16) * 8]; } A, B, D;   // 8-byte aligned storage
+static union { double d; unsigned char c[100 * 100 * 8]; } E;
 static const int NS[] = {0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 1000};
 
 static void fill(int kind) {
     // kind 0: any bits; 1: small values (floating-point friendly); 2: values near the int limits
     for (size_t i = 0; i < sizeof A.c; i++) { A.c[i] = (unsigned char)rnd(); B.c[i] = (unsigned char)rnd(); D.c[i] = (unsigned char)rnd(); E.c[i] = (unsigned char)rnd(); }
+    for (size_t i = 0; i < 100 * 100; i++) ((double*)E.c)[i] = (double)((int)(rnd() % 2001) - 1000) / 16;
     (void)kind;
 }
 #define FILLT(T, P) do { T* q_ = (T*)(P).c; for (int i_ = 0; i_ < CAP + 8; i_++) { uint32_t r_ = rnd(); \
@@ -236,6 +256,15 @@ int main(void) {
     OTHERT("ctr_after", int32_t, r_ = ctr_after((int32_t*)D.c + off, (int32_t*)A.c, n), D)
     OTHERT("ctr_mixed", int32_t, r_ = ctr_mixed((int32_t*)D.c, (int32_t*)A.c + off, n + off), D)
     OTHERT("two_acc", int32_t, r_ = (long)two_acc((int32_t*)A.c + off, (int32_t*)B.c, n), D)
+    OTHERT("inv_elem", int32_t, inv_elem((int32_t*)D.c + off, (int32_t*)A.c, (int32_t*)B.c, n), D)
+    OTHERT("inv_elem_in", int32_t, inv_elem((int32_t*)D.c, (int32_t*)A.c, (int32_t*)D.c + 5 * off, n), D)      // k[0], k[2] inside the destination
+    OTHERT("inv_elem_end", int32_t, inv_elem((int32_t*)D.c + 3, (int32_t*)A.c, (int32_t*)D.c + n + off, n), D)  // just past / at its end
+    OTHERT("inv_elem_f", float, inv_elem_f((float*)D.c + off, (float*)A.c, n), D)
+    OTHERT("inv_elem_fs", float, inv_elem_f((float*)D.c + off, (float*)D.c, n), D)                             // a[1] is d[1 - off]
+    OTHERT("gemm_row", double, gemm_row(1 + n % 7, 1 + n % 99, (void*)D.c, (void*)A.c, (void*)(E.c), 1.5), D)
+    OTHERT("gemm_row_al", double, gemm_row(1 + n % 3, 1 + n % 50, (void*)D.c, (void*)D.c, (void*)(E.c), 1.5), D)   // A is C
+    OTHERT("le_bound", int32_t, r_ = le_bound((int32_t*)D.c + off, (int32_t*)A.c, n), D)
+    OTHERT("le_bound_u", int32_t, r_ = le_bound_u((int32_t*)D.c + off, (int32_t*)A.c, (unsigned)n), D)
     OTHERT("wrap_u32", uint32_t, { fill(0); r_ = (long)wrap_u32((uint32_t*)A.c + off, n); }, D)
     OTHERT("wrap_i32", uint32_t, { fill(0); wrap_i32((int32_t*)D.c + off, (uint32_t*)A.c, n); }, D)
     return 0;

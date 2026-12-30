@@ -3715,7 +3715,7 @@ struct FuncCompilerT {
         }
         const bool has_expr = !bad && cur.match(TK_COMMA);
         if (bad || d > 15u || s1 > 15u || s2 > 15u || l > 1u || imm > 255u ||
-            (insn != VI_BCAST && insn != VI_OUT && vec_insn_info(insn) == 0u)) {
+            (insn != VI_BCAST && insn != VI_OUT && insn != VI_COPY && vec_insn_info(insn) == 0u)) {
             int pd = 0;   // malformed: skip to the closing parenthesis and trap if ever executed
             while (cur.pos < cur.end) {
                 uint8_t tk = cur.kind();
@@ -3745,6 +3745,32 @@ struct FuncCompilerT {
                 a.vec_insn(bi, l, (uint8_t)d, 0, (uint8_t)d, 0, false, 0, 0);
             }
             return {TID_VOID, false, 0, 0};
+        }
+        if (insn == VI_COPY) {
+            // a constant-size memcpy / memmove of 16..64 bytes: XMM0..3 hold the data in between
+            if (!has_expr || (imm != 16u && imm != 32u && imm != 48u && imm != 64u)) {
+                int pd = 0;
+                while (cur.pos < cur.end) {
+                    uint8_t tk = cur.kind();
+                    if (tk == TK_LPAREN) pd++;
+                    else if (tk == TK_RPAREN) { if (pd == 0) break; pd--; }
+                    cur.pos++;
+                }
+                cur.match(TK_RPAREN);
+                a.ud2();
+                return {TID_VOID, false, 0, 0};
+            }
+            gen_assign(depth + 1);                  // RAX = dst
+            a.push(RAX);
+            cur.match(TK_COMMA);
+            gen_assign(depth + 1);                  // RAX = src
+            cur.match(TK_RPAREN);
+            a.pop(RCX);
+            const uint32_t nx = imm / 16u;
+            for (uint32_t x = 0; x < nx; x++) a.vec_insn(VI_VMOVDQU_LD, 0, (uint8_t)x, 0, 0, 0, true, RAX, (int32_t)(x * 16u));
+            for (uint32_t x = 0; x < nx; x++) a.vec_insn(VI_VMOVDQU_ST, 0, 0, (uint8_t)x, 0, 0, true, RCX, (int32_t)(x * 16u));
+            a.mov_rr64(RAX, RCX);
+            return {TID_VOIDPTR, false, 0, 0};
         }
         if (insn == VI_OUT) {
             if (has_expr) gen_assign(depth + 1);
