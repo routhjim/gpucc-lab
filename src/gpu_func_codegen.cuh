@@ -1963,6 +1963,28 @@ struct FuncCompilerT {
             }
         }
 
+        // `(&sym)->field...` and `(ptr)->field...` (the kernel's static_branch_likely(&key) passes
+        // `&(&key)->key`): continue at the identifier; the `) ->` after it then reads as a `.`.
+        uint32_t arrow_at = UINT32_MAX;     // position of that `->`
+        bool arrow_amp = false;             // the parenthesized operand was `&sym`
+        if (p + 3 < e && cur.kinds[p] == TK_LPAREN) {
+            uint32_t q = p + 1;
+            while (q < e && cur.kinds[q] == TK_LPAREN) q++;
+            uint32_t depth_p = q - p;
+            bool amp = (q < e && cur.kinds[q] == TK_AMP);
+            uint32_t id = amp ? q + 1 : q;
+            if (id < e && cur.kinds[id] == TK_IDENT) {
+                uint32_t r = id + 1, got = 0;
+                while (r < e && cur.kinds[r] == TK_RPAREN && got < depth_p) { r++; got++; }
+                if (got == depth_p && r + 1 < e && cur.kinds[r] == TK_ARROW && cur.kinds[r + 1] == TK_IDENT) {
+                    arrow_at = r; arrow_amp = amp; p = id;
+                }
+            }
+        }
+        if (arrow_at == UINT32_MAX && p + 2 < e && cur.kinds[p] == TK_IDENT && cur.kinds[p + 1] == TK_ARROW && cur.kinds[p + 2] == TK_IDENT) {
+            arrow_at = p + 1;               // `ptr->field` with a local pointer whose target is known
+        }
+
         if (p < e && cur.kinds[p] == TK_IDENT) {
             uint64_t h = cur.vals[p];
             const char* nm = cur.src + cur.offs[p];
@@ -1984,12 +2006,22 @@ struct FuncCompilerT {
             } else {
                 sid = tu_find_sym(*env, cur.src, env->sym_hash, h, nm, nl);
             }
+            // `(x)->f` needs x to be a pointer whose target is known: `&sym`, or a local known to hold one.
+            if (arrow_at != UINT32_MAX && !arrow_amp && !from_known_ptr) return false;
             if (sid >= 0 && (env->syms[sid].kind == SYM_VAR || env->syms[sid].kind == SYM_FUNC)) {
                 uint32_t ctid = env->syms[sid].type_id;
                 p++;
+                if (arrow_at != UINT32_MAX) {
+                    p = arrow_at;
+                    // through a known pointer the field belongs to the pointed-to type
+                    if (!arrow_amp && li >= 0) {
+                        uint32_t ltid = sc->locals[li].type_id;
+                        if (ltid < env->max_types && env->types[ltid].kind == TY_PTR) ctid = env->types[ltid].base;
+                    }
+                }
                 // Follow `.field` and `[const_idx]`!
                 while (p < e) {
-                    if (cur.kinds[p] == TK_DOT && p + 1 < e && cur.kinds[p + 1] == TK_IDENT) {
+                    if ((cur.kinds[p] == TK_DOT || p == arrow_at) && p + 1 < e && cur.kinds[p + 1] == TK_IDENT) {
                         FieldRec f{}; uint32_t ex = 0;
                         if (tu_find_field(*env, cur.src, ctid, cur.vals[p + 1], cur.src + cur.offs[p + 1], cur.lens[p + 1], f, ex)) {
                             out_add += (int64_t)(f.offset + ex);

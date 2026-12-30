@@ -4873,6 +4873,8 @@ __device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env) {
     if (cur.kind() != TK_LBRACE) return 1;
     uint32_t end_brace = (cur.ts->d_match[cur.pos] != UINT32_MAX) ? cur.ts->d_match[cur.pos] : cur.end;
     cur.pos++;
+    // `T a[] = { };` has no elements (GNU C): sizeof a is 0. (The kernel registers tables by ARRAY_SIZE.)
+    if (cur.pos >= end_brace) return 0;
     uint32_t max_idx = 0, idx = 0;
     while (cur.pos < end_brace) {
         if (cur.kind() == TK_LBRACK) {
@@ -6417,6 +6419,7 @@ static __device__ __noinline__ void warp_exec_count_flat_array(
     if (lane == 0) {
         uint8_t last_k = __ldg(kinds + rbrace - 1u);
         uint32_t cnt = commas + ((last_k == TK_COMMA) ? 0u : 1u);
+        if (last_k == TK_LBRACE) ok = 0u;   // `{ }`: let count_init_array_len answer (0 elements)
         ws.out_ok    = ok;
         ws.out_count = cnt ? cnt : 1u;
     }
