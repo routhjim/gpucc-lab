@@ -76,6 +76,9 @@ struct FuncProf {
     uint32_t cnt_inl1;
     uint32_t cnt_inl4;
     uint32_t toks_inl;
+    uint32_t inl5[8];       // class 5 call sites: [0] inlined, [1] tokens inlined, then rejected by
+                            // [2] arity, [3] IR room, [4] budget, [5] nesting depth, [6] callee already being inlined,
+                            // [7] body over the cold-code limit at a call site outside any loop
     uint32_t cnt_asm;
     uint32_t cnt_assign_rw;
     uint32_t cnt_decl;
@@ -308,6 +311,10 @@ struct FuncCompilerT {
     uint32_t     inline_depth;
     uint32_t     vis_local_base; // first local / local typedef visible to name lookup: the caller's are hidden
     uint32_t     vis_ltd_base;   //   while an inlined body is generated (its names mean its own locals or globals)
+    bool         inl5_chunk;     // generating one chunk of a split function
+    uint32_t     inl5_cap;       // most callee body tokens this function may absorb
+    uint32_t     inl5_toks;      // callee body tokens this function has absorbed (class 5 budget)
+    int32_t      inl_active[INL5_MAX_DEPTH]; // callee symbols of the inlined bodies being generated
     uint32_t     inline_seq;     // monotonic unique ID per inlined helper call (disambiguates C labels in asm goto!)
     uint32_t     cur_inline_id;  // 0 = top-level function, >0 = active inlined helper instance
     uint32_t     fn_local_base;  // local base of current function / inlined helper (for return cleanups)
@@ -347,6 +354,13 @@ struct FuncCompilerT {
     }
     __device__ __forceinline__ void bump_const_memo() {
         const_memo_epoch++;
+    }
+    // Is the code being generated inside a loop of this function (or of a body inlined into it)? A chunk of a
+    // function split for parallel parsing counts as inside one: those are the arms of interpreter-style loops.
+    __device__ inline bool inl5_in_loop() const {
+        if (inl5_chunk) return true;
+        for (uint32_t i = 0; i < loop_depth && i < FC_MAX_LOOPS; i++) if (!sc->loops[i].is_switch) return true;
+        return false;
     }
     // The value a scalar local of type `tid` holds after `v` is stored to it (truncated / extended to the type).
     // False for types whose locals are not tracked as known constants (floating point, aggregates, 128-bit).
@@ -2116,10 +2130,31 @@ struct FuncCompilerT {
                         }
                     }
                 }
-                // Small plain helpers (class 5): only with matching arity and room in the IR buffer.
-                if (!do_inline && hs.is_inline_asm == 5 && nargs == (int)nparams && nparams <= 8u &&
-                    a.pos + need_ir + 256u < a.cap) {
-                    do_inline = true;
+                // Plain helpers (class 5): matching arity, room in the IR buffer, and within this function's
+                // budget of absorbed callee tokens. Small bodies get a little more of the budget than large ones
+                // so that leaf accessors still inline after a large body was taken. A callee that is already
+                // being inlined further up (mutual recursion) is called instead.
+                if (!do_inline && hs.is_inline_asm == 5) {
+                    const uint32_t budget = inl5_cap;
+                    const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
+                    int rej = -1;
+                    if (nargs != (int)nparams || nparams > 8u) rej = 2;
+                    else if (a.pos + need_ir + 256u >= a.cap) rej = 3;
+                    else if (inl5_toks + callee_toks > lim) rej = 4;
+                    else if (callee_toks > inl5_cold_toks(env->compile_flags) && !inl5_in_loop()) rej = 7;
+                    else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
+                    else {
+                        for (uint32_t i = 0; i < inline_depth && i < INL5_MAX_DEPTH; i++) {
+                            if (inl_active[i] == direct_sym) { rej = 6; break; }
+                        }
+                    }
+                    if (rej < 0) {
+                        do_inline = true;
+                        inl5_toks += callee_toks;
+                        if (prof) { prof->inl5[0]++; prof->inl5[1] += callee_toks; }
+                    } else if (prof) {
+                        prof->inl5[rej]++;
+                    }
                 }
                 if (!do_inline) {
                     cur.pos = save_call_pos;
@@ -2128,7 +2163,7 @@ struct FuncCompilerT {
                 uint64_t pt_inl0 = (prof && inline_depth == 0) ? clock64() : 0ULL;
                 if (prof) {
                     if (hs.is_inline_asm == 1) prof->cnt_inl1++;
-                    else prof->cnt_inl4++;
+                    else if (hs.is_inline_asm == 4) prof->cnt_inl4++;
                     prof->toks_inl += callee_toks;
                 }
                 uint8_t  pknown[16];
@@ -2204,6 +2239,7 @@ struct FuncCompilerT {
                         sret_rbp_off = sret_ptr_slot;
                     }
                 }
+                if (inline_depth < INL5_MAX_DEPTH) inl_active[inline_depth] = direct_sym;
                 inline_depth++;
 
                 if (callee_in_pch && pch_ts) {
@@ -2382,7 +2418,7 @@ struct FuncCompilerT {
             if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms &&
                 direct_sym != (int32_t)func_sym_id &&
                 (env->syms[direct_sym].is_inline_asm == 1 || env->syms[direct_sym].is_inline_asm == 4 ||
-                 (env->syms[direct_sym].is_inline_asm == 5 && inline_depth < 3)) &&
+                 (env->syms[direct_sym].is_inline_asm == 5 && depth < 72)) &&
                 inline_depth < 8 && depth < 112) {
                 ExprVal inl_res{};
                 if (try_gen_call_inline(direct_sym, depth, inl_res)) return inl_res;
@@ -8365,6 +8401,9 @@ struct FuncCompilerT {
         static_seq = 0;
         asm_seq = 0;
         inline_depth = 0;
+        inl5_toks = 0;
+        inl5_cap = inl5_fn_budget(env->compile_flags, (cur.end > cur.pos) ? (cur.end - cur.pos) : 0u);
+        inl5_chunk = false;
         vis_local_base = vis_ltd_base = 0;
         inline_seq = 0;
         cur_inline_id = 0;
@@ -8604,6 +8643,9 @@ struct FuncCompilerT {
         asm_seq               = (res.chunk_idx + 1u) * 10000u;
         inline_seq            = (res.chunk_idx + 1u) * 10000u;
         inline_depth          = 0;
+        inl5_toks             = 0;
+        inl5_cap              = inl5_fn_budget(env->compile_flags, (cur.end > cur.pos) ? (cur.end - cur.pos) : 0u);
+        inl5_chunk            = true;
         vis_local_base = vis_ltd_base = 0;
         cur_inline_id         = 0;
         fn_local_base         = 0;

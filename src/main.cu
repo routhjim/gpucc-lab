@@ -61,6 +61,15 @@ static std::string resolve_builtin_inc() {
     return "include";
 }
 
+// An inlining limit from the environment, packed into its 8-bit compile_flags field (0 = keep the default).
+static inline uint32_t inl_tune_bits(const char* name, uint32_t unit, uint32_t shift) {
+    const char* e = getenv(name);
+    if (!e) return 0u;
+    long v = atol(e);
+    uint32_t q = (v <= 0) ? 1u : (uint32_t)((v + unit - 1) / unit);
+    return ((q > 255u) ? 255u : q) << shift;
+}
+
 struct CliOpts {
     std::vector<std::string> inputs;
     std::vector<std::string> link_inputs;
@@ -81,7 +90,14 @@ struct CliOpts {
     bool show_help = false;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
-    uint32_t compile_flags = (getenv("GPUCC_INLINE_SMALL") && getenv("GPUCC_INLINE_SMALL")[0] == '0') ? (uint32_t)CF_NONE : (uint32_t)CF_INLINE_SMALL;
+    // GPUCC_INLINE_MAX_TOKS (largest callee body, tokens), GPUCC_INLINE_COLD_TOKS (largest body inlined outside
+    // loops), GPUCC_INLINE_BUDGET (callee tokens one function may absorb) override the built-in limits;
+    // GPUCC_INLINE_LOOPS=1 also inlines larger bodies that contain loops.
+    uint32_t compile_flags = ((getenv("GPUCC_INLINE_SMALL") && getenv("GPUCC_INLINE_SMALL")[0] == '0') ? (uint32_t)CF_NONE : (uint32_t)CF_INLINE_SMALL)
+        | ((getenv("GPUCC_INLINE_LOOPS") && getenv("GPUCC_INLINE_LOOPS")[0] == '1') ? (uint32_t)CF_INLINE_LOOPS : 0u)
+        | (inl_tune_bits("GPUCC_INLINE_GROWTH", 1u, 0u) > 7u ? 7u << CF_INL_GROWTH_SHIFT : inl_tune_bits("GPUCC_INLINE_GROWTH", 1u, CF_INL_GROWTH_SHIFT))
+        | inl_tune_bits("GPUCC_INLINE_COLD_TOKS", 8u, CF_INL_COLD_SHIFT)
+        | inl_tune_bits("GPUCC_INLINE_MAX_TOKS", 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits("GPUCC_INLINE_BUDGET", 256u, CF_INL_BUDGET_SHIFT);
 };
 
 static inline std::string fast_stem(const std::string& p) {

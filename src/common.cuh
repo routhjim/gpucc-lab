@@ -86,7 +86,69 @@ enum CompileFlags : uint32_t {
     CF_KERNEL_MODEL  = 1u << 0, // -mcmodel=kernel / -fno-PIE: direct RIP-rel PC32 (no GOTPCREL)
     CF_NO_SSE        = 1u << 1, // -mno-sse / -mno-sse2: never save XMM regs in variadic prologues!
     CF_UNSIGNED_CHAR = 1u << 2, // -funsigned-char: plain `char` is unsigned
-    CF_INLINE_SMALL  = 1u << 3, // inline small plain `static inline` helpers at their call sites (is_inline_asm == 5)
+    CF_INLINE_SMALL  = 1u << 3, // inline plain static helpers at their call sites (is_inline_asm == 5)
+    CF_INLINE_LOOPS  = 1u << 4, // also inline helpers over INL5_SMALL_TOKS tokens that contain a loop (GPUCC_INLINE_LOOPS=1)
+    // Tuning fields for CF_INLINE_SMALL (0 = built-in default; set by GPUCC_INLINE_MAX_TOKS / GPUCC_INLINE_BUDGET):
+    CF_INL_GROWTH_SHIFT = 5,    // 3 bits: per-function budget = INL5_REL_BASE + this * (the function's own tokens)
+    CF_INL_COLD_SHIFT   = 8,    // 8 bits: largest callee body inlined at a call site outside any loop, in units of 8 tokens
+    CF_INL_MAXTOK_SHIFT = 16,   // 8 bits: largest callee body that may be inlined, in units of 32 tokens
+    CF_INL_BUDGET_SHIFT = 24,   // 8 bits: callee tokens one function may absorb, in units of 256 tokens
+};
+
+// Inlining limits (class 5). A callee body of at most INL5_SMALL_TOKS tokens is "small".
+static constexpr uint32_t INL5_SMALL_TOKS    = 96u;
+static constexpr uint32_t INL5_DEF_MAX_TOKS  = 96u;
+static constexpr uint32_t INL5_DEF_BUDGET    = 4096u;
+static constexpr uint32_t INL5_DEF_COLD_TOKS = 96u;    // = INL5_SMALL_TOKS: no extra limit outside loops by default
+static constexpr uint32_t INL5_MAX_DEPTH     = 8u;     // nested inlined bodies
+static constexpr uint32_t INL5_REL_NUM       = 4u;     // per-function budget = min(budget, INL5_REL_BASE + INL5_REL_NUM * own tokens)
+static constexpr uint32_t INL5_REL_BASE      = 256u;
+inline __host__ __device__ uint32_t inl5_max_toks(uint32_t cf) {
+    uint32_t v = (cf >> CF_INL_MAXTOK_SHIFT) & 255u;
+    return v ? v * 32u : INL5_DEF_MAX_TOKS;
+}
+inline __host__ __device__ uint32_t inl5_budget(uint32_t cf) {
+    uint32_t v = (cf >> CF_INL_BUDGET_SHIFT) & 255u;
+    return v ? v * 256u : INL5_DEF_BUDGET;
+}
+inline __host__ __device__ uint32_t inl5_cold_toks(uint32_t cf) {
+    uint32_t v = (cf >> CF_INL_COLD_SHIFT) & 255u;
+    return v ? v * 8u : INL5_DEF_COLD_TOKS;
+}
+// Callee tokens a function (or parallel chunk) of `toks` body tokens may absorb: grows with the function, so that
+// short wrappers do not each become a copy of everything below them.
+inline __host__ __device__ uint32_t inl5_fn_budget(uint32_t cf, uint32_t toks) {
+    uint32_t b = inl5_budget(cf);
+    uint32_t g = (cf >> CF_INL_GROWTH_SHIFT) & 7u;
+    uint32_t t = toks * (g ? g : INL5_REL_NUM) + INL5_REL_BASE;
+    return (t < b) ? t : b;
+}
+// Extra IR room a function of `toks` body tokens gets for inlined callee bodies (ops).
+inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks) {
+    if (!(cf & CF_INLINE_SMALL) || (cf & CF_KERNEL_MODEL)) return 0u;
+    uint32_t t = inl5_fn_budget(cf, toks);
+    return (t + (t >> 1) + 64u) * 6u;       // 6 IR ops per token, as for the function's own tokens
+}
+// Why a called function is not an inlining candidate (GPUCC_INLINE_TRACE=1 prints these per function).
+enum InlFact : uint32_t {
+    INLF_NOT_STATIC = 1u << 0,  // external linkage
+    INLF_NO_INLINE  = 1u << 1,  // plain `static` without `inline` (informational: eligible)
+    INLF_BIG        = 1u << 2,  // body over the token limit
+    INLF_SIG        = 1u << 3,  // variadic, more than 8 parameters, or no usable type
+    INLF_ASM        = 1u << 4,
+    INLF_STATIC_LOC = 1u << 5,  // static local other than a `static const` object
+    INLF_GOTO       = 1u << 6,
+    INLF_SWITCH     = 1u << 7,  // informational: eligible
+    INLF_VA         = 1u << 8,  // va_start / va_arg / va_end / va_copy
+    INLF_ALLOCA     = 1u << 9,  // alloca, __builtin_return_address, __builtin_frame_address
+    INLF_RECURSIVE  = 1u << 10,
+    INLF_FUNC_NAME  = 1u << 11, // __func__ and friends would name the caller
+    INLF_SHAPE      = 1u << 12, // body does not start with `{` or is tiny
+    INLF_LOOP       = 1u << 13, // contains a loop (informational unless INLF_LOOP_BIG)
+    INLF_LOOP_BIG   = 1u << 14, // loop in a body over INL5_SMALL_TOKS tokens: a function of its own gets registers
+                                // for its loop variables, an inlined body mostly does not (see docs/inlining.md)
+    INLF_REJECT     = INLF_LOOP_BIG | INLF_NOT_STATIC | INLF_BIG | INLF_SIG | INLF_ASM | INLF_STATIC_LOC | INLF_GOTO |
+                      INLF_VA | INLF_ALLOCA | INLF_RECURSIVE | INLF_FUNC_NAME | INLF_SHAPE,
 };
 
 // ============================================================

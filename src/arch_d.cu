@@ -1133,7 +1133,7 @@ __global__ void k_classify_trivial(
     TokenStreamSoA pch_ts,
     FuncJob* __restrict__ d_flat_raw,
     const uint32_t* __restrict__ d_bfs_queue,
-    const uint32_t* __restrict__ d_job_alive,
+    uint32_t* __restrict__ d_job_alive,
     uint32_t bfs_alive,
     TuEnv* __restrict__ d_envs)
 {
@@ -1142,7 +1142,7 @@ __global__ void k_classify_trivial(
     uint32_t jid = d_bfs_queue[idx];
     if ((d_job_alive[jid] & 4u) == 0u) return; // NEVER directly called -> inlining/const-folding can NEVER fire!
     FuncJob& fj = d_flat_raw[jid];
-    if (!(fj.func_flags & 128u)) return;
+    if (!(fj.func_flags & 128u)) { d_job_alive[jid] |= (uint32_t)INLF_NOT_STATIC << 8; return; }
 
     TuEnv& env = d_envs[fj.tu_id];
     uint32_t sid = fj.sym_id;
@@ -1255,22 +1255,57 @@ __global__ void k_classify_trivial(
         }
     }
 
-    // 1b. `is_inline_asm == 5`: small plain `static inline` helper, inlined at its call sites.
-    // The out-of-line copy is still emitted. A trivial-constant body (class 2 below) overrides this.
-    if (is_si && (env.compile_flags & CF_INLINE_SMALL) && !(env.compile_flags & CF_KERNEL_MODEL) &&
-        tlen >= 4u && tlen <= 96u &&
-        decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
-        env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u) {
-        const uint64_t self_hash = env.syms[sid].name_hash;
-        bool ok = (__ldg(f_kind + body_s) == TK_LBRACE);
-        for (uint32_t ap = body_s; ok && ap <= body_e; ap++) {
-            uint8_t ak = __ldg(f_kind + ap);
-            if (ak == TK_ASM || ak == TK_STATIC || ak == TK_GOTO || ak == TK_SWITCH ||
-                ak == TK_BUILTIN_VA_START || ak == TK_BUILTIN_VA_ARG || ak == TK_BUILTIN_VA_END ||
-                ak == TK_BUILTIN_VA_COPY) ok = false;
-            else if (ak == TK_IDENT && __ldg(f_val + ap) == self_hash) ok = false;   // recursion
+    // 1b. `is_inline_asm == 5`: plain static helper (with or without `inline`), inlined at its call sites
+    // when the call site's budget allows (try_gen_call_inline). The out-of-line copy is still emitted and
+    // is dropped later if nothing references it. A trivial-constant body (class 2 below) overrides this.
+    if ((env.compile_flags & CF_INLINE_SMALL) && !(env.compile_flags & CF_KERNEL_MODEL)) {
+        uint32_t facts = is_si ? 0u : (uint32_t)INLF_NO_INLINE;
+        if (tlen < 4u || __ldg(f_kind + body_s) != TK_LBRACE) facts |= INLF_SHAPE;
+        if (tlen > inl5_max_toks(env.compile_flags)) facts |= INLF_BIG;
+        if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
+              env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
+        if (!(facts & (INLF_BIG | INLF_SIG | INLF_SHAPE))) {
+            constexpr uint64_t H_FUNC = decl_fnv1a_cstr("__func__");
+            constexpr uint64_t H_FN   = decl_fnv1a_cstr("__FUNCTION__");
+            constexpr uint64_t H_PFN  = decl_fnv1a_cstr("__PRETTY_FUNCTION__");
+            const uint64_t self_hash = env.syms[sid].name_hash;
+            for (uint32_t ap = body_s; ap <= body_e; ap++) {
+                uint8_t ak = __ldg(f_kind + ap);
+                if (ak == TK_ASM) facts |= INLF_ASM;
+                else if (ak == TK_THREAD) facts |= INLF_STATIC_LOC;
+                else if (ak == TK_STATIC) {
+                    // `static const T name[...] = ...` (no pointer declarator) is a read-only table: every inlined
+                    // copy of the body may have its own. Anything else static keeps state and must stay shared.
+                    bool ro = (ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_CONST);
+                    for (uint32_t q = ap + 2u; ro && q <= body_e; q++) {
+                        uint8_t qk = __ldg(f_kind + q);
+                        if (qk == TK_ASSIGN || qk == TK_SEMI) break;
+                        if (qk == TK_STAR || qk == TK_LPAREN || qk == TK_COMMA || qk == TK_VOLATILE) ro = false;
+                    }
+                    if (!ro) facts |= INLF_STATIC_LOC;
+                }
+                else if (ak == TK_FOR) facts |= INLF_LOOP;
+                else if (ak == TK_WHILE) {
+                    // `do { ... } while (0)` from a statement macro is not a loop
+                    bool once = (ap + 3u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN && __ldg(f_kind + ap + 2u) == TK_INT &&
+                                 __ldg(f_val + ap + 2u) == 0ULL && __ldg(f_kind + ap + 3u) == TK_RPAREN);
+                    if (!once) facts |= INLF_LOOP;
+                }
+                else if (ak == TK_GOTO) facts |= INLF_GOTO;
+                else if (ak == TK_SWITCH) facts |= INLF_SWITCH;
+                else if (ak == TK_BUILTIN_VA_START || ak == TK_BUILTIN_VA_ARG || ak == TK_BUILTIN_VA_END ||
+                         ak == TK_BUILTIN_VA_COPY) facts |= INLF_VA;
+                else if (ak == TK_BUILTIN_ALLOCA || ak == TK_BUILTIN_RET_ADDR || ak == TK_BUILTIN_FRAME_ADDR) facts |= INLF_ALLOCA;
+                else if (ak == TK_IDENT) {
+                    uint64_t ah = __ldg(f_val + ap);
+                    if (ah == self_hash) facts |= INLF_RECURSIVE;
+                    else if (ah == H_FUNC || ah == H_FN || ah == H_PFN) facts |= INLF_FUNC_NAME;
+                }
+            }
         }
-        if (ok) {
+        if ((facts & INLF_LOOP) && tlen > INL5_SMALL_TOKS && !(env.compile_flags & CF_INLINE_LOOPS)) facts |= INLF_LOOP_BIG;
+        d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
+        if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
             env.syms[sid].body_start = body_s | pch_body_bit;
             env.syms[sid].body_end   = body_e;
@@ -2895,6 +2930,7 @@ struct ParseTraceRec {
     uint32_t sym_id;
     uint32_t pad;
     FuncProf prof;
+    uint32_t inl5[8];   // sums of FuncProf::inl5 over all functions
 };
 
 // ============================================================
@@ -4216,7 +4252,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         FuncJob& fj = d_jobs[jid];
 
-        uint32_t est_ir = fj.tok_len * 6u + 1536u;
+        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len);
         if (est_ir > 512 * 1024u) est_ir = 512 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
         if (ir_off + est_ir > ir_arena_cap) {
@@ -4258,6 +4294,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         d_meta[jid] = {ir_off, actual_ir, 0, 0};
         fj.error_code = fc.a.overflow ? -98 : fc.err_code;
         if (d_trace) {
+            for (int q = 0; q < 8; q++) if (local_prof.inl5[q]) atomicAdd(&d_trace->inl5[q], local_prof.inl5[q]);
             uint32_t kclk = (uint32_t)((clock64() - t0) >> 10);
             if (kclk > atomicMax(&d_trace->max_kclk, kclk)) {
                 d_trace->tu_id = fj.tu_id;
@@ -4281,7 +4318,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         const FuncJob& fj = d_jobs[pd.jid];
         uint32_t c_tlen = (cr.tok_end > cr.tok_start) ? (cr.tok_end - cr.tok_start) : 1u;
-        uint32_t est_ir = c_tlen * 6u + 1536u;
+        uint32_t est_ir = c_tlen * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, c_tlen);
         if (est_ir > 256 * 1024u) est_ir = 256 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
         if (ir_off + est_ir > ir_arena_cap) {
@@ -4317,6 +4354,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         fc.compile_par_chunk(pd, cr);
 
         if (d_trace) {
+            for (int q = 0; q < 8; q++) if (local_prof.inl5[q]) atomicAdd(&d_trace->inl5[q], local_prof.inl5[q]);
             uint32_t kclk = (uint32_t)((clock64() - t0) >> 10);
             if (kclk > atomicMax(&d_trace->max_kclk, kclk)) {
                 d_trace->tu_id = fj.tu_id;
@@ -5821,6 +5859,38 @@ void gpu_run_backend_arch_d(
         }
         if (tr) CUDA_CHECK(cudaEventRecord(se_3));
 
+        // GPUCC_INLINE_TRACE=1: one line per directly called function with its inlining class and, in `facts`,
+        // the InlFact bits found by k_classify_trivial (debugging aid; slow).
+        if (bfs_alive > 0u && getenv("GPUCC_INLINE_TRACE")) {
+            std::vector<uint32_t> hq(bfs_alive), ha(raw_alloc);
+            std::vector<FuncJob> hj(raw_alloc);
+            std::vector<TuEnv> he(num_tus);
+            CUDA_CHECK(cudaMemcpy(hq.data(), d_bfs_queue, sizeof(uint32_t) * bfs_alive, cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(ha.data(), d_job_alive, sizeof(uint32_t) * raw_alloc, cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(hj.data(), d_flat_raw, sizeof(FuncJob) * raw_alloc, cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(he.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
+            for (uint32_t qi = 0; qi < bfs_alive; qi++) {
+                uint32_t jid = hq[qi];
+                if (jid >= raw_alloc || !(ha[jid] & 4u)) continue;
+                const FuncJob& fj = hj[jid];
+                if (fj.tu_id >= num_tus || fj.sym_id >= he[fj.tu_id].max_syms) continue;
+                SymRec sr{};
+                CUDA_CHECK(cudaMemcpy(&sr, he[fj.tu_id].syms + fj.sym_id, sizeof(SymRec), cudaMemcpyDeviceToHost));
+                char nm[96] = "?";
+                uint32_t nl = sr.name_len < 95 ? sr.name_len : 95;
+                const TuEnv& e1 = he[fj.tu_id];
+                const char* nsrc = (sr.name_off & 0x80000000u) ? e1.synth_names + (sr.name_off & 0x3FFFFFFFu)
+                                 : (sr.name_off & 0x40000000u) ? e1.pch_src + (sr.name_off & 0x3FFFFFFFu)
+                                 : (e1.wave_src ? e1.wave_src : ts.d_src) + sr.name_off;
+                if (nl > 0 && nsrc) {
+                    CUDA_CHECK(cudaMemcpy(nm, nsrc, nl, cudaMemcpyDeviceToHost));
+                    nm[nl] = 0;
+                }
+                fprintf(stderr, "[INLINE] tu=%u %s toks=%u class=%u facts=0x%x\n",
+                        fj.tu_id, nm, fj.tok_len, (unsigned)sr.is_inline_asm, ha[jid] >> 8);
+            }
+        }
+
         k_reach_prune_and_count<<<num_tus, 256>>>(
             d_flat_raw, d_foff, d_fcnt, num_tus, d_envs, d_job_alive, d_live_cnt);
         size_t tb_l = 0;
@@ -5905,6 +5975,9 @@ void gpu_run_backend_arch_d(
         uint32_t sum_toks = 0;
         CUDA_CHECK(cudaMemcpy(&sum_toks, d_sum_toks, sizeof(uint32_t), cudaMemcpyDeviceToHost));
         exact_ir_need  = (uint64_t)sum_toks * 6ULL + (uint64_t)total_funcs * 1536ULL + 8ULL * 1024 * 1024;
+        // room for inlined callee bodies: the sum of inl5_ir_allow() over all functions, bounded from above
+        if (inl5_ir_allow(compile_flags, 1u) != 0u)
+            exact_ir_need += (uint64_t)sum_toks * (9ULL * 7ULL) + (uint64_t)total_funcs * (9ULL * INL5_REL_BASE + 384ULL);   // growth factor <= 7
         exact_rel_need = (uint64_t)sum_toks / 2ULL + (uint64_t)total_funcs * 64ULL  + 4096ULL;
     }
     uint64_t max_ir_cap      = (gpu_dev_info().vram_bytes >= (20ULL << 30)) ? (256ULL * 1024 * 1024) : (144ULL * 1024 * 1024);
@@ -6311,6 +6384,8 @@ void gpu_run_backend_arch_d(
                 (unsigned long long)(pt.prof.clk_assign_rw >> 10), pt.prof.cnt_assign_rw,
                 (unsigned long long)(pt.prof.clk_sym >> 10), pt.prof.cnt_sym,
                 (unsigned long long)(pt.prof.clk_type_probe >> 10), pt.prof.cnt_type_probe);
+        fprintf(stderr, "[TRACE] inline5 call sites: inlined=%u (%u toks) rejected: arity=%u ir_room=%u budget=%u depth=%u active=%u cold=%u\n",
+                pt.inl5[0], pt.inl5[1], pt.inl5[2], pt.inl5[3], pt.inl5[4], pt.inl5[5], pt.inl5[6], pt.inl5[7]);
         if (enable_icf && total_funcs > 0u) {
             uint32_t tot_dup = h_icf_stats[0] + h_icf_stats[1];
             uint32_t net_dup = (tot_dup > h_icf_stats[2]) ? (tot_dup - h_icf_stats[2]) : 0u;
