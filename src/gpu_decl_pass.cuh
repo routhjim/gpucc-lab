@@ -233,7 +233,8 @@ struct LocalVar {
     uint32_t type_id;
     int32_t  rbp_off;     // negative offset from rbp (or sym_id if is_static/is_enum/is_typedef)
     uint8_t  kind;        // 0=stack local, 1=static local (sym_id in rbp_off), 2=local typedef, 3=local enumval, 4=VLA ptr at [rbp+rbp_off]
-    uint8_t  known_kind;  // 0=runtime, 1=known compile-time int (enum_val), 2=known global sym+off (known_sym_id, enum_val)
+    uint8_t  known_kind;  // 0=runtime, 1=known compile-time int (enum_val), 2=known global sym+off (known_sym_id, enum_val),
+                          // 3=fixed register (asm), 4=cleanup, 5=runtime for good: its address was taken
     int16_t  prev_local;  // previous local index in local_hash bucket (-1 = none)
     int32_t  known_sym_id;
     int64_t  enum_val;
@@ -252,10 +253,14 @@ struct LocalTypedefTable {
     const LocalVar* locals = nullptr;
     const int16_t*  local_hash = nullptr;
     const TuEnv*    env = nullptr;
+    // While an inlined function body is generated, the caller's local typedefs and variables (entries below
+    // these indices) are out of scope: the body's names resolve to its own locals or to file scope.
+    uint32_t        first_entry = 0;
+    int32_t         first_local = 0;
 
     __device__ inline int32_t find(const char* src, uint64_t h, const char* nm, uint32_t len) const {
         if (!entries) return -1;
-        for (int32_t i = (int32_t)count - 1; i >= 0; i--) {
+        for (int32_t i = (int32_t)count - 1; i >= (int32_t)first_entry; i--) {
             const char* p = env ? tu_str_ptr(*env, src, entries[i].off) : (src + entries[i].off);
             if (entries[i].hash == h && entries[i].len == len &&
                 dev_streq(p, entries[i].len, nm, len)) {
@@ -268,7 +273,7 @@ struct LocalTypedefTable {
     __device__ inline int32_t find_local_var(const char* src, uint64_t h, const char* nm, uint32_t len) const {
         if (!locals || !local_hash) return -1;
         int32_t i = (int32_t)local_hash[(uint32_t)(h & 255u)];
-        while (i >= 0) {
+        while (i >= first_local) {
             const LocalVar& lv = locals[i];
             const char* p = env ? tu_str_ptr(*env, src, lv.name_off) : (src + lv.name_off);
             if (lv.name_hash == h && lv.name_len == len &&
