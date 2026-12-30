@@ -186,6 +186,12 @@ struct X64IrRec {
     __device__ __forceinline__ void inline_asm(uint32_t off, uint32_t len) {
         emit_ir(IR_INLINE_ASM, 0, 0, ((uint64_t)len << 32) | (uint64_t)off);
     }
+    // IR_FRAME_KILL marker (no code); it must not take a pending segment prefix
+    __device__ __forceinline__ void frame_kill(int32_t below, uint8_t off = 0) {
+        const uint8_t seg = next_seg; next_seg = 0;
+        emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below);
+        next_seg = seg;
+    }
     __device__ __forceinline__ void clabel(uint32_t off, uint32_t len, uint32_t inline_id = 0) {
         emit_ir(IR_CLABEL, 0, 0, ((uint64_t)len << 32) | (uint64_t)off, inline_id);
     }

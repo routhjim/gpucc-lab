@@ -1731,18 +1731,26 @@ __host__ __device__ inline uint32_t o2s_classify(const IrOp& o, uint32_t i, cons
             if (is_st && (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8) && o.r2 == RBP)
                 return O2S_BAD;   // stores the frame pointer itself
             const int32_t d = (int32_t)(int64_t)o.imm;
-            for (uint32_t j = 0; j < C.nc; j++) {
-                if (C.disp[j] != d) continue;
-                mask = (1u << j);
-                switch (o.op) {
-                    case IR_MOV_RM64: return O2S_L64;
-                    case IR_MOV_RM32: case IR_MOVSXD_RM: return O2S_L32;
-                    case IR_MOV_MR64: return O2S_S64;
-                    case IR_MOV_MR32: return O2S_S32;
-                    default: return O2S_BAD;   // (cannot happen: such an access disqualifies the slot)
-                }
+            uint32_t kd = O2S_NONE; int32_t w = 8;
+            switch (o.op) {
+                case IR_MOV_RM64: kd = O2S_L64; break;
+                case IR_MOV_RM32: case IR_MOVSXD_RM: kd = O2S_L32; w = 4; break;
+                case IR_MOV_MR64: kd = O2S_S64; break;
+                case IR_MOV_MR32: kd = O2S_S32; w = 4; break;
+                case IR_MOVSX_RM16: case IR_MOVZX_RM16: case IR_MOV_MR16: w = 2; break;
+                case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOV_MR8: w = 1; break;
+                case IR_MOVSS_XM: case IR_MOVSS_MX: w = 4; break;
+                default: break;
             }
-            return O2S_NONE;
+            if (kd != O2S_NONE)
+                for (uint32_t j = 0; j < C.nc; j++) if (C.disp[j] == d) { mask = (1u << j); return kd; }
+            // Any other way of touching a slot's bytes (a byte, word, floating-point or overlapping access):
+            // the slot stays in memory around it, exactly as if its address had been taken here.
+            for (uint32_t j = 0; j < C.nc; j++) {
+                const int32_t a0 = C.disp[j], b0 = a0 + (((C.w8 >> j) & 1u) ? 8 : 4);
+                if (a0 < d + w && d < b0) mask |= (1u << j);
+            }
+            return mask ? O2S_ESC : O2S_NONE;
         }
         if (is_st && (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8) && o.r2 == RBP) {
             mask = all; return O2S_ESC;   // the frame pointer is stored somewhere
@@ -1838,10 +1846,9 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
             } else if (k == cap && w == 8) {
                 atomicOr(&S[4u * (cap - 1u)], O2S_F_BAD);
             }
-        } else {
-            const uint32_t k_hi = (uint32_t)(-d - 1) >> 2, k_lo = (uint32_t)(-(d + w - 1) - 1) >> 2;
-            for (uint32_t k = k_lo; k <= k_hi && k < cap; k++) atomicOr(&S[4u * k], O2S_F_BAD);
         }
+        // (any other access - bytes, words, floating point, unaligned - is handled where it happens:
+        //  o2s_classify makes it an escape of the slots it overlaps)
     }
     if (sy.any(my_bad != 0u)) { O2S_DIAG(1); return false; }
     const bool use_kill = (passes & 32768u) && !sy.any(my_nokill != 0u);
@@ -1893,7 +1900,9 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
     const uint32_t esc_any = sy.or_all(my_esc);
 #ifdef GPUCC_O2S_DIAG
     diag_op = sy.max_all(diag_op);
+#ifdef GPUCC_O2S_DIAG_ESC
     if (diag_op) { O2S_DIAG(diag_op); return false; }   // which op makes every slot escape
+#endif
 #endif
     const bool flow = (passes & 8192u) != 0u;
     uint32_t rej = flow ? 0u : esc_any;   // slots left entirely in memory
@@ -2129,8 +2138,17 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
         }
     }
     (void)n_asg;
-    O2S_DIAG((8u + ((C.nc > 31u) ? 31u : C.nc)) | ((esc_any == ((C.nc >= 32u) ? 0xFFFFFFFFu : ((1u << C.nc) - 1u))) ? 64u : 0u) |
-             (has ? 128u : 0u) | (n_asg << 8));
+#ifdef GPUCC_O2S_DIAG
+    {
+        uint32_t my_k = 0u;
+        for (uint32_t i = c_s; i < c_e; i++) if (P[i].def == O2S_KILL) my_k = 1u;
+        const bool any_k = sy.any(my_k != 0u);
+        // bits 0-5: 8 + slots, 6: every slot escapes somewhere, 7: some slot has a register-mode range,
+        // 8: markers honoured, 9: a marker covers a slot, 10-11: registers given (capped at 3)
+        O2S_DIAG((8u + ((C.nc > 31u) ? 31u : C.nc)) | ((esc_any == ((C.nc >= 32u) ? 0xFFFFFFFFu : ((1u << C.nc) - 1u))) ? 64u : 0u) |
+                 (has ? 128u : 0u) | (use_kill ? 256u : 0u) | (any_k ? 512u : 0u) | (((n_asg > 3u) ? 3u : n_asg) << 10));
+    }
+#endif
     #undef O2S_DIAG
     #undef O2S_E
     #undef O2S_LO
