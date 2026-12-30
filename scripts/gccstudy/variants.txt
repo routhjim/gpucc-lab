@@ -1,0 +1,336 @@
+# levels
+O0 -O0
+O1 -O1
+O2 -O2
+O3 -O3
+Os -Os
+Og -Og
+O3-znver4 -O3 -march=znver4
+O2-znver4 -O2 -march=znver4
+O3-znver4-novec -O3 -march=znver4 -fno-tree-vectorize
+O3-avx2 -O3 -mavx2 -mfma -mbmi -mbmi2
+O3-bmi -O3 -mbmi -mbmi2 -mlzcnt -mpopcnt
+O3-mtune-znver4 -O3 -mtune=znver4
+O3-rep1 -O3
+O3-rep2 -O3
+O3-rep3 -O3
+O3-znver4-nofma -O3 -march=znver4 -ffp-contract=off
+O3-znver4-256 -O3 -march=znver4 -mprefer-vector-width=256
+O3-znver4-512 -O3 -march=znver4 -mprefer-vector-width=512
+O3-x86-64-v3 -O3 -march=x86-64-v3
+O3-x86-64-v3-nofma -O3 -march=x86-64-v3 -ffp-contract=off
+O3-znver4-novec-nofma -O3 -march=znver4 -fno-tree-vectorize -ffp-contract=off
+# leave-one-out at -O3
+O3-no-aggressive-loop-optimizations -O3 -fno-aggressive-loop-optimizations   # O0
+O3-no-align-functions -O3 -fno-align-functions   # O2
+O3-no-align-jumps -O3 -fno-align-jumps   # O2
+O3-no-align-labels -O3 -fno-align-labels   # O2
+O3-no-align-loops -O3 -fno-align-loops   # O2
+O3-no-auto-inc-dec -O3 -fno-auto-inc-dec   # O0
+O3-no-bit-tests -O3 -fno-bit-tests   # O1
+O3-no-branch-count-reg -O3 -fno-branch-count-reg   # O1
+O3-no-caller-saves -O3 -fno-caller-saves   # O2
+O3-no-code-hoisting -O3 -fno-code-hoisting   # O2
+O3-no-combine-stack-adjustments -O3 -fno-combine-stack-adjustments   # O1
+O3-no-compare-elim -O3 -fno-compare-elim   # O1
+O3-no-cprop-registers -O3 -fno-cprop-registers   # O1
+O3-no-crossjumping -O3 -fno-crossjumping   # O2
+O3-no-cse-follow-jumps -O3 -fno-cse-follow-jumps   # O2
+O3-no-dce -O3 -fno-dce   # O0
+O3-no-defer-pop -O3 -fno-defer-pop   # O1
+O3-no-dep-fusion -O3 -fno-dep-fusion   # O2
+O3-no-dse -O3 -fno-dse   # O1
+O3-no-early-inlining -O3 -fno-early-inlining   # O0
+O3-no-expensive-optimizations -O3 -fno-expensive-optimizations   # O2
+O3-no-ext-dce -O3 -fno-ext-dce   # O2
+O3-no-fold-mem-offsets -O3 -fno-fold-mem-offsets   # O0
+O3-no-forward-propagate -O3 -fno-forward-propagate   # O1
+O3-no-function-cse -O3 -fno-function-cse   # O0
+O3-no-gcse -O3 -fno-gcse   # O2
+O3-no-gcse-after-reload -O3 -fno-gcse-after-reload   # O3
+O3-no-gcse-lm -O3 -fno-gcse-lm   # O0
+O3-no-guess-branch-probability -O3 -fno-guess-branch-probability   # O1
+O3-no-hoist-adjacent-loads -O3 -fno-hoist-adjacent-loads   # O2
+O3-no-if-conversion -O3 -fno-if-conversion   # O1
+O3-no-if-conversion2 -O3 -fno-if-conversion2   # O1
+O3-no-indirect-inlining -O3 -fno-indirect-inlining   # O2
+O3-no-inline -O3 -fno-inline   # O1
+O3-no-inline-functions -O3 -fno-inline-functions   # O2
+O3-no-inline-functions-called-once -O3 -fno-inline-functions-called-once   # O1
+O3-no-inline-small-functions -O3 -fno-inline-small-functions   # O2
+O3-no-ipa-bit-cp -O3 -fno-ipa-bit-cp   # O2
+O3-no-ipa-cp -O3 -fno-ipa-cp   # O2
+O3-no-ipa-cp-clone -O3 -fno-ipa-cp-clone   # O3
+O3-no-ipa-icf -O3 -fno-ipa-icf   # O2
+O3-no-ipa-icf-functions -O3 -fno-ipa-icf-functions   # O2
+O3-no-ipa-modref -O3 -fno-ipa-modref   # O1
+O3-no-ipa-profile -O3 -fno-ipa-profile   # O1
+O3-no-ipa-pure-const -O3 -fno-ipa-pure-const   # O1
+O3-no-ipa-ra -O3 -fno-ipa-ra   # O2
+O3-no-ipa-reference -O3 -fno-ipa-reference   # O1
+O3-no-ipa-sra -O3 -fno-ipa-sra   # O2
+O3-no-ipa-strict-aliasing -O3 -fno-ipa-strict-aliasing   # O0
+O3-no-ipa-vrp -O3 -fno-ipa-vrp   # O2
+O3-no-ira-hoist-pressure -O3 -fno-ira-hoist-pressure   # O0
+O3-no-ira-share-save-slots -O3 -fno-ira-share-save-slots   # O0
+O3-no-ira-share-spill-slots -O3 -fno-ira-share-spill-slots   # O0
+O3-no-isolate-erroneous-paths-dereference -O3 -fno-isolate-erroneous-paths-dereference   # O2
+O3-no-ivopts -O3 -fno-ivopts   # O0
+O3-no-jump-tables -O3 -fno-jump-tables   # O1
+O3-no-late-combine-instructions -O3 -fno-late-combine-instructions   # O2
+O3-no-loop-interchange -O3 -fno-loop-interchange   # O3
+O3-no-loop-unroll-and-jam -O3 -fno-loop-unroll-and-jam   # O3
+O3-no-lra-remat -O3 -fno-lra-remat   # O2
+O3-no-move-loop-invariants -O3 -fno-move-loop-invariants   # O1
+O3-no-move-loop-stores -O3 -fno-move-loop-stores   # O1
+O3-no-omit-frame-pointer -O3 -fno-omit-frame-pointer   # O1
+O3-no-optimize-crc -O3 -fno-optimize-crc   # O2
+O3-no-optimize-sibling-calls -O3 -fno-optimize-sibling-calls   # O2
+O3-no-optimize-strlen -O3 -fno-optimize-strlen   # O2
+O3-no-partial-inlining -O3 -fno-partial-inlining   # O2
+O3-no-peel-loops -O3 -fno-peel-loops   # O3
+O3-no-peephole -O3 -fno-peephole   # O0
+O3-no-peephole2 -O3 -fno-peephole2   # O2
+O3-no-predictive-commoning -O3 -fno-predictive-commoning   # O3
+O3-no-ree -O3 -fno-ree   # O2
+O3-no-reorder-blocks -O3 -fno-reorder-blocks   # O1
+O3-no-reorder-blocks-and-partition -O3 -fno-reorder-blocks-and-partition   # O2
+O3-no-reorder-functions -O3 -fno-reorder-functions   # O2
+O3-no-rerun-cse-after-loop -O3 -fno-rerun-cse-after-loop   # O2
+O3-no-sched-interblock -O3 -fno-sched-interblock   # O0
+O3-no-sched-spec -O3 -fno-sched-spec   # O0
+O3-no-schedule-fusion -O3 -fno-schedule-fusion   # O0
+O3-no-schedule-insns2 -O3 -fno-schedule-insns2   # O2
+O3-no-shrink-wrap -O3 -fno-shrink-wrap   # O1
+O3-no-shrink-wrap-separate -O3 -fno-shrink-wrap-separate   # O0
+O3-no-split-ivs-in-unroller -O3 -fno-split-ivs-in-unroller   # O0
+O3-no-split-loops -O3 -fno-split-loops   # O3
+O3-no-split-paths -O3 -fno-split-paths   # O3
+O3-no-split-wide-types -O3 -fno-split-wide-types   # O1
+O3-no-ssa-backprop -O3 -fno-ssa-backprop   # O0
+O3-no-ssa-phiopt -O3 -fno-ssa-phiopt   # O1
+O3-no-store-merging -O3 -fno-store-merging   # O2
+O3-no-strict-aliasing -O3 -fno-strict-aliasing   # O2
+O3-no-thread-jumps -O3 -fno-thread-jumps   # O1
+O3-no-tree-bit-ccp -O3 -fno-tree-bit-ccp   # O1
+O3-no-tree-builtin-call-dce -O3 -fno-tree-builtin-call-dce   # O1
+O3-no-tree-ccp -O3 -fno-tree-ccp   # O1
+O3-no-tree-ch -O3 -fno-tree-ch   # O1
+O3-no-tree-coalesce-vars -O3 -fno-tree-coalesce-vars   # O1
+O3-no-tree-copy-prop -O3 -fno-tree-copy-prop   # O1
+O3-no-tree-dce -O3 -fno-tree-dce   # O1
+O3-no-tree-dominator-opts -O3 -fno-tree-dominator-opts   # O1
+O3-no-tree-dse -O3 -fno-tree-dse   # O1
+O3-no-tree-forwprop -O3 -fno-tree-forwprop   # O0
+O3-no-tree-fre -O3 -fno-tree-fre   # O1
+O3-no-tree-loop-distribute-patterns -O3 -fno-tree-loop-distribute-patterns   # O2
+O3-no-tree-loop-distribution -O3 -fno-tree-loop-distribution   # O3
+O3-no-tree-loop-im -O3 -fno-tree-loop-im   # O0
+O3-no-tree-loop-ivcanon -O3 -fno-tree-loop-ivcanon   # O0
+O3-no-tree-loop-optimize -O3 -fno-tree-loop-optimize   # O0
+O3-no-tree-loop-vectorize -O3 -fno-tree-loop-vectorize   # O2
+O3-no-tree-partial-pre -O3 -fno-tree-partial-pre   # O3
+O3-no-tree-phiprop -O3 -fno-tree-phiprop   # O0
+O3-no-tree-pre -O3 -fno-tree-pre   # O2
+O3-no-tree-pta -O3 -fno-tree-pta   # O1
+O3-no-tree-reassoc -O3 -fno-tree-reassoc   # O0
+O3-no-tree-scev-cprop -O3 -fno-tree-scev-cprop   # O0
+O3-no-tree-sink -O3 -fno-tree-sink   # O1
+O3-no-tree-slp-vectorize -O3 -fno-tree-slp-vectorize   # O2
+O3-no-tree-slsr -O3 -fno-tree-slsr   # O1
+O3-no-tree-sra -O3 -fno-tree-sra   # O1
+O3-no-tree-switch-conversion -O3 -fno-tree-switch-conversion   # O2
+O3-no-tree-tail-merge -O3 -fno-tree-tail-merge   # O2
+O3-no-tree-ter -O3 -fno-tree-ter   # O1
+O3-no-tree-vrp -O3 -fno-tree-vrp   # O2
+O3-no-unroll-completely-grow-size -O3 -fno-unroll-completely-grow-size   # O3
+O3-no-unroll-loops -O3 -fno-unroll-loops   # O2
+O3-no-unswitch-loops -O3 -fno-unswitch-loops   # O3
+O3-no-version-loops-for-strides -O3 -fno-version-loops-for-strides   # O3
+# -O2 plus each O3-only flag
+O2+gcse-after-reload -O2 -fgcse-after-reload
+O2+ipa-cp-clone -O2 -fipa-cp-clone
+O2+loop-interchange -O2 -floop-interchange
+O2+loop-unroll-and-jam -O2 -floop-unroll-and-jam
+O2+peel-loops -O2 -fpeel-loops
+O2+predictive-commoning -O2 -fpredictive-commoning
+O2+split-loops -O2 -fsplit-loops
+O2+split-paths -O2 -fsplit-paths
+O2+tree-loop-distribution -O2 -ftree-loop-distribution
+O2+tree-partial-pre -O2 -ftree-partial-pre
+O2+unroll-completely-grow-size -O2 -funroll-completely-grow-size
+O2+unswitch-loops -O2 -funswitch-loops
+O2+version-loops-for-strides -O2 -fversion-loops-for-strides
+O2+tree-vectorize-dynamic -O2 -fvect-cost-model=dynamic
+O3-vect-very-cheap -O3 -fvect-cost-model=very-cheap
+# groups / compound and semantic switches
+O3-no-tree-vectorize -O3 -fno-tree-vectorize
+O2-no-tree-vectorize -O2 -fno-tree-vectorize
+O3-no-inline-all -O3 -fno-inline -fno-inline-functions -fno-inline-small-functions -fno-early-inlining -fno-inline-functions-called-once -fno-partial-inlining -fno-ipa-cp-clone -fno-ipa-sra
+O3-no-ipa -O3 -fno-ipa-cp -fno-ipa-cp-clone -fno-ipa-sra -fno-ipa-icf -fno-ipa-modref -fno-ipa-pure-const -fno-ipa-ra -fno-ipa-reference -fno-ipa-vrp -fno-ipa-bit-cp -fno-ipa-profile -fno-ipa-strict-aliasing
+O3-no-unroll-peel -O3 -fno-unroll-loops -fno-peel-loops -fno-tree-loop-ivcanon --param max-completely-peel-times=0
+O3-no-strict-aliasing -O3 -fno-strict-aliasing
+O3-wrapv -O3 -fwrapv
+O3-no-delete-null -O3 -fno-delete-null-pointer-checks
+O3-no-builtin -O3 -fno-builtin
+O3-no-math-errno -O3 -fno-math-errno
+O3-no-trapping-math -O3 -fno-trapping-math
+O3-fast-math -O3 -ffast-math
+O3-no-jumptab-bittests -O3 -fno-jump-tables -fno-bit-tests -fno-tree-switch-conversion
+O3-no-ifcvt-all -O3 -fno-if-conversion -fno-if-conversion2 -fno-ssa-phiopt -fno-tree-loop-if-convert
+O3-no-redund-all -O3 -fno-tree-fre -fno-tree-pre -fno-tree-dominator-opts -fno-gcse -fno-code-hoisting -fno-tree-partial-pre
+O3-no-rtl-cse -O3 -fno-gcse -fno-rerun-cse-after-loop -fno-cse-follow-jumps -fno-gcse-after-reload -fno-cprop-registers
+O3-no-loopopt-all -O3 -fno-tree-loop-optimize -fno-move-loop-invariants -fno-tree-loop-im -fno-ivopts -fno-tree-vectorize -fno-unroll-loops -fno-peel-loops
+O3-no-layout -O3 -fno-reorder-blocks -fno-reorder-blocks-and-partition -fno-reorder-functions -fno-align-functions -fno-align-loops -fno-align-jumps -fno-align-labels
+O3-no-align -O3 -fno-align-functions -fno-align-loops -fno-align-jumps -fno-align-labels
+O3-no-threading-all -O3 -fno-thread-jumps -fno-tree-dominator-opts -fno-tree-vrp -fno-split-paths
+O3-no-sched -O3 -fno-schedule-insns2 -fno-schedule-fusion
+O3-fschedule-insns -O3 -fschedule-insns
+O3-frame-pointer -O3 -fno-omit-frame-pointer
+O3-no-red-zone -O3 -mno-red-zone
+# register starvation: how much are registers worth
+O3-fixed-r15 -O3 -ffixed-r15
+O3-fixed-r14-15 -O3 -ffixed-r14 -ffixed-r15
+O3-fixed-r12-15 -O3 -ffixed-r12 -ffixed-r13 -ffixed-r14 -ffixed-r15
+O3-fixed-r10-15 -O3 -ffixed-r10 -ffixed-r11 -ffixed-r12 -ffixed-r13 -ffixed-r14 -ffixed-r15
+O3-ira-priority -O3 -fira-algorithm=priority
+O3-ira-region-all -O3 -fira-region=all
+O3-ira-region-mixed -O3 -fira-region=mixed
+O3-no-ira-shares -O3 -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-caller-saves
+# parameters
+O3-inline-limit-0 -O3 --param max-inline-insns-single=1 --param max-inline-insns-auto=1 --param max-inline-insns-small=1 --param early-inlining-insns=1
+O3-inline-auto-10 -O3 --param max-inline-insns-auto=10
+O3-inline-auto-60 -O3 --param max-inline-insns-auto=60
+O3-inline-big -O3 --param max-inline-insns-auto=200 --param max-inline-insns-single=1000 --param inline-unit-growth=200 --param large-function-growth=500
+O3-early-inline-only -O3 -fno-inline-functions -fno-inline-small-functions -fno-inline-functions-called-once -fno-partial-inlining
+O3-unroll-all -O3 -funroll-loops -mno-unroll-only-small-loops
+O3-unroll-all-loops -O3 -funroll-all-loops
+O3-peel0 -O3 --param max-completely-peel-times=0 --param max-peel-times=0
+O3-unroll1 -O3 --param max-unroll-times=1
+O3-stringop-libcall -O3 -mstringop-strategy=libcall
+O3-no-cmov-ish -O3 -mbranch-cost=0
+O3-branch-cost-5 -O3 -mbranch-cost=5
+O3-prefetch -O3 -fprefetch-loop-arrays
+O3-loop-ifcvt-off -O3 -fno-tree-loop-if-convert
+O3-tracer -O3 -ftracer
+O3-gcse-sm-las -O3 -fgcse-sm -fgcse-las
+# leave-one-in on low baselines
+O1+inline-small -O1 -finline-small-functions -findirect-inlining -fpartial-inlining
+O1+inline-functions -O1 -finline-small-functions -finline-functions -findirect-inlining -fpartial-inlining
+O1-no-inline -O1 -fno-inline
+O1+tree-pre -O1 -ftree-pre -fcode-hoisting
+O1+gcse -O1 -fgcse -frerun-cse-after-loop -fcse-follow-jumps
+O1+tree-vrp -O1 -ftree-vrp
+O1+thread-jumps -O1 -fthread-jumps
+O1+strict-aliasing -O1 -fstrict-aliasing
+O1+tree-vectorize -O1 -ftree-vectorize -fvect-cost-model=dynamic
+O1+tree-vectorize-vcheap -O1 -ftree-vectorize
+O1+tree-slp-vectorize -O1 -ftree-slp-vectorize
+O1+peephole2 -O1 -fpeephole2
+O1+reorder-blocks-stc -O1 -freorder-blocks-algorithm=stc -freorder-blocks-and-partition
+O1+align -O1 -falign-functions -falign-loops -falign-jumps -falign-labels
+O1+schedule-insns2 -O1 -fschedule-insns2
+O1+sibling-calls -O1 -foptimize-sibling-calls
+O1+caller-saves -O1 -fcaller-saves
+O1+unswitch -O1 -funswitch-loops
+O1+peel-unroll -O1 -fpeel-loops -funroll-loops
+O1+ipa-cp -O1 -fipa-cp -fipa-cp-clone -fipa-sra -fipa-vrp -fipa-bit-cp
+O1+expensive-optimizations -O1 -fexpensive-optimizations
+O1+hoist-adjacent-loads -O1 -fhoist-adjacent-loads
+O1+tree-tail-merge-crossjumping -O1 -ftree-tail-merge -fcrossjumping
+O1+store-merging -O1 -fstore-merging
+O1+isolate-paths -O1 -fisolate-erroneous-paths-dereference
+O1+switch-conv -O1 -ftree-switch-conversion
+O1+lra-remat -O1 -flra-remat
+# O1-level passes removed from O1 (their worth without O2 above them)
+O1-no-tree-fre -O1 -fno-tree-fre
+O1-no-tree-ccp -O1 -fno-tree-ccp
+O1-no-tree-dce -O1 -fno-tree-dce
+O1-no-tree-dse -O1 -fno-tree-dse
+O1-no-tree-sra -O1 -fno-tree-sra
+O1-no-tree-forwprop -O1 -fno-tree-forwprop
+O1-no-tree-dominator-opts -O1 -fno-tree-dominator-opts
+O1-no-tree-ch -O1 -fno-tree-ch
+O1-no-tree-loop-im -O1 -fno-tree-loop-im
+O1-no-ivopts -O1 -fno-ivopts
+O1-no-tree-loop-optimize -O1 -fno-tree-loop-optimize
+O1-no-tree-ter -O1 -fno-tree-ter
+O1-no-tree-coalesce-vars -O1 -fno-tree-coalesce-vars
+O1-no-if-conversion -O1 -fno-if-conversion
+O1-no-if-conversion2 -O1 -fno-if-conversion2
+O1-no-ssa-phiopt -O1 -fno-ssa-phiopt
+O1-no-combine-stack-adjustments -O1 -fno-combine-stack-adjustments
+O1-no-forward-propagate -O1 -fno-forward-propagate
+O1-no-inline-functions-called-once -O1 -fno-inline-functions-called-once
+O1-no-tree-pta -O1 -fno-tree-pta
+O1-no-tree-copy-prop -O1 -fno-tree-copy-prop
+O1-no-tree-sink -O1 -fno-tree-sink
+O1-no-tree-slsr -O1 -fno-tree-slsr
+O1-no-tree-reassoc -O1 -fno-tree-reassoc
+O1-no-cprop-registers -O1 -fno-cprop-registers
+O1-no-dse -O1 -fno-dse
+O1-no-dce -O1 -fno-dce
+O1-no-move-loop-invariants -O1 -fno-move-loop-invariants
+O1-no-guess-branch-probability -O1 -fno-guess-branch-probability
+O1-no-reorder-blocks -O1 -fno-reorder-blocks
+O1-no-tree-bit-ccp -O1 -fno-tree-bit-ccp
+O1-no-omit-frame-pointer -O1 -fno-omit-frame-pointer
+O1-no-compare-elim -O1 -fno-compare-elim
+O1-no-shrink-wrap -O1 -fno-shrink-wrap
+O1-no-split-wide-types -O1 -fno-split-wide-types
+O1-no-tree-scev-cprop -O1 -fno-tree-scev-cprop
+O1-no-tree-phiprop -O1 -fno-tree-phiprop
+O1-no-jump-tables -O1 -fno-jump-tables
+O1-no-auto-inc-dec -O1 -fno-auto-inc-dec
+O1-no-defer-pop -O1 -fno-defer-pop
+O1-no-branch-count-reg -O1 -fno-branch-count-reg
+O1-no-ipa-pure-const -O1 -fno-ipa-pure-const
+O1-no-ipa-modref -O1 -fno-ipa-modref
+O1-no-ipa-reference -O1 -fno-ipa-reference
+O1-no-ipa-profile -O1 -fno-ipa-profile
+O1-no-tree-builtin-call-dce -O1 -fno-tree-builtin-call-dce
+O1-no-ssa-backprop -O1 -fno-ssa-backprop
+O1-no-tree-loop-ivcanon -O1 -fno-tree-loop-ivcanon
+O1-no-early-inlining -O1 -fno-early-inlining
+O1-no-inline -O1 -fno-inline
+# -O1 with every switchable optimisation off (what remains: SSA build and out-of-SSA, expansion, combine, IRA/LRA, basic cleanups), then one flag back in
+O1bare -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+inline -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-fre -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-ccp -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-forwprop -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-dce -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-dse -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-sra -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-ter
+O1bare+tree-dominator-opts -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-ch -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-loop-im -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+ivopts -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-ter -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra
+O1bare+tree-coalesce-vars -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+if-conversion -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+ssa-phiopt -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+forward-propagate -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-copy-prop -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-pta -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+omit-frame-pointer -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+guess-branch-probability -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+reorder-blocks -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+jump-tables -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-sink -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-reassoc -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+cprop-registers -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+dce -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+dse -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+move-loop-invariants -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-bit-ccp -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+shrink-wrap -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+compare-elim -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-slsr -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-sra -fno-tree-ter
+O1bare+combine-stack-adjustments -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+defer-pop -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+tree-loop-optimize -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-ch -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O1bare+ssa-core -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-builtin-call-dce -fno-tree-ch -fno-tree-dse -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr -fno-tree-sra
+O1bare+ssa-core+inline -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-ipa-modref -fno-ipa-profile -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-ivopts -fno-jump-tables -fno-move-loop-invariants -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-builtin-call-dce -fno-tree-ch -fno-tree-dse -fno-tree-loop-im -fno-tree-loop-ivcanon -fno-tree-loop-optimize -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-scev-cprop -fno-tree-sink -fno-tree-slsr
+O1bare+loops -O1 -fno-aggressive-loop-optimizations -fno-auto-inc-dec -fno-bit-tests -fno-branch-count-reg -fno-combine-stack-adjustments -fno-compare-elim -fno-cprop-registers -fno-dce -fno-defer-pop -fno-dse -fno-early-inlining -fno-fold-mem-offsets -fno-forward-propagate -fno-function-cse -fno-gcse-lm -fno-guess-branch-probability -fno-if-conversion -fno-if-conversion2 -fno-inline -fno-inline-functions-called-once -fno-ipa-modref -fno-ipa-profile -fno-ipa-pure-const -fno-ipa-reference -fno-ipa-reference-addressable -fno-ipa-strict-aliasing -fno-ira-hoist-pressure -fno-ira-share-save-slots -fno-ira-share-spill-slots -fno-jump-tables -fno-move-loop-stores -fno-omit-frame-pointer -fno-peephole -fno-reorder-blocks -fno-shrink-wrap -fno-shrink-wrap-separate -fno-split-ivs-in-unroller -fno-split-wide-types -fno-ssa-backprop -fno-ssa-phiopt -fno-thread-jumps -fno-tree-bit-ccp -fno-tree-builtin-call-dce -fno-tree-ccp -fno-tree-coalesce-vars -fno-tree-copy-prop -fno-tree-dce -fno-tree-dominator-opts -fno-tree-dse -fno-tree-forwprop -fno-tree-fre -fno-tree-phiprop -fno-tree-pta -fno-tree-reassoc -fno-tree-sink -fno-tree-slsr -fno-tree-sra -fno-tree-ter
+O0-fp-omit -O0 -fomit-frame-pointer
