@@ -110,12 +110,159 @@ loops by iterations, ifs by times reached. Within each kind the largest records 
 90 % of the total are **hot**, up to 99 % **warm**, the rest **cold**; a count of zero is **never**. A
 site without a line in the file is unknown and compiled as without a profile.
 
-Consumers, each with its own switch in the mask `GPUCC_PGO` (default: all that are listed as on):
+A prediction is used only when it is confident enough: "hot or warm" from `conf` 0.3 on (being wrong
+costs code size), "cold or never" from 0.9 on (`GPUCC_PGO_COLD_CONF`; being wrong costs speed).
 
-| Bit | Consumer | Knobs (environment for now) | Target-table field it should become |
+### Consumers
+
+Each has its own bit in the mask `GPUCC_PGO` (default 7 = all; `GPUCC_PGO=0` reads the file and changes
+nothing). Thresholds come from the environment for now; the last column names the field of the target
+table (`src/target_desc.hpp` on branch `target-desc`) each should become.
+
+| Bit | Consumer | Knobs and defaults | Target-table field |
 |---|---|---|---|
-| 1 | Inlining limits by heat | `GPUCC_PGO_INLINE_TOKS`, `GPUCC_PGO_INLINE_BUDGET` | `inline_hot_max_toks`, `inline_hot_budget` (new) |
-| 2 | Alignment of hot loop heads | `GPUCC_PGO_LOOP_ALIGN`, `GPUCC_PGO_ALIGN_MIN_TRIP` | `loop_align`, `loop_align_min_trip` (new) |
-| 4 | Branch layout / conditional move by bias | | `cmov_max_ops`, `branch_bias_cmov` (new) |
+| 1 | **Inlining by heat** | `GPUCC_PGO_INLINE_TOKS=384`, `GPUCC_PGO_INLINE_BUDGET=8192`, `GPUCC_PGO_INLINE_WORK=64`, `GPUCC_PGO_HEAVY=1024`, `GPUCC_PGO_COLD_TOKS=24` | new: `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks` |
+| 2 | **Alignment of hot loop heads** | `GPUCC_PGO_LOOP_ALIGN=16`, `GPUCC_PGO_ALIGN_MIN_TRIP=4` | `loop_align`; new: `loop_align_min_trip` |
+| 4 | **Biased `if`s stay branches** | `GPUCC_PGO_BIAS=95` (percent) | `cmov_max_ops` decides what may become a conditional move; new: `branch_bias_keep` |
 
-See the sections below for what each does and what it measured.
+**Inlining by heat** (classification in `k_classify_trivial`, call sites in `try_gen_call_inline`; see
+[inlining.md](inlining.md) for the rules without a profile):
+
+* a function that ranks hot or warm, and whose calls are short (at most `GPUCC_PGO_INLINE_WORK` counted
+  events per call), may be inlined up to `GPUCC_PGO_INLINE_TOKS` tokens, loops included, into callers that
+  are hot or warm; such callers get the budget `min(GPUCC_PGO_INLINE_BUDGET, 256 + 7 x own tokens)` and are
+  not held to the "only inside a loop" limit;
+* a function whose calls each do at least `GPUCC_PGO_HEAVY` counted events (a loop over a whole buffer)
+  is not inlined at all: the call costs nothing next to the loop, and the loop gets better registers in
+  a function of its own than as a part of its caller;
+* a function that is cold or never ran is inlined, and inlines others, only up to `GPUCC_PGO_COLD_TOKS`
+  tokens. This is what makes the code smaller, and it is the one rule that can cost speed when the
+  program is later run on something the profile did not cover (see the train/test table);
+  `GPUCC_PGO_COLD_TOKS=96` turns it off.
+
+**Alignment**: the code generator puts a two-bit alignment code on the IR op of a hot loop's back edge
+(`IrOp.flags` bits 6-7); `lower_x86_warp` pads the target of such a jump with multi-byte NOPs. The padding
+is counted from the function start, which is 16-byte aligned, so only 16 is a true alignment today; 32
+and 64 need function starts aligned that far (`GPUCC_FUNC_ALIGN` of branch `autotune`). Merging with that
+branch: both change the same three places of `lower_x86_warp` and both use "`ir_pos[i] != 0` marks a loop
+head". Keep one mark pass that stores the alignment in `ir_pos[target]` (theirs for every backward jump
+when `GPUCC_LOOP_ALIGN` is set, this one for flagged jumps), one condition `n < 128 || la || pgo_al`, and
+one padding computation that also applies their `GPUCC_FUNC_PAD` bias.
+
+**Biased ifs**: the `if`'s conditional jump gets flag bit 6 when the profile says the `if` is warm or hot
+and goes one way in at least `GPUCC_PGO_BIAS` percent of its runs; `o2_ifconv_chunk` then leaves it a
+branch. Moving the unlikely arm out of line is not done: IR positions are branch targets and cannot be
+reordered after generation.
+
+## Predictions from a language model: `scripts/hints/`
+
+`hints.py` is the front end; it only writes and reads files, so the "model" can be a person, an agent
+reading the prompt files, or (with `ask --endpoint`) any OpenAI-compatible chat server.
+
+1. `hints.py sites PROG` takes the text gpucc itself compiles (its preprocessed-text dump), finds every
+   function, loop and `if`, their nesting and the calls between functions. Keys therefore agree with the
+   compiler by construction: of the 534 predicted loops and ifs for the five programs, every one that
+   lies in a function the build compiled has its counter in the measured profile (the others sit in
+   copies of header functions in files that never call them).
+2. `hints.py prompts PROG --workload "..." --entry f,g` writes an overview prompt (the 150 functions a
+   static ranking puts first: loop nests, and heat flowing down the call graph from the workload's entry
+   functions) and, once the overview is answered, one prompt per function: first the ones the model asked
+   to see (`show ...`), then by expected work.
+3. The model answers with local quantities: calls per function, trip count per loop, probability per
+   `if`, `cold` lists; `hints.py merge` checks every line against the site list, drops what does not
+   match, and multiplies the quantities along the nesting into the counts of the file format.
+
+`scripts/hints/work/*/` holds the prompts and replies for the five benchmark programs; the replies were
+written by Claude from the prompts alone before any instrumented run (commit 10d543d precedes the first
+measured profile), and `scripts/hints/predicted/*.hints` are the merged files.
+
+`score.py HINTS MEASURED` grades them (`--list` prints the measured top-N next to the prediction):
+
+| Program | Hint lines | Measured weight in functions / loops the hints rank hot or warm | Recall of measured top 20 functions / loops | Precision of predicted hot or warm functions / loops | Predicted never-run that ran (share of weight) | Trip count: median ratio, within 2x | Calls: median ratio, within 10x | If bias: same class |
+|---|---|---|---|---|---|---|---|---|
+| zlib | 372 | 0.99 / 0.99 | 0.25 / 0.35 | 1.00 / 1.00 | 1 (0.00 %) | 1.14x, 83 % of 52 | 1.00x, 100 % of 51 | 83 % of 60 |
+| Lua | 133 | 0.96 / 1.00 | 0.10 / 0.05 | 1.00 / 0.25 | 6 (0.00 %) | 1.33x, 75 % of 12 | 1.38x, 98 % of 58 | 85 % of 13 |
+| zstd | 5909 | 0.32 / 0.55 | 0.20 / 0.20 | 0.08 / 0.06 | 205 (38 %) | 1.16x, 59 % of 17 | 1.00x, 77 % of 78 | 72 % of 36 |
+| mbedTLS | 2996 | 0.98 / 0.96 | 0.25 (of 8) / 1.00 | 1.00 / 1.00 | 0 | 1.00x, 100 % of 22 | 1.00x, 88 % of 8 | 100 % of 2 |
+| SQLite | 273 | 0.63 / 0.64 | 0.75 / 0.65 | 0.85 / 0.86 | 5 (0.65 %) | 1.20x, 79 % of 24 | 1.00x, 90 % of 112 | 90 % of 72 |
+
+How to read it: where one or two functions hold nearly all the work (zlib, Lua, mbedTLS) the hints find
+them, so the weight covered is high while the recall of a top-20 list is low: places 5 to 20 of those
+lists hold a fraction of a percent and the hints rank them cold. zstd is the miss: the model assumed the
+test data repeats with a long period, so that each 128 KB block would be one long match, when in fact it
+is 2,000 short ones; every per-sequence function and loop was predicted three orders of magnitude too
+cold, and 38 % of the measured work sits in functions the hints called never-run. Since "cold" claims
+below 0.9 confidence are not used, that error cost nothing in the build.
+
+## Results
+
+RX 7900 XTX, Ryzen 9 8945HX, runs pinned to one core under the machine-wide timing lock, minimum of
+five runs, variants interleaved (`scripts/profile/pgo_bench.py`). Other jobs were running on the
+machine; two builds of identical code differed by up to 5 % in these runs, so nothing below 10 % is a
+finding. Output was identical to the default build in every cell.
+
+**Instrumented build (`-fprofile`)**: run time and `.text` against the default build.
+
+| | zlib | Lua | zstd | mbedTLS | SQLite | loop kernels |
+|---|---|---|---|---|---|---|
+| run time | 1.11x | 1.04x | 1.37x | 1.04x | 1.28x | 1.26x |
+| `.text` | +25 % | +17 % | +35 % | +21 % | +26 % | +10 % |
+
+Compiling `sqlite3.c` (cold process, wall): 0.42 s plain, 0.55 s with `-fprofile`, 0.57 s with
+`-fprofile-use`.
+
+**`-fprofile-use`, same workload as the profile** (run time / `.text`, both relative to default):
+
+| | zlib | Lua | zstd | mbedTLS | SQLite | loop kernels |
+|---|---|---|---|---|---|---|
+| inlining alone (bit 1) | 1.01 / -3 % | 0.98 / -16 % | 1.01 / -10 % | 0.97 / -2 % | 0.94 / -12 % | 0.64 / -30 % |
+| inlining, cold rule off | 1.00 / 0 % | 1.00 / 0 % | 1.02 / +1 % | 0.99 / 0 % | 0.99 / +23 % | 0.61 / +1 % |
+| alignment alone (bit 2) | 0.97 / 0 % | 0.96 / 0 % | 0.99 / 0 % | 1.01 / 0 % | 1.00 / 0 % | 0.97 / 0 % |
+| biased ifs alone (bit 4) | 0.98 / 0 % | 0.95 / 0 % | 1.00 / 0 % | 1.01 / 0 % | 1.01 / 0 % | 0.98 / 0 % |
+| all three (the default) | 0.99 / -3 % | 0.98 / -16 % | 1.00 / -10 % | 0.98 / -2 % | 0.95 / -12 % | 0.63 / -30 % |
+| predicted hints only | 1.00 / 0 % | 0.99 / 0 % | 1.01 / 0 % | 1.00 / -2 % | 0.98 / +7 % | (none written) |
+
+The alignment and biased-if rows were measured on the build before the short-call and heavy-callee
+rules; those rules do not touch the two consumers. In the Lua column both rows show 4 to 5 % although
+`.text` has the size of the default build's (Lua's one hot loop averages under four iterations per
+entry, so nothing is aligned): that is the noise.
+
+What holds up: the loop kernels (`tests/hip/loops.c`) run 36 to 40 % faster, because the profile shows
+that each call of a kernel is a whole loop, and the heavy-callee rule then keeps the twelve kernels out
+of `main`, where the default inliner puts them. Per kernel that ranges from 3.9x faster (`dot_f64`) to
+2.0x slower (`nbody_f64`): the same loop gets a different register assignment inside a large function.
+SQLite came out 5 to 6 % faster in three separate runs, with 12 % less code; that is at the edge of the
+noise. Nothing else moved.
+
+**Train/test**: the profile comes from the training workload, the time from a different one (zlib and
+zstd: other data and other levels; Lua: sorting, strings, metatables, coroutines instead of `fib`;
+mbedTLS: SHA-512, chunked SHA-256 and AES-CBC instead of one SHA-256; SQLite: indexes, joins, updates
+instead of bulk inserts). "Own profile" is the same compiler given the test workload's profile.
+
+| run time on the test workload | zlib | Lua | zstd | mbedTLS | SQLite |
+|---|---|---|---|---|---|
+| training profile | 1.00 | 1.02 | **1.10** | 0.92 | 0.88 |
+| training profile, cold rule off | 0.99 | 1.00 | 0.96 | 0.97 | 0.91 |
+| predicted hints | 0.99 | 0.99 | 0.98 | 0.91 | 0.97 |
+| own profile | 0.97 | **0.83** | 0.93 | 0.89 | 0.92 |
+| own profile, cold rule off | 0.99 | **0.82** | 0.98 | 0.88 | 0.96 |
+
+Beyond the noise: Lua with a profile of the workload it then runs is 17 to 18 % faster (which of the
+inlining rules does it was not taken apart); the `fib` profile tells the compiler nothing about that
+workload and gains nothing. zstd with the training profile is 10 % slower on the other input: the match
+finders that input uses never ran in training, and the cold rule took their helper inlining away. At
+the threshold, 8 to 12 %: SQLite and mbedTLS, with either profile. With the cold rule off no cell is
+slower than the default by more than the noise.
+
+## Limits and open ends
+
+* Keys are positions in preprocessed text, not file lines (see above).
+* `gpucc` only warns when the IR arena overflows and still exits 0 with an incomplete object. The
+  profile's larger inlining budget ran into that before it was capped; the cap is in, the silent
+  failure is not fixed.
+* Thresholds are read with `getenv` in the compiling process: a resident daemon uses its own environment,
+  not the client's.
+* Not consumed yet: loop trip counts (unrolling, choosing between a counted loop and a pointer loop),
+  call counts per call site (only per callee), the `[unverified]` section, block placement.
+* Not measured: programs with threads or `fork`, `-mcmodel=kernel` builds, the lean parser, a profile
+  merged from several workloads, predictions from a model other than Claude.

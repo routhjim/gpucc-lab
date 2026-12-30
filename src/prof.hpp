@@ -146,7 +146,7 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         p.mode = (h.instrument ? 1u : 0u) | (use ? 2u : 0u);
         start[t] = (uint32_t)all.size();
         if (!use) continue;
-        p.use            = prof_env_num("GPUCC_PGO", PROF_USE_INLINE | PROF_USE_ALIGN);
+        p.use            = prof_env_num("GPUCC_PGO", PROF_USE_INLINE | PROF_USE_ALIGN | PROF_USE_BRANCH);
         p.inl_hot_toks   = (uint16_t)std::min(prof_env_num("GPUCC_PGO_INLINE_TOKS", 384u), 8160u);
         p.inl_hot_budget = (uint16_t)std::min((prof_env_num("GPUCC_PGO_INLINE_BUDGET", 8192u) + 255u) / 256u, 255u);
         uint32_t la = prof_env_num("GPUCC_PGO_LOOP_ALIGN", 16u);
