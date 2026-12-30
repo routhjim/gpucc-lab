@@ -1,6 +1,7 @@
 #pragma once
 #include "common.cuh"
 #include "gpu_x86_enc.cuh"
+#include "gpu_vec_ops.hpp"
 
 // ============================================================
 // Architecture D: Compact Typed Micro-Op IR (16 bytes/op)
@@ -83,7 +84,9 @@ enum IrOpcode : uint8_t {
     // object at this point - the frame allocator has nothing allocated there, so no valid pointer into
     // that range exists and its contents are indeterminate. r1 = 1: the function has a backward goto
     // that may keep such an object alive; opt2 then ignores all markers of the function.
-    IR_FRAME_KILL
+    IR_FRAME_KILL,
+    // ---- loop vectoriser (src/gpu_vec_ops.hpp) ----
+    IR_VEX           // one VEX-encoded vector instruction: r1 = d, r2 = memory base, imm = disp, aux = vec_mk_aux()
 };
 
 struct alignas(16) IrOp {
@@ -336,6 +339,11 @@ struct X64IrRec {
     __device__ __forceinline__ void cvtsi2ss64(uint8_t d, uint8_t s) { emit_ir(IR_CVTSI2SS64, d, s); }
     __device__ __forceinline__ void cvttsd2si64(uint8_t d, uint8_t s) { emit_ir(IR_CVTTSD2SI64, d, s); }
     __device__ __forceinline__ void cvttss2si64(uint8_t d, uint8_t s) { emit_ir(IR_CVTTSS2SI64, d, s); }
+    // ---- loop vectoriser: one IR_VEX op (operands as in src/gpu_vec_ops.hpp) ----
+    __device__ __forceinline__ void vec_insn(uint32_t insn, uint32_t l, uint8_t d, uint8_t s1, uint8_t s2, uint8_t imm8,
+                                             bool mem, uint8_t base, int32_t disp) {
+        emit_ir(IR_VEX, d, mem ? base : 0, (uint64_t)(int64_t)disp, vec_mk_aux(insn, l, s1, s2, imm8, mem));
+    }
     __device__ __forceinline__ void raw_bytes(const uint8_t* b, uint8_t n) {
         uint8_t p = 0;
         while (p < n) {
@@ -1144,6 +1152,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
     switch (o.op) {
             case IR_LEA_IDX:   a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
             case IR_MOVAPS_XX: a.movaps_xx(o.r1, o.r2); break;
+            case IR_VEX:       vec_encode(a, o.r1, o.r2, (int32_t)(int64_t)o.imm, o.aux); break;   // loop vectoriser
             case IR_CMOV64:    a.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
             case IR_ROL32_I:   a.rol_i(false, o.r1, o.r2); break;
             case IR_ROL64_I:   a.rol_i(true, o.r1, o.r2); break;

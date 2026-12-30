@@ -3691,8 +3691,80 @@ struct FuncCompilerT {
             emit_float_imm(0x7FF8000000000000ULL, false);
             return {TID_F64, false, 0, 0};
         }
+        if (k == TK_BUILTIN_GPUCC_VEC) return gen_gpucc_vec(depth);   // loop vectoriser
 
         return {TID_I32, false, 0, 0};
+    }
+
+    // ---- loop vectoriser ----
+    // `__builtin_gpucc_vec(insn, L, d, s1, s2, imm [, expr])`: one vector instruction of the table in
+    // src/gpu_vec_ops.hpp. The first six arguments are integer literals. With `expr` (a pointer) the
+    // instruction's memory operand is [expr]. Written by the host-side loop rewriter
+    // (src/gpu_vec_rewrite.hpp), not meant for source code. Two pseudo instructions:
+    //   VI_BCAST: d = the scalar `expr`, converted to element kind imm, in every lane
+    //   VI_OUT:   the value of the builtin is lane 0 of register s1, as a scalar of element kind imm
+    __device__ __noinline__ ExprVal gen_gpucc_vec(int depth) {
+        cur.pos++; cur.match(TK_LPAREN);
+        uint32_t insn = 0, l = 0, d = 0, s1 = 0, s2 = 0, imm = 0;
+        bool bad = false;
+        for (int i = 0; i < 6; i++) {
+            uint32_t x = 0;
+            if (cur.kind() == TK_INT) { x = (uint32_t)cur.tok_val(); cur.pos++; } else bad = true;
+            if (i == 0) insn = x; else if (i == 1) l = x; else if (i == 2) d = x; else if (i == 3) s1 = x; else if (i == 4) s2 = x; else imm = x;
+            if (i < 5 && !cur.match(TK_COMMA)) bad = true;
+        }
+        const bool has_expr = !bad && cur.match(TK_COMMA);
+        if (bad || d > 15u || s1 > 15u || s2 > 15u || l > 1u || imm > 255u ||
+            (insn != VI_BCAST && insn != VI_OUT && vec_insn_info(insn) == 0u)) {
+            int pd = 0;   // malformed: skip to the closing parenthesis and trap if ever executed
+            while (cur.pos < cur.end) {
+                uint8_t tk = cur.kind();
+                if (tk == TK_LPAREN) pd++;
+                else if (tk == TK_RPAREN) { if (pd == 0) break; pd--; }
+                cur.pos++;
+            }
+            cur.match(TK_RPAREN);
+            a.ud2();
+            return {TID_VOID, false, 0, 0};
+        }
+        if (insn == VI_BCAST) {
+            if (!has_expr) { cur.match(TK_RPAREN); a.ud2(); return {TID_VOID, false, 0, 0}; }
+            ExprVal e = gen_assign(depth + 1);
+            cur.match(TK_RPAREN);
+            if (imm == VK_F32 || imm == VK_F64) {
+                emit_cast(e.type_id, imm == VK_F32 ? TID_F32 : TID_F64);   // the scalar is in XMM0
+                if (imm == VK_F32) a.vec_insn(VI_VBROADCASTSS, l, (uint8_t)d, 0, XMM0, 0, false, 0, 0);
+                else if (l)        a.vec_insn(VI_VBROADCASTSD, 1, (uint8_t)d, 0, XMM0, 0, false, 0, 0);
+                else               a.vec_insn(VI_VMOVDDUP, 0, (uint8_t)d, 0, XMM0, 0, false, 0, 0);
+            } else {
+                const bool q = (imm == VK_I64 || imm == VK_U64);
+                emit_cast(e.type_id, q ? TID_I64 : TID_I32);               // the scalar is in RAX
+                a.vec_insn(q ? VI_VMOVQ_GX : VI_VMOVD_GX, 0, (uint8_t)d, 0, RAX, 0, false, 0, 0);
+                const uint32_t bi = q ? VI_VPBROADCASTQ : (imm == VK_I32 || imm == VK_U32) ? VI_VPBROADCASTD :
+                                    (imm == VK_I16 || imm == VK_U16) ? VI_VPBROADCASTW : VI_VPBROADCASTB;
+                a.vec_insn(bi, l, (uint8_t)d, 0, (uint8_t)d, 0, false, 0, 0);
+            }
+            return {TID_VOID, false, 0, 0};
+        }
+        if (insn == VI_OUT) {
+            if (has_expr) gen_assign(depth + 1);
+            cur.match(TK_RPAREN);
+            if (imm == VK_F32 || imm == VK_F64) {
+                if (s1 != XMM0) a.vec_insn(VI_VMOVAPS, 0, XMM0, 0, (uint8_t)s1, 0, false, 0, 0);
+                return {imm == VK_F32 ? TID_F32 : TID_F64, false, 0, 0};
+            }
+            const bool q = (imm == VK_I64 || imm == VK_U64);
+            a.vec_insn(q ? VI_VMOVQ_XG : VI_VMOVD_XG, 0, RAX, (uint8_t)s1, 0, 0, false, 0, 0);
+            const uint32_t rt = (imm == VK_I8) ? TID_I8 : (imm == VK_U8) ? TID_U8 : (imm == VK_I16) ? TID_I16 :
+                                (imm == VK_U16) ? TID_U16 : (imm == VK_I32) ? TID_I32 : (imm == VK_U32) ? TID_U32 :
+                                (imm == VK_I64) ? TID_I64 : TID_U64;
+            if (!q) emit_cast(TID_U64, rt);   // the register holds the zero-extended low 32 bits
+            return {rt, false, 0, 0};
+        }
+        if (has_expr) gen_assign(depth + 1);   // the address, in RAX
+        cur.match(TK_RPAREN);
+        a.vec_insn(insn, l, (uint8_t)d, (uint8_t)s1, (uint8_t)s2, (uint8_t)imm, has_expr, RAX, 0);
+        return {TID_VOID, false, 0, 0};
     }
 
     __device__ __noinline__ ExprVal gen_postfix(int depth) {

@@ -1,0 +1,1522 @@
+// Loop vectoriser, host side: find simple counted loops over arrays in preprocessed C text and put
+// an AVX2 version in front of each, behind a run-time guard. docs/vectorize.md has the full story.
+//
+// Plain host C++ with no GPU or gpucc dependency (text in, text out), called by the front end
+// between the preprocessor and the lexer, after the -fgpu-offload rewrite. A recognised loop
+//
+//     for (int i = 0; i < n; i++) y[i] = a * x[i] + y[i];
+//
+// becomes
+//
+//     { int i = 0;
+//       if (<declared types are what the rewriter read> && <trip count >= 2 vectors> && <y and x do not overlap, or are equal>) {
+//           long __gvN0 = (long)(n) - 8;
+//           <broadcast a>
+//           while ((long)(i) <= __gvN0) { <load, multiply, add, store: 8 elements>; i += 8; }
+//           <vzeroupper>
+//       }
+//       for (; i < n; i++) y[i] = a * x[i] + y[i]; }
+//
+// The original loop stays, without its initialisation: it is the scalar remainder, the fallback when
+// the guard fails, and the reason the counter has the right value afterwards. The vector loop is
+// written with `__builtin_gpucc_vec` (one vector instruction per call, src/gpu_vec_ops.hpp) on
+// explicit YMM register numbers; the rewriter does instruction selection and register assignment,
+// the code generator only encodes.
+//
+// The rewriter reads types from the declarations it can see in the text (parameters, locals,
+// globals, typedefs) and applies C's conversion rules itself. Every type it relied on is checked
+// again by the compiler proper (`__builtin_types_compatible_p(__typeof__(x), T)` in the guard, a
+// compile-time constant), so a declaration it misread gives a guard that is false, not wrong code.
+#pragma once
+#include "gpu_vec_ops.hpp"
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace gpucc_vec {
+
+struct Options {
+    bool fp_reassoc = false;   // floating-point reductions (reorders the additions) and FMA contraction
+    bool fma = true;           // target has FMA (only used with fp_reassoc)
+    int  min_vectors = 2;      // the guard wants at least this many full vectors
+    int  unroll = 1;           // vector iterations per loop pass (1 or 2)
+};
+
+enum Kind : int8_t { K_NONE = -1, K_I8, K_U8, K_I16, K_U16, K_I32, K_U32, K_I64, K_U64, K_F32, K_F64 };
+inline int  ksize(Kind k) { static const int s[] = {1, 1, 2, 2, 4, 4, 8, 8, 4, 8}; return k < 0 ? 0 : s[k]; }
+inline bool kfloat(Kind k) { return k == K_F32 || k == K_F64; }
+inline bool kint(Kind k) { return k >= K_I8 && k <= K_U64; }
+inline bool kunsigned(Kind k) { return k == K_U8 || k == K_U16 || k == K_U32 || k == K_U64; }
+inline Kind kpromote(Kind k) { return (k >= K_I8 && k <= K_U16) ? K_I32 : k; }
+inline Kind kcommon(Kind a, Kind b) {
+    a = kpromote(a); b = kpromote(b);
+    if (a == K_NONE || b == K_NONE) return K_NONE;
+    if (a == K_F64 || b == K_F64) return K_F64;
+    if (a == K_F32 || b == K_F32) return K_F32;
+    if (a == K_U64 || b == K_U64) return K_U64;
+    if (a == K_I64 || b == K_I64) return K_I64;
+    if (a == K_U32 || b == K_U32) return K_U32;
+    return K_I32;
+}
+inline const char* kname(Kind k) {
+    static const char* const n[] = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"};
+    return k < 0 ? "?" : n[k];
+}
+// the compile-time test "expression or type name X has kind k"
+inline std::string kcheck(const std::string& x, Kind k, bool is_type = false) {
+    auto one = [&](const char* t) {
+        return "__builtin_types_compatible_p(" + (is_type ? x : "__typeof__(" + x + ")") + ", " + t + ")";
+    };
+    switch (k) {
+        case K_I8:  return one("signed char");
+        case K_U8:  return one("unsigned char");
+        case K_I16: return one("short");
+        case K_U16: return one("unsigned short");
+        case K_I32: return one("int");
+        case K_U32: return one("unsigned");
+        case K_I64: return "(" + one("long") + " || " + one("long long") + ")";
+        case K_U64: return "(" + one("unsigned long") + " || " + one("unsigned long long") + ")";
+        case K_F32: return one("float");
+        case K_F64: return one("double");
+        default:    return "0";
+    }
+}
+inline int kvk(Kind k) {
+    static const int v[] = {VK_I8, VK_U8, VK_I16, VK_U16, VK_I32, VK_U32, VK_I64, VK_U64, VK_F32, VK_F64};
+    return v[k];
+}
+
+struct Tok { uint32_t off, len; uint8_t kind; };
+enum { T_ID = 0, T_NUM = 1, T_PUNCT = 2, T_STR = 3 };
+
+inline void lex(std::string_view s, std::vector<Tok>& out) {
+    auto idc = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9'); };
+    auto dig = [](unsigned char c) { return c >= '0' && c <= '9'; };
+    size_t n = s.size(), i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || c == 0) { i++; continue; }
+        size_t b = i;
+        if (c == '#') {   // a line marker or pragma left by the preprocessor: one opaque token
+            while (i < n && s[i] != '\n') i++;
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_STR});
+        } else if (dig(c) || (c == '.' && i + 1 < n && dig((unsigned char)s[i + 1]))) {
+            i++;
+            while (i < n) {
+                unsigned char d = (unsigned char)s[i];
+                if ((d == '+' || d == '-') && (s[i - 1] == 'e' || s[i - 1] == 'E' || s[i - 1] == 'p' || s[i - 1] == 'P')) { i++; continue; }
+                if (idc(d) || d == '.') { i++; continue; }
+                break;
+            }
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_NUM});
+        } else if (idc(c)) {
+            while (i < n && idc((unsigned char)s[i])) i++;
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_ID});
+        } else if (c == '"' || c == '\'') {
+            i++;
+            while (i < n && s[i] != (char)c && s[i] != '\n') { if (s[i] == '\\' && i + 1 < n) i++; i++; }
+            if (i < n) i++;
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_STR});
+        } else {
+            static const char* const p3[] = {"<<=", ">>=", "..."};
+            static const char* const p2[] = {"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--", "->", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "##"};
+            size_t l = 1;
+            for (const char* p : p3) if (i + 3 <= n && s.compare(i, 3, p) == 0) l = 3;
+            if (l == 1) for (const char* p : p2) if (i + 2 <= n && s.compare(i, 2, p) == 0) l = 2;
+            i += l;
+            out.push_back({(uint32_t)b, (uint32_t)l, T_PUNCT});
+        }
+    }
+}
+
+struct Sym {
+    Kind k = K_NONE;      // scalar kind of the element / the variable; K_NONE: not one this file handles
+    int  ptr = 0;         // pointer levels
+    int  dims = 0;        // array dimensions
+    bool local = false;   // a parameter or a block-scope variable without `extern`
+    bool vol = false;     // volatile or _Atomic somewhere in its declaration
+    bool is_typedef = false;
+};
+
+struct Node {
+    enum Op { REF, SCAL, LIT, TEMP, LOOPVAR, CAST, NEG, BNOT, ADD, SUB, MUL, DIV, AND, OR, XOR, SHL, SHR,
+              LT, GT, LE, GE, EQ, NE, LAND, LOR, COND, CONV, INV } op;
+    int a = -1, b = -1, c = -1;
+    Kind k = K_NONE;          // C type of the value (comparisons and && ||: the kind of the lanes of the mask)
+    uint32_t t0 = 0, t1 = 0;  // token range
+    int ref = -1;             // REF: index into refs; TEMP: index into temps
+    uint64_t ival = 0;        // LIT: value of an integer literal
+    bool inv = false;         // no array element, temporary or counter below this node
+    bool wide_mul = false;    // MUL of two values extended from 32 bits: vpmuldq / vpmuludq
+    bool cond_ctx = false;    // REF: only evaluated under a condition in the source
+    std::string name;         // SCAL / cast type text
+};
+struct Ref {
+    std::string name, text;   // array, and the element as written, e.g. `y[i]`
+    Sym sym;
+    bool stored = false, loaded = false, uncond = false;
+};
+struct Temp { std::string name; Kind k; int reg = -1; std::string type_text; };
+struct Stmt {
+    enum K { STORE, REDUCE, TEMPSET } k;
+    int ref = -1;             // STORE
+    int val = -1;             // value tree (STORE: already combined with the old element for `op=`)
+    int cond = -1;            // REDUCE under `if (cond)`
+    std::string acc; char op = 0;   // REDUCE: accumulator and '+', '-', '|', '&', '^'
+    Kind lane = K_NONE;       // REDUCE: kind of the accumulator's lanes
+    int temp = -1;            // TEMPSET
+    bool count = false;       // REDUCE of the constant 1 under a condition
+};
+
+class Rewriter {
+public:
+    Rewriter(std::string_view src, const Options& o) : s(src), opt(o) { lex(s, T); }
+
+    int run(std::string& out, std::vector<std::string>* report) {
+        struct Rep { uint32_t t0, t1; std::string text; };
+        std::vector<Rep> reps;
+        scopes.clear(); scopes.emplace_back();
+        uint32_t p = 0;
+        const uint32_t n = (uint32_t)T.size();
+        while (p < n) {
+            // ---- file scope ----
+            if (T[p].kind == T_STR) { p++; continue; }
+            if (is(p, ";")) { p++; continue; }
+            uint32_t q = p; bool fdef = false; std::string fname;
+            if (!external(q, fdef, fname)) {
+                // not understood: skip to the end of this declaration or function body
+                while (q < n && !is(q, ";") && !is(q, "{")) q = skip_group(q);
+                if (q < n && is(q, "{")) q = match_close(q) + 1; else q++;
+                while (scopes.size() > 1) scopes.pop_back();
+                p = q; continue;
+            }
+            if (!fdef) { p = q; continue; }
+            // ---- a function body: q is at its `{`, the parameters are in scopes[1] ----
+            const uint32_t fend = match_close(q);
+            if (fend >= n) break;
+            addr_taken.clear();
+            for (uint32_t i = q; i < fend; i++) {
+                if (!is(i, "&")) continue;
+                const bool binary = i > 0 && (T[i - 1].kind == T_ID ? !keyword(tx(i - 1)) : (T[i - 1].kind == T_NUM || is(i - 1, ")") || is(i - 1, "]")));
+                if (binary) continue;
+                uint32_t j = i + 1;
+                while (j < fend && is(j, "(")) j++;
+                if (j < fend && T[j].kind == T_ID && !is(j + 1, "[") && !is(j + 1, "->")) addr_taken.insert(std::string(tx(j)));
+            }
+            cur_fn = fname;
+            std::vector<uint32_t> for_end;   // ends of `for` statements whose header scope is open
+            std::vector<size_t> for_depth;
+            uint32_t i = q;
+            while (i <= fend) {
+                while (!for_end.empty() && i >= for_end.back()) { scopes.resize(for_depth.back()); for_end.pop_back(); for_depth.pop_back(); }
+                if (i == fend) break;
+                if (is(i, "{")) { scopes.emplace_back(); i++; continue; }
+                if (is(i, "}")) { if (scopes.size() > 2) scopes.pop_back(); i++; continue; }
+                if (is(i, "for") && is(i + 1, "(")) {
+                    const uint32_t fe = skip_stmt(i);
+                    std::string text, what;
+                    if (fe <= fend && loop(i, fe, text, what)) {
+                        reps.push_back({i, fe, text});
+                        if (report) report->push_back(fname + ": " + what);
+                        i = fe; continue;
+                    }
+                    if (report && past_header) report->push_back(fname + ": loop over " + var + " not vectorised: " + (why.empty() ? "shape" : why));
+                    // not recognised: its header may declare a counter, visible to the end of the statement
+                    for_end.push_back(fe); for_depth.push_back(scopes.size());
+                    scopes.emplace_back();
+                    uint32_t d = i + 2;
+                    if (!decl(d, true)) d = i + 2;
+                    i = d; continue;
+                }
+                const bool at_start = i > 0 && (is(i - 1, ";") || is(i - 1, "{") || is(i - 1, "}"));
+                if (at_start) { uint32_t d = i; if (decl(d, true)) { i = d; continue; } }
+                i++;
+            }
+            while (scopes.size() > 1) scopes.pop_back();
+            p = fend + 1;
+        }
+        if (reps.empty()) return 0;
+        out.clear(); out.reserve(s.size() + reps.size() * 1024);
+        size_t at = 0;
+        for (auto& r : reps) {
+            const size_t b = T[r.t0].off, e = T[r.t1 - 1].off + T[r.t1 - 1].len;
+            out.append(s.substr(at, b - at)); out += r.text; at = e;
+        }
+        out.append(s.substr(at));
+        return (int)reps.size();
+    }
+
+private:
+    std::string_view s;
+    Options opt;
+    std::vector<Tok> T;
+    std::vector<std::unordered_map<std::string, Sym>> scopes;   // [0] file scope, [1] parameters, [2..] blocks
+    std::unordered_set<std::string> addr_taken;
+    std::string cur_fn;
+    int loop_id = 0;
+
+    // ---------- tokens ----------
+    std::string_view tx(uint32_t i) const { return i < T.size() ? s.substr(T[i].off, T[i].len) : std::string_view(); }
+    bool is(uint32_t i, const char* p) const { return i < T.size() && T[i].kind != T_STR && tx(i) == p; }
+    bool is_id(uint32_t i) const { return i < T.size() && T[i].kind == T_ID; }
+    static bool keyword(std::string_view v) {
+        static const char* const kw[] = {"for", "if", "else", "while", "do", "return", "sizeof", "int", "long", "unsigned", "signed", "short",
+            "char", "double", "float", "const", "volatile", "static", "register", "struct", "union", "enum", "goto", "break", "continue",
+            "switch", "case", "default", "void", "typedef", "extern", "auto", "restrict", "inline", "_Bool", "_Generic", "__typeof__", "typeof",
+            "__restrict", "__restrict__", "__inline", "__inline__", "__extension__", "__attribute__", "_Atomic", "_Alignof", "__alignof__",
+            "_Noreturn", "__const", "__volatile__", "__signed__", "_Complex", "__int128", "__asm__", "asm", "__builtin_va_list", "_Static_assert",
+            "__typeof", "_Alignas", "_Thread_local", "__thread"};
+        for (const char* k : kw) if (v == k) return true;
+        return false;
+    }
+    bool is_name(uint32_t i) const { return is_id(i) && !keyword(tx(i)); }
+    std::string text(uint32_t t0, uint32_t t1) const {
+        return t1 > t0 ? std::string(s.substr(T[t0].off, T[t1 - 1].off + T[t1 - 1].len - T[t0].off)) : std::string();
+    }
+    // index of the token closing the bracket at i (T.size() when unbalanced)
+    uint32_t match_close(uint32_t i) const {
+        int d = 0;
+        for (uint32_t j = i; j < T.size(); j++) {
+            if (T[j].kind != T_PUNCT) continue;
+            const char c = s[T[j].off];
+            if (T[j].len == 1 && (c == '(' || c == '[' || c == '{')) d++;
+            else if (T[j].len == 1 && (c == ')' || c == ']' || c == '}')) { if (--d == 0) return j; }
+        }
+        return (uint32_t)T.size();
+    }
+    // one token, or a whole bracketed group
+    uint32_t skip_group(uint32_t i) const {
+        if (is(i, "(") || is(i, "[") || is(i, "{")) { const uint32_t m = match_close(i); return m >= T.size() ? m : m + 1; }
+        return i + 1;
+    }
+    // the token after the statement starting at i
+    uint32_t skip_stmt(uint32_t i) const {
+        const uint32_t n = (uint32_t)T.size();
+        if (i >= n) return n;
+        if (is(i, "{")) return skip_group(i);
+        if ((is(i, "for") || is(i, "while") || is(i, "switch")) && is(i + 1, "(")) return skip_stmt(skip_group(i + 1));
+        if (is(i, "if") && is(i + 1, "(")) {
+            uint32_t e = skip_stmt(skip_group(i + 1));
+            if (is(e, "else")) e = skip_stmt(e + 1);
+            return e;
+        }
+        if (is(i, "do")) {
+            uint32_t e = skip_stmt(i + 1);
+            while (e < n && !is(e, ";")) e = skip_group(e);
+            return e < n ? e + 1 : n;
+        }
+        while (i < n && !is(i, ";")) {
+            if (is(i, "}")) return i;   // malformed: stop at the enclosing block's end
+            i = skip_group(i);
+        }
+        return i < n ? i + 1 : n;
+    }
+
+    // ---------- declarations ----------
+    const Sym* find(const std::string& name) const {
+        for (size_t i = scopes.size(); i-- > 0;) { auto it = scopes[i].find(name); if (it != scopes[i].end()) return &it->second; }
+        return nullptr;
+    }
+    const Sym* find(std::string_view name) const { return find(std::string(name)); }
+    void skip_attrs(uint32_t& p) const {
+        for (;;) {
+            if ((is(p, "__attribute__") || is(p, "__asm__") || is(p, "asm") || is(p, "_Alignas")) && is(p + 1, "(")) p = skip_group(p + 1);
+            else if (is(p, "__extension__")) p++;
+            else break;
+        }
+    }
+    // Declaration specifiers at p. False: no type here. `base.k == K_NONE`: a type this file does not handle.
+    bool specs(uint32_t& p, Sym& base, bool& is_typedef, bool& is_extern) const {
+        int n_long = 0; bool uns = false, sig = false, chr = false, sht = false, in = false, flt = false, dbl = false, other = false, any = false;
+        bool td_used = false; Sym td;
+        is_typedef = false; is_extern = false; base = Sym();
+        for (;;) {
+            skip_attrs(p);
+            if (!is_id(p)) break;
+            const std::string_view v = tx(p);
+            if (v == "typedef") { is_typedef = true; p++; }
+            else if (v == "extern") { is_extern = true; p++; }
+            else if (v == "static" || v == "register" || v == "inline" || v == "__inline" || v == "__inline__" || v == "const" || v == "__const" ||
+                     v == "restrict" || v == "__restrict" || v == "__restrict__" || v == "auto" || v == "_Noreturn" || v == "_Thread_local" || v == "__thread") p++;
+            else if (v == "volatile" || v == "__volatile__" || v == "_Atomic") { base.vol = true; p++; if (is(p, "(")) { other = true; any = true; p = skip_group(p); } }
+            else if (v == "unsigned") { uns = true; any = true; p++; }
+            else if (v == "signed" || v == "__signed__") { sig = true; any = true; p++; }
+            else if (v == "char") { chr = true; any = true; p++; }
+            else if (v == "short") { sht = true; any = true; p++; }
+            else if (v == "int") { in = true; any = true; p++; }
+            else if (v == "long") { n_long++; any = true; p++; }
+            else if (v == "float") { flt = true; any = true; p++; }
+            else if (v == "double") { dbl = true; any = true; p++; }
+            else if (v == "void" || v == "_Bool" || v == "_Complex" || v == "__int128" || v == "__builtin_va_list") { other = true; any = true; p++; }
+            else if (v == "struct" || v == "union" || v == "enum") {
+                other = true; any = true; p++;
+                skip_attrs(p);
+                if (is_name(p)) p++;
+                if (is(p, "{")) p = skip_group(p);
+            }
+            else if (v == "__typeof__" || v == "typeof" || v == "__typeof") { other = true; any = true; p++; if (is(p, "(")) p = skip_group(p); }
+            else if (!any && !keyword(v)) {
+                const Sym* t = find(v);
+                if (!t || !t->is_typedef) break;
+                td = *t; td_used = true; any = true; p++;
+            }
+            else break;
+        }
+        if (!any) return false;
+        if (td_used) {
+            if (uns || sig || chr || sht || in || flt || dbl || n_long || other) base.k = K_NONE;
+            else { base.k = td.k; base.ptr = td.ptr; base.dims = td.dims; }
+            base.vol = base.vol || td.vol;
+            return true;
+        }
+        if (other) base.k = K_NONE;
+        else if (flt) base.k = (uns || sig || chr || sht || in || dbl || n_long) ? K_NONE : K_F32;
+        else if (dbl) base.k = (uns || sig || chr || sht || in || n_long) ? K_NONE : K_F64;
+        else if (chr) base.k = uns ? K_U8 : sig ? K_I8 : K_NONE;   // plain char: its signedness is a compiler flag
+        else if (sht) base.k = uns ? K_U16 : K_I16;
+        else if (n_long) base.k = uns ? K_U64 : K_I64;
+        else base.k = uns ? K_U32 : K_I32;
+        return true;
+    }
+    // One declarator at p. name empty: abstract. fn_lp: index of the `(` of a function declarator, else 0.
+    bool declarator(uint32_t& p, Sym& sy, std::string& name, uint32_t& fn_lp) const {
+        name.clear(); fn_lp = 0;
+        for (;;) {
+            skip_attrs(p);
+            if (is(p, "*")) { sy.ptr++; p++; }
+            else if (is(p, "const") || is(p, "__const") || is(p, "restrict") || is(p, "__restrict") || is(p, "__restrict__")) p++;
+            else if (is(p, "volatile") || is(p, "__volatile__") || is(p, "_Atomic")) { sy.vol = true; p++; }
+            else break;
+        }
+        if (is(p, "(")) {   // (*name)(...), (*name)[n], (name): not a shape this file handles
+            const uint32_t e = match_close(p);
+            if (e >= T.size()) return false;
+            for (uint32_t j = p + 1; j < e; j++) if (is_name(j)) { name = std::string(tx(j)); break; }
+            sy.k = K_NONE;
+            p = e + 1;
+            while (is(p, "(") || is(p, "[")) p = skip_group(p);
+            skip_attrs(p);
+            return true;
+        }
+        if (is_name(p)) {
+            name = std::string(tx(p)); p++;
+            if (is(p, "(")) { fn_lp = p; p = skip_group(p); sy.k = K_NONE; }
+            else while (is(p, "[")) { sy.dims++; p = skip_group(p); }
+        } else {
+            while (is(p, "[")) { sy.dims++; p = skip_group(p); }
+        }
+        skip_attrs(p);
+        return true;
+    }
+    void define(const std::string& name, const Sym& sy) { if (!name.empty()) scopes.back()[name] = sy; }
+    // A declaration statement at p (block scope when `local`). True: its names are defined and p is after its `;`.
+    bool decl(uint32_t& p, bool local) {
+        uint32_t q = p; Sym base; bool td = false, ex = false;
+        if (!specs(q, base, td, ex)) {
+            // `name name` or `name * name` where the first is not a known variable: a declaration with a
+            // type this file does not know. The declared name must still hide outer ones.
+            if (!is_name(q) || find(tx(q))) return false;
+            uint32_t r = q + 1; bool star = false;
+            while (is(r, "*") || is(r, "const") || is(r, "restrict") || is(r, "volatile")) { star = star || is(r, "*"); r++; }
+            if (!is_name(r)) return false;
+            if (!(is(r + 1, ";") || is(r + 1, "=") || is(r + 1, ",") || is(r + 1, "[") || (!star && is(r + 1, ")")))) return false;
+            Sym u; u.local = local; define(std::string(tx(r)), u);
+            q = r + 1;
+            while (q < T.size() && !is(q, ";")) { if (is(q, "}")) return false; q = skip_group(q); }
+            p = q + 1; return true;
+        }
+        for (;;) {
+            Sym sy = base; std::string name; uint32_t fn_lp = 0;
+            if (!declarator(q, sy, name, fn_lp)) return false;
+            sy.local = local && !ex; sy.is_typedef = td;
+            if (fn_lp) sy.local = false;
+            define(name, sy);
+            if (is(q, "=")) {
+                q++;
+                while (q < T.size() && !is(q, ",") && !is(q, ";")) { if (is(q, "}") || is(q, ")")) return false; q = skip_group(q); }
+            }
+            if (is(q, ",")) { q++; continue; }
+            if (is(q, ";")) { p = q + 1; return true; }
+            return false;
+        }
+    }
+    // A file-scope declaration or function definition at p. fdef: p is left at the body's `{` and the
+    // parameters are in a new scope.
+    bool external(uint32_t& p, bool& fdef, std::string& fname) {
+        fdef = false;
+        uint32_t q = p; Sym base; bool td = false, ex = false;
+        if (!specs(q, base, td, ex)) return false;
+        if (is(q, ";")) { p = q + 1; return true; }   // struct / enum definition alone
+        for (;;) {
+            Sym sy = base; std::string name; uint32_t fn_lp = 0;
+            if (!declarator(q, sy, name, fn_lp)) return false;
+            sy.is_typedef = td;
+            define(name, sy);
+            if (fn_lp && is(q, "{") && !td) {
+                // parameters
+                scopes.emplace_back();
+                const uint32_t rp = match_close(fn_lp);
+                uint32_t a = fn_lp + 1;
+                while (a < rp) {
+                    uint32_t e = a;
+                    while (e < rp && !is(e, ",")) e = skip_group(e);
+                    uint32_t r = a; Sym pb; bool ptd = false, pex = false;
+                    if (specs(r, pb, ptd, pex)) {
+                        Sym ps = pb; std::string pn; uint32_t plp = 0;
+                        if (declarator(r, ps, pn, plp) && r == e) { ps.local = true; if (plp) ps.k = K_NONE; define(pn, ps); }
+                        else { for (uint32_t j = e; j-- > a;) if (is_name(j)) { Sym u; u.local = true; define(std::string(tx(j)), u); break; } }
+                    } else if (!is(a, "...")) {
+                        for (uint32_t j = e; j-- > a;) if (is_name(j)) { Sym u; u.local = true; define(std::string(tx(j)), u); break; }
+                    }
+                    a = e + 1;
+                }
+                fname = name; fdef = true; p = q; return true;
+            }
+            if (is(q, "=")) {
+                q++;
+                while (q < T.size() && !is(q, ",") && !is(q, ";")) q = skip_group(q);
+            }
+            if (is(q, ",")) { q++; continue; }
+            if (is(q, ";")) { p = q + 1; return true; }
+            return false;
+        }
+    }
+
+    // ---------- one loop ----------
+    std::vector<Node> N;
+    std::vector<Ref> refs;
+    std::vector<Temp> temps;
+    std::vector<Stmt> stmts;
+    std::string var;            // the counter
+    Kind var_k = K_NONE;
+    uint32_t pos = 0, lim = 0;  // parser position and end
+    bool in_idx = false, in_cond = false, fail = false;
+    std::set<std::string> scal_names, idx_names, cast_checks;
+    std::string why;
+    bool past_header = false;
+
+    bool eat(const char* p) { if (pos < lim && is(pos, p)) { pos++; return true; } return false; }
+    int mk(Node::Op op, int a, int b, uint32_t t0) {
+        Node n; n.op = op; n.a = a; n.b = b; n.t0 = t0; n.t1 = pos;
+        N.push_back(n); return (int)N.size() - 1;
+    }
+    int bad(const char* w) { if (why.empty()) why = w; fail = true; return -1; }
+    int temp_of(std::string_view v) const {
+        for (size_t i = 0; i < temps.size(); i++) if (temps[i].name == v) return (int)i;
+        return -1;
+    }
+    // `(` type-name `)` at pos? Returns the kind (K_NONE: not a cast of a handled type), advances.
+    bool cast_at(Kind& k, std::string& ttext) {
+        if (!is(pos, "(")) return false;
+        uint32_t q = pos + 1;
+        if (!is_id(q)) return false;
+        const std::string_view v = tx(q);
+        bool typeish = v == "unsigned" || v == "signed" || v == "char" || v == "short" || v == "int" || v == "long" || v == "float" ||
+                       v == "double" || v == "const" || v == "struct" || v == "union" || v == "enum" || v == "void" || v == "_Bool" || v == "volatile";
+        if (!typeish) { const Sym* t = find(v); typeish = t && t->is_typedef && temp_of(v) < 0 && v != var; }
+        if (!typeish) return false;
+        Sym b; bool td = false, ex = false;
+        if (!specs(q, b, td, ex) || td || ex) { k = K_NONE; return true; }
+        if (!is(q, ")") || b.ptr || b.dims || b.vol) { k = K_NONE; return true; }
+        ttext = text(pos + 1, q);
+        k = b.k; pos = q + 1;
+        return true;
+    }
+    int primary() {
+        if (fail || pos >= lim) return bad("expression");
+        const uint32_t t0 = pos;
+        { Kind ck; std::string tt;
+          if (cast_at(ck, tt)) {
+              if (ck == K_NONE || in_idx) return bad("cast");
+              int e = unary(); if (e < 0) return -1;
+              int n = mk(Node::CAST, e, -1, t0); N[n].k = ck; N[n].name = tt;
+              cast_checks.insert(kcheck(tt, ck, true));
+              return n;
+          } }
+        if (eat("(")) {
+            int e = ternary(); if (e < 0) return -1;
+            if (!eat(")")) return bad("parenthesis");
+            N[e].t0 = t0; N[e].t1 = pos;   // the parentheses belong to the node's text
+            return e;
+        }
+        if (pos < lim && T[pos].kind == T_NUM) {
+            const std::string v(tx(pos)); pos++;
+            int n = mk(Node::LIT, -1, -1, t0);
+            const bool hex = v.size() > 1 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X');
+            const bool flt = v.find('.') != std::string::npos || (!hex && v.find_first_of("eE") != std::string::npos) || (hex && v.find_first_of("pP") != std::string::npos);
+            if (flt) {
+                const char l = v.back();
+                if (l == 'f' || l == 'F') N[n].k = K_F32;
+                else if (l == 'l' || l == 'L') return bad("long double constant");
+                else N[n].k = K_F64;
+                if (in_idx) return bad("floating-point subscript");
+            } else {
+                size_t e = v.size(); bool u = false; int l = 0;
+                while (e > 0 && (v[e - 1] == 'u' || v[e - 1] == 'U' || v[e - 1] == 'l' || v[e - 1] == 'L')) { if (v[e - 1] == 'u' || v[e - 1] == 'U') u = true; else l++; e--; }
+                char* endp = nullptr;
+                const std::string digits = v.substr(0, e);
+                const unsigned long long x = strtoull(digits.c_str(), &endp, 0);
+                if (!endp || *endp) return bad("constant");
+                const bool dec = !(digits.size() > 1 && digits[0] == '0');
+                N[n].ival = x;
+                if (l) N[n].k = u ? K_U64 : (x > 0x7FFFFFFFFFFFFFFFull ? K_U64 : K_I64);
+                else if (u) N[n].k = x <= 0xFFFFFFFFull ? K_U32 : K_U64;
+                else if (x <= 0x7FFFFFFFull) N[n].k = K_I32;
+                else if (!dec && x <= 0xFFFFFFFFull) N[n].k = K_U32;
+                else N[n].k = (x <= 0x7FFFFFFFFFFFFFFFull) ? K_I64 : K_U64;
+            }
+            N[n].inv = true;
+            return n;
+        }
+        if (!is_name(pos)) return bad("expression");
+        const std::string name(tx(pos)); pos++;
+        if (is(pos, "(")) return bad("call");
+        if (is(pos, ".") || is(pos, "->") || is(pos, "++") || is(pos, "--")) return bad("member access or increment");
+        if (name == var) {
+            if (!in_idx) return bad("counter used as a value");
+            if (is(pos, "[")) return bad("counter subscripted");
+            return mk(Node::LOOPVAR, -1, -1, t0);
+        }
+        const int ti = temp_of(name);
+        if (ti >= 0) {
+            if (in_idx || is(pos, "[")) return bad("temporary in a subscript");
+            int n = mk(Node::TEMP, -1, -1, t0); N[n].ref = ti; N[n].k = temps[ti].k;
+            return n;
+        }
+        const Sym* sy = find(name);
+        if (!sy || sy->is_typedef || sy->vol) return bad("unknown or volatile name");
+        if (is(pos, "[")) {
+            if (in_idx) return bad("indirect subscript");
+            int k = 0;
+            while (is(pos, "[")) {
+                pos++;
+                in_idx = true;
+                const size_t n0 = N.size();
+                int e = ternary();
+                in_idx = false;
+                if (e < 0 || !eat("]")) return bad("subscript");
+                k++;
+                // the last subscript is counter + invariant, the others are invariant
+                bool ok = true;
+                const int co = lin(e, ok);
+                const bool last = !is(pos, "[");
+                if (!ok || co != (last ? 1 : 0)) return bad("subscript is not counter + invariant");
+                (void)n0;
+            }
+            const bool arr = sy->ptr == 0 && sy->dims == k;
+            const bool ptr = sy->ptr == 1 && sy->dims == 0 && k == 1;
+            if ((!arr && !ptr) || sy->k == K_NONE) return bad("array shape or element type");
+            Ref r; r.name = name; r.text = text(t0, pos); r.sym = *sy;
+            int ri = -1;
+            for (size_t i = 0; i < refs.size(); i++) if (refs[i].text == r.text) ri = (int)i;
+            if (ri < 0) { refs.push_back(r); ri = (int)refs.size() - 1; }
+            int n = mk(Node::REF, -1, -1, t0); N[n].ref = ri; N[n].k = sy->k; N[n].cond_ctx = in_cond;
+            return n;
+        }
+        if (sy->ptr || sy->dims || sy->k == K_NONE) return bad("name is not an arithmetic scalar");
+        if (in_idx) { if (!kint(sy->k)) return bad("floating-point subscript"); idx_names.insert(name); }
+        else scal_names.insert(name);
+        int n = mk(Node::SCAL, -1, -1, t0); N[n].k = sy->k; N[n].name = name; N[n].inv = true;
+        return n;
+    }
+    // coefficient of the counter in a subscript expression (ok = false: not linear with integer invariants)
+    int lin(int e, bool& ok) const {
+        const Node& n = N[e];
+        switch (n.op) {
+            case Node::LOOPVAR: return 1;
+            case Node::SCAL: case Node::LIT: return 0;
+            case Node::ADD: return lin(n.a, ok) + lin(n.b, ok);
+            case Node::SUB: { const int a = lin(n.a, ok), b = lin(n.b, ok); if (b) ok = false; return a; }
+            case Node::MUL: { const int a = lin(n.a, ok), b = lin(n.b, ok); if (a || b) ok = false; return 0; }
+            case Node::NEG: { if (lin(n.a, ok)) ok = false; return 0; }
+            default: ok = false; return 0;
+        }
+    }
+    int unary() {
+        const uint32_t t0 = pos;
+        if (eat("-")) { int e = unary(); if (e < 0) return -1; return mk(Node::NEG, e, -1, t0); }
+        if (eat("+")) { int e = unary(); if (e < 0) return -1; N[e].t0 = t0; return e; }
+        if (eat("~")) { int e = unary(); if (e < 0) return -1; return mk(Node::BNOT, e, -1, t0); }
+        if (is(pos, "!") || is(pos, "*") || is(pos, "&") || is(pos, "++") || is(pos, "--") || is(pos, "sizeof")) return bad("unary operator");
+        return primary();
+    }
+    int binary(int level) {
+        // levels, loosest first: || && | ^ & (== !=) (< > <= >=) (<< >>) (+ -) (* /)
+        static const char* const ops[10][5] = {{"||"}, {"&&"}, {"|"}, {"^"}, {"&"}, {"==", "!="}, {"<", ">", "<=", ">="}, {"<<", ">>"}, {"+", "-"}, {"*", "/"}};
+        static const Node::Op nop[10][5] = {{Node::LOR}, {Node::LAND}, {Node::OR}, {Node::XOR}, {Node::AND}, {Node::EQ, Node::NE},
+                                            {Node::LT, Node::GT, Node::LE, Node::GE}, {Node::SHL, Node::SHR}, {Node::ADD, Node::SUB}, {Node::MUL, Node::DIV}};
+        if (level == 10) return unary();
+        const uint32_t t0 = pos;
+        int l = binary(level + 1); if (l < 0) return -1;
+        for (;;) {
+            int which = -1;
+            for (int j = 0; j < 5 && ops[level][j]; j++) if (pos < lim && is(pos, ops[level][j])) which = j;
+            if (which < 0) {
+                if (level == 9 && is(pos, "%")) return bad("remainder");
+                return l;
+            }
+            pos++;
+            const bool saved = in_cond;
+            if (level <= 1) in_cond = true;   // the right side of && and || is evaluated conditionally
+            int r = binary(level + 1);
+            in_cond = saved;
+            if (r < 0) return -1;
+            l = mk(nop[level][which], l, r, t0);
+        }
+    }
+    int ternary() {
+        const uint32_t t0 = pos;
+        int c = binary(0); if (c < 0) return -1;
+        if (!eat("?")) return c;
+        if (in_idx) return bad("conditional subscript");
+        const bool saved = in_cond; in_cond = true;
+        int a = ternary(); if (a < 0) return -1;
+        if (!eat(":")) return bad("conditional");
+        int b = ternary(); if (b < 0) return -1;
+        in_cond = saved;
+        int n = mk(Node::COND, a, b, t0); N[n].c = c;
+        return n;
+    }
+
+    // ---------- typing (C's conversions made explicit) ----------
+    static bool is_cmp(Node::Op o) { return o >= Node::LT && o <= Node::NE; }
+    static bool is_mask(Node::Op o) { return is_cmp(o) || o == Node::LAND || o == Node::LOR; }
+    int conv(int n, Kind to) {
+        if (n < 0 || fail) return -1;
+        if (N[n].k == to) return n;
+        Node c; c.op = Node::CONV; c.a = n; c.k = to; c.t0 = N[n].t0; c.t1 = N[n].t1; c.inv = N[n].inv;
+        const Kind from = N[n].k;
+        if (!c.inv) {
+            const bool same_int = kint(from) && kint(to) && ksize(from) == ksize(to);
+            bool ok = same_int;
+            if (kint(from) && kint(to) && ksize(from) < ksize(to)) ok = N[n].op == Node::REF || ksize(from) == 4;   // narrow elements widen at the load
+            if ((from == K_I32) && kfloat(to)) ok = true;
+            if (from == K_F32 && to == K_F64) ok = true;
+            if (from == K_F64 && to == K_F32) ok = true;
+            if (!ok) { bad("conversion not available as a vector instruction"); return -1; }
+            if (same_int) return n;   // same lanes, same bits; the node keeps its own signedness
+        }
+        N.push_back(c); return (int)N.size() - 1;
+    }
+    // Types node n as a value; returns the node to use (n itself or a conversion above it).
+    int ty(int n) {
+        if (n < 0 || fail) return -1;
+        Node::Op op = N[n].op;
+        switch (op) {
+            case Node::LIT: case Node::SCAL: N[n].inv = true; return n;
+            case Node::TEMP: return n;
+            case Node::REF: refs[N[n].ref].loaded = true; if (!N[n].cond_ctx) refs[N[n].ref].uncond = true; return n;
+            case Node::LOOPVAR: bad("counter used as a value"); return -1;
+            case Node::CAST: {
+                int a = ty(N[n].a); if (a < 0) return -1;
+                const Kind to = N[n].k;
+                if (ksize(to) < 4) { bad("cast to a type narrower than int"); return -1; }
+                a = conv(a, to); if (a < 0) return -1;
+                N[n].a = a; N[n].inv = N[a].inv;
+                return n;
+            }
+            case Node::NEG: case Node::BNOT: {
+                int a = ty(N[n].a); if (a < 0) return -1;
+                const Kind k = kpromote(N[a].k);
+                if (op == Node::BNOT && !kint(k)) { bad("~ on a floating-point value"); return -1; }
+                a = conv(a, k); if (a < 0) return -1;
+                N[n].a = a; N[n].k = k; N[n].inv = N[a].inv;
+                return n;
+            }
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::AND: case Node::OR: case Node::XOR:
+            case Node::LT: case Node::GT: case Node::LE: case Node::GE: case Node::EQ: case Node::NE: {
+                int a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0) return -1;
+                if (is_mask(N[a].op) || is_mask(N[b].op)) { bad("comparison result used as a number"); return -1; }
+                const Kind k = kcommon(N[a].k, N[b].k);
+                if (k == K_NONE) { bad("type"); return -1; }
+                if ((op == Node::AND || op == Node::OR || op == Node::XOR) && !kint(k)) { bad("bit operation on floating point"); return -1; }
+                if (op == Node::DIV && !kfloat(k)) { bad("integer division"); return -1; }
+                const Kind ka = N[a].k, kb = N[b].k;
+                a = conv(a, k); b = conv(b, k); if (a < 0 || b < 0) return -1;
+                N[n].a = a; N[n].b = b; N[n].k = k; N[n].inv = !is_cmp(op) && N[a].inv && N[b].inv;
+                if (op == Node::MUL && ksize(k) == 8 && kint(k) && !N[n].inv) {
+                    // 64-bit lanes: only the product of two values extended from 32 bits exists (vpmuldq / vpmuludq)
+                    auto from32 = [&](int x, Kind orig) { return N[x].op == Node::CONV ? N[N[x].a].k : (N[x].op == Node::CAST ? N[N[x].a].k : orig); };
+                    auto src32 = [&](int x) -> Kind {
+                        if (N[x].op == Node::CONV && ksize(N[N[x].a].k) == 4 && kint(N[N[x].a].k)) return N[N[x].a].k;
+                        if (N[x].op == Node::CAST && N[N[x].a].op == Node::CONV && ksize(N[N[N[x].a].a].k) == 4 && kint(N[N[N[x].a].a].k)) return N[N[N[x].a].a].k;
+                        return K_NONE;
+                    };
+                    (void)from32; (void)ka; (void)kb;
+                    const Kind sa = src32(a), sb = src32(b);
+                    if (sa == K_NONE || sb == K_NONE || sa != sb) { bad("64-bit multiply"); return -1; }
+                    N[n].wide_mul = true;
+                }
+                if (is_cmp(op) && k == K_U64) { bad("unsigned 64-bit comparison"); return -1; }
+                return n;
+            }
+            case Node::SHL: case Node::SHR: {
+                int a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0) return -1;
+                const Kind k = kpromote(N[a].k);
+                if (!kint(k) || !kint(N[b].k)) { bad("shift of a floating-point value"); return -1; }
+                if (!N[b].inv) { bad("shift count varies"); return -1; }
+                if (op == Node::SHR && k == K_I64) { bad("arithmetic 64-bit shift"); return -1; }
+                a = conv(a, k); if (a < 0) return -1;
+                N[n].a = a; N[n].b = b; N[n].k = k; N[n].inv = N[a].inv;
+                return n;
+            }
+            case Node::LAND: case Node::LOR: {
+                int a = tymask(N[n].a), b = tymask(N[n].b); if (a < 0 || b < 0) return -1;
+                if (ksize(N[a].k) != ksize(N[b].k)) { bad("conditions on values of different width"); return -1; }
+                N[n].a = a; N[n].b = b; N[n].k = N[a].k;
+                return n;
+            }
+            case Node::COND: {
+                int c = tymask(N[n].c), a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0 || c < 0) return -1;
+                const Kind k = kcommon(N[a].k, N[b].k);
+                a = conv(a, k); b = conv(b, k); if (a < 0 || b < 0) return -1;
+                if (ksize(N[c].k) != ksize(k)) { bad("condition and selected values of different width"); return -1; }
+                N[n].a = a; N[n].b = b; N[n].c = c; N[n].k = k;
+                return n;
+            }
+            default: bad("expression"); return -1;
+        }
+    }
+    int tymask(int n) {
+        if (n < 0 || fail) return -1;
+        if (!is_mask(N[n].op)) { bad("condition is not a comparison"); return -1; }
+        return ty(n);
+    }
+
+    // ---------- code generation ----------
+    std::string pre, body, post;
+    uint32_t free_regs = 0;         // bit r: YMM r is free
+    int vf = 0;
+    std::map<std::string, int> inv_reg;      // broadcast invariants: key -> register
+    std::map<int, int> load_reg;             // per statement: ref -> register (when it is read more than once)
+    std::map<int, int> ref_uses;
+    int ones_reg = -1;
+
+    int alloc(bool pinned) {
+        // Values that live across statements (invariants, accumulators, the folded result) must sit in
+        // YMM8..15: the scalar code between the builtins (the expression of a broadcast, the load of
+        // an accumulator) uses XMM0..7, and nothing else in the function touches XMM8 and up (the
+        // optimizer checks that before it puts a floating-point local there). Temporaries of one
+        // statement of the loop body, where only addresses are computed in between, take YMM0..7 first.
+        if (pinned) {
+            for (int r = 8; r < 16; r++) if (free_regs & (1u << r)) { free_regs &= ~(1u << r); return r; }
+        } else {
+            for (int r = 0; r < 16; r++) if (free_regs & (1u << r)) { free_regs &= ~(1u << r); return r; }
+        }
+        bad("out of vector registers"); return 8;
+    }
+    void release(int r, bool owned) { if (owned && r >= 0) free_regs |= 1u << r; }
+    static void ins(std::string& o, int insn, int l, int d, int s1, int s2, int imm, const std::string& expr = std::string()) {
+        o += "__builtin_gpucc_vec(" + std::to_string(insn) + "," + std::to_string(l) + "," + std::to_string(d) + "," + std::to_string(s1) + "," +
+             std::to_string(s2) + "," + std::to_string(imm);
+        if (!expr.empty()) o += "," + expr;
+        o += "); ";
+    }
+    int L(Kind k) const { return ksize(k) * vf == 32 ? 1 : 0; }
+    int bytes(Kind k) const { return ksize(k) * vf; }
+    int cur_copy = 0;   // which unrolled copy is being generated
+    std::string addr(int ref) const {
+        std::string a = "&" + refs[ref].text;
+        if (cur_copy) a = "(" + a + " + " + std::to_string(cur_copy * vf) + ")";
+        return a;
+    }
+    // an invariant value in every lane of a register that lives for the whole loop
+    int invariant(const std::string& expr, Kind k) {
+        const std::string key = std::string(kname(k)) + ":" + std::to_string(L(k)) + ":" + expr;
+        auto it = inv_reg.find(key);
+        if (it != inv_reg.end()) return it->second;
+        const int r = alloc(true);
+        ins(pre, VI_BCAST, L(k), r, 0, 0, kvk(k), "(" + expr + ")");
+        inv_reg[key] = r;
+        return r;
+    }
+    int load_insn(Kind k, int nbytes) const {
+        if (nbytes == 8) return VI_VMOVQ_LD;
+        if (nbytes == 4) return VI_VMOVD_LD;
+        return k == K_F32 ? VI_VMOVUPS_LD : k == K_F64 ? VI_VMOVUPD_LD : VI_VMOVDQU_LD;
+    }
+    // Is n an array element that can be the memory operand of an instruction on lanes of kind k?
+    bool foldable(int n, Kind k) const {
+        if (N[n].op != Node::REF || bytes(k) < 16) return false;
+        if (N[n].k != k && !(kint(N[n].k) && kint(k) && ksize(N[n].k) == ksize(k))) return false;
+        auto it = ref_uses.find(N[n].ref);
+        return it == ref_uses.end() || it->second <= 1;
+    }
+    struct R { int r; bool owned; };
+    // source text of an invariant node (a literal made up by the rewriter has none)
+    std::string ntext(int n) const { return N[n].t1 > N[n].t0 ? text(N[n].t0, N[n].t1) : std::to_string(N[n].ival); }
+    static int bin_insn(Node::Op op, Kind k) {
+        switch (k) {
+            case K_F32: return op == Node::ADD ? VI_VADDPS : op == Node::SUB ? VI_VSUBPS : op == Node::MUL ? VI_VMULPS : op == Node::DIV ? VI_VDIVPS : -1;
+            case K_F64: return op == Node::ADD ? VI_VADDPD : op == Node::SUB ? VI_VSUBPD : op == Node::MUL ? VI_VMULPD : op == Node::DIV ? VI_VDIVPD : -1;
+            case K_I32: case K_U32:
+                return op == Node::ADD ? VI_VPADDD : op == Node::SUB ? VI_VPSUBD : op == Node::MUL ? VI_VPMULLD :
+                       op == Node::AND ? VI_VPAND : op == Node::OR ? VI_VPOR : op == Node::XOR ? VI_VPXOR : -1;
+            case K_I64: case K_U64:
+                return op == Node::ADD ? VI_VPADDQ : op == Node::SUB ? VI_VPSUBQ :
+                       op == Node::AND ? VI_VPAND : op == Node::OR ? VI_VPOR : op == Node::XOR ? VI_VPXOR : -1;
+            case K_I8: case K_U8:
+                return op == Node::ADD ? VI_VPADDB : op == Node::SUB ? VI_VPSUBB :
+                       op == Node::AND ? VI_VPAND : op == Node::OR ? VI_VPOR : op == Node::XOR ? VI_VPXOR : -1;
+            case K_I16: case K_U16:
+                return op == Node::ADD ? VI_VPADDW : op == Node::SUB ? VI_VPSUBW : op == Node::MUL ? VI_VPMULLW :
+                       op == Node::AND ? VI_VPAND : op == Node::OR ? VI_VPOR : op == Node::XOR ? VI_VPXOR : -1;
+            default: return -1;
+        }
+    }
+    int all_ones(Kind k) {
+        if (ones_reg < 0) { ones_reg = alloc(true); ins(pre, VI_VPCMPEQD, 1, ones_reg, ones_reg, ones_reg, 0); }
+        (void)k; return ones_reg;
+    }
+    R gen(int n) {
+        if (fail) return {0, false};
+        const Node& nd = N[n];
+        const Kind k = nd.k;
+        if (nd.inv && nd.op != Node::CONV) return {invariant(ntext(n), k), false};
+        switch (nd.op) {
+            case Node::TEMP: return {temps[nd.ref].reg, false};
+            case Node::REF: {
+                auto it = load_reg.find(nd.ref);
+                if (it != load_reg.end()) return {it->second, false};
+                const bool multi = ref_uses[nd.ref] > 1;
+                const int r = alloc(false);
+                ins(body, load_insn(k, bytes(k)), L(k), r, 0, 0, 0, addr(nd.ref));
+                if (multi) { load_reg[nd.ref] = r; return {r, false}; }   // released at the end of the statement
+                return {r, true};
+            }
+            case Node::CONV: {
+                const Node& ch = N[nd.a];
+                const Kind from = ch.k;
+                if (nd.inv) return {invariant(ntext(nd.a), k), false};   // the scalar is converted before the broadcast
+                if (kint(from) && kint(k)) {   // widening
+                    static const int zx[4][4] = {{0, VI_VPMOVZXBW, VI_VPMOVZXBD, VI_VPMOVZXBQ}, {0, 0, VI_VPMOVZXWD, VI_VPMOVZXWQ}, {0, 0, 0, VI_VPMOVZXDQ}, {0, 0, 0, 0}};
+                    static const int sx[4][4] = {{0, VI_VPMOVSXBW, VI_VPMOVSXBD, VI_VPMOVSXBQ}, {0, 0, VI_VPMOVSXWD, VI_VPMOVSXWQ}, {0, 0, 0, VI_VPMOVSXDQ}, {0, 0, 0, 0}};
+                    auto lg = [](int sz) { return sz == 1 ? 0 : sz == 2 ? 1 : sz == 4 ? 2 : 3; };
+                    const int in = (kunsigned(from) ? zx : sx)[lg(ksize(from))][lg(ksize(k))];
+                    if (ch.op == Node::REF && load_reg.find(ch.ref) == load_reg.end() && ref_uses[ch.ref] <= 1) {
+                        const int r = alloc(false);
+                        ins(body, in, L(k), r, 0, 0, 0, addr(ch.ref));
+                        return {r, true};
+                    }
+                    R a = gen(nd.a);
+                    const int r = a.owned ? a.r : alloc(false);
+                    ins(body, in, L(k), r, 0, a.r, 0);
+                    return {r, true};
+                }
+                R a = gen(nd.a);
+                const int r = a.owned ? a.r : alloc(false);
+                if (from == K_I32 && k == K_F32) ins(body, VI_VCVTDQ2PS, L(k), r, 0, a.r, 0);
+                else if (from == K_I32 && k == K_F64) ins(body, VI_VCVTDQ2PD, L(k), r, 0, a.r, 0);
+                else if (from == K_F32 && k == K_F64) ins(body, VI_VCVTPS2PD, L(k), r, 0, a.r, 0);
+                else if (from == K_F64 && k == K_F32) ins(body, VI_VCVTPD2PS, L(from), r, 0, a.r, 0);
+                else bad("conversion");
+                return {r, true};
+            }
+            case Node::CAST: return gen(nd.a);
+            case Node::NEG: {
+                R a = gen(nd.a);
+                const int r = a.owned ? a.r : alloc(false);
+                if (kfloat(k)) {   // flip the sign bit, as the scalar code does
+                    const int m = invariant(k == K_F32 ? "-0.0f" : "-0.0", k);
+                    ins(body, k == K_F32 ? VI_VXORPS : VI_VXORPD, L(k), r, a.r, m, 0);
+                } else {
+                    const int z = alloc(false);
+                    ins(body, VI_VPXOR, L(k), z, z, z, 0);
+                    ins(body, bin_insn(Node::SUB, k), L(k), r, z, a.r, 0);
+                    release(z, true);
+                }
+                return {r, true};
+            }
+            case Node::BNOT: {
+                R a = gen(nd.a);
+                const int r = a.owned ? a.r : alloc(false);
+                ins(body, VI_VPXOR, L(k), r, a.r, all_ones(k), 0);
+                return {r, true};
+            }
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::AND: case Node::OR: case Node::XOR: {
+                int in = bin_insn(nd.op, k);
+                int na = nd.a, nb = nd.b;
+                if (nd.wide_mul) {
+                    // both operands are 32-bit values extended to 64: the low halves of the 64-bit lanes are enough
+                    auto src = [&](int x) { return N[x].op == Node::CONV ? x : N[x].a; };
+                    const Kind sk = N[N[src(na)].a].k;
+                    in = sk == K_U32 ? VI_VPMULUDQ : VI_VPMULDQ;
+                }
+                if (in < 0) { bad("operation not available for this element type"); return {0, false}; }
+                const bool comm = nd.op != Node::SUB && nd.op != Node::DIV;
+                if (comm && foldable(na, k) && !foldable(nb, k)) std::swap(na, nb);
+                R a = gen(na);
+                if (foldable(nb, k)) {
+                    const int r = a.owned ? a.r : alloc(false);
+                    ins(body, in, L(k), r, a.r, 0, 0, addr(N[nb].ref));
+                    return {r, true};
+                }
+                R b = gen(nb);
+                const int r = a.owned ? a.r : b.owned ? b.r : alloc(false);
+                ins(body, in, L(k), r, a.r, b.r, 0);
+                if (a.owned && b.owned) release(b.r, true);
+                return {r, true};
+            }
+            case Node::SHL: case Node::SHR: {
+                R a = gen(nd.a);
+                const int r = a.owned ? a.r : alloc(false);
+                const Node& c = N[nd.b];
+                const bool q = ksize(k) == 8, left = nd.op == Node::SHL, arith = !left && !kunsigned(k);
+                if (c.op == Node::LIT) {
+                    if (c.ival >= (uint64_t)ksize(k) * 8) { bad("shift count out of range"); return {0, false}; }
+                    const int in = q ? (left ? VI_VPSLLQ_I : VI_VPSRLQ_I) : (left ? VI_VPSLLD_I : arith ? VI_VPSRAD_I : VI_VPSRLD_I);
+                    ins(body, in, L(k), r, a.r, 0, (int)c.ival);
+                } else {
+                    // the count is one scalar: in the low 64 bits of an XMM register
+                    const std::string key = "cnt:" + text(c.t0, c.t1);
+                    int cr;
+                    auto it = inv_reg.find(key);
+                    if (it != inv_reg.end()) cr = it->second;
+                    else { cr = alloc(true); ins(pre, VI_BCAST, 0, cr, 0, 0, VK_I64, "(unsigned)(" + text(c.t0, c.t1) + ")"); inv_reg[key] = cr; }
+                    const int in = q ? (left ? VI_VPSLLQ_X : VI_VPSRLQ_X) : (left ? VI_VPSLLD_X : arith ? VI_VPSRAD_X : VI_VPSRLD_X);
+                    ins(body, in, L(k), r, a.r, cr, 0);
+                }
+                return {r, true};
+            }
+            case Node::LT: case Node::GT: case Node::LE: case Node::GE: case Node::EQ: case Node::NE: {
+                R a = gen(nd.a), b = gen(nd.b);
+                const int r = a.owned ? a.r : b.owned ? b.r : alloc(false);
+                const int l = L(k);
+                if (kfloat(k)) {
+                    // ordered, non-signalling where C's operators are: LT 1, LE 2, EQ 0, NE 4 (true when unordered), GE 13, GT 14
+                    const int pred = nd.op == Node::LT ? 1 : nd.op == Node::LE ? 2 : nd.op == Node::EQ ? 0 : nd.op == Node::NE ? 4 : nd.op == Node::GE ? 13 : 14;
+                    ins(body, k == K_F32 ? VI_VCMPPS : VI_VCMPPD, l, r, a.r, b.r, pred);
+                } else {
+                    const bool q = ksize(k) == 8, u = kunsigned(k);
+                    const int eq = q ? VI_VPCMPEQQ : VI_VPCMPEQD, gt = q ? VI_VPCMPGTQ : VI_VPCMPGTD;
+                    const int mx = u ? VI_VPMAXUD : VI_VPMAXSD, mn = u ? VI_VPMINUD : VI_VPMINSD;
+                    bool neg = false;
+                    if (nd.op == Node::EQ || nd.op == Node::NE) { ins(body, eq, l, r, a.r, b.r, 0); neg = nd.op == Node::NE; }
+                    else if (!q && (nd.op == Node::GE || nd.op == Node::LE)) {
+                        // a >= b  <=>  max(a, b) == a;   a <= b  <=>  min(a, b) == a
+                        const int t = alloc(false);
+                        ins(body, nd.op == Node::GE ? mx : mn, l, t, a.r, b.r, 0);
+                        ins(body, eq, l, r, t, a.r, 0);
+                        release(t, true);
+                    } else if (!q && u) {
+                        // unsigned a > b  <=>  !(min(a, b) == a);   a < b  <=>  !(max(a, b) == a)
+                        const int t = alloc(false);
+                        ins(body, nd.op == Node::GT ? mn : mx, l, t, a.r, b.r, 0);
+                        ins(body, eq, l, r, t, a.r, 0);
+                        release(t, true);
+                        neg = true;
+                    } else {
+                        // signed: a > b, a < b (operands swapped), and for 64 bits a >= b = !(b > a), a <= b = !(a > b)
+                        if (nd.op == Node::GT || nd.op == Node::LE) ins(body, gt, l, r, a.r, b.r, 0);
+                        else ins(body, gt, l, r, b.r, a.r, 0);
+                        neg = nd.op == Node::GE || nd.op == Node::LE;
+                    }
+                    if (neg) ins(body, VI_VPXOR, l, r, r, all_ones(k), 0);
+                }
+                if (a.owned && b.owned) release(b.r, true);
+                return {r, true};
+            }
+            case Node::LAND: case Node::LOR: {
+                R a = gen(nd.a), b = gen(nd.b);
+                const int r = a.owned ? a.r : b.owned ? b.r : alloc(false);
+                const bool f = kfloat(k);
+                ins(body, nd.op == Node::LAND ? (f ? (k == K_F32 ? VI_VANDPS : VI_VANDPD) : VI_VPAND) : (f ? (k == K_F32 ? VI_VORPS : VI_VORPD) : VI_VPOR), L(k), r, a.r, b.r, 0);
+                if (a.owned && b.owned) release(b.r, true);
+                return {r, true};
+            }
+            case Node::COND: {
+                R c = gen(nd.c), a = gen(nd.a), b = gen(nd.b);
+                const int r = a.owned ? a.r : b.owned ? b.r : c.owned ? c.r : alloc(false);
+                // lanes where the mask is set take the first value
+                ins(body, k == K_F32 ? VI_VBLENDVPS : k == K_F64 ? VI_VBLENDVPD : VI_VPBLENDVB, L(k), r, b.r, a.r, c.r << 4);
+                if (a.owned) { release(b.r, b.owned); release(c.r, c.owned); }
+                else if (b.owned) release(c.r, c.owned);
+                return {r, true};
+            }
+            default: bad("expression"); return {0, false};
+        }
+    }
+    void count_refs(int n) {
+        if (n < 0) return;
+        const Node& nd = N[n];
+        if (nd.inv && nd.op != Node::CONV) return;
+        if (nd.op == Node::REF) { ref_uses[nd.ref]++; return; }
+        count_refs(nd.a); count_refs(nd.b); count_refs(nd.c);
+    }
+    void max_size(int n, int& mx, bool under_conv) const {
+        if (n < 0) return;
+        const Node& nd = N[n];
+        if (!(nd.op == Node::REF && under_conv)) mx = std::max(mx, ksize(nd.k));
+        if (nd.inv && nd.op != Node::CONV) return;
+        const bool widen = nd.op == Node::CONV && kint(nd.k) && kint(N[nd.a].k);
+        max_size(nd.a, mx, widen);
+        if (nd.op != Node::SHL && nd.op != Node::SHR) max_size(nd.b, mx, false);   // a shift count is one scalar
+        max_size(nd.c, mx, false);
+    }
+    void names_in(int n, std::set<std::string>& out) const {
+        if (n < 0) return;
+        if (N[n].op == Node::SCAL) out.insert(N[n].name);
+        names_in(N[n].a, out); names_in(N[n].b, out); names_in(N[n].c, out);
+    }
+
+    // ---------- statements of the loop body ----------
+    bool statement() {
+        if (fail) return false;
+        if (is(pos, "{")) {   // a nested block: its statements, flattened (declarations in it would change scope)
+            return (bad("nested block"), false);
+        }
+        if (is(pos, "if") && is(pos + 1, "(")) {
+            pos += 2;
+            int c = ternary(); if (c < 0) return false;
+            if (!eat(")")) return (bad("condition"), false);
+            const bool braces = eat("{");
+            const size_t n0 = stmts.size();
+            in_cond = true;
+            const bool ok = statement();
+            in_cond = false;
+            if (!ok) return false;
+            if (braces && !eat("}")) return (bad("more than one statement under a condition"), false);
+            if (is(pos, "else")) return (bad("else"), false);
+            if (stmts.size() != n0 + 1 || stmts.back().k != Stmt::REDUCE) return (bad("conditional statement is not a reduction"), false);
+            stmts.back().cond = c;
+            return true;
+        }
+        // a temporary declared in the body
+        if (is_id(pos) && !in_cond) {
+            const std::string_view v = tx(pos);
+            const Sym* t = find(v);
+            const bool typeish = v == "unsigned" || v == "signed" || v == "short" || v == "int" || v == "long" || v == "float" ||
+                                 v == "double" || v == "const" || v == "char" || (t && t->is_typedef && temp_of(v) < 0);
+            if (typeish) {
+                uint32_t q = pos; Sym b; bool td = false, ex = false;
+                if (!specs(q, b, td, ex) || td || ex || b.vol || b.ptr || b.dims || b.k == K_NONE || ksize(b.k) < 4) return (bad("declaration in the body"), false);
+                const std::string ttext = text(pos, q);
+                if (!is_name(q) || !is(q + 1, "=")) return (bad("declaration in the body"), false);
+                const std::string name(tx(q));
+                if (temp_of(name) >= 0 || name == var) return (bad("temporary declared twice"), false);
+                pos = q + 2;
+                int e = ternary(); if (e < 0) return false;
+                if (!eat(";")) return (bad("declaration in the body"), false);
+                std::string tq = ttext;   // the type without qualifiers, for the compile-time check
+                for (const char* w : {"const ", "register "}) { size_t f; while ((f = tq.find(w)) != std::string::npos) tq.erase(f, strlen(w)); }
+                cast_checks.insert(kcheck(tq, b.k, true));
+                temps.push_back({name, b.k, -1, ttext});
+                Stmt st; st.k = Stmt::TEMPSET; st.temp = (int)temps.size() - 1; st.val = e;
+                stmts.push_back(st);
+                return true;
+            }
+        }
+        // lvalue op expr ;
+        const uint32_t t0 = pos;
+        if (!is_name(pos)) return (bad("statement"), false);
+        const std::string name(tx(pos));
+        const int ti = temp_of(name);
+        if (ti < 0 && !is(pos + 1, "[")) {
+            // a reduction: acc += e, acc -= e, acc |= e, acc &= e, acc ^= e, acc = acc + e, acc++
+            const Sym* sy = find(name);
+            if (!sy || name == var) return (bad("assignment to the counter or an unknown name"), false);
+            Stmt st; st.k = Stmt::REDUCE; st.acc = name;
+            pos++;
+            int e = -1;
+            if (eat("++")) { st.op = '+'; e = lit_one(); }
+            else {
+                const std::string_view o = tx(pos);
+                if (o == "+=" || o == "-=" || o == "|=" || o == "&=" || o == "^=") { st.op = o[0]; pos++; e = ternary(); }
+                else if (o == "=" && is(pos + 1, name.c_str()) && (is(pos + 2, "+") || is(pos + 2, "|") || is(pos + 2, "^") || is(pos + 2, "&"))) {
+                    st.op = s[T[pos + 2].off]; pos += 3;
+                    // acc = acc + e: e must be the whole right operand (a product or looser would regroup otherwise)
+                    e = (st.op == '+') ? binary(9) : (st.op == '&') ? binary(5) : (st.op == '^') ? binary(4) : binary(3);
+                    if (e >= 0 && !is(pos, ";")) return (bad("accumulator update is not acc = acc op value"), false);
+                }
+                else return (bad("statement"), false);
+            }
+            if (e < 0) return false;
+            if (!eat(";")) return (bad("statement"), false);
+            st.val = e;
+            stmts.push_back(st);
+            return true;
+        }
+        if (in_cond) return (bad("conditional store"), false);
+        int lv = primary(); if (lv < 0) return false;
+        const std::string_view o = tx(pos);
+        char op = 0;
+        if (o == "=") op = '=';
+        else if (o == "+=" || o == "-=" || o == "*=" || o == "/=" || o == "&=" || o == "|=" || o == "^=") op = o[0];
+        else if (o == "<<=") op = 'l';
+        else if (o == ">>=") op = 'r';
+        else return (bad("statement"), false);
+        pos++;
+        int e = ternary(); if (e < 0) return false;
+        if (!eat(";")) return (bad("statement"), false);
+        if (op != '=') {
+            const Node::Op bo = op == '+' ? Node::ADD : op == '-' ? Node::SUB : op == '*' ? Node::MUL : op == '/' ? Node::DIV : op == '&' ? Node::AND :
+                                op == '|' ? Node::OR : op == '^' ? Node::XOR : op == 'l' ? Node::SHL : Node::SHR;
+            // the old value is read again: a second node for the same element
+            Node again = N[lv]; N.push_back(again);
+            Node b; b.op = bo; b.a = (int)N.size() - 1; b.b = e; b.t0 = t0; b.t1 = pos;
+            N.push_back(b); e = (int)N.size() - 1;
+        }
+        Stmt st; st.val = e;
+        if (N[lv].op == Node::TEMP) { st.k = Stmt::TEMPSET; st.temp = N[lv].ref; }
+        else if (N[lv].op == Node::REF) { st.k = Stmt::STORE; st.ref = N[lv].ref; refs[st.ref].stored = true; }
+        else return (bad("assignment target"), false);
+        stmts.push_back(st);
+        return true;
+    }
+    int lit_one() { Node n; n.op = Node::LIT; n.k = K_I32; n.ival = 1; n.inv = true; n.t0 = n.t1 = pos; N.push_back(n); return (int)N.size() - 1; }
+
+    // The loop at token i (`for`), ending before token fe. True: `out` replaces it.
+    bool loop(uint32_t i, uint32_t fe, std::string& out, std::string& what) {
+        N.clear(); refs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear();
+        inv_reg.clear(); load_reg.clear(); ref_uses.clear(); pre.clear(); body.clear(); post.clear();
+        fail = false; in_idx = false; in_cond = false; why.clear(); ones_reg = -1; cur_copy = 0; past_header = false;
+        const uint32_t lp = i + 1, rp = match_close(lp);
+        if (rp >= fe) return false;
+        // ---- header: for (init; var < bound; var++) ----
+        uint32_t s1 = lp + 1;
+        while (s1 < rp && !is(s1, ";")) s1 = skip_group(s1);
+        uint32_t s2 = s1 + 1;
+        while (s2 < rp && !is(s2, ";")) s2 = skip_group(s2);
+        if (s1 >= rp || s2 >= rp) return false;
+        const std::string init = text(lp + 1, s1);
+        // the counter: declared in the header (`int i = ...`) or assigned there (`i = ...`), or just named in the condition
+        bool declared = false; Sym vs;
+        {
+            uint32_t q = lp + 1; Sym b; bool td = false, ex = false;
+            if (q < s1 && specs(q, b, td, ex)) {
+                if (td || ex || b.ptr || b.dims || !is_name(q) || !is(q + 1, "=")) return false;
+                for (uint32_t j = q + 2; j < s1; j = skip_group(j)) if (is(j, ",")) return false;
+                var = std::string(tx(q)); vs = b; vs.local = true; declared = true;
+            }
+        }
+        // condition
+        uint32_t c0 = s1 + 1;
+        if (!declared) {
+            if (!is_name(c0)) return false;
+            var = std::string(tx(c0));
+            const Sym* sy = find(var);
+            if (!sy) return false;
+            vs = *sy;
+            if (s1 > lp + 1) {   // an init expression must be an assignment to the counter (or anything not touching it)
+                if (!(is(lp + 1, var.c_str()) && is(lp + 2, "="))) { for (uint32_t j = lp + 1; j < s1; j++) if (is(j, var.c_str())) return false; }
+                for (uint32_t j = lp + 1; j < s1; j = skip_group(j)) if (is(j, ",")) return false;
+            }
+        }
+        if (!(is(c0, var.c_str()) && is(c0 + 1, "<"))) return false;
+        if (vs.ptr || vs.dims || vs.vol || !vs.local || !(vs.k == K_I32 || vs.k == K_U32 || vs.k == K_I64 || vs.k == K_U64)) return false;
+        if (addr_taken.count(var)) return false;
+        var_k = vs.k;
+        // step
+        {
+            const uint32_t a = s2 + 1, n = rp - a;
+            const bool ok = (n == 2 && is(a, var.c_str()) && is(a + 1, "++")) || (n == 2 && is(a, "++") && is(a + 1, var.c_str())) ||
+                            (n == 3 && is(a, var.c_str()) && is(a + 1, "+=") && is(a + 2, "1")) ||
+                            (n == 5 && is(a, var.c_str()) && is(a + 1, "=") && is(a + 2, var.c_str()) && is(a + 3, "+") && is(a + 4, "1"));
+            if (!ok) return false;
+        }
+        past_header = true;   // from here on a failure has a reason worth reporting
+        // The header's scope: the counter hides any outer variable of the same name.
+        scopes.emplace_back();
+        if (declared) define(var, vs);
+        struct Pop { Rewriter* r; ~Pop() { r->scopes.pop_back(); } } pop{this};
+        // bound: an invariant integer expression
+        pos = c0 + 2; lim = s2;
+        in_idx = true;   // same restrictions as a subscript: integer names and constants, no array elements
+        const std::string saved_var = var; var = "\x01";   // the counter itself may not appear in the bound
+        int bnd = ternary();
+        var = saved_var; in_idx = false;
+        if (bnd < 0 || pos != s2) { bad("bound is not an invariant integer expression"); return false; }
+        { bool ok = true; if (lin(bnd, ok) != 0 || !ok) { bad("bound is not an invariant integer expression"); return false; } }
+        for (uint32_t j = c0 + 2; j < s2; j++) if (is(j, var.c_str())) { bad("bound uses the counter"); return false; }
+        const std::string bound = text(c0 + 2, s2);
+        const Kind bound_k = bound_kind(bnd);
+        if (bound_k == K_NONE) { bad("bound type"); return false; }
+        std::set<std::string> bound_names = idx_names;
+        // ---- body ----
+        pos = rp + 1; lim = fe;
+        const bool braces = eat("{");
+        if (braces) lim = fe - 1;
+        while (pos < lim && !fail) { if (!statement()) return false; }
+        if (fail || stmts.empty()) { bad("empty body"); return false; }
+        if (braces && !(pos == fe - 1 && is(pos, "}"))) { bad("body"); return false; }
+
+        // ---- checks ----
+        bool has_store = false;
+        std::set<std::string> accs;
+        for (auto& st : stmts) { if (st.k == Stmt::STORE) has_store = true; if (st.k == Stmt::REDUCE) accs.insert(st.acc); }
+        // typing
+        for (auto& st : stmts) {
+            // `(uint8_t)(...)` at the top of a value stored to a same-sized element is the store's own truncation
+            if (st.k == Stmt::STORE && N[st.val].op == Node::CAST && ksize(N[st.val].k) < 4 && ksize(N[st.val].k) == ksize(refs[st.ref].sym.k))
+                { N[st.val].k = K_NONE; st.val = N[st.val].a; }
+            int v = ty(st.val); if (v < 0) return false;
+            if (is_mask(N[v].op)) { bad("comparison result used as a number"); return false; }
+            if (st.cond >= 0) { st.cond = tymask(st.cond); if (st.cond < 0) return false; }
+            if (st.k == Stmt::STORE) {
+                const Kind ek = refs[st.ref].sym.k;
+                Kind vk = N[v].k;
+                if (ksize(ek) < 4 && kint(vk) && ksize(vk) == 4 && !N[v].inv) { st.lane = vk; }   // narrowing store
+                else { v = conv(v, ek); if (v < 0) return false; st.lane = ek; }
+            } else if (st.k == Stmt::TEMPSET) {
+                v = conv(v, temps[st.temp].k); if (v < 0) return false;
+            } else {
+                const Sym* sy = find(st.acc);
+                if (!sy || sy->ptr || sy->dims || sy->vol || sy->k == K_NONE || !sy->local || addr_taken.count(st.acc)) { bad("accumulator is not a local arithmetic variable whose address is never taken"); return false; }
+                const Kind c = kcommon(sy->k, N[v].k);
+                if (kfloat(c)) { if (!opt.fp_reassoc || sy->k != c) { bad("floating-point reduction (needs -fvectorize-fp-reassoc)"); return false; } }
+                else if (!kint(sy->k)) { bad("accumulator type"); return false; }
+                if (c == K_F32 || c == K_F64) { if (st.op != '+' && st.op != '-') { bad("accumulator operation"); return false; } }
+                st.count = st.cond >= 0 && N[v].op == Node::LIT && N[v].ival == 1 && (st.op == '+' || st.op == '-') && kint(c);
+                if (st.count && ksize(N[st.cond].k) != ksize(c)) st.count = false;
+                v = conv(v, c); if (v < 0) return false;
+                st.lane = c;
+                if (st.cond >= 0) {
+                    if (ksize(N[st.cond].k) != ksize(c)) { bad("condition and accumulator of different width"); return false; }
+                    if (st.op == '&') { bad("conditional &="); return false; }
+                }
+            }
+            st.val = v;
+        }
+        // one operation and one lane kind per accumulator; the accumulator appears nowhere else
+        for (auto& a : accs) {
+            char op = 0; Kind lk = K_NONE;
+            for (auto& st : stmts) if (st.k == Stmt::REDUCE && st.acc == a) {
+                const char o = st.op == '-' ? '+' : st.op;
+                if ((op && op != o) || (lk != K_NONE && lk != st.lane)) { bad("accumulator updated in two different ways"); return false; }
+                op = o; lk = st.lane;
+            }
+            if (scal_names.count(a) || idx_names.count(a)) { bad("accumulator read elsewhere in the loop"); return false; }
+        }
+        // conditionally evaluated elements must also be read unconditionally in the same iteration
+        for (auto& n : N) if (n.op == Node::REF && n.cond_ctx && !refs[n.ref].uncond) { bad("element read only under a condition (it might not be readable in every iteration)"); return false; }
+        // every name read in the loop must hold still while the loop stores
+        std::set<std::string> all_scal = scal_names; all_scal.insert(idx_names.begin(), idx_names.end());
+        for (auto& nm : all_scal) {
+            const Sym* sy = find(nm);
+            if (!sy || sy->vol) { bad("volatile name"); return false; }
+            if (has_store && (!sy->local || addr_taken.count(nm))) { bad("a name read in the loop is global or has its address taken, and the loop stores to memory"); return false; }
+        }
+        for (auto& r : refs) {
+            if (r.sym.vol) { bad("volatile array"); return false; }
+            if (r.sym.ptr == 1 && has_store && (!r.sym.local || addr_taken.count(r.name))) { bad("a pointer used in the loop is global or has its address taken, and the loop stores to memory"); return false; }
+            if (accs.count(r.name) || temp_of(r.name) >= 0) { bad("name used two ways"); return false; }
+        }
+        // ---- vector width ----
+        int mx = 1;
+        for (auto& st : stmts) {
+            max_size(st.val, mx, false); max_size(st.cond, mx, false);
+            if (st.k == Stmt::REDUCE) mx = std::max(mx, ksize(st.lane));
+            if (st.k == Stmt::STORE && st.lane == refs[st.ref].sym.k) mx = std::max(mx, ksize(st.lane));
+            if (st.k == Stmt::TEMPSET) mx = std::max(mx, ksize(temps[st.temp].k));
+        }
+        vf = 32 / mx;
+        for (auto& st : stmts) if (st.k == Stmt::STORE && st.lane != refs[st.ref].sym.k && !(vf == 8 && ksize(st.lane) == 4)) { bad("narrowing store next to 64-bit values"); return false; }
+        // 8- and 16-bit lanes: only moves (no arithmetic on promoted values happens in them)
+        for (auto& n : N) if (!n.inv && n.op != Node::REF && n.op != Node::CONV && n.k != K_NONE && ksize(n.k) < 4) { bad("arithmetic in 8- or 16-bit lanes"); return false; }
+
+        // ---- generate ----
+        free_regs = 0xFFFFu;
+        std::map<std::string, int> acc_reg;
+        std::map<std::string, Kind> acc_lane;
+        std::map<std::string, char> acc_op;
+        for (auto& st : stmts) if (st.k == Stmt::REDUCE && !acc_reg.count(st.acc)) {
+            const int r = alloc(true);
+            acc_reg[st.acc] = r; acc_lane[st.acc] = st.lane; acc_op[st.acc] = st.op == '-' ? '+' : st.op;
+            if (st.op == '&') ins(pre, VI_VPCMPEQD, 1, r, r, r, 0);
+            else ins(pre, VI_VPXOR, 1, r, r, r, 0);
+        }
+        const int unroll = (opt.unroll >= 2 && temps.empty()) ? 2 : 1;
+        for (cur_copy = 0; cur_copy < unroll && !fail; cur_copy++) {
+            for (auto& t : temps) t.reg = -1;
+            for (auto& st : stmts) {
+                load_reg.clear(); ref_uses.clear();
+                count_refs(st.val); count_refs(st.cond);
+                if (st.k == Stmt::STORE) {
+                    R v = gen(st.val);
+                    if (fail) break;
+                    const Kind ek = refs[st.ref].sym.k;
+                    if (st.lane == ek) {
+                        const int nb = bytes(ek);
+                        const int in = nb == 8 ? VI_VMOVQ_ST : nb == 4 ? VI_VMOVD_ST : ek == K_F32 ? VI_VMOVUPS_ST : ek == K_F64 ? VI_VMOVUPD_ST : VI_VMOVDQU_ST;
+                        ins(body, in, L(ek), 0, v.r, 0, 0, addr(st.ref));
+                    } else {
+                        // eight 32-bit lanes to eight bytes or words: keep the low bits, then pack (the packs
+                        // saturate, which the mask makes a no-op)
+                        const bool b8 = ksize(ek) == 1;
+                        const int m = invariant(b8 ? "255" : "65535", K_I32);
+                        const int t = alloc(false), u = alloc(false);
+                        ins(body, VI_VPAND, 1, t, v.r, m, 0);
+                        ins(body, VI_VEXTRACTI128, 1, u, t, 0, 1);
+                        ins(body, VI_VPACKUSDW, 0, t, t, u, 0);
+                        if (b8) { ins(body, VI_VPACKUSWB, 0, t, t, t, 0); ins(body, VI_VMOVQ_ST, 0, 0, t, 0, 0, addr(st.ref)); }
+                        else ins(body, VI_VMOVDQU_ST, 0, 0, t, 0, 0, addr(st.ref));
+                        release(t, true); release(u, true);
+                    }
+                    release(v.r, v.owned);
+                } else if (st.k == Stmt::TEMPSET) {
+                    R v = gen(st.val);
+                    if (fail) break;
+                    Temp& t = temps[st.temp];
+                    int r = v.r;
+                    if (!v.owned) {   // a register that belongs to something else: copy
+                        r = alloc(false);
+                        ins(body, VI_VMOVAPS, 1, r, 0, v.r, 0);
+                    }
+                    if (t.reg >= 0) release(t.reg, true);
+                    t.reg = r;
+                } else {
+                    const int ar = acc_reg[st.acc];
+                    const Kind lk = st.lane;
+                    const bool f = kfloat(lk);
+                    if (st.count) {
+                        R m = gen(st.cond);
+                        if (fail) break;
+                        // the mask is -1 in the lanes that count
+                        ins(body, bin_insn(Node::SUB, lk), L(lk), ar, ar, m.r, 0);
+                        release(m.r, m.owned);
+                    } else {
+                        const Node& vn = N[st.val];
+                        const bool fma = f && opt.fp_reassoc && opt.fma && st.cond < 0 && vn.op == Node::MUL && !vn.inv;
+                        if (fma) {
+                            int na = vn.a, nb = vn.b;
+                            if (foldable(na, lk) && !foldable(nb, lk)) std::swap(na, nb);
+                            R a = gen(na);
+                            const int in = lk == K_F32 ? VI_VFMADD231PS : VI_VFMADD231PD;
+                            if (foldable(nb, lk)) ins(body, in, L(lk), ar, a.r, 0, 0, addr(N[nb].ref));
+                            else { R b = gen(nb); ins(body, in, L(lk), ar, a.r, b.r, 0); release(b.r, b.owned); }
+                            release(a.r, a.owned);
+                        } else {
+                            // `acc -= e` adds e up as well; the scalar statement after the loop subtracts the total
+                            const Node::Op bo = (st.op == '+' || st.op == '-') ? Node::ADD : st.op == '|' ? Node::OR : st.op == '&' ? Node::AND : Node::XOR;
+                            const int in = bin_insn(bo, lk);
+                            if (in < 0) return false;
+                            if (st.cond < 0 && foldable(st.val, lk)) ins(body, in, L(lk), ar, ar, 0, 0, addr(N[st.val].ref));
+                            else {
+                                R v = gen(st.val);
+                                if (fail) break;
+                                if (st.cond >= 0) {
+                                    // lanes whose condition is false contribute zero
+                                    R m = gen(st.cond);
+                                    const int r = v.owned ? v.r : m.owned ? m.r : alloc(false);
+                                    ins(body, f ? (lk == K_F32 ? VI_VANDPS : VI_VANDPD) : VI_VPAND, L(lk), r, v.r, m.r, 0);
+                                    ins(body, in, L(lk), ar, ar, r, 0);
+                                    release(r, true);
+                                    if (v.owned && m.owned) release(m.r, true);
+                                } else {
+                                    ins(body, in, L(lk), ar, ar, v.r, 0);
+                                    release(v.r, v.owned);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (auto& lr : load_reg) release(lr.second, true);
+                load_reg.clear();
+            }
+            for (auto& t : temps) if (t.reg >= 0) { release(t.reg, true); t.reg = -1; }
+        }
+        if (fail) return false;
+        // ---- after the loop: fold each accumulator's lanes into the scalar ----
+        for (auto& ir : inv_reg) release(ir.second, true);   // the invariants are dead after the loop
+        if (ones_reg >= 0) release(ones_reg, true);
+        for (auto& ar : acc_reg) {
+            const Kind lk = acc_lane[ar.first];
+            const char op = acc_op[ar.first];
+            const int r = ar.second, t = alloc(true), u = alloc(true);
+            if (fail) return false;
+            const bool f = kfloat(lk), q = ksize(lk) == 8;
+            const Node::Op bo = op == '+' ? Node::ADD : op == '|' ? Node::OR : op == '&' ? Node::AND : Node::XOR;
+            const int in = bin_insn(bo, lk);
+            int x = r;
+            if (L(lk)) {
+                ins(post, f ? VI_VEXTRACTF128 : VI_VEXTRACTI128, 1, t, r, 0, 1);
+                ins(post, in, 0, t, t, r, 0);
+                x = t;
+            }
+            if (bytes(lk) >= 16) {
+                if (lk == K_F64) { ins(post, VI_VUNPCKHPD, 0, u, x, x, 0); ins(post, VI_VADDSD, 0, t, x, u, 0); }
+                else if (lk == K_F32) {
+                    ins(post, VI_VMOVHLPS, 0, u, x, x, 0); ins(post, VI_VADDPS, 0, t, x, u, 0);
+                    ins(post, VI_VMOVSHDUP, 0, u, 0, t, 0); ins(post, VI_VADDSS, 0, t, t, u, 0);
+                } else {
+                    ins(post, VI_VPSHUFD, 0, u, 0, x, 0xEE); ins(post, in, 0, t, x, u, 0);
+                    if (!q) { ins(post, VI_VPSHUFD, 0, u, 0, t, 0x55); ins(post, in, 0, t, t, u, 0); }
+                }
+                x = t;
+            }
+            // which statement operator joins the folded value to the scalar
+            char sop = op;
+            bool all_minus = true, any_minus = false;
+            for (auto& st : stmts) if (st.k == Stmt::REDUCE && st.acc == ar.first) { if (st.op == '-') any_minus = true; else all_minus = false; }
+            if (any_minus && !all_minus) { bad("+= and -= on one accumulator"); return false; }   // mixed += and -= on one accumulator
+            if (any_minus) sop = '-';
+            post += ar.first + " " + std::string(1, sop) + "= __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(x) + ",0," + std::to_string(kvk(lk)) + "); ";
+            release(t, true); release(u, true);
+        }
+
+        // ---- the guard ----
+        std::string g;
+        auto add = [&](const std::string& c) { if (!g.empty()) g += " && "; g += c; };
+        add(kcheck(var, var_k));
+        for (auto& nm : all_scal) add(kcheck(nm, find(nm)->k));
+        for (auto& a : accs) add(kcheck(a, find(a)->k));
+        for (auto& r : refs) add(kcheck(r.text, r.sym.k));
+        for (auto& c : cast_checks) add(c);
+        const std::string cnt = "((long)(" + bound + ") - (long)(" + var + "))";
+        // An unsigned comparison in the source equals the signed 64-bit one used here only for
+        // non-negative operands.
+        if (kunsigned(kcommon(var_k, bound_k))) { add("(long)(" + var + ") >= 0"); add("(long)(" + bound + ") >= 0"); }
+        const int step = vf * unroll;
+        add(cnt + " >= " + std::to_string(std::max(opt.min_vectors * vf, step)));
+        int n_pairs = 0;
+        for (size_t d = 0; d < refs.size(); d++) {
+            if (!refs[d].stored) continue;
+            for (size_t r = 0; r < refs.size(); r++) {
+                if (r == d || (refs[r].stored && r < d)) continue;
+                const std::string pd = "(char*)&" + refs[d].text, pr = "(char*)&" + refs[r].text;
+                const std::string ld = cnt + " * " + std::to_string(ksize(refs[d].sym.k)), lr = cnt + " * " + std::to_string(ksize(refs[r].sym.k));
+                add("(" + pd + " == " + pr + " || " + pd + " + " + ld + " <= " + pr + " || " + pr + " + " + lr + " <= " + pd + ")");
+                n_pairs++;
+            }
+        }
+        // ---- assemble ----
+        const std::string nv = "__gvN" + std::to_string(loop_id++);
+        out = "{ " + init + "; if (" + g + ") { long " + nv + " = (long)(" + bound + ") - " + std::to_string(step) + "; " + pre +
+              "while ((long)(" + var + ") <= " + nv + ") { " + body + var + " += " + std::to_string(step) + "; } " + post;
+        ins(out, VI_VZEROUPPER, 0, 0, 0, 0, 0);
+        out += "} for (; " + text(s1 + 1, s2) + "; " + text(s2 + 1, rp) + ") " + text(rp + 1, fe) + " }";
+        what = "loop over " + var + ": " + std::to_string(vf) + " elements per vector";
+        if (unroll > 1) what += " x" + std::to_string(unroll);
+        what += ", " + std::to_string(refs.size()) + " array reference(s), " + std::to_string(accs.size()) + " reduction(s), " +
+                std::to_string(n_pairs) + " overlap test(s)";
+        (void)bound_names;
+        return true;
+    }
+    // C type of the bound expression (for the signedness of the loop condition)
+    Kind bound_kind(int n) const {
+        const Node& nd = N[n];
+        switch (nd.op) {
+            case Node::LIT: case Node::SCAL: return kpromote(nd.k);
+            case Node::NEG: return bound_kind(nd.a);
+            case Node::ADD: case Node::SUB: case Node::MUL: return kcommon(bound_kind(nd.a), bound_kind(nd.b));
+            default: return K_NONE;
+        }
+    }
+};
+
+// Rewrites the recognised loops of one preprocessed translation unit. Returns their number; `out` is
+// only written when it is not zero. report: one line per loop.
+inline int rewrite(std::string_view src, std::string& out, const Options& opt, std::vector<std::string>* report = nullptr) {
+    if (src.find("for") == std::string_view::npos) return 0;
+    Rewriter r(src, opt);
+    return r.run(out, report);
+}
+
+}  // namespace gpucc_vec

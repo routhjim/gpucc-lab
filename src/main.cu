@@ -1,5 +1,6 @@
 #include "compiler_api.hpp"
 #include "host_vfs.hpp"
+#include "gpu_vec_ops.hpp"   // --print-vec-insns
 
 // Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
 #ifdef GPUCC_WARP_DBG
@@ -88,6 +89,16 @@ struct CliOpts {
     // one of the compile_flags bits.
     bool gpu_offload = false;
     bool offload_report = false;   // -fgpu-offload-report
+    // Loop vectoriser (docs/vectorize.md): simple array loops get an AVX2 version behind a run-time
+    // guard. A host-side source rewrite like -fgpu-offload. -fvectorize / GPUCC_VECTORIZE=1 turn it on;
+    // it is never applied with -mno-sse or -mcmodel=kernel, or when GPUCC_VECTOR_ISA is not avx2.
+    // VECTORIZE_DEFAULT is the one line to flip to make it the default for hosted builds.
+    static constexpr bool VECTORIZE_DEFAULT = false;
+    bool vectorize = getenv("GPUCC_VECTORIZE") ? getenv("GPUCC_VECTORIZE")[0] == '1' : VECTORIZE_DEFAULT;
+    bool vectorize_report = false;                                                               // -fvectorize-report
+    bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
+    bool vector_unroll2 = getenv("GPUCC_VECTOR_UNROLL") && getenv("GPUCC_VECTOR_UNROLL")[0] == '2';
+    bool vector_isa_avx2 = !getenv("GPUCC_VECTOR_ISA") || std::string(getenv("GPUCC_VECTOR_ISA")) == "avx2";
     bool profile = false;
     bool compile_only = false;
     bool nostdinc = false;
@@ -170,6 +181,8 @@ static void print_usage(FILE* fp) {
         "  --profile              Print per-stage GPU pipeline timings\n"
         "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
         "                         -fgpu-offload-report also lists the nests found\n"
+        "  -fvectorize            AVX2 versions of simple array loops behind a run-time guard (docs/vectorize.md);\n"
+        "                         -fvectorize-report lists them, -fvectorize-fp-reassoc also reorders FP sums\n"
         "  -h, --help             Show this help message\n"
         "\n"
         "Advanced & daemon options:\n"
@@ -219,6 +232,17 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
         else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
+        else if (a == "-fvectorize" || a == "-ftree-vectorize") { opt.vectorize = true; }
+        else if (a == "-fvectorize-report") { opt.vectorize = true; opt.vectorize_report = true; }
+        else if (a == "-fno-vectorize" || a == "-fno-tree-vectorize") { opt.vectorize = false; }
+        else if (a == "-fvectorize-fp-reassoc" || a == "-ffast-math" || a == "-fassociative-math") { opt.vector_fp_reassoc = true; }
+        else if (a == "--print-vec-insns") {   // the numbers `__builtin_gpucc_vec` takes, as #defines (for tests)
+            for (uint32_t k = 0; k < VI_COUNT; k++) printf("#define VI_%s %u\n", vec_insn_name(k), k);
+            printf("#define VI_BCAST %u\n#define VI_OUT %u\n", (unsigned)VI_BCAST, (unsigned)VI_OUT);
+            static const char* const vk[] = {"F32", "F64", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"};
+            for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
+            exit(0);
+        }
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -839,6 +863,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
 
         CompileProfile wp{};
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
+        gpu_frontend_set_vectorize((opt.vectorize && opt.vector_isa_avx2 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
+                                       ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_unroll2 ? 8 : 0)) : 0);
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
         // arrays) for this wave, to compare runs when hunting nondeterminism.

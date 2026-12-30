@@ -1,0 +1,63 @@
+#!/bin/bash
+# Loop vectoriser tests (docs/vectorize.md). Usage: tests/hip/vector/run.sh [path-to-gpucc]
+# Every program is built three ways - gcc (the reference), gpucc, gpucc -fvectorize - and must print
+# the same thing; the vectoriser's report says which loops got a vector version.
+#   HOSTCXX=<C++17 compiler>   also checks every encoding of the instruction table against objdump
+cd "$(dirname "$0")/../../.."
+G=${1:-$PWD/build-hip/gpucc}; T=tests/hip/vector
+W=${TMPDIR:-/tmp}/gpucc-vector-$$; mkdir -p $W; trap 'rm -rf $W' EXIT
+fail=0
+ok()  { echo "ok    $1"; }
+bad() { echo "FAIL  $1"; fail=1; }
+cc() { timeout 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
+
+# 1. the instruction table: every row, several operand combinations, against objdump
+if [ -n "$HOSTCXX" ]; then
+  $HOSTCXX -O1 -std=c++17 $T/enc_check.cpp -o $W/enc_check 2>/dev/null && python3 $T/enc_check.py $W/enc_check $W > $W/enc.log 2>&1 \
+    && ok "encodings: $(tail -1 $W/enc.log)" || bad "encodings"
+fi
+
+# 2. the builtin used directly (self-checking)
+$G --print-vec-insns > $W/vi.h && cc -include $W/vi.h $T/builtin.c -o $W/builtin && [ "$(timeout 20 $W/builtin | tail -1)" = "builtin OK" ] && ok builtin || bad builtin
+
+# 3. every recognised form x element type x trip count x alignment x overlap
+gcc -O1 -ffp-contract=off -w $T/forms.c -o $W/forms.gcc -lm && $W/forms.gcc > $W/forms.ref
+cc $T/forms.c -lm -o $W/forms.off && timeout 60 $W/forms.off | cmp -s - $W/forms.ref && ok "forms, vectoriser off" || bad "forms, vectoriser off"
+cc -fvectorize-report $T/forms.c -lm -o $W/forms.vec; cp $W/cc.err $W/forms.rep
+NV=$(grep -c "elements per vector" $W/forms.rep)
+[ -x $W/forms.vec ] && timeout 60 $W/forms.vec | cmp -s - $W/forms.ref && [ "$NV" -ge 87 ] && ok "forms, vectoriser on: $NV loops, $(wc -l < $W/forms.ref) results equal to gcc" || bad "forms, vectoriser on ($NV loops)"
+GPUCC_VECTOR_UNROLL=2 cc -fvectorize $T/forms.c -lm -o $W/forms.v2 && timeout 60 $W/forms.v2 | cmp -s - $W/forms.ref && ok "forms, two vectors per pass" || bad "forms, two vectors per pass"
+GPUCC_VECTORIZE=1 GPUCC_VECTOR_FP_REASSOC=1 cc $T/forms.c -lm -o $W/forms.vr && timeout 60 $W/forms.vr | cmp -s - $W/forms.ref && ok "forms, with -fvectorize-fp-reassoc (no reduction over floating point in this file)" || bad "forms, reassoc"
+
+# 4. near misses must not be vectorised; guarded loops must take the scalar path
+gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
+cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
+# (with the reassociation switch the two floating-point sums of this file are legitimately vectorised)
+[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 2 ] && ok "near misses + reassoc: only the two floating-point sums change" || bad "near misses + reassoc"
+cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector" $W/nm.rep | grep -q ": nm_" \
+  && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 5 ] && ok "near misses: none vectorised, 5 guarded loops correct" || bad "near misses"
+
+# 5. floating-point reductions: only with the switch, and equal to rounding
+gcc -O1 -ffp-contract=off -w $T/fpred.c -o $W/fp.gcc && $W/fp.gcc > $W/fp.ref
+cc -fvectorize-report $T/fpred.c -o $W/fp.off; ! grep -q "elements per vector" $W/cc.err && timeout 20 $W/fp.off | cmp -s - $W/fp.ref && ok "fp reductions: untouched without the switch" || bad "fp reductions without the switch"
+cc -fvectorize-report -fvectorize-fp-reassoc $T/fpred.c -o $W/fp.vec; NF=$(grep -c "elements per vector" $W/cc.err)
+timeout 20 $W/fp.vec > $W/fp.out
+paste -d' ' $W/fp.ref $W/fp.out | awk '{ t = ($1 ~ /f32/ && $1 !~ /dsum/) ? 1e-4 : 1e-11; d = $2 - $4; if (d < 0) d = -d; m = $2 < 0 ? -$2 : $2; if ($1 != $3 || d > t * (m > 1 ? m : 1)) { print "differs:", $0; e = 1 } } END { exit e + 0 }' > $W/fp.diff \
+  && [ "$NF" = 8 ] && [ -s $W/fp.out ] && ok "fp reductions with the switch: 8 loops, within 1e-4 (float) / 1e-11 (double) of gcc" || { bad "fp reductions with the switch ($NF loops)"; head -3 $W/fp.diff; }
+
+# 6. the twelve loop kernels: checksums equal to gcc's
+gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loops.c -lm -o $W/loops.vec \
+  && [ "$($W/loops.gcc | awk '{print $1, $2}')" = "$(timeout 120 $W/loops.vec | awk '{print $1, $2}')" ] && ok "loop kernels with -fvectorize" || bad "loop kernels with -fvectorize"
+
+# 7. never with -mno-sse or -mcmodel=kernel, or with a target that is not AVX2
+printf 'void f(int* d, const int* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] * 3 + 1; }\n' > $W/k.c
+for v in "-mno-sse" "-mcmodel=kernel" "GPUCC_VECTOR_ISA=sse2"; do
+  case $v in -*) cc -c -fvectorize-report $v $W/k.c -o $W/k.o ;; *) env $v timeout 60 $G -c -fvectorize-report $W/k.c -o $W/k.o 2>$W/cc.err ;; esac
+  [ -s $W/k.o ] && ! grep -q "elements per vector" $W/cc.err && ! objdump -d $W/k.o | grep -q "ymm\|vzeroupper" && ok "off with $v" || bad "off with $v"
+done
+cc -c -fvectorize $W/k.c -o $W/k.o && objdump -d $W/k.o | grep -q "vpmulld" && ok "on with -fvectorize" || bad "on with -fvectorize"
+cc -c -fvectorize -fno-vectorize $W/k.c -o $W/k1.o && cc -c $W/k.c -o $W/k2.o && cmp -s $W/k1.o $W/k2.o && ok "-fno-vectorize: same object as without the switch" || bad "-fno-vectorize"
+
+[ $fail = 0 ] && echo "VECTOR ALL PASSED" || echo "VECTOR SOME FAILED"
+exit $fail

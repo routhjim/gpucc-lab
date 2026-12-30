@@ -158,6 +158,18 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
 
         case IR_CLABEL:   // a C label marker: no code. gpucc has no indirect jump, so plain gotos are IR_JMPs.
             break;
+        // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
+        // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
+        // memory operand, whose base is a general register. Not O2P_PURE: no pass removes or moves it.
+        case IR_VEX: {
+            const VecDu v = vec_du(o.r1, o.r2, o.aux);
+            for (uint32_t x = 0; x < 16u; x++) {
+                if ((v.xdef >> x) & 1u) d.def |= o2_x((uint8_t)x);
+                if ((v.xuse >> x) & 1u) d.use |= o2_x((uint8_t)x);
+            }
+            d.def |= v.gdef & 0xFFFFu; d.use |= v.guse & 0xFFFFu;
+            break;
+        }
         default: // IR_ASM_BARRIER, IR_INLINE_ASM, IR_RAW_BYTES, anything new
             d.prop = O2P_BAIL; break;
     }
@@ -917,6 +929,9 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                 res_zx = true; break;
             case IR_CALL_SYM: case IR_REP_MOVSB: case IR_REP_STOSB:
                 V.mem_clear(); break;
+            case IR_VEX:   // loop vectoriser: a vector store through a pointer may hit any address-taken local
+                if (vec_du(o.r1, o.r2, o.aux).store) V.mem_clear();
+                break;
             // ---- compares against an immediate: constant flags ----
             case IR_CMP_RI64: if (V.is_const(o.r1)) new_fl = o2_flags_sub(V.cval[o.r1], o.imm, true); break;
             case IR_CMP_RI32: if (V.is_const(o.r1)) new_fl = o2_flags_sub(V.cval[o.r1], o.imm, false); break;

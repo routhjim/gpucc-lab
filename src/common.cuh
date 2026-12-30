@@ -344,6 +344,7 @@ enum TokKind : uint8_t {
     TK_BUILTIN_SUB_OVF,     // __builtin_sub_overflow
     TK_BUILTIN_MUL_OVF,     // __builtin_mul_overflow
     TK_BUILTIN_ALLOCA,      // __builtin_alloca / __builtin_alloca_uninitialized
+    TK_BUILTIN_GPUCC_VEC,   // __builtin_gpucc_vec: one vector instruction (loop vectoriser, src/gpu_vec_ops.hpp)
     TK_INT128,         // __int128
     TK_FLOAT32,        // _Float32
     TK_FLOAT64,        // _Float64
