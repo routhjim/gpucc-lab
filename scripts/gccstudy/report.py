@@ -2,7 +2,7 @@
 """Turn the ablation CSV (ablate.py) into the markdown tables of docs/gcc-gap-plan.md.
 
   report.py <results.csv> [section ...]      sections: levels bare bareplus loo groups o2plus o1plus o1minus
-                                             noise kernels abs, or all
+                                             noise floor kernels abs, or all
   report.py <results.csv> --update <doc.md>  regenerate the marked tables of the document in place
 
 Every number is relative to the variant named O3 in the same CSV: +x% means x% more executed
@@ -189,9 +189,8 @@ def sections(R, secs):
         print()
     if want("kernels"):
         ks = ["loops:" + n for n in LOOPS] + ["pb:" + n for n in PBK]
-        names = [v for v in ["O0", "O1", "O2", "O3", "O3-znver4", "O3-no-tree-loop-vectorize", "O3-no-tree-slp-vectorize", "O3-no-tree-vectorize",
-                             "O3-no-ivopts", "O3-no-tree-loop-im", "O3-no-tree-pre", "O3-no-unroll-peel", "O3-fast-math"] if v in R]
-        names += [v for v in allv if v.startswith("gpucc")]
+        names = [v for v in ["O0", "O1", "O2", "O3-znver4", "O3-no-tree-loop-vectorize", "O3-no-ivopts", "O3-unroll-all"] if v in R]
+        names += [v for v in allv if v.startswith("gpucc") and "off" not in v]
         print("### Loop kernels and PolyBench, per kernel (ratio to gcc -O3; instructions / cycles)\n")
         print("| kernel | " + " | ".join(names) + " |")
         print("|---|" + "---:|" * len(names))
@@ -220,6 +219,21 @@ def sections(R, secs):
         names = [v for v in allv if v.startswith("O1bare+")]
         names.sort(key=lambda v: five_score(R, v, "O1bare"))
         print(table(R, names, pct, ref="O1bare"))
+        print()
+    if want("floor"):
+        print("### Cycle spread among builds that execute the same instruction count as -O3\n")
+        print("| workload | builds | median | 90th percentile | maximum |")
+        print("|---|---:|---:|---:|---:|")
+        for w in PROG + ["loops:" + n for n in LOOPS] + ["pb:" + n for n in PBK]:
+            ref = R["O3"]["w"].get(w)
+            xs = []
+            for v in allv:
+                d = R[v]["w"].get(w)
+                if v != "O3" and d and ref and abs(d[0] / ref[0] - 1) < 2e-5:
+                    xs.append(d[1] / ref[1])
+            xs.sort()
+            if len(xs) >= 5:
+                print("| %s | %d | %s | %s | %s |" % (w, len(xs), pct(xs[len(xs) // 2]), pct(xs[int(len(xs) * 0.9)]), pct(xs[-1])))
         print()
 
 
