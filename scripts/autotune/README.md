@@ -8,7 +8,7 @@ fastest. This directory holds a first experiment of that kind; the results are i
 
 | | |
 |---|---|
-| `autotune.py` | the harness for kernels: experiments `noise`, `placement`, `opt2`, `final` |
+| `autotune.py` | the harness for kernels: experiments `noise`, `placement`, `rules`, `opt2`, `final` |
 | `kernels/` | the model project: the twelve loops of `tests/hip/loops.c`, one per file, and `driver.c` |
 | `zstd_tune.py` | the same idea on a whole program: inlining limits, placement rules and optimizer passes on zstd |
 | `zstd_bench.c` | the zstd round trip that `zstd_tune.py` times |
@@ -31,12 +31,15 @@ linked into one program.
     W=$(mktemp -d)
     scripts/autotune/autotune.py noise     --work $W --out $W/res   # run-to-run noise of an unchanged binary
     scripts/autotune/autotune.py placement --work $W --out $W/res   # 64 start offsets, 3 loop alignments
+    scripts/autotune/autotune.py rules     --work $W --out $W/res   # one rule for all loops vs the searched offsets
     scripts/autotune/autotune.py opt2      --work $W --out $W/res   # greedy drop-one over optimizer passes
     scripts/autotune/autotune.py final     --work $W --out $W/res   # winners vs default vs gcc, two inputs
     scripts/autotune/zstd_tune.py --work $W/zstd --out $W/res/zstd.json --passes
 
 Each experiment prints Markdown tables and a breakdown of where its time went, and writes
-`<out>/<experiment>.json`. `final` reads `placement.json` and, if present, `opt2.json`.
+`<out>/<experiment>.json`. `rules` and `final` read `placement.json`; `final` also reads `opt2.json`
+if it is there. On a machine other jobs are timing on, most of the wall time is spent waiting for the
+timing lock; the breakdown lists that separately.
 
 ## Measurement rules the harness follows
 
@@ -51,8 +54,10 @@ Each experiment prints Markdown tables and a breakdown of where its time went, a
   a busy machine is most of the run-to-run noise. `--metric ms` uses wall time instead.
 - A variant whose checksum differs from the reference (`gcc -O1 -ffp-contract=off`) in any run is
   rejected.
-- A gain counts only if it is larger than twice the noise (`--noise`, the relative spread between
-  minima of an unchanged binary; measure it with the `noise` experiment).
+- A gain counts only if it is larger than twice the noise (`--noise`, default 0.01: the relative
+  spread between minima of an unchanged binary; measure it with the `noise` experiment).
+  `zstd_tune.py` measures the noise in every step instead, by running the current setting under three
+  labels: a whole program's cycle count moves more from run to run than a kernel's.
 - `final` measures the winners again from scratch against the default, on the tuning input and on a
   second input (other sizes, other data).
 
@@ -62,7 +67,8 @@ Each experiment prints Markdown tables and a breakdown of where its time went, a
 |---|---|---|
 | `GPUCC_FUNC_ALIGN=16\|32\|64` | function start and `.text` alignment (ELF layout) | `placement`, `zstd_tune.py` |
 | `GPUCC_FUNC_PAD=<n>` | every function starts n bytes after an aligned address | `placement` (0..63) |
-| `GPUCC_LOOP_ALIGN=16\|32\|64` | NOP padding so that loop heads (targets of backward jumps) are aligned; use with a `GPUCC_FUNC_ALIGN` at least as large | `placement`, `zstd_tune.py` |
+| `GPUCC_LOOP_ALIGN=16\|32\|64` | NOP padding so that loop heads (targets of backward jumps) are aligned; use with a `GPUCC_FUNC_ALIGN` at least as large | `placement`, `rules`, `zstd_tune.py` |
+| `GPUCC_LOOP_ALIGN=1` | "fit": only a loop of at most 64 bytes that would lie across a 64-byte line is moved to the line start; use with `GPUCC_FUNC_ALIGN=64` | `rules`, `zstd_tune.py` |
 | `GPUCC_OPT2=<mask>` | optimizer passes, one bit each (`src/gpu_ir_opt2.cuh`) | `opt2`, `zstd_tune.py --passes` |
 | `GPUCC_INLINE_*` | inlining limits (`docs/inlining.md`) | `zstd_tune.py` |
 

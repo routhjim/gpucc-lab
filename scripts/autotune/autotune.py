@@ -420,8 +420,10 @@ def exp_final(P, a):
     print("| kernel | A default | A tuned | A speedup | B default | B tuned | B speedup | confirmed | winning settings |\n|---|---:|---:|---:|---:|---:|---:|---|---|")
     for k in P.kernels:
         sa, sb = (t[i]["default"][k] / t[i][win[k]][k] for i in ("A", "B"))
+        ok = sa > thr and sb > thr
+        out.setdefault("confirmed", {})[k] = ok
         print(f"| {k} | {t['A']['default'][k]:.1f} | {t['A'][win[k]][k]:.1f} | {sa:.2f} | {t['B']['default'][k]:.1f} | {t['B'][win[k]][k]:.1f} | {sb:.2f} | "
-              f"{'yes' if sa > thr and sb > thr else 'no'} | {out['winner'][k]} |")
+              f"{'yes' if ok else 'no'} | {out['winner'][k] if ok else 'keep the default (best tried: ' + out['winner'][k] + ')'} |")
     print(f"\nAgainst gcc (kernels compiled one file at a time, -ffp-contract=off), input A, {UNIT} and ratio to gcc:")
     print("| kernel | gcc -O3 | gcc -O3 -march=native | default / O3 | tuned / O3 | default / native | tuned / native |\n|---|---:|---:|---:|---:|---:|---:|")
     for k in P.kernels:
@@ -430,9 +432,46 @@ def exp_final(P, a):
     return out
 
 
+def exp_rules(P, a):
+    """General placement rules against the per-kernel search: is one rule for every loop as good as
+    searching each kernel's best offset? Needs placement.json for the per-kernel offsets."""
+    with open(os.path.join(a.out, "placement.json")) as f:
+        pl = json.load(f)
+    searched = {}
+    for k in P.kernels:
+        ms = {lab: v for lab, v in pl["kernels"][k]["ms"].items() if v is not None and lab.startswith("pad")}
+        searched[k] = {"GPUCC_FUNC_ALIGN": "64", "GPUCC_FUNC_PAD": min(ms, key=ms.get)[3:]}
+    rules = {"default": {}, "func64": {"GPUCC_FUNC_ALIGN": "64"},
+             "loop16": {"GPUCC_FUNC_ALIGN": "64", "GPUCC_LOOP_ALIGN": "16"},
+             "loop32": {"GPUCC_FUNC_ALIGN": "64", "GPUCC_LOOP_ALIGN": "32"},
+             "loop64": {"GPUCC_FUNC_ALIGN": "64", "GPUCC_LOOP_ALIGN": "64"},
+             "fit": {"GPUCC_FUNC_ALIGN": "64", "GPUCC_LOOP_ALIGN": "1"}}
+    exes = {lab: P.link({k: env for k in P.kernels}) for lab, env in rules.items()}
+    exes["searched"] = P.link(searched)
+    out = {"rounds": a.final_rounds, "rules": {lab: ekey(e) for lab, e in rules.items()}, "searched": {k: ekey(e) for k, e in searched.items()}, "inputs": {}}
+    for inp in ("A", "B"):
+        res = P.measure(exes, inp, a.final_rounds, seed=11)
+        t = {lab: {k: best(res[lab][k]) if res[lab][k] else None for k in P.kernels} for lab in exes}
+        out["inputs"][inp] = t
+        print(f"\nPlacement rules on input {inp}: min of {a.final_rounds} interleaved runs, {UNIT}; the rule columns are speedups over the default.")
+        print("| kernel | default | func 64 | loops 16 | loops 32 | loops 64 | fit | searched offset |\n|---|---:|---:|---:|---:|---:|---:|---:|")
+        for k in P.kernels:
+            d = t["default"][k]
+            print(f"| {k} | {d:.1f} | " + " | ".join("rejected" if t[lab][k] is None else f"{d / t[lab][k]:.2f}"
+                                                     for lab in ("func64", "loop16", "loop32", "loop64", "fit", "searched")) + " |")
+        geo = {}
+        for lab in ("func64", "loop16", "loop32", "loop64", "fit", "searched"):
+            g = 1.0
+            for k in P.kernels:
+                g *= t["default"][k] / t[lab][k]
+            geo[lab] = g ** (1.0 / len(P.kernels))
+        print("| geometric mean | | " + " | ".join(f"{geo[lab]:.3f}" for lab in geo) + " |")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("experiment", choices=["noise", "placement", "opt2", "final"])
+    ap.add_argument("experiment", choices=["noise", "placement", "opt2", "final", "rules"])
     ap.add_argument("--src", default=os.path.join(HERE, "kernels"), help="project directory: driver.c and one C file per kernel")
     ap.add_argument("--gpucc", default=os.environ.get("GPUCC", os.path.join(ROOT, "build-hip", "gpucc")))
     ap.add_argument("--work", default=None, help="scratch directory (default: a new private directory under $TMPDIR)")
@@ -444,7 +483,7 @@ def main():
     ap.add_argument("--pad-step", type=int, default=1, help="placement: try start offsets 0, step, 2*step, ... below 64")
     ap.add_argument("--opt2-pads", default="0,11,22,33,44,55", help="opt2: each mask is scored at the best of these start offsets")
     ap.add_argument("--opt2-rounds", type=int, default=3, help="opt2: at most this many passes dropped per kernel")
-    ap.add_argument("--noise", type=float, default=0.03, help="relative run-to-run noise of a minimum (from the noise experiment); "
+    ap.add_argument("--noise", type=float, default=0.01, help="relative run-to-run noise of a minimum (from the noise experiment); "
                     "a gain below twice this is not accepted")
     ap.add_argument("--metric", choices=["ms", "mcycles"], default="mcycles", help="what to minimise: wall milliseconds, or millions "
                     "of user-mode CPU cycles (steadier on a busy machine; needs perf_event_paranoid <= 2)")
@@ -457,7 +496,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     P = Project(a.src, a.work, a.gpucc, a.core, a.lock, a.metric, a.verbose)
     t0 = time.perf_counter()
-    res = {"noise": exp_noise, "placement": exp_placement, "opt2": exp_opt2, "final": exp_final}[a.experiment](P, a)
+    res = {"noise": exp_noise, "placement": exp_placement, "opt2": exp_opt2, "final": exp_final, "rules": exp_rules}[a.experiment](P, a)
     res["metric"] = a.metric
     res["time"] = P.timer.report()
     res["wall_seconds"] = round(time.perf_counter() - t0, 1)

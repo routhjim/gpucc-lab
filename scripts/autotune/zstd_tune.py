@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Search gpucc's inlining limits (and, for comparison, placement rules and optimizer passes) on a
 whole program: zstd 1.5.6 compressing and decompressing. One knob at a time from the current best
-setting; the best single change is kept when it gains more than twice the noise, and the search
-repeats from there. Every setting is one gpucc process that compiles all of zstd.
+setting; the best single change is kept when it gains more than twice the noise (measured in every
+step by running the current setting under three labels), and the search repeats from there. Every setting is one gpucc process that compiles all of zstd.
 
 Needs benchmarks/zstd-1.5.6 (scripts/fetch_benchmarks.sh). Run after sourcing the gpucc environment.
 """
@@ -34,7 +34,7 @@ SPACE = {
     "GPUCC_INLINE_BUDGET": [4096, 256, 1024, 2048, 8192, 16384],
     "GPUCC_INLINE_GROWTH": [4, 1, 2, 3, 5, 6, 7],
     "GPUCC_FUNC_ALIGN": [16, 32, 64],
-    "GPUCC_LOOP_ALIGN": [0, 16, 32, 64],
+    "GPUCC_LOOP_ALIGN": [0, 1, 16, 32, 64],     # 1 = "fit": only loops that would lie across a 64-byte line
 }
 
 
@@ -71,7 +71,8 @@ class Zstd:
             subprocess.run(["timeout", "300", self.a.gpucc, "--outdir", d] + ZFLAGS + GNUC + self.files,
                            env={**self.base_env, **{k2: str(v) for k2, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.timer.add("compile (gpucc)", time.perf_counter() - t0)
-            if len(glob.glob(d + "/*.o")) == len(self.files):
+            objs = glob.glob(d + "/*.o")
+            if len(objs) == len(self.files) and all(os.path.getsize(o) > 0 for o in objs):   # gpucc leaves an empty object for a file it gave up on
                 break
         else:
             self.exes[k] = None
@@ -100,7 +101,7 @@ class Zstd:
         if key not in self.ref:
             with TimingLock(self.a.lock, self.timer):
                 self.ref[key] = self.run(self.gcc, inp)[0]
-        exes = {lab: self.build(env) for lab, env in envs.items()}
+        exes = {lab: env if isinstance(env, str) else self.build(env) for lab, env in envs.items()}   # a string is a ready program
         res = {lab: ([], []) if exe else None for lab, exe in exes.items()}
         rng = random.Random(seed)
         labs = [lab for lab in exes if exes[lab]]
@@ -128,11 +129,12 @@ def main():
     ap.add_argument("--core", default="15")
     ap.add_argument("--lock", default=os.path.expanduser("~/.cache/gpucc-timing.lock"))
     ap.add_argument("--metric", choices=["ms", "mcycles"], default="mcycles")
-    ap.add_argument("--rounds", type=int, default=5)
+    ap.add_argument("--rounds", type=int, default=10)
     ap.add_argument("--final-rounds", type=int, default=10)
     ap.add_argument("--steps", type=int, default=3, help="at most this many accepted changes")
     ap.add_argument("--noise", type=float, default=0.01)
     ap.add_argument("--passes", action="store_true", help="also try dropping each optimizer pass")
+    ap.add_argument("--start", default="", help='setting to start from instead of the default, e.g. "GPUCC_INLINE_MAX_TOKS=384"')
     a = ap.parse_args()
     a.work = a.work or tempfile.mkdtemp(prefix="gpucc-autotune-zstd-")
     unit = {"ms": "ms", "mcycles": "Mcycles"}[a.metric]
@@ -142,17 +144,10 @@ def main():
     zs = Zstd(a)
     t0 = time.perf_counter()
 
-    # noise: the default build under four labels
-    nz = zs.measure({f"copy{i}": {} for i in range(1)}, inp_b, 1)   # warm caches, establish the reference
-    groups = [zs.measure({"default": {}}, inp_b, a.rounds, seed=s)["default"] for s in range(4)]
-    tot = [g[0] + g[1] for g in groups]
-    noise = (max(tot) - min(tot)) / min(tot)
-    print(f"noise: 4 groups of {a.rounds} runs of the default build on input B: minima differ by {100 * noise:.2f}%")
-    thr = 2.0 * max(noise, a.noise)
-
-    cur, log = {}, []
+    cur, log = {p.split("=")[0]: int(p.split("=")[1]) for p in a.start.split()}, []
     for step in range(a.steps):
-        cand = {"keep": dict(cur)}
+        # The current setting three times over: the spread of the three minima is the noise of this step.
+        cand = {"keep": dict(cur), "keep (2)": dict(cur), "keep (3)": dict(cur)}
         for knob, vals in SPACE.items():
             for v in vals:
                 env = dict(cur)
@@ -160,8 +155,8 @@ def main():
                     env.pop(knob, None)
                 else:
                     env[knob] = v
-                if knob == "GPUCC_LOOP_ALIGN" and v > 16:
-                    env["GPUCC_FUNC_ALIGN"] = max(v, int(env.get("GPUCC_FUNC_ALIGN", 16)))
+                if knob == "GPUCC_LOOP_ALIGN" and v != 0 and v != 16:
+                    env["GPUCC_FUNC_ALIGN"] = max(64 if v == 1 else v, int(env.get("GPUCC_FUNC_ALIGN", 16)))
                 if ekey(env) != ekey(cur):
                     cand[ekey(env) or "(default)"] = env
         if "GPUCC_INLINE_SMALL" not in cur:
@@ -172,10 +167,13 @@ def main():
                 if mask & (1 << b):
                     cand[f"{ekey(cur)} drop:{OPT2_BITS[b]}".strip()] = {**cur, "GPUCC_OPT2": mask & ~(1 << b)}
         res = zs.measure(cand, inp_b, a.rounds, seed=10 + step)
-        keep = sum(res["keep"])
+        keeps = sorted(sum(res[lab]) for lab in ("keep", "keep (2)", "keep (3)"))
+        keep, noise = keeps[1], (keeps[2] - keeps[0]) / keeps[0]
+        thr = 2.0 * max(noise, a.noise)
         rows = sorted(((sum(v) if v else None, lab) for lab, v in res.items()), key=lambda r: (r[0] is None, r[0]))
-        log.append({"from": ekey(cur), "results": {lab: res[lab] for lab in res}, "text_bytes": {lab: zs.text.get(ekey(cand[lab])) for lab in cand}})
-        print(f"\nStep {step + 1}: from [{ekey(cur) or 'default'}], input B (8 MB of C source, level 3), min of {a.rounds} runs, {unit}")
+        log.append({"from": ekey(cur), "noise": noise, "results": {lab: res[lab] for lab in res}, "text_bytes": {lab: zs.text.get(ekey(cand[lab])) for lab in cand}})
+        print(f"\nStep {step + 1}: from [{ekey(cur) or 'default'}], input B (8 MB of C source, level 3), min of {a.rounds} interleaved runs, {unit}. "
+              f"The three 'keep' rows are the same binary: their minima differ by {100 * noise:.1f}%; 'vs current' is against their median.")
         print("| setting | compress | decompress | total | vs current | .text KB |\n|---|---:|---:|---:|---:|---:|")
         for tot_, lab in rows:
             kb = zs.text.get(ekey(cand[lab]), 0) // 1024
@@ -183,27 +181,24 @@ def main():
                 print(f"| {lab} | failed or wrong output | | | | {kb} |")
             else:
                 print(f"| {lab} | {res[lab][0]:.0f} | {res[lab][1]:.0f} | {tot_:.0f} | {tot_ / keep:.3f} | {kb} |")
-        good = [(t, lab) for t, lab in rows if t is not None and lab != "keep"]
+        good = [(t, lab) for t, lab in rows if t is not None and not lab.startswith("keep")]
         if not good or good[0][0] >= keep * (1.0 - thr):
             print(f"no single change gains more than {100 * thr:.1f}%: stop")
             break
         cur = cand[good[0][1]]
         print(f"accepted: {good[0][1]} ({keep / good[0][0]:.3f}x)")
 
-    # confirmation, three inputs
+    # confirmation, three inputs; the default is measured under two labels to show the noise
     final = {}
     print(f"\nConfirmation: default against the best found [{ekey(cur) or 'default'}] and gcc -O3, min of {a.final_rounds} interleaved runs, {unit} (compress + decompress)")
-    print("| input | gcc -O3 | gpucc default | gpucc tuned | speedup | default / gcc | tuned / gcc |\n|---|---:|---:|---:|---:|---:|---:|")
+    print("| input | gcc -O3 | gpucc default | same binary again | gpucc tuned | speedup | default / gcc | tuned / gcc |\n|---|---:|---:|---:|---:|---:|---:|---:|")
     for name, inp in (("A: 4 MB synthetic, level 3", inp_a), ("B: 8 MB C source, level 3", inp_b), ("C: 8 MB C source, level 9", inp_c)):
-        r = zs.measure({"default": {}, "tuned": cur}, inp, a.final_rounds, seed=99)
-        with TimingLock(a.lock, zs.timer):
-            g = [zs.run(zs.gcc, inp) for _ in range(a.final_rounds)]
-        gm = min(x[1] for x in g) + min(x[2] for x in g)
-        d = sum(r["default"])
+        r = zs.measure({"default": {}, "default (2)": {}, "tuned": cur, "gcc": zs.gcc}, inp, a.final_rounds, seed=99)
+        gm, d, d2 = sum(r["gcc"]), sum(r["default"]), sum(r["default (2)"])
         t = sum(r["tuned"]) if r["tuned"] else None
-        final[name] = {"gcc_O3": gm, "default": d, "tuned": t}
-        print(f"| {name} | {gm:.0f} | {d:.0f} | {t if t is None else round(t)} | {d / t if t else 0:.3f} | {d / gm:.2f} | {t / gm if t else 0:.2f} |")
-    out = {"metric": a.metric, "noise": noise, "best": ekey(cur), "steps": log, "final": final, "time": zs.timer.report(),
+        final[name] = {"gcc_O3": gm, "default": d, "default_again": d2, "tuned": t}
+        print(f"| {name} | {gm:.0f} | {d:.0f} | {d2:.0f} | {t if t is None else round(t)} | {min(d, d2) / t if t else 0:.3f} | {min(d, d2) / gm:.2f} | {t / gm if t else 0:.2f} |")
+    out = {"metric": a.metric, "best": ekey(cur), "steps": log, "final": final, "time": zs.timer.report(),
            "wall_seconds": round(time.perf_counter() - t0, 1)}
     if a.out:
         with open(a.out, "w") as f:
