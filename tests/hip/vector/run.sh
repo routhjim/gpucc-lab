@@ -31,6 +31,16 @@ for u in 1 2 4; do
 done
 GPUCC_VECTORIZE=1 GPUCC_VECTOR_FP_REASSOC=1 cc $T/forms.c -lm -o $W/forms.vr && timeout 60 $W/forms.vr | cmp -s - $W/forms.ref && ok "forms, with -fvectorize-fp-reassoc (no reduction over floating point in this file)" || bad "forms, reassoc"
 
+# 3a. the same file through the two host assembler back ends (a translation unit with inline asm is
+#     not encoded on the GPU): top-level asm goes through the text emitter and `as`, an asm statement
+#     with operands through the in-process encoder
+(echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat $T/forms.c) > $W/forms_as.c
+(cat $T/forms.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/forms_enc.c
+for t in forms_as forms_enc; do
+  cc -fvectorize $W/$t.c -lm -o $W/$t && timeout 60 $W/$t | cmp -s - $W/forms.ref && objdump -d $W/$t | grep -q "vfmadd\|vmulps" \
+    && ok "forms through the host back end ($t)" || bad "forms through the host back end ($t)"
+done
+
 # 4. near misses must not be vectorised; guarded loops must take the scalar path
 gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
 cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep

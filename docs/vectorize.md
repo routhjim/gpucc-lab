@@ -36,8 +36,8 @@ its operands. The table drives
 - the optimizer's register model (`o2_du`): an `IR_VEX` reads and writes whole XMM/YMM registers,
   never EFLAGS, and memory only through its one operand; it is not removable; a vector store clears
   the optimizer's knowledge of frame contents exactly like a scalar store through a pointer;
-- one optimizer step of its own (`o2_vex_fold_chunk`), which folds the address arithmetic in front
-  of a vector instruction into its operand: `lea rax,[r11+r8*4+32]; vmulps ymm0,ymm8,[rax]` becomes
+- one optimizer step of its own (`o2_vex_fold_chunk`, run with the indexed-addressing pass), which
+  folds the address arithmetic in front of a vector instruction into its operand: `lea rax,[r11+r8*4+32]; vmulps ymm0,ymm8,[rax]` becomes
   `vmulps ymm0,ymm8,[r11+r8*4+32]`.
 
 The code generator gets one builtin, `__builtin_gpucc_vec(insn, L, d, s1, s2, imm [, expr])`: one
@@ -256,9 +256,35 @@ are the only variables the body assigns.
 ## Off means off
 
 Without the switch the rewrite hook is not called, the new token never appears, and no `IR_VEX` is
-ever created; the optimizer's new step runs over every function but only acts on `IR_VEX`.
+ever created; the optimizer's new step runs over every function but only acts on `IR_VEX`
+(but see "A fragile spot").
 `.text` of the objects of the five benchmark programs, base compiler (77edb3f) against this branch
 with the switch off: see "Measurements".
+
+## A fragile spot (found while merging with the loop stage)
+
+On top of the loop-hoist merge (244c1b5) an earlier version of this branch changed the code of one
+function of SQLite **with the switch off**: `sqlite3FindInIndex` got five stray `ud2` instructions
+at branch targets and one store through the wrong base register; every other function and the
+other four programs were unchanged. No `IR_VEX` op exists in such a compile. What the bisection
+showed:
+
+- the difference needs the optimizer's loop stage (pass bit 20) with its counter analysis (bit 23),
+  the frame-slot stage (bit 12), branch threading (bit 8) and loop inversion (bit 5) all on;
+- of this branch's changes it needs exactly one: the body of the `case IR_VEX:` in
+  `o2_values_chunk`, which at that time propagated copies into the operand's base register and
+  called `vec_du`. An empty case there, or a case that turns every such op into `ud2` (a detector:
+  it never fired), or the one-line case used now, all give upstream's code byte for byte;
+- so code that is never executed changed the result. That points at a latent problem that the
+  shape of the compiled kernel exposes (an uninitialised read, a stack that is too small for the
+  deepest call chain, or lanes of a wave running ahead of each other), not at vector code. It is
+  not understood.
+
+What this branch does about it: the case is one flag test (`VX_STORE`, set when the op is created)
+and nothing else, and the five programs' `.text` is compared with upstream's in "Measurements".
+What it does not do: find the latent problem. Any later change to `o2_values_chunk` can trip it
+again; the reproduction is one command (`gpucc -c sqlite3.c`, compare `.text` with the previous
+compiler's) and belongs in the gate.
 
 ## Tests
 
@@ -268,6 +294,7 @@ with the switch off: see "Measurements".
 |---|---|
 | `enc_check.cpp`, `enc_check.py` | every table row x register combinations x memory forms (64,369 encodings) decoded by objdump: mnemonic and length (needs `HOSTCXX`) |
 | `builtin.c` | the builtin used directly, self-checking |
+| `forms.c` through the host back ends | the same file with a top-level `asm` and with an `asm` statement, so that the vector code goes through the host assembly emitter and the host encoder |
 | `forms.c` | 99 loops: every form x element type; trip counts 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 1000; three alignments; destination ahead of, behind and exactly on a source; invariant elements inside and at the end of the destination; counters of four types, non-zero starts, `<=`, the counter's value after the loop; unsigned wrap and values at the `int` limits. Hash of all results and of the bytes around every destination: equal to gcc's, with the vectoriser off, on, and with 1, 2, 4 vectors per pass |
 | `nearmiss.c` | 57 loops that must not be vectorised (the report is checked) and 5 that are but whose guard must refuse at run time; output equal to gcc's |
 | `fpred.c` | floating-point reductions: untouched without the switch, within tolerance with it |

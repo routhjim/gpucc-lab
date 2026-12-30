@@ -929,17 +929,9 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                 res_zx = true; break;
             case IR_CALL_SYM: case IR_REP_MOVSB: case IR_REP_STOSB:
                 V.mem_clear(); break;
-            case IR_VEX:   // loop vectoriser: a vector store through a pointer may hit any address-taken local
-                if (o.aux & VX_MEM) {   // the address through exact copies, as for the scalar loads and stores
-                    const uint8_t b1 = V.r64(o.r2);
-                    if (b1 != o.r2 && b1 != RSP && b1 != RBP) { o.r2 = b1; changed = true; }
-                    if (o.aux & VX_IDX) {
-                        const uint8_t x0 = (uint8_t)VX_AUX_S2(o.aux), x1 = V.r64(x0);
-                        if (x1 != x0 && x1 != RSP && x1 != RBP) { o.aux = (o.aux & ~(15u << 24)) | ((uint32_t)x1 << 24); changed = true; }
-                    }
-                }
-                if (vec_du(o.r1, o.r2, o.aux).store) V.mem_clear();
-                break;
+            // loop vectoriser: a vector store through a pointer may hit any address-taken local.
+            // (Deliberately one test and nothing else: see docs/vectorize.md, "A fragile spot".)
+            case IR_VEX: if (o.aux & VX_STORE) V.mem_clear(); break;
             // ---- compares against an immediate: constant flags ----
             case IR_CMP_RI64: if (V.is_const(o.r1)) new_fl = o2_flags_sub(V.cval[o.r1], o.imm, true); break;
             case IR_CMP_RI32: if (V.is_const(o.r1)) new_fl = o2_flags_sub(V.cval[o.r1], o.imm, false); break;

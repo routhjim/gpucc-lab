@@ -14,7 +14,7 @@
 //   r1    = d   (register operand "d" of the builtin)
 //   r2    = base GPR of the memory operand (when VX_MEM is set), else 0
 //   imm   = displacement of the memory operand
-//   aux   = insn | s1 << 8 | L << 12 | mem << 13 | imm8 << 16 | s2 << 24
+//   aux   = insn | s1 << 8 | L << 12 | mem << 13 | store << 14 | imm8 << 16 | s2 << 24
 //           with a memory operand s2 is free; the optimizer may then put an index register there:
 //           aux |= VX_IDX | index << 24 | scale << 29, for [base + index * 2^scale + disp]
 // Operand roles by form (reg / vvvv / rm are the fields of the VEX encoding):
@@ -229,10 +229,13 @@ GPUCC_VEC_HD inline uint32_t vec_insn_info(uint32_t k) {
 #define VX_OPC(i)   (((i) >> 16) & 0xFFu)
 
 #define VX_MEM 0x2000u
+#define VX_STORE 0x4000u   // set with VX_MEM when the instruction writes its memory operand (form VF_MR)
 #define VX_IDX 0x10000000u
 #define VX_AUX_SCALE(a) (((a) >> 29) & 3u)
 GPUCC_VEC_HD inline uint32_t vec_mk_aux(uint32_t insn, uint32_t l, uint32_t s1, uint32_t s2, uint32_t imm8, bool mem) {
-    return (insn & 0xFFu) | ((s1 & 15u) << 8) | ((l & 1u) << 12) | (mem ? VX_MEM : 0u) | ((imm8 & 0xFFu) << 16) | ((s2 & 15u) << 24);
+    const bool store = mem && VX_FORM(vec_insn_info(insn)) == VF_MR;
+    return (insn & 0xFFu) | ((s1 & 15u) << 8) | ((l & 1u) << 12) | (mem ? VX_MEM : 0u) | (store ? VX_STORE : 0u) |
+           ((imm8 & 0xFFu) << 16) | ((s2 & 15u) << 24);
 }
 #define VX_AUX_INSN(a) ((a) & 0xFFu)
 #define VX_AUX_S1(a)   (((a) >> 8) & 15u)
