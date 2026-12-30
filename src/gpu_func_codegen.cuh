@@ -8153,6 +8153,7 @@ struct FuncCompilerT {
 #endif
             uint32_t jmp_base = sc->if_jmp_sp;
             int n_end_jmps = 0;
+            bool chain_prior = false;   // an earlier `if` of this else-if chain was emitted: its branch reaches the end of the chain
             while (cur.pos < cur.end) {
                 cur.pos++; // consume 'if'
                 if (cur.kind() == TK_LPAREN) {
@@ -8211,6 +8212,8 @@ struct FuncCompilerT {
                                     stmt_terminated = false;
                                 }
                             }
+                            // `if (a) x; else if (1) return;`: the code after the chain is reachable through `x`
+                            if (chain_prior) stmt_terminated = false;
                             break;
                         }
                     }
@@ -8276,6 +8279,7 @@ struct FuncCompilerT {
 #endif
                     )) {
                         branch_depth--;
+                        chain_prior = true;
                         continue; // iterate instead of recursing!
                     }
                     gen_stmt(depth + 1);
