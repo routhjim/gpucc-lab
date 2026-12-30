@@ -5278,6 +5278,7 @@ static __device__ __noinline__ void warp_exec_flat_numeric(
             }
         }
         idx += __popc(num_mask);
+        GPUCC_REJOIN();
     }
     if (lane == 0) { ws.out_ok = ok; ws.out_count = idx; }
 }
@@ -6892,6 +6893,7 @@ static __device__ __noinline__ void run_deferred_global_init_warp(
                 ws.gs_fidx++;
                 if (!cur.match(TK_COMMA)) cur.pos = ws.gs_end_rb;
             }
+            GPUCC_REJOIN();
         }
         if (lane == 0 && out_mode_fb) *out_mode_fb = (8u << 8) | (ws.gs_pure_lit ? 0u : 1u);
         __syncwarp();

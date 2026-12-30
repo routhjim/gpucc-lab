@@ -1,0 +1,42 @@
+#!/bin/bash
+# Correctness regression for the HIP port and the opt2 / inlining work.
+# Usage: tests/hip/regress.sh [path-to-gpucc]   (benchmarks/ must exist: scripts/fetch_benchmarks.sh)
+# Every check compares gpucc-built output with gcc-built output, or runs a self-checking suite.
+cd "$(dirname "$0")/../.."
+G=${1:-$PWD/build-hip/gpucc}
+W=${TMPDIR:-/tmp}/gpucc-regress-$$; mkdir -p $W; trap 'rm -rf $W' EXIT
+B=$PWD/benchmarks; fail=0
+ok()  { echo "ok    $1"; }
+bad() { echo "FAIL  $1"; fail=1; }
+suite() { # name, flags..., source
+  n=$1; shift
+  timeout 120 $G "$@" -o $W/$n >/dev/null 2>&1 && timeout 60 $W/$n >$W/$n.out 2>&1 && ok "$n: $(tail -1 $W/$n.out)" || bad "$n"
+}
+suite c99 tests/c99_torture.c -lm
+suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
+suite asm tests/asm_torture.c
+for t in switch structcopy memops; do
+  gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc && timeout 60 $G tests/hip/$t.c -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
+done
+if [ -d $B/zlib-1.3.1 ]; then
+  mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")
+  timeout 120 $G --outdir $W/z -I$B/zlib-1.3.1 -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 $ZF >/dev/null 2>&1
+  gcc -O2 -I$B/zlib-1.3.1 tests/hip/zlib_roundtrip.c $W/z/*.o -o $W/z/exe 2>/dev/null && timeout 60 $W/z/exe >/dev/null 2>&1 && ok zlib || bad zlib
+fi
+if [ -d $B/lua-5.4.7 ]; then
+  mkdir -p $W/lg $W/lc; LF=$(ls $B/lua-5.4.7/src/*.c | grep -v luac.c)
+  timeout 120 $G --outdir $W/lg -I$B/lua-5.4.7/src -DLUA_USE_POSIX $LF >/dev/null 2>&1; gcc $W/lg/*.o -lm -o $W/lua_gpu 2>/dev/null
+  (cd $W/lc && for f in $LF; do gcc -O2 -w -c -I$B/lua-5.4.7/src -DLUA_USE_POSIX $f & done; wait; gcc *.o -lm -o $W/lua_gcc)
+  timeout 60 $W/lua_gcc tests/hip/lua_mix.lua >$W/lua.gcc.out 2>&1; timeout 60 $W/lua_gpu tests/hip/lua_mix.lua >$W/lua.gpu.out 2>&1
+  cmp -s $W/lua.gcc.out $W/lua.gpu.out && ok lua || bad lua
+fi
+if [ -d $B/sqlite-amalgamation-3470200 ]; then
+  Q=$B/sqlite-amalgamation-3470200; SF="-I$Q -D_GNU_SOURCE -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION $Q/sqlite3.c $Q/shell.c"; mkdir -p $W/sg
+  timeout 120 $G --outdir $W/sg $SF >/dev/null 2>&1; gcc $W/sg/*.o -lm -lpthread -ldl -o $W/sql_gpu 2>/dev/null
+  gcc -O1 -w $SF -lm -lpthread -ldl -o $W/sql_gcc
+  timeout 120 $W/sql_gcc :memory: < tests/hip/sqlite_mix.sql >$W/sql.gcc.out 2>&1; timeout 120 $W/sql_gpu :memory: < tests/hip/sqlite_mix.sql >$W/sql.gpu.out 2>&1
+  cmp -s $W/sql.gcc.out $W/sql.gpu.out && ok sqlite || bad sqlite
+fi
+[ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
+exit $fail

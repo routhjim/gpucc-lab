@@ -262,6 +262,12 @@ struct ParFuncDesc {
 };
 #endif
 
+__host__ __device__ constexpr uint64_t fc_cexpr_hash(const char* s) {
+    uint64_t h = 14695981039346656037ULL;
+    while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; }
+    return h;
+}
+
 template <typename AsmT = X64Asm, bool ENABLE_INLINE_ASM = false, bool KERNEL_MODEL = true>
 struct FuncCompilerT {
     TokCursor    cur;
@@ -1595,7 +1601,17 @@ struct FuncCompilerT {
             case TY_F32: a.movss_mx(base_reg, disp, XMM0); break;
             case TY_F64: case TY_F80: a.movsd_mx(base_reg, disp, XMM0); break;
             case TY_STRUCT: case TY_UNION: case TY_I128: case TY_U128:
-                if (t.size > 0) {
+                if (t.size > 0 && t.size <= 64u && base_reg != RSP && base_reg != R11 && base_reg != RAX &&
+                    (int64_t)disp + (int64_t)t.size < 2147483647LL) {
+                    // Small fixed-size copy from [RAX] to [base+disp]: plain moves through one scratch register.
+                    a.push(R11);
+                    uint32_t o = 0u;
+                    while (t.size - o >= 8u) { a.mov_rm64(R11, RAX, (int32_t)o); a.mov_mr64(base_reg, disp + (int32_t)o, R11); o += 8u; }
+                    if (t.size - o >= 4u)    { a.mov_rm32(R11, RAX, (int32_t)o); a.mov_mr32(base_reg, disp + (int32_t)o, R11); o += 4u; }
+                    if (t.size - o >= 2u)    { a.movzx_rm16(R11, RAX, (int32_t)o); a.mov_mr16(base_reg, disp + (int32_t)o, R11); o += 2u; }
+                    if (t.size - o >= 1u)    { a.movzx_rm8(R11, RAX, (int32_t)o); a.mov_mr8(base_reg, disp + (int32_t)o, R11); o += 1u; }
+                    a.pop(R11);
+                } else if (t.size > 0) {
                     a.push(RDI); a.push(RSI); a.push(RCX);
                     a.mov_rr64(RSI, RAX);
                     a.lea(RDI, base_reg, disp, t.size ? t.size : 8);
@@ -2063,6 +2079,11 @@ struct FuncCompilerT {
                         }
                     }
                 }
+                // Small plain helpers (class 5): only with matching arity and room in the IR buffer.
+                if (!do_inline && hs.is_inline_asm == 5 && nargs == (int)nparams && nparams <= 8u &&
+                    a.pos + need_ir + 256u < a.cap) {
+                    do_inline = true;
+                }
                 if (!do_inline) {
                     cur.pos = save_call_pos;
                     return false;
@@ -2190,6 +2211,79 @@ struct FuncCompilerT {
         return false;
     }
 
+    // memcpy / memmove / memset with a small constant size: plain moves instead of a library call.
+    // `which`: 0 = memcpy, 1 = memmove, 2 = memset. `cur` is at the '('. Returns false (cursor untouched)
+    // when the call does not qualify.
+    __device__ __noinline__ bool try_gen_mem_builtin(int which, int depth, ExprVal& out_val) {
+        if (cur.kind() != TK_LPAREN) return false;
+        uint32_t arg_s[4], arg_e[4];
+        int nargs = 0;
+        uint32_t q = cur.pos + 1u;
+        uint32_t rp = 0u;
+        {
+            int pd = 0, bd = 0;
+            uint32_t as = q;
+            while (q < cur.end) {
+                uint8_t tk = cur.kinds[q];
+                if (tk == TK_LPAREN) pd++;
+                else if (tk == TK_RPAREN) { if (pd == 0) { if (nargs < 4) { arg_s[nargs] = as; arg_e[nargs] = q; } nargs++; rp = q; break; } pd--; }
+                else if (tk == TK_LBRACE) bd++;
+                else if (tk == TK_RBRACE) { if (bd > 0) bd--; }
+                else if (tk == TK_COMMA && pd == 0 && bd == 0) { if (nargs < 4) { arg_s[nargs] = as; arg_e[nargs] = q; } nargs++; as = q + 1u; }
+                q++;
+            }
+        }
+        if (rp == 0u || nargs != 3) return false;
+        for (int i = 0; i < 3; i++) if (arg_s[i] >= arg_e[i]) return false;
+        int64_t n = 0;
+        if (!is_range_const_bool(arg_s[2], arg_e[2], n) || n < 1 || n > 64) return false;
+        int64_t fill = 0;
+        if (which == 2 && !is_range_const_bool(arg_s[1], arg_e[1], fill)) return false;
+        if (which == 1 && !(n == 1 || n == 2 || n == 4 || n == 8 || n == 16)) return false;
+
+        TokCursor saved = cur;
+        cur.pos = arg_s[0]; cur.end = arg_e[0];
+        gen_assign(depth + 1);                      // RAX = dst
+        const uint32_t sz = (uint32_t)n;
+        if (which == 2) {
+            a.push(R11);
+            uint64_t pat = (uint64_t)(uint8_t)fill * 0x0101010101010101ull;
+            a.mov_ri64(R11, pat);
+            uint32_t o = 0u;
+            while (sz - o >= 8u) { a.mov_mr64(RAX, (int32_t)o, R11); o += 8u; }
+            if (sz - o >= 4u)    { a.mov_mr32(RAX, (int32_t)o, R11); o += 4u; }
+            if (sz - o >= 2u)    { a.mov_mr16(RAX, (int32_t)o, R11); o += 2u; }
+            if (sz - o >= 1u)    { a.mov_mr8(RAX, (int32_t)o, R11); o += 1u; }
+            a.pop(R11);
+        } else {
+            a.push(RAX);
+            cur = saved;
+            cur.pos = arg_s[1]; cur.end = arg_e[1];
+            gen_assign(depth + 1);                  // RAX = src
+            a.pop(RCX);                             // RCX = dst
+            if (which == 1 && sz == 16u) {
+                // both halves are read before either is written: correct for any overlap
+                a.push(R11); a.push(R10);
+                a.mov_rm64(R11, RAX, 0); a.mov_rm64(R10, RAX, 8);
+                a.mov_mr64(RCX, 0, R11); a.mov_mr64(RCX, 8, R10);
+                a.pop(R10); a.pop(R11);
+            } else {
+                a.push(R11);
+                uint32_t o = 0u;
+                while (sz - o >= 8u) { a.mov_rm64(R11, RAX, (int32_t)o); a.mov_mr64(RCX, (int32_t)o, R11); o += 8u; }
+                if (sz - o >= 4u)    { a.mov_rm32(R11, RAX, (int32_t)o); a.mov_mr32(RCX, (int32_t)o, R11); o += 4u; }
+                if (sz - o >= 2u)    { a.movzx_rm16(R11, RAX, (int32_t)o); a.mov_mr16(RCX, (int32_t)o, R11); o += 2u; }
+                if (sz - o >= 1u)    { a.movzx_rm8(R11, RAX, (int32_t)o); a.mov_mr8(RCX, (int32_t)o, R11); o += 1u; }
+                a.pop(R11);
+            }
+            a.mov_rr64(RAX, RCX);                   // the call's value is dst
+        }
+        cur = saved;
+        cur.pos = rp + 1u;
+        out_val = {TID_VOIDPTR, false, 0, 0};
+        return true;
+    }
+
     // ---- Expression Parser & Codegen (Precedence Climbing!) ----
     // Emit function call! `fn_val` has either callee function type or fn-ptr type;
     // If `direct_sym >= 0`, emit direct `call sym@PLT`, else callee addr is pushed on stack!
@@ -2225,11 +2319,26 @@ struct FuncCompilerT {
                 }
             }
         }
+        // Hosted builds: the library memcpy / memmove / memset with a small constant size become plain moves.
+        if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms && !(env->compile_flags & CF_KERNEL_MODEL) &&
+            (env->compile_flags & CF_INLINE_SMALL) && cur.kind() == TK_LPAREN) {
+            const uint64_t nh = env->syms[direct_sym].name_hash;
+            const uint32_t nl = env->syms[direct_sym].name_len;
+            int which = -1;
+            if (nl == 6u && nh == fc_cexpr_hash("memcpy")) which = 0;
+            else if (nl == 7u && nh == fc_cexpr_hash("memmove")) which = 1;
+            else if (nl == 6u && nh == fc_cexpr_hash("memset")) which = 2;
+            if (which >= 0) {
+                ExprVal mr{};
+                if (try_gen_mem_builtin(which, depth + 1, mr)) return mr;
+            }
+        }
         // Outlined GPU-side constant/symbol-propagating inlining for `is_inline_asm == 1` & `is_inline_asm == 4`!
         if constexpr (ENABLE_INLINE_ASM) {
             if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms &&
                 direct_sym != (int32_t)func_sym_id &&
-                (env->syms[direct_sym].is_inline_asm == 1 || env->syms[direct_sym].is_inline_asm == 4) &&
+                (env->syms[direct_sym].is_inline_asm == 1 || env->syms[direct_sym].is_inline_asm == 4 ||
+                 (env->syms[direct_sym].is_inline_asm == 5 && inline_depth < 3)) &&
                 inline_depth < 8 && depth < 112) {
                 ExprVal inl_res{};
                 if (try_gen_call_inline(direct_sym, depth, inl_res)) return inl_res;
@@ -3277,6 +3386,10 @@ struct FuncCompilerT {
             uint32_t flen = (k == TK_BUILTIN_MEMMOVE) ? 7u : 6u;
             uint32_t rt = (k == TK_BUILTIN_MEMCMP) ? TID_I32 :
                           (k == TK_BUILTIN_STRLEN) ? TID_U64 : TID_VOIDPTR;
+            if (k == TK_BUILTIN_MEMCPY || k == TK_BUILTIN_MEMMOVE || k == TK_BUILTIN_MEMSET) {
+                ExprVal mr{};
+                if (try_gen_mem_builtin((k == TK_BUILTIN_MEMCPY) ? 0 : (k == TK_BUILTIN_MEMMOVE) ? 1 : 2, depth + 1, mr)) return mr;
+            }
             int32_t sid = find_or_add_extern_func(fn, flen, rt);
             if (sid >= 0) return gen_call(env->syms[sid].type_id, sid, depth + 1);
             cur.skip_balanced(TK_LPAREN, TK_RPAREN);
@@ -7497,6 +7610,49 @@ struct FuncCompilerT {
         if (switch_depth > 0) {
             SwitchFrame sf = sc->switches[--switch_depth];
             a.mov_rm64(RAX, RBP, sf.expr_slot);
+            // Larger switches: binary search over the sorted case values instead of a linear chain.
+            const uint32_t sw_nc = sf.case_count;
+            SwitchCaseRec* sw_cs = &sc->cases[sf.case_start];
+            bool sw_bsearch = (sw_nc >= 8u) &&
+                              (sf.default_pos >= 0 || num_breaks + (sw_nc >> 1) + 2u < FC_MAX_BREAKS);
+            for (uint32_t i = 0; sw_bsearch && i < sw_nc; i++) {
+                if (sw_cs[i].val < -2147483648LL || sw_cs[i].val > 2147483647LL) sw_bsearch = false;
+            }
+            if (sw_bsearch) {
+                for (uint32_t gap = sw_nc >> 1; gap > 0u; gap >>= 1) {       // shell sort by value
+                    for (uint32_t i = gap; i < sw_nc; i++) {
+                        SwitchCaseRec t = sw_cs[i];
+                        uint32_t j = i;
+                        while (j >= gap && sw_cs[j - gap].val > t.val) { sw_cs[j] = sw_cs[j - gap]; j -= gap; }
+                        sw_cs[j] = t;
+                    }
+                }
+                uint32_t st_lo[16], st_hi[16], st_patch[16];
+                int sp = 0;
+                st_lo[0] = 0u; st_hi[0] = sw_nc; st_patch[0] = UINT32_MAX; sp = 1;
+                while (sp > 0) {
+                    sp--;
+                    uint32_t lo = st_lo[sp], hi = st_hi[sp];
+                    if (st_patch[sp] != UINT32_MAX) a.patch_branch(st_patch[sp], a.pos);
+                    while (hi - lo > 4u && sp < 15) {
+                        uint32_t mid = (lo + hi) >> 1;
+                        a.cmp_ri64(RAX, (int32_t)sw_cs[mid].val);
+                        uint32_t je = a.jcc_rel32(CC_E);
+                        a.patch_branch(je, sw_cs[mid].target_pos);
+                        uint32_t jl = a.jcc_rel32(CC_L);
+                        st_lo[sp] = lo; st_hi[sp] = mid; st_patch[sp] = jl; sp++;   // smaller half: emitted later
+                        lo = mid + 1u;
+                    }
+                    for (uint32_t i = lo; i < hi; i++) {
+                        a.cmp_ri64(RAX, (int32_t)sw_cs[i].val);
+                        uint32_t jm = a.jcc_rel32(CC_E);
+                        a.patch_branch(jm, sw_cs[i].target_pos);
+                    }
+                    uint32_t jd = a.jmp_rel32();   // no case in this leaf matched
+                    if (sf.default_pos >= 0) a.patch_branch(jd, (uint32_t)sf.default_pos);
+                    else if (num_breaks < FC_MAX_BREAKS) sc->break_patches[num_breaks++] = jd;
+                }
+            } else {
             for (uint32_t i = sf.case_start; i < sf.case_start + sf.case_count; i++) {
                 const SwitchCaseRec& cr = sc->cases[i];
                 if (cr.val >= -2147483648LL && cr.val <= 2147483647LL) {
@@ -7511,6 +7667,7 @@ struct FuncCompilerT {
             if (sf.default_pos >= 0) {
                 uint32_t jd = a.jmp_rel32();
                 a.patch_branch(jd, (uint32_t)sf.default_pos);
+            }
             }
             num_cases = sf.case_start;
         }

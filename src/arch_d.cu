@@ -1255,6 +1255,29 @@ __global__ void k_classify_trivial(
         }
     }
 
+    // 1b. `is_inline_asm == 5`: small plain `static inline` helper, inlined at its call sites.
+    // The out-of-line copy is still emitted. A trivial-constant body (class 2 below) overrides this.
+    if (is_si && (env.compile_flags & CF_INLINE_SMALL) && !(env.compile_flags & CF_KERNEL_MODEL) &&
+        tlen >= 4u && tlen <= 96u &&
+        decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
+        env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u) {
+        const uint64_t self_hash = env.syms[sid].name_hash;
+        bool ok = (__ldg(f_kind + body_s) == TK_LBRACE);
+        for (uint32_t ap = body_s; ok && ap <= body_e; ap++) {
+            uint8_t ak = __ldg(f_kind + ap);
+            if (ak == TK_ASM || ak == TK_STATIC || ak == TK_GOTO || ak == TK_SWITCH ||
+                ak == TK_BUILTIN_VA_START || ak == TK_BUILTIN_VA_ARG || ak == TK_BUILTIN_VA_END ||
+                ak == TK_BUILTIN_VA_COPY) ok = false;
+            else if (ak == TK_IDENT && __ldg(f_val + ap) == self_hash) ok = false;   // recursion
+        }
+        if (ok) {
+            env.syms[sid].is_inline_asm = 5;
+            env.syms[sid].body_start = body_s | pch_body_bit;
+            env.syms[sid].body_end   = body_e;
+            if (tlen > 16u) return;
+        }
+    }
+
     // 2. Trivial `is_inline_asm == 2`: `{ return INT / -INT / ~INT / !INT / ENUMVAL / (void*)0; }`
     if (tlen >= 4u && tlen <= 16u && __ldg(f_kind + body_s) == TK_LBRACE &&
         __ldg(f_kind + body_s + 1) == TK_RETURN && __ldg(f_kind + body_e - 1) == TK_SEMI) {
@@ -2411,7 +2434,7 @@ __device__ inline bool icf_compute_key(
                         } else if (sr.kind == SYM_TYPEDEF) {
                             if (!icf_hash_type_deep(env, sr.type_id, 0, h0, h1)) return false;
                         } else if (sr.kind == SYM_FUNC) {
-                            if (sr.is_inline_asm == 1 || sr.is_inline_asm == 4) return false;
+                            if (sr.is_inline_asm == 1 || sr.is_inline_asm == 4 || sr.is_inline_asm == 5) return false;
                             uint64_t fmeta = ((uint64_t)sr.is_inline_asm << 16) | ((uint64_t)sr.linkage << 8) |
                                              ((sr.is_defined && sr.section != SEC_UNDEF) ? 1ULL : 0ULL) | 0xF1000000ULL;
                             icf_mix(h0, h1, fmeta);
@@ -2575,6 +2598,7 @@ __global__ void k_icf_verify_canons(
         bool any_bad   = (__ballot_sync(0xFFFFFFFFu, bad != 0u) != 0u);
         bool any_remap = (__ballot_sync(0xFFFFFFFFu, remap != 0u) != 0u);
         if (lane == 0u) d_icf_ok[cid] = any_bad ? 0u : (any_remap ? 2u : 1u);
+        GPUCC_REJOIN();
     }
 }
 
@@ -2770,7 +2794,7 @@ __global__ void k_match_func_parens(
                 // Lean already compiled this job! Only match parens if it may be inlined into a full-compiler caller!
                 uint8_t ia = (d_envs && fj.sym_id < d_envs[fj.tu_id].max_syms)
                              ? d_envs[fj.tu_id].syms[fj.sym_id].is_inline_asm : 0u;
-                if (ia != 1u && ia != 4u) continue;
+                if (ia != 1u && ia != 4u && ia != 5u) continue;
             }
         }
         const uint8_t* kinds = in_pch ? pch_ts.d_kind : ts.d_kind;
@@ -2826,6 +2850,7 @@ __global__ void k_match_func_parens(
                     }
                 }
             }
+            GPUCC_REJOIN();
         }
     }
 }
@@ -3446,9 +3471,11 @@ __global__ void k_par_stitch(
     __shared__ int32_t  s_max_frame;
     __shared__ uint32_t s_final_ir_off;
     __shared__ int32_t  s_final_default_pos;
+    __shared__ uint32_t s_sw_bsearch;   // number of cases when the dispatch is a binary search, else 0
 
     if (tid == 0) {
         s_ok = 0u;
+        s_sw_bsearch = 0u;
         if (!pd.skel_ok) {
             // Skeleton never hit split point (e.g. constant switch or dead branch):
             // If skeleton compiled cleanly, d_meta[jid] already holds the complete valid IR!
@@ -3462,6 +3489,8 @@ __global__ void k_par_stitch(
             int32_t max_fr = pd.skel_frame_used;
             int32_t def_pos = -1;
             uint32_t disp_ops = 0;
+            uint32_t sw_total_cases = 0u;
+            bool sw_all_i32 = true;
 
             bool prev_dead = false;
             for (uint32_t c = 0; c < pd.num_chunks; c++) {
@@ -3480,7 +3509,9 @@ __global__ void k_par_stitch(
                     for (uint32_t i = 0; i < cr.num_cases; i++) {
                         int64_t v = cr.cases[i].val;
                         disp_ops += (v >= -2147483648LL && v <= 2147483647LL) ? 2u : 3u;
+                        if (!(v >= -2147483648LL && v <= 2147483647LL)) sw_all_i32 = false;
                     }
+                    sw_total_cases += cr.num_cases;
                 }
                 cur_pos += cr.ir_len;
                 if (cr.frame_used > max_fr) max_fr = cr.frame_used;
@@ -3493,6 +3524,11 @@ __global__ void k_par_stitch(
                     s_j_after_body = after_chunks;
                     s_disp_pos     = after_chunks + 1u;
                     uint32_t total_disp = 1u + disp_ops + (def_pos >= 0 ? 1u : 0u);
+                    if (sw_all_i32 && sw_total_cases >= 8u) {
+                        // Binary search: at most 3 ops per case, plus N scratch slots at the end for sorting.
+                        s_sw_bsearch = sw_total_cases;
+                        total_disp = 1u + 4u * sw_total_cases + 3u;
+                    }
                     s_suffix_base  = s_disp_pos + total_disp;
                 } else {
                     s_j_after_body = UINT32_MAX;
@@ -3577,6 +3613,50 @@ __global__ void k_par_stitch(
             dst[pd.sw_j_disp].imm = s_disp_pos;
             uint32_t wp = s_disp_pos;
             dst[wp++] = {IR_MOV_RM64, RAX, RBP, 0, 0, (uint64_t)(int64_t)pd.sw_expr_slot};
+            if (s_sw_bsearch) {
+                // Gather (value, target) into the last N slots of the dispatch area, sort, emit a search tree.
+                const uint32_t N = s_sw_bsearch;
+                IrOp* rec = dst + (s_suffix_base - N);
+                uint32_t nr = 0u;
+                for (uint32_t c = 0; c < pd.num_chunks; c++) {
+                    const ParChunkResult& cr = d_par_chunks[pd.chunk_base + c];
+                    uint32_t cbase = s_chunk_base[c];
+                    for (uint32_t i = 0; i < cr.num_cases && nr < N; i++) {
+                        rec[nr++] = {IR_NOP, 0, 0, 0, cbase + cr.cases[i].target_pos, (uint64_t)cr.cases[i].val};
+                    }
+                }
+                for (uint32_t gap = nr >> 1; gap > 0u; gap >>= 1) {
+                    for (uint32_t i = gap; i < nr; i++) {
+                        IrOp t = rec[i];
+                        uint32_t j = i;
+                        while (j >= gap && (int64_t)rec[j - gap].imm > (int64_t)t.imm) { rec[j] = rec[j - gap]; j -= gap; }
+                        rec[j] = t;
+                    }
+                }
+                const uint32_t miss = (s_final_default_pos >= 0) ? (uint32_t)s_final_default_pos : s_suffix_base;
+                uint32_t st_lo[16], st_hi[16], st_patch[16];
+                int sp = 1;
+                st_lo[0] = 0u; st_hi[0] = nr; st_patch[0] = UINT32_MAX;
+                while (sp > 0) {
+                    sp--;
+                    uint32_t lo = st_lo[sp], hi = st_hi[sp];
+                    if (st_patch[sp] != UINT32_MAX) dst[st_patch[sp]].imm = wp;
+                    while (hi - lo > 4u && sp < 15) {
+                        uint32_t mid = (lo + hi) >> 1;
+                        dst[wp++] = {IR_CMP_RI64, RAX, 0, 0, 0, rec[mid].imm};
+                        dst[wp++] = {IR_JCC, CC_E, 0, 0, 0, (uint64_t)rec[mid].aux};
+                        st_lo[sp] = lo; st_hi[sp] = mid; st_patch[sp] = wp; sp++;
+                        dst[wp++] = {IR_JCC, CC_L, 0, 0, 0, 0};
+                        lo = mid + 1u;
+                    }
+                    for (uint32_t i = lo; i < hi; i++) {
+                        dst[wp++] = {IR_CMP_RI64, RAX, 0, 0, 0, rec[i].imm};
+                        dst[wp++] = {IR_JCC, CC_E, 0, 0, 0, (uint64_t)rec[i].aux};
+                    }
+                    dst[wp++] = {IR_JMP, 0, 0, 0, 0, (uint64_t)miss};
+                }
+                while (wp < s_suffix_base) dst[wp++] = {IR_NOP, 0, 0, 0, 0, 0};
+            } else {
             for (uint32_t c = 0; c < pd.num_chunks; c++) {
                 const ParChunkResult& cr = d_par_chunks[pd.chunk_base + c];
                 uint32_t cbase = s_chunk_base[c];
@@ -3594,6 +3674,7 @@ __global__ void k_par_stitch(
             }
             if (s_final_default_pos >= 0) {
                 dst[wp++] = {IR_JMP, 0, 0, 0, 0, (uint64_t)(uint32_t)s_final_default_pos};
+            }
             }
         }
 
@@ -4284,7 +4365,11 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
     // Phase 1: FUSED Skeletons + Solo-SM Heavy Funcs + Dynamic Chunks + Bulk across ALL 82 SMs AT t=0!
     // Eliminates the entire serial `skel` barrier (~7-10ms/wave)!
     uint32_t smid = 0u;
+#ifdef GPUCC_HIP
+    smid = blockIdx.x;  // no SM id on AMD: use the block as the locality group
+#else
     asm("mov.u32 %0, %%smid;" : "=r"(smid));
+#endif
     smid &= 127u;
 
     uint32_t* d_sm_owner = d_sm_heavy ? (d_sm_heavy + 132) : nullptr;
@@ -4526,6 +4611,7 @@ __global__ void k_post_ir_scan(
         if (lane == 0u) {
             d_jobs[jid].func_flags = fl | 8u | (any_asm ? 64u : 0u);
         }
+        GPUCC_REJOIN();
     }
 }
 
@@ -5953,6 +6039,8 @@ void gpu_run_backend_arch_d(
         }
         if (tr) CUDA_CHECK(cudaEventRecord(pe_plan));
         CUDA_CHECK(cudaMemcpy(h_par_ctrl, d_par_ctrl, sizeof(uint32_t) * 8, cudaMemcpyDeviceToHost));
+        // Small-helper inlining lives in the inline-capable parser variant (same one inline asm selects).
+        if ((compile_flags & CF_INLINE_SMALL) && !(compile_flags & CF_KERNEL_MODEL)) h_par_ctrl[5] = 1u;
         uint32_t n_par_funcs  = (h_par_ctrl[0] < PAR_MAX_FUNCS) ? h_par_ctrl[0] : PAR_MAX_FUNCS;
         uint32_t n_par_chunks = (h_par_ctrl[1] < max_par_chunks) ? h_par_ctrl[1] : max_par_chunks;
         uint32_t n_solo_total = (h_par_ctrl[7] < SOLO_MAX_ITEMS) ? h_par_ctrl[7] : SOLO_MAX_ITEMS;
@@ -6194,10 +6282,23 @@ void gpu_run_backend_arch_d(
     // ========================================================
     OptTraceRec* d_otr = tr ? P.opt_trace.ensure<OptTraceRec>(1) : nullptr;
     if (tr) CUDA_CHECK(cudaMemsetAsync(d_otr, 0, sizeof(OptTraceRec)));
+    uint32_t ir_used = 0;
+    CUDA_CHECK(cudaMemcpy(&ir_used, d_bumps + 1, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    if (ir_used > IR_ARENA_CAP) {
+        fprintf(stderr, "gpucc WARNING: IR_ARENA_CAP overflow (%u > %u)!\n", ir_used, IR_ARENA_CAP);
+        ir_used = IR_ARENA_CAP;
+    }
+    uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
+    // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
+    static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)atoi(e) : 15u; }();
+    static const uint32_t s_opt2_lo = []() { const char* e = getenv("GPUCC_OPT2_LO"); return e ? (uint32_t)atoi(e) : 0u; }();
+    static const uint32_t s_opt2_hi = []() { const char* e = getenv("GPUCC_OPT2_HI"); return e ? (uint32_t)atoi(e) : 0xFFFFFFFFu; }();
     CUDA_CHECK(cudaEventRecord(P.ev0));
     if (total_funcs > 0) {
+        // d_ir_to_byte doubles as opt2's liveness scratch (one word per IR op) before lowering fills it.
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
-            d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr);
+            d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
+            s_opt2 ? d_ir_to_byte : nullptr, s_opt2, s_opt2_lo, s_opt2_hi);
     }
     CUDA_CHECK(cudaEventRecord(P.ev1));
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
@@ -6215,13 +6316,6 @@ void gpu_run_backend_arch_d(
     // ========================================================
     // Kernel D3: Zero-Divergence 32-Warps/SM (1,280 Workers) x86-64 Lowering!
     // ========================================================
-    uint32_t ir_used = 0;
-    CUDA_CHECK(cudaMemcpy(&ir_used, d_bumps + 1, sizeof(uint32_t), cudaMemcpyDeviceToHost));
-    if (ir_used > IR_ARENA_CAP) {
-        fprintf(stderr, "gpucc WARNING: IR_ARENA_CAP overflow (%u > %u)!\n", ir_used, IR_ARENA_CAP);
-        ir_used = IR_ARENA_CAP;
-    }
-    uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
     uint8_t*  d_code_arena  = P.code_arena.ensure<uint8_t>(CODE_ARENA_CAP);
     RelocRec* d_reloc_arena = P.reloc_arena.ensure<RelocRec>(RELOC_ARENA_CAP);
 

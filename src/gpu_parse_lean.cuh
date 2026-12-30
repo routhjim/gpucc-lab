@@ -1662,6 +1662,7 @@ __global__ __launch_bounds__(64, 16) void k_arch_d_parse_lean(
         wb_i->sym_cache[lane].epoch = 0u;
         wb_i->field_cache[lane].epoch = 0u;
         if (lane == 0u) wb_i->cache_epoch = 1u;
+        GPUCC_REJOIN();
     }
     __syncwarp();
 

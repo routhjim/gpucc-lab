@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef GPUCC_REJOIN
+#define GPUCC_REJOIN() ((void)0)  /* only needed on AMD (see hip-compat) */
+#endif
+
 #define CUDA_CHECK(call) do { \
     cudaError_t _err = (call); \
     if (_err != cudaSuccess) { \
@@ -62,6 +66,7 @@ enum CompileFlags : uint32_t {
     CF_KERNEL_MODEL  = 1u << 0, // -mcmodel=kernel / -fno-PIE: direct RIP-rel PC32 (no GOTPCREL)
     CF_NO_SSE        = 1u << 1, // -mno-sse / -mno-sse2: never save XMM regs in variadic prologues!
     CF_UNSIGNED_CHAR = 1u << 2, // -funsigned-char: plain `char` is unsigned
+    CF_INLINE_SMALL  = 1u << 3, // inline small plain `static inline` helpers at their call sites (is_inline_asm == 5)
 };
 
 // ============================================================

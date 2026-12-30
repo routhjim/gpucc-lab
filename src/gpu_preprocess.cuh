@@ -276,13 +276,21 @@ struct PpDepLog {
 };
 
 __device__ __forceinline__ uint32_t ld_acquire_u32(const uint32_t* p) {
+#ifdef GPUCC_HIP
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#else
     uint32_t v;
     asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p));
     return v;
+#endif
 }
 
 __device__ __forceinline__ void st_release_u32(uint32_t* p, uint32_t v) {
+#ifdef GPUCC_HIP
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#else
     asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(p), "r"(v));
+#endif
 }
 
 struct PpTuState {

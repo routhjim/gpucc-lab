@@ -1,5 +1,28 @@
 #include "compiler_api.hpp"
 #include "host_vfs.hpp"
+
+// Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
+#ifdef GPUCC_WARP_DBG
+#include <sys/mman.h>
+#include <signal.h>
+static void gpucc_warp_dbg_abort(int) {
+    volatile unsigned* d = (volatile unsigned*)0x7e0000000000ull;
+    char buf[200];
+    int n = snprintf(buf, sizeof(buf), "[warp-dbg] hit=%x file_hash=%08x line=%u active=%08x want=%08x block=%u thread=%u\n",
+                     d[0], d[1], d[2], d[3], d[4], d[5], d[6]);
+    if (n > 0) { ssize_t w = write(2, buf, (size_t)n); (void)w; }
+    _exit(134);
+}
+static void gpucc_warp_dbg_init() {
+    void* p = mmap((void*)0x7e0000000000ull, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (p == MAP_FAILED) { fprintf(stderr, "[warp-dbg] mmap failed\n"); return; }
+    memset(p, 0, 4096);
+    if (cudaHostRegister(p, 4096, cudaHostRegisterDefault) != cudaSuccess) fprintf(stderr, "[warp-dbg] host register failed\n");
+    signal(SIGABRT, gpucc_warp_dbg_abort);
+}
+#else
+static inline void gpucc_warp_dbg_init() {}
+#endif
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -56,7 +79,9 @@ struct CliOpts {
     bool nostdinc = false;
     bool is_c11 = false;
     bool show_help = false;
-    uint32_t compile_flags = CF_NONE;
+    // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
+    // it only takes effect in hosted builds, not with -mcmodel=kernel.
+    uint32_t compile_flags = (getenv("GPUCC_INLINE_SMALL") && getenv("GPUCC_INLINE_SMALL")[0] == '0') ? (uint32_t)CF_NONE : (uint32_t)CF_INLINE_SMALL;
 };
 
 static inline std::string fast_stem(const std::string& p) {
@@ -156,6 +181,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
+        else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
+        else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -213,6 +240,7 @@ struct DaemonState {
 
     void init_once() {
         cudaFree(0);
+        gpucc_warp_dbg_init();
         CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, 49152));
         (void)gpu_dev_info();
         bool high_vram = (gpu_dev_info().vram_bytes >= (20ULL << 30));
@@ -378,6 +406,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     if (!daemon) {
         cuda_init_thr = std::thread([]() {
             cudaFree(0);
+            gpucc_warp_dbg_init();
             CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, 49152));
             (void)gpu_dev_info();
         });

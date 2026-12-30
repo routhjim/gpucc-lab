@@ -314,6 +314,8 @@ struct IrFuncMeta {
     int32_t  callee_save_base; // negative rbp offset where callee-saved regs are stored
 };
 
+#include "gpu_ir_opt2.cuh"
+
 __device__ __forceinline__ bool ir_is_load_local(uint8_t op) {
     return op == IR_MOV_RM64 || op == IR_MOV_RM32 || op == IR_MOVSXD_RM;
 }
@@ -346,6 +348,7 @@ struct OptWarpSmem {
     uint32_t n_leas;
     uint32_t lea_ovf;
     uint32_t ht_count;
+    uint32_t opt2_ok;          // set by lane 0 when the function may go through opt2 (no asm, no setjmp)
 };
 
 __device__ inline void opt_regalloc_warp(
@@ -572,6 +575,8 @@ __device__ inline void opt_regalloc_warp(
     }
     __syncwarp();
     if (has_setjmp) return;
+    if (lane == 0u) ws.opt2_ok = 1u;
+    __syncwarp();
 
     uint64_t t_s2cand = (d_opt_tr && lane == 0) ? clock64() : 0ULL;
 
@@ -925,7 +930,9 @@ __global__ void k_arch_d_opt_regalloc(
     uint32_t* __restrict__ d_next_job,
     IrOp* __restrict__ d_ir_arena,
     IrFuncMeta* __restrict__ d_meta,
-    OptTraceRec* __restrict__ d_opt_tr = nullptr)
+    OptTraceRec* __restrict__ d_opt_tr = nullptr,
+    uint32_t* __restrict__ d_opt2_scratch = nullptr,   // one word per IR op, or null to skip opt2
+    uint32_t opt2_passes = 15u, uint32_t opt2_lo = 0u, uint32_t opt2_hi = 0xFFFFFFFFu)
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -937,7 +944,15 @@ __global__ void k_arch_d_opt_regalloc(
         slot = __shfl_sync(0xFFFFFFFFu, slot, 0);
         if (slot >= num_jobs) break;
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
+        if (lane == 0u) ws.opt2_ok = 0u;
+        __syncwarp();
         opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr);
+        __syncwarp();
+        if (d_opt2_scratch && ws.opt2_ok && slot >= opt2_lo && slot < opt2_hi) {
+            const uint32_t o2_off = d_meta[jid].ir_off;
+            opt2_warp(lane, d_ir_arena + o2_off, d_meta[jid].ir_len, d_opt2_scratch + o2_off, opt2_passes);
+        }
+        GPUCC_REJOIN();
     }
 }
 
@@ -1224,5 +1239,6 @@ __global__ void k_arch_d_lower_x86(
         lower_x86_warp(jid, lane, d_jobs, d_ir_arena, d_meta, d_ir_to_byte,
                        d_code_arena, d_code_bump, code_arena_cap,
                        d_reloc_arena, d_reloc_bump, reloc_arena_cap);
+        GPUCC_REJOIN();  // AMD: all lanes must re-join before the next pass reads lane 0's slot
     }
 }
