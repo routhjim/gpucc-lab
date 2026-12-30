@@ -2405,6 +2405,7 @@ __device__ inline bool o2_align_stage(SY& sy, uint32_t lane, IrOp* __restrict__ 
 // A region is scanned by one lane, op after op. Longer ones are left alone (the regions inside them
 // are not): hoisting pays in small hot loops, and a 100,000-op interpreter loop would hold up the kernel.
 #define O2L_MAX_SPAN 6144u
+#define O2L_LONG_FN  16384u
 #define O2L_BAD    (1u << 22)   // not properly nested, entered other than at its first op, or too long
 #define O2L_POT    (1u << 23)   // has something that might be hoisted
 #define O2L_DEPTH(pf) (((pf) >> 24) & 15u)   // number of enclosing regions, 15 = that many or more (such a region is left alone)
@@ -2761,7 +2762,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
                     const int64_t nd = (int64_t)(int32_t)(int64_t)o.imm + aoff * (int64_t)(1u << ir_idx_scale(o));
                     if (o2_fits32(nd) && !dry) {
                         o.aux = (o.aux & ~15u) | AB; o.imm = (uint64_t)nd;
-                        ops[i] = o; chg = true;
+                        ops[i] = o; chg = true; nl |= O2_G(AB);
                     }
                 }
                 if (A != 0xFFu && !alias_op && a64 && aoff == 0 && !dry) {
@@ -2770,7 +2771,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
                     if (du0.use & O2_G(A)) {
                         const IrOp o0 = o;
                         o2l_rename_use(o, du0, O2_G(A), (uint8_t)AB);
-                        if (o.r1 != o0.r1 || o.r2 != o0.r2 || o.aux != o0.aux) { ops[i] = o; chg = true; }
+                        if (o.r1 != o0.r1 || o.r2 != o0.r2 || o.aux != o0.aux) { ops[i] = o; chg = true; nl |= O2_G(AB); }
                     }
                 }
             }
@@ -3001,9 +3002,12 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
     }
     const uint32_t f0 = sy.max_all(my_f0);   // frame size + 1, 0 = no frame slots
     uint32_t my_fh = 0u;                     // frame slots used, as highest slot number + 1
-    bool changed = false, dce_due = false, have_L = false;
+    bool dce_due = false, have_L = false;
     uint32_t hnext = 0u;
-    for (int round = 0; round < 4; round++) {
+    // (A round is a dozen passes over the whole function. A very long function gets one, for its
+    // innermost loops: more would hold up the whole kernel for little.)
+    const int max_rounds = (n > O2L_LONG_FN) ? 1 : 4;
+    for (int round = 0; round < max_rounds; round++) {
         // ---- branch-target marks, regions ----
         // (S words 0 and 2 keep the values of the round before: the iteration below then starts next to
         // its fixed point, which does not depend on where it starts)
@@ -3160,7 +3164,6 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
         }
         const bool hoisted = sy.any(my_h != 0u);
         if (!hoisted) continue;   // (higher regions may still have something)
-        changed = true;
         // Liveness after the changes, as an upper bound. Inside a region (and all regions in it) the
         // registers in word 3 of its header became live: the new registers H, the moved results, the
         // registers a reader now takes directly. The filled slots get what was live at the region's
@@ -3189,7 +3192,9 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
         sy.sync();
         dce_due = true;
     }
-    if (changed) {   // final clean-up on exact liveness, and exact branch-target marks
+    // Still to do if the last round hoisted: remove the originals (on exact liveness) and rebuild the
+    // branch-target marks. Otherwise both were done at the start of the last round.
+    if (dce_due) {
         if (o2l_liveness(sy, ops, n, L, P, c_s, c_e) && (passes & 4u)) o2_dce_chunk(ops, L, n, c_s, c_e);
         sy.sync();
         o2l_marks(sy, ops, n, c_s, c_e);
