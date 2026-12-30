@@ -1,0 +1,186 @@
+// Loop-optimizer regression: counter narrowing, in-place updates, loop inversion, indexed addressing,
+// floating-point temporaries. Output must match a gcc build exactly (integer results, and floating
+// point computed in a fixed order without fast-math).
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <limits.h>
+
+#define NOINL __attribute__((noinline))
+
+static NOINL long wrap_int(int start, int steps) {
+    int i = start; long acc = 0;
+    for (int k = 0; k < steps; k++) { i = (int)((unsigned)i + 1u); acc += i; }   // wraps through INT_MAX
+    return acc ^ (long)i;
+}
+static NOINL unsigned long wrap_uint(unsigned start, int steps) {
+    unsigned u = start; unsigned long acc = 0;
+    for (int k = 0; k < steps; k++) { u += 3; acc += u; }
+    return acc + ((unsigned long)u << 1);
+}
+static NOINL long neg_index(const int* mid, int lo, int hi) {
+    long s = 0;
+    for (int i = lo; i < hi; i++) s += mid[i] * (long)i;
+    return s;
+}
+static NOINL long down_count(const short* a, int n) {
+    unsigned long s = 0;
+    for (int i = n - 1; i >= 0; i--) s = s * 3 + (unsigned long)a[i];
+    return (long)s;
+}
+static NOINL unsigned mixed_width(unsigned char* b, int n, long bias) {
+    unsigned h = 0;
+    for (int i = 0; i < n; i++) {
+        long t = (long)b[i] * i + bias;
+        h = h * 31u + (unsigned)(t >> 3);
+        b[i] = (unsigned char)(h >> 24);
+    }
+    return h;
+}
+static NOINL uint32_t rotl_mix(const uint32_t* a, int n, int r) {
+    uint32_t h = 0x9E3779B9u;
+    for (int i = 0; i < n; i++) {
+        h ^= a[i];
+        h = (h << 7) | (h >> 25);
+        h += (a[i] << (r & 31)) | (a[i] >> ((32 - r) & 31));
+        h = (h >> 11) | (h << 21);
+    }
+    return h;
+}
+static NOINL uint64_t rotl64_mix(const uint64_t* a, int n) {
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < n; i++) { h ^= a[i]; h = (h << 13) | (h >> 51); h *= 5; }
+    return h;
+}
+static NOINL int while_break(const int* a, int n, int stop) {
+    int i = 0; unsigned c = 0;
+    while (i < n) {
+        if (a[i] == stop) break;
+        if (a[i] & 1) { i += 2; continue; }
+        c += (unsigned)a[i]; i++;
+    }
+    return (int)(c * 1000u + (unsigned)i);
+}
+static NOINL int do_while(int n) {
+    int s = 0, i = 0;
+    do { s += i * i; i++; } while (i < n);
+    return s;
+}
+static NOINL int nested(int n, int m) {
+    int s = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = i; j < m; j++) {
+            if ((i ^ j) & 4) continue;
+            s += i * j;
+        }
+    return s;
+}
+static NOINL int empty_body(int n) {
+    int i;
+    for (i = 0; i < n; i += 7) ;
+    return i;
+}
+static NOINL long cond_calls(long (*f)(int, int), int n) {
+    long s = 0;
+    for (int i = 0; i < n && s < 1000000; i++) s += f(i, 3);
+    return s;
+}
+static NOINL double fsum(const double* a, const float* b, int n, double k) {
+    double s = 0.0; float t = 1.5f;
+    for (int i = 0; i < n; i++) { s += a[i] * k - b[i] / (double)(i + 1); t = t * 0.75f + b[i]; }
+    return s + t;
+}
+static NOINL double fnested(double x, double y, double z, int n) {
+    double r = 0;
+    for (int i = 0; i < n; i++) r += ((x + i) * (y - i) - (z * i) / (x + 1.0)) * ((y + z) - (x - i) * 0.5);
+    return r;
+}
+static NOINL double fcall(double x) { return x * 2.0 + 1.0; }
+static NOINL double fmixed(const double* a, int n) {
+    double s = 0, p = 1.0;
+    for (int i = 0; i < n; i++) { s += fcall(a[i]) * p; p = p * 0.5 + 0.25; }
+    return s;
+}
+static NOINL float fsel(const float* a, int n, float lim) {
+    float m = -1e30f, s = 0;
+    for (int i = 0; i < n; i++) { float v = a[i]; if (v > lim) v = lim; if (v > m) m = v; s += v; }
+    return m + s;
+}
+typedef struct { int k; short s; char c; double d; long q; } Rec;
+static NOINL long structs(Rec* r, int n) {
+    long s = 0;
+    for (int i = 0; i < n; i++) { r[i].q += r[i].k * (long)r[i].s - r[i].c; s += r[i].q + (long)r[i].d; }
+    return s;
+}
+static NOINL int clampsel(const unsigned char* src, unsigned char* dst, int n, int num, int sh) {
+    int over = 0;
+    for (int i = 0; i < n; i++) {
+        int v = (src[i] * num) >> sh;
+        dst[i] = (unsigned char)(v > 255 ? 255 : v);
+        over += (v > 255) ? 1 : 0;
+        over -= (v < 3 && i > 2) ? v : 0;
+    }
+    return over;
+}
+static long addmul(int a, int b) { return (long)a * b + 1; }
+static int g_tab[64];
+static NOINL int global_idx(int n) {
+    int s = 0;
+    for (int i = 0; i < n; i++) { g_tab[i & 63] += i; s += g_tab[(i * 7) & 63]; }
+    return s;
+}
+static NOINL long two_d(int rows, int cols) {
+    static int m[12][9];
+    unsigned long s = 0;
+    for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) m[r][c] = r * 16 + c;
+    for (int c = cols - 1; c >= 0; c--) for (int r = 0; r < rows; r++) s = s * 7 + (unsigned long)m[r][c];
+    return (long)s;
+}
+static NOINL unsigned long ptr_walk(const char* p) {
+    unsigned long h = 5381;
+    while (*p) h = h * 33 + (unsigned char)*p++;
+    return h;
+}
+static NOINL long big_step(long n) {
+    long s = 0;
+    for (long i = 0; i < n; i += 0x40000000L) s += i >> 20;
+    for (unsigned long u = 0xFFFFFFFF00000000ul; u != 0; u += 0x40000000ul) s ^= (long)(u >> 28);
+    return s;
+}
+
+int main(void) {
+    static int ia[256]; static short sa[64]; static unsigned char ba[200], bb[200];
+    static uint32_t ua[128]; static uint64_t qa[64]; static double da[128]; static float fa[128];
+    static Rec rec[40];
+    uint32_t r = 77u;
+    for (int i = 0; i < 256; i++) { r = r * 1664525u + 1013904223u; ia[i] = (int)(r >> 9) - 3000000; }
+    for (int i = 0; i < 64; i++) { sa[i] = (short)(ia[i] >> 3); qa[i] = ((uint64_t)(uint32_t)ia[i] << 29) ^ (uint32_t)ia[i + 64]; }
+    for (int i = 0; i < 200; i++) ba[i] = (unsigned char)(ia[i] >> 5);
+    for (int i = 0; i < 128; i++) { ua[i] = (uint32_t)ia[i] * 2654435761u; da[i] = ia[i] * 0.001; fa[i] = (float)(ia[i + 100] % 1000) * 0.25f; }
+    for (int i = 0; i < 40; i++) { rec[i].k = ia[i]; rec[i].s = sa[i]; rec[i].c = (char)ia[i + 7]; rec[i].d = da[i]; rec[i].q = i; }
+
+    printf("wrap_int %ld %ld\n", wrap_int(INT_MAX - 5, 11), wrap_int(-3, 7));
+    printf("wrap_uint %lu %lu\n", wrap_uint(0xFFFFFFF0u, 40), wrap_uint(5, 3));
+    printf("neg_index %ld\n", neg_index(ia + 128, -100, 90));
+    printf("down_count %ld\n", down_count(sa, 64));
+    { unsigned m1 = mixed_width(ba, 200, -12345678901L); unsigned m2 = mixed_width(ba, 13, 99); printf("mixed_width %u %u\n", m1, m2); }
+    for (int rr = 0; rr < 40; rr += 13) printf("rotl_mix %u\n", rotl_mix(ua, 128, rr));
+    printf("rotl64 %llu\n", (unsigned long long)rotl64_mix(qa, 64));
+    printf("while_break %d %d\n", while_break(ia, 256, ia[201]), while_break(ia, 0, 1));
+    printf("do_while %d %d\n", do_while(0), do_while(37));
+    printf("nested %d %d\n", nested(23, 31), nested(0, 5));
+    printf("empty %d %d\n", empty_body(100), empty_body(0));
+    printf("cond_calls %ld\n", cond_calls(addmul, 100000));
+    printf("fsum %.6f\n", fsum(da, fa, 128, 1.25));
+    printf("fnested %.6f\n", fnested(1.5, -2.25, 3.125, 50));
+    printf("fmixed %.6f\n", fmixed(da, 128));
+    printf("fsel %.4f\n", (double)fsel(fa, 128, 100.0f));
+    printf("structs %ld\n", structs(rec, 40));
+    { int c1 = clampsel(ba, bb, 200, 400, 8); int c2 = clampsel(bb, ba, 200, 3, 9); printf("clampsel %d %d\n", c1, c2); }
+    { unsigned long h = 0; for (int i = 0; i < 200; i++) h = h * 131 + ba[i] + bb[i]; printf("bytes %lu\n", h); }
+    printf("global_idx %d\n", global_idx(1000));
+    printf("two_d %ld\n", two_d(12, 9));
+    printf("ptr_walk %lu\n", ptr_walk("the quick brown fox jumps over the lazy dog"));
+    printf("big_step %ld\n", big_step(0x500000000L));
+    return 0;
+}

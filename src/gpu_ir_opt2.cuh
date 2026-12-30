@@ -718,9 +718,178 @@ __host__ __device__ inline uint32_t o2_dce_chunk(IrOp* ops, const uint32_t* L, u
     return removed;
 }
 
+
+// ---- upper-half demand ----
+// The GPRs whose upper 32 bits `o` reads, given the registers whose upper half is still wanted
+// after it (`up_out`) and whether its EFLAGS result is read (`flags_live`).
+// A 64-bit add/sub/logic/multiply/left-shift whose own upper half and flags are unwanted needs only
+// the low halves of its inputs.
+__host__ __device__ inline uint32_t o2_upper_use(const IrOp& o, uint32_t up_out, bool flags_live) {
+    const uint32_t g1 = O2_G(o.r1), g2 = O2_G(o.r2);
+    const bool low_only = !(up_out & g1) && !flags_live;
+    switch (o.op) {
+        case IR_NOP: case IR_CLABEL:
+        case IR_MOV_RR32: case IR_MOVSXD_RR:
+        case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16:
+        case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32:
+        case IR_CMP_RR32: case IR_TEST_RR32: case IR_IMUL_RR32:
+        case IR_ADD_RI32: case IR_OR_RI32: case IR_AND_RI32: case IR_SUB_RI32: case IR_XOR_RI32: case IR_CMP_RI32:
+        case IR_NEG32: case IR_NOT32: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
+        case IR_BSWAP32: case IR_MOVD_XR: case IR_CDQ: case IR_IDIV32: case IR_DIV32:
+        case IR_MOV_RI64: case IR_MOV_RI32: case IR_SETCC:
+            return 0u;
+        case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
+            return g1;                                   // the address is 64-bit, the stored value is not
+        case IR_MOV_RR64: return (up_out & g1) ? g2 : 0u;
+        case IR_LEA:      return (up_out & g1) ? g2 : 0u;
+        case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_XOR_RR64: case IR_IMUL_RR64:
+            return low_only ? 0u : (g1 | g2);
+        case IR_ADD_RI64: case IR_OR_RI64: case IR_AND_RI64: case IR_SUB_RI64: case IR_XOR_RI64:
+        case IR_NEG64: case IR_NOT64:
+            return low_only ? 0u : g1;
+        case IR_IMUL_RRI64: return low_only ? 0u : g2;
+        case IR_SHL_I64:    return low_only ? 0u : g1;
+        default: return o2_du(o).use & 0xFFFFu;
+    }
+}
+
+// Reads only the low 32 bits of its register inputs and zero-extends its result.
+__host__ __device__ __forceinline__ bool o2_is_op32(uint8_t op) {
+    switch (op) {
+        case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32: case IR_IMUL_RR32:
+        case IR_ADD_RI32: case IR_OR_RI32: case IR_AND_RI32: case IR_SUB_RI32: case IR_XOR_RI32:
+        case IR_NEG32: case IR_NOT32: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
+        case IR_MOV_RR32:
+            return true;
+        default: return false;
+    }
+}
+// An op of the form `T = f(T [, other registers])` that the in-place update may rename T in.
+// Returns 0 = no, 1 = yes (64-bit), 2 = yes (32-bit op).
+__host__ __device__ inline int o2_chain_op(const IrOp& o, uint8_t T, uint8_t P) {
+    if ((o.flags & 0x30u) != 0u || o.r1 != T) return 0;
+    switch (o.op) {
+        case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_XOR_RR64: case IR_IMUL_RR64:
+            return (o.r2 != T && o.r2 != P && o.r2 != RSP) ? 1 : 0;
+        case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32: case IR_IMUL_RR32:
+            return (o.r2 != T && o.r2 != P && o.r2 != RSP) ? 2 : 0;
+        case IR_ADD_RI64: case IR_OR_RI64: case IR_AND_RI64: case IR_SUB_RI64: case IR_XOR_RI64:
+        case IR_NEG64: case IR_NOT64: case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64:
+            return 1;
+        case IR_ADD_RI32: case IR_OR_RI32: case IR_AND_RI32: case IR_SUB_RI32: case IR_XOR_RI32:
+        case IR_NEG32: case IR_NOT32:
+            return 2;
+        case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: return (T != RCX && P != RCX) ? 1 : 0;
+        case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32: return (T != RCX && P != RCX) ? 2 : 0;
+        case IR_IMUL_RRI64: return (o.r2 == T) ? 1 : 0;
+        case IR_MOV_RR32:   return (o.r2 == T) ? 2 : 0;
+        default: return 0;
+    }
+}
+
+// ---- pass 6: narrowing and in-place update (one chunk, backward) ----
+// Carries exact liveness and upper-half demand backward through the chunk (L supplies them at
+// branch targets and at the chunk end; `nup` = registers whose upper half no op in the function reads).
+//   * a sign extension whose upper half nobody reads becomes a 32-bit move (or disappears),
+//     64-bit arithmetic whose upper half and flags nobody reads becomes 32-bit arithmetic;
+//   * `mov T,P; op T,..; mov P,T` with T dead afterwards becomes `op P,..`.
+__host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, uint32_t n,
+                                                uint32_t c_s, uint32_t c_e, uint32_t nup) {
+    uint32_t live_next = (c_e < n) ? L[c_e] : O2_ALL;
+    uint32_t up_next = live_next & 0xFFFFu & ~nup;
+    for (uint32_t i = c_e; i-- > c_s;) {
+        IrOp o = ops[i];
+        if (o.op == IR_NOP || o.op == IR_CLABEL) continue;
+        O2Du du = o2_du(o);
+        uint32_t out = 0u, up_out = 0u;
+        if (!(du.prop & O2P_STOP)) { out |= live_next; up_out |= up_next; }
+        if (du.prop & O2P_BRANCH) {
+            const uint32_t t = (uint32_t)o.imm;
+            const uint32_t lt = (t < n) ? L[t] : O2_ALL;
+            out |= lt; up_out |= lt & 0xFFFFu & ~nup;
+        }
+        const bool seg = (o.flags & 0x30u) != 0u;
+        const bool fdead = !(out & O2_FLAGS);
+
+        // in-place update: this op is the copy back `mov P,T`
+        if (!seg && (o.op == IR_MOV_RR64 || o.op == IR_MOV_RR32 || o.op == IR_MOVSXD_RR) &&
+            o.r1 != o.r2 && !(out & O2_G(o.r2)) && o.r1 != RSP && o.r2 != RSP && !(o.flags & 1u)) {
+            const uint8_t P = o.r1, T = o.r2;
+            uint32_t idx[4]; int cn = 0; bool all32 = true, ok = true, last32 = false;
+            uint32_t j = i; int head = -1;
+            while (ok && j-- > c_s) {
+                const IrOp q = ops[j];
+                if (q.op == IR_NOP) { if (q.flags & 1u) ok = false; continue; }
+                if ((q.flags & 0x30u) == 0u && q.r1 == T && q.r2 == P &&
+                    (q.op == IR_MOV_RR64 || q.op == IR_MOV_RR32 || q.op == IR_MOVSXD_RR)) { head = (int)j; break; }
+                const int k = o2_chain_op(q, T, P);
+                if (k == 0 || cn >= 4 || (q.flags & 1u)) { ok = false; break; }
+                if (cn == 0) last32 = (k == 2);
+                if (k != 2) all32 = false;
+                idx[cn++] = j;
+            }
+            if (ok && head >= 0 && cn > 0) {
+                const bool head64 = (ops[head].op == IR_MOV_RR64);
+                if (head64 || all32) {
+                    ops[head].op = IR_NOP;
+                    for (int c = 0; c < cn; c++) {
+                        IrOp q = ops[idx[c]];
+                        q.r1 = P; if (q.r2 == T && (q.op == IR_IMUL_RRI64 || q.op == IR_MOV_RR32)) q.r2 = P;
+                        ops[idx[c]] = q;
+                    }
+                    if (o.op == IR_MOVSXD_RR) { ops[i].r2 = P; }
+                    else if (o.op == IR_MOV_RR32 && !last32) { ops[i].r2 = P; }
+                    else { ops[i].op = IR_NOP; }
+                    o = ops[i];
+                    if (o.op == IR_NOP) continue;
+                    du = o2_du(o);
+                }
+            }
+        }
+
+        // narrowing
+        if (!seg && o.r1 < 16 && !(up_out & O2_G(o.r1))) {
+            uint8_t nop = o.op;
+            switch (o.op) {
+                case IR_MOVSXD_RR: nop = (o.r1 == o.r2) ? IR_NOP : IR_MOV_RR32; break;
+                case IR_MOV_RR32:  if (o.r1 == o.r2) nop = IR_NOP; break;
+                case IR_MOVSXD_RM: nop = IR_MOV_RM32; break;
+                case IR_NOT64:     nop = IR_NOT32; break;
+                default: break;
+            }
+            if (fdead) {
+                switch (o.op) {
+                    case IR_ADD_RR64: nop = IR_ADD_RR32; break;
+                    case IR_SUB_RR64: nop = IR_SUB_RR32; break;
+                    case IR_AND_RR64: nop = IR_AND_RR32; break;
+                    case IR_OR_RR64:  nop = IR_OR_RR32;  break;
+                    case IR_XOR_RR64: nop = IR_XOR_RR32; break;
+                    case IR_IMUL_RR64: nop = IR_IMUL_RR32; break;
+                    case IR_ADD_RI64: nop = IR_ADD_RI32; break;
+                    case IR_SUB_RI64: nop = IR_SUB_RI32; break;
+                    case IR_AND_RI64: nop = IR_AND_RI32; break;
+                    case IR_OR_RI64:  nop = IR_OR_RI32;  break;
+                    case IR_XOR_RI64: nop = IR_XOR_RI32; break;
+                    case IR_NEG64:    nop = IR_NEG32;    break;
+                    default: break;
+                }
+            }
+            if (nop != o.op) {
+                o.op = nop; ops[i].op = nop;
+                if (nop == IR_NOP) continue;
+                du = o2_du(o);
+            }
+        }
+        const uint32_t uu = o2_upper_use(o, up_out, !fdead);
+        live_next = du.use | (out & ~du.def);
+        up_next = (uu | (up_out & ~du.def)) & 0xFFFFu & ~nup;
+    }
+}
+
 // ---- driver: 32 lanes, one function ----
 // L: n words of scratch. Returns nothing; leaves ops untouched when the function is not eligible.
-// passes: bit 0 push/pop, bit 1 copy propagation, bit 2 dead code, bit 3 jump-to-next
+// passes: bit 0 push/pop, bit 1 copy propagation, bit 2 dead code, bit 3 jump-to-next,
+//         bit 4 narrowing and in-place update
 __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t passes) {
     if (n < 8u || L == nullptr) return;
     // Small functions stay on few lanes: PUSH..POP regions and basic blocks must not straddle chunks.
@@ -784,6 +953,20 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
                 __syncwarp();
             }
             continue;        // liveness is stale now: recompute before the next step
+        }
+        if (passes & 16u) {
+            // Registers whose upper half no op reads (flow-insensitive; only callee-saved ones matter:
+            // a promoted 32-bit local is only ever read through 32-bit moves and extensions).
+            uint32_t my_up = 0u;
+            for (uint32_t i = c_s; i < c_e; i++) {
+                const uint8_t op = ops[i].op;
+                if (op == IR_NOP || op == IR_RET || op == IR_LEAVE || op == IR_PROLOGUE_SUB_RSP) continue;
+                my_up |= o2_upper_use(ops[i], 0xFFFFu, true);
+            }
+            for (int off = 16; off > 0; off >>= 1) my_up |= __shfl_xor_sync(0xFFFFFFFFu, my_up, off);
+            const uint32_t nup = O2_CALLEE_SAVED & ~my_up;
+            o2_narrow_chunk(ops, L, n, c_s, c_e, nup);
+            __syncwarp();
         }
         const uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
         __syncwarp();
