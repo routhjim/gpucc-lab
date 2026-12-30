@@ -83,7 +83,11 @@ enum IrOpcode : uint8_t {
     // object at this point - the frame allocator has nothing allocated there, so no valid pointer into
     // that range exists and its contents are indeterminate. r1 = 1: the function has a backward goto
     // that may keep such an object alive; opt2 then ignores all markers of the function.
-    IR_FRAME_KILL
+    IR_FRAME_KILL,
+    // -fprofile: `add qword [rip + counter], 1`. r2 = REL_DATA, imm = offset of the counter in the TU's
+    // .data (operands laid out as for IR_LEA_RIP_RELOC). Overwrites EFLAGS, reads and writes no register
+    // and no frame slot; the code generator plants it only where EFLAGS are dead.
+    IR_PROF_INC
 };
 
 struct alignas(16) IrOp {
@@ -193,6 +197,11 @@ struct X64IrRec {
 #endif
         const uint8_t seg = next_seg; next_seg = 0;
         emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below);
+        next_seg = seg;
+    }
+    __device__ __forceinline__ void prof_inc(uint32_t data_off) {
+        const uint8_t seg = next_seg; next_seg = 0;
+        emit_ir(IR_PROF_INC, 0, REL_DATA, data_off);
         next_seg = seg;
     }
     __device__ __forceinline__ void clabel(uint32_t off, uint32_t len, uint32_t inline_id = 0) {
@@ -1209,6 +1218,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_MOVSXD_RR:  a.movsxd_rr(o.r1, o.r2); break;
             case IR_LEA:        a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
             case IR_LEA_RIP_RELOC: a.lea_rip_reloc(o.r1, (uint32_t)o.imm, (int32_t)o.aux, o.r2); break;
+            case IR_PROF_INC:      a.prof_inc((uint32_t)o.imm); break;
             case IR_MOV_RIP_GOT:   a.mov_rip_got(o.r1, (uint32_t)o.imm); break;
             case IR_MOV_SYM_32S:   a.mov_sym_32s(o.r1, (uint32_t)o.imm); break;
             case IR_ADD_RR64: a.add_rr64(o.r1, o.r2); break;

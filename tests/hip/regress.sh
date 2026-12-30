@@ -25,6 +25,28 @@ for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0
   rm -f $W/inline.v; env $v timeout 120 $G tests/hip/inline.c -o $W/inline.v >/dev/null 2>&1
   [ -x $W/inline.v ] && [ "$($W/inline.gcc)" = "$($W/inline.v)" ] && ok "inline [$v]" || bad "inline [$v]"
 done
+# -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
+# tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
+# counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
+gcc -O1 -w tests/hip/prof.c -o $W/prof.gcc
+(cat tests/hip/prof.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/prof_enc.c
+(echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/prof.c) > $W/prof_as.c
+for t in prof prof_enc prof_as loops loopopt; do
+  src=tests/hip/$t.c; [ -f $W/$t.c ] && src=$W/$t.c
+  ref=$W/${t%_*}.gcc; rm -f $W/$t.inst $W/$t.prof
+  timeout 60 $G -fprofile $src -lm -o $W/$t.inst >/dev/null 2>&1
+  r=1
+  if [ -x $W/$t.inst ]; then
+    a=$(GPUCC_PROFILE_FILE=$W/$t.prof $W/$t.inst | awk '{print $1, $2}'); b=$(GPUCC_PROFILE_FILE=$W/$t.prof $W/$t.inst | awk '{print $1, $2}')
+    [ "$a" = "$($ref | awk '{print $1, $2}')" ] && [ "$a" = "$b" ] && [ -s $W/$t.prof ] && r=0
+  fi
+  [ $r = 0 ] && ok "profile: $t instrumented" || bad "profile: $t instrumented"
+done
+awk 'NR == 1 { print; next } { for (i = 1; i <= NF; i++) if (split($i, kv, "=") == 2 && kv[2] ~ /^[0-9]+$/) $i = kv[1] "=" kv[2] * 2; print }' \
+  tests/hip/prof.expect > $W/prof.twice
+grep -v ' asm_fn ' $W/prof_enc.prof | sed 's/prof_enc\.c/prof.c/' > $W/prof_enc.cmp
+sed 's/prof_as\.c/prof.c/' $W/prof_as.prof > $W/prof_as.cmp
+cmp -s $W/prof.twice $W/prof.prof && cmp -s $W/prof.twice $W/prof_enc.cmp && cmp -s $W/prof.twice $W/prof_as.cmp && ok "profile: counts" || bad "profile: counts"
 # The same loop test through the two host assembler back ends (a TU with inline asm is not encoded on the GPU):
 # top-level asm goes through the text emitter and `as`, an asm statement with operands through the in-process encoder.
 (echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/loopopt.c) > $W/loopopt_as.c

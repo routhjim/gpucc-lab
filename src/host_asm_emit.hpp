@@ -260,6 +260,11 @@ static inline void emit_ir_func_body(
                 append_reloc_expr(out, o);
                 out.append("(%rip), ", 8); out.append(reg64(o.r1)); out.push_back('\n');
                 break;
+            case IR_PROF_INC:
+                out.append("\taddq $1, ", 10);
+                append_reloc_expr(out, o);
+                out.append("(%rip)\n", 7);
+                break;
             case IR_MOV_RIP_GOT:
                 if (compile_flags & CF_KERNEL_MODEL) {
                     out.append("\tmovq $", 7); append_sym(out, o.imm); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n');
@@ -992,6 +997,13 @@ static inline bool assemble_mini_funcs_inproc(
                     }
                     if (sid >= 0) enc.lea_rip_reloc(o.r1, sid, add);
                     else { enc.rex(true, o.r1, 0, 0); enc.emit8(0x8D); enc.modrm(0, o.r1, 5); enc.emit32(0); }
+                    break;
+                }
+                case IR_PROF_INC: {   // add qword [rip + .data + off], 1
+                    int32_t sid = elf.intern_sym("__gpucc_data");
+                    enc.emit8(0x48); enc.emit8(0x83); enc.emit8(0x05);
+                    enc.add_reloc(enc.pos(), sid, R_X86_64_PC32, (int64_t)(uint32_t)o.imm - 5);
+                    enc.emit32(0); enc.emit8(0x01);
                     break;
                 }
                 case IR_MOV_RIP_GOT: {

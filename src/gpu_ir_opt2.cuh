@@ -49,6 +49,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
     switch (o.op) {
         case IR_NOP: d.prop = O2P_PURE; break;
         case IR_FRAME_KILL: break;   // a marker for the frame-slot stage: no code, no register effect
+        case IR_PROF_INC: d.def = O2_FLAGS; break;   // -fprofile counter: a store to its own static word, never removable
         case IR_UD2: d.prop = O2P_STOP | O2P_STACK; break;
         case IR_RET:
             // opt2 records the registers that carry the return value in `aux` (bit 16 = recorded)

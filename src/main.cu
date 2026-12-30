@@ -1,5 +1,6 @@
 #include "compiler_api.hpp"
 #include "host_vfs.hpp"
+#include "prof.hpp"
 
 // Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
 #ifdef GPUCC_WARP_DBG
@@ -88,6 +89,8 @@ struct CliOpts {
     bool nostdinc = false;
     bool is_c11 = false;
     bool show_help = false;
+    bool prof_instrument = false;   // -fprofile: plant counters (docs/profile.md)
+    std::string prof_use;           // -fprofile-use=<file>
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
     // GPUCC_INLINE_MAX_TOKS (largest callee body, tokens), GPUCC_INLINE_COLD_TOKS (largest body inlined outside
@@ -170,10 +173,28 @@ static bool has_suffix(const std::string& s, const char* suf) {
     return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
 }
 
+// The C file with the run-time support of -fprofile (linked into instrumented programs).
+static std::string resolve_prof_rt() {
+    if (const char* e = getenv("GPUCC_PROF_RT")) return e;
+    char exe[4096];
+    ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        std::filesystem::path dir = std::filesystem::path(exe).parent_path();
+        std::error_code ec;
+        for (const char* rel : {"../src/rt/gpucc_prof_rt.c", "rt/gpucc_prof_rt.c", "../share/gpucc/gpucc_prof_rt.c"})
+            if (std::filesystem::exists(dir / rel, ec)) return std::filesystem::weakly_canonical(dir / rel, ec).string();
+    }
+    return "src/rt/gpucc_prof_rt.c";
+}
+
 static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-h" || a == "--help") { opt.show_help = true; return false; }
+        if (a == "--print-prof-rt") { printf("%s\n", resolve_prof_rt().c_str()); exit(0); }
+        if (a == "-fprofile") { opt.prof_instrument = true; continue; }
+        if (a.rfind("-fprofile-use=", 0) == 0) { opt.prof_use = a.substr(14); continue; }
         if (a == "--client" || a == "--daemon" || a == "--daemon-stop") continue;
         if (a == "--daemon-sock" && i + 1 < argc) { i++; continue; }
         if (a == "-c") { opt.compile_only = true; }
@@ -816,6 +837,14 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         auto tw_s1 = std::chrono::high_resolution_clock::now();
 
         CompileProfile wp{};
+        {   // -fprofile / -fprofile-use: what the back end needs to know about this wave (prof.hpp)
+            ProfHost& ph = prof_host();
+            if (ph.use_file != opt.prof_use) { ph.use_file = opt.prof_use; ph.loaded = false; ph.recs.clear(); ph.heat.clear(); }
+            ph.instrument = opt.prof_instrument;
+            ph.wave_files.clear();
+            if (ph.instrument || !ph.use_file.empty())
+                for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
+        }
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
         // arrays) for this wave, to compare runs when hunting nondeterminism.
@@ -1378,6 +1407,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         std::vector<std::string> args = { "cc" };
         for (const auto& o : objs) args.push_back(o);
         for (const auto& li : opt.link_inputs) args.push_back(li);
+        if (opt.prof_instrument) args.push_back(resolve_prof_rt());   // cc compiles the profile writer
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);

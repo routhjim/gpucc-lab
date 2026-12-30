@@ -1,5 +1,6 @@
 #pragma once
 #include "common.cuh"
+#include "gpu_prof.cuh"
 
 // ============================================================
 // C99 Type System, Struct/Union/Bitfield & SysV AMD64 ABI Layout
@@ -232,6 +233,7 @@ struct TuEnv {
     uint32_t      single_threaded;
     uint32_t      sym_hash_ro;    // 1 during parallel Phase 3B (sym_hash is immutable -> L1D-cached non-volatile reads!)
     uint32_t      compile_flags;
+    ProfEnv       prof;           // -fprofile / -fprofile-use (gpu_prof.cuh); all zero without them
 
     // Arbitrary ELF custom sections (__attribute__((section("..."))))
     CustomSecRec*   custom_secs;

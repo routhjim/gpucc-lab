@@ -1,4 +1,5 @@
 #include "compiler_api.hpp"
+#include "prof.hpp"
 #include "gpu_x86_enc.cuh"
 #include "gpu_types.cuh"
 #include "gpu_decl_pass.cuh"
@@ -2638,7 +2639,7 @@ __global__ void k_icf_verify_canons(
         const IrOp* ops = d_ir_arena + fm.ir_off;
         for (uint32_t k = lane; k < fm.ir_len && !bad; k += 32u) {
             const IrOp o = ops[k];
-            if (o.op == IR_INLINE_ASM || o.op == IR_CLABEL || o.op == IR_ASM_BARRIER) {
+            if (o.op == IR_INLINE_ASM || o.op == IR_CLABEL || o.op == IR_ASM_BARRIER || o.op == IR_PROF_INC) {
                 bad = 1u;
             } else if (o.op == IR_LEA_RIP_RELOC) {
                 if (o.r2 != REL_SYM) {
@@ -4308,6 +4309,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         fc.field_cache_ptr  = s_field_cache[w_in_blk];
         fc.field_cache_mask = 15u;
         fc.func_sym_id  = fj.sym_id;
+        fc.pgo_tok0     = fj.body_start;
         fc.func_type_id = fj.type_id;
         fc.tu_id        = fj.tu_id;
         fc.prof         = d_trace ? &local_prof : nullptr;
@@ -4375,6 +4377,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         fc.field_cache_ptr  = s_field_cache[w_in_blk];
         fc.field_cache_mask = 15u;
         fc.func_sym_id  = fj.sym_id;
+        fc.pgo_tok0     = fj.body_start;
         fc.func_type_id = fj.type_id;
         fc.tu_id        = fj.tu_id;
         fc.prof         = d_trace ? &local_prof : nullptr;
@@ -5416,7 +5419,9 @@ void gpu_run_backend_arch_d(
     const uint32_t MAX_PARAMS_TU  = single_giant ? 131072 : (wide_heavy ? 49152 : (heavy_tu ? 98304 : 16384));
     const uint32_t MAX_SYMS_TU    = single_giant ? 65536 : (wide_heavy ? 40960 : (heavy_tu ? 49152 : 8192));
     const uint32_t MAX_RODATA_TU  = single_giant ? (8 * 1024 * 1024) : (wide_heavy ? (192 * 1024) : (256 * 1024));
-    const uint32_t MAX_DATA_TU    = single_giant ? (8 * 1024 * 1024) : (wide_heavy ? (512 * 1024) : (640 * 1024));
+    // (-fprofile keeps its counter records in .data: 48 bytes per function, loop and `if`)
+    const uint32_t MAX_DATA_TU    = single_giant ? (8 * 1024 * 1024) : (wide_heavy ? (512 * 1024) : (640 * 1024))
+                                  * (prof_host().instrument ? (num_tus <= 256u ? 6u : 2u) : 1u);
     const uint32_t MAX_DRELOC_TU  = single_giant ? 65536 : (heavy_tu ? 16384 : 4096);
     const uint32_t MAX_SYNTH_TU   = single_giant ? (1024 * 1024) : (64 * 1024);
     const uint32_t MAX_ASM_TXT_TU = (compile_flags & CF_KERNEL_MODEL) ? (wide_heavy ? (256 * 1024) : (512 * 1024)) : (16 * 1024);
@@ -5469,6 +5474,7 @@ void gpu_run_backend_arch_d(
         e.wave_src        = ts.d_src;
         e.pch_src         = pch_ts.d_src;
     }
+    prof_fill_envs(h_envs.data(), num_tus);   // -fprofile / -fprofile-use
     CUDA_CHECK(cudaMemcpy(d_envs, h_envs.data(), sizeof(TuEnv) * num_tus, cudaMemcpyHostToDevice));
 
     float fms = 0;

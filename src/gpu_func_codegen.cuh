@@ -352,6 +352,110 @@ struct FuncCompilerT {
     bool                     par_ifchain_has_more;
 #endif
 
+    // ---- -fprofile / -fprofile-use (docs/profile.md, gpu_prof.cuh) -------------------------------
+    // All zero after `fc = {}`; the kernel sets pgo_tok0.
+    uint32_t     pgo_tok0;       // token of this function's opening brace
+    uint32_t     pgo_c_fn;       // line cache: function symbol + 1 (0 = empty),
+    uint32_t     pgo_c_off;      //   the source offset the count has reached,
+    uint32_t     pgo_c_line;     //   the lines with code on them between the function's brace and that offset,
+    uint32_t     pgo_c_lstart;   //   the offset at which the current line starts,
+    uint32_t     pgo_c_code;     //   and whether there is code on it before pgo_c_off
+
+    // The function whose source text is being generated (the callee inside an inlined body) and the
+    // token of its opening brace. UINT32_MAX: not known (inlined deeper than is recorded).
+    __device__ inline uint32_t pgo_fn(uint32_t& tok0) const {
+        if (inline_depth == 0u) { tok0 = pgo_tok0; return func_sym_id; }
+        if (inline_depth > INL5_MAX_DEPTH) return UINT32_MAX;
+        const int32_t s = inl_active[inline_depth - 1u];
+        if (s < 0 || (uint32_t)s >= env->num_syms) return UINT32_MAX;
+        tok0 = env->syms[s].body_start & 0x7FFFFFFFu;
+        return (uint32_t)s;
+    }
+    // Line of token `pos`: the number of lines with code on them from the line of the brace of its
+    // function (line 0) down to its own, in the preprocessed text. Empty lines do not count: the
+    // preprocessor adds some of its own. `seq`: how many keywords of the same kind (`if`, or `for` /
+    // `while` / `do`) stand before the token on its line.
+    __device__ __noinline__ uint32_t pgo_line(uint32_t fs, uint32_t tok0, uint32_t pos, uint32_t kind, uint32_t& seq) {
+        const uint32_t o_fn = __ldg(cur.offs + tok0), o_tk = __ldg(cur.offs + pos);
+        uint32_t off = o_fn, line = 0u, lstart = o_fn, code = 0u;
+        if (pgo_c_fn == fs + 1u && pgo_c_off <= o_tk && pgo_c_off >= o_fn) { off = pgo_c_off; line = pgo_c_line; lstart = pgo_c_lstart; code = pgo_c_code; }
+        const char* s = cur.src;
+        for (; off < o_tk; off++) {
+            const char c = s[off];
+            if (c == '\n') { line += code; code = 0u; lstart = off + 1u; }
+            else if (c != ' ' && c != '\t' && c != '\r' && c != '\f' && c != '\v' && c != '\0') code = 1u;
+        }
+        pgo_c_fn = fs + 1u; pgo_c_off = off; pgo_c_line = line; pgo_c_lstart = lstart; pgo_c_code = code;
+        seq = 0u;
+        for (uint32_t t = pos, k = 0u; t > tok0 && k < 1024u; k++) {
+            t--;
+            if (__ldg(cur.offs + t) < lstart) break;
+            const uint8_t tk = __ldg(cur.kinds + t);
+            if ((kind == PROF_K_IF) ? (tk == TK_IF) : (tk == TK_FOR || tk == TK_WHILE || tk == TK_DO)) seq++;
+        }
+        if (seq > 255u) seq = 255u;
+        return line;
+    }
+    // -fprofile-use: the profile's entry for the site at token `pos`, or for function `fs` (kind PROF_K_FN).
+    __device__ __noinline__ const ProfEnt* pgo_lookup(uint32_t kind, uint32_t pos) {
+        uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
+        if (fs == UINT32_MAX) return nullptr;
+        uint32_t seq = 0u, line = 0u;
+        if (kind != PROF_K_FN) line = pgo_line(fs, tok0, pos, kind, seq);
+        return prof_find(env->prof, prof_site_key(env->syms[fs].name_hash, kind, line, seq));
+    }
+    __device__ inline const ProfEnt* pgo_lookup_fn(uint32_t fs) const {
+        if (fs >= env->num_syms) return nullptr;
+        return prof_find(env->prof, prof_site_key(env->syms[fs].name_hash, PROF_K_FN, 0u, 0u));
+    }
+    // -fprofile: a new counter record for the site at token `pos`. Returns the .data offset of its first
+    // counter (the second one is 8 bytes on), or UINT32_MAX when there is no room.
+    __device__ __noinline__ uint32_t pgo_site(uint32_t kind, uint32_t pos) {
+        uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
+        if (fs == UINT32_MAX || !env->data) return UINT32_MAX;
+        uint32_t seq = 0u, line = 0u;
+        if (kind != PROF_K_FN) line = pgo_line(fs, tok0, pos, kind, seq);
+        uint32_t off = tu_alloc_data(*env, (uint32_t)sizeof(ProfSiteRec), 8u);
+        if (off == 0u) off = tu_alloc_data(*env, (uint32_t)sizeof(ProfSiteRec), 8u);   // 0 also means "full"
+        if (off == 0u || off + (uint32_t)sizeof(ProfSiteRec) > env->data_cap) return UINT32_MAX;
+        ProfSiteRec* r = (ProfSiteRec*)(env->data + off);
+        const uint64_t fk = prof_fn_key(env->syms[fs].name_hash, env->prof.salt);
+        r->magic = PROF_MAGIC_SITE; r->magic2 = PROF_MAGIC_2 ^ fk; r->fn_key = fk;
+        r->line = line; r->kind = (uint8_t)kind; r->seq = (uint8_t)seq; r->pad = 0;
+        r->c0 = 0ULL; r->c1 = 0ULL;
+        return off + 32u;
+    }
+    // -fprofile, start of a function compiled on its own: its name record and its entry counter.
+    __device__ __noinline__ void pgo_fn_top() {
+        const SymRec& s = env->syms[func_sym_id];
+        uint32_t fl = 0u; while (fl < 39u && env->prof.file[fl]) fl++;
+        const uint32_t nl = (s.name_len < 200u) ? s.name_len : 200u;
+        const uint32_t bytes = (uint32_t)sizeof(ProfFnRec) + fl + nl;
+        uint32_t off = tu_alloc_data(*env, bytes, 8u);
+        if (off == 0u) off = tu_alloc_data(*env, bytes, 8u);
+        if (off != 0u && off + bytes <= env->data_cap) {
+            ProfFnRec* r = (ProfFnRec*)(env->data + off);
+            const uint64_t fk = prof_fn_key(s.name_hash, env->prof.salt);
+            char* d = (char*)(r + 1);
+            const char* nm = tu_str_ptr(*env, cur.ts->d_src, s.name_off);
+            for (uint32_t i = 0; i < fl; i++) d[i] = env->prof.file[i];
+            for (uint32_t i = 0; i < nl; i++) d[fl + i] = nm[i];
+            r->fn_key = fk; r->file_len = fl; r->name_len = nl;
+            r->magic2 = PROF_MAGIC_2 ^ fk; r->magic = PROF_MAGIC_FN;
+        }
+        pgo_count(pgo_site(PROF_K_FN, cur.pos));
+    }
+    __device__ __forceinline__ void pgo_count(uint32_t ctr) { if (ctr != UINT32_MAX) a.prof_inc(ctr); }
+    // -fprofile at a loop / `if` keyword (token `pos`): count the statement as reached, and return the
+    // counter to pass to pgo_count() where the body / the true arm begins. UINT32_MAX without -fprofile.
+    __device__ __forceinline__ uint32_t pgo_reach(uint32_t kind, uint32_t pos) {
+        if (!(env->prof.mode & 1u)) return UINT32_MAX;
+        const uint32_t c = pgo_site(kind, pos);
+        if (c == UINT32_MAX) return UINT32_MAX;
+        a.prof_inc(c);
+        return c + 8u;
+    }
+
     __device__ __forceinline__ bool is_kernel_model() const {
         if constexpr (!KERNEL_MODEL) return false;
         return (env->compile_flags & CF_KERNEL_MODEL) != 0;
@@ -2292,6 +2396,7 @@ struct FuncCompilerT {
                 }
                 const_memo_epoch++;
                 const_local_gen++;
+                if (env->prof.mode & 1u) pgo_count(pgo_site(PROF_K_FN, cur.pos));   // -fprofile: an entry of the callee
                 gen_stmt(depth + 1);
                 const_memo_epoch++;
                 const_local_gen++;
@@ -8092,6 +8197,7 @@ struct FuncCompilerT {
                     }
                     cur.pos = save_lp;
                 }
+                const uint32_t pgo_if = pgo_reach(PROF_K_IF, cur.pos ? cur.pos - 1u : 0u);   // -fprofile
                 cur.match(TK_LPAREN);
                 uint32_t j_else = 0u;
                 bool fast_if = false;
@@ -8132,6 +8238,7 @@ struct FuncCompilerT {
                     j_else = emit_branch_cond(ty_decay(*env, cv.type_id), true);
                 }
                 branch_depth++;
+                pgo_count(pgo_if);
                 gen_stmt(depth + 1);
                 if (cur.match(TK_ELSE)) {
                     uint32_t j_end = a.jmp_rel32();
@@ -8180,6 +8287,7 @@ struct FuncCompilerT {
         // `while (cond) stmt`
         if (k == TK_WHILE) {
             invalidate_mutated_locals(cur.pos, cur.end);
+            const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, cur.pos);   // -fprofile
             cur.pos++; cur.match(TK_LPAREN);
             uint32_t loop_top = a.pos;
             ExprVal cv = gen_expr(depth + 1);
@@ -8189,6 +8297,7 @@ struct FuncCompilerT {
             uint32_t b_start = num_breaks, c_start = num_conts;
             if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
             branch_depth++;
+            pgo_count(pgo_lp);
             gen_stmt(depth + 1);
             branch_depth--;
             if (loop_depth > 0) loop_depth--;
@@ -8207,11 +8316,13 @@ struct FuncCompilerT {
         // `do stmt while (cond);`
         if (k == TK_DO) {
             invalidate_mutated_locals(cur.pos, cur.end);
+            const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, cur.pos);   // -fprofile
             cur.pos++;
             uint32_t loop_top = a.pos;
             uint32_t b_start = num_breaks, c_start = num_conts;
             if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
             branch_depth++;
+            pgo_count(pgo_lp);
             gen_stmt(depth + 1);
             branch_depth--;
             if (loop_depth > 0) loop_depth--;
@@ -8236,6 +8347,7 @@ struct FuncCompilerT {
         // `for (init; cond; inc) stmt` (including C99 `for (int i = 0; ...)`)
         if (k == TK_FOR) {
             invalidate_mutated_locals(cur.pos, cur.end);
+            const uint32_t pgo_for_tok = cur.pos;
             cur.pos++; cur.match(TK_LPAREN);
             push_scope();
             if (cur.kind() != TK_SEMI) {
@@ -8244,6 +8356,7 @@ struct FuncCompilerT {
             } else cur.pos++;
             invalidate_mutated_locals(cur.pos, cur.end);
 
+            const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, pgo_for_tok);   // -fprofile
             uint32_t cond_pos = a.pos;
             uint32_t j_exit = UINT32_MAX;
             if (cur.kind() != TK_SEMI) {
@@ -8268,6 +8381,7 @@ struct FuncCompilerT {
             uint32_t b_start = num_breaks, c_start = num_conts;
             if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
             branch_depth++;
+            pgo_count(pgo_lp);
             gen_stmt(depth + 1);
             if (loop_depth > 0) loop_depth--;
 
@@ -8588,6 +8702,7 @@ struct FuncCompilerT {
         va_fp_start = (uint32_t)(48 + fp_idx * 16);
         va_overflow_off = caller_stk_off;
 
+        if (env->prof.mode & 1u) pgo_fn_top();   // -fprofile
         // Parse and compile function body `{ ... }`!
         gen_stmt(0);
 

@@ -266,6 +266,12 @@ struct X64Asm {
         add_reloc(pos, target_id, addend - 4, R_X86_64_PC32, tkind);
         emit32(0);
     }
+    // -fprofile counter: `add qword [rip + .data + data_off], 1` (IR_PROF_INC)
+    __device__ __forceinline__ void prof_inc(uint32_t data_off) {
+        emit8(0x48); emit8(0x83); emit8(0x05);
+        add_reloc(pos, data_off, -5, R_X86_64_PC32, REL_DATA);
+        emit32(0); emit8(0x01);
+    }
     // RIP-relative GOT load (PIE-safe address of external symbol!)
     __device__ __forceinline__ void mov_rip_got(uint8_t dst, uint32_t sym_id) {
         rex(true, dst, 0, 0); emit8(0x8B); modrm(0, dst, 5);
