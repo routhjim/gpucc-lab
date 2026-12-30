@@ -241,7 +241,7 @@ struct DaemonState {
     void init_once() {
         cudaFree(0);
         gpucc_warp_dbg_init();
-        CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, 49152));
+        CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
         (void)gpu_dev_info();
         bool high_vram = (gpu_dev_info().vram_bytes >= (20ULL << 30));
         h_pinned_cap = high_vram ? (160ULL * 1024 * 1024) : (64ULL * 1024 * 1024);
@@ -407,7 +407,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         cuda_init_thr = std::thread([]() {
             cudaFree(0);
             gpucc_warp_dbg_init();
-            CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, 49152));
+            CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
             (void)gpu_dev_info();
         });
     }
@@ -793,6 +793,24 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
 
         CompileProfile wp{};
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
+        // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
+        // arrays) for this wave, to compare runs when hunting nondeterminism.
+        if (const char* dd = getenv("GPUCC_DUMP_DIR")) {
+            CUDA_CHECK(cudaDeviceSynchronize());
+            auto dump = [&](const char* name, const void* dptr, size_t bytes) {
+                std::vector<char> h(bytes);
+                if (bytes) CUDA_CHECK(cudaMemcpy(h.data(), dptr, bytes, cudaMemcpyDeviceToHost));
+                std::string path = std::string(dd) + "/" + name;
+                FILE* f = fopen(path.c_str(), "wb");
+                if (f) { fwrite(h.data(), 1, bytes, f); fclose(f); }
+            };
+            dump("pp_src.txt", ts.d_src, ts.src_size);
+            dump("tok_kind.bin", ts.d_kind, (size_t)ts.total_tokens * sizeof(uint8_t));
+            dump("tok_off.bin", ts.d_off, (size_t)ts.total_tokens * sizeof(uint32_t));
+            dump("tok_len.bin", ts.d_len, (size_t)ts.total_tokens * sizeof(uint32_t));
+            dump("tok_val.bin", ts.d_val, (size_t)ts.total_tokens * sizeof(uint64_t));
+            dump("tus.bin", d_tus, (size_t)w_count * sizeof(TuDesc));
+        }
         auto tw_s2 = std::chrono::high_resolution_clock::now();
 
         CompiledObjResult obj_out;

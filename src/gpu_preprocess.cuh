@@ -276,6 +276,10 @@ struct PpDepLog {
 };
 
 __device__ __forceinline__ uint32_t ld_acquire_u32(const uint32_t* p) {
+#ifdef GPUCC_NO_PP_CACHES
+    (void)p;
+    return 3u;   // debug: every cross-thread preprocessor cache slot reads as "unusable"
+#endif
 #ifdef GPUCC_HIP
     return __atomic_load_n(p, __ATOMIC_ACQUIRE);
 #else

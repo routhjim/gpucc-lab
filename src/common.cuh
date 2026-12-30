@@ -10,6 +10,10 @@
 #define GPUCC_REJOIN() ((void)0)  /* only needed on AMD (see hip-compat) */
 #endif
 
+#ifndef GPUCC_DEFAULT_STACK_BYTES
+#define GPUCC_DEFAULT_STACK_BYTES 49152
+#endif
+
 #define CUDA_CHECK(call) do { \
     cudaError_t _err = (call); \
     if (_err != cudaSuccess) { \
@@ -17,6 +21,16 @@
         exit(1); \
     } \
 } while (0)
+
+// Per-thread GPU stack size. 48 KB is the upstream (NVIDIA) value; GPUCC_STACK_KB overrides it.
+inline size_t gpucc_stack_bytes() {
+    static const size_t v = []() -> size_t {
+        const char* e = getenv("GPUCC_STACK_KB");
+        long kb = e ? atol(e) : 0;
+        return (kb >= 16 && kb <= 4096) ? (size_t)kb * 1024u : (size_t)GPUCC_DEFAULT_STACK_BYTES;
+    }();
+    return v;
+}
 
 struct GpuDevInfo {
     int    sm_count;
