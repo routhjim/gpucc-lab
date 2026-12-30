@@ -71,6 +71,12 @@ same run; "loaded" means other jobs were running.
 | 12-30 | f8b6a93 | dataflow optimizer (opt2), small-helper inlining, loop passes | 2.3x | 2.1x | 6.6x | 2.7x | 2.4x | loaded |
 | 12-30 | 569a70f | plain static helpers inlined; frame slots in registers | 1.6x | 1.7x | 3.2x | 2.4x | 1.9x | loaded, two passes |
 
+| 12-30 | (this merge) | loop stage: invariant code moved out of loops, counters as indices | - | - | - | - | - | five programs unchanged within noise (agent) |
+
+PolyBench/C after the loop stage (agent's measurement, all 30 kernels correct): geometric mean 1.97x of
+gcc -O3 (was 2.67x on the same base) and 1.09x of gcc -O1; heat-3d 8.1x -> 1.9x, fdtd-2d 4.3x -> 1.4x,
+gemm 6.4x -> 3.1x. Loop kernel set: 25.5 billion instructions executed (30.1 before).
+
 Executed instructions at 9867434 against gcc -O3 (short test workloads): zstd round trip 5.08 vs 1.70
 billion (3.0x); Lua `tests/hip/lua_mix.lua` 144 vs 62 million (2.3x); SQLite `tests/hip/sqlite_mix.sql`
 686 vs 347 million (2.0x). Instructions per cycle are the same or slightly higher for gpucc: the gap
