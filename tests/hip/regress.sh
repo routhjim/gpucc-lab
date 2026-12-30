@@ -67,6 +67,14 @@ if [ -d $B/sqlite-amalgamation-3470200 ]; then
   timeout 120 $W/sql_gcc :memory: < tests/hip/sqlite_mix.sql >$W/sql.gcc.out 2>&1; timeout 120 $W/sql_gpu :memory: < tests/hip/sqlite_mix.sql >$W/sql.gpu.out 2>&1
   cmp -s $W/sql.gcc.out $W/sql.gpu.out && ok sqlite || bad sqlite
 fi
+if [ -d $B/mbedtls-2.28.9 ]; then
+  # mbedTLS SHA-256 (sha256.c and platform_util.c from gpucc): digest must equal that of a gcc build.
+  M=$B/mbedtls-2.28.9; MF="-I$M/include -I$M/library -D_POSIX_C_SOURCE=200112L"; mkdir -p $W/mb
+  timeout 120 $G --outdir $W/mb $MF $M/library/sha256.c $M/library/platform_util.c >/dev/null 2>&1
+  gcc -O2 -I$M/include tests/hip/sha256_bench.c $W/mb/*.o -o $W/sha_gpu 2>/dev/null
+  gcc -O1 -w $MF tests/hip/sha256_bench.c $M/library/sha256.c $M/library/platform_util.c -o $W/sha_gcc
+  [ -x $W/sha_gpu ] && [ -n "$($W/sha_gcc)" ] && [ "$($W/sha_gcc)" = "$(timeout 60 $W/sha_gpu)" ] && ok sha256 || bad sha256
+fi
 # Reduced wrong-code cases that were fixed (tests/hip/correct/*.c): stdout and exit code must equal
 # those of the gcc build.
 for f in tests/hip/correct/*.c; do
@@ -98,6 +106,7 @@ if gcc -O2 tests/hip/icount.c -o $W/icount 2>/dev/null && [ "$($W/icount true 2>
   [ -x $W/zs/exe ] && perf_chk zstd $W/zs/exe
   [ -x $W/lua_gpu ] && perf_chk lua $W/lua_gpu tests/hip/lua_mix.lua
   [ -x $W/sql_gpu ] && perf_chk sqlite sh -c "$W/sql_gpu :memory: < tests/hip/sqlite_mix.sql"
+  [ -x $W/sha_gpu ] && perf_chk sha256 $W/sha_gpu
 else
   echo "skip  perf (no hardware counters)"
 fi
