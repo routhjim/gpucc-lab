@@ -51,6 +51,10 @@ struct LabelRec {
     uint32_t len;
     uint32_t code_pos;
     uint32_t inline_id;
+    // where the label stands (see label_back_unsafe)
+    uint16_t sdepth;   // scope_depth
+    uint16_t nloc;     // num_locals
+    uint16_t anc;      // locals of the enclosing scopes when the label's block was entered
 };
 
 struct GotoPatch {
@@ -121,6 +125,7 @@ struct FuncScratch {
     uint32_t          ltypedef_base[FC_MAX_SCOPES];
     int32_t           scope_frame_base[FC_MAX_SCOPES];
     uint32_t          scope_label_base[FC_MAX_SCOPES];
+    uint8_t           scope_mark[FC_MAX_SCOPES];   // the scope has IR_FRAME_KILL markers
     uint16_t          const_local_list[64];
     uint32_t          if_jmp_sp;
     uint32_t          memo_epoch;
@@ -316,6 +321,8 @@ struct FuncCompilerT {
     uint32_t     inl5_cap;       // most callee body tokens this function may absorb
     uint32_t     inl5_toks;      // callee body tokens this function has absorbed (class 5 budget)
     int32_t      inl_active[INL5_MAX_DEPTH]; // callee symbols of the inlined bodies being generated
+    uint32_t     se_depth;           // nesting of statement expressions
+    bool         par_hole_emitted;   // skeleton pass: a part compiled elsewhere lies behind us
     uint32_t     inline_seq;     // monotonic unique ID per inlined helper call (disambiguates C labels in asm goto!)
     uint32_t     cur_inline_id;  // 0 = top-level function, >0 = active inlined helper instance
     uint32_t     fn_local_base;  // local base of current function / inlined helper (for return cleanups)
@@ -538,14 +545,39 @@ struct FuncCompilerT {
         }
     }
 
-    __device__ inline void push_scope() {
+    // mark: tell the optimizer that the frame below the current watermark holds no live object here
+    // (IR_FRAME_KILL), at the entry of the scope and again where its frame is given back. The frame
+    // allocator hands those bytes to the next declaration anyway. Only for statement-level blocks:
+    // inside an inlined call or a statement expression the extra op would get in the way of the
+    // single-op constant checks.
+    __device__ inline void push_scope(bool mark = false) {
         if (scope_depth < FC_MAX_SCOPES) {
             sc->scope_base[scope_depth] = num_locals;
             sc->ltypedef_base[scope_depth] = num_ltypedefs;
             sc->scope_frame_base[scope_depth] = frame_used;
             sc->scope_label_base[scope_depth] = num_labels;
+            sc->scope_mark[scope_depth] = 0;
+            if (mark && inline_depth == 0 && se_depth == 0) {
+                sc->scope_mark[scope_depth] = 1;
+                a.frame_kill(-frame_used);
+            }
             scope_depth++;
         }
+    }
+    __device__ inline void label_note(LabelRec& l) {
+        l.sdepth = (uint16_t)scope_depth; l.nloc = (uint16_t)num_locals;
+        l.anc = (uint16_t)(scope_depth ? sc->scope_base[scope_depth - 1u] : 0u);
+    }
+    // A jump from here back to label l does not leave the block of some local that was declared after
+    // the label: C keeps that object (and pointers to it) alive across the jump, while the frame
+    // allocator and the IR_FRAME_KILL markers between the label and the declaration treat its bytes as
+    // free. Conservative: also true when the scopes around the label cannot be matched up.
+    __device__ inline bool label_back_unsafe(const LabelRec& l) const {
+        const uint32_t d = l.sdepth;
+        if (d == 0u || scope_depth < d || d > FC_MAX_SCOPES) return true;
+        if (sc->scope_base[d - 1u] != (uint32_t)l.anc) return true;
+        const uint32_t cnt = (scope_depth > d && d < FC_MAX_SCOPES) ? sc->scope_base[d] : num_locals;
+        return cnt > (uint32_t)l.nloc;
     }
     __device__ inline void pop_scope(bool run_cleanups = true, bool reclaim_frame = true) {
         if (scope_depth > 0) {
@@ -567,6 +599,7 @@ struct FuncCompilerT {
                 num_labels == sc->scope_label_base[scope_depth] &&
                 frame_used > sc->scope_frame_base[scope_depth]) {
                 frame_used = sc->scope_frame_base[scope_depth];
+                if (sc->scope_mark[scope_depth]) a.frame_kill(-frame_used);
             }
         }
     }
@@ -3081,6 +3114,7 @@ struct FuncCompilerT {
 
     __device__ __noinline__ ExprVal gen_primary_stmt_expr(int depth) {
         cur.pos += 2;
+        se_depth++;
         push_scope();
         bool saved_term = stmt_terminated;
         ExprVal last = {TID_VOID, false, 0, 0};
@@ -3098,7 +3132,7 @@ struct FuncCompilerT {
                         dup_lbl = true; break;
                     }
                 }
-                if (num_labels < FC_MAX_LABELS) sc->labels[num_labels++] = {lh, lo, ll, a.pos, cur_inline_id};
+                if (num_labels < FC_MAX_LABELS) { sc->labels[num_labels++] = {lh, lo, ll, a.pos, cur_inline_id}; label_note(sc->labels[num_labels - 1u]); }
                 if (!dup_lbl) a.clabel(lo, ll, cur_inline_id);
                 cur.pos += 2;
             }
@@ -3128,6 +3162,7 @@ struct FuncCompilerT {
                             (ty_is_agg(env->types[last.type_id]) || env->types[last.type_id].kind == TY_ARRAY);
             pop_scope(false, !keep_agg);
         }
+        se_depth--;
         stmt_terminated = saved_term;
         cur.match(TK_RBRACE);
         cur.match(TK_RPAREN);
@@ -7817,7 +7852,7 @@ struct FuncCompilerT {
             uint32_t lbrace_pos = cur.pos;
 #endif
             cur.pos++;
-            push_scope();
+            push_scope(true);
             bool block_dead = false;
             while (cur.pos < cur.end && cur.kind() != TK_RBRACE && cur.kind() != TK_EOF) {
 #ifdef GPUCC_ARCH_D_ONLY
@@ -7919,6 +7954,7 @@ struct FuncCompilerT {
                     }
                     if (num_labels < FC_MAX_LABELS) {
                         sc->labels[num_labels++] = {lh, lo, ll, a.pos, cur_inline_id};
+                        label_note(sc->labels[num_labels - 1u]);
                     }
                     if (!dup_lbl) a.clabel(lo, ll, cur_inline_id);
                     // A label may be a backward goto target: invalidate ONLY locals mutated after this label!
@@ -8289,6 +8325,18 @@ struct FuncCompilerT {
         if (k == TK_GOTO) {
             cur.pos++;
             if (cur.kind() == TK_IDENT) {
+                {
+                    // a backward goto that keeps a later-declared local alive: IR_FRAME_KILL is off for this function
+                    const uint64_t gh = cur.tok_val(); const uint32_t gl = cur.tok_len();
+                    bool found = false, unsafe = false;
+                    for (uint32_t li = 0; li < num_labels; li++) {
+                        const LabelRec& lr = sc->labels[li];
+                        if (lr.inline_id == cur_inline_id && lr.hash == gh && lr.len == gl) { found = true; if (label_back_unsafe(lr)) unsafe = true; }
+                    }
+                    // (a label the skeleton pass cannot see may lie in the part compiled elsewhere, behind us)
+                    if ((!found && par_hole_emitted) || num_labels >= FC_MAX_LABELS) unsafe = true;
+                    if (unsafe) a.frame_kill(0, 1);
+                }
                 uint32_t jp = a.jmp_rel32();
                 if (num_gotos < FC_MAX_GOTOS) sc->gotos[num_gotos++] = {cur.tok_val(), tag_cur_off(cur.tok_off()), cur.tok_len(), jp, cur_inline_id};
                 cur.pos++;
@@ -8401,6 +8449,8 @@ struct FuncCompilerT {
         ret_tid = ft.base;
         frame_used = 0;
         max_frame_used = 0;
+        se_depth = 0;
+        par_hole_emitted = false;
         num_locals = num_ltypedefs = scope_depth = num_breaks = num_conts = num_cases = 0;
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
         sret_rbp_off = rsa_rbp_off = 0;
@@ -8610,6 +8660,13 @@ struct FuncCompilerT {
 
 #ifdef GPUCC_ARCH_D_ONLY
     __device__ __noinline__ void snapshot_par_state(ParFuncDesc& pd) {
+        // The part compiled elsewhere may jump back to any label seen so far (see label_back_unsafe).
+        {
+            bool unsafe = false;
+            for (uint32_t li = 0; li < num_labels; li++) if (label_back_unsafe(sc->labels[li])) unsafe = true;
+            if (unsafe) a.frame_kill(0, 1);
+            par_hole_emitted = true;
+        }
         pd.ret_tid               = ret_tid;
         pd.sret_rbp_off          = sret_rbp_off;
         pd.rsa_rbp_off           = rsa_rbp_off;
@@ -8685,6 +8742,8 @@ struct FuncCompilerT {
         par_chunk_res         = &res;
         par_root_scope_depth  = scope_depth;
         par_in_chunk          = true;
+        par_hole_emitted      = false;
+        se_depth              = 0;
         par_chunk_abort       = false;
         par_ifchain_top       = (pd.mode == PAR_IFCHAIN) && (cur.kind() == TK_IF);
         par_ifchain_has_more  = (pd.mode == PAR_IFCHAIN) && (res.chunk_idx + 1u < pd.num_chunks);
@@ -8697,6 +8756,7 @@ struct FuncCompilerT {
             sc->ltypedef_base[i]    = pd.snap_ltypedef_base[i];
             sc->scope_frame_base[i] = pd.skel_frame_used;
             sc->scope_label_base[i] = 0u;
+            sc->scope_mark[i]       = 0;
         }
         const_local_bloom = 0ULL;
         uint32_t ncl = (num_const_locals < 64u) ? num_const_locals : 64u;
