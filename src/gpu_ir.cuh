@@ -83,8 +83,31 @@ enum IrOpcode : uint8_t {
     // object at this point - the frame allocator has nothing allocated there, so no valid pointer into
     // that range exists and its contents are indeterminate. r1 = 1: the function has a backward goto
     // that may keep such an object alive; opt2 then ignores all markers of the function.
-    IR_FRAME_KILL
+    IR_FRAME_KILL,
+    // Jump table dispatch of a dense switch: r1 = index register (already checked to be below the
+    // number of entries), r2 = scratch register. Code: `lea r2,[rip+table]; movsxd r1,[r2+r1*4];
+    // add r1,r2; jmp r1`, and the table follows directly: one IR_JCC with r1 = IR_CC_JTAB per entry
+    // (aux = entry number, imm = target IR index), each a 32-bit offset of its target from the start
+    // of the table. Being IR_JCCs, the entries are branches for every pass that walks the control
+    // flow; the op itself "falls through" into them, so the successors of the dispatch are found
+    // without anything knowing about tables. No pass may delete or move an entry.
+    IR_JTAB
 };
+#define IR_CC_JTAB 0x10u
+// Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
+// RBP / R13 (no displacement-free base encoding) and the index register not RSP.
+template <class E>
+__host__ __device__ inline void ir_emit_jtab(E& e, uint8_t ix, uint8_t sc) {
+    const uint32_t jl = 2u + (ix >= 8 ? 1u : 0u);
+    e.emit8((uint8_t)(0x48u | ((sc >> 3) << 2))); e.emit8(0x8D); e.emit8((uint8_t)(((sc & 7u) << 3) | 5u));
+    e.emit32(4u + 3u + jl);                                                   // lea sc,[rip + table]
+    e.emit8((uint8_t)(0x48u | ((ix >> 3) << 2) | ((ix >> 3) << 1) | (sc >> 3))); e.emit8(0x63);
+    e.emit8((uint8_t)(((ix & 7u) << 3) | 4u)); e.emit8((uint8_t)(0x80u | ((ix & 7u) << 3) | (sc & 7u)));   // movsxd ix,[sc+ix*4]
+    e.emit8((uint8_t)(0x48u | ((sc >> 3) << 2) | (ix >> 3))); e.emit8(0x01);
+    e.emit8((uint8_t)(0xC0u | ((sc & 7u) << 3) | (ix & 7u)));                 // add ix,sc
+    if (ix >= 8) e.emit8(0x41);
+    e.emit8(0xFF); e.emit8((uint8_t)(0xE0u | (ix & 7u)));                     // jmp ix
+}
 
 struct alignas(16) IrOp {
     uint8_t  op;
@@ -292,6 +315,9 @@ struct X64IrRec {
     __device__ __forceinline__ void setcc(uint8_t cc, uint8_t d) { emit_ir(IR_SETCC, cc, d); }
     __device__ __forceinline__ uint32_t jmp_rel32(int32_t = 0) { return emit_ir(IR_JMP, 0, 0, UINT32_MAX); }
     __device__ __forceinline__ uint32_t jcc_rel32(uint8_t cc, int32_t = 0) { return emit_ir(IR_JCC, cc, 0, UINT32_MAX); }
+    // jump table (see IR_JTAB): the dispatch, then one entry per index value, each patched like a branch
+    __device__ __forceinline__ void jtab(uint8_t ix, uint8_t sc) { emit_ir(IR_JTAB, ix, sc); }
+    __device__ __forceinline__ uint32_t jtab_ent(uint32_t k) { return emit_ir(IR_JCC, IR_CC_JTAB, 0, UINT32_MAX, k); }
     __device__ __forceinline__ void patch_branch(uint32_t br_idx, uint32_t target_ir_idx) {
         if (br_idx < cap) ops[br_idx].imm = target_ir_idx;
     }
@@ -1262,7 +1288,8 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_SAR_I64:  a.sar_i64(o.r1, o.r2); break;
             case IR_SETCC:    a.setcc(o.r1, o.r2); break;
             case IR_JMP:      a.jmp_rel32(0); break;
-            case IR_JCC:      a.jcc_rel32(o.r1, 0); break;
+            case IR_JCC:      if (o.r1 == IR_CC_JTAB) a.emit32(0u); else a.jcc_rel32(o.r1, 0); break;
+            case IR_JTAB:     ir_emit_jtab(a, o.r1, o.r2); break;
             case IR_CALL_SYM: a.call_sym((uint32_t)o.imm); break;
             case IR_CALL_R64: a.call_r64(o.r1); break;
             case IR_REP_MOVSB: a.rep_movsb(); break;
@@ -1385,6 +1412,10 @@ __device__ inline void lower_x86_warp(
         if (op == IR_JMP || op == IR_JCC) {
             uint32_t tgt_ir = (uint32_t)ops[i].imm;
             uint32_t tgt_byte = (tgt_ir < n) ? ir_pos[tgt_ir] : tot_code;
+            if (op == IR_JCC && ops[i].r1 == IR_CC_JTAB) {   // table entry: offset from the start of the table
+                pa.patch32(ir_pos[i], tgt_byte - (ir_pos[i] - 4u * ops[i].aux));
+                continue;
+            }
             uint32_t disp_at = ir_pos[i] + ((op == IR_JMP) ? 1u : 2u);
             pa.patch_branch(disp_at, tgt_byte);
         }

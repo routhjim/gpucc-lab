@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -32,6 +32,13 @@ done
 for t in loopopt_as loopopt_enc; do
   timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   [ -x $W/$t.gpu ] && [ "$($W/loopopt.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
+done
+# The tidy test (jump tables among others) through the same two host back ends.
+(echo '__asm__(".globl gpucc_asm_marker2\n.set gpucc_asm_marker2, 1");'; cat tests/hip/tidy.c) > $W/tidy_as.c
+(cat tests/hip/tidy.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/tidy_enc.c
+for t in tidy_as tidy_enc; do
+  timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/tidy.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
 done
 if [ -d $B/zlib-1.3.1 ]; then
   mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")

@@ -3,5 +3,5 @@
 # more than 3%, lower the value (the gate prints the new one). Merging two branches: keep the smaller.
 loops 25483634905
 zstd 5079516724
-lua 143966892
-sqlite 685943824
+lua 121850524
+sqlite 636737279

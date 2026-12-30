@@ -96,6 +96,12 @@ enum CompileFlags : uint32_t {
     CF_INL_BUDGET_SHIFT = 24,   // 8 bits: callee tokens one function may absorb, in units of 256 tokens
 };
 
+// A switch gets a jump table when it has at least 5 cases whose values span at most 4 * cases + 8
+// (and at most 1024) table entries; the entries are IR ops, so the bound also limits the IR's growth.
+__host__ __device__ __forceinline__ bool sw_jtab_dense(uint32_t num_cases, uint64_t range) {
+    return num_cases >= 5u && range <= 1024ull && range <= 4ull * num_cases + 8ull;
+}
+
 // Inlining limits (class 5). A callee body of at most INL5_SMALL_TOKS tokens is "small".
 static constexpr uint32_t INL5_SMALL_TOKS    = 96u;
 static constexpr uint32_t INL5_DEF_MAX_TOKS  = 96u;
