@@ -78,7 +78,12 @@ enum IrOpcode : uint8_t {
     IR_MOVAPS_XX,    // r1 = dst xmm, r2 = src xmm: whole-register copy
     IR_CMOV64,       // r1 = dst, r2 = src, imm = condition code: 64-bit conditional move
     IR_ROL32_I,      // r1 = reg, r2 = count (1..31): 32-bit rotate left, result zero-extended
-    IR_ROL64_I       // r1 = reg, r2 = count (1..63)
+    IR_ROL64_I,      // r1 = reg, r2 = count (1..63)
+    // Marker, no code: every frame byte below rbp + imm (a negative displacement) belongs to no live
+    // object at this point - the frame allocator has nothing allocated there, so no valid pointer into
+    // that range exists and its contents are indeterminate. r1 = 1: the function has a backward goto
+    // that may keep such an object alive; opt2 then ignores all markers of the function.
+    IR_FRAME_KILL
 };
 
 struct alignas(16) IrOp {
@@ -1061,7 +1066,8 @@ __global__ void k_arch_d_opt_regalloc(
     // Functions of at least opt2_big_min IR ops are left to k_opt2_big while its list
     // (ctl[O2C_BIG_CNT] entries of {ir_off, ir_len, pre_off, ret_use} from ctl[O2C_LIST]) has room.
     uint32_t* __restrict__ d_opt2_ctl = nullptr,
-    uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u)
+    uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u,
+    uint32_t* __restrict__ d_opt2_slot = nullptr)          // four words per O2Pre record (frame-slot stage), or null
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1102,10 +1108,11 @@ __global__ void k_arch_d_opt_regalloc(
             if (big_k < opt2_big_cap) {
                 if (lane == 0u) {
                     uint32_t* e = d_opt2_ctl + O2C_LIST + O2C_ENT * big_k;
-                    e[0] = o2_off; e[1] = o2_len; e[2] = pre_off; e[3] = ret_use;
+                    e[0] = o2_off; e[1] = o2_len; e[2] = pre_off; e[3] = ret_use; e[4] = jid;
                 }
             } else {
-                opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use);
+                opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
+                          d_opt2_slot ? d_opt2_slot + 4u * (size_t)pre_off : nullptr, d_meta + jid);
             }
         }
         GPUCC_REJOIN();
@@ -1125,6 +1132,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_ROL32_I:   a.rol_i(false, o.r1, o.r2); break;
             case IR_ROL64_I:   a.rol_i(true, o.r1, o.r2); break;
             case IR_NOP:
+            case IR_FRAME_KILL:
             case IR_ASM_BARRIER:
             case IR_INLINE_ASM:
             case IR_CLABEL: break;

@@ -183,7 +183,7 @@ static inline void emit_ir_func_body(
                 out.append(reg64(o.r2)); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n');
                 break;
             }
-            case IR_NOP: case IR_ASM_BARRIER: break;
+            case IR_NOP: case IR_ASM_BARRIER: case IR_FRAME_KILL: break;
             case IR_UD2: out.append("\tud2\n", 5); break;
             case IR_RET: out.append("\tret\n", 5); break;
             case IR_RAW_BYTES:
@@ -911,7 +911,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_CMOV64:    enc.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
                 case IR_ROL32_I:   enc.rol_i(false, o.r1, o.r2); break;
                 case IR_ROL64_I:   enc.rol_i(true, o.r1, o.r2); break;
-                case IR_NOP: case IR_ASM_BARRIER: break;
+                case IR_NOP: case IR_ASM_BARRIER: case IR_FRAME_KILL: break;
                 case IR_CLABEL: {
                     std::string lbl;
                     lbl.reserve(40);
