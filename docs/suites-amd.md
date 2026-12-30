@@ -1,7 +1,8 @@
 # Three free benchmark suites on the AMD port
 
 How gpucc (HIP build, RX 7900 XTX, branch `hip-port` at f8b6a93) does on PolyBench/C 4.2.1, the C
-programs of Rodinia 3.1 `openmp/`, and the single-file C programs of the LLVM test-suite.
+programs of Rodinia 3.1 `openmp/`, and the single-file C programs of the LLVM test-suite. Section 8 adds
+SPEC-like programs (xz, x264, Olden, a lattice-Boltzmann kernel).
 Correctness first, then run time of the generated code. Measured 2026-12-30 on a Ryzen 9 8945HX with
 gcc 16.2.1 as the reference compiler. The scripts are in `scripts/suites/` (see its README), the
 small reproducers for the defects found were in `tests/hip/findings/` and are now regression tests (section 7).
@@ -334,3 +335,219 @@ Still wrong without a message: `Benchmarks/Misc/flops.c` (one printed value diff
 a rounded zero) and `UnitTests/2006-01-23-UnionInit.c` (a string member of a union initializer is
 empty). `Stanford/Treesort.c` timed out once and matched on the retry. PolyBench: 30 of 30 match, as
 before.
+
+## 8. SPEC-like programs: xz, x264, Olden, a lattice-Boltzmann kernel
+
+`scripts/suites/speclike.py` (2026-12-30, compiler = `hip-port` at 77edb3f plus the fix of 8.4).
+The question was whether our benchmark set covers what SPEC CPU 2017's C programs cover. It did
+not in three places, and SPEC cannot be bought for this, so the open-source programs SPEC itself
+was built from were added, with inputs the script generates:
+
+| SPEC CPU 2017 | what it stresses | here | how the workload differs from SPEC's |
+|---|---|---|---|
+| 557.xz_r | a second compressor: match finder over a large window, range coder | xz 5.8.5 (liblzma + the tool), release tarball | SPEC: an older xz linked into a harness that works in memory on several large inputs. Here: the command-line tool, `-6` on 8 MB of generated mixed data (text-like, binary records, noise, edited repeats: 3.17:1), then `-d`; 1.7 s |
+| 525.x264_r | media code, short integer loops gcc vectorises | x264 `stable` (commit b35605a), `--disable-asm` | SPEC: an older x264, two-pass and CRF encodes of a 1280x720 film clip (it decodes the input first). Here: one CRF 23 encode, preset medium, of 90 generated 640x360 frames (moving gradient, two moving textured blocks, noise); 1.9 s |
+| 505.mcf_r | pointer chasing over data larger than the cache | the ten Olden programs from the LLVM test-suite | mcf is one network-simplex solver over a few hundred MB of arcs and nodes. Olden is ten small programs over trees, lists and graphs; sizes chosen so that eight of them use 67 to 837 MB (L3 is 32 MB) |
+| 519.lbm_r | memory-bound floating-point stencil | `scripts/suites/speclike_lbm.c`, written for this repository | SPEC: D3Q19 on a grid of about 100x100x130 cells for thousands of steps. Ours: the same lattice and collision model, own code and geometry, 160x96x90 cells (2 x 200 MB), 12 steps. It is ours, not SPEC's |
+
+Not covered still: 500.perlbench and 538.imagick (8.6), 502.gcc, 544.nab; C++ and Fortran are out
+of scope for a C compiler. The SPEC column is from SPEC's public descriptions as remembered, not
+checked against the suite (we do not have it).
+
+Method: each program is built twice from the same configuration, by `gcc -O3` and by gpucc (gpucc
+compiles, gcc links). Both builds run the same input and the outputs must be identical: the
+compressed bytes and the round trip for xz, the H.264 bitstream for x264, standard output for the
+rest. Executed instructions, cycles and cache misses are user-mode counts from `perf_event_open`
+(`scripts/suites/cnt.c`); time is the minimum of 5 runs pinned to one core, gcc and gpucc
+alternating, under the timing lock. Other agents were using the machine: 16 of the 65 rounds were
+dropped because gcc's own time was more than 5% above its best. Instruction counts repeat to the
+three digits shown between runs; treat cycles and times as good to a few per cent.
+
+Configuration choices, the same for both compilers: xz without assembler, without CLMUL CRC and
+intrinsics headers, with the C range decoder (`-DLZMA_RANGE_DECODER_CONFIG=0`: the x86-64 default is
+inline assembly), single thread. x264 with `--disable-asm`, no threads, GNU vector types off
+(`HAVE_VECTOREXT 0`), and plain `-O3` in place of x264's own `-O3 -ffast-math -fno-tree-vectorize`.
+gpucc additionally gets `-D__GNUC__=7 -D__GNUC_MINOR__=5 -D__USER_LABEL_PREFIX__=
+"-D_Float128=long double" "-D__builtin_isfinite(x)=((x)-(x)==0)"`, so that glibc and the programs
+take their GCC paths (`__builtin_clz`, `__builtin_bswap32`, `__builtin_expect`, ...).
+
+### 8.1 Result
+
+All 13 programs build with gpucc and give the same output as the gcc build. One file of 208 is
+left to gcc (x264 `common/tables.c`, constant tables only, no code: bug 1 of 8.4).
+
+| program | stands in for | workload | result | instructions gcc -O3 | gpucc | ratio | cycles gcc -O3 | gpucc | ratio | time gcc -O3 s | gpucc s | ratio | files by gcc |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| xz | 557.xz_r | xz -6 then xz -d on 8 MB generated mixed data | pass | 10.45 G | 22.82 G | 2.18 | 7.63 G | 11.63 G | 1.52 | 1.671 | 2.570 | 1.54 | none |
+| x264 | 525.x264_r | encode 90 generated 640x360 frames, --preset medium --crf 23 --threads 1 | pass | 28.98 G | 176.50 G | 6.09 | 8.71 G | 50.92 G | 5.85 | 1.880 | 11.069 | 5.89 | common/tables.c (data only) |
+| olden-bh | 505.mcf_r (kind) | bh 40000 30 | pass | 7.86 G | 26.95 G | 3.43 | 4.51 G | 14.61 G | 3.24 | 0.987 | 3.150 | 3.19 | none |
+| olden-bisort | 505.mcf_r (kind) | bisort 3000000 | pass | 5.74 G | 11.65 G | 2.03 | 5.63 G | 8.48 G | 1.51 | 1.241 | 1.849 | 1.49 | none |
+| olden-em3d | 505.mcf_r (kind) | em3d 2048 1000 125 | pass | 14.29 G | 30.14 G | 2.11 | 3.38 G | 6.08 G | 1.80 | 0.779 | 1.385 | 1.78 | none |
+| olden-health | 505.mcf_r (kind) | health 10 40 1 | pass | 4.85 G | 8.70 G | 1.79 | 5.91 G | 7.65 G | 1.29 | 1.523 | 1.884 | 1.24 | none |
+| olden-mst | 505.mcf_r (kind) | mst 4000 | pass | 2.18 G | 4.39 G | 2.01 | 2.90 G | 4.57 G | 1.57 | 0.809 | 1.152 | 1.42 | none |
+| olden-perimeter | 505.mcf_r (kind) | perimeter 11 | pass | 2.77 G | 5.02 G | 1.81 | 1.44 G | 2.04 G | 1.41 | 0.474 | 0.604 | 1.27 | none |
+| olden-power | 505.mcf_r (kind) | power  | pass | 1.71 G | 10.05 G | 5.89 | 1.65 G | 3.99 G | 2.41 | 0.347 | 0.851 | 2.46 | none |
+| olden-treeadd | 505.mcf_r (kind) | treeadd 24 | pass | 30.66 G | 64.41 G | 2.10 | 9.22 G | 25.17 G | 2.73 | 2.237 | 5.685 | 2.54 | none |
+| olden-tsp | 505.mcf_r (kind) | tsp 2048000 | pass | 3.58 G | 11.01 G | 3.07 | 3.00 G | 6.12 G | 2.04 | 0.667 | 1.341 | 2.01 | none |
+| olden-voronoi | 505.mcf_r (kind) | voronoi 1000000 20 32 7 | pass | 8.28 G | 14.72 G | 1.78 | 3.67 G | 5.39 G | 1.47 | 1.095 | 1.458 | 1.33 | none |
+| lbm | 519.lbm_r (kind; our own kernel) | D3Q19, 160x96x90 cells, 12 steps | pass | 18.63 G | 65.73 G | 3.53 | 6.20 G | 17.58 G | 2.83 | 1.356 | 3.662 | 2.70 | none |
+
+"ratio" is gpucc over gcc -O3. Olden as a group (geometric mean of the ten): 2.40x the
+instructions, 1.78x the time; the eight with a heap larger than L3: 1.59x the time.
+
+Reading:
+
+- **xz: 1.54x.** 2.18x the instructions but only 1.52x the cycles: the match finder
+  (`bt_find_func`, `lzma_mf_bt4_find`, `bt_skip_func`: 62% of the time) waits for memory and
+  mispredicted branches, which both compilers pay equally (79 M branch misses each).
+- **x264: 5.9x, the largest gap of any program we have.** Two separate causes. gcc built with
+  `-fno-tree-vectorize` (x264's own default) executes 62.4 G instructions in 14.4 G cycles, so
+  gcc's vectoriser is worth 1.70x in cycles here. Against
+  that unvectorised gcc build gpucc is still 2.83x in instructions and 3.53x in cycles, more than
+  on any other program, and it executes 15.8 G branches where gcc executes 2.7 G (1.4 G when
+  vectorised): the pixel loops have constant trip counts of 4, 8 or 16 and gcc unrolls them
+  completely, gpucc runs them as loops (`x264_pixel_sad_16x16`: gcc 123 instructions with one
+  jump, gpucc 58 with four jumps and a call). In addition 10.7% of the gpucc run is spent inside libc's
+  `abs()`, which gpucc calls as a function (gcc expands it inline).
+- **Pointer chasing: the gap shrinks as the data outgrows the cache.** L1D misses are the same for
+  both compilers to within 1-7% (they are a property of the data structure), so the more a
+  program waits for memory, the less the extra instructions cost: health 1.24x in time at 1.79x
+  the instructions, perimeter 1.27x, voronoi 1.33x, mst 1.42x, bisort 1.49x. The exceptions
+  are the ones whose work is arithmetic, not chasing: bh (3.19x) and power (2.46x at 5.89x the
+  instructions) are floating-point code, tsp (2.01x) too, and treeadd (2.54x) spends 92% in one small recursive function
+  (`TreeAdd`; 6.1 M branch misses against gcc's 0.7 M).
+  In bh, power and tsp 6 to 18% of the gpucc time is in libm's `sqrt()`: gpucc calls it, gcc emits
+  `sqrtsd` inline.
+- **lbm: 2.70x**, with the same cache misses. One loop nest (`step`, 87%); 3.5x the instructions.
+
+| program | L1D misses gcc -O3 | gpucc | ratio | branch misses gcc -O3 | gpucc |
+|---|---:|---:|---:|---:|---:|
+| xz | 92.4 M | 95.6 M | 1.03 | 79.0 M | 79.3 M |
+| x264 | 92.0 M | 108.6 M | 1.18 | 14.3 M | 71.0 M |
+| olden-bh | 48.2 M | 54.1 M | 1.12 | 16.6 M | 21.5 M |
+| olden-bisort | 59.2 M | 62.2 M | 1.05 | 13.3 M | 13.3 M |
+| olden-em3d | 25.1 M | 26.4 M | 1.05 | 6.8 M | 5.6 M |
+| olden-health | 181.2 M | 182.6 M | 1.01 | 31.5 M | 31.5 M |
+| olden-mst | 84.5 M | 87.7 M | 1.04 | 0.3 M | 0.3 M |
+| olden-perimeter | 22.9 M | 24.6 M | 1.07 | 3.9 M | 4.6 M |
+| olden-power | 1.1 M | 1.2 M | 1.15 | 0.0 M | 0.2 M |
+| olden-treeadd | 855.6 M | 868.3 M | 1.01 | 0.7 M | 6.1 M |
+| olden-tsp | 42.9 M | 45.0 M | 1.05 | 3.4 M | 17.8 M |
+| olden-voronoi | 81.6 M | 86.2 M | 1.06 | 20.9 M | 22.0 M |
+| lbm | 355.3 M | 336.3 M | 0.95 | 0.3 M | 0.4 M |
+
+### 8.2 Where the time goes in the gpucc builds
+
+Sampling profile (`tests/hip/sampling_prof.c`), share of samples; `[libc/libm]` is everything
+outside the program's own code:
+
+- xz: bt_find_func 32.0%, lzma_mf_bt4_find 16.2%, bt_skip_func 13.8%, helper2 11.1%, rc_encode 4.3%, get_literal_price 4.0%
+- x264: x264_pixel_sad_x4_16x16 11.6%, x264_pixel_satd_8x4 11.3%, [libc/libm] 10.7%, x264_pixel_sad_16x16 8.2%, get_ref 8.0%, x264_pixel_sad_x4_8x8 7.4%
+- olden-bh: gravsub 42.4%, walksub 26.9%, subdivp 18.3%, [libc/libm] 7.3%, grav 1.0%, loadtree 0.7%
+- olden-bisort: Bimerge 49.7%, mult 28.0%, Bisort 7.6%, InOrder 7.6%, random 2.6%, [libc/libm] 1.8%
+- olden-em3d: make_neighbors 90.2%, [libc/libm] 5.3%, fill_from_fields 1.8%, check_percent 1.3%, gen_number 1.1%, compute_nodes 0.3%
+- olden-health: check_patients_waiting 37.5%, [libc/libm] 17.2%, check_patients_inside 14.2%, sim 9.5%, generate_patient 5.5%, check_patients_assess 4.6%
+- olden-mst: HashLookup 68.8%, HashInsert 15.1%, AddEdges 10.7%, hashfunc 2.3%, [libc/libm] 1.7%, MakeHash 0.9%
+- olden-perimeter: gtequal_adj_neighbor 37.3%, [libc/libm] 28.6%, CountTree 13.9%, perimeter 9.9%, MakeTree 6.0%, CheckIntersect 4.2%
+- olden-power: optimize_node 24.3%, find_gradient_f 21.1%, [libc/libm] 20.4%, make_orthogonal 13.8%, find_dd_grad_f 8.5%, find_gradient_h 4.8%
+- olden-treeadd: TreeAdd 92.0%, [libc/libm] 6.2%, TreeAlloc 1.8%
+- olden-tsp: conquer 51.0%, merge 23.9%, [libc/libm] 18.5%, median 3.9%, build_tree 2.0%, makelist 0.8%
+- olden-voronoi: [libc/libm] 37.9%, incircle 15.2%, splice 10.0%, ccw 9.0%, do_merge 8.9%, valid 5.9%
+- lbm: step 86.8%, report 8.4%, [libc/libm] 2.6%, init 2.2%
+
+What `[libc/libm]` is, resolved separately: x264 `abs` (10.7%); power, tsp, bh `sqrt` (18%, 13%,
+6%) and `fabs`; voronoi, perimeter, health, treeadd `malloc` (library code, not gpucc's).
+
+For the optimisation work, in order of what these programs would gain:
+
+1. Expand `abs`, `labs`, `fabs`, `sqrt` inline (x264 about 10%, power and tsp 13-18%).
+2. Unroll loops with a small constant trip count completely (x264: 6x gcc's branch count).
+3. Vectorise byte and 16-bit reductions of the SAD kind, `sum += abs(a[i] - b[i])` (x264: gcc gains
+   1.70x from its vectoriser; `pixel_sad_*`, `pixel_satd_*`, `get_ref`, `mc_chroma` lead the profile).
+4. Floating-point expression code: bh, power, lbm are at 3.4-5.9x the instructions of gcc.
+
+### 8.3 Compile time
+
+| program | C files | by gpucc | gcc -O3 build, wall s (`make -j16`) | gpucc, one process per file, s | gpucc, batched, s (processes) |
+|---|---:|---:|---:|---:|---:|
+| xz | 95 | 95 | 1.42 | 22.42 | 0.68 (2) |
+| x264 | 76 | 75 | 5.53 | 23.34 | 2.25 (6) |
+| olden-bh | 4 | 4 | 0.30 | 0.89 | - |
+| olden-bisort | 2 | 2 | 0.12 | 0.42 | - |
+| olden-em3d | 5 | 5 | 0.24 | 1.06 | - |
+| olden-health | 4 | 4 | 0.13 | 0.86 | - |
+| olden-mst | 4 | 4 | 0.11 | 0.85 | - |
+| olden-perimeter | 3 | 3 | 0.16 | 0.62 | - |
+| olden-power | 3 | 3 | 0.14 | 0.64 | - |
+| olden-treeadd | 3 | 3 | 0.13 | 0.59 | - |
+| olden-tsp | 4 | 4 | 0.16 | 1.11 | - |
+| olden-voronoi | 4 | 4 | 0.23 | 0.94 | - |
+| lbm | 1 | 1 | 0.11 | 0.23 | - |
+
+gcc: wall time of the whole build (for xz and x264 `make -j16`, links included; one gcc command for
+the others). gpucc, one process per file: the sum of the gpucc process times as the build system
+ran them, 0.24 to 0.31 s each, nearly all of it start-up and device initialisation (they run one
+at a time: one GPU). gpucc, batched: the same files again in as few gpucc processes as their flags
+allow, objects discarded: 95 xz files in 0.68 s (two flag sets), 75 x264 files in 2.25 s (six flag
+sets: 8-bit and 10-bit variants of the same sources). So gpucc is 2.1x and 2.5x faster than a
+16-way parallel gcc when it gets the files at once, and 4 to 16 times slower when a makefile
+starts it once per file; `gpucc-client` with the daemon (docs/daemon.md) is the answer to that and
+was not measured here. Other jobs were using the GPU during these runs.
+
+### 8.4 gpucc defects found
+
+Fixed on this branch (three lines in `gpu_func_codegen.cuh`):
+
+- **Wrong code, silent.** `if (a) x; else if (1) return n;` followed by more statements: the
+  statements after the chain were dropped, because the constant-true `return` link marked the
+  whole chain as ending the block. x264's `TRELLIS_COEF` macros expand to exactly this, so the
+  encoder ran and wrote a different bitstream. Found by linking gcc and gpucc objects in halves,
+  then gcc and gpucc versions of single functions. Now `tests/hip/correct/else_if_const_chain.c`
+  (gate: 55 checks).
+
+Open, one reduced file each in `tests/hip/findings/`:
+
+| # | kind | defect | file | workaround in the script |
+|---|---|---|---|---|
+| 1 | wrong data, silent | an integer array of 5 or more elements initialised with `(int)(floating constant expression)`: the floating operands are truncated first, `(int)(5.737*256+.5)` becomes 1280 instead of 1469 (x264's `FIX8` tables: different bitstream) | `int_array_float_const_init.c` | `common/tables.c` compiled by gcc |
+| 2 | wrong object, silent until the link | `_Float128` is not known; `typedef _Float128 _Float128_t;` (glibc `<math.h>` under `__GNUC__ >= 7`) defines a global variable of that name in every object: "multiple definition" | `float128_typedef.c` | `-D_Float128=long double` |
+| 3 | build failure (assembler error) | an inline-asm template longer than about 4 KB is cut off mid-instruction (xz's x86-64 range decoder) | `asm_long_template.c` | C range decoder for both compilers |
+| 4 | missing | `__USER_LABEL_PREFIX__` is not predefined; glibc's `__asm__` renames then ask for `__USER_LABEL_PREFIX____isoc23_strtoull` | `user_label_prefix.c` | `-D__USER_LABEL_PREFIX__=` |
+| 5 | missing (clear error) | `__builtin_assume_aligned` | `builtin_assume_aligned.c` | config macro off for both compilers |
+| 6 | missing (clear error) | `__builtin_isfinite`, `__builtin_isnan`, `__builtin_isinf_sign`: glibc's `isfinite()` etc. under `__GNUC__` | `builtin_isfinite.c` | a `-D` macro for `__builtin_isfinite` |
+| 7 | missing, silent | `-fcommon` is accepted and ignored (Olden bh keeps its globals in a header without `extern`) | `fcommon_ignored.c` | bh linked with `--allow-multiple-definition` |
+| 8 | object quality | every declared function gets an undefined symbol, called or not (98 for `<stdio.h>`): linker warnings about `tempnam`, `gets`, ... on every gpucc object, and static-library members pulled in for nothing | `unused_extern_decl.c` | none needed |
+
+Also seen: with `-D__GNUC__=4` (the zstd recipe) every file that includes a glibc header is now
+refused with "unsupported: _Complex types" (`<bits/floatn.h>` declares `__cfloat128` for GCC before
+7), which is why these builds say 7.5. gpucc not defining `__GNUC__` by itself costs it the
+`__builtin_clz` / `__builtin_bswap` paths in xz and x264 unless the build passes the defines.
+
+### 8.5 Reproducing
+
+    scripts/suites/speclike.py                       # everything; about 15 minutes on an idle machine
+    scripts/suites/speclike.py --no-time --only xz   # build, verify, one counted run
+
+The script downloads xz (release tarball, SHA-256 checked) and x264 (GitLab archive of one commit,
+commit id checked) into `benchmarks/speclike/`; Olden comes with `benchmarks/llvm-test-suite`.
+Nothing from those projects is in this repository (x264 is GPL, xz 0BSD, Olden under the LLVM
+test-suite's terms).
+
+### 8.6 Not done: Perl and ImageMagick
+
+Left out on purpose (size). Estimates, not measurements:
+
+- **500.perlbench -> Perl 5.** About 70 core C files and 250,000 lines; `Configure` probes the
+  compiler a few hundred times (run it with gcc and override `CC` for `make`, as here), and the
+  build runs `miniperl` to generate parts of itself, so one miscompiled function stops the build
+  early and the object-mixing bisection used for x264 has to work on a half-built tree. It needs
+  the same `__GNUC__` defines, a static build (`-Uusedl`, no XS modules) and a workload of our own
+  (regex, hash, sort and string scripts; SPEC's are SpamAssassin and mail tools). Expect a handful
+  to a dozen new gpucc defects, most in rarely used C (bit-fields in unions, `sigsetjmp`, large
+  switch statements, long macros). One to two agent-days.
+- **538.imagick -> ImageMagick.** About 400,000 lines; configure with every delegate library, OpenMP
+  and OpenCL off and HDRI off. The hot code is per-pixel floating-point filtering (resize, blur,
+  shear), so the expected gap is the lbm/bh one (3x or more) until floating-point code improves.
+  Likely obstacles: `long double` passed to libm in a few places (gpucc refuses that), `_Complex`
+  in the Fourier code (can be configured out), the 640 KB cap on initialised data per file for the
+  colour tables. About one agent-day.

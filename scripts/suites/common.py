@@ -61,6 +61,9 @@ def _gpucc_env():
     return env
 
 
+last_gpucc_seconds = 0.0     # run time of the last gpucc_compile process, without the wait for the GPU lock
+
+
 def gpucc_compile(src, obj, flags, cwd=None, timeout=COMPILE_TIMEOUT):
     """One file, one gpucc process. Returns (status, message):
     ok / fail (diagnostic, clean exit) / crash (signal, abort, HSA error) / timeout.
@@ -68,13 +71,16 @@ def gpucc_compile(src, obj, flags, cwd=None, timeout=COMPILE_TIMEOUT):
     If GPUCC_GPU_LOCK names a file, an exclusive flock on it is held around the gpucc process (the
     convention for sharing one GPU between jobs). The wait for the lock is not counted against the
     timeout, so a timeout means gpucc itself ran that long."""
+    global last_gpucc_seconds
     if os.path.exists(obj):
         os.unlink(obj)
     cmd = [GPUCC, "-c"] + list(flags) + [src, "-o", obj]
     lock = os.environ.get("GPUCC_GPU_LOCK")
+    t0 = time.time()
     if lock:
         with open(lock, "a") as lf:
             fcntl.flock(lf, fcntl.LOCK_EX)
+            t0 = time.time()
             try:
                 p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    timeout=timeout, env=_gpucc_env())
@@ -83,6 +89,7 @@ def gpucc_compile(src, obj, flags, cwd=None, timeout=COMPILE_TIMEOUT):
                 rc, out, err = 124, e.stdout or b"", e.stderr or b""
     else:
         rc, out, err, _ = run(cmd, timeout, cwd=cwd)
+    last_gpucc_seconds = time.time() - t0
     msg = (err + out).decode("utf-8", "replace")
     if rc == 124:
         return "timeout", msg
