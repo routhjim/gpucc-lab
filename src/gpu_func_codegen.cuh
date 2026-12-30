@@ -2291,6 +2291,26 @@ struct FuncCompilerT {
     // ---- Expression Parser & Codegen (Precedence Climbing!) ----
     // Emit function call! `fn_val` has either callee function type or fn-ptr type;
     // If `direct_sym >= 0`, emit direct `call sym@PLT`, else callee addr is pushed on stack!
+    // long double is computed in double precision and stored as a double in its 16-byte slot. That is
+    // self-consistent inside one file but not what the C library expects: passing one through `...`
+    // (printf("%Lf")), or to / from a function this file does not define (strtold, sinl, powl, ...),
+    // would silently give wrong values, so it is an error. (That also refuses calls between two
+    // gpucc-compiled files, which would work.)
+    __device__ __noinline__ void diag_long_double_call(int32_t direct_sym, bool variadic_part) {
+        if (variadic_part) { tu_diag(*env, TUD_LONG_DOUBLE); return; }
+        if (direct_sym < 0 || (uint32_t)direct_sym >= env->num_syms) return;
+        if (!env->syms[direct_sym].is_defined) tu_diag(*env, TUD_LONG_DOUBLE);
+    }
+
+    // A call to a compiler builtin or intrinsic that gpucc has no implementation for would be left as
+    // an undefined function: name the reason at compile time.
+    __device__ __noinline__ void diag_unknown_builtin(const char* nm, uint32_t nl) {
+        if (nl >= 8 && dev_streq_cstr(nm, 7, "__sync_")) tu_diag(*env, TUD_SYNC_BUILTIN);
+        else if (nl >= 10 && dev_streq_cstr(nm, 9, "__atomic_")) tu_diag(*env, TUD_SYNC_BUILTIN);
+        else if (nl >= 5 && (dev_streq_cstr(nm, 4, "_mm_") || (nl >= 8 && (dev_streq_cstr(nm, 7, "_mm256_") || dev_streq_cstr(nm, 7, "_mm512_"))))) tu_diag(*env, TUD_INTRINSIC);
+        else if (nl >= 11 && dev_streq_cstr(nm, 10, "__builtin_")) tu_diag(*env, TUD_BUILTIN);
+    }
+
     __device__ __noinline__ ExprVal gen_call(uint32_t fn_tid, int32_t direct_sym, int depth) {
         // Skip calls to empty `[static inline] void foo(...) {}` (`is_inline_asm == 3`) when args have no side effects!
         // Prevents references to undefined linker symbols like `__retpoline_sites` / `__cfi_sites` passed to disabled stubs!
@@ -2354,6 +2374,7 @@ struct FuncCompilerT {
         uint32_t nparams = (ft.kind == TY_FUNC) ? ft.members_count : 0;
 
         bool ret_mem = (ty_is_agg(env->types[rtid]) && classify_sysv_agg(*env, rtid).n_eightbytes == 0 && env->types[rtid].size > 0);
+        if (env->types[rtid].kind == TY_F80) diag_long_double_call(direct_sym, false);
         int32_t ret_slot = 0;
         if (ty_is_agg(env->types[rtid]) && env->types[rtid].size > 0) {
             ret_slot = alloc_stack(env->types[rtid].size, env->types[rtid].align);
@@ -2420,6 +2441,7 @@ struct FuncCompilerT {
             if (!arg_fast) av = gen_assign(depth + 1);
             if (frame_used != f_pre_arg) any_arg_expr_alloc = true;
             uint32_t atid = ty_decay(*env, av.type_id);
+            if (env->types[atid].kind == TY_F80) diag_long_double_call(direct_sym, nargs >= (int)nparams);
 
             // Convert argument to parameter type (or default argument promotions for variadics!)
             if (nargs < (int)nparams) {
@@ -2920,6 +2942,7 @@ struct FuncCompilerT {
 
             // Implicit external function call (C89/legacy compatibility)
             if (cur.kind() == TK_LPAREN) {
+                diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;
                 TypeRec ft{}; ft.kind = TY_FUNC; ft.base = TID_I32; ft.is_complete = 1; ft.size = 8; ft.align = 8;
@@ -8242,6 +8265,11 @@ struct FuncCompilerT {
         }
         if (k == TK_GOTO) {
             cur.pos++;
+            if (cur.kind() == TK_STAR) {
+                // `goto *expr;` (GNU computed goto) is not implemented: without this the statement would be dropped.
+                tu_diag(*env, TUD_COMPUTED_GOTO);
+                while (cur.pos < cur.end && cur.kind() != TK_SEMI) cur.pos++;
+            }
             if (cur.kind() == TK_IDENT) {
                 uint32_t jp = a.jmp_rel32();
                 if (num_gotos < FC_MAX_GOTOS) sc->gotos[num_gotos++] = {cur.tok_val(), tag_cur_off(cur.tok_off()), cur.tok_len(), jp, cur_inline_id};

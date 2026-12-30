@@ -388,9 +388,16 @@ __device__ inline void skip_gnu_attrs(
     static constexpr uint64_t H_CLEANUP      = decl_fnv1a_cstr("cleanup");
     static constexpr uint64_t H_PCLEANUP     = decl_fnv1a_cstr("__cleanup__");
 
+    static constexpr uint64_t H_VECSZ        = decl_fnv1a_cstr("vector_size");
+    static constexpr uint64_t H_PVECSZ       = decl_fnv1a_cstr("__vector_size__");
+    static constexpr uint64_t H_MSSTRUCT     = decl_fnv1a_cstr("ms_struct");
+    static constexpr uint64_t H_PMSSTRUCT    = decl_fnv1a_cstr("__ms_struct__");
+
     while (cur.pos < cur.end) {
         uint8_t k = cur.kind();
         if (k == TK_EXTENSION || k == TK_NORETURN || k == TK_THREAD) {
+            // __thread / _Thread_local: there is no TLS support; the variable would be shared by all threads.
+            if (k == TK_THREAD) tu_diag(env, TUD_THREAD_LOCAL);
             cur.pos++;
             continue;
         }
@@ -405,6 +412,10 @@ __device__ inline void skip_gnu_attrs(
                         uint64_t h = cur.ts->d_val[i];
                         if (h == H_PACKED || h == H_PPACKED) {
                             flags |= SF_PACKED;
+                        } else if (h == H_VECSZ || h == H_PVECSZ) {
+                            tu_diag(env, TUD_VECTOR);      // not implemented: the type would be a plain scalar
+                        } else if (h == H_MSSTRUCT || h == H_PMSSTRUCT) {
+                            tu_diag(env, TUD_MS_STRUCT);   // not implemented: the struct would get the SysV layout
                         } else if (h == H_USED || h == H_PUSED || h == H_CTOR || h == H_PCTOR || h == H_DTOR || h == H_PDTOR) {
                             flags |= SF_USED;
                         } else if (h == H_WEAK || h == H_PWEAK) {

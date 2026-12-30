@@ -4773,6 +4773,27 @@ __global__ void k_check_tu_limits(
     if (d) atomicOr(d_flags + 1, d);
 }
 
+// Keywords of features gpucc does not implement, wherever they occur in a TU's own tokens: the
+// declaration parsers skip them, which would silently give an ordinary shared variable for __thread
+// and a real type for _Complex.
+__global__ void k_scan_unsupported_tokens(
+    const uint8_t* __restrict__ d_kind,
+    const TuDesc* __restrict__ d_tus,
+    uint32_t num_tus,
+    TuEnv* __restrict__ d_envs)
+{
+    uint32_t tu = blockIdx.x;
+    if (tu >= num_tus) return;
+    uint32_t s = d_tus[tu].tok_start, n = d_tus[tu].tok_count;
+    uint32_t bits = 0;
+    for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
+        uint8_t k = __ldg(d_kind + s + i);
+        if (k == TK_THREAD) bits |= TUD_THREAD_LOCAL;
+        else if (k == TK_COMPLEX) bits |= TUD_COMPLEX;
+    }
+    if (bits) atomicOr(&d_envs[tu].diag, bits);
+}
+
 // A function whose IR could not be produced (IR buffer or arena overflow) would be emitted empty.
 __global__ void k_check_job_errors(
     const FuncJob* __restrict__ d_jobs,
@@ -5429,7 +5450,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_VECTOR,        "unsupported: GNU vector types (__attribute__((vector_size)))" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
-        { TUD_LONG_DOUBLE,   "unsupported: long double arithmetic" },
+        { TUD_LONG_DOUBLE,   "unsupported: long double passed to or returned from the C library or another file (gpucc computes long double in double precision)" },
         { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
         { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins" },
@@ -5438,6 +5459,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_VLA,           "unsupported: this use of a variable-length array" },
         { TUD_PACKED_BITFIELD, "unsupported: a packed bit-field that spans more bytes than its type has" },
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
+        { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_TENTATIVE_ARRAY, "unsupported: this redeclaration of an array" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
@@ -5883,6 +5905,7 @@ static bool arch_d_backend_pass(
     // Most of a TU's static data is laid out by the declaration pass: find an arena that was too
     // small now, before any code is generated.
     if (check_tu_limits(false) == 1) return false;
+    k_scan_unsupported_tokens<<<num_tus, 256>>>(ts.d_kind, d_tus, num_tus, d_envs);
     size_t tb = 0;
     CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, tb, d_fcnt, d_foff, num_tus + 1));
     void* d_tmp = P.cub_tmp.ensure<uint8_t>(tb + 16);
