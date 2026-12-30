@@ -3160,11 +3160,43 @@ struct FuncCompilerT {
                 a.patch_branch(j_load, a.pos);
                 emit_load(vtid, RDX, 0);
             } else {
-                // Aggregate via overflow_arg_area (rounded to 8B)
+                // Aggregate. One of up to 16 bytes whose eightbytes are INTEGER / SSE class was passed in
+                // registers if enough of them were left for the whole object (SysV AMD64 3.5.7): fetch
+                // each eightbyte from the register save area into a temporary. Otherwise, and for larger
+                // or MEMORY class objects, it is in the overflow area. Result: its address in RAX.
                 uint32_t step = (vt.size + 7u) & ~7u;
+                SysvClass pc = classify_sysv_agg(*env, vtid);
+                int need_gp = 0, need_fp = 0;
+                if (pc.n_eightbytes > 0) {
+                    need_gp = (pc.lo == SYSV_INT ? 1 : 0) + (pc.n_eightbytes == 2 && pc.hi == SYSV_INT ? 1 : 0);
+                    need_fp = (pc.lo == SYSV_SSE ? 1 : 0) + (pc.n_eightbytes == 2 && pc.hi == SYSV_SSE ? 1 : 0);
+                }
+                uint32_t j_ovf1 = UINT32_MAX, j_ovf2 = UINT32_MAX, j_done = UINT32_MAX;
+                if (need_gp + need_fp > 0) {
+                    int32_t tmp = alloc_stack(16, 8);
+                    if (need_gp) { a.mov_rm32(RCX, R10, 0); a.cmp_ri32(RCX, 48 - 8 * need_gp); j_ovf1 = a.jcc_rel32(CC_A); }
+                    if (need_fp) { a.mov_rm32(RCX, R10, 4); a.cmp_ri32(RCX, 176 - 16 * need_fp); j_ovf2 = a.jcc_rel32(CC_A); }
+                    for (int eb = 0; eb < (int)pc.n_eightbytes; eb++) {
+                        bool sse = ((eb == 0 ? pc.lo : pc.hi) == SYSV_SSE);
+                        int32_t fld = sse ? 4 : 0;               // fp_offset : gp_offset
+                        a.mov_rm32(RCX, R10, fld);
+                        a.mov_rm64(RDX, R10, 16);                // reg_save_area
+                        a.add_rr64(RDX, RCX);
+                        a.mov_rm64(RAX, RDX, 0);
+                        a.mov_mr64(RBP, tmp + eb * 8, RAX);
+                        a.add_ri64(RCX, sse ? 16 : 8);
+                        a.mov_mr32(R10, fld, RCX);
+                    }
+                    a.lea(RAX, RBP, tmp);
+                    j_done = a.jmp_rel32();
+                    if (j_ovf1 != UINT32_MAX) a.patch_branch(j_ovf1, a.pos);
+                    if (j_ovf2 != UINT32_MAX) a.patch_branch(j_ovf2, a.pos);
+                }
                 a.mov_rm64(RAX, R10, 8);
+                if (vt.align > 8) { a.add_ri64(RAX, 15); a.and_ri64(RAX, -16); }
                 a.lea(RCX, RAX, (int32_t)step);
                 a.mov_mr64(R10, 8, RCX);
+                if (j_done != UINT32_MAX) a.patch_branch(j_done, a.pos);
             }
             return {vtid, false, 0, 0};
         }
@@ -3724,6 +3756,25 @@ struct FuncCompilerT {
                         return {TID_U64, false, 0, 0};
                     }
                     cur.pos = save;
+                }
+            }
+            // sizeof of a variable-length array `T a[n]` (`sizeof a`, `sizeof(a)`): its byte size is kept
+            // in the slot after the array's pointer slot.
+            if (!is_al) {
+                uint32_t np = 0;
+                while (cur.kind(np) == TK_LPAREN) np++;
+                if (cur.kind(np) == TK_IDENT) {
+                    bool closed = true;
+                    for (uint32_t q = 0; q < np; q++) if (cur.kind(np + 1 + q) != TK_RPAREN) closed = false;
+                    uint8_t ak = cur.kind(np + 1 + np);
+                    if (closed && ak != TK_LBRACK && ak != TK_DOT && ak != TK_ARROW && ak != TK_LPAREN && ak != TK_INC && ak != TK_DEC) {
+                        int32_t li = find_local(cur.tok_val(np), cur.tok_str(np), cur.tok_len(np));
+                        if (li >= 0 && sc->locals[li].kind == 4) {
+                            cur.pos += 2 * np + 1;
+                            a.mov_rm64(RAX, RBP, sc->locals[li].rbp_off + 8);
+                            return {TID_U64, false, 0, 0};
+                        }
+                    }
                 }
             }
             // sizeof(expr): parse expression for its type WITHOUT emitting code!
@@ -6054,12 +6105,15 @@ struct FuncCompilerT {
                 cur.match(TK_LBRACK);
                 gen_expr(depth + 1); // count in RAX
                 cur.match(TK_RBRACK);
+                // Only `T a[n]` is implemented: a second dimension (`T a[n][m]`) is not.
+                if (cur.kind() == TK_LBRACK) tu_diag(*env, TUD_VLA);
                 uint32_t esz = env->types[base_tid].size ? env->types[base_tid].size : 1;
                 if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
+                int32_t ptr_slot = alloc_stack(16, 8);       // [slot] = address, [slot + 8] = size in bytes (for sizeof)
+                a.mov_mr64(RBP, ptr_slot + 8, RAX);
                 a.add_ri64(RAX, 15);
                 a.and_ri64(RAX, -16);
                 a.sub_rr64(RSP, RAX);
-                int32_t ptr_slot = alloc_stack(8, 8);
                 a.mov_mr64(RBP, ptr_slot, RSP);
                 add_local(cur.ts->d_val[name_tok], cur.ts->d_off[name_tok], cur.ts->d_len[name_tok],
                           tu_make_ptr(*env, base_tid), ptr_slot, 4);
@@ -6068,6 +6122,8 @@ struct FuncCompilerT {
             }
 
             decl_tid = parse_declarator(cur, *env, base_tid, name_tok, false, 0, &lt);
+            // A variably modified type other than the plain `T a[n]` above (`T *a[n]`, `T (*p)[n]`, ...).
+            if (ty_has_vla(*env, decl_tid) && !(flags & SF_EXTERN)) tu_diag(*env, TUD_VLA);
             DeclAttrInfo dattr = base_attr;
             uint16_t dflags = flags, dalign = align_ov;
             skip_gnu_attrs(cur, *env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
@@ -8379,6 +8435,8 @@ struct FuncCompilerT {
         for (uint32_t i = 0; i < ft.members_count; i++) {
             const FuncParamRec& pr = env->params[ft.members_start + i];
             const TypeRec& pt = env->types[pr.type_id];
+            // A parameter of variably modified type (`double a[n][m]`): element sizes would be wrong.
+            if (ty_has_vla(*env, pr.type_id)) tu_diag(*env, TUD_VLA);
             int32_t slot = alloc_stack(pt.size ? pt.size : 8, pt.align ? pt.align : 8);
 
             if (ty_is_agg(pt)) {

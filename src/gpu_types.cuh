@@ -758,6 +758,17 @@ __device__ inline uint32_t tu_add_tag(TuEnv& env, const SymRec& rec)
 }
 
 static constexpr uint32_t TU_ARENA_SAT = 0xFFFFFF00u;   // arena sizes saturate here instead of wrapping
+// True if the type is an array with a run-time dimension, or points to / is an array of one.
+__device__ inline bool ty_has_vla(const TuEnv& env, uint32_t tid) {
+    for (int d = 0; d < 12 && tid < env.max_types; d++) {
+        const TypeRec& t = env.types[tid];
+        if (t.kind != TY_PTR && t.kind != TY_ARRAY) return false;
+        if (t.kind == TY_ARRAY && t.is_vla) return true;
+        tid = t.base;
+    }
+    return false;
+}
+
 // Allocate aligned bytes in TU's .rodata / .data / .bss (aligns BOTH start offset AND size!)
 __device__ inline uint32_t tu_alloc_aligned(uint32_t* size_ptr, uint32_t cap, uint32_t bytes, uint32_t align, bool single_threaded) {
     if (align == 0) align = 1u;

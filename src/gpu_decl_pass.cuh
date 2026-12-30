@@ -3558,6 +3558,52 @@ struct DeclSuffix {
     uint32_t data;   // for array: array_len; for func: pstart
 };
 
+// True if the array dimension starting at `cur` (just after `[`) is not a constant expression, i.e.
+// names an object (a variable-length array dimension such as `double a[n][m]`). Operands of sizeof,
+// alignof, offsetof and typeof are not evaluated; enumerators and typedef names are constants; a call
+// (`__builtin_constant_p(...)` and friends) is taken as constant.
+static __device__ __noinline__ bool declarator_dim_is_runtime(const TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs) {
+    int bd = 0;
+    for (uint32_t p = cur.pos; p < cur.end; p++) {
+        uint8_t k = __ldg(cur.kinds + p);
+        if (k == TK_LBRACK) { bd++; continue; }
+        if (k == TK_RBRACK) { if (bd == 0) return false; bd--; continue; }
+        if (k == TK_SEMI || k == TK_LBRACE || k == TK_EOF) return false;
+        bool unevaluated = (k == TK_SIZEOF || k == TK_ALIGNOF || k == TK_BUILTIN_OFFSETOF || k == TK_TYPEOF);
+        if (unevaluated || (k == TK_IDENT && p + 1 < cur.end && __ldg(cur.kinds + p + 1) == TK_LPAREN)) {
+            uint32_t q = p + 1;
+            if (q < cur.end && __ldg(cur.kinds + q) == TK_LPAREN) {
+                int pd = 0;
+                for (; q < cur.end; q++) {
+                    uint8_t qk = __ldg(cur.kinds + q);
+                    if (qk == TK_LPAREN) pd++;
+                    else if (qk == TK_RPAREN) { pd--; if (pd == 0) break; }
+                }
+                p = q;
+            } else if (unevaluated && q < cur.end && __ldg(cur.kinds + q) == TK_IDENT) {
+                p = q;
+            }
+            continue;
+        }
+        if (k != TK_IDENT) continue;
+        uint64_t h = __ldg(cur.vals + p);
+        const char* nm = cur.src + __ldg(cur.offs + p);
+        uint32_t nl = __ldg(cur.lens + p);
+        if (ltabs) {
+            int32_t li = ltabs->find_local_var(cur.src, h, nm, nl);
+            if (li >= 0) {
+                const LocalVar& lv = ltabs->locals[li];
+                if (lv.kind == 2 || lv.kind == 3 || (lv.kind == 0 && lv.known_kind == 1)) continue;
+                return true;
+            }
+        }
+        int32_t sid = tu_find_sym(env, cur.ts->d_src, env.sym_hash, h, nm, nl);
+        if (sid >= 0 && (env.syms[sid].kind == SYM_ENUMVAL || env.syms[sid].kind == SYM_TYPEDEF)) continue;
+        return true;
+    }
+    return false;
+}
+
 static __device__ __noinline__ uint32_t parse_declarator(
     TokCursor& cur, TuEnv& env, uint32_t base_tid, uint32_t& out_name_tok, bool allow_abstract, int depth,
     const LocalTypedefTable* ltabs,
@@ -3636,10 +3682,11 @@ static __device__ __noinline__ uint32_t parse_declarator(
                 sf.flags = 0; sf.data = 0;
                 cur.pos += 2;
             } else {
+                bool vla_dim = declarator_dim_is_runtime(cur, env, ltabs);
                 int64_t len = ltabs ? eval_const_expr_lt(cur, env, ltabs, depth + 1)
                                     : parse_const_expr(cur, env, depth + 1);
                 if (len < 0) len = 0;
-                sf.flags = 1;
+                sf.flags = vla_dim ? 3 : 1;
                 sf.data = (uint32_t)len;
                 cur.match(TK_RBRACK);
             }
@@ -3814,6 +3861,13 @@ static __device__ __noinline__ uint32_t parse_declarator(
                 }
             }
             wrapped = tu_make_array(env, wrapped, sufs[i].data, (sufs[i].flags & 1) != 0);
+            if (sufs[i].flags & 2) {
+                // Run-time dimension: a type record of its own, marked, so that the code generator can
+                // refuse what it does not implement instead of using a size of 0.
+                TypeRec vt = env.types[wrapped];
+                vt.is_vla = 1;
+                wrapped = tu_alloc_type(env, vt);
+            }
         } else if (sufs[i].kind == 2) {
             TypeRec ft{};
             ft.kind = TY_FUNC; ft.is_complete = 1; ft.size = 8; ft.align = 8;
