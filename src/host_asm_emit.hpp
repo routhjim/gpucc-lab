@@ -175,6 +175,12 @@ static inline void emit_ir_func_body(
         switch (o.op) {
             case IR_LEA_IDX: app_rm("leaq", d32, reg64(o.r2), reg64(o.r1)); break;
             case IR_MOVAPS_XX: out.append("\tmovaps ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_CMOV64: {
+                static const char* const CCN[16] = {"o","no","b","ae","e","ne","be","a","s","ns","p","np","l","ge","le","g"};
+                out.append("\tcmov", 5); out.append(CCN[o.imm & 15u]); out.append("q ", 2);
+                out.append(reg64(o.r2)); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n');
+                break;
+            }
             case IR_NOP: case IR_ASM_BARRIER: break;
             case IR_UD2: out.append("\tud2\n", 5); break;
             case IR_RET: out.append("\tret\n", 5); break;
@@ -900,6 +906,7 @@ static inline bool assemble_mini_funcs_inproc(
             switch (o.op) {
                 case IR_LEA_IDX:   enc.lea(o.r1, o.r2, d32); break;
                 case IR_MOVAPS_XX: enc.movaps_xx(o.r1, o.r2); break;
+                case IR_CMOV64:    enc.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
                 case IR_NOP: case IR_ASM_BARRIER: break;
                 case IR_CLABEL: {
                     std::string lbl;

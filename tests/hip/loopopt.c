@@ -148,6 +148,72 @@ static NOINL long big_step(long n) {
     return s;
 }
 
+static NOINL long sel_mix(const int* a, int n, long big) {
+    long s = 0; unsigned u = 0; short sh = 0; int cnt = 0, neg = 0;
+    for (int i = 0; i < n; i++) {
+        int v = a[i];
+        long w = v > 0 ? (long)v * 3 : big;
+        unsigned x = (v & 1) ? 0xFFFFFFF0u : (unsigned)v;
+        sh = (short)(v < -1000 ? -7 : v);
+        int z = v == 0 ? 0 : 1;
+        if (v > 100 && v < 5000000) cnt++;
+        if (v < 0 || (v & 2)) neg += 2;
+        if (!(v & 4)) u += x;
+        if (cnt > 40) cnt = 0;
+        s += w + sh + z;
+        if (s > big) s -= big;
+    }
+    return s + u + cnt * 7 + neg;
+}
+static NOINL long cond_wrap(const int* a, int n) {
+    int c = INT_MAX - 3; unsigned d = 0xFFFFFFFDu; long e = -2;
+    for (int i = 0; i < n; i++) {
+        if (a[i] & 1) c = (int)((unsigned)c + 1u);
+        if (a[i] & 2) d++;
+        if (a[i] & 4) e -= 0x7FFFFFFF;
+    }
+    return (long)c * 2 + (long)d + e;
+}
+static NOINL unsigned long pun(double x, int n) {
+    union { double d; unsigned long u; unsigned w[2]; } v;
+    double acc = 0; float f = 1.0f;
+    for (int i = 0; i < n; i++) {
+        v.d = x + i;
+        acc += (double)(v.w[1] >> 20) + (double)(v.u & 0xFF);
+        f = f * 0.5f + (float)v.w[0] * 1e-9f;
+        v.w[1] ^= 0x100000u;
+        acc += v.d * 1e-300;
+    }
+    return (unsigned long)acc + (unsigned long)f;
+}
+static NOINL double fcond(const double* a, int n, double lo, double hi) {
+    double s = 0, m = lo; int c = 0;
+    for (int i = 0; i < n; i++) {
+        double v = a[i];
+        if (v > lo && v < hi) { s += v; c++; }
+        if (v > m) m = v;
+        s = s < 1e6 ? s : s * 0.5;
+    }
+    return s + m + c;
+}
+static NOINL float fparams(float a, float b, double c, float d, int n) {
+    float r = a;
+    for (int i = 0; i < n; i++) { r = r * b + d; c = c * 0.999 + r; d = -d; }
+    return r + (float)c;
+}
+static NOINL int minmax(const int* a, int n, int* lo_out) {
+    int lo = a[0], hi = a[0]; unsigned char best = 0; long sum = 0;
+    for (int i = 1; i < n; i++) {
+        if (a[i] < lo) lo = a[i];
+        if (a[i] > hi) hi = a[i];
+        unsigned char b = (unsigned char)a[i];
+        best = b > best ? b : best;
+        sum += (a[i] < 0 ? -a[i] : a[i]) >> 4;
+    }
+    *lo_out = lo;
+    return hi ^ best ^ (int)sum;
+}
+
 int main(void) {
     static int ia[256]; static short sa[64]; static unsigned char ba[200], bb[200];
     static uint32_t ua[128]; static uint64_t qa[64]; static double da[128]; static float fa[128];
@@ -182,5 +248,11 @@ int main(void) {
     printf("two_d %ld\n", two_d(12, 9));
     printf("ptr_walk %lu\n", ptr_walk("the quick brown fox jumps over the lazy dog"));
     printf("big_step %ld\n", big_step(0x500000000L));
+    printf("sel_mix %ld %ld\n", sel_mix(ia, 256, 9000000L), sel_mix(ia, 3, -5L));
+    printf("cond_wrap %ld\n", cond_wrap(ia, 256));
+    printf("pun %lu\n", pun(3.25, 40));
+    printf("fcond %.6f\n", fcond(da, 128, -500.0, 1500.0));
+    printf("fparams %.5f\n", (double)fparams(1.25f, 0.875f, 3.0, -0.5f, 60));
+    { int lo = 0; int mm = minmax(ia, 256, &lo); printf("minmax %d %d\n", mm, lo); }
     return 0;
 }

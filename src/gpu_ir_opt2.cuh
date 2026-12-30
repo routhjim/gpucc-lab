@@ -13,6 +13,10 @@
 // indices (branch targets) stay valid.
 //
 // Register set bits: 0..15 = GPRs, 16 = EFLAGS, 17..31 = XMM0..XMM14 (XMM15 shares bit 31).
+//
+// XMM registers: every op of this IR reads or writes only the scalar in the low 32 / 64 bits of an
+// XMM register (there are no packed operations). The optimizer relies on that: it replaces loads and
+// merging moves by whole-register copies (IR_MOVAPS_XX), which changes only the upper bits.
 // ============================================================
 
 #define O2_G(r)      (1u << ((r) & 15u))
@@ -104,6 +108,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
             // r2 is the constant count: a non-zero count always rewrites EFLAGS, a zero count never does.
             d.def = g1 | ((o.r2 & 63u) ? O2_FLAGS : 0u); d.use = g1; d.prop = O2P_PURE; break;
         case IR_SETCC: d.def = g2; d.use = O2_FLAGS; d.prop = O2P_PURE; break;
+        case IR_CMOV64: d.def = g1; d.use = g1 | g2 | O2_FLAGS; d.prop = O2P_PURE; break;
         case IR_JMP: d.prop = O2P_STOP | O2P_BRANCH | O2P_STACK; break;
         case IR_JCC: d.use = O2_FLAGS; d.prop = O2P_BRANCH | O2P_STACK; break;
         case IR_CALL_SYM: case IR_CALL_R64:
@@ -194,6 +199,7 @@ __host__ __device__ inline void o2_pushpop_chunk(IrOp* ops, const uint32_t* L, u
     uint32_t st_idx[MAXD];
     uint32_t st_mask[MAXD];
     uint32_t dirty = 0u;   // bit d: open region d is not convertible
+    uint32_t isx = 0u;     // bit d: open region d holds an XMM register (`sub rsp,8; movsd [rsp],x`)
     uint32_t depth = 0u, lost = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
@@ -201,10 +207,61 @@ __host__ __device__ inline void o2_pushpop_chunk(IrOp* ops, const uint32_t* L, u
         if ((o.flags & 1u) || o.op == IR_CLABEL) dirty = 0xFFu;   // a label inside every open region
         if (o.op == IR_NOP || o.op == IR_CLABEL) continue;
         if ((o.flags & 0x30u) != 0u) dirty = 0xFFu;
+        // XMM temporary on the stack: `sub rsp,8; movsd [rsp],A` ... `movsd B,[rsp]; add rsp,8`
+        if (o.op == IR_SUB_RI64 && o.r1 == RSP && o.imm == 8ull && i + 1u < c_e &&
+            ops[i + 1u].op == IR_MOVSD_MX && ops[i + 1u].r1 == RSP && ops[i + 1u].imm == 0ull &&
+            (ops[i + 1u].flags & 0x31u) == 0u && !ir_has_idx(ops[i + 1u])) {
+            if (depth < MAXD) {
+                st_idx[depth] = i; st_mask[depth] = 0u;
+                dirty &= ~(1u << depth); isx |= (1u << depth);
+                depth++;
+            } else { lost++; dirty = 0xFFu; }
+            i++;
+            continue;
+        }
+        if (o.op == IR_MOVSD_XM && o.r2 == RSP && o.imm == 0ull && !ir_has_idx(o) && i + 1u < c_e &&
+            ops[i + 1u].op == IR_ADD_RI64 && ops[i + 1u].r1 == RSP && ops[i + 1u].imm == 8ull &&
+            (ops[i + 1u].flags & 0x31u) == 0u) {
+            if (lost > 0u) { lost--; dirty = 0xFFu; i++; continue; }
+            if (depth == 0u) { i++; continue; }   // matches a push from before this chunk
+            depth--;
+            const uint32_t pi = st_idx[depth];
+            uint32_t m = st_mask[depth];
+            if (!((isx >> depth) & 1u)) {
+                dirty = 0xFFu;   // pairs with a GPR push: leave everything around it alone
+            } else {
+                const uint8_t A = ops[pi + 1u].r2, B = o.r1;
+                const uint32_t after = (i + 2u < n) ? L[i + 2u] : O2_ALL;
+                uint8_t T = 0xFFu;
+                // The removed `sub`/`add` wrote EFLAGS: nothing may read those flags.
+                if (!(dirty & (1u << depth)) && !(L[pi + 1u] & O2_FLAGS) && !(after & O2_FLAGS)) {
+                    if (!(m & o2_x(B))) {
+                        T = B;
+                    } else {
+                        for (uint8_t r = 13u; r >= 3u; r--) {
+                            if (!(m & o2_x(r)) && !(after & o2_x(r)) && r != A) { T = r; break; }
+                        }
+                    }
+                }
+                if (T != 0xFFu) {
+                    ops[pi].op = IR_NOP;
+                    if (T == A) ops[pi + 1u].op = IR_NOP;
+                    else ops[pi + 1u] = IrOp{IR_MOVAPS_XX, T, A, ops[pi + 1u].flags, 0u, 0ull};
+                    if (T == B) ops[i].op = IR_NOP;
+                    else ops[i] = IrOp{IR_MOVAPS_XX, B, T, o.flags, 0u, 0ull};
+                    ops[i + 1u].op = IR_NOP;
+                    m |= o2_x(T);
+                }
+                m |= o2_x(A) | o2_x(B);
+            }
+            if (depth > 0u) st_mask[depth - 1u] |= m;
+            i++;
+            continue;
+        }
         if (o.op == IR_PUSH) {
             if (depth < MAXD) {
                 st_idx[depth] = i; st_mask[depth] = 0u;
-                dirty &= ~(1u << depth);
+                dirty &= ~(1u << depth); isx &= ~(1u << depth);
                 depth++;
             } else { lost++; dirty = 0xFFu; }
             continue;
@@ -217,6 +274,7 @@ __host__ __device__ inline void o2_pushpop_chunk(IrOp* ops, const uint32_t* L, u
             const uint8_t A = ops[pi].r1, B = o.r1;
             uint32_t m = st_mask[depth];
             uint8_t T = 0xFFu;
+            if ((isx >> depth) & 1u) dirty = 0xFFu;   // pairs with an XMM push: not a register pair
             if (!(dirty & (1u << depth)) && A != RSP && B != RSP) {
                 if (!(m & O2_G(B))) {
                     T = B;
@@ -751,6 +809,7 @@ __host__ __device__ inline uint32_t o2_upper_use(const IrOp& o, uint32_t up_out,
         case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
             return g1 | (ir_has_idx(o) ? O2_G(ir_idx_reg(o)) : 0u);   // the address is 64-bit, the stored value is not
         case IR_MOV_RR64: return (up_out & g1) ? g2 : 0u;
+        case IR_CMOV64:   return (up_out & g1) ? (g1 | g2) : 0u;
         case IR_LEA:      return (up_out & g1) ? g2 : 0u;
         case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_XOR_RR64: case IR_IMUL_RR64:
             return low_only ? 0u : (g1 | g2);
@@ -775,16 +834,31 @@ __host__ __device__ __forceinline__ bool o2_is_op32(uint8_t op) {
     }
 }
 // An op of the form `T = f(T [, other registers])` that the in-place update may rename T in.
-// Returns 0 = no, 1 = yes (64-bit), 2 = yes (32-bit op).
+// Returns 0 = no, 1 = yes (64-bit), 2 = yes (32-bit op), 3 = yes (64-bit op that has a 32-bit twin
+// computing the same low half, see o2_twin32).
+__host__ __device__ __forceinline__ uint8_t o2_twin32(uint8_t op) {
+    switch (op) {
+        case IR_ADD_RR64: return IR_ADD_RR32; case IR_SUB_RR64: return IR_SUB_RR32;
+        case IR_AND_RR64: return IR_AND_RR32; case IR_OR_RR64:  return IR_OR_RR32;
+        case IR_XOR_RR64: return IR_XOR_RR32; case IR_IMUL_RR64: return IR_IMUL_RR32;
+        case IR_ADD_RI64: return IR_ADD_RI32; case IR_SUB_RI64: return IR_SUB_RI32;
+        case IR_AND_RI64: return IR_AND_RI32; case IR_OR_RI64:  return IR_OR_RI32;
+        case IR_XOR_RI64: return IR_XOR_RI32; case IR_NEG64:    return IR_NEG32;
+        case IR_NOT64:    return IR_NOT32;
+        default: return op;
+    }
+}
 __host__ __device__ inline int o2_chain_op(const IrOp& o, uint8_t T, uint8_t P) {
     if ((o.flags & 0x30u) != 0u || o.r1 != T) return 0;
     switch (o.op) {
         case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_XOR_RR64: case IR_IMUL_RR64:
-            return (o.r2 != T && o.r2 != P && o.r2 != RSP) ? 1 : 0;
+            return (o.r2 != T && o.r2 != P && o.r2 != RSP) ? 3 : 0;
+        case IR_ADD_RI64: case IR_OR_RI64: case IR_AND_RI64: case IR_SUB_RI64: case IR_XOR_RI64:
+        case IR_NEG64: case IR_NOT64:
+            return 3;
         case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32: case IR_IMUL_RR32:
             return (o.r2 != T && o.r2 != P && o.r2 != RSP) ? 2 : 0;
-        case IR_ADD_RI64: case IR_OR_RI64: case IR_AND_RI64: case IR_SUB_RI64: case IR_XOR_RI64:
-        case IR_NEG64: case IR_NOT64: case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64:
+        case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64:
             return 1;
         case IR_ADD_RI32: case IR_OR_RI32: case IR_AND_RI32: case IR_SUB_RI32: case IR_XOR_RI32:
         case IR_NEG32: case IR_NOT32:
@@ -803,8 +877,9 @@ __host__ __device__ inline int o2_chain_op(const IrOp& o, uint8_t T, uint8_t P) 
 //   * a sign extension whose upper half nobody reads becomes a 32-bit move (or disappears),
 //     64-bit arithmetic whose upper half and flags nobody reads becomes 32-bit arithmetic;
 //   * `mov T,P; op T,..; mov P,T` with T dead afterwards becomes `op P,..`.
-__host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, uint32_t n,
-                                                uint32_t c_s, uint32_t c_e, uint32_t nup, uint32_t passes) {
+__host__ __device__ inline uint32_t o2_narrow_chunk(IrOp* ops, const uint32_t* L, uint32_t n,
+                                                    uint32_t c_s, uint32_t c_e, uint32_t nup, uint32_t passes) {
+    uint32_t nchg = 0u;
     uint32_t live_next = (c_e < n) ? L[c_e] : O2_ALL;
     uint32_t up_next = live_next & 0xFFFFu & ~nup;
     for (uint32_t i = c_e; i-- > c_s;) {
@@ -825,6 +900,9 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
         if (!seg && (o.op == IR_MOV_RR64 || o.op == IR_MOV_RR32 || o.op == IR_MOVSXD_RR) &&
             o.r1 != o.r2 && !(out & O2_G(o.r2)) && o.r1 != RSP && o.r2 != RSP && !(o.flags & 1u)) {
             const uint8_t P = o.r1, T = o.r2;
+            // When the copy back reads only the low half and its flags are unused, 64-bit ops in the
+            // chain may be replaced by their 32-bit twins.
+            const bool narrow_ok = (o.op != IR_MOV_RR64) && fdead;
             uint32_t idx[4]; int cn = 0; bool all32 = true, ok = true, last32 = false;
             uint32_t j = i; int head = -1;
             while (ok && j-- > c_s) {
@@ -834,8 +912,9 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
                     (q.op == IR_MOV_RR64 || q.op == IR_MOV_RR32 || q.op == IR_MOVSXD_RR)) { head = (int)j; break; }
                 const int k = o2_chain_op(q, T, P);
                 if (k == 0 || cn >= 4 || (q.flags & 1u)) { ok = false; break; }
+                const bool is32 = (k == 2) || (k == 3 && narrow_ok);
                 if (cn == 0) last32 = (k == 2);
-                if (k != 2) all32 = false;
+                if (!is32) all32 = false;
                 idx[cn++] = j;
             }
             // commutative form: `op T,P; mov P,T` -> `op P,T`
@@ -857,14 +936,16 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
             if (ok && head >= 0 && cn > 0) {
                 const bool head64 = (ops[head].op == IR_MOV_RR64);
                 if (head64 || all32) {
+                    nchg++;
                     ops[head].op = IR_NOP;
                     for (int c = 0; c < cn; c++) {
                         IrOp q = ops[idx[c]];
                         q.r1 = P; if (q.r2 == T && (q.op == IR_IMUL_RRI64 || q.op == IR_MOV_RR32)) q.r2 = P;
+                        if (all32) q.op = o2_twin32(q.op);   // (all32 with a 64-bit op in it implies narrow_ok)
                         ops[idx[c]] = q;
                     }
                     if (o.op == IR_MOVSXD_RR) { ops[i].r2 = P; }
-                    else if (o.op == IR_MOV_RR32 && !last32) { ops[i].r2 = P; }
+                    else if (o.op == IR_MOV_RR32 && !last32 && !all32) { ops[i].r2 = P; }
                     else { ops[i].op = IR_NOP; }
                     o = ops[i];
                     if (o.op == IR_NOP) continue;
@@ -873,20 +954,70 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
             }
         }
 
+        // previous real op, provided no branch lands between it and this op
+        auto prev_op = [&](uint32_t from, bool& okp) -> uint32_t {
+            okp = false;
+            if (ops[from].flags & 1u) return 0u;
+            uint32_t j = from;
+            while (j-- > c_s) {
+                if (ops[j].op == IR_NOP) { if (ops[j].flags & 1u) return 0u; continue; }
+                if (ops[j].op == IR_CLABEL || (ops[j].flags & 0x30u)) return 0u;
+                okp = true; return j;
+            }
+            return 0u;
+        };
+
+        // XMM copies
+        if (!seg && (passes & 128u)) {
+            const bool mrg = (o.op == IR_MOVSD_RR || o.op == IR_MOVSS_RR);
+            // `op S,D; movs D,S` -> `op D,S` (+ `movaps S,D` while S is still wanted) for commutative op.
+            // Only the scalar in the low bits of an XMM register is ever read (see the note at the top).
+            if (mrg && o.r1 != o.r2) {
+                bool okp; const uint32_t j = prev_op(i, okp);
+                if (okp) {
+                    const IrOp q = ops[j];
+                    const bool cm = (o.op == IR_MOVSD_RR) ? (q.op == IR_ADDSD || q.op == IR_MULSD)
+                                                          : (q.op == IR_ADDSS || q.op == IR_MULSS);
+                    if (cm && q.r1 == o.r2 && q.r2 == o.r1) {
+                        ops[j].r1 = o.r1; ops[j].r2 = o.r2;
+                        if (!(out & o2_x(o.r2))) { ops[i].op = IR_NOP; continue; }
+                        o = IrOp{IR_MOVAPS_XX, o.r2, o.r1, o.flags, 0u, 0ull};
+                        ops[i] = o; du = o2_du(o);
+                    }
+                }
+            }
+            // `movaps S,T; <reads S>` (S dead) -> `<reads T>`
+            const bool rd2 = (o.op == IR_ADDSD || o.op == IR_SUBSD || o.op == IR_MULSD || o.op == IR_DIVSD ||
+                              o.op == IR_ADDSS || o.op == IR_SUBSS || o.op == IR_MULSS || o.op == IR_DIVSS ||
+                              o.op == IR_UCOMISD || o.op == IR_UCOMISS || o.op == IR_CVTSS2SD || o.op == IR_CVTSD2SS ||
+                              o.op == IR_MOVAPS_XX || mrg);
+            const bool rdx = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX || o.op == IR_MOVQ_RX || o.op == IR_MOVD_RX ||
+                              o.op == IR_CVTTSD2SI64 || o.op == IR_CVTTSS2SI64);
+            if (((rd2 && o.r1 != o.r2) || rdx) && !(out & o2_x(o.r2))) {
+                bool okp; const uint32_t j = prev_op(i, okp);
+                if (okp && ops[j].op == IR_MOVAPS_XX && ops[j].r1 == o.r2 && ops[j].r2 != o.r2) {
+                    o.r2 = ops[j].r2; ops[i] = o; ops[j].op = IR_NOP;
+                    du = o2_du(o);
+                }
+            }
+            // `<def S>; movaps D,S` (S dead) -> `<def D>`
+            if (o.op == IR_MOVAPS_XX && o.r1 != o.r2 && !(out & o2_x(o.r2))) {
+                bool okp; const uint32_t j = prev_op(i, okp);
+                if (okp) {
+                    const IrOp q = ops[j];
+                    if ((q.op == IR_MOVSD_XM || q.op == IR_MOVSS_XM || q.op == IR_MOVQ_XR || q.op == IR_MOVD_XR ||
+                         q.op == IR_MOVAPS_XX) && q.r1 == o.r2) {
+                        ops[j].r1 = o.r1;
+                        ops[i].op = IR_NOP;
+                        continue;
+                    }
+                }
+            }
+            if (o.op == IR_MOVAPS_XX && o.r1 == o.r2) { ops[i].op = IR_NOP; continue; }
+        }
+
         // indexed addressing
         if (!seg && (passes & 64u)) {
-            // previous real op, provided no branch lands between it and this op
-            auto prev_op = [&](uint32_t from, bool& okp) -> uint32_t {
-                okp = false;
-                if (ops[from].flags & 1u) return 0u;
-                uint32_t j = from;
-                while (j-- > c_s) {
-                    if (ops[j].op == IR_NOP) { if (ops[j].flags & 1u) return 0u; continue; }
-                    if (ops[j].op == IR_CLABEL || (ops[j].flags & 0x30u)) return 0u;
-                    okp = true; return j;
-                }
-                return 0u;
-            };
             // `shl A,k` (k = 1..3) or `imul A,A,2^k`
             auto scale_of = [&](const IrOp& q, uint8_t A) -> int {
                 if (q.op == IR_SHL_I64 && q.r1 == A && q.r2 >= 1u && q.r2 <= 3u) return (int)q.r2;
@@ -976,12 +1107,198 @@ __host__ __device__ inline void o2_narrow_chunk(IrOp* ops, const uint32_t* L, ui
         live_next = du.use | (out & ~du.def);
         up_next = (uu | (up_out & ~du.def)) & 0xFFFFu & ~nup;
     }
+    return nchg;
+}
+
+
+// ---- pass 8: branch threading (one chunk) ----
+// A jump whose target only tests a constant is sent straight to where that test leads:
+//   jmp/jcc T          T: mov R,c; test R,R (or cmp R,imm); jcc X      -> X or the op after the jcc
+//   mov R,c; jmp T     T: test R,R (or cmp R,imm); jcc X               -> likewise
+// (how `a && b` and `!x` reach an `if` after a boolean was materialized). Skipping the target's ops
+// is sound when what they would have written (R, EFLAGS) is dead at the new target.
+// Only targets inside the chunk are looked at, so nothing another lane writes is read.
+__host__ __device__ inline void o2_thread_chunk(IrOp* ops, const uint32_t* L, uint32_t n,
+                                                uint32_t c_s, uint32_t c_e) {
+    auto next_real = [&](uint32_t from) -> uint32_t {
+        uint32_t j = from;
+        while (j < c_e && ops[j].op == IR_NOP) j++;
+        return j;
+    };
+    for (uint32_t i = c_s; i < c_e; i++) {
+        if ((ops[i].op != IR_JMP && ops[i].op != IR_JCC) || (ops[i].flags & 0x30u)) continue;
+        for (int rep = 0; rep < 3; rep++) {
+            const uint32_t t = (uint32_t)ops[i].imm;
+            if (t < c_s || t >= c_e) break;
+            uint32_t a = next_real(t);
+            if (a >= c_e) break;
+            bool have_c = false; uint64_t c = 0; uint8_t R = 0xFFu; bool skip_mov = false;
+            if ((ops[a].op == IR_MOV_RI64 || ops[a].op == IR_MOV_RI32) && !(ops[a].flags & 0x30u)) {
+                have_c = true; skip_mov = true; R = ops[a].r1;
+                c = (ops[a].op == IR_MOV_RI64) ? ops[a].imm : (uint64_t)(uint32_t)ops[a].imm;
+                a = next_real(a + 1u);
+                if (a >= c_e) break;
+            } else if (ops[i].op == IR_JMP && !(ops[i].flags & 1u)) {
+                // the constant comes from the op in front of the jump
+                uint32_t pj = i; bool okp = false;
+                while (pj-- > c_s) {
+                    if (ops[pj].op == IR_NOP) { if (ops[pj].flags & 1u) break; continue; }
+                    okp = true; break;
+                }
+                if (okp && (ops[pj].op == IR_MOV_RI64 || ops[pj].op == IR_MOV_RI32) && !(ops[pj].flags & 0x30u)) {
+                    have_c = true; R = ops[pj].r1;
+                    c = (ops[pj].op == IR_MOV_RI64) ? ops[pj].imm : (uint64_t)(uint32_t)ops[pj].imm;
+                }
+            }
+            if (!have_c || R >= 16u) break;
+            const IrOp tst = ops[a];
+            if (tst.flags & 0x30u) break;
+            uint8_t f;
+            if ((tst.op == IR_TEST_RR64 || tst.op == IR_TEST_RR32) && tst.r1 == R && tst.r2 == R)
+                f = o2_flags_and(c, c, tst.op == IR_TEST_RR64);
+            else if ((tst.op == IR_CMP_RI64 || tst.op == IR_CMP_RI32) && tst.r1 == R)
+                f = o2_flags_sub(c, tst.imm, tst.op == IR_CMP_RI64);
+            else break;
+            const uint32_t jc = next_real(a + 1u);
+            if (jc >= c_e || ops[jc].op != IR_JCC || (ops[jc].flags & 0x30u)) break;
+            const int tk = o2_eval_cc(f, ops[jc].r1);
+            if (tk < 0) break;
+            const uint32_t nt = tk ? (uint32_t)ops[jc].imm : (jc + 1u);
+            if (nt >= n || nt == t) break;
+            const uint32_t dead_need = O2_FLAGS | (skip_mov ? O2_G(R) : 0u);
+            if (L[nt] & dead_need) break;
+            ops[i].imm = (uint64_t)nt;
+        }
+    }
+}
+
+// ---- pass 9: unreachable code and if-conversion (one chunk; needs exact branch-target marks) ----
+// Flag bit 3 on an op means: some jump reaches it from behind or from more than 8 ops before it.
+//   * ops after an unconditional jump / return up to the next branch target can never run: removed;
+//   * `jcc A; R=x; jmp B; A: R=y; B:`  ->  `T=y; R=x; cmovcc R,T`
+//   * `jcc S; R=x; S:`                 ->  `T=x; cmov!cc R,T`   (also `add R,imm` through an LEA)
+//     for register moves and non-zero constants, which neither fault nor touch EFLAGS.
+// `nup` = registers whose upper half no op reads (a 32-bit add on one may leave garbage there).
+__host__ __device__ inline uint32_t o2_ifconv_chunk(IrOp* ops, const uint32_t* L, uint32_t n,
+                                                    uint32_t c_s, uint32_t c_e, uint32_t nup, uint32_t passes) {
+    uint32_t nchg = 0u;
+    bool reach = true;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp o = ops[i];
+        if ((o.flags & 1u) || o.op == IR_CLABEL) reach = true;
+        if (o.op == IR_NOP) continue;
+        if (!reach) { ops[i].op = IR_NOP; continue; }
+        if (o.op == IR_JMP && (o.flags & 0x30u) == 0u) {
+            // a jump to the next real op does nothing
+            const uint32_t t = (uint32_t)o.imm;
+            if (t > i && t <= n && t - i <= 16u) {
+                bool only_nops = true;
+                for (uint32_t k = i + 1u; k < t; k++) if (ops[k].op != IR_NOP) { only_nops = false; break; }
+                if (only_nops) { ops[i].op = IR_NOP; continue; }
+            }
+        }
+        if (o2_du(o).prop & O2P_STOP) reach = false;
+    }
+    if (!(passes & 512u)) return 0u;
+    auto next_real = [&](uint32_t from) -> uint32_t {
+        uint32_t j = from;
+        while (j < c_e && ops[j].op == IR_NOP) j++;
+        return j;
+    };
+    // no jump lands on the dead slots strictly between a and b
+    auto no_label = [&](uint32_t a, uint32_t b) -> bool {
+        for (uint32_t k = a + 1u; k < b; k++) if (ops[k].flags & 1u) return false;
+        return true;
+    };
+    // an arm: `R = value` without side effects on EFLAGS or memory; returns its source register (0xFF = none)
+    auto arm_ok = [&](const IrOp& q, uint8_t& src) -> bool {
+        if ((q.flags & 0x31u) != 0u || q.r1 >= 16u || q.r1 == RSP) return false;
+        switch (q.op) {
+            case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSXD_RR:
+            case IR_MOVZX_RR8: case IR_MOVZX_RR16: case IR_MOVSX_RR8: case IR_MOVSX_RR16:
+                src = q.r2; return q.r2 != RSP;
+            case IR_MOV_RI64: src = 0xFFu; return q.imm != 0ull;
+            case IR_MOV_RI32: src = 0xFFu; return (uint32_t)q.imm != 0u;
+            default: return false;
+        }
+    };
+    auto pick_temp = [&](uint32_t dead_at, uint8_t x0, uint8_t x1, uint8_t x2) -> uint8_t {
+        const uint8_t cand[8] = {R11, R10, R9, R8, RDI, RSI, RDX, RCX};
+        const uint32_t lv = (dead_at < n) ? L[dead_at] : O2_ALL;
+        for (int c = 0; c < 8; c++) {
+            const uint8_t r = cand[c];
+            if (!(lv & O2_G(r)) && r != x0 && r != x1 && r != x2) return r;
+        }
+        return 0xFFu;
+    };
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp jc = ops[i];
+        if (jc.op != IR_JCC || (jc.flags & 0x30u)) continue;
+        const uint32_t tA = (uint32_t)jc.imm;
+        if (tA <= i || tA > c_e) continue;
+        const uint32_t x1 = next_real(i + 1u);
+        if (x1 >= c_e || x1 >= tA || !no_label(i, x1)) continue;
+        const IrOp X = ops[x1];
+        const uint32_t x2 = next_real(x1 + 1u);
+        // ---- triangle: the arm is the only op before the branch target ----
+        if (x2 >= tA) {
+            if ((X.flags & 0x31u) != 0u) continue;
+            uint8_t sx = 0xFFu;
+            if (X.op == IR_MOV_RR64 && X.r1 < 16u && X.r1 != RSP && X.r2 != RSP) {
+                ops[i].op = IR_NOP;
+                ops[x1] = IrOp{IR_CMOV64, X.r1, X.r2, X.flags, 0u, (uint64_t)(jc.r1 ^ 1u)}; nchg++;
+            } else if (arm_ok(X, sx)) {
+                const uint8_t T = pick_temp(tA, X.r1, sx, 0xFFu);
+                if (T == 0xFFu) continue;
+                IrOp q = X; q.r1 = T; q.flags = (uint8_t)(jc.flags & 1u);
+                ops[i] = q;
+                ops[x1] = IrOp{IR_CMOV64, X.r1, T, 0, 0u, (uint64_t)(jc.r1 ^ 1u)}; nchg++;
+            } else if ((X.op == IR_ADD_RI64 || X.op == IR_SUB_RI64 ||
+                        ((X.op == IR_ADD_RI32 || X.op == IR_SUB_RI32) && (nup & O2_G(X.r1)))) &&
+                       X.r1 != RSP && X.r1 != RBP && !(((tA < n) ? L[tA] : O2_ALL) & O2_FLAGS)) {
+                const int64_t v = (int64_t)(int32_t)(int64_t)X.imm;
+                const int64_t d = (X.op == IR_ADD_RI64 || X.op == IR_ADD_RI32) ? v : -v;
+                const uint8_t T = pick_temp(tA, X.r1, 0xFFu, 0xFFu);
+                if (T == 0xFFu || !o2_fits32(d)) continue;
+                ops[i] = IrOp{IR_LEA, T, X.r1, (uint8_t)(jc.flags & 1u), 0u, (uint64_t)d};
+                ops[x1] = IrOp{IR_CMOV64, X.r1, T, 0, 0u, (uint64_t)(jc.r1 ^ 1u)}; nchg++;
+            }
+            continue;
+        }
+        // ---- diamond ----
+        if (x2 >= c_e || ops[x2].op != IR_JMP || (ops[x2].flags & 0x31u) != 0u || !no_label(x1, x2)) continue;
+        const uint32_t a1 = next_real(x2 + 1u);
+        if (a1 >= c_e || tA <= x2 || tA > a1) continue;
+        const uint32_t tB = (uint32_t)ops[x2].imm;
+        if (tB <= a1 || tB > c_e || next_real(a1 + 1u) < tB) continue;
+        const IrOp A = ops[a1];
+        uint8_t sx = 0xFFu, sa = 0xFFu;
+        IrOp Aq = A; Aq.flags &= (uint8_t)~1u;   // A itself is the branch target
+        if (!arm_ok(X, sx) || !arm_ok(Aq, sa) || X.r1 != A.r1) continue;
+        // nothing else may jump to A: no far jump (bit 3), and no other near jump in the 8 ops before
+        bool sole = (x2 >= c_s + 8u);
+        for (uint32_t k = x2 + 1u; sole && k <= a1; k++) if (ops[k].flags & 8u) sole = false;
+        for (uint32_t k = x2 - 8u; sole && k < a1; k++) {
+            if (k == i || (ops[k].op != IR_JMP && ops[k].op != IR_JCC)) continue;
+            const uint32_t tk = (uint32_t)ops[k].imm;
+            if (tk > x2 && tk <= a1) sole = false;
+        }
+        if (!sole) continue;
+        const uint8_t T = pick_temp(tB, X.r1, sx, sa);
+        if (T == 0xFFu) continue;
+        IrOp q = A; q.r1 = T; q.flags = (uint8_t)(jc.flags & 1u);
+        ops[i] = q;                                  // T = value of the taken arm (reads the old R, if at all)
+        ops[x2] = IrOp{IR_CMOV64, X.r1, T, 0, 0u, (uint64_t)jc.r1};
+        ops[a1].op = IR_NOP; nchg++;
+    }
+    return nchg;
 }
 
 // ---- driver: 32 lanes, one function ----
 // L: n words of scratch. Returns nothing; leaves ops untouched when the function is not eligible.
 // passes: bit 0 push/pop, bit 1 copy propagation, bit 2 dead code, bit 3 jump-to-next,
-//         bit 4 narrowing and in-place update, bit 5 loop inversion, bit 6 indexed addressing
+//         bit 4 narrowing and in-place update, bit 5 loop inversion, bit 6 indexed addressing,
+//         bit 7 XMM copy cleanup, bit 8 branch threading and unreachable code, bit 9 if-conversion
 __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t passes) {
     if (n < 8u || L == nullptr) return;
     // Small functions stay on few lanes: PUSH..POP regions and basic blocks must not straddle chunks.
@@ -1030,26 +1347,39 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
         }
         if (round == 0) {
             if (passes & 2u) {
-                // Constant-folded branches leave stale branch-target marks: rebuild them and run the
-                // value pass again so knowledge is no longer dropped at labels nobody jumps to.
-                for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~1u;
+                if (passes & 256u) { o2_thread_chunk(ops, L, n, c_s, c_e); __syncwarp(); }
+                // Constant-folded and threaded branches leave stale branch-target marks: rebuild them
+                // (bit 0 = target, bit 3 = reached by a jump from behind or from more than 8 ops before)
+                // and run the value pass again so knowledge is no longer dropped at labels nobody jumps to.
+                for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~9u;
                 __syncwarp();
                 for (uint32_t i = c_s; i < c_e; i++) {
                     if (ops[i].op == IR_JMP || ops[i].op == IR_JCC) {
                         const uint32_t t = (uint32_t)ops[i].imm;
-                        if (t < n) ops[t].flags |= 1u;
+                        if (t < n) ops[t].flags |= (uint8_t)((t > i && t - i <= 8u) ? 1u : 9u);
                     }
                 }
                 __syncwarp();
+                if (passes & 256u) {
+                    uint32_t my_up = 0u;
+                    for (uint32_t i = c_s; i < c_e; i++) {
+                        const uint8_t op = ops[i].op;
+                        if (op == IR_NOP || op == IR_RET || op == IR_LEAVE || op == IR_PROLOGUE_SUB_RSP) continue;
+                        my_up |= o2_upper_use(ops[i], 0xFFFFu, true);
+                    }
+                    for (int off = 16; off > 0; off >>= 1) my_up |= __shfl_xor_sync(0xFFFFFFFFu, my_up, off);
+                    o2_ifconv_chunk(ops, L, n, c_s, c_e, O2_CALLEE_SAVED & ~my_up, passes);
+                    __syncwarp();
+                }
                 o2_values_chunk(ops, L, n, c_s, c_e);
                 __syncwarp();
             }
             continue;        // liveness is stale now: recompute before the next step
         }
-        const uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
+        uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
         __syncwarp();
         // (after dead code is gone, so that related ops are adjacent)
-        if (passes & 16u) {
+        if (passes & (16u | 256u)) {
             // Registers whose upper half no op reads (flow-insensitive; only callee-saved ones matter:
             // a promoted 32-bit local is only ever read through 32-bit moves and extensions).
             uint32_t my_up = 0u;
@@ -1060,7 +1390,20 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
             }
             for (int off = 16; off > 0; off >>= 1) my_up |= __shfl_xor_sync(0xFFFFFFFFu, my_up, off);
             const uint32_t nup = O2_CALLEE_SAVED & ~my_up;
-            o2_narrow_chunk(ops, L, n, c_s, c_e, nup, passes);
+            if (passes & 256u) {
+                // Marks left behind by deleted jumps would hide most patterns: rebuild them first.
+                for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~9u;
+                __syncwarp();
+                for (uint32_t i = c_s; i < c_e; i++) {
+                    if (ops[i].op == IR_JMP || ops[i].op == IR_JCC) {
+                        const uint32_t t = (uint32_t)ops[i].imm;
+                        if (t < n) ops[t].flags |= (uint8_t)((t > i && t - i <= 8u) ? 1u : 9u);
+                    }
+                }
+                __syncwarp();
+                rem += o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes);
+            }
+            if (passes & 16u) rem += o2_narrow_chunk(ops, L, n, c_s, c_e, nup, passes);
             __syncwarp();
         }
         if (round >= 2 && !__any_sync(0xFFFFFFFFu, rem != 0u)) break;
@@ -1111,7 +1454,7 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
         __syncwarp();
         if (__any_sync(0xFFFFFFFFu, my_inv)) {
             // the new branches need their target marks (the host assembler path prints labels from them)
-            for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~1u;
+            for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~9u;
             __syncwarp();
             for (uint32_t i = c_s; i < c_e; i++) {
                 if (ops[i].op == IR_JMP || ops[i].op == IR_JCC) {
