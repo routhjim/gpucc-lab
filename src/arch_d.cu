@@ -6292,6 +6292,15 @@ void gpu_run_backend_arch_d(
     uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
     static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0xFFFFFFFFu; }();
+    // GPUCC_OLD_PROM: how many callee-saved registers the use-count promotion (Step 2C of
+    // opt_regalloc_warp) may take, 0..5. It pins a register to one local for the whole function; the
+    // frame-slot stage of opt2 shares registers between live ranges and does better without it
+    // (measured on the five benchmark programs), so the default is 0 while that stage is on.
+    static const int s_old_prom = []() {
+        const char* e = getenv("GPUCC_OLD_PROM");
+        int v = e ? atoi(e) : (((s_opt2 & 4096u) && (s_opt2 & 2u) && (s_opt2 & 4u)) ? 0 : 5);
+        return v < 0 ? 0 : (v > 5 ? 5 : v);
+    }();
     static const uint32_t s_opt2_lo = []() { const char* e = getenv("GPUCC_OPT2_LO"); return e ? (uint32_t)atoi(e) : 0u; }();
     static const uint32_t s_opt2_hi = []() { const char* e = getenv("GPUCC_OPT2_HI"); return e ? (uint32_t)atoi(e) : 0xFFFFFFFFu; }();
     // GPUCC_OPT2_BIG: 0 = never use k_opt2_big, 1 (default) = when it pays off, N > 1 = whenever the
@@ -6330,7 +6339,7 @@ void gpu_run_backend_arch_d(
         }
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
-            d_o2_L, s_opt2, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work);
+            d_o2_L, s_opt2, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom);
         if (big_min != 0xFFFFFFFFu) {
             uint32_t n_big = 0;   // this copy waits for the kernel above
             CUDA_CHECK(cudaMemcpy(&n_big, d_o2_ctl + O2C_BIG_CNT, sizeof(uint32_t), cudaMemcpyDeviceToHost));

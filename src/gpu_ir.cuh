@@ -405,7 +405,8 @@ __device__ inline void opt_regalloc_warp(
     const char* __restrict__ d_src,
     IrOp* __restrict__ d_ir_arena,
     IrFuncMeta* __restrict__ d_meta,
-    OptTraceRec* __restrict__ d_opt_tr = nullptr)
+    OptTraceRec* __restrict__ d_opt_tr = nullptr,
+    int max_prom = 5)   // callee-saved registers Step 2C may hand out
 {
     if (d_jobs[jid].func_flags & 512u) return; // FJ_ICF_DUP: canonical representative optimizes shared IR!
     uint64_t t_all = (d_opt_tr && lane == 0) ? clock64() : 0ULL;
@@ -850,7 +851,7 @@ __device__ inline void opt_regalloc_warp(
     uint8_t prom_kind[5];
     int nprom = 0;
 
-    for (int r = 0; r < 5; r++) {
+    for (int r = 0; r < max_prom; r++) {
         uint32_t best_u = 1u; // require >=2 uses
         int32_t  best_s = -1;
         for (uint32_t s = lane; s < 256u; s += 32u) {
@@ -1077,7 +1078,8 @@ __global__ void k_arch_d_opt_regalloc(
     uint32_t* __restrict__ d_opt2_ctl = nullptr,
     uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u,
     uint32_t* __restrict__ d_opt2_slot = nullptr,          // O2S_W words per O2Pre record (frame-slot stage), or null
-    uint32_t* __restrict__ d_opt2_work = nullptr)          // O2S_WORK words per warp of this kernel
+    uint32_t* __restrict__ d_opt2_work = nullptr,          // O2S_WORK words per warp of this kernel
+    int max_prom = 5)                                      // callee-saved registers for the old promotion (Step 2C)
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1091,7 +1093,7 @@ __global__ void k_arch_d_opt_regalloc(
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
         if (lane == 0u) ws.opt2_ok = 0u;
         __syncwarp();
-        opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr);
+        opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr, max_prom);
         __syncwarp();
         if (d_opt2_scratch && ws.opt2_ok && slot >= opt2_lo && slot < opt2_hi) {
             const uint32_t o2_off = d_meta[jid].ir_off, o2_len = d_meta[jid].ir_len;

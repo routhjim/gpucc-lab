@@ -578,6 +578,20 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
             continue;
         }
         if (ir_has_idx(o)) {   // indexed operand (made by the narrowing pass): only apply its effects
+            {
+                // ... after reading base and index through exact copies
+                const bool st = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8 ||
+                                 o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
+                const uint8_t b0 = st ? o.r1 : o.r2, x0 = ir_idx_reg(o);
+                uint8_t b1 = V.r64(b0), x1 = V.r64(x0);
+                if (b1 == RSP || b1 == RBP) b1 = b0;
+                if (x1 == RSP || x1 == RBP) x1 = x0;
+                if (b1 != b0 || x1 != x0) {
+                    if (st) o.r1 = b1; else o.r2 = b1;
+                    o.aux = ir_mk_idx(x1, ir_idx_scale(o));
+                    ops[i] = o;
+                }
+            }
             const O2Du du0 = o2_du(o);
             uint32_t dm0 = du0.def & 0xFFFFu;
             while (dm0) { int r = 0; while (!((dm0 >> r) & 1u)) r++; dm0 &= ~(1u << r); V.kill((uint8_t)r); }
@@ -1023,6 +1037,16 @@ __host__ __device__ inline uint32_t o2_upper_use(const IrOp& o, uint32_t up_out,
 }
 
 // Reads only the low 32 bits of its register inputs and zero-extends its result.
+// The registers whose upper half `o` may read, whatever comes after it. The save and restore of the
+// callee-saved registers (prologue, IR_LEAVE, and their mention at a RET) do not count: nothing in
+// this function depends on what they move. What a RET hands back does count.
+#define O2_NUP_REGS (0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)))
+__host__ __device__ __forceinline__ uint32_t o2_upper_any(const IrOp& o) {
+    if (o.op == IR_NOP || o.op == IR_LEAVE || o.op == IR_PROLOGUE_SUB_RSP) return 0u;
+    if (o.op == IR_RET) return o2_du(o).use & 0xFFFFu & ~O2_CALLEE_SAVED;
+    return o2_upper_use(o, 0xFFFFu, true);
+}
+
 __host__ __device__ __forceinline__ bool o2_is_op32(uint8_t op) {
     switch (op) {
         case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32: case IR_IMUL_RR32:
@@ -1323,6 +1347,19 @@ __host__ __device__ inline uint32_t o2_narrow_chunk(IrOp* ops, const uint32_t* L
                         if (is_load) o.r2 = nb; else o.r1 = nb;
                         o.aux = naux; o.imm = (uint64_t)nd;
                         ops[i] = o; du = o2_du(o);
+                    }
+                }
+            } else if ((is_load || is_gstore || is_xstore) && ir_idx_scale(o) == 0u && fdead) {
+                // `shl A,k; op [B + A]` -> `op [B + A*2^k]` when A dies here
+                const uint8_t A = ir_idx_reg(o), B = is_load ? o.r2 : o.r1;
+                const bool a_dies = !(out & O2_G(A)) || ((du.def & O2_G(A)) != 0u);
+                bool okp; const uint32_t j = prev_op(i, okp);
+                if (okp && a_dies && A != B && A != RSP && !(is_gstore && o.r2 == A)) {
+                    const int sc = scale_of(ops[j], A);
+                    if (sc > 0) {
+                        ops[j].op = IR_NOP;
+                        o.aux = ir_mk_idx(A, (uint8_t)sc);
+                        ops[i] = o; du = o2_du(o); nchg++;
                     }
                 }
             } else if (o.op == IR_ADD_RR64 && fdead && o.r1 != o.r2 && o.r1 != RSP && o.r1 != RBP &&
@@ -1711,7 +1748,7 @@ __device__ __forceinline__ void o2_mark_target(IrOp* ops, uint32_t t, bool far) 
 
 // Shared work area of the function being optimized (O2S_WORK words, one per warp / per block):
 // the slots, most used first, and what the stage finds out about them.
-#define O2S_WORK   384u
+#define O2S_WORK   448u
 #define O2S_DISP   0u     // [32] displacement of slot j (int32)
 #define O2S_WT     32u    // [32] number of accesses (the selection key while the slots are being chosen)
 // per allocation unit: u = j for the live ranges of slot j without a call, 32 + j for those with one
@@ -1721,6 +1758,9 @@ __device__ __forceinline__ void o2_mark_target(IrOp* ops, uint32_t t, bool far) 
 #define O2S_REG    256u   // [64] register given to the unit, 0xFF = none
 #define O2S_NC     320u   // number of slots
 #define O2S_W8     321u   // bit j: slot j is 8 bytes wide
+#define O2S_SKIP   384u   // [64] displacements of the slots of earlier batches (see `batch`)
+#define O2S_BATCHES 3u    // the stage runs up to this many times per function, on 32 new slots each time,
+#define O2S_BATCH_MAX_N 6000u   // ... if the function has fewer IR ops than this
 
 // kind and mask of op i for the slot dataflow
 __host__ __device__ inline uint32_t o2s_classify(const IrOp& o, uint32_t i, const uint32_t* W, uint32_t nc, uint32_t w8,
@@ -1815,7 +1855,8 @@ __host__ __device__ inline uint32_t o2s_classify(const IrOp& o, uint32_t i, cons
 template <class SY>
 __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n,
                                      const uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S,
-                                     IrFuncMeta* fm, uint32_t passes, uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W) {
+                                     IrFuncMeta* fm, uint32_t passes, uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W,
+                                     uint32_t batch) {
     const uint32_t cap = (n < O2S_CELLS) ? n : O2S_CELLS;
     // Debug aid (-DGPUCC_O2S_DIAG): how far the stage got is added to the frame size, shifted left by
     // 20 bits, so that it shows in the disassembly of the prologue. Not for code that is run.
@@ -1835,6 +1876,7 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
 
     // ---- phase 0: the frame cells this function touches ----
     for (uint32_t i = c_s; i < c_e; i++) { O2S_E(i) = 0u; O2S_LO(i) = 0u; O2S_HI(i) = 0u; O2S_T(i) = 0u; }
+    if (lane == 0u) W[O2S_NC] = 0u;   // (the driver reads it to see whether there may be more slots)
     sy.sync();
     uint32_t my_bad = 0u, my_nokill = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
@@ -1886,6 +1928,12 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
             if ((f & O2S_F_H8) && (S[O2S_W * (k - 1u)] & (O2S_F_H4 | O2S_F_H8 | O2S_F_BAD))) continue;
             const uint32_t key = (((wt > 0xFFFFFu) ? 0xFFFFFu : wt) << 12) | (4095u - k);
             if (cnt == 32u && key <= K[31]) continue;
+            if (batch) {   // not the slots of an earlier batch again
+                const int32_t d = -(int32_t)(4u * k + 4u);
+                bool seen = false;
+                for (uint32_t q = 0; q < 32u * batch && q < 64u; q++) if ((int32_t)W[O2S_SKIP + q] == d) { seen = true; break; }
+                if (seen) continue;
+            }
             uint32_t j = (cnt < 32u) ? cnt : 31u;
             while (j > 0u && K[j - 1u] < key) { K[j] = K[j - 1u]; j--; }
             K[j] = key;
@@ -1899,6 +1947,7 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
             if (S[O2S_W * k] & O2S_F_H8) w8m |= (1u << j);
         }
         for (uint32_t u = 0; u < 64u; u++) { W[O2S_CL + u] = 0u; W[O2S_SSA + u] = 0u; W[O2S_SSB + u] = 0u; W[O2S_REG + u] = 0xFFu; }
+        if (batch < 2u) for (uint32_t j = 0; j < 32u; j++) W[O2S_SKIP + 32u * batch + j] = (j < cnt) ? W[O2S_DISP + j] : 0u;
         W[O2S_NC] = cnt; W[O2S_W8] = w8m;
     }
     sy.sync();
@@ -2346,6 +2395,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
 
     bool slots_done = (S == nullptr) || (W == nullptr) || !(passes & 4096u);
     bool vals_again = false;
+    uint32_t slot_batch = 0u;
     int max_round = 4;
     for (int round = 0; round < max_round; round++) {
         // 1. liveness: Jacobi over chunks. L only grows, so racy reads of other chunks are safe;
@@ -2374,9 +2424,17 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
 
         // Frame slots, once, on the cleaned-up code (the liveness just computed is exact for it).
         // Afterwards the renamed values go through copy propagation and dead code removal again.
+        // A function with more than 32 slots gets the stage again for the next 32 (this round still if
+        // nothing was renamed, else after the next liveness run).
         if (round >= 2 && !slots_done) {
-            slots_done = true;
-            if (o2_slot_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e, W)) { vals_again = true; max_round = round + 3; continue; }
+            bool chg = false;
+            while (!slots_done && !chg) {
+                chg = o2_slot_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e, W, slot_batch);
+                slot_batch++;
+                // (not for the longest functions: there every extra liveness run shows in the compile time)
+                if (W[O2S_NC] < 32u || slot_batch >= O2S_BATCHES || n >= O2S_BATCH_MAX_N) slots_done = true;
+            }
+            if (chg) { vals_again = true; max_round = round + 3; continue; }
         }
         if (round <= 1) {
             if (passes & 1u) o2_pushpop_chunk(ops, L, n, c_s, c_e);
@@ -2407,13 +2465,9 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 sy.sync();
                 if (passes & 256u) {
                     uint32_t my_up = 0u;
-                    for (uint32_t i = c_s; i < c_e; i++) {
-                        const uint8_t op = ops[i].op;
-                        if (op == IR_NOP || op == IR_RET || op == IR_LEAVE || op == IR_PROLOGUE_SUB_RSP) continue;
-                        my_up |= o2_upper_use(ops[i], 0xFFFFu, true);
-                    }
+                    for (uint32_t i = c_s; i < c_e; i++) my_up |= o2_upper_any(ops[i]);
                     my_up = sy.or_all(my_up);
-                    o2_ifconv_chunk(ops, L, n, c_s, c_e, O2_CALLEE_SAVED & ~my_up, passes);
+                    o2_ifconv_chunk(ops, L, n, c_s, c_e, O2_NUP_REGS & ~my_up, passes);
                     sy.sync();
                 }
                 o2_values_chunk(ops, L, n, c_s, c_e, passes);
@@ -2425,16 +2479,12 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         sy.sync();
         // (after dead code is gone, so that related ops are adjacent)
         if (passes & (16u | 256u)) {
-            // Registers whose upper half no op reads (flow-insensitive; only callee-saved ones matter:
-            // a promoted 32-bit local is only ever read through 32-bit moves and extensions).
+            // Registers whose upper half no op reads (flow-insensitive): a 32-bit local that lives in
+            // a register is only ever read through 32-bit moves and extensions.
             uint32_t my_up = 0u;
-            for (uint32_t i = c_s; i < c_e; i++) {
-                const uint8_t op = ops[i].op;
-                if (op == IR_NOP || op == IR_RET || op == IR_LEAVE || op == IR_PROLOGUE_SUB_RSP) continue;
-                my_up |= o2_upper_use(ops[i], 0xFFFFu, true);
-            }
+            for (uint32_t i = c_s; i < c_e; i++) my_up |= o2_upper_any(ops[i]);
             my_up = sy.or_all(my_up);
-            const uint32_t nup = O2_CALLEE_SAVED & ~my_up;
+            const uint32_t nup = O2_NUP_REGS & ~my_up;
             if (passes & 256u) {
                 // Marks left behind by deleted jumps would hide most patterns: rebuild them first.
                 for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~9u;
