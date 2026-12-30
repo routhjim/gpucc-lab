@@ -556,6 +556,12 @@ struct HostVfsBuilder {
             reqs.push_back({open_ch == '"', is_next, (!seen_def && if_depth == 0), std::string(ns, (size_t)(ne - ns))});
         };
 
+        // A carriage return becomes a space. In a DOS-format file a line continuation is backslash CR LF:
+        // write it as space backslash LF, so that every place that looks for backslash-newline finds it.
+        auto fix_cr = [&](size_t pos) {
+            base[pos] = ' ';
+            if (pos > 0 && base[pos - 1] == '\\' && pos + 1 < rd && base[pos + 1] == '\n') { base[pos - 1] = ' '; base[pos] = '\\'; }
+        };
         size_t i = 0;
 #if defined(__AVX2__)
         const __m256i v_cr   = _mm256_set1_epi8('\r');
@@ -565,7 +571,7 @@ struct HostVfsBuilder {
             uint32_t m_cr = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v_cr));
             while (__builtin_expect(m_cr != 0, 0)) {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
-                base[i + bit] = ' ';
+                fix_cr(i + bit);
                 m_cr &= m_cr - 1;
             }
             uint32_t m_h = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v_hash));
@@ -583,7 +589,7 @@ struct HostVfsBuilder {
             uint32_t m_cr = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_cr));
             while (__builtin_expect(m_cr != 0, 0)) {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
-                base[i + bit] = ' ';
+                fix_cr(i + bit);
                 m_cr &= m_cr - 1;
             }
             uint32_t m_h = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_hash));
@@ -595,7 +601,7 @@ struct HostVfsBuilder {
         }
 #endif
         for (; i < rd; i++) {
-            if (base[i] == '\r') base[i] = ' ';
+            if (base[i] == '\r') fix_cr(i);
             else if (base[i] == '#') handle_hash(base + i);
         }
     }

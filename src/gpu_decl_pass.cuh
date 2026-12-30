@@ -5428,7 +5428,9 @@ __device__ inline void run_tu_decl_pass_dev(
                         env.syms[sid].val = (int64_t)doff;
                         env.syms[sid].is_defined = 1;
                         tu_upsert_cdata_item(env, (uint32_t)sid, doff, sz, al, vsec);
-                    } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined) {
+                    } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined &&
+                               // `int A[];` is only a declaration until a later `int A[32];` gives the size
+                               !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {
                         const TypeRec& vt = env.types[decl_tid];
                         uint32_t al = (dalign > vt.align) ? dalign : (vt.align ? vt.align : 1);
                         uint32_t sz = vt.size ? vt.size : 8;
@@ -11051,7 +11053,9 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 env.syms[sid].val = (int64_t)doff;
                                 env.syms[sid].is_defined = 1;
                                 tu_upsert_cdata_item(env, (uint32_t)sid, doff, sz, al, vsec, sym_is_new);
-                            } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined) {
+                            } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined &&
+                               // `int A[];` is only a declaration until a later `int A[32];` gives the size
+                               !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {
                                 ensure_type_complete(env, &ts, decl_tid, (DeclScratchHdr*)dscr, 0);
                                 const TypeRec& vt = env.types[decl_tid];
                                 uint32_t al = (dalign > vt.align) ? dalign : (vt.align ? vt.align : 1);
