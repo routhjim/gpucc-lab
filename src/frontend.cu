@@ -65,3 +65,11 @@ void gpu_frontend_release_cache() {
     lex_release_cache();
     idx_release_cache();
 }
+
+// HIP loads the device code of an object file when the first kernel from it is launched (tens of
+// milliseconds for this one). Launching an empty kernel from the start-up thread moves that cost
+// off the critical path. A no-op on CUDA builds apart from the launch itself.
+__global__ void k_frontend_preload() {}
+void gpu_frontend_preload() {
+    k_frontend_preload<<<1, 1>>>();
+}

@@ -6881,3 +6881,9 @@ void gpu_run_backend_arch_d(
     }
     prof.total_code_bytes = code_sum;
 }
+
+// See gpu_frontend_preload().
+__global__ void k_backend_preload() {}
+void gpu_backend_arch_d_preload() {
+    k_backend_preload<<<1, 1>>>();
+}
