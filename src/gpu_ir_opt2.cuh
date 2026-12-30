@@ -3002,7 +3002,7 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
     }
     const uint32_t f0 = sy.max_all(my_f0);   // frame size + 1, 0 = no frame slots
     uint32_t my_fh = 0u;                     // frame slots used, as highest slot number + 1
-    bool dce_due = false, have_L = false;
+    bool changed = false, dce_due = false, have_L = false;
     uint32_t hnext = 0u;
     // (A round is a dozen passes over the whole function. A very long function gets one, for its
     // innermost loops: more would hold up the whole kernel for little.)
@@ -3164,6 +3164,7 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
         }
         const bool hoisted = sy.any(my_h != 0u);
         if (!hoisted) continue;   // (higher regions may still have something)
+        changed = true;
         // Liveness after the changes, as an upper bound. Inside a region (and all regions in it) the
         // registers in word 3 of its header became live: the new registers H, the moved results, the
         // registers a reader now takes directly. The filled slots get what was live at the region's
@@ -3192,12 +3193,12 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
         sy.sync();
         dce_due = true;
     }
-    // Still to do if the last round hoisted: remove the originals (on exact liveness) and rebuild the
-    // branch-target marks. Otherwise both were done at the start of the last round.
-    if (dce_due) {
+    // Final clean-up on exact liveness (the upper bound used between rounds leaves a few dead ops
+    // behind). The branch-target marks are exact unless the last round moved a loop top.
+    if (changed) {
         if (o2l_liveness(sy, ops, n, L, P, c_s, c_e) && (passes & 4u)) o2_dce_chunk(ops, L, n, c_s, c_e);
         sy.sync();
-        o2l_marks(sy, ops, n, c_s, c_e);
+        if (dce_due) o2l_marks(sy, ops, n, c_s, c_e);
     }
     const uint32_t fh = sy.max_all(my_fh);
     if (fh != 0u && f0 != 0u && lane == 0u) {
