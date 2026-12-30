@@ -88,6 +88,8 @@ enum CompileFlags : uint32_t {
     CF_NO_SSE        = 1u << 1, // -mno-sse / -mno-sse2: never save XMM regs in variadic prologues!
     CF_UNSIGNED_CHAR = 1u << 2, // -funsigned-char: plain `char` is unsigned
     CF_INLINE_SMALL  = 1u << 3, // inline small plain `static inline` helpers at their call sites (is_inline_asm == 5)
+    CF_GPU_OFFLOAD   = 1u << 12, // -fgpu-offload: matrix-multiply loop nests try the GPU run-time library first (host-side
+                                 // source rewrite in the front end; the back end never sees this flag)
 };
 
 // ============================================================

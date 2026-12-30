@@ -163,6 +163,11 @@ void gpu_run_frontend(
     CompileProfile& prof,
     const int8_t* d_tu_pch_id = nullptr);
 
+// -fgpu-offload (src/gpu_offload_rewrite.hpp): 0 = off, 1 = rewrite matrix-multiply nests in the
+// preprocessed text before it is lexed, 2 = also report each nest on stderr. Applies to the
+// gpu_run_frontend calls that follow.
+void gpu_frontend_set_offload(int mode);
+
 void gpu_run_frontend_pchs(
     const GpuVfs& vfs,
     TuDesc* d_pch_tus, uint32_t num_pchs,

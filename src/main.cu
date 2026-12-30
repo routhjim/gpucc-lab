@@ -74,6 +74,7 @@ struct CliOpts {
     std::string builtin_inc = resolve_builtin_inc();
     GpuArchMode arch = ARCH_D_IR_PIPELINE;
     uint32_t batch_size = 96;
+    bool offload_report = false;   // -fgpu-offload-report
     bool profile = false;
     bool compile_only = false;
     bool nostdinc = false;
@@ -123,6 +124,16 @@ static inline void make_obj_names(
     }
 }
 
+// Where libgpucc_offload.so/.a live: GPUCC_OFFLOAD_LIBDIR, else the directory of this executable.
+static std::string offload_lib_dir() {
+    if (const char* e = getenv("GPUCC_OFFLOAD_LIBDIR")) if (e[0]) return e;
+    char exe[4096];
+    ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0) return ".";
+    exe[n] = '\0';
+    return std::filesystem::path(exe).parent_path().string();
+}
+
 static void print_usage(FILE* fp) {
     fprintf(fp,
         "Usage: gpucc [options] file1.c [file2.c ...] [@filelist.txt]\n"
@@ -137,6 +148,8 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
+        "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
+        "                         -fgpu-offload-report also lists the nests found\n"
         "  -h, --help             Show this help message\n"
         "\n"
         "Advanced & daemon options:\n"
@@ -183,6 +196,9 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
+        else if (a == "-fgpu-offload") { opt.compile_flags |= CF_GPU_OFFLOAD; }
+        else if (a == "-fgpu-offload-report") { opt.compile_flags |= CF_GPU_OFFLOAD; opt.offload_report = true; }
+        else if (a == "-fno-gpu-offload") { opt.compile_flags &= ~CF_GPU_OFFLOAD; }
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -800,6 +816,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         auto tw_s1 = std::chrono::high_resolution_clock::now();
 
         CompileProfile wp{};
+        gpu_frontend_set_offload((opt.compile_flags & CF_GPU_OFFLOAD) ? (opt.offload_report ? 2 : 1) : 0);
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
         // arrays) for this wave, to compare runs when hunting nondeterminism.
@@ -1365,6 +1382,15 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);
+        if (opt.compile_flags & CF_GPU_OFFLOAD) {
+            // The run-time library the rewritten loop nests call (runtime/build.sh puts it next to gpucc).
+            std::string dir = offload_lib_dir();
+            args.push_back("-L" + dir);
+            args.push_back("-lgpucc_offload");
+            args.push_back("-Wl,-rpath," + dir);
+            args.push_back("-ldl");
+            args.push_back("-lpthread");
+        }
 
         std::vector<char*> argv_c;
         argv_c.reserve(args.size() + 1);
