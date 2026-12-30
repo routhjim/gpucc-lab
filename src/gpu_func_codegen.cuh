@@ -247,6 +247,7 @@ struct ParFuncDesc {
     int32_t  va_overflow_off;
     uint32_t snap_num_locals;
     uint32_t snap_num_ltypedefs;
+    uint32_t snap_local_tags;     // DeclScratchHdr::func_local_tags of the skeleton
     uint32_t snap_scope_depth;
     uint32_t snap_num_const_locals;
     int32_t  snap_branch_depth;
@@ -8509,6 +8510,7 @@ struct FuncCompilerT {
         pd.va_overflow_off       = va_overflow_off;
         pd.snap_num_locals       = num_locals;
         pd.snap_num_ltypedefs    = num_ltypedefs;
+        pd.snap_local_tags       = sc->dscr.func_local_tags;
         pd.snap_scope_depth      = scope_depth;
         pd.snap_num_const_locals = num_const_locals;
         pd.has_const_local       = has_any_const_local ? 1u : 0u;
@@ -8754,6 +8756,7 @@ static __global__ void k_arch_c_func_codegen(
         fc.a   = {d_code_arena + code_off, 0, est_code, d_reloc_arena + rel_off, 0, est_rel, false};
         fc.sc  = my_sc;
         my_sc->dscr.field_sp = 0; my_sc->dscr.param_sp = 0; my_sc->if_jmp_sp = 0;
+        my_sc->dscr.func_tag_salt = fj.sym_id + 1u; my_sc->dscr.func_local_tags = 0;
         fc.func_sym_id  = fj.sym_id;
         fc.func_type_id = fj.type_id;
 

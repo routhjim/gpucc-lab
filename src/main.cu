@@ -804,6 +804,14 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
         // arrays) for this wave, to compare runs when hunting nondeterminism.
         if (const char* dd = getenv("GPUCC_DUMP_DIR")) {
+            // GPUCC_DUMP_TU=<part of an input path> limits the back-end dump to that translation unit
+            // (needed for large builds); the back end finds it through GPUCC_DUMP_TU_IDX.
+            if (const char* want = getenv("GPUCC_DUMP_TU")) {
+                int found = -2;   // -2: not in this wave, dump nothing
+                for (uint32_t i = 0; i < w_count && found < 0; i++)
+                    if (opt.inputs[wave_order[w_start + i]].find(want) != std::string::npos) found = (int)i;
+                setenv("GPUCC_DUMP_TU_IDX", std::to_string(found).c_str(), 1);
+            }
             CUDA_CHECK(cudaDeviceSynchronize());
             auto dump = [&](const char* name, const void* dptr, size_t bytes) {
                 std::vector<char> h(bytes);
@@ -812,12 +820,14 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 FILE* f = fopen(path.c_str(), "wb");
                 if (f) { fwrite(h.data(), 1, bytes, f); fclose(f); }
             };
+            if (!getenv("GPUCC_DUMP_TU")) {   // the whole wave's front-end output; skipped for a one-TU dump
             dump("pp_src.txt", ts.d_src, ts.src_size);
             dump("tok_kind.bin", ts.d_kind, (size_t)ts.total_tokens * sizeof(uint8_t));
             dump("tok_off.bin", ts.d_off, (size_t)ts.total_tokens * sizeof(uint32_t));
             dump("tok_len.bin", ts.d_len, (size_t)ts.total_tokens * sizeof(uint32_t));
             dump("tok_val.bin", ts.d_val, (size_t)ts.total_tokens * sizeof(uint64_t));
             dump("tus.bin", d_tus, (size_t)w_count * sizeof(TuDesc));
+            }
         }
         auto tw_s2 = std::chrono::high_resolution_clock::now();
 
