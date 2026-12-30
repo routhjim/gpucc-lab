@@ -78,7 +78,12 @@ enum IrOpcode : uint8_t {
     IR_MOVAPS_XX,    // r1 = dst xmm, r2 = src xmm: whole-register copy
     IR_CMOV64,       // r1 = dst, r2 = src, imm = condition code: 64-bit conditional move
     IR_ROL32_I,      // r1 = reg, r2 = count (1..31): 32-bit rotate left, result zero-extended
-    IR_ROL64_I       // r1 = reg, r2 = count (1..63)
+    IR_ROL64_I,      // r1 = reg, r2 = count (1..63)
+    // Marker, no code: every frame byte below rbp + imm (a negative displacement) belongs to no live
+    // object at this point - the frame allocator has nothing allocated there, so no valid pointer into
+    // that range exists and its contents are indeterminate. r1 = 1: the function has a backward goto
+    // that may keep such an object alive; opt2 then ignores all markers of the function.
+    IR_FRAME_KILL
 };
 
 struct alignas(16) IrOp {
@@ -180,6 +185,15 @@ struct X64IrRec {
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
     __device__ __forceinline__ void inline_asm(uint32_t off, uint32_t len) {
         emit_ir(IR_INLINE_ASM, 0, 0, ((uint64_t)len << 32) | (uint64_t)off);
+    }
+    // IR_FRAME_KILL marker (no code); it must not take a pending segment prefix
+    __device__ __forceinline__ void frame_kill(int32_t below, uint8_t off = 0) {
+#ifdef GPUCC_NO_FRAME_KILL
+        return;
+#endif
+        const uint8_t seg = next_seg; next_seg = 0;
+        emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below);
+        next_seg = seg;
     }
     __device__ __forceinline__ void clabel(uint32_t off, uint32_t len, uint32_t inline_id = 0) {
         emit_ir(IR_CLABEL, 0, 0, ((uint64_t)len << 32) | (uint64_t)off, inline_id);
@@ -1064,7 +1078,9 @@ __global__ void k_arch_d_opt_regalloc(
     // Functions of at least opt2_big_min IR ops are left to k_opt2_big while its list
     // (ctl[O2C_BIG_CNT] entries of {ir_off, ir_len, pre_off, ret_use} from ctl[O2C_LIST]) has room.
     uint32_t* __restrict__ d_opt2_ctl = nullptr,
-    uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u)
+    uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u,
+    uint32_t* __restrict__ d_opt2_slot = nullptr,          // O2S_W words per O2Pre record (frame-slot stage), or null
+    uint32_t* __restrict__ d_opt2_work = nullptr)          // O2S_WORK words per warp of this kernel
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1105,10 +1121,12 @@ __global__ void k_arch_d_opt_regalloc(
             if (big_k < opt2_big_cap) {
                 if (lane == 0u) {
                     uint32_t* e = d_opt2_ctl + O2C_LIST + O2C_ENT * big_k;
-                    e[0] = o2_off; e[1] = o2_len; e[2] = pre_off; e[3] = ret_use;
+                    e[0] = o2_off; e[1] = o2_len; e[2] = pre_off; e[3] = ret_use; e[4] = jid;
                 }
             } else {
-                opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use);
+                opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
+                          d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + jid,
+                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr);
             }
         }
         GPUCC_REJOIN();
@@ -1128,6 +1146,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_ROL32_I:   a.rol_i(false, o.r1, o.r2); break;
             case IR_ROL64_I:   a.rol_i(true, o.r1, o.r2); break;
             case IR_NOP:
+            case IR_FRAME_KILL:
             case IR_ASM_BARRIER:
             case IR_INLINE_ASM:
             case IR_CLABEL: break;
