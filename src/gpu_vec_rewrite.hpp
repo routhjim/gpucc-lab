@@ -1487,6 +1487,7 @@ private:
                 if (refs[r].group == refs[d].group) {
                     // the same pointer, a different constant offset: disjoint only when the loop is shorter than the distance
                     const long dist = refs[r].off > refs[d].off ? refs[r].off - refs[d].off : refs[d].off - refs[r].off;
+                    if (dist < (long)opt.min_vectors * vf) { bad("an iteration reads or writes an element another iteration stores (constant distance)"); loop_id--; return false; }
                     ov += cv + " <= " + std::to_string(dist);
                 } else {
                     const std::string pd = at(refs[d]), pr = at(refs[r]);
@@ -1507,8 +1508,25 @@ private:
             }
         }
         // ---- assemble ----
-        out = "{ " + init + "; if (" + g + ") { " + decls + (ov.empty() ? "{ " : "if (" + ov + ") { ") + vec + "} } for (; " +
-              text(s1 + 1, s2) + "; " + text(s2 + 1, rp) + ") " + text(rp + 1, fe) + " }";
+        // The original loop appears twice: after the vector loop, for the elements that are left, and
+        // alone when the guard fails. Sharing one copy would cost the fallback path its speed: after
+        // the join the optimizer no longer knows where the counter started.
+        const std::string rest = "for (; " + text(s1 + 1, s2) + "; " + text(s2 + 1, rp) + ") " + text(rp + 1, fe);
+        // When the counter starts at a literal, the fallback copy sets it again right in front of its
+        // loop (the same value): that is the shape in which the optimizer's loop stage recognises a
+        // counter. Otherwise one copy serves both paths.
+        std::string lit;
+        if (s1 >= lp + 3 && is(s1 - 2, "=") && is(s1 - 3, var.c_str()) && T[s1 - 1].kind == T_NUM) {
+            lit = std::string(tx(s1 - 1));
+            for (char ch : lit) if (ch < '0' || ch > '9') lit.clear();
+        }
+        if (lit.empty()) {
+            out = "{ " + init + "; if (" + g + ") { " + decls + (ov.empty() ? "{ " : "if (" + ov + ") { ") + vec + "} } " + rest + " }";
+        } else {
+            const std::string tmp = "__gvT" + id;
+            out = "{ " + init + "; int " + tmp + " = 0; if (" + g + ") { " + decls + (ov.empty() ? "{ " : "if (" + ov + ") { ") + tmp + " = 1; " + vec + "} } " +
+                  "if (" + tmp + ") { " + rest + " } else { " + var + " = " + lit + "; " + rest + " } }";
+        }
         what = "loop over " + var + ": " + std::to_string(vf) + " elements per vector";
         if (unroll > 1) what += " x" + std::to_string(unroll);
         what += ", " + std::to_string(refs.size()) + " array reference(s), " + std::to_string(accs.size()) + " reduction(s), " +

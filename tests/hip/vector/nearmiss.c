@@ -81,10 +81,13 @@ NI void nm_goto(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i+
 NI void nm_nested_decl(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) { { int t = a[i]; d[i] = t; } } }
 NI void nm_ll_bound(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n * gn / gn; i++) d[i] = a[i] + 1; }
 
-// recognised, but the run-time guard must refuse: dependence between iterations, or too few iterations
-NI void g_prefix(uint32_t* a, int n) { for (int i = 1; i < n; i++) a[i] += a[i - 1]; }
-NI void g_carried(int32_t* a, const int32_t* b, int n) { for (int i = 1; i < n; i++) a[i] = a[i - 1] + b[i]; }
-NI void g_forward(int32_t* a, int n) { for (int i = 0; i < n - 1; i++) a[i] = a[i + 1] * 2; }
+// an element another iteration stores, at a constant distance: never vectorised
+NI void nm_prefix(uint32_t* a, int n) { for (int i = 1; i < n; i++) a[i] += a[i - 1]; }
+NI void nm_carried(int32_t* a, const int32_t* b, int n) { for (int i = 1; i < n; i++) a[i] = a[i - 1] + b[i]; }
+NI void nm_forward(int32_t* a, int n) { for (int i = 0; i < n - 1; i++) a[i] = a[i + 1] * 2; }
+// recognised, but the run-time guard must refuse: a dependence at a distance of 20 elements (a loop of
+// up to 20 iterations could run as vectors, a longer one may not), overlapping arguments, too few iterations
+NI void g_far(int32_t* a, int n) { for (int i = 20; i < n; i++) a[i] = a[i - 20] + 1; }
 NI void g_map(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] * 3 + 1; }
 NI long g_neg_bound(int32_t* d, const int32_t* a, int n) { unsigned i; for (i = 0; i < n; i++) { d[i] = a[i]; if (0) break; } return i; }   // (not vectorised: break)
 NI long g_unsigned_wrap(const int32_t* a, unsigned n) { long s = 0; for (unsigned i = 4000000000u; i < n; i++) s += a[i - 4000000000u]; return s; }
@@ -123,8 +126,10 @@ int main(void) {
     T("varshift", nm_varshift(gc, ga, gb, N)); T("two_ctr", nm_two_ctr(gc, ga, N)); T("comma", nm_comma(gc, ga, N));
     T("shadow", nm_shadow(gc, ga, 9)); T("while", nm_while(gc, ga, N)); T("goto", nm_goto(gc, ga, N)); T("nested_decl", nm_nested_decl(gc, ga, N));
     T("ll_bound", nm_ll_bound(gc, ga, N));
-    T("g_prefix", g_prefix((uint32_t*)ga, N)); T("g_carried", g_carried(ga, gb, N)); T("g_forward", g_forward(ga, N));
+    T("prefix", nm_prefix((uint32_t*)ga, N)); T("carried", nm_carried(ga, gb, N)); T("forward", nm_forward(ga, N));
+    T("g_far", g_far(ga, N)); T("g_far_short", g_far(ga, 39)); T("g_far_16", g_far(ga, 36));
     for (int n = 0; n < 20; n++) T("g_map_small", g_map(gc, ga, n));
+    T("g_map_ovl", g_map(ga + 1, ga, N - 2)); T("g_map_ovl2", g_map(ga, ga + 3, N - 4)); T("g_map_same", g_map(ga, ga, N));
     T("g_neg_bound", r_ = g_neg_bound(gc, ga, 0)); T("g_unsigned_wrap", r_ = g_unsigned_wrap(ga, 4000000100u));
     return 0;
 }

@@ -38,7 +38,7 @@ cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/c
 [ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 3 ] && ok "near misses + reassoc: only the three floating-point reductions change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 [ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector" $W/nm.rep | grep -q ": nm_" \
-  && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 5 ] && ok "near misses: none vectorised, 5 guarded loops correct" || bad "near misses"
+  && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 3 ] && ok "near misses: none vectorised, 3 guarded loops correct" || bad "near misses"
 
 # 5. floating-point reductions: only with the switch, and equal to rounding
 gcc -O1 -ffp-contract=off -w $T/fpred.c -o $W/fp.gcc && $W/fp.gcc > $W/fp.ref
