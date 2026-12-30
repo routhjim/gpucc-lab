@@ -5014,7 +5014,7 @@ struct ArchDPool {
     DevBuf jobs, raw_flat_jobs, job_alive, front_a, front_b, live_cnt, live_off;
     DevBuf keys_in, keys_out, vals_in, vals_out;
     DevBuf ir_arena, meta, bumps, scratches;
-    DevBuf ir_to_byte, code_arena, reloc_arena;
+    DevBuf ir_to_byte, code_arena, reloc_arena, opt2_pre, opt2_ctl;
     DevBuf elf_out, elf_szs, elf_offs, sym_map, elf_buf, cub_tmp;
     DevBuf mini_cnts, mini_offs, mini_funcs, mini_aliases, mini_ops, mini_strs, mini_asms;
     DevBuf parse_trace, opt_trace, sm_heavy, pch_memo;
@@ -5056,6 +5056,7 @@ struct ArchDPool {
         keys_in.release(); keys_out.release(); vals_in.release(); vals_out.release();
         ir_arena.release(); meta.release(); bumps.release(); scratches.release();
         ir_to_byte.release(); code_arena.release(); reloc_arena.release();
+        opt2_pre.release(); opt2_ctl.release();
         elf_out.release(); elf_szs.release(); elf_offs.release();
         sym_map.release(); elf_buf.release(); cub_tmp.release();
         mini_cnts.release(); mini_offs.release(); mini_funcs.release();
@@ -6293,12 +6294,44 @@ void gpu_run_backend_arch_d(
     static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)atoi(e) : 15u; }();
     static const uint32_t s_opt2_lo = []() { const char* e = getenv("GPUCC_OPT2_LO"); return e ? (uint32_t)atoi(e) : 0u; }();
     static const uint32_t s_opt2_hi = []() { const char* e = getenv("GPUCC_OPT2_HI"); return e ? (uint32_t)atoi(e) : 0xFFFFFFFFu; }();
+    // GPUCC_OPT2_BIG: 0 = never use k_opt2_big, 1 (default) = when it pays off, N > 1 = whenever the
+    // longest function has at least N IR ops.
+    static const uint32_t s_opt2_big = []() { const char* e = getenv("GPUCC_OPT2_BIG"); return e ? (uint32_t)atoi(e) : 1u; }();
     CUDA_CHECK(cudaEventRecord(P.ev0));
     if (total_funcs > 0) {
         // d_ir_to_byte doubles as opt2's liveness scratch (one word per IR op) before lowering fills it.
+        uint32_t* d_o2_L   = s_opt2 ? d_ir_to_byte : nullptr;
+        O2Pre*    d_o2_pre = nullptr;
+        uint32_t* d_o2_ctl = P.opt2_ctl.ensure<uint32_t>(O2C_LIST + 3 * O2_BIG_CAP);
+        uint32_t  big_min  = 0xFFFFFFFFu;
+        if (s_opt2) {
+            // Longest function and total IR length of the batch. The IR arena is reserved from an
+            // estimate and mostly empty, so the cached transfer functions get a compact buffer of
+            // their own: each function takes its part of it when its turn comes.
+            uint32_t h_ctl[2] = {0u, 0u};
+            CUDA_CHECK(cudaMemsetAsync(d_o2_ctl, 0, O2C_LIST * sizeof(uint32_t)));
+            k_opt2_measure<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, d_vals_out, total_funcs, d_o2_ctl);
+            CUDA_CHECK(cudaMemcpy(h_ctl, d_o2_ctl, sizeof(h_ctl), cudaMemcpyDeviceToHost));
+            const uint32_t n_max = h_ctl[O2C_MAX_LEN];
+            d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + 16);
+            // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
+            // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
+            // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
+            // kernel, so it only pays off when the main kernel would otherwise wait for one long
+            // function. That is the case when the longest function is long relative to the whole batch.
+            const uint64_t pays_from = (s_opt2_big > 1u) ? (uint64_t)s_opt2_big : (uint64_t)ir_used / O2_BIG_BATCH_DIV;
+            if (s_opt2_big != 0u && n_max >= O2_BIG_MIN && (uint64_t)n_max >= pays_from)
+                big_min = (n_max / 8u > O2_BIG_MIN) ? (n_max / 8u) : O2_BIG_MIN;
+        }
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
-            s_opt2 ? d_ir_to_byte : nullptr, s_opt2, s_opt2_lo, s_opt2_hi);
+            d_o2_L, s_opt2, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP);
+        if (big_min != 0xFFFFFFFFu) {
+            uint32_t n_big = 0;   // this copy waits for the kernel above
+            CUDA_CHECK(cudaMemcpy(&n_big, d_o2_ctl + O2C_BIG_CNT, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+            if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;   // the rest were optimised in the kernel above
+            if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, s_opt2);
+        }
     }
     CUDA_CHECK(cudaEventRecord(P.ev1));
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
@@ -6849,4 +6882,10 @@ void gpu_run_backend_arch_d(
         };
     }
     prof.total_code_bytes = code_sum;
+}
+
+// See gpu_frontend_preload().
+__global__ void k_backend_preload() {}
+void gpu_backend_arch_d_preload() {
+    k_backend_preload<<<1, 1>>>();
 }

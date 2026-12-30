@@ -403,13 +403,21 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
 
     // Cold-start overlap: start CUDA context init in background thread IN PARALLEL with HostVfsBuilder!
     std::thread cuda_init_thr;
+    // The runtime loads an object file's device code at the first kernel launch from it (HIP on
+    // gfx1100: about 55 ms for the frontend object, 33 ms for the backend). Do both loads here, next
+    // to the host work, instead of in the middle of the pipeline. The backend load gets its own
+    // thread, which is only joined when run_compile returns: it finishes while the frontend runs.
+    struct JoinOnExit { std::thread t; ~JoinOnExit() { if (t.joinable()) t.join(); } } be_preload;
     if (!daemon) {
         cuda_init_thr = std::thread([]() {
             cudaFree(0);
             gpucc_warp_dbg_init();
             CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
             (void)gpu_dev_info();
+            if (!getenv("GPUCC_NO_PRELOAD")) gpu_frontend_preload();
         });
+        if (!getenv("GPUCC_NO_PRELOAD") && opt.arch == ARCH_D_IR_PIPELINE)
+            be_preload.t = std::thread([]() { cudaFree(0); gpu_backend_arch_d_preload(); });
     }
 
     auto wall_t0 = std::chrono::high_resolution_clock::now();

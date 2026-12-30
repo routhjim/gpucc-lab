@@ -150,6 +150,9 @@ struct GpuPchContext {
 
 void gpu_arch_d_release_pool();
 void gpu_frontend_release_cache();
+// Launch an empty kernel so the runtime loads this object's device code now (see frontend.cu).
+void gpu_frontend_preload();
+void gpu_backend_arch_d_preload();
 void gpu_frontend_invalidate_pp_cache();
 
 // frontend.cu
