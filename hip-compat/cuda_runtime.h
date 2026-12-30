@@ -1,6 +1,7 @@
 // CUDA -> HIP compatibility shim for gpucc (AMD ROCm build).
 #pragma once
 #include <hip/hip_runtime.h>
+#include <string.h>
 #include <hipcub/hipcub.hpp>
 namespace cub = hipcub;
 
@@ -8,9 +9,28 @@ namespace cub = hipcub;
 #define cudaError_t hipError_t
 #define cudaSuccess hipSuccess
 #define cudaGetErrorString hipGetErrorString
+#ifdef GPUCC_ZERO_MALLOC
+// Debug aid: hand out zeroed device memory, to expose code that relies on fresh allocations being zero.
+static inline hipError_t gpucc_hip_malloc_zero(void** p, size_t n) {
+    hipError_t e = hipMalloc(p, n);
+    if (e == hipSuccess && n) e = hipMemset(*p, 0, n);
+    return e;
+}
+#define cudaMalloc(p, n) gpucc_hip_malloc_zero((void**)(p), (n))
+#else
 #define cudaMalloc hipMalloc
+#endif
 #define cudaFree hipFree
+#ifdef GPUCC_ZERO_MALLOC
+static inline hipError_t gpucc_hip_host_malloc_zero(void** p, size_t n) {
+    hipError_t e = hipHostMalloc(p, n);
+    if (e == hipSuccess && n) memset(*p, 0, n);
+    return e;
+}
+#define cudaMallocHost(p, n) gpucc_hip_host_malloc_zero((void**)(p), (n))
+#else
 #define cudaMallocHost hipHostMalloc
+#endif
 #define cudaFreeHost hipHostFree
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync

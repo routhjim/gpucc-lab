@@ -291,10 +291,12 @@ __device__ __noinline__ void parse_float_token(
     } else {
         uint32_t i = 0;
         double mant = 0.0;
+        uint64_t mant_u = 0;   // the same digits as an exact integer (up to 19 digits fit)
         int exp10 = 0;
         int sig_digits = 0;
         while (i < end && is_digit_ch((unsigned char)s[i])) {
             if (sig_digits < 19) {
+                mant_u = mant_u * 10u + (uint64_t)(s[i] - '0');
                 mant = mant * 10.0 + (s[i] - '0');
                 if (mant > 0.0) sig_digits++;
             } else {
@@ -306,6 +308,7 @@ __device__ __noinline__ void parse_float_token(
             i++;
             while (i < end && is_digit_ch((unsigned char)s[i])) {
                 if (sig_digits < 19) {
+                    mant_u = mant_u * 10u + (uint64_t)(s[i] - '0');
                     mant = mant * 10.0 + (s[i] - '0');
                     if (mant > 0.0) sig_digits++;
                     exp10--;
@@ -324,7 +327,13 @@ __device__ __noinline__ void parse_float_token(
             }
             exp10 += sign * e;
         }
-        if (exp10 != 0 && mant != 0.0) {
+        // Correctly rounded fast path: an integer below 2^53 and a power of ten up to 1e22 are both
+        // exact doubles, so one multiply or divide gives the nearest double (e.g. 1.2 = 12 / 10).
+        static const double P10[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12,
+                                       1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+        if (mant_u != 0 && mant_u < (1ull << 53) && exp10 >= -22 && exp10 <= 22) {
+            dv = (exp10 < 0) ? ((double)mant_u / P10[-exp10]) : ((double)mant_u * P10[exp10]);
+        } else if (exp10 != 0 && mant != 0.0) {
             dv = mant * pow(10.0, (double)exp10);
         } else {
             dv = mant;
