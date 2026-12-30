@@ -1673,7 +1673,7 @@ __global__ __launch_bounds__(64, 16) void k_arch_d_parse_lean(
             if (lane == 0u) {
                 uint32_t r = atomicAdd(d_next_lean, 1u);
                 if (dual_mode) {
-                    uint32_t fnow = d_front_cursor ? *((volatile uint32_t*)d_front_cursor) : 0u;
+                    uint32_t fnow = d_front_cursor ? GPUCC_VLOAD(d_front_cursor) : 0u;
                     if (r < num_jobs && fnow + r < num_jobs + 64u) slot = num_jobs - 1u - r;
                 } else {
                     if (r < num_jobs) slot = r;
@@ -1683,7 +1683,7 @@ __global__ __launch_bounds__(64, 16) void k_arch_d_parse_lean(
             if (slot >= num_jobs) break;
 
             uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
-            uint32_t par_st = __shfl_sync(0xFFFFFFFFu, (lane == 0u) ? *((volatile uint32_t*)&d_job_par_id[jid]) : 0u, 0);
+            uint32_t par_st = __shfl_sync(0xFFFFFFFFu, (lane == 0u) ? GPUCC_VLOAD(&d_job_par_id[jid]) : 0u, 0);
             if (par_st != UINT32_MAX) continue;
 
             const FuncJob fj_ro = d_jobs[jid];
@@ -1784,14 +1784,14 @@ __global__ __launch_bounds__(64, 16) void k_arch_d_parse_lean(
         uint32_t r = atomicAdd(d_next_lean, 1u);
         uint32_t slot = r;
         if (dual_mode) {
-            uint32_t fnow = d_front_cursor ? *((volatile uint32_t*)d_front_cursor) : 0u;
+            uint32_t fnow = d_front_cursor ? GPUCC_VLOAD(d_front_cursor) : 0u;
             if (r >= num_jobs || fnow + r >= num_jobs + 64u) break;
             slot = num_jobs - 1u - r;
         } else {
             if (r >= num_jobs) break;
         }
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
-        if (*((volatile uint32_t*)&d_job_par_id[jid]) != UINT32_MAX) continue;
+        if (GPUCC_VLOAD(&d_job_par_id[jid]) != UINT32_MAX) continue;
         const FuncJob fj_ro = d_jobs[jid];
         if (fj_ro.tok_len > max_toks) {
             if (dual_mode) break;

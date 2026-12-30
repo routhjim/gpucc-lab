@@ -7,6 +7,12 @@
 #include <string.h>
 #include "build_parts.cuh"
 
+// Loads of memory another thread may be writing in the same kernel (see hip-compat/cuda_runtime.h).
+#ifndef GPUCC_VLOAD
+#define GPUCC_VLOAD(p) (*(const volatile __typeof__(*(p))*)(p))
+#define GPUCC_VLOAD_ACQ(p) GPUCC_VLOAD(p)
+#define GPUCC_ACQUIRE() ((void)0)
+#endif
 #ifndef GPUCC_REJOIN
 #define GPUCC_REJOIN() ((void)0)  /* only needed on AMD (see hip-compat) */
 #endif

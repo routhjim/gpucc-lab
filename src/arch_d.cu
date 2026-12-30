@@ -4418,32 +4418,32 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
             }
         } else {
             uint64_t w0 = clock64();
-            while (*((volatile uint32_t*)&d_heavy_armed[0]) < n_solo_cap && (clock64() - w0) < 131072ULL) {}
+            while (GPUCC_VLOAD(&d_heavy_armed[0]) < n_solo_cap && (clock64() - w0) < 131072ULL) {}
         }
     }
 
     const uint32_t n_arm = (total_top == 0u) ? ((num_jobs < 24u) ? num_jobs : 24u) : 0u;
     if (!is_sm_primary && d_sm_heavy && d_heavy_armed && n_arm > 0u) {
         uint64_t w0 = clock64();
-        while (*((volatile uint32_t*)d_heavy_armed) < n_arm && (clock64() - w0) < 65536ULL) {}
+        while (GPUCC_VLOAD(d_heavy_armed) < n_arm && (clock64() - w0) < 65536ULL) {}
     }
 
     const uint32_t rem_solo = (n_solo_total > drain_lim) ? (n_solo_total - drain_lim) : 0u;
     bool first_primary = is_sm_primary;
     while (true) {
-        if (!is_sm_primary && d_sm_heavy && *((volatile uint32_t*)&d_sm_heavy[smid]) != 0u) {
-            if (*((volatile uint32_t*)d_next_job) >= num_jobs &&
-                *((volatile uint32_t*)&d_par_sched[1u]) >= n_par_funcs &&
-                *((volatile uint32_t*)&d_heavy_armed[3]) >= rem_solo) {
+        if (!is_sm_primary && d_sm_heavy && GPUCC_VLOAD(&d_sm_heavy[smid]) != 0u) {
+            if (GPUCC_VLOAD(d_next_job) >= num_jobs &&
+                GPUCC_VLOAD(&d_par_sched[1u]) >= n_par_funcs &&
+                GPUCC_VLOAD(&d_heavy_armed[3]) >= rem_solo) {
                 uint32_t any_m = 0u;
-                for (uint32_t w = 0u; w < (PAR_MAX_FUNCS >> 5); w++) any_m |= *((volatile uint32_t*)&d_par_sched[2u + w]);
+                for (uint32_t w = 0u; w < (PAR_MAX_FUNCS >> 5); w++) any_m |= GPUCC_VLOAD(&d_par_sched[2u + w]);
                 if (!any_m) break;
             }
             __nanosleep(4096u);
             continue;
         }
         // 1. Drain remaining skeletons immediately across all active SMs!
-        if (n_par_funcs > 0u && *((volatile uint32_t*)&d_par_sched[0u]) < n_par_funcs) {
+        if (n_par_funcs > 0u && GPUCC_VLOAD(&d_par_sched[0u]) < n_par_funcs) {
             uint32_t ord_pf = atomicAdd(&d_par_sched[0u], 1u);
             if (ord_pf < n_par_funcs) {
                 uint32_t pf = d_par_sched[32u + PAR_MAX_FUNCS + ord_pf];
@@ -4455,7 +4455,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (n_par_chunks > 0u) {
             uint32_t claimed_cid = UINT32_MAX;
             for (uint32_t w = 0u; w < (PAR_MAX_FUNCS >> 5); w++) {
-                uint32_t m = *((volatile uint32_t*)&d_par_sched[2u + w]);
+                uint32_t m = GPUCC_VLOAD_ACQ(&d_par_sched[2u + w]);  // a set bit publishes the skeleton's records
                 if (!m) continue;
                 uint32_t b = (uint32_t)(__ffs((int)m) - 1);
                 uint32_t pf = (w << 5) | b;
@@ -4475,7 +4475,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
             }
         }
         // 3. Drain remaining heavy unsplit solo items [drain_lim .. n_solo_total)!
-        if (rem_solo > 0u && d_heavy_armed && *((volatile uint32_t*)&d_heavy_armed[3]) < rem_solo) {
+        if (rem_solo > 0u && d_heavy_armed && GPUCC_VLOAD(&d_heavy_armed[3]) < rem_solo) {
             uint32_t h2 = atomicAdd(&d_heavy_armed[3], 1u);
             if (h2 < rem_solo) {
                 run_solo_item(d_solo_ids[drain_lim + h2]);
@@ -4486,10 +4486,10 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         uint32_t fslot = atomicAdd(d_next_job, 1u);
         if (fslot >= num_jobs) {
             // Check if all skeletons finished AND all ready chunks drained
-            if (*((volatile uint32_t*)&d_par_sched[1u]) >= n_par_funcs &&
-                (!d_heavy_armed || *((volatile uint32_t*)&d_heavy_armed[3]) >= rem_solo)) {
+            if (GPUCC_VLOAD(&d_par_sched[1u]) >= n_par_funcs &&
+                (!d_heavy_armed || GPUCC_VLOAD(&d_heavy_armed[3]) >= rem_solo)) {
                 uint32_t any_m = 0u;
-                for (uint32_t w = 0u; w < (PAR_MAX_FUNCS >> 5); w++) any_m |= *((volatile uint32_t*)&d_par_sched[2u + w]);
+                for (uint32_t w = 0u; w < (PAR_MAX_FUNCS >> 5); w++) any_m |= GPUCC_VLOAD(&d_par_sched[2u + w]);
                 if (!any_m) break;
                 continue; // grab remaining chunk right away!
             }
@@ -4503,7 +4503,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[fslot] : fslot;
         if (d_job_par_id) {
             if (use_cas_claim) {
-                if (*((volatile uint32_t*)&d_job_par_id[jid]) != UINT32_MAX ||
+                if (GPUCC_VLOAD(&d_job_par_id[jid]) != UINT32_MAX ||
                     atomicCAS(&d_job_par_id[jid], UINT32_MAX, 0xFFFFFFFBu) != UINT32_MAX) {
                     if (is_first_arm && d_heavy_armed) atomicAdd(d_heavy_armed, 1u);
                     continue;
@@ -5474,6 +5474,55 @@ void gpu_run_backend_arch_d(
         CUDA_CHECK(cudaMemcpyAsync(d_tu_giant_idx, h_gmap.data(), sizeof(int32_t) * num_tus, cudaMemcpyHostToDevice));
     }
 
+    // Debug: GPUCC_DUMP_DIR=<dir> also writes the back end's state after each stage (per-TU type,
+    // field, parameter and symbol tables, data sections, job records, IR per function, code), to
+    // find the first stage whose output differs between two runs.
+    const char* be_dd = getenv("GPUCC_DUMP_DIR");
+    auto be_wr = [&](const std::string& name, const void* dptr, size_t bytes) {
+        std::vector<char> h(bytes);
+        if (bytes) CUDA_CHECK(cudaMemcpy(h.data(), dptr, bytes, cudaMemcpyDeviceToHost));
+        FILE* f = fopen((std::string(be_dd) + "/" + name).c_str(), "wb");
+        if (f) { fwrite(h.data(), 1, bytes, f); fclose(f); }
+    };
+    auto be_dump = [&](const char* stage, const FuncJob* dj, uint32_t nj, const IrFuncMeta* dm, const IrOp* dir, const uint8_t* dcode) {
+        if (!be_dd) return;
+        CUDA_CHECK(cudaDeviceSynchronize());
+        std::string st = std::string("be_") + stage + "_";
+        std::vector<TuEnv> he(num_tus);
+        CUDA_CHECK(cudaMemcpy(he.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
+        for (uint32_t t = 0; t < num_tus; t++) {
+            const TuEnv& e = he[t];
+            std::string pt = st + "tu" + std::to_string(t) + "_";
+            uint32_t cnt[10] = { e.num_types, e.num_fields, e.num_params, e.num_syms, e.rodata_size, e.data_size,
+                                 e.bss_size, e.num_data_relocs, e.synth_used, e.num_cdata_items };
+            FILE* f = fopen((std::string(be_dd) + "/" + pt + "counts.bin").c_str(), "wb");
+            if (f) { fwrite(cnt, 1, sizeof(cnt), f); fclose(f); }
+            be_wr(pt + "types.bin",  e.types,  sizeof(TypeRec) * (e.num_types < e.max_types ? e.num_types : e.max_types));
+            be_wr(pt + "fields.bin", e.fields, sizeof(FieldRec) * (e.num_fields < e.max_fields ? e.num_fields : e.max_fields));
+            be_wr(pt + "params.bin", e.params, sizeof(FuncParamRec) * (e.num_params < e.max_params ? e.num_params : e.max_params));
+            be_wr(pt + "syms.bin",   e.syms,   sizeof(SymRec) * (e.num_syms < e.max_syms ? e.num_syms : e.max_syms));
+            be_wr(pt + "rodata.bin", e.rodata, e.rodata_size < e.rodata_cap ? e.rodata_size : e.rodata_cap);
+            be_wr(pt + "data.bin",   e.data,   e.data_size < e.data_cap ? e.data_size : e.data_cap);
+            be_wr(pt + "drelocs.bin", e.data_relocs, sizeof(RelocRec) * (e.num_data_relocs < e.max_data_relocs ? e.num_data_relocs : e.max_data_relocs));
+        }
+        if (dj && nj) {
+            std::vector<FuncJob> hj(nj);
+            CUDA_CHECK(cudaMemcpy(hj.data(), dj, sizeof(FuncJob) * nj, cudaMemcpyDeviceToHost));
+            FILE* f = fopen((std::string(be_dd) + "/" + st + "jobs.bin").c_str(), "wb");
+            if (f) { fwrite(hj.data(), 1, sizeof(FuncJob) * nj, f); fclose(f); }
+            std::vector<IrFuncMeta> hm(nj);
+            if (dm) {
+                CUDA_CHECK(cudaMemcpy(hm.data(), dm, sizeof(IrFuncMeta) * nj, cudaMemcpyDeviceToHost));
+                f = fopen((std::string(be_dd) + "/" + st + "meta.bin").c_str(), "wb");
+                if (f) { fwrite(hm.data(), 1, sizeof(IrFuncMeta) * nj, f); fclose(f); }
+            }
+            for (uint32_t j = 0; j < nj; j++) {
+                std::string pf = st + "f" + std::to_string(j) + "_tu" + std::to_string(hj[j].tu_id) + "_sym" + std::to_string(hj[j].sym_id);
+                if (dm && dir && hm[j].ir_len && hm[j].ir_len < (1u << 24)) be_wr(pf + "_ir.bin", dir + hm[j].ir_off, sizeof(IrOp) * hm[j].ir_len);
+                if (dcode && hj[j].code_len && hj[j].code_len < (1u << 24)) be_wr(pf + "_code.bin", dcode + hj[j].code_off, hj[j].code_len);
+            }
+        }
+    };
     bool tr = (getenv("GPUCC_TRACE") != nullptr);
     // Start background pinned-host alloc NOW (all PCH + Frontend + ArchDPool cudaMallocs are DONE -> zero lock contention!)
     if (out.start_bg_pin) out.start_bg_pin();
@@ -5604,6 +5653,7 @@ void gpu_run_backend_arch_d(
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
     CUDA_CHECK(cudaEventElapsedTime(&fms, P.ev0, P.ev1));
     prof.gpu_decl_pass_ms = fms;
+    be_dump("1decl", d_raw_jobs, 0, nullptr, nullptr, nullptr);
     prof.total_funcs = total_funcs;
     if (tr) {
         uint32_t dt[6] = {};
@@ -5835,6 +5885,7 @@ void gpu_run_backend_arch_d(
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
     CUDA_CHECK(cudaEventElapsedTime(&fms, P.ev0, P.ev1));
     prof.gpu_func_sort_ms = fms;
+    be_dump("2sort", d_jobs, total_funcs, nullptr, nullptr, nullptr);
     if (tr) {
         float m1=0, m2=0, m2f=0, m3=0, m4=0, m5=0, m6=0, mc1=0, mc2=0, mc3=0;
         cudaEventElapsedTime(&m1, se_0, se_1); cudaEventElapsedTime(&m2, se_1, se_2);
@@ -6243,6 +6294,7 @@ void gpu_run_backend_arch_d(
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
     CUDA_CHECK(cudaEventElapsedTime(&fms, P.ev0, P.ev1));
     prof.gpu_func_parse_ir_ms = fms;
+    be_dump("3ir", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
     if (tr) {
         float mp = 0, ms = 0, mm = 0, mst = 0, mpr = 0;
         if (total_funcs > 0) {
@@ -6365,6 +6417,7 @@ void gpu_run_backend_arch_d(
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
     CUDA_CHECK(cudaEventElapsedTime(&fms, P.ev0, P.ev1));
     prof.gpu_ir_opt_regalloc_ms = fms;
+    be_dump("4opt", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
     if (tr) {
         OptTraceRec ot{};
         CUDA_CHECK(cudaMemcpy(&ot, d_otr, sizeof(OptTraceRec), cudaMemcpyDeviceToHost));
@@ -6399,6 +6452,7 @@ void gpu_run_backend_arch_d(
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
     CUDA_CHECK(cudaEventElapsedTime(&fms, P.ev0, P.ev1));
     prof.gpu_x86_lower_ms = fms;
+    be_dump("5low", d_jobs, total_funcs, d_meta, nullptr, d_code_arena);
     {
         uint32_t h_cr[2] = {0, 0};
         CUDA_CHECK(cudaMemcpy(h_cr, d_bumps + 2, sizeof(uint32_t) * 2, cudaMemcpyDeviceToHost));
