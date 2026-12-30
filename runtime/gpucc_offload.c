@@ -196,10 +196,10 @@ static int gemm_impl(int tc, int ta, int tb, long n, long m, long k, double alph
     /* A result of a single element could legally be the same object as a scalar the loop reads
      * (alpha, a bound); with two or more it cannot, and the caller relies on that. */
     if ((double)n * (double)m < 2.0) return GPUCC_RT_BAD_ARGS;
-    if ((double)n * (double)m * (double)k < g_min_work) return GPUCC_RT_SMALL;
     /* rows and row length of each matrix as stored */
     long ar = ta ? k : n, ac = ta ? n : k, br = tb ? m : k, bc = tb ? k : m;
     if (lda < ac || ldb < bc || ldc < m) return GPUCC_RT_BAD_ARGS;
+    if ((double)n * (double)m * (double)k < g_min_work) return GPUCC_RT_SMALL;
     double fa = ((double)(ar - 1) * (double)lda + (double)ac) * (double)es;
     double fb = ((double)(br - 1) * (double)ldb + (double)bc) * (double)es;
     double fc = ((double)(n - 1) * (double)ldc + (double)m) * (double)es;
