@@ -25,6 +25,10 @@ build/arch_d.o: src/arch_d.cu src/common.cuh src/compiler_api.hpp src/gpu_x86_en
 build/main.o: src/main.cu src/common.cuh src/compiler_api.hpp src/host_vfs.hpp | build
 	$(NVCC) -O3 -Xcompiler -O3,-mavx2 --ptxas-options=-O1 -arch=$(GPU_ARCH) -std=c++17 -c $< -o $@
 
+# src/build_parts.cuh (included by common.cuh) only matters to build-hip.sh, which compiles the device
+# code of a unit in several pieces; here every unit is one piece.
+$(OBJS): src/build_parts.cuh
+
 build/gpucc: $(OBJS)
 	$(NVCC) $(NVCC_FLAGS) $(OBJS) -o $@
 

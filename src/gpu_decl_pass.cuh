@@ -10850,6 +10850,9 @@ __device__ inline void run_tu_decl_pass_dev_warp(
     }
 }
 
+#if GPUCC_PARTS & GPUCC_PART_DECL2  // a static kernel has to be left out: see build_parts.cuh
+#define GPUCC_KERNELS_IN GPUCC_PART_DECL2
+#include "build_parts.cuh"
 static __global__ void k_decl_pass(
     TokenStreamSoA ts,
     TuDesc* __restrict__ d_tus,
@@ -10867,3 +10870,4 @@ static __global__ void k_decl_pass(
     d_tu_func_counts[tu] = cnt;
     d_tus[tu].func_count = cnt;
 }
+#endif

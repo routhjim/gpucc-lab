@@ -5,14 +5,22 @@
 #define GPUCC_ARCH_D_ONLY 1
 #include "gpu_func_codegen.cuh"
 #include "gpu_ir.cuh"
+#define GPUCC_KERNELS_IN GPUCC_PART_MISC
+#include "build_parts.cuh"
 #include "gpu_parse_lean.cuh"
+#if GPUCC_PARTS & GPUCC_PART_HOST  // static kernels: see build_parts.cuh
+#define GPUCC_KERNELS_IN GPUCC_PART_HOST
+#include "build_parts.cuh"
 #include "gpu_elf.cuh"
+#endif
 #include "host_asm_emit.hpp"
 #include "host_elf_merge.hpp"
 #include <cub/cub.cuh>
 #include <chrono>
 #include <memory>
 #include <unordered_set>
+#define GPUCC_KERNELS_IN GPUCC_PART_MISC
+#include "build_parts.cuh"
 
 // Note: mark internal kernels uniquely to avoid ODR collisions with arch_abc.cu!
 // Fused Raw-Job Compaction + Per-TU Exact-Range `d_sym_map` Init + BFS Root Seeding!
@@ -262,6 +270,8 @@ __global__ void k_clone_pch_envs(
     }
 }
 
+#define GPUCC_KERNELS_IN GPUCC_PART_DECL
+#include "build_parts.cuh"
 // Multi-Warp Giant-TU Phase 3A Parallel Read-Only Pre-Scanner (GIANT_W=8 warps per giant TU across all 82 SMs!)
 __global__ __launch_bounds__(32, 10) void k_arch_d_decl_prescan_giant(
     TokenStreamSoA ts,
@@ -373,6 +383,8 @@ __global__ __launch_bounds__(32, 7) void k_arch_d_decl_pass(
 
 // Phase 3B-Struct Part 1A (TIER-1 FAST PATH): Ultra-Lean 32-Thread SMEM Parser (REG<=51, STACK=0, 8 blocks/SM = 256 thr/SM!)
 // Captures ~78% of all structs (<=12 simple fields) in ~1.3ms/wave with ZERO warp divergence!
+#define GPUCC_KERNELS_IN GPUCC_PART_DECL2
+#include "build_parts.cuh"
 __global__ __launch_bounds__(32, 8) void k_arch_d_decl_deferred_structs_fast(
     TokenStreamSoA ts,
     DeferredStructDef* __restrict__ d_def_structs,
@@ -897,6 +909,8 @@ __global__ __launch_bounds__(32, 7) void k_arch_d_decl_deferred_inits(
     }
 }
 
+#define GPUCC_KERNELS_IN GPUCC_PART_MISC
+#include "build_parts.cuh"
 __global__ void k_clear_sym_hash_ro(TuEnv* __restrict__ d_envs, uint32_t num_tus) {
     uint32_t tu = blockIdx.x * blockDim.x + threadIdx.x;
     if (tu < num_tus) d_envs[tu].sym_hash_ro = 0u;
@@ -4145,6 +4159,8 @@ __global__ void k_par_local_static_init(
     }
 }
 
+#define GPUCC_KERNELS_IN GPUCC_PART_CG_ASM | GPUCC_PART_CG
+#include "build_parts.cuh"
 template <bool ENABLE_ASM, bool KERNEL_MODEL>
 __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
     TokenStreamSoA ts,
@@ -4510,6 +4526,17 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
     }
 }
 
+// Each of the two code generator variants is compiled in its own device piece (see build_parts.cuh).
+#if GPUCC_PARTS != 0xFFFFFFFFu
+#if GPUCC_PARTS & GPUCC_PART_CG_ASM
+static inline const void* arch_d_part_cg_asm() { return (const void*)k_arch_d_parse_to_ir<true, true>; }
+#endif
+#if GPUCC_PARTS & GPUCC_PART_CG
+static inline const void* arch_d_part_cg() { return (const void*)k_arch_d_parse_to_ir<false, false>; }
+#endif
+#endif
+#define GPUCC_KERNELS_IN GPUCC_PART_MISC
+#include "build_parts.cuh"
 // Kernel D1b: 32-Lane Warp-Parallel Global Post-IR Dead `static inline` Pruning across ALL 82 SMs!
 // Crushes SQLite (2 TUs, 3017 funcs) from 22.84ms -> <0.5ms and FFmpeg from 13.08ms -> ~1.5ms!
 __global__ void k_post_ir_seed(
@@ -4980,6 +5007,7 @@ __global__ void k_mini_gas_pack(
     }
 }
 
+#if GPUCC_PARTS & GPUCC_PART_HOST  // host side, to "#endif // GPUCC_PART_HOST"
 // ============================================================
 // Persistent Grow-on-Demand VRAM Pool across Multi-Wave Builds
 // (Eliminates 32 cudaMalloc + 32 cudaFree calls per wave!)
@@ -6883,6 +6911,7 @@ void gpu_run_backend_arch_d(
     }
     prof.total_code_bytes = code_sum;
 }
+#endif // GPUCC_PART_HOST
 
 // See gpu_frontend_preload().
 __global__ void k_backend_preload() {}
