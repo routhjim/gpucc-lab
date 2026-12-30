@@ -103,12 +103,14 @@ enum CompileFlags : uint32_t {
 //   GPUCC_FUNC_PAD=<0..255>    every function starts this many bytes after an aligned address
 //   GPUCC_LOOP_ALIGN=16|32|64  loop heads (targets of backward jumps) are padded with NOPs to this
 //                              alignment, counted from the aligned address before the function
+//   GPUCC_LOOP_ALIGN=1         "fit": only a loop of at most 64 bytes that would lie across a 64-byte
+//                              boundary is moved to the boundary (use with GPUCC_FUNC_ALIGN=64)
 inline __host__ uint32_t gpucc_place_knobs() {
     static const uint32_t v = []() -> uint32_t {
         auto num = [](const char* n) -> uint32_t { const char* e = getenv(n); return e ? (uint32_t)atoi(e) : 0u; };
         uint32_t fa = num("GPUCC_FUNC_ALIGN"), la = num("GPUCC_LOOP_ALIGN"), pad = num("GPUCC_FUNC_PAD");
         if (fa != 32u && fa != 64u) fa = 0u;
-        if (la != 16u && la != 32u && la != 64u) la = 0u;
+        if (la != 1u && la != 16u && la != 32u && la != 64u) la = 0u;
         if (pad > 255u) pad = 255u;
         return pad | (fa << 8) | (la << 16);
     }();

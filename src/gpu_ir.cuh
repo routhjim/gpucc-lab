@@ -1312,17 +1312,28 @@ __device__ inline void lower_x86_warp(
 
     // GPUCC_LOOP_ALIGN (gpucc_place_knobs; off by default): pad every loop head, i.e. every target of a
     // backward jump, to `la` bytes. The padding depends on the byte position, so lane 0 lowers the whole
-    // function. Until the emit pass overwrites it, ir_pos[i] != 0 marks op i as a loop head.
+    // function. Until the emit pass overwrites it, ir_pos[i] != 0 marks op i as a loop head and is the
+    // number of ops up to and including the nearest backward jump to it.
     const uint32_t la = (place >> 16) & 255u, la_bias = place & 255u;
     if (la) {
-        for (uint32_t i = lane; i < n; i += 32u) ir_pos[i] = 0u;
+        for (uint32_t i = lane; i < n; i += 32u) ir_pos[i] = 0xFFFFFFFFu;
         __syncwarp();
         for (uint32_t i = lane; i < n; i += 32u) {
             uint8_t op = ops[i].op;
-            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i) ir_pos[(uint32_t)ops[i].imm] = 1u;
+            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
         }
         __syncwarp();
+        for (uint32_t i = lane; i < n; i += 32u) if (ir_pos[i] == 0xFFFFFFFFu) ir_pos[i] = 0u;
+        __syncwarp();
     }
+    // Bytes of padding in front of loop head i when the assembler stands at byte `pos`.
+    auto loop_pad = [&](uint32_t i, uint32_t pos) -> uint32_t {
+        uint32_t at = pos + la_bias;
+        if (la != 1u) return (0u - at) & (la - 1u);
+        X64Asm lz{nullptr, 0, 0, nullptr, 0, 0, false};   // "fit": size the loop body
+        for (uint32_t k = i; k < i + ir_pos[i] && lz.pos <= 64u; k++) emit_one_ir_op(ops[k], fm, lz);
+        return (lz.pos <= 64u && (at & 63u) + lz.pos > 64u) ? ((0u - at) & 63u) : 0u;
+    };
 
     // Unified 32-lane Warp-Cooperative Lowering (for n < 128 only lane 0 does work; eliminates 3rd switch copy!)
     uint32_t c_s = 0u, c_e = 0u;
@@ -1337,7 +1348,7 @@ __device__ inline void lower_x86_warp(
     // Pass 1A: Zero-write exact sizing per chunk
     X64Asm sizer{nullptr, 0, 0, nullptr, 0, 0, false};
     for (uint32_t i = c_s; i < c_e; i++) {
-        if (la && ir_pos[i]) sizer.pos += (0u - (sizer.pos + la_bias)) & (la - 1u);
+        if (la && ir_pos[i]) sizer.pos += loop_pad(i, sizer.pos);
         emit_one_ir_op(ops[i], fm, sizer);
     }
     uint32_t my_cb = sizer.pos;
@@ -1372,7 +1383,7 @@ __device__ inline void lower_x86_warp(
     for (uint32_t i = c_s; i < c_e; i++) {
         if (la && ir_pos[i]) {
             // multi-byte NOPs, at most 8 bytes each
-            for (uint32_t k = (0u - (a.pos + la_bias)) & (la - 1u); k != 0u; ) {
+            for (uint32_t k = loop_pad(i, a.pos); k != 0u; ) {
                 uint32_t c = k > 8u ? 8u : k; k -= c;
                 if (c <= 2u) { if (c == 2u) a.emit8(0x66); a.emit8(0x90); continue; }
                 if (c == 6u) { a.emit8(0x66); c = 5u; }
