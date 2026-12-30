@@ -188,6 +188,9 @@ struct X64IrRec {
     }
     // IR_FRAME_KILL marker (no code); it must not take a pending segment prefix
     __device__ __forceinline__ void frame_kill(int32_t below, uint8_t off = 0) {
+#ifdef GPUCC_NO_FRAME_KILL
+        return;
+#endif
         const uint8_t seg = next_seg; next_seg = 0;
         emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below);
         next_seg = seg;
@@ -1073,7 +1076,8 @@ __global__ void k_arch_d_opt_regalloc(
     // (ctl[O2C_BIG_CNT] entries of {ir_off, ir_len, pre_off, ret_use} from ctl[O2C_LIST]) has room.
     uint32_t* __restrict__ d_opt2_ctl = nullptr,
     uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u,
-    uint32_t* __restrict__ d_opt2_slot = nullptr)          // four words per O2Pre record (frame-slot stage), or null
+    uint32_t* __restrict__ d_opt2_slot = nullptr,          // O2S_W words per O2Pre record (frame-slot stage), or null
+    uint32_t* __restrict__ d_opt2_work = nullptr)          // O2S_WORK words per warp of this kernel
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1118,7 +1122,8 @@ __global__ void k_arch_d_opt_regalloc(
                 }
             } else {
                 opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
-                          d_opt2_slot ? d_opt2_slot + 4u * (size_t)pre_off : nullptr, d_meta + jid);
+                          d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + jid,
+                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr);
             }
         }
         GPUCC_REJOIN();
