@@ -31,9 +31,9 @@ B=${BUILD:-build-hip}; mkdir -p $B
 UNITS="frontend arch_abc arch_d main"
 # Device pieces of each unit (names from src/build_parts.cuh). ALL: one piece, the whole file.
 # NONE: the unit has no device code.
-PARTS_frontend="ALL"
+PARTS_frontend="HOST PP_VFS PP_SKEL PP_EXP"
 PARTS_arch_abc="ALL"
-PARTS_arch_d="HOST MISC DECL CG_ASM CG OPT"
+PARTS_arch_d="HOST MISC DECL DECL2 CG_ASM CG OPT"
 PARTS_main="NONE"
 # ROCm clang 22 crashes in code generation for k_pp_expand_misses (src/gpu_preprocess.cuh) at -O2 and
 # -O3: "Post-RA pseudo instruction expansion pass" hits a copy it cannot lower. The AMDGPU load/store
@@ -55,15 +55,27 @@ stale() {
   return 1
 }
 
-# piece <unit> <name> <output> <flags...>: one compiler run, skipped when its output is up to date.
+# piece <unit> <name> <output> <selection> <flags...>: one compiler run, skipped when its output is up
+# to date. <selection> says which side and part of the unit this is.
 piece() {
-  local u=$1 name=$2 out=$3 per=FLAGS_$1; shift 3
+  local u=$1 name=$2 out=$3 per=FLAGS_$1 pre; pre="$CXX $FLAGS ${!per} $4"; shift 4
   # (cc1's own dependency options: the driver's -MMD is ignored for device-only compiles)
-  local cmd="$CXX $FLAGS ${!per} $* -Xclang -dependency-file -Xclang $out.d -Xclang -MT -Xclang $out -c src/$u.cu"
-  case "$force" in *" $u "*|*" $name "*) ;; *) stale $out "$cmd" || return 0 ;; esac
+  local cmd="$pre $* -Xclang -dependency-file -Xclang $out.d -Xclang -MT -Xclang $out -c src/$u.cu"
+  local pp="$pre -E -P src/$u.cu"
+  case "$force" in *" $u "*|*" $name "*) ;; *)
+    stale $out "$cmd" || return 0
+    # An input changed. If this piece's preprocessed source did not (the edit is in code that this
+    # piece leaves out), the old output is still right.
+    if [ -f $out ] && [ "$(cat $out.cmd 2>/dev/null)" = "$cmd" ] && [ "$($pp 2>/dev/null | md5sum)" = "$(cat $out.pp 2>/dev/null)" ]; then
+      touch $out; echo "$name unchanged"; return 0
+    fi ;;
+  esac
   rm -f $out $out.cmd $B/$u.o
+  $pp 2>/dev/null | md5sum > $out.pp.tmp
   if /usr/bin/time -f "$name: %es %MKB" $cmd -o $out.tmp 2> $B/$name.log; then
-    echo "$cmd" > $out.cmd; mv $out.tmp $out
+    # Dated from before the compiler started, so that an edit made while it ran counts as newer.
+    touch -r $out.pp.tmp $out.tmp
+    echo "$cmd" > $out.cmd; mv $out.pp.tmp $out.pp; mv $out.tmp $out
   else
     rm -f $out.tmp
   fi
@@ -78,7 +90,7 @@ unit() {
     [ $p = NONE ] && break
     # -S -Xclang -emit-obj: stop after the compiler proper and keep its relocatable device object
     # (plain -c would also link and bundle it, one image per piece).
-    piece $u $u.$p $B/$u.$p.dev.o --cuda-device-only -S -Xclang -emit-obj $([ $p = ALL ] || echo -DGPUCC_PARTS=GPUCC_PART_$p) &
+    piece $u $u.$p $B/$u.$p.dev.o "--cuda-device-only $([ $p = ALL ] || echo -DGPUCC_PARTS=GPUCC_PART_$p)" -S -Xclang -emit-obj &
     devs="$devs $B/$u.$p.dev.o"
   done
   # The host object is compiled with an empty device image so that it need not wait for the pieces.

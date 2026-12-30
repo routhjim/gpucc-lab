@@ -1,5 +1,6 @@
 #include "compiler_api.hpp"
 #include "gpu_preprocess.cuh"
+#if GPUCC_PARTS & GPUCC_PART_HOST  // host side, lexer and structural index: to the end of the file
 #include "gpu_lexer.cuh"
 #include "gpu_struct_index.cuh"
 
@@ -73,3 +74,4 @@ __global__ void k_frontend_preload() {}
 void gpu_frontend_preload() {
     k_frontend_preload<<<1, 1>>>();
 }
+#endif // GPUCC_PART_HOST

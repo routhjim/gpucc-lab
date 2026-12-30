@@ -5568,6 +5568,8 @@ __device__ __noinline__ void pp_strip_comments_and_splice(
     out_len = o;
 }
 
+#define GPUCC_KERNELS_IN GPUCC_PART_PP_VFS
+#include "build_parts.cuh"
 // ============================================================
 // Pass 0 Kernels (Run ONCE per invocation across entire VFS!)
 // ============================================================
@@ -8740,6 +8742,8 @@ __device__ __noinline__ void pp_commit_p1hdr_ni(
     }
 }
 
+#define GPUCC_KERNELS_IN GPUCC_PART_PP_SKEL
+#include "build_parts.cuh"
 // ============================================================
 // ULTRA-LEAN Pass 1 Fast Kernel (~30KB SASS vs 608KB! ZERO macro-expander bloat!
 // 32-lane Warp-Parallel p1hdr DEF+CHUNK Batch Replay + Dep-Verified IfFbCache!)
@@ -11076,6 +11080,8 @@ __global__ void k_pp_fast_resolve(
     }
 }
 
+#define GPUCC_KERNELS_IN GPUCC_PART_PP_EXP
+#include "build_parts.cuh"
 // Phase 2b: Zero-divergence 1-thread-per-warp TU-Sorted L2-Friendly Macro Expander (<<<min(misses, 984), 1>>>)!
 // Zero __syncthreads() barrier stalls (100% worker utilization!), 64KB L1/SM, 100% pure LDS/STS SMEM s_stk,
 // and TU-grouped d_sorted_cids keeps only ~10 TUs active at once -> bloom + hash_head + macros fit 100% in 6MB L2!
@@ -11563,6 +11569,9 @@ __global__ void k_pp_recheck_dups(
     d_rem_cids[atomicAdd(d_rem_cnt, 1u)] = cid;
 }
 
+#if GPUCC_PARTS & GPUCC_PART_HOST  // host side, to the end of the file
+#define GPUCC_KERNELS_IN GPUCC_PART_HOST
+#include "build_parts.cuh"
 struct GpuPpCache {
     const char* cached_vfs_data = nullptr;
     uint32_t    cached_num_files = 0;
@@ -12667,3 +12676,4 @@ inline void run_gpu_pp_refresh_pch_states(
     CUDA_CHECK(cudaEventElapsedTime(&ms, C.e0, C.e1));
     out_ms = ms;
 }
+#endif // GPUCC_PART_HOST

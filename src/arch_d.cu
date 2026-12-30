@@ -383,6 +383,8 @@ __global__ __launch_bounds__(32, 7) void k_arch_d_decl_pass(
 
 // Phase 3B-Struct Part 1A (TIER-1 FAST PATH): Ultra-Lean 32-Thread SMEM Parser (REG<=51, STACK=0, 8 blocks/SM = 256 thr/SM!)
 // Captures ~78% of all structs (<=12 simple fields) in ~1.3ms/wave with ZERO warp divergence!
+#define GPUCC_KERNELS_IN GPUCC_PART_DECL2
+#include "build_parts.cuh"
 __global__ __launch_bounds__(32, 8) void k_arch_d_decl_deferred_structs_fast(
     TokenStreamSoA ts,
     DeferredStructDef* __restrict__ d_def_structs,
