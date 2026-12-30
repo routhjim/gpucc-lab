@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "build_parts.cuh"
 
 #ifndef GPUCC_REJOIN
 #define GPUCC_REJOIN() ((void)0)  /* only needed on AMD (see hip-compat) */
