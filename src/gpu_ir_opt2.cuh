@@ -718,10 +718,53 @@ __host__ __device__ inline uint32_t o2_dce_chunk(IrOp* ops, const uint32_t* L, u
     return removed;
 }
 
+// Per-op liveness transfer function, cached once per round so the fixed-point sweeps do not
+// re-run the o2_du() switch (32 lanes on 32 different op kinds take every arm of it one after
+// the other). nx: bit 31 = control does not fall through; low 31 bits = 0 (no branch),
+// target + 1, or O2_NX_OUT for a branch that leaves the function.
+struct O2Pre { uint32_t use, def, nx; };
+#define O2_NX_STOP 0x80000000u
+#define O2_NX_OUT  0x7FFFFFFFu
+__host__ __device__ __forceinline__ O2Pre o2_pre(const IrOp& o, const O2Du& du, uint32_t n) {
+    uint32_t nx = (du.prop & O2P_STOP) ? O2_NX_STOP : 0u;
+    if (du.prop & O2P_BRANCH) { const uint32_t t = (uint32_t)o.imm; nx |= (t < n) ? (t + 1u) : O2_NX_OUT; }
+    return O2Pre{du.use, du.def, nx};
+}
+
 // ---- driver: 32 lanes, one function ----
-// L: n words of scratch. Returns nothing; leaves ops untouched when the function is not eligible.
+// L: n words of scratch, P: n O2Pre records of scratch. Returns nothing; leaves ops untouched when the function is not eligible.
 // passes: bit 0 push/pop, bit 1 copy propagation, bit 2 dead code, bit 3 jump-to-next
-__device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t passes) {
+// The driver runs in two settings, selected by the sync policy SY:
+//   O2SyncWarp  - the 32 lanes of one warp, lane = chunk number (opt2_warp)
+//   O2SyncBlock - lane 0 of each of the 32 warps of one 1024-thread block, warp = chunk number
+//                 (k_opt2_big). The passes branch on the op kind, so 32 lanes of one warp on 32
+//                 different ops run one after the other; separate warps really run side by side.
+// Both produce the same result: the chunk boundaries and the order of passes are identical.
+struct O2SyncWarp {
+    __device__ __forceinline__ void sync() { __syncwarp(); }
+    // any() is a synchronisation point as well
+    __device__ __forceinline__ bool any(bool x) { __syncwarp(); return __any_sync(0xFFFFFFFFu, x) != 0; }
+};
+struct O2SyncBlock {
+    uint32_t* f;      // three shared flag words, zero at entry
+    uint32_t  k;      // number of any() calls so far (the same in every thread)
+    bool      first;  // exactly one thread of the block has this set
+    __device__ __forceinline__ void sync() { __syncthreads(); }
+    // Call k sets f[k % 3] before the barrier and reads it after; the flag for call k + 1 is cleared
+    // before the barrier too, when nobody reads or sets it.
+    __device__ __forceinline__ bool any(bool x) {
+        const uint32_t a = k % 3u, b = (k + 1u) % 3u;
+        if (first) f[b] = 0u;
+        if (x) f[a] = 1u;
+        __syncthreads();
+        k++;
+        return f[a] != 0u;
+    }
+};
+
+template <class SY>
+__device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
+                                O2Pre* __restrict__ P, uint32_t passes) {
     if (n < 8u || L == nullptr) return;
     // Small functions stay on few lanes: PUSH..POP regions and basic blocks must not straddle chunks.
     const uint32_t chunk = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5);
@@ -731,63 +774,66 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
     // 0. eligibility + clear
     uint32_t my_bail = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
-        const uint32_t pr = o2_du(ops[i]).prop;
-        if (pr & O2P_BAIL) my_bail = 1u;
-        if (pr & O2P_CALL) ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS;
+        O2Du du = o2_du(ops[i]);
+        if (du.prop & O2P_BAIL) my_bail = 1u;
+        if (du.prop & O2P_CALL) { ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS; du = o2_du(ops[i]); }
+        P[i] = o2_pre(ops[i], du, n);
         L[i] = 0u;
     }
-    __syncwarp();
-    if (__any_sync(0xFFFFFFFFu, my_bail)) return;
+    if (sy.any(my_bail != 0u)) return;
 
     for (int round = 0; round < 4; round++) {
         // 1. liveness: Jacobi over chunks. L only grows, so racy reads of other chunks are safe;
         //    the result is exact once a whole sweep changes nothing.
         if (round > 0) {
-            for (uint32_t i = c_s; i < c_e; i++) L[i] = 0u;
-            __syncwarp();
+            for (uint32_t i = c_s; i < c_e; i++) { P[i] = o2_pre(ops[i], o2_du(ops[i]), n); L[i] = 0u; }
+            sy.sync();
         }
         bool again = true;
         uint32_t iters = 0u;
         while (again && iters < 200u) {
             uint32_t my_ch = 0u;
+            uint32_t nxt = (c_e < n) ? L[c_e] : O2_ALL;   // live-in of the op after i
             for (uint32_t i = c_e; i-- > c_s;) {
-                const O2Du du = o2_du(ops[i]);
-                const uint32_t in = du.use | (o2_live_out(ops, L, n, i, du.prop) & ~du.def);
-                if (in != L[i]) { L[i] = in; my_ch = 1u; }
+                const O2Pre p = P[i];
+                uint32_t out = (p.nx & O2_NX_STOP) ? 0u : nxt;
+                const uint32_t bt = p.nx & O2_NX_OUT;
+                if (bt) out |= (bt == O2_NX_OUT) ? O2_ALL : L[bt - 1u];
+                nxt = p.use | (out & ~p.def);
+                if (nxt != L[i]) { L[i] = nxt; my_ch = 1u; }
             }
-            __syncwarp();
-            again = (__any_sync(0xFFFFFFFFu, my_ch) != 0);
+            again = sy.any(my_ch != 0u);
             iters++;
         }
         if (again) return;   // did not converge: leave the function as it is (everything so far is sound)
 
         if (round <= 1) {
             if (passes & 1u) o2_pushpop_chunk(ops, L, n, c_s, c_e);
-            __syncwarp();
+            sy.sync();
             if (passes & 2u) o2_values_chunk(ops, L, n, c_s, c_e);
-            __syncwarp();
+            sy.sync();
         }
         if (round == 0) {
             if (passes & 2u) {
                 // Constant-folded branches leave stale branch-target marks: rebuild them and run the
                 // value pass again so knowledge is no longer dropped at labels nobody jumps to.
                 for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~1u;
-                __syncwarp();
+                sy.sync();
                 for (uint32_t i = c_s; i < c_e; i++) {
                     if (ops[i].op == IR_JMP || ops[i].op == IR_JCC) {
                         const uint32_t t = (uint32_t)ops[i].imm;
                         if (t < n) ops[t].flags |= 1u;
                     }
                 }
-                __syncwarp();
+                sy.sync();
                 o2_values_chunk(ops, L, n, c_s, c_e);
-                __syncwarp();
+                sy.sync();
             }
             continue;        // liveness is stale now: recompute before the next step
         }
         const uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
-        __syncwarp();
-        if (round >= 2 && !__any_sync(0xFFFFFFFFu, rem != 0u)) break;
+        sy.sync();
+        if (round >= 2 && !sy.any(rem != 0u)) break;
     }
 
     // 5. JMP to the next real op
@@ -801,5 +847,28 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
             }
         }
     }
-    __syncwarp();
+    sy.sync();
+}
+
+__device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
+                                 O2Pre* __restrict__ P, uint32_t passes) {
+    O2SyncWarp sy;
+    opt2_run(sy, lane, ops, n, L, P, passes);
+}
+
+// The functions k_arch_d_opt_regalloc set aside as too long for one warp:
+// d_big[0] = how many, then {ir_off, ir_len} of each. One block per function.
+#define O2_BIG_THREADS 1024
+#define O2_BIG_MIN 2048u         // never set aside a function shorter than this
+#define O2_BIG_CAP 256u          // room in the list; functions beyond it stay in the main kernel
+#define O2_BIG_BATCH_DIV 3480u   // set aside only if the longest function has >= (reserved IR ops) / this
+__global__ void k_opt2_big(const uint32_t* __restrict__ d_big, IrOp* __restrict__ d_ir_arena,
+                           uint32_t* __restrict__ d_opt2_scratch, O2Pre* __restrict__ d_opt2_pre, uint32_t passes) {
+    __shared__ uint32_t s_f[3];
+    if (threadIdx.x & 31u) return;
+    const uint32_t off = d_big[1u + 2u * blockIdx.x], len = d_big[2u + 2u * blockIdx.x];
+    if (threadIdx.x == 0u) { s_f[0] = 0u; s_f[1] = 0u; s_f[2] = 0u; }
+    __syncthreads();
+    O2SyncBlock sy{s_f, 0u, threadIdx.x == 0u};
+    opt2_run(sy, threadIdx.x >> 5, d_ir_arena + off, len, d_opt2_scratch + off, d_opt2_pre + off, passes);
 }

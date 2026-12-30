@@ -6288,17 +6288,48 @@ void gpu_run_backend_arch_d(
         fprintf(stderr, "gpucc WARNING: IR_ARENA_CAP overflow (%u > %u)!\n", ir_used, IR_ARENA_CAP);
         ir_used = IR_ARENA_CAP;
     }
-    uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
+    // The tail of this buffer holds opt2's cached per-op transfer functions (3 words per IR op)
+    // and the list of functions set aside for k_opt2_big.
+    uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>((size_t)ir_used * 4 + 32 + 2 * O2_BIG_CAP + 2);
+    uint32_t* d_opt2_big    = d_ir_to_byte + (size_t)ir_used * 4 + 32;
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
     static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)atoi(e) : 15u; }();
     static const uint32_t s_opt2_lo = []() { const char* e = getenv("GPUCC_OPT2_LO"); return e ? (uint32_t)atoi(e) : 0u; }();
     static const uint32_t s_opt2_hi = []() { const char* e = getenv("GPUCC_OPT2_HI"); return e ? (uint32_t)atoi(e) : 0xFFFFFFFFu; }();
+    // GPUCC_OPT2_BIG: 0 = never use k_opt2_big, 1 (default) = when it pays off, N > 1 = whenever the
+    // longest function has at least N IR ops.
+    static const uint32_t s_opt2_big = []() { const char* e = getenv("GPUCC_OPT2_BIG"); return e ? (uint32_t)atoi(e) : 1u; }();
     CUDA_CHECK(cudaEventRecord(P.ev0));
     if (total_funcs > 0) {
         // d_ir_to_byte doubles as opt2's liveness scratch (one word per IR op) before lowering fills it.
+        uint32_t* d_o2_L = s_opt2 ? d_ir_to_byte : nullptr;
+        O2Pre* d_o2_pre  = (O2Pre*)(d_ir_to_byte + ir_used + 16);
+        // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
+        // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
+        // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
+        // kernel, so it only pays off when the main kernel would otherwise wait for one long
+        // function. That is the case when the longest function is long relative to the whole batch.
+        uint32_t big_min = 0xFFFFFFFFu;
+        if (s_opt2 && s_opt2_big != 0u) {
+            uint32_t n_max = 0;
+            uint32_t* d_n_max = d_opt2_big + 1 + 2 * O2_BIG_CAP;   // behind the list
+            CUDA_CHECK(cudaMemsetAsync(d_opt2_big, 0, sizeof(uint32_t)));
+            CUDA_CHECK(cudaMemsetAsync(d_n_max, 0, sizeof(uint32_t)));
+            k_opt2_max_len<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, d_vals_out, total_funcs, d_n_max);
+            CUDA_CHECK(cudaMemcpy(&n_max, d_n_max, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+            const uint64_t pays_from = (s_opt2_big != 1u) ? (uint64_t)s_opt2_big : (uint64_t)ir_used / O2_BIG_BATCH_DIV;
+            if (n_max >= O2_BIG_MIN && (uint64_t)n_max >= pays_from)
+                big_min = (n_max / 8u > O2_BIG_MIN) ? (n_max / 8u) : O2_BIG_MIN;
+        }
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
-            s_opt2 ? d_ir_to_byte : nullptr, s_opt2, s_opt2_lo, s_opt2_hi);
+            d_o2_L, s_opt2, s_opt2_lo, s_opt2_hi, d_o2_pre, d_opt2_big, big_min, O2_BIG_CAP);
+        if (big_min != 0xFFFFFFFFu) {
+            uint32_t n_big = 0;   // this copy waits for the kernel above
+            CUDA_CHECK(cudaMemcpy(&n_big, d_opt2_big, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+            if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;   // the rest were optimised in the kernel above
+            if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_opt2_big, d_ir_arena, d_o2_L, d_o2_pre, s_opt2);
+        }
     }
     CUDA_CHECK(cudaEventRecord(P.ev1));
     CUDA_CHECK(cudaEventSynchronize(P.ev1));

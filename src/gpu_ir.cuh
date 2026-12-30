@@ -921,6 +921,15 @@ __device__ inline void opt_regalloc_warp(
     }
 }
 
+// Length in IR ops of the longest function of the batch (out must be zero before).
+__global__ void k_opt2_max_len(const IrFuncMeta* __restrict__ d_meta, const uint32_t* __restrict__ d_sorted_job_idx,
+                               uint32_t num_jobs, uint32_t* __restrict__ out) {
+    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= num_jobs) return;
+    const uint32_t len = d_meta[d_sorted_job_idx ? d_sorted_job_idx[i] : i].ir_len;
+    if (len > *out) atomicMax(out, len);
+}
+
 __global__ void k_arch_d_opt_regalloc(
     const FuncJob* __restrict__ d_jobs,
     const uint32_t* __restrict__ d_sorted_job_idx,
@@ -932,7 +941,12 @@ __global__ void k_arch_d_opt_regalloc(
     IrFuncMeta* __restrict__ d_meta,
     OptTraceRec* __restrict__ d_opt_tr = nullptr,
     uint32_t* __restrict__ d_opt2_scratch = nullptr,   // one word per IR op, or null to skip opt2
-    uint32_t opt2_passes = 15u, uint32_t opt2_lo = 0u, uint32_t opt2_hi = 0xFFFFFFFFu)
+    uint32_t opt2_passes = 15u, uint32_t opt2_lo = 0u, uint32_t opt2_hi = 0xFFFFFFFFu,
+    O2Pre* __restrict__ d_opt2_pre = nullptr,             // one O2Pre per IR op (opt2 scratch)
+    // Functions of at least opt2_big_min IR ops are left to k_opt2_big while its list d_opt2_big
+    // (count, then {ir_off, ir_len} pairs) has room for opt2_big_cap entries.
+    uint32_t* __restrict__ d_opt2_big = nullptr,
+    uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u)
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -949,8 +963,18 @@ __global__ void k_arch_d_opt_regalloc(
         opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr);
         __syncwarp();
         if (d_opt2_scratch && ws.opt2_ok && slot >= opt2_lo && slot < opt2_hi) {
-            const uint32_t o2_off = d_meta[jid].ir_off;
-            opt2_warp(lane, d_ir_arena + o2_off, d_meta[jid].ir_len, d_opt2_scratch + o2_off, opt2_passes);
+            const uint32_t o2_off = d_meta[jid].ir_off, o2_len = d_meta[jid].ir_len;
+            // A large function goes to k_opt2_big (one warp per chunk) if there is still room in its list.
+            uint32_t big_k = 0xFFFFFFFFu;
+            if (o2_len >= opt2_big_min) {
+                if (lane == 0u) big_k = atomicAdd(d_opt2_big, 1u);
+                big_k = __shfl_sync(0xFFFFFFFFu, big_k, 0);
+            }
+            if (big_k < opt2_big_cap) {
+                if (lane == 0u) { d_opt2_big[1u + 2u * big_k] = o2_off; d_opt2_big[2u + 2u * big_k] = o2_len; }
+            } else {
+                opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + o2_off, opt2_passes);
+            }
         }
         GPUCC_REJOIN();
     }
