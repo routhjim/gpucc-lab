@@ -99,6 +99,9 @@ enum IrOpcode : uint8_t {
     IR_PROF_INC,
     // ---- loop vectoriser (src/gpu_vec_ops.hpp) ----
     IR_VEX,          // one VEX-encoded vector instruction: r1 = d, r2 = memory base, imm = disp, aux = vec_mk_aux()
+    // Failed test of a 32-bit pointer (docs/ptr32.md): `ud2`, "P32" and the number of register r1, which holds the
+    // pointer, for the message of runtime/gpucc_ptr32.c.
+    IR_UD2_P32,
     // ---- library math in line (try_gen_math_builtin) ----
     IR_SQRTSD, IR_SQRTSS,  // r1 = dst xmm, r2 = src xmm (the upper bits of dst are kept, as for IR_ADDSD)
     // ---- instruction-set extensions of the target (TargetCfg::isa) ----
@@ -151,6 +154,11 @@ __host__ __device__ inline void ir_emit_jtab(E& e, uint8_t ix, uint8_t sc) {
     e.emit8((uint8_t)(0xC0u | ((sc & 7u) << 3) | (ix & 7u)));                 // add ix,sc
     if (ix >= 8) e.emit8(0x41);
     e.emit8(0xFF); e.emit8((uint8_t)(0xE0u | (ix & 7u)));                     // jmp ix
+}
+
+template <class E>
+__host__ __device__ inline void ir_emit_ud2_p32(E& e, uint8_t r) {
+    e.emit8(0x0F); e.emit8(0x0B); e.emit8('P'); e.emit8('3'); e.emit8('2'); e.emit8(r);
 }
 
 struct alignas(16) IrOp {
@@ -483,7 +491,13 @@ struct X64IrRec {
     }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
-    __device__ __forceinline__ void ud2_p32() { emit_ir(IR_UD2, 1); }   // failed test of a 32-bit pointer
+    __device__ __forceinline__ void ud2_p32(uint8_t r) { emit_ir(IR_UD2_P32, r); }
+    // Is the value generated from `from` on just the address of a local (1) or static object (2)?
+    __device__ __forceinline__ uint32_t p32_addr_kind(uint32_t from) const {
+        if (overflow || pos != from + 1u || pos > cap) return 0u;
+        const IrOp& o = ops[from];
+        return (o.op == IR_LEA && o.r2 == RBP) ? 1u : (o.op == IR_LEA_RIP_RELOC || o.op == IR_MOV_RIP_GOT || o.op == IR_MOV_SYM_32S) ? 2u : 0u;
+    }
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
     __device__ __forceinline__ void inline_asm(uint32_t off, uint32_t len) {
         emit_ir(IR_INLINE_ASM, 0, 0, ((uint64_t)len << 32) | (uint64_t)off);
@@ -632,6 +646,13 @@ struct X64IrRec {
     __device__ __forceinline__ void rep_stosb() { emit_ir(IR_REP_STOSB); }
 
     __device__ __forceinline__ void bswap32(uint8_t r) { emit_ir(IR_BSWAP32, r); }
+    // The ops from `at` on decode the 32-bit pointer that the op before them loaded into RAX (p32_decode):
+    // take them back, RAX then holds the stored form.
+    __device__ __forceinline__ bool pop_p32_dec(uint32_t from, uint32_t at) {
+        if (overflow || at <= from || at >= pos || pos > cap || ops[at - 1u].op != IR_MOV_RM32 || ops[at - 1u].r1 != RAX) return false;
+        pos = at;
+        return true;
+    }
     __device__ __forceinline__ void bswap64(uint8_t r) { emit_ir(IR_BSWAP64, r); }
     __device__ __forceinline__ void bsr32(uint8_t d, uint8_t s) { emit_ir(IR_BSR32, d, s); }
     __device__ __forceinline__ void bsr64(uint8_t d, uint8_t s) { emit_ir(IR_BSR64, d, s); }
@@ -1554,7 +1575,8 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_RAW_BYTES:
                 for (uint8_t k = 0; k < o.r1; k++) a.emit8((uint8_t)(o.imm >> (k * 8)));
                 break;
-            case IR_UD2: a.ud2(); if (o.r1) { a.emit8('P'); a.emit8('3'); a.emit8('2'); } break;
+            case IR_UD2: a.ud2(); break;
+            case IR_UD2_P32: ir_emit_ud2_p32(a, o.r1); break;
             case IR_RET: a.ret(); break;
             case IR_LEAVE:
                 if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage): pops instead of `leave`
@@ -1748,7 +1770,7 @@ __device__ inline bool ir_tsel_dead_after(const IrOp* ops, const uint32_t* mark,
         if ((d.prop & (O2P_BAIL | O2P_BRANCH)) || (d.use & x)) return false;
         x &= ~d.def;
         if (!x) return true;
-        if (d.prop & O2P_STOP) return o.op == IR_RET || o.op == IR_UD2;
+        if (d.prop & O2P_STOP) return o.op == IR_RET || o.op == IR_UD2 || o.op == IR_UD2_P32;
     }
     return false;
 }
@@ -1888,7 +1910,7 @@ __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t
             if (q.op != IR_NOP && q.op != IR_FRAME_KILL) last = q.op;
             i++;
         } else {                                            // its end: back to where the source goes on
-            if (last != IR_JMP && last != IR_RET && last != IR_UD2) {
+            if (last != IR_JMP && last != IR_RET && last != IR_UD2 && last != IR_UD2_P32) {
                 const uint32_t at = as.pos;
                 as.jmp_rel32(0);
                 if (write) as.patch_branch(at + 1u, ir_pos[reg_e]);   // (reg_e is outside every region: its place is known)

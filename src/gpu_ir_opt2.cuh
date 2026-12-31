@@ -95,6 +95,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_FRAME_KILL: break;   // a marker for the frame-slot stage: no code, no register effect
         case IR_PROF_INC: d.def = O2_FLAGS; break;   // -fprofile counter: a store to its own static word, never removable
         case IR_UD2: d.prop = O2P_STOP | O2P_STACK; break;
+        case IR_UD2_P32: d.use = g1; d.prop = O2P_STOP | O2P_STACK; break;
         case IR_RET:
             // opt2 records the registers that carry the return value in `aux` (bit 16 = recorded)
             // when the function's return type is known to be void, an integer / pointer, or float / double.
@@ -2736,7 +2737,7 @@ __host__ __device__ inline uint32_t o2s_classify(const IrOp& o, uint32_t i, cons
     }
     // any other op that reads or writes RBP as a plain register
     switch (o.op) {
-        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2:
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2: case IR_UD2_P32:
         case IR_JMP: case IR_JCC: case IR_CLABEL:
             return O2S_NONE;
         case IR_CALL_R64:
@@ -3702,7 +3703,7 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_NEG64: case IR_NOT64: case IR_NEG32: case IR_NOT32:
         case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
         case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_ROL32_I: case IR_ROL64_I:
-        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64:
+        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64: case IR_UD2_P32:
             return 1u;
         case IR_SETCC: return 4u;
         case IR_MOV_RR64: case IR_MOV_RR32:
@@ -3783,7 +3784,7 @@ __host__ __device__ inline uint32_t o2l_frame_fx(const IrOp& o, const O2Du& du, 
         return o2l_cells((int64_t)cd, (int64_t)cs);
     }
     switch (o.op) {
-        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_CALL_R64: case IR_UD2:
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_CALL_R64: case IR_UD2: case IR_UD2_P32:
         case IR_JMP: case IR_JCC: case IR_CLABEL: case IR_FRAME_KILL: case IR_NOP:
             return 0u;
         default: break;

@@ -4666,7 +4666,7 @@ __device__ inline void write_data_scalar(TuEnv& env, uint32_t data_off, uint32_t
 
     // An address is known to fit in 32 bits only when the program runs: a static 32-bit pointer starts
     // as null (or as a constant that fits).
-    if (ty_is_p32(t) && (v.has_reloc || ((uint64_t)v.ival >> 32) != 0ull)) tu_diag(env, TUD_P32_INIT);
+    if (ty_is_p32(t) && (v.has_reloc || ((uint64_t)v.ival >> ((env.fx & FXE_P32OVF) ? 31 : 32)) != 0ull)) tu_diag(env, TUD_P32_INIT);
     if (v.has_reloc && v.addr_tid != 0u && t.kind == TY_PTR && t.base < env.max_types) {
         const TypeRec& to = env.types[t.base]; const TypeRec& at = env.types[v.addr_tid];
         if (to.kind == TY_PTR && at.kind == TY_PTR && (to.size != at.size || ty_p32_conflict(env, t.base, v.addr_tid))) tu_diag(env, TUD_P32_PTR);

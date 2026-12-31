@@ -1,25 +1,42 @@
 # 32-bit pointers inside data structures
 
 A program made of many small linked nodes spends its time waiting for memory. Half of each node is often
-the upper halves of pointers. With a mark on a pointer member, gpucc stores that pointer in 4 bytes:
+the upper halves of pointers. A marked pointer member is stored in 4 bytes:
 
     #include "gpucc_ptr32.h"
     struct node { struct node * GPUCC_PTR32 next; int key; };       /* 8 bytes instead of 16 */
 
-    gpucc -O2 -fptr32 prog.c -o prog
+**State: a mechanism and a test hook.** The compiler is meant to choose the structures itself; that selection is not built
+(last section). A program without marks compiles and links exactly as before: same code, no library, ordinary `malloc`.
 
-`GPUCC_PTR32` is `__attribute__((gpucc_ptr32))` under gpucc and nothing under any other compiler. Nothing
-else in the program changes: `p->next->key`, `p->next = q`, `&p->next`, `p->next++` are written as before.
+`GPUCC_PTR32` is `__attribute__((gpucc_ptr32))` under gpucc and nothing under any other compiler. Include the header
+in every file that uses the mark: it is also what makes the library link and files of different kinds not link.
 
-- **Encoding**: the address itself, in 32 bits. Reading is one 4-byte load (the processor clears the upper
-  half); there is no base and no shift. NULL is 0.
-- **Memory**: the pointed-to objects must lie below 4 GB. `-fptr32` links `libgpucc_ptr32.a`
-  (`runtime/gpucc_ptr32.c`, built by `runtime/build.sh`), which replaces `malloc` and its relatives in that
-  program by an allocator that works below 4 GB and puts no header in front of a block.
-- **Test**: storing a pointer that does not fit stops the program:
-  `gpucc_ptr32: a pointer above 4 GB was stored in a 32-bit pointer (at code address 0x...)`, then
-  `abort()`. `addr2line` or a debugger turns the code address into a function. It is never cut off silently.
-  `-fno-ptr32-check` leaves the test out; a pointer that does not fit is then cut off.
+| option | stored value | reach |
+|---|---|---|
+| `-fptr32=34g`, `-fptr32`, default | below 2^31 the address; from there on address / 16, a window at 32..64 GB | 1.5 GB + 32 GB |
+| `-fptr32=10g` | below 2^31 the address; from there on address / 4, a window at 8..16 GB | 1.5 GB + 8 GB |
+| `-fptr32=4g` | the address | 3.5 GB |
+| `-fno-ptr32` | the mark means nothing: ordinary 64-bit pointers, no library | all |
+
+- **Each address has one stored form**, so equal pointers have equal bits; NULL is 0. Nothing already stored changes when the
+  overflow window comes into use.
+- **Memory**: gpucc links `libgpucc_ptr32_<form>.a` (`runtime/gpucc_ptr32.c`, built by `build-hip.sh`) when an object it links includes
+  the header. The library replaces `malloc` and its relatives for the whole program: the low area first, the window when that is
+  full, no header in front of a block. With another linker driver, name the library; without it there is a link error.
+- **Reading** costs a test of the sign bit and a branch that is not taken while data is in the low area (the shift stands out of line).
+- **Storing** a pointer that has no stored form stops the program with a message that gives the pointer, the code address, the cause (area
+  full, stack, static data, shared library, memory not from `malloc`, middle of a block in the window) and the way out.
+  `-fno-ptr32-check` leaves the test out; the pointer is then silently cut off.
+- **Middle of a block**: in the window only multiples of 16 (`34g`) or 4 (`10g`) can be stored. A structure with a marked pointer is
+  aligned to 4, so with `10g` every pointer to one fits. With `34g` a program that points into arrays of 12-byte nodes, or
+  to a small structure inside another, stops once it uses more than 1.5 GB: of `health`, `bisort` and `mst` only `bisort` goes on.
+- **Files do not mix**: objects compiled for different forms, with `-fno-ptr32`, or by another compiler (all including the
+  header) are refused by gpucc's link step and by the linker itself.
+- **Warnings** when a marked pointer is given the address of a local variable (never fits) or of a static object, string or function
+  (fits only with `-no-pie`).
+- `GPUCC_PTR32_STATS=1` in the environment prints at exit the peak use of both areas and of memory outside them.
+  `GPUCC_PTR32_LOW_MB=<n>` makes the low area n MB (0: none), to test the overflow without using gigabytes.
 
 ## What is defined
 
@@ -50,25 +67,24 @@ Compile errors:
 
 Not seen by the compiler: a static table `T **tab[] = {marked_array, ...}` (three levels) is not refused.
 
-The test is one compare and a branch that is never taken, with `ud2` behind it. It is left out when the value
-was just read from a marked pointer (`p->next = q->next`) and for null.
+The test is left out when the value was just read from a marked pointer (`p->next = q->next`: the stored form is copied)
+and for null.
 
 ## Limits
 
-- 4 GB minus the first 512 MB for everything the marked pointers can reach. Requests over 16 KB that no longer
-  fit are placed above 4 GB (they may be data no marked pointer refers to); smaller ones then get NULL.
-- Pointers to the stack, to memory from `mmap`, and to static data of a position-independent program do not
-  fit. The test finds them when the program runs, not when it is compiled.
-- The allocator has one lock and no per-thread caches. A program that allocates from many threads at once
-  will be slower than with the C library's.
-- Marked structures are laid out differently for code compiled by another compiler. All files that share them
-  must be compiled by gpucc.
+- The reach in the table above. What happens at it: a request over 16 KB is placed elsewhere (it may be data no marked pointer refers
+  to; storing its address in one stops the program), a smaller one gets NULL.
+- Pointers to the stack, to memory from `mmap`, and to static data of a position-independent program do not fit.
+- The allocator has one lock and no per-thread caches. Pairs of malloc and free, ns per pair, glibc against this one: 5.0 and 6.7
+  with one thread, 5.3 and 18 with two, 5.7 and 53 with four, 7.7 and 121 with eight.
 - A structure whose size matters (rounding an address down to a power of two, as `voronoi` does) can break when
   it shrinks. In `voronoi` the integer beside the pointers had to become 32 bits too.
-- Without `gpucc_ptr32.h` (attribute written by hand) and without `-fptr32`, a failed test is a bare illegal
-  instruction. With the header, leaving out `-fptr32` is a link error.
+- With the attribute written by hand, without the header, neither the library nor the mixing check is there: a failed test is then a bare
+  illegal instruction.
 
 ## Measurements
+
+The tables were measured with the plain form (`-fptr32=4g`).
 
 Ryzen 9 8945HX, gcc 16.2.1, 2026-12-31. The Olden programs, chosen because they are linked structures and little else. The
 marked version differs from the original only in the marks (and, in `voronoi`, one `long` made 32 bits). User-mode
@@ -87,7 +103,7 @@ cycles in billions, minimum of 5 runs, one link each; fills of the L1 cache, fil
 | bh | 4.32 | 10.59 | 10.68 | 10.64 | 10.66 | 1.00 | 2.46 | 2.02 -> 2.07 | 53 -> 58 | 0.6 -> 0.9 | 10 -> 9 |
 | power | 1.65 | 4.34 | 4.34 | 4.34 | 4.34 | 1.00 | 2.63 | 0.85 -> 0.85 | 1 -> 1 | 0 | 3 -> 3 |
 
-- "library only": ordinary pointers, linked with `-fptr32`. The allocator without block headers gives most of the gain in `voronoi`
+- "library only": ordinary pointers, linked with the library. The allocator without block headers gives most of the gain in `voronoi`
   and `perimeter`; in the others the smaller pointers do.
 - `em3d`: 3.35 with the test and 5.79 without it, although the function with the hot loop is the same machine code in both. Exchanging
   the object file that builds the graph moves the program from one speed to the other. The cause was not found, so the 3.35 is not
@@ -108,7 +124,19 @@ The two encodings, sources edited by hand (`unsigned` members and casts), same a
 | treeadd | 8.81 | 7.22 | 5.82 | 20.45 | 19.61 | 19.63 |
 | em3d | 3.34 | 3.28 | 3.77 | 5.83 | 5.26 | 5.81 |
 
-## Why the plain form and not a scaled one
+Cost of the overflow forms, user-mode cycles in billions, minimum of 2 runs (outputs all right). The last two columns have the low
+area set to 0 MB, so that all data lies in the window:
+
+| program | 4g | 34g | 10g | 10g, all in the window | 34g, all in the window |
+|---|---:|---:|---:|---:|---:|
+| health | 5.01 | 5.16 | 5.17 | 5.58 | stops |
+| bisort | 6.62 | 6.89 | 6.89 | 7.72 | 7.70 |
+| mst | 3.73 | 3.98 | 3.91 | 5.94 | stops |
+
+Decoding with a branch that is taken in the usual case, instead of one that is not, cost 11% on `health` and 21% on `mst`; a conditional
+move 6 to 11% on all three.
+
+## Why not one scaled form
 
 A scaled form (address divided by 8) reaches 32 GB. It was measured on the same programs, edited by hand, with
 both compilers (second table). Only `treeadd` with gcc is clearly faster with it, `mst` is far slower; it needs a shift for every use,
@@ -116,17 +144,30 @@ and it cannot hold a pointer to anything that is not 8-byte aligned: `health` (l
 `mst` (12-byte nodes) needed extra alignment, which gives part of the gain back. It is worth adding only for a
 program that needs more than 3.5 GB of marked nodes.
 
+## Choosing the structures automatically (not built): what it would find
+
+Rules tried with a script over the syntax trees of whole programs: every use of the structure is in code compiled together; not cast to or from
+another type, not in a union, no static initializer with an address, not passed to an unknown function, no requested packing or alignment;
+allocated on the heap; pointers at least a quarter of it; smaller afterwards. A field whose address is taken keeps 8 bytes.
+
+| program | structures with pointers | taken | taken without having to follow a `void *` | of these defined in a .c file |
+|---|---:|---:|---:|---:|
+| Olden, 10 programs | 32 | 18 | 16 | 0 |
+| zlib | 8 | 0 | 0 | 0 |
+| Lua | 46 | 4 | 0 | 0 |
+| zstd | 45 | 0 | 0 | 0 |
+| mbedTLS | 53 | 2 | 2 | 0 |
+| SQLite and its shell | 225 | 35 | 1 | 1 |
+| xz | 35 | 2 | 0 | 0 |
+| x264 | 55 | 5 | 3 | 2 |
+| Rodinia, C programs (12 of 110 files not parsed) | 26 | 0 | 0 | 0 |
+
+In Olden the rules take the nodes of `bisort`, `em3d`, `health`, `mst`, `perimeter`, `treeadd` and `tsp`, and part of `voronoi`; all are defined in
+headers, so only a compiler that sees the whole program at once can take them. In the other programs nothing that is taken is
+known to be hot; Lua's and SQLite's central structures are unions or are cast between types.
+
 ## Tests
 
-`tests/hip/ptr32.c` (every form), `tests/hip/ptr32.sh` (options, refused uses, the test at run time, link
-error) and `tests/hip/fuzz_ptr32.py` (random structures against gcc with `unsigned` members). All three are part of
+`tests/hip/ptr32.c` (every form of use), `tests/hip/ptr32.sh` (options, overflow, refused uses, warnings, the test at run time and its
+messages, linking) and `tests/hip/fuzz_ptr32.py` (random structures against gcc with `unsigned` members, for each form). All three are part of
 `tests/hip/regress.sh`.
-
-## Finding the members automatically (not built)
-
-The compiler would have to prove, for the whole program, that every pointer stored in a member comes from an allocation it can redirect
-(or from another such member); that the structure is never seen by code it does not compile (library calls, files, `memcpy` with a
-constant size, other compilers); that nobody depends on its size, offsets or on `T **` into it; and that the data stays under
-the limit. That needs whole-program information, which gpucc does not have: it compiles files separately.
-A smaller step is a report: list the structures whose size is mostly pointers, with the size they would have, and leave the mark
-to the programmer. The test on every store then catches a wrong guess while the program runs.

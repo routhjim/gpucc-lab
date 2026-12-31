@@ -173,7 +173,6 @@ struct ExprVal {
 #define FXA_LABEL (IRF_SID_EXACT | IRF_SID_MASK | (IRF_OFF_MAX << IRF_OFF_SHIFT))
 // TuEnv::fx
 #define FXE_RECORD 1u    // the IR recorder writes the facts array
-#define FXE_P32NOCHECK 4u  // -fno-ptr32-check: a pointer stored in a 32-bit pointer is not tested
 #define FXE_TBAA   2u    // type-based facts allowed (off under -fno-strict-aliasing and -mcmodel=kernel)
 
 #ifdef GPUCC_ARCH_D_ONLY
@@ -353,7 +352,8 @@ struct FuncCompilerT {
     int32_t      branch_depth;
     bool         stmt_terminated;
     int32_t      fx_depth;       // F: loops around the code being generated (inlined bodies and split chunks included)
-    bool         p32_safe;       // the next store of a 32-bit pointer needs no check (p32_rhs)
+    uint32_t     p32_dec_at, p32_dec_end;   // the ops of the last p32_decode()
+    uint8_t      p32_safe;       // p32_rhs, for the next store of a 32-bit pointer: 0 = test and encode RAX, 1 = RAX fits as it is, 2 = RAX is the stored form
     uint32_t     fx_noret_at;    // F: IR position behind the last call to a function that does not return (0 = none)
     // F: `volatile`. The type system does not carry the qualifier, so the code generator goes by names
     // and places (k_fx_vol in arch_d.cu): fx_vol is the set of identifiers declared volatile (a Bloom
@@ -1895,7 +1895,7 @@ struct FuncCompilerT {
         a.f_acc(fx);
         if (tk == TY_I64 || tk == TY_U64 || (tk == TY_PTR && env->types[tid].size != 4u)) { if (seg) a.set_next_seg(seg); a.mov_rm64(RAX, base_reg, disp); return; }
         if (tk == TY_I32) { if (seg) a.set_next_seg(seg); a.movsxd_rm(RAX, base_reg, disp); return; }
-        if (tk == TY_U32 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_rm32(RAX, base_reg, disp); return; }   // TY_PTR: a 32-bit pointer
+        if (tk == TY_U32 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_rm32(RAX, base_reg, disp); if (tk == TY_PTR && (env->fx & FXE_P32OVF)) p32_decode(); return; }   // TY_PTR: a 32-bit pointer
         emit_load_slow(tid, base_reg, disp, seg);
         a.f_acc(0u);
     }
@@ -2031,34 +2031,88 @@ struct FuncCompilerT {
     }
 
     // Store the pointer in RAX into a 32-bit pointer object (docs/ptr32.md). RAX keeps the full value: it is
-    // the value of the assignment. A pointer with any of its upper 32 bits set stops the program: `ud2`
-    // followed by a marker that the run-time library (runtime/gpucc_ptr32.c) turns into a message.
+    // the value of the assignment. A pointer that has no 32-bit form stops the program: `ud2` followed by
+    // a marker that the run-time library (runtime/gpucc_ptr32.c) turns into a message.
     // Overwrites RDX and EFLAGS, like a bit-field store.
+    __device__ __forceinline__ uint8_t p32_shift() const { return (env->fx & FXE_P32UNIT4) ? 2u : 4u; }
+    // RAX = the address a stored form in RAX (zero-extended) stands for.
+    __device__ __noinline__ void p32_decode() {
+        a.f_acc(0u);
+        p32_dec_at = a.pos;
+        a.test_rr32(RAX, RAX);
+        const uint32_t j_low = a.jcc_rel32(CC_NS);
+        const uint32_t cold = a.pos;
+        a.shl_i64(RAX, p32_shift());
+        p32_unlikely(j_low, cold);      // out of the way: a branch taken at every load costs far more than one that is not
+        p32_dec_end = a.pos;
+    }
+    __device__ __forceinline__ void p32_put(uint8_t base_reg, int32_t disp, uint8_t seg, uint32_t fx, uint8_t reg) {
+        a.f_acc(fx);
+        if (seg) a.set_next_seg(seg);
+        a.mov_mr32(base_reg, disp, reg);
+        a.f_acc(0u);
+    }
+    __device__ __forceinline__ void p32_unlikely(uint32_t j, uint32_t from) {   // the ops from `from` to here, skipped by j
+        a.patch_branch(j, a.pos);
+        a.f_mark_cold(from, a.pos);
+        a.mark_biased(j);
+        a.mark_cold(j);
+    }
     __device__ __noinline__ void emit_store_p32(uint8_t base_reg, int32_t disp, uint8_t seg, uint32_t fx) {
-        if (!p32_safe && !(env->fx & FXE_P32NOCHECK)) {
-            a.f_acc(0u);
+        const uint8_t how = p32_safe;
+        const bool ovf = (env->fx & FXE_P32OVF) != 0u, test = !(env->fx & FXE_P32NOCHECK);
+        p32_safe = 0;
+        a.f_acc(0u);
+        if (how == 0u && ovf) {
+            // RDX = the stored form: the address below 2^31, else (address >> shift), which must have bit 31 as its highest
+            a.mov_rr64(RDX, RAX);
+            a.shr_i64(RDX, 31);
+            const uint32_t j_low = a.jcc_rel32(CC_E);
+            const uint32_t cold = a.pos;
+            uint32_t j_ok = 0u, j_bad = 0u;
+            if (test) {
+                a.shr_i64(RDX, p32_shift());
+                a.cmp_ri32(RDX, 1);
+                j_bad = a.jcc_rel32(CC_NE);
+                a.mov_rr32(RDX, RAX);
+                a.and_ri32(RDX, (int32_t)((1u << p32_shift()) - 1u));
+                a.cmp_ri32(RDX, 0);
+                j_ok = a.jcc_rel32(CC_E);
+                a.patch_branch(j_bad, a.pos);
+                a.ud2_p32(RAX);
+                a.patch_branch(j_ok, a.pos);
+            }
+            a.mov_rr64(RDX, RAX);
+            a.shr_i64(RDX, p32_shift());
+            p32_put(base_reg, disp, seg, fx, RDX);
+            const uint32_t j_done = a.jmp_rel32();
+            p32_unlikely(j_low, cold);
+            p32_put(base_reg, disp, seg, fx, RAX);
+            a.patch_branch(j_done, a.pos);
+            return;
+        }
+        if (how == 0u && test) {
             a.mov_rr32(RDX, RAX);
             a.cmp_rr64(RDX, RAX);
             const uint32_t j_ok = a.jcc_rel32(CC_E);
             const uint32_t cold = a.pos;
-            a.ud2_p32();
-            a.patch_branch(j_ok, a.pos);
-            a.f_mark_cold(cold, a.pos);
-            a.mark_biased(j_ok);
-            a.mark_cold(j_ok);
+            a.ud2_p32(RAX);
+            p32_unlikely(j_ok, cold);
         }
-        p32_safe = false;
-        a.f_acc(fx);
-        if (seg) a.set_next_seg(seg);
-        a.mov_mr32(base_reg, disp, RAX);
+        p32_put(base_reg, disp, seg, fx, RAX);
+        if (how == 2u) p32_decode();
     }
     // The right-hand side of an assignment to a 32-bit pointer has just been generated, from IR position
     // `from` on. Is it certain to fit (a 32-bit pointer read from memory, or a small constant such as NULL)?
+    // With an overflow window the value read is stored as it was read, and decoded behind the store.
     __device__ __noinline__ void p32_rhs(uint32_t lv_tid, const ExprVal& rhs, uint32_t from) {
         if (!ty_is_p32(env->types[lv_tid])) return;
+        const bool ovf = (env->fx & FXE_P32OVF) != 0u;
         int64_t c = 0;
-        p32_safe = (rhs.is_lval && rhs.bit_width == 0 && ty_is_p32(env->types[rhs.type_id])) ||
-                   (a.try_get_single_imm(from, c) && ((uint64_t)c >> 32) == 0ull);
+        p32_safe = 0;
+        if (a.try_get_single_imm(from, c) && ((uint64_t)c >> (ovf ? 31 : 32)) == 0ull) p32_safe = 1;
+        else if (rhs.is_lval && rhs.bit_width == 0 && ty_is_p32(env->types[rhs.type_id])) p32_safe = !ovf ? 1 : (p32_dec_end == a.pos && a.pop_p32_dec(from, p32_dec_at)) ? 2 : 0;
+        else if (const uint32_t k = a.p32_addr_kind(from)) tu_diag(*env, k == 1u ? TUW_P32_LOCAL : TUW_P32_STATIC);
     }
 
     // Extract bitfield after loading storage unit into RAX
@@ -10730,7 +10784,7 @@ struct FuncCompilerT {
         par_hole_emitted = false;
         num_locals = num_ltypedefs = scope_depth = num_breaks = num_conts = num_cases = 0;
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
-        fx_depth = 0; fx_noret_at = 0u; p32_safe = false; a.f_depth(0);   // F
+        fx_depth = 0; fx_noret_at = 0u; p32_safe = 0; p32_dec_at = p32_dec_end = 0; a.f_depth(0);   // F
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok;
         fx_enter_toks(cur.ts, cur.pos, cur.end);
         sret_rbp_off = rsa_rbp_off = 0;
@@ -11032,7 +11086,7 @@ struct FuncCompilerT {
         cur_inline_id         = 0;
         fn_local_base         = 0;
         branch_depth          = pd.snap_branch_depth;
-        fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; p32_safe = false; a.f_depth(fx_depth);   // F
+        fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; p32_safe = 0; p32_dec_at = p32_dec_end = 0; a.f_depth(fx_depth);   // F
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok && pd.snap_fx_plain != 0u;
         fx_enter_toks(cur.ts, cur.pos, cur.end);
         stmt_terminated       = false;

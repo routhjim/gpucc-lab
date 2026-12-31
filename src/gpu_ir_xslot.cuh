@@ -67,7 +67,7 @@ __host__ __device__ inline void o2x_frame_ref(const IrOp& o, uint32_t i, int32_t
         return;
     }
     switch (o.op) {
-        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2: case IR_JMP: case IR_JCC: case IR_CLABEL: return;
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2: case IR_UD2_P32: case IR_JMP: case IR_JCC: case IR_CLABEL: return;
         default: break;
     }
     if (i < 2u && ((o.op == IR_PUSH && o.r1 == RBP) || (o.op == IR_MOV_RR64 && o.r1 == RBP && o.r2 == RSP))) return;

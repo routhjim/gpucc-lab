@@ -124,6 +124,7 @@ struct CompiledObjResult {
     // Compile errors: (index of the TU in the wave, or UINT32_MAX for the whole wave; message).
     // The objects of the TUs named here are wrong and must not be kept.
     std::vector<std::pair<uint32_t, std::string>> errors;
+    std::vector<std::pair<uint32_t, std::string>> warnings;   // the same, but the objects are good
 };
 
 struct GpuPchContext {

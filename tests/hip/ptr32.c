@@ -1,15 +1,27 @@
 // 32-bit pointers (docs/ptr32.md): every form a marked pointer can be used in. Exit code 0 = right.
-// Build: gpucc -O2 -fptr32 tests/hip/ptr32.c. Other compilers see ordinary pointers (sizes not checked).
+// Build: gpucc tests/hip/ptr32.c. Other compilers and -fno-ptr32 see ordinary pointers (sizes not checked).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
 #include "gpucc_ptr32.h"
-#ifdef __GPUCC__
+#if defined(__GPUCC__) && !defined(__GPUCC_NO_PTR32__)
 #define MARKED 1
 #else
 #define MARKED 0
 #endif
+#if defined(__GPUCC_PTR32_4G__)
+#define TOP (1UL << 32)
+#define UNIT 1
+#elif defined(__GPUCC_PTR32_10G__)
+#define TOP (1UL << 34)
+#define UNIT 4
+#else
+#define TOP (1UL << 36)
+#define UNIT 16
+#endif
+// can p be stored? (in the overflow area only multiples of the unit can)
+#define FITS(p) (!MARKED || (unsigned long)(p) >> 31 == 0 || (unsigned long)(p) % UNIT == 0)
 static int bad;
 #define CK(c) do { if (!(c)) { printf("line %d: %s\n", __LINE__, #c); bad++; } } while (0)
 #define NI __attribute__((noinline))
@@ -78,15 +90,18 @@ int main(void) {
     struct node * GPUCC_PTR32 *link = &h->next; while (*link) link = &(*link)->next; *link = a->slot[0]; CK(len(h) == 101);
 
     // pointers of other kinds, interior pointers, arithmetic, compound assignment, increment
-    struct mix m = {.c = 1}; double *dv = malloc(8 * sizeof *dv); char *str = malloc(16); strcpy(str, "hello");
+    struct mix m = {.c = 1}; double *dv = malloc(8 * sizeof *dv); char *str = malloc(64); strcpy(str, "hello");
     for (int i = 0; i < 8; i++) dv[i] = i * 0.5;
-    m.s = str; m.d = dv; m.full = &m; m.v = str + 2; m.t = -3;
+    m.s = str; m.d = dv; m.full = &m; m.v = FITS(str + 2) ? str + 2 : str; m.t = -3;
+    if (!FITS(str + 1)) { m.s = m.s + 16; CK(m.s == str + 16); m.s -= 16; CK(*m.s == 'h'); m.d += 2; CK(m.d[-1] == 0.5); m.d = dv; m.d += FITS(dv + 1); CK(m.v == str); }
+    else {
     CK(m.s[1] == 'e'); CK(*m.s++ == 'h'); CK(*m.s == 'e'); CK(*++m.s == 'l'); CK(m.s-- == str + 2); CK(*--m.s == 'h');
     m.s += 4; CK(*m.s == 'o'); m.s -= 1; CK(m.s - str == 3); CK(m.d[3] == 1.5); m.d++; CK(*m.d == 0.5); CK(m.d[-1] == 0.0);
     CK(*(char *)m.v == 'l'); CK(m.full == &m); CK(m.t == -3); CK(strlen(m.s) == 2);
+    }
     m.s = 0; CK(!m.s); CK(m.s == NULL); if (m.s) CK(0);
     char *e = (m.s = str); CK(e == str); CK((m.s ? m.s : "x")[0] == 'h');
-    void *vv = m.d; CK(vv == dv + 1); CK((unsigned long)m.d == (unsigned long)(dv + 1));
+    void *vv = m.d; CK(vv == dv + FITS(dv + 1)); CK((unsigned long)m.d == (unsigned long)(dv + FITS(dv + 1)));
 
     // locals and typeof: ordinary pointers, so any address fits
     __typeof__(h->next) loc = (struct node *)&m; CK(sizeof loc == 8); CK((void *)loc == &m);
@@ -101,8 +116,8 @@ int main(void) {
     v = (struct viatd){.b = h}; CK(!v.a && v.b == h);
     struct node *arrl[2] = {h, a->slot[1]}; CK(arrl[1]->key == 11);
     struct node * GPUCC_PTR32 marr[3] = {h, 0, a->slot[2]}; CK(sizeof marr == (MARKED ? 12 : 24)); CK(marr[0] == h && !marr[1] && marr[2]->key == 12);
-    struct outer *o = calloc(2, sizeof *o); o[1].s.in = &o[0].n; o[0].n.key = 42; CK(o[1].s.in->key == 42); o[1].s.in->next = &o[1].n; CK(o[0].n.next == &o[1].n);
-    union un u; u.u = 0; CK(!u.p); u.p = h; CK(u.p == h); if (MARKED) CK(u.u == (unsigned)(unsigned long)h);
+    struct outer *o = calloc(2, sizeof *o); if (FITS(&o[0].n) && FITS(&o[1].n)) { o[1].s.in = &o[0].n; o[0].n.key = 42; CK(o[1].s.in->key == 42); o[1].s.in->next = &o[1].n; CK(o[0].n.next == &o[1].n); }
+    union un u; u.u = 0; CK(!u.p); u.p = h; CK(u.p == h); if (MARKED && !((unsigned long)h >> 31)) CK(u.u == (unsigned)(unsigned long)h);
 
     // chained assignment, conditional, comma, function pointers (code of a non-PIE program or of a PIE one: see below)
     v.a = v.b = a->slot[3]; CK(v.a == v.b && v.a->key == 13);
@@ -117,7 +132,7 @@ int main(void) {
 
     // the allocator: sizes, alignment, realloc, reuse
     for (size_t n = 1; n < 3000000; n = n * 3 / 2 + 1) {
-        unsigned char *p = malloc(n), *q = calloc(n, 1); CK((unsigned long)p % 16 == 0); if (MARKED) CK((unsigned long)p >> 32 == 0);
+        unsigned char *p = malloc(n), *q = calloc(n, 1); CK((unsigned long)p % 16 == 0); if (MARKED) CK((unsigned long)p < TOP);
         memset(p, 0xAB, n); for (size_t i = 0; i < n; i += 1 + n / 50) CK(q[i] == 0); CK(q[n - 1] == 0);
         p = realloc(p, n * 2 + 1); CK(p[0] == 0xAB && p[n - 1] == 0xAB); free(p); memset(q, 1, n); free(q);
     }

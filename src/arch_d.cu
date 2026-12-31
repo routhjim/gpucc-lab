@@ -5675,6 +5675,7 @@ void gpu_build_multi_pch(
         e.tgt             = gpucc_target_cfg_ref();
         e.fx              = cf_tbaa(compile_flags) ? gpucc_fx_knobs() : (gpucc_fx_knobs() & ~FXE_TBAA);
         if (gpucc_p32_nocheck_ref()) e.fx |= FXE_P32NOCHECK;
+        { const GpuccP32Form pf = gpucc_p32_form_ref(); e.fx |= pf == P32_OFF ? FXE_P32OFF : pf == P32_34G ? FXE_P32OVF : pf == P32_10G ? (FXE_P32OVF | FXE_P32UNIT4) : 0u; }
         e.custom_secs     = (CustomSecRec*)out_pch.d_slab_csecs  + (size_t)k * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = (CustomDataItem*)out_pch.d_slab_cdata + (size_t)k * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
         e.asm_text        = (char*)out_pch.d_slab_asmtxt       + (size_t)k * P_ASMTXT;  e.asm_text_cap    = P_ASMTXT;
@@ -5969,6 +5970,7 @@ static bool arch_d_backend_pass(
         e.tgt             = gpucc_target_cfg_ref();
         e.fx              = cf_tbaa(compile_flags) ? gpucc_fx_knobs() : (gpucc_fx_knobs() & ~FXE_TBAA);
         if (gpucc_p32_nocheck_ref()) e.fx |= FXE_P32NOCHECK;
+        { const GpuccP32Form pf = gpucc_p32_form_ref(); e.fx |= pf == P32_OFF ? FXE_P32OFF : pf == P32_34G ? FXE_P32OVF : pf == P32_10G ? (FXE_P32OVF | FXE_P32UNIT4) : 0u; }
         e.custom_secs     = d_all_csecs   + (size_t)t * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = d_all_cdata   + tu_cd_off[t]; e.max_cdata_items = tu_cd_cap[t];
         e.asm_text        = d_all_asm_txt + tu_as_off[t];     e.asm_text_cap    = tu_as_cap[t];
@@ -6172,7 +6174,11 @@ static bool arch_d_backend_pass(
         // Errors are recorded once, by the final check.
         if (!final_check) return 0;
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
-        for (uint32_t t = 0; t < num_tus; t++) tu_diag_text(t, he[t].diag, out.errors);
+        for (uint32_t t = 0; t < num_tus; t++) {
+            tu_diag_text(t, he[t].diag, out.errors);
+            if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
+            if (he[t].diag & TUW_P32_STATIC) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a static object, string or function: it fits only in a program linked with -no-pie"});
+        }
         if (hard) k_clamp_tu_sizes<<<(num_tus + 63u) / 64u, 64>>>(d_envs, num_tus);
         return 0;
     };

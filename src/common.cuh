@@ -311,6 +311,13 @@ __host__ __device__ __forceinline__ bool fxv_has(const uint32_t* b, uint64_t h, 
 // (gpucc_fx_strict(false)) and, in the back end, for -mcmodel=kernel.
 inline __host__ bool& gpucc_fx_strict_ref() { static bool s = true; return s; }
 inline __host__ void gpucc_fx_strict(bool on) { gpucc_fx_strict_ref() = on; }
+// 32-bit pointers, `T * __attribute__((gpucc_ptr32))` (docs/ptr32.md): the forms of the stored value v.
+//   4G        the address
+//   34G, 10G  below 2^31 the address; from there on the address is v << 4 (34G) or v << 2 (10G), which makes an
+//             overflow window [2^35, 2^36) or [2^33, 2^34) in units of 16 or 4 bytes.
+// runtime/gpucc_ptr32.c has the same numbers.
+enum GpuccP32Form : uint8_t { P32_OFF, P32_4G, P32_34G, P32_10G };
+inline __host__ GpuccP32Form& gpucc_p32_form_ref() { static GpuccP32Form f = P32_34G; return f; }
 inline __host__ bool& gpucc_p32_nocheck_ref() { static bool off = false; return off; }   // -fno-ptr32-check (docs/ptr32.md)
 inline __host__ uint32_t gpucc_fx_knobs() {
     static const bool rec = []() { const char* e = getenv("GPUCC_FACTS"); return !(e && e[0] == '0'); }();

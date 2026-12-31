@@ -309,6 +309,8 @@ enum TuDiag : uint32_t {
     TUD_P32_PLACE     = 1u << 17,  // __attribute__((gpucc_ptr32)) not directly after the `*` it marks
     TUD_P32_INIT      = 1u << 18,  // static initializer of a 32-bit pointer that is not a small constant
     TUD_P32_PTR       = 1u << 19,  // pointer to a 32-bit pointer converted to a pointer to an ordinary one, or back
+    TUW_P32_LOCAL     = 1u << 24,  // warning: a 32-bit pointer is given the address of an automatic object
+    TUW_P32_STATIC    = 1u << 25,  // warning: ... of a static object, string or function
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 
@@ -389,9 +391,13 @@ __device__ __forceinline__ uint32_t tu_make_ptr(TuEnv& env, uint32_t base) {
 // `T * __attribute__((gpucc_ptr32))` is a type record of its own: TY_PTR with size and alignment 4. Only
 // objects in memory have it (members, array elements, static objects); the value of such an object is an
 // ordinary pointer: ty_decay() gives its type, emit_load() / emit_store() convert.
+#define FXE_P32NOCHECK 4u  // TuEnv::fx, -fno-ptr32-check: a pointer stored in a 32-bit pointer is not tested
+#define FXE_P32OVF     8u  // TuEnv::fx: the stored value has an overflow window (GpuccP32Form), units of 16 bytes
+#define FXE_P32UNIT4  16u  // TuEnv::fx: units of 4 bytes in the window (-fptr32=10g)
+#define FXE_P32OFF    32u  // TuEnv::fx, -fno-ptr32: the mark means nothing
 __device__ __forceinline__ bool ty_is_p32(const TypeRec& t) { return t.kind == TY_PTR && t.size == 4u; }
 __device__ __noinline__ uint32_t tu_make_p32(TuEnv& env, uint32_t ptr_tid) {
-    if (ptr_tid >= env.max_types || env.types[ptr_tid].kind != TY_PTR) return ptr_tid;
+    if (ptr_tid >= env.max_types || env.types[ptr_tid].kind != TY_PTR || (env.fx & FXE_P32OFF)) return ptr_tid;
     TypeRec t = env.types[ptr_tid];
     t.size = 4; t.align = 4;
     return tu_alloc_type(env, t);

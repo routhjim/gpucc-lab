@@ -366,7 +366,9 @@ tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
 # 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.
 tests/hip/ptr32.sh $G > $W/ptr32.log 2>&1 && ok "ptr32: $(grep -c '^ok' $W/ptr32.log) checks" || { bad ptr32; grep FAIL $W/ptr32.log; }
-python3 tests/hip/fuzz_ptr32.py --seeds 5 $G > $W/fuzz_ptr32.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32.log)" || { bad fuzz_ptr32; head -5 $W/fuzz_ptr32.log; }
+for f in 34g 10g 4g; do
+  python3 tests/hip/fuzz_ptr32.py --form $f --seeds 5 $G > $W/fuzz_ptr32.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32.log) [$f]" || { bad "fuzz_ptr32 [$f]"; head -5 $W/fuzz_ptr32.log; }
+done
 # Loop vectoriser (-fvectorize; its own report: tests/hip/vector/run.sh)
 tests/hip/vector/run.sh $G > $W/vector.log 2>&1 && ok "vectorize: $(grep -c '^ok' $W/vector.log) checks" || { bad vectorize; grep FAIL $W/vector.log; }
 # Target table (docs/target.md). The instruction-set consumers (tests/hip/target_isa.c) give gcc's output
