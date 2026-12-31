@@ -914,9 +914,20 @@ def check_reply(u, f, r, base_get, log):
         fc = u.scratch("fuzz_" + name + ".c")
         open(fc, "w").write(prog)
         n_orig_lines = text.count("\n") + 1
+        # the harness text is C11 with declarations in `for`; an old-style source keeps its inline rules under a newer -std
+        std = ["-std=gnu17", "-fgnu89-inline"] + [x for x in u.std if not x.startswith("-std=")] if any(re.match(r"-std=(gnu|c)(89|90|99)$", x) for x in u.std) else u.std
         for kind, extra in (("san", SAN), ("plain", [])):
             exe = u.scratch("fuzz_" + name + "." + kind)
-            rc, _, err = run([SAN_CC if extra else GCC, "-O1", "-w", "-ffp-contract=off"] + u.std + extra + u.iflags(inp) + [fc] + u.others + ["-o", exe] + u.libs, cwd=u.cwd, env=clean_env())
+            cc = [SAN_CC if extra else GCC, "-O1", "-w", "-ffp-contract=off"]
+            # the program's own `main` may be in one of its other files: rename it there, the harness brings its own
+            objs = []
+            for i, s in enumerate(u.others):
+                o = u.scratch("fuzz_%s.%s.%d.o" % (name, kind, i))
+                rc, _, err = run(cc + u.std + extra + u.iflags(inp) + ["-Dmain=llmrw_unused_other_main", "-c", s, "-o", o], cwd=u.cwd, env=clean_env())
+                if rc != 0:
+                    raise RuntimeError("fuzz harness: %s of the ORIGINAL program does not compile: %s" % (s, err.decode(errors="replace")[-300:]))
+                objs.append(o)
+            rc, _, err = run(cc + std + extra + u.iflags(inp) + [fc] + objs + ["-o", exe] + u.libs, cwd=u.cwd, env=clean_env())
             if rc != 0:
                 return False, "fuzz-spec", "fuzz harness does not compile: " + err.decode(errors="replace")[-500:], info
             env = clean_env(); env["ASAN_OPTIONS"] = "detect_leaks=0"

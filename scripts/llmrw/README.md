@@ -94,6 +94,8 @@ One C file to look at, plus what is needed to build and run the program it belon
    Return value and the whole arena must be bit-identical. If the sanitizer stops in the original
    function, the verdict says the fuzz arguments are outside what the original defines
    (`fuzz-spec`), not that the rewrite is wrong.
+   The program's other files are linked with their `main` renamed, and an old `-std` (gnu89) is raised
+   for the harness text only (`-fgnu89-inline` keeps the source's inline rules).
 
 A rejected reply gets `prompts/<fn>.retryN.txt` (the prompt plus the rejection); up to three
 attempts are read. The number of the accepted attempt is stored.
