@@ -7,7 +7,8 @@ conditional and comma operators, ++ / -- and compound assignment. Every operatio
 the values are small), so any two compilers must print the same."""
 import random, sys
 R = random.Random(int(sys.argv[1])); NF = int(sys.argv[2]) if len(sys.argv) > 2 else 30
-P = print
+def P(l):   # odd seeds: nothing is kept out of line
+    print(l.replace("#define NI __attribute__((noinline))", "#define NI") if int(sys.argv[1]) & 1 else l)
 P("""#include <stdio.h>
 #include <string.h>
 typedef signed char s8; typedef unsigned char u8; typedef short s16; typedef unsigned short u16; typedef int s32; typedef unsigned u32; typedef long s64; typedef unsigned long u64;

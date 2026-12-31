@@ -804,12 +804,9 @@ struct FuncCompilerT {
         for (uint32_t i = 0; i < sc->num_vla_loops; i++) {
             const VlaLoop& v = sc->vla_loops[i];
             max_frame_used = ((max_frame_used + 7) & ~7) + 8;
-            const uint64_t at = (uint64_t)(int64_t)(-max_frame_used);
-            if (v.pre < a.cap) { a.ops[v.pre].op = IR_MOV_MR64; a.ops[v.pre].r1 = RBP; a.ops[v.pre].r2 = RSP; a.ops[v.pre].imm = at; }
-            for (uint32_t k = 0; k < 2u; k++) {
-                const uint32_t q = k ? v.out : v.top;
-                if (q < a.cap) { a.ops[q].op = IR_MOV_RM64; a.ops[q].r1 = RSP; a.ops[q].r2 = RBP; a.ops[q].imm = at; }
-            }
+            a.patch_rsp_save(v.pre, -max_frame_used);
+            a.patch_rsp_restore(v.top, -max_frame_used);
+            a.patch_rsp_restore(v.out, -max_frame_used);
         }
 #endif
     }
@@ -4347,7 +4344,7 @@ struct FuncCompilerT {
             cur.pos++; cur.match(TK_LPAREN);
             // the condition may name locals (types for sizeof, enumerators): evaluate it with them in view
             LocalTypedefTable lt_ce = get_ltabs();
-            int64_t cond = eval_const_expr_lt(cur, *env, &lt_ce, 0);
+            int64_t cond = eval_const_expr_lt(cur, *env, &lt_ce, 0, true);
             cur.match(TK_COMMA);
             ExprVal res{TID_I32, false, 0, 0};
             if (cond) {

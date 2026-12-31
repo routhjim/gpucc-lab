@@ -660,7 +660,7 @@ __device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, con
 }
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
-    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth);
+    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, bool at_parse = false);
 
 // True if the expression in `tc` (whole cursor range) cannot be an integer constant expression because it
 // names an object or function, or uses member access, indexing, a call result, an assignment or a string.
@@ -841,7 +841,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         if (tc.kind() == TK_BUILTIN_CHOOSE_EXPR) {
             tc.pos++;
             if (tc.match(TK_LPAREN)) {
-                int64_t cond = eval_const_expr_lt(tc, env, ltabs, depth + 1);
+                int64_t cond = eval_const_expr_lt(tc, env, ltabs, depth + 1, true);
                 tc.match(TK_COMMA);
                 uint32_t e1_s = tc.pos;
                 int pd = 0, bd = 0;
@@ -1091,6 +1091,7 @@ struct ConstEval {
     const LocalTypedefTable* ltabs = nullptr;
     bool       failed = false;
     uint8_t    last_ct = 0; // 0=I32, 1=U32, 2=I64, 3=U64
+    bool       at_parse = false;   // the condition of __builtin_choose_expr: no variable is constant there, known value or not
 
     __device__ static __forceinline__ uint8_t ce_int_lit_ct(uint64_t uv, uint16_t fl) {
         bool is_u = (fl & TF_UNSIGNED) != 0;
@@ -1329,7 +1330,7 @@ struct ConstEval {
                     int32_t li = ltabs->find_local_var(cur.src, cur.vals[p], cur.src + cur.offs[p], cur.lens[p]);
                     if (li >= 0) {
                         if (ltabs->locals[li].kind == 3 || ltabs->locals[li].kind == 2 ||
-                            (ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
+                            (!at_parse && ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
                         return false;
                     }
                 }
@@ -1602,7 +1603,10 @@ struct ConstEval {
         }
         if (k == TK_BUILTIN_CHOOSE_EXPR) {
             cur.pos++; cur.match(TK_LPAREN);
+            const bool outer_parse = at_parse;
+            at_parse = true;
             int64_t cond = eval_cond();
+            at_parse = outer_parse;
             cur.match(TK_COMMA);
             int64_t v1 = eval_cond(); uint8_t ct1 = last_ct;
             cur.match(TK_COMMA);
@@ -2270,8 +2274,9 @@ struct ConstEval {
 };
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
-    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth) {
+    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, bool at_parse) {
     ConstEval ev{cur, env, depth + 1, ltabs};
+    ev.at_parse = at_parse;
     return ev.eval_cond();
 }
 
