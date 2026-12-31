@@ -666,7 +666,7 @@ __device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, con
 }
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
-    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth);
+    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, bool at_parse = false);
 
 // True if the expression in `tc` (whole cursor range) cannot be an integer constant expression because it
 // names an object or function, or uses member access, indexing, a call result, an assignment or a string.
@@ -710,6 +710,17 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         uint32_t ptid = parse_type_name(tc, env, depth + 1, ltabs);
         if (tc.pos == end_p) return ptid;
         tc.pos = save_p;
+    }
+    // `a, b`: the type of the last one
+    {
+        int nd = 0;
+        for (uint32_t p = tc.pos; p < end_p; p++) {
+            const uint8_t k = __ldg(tc.kinds + p);
+            if (k == TK_LPAREN || k == TK_LBRACE || k == TK_LBRACK) nd++;
+            else if (k == TK_RPAREN || k == TK_RBRACE || k == TK_RBRACK) { if (nd == 0) { end_p = p; break; } nd--; }
+            else if (k == TK_SEMI && nd == 0) { end_p = p; break; }
+            else if (k == TK_COMMA && nd == 0) tc.pos = p + 1u;
+        }
     }
     // Handle top-level ternary `cond ? e1 : e2` (e.g. `COMPAT_FLAGS(msg)` in Linux `net/socket.c` `__put_user`!)
     {
@@ -755,10 +766,83 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
                 if (v2 && !v1) return expr_range_mentions_object(b2, env, ltabs) ? t2 : t1;
                 return t1;
             }
+            if (ty_is_arith(r1) && ty_is_arith(r2)) return ty_usual_arith(env, t1, t2);
             if (r2.size > r1.size) return t2;
-            if (r1.size > r2.size) return t1;
-            if (r2.is_unsigned && !r1.is_unsigned) return t2;
             return t1;
+        }
+    }
+    // Binary operators at the top level: the one that binds least decides, with the types of all its operands.
+    {
+        auto prec_of = [](uint8_t k) -> int {
+            switch (k) {
+                case TK_STAR: case TK_SLASH: case TK_PERCENT: return 10;
+                case TK_PLUS: case TK_MINUS: return 9;
+                case TK_SHL: case TK_SHR: return 8;
+                case TK_LT: case TK_LE: case TK_GT: case TK_GE: return 7;
+                case TK_EQ: case TK_NE: return 6;
+                case TK_AMP: return 5;
+                case TK_CARET: return 4;
+                case TK_PIPE: return 3;
+                case TK_LAND: return 2;
+                case TK_LOR: return 1;
+                default: return (k >= TK_ASSIGN && k <= TK_OR_ASSIGN) ? 0 : -1;
+            }
+        };
+        // Is the operator at p binary: does an operand end in front of it? (A `)` may close a cast.)
+        auto after_operand = [&](uint32_t p) -> bool {
+            if (p == tc.pos) return false;
+            const uint8_t q = __ldg(tc.kinds + p - 1u);
+            if (q == TK_IDENT || q == TK_INT || q == TK_CHAR || q == TK_FLOAT || q == TK_STR || q == TK_RBRACK || q == TK_RBRACE || q == TK_INC || q == TK_DEC) return true;
+            if (q != TK_RPAREN || !tc.ts->d_match) return q == TK_RPAREN;
+            const uint32_t o = __ldg(tc.ts->d_match + p - 1u);
+            if (o == UINT32_MAX || o < tc.pos) return true;
+            const uint8_t b = (o > tc.pos) ? __ldg(tc.kinds + o - 1u) : (uint8_t)TK_EOF;
+            if (b == TK_IDENT || b == TK_SIZEOF || b == TK_ALIGNOF || b == TK_RPAREN || b == TK_RBRACK) return true;
+            TokCursor in{tc.ts, o + 1u, p - 1u, tc.dscr};
+            return !is_type_start(in, env, ltabs);
+        };
+        int low = 99; uint32_t from = tc.pos;
+        for (uint32_t pass = 0u; pass < 2u; pass++) {
+            uint32_t acc = UINT32_MAX;
+            for (uint32_t p = tc.pos; p <= end_p; p++) {
+                const uint8_t k = (p < end_p) ? __ldg(tc.kinds + p) : (uint8_t)TK_EOF;
+                if (p < end_p && (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE)) {
+                    const uint32_t m = tc.ts->d_match ? __ldg(tc.ts->d_match + p) : UINT32_MAX;
+                    if (m != UINT32_MAX && m < end_p) { p = m; continue; }
+                    low = 99; pass = 2u; break;   // (not balanced: leave it to the code below)
+                }
+                const int pr = (p < end_p) ? prec_of(k) : -1;
+                const bool bin = pr >= 0 && after_operand(p);
+                if (pass == 0u) { if (bin && pr < low) low = pr; continue; }
+                if (!(p == end_p || (bin && pr == low))) continue;
+                TokCursor part{tc.ts, from, p, tc.dscr};
+                uint32_t t = resolve_expr_type_id(part, env, ltabs, depth + 1);
+                if (low == 0) return t;                                            // an assignment: the type of its left side
+                if (t == UINT32_MAX || t >= env.max_types) return acc;             // unknown: the first operand has to do
+                t = ty_decay(env, t);
+                if (low == 8) return ty_is_int(env.types[t]) ? ty_int_promote(env, t) : t;   // a shift: the promoted left side
+                if (acc == UINT32_MAX) acc = t;
+                else if (ty_is_arith(env.types[acc]) && ty_is_arith(env.types[t])) acc = ty_usual_arith(env, acc, t);
+                else if (env.types[acc].kind == TY_PTR && env.types[t].kind == TY_PTR) acc = TID_I64;
+                else if (env.types[t].kind == TY_PTR) acc = t;
+                from = p + 1u;
+            }
+            if (pass == 1u) return acc;
+            if (low == 99) break;
+            if (low == 1 || low == 2 || low == 6 || low == 7) return TID_I32;
+        }
+        // no binary operator: a parenthesized expression, sizeof, or a sign, `~` or `!` in front
+        const uint8_t k0 = tc.kind();
+        if (tc.pos < end_p && (k0 == TK_SIZEOF || k0 == TK_ALIGNOF || k0 == TK_BUILTIN_OFFSETOF)) return TID_U64;
+        if (k0 == TK_LPAREN && tc.ts->d_match && __ldg(tc.ts->d_match + tc.pos) == end_p - 1u && tc.kind(1) != TK_LBRACE) {
+            TokCursor in{tc.ts, tc.pos + 1u, end_p - 1u, tc.dscr};
+            if (!is_type_start(in, env, ltabs)) return resolve_expr_type_id(in, env, ltabs, depth + 1);
+        }
+        if (tc.pos < end_p && (k0 == TK_BANG || k0 == TK_MINUS || k0 == TK_PLUS || k0 == TK_TILDE)) {
+            if (k0 == TK_BANG) return TID_I32;
+            TokCursor rest{tc.ts, tc.pos + 1u, end_p, tc.dscr};
+            const uint32_t t = resolve_expr_type_id(rest, env, ltabs, depth + 1);
+            return (t != UINT32_MAX && t < env.max_types && ty_is_int(env.types[t])) ? ty_int_promote(env, t) : t;
         }
     }
     uint8_t uop_stk[16]; // 0 = '*', 1 = '&' (applied right-to-left after postfix!)
@@ -768,7 +852,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         if (tc.kind() == TK_BUILTIN_CHOOSE_EXPR) {
             tc.pos++;
             if (tc.match(TK_LPAREN)) {
-                int64_t cond = eval_const_expr_lt(tc, env, ltabs, depth + 1);
+                int64_t cond = eval_const_expr_lt(tc, env, ltabs, depth + 1, true);
                 tc.match(TK_COMMA);
                 uint32_t e1_s = tc.pos;
                 int pd = 0, bd = 0;
@@ -930,12 +1014,17 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         }
         if (tc.kind() == TK_INT) {
             uint16_t fl = tc.tok_flags();
-            res_tid = (fl & (TF_LONG | TF_LLONG)) ? ((fl & TF_UNSIGNED) ? TID_U64 : TID_I64)
-                                                  : ((fl & TF_UNSIGNED) ? TID_U32 : TID_I32);
+            // (the first type of C11 6.4.4.1p5 that holds the value: 0x80000000 is unsigned, 2147483648 is long)
+            const uint64_t uv = tc.tok_val();
+            const bool u = (fl & TF_UNSIGNED) != 0, hex = (fl & TF_HEX) != 0;
+            const bool wide = (fl & (TF_LONG | TF_LLONG)) != 0 || uv > 0xFFFFFFFFull || (!u && !hex && uv > 0x7FFFFFFFull);
+            if (wide) res_tid = (u || uv > 0x7FFFFFFFFFFFFFFFull) ? TID_U64 : TID_I64;
+            else res_tid = (u || uv > 0x7FFFFFFFull) ? TID_U32 : TID_I32;
             tc.pos++;
             break;
         }
         if (tc.kind() == TK_CHAR) { res_tid = TID_I32; tc.pos++; break; }
+        if (tc.kind() == TK_FLOAT) { res_tid = (tc.tok_flags() & TF_FLOAT32) ? TID_F32 : (tc.tok_flags() & TF_LDOUBLE) ? TID_F80 : TID_F64; tc.pos++; break; }
         if (tc.kind() == TK_STR) {
             uint32_t sz = 1;
             bool is_w = (tc.tok_flags() & TF_WIDE) != 0;
@@ -1013,6 +1102,7 @@ struct ConstEval {
     const LocalTypedefTable* ltabs = nullptr;
     bool       failed = false;
     uint8_t    last_ct = 0; // 0=I32, 1=U32, 2=I64, 3=U64
+    bool       at_parse = false;   // the condition of __builtin_choose_expr: no variable is constant there, known value or not
 
     __device__ static __forceinline__ uint8_t ce_int_lit_ct(uint64_t uv, uint16_t fl) {
         bool is_u = (fl & TF_UNSIGNED) != 0;
@@ -1251,7 +1341,7 @@ struct ConstEval {
                     int32_t li = ltabs->find_local_var(cur.src, cur.vals[p], cur.src + cur.offs[p], cur.lens[p]);
                     if (li >= 0) {
                         if (ltabs->locals[li].kind == 3 || ltabs->locals[li].kind == 2 ||
-                            (ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
+                            (!at_parse && ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
                         return false;
                     }
                 }
@@ -1524,7 +1614,10 @@ struct ConstEval {
         }
         if (k == TK_BUILTIN_CHOOSE_EXPR) {
             cur.pos++; cur.match(TK_LPAREN);
+            const bool outer_parse = at_parse;
+            at_parse = true;
             int64_t cond = eval_cond();
+            at_parse = outer_parse;
             cur.match(TK_COMMA);
             int64_t v1 = eval_cond(); uint8_t ct1 = last_ct;
             cur.match(TK_COMMA);
@@ -2077,6 +2170,22 @@ struct ConstEval {
         cur.pos = p;
     }
 
+    // Type class (last_ct) of the expression [s, e), which is not evaluated; 0 when it is not known.
+    __device__ __noinline__ uint8_t ct_of_range(uint32_t s, uint32_t e) {
+        if (e <= s) return 0;
+        if (e == s + 1u && __ldg(cur.kinds + s) == TK_INT) return ce_int_lit_ct(__ldg(cur.vals + s), __ldg(cur.ts->d_flags + s));
+        if (e == s + 1u && __ldg(cur.kinds + s) == TK_CHAR) return 0;
+        TokCursor r{cur.ts, s, e, cur.dscr};
+        const uint32_t tid = resolve_expr_type_id(r, env, ltabs, 0);
+        if (tid == UINT32_MAX || tid >= env.max_types || !ty_is_int(env.types[tid])) return 0;
+        const TypeRec& t = env.types[ty_int_promote(env, tid)];
+        return (uint8_t)((t.size >= 8u ? 2 : 0) + (t.is_unsigned ? 1 : 0));
+    }
+    // The value of the arm a `?:` selects, in the common type of all its arms
+    __device__ __forceinline__ int64_t ct_common(int64_t v, uint8_t ct, uint8_t other) {
+        last_ct = (other > ct) ? other : ct;
+        return (last_ct == 1) ? (int64_t)(uint32_t)v : v;
+    }
     __device__ int64_t eval_cond() {
         // O(1) fast-path for Linux `const_ilog2(n)`:
         // `(n) < 2 ? 0 : (n) & (1ULL << 63) ? 63 : ... : 1` -> evaluates `n` ONCE + __clzll (~750x faster!)
@@ -2135,17 +2244,12 @@ struct ConstEval {
             }
         }
 
-        int64_t chosen = 0;
-        uint8_t chosen_ct = 0;
-        bool has_chosen = false;
+        uint8_t dead_ct = 0;   // common type class of the arms passed by
         for (int iter = 0; iter < 256; iter++) {
             int64_t c = 0;
             if (!try_fast_eval_int_const(c)) c = eval_prec(1);
             uint8_t cct = last_ct;
-            if (!cur.match(TK_QUEST)) {
-                last_ct = has_chosen ? chosen_ct : cct;
-                return has_chosen ? chosen : c;
-            }
+            if (!cur.match(TK_QUEST)) return ct_common(c, cct, dead_ct);
             if (c) {
                 int64_t t = c;
                 uint8_t tct = cct;
@@ -2155,32 +2259,35 @@ struct ConstEval {
                     tct = last_ct;
                     depth--;
                 }
-                if (!has_chosen) { chosen = t; chosen_ct = tct; has_chosen = true; }
-                if (!cur.match(TK_COLON)) {
-                    last_ct = chosen_ct;
-                    return chosen;
+                if (cur.match(TK_COLON)) {
+                    // Short-circuit: answer is already chosen -> skip remaining dead else/ternary tail in O(1)!
+                    const uint32_t s0 = cur.pos;
+                    skip_ternary_tokens(false);
+                    const uint8_t oct = ct_of_range(s0, cur.pos);
+                    if (oct > dead_ct) dead_ct = oct;
                 }
-                // Short-circuit: answer is already chosen -> skip remaining dead else/ternary tail in O(1)!
-                skip_ternary_tokens(false);
-                last_ct = chosen_ct;
-                return chosen;
+                return ct_common(t, tct, dead_ct);
             } else {
                 // Condition is FALSE -> skip untaken `then` branch without recursive eval!
+                const uint32_t s0 = cur.pos;
                 if (cur.kind() != TK_COLON) skip_ternary_tokens(true);
+                const uint8_t oct = ct_of_range(s0, cur.pos);
+                if (oct > dead_ct) dead_ct = oct;
                 if (!cur.match(TK_COLON)) {
                     last_ct = 0;
                     return 0;
                 }
             }
         }
-        last_ct = chosen_ct;
-        return chosen;
+        last_ct = 0;
+        return 0;
     }
 };
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
-    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth) {
+    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, bool at_parse) {
     ConstEval ev{cur, env, depth + 1, ltabs};
+    ev.at_parse = at_parse;
     return ev.eval_cond();
 }
 

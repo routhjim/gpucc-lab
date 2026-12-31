@@ -181,6 +181,7 @@ static void kernel_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tu
 // ---- loop vectoriser ----
 static int g_vectorize_mode = 0;
 void gpu_frontend_set_vectorize(int mode) { g_vectorize_mode = mode; }
+void gpu_frontend_set_unsigned_char(bool on) { g_lex_unsigned_char = on; }
 
 // Same scheme as offload_rewrite_pp: the preprocessed text comes to the host, every translation unit
 // goes through the loop rewriter (gpu_vec_rewrite.hpp), and the text goes back for the lexer.
