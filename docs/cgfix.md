@@ -90,8 +90,11 @@ The IR itself does not change and still means the same read in order; every pass
 emitters ignore the mark. The GPU lowering places a marked region behind the rest of the function,
 inverts the conditional jump (or drops the unconditional one) and ends the region with a jump back.
 This is a layout permutation, correct for any region; a pass that retargets the jump leaves `aux`
-behind, and the mark is void. A function with marks is lowered by one lane, like one with aligned
-loop heads.
+behind, and the mark is void. A function with marks is lowered by one lane (`ir_cold_walk`), and its
+loop heads are not padded (`GPUCC_LOOP_ALIGN`, profile alignment): the two would have to share one
+walk. The walk is a function of its own on assemblers of its own on purpose: handing the kernel's
+assembler objects to anything out of line keeps them in memory and made the whole stage 2.7 times
+slower.
 
 Not for the kernel model yet (untested there), not in the chunks of a function compiled in
 parallel, not for `else if` chains after the first `if`, and not for `?:`, loops or `&&` chains.
