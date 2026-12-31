@@ -1,0 +1,264 @@
+[
+ {
+  "fn": "quickscan",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "unguarded-fact",
+  "kinds": [
+   "shorten-chain",
+   "idiom"
+  ],
+  "msg": "fact needed for correctness is not covered by a guard or by a check in the code: The shell runs in the initial C locale, so isspace is exactly space, tab, newline, vertical tab, form feed, and carriage return.",
+  "info": {
+   "seconds": 0
+  },
+  "reply": "55cb56888e70cf5a"
+ },
+ {
+  "fn": "quickscan",
+  "attempt": 2,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "hoist",
+   "shorten-chain"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "quickscan"
+   ],
+   "lines": [
+    78,
+    81
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "join: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 2503776861,
+     "instr": 6668970616,
+     "misses": 875688
+    },
+    "new": {
+     "cycles": 2398088562,
+     "instr": 6602178071,
+     "misses": 918437,
+     "ratios": [
+      0.9505,
+      0.9688
+     ]
+    },
+    "old3": {
+     "cycles": 1623161571,
+     "instr": 4528925275,
+     "misses": 1142060
+    },
+    "new3": {
+     "cycles": 1614719514,
+     "instr": 4526525295,
+     "misses": 1149271,
+     "ratios": [
+      0.9929,
+      1.0055
+     ]
+    }
+   },
+   "gain": 0.042211548739127025,
+   "gain3": 0.00520099609972835,
+   "measured": "the program takes -4.2% cycles (2504 -> 2398 million), -1.0% instructions, wrong branch guesses 0.88 -> 0.92 million; gcc -O3 on the same rewrite: -0.5% cycles, -0.1% instructions, wrong guesses 1.14 -> 1.15 million",
+   "seconds": 32
+  },
+  "reply": "5c4ab08001712d7e"
+ },
+ {
+  "fn": "sqlite3DbMallocRawNN",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "The lookaside pops wait on the pBuf->pNext load and dependent db-field store, while the fallback waits on allocator/OOM calls; wrong guesses total only 0.01M, and even eliminating all 39M cycles here cannot meet the required 74M-cycle saving.",
+  "reply": "6900369a3badbb77"
+ },
+ {
+  "fn": "sqlite3Insert",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "The marked `bUseSeek` branches have negligible mispredict cost; time goes into the VDBE-building calls, especially `sqlite3VdbeAddOp3`, and dependent pointer loads rather than a removable wait at the marked lines.",
+  "reply": "7610104f0d8cb92d"
+ },
+ {
+  "fn": "sqlite3RunParser",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "shorten-chain"
+  ],
+  "msg": "correct on every input, but not faster: the program takes +0.2% cycles (2524 -> 2530 million), +0.2% instructions, wrong branch guesses 0.89 -> 1.03 million; at least -3% cycles are needed",
+  "info": {
+   "functions": [
+    "sqlite3RunParser"
+   ],
+   "lines": [
+    155,
+    155
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "join: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 2524018896,
+     "instr": 6668970589,
+     "misses": 890800
+    },
+    "new": {
+     "cycles": 2530106232,
+     "instr": 6680099519,
+     "misses": 1032978,
+     "ratios": [
+      0.9725,
+      1.0257
+     ]
+    },
+    "old3": {
+     "cycles": 1691490828,
+     "instr": 4528925249,
+     "misses": 1152745
+    },
+    "new3": {
+     "cycles": 1624509544,
+     "instr": 4575427738,
+     "misses": 546716,
+     "ratios": [
+      0.9416,
+      0.9874
+     ]
+    }
+   },
+   "gain": -0.002411763243788334,
+   "gain3": 0.03959896376097882,
+   "measured": "the program takes +0.2% cycles (2524 -> 2530 million), +0.2% instructions, wrong branch guesses 0.89 -> 1.03 million; gcc -O3 on the same rewrite: -4.0% cycles, +1.0% instructions, wrong guesses 1.15 -> 0.55 million",
+   "seconds": 86
+  },
+  "reply": "95745bd73da2b37a"
+ },
+ {
+  "fn": "sqlite3RunParser",
+  "attempt": 2,
+  "result": "rejected",
+  "check": "parse",
+  "kinds": [
+   "shorten-chain"
+  ],
+  "msg": "patch for `sqlite3Parser`: the old text of a hunk occurs 0 times in the function (must be exactly once): Parse *pParse=yypParser->pParse;",
+  "info": {
+   "seconds": 1
+  },
+  "reply": "63418fe696fe5e76"
+ },
+ {
+  "fn": "sqlite3RunParser",
+  "attempt": 3,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "shorten-chain",
+   "specialise"
+  ],
+  "msg": "correct on every input, but not faster: the program takes -0.5% cycles (2504 -> 2492 million), +0.2% instructions, wrong branch guesses 0.83 -> 1.02 million; at least -3% cycles are needed",
+  "info": {
+   "functions": [
+    "sqlite3RunParser"
+   ],
+   "lines": [
+    155,
+    159
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "join: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 2504101874,
+     "instr": 6668970575,
+     "misses": 827804
+    },
+    "new": {
+     "cycles": 2491555462,
+     "instr": 6680099484,
+     "misses": 1019903,
+     "ratios": [
+      0.9777,
+      1.0094
+     ]
+    },
+    "old3": {
+     "cycles": 1644916356,
+     "instr": 4528925275,
+     "misses": 1147295
+    },
+    "new3": {
+     "cycles": 1587495478,
+     "instr": 4575427744,
+     "misses": 542022,
+     "ratios": [
+      0.9549,
+      0.9663
+     ]
+    }
+   },
+   "gain": 0.0050103440799549315,
+   "gain3": 0.03490808380046284,
+   "measured": "the program takes -0.5% cycles (2504 -> 2492 million), +0.2% instructions, wrong branch guesses 0.83 -> 1.02 million; gcc -O3 on the same rewrite: -3.5% cycles, +1.0% instructions, wrong guesses 1.15 -> 0.54 million",
+   "seconds": 76
+  },
+  "reply": "c863b31a94e87c34"
+ },
+ {
+  "fn": "sqlite3_complete",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "parse",
+  "kinds": [],
+  "msg": "no `verdict:` line",
+  "info": {},
+  "reply": "15ec70646dfd0aa2"
+ },
+ {
+  "fn": "sqlite3_complete",
+  "attempt": 2,
+  "result": "rejected",
+  "check": "parse",
+  "kinds": [],
+  "msg": "no `verdict:` line",
+  "info": {},
+  "reply": "15ec70646dfd0aa2"
+ },
+ {
+  "fn": "sqlite3_complete",
+  "attempt": 3,
+  "result": "rejected",
+  "check": "parse",
+  "kinds": [],
+  "msg": "patch: a hunk before the first `@@ <function>` line",
+  "info": {},
+  "reply": "bf6cda90faa9f4f1"
+ }
+]

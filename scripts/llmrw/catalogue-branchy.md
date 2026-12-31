@@ -1,159 +1,137 @@
-# Task: rewrite one hot C function so that a simple compiler executes fewer instructions
+# Task: make one hot C function take less time
 
-A C compiler (gpucc) is fast at compiling and weak at optimising. Below is one function that is
-hot in a benchmark, the types and helpers it uses, and what the compiler makes of it. Rewrite the
-function at source level into an **equivalent** one that this compiler turns into fewer executed
-instructions, or say that no such rewrite exists.
+You get ONE function of a real program, with marks at the lines where the time goes and at the branches
+that the processor guesses wrong. Write an **equivalent** function that takes fewer cycles on an
+AMD Zen 4 processor, or answer `verdict: none`.
 
-You are doing by hand what an optimising compiler does with alias analysis, inlining heuristics
-and reasoning across basic blocks. Your answer is checked by machine: the program is rebuilt with
-your function and run against the original on several inputs, including adversarial ones (empty,
-tiny, incompressible, damaged), with two compilers and under address and undefined-behaviour
-sanitizers; where you give a `fuzz:` line the function is also called alone with random arguments,
-**including pointer arguments that overlap each other**. Then executed instructions are counted.
-Accepted means: identical behaviour everywhere, and at least 0.5% fewer executed instructions of
-the whole program on its benchmark input, no input slower by more than 0.5%. A correct rewrite
-that does not reach that is recorded as "no gain".
+What counts: (1) identical results for every input; (2) the cycles of the whole program, measured.
+Executing fewer instructions is not the goal: five more simple instructions that remove one wrong
+branch guess are a good trade.
+
+## What costs time on this processor
+
+| event | cost in cycles |
+|---|---|
+| a branch guessed wrong | 13 or more, and all work begun behind it is lost |
+| a branch guessed right | almost nothing: a loop exit after many rounds, an error check that never fires |
+| a load whose address comes from another load (`p = p->next`, `tab[tab2[i]]`) | 4 to 5 each, one after the other; far more when the data is not in the cache |
+| a value written to memory and read back at once (a struct field updated in a loop) | 4 to 7 per step, and the steps must wait for each other |
+| simple arithmetic, compare, shift, conditional select | 1, and four or more run side by side **if none needs the result of another** |
+| multiply 3; division 10 to 18 | |
+
+So a loop is slow when its branches depend on the data, or when each step waits for the step before
+it. It is not slow because it has many independent instructions.
+
+## The moves (name the ones you use in `kinds:`)
+
+- `branch-free`: a data-dependent two-way choice becomes arithmetic or a select. `x = c ? a : b;` with
+  plain variables or constants on both sides, and `if (c) x = y;` alone, are compiled without a branch.
+  An `if` with a store, a call or a memory read in an arm stays a branch: read both values into locals
+  first (only if both reads are always allowed), select, then store once.
+  Only for branches marked with many wrong guesses. A branch that is guessed right is *faster* than a select.
+- `table`: a chain of compares or a `switch` on a small value becomes a look-up in a `static const` table.
+- `test-order`: the case that happens most often is tested first; a cheap test that decides almost
+  always goes in front of an expensive one.
+- `merge-tests`: several tests that are rarely true become one: `if ((a | b | c) != 0)`, a range test
+  `(unsigned)(x - lo) < n`, one compare of 4 or 8 bytes (`memcpy` into a `uint32_t` / `uint64_t`)
+  instead of byte by byte, a limit checked once for several steps instead of at every step.
+- `shorten-chain`: work that each step waits for is made shorter: the next address is computed or
+  loaded before the work of this step, a sum is split in two, a value is kept instead of recomputed.
+- `scalar-cache`: a field `s->x` updated in every step of a loop lives in a local during the loop and is
+  written back at every way out and before every call that could see it.
+- `specialise`: a copy of a helper or of the loop for a constant argument or for a condition that does not
+  change in the loop, so that the test inside disappears.
+- `outline-cold`, `idiom`, `hoist`: a rare long path moved into its own function; a hand-written loop
+  replaced by `memcpy`, `memset`, `__builtin_ctzll`, `__builtin_bswap32`; an unchanging computation moved out of a loop.
+
+## What the compiler already does by itself (do NOT hand this in: it gains nothing)
+
+It keeps a value it has just loaded or stored instead of loading it again, when nothing in between can change
+it. It inlines small `static` helpers. It turns `*p++` walks into indexed ones. It folds constants, additions
+and shifts into addresses, recognises byte-order loads and rotates, and turns `s->n += x` into one instruction. It
+turns division by a constant into multiplication or shifts. It makes vector code of simple counted loops over arrays.
+It turns `if (c) x = y;` and `c ? a : b` on plain values into selects.
+
+What it does NOT do: change the order of tests, join tests, see that an `if` in a loop always goes the same way,
+copy a function or a loop for a special case, copy the code behind an `if / else` into both arms, or
+keep a struct field in a register across a store through another pointer.
+
+## Procedure
+
+1. Read the marks. Take the one or two lines with the most wrong guesses or the most time. Everything else is
+   irrelevant: a change where there is no mark cannot be measured.
+2. For a wrongly guessed branch: what does it depend on? If each arm only computes values: `branch-free` or `table`.
+   If an arm does real work: can a cheaper test or another order decide earlier? If neither: leave it.
+3. For a slow line without wrong guesses: which earlier result does it wait for? Can the wait start earlier or go away?
+4. Check equivalence with the rules below. One careful change is better than five.
+5. If the marked lines are already as short as they can be, answer `none` and say what they wait for.
 
 ## Rules
 
-1. Same observable behaviour for every input the original defines: same return value, same values
-   in every object that is read later (by this function, by a callee, by the caller, after an
-   early return, after a `goto`), same calls in the same order with the same arguments. Do not
-   change the function's name, parameters or return type.
-2. Assume nothing the code does not guarantee. In particular:
-   - **A store through a pointer may change any object whose address could be that pointer.** A
-     store through `unsigned char *` may legally change *any* object, including the fields of the
-     struct you are caching. Do **not** argue from the types of two pointers alone. A value may be
-     kept in a local across a store only if (a) the stored-to object is a local of this function
-     whose address does not escape, or (b) both addresses are derived, inside this function, from
-     the same base with different constant offsets, or (c) a run-time test you write establishes
-     it: either an `if` inside the function (`covered: inline-check`), or a `guard:` line
-     (`covered: guard`), for which the tool emits `if (guard) <your function> else <the
-     original>`. In a guard, `DISJOINT(p, n, q, k)` is true when the `n` elements at `p` and the
-     `k` elements at `q` share no byte. A guard may use the parameters only (`s->window` is fine
-     when `s` is a parameter) and must be cheap: it runs on every call.
-   - **A call may read or write anything reachable from its arguments and from globals.** Before
-     a call that could observe a cached value, write it back; after a call that could change it,
-     load it again. A helper whose body you can see in the prompt may be reasoned about; a
-     function whose body you cannot see may do anything.
-   - A value cached in a local must be written back on **every** way out: each `return`, each
-     `goto` or `break` that leaves the region, the fall-through.
-   - A specialised copy may be used only at call sites where the argument is that constant by
-     the text of the code (a literal, an enumerator, a `const` local initialised with one), not
-     where it "always is in practice".
-   - No new undefined behaviour: no signed overflow the original did not have, no shift by a
-     negative or too large count, no read before a bounds check that the original did after it,
-     no load that the original would not have executed (a hoisted load must be one the original
-     executes on every path through the region, or be guarded).
-3. Change only this function. You may add new `static` functions and file-scope `static const`
-   tables (they are placed before the function), and, with an `also:` line, redefine other
-   functions **of the same file** (needed when a call site in another function must change).
-   Types, macros, headers and other files stay as they are.
-4. Keep it small. Every changed line is a line the checks have to cover.
-
-## What this compiler does and does not do (measured on its output)
-
-- **It remembers nothing about memory.** Every `p->f`, `*p`, `a[i]` and every global is loaded
-  each time the text reads it and stored each time the text assigns it, also inside a loop in
-  which nothing else touches memory; `s->n += 1; if (s->n > k)` is load, add, store, load,
-  compare. The address of a global or `static` table is computed again at each use, and a global
-  scalar read in a loop is read in every iteration. Locals whose address is not taken live in
-  registers (about a dozen at once; the rest in the stack frame).
-- **Inlining**: small `static` functions and `static inline` helpers are inlined (a token budget
-  per callee and per caller; a helper containing a loop is not inlined). What is not inlined is
-  called with all arguments evaluated; a constant argument is then **not** propagated into the
-  callee, and `if (mode == CONST)` inside it is tested at run time on every call. The prompt
-  lists the calls that were left in the function.
-- **`__attribute__((noinline))` is ignored** for small statics (they are inlined anyway), and a
-  large static is kept out of line because of its size, not because of the attribute.
-  `__builtin_expect` is accepted and has no effect; code is laid out in source order. So moving
-  a rare path into a separate function only pays when that function is too big to be inlined, or
-  when it removes work from the common path (spills, saved registers, a long jump).
-- **Conditions**: `a < b ? a : b` and one-armed `if (c) x = y;` with simple operands become
-  conditional moves; `v < 0 ? -v : v`, nested `?:`, and `if / else` chains become branches.
-  `abs()`, `labs()` are inlined without a branch. `c += (a >= lo) & (a < hi)` is branch-free;
-  `if (a >= lo && a < hi) c++` branches on the first comparison.
-- **Arithmetic**: a rotate by a constant written `(x << k) | (x >> (32 - k))` becomes one `rol`;
-  by a variable count it stays two shifts. A byte swap written with shifts and masks, and a
-  big- or little-endian load written byte by byte, stay 12 to 15 instructions; `memcpy` of 2, 4
-  or 8 bytes into a local is one load, `__builtin_bswap32/64` is one instruction. Division and
-  remainder by a constant are a real `idiv`/`div` (slow, but only a few instructions; the count
-  of executed instructions barely changes when you replace them by shifts, the time does).
-- **Loops**: a byte-copy or byte-fill loop is compiled as written, one byte per iteration
-  (`memcpy`/`memset`/`memchr`/`memcmp` calls go to libc, which is far faster for more than a few
-  bytes and slower for 1 to 3). `*d++ = *s++` costs more than `d[i] = s[i]`. A loop-invariant
-  load is **not** hoisted: `for (i = 0; i < q->n; i++) s += q->d[i];` loads `q->n` and `q->d` in
-  every iteration, even though the loop stores nothing.
-- **Division**: also `x / 8` and `x % 8` on `unsigned` are a `div` instruction (20 to 40 cycles);
-  written as `x >> 3` and `x & 7` they are one cheap instruction each. Only the unsigned forms
-  are equivalent as they stand; a signed `x / 8` needs the rounding fix-up.
-
-## The rewrite kinds (name the ones you use in `kinds:`)
-
-- `scalar-cache`: a struct field, global or `*p` that is read and written repeatedly is copied
-  into a local at entry (or around a loop), used from the local, and written back at every exit
-  and before every call that could observe it. State why nothing in between can change or
-  observe it (rule 2), or guard it.
-- `specialise`: a function called with constant arguments gets a copy with the constants folded
-  and the dead branches removed; the call sites with those constants call the copy.
-- `outline-cold`: error handling or a rare case inside a hot loop moves into a separate
-  `static` function, so that the hot path keeps more values in registers and stays short.
-- `branch-free`: counts, min/max/clamp/abs/select, sign tricks, a compare chain replaced by a
-  table lookup when the domain is small.
-- `idiom`: a hand-written loop or expression replaced by what the compiler or libc does well
-  (`memcpy`, `memset`, `memchr`, `memcmp`, a rotate, `__builtin_bswap`, a fixed-size `memcpy`
-  load), pointer walking replaced by indexing.
-- `hoist`: an invariant load or address computation moved out of a loop in which the compiler
-  cannot prove it invariant (pointer stores or calls in the loop), with the argument or a guard.
+1. Same return value, same values in every object that is read later, same calls in the same order with the same
+   arguments. The function keeps its name, parameters and return type.
+2. A store through a pointer may change any object that the pointer could point to; a store through a `char *` any object at
+   all. A call may change anything that is not a local. Do not argue "in practice they never overlap": test it in the code
+   (`covered: inline-check`) or give a `guard:`.
+3. A value kept in a local is written back on **every** way out: each `return`, `goto`, `break`, and before a call that can see it.
+4. No read that the original would not have done, unless it is certainly inside the same object. No signed overflow, no
+   shift by the width or more, no use of an uninitialised value.
+5. You may add `static` helpers and `static const` tables, and change other functions of the same file with an `also:` line. Types,
+   macros and headers stay as they are.
 
 ## Reply format
 
-Plain text, exactly these keys, one per line, then the code:
-
     function: <name>
-    verdict: rewrite            (or: none, when no correct rewrite would help)
-    kinds: <comma-separated, from the six names above>
-    also: <other functions of the same file that you redefine>      (optional)
-    guard: <C condition over the parameters>                         (zero or more lines; not with `also:`)
-    fact: <claim> | needed: yes|no | covered: guard|inline-check|none      (zero or more lines)
-    fuzz: <how to call the function alone with random arguments, see below>     (optional)
-    note: <one line of explanation>                                  (zero or more lines)
-    code:
-    <new static helpers and tables, then the complete definition of every function you change;
-     the function named in `function:` comes last>
-
-For a long function you may send a patch instead of `code:`:
-
+    verdict: rewrite            (or: none)
+    kinds: <comma-separated, from the names above>
+    also: <other functions of the same file that you change>        (optional)
+    guard: <C condition over the parameters; otherwise the original runs>   (optional; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check    (only for something the code itself does not guarantee)
+    note: <one line: which marked line gets faster, and why>
     patch:
     @@ new
     <<<<
     ====
-    <text of new static helpers and tables>
+    <new static helpers and tables, if any; otherwise leave out this block>
     >>>>
     @@ <function name>
     <<<<
-    <lines of the function exactly as written, enough of them to occur only once in it>
+    <lines copied exactly from the function as written, enough of them to occur only once in it, without the /*@ @*/ marks>
     ====
     <their replacement>
     >>>>
 
-(any number of hunks per function, any number of `@@` blocks for the functions named in
-`function:` and `also:`).
+Any number of `<<<< ==== >>>>` blocks may follow one `@@` line. A short function may be given whole instead: `code:` in place of
+`patch:`, then new helpers, then the complete function. `kinds:` is one line; every `fact` is one line.
 
-`fact` lines: every assumption about memory or values that the rewrite relies on and that the
-text of the function (plus the helpers shown) does not already guarantee. `needed: yes` = the
-rewrite is wrong without it; such a fact must be `covered` by a `guard:` line or by a test inside
-your code. An uncovered needed fact is rejected before anything is compiled. What the code itself
-guarantees goes into a `note:`.
+## Example
 
-`fuzz` (only for a function that can be called on its own: scalars and pointers to plain data, no
-set-up through other functions): one binding per parameter, in parameter order, separated by `;`:
-`n = rnd(lo, hi)` for an integer, `x = arr(<element type>, <count>)` for a pointer to arithmetic
-data (the count may use earlier names; `arr(type, count, lo, hi)` restricts the values),
-`s = raw(<type>, <count>)` for a pointer to objects of any type filled with random bytes. Choose
-sizes so that the ORIGINAL stays inside every array. Pointer arguments will sometimes overlap.
+    function: count_and_max
+    verdict: rewrite
+    kinds: branch-free
+    note: `if (v < lim) n++` is guessed wrong half of the time; the sum of the comparison needs no guess
+    patch:
+    @@ count_and_max
+    <<<<
+            if (v[i] < lim) {
+                n++;
+                s->bytes += len[i];
+            }
+    ====
+            unsigned hit = v[i] < lim;
+            n += hit;
+            bytes += len[i] & -hit;
+    >>>>
+    <<<<
+        return n;
+    ====
+        s->bytes += bytes;
+        return n;
+    >>>>
+    <<<<
+        unsigned n = 0;
+    ====
+        unsigned n = 0, bytes = 0;
+    >>>>
 
-If the function is already written the way this compiler needs (everything hot is in locals, no
-repeated loads, no constant arguments to fold), say `verdict: none` and name in a `note:` what
-the remaining cost is. A wrong `rewrite` costs more than an honest `none`.
+(This one is correct only because `len[i]` may be read for every `i`, and because nothing in the loop reads `s->bytes`.)

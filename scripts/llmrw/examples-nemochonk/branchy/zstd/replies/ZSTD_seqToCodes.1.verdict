@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but not faster: the program takes -0.7% cycles (903 -> 897 million), +2.3% instructions, wrong branch guesses 0.05 -> 0.04 million; at least -3% cycles are needed
+functions: ['ZSTD_seqToCodes']
+lines: [27, 51]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -0.7% cycles (903 -> 897 million), +2.3% instructions, wrong branch guesses 0.05 -> 0.04 million; gcc -O3 on the same rewrite: +4.6% cycles, +4.4% instructions, wrong guesses 0.03 -> 0.03 million
+gain: 0.006594070195548474
+gain3: -0.046488839237171176

@@ -1,0 +1,30 @@
+function: luaV_execute
+verdict: rewrite
+kinds: branch-free
+note: OP_ADDI's integer/float tag tests become bit tests and selects, leaving only the numeric commit branch.
+patch:
+@@ luaV_execute
+<<<<
+        op_arithI(L, l_addi, luai_numadd);
+====
+        StkId ra = RA(i);
+        TValue *v1 = vRB(i);
+        int imm = GETARG_sC(i);
+        int tag = v1->tt_;
+        int isnum = (tag & 0x0F) == LUA_TNUMBER;
+        int isfloat = isnum & ((tag & 0x10) != 0);
+        int isint = isnum & !isfloat;
+        lua_Integer iv1 = isint ? ivalue(v1) : 0;
+        lua_Number nb = isfloat ? fltvalue(v1) : 0.0;
+        lua_Integer ir = l_addi(L, iv1, imm);
+        lua_Number fr = luai_numadd(L, nb, cast_num(imm));
+        lua_Unsigned fbits;
+        lua_Unsigned bits;
+        memcpy(&fbits, &fr, sizeof(fbits));
+        bits = isint ? l_castS2U(ir) : fbits;
+        if (isnum) {
+          pc++;
+          memcpy(&s2v(ra)->value_, &bits, sizeof(bits));
+          s2v(ra)->tt_ = isint ? LUA_VNUMINT : LUA_VNUMFLT;
+        }
+>>>>>>

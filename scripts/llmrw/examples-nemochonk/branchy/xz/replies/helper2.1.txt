@@ -1,0 +1,30 @@
+function: helper2
+verdict: rewrite
+kinds: branch-free
+note: The `pos < REPS` branch and both copy loops become fixed selects and stores, removing the frequently mispredicted branch at `8e9` and the loop exit at `3b9`.
+patch:
+@@ helper2
+<<<<
+		if (pos < REPS) {
+			reps[0] = coder->opts[pos_prev].backs[pos];
+
+			uint32_t i;
+			for (i = 1; i <= pos; ++i)
+				reps[i] = coder->opts[pos_prev].backs[i - 1];
+
+			for (; i < REPS; ++i)
+				reps[i] = coder->opts[pos_prev].backs[i];
+
+		} else {
+			reps[0] = pos - REPS;
+
+			for (uint32_t i = 1; i < REPS; ++i)
+				reps[i] = coder->opts[pos_prev].backs[i - 1];
+		}
+====
+		const uint32_t *const backs = coder->opts[pos_prev].backs;
+		reps[0] = pos < REPS ? backs[pos & (REPS - 1)] : pos - REPS;
+		reps[1] = backs[pos == 0 ? 1 : 0];
+		reps[2] = backs[pos < 2 ? 2 : 1];
+		reps[3] = backs[pos < 3 ? 3 : 2];
+>>>>

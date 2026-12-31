@@ -1,0 +1,24 @@
+function: ZSTD_compressBlock_doubleFast_noDict_generic
+verdict: rewrite
+kinds: specialise
+guard: mls == 4
+note: The marked runtime `mls` switch in `ZSTD_hashPtr` becomes a direct hash4 call on the common guarded case, removing its branch and indirect jump.
+patch:
+@@ ZSTD_compressBlock_doubleFast_noDict_generic
+<<<<
+            const size_t hs0 = ZSTD_hashPtr(ip, hBitsS, mls);
+===
+            const size_t hs0 = ZSTD_hash4Ptr(ip, hBitsS);
+>>>>"
+<<<<
+                hashSmall[ZSTD_hashPtr(base+indexToInsert, hBitsS, mls)] = indexToInsert;
+                hashSmall[ZSTD_hashPtr(ip-1, hBitsS, mls)] = (U32)(ip-1-base);
+===
+                hashSmall[ZSTD_hash4Ptr(base+indexToInsert, hBitsS)] = indexToInsert;
+                hashSmall[ZSTD_hash4Ptr(ip-1, hBitsS)] = (U32)(ip-1-base);
+>>>>"
+<<<<
+                hashSmall[ZSTD_hashPtr(ip, hBitsS, mls)] = (U32)(ip-base);
+===
+                hashSmall[ZSTD_hash4Ptr(ip, hBitsS)] = (U32)(ip-base);
+>>>>"

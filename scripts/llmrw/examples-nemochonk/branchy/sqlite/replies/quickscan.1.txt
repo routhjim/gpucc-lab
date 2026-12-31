@@ -1,0 +1,15 @@
+function: quickscan
+verdict: rewrite
+kinds: shorten-chain, idiom
+fact: The shell runs in the initial C locale, so isspace is exactly space, tab, newline, vertical tab, form feed, and carriage return.
+note: The marked IsSpace test no longer calls __ctype_b_loc and follows its dependent table load for every character; two compares test the six C-locale whitespace characters instead.
+patch:
+@@ quickscan
+<<<<
+      if( IsSpace(cin) )
+        continue;
+====
+      unsigned char uc = (unsigned char)cin;
+      if( uc==' ' || (unsigned)(uc-'\t') <= (unsigned)('\r'-'\t') )
+        continue;
+>>>>

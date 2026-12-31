@@ -1,0 +1,19 @@
+function: sqlite3RunParser
+verdict: rewrite
+kinds: shorten-chain, specialise
+note: The marked call no longer reloads the token or stack-engine pointer after storing them; the parser-visible sLastToken stores remain.
+patch:
+@@ sqlite3RunParser
+<<<<
+    pParse->sLastToken.z = zSql;
+    pParse->sLastToken.n = n;
+    sqlite3Parser(pEngine, tokenType, pParse->sLastToken);
+====
+    pParse->sLastToken.z = zSql;
+    pParse->sLastToken.n = n;
+#ifdef sqlite3Parser_ENGINEALWAYSONSTACK
+    sqlite3Parser(&sEngine, tokenType, (Token){zSql, n});
+#else
+    sqlite3Parser(pEngine, tokenType, (Token){zSql, n});
+#endif
+>>>>>

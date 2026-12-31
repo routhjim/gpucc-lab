@@ -1,0 +1,1 @@
+{"seconds": 181.2, "usage": {"prompt_tokens": 12109, "completion_tokens": 31883, "total_tokens": 43992, "prompt_tokens_details": {"cached_tokens": 260}}, "finish_reason": "stop", "settings": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005, "reasoning_effort": "low", "max_tokens": 48000, "system": "system-branchy.txt"}, "reasoning_tokens_est": 31768, "thinking_truncated": true}

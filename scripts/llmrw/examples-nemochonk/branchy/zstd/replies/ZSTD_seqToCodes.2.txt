@@ -1,0 +1,90 @@
+function: ZSTD_seqToCodes
+verdict: rewrite
+kinds: shorten-chain
+note: The marked LL/ML lines inline the original table-or-highbit paths instead of using extra branchless masks, and four iterations share each loop branch.
+code:
+static const BYTE ZSTD_LL_Code_inline[64] = { 0, 1, 2, 3, 4, 5, 6, 7,
+                                              8, 9, 10, 11, 12, 13, 14, 15,
+                                             16, 16, 17, 17, 18, 18, 19, 19,
+                                             20, 20, 20, 20, 21, 21, 21, 21,
+                                             22, 22, 22, 22, 22, 22, 22, 22,
+                                             23, 23, 23, 23, 23, 23, 23, 23,
+                                             24, 24, 24, 24, 24, 24, 24, 24,
+                                             24, 24, 24, 24, 24, 24, 24, 24 };
+
+static const BYTE ZSTD_ML_Code_inline[128] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                               16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                                               32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37,
+                                               38, 38, 38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39,
+                                               40, 40, 40, 40, 40, 40, 40, 40, 41, 41, 41, 41, 41, 41, 41, 41,
+                                               42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+                                               42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+                                               42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42 };
+
+static __inline __attribute__((always_inline)) U32
+ZSTD_seqToCodes_one(const seqDef* const seq, BYTE* const llCodeTable,
+                    BYTE* const ofCodeTable, BYTE* const mlCodeTable)
+{
+    U32 const llv = seq->litLength;
+    U32 const ofCode = 31U - (U32)__builtin_clz(seq->offBase);
+    U32 const mlv = seq->mlBase;
+    U32 llCode;
+    U32 mlCode;
+
+    if (llv > 63)
+        llCode = 31U - (U32)__builtin_clz(llv) + 19;
+    else
+        llCode = ZSTD_LL_Code_inline[llv];
+    llCodeTable[0] = (BYTE)llCode;
+    ofCodeTable[0] = (BYTE)ofCode;
+
+    if (mlv > 127)
+        mlCode = 31U - (U32)__builtin_clz(mlv) + 36;
+    else
+        mlCode = ZSTD_ML_Code_inline[mlv];
+    mlCodeTable[0] = (BYTE)mlCode;
+    return ofCode;
+}
+
+int ZSTD_seqToCodes(const seqStore_t* seqStorePtr)
+{
+    const seqDef* const sequences = seqStorePtr->sequencesStart;
+    BYTE* const llCodeTable = seqStorePtr->llCode;
+    BYTE* const ofCodeTable = seqStorePtr->ofCode;
+    BYTE* const mlCodeTable = seqStorePtr->mlCode;
+    U32 const nbSeq = (U32)(seqStorePtr->sequences - seqStorePtr->sequencesStart);
+    U32 u = 0;
+    int longOffsets = 0;
+    assert(nbSeq <= seqStorePtr->maxNbSeq);
+    while (nbSeq - u >= 4) {
+        U32 ofCode = ZSTD_seqToCodes_one(sequences + u, llCodeTable + u,
+                                         ofCodeTable + u, mlCodeTable + u);
+        if (MEM_32bits() && ofCode >= STREAM_ACCUMULATOR_MIN)
+            longOffsets = 1;
+        ofCode = ZSTD_seqToCodes_one(sequences + u + 1, llCodeTable + u + 1,
+                                     ofCodeTable + u + 1, mlCodeTable + u + 1);
+        if (MEM_32bits() && ofCode >= STREAM_ACCUMULATOR_MIN)
+            longOffsets = 1;
+        ofCode = ZSTD_seqToCodes_one(sequences + u + 2, llCodeTable + u + 2,
+                                     ofCodeTable + u + 2, mlCodeTable + u + 2);
+        if (MEM_32bits() && ofCode >= STREAM_ACCUMULATOR_MIN)
+            longOffsets = 1;
+        ofCode = ZSTD_seqToCodes_one(sequences + u + 3, llCodeTable + u + 3,
+                                     ofCodeTable + u + 3, mlCodeTable + u + 3);
+        if (MEM_32bits() && ofCode >= STREAM_ACCUMULATOR_MIN)
+            longOffsets = 1;
+        u += 4;
+    }
+    while (u < nbSeq) {
+        U32 const ofCode = ZSTD_seqToCodes_one(sequences + u, llCodeTable + u,
+                                               ofCodeTable + u, mlCodeTable + u);
+        if (MEM_32bits() && ofCode >= STREAM_ACCUMULATOR_MIN)
+            longOffsets = 1;
+        u++;
+    }
+    if (seqStorePtr->longLengthType==ZSTD_llt_literalLength)
+        llCodeTable[seqStorePtr->longLengthPos] = MaxLL;
+    if (seqStorePtr->longLengthType==ZSTD_llt_matchLength)
+        mlCodeTable[seqStorePtr->longLengthPos] = MaxML;
+    return longOffsets;
+}

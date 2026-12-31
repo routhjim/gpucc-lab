@@ -1,0 +1,480 @@
+# Task: make one hot C function take less time
+
+You get ONE function of a real program, with marks at the lines where the time goes and at the branches
+that the processor guesses wrong. Write an **equivalent** function that takes fewer cycles on an
+AMD Zen 4 processor, or answer `verdict: none`.
+
+What counts: (1) identical results for every input; (2) the cycles of the whole program, measured.
+Executing fewer instructions is not the goal: five more simple instructions that remove one wrong
+branch guess are a good trade.
+
+## What costs time on this processor
+
+| event | cost in cycles |
+|---|---|
+| a branch guessed wrong | 13 or more, and all work begun behind it is lost |
+| a branch guessed right | almost nothing: a loop exit after many rounds, an error check that never fires |
+| a load whose address comes from another load (`p = p->next`, `tab[tab2[i]]`) | 4 to 5 each, one after the other; far more when the data is not in the cache |
+| a value written to memory and read back at once (a struct field updated in a loop) | 4 to 7 per step, and the steps must wait for each other |
+| simple arithmetic, compare, shift, conditional select | 1, and four or more run side by side **if none needs the result of another** |
+| multiply 3; division 10 to 18 | |
+
+So a loop is slow when its branches depend on the data, or when each step waits for the step before
+it. It is not slow because it has many independent instructions.
+
+## The moves (name the ones you use in `kinds:`)
+
+- `branch-free`: a data-dependent two-way choice becomes arithmetic or a select. `x = c ? a : b;` with
+  plain variables or constants on both sides, and `if (c) x = y;` alone, are compiled without a branch.
+  An `if` with a store, a call or a memory read in an arm stays a branch: read both values into locals
+  first (only if both reads are always allowed), select, then store once.
+  Only for branches marked with many wrong guesses. A branch that is guessed right is *faster* than a select.
+- `table`: a chain of compares or a `switch` on a small value becomes a look-up in a `static const` table.
+- `test-order`: the case that happens most often is tested first; a cheap test that decides almost
+  always goes in front of an expensive one.
+- `merge-tests`: several tests that are rarely true become one: `if ((a | b | c) != 0)`, a range test
+  `(unsigned)(x - lo) < n`, one compare of 4 or 8 bytes (`memcpy` into a `uint32_t` / `uint64_t`)
+  instead of byte by byte, a limit checked once for several steps instead of at every step.
+- `shorten-chain`: work that each step waits for is made shorter: the next address is computed or
+  loaded before the work of this step, a sum is split in two, a value is kept instead of recomputed.
+- `scalar-cache`: a field `s->x` updated in every step of a loop lives in a local during the loop and is
+  written back at every way out and before every call that could see it.
+- `specialise`: a copy of a helper or of the loop for a constant argument or for a condition that does not
+  change in the loop, so that the test inside disappears.
+- `outline-cold`, `idiom`, `hoist`: a rare long path moved into its own function; a hand-written loop
+  replaced by `memcpy`, `memset`, `__builtin_ctzll`, `__builtin_bswap32`; an unchanging computation moved out of a loop.
+
+## What the compiler already does by itself (do NOT hand this in: it gains nothing)
+
+It keeps a value it has just loaded or stored instead of loading it again, when nothing in between can change
+it. It inlines small `static` helpers. It turns `*p++` walks into indexed ones. It folds constants, additions
+and shifts into addresses, recognises byte-order loads and rotates, and turns `s->n += x` into one instruction. It
+turns division by a constant into multiplication or shifts. It makes vector code of simple counted loops over arrays.
+It turns `if (c) x = y;` and `c ? a : b` on plain values into selects.
+
+What it does NOT do: change the order of tests, join tests, see that an `if` in a loop always goes the same way,
+copy a function or a loop for a special case, copy the code behind an `if / else` into both arms, or
+keep a struct field in a register across a store through another pointer.
+
+## Procedure
+
+1. Read the marks. Take the one or two lines with the most wrong guesses or the most time. Everything else is
+   irrelevant: a change where there is no mark cannot be measured.
+2. For a wrongly guessed branch: what does it depend on? If each arm only computes values: `branch-free` or `table`.
+   If an arm does real work: can a cheaper test or another order decide earlier? If neither: leave it.
+3. For a slow line without wrong guesses: which earlier result does it wait for? Can the wait start earlier or go away?
+4. Check equivalence with the rules below. One careful change is better than five.
+5. If the marked lines are already as short as they can be, answer `none` and say what they wait for.
+
+## Rules
+
+1. Same return value, same values in every object that is read later, same calls in the same order with the same
+   arguments. The function keeps its name, parameters and return type.
+2. A store through a pointer may change any object that the pointer could point to; a store through a `char *` any object at
+   all. A call may change anything that is not a local. Do not argue "in practice they never overlap": test it in the code
+   (`covered: inline-check`) or give a `guard:`.
+3. A value kept in a local is written back on **every** way out: each `return`, `goto`, `break`, and before a call that can see it.
+4. No read that the original would not have done, unless it is certainly inside the same object. No signed overflow, no
+   shift by the width or more, no use of an uninitialised value.
+5. You may add `static` helpers and `static const` tables, and change other functions of the same file with an `also:` line. Types,
+   macros and headers stay as they are.
+
+## Reply format
+
+    function: <name>
+    verdict: rewrite            (or: none)
+    kinds: <comma-separated, from the names above>
+    also: <other functions of the same file that you change>        (optional)
+    guard: <C condition over the parameters; otherwise the original runs>   (optional; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check    (only for something the code itself does not guarantee)
+    note: <one line: which marked line gets faster, and why>
+    patch:
+    @@ new
+    <<<<
+    ====
+    <new static helpers and tables, if any; otherwise leave out this block>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines copied exactly from the function as written, enough of them to occur only once in it, without the /*@ @*/ marks>
+    ====
+    <their replacement>
+    >>>>
+
+Any number of `<<<< ==== >>>>` blocks may follow one `@@` line. A short function may be given whole instead: `code:` in place of
+`patch:`, then new helpers, then the complete function. `kinds:` is one line; every `fact` is one line.
+
+## Example
+
+    function: count_and_max
+    verdict: rewrite
+    kinds: branch-free
+    note: `if (v < lim) n++` is guessed wrong half of the time; the sum of the comparison needs no guess
+    patch:
+    @@ count_and_max
+    <<<<
+            if (v[i] < lim) {
+                n++;
+                s->bytes += len[i];
+            }
+    ====
+            unsigned hit = v[i] < lim;
+            n += hit;
+            bytes += len[i] & -hit;
+    >>>>
+    <<<<
+        return n;
+    ====
+        s->bytes += bytes;
+        return n;
+    >>>>
+    <<<<
+        unsigned n = 0;
+    ====
+        unsigned n = 0, bytes = 0;
+    >>>>
+
+(This one is correct only because `len[i]` may be read for every `i`, and because nothing in the loop reads `s->bytes`.)
+
+
+## The function
+
+Program `zlib`, file `deflate.c`, function `longest_match`. As written, with marks `/*@ ... @*/` at the lines that cost most (the marks are not part of the file: leave them out of your answer):
+
+```c
+local uInt longest_match(deflate_state *s, IPos cur_match) {
+    unsigned chain_length = s->max_chain_length;/* max hash chain length */
+    register Bytef *scan = s->window + s->strstart; /* current string */
+    register Bytef *match;                      /* matched string */
+    register int len;                           /* length of current match */
+    int best_len = (int)s->prev_length;         /* best match length so far */
+    int nice_match = s->nice_match;             /* stop if match long enough */
+    IPos limit = s->strstart > (IPos)MAX_DIST(s) ?
+        s->strstart - (IPos)MAX_DIST(s) : NIL;
+    /* Stop when cur_match becomes <= limit. To simplify the code,
+     * we prevent matches with the string of window index 0.
+     */
+    Posf *prev = s->prev;
+    uInt wmask = s->w_mask;
+
+#ifdef UNALIGNED_OK
+    /* Compare two bytes at a time. Note: this is not always beneficial.
+     * Try with and without -DUNALIGNED_OK to check.
+     */
+    register Bytef *strend = s->window + s->strstart + MAX_MATCH - 1;
+    register ush scan_start = *(ushf*)scan;
+    register ush scan_end   = *(ushf*)(scan + best_len - 1);
+#else
+    register Bytef *strend = s->window + s->strstart + MAX_MATCH;
+    register Byte scan_end1  = scan[best_len - 1];
+    register Byte scan_end   = scan[best_len];
+#endif
+
+    /* The code is optimized for HASH_BITS >= 8 and MAX_MATCH-2 multiple of 16.
+     * It is easy to get rid of this optimization if necessary.
+     */
+    Assert(s->hash_bits >= 8 && MAX_MATCH == 258, "Code too clever");
+
+    /* Do not waste too much time if we already have a good match: */
+    if (s->prev_length >= s->good_match) {
+        chain_length >>= 2;
+    }
+    /* Do not look for matches beyond the end of the input. This is necessary
+     * to make deflate deterministic.
+     */
+    if ((uInt)nice_match > s->lookahead) nice_match = (int)s->lookahead;   /*@ 15% of all wrong branch guesses @*/
+
+    Assert((ulg)s->strstart <= s->window_size - MIN_LOOKAHEAD,
+           "need lookahead");
+
+    do {
+        Assert(cur_match < s->strstart, "no future");
+        match = s->window + cur_match;
+
+        /* Skip to next match if the match length cannot increase
+         * or if the match length is less than 2.  Note that the checks below
+         * for insufficient lookahead only occur occasionally for performance
+         * reasons.  Therefore uninitialized memory will be accessed, and
+         * conditional jumps will be made that depend on those values.
+         * However the length of the match is limited to the lookahead, so
+         * the output of deflate is not affected by the uninitialized values.
+         */
+#if (defined(UNALIGNED_OK) && MAX_MATCH == 258)
+        /* This code assumes sizeof(unsigned short) == 2. Do not use
+         * UNALIGNED_OK if your compiler uses a different size.
+         */
+        if (*(ushf*)(match + best_len - 1) != scan_end ||
+            *(ushf*)match != scan_start) continue;
+
+        /* It is not necessary to compare scan[2] and match[2] since they are
+         * always equal when the other bytes match, given that the hash keys
+         * are equal and that HASH_BITS >= 8. Compare 2 bytes at a time at
+         * strstart + 3, + 5, up to strstart + 257. We check for insufficient
+         * lookahead only every 4th comparison; the 128th check will be made
+         * at strstart + 257. If MAX_MATCH-2 is not a multiple of 8, it is
+         * necessary to put more guard bytes at the end of the window, or
+         * to check more often for insufficient lookahead.
+         */
+        Assert(scan[2] == match[2], "scan[2]?");
+        scan++, match++;
+        do {
+        } while (*(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 *(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 *(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 *(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 scan < strend);
+        /* The funny "do {}" generates better code on most compilers */
+
+        /* Here, scan <= window + strstart + 257 */
+        Assert(scan <= s->window + (unsigned)(s->window_size - 1),
+               "wild scan");
+        if (*scan == *match) scan++;
+
+        len = (MAX_MATCH - 1) - (int)(strend - scan);
+        scan = strend - (MAX_MATCH-1);
+
+#else /* UNALIGNED_OK */
+
+        if (match[best_len]     != scan_end  ||   /*@ 11.5% of the time; 8% of all wrong branch guesses @*/
+            match[best_len - 1] != scan_end1 ||   /*@ 2% of all wrong branch guesses @*/
+            *match              != *scan     ||   /*@ 3% of all wrong branch guesses @*/
+            *++match            != scan[1])      continue;
+
+        /* The check at best_len - 1 can be removed because it will be made
+         * again later. (This heuristic is not always a win.)
+         * It is not necessary to compare scan[2] and match[2] since they
+         * are always equal when the other bytes match, given that
+         * the hash keys are equal and that HASH_BITS >= 8.
+         */
+        scan += 2, match++;
+        Assert(*scan == *match, "match[2]?");
+
+        /* We check for insufficient lookahead only every 8th comparison;
+         * the 256th check will be made at strstart + 258.
+         */
+        do {
+        } while (*++scan == *++match && *++scan == *++match &&   /*@ 1.4% of the time; 3% of all wrong branch guesses @*/
+                 *++scan == *++match && *++scan == *++match &&   /*@ 1.3% of the time; 2% of all wrong branch guesses @*/
+                 *++scan == *++match && *++scan == *++match &&   /*@ 1.5% of the time; 3% of all wrong branch guesses @*/
+                 *++scan == *++match && *++scan == *++match &&   /*@ 1.9% of the time; 2% of all wrong branch guesses @*/
+                 scan < strend);
+
+        Assert(scan <= s->window + (unsigned)(s->window_size - 1),
+               "wild scan");
+
+        len = MAX_MATCH - (int)(strend - scan);
+        scan = strend - MAX_MATCH;
+
+#endif /* UNALIGNED_OK */
+
+        if (len > best_len) {   /*@ 2% of all wrong branch guesses @*/
+            s->match_start = cur_match;
+            best_len = len;
+            if (len >= nice_match) break;   /*@ 2% of all wrong branch guesses @*/
+#ifdef UNALIGNED_OK
+            scan_end = *(ushf*)(scan + best_len - 1);
+#else
+            scan_end1  = scan[best_len - 1];
+            scan_end   = scan[best_len];
+#endif
+        }
+    } while ((cur_match = prev[cur_match & wmask]) > limit
+             && --chain_length != 0);   /*@ 2.8% of the time; 15% of all wrong branch guesses @*/
+
+    if ((uInt)best_len <= s->lookahead) return (uInt)best_len;
+    return s->lookahead;
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define Assert(cond,msg) 
+#define MAX_DIST(s) ((s)->w_size-MIN_LOOKAHEAD)
+#define MAX_MATCH 258
+#define MIN_LOOKAHEAD (MAX_MATCH+MIN_MATCH+1)
+#define NIL 0
+#define local static
+```
+
+### Types
+
+```c
+typedef unsigned char Byte;
+typedef unsigned int uInt;
+typedef Byte Bytef;
+typedef z_stream *z_streamp;
+typedef gz_header *gz_headerp;
+typedef unsigned char uch;
+typedef uch uchf;
+typedef unsigned short ush;
+typedef unsigned long ulg;
+typedef ush Pos;
+typedef Pos Posf;
+typedef unsigned IPos;
+typedef struct internal_state {
+    z_streamp strm;
+    int status;
+    Bytef *pending_buf;
+    ulg pending_buf_size;
+    Bytef *pending_out;
+    ulg pending;
+    int wrap;
+    gz_headerp gzhead;
+    ulg gzindex;
+    Byte method;
+    int last_flush;
+    uInt w_size;
+    uInt w_bits;
+    uInt w_mask;
+    Bytef *window;
+    ulg window_size;
+    Posf *prev;
+    Posf *head;
+    uInt ins_h;
+    uInt hash_size;
+    uInt hash_bits;
+    uInt hash_mask;
+    uInt hash_shift;
+    long block_start;
+    uInt match_length;
+    IPos prev_match;
+    int match_available;
+    uInt strstart;
+    uInt match_start;
+    uInt lookahead;
+    uInt prev_length;
+    uInt max_chain_length;
+    uInt max_lazy_match;
+    int level;
+    int strategy;
+    uInt good_match;
+    int nice_match;
+    struct ct_data_s dyn_ltree[(2*(256 +1+29)+1)];
+    struct ct_data_s dyn_dtree[2*30 +1];
+    struct ct_data_s bl_tree[2*19 +1];
+    struct tree_desc_s l_desc;
+    struct tree_desc_s d_desc;
+    struct tree_desc_s bl_desc;
+    ush bl_count[15 +1];
+    int heap[2*(256 +1+29)+1];
+    int heap_len;
+    int heap_max;
+    uch depth[2*(256 +1+29)+1];
+    uchf *sym_buf;
+    uInt lit_bufsize;
+    uInt sym_next;
+    uInt sym_end;
+    ulg opt_len;
+    ulg static_len;
+    uInt matches;
+    uInt insert;
+    ush bi_buf;
+    int bi_valid;
+    ulg high_water;
+} deflate_state;
+```
+
+## What was measured
+
+The program takes 1918 million cycles built by this compiler, 1307 million built by gcc -O3. The function itself holds 464 million (24.2%); in the gcc -O3 build 364 million. In it 0.35 million branches are guessed wrong (gcc -O3: 0.33 million); at 13 cycles each that is about 5 million cycles. Its machine code has 144 instructions, 12 of them with an operand in the stack frame, and 0 calls.
+A correct rewrite is accepted when the whole program takes at least 19 million cycles (1%) less.
+
+Hottest machine code (AT&T syntax). First column: % of the function's time at this instruction (it piles up just behind the slow one). Second column, with `!`: % of the function's wrong guesses that this branch makes.
+
+```
+              9e: cmp 0xcc(%rdi),%r10d
+         25!  a5: jb af
+              ab: shr $0x2,%rbx
+              af: mov 0xb4(%rdi),%r9d
+              b6: cmp %r9d,%r14d
+              b9: cmova %r9,%r14
+              bd: nopl (%rax)
+              c0: mov %rdx,%r9
+              c3: add 0x60(%rdi),%r9
+  2.9         c7: movslq %r10d,%rax
+              ca: cmp %r13b,(%r9,%rax,1)
+ 42.5     9!  ce: jne 229
+              d4: movslq %r10d,%rax
+  0.7         d7: cmp %r12b,-0x1(%r9,%rax,1)
+  4.9     4!  dc: jne 229
+              e2: movzbl (%r8),%eax
+              e6: cmp %al,(%r9)
+          4!  e9: jne 229
+              ef: lea 0x1(%r9),%r9
+              f3: movzbl 0x1(%r8),%eax
+              f8: cmp %al,(%r9)
+          2!  fb: je 106
+              101: jmp 229
+              106: lea 0x2(%r8),%r8
+              10a: lea 0x1(%r9),%r9
+              10e: lea 0x1(%r8),%r8
+              112: lea 0x1(%r9),%r9
+              116: movzbl (%r9),%eax
+  0.5         11a: cmp %al,(%r8)
+  3.0     3!  11d: jne 1e7
+...
+              1c3: lea 0x1(%r9),%r9
+              1c7: movzbl (%r9),%eax
+  1.1         1cb: cmp %al,(%r8)
+  3.3         1ce: jne 1e7
+              1d4: jmp 1de
+              1d9: jmp 1e7
+              1de: cmp %rsi,%r8
+          2!  1e1: jb 10e
+              1e7: mov %rsi,%rax
+  1.0         1ea: sub %r8d,%eax
+              1ed: mov $0x102,%r9d
+              1f3: sub %eax,%r9d
+              1f6: lea -0x102(%rsi),%r8
+              1fd: cmp %r10d,%r9d
+          4!  200: jle 229
+              206: mov %edx,0xb0(%rdi)
+              20c: mov %r9,%r10
+              20f: cmp %r14d,%r9d
+          4!  212: jge 245
+              218: movslq %r10d,%rax
+              21b: movzbl -0x1(%r8,%rax,1),%r12d
+              221: movslq %r10d,%rax
+              224: movzbl (%r8,%rax,1),%r13d
+              229: mov -0x58(%rbp),%eax
+  0.5         22c: and %eax,%edx
+              22e: movzwl (%r11,%rdx,2),%edx
+ 13.6         233: cmp %r15d,%edx
+  0.7         236: jbe 245
+              23c: add $0xffffffff,%ebx
+         25!  23f: jne c0
+...
+  2.6     2!  132: jne 1e7
+  0.8         138: lea 0x1(%r8),%r8
+              13c: lea 0x1(%r9),%r9
+              140: movzbl (%r9),%eax
+              144: cmp %al,(%r8)
+  2.3     2!  147: jne 1e7
+              14d: lea 0x1(%r8),%r8
+              151: lea 0x1(%r9),%r9
+              155: movzbl (%r9),%eax
+              159: cmp %al,(%r8)
+  2.7     3!  15c: jne 1e7
+              162: lea 0x1(%r8),%r8
+              166: lea 0x1(%r9),%r9
+              16a: movzbl (%r9),%eax
+              16e: cmp %al,(%r8)
+  3.6     2!  171: jne 1e7
+              177: jmp 181
+              17c: jmp 1e7
+              181: lea 0x1(%r8),%r8
+              185: lea 0x1(%r9),%r9
+              189: movzbl (%r9),%eax
+  0.6         18d: cmp %al,(%r8)
+  3.1     3!  190: jne 1e7
+              196: jmp 1a0
+              19b: jmp 1e7
+              1a0: lea 0x1(%r8),%r8
+              1a4: lea 0x1(%r9),%r9
+              1a8: movzbl (%r9),%eax
+              1ac: cmp %al,(%r8)
+  3.3     4!  1af: jne 1e7
+```

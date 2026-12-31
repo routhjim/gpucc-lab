@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but not faster: the program takes +1.7% cycles (9136 -> 9294 million), -0.1% instructions, wrong branch guesses 78.82 -> 78.74 million; at least -1% cycles are needed
+functions: ['helper2']
+lines: [358, 347]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'levels: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes +1.7% cycles (9136 -> 9294 million), -0.1% instructions, wrong branch guesses 78.82 -> 78.74 million; gcc -O3 on the same rewrite: -9.3% cycles, -0.6% instructions, wrong guesses 79.04 -> 79.09 million
+gain: -0.017320397807496057
+gain3: 0.09260905622455373

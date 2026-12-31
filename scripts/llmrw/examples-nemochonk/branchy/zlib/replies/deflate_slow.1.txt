@@ -1,0 +1,41 @@
+function: deflate_slow
+verdict: rewrite
+kinds: scalar-cache
+note: The marked insertion loop keeps `strstart` and `prev_length` in locals, removing their per-iteration memory dependencies; both are written back before any flush or later call.
+patch:
+@@ deflate_slow
+<<<<
+            uInt max_insert = s->strstart + s->lookahead - MIN_MATCH;
+====
+            uInt strstart, prev_length;
+            uInt max_insert = s->strstart + s->lookahead - MIN_MATCH;
+>>>>
+<<<<
+            s->lookahead -= s->prev_length - 1;
+            s->prev_length -= 2;
+====
+            strstart = s->strstart;
+            prev_length = s->prev_length;
+            s->lookahead -= prev_length - 1;
+            prev_length -= 2;
+>>>>
+<<<<
+            do {
+                if (++s->strstart <= max_insert) {
+                    INSERT_STRING(s, s->strstart, hash_head);
+                }
+            } while (--s->prev_length != 0);
+            s->match_available = 0;
+            s->match_length = MIN_MATCH-1;
+            s->strstart++;
+====
+            do {
+                if (++strstart <= max_insert) {
+                    INSERT_STRING(s, strstart, hash_head);
+                }
+            } while (--prev_length != 0);
+            s->prev_length = 0;
+            s->match_available = 0;
+            s->match_length = MIN_MATCH-1;
+            s->strstart = strstart + 1;
+>>>>

@@ -1,0 +1,211 @@
+[
+ {
+  "fn": "bt_find_func",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "branch-free"
+  ],
+  "msg": "correct on every input, but not faster: the program takes +11.7% cycles (9909 -> 11068 million), +3.5% instructions, wrong branch guesses 78.76 -> 69.92 million; at least -1% cycles are needed",
+  "info": {
+   "functions": [
+    "bt_find_func"
+   ],
+   "lines": [
+    64,
+    64
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 9909316137,
+     "instr": 15328817168,
+     "misses": 78759722
+    },
+    "new": {
+     "cycles": 11067967099,
+     "instr": 15862814406,
+     "misses": 69921392
+    },
+    "old3": {
+     "cycles": 7194662777,
+     "instr": 10445144374,
+     "misses": 78759435
+    },
+    "new3": {
+     "cycles": 8192478229,
+     "instr": 10529114122,
+     "misses": 78701968
+    }
+   },
+   "gain": -0.11692542108670434,
+   "gain3": -0.13868828643224673,
+   "measured": "the program takes +11.7% cycles (9909 -> 11068 million), +3.5% instructions, wrong branch guesses 78.76 -> 69.92 million; gcc -O3 on the same rewrite: +13.9% cycles, +0.8% instructions, wrong guesses 78.76 -> 78.70 million",
+   "seconds": 63
+  },
+  "reply": "9d82d06db041f7df"
+ },
+ {
+  "fn": "get_dist_len_price",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "test-order"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "get_dist_len_price"
+   ],
+   "lines": [
+    19,
+    19
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 9965154710,
+     "instr": 15328817232,
+     "misses": 78718134
+    },
+    "new": {
+     "cycles": 9737834943,
+     "instr": 15348968779,
+     "misses": 78777344
+    },
+    "old3": {
+     "cycles": 7337539928,
+     "instr": 10445144416,
+     "misses": 79031548
+    },
+    "new3": {
+     "cycles": 7586463550,
+     "instr": 10424993344,
+     "misses": 78959096
+    }
+   },
+   "gain": 0.022811463907518204,
+   "gain3": -0.03392467018136536,
+   "measured": "the program takes -2.3% cycles (9965 -> 9738 million), +0.1% instructions, wrong branch guesses 78.72 -> 78.78 million; gcc -O3 on the same rewrite: +3.4% cycles, -0.2% instructions, wrong guesses 79.03 -> 78.96 million",
+   "seconds": 64
+  },
+  "reply": "4cbf949abe5d0e00"
+ },
+ {
+  "fn": "helper2",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "branch-free"
+  ],
+  "msg": "correct on every input, but not faster: the program takes +1.7% cycles (9136 -> 9294 million), -0.1% instructions, wrong branch guesses 78.82 -> 78.74 million; at least -1% cycles are needed",
+  "info": {
+   "functions": [
+    "helper2"
+   ],
+   "lines": [
+    358,
+    347
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 9136184501,
+     "instr": 15328816957,
+     "misses": 78823845
+    },
+    "new": {
+     "cycles": 9294426851,
+     "instr": 15307658975,
+     "misses": 78737935
+    },
+    "old3": {
+     "cycles": 7214743938,
+     "instr": 10445144328,
+     "misses": 79041609
+    },
+    "new3": {
+     "cycles": 6546593311,
+     "instr": 10385672284,
+     "misses": 79088540
+    }
+   },
+   "gain": -0.017320397807496057,
+   "gain3": 0.09260905622455373,
+   "measured": "the program takes +1.7% cycles (9136 -> 9294 million), -0.1% instructions, wrong branch guesses 78.82 -> 78.74 million; gcc -O3 on the same rewrite: -9.3% cycles, -0.6% instructions, wrong guesses 79.04 -> 79.09 million",
+   "seconds": 65
+  },
+  "reply": "c5667d9ae9fa16ab"
+ },
+ {
+  "fn": "lzma_mf_bt4_find",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "shorten-chain",
+   "hoist"
+  ],
+  "msg": "correct on every input, but not faster: the program takes +1.9% cycles (10285 -> 10479 million), +0.1% instructions, wrong branch guesses 78.72 -> 78.71 million; at least -1% cycles are needed",
+  "info": {
+   "functions": [
+    "lzma_mf_bt4_find"
+   ],
+   "lines": [
+    51,
+    57
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 10285075775,
+     "instr": 15328817071,
+     "misses": 78719610
+    },
+    "new": {
+     "cycles": 10479094964,
+     "instr": 15349696349,
+     "misses": 78713209
+    },
+    "old3": {
+     "cycles": 7613365937,
+     "instr": 10445144557,
+     "misses": 78758419
+    },
+    "new3": {
+     "cycles": 7615709645,
+     "instr": 10438543915,
+     "misses": 79083275
+    }
+   },
+   "gain": -0.01886414774615508,
+   "gain3": -0.0003078412386050555,
+   "measured": "the program takes +1.9% cycles (10285 -> 10479 million), +0.1% instructions, wrong branch guesses 78.72 -> 78.71 million; gcc -O3 on the same rewrite: +0.0% cycles, -0.1% instructions, wrong guesses 78.76 -> 79.08 million",
+   "seconds": 66
+  },
+  "reply": "dba21a7c2fa8cfa4"
+ }
+]

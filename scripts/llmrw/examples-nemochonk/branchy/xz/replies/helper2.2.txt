@@ -1,0 +1,29 @@
+function: helper2
+verdict: rewrite
+kinds: shorten-chain
+note: The price-fill loop before the normal-match loop no longer threads `len_end` through every store; four stores per iteration reduce the data-dependent loop branches.
+patch:
+@@ helper2
+<<<<
+		while (len_end < cur + new_len)
+			coder->opts[++len_end].price = RC_INFINITY_PRICE;
+====
+		if (len_end < cur + new_len) {
+			const uint32_t end = cur + new_len;
+			uint32_t n = end - len_end;
+
+			while (n >= 4) {
+				coder->opts[len_end + 1].price = RC_INFINITY_PRICE;
+				coder->opts[len_end + 2].price = RC_INFINITY_PRICE;
+				coder->opts[len_end + 3].price = RC_INFINITY_PRICE;
+				coder->opts[len_end + 4].price = RC_INFINITY_PRICE;
+				len_end += 4;
+				n -= 4;
+			}
+
+			while (n != 0) {
+				coder->opts[++len_end].price = RC_INFINITY_PRICE;
+				--n;
+			}
+		}
+>>>>
