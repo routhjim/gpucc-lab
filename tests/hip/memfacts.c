@@ -113,6 +113,11 @@ double dbl_twice(struct S *p, int *ip) { double x = p->e; *ip = 3; return x + p-
 double dbl_alias(double *a, double *b) { double x = *a; *b = x + 1.0; return x + *a; }
 float flt_alias(float *a, float *b) { float x = *a; *b = x + 1.0f; return x + *a; }
 
+// ---- the file's own function with the name of a library function that writes nothing ----
+static struct S *gctp;
+__attribute__((noinline)) static int isxdigit(int c) { gctp->a += c; return c & 1; }
+int own_ctype(struct S *p, int n) { int t = 0; for (int i = 0; i < n; i++) { p->b = i; int x = p->a; t += isxdigit(i); t = t * 3 + x; t ^= x + p->a; } return t; }
+
 int main(void) {
     struct S s, s2; struct T t; struct B b; union U u; struct W w; struct A1 a1; struct A2 a2; union SC sc;
     memset(&s, 0, sizeof s); memset(&s2, 0, sizeof s2); memset(&t, 0, sizeof t); memset(&b, 0, sizeof b);
@@ -198,6 +203,7 @@ int main(void) {
     { RESET(); int z = 0; out("dbl_twice", (long)(dbl_twice(&s, &z) * 4)); double x = 1.25, y = 0; out("dbl_alias.same", (long)(dbl_alias(&x, &x) * 4));
       x = 1.25; out("dbl_alias.other", (long)(dbl_alias(&x, &y) * 4)); float f = 1.5f, h = 0; out("flt_alias.same", (long)(flt_alias(&f, &f) * 4));
       f = 1.5f; out("flt_alias.other", (long)(flt_alias(&f, &h) * 4)); }
+    RESET(); gctp = &s; out("own_ctype", own_ctype(&s, 7));
     printf("memfacts %lu\n", acc);
     return 0;
 }

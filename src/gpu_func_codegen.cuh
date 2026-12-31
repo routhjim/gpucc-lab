@@ -1951,6 +1951,7 @@ struct FuncCompilerT {
             FX_N("longjmp") || FX_N("_longjmp") || FX_N("siglongjmp") || FX_N("__stack_chk_fail") || FX_N("panic") ||
             FX_N("quick_exit") || FX_N("__assert_rtn") || FX_N("pthread_exit")) return 2u;
         if (!cf_hosted(env->compile_flags)) return 0u;
+        if (sr.is_defined || sr.linkage != LINK_EXTERN) return 0u;   // the file's own function of that name may do anything
         if (FX_N("strlen") || FX_N("strcmp") || FX_N("strncmp") || FX_N("memcmp") || FX_N("strchr") || FX_N("strrchr") ||
             FX_N("strstr") || FX_N("memchr") || FX_N("strcasecmp") || FX_N("strncasecmp") || FX_N("strspn") || FX_N("strcspn") ||
             FX_N("strpbrk") || FX_N("strnlen") || FX_N("abs") || FX_N("labs") || FX_N("llabs") || FX_N("toupper") ||
@@ -6297,8 +6298,8 @@ struct FuncCompilerT {
     // or more must be cast to an unsigned type wide enough (otherwise the term is an int that may come
     // out negative, and the whole is not the 32-bit load), and at least one term must carry the cast
     // that gives the result its type.
-    // Not with -mcmodel=kernel: gpucc does not record `volatile`, and four byte reads of a device
-    // register are not one 32-bit read.
+    // Not with -mcmodel=kernel, and not when something volatile is named in the operand (fx_plain): four
+    // byte reads of a device register are not one 32-bit read.
     // Cursor on the `(` of the first term; on success all terms are consumed. min_prec / pend_prec /
     // pend_op as for c1_try_rotate.
     // Are the tokens [a0, a1) free of side effects (names of variables, members, constants, + - *,

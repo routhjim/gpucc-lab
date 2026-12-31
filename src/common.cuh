@@ -124,8 +124,8 @@ enum CompileFlags : uint32_t {
 //   cf_inline_math(cf)  fabs / sqrt / the classification builtins as SSE instructions
 //   cf_vectorize(cf)    the loop vectoriser may run (the target table then decides: avx2, vector_bits)
 //   cf_byte_loads(cf)   bytes read one by one and joined by shifts become one load (docs/cgfix.md). Not in
-//                       kernel mode: gpucc does not record `volatile`, and four reads of a device register
-//                       must stay four reads
+//                       kernel mode, where four reads of a device register must stay four reads (hosted code
+//                       refuses the merge for what the volatile scan of docs/facts.md marks)
 //   cf_tbaa(cf)         loads and stores may be told apart by the types of their lvalues (docs/facts.md). Not in
 //                       kernel mode, which is built with -fno-strict-aliasing
 //   cf_cold_layout(cf)  arms that __builtin_expect calls unlikely are marked for the lowering to place

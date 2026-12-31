@@ -92,7 +92,7 @@ cast away earlier and reached through a plain name (undefined behaviour in C).
 
 ### Calls that write nothing
 
-Also by name, hosted code only: `strlen`, `strcmp`, `strncmp`, `memcmp`, `strchr`, `strrchr`,
+Also by name, hosted code only, and only when the file does not define the function itself: `strlen`, `strcmp`, `strncmp`, `memcmp`, `strchr`, `strrchr`,
 `strstr`, `memchr`, `strcasecmp`, `strncasecmp`, `strspn`, `strcspn`, `strpbrk`, `strnlen`, `abs`,
 `labs`, `llabs`, the `<ctype.h>` functions and their table accessors, `__errno_location`, `fabs`,
 `floor`, `ceil`, `trunc` and their `float` variants. Functions that set `errno` are not on the list.
