@@ -103,8 +103,8 @@ struct CliOpts {
     // guard. A host-side source rewrite like -fgpu-offload. -fvectorize / GPUCC_VECTORIZE=1 turn it on;
     // it is never applied with -mno-sse or -mcmodel=kernel, or when the target has no AVX2
     // (field avx2; GPUCC_VECTOR_ISA=<anything but avx2> clears it).
-    // VECTORIZE_DEFAULT is the one line to flip to make it the default for hosted builds.
-    static constexpr bool VECTORIZE_DEFAULT = false;
+    // VECTORIZE_DEFAULT: on for hosted builds since 2026-12-31 (-fno-vectorize or GPUCC_VECTORIZE=0 turn it off).
+    static constexpr bool VECTORIZE_DEFAULT = true;
     bool vectorize = getenv("GPUCC_VECTORIZE") ? getenv("GPUCC_VECTORIZE")[0] == '1' : VECTORIZE_DEFAULT;
     bool fcommon = false;   // -fcommon: tentative definitions are common symbols (the default is -fno-common, as in gcc 10+)
     bool vectorize_report = false;                                                               // -fvectorize-report
@@ -201,7 +201,7 @@ static void print_usage(FILE* fp) {
         "                         -fgpu-offload-report also lists the nests found\n"
         "  -fgpu-kernels=<file>   Loop nests with a verified GPU kernel in this sidecar try it at run time\n"
         "                         (docs/llm-gpu-kernels.md); implies the -fgpu-offload link step\n"
-        "  -fvectorize            AVX2 versions of simple array loops behind a run-time guard (docs/vectorize.md);\n"
+        "  -fno-vectorize         No AVX2 versions of simple array loops (on by default; docs/vectorize.md);\n"
         "                         -fvectorize-report lists them, -fvectorize-fp-reassoc also reorders FP sums\n"
         "  -h, --help             Show this help message\n"
         "\n"
