@@ -6885,12 +6885,17 @@ static bool arch_d_backend_pass(
     uint8_t*  d_code_arena  = P.code_arena.ensure<uint8_t>(CODE_ARENA_CAP);
     RelocRec* d_reloc_arena = P.reloc_arena.ensure<RelocRec>(RELOC_ARENA_CAP);
 
+    // GPUCC_OPT2B bit 5 (O2B_TSEL) off: the lowering kernel's instruction selection for the target's
+    // extensions (ir_target_select) is skipped, whatever the target table says. For bisecting; placement
+    // and the code generator's own use of the table (popcnt, memcpy, jump tables) are not affected.
+    TargetCfg low_tgt = gpucc_target_cfg_ref();
+    if (!(s_opt2b & O2B_TSEL)) low_tgt.isa &= ~(uint32_t)(TGT_BMI1 | TGT_BMI2 | TGT_LZCNT | TGT_MOVBE);
     CUDA_CHECK(cudaEventRecord(P.ev0));
     if (total_funcs > 0) {
         k_arch_d_lower_x86<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, total_funcs, d_bumps + 5, d_ir_arena, d_meta, d_ir_to_byte,
             d_code_arena, d_bumps + 2, CODE_ARENA_CAP,
-            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP, gpucc_target_cfg_ref());
+            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP, low_tgt);
         if (enable_icf) {
             const TuEnv* d_pch_envs_ptr = use_pch ? (const TuEnv*)pch->d_pch_envs : nullptr;
             uint32_t icf_blocks = (total_funcs + 255u) / 256u;

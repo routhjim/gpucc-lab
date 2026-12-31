@@ -111,3 +111,6 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 2 | `0x4` | one more value pass after the frame-slot stage when if-conversion or narrowing changed something |
 | 3 | `0x8` | loads of a slot that only ever holds one frame address become that address |
 | 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |
+| 5 | `0x20` | not a pass of the optimizer: the target's instruction selection on the final IR in the lowering kernel (BMI1 / BMI2 / LZCNT / MOVBE pairs, [target.md](target.md)); off = baseline encodings whatever the target table says |
+
+Bits 6 to 27 are free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.

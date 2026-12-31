@@ -44,6 +44,8 @@
 #define O2B_VALS_RERUN 4u           // passes2: one more value pass after the frame-slot stage
 #define O2B_ADDRSLOT   8u           // passes2: slots that only ever hold one frame address (o2_addrslot_stage)
 #define O2B_CSR_TRIM   16u          // passes2: no save / restore for a callee-saved register nobody names at the end
+#define O2B_TSEL       32u          // passes2: not a pass of this file: the target's instruction selection on the final IR
+                                    //          (ir_target_select in the lowering kernel: BMI1 / BMI2 / LZCNT / MOVBE pairs)
 #define O2B_DEFAULT    0x0FFFFFFFu  // passes2 default; its top four bits carry GPUCC_OPT2_ROUNDS
 
 __host__ __device__ __forceinline__ uint32_t o2_x(uint8_t x) {

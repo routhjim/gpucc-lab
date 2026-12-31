@@ -55,9 +55,9 @@ done
 # driver stopped after two rounds, with every frame kept and with the callee-saved trim off (the frame
 # removal counts the saved registers); the flag tests (tests/hip/mayflags.c) with either source of
 # "flags still in place" switched off.
-for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
+for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x37" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
-         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
+         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x2F" "leaf:GPUCC_OPT2B=0x2F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
@@ -241,11 +241,18 @@ for v in "znver4:target_isa" "generic:target_isa" "znver4:target_isa_as" "native
 done
 for v in "znver4,func_align=64,loop_align=32" "generic,func_align=64,loop_align=64,loop_align_max_pad=7" "znver4,func_align=32,func_pad=5,loop_align=16,loop_align_max_pad=3" \
          "znver4,memcpy_inline_max=256,jtab_min_cases=3,jtab_density=16,cmov_max_ops=0"; do
-  for t in loopopt memops switch; do
+  for t in loopopt memops switch tidy cgoto; do
     rm -f $W/$t.tg; $R 60 $G --target=$v tests/hip/$t.c -lm -o $W/$t.tg >/dev/null 2>&1
     [ -x $W/$t.tg ] && [ "$($W/$t.gcc)" = "$($W/$t.tg)" ] && ok "target: $t [$v]" || bad "target: $t [$v]"
   done
 done
+# GPUCC_OPT2B bit 5 off: no instruction selection for the target's extensions on the final IR (the code
+# generator's popcnt stays), same output.
+rm -f $W/target_isa.b5 $W/target_isa.z5; GPUCC_OPT2B=0x1F $R 60 $G --target=znver4 tests/hip/target_isa.c -o $W/target_isa.b5 >/dev/null 2>&1
+$R 60 $G --target=znver4 tests/hip/target_isa.c -o $W/target_isa.z5 >/dev/null 2>&1
+[ -x $W/target_isa.b5 ] && [ "$($W/target_isa.gcc)" = "$($W/target_isa.b5)" ] &&
+  ! objdump -d --no-show-raw-insn $W/target_isa.b5 | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -q -E -x 'shlx|shrx|sarx|rorx|andn|lzcnt|tzcnt|movbe' &&
+  objdump -d --no-show-raw-insn $W/target_isa.z5 | grep -q -E 'shlx|rorx|tzcnt' && ok "target: instruction selection off [GPUCC_OPT2B=0x1F]" || bad "target: instruction selection off [GPUCC_OPT2B=0x1F]"
 # Kernel mode: no instruction-set extension and no placement beyond 16-byte functions, whatever the target.
 rm -f $W/target_k.o; $R 60 $G -mcmodel=kernel -c tests/hip/target_isa.c -o $W/target_k.o >/dev/null 2>&1
 [ -s $W/target_k.o ] && ! objdump -d --no-show-raw-insn $W/target_k.o | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -q -E -x 'shlx|shrx|sarx|rorx|andn|lzcnt|tzcnt|popcnt|movbe|v[a-z][a-z0-9]*' &&
