@@ -67,6 +67,36 @@ def blank(text, markers=None):
     return re.sub(r'extern\s+"\s*"\s*\{', lambda m: " " * len(m.group(0)), b)
 
 
+def blank_else(text, b):
+    """b with those `#else` / `#elif` branches blanked whose braces do not balance, so that braces are
+    counted once when both branches of an `#if` open the same block (`#if A` / `if( x ){` / `#else` /
+    `if( y ){` / `#endif`). A balanced branch (a whole function under `#else`) is kept. Offsets are unchanged."""
+    lines = text.split("\n")
+    segs, pos = [], 0
+    for line in lines:
+        segs.append(b[pos:pos + len(line)])
+        pos += len(line) + 1
+    stack = []          # per open conditional: the line numbers of its #if / #elif / #else
+    for k, line in enumerate(lines):
+        m = re.match(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b", line)
+        if not m or segs[k].strip():
+            continue
+        kw = m.group(1)
+        if kw in ("if", "ifdef", "ifndef"):
+            stack.append([k])
+        elif kw in ("elif", "else"):
+            if stack:
+                stack[-1].append(k)
+        elif stack:
+            starts = stack.pop() + [k]
+            for a, e in zip(starts[1:-1], starts[2:]):
+                seg = "".join(segs[a + 1:e])
+                if seg.count("{") != seg.count("}"):
+                    for j in range(a + 1, e):
+                        segs[j] = " " * len(segs[j])
+    return "\n".join(segs)
+
+
 def match_close(b, i):
     """Offset of the bracket closing the one at b[i] (len(b) when unbalanced)."""
     d = 0
@@ -153,6 +183,46 @@ def functions(b):
             if depth < 0:
                 depth = 0
     return out
+
+
+def find_function(text, b, name, fns=None):
+    """The definition of `name` in text (b = blank(text)): from functions(b) when that scan finds it,
+    otherwise by a direct search (large files in which conditional compilation unbalances the braces).
+    The start is moved past preprocessor lines that lie between the previous declaration and the
+    signature (`#if X` / `__attribute__((..))` / `#endif` in front of a definition stay in the file)."""
+    cand = None
+    for f in (fns if fns is not None else functions(b)):
+        if f.name == name:
+            cand = Fn(f.name, f.start, f.lb, f.rb)
+            break
+    if cand is None:
+        for m in re.finditer(r"\b%s\s*\(" % re.escape(name), b):
+            rp = match_close(b, m.end() - 1)
+            j = rp + 1
+            while j < len(b) and b[j].isspace():
+                j += 1
+            if j >= len(b) or b[j] != "{":
+                continue
+            s = m.start() - 1
+            while s >= 0 and b[s] not in ";}{":
+                s -= 1
+            if s >= 0 and b[s] == "{":
+                continue
+            start = s + 1
+            while start < j and b[start].isspace():
+                start += 1
+            cand = Fn(name, start, j, match_close(b, j))
+            break
+    if cand is None:
+        return None
+    pos = cand.start
+    for m in re.finditer(r"^[ \t]*#[^\n]*(?:\\\n[^\n]*)*\n", text[cand.start:cand.lb], re.M):
+        if not b[cand.start + m.start():cand.start + m.end()].strip():
+            pos = cand.start + m.end()
+    while pos < cand.lb and b[pos].isspace():
+        pos += 1
+    cand.start = pos
+    return cand
 
 
 class Loop:

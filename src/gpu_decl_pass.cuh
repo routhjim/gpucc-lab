@@ -342,7 +342,33 @@ static __device__ __noinline__ void     ensure_type_complete(TuEnv& env, const T
 static __device__ __noinline__ void emit_global_init(
     TokCursor& cur, TuEnv& env, uint32_t data_off, uint32_t tid, int depth,
     uint8_t target_sec = SEC_DATA, const LocalTypedefTable* ltabs = nullptr);
-__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env);
+__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint32_t cg_elem_tid = UINT32_MAX);
+// cgfix: `[static] const <integer type> name = <literals and arithmetic>;` at file scope. The symbol is
+// marked (is_inline_asm = 7, a class no function has) and the code generator uses the value, which it
+// reads from the initialised data, instead of loading it (cg_const_global in gpu_func_codegen.cuh).
+// `const` must stand among the declaration specifiers and the declared type must be an integer, so the
+// object itself is const; not volatile, weak, an alias, or in a named section. The initialiser may hold
+// nothing but integer and character literals, operators and parentheses: no name, no address.
+template <class TS>
+__device__ inline void cg_mark_const_scalar(TuEnv& env, const TS& ts, int32_t sid, uint32_t decl_tid, uint32_t dflags,
+                                            bool plain, uint32_t gi_start, uint32_t gi_end) {
+    if (sid < 0 || !plain || !(dflags & SF_CONST) || (dflags & (SF_VOLATILE | SF_WEAK | SF_SEG_GS | SF_SEG_FS | SF_REGISTER))) return;
+    if (decl_tid >= env.max_types || gi_end <= gi_start || gi_end - gi_start > 48u) return;
+    const TypeRec& t = env.types[decl_tid];
+    if (!((t.kind >= TY_BOOL && t.kind <= TY_U64) || t.kind == TY_ENUM) || t.size == 0u || t.size > 8u) return;
+    for (uint32_t p = gi_start; p < gi_end; p++) {
+        switch (__ldg(ts.d_kind + p)) {
+            case TK_INT: case TK_CHAR: case TK_LPAREN: case TK_RPAREN:
+            case TK_PLUS: case TK_MINUS: case TK_STAR: case TK_SLASH: case TK_PERCENT: case TK_SHL: case TK_SHR:
+            case TK_AMP: case TK_PIPE: case TK_CARET: case TK_TILDE: case TK_BANG:
+                break;
+            default: return;
+        }
+    }
+    // (`&` can only be the binary operator here: there is no name it could take the address of)
+    env.syms[sid].is_inline_asm = 7;
+}
+
 
 __device__ __forceinline__ void tu_upsert_cdata_item(
     TuEnv& env, uint32_t sid, uint32_t doff, uint32_t sz, uint32_t al, uint8_t vsec, bool is_new = false)
@@ -4511,6 +4537,17 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
         }
     }
 
+    // cgfix: `char a[N] = { "abc" }` - a string literal in braces initialises the array like the bare
+    // literal (C99 6.7.8p14). Step over the brace here and over `[,] }` after the literal.
+    bool cg_brace_str = false;
+    if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) &&
+        cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
+        uint32_t q = 1;
+        while (cur.kind(q) == TK_STR) q++;
+        if (cur.kind(q) == TK_COMMA) q++;
+        if (cur.kind(q) == TK_RBRACE) { cur.pos++; cg_brace_str = true; }
+    }
+
     // String literal initializing char[]
     if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) && cur.kind() == TK_STR) {
         uint32_t w = 0;
@@ -4526,6 +4563,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
             }
             cur.pos++;
         }
+        if (cg_brace_str) { cur.match(TK_COMMA); cur.match(TK_RBRACE); }
         return;
     }
 
@@ -4858,7 +4896,16 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
 }
 
 // Compute length of incomplete global array `int a[] = {1, 2, 3};` or `char s[] = "abc";`
-__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env) {
+__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint32_t cg_elem_tid) {
+    // cgfix: `char s[] = { "abc" }` has the length of the string when the element type (given by the
+    // callers that know it) is a character type; for `char *s[] = { "abc" }` it is one element.
+    if (cg_elem_tid < env.max_types && (env.types[cg_elem_tid].kind == TY_I8 || env.types[cg_elem_tid].kind == TY_U8) &&
+        cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
+        uint32_t q = 1;
+        while (cur.kind(q) == TK_STR) q++;
+        if (cur.kind(q) == TK_COMMA) q++;
+        if (cur.kind(q) == TK_RBRACE) cur.pos++;
+    }
     if (cur.kind() == TK_STR) {
         uint32_t len = 1;
         while (cur.kind() == TK_STR) {
@@ -5462,7 +5509,7 @@ __device__ inline void run_tu_decl_pass_dev(
 
                     // Complete incomplete array type from initializer (`int a[] = {1,2,3};`)
                     if (has_init && env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete) {
-                        uint32_t cnt = count_init_array_len(cur, env);
+                        uint32_t cnt = count_init_array_len(cur, env, env.types[decl_tid].base);
                         decl_tid = tu_make_array(env, env.types[decl_tid].base, cnt, true);
                     }
 
@@ -5524,6 +5571,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         env.syms[sid].val = (int64_t)doff;
                         env.syms[sid].is_defined = 1;
                         tu_upsert_cdata_item(env, (uint32_t)sid, doff, sz, al, vsec);
+                        cg_mark_const_scalar(env, ts, sid, decl_tid, dflags, vsec == SEC_DATA && dattr.sec_len == 0 && !is_alias, gi_start, cur.pos);   // cgfix
                     } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined &&
                                // `int A[];` is only a declaration until a later `int A[32];` gives the size
                                !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {
@@ -10508,7 +10556,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                 if (!handled) {
                     cur.pos = ws.st_lbrace;
                     if (ws.st_is_incomp) {
-                        uint32_t cnt = count_init_array_len(cur, env);
+                        uint32_t cnt = count_init_array_len(cur, env, env.types[ws.st_decl_tid].base);
                         ws.st_decl_tid = tu_make_array(env, env.types[ws.st_decl_tid].base, cnt, true);
                         env.syms[ws.st_sid].type_id = ws.st_decl_tid;
                         tu_hot_update_sym(env, env.syms[ws.st_sid].name_hash, env.syms[ws.st_sid].name_len, ws.st_sid, SYM_VAR, ws.st_decl_tid);
@@ -10792,7 +10840,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                             bool want_warp_arr = (has_init && env.types[decl_tid].kind == TY_ARRAY && rb != UINT32_MAX && rb > lb + 64u);
 
                             if (is_incomp_arr && !want_warp_arr) {
-                                uint32_t cnt = count_init_array_len(cur, env);
+                                uint32_t cnt = count_init_array_len(cur, env, env.types[decl_tid].base);
                                 decl_tid = tu_make_array(env, env.types[decl_tid].base, cnt, true);
                                 is_incomp_arr = false;
                             }
@@ -11150,6 +11198,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 env.syms[sid].val = (int64_t)doff;
                                 env.syms[sid].is_defined = 1;
                                 tu_upsert_cdata_item(env, (uint32_t)sid, doff, sz, al, vsec, sym_is_new);
+                                cg_mark_const_scalar(env, ts, sid, decl_tid, dflags, vsec == SEC_DATA && dattr.sec_len == 0 && !is_alias, gi_start, cur.pos);   // cgfix
                             } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined &&
                                // `int A[];` is only a declaration until a later `int A[32];` gives the size
                                !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {

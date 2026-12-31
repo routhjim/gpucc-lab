@@ -1,0 +1,3 @@
+function: sqlite3Parser
+verdict: none
+note: a short driver loop around yy_find_shift_action, yy_reduce and yy_shift. Each trip reads yypParser->yytos once, after a call that moves it; yyact, yymajor and yyminor are locals. With tracing and error recovery compiled out there is no repeated load and no constant to fold; the cost is the three calls and the 16-byte token passed by value, which belong to the callees' interfaces.

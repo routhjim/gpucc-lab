@@ -1,0 +1,47 @@
+function: deflate_slow
+verdict: rewrite
+kinds: scalar-cache, hoist
+fact: head[0..hash_mask] and prev[0..w_mask], the only memory the insert loop stores to, do not overlap *s | needed: yes | covered: inline-check
+note: almost all samples are in the loop that inserts the strings of a match: per string it loads strstart five times, ins_h four times, and window, head, prev, hash_shift, hash_mask, w_mask once or twice each, and stores strstart, ins_h and prev_length. The loop contains no call; it stores only head[ins_h] with ins_h <= hash_mask and prev[strstart & w_mask]. When those two ranges do not overlap *s (tested just before the loop, with the same values of the pointers and masks the loop uses), no field of *s can change inside the loop, so the fields live in locals and are written back after it. Otherwise the original loop runs.
+note: window[], head[] and prev[] are still read in every iteration and in the original order, so the rewrite does not depend on whether those arrays overlap each other.
+patch:
+@@ deflate_slow
+<<<<
+            do {
+                if (++s->strstart <= max_insert) {
+                    INSERT_STRING(s, s->strstart, hash_head);
+                }
+            } while (--s->prev_length != 0);
+====
+            {
+                unsigned long sb = (unsigned long)s, se = sb + sizeof(*s);
+                unsigned long hb = (unsigned long)s->head;
+                unsigned long he = hb + ((unsigned long)s->hash_mask + 1) * sizeof(Pos);
+                unsigned long pb = (unsigned long)s->prev;
+                unsigned long pe = pb + ((unsigned long)s->w_mask + 1) * sizeof(Pos);
+                if ((he <= sb || se <= hb) && (pe <= sb || se <= pb)) {
+                    Bytef *window = s->window;
+                    Posf *prev = s->prev;
+                    Posf *head = s->head;
+                    uInt str = s->strstart, left = s->prev_length, h = s->ins_h;
+                    uInt w_mask = s->w_mask, hash_mask = s->hash_mask;
+                    uInt hash_shift = s->hash_shift;
+                    do {
+                        if (++str <= max_insert) {
+                            h = ((h << hash_shift) ^ window[str + (MIN_MATCH-1)]) & hash_mask;
+                            hash_head = prev[str & w_mask] = head[h];
+                            head[h] = (Pos)str;
+                        }
+                    } while (--left != 0);
+                    s->strstart = str;
+                    s->prev_length = 0;
+                    s->ins_h = h;
+                } else {
+                    do {
+                        if (++s->strstart <= max_insert) {
+                            INSERT_STRING(s, s->strstart, hash_head);
+                        }
+                    } while (--s->prev_length != 0);
+                }
+            }
+>>>>

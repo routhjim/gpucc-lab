@@ -1,0 +1,797 @@
+# Task: rewrite one hot C function so that a simple compiler executes fewer instructions
+
+A C compiler (gpucc) is fast at compiling and weak at optimising. Below is one function that is
+hot in a benchmark, the types and helpers it uses, and what the compiler makes of it. Rewrite the
+function at source level into an **equivalent** one that this compiler turns into fewer executed
+instructions, or say that no such rewrite exists.
+
+You are doing by hand what an optimising compiler does with alias analysis, inlining heuristics
+and reasoning across basic blocks. Your answer is checked by machine: the program is rebuilt with
+your function and run against the original on several inputs, including adversarial ones (empty,
+tiny, incompressible, damaged), with two compilers and under address and undefined-behaviour
+sanitizers; where you give a `fuzz:` line the function is also called alone with random arguments,
+**including pointer arguments that overlap each other**. Then executed instructions are counted.
+Accepted means: identical behaviour everywhere, and at least 0.5% fewer executed instructions of
+the whole program on its benchmark input, no input slower by more than 0.5%. A correct rewrite
+that does not reach that is recorded as "no gain".
+
+## Rules
+
+1. Same observable behaviour for every input the original defines: same return value, same values
+   in every object that is read later (by this function, by a callee, by the caller, after an
+   early return, after a `goto`), same calls in the same order with the same arguments. Do not
+   change the function's name, parameters or return type.
+2. Assume nothing the code does not guarantee. In particular:
+   - **A store through a pointer may change any object whose address could be that pointer.** A
+     store through `unsigned char *` may legally change *any* object, including the fields of the
+     struct you are caching. Do **not** argue from the types of two pointers alone. A value may be
+     kept in a local across a store only if (a) the stored-to object is a local of this function
+     whose address does not escape, or (b) both addresses are derived, inside this function, from
+     the same base with different constant offsets, or (c) a run-time test you write establishes
+     it: either an `if` inside the function (`covered: inline-check`), or a `guard:` line
+     (`covered: guard`), for which the tool emits `if (guard) <your function> else <the
+     original>`. In a guard, `DISJOINT(p, n, q, k)` is true when the `n` elements at `p` and the
+     `k` elements at `q` share no byte. A guard may use the parameters only (`s->window` is fine
+     when `s` is a parameter) and must be cheap: it runs on every call.
+   - **A call may read or write anything reachable from its arguments and from globals.** Before
+     a call that could observe a cached value, write it back; after a call that could change it,
+     load it again. A helper whose body you can see in the prompt may be reasoned about; a
+     function whose body you cannot see may do anything.
+   - A value cached in a local must be written back on **every** way out: each `return`, each
+     `goto` or `break` that leaves the region, the fall-through.
+   - A specialised copy may be used only at call sites where the argument is that constant by
+     the text of the code (a literal, an enumerator, a `const` local initialised with one), not
+     where it "always is in practice".
+   - No new undefined behaviour: no signed overflow the original did not have, no shift by a
+     negative or too large count, no read before a bounds check that the original did after it,
+     no load that the original would not have executed (a hoisted load must be one the original
+     executes on every path through the region, or be guarded).
+3. Change only this function. You may add new `static` functions and file-scope `static const`
+   tables (they are placed before the function), and, with an `also:` line, redefine other
+   functions **of the same file** (needed when a call site in another function must change).
+   Types, macros, headers and other files stay as they are.
+4. Keep it small. Every changed line is a line the checks have to cover.
+
+## What this compiler does and does not do (measured on its output)
+
+- **It remembers nothing about memory.** Every `p->f`, `*p`, `a[i]` and every global is loaded
+  each time the text reads it and stored each time the text assigns it, also inside a loop in
+  which nothing else touches memory; `s->n += 1; if (s->n > k)` is load, add, store, load,
+  compare. The address of a global or `static` table is computed again at each use, and a global
+  scalar read in a loop is read in every iteration. Locals whose address is not taken live in
+  registers (about a dozen at once; the rest in the stack frame).
+- **Inlining**: small `static` functions and `static inline` helpers are inlined (a token budget
+  per callee and per caller; a helper containing a loop is not inlined). What is not inlined is
+  called with all arguments evaluated; a constant argument is then **not** propagated into the
+  callee, and `if (mode == CONST)` inside it is tested at run time on every call. The prompt
+  lists the calls that were left in the function.
+- **`__attribute__((noinline))` is ignored** for small statics (they are inlined anyway), and a
+  large static is kept out of line because of its size, not because of the attribute.
+  `__builtin_expect` is accepted and has no effect; code is laid out in source order. So moving
+  a rare path into a separate function only pays when that function is too big to be inlined, or
+  when it removes work from the common path (spills, saved registers, a long jump).
+- **Conditions**: `a < b ? a : b` and one-armed `if (c) x = y;` with simple operands become
+  conditional moves; `v < 0 ? -v : v`, nested `?:`, and `if / else` chains become branches.
+  `abs()`, `labs()` are inlined without a branch. `c += (a >= lo) & (a < hi)` is branch-free;
+  `if (a >= lo && a < hi) c++` branches on the first comparison.
+- **Arithmetic**: a rotate by a constant written `(x << k) | (x >> (32 - k))` becomes one `rol`;
+  by a variable count it stays two shifts. A byte swap written with shifts and masks, and a
+  big- or little-endian load written byte by byte, stay 12 to 15 instructions; `memcpy` of 2, 4
+  or 8 bytes into a local is one load, `__builtin_bswap32/64` is one instruction. Division and
+  remainder by a constant are a real `idiv`/`div` (slow, but only a few instructions; the count
+  of executed instructions barely changes when you replace them by shifts, the time does).
+- **Loops**: a byte-copy or byte-fill loop is compiled as written, one byte per iteration
+  (`memcpy`/`memset`/`memchr`/`memcmp` calls go to libc, which is far faster for more than a few
+  bytes and slower for 1 to 3). `*d++ = *s++` costs more than `d[i] = s[i]`. A loop-invariant
+  load is **not** hoisted: `for (i = 0; i < q->n; i++) s += q->d[i];` loads `q->n` and `q->d` in
+  every iteration, even though the loop stores nothing.
+- **Division**: also `x / 8` and `x % 8` on `unsigned` are a `div` instruction (20 to 40 cycles);
+  written as `x >> 3` and `x & 7` they are one cheap instruction each. Only the unsigned forms
+  are equivalent as they stand; a signed `x / 8` needs the rounding fix-up.
+
+## The rewrite kinds (name the ones you use in `kinds:`)
+
+- `scalar-cache`: a struct field, global or `*p` that is read and written repeatedly is copied
+  into a local at entry (or around a loop), used from the local, and written back at every exit
+  and before every call that could observe it. State why nothing in between can change or
+  observe it (rule 2), or guard it.
+- `specialise`: a function called with constant arguments gets a copy with the constants folded
+  and the dead branches removed; the call sites with those constants call the copy.
+- `outline-cold`: error handling or a rare case inside a hot loop moves into a separate
+  `static` function, so that the hot path keeps more values in registers and stays short.
+- `branch-free`: counts, min/max/clamp/abs/select, sign tricks, a compare chain replaced by a
+  table lookup when the domain is small.
+- `idiom`: a hand-written loop or expression replaced by what the compiler or libc does well
+  (`memcpy`, `memset`, `memchr`, `memcmp`, a rotate, `__builtin_bswap`, a fixed-size `memcpy`
+  load), pointer walking replaced by indexing.
+- `hoist`: an invariant load or address computation moved out of a loop in which the compiler
+  cannot prove it invariant (pointer stores or calls in the loop), with the argument or a guard.
+
+## Reply format
+
+Plain text, exactly these keys, one per line, then the code:
+
+    function: <name>
+    verdict: rewrite            (or: none, when no correct rewrite would help)
+    kinds: <comma-separated, from the six names above>
+    also: <other functions of the same file that you redefine>      (optional)
+    guard: <C condition over the parameters>                         (zero or more lines; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check|none      (zero or more lines)
+    fuzz: <how to call the function alone with random arguments, see below>     (optional)
+    note: <one line of explanation>                                  (zero or more lines)
+    code:
+    <new static helpers and tables, then the complete definition of every function you change;
+     the function named in `function:` comes last>
+
+For a long function you may send a patch instead of `code:`:
+
+    patch:
+    @@ new
+    <<<<
+    ====
+    <text of new static helpers and tables>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines of the function exactly as written, enough of them to occur only once in it>
+    ====
+    <their replacement>
+    >>>>
+
+(any number of hunks per function, any number of `@@` blocks for the functions named in
+`function:` and `also:`).
+
+`fact` lines: every assumption about memory or values that the rewrite relies on and that the
+text of the function (plus the helpers shown) does not already guarantee. `needed: yes` = the
+rewrite is wrong without it; such a fact must be `covered` by a `guard:` line or by a test inside
+your code. An uncovered needed fact is rejected before anything is compiled. What the code itself
+guarantees goes into a `note:`.
+
+`fuzz` (only for a function that can be called on its own: scalars and pointers to plain data, no
+set-up through other functions): one binding per parameter, in parameter order, separated by `;`:
+`n = rnd(lo, hi)` for an integer, `x = arr(<element type>, <count>)` for a pointer to arithmetic
+data (the count may use earlier names; `arr(type, count, lo, hi)` restricts the values),
+`s = raw(<type>, <count>)` for a pointer to objects of any type filled with random bytes. Choose
+sizes so that the ORIGINAL stays inside every array. Pointer arguments will sometimes overlap.
+
+If the function is already written the way this compiler needs (everything hot is in locals, no
+repeated loads, no constant arguments to fold), say `verdict: none` and name in a `note:` what
+the remaining cost is. A wrong `rewrite` costs more than an honest `none`.
+
+
+## The function
+
+Program `zstd`, file `lib/compress/zstd_double_fast.c`, function `ZSTD_compressBlock_doubleFast_noDict_generic`. As written:
+
+```c
+FORCE_INLINE_TEMPLATE
+ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
+size_t ZSTD_compressBlock_doubleFast_noDict_generic(
+        ZSTD_matchState_t* ms, seqStore_t* seqStore, U32 rep[ZSTD_REP_NUM],
+        void const* src, size_t srcSize, U32 const mls /* template */)
+{
+    ZSTD_compressionParameters const* cParams = &ms->cParams;
+    U32* const hashLong = ms->hashTable;
+    const U32 hBitsL = cParams->hashLog;
+    U32* const hashSmall = ms->chainTable;
+    const U32 hBitsS = cParams->chainLog;
+    const BYTE* const base = ms->window.base;
+    const BYTE* const istart = (const BYTE*)src;
+    const BYTE* anchor = istart;
+    const U32 endIndex = (U32)((size_t)(istart - base) + srcSize);
+    /* presumes that, if there is a dictionary, it must be using Attach mode */
+    const U32 prefixLowestIndex = ZSTD_getLowestPrefixIndex(ms, endIndex, cParams->windowLog);
+    const BYTE* const prefixLowest = base + prefixLowestIndex;
+    const BYTE* const iend = istart + srcSize;
+    const BYTE* const ilimit = iend - HASH_READ_SIZE;
+    U32 offset_1=rep[0], offset_2=rep[1];
+    U32 offsetSaved1 = 0, offsetSaved2 = 0;
+
+    size_t mLength;
+    U32 offset;
+    U32 curr;
+
+    /* how many positions to search before increasing step size */
+    const size_t kStepIncr = 1 << kSearchStrength;
+    /* the position at which to increment the step size if no match is found */
+    const BYTE* nextStep;
+    size_t step; /* the current step size */
+
+    size_t hl0; /* the long hash at ip */
+    size_t hl1; /* the long hash at ip1 */
+
+    U32 idxl0; /* the long match index for ip */
+    U32 idxl1; /* the long match index for ip1 */
+
+    const BYTE* matchl0; /* the long match for ip */
+    const BYTE* matchs0; /* the short match for ip */
+    const BYTE* matchl1; /* the long match for ip1 */
+
+    const BYTE* ip = istart; /* the current position */
+    const BYTE* ip1; /* the next position */
+
+    DEBUGLOG(5, "ZSTD_compressBlock_doubleFast_noDict_generic");
+
+    /* init */
+    ip += ((ip - prefixLowest) == 0);
+    {
+        U32 const current = (U32)(ip - base);
+        U32 const windowLow = ZSTD_getLowestPrefixIndex(ms, current, cParams->windowLog);
+        U32 const maxRep = current - windowLow;
+        if (offset_2 > maxRep) offsetSaved2 = offset_2, offset_2 = 0;
+        if (offset_1 > maxRep) offsetSaved1 = offset_1, offset_1 = 0;
+    }
+
+    /* Outer Loop: one iteration per match found and stored */
+    while (1) {
+        step = 1;
+        nextStep = ip + kStepIncr;
+        ip1 = ip + step;
+
+        if (ip1 > ilimit) {
+            goto _cleanup;
+        }
+
+        hl0 = ZSTD_hashPtr(ip, hBitsL, 8);
+        idxl0 = hashLong[hl0];
+        matchl0 = base + idxl0;
+
+        /* Inner Loop: one iteration per search / position */
+        do {
+            const size_t hs0 = ZSTD_hashPtr(ip, hBitsS, mls);
+            const U32 idxs0 = hashSmall[hs0];
+            curr = (U32)(ip-base);
+            matchs0 = base + idxs0;
+
+            hashLong[hl0] = hashSmall[hs0] = curr;   /* update hash tables */
+
+            /* check noDict repcode */
+            if ((offset_1 > 0) & (MEM_read32(ip+1-offset_1) == MEM_read32(ip+1))) {
+                mLength = ZSTD_count(ip+1+4, ip+1+4-offset_1, iend) + 4;
+                ip++;
+                ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend, REPCODE1_TO_OFFBASE, mLength);
+                goto _match_stored;
+            }
+
+            hl1 = ZSTD_hashPtr(ip1, hBitsL, 8);
+
+            if (idxl0 > prefixLowestIndex) {
+                /* check prefix long match */
+                if (MEM_read64(matchl0) == MEM_read64(ip)) {
+                    mLength = ZSTD_count(ip+8, matchl0+8, iend) + 8;
+                    offset = (U32)(ip-matchl0);
+                    while (((ip>anchor) & (matchl0>prefixLowest)) && (ip[-1] == matchl0[-1])) { ip--; matchl0--; mLength++; } /* catch up */
+                    goto _match_found;
+                }
+            }
+
+            idxl1 = hashLong[hl1];
+            matchl1 = base + idxl1;
+
+            if (idxs0 > prefixLowestIndex) {
+                /* check prefix short match */
+                if (MEM_read32(matchs0) == MEM_read32(ip)) {
+                    goto _search_next_long;
+                }
+            }
+
+            if (ip1 >= nextStep) {
+                PREFETCH_L1(ip1 + 64);
+                PREFETCH_L1(ip1 + 128);
+                step++;
+                nextStep += kStepIncr;
+            }
+            ip = ip1;
+            ip1 += step;
+
+            hl0 = hl1;
+            idxl0 = idxl1;
+            matchl0 = matchl1;
+    #if defined(__aarch64__)
+            PREFETCH_L1(ip+256);
+    #endif
+        } while (ip1 <= ilimit);
+
+_cleanup:
+        /* If offset_1 started invalid (offsetSaved1 != 0) and became valid (offset_1 != 0),
+         * rotate saved offsets. See comment in ZSTD_compressBlock_fast_noDict for more context. */
+        offsetSaved2 = ((offsetSaved1 != 0) && (offset_1 != 0)) ? offsetSaved1 : offsetSaved2;
+
+        /* save reps for next block */
+        rep[0] = offset_1 ? offset_1 : offsetSaved1;
+        rep[1] = offset_2 ? offset_2 : offsetSaved2;
+
+        /* Return the last literals size */
+        return (size_t)(iend - anchor);
+
+_search_next_long:
+
+        /* check prefix long +1 match */
+        if (idxl1 > prefixLowestIndex) {
+            if (MEM_read64(matchl1) == MEM_read64(ip1)) {
+                ip = ip1;
+                mLength = ZSTD_count(ip+8, matchl1+8, iend) + 8;
+                offset = (U32)(ip-matchl1);
+                while (((ip>anchor) & (matchl1>prefixLowest)) && (ip[-1] == matchl1[-1])) { ip--; matchl1--; mLength++; } /* catch up */
+                goto _match_found;
+            }
+        }
+
+        /* if no long +1 match, explore the short match we found */
+        mLength = ZSTD_count(ip+4, matchs0+4, iend) + 4;
+        offset = (U32)(ip - matchs0);
+        while (((ip>anchor) & (matchs0>prefixLowest)) && (ip[-1] == matchs0[-1])) { ip--; matchs0--; mLength++; } /* catch up */
+
+        /* fall-through */
+
+_match_found: /* requires ip, offset, mLength */
+        offset_2 = offset_1;
+        offset_1 = offset;
+
+        if (step < 4) {
+            /* It is unsafe to write this value back to the hashtable when ip1 is
+             * greater than or equal to the new ip we will have after we're done
+             * processing this match. Rather than perform that test directly
+             * (ip1 >= ip + mLength), which costs speed in practice, we do a simpler
+             * more predictable test. The minmatch even if we take a short match is
+             * 4 bytes, so as long as step, the distance between ip and ip1
+             * (initially) is less than 4, we know ip1 < new ip. */
+            hashLong[hl1] = (U32)(ip1 - base);
+        }
+
+        ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend, OFFSET_TO_OFFBASE(offset), mLength);
+
+_match_stored:
+        /* match found */
+        ip += mLength;
+        anchor = ip;
+
+        if (ip <= ilimit) {
+            /* Complementary insertion */
+            /* done after iLimit test, as candidates could be > iend-8 */
+            {   U32 const indexToInsert = curr+2;
+                hashLong[ZSTD_hashPtr(base+indexToInsert, hBitsL, 8)] = indexToInsert;
+                hashLong[ZSTD_hashPtr(ip-2, hBitsL, 8)] = (U32)(ip-2-base);
+                hashSmall[ZSTD_hashPtr(base+indexToInsert, hBitsS, mls)] = indexToInsert;
+                hashSmall[ZSTD_hashPtr(ip-1, hBitsS, mls)] = (U32)(ip-1-base);
+            }
+
+            /* check immediate repcode */
+            while ( (ip <= ilimit)
+                 && ( (offset_2>0)
+                    & (MEM_read32(ip) == MEM_read32(ip - offset_2)) )) {
+                /* store sequence */
+                size_t const rLength = ZSTD_count(ip+4, ip+4-offset_2, iend) + 4;
+                U32 const tmpOff = offset_2; offset_2 = offset_1; offset_1 = tmpOff;  /* swap offset_2 <=> offset_1 */
+                hashSmall[ZSTD_hashPtr(ip, hBitsS, mls)] = (U32)(ip-base);
+                hashLong[ZSTD_hashPtr(ip, hBitsL, 8)] = (U32)(ip-base);
+                ZSTD_storeSeq(seqStore, 0, anchor, iend, REPCODE1_TO_OFFBASE, rLength);
+                ip += rLength;
+                anchor = ip;
+                continue;   /* faster when present ... (?) */
+            }
+        }
+    }
+}
+```
+
+After preprocessing (what the compiler sees):
+
+```c
+static inline __attribute__((always_inline)) __attribute__((unused))
+__attribute__((no_sanitize("signed-integer-overflow")))
+size_t ZSTD_compressBlock_doubleFast_noDict_generic(
+        ZSTD_matchState_t* ms, seqStore_t* seqStore, U32 rep[3],
+        void const* src, size_t srcSize, U32 const mls )
+{
+    ZSTD_compressionParameters const* cParams = &ms->cParams;
+    U32* const hashLong = ms->hashTable;
+    const U32 hBitsL = cParams->hashLog;
+    U32* const hashSmall = ms->chainTable;
+    const U32 hBitsS = cParams->chainLog;
+    const BYTE* const base = ms->window.base;
+    const BYTE* const istart = (const BYTE*)src;
+    const BYTE* anchor = istart;
+    const U32 endIndex = (U32)((size_t)(istart - base) + srcSize);
+    const U32 prefixLowestIndex = ZSTD_getLowestPrefixIndex(ms, endIndex, cParams->windowLog);
+    const BYTE* const prefixLowest = base + prefixLowestIndex;
+    const BYTE* const iend = istart + srcSize;
+    const BYTE* const ilimit = iend - 8;
+    U32 offset_1=rep[0], offset_2=rep[1];
+    U32 offsetSaved1 = 0, offsetSaved2 = 0;
+    size_t mLength;
+    U32 offset;
+    U32 curr;
+    const size_t kStepIncr = 1 << 8;
+    const BYTE* nextStep;
+    size_t step;
+    size_t hl0;
+    size_t hl1;
+    U32 idxl0;
+    U32 idxl1;
+    const BYTE* matchl0;
+    const BYTE* matchs0;
+    const BYTE* matchl1;
+    const BYTE* ip = istart;
+    const BYTE* ip1;
+    do { } while (0);
+    ip += ((ip - prefixLowest) == 0);
+    {
+        U32 const current = (U32)(ip - base);
+        U32 const windowLow = ZSTD_getLowestPrefixIndex(ms, current, cParams->windowLog);
+        U32 const maxRep = current - windowLow;
+        if (offset_2 > maxRep) offsetSaved2 = offset_2, offset_2 = 0;
+        if (offset_1 > maxRep) offsetSaved1 = offset_1, offset_1 = 0;
+    }
+    while (1) {
+        step = 1;
+        nextStep = ip + kStepIncr;
+        ip1 = ip + step;
+        if (ip1 > ilimit) {
+            goto _cleanup;
+        }
+        hl0 = ZSTD_hashPtr(ip, hBitsL, 8);
+        idxl0 = hashLong[hl0];
+        matchl0 = base + idxl0;
+        do {
+            const size_t hs0 = ZSTD_hashPtr(ip, hBitsS, mls);
+            const U32 idxs0 = hashSmall[hs0];
+            curr = (U32)(ip-base);
+            matchs0 = base + idxs0;
+            hashLong[hl0] = hashSmall[hs0] = curr;
+            if ((offset_1 > 0) & (MEM_read32(ip+1-offset_1) == MEM_read32(ip+1))) {
+                mLength = ZSTD_count(ip+1+4, ip+1+4-offset_1, iend) + 4;
+                ip++;
+                ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend, (((void)0), ((void)0), (1)), mLength);
+                goto _match_stored;
+            }
+            hl1 = ZSTD_hashPtr(ip1, hBitsL, 8);
+            if (idxl0 > prefixLowestIndex) {
+                if (MEM_read64(matchl0) == MEM_read64(ip)) {
+                    mLength = ZSTD_count(ip+8, matchl0+8, iend) + 8;
+                    offset = (U32)(ip-matchl0);
+                    while (((ip>anchor) & (matchl0>prefixLowest)) && (ip[-1] == matchl0[-1])) { ip--; matchl0--; mLength++; }
+                    goto _match_found;
+                }
+            }
+            idxl1 = hashLong[hl1];
+            matchl1 = base + idxl1;
+            if (idxs0 > prefixLowestIndex) {
+                if (MEM_read32(matchs0) == MEM_read32(ip)) {
+                    goto _search_next_long;
+                }
+            }
+            if (ip1 >= nextStep) {
+                __builtin_prefetch((ip1 + 64), 0 , 3 );
+                __builtin_prefetch((ip1 + 128), 0 , 3 );
+                step++;
+                nextStep += kStepIncr;
+            }
+            ip = ip1;
+            ip1 += step;
+            hl0 = hl1;
+            idxl0 = idxl1;
+            matchl0 = matchl1;
+        } while (ip1 <= ilimit);
+_cleanup:
+        offsetSaved2 = ((offsetSaved1 != 0) && (offset_1 != 0)) ? offsetSaved1 : offsetSaved2;
+        rep[0] = offset_1 ? offset_1 : offsetSaved1;
+        rep[1] = offset_2 ? offset_2 : offsetSaved2;
+        return (size_t)(iend - anchor);
+_search_next_long:
+        if (idxl1 > prefixLowestIndex) {
+            if (MEM_read64(matchl1) == MEM_read64(ip1)) {
+                ip = ip1;
+                mLength = ZSTD_count(ip+8, matchl1+8, iend) + 8;
+                offset = (U32)(ip-matchl1);
+                while (((ip>anchor) & (matchl1>prefixLowest)) && (ip[-1] == matchl1[-1])) { ip--; matchl1--; mLength++; }
+                goto _match_found;
+            }
+        }
+        mLength = ZSTD_count(ip+4, matchs0+4, iend) + 4;
+        offset = (U32)(ip - matchs0);
+        while (((ip>anchor) & (matchs0>prefixLowest)) && (ip[-1] == matchs0[-1])) { ip--; matchs0--; mLength++; }
+_match_found:
+        offset_2 = offset_1;
+        offset_1 = offset;
+        if (step < 4) {
+            hashLong[hl1] = (U32)(ip1 - base);
+        }
+        ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend, (((void)0), offset + 3), mLength);
+_match_stored:
+        ip += mLength;
+        anchor = ip;
+        if (ip <= ilimit) {
+            { U32 const indexToInsert = curr+2;
+                hashLong[ZSTD_hashPtr(base+indexToInsert, hBitsL, 8)] = indexToInsert;
+                hashLong[ZSTD_hashPtr(ip-2, hBitsL, 8)] = (U32)(ip-2-base);
+                hashSmall[ZSTD_hashPtr(base+indexToInsert, hBitsS, mls)] = indexToInsert;
+                hashSmall[ZSTD_hashPtr(ip-1, hBitsS, mls)] = (U32)(ip-1-base);
+            }
+            while ( (ip <= ilimit)
+                 && ( (offset_2>0)
+                    & (MEM_read32(ip) == MEM_read32(ip - offset_2)) )) {
+                size_t const rLength = ZSTD_count(ip+4, ip+4-offset_2, iend) + 4;
+                U32 const tmpOff = offset_2; offset_2 = offset_1; offset_1 = tmpOff;
+                hashSmall[ZSTD_hashPtr(ip, hBitsS, mls)] = (U32)(ip-base);
+                hashLong[ZSTD_hashPtr(ip, hBitsL, 8)] = (U32)(ip-base);
+                ZSTD_storeSeq(seqStore, 0, anchor, iend, (((void)0), ((void)0), (1)), rLength);
+                ip += rLength;
+                anchor = ip;
+                continue;
+            }
+        }
+    }
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define DEBUGLOG(l,...) do { } while (0)
+#define FORCE_INLINE_TEMPLATE static INLINE_KEYWORD FORCE_INLINE_ATTR UNUSED_ATTR
+#define HASH_READ_SIZE 8
+#define OFFSET_TO_OFFBASE(o) (assert((o)>0), o + ZSTD_REP_NUM)
+#define PREFETCH_L1(ptr) __builtin_prefetch((ptr), 0 , 3 )
+#define REPCODE1_TO_OFFBASE REPCODE_TO_OFFBASE(1)
+#define ZSTD_ALLOW_POINTER_OVERFLOW_ATTR __attribute__((no_sanitize("signed-integer-overflow")))
+#define ZSTD_REP_NUM 3
+#define kSearchStrength 8
+```
+
+### Types
+
+```c
+typedef long unsigned int size_t;
+typedef __uint8_t uint8_t;
+typedef __uint16_t uint16_t;
+typedef __uint32_t uint32_t;
+typedef __uint64_t uint64_t;
+ typedef uint8_t BYTE;
+typedef uint16_t U16;
+typedef uint32_t U32;
+typedef uint64_t U64;
+typedef __attribute__((aligned(1))) U16 unalign16;
+typedef __attribute__((aligned(1))) U32 unalign32;
+typedef __attribute__((aligned(1))) U64 unalign64;
+typedef __attribute__((aligned(1))) size_t unalignArch;
+typedef enum { ZSTD_fast=1,
+               ZSTD_dfast=2,
+               ZSTD_greedy=3,
+               ZSTD_lazy=4,
+               ZSTD_lazy2=5,
+               ZSTD_btlazy2=6,
+               ZSTD_btopt=7,
+               ZSTD_btultra=8,
+               ZSTD_btultra2=9
+} ZSTD_strategy;
+typedef struct {
+    unsigned windowLog;
+    unsigned chainLog;
+    unsigned hashLog;
+    unsigned searchLog;
+    unsigned minMatch;
+    unsigned targetLength;
+    ZSTD_strategy strategy;
+} ZSTD_compressionParameters;
+typedef struct seqDef_s {
+    U32 offBase;
+    U16 litLength;
+    U16 mlBase;
+} seqDef;
+typedef enum {
+    ZSTD_llt_none = 0,
+    ZSTD_llt_literalLength = 1,
+    ZSTD_llt_matchLength = 2
+} ZSTD_longLengthType_e;
+typedef struct {
+    seqDef* sequencesStart;
+    seqDef* sequences;
+    BYTE* litStart;
+    BYTE* lit;
+    BYTE* llCode;
+    BYTE* mlCode;
+    BYTE* ofCode;
+    size_t maxNbSeq;
+    size_t maxNbLit;
+    ZSTD_longLengthType_e longLengthType;
+    U32 longLengthPos;
+} seqStore_t;
+typedef struct ZSTD_matchState_t ZSTD_matchState_t;
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+static __inline __attribute__((unused)) U32 MEM_read32(const void* ptr) { return *(const unalign32*)ptr; }
+static __inline __attribute__((unused)) U64 MEM_read64(const void* ptr) { return *(const unalign64*)ptr; }
+static __inline __attribute__((unused)) size_t ZSTD_count(const BYTE* pIn, const BYTE* pMatch, const BYTE* const pInLimit)
+{
+    const BYTE* const pStart = pIn;
+    const BYTE* const pInLoopLimit = pInLimit - (sizeof(size_t)-1);
+    if (pIn < pInLoopLimit) {
+        { size_t const diff = MEM_readST(pMatch) ^ MEM_readST(pIn);
+          if (diff) return ZSTD_NbCommonBytes(diff); }
+        pIn+=sizeof(size_t); pMatch+=sizeof(size_t);
+        while (pIn < pInLoopLimit) {
+            size_t const diff = MEM_readST(pMatch) ^ MEM_readST(pIn);
+            if (!diff) { pIn+=sizeof(size_t); pMatch+=sizeof(size_t); continue; }
+            pIn += ZSTD_NbCommonBytes(diff);
+            return (size_t)(pIn - pStart);
+    } }
+    if (MEM_64bits() && (pIn<(pInLimit-3)) && (MEM_read32(pMatch) == MEM_read32(pIn))) { pIn+=4; pMatch+=4; }
+    if ((pIn<(pInLimit-1)) && (MEM_read16(pMatch) == MEM_read16(pIn))) { pIn+=2; pMatch+=2; }
+    if ((pIn<pInLimit) && (*pMatch == *pIn)) pIn++;
+    return (size_t)(pIn - pStart);
+}
+static __inline __attribute__((unused)) U32 ZSTD_getLowestPrefixIndex(const ZSTD_matchState_t* ms, U32 curr, unsigned windowLog)
+{
+    U32 const maxDistance = 1U << windowLog;
+    U32 const lowestValid = ms->window.dictLimit;
+    U32 const withinWindow = (curr - lowestValid > maxDistance) ? curr - maxDistance : lowestValid;
+    U32 const isDictionary = (ms->loadedDictEnd != 0);
+    U32 const matchLowest = isDictionary ? lowestValid : withinWindow;
+    return matchLowest;
+}
+static __inline __attribute__((unused)) __attribute__((always_inline))
+size_t ZSTD_hashPtr(const void* p, U32 hBits, U32 mls)
+{
+    ((void)0);
+    switch(mls)
+    {
+    default:
+    case 4: return ZSTD_hash4Ptr(p, hBits);
+    case 5: return ZSTD_hash5Ptr(p, hBits);
+    case 6: return ZSTD_hash6Ptr(p, hBits);
+    case 7: return ZSTD_hash7Ptr(p, hBits);
+    case 8: return ZSTD_hash8Ptr(p, hBits);
+    }
+}
+/* ZSTD_storeSeq: 52 lines, not shown */ static inline __attribute__((unused)) void ZSTD_storeSeq(seqStore_t* seqStorePtr, size_t litLength, const BYTE* literals, const BYTE* litLimit, U32 offBase, size_t matchLength);
+static __inline __attribute__((unused)) unsigned MEM_64bits(void) { return sizeof(size_t)==8; }
+static __inline __attribute__((unused)) U16 MEM_read16(const void* ptr) { return *(const unalign16*)ptr; }
+static __inline __attribute__((unused)) size_t MEM_readST(const void* ptr) { return *(const unalignArch*)ptr; }
+static __inline __attribute__((unused)) unsigned ZSTD_NbCommonBytes(size_t val)
+{
+    if (MEM_isLittleEndian()) {
+        if (MEM_64bits()) {
+            return ZSTD_countTrailingZeros64((U64)val) >> 3;
+        } else {
+            return ZSTD_countTrailingZeros32((U32)val) >> 3;
+        }
+    } else {
+        if (MEM_64bits()) {
+            return ZSTD_countLeadingZeros64((U64)val) >> 3;
+        } else {
+            return ZSTD_countLeadingZeros32((U32)val) >> 3;
+        }
+    }
+}
+static size_t ZSTD_hash4Ptr(const void* ptr, U32 h) { return ZSTD_hash4(MEM_readLE32(ptr), h, 0); }
+static size_t ZSTD_hash5Ptr(const void* p, U32 h) { return ZSTD_hash5(MEM_readLE64(p), h, 0); }
+static size_t ZSTD_hash6Ptr(const void* p, U32 h) { return ZSTD_hash6(MEM_readLE64(p), h, 0); }
+static size_t ZSTD_hash7Ptr(const void* p, U32 h) { return ZSTD_hash7(MEM_readLE64(p), h, 0); }
+static size_t ZSTD_hash8Ptr(const void* p, U32 h) { return ZSTD_hash8(MEM_readLE64(p), h, 0); }
+static __inline __attribute__((unused)) unsigned MEM_isLittleEndian(void)
+{
+    return 1;
+}
+static __inline __attribute__((unused)) unsigned ZSTD_countLeadingZeros32(U32 val)
+{
+    ((void)0);
+        return (unsigned)__builtin_clz(val);
+}
+static __inline __attribute__((unused)) unsigned ZSTD_countLeadingZeros64(U64 val)
+{
+    ((void)0);
+        return (unsigned)(__builtin_clzll(val));
+}
+static __inline __attribute__((unused)) unsigned ZSTD_countTrailingZeros32(U32 val)
+{
+    ((void)0);
+        return (unsigned)__builtin_ctz(val);
+}
+static __inline __attribute__((unused)) unsigned ZSTD_countTrailingZeros64(U64 val)
+{
+    ((void)0);
+        return (unsigned)__builtin_ctzll(val);
+}
+static __inline __attribute__((unused)) U32 MEM_readLE32(const void* memPtr)
+{
+    if (MEM_isLittleEndian())
+        return MEM_read32(memPtr);
+    else
+        return MEM_swap32(MEM_read32(memPtr));
+}
+static U32 ZSTD_hash4(U32 u, U32 h, U32 s) { ((void)0); return ((u * prime4bytes) ^ s) >> (32-h) ; }
+static __inline __attribute__((unused)) U64 MEM_readLE64(const void* memPtr)
+{
+    if (MEM_isLittleEndian())
+        return MEM_read64(memPtr);
+    else
+        return MEM_swap64(MEM_read64(memPtr));
+}
+static size_t ZSTD_hash5(U64 u, U32 h, U64 s) { ((void)0); return (size_t)((((u << (64-40)) * prime5bytes) ^ s) >> (64-h)) ; }
+static size_t ZSTD_hash6(U64 u, U32 h, U64 s) { ((void)0); return (size_t)((((u << (64-48)) * prime6bytes) ^ s) >> (64-h)) ; }
+static size_t ZSTD_hash7(U64 u, U32 h, U64 s) { ((void)0); return (size_t)((((u << (64-56)) * prime7bytes) ^ s) >> (64-h)) ; }
+static size_t ZSTD_hash8(U64 u, U32 h, U64 s) { ((void)0); return (size_t)((((u) * prime8bytes) ^ s) >> (64-h)) ; }
+static __inline __attribute__((unused)) U32 MEM_swap32(U32 in)
+{
+    return __builtin_bswap32(in);
+}
+static __inline __attribute__((unused)) U64 MEM_swap64(U64 in)
+{
+    return __builtin_bswap64(in);
+}
+```
+
+## How hot it is, and what the compiler makes of it
+
+On the benchmark input the gpucc build executes 4.8e+09 instructions, gcc -O3 1.7e+09 (2.82x). This function holds **13.6%** of gpucc's (samples in the function itself; callees that were not inlined count separately). As compiled by gpucc it has 1018 instructions, 157 of them with a stack-frame operand, and 8 calls.
+Calls left in it (not inlined), with each callee's own share of the program: `ZSTD_count` x5 (2.8%), `ZSTD_storeSeq` x3 (4.7%).
+
+Hottest code (AT&T syntax, gpucc's output):
+
+```
+window of 28 instructions holding 53% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+   140  push %rax
+    86  mov -0x48(%rbp),%r8d
+     6  mov (%rbx),%rcx
+     0  lea 0x46e77(%rip),%rax # 472320 <prime8bytes>
+     0  mov (%rax),%rax
+     1  imul %rax,%rcx
+    24  xor %eax,%eax
+     2  xor %rcx,%rax
+     2  mov %rax,%r11
+   207  mov $0x40,%ecx
+     1  sub %r8d,%ecx
+    11  mov %r11,%rax
+     0  shr %cl,%rax
+     1  shl $0x2,%rax
+     1  pop %rcx
+    17  add %rcx,%rax
+     0  mov %rax,%r11
+   169  mov %rbx,%rcx
+    85  sub %r12d,%ecx
+    18  mov %ecx,(%r11)
+     9  mov -0x10(%rbp),%rdi
+     5  mov -0x70(%rbp),%rdx
+     3  mov $0x1,%r8d
+     2  xor %esi,%esi
+     8  mov %r13,%rcx
+   140  mov %r15,%r9
+     5  call 429d40 <ZSTD_storeSeq>
+   369  mov %r15,%rax
+
+window of 28 instructions holding 24% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+   126  cmp $0x0,%eax
+     0  seta %al
+     2  movzbl %al,%eax
+     1  push %rax
+     7  mov (%rbx),%eax
+    28  push %rax
+     8  mov %rbx,%rcx
+     0  mov -0xc0(%rbp),%eax
+     0  sub %rax,%rcx
+   131  mov (%rcx),%eax
+   195  pop %rcx
+    27  cmp %eax,%ecx
+     0  sete %al
+    12  movzbl %al,%eax
+    10  pop %rcx
+     3  and %ecx,%eax
+    14  test %rax,%rax
+     2  je 42a83d <ZSTD_compressBlock_doubleFast_noDict_generic+0x1cd>
+     0  lea 0x4(%rbx),%rcx
+    24  mov -0xc0(%rbp),%eax
+     0  sub %rax,%rcx
+     0  lea 0x4(%rbx),%rdi
+     0  mov %rcx,%rsi
+     0  mov %r13,%rdx
+     2  call 429e80 <ZSTD_count>
+     3  lea 0x4(%rax),%r15
+     5  mov -0xc0(%rbp),%r9d
+     7  mov %r14d,-0xc0(%rbp)
+```

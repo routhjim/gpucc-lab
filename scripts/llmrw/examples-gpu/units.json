@@ -1,0 +1,955 @@
+[
+ {
+  "root": "PolyBenchC-4.2.1",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "licence": "PolyBench/C 4.2.1",
+  "name": "polybench/jacobi-1d",
+  "src": "stencils/jacobi-1d/jacobi-1d.c",
+  "function": "kernel_jacobi_1d",
+  "flags": [
+   "-Iutilities",
+   "-Istencils/jacobi-1d"
+  ],
+  "arrays": [
+   {
+    "name": "A",
+    "type": "double",
+    "count": "N"
+   },
+   {
+    "name": "B",
+    "type": "double",
+    "count": "N"
+   }
+  ],
+  "call": "kernel_jacobi_1d(tsteps, n, A, B);",
+  "configs": [
+   {
+    "flags": [
+     "-DN=40",
+     "-DTSTEPS=3"
+    ],
+    "cases": [
+     "int n = 40, tsteps = 3;",
+     "int n = 23, tsteps = 2;",
+     "int n = 3, tsteps = 1;",
+     "int n = 2, tsteps = 2;",
+     "int n = 11, tsteps = 0;"
+    ]
+   },
+   {
+    "flags": [
+     "-DN=1001",
+     "-DTSTEPS=7"
+    ],
+    "cases": [
+     "int n = 1001, tsteps = 7;",
+     "int n = 514, tsteps = 1;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "A",
+    "B",
+    "5"
+   ]
+  ],
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 1000,
+     "t": 100
+    },
+    {
+     "n": 10000,
+     "t": 100
+    },
+    {
+     "n": 100000,
+     "t": 100
+    },
+    {
+     "n": 1000000,
+     "t": 100
+    },
+    {
+     "n": 4000000,
+     "t": 100
+    }
+   ]
+  }
+ },
+ {
+  "root": "PolyBenchC-4.2.1",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "licence": "PolyBench/C 4.2.1",
+  "name": "polybench/jacobi-2d",
+  "src": "stencils/jacobi-2d/jacobi-2d.c",
+  "function": "kernel_jacobi_2d",
+  "flags": [
+   "-Iutilities",
+   "-Istencils/jacobi-2d"
+  ],
+  "arrays": [
+   {
+    "name": "A",
+    "type": "double",
+    "count": "(long)N * N"
+   },
+   {
+    "name": "B",
+    "type": "double",
+    "count": "(long)N * N"
+   }
+  ],
+  "call": "kernel_jacobi_2d(tsteps, n, (double(*)[N])A, (double(*)[N])B);",
+  "configs": [
+   {
+    "flags": [
+     "-DN=24",
+     "-DTSTEPS=3"
+    ],
+    "cases": [
+     "int n = 24, tsteps = 3;",
+     "int n = 17, tsteps = 2;",
+     "int n = 3, tsteps = 1;",
+     "int n = 2, tsteps = 4;",
+     "int n = 9, tsteps = 0;"
+    ]
+   },
+   {
+    "flags": [
+     "-DN=67",
+     "-DTSTEPS=5"
+    ],
+    "cases": [
+     "int n = 67, tsteps = 5;",
+     "int n = 40, tsteps = 1;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "A",
+    "B",
+    "N + 1"
+   ]
+  ],
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 32,
+     "t": 50
+    },
+    {
+     "n": 64,
+     "t": 50
+    },
+    {
+     "n": 128,
+     "t": 50
+    },
+    {
+     "n": 256,
+     "t": 50
+    },
+    {
+     "n": 512,
+     "t": 50
+    },
+    {
+     "n": 1024,
+     "t": 50
+    },
+    {
+     "n": 2048,
+     "t": 50
+    }
+   ]
+  }
+ },
+ {
+  "root": "PolyBenchC-4.2.1",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "licence": "PolyBench/C 4.2.1",
+  "name": "polybench/heat-3d",
+  "src": "stencils/heat-3d/heat-3d.c",
+  "function": "kernel_heat_3d",
+  "flags": [
+   "-Iutilities",
+   "-Istencils/heat-3d"
+  ],
+  "arrays": [
+   {
+    "name": "A",
+    "type": "double",
+    "count": "(long)N * N * N"
+   },
+   {
+    "name": "B",
+    "type": "double",
+    "count": "(long)N * N * N"
+   }
+  ],
+  "call": "kernel_heat_3d(tsteps, n, (double(*)[N][N])A, (double(*)[N][N])B);",
+  "configs": [
+   {
+    "flags": [
+     "-DN=12",
+     "-DTSTEPS=3"
+    ],
+    "cases": [
+     "int n = 12, tsteps = 3;",
+     "int n = 7, tsteps = 3;",
+     "int n = 3, tsteps = 3;",
+     "int n = 2, tsteps = 3;"
+    ]
+   },
+   {
+    "flags": [
+     "-DN=21",
+     "-DTSTEPS=2"
+    ],
+    "cases": [
+     "int n = 21, tsteps = 2;",
+     "int n = 10, tsteps = 2;"
+    ]
+   },
+   {
+    "flags": [
+     "-DN=9",
+     "-DTSTEPS=1"
+    ],
+    "cases": [
+     "int n = 9, tsteps = 1;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "A",
+    "B",
+    "N * N + N + 1"
+   ]
+  ],
+  "hint": "the time loop of this function runs to the macro TSTEPS, not to the parameter tsteps",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 10,
+     "t": 20
+    },
+    {
+     "n": 16,
+     "t": 20
+    },
+    {
+     "n": 32,
+     "t": 20
+    },
+    {
+     "n": 64,
+     "t": 20
+    },
+    {
+     "n": 120,
+     "t": 20
+    },
+    {
+     "n": 200,
+     "t": 20
+    }
+   ]
+  }
+ },
+ {
+  "root": "PolyBenchC-4.2.1",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "licence": "PolyBench/C 4.2.1",
+  "name": "polybench/fdtd-2d",
+  "src": "stencils/fdtd-2d/fdtd-2d.c",
+  "function": "kernel_fdtd_2d",
+  "flags": [
+   "-Iutilities",
+   "-Istencils/fdtd-2d"
+  ],
+  "arrays": [
+   {
+    "name": "ex",
+    "type": "double",
+    "count": "(long)NX * NY"
+   },
+   {
+    "name": "ey",
+    "type": "double",
+    "count": "(long)NX * NY"
+   },
+   {
+    "name": "hz",
+    "type": "double",
+    "count": "(long)NX * NY"
+   },
+   {
+    "name": "fict",
+    "type": "double",
+    "count": "TMAX"
+   }
+  ],
+  "call": "kernel_fdtd_2d(tmax, nx, ny, (double(*)[NY])ex, (double(*)[NY])ey, (double(*)[NY])hz, fict);",
+  "configs": [
+   {
+    "flags": [
+     "-DNX=20",
+     "-DNY=30",
+     "-DTMAX=4"
+    ],
+    "cases": [
+     "int tmax = 4, nx = 20, ny = 30;",
+     "int tmax = 2, nx = 13, ny = 7;",
+     "int tmax = 1, nx = 2, ny = 2;",
+     "int tmax = 3, nx = 1, ny = 5;",
+     "int tmax = 3, nx = 5, ny = 1;",
+     "int tmax = 0, nx = 9, ny = 9;"
+    ]
+   },
+   {
+    "flags": [
+     "-DNX=65",
+     "-DNY=33",
+     "-DTMAX=6"
+    ],
+    "cases": [
+     "int tmax = 6, nx = 65, ny = 33;",
+     "int tmax = 1, nx = 64, ny = 33;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "ex",
+    "ey",
+    "NY + 1"
+   ]
+  ],
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DNX={n}",
+    "-DNY={m}",
+    "-DTMAX={t}"
+   ],
+   "case": "int tmax = {t}, nx = {n}, ny = {m};",
+   "label": "{n}x{m} t={t}",
+   "sizes": [
+    {
+     "n": 32,
+     "m": 32,
+     "t": 50
+    },
+    {
+     "n": 64,
+     "m": 64,
+     "t": 50
+    },
+    {
+     "n": 128,
+     "m": 128,
+     "t": 50
+    },
+    {
+     "n": 256,
+     "m": 256,
+     "t": 50
+    },
+    {
+     "n": 512,
+     "m": 512,
+     "t": 50
+    },
+    {
+     "n": 1000,
+     "m": 1200,
+     "t": 50
+    },
+    {
+     "n": 2048,
+     "m": 2048,
+     "t": 50
+    }
+   ]
+  }
+ },
+ {
+  "root": "PolyBenchC-4.2.1",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "licence": "PolyBench/C 4.2.1",
+  "name": "polybench/adi",
+  "src": "stencils/adi/adi.c",
+  "function": "kernel_adi",
+  "flags": [
+   "-Iutilities",
+   "-Istencils/adi"
+  ],
+  "arrays": [
+   {
+    "name": "u",
+    "type": "double",
+    "count": "(long)N * N"
+   },
+   {
+    "name": "v",
+    "type": "double",
+    "count": "(long)N * N"
+   },
+   {
+    "name": "p",
+    "type": "double",
+    "count": "(long)N * N"
+   },
+   {
+    "name": "q",
+    "type": "double",
+    "count": "(long)N * N"
+   }
+  ],
+  "call": "kernel_adi(tsteps, n, (double(*)[N])u, (double(*)[N])v, (double(*)[N])p, (double(*)[N])q);",
+  "configs": [
+   {
+    "flags": [
+     "-DN=16",
+     "-DTSTEPS=3"
+    ],
+    "cases": [
+     "int n = 16, tsteps = 3;",
+     "int n = 9, tsteps = 2;",
+     "int n = 3, tsteps = 1;",
+     "int n = 2, tsteps = 1;"
+    ]
+   },
+   {
+    "flags": [
+     "-DN=47",
+     "-DTSTEPS=2"
+    ],
+    "cases": [
+     "int n = 47, tsteps = 2;",
+     "int n = 30, tsteps = 1;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "p",
+    "q",
+    "N + 1"
+   ]
+  ],
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 32,
+     "t": 10
+    },
+    {
+     "n": 64,
+     "t": 10
+    },
+    {
+     "n": 128,
+     "t": 10
+    },
+    {
+     "n": 256,
+     "t": 10
+    },
+    {
+     "n": 512,
+     "t": 10
+    },
+    {
+     "n": 1000,
+     "t": 10
+    },
+    {
+     "n": 2000,
+     "t": 10
+    }
+   ]
+  }
+ },
+ {
+  "root": "PolyBenchC-4.2.1",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "licence": "PolyBench/C 4.2.1",
+  "name": "polybench/seidel-2d",
+  "src": "stencils/seidel-2d/seidel-2d.c",
+  "function": "kernel_seidel_2d",
+  "flags": [
+   "-Iutilities",
+   "-Istencils/seidel-2d"
+  ],
+  "arrays": [
+   {
+    "name": "A",
+    "type": "double",
+    "count": "(long)N * N"
+   }
+  ],
+  "call": "kernel_seidel_2d(tsteps, n, (double(*)[N])A);",
+  "configs": [
+   {
+    "flags": [
+     "-DN=24",
+     "-DTSTEPS=3"
+    ],
+    "cases": [
+     "int n = 24, tsteps = 3;",
+     "int n = 17, tsteps = 2;",
+     "int n = 3, tsteps = 1;",
+     "int n = 2, tsteps = 2;"
+    ]
+   },
+   {
+    "flags": [
+     "-DN=67",
+     "-DTSTEPS=2"
+    ],
+    "cases": [
+     "int n = 67, tsteps = 2;",
+     "int n = 40, tsteps = 1;"
+    ]
+   }
+  ],
+  "overlap": [],
+  "hint": ""
+ },
+ {
+  "root": "@repo",
+  "src": "tests/hip/loops.c",
+  "licence": "this repository (MIT)",
+  "name": "loops/stencil",
+  "function": "k_stencil",
+  "arrays": [
+   {
+    "name": "out",
+    "type": "float",
+    "count": "(long)w * h"
+   },
+   {
+    "name": "in",
+    "type": "float",
+    "count": "(long)w * h"
+   }
+  ],
+  "call": "k_stencil(out, in, w, h);",
+  "configs": [
+   {
+    "flags": [],
+    "cases": [
+     "int w = 64, h = 48;",
+     "int w = 33, h = 17;",
+     "int w = 3, h = 3;",
+     "int w = 2, h = 9;",
+     "int w = 129, h = 5;",
+     "int w = 7, h = 301;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "in",
+    "out",
+    "w + 1"
+   ]
+  ],
+  "bench": {
+   "case": "int w = {n}, h = {n};",
+   "label": "{n}x{n}",
+   "reps": 6,
+   "sizes": [
+    {
+     "n": 64
+    },
+    {
+     "n": 128
+    },
+    {
+     "n": 256
+    },
+    {
+     "n": 512
+    },
+    {
+     "n": 1024
+    },
+    {
+     "n": 2048
+    },
+    {
+     "n": 4096
+    },
+    {
+     "n": 8192
+    }
+   ]
+  }
+ },
+ {
+  "root": "@repo",
+  "src": "tests/hip/loops.c",
+  "licence": "this repository (MIT)",
+  "name": "loops/saxpy",
+  "function": "k_saxpy",
+  "arrays": [
+   {
+    "name": "y",
+    "type": "float",
+    "count": "n > 0 ? n : 1"
+   },
+   {
+    "name": "x",
+    "type": "float",
+    "count": "n > 0 ? n : 1"
+   }
+  ],
+  "call": "k_saxpy(y, x, a, n);",
+  "configs": [
+   {
+    "flags": [],
+    "cases": [
+     "int n = 1000; float a = 0.001f;",
+     "int n = 1; float a = 3.0f;",
+     "int n = 0; float a = 1.0f;",
+     "int n = 77777; float a = -2.5f;",
+     "int n = 4097; float a = 1e30f;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "x",
+    "y",
+    "1"
+   ]
+  ],
+  "bench": {
+   "case": "int n = {n}; float a = 0.001f;",
+   "label": "n={n}",
+   "reps": 6,
+   "sizes": [
+    {
+     "n": 10000
+    },
+    {
+     "n": 100000
+    },
+    {
+     "n": 1000000
+    },
+    {
+     "n": 10000000
+    },
+    {
+     "n": 50000000
+    }
+   ]
+  }
+ },
+ {
+  "root": "@repo",
+  "src": "tests/hip/loops.c",
+  "licence": "this repository (MIT)",
+  "name": "loops/nbody",
+  "function": "k_nbody_step",
+  "arrays": [
+   {
+    "name": "b",
+    "type": "Body",
+    "count": "n",
+    "kind": "f64"
+   }
+  ],
+  "call": "k_nbody_step(b, n, dt);",
+  "configs": [
+   {
+    "flags": [],
+    "cases": [
+     "int n = 64; double dt = 0.01;",
+     "int n = 1; double dt = 0.01;",
+     "int n = 33; double dt = 0.5;",
+     "int n = 257; double dt = 0.001;",
+     "int n = 2; double dt = 0.01;"
+    ]
+   }
+  ],
+  "bench": {
+   "case": "int n = {n}; double dt = 0.01;",
+   "label": "n={n}",
+   "reps": 4,
+   "sizes": [
+    {
+     "n": 32
+    },
+    {
+     "n": 64
+    },
+    {
+     "n": 128
+    },
+    {
+     "n": 256
+    },
+    {
+     "n": 512
+    },
+    {
+     "n": 1024
+    },
+    {
+     "n": 4096
+    },
+    {
+     "n": 8192
+    }
+   ]
+  }
+ },
+ {
+  "root": "@repo",
+  "src": "tests/hip/loops.c",
+  "licence": "this repository (MIT)",
+  "name": "loops/prefix_sum",
+  "function": "k_prefix_sum",
+  "arrays": [
+   {
+    "name": "a",
+    "type": "uint32_t",
+    "count": "n > 0 ? n : 1",
+    "range": [
+     0,
+     1000000
+    ]
+   }
+  ],
+  "call": "k_prefix_sum(a, n);",
+  "configs": [
+   {
+    "flags": [],
+    "cases": [
+     "int n = 1000;",
+     "int n = 1;",
+     "int n = 2;",
+     "int n = 77777;",
+     "int n = 4097;"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "rodinia/hotspot3D",
+  "root": "gpu-rodinia/openmp",
+  "src": "hotspot3D/3D.c",
+  "function": "computeTempOMP",
+  "pre": "int omp_get_num_threads(void);   /* the source calls it without a declaration */",
+  "others": [
+   "@repo/scripts/suites/rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I@repo/scripts/suites/rodinia_stub"
+  ],
+  "licence": "Rodinia 3.1",
+  "arrays": [
+   {
+    "name": "pIn",
+    "type": "float",
+    "count": "(long)nx * ny * nz"
+   },
+   {
+    "name": "tIn",
+    "type": "float",
+    "count": "(long)nx * ny * nz"
+   },
+   {
+    "name": "tOut",
+    "type": "float",
+    "count": "(long)nx * ny * nz"
+   }
+  ],
+  "call": "computeTempOMP(pIn, tIn, tOut, nx, ny, nz, Cap, Rx, Ry, Rz, dt, numiter);",
+  "configs": [
+   {
+    "flags": [],
+    "cases": [
+     "int nx = 16, ny = 12, nz = 4, numiter = 3; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+     "int nx = 9, ny = 7, nz = 5, numiter = 2; amb_temp = 55.0f; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+     "int nx = 1, ny = 1, nz = 1, numiter = 1; amb_temp = 80.0f; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+     "int nx = 31, ny = 2, nz = 3, numiter = 1; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+     "int nx = 2, ny = 33, nz = 8, numiter = 0; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+     "int nx = 20, ny = 20, nz = 2, numiter = 6; float Cap = 2.0f, Rx = 0.3f, Ry = 0.4f, Rz = 9.0f, dt = 0.05f;"
+    ]
+   }
+  ],
+  "overlap": [
+   [
+    "tIn",
+    "tOut",
+    "nx + 1"
+   ]
+  ],
+  "bench": {
+   "case": "int nx = {n}, ny = {n}, nz = 8, numiter = {t}; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+   "label": "{n}x{n}x8 it={t}",
+   "sizes": [
+    {
+     "n": 16,
+     "t": 20
+    },
+    {
+     "n": 32,
+     "t": 20
+    },
+    {
+     "n": 64,
+     "t": 20
+    },
+    {
+     "n": 128,
+     "t": 20
+    },
+    {
+     "n": 256,
+     "t": 20
+    },
+    {
+     "n": 512,
+     "t": 20
+    },
+    {
+     "n": 1024,
+     "t": 20
+    }
+   ]
+  }
+ },
+ {
+  "name": "speclike/lbm",
+  "root": "@repo",
+  "src": "scripts/llmrw/examples/src/speclike_lbm.c",
+  "function": "step",
+  "licence": "this repository (MIT)",
+  "arrays": [
+   {
+    "name": "a",
+    "type": "double",
+    "count": "(long)NX * NY * NZ * 19"
+   },
+   {
+    "name": "b",
+    "type": "double",
+    "count": "(long)NX * NY * NZ * 19"
+   },
+   {
+    "name": "solid",
+    "type": "unsigned char",
+    "count": "(long)NX * NY * NZ",
+    "range": [
+     0,
+     1
+    ]
+   }
+  ],
+  "call": "step(a, b, solid);",
+  "post_fill": "{ long gx, gy, gz; for (gz = 0; gz < NZ; gz++) for (gy = 0; gy < NY; gy++) for (gx = 0; gx < NX; gx++) if (gy == 0 || gy == NY - 1 || gz == 0 || gz == NZ - 1) solid[((long)gz * NY + gy) * NX + gx] = 1; }",
+  "hint": "NX, NY, NZ are file-scope variables set once in main; the harness sets them before each call and puts solid walls (solid = 1) on the y and z faces, as the program's init does",
+  "configs": [
+   {
+    "flags": [],
+    "cases": [
+     "NX = 10; NY = 9; NZ = 8;",
+     "NX = 8; NY = 8; NZ = 8;",
+     "NX = 17; NY = 5; NZ = 3;",
+     "NX = 3; NY = 3; NZ = 3;",
+     "NX = 1; NY = 4; NZ = 6;",
+     "NX = 24; NY = 16; NZ = 11;"
+    ]
+   }
+  ],
+  "bench": {
+   "case": "NX = {x}; NY = {y}; NZ = {z};",
+   "label": "{x}x{y}x{z}",
+   "reps": 4,
+   "sizes": [
+    {
+     "x": 8,
+     "y": 8,
+     "z": 8
+    },
+    {
+     "x": 16,
+     "y": 16,
+     "z": 16
+    },
+    {
+     "x": 32,
+     "y": 32,
+     "z": 32
+    },
+    {
+     "x": 64,
+     "y": 64,
+     "z": 64
+    },
+    {
+     "x": 100,
+     "y": 96,
+     "z": 90
+    },
+    {
+     "x": 160,
+     "y": 96,
+     "z": 90
+    }
+   ]
+  }
+ }
+]

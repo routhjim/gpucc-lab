@@ -108,6 +108,8 @@ struct X64Asm {
     __device__ __forceinline__ bool try_get_single_imm(uint32_t, int64_t&) const { return false; }
     __device__ __forceinline__ bool try_pop_rax_load(uint32_t) { return false; }
     __device__ __forceinline__ bool c1_frame_addr(uint32_t, int32_t&, uint32_t&) const { return false; }   // (IR recorder only)
+    __device__ __forceinline__ bool cg_tail_push_imm_pop(int64_t&) const { return false; }                  // (IR recorder only)
+    __device__ __forceinline__ bool cg_pop_byte_load() { return false; }                                    // (IR recorder only)
     __device__ __forceinline__ bool c1_frame_load(uint32_t, int32_t&) const { return false; }
     // F (front-end facts): the IR recorder only
     __device__ __forceinline__ void f_acc(uint32_t) {}
@@ -279,6 +281,7 @@ struct X64Asm {
     }
     __device__ __forceinline__ void mark_align(uint32_t, uint8_t) {}   // only the IR recorder keeps alignment requests
     __device__ __forceinline__ void mark_biased(uint32_t) {}
+    __device__ __forceinline__ void mark_cold(uint32_t) {}     // cgfix (IR recorder only)
     // -fprofile counter: `add qword [rip + .data + data_off], 1` (IR_PROF_INC)
     __device__ __forceinline__ void prof_inc(uint32_t data_off) {
         emit8(0x48); emit8(0x83); emit8(0x05);

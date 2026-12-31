@@ -22,6 +22,14 @@ int v2_global(void) { return vg + vg; }
 int v2_global_ptr(void) { return *vgp + 1; }   // the pointer is volatile: read it; what it points to is read once
 int v3_member_then_plain(struct V *v) { int a = v->y; int b = v->x; int c = v->x; return a + v->y + b + c; }
 int v2_auto(struct V *v) { __auto_type q = &v->y; return *q + *q; }
+// may_alias types: no type class, so a store through another type may change what they read
+typedef int __attribute__((may_alias)) aint;
+typedef float afloat __attribute__((__may_alias__));
+struct __attribute__((may_alias)) MA { int ma_x; };
+int v3_may_alias(aint *q, float *f) { int a = *q; *f = 1.0f; return a + *q; }
+float v3_may_alias_behind(afloat *q, int *i) { float a = *q; *i = 1; return a + *q; }
+int v3_may_alias_struct(struct MA *m, float *f) { int a = m->ma_x; *f = 1.0f; return a + m->ma_x; }
+int p2_no_may_alias(int *q, float *f) { int a = *q; *f = 1.0f; return a + *q; }
 int p1_ptr(int *p) { int a = *p; int b = *p; return a + b; }
 void p1_store(int *p) { *p = 1; *p = 2; }
 int p1_store_load(int *p, int a) { *p = a; int b = *p; return b + *p; }

@@ -53,9 +53,10 @@
 #define O2B_MEM_R3     (1u << 21)   // passes2: ... alias rule R3 (members of different struct types)
 #define O2B_MEM_FRAME  (1u << 22)   // passes2: ... frame slots whose address is not taken are remembered the same way
 #define O2B_MEM_SHIFT  (1u << 23)   // passes2: ... a second pass with the chunk boundaries shifted by half a chunk
-#define O2B_FACTW      (1u << 24)   // passes2: frame-slot priorities: loop depth from the facts (the source's) instead of from backward jumps
-#define O2B_FACTW_COLD (1u << 25)   // passes2: frame-slot priorities: an access on a path the source marks cold counts nothing
-#define O2B_MEM_LOOPS  (1u << 26)   // passes2: remembered memory only for code inside loops (by the facts); off = everywhere
+// (bit 24 is O2B_CG_BUMP, gpu_ir_cgfix.cuh)
+#define O2B_FACTW      (1u << 25)   // passes2: frame-slot priorities: loop depth from the facts (the source's) instead of from backward jumps
+#define O2B_FACTW_COLD (1u << 26)   // passes2: frame-slot priorities: an access on a path the source marks cold counts nothing
+#define O2B_MEM_LOOPS  (1u << 27)   // passes2: remembered memory only for code inside loops (by the facts); off = everywhere
 #define O2B_ALL        0x0FFFFFFFu  // every switch of passes2; its top four bits carry GPUCC_OPT2_ROUNDS
 // passes2 default: everything but rule R3 (no measured gain), the loop depth from the facts (the depth
 // from backward jumps, which also sees loops made with goto, ranks better) and the restriction of the
@@ -4446,7 +4447,8 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
 //
 // One table of O2M_K entries per chunk, kept in the stage scratch S (words 2..6 of the chunk's
 // first ops; words 0 and 1 of every op hold the lowest and highest index of the jumps to it).
-// The stage leaves the liveness stale (it lengthens live ranges): the driver recomputes it.
+// The stage enters every live range it lengthens in the liveness array L, which therefore still covers
+// the code for the passes that follow in the same round.
 // ============================================================
 
 #define O2M_K 12u
@@ -4468,6 +4470,7 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
 #define O2M_F_XMM   0x2000u
 #define O2M_F_DSE   0x4000u   // a store entry nothing can have read yet
 #define O2M_F_VALID 0x8000u
+#define O2M_F_AGAIN 0x1000000u   // the location was loaded again once already with its value in no register
 
 __host__ __device__ __forceinline__ uint32_t o2m_width(uint8_t op) {
     switch (op) {
@@ -4665,15 +4668,22 @@ __device__ inline uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __restrict
                         O2M_TB(e, O2M_KEY) = key & ~O2M_F_DSE;
                     }
                 }
-                bool done = false;
+                bool done = false, again = false;
                 if (hit < kk) {
                     const uint32_t key = O2M_TB(hit, O2M_KEY);
                     uint32_t hold = O2M_TB(hit, O2M_HOLD), strg = O2M_TB(hit, O2M_STRG);
                     if (hold == 0u && keep_on && O2M_TB(hit, O2M_LOST) != 0xFFFFFFFFu && (O2M_TB(hit, O2M_LOST) & 31u) != 31u) {
                         const uint32_t lost = O2M_TB(hit, O2M_LOST), ix = O2M_TB(hit, O2M_IDX);
                         const uint32_t i1 = c_s + (ix & 0xFFFFu), ad = c_s + (ix >> 16);
+                        // In the register this load writes the copy replaces the load one for one. In any
+                        // other register it is an instruction more, which pays only if the value is
+                        // wanted often enough: so only from the second time a location is loaded again
+                        // with its value gone (O2M_F_AGAIN), and never for an XMM value - scalar
+                        // floating-point code changes its operands in place, so every further use needs
+                        // a copy of its own.
+                        const uint32_t pk = xmm ? park_x : park_g;
                         const uint32_t r = o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, xmm,
-                                                    xmm ? park_x : park_g, 1u << dbit);
+                                                    (!xmm && (key & O2M_F_AGAIN)) ? pk : (pk & (1u << dbit)), 1u << dbit);
                         if (r != 0xFFu) {
                             touched |= (1u << r) | (1u << (lost & 31u));
                             // (the register has a new value from the slot on: it is no copy of anything, and nothing of it)
@@ -4725,13 +4735,15 @@ __device__ inline uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __restrict
                     } else {
                         // a real load of a known location: it becomes the entry's first access
                         O2M_TB(hit, O2M_KEY) = 0u; nval--;
+                        again = true;
                     }
                 }
                 if (!done && (xmm || o.r1 != base)) {
                     uint32_t e = kk;
                     for (uint32_t k = 0; k < kk; k++) if (!(O2M_TB(k, O2M_KEY) & O2M_F_VALID)) { e = k; break; }
                     if (e == kk) { e = o2m_victim(S, c_s, kk); nval--; }
-                    O2M_TB(e, O2M_KEY) = (uint32_t)base | (w << 8) | (xmm ? O2M_F_XMM : 0u) | O2M_F_VALID | ((uint32_t)o.op << 16);
+                    O2M_TB(e, O2M_KEY) = (uint32_t)base | (w << 8) | (xmm ? O2M_F_XMM : 0u) | O2M_F_VALID | ((uint32_t)o.op << 16) |
+                                         (again ? O2M_F_AGAIN : 0u);
                     O2M_TB(e, O2M_DISP) = (uint32_t)d; O2M_TB(e, O2M_HOLD) = 0u; O2M_TB(e, O2M_STRG) = 0u; O2M_TB(e, O2M_FACT) = fo;
                     O2M_TB(e, O2M_IDX) = (i - c_s) | ((i - c_s) << 16); O2M_TB(e, O2M_LOST) = 0xFFFFFFFFu;
                     O2M_TB(e, O2M_PAT) = i - c_s;
@@ -4981,6 +4993,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     }
     return sy.any(my_chg != 0u);
 }
+#include "gpu_ir_cgfix.cuh"   // cgfix: late clean-ups of pointer steps and counted loops (GPUCC_OPT2B bits 24..)
 
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
@@ -5356,6 +5369,8 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     }
     // core1: last of all, when nothing will look at frame slots or RSP again
     if (passes & O2C_ADDR) { o2c_addr_chunk(ops, c_s, c_e, passes); sy.sync(); }
+    // cgfix: several steps of one pointer in a straight run (behind the stage above: both only read their own chunk)
+    if (passes2 & O2B_CG_BUMP) { cgf_bump_chunk(ops, c_s, c_e); sy.sync(); }
     // Debug aid (-DGPUCC_O2_ROUNDS_DIAG): the number of rounds the driver took for this function is
     // added to its frame size, shifted left by 20 (and every function keeps its frame, to show it).
     // The code is not meant to run; read the counts off the `sub $...,%rsp` of each function with objdump.

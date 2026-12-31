@@ -1,0 +1,3 @@
+function: sqlite3RunParser
+verdict: none
+note: the loop body is two calls per token (sqlite3GetToken, sqlite3Parser) and a handful of compares. Every load of pParse->rc and db->u1.isInterrupted follows a call that may have written it, so none can be kept in a local; zSql, n, tokenType and lastTokenParsed are locals already (tokenType has its address taken by the tokenizer's interface, which this function cannot change). The time attributed to this function is call overhead around the two callees, whose bodies are where a change would have to be made.

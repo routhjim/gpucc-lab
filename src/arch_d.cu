@@ -931,7 +931,8 @@ __global__ void k_clear_sym_hash_ro(TuEnv* __restrict__ d_envs, uint32_t num_tus
 // ============================================================
 // F: `volatile` (docs/facts.md). The type system drops the qualifier, so the facts about loads and
 // stores go by names and places. One thread per token; a token is a "place" when it is
-//   mode 0: the keyword, or __auto_type (which copies the qualifiers of its initialiser's type);
+//   mode 0: the keyword, __auto_type (which copies the qualifiers of its initialiser's type), or the
+//           name of the may_alias attribute (a type the front end must not classify either);
 //   mode 1: an identifier that is a volatile type name (FXV_TYPE) used as one - followed by an
 //           identifier, `*` or a qualifier - or a typeof whose operand names something volatile.
 // Every place marks its block of 8 tokens: a function compiled from tokens of a marked block gets no
@@ -953,7 +954,16 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
     const uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= n) return;
     const uint8_t k0 = ts.d_kind[p];
-    if (mode == 0u) {
+    // __attribute__((may_alias)): a type that may alias everything. The front end does not see
+    // attributes, so it is treated like `volatile` - every access through such a type gets no class.
+    // The attribute may stand behind the name it applies to, so the names in front of it count too.
+    bool may_alias = false;
+    if (mode == 0u && k0 == TK_IDENT) {
+        const uint32_t ln = ts.d_len[p];
+        if (ln == 9u) may_alias = dev_streq_cstr(ts.d_src + ts.d_off[p], 9u, "may_alias");
+        else if (ln == 13u) may_alias = dev_streq_cstr(ts.d_src + ts.d_off[p], 13u, "__may_alias__");
+        if (!may_alias) return;
+    } else if (mode == 0u) {
         if (k0 != TK_VOLATILE && k0 != TK_AUTO_TYPE) return;
     } else if (k0 == TK_IDENT) {
         if (p + 1u >= n || !fxv_has(d_fxv, ts.d_val[p], FXV_TYPE)) return;
@@ -987,6 +997,18 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
             else if (k == TK_TYPEDEF) is_typedef = true;
         }
     }
+    if (may_alias) {
+        is_typedef = true; in_parens = false;
+        int bd = 0;
+        for (uint32_t q = p; q-- > 0u && p - q < 200000u;) {
+            const uint8_t k = ts.d_kind[q];
+            if (k == TK_EOF) break;
+            if (k == TK_RBRACE) bd++;
+            else if (k == TK_LBRACE) { if (bd == 0) break; bd--; }
+            else if (k == TK_SEMI) { if (bd == 0) break; }
+            else if (k == TK_IDENT) { fxv_set(d_fxv, ts.d_val[q], FXV_VAR); fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER); fxv_set(d_fxv, ts.d_val[q], FXV_TYPE); }
+        }
+    }
     int depth = 0;
     for (uint32_t q = p + 1u; q < n; q++) {
         const uint8_t k = ts.d_kind[q];
@@ -1002,7 +1024,7 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
         else if (k == TK_RBRACE) { if (depth <= 0) break; depth--; }
         else if (k == TK_IDENT) {
             if (in_braces) fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
-            if ((!in_braces || ts.d_depth == nullptr) && !in_parens) {
+            if ((!in_braces || ts.d_depth == nullptr || may_alias) && !in_parens) {
                 fxv_set(d_fxv, ts.d_val[q], FXV_VAR);
                 fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
                 if (is_typedef) fxv_set(d_fxv, ts.d_val[q], FXV_TYPE);
@@ -1382,6 +1404,31 @@ __global__ void k_classify_trivial(
             // loop gets better registers in a function of its own than as part of its caller
             if (pe && env.prof.inl_heavy && pe->bias >= env.prof.inl_heavy) pgo_max = 0u;
         }
+        // cgfix: attributes written on the definition, between the end of the previous declaration and
+        // the body: noinline and cold keep the function out of line, always_inline lifts the size limit
+        // and the loop rule (the hard reasons below still apply). Only names inside the double
+        // parentheses of __attribute__((...)) count; an attribute on an earlier prototype is not seen.
+        bool cg_always = false;
+        {
+            constexpr uint64_t H_NI = decl_fnv1a_cstr("noinline"), H_NI2 = decl_fnv1a_cstr("__noinline__");
+            constexpr uint64_t H_CO = decl_fnv1a_cstr("cold"), H_CO2 = decl_fnv1a_cstr("__cold__");
+            constexpr uint64_t H_AI = decl_fnv1a_cstr("always_inline"), H_AI2 = decl_fnv1a_cstr("__always_inline__");
+            int cg_d = 0;
+            uint32_t cg_q = body_s;
+            for (uint32_t cg_n = 0; cg_q > 0u && cg_n < 96u; cg_n++) {
+                cg_q--;
+                const uint8_t ck = __ldg(f_kind + cg_q);
+                if (ck == TK_RPAREN) cg_d++;
+                else if (ck == TK_LPAREN) cg_d--;
+                else if (cg_d <= 0 && (ck == TK_SEMI || ck == TK_RBRACE || ck == TK_LBRACE)) break;
+                else if (ck == TK_IDENT && cg_d >= 2) {
+                    const uint64_t ch = __ldg(f_val + cg_q);
+                    if (ch == H_NI || ch == H_NI2 || ch == H_CO || ch == H_CO2) facts |= INLF_ATTR_NO;
+                    else if (ch == H_AI || ch == H_AI2) cg_always = true;
+                }
+            }
+        }
+        if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
         if (tlen > pgo_max) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
@@ -1424,7 +1471,7 @@ __global__ void k_classify_trivial(
                 }
             }
         }
-        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
@@ -6467,7 +6514,11 @@ static bool arch_d_backend_pass(
     IrFuncMeta* d_meta     = P.meta.ensure<IrFuncMeta>(job_alloc);
     // F: front-end facts, one word per op, written by the IR recorder (docs/facts.md). Not with the
     // lean parsers, which do not record them.
-    uint32_t*   d_ir_facts = ((gpucc_fx_knobs() & FXE_RECORD) && !getenv("GPUCC_ENABLE_LEAN") && !getenv("GPUCC_DUAL_LEAN"))
+    // Nor for an arena beyond FX_MAX_ARENA_OPS (the array would be over 512 MB): a wave that large -
+    // the whole kernel in one invocation - is close to the card's memory as it is.
+    static constexpr uint32_t FX_MAX_ARENA_OPS = 128u * 1024u * 1024u;
+    uint32_t*   d_ir_facts = ((gpucc_fx_knobs() & FXE_RECORD) && !getenv("GPUCC_ENABLE_LEAN") && !getenv("GPUCC_DUAL_LEAN") &&
+                              IR_ARENA_CAP <= FX_MAX_ARENA_OPS)
                              ? P.ir_facts.ensure<uint32_t>(IR_ARENA_CAP) : nullptr;
     be_dump_facts = d_ir_facts;
     // F: where the source says `volatile` (the facts about loads and stores depend on it)

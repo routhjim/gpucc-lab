@@ -1,0 +1,17 @@
+[
+ {
+  "fn": "deflate_slow",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "unguarded-fact",
+  "kinds": [
+   "scalar-cache",
+   "hoist"
+  ],
+  "msg": "fact needed for correctness is not covered by a guard or by a check in the code: head[] and prev[] do not overlap *s",
+  "info": {
+   "seconds": 0
+  },
+  "reply": "45ad4729dcf97c69"
+ }
+]

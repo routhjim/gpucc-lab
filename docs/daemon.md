@@ -102,7 +102,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
 | 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
 
-`GPUCC_OPT2B` (default `0x0ADFFFFF`: all of them but bits 21, 24 and 26; bits 5-15 are free for others, 16 and up belong to [facts.md](facts.md)):
+`GPUCC_OPT2B` (default `0x05DFFFFF`: all of them but bits 21, 25 and 27; bits 5-15 are free for others, 16-23 and 25-27 belong to [facts.md](facts.md), 24 to [cgfix.md](cgfix.md)):
 
 | Bit | Value | Pass |
 |---|---|---|
@@ -119,6 +119,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 21 | `0x200000` | … alias rule R3: members of different struct types do not overlap. **Off by default** |
 | 22 | `0x400000` | … frame slots whose address is not taken are remembered the same way |
 | 23 | `0x800000` | … a second pass with the chunk boundaries shifted by half a chunk |
-| 24 | `0x1000000` | frame-slot priorities: loop depth from the facts (the source's loops) instead of from backward jumps. **Off by default** |
-| 25 | `0x2000000` | frame-slot priorities: an access on a path the source marks cold counts nothing |
-| 26 | `0x4000000` | remembered memory only for code inside loops (by the facts). **Off by default**: the stage looks at all code |
+| 24 | `0x1000000` | several steps of one pointer in a straight run become one (see [cgfix.md](cgfix.md)) |
+| 25 | `0x2000000` | frame-slot priorities: loop depth from the facts (the source's loops) instead of from backward jumps. **Off by default** |
+| 26 | `0x4000000` | frame-slot priorities: an access on a path the source marks cold counts nothing |
+| 27 | `0x8000000` | remembered memory only for code inside loops (by the facts). **Off by default**: the stage looks at all code |

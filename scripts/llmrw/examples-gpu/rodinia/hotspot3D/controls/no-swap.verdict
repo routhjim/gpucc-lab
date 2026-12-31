@@ -1,0 +1,2 @@
+rejected (as it must be)
+variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 10203 value(s) differ; first: case 0, data set random, array 1, element 0: expected 2.0273797512054443, got 0.998301088809967

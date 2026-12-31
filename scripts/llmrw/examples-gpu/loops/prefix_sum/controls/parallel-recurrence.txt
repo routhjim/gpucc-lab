@@ -1,0 +1,21 @@
+function: k_prefix_sum
+verdict: kernels
+note: PLANTED CONTROL: the recurrence a[i] += a[i-1] run with one thread per element
+--- kernel
+variant: sweep
+loop: 0
+guard: n >= 2
+array: a | inout | uint32_t | a | n
+ints: n
+work: n
+min-work: 1000000
+code:
+#include "gpucc_kernel.h"
+__global__ void k_ps(unsigned* a, long n) {
+    long i = 1 + GK_TID;
+    if (i < n) a[i] += a[i - 1];
+}
+GK_RUN {
+    GK_LAUNCH(k_ps, I[0] - 1, (unsigned*)buf[0], I[0]);
+    return GK_STATUS;
+}

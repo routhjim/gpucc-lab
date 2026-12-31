@@ -1,0 +1,3 @@
+function: sqlite3GetVarint
+verdict: none
+note: already hand-optimised straight-line code on three locals: each input byte is loaded once, the one- and two-byte cases return after two or four operations, and nothing is read from memory twice. No loop, no call, no field. 1.1% of the program.

@@ -1,0 +1,3 @@
+function: sqlite3Insert
+verdict: none
+note: 770 lines that generate the VDBE program for one INSERT statement: a long sequence of calls into the code generator with short loops over the table's columns. It is hot only because the benchmark prepares 300,000 different INSERT statements, each compiled once; there is no inner loop to restructure, every field read follows a call that may have changed it, and no argument is a constant at a call site. A rewrite of this size could not be covered by the checks either (most of its branches are not reached by any input here).

@@ -1,0 +1,157 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), verified by scripts/llmrw bcheck (docs/llm-rewrite-branchy.md)
+[rewrites]
+rewrite lz_encoder_mf.c bt_find_func key=afc1f2127722a358211a kinds=specialise fp-reassoc=no attempts=1 guards=0 lines=81 group=bt_find_func gain=1.50% src=predicted checks=diff-gcc,diff-gpucc,asan-ubsan,icount
+| static lzma_match *
+| bt_find_func(
+| 		const uint32_t len_limit,
+| 		const uint32_t pos,
+| 		const uint8_t *const cur,
+| 		uint32_t cur_match,
+| 		uint32_t depth,
+| 		uint32_t *const son,
+| 		const uint32_t cyclic_pos,
+| 		const uint32_t cyclic_size,
+| 		lzma_match *matches,
+| 		uint32_t len_best)
+| {
+| 	uint32_t *ptr0 = son + (cyclic_pos << 1) + 1;
+| 	uint32_t *ptr1 = son + (cyclic_pos << 1);
+| 
+| 	uint32_t len0 = 0;
+| 	uint32_t len1 = 0;
+| 
+| 	while (true) {
+| 		const uint32_t delta = pos - cur_match;
+| 		if (depth-- == 0 || delta >= cyclic_size) {
+| 			*ptr0 = EMPTY_HASH_VALUE;
+| 			*ptr1 = EMPTY_HASH_VALUE;
+| 			return matches;
+| 		}
+| 
+| 		uint32_t *const pair = son + ((cyclic_pos - delta
+| 				+ (delta > cyclic_pos ? cyclic_size : 0))
+| 				<< 1);
+| 
+| 		const uint8_t *const pb = cur - delta;
+| 		uint32_t len = my_min(len0, len1);
+| 
+| 		if (pb[len] == cur[len]) {
+| 			/* lzma_memcmplen(pb, cur, len + 1, len_limit), written out */
+| 			++len;
+| 			for (;;) {
+| 				if (len >= len_limit) {
+| 					len = len_limit;
+| 					break;
+| 				}
+| 				{
+| 					const uint64_t x = read64ne(pb + len) - read64ne(cur + len);
+| 					if (x != 0) {
+| 						len += (uint32_t)__builtin_ctzll(x) >> 3;
+| 						if (len > len_limit)
+| 							len = len_limit;
+| 						break;
+| 					}
+| 				}
+| 				len += 8;
+| 			}
+| 
+| 			if (len_best < len) {
+| 				len_best = len;
+| 				matches->len = len;
+| 				matches->dist = delta - 1;
+| 				++matches;
+| 
+| 				if (len == len_limit) {
+| 					*ptr1 = pair[0];
+| 					*ptr0 = pair[1];
+| 					return matches;
+| 				}
+| 			}
+| 		}
+| 
+| 		if (pb[len] < cur[len]) {
+| 			*ptr1 = cur_match;
+| 			ptr1 = pair + 1;
+| 			cur_match = *ptr1;
+| 			len1 = len;
+| 		} else {
+| 			*ptr0 = cur_match;
+| 			ptr0 = pair;
+| 			cur_match = *ptr0;
+| 			len0 = len;
+| 		}
+| 	}
+| }
+rewrite lz_encoder_mf.c bt_skip_func key=ccee8d3bf1774082cb33 kinds=specialise fp-reassoc=no attempts=1 guards=0 lines=71 group=bt_skip_func gain=0.73% src=predicted checks=diff-gcc,diff-gpucc,asan-ubsan,icount
+| static void
+| bt_skip_func(
+| 		const uint32_t len_limit,
+| 		const uint32_t pos,
+| 		const uint8_t *const cur,
+| 		uint32_t cur_match,
+| 		uint32_t depth,
+| 		uint32_t *const son,
+| 		const uint32_t cyclic_pos,
+| 		const uint32_t cyclic_size)
+| {
+| 	uint32_t *ptr0 = son + (cyclic_pos << 1) + 1;
+| 	uint32_t *ptr1 = son + (cyclic_pos << 1);
+| 
+| 	uint32_t len0 = 0;
+| 	uint32_t len1 = 0;
+| 
+| 	while (true) {
+| 		const uint32_t delta = pos - cur_match;
+| 		if (depth-- == 0 || delta >= cyclic_size) {
+| 			*ptr0 = EMPTY_HASH_VALUE;
+| 			*ptr1 = EMPTY_HASH_VALUE;
+| 			return;
+| 		}
+| 
+| 		uint32_t *pair = son + ((cyclic_pos - delta
+| 				+ (delta > cyclic_pos ? cyclic_size : 0))
+| 				<< 1);
+| 		const uint8_t *pb = cur - delta;
+| 		uint32_t len = my_min(len0, len1);
+| 
+| 		if (pb[len] == cur[len]) {
+| 			/* lzma_memcmplen(pb, cur, len + 1, len_limit), written out */
+| 			++len;
+| 			for (;;) {
+| 				if (len >= len_limit) {
+| 					len = len_limit;
+| 					break;
+| 				}
+| 				{
+| 					const uint64_t x = read64ne(pb + len) - read64ne(cur + len);
+| 					if (x != 0) {
+| 						len += (uint32_t)__builtin_ctzll(x) >> 3;
+| 						if (len > len_limit)
+| 							len = len_limit;
+| 						break;
+| 					}
+| 				}
+| 				len += 8;
+| 			}
+| 
+| 			if (len == len_limit) {
+| 				*ptr1 = pair[0];
+| 				*ptr0 = pair[1];
+| 				return;
+| 			}
+| 		}
+| 
+| 		if (pb[len] < cur[len]) {
+| 			*ptr1 = cur_match;
+| 			ptr1 = pair + 1;
+| 			cur_match = *ptr1;
+| 			len1 = len;
+| 		} else {
+| 			*ptr0 = cur_match;
+| 			ptr0 = pair;
+| 			cur_match = *ptr0;
+| 			len0 = len;
+| 		}
+| 	}
+| }

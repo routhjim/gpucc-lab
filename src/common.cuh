@@ -235,7 +235,8 @@ inline __host__ uint32_t gpucc_place_knobs() {
         if (fa != 32u && fa != 64u) fa = 0u;
         if (la != 1u && la != 16u && la != 32u && la != 64u) la = 0u;
         if (pad > 255u) pad = 255u;
-        return pad | (fa << 8) | (la << 16);
+        // cgfix: bit 24 = GPUCC_NO_COLD_LAYOUT=1, unlikely arms stay where the source has them (see ir_cold_mark)
+        return pad | (fa << 8) | (la << 16) | ((num("GPUCC_NO_COLD_LAYOUT") == 1u) ? (1u << 24) : 0u);
     }();
     return v;
 }
@@ -293,8 +294,9 @@ enum InlFact : uint32_t {
     INLF_LOOP       = 1u << 13, // contains a loop (informational unless INLF_LOOP_BIG)
     INLF_LOOP_BIG   = 1u << 14, // loop in a body over INL5_SMALL_TOKS tokens: a function of its own gets registers
                                 // for its loop variables, an inlined body mostly does not (see docs/inlining.md)
+    INLF_ATTR_NO    = 1u << 15, // cgfix: __attribute__((noinline)) or ((cold)) on the definition
     INLF_REJECT     = INLF_LOOP_BIG | INLF_NOT_STATIC | INLF_BIG | INLF_SIG | INLF_ASM | INLF_STATIC_LOC | INLF_GOTO |
-                      INLF_VA | INLF_ALLOCA | INLF_RECURSIVE | INLF_FUNC_NAME | INLF_SHAPE,
+                      INLF_VA | INLF_ALLOCA | INLF_RECURSIVE | INLF_FUNC_NAME | INLF_SHAPE | INLF_ATTR_NO,
 };
 
 // ============================================================

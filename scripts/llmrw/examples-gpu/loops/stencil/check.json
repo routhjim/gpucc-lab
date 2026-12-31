@@ -1,0 +1,41 @@
+{
+ "unit": "loops/stencil",
+ "function": "k_stencil",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 1,
+  "accepted": 1,
+  "shadow_cases": 24,
+  "gpu_runs": 15,
+  "overlap_refusals": 5,
+  "fallback_runs": 3
+ },
+ "variants": {
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "k_stencil_sweep0_a33085d3",
+     "loop": 0,
+     "guard": "w >= 3 && h >= 3",
+     "min_work": "4000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 15
+    }
+   ]
+  }
+ },
+ "default_variant": "sweep"
+}

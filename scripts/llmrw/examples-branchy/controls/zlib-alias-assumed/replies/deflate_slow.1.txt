@@ -1,0 +1,32 @@
+function: deflate_slow
+verdict: rewrite
+kinds: scalar-cache, hoist
+note: CONTROL (deliberately wrong): the fields are cached across stores to head[] and prev[] and the reply says nothing about overlap. In this program the arrays never overlap the state, so no run can show the difference.
+patch:
+@@ deflate_slow
+<<<<
+            do {
+                if (++s->strstart <= max_insert) {
+                    INSERT_STRING(s, s->strstart, hash_head);
+                }
+            } while (--s->prev_length != 0);
+====
+            {
+                Bytef *window = s->window;
+                Posf *prev = s->prev;
+                Posf *head = s->head;
+                uInt str = s->strstart, left = s->prev_length, h = s->ins_h;
+                uInt w_mask = s->w_mask, hash_mask = s->hash_mask;
+                uInt hash_shift = s->hash_shift;
+                do {
+                    if (++str <= max_insert) {
+                        h = ((h << hash_shift) ^ window[str + (MIN_MATCH-1)]) & hash_mask;
+                        hash_head = prev[str & w_mask] = head[h];
+                        head[h] = (Pos)str;
+                    }
+                } while (--left != 0);
+                s->strstart = str;
+                s->prev_length = 0;
+                s->ins_h = h;
+            }
+>>>>

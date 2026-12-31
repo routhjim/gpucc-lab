@@ -82,12 +82,13 @@ cast away earlier and reached through a plain name (undefined behaviour in C).
 
 ### Cold marks
 
-- the arm of `if (__builtin_expect(c, 0))` and the `else` arm of `if (__builtin_expect(c, 1))`,
-  when the builtin is the whole condition (extra parentheses allowed);
-- an arm of an `if` that ends in a call to a function that does not return. The front end does
-  not see attributes, so this goes by name: `abort`, `exit`, `_exit`, `_Exit`, `__assert_fail`,
-  `__assert`, `longjmp`, `_longjmp`, `siglongjmp`, `__stack_chk_fail`, `panic`, `quick_exit`,
-  `__assert_rtn`, `pthread_exit`.
+- the unlikely arm of an `if` whose condition is `__builtin_expect(...)` (the analysis is
+  `cg_if_expect` of docs/cgfix.md, which also places such arms behind the function);
+- an arm of an `if` that ends in a call to a function that does not return. This goes by name:
+  `abort`, `exit`, `_exit`, `_Exit`, `__assert_fail`, `__assert`, `longjmp`, `_longjmp`,
+  `siglongjmp`, `__stack_chk_fail`, `panic`, `quick_exit`, `__assert_rtn`, `pthread_exit`.
+  The conditional jump of such an `if` is also marked as going one way, so that if-conversion leaves
+  it a branch.
 
 ### Calls that write nothing
 
@@ -182,7 +183,7 @@ which therefore still covers the code for the passes that follow in the same rou
 
 Each lane scans its chunk and then, as the push / pop pass does, a range shifted by half a chunk, so
 that a chunk boundary inside a loop body does not cut every iteration's knowledge in two (zlib: all
-of its gain). `GPUCC_OPT2B` bit 26 restricts the stage to code inside loops (by the facts); that is
+of its gain). `GPUCC_OPT2B` bit 27 restricts the stage to code inside loops (by the facts); that is
 off by default, it saves 1 ms on SQLite and loses the gain on Lua.
 
 Access facts end where ops start to move: before loop inversion and the loop stage the driver
@@ -196,8 +197,8 @@ readers.
 ## Loop depth and cold marks in the frame-slot stage
 
 - An access on a cold path counts nothing towards the priority of its frame slot (`GPUCC_OPT2B`
-  bit 25), so a slot that is only touched there stays in the frame and takes no register.
-- The loop depth of the facts can replace the depth the stage derives from backward jumps (bit 24,
+  bit 26), so a slot that is only touched there stays in the frame and takes no register.
+- The loop depth of the facts can replace the depth the stage derives from backward jumps (bit 25,
   **off by default**). It is the source's nesting and misses loops made with `goto`, such as an
   interpreter's "start the next function" jump; on Lua it ranked worse (+1.9% instructions) and it
   was neutral elsewhere.
@@ -219,9 +220,9 @@ readers.
 `GPUCC_FACTS=0`: the array is not recorded. `-fno-strict-aliasing`: no type-based facts.
 `GPUCC_OPT2B` (see [daemon.md](daemon.md)): bit 16 the optimizer reads the array; 17 remembered
 memory; 18 parking; 19 dead stores; 20 entries live across jump targets; 21 rule R3 (off by
-default); 22 frame slots; 23 the shifted second scan; 24 loop depth from the facts for the
-frame-slot priorities (off by default); 25 cold accesses count nothing there; 26 remembered memory
-only inside loops (off by default).
+default); 22 frame slots; 23 the shifted second scan; 25 loop depth from the facts for the
+frame-slot priorities (off by default); 26 cold accesses count nothing there; 27 remembered memory
+only inside loops (off by default). (Bit 24 belongs to docs/cgfix.md.)
 
 ## Tests
 

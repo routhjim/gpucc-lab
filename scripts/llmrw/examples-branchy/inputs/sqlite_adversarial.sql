@@ -1,0 +1,38 @@
+-- Edge cases for the SQLite shell (MIT, this repository).
+.bail off
+SELECT 1/0, 1%0, -(-9223372036854775807-1), 9223372036854775807+1, abs(-9223372036854775807), typeof(1e999), 0.1+0.2, round(2.5), round(-2.5), 1e308*10;
+SELECT '', length(''), substr('abc', 0), substr('abc', -1), substr('abc', 5), 'a'||NULL, NULL=NULL, NULL IS NULL, coalesce(NULL,NULL,3), nullif(1,1), typeof(x'');
+CREATE TABLE e(a, b);
+SELECT count(*), sum(a), total(a), avg(a), min(a), max(a), group_concat(a) FROM e;
+SELECT * FROM e WHERE a IN (SELECT b FROM e) ORDER BY a LIMIT 0;
+INSERT INTO e VALUES(NULL, NULL), (1, 'x'), (1.0, 'X'), ('1', x'78'), (x'01', 1), (-0.0, 0), (9223372036854775807, -9223372036854775808);
+SELECT a, typeof(a), b, typeof(b), a = 1, b = 'x' COLLATE NOCASE, hex(a) FROM e ORDER BY a, b;
+SELECT DISTINCT a FROM e ORDER BY 1 DESC;
+SELECT a, count(*) FROM e GROUP BY a HAVING count(*) > 0 ORDER BY 2 DESC, 1;
+CREATE TABLE big(id INTEGER PRIMARY KEY, blob BLOB, txt TEXT);
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 60) INSERT INTO big SELECT i, zeroblob(i*i*13 % 70000), printf('%.*c', i*97 % 9000, 'q') FROM c;
+SELECT count(*), sum(length(blob)), sum(length(txt)), max(length(blob)), min(length(txt)) FROM big;
+UPDATE big SET txt = txt || txt WHERE id % 7 = 0; DELETE FROM big WHERE id % 5 = 0;
+SELECT count(*), sum(length(txt)), sum(id) FROM big;
+CREATE TABLE u(k TEXT PRIMARY KEY, v) WITHOUT ROWID;
+INSERT INTO u VALUES('a', 1), ('b', 2);
+INSERT INTO u VALUES('a', 3);
+INSERT OR REPLACE INTO u VALUES('a', 4); INSERT OR IGNORE INTO u VALUES('b', 5);
+SELECT * FROM u;
+CREATE TABLE p(id INTEGER PRIMARY KEY, n NOT NULL CHECK (n >= 0)); CREATE TABLE ch(id INTEGER PRIMARY KEY, pid REFERENCES p(id) ON DELETE CASCADE);
+PRAGMA foreign_keys = ON;
+INSERT INTO p VALUES(1, 5), (2, 0); INSERT INTO p VALUES(3, -1); INSERT INTO p VALUES(4, NULL); INSERT INTO ch VALUES(1, 1), (2, 1), (3, 2); INSERT INTO ch VALUES(4, 99);
+DELETE FROM p WHERE id = 1; SELECT * FROM ch;
+BEGIN; INSERT INTO p VALUES(10, 1); SAVEPOINT s; INSERT INTO p VALUES(11, 1); ROLLBACK TO s; INSERT INTO p VALUES(12, 1); COMMIT; SELECT id FROM p ORDER BY id;
+BEGIN; DELETE FROM p; ROLLBACK; SELECT count(*) FROM p;
+CREATE VIEW v AS SELECT p.id, count(ch.id) AS n FROM p LEFT JOIN ch ON ch.pid = p.id GROUP BY p.id; SELECT * FROM v ORDER BY 1;
+CREATE TRIGGER tr AFTER INSERT ON p BEGIN INSERT INTO e VALUES(new.id, 'trigger'); END; INSERT INTO p VALUES(20, 2); SELECT * FROM e WHERE b = 'trigger';
+SELECT x FROM nosuch; SELECT nosuch FROM e; SELECT * FROM e WHERE; INSERT INTO e VALUES(1);
+WITH RECURSIVE f(n, a, b) AS (SELECT 1, 0, 1 UNION ALL SELECT n+1, b, a+b FROM f WHERE n < 80) SELECT max(b), count(*) FROM f;
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 3000) SELECT sum(i), sum(i*i % 97), count(DISTINCT i % 101), group_concat(CASE WHEN i % 1000 = 0 THEN i END) FROM c;
+SELECT like('a%', 'ABC'), 'abc' GLOB 'a*', 'abc' LIKE 'A_C', 'a%c' LIKE 'a\%c' ESCAPE '\', instr('hello', 'll'), replace('aaa', 'a', 'bb'), trim('  x '), upper('ß'), unicode('€'), char(228, 8364), quote('it''s'), printf('%5d|%-5s|%08.3f|%x', 42, 'ab', 3.14159, 255);
+SELECT date('2024-02-29', '+1 year'), strftime('%Y-%j', '2000-12-31'), julianday('2000-01-01'), datetime(0, 'unixepoch'), date('garbage');
+SELECT json_extract('{"a":[1,2,{"b":null}]}', '$.a[2].b'), json_array(1, 'x', NULL), json_valid('{'), json_group_array(a) FROM (SELECT 1 a UNION ALL SELECT 2);
+CREATE INDEX ie ON e(a, b); ANALYZE; EXPLAIN QUERY PLAN SELECT * FROM e WHERE a = 1 AND b > 'a'; REINDEX; VACUUM; PRAGMA integrity_check;
+SELECT sum(a) OVER (ORDER BY rowid ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), row_number() OVER (PARTITION BY typeof(a) ORDER BY rowid), rank() OVER (ORDER BY typeof(a)) FROM e;
+DROP TABLE big; DROP TABLE e; DROP VIEW v; SELECT name FROM sqlite_master ORDER BY 1;

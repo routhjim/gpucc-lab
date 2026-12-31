@@ -1,0 +1,127 @@
+function: kernel_adi
+verdict: kernels
+note: Both half steps are a set of tridiagonal solves. In the column sweep the body for one i writes row i of p and q and column i of v, and reads u (not written in this sweep) and its own row/column only; in the row sweep the body for one i writes row i of u, p and q and reads v (not written here). So each sweep is parallel over i, while the forward and backward recurrences over j stay sequential inside one thread, in source order: every element is produced by the same operations as in the loop. The time loop is the two sweeps alternating. The scalars a..f are locals computed before the loop and are passed as doubles.
+--- kernel
+variant: timeloop
+loop: 0
+guard: tsteps >= 1 && n >= 3
+array: u | inout | double | &u[0][0] | (long)(n - 2) * (long)(sizeof(u[0]) / sizeof(u[0][0])) + n
+array: v | inout | double | &v[0][0] | (long)(n - 1) * (long)(sizeof(v[0]) / sizeof(v[0][0])) + n - 1
+array: p | inout | double | &p[0][0] | (long)(n - 2) * (long)(sizeof(p[0]) / sizeof(p[0][0])) + n - 1
+array: q | inout | double | &q[0][0] | (long)(n - 2) * (long)(sizeof(q[0]) / sizeof(q[0][0])) + n - 1
+ints: tsteps | n | sizeof(u[0]) / sizeof(u[0][0]) | sizeof(v[0]) / sizeof(v[0][0]) | sizeof(p[0]) / sizeof(p[0][0]) | sizeof(q[0]) / sizeof(q[0][0])
+floats: a | b | c | d | e | f
+work: 4.0 * tsteps * (n - 2) * (n - 2)
+min-work: 4000000
+finals: t = tsteps + 1 | i = n - 1 | j = 0
+code:
+#include "gpucc_kernel.h"
+__global__ void k_col(const double* u, long su, double* v, long sv, double* p, long sp, double* q, long sq, long n,
+                      double a, double b, double c, double d, double f) {
+    long i = 1 + GK_TID;
+    if (i >= n - 1) return;
+    v[0 * sv + i] = 1.0;
+    p[i * sp + 0] = 0.0;
+    q[i * sq + 0] = v[0 * sv + i];
+    for (long j = 1; j < n - 1; j++) {
+        p[i * sp + j] = -c / (a * p[i * sp + j - 1] + b);
+        q[i * sq + j] = (-d * u[j * su + i - 1] + (1.0 + 2.0 * d) * u[j * su + i] - f * u[j * su + i + 1] - a * q[i * sq + j - 1]) / (a * p[i * sp + j - 1] + b);
+    }
+    v[(n - 1) * sv + i] = 1.0;
+    for (long j = n - 2; j >= 1; j--)
+        v[j * sv + i] = p[i * sp + j] * v[(j + 1) * sv + i] + q[i * sq + j];
+}
+__global__ void k_row(double* u, long su, const double* v, long sv, double* p, long sp, double* q, long sq, long n,
+                      double a, double c, double d, double e, double f) {
+    long i = 1 + GK_TID;
+    if (i >= n - 1) return;
+    u[i * su + 0] = 1.0;
+    p[i * sp + 0] = 0.0;
+    q[i * sq + 0] = u[i * su + 0];
+    for (long j = 1; j < n - 1; j++) {
+        p[i * sp + j] = -f / (d * p[i * sp + j - 1] + e);
+        q[i * sq + j] = (-a * v[(i - 1) * sv + j] + (1.0 + 2.0 * a) * v[i * sv + j] - c * v[(i + 1) * sv + j] - d * q[i * sq + j - 1]) / (d * p[i * sp + j - 1] + e);
+    }
+    u[i * su + n - 1] = 1.0;
+    for (long j = n - 2; j >= 1; j--)
+        u[i * su + j] = p[i * sp + j] * u[i * su + j + 1] + q[i * sq + j];
+}
+GK_RUN {
+    long tsteps = I[0], n = I[1], su = I[2], sv = I[3], sp = I[4], sq = I[5];
+    double *u = (double*)buf[0], *v = (double*)buf[1], *p = (double*)buf[2], *q = (double*)buf[3];
+    for (long t = 1; t <= tsteps; t++) {
+        GK_LAUNCH(k_col, n - 2, u, su, v, sv, p, sp, q, sq, n, F[0], F[1], F[2], F[3], F[5]);
+        GK_LAUNCH(k_row, n - 2, u, su, v, sv, p, sp, q, sq, n, F[0], F[2], F[3], F[4], F[5]);
+    }
+    return GK_STATUS;
+}
+--- kernel
+variant: sweep
+loop: 1
+guard: n >= 3
+array: u | in | double | &u[0][0] | (long)(n - 2) * (long)(sizeof(u[0]) / sizeof(u[0][0])) + n
+array: v | inout | double | &v[0][0] | (long)(n - 1) * (long)(sizeof(v[0]) / sizeof(v[0][0])) + n - 1
+array: p | inout | double | &p[0][0] | (long)(n - 2) * (long)(sizeof(p[0]) / sizeof(p[0][0])) + n - 1
+array: q | inout | double | &q[0][0] | (long)(n - 2) * (long)(sizeof(q[0]) / sizeof(q[0][0])) + n - 1
+ints: n | sizeof(u[0]) / sizeof(u[0][0]) | sizeof(v[0]) / sizeof(v[0][0]) | sizeof(p[0]) / sizeof(p[0][0]) | sizeof(q[0]) / sizeof(q[0][0])
+floats: a | b | c | d | f
+work: 2.0 * (n - 2) * (n - 2)
+min-work: 4000000
+finals: i = n - 1 | j = 0
+code:
+#include "gpucc_kernel.h"
+__global__ void k_col(const double* u, long su, double* v, long sv, double* p, long sp, double* q, long sq, long n,
+                      double a, double b, double c, double d, double f) {
+    long i = 1 + GK_TID;
+    if (i >= n - 1) return;
+    v[0 * sv + i] = 1.0;
+    p[i * sp + 0] = 0.0;
+    q[i * sq + 0] = v[0 * sv + i];
+    for (long j = 1; j < n - 1; j++) {
+        p[i * sp + j] = -c / (a * p[i * sp + j - 1] + b);
+        q[i * sq + j] = (-d * u[j * su + i - 1] + (1.0 + 2.0 * d) * u[j * su + i] - f * u[j * su + i + 1] - a * q[i * sq + j - 1]) / (a * p[i * sp + j - 1] + b);
+    }
+    v[(n - 1) * sv + i] = 1.0;
+    for (long j = n - 2; j >= 1; j--)
+        v[j * sv + i] = p[i * sp + j] * v[(j + 1) * sv + i] + q[i * sq + j];
+}
+GK_RUN {
+    long n = I[0];
+    GK_LAUNCH(k_col, n - 2, (const double*)buf[0], I[1], (double*)buf[1], I[2], (double*)buf[2], I[3], (double*)buf[3], I[4], n, F[0], F[1], F[2], F[3], F[4]);
+    return GK_STATUS;
+}
+--- kernel
+variant: sweep
+loop: 4
+guard: n >= 3
+array: u | inout | double | &u[0][0] | (long)(n - 2) * (long)(sizeof(u[0]) / sizeof(u[0][0])) + n
+array: v | in | double | &v[0][0] | (long)(n - 1) * (long)(sizeof(v[0]) / sizeof(v[0][0])) + n - 1
+array: p | inout | double | &p[0][0] | (long)(n - 2) * (long)(sizeof(p[0]) / sizeof(p[0][0])) + n - 1
+array: q | inout | double | &q[0][0] | (long)(n - 2) * (long)(sizeof(q[0]) / sizeof(q[0][0])) + n - 1
+ints: n | sizeof(u[0]) / sizeof(u[0][0]) | sizeof(v[0]) / sizeof(v[0][0]) | sizeof(p[0]) / sizeof(p[0][0]) | sizeof(q[0]) / sizeof(q[0][0])
+floats: a | c | d | e | f
+work: 2.0 * (n - 2) * (n - 2)
+min-work: 4000000
+finals: i = n - 1 | j = 0
+code:
+#include "gpucc_kernel.h"
+__global__ void k_row(double* u, long su, const double* v, long sv, double* p, long sp, double* q, long sq, long n,
+                      double a, double c, double d, double e, double f) {
+    long i = 1 + GK_TID;
+    if (i >= n - 1) return;
+    u[i * su + 0] = 1.0;
+    p[i * sp + 0] = 0.0;
+    q[i * sq + 0] = u[i * su + 0];
+    for (long j = 1; j < n - 1; j++) {
+        p[i * sp + j] = -f / (d * p[i * sp + j - 1] + e);
+        q[i * sq + j] = (-a * v[(i - 1) * sv + j] + (1.0 + 2.0 * a) * v[i * sv + j] - c * v[(i + 1) * sv + j] - d * q[i * sq + j - 1]) / (d * p[i * sp + j - 1] + e);
+    }
+    u[i * su + n - 1] = 1.0;
+    for (long j = n - 2; j >= 1; j--)
+        u[i * su + j] = p[i * sp + j] * u[i * su + j + 1] + q[i * sq + j];
+}
+GK_RUN {
+    long n = I[0];
+    GK_LAUNCH(k_row, n - 2, (double*)buf[0], I[1], (const double*)buf[1], I[2], (double*)buf[2], I[3], (double*)buf[3], I[4], n, F[0], F[1], F[2], F[3], F[4]);
+    return GK_STATUS;
+}

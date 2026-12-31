@@ -1,0 +1,40 @@
+{
+ "program": "lua",
+ "period": 600979,
+ "samples": 20000,
+ "samples_gcc3": 20000,
+ "instr_gpucc": 12019596995,
+ "instr_gcc3": 7002842654,
+ "top": [
+  {
+   "fn": "luaV_execute",
+   "file": "src/lvm.c",
+   "share": 56.83,
+   "cum": 56.8,
+   "instr": 4881,
+   "stack": 1059,
+   "calls": 104,
+   "gcc3_share": 75.8
+  },
+  {
+   "fn": "luaD_precall",
+   "file": "src/ldo.c",
+   "share": 43.14,
+   "cum": 100.0,
+   "instr": 139,
+   "stack": 21,
+   "calls": 6,
+   "gcc3_share": 24.16
+  },
+  {
+   "fn": "[outside the program: libc, kernel entry]",
+   "file": "",
+   "share": 0.04,
+   "cum": 100.0,
+   "instr": 0,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 0.04
+  }
+ ]
+}

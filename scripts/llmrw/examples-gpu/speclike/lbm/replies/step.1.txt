@@ -1,0 +1,60 @@
+function: step
+verdict: kernels
+note: The body for one cell reads src and solid (neither is written) and writes the 19 values of that cell in dst, so the nest is parallel over cells; the sums over the 19 directions stay sequential in the thread, in source order. Every cell writes all 19 values (a solid cell copies them), and dst is never read: dst is an out array. The direction tables and weights are file-scope constants outside this function; I pass them as input arrays rather than copy their values into the kernel, and OMEGA and FORCE as scalars, so the kernel cannot go stale if they are edited. FORCE / OMEGA is computed in the kernel as the same double division.
+--- kernel
+variant: sweep
+loop: 0
+guard: NX >= 1 && NY >= 1 && NZ >= 1
+array: src | in | double | src | (long)NX * NY * NZ * Q
+array: dst | out | double | dst | (long)NX * NY * NZ * Q
+array: solid | in | unsigned char | solid | (long)NX * NY * NZ
+array: cx | in | int | &cx[0] | Q
+array: cy | in | int | &cy[0] | Q
+array: cz | in | int | &cz[0] | Q
+array: opp | in | int | &opp[0] | Q
+array: wt | in | double | &wt[0] | Q
+ints: NX | NY | NZ
+floats: OMEGA | FORCE
+work: (double)NX * NY * NZ * Q
+min-work: 4000000
+code:
+#include "gpucc_kernel.h"
+#define Q 19
+__global__ void k_step(const double* src, double* dst, const unsigned char* solid, const int* cx, const int* cy, const int* cz,
+                       const int* opp, const double* wt, long NX, long NY, long NZ, double OMEGA, double FORCE) {
+    long cell = GK_TID;
+    if (cell >= NX * NY * NZ) return;
+    long x = cell % NX, y = (cell / NX) % NY, z = cell / (NX * NY);
+    double* out = dst + cell * Q;
+    if (solid[cell]) {
+        for (int i = 0; i < Q; i++) out[i] = src[cell * Q + i];
+        return;
+    }
+    double fl[Q], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+    for (int i = 0; i < Q; i++) {
+        long xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+        if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;
+        long nb = (zs * NY + ys) * NX + xs;
+        double v = solid[nb] ? src[cell * Q + opp[i]] : src[nb * Q + i];
+        fl[i] = v;
+        rho += v;
+        ux += v * cx[i];
+        uy += v * cy[i];
+        uz += v * cz[i];
+    }
+    ux = ux / rho + FORCE / OMEGA;
+    uy /= rho;
+    uz /= rho;
+    double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+    for (int i = 0; i < Q; i++) {
+        double cu = 3.0 * (cx[i] * ux + cy[i] * uy + cz[i] * uz);
+        double feq = wt[i] * rho * (1.0 + cu + 0.5 * cu * cu - usq);
+        out[i] = fl[i] + OMEGA * (feq - fl[i]);
+    }
+}
+GK_RUN {
+    long NX = I[0], NY = I[1], NZ = I[2];
+    GK_LAUNCH(k_step, NX * NY * NZ, (const double*)buf[0], (double*)buf[1], (const unsigned char*)buf[2], (const int*)buf[3],
+              (const int*)buf[4], (const int*)buf[5], (const int*)buf[6], (const double*)buf[7], NX, NY, NZ, F[0], F[1]);
+    return GK_STATUS;
+}

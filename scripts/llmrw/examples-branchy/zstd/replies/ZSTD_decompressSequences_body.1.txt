@@ -1,0 +1,160 @@
+function: ZSTD_decompressSequences_body
+verdict: rewrite
+kinds: specialise, scalar-cache
+note: the loop calls ZSTD_decodeSequence once per sequence; it is not inlined, so each sequence pays a call with four arguments, five saved registers, a 24-byte struct returned through memory and copied twice. Its body (shown in the prompt) is written into the loop: seqState is this function's own local, so `seqState->` becomes `seqState.`, longOffsets is isLongOffset and isLastSeq is `nbSeq==1`. Only the pointer form of the three table entries is kept (the aarch64 variant copies the same entries before reading the same fields).
+note: inside the decode, DStream.bitContainer and DStream.bitsConsumed are held in locals between reloads, as argued for ZSTD_decodeSequence: the only stores in between go to `sequence` (a local), to seqState.prevOffset[] and to seqState.stateXX.state, which are other members of the same local struct. Everything is back in seqState before the BIT_reloadDStream call that ends the decode, i.e. before ZSTD_execSequence runs, and is loaded again in the next iteration, so nothing is cached across a call whose body is not shown.
+patch:
+@@ ZSTD_decompressSequences_body
+<<<<
+            seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);
+            size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litEnd, prefixStart, vBase, dictEnd);
+====
+            seq_t sequence;
+            size_t oneSeqSize;
+            /* ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1), written out */
+            {
+            const ZSTD_seqSymbol* const llDInfo = seqState.stateLL.table + seqState.stateLL.state;
+            const ZSTD_seqSymbol* const mlDInfo = seqState.stateML.table + seqState.stateML.state;
+            const ZSTD_seqSymbol* const ofDInfo = seqState.stateOffb.table + seqState.stateOffb.state;
+            sequence.matchLength = mlDInfo->baseValue;
+            sequence.litLength = llDInfo->baseValue;
+            {   U32 const ofBase = ofDInfo->baseValue;
+                BYTE const llBits = llDInfo->nbAdditionalBits;
+                BYTE const mlBits = mlDInfo->nbAdditionalBits;
+                BYTE const ofBits = ofDInfo->nbAdditionalBits;
+                BYTE const totalBits = llBits+mlBits+ofBits;
+
+                U16 const llNext = llDInfo->nextState;
+                U16 const mlNext = mlDInfo->nextState;
+                U16 const ofNext = ofDInfo->nextState;
+                U32 const llnbBits = llDInfo->nbBits;
+                U32 const mlnbBits = mlDInfo->nbBits;
+                U32 const ofnbBits = ofDInfo->nbBits;
+
+                /* DStream.bitContainer and DStream.bitsConsumed, kept in locals between reloads */
+                BitContainerType bitC = seqState.DStream.bitContainer;
+                unsigned consumed = seqState.DStream.bitsConsumed;
+                U32 const regMask = sizeof(bitC)*8 - 1;
+
+                assert(llBits <= MaxLLBits);
+                assert(mlBits <= MaxMLBits);
+                assert(ofBits <= MaxOff);
+                /*
+                 * As gcc has better branch and block analyzers, sometimes it is only
+                 * valuable to mark likeliness for clang, it gives around 3-4% of
+                 * performance.
+                 */
+
+                /* sequence */
+                {   size_t offset;
+                    if (ofBits > 1) {
+                        ZSTD_STATIC_ASSERT(ZSTD_lo_isLongOffset == 1);
+                        ZSTD_STATIC_ASSERT(LONG_OFFSETS_MAX_EXTRA_BITS_32 == 5);
+                        ZSTD_STATIC_ASSERT(STREAM_ACCUMULATOR_MIN_32 > LONG_OFFSETS_MAX_EXTRA_BITS_32);
+                        ZSTD_STATIC_ASSERT(STREAM_ACCUMULATOR_MIN_32 - LONG_OFFSETS_MAX_EXTRA_BITS_32 >= MaxMLBits);
+                        if (MEM_32bits() && isLongOffset && (ofBits >= STREAM_ACCUMULATOR_MIN_32)) {
+                            /* Always read extra bits, this keeps the logic simple,
+                             * avoids branches, and avoids accidentally reading 0 bits.
+                             */
+                            U32 const extraBits = LONG_OFFSETS_MAX_EXTRA_BITS_32;
+                            unsigned const nb = ofBits - extraBits;
+                            offset = ofBase + (((bitC << (consumed & regMask)) >> (((regMask+1)-nb) & regMask)) << extraBits);
+                            consumed += nb;
+                            seqState.DStream.bitsConsumed = consumed;
+                            BIT_reloadDStream(&seqState.DStream);
+                            bitC = seqState.DStream.bitContainer;
+                            consumed = seqState.DStream.bitsConsumed;
+                            offset += (bitC << (consumed & regMask)) >> (((regMask+1)-extraBits) & regMask);
+                            consumed += extraBits;
+                        } else {
+                            offset = ofBase + ((bitC << (consumed & regMask)) >> (((regMask+1)-(unsigned)ofBits) & regMask));   /* <=  (ZSTD_WINDOWLOG_MAX-1) bits */
+                            consumed += ofBits;
+                            if (MEM_32bits()) {
+                                seqState.DStream.bitsConsumed = consumed;
+                                BIT_reloadDStream(&seqState.DStream);
+                                bitC = seqState.DStream.bitContainer;
+                                consumed = seqState.DStream.bitsConsumed;
+                            }
+                        }
+                        seqState.prevOffset[2] = seqState.prevOffset[1];
+                        seqState.prevOffset[1] = seqState.prevOffset[0];
+                        seqState.prevOffset[0] = offset;
+                    } else {
+                        U32 const ll0 = (llDInfo->baseValue == 0);
+                        if (LIKELY((ofBits == 0))) {
+                            offset = seqState.prevOffset[ll0];
+                            seqState.prevOffset[1] = seqState.prevOffset[!ll0];
+                            seqState.prevOffset[0] = offset;
+                        } else {
+                            offset = ofBase + ll0 + ((bitC << (consumed & regMask)) >> (((regMask+1)-1) & regMask));
+                            consumed += 1;
+                            {   size_t temp = (offset==3) ? seqState.prevOffset[0] - 1 : seqState.prevOffset[offset];
+                                temp -= !temp; /* 0 is not valid: input corrupted => force offset to -1 => corruption detected at execSequence */
+                                if (offset != 1) seqState.prevOffset[2] = seqState.prevOffset[1];
+                                seqState.prevOffset[1] = seqState.prevOffset[0];
+                                seqState.prevOffset[0] = offset = temp;
+                    }   }   }
+                    sequence.offset = offset;
+                }
+
+                if (mlBits > 0) {
+                    sequence.matchLength += (bitC << (consumed & regMask)) >> (((regMask+1)-(unsigned)mlBits) & regMask);
+                    consumed += mlBits;
+                }
+
+                if (MEM_32bits() && (mlBits+llBits >= STREAM_ACCUMULATOR_MIN_32-LONG_OFFSETS_MAX_EXTRA_BITS_32)) {
+                    seqState.DStream.bitsConsumed = consumed;
+                    BIT_reloadDStream(&seqState.DStream);
+                    bitC = seqState.DStream.bitContainer;
+                    consumed = seqState.DStream.bitsConsumed;
+                }
+                if (MEM_64bits() && UNLIKELY(totalBits >= STREAM_ACCUMULATOR_MIN_64-(LLFSELog+MLFSELog+OffFSELog))) {
+                    seqState.DStream.bitsConsumed = consumed;
+                    BIT_reloadDStream(&seqState.DStream);
+                    bitC = seqState.DStream.bitContainer;
+                    consumed = seqState.DStream.bitsConsumed;
+                }
+                /* Ensure there are enough bits to read the rest of data in 64-bit mode. */
+                ZSTD_STATIC_ASSERT(16+LLFSELog+MLFSELog+OffFSELog < STREAM_ACCUMULATOR_MIN_64);
+
+                if (llBits > 0) {
+                    sequence.litLength += (bitC << (consumed & regMask)) >> (((regMask+1)-(unsigned)llBits) & regMask);
+                    consumed += llBits;
+                }
+
+                if (MEM_32bits()) {
+                    seqState.DStream.bitsConsumed = consumed;
+                    BIT_reloadDStream(&seqState.DStream);
+                    bitC = seqState.DStream.bitContainer;
+                    consumed = seqState.DStream.bitsConsumed;
+                }
+
+                DEBUGLOG(6, "seq: litL=%u, matchL=%u, offset=%u",
+                            (U32)sequence.litLength, (U32)sequence.matchLength, (U32)sequence.offset);
+
+                if (nbSeq != 1) {
+                    /* don't update FSE state for last Sequence */
+                    /* ZSTD_updateFseStateWithDInfo(&seqState.stateLL, &seqState.DStream, llNext, llnbBits);    <=  9 bits */
+                    seqState.stateLL.state = llNext + ((bitC >> ((U32)((sizeof(bitC)*8) - consumed - llnbBits) & regMask)) & ((((U64)1) << llnbBits) - 1));
+                    consumed += llnbBits;
+                    /* ZSTD_updateFseStateWithDInfo(&seqState.stateML, &seqState.DStream, mlNext, mlnbBits);    <=  9 bits */
+                    seqState.stateML.state = mlNext + ((bitC >> ((U32)((sizeof(bitC)*8) - consumed - mlnbBits) & regMask)) & ((((U64)1) << mlnbBits) - 1));
+                    consumed += mlnbBits;
+                    if (MEM_32bits()) {    /* <= 18 bits */
+                        seqState.DStream.bitsConsumed = consumed;
+                        BIT_reloadDStream(&seqState.DStream);
+                        bitC = seqState.DStream.bitContainer;
+                        consumed = seqState.DStream.bitsConsumed;
+                    }
+                    /* ZSTD_updateFseStateWithDInfo(&seqState.stateOffb, &seqState.DStream, ofNext, ofnbBits);  <=  8 bits */
+                    seqState.stateOffb.state = ofNext + ((bitC >> ((U32)((sizeof(bitC)*8) - consumed - ofnbBits) & regMask)) & ((((U64)1) << ofnbBits) - 1));
+                    consumed += ofnbBits;
+                    seqState.DStream.bitsConsumed = consumed;
+                    BIT_reloadDStream(&seqState.DStream);
+                } else {
+                    seqState.DStream.bitsConsumed = consumed;
+                }
+            }
+            }
+            oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litEnd, prefixStart, vBase, dictEnd);
+>>>>
