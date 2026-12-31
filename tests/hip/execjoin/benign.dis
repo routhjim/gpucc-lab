@@ -1,0 +1,18 @@
+# Not the defect: code of one side of a branch (it updates a lane mask from EXEC) merged with a copy of
+# the join block, and a block that is also entered with lanes active. Neither may be reported.
+0000000000000000 <k_example>:
+	s_and_saveexec_b32 s6, s5                                  // 000000000000: BE862005
+	s_cbranch_execz 2                                          // 000000000004: BFA50002 <k_example+0x10>
+	v_add_nc_u32_e32 v0, 1, v0                                 // 000000000008: 4A000081
+	s_branch 6                                                 // 00000000000C: BFA00006 <k_example+0x28>
+	v_mov_b32_e32 v37, -1                                      // 000000000010: 7E4A02C1
+	s_mov_b32 s0, -1                                           // 000000000014: BE8000C1
+	s_and_not1_b32 s1, s5, exec_lo                             // 000000000018: 91017E05
+	s_and_b32 s0, s0, exec_lo                                  // 00000000001C: 8B007E00
+	s_or_b32 s5, s1, s0                                        // 000000000020: 8C050001
+	s_or_b32 exec_lo, exec_lo, s6                              // 000000000024: 8C7E067E
+	s_cbranch_execz 1                                          // 000000000028: BFA50001 <k_example+0x30>
+	s_cbranch_scc0 0                                           // 00000000002C: BFA10000 <k_example+0x30>
+	v_mov_b32_e32 v25, 1                                       // 000000000030: 7E320281
+	s_or_b32 exec_lo, exec_lo, s8                              // 000000000034: 8C7E087E
+	s_endpgm                                                   // 000000000038: BFB00000

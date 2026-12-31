@@ -155,6 +155,10 @@ else
 fi
 # Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
+# Same input, same code on large inputs too: sqlite3.c, zstd_compress.c and lvm.c, five compiles each.
+tests/hip/determinism.sh $G 5 > $W/determinism.log 2>&1 && ok "determinism: $(grep -c '^ok' $W/determinism.log) large files, one .text each in 5 compiles" || { bad determinism; grep -A6 FAIL $W/determinism.log; }
+# The device code of this build has no vector write in front of a lane re-enable (docs/amd-toolchain.md).
+tests/hip/execjoin/run.sh $G > $W/execjoin.log 2>&1 && ok "exec-join: $(grep -c '^ok' $W/execjoin.log) checks" || { bad exec-join; grep FAIL $W/execjoin.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
 # Loop vectoriser (-fvectorize; its own report: tests/hip/vector/run.sh)
