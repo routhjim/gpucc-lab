@@ -25,7 +25,7 @@ uses the network.
 Environment: GPUCC (default build-hip/gpucc), GCC (gcc), SAN_CC (gcc with sanitizer libraries; default GCC), HOSTCXX (C++17 compiler for the report
 tool; default c++), GPUCC_BENCH (benchmarks root; default <repo>/benchmarks), LLMRW_TMP (scratch).
 """
-import argparse, fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile
+import argparse, fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 import ctext as CT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -87,9 +87,13 @@ def recog_bin():
             os.path.join(ROOT, "src", "gpu_vec_ops.hpp"), os.path.join(ROOT, "src", "gpu_offload_rewrite.hpp")]
     if not os.path.exists(exe) or any(os.path.getmtime(d) > os.path.getmtime(exe) for d in deps):
         cxx = os.environ.get("HOSTCXX", "c++")
-        rc, _, err = run([cxx, "-O1", "-std=c++17", deps[0], "-o", exe], env=clean_env())
+        # built under another name and moved into place: several `check` processes may share the scratch directory,
+        # and one of them must never run a half-written program
+        tmp = "%s.%d" % (exe, os.getpid())
+        rc, _, err = run([cxx, "-O1", "-std=c++17", deps[0], "-o", tmp], env=clean_env())
         if rc != 0:
             sys.exit("cannot build the report tool with %s (set HOSTCXX): %s" % (cxx, err.decode(errors="replace")[-400:]))
+        os.replace(tmp, exe)
     _recog = exe
     return exe
 
@@ -156,6 +160,8 @@ def preprocess(u, src_path, inp=None):
 def recognise(pp_blank, reassoc):
     """{offset of `for`: (recogniser, accepted, text)} and the list of offload nests."""
     rc, out, err = run([recog_bin()] + (["reassoc"] if reassoc else []), stdin=pp_blank.encode("latin-1"), env=clean_env())
+    if rc != 0:
+        raise RuntimeError("the recogniser program failed (exit %d): %s" % (rc, err.decode(errors="replace")[-200:]))
     vec, off = {}, []
     for line in out.decode("latin-1").split("\n"):
         w = line.split(" ", 3)
@@ -607,7 +613,13 @@ def build(u, kind, src_path, inp, exe, extra=()):
     for i, s in enumerate(srcs):
         o = os.path.join(od, "%d.o" % i)
         vf = ["-fvectorize"] + (["-fvectorize-fp-reassoc"] if kind == "gpucc-reassoc" else [])
-        rc, out, err = gpucc_run(["-c"] + (vf if i == 0 else []) + fl + [s, "-o", o], cwd=u.cwd)
+        for attempt in (1, 2, 3):
+            rc, out, err = gpucc_run(["-c"] + (vf if i == 0 else []) + fl + [s, "-o", o], cwd=u.cwd)
+            # a time-out or an abort of the compiler process (seen sporadically when several jobs share the GPU) is tried again:
+            # only a failure that repeats says something about the source
+            if rc in (0, 1) or not (rc == 124 or rc < 0 or rc > 128):
+                break
+            time.sleep(5 * attempt)
         if rc != 0 or not os.path.exists(o):
             return "gpucc rc=%d: %s" % (rc, (err + out).decode(errors="replace")[-800:])
         objs.append(o)
@@ -1018,7 +1030,8 @@ def cmd_check(a):
                         break
                     ok, chk, msg, info = check_reply(u, f, r, base_get, None)
                 # a failure of the machine is not a verdict on the reply: stop without writing anything
-                if re.search(r"Disk quota exceeded|No space left on device|Cannot allocate memory|Resource temporarily unavailable", msg + " ".join(map(str, info.get("inputs", [])))):
+                # (gpucc rc=124: the compiler ran into its time limit, which under a contended GPU lock says nothing about the reply)
+                if re.search(r"Disk quota exceeded|No space left on device|Cannot allocate memory|Resource temporarily unavailable|gpucc rc=124", msg + " ".join(map(str, info.get("inputs", [])))):
                     sys.exit("%s %s: the environment failed, not the reply (%s); nothing was recorded for this unit, run check again" % (u.name, name, msg[-160:]))
                 # no machine-specific paths in what gets written next to the replies
                 msg = msg.replace(TMP, "<tmp>").replace(BENCH, "<benchmarks>").replace(ROOT, "<repo>").replace(os.path.expanduser("~"), "~")
