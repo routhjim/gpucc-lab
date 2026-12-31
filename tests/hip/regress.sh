@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline fold2 temps narrow addrslot ptrfold sret asmpad; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline fold2 temps narrow addrslot ptrfold sret asmpad mayflags; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -31,7 +31,7 @@ done
 gcc -O1 -w tests/hip/prof.c -o $W/prof.gcc
 (cat tests/hip/prof.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/prof_enc.c
 (echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/prof.c) > $W/prof_as.c
-for t in prof prof_enc prof_as loops loopopt; do
+for t in prof prof_enc prof_as loops loopopt mayflags; do
   src=tests/hip/$t.c; [ -f $W/$t.c ] && src=$W/$t.c
   ref=$W/${t%_*}.gcc; rm -f $W/$t.inst $W/$t.prof
   timeout 60 $G -fprofile $src -lm -o $W/$t.inst >/dev/null 2>&1

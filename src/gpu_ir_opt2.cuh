@@ -52,6 +52,12 @@ __host__ __device__ __forceinline__ uint32_t o2_x(uint8_t x) {
 }
 
 struct O2Du { uint32_t def, use, prop; };
+// EFLAGS and a shift by CL (O2P_MAYFLAGS): the op is no definition (the old flags may come through, so
+// "the flags are dead in front of it" does not follow from it) and no use (it does not keep their
+// writer alive by itself). Whoever asks "do the flags some earlier op left survive this op", or "what
+// does this op clobber where I put it", must count it as a writer: o2_fl_wr() / o2_wr().
+__host__ __device__ __forceinline__ bool o2_fl_wr(const O2Du& d) { return (d.def & O2_FLAGS) != 0u || (d.prop & O2P_MAYFLAGS) != 0u; }
+__host__ __device__ __forceinline__ uint32_t o2_wr(const O2Du& d) { return d.def | ((d.prop & O2P_MAYFLAGS) ? O2_FLAGS : 0u); }
 
 __host__ __device__ inline O2Du o2_du(const IrOp& o) {
     O2Du d{0u, 0u, 0u};
@@ -939,7 +945,7 @@ __host__ __device__ inline bool o2t_fuse(IrOp* ops, const uint32_t* L, uint32_t 
     if (R != 0xFFu && V.t_flok && i - V.t_bidx <= 6u && t1 == R &&
         ((o.op == IR_TEST_RR64 || o.op == IR_TEST_RR32) ? ((w64 ? V.r64(o.r2) : V.r32(o.r2)) == R) :
          ((uint32_t)o.imm == 0u && (o.op == IR_CMP_RI32 || o.imm == 0ull)))) {
-        uint32_t rd[4]; int nr = 0; bool ok = false, fail = false;
+        uint32_t rd[4]; int nr = 0; bool ok = false, fail = false, mayw = false;
         uint32_t k = i + 1u;
         for (; k < c_e && k < i + 16u; k++) {
             const IrOp q = ops[k];
@@ -947,7 +953,11 @@ __host__ __device__ inline bool o2t_fuse(IrOp* ops, const uint32_t* L, uint32_t 
             if (q.op == IR_NOP) continue;
             const O2Du dq = o2_du(q);
             if (dq.prop & O2P_BAIL) { fail = true; break; }
+            // A shift by CL: the flags of the test may or may not get past it. The scan goes on (the op
+            // does not end their life), but a reader behind it cannot be handed the older flags.
+            if (dq.prop & O2P_MAYFLAGS) mayw = true;
             if (dq.use & O2_FLAGS) {
+                if (mayw) { fail = true; break; }
                 const uint8_t cc = (q.op == IR_JCC || q.op == IR_SETCC) ? q.r1 :
                                    (q.op == IR_CMOV64) ? (uint8_t)q.imm : (uint8_t)0xFFu;
                 if ((cc != CC_E && cc != CC_NE) || nr == 4 || (q.flags & 0x30u)) { fail = true; break; }
@@ -1578,7 +1588,7 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
         if (res_zx && dst < 16 && (du.def & O2_G(dst))) V.zx |= (uint16_t)(1u << dst);
         if (t_cls && (du.def & O2_G(dst))) o2t_apply(V, dst, t_cls);   // tidy
         if (passes & O2T_FUSE) {   // tidy: state for o2t_fuse (the kills above dropped what this op overwrote)
-            if (du.def & O2_FLAGS) V.t_flok = false;
+            if (o2_fl_wr(du)) V.t_flok = false;   // (a shift by CL may have rewritten them)
             // (also at a conditional jump: the op after one may become a jump target in the threading
             //  pass, which trusts the liveness computed before this pass)
             if (du.prop & (O2P_CALL | O2P_STOP | O2P_BAIL | O2P_BRANCH)) { V.t_breg = 0xFFu; V.t_sxa = 0xFFu; }
@@ -3579,7 +3589,8 @@ __host__ __device__ inline uint32_t o2l_slice(IrOp* ops, uint32_t blk, uint32_t 
         if (o.op != IR_NOP && o.op != IR_FRAME_KILL) {
             const O2Du du = o2_du(o);
             if (du.def & need) {
-                if (k == 0u) clob_first = du.def; else clob_rest |= du.def;
+                // (what the copy writes where it is put: a shift by CL counts as writing EFLAGS)
+                if (k == 0u) clob_first = o2_wr(du); else clob_rest |= o2_wr(du);
                 if (o.op == IR_IMUL_RR64 || o.op == IR_IMUL_RR32 || o.op == IR_IMUL_RRI64 || (ir_is_mem_op(o.op) && o.op != IR_LEA_IDX)) heavy = true;
                 k++;
                 if (dst != 0xFFFFFFFFu) { if (k > k_copy) return 0u; o2l_put(ops, dst + k_copy - k, o); }
@@ -3811,7 +3822,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
             if (!(d2 & X)) {
                 if (dry) return 1u;
                 const uint32_t fl_out = (i + 1u < n) ? L[i + 1u] : O2_ALL;
-                if (!(lt & X) && (!(du.def & O2_FLAGS) || !(fl_out & O2_FLAGS))) {
+                if (!(lt & X) && (!o2_fl_wr(du) || !(fl_out & O2_FLAGS))) {
                     const uint32_t k = o2l_slice(ops, blk, i, X, inv0, cf, cr, heavy, 0xFFFFFFFFu, 0u);
                     if (k && s + k <= s_end && !(((cf & ~X) | cr) & lt)) {
                         o2l_slice(ops, blk, i, X, inv0, cf, cr, heavy, s, k);
@@ -3892,7 +3903,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
             const O2Du pdu = o2_du(po);
             const bool nd = !(pdu.use & xb);   // the last op does not read its own result register
             const uint32_t fl_out = (p + 1u < n) ? L[p + 1u] : O2_ALL;
-            if ((pdu.def & O2_FLAGS) && (fl_out & O2_FLAGS)) continue;
+            if (o2_fl_wr(pdu) && (fl_out & O2_FLAGS)) continue;
             const uint32_t clob = cr | (cf & ~xb) | (nd ? 0u : xb);
             uint32_t H = 0xFFu;
             // the same value already hoisted in this round? Then share its register or frame slot.
