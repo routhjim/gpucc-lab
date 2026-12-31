@@ -67,6 +67,12 @@ GPUCC_VECTOR_COPY=1 cc -fvectorize-report $T/copy.c -o $W/copy.vec; cp $W/cc.err
   && ok "wide copies: $(grep -o '[0-9]* constant-size' $W/copy.rep | head -1) calls, output equal to gcc" || bad "wide copies"
 cc -fvectorize $T/copy.c -o $W/copy.nc && timeout 20 $W/copy.nc | cmp -s - $W/copy.ref && ! objdump -d $W/copy.nc | grep -q "vmovdqu" && ok "wide copies: not without GPUCC_VECTOR_COPY=1" || bad "wide copies off by default"
 
+# 5b. loops split at one step, nests with the first pass on its own or with several inner loops
+gcc -O1 -ffp-contract=off -w $T/tricks.c -o $W/tr.gcc && $W/tr.gcc > $W/tr.ref
+cc -fvectorize-report $T/tricks.c -o $W/tr.vec; cp $W/cc.err $W/tr.rep; NP=$(grep -c "split at" $W/tr.rep); NX=$(grep -cE "first pass on its own|2 inner loops" $W/tr.rep)
+[ -x $W/tr.vec ] && timeout 60 $W/tr.vec | cmp -s - $W/tr.ref && [ "$NP" = 5 ] && [ "$NX" = 4 ] && ! grep -qE ": (n_[a-z]+|m_diffhdr): .*(split at|exchanged)" $W/tr.rep \
+  && ok "tricks: $NP split loops, $NX nests, equal to gcc" || bad "tricks ($NP split, $NX nests)"
+GPUCC_VECTORIZE=0 cc $T/tricks.c -o $W/tr.off && timeout 60 $W/tr.off | cmp -s - $W/tr.ref && ok "tricks, vectoriser off" || bad "tricks, vectoriser off"
 # 6. the twelve loop kernels: checksums equal to gcc's
 gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loops.c -lm -o $W/loops.vec \
   && [ "$($W/loops.gcc | awk '{print $1, $2}')" = "$(timeout 120 $W/loops.vec | awk '{print $1, $2}')" ] && ok "loop kernels with -fvectorize" || bad "loop kernels with -fvectorize"
