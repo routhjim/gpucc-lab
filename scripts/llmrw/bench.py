@@ -18,7 +18,9 @@ timing lock, and the share of the base variant's samples that falls in the rewri
 gcc -O3 needs less than LARGE_LIMIT seconds (default 4), else MEDIUM; every other unit runs its
 own workload.
 
-Environment: as llmrw.py, plus CNT (launcher printing `CNT instr N cycles N ...` on stderr; without
+Environment: as llmrw.py, plus BENCH_MARCH (e.g. znver4: adds the variant gcc-O3-<march>),
+BENCH_ONLY_BASE=1 (gcc and `base` only: for measuring a compiler that needs no rewrites),
+BENCH_NO_PROF=1 (no sampling run), CNT (launcher printing `CNT instr N cycles N ...` on stderr; without
 it no counts), BENCH_CPU (core to pin to, default 5), ROUNDS, LARGE_LIMIT, GPUCC_TIMING_LOCK.
 """
 import fcntl, json, os, re, shutil, subprocess, sys, time
@@ -29,6 +31,9 @@ ROUNDS = int(os.environ.get("ROUNDS", "5"))
 LARGE_LIMIT = float(os.environ.get("LARGE_LIMIT", "4"))
 CNT = os.environ.get("CNT")
 LOCK = os.environ.get("GPUCC_TIMING_LOCK", os.path.join(os.path.expanduser("~"), ".cache", "gpucc-timing.lock"))
+MARCH = os.environ.get("BENCH_MARCH")              # also gcc -O3 -march=<this> on the original source
+ONLY_BASE = os.environ.get("BENCH_ONLY_BASE") == "1"
+NO_PROF = os.environ.get("BENCH_NO_PROF") == "1"
 PROF = os.path.join(L.ROOT, "tests", "hip", "sampling_prof.c")
 
 
@@ -137,6 +142,13 @@ def one(u):
         errs = []
         exes["gcc-O3"] = u.scratch("b.gccO3")
         errs.append(build_gcc(u, u.src, fl, exes["gcc-O3"], ["-O3"]))
+        if MARCH:
+            exes["gcc-O3-" + MARCH] = u.scratch("b.gccO3m")
+            errs.append(build_gcc(u, u.src, fl, exes["gcc-O3-" + MARCH], ["-O3", "-march=" + MARCH]))
+        if ONLY_BASE:      # one gpucc variant only: the original source (BENCH_ONLY_BASE=1)
+            exes["base"] = u.scratch("b.base")
+            errs.append(build_gpucc(u, u.src, fl, exes["base"], vflags))
+            return [e for e in errs if e]
         if reassoc:
             exes["gcc-O3-fast-math"] = u.scratch("b.gccO3fm")
             errs.append(build_gcc(u, u.src, fl, exes["gcc-O3-fast-math"], ["-O3", "-ffast-math"]))
@@ -203,13 +215,13 @@ def one(u):
             m = re.search(rb"CNT instr (\d+) cycles (\d+)", err)
             if m:
                 res[k]["instr"], res[k]["cycles"] = int(m.group(1)), int(m.group(2))
-    for k in ("base", "rewritten"):
+    for k in (() if ONLY_BASE or NO_PROF else ("base", "rewritten")):
         samp = u.scratch("samples." + k)
         run_once(u, exes[k] + ".prof", inp, k + ".prof", pre=["taskset", "-c", CPU], env_extra={"PROF_OUT": samp})
         if os.path.exists(samp):
             res[k]["share_in_rewritten_functions"] = share_in(exes[k] + ".prof", samp, names)
     r["results"] = res
-    b, w, g = res["base"]["time"], res["rewritten"]["time"], res["gcc-O3"]["time"]
+    b, w, g = res["base"]["time"], res.get("rewritten", {}).get("time"), res["gcc-O3"]["time"]
     if b and w and g:
         r["speedup"] = b / w
         r["gap_before"] = b / g

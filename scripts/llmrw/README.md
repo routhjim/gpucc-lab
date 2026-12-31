@@ -14,6 +14,7 @@ and a fuzz harness decide. docs/llm-rewrite.md has the experiment and its result
     llmrw.py apply     SRC --hints FILE [--reassoc] [-o OUT]     the rewritten source
     llmrw.py cc        [--hints-dir DIR] -- <gpucc arguments>    compile with rewrites applied
     bench.py           UNITS.json [unit ...] --out bench.json    speed with and without the rewrites
+    selfcheck.py       UNITS.json [unit ...] --out self.json     the same checks on the ORIGINAL sources, vectoriser on
     report.py          UNITS.json --bench bench.json             the tables of docs/llm-rewrite.md
 
 Nothing here touches the network except `ask`, which posts each prompt to the OpenAI-compatible
@@ -29,6 +30,7 @@ reply files by hand.
 | `catalogue.md` | the fixed part of every prompt: rules, the accepted forms, the reply format |
 | `llmrw.py` | the commands above |
 | `bench.py`, `report.py` | measurements and tables |
+| `selfcheck.py` | what the vectoriser does with every innermost loop of the units as written (vector, vector with the reassociation switch, scalar with promoted elements, rejected and why), and the experiment's checks applied to gpucc's own code for them: program output on every input against gcc, and the function-level fuzz with overlapping pointers, bit-exact, gpucc's arrays lying against inaccessible pages |
 | `examples/units.json` | the units of the experiment, written by `examples/make_units.py` |
 | `examples/<unit>/` | `inventory.json`, `prompts/`, `replies/` (with a `.verdict` next to each reply), `check.json`, the sidecar |
 | `examples/controls/` | deliberately wrong replies that `check` must reject |
@@ -122,7 +124,7 @@ not know, so a file with a `[rewrites]` section still loads as a profile.
 `GPUCC` (default `build-hip/gpucc`), `GCC` (`gcc`), `SAN_CC` (a gcc that has the sanitizer
 libraries; default `GCC`), `HOSTCXX` (C++17 compiler for `recog.cpp`; default `c++`),
 `GPUCC_BENCH` (benchmarks root; default `<repo>/benchmarks`), `LLMRW_TMP` (scratch directory),
-`GPUCC_GPU_LOCK` (lock file held around every gpucc process), and for `bench.py`: `CNT`,
+`GPUCC_GPU_LOCK` (lock file held around every gpucc process), and for `bench.py`: `BENCH_MARCH` (also gcc -O3 -march=<this>), `BENCH_ONLY_BASE=1` (gcc and the original source only), `BENCH_NO_PROF=1`, `CNT`,
 `BENCH_CPU`, `ROUNDS`, `LARGE_LIMIT`, `GPUCC_TIMING_LOCK`.
 
 ## Limits
