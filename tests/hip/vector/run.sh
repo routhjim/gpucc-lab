@@ -71,13 +71,18 @@ cc -fvectorize $T/copy.c -o $W/copy.nc && timeout 20 $W/copy.nc | cmp -s - $W/co
 gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loops.c -lm -o $W/loops.vec \
   && [ "$($W/loops.gcc | awk '{print $1, $2}')" = "$(timeout 120 $W/loops.vec | awk '{print $1, $2}')" ] && ok "loop kernels with -fvectorize" || bad "loop kernels with -fvectorize"
 
-# 7. never with -mno-sse or -mcmodel=kernel, or with a target that is not AVX2
+# 7. never with -mno-sse or -mcmodel=kernel, or with a target that is not AVX2 (the target table's avx2 and
+#    vector_bits fields, docs/target.md: -fvectorize then compiles the plain loop, without a message)
 printf 'void f(int* d, const int* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] * 3 + 1; }\n' > $W/k.c
-for v in "-mno-sse" "-mcmodel=kernel" "GPUCC_VECTOR_ISA=sse2"; do
+for v in "-mno-sse" "-mcmodel=kernel" "GPUCC_VECTOR_ISA=sse2" "--target=generic" "--target=znver4,avx2=0" "--target=znver4,vector_bits=128"; do
   case $v in -*) cc -c -fvectorize-report $v $W/k.c -o $W/k.o ;; *) env $v $R 60 $G -c -fvectorize-report $W/k.c -o $W/k.o 2>$W/cc.err ;; esac
   [ -s $W/k.o ] && ! grep -q "elements per vector" $W/cc.err && ! objdump -d $W/k.o | grep -q "ymm\|vzeroupper" && ok "off with $v" || bad "off with $v"
 done
 cc -c -fvectorize $W/k.c -o $W/k.o && objdump -d $W/k.o | grep -q "vpmulld" && ok "on with -fvectorize" || bad "on with -fvectorize"
+# 7a. the target's fma field: multiply-add contraction only where the target has it
+printf 'float f(const float* a, const float* b, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }\n' > $W/fm.c
+cc -c -fvectorize -fvectorize-fp-reassoc $W/fm.c -o $W/fm1.o && cc -c -fvectorize -fvectorize-fp-reassoc --target=znver4,fma=0 $W/fm.c -o $W/fm0.o \
+  && objdump -d $W/fm1.o | grep -q "vfmadd" && objdump -d $W/fm0.o | grep -q "vmulps" && ! objdump -d $W/fm0.o | grep -q "vfmadd" && ok "fma field: vfmadd only with fma=1" || bad "fma field"
 cc -c -fvectorize -fno-vectorize $W/k.c -o $W/k1.o && GPUCC_VECTORIZE=0 $R 60 $G -c $W/k.c -o $W/k2.o 2>/dev/null && cmp -s $W/k1.o $W/k2.o \
   && ! objdump -d $W/k1.o | grep -q "ymm\|vzeroupper" && ok "-fno-vectorize: same object as with GPUCC_VECTORIZE=0, no vector code" || bad "-fno-vectorize"
 

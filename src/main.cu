@@ -1036,6 +1036,12 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         }
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
+        // -fvectorize with a target that has no 256-bit AVX2 (--target=generic, avx2=0, vector_bits=128), with
+        // -mno-sse or in kernel mode compiles the plain loops; the report says so, once.
+        if (opt.vectorize && opt.vectorize_report && w_start == 0 &&
+            (!opt.target.avx2 || opt.target.vector_bits < 256 || (opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL))))
+            fprintf(stderr, "gpucc: vectorize: off for this compile: %s\n",
+                    (opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)) ? "-mno-sse / kernel mode" : "the target has no 256-bit AVX2 (fields avx2, vector_bits)");
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |

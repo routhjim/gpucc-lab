@@ -142,6 +142,16 @@ NI void nm_ix_diag(int32_t C[][NW], int32_t A[][NW], int n, int i) { for (int j 
 NI void g_ix_same(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) { for (int k = 0; k < n; k++) x[j] += A[k][j]; x[j + 1] = 1; } }          // ... two spellings of one assigned array: one pass writes what the next reads
 NI void g_ix(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) x[j] += A[k][j] * 3; }
 
+// A label whose address is taken is a possible target of every `goto *` of the function: a loop that
+// holds one has a second entry, and neither a vector version in front of it nor an exchange of its
+// nest may be made. (The same loops without the label are vectorised: forms.c map_add, ix_mvt.)
+NI void nm_lab_body(int32_t* d, const int32_t* a, int n, int e) { int i = e; if (e) goto *(&&in); for (i = 0; i < n; i++) { d[i] = a[i] * 3 + 1; in: d[i] += a[i]; } }
+NI void nm_lab_first(int32_t* d, const int32_t* a, int n, int e) { int i = e; if (e) goto *(&&in); for (i = 0; i < n; i++) { in: d[i] = a[i] * 3 + 1; } }
+NI void nm_lab_last(int32_t* d, const int32_t* a, int n, int e) { int i = e; if (e) goto *(&&end); for (i = 0; i < n; i++) { d[i] = a[i] * 3 + 1; end:; } }
+NI long nm_lab_const(const int32_t* a, int e) { int i = e; uint32_t s = 0; if (e) goto *(&&in); for (i = 0; i < 16; i++) { in: s += (uint32_t)a[i]; } return s; }
+NI void nm_lab_inner(int32_t* x, row_t* A, const int32_t* y, int n, int e) { int i = 0, j = e; if (e) goto *(&&mid); for (i = 0; i < n; i++) for (j = 0; j < n; j++) { mid: x[i] = x[i] + A[j][i] * y[j]; } }
+NI void nm_lab_outer(int32_t* x, row_t* A, const int32_t* y, int n, int e) { int i = e, j; if (e) goto *(&&mid); for (i = 0; i < n; i++) { mid: for (j = 0; j < n; j++) x[i] = x[i] + A[j][i] * y[j]; } }
+
 static uint32_t rs = 7;
 static uint32_t rnd(void) { rs = rs * 1664525u + 1013904223u; return rs >> 4; }
 static unsigned long long h64(const void* p, size_t n) { const unsigned char* c = p; unsigned long long h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) h = (h ^ c[i]) * 1099511628211ull; return h; }
@@ -198,5 +208,8 @@ int main(void) {
     T("ix_call", nm_ix_call(gc, RW(ga), 12)); T("ix_mirror", nm_ix_mirror(gc, RW(ga), 12)); T("g_ix_same", g_ix_same(gc, RW(ga), 12)); T("ix_diag", nm_ix_diag(RW(gc), RW(ga), 12, 2));
     T("g_ix", g_ix(gc, RW(ga), 12)); T("g_ix_in", g_ix(ga + 3 * NW, RW(ga), 12)); T("g_ix_in0", g_ix(ga, RW(ga), 12)); T("g_ix_last", g_ix(ga + 11 * NW + 11, RW(ga), 12));
     T("g_ix_past", g_ix(ga + 11 * NW + 12, RW(ga), 12)); T("g_ix_before", g_ix(ga, RW(ga + 12), 12)); T("g_ix_before1", g_ix(ga, RW(ga + 11), 12));
+    T("lab_body", nm_lab_body(gc, ga, N, 0)); T("lab_body_in", nm_lab_body(gc, ga, N, 7)); T("lab_first", nm_lab_first(gc, ga, N, 0)); T("lab_first_in", nm_lab_first(gc, ga, N, 9));
+    T("lab_last", nm_lab_last(gc, ga, N, 0)); T("lab_last_in", nm_lab_last(gc, ga, N, 11)); T("lab_const", r_ = nm_lab_const(ga, 0)); T("lab_const_in", r_ = nm_lab_const(ga, 5));
+    T("lab_inner", nm_lab_inner(gc, RW(ga), gb, 12, 0)); T("lab_inner_in", nm_lab_inner(gc, RW(ga), gb, 12, 5)); T("lab_outer", nm_lab_outer(gc, RW(ga), gb, 12, 0)); T("lab_outer_in", nm_lab_outer(gc, RW(ga), gb, 12, 7));
     return 0;
 }
