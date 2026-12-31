@@ -5659,6 +5659,202 @@ struct FuncCompilerT {
     }
 
 
+    // ---- cgfix: a big-endian or little-endian load written byte by byte ----
+    // `((uint32_t)p[i] << 24) | ((uint32_t)p[i + 1] << 16) | ((uint32_t)p[i + 2] << 8) | ((uint32_t)p[i + 3])`
+    // and its little-endian and 8-byte relatives: four or eight parenthesized terms joined by | + or ^,
+    // each `[(cast)] BASE[INDEX [+ k]] [<< s]`, with the same side-effect-free BASE and INDEX tokens in
+    // every term (what a GET_UINT32_BE(data, offset) macro expands to), the offsets k consecutive and the
+    // shifts the matching multiples of 8. Becomes one load of the lowest address and, for big-endian
+    // order, a bswap. (With a target table: movbe where the CPU has it; the field is `movbe`.)
+    // The elements must be `unsigned char` read by a plain zero-extending load, every term shifted by 24
+    // or more must be cast to an unsigned type wide enough (otherwise the term is an int that may come
+    // out negative, and the whole is not the 32-bit load), and at least one term must carry the cast
+    // that gives the result its type.
+    // Not with -mcmodel=kernel: gpucc does not record `volatile`, and four byte reads of a device
+    // register are not one 32-bit read.
+    // Cursor on the `(` of the first term; on success all terms are consumed. min_prec / pend_prec /
+    // pend_op as for c1_try_rotate.
+    // Are the tokens [a0, a1) free of side effects (names of variables, members, constants, + - *,
+    // grouping parentheses, subscripts; no call, no cast, no assignment) and equal to [b0, b1)?
+    __device__ __noinline__ bool cg_pure_tokens_eq(uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) const {
+        if (a1 - a0 != b1 - b0 || a1 - a0 > 48u) return false;
+        for (uint32_t q = 0; q < a1 - a0; q++) {
+            const uint8_t k = __ldg(cur.kinds + a0 + q);
+            if (k != __ldg(cur.kinds + b0 + q)) return false;
+            switch (k) {
+                case TK_IDENT: {
+                    if (__ldg(cur.vals + a0 + q) != __ldg(cur.vals + b0 + q) || __ldg(cur.lens + a0 + q) != __ldg(cur.lens + b0 + q)) return false;
+                    if (a0 + q + 1u < a1 && __ldg(cur.kinds + a0 + q + 1u) == TK_LPAREN) return false;     // a call
+                    if (q > 0u && (__ldg(cur.kinds + a0 + q - 1u) == TK_DOT || __ldg(cur.kinds + a0 + q - 1u) == TK_ARROW)) break;   // a member name
+                    const int32_t li = find_local(__ldg(cur.vals + a0 + q), cur.src + __ldg(cur.offs + a0 + q), __ldg(cur.lens + a0 + q));
+                    if (li >= 0) { if (sc->locals[li].kind == 2) return false; break; }                   // a typedef name: a cast
+                    const int32_t sid = find_global_sym_cached(__ldg(cur.vals + a0 + q), cur.src + __ldg(cur.offs + a0 + q), __ldg(cur.lens + a0 + q));
+                    if (sid < 0 || env->syms[sid].kind != SYM_VAR) return false;
+                    break;
+                }
+                case TK_INT:
+                    if (__ldg(cur.vals + a0 + q) != __ldg(cur.vals + b0 + q)) return false;
+                    break;
+                case TK_LPAREN:
+                    if (q > 0u) { const uint8_t pk = __ldg(cur.kinds + a0 + q - 1u); if (pk == TK_RPAREN || pk == TK_RBRACK || pk == TK_IDENT) return false; }
+                    { const uint8_t fk = (a0 + q + 1u < a1) ? __ldg(cur.kinds + a0 + q + 1u) : (uint8_t)TK_EOF;
+                      if (fk != TK_IDENT && fk != TK_INT && fk != TK_LPAREN && fk != TK_STAR && fk != TK_MINUS) return false; }
+                    break;
+                case TK_RPAREN: case TK_LBRACK: case TK_RBRACK: case TK_DOT: case TK_ARROW:
+                case TK_PLUS: case TK_MINUS: case TK_STAR:
+                    break;
+                default: return false;
+            }
+        }
+        return true;
+    }
+    struct CgByteTerm { uint32_t es, ee, bs, be, is, ie; int64_t k, sh; uint8_t cast; };   // cast: 0 none, 4 / 8 = unsigned of that size
+    // One term, tokens [gs, ge): fills t. False when it is not `[(cast)] BASE[INDEX [+ k]] [<< s]`.
+    __device__ __noinline__ bool cg_byte_term(uint32_t gs, uint32_t ge, CgByteTerm& t, int depth) {
+        const uint32_t* dm = cur.ts->d_match;
+        while (ge > gs + 2u && __ldg(cur.kinds + gs) == TK_LPAREN && __ldg(dm + gs) == ge - 1u) { gs++; ge--; }
+        t.cast = 0;
+        if (__ldg(cur.kinds + gs) == TK_LPAREN) {
+            TokCursor tp{cur.ts, gs + 1u, ge, cur.dscr};
+            LocalTypedefTable lt_c = get_ltabs();
+            if (is_type_start(tp, *env, &lt_c)) {
+                const uint32_t ctid = parse_type_name(tp, *env, depth + 1, &lt_c);
+                if (!tp.match(TK_RPAREN) || ctid >= env->max_types) return false;
+                const TypeRec& ct = env->types[ctid];
+                if (!ty_is_int(ct) || !ct.is_unsigned || (ct.size != 4u && ct.size != 8u) || ct.kind == TY_BOOL) return false;
+                t.cast = (uint8_t)ct.size;
+                gs = tp.pos;
+            }
+        }
+        if (gs + 4u > ge) return false;
+        // top level: one operand of names, members, groups and subscripts, then optionally `<< constant`
+        uint32_t sh = UINT32_MAX;
+        for (uint32_t p = gs; p < ge; p++) {
+            const uint8_t k = __ldg(cur.kinds + p);
+            if (k == TK_LPAREN || k == TK_LBRACK) { const uint32_t m = __ldg(dm + p); if (m == UINT32_MAX || m >= ge || m <= p) return false; p = m; continue; }
+            if (k == TK_SHL) { sh = p; break; }
+            if (k != TK_IDENT && k != TK_DOT && k != TK_ARROW) return false;
+        }
+        t.sh = 0;
+        if (sh != UINT32_MAX) {
+            if (sh + 1u >= ge || try_eval_fast_const(sh + 1u, ge, t.sh) != 1) return false;
+            if (t.sh < 0 || t.sh > 56 || (t.sh & 7)) return false;
+        }
+        uint32_t xs = gs, xe = (sh != UINT32_MAX) ? sh : ge;
+        while (xe > xs + 2u && __ldg(cur.kinds + xs) == TK_LPAREN && __ldg(dm + xs) == xe - 1u) { xs++; xe--; }
+        if (xe < xs + 4u || __ldg(cur.kinds + xe - 1u) != TK_RBRACK) return false;
+        uint32_t lb = UINT32_MAX;
+        for (uint32_t p = xs; p < xe; p++) {
+            const uint8_t k = __ldg(cur.kinds + p);
+            if (k == TK_LPAREN || k == TK_LBRACK) {
+                const uint32_t m = __ldg(dm + p);
+                if (m == UINT32_MAX || m >= xe || m <= p) return false;
+                if (k == TK_LBRACK && m == xe - 1u) lb = p;
+                p = m;
+            }
+        }
+        if (lb == UINT32_MAX || lb == xs || lb + 2u > xe - 1u) return false;
+        t.es = xs; t.ee = xe; t.bs = xs; t.be = lb;
+        uint32_t is = lb + 1u, ie = xe - 1u;
+        // (the `+ k` is looked for before any parentheses are peeled: `(3 * i + 1)` and `(3 * i + 1) + 1`
+        //  are INDEX and INDEX + 1 with INDEX = `3 * i + 1`)
+        t.k = 0;
+        if (ie == is + 1u && __ldg(cur.kinds + is) == TK_INT) { t.k = (int64_t)__ldg(cur.vals + is); ie = is; }
+        else if (ie >= is + 3u && __ldg(cur.kinds + ie - 1u) == TK_INT && __ldg(cur.kinds + ie - 2u) == TK_PLUS) {
+            // `INDEX + k`: the + must be at the top level of the subscript and the last operator there
+            bool top = true;
+            for (uint32_t p = is; p < ie - 2u; p++) {
+                const uint8_t k = __ldg(cur.kinds + p);
+                if (k == TK_LPAREN || k == TK_LBRACK) { const uint32_t m = __ldg(dm + p); if (m == UINT32_MAX || m >= ie - 2u || m <= p) { top = false; break; } p = m; }
+            }
+            if (!top) return false;
+            // (`a * b + k` and `a + b + k` group as (..) + k; `a - b + k` too; anything looser than + cannot stand here unparenthesized
+            //  except shifts and comparisons, which cg_pure_tokens_eq refuses)
+            t.k = (int64_t)__ldg(cur.vals + ie - 1u);
+            ie -= 2u;
+        }
+        if (t.k < 0 || t.k > 0x3FFFFFFF) return false;
+        while (ie > is + 2u && __ldg(cur.kinds + is) == TK_LPAREN && __ldg(dm + is) == ie - 1u) { is++; ie--; }
+        t.is = is; t.ie = ie;
+        return true;
+    }
+    __device__ __noinline__ bool cg_try_bytes_load(ExprVal& out, int depth, int min_prec, int pend_prec, uint8_t pend_op) {
+#ifdef GPUCC_CG_NO_BYTES_LOAD
+        return false;
+#endif
+        if (is_kernel_model()) return false;
+        const uint32_t* dm = cur.ts->d_match;
+        const uint32_t lp = cur.pos;
+        CgByteTerm T[8];
+        uint32_t nt = 0u, p = lp, endp = 0u;
+        uint8_t jop = 0;
+        // cheap rejection first: `( ... ) op (`
+        {
+            const uint32_t rp0 = __ldg(dm + lp);
+            if (rp0 == UINT32_MAX || rp0 + 3u >= cur.end || rp0 <= lp + 4u) return false;
+            jop = __ldg(cur.kinds + rp0 + 1u);
+            if ((jop != TK_PIPE && jop != TK_CARET && jop != TK_PLUS) || __ldg(cur.kinds + rp0 + 2u) != TK_LPAREN) return false;
+        }
+        const int jprec = binop_prec_of(jop);
+        if (jprec < min_prec || !(pend_prec < jprec || (pend_prec == jprec && pend_op == jop))) return false;
+        while (true) {
+            if (p >= cur.end || __ldg(cur.kinds + p) != TK_LPAREN) return false;
+            const uint32_t rp = __ldg(dm + p);
+            if (rp == UINT32_MAX || rp >= cur.end || rp <= p + 4u || rp - lp > 600u) return false;
+            if (!cg_byte_term(p + 1u, rp, T[nt], depth)) return false;
+            nt++;
+            endp = rp + 1u;
+            const uint8_t nk = (endp < cur.end) ? __ldg(cur.kinds + endp) : (uint8_t)TK_EOF;
+            if (nk == jop) { if (nt >= 8u) return false; p = endp + 1u; continue; }
+            if (nk == TK_LBRACK || nk == TK_DOT || nk == TK_ARROW || nk == TK_LPAREN || nk == TK_INC || nk == TK_DEC ||
+                binop_prec_of(nk) > jprec) return false;
+            break;
+        }
+        if (nt != 4u && nt != 8u) return false;
+        // offsets consecutive, shifts matching, one order for all
+        uint32_t lo = 0u;
+        for (uint32_t i = 1; i < nt; i++) if (T[i].k < T[lo].k) lo = i;
+        bool be = true, le = true, any4 = false, any8 = false;
+        uint32_t seen = 0u;
+        for (uint32_t i = 0; i < nt; i++) {
+            const int64_t d = T[i].k - T[lo].k;
+            if (d < 0 || d >= (int64_t)nt || ((seen >> d) & 1u)) return false;
+            seen |= 1u << d;
+            if (T[i].sh != 8 * d) le = false;
+            if (T[i].sh != 8 * ((int64_t)nt - 1 - d)) be = false;
+            // the value of the term must be the byte at its place, as an unsigned number
+            if (T[i].cast == 0 && T[i].sh > 16) return false;
+            if (T[i].cast == 4 && T[i].sh > 24) return false;
+            if (T[i].cast == 4) any4 = true;
+            if (T[i].cast == 8) any8 = true;
+            if (i != lo && (!cg_pure_tokens_eq(T[lo].bs, T[lo].be, T[i].bs, T[i].be) ||
+                            !cg_pure_tokens_eq(T[lo].is, T[lo].ie, T[i].is, T[i].ie))) return false;
+        }
+        if (be == le) return false;
+        if (nt == 8u ? !any8 : !(any4 || any8)) return false;
+        if (!cg_pure_tokens_eq(T[lo].bs, T[lo].be, T[lo].bs, T[lo].be) || !cg_pure_tokens_eq(T[lo].is, T[lo].ie, T[lo].is, T[lo].ie)) return false;
+        // the element with the lowest address, evaluated as written; its byte load becomes the wide load
+        const uint32_t sv_ir = a.pos, sv_rel = a.num_relocs, sv_end = cur.end, sv_la = ((num_labels & 0xFFFFu) << 16) ^ (asm_seq & 0xFFFFu);
+        const bool sv_ovf = a.overflow;
+        cur.pos = T[lo].es; cur.end = T[lo].ee;
+        ExprVal xv = gen_expr(depth + 1);
+        const bool whole = (cur.pos == T[lo].ee);
+        cur.end = sv_end;
+        const bool okv = whole && xv.is_lval && xv.bit_width == 0 && xv.addr_space == 0 && xv.type_id < env->max_types &&
+                         env->types[xv.type_id].kind == TY_U8 && !a.overflow &&
+                         (((num_labels & 0xFFFFu) << 16) ^ (asm_seq & 0xFFFFu)) == sv_la;
+        if (!okv || !a.cg_pop_byte_load()) {
+            a.pos = sv_ir; a.num_relocs = sv_rel; a.overflow = sv_ovf;
+            cur.pos = lp;
+            return false;
+        }
+        if (nt == 4u) { a.mov_rm32(RAX, RAX, 0); if (be) a.bswap32(RAX); }
+        else { a.mov_rm64(RAX, RAX, 0); if (be) a.bswap64(RAX); }
+        cur.pos = endp;
+        out = {(nt == 8u || any8) ? (uint32_t)TID_U64 : (uint32_t)TID_U32, false, 0, 0};
+        return true;
+    }
+
     struct BinFrame {
         uint8_t  kind;   // 0 = pending binary op (prec >= 3), 1 = opened non-cast '('
         uint8_t  op;     // kind==0: binary op
@@ -5698,6 +5894,12 @@ struct FuncCompilerT {
             if (cur.kind() == TK_LPAREN && cur.ts->d_match) {
                 const bool c1_pend = (sp > 0 && stk[sp - 1].kind == 0);
                 if (c1_try_rotate(lhs, depth, (sp > 0) ? 0 : min_prec, c1_pend ? (int)stk[sp - 1].prec : 0, c1_pend ? stk[sp - 1].op : (uint8_t)0)) {
+                    cur_is_imm = false;
+                    has_runtime_lhs = true;
+                    break;
+                }
+                // cgfix: a big- or little-endian load written as shifts and ors of byte loads
+                if (cg_try_bytes_load(lhs, depth, (sp > 0) ? 0 : min_prec, c1_pend ? (int)stk[sp - 1].prec : 0, c1_pend ? stk[sp - 1].op : (uint8_t)0)) {
                     cur_is_imm = false;
                     has_runtime_lhs = true;
                     break;

@@ -251,6 +251,14 @@ struct X64IrRec {
         c = (p1.op == IR_MOV_RI32) ? (int64_t)(uint64_t)(uint32_t)p1.imm : (int64_t)p1.imm;
         return true;
     }
+    // cgfix: is the last op the plain byte load `movzx eax, byte [rax]`? Drops it (the address stays in RAX).
+    __device__ __forceinline__ bool cg_pop_byte_load() {
+        if (overflow || next_seg || pos == 0u || pos > cap) return false;
+        const IrOp& o = ops[pos - 1u];
+        if (o.op != IR_MOVZX_RM8 || o.r1 != RAX || o.r2 != RAX || o.imm != 0ull || o.aux != 0u || (o.flags & 0x30u)) return false;
+        pos--;
+        return true;
+    }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
