@@ -6425,6 +6425,20 @@ struct FuncCompilerT {
             }
         }
 
+        // cgfix: `char a[N] = { "abc" }` - a string literal in braces is the string itself (C99 6.7.8p14)
+        if (t.kind == TY_ARRAY && (env->types[t.base].kind == TY_I8 || env->types[t.base].kind == TY_U8) &&
+            cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
+            uint32_t cg_q = 1;
+            while (cur.kind(cg_q) == TK_STR) cg_q++;
+            const uint32_t cg_c = (cur.kind(cg_q) == TK_COMMA) ? 1u : 0u;
+            if (cur.kind(cg_q + cg_c) == TK_RBRACE) {
+                cur.pos++;
+                gen_local_init(tid, base_rbp_off, zero_done, depth + 1);
+                cur.match(TK_COMMA); cur.match(TK_RBRACE);
+                return;
+            }
+        }
+
         // String literal initializing char[]
         if (t.kind == TY_ARRAY && (env->types[t.base].kind == TY_I8 || env->types[t.base].kind == TY_U8) && cur.kind() == TK_STR) {
             if (!zero_done) emit_zero_stack(base_rbp_off, t.size);
@@ -7044,7 +7058,7 @@ struct FuncCompilerT {
                         uint32_t cnt = 0;
                         const TypeRec& bt = env->types[env->types[decl_tid].base];
                         if ((!ty_is_int(bt) && !ty_is_float(bt)) || !try_count_static_int_array_fast(cnt)) {
-                            cnt = count_init_array_len(cur, *env);
+                            cnt = count_init_array_len(cur, *env, env->types[decl_tid].base);
                         }
                         decl_tid = tu_make_array(*env, env->types[decl_tid].base, cnt, true);
                     }
@@ -7150,7 +7164,7 @@ struct FuncCompilerT {
                     // Normal stack local variable
                     bool has_init = cur.match(TK_ASSIGN);
                     if (has_init && env->types[decl_tid].kind == TY_ARRAY && !env->types[decl_tid].is_complete) {
-                        uint32_t cnt = count_init_array_len(cur, *env);
+                        uint32_t cnt = count_init_array_len(cur, *env, env->types[decl_tid].base);
                         decl_tid = tu_make_array(*env, env->types[decl_tid].base, cnt, true);
                     }
                     const TypeRec& vt = env->types[decl_tid];

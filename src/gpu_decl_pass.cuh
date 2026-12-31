@@ -342,7 +342,7 @@ static __device__ __noinline__ void     ensure_type_complete(TuEnv& env, const T
 static __device__ __noinline__ void emit_global_init(
     TokCursor& cur, TuEnv& env, uint32_t data_off, uint32_t tid, int depth,
     uint8_t target_sec = SEC_DATA, const LocalTypedefTable* ltabs = nullptr);
-__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env);
+__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint32_t cg_elem_tid = UINT32_MAX);
 
 __device__ __forceinline__ void tu_upsert_cdata_item(
     TuEnv& env, uint32_t sid, uint32_t doff, uint32_t sz, uint32_t al, uint8_t vsec, bool is_new = false)
@@ -4511,6 +4511,17 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
         }
     }
 
+    // cgfix: `char a[N] = { "abc" }` - a string literal in braces initialises the array like the bare
+    // literal (C99 6.7.8p14). Step over the brace here and over `[,] }` after the literal.
+    bool cg_brace_str = false;
+    if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) &&
+        cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
+        uint32_t q = 1;
+        while (cur.kind(q) == TK_STR) q++;
+        if (cur.kind(q) == TK_COMMA) q++;
+        if (cur.kind(q) == TK_RBRACE) { cur.pos++; cg_brace_str = true; }
+    }
+
     // String literal initializing char[]
     if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) && cur.kind() == TK_STR) {
         uint32_t w = 0;
@@ -4526,6 +4537,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
             }
             cur.pos++;
         }
+        if (cg_brace_str) { cur.match(TK_COMMA); cur.match(TK_RBRACE); }
         return;
     }
 
@@ -4858,7 +4870,16 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
 }
 
 // Compute length of incomplete global array `int a[] = {1, 2, 3};` or `char s[] = "abc";`
-__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env) {
+__device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint32_t cg_elem_tid) {
+    // cgfix: `char s[] = { "abc" }` has the length of the string when the element type (given by the
+    // callers that know it) is a character type; for `char *s[] = { "abc" }` it is one element.
+    if (cg_elem_tid < env.max_types && (env.types[cg_elem_tid].kind == TY_I8 || env.types[cg_elem_tid].kind == TY_U8) &&
+        cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
+        uint32_t q = 1;
+        while (cur.kind(q) == TK_STR) q++;
+        if (cur.kind(q) == TK_COMMA) q++;
+        if (cur.kind(q) == TK_RBRACE) cur.pos++;
+    }
     if (cur.kind() == TK_STR) {
         uint32_t len = 1;
         while (cur.kind() == TK_STR) {
@@ -5462,7 +5483,7 @@ __device__ inline void run_tu_decl_pass_dev(
 
                     // Complete incomplete array type from initializer (`int a[] = {1,2,3};`)
                     if (has_init && env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete) {
-                        uint32_t cnt = count_init_array_len(cur, env);
+                        uint32_t cnt = count_init_array_len(cur, env, env.types[decl_tid].base);
                         decl_tid = tu_make_array(env, env.types[decl_tid].base, cnt, true);
                     }
 
@@ -10508,7 +10529,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                 if (!handled) {
                     cur.pos = ws.st_lbrace;
                     if (ws.st_is_incomp) {
-                        uint32_t cnt = count_init_array_len(cur, env);
+                        uint32_t cnt = count_init_array_len(cur, env, env.types[ws.st_decl_tid].base);
                         ws.st_decl_tid = tu_make_array(env, env.types[ws.st_decl_tid].base, cnt, true);
                         env.syms[ws.st_sid].type_id = ws.st_decl_tid;
                         tu_hot_update_sym(env, env.syms[ws.st_sid].name_hash, env.syms[ws.st_sid].name_len, ws.st_sid, SYM_VAR, ws.st_decl_tid);
@@ -10792,7 +10813,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                             bool want_warp_arr = (has_init && env.types[decl_tid].kind == TY_ARRAY && rb != UINT32_MAX && rb > lb + 64u);
 
                             if (is_incomp_arr && !want_warp_arr) {
-                                uint32_t cnt = count_init_array_len(cur, env);
+                                uint32_t cnt = count_init_array_len(cur, env, env.types[decl_tid].base);
                                 decl_tid = tu_make_array(env, env.types[decl_tid].base, cnt, true);
                                 is_incomp_arr = false;
                             }
