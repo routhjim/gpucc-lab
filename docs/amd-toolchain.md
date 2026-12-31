@@ -144,24 +144,32 @@ inside `hsa_init` -> `Runtime::Load` and registers the first event handlers
 So it is one data race between the start of the event thread and the registration of the first
 handlers, independent of what the program does afterwards, of GPU memory and of the GPU stack size.
 
-What gpucc does about it (`gpucc_rt_start_guard` in `src/main.cu`): while the run-time starts, a
-SIGSEGV or SIGABRT, or a start that takes longer than `GPUCC_RT_START_MAX_S` (default 10 s; it
-normally takes 0.15 s), makes the process start itself again, once (`execve` of its own executable
-with the same arguments), with a line on stderr:
+What gpucc does about it (`gpucc_rt_start_guard` in `src/main.cu`): the process starts itself
+again, once (`execve` of its own executable with the same arguments), with a line on stderr, when
 
-    gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once
-    gpucc: the GPU run-time did not come up in time (ROCm defect, see docs/amd-toolchain.md); starting again, once
+- a SIGSEGV or SIGABRT arrives while the run-time starts (until the first calls into it and a
+  canary, one 256-byte `memset` on the device and a synchronise, have returned), or
+- the start and the first front-end pass over the input, which is the first GPU work that has to
+  complete, take longer than `GPUCC_RT_START_MAX_S` (default 20 s; a small file needs 0.15 s, and the
+  Linux build compiles 2,806 files in batches of 600 in under 3 s altogether).
 
-The start includes a canary: one 256-byte `memset` on the device and a synchronise, which only
-return when the event thread works (no measurable cost: 0.194 s against 0.192 s per compile of a
-small file, mean of 12). Nothing has been compiled or written at that point. The guard is removed
-when the canary has returned, so a crash or hang at any other time, or in the second start, is
-left alone. `GPUCC_RT_RESTART=0` turns the guard off. `GPUCC_TEST_RT_CRASH=<ms>` (SIGSEGV in
-another thread that many milliseconds into the start) and `GPUCC_TEST_RT_HANG=1` (the start never
-finishes) provoke the two paths; the gate uses both. The test scripts count such runs separately
-(status `restarted`, `docs/testing-amd.md`). Not covered: the daemon (it starts the run-time once
-and stays up; a start-up failure there is visible at once), and a failure of the event thread
-after the canary, which has not been seen.
+      gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once
+      gpucc: the GPU run-time did not come up in time (ROCm defect, see docs/amd-toolchain.md); starting again, once
+
+Nothing has been written at that point. After it, and in the second start, crashes and hangs are
+left alone. The guard has no measurable cost (0.194 s against 0.192 s per compile of a small file,
+mean of 12). `GPUCC_RT_RESTART=0` turns it off. `GPUCC_TEST_RT_CRASH=<ms>` (SIGSEGV in another
+thread that many milliseconds into the start) and `GPUCC_TEST_RT_HANG=1` (the start never finishes)
+provoke the two paths; the gate uses both. The test scripts count such runs separately (status
+`restarted`, `docs/testing-amd.md`).
+
+Not covered: the daemon (it starts the run-time once and stays up, so a failure there is visible
+at once). Not explained: with the signal guard and the canary in place, one batched compile of 75
+files (xz's liblzma, `scripts/suites/speclike.py`) still hung, for the 300 s that the local lock
+library allows; it could not be reproduced in 135 further runs of the same command and left no
+core file. That is why the time limit runs through the first front-end pass and not only to the
+canary: the event thread that hangs appears to be started by the first operation that needs it,
+which can be later than the canary.
 
 ## A full temporary directory kills gpucc inside the run-time
 
