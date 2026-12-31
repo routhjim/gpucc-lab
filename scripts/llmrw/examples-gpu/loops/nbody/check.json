@@ -1,0 +1,41 @@
+{
+ "unit": "loops/nbody",
+ "function": "k_nbody_step",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 1,
+  "accepted": 1,
+  "shadow_cases": 15,
+  "gpu_runs": 15,
+  "overlap_refusals": 0,
+  "fallback_runs": 3
+ },
+ "variants": {
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "k_nbody_step_sweep0_8edfe007",
+     "loop": 0,
+     "guard": "n >= 1 && sizeof(Body) == 56",
+     "min_work": "1000000",
+     "contraction": "555 value(s) differ; first: case 0, data set random, array 0, element 2: expected 0.9793592966200317, got 0.9793592966200316",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 15
+    }
+   ]
+  }
+ },
+ "default_variant": "sweep"
+}

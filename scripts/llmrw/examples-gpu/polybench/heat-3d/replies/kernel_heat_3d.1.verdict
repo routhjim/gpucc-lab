@@ -1,0 +1,12 @@
+accepted
+ variant timeloop: 1 kernel(s), loops 0
+  kernel kernel_heat_3d_timeloop0_1f6a5263 compiled
+  config 0 (-DN=12 -DTSTEPS=3): shadow ok (9 nest runs checked), GPU = original on 16 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 1 (-DN=21 -DTSTEPS=2): shadow ok (6 nest runs checked), GPU = original on 8 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 2 (-DN=9 -DTSTEPS=1): shadow ok (3 nest runs checked), GPU = original on 4 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+ variant sweep: 2 kernel(s), loops 1,4
+  kernel kernel_heat_3d_sweep1_456c1502 compiled
+  kernel kernel_heat_3d_sweep4_fa6a6144 compiled
+  config 0 (-DN=12 -DTSTEPS=3): shadow ok (54 nest runs checked), GPU = original on 16 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 1 (-DN=21 -DTSTEPS=2): shadow ok (24 nest runs checked), GPU = original on 8 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 2 (-DN=9 -DTSTEPS=1): shadow ok (6 nest runs checked), GPU = original on 4 cases x 3 runs, gpucc build ok, 3 fallbacks ok

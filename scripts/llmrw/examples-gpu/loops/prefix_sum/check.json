@@ -1,0 +1,21 @@
+{
+ "unit": "loops/prefix_sum",
+ "function": "k_prefix_sum",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "none",
+   "why": null,
+   "accepted_variants": []
+  }
+ ],
+ "status": "none",
+ "stats": {
+  "proposals": 0,
+  "accepted": 0,
+  "shadow_cases": 0,
+  "gpu_runs": 0,
+  "overlap_refusals": 0,
+  "fallback_runs": 0
+ }
+}

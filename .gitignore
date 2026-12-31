@@ -12,3 +12,5 @@ demo/gpucc-linux/
 demo/work/
 build-hip/
 b-*/
+.llmgk-tmp/
+.scratch/

@@ -1,0 +1,28 @@
+function: k_nbody_step
+verdict: kernels
+note: PLANTED CONTROL: one thread per pair (i, j), all threads of one i adding into the same velocity without synchronisation
+--- kernel
+variant: sweep
+loop: 0
+guard: n >= 1 && sizeof(Body) == 56
+array: b | inout | Body | b | n
+ints: n
+floats: dt
+work: (double)n * n
+min-work: 1000000
+code:
+#include "gpucc_kernel.h"
+struct Body { double x, y, z, vx, vy, vz, m; };
+__global__ void k_acc(Body* b, long n, double dt) {
+    long q = GK_TID, i = q / n, j = q % n;
+    if (i >= n) return;
+    double dx = b[j].x - b[i].x, dy = b[j].y - b[i].y, dz = b[j].z - b[i].z;
+    double d2 = dx * dx + dy * dy + dz * dz + 0.01;
+    double inv = b[j].m / (d2 * d2);
+    b[i].vx += dx * inv * dt; b[i].vy += dy * inv * dt; b[i].vz += dz * inv * dt;
+}
+GK_RUN {
+    long n = I[0];
+    GK_LAUNCH(k_acc, n * n, (Body*)buf[0], n, F[0]);
+    return GK_STATUS;
+}
