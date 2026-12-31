@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -60,6 +60,14 @@ done
 GPUCC_PGO=0 timeout 60 $G -fprofile-use=$W/prof.prof -c tests/hip/prof.c -o $W/prof.use0.o >/dev/null 2>&1; timeout 60 $G -c tests/hip/prof.c -o $W/prof.def.o >/dev/null 2>&1
 objcopy -O binary --only-section=.text $W/prof.use0.o $W/prof.use0.text 2>/dev/null; objcopy -O binary --only-section=.text $W/prof.def.o $W/prof.def.text 2>/dev/null
 [ -s $W/prof.def.text ] && cmp -s $W/prof.use0.text $W/prof.def.text && ok "profile-use: consumers off = plain compile" || bad "profile-use: consumers off = plain compile"
+# The local-aggregate and frame tests again without opt2 (what the code generator emits must be right on
+# its own, and the older register promotion then sees it), and with the frame kept (GPUCC_OPT2 bit 25 off).
+for v in "GPUCC_OPT2=0" "GPUCC_OPT2=0xFDFFFFFF"; do
+  for t in subscript localagg leaf loopopt rotate; do
+    rm -f $W/$t.v; env $v timeout 120 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
+    [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [$v]" || bad "$t [$v]"
+  done
+done
 # The same loop test through the two host assembler back ends (a TU with inline asm is not encoded on the GPU):
 # top-level asm goes through the text emitter and `as`, an asm statement with operands through the in-process encoder.
 (echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/loopopt.c) > $W/loopopt_as.c
@@ -102,6 +110,14 @@ if [ -d $B/sqlite-amalgamation-3470200 ]; then
   timeout 120 $W/sql_gcc :memory: < tests/hip/sqlite_mix.sql >$W/sql.gcc.out 2>&1; timeout 120 $W/sql_gpu :memory: < tests/hip/sqlite_mix.sql >$W/sql.gpu.out 2>&1
   cmp -s $W/sql.gcc.out $W/sql.gpu.out && ok sqlite || bad sqlite
 fi
+if [ -d $B/mbedtls-2.28.9 ]; then
+  # mbedTLS SHA-256 (sha256.c and platform_util.c from gpucc): digest must equal that of a gcc build.
+  M=$B/mbedtls-2.28.9; MF="-I$M/include -I$M/library -D_POSIX_C_SOURCE=200112L"; mkdir -p $W/mb
+  timeout 120 $G --outdir $W/mb $MF $M/library/sha256.c $M/library/platform_util.c >/dev/null 2>&1
+  gcc -O2 -I$M/include tests/hip/sha256_bench.c $W/mb/*.o -o $W/sha_gpu 2>/dev/null
+  gcc -O1 -w $MF tests/hip/sha256_bench.c $M/library/sha256.c $M/library/platform_util.c -o $W/sha_gcc
+  [ -x $W/sha_gpu ] && [ -n "$($W/sha_gcc)" ] && [ "$($W/sha_gcc)" = "$(timeout 60 $W/sha_gpu)" ] && ok sha256 || bad sha256
+fi
 # Reduced wrong-code cases that were fixed (tests/hip/correct/*.c): stdout and exit code must equal
 # those of the gcc build.
 for f in tests/hip/correct/*.c; do
@@ -133,6 +149,7 @@ if gcc -O2 tests/hip/icount.c -o $W/icount 2>/dev/null && [ "$($W/icount true 2>
   [ -x $W/zs/exe ] && perf_chk zstd $W/zs/exe
   [ -x $W/lua_gpu ] && perf_chk lua $W/lua_gpu tests/hip/lua_mix.lua
   [ -x $W/sql_gpu ] && perf_chk sqlite sh -c "$W/sql_gpu :memory: < tests/hip/sqlite_mix.sql"
+  [ -x $W/sha_gpu ] && perf_chk sha256 $W/sha_gpu
 else
   echo "skip  perf (no hardware counters)"
 fi

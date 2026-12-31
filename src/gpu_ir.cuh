@@ -210,6 +210,37 @@ struct X64IrRec {
         return false;
     }
 
+    // core1: is everything recorded since start_pos one `lea rax,[rbp+d]` followed only by
+    // `add rax,imm`s, that is, RAX = a constant frame address and no other effect? Gives the
+    // address and the lea's aux (the frame object it points into, see o2_lea_cover).
+    __device__ __forceinline__ bool c1_frame_addr(uint32_t start_pos, int32_t& disp, uint32_t& cover) const {
+        if (overflow || next_seg || pos <= start_pos || pos > cap || pos - start_pos > 8u) return false;
+        const IrOp& l = ops[start_pos];
+        if (l.op != IR_LEA || l.r1 != RAX || l.r2 != RBP || (l.flags & 0x30u)) return false;
+        int64_t d = (int64_t)(int32_t)(int64_t)l.imm;
+        for (uint32_t i = start_pos + 1u; i < pos; i++) {
+            const IrOp& o = ops[i];
+            if (o.op != IR_ADD_RI64 || o.r1 != RAX || (o.flags & 0x30u)) return false;
+            d += (int64_t)o.imm;
+        }
+        if (d < -0x40000000ll || d > 0x40000000ll) return false;
+        disp = (int32_t)d; cover = l.aux;
+        return true;
+    }
+
+    // core1: is the only thing recorded since start_pos one plain load of a frame location into RAX /
+    // XMM0 (what the code generator emits for a field or constant-index element of a local aggregate)?
+    __device__ __forceinline__ bool c1_frame_load(uint32_t start_pos, int32_t& disp) const {
+        if (overflow || next_seg || pos != start_pos + 1u || pos > cap) return false;
+        const IrOp& o = ops[start_pos];
+        if (o.r2 != RBP || (o.flags & 0x30u) || o.aux != 0u) return false;
+        const bool gpr = (o.op == IR_MOV_RM64 || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM || o.op == IR_MOVSX_RM8 ||
+                          o.op == IR_MOVZX_RM8 || o.op == IR_MOVSX_RM16 || o.op == IR_MOVZX_RM16) && o.r1 == RAX;
+        const bool fp = (o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) && o.r1 == XMM0;
+        if (!gpr && !fp) return false;
+        disp = (int32_t)(int64_t)o.imm;
+        return true;
+    }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
@@ -333,6 +364,9 @@ struct X64IrRec {
     __device__ __forceinline__ void shr_i64(uint8_t d, uint8_t i) { emit_ir(IR_SHR_I64, d, i); }
     __device__ __forceinline__ void sar_i64(uint8_t d, uint8_t i) { emit_ir(IR_SAR_I64, d, i); }
 
+    // core1: rotate left by a constant (count 1..31 / 1..63), from the code generator's rotate idiom
+    __device__ __forceinline__ void rol32_i(uint8_t d, uint8_t i) { emit_ir(IR_ROL32_I, d, i); }
+    __device__ __forceinline__ void rol64_i(uint8_t d, uint8_t i) { emit_ir(IR_ROL64_I, d, i); }
     __device__ __forceinline__ void setcc(uint8_t cc, uint8_t d) { emit_ir(IR_SETCC, cc, d); }
     __device__ __forceinline__ uint32_t jmp_rel32(int32_t = 0) { return emit_ir(IR_JMP, 0, 0, UINT32_MAX); }
     __device__ __forceinline__ uint32_t jcc_rel32(uint8_t cc, int32_t = 0) { return emit_ir(IR_JCC, cc, 0, UINT32_MAX); }
@@ -930,6 +964,28 @@ __device__ inline void opt_regalloc_warp(
             }
         }
         if (best_s < 0) break;
+        {   // core1: the code generator reads and writes fields and elements of local aggregates in place
+            // now, so a candidate can overlap a frame access at another displacement (a union member,
+            // half of a 64-bit field) without any LEA to say so. Such a slot stays in memory.
+            const int32_t c1_d = ws.ht_disp[best_s];
+            const int32_t c1_w = ((ws.ht_state[best_s] >> 24) == 1u) ? 8 : 4;
+            uint32_t c1_ov = ws.ht_fail;   // (a full table: some access is not in it)
+            for (uint32_t s = lane; s < 256u; s += 32u) {
+                const int32_t e = ws.ht_disp[s];
+                if (e < 0 && (int32_t)s != best_s) {
+                    const uint32_t ek = ws.ht_state[s] >> 24;
+                    const int32_t ew = ((ek >= 2u && ek <= 4u) || ek == 6u) ? 4 : 8;
+                    if (c1_d < e + ew && e < c1_d + c1_w) c1_ov = 1u;
+                }
+            }
+            if (__any_sync(0xFFFFFFFFu, c1_ov != 0u)) {
+                if (lane == 0) ws.ht_state[best_s] = (255u << 24);
+                __syncwarp();
+                r--;   // (terminates: every pass through here takes one entry out of the running)
+                GPUCC_REJOIN();
+                continue;
+            }
+        }
         prom_disp[nprom] = ws.ht_disp[best_s];
         prom_kind[nprom] = (uint8_t)(ws.ht_state[best_s] >> 24);
         if (lane == 0) ws.ht_state[best_s] = (254u << 24);
@@ -1211,6 +1267,11 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_UD2: a.ud2(); break;
             case IR_RET: a.ret(); break;
             case IR_LEAVE:
+                if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage): pops instead of `leave`
+                    if (o.r1 == 2) a.pop(RCX);
+                    for (int r = 4; r >= 0; r--) if (fm.used_callee_mask & (1u << r)) a.pop(CALLEE_REGS[r]);
+                    break;
+                }
                 // Restore callee-saved registers before `leave; ret`!
                 if (fm.used_callee_mask) {
                     int slot = 0;
@@ -1224,6 +1285,11 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
                 a.leave();
                 break;
             case IR_PROLOGUE_SUB_RSP:
+                if (o.r2 != 0) {   // core1: frameless function: callee-saved registers are pushed, r2 == 2: one more push aligns rsp for calls
+                    for (int r = 0; r < 5; r++) if (fm.used_callee_mask & (1u << r)) a.push(CALLEE_REGS[r]);
+                    if (o.r2 == 2) a.push(RAX);
+                    break;
+                }
                 if (o.imm != 0) {
                     a.rex(true, 0, 0, RSP); a.emit8(0x81); a.modrm(3, 5, RSP); a.emit32((uint32_t)o.imm);
                 }
