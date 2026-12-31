@@ -121,6 +121,8 @@ enum IrOpcode : uint8_t {
     IR_TEST_RM64, IR_TEST_RM32,     // test [m],r1
     IR_IMUL_RM64, IR_IMUL_RM32,     // imul r1,[m]
     IR_CMP_MR64, IR_CMP_MR32,       // cmp [m],r1: the flags of [m] - r1
+    IR_ADD_MR64, IR_OR_MR64, IR_AND_MR64, IR_SUB_MR64, IR_XOR_MR64,   // op [m],r1: read, modify, write
+    IR_ADD_MR32, IR_OR_MR32, IR_AND_MR32, IR_SUB_MR32, IR_XOR_MR32,
     IR_ADDSD_XM, IR_MULSD_XM, IR_SUBSD_XM, IR_DIVSD_XM,   // op xmm r1,[m]
     IR_ADDSS_XM, IR_MULSS_XM, IR_SUBSS_XM, IR_DIVSS_XM,
     IR_UCOMISD_XM, IR_UCOMISS_XM,
@@ -128,10 +130,12 @@ enum IrOpcode : uint8_t {
     // (ir_k_imm / ir_set_disp). The immediate is 32 bits, sign-extended for the 64-bit forms.
     IR_CMP_MI64, IR_CMP_MI32, IR_CMP_MI16, IR_CMP_MI8,   // cmp [m],imm
     IR_TEST_MI32, IR_TEST_MI8,                           // test [m],imm
-    IR_MOV_MI64, IR_MOV_MI32, IR_MOV_MI16, IR_MOV_MI8    // mov [m],imm
+    IR_MOV_MI64, IR_MOV_MI32, IR_MOV_MI16, IR_MOV_MI8,   // mov [m],imm
+    IR_ADD_MI64, IR_OR_MI64, IR_AND_MI64, IR_SUB_MI64, IR_XOR_MI64,   // op [m],imm: read, modify, write
+    IR_ADD_MI32, IR_OR_MI32, IR_AND_MI32, IR_SUB_MI32, IR_XOR_MI32
 };
 #define IR_K_FIRST    IR_ADD_RM64
-#define IR_K_LAST     IR_MOV_MI8
+#define IR_K_LAST     IR_XOR_MI32
 #define IR_K_MI_FIRST IR_CMP_MI64
 #define IR_CC_JTAB 0x10u
 // Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
@@ -262,7 +266,9 @@ __host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32
 // ---- the combiner's memory-operand ops (IR_K_FIRST .. IR_K_LAST) ----
 __host__ __device__ __forceinline__ bool ir_is_k(uint8_t op)    { return op >= IR_K_FIRST && op <= IR_K_LAST; }
 __host__ __device__ __forceinline__ bool ir_is_k_mi(uint8_t op) { return op >= IR_K_MI_FIRST && op <= IR_K_LAST; }
-__host__ __device__ __forceinline__ bool ir_k_r1_gpr(uint8_t op) { return op >= IR_K_FIRST && op <= IR_CMP_MR32; }   // r1 is a general register that the op reads
+__host__ __device__ __forceinline__ bool ir_k_r1_gpr(uint8_t op) { return op >= IR_K_FIRST && op <= IR_XOR_MR32; }   // r1 is a general register that the op reads
+// op [m],r1 / op [m],imm: these read and write memory
+__host__ __device__ __forceinline__ bool ir_is_k_rmw(uint8_t op) { return (op >= IR_ADD_MR64 && op <= IR_XOR_MR32) || (op >= IR_ADD_MI64 && op <= IR_XOR_MI32); }
 __host__ __device__ __forceinline__ int32_t ir_k_imm(const IrOp& o) { return (int32_t)(uint32_t)(o.imm >> 32); }
 __host__ __device__ __forceinline__ uint64_t ir_k_mk_imm(int32_t imm, int32_t disp) {
     return ((uint64_t)(uint32_t)imm << 32) | (uint64_t)(uint32_t)disp;
@@ -290,6 +296,11 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
     } else if (op == IR_TEST_RM64 || op == IR_TEST_RM32) { w = (op == IR_TEST_RM64); b1 = 0x85u; }
     else if (op == IR_IMUL_RM64 || op == IR_IMUL_RM32) { w = (op == IR_IMUL_RM64); two = true; b1 = 0xAFu; }
     else if (op == IR_CMP_MR64 || op == IR_CMP_MR32) { w = (op == IR_CMP_MR64); b1 = 0x39u; }
+    else if (op <= IR_XOR_MR32) {
+        static const uint8_t EXT[5] = {0u, 1u, 4u, 5u, 6u};
+        const uint8_t k = (uint8_t)(op - IR_ADD_MR64);
+        w = k < 5u; b1 = (uint8_t)(0x01u + 8u * EXT[k % 5u]);
+    }
     else if (op <= IR_UCOMISS_XM) {
         static const uint8_t SOP[4] = {0x58u, 0x59u, 0x5Cu, 0x5Eu};
         two = true;
@@ -309,7 +320,12 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
             case IR_MOV_MI64: w = true;   // fall through
             case IR_MOV_MI32: reg = 0u; b1 = 0xC7u; immw = 4u; break;
             case IR_MOV_MI16: reg = 0u; opsz = true; b1 = 0xC7u; immw = 2u; break;
-            default:          reg = 0u; b1 = 0xC6u; immw = 1u; break;   // IR_MOV_MI8
+            case IR_MOV_MI8:  reg = 0u; b1 = 0xC6u; immw = 1u; break;
+            default: {
+                static const uint8_t EXT[5] = {0u, 1u, 4u, 5u, 6u};
+                const uint8_t k = (uint8_t)(op - IR_ADD_MI64);
+                w = k < 5u; reg = EXT[k % 5u]; b1 = s8 ? 0x83u : 0x81u; immw = s8 ? 1u : 4u; break;
+            }
         }
     }
     if (two) b0 = 0x0Fu;

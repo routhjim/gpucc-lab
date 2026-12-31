@@ -232,7 +232,12 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
             d.def = o2_x(o.r1); d.use = o2_x(o.r1) | g2; break;
         case IR_UCOMISD_XM: case IR_UCOMISS_XM:
             d.def = O2_FLAGS; d.use = o2_x(o.r1) | g2; break;
+        case IR_ADD_MR64: case IR_OR_MR64: case IR_AND_MR64: case IR_SUB_MR64: case IR_XOR_MR64:
+        case IR_ADD_MR32: case IR_OR_MR32: case IR_AND_MR32: case IR_SUB_MR32: case IR_XOR_MR32:
+            d.def = O2_FLAGS; d.use = g1 | g2; break;
         case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
+        case IR_ADD_MI64: case IR_OR_MI64: case IR_AND_MI64: case IR_SUB_MI64: case IR_XOR_MI64:
+        case IR_ADD_MI32: case IR_OR_MI32: case IR_AND_MI32: case IR_SUB_MI32: case IR_XOR_MI32:
             d.def = O2_FLAGS; d.use = g2; break;
         case IR_MOV_MI64: case IR_MOV_MI32: case IR_MOV_MI16: case IR_MOV_MI8:
             d.use = g2; break;

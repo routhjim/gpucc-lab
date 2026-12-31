@@ -134,6 +134,16 @@ for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_TARGET=gene
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"
 done
+# Read-modify-write on memory (combiner): results through the GPU encoder and both host back ends, and which forms change
+gcc -O1 -w tests/hip/rmw.c -o $W/rmw.gcc
+(echo '__asm__(".globl rmw_marker\n.set rmw_marker, 1");'; cat tests/hip/rmw.c) > $W/rmw_as.c
+(cat tests/hip/rmw.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/rmw_enc.c
+for t in tests/hip/rmw.c $W/rmw_as.c $W/rmw_enc.c; do
+  rm -f $W/rmw.v; $R 60 $G $t -o $W/rmw.v >/dev/null 2>&1
+  [ -x $W/rmw.v ] && [ "$($W/rmw.gcc)" = "$($W/rmw.v)" ] && [ "$(objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(add|sub|and|or|xor|addi|subi|andi|ori|xori|inc|dec)_[wq]>:/,/ret/' | grep -cE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(')" = 24 ] \
+    && ! objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(vol|used|flag|other|rsub)>:/,/ret/' | grep -qE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(' && ok "read-modify-write [$(basename $t)]" || bad "read-modify-write [$(basename $t)]"
+done
+
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
 # long functions' path and without vector code; stores to a volatile double / float all stay; and random
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.
