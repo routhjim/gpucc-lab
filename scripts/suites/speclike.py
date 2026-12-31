@@ -474,8 +474,8 @@ def olden(p, W, timed):
     r = {"name": name, "spec": "505.mcf_r (kind)", "workload": "%s %s" % (p, " ".join(OLDEN_ARGS[p]))}
     d = os.path.join(OLDEN, p)
     srcs = sorted(glob.glob(os.path.join(d, "*.c")))
-    # bh declares its globals in a header without `extern`: -fcommon.
-    eg, ex, objs, info = simple_build(name, srcs, ["-DTORONTO", "-I", d], ["-std=gnu89", "-fcommon"], W)
+    # bh declares its globals in a header without `extern`: -fcommon, for both compilers.
+    eg, ex, objs, info = simple_build(name, srcs, ["-DTORONTO", "-I", d] + (["-fcommon"] if p == "bh" else []), ["-std=gnu89"], W)
     r.update(files=info["files"], gpucc_files=info["gpucc"], by_gcc=info["by_gcc"], gcc_make_s=info.get("gcc_s"),
              gpucc_s=info.get("gpucc_s"), detail=info.get("detail", ""), exe_gcc=eg, exe_gpu=ex)
     steps = lambda exe, tag: [([exe] + OLDEN_ARGS[p], os.path.join(W, "%s.%s.out" % (name, tag)), None)]

@@ -1330,6 +1330,13 @@ __global__ void k_classify_trivial(
                     if (!once) facts |= INLF_LOOP;
                 }
                 else if (ak == TK_GOTO) facts |= INLF_GOTO;
+                else if (ak == TK_LAND && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_IDENT) {
+                    // `&&label` (unary: the token before it cannot end an operand): label numbers belong to the
+                    // function that is compiled on its own (see gen_computed_goto), so it is not inlined.
+                    const uint8_t pk = __ldg(f_kind + ap - 1u);
+                    if (pk != TK_IDENT && pk != TK_INT && pk != TK_CHAR && pk != TK_STR && pk != TK_FLOAT &&
+                        pk != TK_RBRACK && pk != TK_RPAREN) facts |= INLF_GOTO;
+                }
                 else if (ak == TK_SWITCH) facts |= INLF_SWITCH;
                 else if (ak == TK_BUILTIN_VA_START || ak == TK_BUILTIN_VA_ARG || ak == TK_BUILTIN_VA_END ||
                          ak == TK_BUILTIN_VA_COPY) facts |= INLF_VA;

@@ -4922,6 +4922,9 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
                     }
                     if (!cur.match(TK_ASSIGN) && old_desig) cur.match(TK_COLON);
                 }
+                // an unnamed bit-field (`int : 4;`) takes no initialiser
+                while (fidx < t.members_count && env.fields[t.members_start + fidx].name_len == 0u &&
+                       env.fields[t.members_start + fidx].bit_width > 0) fidx++;
                 if (fidx < t.members_count) {
                     const FieldRec& f = env.fields[t.members_start + fidx];
                     if (f.bit_width > 0) {
@@ -4961,6 +4964,47 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
     if (ty_is_scalar(t)) {
         GlobalInitVal v = eval_global_scalar_init(cur, env, depth + 1, ltabs);
         write_data_scalar(env, data_off, tid, v, target_sec);
+    } else if (depth > 0 && (t.kind == TY_ARRAY || t.kind == TY_STRUCT || t.kind == TY_UNION)) {
+        // Brace elision: an array or struct inside a braced list whose own braces are left out
+        // (`int m[2][3] = { 1, 2, 3, 4, 5, 6 };`, `struct { char c; int v[2]; } s = { 'x', 8, 9 };`) takes as
+        // many of the list's initialisers as it has elements. The comma behind its last one is left
+        // for the enclosing list, as is a designator (which belongs to that list).
+        auto next_elem = [&]() -> bool {
+            if (cur.kind() != TK_COMMA) return false;
+            const uint8_t nk = cur.kind(1);
+            if (nk == TK_RBRACE || nk == TK_DOT || nk == TK_LBRACK || nk == TK_EOF) return false;
+            cur.pos++;
+            return true;
+        };
+        if (t.kind == TY_ARRAY) {
+            const uint32_t esz = env.types[t.base].size;
+            for (uint32_t i = 0; i < t.array_len && esz != 0u; i++) {
+                if (i > 0u && !next_elem()) return;
+                const uint32_t before = cur.pos;
+                emit_global_init(cur, env, data_off + i * esz, t.base, depth + 1, target_sec, ltabs);
+                if (cur.pos == before) return;
+            }
+        } else {
+            bool first = true;
+            for (uint32_t k = 0; k < t.members_count; k++) {
+                const FieldRec f = env.fields[t.members_start + k];
+                if (f.name_len == 0u && f.bit_width > 0) continue;
+                if (!first && !next_elem()) return;
+                first = false;
+                const uint32_t before = cur.pos;
+                if (f.bit_width > 0) {
+                    GlobalInitVal v = eval_global_scalar_init(cur, env, depth + 1, ltabs);
+                    uint64_t mask = (f.bit_width >= 64) ? ~0ULL : ((1ULL << f.bit_width) - 1ULL);
+                    uint64_t bits = ((uint64_t)v.ival & mask) << f.bit_offset;
+                    uint32_t fsz = env.types[f.type_id].size;
+                    for (uint32_t b = 0; b < fsz && data_off + f.offset + b < env.data_cap; b++)
+                        env.data[data_off + f.offset + b] |= (uint8_t)((bits >> (b * 8)) & 0xFF);
+                } else {
+                    emit_global_init(cur, env, data_off + f.offset, f.type_id, depth + 1, target_sec, ltabs);
+                }
+                if (cur.pos == before || t.kind == TY_UNION) return;
+            }
+        }
     }
 }
 
