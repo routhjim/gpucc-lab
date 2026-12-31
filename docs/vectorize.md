@@ -1,13 +1,14 @@
-# Loop vectoriser: `-fvectorize`
+# Loop vectoriser (on by default; `-fno-vectorize` turns it off)
 
 gpucc's first loop vectoriser. Simple counted loops over arrays get an AVX2 loop (32 bytes per
 vector: 8 x `int`/`float`, 4 x `long`/`double`, 32 x byte) in front of the original loop, behind a
 test made at run time. The original loop is kept: it finishes the last few elements, and it
 runs alone whenever the test says the vector loop is not safe or not worth it.
 
-Off by default. Nothing in the pipeline changes without the switch (section "Off means off").
+On by default for ordinary programs since 2026-12-31, off in kernel mode. `-fno-vectorize` gives the
+plain pipeline (section "Off means off"). It works by itself: nothing has to be marked in the source.
 
-    gpucc -fvectorize prog.c                    # or GPUCC_VECTORIZE=1
+    gpucc -fno-vectorize prog.c                 # or GPUCC_VECTORIZE=0: off
     gpucc -fvectorize-report prog.c             # also lists every loop: vectorised, or why not
     gpucc -fvectorize -fvectorize-fp-reassoc    # also sums over float/double, and FMA (or -ffast-math,
                                                 # GPUCC_VECTOR_FP_REASSOC=1): results then differ in rounding

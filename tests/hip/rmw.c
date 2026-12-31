@@ -9,7 +9,7 @@ NI void or_##n(T*p,long i,T v){p[i]|=v;} NI void xor_##n(T*p,long i,T v){p[i]^=v
 NI void addi_##n(T*p,long i){p[i+3]+=5;} NI void subi_##n(T*p,long i){p[i]-=1000;} NI void andi_##n(T*p,long i){p[i]&=~0xff0;}\
 NI void ori_##n(T*p,long i){p[i]|=0x7f;} NI void xori_##n(T*p,long i){p[i]^=0x12345;} NI void inc_##n(T*p){(*p)++;} NI void dec_##n(T*p){--p[40];}
 OPS(u32,w) OPS(u64,q)
-/* look-alikes: value used again, flags used, volatile, another cell, reversed subtract, narrow */
+/* look-alikes: value used again, flags used (folds, the zero flag is the same), volatile, another cell, reversed subtract, narrow */
 NI u32 used(u32*p,int i){return p[i]+=7;} NI int flag(u32*p,int i){if((p[i]-=3)==0)return 1;return 2;}
 NI void vol(volatile u32*p,int i){p[i]+=1;} NI void other(u32*p,int i){p[i+1]=p[i]+1;} NI void rsub(u32*p,int i,u32 v){p[i]=v-p[i];}
 NI void self(u32*p,int i){p[i]+=p[i];} NI void idx(u32*p,int i){p[i]+=i;} NI void ptr(u64*p){*p+=(u64)(uintptr_t)p&0;*p+=(u64)3;}

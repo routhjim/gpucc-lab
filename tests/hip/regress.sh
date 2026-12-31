@@ -147,7 +147,7 @@ gcc -O1 -w tests/hip/rmw.c -o $W/rmw.gcc
 for t in tests/hip/rmw.c $W/rmw_as.c $W/rmw_enc.c; do
   rm -f $W/rmw.v; $R 60 $G $t -o $W/rmw.v >/dev/null 2>&1
   [ -x $W/rmw.v ] && [ "$($W/rmw.gcc)" = "$($W/rmw.v)" ] && [ "$(objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(add|sub|and|or|xor|addi|subi|andi|ori|xori|inc|dec)_[wq]>:/,/ret/' | grep -cE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(')" = 24 ] \
-    && ! objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(vol|used|flag|other|rsub)>:/,/ret/' | grep -qE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(' && ok "read-modify-write [$(basename $t)]" || bad "read-modify-write [$(basename $t)]"
+    && ! objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(vol|used|other|rsub)>:/,/ret/' | grep -qE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(' && ok "read-modify-write [$(basename $t)]" || bad "read-modify-write [$(basename $t)]"
 done
 
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
