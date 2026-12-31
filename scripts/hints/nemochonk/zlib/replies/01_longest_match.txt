@@ -1,0 +1,16 @@
+fn main calls=1
+fn compress2 calls=1
+fn deflate_slow calls=1
+fn longest_match calls=50000 conf=0.5
+fn uncompress calls=20
+fn memcmp calls=1
+loop longest_match +20 trip=16 conf=0.4
+loop longest_match +29 trip=32 conf=0.7
+if longest_match +15 p=0.5 conf=0.5
+if longest_match +18 p=0.001
+if longest_match +23 p=0.05 conf=0.5
+if longest_match +38 p=0.5 conf=0.5
+if longest_match +41 p=0.99
+if longest_match +47 p=0.99
+cold deflate_fast
+show deflate_slow inflate trees

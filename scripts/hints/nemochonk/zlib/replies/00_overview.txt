@@ -1,0 +1,55 @@
+fn main calls=1
+fn memcmp calls=1
+fn compress2 calls=1
+fn deflateInit_ calls=1
+fn deflateInit2_ calls=1
+fn deflateReset calls=1
+fn deflateResetKeep calls=1
+fn deflateStateCheck calls=2
+fn deflateEnd calls=1
+fn lm_init calls=1
+fn _tr_init calls=1
+fn tr_static_init calls=1
+fn deflate calls=1
+fn deflate_slow calls=1
+fn fill_window calls=130 conf=0.4
+fn read_buf calls=130 conf=0.4
+fn slide_hash calls=128 conf=0.4
+fn longest_match calls=16000 conf=0.4
+fn _tr_tally calls=16000 conf=0.2
+fn flush_pending calls=2 conf=0.4
+fn putShortMSB calls=2
+fn _tr_flush_block calls=1
+fn init_block calls=1
+fn detect_data_type calls=1
+fn build_tree calls=3
+fn build_bl_tree calls=1
+fn gen_bitlen calls=3
+fn gen_codes calls=3
+fn pqdownheap calls=1000 conf=0.4
+fn bi_reverse calls=300 conf=0.4
+fn scan_tree calls=2 conf=0.4
+fn send_all_trees calls=1
+fn send_tree calls=3
+fn _tr_flush_bits calls=2 conf=0.4
+fn bi_flush calls=2 conf=0.4
+fn bi_windup calls=1
+fn adler32 calls=152 conf=0.4
+fn adler32_z calls=150 conf=0.4
+fn uncompress calls=20
+fn uncompress2 calls=20
+fn inflateInit_ calls=20
+fn inflateInit2_ calls=20
+fn inflateReset2 calls=20
+fn inflateResetKeep calls=20
+fn inflate calls=20
+fn inflate_fast calls=20 conf=0.3
+fn inflate_table calls=60 conf=0.3
+fn updatewindow calls=20 conf=0.3
+fn inflateStateCheck calls=40
+fn inflateEnd calls=20
+fn zcalloc calls=47 conf=0.3
+fn zcfree calls=47 conf=0.3
+cold crc32_z crc32 deflate_fast deflate_rle deflate_huff deflate_stored inflateBack fixedtables compress_block
+cold-rest
+show inflate inflate_fast adler32_z longest_match _tr_tally deflate_slow fill_window inflate_table deflate _tr_flush_block

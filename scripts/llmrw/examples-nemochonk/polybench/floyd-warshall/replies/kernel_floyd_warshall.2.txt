@@ -1,0 +1,26 @@
+function: kernel_floyd_warshall
+verdict: rewrite
+kinds: body-temporary
+fuzz: n = rnd(0, N); path = arr(DATA_TYPE, N * N, 0, 1000)
+note: path[i][k] is loaded into a body temporary on every iteration, preserving its value while making the conditional store acceptable; nonnegative bounded inputs keep the original's additions in range
+code:
+static
+void kernel_floyd_warshall(int n,
+			   DATA_TYPE POLYBENCH_2D(path,N,N,n,n))
+{
+  int i, j, k;
+
+#pragma scop
+  for (k = 0; k < _PB_N; k++)
+    {
+      for(i = 0; i < _PB_N; i++)
+	for (j = 0; j < _PB_N; j++)
+	  {
+	    DATA_TYPE pik = path[i][k];
+	    path[i][j] = path[i][j] < pik + path[k][j] ?
+	      path[i][j] : pik + path[k][j];
+	  }
+    }
+#pragma endscop
+
+}

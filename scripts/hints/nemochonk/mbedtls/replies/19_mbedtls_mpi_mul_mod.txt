@@ -1,0 +1,3 @@
+fn mbedtls_mpi_mul_mod calls=0
+cold mbedtls_mpi_mul_mod ecp_add_mixed ecp_check_pubkey_sw ecp_double_add_mxz ecp_double_jac ecp_normalize_jac ecp_normalize_jac_many ecp_normalize_mxz ecp_randomize_jac ecp_randomize_mxz
+show mbedtls_sha256_ret mbedtls_sha256_process

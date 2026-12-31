@@ -1,0 +1,4 @@
+fn computesizes calls=20 conf=0.5
+loop computesizes +6 trip=3 conf=0.5
+if computesizes +10 p=0 conf=0.6
+show rehash luaH_set

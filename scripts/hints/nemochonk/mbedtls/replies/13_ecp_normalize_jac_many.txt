@@ -1,0 +1,3 @@
+fn mbedtls_sha256_ret calls=1
+cold ecp_normalize_jac_many ecp_precompute_comb ecp_normalize_jac calloc free mbedtls_mpi_copy mbedtls_mpi_free mbedtls_mpi_init mbedtls_mpi_inv_mod mbedtls_mpi_mul_mod mbedtls_mpi_shrink
+show mbedtls_sha256_ret

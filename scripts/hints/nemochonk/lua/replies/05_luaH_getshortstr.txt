@@ -1,0 +1,6 @@
+fn luaH_getshortstr calls=2 conf=0.4
+loop luaH_getshortstr +3 trip=1 conf=0.5
+if luaH_getshortstr +4 p=0.8 conf=0.4
+if luaH_getshortstr +8 p=0.1 conf=0.4
+cold luaT_gettm luaT_gettmbyobj luaT_objtypename conf=0.5
+show luaV_execute luaH_getstr luaH_get

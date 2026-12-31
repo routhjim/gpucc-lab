@@ -1,0 +1,7 @@
+fn keywordCode calls=1200000
+loop keywordCode +5 trip=1.5 conf=0.7
+if keywordCode +6 p=0.5 conf=0.7
+if keywordCode +8 p=0.0 conf=0.8
+if keywordCode +9 p=0.0 conf=0.8
+loop keywordCode +11 trip=3.3 conf=0.9
+if keywordCode +12 p=0.0 conf=0.8

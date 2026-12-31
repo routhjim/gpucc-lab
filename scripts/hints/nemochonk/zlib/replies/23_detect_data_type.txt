@@ -1,0 +1,3 @@
+fn detect_data_type calls=1
+loop detect_data_type +3 trip=1
+if detect_data_type +4 p=1

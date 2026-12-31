@@ -1,0 +1,5 @@
+fn luaM_malloc_ calls=500 conf=0.5
+if luaM_malloc_ +1 p=0
+if luaM_malloc_ +6 p=0
+if luaM_malloc_ +8 p=0
+cold loadCode loadConstants loadDebug loadProtos loadUpvalues luaD_throw tryagain

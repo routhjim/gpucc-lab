@@ -1,0 +1,13 @@
+fn sqlite3Parser calls=5700000 conf=0.8
+fn yy_find_shift_action calls=10200000 conf=0.6
+fn yy_reduce calls=4500000 conf=0.6
+fn yy_shift calls=5400000 conf=0.8
+fn yy_accept calls=300000 conf=0.8
+cold yyGrowStack yyStackOverflow yy_destructor yy_syntax_error
+loop sqlite3Parser +7 trip=1.8 conf=0.6
+if sqlite3Parser +11 p=0.44 conf=0.6
+if sqlite3Parser +13 p=0.07 conf=0.5
+if sqlite3Parser +14 p=0 conf=0.9
+if sqlite3Parser +22 p=0.95 conf=0.6
+if sqlite3Parser +25 p=1.0 conf=0.9
+show sqlite3RunParser yy_find_shift_action yy_reduce

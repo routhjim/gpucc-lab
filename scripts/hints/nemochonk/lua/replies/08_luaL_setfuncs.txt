@@ -1,0 +1,10 @@
+fn luaL_setfuncs calls=11 conf=0.8
+fn luaL_checkstack calls=11 conf=0.8
+fn lua_pushboolean calls=6 conf=0.8
+fn lua_pushcclosure calls=126 conf=0.7
+fn lua_setfield calls=132 conf=0.7
+fn lua_settop calls=11 conf=0.8
+loop luaL_setfuncs +2 trip=12 conf=0.8
+loop luaL_setfuncs +7 trip=0 conf=0.95
+if luaL_setfuncs +3 p=0.05 conf=0.8
+show fib luaL_openlibs lua_pushvalue luaopen_base luaopen_io

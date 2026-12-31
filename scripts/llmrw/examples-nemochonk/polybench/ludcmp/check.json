@@ -1,0 +1,64 @@
+[
+ {
+  "unit": "polybench/ludcmp",
+  "fn": "kernel_ludcmp",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "interchange"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    4,
+    0,
+    2
+   ],
+   "after": [
+    4,
+    1,
+    3
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_ludcmp",
+     "key": "+6",
+     "header": "(k = 0; k < j; k++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    },
+    {
+     "fn": "kernel_ludcmp",
+     "key": "+12",
+     "header": "(j = i; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 2 overlap test(s)"
+    },
+    {
+     "fn": "kernel_ludcmp",
+     "key": "+17",
+     "header": "(j = 0; j < i; j++)",
+     "status": "vec-reassoc",
+     "why": "loop over j: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "kernel_ludcmp",
+     "key": "+23",
+     "header": "(j = i+1; j < n; j++)",
+     "status": "vec-reassoc",
+     "why": "loop over j: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

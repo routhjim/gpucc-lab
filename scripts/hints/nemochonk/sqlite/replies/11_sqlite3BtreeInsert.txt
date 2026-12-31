@@ -1,0 +1,21 @@
+fn sqlite3BtreeInsert calls=300000
+fn sqlite3BtreeTableMoveto calls=300000
+fn btreeMoveto calls=300000
+fn fillInCell calls=300000
+fn insertCellFast calls=300000
+fn sqlite3PagerWrite calls=300000
+fn memcpy calls=300000
+fn balance calls=1000 conf=0.6
+if sqlite3BtreeInsert +11 p=0
+if sqlite3BtreeInsert +18 p=0
+if sqlite3BtreeInsert +29 p=1
+if sqlite3BtreeInsert +31 p=0
+if sqlite3BtreeInsert +34 p=0
+if sqlite3BtreeInsert +42 p=1
+if sqlite3BtreeInsert +45 p=0
+if sqlite3BtreeInsert +80 p=0
+if sqlite3BtreeInsert +93 p=0
+if sqlite3BtreeInsert +111 p=0
+if sqlite3BtreeInsert +117 p=0
+cold btreeComputeFreeSpace btreeOverwriteCell btreeReleaseAllCursorPages clearCellOverflow dropCell getCellInfo invalidateIncrblobCursors moveToRoot ptrmapPut saveAllCursors sqlite3BtreeIndexMoveto sqlite3CorruptError sqlite3Get4byte sqlite3Malloc xParseCell
+show sqlite3BtreeTableMoveto btreeMoveto fillInCell insertCellFast balance

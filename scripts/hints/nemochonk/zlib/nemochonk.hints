@@ -1,0 +1,440 @@
+gpucc-profile 1
+# predicted by: unnamed model; program zlib; scripts/hints/hints.py merge
+fn adler32.c __bswap_16 entries=0 src=predicted conf=0.6
+fn adler32.c __bswap_32 entries=0 src=predicted conf=0.6
+fn adler32.c __bswap_64 entries=0 src=predicted conf=0.6
+fn adler32.c __uint16_identity entries=0 src=predicted conf=0.6
+fn adler32.c __uint32_identity entries=0 src=predicted conf=0.6
+fn adler32.c __uint64_identity entries=0 src=predicted conf=0.6
+fn adler32.c adler32_z entries=42 src=predicted conf=0.8
+if adler32.c adler32_z +5.0 reached=42 taken=0 src=predicted conf=0.6
+if adler32.c adler32_z +14.0 reached=42 taken=21 src=predicted conf=0.6
+if adler32.c adler32_z +16.0 reached=42 taken=0 src=predicted conf=0.6
+loop adler32.c adler32_z +26.0 entries=42 iters=31710 src=predicted conf=0.6
+loop adler32.c adler32_z +29.0 entries=31710 iters=11003370 src=predicted conf=0.6
+if adler32.c adler32_z +36.0 reached=42 taken=42 src=predicted conf=0.6
+loop adler32.c adler32_z +37.0 entries=42 iters=6678 src=predicted conf=0.6
+loop adler32.c adler32_z +42.0 entries=42 iters=0 src=predicted conf=0.6
+fn adler32.c adler32 entries=42 src=predicted conf=0.6
+fn adler32.c adler32_combine_ entries=0 src=predicted conf=0.6
+fn adler32.c adler32_combine entries=0 src=predicted conf=0.6
+fn adler32.c adler32_combine64 entries=0 src=predicted conf=0.6
+fn compress.c __bswap_16 entries=0 src=predicted conf=0.6
+fn compress.c __bswap_32 entries=0 src=predicted conf=0.6
+fn compress.c __bswap_64 entries=0 src=predicted conf=0.6
+fn compress.c __uint16_identity entries=0 src=predicted conf=0.6
+fn compress.c __uint32_identity entries=0 src=predicted conf=0.6
+fn compress.c __uint64_identity entries=0 src=predicted conf=0.6
+fn compress.c compress2 entries=1 src=predicted conf=0.6
+fn compress.c compress entries=0 src=predicted conf=0.6
+fn compress.c compressBound entries=0 src=predicted conf=0.6
+fn crc32.c __bswap_16 entries=0 src=predicted conf=0.6
+fn crc32.c __bswap_32 entries=0 src=predicted conf=0.6
+fn crc32.c __bswap_64 entries=0 src=predicted conf=0.6
+fn crc32.c __uint16_identity entries=0 src=predicted conf=0.6
+fn crc32.c __uint32_identity entries=0 src=predicted conf=0.6
+fn crc32.c __uint64_identity entries=0 src=predicted conf=0.6
+fn crc32.c byte_swap entries=0 src=predicted conf=0.6
+fn crc32.c multmodp entries=0 src=predicted conf=0.6
+fn crc32.c x2nmodp entries=0 src=predicted conf=0.6
+fn crc32.c get_crc_table entries=0 src=predicted conf=0.6
+fn crc32.c crc_word entries=0 src=predicted conf=0.6
+fn crc32.c crc_word_big entries=0 src=predicted conf=0.6
+fn crc32.c crc32_z entries=0 src=predicted conf=0.6
+fn crc32.c crc32 entries=0 src=predicted conf=0.6
+fn crc32.c crc32_combine64 entries=0 src=predicted conf=0.6
+fn crc32.c crc32_combine entries=0 src=predicted conf=0.6
+fn crc32.c crc32_combine_gen64 entries=0 src=predicted conf=0.6
+fn crc32.c crc32_combine_gen entries=0 src=predicted conf=0.6
+fn crc32.c crc32_combine_op entries=0 src=predicted conf=0.6
+fn deflate.c __bswap_16 entries=0 src=predicted conf=0.6
+fn deflate.c __bswap_32 entries=0 src=predicted conf=0.6
+fn deflate.c __bswap_64 entries=0 src=predicted conf=0.6
+fn deflate.c __uint16_identity entries=0 src=predicted conf=0.6
+fn deflate.c __uint32_identity entries=0 src=predicted conf=0.6
+fn deflate.c __uint64_identity entries=0 src=predicted conf=0.6
+fn deflate.c slide_hash entries=127 src=predicted conf=0.6
+loop deflate.c slide_hash +6.0 entries=127 iters=4161536 src=predicted conf=0.6
+loop deflate.c slide_hash +12.0 entries=127 iters=4161536 src=predicted conf=0.6
+fn deflate.c read_buf entries=128 src=predicted conf=0.6
+if deflate.c read_buf +2.0 reached=128 taken=127 src=predicted conf=0.6
+if deflate.c read_buf +3.0 reached=128 taken=0 src=predicted conf=0.6
+if deflate.c read_buf +6.0 reached=128 taken=128 src=predicted conf=0.6
+if deflate.c read_buf +9.0 reached=0 taken=0 src=predicted conf=0.6
+fn deflate.c fill_window entries=128 src=predicted conf=0.8
+loop deflate.c fill_window +5.0 entries=128 iters=128 src=predicted conf=0.6
+if deflate.c fill_window +7.0 reached=128 taken=0 src=predicted conf=0.6
+if deflate.c fill_window +14.0 reached=128 taken=127 src=predicted conf=0.6
+if deflate.c fill_window +19.0 reached=127 taken=0 src=predicted conf=0.6
+if deflate.c fill_window +24.0 reached=128 taken=1 src=predicted conf=0.7
+if deflate.c fill_window +28.0 reached=128 taken=128 src=predicted conf=0.6
+if deflate.c fill_window +43.0 reached=128 taken=1 src=predicted conf=0.6
+if deflate.c fill_window +46.0 reached=1 taken=1 src=predicted conf=0.6
+if deflate.c fill_window +48.0 reached=1 taken=0 src=predicted conf=0.6
+fn deflate.c deflateInit_ entries=1 src=predicted conf=0.6
+fn deflate.c deflateInit2_ entries=1 src=predicted conf=0.6
+fn deflate.c deflateStateCheck entries=1 src=predicted conf=0.6
+fn deflate.c deflateSetDictionary entries=0 src=predicted conf=0.6
+fn deflate.c deflateGetDictionary entries=0 src=predicted conf=0.6
+fn deflate.c deflateResetKeep entries=1 src=predicted conf=0.6
+fn deflate.c lm_init entries=1 src=predicted conf=0.6
+fn deflate.c deflateReset entries=1 src=predicted conf=0.6
+fn deflate.c deflateSetHeader entries=0 src=predicted conf=0.6
+fn deflate.c deflatePending entries=0 src=predicted conf=0.6
+fn deflate.c deflatePrime entries=0 src=predicted conf=0.6
+fn deflate.c deflateParams entries=0 src=predicted conf=0.6
+fn deflate.c deflateTune entries=0 src=predicted conf=0.6
+fn deflate.c deflateBound entries=0 src=predicted conf=0.6
+fn deflate.c putShortMSB entries=3 src=predicted conf=0.6
+fn deflate.c flush_pending entries=2 src=predicted conf=0.7
+fn deflate.c deflate entries=1 src=predicted conf=0.6
+if deflate.c deflate +3.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +7.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +12.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +15.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +21.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +25.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +28.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +30.0 reached=1 taken=1 src=predicted conf=0.6
+if deflate.c deflate +33.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +35.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +37.0 reached=1 taken=1 src=predicted conf=0.6
+if deflate.c deflate +42.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +45.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +52.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +57.0 reached=1 taken=0 src=predicted conf=0.6
+if deflate.c deflate +107.0 reached=1 taken=0 src=predicted conf=0.6
+loop deflate.c deflate +111.0 entries=0 iters=0 src=predicted conf=0.6
+loop deflate.c deflate +129.0 entries=0 iters=0 src=predicted conf=0.6
+loop deflate.c deflate +138.0 entries=0 iters=0 src=predicted conf=0.6
+loop deflate.c deflate +140.0 entries=0 iters=0 src=predicted conf=0.6
+loop deflate.c deflate +151.0 entries=0 iters=0 src=predicted conf=0.6
+loop deflate.c deflate +160.0 entries=0 iters=0 src=predicted conf=0.6
+loop deflate.c deflate +162.0 entries=0 iters=0 src=predicted conf=0.6
+loop deflate.c deflate +173.0 entries=0 iters=0 src=predicted conf=0.6
+fn deflate.c deflateEnd entries=1 src=predicted conf=0.6
+fn deflate.c deflateCopy entries=0 src=predicted conf=0.6
+fn deflate.c longest_match entries=16000 src=predicted conf=0.8
+if deflate.c longest_match +15.0 reached=16000 taken=8000 src=predicted conf=0.5
+if deflate.c longest_match +18.0 reached=16000 taken=16 src=predicted conf=0.6
+loop deflate.c longest_match +20.0 entries=16000 iters=256000 src=predicted conf=0.4
+if deflate.c longest_match +23.0 reached=256000 taken=12800 src=predicted conf=0.5
+loop deflate.c longest_match +29.0 entries=256000 iters=8192000 src=predicted conf=0.7
+if deflate.c longest_match +38.0 reached=256000 taken=128000 src=predicted conf=0.5
+if deflate.c longest_match +41.0 reached=128000 taken=126720 src=predicted conf=0.6
+if deflate.c longest_match +47.0 reached=16000 taken=15840 src=predicted conf=0.6
+fn deflate.c deflate_stored entries=0 src=predicted conf=0.6
+fn deflate.c deflate_fast entries=0 src=predicted conf=0.6
+fn deflate.c deflate_slow entries=1 src=predicted conf=0.6
+loop deflate.c deflate_slow +3.0 entries=1 iters=32500 src=predicted conf=0.8
+if deflate.c deflate_slow +4.0 reached=32500 taken=130 src=predicted conf=0.7
+if deflate.c deflate_slow +6.0 reached=130 taken=0 src=predicted conf=0.6
+if deflate.c deflate_slow +9.0 reached=130 taken=1 src=predicted conf=0.7
+if deflate.c deflate_slow +12.0 reached=32500 taken=32468 src=predicted conf=0.6
+if deflate.c deflate_slow +17.0 reached=32500 taken=16250 src=predicted conf=0.6
+if deflate.c deflate_slow +20.0 reached=16250 taken=0 src=predicted conf=0.6
+if deflate.c deflate_slow +27.0 reached=32500 taken=16250 src=predicted conf=0.6
+loop deflate.c deflate_slow +34.0 entries=16250 iters=4160000 src=predicted conf=0.8
+if deflate.c deflate_slow +35.0 reached=4160000 taken=4155840 src=predicted conf=0.6
+if deflate.c deflate_slow +43.0 reached=16250 taken=65 src=predicted conf=0.7
+if deflate.c deflate_slow +46.0 reached=65 taken=0 src=predicted conf=0.6
+if deflate.c deflate_slow +51.0 reached=65 taken=0 src=predicted conf=0.6
+if deflate.c deflate_slow +65.0 reached=1 taken=1 src=predicted conf=0.6
+fn deflate.c deflate_rle entries=0 src=predicted conf=0.6
+fn deflate.c deflate_huff entries=0 src=predicted conf=0.6
+fn gzclose.c __bswap_16 entries=0 src=predicted conf=0.6
+fn gzclose.c __bswap_32 entries=0 src=predicted conf=0.6
+fn gzclose.c __bswap_64 entries=0 src=predicted conf=0.6
+fn gzclose.c __uint16_identity entries=0 src=predicted conf=0.6
+fn gzclose.c __uint32_identity entries=0 src=predicted conf=0.6
+fn gzclose.c __uint64_identity entries=0 src=predicted conf=0.6
+fn gzclose.c gzclose entries=0 src=predicted conf=0.6
+fn gzlib.c __bswap_16 entries=0 src=predicted conf=0.6
+fn gzlib.c __bswap_32 entries=0 src=predicted conf=0.6
+fn gzlib.c __bswap_64 entries=0 src=predicted conf=0.6
+fn gzlib.c __uint16_identity entries=0 src=predicted conf=0.6
+fn gzlib.c __uint32_identity entries=0 src=predicted conf=0.6
+fn gzlib.c __uint64_identity entries=0 src=predicted conf=0.6
+fn gzlib.c gz_reset entries=0 src=predicted conf=0.6
+fn gzlib.c gz_open entries=0 src=predicted conf=0.6
+fn gzlib.c gzopen entries=0 src=predicted conf=0.6
+fn gzlib.c gzopen64 entries=0 src=predicted conf=0.6
+fn gzlib.c gzdopen entries=0 src=predicted conf=0.6
+fn gzlib.c gzbuffer entries=0 src=predicted conf=0.6
+fn gzlib.c gzrewind entries=0 src=predicted conf=0.6
+fn gzlib.c gzseek64 entries=0 src=predicted conf=0.6
+fn gzlib.c gzseek entries=0 src=predicted conf=0.6
+fn gzlib.c gztell64 entries=0 src=predicted conf=0.6
+fn gzlib.c gztell entries=0 src=predicted conf=0.6
+fn gzlib.c gzoffset64 entries=0 src=predicted conf=0.6
+fn gzlib.c gzoffset entries=0 src=predicted conf=0.6
+fn gzlib.c gzeof entries=0 src=predicted conf=0.6
+fn gzlib.c gzerror entries=0 src=predicted conf=0.6
+fn gzlib.c gzclearerr entries=0 src=predicted conf=0.6
+fn gzlib.c gz_error entries=0 src=predicted conf=0.6
+fn gzlib.c gz_intmax entries=0 src=predicted conf=0.6
+fn gzread.c __bswap_16 entries=0 src=predicted conf=0.6
+fn gzread.c __bswap_32 entries=0 src=predicted conf=0.6
+fn gzread.c __bswap_64 entries=0 src=predicted conf=0.6
+fn gzread.c __uint16_identity entries=0 src=predicted conf=0.6
+fn gzread.c __uint32_identity entries=0 src=predicted conf=0.6
+fn gzread.c __uint64_identity entries=0 src=predicted conf=0.6
+fn gzread.c gz_load entries=0 src=predicted conf=0.6
+fn gzread.c gz_avail entries=0 src=predicted conf=0.6
+fn gzread.c gz_look entries=0 src=predicted conf=0.6
+fn gzread.c gz_decomp entries=0 src=predicted conf=0.6
+fn gzread.c gz_fetch entries=0 src=predicted conf=0.6
+fn gzread.c gz_skip entries=0 src=predicted conf=0.6
+fn gzread.c gz_read entries=0 src=predicted conf=0.6
+fn gzread.c gzread entries=0 src=predicted conf=0.6
+fn gzread.c gzfread entries=0 src=predicted conf=0.6
+fn gzread.c gzgetc entries=0 src=predicted conf=0.6
+fn gzread.c gzgetc_ entries=0 src=predicted conf=0.6
+fn gzread.c gzungetc entries=0 src=predicted conf=0.6
+fn gzread.c gzgets entries=0 src=predicted conf=0.6
+fn gzread.c gzdirect entries=0 src=predicted conf=0.6
+fn gzread.c gzclose_r entries=0 src=predicted conf=0.6
+fn gzwrite.c __bswap_16 entries=0 src=predicted conf=0.6
+fn gzwrite.c __bswap_32 entries=0 src=predicted conf=0.6
+fn gzwrite.c __bswap_64 entries=0 src=predicted conf=0.6
+fn gzwrite.c __uint16_identity entries=0 src=predicted conf=0.6
+fn gzwrite.c __uint32_identity entries=0 src=predicted conf=0.6
+fn gzwrite.c __uint64_identity entries=0 src=predicted conf=0.6
+fn gzwrite.c gz_init entries=0 src=predicted conf=0.6
+fn gzwrite.c gz_comp entries=0 src=predicted conf=0.6
+fn gzwrite.c gz_zero entries=0 src=predicted conf=0.6
+fn gzwrite.c gz_write entries=0 src=predicted conf=0.6
+fn gzwrite.c gzwrite entries=0 src=predicted conf=0.6
+fn gzwrite.c gzfwrite entries=0 src=predicted conf=0.6
+fn gzwrite.c gzputc entries=0 src=predicted conf=0.6
+fn gzwrite.c gzputs entries=0 src=predicted conf=0.6
+fn gzwrite.c gzvprintf entries=0 src=predicted conf=0.6
+fn gzwrite.c gzprintf entries=0 src=predicted conf=0.6
+fn gzwrite.c gzflush entries=0 src=predicted conf=0.6
+fn gzwrite.c gzsetparams entries=0 src=predicted conf=0.6
+fn gzwrite.c gzclose_w entries=0 src=predicted conf=0.6
+fn infback.c __bswap_16 entries=0 src=predicted conf=0.6
+fn infback.c __bswap_32 entries=0 src=predicted conf=0.6
+fn infback.c __bswap_64 entries=0 src=predicted conf=0.6
+fn infback.c __uint16_identity entries=0 src=predicted conf=0.6
+fn infback.c __uint32_identity entries=0 src=predicted conf=0.6
+fn infback.c __uint64_identity entries=0 src=predicted conf=0.6
+fn infback.c inflateBackInit_ entries=0 src=predicted conf=0.6
+fn infback.c fixedtables entries=0 src=predicted conf=0.6
+fn infback.c inflateBack entries=0 src=predicted conf=0.6
+fn infback.c inflateBackEnd entries=0 src=predicted conf=0.6
+fn inffast.c __bswap_16 entries=0 src=predicted conf=0.6
+fn inffast.c __bswap_32 entries=0 src=predicted conf=0.6
+fn inffast.c __bswap_64 entries=0 src=predicted conf=0.6
+fn inffast.c __uint16_identity entries=0 src=predicted conf=0.6
+fn inffast.c __uint32_identity entries=0 src=predicted conf=0.6
+fn inffast.c __uint64_identity entries=0 src=predicted conf=0.6
+fn inffast.c inflate_fast entries=20 src=predicted conf=0.6
+loop inffast.c inflate_fast +38.0 entries=20 iters=326000 src=predicted conf=0.8
+if inffast.c inflate_fast +39.0 reached=326000 taken=97800 src=predicted conf=0.4
+if inffast.c inflate_fast +51.0 reached=326000 taken=1304 src=predicted conf=0.7
+if inffast.c inflate_fast +55.0 reached=324696 taken=323397 src=predicted conf=0.8
+if inffast.c inflate_fast +58.0 reached=323397 taken=323 src=predicted conf=0.6
+if inffast.c inflate_fast +68.0 reached=323397 taken=48510 src=predicted conf=0.4
+if inffast.c inflate_fast +80.0 reached=323397 taken=323397 src=predicted conf=0.8
+if inffast.c inflate_fast +83.0 reached=323397 taken=0 src=predicted conf=0.6
+if inffast.c inflate_fast +96.0 reached=323397 taken=0 src=predicted conf=0.8
+loop inffast.c inflate_fast +146.0 entries=0 iters=0 src=predicted conf=0.6
+fn inflate.c __bswap_16 entries=0 src=predicted conf=0.6
+fn inflate.c __bswap_32 entries=0 src=predicted conf=0.6
+fn inflate.c __bswap_64 entries=0 src=predicted conf=0.6
+fn inflate.c __uint16_identity entries=0 src=predicted conf=0.6
+fn inflate.c __uint32_identity entries=0 src=predicted conf=0.6
+fn inflate.c __uint64_identity entries=0 src=predicted conf=0.6
+fn inflate.c inflateStateCheck entries=20 src=predicted conf=0.6
+fn inflate.c inflateResetKeep entries=20 src=predicted conf=0.6
+fn inflate.c inflateReset entries=0 src=predicted conf=0.6
+fn inflate.c inflateReset2 entries=20 src=predicted conf=0.6
+fn inflate.c inflateInit2_ entries=20 src=predicted conf=0.6
+fn inflate.c inflateInit_ entries=20 src=predicted conf=0.6
+fn inflate.c inflatePrime entries=0 src=predicted conf=0.6
+fn inflate.c fixedtables entries=0 src=predicted conf=0.6
+fn inflate.c updatewindow entries=20 src=predicted conf=0.6
+fn inflate.c inflate entries=40 src=predicted conf=0.8
+if inflate.c inflate +17.0 reached=40 taken=0 src=predicted conf=0.6
+if inflate.c inflate +21.0 reached=40 taken=0 src=predicted conf=0.6
+loop inflate.c inflate +22.0 entries=40 iters=40 src=predicted conf=0.6
+if inflate.c inflate +29.0 reached=40 taken=0 src=predicted conf=0.6
+loop inflate.c inflate +33.1 entries=160 iters=320 src=predicted conf=0.6
+if inflate.c inflate +34.0 reached=40 taken=0 src=predicted conf=0.6
+if inflate.c inflate +43.0 reached=40 taken=0 src=predicted conf=0.6
+if inflate.c inflate +45.0 reached=40 taken=0 src=predicted conf=0.6
+if inflate.c inflate +51.0 reached=40 taken=0 src=predicted conf=0.6
+loop inflate.c inflate +56.0 entries=40 iters=40 src=predicted conf=0.6
+if inflate.c inflate +58.0 reached=40 taken=0 src=predicted conf=0.6
+if inflate.c inflate +60.0 reached=40 taken=0 src=predicted conf=0.6
+loop inflate.c inflate +70.0 entries=40 iters=40 src=predicted conf=0.6
+loop inflate.c inflate +219.0 entries=20 iters=20 src=predicted conf=0.6
+loop inflate.c inflate +223.1 entries=160 iters=160 src=predicted conf=0.6
+loop inflate.c inflate +283.1 entries=160 iters=320 src=predicted conf=0.6
+loop inflate.c inflate +285.0 entries=40 iters=40 src=predicted conf=0.6
+loop inflate.c inflate +287.0 entries=40 iters=40 src=predicted conf=0.6
+loop inflate.c inflate +289.0 entries=40 iters=40 src=predicted conf=0.6
+loop inflate.c inflate +299.0 entries=40 iters=720 src=predicted conf=0.6
+loop inflate.c inflate +302.0 entries=720 iters=720 src=predicted conf=0.6
+loop inflate.c inflate +304.0 entries=40 iters=40 src=predicted conf=0.6
+loop inflate.c inflate +320.0 entries=40 iters=2400 src=predicted conf=0.4
+loop inflate.c inflate +362.0 entries=1200 iters=18000 src=predicted conf=0.4
+fn inflate.c inflateEnd entries=20 src=predicted conf=0.6
+fn inflate.c inflateGetDictionary entries=0 src=predicted conf=0.6
+fn inflate.c inflateSetDictionary entries=0 src=predicted conf=0.6
+fn inflate.c inflateGetHeader entries=0 src=predicted conf=0.6
+fn inflate.c syncsearch entries=0 src=predicted conf=0.6
+fn inflate.c inflateSync entries=0 src=predicted conf=0.6
+fn inflate.c inflateSyncPoint entries=0 src=predicted conf=0.6
+fn inflate.c inflateCopy entries=0 src=predicted conf=0.6
+fn inflate.c inflateUndermine entries=0 src=predicted conf=0.6
+fn inflate.c inflateValidate entries=0 src=predicted conf=0.6
+fn inflate.c inflateMark entries=0 src=predicted conf=0.6
+fn inflate.c inflateCodesUsed entries=0 src=predicted conf=0.6
+fn inftrees.c __bswap_16 entries=0 src=predicted conf=0.6
+fn inftrees.c __bswap_32 entries=0 src=predicted conf=0.6
+fn inftrees.c __bswap_64 entries=0 src=predicted conf=0.6
+fn inftrees.c __uint16_identity entries=0 src=predicted conf=0.6
+fn inftrees.c __uint32_identity entries=0 src=predicted conf=0.6
+fn inftrees.c __uint64_identity entries=0 src=predicted conf=0.6
+fn inftrees.c inflate_table entries=60 src=predicted conf=0.65
+loop inftrees.c inflate_table +35.0 entries=60 iters=960 src=predicted conf=0.6
+loop inftrees.c inflate_table +37.0 entries=60 iters=6720 src=predicted conf=0.6
+loop inftrees.c inflate_table +40.0 entries=60 iters=660 src=predicted conf=0.5
+if inftrees.c inflate_table +41.0 reached=660 taken=66 src=predicted conf=0.5
+if inftrees.c inflate_table +42.0 reached=60 taken=60 src=predicted conf=0.7
+if inftrees.c inflate_table +43.0 reached=60 taken=0 src=predicted conf=0.6
+loop inftrees.c inflate_table +52.0 entries=60 iters=48 src=predicted conf=0.5
+if inftrees.c inflate_table +53.0 reached=48 taken=48 src=predicted conf=0.7
+if inftrees.c inflate_table +54.0 reached=60 taken=0 src=predicted conf=0.6
+loop inftrees.c inflate_table +56.0 entries=60 iters=900 src=predicted conf=0.6
+if inftrees.c inflate_table +59.0 reached=900 taken=0 src=predicted conf=0.6
+if inftrees.c inflate_table +61.0 reached=60 taken=0 src=predicted conf=0.6
+loop inftrees.c inflate_table +64.0 entries=60 iters=840 src=predicted conf=0.6
+loop inftrees.c inflate_table +66.0 entries=60 iters=6720 src=predicted conf=0.6
+if inftrees.c inflate_table +67.0 reached=6720 taken=1680 src=predicted conf=0.5
+if inftrees.c inflate_table +92.0 reached=60 taken=0 src=predicted conf=0.6
+loop inftrees.c inflate_table +95.0 entries=60 iters=1620 src=predicted conf=0.4
+loop inftrees.c inflate_table +112.0 entries=1620 iters=6480 src=predicted conf=0.4
+loop inftrees.c inflate_table +117.0 entries=1620 iters=1620 src=predicted conf=0.4
+if inftrees.c inflate_table +119.0 reached=1620 taken=1458 src=predicted conf=0.4
+loop inftrees.c inflate_table +136.0 entries=810 iters=0 src=predicted conf=0.4
+fn trees.c __bswap_16 entries=0 src=predicted conf=0.6
+fn trees.c __bswap_32 entries=0 src=predicted conf=0.6
+fn trees.c __bswap_64 entries=0 src=predicted conf=0.6
+fn trees.c __uint16_identity entries=0 src=predicted conf=0.6
+fn trees.c __uint32_identity entries=0 src=predicted conf=0.6
+fn trees.c __uint64_identity entries=0 src=predicted conf=0.6
+fn trees.c bi_reverse entries=70 src=predicted conf=0.6
+loop trees.c bi_reverse +2.0 entries=70 iters=490 src=predicted conf=0.6
+fn trees.c bi_flush entries=2 src=predicted conf=0.4
+fn trees.c bi_windup entries=1 src=predicted conf=0.6
+fn trees.c gen_codes entries=3 src=predicted conf=0.7
+loop trees.c gen_codes +5.0 entries=3 iters=45 src=predicted conf=0.6
+loop trees.c gen_codes +11.0 entries=3 iters=303 src=predicted conf=0.6
+if trees.c gen_codes +13.0 reached=303 taken=233 src=predicted conf=0.6
+fn trees.c tr_static_init entries=1 src=predicted conf=0.6
+fn trees.c init_block entries=2 src=predicted conf=0.6
+loop trees.c init_block +2.0 entries=2 iters=572 src=predicted conf=0.6
+loop trees.c init_block +3.0 entries=2 iters=60 src=predicted conf=0.6
+loop trees.c init_block +4.0 entries=2 iters=38 src=predicted conf=0.6
+fn trees.c _tr_init entries=1 src=predicted conf=0.6
+fn trees.c pqdownheap entries=250 src=predicted conf=0.7
+loop trees.c pqdownheap +3.0 entries=250 iters=375 src=predicted conf=0.5
+if trees.c pqdownheap +4.0 reached=375 taken=75 src=predicted conf=0.5
+if trees.c pqdownheap +8.0 reached=375 taken=131 src=predicted conf=0.5
+fn trees.c gen_bitlen entries=3 src=predicted conf=0.6
+loop trees.c gen_bitlen +13.0 entries=3 iters=48 src=predicted conf=0.6
+loop trees.c gen_bitlen +15.0 entries=3 iters=135 src=predicted conf=0.5
+if trees.c gen_bitlen +18.0 reached=135 taken=0 src=predicted conf=0.6
+if trees.c gen_bitlen +20.0 reached=135 taken=68 src=predicted conf=0.6
+if trees.c gen_bitlen +23.0 reached=135 taken=135 src=predicted conf=0.6
+if trees.c gen_bitlen +26.0 reached=135 taken=135 src=predicted conf=0.6
+if trees.c gen_bitlen +28.0 reached=3 taken=3 src=predicted conf=0.6
+loop trees.c gen_bitlen +30.0 entries=3 iters=0 src=predicted conf=0.6
+loop trees.c gen_bitlen +32.0 entries=0 iters=0 src=predicted conf=0.6
+loop trees.c gen_bitlen +38.0 entries=3 iters=0 src=predicted conf=0.6
+loop trees.c gen_bitlen +40.0 entries=0 iters=0 src=predicted conf=0.6
+fn trees.c build_tree entries=3 src=predicted conf=0.8
+loop trees.c build_tree +8.0 entries=3 iters=336 src=predicted conf=0.8
+if trees.c build_tree +9.0 reached=336 taken=74 src=predicted conf=0.6
+loop trees.c build_tree +16.0 entries=3 iters=1 src=predicted conf=0.6
+if trees.c build_tree +20.0 reached=1 taken=1 src=predicted conf=0.8
+loop trees.c build_tree +23.0 entries=3 iters=36 src=predicted conf=0.5
+loop trees.c build_tree +25.0 entries=3 iters=72 src=predicted conf=0.5
+fn trees.c scan_tree entries=3 src=predicted conf=0.6
+if trees.c scan_tree +8.0 reached=3 taken=2 src=predicted conf=0.6
+loop trees.c scan_tree +10.0 entries=3 iters=318 src=predicted conf=0.7
+if trees.c scan_tree +12.0 reached=318 taken=270 src=predicted conf=0.4
+fn trees.c send_tree entries=40 src=predicted conf=0.6
+if trees.c send_tree +8.0 reached=40 taken=20 src=predicted conf=0.6
+loop trees.c send_tree +9.0 entries=40 iters=5960 src=predicted conf=0.6
+if trees.c send_tree +11.0 reached=5960 taken=5602 src=predicted conf=0.6
+if trees.c send_tree +13.0 reached=358 taken=114 src=predicted conf=0.6
+loop trees.c send_tree +14.0 entries=114 iters=149 src=predicted conf=0.6
+if trees.c send_tree +14.0 reached=149 taken=30 src=predicted conf=0.5
+if trees.c send_tree +15.0 reached=243 taken=187 src=predicted conf=0.6
+if trees.c send_tree +16.0 reached=187 taken=19 src=predicted conf=0.6
+if trees.c send_tree +17.0 reached=19 taken=1 src=predicted conf=0.5
+if trees.c send_tree +20.0 reached=187 taken=19 src=predicted conf=0.5
+if trees.c send_tree +21.0 reached=56 taken=0 src=predicted conf=0.6
+if trees.c send_tree +22.0 reached=0 taken=0 src=predicted conf=0.6
+if trees.c send_tree +24.0 reached=56 taken=11 src=predicted conf=0.5
+if trees.c send_tree +27.0 reached=5960 taken=1550 src=predicted conf=0.6
+if trees.c send_tree +29.0 reached=4410 taken=3131 src=predicted conf=0.6
+fn trees.c build_bl_tree entries=20 src=predicted conf=0.7
+loop trees.c build_bl_tree +5.0 entries=20 iters=40 src=predicted conf=0.6
+if trees.c build_bl_tree +6.0 reached=40 taken=20 src=predicted conf=0.6
+fn trees.c send_all_trees entries=20 src=predicted conf=0.8
+if trees.c send_all_trees +5.0 reached=20 taken=0 src=predicted conf=0.6
+if trees.c send_all_trees +6.0 reached=20 taken=0 src=predicted conf=0.6
+if trees.c send_all_trees +7.0 reached=20 taken=20 src=predicted conf=0.6
+loop trees.c send_all_trees +8.0 entries=20 iters=360 src=predicted conf=0.8
+if trees.c send_all_trees +10.0 reached=360 taken=60 src=predicted conf=0.8
+fn trees.c _tr_stored_block entries=0 src=predicted conf=0.6
+fn trees.c _tr_flush_bits entries=2 src=predicted conf=0.4
+fn trees.c _tr_align entries=0 src=predicted conf=0.6
+fn trees.c compress_block entries=1 src=predicted conf=0.85
+if trees.c compress_block +6.0 reached=1 taken=1 src=predicted conf=0.6
+loop trees.c compress_block +6.0 entries=1 iters=16321 src=predicted conf=0.8
+if trees.c compress_block +10.0 reached=16321 taken=65 src=predicted conf=0.8
+if trees.c compress_block +11.0 reached=65 taken=26 src=predicted conf=0.5
+if trees.c compress_block +15.0 reached=16256 taken=975 src=predicted conf=0.5
+if trees.c compress_block +17.0 reached=16256 taken=1 src=predicted conf=0.8
+if trees.c compress_block +24.0 reached=16256 taken=975 src=predicted conf=0.5
+if trees.c compress_block +26.0 reached=16256 taken=16256 src=predicted conf=0.9
+if trees.c compress_block +28.0 reached=16256 taken=4064 src=predicted conf=0.5
+fn trees.c detect_data_type entries=1 src=predicted conf=0.6
+loop trees.c detect_data_type +3.0 entries=1 iters=1 src=predicted conf=0.6
+if trees.c detect_data_type +4.0 reached=1 taken=1 src=predicted conf=0.6
+fn trees.c _tr_flush_block entries=1 src=predicted conf=0.8
+fn trees.c _tr_tally entries=16000 src=predicted conf=0.2
+fn uncompr.c __bswap_16 entries=0 src=predicted conf=0.6
+fn uncompr.c __bswap_32 entries=0 src=predicted conf=0.6
+fn uncompr.c __bswap_64 entries=0 src=predicted conf=0.6
+fn uncompr.c __uint16_identity entries=0 src=predicted conf=0.6
+fn uncompr.c __uint32_identity entries=0 src=predicted conf=0.6
+fn uncompr.c __uint64_identity entries=0 src=predicted conf=0.6
+fn uncompr.c uncompress2 entries=20 src=predicted conf=0.6
+if uncompr.c uncompress2 +7.0 reached=20 taken=20 src=predicted conf=0.6
+if uncompr.c uncompress2 +21.0 reached=20 taken=0 src=predicted conf=0.6
+loop uncompr.c uncompress2 +24.0 entries=20 iters=40 src=predicted conf=0.8
+if uncompr.c uncompress2 +25.0 reached=40 taken=40 src=predicted conf=0.6
+if uncompr.c uncompress2 +29.0 reached=40 taken=20 src=predicted conf=0.8
+if uncompr.c uncompress2 +36.0 reached=20 taken=0 src=predicted conf=0.6
+if uncompr.c uncompress2 +38.0 reached=20 taken=0 src=predicted conf=0.6
+fn uncompr.c uncompress entries=20 src=predicted conf=0.6
+fn zutil.c __bswap_16 entries=0 src=predicted conf=0.6
+fn zutil.c __bswap_32 entries=0 src=predicted conf=0.6
+fn zutil.c __bswap_64 entries=0 src=predicted conf=0.6
+fn zutil.c __uint16_identity entries=0 src=predicted conf=0.6
+fn zutil.c __uint32_identity entries=0 src=predicted conf=0.6
+fn zutil.c __uint64_identity entries=0 src=predicted conf=0.6
+fn zutil.c zlibVersion entries=0 src=predicted conf=0.6
+fn zutil.c zlibCompileFlags entries=0 src=predicted conf=0.6
+fn zutil.c zError entries=0 src=predicted conf=0.6
+fn zutil.c zcalloc entries=47 src=predicted conf=0.3
+fn zutil.c zcfree entries=47 src=predicted conf=0.3
+[unverified]
+noalias deflate.c fill_window +15 a=s->window b=s->window+wsize conf=0.6 src=predicted

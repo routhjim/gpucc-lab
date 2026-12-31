@@ -1,0 +1,50 @@
+[
+ {
+  "unit": "polybench/mvt",
+  "fn": "kernel_mvt",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "local-accumulator"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": true,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    0,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_mvt__llmrw_fast",
+     "key": "+5",
+     "header": "(j = 0; j < n; j++)",
+     "status": "vec-reassoc",
+     "why": "loop over j: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "kernel_mvt__llmrw_fast",
+     "key": "+10",
+     "header": "(j = 0; j < n; j++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    }
+   ]
+  }
+ }
+]

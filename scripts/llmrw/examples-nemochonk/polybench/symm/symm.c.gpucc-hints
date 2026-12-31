@@ -1,0 +1,84 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite symm.c kernel_symm key=8e9d9828f5b38b728919 kinds=interchange,loop-split fp-reassoc=no attempts=1 guards=1 lines=77 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard symm.c kernel_symm DISJOINT(C, m, A, m) && DISJOINT(C, m, B, m)
+| static
+| void kernel_symm__llmrw_orig(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE beta,
+| 		 DATA_TYPE POLYBENCH_2D(C,M,N,m,n),
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| {
+|   int i, j, k;
+|   DATA_TYPE temp2;
+| 
+| //BLAS PARAMS
+| //SIDE = 'L'
+| //UPLO = 'L'
+| // =>  Form  C := alpha*A*B + beta*C
+| // A is MxM
+| // B is MxN
+| // C is MxN
+| //note that due to Fortran array layout, the code below more closely resembles upper triangular case in BLAS
+| #pragma scop
+|    for (i = 0; i < _PB_M; i++)
+|       for (j = 0; j < _PB_N; j++ )
+|       {
+|         temp2 = 0;
+|         for (k = 0; k < i; k++) {
+|            C[k][j] += alpha*B[i][j] * A[i][k];
+|            temp2 += B[k][j] * A[i][k];
+|         }
+|         C[i][j] = beta * C[i][j] + alpha*B[i][j] * A[i][i] + alpha * temp2;
+|      }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_symm__llmrw_fast(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE beta,
+| 		 DATA_TYPE POLYBENCH_2D(C,M,N,m,n),
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| {
+|   int i, j, k;
+|   DATA_TYPE temp2[N];
+| 
+| //BLAS PARAMS
+| //SIDE = 'L'
+| //UPLO = 'L'
+| // =>  Form  C := alpha*A*B + beta*C
+| // A is MxM
+| // B is MxN
+| // C is MxN
+| //note that due to Fortran array layout, the code below more closely resembles upper triangular case in BLAS
+| #pragma scop
+|    for (i = 0; i < _PB_M; i++)
+|       {
+|         for (j = 0; j < _PB_N; j++)
+|           temp2[j] = 0;
+|         for (k = 0; k < i; k++)
+|           for (j = 0; j < _PB_N; j++)
+|             {
+|               C[k][j] += alpha*B[i][j] * A[i][k];
+|               temp2[j] += B[k][j] * A[i][k];
+|             }
+|         for (j = 0; j < _PB_N; j++)
+|           C[i][j] = beta * C[i][j] + alpha*B[i][j] * A[i][i] + alpha * temp2[j];
+|       }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_symm(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE beta,
+| 		 DATA_TYPE POLYBENCH_2D(C,M,N,m,n),
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| { if ((((unsigned long)(C) + (unsigned long)(m) * sizeof *(C) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(C)) && ((unsigned long)(C) + (unsigned long)(m) * sizeof *(C) <= (unsigned long)(B) || (unsigned long)(B) + (unsigned long)(m) * sizeof *(B) <= (unsigned long)(C)))) { kernel_symm__llmrw_fast(m, n, alpha, beta, C, A, B); return; } kernel_symm__llmrw_orig(m, n, alpha, beta, C, A, B); }
+[unverified]
+fact symm.c kernel_symm +0 needed=yes covered=guard src=predicted # C is disjoint from A and B: the reordered updates cannot alter values read from A or B

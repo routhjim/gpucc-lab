@@ -1,0 +1,75 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite syr2k.c kernel_syr2k key=692b761b0d23b9c80ded kinds=interchange,local-accumulator fp-reassoc=yes attempts=1 guards=1 lines=68 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard syr2k.c kernel_syr2k DISJOINT(C, n, A, n) && DISJOINT(C, n, B, n)
+| static
+| void kernel_syr2k__llmrw_orig(int n, int m,
+| 		  DATA_TYPE alpha,
+| 		  DATA_TYPE beta,
+| 		  DATA_TYPE POLYBENCH_2D(C,N,N,n,n),
+| 		  DATA_TYPE POLYBENCH_2D(A,N,M,n,m),
+| 		  DATA_TYPE POLYBENCH_2D(B,N,M,n,m))
+| {
+|   int i, j, k;
+| 
+| //BLAS PARAMS
+| //UPLO  = 'L'
+| //TRANS = 'N'
+| //A is NxM
+| //B is NxM
+| //C is NxN
+| #pragma scop
+|   for (i = 0; i < _PB_N; i++) {
+|     for (j = 0; j <= i; j++)
+|       C[i][j] *= beta;
+|     for (k = 0; k < _PB_M; k++)
+|       for (j = 0; j <= i; j++)
+| 	{
+| 	  C[i][j] += A[j][k]*alpha*B[i][k] + B[j][k]*alpha*A[i][k];
+| 	}
+|   }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_syr2k__llmrw_fast(int n, int m,
+| 		  DATA_TYPE alpha,
+| 		  DATA_TYPE beta,
+| 		  DATA_TYPE POLYBENCH_2D(C,N,N,n,n),
+| 		  DATA_TYPE POLYBENCH_2D(A,N,M,n,m),
+| 		  DATA_TYPE POLYBENCH_2D(B,N,M,n,m))
+| {
+|   int i, j, k;
+| 
+| //BLAS PARAMS
+| //UPLO  = 'L'
+| //TRANS = 'N'
+| //A is NxM
+| //B is NxM
+| //C is NxN
+| #pragma scop
+|   for (i = 0; i < _PB_N; i++) {
+|     for (j = 0; j <= i; j++)
+|       C[i][j] *= beta;
+|     for (j = 0; j <= i; j++)
+|       {
+| 	DATA_TYPE acc = C[i][j];
+| 	for (k = 0; k < _PB_M; k++)
+| 	  acc += A[j][k]*alpha*B[i][k] + B[j][k]*alpha*A[i][k];
+| 	C[i][j] = acc;
+|       }
+|   }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_syr2k(int n, int m,
+| 		  DATA_TYPE alpha,
+| 		  DATA_TYPE beta,
+| 		  DATA_TYPE POLYBENCH_2D(C,N,N,n,n),
+| 		  DATA_TYPE POLYBENCH_2D(A,N,M,n,m),
+| 		  DATA_TYPE POLYBENCH_2D(B,N,M,n,m))
+| { if ((((unsigned long)(C) + (unsigned long)(n) * sizeof *(C) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(C)) && ((unsigned long)(C) + (unsigned long)(n) * sizeof *(C) <= (unsigned long)(B) || (unsigned long)(B) + (unsigned long)(n) * sizeof *(B) <= (unsigned long)(C)))) { kernel_syr2k__llmrw_fast(n, m, alpha, beta, C, A, B); return; } kernel_syr2k__llmrw_orig(n, m, alpha, beta, C, A, B); }
+[unverified]
+noalias syr2k.c kernel_syr2k +0 needed=yes covered=guard src=predicted # noalias C A, C B: each C[i][j] is held in a local while A and B are read

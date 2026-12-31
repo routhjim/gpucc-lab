@@ -1,0 +1,26 @@
+fn sqlite3RunParser calls=300005
+fn sqlite3ParserInit calls=300005
+fn sqlite3GetToken calls=6300095
+fn sqlite3Parser calls=5400065
+fn sqlite3ParserFinalize calls=300005
+fn sqlite3_free calls=300005
+fn sqlite3DbNNFreeNN calls=300000 conf=0.6
+loop sqlite3RunParser +26 trip=21
+if sqlite3RunParser +13 p=1
+if sqlite3RunParser +29 p=0
+if sqlite3RunParser +34 p=0.2857
+if sqlite3RunParser +37 p=0
+if sqlite3RunParser +42 p=0.5
+if sqlite3RunParser +46 p=0
+if sqlite3RunParser +55 p=0
+if sqlite3RunParser +58 p=0
+if sqlite3RunParser +61 p=0
+if sqlite3RunParser +64 p=1
+if sqlite3RunParser +78 p=0.05556
+if sqlite3RunParser +82 p=0
+if sqlite3RunParser +85 p=0
+if sqlite3RunParser +94 p=0
+if sqlite3RunParser +97 p=0
+if sqlite3RunParser +100 p=0.99998 conf=0.6
+cold analyzeFilterKeyword analyzeOverKeyword analyzeWindowKeyword sqlite3DeleteTable sqlite3DeleteTrigger sqlite3ErrStr sqlite3ErrorMsg sqlite3MPrintf sqlite3_log
+show sqlite3Parser sqlite3GetToken

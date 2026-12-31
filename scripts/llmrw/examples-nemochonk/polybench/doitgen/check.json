@@ -1,0 +1,58 @@
+[
+ {
+  "unit": "polybench/doitgen",
+  "fn": "kernel_doitgen",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "interchange",
+   "loop-split"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    2,
+    1,
+    1
+   ],
+   "after": [
+    3,
+    3,
+    3
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_doitgen__llmrw_fast",
+     "key": "+4",
+     "header": "(p = 0; p < np; p++)",
+     "status": "vec",
+     "why": "loop over p: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "kernel_doitgen__llmrw_fast",
+     "key": "+7",
+     "header": "(p = 0; p < np; p++)",
+     "status": "vec",
+     "why": "loop over p: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 2 overlap test(s)"
+    },
+    {
+     "fn": "kernel_doitgen__llmrw_fast",
+     "key": "+9",
+     "header": "(p = 0; p < np; p++)",
+     "status": "vec",
+     "why": "loop over p: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

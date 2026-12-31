@@ -1,0 +1,3 @@
+fn bi_reverse calls=70
+loop bi_reverse +2 trip=7
+show gen_codes deflate

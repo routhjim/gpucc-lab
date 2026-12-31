@@ -1,0 +1,3 @@
+fn MEM_read64 calls=100000000 conf=0.5
+cold ZDICT_tryMerge ZSTD_compressBlock_doubleFast_dictMatchState_generic ZSTD_compressBlock_doubleFast_extDict_generic
+show ZSTD_compressBlock_doubleFast_noDict_generic ZSTD_count ZSTD_wildcopy ZSTD_decompressSequences

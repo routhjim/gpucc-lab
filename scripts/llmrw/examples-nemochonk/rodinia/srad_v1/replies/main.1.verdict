@@ -1,0 +1,10 @@
+rejected by check: compile
+gcc does not accept the rewritten function:                                                                                                              ^
+      |                                                                                                                                                                                                                                   ;
+......
+  388 | }
+      | ~                                                                                                                                                                                                                                  
+
+fp_reassoc: False
+inputs: []
+fuzz: not run

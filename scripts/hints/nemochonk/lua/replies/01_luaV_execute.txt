@@ -1,0 +1,19 @@
+fn luaV_execute calls=1
+fn LTnum calls=9227464
+fn luaC_step calls=1 conf=0.5
+fn luaD_call calls=2
+fn luaD_poscall calls=3
+fn luaD_precall calls=24157819
+fn luaF_close calls=1
+fn luaF_closeupval calls=1
+fn luaH_getshortstr calls=1
+fn luaH_getstr calls=1
+loop luaV_execute +15 trip=5.05
+loop luaV_execute +71 trip=1
+loop luaV_execute +586 trip=1 conf=0.5
+if luaV_execute +12 p=0
+if luaV_execute +17 p=0
+if luaV_execute +95 p=1
+cold luaV_execute LEnum floatforloop floor forprep lessequalothers lessthanothers luaC_barrier_ luaC_barrierback_ luaD_hookcall luaF_newtbcupval luaG_tracecall luaG_traceexec luaH_get luaH_getint luaH_new
+cold-rest
+show luaD_precall luaD_poscall luaC_step

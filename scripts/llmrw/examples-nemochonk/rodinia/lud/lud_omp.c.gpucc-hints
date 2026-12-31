@@ -1,0 +1,51 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite lud_omp.c lud_diagonal_omp key=fe0a5558f2101b78b304 kinds=interchange fp-reassoc=no attempts=1 guards=1 lines=44 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan
+guard lud_omp.c lud_diagonal_omp size >= BS
+| static void lud_diagonal_omp__llmrw_orig (float* a, int size, int offset)
+| {
+|     int i, j, k;
+|     for (i = 0; i < BS; i++) {
+| 
+|         for (j = i; j < BS; j++) {
+|             for (k = 0; k < i ; k++) {
+|                 AA(i,j) = AA(i,j) - AA(i,k) * AA(k,j);
+|             }
+|         }
+|    
+|         float temp = 1.f/AA(i,i);
+|         for (j = i+1; j < BS; j++) {
+|             for (k = 0; k < i ; k++) {
+|                 AA(j,i) = AA(j,i) - AA(j,k) * AA(k,i);
+|             }
+|             AA(j,i) = AA(j,i)*temp;
+|         }
+|     }
+| 
+| }
+| static void lud_diagonal_omp__llmrw_fast (float* a, int size, int offset)
+| {
+|     int i, j, k;
+|     for (i = 0; i < BS; i++) {
+| 
+|         for (k = 0; k < i; k++) {
+|             for (j = i; j < BS; j++) {
+|                 AA(i,j) = AA(i,j) - AA(i,k) * AA(k,j);
+|             }
+|         }
+|    
+|         float temp = 1.f/AA(i,i);
+|         for (j = i+1; j < BS; j++) {
+|             for (k = 0; k < i ; k++) {
+|                 AA(j,i) = AA(j,i) - AA(j,k) * AA(k,i);
+|             }
+|             AA(j,i) = AA(j,i)*temp;
+|         }
+|     }
+| 
+| }
+| void lud_diagonal_omp (float* a, int size, int offset)
+| { if ((size >= BS)) { lud_diagonal_omp__llmrw_fast(a, size, offset); return; } lud_diagonal_omp__llmrw_orig(a, size, offset); }
+[unverified]
+fact lud_omp.c lud_diagonal_omp +0 needed=yes covered=guard src=predicted # with size >= BS, row-i stores in the interchanged nest cannot alias reads from rows k < i or columns k < i

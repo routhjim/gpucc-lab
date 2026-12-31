@@ -1,0 +1,27 @@
+fn ZSTD_compress_frameChunk calls=60
+fn ERR_isError calls=1920
+fn MEM_writeLE24 calls=1920
+fn ZSTD_blockSplitterEnabled calls=1920
+fn ZSTD_checkDictValidity calls=1920
+fn ZSTD_compressBlock_internal calls=1920
+fn ZSTD_overflowCorrectIfNeeded calls=1920
+fn ZSTD_useTargetCBlockSize calls=1920
+fn ZSTD_window_enforceMaxDist calls=1920
+cold ZSTD_XXH64_update ZSTD_compressBlock_splitBlock ZSTD_compressBlock_targetCBlockSize ZSTD_noCompressBlock _force_has_format_string
+loop ZSTD_compress_frameChunk +8 trip=1
+if ZSTD_compress_frameChunk +9 p=0
+loop ZSTD_compress_frameChunk +11 trip=32
+loop ZSTD_compress_frameChunk +14 trip=1
+if ZSTD_compress_frameChunk +14 p=0
+if ZSTD_compress_frameChunk +16 p=0
+if ZSTD_compress_frameChunk +21 p=0
+if ZSTD_compress_frameChunk +23 p=0
+loop ZSTD_compress_frameChunk +25 trip=1
+if ZSTD_compress_frameChunk +25 p=0
+if ZSTD_compress_frameChunk +28 p=0
+loop ZSTD_compress_frameChunk +36 trip=1
+if ZSTD_compress_frameChunk +36 p=0
+if ZSTD_compress_frameChunk +37 p=0
+loop ZSTD_compress_frameChunk +55 trip=1
+if ZSTD_compress_frameChunk +58 p=1
+show ZSTD_compressBlock_internal ZSTD_overflowCorrectIfNeeded ZSTD_checkDictValidity ZSTD_window_enforceMaxDist

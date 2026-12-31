@@ -1,0 +1,21 @@
+function: ex_half_energy
+verdict: rewrite
+kinds: hoist-bound
+fuzz: n = rnd(0, 64); v = arr(int, 64, -1000, 1000); limit = rnd(-1000, 1000)
+note: n / 2 computed once before the first loop (n does not change in it); the second loop leaves through a break and stays as it is
+code:
+int ex_half_energy(int n, const int *v, int limit)
+{
+  int i, e = 0, first = -1;
+  int half = n / 2;
+
+  for (i = 0; i < half; i++)
+    e += v[i] * v[i];
+  for (i = 0; i < n; i++)
+    if (v[i] > limit)
+      {
+        first = i;
+        break;
+      }
+  return e + first;
+}

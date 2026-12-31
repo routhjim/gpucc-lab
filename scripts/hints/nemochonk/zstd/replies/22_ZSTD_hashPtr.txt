@@ -1,0 +1,4 @@
+fn ZSTD_hashPtr calls=7800 conf=0.7
+cold ZSTD_hash4Ptr ZSTD_hash6Ptr ZSTD_hash7Ptr ZSTD_hash8Ptr
+cold-rest
+show ZSTD_hash5Ptr

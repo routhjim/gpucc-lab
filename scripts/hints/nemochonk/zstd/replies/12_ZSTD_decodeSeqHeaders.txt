@@ -1,0 +1,21 @@
+fn ZSTD_decodeSeqHeaders calls=1920
+fn ERR_isError calls=5760
+fn ZSTD_DCtx_get_bmi2 calls=5760
+fn ZSTD_buildSeqTable calls=5760
+loop ZSTD_decodeSeqHeaders +5 trip=1
+loop ZSTD_decodeSeqHeaders +6 trip=1
+if ZSTD_decodeSeqHeaders +6 p=0
+if ZSTD_decodeSeqHeaders +8 p=0
+if ZSTD_decodeSeqHeaders +19 p=0
+loop ZSTD_decodeSeqHeaders +24 trip=1
+if ZSTD_decodeSeqHeaders +24 p=0
+loop ZSTD_decodeSeqHeaders +25 trip=1
+if ZSTD_decodeSeqHeaders +25 p=0
+loop ZSTD_decodeSeqHeaders +38 trip=1
+if ZSTD_decodeSeqHeaders +38 p=0
+loop ZSTD_decodeSeqHeaders +49 trip=1
+if ZSTD_decodeSeqHeaders +49 p=0
+loop ZSTD_decodeSeqHeaders +60 trip=1
+if ZSTD_decodeSeqHeaders +60 p=0
+cold _force_has_format_string
+show ZSTD_buildSeqTable ZSTD_DCtx_get_bmi2 ERR_isError

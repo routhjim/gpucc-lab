@@ -1,0 +1,13 @@
+fn luaH_resize calls=30 conf=0.5
+fn setlimittosize calls=30
+fn setnodevector calls=30
+fn luaM_realloc_ calls=30
+fn exchangehashpart calls=30
+fn reinsert calls=30
+fn freehash calls=30
+fn luaH_setint calls=4 conf=0.5
+loop luaH_resize +24 trip=0.2 conf=0.5
+if luaH_resize +6 p=0.0
+if luaH_resize +17 p=0.0
+cold luaD_throw
+show rehash lua_createtable init_registry

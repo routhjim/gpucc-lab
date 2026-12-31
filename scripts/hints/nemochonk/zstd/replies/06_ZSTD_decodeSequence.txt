@@ -1,0 +1,15 @@
+fn ZSTD_decodeSequence calls=4000 conf=0.7
+loop ZSTD_decodeSequence +66 trip=1
+if ZSTD_decodeSequence +22 p=0.02 conf=0.6
+if ZSTD_decodeSequence +27 p=0
+if ZSTD_decodeSequence +34 p=0
+if ZSTD_decodeSequence +41 p=0.98 conf=0.6
+if ZSTD_decodeSequence +55 p=0.5
+if ZSTD_decodeSequence +57 p=0
+if ZSTD_decodeSequence +59 p=0
+if ZSTD_decodeSequence +62 p=0.02 conf=0.5
+if ZSTD_decodeSequence +64 p=0
+if ZSTD_decodeSequence +68 p=0.5
+if ZSTD_decodeSequence +71 p=0
+cold ZSTD_decompressSequencesLong_body ZSTD_decompressSequences_bodySplitLitBuffer conf=0.6
+show ZSTD_decompressSequences_body ZSTD_updateFseStateWithDInfo BIT_reloadDStream

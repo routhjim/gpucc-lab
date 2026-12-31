@@ -1,0 +1,68 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite trmm.c kernel_trmm key=fb6671a32b21a6f7d450 kinds=interchange,loop-split fp-reassoc=no attempts=1 guards=1 lines=60 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard trmm.c kernel_trmm DISJOINT(A, M, B, M)
+| static
+| void kernel_trmm__llmrw_orig(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| {
+|   int i, j, k;
+| 
+| //BLAS parameters
+| //SIDE   = 'L'
+| //UPLO   = 'L'
+| //TRANSA = 'T'
+| //DIAG   = 'U'
+| // => Form  B := alpha*A**T*B.
+| // A is MxM
+| // B is MxN
+| #pragma scop
+|   for (i = 0; i < _PB_M; i++)
+|      for (j = 0; j < _PB_N; j++) {
+|         for (k = i+1; k < _PB_M; k++)
+|            B[i][j] += A[k][i] * B[k][j];
+|         B[i][j] = alpha * B[i][j];
+|      }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_trmm__llmrw_fast(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| {
+|   int i, j, k;
+| 
+| //BLAS parameters
+| //SIDE   = 'L'
+| //UPLO   = 'L'
+| //TRANSA = 'T'
+| //DIAG   = 'U'
+| // => Form  B := alpha*A**T*B.
+| // A is MxM
+| // B is MxN
+| #pragma scop
+|   for (i = 0; i < _PB_M; i++)
+|     {
+|       for (k = i+1; k < _PB_M; k++)
+|         for (j = 0; j < _PB_N; j++)
+|            B[i][j] += A[k][i] * B[k][j];
+|       for (j = 0; j < _PB_N; j++)
+|         B[i][j] = alpha * B[i][j];
+|     }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_trmm(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| { if ((((unsigned long)(A) + (unsigned long)(M) * sizeof *(A) <= (unsigned long)(B) || (unsigned long)(B) + (unsigned long)(M) * sizeof *(B) <= (unsigned long)(A)))) { kernel_trmm__llmrw_fast(m, n, alpha, A, B); return; } kernel_trmm__llmrw_orig(m, n, alpha, A, B); }
+[unverified]
+noalias trmm.c kernel_trmm +0 needed=yes covered=guard src=predicted # noalias A B: interchanging j and k changes when A is read relative to stores to B
+fact trmm.c kernel_trmm +0 needed=no covered=none src=predicted # B[i][*] and B[k][*] are distinct rows because k > i, and different columns j are independent

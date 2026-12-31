@@ -1,0 +1,32 @@
+function: kernel_mvt
+verdict: rewrite
+kinds: local-accumulator
+guard: DISJOINT(x1, n, A, n) && DISJOINT(x1, n, y_1, n)
+fact: x1[i] is held in a local while A and y_1 are read | needed: yes | covered: guard
+fuzz: n = rnd(0, N); x1 = arr(DATA_TYPE, N); x2 = arr(DATA_TYPE, N); y_1 = arr(DATA_TYPE, N); y_2 = arr(DATA_TYPE, N); A = arr(DATA_TYPE, N * N)
+note: the first inner loop accumulates into a local and stores x1[i] afterward; the second nest is unchanged
+code:
+static
+void kernel_mvt(int n,
+		DATA_TYPE POLYBENCH_1D(x1,N,n),
+		DATA_TYPE POLYBENCH_1D(x2,N,n),
+		DATA_TYPE POLYBENCH_1D(y_1,N,n),
+		DATA_TYPE POLYBENCH_1D(y_2,N,n),
+		DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+{
+  int i, j;
+
+#pragma scop
+  for (i = 0; i < _PB_N; i++)
+    {
+      DATA_TYPE acc = x1[i];
+      for (j = 0; j < _PB_N; j++)
+        acc += A[i][j] * y_1[j];
+      x1[i] = acc;
+    }
+  for (i = 0; i < _PB_N; i++)
+    for (j = 0; j < _PB_N; j++)
+      x2[i] = x2[i] + A[j][i] * y_2[j];
+#pragma endscop
+
+}

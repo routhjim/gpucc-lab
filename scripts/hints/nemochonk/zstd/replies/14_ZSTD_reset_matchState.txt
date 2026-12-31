@@ -1,0 +1,30 @@
+fn ZSTD_reset_matchState calls=60
+fn ZSTD_resetCCtx_internal calls=60
+fn ZSTD_allocateChainTable calls=60
+fn ZSTD_window_init calls=60 conf=0.7
+fn ZSTD_cwksp_mark_tables_dirty calls=60 conf=0.7
+fn ZSTD_invalidateMatchState calls=60
+fn ZSTD_cwksp_clear_tables calls=60
+fn ZSTD_cwksp_reserve_table calls=180
+fn ZSTD_cwksp_reserve_failed calls=120
+fn ZSTD_cwksp_clean_tables calls=60
+fn ZSTD_rowMatchFinderUsed calls=60 conf=0.9
+fn ZSTD_cwksp_reserve_aligned_init_once calls=60 conf=0.9
+fn ZSTD_advanceHashSalt calls=60 conf=0.9
+fn ZSTD_cwksp_reserve_aligned calls=60 conf=0.5
+cold ZSTD_initCDict_internal _force_has_format_string
+loop ZSTD_reset_matchState +8 trip=1
+loop ZSTD_reset_matchState +19 trip=1
+loop ZSTD_reset_matchState +23 trip=1
+loop ZSTD_reset_matchState +25 trip=1
+loop ZSTD_reset_matchState +55 trip=1
+if ZSTD_reset_matchState +10 p=1 conf=0.7
+if ZSTD_reset_matchState +23 p=0
+if ZSTD_reset_matchState +23.1 p=0
+if ZSTD_reset_matchState +26 p=1
+if ZSTD_reset_matchState +29 p=1 conf=0.9
+if ZSTD_reset_matchState +31 p=1
+if ZSTD_reset_matchState +45 p=0
+if ZSTD_reset_matchState +55 p=0
+if ZSTD_reset_matchState +55.1 p=0
+show ZSTD_reset_matchState ZSTD_resetCCtx_internal ZSTD_cwksp_reserve_table ZSTD_cwksp_reserve_aligned_init_once ZSTD_cwksp_clear_tables

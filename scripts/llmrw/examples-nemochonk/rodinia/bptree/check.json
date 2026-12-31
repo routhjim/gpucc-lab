@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/bptree",
+  "fn": "kernel_cpu",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "both innermost loops use indirect subscripts into arrays of structs and conditional member accesses/stores, which have no accepted rewrite without changing the caller-visible data layout"
+ }
+]

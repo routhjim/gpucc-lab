@@ -1,0 +1,6 @@
+fn gen_codes calls=3 conf=0.7
+fn bi_reverse calls=71 conf=0.5
+loop gen_codes +5 trip=15
+loop gen_codes +11 trip=101 conf=0.6
+if gen_codes +13 p=0.77 conf=0.6
+show build_tree bi_reverse

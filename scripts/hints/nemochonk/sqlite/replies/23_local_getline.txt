@@ -1,0 +1,13 @@
+fn local_getline calls=300006
+fn fgets calls=300006
+fn free calls=1
+fn realloc calls=1
+fn shell_check_oom calls=1
+loop local_getline +3 trip=1
+loop local_getline +17 trip=46.1
+if local_getline +4 p=0.0000033
+if local_getline +9 p=0.0000033
+if local_getline +10 p=1
+if local_getline +18 p=1
+if local_getline +20 p=0
+show one_input_line

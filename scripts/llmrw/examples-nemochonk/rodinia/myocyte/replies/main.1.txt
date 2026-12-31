@@ -1,0 +1,3 @@
+function: main
+verdict: none
+note: The rejected innermost loops either use pointer-to-pointer array shapes or perform calls per iteration (malloc, read, solver, free); none can be given an accepted form without changing the function.

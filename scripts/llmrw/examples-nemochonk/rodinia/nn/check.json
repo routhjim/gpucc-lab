@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/nn",
+  "fn": "main",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "every rejected innermost loop accesses struct members or contains per-element calls/other unsupported statements, so none can be given an accepted form without changing the program's behavior."
+ }
+]

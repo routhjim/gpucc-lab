@@ -1,0 +1,4 @@
+fn ecp_precompute_comb calls=0
+cold ecp_precompute_comb ecp_mul_comb ecp_add_mixed ecp_double_jac ecp_normalize_jac_many mbedtls_ecp_copy
+cold-rest
+show mbedtls_sha256_ret mbedtls_sha256_update_ret mbedtls_sha256_process

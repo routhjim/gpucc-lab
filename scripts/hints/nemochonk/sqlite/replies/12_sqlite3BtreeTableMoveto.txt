@@ -1,0 +1,14 @@
+fn sqlite3BtreeTableMoveto calls=300000 conf=0.9
+loop sqlite3BtreeTableMoveto +47 trip=3 conf=0.8
+loop sqlite3BtreeTableMoveto +58 trip=6 conf=0.7
+loop sqlite3BtreeTableMoveto +62 trip=0 conf=0.9
+if sqlite3BtreeTableMoveto +7 p=0 conf=0.8
+if sqlite3BtreeTableMoveto +33 p=0
+if sqlite3BtreeTableMoveto +61 p=0.4 conf=0.7
+if sqlite3BtreeTableMoveto +69 p=1 conf=0.8
+if sqlite3BtreeTableMoveto +71 p=0.16 conf=0.7
+if sqlite3BtreeTableMoveto +72 p=0 conf=0.8
+if sqlite3BtreeTableMoveto +94 p=0.35 conf=0.7
+if sqlite3BtreeTableMoveto +102 p=1 conf=0.8
+if sqlite3BtreeTableMoveto +109 p=0
+cold sqlite3CorruptError

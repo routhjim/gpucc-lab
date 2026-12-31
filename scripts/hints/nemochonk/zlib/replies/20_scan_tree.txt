@@ -1,0 +1,6 @@
+fn scan_tree calls=3
+loop scan_tree +10 trip=106 conf=0.7
+if scan_tree +8 p=0.67
+if scan_tree +12 p=0.85 conf=0.4
+cold deflate_fast deflate_stored
+show build_bl_tree build_tree deflate_slow

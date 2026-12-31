@@ -1,0 +1,3 @@
+function: main
+verdict: none
+note: every rejected innermost loop stores to members of the private array of structs, which has no accepted loop form; the remaining rejected loop is outer and needs no rewrite

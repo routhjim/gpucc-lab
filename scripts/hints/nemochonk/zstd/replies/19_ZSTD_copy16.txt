@@ -1,0 +1,5 @@
+fn ZSTD_copy16 calls=16000000 conf=0.65
+cold ZSTD_execSequenceSplitLitBuffer conf=0.7
+show ZSTD_wildcopy ZSTD_execSequence ZSTD_storeSeq
+noalias ZSTD_copy16 +2 a=src b=copy16_buf
+noalias ZSTD_copy16 +3 a=dst b=copy16_buf

@@ -1,0 +1,14 @@
+fn sqlite3VdbeMakeReady calls=300005
+fn sqlite3FinishCoding calls=300005
+fn allocSpace calls=1200020 conf=0.7
+fn initMemArray calls=600010
+fn memset calls=300005
+fn resolveP2Values calls=300005
+fn sqlite3VdbeRewind calls=300005
+if sqlite3VdbeMakeReady +22 p=0
+if sqlite3VdbeMakeReady +31 p=0
+if sqlite3VdbeMakeReady +42 p=0 conf=0.6
+if sqlite3VdbeMakeReady +52 p=0
+cold sqlite3_blob_open sqlite3DbMallocRawNN
+show sqlite3FinishCoding allocSpace initMemArray sqlite3VdbeRewind
+cold-rest

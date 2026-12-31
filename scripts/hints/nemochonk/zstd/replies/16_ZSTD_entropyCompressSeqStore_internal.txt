@@ -1,0 +1,20 @@
+fn ZSTD_entropyCompressSeqStore_internal calls=1920
+fn ERR_isError calls=5760
+fn ZSTD_compressLiterals calls=1920
+fn ZSTD_buildSequencesStatistics calls=1920
+fn ZSTD_encodeSequences calls=1920
+fn ZSTD_literalsCompressionIsDisabled calls=1920
+loop ZSTD_entropyCompressSeqStore_internal +18 trip=1
+loop ZSTD_entropyCompressSeqStore_internal +34 trip=1
+loop ZSTD_entropyCompressSeqStore_internal +38 trip=1
+loop ZSTD_entropyCompressSeqStore_internal +86 trip=1
+if ZSTD_entropyCompressSeqStore_internal +24 p=0.03 conf=0.5
+if ZSTD_entropyCompressSeqStore_internal +34 p=0
+if ZSTD_entropyCompressSeqStore_internal +38 p=0
+if ZSTD_entropyCompressSeqStore_internal +40 p=1
+if ZSTD_entropyCompressSeqStore_internal +52 p=0
+if ZSTD_entropyCompressSeqStore_internal +63 p=0
+if ZSTD_entropyCompressSeqStore_internal +76 p=0
+if ZSTD_entropyCompressSeqStore_internal +79 p=0
+cold MEM_writeLE16 __builtin_memcpy _force_has_format_string
+show ZSTD_encodeSequences ZSTD_buildSequencesStatistics ZSTD_compressLiterals

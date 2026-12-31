@@ -1,0 +1,6 @@
+accepted
+before: [5, 0, 1]
+after: [5, 0, 2]
+fp_reassoc: True
+inputs: ['own: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)', 'one-frame: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)', 'three-frames: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)']
+fuzz: not run

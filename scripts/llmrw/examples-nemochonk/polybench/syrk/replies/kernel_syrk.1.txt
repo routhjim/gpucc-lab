@@ -1,0 +1,38 @@
+function: kernel_syrk
+verdict: rewrite
+kinds: interchange, local-accumulator
+guard: n >= 1 && m >= 1 && DISJOINT(C, n, A, n)
+fact: min-trip n >= 1 && m >= 1: the rewritten loops run at least once | needed: yes | covered: guard
+fact: noalias C A: C[i][j] is held in a local while A is read | needed: yes | covered: guard
+fuzz: n = rnd(0, N); m = rnd(0, M); alpha = frnd; beta = frnd; C = arr(DATA_TYPE, N * N); A = arr(DATA_TYPE, N * M)
+note: interchanged j and k and accumulated each C[i][j] in a local; every element keeps the same ascending k order
+code:
+static
+void kernel_syrk(int n, int m,
+		 DATA_TYPE alpha,
+		 DATA_TYPE beta,
+		 DATA_TYPE POLYBENCH_2D(C,N,N,n,n),
+		 DATA_TYPE POLYBENCH_2D(A,N,M,n,m))
+{
+  int i, j, k;
+
+//BLAS PARAMS
+//TRANS = 'N'
+//UPLO  = 'L'
+// =>  Form  C := alpha*A*A**T + beta*C.
+//A is NxM
+//C is NxN
+#pragma scop
+  for (i = 0; i < _PB_N; i++) {
+    for (j = 0; j <= i; j++)
+      C[i][j] *= beta;
+    for (j = 0; j <= i; j++) {
+      DATA_TYPE acc = C[i][j];
+      for (k = 0; k < _PB_M; k++)
+        acc += alpha * A[i][k] * A[j][k];
+      C[i][j] = acc;
+    }
+  }
+#pragma endscop
+
+}
