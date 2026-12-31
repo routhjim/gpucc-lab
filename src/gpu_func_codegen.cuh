@@ -13,6 +13,8 @@
 
 static constexpr uint32_t FC_MAX_LOCALS   = 2048;
 static constexpr uint32_t FC_MAX_SCOPES   = 64;
+static constexpr uint32_t FC_ASM_TPL_CAP  = 16384;   // longer inline-asm statements are refused (TUD_ASM_LONG)
+static constexpr uint32_t FC_ASM_INST_CAP = 32768;
 static constexpr uint32_t FC_MAX_BREAKS   = 1024;
 static constexpr uint32_t FC_MAX_CONTS    = 512;
 static constexpr uint32_t FC_MAX_CASES    = 1024;
@@ -20,6 +22,7 @@ static constexpr uint32_t FC_MAX_SWITCHES = 32;
 static constexpr uint32_t FC_MAX_LOOPS    = 64;
 static constexpr uint32_t FC_MAX_LABELS   = 512;
 static constexpr uint32_t FC_MAX_GOTOS    = 1024;
+static constexpr uint32_t FC_MAX_ALABELS  = 384;    // labels of one function whose address is taken (&&label)
 static constexpr uint32_t FC_MAX_RETS     = 512;
 
 struct SwitchCaseRec {
@@ -145,8 +148,9 @@ struct FuncScratch {
     uint32_t          ret_patches[FC_MAX_RETS];
     uint32_t          if_end_jmps[512];
     ConstMemoEntry    const_memo[256];
-    char              asm_tpl[4096];
-    char              asm_inst[8192];
+    FnALabel          alabels[FC_MAX_ALABELS];
+    char              asm_tpl[FC_ASM_TPL_CAP];    // one inline-asm template, decoded
+    char              asm_inst[FC_ASM_INST_CAP];  // the same with its operands substituted
     DeclScratch       dscr;
     FuncProf          prof_buf;
 };
@@ -256,6 +260,7 @@ struct ParFuncDesc {
     uint32_t snap_num_locals;
     uint32_t snap_num_ltypedefs;
     uint32_t snap_local_tags;     // DeclScratchHdr::func_local_tags of the skeleton
+    uint32_t fn_tok_start, fn_tok_end;   // tokens of the whole function body
     uint32_t snap_scope_depth;
     uint32_t snap_num_const_locals;
     int32_t  snap_branch_depth;
@@ -311,6 +316,11 @@ struct FuncCompilerT {
     uint32_t     loop_depth;
     uint32_t     num_labels;
     uint32_t     num_gotos;
+    uint32_t     num_alabels;      // computed goto: see scan_addr_labels / gen_computed_goto
+    uint32_t     cg_entries;       // table entries emitted so far for `goto *` statements
+    uint32_t     cg_shared_head;   // newest `goto *` that jumps to the function's one shared dispatcher (they are
+                                   // chained through their target fields until it exists), UINT32_MAX: none
+    uint32_t     fn_tok_start, fn_tok_end;   // tokens of the whole function body (also in a part compiled on its own)
     uint32_t     num_rets;
     uint32_t     static_seq;
     uint32_t     asm_seq;
@@ -2659,6 +2669,23 @@ struct FuncCompilerT {
         else if (nl >= 11 && dev_streq_cstr(nm, 10, "__builtin_")) tu_diag(*env, TUD_BUILTIN);
     }
 
+    // `__builtin_<name>` where <name> is a C library function that gpucc has no special code for is a
+    // call of that function (gcc does the same when it does not expand the builtin). `nm` is the part
+    // after `__builtin_`. Returns the type of the result (a TID_*), or UINT32_MAX if the name is not one of these.
+    __device__ __noinline__ uint32_t builtin_lib_result(const char* nm, uint32_t nl) const {
+        auto is = [&](const char* s) -> bool { return dev_streq_cstr(nm, nl, s); };
+        if (is("abort") || is("exit") || is("_exit") || is("_Exit") || is("free")) return TID_VOID;
+        if (is("printf") || is("fprintf") || is("sprintf") || is("snprintf") || is("vprintf") || is("vfprintf") ||
+            is("vsprintf") || is("vsnprintf") || is("puts") || is("putchar") || is("fputs") || is("fputc") ||
+            is("memcmp") || is("strcmp") || is("strncmp") || is("abs") || is("scanf") || is("sscanf")) return TID_I32;
+        if (is("memcpy") || is("memmove") || is("memset") || is("memchr") || is("strcpy") || is("strncpy") ||
+            is("strcat") || is("strncat") || is("strchr") || is("strrchr") || is("strstr") || is("stpcpy") ||
+            is("malloc") || is("calloc") || is("realloc")) return TID_VOIDPTR;
+        if (is("strlen") || is("fwrite") || is("strspn") || is("strcspn")) return TID_U64;
+        if (is("labs") || is("llabs")) return TID_I64;
+        return UINT32_MAX;
+    }
+
     __device__ __noinline__ ExprVal gen_call(uint32_t fn_tid, int32_t direct_sym, int depth) {
         // Skip calls to empty `[static inline] void foo(...) {}` (`is_inline_asm == 3`) when args have no side effects!
         // Prevents references to undefined linker symbols like `__retpoline_sites` / `__cfi_sites` passed to disabled stubs!
@@ -2690,6 +2717,20 @@ struct FuncCompilerT {
                     return {TID_VOID, false, 0, 0};
                 }
             }
+        }
+        // alloca() under its plain name (<alloca.h> maps it to the builtin only when __GNUC__ is defined).
+        if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms && cur.kind() == TK_LPAREN &&
+            !env->syms[direct_sym].is_defined && env->syms[direct_sym].name_len == 6u &&
+            env->syms[direct_sym].name_hash == fc_cexpr_hash("alloca")) {
+            cur.pos++;
+            ExprVal szv = gen_assign(depth + 1);
+            cur.match(TK_RPAREN);
+            emit_cast(ty_decay(*env, szv.type_id), TID_U64);
+            a.add_ri64(RAX, 15);
+            a.and_ri64(RAX, -16);
+            a.sub_rr64(RSP, RAX);
+            a.mov_rr64(RAX, RSP);
+            return {TID_VOIDPTR, false, 0, 0};
         }
         // Hosted builds: the library memcpy / memmove / memset with a small constant size become plain moves.
         if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms && !(env->compile_flags & CF_KERNEL_MODEL) &&
@@ -3402,6 +3443,25 @@ struct FuncCompilerT {
 
             // Implicit external function call (C89/legacy compatibility)
             if (cur.kind() == TK_LPAREN) {
+                // `__builtin_abort()` and the like: the library function of that name (hosted or kernel alike).
+                if (nl > 10u && dev_streq_cstr(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], 10, "__builtin_")) {
+                    const char* ln = cur.ts->d_src + cur.ts->d_off[cur.pos - 1] + 10u;
+                    const uint32_t ll = nl - 10u;
+                    const uint32_t rt = builtin_lib_result(ln, ll);
+                    if (rt != UINT32_MAX) {
+                        const uint64_t lh = fnv1a_hash(ln, ll);
+                        int32_t lsid = tu_find_sym(*env, cur.ts->d_src, env->sym_hash, lh, ln, ll);
+                        if (lsid < 0 || env->syms[lsid].kind != SYM_FUNC) {
+                            SymRec lr{};
+                            lr.name_hash = lh; lr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1] + 10u); lr.name_len = ll;
+                            TypeRec lt{}; lt.kind = TY_FUNC; lt.base = rt; lt.is_complete = 1; lt.size = 8; lt.align = 8;
+                            lr.type_id = tu_alloc_type(*env, lt);
+                            lr.kind = SYM_FUNC; lr.linkage = LINK_EXTERN; lr.section = SEC_UNDEF;
+                            lsid = tu_add_sym(*env, env->sym_hash, lr);
+                        }
+                        return gen_call(env->syms[lsid].type_id, lsid, depth + 1);
+                    }
+                }
                 diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;
@@ -4356,6 +4416,13 @@ struct FuncCompilerT {
         if (depth > 128) return {TID_I32, false, 0, 0};
         uint8_t k = cur.kind();
         if (k == TK_EXTENSION) { cur.pos++; return gen_unary(depth + 1); }
+        if (k == TK_LAND && cur.kind(1) == TK_IDENT) {   // `&&label` (GNU C): see gen_computed_goto
+            const uint32_t li = dscr_label_index(cur, cur.tok_val(1), cur.tok_len(1));
+            if (!li) tu_diag(*env, TUD_COMPUTED_GOTO);
+            cur.pos += 2;
+            a.mov_ri64(RAX, (uint64_t)li);
+            return {TID_VOIDPTR, false, 0, 0};
+        }
 
         // Cast `(Type)unary` vs compound literal `(Type){...}` vs grouped expr `(expr)`
         if (k == TK_LPAREN) {
@@ -6508,8 +6575,10 @@ struct FuncCompilerT {
             } else if (t.kind == TY_STRUCT || t.kind == TY_UNION) {
                 uint32_t fidx = 0;
                 while (cur.pos < cur.end && cur.kind() != TK_RBRACE) {
-                    if (cur.kind() == TK_DOT) {
-                        cur.pos++;
+                    // `field: value` is the old GNU spelling of `.field = value`.
+                    const bool old_desig = (cur.kind() == TK_IDENT && cur.kind(1) == TK_COLON);
+                    if (cur.kind() == TK_DOT || old_desig) {
+                        if (!old_desig) cur.pos++;
                         FieldRec df{}; uint32_t dex = 0;
                         bool found_f = false, direct_f = false;
                         if (cur.kind() == TK_IDENT) {
@@ -6547,7 +6616,7 @@ struct FuncCompilerT {
                                     }
                                 }
                             }
-                            cur.match(TK_ASSIGN);
+                            if (!cur.match(TK_ASSIGN) && old_desig) cur.match(TK_COLON);
                             if (found_f) {
                                 if (bw > 0) {
                                     ExprVal ev = gen_assign(depth + 1);
@@ -6564,8 +6633,11 @@ struct FuncCompilerT {
                             if (!cur.match(TK_COMMA)) break;
                             continue;
                         }
-                        cur.match(TK_ASSIGN);
+                        if (!cur.match(TK_ASSIGN) && old_desig) cur.match(TK_COLON);
                     }
+                    // an unnamed bit-field (`int : 4;`) takes no initialiser
+                    while (fidx < t.members_count && env->fields[t.members_start + fidx].name_len == 0u &&
+                           env->fields[t.members_start + fidx].bit_width > 0) fidx++;
                     if (fidx < t.members_count) {
                         const FieldRec& f = env->fields[t.members_start + fidx];
                         if (f.bit_width > 0) {
@@ -6593,6 +6665,55 @@ struct FuncCompilerT {
             cur.match(TK_RBRACE);
             while (clit_parens > 0 && cur.match(TK_RPAREN)) clit_parens--;
             return;
+        }
+
+        // Brace elision (see emit_global_init): inside a braced list (zero_done), an array without braces of
+        // its own, or a struct whose initialiser starts with a literal (an expression of the struct's
+        // type initialises it as a whole, and no literal has a struct type), takes the list's next
+        // initialisers one per element.
+        if (zero_done && (t.kind == TY_ARRAY || t.kind == TY_STRUCT || t.kind == TY_UNION)) {
+            const uint8_t k0 = cur.kind();
+            const bool lit = (k0 == TK_INT || k0 == TK_FLOAT || k0 == TK_CHAR || k0 == TK_STR ||
+                              ((k0 == TK_MINUS || k0 == TK_PLUS) && (cur.kind(1) == TK_INT || cur.kind(1) == TK_FLOAT)));
+            const bool char_arr_str = (t.kind == TY_ARRAY && k0 == TK_STR &&
+                                       (env->types[t.base].kind == TY_I8 || env->types[t.base].kind == TY_U8));
+            if (!char_arr_str && (t.kind == TY_ARRAY || lit)) {
+                auto next_elem = [&]() -> bool {
+                    if (cur.kind() != TK_COMMA) return false;
+                    const uint8_t nk = cur.kind(1);
+                    if (nk == TK_RBRACE || nk == TK_DOT || nk == TK_LBRACK || nk == TK_EOF) return false;
+                    cur.pos++;
+                    return true;
+                };
+                if (t.kind == TY_ARRAY) {
+                    const uint32_t esz = env->types[t.base].size;
+                    for (uint32_t i = 0; i < t.array_len && esz != 0u; i++) {
+                        if (i > 0u && !next_elem()) return;
+                        const uint32_t before = cur.pos;
+                        gen_local_init(t.base, base_rbp_off + (int32_t)(i * esz), true, depth + 1);
+                        if (cur.pos == before) return;
+                    }
+                } else {
+                    bool first = true;
+                    for (uint32_t k = 0; k < t.members_count; k++) {
+                        const FieldRec f = env->fields[t.members_start + k];
+                        if (f.name_len == 0u && f.bit_width > 0) continue;
+                        if (!first && !next_elem()) return;
+                        first = false;
+                        const uint32_t before = cur.pos;
+                        if (f.bit_width > 0) {
+                            ExprVal bv = gen_assign(depth + 1);
+                            emit_cast(ty_decay(*env, bv.type_id), f.type_id);
+                            a.lea(RCX, RBP, base_rbp_off + (int32_t)f.offset, env->types[f.type_id].size ? env->types[f.type_id].size : 8);
+                            emit_bitfield_store(f.type_id, RCX, f.bit_offset, f.bit_width);
+                        } else {
+                            gen_local_init(f.type_id, base_rbp_off + (int32_t)f.offset, true, depth + 1);
+                        }
+                        if (cur.pos == before || t.kind == TY_UNION) return;
+                    }
+                }
+                return;
+            }
         }
 
         // Scalar or struct copy initialization
@@ -7277,6 +7398,104 @@ struct FuncCompilerT {
         cur.match(TK_SEMI);
     }
 
+
+    // ---- Computed goto (GNU C labels as values) ----
+    // The value of `&&label` is not a code address but the label's 1-based number among the labels of
+    // this function whose address is taken (0, a null pointer, is no label). `goto *e` evaluates e and
+    // dispatches on that number through a jump table in the code (IR_JTAB, as a dense switch does), or
+    // through a chain of compares in kernel builds, which have no jump tables. So label values need no
+    // relocations, tables of them (`static void *t[] = { &&a, &&b }`) are plain data, differences of two
+    // labels and sums of a label and such a difference work, and every pass that walks the control flow
+    // sees each address-taken label as a successor of each `goto *`, because the table entries are
+    // ordinary branches. What it does not give: a value that is meaningful outside the function
+    // (printing it, comparing it with a code address) - nothing GNU C promises either.
+    //
+    // The list is built from the tokens of the whole body before any code is generated, so that every
+    // thread compiling a part of the function numbers the labels alike.
+    __device__ __noinline__ void scan_addr_labels(uint32_t s, uint32_t e) {
+        num_alabels = 0; cg_entries = 0; cg_shared_head = UINT32_MAX;
+        sc->dscr.fn_alabels = sc->alabels; sc->dscr.fn_num_alabels = 0;
+        for (uint32_t p = s; p + 1u < e; p++) {
+            if (__ldg(cur.kinds + p) != TK_LAND || __ldg(cur.kinds + p + 1u) != TK_IDENT) continue;
+            // `x && y` is the binary operator: the token before a unary `&&` cannot end an operand.
+            const uint8_t pk = (p > s) ? __ldg(cur.kinds + p - 1u) : (uint8_t)TK_LBRACE;
+            if (pk == TK_IDENT || pk == TK_INT || pk == TK_CHAR || pk == TK_STR || pk == TK_FLOAT || pk == TK_RBRACK) continue;
+            const uint64_t h = __ldg(cur.vals + p + 1u); const uint32_t l = __ldg(cur.lens + p + 1u);
+            if (pk == TK_RPAREN) {
+                // `(void *)&&lab` or `(a) && lab`: a label only if the function defines `lab:` somewhere.
+                bool def = false;
+                for (uint32_t q = s; q + 1u < e && !def; q++)
+                    def = (__ldg(cur.kinds + q) == TK_IDENT && __ldg(cur.kinds + q + 1u) == TK_COLON &&
+                           __ldg(cur.vals + q) == h && __ldg(cur.lens + q) == l);
+                if (!def) continue;
+            }
+            bool seen = false;
+            for (uint32_t i = 0; i < num_alabels && !seen; i++) seen = (sc->alabels[i].hash == h && sc->alabels[i].len == l);
+            if (seen) continue;
+            if (num_alabels >= FC_MAX_ALABELS) { tu_diag(*env, TUD_COMPUTED_GOTO); break; }
+            sc->alabels[num_alabels++] = {h, tag_cur_off(__ldg(cur.offs + p + 1u)), l};
+        }
+        sc->dscr.fn_num_alabels = num_alabels;
+    }
+
+    // The dispatch itself: label number in RAX. Entry k of the table is patched to label k when the
+    // function's gotos are resolved (until then it is an unresolved goto like any other, which is what
+    // the parallel compilation of a split function looks for); a number that is no label (0, or
+    // anything out of range) traps.
+    __device__ __noinline__ void emit_label_dispatch() {
+        const uint32_t n = num_alabels;
+        if (num_gotos + n > FC_MAX_GOTOS) { tu_diag(*env, TUD_COMPUTED_GOTO); return; }
+        cg_entries += n + 6u;
+#ifdef GPUCC_ARCH_D_ONLY
+        if (!(env->compile_flags & CF_KERNEL_MODEL)) {
+            a.cmp_ri64(RAX, (int32_t)n);
+            const uint32_t ja = a.jcc_rel32(CC_A);
+            a.jtab(RAX, RCX);
+            const uint32_t trap = a.pos + n + 2u;      // behind the n + 1 entries and the closing jump
+            a.patch_branch(a.jtab_ent(0u), trap);
+            for (uint32_t k = 0; k < n; k++) {
+                const uint32_t e = a.jtab_ent(k + 1u);
+                sc->gotos[num_gotos++] = {sc->alabels[k].hash, sc->alabels[k].off, sc->alabels[k].len, e, cur_inline_id};
+            }
+            a.patch_branch(a.jmp_rel32(), trap);        // never taken; ends the table for the control-flow passes
+            a.patch_branch(ja, trap);
+            a.ud2();
+            return;
+        }
+#endif
+        for (uint32_t k = 0; k < n; k++) {
+            a.cmp_ri64(RAX, (int32_t)(k + 1u));
+            const uint32_t je = a.jcc_rel32(CC_E);
+            sc->gotos[num_gotos++] = {sc->alabels[k].hash, sc->alabels[k].off, sc->alabels[k].len, je, cur_inline_id};
+        }
+        a.ud2();
+    }
+
+    // `goto *expr;` with the cursor behind the `*`.
+    __device__ __noinline__ void gen_computed_goto(int depth) {
+        gen_expr(depth + 1);
+        // Any address-taken label may be the target, also one behind us whose block has ended: the frame
+        // markers (see label_back_unsafe) are off for this function.
+        a.frame_kill(0, 1);
+        const uint32_t n = num_alabels;
+        const uint32_t body = fn_tok_end - fn_tok_start;
+        // A table at the jump itself (one indirect branch per `goto *`, as interpreters want) while the
+        // function's goto list and IR budget have room; after that the jumps share one dispatcher at the
+        // end of the function. A part compiled on its own (par_in_chunk) cannot reach that one.
+        const bool room = num_gotos + 2u * n + 16u <= FC_MAX_GOTOS && cg_entries + n + 6u <= body + 64u;
+#ifdef GPUCC_ARCH_D_ONLY
+        if (par_in_chunk && !room) { par_chunk_abort = true; return; }
+#endif
+        if (room) { emit_label_dispatch(); return; }
+#ifdef GPUCC_ARCH_D_ONLY
+        const uint32_t j = a.jmp_rel32();
+        a.patch_branch(j, cg_shared_head);
+        cg_shared_head = j;
+#else
+        tu_diag(*env, TUD_COMPUTED_GOTO);   // (the other back ends have no shared dispatcher)
+#endif
+    }
+
     // ---- Full GNU Extended Inline Assembly (`asm` / `asm volatile` / `asm goto`) ----
     __device__ __noinline__ void gen_inline_asm(int depth) {
         if constexpr (!ENABLE_INLINE_ASM) {
@@ -7315,6 +7534,7 @@ struct FuncCompilerT {
                 while (i < e) {
                     int ch = (s[i] == '\\') ? (i++, decode_escape_char(s, i, e)) : (unsigned char)s[i++];
                     if (w + 1 < cap) dst[w++] = (char)ch;
+                    else if (cap >= FC_ASM_TPL_CAP - 1u) tu_diag(*env, TUD_ASM_LONG);   // never assemble a cut template
                 }
                 cur.pos++;
             }
@@ -7325,7 +7545,7 @@ struct FuncCompilerT {
         // 1. Decode template string (also record token span so Pass 7 re-decodes after nested-asm operands!)
         char* tpl = sc->asm_tpl;
         uint32_t tpl_tok_s = cur.pos;
-        uint32_t tpl_len = decode_strs(tpl, 4095);
+        uint32_t tpl_len = decode_strs(tpl, FC_ASM_TPL_CAP - 1u);
         uint32_t tpl_tok_e = cur.pos;
 
         // Fast path: empty barrier `asm volatile("" ::: "memory")` or `OPTIMIZER_HIDE_VAR`
@@ -7855,7 +8075,7 @@ struct FuncCompilerT {
         // 7. Re-decode template (Pass 4 nested `asm` operands may have reused sc->asm_tpl!) and instantiate -> env.asm_text!
         cur.pos = tpl_tok_s;
         cur.end = tpl_tok_e;
-        tpl_len = decode_strs(tpl, 4095);
+        tpl_len = decode_strs(tpl, FC_ASM_TPL_CAP - 1u);
         for (int i = 0; i < n_ops; i++) {
             if ((ops[i].kind == 2 || ops[i].kind == 4) && ops[i].sym_id < env->num_syms) {
                 env->syms[ops[i].sym_id].is_referenced = 2;
@@ -7863,7 +8083,7 @@ struct FuncCompilerT {
         }
         char* inst = sc->asm_inst;
         uint32_t ipos = 0;
-        const uint32_t icap = 8190;
+        const uint32_t icap = FC_ASM_INST_CAP - 2u;
         auto putc_i = [&](char c) { if (ipos < icap) inst[ipos++] = c; };
         auto puts_i = [&](const char* s, uint32_t l) { for (uint32_t k = 0; k < l && ipos < icap; k++) inst[ipos++] = s[k]; };
         auto put_cstr = [&](const char* s) { while (*s && ipos < icap) inst[ipos++] = *s++; };
@@ -8294,6 +8514,7 @@ struct FuncCompilerT {
             return false;
         };
 
+        if (ipos >= icap) tu_diag(*env, TUD_ASM_LONG);
         uint8_t raw_b[16]; uint8_t raw_len = 0;
         if (!is_goto && try_encode_simple_asm(inst, ipos, raw_b, raw_len)) {
             if (raw_len > 0) a.raw_bytes(raw_b, raw_len);
@@ -9214,9 +9435,11 @@ struct FuncCompilerT {
         if (k == TK_GOTO) {
             cur.pos++;
             if (cur.kind() == TK_STAR) {
-                // `goto *expr;` (GNU computed goto) is not implemented: without this the statement would be dropped.
-                tu_diag(*env, TUD_COMPUTED_GOTO);
-                while (cur.pos < cur.end && cur.kind() != TK_SEMI) cur.pos++;
+                cur.pos++;
+                gen_computed_goto(depth);
+                cur.match(TK_SEMI);
+                stmt_terminated = true;
+                return;
             }
             if (cur.kind() == TK_IDENT) {
                 {
@@ -9382,6 +9605,10 @@ struct FuncCompilerT {
         last_inval_end = 0;
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
+        fn_tok_start = cur.pos; fn_tok_end = cur.end;
+        scan_addr_labels(fn_tok_start, fn_tok_end);
         if (!sym_cache_ptr)   { sym_cache_ptr = sc->sym_cache; sym_cache_mask = 63u; }
         if (!field_cache_ptr) { field_cache_ptr = sc->field_cache; field_cache_mask = 63u; }
 #ifdef GPUCC_ARCH_D_ONLY
@@ -9500,6 +9727,20 @@ struct FuncCompilerT {
         // Parse and compile function body `{ ... }`!
         gen_stmt(0);
 
+        // The shared dispatcher of the function's `goto *` statements that have no table of their own.
+#ifdef GPUCC_ARCH_D_ONLY
+        if (cg_shared_head != UINT32_MAX) {
+            const uint32_t skip = a.jmp_rel32();
+            for (uint32_t j = cg_shared_head; j != UINT32_MAX && j < a.cap; ) {
+                const uint32_t prev = (uint32_t)a.ops[j].imm;
+                a.patch_branch(j, a.pos);
+                j = prev;
+            }
+            emit_label_dispatch();
+            a.patch_branch(skip, a.pos);
+        }
+#endif
+
         // Patch all goto statements to their target labels (scoped by inline_id so multiple inlined helpers don't collide!)
         for (uint32_t g = 0; g < num_gotos; g++) {
             const GotoPatch& gp = sc->gotos[g];
@@ -9592,6 +9833,7 @@ struct FuncCompilerT {
         pd.va_fp_start           = va_fp_start;
         pd.va_overflow_off       = va_overflow_off;
         pd.snap_num_locals       = num_locals;
+        pd.fn_tok_start = fn_tok_start; pd.fn_tok_end = fn_tok_end;
         pd.snap_num_ltypedefs    = num_ltypedefs;
         pd.snap_local_tags       = sc->dscr.func_local_tags;
         pd.snap_scope_depth      = scope_depth;
@@ -9648,6 +9890,10 @@ struct FuncCompilerT {
             const_memo_epoch = sc->memo_epoch = 1u;
         }
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
+        fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
+        scan_addr_labels(fn_tok_start, fn_tok_end);
         if (!sym_cache_ptr)   { sym_cache_ptr = sc->sym_cache; sym_cache_mask = 63u; }
         if (!field_cache_ptr) { field_cache_ptr = sc->field_cache; field_cache_mask = 63u; }
         cache_epoch           = ++sc->cache_epoch;
@@ -9847,7 +10093,7 @@ static __global__ void k_arch_c_func_codegen(
         fc.a   = {d_code_arena + code_off, 0, est_code, d_reloc_arena + rel_off, 0, est_rel, false};
         fc.sc  = my_sc;
         my_sc->dscr.field_sp = 0; my_sc->dscr.param_sp = 0; my_sc->if_jmp_sp = 0;
-        my_sc->dscr.func_tag_salt = fj.sym_id + 1u; my_sc->dscr.func_local_tags = 0;
+        my_sc->dscr.func_tag_salt = fj.sym_id + 1u; my_sc->dscr.func_local_tags = 0; my_sc->dscr.fn_num_locals = nullptr;
         fc.func_sym_id  = fj.sym_id;
         fc.func_type_id = fj.type_id;
 

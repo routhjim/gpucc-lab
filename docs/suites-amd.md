@@ -551,3 +551,175 @@ Left out on purpose (size). Estimates, not measurements:
   Likely obstacles: `long double` passed to libm in a few places (gpucc refuses that), `_Complex`
   in the Fourier code (can be configured out), the 640 KB cap on initialised data per file for the
   colour tables. About one agent-day.
+
+## 9. Recount after the `bugs` branch (2026-12-31)
+
+Compiler: branch `bugs` at a18ec73 (`hip-port` at 36a772a plus the fixes listed in 9.1), default
+settings. Same scripts as before. The machine was shared with five other jobs and one GPU: every
+gpucc process waits for the GPU lock, and a wait of over two minutes shows up as "timeout". Each
+timeout was rerun and is counted by its rerun; the times are minima but still carry a few per cent
+of noise. Executed-instruction counts do not depend on load.
+
+| suite | programs | match first time before | now | does not match now |
+|---|---:|---:|---:|---|
+| PolyBench/C 4.2.1 (SMALL, array dump) | 30 | 30 | 30 | - |
+| Rodinia 3.1 openmp, C programs | 12 | 10 | 11 | myocyte (not a compiler defect: 9.3) |
+| LLVM SingleSource Benchmarks + UnitTests | 228 | 198 (section 7) | 201 of 227 | 26 refused with a message, none wrong; flops.c dropped from the set (9.3) |
+| LLVM SingleSource/Regression/C (GCC torture) | 1589 | 1167 | 1429 | 97 refused or not linked, 63 wrong at run time (9.4) |
+| SPEC-like (xz, x264, ten Olden, lbm) | 13 | 13, one file by gcc | 13, every file by gpucc | - |
+
+Speed against `gcc -O3`: PolyBench geometric mean 2.19x (was 2.86x; 1.28x of `gcc -O1`, was
+1.60x); Rodinia geometric mean of the nine programs that run for more than a few milliseconds
+2.28x (was 2.76x); x264 3.30x in time and 4.71x in instructions (was 5.89x / 6.09x); Olden 1.68x
+in time (was 1.78x); xz 1.53x (1.54x); lbm 2.38x (2.70x). These gains come from the optimizer
+work merged since the first run (loop hoisting, register allocation, tidy passes, inlined abs),
+not from this branch, which changed correctness only.
+
+### 9.1 What was fixed on the branch
+
+Each has a test in `tests/hip/correct/` (output compared with gcc), `tests/hip/correct/errors/`
+or `tests/hip/obj/` (`tests/hip/objchecks.sh`), all run by `tests/hip/regress.sh` (118 checks).
+
+| defect | kind | test |
+|---|---|---|
+| integer array of 5+ elements initialised with `(int)(floating constant expression)` truncated the operands first (x264 FIX8 tables) | wrong data, silent | `int_array_float_const_init.c` |
+| inner braces left out of an initialiser (`int m[2][3] = {1,2,3,4,5,6}`, `struct {char c; int v[2];} s = {'x',8,9}`): static objects kept only the first value, local ones crashed | wrong data, silent | `brace_elision.c` |
+| enumerators declared inside a function were entered at file scope; the last definition of a name won in every function | wrong code, silent | `local_enum.c` |
+| `field: value` (old GNU designator) not understood; in a local initialiser the rest of the function vanished | wrong code, silent | `old_designator_flex_string.c` |
+| flexible array member initialised from a string got no bytes | wrong data, silent | same |
+| unnamed bit-field consumed an initialiser | wrong data, silent | `brace_elision.c` |
+| backslash-newline inside a string literal of a macro body kept the newline | wrong data, silent | `string_continuation.c` |
+| `typedef _Float128 T;` defined a global variable `T` in every object | wrong object | `float128_typedef.c`, objchecks |
+| inline-asm template over 4 KB cut mid-instruction | assembler error | `asm_long_template.c`, `errors/asm_too_long.c` (over 16 KB: refused) |
+| `__USER_LABEL_PREFIX__`, `__REGISTER_PREFIX__` not predefined | link error | `user_label_prefix.c` |
+| every declared function got an undefined symbol (98 for `<stdio.h>`) | object quality | objchecks |
+| `-fcommon` ignored | link error | objchecks (`obj/fcommon_*.c`) |
+| computed goto refused | missing feature | `computed_goto.c`, `docs/computed-goto.md` |
+| `__builtin_abort`, `__builtin_printf`, `__builtin_mem*`/`str*`, ... refused | missing feature | `builtin_library_calls.c` |
+| `alloca()` by its plain name left an undefined reference | link error | `alloca_plain.c` |
+
+Still open, reduced: `tests/hip/findings/` (`__LINE__` after a continued string in a macro
+argument; `"\\<newline>"`; the two builtins the `builtins` branch is adding).
+
+### 9.2 PolyBench, Rodinia, SPEC-like in numbers
+
+PolyBench: 30 of 30 match on the first attempt, also at the timed size. Worst ratios to `gcc -O3`:
+heat-3d 4.61, gemm 4.06, 2mm 4.01, lu 3.91, doitgen 3.62 (matrix loops gcc vectorises; the
+vectoriser of this compiler is off by default). Four kernels are at or below 1.1: gesummv 0.91,
+ludcmp 0.94, bicg 1.06, symm 1.14.
+
+Rodinia (time, gpucc / gcc -O3; in brackets the first run): b+tree 1.50 (2.35), backprop 1.06
+(did not link: CR LF continuations), heartwall 4.33 (4.22), hotspot3D 1.52 (1.80), kmeans 1.97
+(2.25), lavaMD 2.02 (2.20), leukocyte 1.66 (1.63), lud 4.61 (8.47; its hot loop 9.8x, was 22x),
+nn 1.04, particlefilter 1.81 (2.30), srad_v1 3.07 (3.35). Exit codes now agree with gcc everywhere
+(`main` without `return`).
+
+SPEC-like, gpucc / gcc -O3 (instructions, cycles, time):
+
+| program | instructions | cycles | time | first run (instr., time) |
+|---|---:|---:|---:|---|
+| xz | 2.08 | 1.56 | 1.53 | 2.18, 1.54 |
+| x264 | 4.71 | 3.33 | 3.30 | 6.09, 5.89 |
+| olden-bh | 2.96 | 3.24 | 3.20 | 3.43, 3.19 |
+| olden-bisort | 1.82 | 1.43 | 1.42 | 2.03, 1.49 |
+| olden-em3d | 1.74 | 1.75 | 1.75 | 2.11, 1.78 |
+| olden-health | 1.61 | 1.27 | 1.23 | 1.79, 1.24 |
+| olden-mst | 1.70 | 1.32 | 1.26 | 2.01, 1.42 |
+| olden-perimeter | 1.69 | 1.36 | 1.24 | 1.81, 1.27 |
+| olden-power | 5.23 | 2.35 | 2.39 | 5.89, 2.46 |
+| olden-treeadd | 1.99 | 2.17 | 2.04 | 2.10, 2.54 |
+| olden-tsp | 2.84 | 1.91 | 1.91 | 3.07, 2.01 |
+| olden-voronoi | 1.61 | 1.38 | 1.25 | 1.78, 1.33 |
+| lbm | 3.26 | 2.51 | 2.38 | 3.53, 2.70 |
+
+Olden as a group: 2.15x the instructions (was 2.40x), 1.68x the time. All 208 files are compiled
+by gpucc now: x264's `common/tables.c` no longer goes to gcc, and Olden bh links with `-fcommon`
+instead of `--allow-multiple-definition`. The script still passes `-D__GNUC__=7` and a macro for
+`__builtin_isfinite` (9.5).
+
+### 9.3 Two results that are not compiler defects
+
+- **`Benchmarks/Misc/flops.c`** was listed as "wrong, silent" in section 7. Its output is the same
+  as that of `gcc -O0` and of `gcc -O3`; only the `gcc -O1` reference differs, in the sign of a
+  zero that the program computes from its own run times ("-0.0000" in the time columns). In this
+  run the script itself dropped the file because two reference runs disagreed.
+- **Rodinia myocyte** now dies on a signal where it ran before. Built without OpenMP the program
+  reads `th_id`, which only `omp_get_thread_num()` would set, to decide whether to assign four
+  offsets, then indexes arrays with them (`master.c`). What happens depends on what the stack
+  holds; `gcc -O1` and `gcc -O3` already print different results. It crashes the same way with
+  the optimizer off and with the compiler of the base commit.
+
+### 9.4 What still fails, largest group first
+
+LLVM SingleSource, 26 files, all refused with a message: GNU vector types 9, `ms_struct` 5, SSE
+intrinsics 4, `_Complex` 3, `__thread` 2, `long double` to the C library 1, `__sync_*`/`__atomic_*`
+1, a variable-length array form 1.
+
+GCC torture, 97 files refused or not linked:
+
+| files | reason |
+|---:|---|
+| 24 | a `__builtin_*` gpucc does not implement: floating-point comparison builtins (`isunordered`, `isless`, ...), `__builtin_mul_overflow` and friends, `setjmp`/`longjmp`, bit operations (`clrsb`, `parity`, `ffs`), `classify_type`, `apply`, vector builtins |
+| 23 | GNU vector types (`__attribute__((vector_size))`) |
+| 18 | `_Complex` |
+| 13 | link errors: nested functions that are called from outside their block or use the enclosing function's variables (`undefined reference to 'nested'`), one 1,000-variable file |
+| 12 | `long double` passed to the C library |
+| 3 | variable-length array forms |
+| 2 | packed bit-field wider than its storage unit |
+| 2 | a function too large for the IR buffer (`pr20621-1.c`, `pr28982b.c`) |
+
+GCC torture, 63 files that compile and then give a wrong result (56 die on a signal, mostly the
+test's own `abort()`; 5 wrong exit codes, 1 wrong output, 1 runs forever). Grouped by a text search
+of the sources, so read the groups as hints; the starred examples were looked at:
+
+| files | group | examples |
+|---:|---|---|
+| 12 | assorted single causes | `921019-1.c`* (`&("X"[0])` in a static initialiser), `20021127-1.c`* (a `llabs` the file defines itself is replaced by the inline one), `scope-1.c`* (`extern int v;` inside a block that has a local `v`) |
+| 10 | bit-fields: signedness of `int` fields, fields over 32 bits, promotion rules | `bitfld-1.c`, `bf-sign-2.c`, `20000914-1.c` |
+| 8 | nested functions and `__label__`, accepted without a message | `20030501-1.c`*, `20040520-1.c`*, `921017-1.c`* |
+| 8 | `__complex__` / `__real__`, `_Decimal64`, `__int128`, accepted without a message | `20030910-1.c`*, `pr80692.c`* |
+| 5 | attributes and pragmas: `constructor`, `aligned` on a function, `push_macro` | `ConstructorDestructorAttributes.c`, `pushpop_macro.c` |
+| 5 | wide characters and strings | `widechar-2.c`, `wchar_t-1.c` |
+| 4 | `alloca` in loops and inlined functions, VLA side effects in parameter lists | `pr77767.c`* (`int b[a++]` as a parameter) |
+| 4 | variadic functions: `va_arg` of structs with many arguments | `va-arg-22.c` |
+| 7 | other builtins with their own semantics (`__builtin_constant_p`, `prefetch`, `types_compatible_p`), floating-point compares | `bcp-1.c`, `cmpsf-1.c` |
+
+The second and third groups from the top of this last table are the ones to take next. Sixteen of
+the 63 are constructs gpucc should refuse (nested functions, `__complex__`, `_Decimal64`,
+`__int128`) and today compiles into something else without a word. More generally gpucc reports no
+semantic errors: an undeclared identifier in an expression compiles (as 0), which is how a
+misparsed construct turns into silent wrong code instead of a diagnostic.
+
+### 9.5 Experiment: what if gpucc defined `__GNUC__` itself?
+
+gpucc does not predefine `__GNUC__`, so glibc and most programs take their portable paths, and the
+benchmark recipes pass `-D__GNUC__=4` or `7` plus workaround macros by hand. For this experiment a
+wrapper removed those and added `-D__GNUC__=13 -D__GNUC_MINOR__=2 -D__GNUC_PATCHLEVEL__=0` to
+every command line, which is what a predefinition would do. The default was not changed.
+
+| set | without | with `__GNUC__` = 13 | what breaks |
+|---|---|---|---|
+| zlib, Lua, zstd, mbedTLS (176 files) | all correct | all correct | nothing. Instructions: zstd -1.8%, the others unchanged to three digits |
+| SQLite | correct | `sqlite3.c` refused | `__atomic_load_n` / `__atomic_store_n` (17 uses each), `__sync_synchronize`: SQLite's memory barrier and atomic reads when `__GNUC__` >= 4.7 |
+| LLVM SingleSource (227) | 201 match, 26 refused | the same | nothing |
+| GCC torture (1589) | 1420 match (on the compiler before the last commit) | 1421 | nothing: one file differs each way |
+| PolyBench (30) | 30 | 30 | nothing |
+| Rodinia (12) | 11 | 11, myocyte refused | `__builtin_isnan`, `__builtin_isinf_sign` (glibc's `isnan()` / `isinf()` macros) |
+| xz (95 files) | pass with the recipe's macros | pass with none of them | nothing |
+| x264 (76 files) | pass | `encoder/ratecontrol.c` refused | `__builtin_isfinite` (glibc's `isfinite()`) |
+| Olden (38 files) | pass | `bh/newbh.c`, `voronoi/output.c` refused | `__builtin_isnan` |
+
+So three things stand between gpucc and predefining `__GNUC__`, by number of files hit in this
+set: `__builtin_isnan` / `__builtin_isinf_sign` / `__builtin_isfinite` (4 files; the `builtins`
+branch is adding them), and the `__atomic_*` / `__sync_*` family (1 file, but it is SQLite, and
+every program that includes `<stdatomic.h>`). Nothing else in these programs needed a GNU feature
+gpucc lacks; in particular `__USER_LABEL_PREFIX__`, `_Float128`, the `__asm__` renames of glibc,
+`__builtin_bswap*` / `clz` / `ctz` / `expect` / `constant_p` and `__attribute__` in headers all
+work now.
+
+Two effects of the switch worth knowing before flipping it. Lua's interpreter loop changes from a
+`switch` to computed goto (`ljumptab.h`, 83 labels): it runs correctly and executes the same number
+of instructions, with 11 dispatch tables of its own and the rest of the sites going through the
+shared dispatcher (`docs/computed-goto.md`), so the threaded-dispatch benefit is not there yet.
+And the Linux kernel sources already see `__GNUC__` (the kernel recipe passes 13.3), so nothing
+changes there.

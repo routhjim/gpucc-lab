@@ -179,6 +179,10 @@ void gpu_frontend_set_offload(int mode);
 // Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_vectorize(int mode);
 
+// Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become
+// common symbols). Applies to the gpu_run_backend_arch_d calls that follow.
+void gpu_backend_set_obj_opts(int mode);
+
 void gpu_run_frontend_pchs(
     const GpuVfs& vfs,
     TuDesc* d_pch_tus, uint32_t num_pchs,

@@ -1330,6 +1330,13 @@ __global__ void k_classify_trivial(
                     if (!once) facts |= INLF_LOOP;
                 }
                 else if (ak == TK_GOTO) facts |= INLF_GOTO;
+                else if (ak == TK_LAND && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_IDENT) {
+                    // `&&label` (unary: the token before it cannot end an operand): label numbers belong to the
+                    // function that is compiled on its own (see gen_computed_goto), so it is not inlined.
+                    const uint8_t pk = __ldg(f_kind + ap - 1u);
+                    if (pk != TK_IDENT && pk != TK_INT && pk != TK_CHAR && pk != TK_STR && pk != TK_FLOAT &&
+                        pk != TK_RBRACK && pk != TK_RPAREN) facts |= INLF_GOTO;
+                }
                 else if (ak == TK_SWITCH) facts |= INLF_SWITCH;
                 else if (ak == TK_BUILTIN_VA_START || ak == TK_BUILTIN_VA_ARG || ak == TK_BUILTIN_VA_END ||
                          ak == TK_BUILTIN_VA_COPY) facts |= INLF_VA;
@@ -4341,7 +4348,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         my_sc->dscr.param_sp = 0;
         my_sc->if_jmp_sp     = 0;
         my_sc->dscr.func_tag_salt   = fj.sym_id + 1u;
-        my_sc->dscr.func_local_tags = 0;
+        my_sc->dscr.func_local_tags = 0; my_sc->dscr.fn_num_locals = nullptr;
 
         bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
         fc = {};
@@ -4410,7 +4417,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         my_sc->dscr.param_sp = 0;
         my_sc->if_jmp_sp     = 0;
         my_sc->dscr.func_tag_salt   = fj.sym_id + 1u;   // same salt as the skeleton: its tags are visible here
-        my_sc->dscr.func_local_tags = pd.snap_local_tags;
+        my_sc->dscr.func_local_tags = pd.snap_local_tags; my_sc->dscr.fn_num_locals = nullptr;
 
         bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
         fc = {};
@@ -5564,10 +5571,14 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
         { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_TENTATIVE_ARRAY, "unsupported: this redeclaration of an array" },
+        { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
     for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
 }
+
+static int g_obj_opts = 0;
+void gpu_backend_set_obj_opts(int mode) { g_obj_opts = mode; }
 
 static bool arch_d_backend_pass(
     const TokenStreamSoA& ts,
@@ -7127,6 +7138,14 @@ static bool arch_d_backend_pass(
     }
     auto td1 = std::chrono::high_resolution_clock::now();
     prof.d2h_ms = std::chrono::duration<double, std::milli>(td1 - td0).count();
+
+    // Unused undefined symbols out, -fcommon (host_elf::tidy_gpu_obj). GPUCC_NO_OBJ_TIDY=1 keeps the raw object.
+    if (total_elf_bytes > 0 && !getenv("GPUCC_NO_OBJ_TIDY")) {
+        uint8_t* eb = used_pinned ? (uint8_t*)out.pinned_buf : out.elf_buf.data();
+        for (uint32_t i = 0; i < num_tus; i++)
+            if (h_elf_out[i].out_size > 0)
+                host_elf::tidy_gpu_obj(eb + h_elf_out[i].out_off, h_elf_out[i].out_size, (g_obj_opts & 1) != 0);
+    }
 
     uint64_t code_sum = 0;
     for (uint32_t i = 0; i < num_tus; i++) {
