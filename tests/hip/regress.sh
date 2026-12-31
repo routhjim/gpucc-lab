@@ -97,7 +97,7 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "expect:GPUCC_NO_COLD_LAYOUT=1" "expect:GPUCC_OPT2=0" "expect:GPUCC_LOOP_ALIGN=32" "expect:GPUCC_INLINE_SMALL=0" "attrs:GPUCC_OPT2=0" \
          "constglob:GPUCC_OPT2=0" "constglob:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0" "countdown:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0xFFFFFFDF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" \
-         "combine:GPUCC_TARGET=generic" "combine:GPUCC_TARGET=znver4,cmov_max_ops=1" "combine:GPUCC_TARGET=znver4,cmov_max_ops=0" "combine:GPUCC_OPT2B=-0x100" "combine:GPUCC_OPT2B=-0x200" "combine:GPUCC_OPT2B=-0x400" "combine:GPUCC_OPT2B=-0x800" \
+         "combine:GPUCC_TARGET=generic" "combine:GPUCC_TARGET=znver4,cmov_max_ops=1" "combine:GPUCC_TARGET=znver4,cmov_max_ops=0" "combine:GPUCC_OPT2B=-0x80" "combine:GPUCC_OPT2B=-0x100" "combine:GPUCC_OPT2B=-0x200" "combine:GPUCC_OPT2B=-0x400" "combine:GPUCC_OPT2B=-0x800" \
          "combine:GPUCC_OPT2B=-0x1000" "combine:GPUCC_OPT2B=-0x2000" "combine:GPUCC_OPT2B=-0x4000" "combine:GPUCC_OPT2B=-0x7F00" "tidy:GPUCC_OPT2B=-0x7F00" "stages:GPUCC_OPT2B=-0x7F00"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
@@ -125,6 +125,15 @@ $R 60 $G -c -mcmodel=kernel tests/hip/memfacts_nsa.c -o $W/mf_k1.o >/dev/null 2>
 $R 60 $G -c -fno-strict-aliasing tests/hip/memfacts.c -o $W/mf_n.o >/dev/null 2>&1; $R 60 $G -c tests/hip/memfacts.c -o $W/mf_s.o >/dev/null 2>&1
 for o in mf_k1 mf_k2 mf_n mf_s; do objcopy -O binary --only-section=.text $W/$o.o $W/$o.text 2>/dev/null; done
 [ -s $W/mf_k1.text ] && cmp -s $W/mf_k1.text $W/mf_k2.text && [ -s $W/mf_n.text ] && ! cmp -s $W/mf_n.text $W/mf_s.text && ok "memfacts: kernel code has no type-based facts" || bad "memfacts: kernel code has no type-based facts"
+# Random programs (tests/hip/fuzz_mem.py: aliasing pointers, struct members, steps, short arms, volatile
+# objects) against gcc -O0, 24 seeds per setting, compiled in one process per setting.
+mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_mem.py $i > $W/fz/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
+for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_TARGET=generic" "GPUCC_VECTORIZE=1" "GPUCC_OPT2_BIG=100"; do
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
+  [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"
+done
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
