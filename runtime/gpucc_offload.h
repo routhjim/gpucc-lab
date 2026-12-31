@@ -34,8 +34,9 @@ enum {
     GPUCC_RT_FPMODE    = 10, /* rounding, flush-to-zero or exception settings are not the default ones */
     GPUCC_RT_BUSY      = 11, /* another thread is using the GPU */
     GPUCC_RT_NO_MEM    = 12, /* the call would leave too little device or host memory free */
-    GPUCC_RT_OUTSIDE   = 13  /* a time loop made an access outside the memory that was copied, divided by zero, or
+    GPUCC_RT_OUTSIDE   = 13, /* a time loop made an access outside the memory that was copied, divided by zero, or
                                 converted a number that does not fit: its own loop has to do that */
+    GPUCC_RT_STARTING  = 14  /* the start of the GPU takes longer than this call can wait for */
 };
 
 int gpucc_rt_gemm_f64(int ta, int tb, long n, long m, long k, double alpha, const double* A, long lda,
@@ -56,13 +57,15 @@ int gpucc_rt_mm(int tc, int ta, int tb, int mode, long n, long m, long k, double
 extern int (*gpucc_rt_mm_p)(int, int, int, int, long, long, long, double, long, const void*, long, const void*, long,
                             double, long, void*, long);
 /* A time loop over nests for which gpucc generated kernels (src/gpu_nest_rewrite.hpp): code is the code
- * object stored in the program, the rest is described at region_impl in gpucc_offload.c. 0 = the arrays
- * hold what the loop would have left in them; anything else = nothing was written. Reached like
- * gpucc_rt_mm, through weakly defined variables. */
-int gpucc_rt_region(const void* code, long len, void* const* P, const long* D, const double* F, long* V, double* W,
-                    long (*host)(long, void* const*, long*, double*, long, const long*));
-extern int (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*, long*, double*,
-                                long (*)(long, void* const*, long*, double*, long, const long*));
+ * object stored in the program, the rest is described at region_impl in gpucc_offload.c. Null: nothing
+ * was written, the loop has to run. Otherwise the arrays hold what the loop would have left in them, and
+ * the result points to its scalars, valid until the thread's next call: the integers, behind the last of
+ * them the number of steps, and from element 64 on the doubles. Reached like gpucc_rt_mm, through weakly
+ * defined variables. */
+const long* gpucc_rt_region(const void* code, long len, void* const* P, const long* D, const double* F, long* V, double* W,
+                            long (*host)(long, void* const*, long*, double*, long, const long*));
+extern const long* (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*, long*, double*,
+                                        long (*)(long, void* const*, long*, double*, long, const long*));
 extern double gpucc_rt_region_min;
 
 /* The same with the freedom of GPUCC_MM_RELAXED (a GPU BLAS, results equal to rounding). */

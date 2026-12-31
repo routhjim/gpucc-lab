@@ -599,6 +599,8 @@ Not sure, or known to be open:
   `pthread_create` and holds back threads created during the first HIP call until that call
   returns): pinned to one CPU and to two, 10 of 10 runs work. The gate has a check (4 runs
   pinned to CPU 0). `GPUCC_OFFLOAD_MIN_CPUS` remains as a switch.
+  (Since 2026-12-31 the rest of the offload library keeps the GPU in a process of its own and no longer
+  defines `pthread_create`; the kernels described here still run in the program, `runtime/gpucc_offload_kernel.c`.)
 - **gpucc**: the token `for` of `#pragma omp for` survives its preprocessor and looked like a
   loop to the rewriter (fixed in the rewriter). NaN sign differs between two gpucc compilations
   of the same nest (operand order; harmless, but it rules out byte comparison of NaNs).

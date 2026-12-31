@@ -1,5 +1,6 @@
 /* Time loops for the GPU nest pass. "g_": must be recognised, and must run on the GPU when everything may.
- * "c_": recognised, and turned down at run time (overlap, subscripts that leave their row, no steps, NaN).
+ * "c_": recognised, and turned down at run time (overlap, subscripts that leave their row, no steps, NaN,
+ * accesses outside what was copied).
  * "n_": must not be recognised. Output identical to gcc's on every path. */
 #include <math.h>
 #include <stdio.h>
@@ -182,8 +183,8 @@ static void show(const char* n) {
 }
 int main(int argc, char** argv) {
     (void)argv; init(); int steps = S;
-    if (argc > 1) {      /* NaNs, and infinities that become NaNs: compared with the same compiler's own loops */
-        A[40][40] = NAN; c_nan(S, A, B); show("c_nan"); A[3][5] = INFINITY; A[2][4] = -INFINITY; c_nan(S, A, B); show("c_nan inf"); return 0;
+    if (argc > 1) {      /* NaNs, infinities that become NaNs, numbers that do not fit an int: compared with the same compiler's own loops */
+        A[40][40] = NAN; c_nan(S, A, B); show("c_nan"); A[3][5] = INFINITY; A[2][4] = -INFINITY; c_nan(S, A, B); show("c_nan inf"); c_toint(S); show("c_toint"); return 0;
     }
     g_jacobi(S, N, M, A, B); show("g_jacobi");
     for (int s = S; s < S + 2; s++) { float* l[2]; g_swap(s, N, M, fa, fb, l); out[0] = l[0] == fa; out[1] = l[1] == fa; show("g_swap"); }
@@ -209,7 +210,7 @@ int main(int argc, char** argv) {
     { int lo; long to; g_while(S, &lo, &to); printf("%d %ld\n", lo, to); show("g_while"); g_while(0, &lo, &to); printf("%d %ld\n", lo, to); show("c_while no steps"); }
     for (int i = 0; i < N * M; i++) fa[i] = fabsf(fa[i]) + 0.5f; g_srad(S, fa, fb, N, M); show("g_srad");
     for (int i = 0; i < N * M; i++) { unsigned long u = bits() & 0x7fffffffffffffffUL; unsigned v = (unsigned)bits() & 0x7fffffffu; memcpy(&big[i], &u, 8); memcpy(&fa[i], &v, 4); if (!(big[i] < INFINITY)) big[i] = i; if (!(fa[i] < INFINITY)) fa[i] = i; } g_sqrt(1, big, fa, N * M); show("g_sqrt");
-    g_inner(S); show("g_inner"); c_outside(S, big, big + 9000, 5000, 6000); show("c_outside"); c_toint(S); show("c_toint");
+    g_inner(S); show("g_inner"); c_outside(S, big, big + 9000, 5000, 6000); show("c_outside");
     n_delta(S, big, big + 9000, 5000); show("n_delta"); printf("%g\n", n_last(S)); show("n_last"); { static int ix[N]; for (int i = 0; i < N; i++) ix[i] = i * 7 % 50; n_scatter(S, ix); show("n_scatter"); } n_return(S); show("n_return"); n_static(S); show("n_static");
     c_flat(S, 40, M, M, big, big + 40 * M); show("c_flat fits"); c_flat(S, 40, M, M, big, big + 7 * M + 3); show("c_flat overlap"); c_flat(S, 40, M, M - 5, big, big + 60 * M); show("c_flat short rows");
     c_flat(0, 40, M, M, big, big + 40 * M); show("c_flat no steps"); c_flat(S, 0, M, M, big, big + 40 * M); show("c_flat no rows"); g_jacobi(0, N, M, A, B); show("no steps");
