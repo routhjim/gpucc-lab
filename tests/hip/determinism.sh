@@ -12,8 +12,11 @@ one() { # name, flags..., source
   any=1
   for i in $(seq $N); do
     rm -f $W/o.o $W/o.text
-    timeout 120 $G -c "$@" -o $W/o.o >$W/$n.$i.log 2>&1 && objcopy -O binary --only-section=.text $W/o.o $W/o.text 2>/dev/null
-    if [ -s $W/o.text ]; then md5sum < $W/o.text; else echo "no-object-run-$i"; fi
+    timeout 120 $G -c "$@" -o $W/o.o >$W/$n.$i.log 2>&1; rc=$?
+    [ $rc = 0 ] && objcopy -O binary --only-section=.text $W/o.o $W/o.text 2>/dev/null
+    # (a compile that gave nothing says why: its exit status - 124 is the time limit, which includes
+    #  waiting for the GPU - and the last line it printed)
+    if [ -s $W/o.text ]; then md5sum < $W/o.text; else echo "no-object-run-$i (exit status $rc: $(tail -1 $W/$n.$i.log | cut -c1-120))"; fi
   done | sort | uniq -c > $W/$n.sums
   if [ "$(wc -l < $W/$n.sums)" = 1 ] && ! grep -q no-object $W/$n.sums; then echo "ok    $n: one .text in $N compiles"
   else echo "FAIL  $n: $(wc -l < $W/$n.sums) results in $N compiles"; sed 's/^/        /' $W/$n.sums; fail=1; fi
