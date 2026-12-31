@@ -306,6 +306,9 @@ enum TuDiag : uint32_t {
     TUD_TENTATIVE_ARRAY = 1u << 13,
     TUD_BUILTIN       = 1u << 15,  // __builtin_* function without an implementation
     TUD_ASM_LONG      = 1u << 16,  // an inline asm statement longer than the code generator's buffers
+    TUD_P32_PLACE     = 1u << 17,  // __attribute__((gpucc_ptr32)) not directly after the `*` it marks
+    TUD_P32_INIT      = 1u << 18,  // static initializer of a 32-bit pointer that is not a small constant
+    TUD_P32_PTR       = 1u << 19,  // pointer to a 32-bit pointer converted to a pointer to an ordinary one, or back
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 
@@ -382,6 +385,34 @@ __device__ __forceinline__ uint32_t tu_make_ptr(TuEnv& env, uint32_t base) {
     return id;
 }
 
+// ---- 32-bit pointers (docs/ptr32.md) ----
+// `T * __attribute__((gpucc_ptr32))` is a type record of its own: TY_PTR with size and alignment 4. Only
+// objects in memory have it (members, array elements, static objects); the value of such an object is an
+// ordinary pointer: ty_decay() gives its type, emit_load() / emit_store() convert.
+__device__ __forceinline__ bool ty_is_p32(const TypeRec& t) { return t.kind == TY_PTR && t.size == 4u; }
+__device__ __noinline__ uint32_t tu_make_p32(TuEnv& env, uint32_t ptr_tid) {
+    if (ptr_tid >= env.max_types || env.types[ptr_tid].kind != TY_PTR) return ptr_tid;
+    TypeRec t = env.types[ptr_tid];
+    t.size = 4; t.align = 4;
+    return tu_alloc_type(env, t);
+}
+// The type without the mark: automatic variables, parameters and return values are always 64 bits.
+__device__ __forceinline__ uint32_t ty_unmark(TuEnv& env, uint32_t tid) {
+    if (tid >= env.max_types || !ty_is_p32(env.types[tid])) return tid;
+    return tu_make_ptr(env, env.types[tid].base);
+}
+// Do two pointer types disagree on the width of a pointer they lead to? (`T *P32 *` against `T **`)
+__device__ __noinline__ bool ty_p32_conflict(const TuEnv& env, uint32_t t1, uint32_t t2) {
+    for (int d = 0; d < 12; d++) {
+        t1 = env.types[t1].base; t2 = env.types[t2].base;
+        if (t1 == t2 || t1 >= env.max_types || t2 >= env.max_types) return false;
+        const TypeRec& a = env.types[t1]; const TypeRec& b = env.types[t2];
+        if (a.kind != b.kind || (a.kind != TY_PTR && a.kind != TY_ARRAY)) return false;
+        if (a.kind == TY_PTR && a.size != b.size) return true;
+    }
+    return false;
+}
+
 __device__ __forceinline__ uint32_t tu_make_addr_space(TuEnv& env, uint32_t tid, uint8_t as) {
     if (as == 0 || tid >= env.max_types) return tid;
     if (env.types[tid].addr_space == as) return tid;
@@ -450,6 +481,7 @@ __device__ __forceinline__ uint32_t ty_decay(TuEnv& env, uint32_t tid) {
     if (k == TY_ARRAY) return tu_make_ptr(env, env.types[tid].base);
     if (k == TY_FUNC)  return tu_make_ptr(env, tid);
     if (k == TY_VA_LIST) return TID_VOIDPTR;
+    if (k == TY_PTR)   return ty_unmark(env, tid);
     return tid;
 }
 
@@ -937,6 +969,7 @@ __device__ inline bool ty_are_compatible(const TuEnv& env, uint32_t t1, uint32_t
     if (a.kind == TY_ENUM && b.kind == (a.is_unsigned ? TY_U32 : TY_I32)) return true;
     if (b.kind == TY_ENUM && a.kind == (b.is_unsigned ? TY_U32 : TY_I32)) return true;
     if (a.kind != b.kind) return false;
+    if (a.kind == TY_PTR && a.size != b.size && depth > 0) return false;   // (at the top the mark is like a qualifier)
     if (a.kind == TY_PTR) return ty_are_compatible(env, a.base, b.base, depth + 1);
     if (a.kind == TY_ARRAY) {
         if (a.is_complete && b.is_complete && a.array_len != b.array_len) return false;

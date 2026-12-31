@@ -272,6 +272,7 @@ enum SpecFlags : uint16_t {
     SF_VOLATILE = 1 << 9,
     SF_SEG_GS   = 1 << 10,
     SF_SEG_FS   = 1 << 11,
+    SF_PTR32    = 1 << 12,   // __attribute__((gpucc_ptr32)) behind a `*`
 };
 
 struct DeclAttrInfo {
@@ -469,6 +470,7 @@ __device__ inline void skip_gnu_attrs(
     static constexpr uint64_t H_PVECSZ       = decl_fnv1a_cstr("__vector_size__");
     static constexpr uint64_t H_MSSTRUCT     = decl_fnv1a_cstr("ms_struct");
     static constexpr uint64_t H_PMSSTRUCT    = decl_fnv1a_cstr("__ms_struct__");
+    static constexpr uint64_t H_P32          = decl_fnv1a_cstr("gpucc_ptr32");
 
     while (cur.pos < cur.end) {
         uint8_t k = cur.kind();
@@ -491,6 +493,10 @@ __device__ inline void skip_gnu_attrs(
                             flags |= SF_PACKED;
                         } else if (h == H_VECSZ || h == H_PVECSZ) {
                             tu_diag(env, TUD_VECTOR);      // not implemented: the type would be a plain scalar
+                        } else if (h == H_P32) {
+                            // (only parse_declarator acts on the flag, and only behind a `*`)
+                            if (scan >= 2u && cur.ts->d_kind[scan - 2u] == TK_STAR) flags |= SF_PTR32;
+                            else tu_diag(env, TUD_P32_PLACE);
                         } else if (h == H_MSSTRUCT || h == H_PMSSTRUCT) {
                             tu_diag(env, TUD_MS_STRUCT);   // not implemented: the struct would get the SysV layout
                         } else if (h == H_USED || h == H_PUSED || h == H_CTOR || h == H_PCTOR || h == H_DTOR || h == H_PDTOR) {
@@ -2866,6 +2872,7 @@ static __device__ __noinline__ bool try_parse_fast_fnptr_field_dev(
             if (ptk == TY_ARRAY) ptid = tu_make_ptr(env, env.types[ptid].base);
             else if (ptk == TY_FUNC) ptid = tu_make_ptr(env, ptid);
             else if (ptk == TY_VA_LIST) ptid = TID_VOIDPTR;
+            else ptid = ty_unmark(env, ptid);
             FuncParamRec pr{};
             pr.type_id = ptid;
             if (pnt != UINT32_MAX) {
@@ -2892,7 +2899,7 @@ static __device__ __noinline__ bool try_parse_fast_fnptr_field_dev(
         ? ((pstart + np <= env.max_params) ? np : (env.max_params - pstart)) : 0u;
     TypeRec ftr{};
     ftr.kind = TY_FUNC; ftr.is_complete = 1; ftr.size = 8; ftr.align = 8;
-    ftr.base = ret_tid;
+    ftr.base = ty_unmark(env, ret_tid);
     ftr.members_start = (stored_np > 0u) ? pstart : 0u;
     ftr.members_count = stored_np;
     ftr.is_variadic = variadic ? 1 : 0;
@@ -3830,6 +3837,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
             if (pk == TK_CONST || pk == TK_VOLATILE || pk == TK_RESTRICT) cur.pos++;
             else if (pk == TK_ATTRIBUTE || pk == TK_EXTENSION || pk == TK_NORETURN || pk == TK_ALIGNAS) {
                 skip_gnu_attrs(cur, env, rf, ra, io_attr ? &io_attr->asm_off : nullptr, io_attr ? &io_attr->asm_len : nullptr, io_attr);
+                if (rf & SF_PTR32) { rf &= (uint16_t)~SF_PTR32; cur_tid = tu_make_p32(env, cur_tid); }
             }
             else break;
         }
@@ -4023,6 +4031,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
                     if (pk == TY_ARRAY) ptid = tu_make_ptr(env, env.types[ptid].base);
                     else if (pk == TY_FUNC) ptid = tu_make_ptr(env, ptid);
                     else if (pk == TY_VA_LIST) ptid = TID_VOIDPTR;
+                    else ptid = ty_unmark(env, ptid);
                     if ((uint32_t)np < max_lp && lp) {
                         FuncParamRec pr{};
                         pr.type_id = ptid;
@@ -4074,7 +4083,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
         } else if (sufs[i].kind == 2) {
             TypeRec ft{};
             ft.kind = TY_FUNC; ft.is_complete = 1; ft.size = 8; ft.align = 8;
-            ft.base = wrapped;
+            ft.base = ty_unmark(env, wrapped);
             ft.members_start = sufs[i].data;
             ft.members_count = sufs[i].pcnt;
             ft.is_variadic = (sufs[i].flags & 1) ? 1 : 0;
@@ -4107,6 +4116,7 @@ struct GlobalInitVal {
     bool     is_unsigned_int;   // integer result of unsigned type (matters when stored to a floating object)
     bool     has_reloc;
     uint32_t reloc_target;
+    uint32_t addr_tid;       // REL_SYM: type of the object at the address (0: not known)
     uint8_t  reloc_tkind;
 };
 
@@ -4589,6 +4599,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
                     add -= n * (int64_t)scale;
                 }
                 res.ival = add;
+                res.addr_tid = had_amp ? ctid : (env.types[ctid].kind == TY_ARRAY ? env.types[ctid].base : 0u);
                 return res;
             }
         }
@@ -4653,6 +4664,13 @@ __device__ inline void write_data_scalar(TuEnv& env, uint32_t data_off, uint32_t
     uint8_t* dst = env.data + data_off;
     if (data_off + t.size > env.data_cap) return;
 
+    // An address is known to fit in 32 bits only when the program runs: a static 32-bit pointer starts
+    // as null (or as a constant that fits).
+    if (ty_is_p32(t) && (v.has_reloc || ((uint64_t)v.ival >> 32) != 0ull)) tu_diag(env, TUD_P32_INIT);
+    if (v.has_reloc && v.addr_tid != 0u && t.kind == TY_PTR && t.base < env.max_types) {
+        const TypeRec& to = env.types[t.base]; const TypeRec& at = env.types[v.addr_tid];
+        if (to.kind == TY_PTR && at.kind == TY_PTR && (to.size != at.size || ty_p32_conflict(env, t.base, v.addr_tid))) tu_diag(env, TUD_P32_PTR);
+    }
     if (v.has_reloc && (t.size == 8 || t.size == 4)) {
         uint32_t ridx = env.single_threaded ? (env.num_data_relocs++) : atomicAdd(&env.num_data_relocs, 1u);
         if (ridx < env.max_data_relocs) {
@@ -7365,10 +7383,10 @@ static __device__ __noinline__ void run_deferred_global_init_warp(
             if ((ty_is_int(et) || ty_is_float(et)) &&
                 (et.size == 1 || et.size == 2 || et.size == 4 || et.size == 8 || et.size == 16)) {
                 mode = 1u; ws.p4 = et.size; ws.p5 = et.kind;
-            } else if (et.kind == TY_PTR &&
+            } else if (et.kind == TY_PTR && et.size == 8u &&
                        (env.types[et.base].kind == TY_I8 || env.types[et.base].kind == TY_U8)) {
                 mode = 7u; ws.p4 = 8u; ws.p5 = 0u;
-            } else if (et.kind == TY_PTR) {
+            } else if (et.kind == TY_PTR && et.size == 8u) {
                 mode = 13u; ws.p4 = 8u; ws.p5 = 0u;
             } else if (et.kind == TY_STRUCT && et.members_count > 0 && et.members_count <= 8) {
                 bool f_ok = true;
@@ -8279,7 +8297,8 @@ __device__ inline bool try_exec_fast_extern_var_dev(
                     if (__ldg(kinds + i) == TK_IDENT) {
                         uint64_t h = __ldg(tvals + i);
                         if (h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS ||
-                            h == H_MODE || h == H_PMODE || h == H_CLEANUP || h == H_PCLEANUP) return false;
+                            h == H_MODE || h == H_PMODE || h == H_CLEANUP || h == H_PCLEANUP ||
+                            h == decl_fnv1a_cstr("gpucc_ptr32")) return false;
                     }
                 }
                 pos = ae;
@@ -9459,6 +9478,7 @@ __device__ inline void run_deferred_func_decl_dev(
     uint32_t p   = df.start_pos;
     uint32_t end = df.end_pos;
 
+    bool saw_p32 = false;   // a 32-bit pointer in the signature: left to parse_declarator
     auto skip_attrs_fast = [&](uint32_t& pos) -> bool {
         while (pos < end) {
             uint8_t k = __ldg(kinds + pos);
@@ -9475,6 +9495,7 @@ __device__ inline void run_deferred_func_decl_dev(
                         uint8_t ck = __ldg(kinds + pos);
                         if (ck == TK_LPAREN) pd++;
                         else if (ck == TK_RPAREN) pd--;
+                        else if (ck == TK_IDENT && __ldg(tvals + pos) == decl_fnv1a_cstr("gpucc_ptr32")) saw_p32 = true;
                         pos++;
                     }
                 }
@@ -9503,6 +9524,7 @@ __device__ inline void run_deferred_func_decl_dev(
                         uint8_t ck = __ldg(kinds + pos);
                         if (ck == TK_LPAREN) pd++;
                         else if (ck == TK_RPAREN) pd--;
+                        else if (ck == TK_IDENT && __ldg(tvals + pos) == decl_fnv1a_cstr("gpucc_ptr32")) saw_p32 = true;
                         pos++;
                     }
                 }
@@ -9572,6 +9594,7 @@ __device__ inline void run_deferred_func_decl_dev(
             pos++;
             skip_attrs_fast(pos);
         }
+        if (saw_p32) return false;
         return true;
     };
 
@@ -9608,6 +9631,7 @@ __device__ inline void run_deferred_func_decl_dev(
                 if (pk == TY_ARRAY) ptid = tu_make_ptr(env, env.types[ptid].base);
                 else if (pk == TY_FUNC) ptid = tu_make_ptr(env, ptid);
                 else if (pk == TY_VA_LIST) ptid = TID_VOIDPTR;
+                else ptid = ty_unmark(env, ptid);
                 FuncParamRec pr{};
                 pr.type_id = ptid;
                 if (pntok != UINT32_MAX) {
@@ -9633,7 +9657,7 @@ __device__ inline void run_deferred_func_decl_dev(
                 ? ((pstart + np <= env.max_params) ? np : (env.max_params - pstart)) : 0u;
             TypeRec ft{};
             ft.kind = TY_FUNC; ft.is_complete = 1; ft.size = 8; ft.align = 8;
-            ft.base = ret_tid;
+            ft.base = ty_unmark(env, ret_tid);
             ft.members_start = (stored_np > 0u) ? pstart : 0u;
             ft.members_count = stored_np;
             ft.is_variadic = variadic ? 1 : 0;

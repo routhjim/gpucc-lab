@@ -234,7 +234,7 @@ static inline void emit_ir_func_body(
                 out.push_back('\n');
                 break;
             }
-            case IR_UD2: out.append("\tud2\n", 5); break;
+            case IR_UD2: out.append("\tud2\n", 5); if (o.r1) out.append("\t.ascii \"P32\"\n"); break;
             case IR_RET: out.append("\tret\n", 5); break;
             case IR_RAW_BYTES:
                 if (o.r1 > 0) {
@@ -1026,7 +1026,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_RAW_BYTES:
                     for (uint8_t k = 0; k < o.r1; k++) enc.emit8((uint8_t)(o.imm >> (k * 8)));
                     break;
-                case IR_UD2: enc.ud2(); break;
+                case IR_UD2: enc.ud2(); if (o.r1) { enc.emit8('P'); enc.emit8('3'); enc.emit8('2'); } break;
                 case IR_RET: enc.ret(); break;
                 case IR_LEAVE:
                     if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage)

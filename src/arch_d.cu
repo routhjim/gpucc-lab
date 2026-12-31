@@ -5674,6 +5674,7 @@ void gpu_build_multi_pch(
         e.compile_flags   = compile_flags;
         e.tgt             = gpucc_target_cfg_ref();
         e.fx              = cf_tbaa(compile_flags) ? gpucc_fx_knobs() : (gpucc_fx_knobs() & ~FXE_TBAA);
+        if (gpucc_p32_nocheck_ref()) e.fx |= FXE_P32NOCHECK;
         e.custom_secs     = (CustomSecRec*)out_pch.d_slab_csecs  + (size_t)k * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = (CustomDataItem*)out_pch.d_slab_cdata + (size_t)k * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
         e.asm_text        = (char*)out_pch.d_slab_asmtxt       + (size_t)k * P_ASMTXT;  e.asm_text_cap    = P_ASMTXT;
@@ -5837,6 +5838,9 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_TENTATIVE_ARRAY, "unsupported: this redeclaration of an array" },
         { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
+        { TUD_P32_PLACE,     "__attribute__((gpucc_ptr32)) must stand directly after the `*` it applies to" },
+        { TUD_P32_INIT,      "a 32-bit pointer (gpucc_ptr32) in a static initializer can only be null: set it when the program runs" },
+        { TUD_P32_PTR,       "the address of a 32-bit pointer (gpucc_ptr32) is used as the address of an ordinary pointer, or the other way round" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
     for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
@@ -5964,6 +5968,7 @@ static bool arch_d_backend_pass(
         e.compile_flags   = compile_flags;
         e.tgt             = gpucc_target_cfg_ref();
         e.fx              = cf_tbaa(compile_flags) ? gpucc_fx_knobs() : (gpucc_fx_knobs() & ~FXE_TBAA);
+        if (gpucc_p32_nocheck_ref()) e.fx |= FXE_P32NOCHECK;
         e.custom_secs     = d_all_csecs   + (size_t)t * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = d_all_cdata   + tu_cd_off[t]; e.max_cdata_items = tu_cd_cap[t];
         e.asm_text        = d_all_asm_txt + tu_as_off[t];     e.asm_text_cap    = tu_as_cap[t];

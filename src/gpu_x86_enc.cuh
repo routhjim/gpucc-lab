@@ -178,6 +178,7 @@ struct X64Asm {
     // ---- Basic control / stack ----
     __device__ __forceinline__ void nop() { emit8(0x90); }
     __device__ __forceinline__ void ud2() { emit8(0x0F); emit8(0x0B); }
+    __device__ __forceinline__ void ud2_p32() { ud2(); emit8('P'); emit8('3'); emit8('2'); }
     __device__ __forceinline__ void asm_barrier() {}
     __device__ __forceinline__ void inline_asm(uint32_t, uint32_t) {}
     __device__ __forceinline__ void clabel(uint32_t, uint32_t, uint32_t = 0) {}

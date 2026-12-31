@@ -108,6 +108,8 @@ struct CliOpts {
     bool vectorize = getenv("GPUCC_VECTORIZE") ? getenv("GPUCC_VECTORIZE")[0] == '1' : VECTORIZE_DEFAULT;
     bool fcommon = false;   // -fcommon: tentative definitions are common symbols (the default is -fno-common, as in gcc 10+)
     bool vectorize_report = false;                                                               // -fvectorize-report
+    bool ptr32_check = true;       // -fno-ptr32-check: no range test when a 32-bit pointer is stored (docs/ptr32.md)
+    bool ptr32_link = false;       // -fptr32: link the allocator and message library (runtime/gpucc_ptr32.c)
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
@@ -198,6 +200,8 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
+        "  -fptr32                Link the allocator for __attribute__((gpucc_ptr32)) pointers (docs/ptr32.md);\n"
+        "                         -fno-ptr32-check leaves out the range test when one is stored\n"
         "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
         "                         -fgpu-offload-report also lists the nests found\n"
         "  -fgpu-kernels=<file>   Loop nests with a verified GPU kernel in this sidecar try it at run time\n"
@@ -317,6 +321,9 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
         else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
+        else if (a == "-fptr32") { opt.ptr32_link = true; }
+        else if (a == "-fno-ptr32-check") { opt.ptr32_check = false; }
+        else if (a == "-fptr32-check") { opt.ptr32_check = true; }
         else if (a == "-fno-strict-aliasing") { opt.strict_aliasing = false; }
         else if (a == "-fstrict-aliasing") { opt.strict_aliasing = true; }
         else if (a.rfind("-fgpu-kernels=", 0) == 0) { opt.gpu_kernel_files.push_back(a.substr(14)); }
@@ -1053,6 +1060,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         gpucc_fx_strict(opt.strict_aliasing);
+        gpucc_p32_nocheck_ref() = !opt.ptr32_check;
         {
             std::vector<gpucc_gk::Entry> gk;
             for (const auto& f : opt.gpu_kernel_files)
@@ -1678,6 +1686,8 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
             args.push_back("-ldl");
             args.push_back("-lpthread");
         }
+        // The library for 32-bit pointers, as a static archive: it replaces malloc only in programs that ask for it.
+        if (opt.ptr32_link) args.push_back(offload_lib_dir() + "/libgpucc_ptr32.a");
 
         std::vector<char*> argv_c;
         argv_c.reserve(args.size() + 1);

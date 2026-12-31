@@ -463,6 +463,7 @@ struct X64IrRec {
     }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
+    __device__ __forceinline__ void ud2_p32() { emit_ir(IR_UD2, 1); }   // failed test of a 32-bit pointer
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
     __device__ __forceinline__ void inline_asm(uint32_t off, uint32_t len) {
         emit_ir(IR_INLINE_ASM, 0, 0, ((uint64_t)len << 32) | (uint64_t)off);
@@ -1514,7 +1515,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_RAW_BYTES:
                 for (uint8_t k = 0; k < o.r1; k++) a.emit8((uint8_t)(o.imm >> (k * 8)));
                 break;
-            case IR_UD2: a.ud2(); break;
+            case IR_UD2: a.ud2(); if (o.r1) { a.emit8('P'); a.emit8('3'); a.emit8('2'); } break;
             case IR_RET: a.ret(); break;
             case IR_LEAVE:
                 if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage): pops instead of `leave`

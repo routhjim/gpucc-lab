@@ -311,6 +311,7 @@ __host__ __device__ __forceinline__ bool fxv_has(const uint32_t* b, uint64_t h, 
 // (gpucc_fx_strict(false)) and, in the back end, for -mcmodel=kernel.
 inline __host__ bool& gpucc_fx_strict_ref() { static bool s = true; return s; }
 inline __host__ void gpucc_fx_strict(bool on) { gpucc_fx_strict_ref() = on; }
+inline __host__ bool& gpucc_p32_nocheck_ref() { static bool off = false; return off; }   // -fno-ptr32-check (docs/ptr32.md)
 inline __host__ uint32_t gpucc_fx_knobs() {
     static const bool rec = []() { const char* e = getenv("GPUCC_FACTS"); return !(e && e[0] == '0'); }();
     return rec ? (1u | (gpucc_fx_strict_ref() ? 2u : 0u)) : 0u;
