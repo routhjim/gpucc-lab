@@ -20,7 +20,7 @@ model through `ask`, an agent reading the files) writes one line per prediction:
   loop <function> +<line> trip=<T>      average iterations each time the loop is reached
   if <function> +<line> p=<P>           probability that the condition is true
   cold <function> <function> ...        shorthand for calls=0
-  cold-rest                             calls=0 for every function without a `fn` line in any reply
+  cold-rest                             calls=0 for every function without a `fn` line in any reply (honoured in the overview reply only)
   show <function> ...                   in the overview reply: functions to prompt for in the second round
   noalias <function> +<line> a=<expr> b=<expr>     an unchecked claim; goes to the [unverified] section
 each optionally followed by conf=<0..1>. A loop or if line may add x=<N>: the times the statement is reached
@@ -461,7 +461,7 @@ def cmd_ask(a):
         # seconds, token counts and the model's reasoning go to a directory of their own: `merge` reads every file in replies/
         md = os.path.join(workdir(a), "replies-meta")
         os.makedirs(md, exist_ok=True)
-        open(os.path.join(md, n + ".meta.json"), "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
+        open(os.path.join(md, n + ".meta.json"), "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason", "settings", "reasoning_tokens_est", "thinking_truncated") if k in info}))
         if info["reasoning"]:
             open(os.path.join(md, n + ".reasoning"), "w").write(info["reasoning"])
         print("answered %s in %.0f s" % (n, info["seconds"]), flush=True)
@@ -495,7 +495,12 @@ def cmd_merge(a):
                 if w[0] == "show":
                     continue
                 if w[0] == "cold-rest":
-                    cold_rest = cf
+                    # only the overview reply has seen the whole program; in the reply about one function
+                    # the line would declare everything that reply did not mention as never run
+                    if n.startswith("00_") or os.environ.get("GPUCC_HINTS_COLD_REST_ANYWHERE") == "1":
+                        cold_rest = cf
+                    else:
+                        bad.append(f"{n}: cold-rest outside the overview reply (ignored)")
                     continue
                 if w[0] == "cold":
                     for nm in w[1:]:
