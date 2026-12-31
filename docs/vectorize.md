@@ -582,11 +582,22 @@ rewrites; after, over `gcc -O3 -march=znver4`: 0.71. 11 of the 23 are now faster
 - Untouched: covariance (its `cov[i][j]` / `cov[j][i]` nest starts on the diagonal), symm,
   gramschmidt, ludcmp, floyd-warshall, hotspot3D (two rewrites), kmeans, and the hash loop of
   `loops`. See "Next steps".
+- Of the 169 innermost loops in the hot functions of the experiment's 44 units, the vectoriser
+  as merged took 48 (41, and 7 more with the reassociation switch); now 74: 56 vector loops, 8
+  more with the switch, and 10 that run as scalar loops with the element in a register and as
+  vector loops with the switch. The most frequent reasons among the 95 still rejected: a
+  subscript that is not counter + invariant (22: columns, triangular or imperfect nests), array
+  shape or element type (16: `float **`, structs), member access (14), calls (10), the counter
+  used as a value (7).
 - Checked like the rewrites were (`scripts/llmrw/selfcheck.py`): for every unit, the program's
   output on each of its inputs is identical to gcc -O1's with `-fvectorize` and within 1e-9 with
   the reassociation switch, and for every function the experiment had a fuzz specification for,
   1000 random argument sets with pointers overlapping on purpose give bit-identical memory and
-  return values, gpucc's copy of the arrays lying against inaccessible pages.
+  return values, gpucc's copy of the arrays lying against inaccessible pages. All 44 units, 172
+  program runs, 21 fuzzed functions: no difference. (Two entries are not checks of the vectoriser:
+  Rodinia myocyte built by gpucc ends in a segmentation fault with the switch off as well, and
+  with the compiler this work started from; bptree's input is dropped because the sanitizers
+  report the original.)
 
 x264 (`scripts/suites/speclike.py --only x264 --no-time`, 75 of 76 files by gpucc, output identical
 to gcc's in all three): 136.5 G instructions with the switch off (4.71x of gcc -O3), 130.7 G with
