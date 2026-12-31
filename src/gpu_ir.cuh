@@ -241,6 +241,16 @@ struct X64IrRec {
         disp = (int32_t)(int64_t)o.imm;
         return true;
     }
+    // cgfix: are the last three ops exactly `push rax; mov rax, imm; pop rcx`? Gives the constant.
+    __device__ __forceinline__ bool cg_tail_push_imm_pop(int64_t& c) const {
+        if (overflow || next_seg || pos < 3u || pos > cap) return false;
+        const IrOp& p0 = ops[pos - 3u]; const IrOp& p1 = ops[pos - 2u]; const IrOp& p2 = ops[pos - 1u];
+        if (p0.op != IR_PUSH || p0.r1 != RAX || p2.op != IR_POP || p2.r1 != RCX) return false;
+        if ((p1.op != IR_MOV_RI64 && p1.op != IR_MOV_RI32) || p1.r1 != RAX) return false;
+        if ((p0.flags | p1.flags | p2.flags) & 0x30u) return false;
+        c = (p1.op == IR_MOV_RI32) ? (int64_t)(uint64_t)(uint32_t)p1.imm : (int64_t)p1.imm;
+        return true;
+    }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }

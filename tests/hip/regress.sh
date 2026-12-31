@@ -20,6 +20,14 @@ for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
 done
+# Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
+# 1..1000, 2^k, 2^k-1, 2^k+1, the extremes, negative and random ones, 32 and 64 bit, signed and unsigned,
+# must give what gcc gives, with the optimizer and without it.
+python3 tests/hip/gen_divconst.py > $W/divconst.c 2>/dev/null && gcc -O1 -w $W/divconst.c -o $W/divconst.gcc && $W/divconst.gcc > $W/divconst.ref
+for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
+  rm -f $W/divconst.gpu; env $v timeout 120 $G $W/divconst.c -o $W/divconst.gpu >/dev/null 2>&1
+  [ -s $W/divconst.ref ] && [ -x $W/divconst.gpu ] && timeout 60 $W/divconst.gpu | cmp -s - $W/divconst.ref && ok "divconst [$v]" || bad "divconst [$v]"
+done
 # The inlining edge cases again with every eligible body inlined (loops and large bodies too), and with inlining off.
 for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0"; do
   rm -f $W/inline.v; env $v timeout 120 $G tests/hip/inline.c -o $W/inline.v >/dev/null 2>&1

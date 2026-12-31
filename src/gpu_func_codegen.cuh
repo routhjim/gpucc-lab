@@ -4785,6 +4785,13 @@ struct FuncCompilerT {
         bool is64 = (env->types[ctid].size == 8);
         bool is_u = env->types[ctid].is_unsigned != 0;
 
+        // cgfix: `lhs / C` and `lhs % C` that arrived as `push rax; mov rax, C; pop rcx` (a compound
+        // assignment to memory, a constant the leaf peek does not see): no div instruction
+        if (op == TK_SLASH || op == TK_PERCENT) {
+            uint32_t cg_tid = 0;
+            if (cg_try_divmod_tail(op, ltid, rtid, cg_tid)) return cg_tid;
+        }
+
         // Ensure both operands properly extended to ctid
         if (is64) {
             if (!lt.is_unsigned && lt.size < 8) a.movsxd_rr(RCX, RCX);
@@ -5039,6 +5046,198 @@ struct FuncCompilerT {
         return true;
     }
 
+    // ---- cgfix: division and remainder by a constant ------------------------------------------------
+    // Granlund & Montgomery, "Division by Invariant Integers using Multiplication" (PLDI 1994), figures
+    // 4.2, 5.2 and 6.2; Warren, "Hacker's Delight", chapter 10. A power of two becomes shifts / a mask
+    // (signed: with the rounding bias for negative dividends), any other constant a multiplication by a
+    // rounded-up reciprocal and shifts; the remainder is n - q * d. No table: the multiplier is derived
+    // here with 128-bit arithmetic. Scratch registers: RCX, RDX, R10, R11 (free between operands).
+    // GPUCC_CG_NO_DIVC (compile-time switch) keeps the div instruction.
+    struct CgU128 { uint64_t hi, lo; };
+    // (hi:lo) / d for d != 0, bit by bit. Compile-time only.
+    __device__ __noinline__ CgU128 cg_div128(uint64_t hi, uint64_t lo, uint64_t d) const {
+        CgU128 q{0ull, 0ull};
+        uint64_t rem = 0ull;
+        for (int i = 127; i >= 0; i--) {
+            const uint64_t bit = (i >= 64) ? ((hi >> (i - 64)) & 1ull) : ((lo >> i) & 1ull);
+            const uint64_t carry = rem >> 63;
+            rem = (rem << 1) | bit;
+            if (carry || rem >= d) {
+                rem -= d;
+                if (i >= 64) q.hi |= 1ull << (i - 64); else q.lo |= 1ull << i;
+            }
+        }
+        return q;
+    }
+    // CHOOSE_MULTIPLIER (figure 6.2) for an N-bit word: l = ceil(log2 d), m = the multiplier (up to N + 1
+    // bits), sh_post = the shift after the high product. Needs 1 <= d <= 2^(N-1) and 1 <= prec <= N.
+    __device__ __noinline__ void cg_choose_mult(uint64_t d, uint32_t N, uint32_t prec, CgU128& m, uint32_t& sh_post) const {
+        uint32_t l = 0;
+        while (l < 63u && (1ull << l) < d) l++;
+        sh_post = l;
+        const uint32_t e1 = N + l, e2 = N + l - prec;                       // e1 <= 127, e2 <= e1
+        CgU128 n1{(e1 >= 64u) ? (1ull << (e1 - 64u)) : 0ull, (e1 >= 64u) ? 0ull : (1ull << e1)};
+        CgU128 n2 = n1;
+        if (e2 >= 64u) n2.hi += 1ull << (e2 - 64u);
+        else { const uint64_t lo0 = n2.lo; n2.lo += 1ull << e2; if (n2.lo < lo0) n2.hi++; }
+        CgU128 ml = cg_div128(n1.hi, n1.lo, d), mh = cg_div128(n2.hi, n2.lo, d);
+        while (sh_post > 0u) {
+            const CgU128 l2{ml.hi >> 1, (ml.lo >> 1) | (ml.hi << 63)}, h2{mh.hi >> 1, (mh.lo >> 1) | (mh.hi << 63)};
+            if (!(l2.hi < h2.hi || (l2.hi == h2.hi && l2.lo < h2.lo))) break;
+            ml = l2; mh = h2; sh_post--;
+        }
+        m = mh;
+    }
+    // a non-zero constant into a register: the 5-byte form when it fits 32 bits (zero-extended)
+    __device__ __forceinline__ void cg_mov_const(uint8_t r, uint64_t v) {
+        if (v <= 0xFFFFFFFFull) a.mov_ri32(r, (uint32_t)v); else a.mov_ri64(r, v);
+    }
+    // RAX = q * dd, then RAX = R11 - RAX (R11 holds the dividend): the remainder
+    __device__ __forceinline__ void cg_emit_rem_tail(uint64_t dd) {
+        if (dd <= 0x7FFFFFFFull) a.imul_rri64(RAX, RAX, (int32_t)dd);
+        else { cg_mov_const(RCX, dd); a.imul_rr64(RAX, RCX); }
+        a.sub_rr64(R11, RAX);
+        a.mov_rr64(RAX, R11);
+    }
+    // LHS in RAX (of type ltid), divisor the constant rval (of type rtid): quotient or remainder in RAX,
+    // extended as every 32-bit result is. False (nothing emitted): not handled, emit the div instruction.
+    __device__ __noinline__ bool cg_emit_divmod_const(uint8_t op, uint32_t ltid, int64_t rval, uint32_t rtid, uint32_t& out_tid) {
+#ifdef GPUCC_CG_NO_DIVC
+        return false;
+#endif
+        const TypeRec& lt = env->types[ltid];
+        const TypeRec& rt = env->types[rtid];
+        if (!ty_is_int(lt) || !ty_is_int(rt) || lt.size > 8u || rt.size > 8u || lt.size == 0u || rt.size == 0u) return false;
+        if (lt.kind == TY_I128 || lt.kind == TY_U128 || rt.kind == TY_I128 || rt.kind == TY_U128) return false;
+        const uint32_t ctid = ty_usual_arith(*env, ltid, rtid);
+        const uint32_t csz = env->types[ctid].size;
+        if (csz != 4u && csz != 8u) return false;
+        const bool is64 = (csz == 8u);
+        const bool is_u = (env->types[ctid].is_unsigned != 0);
+        const bool rem = (op == TK_PERCENT);
+        const uint32_t N = is64 ? 64u : 32u;
+        const int64_t imm64 = (rt.size < 8u) ? (rt.is_unsigned ? (int64_t)(uint64_t)(uint32_t)rval : (int64_t)(int32_t)rval) : rval;
+        // the divisor converted to the common type
+        const uint64_t du = is64 ? (uint64_t)imm64 : (uint64_t)(uint32_t)imm64;
+        const int64_t  ds = is64 ? imm64 : (int64_t)(int32_t)imm64;
+        if (du == 0ull) return false;                         // let the div instruction trap
+        const uint64_t ad = is_u ? du : ((ds < 0) ? (0ull - (uint64_t)ds) : (uint64_t)ds);   // |d|, at most 2^(N-1) when signed
+        const bool pow2 = (ad & (ad - 1ull)) == 0ull;
+        uint32_t k = 0;
+        while (k < 63u && !((ad >> k) & 1ull)) k++;           // trailing zeros
+        const bool huge = is_u && !pow2 && ad > (1ull << (N - 1u));   // quotient is 0 or 1
+        CgU128 m{0ull, 0ull};
+        uint32_t sh_post = 0u, sh_pre = 0u;
+        bool big = false;                                      // the multiplier has N + 1 bits
+        if (!pow2 && !huge) {
+            cg_choose_mult(ad, N, is_u ? N : N - 1u, m, sh_post);
+            big = is64 ? (m.hi != 0ull) : ((m.lo >> 32) != 0ull);
+            if (!is64 && m.hi != 0ull) return false;
+            if (is_u && big && k > 0u) {                       // even divisor: shift first, then an N-bit multiplier is enough
+                CgU128 m2{0ull, 0ull}; uint32_t sp2 = 0u;
+                cg_choose_mult(ad >> k, N, N - k, m2, sp2);
+                const bool big2 = is64 ? (m2.hi != 0ull) : ((m2.lo >> 32) != 0ull);
+                if (!big2 && m2.hi == 0ull) { m = m2; sh_post = sp2; sh_pre = k; big = false; }
+            }
+            if (big && (!is_u || sh_post == 0u)) return false; // cannot happen (signed multipliers fit N bits)
+            if (is64 ? (m.hi > 1ull) : ((m.lo >> 33) != 0ull)) return false;
+        }
+        // The dividend converted to the common type, in all 64 bits of RAX.
+        if (is64) { if (!lt.is_unsigned && lt.size < 8u) a.movsxd_rr(RAX, RAX); }
+        else if (is_u) { if (!lt.is_unsigned || lt.size > 4u) a.mov_rr32(RAX, RAX); }
+        else if (lt.size >= 4u) a.movsxd_rr(RAX, RAX);
+        out_tid = ctid;
+        if (ad == 1ull) {
+            if (rem) a.mov_ri32(RAX, 0);
+            else if (!is_u && ds < 0) { a.neg64(RAX); if (!is64) a.movsxd_rr(RAX, RAX); }
+            return true;
+        }
+        if (is_u) {
+            if (pow2) {
+                if (!rem) { a.shr_i64(RAX, (uint8_t)k); return true; }
+                const uint64_t mask = ad - 1ull;
+                if (mask <= 0x7FFFFFFFull) { if (is64) a.and_ri64(RAX, (int32_t)mask); else a.and_ri32(RAX, (int32_t)mask); }
+                else { cg_mov_const(RCX, mask); a.and_rr64(RAX, RCX); }
+                return true;
+            }
+            if (rem) a.mov_rr64(R11, RAX);
+            if (huge) {
+                if (is64) { cg_mov_const(RCX, ad); a.cmp_rr64(RAX, RCX); }
+                else a.cmp_ri32(RAX, (int32_t)(uint32_t)ad);
+                a.setcc(CC_AE, RAX);
+            } else if (!big) {
+                if (sh_pre) a.shr_i64(RAX, (uint8_t)sh_pre);
+                cg_mov_const(RCX, m.lo);
+                if (!is64) { a.imul_rr64(RAX, RCX); a.shr_i64(RAX, (uint8_t)(32u + sh_post)); }
+                else { a.mul64(RCX); a.mov_rr64(RAX, RDX); if (sh_post) a.shr_i64(RAX, (uint8_t)sh_post); }
+            } else if (!is64) {                                // q = (t + ((n - t) >> 1)) >> (sh_post - 1), t = high(m' * n)
+                a.mov_rr64(RCX, RAX);
+                cg_mov_const(RDX, (uint64_t)(uint32_t)m.lo);
+                a.imul_rr64(RAX, RDX);
+                a.shr_i64(RAX, 32);
+                a.sub_rr64(RCX, RAX);
+                a.shr_i64(RCX, 1);
+                a.add_rr64(RAX, RCX);
+                if (sh_post > 1u) a.shr_i64(RAX, (uint8_t)(sh_post - 1u));
+            } else {
+                a.mov_rr64(R10, RAX);
+                cg_mov_const(RCX, m.lo);
+                a.mul64(RCX);
+                a.sub_rr64(R10, RDX);
+                a.shr_i64(R10, 1);
+                a.mov_rr64(RAX, RDX);
+                a.add_rr64(RAX, R10);
+                if (sh_post > 1u) a.shr_i64(RAX, (uint8_t)(sh_post - 1u));
+            }
+            if (rem) cg_emit_rem_tail(ad);
+            return true;
+        }
+        // signed
+        if (rem) a.mov_rr64(R11, RAX);
+        if (pow2) {                                            // q = (n + (n < 0 ? 2^k - 1 : 0)) >> k
+            a.mov_rr64(RCX, RAX);
+            if (k > 1u) a.sar_i64(RCX, (uint8_t)(k - 1u));
+            a.shr_i64(RCX, (uint8_t)(64u - k));
+            a.add_rr64(RAX, RCX);
+            a.sar_i64(RAX, (uint8_t)k);
+            if (rem) { a.shl_i64(RAX, (uint8_t)k); a.sub_rr64(R11, RAX); a.mov_rr64(RAX, R11); return true; }
+        } else if (!is64) {                                    // the 64-bit product m * n is exact
+            cg_mov_const(RCX, m.lo);
+            a.imul_rr64(RAX, RCX);
+            a.mov_rr64(RCX, RAX);
+            a.sar_i64(RAX, (uint8_t)(32u + sh_post));
+            a.sar_i64(RCX, 63);
+            a.sub_rr64(RAX, RCX);
+        } else {                                               // floor(m * n / 2^64) = mulhu(m, n) - (n < 0 ? m : 0)
+            a.mov_rr64(R10, RAX);
+            cg_mov_const(RCX, m.lo);
+            a.mul64(RCX);
+            a.sar_i64(R10, 63);
+            a.and_rr64(RCX, R10);
+            a.sub_rr64(RDX, RCX);
+            a.mov_rr64(RAX, RDX);
+            if (sh_post) a.sar_i64(RAX, (uint8_t)sh_post);
+            a.sub_rr64(RAX, R10);
+        }
+        if (rem) { cg_emit_rem_tail(ad); return true; }        // n % d == n % |d|
+        if (ds < 0) a.neg64(RAX);
+        return true;
+    }
+
+    // The last three ops are exactly `push rax; mov rax, imm; pop rcx`: the right operand of a division
+    // is a constant. (The push directly in front of the mov makes the mov unreachable by any jump of
+    // the expression, so the constant is the value on every path.) Rewinds over the three and emits
+    // the multiplication form with the dividend back in RAX.
+    __device__ __noinline__ bool cg_try_divmod_tail(uint8_t op, uint32_t ltid, uint32_t rtid, uint32_t& out_tid) {
+        int64_t c = 0;
+        if (!a.cg_tail_push_imm_pop(c)) return false;
+        const uint32_t save_p = a.pos;
+        a.pos -= 3u;
+        if (cg_emit_divmod_const(op, ltid, c, rtid, out_tid)) return true;
+        a.pos = save_p;
+        return false;
+    }
+
     // Direct immediate-RHS binary op emission (RAX = LHS, rval = imm RHS -> RAX; ZERO PUSH/POP/MOV!)
     __device__ __forceinline__ bool try_emit_binary_op_imm(uint8_t op, uint32_t ltid, int64_t rval, uint32_t rtid, uint32_t& out_tid) {
         const TypeRec& lt = env->types[ltid];
@@ -5096,6 +5295,7 @@ struct FuncCompilerT {
             out_tid = pt;
             return true;
         }
+        if (op == TK_SLASH || op == TK_PERCENT) return cg_emit_divmod_const(op, ltid, rval, rtid, out_tid);   // cgfix
         if (op != TK_PLUS && op != TK_MINUS && op != TK_STAR && op != TK_AMP && op != TK_PIPE && op != TK_CARET &&
             (op < TK_LT || op > TK_NE)) return false;
         uint32_t ctid = ty_usual_arith(*env, ltid, rtid);
