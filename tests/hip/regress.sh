@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages bracestr ptrstep byteload; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages bracestr ptrstep byteload expect attrs; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -28,6 +28,13 @@ for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
   rm -f $W/divconst.gpu; env $v timeout 120 $G $W/divconst.c -o $W/divconst.gpu >/dev/null 2>&1
   [ -s $W/divconst.ref ] && [ -x $W/divconst.gpu ] && timeout 60 $W/divconst.gpu | cmp -s - $W/divconst.ref && ok "divconst [$v]" || bad "divconst [$v]"
 done
+# __builtin_expect and the inlining attributes, looked at in the object: in f1 of tests/hip/expect.c the
+# unlikely arm (the call) lies behind the ret; `use` of tests/hip/attrs.c calls the noinline and cold
+# functions and does not call the plain one.
+timeout 60 $G -c tests/hip/expect.c -o $W/expect.o >/dev/null 2>&1; timeout 60 $G -c tests/hip/attrs.c -o $W/attrs.o >/dev/null 2>&1
+objdump -d --no-show-raw-insn $W/expect.o 2>/dev/null | awk '/<f1>:$/ {on = 1; next} on && /^$/ {exit} on && /\tret/ && !r {r = NR} on && /\tcall/ {c = NR} END {exit !(r && c && c > r)}' && ok "expect: unlikely arm behind the ret" || bad "expect: unlikely arm behind the ret"
+objdump -dr --no-show-raw-insn $W/attrs.o 2>/dev/null | awk '/<use>:$/ {on = 1; next} on && /^$/ {exit} on' > $W/attrs.use
+grep -q small_ni $W/attrs.use && grep -q small_cold $W/attrs.use && grep -q small_ni2 $W/attrs.use && ! grep -q small_plain $W/attrs.use && ! grep -q cnt_ai $W/attrs.use && ok "attrs: noinline, cold, always_inline" || bad "attrs: noinline, cold, always_inline"
 # The inlining edge cases again with every eligible body inlined (loops and large bodies too), and with inlining off.
 for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0"; do
   rm -f $W/inline.v; env $v timeout 120 $G tests/hip/inline.c -o $W/inline.v >/dev/null 2>&1
@@ -41,7 +48,8 @@ done
 for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
          "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
-         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" "ptrstep:GPUCC_OPT2B=0x00FFFFFF" "ptrstep:GPUCC_OPT2=0" "byteload:GPUCC_OPT2=0" "byteload:GPUCC_INLINE_SMALL=0"; do
+         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" "ptrstep:GPUCC_OPT2B=0x00FFFFFF" "ptrstep:GPUCC_OPT2=0" "byteload:GPUCC_OPT2=0" "byteload:GPUCC_INLINE_SMALL=0" \
+         "expect:GPUCC_NO_COLD_LAYOUT=1" "expect:GPUCC_OPT2=0" "expect:GPUCC_LOOP_ALIGN=32" "expect:GPUCC_INLINE_SMALL=0" "attrs:GPUCC_OPT2=0"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done

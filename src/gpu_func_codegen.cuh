@@ -8839,6 +8839,37 @@ struct FuncCompilerT {
     }
 
     // Outlined `switch (expr) stmt` handler (keeps gen_stmt compact in L1I!)
+    // ---- cgfix: __builtin_expect on the condition of an `if` ----
+    // The cursor is on the `(` of `if (...)`. 1: the whole condition is `__builtin_expect(X, c)` with a
+    // constant c != 0 (what likely(X) expands to), 2: with c == 0 (unlikely(X)); a leading `!` swaps
+    // them; 0: no hint. Parentheses around the whole are looked through.
+    __device__ __noinline__ uint32_t cg_if_expect() const {
+#ifdef GPUCC_CG_NO_EXPECT
+        return 0u;
+#endif
+        const uint32_t* dm = cur.ts->d_match;
+        if (!dm || cur.kind() != TK_LPAREN) return 0u;
+        uint32_t s = cur.pos + 1u, e = __ldg(dm + cur.pos);
+        if (e == UINT32_MAX || e >= cur.end || e <= s + 4u) return 0u;
+        bool neg = false;
+        while (true) {
+            if (e > s + 2u && __ldg(cur.kinds + s) == TK_LPAREN && __ldg(dm + s) == e - 1u) { s++; e--; continue; }
+            if (__ldg(cur.kinds + s) == TK_BANG && e > s + 5u) { neg = !neg; s++; continue; }
+            break;
+        }
+        if (e <= s + 5u || __ldg(cur.kinds + s) != TK_BUILTIN_EXPECT || __ldg(cur.kinds + s + 1u) != TK_LPAREN ||
+            __ldg(dm + s + 1u) != e - 1u) return 0u;
+        uint32_t comma = UINT32_MAX;
+        for (uint32_t p = s + 2u; p < e - 1u; p++) {
+            const uint8_t k = __ldg(cur.kinds + p);
+            if (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE) { const uint32_t m = __ldg(dm + p); if (m == UINT32_MAX || m >= e - 1u || m <= p) return 0u; p = m; continue; }
+            if (k == TK_COMMA) comma = p;
+        }
+        int64_t c = 0;
+        if (comma == UINT32_MAX || comma + 1u >= e - 1u || try_eval_fast_const(comma + 1u, e - 1u, c) != 1) return 0u;
+        return ((c != 0) != neg) ? 1u : 2u;
+    }
+
     __device__ __noinline__ void gen_stmt_switch(int depth) {
         cur.pos++;
         if (cur.kind() == TK_LPAREN) {
@@ -9314,6 +9345,7 @@ struct FuncCompilerT {
             uint32_t jmp_base = sc->if_jmp_sp;
             int n_end_jmps = 0;
             bool chain_prior = false;   // an earlier `if` of this else-if chain was emitted: its branch reaches the end of the chain
+            uint32_t cg_cold_jmp = UINT32_MAX;   // cgfix: the jump over an unlikely else arm (see cg_if_expect)
             while (cur.pos < cur.end) {
                 cur.pos++; // consume 'if'
                 if (cur.kind() == TK_LPAREN) {
@@ -9381,6 +9413,14 @@ struct FuncCompilerT {
                 }
                 const uint32_t pgo_if = pgo_reach(PROF_K_IF, cur.pos ? cur.pos - 1u : 0u);   // -fprofile
                 const bool pgo_biased = pgo_if_biased(cur.pos ? cur.pos - 1u : 0u);          // -fprofile-use
+                // cgfix: likely() / unlikely(). The branch stays a branch (no conditional move), and the
+                // unlikely arm is marked for the lowering to place behind the function (not in a chunk of a
+                // function compiled in parallel, whose IR is renumbered, and not for the kernel for now).
+                const uint32_t cg_hint = cg_if_expect();
+                bool cg_mark = (cg_hint != 0u) && !chain_prior && !is_kernel_model();
+#ifdef GPUCC_ARCH_D_ONLY
+                if (par_in_chunk) cg_mark = false;
+#endif
                 cur.match(TK_LPAREN);
                 uint32_t j_else = 0u;
                 bool fast_if = false;
@@ -9422,10 +9462,12 @@ struct FuncCompilerT {
                 }
                 branch_depth++;
                 if (pgo_biased) a.mark_biased(j_else);
+                if (cg_hint) a.mark_biased(j_else);   // cgfix
                 pgo_count(pgo_if);
                 gen_stmt(depth + 1);
                 if (cur.match(TK_ELSE)) {
                     uint32_t j_end = a.jmp_rel32();
+                    if (cg_mark && cg_hint == 1u && cur.kind() != TK_IF) cg_cold_jmp = j_end;   // cgfix: the else arm is the unlikely one
 #ifdef GPUCC_ARCH_D_ONLY
                     if (is_par_if && par_ifchain_has_more) {
                         if (par_chunk_res->num_exits < 128u) par_chunk_res->exit_patches[par_chunk_res->num_exits++] = j_end;
@@ -9437,6 +9479,7 @@ struct FuncCompilerT {
                         n_end_jmps++;
                     }
                     a.patch_branch(j_else, a.pos);
+                    if (cg_mark && cg_hint == 2u) a.mark_cold(j_else);   // cgfix: the first arm (with its jump to the end) is the unlikely one
                     if (cur.kind() == TK_IF && (sc->if_jmp_sp < 511
 #ifdef GPUCC_ARCH_D_ONLY
                         || (is_par_if && par_ifchain_has_more)
@@ -9460,11 +9503,13 @@ struct FuncCompilerT {
 #endif
                     branch_depth--;
                     a.patch_branch(j_else, a.pos);
+                    if (cg_mark && cg_hint == 2u) a.mark_cold(j_else);   // cgfix: `if (unlikely(c)) arm;`
                     stmt_terminated = false;
                     break;
                 }
             }
             for (int i = 0; i < n_end_jmps; i++) a.patch_branch(sc->if_end_jmps[jmp_base + (uint32_t)i], a.pos);
+            if (cg_cold_jmp != UINT32_MAX) a.mark_cold(cg_cold_jmp);   // cgfix: `if (likely(c)) arm; else unlikely_arm;` (its jump is patched now)
             sc->if_jmp_sp = jmp_base;
             return;
         }

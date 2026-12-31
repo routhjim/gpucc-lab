@@ -1299,6 +1299,31 @@ __global__ void k_classify_trivial(
             // loop gets better registers in a function of its own than as part of its caller
             if (pe && env.prof.inl_heavy && pe->bias >= env.prof.inl_heavy) pgo_max = 0u;
         }
+        // cgfix: attributes written on the definition, between the end of the previous declaration and
+        // the body: noinline and cold keep the function out of line, always_inline lifts the size limit
+        // and the loop rule (the hard reasons below still apply). Only names inside the double
+        // parentheses of __attribute__((...)) count; an attribute on an earlier prototype is not seen.
+        bool cg_always = false;
+        {
+            constexpr uint64_t H_NI = decl_fnv1a_cstr("noinline"), H_NI2 = decl_fnv1a_cstr("__noinline__");
+            constexpr uint64_t H_CO = decl_fnv1a_cstr("cold"), H_CO2 = decl_fnv1a_cstr("__cold__");
+            constexpr uint64_t H_AI = decl_fnv1a_cstr("always_inline"), H_AI2 = decl_fnv1a_cstr("__always_inline__");
+            int cg_d = 0;
+            uint32_t cg_q = body_s;
+            for (uint32_t cg_n = 0; cg_q > 0u && cg_n < 96u; cg_n++) {
+                cg_q--;
+                const uint8_t ck = __ldg(f_kind + cg_q);
+                if (ck == TK_RPAREN) cg_d++;
+                else if (ck == TK_LPAREN) cg_d--;
+                else if (cg_d <= 0 && (ck == TK_SEMI || ck == TK_RBRACE || ck == TK_LBRACE)) break;
+                else if (ck == TK_IDENT && cg_d >= 2) {
+                    const uint64_t ch = __ldg(f_val + cg_q);
+                    if (ch == H_NI || ch == H_NI2 || ch == H_CO || ch == H_CO2) facts |= INLF_ATTR_NO;
+                    else if (ch == H_AI || ch == H_AI2) cg_always = true;
+                }
+            }
+        }
+        if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
         if (tlen > pgo_max) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
@@ -1341,7 +1366,7 @@ __global__ void k_classify_trivial(
                 }
             }
         }
-        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
