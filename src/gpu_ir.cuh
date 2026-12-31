@@ -164,6 +164,10 @@ struct alignas(16) IrOp {
 // op. Without it an access may be volatile: it may move or become a memory operand, but it happens
 // exactly as often as in the source, at its width, and in order with every other such access.
 #define IR_FL_PLAIN 0x02u
+// IrOp::flags bit 2, on a floating-point load or store of a frame slot: the slot stays in memory (some
+// `lea` covered it before the optimizer ran: a volatile local, or one whose address is taken). Set by
+// opt_regalloc_warp, read by o2_xslot_stage. (On other ops the bit is scratch of opt_regalloc_warp.)
+#define IR_FL_NOREG 0x04u
 
 // Indexed memory operands. opt2 may give a load, store or IR_LEA_IDX the address
 // [base + index * 2^scale + disp] by setting aux = IR_IDX_MAGIC | (scale << 8) | index register.
@@ -733,7 +737,8 @@ __device__ inline void opt_regalloc_warp(
     IrOp* __restrict__ d_ir_arena,
     IrFuncMeta* __restrict__ d_meta,
     OptTraceRec* __restrict__ d_opt_tr = nullptr,
-    int max_prom = 5)   // callee-saved registers Step 2C may hand out
+    int max_prom = 5,   // callee-saved registers Step 2C may hand out
+    bool fp_prom = true)   // Step 2B' (off when o2_xslot_stage will do its work)
 {
     if (d_jobs[jid].func_flags & 512u) return; // FJ_ICF_DUP: canonical representative optimizes shared IR!
     uint64_t t_all = (d_opt_tr && lane == 0) ? clock64() : 0ULL;
@@ -1094,12 +1099,29 @@ __device__ inline void opt_regalloc_warp(
     }
     __syncwarp();
 
+    // Floating-point accesses of slots whose address is taken: the optimizer must not rename them, and
+    // the `lea`s that say so may be gone when it looks (see IR_FL_NOREG).
+    if (ws.n_leas != 0u || ws.lea_ovf != 0u) {
+        for (uint32_t i = lane; i < n; i += 32u) {
+            const IrOp o = ops[i];
+            const bool ld = (o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) && o.r2 == RBP;
+            const bool st = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX) && o.r1 == RBP;
+            if (!ld && !st) continue;
+            const int32_t d = (int32_t)(int64_t)o.imm;
+            const int32_t w = (o.op == IR_MOVSD_XM || o.op == IR_MOVSD_MX) ? 8 : 4;
+            bool cov = ws.lea_ovf != 0u;
+            for (uint32_t l = 0; l < ws.n_leas && l < 128u && !cov; l++) cov = d < ws.lea_disp[l] + ws.lea_span[l] && d + w > ws.lea_disp[l];
+            if (cov) ops[i].flags |= IR_FL_NOREG;
+        }
+        __syncwarp();
+    }
+
     // Step 2B' : floating-point locals -> XMM8..XMM13, in functions that make no call.
     // Every XMM register is caller-saved, so a promoted value could not survive a call; without calls
     // nothing else in the function touches XMM8 and up (the code generator only uses XMM0..XMM7).
     // A slot qualifies when all its accesses are movsd (kind 5) or all are movss (kind 6), no LEA
     // covers it (Step 2B), and no other frame access overlaps its bytes.
-    if (!has_call) {
+    if (!has_call && fp_prom) {
         uint32_t my_fp = 0u;
         for (uint32_t s = lane; s < 256u; s += 32u) {
             const uint32_t k = ws.ht_state[s] >> 24;
@@ -1445,7 +1467,8 @@ __global__ void k_arch_d_opt_regalloc(
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
         if (lane == 0u) ws.opt2_ok = 0u;
         __syncwarp();
-        opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr, max_prom);
+        opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr, max_prom,
+                         !(d_opt2_scratch && d_opt2_slot && d_opt2_work && (opt2_tgt & O2_TGT_XSLOT) && slot >= opt2_lo && slot < opt2_hi));
         __syncwarp();
         if (d_opt2_scratch && ws.opt2_ok && slot >= opt2_lo && slot < opt2_hi) {
             const uint32_t o2_off = d_meta[jid].ir_off, o2_len = d_meta[jid].ir_len;
