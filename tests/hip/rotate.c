@@ -57,6 +57,19 @@ __attribute__((noinline)) static long frame_arr(int n, unsigned k) {
     int *p = &a[k % 12]; *p += 7; r += a[k % 12] + a[(k + 1) % 12];
     return r + b[k % 6] + s[k % 10];
 }
+/* narrow stores: the cast before the store is dropped only when nothing else reads the value */
+__attribute__((noinline)) static long narrow(unsigned short *h, unsigned char *b, int *w, unsigned v, long n) {
+    long r = 0;
+    for (long i = 0; i < n; i++) {
+        h[i] = (unsigned short)(v + i);
+        b[i] = (unsigned char)(h[i] >> 3);
+        unsigned short t = (h[i] = (unsigned short)(v * 3u + i)); r += t;
+        signed char c = (signed char)(b[i] = (unsigned char)(v + 200 + i)); r += c;
+        w[i] = (int)(v - i); r += (w[i] = (short)(r + v));
+        h[n - 1 - i] ^= (unsigned short)r; b[n - 1 - i] += (unsigned char)(r >> 4);
+    }
+    return r;
+}
 int main(void) {
     unsigned char d[16]; for (int i = 0; i < 16; i++) d[i] = (unsigned char)(i * 17 + 3);
     struct C c; for (int i = 0; i < 8; i++) c.h[i] = 0x9e3779b9u * (unsigned)(i + 1); for (int i = 0; i < 4; i++) c.q[i] = 0x9e3779b97f4a7c15ull * (unsigned)(i + 3);
@@ -67,5 +80,9 @@ int main(void) {
     printf("mem %llx %llx\n", (unsigned long long)mem(&c, p, 1u, 2), (unsigned long long)mem(&c, p + 1, 2u, 1));
     printf("not %llx %llx\n", (unsigned long long)not_rot(&c, p, -98765, 0x80000001u), (unsigned long long)not_rot(&c, p, 12345, 0x7ffffffeu));
     printf("frame %ld %ld %ld\n", frame_arr(3, 0u), frame_arr(-5, 7u), frame_arr(11, 23u));
+    unsigned short hh[9]; unsigned char bb[9]; int ww[9];
+    long nr = narrow(hh, bb, ww, 0xfff0u, 9), ns = 0;
+    for (int i = 0; i < 9; i++) ns = ns * 131 + hh[i] + bb[i] * 7 + ww[i];
+    printf("narrow %ld %ld\n", nr, ns);
     return 0;
 }

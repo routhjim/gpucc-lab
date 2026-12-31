@@ -3670,11 +3670,38 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
 // its next definition is the base of a memory operand and that definition comes before any branch or
 // label. The value pass leaves these alone on purpose: the lea is what tells the frame-slot stage and
 // the loop stage which object a computed address points into. Here, behind both, nobody asks any more
-// (GPUCC_OPT2 bit 9, O2C_ADDR). Works inside one chunk and needs no liveness.
-#define O2C_ADDR (1u << 9)
-__device__ inline void o2c_addr_chunk(IrOp* __restrict__ ops, uint32_t c_s, uint32_t c_e) {
+// (under GPUCC_OPT2 bit 6, the switch for indexed operands). Works inside one chunk and needs no liveness.
+//
+// With it, under bit 4 (narrowing): an in-place extension whose value is only stored narrower.
+// `movzx eax,ax; mov [rcx],ax` - the cast to the type of the left side that an assignment `p->w = v`
+// ends with - goes away when the register is written again before anything else reads it.
+#define O2C_ADDR (1u << 6)
+__device__ inline void o2c_addr_chunk(IrOp* __restrict__ ops, uint32_t c_s, uint32_t c_e, uint32_t passes) {
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
+        if ((passes & 16u) && o.r1 == o.r2 && o.r1 != RSP && (o.flags & 0x30u) == 0u &&
+            (o.op == IR_MOVZX_RR8 || o.op == IR_MOVSX_RR8 || o.op == IR_MOVZX_RR16 || o.op == IR_MOVSX_RR16 ||
+             o.op == IR_MOV_RR32 || o.op == IR_MOVSXD_RR)) {
+            const uint32_t we = (o.op == IR_MOVZX_RR8 || o.op == IR_MOVSX_RR8) ? 1u : ((o.op == IR_MOVZX_RR16 || o.op == IR_MOVSX_RR16) ? 2u : 4u);
+            const uint32_t rb = O2_G(o.r1);
+            bool stored = false, ok = false;
+            for (uint32_t j = i + 1u; j < c_e && j < i + 24u; j++) {
+                const IrOp q = ops[j];
+                if (q.flags & 1u) break;   // reached from elsewhere
+                if (q.op == IR_NOP || q.op == IR_FRAME_KILL) continue;
+                const O2Du du = o2_du(q);
+                if (du.prop & (O2P_BRANCH | O2P_STOP | O2P_BAIL)) break;
+                if (du.use & rb) {
+                    const uint32_t ws = (q.op == IR_MOV_MR8) ? 1u : ((q.op == IR_MOV_MR16) ? 2u : ((q.op == IR_MOV_MR32) ? 4u : 0u));
+                    if (ws == 0u || ws > we || q.r2 != o.r1 || q.r1 == o.r1 || (ir_has_idx(q) && ir_idx_reg(q) == o.r1)) break;
+                    stored = true;
+                    continue;   // (a store defines no register)
+                }
+                if (du.def & rb) { ok = true; break; }
+            }
+            if (ok && stored) ops[i].op = IR_NOP;
+            continue;
+        }
         if (o.op != IR_LEA || o.r2 != RBP || o.r1 == RSP || o.r1 == RBP || (o.flags & 0x30u)) continue;
         const uint8_t R = o.r1;
         const uint32_t rb = O2_G(R);
@@ -4055,7 +4082,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     }
     sy.sync();
     // core1: last of all, when nothing will look at frame slots or RSP again
-    if (passes & O2C_ADDR) { o2c_addr_chunk(ops, c_s, c_e); sy.sync(); }
+    if (passes & O2C_ADDR) { o2c_addr_chunk(ops, c_s, c_e, passes); sy.sync(); }
     if (passes & O2C_FRAME) o2c_frame_stage(sy, lane, ops, n, fm, passes, c_s, c_e);
 }
 
