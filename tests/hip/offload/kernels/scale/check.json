@@ -1,0 +1,43 @@
+{
+ "unit": "scale",
+ "function": "scale",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 1,
+  "accepted": 1,
+  "shadow_cases": 20,
+  "gpu_runs": 13,
+  "overlap_refusals": 3,
+  "fallback_runs": 3
+ },
+ "variants": {
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "scale_sweep0_9d858e19",
+     "loop": 0,
+     "guard": "n >= 1",
+     "min_work": "50000",
+     "contraction": "2838 value(s) differ; first: case 3, data set random, array 0, element 28: expected -1.9923474788665771, got -1.9923475980758667",
+     "notes": [],
+     "guard_objects": [
+      "bias"
+     ],
+     "gpu_runs": 13
+    }
+   ]
+  }
+ },
+ "default_variant": "sweep"
+}

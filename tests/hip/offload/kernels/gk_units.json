@@ -1,0 +1,12 @@
+[
+ {"name": "heat", "root": "@repo", "src": "tests/hip/offload/kernels/gk_prog.c", "function": "heat",
+  "arrays": [{"name": "a", "type": "double", "count": "(long)n * stride"}, {"name": "b", "type": "double", "count": "(long)n * stride"}],
+  "call": "heat(steps, n, stride, a, b);", "overlap": [["a", "b", "stride + 1"]],
+  "configs": [{"flags": [], "cases": ["int steps = 3, n = 24, stride = 24;", "int steps = 2, n = 17, stride = 20;", "int steps = 1, n = 3, stride = 3;",
+                                    "int steps = 4, n = 2, stride = 5;", "int steps = 0, n = 9, stride = 9;", "int steps = 5, n = 61, stride = 64;"]}]},
+ {"name": "scale", "root": "@repo", "src": "tests/hip/offload/kernels/gk_prog.c", "function": "scale",
+  "arrays": [{"name": "y", "type": "float", "count": "n > 0 ? n : 1"}, {"name": "x", "type": "float", "count": "n > 0 ? n : 1"}],
+  "call": "scale(y, x, f, n);", "overlap": [["y", "x", "1"]],
+  "configs": [{"flags": [], "cases": ["int n = 1000; float f = 1.5f;", "int n = 1; float f = 3.0f; bias = 2.5f;", "int n = 0; float f = 1.0f;",
+                                    "int n = 77777; float f = -2.5f; bias = 0.125f;", "int n = 4097; float f = 1e30f;"]}]}
+]

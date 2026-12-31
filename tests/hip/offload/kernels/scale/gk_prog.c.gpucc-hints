@@ -1,0 +1,20 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel gk_prog.c scale id=scale_sweep0_9d858e19 key=22419d486a3094bd4f91 nest=0 variant=sweep attempts=1 lib=gk_scale_sweep0_9d858e19.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array scale_sweep0_9d858e19 y | out | float | y | n
+array scale_sweep0_9d858e19 x | in | float | x | n
+scalars scale_sweep0_9d858e19 ints: n ; floats: f | bias ; guard-objects: bias
+guard scale_sweep0_9d858e19 n >= 1
+work scale_sweep0_9d858e19 n min 50000
+fields scale_sweep0_9d858e19 {"arrays": [{"base": "y", "dir": "o", "extent": "n", "name": "y", "type": "float"}, {"base": "x", "dir": "i", "extent": "n", "name": "x", "type": "float"}], "finals": [], "floats": ["f", "bias"], "guard": "n >= 1", "ints": ["n"], "lib": "gk_scale_sweep0_9d858e19.so", "min_work": "50000", "work": "n"}
+| #include "gpucc_kernel.h"
+| __global__ void k_scale(float* y, const float* x, float f, float bias, long n) {
+|     long i = GK_TID;
+|     if (i < n) y[i] = f * x[i] + bias;
+| }
+| GK_RUN {
+|     GK_LAUNCH(k_scale, I[0], (float*)buf[0], (const float*)buf[1], (float)F[0], (float)F[1], I[0]);
+|     return GK_STATUS;
+| }
+gpu-kernel gk_prog.c scale id=scale_sweep0_9d858e19.1 ppkey=f2cc3ec1c6d26f42 nest=0
+open scale_sweep0_9d858e19.1 { int __gk_ok = 0; if ((n >= 1) && _Generic((y), float*: 1, const float*: 1, default: 0) && _Generic((x), float*: 1, const float*: 1, default: 0) && _Generic((n) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((f), double: 1, float: 1, default: 0) && _Generic((bias), double: 1, float: 1, default: 0) && ((double)(n) >= 50000.0 || gpucc_rt_kernel_force)) { void* __gk_p[3] = { (void*)(y), (void*)(x), (void*)&(bias) }; long __gk_b[3] = { (long)(n) * (long)sizeof(float), (long)(n) * (long)sizeof(float), (long)sizeof(bias) }; long __gk_i[2] = { (long)(n), 0 }; double __gk_f[3] = { (double)(f), (double)(bias), 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_scale_sweep0_9d858e19.so", (double)(n), 50000.0, 3, __gk_p, __gk_b, "oig", __gk_i, __gk_f) == 0; } if (__gk_ok) { } else

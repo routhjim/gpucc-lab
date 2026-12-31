@@ -1,0 +1,43 @@
+{
+ "unit": "heat",
+ "function": "heat",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "timeloop"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 1,
+  "accepted": 1,
+  "shadow_cases": 24,
+  "gpu_runs": 12,
+  "overlap_refusals": 4,
+  "fallback_runs": 3
+ },
+ "variants": {
+  "timeloop": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "heat_timeloop0_1166ff40",
+     "loop": 0,
+     "guard": "steps >= 1 && n >= 3 && stride >= n",
+     "min_work": "4000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [
+      "n"
+     ],
+     "gpu_runs": 12
+    }
+   ]
+  }
+ },
+ "default_variant": "timeloop"
+}

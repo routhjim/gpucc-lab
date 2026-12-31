@@ -1,0 +1,28 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel gk_prog.c heat id=heat_timeloop0_1166ff40 key=0ef7430a1184381d75d6 nest=0 variant=timeloop attempts=1 lib=gk_heat_timeloop0_1166ff40.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array heat_timeloop0_1166ff40 a | inout | double | a | (long)(n - 1) * stride + n - 1
+array heat_timeloop0_1166ff40 b | inout | double | b | (long)(n - 2) * stride + n - 1
+scalars heat_timeloop0_1166ff40 ints: steps | n | stride ; floats:  ; guard-objects: n
+guard heat_timeloop0_1166ff40 steps >= 1 && n >= 3 && stride >= n
+work heat_timeloop0_1166ff40 2.0 * steps * (n - 2) * (n - 2) min 4000000
+fields heat_timeloop0_1166ff40 {"arrays": [{"base": "a", "dir": "b", "extent": "(long)(n - 1) * stride + n - 1", "name": "a", "type": "double"}, {"base": "b", "dir": "b", "extent": "(long)(n - 2) * stride + n - 1", "name": "b", "type": "double"}], "finals": [["s", "steps"], ["i", "n - 1"], ["j", "n - 1"]], "floats": [], "guard": "steps >= 1 && n >= 3 && stride >= n", "ints": ["steps", "n", "stride"], "lib": "gk_heat_timeloop0_1166ff40.so", "min_work": "4000000", "work": "2.0 * steps * (n - 2) * (n - 2)"}
+| #include "gpucc_kernel.h"
+| __global__ void k_ab(const double* a, double* b, long n, long st) {
+|     long t = GK_TID, m = n - 2, i = 1 + t / m, j = 1 + t % m;
+|     if (i < n - 1) b[i * st + j] = 0.25 * (a[(i - 1) * st + j] + a[(i + 1) * st + j] + a[i * st + j - 1] + a[i * st + j + 1]);
+| }
+| __global__ void k_ba(double* a, const double* b, long n, long st) {
+|     long t = GK_TID, m = n - 2, i = 1 + t / m, j = 1 + t % m;
+|     if (i < n - 1) a[i * st + j] = 0.5 * (a[i * st + j] + b[i * st + j]);
+| }
+| GK_RUN {
+|     long steps = I[0], n = I[1], st = I[2], count = (n - 2) * (n - 2);
+|     for (long s = 0; s < steps; s++) {
+|         GK_LAUNCH(k_ab, count, (const double*)buf[0], (double*)buf[1], n, st);
+|         GK_LAUNCH(k_ba, count, (double*)buf[0], (const double*)buf[1], n, st);
+|     }
+|     return GK_STATUS;
+| }
+gpu-kernel gk_prog.c heat id=heat_timeloop0_1166ff40.1 ppkey=17b93487b9190dd9 nest=0
+open heat_timeloop0_1166ff40.1 { int __gk_ok = 0; if ((steps >= 1 && n >= 3 && stride >= n) && _Generic((a), double*: 1, const double*: 1, default: 0) && _Generic((b), double*: 1, const double*: 1, default: 0) && _Generic((steps) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((n) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((stride) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && ((double)(2.0 * steps * (n - 2) * (n - 2)) >= 4000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[3] = { (void*)(a), (void*)(b), (void*)&(n) }; long __gk_b[3] = { (long)((long)(n - 1) * stride + n - 1) * (long)sizeof(double), (long)((long)(n - 2) * stride + n - 1) * (long)sizeof(double), (long)sizeof(n) }; long __gk_i[4] = { (long)(steps), (long)(n), (long)(stride), 0 }; double __gk_f[1] = { 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_heat_timeloop0_1166ff40.so", (double)(2.0 * steps * (n - 2) * (n - 2)), 4000000.0, 3, __gk_p, __gk_b, "bbg", __gk_i, __gk_f) == 0; } if (__gk_ok) { s = (steps); i = (n - 1); j = (n - 1); } else
