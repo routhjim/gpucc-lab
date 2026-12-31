@@ -4036,7 +4036,16 @@ static __device__ __noinline__ uint32_t parse_declarator(
             uint32_t pmark = ds ? ds->param_sp : 0;
             uint32_t pcap_tot = ds ? (ds->param_cap ? ds->param_cap : (ds->is_hdr_only ? 0u : 256u)) : 0u;
             uint32_t pcap  = (ds && pmark < pcap_tot) ? (pcap_tot - pmark) : 0u;
-            uint32_t max_lp = (pcap < 32u) ? pcap : 32u;
+            // Room for this list: as many as it has parameters (commas outside inner brackets, plus one). The lists of
+            // function-pointer parameters inside it take theirs behind it.
+            uint32_t want_lp = 1u;
+            for (uint32_t q = cur.pos, qd = 0u; q < cur.end; q++) {
+                const uint8_t qk = __ldg(cur.kinds + q);
+                if (qk == TK_LPAREN || qk == TK_LBRACK || qk == TK_LBRACE) qd++;
+                else if (qk == TK_RPAREN || qk == TK_RBRACK || qk == TK_RBRACE) { if (qd == 0u) break; qd--; }
+                else if (qk == TK_COMMA && qd == 0u) want_lp++;
+            }
+            uint32_t max_lp = (pcap < want_lp) ? pcap : want_lp;
             FuncParamRec* pbase_ptr = ds ? (ds->pbuf ? ds->pbuf : (ds->is_hdr_only ? nullptr : ((DeclScratch*)ds)->param_stack)) : nullptr;
             FuncParamRec* lp = pbase_ptr ? (pbase_ptr + pmark) : nullptr;
             if (ds) ds->param_sp = pmark + max_lp;
@@ -4158,6 +4167,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
                     else if (pk == TY_FUNC) ptid = tu_make_ptr(env, ptid);
                     else if (pk == TY_VA_LIST) ptid = TID_VOIDPTR;
                     else ptid = ty_unmark(env, ptid);
+                    if (lp && (uint32_t)np >= max_lp) tu_diag(env, TUD_PARAMS);   // (never a silent wrong call)
                     if ((uint32_t)np < max_lp && lp) {
                         FuncParamRec pr{};
                         pr.type_id = ptid;
@@ -9540,7 +9550,7 @@ __device__ inline bool run_deferred_struct_layout_dev(
     return false;
 }
 
-// Phase 3B Slow Fallback: handles complex signatures (>8 params, fn-ptr params, array params, typeof!) with 24-param stack buffer
+// Phase 3B Slow Fallback: handles complex signatures (>8 params, fn-ptr params, array params, typeof!) with a stack buffer
 static __device__ __noinline__ void run_deferred_func_decl_slow(
     const TokenStreamSoA& ts,
     const DeferredFuncDecl& df,
@@ -9548,12 +9558,12 @@ static __device__ __noinline__ void run_deferred_func_decl_slow(
     FuncJob* my_jobs,
     DeferredFuncDecl* all_deferred = nullptr)
 {
-    FuncParamRec local_p[24];
+    FuncParamRec local_p[256];
     DeclScratchHdr dsh{};
     dsh.field_sp     = 0;
     dsh.param_sp     = 0;
     dsh.pbuf         = local_p;
-    dsh.param_cap    = 24u;
+    dsh.param_cap    = 256u;
     dsh.deferred_arr = all_deferred;
     dsh.is_hdr_only  = 1u;
     TokCursor cur{&ts, df.start_pos, df.end_pos, &dsh};

@@ -306,6 +306,7 @@ enum TuDiag : uint32_t {
     TUD_INTRINSIC     = 1u << 12,  // SSE/AVX intrinsic (_mm_*) or other compiler builtin without an implementation
     TUD_TENTATIVE_ARRAY = 1u << 13,
     TUD_BUILTIN       = 1u << 15,  // __builtin_* function without an implementation
+    TUD_PARAMS        = 1u << 20,  // a parameter list longer than the declaration parser's buffer
     TUD_ASM_LONG      = 1u << 16,  // an inline asm statement longer than the code generator's buffers
     TUD_P32_PLACE     = 1u << 17,  // __attribute__((gpucc_ptr32)) not directly after the `*` it marks
     TUD_P32_INIT      = 1u << 18,  // static initializer of a 32-bit pointer that is not a small constant

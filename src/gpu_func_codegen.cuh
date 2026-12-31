@@ -127,6 +127,16 @@ struct SymCacheEntry {
     uint32_t pad;
 };
 
+// One evaluated argument of a call (gen_call)
+struct CallArg {
+    uint32_t tid;
+    int32_t  rbp_off;
+    uint8_t  cls_lo, cls_hi, n_eb; // for structs <= 16B
+    bool     is_agg_mem;
+    bool     on_stack;
+};
+#define CALL_ARGS_MAX 1024u   // arguments of all calls that are open at one point (calls inside arguments)
+
 struct FuncScratch {
     // Hot per-function prefix (~6 KB contiguous -> L1D/L2 resident for 99% of functions!)
     int16_t           local_hash[256];
@@ -161,6 +171,7 @@ struct FuncScratch {
     char              asm_inst[FC_ASM_INST_CAP];  // the same with its operands substituted
     DeclScratch       dscr;
     FuncProf          prof_buf;
+    CallArg           call_args[CALL_ARGS_MAX];   // last: rarely more than a few entries are touched
 };
 
 // Expression result metadata
@@ -311,6 +322,7 @@ struct FuncCompilerT {
     TuEnv*       env;
     AsmT         a;
     FuncScratch* sc;
+    uint32_t call_arg_sp = 0u;   // entries of sc->call_args in use (gen_call)
     int16_t*         local_hash_ptr;
     SymCacheEntry*   sym_cache_ptr;
     FieldCacheEntry* field_cache_ptr;
@@ -3339,14 +3351,11 @@ struct FuncCompilerT {
 
         // Parse and evaluate arguments right-to-left? No, evaluate left-to-right into temp stack slots
         // so nested calls inside arguments NEVER collide!
-        static constexpr int MAX_CALL_ARGS = 32;
-        struct ArgSlot {
-            uint32_t tid;
-            int32_t  rbp_off;
-            uint8_t  cls_lo, cls_hi, n_eb; // for structs <= 16B
-            bool     is_agg_mem;
-        };
-        ArgSlot args[MAX_CALL_ARGS];
+        // The arguments live on a stack in the function's work memory (one entry each, any number per call):
+        // [base, base + nargs) are this call's, calls inside its arguments take theirs behind them.
+        const uint32_t arg_base = call_arg_sp;
+        struct ArgGuard { uint32_t& sp; uint32_t v; __device__ ~ArgGuard() { sp = v; } } arg_guard{call_arg_sp, arg_base};
+        CallArg* const args = sc->call_args + arg_base;
         int nargs = 0;
         int32_t f_before_args = frame_used;
         bool any_arg_expr_alloc = false;
@@ -3354,6 +3363,7 @@ struct FuncCompilerT {
         cur.match(TK_LPAREN);
         while (cur.pos < cur.end && cur.kind() != TK_RPAREN && cur.kind() != TK_EOF) {
             uint32_t arg_before = cur.pos;
+            call_arg_sp = arg_base + (uint32_t)nargs;
             int32_t f_pre_arg = frame_used;
             ExprVal av;
             uint8_t ak0 = cur.kind();
@@ -3417,8 +3427,9 @@ struct FuncCompilerT {
                 }
             }
 
-            if (nargs < MAX_CALL_ARGS) {
-                ArgSlot& as = args[nargs++];
+            if (arg_base + (uint32_t)nargs >= CALL_ARGS_MAX) tu_diag(*env, TUD_PARAMS);   // (never a call with arguments left out)
+            else {
+                CallArg& as = args[nargs++];
                 as.tid = atid;
                 as.cls_lo = as.cls_hi = as.n_eb = 0;
                 as.is_agg_mem = false;
@@ -3457,14 +3468,13 @@ struct FuncCompilerT {
         int gp_idx = ret_mem ? 1 : 0;
         int fp_idx = 0;
         int stack_qwords = 0;
-        bool on_stack[MAX_CALL_ARGS];
 
         for (int i = 0; i < nargs; i++) {
-            on_stack[i] = false;
+            args[i].on_stack = false;
             const TypeRec& at = env->types[args[i].tid];
             if (ty_is_agg(at)) {
                 if (args[i].is_agg_mem) {
-                    on_stack[i] = true;
+                    args[i].on_stack = true;
                     stack_qwords += (int)((at.size + 7) / 8);
                 } else {
                     int need_gp = (args[i].cls_lo == SYSV_INT ? 1 : 0) + (args[i].n_eb == 2 && args[i].cls_hi == SYSV_INT ? 1 : 0);
@@ -3473,16 +3483,16 @@ struct FuncCompilerT {
                         gp_idx += need_gp;
                         fp_idx += need_fp;
                     } else {
-                        on_stack[i] = true;
+                        args[i].on_stack = true;
                         stack_qwords += (int)((at.size + 7) / 8);
                     }
                 }
             } else if (ty_is_float(at)) {
                 if (fp_idx < 8) fp_idx++;
-                else { on_stack[i] = true; stack_qwords++; }
+                else { args[i].on_stack = true; stack_qwords++; }
             } else {
                 if (gp_idx < 6) gp_idx++;
-                else { on_stack[i] = true; stack_qwords++; }
+                else { args[i].on_stack = true; stack_qwords++; }
             }
         }
 
@@ -3497,7 +3507,7 @@ struct FuncCompilerT {
         // Populate stack arguments at [rsp + off]
         int32_t stk_off = 0;
         for (int i = 0; i < nargs; i++) {
-            if (!on_stack[i]) continue;
+            if (!args[i].on_stack) continue;
             const TypeRec& at = env->types[args[i].tid];
             if (ty_is_agg(at)) {
                 int nq = (int)((at.size + 7) / 8);
@@ -3520,7 +3530,7 @@ struct FuncCompilerT {
             a.lea(GP_REGS[gp_idx++], RBP, ret_slot, env->types[rtid].size ? env->types[rtid].size : 8);
         }
         for (int i = 0; i < nargs; i++) {
-            if (on_stack[i]) continue;
+            if (args[i].on_stack) continue;
             const TypeRec& at = env->types[args[i].tid];
             if (ty_is_agg(at)) {
                 if (args[i].cls_lo == SYSV_INT) a.mov_rm64(GP_REGS[gp_idx++], RBP, args[i].rbp_off);

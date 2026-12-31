@@ -179,6 +179,10 @@ for v in "A=1" "GPUCC_OPT2=0"; do
   [ $n = 39 ] && ok "random front-end programs [$v]" || bad "random front-end programs [$v]"
 done
 python3 tests/hip/gen_limits.py labels > $W/lab.c; $R 60 $G $W/lab.c -o $W/lab >/dev/null 2>$W/lab.err; [ $? != 0 ] && grep -q "too large" $W/lab.err && ok "too many labels: refused" || bad "too many labels: refused"
+# Long parameter and argument lists: right, or refused with an error, never cut
+python3 tests/hip/gen_params.py > $W/par.c; gcc -O1 -w -std=gnu17 $W/par.c -o $W/par.gcc && $W/par.gcc > $W/par.ref
+for v in "A=1" "GPUCC_OPT2=0" "GPUCC_INLINE_SMALL=0"; do rm -f $W/par; env $v $R 60 $G $W/par.c -o $W/par >/dev/null 2>&1; [ -x $W/par ] && $W/par | cmp -s - $W/par.ref && ok "long parameter lists [$v]" || bad "long parameter lists [$v]"; done
+python3 tests/hip/gen_params.py too-many > $W/par2.c; $R 60 $G -c $W/par2.c -o $W/par2.o >/dev/null 2>$W/par2.err; [ $? != 0 ] && grep -q "more parameters" $W/par2.err && ok "too many parameters: refused" || bad "too many parameters: refused"
 # Read-modify-write on memory (combiner): results through the GPU encoder and both host back ends, and which forms change
 # macro names at every position of the slices the preprocessor searches in parallel
 ppo=$(tests/hip/ppslice.sh $G $W 2>&1) && ok "macro names across slices: $ppo" || bad "macro names across slices: $(echo "$ppo" | tail -1)"
