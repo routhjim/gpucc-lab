@@ -35,6 +35,15 @@ A rewrite that changes any result is thrown away. So:
    `unsigned` bound not wrapping.
 4. Keep it simple. Prefer the smallest change that gets a loop accepted. Leave loops alone that are
    accepted already or that cannot be accepted (see "never accepted").
+5. Write the function in the same terms as the text shown under "As written": keep the macros it
+   uses (array-dimension macros, type macros, bound macros) and its parameter list character for
+   character. The harness rebuilds the file with other values of those macros (smaller arrays,
+   another element type); a number copied from the preprocessed text does not compile there.
+6. Do not try to prove what you can guard. If you are not sure that two arrays are distinct, that
+   a count is positive or that an index cannot wrap, write the guard and move on. A conservative
+   guard costs nothing; a long argument does. If after looking at the rejected loops you see no
+   accepted form for any of them, answer `verdict: none` at once: that is a correct answer, and for
+   many functions it is the right one.
 
 ## Accepted form 1: the vectoriser
 
