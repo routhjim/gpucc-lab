@@ -7295,8 +7295,48 @@ static __device__ __noinline__ void run_deferred_global_init_warp(
             ws.p0 = di.lbrace + 1u; // cursor pos
             ws.cmd = 0u;
         }
+        // The member-by-member walk below only understands positional items and `.member = value` with a
+        // direct member; on anything else it used to start over with the generic initializer, which wrote
+        // the relocations of the members already done a second time (harmless for a static link, but
+        // `ld --emit-relocs` keeps both and a relocating loader - the kernel's KASLR - applies the offset
+        // twice). So look first: if any item is of another form, the generic initializer does all of it.
+        bool pre_done = false;
+        if (lane == 0) {
+            bool simple = (ts.d_match != nullptr);
+            uint32_t p = di.lbrace + 1u;
+            while (simple && p < di.rbrace) {
+                uint8_t k0 = __ldg(ts.d_kind + p);
+                if (k0 == TK_DOT) {
+                    if (p + 2u >= di.rbrace || __ldg(ts.d_kind + p + 1u) != TK_IDENT || __ldg(ts.d_kind + p + 2u) != TK_ASSIGN) { simple = false; break; }
+                    const uint64_t fh = __ldg(ts.d_val + p + 1u);
+                    const uint32_t fl = __ldg(ts.d_len + p + 1u);
+                    bool found = false;
+                    for (uint32_t k = 0; k < vt.members_count; k++) {
+                        const FieldRec& cf = env.fields[vt.members_start + k];
+                        if (cf.name_hash == fh && cf.name_len == fl) { found = true; break; }
+                    }
+                    if (!found) { simple = false; break; }
+                } else if (k0 == TK_LBRACK) { simple = false; break; }
+                // on to the item after the next top-level comma
+                for (; p < di.rbrace; p++) {
+                    uint8_t k = __ldg(ts.d_kind + p);
+                    if (k == TK_LPAREN || k == TK_LBRACE || k == TK_LBRACK) {
+                        uint32_t m = ts.d_match[p];
+                        if (m == UINT32_MAX || m >= di.rbrace || m < p) { simple = false; break; }
+                        p = m;
+                    } else if (k == TK_COMMA) { p++; break; }
+                }
+            }
+            if (!simple) {
+                TokCursor wc{&ts, di.lbrace, di.rbrace + 1u, dsh_ptr};
+                emit_global_init(wc, env, di.doff, di.decl_tid, 0, di.vsec);
+                ws.gs_pure_lit = 0u;
+                pre_done = true;
+            }
+        }
         __syncwarp();
         TokCursor cur{&ts, di.lbrace + 1u, di.rbrace + 1u, dsh_ptr};
+        if (pre_done) cur.pos = ws.gs_end_rb;
         while (true) {
             if (lane == 0) {
                 ws.cmd = 0u;

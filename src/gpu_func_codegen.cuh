@@ -329,6 +329,8 @@ struct FuncCompilerT {
     int32_t      branch_depth;
     bool         stmt_terminated;
     bool         has_any_const_local; // O(1) guard for invalidate_mutated_locals!
+    bool         addr_of_ctx = false;       // inside the operand of unary `&`
+    bool         kernel_rip_access = true;  // -mcmodel=kernel: loads/stores of globals are RIP-relative
     bool         has_any_cleanup;     // O(1) guard for has_cleanup_in!
     uint32_t     num_const_locals;    // tracked known_kind==1 locals in sc->const_local_list
     uint64_t     const_local_bloom;   // 64-bit bloom filter of known_kind==1 local name_hashes!
@@ -2104,11 +2106,20 @@ struct FuncCompilerT {
     }
 
     // Emit symbol address into `dst_reg` (PIE-safe GOTPCREL for userspace, direct PC32 under -mcmodel=kernel/-fno-PIE!)
-    __device__ __noinline__ void emit_sym_addr(uint8_t dst_reg, uint32_t sid) {
+    // `for_access`: the address is only the base of a load or store of the object (`x`, `x.f`, `x = v`), not a
+    // value the program computes with (`&x`, an array name).
+    __device__ __noinline__ void emit_sym_addr(uint8_t dst_reg, uint32_t sid, bool for_access = false) {
         const SymRec& s = env->syms[sid];
         if (is_kernel_model()) {
+            if (for_access && s.kind == SYM_VAR && kernel_rip_access) {
+                // Reads and writes of a global go through RIP like gcc's: the kernel's early boot code runs
+                // at another address than it was linked for and reaches its variables only that way.
+                a.lea_rip_reloc(dst_reg, sid, 0, REL_SYM);
+                return;
+            }
             // -mcmodel=kernel: sign-extended 32-bit absolute virtual address (`movq $sym, %dst`, R_X86_64_32S)!
-            // Required by early boot (.head.text __startup_64) where RIP is physical while _text/_end are virtual!
+            // Required by early boot (.head.text __startup_64) where RIP is physical while _text/_end are virtual:
+            // an address the program asks for (`&x`, `_text`) must be the link-time one.
             a.mov_sym_32s(dst_reg, sid);
         } else if (s.linkage == LINK_STATIC || (s.is_defined && s.section != SEC_UNDEF)) {
             // Local/defined symbol in this TU -> direct RIP-relative LEA (R_X86_64_PC32)!
@@ -3073,7 +3084,7 @@ struct FuncCompilerT {
                     a.mov_rm64(RAX, RBP, lv.rbp_off);
                     return {lv.type_id, false, 0, 0};
                 } else if (lv.kind == 1) {
-                    emit_sym_addr(RAX, (uint32_t)lv.rbp_off);
+                    emit_sym_addr(RAX, (uint32_t)lv.rbp_off, !addr_of_ctx && env->types[lv.type_id].kind != TY_ARRAY);
                     return {lv.type_id, true, 0, 0};
                 }
             }
@@ -3086,7 +3097,10 @@ struct FuncCompilerT {
                     rv.is_lval = false;
                     return rv;
                 }
-                emit_sym_addr(RAX, (uint32_t)sid);
+                {
+                    const uint32_t gtid = env->syms[sid].type_id;
+                    emit_sym_addr(RAX, (uint32_t)sid, !addr_of_ctx && gtid < env->max_types && env->types[gtid].kind != TY_ARRAY);
+                }
                 return {env->syms[sid].type_id, true, 0, 0};
             }
             a.mov_ri64(RAX, 0);
@@ -3365,7 +3379,7 @@ struct FuncCompilerT {
                     return {lv.type_id, true, 0, 0};
                 }
                 if (lv.kind == 1) { // static local
-                    emit_sym_addr(RAX, (uint32_t)lv.rbp_off);
+                    emit_sym_addr(RAX, (uint32_t)lv.rbp_off, env->types[lv.type_id].kind != TY_ARRAY);
                     if (env->types[lv.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[lv.type_id]) && env->types[lv.type_id].kind != TY_VA_LIST) {
                         emit_load(lv.type_id, RAX, 0);
                     }
@@ -3413,7 +3427,7 @@ struct FuncCompilerT {
                     return {sr.type_id, false, 0, 0};
                 }
                 // Global variable
-                emit_sym_addr(RAX, (uint32_t)sid);
+                emit_sym_addr(RAX, (uint32_t)sid, env->types[sr.type_id].kind != TY_ARRAY);
                 if (env->types[sr.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[sr.type_id]) && env->types[sr.type_id].kind != TY_VA_LIST) {
                     emit_load(sr.type_id, RAX, 0);
                 }
@@ -4512,7 +4526,10 @@ struct FuncCompilerT {
                     }
                 }
             }
+            const bool save_aoc = addr_of_ctx;
+            addr_of_ctx = true;                 // `&global`: the link-time address (emit_sym_addr)
             ExprVal lv = gen_addr(depth + 1);
+            addr_of_ctx = save_aoc;
             uint32_t ptid = lv.addr_space ? tu_make_ptr(*env, tu_make_addr_space(*env, lv.type_id, lv.addr_space))
                                           : tu_make_ptr(*env, lv.type_id);
             return {ptid, false, 0, 0};
@@ -9395,6 +9412,7 @@ struct FuncCompilerT {
         const_local_bloom = 0ULL;
         const_local_gen = 1;
         last_inval_gen = 0;
+        addr_of_ctx = false; kernel_rip_access = true;
         last_inval_end = 0;
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
@@ -9657,6 +9675,7 @@ struct FuncCompilerT {
         num_const_locals      = pd.snap_num_const_locals;
         const_local_gen       = 1;
         last_inval_gen        = 0;
+        addr_of_ctx = false; kernel_rip_access = true;
         last_inval_end        = 0;
         const_memo_epoch      = ++sc->memo_epoch;
         if (const_memo_epoch == 0u) {
