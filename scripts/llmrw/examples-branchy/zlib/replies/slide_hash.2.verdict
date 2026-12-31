@@ -3,7 +3,7 @@ correct on every input, but slower on one: executed instructions bench +5.85%, m
 functions: ['slide_hash']
 lines: [23, 31]
 inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
-fuzz: not run (no fuzz line: the function cannot be called alone)
-instr: {'bench': [9969026540, 10552629671], 'mixed': [21412322725, 21722469985], 'adversarial': [1209716923, 1253846142]}
-instr_gcc3: [5065797023, 4982548483]
-gain: -0.058541636804590125
+fuzz: 1000 runs of the unit's driver (random state): identical memory, sanitizers clean
+instr: {'bench': [9969026768, 10552629936], 'mixed': [21412322628, 21722470356], 'adversarial': [1209717203, 1253846409]}
+instr_gcc3: [5065797290, 4982548732]
+gain: -0.058541639177189575

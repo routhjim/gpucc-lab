@@ -5,7 +5,7 @@ print(pcall(function() return #5 end))
 print(pcall(function() return 1 < "x" end))
 print(pcall(function() return 1 // 0 end))
 print(pcall(function() return 1 % 0 end))
-print(pcall(error, { code = 1 }) )
+print((select(2, pcall(error, { code = 1 }))).code)   -- not the table itself: its address differs from run to run
 print(select("#", pcall(error)))
 print(pcall(string.rep, "x", -1))
 print(pcall(function() local function r(n) return 1 + r(n + 1) end return r(1) end) )

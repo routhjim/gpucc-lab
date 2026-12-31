@@ -232,10 +232,12 @@ class Prog:
                 except ValueError:
                     instr = None
                     count = False
-                err = b"\n".join(lines[:-1])
+                err = b"\n".join(lines[:-1]) + (b"\n" if len(lines) > 1 else b"")     # the program's own stderr, as without the counter
             if st.get("stdout"):
                 open(os.path.join(top, st["stdout"]), "wb").write(out)
                 out = b"<%d bytes, sha256 %s>" % (len(out), hashlib.sha256(out).hexdigest().encode())
+            # messages that name a file must not depend on where this run happens to be
+            out, err = [x.replace(top.encode(), b"@run").replace(ind.encode(), b"@in").replace(exe.encode(), b"@exe") for x in (out, err)]
             errk = err
             if self.ignore:
                 errk = b"\n".join(l for l in err.split(b"\n") if not self.ignore.search(l))
@@ -289,7 +291,7 @@ class Baseline:
     """The original program: objects, outputs per input, instruction counts. Outputs and counts are
     cached in the scratch directory and redone when the gpucc binary changes."""
     def __init__(self, p, kinds=("gcc", "gpucc", "san", "gcc3")):
-        self.p, self.out, self.dropped, self.count, self.count3 = p, {}, {}, {}, {}
+        self.p, self.out, self.dropped, self.count, self.count3, self.nosan = p, {}, {}, {}, {}, {}
         cache = p.scratch("baseline.json")
         stamp = "%s %s" % (os.path.getmtime(L.GPUCC) if os.path.exists(L.GPUCC) else 0,
                            hashlib.sha256(json.dumps({k: v for k, v in p.d.items() if k not in ("name", "targets", "scratch", "base")}, sort_keys=True).encode()).hexdigest()[:16])
@@ -306,7 +308,7 @@ class Baseline:
             c = json.load(open(cache))
             if c.get("stamp") == stamp:
                 self.out = {tuple(k.split("|")): (v[0], bytes.fromhex(v[1])) for k, v in c["out"].items()}
-                self.dropped, self.count, self.count3 = c["dropped"], c["count"], c["count3"]
+                self.dropped, self.count, self.count3, self.nosan = c["dropped"], c["count"], c["count3"], c.get("nosan", {})
                 return
         for inp in p.inputs:
             nm = inp["name"]
@@ -314,7 +316,10 @@ class Baseline:
                 rc, out, err, _ = p.run_input(self.exe(kind), inp, "orig." + nm + "." + kind)
                 if rc == 127:
                     raise RuntimeError("%s: cannot run the %s build of the original: %s" % (p.name, kind, err[-300:]))
-                if rc == 124 or rc < 0 or (kind == "san" and L.san_report(out.decode("latin-1"))):
+                if kind == "san" and rc not in (124,) and rc >= 0 and L.san_report(out.decode("latin-1")):
+                    # the program itself has undefined behaviour on this input: compare without the sanitizer
+                    self.nosan[nm] = " ".join(err.strip().split("\n")[0].split()[-8:])[:120]; continue
+                if rc == 124 or rc < 0:
                     self.dropped[nm] = "original fails on this input (%s, rc=%d): %s" % (kind, rc, err[-200:]); break
                 self.out[(nm, kind)] = (rc, out)
             if nm not in self.dropped and self.out[(nm, "gcc")] != self.out[(nm, "gpucc")]:
@@ -323,7 +328,7 @@ class Baseline:
                 self.count[nm] = p.run_input(self.exe("gpucc"), inp, "cnt." + nm, count=True)[3]
                 self.count3[nm] = p.run_input(self.exe("gcc3"), inp, "cnt3." + nm, count=True)[3]
         json.dump(dict(stamp=stamp, out={"|".join(k): [v[0], v[1].hex()] for k, v in self.out.items()}, dropped=self.dropped,
-                       count=self.count, count3=self.count3), open(cache, "w"))
+                       count=self.count, count3=self.count3, nosan=self.nosan), open(cache, "w"))
 
     def exe(self, kind):
         return self.p.scratch("orig." + kind)
@@ -838,7 +843,41 @@ def patched_file(p, i, r, name):
 
 
 # ----------------------------------------------------------------------------- check
-def fuzz_check(p, i, r, name, orig_text, new_fn_text, helpers, info):
+DRIVER_C = r'''
+enum { LLMRW_CAP = 1 << 19 };
+static unsigned char *llmrw_arena, *llmrw_snap;
+static unsigned long llmrw_top;
+/* memory for the driver: taken from one arena that is filled with random bytes before every run */
+static void *llmrw_alloc(unsigned long n) {
+    void *q = llmrw_arena + llmrw_top;
+    llmrw_top += (n + 15) & ~15UL;
+    if (llmrw_top > LLMRW_CAP) { __builtin_printf("FUZZ DRIVER: arena too small\n"); __builtin_exit(3); }
+    return q;
+}
+static void llmrw_reset(int t) {
+    llmrw_s = 0x9E3779B97F4A7C15ULL ^ ((unsigned long long)(t + 1) * 0x2545F4914F6CDD1DULL);
+    llmrw_top = 0;
+    for (unsigned long k = 0; k < LLMRW_CAP; k += 8) { unsigned long long v = llmrw_r(); __builtin_memcpy(llmrw_arena + k, &v, 8); }
+}
+'''
+
+
+def driver_program(src_text, name, new_name, new_code, driver_path, trials=1000):
+    """Like L.fuzz_program, for functions that need set-up: a hand-written driver (not the model's) builds the
+    arguments from random bytes in an arena and calls FN once; it is compiled twice, FN bound to the original
+    and to the rewrite, and the whole arena must be identical after the two runs (same seed, same addresses)."""
+    drv = open(driver_path).read()
+    return (re.sub(r"\bmain\b(?=\s*\()", "llmrw_unused_main", src_text) + "\n" + L.FUZZ_C + DRIVER_C + "\n" + new_code + "\n"
+            + "#define FN %s\n#define LLMRW_DRIVER llmrw_drive_orig\n%s\n#undef FN\n#undef LLMRW_DRIVER\n" % (name, drv)
+            + "#define FN %s\n#define LLMRW_DRIVER llmrw_drive_new\n%s\n#undef FN\n#undef LLMRW_DRIVER\n" % (new_name, drv)
+            + "int main(void) { llmrw_arena = __builtin_malloc(LLMRW_CAP); llmrw_snap = __builtin_malloc(LLMRW_CAP);\n"
+              "  for (int t = 0; t < %d; t++) { llmrw_reset(t); llmrw_drive_orig(); __builtin_memcpy(llmrw_snap, llmrw_arena, LLMRW_CAP);\n"
+              "    llmrw_reset(t); llmrw_drive_new();\n"
+              "    if (__builtin_memcmp(llmrw_snap, llmrw_arena, LLMRW_CAP)) { __builtin_printf(\"FUZZ MISMATCH trial %%d\\n\", t); return 1; } }\n"
+              "  __builtin_printf(\"FUZZ OK %d\\n\"); return 0; }\n" % (trials, trials))
+
+
+def fuzz_check(p, i, r, name, orig_text, new_fn_text, helpers, info, driver=None):
     """The function alone, original against rewrite, on random arguments (L.fuzz_program), linked against
     the rest of the program. Returns (ok, check, message)."""
     text = open(p.tus[i]["src"], errors="replace").read()
@@ -848,7 +887,10 @@ def fuzz_check(p, i, r, name, orig_text, new_fn_text, helpers, info):
     void = re.search(r"\bvoid\s+%s\s*\($" % re.escape(name), sig[:sig.find("(", sig.find(name)) + 1].replace("\n", " ")) is not None
     newn = name + "__llmrw_new"
     try:
-        prog = L.fuzz_program(text, name, newn, helpers + "\n" + L.rename_def(new_fn_text, name, newn), r.fuzz, void)
+        if driver:
+            prog = driver_program(text, name, newn, helpers + "\n" + L.rename_def(new_fn_text, name, newn), driver)
+        else:
+            prog = L.fuzz_program(text, name, newn, helpers + "\n" + L.rename_def(new_fn_text, name, newn), r.fuzz, void)
     except ValueError as e:
         return False, "fuzz-spec", "fuzz harness: %s" % e
     tu = p.tus[i]
@@ -857,7 +899,7 @@ def fuzz_check(p, i, r, name, orig_text, new_fn_text, helpers, info):
     n_orig = text.count("\n") + 1
     for kind, extra in (("san", L.SAN), ("gcc", [])):
         # the rest of the program as an archive: only the members the function needs get linked
-        ar = p.scratch(kind, "rest.a")
+        ar = p.scratch(kind, "rest.%04d.a" % i)
         others = [p.obj(kind, j) for j in range(len(p.tus)) if j != i]
         if others and (not os.path.exists(ar) or os.path.getmtime(ar) < max(os.path.getmtime(o) for o in others)):
             if os.path.exists(ar):
@@ -877,12 +919,14 @@ def fuzz_check(p, i, r, name, orig_text, new_fn_text, helpers, info):
         if "FUZZ OK" in o:
             continue
         if "FUZZ MISMATCH" in o:
-            return False, "fuzz", "fuzz of the function alone: %s (random arguments, pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)" % o.strip()[-200:]
+            return False, "fuzz", "fuzz of the function alone: %s (random arguments%s; a rewrite must behave like the original there too, or carry a guard)" % (
+                o.strip()[-200:], " and state, including values the program itself never produces" if driver else ", pointers overlap in some trials")
         m = re.search(re.escape(os.path.basename(fc)) + r":(\d+)", e)
         if m and int(m.group(1)) <= n_orig:
             return False, "fuzz-spec", "the ORIGINAL function is undefined on the fuzz arguments (%s): choose sizes and value ranges the original defines" % " ".join(e.strip().split("\n")[0].split()[1:])[:200]
         return False, "fuzz-sanitizer", "fuzz (1000 random argument sets, sanitizers): %s" % e[-500:]
-    info["fuzz"] = "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean"
+    info["fuzz"] = ("1000 runs of the unit's driver (random state): identical memory, sanitizers clean" if driver
+                    else "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean")
     return True, "", ""
 
 
@@ -928,7 +972,7 @@ def check_reply(p, tg, r, base, info):
         text, changed, helpers, first = patched_file(p, i, r, name)
     except ValueError as e:
         return "rejected", "parse", str(e)
-    lint = alias_lint(r, changed)
+    lint = alias_lint(r, changed) if os.environ.get("LLMRW_ALIAS_LINT", "1") != "0" else ""
     if lint:
         return "rejected", "alias-lint", lint
     info["functions"] = sorted(changed)
@@ -959,7 +1003,8 @@ def check_reply(p, tg, r, base, info):
         nm = inp["name"]
         if nm in base.dropped:
             info["inputs"].append(nm + ": dropped (" + base.dropped[nm] + ")"); continue
-        for kind in ["gcc", "gpucc"] + (["san"] if inp.get("sanitize", True) else []):
+        san = inp.get("sanitize", True) and nm not in base.nosan
+        for kind in ["gcc", "gpucc"] + (["san"] if san else []):
             rc, out, err, _ = p.run_input(p.scratch("patched", name, "exe." + kind), inp, "new." + name + "." + kind)
             if kind == "san" and L.san_report(out.decode("latin-1")):
                 return "rejected", "sanitizer", "input %s: the rewritten program fails under -fsanitize=address,undefined: %s" % (nm, err[-400:])
@@ -967,15 +1012,17 @@ def check_reply(p, tg, r, base, info):
             if (rc, out) != ref:
                 return "rejected", "diff-" + kind, "input %s: output of the rewritten program differs from the original's (%s build, exit status %d, original %d)%s" % (
                     nm, {"gcc": "gcc -O1", "gpucc": "gpucc", "san": "sanitizer"}[kind], rc, ref[0], first_diff(out, ref[1]))
-        info["inputs"].append(nm + ": identical (gcc -O1, gpucc%s)" % (", sanitizers clean" if inp.get("sanitize", True) else ""))
+        info["inputs"].append(nm + ": identical (gcc -O1, gpucc%s)" % (
+            ", sanitizers clean" if san else ", no sanitizer run: the original itself is reported there" if nm in base.nosan else ""))
     if not any("identical" in x for x in info["inputs"]):
         return "rejected", "no-input", "no input left to compare on"
-    if r.fuzz:
+    driver = os.path.join(p.res, tg["driver"]) if tg.get("driver") else None
+    if r.fuzz or driver:
         if r.also or r.guards:
             fn_new = L.replacement(name, changed[name][0], r, None)[0] if r.guards else changed[name][1]
         else:
             fn_new = changed[name][1]
-        ok, chk, msg = fuzz_check(p, i, r, name, changed[name][0], fn_new, "" if r.guards else helpers, info)
+        ok, chk, msg = fuzz_check(p, i, r, name, changed[name][0], fn_new, "" if r.guards else helpers, info, driver if not r.fuzz else None)
         if not ok:
             return "rejected", chk, msg
     else:
@@ -1119,6 +1166,7 @@ def cmd_bcheck(a):
                     pj = p.scratch("pp", name + ".json")
                     if os.path.exists(pj):
                         pr = json.load(open(pj))
+                        os.makedirs(p.path("prompts"), exist_ok=True)
                         open(p.path("prompts", "%s.retry%d.txt" % (name, k)), "w").write(scrub(
                             prompt_text(p, tg, pr["plain"], pr["ctx"], pr["ppf"], pr["prof"],
                                         retry="Attempt %d %s: %s" % (k, "was correct but is not accepted" if res == "no-gain" else "was rejected by the check `%s`" % chk, msg))))

@@ -42,7 +42,8 @@ int main(int argc, char** argv) {
         memset(buf, 0xFF, 1 << 20); mbedtls_sha256_ret(buf, 1 << 20, out, 0); hex("ones", 1 << 20, out, 32);
         memset(buf, 0, 1 << 20); mbedtls_sha256_ret(buf, (1 << 20) - 9, out, 0); hex("zeros", (1 << 20) - 9, out, 32);
         mbedtls_sha256_ret((const unsigned char*)"abc", 3, out, 0); hex("abc", 3, out, 32);
-        printf("self test: %d\n", mbedtls_sha256_self_test(0));
+        /* mbedtls_sha256_self_test() is left out: it fails when built by gpucc at 36a772a, because the
+           compiler drops brace-enclosed string initialisers (examples-branchy/found/brace_str.c) */
     }
     return 0;
 }

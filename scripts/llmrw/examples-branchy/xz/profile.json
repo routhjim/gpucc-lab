@@ -1,27 +1,257 @@
 {
  "program": "xz",
- "period": 100003,
- "samples": 6,
+ "period": 1087979,
+ "samples": 19999,
  "samples_gcc3": 19999,
- "instr_gpucc": 686863,
- "instr_gcc3": 10445135790,
+ "instr_gpucc": 21759598948,
+ "instr_gcc3": 10445139353,
  "top": [
   {
-   "fn": "[outside the program: libc, kernel entry]",
-   "file": "",
-   "share": 83.33,
-   "cum": 83.3,
-   "instr": 0,
+   "fn": "helper2",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 22.96,
+   "cum": 23.0,
+   "instr": 1404,
+   "stack": 249,
+   "calls": 12,
+   "gcc3_share": null
+  },
+  {
+   "fn": "bt_find_func",
+   "file": "lz_encoder_mf.c",
+   "share": 14.3,
+   "cum": 37.3,
+   "instr": 147,
+   "stack": 55,
+   "calls": 1,
+   "gcc3_share": 26.29
+  },
+  {
+   "fn": "lzma_mf_bt4_find",
+   "file": "lz_encoder_mf.c",
+   "share": 12.07,
+   "cum": 49.3,
+   "instr": 266,
+   "stack": 26,
+   "calls": 5,
+   "gcc3_share": 7.49
+  },
+  {
+   "fn": "rc_encode",
+   "file": "lzma_encoder.c",
+   "share": 9.39,
+   "cum": 58.7,
+   "instr": 180,
+   "stack": 19,
+   "calls": 3,
+   "gcc3_share": null
+  },
+  {
+   "fn": "get_dist_len_price",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 5.43,
+   "cum": 64.1,
+   "instr": 62,
+   "stack": 10,
+   "calls": 1,
+   "gcc3_share": null
+  },
+  {
+   "fn": "get_dist_slot_2",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 5.11,
+   "cum": 69.3,
+   "instr": 94,
    "stack": 0,
    "calls": 0,
-   "gcc3_share": 0.34
+   "gcc3_share": null
+  },
+  {
+   "fn": "bt_skip_func",
+   "file": "lz_encoder_mf.c",
+   "share": 5.04,
+   "cum": 74.3,
+   "instr": 129,
+   "stack": 41,
+   "calls": 1,
+   "gcc3_share": 7.39
+  },
+  {
+   "fn": "get_literal_price",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 4.85,
+   "cum": 79.1,
+   "instr": 84,
+   "stack": 6,
+   "calls": 1,
+   "gcc3_share": 2.47
+  },
+  {
+   "fn": "lzma_decode",
+   "file": "lzma_decoder.c",
+   "share": 3.87,
+   "cum": 83.0,
+   "instr": 6528,
+   "stack": 1337,
+   "calls": 7,
+   "gcc3_share": 4.17
+  },
+  {
+   "fn": "lzma_memcmplen",
+   "file": "lz_encoder_mf.c",
+   "share": 3.12,
+   "cum": 86.1,
+   "instr": 36,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "lzma_memcmplen",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 2.12,
+   "cum": 88.2,
+   "instr": 36,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "lzma_mf_bt4_skip",
+   "file": "lz_encoder_mf.c",
+   "share": 1.34,
+   "cum": 89.6,
+   "instr": 132,
+   "stack": 8,
+   "calls": 2,
+   "gcc3_share": 0.81
+  },
+  {
+   "fn": "lzma_lzma_optimum_normal",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 1.23,
+   "cum": 90.8,
+   "instr": 143,
+   "stack": 24,
+   "calls": 6,
+   "gcc3_share": 36.38
+  },
+  {
+   "fn": "rc_bittree",
+   "file": "lzma_encoder.c",
+   "share": 1.13,
+   "cum": 91.9,
+   "instr": 37,
+   "stack": 3,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "rc_bittree_price",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 1.09,
+   "cum": 93.0,
+   "instr": 40,
+   "stack": 2,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "lzma_crc64_generic",
+   "file": "crc64_fast.c",
+   "share": 0.79,
+   "cum": 93.8,
+   "instr": 90,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "get_pure_rep_price",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 0.75,
+   "cum": 94.6,
+   "instr": 93,
+   "stack": 7,
+   "calls": 0,
+   "gcc3_share": null
   },
   {
    "fn": "rc_bittree_price",
    "file": "lzma_encoder.c",
-   "share": 16.67,
-   "cum": 100.0,
+   "share": 0.7,
+   "cum": 95.2,
    "instr": 40,
+   "stack": 2,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "lzma_mf_find",
+   "file": "lz_encoder_mf.c",
+   "share": 0.59,
+   "cum": 95.8,
+   "instr": 65,
+   "stack": 8,
+   "calls": 2,
+   "gcc3_share": 0.56
+  },
+  {
+   "fn": "lzma_lzma_encode",
+   "file": "lzma_encoder.c",
+   "share": 0.48,
+   "cum": 96.3,
+   "instr": 210,
+   "stack": 29,
+   "calls": 10,
+   "gcc3_share": 12.16
+  },
+  {
+   "fn": "encode_symbol",
+   "file": "lzma_encoder.c",
+   "share": 0.48,
+   "cum": 96.8,
+   "instr": 109,
+   "stack": 6,
+   "calls": 3,
+   "gcc3_share": null
+  },
+  {
+   "fn": "rc_shift_low",
+   "file": "lzma_encoder.c",
+   "share": 0.43,
+   "cum": 97.2,
+   "instr": 48,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "literal_matched",
+   "file": "lzma_encoder.c",
+   "share": 0.39,
+   "cum": 97.6,
+   "instr": 46,
+   "stack": 4,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "helper1",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 0.31,
+   "cum": 97.9,
+   "instr": 568,
+   "stack": 117,
+   "calls": 7,
+   "gcc3_share": null
+  },
+  {
+   "fn": "backward",
+   "file": "lzma_encoder_optimum_normal.c",
+   "share": 0.31,
+   "cum": 98.2,
+   "instr": 102,
    "stack": 2,
    "calls": 0,
    "gcc3_share": null

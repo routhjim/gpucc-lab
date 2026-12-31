@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but no gain: executed instructions on the benchmark input -0.34% (21759597271 -> 21686701366); at least -0.5% is needed
+functions: ['get_literal_price']
+lines: [34, 40]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'levels: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [21759597271, 21686701366], 'levels': [25156446674, 25118844478], 'adversarial': [2132759223, 2131992711]}
+instr_gcc3: [10445137766, 10445668670]
+gain: 0.003350057636275827

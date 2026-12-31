@@ -217,27 +217,27 @@
     "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
     "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
    ],
-   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "fuzz": "1000 runs of the unit's driver (random state): identical memory, sanitizers clean",
    "instr": {
     "bench": [
-     9969026540,
-     10635527617
+     9969026768,
+     10635527907
     ],
     "mixed": [
-     21412322725,
-     21746014624
+     21412322628,
+     21746014776
     ],
     "adversarial": [
-     1209716923,
-     1260107656
+     1209717203,
+     1260107911
     ]
    },
    "instr_gcc3": [
-    5065797023,
-    5149025250
+    5065797290,
+    5149025487
    ],
-   "gain": -0.06685718754240577,
-   "seconds": 14
+   "gain": -0.0668571922325889,
+   "seconds": 17
   },
   "reply": "f07528f8fb6ad8a8"
  },
@@ -264,27 +264,27 @@
     "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
     "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
    ],
-   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "fuzz": "1000 runs of the unit's driver (random state): identical memory, sanitizers clean",
    "instr": {
     "bench": [
-     9969026540,
-     10552629671
+     9969026768,
+     10552629936
     ],
     "mixed": [
-     21412322725,
-     21722469985
+     21412322628,
+     21722470356
     ],
     "adversarial": [
-     1209716923,
-     1253846142
+     1209717203,
+     1253846409
     ]
    },
    "instr_gcc3": [
-    5065797023,
-    4982548483
+    5065797290,
+    4982548732
    ],
-   "gain": -0.058541636804590125,
-   "seconds": 14
+   "gain": -0.058541639177189575,
+   "seconds": 16
   },
   "reply": "2e00b1347c1872ce"
  },
@@ -311,27 +311,27 @@
     "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
     "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
    ],
-   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "fuzz": "1000 runs of the unit's driver (random state): identical memory, sanitizers clean",
    "instr": {
     "bench": [
-     9969026540,
-     9449629503
+     9969026768,
+     9449629778
     ],
     "mixed": [
-     21412322725,
-     21205831234
+     21412322628,
+     21205831546
     ],
     "adversarial": [
-     1209716923,
-     1170464974
+     1209717203,
+     1170465229
     ]
    },
    "instr_gcc3": [
-    5065797023,
-    5107442906
+    5065797290,
+    5107443127
    ],
-   "gain": 0.052101078767917475,
-   "seconds": 570
+   "gain": 0.0521010728617195,
+   "seconds": 16
   },
   "reply": "ffe9d838381e5362"
  }

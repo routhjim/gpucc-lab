@@ -1,0 +1,8 @@
+accepted
+functions: ['quickscan']
+lines: [78, 94]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mix: identical (gcc -O1, gpucc, sanitizers clean)', 'join: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [7856216652, 7783568185], 'mix': [620113069, 615137225], 'join': [2301343766, 2284146148], 'adversarial': [31777596, 31752378]}
+instr_gcc3: [4528922931, 4528622873]
+gain: 0.009247258600169284

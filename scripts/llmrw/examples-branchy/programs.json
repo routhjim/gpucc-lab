@@ -49,7 +49,8 @@
    },
    {
     "file": "deflate.c",
-    "fn": "slide_hash"
+    "fn": "slide_hash",
+    "driver": "drivers/zlib_slide_hash.c"
    },
    {
     "file": "deflate.c",
@@ -571,7 +572,36 @@
     ]
    }
   ],
-  "targets": []
+  "targets": [
+   {
+    "file": "lzma/lzma_encoder_optimum_normal.c",
+    "fn": "helper2"
+   },
+   {
+    "file": "lz/lz_encoder_mf.c",
+    "fn": "bt_find_func"
+   },
+   {
+    "file": "lz/lz_encoder_mf.c",
+    "fn": "lzma_mf_bt4_find"
+   },
+   {
+    "file": "lzma/lzma_encoder.c",
+    "fn": "rc_encode"
+   },
+   {
+    "file": "lzma/lzma_encoder_optimum_normal.c",
+    "fn": "get_dist_len_price"
+   },
+   {
+    "file": "lz/lz_encoder_mf.c",
+    "fn": "bt_skip_func"
+   },
+   {
+    "file": "lzma/lzma_encoder_optimum_normal.c",
+    "fn": "get_literal_price"
+   }
+  ]
  },
  {
   "name": "x264",

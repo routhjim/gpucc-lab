@@ -21,29 +21,33 @@
     "bench: identical (gcc -O1, gpucc)",
     "mix: identical (gcc -O1, gpucc, sanitizers clean)",
     "features: identical (gcc -O1, gpucc, sanitizers clean)",
-    "adversarial: dropped (gpucc and gcc -O1 disagree on the ORIGINAL program for this input)"
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
    ],
    "fuzz": "not run (no fuzz line: the function cannot be called alone)",
    "instr": {
     "bench": [
-     12019598809,
-     11601547588
+     12019597960,
+     11601547019
     ],
     "mix": [
-     113583589,
-     113504747
+     113567833,
+     113625007
     ],
     "features": [
-     746994095,
-     746305292
+     747499249,
+     746034775
+    ],
+    "adversarial": [
+     412510981,
+     408007233
     ]
    },
    "instr_gcc3": [
-    7002843106,
-    6823679696
+    7002843892,
+    6823678282
    ],
-   "gain": 0.03478079656760036,
-   "seconds": 7
+   "gain": 0.03478077572904115,
+   "seconds": 8
   },
   "reply": "33a093a8aff30825"
  },

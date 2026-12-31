@@ -1,0 +1,5 @@
+rejected by check: diff-gcc
+input mixed: output of the rewritten program differs from the original's (gcc -O1 build, exit status 0, original 0); first differing line: `runs 3204099 L3 decompress error Data corruption detected` (original: `runs n=3204099 L3 -> 4500 hash 9e8bede7c5b6b6ff OK`)
+functions: ['ZSTD_decodeSequence']
+lines: [119, 166]
+inputs: ['bench: identical (gcc -O1, gpucc)']

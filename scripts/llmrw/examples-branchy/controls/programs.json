@@ -397,7 +397,8 @@
   "targets": [
    {
     "file": "deflate.c",
-    "fn": "slide_hash"
+    "fn": "slide_hash",
+    "driver": "drivers/zlib_slide_hash.c"
    }
   ],
   "scratch": "zlib",
