@@ -85,7 +85,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 14 | `0x4000` | … it may claim more callee-saved registers |
 | 15 | `0x8000` | … it honours the code generator's frame-kill markers |
 | 16 | `0x10000` | static stack alignment at call sites |
-| 17 | `0x20000` | more folding in the value pass (shifts by a known count, address arithmetic through copies, tests of arithmetic results) and dead code removal in front of the frame-slot stage |
+| 17 | `0x20000` | more folding in the value pass (NOT / NEG of a constant, a shift for a multiplication by a power of two and for a known count, address arithmetic through copies, a test of the result of an add / sub / and / or / xor / neg reads the flags that op left) and dead code removal in front of the frame-slot stage |
 | 18 | `0x40000` | stack temporaries that the pair pass left become frame slots |
 | 19 | `0x80000` | byte and word scalars are frame slots |
 | 20 | `0x100000` | loop stage: loop-invariant code motion |
@@ -98,8 +98,8 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 27 | `0x8000000` | tidy: jump cleanup (a conditional jump over a jump is inverted, a jump to a jump goes to the final target) |
 | 28 | `0x10000000` | tidy: copy coalescing (a value computed in one register and copied to another is computed there) |
 | 29 | `0x20000000` | tidy: value ranges (extensions and masks of values that are already small) |
-| 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags |
-| 31 | `0x80000000` | tidy: late constant folding (NOT / NEG of a constant, a constant on the left of a commutative operation, multiply by a power of two) |
+| 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
+| 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
 
 `GPUCC_OPT2B` (default: all of them):
 

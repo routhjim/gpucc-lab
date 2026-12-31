@@ -1,4 +1,4 @@
-/* Slots that hold the address of a local (inlined pointer parameters, `T* p = &x;`): opt2 pass bit 20
+/* Slots that hold the address of a local (inlined pointer parameters, `T* p = &x;`): opt2 pass bit 25
  * reads the address instead of the slot, which lets the object pointed to live in registers.
  * The cases that must NOT be treated that way are here too. Output must equal gcc's. */
 #include <stdio.h>

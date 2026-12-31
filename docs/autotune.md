@@ -133,7 +133,10 @@ minimum of 10 runs, input A (input B in brackets where it differs by more than 0
 
 ## 2. Optimizer passes
 
-`GPUCC_OPT2` is a mask of twelve passes. Search: drop each pass in turn, keep the best drop if it
+`GPUCC_OPT2` was a mask of twelve passes when this was measured (it has 32 bits now and a second mask,
+`GPUCC_OPT2B`: see [daemon.md](daemon.md); the 16-bit masks quoted below also switch off every pass
+added since, so today the same experiment is `0xFFFFFF7F` for `65407`, and the harness searches with
+the high bits set). Search: drop each pass in turn, keep the best drop if it
 gains more than 2%, repeat from there. A different mask gives different code of different length,
 which moves the loop; to keep placement out of the comparison every mask is scored at the best of
 six start offsets (0, 11, 22, 33, 44, 55 with functions at 64), and so is the full mask it is
