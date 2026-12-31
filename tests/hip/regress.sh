@@ -163,7 +163,7 @@ if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o 
 # a register in front of the move that saved it), the same way.
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 21 44); do python3 tests/hip/fuzz_ranges.py $i 40 > $W/fz/s$i.c; done
 seq 21 44 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-for v in "A=1" "GPUCC_RANGES=1" "GPUCC_RANGES=0"; do
+for v in "A=1" "GPUCC_RANGES=1" "GPUCC_RANGES=2"; do
   rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 21 44); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs, many locals [$v]" || bad "random programs, many locals [$v]"
