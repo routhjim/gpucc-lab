@@ -705,6 +705,17 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         if (tc.pos == end_p) return ptid;
         tc.pos = save_p;
     }
+    // `a, b`: the type of the last one
+    {
+        int nd = 0;
+        for (uint32_t p = tc.pos; p < end_p; p++) {
+            const uint8_t k = __ldg(tc.kinds + p);
+            if (k == TK_LPAREN || k == TK_LBRACE || k == TK_LBRACK) nd++;
+            else if (k == TK_RPAREN || k == TK_RBRACE || k == TK_RBRACK) { if (nd == 0) { end_p = p; break; } nd--; }
+            else if (k == TK_SEMI && nd == 0) { end_p = p; break; }
+            else if (k == TK_COMMA && nd == 0) tc.pos = p + 1u;
+        }
+    }
     // Handle top-level ternary `cond ? e1 : e2` (e.g. `COMPAT_FLAGS(msg)` in Linux `net/socket.c` `__put_user`!)
     {
         int pd = 0, bd = 0, bkd = 0;

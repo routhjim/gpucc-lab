@@ -26,7 +26,7 @@ NI static void chars(void) {
 NI static void cond(int x, u32 u, long l, double d) {
     T((1 ? -1 : 0u) / 2); T((0 ? 0u : -1) / 2); T((1 ? -1 : 0u) > 0); T((1 ? -1 : 0ul) > 0); T((1 ? -2 : 0u) >> 1); T((1 ? x : u) < 1); T((1 ? x : u) / 3); T((0 ? l : x) >> 33); T((1 ? 7 : 0.5) / 2 * 10); T((1 ? x : d) / 2 * 10); T((long)(1 ? x : u)); T((long)(1 ? (s8)-1 : (u8)1)); T((1 ? (u8)200 : (s8)1) + 100);
     T(TY(1 ? 1 : 0u)); T(TY(1 ? 1 : 0L)); T(TY(0 ? 1.0 : 1)); T(TY(1 ? 'a' : (s8)1)); T(sizeof(1 ? 1 : 2L)); T((1 ? (1 ? -1 : 0u) : 0L) / 2); T((-1 ?: 0u) / 2); T((sizeof(int) == 4 ? -5 : 1u) % 7); T(1 ? x > 0 : u); T(-(1 ? 1 : 0u) / 2);
-    static const long g = (1 ? -1 : 0u); static const u64 h = (1 ? -1 : 0u) / 2; T(g); T(h);
+    static const long g = (1 ? -1 : 0u); static const u64 h = (1 ? -1 : 0u) / 2; T(g); T(h); T((long)(1 ? -7 : (1 ? 1 : (u) | 1, 1))); T((long)(1 ? -7 : (1, u))); T(TY((u, x))); T(sizeof(x, 1L)); T(sizeof(1 ? x : (u, 1.0)));
 }
 // a bit-field takes part in an expression as an int when it fits; `||` and `&&` of a known value are 0 or 1
 struct BF { u32 a : 3; int b : 7; u32 c : 13; u8 d : 5; u64 e : 20; long f : 20; u32 g : 32; };

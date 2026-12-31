@@ -9945,7 +9945,7 @@ struct FuncCompilerT {
                         int64_t cv_hi = cv;
                         if (cc.match(TK_ELLIPSIS)) cv_hi = parse_const_expr(cc, *env, 0);
                         cc.match(TK_COLON);
-                        if (cv < -2147483648LL || cv_hi > 4294967295LL) { whole = true; break; }
+                        if (cv < -2147483648LL || cv_hi > 4294967295LL || (cv < 0 && cv_hi >= 0)) { whole = true; break; }
                         if (sw_val >= cv && sw_val <= cv_hi && match_pos == UINT32_MAX) match_pos = cc.pos;
                         p = cc.pos;
                         continue;
@@ -10511,6 +10511,8 @@ struct FuncCompilerT {
                         const uint32_t etid = sc->switches[switch_depth - 1].expr_tid;
                         const uint64_t cnt = (val_hi >= val) ? (uint64_t)(val_hi - val) + 1ull : 0ull;
                         const int64_t clo = sw_case_conv(etid, val), chi = sw_case_conv(etid, val_hi);
+                        // (`-1 ... 1` in an unsigned switch: empty once both ends are converted)
+                        if (cnt > 1ull && (env->types[etid].is_unsigned ? (uint64_t)clo > (uint64_t)chi : clo > chi)) continue;
                         if (cnt > 256ull && !in_part() && cnt <= 0xFFFFFFFFull && chi - clo == val_hi - val) {
                             sw_note_case({clo, a.pos, (uint32_t)(cnt - 1ull)});
                         } else if (cnt > 4096ull || (cnt == 0ull && val_hi >= val)) table_full();   // (a long range that wraps around in the switch's type)

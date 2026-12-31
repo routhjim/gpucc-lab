@@ -31,6 +31,7 @@ NI static int backin(int a) { int v = 0; switch (1) { case 0: again: v += 5; bre
 NI static int uns(void) { int r = 0; switch (0xFFFFFFFFu) { case -1: r = 1; break; default: r = 2; } switch ((u8)300) { case 44: r += 10; break; case 300: r += 20; } switch (1ull << 40) { case 0: r += 100; break; case 1ull << 40: r += 200; } switch (-1) { case 0xFFFFFFFF: r += 1000; break; default: r += 2000; } return r; }
 NI static int unsv(u32 u, int i, u64 l, u8 c) { int r = 0; switch (u) { case -1: r = 1; break; case 5: r = 3; break; default: r = 2; } switch (i) { case 0xFFFFFFFF: r += 10; break; case 0x80000000: r += 20; break; default: r += 30; }
     switch (l) { case -1: r += 100; break; case 0xFFFFFFFFul: r += 200; break; default: r += 300; } switch (c) { case 255: r += 1000; break; case -1: r += 2000; break; default: r += 3000; } return r; }
+NI static int empt(u32 u, int i) { int r = 0; switch (u) { case -1 ... 1: r = 1; break; case 2 ... 4: r = 2; } switch (i) { case -1 ... 1: r += 10; break; case 2 ... 4: r += 20; } switch ((u32)1) { case -1 ... 1: r += 100; } switch (1) { case -1 ... 1: r += 1000; } return r; }
 NI static int unsd(u32 u) { switch (u) { case -1: return 1; case -2: return 2; case -3: return 3; case -4: return 4; case 0: return 5; case 1: return 6; case 2: return 7; case 0x80000000: return 8; case 0x7fffffff: return 9; } return 0; }
 NI static int none(int a) { int v = a; switch (9) { case 1: v = 1; break; case 2: v = 2; } switch (9) { } switch (4) { default: v += 1; case 1: v += 2; break; case 2: v = 0; } switch (5) { case 1 ... 4: v = -1; break; case 5 ... 9: if (v == 3) break; case 10: v += 1000; } return v; }
 // a constant that comes from an inlined call or a local, and dead arms around case labels
@@ -42,7 +43,7 @@ int main(void) {
     for (int a = 0; a < 8; a++) {
         p("s91", s91(a)); p("s5", s5(a)); p("s99", s99(a)); p("cbreak", cbreak(a)); p("cbreak2", cbreak2(a)); p("cont", cont(a)); p("gout", gout(a)); p("inloop", inloop(a)); p("both", both(a));
         p("nestlive", nestlive(a)); p("known", known(a)); p("known2", known2(a)); p("duff", duff(a)); p("inif", inif(a)); p("decl", decl(a)); p("decl2", decl2(a)); p("into", into(a)); p("backin", backin(a));
-        p("none", none(a)); p("inl", inl(a)); p("inl-", inl(-a)); p("deadif", deadif(a)); p("bare", bare(a)); p("unsd", unsd(a - 4)); p("unsd2", unsd(0x80000000u - (a & 1)));
+        p("none", none(a)); p("inl", inl(a)); p("inl-", inl(-a)); p("deadif", deadif(a)); p("empt", empt(a - 2, a - 2)); p("bare", bare(a)); p("unsd", unsd(a - 4)); p("unsd2", unsd(0x80000000u - (a & 1)));
     }
     p("uns", uns()); p("unsv", unsv(-1, -1, -1, 255)); p("unsv", unsv(5, 0x80000000, 0xFFFFFFFFul, 3)); p("unsv", unsv(0, 0, 0, 0)); p("n", n); return 0;
 }
