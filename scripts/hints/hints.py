@@ -449,12 +449,12 @@ def cmd_ask(a):
         rp = os.path.join(workdir(a), "replies", n)
         if os.path.exists(rp):
             continue
-        body = json.dumps(dict(model=a.model, temperature=0.2,
-                               messages=[dict(role="user", content=open(os.path.join(d, n)).read())])).encode()
-        req = urllib.request.Request(a.endpoint.rstrip("/") + "/chat/completions", body, {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=600) as r:
-            open(rp, "w").write(json.load(r)["choices"][0]["message"]["content"])
-        print("answered", n)
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
+        import llm_client
+        text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(d, n)).read(), temperature=0.2)
+        os.makedirs(os.path.dirname(rp), exist_ok=True)
+        open(rp, "w").write(text)
+        print("answered %s in %.0f s" % (n, info["seconds"]), flush=True)
 
 
 def cmd_merge(a):
