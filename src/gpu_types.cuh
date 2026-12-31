@@ -313,6 +313,8 @@ enum TuDiag : uint32_t {
     TUD_P32_PTR       = 1u << 19,  // pointer to a 32-bit pointer converted to a pointer to an ordinary one, or back
     TUW_P32_LOCAL     = 1u << 24,  // warning: a 32-bit pointer is given the address of an automatic object
     TUW_P32_STATIC    = 1u << 25,  // warning: ... of a static object, string or function
+    TUD_INT128        = 1u << 21,  // a use of __int128 that is not supported
+    TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (see undecl_name)
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 
@@ -460,6 +462,10 @@ __device__ __forceinline__ bool ty_is_agg(const TypeRec& t) {
     return t.kind == TY_STRUCT || t.kind == TY_UNION || t.kind == TY_I128 || t.kind == TY_U128;
 }
 
+__device__ __forceinline__ bool ty_is_i128(const TypeRec& t) { return t.kind == TY_I128 || t.kind == TY_U128; }
+// Arithmetic types with the 128-bit integers (ty_is_arith leaves them out: their values are kept in memory)
+__device__ __forceinline__ bool ty_is_arith_w(const TypeRec& t) { return ty_is_arith(t) || ty_is_i128(t); }
+
 // C99 Integer Promotion
 __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t tid) {
     uint8_t k = env.types[tid].kind;
@@ -474,6 +480,8 @@ __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1
     if (k1 == TY_F80 || k2 == TY_F80) return TID_F80;
     if (k1 == TY_F64 || k2 == TY_F64) return TID_F64;
     if (k1 == TY_F32 || k2 == TY_F32) return TID_F32;
+    if (k1 == TY_U128 || k2 == TY_U128) return TID_U128;
+    if (k1 == TY_I128 || k2 == TY_I128) return TID_I128;
     t1 = ty_int_promote(env, t1);
     t2 = ty_int_promote(env, t2);
     k1 = env.types[t1].kind; k2 = env.types[t2].kind;

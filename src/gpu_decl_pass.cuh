@@ -384,7 +384,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
     uint16_t* io_flags = nullptr, uint16_t* io_align = nullptr, DeclAttrInfo* io_attr = nullptr);
 static __device__ __noinline__ uint32_t parse_type_name(TokCursor& cur, TuEnv& env, int depth,
     const LocalTypedefTable* ltabs = nullptr);
-static __device__ __noinline__ int64_t  parse_const_expr(TokCursor& cur, TuEnv& env, int depth);
+static __device__ __noinline__ int64_t  parse_const_expr(TokCursor& cur, TuEnv& env, int depth, uint8_t* out_ct = nullptr);
 static __device__ __noinline__ void     ensure_type_complete(TuEnv& env, const TokenStreamSoA* ts, uint32_t tid, void* dscr, int depth = 0);
 static __device__ __noinline__ void emit_global_init(
     TokCursor& cur, TuEnv& env, uint32_t data_off, uint32_t tid, int depth,
@@ -793,7 +793,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
                 if (v2 && !v1) return expr_range_mentions_object(b2, env, ltabs) ? t2 : t1;
                 return t1;
             }
-            if (ty_is_arith(r1) && ty_is_arith(r2)) return ty_usual_arith(env, t1, t2);
+            if (ty_is_arith_w(r1) && ty_is_arith_w(r2)) return ty_usual_arith(env, t1, t2);
             if (r2.size > r1.size) return t2;
             return t1;
         }
@@ -849,7 +849,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
                 t = ty_decay(env, t);
                 if (low == 8) return ty_is_int(env.types[t]) ? ty_int_promote(env, t) : t;   // a shift: the promoted left side
                 if (acc == UINT32_MAX) acc = t;
-                else if (ty_is_arith(env.types[acc]) && ty_is_arith(env.types[t])) acc = ty_usual_arith(env, acc, t);
+                else if (ty_is_arith_w(env.types[acc]) && ty_is_arith_w(env.types[t])) acc = ty_usual_arith(env, acc, t);
                 else if (env.types[acc].kind == TY_PTR && env.types[t].kind == TY_PTR) acc = TID_I64;
                 else if (env.types[t].kind == TY_PTR) acc = t;
                 from = p + 1u;
@@ -1124,6 +1124,7 @@ struct ConstEval {
     const LocalTypedefTable* ltabs = nullptr;
     bool       failed = false;
     uint8_t    last_ct = 0; // 0=I32, 1=U32, 2=I64, 3=U64
+    bool       saw128 = false;     // a cast to a 128-bit integer: its value does not fit here (FConstEval has it)
     bool       at_parse = false;   // the condition of __builtin_choose_expr: no variable is constant there, known value or not
 
     __device__ static __forceinline__ uint8_t ce_int_lit_ct(uint64_t uv, uint16_t fl) {
@@ -1501,6 +1502,7 @@ struct ConstEval {
                 if (t.kind == TY_I64)       { last_ct = 2; return v; }
                 if (t.kind == TY_U64 || t.kind == TY_PTR) { last_ct = 3; return v; }
                 if (t.kind == TY_ENUM)      { last_ct = (t.size >= 8) ? 2 : 0; return (t.size >= 8) ? v : (int32_t)v; }
+                if (ty_is_i128(t))          { failed = saw128 = true; }
                 last_ct = 2;
                 return v;
             }
@@ -2303,16 +2305,25 @@ struct ConstEval {
     }
 };
 
+// The constant expression at cur again, with 128-bit arithmetic; an error for the unit if that fails too.
+static __device__ __noinline__ int64_t eval_const_expr_128(TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, uint32_t from, uint8_t& ct);
+
 static __device__ __noinline__ int64_t eval_const_expr_lt(
     TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, bool at_parse) {
+    const uint32_t from = cur.pos;
     ConstEval ev{cur, env, depth + 1, ltabs};
     ev.at_parse = at_parse;
-    return ev.eval_cond();
+    const int64_t v = ev.eval_cond();
+    return ev.saw128 ? eval_const_expr_128(cur, env, ltabs, from, ev.last_ct) : v;
 }
 
-static __device__ __noinline__ int64_t parse_const_expr(TokCursor& cur, TuEnv& env, int depth) {
+static __device__ __noinline__ int64_t parse_const_expr(TokCursor& cur, TuEnv& env, int depth, uint8_t* out_ct) {
+    const uint32_t from = cur.pos;
     ConstEval ev{cur, env, depth + 1};
-    return ev.eval_cond();
+    int64_t v = ev.eval_cond();
+    if (ev.saw128) v = eval_const_expr_128(cur, env, nullptr, from, ev.last_ct);
+    if (out_ct) *out_ct = ev.last_ct;
+    return v;
 }
 
 // ============================================================
@@ -4293,7 +4304,8 @@ struct FConstVal {
     double  f;
     int64_t i;
     uint8_t fk;   // 0 = integer (value in i), 1 = float, 2 = double / long double (value in f)
-    uint8_t ct;   // integer type class as in ConstEval::last_ct (0=I32, 1=U32, 2=I64, 3=U64)
+    uint8_t ct;   // integer type class as in ConstEval::last_ct (0=I32, 1=U32, 2=I64, 3=U64), and 4=I128, 5=U128
+    int64_t hi = 0;   // the upper 64 bits of a 128-bit integer
 };
 
 struct FConstEval {
@@ -4304,12 +4316,72 @@ struct FConstEval {
 
     __device__ static __forceinline__ double as_f(const FConstVal& v) {
         if (v.fk) return v.f;
+        if (v.ct == 5) return (double)(unsigned __int128)as_w(v);
+        if (v.ct == 4) return (double)as_w(v);
         return (v.ct & 1) ? (double)(uint64_t)v.i : (double)v.i;
     }
-    __device__ static __forceinline__ bool truthy(const FConstVal& v) { return v.fk ? (v.f != 0.0) : (v.i != 0); }
+    __device__ static __forceinline__ bool truthy(const FConstVal& v) { return v.fk ? (v.f != 0.0) : (v.i != 0 || v.hi != 0); }
     __device__ static __forceinline__ FConstVal mk_int(int64_t i, uint8_t ct) { FConstVal r; r.f = 0.0; r.i = i; r.fk = 0; r.ct = ct; return r; }
     __device__ static __forceinline__ FConstVal mk_f(double f, uint8_t fk) {
         FConstVal r; r.f = (fk == 1) ? (double)(float)f : f; r.i = 0; r.fk = fk; r.ct = 0; return r;
+    }
+    // 128-bit integers: the value of any integer, and the constant of type class ct with that value
+    __device__ static __forceinline__ __int128 as_w(const FConstVal& v) {
+        if (v.ct >= 4) return (__int128)(((unsigned __int128)(uint64_t)v.hi << 64) | (uint64_t)v.i);
+        return (v.ct & 1) ? (__int128)(uint64_t)v.i : (__int128)v.i;
+    }
+    __device__ static __forceinline__ FConstVal mk_w(__int128 w, uint8_t ct) {
+        FConstVal r = mk_int((int64_t)w, ct);
+        r.hi = (int64_t)(w >> 64);
+        return r;
+    }
+    __device__ __noinline__ FConstVal wide_op(uint8_t o, const FConstVal& l, const FConstVal& r) {
+        const __int128 a = as_w(l), b = as_w(r);
+        const unsigned __int128 ua = (unsigned __int128)a, ub = (unsigned __int128)b;
+        if (o == 7 || o == 8) {   // << >>: the type of the left operand
+            const uint32_t n = (uint32_t)r.i & 127u;
+            if (l.ct < 4) { FConstVal v = l; ConstEval::ce_apply_binary(o, v.i, v.ct, r.i, 2); return v; }
+            return mk_w(o == 7 ? (__int128)(ua << n) : l.ct == 5 ? (__int128)(ua >> n) : (a >> n), l.ct);
+        }
+        const uint8_t ct = l.ct > r.ct ? l.ct : r.ct;
+        const bool u = ct == 5;
+        switch (o) {
+            case 2:  return mk_w((__int128)(ua * ub), ct);
+            case 3: case 4: {
+                // schoolbook division of the magnitudes, a bit at a time
+                const bool na = !u && a < 0, nb = !u && b < 0;
+                unsigned __int128 n = na ? 0 - ua : ua, d = nb ? 0 - ub : ub, q = 0, m = 0;
+                for (int i = 127; i >= 0; i--) {
+                    const bool top = (m >> 127) != 0;
+                    m = (m << 1) | ((n >> i) & 1);
+                    if (top || m >= d) { m -= d; q |= (unsigned __int128)1 << i; }
+                }
+                if (o == 3) return mk_w((__int128)(na != nb ? 0 - q : q), ct);
+                return mk_w((__int128)(na ? 0 - m : m), ct);
+            }
+            case 5:  return mk_w((__int128)(ua + ub), ct);
+            case 6:  return mk_w((__int128)(ua - ub), ct);
+            case 9:  return mk_int(u ? ua <  ub : a <  b, 0);
+            case 10: return mk_int(u ? ua <= ub : a <= b, 0);
+            case 11: return mk_int(u ? ua >  ub : a >  b, 0);
+            case 12: return mk_int(u ? ua >= ub : a >= b, 0);
+            case 13: return mk_int(ua == ub, 0);
+            case 14: return mk_int(ua != ub, 0);
+            case 15: return mk_w((__int128)(ua & ub), ct);
+            case 16: return mk_w((__int128)(ua ^ ub), ct);
+            case 17: return mk_w((__int128)(ua | ub), ct);
+            default: failed = true; return l;
+        }
+    }
+    __device__ static __noinline__ __int128 f_to_w(double f, bool u) {
+        const bool neg = f < 0;
+        double m = neg ? -f : f;
+        if (!(m < 340282366920938463463374607431768211456.0)) return 0;
+        const uint64_t hi = (uint64_t)(m / 18446744073709551616.0);
+        const uint64_t lo = (uint64_t)(m - (double)hi * 18446744073709551616.0);
+        const unsigned __int128 w = ((unsigned __int128)hi << 64) | lo;
+        (void)u;
+        return (__int128)(neg ? 0 - w : w);
     }
     __device__ bool name_is(const char* lit, uint32_t n) const {
         if (cur.tok_len() != n) return false;
@@ -4337,6 +4409,10 @@ struct FConstEval {
                 if (t.kind == TY_F32) return mk_f(as_f(v), 1);
                 if (t.kind == TY_F64 || t.kind == TY_F80) return mk_f(as_f(v), 2);
                 int64_t iv = v.fk ? (int64_t)v.f : v.i;
+                if (ty_is_i128(t)) {
+                    const uint8_t c = t.kind == TY_U128 ? 5 : 4;
+                    return mk_w(v.fk ? f_to_w(v.f, c == 5) : as_w(v), c);
+                }
                 switch (t.kind) {
                     case TY_BOOL: return mk_int(truthy(v) ? 1 : 0, 0);
                     case TY_I8:   return mk_int((int8_t)iv, 0);
@@ -4406,6 +4482,7 @@ struct FConstEval {
             cur.pos++;
             FConstVal v = eval_unary(depth + 1);
             if (v.fk) { v.f = -v.f; return v; }   // flips the sign bit: -0.0 stays a negative zero
+            if (v.ct >= 4) return mk_w((__int128)(0 - (unsigned __int128)as_w(v)), v.ct);
             ConstEval::ce_apply_unary(31, v.i, v.ct);
             return v;
         }
@@ -4414,6 +4491,7 @@ struct FConstEval {
             cur.pos++;
             FConstVal v = eval_unary(depth + 1);
             if (v.fk) { failed = true; return v; }
+            if (v.ct >= 4) return mk_w(~as_w(v), v.ct);
             ConstEval::ce_apply_unary(32, v.i, v.ct);
             return v;
         }
@@ -4452,8 +4530,9 @@ struct FConstEval {
             if (bop == 18) { lhs = mk_int((truthy(lhs) && truthy(rhs)) ? 1 : 0, 0); continue; }
             if (bop == 19) { lhs = mk_int((truthy(lhs) || truthy(rhs)) ? 1 : 0, 0); continue; }
             if (!lhs.fk && !rhs.fk) {
-                if ((bop == 3 || bop == 4) && rhs.i == 0) { failed = true; break; }
-                ConstEval::ce_apply_binary(bop, lhs.i, lhs.ct, rhs.i, rhs.ct);
+                if ((bop == 3 || bop == 4) && !truthy(rhs)) { failed = true; break; }
+                if (lhs.ct >= 4 || rhs.ct >= 4) lhs = wide_op(bop, lhs, rhs);
+                else ConstEval::ce_apply_binary(bop, lhs.i, lhs.ct, rhs.i, rhs.ct);
                 continue;
             }
             uint8_t fk = (lhs.fk > rhs.fk) ? lhs.fk : rhs.fk;
@@ -4489,9 +4568,34 @@ struct FConstEval {
         FConstVal r = truthy(c) ? a : b;
         uint8_t fk = (a.fk > b.fk) ? a.fk : b.fk;
         if (fk && r.fk != fk) r = mk_f(as_f(r), fk);
+        if (!fk) { const uint8_t ct = a.ct > b.ct ? a.ct : b.ct; r = ct >= 4 ? mk_w(as_w(r), ct) : mk_int(ct == 1 ? (int64_t)(uint32_t)r.i : r.i, ct); }
         return r;
     }
 };
+
+static __device__ __noinline__ int64_t eval_const_expr_128(TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, uint32_t from, uint8_t& ct) {
+    const uint32_t to = cur.pos;
+    cur.pos = from;
+    FConstEval fe{cur, env, ltabs};
+    const FConstVal v = fe.eval_cond(1);
+    if (fe.failed || v.fk) { tu_diag(env, TUD_INT128); cur.pos = to; ct = 2; return 0; }
+    // (a 128-bit result is converted to the 64 bits of the place it goes to)
+    ct = v.ct >= 4 ? (v.hi == 0 ? 3 : 2) : v.ct;
+    return v.i;
+}
+
+// The initializer of a 128-bit integer object with static storage
+static __device__ __noinline__ void emit_global_i128(TokCursor& cur, TuEnv& env, uint32_t data_off, const LocalTypedefTable* ltabs) {
+    const bool brace = cur.match(TK_LBRACE);
+    if (brace && cur.match(TK_RBRACE)) return;
+    FConstEval fe{cur, env, ltabs};
+    const FConstVal v = fe.eval_cond(1);
+    const uint8_t ak = cur.kind();
+    if (fe.failed || !(ak == TK_COMMA || ak == TK_RBRACE || ak == TK_SEMI || ak == TK_EOF)) { tu_diag(env, TUD_INT128); return; }
+    const __int128 w = v.fk ? FConstEval::f_to_w(v.f, false) : FConstEval::as_w(v);
+    if (data_off + 16u <= env.data_cap) memcpy(env.data + data_off, &w, 16);
+    if (brace) { cur.match(TK_COMMA); cur.match(TK_RBRACE); }
+}
 
 // True if the initializer expression starting at `cur` (up to the next `,` `;` `}` at nesting depth 0)
 // mentions floating point: a floating literal, a `float` / `double` keyword (a cast), or one of the
@@ -4783,7 +4887,9 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
         return res;
     }
 
-    res.ival = parse_const_expr(cur, env, depth + 1);
+    uint8_t ct = 0;
+    res.ival = parse_const_expr(cur, env, depth + 1, &ct);
+    res.is_unsigned_int = ct == 3;
     return res;
 }
 
@@ -4828,6 +4934,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
     ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
     // Strip C99 compound literal prefix `(raw_spinlock_t){...}` AND parenthesized `((kernel_cap_t){...})`!
     const TypeRec& t = env.types[tid];
+    if (ty_is_i128(t)) { emit_global_i128(cur, env, data_off, ltabs); return; }
     int clit_parens = 0;
     if (cur.kind() == TK_LPAREN && (ty_is_agg(t) || t.kind == TY_ARRAY)) {
         TokCursor probe{cur.ts, cur.pos, cur.end, cur.dscr};
@@ -6383,7 +6490,7 @@ static __device__ __noinline__ void warp_exec_int_expr_array(
                 if (!cev.try_fast_eval_int_const(val, false) || ec.pos != ee) {
                     ec.pos = es;
                     val = cev.eval_cond();
-                    lane_ok = (ec.pos == ee);
+                    lane_ok = (ec.pos == ee) && !cev.saw128;
                 }
             }
         }
@@ -6975,7 +7082,7 @@ static __device__ __noinline__ void warp_exec_designated_flat_array(
                     if (!icev.try_fast_eval_int_const(iv, false) || ic.pos != q) {
                         ic.pos = es + 1u;
                         iv = icev.eval_cond();
-                        if (ic.pos != q) lane_ok = false;
+                        if (ic.pos != q || icev.saw128) lane_ok = false;
                     }
                     if (lane_ok && (iv < 0 || iv >= 1000000LL)) lane_ok = false;
                     if (lane_ok) {
@@ -6987,7 +7094,7 @@ static __device__ __noinline__ void warp_exec_designated_flat_array(
                             if (!vcev.try_fast_eval_int_const(my_val, false) || vc.pos != ee) {
                                 vc.pos = my_vs;
                                 my_val = vcev.eval_cond();
-                                if (vc.pos != ee) lane_ok = false;
+                                if (vc.pos != ee || vcev.saw128) lane_ok = false;
                             }
                         } else {
                             // Verify every token in [my_vs, ee) is TK_STR (or single 0 for char* NULL)!
