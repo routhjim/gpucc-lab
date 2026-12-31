@@ -291,7 +291,8 @@ def prompt_text(u, f, plain, retry=None):
     t = [catalogue(), "", "## The function", "",
          "File `%s`, function `%s`. As written:" % (os.path.basename(u.src), f["name"]), "", "```c", plain.strip("\n"), "```", ""]
     if CT.norm(plain) != CT.norm(f["text"]):
-        t += ["After preprocessing (what the recognisers see):", "", "```c", f["text"].strip("\n"), "```", ""]
+        t += ["After preprocessing (what the recognisers see; for reading only: write your code against the text above,",
+              "keeping its macros and its parameter list exactly as written):", "", "```c", f["text"].strip("\n"), "```", ""]
     t += ["Its loops (position = code line below the opening brace of the preprocessed text) and what the recognisers say today:", "",
           "```", loop_table(f), "```", ""]
     if retry:
@@ -387,7 +388,9 @@ def parse_reply(text):
         elif k == "verdict": r.verdict = v.split()[0] if v else ""
         elif k == "kinds": r.kinds = [x.strip() for x in v.split(",") if x.strip()]
         elif k == "reasoning": r.reasoning = v
-        elif k == "guard": r.guards.append(v)
+        elif k == "guard":
+            if v.strip() and v.strip().lower() not in ("none", "(none)", "-", "n/a", "true", "1"):
+                r.guards.append(v)
         elif k == "fuzz": r.fuzz = (r.fuzz + "; " + v) if r.fuzz else v
         elif k == "note": r.notes.append(v)
         elif k == "fp-reassoc": pass     # the tool decides this itself from the recogniser's report
@@ -400,7 +403,7 @@ def parse_reply(text):
                     raise ValueError("fact field is not `needed: yes|no` or `covered: guard|recogniser-guard|none`: " + x[:60])
                 fact[mm.group(1)] = mm.group(2)
             if fact["needed"] not in ("yes", "no"):
-                raise ValueError("fact without `needed: yes|no`: " + parts[0][:60])
+                fact["needed"] = "yes"      # not stated: treated as needed, so it must be covered
             r.facts.append(fact)
         else:
             raise ValueError("unknown key `%s`" % k)
