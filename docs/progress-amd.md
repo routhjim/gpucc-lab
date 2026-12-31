@@ -78,12 +78,38 @@ gcc -O3 (was 2.67x on the same base) and 1.09x of gcc -O1; heat-3d 8.1x -> 1.9x,
 gemm 6.4x -> 3.1x. Loop kernel set: 25.5 billion instructions executed (30.1 before).
 
 | 12-31 | 573cdfb | second register round integrated with tidy, loop stage, vectoriser hooks and core1 (local aggregates in place, frameless functions) | 1.60x | 1.48x | 2.14x | 1.35x | 1.68x | loaded, one pass (0.450/0.281, 0.537/0.364, 0.172/0.080, 0.261/0.194, 0.594/0.353 s) |
+| 12-31 | 913e5b6 | five branches merged onto the integrated optimizer: front-end fixes and computed goto, library math in line, target table (znver4: BMI/LZCNT/MOVBE, loop and function placement), vectoriser extensions (off by default), kernel-boot fixes | 1.55x | 1.43x | 2.13x | 1.44x | 1.52x | one pass, minimum of 5 pinned runs, other jobs running (0.409/0.264, 0.510/0.356, 0.166/0.078, 0.258/0.180, 0.519/0.340 s) |
 
 Executed instructions at 573cdfb against gcc -O3 (benchmark workloads, integration agent's measurement):
 zlib 8.39 vs 5.04 billion (1.67x), Lua 11.75 vs 7.00 (1.68x), zstd 3.97 vs 1.70 (2.33x), mbedTLS SHA-256
 6.71 vs 4.12 (1.63x), SQLite 7.62 vs 4.53 (1.68x), xz 19.8 vs 10.5 (1.90x), x264 126.9 vs 29.0 (4.38x).
 The sporadic start-up hangs and crashes of gpucc were traced to a race in the ROCm runtime library and
 are guarded against from this commit on (docs/amd-toolchain.md).
+
+Executed instructions at 913e5b6 (billions; the merge of the bugs, builtins, target, vector2 and kernel
+branches onto 573cdfb), against 573cdfb, gcc -O3 and gcc -O3 -march=znver4:
+
+| workload | 573cdfb | merge | merge -fvectorize | gcc -O3 | gcc -O3 -march=znver4 | merge / gcc -O3 |
+|---|---:|---:|---:|---:|---:|---:|
+| zlib | 8.386 | 8.303 | 8.303 | 5.036 | 3.935 | 1.65x |
+| Lua | 11.751 | 11.930 | 11.930 | 7.003 | 7.197 | 1.70x |
+| zstd | 3.969 | 3.943 | 3.915 | 1.700 | 1.761 | 2.32x |
+| mbedTLS SHA-256 | 6.712 | 6.513 | 6.513 | 4.118 | 3.500 | 1.58x |
+| SQLite | 7.624 | 7.656 | 7.656 | 4.529 | 4.735 | 1.69x |
+| loop kernels (`tests/hip/loops.c`) | 24.328 | 24.120 | 9.546 | 8.948 | 5.823 | 2.70x (1.07x vectorised) |
+| xz | 19.80 | 19.82 | 19.81 | 10.45 | 10.46 | 1.90x |
+| x264 | 126.85 | 128.18 | 87.06 | 28.98 | 23.56 | 4.42x (3.00x vectorised) |
+
+Lua and x264 execute more instructions than at 573cdfb because the znver4 placement pads loop heads with
+NOPs, some of which are executed; with `--target=znver4,loop_align=0` the counts are 11.751 and 126.66.
+In cycles the merge gains on zlib, zstd and SQLite (1 to 4% against 573cdfb) and costs Lua about
+1.5%. With `--target=generic` the merged compiler's counts equal 573cdfb's on all five programs.
+The vectoriser stays off by default. Suites on this commit: PolyBench/C 30/30 with the vectoriser off and
+on, LLVM SingleSource 201 of 228 match gcc (26 refused, the remaining one is `flops.c`, where only the
+gcc -O1 reference differs), GCC torture 1434 of 1589 (1177 at 573cdfb). Linux 6.12.6 (1,977 of 1,980 C
+files from gpucc) boots in QEMU and passes the init's 42 checks (docs/linux-kernel.md).
+Compile time, SQLite two files, median of 7: GPU total 301.5 -> 315.4 ms (parse 49.9 -> 57.4, optimizer
+151.0 -> 158.7, lowering 6.2 -> 8.0 for instruction selection and placement).
 
 Executed instructions at 9867434 against gcc -O3 (short test workloads): zstd round trip 5.08 vs 1.70
 billion (3.0x); Lua `tests/hip/lua_mix.lua` 144 vs 62 million (2.3x); SQLite `tests/hip/sqlite_mix.sql`
