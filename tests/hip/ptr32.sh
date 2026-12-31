@@ -66,15 +66,19 @@ yes "static null, marked and T *P32 * tables" 'struct node x[3] = {{0, 1}, {NULL
 yes "through void *" 'void f(struct node *p) { takesv(&p->next); takesv(mt); }'
 yes "other attributes on pointers" 'struct s { char * __attribute__((aligned(8))) a; char *b __attribute__((unused)); int gpucc_ptr32; };'
 
-# run time: a pointer that does not fit stops the program and says why, wherever it is stored
-why=stack; form=; low=
+# run time: a pointer from outside. With 4g it stops the program with the cause; the other forms number it and go on.
+why=stack; form=; low=; went=
 trap_() { # name, statement; `hi` is a pointer into the stack. The message must contain $why.
   printf '%s#include <stdio.h>\n#include <sys/mman.h>\nstatic struct node *va(int k, ...) { va_list a; va_start(a, k); struct node *r = va_arg(a, ref); va_end(a); return r; }\nstatic ref id(ref p) { return p; }\nstruct two { struct node * GPUCC_PTR32 a, * GPUCC_PTR32 b; };\nint main(int argc, char **argv) { struct node *hi = (struct node *)(argv), *p = malloc(sizeof *p); p->next = 0; p->key = argc; struct two t = {0, 0};\n %s\n printf("went on %%d %%d\\n", p->next == hi, t.a == t.b); return 0; }\n' "$P" "$2" > $W/r.c
   rm -f $W/r; $R 60 $G $form $W/r.c -o $W/r >$W/log 2>&1; { GPUCC_PTR32_LOW_MB=$low $W/r >$W/out 2>$W/err; rc=$?; } 2>/dev/null
+  if [ "$form" != -fptr32=4g ]; then
+    [ $rc = 0 ] && grep -q "^went on $went" $W/out && [ ! -s $W/err ] && ok "goes on [$form]: $1" || { bad "goes on [$form]: $1 (exit $rc)"; head -3 $W/log $W/err $W/out; }
+    return
+  fi
   [ $rc = 134 ] && grep -q "gpucc_ptr32: 0x[0-9a-f]* does not fit in a 32-bit pointer .*$why" $W/err && [ ! -s $W/out ] && ok "stops [$form]: $1" || { bad "stops [$form]: $1 (exit $rc)"; head -3 $W/log $W/err; }
 }
-for form in "" -fptr32=4g; do
-why=stack
+for form in "" -fptr32=10g -fptr32=4g; do
+why=stack; went=
 trap_ "assignment" 'p->next = hi;'
 trap_ "chained assignment" 'struct node *q = p->next = hi; if (q == p) return 5;'
 trap_ "initializer" 'struct two u = {p, hi}; t = u;'
@@ -98,29 +102,31 @@ done
 form=-fptr32=4g
 trap_ "increment past 4 GB" 'char * GPUCC_PTR32 c[1]; c[0] = (char *)0xffffffffUL; c[0]++; if (c[0]) return 5;'
 low=1; why="is full.*-fptr32 "; trap_ "area full" 'p->next = malloc(2000000);'
-form=; low=; why="not the address of anything"
-trap_ "between the areas" 'p->next = (struct node *)0x80000000UL;'
-trap_ "last address below the window" 'p->next = (struct node *)0x7fffffff0UL;'
-trap_ "first address behind the window" 'p->next = (struct node *)0x1000000000UL;'
-low=0; why="multiple of 16.*-fptr32=10g"; trap_ "middle of an overflow block" 'char * GPUCC_PTR32 c[1]; c[0] = (char *)p; c[0] += 4; if (c[0]) return 5;'
-form=-fptr32=10g; why="multiple of 4.*-fno-ptr32"; trap_ "middle of an overflow block" 'char * GPUCC_PTR32 c[1]; c[0] = (char *)p; c[0] += 4; c[0]++; if (c[0]) return 5;'
-form=; low=
+for form in "" -fptr32=10g; do low=; went="1 1"
+trap_ "equal to itself, stack" 'p->next = hi; t.a = t.b = p->next;'
+went="0 1"
+trap_ "between the areas" 'p->next = (struct node *)0x80000000UL; if (p->next != (struct node *)0x80000000UL) return 5;'
+trap_ "around the window" 'static const unsigned long a[] = {0x7ffffff0UL, 0x7fffffffUL, 0x80000000UL, 0x1fffffffcUL, 0x1ffffffffUL, 0x200000000UL, 0x3effffffcUL, 0x3f0000000UL, 0x7dffffff8UL, 0x7ffffffffUL, 0x800000000UL, 0x800000004UL, 0xfbffffff0UL, 0xfc0000000UL, 0xffffffff0UL, 0x1000000000UL, ~0UL}; int i; for (i = 0; i < 17; i++) { p->next = (struct node *)a[i]; if ((unsigned long)p->next != a[i]) return 5; t.a = p->next; if (t.a != p->next) return 6; } t.a = 0;'
+low=0; trap_ "middle of an overflow block" 'char * GPUCC_PTR32 c[2]; int i; for (i = 0; i < 16; i++) { c[0] = (char *)p + i; c[1] = c[0]; if (c[1] != (char *)p + i) return 5; }'
+done
+form=; low=; went=
 
 # compile-time warnings
 w() { printf '%s%s\n' "$P" "$3" > $W/w.c; $R 60 $G -c $4 $W/w.c -o $W/w.o >$W/log 2>&1; rc=$?; n=$(grep -c "warning: .*$2" $W/log); [ $rc = 0 ] && [ $n = $5 ] && ok "warning ($5): $1" || { bad "warning ($5): $1"; head -3 $W/log; }; }
-w "address of a local" "local variable" 'void f(struct node *p) { struct node l = {0, 1}; p->next = &l; }' "" 1
-w "address of a static object" "static object" 'void f(struct node *p) { p->next = &n0; }' "" 1
-w "string" "static object" 'struct s { const char * GPUCC_PTR32 t; }; void f(struct s *p) { p->t = "abc"; }' "" 1
+w "address of a local" "local variable" 'void f(struct node *p) { struct node l = {0, 1}; p->next = &l; }' -fptr32=4g 1
+w "address of a static object" "static object" 'void f(struct node *p) { p->next = &n0; }' -fptr32=4g 1
+w "string" "static object" 'struct s { const char * GPUCC_PTR32 t; }; void f(struct s *p) { p->t = "abc"; }' -fptr32=4g 1
 w "none for a parameter, a call, null, a copy" "" 'void f(struct node *p, struct node *q) { p->next = q; p->next = malloc(8); p->next = 0; p->next = q->next; }' "" 0
+w "none where every pointer can be stored" "" 'void f(struct node *p) { struct node l = {0, 1}; p->next = &l; m = &n0; }' "" 0
 w "none with -fno-ptr32" "" 'void f(struct node *p) { struct node l = {0, 1}; p->next = &l; m = &n0; }' -fno-ptr32 0
 
 printf '%svoid f(struct node *p, struct node *q) { p->next = q; }' "$P" > $W/c.c
 printf '%svoid f(struct node *p, struct node *q) { p->next = q->next; q->next = 0; }' "$P" > $W/s.c
 for f in "" -fptr32=4g -fptr32=10g; do
   $R 60 $G -c $f $W/c.c -o $W/c.o; $R 60 $G -c $f -fno-ptr32-check $W/c.c -o $W/cn.o; $R 60 $G -c $f $W/s.c -o $W/s.o
-  [ "$(objdump -d $W/c.o | grep -c ud2)" = 1 ] && ok "one test for one store [$f]" || bad "one test for one store [$f]"
-  [ "$(objdump -d $W/cn.o | grep -c ud2)" = 0 ] && ok "-fno-ptr32-check: no test [$f]" || bad "-fno-ptr32-check: no test [$f]"
-  [ "$(objdump -d $W/s.o | grep -c ud2)" = 0 ] && ok "no test for a marked pointer copied, or null [$f]" || bad "no test for a copy or null [$f]"
+  [ "$(objdump -d $W/c.o | grep -c 'ud2\|call.*0x1fff0000')" = 1 ] && ok "one test for one store [$f]" || bad "one test for one store [$f]"
+  [ "$(objdump -d $W/cn.o | grep -c 'ud2\|call')" = 0 ] && ok "-fno-ptr32-check: no test [$f]" || bad "-fno-ptr32-check: no test [$f]"
+  [ "$(objdump -d $W/s.o | grep -c 'ud2\|call')" = 0 ] && ok "no test for a marked pointer copied, or null [$f]" || bad "no test for a copy or null [$f]"
 done
 
 # linking: the library comes by itself, forms do not mix, whoever links
@@ -142,7 +148,7 @@ lk $R 60 $G -fno-ptr32 $W/x.c $W/ygcc.o && ! nm $W/x | grep -q "gpucc_ptr32_lib\
 # no marks: nothing changes
 $R 60 $G tests/hip/leaf.c -o $W/l1 >/dev/null 2>&1; $R 60 $G -fno-ptr32 tests/hip/leaf.c -o $W/l2 >/dev/null 2>&1
 cmp -s $W/l1 $W/l2 && ! nm $W/l1 | grep -q "gpucc_ptr32\| T malloc" && ok "a program without marks: same file, ordinary malloc" || bad "a program without marks"
-$R 60 $G $W/x.c $W/z.c -o $W/x >/dev/null 2>&1; [ -z "$($W/x 2>&1)" ] && GPUCC_PTR32_STATS=1 $W/x 2>&1 | grep -q "^gpucc_ptr32: peak in the low area 1 MB of 1536 MB, in the overflow area 0 MB of 32768 MB, out of reach 0 MB$" && ok "statistics on request" || bad "statistics"
+$R 60 $G $W/x.c $W/z.c -o $W/x >/dev/null 2>&1; [ -z "$($W/x 2>&1)" ] && GPUCC_PTR32_STATS=1 $W/x 2>&1 | grep -q "^gpucc_ptr32: peak in the low area 1 MB of 1536 MB, in the overflow area 0 MB of 31744 MB, past it 0 MB, elsewhere 0 MB; numbered pointers 0x0$" && ok "statistics on request" || bad "statistics"
 printf '%sint main(void) { __builtin_trap(); }' "$P" > $W/i.c
 $R 60 $G $W/i.c -o $W/i >/dev/null 2>&1; { $W/i 2>$W/err; rc=$?; } 2>/dev/null; [ $rc = 132 ] && [ ! -s $W/err ] && ok "another ud2 is still an illegal instruction" || bad "another ud2"
 exit $fail

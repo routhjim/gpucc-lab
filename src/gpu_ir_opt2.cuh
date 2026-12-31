@@ -144,6 +144,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
             d.def = O2_FLAGS; d.use = g1; d.prop = O2P_PURE; break;
         case IR_IMUL_RRI64: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         case IR_CQO: case IR_CDQ: d.def = O2_G(RDX); d.use = O2_G(RAX); d.prop = O2P_PURE; break;
+        case IR_P32_ENC: d.def = O2_G(RDX) | O2_FLAGS; d.use = O2_G(RAX); break;
         case IR_IDIV64: case IR_DIV64: case IR_IDIV32: case IR_DIV32:
             d.def = O2_G(RAX) | O2_G(RDX) | O2_FLAGS; d.use = O2_G(RAX) | O2_G(RDX) | g1; break;
         case IR_MUL64:

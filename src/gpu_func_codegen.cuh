@@ -2035,6 +2035,14 @@ struct FuncCompilerT {
     // a marker that the run-time library (runtime/gpucc_ptr32.c) turns into a message.
     // Overwrites RDX and EFLAGS, like a bit-field store.
     __device__ __forceinline__ uint8_t p32_shift() const { return (env->fx & FXE_P32UNIT4) ? 2u : 4u; }
+    // try_pop_rax_load, for a load that may have a decoding behind it: both go, or nothing.
+    __device__ __noinline__ bool pop_rax_load(uint32_t from) {
+        const uint32_t end = a.pos;
+        const bool dec = p32_dec_end == end && end != 0u && a.pop_p32_dec(from, p32_dec_at);
+        if (a.try_pop_rax_load(from)) return true;
+        if (dec) a.pos = end;
+        return false;
+    }
     // RAX = the address a stored form in RAX (zero-extended) stands for.
     __device__ __noinline__ void p32_decode() {
         a.f_acc(0u);
@@ -2042,7 +2050,14 @@ struct FuncCompilerT {
         a.test_rr32(RAX, RAX);
         const uint32_t j_low = a.jcc_rel32(CC_NS);
         const uint32_t cold = a.pos;
+        a.cmp_ri32(RAX, (int32_t)GPUCC_P32_TAB);
+        const uint32_t j_tab = a.jcc_rel32(CC_AE);
         a.shl_i64(RAX, p32_shift());
+        const uint32_t j_ok = a.jmp_rel32();
+        a.patch_branch(j_tab, a.pos);
+        a.shl_i64(RAX, 3);
+        a.mov_rm64(RAX, RAX, 0);
+        a.patch_branch(j_ok, a.pos);
         p32_unlikely(j_low, cold);      // out of the way: a branch taken at every load costs far more than one that is not
         p32_dec_end = a.pos;
     }
@@ -2064,7 +2079,7 @@ struct FuncCompilerT {
         p32_safe = 0;
         a.f_acc(0u);
         if (how == 0u && ovf) {
-            // RDX = the stored form: the address below 2^31, else (address >> shift), which must have bit 31 as its highest
+            // RDX = the stored form: the address below 2^31, else (address >> shift) with bit 31 as its highest, below GPUCC_P32_TAB
             a.mov_rr64(RDX, RAX);
             a.shr_i64(RDX, 31);
             const uint32_t j_low = a.jcc_rel32(CC_E);
@@ -2077,13 +2092,19 @@ struct FuncCompilerT {
                 a.mov_rr32(RDX, RAX);
                 a.and_ri32(RDX, (int32_t)((1u << p32_shift()) - 1u));
                 a.cmp_ri32(RDX, 0);
-                j_ok = a.jcc_rel32(CC_E);
+                const uint32_t j_bad2 = a.jcc_rel32(CC_NE);
+                a.mov_rr64(RDX, RAX);
+                a.shr_i64(RDX, p32_shift());
+                a.cmp_ri32(RDX, (int32_t)GPUCC_P32_TAB);
+                j_ok = a.jcc_rel32(CC_B);
                 a.patch_branch(j_bad, a.pos);
-                a.ud2_p32(RAX);
+                a.patch_branch(j_bad2, a.pos);
+                a.p32_enc();                                 // neither form: the library numbers it
                 a.patch_branch(j_ok, a.pos);
+            } else {
+                a.mov_rr64(RDX, RAX);
+                a.shr_i64(RDX, p32_shift());
             }
-            a.mov_rr64(RDX, RAX);
-            a.shr_i64(RDX, p32_shift());
             p32_put(base_reg, disp, seg, fx, RDX);
             const uint32_t j_done = a.jmp_rel32();
             p32_unlikely(j_low, cold);
@@ -2112,7 +2133,7 @@ struct FuncCompilerT {
         p32_safe = 0;
         if (a.try_get_single_imm(from, c) && ((uint64_t)c >> (ovf ? 31 : 32)) == 0ull) p32_safe = 1;
         else if (rhs.is_lval && rhs.bit_width == 0 && ty_is_p32(env->types[rhs.type_id])) p32_safe = !ovf ? 1 : (p32_dec_end == a.pos && a.pop_p32_dec(from, p32_dec_at)) ? 2 : 0;
-        else if (const uint32_t k = a.p32_addr_kind(from)) tu_diag(*env, k == 1u ? TUW_P32_LOCAL : TUW_P32_STATIC);
+        else if (const uint32_t k = ovf ? 0u : a.p32_addr_kind(from)) tu_diag(*env, k == 1u ? TUW_P32_LOCAL : TUW_P32_STATIC);
     }
 
     // Extract bitfield after loading storage unit into RAX
@@ -4924,7 +4945,7 @@ struct FuncCompilerT {
                 bool popped_addr = (v.is_lval && v.bit_width == 0 &&
                                     !ty_is_agg(vt_inc) && vt_inc.kind != TY_ARRAY &&
                                     vt_inc.kind != TY_VA_LIST && vt_inc.kind != TY_FUNC &&
-                                    a.try_pop_rax_load(save_code));
+                                    pop_rax_load(save_code));
                 {   // core1: `x.f++` / `a[2]--` at a constant frame address, in place (as for a plain local above).
                     // (Not `(x)++`: that goes through gen_addr below, which forgets a known value of x.)
                     int32_t c1_d = 0;
@@ -7358,7 +7379,7 @@ struct FuncCompilerT {
             if (ty_is_agg(lht)) {
                 zero_rw = true; // aggregate lvalue already leaves address in RAX!
             } else if (lht.kind != TY_ARRAY && lht.kind != TY_VA_LIST && lht.kind != TY_FUNC &&
-                       a.try_pop_rax_load(save_code)) {
+                       pop_rax_load(save_code)) {
                 zero_rw = true;
             }
         }

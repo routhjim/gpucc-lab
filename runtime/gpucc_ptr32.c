@@ -5,13 +5,15 @@
 //
 // Memory below a limit is reserved once and cut into spans of 64 KB. A span holds blocks of one size class,
 // or belongs to a large block; info[] says which. Requests above 16 KB take whole spans; when no area has
-// room for them they are placed elsewhere, where only the test on a store of a 32-bit pointer can object.
-// Small requests then fail with NULL. One lock for everything: programs that allocate from many threads
+// room for them they are placed elsewhere. One lock for everything: programs that allocate from many threads
 // at once will wait for each other.
 //
 // Compiled once per form of the stored pointer (GpuccP32Form in src/common.cuh), P32_FORM = 34, 10 or 4.
 // 4: the area ends at 4 GB. 34 and 10: it ends at 2 GB, and a second one, used once the first is full, is the
 // window that stored values from 2^31 on stand for: address = value << P32_SHIFT.
+// A pointer that has neither form (stack, mmap, the middle of a block in the window, memory past the window) gets
+// a number: codes from TAB on index a table of full addresses. An address has one number for good, so equal
+// pointers have equal codes. Only a full table (64 M different addresses) stops the program.
 //
 // GPUCC_PTR32_STATS=1 in the environment prints at exit how much of the reach was used.
 // GPUCC_PTR32_LOW_MB=<n> in the environment makes the first area n MB small (0: nothing in it): what happens when it is
@@ -52,9 +54,15 @@
 #error P32_FORM
 #endif
 #define LIMIT  0x80000000ull
-#define NAREA  2
+#define NAREA  3
+#define TAB    0xFC000000ull                    // codes from here on number pointers that have no other form
+#define TAB_N  (0x100000000ull - TAB)
+#define TABLE  ((uint64_t *)(uintptr_t)(TAB * 8))   // indexed by code - TAB
+#define ENC    0x1FFF0000ull                    // the compiler's code calls through this address
 #define WIN_LO (0x80000000ull << P32_SHIFT)
-#define WIN_HI (0x100000000ull << P32_SHIFT)
+#define WIN_HI (TAB << P32_SHIFT)
+#define FAR_LO 0x10000000000ull                 // the third area: every pointer into it is numbered
+#define FAR_HI 0x20000000000ull
 #endif
 #define SPAN  65536ull
 #define SMALL 16384u
@@ -103,13 +111,19 @@ static int reserve(struct area *a, uint64_t from, uint64_t to) {
     a->lo = a->top = a->committed = p; a->end = p + (to - from);
     return 1;
 }
+#if NAREA > 1
+static void table_init(void);
+#endif
 static void init(void) {
     static const uint64_t starts[] = {0x20000000, 0x40000000, 0x60000000, 0x80000000, 0xC0000000, 0};
     int ok = 0;
     for (int i = 0; !ok && starts[i] && starts[i] < LIMIT; i++) ok = reserve(&areas[0], starts[i], LIMIT);
     if (!ok) die("gpucc_ptr32: no free address range below 4 GB\n");
 #if NAREA > 1
-    if (!reserve(&areas[1], WIN_LO, WIN_HI)) die("gpucc_ptr32: the address range of the overflow area is not free\n");
+    if (!reserve(&areas[1], WIN_LO, WIN_HI) || !reserve(&areas[2], FAR_LO, FAR_HI)) die("gpucc_ptr32: the address range of the overflow area is not free\n");
+#endif
+#if NAREA > 1
+    table_init();
 #endif
     const char *e = getenv("GPUCC_PTR32_LOW_MB");
     uint64_t mb = 0;
@@ -117,6 +131,57 @@ static void init(void) {
     while (e && *e >= '0' && *e <= '9' && mb < 4096) mb = mb * 10 + (uint64_t)(*e++ - '0');
     if (set && mb << 20 < (uint64_t)(areas[0].end - areas[0].lo)) areas[0].end = areas[0].lo + (mb << 20);
 }
+
+#if NAREA > 1
+// ---- numbers for pointers that have no other form ----
+// The hash table holds codes; it doubles when it is half full. Its own lock: a store of a pointer may happen anywhere.
+static uint32_t *hash_tab, tab_n;
+static uint64_t hash_size;                                         // a power of two
+static int tab_lk;
+static uint64_t hash_at(uint64_t p) { return (p * 0x9E3779B97F4A7C15ull >> 20) & (hash_size - 1); }
+static uint32_t *hash_new(uint64_t n) {
+    uint32_t *h = mmap(0, n * sizeof *h, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (h == MAP_FAILED) die("gpucc_ptr32: out of memory\n");
+    return h;
+}
+__attribute__((used)) uint64_t gpucc_p32_number(uint64_t p) {      // called by gpucc_p32_enc, which saves the registers
+    while (__atomic_exchange_n(&tab_lk, 1, __ATOMIC_ACQUIRE)) sched_yield();
+    uint64_t i = hash_at(p);
+    for (; hash_tab[i]; i = (i + 1) & (hash_size - 1))
+        if (TABLE[hash_tab[i] - TAB] == p) { uint32_t c = hash_tab[i]; __atomic_store_n(&tab_lk, 0, __ATOMIC_RELEASE); return c; }
+    if (tab_n >= TAB_N) die("gpucc_ptr32: more than 67 million different pointers that do not fit in 32 bits (docs/ptr32.md). Way out: -fno-ptr32\n");
+    const uint32_t c = (uint32_t)TAB + tab_n;
+    TABLE[tab_n++] = p;
+    hash_tab[i] = c;
+    if (tab_n * 2ull >= hash_size) {
+        uint32_t *old = hash_tab; const uint64_t n = hash_size;
+        hash_size = n * 2; hash_tab = hash_new(hash_size);
+        for (uint32_t k = 0; k < tab_n; k++) {
+            uint64_t j = hash_at(TABLE[k]);
+            while (hash_tab[j]) j = (j + 1) & (hash_size - 1);
+            hash_tab[j] = (uint32_t)TAB + k;
+        }
+        munmap(old, n * sizeof *old);
+    }
+    __atomic_store_n(&tab_lk, 0, __ATOMIC_RELEASE);
+    return c;
+}
+// In: RAX. Out: RDX. Everything else is as before, whatever the stack's alignment (this file is compiled without vector registers).
+extern const char gpucc_p32_enc[];
+__asm__(".text\n.globl gpucc_p32_enc\n.hidden gpucc_p32_enc\n.type gpucc_p32_enc,@function\ngpucc_p32_enc:\n"
+        "push %rbp\nmov %rsp,%rbp\npush %rax\npush %rcx\npush %rsi\npush %rdi\npush %r8\npush %r9\npush %r10\npush %r11\n"
+        "and $-16,%rsp\nmov %rax,%rdi\ncall gpucc_p32_number\nmov %rax,%rdx\n"
+        "lea -64(%rbp),%rsp\npop %r11\npop %r10\npop %r9\npop %r8\npop %rdi\npop %rsi\npop %rcx\npop %rax\npop %rbp\nret\n"
+        ".size gpucc_p32_enc,.-gpucc_p32_enc\n");
+static void table_init(void) {
+    const int f = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE;
+    void *t = mmap(TABLE, TAB_N * 8, PROT_READ | PROT_WRITE, f, -1, 0), *e = mmap((void *)ENC, PAGE, PROT_READ | PROT_WRITE, f, -1, 0);
+    if (t != (void *)TABLE || e != (void *)ENC) die("gpucc_ptr32: the address range of the pointer table is not free\n");
+    *(const char **)ENC = gpucc_p32_enc;
+    mprotect(e, PAGE, PROT_READ);
+    hash_size = 1024; hash_tab = hash_new(hash_size);
+}
+#endif
 
 static void count(struct area *a, size_t n) { a->used += n; if (a->used > a->peak) a->peak = a->used; }
 
@@ -334,23 +399,9 @@ static int mapped_as(uintptr_t p) {
 }
 
 static const char *cause(uintptr_t p, uintptr_t sp) {
-#if NAREA > 1
-    if (p >= WIN_LO && p < WIN_HI)
-        return "it points into the middle of a block in the overflow area, to an address that is not a multiple of " UNITS
-#if P32_FORM == 34
-               ". Ways out: -fptr32=10g (multiples of 4, 9.5 GB) or -fno-ptr32";
-#else
-               ". Way out: -fno-ptr32";
-#endif
-#endif
     for (const struct high *h = highs; h; h = h->next)
         if (p >= (uintptr_t)h + PAGE && p <= (uintptr_t)h + PAGE + h->usable)
-            return "the memory 32-bit pointers can reach (" REACH ") is full. Way out: "
-#if P32_FORM == 34
-                   "-fno-ptr32";
-#else
-                   "-fptr32 (33.5 GB) or -fno-ptr32";
-#endif
+            return "the memory 32-bit pointers can reach (" REACH ") is full. Way out: -fptr32 (33.5 GB) or -fno-ptr32";
     if (p >= (uintptr_t)__executable_start && p < (uintptr_t)_end) return "it points to static data or code of the program. Ways out: link with -no-pie, or -fno-ptr32";
     const int m = mapped_as(p);
     if (m == 2 || (m == 1 && p + 65536 > sp && p - sp < (8u << 20))) return "it points to a local variable (stack). Way out: -fno-ptr32";
@@ -394,15 +445,35 @@ static void stats(void) {
     mb(", in the overflow area ", areas[1].peak * SPAN);
     mb(" of ", (uint64_t)(areas[1].end - areas[1].lo));
 #endif
-    mb(", out of reach ", high_peak); say("\n");
+#if NAREA > 1
+    mb(", past it ", areas[2].peak * SPAN);
+#endif
+    mb(", elsewhere ", high_peak);
+#if NAREA > 1
+    say("; numbered pointers "); hex(tab_n);
+#endif
+    say("\n");
 }
-__attribute__((constructor)) static void start(void) {
+static void both_lock(void) {
+    lock();
+#if NAREA > 1
+    while (__atomic_exchange_n(&tab_lk, 1, __ATOMIC_ACQUIRE)) sched_yield();
+#endif
+}
+static void both_unlock(void) {
+#if NAREA > 1
+    __atomic_store_n(&tab_lk, 0, __ATOMIC_RELEASE);
+#endif
+    unlock();
+}
+__attribute__((constructor(101))) static void start(void) {
+    lock(); if (!areas[0].lo) init(); unlock();          // before any code of the program can store a pointer
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_ill;
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGILL, &sa, &old_ill);
-    pthread_atfork(lock, unlock, unlock);
+    pthread_atfork(both_lock, both_unlock, both_unlock);
     const char *e = getenv("GPUCC_PTR32_STATS");
     if (e && *e && *e != '0') atexit(stats);
 }

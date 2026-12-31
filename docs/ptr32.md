@@ -1,88 +1,93 @@
-# 32-bit pointers inside data structures
+# Small pointers: 4 bytes instead of 8, chosen by the compiler
 
-A program made of many small linked nodes spends its time waiting for memory. Half of each node is often
-the upper halves of pointers. A marked pointer member is stored in 4 bytes:
+A program made of many small linked nodes spends its time waiting for memory, and half of each node is often the
+upper halves of pointers. gpucc can store the pointers inside such structures in 4 bytes. The program is not changed
+and nothing is marked in it:
 
-    #include "gpucc_ptr32.h"
-    struct node { struct node * GPUCC_PTR32 next; int key; };       /* 8 bytes instead of 16 */
+    gpucc -fptr32 *.c -o prog             # all files of the program in one invocation
+    gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
-**State: a mechanism and a test hook.** The compiler is meant to choose the structures itself; that selection is not built
-(last section). A program without marks compiles and links exactly as before: same code, no library, ordinary `malloc`.
+**State: works, off by default** (`PTR32_DEFAULT` in `src/main.cu`; `GPUCC_PTR32=1` turns it on for a whole build, `-fno-ptr32` off). What is missing before
+it can be the default is an allocator that is good with threads; until then a program that calls `pthread_create` is left alone.
 
-`GPUCC_PTR32` is `__attribute__((gpucc_ptr32))` under gpucc and nothing under any other compiler. Include the header
-in every file that uses the mark: it is also what makes the library link and files of different kinds not link.
+A program in which nothing is taken compiles and links exactly as without the option.
 
-| option | stored value | reach |
-|---|---|---|
-| `-fptr32=34g`, `-fptr32`, default | below 2^31 the address; from there on address / 16, a window at 32..64 GB | 1.5 GB + 32 GB |
-| `-fptr32=10g` | below 2^31 the address; from there on address / 4, a window at 8..16 GB | 1.5 GB + 8 GB |
-| `-fptr32=4g` | the address | 3.5 GB |
-| `-fno-ptr32` | the mark means nothing: ordinary 64-bit pointers, no library | all |
+## How a structure is chosen (`src/ptr32_select.hpp`)
 
-- **Each address has one stored form**, so equal pointers have equal bits; NULL is 0. Nothing already stored changes when the
-  overflow window comes into use.
-- **Memory**: gpucc links `libgpucc_ptr32_<form>.a` (`runtime/gpucc_ptr32.c`, built by `build-hip.sh`) when an object it links includes
-  the header. The library replaces `malloc` and its relatives for the whole program: the low area first, the window when that is
-  full, no header in front of a block. With another linker driver, name the library; without it there is a link error.
-- **Reading** costs a test of the sign bit and a branch that is not taken while data is in the low area (the shift stands out of line).
-- **Storing** a pointer that has no stored form stops the program with a message that gives the pointer, the code address, the cause (area
-  full, stack, static data, shared library, memory not from `malloc`, middle of a block in the window) and the way out.
-  `-fno-ptr32-check` leaves the test out; the pointer is then silently cut off.
-- **Middle of a block**: in the window only multiples of 16 (`34g`) or 4 (`10g`) can be stored. A structure with a marked pointer is
-  aligned to 4, so with `10g` every pointer to one fits. With `34g` a program that points into arrays of 12-byte nodes, or
-  to a small structure inside another, stops once it uses more than 1.5 GB: of `health`, `bisort` and `mst` only `bisort` goes on.
-- **Files do not mix**: objects compiled for different forms, with `-fno-ptr32`, or by another compiler (all including the
-  header) are refused by gpucc's link step and by the linker itself.
-- **Warnings** when a marked pointer is given the address of a local variable (never fits) or of a static object, string or function
-  (fits only with `-no-pie`).
-- `GPUCC_PTR32_STATS=1` in the environment prints at exit the peak use of both areas and of memory outside them.
-  `GPUCC_PTR32_LOW_MB=<n>` makes the low area n MB (0: none), to test the overflow without using gigabytes.
+Host code reads the preprocessed text of all files (a C parser with types), decides, and puts an internal attribute
+(`gpucc_ptr32`) behind the `*` of the members it takes. The code generator does the rest.
 
-## What is defined
+**It must be safe.** Nothing needs to be known about where a pointer comes from: every pointer can be stored (next section). What must be
+certain is that nobody else sees the layout. A structure is refused when
 
-The mark stands directly after the `*` it applies to (`T * GPUCC_PTR32 name`). It makes a type of its own:
-a pointer of size 4 and alignment 4. Only objects in memory have it. The value read from one is an ordinary
-`T *`.
+- a pointer to it is cast to or from another type, made from an integer, or passed to a function that is not in the program
+  (except `malloc` and relatives, `free`, `memset` with 0, `memcpy` between two of its kind, `qsort`, `printf`), or in a variable argument list;
+- its bytes are looked at through a `void *` or `char *`, however many variables, parameters and members lie between;
+- it is in a union, packed, aligned by request, has a volatile or atomic member, or is defined inside another structure;
+- its size is compared or printed, its alignment is asked for, or `offsetof` is used on it (also written by hand);
+- two files define it differently, or declare a function or variable with it differently;
+- a structure it is part of is refused.
 
-| form | meaning |
+One member alone keeps 8 bytes when its address is taken, when a static initializer gives it an address, when a member array is
+used as an array, or when it is given the address of a local variable directly.
+
+Nothing is taken at all when some text is not understood (inline assembly, `__thread`, `_Generic`, vector types, atomics), with
+`-fno-strict-aliasing`, with object files, archives or libraries other than `-lm`, when the program has its own `malloc`, or creates threads.
+
+Values of type `void *` and `char *` are followed as groups: an assignment joins two of them. What went into a group, what comes out,
+and whether its bytes are used are properties of the group. Memory written as one structure and read as another is outside of C; the
+optimizer relies on the same rule, which is why `-fno-strict-aliasing` turns this off.
+
+If the compiler refuses the edited text after all, the program is compiled again without small pointers.
+
+**It must pay.** The structure is allocated on the heap, at least a quarter of it is pointers that can shrink, it gets smaller, and the
+program has linked data (a taken structure that leads to itself).
+
+## How a pointer is stored
+
+| stored value v | pointer |
 |---|---|
-| member, array of marked pointers, member of a union, nested struct, through a `typedef` (`typedef T * GPUCC_PTR32 ref;`) | 4 bytes each |
-| `sizeof`, `_Alignof`, `offsetof` | 4, 4, and the packed offsets |
-| read, `->`, `*`, `[]`, comparison, `!`, `? :`, conversion to `void *` or an integer | as for `T *` |
-| `=`, `+=`, `-=`, `++`, `--`, local initializer, compound literal | computed in 64 bits, tested, stored in 4 bytes; the value of the expression is the full pointer |
-| struct copy, by-value argument and result | plain bytes; the ABI is that of a struct with an `unsigned int` there |
-| static pointer or static array with the mark | 4 bytes, starts as null |
-| automatic variable, parameter, return type, `va_arg`, `typeof(p->next) x` | the mark is dropped, 8 bytes. (Local *arrays* keep it.) |
-| `_Generic(p->next, T *: ...)` | selects `T *` |
-| `&p->next` | type `T * GPUCC_PTR32 *`: a parameter must be declared so |
-| function pointer member | works, but the code of a normal (position-independent) program lies above 4 GB, so storing one stops the program unless it is linked `-no-pie` |
+| below 2^31 | v: memory below 2 GB, which is used first (1.5 GB) |
+| 2^31 to 0xFC000000 | v x 16: a window of 30 GB from 32 GB on (or v x 4: 7.5 GB from 8 GB on) |
+| from 0xFC000000 on | entry number v of a table of full addresses, which stands at address v x 8 |
 
-Compile errors:
-
-- the mark anywhere but directly after a `*` (on an `int`, after the name, on a pointer hidden in a typedef,
-  behind `const`);
-- a static initializer other than null: the address is only known when the program is loaded;
-- `T * GPUCC_PTR32 *` where `T **` is wanted, or the other way round (assignment, argument, `return`, cast, static
-  initializer). Only a detour through `void *` or an integer hides this from the compiler.
-
-Not seen by the compiler: a static table `T **tab[] = {marked_array, ...}` (three levels) is not refused.
-
-The test is left out when the value was just read from a marked pointer (`p->next = q->next`: the stored form is copied)
-and for null.
+- Each address has one stored form, so equal pointers have equal bits; NULL is 0. Nothing stored changes when more memory comes into use.
+- Reading costs a test of the sign bit and a branch that is not taken while data lies low; the rest stands out of line. Copying from member to
+  member copies the stored form.
+- The units are 4 bytes when the program has pointers into the middle of blocks (arrays of nodes, a structure inside another), else 16.
+- A pointer with neither form (stack, `mmap`, memory past the window, the middle of a block that is no multiple of the unit) gets a number from the
+  run-time library. An address has one number for good. **The limit is that table: 67 million different such addresses;
+  then the program stops with a message.** Its entries are never freed.
+- The library (`runtime/gpucc_ptr32.c`, built by `build-hip.sh`) replaces `malloc` and its relatives in that program. There is no header in front of a block, which saves
+  memory of its own. When the window is full, memory comes from anywhere and its pointers are numbered. The program is linked with `-no-pie`, so that static data lies low.
+- `GPUCC_PTR32_STATS=1` in the environment prints at exit how much of each area was used and how many pointers were numbered.
+  `GPUCC_PTR32_LOW_MB=<n>` makes the low area n MB (0: none): tests the rest without using gigabytes.
 
 ## Limits
 
-- The reach in the table above. What happens at it: a request over 16 KB is placed elsewhere (it may be data no marked pointer refers
-  to; storing its address in one stops the program), a smaller one gets NULL.
-- Pointers to the stack, to memory from `mmap`, and to static data of a position-independent program do not fit.
-- The allocator has one lock and no per-thread caches. Pairs of malloc and free, ns per pair, glibc against this one: 5.0 and 6.7
+- One invocation must see the whole program. Make-style builds get nothing yet.
+- The allocator has one lock and no per-thread caches: pairs of malloc and free, ns per pair, glibc against this one: 5.0 and 6.7
   with one thread, 5.3 and 18 with two, 5.7 and 53 with four, 7.7 and 121 with eight.
-- A structure whose size matters (rounding an address down to a power of two, as `voronoi` does) can break when
-  it shrinks. In `voronoi` the integer beside the pointers had to become 32 bits too.
-- With the attribute written by hand, without the header, neither the library nor the mixing check is there: a failed test is then a bare
-  illegal instruction.
+- Arrays of pointers on the heap keep 8 bytes per element; only members shrink (`em3d` and `mst` would gain from it).
 
 ## Measurements
+
+Unmodified Olden sources, one invocation, no language model, Ryzen 9 8945HX, 2026-12-31. User-mode cycles in billions, minimum of 3 runs, other jobs running:
+
+| program | gpucc | gpucc -fptr32 | change | peak MB | taken |
+|---|---:|---:|---:|---|---|
+| health | 7.77 | 5.04 | -35% | 474 -> 246 | List, Patient |
+| bisort | 7.20 | 5.74 | -20% | 66 -> 34 | node |
+| voronoi | 4.41 | 3.68 | -17% | 818 -> 418 | VERTEX, EDGE_STACK |
+| perimeter | 1.84 | 1.61 | -13% | 343 -> 173 | quad_struct |
+| treeadd | 20.66 | 20.16 | -2% | 514 -> 258 | tree |
+| em3d | 5.85 | 5.84 | 0 | 96 -> 101 | node_t, graph_t |
+| mst | 3.78 | 3.89 | +3% | 400 -> 278 | hash, hash_entry, vert_st |
+| tsp | 4.18 | 4.38 | +5% | 130 -> 98 | tree |
+
+Differences under about 5% are within the variation of these runs. In `bh` nothing is taken (its nodes are cast between types); `power` has too little data to matter.
+
+### With the attribute put in by hand
 
 The tables were measured with the plain form (`-fptr32=4g`).
 
@@ -136,6 +141,34 @@ area set to 0 MB, so that all data lies in the window:
 Decoding with a branch that is taken in the usual case, instead of one that is not, cost 11% on `health` and 21% on `mst`; a conditional
 move 6 to 11% on all three.
 
+## What other programs could gain
+
+Rules like these, tried over the syntax trees of whole programs with a script (it did not follow groups of `void *`):
+
+| program | structures with pointers | taken | taken without having to follow a `void *` | taken and defined in a .c file |
+|---|---:|---:|---:|---:|
+| Olden, 10 programs | 32 | 18 | 16 | 0 |
+| zlib | 8 | 0 | 0 | 0 |
+| Lua | 46 | 4 | 0 | 0 |
+| zstd | 45 | 0 | 0 | 0 |
+| mbedTLS | 53 | 2 | 2 | 0 |
+| SQLite and its shell | 225 | 35 | 1 | 35 |
+| xz | 35 | 2 | 0 | 0 |
+| x264 | 55 | 5 | 3 | 3 |
+| Rodinia, C programs (12 of 110 files not parsed) | 26 | 0 | 0 | 0 |
+
+What Lua could gain at best, with the hot objects made small by hand in a scratch copy (header of all collectable objects, Table, closures, upvalues, Proto,
+strings; `TValue` and `Node` hold a double and cannot shrink). gpucc, cycles in billions:
+
+| workload | original | allocator only | small objects | change | peak MB |
+|---|---:|---:|---:|---:|---|
+| 1 M linked objects, random order | 5.53 | 4.73 | 3.99 | -28% | 247 -> 186 |
+| binary tree kept alive | 1.35 | 1.51 | 1.19 | -12% | 90 -> 50 |
+| 1 M closures, random order | 3.66 | 3.58 | 3.31 | -10% | 110 -> 80 |
+| fib, small scripts | 0.57 | 0.57 | 0.57 | 0 | 2 |
+
+Today all of these are refused: they are cast to a common header type and live in a union.
+
 ## Why not one scaled form
 
 A scaled form (address divided by 8) reaches 32 GB. It was measured on the same programs, edited by hand, with
@@ -144,30 +177,44 @@ and it cannot hold a pointer to anything that is not 8-byte aligned: `health` (l
 `mst` (12-byte nodes) needed extra alignment, which gives part of the gain back. It is worth adding only for a
 program that needs more than 3.5 GB of marked nodes.
 
-## Choosing the structures automatically (not built): what it would find
+## The internal attribute (test hook)
 
-Rules tried with a script over the syntax trees of whole programs: every use of the structure is in code compiled together; not cast to or from
-another type, not in a union, no static initializer with an address, not passed to an unknown function, no requested packing or alignment;
-allocated on the heap; pointers at least a quarter of it; smaller afterwards. A field whose address is taken keeps 8 bytes.
+`include/gpucc_ptr32.h` gives it the name `GPUCC_PTR32`; the tests use it to reach every form of use. `-fptr32=34g|10g|4g` chooses the units, or (`4g`) the
+plain address with nothing else, which stops the program at a pointer that does not fit. Files compiled for different forms, with
+`-fno-ptr32`, or by another compiler do not link when they include the header.
 
-| program | structures with pointers | taken | taken without having to follow a `void *` | of these defined in a .c file |
-|---|---:|---:|---:|---:|
-| Olden, 10 programs | 32 | 18 | 16 | 0 |
-| zlib | 8 | 0 | 0 | 0 |
-| Lua | 46 | 4 | 0 | 0 |
-| zstd | 45 | 0 | 0 | 0 |
-| mbedTLS | 53 | 2 | 2 | 0 |
-| SQLite and its shell | 225 | 35 | 1 | 1 |
-| xz | 35 | 2 | 0 | 0 |
-| x264 | 55 | 5 | 3 | 2 |
-| Rodinia, C programs (12 of 110 files not parsed) | 26 | 0 | 0 | 0 |
+The mark stands directly after the `*` it applies to (`T * GPUCC_PTR32 name`). It makes a type of its own:
+a pointer of size 4 and alignment 4. Only objects in memory have it. The value read from one is an ordinary
+`T *`.
 
-In Olden the rules take the nodes of `bisort`, `em3d`, `health`, `mst`, `perimeter`, `treeadd` and `tsp`, and part of `voronoi`; all are defined in
-headers, so only a compiler that sees the whole program at once can take them. In the other programs nothing that is taken is
-known to be hot; Lua's and SQLite's central structures are unions or are cast between types.
+| form | meaning |
+|---|---|
+| member, array of marked pointers, member of a union, nested struct, through a `typedef` (`typedef T * GPUCC_PTR32 ref;`) | 4 bytes each |
+| `sizeof`, `_Alignof`, `offsetof` | 4, 4, and the packed offsets |
+| read, `->`, `*`, `[]`, comparison, `!`, `? :`, conversion to `void *` or an integer | as for `T *` |
+| `=`, `+=`, `-=`, `++`, `--`, local initializer, compound literal | computed in 64 bits, tested, stored in 4 bytes; the value of the expression is the full pointer |
+| struct copy, by-value argument and result | plain bytes; the ABI is that of a struct with an `unsigned int` there |
+| static pointer or static array with the mark | 4 bytes, starts as null |
+| automatic variable, parameter, return type, `va_arg`, `typeof(p->next) x` | the mark is dropped, 8 bytes. (Local *arrays* keep it.) |
+| `_Generic(p->next, T *: ...)` | selects `T *` |
+| `&p->next` | type `T * GPUCC_PTR32 *`: a parameter must be declared so |
+| function pointer member | works, but the code of a normal (position-independent) program lies above 4 GB: with `4g` storing one stops the program unless it is linked `-no-pie` |
+
+Compile errors:
+
+- the mark anywhere but directly after a `*` (on an `int`, after the name, on a pointer hidden in a typedef,
+  behind `const`);
+- a static initializer other than null: the address is only known when the program is loaded;
+- `T * GPUCC_PTR32 *` where `T **` is wanted, or the other way round (assignment, argument, `return`, cast, static
+  initializer). Only a detour through `void *` or an integer hides this from the compiler.
+
+Not seen by the compiler: a static table `T **tab[] = {marked_array, ...}` (three levels) is not refused.
+
+The test is left out when the value was just read from a marked pointer (`p->next = q->next`: the stored form is copied)
+and for null.
 
 ## Tests
 
-`tests/hip/ptr32.c` (every form of use), `tests/hip/ptr32.sh` (options, overflow, refused uses, warnings, the test at run time and its
-messages, linking) and `tests/hip/fuzz_ptr32.py` (random structures against gcc with `unsigned` members, for each form). All three are part of
-`tests/hip/regress.sh`.
+`tests/hip/ptr32_select.sh` (programs that must be taken, look-alikes that must not, each against gcc's output, with data low and all in the window),
+`tests/hip/ptr32.c` and `ptr32.sh` (every form of use through the attribute, the limits of each range, linking), `tests/hip/fuzz_ptr32.py` (random
+structures). All are part of `tests/hip/regress.sh`.

@@ -132,7 +132,7 @@ Full kernel ABI details, inline-assembly handling, and object accounting are in 
 - [docs/benchmarks.md](docs/benchmarks.md) — Detailed compile-time, per-stage, and generated-binary benchmarks
 - [docs/linux-kernel.md](docs/linux-kernel.md) — Compiling and booting Linux 6.12.6 in QEMU
 - [docs/daemon.md](docs/daemon.md) — Resident GPU daemon & zero-CUDA `gpucc-client`
-- [docs/ptr32.md](docs/ptr32.md) — 32-bit pointers inside data structures (`GPUCC_PTR32`, internal)
+- [docs/ptr32.md](docs/ptr32.md) — Small pointers chosen by the compiler (`-fptr32`)
 
 ## License
 

@@ -180,6 +180,7 @@ struct X64Asm {
     __device__ __forceinline__ void ud2() { emit8(0x0F); emit8(0x0B); }
     __device__ __forceinline__ bool pop_p32_dec(uint32_t, uint32_t) { return false; }
     __device__ __forceinline__ void ud2_p32(uint8_t r) { ud2(); emit8('P'); emit8('3'); emit8('2'); emit8(r); }
+    __device__ __forceinline__ void p32_enc() {}
     __device__ __forceinline__ uint32_t p32_addr_kind(uint32_t) const { return 0u; }
     __device__ __forceinline__ void asm_barrier() {}
     __device__ __forceinline__ void inline_asm(uint32_t, uint32_t) {}

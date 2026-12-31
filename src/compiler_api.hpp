@@ -183,6 +183,12 @@ void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int m
 // Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_vectorize(int mode);
 
+// Small pointers chosen by the compiler (src/ptr32_select.hpp, docs/ptr32.md). The driver asks for it when the inputs are the
+// whole program (names: for the messages); the front end then edits the preprocessed text and reports
+// whether anything was taken, and whether pointers into the middle of blocks were seen.
+struct Ptr32Request { bool on = false, report = false; std::vector<std::string> names; bool taken = false, unit4 = false; };
+Ptr32Request& gpu_frontend_ptr32();
+
 // Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become
 // common symbols). Applies to the gpu_run_backend_arch_d calls that follow.
 void gpu_backend_set_obj_opts(int mode);

@@ -1,0 +1,113 @@
+#!/bin/bash
+# Small pointers chosen by the compiler (docs/ptr32.md): programs where a structure must be taken, look-alikes where it must
+# not be (or one member must stay wide), all with gcc's output.   tests/hip/ptr32_select.sh [path-to-gpucc]
+ulimit -c 0
+cd "$(dirname "$0")/../.."
+G=${1:-$PWD/build-hip/gpucc}; R=$PWD/tests/hip/grun.sh
+T0=$(mktemp -d) && [ -d "$T0" ] || { echo 'FAIL  no work directory'; exit 1; }
+trap 'rm -rf "${T0:?}"' EXIT; W=$T0; fail=0; nr=0
+ok() { echo "ok    $1"; }; bad() { echo "FAIL  $1"; fail=1; }
+H='#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stddef.h>
+struct node { struct node *next; struct node *other; int key; };
+struct node *cons(int k, struct node *n) { struct node *p = malloc(sizeof(struct node)); p->next = n; p->other = 0; p->key = k; return p; }
+long sum(struct node *p) { long s = 0; for (; p; p = p->next) s = s * 3 + p->key; return s; }
+'
+M='int main(void) { struct node *l = 0; int i; for (i = 0; i < 10; i++) l = cons(i, l);'
+# case_ name, expected report (regular expression, or "-": the whole program refused), files...
+case_() {
+  local n=$1 want=$2; shift 2; local i=0 fs=
+  nr=$((nr + 1)); W=$T0/$nr; mkdir "$W" || exit 1      # a directory of its own for every case
+  for t in "$@"; do printf '%s\n' "$t" > $W/f$i.c; fs="$fs $W/f$i.c"; i=$((i + 1)); done
+  gcc -w -O1 $fs -o $W/ref -lm 2>$W/gcc.log || { bad "$n (gcc: $(head -1 $W/gcc.log))"; return; }
+  $R 60 $G -fptr32-report $fs $X -o $W/t >$W/log 2>&1
+  [ -x $W/t ] || { bad "$n (build)"; grep -v "ptr32: struct" $W/log | head -3; return; }
+  grep -qE "$want" $W/log || { bad "$n (report)"; grep "node:\|nothing\|again" $W/log | head -3; return; }
+  grep -q "compiling again" $W/log && { bad "$n (the compiler refused the edited text)"; grep error $W/log | head -2; return; }
+  local a; a=$($W/ref 2>&1; echo $?)
+  for mb in - 0; do [ "$(GPUCC_PTR32_LOW_MB=${mb#-} $W/t 2>&1; echo $?)" = "$a" ] || { bad "$n (output, low area [$mb])"; return; }; done
+  ok "$n"
+}
+T="struct node: taken, 24 -> 12 bytes"; N="struct node: not taken: .*"
+
+# ---- taken ----
+case_ "plain list" "$T" "$H$M printf(\"%ld\\n\", sum(l)); return 0; }"
+case_ "two files, one header" "$T" "$H int far(struct node *p); $M printf(\"%ld\\n\", sum(l) + far(l)); return 0; }" "struct node { struct node *next; struct node *other; int key; }; int far(struct node *p) { return p->next->key; }" 
+case_ "typedef of an unnamed structure" "struct N \(typedef\): taken, 16 -> 8" "#include <stdio.h>
+#include <stdlib.h>
+typedef struct { void *link; int k; } N; int main(void) { N *l = 0; int i; for (i = 0; i < 9; i++) { N *p = malloc(sizeof *p); p->link = l; p->k = i; l = p; } i = 0; while (l) { i = i * 3 + l->k; l = l->link; } printf(\"%d\\n\", i); return 0; }"
+case_ "stack and static memory, null, equality" "$T" "$H struct node st, su; void set(struct node *p, struct node *v) { p->other = v; } $M { struct node a[3]; struct node *q; a[0].key = 1; a[1].key = 2; a[2].key = 3; st.key = 5; su.key = 77;
+q = l; set(q, a); q = q->next; set(q, a + 1); q = q->next; set(q, &a[2]); q = q->next; set(q, &st); q = q->next; q->other = &su; set(q->next, a + 1);
+printf(\"%d %d %d %d %d %d\\n\", l->other->key, l->next->other->key, l->next->next->other->key, l->next->next->next->other->key, q->other->key, q->next->other == l->next->other); 
+printf(\"%d %d\\n\", l->other == a, l->next->other == l->other); } return 0; }"
+case_ "a hundred thousand foreign pointers" "$T" "$H void set(struct node *p, struct node *v) { p->other = v; } $M { static struct node *keep[100000]; struct node big[1000]; long s = 0; int r; for (i = 0; i < 100000; i++) { keep[i] = cons(i, 0); set(keep[i], big + i % 1000); } for (i = 0; i < 1000; i++) big[i].key = i; for (r = 0; r < 100000; r++) { s += keep[r]->other->key; s += keep[r]->other == big + r % 1000; } printf(\"%ld\\n\", s); } return 0; }"
+case_ "function pointers and strings in it" "struct cmd: taken" "#include <stdio.h>
+#include <stdlib.h>
+struct cmd { struct cmd *next; int (*f)(int); const char *name; int n; }; int dbl(int x) { return 2 * x; } int neg(int x) { return -x; }
+int main(void) { struct cmd *l = 0, *p; int i; for (i = 0; i < 6; i++) { p = malloc(sizeof *p); p->next = l; p->f = i % 2 ? dbl : neg; p->name = i % 3 ? \"odd\" : \"triple\" + i / 3; p->n = i; l = p; } for (p = l; p; p = p->next) printf(\"%s %d\\n\", p->name, p->f(p->n)); return 0; }"
+case_ "release function with a void * parameter" "$T" "$H void done(void *p) { if (p) free(p); } $M printf(\"%ld\\n\", sum(l)); while (l) { struct node *n = l->next; done(l); l = n; } return 0; }"
+case_ "own allocation function returning char *" "$T" "$H static char *pool; static int left; char *get(int n) { char *r; if (left < n) { pool = malloc(4096); left = 4096; } r = pool; pool += n; left -= n; return r; }
+$M l = (struct node *)get(sizeof(struct node)); l->key = 4; l->next = (struct node *)get(sizeof *l); l->next->key = 5; l->next->next = 0; printf(\"%ld\\n\", sum(l)); return 0; }"
+case_ "growing array, elements linked" "$T" "$H$M { struct node *a = malloc(4 * sizeof *a); int n = 4; a = realloc(a, 64 * sizeof *a); for (i = 0; i < 64; i++) { a[i].key = i; a[i].next = i ? &a[i - 1] : 0; } printf(\"%ld %d\\n\", sum(a + 63), (int)(a[9].next - a)); } return 0; }"
+case_ "structure copies and values" "$T" "$H struct node sw(struct node a) { struct node *t = a.next; a.next = a.other; a.other = t; return a; } $M { struct node a = *l, b; b = sw(a); b.key = 3; memcpy(l->next, &b, sizeof b); memset(&a, 0, sizeof a); printf(\"%d %d %d\\n\", l->next->other == l->next, a.next == 0, b.other == a.next); } return 0; }"
+case_ "generic container, one type in and out" "struct item: taken" "#include <stdio.h>
+#include <stdlib.h>
+struct cell { struct cell *next; void *data; }; struct item { struct item *up; int v; }; void push(struct cell **l, void *d) { struct cell *c = malloc(sizeof *c); c->next = *l; c->data = d; *l = c; }
+int main(void) { struct cell *l = 0; struct item *u = 0; int i; for (i = 0; i < 8; i++) { struct item *t = malloc(sizeof *t); t->up = u; t->v = i; u = t; push(&l, t); } for (i = 0; l; l = l->next) { struct item *t = l->data; i = i * 2 + t->v + (t->up ? t->up->v : 0); } printf(\"%d\\n\", i); return 0; }"
+case_ "sorted, by a comparison function of its own" "$T" "$H int cmp(const void *a, const void *b) { return ((const struct node *)a)->key - ((const struct node *)b)->key; } $M { struct node *a = malloc(9 * sizeof *a); for (i = 0; i < 9; i++) { a[i] = *l; a[i].key = i * 5 % 9; } qsort(a, 9, sizeof *a, cmp); for (i = 0; i < 9; i++) printf(\"%d \", a[i].key); } return 0; }"
+case_ "K&R definitions" "$T" "$H int len(p, k) struct node *p; int k; { return p ? 1 + len(p->next, k) : k; } $M printf(\"%d\\n\", len(l, 3)); return 0; }"
+
+# ---- one member stays wide ----
+case_ "address of a member" "taken, 24 -> 16 bytes \(stay 8 bytes: next\)" "$H$M { struct node **q = &l; while (*q) q = &(*q)->next; *q = cons(99, 0); printf(\"%ld\\n\", sum(l)); } return 0; }"
+Q='struct q { struct q *a, *b, *c; int k; }; struct q *mkq(struct q *n, int k) { struct q *p = calloc(1, sizeof *p); p->a = n; p->b = n ? n->a : 0; p->k = k; return p; } int sq(struct q *p) { int s = 0; for (; p; p = p->a) s = s * 3 + p->k + (p->b ? p->b->k : 0) + (p->c != 0); return s; }'
+case_ "static initializer" "struct q: taken, 32 -> 24 bytes \(stay 8 bytes: c\)" "$H$Q struct q s1 = {0, 0, 0, 5}; struct q s2 = {0, 0, &s1, 6}; $M printf(\"%d %d\\n\", s2.c->k, sq(mkq(mkq(mkq(&s2, 1), 2), 3))); return 0; }"
+case_ "static initializer by name" "struct q: taken, 32 -> 24 bytes \(stay 8 bytes: c\)" "$H$Q struct q s1 = {0, 0, 0, 5}; struct q s2[2] = {{0, 0, 0, 1}, {.k = 3, .c = &s1}}; $M printf(\"%d %d\\n\", s2[1].c->k, sq(mkq(mkq(s2 + 1, 2), 3))); return 0; }"
+case_ "member array used as an array" "stay 8 bytes: kid" "#include <stdio.h>
+#include <stdlib.h>
+struct t { struct t *kid[2]; struct t *a, *b, *c; int k; }; int n(struct t **v) { return v[0] ? v[0]->k + v[1]->k : 0; } int main(void) { struct t *x = calloc(1, sizeof *x), *y = calloc(1, sizeof *y), *z = calloc(1, sizeof *z); y->k = 3; z->k = 4; x->kid[0] = y; x->kid[1] = z; x->a = y; printf(\"%d %d %d\\n\", n(x->kid), n(y->kid), x->a->k); return 0; }"
+
+# ---- refused ----
+case_ "bytes read through char *" "$N" "$H$M { char *c = (char *)l; int z = 0; for (i = 0; i < (int)sizeof *l; i++) z += c[i] == 9; printf(\"%d %ld\\n\", z > 0, sum(l)); } return 0; }"
+case_ "bytes read behind a void * parameter" "$N" "$H int h(void *p, int n) { unsigned char *c = p; int z = 0; while (n--) z += *c++ != 0; return z; } $M l->next = l->other = 0; l->key = 1; printf(\"%d\\n\", h(l, sizeof *l)); return 0; }"
+case_ "bytes read two calls away" "$N" "$H int h(const void *p) { return ((const int *)p)[4]; } int g(void *q) { void *z = q; return h(z); } $M printf(\"%d\\n\", g(l)); return 0; }"
+case_ "written to a file" "$N" "$H$M { FILE *f = tmpfile(); l->next = l->other = 0; fwrite(l, sizeof *l, 1, f); printf(\"%ld\\n\", ftell(f)); } return 0; }"
+case_ "read from a file into raw memory" "$N" "$H$M { FILE *f = tmpfile(); char z[64] = {0}; void *b = malloc(64); struct node *q; z[16] = 7; fwrite(z, 1, 64, f); rewind(f); fread(b, 1, 64, f); q = b; printf(\"%d %d\\n\", q->key, q->next == 0); } return 0; }"
+case_ "copied into a byte buffer" "$N" "$H$M { char b[64]; int k; memcpy(b, l, sizeof *l); memcpy(&k, b + 16, 4); printf(\"%d\\n\", k); } return 0; }"
+case_ "copied behind void * parameters" "$N" "$H void cp(void *d, void *s, int n) { char *a = d, *b = s; while (n--) *a++ = *b++; } $M { long b[8]; cp(b, l, sizeof *l); printf(\"%d\\n\", ((int *)b)[4]); } return 0; }"
+case_ "offsetof" "$N" "$H$M printf(\"%d %ld\\n\", (int)offsetof(struct node, key), sum(l)); return 0; }"
+case_ "offset by hand" "$N" "$H$M printf(\"%d %ld\\n\", (int)(long)&((struct node *)0)->key, sum(l)); return 0; }"
+case_ "filled with bytes" "$N" "$H$M memset(l, 255, sizeof *l); printf(\"%d\\n\", l->next == l->other); return 0; }"
+case_ "size printed" "$N" "$H$M printf(\"%d %ld\\n\", (int)sizeof(struct node), sum(l)); return 0; }"
+case_ "size compared" "$N" "$H$M if (sizeof(struct node) > 20) puts(\"big\"); printf(\"%ld\\n\", sum(l)); return 0; }"
+case_ "pointer made from an integer" "$N" "$H$M { unsigned long a = (unsigned long)l; struct node *q = (struct node *)(a & ~7UL); printf(\"%ld\\n\", sum(q)); } return 0; }"
+case_ "in a union" "$N" "$H union u { struct node n; long w[3]; }; $M { union u x; x.n = *l; x.w[2] = 5; printf(\"%d\\n\", x.n.key); } return 0; }"
+case_ "cast to another structure" "$N" "$H struct look { long a, b; int k; }; $M printf(\"%d\\n\", ((struct look *)l)->k); return 0; }"
+case_ "another structure through a void *" "$N" "$H struct look { long a, b; int k; }; int k(void *p) { struct look *q = p; return q->k; } $M printf(\"%d\\n\", k(l)); return 0; }"
+case_ "member of another type through a void *" "$N" "$H$M { void *v = l; long *w = v; l->next = 0; printf(\"%ld\\n\", w[0]); } return 0; }"
+case_ "requested packing" "$N" "$H struct __attribute__((packed)) pk { struct node n; char c; }; $M { struct pk *q = malloc(sizeof *q); q->n = *l; q->c = 1; printf(\"%d\\n\", q->n.key); } return 0; }"
+case_ "volatile member" "struct v: not taken" "$H struct v { struct v *next; void *volatile x; }; $M { struct v *q = malloc(sizeof *q); q->next = q; q->x = l; printf(\"%d\\n\", q->next == q); } return 0; }"
+case_ "variable arguments" "$N" "$H int f(int n, ...) { va_list a; struct node *p; va_start(a, n); p = va_arg(a, struct node *); va_end(a); return p->key; } $M printf(\"%d\\n\", f(1, l)); return 0; }"
+case_ "different definitions in two files" "$N" "$H int other(void); $M printf(\"%ld %d\\n\", sum(l), other()); return 0; }" "#include <stdlib.h>
+struct node { struct node *next; char c[40]; }; int other(void) { struct node *p = malloc(sizeof *p); p->next = 0; p->c[3] = 4; return p->c[3]; }"
+case_ "the same memory under another name in another file" "$N" "$H int far(struct node *p); $M printf(\"%d\\n\", far(l)); return 0; }" "struct twin { struct twin *a, *b; int k; }; int far(struct twin *p) { return p->k; }"
+case_ "function pointer cast" "$N" "$H int cmp(struct node *a, struct node *b) { return a->key - b->key; } $M { int (*f)(const void *, const void *) = (int (*)(const void *, const void *))cmp; printf(\"%d\\n\", f(l, l->next)); } return 0; }"
+case_ "goes to code that is not here" "$N" "$H extern int puts(const char *); $M { setvbuf(stdout, 0, 2, 0); struct node *q = l; fputs((char *)\"x\", stdout); fwrite(&q->key, 4, 0, stdout); qsort(l, 1, sizeof *l, (int (*)(const void *, const void *))strcmp); printf(\"%ld\\n\", sum(l)); } return 0; }"
+case_ "own malloc" "nothing taken: the program has its own" "$H static char a[100000]; static int u; void *malloc(size_t n) { void *p = a + u; u += (n + 15) / 16 * 16; return p; } void free(void *p) {} $M printf(\"%ld\\n\", sum(l)); return 0; }"
+X=-lpthread; case_ "threads" "nothing taken: the program calls pthread_create" "$H#include <pthread.h>
+void *t(void *x) { return x; } $M { pthread_t h; pthread_create(&h, 0, t, 0); pthread_join(h, 0); printf(\"%ld\\n\", sum(l)); } return 0; }"
+X="-fno-strict-aliasing"; case_ "-fno-strict-aliasing" "nothing taken: the inputs are not" "$H$M printf(\"%ld\\n\", sum(l)); return 0; }"; X=
+case_ "nothing linked" "no linked data" "#include <stdio.h>
+#include <stdlib.h>
+struct s { char *a, *b; int k; }; int main(void) { struct s *p = malloc(sizeof *p); p->a = \"x\"; p->b = p->a; p->k = 2; printf(\"%s %d\\n\", p->b, p->k); return 0; }"
+
+# ---- off means off ----
+W=$T0
+printf '%s%s printf("%%ld\\n", sum(l)); return 0; }\n' "$H" "$M" > $W/a.c
+$R 60 $G $W/a.c -o $W/d >/dev/null 2>&1; $R 60 $G -fno-ptr32 $W/a.c -o $W/n >/dev/null 2>&1; $R 60 $G -fptr32 -c $W/a.c -o $W/c.o >/dev/null 2>&1; $R 60 $G -c $W/a.c -o $W/c0.o >/dev/null 2>&1
+! nm $W/n | grep -q gpucc_p32 && ok "-fno-ptr32: ordinary malloc" || bad "-fno-ptr32"
+cmp -s $W/c.o $W/c0.o && ok "-c: not the whole program, same object" || bad "-c"
+$R 60 $G -fptr32 $W/c0.o $W/a.c -o $W/o >/dev/null 2>&1; [ ! -x $W/o ] || ! nm $W/o | grep -q gpucc_p32 && ok "with an object file: nothing taken" || bad "with an object file"
+exit $fail

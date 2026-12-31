@@ -251,6 +251,12 @@ static inline void emit_ir_func_body(
                 break;
             }
             case IR_UD2: out.append("\tud2\n", 5); break;
+            case IR_P32_ENC: {
+                struct { std::string* o; int n; void emit8(uint8_t b) { o->append(n++ ? "," : "\t.byte "); app_hex2(*o, b); } } bw{&out, 0};
+                ir_emit_p32_enc(bw);
+                out.push_back('\n');
+                break;
+            }
             case IR_UD2_P32: out.append("\tud2\n\t.ascii \"P32\"\n\t.byte " + std::to_string((unsigned)o.r1) + "\n"); break;
             case IR_RET: out.append("\tret\n", 5); break;
             case IR_RAW_BYTES:
@@ -1047,6 +1053,7 @@ static inline bool assemble_mini_funcs_inproc(
                     break;
                 case IR_UD2: enc.ud2(); break;
                 case IR_UD2_P32: ir_emit_ud2_p32(enc, o.r1); break;
+                case IR_P32_ENC: ir_emit_p32_enc(enc); break;
                 case IR_RET: enc.ret(); break;
                 case IR_LEAVE:
                     if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage)

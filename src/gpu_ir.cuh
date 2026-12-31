@@ -102,6 +102,9 @@ enum IrOpcode : uint8_t {
     // Failed test of a 32-bit pointer (docs/ptr32.md): `ud2`, "P32" and the number of register r1, which holds the
     // pointer, for the message of runtime/gpucc_ptr32.c.
     IR_UD2_P32,
+    // RDX = the stored form of the pointer in RAX, by a call of the run-time library that changes nothing else but
+    // EFLAGS. To the optimizer it is a plain operation, as IR_CQO is; the code steps over the red zone.
+    IR_P32_ENC,
     // ---- library math in line (try_gen_math_builtin) ----
     IR_SQRTSD, IR_SQRTSS,  // r1 = dst xmm, r2 = src xmm (the upper bits of dst are kept, as for IR_ADDSD)
     // ---- instruction-set extensions of the target (TargetCfg::isa) ----
@@ -163,6 +166,14 @@ __host__ __device__ inline void ir_emit_jtab(E& e, uint8_t ix, uint8_t sc) {
 template <class E>
 __host__ __device__ inline void ir_emit_ud2_p32(E& e, uint8_t r) {
     e.emit8(0x0F); e.emit8(0x0B); e.emit8('P'); e.emit8('3'); e.emit8('2'); e.emit8(r);
+}
+
+template <class E>
+__host__ __device__ inline void ir_emit_p32_enc(E& e) {
+    e.emit8(0x48); e.emit8(0x8D); e.emit8(0x64); e.emit8(0x24); e.emit8(0x80);                    // lea rsp,[rsp-128]
+    e.emit8(0xFF); e.emit8(0x14); e.emit8(0x25);                                                  // call [GPUCC_P32_ENC]
+    for (int i = 0; i < 4; i++) e.emit8((uint8_t)(GPUCC_P32_ENC >> (8 * i)));
+    e.emit8(0x48); e.emit8(0x8D); e.emit8(0xA4); e.emit8(0x24); e.emit8(0x80); e.emit8(0); e.emit8(0); e.emit8(0);   // lea rsp,[rsp+128]
 }
 
 struct alignas(16) IrOp {
@@ -511,6 +522,7 @@ struct X64IrRec {
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void ud2_p32(uint8_t r) { emit_ir(IR_UD2_P32, r); }
+    __device__ __forceinline__ void p32_enc() { emit_ir(IR_P32_ENC); }
     // Is the value generated from `from` on just the address of a local (1) or static object (2)?
     __device__ __forceinline__ uint32_t p32_addr_kind(uint32_t from) const {
         if (overflow || pos != from + 1u || pos > cap) return 0u;
@@ -669,6 +681,7 @@ struct X64IrRec {
     // take them back, RAX then holds the stored form.
     __device__ __forceinline__ bool pop_p32_dec(uint32_t from, uint32_t at) {
         if (overflow || at <= from || at >= pos || pos > cap || ops[at - 1u].op != IR_MOV_RM32 || ops[at - 1u].r1 != RAX) return false;
+        if (ops[at].op != IR_TEST_RR32 || ops[pos - 1u].op != IR_MOV_RM64 || pos - at != 8u) return false;   // (not the ops p32_decode wrote)
         pos = at;
         return true;
     }
@@ -1597,6 +1610,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
                 break;
             case IR_UD2: a.ud2(); break;
             case IR_UD2_P32: ir_emit_ud2_p32(a, o.r1); break;
+            case IR_P32_ENC: ir_emit_p32_enc(a); break;
             case IR_RET: a.ret(); break;
             case IR_LEAVE:
                 if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage): pops instead of `leave`
