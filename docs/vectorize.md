@@ -342,6 +342,10 @@ three levels to permute.
 - **Stores selected by both counters** (`A[i][j] -= ...`), each counter in a subscript of its own:
   different `j` are still different elements. Flattened `a[i * w + j]` is not accepted.
 
+- **An exchange is taken back** when its new inner loop did not become a vector loop (syrk and syr2k
+  without `-fvectorize-fp-reassoc`): the scalar sum waits for its own last addition each step.
+  syrk 1.58 s exchanged, 0.39 s as written.
+
 ## Splitting a loop at one step
 
     for (j = 0; j < n; j++) path[i][j] = f(path[i][j], path[i][k], path[k][j]);     /* floyd-warshall */

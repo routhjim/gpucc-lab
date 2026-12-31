@@ -53,6 +53,7 @@ struct Options {
     int  min_vectors = 2;      // the guard wants at least this many full vectors
     bool wide_copy = false;    // memcpy / memmove of a literal 16, 32, 48 or 64 bytes become 16-byte moves
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
+    std::vector<size_t> keep_from;   // source offsets of nests that stay as written (their exchange gave no vector loop)
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
     bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the
                                // counted form get a line too (scripts/llmrw maps report lines to loops with it)
@@ -337,7 +338,7 @@ public:
                         // new text is scanned again by rewrite(), which then sees a loop along a row)
                         const std::string sv_var = var, sv_why = why; const bool sv_ph = past_header;
                         NestRep nr;
-                        if (nest(i, fe, nr)) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
+                        if (std::find(opt.keep_from.begin(), opt.keep_from.end(), (size_t)tok_off(i)) == opt.keep_from.end() && nest(i, fe, nr)) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
                         var = sv_var; why = sv_why; past_header = sv_ph;
                     }
                     if (report && past_header) report->push_back(fname + ": loop over " + var + " not vectorised: " + (why.empty() ? "shape" : why) + pos_tag(i));
@@ -2590,7 +2591,9 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
         return n;
     }
     // Nests were exchanged: only they are applied, and the result is scanned once more for loops,
-    // the new inner loops among them.
+    // the new inner loops among them. An exchange whose new inner loop did not become a vector loop is
+    // taken back: a scalar sum in a register waits for its own last addition every step, where the loop
+    // as written had independent ones (syrk: 1.57 s exchanged, 0.48 s as written).
     struct Span { size_t orig_b, orig_e, mid_b, mid_e; };
     std::vector<Span> spans;
     std::string mid;
@@ -2609,7 +2612,19 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
     int n2 = 0;
     {
         Rewriter r2(mid, o2);
-        n2 = r2.run(out2, report ? &rep2 : nullptr);
+        n2 = r2.run(out2, &rep2);
+    }
+    if (std::vector<size_t> drop = opt.keep_from; true) {
+        const size_t before = drop.size();
+        for (size_t x = 0; x < spans.size(); x++) {
+            const auto& nr = r.nest_reps[x];
+            if (nr.split) continue;
+            const std::string tag = " @" + std::to_string(spans[x].mid_b + nr.inner_rel);
+            bool vec = false;
+            for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos;
+            if (!vec) drop.push_back(spans[x].orig_b);
+        }
+        if (drop.size() > before) { Options o = opt; o.keep_from = drop; return rewrite(src, out, o, report); }   // (each round drops at least one)
     }
     if (n2 > 0) out.swap(out2); else out = mid;
     if (report) {

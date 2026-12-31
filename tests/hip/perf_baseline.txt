@@ -2,7 +2,7 @@
 # A check fails if the count is more than 3% above the value here. When a change lowers a count by
 # more than 3%, lower the value (the gate prints the new one). Merging two branches: keep the smaller.
 loops 8203206019
-zstd 3531499332
+zstd 3384129501
 lua 100999596
 sqlite 555106787
 sha256 2708654407

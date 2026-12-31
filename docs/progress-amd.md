@@ -211,3 +211,63 @@ Regressions caught after merging, and their fixes (9867434):
   loop-weighted.
 - The scan for unsupported constructs refused zstd because of an unused `_Complex` typedef in a
   system header.
+
+### 2026-12-31: clean baseline (nothing else running; candidate = steps 2 and 3, loop tricks, vectoriser on)
+
+Compilers took turns on one pinned core. PolyBench: kernel seconds, minimum of 5 (3 for the long ones), LARGE, or MEDIUM for the
+programs that take long. `start` is 2e9335b without the vectoriser, `start+vec` the same with it. syrk and syr2k were measured
+again after the exchange that gave no vector loop was taken back (1.58 and 1.59 s before). No language model used.
+
+| program | gcc -O3 | gcc znver4 | start | start+vec | now | now / gcc -O3 |
+|---|---:|---:|---:|---:|---:|---:|
+| correlation | 0.8047 | 0.8056 | 2.2326 | 0.1146 | 0.1138 | 0.14 |
+| covariance | 0.8049 | 0.8045 | 2.2277 | 2.2159 | 0.1141 | 0.14 |
+| 2mm | 0.0073 | 0.0073 | 0.0290 | 0.0011 | 0.0011 | 0.15 |
+| 3mm | 0.0114 | 0.0113 | 0.0450 | 0.0021 | 0.0021 | 0.18 |
+| atax | 0.0031 | 0.0030 | 0.0104 | 0.0092 | 0.0091 | 2.91 |
+| bicg | 0.0093 | 0.0098 | 0.0090 | 0.0090 | 0.0090 | 0.97 |
+| doitgen | 0.2563 | 0.2558 | 1.0549 | 0.0336 | 0.0333 | 0.13 |
+| mvt | 0.0054 | 0.0054 | 0.0178 | 0.0095 | 0.0096 | 1.77 |
+| gemm | 0.1695 | 0.1009 | 0.6928 | 0.0944 | 0.0944 | 0.56 |
+| gemver | 0.0076 | 0.0068 | 0.0214 | 0.0112 | 0.0112 | 1.48 |
+| gesummv | 0.0037 | 0.0041 | 0.0037 | 0.0010 | 0.0010 | 0.26 |
+| symm | 0.5129 | 0.5010 | 0.6810 | 0.6853 | 0.6517 | 1.27 |
+| syr2k | 0.6264 | 0.6077 | 0.9589 | 1.5858 | 0.7186 | 1.15 |
+| syrk | 0.2925 | 0.2891 | 0.4764 | 1.5634 | 0.3918 | 1.34 |
+| trmm | 0.4284 | 0.4304 | 1.2922 | 0.0419 | 0.0412 | 0.10 |
+| cholesky | 0.0050 | 0.0050 | 0.0199 | 0.0200 | 0.0206 | 4.10 |
+| durbin | 0.0016 | 0.0014 | 0.0057 | 0.0052 | 0.0050 | 3.18 |
+| gramschmidt | 1.1168 | 1.1144 | 2.1768 | 2.1760 | 0.1595 | 0.14 |
+| lu | 0.0102 | 0.0102 | 0.0398 | 0.0208 | 0.0208 | 2.05 |
+| ludcmp | 0.0099 | 0.0100 | 0.0112 | 0.0111 | 0.0104 | 1.05 |
+| trisolv | 0.0012 | 0.0012 | 0.0044 | 0.0012 | 0.0012 | 1.01 |
+| deriche | 0.1091 | 0.1132 | 0.2187 | 0.2161 | 0.2157 | 1.98 |
+| floyd-warshall | 0.0487 | 0.0369 | 0.1033 | 0.1030 | 0.0082 | 0.17 |
+| nussinov | 0.0108 | 0.0060 | 0.0167 | 0.0167 | 0.0167 | 1.55 |
+| adi | 0.0503 | 0.0450 | 0.0627 | 0.0627 | 0.0630 | 1.25 |
+| fdtd-2d | 0.5556 | 0.4290 | 1.3624 | 0.5008 | 0.5066 | 0.91 |
+| heat-3d | 0.0060 | 0.0034 | 0.0385 | 0.0055 | 0.0054 | 0.89 |
+| jacobi-1d | 0.0004 | 0.0002 | 0.0007 | 0.0002 | 0.0002 | 0.60 |
+| jacobi-2d | 0.6747 | 0.5213 | 1.5905 | 0.5507 | 0.5495 | 0.81 |
+| seidel-2d | 0.0889 | 0.0901 | 0.1153 | 0.1154 | 0.1172 | 1.32 |
+
+Geometric means over gcc -O3 (znver4): start 2.39 (2.67), start+vec 0.99 (1.10), now 0.70 (0.78).
+
+loops.c (ms, minimum of 5): geometric mean over gcc -O3 (znver4): start 2.47 (3.79), start+vec 0.74 (1.14), now 0.71 (1.09).
+
+User-mode cycles, median of 8 link positions [range], minimum of 3 runs each (`scripts/bench_cycles.py`):
+
+| program | gcc -O3 | gcc znver4 | start | now | now / gcc -O3 | instructions now / gcc -O3 |
+|---|---:|---:|---:|---:|---:|---:|
+| zlib | 1.289 [1.287-1.291] | 1.112 [1.110-1.113] | 1.990 [1.983-1.994] | 1.821 [1.814-1.868] | 1.41 | 1.38 |
+| lua | 1.743 [1.721-1.780] | 1.729 [1.719-1.734] | 2.460 [2.443-2.511] | 2.432 [2.429-2.543] | 1.40 | 1.48 |
+| zstd | 0.367 [0.366-0.367] | 0.366 [0.365-0.367] | 0.854 [0.847-0.857] | 0.809 [0.809-0.812] | 2.20 | 1.99 |
+| mbedtls | 0.779 [0.777-0.782] | 0.763 [0.762-0.764] | 1.089 [1.089-1.089] | 1.016 [1.016-1.017] | 1.30 | 1.32 |
+| sqlite | 1.602 [1.568-1.651] | 1.654 [1.629-1.676] | 2.552 [2.531-2.584] | 2.485 [2.447-2.496] | 1.55 | 1.52 |
+
+Time over gcc -O3, candidate only: xz 1.31, x264 2.02, Olden 1.62 (10 programs), lattice-Boltzmann 1.77, Rodinia hot regions
+1.97 (10 programs, without nn and myocyte; heartwall and backprop as whole programs).
+
+Compile time of sqlite3.c, wall, median of 7: start 0.48 s, now 0.51 s; gcc -O3 18.5 s (median of 3).
+
+A copied compiler binary needs the repository's `include/` directory next to its own directory; without it xz, x264 and Rodinia do not build.
