@@ -1,0 +1,10 @@
+# The defect in a block that is entered from below only, by s_cbranch_execz.
+0000000000000000 <k_back>:
+	s_branch 4                                                 // 000000000000: 00000000
+	v_mov_b32_e32 v37, -1                                      // 000000000004: 00000000
+	s_or_b32 exec_lo, exec_lo, s6                              // 000000000008: 00000000
+	v_add_nc_u32_e32 v1, 1, v37                                // 00000000000C: 00000000
+	s_endpgm                                                   // 000000000010: 00000000
+	v_add_nc_u32_e32 v0, 1, v0                                 // 000000000014: 00000000
+	s_cbranch_execz 65530                                      // 000000000018: 00000000
+	s_endpgm                                                   // 00000000001C: 00000000

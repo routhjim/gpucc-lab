@@ -50,8 +50,9 @@ def check(lines, name):
         if f not in seen_funcs: seen_funcs.add(f); entry.setdefault(addr, set()).add('entry')
         mn = text.split()[0] if text else ''
         if mn == 's_branch' or mn.startswith('s_cbranch'):
-            try: tgt = addr + 4 + 4 * int(text.split()[1], 0)
+            try: d = int(text.split()[1], 0)            # printed as an unsigned 16-bit number: 65180 is -356
             except (IndexError, ValueError): continue
+            tgt = addr + 4 + 4 * (d - 0x10000 if d >= 0x8000 else d)
             entry.setdefault(tgt, set()).add('execz' if mn == 's_cbranch_execz' else 'other')
         elif mn == 's_getpc_b64' and k + 1 < len(code):
             # long branch: s_getpc; s_add_u32 lo, lo, <distance from the next instruction>; s_addc; s_setpc

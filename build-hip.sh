@@ -50,7 +50,13 @@ FLAGS_frontend="-mllvm -amdgpu-load-store-vectorizer=0"
 # the basic allocator never does: it costs about 2.5% of gpucc's GPU time on SQLite.
 # SGPR_RA=greedy gives clang's default back. Every device object is also checked for the one form of
 # the defect that can be recognised for certain (scripts/check_exec_join.py; EXEC_JOIN_CHECK=0 skips it).
-DEVFLAGS="-mllvm -sgpr-regalloc=${SGPR_RA:-basic}"
+# Second guard: the same clang drops the EXEC restore of an inner join when only fences or wave barriers
+# stand between it and the outer one, and the vector allocator then writes registers there that the
+# lanes outside the inner region never get. -amdgpu-remove-redundant-endcf=false keeps every restore.
+# DEVICE_CLANG=<clang++> compiles the device code with another clang, such as the repaired one that
+# tools/rocm-clang/build.sh makes; it needs neither guard: add SGPR_RA=greedy. KEEP_ENDCF= turns the second one off.
+[ -n "$DEVICE_CLANG" ] && ENDCF= || ENDCF="-mllvm -amdgpu-remove-redundant-endcf=false"
+DEVFLAGS="-mllvm -sgpr-regalloc=${SGPR_RA:-basic} ${KEEP_ENDCF-$ENDCF}"
 
 force=" $* "
 [ "$force" = " link " ] && UNITS=
@@ -77,7 +83,8 @@ exec_join_ok() {
 # piece <unit> <name> <output> <selection> <flags...>: one compiler run, skipped when its output is up
 # to date. <selection> says which side and part of the unit this is.
 piece() {
-  local u=$1 name=$2 out=$3 per=FLAGS_$1 pre; pre="$CXX $FLAGS ${!per} $4"; shift 4
+  local u=$1 name=$2 out=$3 per=FLAGS_$1 pre cc=$CXX; case $4 in --cuda-device-only*) cc=${DEVICE_CLANG:-$CXX} ;; esac
+  pre="$cc $FLAGS ${!per} $4"; shift 4
   # (cc1's own dependency options: the driver's -MMD is ignored for device-only compiles)
   local cmd="$pre $* -Xclang -dependency-file -Xclang $out.d -Xclang -MT -Xclang $out -c src/$u.cu"
   local pp="$pre -E -P src/$u.cu"
