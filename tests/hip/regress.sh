@@ -141,6 +141,8 @@ for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_OPT2C=+0x40
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"
 done
 # Read-modify-write on memory (combiner): results through the GPU encoder and both host back ends, and which forms change
+# macro names at every position of the slices the preprocessor searches in parallel
+ppo=$(tests/hip/ppslice.sh $G $W 2>&1) && ok "macro names across slices: $ppo" || bad "macro names across slices: $(echo "$ppo" | tail -1)"
 gcc -O1 -w tests/hip/rmw.c -o $W/rmw.gcc
 (echo '__asm__(".globl rmw_marker\n.set rmw_marker, 1");'; cat tests/hip/rmw.c) > $W/rmw_as.c
 (cat tests/hip/rmw.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/rmw_enc.c
