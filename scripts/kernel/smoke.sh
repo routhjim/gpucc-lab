@@ -7,7 +7,7 @@
 # environment:
 #   KREF    gcc-built reference tree (required); see docs/linux-kernel.md for how to make one
 #   KTREE   link tree: a copy of KREF whose objects get overwritten (default: <work>/linktree, made with cp --reflink=auto)
-#   KLIST   list of C files, one per line, relative to the tree (default: every C file with a .o.cmd in KREF)
+#   KLIST   list of C files, one per line, relative to the tree (default: the C files of vmlinux found in KREF)
 #   GPUCC   compiler binary (default build-hip/gpucc)
 #   KGCC_ONLY  list of files left to gcc (default scripts/kernel/gcc-only.txt)
 # Source ~/.config/gpucc/env.sh (or whatever sets up the GPU environment) first.
@@ -26,7 +26,12 @@ fi
 list=${KLIST:-}
 if [ -z "$list" ]; then
   list=$work/cfiles.txt
-  (cd "$KREF" && find . -name '.*.o.cmd' | sed 's|^\./||; s|/\.\([^/]*\)\.o\.cmd$|/\1.c|' | while read -r c; do [ -f "$c" ] && echo "$c"; done | sort) > "$list"
+  # C files of vmlinux proper. Not the host tools, and not the code built for another environment with
+  # other flags (-m16, -fPIC, user space): the real-mode setup and decompressor, the EFI stub, the vDSO.
+  (cd "$KREF" && find . -name '.*.o.cmd' | sed 's|^\./||; s|/\.\([^/]*\)\.o\.cmd$|/\1.c|' |
+     grep -v -e '^scripts/' -e '^tools/' -e '^arch/x86/tools/' -e '^arch/x86/boot/' -e '^arch/x86/realmode/rm/' \
+             -e '^arch/x86/purgatory/' -e '^arch/x86/entry/vdso/' -e '^drivers/firmware/efi/libstub/' |
+     grep '\.c$' | while read -r c; do [ -f "$c" ] && echo "$c"; done | sort) > "$list"
 fi
 grep -v '^#' "$gcc_only" | grep . > "$work/gcc-only.lst"
 grep -vxFf "$work/gcc-only.lst" "$list" > "$work/use.txt"

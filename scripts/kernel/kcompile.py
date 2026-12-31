@@ -20,6 +20,7 @@ usage: kcompile.py --ref <gcc-built kernel tree> --list <file with C paths>
                    [--batch-size N] [--timeout S] [-- extra gpucc args]
 """
 import argparse, collections, os, shlex, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def read_cmd(ref, c):
@@ -152,6 +153,15 @@ def main():
         print('g%-2d %4d files %4d ok  rc=%-3d %6.2f s' % (gi, len(members), ok, rc, dt), flush=True)
         gi += 1
     wall = time.time() - t_all
+    # static branches: what Kbuild's object post-processing would do (see jumplabel_fix.py)
+    import jumplabel_fix
+    nfix = 0
+    for m, (c, wrap, obj, err) in enumerate(rows):
+        if status.get(m) == 'ok':
+            r = jumplabel_fix.fix(obj)
+            nfix += r[0] if r else 0
+    if nfix:
+        print('static branches: %d default-off jumps turned into NOPs' % nfix)
 
     nok = 0
     with open(os.path.join(work, 'map.tsv'), 'w') as f:

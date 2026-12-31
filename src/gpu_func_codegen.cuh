@@ -2207,6 +2207,7 @@ struct FuncCompilerT {
         // `(&sym)->field...` and `(ptr)->field...` (the kernel's static_branch_likely(&key) passes
         // `&(&key)->key`): continue at the identifier; the `) ->` after it then reads as a `.`.
         uint32_t arrow_at = UINT32_MAX;     // position of that `->`
+        uint32_t arrow_chain_end = UINT32_MAX;   // first `)` after `&sym.a[1]...`: the chain before it is followed first
         bool arrow_amp = false;             // the parenthesized operand was `&sym`
         if (p + 3 < e && cur.kinds[p] == TK_LPAREN) {
             uint32_t q = p + 1;
@@ -2216,9 +2217,22 @@ struct FuncCompilerT {
             uint32_t id = amp ? q + 1 : q;
             if (id < e && cur.kinds[id] == TK_IDENT) {
                 uint32_t r = id + 1, got = 0;
+                // `(&sym.member[2].inner)->field`: members and constant indices between the name and the `)`
+                if (amp) {
+                    while (r < e) {
+                        if (cur.kinds[r] == TK_DOT && r + 1 < e && cur.kinds[r + 1] == TK_IDENT) r += 2;
+                        else if (cur.kinds[r] == TK_LBRACK) {
+                            uint32_t rb = r + 1; int bd = 1;
+                            while (rb < e && bd > 0) { if (cur.kinds[rb] == TK_LBRACK) bd++; else if (cur.kinds[rb] == TK_RBRACK) bd--; rb++; }
+                            if (bd != 0) break;
+                            r = rb;
+                        } else break;
+                    }
+                }
+                uint32_t ce = r;
                 while (r < e && cur.kinds[r] == TK_RPAREN && got < depth_p) { r++; got++; }
                 if (got == depth_p && r + 1 < e && cur.kinds[r] == TK_ARROW && cur.kinds[r + 1] == TK_IDENT) {
-                    arrow_at = r; arrow_amp = amp; p = id;
+                    arrow_at = r; arrow_amp = amp; p = id; arrow_chain_end = ce;
                 }
             }
         }
@@ -2253,7 +2267,7 @@ struct FuncCompilerT {
                 uint32_t ctid = env->syms[sid].type_id;
                 p++;
                 if (arrow_at != UINT32_MAX) {
-                    p = arrow_at;
+                    if (arrow_chain_end == UINT32_MAX || arrow_chain_end == p) p = arrow_at;
                     // through a known pointer the field belongs to the pointed-to type
                     if (!arrow_amp && li >= 0) {
                         uint32_t ltid = sc->locals[li].type_id;
@@ -2279,6 +2293,8 @@ struct FuncCompilerT {
                             out_add += bidx * (int64_t)(esz ? esz : 1);
                             p = rb;
                         } else return false;
+                    } else if (arrow_at != UINT32_MAX && p == arrow_chain_end && p < arrow_at) {
+                        p = arrow_at;       // end of the chain inside the parentheses: on to `->field`
                     } else break;
                 }
                 if (has_trail_brack) {

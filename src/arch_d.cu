@@ -1152,6 +1152,42 @@ __device__ __forceinline__ bool fast_may_be_const_range(
     return fast_atom_may_be_const(f_kind, f_off, f_len, f_val, f_src, wave_src, env, s, e, false);
 }
 
+// k_classify_trivial, passes 1 and 2: a body of the form `{ return [!] callee(args); }` whose arguments
+// mention one of the function's parameters (np == 0: any identifier). Returns the callee's symbol or -1.
+static __device__ __noinline__ int32_t cls_wrapper_callee(const TuEnv& env, const TokenStreamSoA& t, uint32_t bs, uint32_t be,
+                                                          uint32_t ms, uint32_t np) {
+    const uint8_t* wk = t.d_kind;
+    if (be < bs + 7u || be - bs > 96u || __ldg(wk + bs) != TK_LBRACE || __ldg(wk + bs + 1u) != TK_RETURN) return -1;
+    uint32_t q = bs + 2u;
+    if (__ldg(wk + q) == TK_BANG) q++;
+    if (__ldg(wk + q) != TK_IDENT || __ldg(wk + q + 1u) != TK_LPAREN) return -1;
+    const uint32_t callee_tok = q;
+    bool fwd = false;
+    int pd = 1;
+    q += 2u;
+    while (q < be && pd > 0) {
+        uint8_t k = __ldg(wk + q);
+        if (k == TK_LPAREN) pd++;
+        else if (k == TK_RPAREN) pd--;
+        else if (k == TK_LBRACE || k == TK_SEMI || k == TK_INC || k == TK_DEC || (k >= TK_ASSIGN && k <= TK_OR_ASSIGN)) return -1;
+        else if (k == TK_IDENT && __ldg(wk + q + 1u) != TK_LPAREN) {
+            if (np == 0u) fwd = true;
+            const uint64_t h = __ldg(t.d_val + q);
+            for (uint32_t pi = 0; pi < np && pi < 8u; pi++)
+                if (ms + pi < env.max_params && env.params[ms + pi].name_hash == h) fwd = true;
+        }
+        q++;
+    }
+    if (pd != 0 || !fwd || __ldg(wk + q) != TK_SEMI || q + 1u != be) return -1;
+    int32_t csid = tu_find_sym(env, t.d_src, env.sym_hash, __ldg(t.d_val + callee_tok), t.d_src + __ldg(t.d_off + callee_tok), __ldg(t.d_len + callee_tok));
+    return (csid >= 0 && env.syms[csid].kind == SYM_FUNC) ? csid : -1;
+}
+static __device__ __noinline__ bool cls_body_has_asm(const TokenStreamSoA& t, uint32_t bs, uint32_t be) {
+    if (be < bs || be - bs > 4096u) return false;
+    for (uint32_t c = bs; c <= be; c++) if (__ldg(t.d_kind + c) == TK_ASM) return true;
+    return false;
+}
+
 // Stage A1 (ZERO STACK): detects `is_inline_asm == 1` (TK_ASM) and trivial `is_inline_asm == 2`
 // ONLY on functions that are ACTUALLY directly called somewhere in their TU (`d_job_alive[jid] & 4u`)!
 __global__ void k_classify_trivial(
@@ -1161,18 +1197,57 @@ __global__ void k_classify_trivial(
     const uint32_t* __restrict__ d_bfs_queue,
     uint32_t* __restrict__ d_job_alive,
     uint32_t bfs_alive,
-    TuEnv* __restrict__ d_envs)
+    TuEnv* __restrict__ d_envs,
+    uint32_t pass = 0u)   // 1: second run, kernel model only: wrappers of the asm helpers found by the first
 {
     uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= bfs_alive) return;
     uint32_t jid = d_bfs_queue[idx];
     if ((d_job_alive[jid] & 4u) == 0u) return; // NEVER directly called -> inlining/const-folding can NEVER fire!
     FuncJob& fj = d_flat_raw[jid];
-    if (!(fj.func_flags & 128u)) { d_job_alive[jid] |= (uint32_t)INLF_NOT_STATIC << 8; return; }
+    if (!(fj.func_flags & 128u)) { if (pass == 0u) d_job_alive[jid] |= (uint32_t)INLF_NOT_STATIC << 8; return; }
 
     TuEnv& env = d_envs[fj.tu_id];
     uint32_t sid = fj.sym_id;
     if (sid >= env.max_syms || env.syms[sid].is_inline_asm != 0) return;
+
+    if (pass != 0u) {
+        // A `static inline` function that only hands one of its parameters on to an asm helper which must be
+        // inlined (class 1), e.g. Linux `static_key_false(key) { return arch_static_branch(key, false); }`:
+        // the helper's asm needs the value as a link-time constant (`"i"(key)`), which it can only be at
+        // the wrapper's call sites. So the wrapper is inlined too and gets no out-of-line copy (in one its
+        // asm operand would be empty: a `__jump_table` entry without a key).
+        // Shape: `{ return [!] callee(args); }` with a parameter mentioned in the arguments.
+        // Pass 1 takes wrappers of functions whose own body has `asm`; pass 2 also wrappers of pass-1
+        // wrappers (`__perf_sw_enabled(e)` -> `static_key_false(&keys[e])` -> asm). Both tests read only
+        // tokens and the marks of the first run, so the result does not depend on thread timing.
+        if (!(env.compile_flags & CF_KERNEL_MODEL) || !(fj.func_flags & 1u) || fj.tok_len > 96u) return;
+        bool w_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
+        uint32_t tid = fj.type_id;
+        if (tid >= env.max_types) return;
+        int32_t csid = cls_wrapper_callee(env, w_pch ? pch_ts : ts, fj.body_start, fj.body_end,
+                                          env.types[tid].members_start, env.types[tid].members_count);
+        if (csid < 0 || env.syms[csid].is_inline_asm != 1) return;
+        const uint32_t cbs = env.syms[csid].body_start, cbe = env.syms[csid].body_end;
+        const TokenStreamSoA& cts = (cbs & 0x80000000u) ? pch_ts : ts;
+        if (!cts.d_kind) return;
+        bool ok = cls_body_has_asm(cts, cbs & 0x7FFFFFFFu, cbe);
+        if (!ok && pass >= 2u) {
+            // the callee is itself such a wrapper (its parameters are not at hand here: any identifier counts)
+            int32_t dsid = cls_wrapper_callee(env, cts, cbs & 0x7FFFFFFFu, cbe, 0u, 0u);
+            if (dsid >= 0 && env.syms[dsid].is_inline_asm == 1) {
+                const uint32_t dbs = env.syms[dsid].body_start;
+                const TokenStreamSoA& dts = (dbs & 0x80000000u) ? pch_ts : ts;
+                ok = dts.d_kind && cls_body_has_asm(dts, dbs & 0x7FFFFFFFu, env.syms[dsid].body_end);
+            }
+        }
+        if (!ok) return;
+        env.syms[sid].is_inline_asm = 1;
+        env.syms[sid].body_start = fj.body_start | (w_pch ? 0x80000000u : 0u);
+        env.syms[sid].body_end   = fj.body_end;
+        fj.func_flags |= 2u;
+        return;
+    }
 
     bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
     const uint8_t*  f_kind = in_pch ? pch_ts.d_kind : ts.d_kind;
@@ -6161,6 +6236,10 @@ static bool arch_d_backend_pass(
 
             uint32_t bg = (bfs_alive + 127u) / 128u;
             k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs);
+            if (compile_flags & CF_KERNEL_MODEL) {   // wrappers of the asm helpers just found, two levels
+                k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs, 1u);
+                k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs, 2u);
+            }
             k_classify_filter<<<bg, 128>>>(
                 ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs,
                 d_const_cands, d_cand_slots, d_bumps + 7,
