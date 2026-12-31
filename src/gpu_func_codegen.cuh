@@ -28,7 +28,7 @@ static constexpr uint32_t FC_MAX_RETS     = 512;
 struct SwitchCaseRec {
     int64_t  val;
     uint32_t target_pos;  // code offset of case body
-    uint8_t  is_default;
+    uint32_t span;        // `case lo ... hi` in one record: hi - lo (0: one value)
 };
 
 struct SwitchFrame {
@@ -685,6 +685,33 @@ struct FuncCompilerT {
         return off;
     }
 
+    // A table of the code generator is full: report it, the code would be wrong. (A part of a function compiled on its own
+    // gives up instead, and the function is compiled in one piece.)
+    __device__ __forceinline__ bool in_part() const {
+#ifdef GPUCC_ARCH_D_ONLY
+        return par_in_chunk;
+#else
+        return false;
+#endif
+    }
+    __device__ __forceinline__ void table_full() {
+#ifdef GPUCC_ARCH_D_ONLY
+        if (par_in_chunk) { par_chunk_abort = true; return; }
+#endif
+        if (err_code == 0) err_code = -97;
+    }
+    // Remember jump j, which goes to where the `break`s (`continue`s, `return`s) of this statement go; `from`: first
+    // entry of this statement. With the list full it goes to an earlier jump of the same kind, which leads there.
+    __device__ __noinline__ void note_jump(uint32_t* list, uint32_t& cnt, uint32_t cap, uint32_t from, uint32_t j) {
+        if (cnt < cap) { list[cnt++] = j; return; }
+#ifdef GPUCC_ARCH_D_ONLY
+        if (cnt > from) { a.patch_branch(j, list[cnt - 1u]); return; }
+#endif
+        table_full();
+    }
+    __device__ __forceinline__ void note_break_of(uint32_t from, uint32_t j) { note_jump(sc->break_patches, num_breaks, FC_MAX_BREAKS, from, j); }
+    __device__ __forceinline__ void note_break(uint32_t j) { note_jump(sc->break_patches, num_breaks, FC_MAX_BREAKS, loop_depth ? sc->loops[loop_depth - 1u].break_start : 0u, j); }
+
     __device__ inline void add_local(uint64_t nh, uint32_t no, uint32_t nl, uint32_t tid, int32_t rbp_off, uint8_t kind, int64_t eval = 0, uint8_t known_kind = 0, int32_t known_sym_id = -1) {
         // a known constant is recorded as the variable holds it (`unsigned char c = 300` is 44), or not at all
         if (kind == 0 && known_kind == 1 && !known_fit(tid, eval)) known_kind = 0;
@@ -705,7 +732,7 @@ struct FuncCompilerT {
             lv.known_sym_id = known_sym_id;
             lv.enum_val     = eval;
             local_hash_ptr[b] = (int16_t)idx;
-        }
+        } else table_full();
     }
 
     __device__ inline bool has_cleanup_in(uint32_t target) const {
@@ -1794,6 +1821,48 @@ struct FuncCompilerT {
         const TypeRec& t = env->types[tid];
         if (t.size == 4u) return t.is_unsigned ? (int64_t)(uint32_t)v : (int64_t)(int32_t)v;
         return v;
+    }
+    // One comparison (or range check) and jump per recorded case, RAX = the switch value
+    __device__ __noinline__ void sw_case_chain(uint32_t from, uint32_t cnt) {
+        for (uint32_t i = from; i < from + cnt; i++) {
+            const SwitchCaseRec& cr = sc->cases[i];
+            uint8_t cc = CC_E;
+            if (cr.span) {   // lo <= x <= lo + span  <=>  x - lo <= span, unsigned
+                a.mov_ri64(RCX, (uint64_t)cr.val);
+                a.mov_rr64(RDX, RAX);
+                a.sub_rr64(RDX, RCX);
+                a.mov_ri64(RCX, (uint64_t)cr.span);
+                a.cmp_rr64(RDX, RCX);
+                cc = CC_BE;
+            } else if (cr.val >= -2147483648LL && cr.val <= 2147483647LL) {
+                a.cmp_ri64(RAX, (int32_t)cr.val);
+            } else {
+                a.mov_ri64(RCX, (uint64_t)cr.val);
+                a.cmp_rr64(RAX, RCX);
+            }
+            const uint32_t jm = a.jcc_rel32(cc);
+            a.patch_branch(jm, cr.target_pos);
+        }
+    }
+    // Records a case of the innermost switch. With the table full, the cases so far get their part of the dispatch here, in the
+    // middle of the body, and what matches none of them goes on to the next part.
+    __device__ __noinline__ void sw_note_case(const SwitchCaseRec& r) {
+        SwitchFrame& sf = sc->switches[switch_depth - 1u];
+        if (num_cases >= FC_MAX_CASES) {
+            if (in_part() || sf.case_count < 64u) { table_full(); return; }
+            const uint32_t over = a.jmp_rel32(), top = a.pos;
+            a.patch_branch(sf.dispatch_jmp, top);
+            a.mov_rm64(RAX, RBP, sf.expr_slot);
+            sw_case_chain(sf.case_start, sf.case_count);
+            sf.dispatch_jmp = a.jmp_rel32();
+            a.patch_branch(over, a.pos);
+            num_cases = sf.case_start; sf.case_count = 0u;
+            const uint32_t at = a.pos;
+            sc->cases[num_cases++] = {r.val, at, r.span}; sf.case_count++;
+            return;
+        }
+        sc->cases[num_cases++] = r;
+        sf.case_count++;
     }
     __device__ __noinline__ void skip_dead_stmt(int depth = 0) {
         if (depth > 128 || cur.pos >= cur.end) return;
@@ -9846,7 +9915,7 @@ struct FuncCompilerT {
                 if (!whole) {
                 uint32_t pick = (match_pos != UINT32_MAX) ? match_pos : def_pos;
                 uint32_t b_start = num_breaks;
-                if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, num_conts, true, num_locals};
+                if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, num_conts, true, num_locals}; else table_full();
                 if (pick != UINT32_MAX) {
                     TokCursor saved = cur;
                     cur.pos = pick;
@@ -9900,8 +9969,8 @@ struct FuncCompilerT {
 
         if (switch_depth < FC_MAX_SWITCHES) {
             sc->switches[switch_depth++] = {j_disp, c_start, 0, -1, b_start, etid, slot};
-        }
-        if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, num_conts, true, num_locals};
+        } else table_full();
+        if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, num_conts, true, num_locals}; else table_full();
 
         invalidate_mutated_locals(cur.pos, cur.end);
 #ifdef GPUCC_ARCH_D_ONLY
@@ -9964,7 +10033,7 @@ struct FuncCompilerT {
         if (loop_depth > 0) loop_depth--;
         uint32_t j_after_body = a.jmp_rel32();
 
-        a.patch_branch(j_disp, a.pos);
+        a.patch_branch(switch_depth > 0 ? sc->switches[switch_depth - 1u].dispatch_jmp : j_disp, a.pos);   // (sw_note_case may have moved it on)
         if (switch_depth > 0) {
             SwitchFrame sf = sc->switches[--switch_depth];
             a.mov_rm64(RAX, RBP, sf.expr_slot);
@@ -9973,7 +10042,7 @@ struct FuncCompilerT {
             SwitchCaseRec* sw_cs = &sc->cases[sf.case_start];
             bool sw_sorted = (sw_nc >= 5u) && (env->compile_flags & CF_INLINE_SMALL);
             for (uint32_t i = 0; sw_sorted && i < sw_nc; i++) {
-                if (sw_cs[i].val < -2147483648LL || sw_cs[i].val > 2147483647LL) sw_sorted = false;
+                if (sw_cs[i].span != 0u || sw_cs[i].val < -2147483648LL || sw_cs[i].val > 2147483647LL) sw_sorted = false;
             }
             if (sw_sorted) {
                 for (uint32_t gap = sw_nc >> 1; gap > 0u; gap >>= 1) {       // shell sort by value
@@ -10013,7 +10082,7 @@ struct FuncCompilerT {
                 a.patch_branch(ja, miss);
                 const uint32_t jd = a.jmp_rel32();    // never taken; ends the table for the control-flow passes
                 if (sf.default_pos >= 0) a.patch_branch(jd, (uint32_t)sf.default_pos);
-                else sc->break_patches[num_breaks++] = jd;
+                else note_break_of(sf.break_start, jd);
             }
 #endif
             const bool sw_bsearch = sw_sorted && !sw_table && (sw_nc >= 8u) &&
@@ -10043,20 +10112,10 @@ struct FuncCompilerT {
                     }
                     uint32_t jd = a.jmp_rel32();   // no case in this leaf matched
                     if (sf.default_pos >= 0) a.patch_branch(jd, (uint32_t)sf.default_pos);
-                    else if (num_breaks < FC_MAX_BREAKS) sc->break_patches[num_breaks++] = jd;
+                    else note_break_of(sf.break_start, jd);
                 }
             } else {
-            for (uint32_t i = sf.case_start; i < sf.case_start + sf.case_count; i++) {
-                const SwitchCaseRec& cr = sc->cases[i];
-                if (cr.val >= -2147483648LL && cr.val <= 2147483647LL) {
-                    a.cmp_ri64(RAX, (int32_t)cr.val);
-                } else {
-                    a.mov_ri64(RCX, (uint64_t)cr.val);
-                    a.cmp_rr64(RAX, RCX);
-                }
-                uint32_t jm = a.jcc_rel32(CC_E);
-                a.patch_branch(jm, cr.target_pos);
-            }
+            sw_case_chain(sf.case_start, sf.case_count);
             if (sf.default_pos >= 0) {
                 uint32_t jd = a.jmp_rel32();
                 a.patch_branch(jd, (uint32_t)sf.default_pos);
@@ -10386,7 +10445,7 @@ struct FuncCompilerT {
                     if (num_labels < FC_MAX_LABELS) {
                         sc->labels[num_labels++] = {lh, lo, ll, a.pos, cur_inline_id};
                         label_note(sc->labels[num_labels - 1u]);
-                    }
+                    } else table_full();
                     if (!dup_lbl) a.clabel(lo, ll, cur_inline_id);
                     // A label may be a backward goto target: invalidate ONLY locals mutated after this label!
                     invalidate_mutated_locals(cur.pos, cur.end);
@@ -10400,14 +10459,16 @@ struct FuncCompilerT {
                     if (cur.match(TK_ELLIPSIS)) {
                         // GNU C case range: `case lo ... hi:` (used in Linux kernel & FFmpeg!)
                         val_hi = parse_const_expr(cur, *env, 0);
-                        if (val_hi - val > 256) val_hi = val + 256;
                     }
                     cur.match(TK_COLON);
                     if (switch_depth > 0) {
-                        for (int64_t cv = val; cv <= val_hi && num_cases < FC_MAX_CASES; cv++) {
-                            sc->cases[num_cases++] = {sw_case_conv(sc->switches[switch_depth - 1].expr_tid, cv), a.pos, 0};
-                            sc->switches[switch_depth - 1].case_count++;
-                        }
+                        const uint32_t etid = sc->switches[switch_depth - 1].expr_tid;
+                        const uint64_t cnt = (val_hi >= val) ? (uint64_t)(val_hi - val) + 1ull : 0ull;
+                        const int64_t clo = sw_case_conv(etid, val), chi = sw_case_conv(etid, val_hi);
+                        if (cnt > 256ull && !in_part() && cnt <= 0xFFFFFFFFull && chi - clo == val_hi - val) {
+                            sw_note_case({clo, a.pos, (uint32_t)(cnt - 1ull)});
+                        } else if (cnt > 4096ull || (cnt == 0ull && val_hi >= val)) table_full();   // (a long range that wraps around in the switch's type)
+                        else for (uint64_t c = 0; c < cnt; c++) sw_note_case({sw_case_conv(etid, val + (int64_t)c), a.pos, 0u});
                     }
                     continue;
                 }
@@ -10596,7 +10657,7 @@ struct FuncCompilerT {
                     if (sc->if_jmp_sp < 512) {
                         sc->if_end_jmps[sc->if_jmp_sp++] = j_end;
                         n_end_jmps++;
-                    }
+                    } else table_full();
                     a.patch_branch(j_else, a.pos);
                     if (cg_mark && cg_hint == 2u) a.mark_cold(j_else);   // cgfix: the first arm (with its jump to the end) is the unlikely one
                     if (cur.kind() == TK_IF && (sc->if_jmp_sp < 511
@@ -10655,7 +10716,7 @@ struct FuncCompilerT {
             }
 
             uint32_t b_start = num_breaks, c_start = num_conts;
-            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
+            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals}; else table_full();
             branch_depth++;
             pgo_count(pgo_lp);
             gen_stmt(depth + 1);
@@ -10685,7 +10746,7 @@ struct FuncCompilerT {
             fx_loop_in();
             uint32_t loop_top = a.pos;
             uint32_t b_start = num_breaks, c_start = num_conts;
-            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
+            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals}; else table_full();
             branch_depth++;
             pgo_count(pgo_lp);
             gen_stmt(depth + 1);
@@ -10753,7 +10814,7 @@ struct FuncCompilerT {
             cur.match(TK_RPAREN);
 
             uint32_t b_start = num_breaks, c_start = num_conts;
-            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
+            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals}; else table_full();
             branch_depth++;
             pgo_count(pgo_lp);
             gen_stmt(depth + 1);
@@ -10796,7 +10857,7 @@ struct FuncCompilerT {
             if (loop_depth > 0 && has_cleanup_in(sc->loops[loop_depth - 1].local_base)) {
                 emit_cleanups_down_to(sc->loops[loop_depth - 1].local_base);
             }
-            if (num_breaks < FC_MAX_BREAKS) sc->break_patches[num_breaks++] = a.jmp_rel32();
+            note_break(a.jmp_rel32());
             stmt_terminated = true;
             return;
         }
@@ -10808,7 +10869,11 @@ struct FuncCompilerT {
                     break;
                 }
             }
-            if (num_conts < FC_MAX_CONTS) sc->cont_patches[num_conts++] = a.jmp_rel32();
+            {
+                uint32_t from = 0u;   // the jumps of the loop around us (not of a switch in between)
+                for (int32_t li = (int32_t)loop_depth - 1; li >= 0; li--) if (!sc->loops[li].is_switch) { from = sc->loops[li].cont_start; break; }
+                note_jump(sc->cont_patches, num_conts, FC_MAX_CONTS, from, a.jmp_rel32());
+            }
             stmt_terminated = true;
             return;
         }
@@ -10836,6 +10901,7 @@ struct FuncCompilerT {
                 }
                 uint32_t jp = a.jmp_rel32();
                 if (num_gotos < FC_MAX_GOTOS) sc->gotos[num_gotos++] = {cur.tok_val(), tag_cur_off(cur.tok_off()), cur.tok_len(), jp, cur_inline_id};
+                else table_full();
                 cur.pos++;
             }
             cur.match(TK_SEMI);
@@ -10918,7 +10984,7 @@ struct FuncCompilerT {
                     emit_cleanups_down_to(fn_local_base);
                 }
             }
-            if (num_rets < FC_MAX_RETS) sc->ret_patches[num_rets++] = a.jmp_rel32();
+            note_jump(sc->ret_patches, num_rets, FC_MAX_RETS, 0u, a.jmp_rel32());
             stmt_terminated = true;
             return;
         }

@@ -5924,7 +5924,7 @@ static const char* const TU_LIMIT_NAMES[11] = {
 
 static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint32_t, std::string>>& errs) {
     static const struct { uint32_t bit; const char* msg; } T[] = {
-        { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer overflow)" },
+        { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer, or a table of the code generator is full)" },
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_VECTOR,        "unsupported: GNU vector types (__attribute__((vector_size)))" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
