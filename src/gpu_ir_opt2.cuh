@@ -44,6 +44,7 @@
 #define O2B_VALS_RERUN 4u           // passes2: one more value pass after the frame-slot stage
 #define O2B_ADDRSLOT   8u           // passes2: slots that only ever hold one frame address (o2_addrslot_stage)
 #define O2B_CSR_TRIM   16u          // passes2: no save / restore for a callee-saved register nobody names at the end
+#define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
 #define O2B_TSEL       32u          // passes2: not a pass of this file: the target's instruction selection on the final IR
                                     //          (ir_target_select in the lowering kernel: BMI1 / BMI2 / LZCNT / MOVBE pairs)
 #define O2B_DEFAULT    0x0FFFFFFFu  // passes2 default; its top four bits carry GPUCC_OPT2_ROUNDS
@@ -4673,6 +4674,34 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             bool free_slots = true;
             for (uint32_t x = s0; x < i; x++)
                 if (ops[x].op != IR_NOP || (x > s0 && (ops[x].flags & 1u))) { free_slots = false; break; }
+            if (!free_slots && (passes2 & O2B_INV_ROOM)) {
+                // The dead slots are not always the ones in front of the JMP: a pass that keeps the last
+                // op of a group (the value pass with bit 17 folds `mov t, c; add t, k; mov c, t` into an
+                // `lea c, [c + k]` in the last of the three slots) leaves them in front of the loop's
+                // last ops, and the loop then kept its test at the top (every vector loop did). Close
+                // the gap: the ops between the nearest k dead slots and the JMP move down over them,
+                // in order. Only plain ops move, none of them or of the slots is a branch target (so
+                // no jump lands inside the run and its meaning is the same before and after), and the
+                // run lies behind this loop's header and inside this lane's chunk (no other lane reads
+                // it as a header: it holds no JCC).
+                uint32_t lo = (hj + 1u > c_s) ? hj + 1u : c_s;
+                if (i >= 12u && lo < i - 12u) lo = i - 12u;
+                int nf = 0; uint32_t p = i; bool can = true;
+                while (p > lo && nf < k) {
+                    p--;
+                    const IrOp q = ops[p];
+                    if (q.flags & 1u) { can = false; break; }
+                    if (q.op == IR_NOP) { nf++; continue; }
+                    const uint32_t pr = o2_du(q).prop;
+                    if (q.op == IR_CLABEL || q.op == IR_FRAME_KILL || (pr & (O2P_STOP | O2P_BRANCH | O2P_BAIL | O2P_CALL))) { can = false; break; }
+                }
+                if (can && nf == k) {
+                    uint32_t w = p;
+                    for (uint32_t x = p; x < i; x++) if (ops[x].op != IR_NOP) { const IrOp q = ops[x]; ops[w++] = q; }
+                    for (; w < i; w++) ops[w] = IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
+                    free_slots = true;
+                }
+            }
             if (!free_slots) continue;
             for (int c = 0; c < k; c++) {
                 IrOp q = h[c];

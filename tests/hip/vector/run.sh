@@ -83,6 +83,10 @@ cc -c -fvectorize $W/k.c -o $W/k.o && objdump -d $W/k.o | grep -q "vpmulld" && o
 printf 'float f(const float* a, const float* b, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }\n' > $W/fm.c
 cc -c -fvectorize -fvectorize-fp-reassoc $W/fm.c -o $W/fm1.o && cc -c -fvectorize -fvectorize-fp-reassoc --target=znver4,fma=0 $W/fm.c -o $W/fm0.o \
   && objdump -d $W/fm1.o | grep -q "vfmadd" && objdump -d $W/fm0.o | grep -q "vmulps" && ! objdump -d $W/fm0.o | grep -q "vfmadd" && ok "fma field: vfmadd only with fma=1" || bad "fma field"
+# 7b. vector loops have their test at the bottom (GPUCC_OPT2B bit 6: loop inversion finds room for it): fewer
+#     unconditional jumps than with the bit off
+cc -c -fvectorize $W/k.c -o $W/k6.o && GPUCC_OPT2B=0x3F $R 60 $G -c -fvectorize $W/k.c -o $W/k6off.o 2>/dev/null \
+  && [ "$(objdump -d $W/k6.o | grep -c 'jmp ')" -lt "$(objdump -d $W/k6off.o | grep -c 'jmp ')" ] && ok "vector loops inverted" || bad "vector loops inverted"
 cc -c -fvectorize -fno-vectorize $W/k.c -o $W/k1.o && GPUCC_VECTORIZE=0 $R 60 $G -c $W/k.c -o $W/k2.o 2>/dev/null && cmp -s $W/k1.o $W/k2.o \
   && ! objdump -d $W/k1.o | grep -q "ymm\|vzeroupper" && ok "-fno-vectorize: same object as with GPUCC_VECTORIZE=0, no vector code" || bad "-fno-vectorize"
 

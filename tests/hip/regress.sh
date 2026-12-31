@@ -55,9 +55,10 @@ done
 # driver stopped after two rounds, with every frame kept and with the callee-saved trim off (the frame
 # removal counts the saved registers); the flag tests (tests/hip/mayflags.c) with either source of
 # "flags still in place" switched off.
-for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x37" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
+for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x77" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
-         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x2F" "leaf:GPUCC_OPT2B=0x2F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
+         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
+         "loopopt:GPUCC_OPT2B=0x3F" "hoist:GPUCC_OPT2B=0x3F" "cgoto:GPUCC_OPT2B=0x3F" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
