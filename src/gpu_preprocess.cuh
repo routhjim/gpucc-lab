@@ -4160,14 +4160,10 @@ struct PpIfParser {
             if (p < n && s[p] == ')') p++;
             return v;
         }
-        if (s[p] == '\'') {
-            p++; int64_t cv = 0;
-            while (p < n && s[p] != '\'') {
-                int ch = (s[p] == '\\') ? (p++, decode_escape_char(s, p, n)) : (unsigned char)s[p++];
-                cv = (cv << 8) | (ch & 0xFF);
-            }
-            if (p < n && s[p] == '\'') p++;
-            return {cv, false};
+        if (s[p] == '\'' || (s[p] == 'L' && p + 1 < n && s[p + 1] == '\'')) {
+            const bool wide = s[p] == 'L';
+            p += wide ? 2u : 1u;
+            return {pp_char_const(s, p, n, wide), false};
         }
         if (is_digit_ch((unsigned char)s[p])) {
             uint64_t v = 0; bool is_u = false;
@@ -4680,13 +4676,9 @@ __device__ __noinline__ bool pp_eval_if_iterative(
                 expect_val = false;
                 continue;
             }
-            if (c == '\'') {
-                p++; int64_t cv = 0;
-                while (p < n && s[p] != '\'') {
-                    int ch = (s[p] == '\\') ? (p++, decode_escape_char(s, p, n)) : (unsigned char)s[p++];
-                    cv = (cv << 8) | (ch & 0xFF);
-                }
-                if (p < n && s[p] == '\'') p++;
+            if (c == '\'' || (c == 'L' && p + 1 < n && s[p + 1] == '\'')) {
+                p += (c == 'L') ? 2u : 1u;
+                const int64_t cv = pp_char_const(s, p, n, c == 'L');
                 if (!push_val(cv, false)) return false;
                 expect_val = false;
                 continue;
@@ -8012,18 +8004,11 @@ struct IfBcCompiler {
             p++;
             return;
         }
-        if (c == '\'') {
-            p++;
-            int64_t cv = 0;
-            if (p < end && data[p] == '\\') {
-                p++;
-                if (p >= end) { ok = false; return; }
-                cv = (int64_t)decode_escape_char(data, p, end);
-            } else if (p < end && data[p] != '\'') {
-                cv = (unsigned char)data[p++];
-            } else { ok = false; return; }
-            if (p >= end || data[p] != '\'') { ok = false; return; }
-            p++;
+        if (c == '\'' || (c == 'L' && p + 1 < end && data[p + 1] == '\'')) {
+            p += (c == 'L') ? 2u : 1u;
+            if (p >= end || data[p] == '\'') { ok = false; return; }
+            const int64_t cv = pp_char_const(data, p, end, c == 'L');
+            if (data[p - 1u] != '\'') { ok = false; return; }
             emit(IBC_PUSH_INT, 0u, (uint64_t)cv);
             return;
         }

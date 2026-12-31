@@ -3296,10 +3296,10 @@ struct FuncCompilerT {
                     av = {TID_I32, false, 0, 0};
                     cur.pos++; arg_fast = true;
                 } else if (ak0 == TK_STR) {
-                    uint32_t slen = 0;
-                    uint32_t roff = emit_string_to_rodata(cur, *env, slen);
+                    uint32_t slen = 0, stid = 0;
+                    uint32_t roff = emit_string_to_rodata(cur, *env, slen, &stid);
                     a.lea_rip_reloc(RAX, roff, 0, REL_RODATA);
-                    av = {tu_make_array(*env, TID_I8, slen, true), true, 0, 0};
+                    av = {stid, true, 0, 0};
                     arg_fast = true;
                 } else if (ak0 == TK_IDENT) {
                     int32_t li = find_local(cur.tok_val(), cur.tok_str(), cur.tok_len());
@@ -3604,10 +3604,10 @@ struct FuncCompilerT {
             return {TID_I32, true, 0, 0};
         }
         if (cur.kind() == TK_STR) {
-            uint32_t slen = 0;
-            uint32_t roff = emit_string_to_rodata(cur, *env, slen);
+            uint32_t slen = 0, stid = 0;
+            uint32_t roff = emit_string_to_rodata(cur, *env, slen, &stid);
             a.lea_rip_reloc(RAX, roff, 0, REL_RODATA);
-            return {tu_make_array(*env, TID_I8, slen, true), true, 0, 0};
+            return {stid, true, 0, 0};
         }
         if (cur.kind() == TK_LPAREN) {
             TokCursor probe{cur.ts, cur.pos + 1, cur.end};
@@ -3849,10 +3849,10 @@ struct FuncCompilerT {
             return {is_f32 ? TID_F32 : ((fl & TF_LDOUBLE) ? TID_F80 : TID_F64), false, 0, 0};
         }
         if (k == TK_STR) {
-            uint32_t slen = 0;
-            uint32_t roff = emit_string_to_rodata(cur, *env, slen);
+            uint32_t slen = 0, stid = 0;
+            uint32_t roff = emit_string_to_rodata(cur, *env, slen, &stid);
             a.lea_rip_reloc(RAX, roff, 0, REL_RODATA);
-            return {tu_make_array(*env, TID_I8, slen, true), true, 0, 0};
+            return {stid, true, 0, 0};
         }
         if (k == TK_IDENT) {
             uint64_t h = cur.tok_val();
@@ -7673,8 +7673,7 @@ struct FuncCompilerT {
         }
 
         // cgfix: `char a[N] = { "abc" }` - a string literal in braces is the string itself (C99 6.7.8p14)
-        if (t.kind == TY_ARRAY && (env->types[t.base].kind == TY_I8 || env->types[t.base].kind == TY_U8) &&
-            cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
+        if (t.kind == TY_ARRAY && cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR && str_fits_elem(*env, t.base, cur, 1)) {
             uint32_t cg_q = 1;
             while (cur.kind(cg_q) == TK_STR) cg_q++;
             const uint32_t cg_c = (cur.kind(cg_q) == TK_COMMA) ? 1u : 0u;
@@ -7687,7 +7686,7 @@ struct FuncCompilerT {
         }
 
         // String literal initializing char[]
-        if (t.kind == TY_ARRAY && (env->types[t.base].kind == TY_I8 || env->types[t.base].kind == TY_U8) && cur.kind() == TK_STR) {
+        if (t.kind == TY_ARRAY && cur.kind() == TK_STR && str_fits_elem(*env, t.base, cur)) {
             if (!zero_done) emit_zero_stack(base_rbp_off, t.size);
             uint32_t slen = 0;
             uint32_t roff = emit_string_to_rodata(cur, *env, slen);
@@ -7869,8 +7868,7 @@ struct FuncCompilerT {
             const uint8_t k0 = cur.kind();
             const bool lit = (k0 == TK_INT || k0 == TK_FLOAT || k0 == TK_CHAR || k0 == TK_STR ||
                               ((k0 == TK_MINUS || k0 == TK_PLUS) && (cur.kind(1) == TK_INT || cur.kind(1) == TK_FLOAT)));
-            const bool char_arr_str = (t.kind == TY_ARRAY && k0 == TK_STR &&
-                                       (env->types[t.base].kind == TY_I8 || env->types[t.base].kind == TY_U8));
+            const bool char_arr_str = (t.kind == TY_ARRAY && k0 == TK_STR && str_fits_elem(*env, t.base, cur));
             if (!char_arr_str && (t.kind == TY_ARRAY || lit)) {
                 auto next_elem = [&]() -> bool {
                     if (cur.kind() != TK_COMMA) return false;

@@ -694,6 +694,33 @@ static __device__ __noinline__ bool expr_range_mentions_object(TokCursor tc, TuE
 }
 
 // Resolve the type of a C expression inside typeof(expr) or sizeof(expr) / alignof(expr)
+// ---- wide string literals: L"..." has elements of type wchar_t, `int` (kernel code: -fshort-wchar, `unsigned short`) ----
+__device__ __forceinline__ uint32_t wide_elem_tid(const TuEnv& env) { return (env.compile_flags & CF_KERNEL_MODEL) ? (uint32_t)TID_U16 : (uint32_t)TID_I32; }
+// Next character of a literal at s[i], i moved on: one code point when `wide` (the source is UTF-8), else one byte.
+__device__ __noinline__ uint32_t str_next(const char* s, uint32_t& i, uint32_t end, bool wide) {
+    if (s[i] == '\\') { i++; return (uint32_t)decode_escape_char(s, i, end); }
+    uint32_t c = (unsigned char)s[i++];
+    if (wide && c >= 0xC0u) {
+        uint32_t more = (c >= 0xF0u) ? 3u : (c >= 0xE0u) ? 2u : 1u;
+        c &= (0x3Fu >> more);
+        while (more-- && i < end && ((unsigned char)s[i] & 0xC0u) == 0x80u) c = (c << 6) | ((unsigned char)s[i++] & 0x3Fu);
+    }
+    return c;
+}
+// The adjacent literals at cur are one, and wide if any of them is.
+__device__ __forceinline__ bool str_is_wide(const TokCursor& cur) {
+    for (uint32_t q = 0; cur.kind(q) == TK_STR; q++) if (__ldg(cur.ts->d_flags + cur.pos + q) & TF_WIDE) return true;
+    return false;
+}
+// Does the literal at token q initialise an array of these elements?
+__device__ __forceinline__ bool str_fits_elem(const TuEnv& env, uint32_t base, const TokCursor& cur, uint32_t q = 0) {
+    const uint8_t k = env.types[base].kind;
+    if (k == TY_I8 || k == TY_U8) return true;
+    if (!(k == TY_I32 || k == TY_U32 || k == TY_I16 || k == TY_U16) || cur.kind(q) != TK_STR) return false;
+    TokCursor c = cur; c.pos += q;
+    return str_is_wide(c) && env.types[base].size == env.types[wide_elem_tid(env)].size;
+}
+
 static __device__ __noinline__ uint32_t resolve_expr_type_id(
     TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, int depth)
 {
@@ -1021,20 +1048,15 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         if (tc.kind() == TK_FLOAT) { res_tid = (tc.tok_flags() & TF_FLOAT32) ? TID_F32 : (tc.tok_flags() & TF_LDOUBLE) ? TID_F80 : TID_F64; tc.pos++; break; }
         if (tc.kind() == TK_STR) {
             uint32_t sz = 1;
-            bool is_w = (tc.tok_flags() & TF_WIDE) != 0;
+            const bool is_w = str_is_wide(tc);
             while (tc.pos < end_p && tc.kind() == TK_STR) {
                 const char* s = tc.tok_str();
-                uint32_t l = tc.tok_len();
+                const uint32_t l = tc.tok_len(), e = (l > 0) ? (l - 1) : 0;
                 uint32_t i = (tc.tok_flags() & TF_WIDE) ? 2 : 1;
-                uint32_t e = (l > 0) ? (l - 1) : 0;
-                while (i < e) {
-                    if (s[i] == '\\') { i++; decode_escape_char(s, i, e); }
-                    else i++;
-                    sz++;
-                }
+                while (i < e) { str_next(s, i, e, is_w); sz++; }
                 tc.pos++;
             }
-            res_tid = tu_make_array(env, is_w ? TID_I32 : TID_I8, sz, true);
+            res_tid = tu_make_array(env, is_w ? wide_elem_tid(env) : (uint32_t)TID_I8, sz, true);
             break;
         }
         break;
@@ -1522,20 +1544,17 @@ struct ConstEval {
                     return is_al ? env.types[stid].align : env.types[stid].size;
                 }
             } else if (cur.kind() == TK_STR) {
-                // String literal sizeof = decoded length + 1
+                // String literal sizeof = (decoded length + 1) elements
                 uint32_t sz = 1;
+                const bool is_w = str_is_wide(cur);
                 while (cur.kind() == TK_STR) {
                     const char* s = cur.tok_str();
-                    uint32_t l = cur.tok_len();
+                    const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
                     uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-                    uint32_t end = (l > 0) ? (l - 1) : 0;
-                    while (i < end) {
-                        if (s[i] == '\\') { i++; decode_escape_char(s, i, end); }
-                        else i++;
-                        sz++;
-                    }
+                    while (i < end) { str_next(s, i, end, is_w); sz++; }
                     cur.pos++;
                 }
+                if (is_w) sz *= env.types[wide_elem_tid(env)].size;
                 return (int64_t)sz;
             } else {
                 cur.pos++;
@@ -4217,39 +4236,31 @@ struct GlobalInitVal {
     uint8_t  reloc_tkind;
 };
 
-__device__ inline uint32_t emit_string_to_rodata(TokCursor& cur, TuEnv& env, uint32_t& out_str_len) {
+// out_str_len: bytes with the terminator; out_tid, if asked for: the array type of the literal
+__device__ inline uint32_t emit_string_to_rodata(TokCursor& cur, TuEnv& env, uint32_t& out_str_len, uint32_t* out_tid = nullptr) {
     // Handles adjacent C99 string literal concatenation: "hello " "world"
-    uint32_t save = cur.pos;
-    uint32_t total = 0;
-    while (cur.kind() == TK_STR) {
-        const char* s = cur.tok_str();
-        uint32_t l = cur.tok_len();
-        uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-        uint32_t end = (l > 0) ? (l - 1) : 0;
-        while (i < end) {
-            if (s[i] == '\\') { i++; decode_escape_char(s, i, end); }
-            else i++;
-            total++;
+    const uint32_t save = cur.pos;
+    const bool wide = str_is_wide(cur);
+    const uint32_t etid = wide ? wide_elem_tid(env) : (uint32_t)TID_I8, esz = wide ? env.types[etid].size : 1u;
+    uint32_t total = 0, off = 0, w = 0;
+    for (uint32_t pass = 0; pass < 2u; pass++) {
+        cur.pos = save;
+        while (cur.kind() == TK_STR) {
+            const char* s = cur.tok_str();
+            const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
+            uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
+            while (i < end) {
+                const uint32_t ch = str_next(s, i, end, wide);
+                if (pass == 0u) { total++; continue; }
+                for (uint32_t b = 0; b < esz; b++, w++) if (off + w < env.rodata_cap) env.rodata[off + w] = (uint8_t)(ch >> (8u * b));
+            }
+            cur.pos++;
         }
-        cur.pos++;
+        if (pass == 0u) off = tu_alloc_rodata(env, (total + 1u) * esz, esz);
     }
-    uint32_t off = tu_alloc_rodata(env, total + 1, 1);
-    cur.pos = save;
-    uint32_t w = 0;
-    while (cur.kind() == TK_STR) {
-        const char* s = cur.tok_str();
-        uint32_t l = cur.tok_len();
-        uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-        uint32_t end = (l > 0) ? (l - 1) : 0;
-        while (i < end) {
-            int ch = (s[i] == '\\') ? (i++, decode_escape_char(s, i, end)) : (unsigned char)s[i++];
-            if (off + w < env.rodata_cap) env.rodata[off + w] = (uint8_t)ch;
-            w++;
-        }
-        cur.pos++;
-    }
-    if (off + w < env.rodata_cap) env.rodata[off + w] = 0;
-    out_str_len = total + 1;
+    for (uint32_t b = 0; b < esz; b++, w++) if (off + w < env.rodata_cap) env.rodata[off + w] = 0;
+    out_str_len = (total + 1u) * esz;
+    if (out_tid) *out_tid = tu_make_array(env, etid, total + 1u, true);
     return off;
 }
 
@@ -4821,7 +4832,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
     // cgfix: `char a[N] = { "abc" }` - a string literal in braces initialises the array like the bare
     // literal (C99 6.7.8p14). Step over the brace here and over `[,] }` after the literal.
     bool cg_brace_str = false;
-    if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) &&
+    if (t.kind == TY_ARRAY && str_fits_elem(env, t.base, cur, 1) &&
         cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
         uint32_t q = 1;
         while (cur.kind(q) == TK_STR) q++;
@@ -4830,20 +4841,20 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
     }
 
     // String literal initializing char[]
-    if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) && cur.kind() == TK_STR) {
+    if (t.kind == TY_ARRAY && cur.kind() == TK_STR && str_fits_elem(env, t.base, cur)) {
         uint32_t w = 0;
+        const bool wide = str_is_wide(cur);
+        const uint32_t esz = env.types[t.base].size;
         // A flexible array member (`char d[];` last in a struct) has size 0: its bytes are the ones
         // struct_flex_extra_bytes() added to the variable for this very string.
-        const uint32_t lim = (!t.is_complete && t.array_len == 0 && t.size == 0) ? count_init_array_len(cur, env) : t.size;
+        const uint32_t lim = (!t.is_complete && t.array_len == 0 && t.size == 0) ? count_init_array_len(cur, env) * esz : t.size;
         while (cur.kind() == TK_STR) {
             const char* s = cur.tok_str();
-            uint32_t l = cur.tok_len();
+            const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
             uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-            uint32_t end = (l > 0) ? (l - 1) : 0;
             while (i < end) {
-                int ch = (s[i] == '\\') ? (i++, decode_escape_char(s, i, end)) : (unsigned char)s[i++];
-                if (w < lim && data_off + w < env.data_cap) env.data[data_off + w] = (uint8_t)ch;
-                w++;
+                const uint32_t ch = str_next(s, i, end, wide);
+                for (uint32_t b = 0; b < esz; b++, w++) if (w < lim && data_off + w < env.data_cap) env.data[data_off + w] = (uint8_t)(ch >> (8u * b));
             }
             cur.pos++;
         }
@@ -5229,7 +5240,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
 __device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint32_t cg_elem_tid) {
     // cgfix: `char s[] = { "abc" }` has the length of the string when the element type (given by the
     // callers that know it) is a character type; for `char *s[] = { "abc" }` it is one element.
-    if (cg_elem_tid < env.max_types && (env.types[cg_elem_tid].kind == TY_I8 || env.types[cg_elem_tid].kind == TY_U8) &&
+    if (cg_elem_tid < env.max_types && str_fits_elem(env, cg_elem_tid, cur, 1) &&
         cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
         uint32_t q = 1;
         while (cur.kind(q) == TK_STR) q++;
@@ -5238,16 +5249,12 @@ __device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint3
     }
     if (cur.kind() == TK_STR) {
         uint32_t len = 1;
+        const bool wide = str_is_wide(cur);
         while (cur.kind() == TK_STR) {
             const char* s = cur.tok_str();
-            uint32_t l = cur.tok_len();
+            const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
             uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-            uint32_t end = (l > 0) ? (l - 1) : 0;
-            while (i < end) {
-                if (s[i] == '\\') { i++; decode_escape_char(s, i, end); }
-                else i++;
-                len++;
-            }
+            while (i < end) { str_next(s, i, end, wide); len++; }
             cur.pos++;
         }
         return len;

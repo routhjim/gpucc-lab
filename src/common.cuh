@@ -499,6 +499,20 @@ __host__ __device__ __forceinline__ int decode_escape_char(const char* s, uint32
             return (unsigned char)c;
     }
 }
+// Value of a character constant in a preprocessor condition, s[p] behind the opening quote; p moves behind the closing one.
+// (Plain `char` counts as signed here, also with -funsigned-char.)
+__host__ __device__ inline int64_t pp_char_const(const char* s, uint32_t& p, uint32_t n, bool wide) {
+    uint64_t v = 0; uint32_t cnt = 0;
+    while (p < n && s[p] != '\'') {
+        int c;
+        if (s[p] == '\\') { p++; c = decode_escape_char(s, p, n); } else c = (unsigned char)s[p++];
+        v = wide ? (uint64_t)(int64_t)c : (v << 8) | (uint64_t)(c & 0xFF);
+        cnt++;
+    }
+    if (p < n) p++;
+    if (wide) return (int64_t)v;
+    return cnt == 1u ? (int64_t)(int8_t)v : (int64_t)(int32_t)v;
+}
 
 // ============================================================
 // Token Kinds (C99 + essential glibc/GNU compatibility tokens)
