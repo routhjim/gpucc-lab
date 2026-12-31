@@ -151,8 +151,10 @@ Which loads and stores take part:
   value in any other way). Such a slot needs no facts: nothing but its own loads and stores can
   reach it, and calls cannot change it.
 
-A location is filed under the register its base register is a copy of (`mov t,p; load [t+8]` and
-`load [p+8]` are the same location). What ends an entry:
+A location is filed under the register its base register is a known distance from (`mov t,p;
+add t,8; load [t]` and `load [p+8]` are the same location): the stage keeps that relation itself for
+copies, `add` / `sub` of a constant and `lea`, because it runs in front of the value pass that would
+fold such addresses. What ends an entry:
 
 - a store that may overlap it: through the same base by the byte ranges, otherwise by
   `irf_may_alias()`; a store of class 0 overlaps everything not known to be disjoint by address;
@@ -170,13 +172,18 @@ A location is filed under the register its base register is a copy of (`mov t,p;
 A store is only removed if, since it, there was no load that may overlap, no call, no jump and no
 jump target.
 
-The stage runs once per function, after the frame-slot stage and the value pass behind it (which
-puts addresses into the `[register + displacement]` form the table compares), at the top of a round
-where the liveness is exact. A function that is finished before that gets the extra round only if
-a dry run finds a repeated location. Each lane scans its chunk and then, as the push / pop pass
-does, a range shifted by half a chunk, so that a chunk boundary inside a loop body does not cut
-every iteration's knowledge in two; the second scan parks nothing in a register the first one
-touched, because the liveness it reads predates the first.
+The stage runs once per function, at the top of the first round that starts with the frame-slot
+stage done. That round's liveness is exact, which the choice of a register to park in needs, and its
+value pass and dead code removal - due anyway after the frame-slot stage - take what the stage turns
+into register copies. So the stage costs its own scan and no round of the driver (an earlier version
+that ran behind the value pass cost one or two liveness runs on every function it changed: +47 ms
+on the SQLite compile instead of +10). Every live range it lengthens it enters in the liveness array,
+which therefore still covers the code for the passes that follow in the same round.
+
+Each lane scans its chunk and then, as the push / pop pass does, a range shifted by half a chunk, so
+that a chunk boundary inside a loop body does not cut every iteration's knowledge in two (zlib: all
+of its gain). `GPUCC_OPT2B` bit 26 restricts the stage to code inside loops (by the facts); that is
+off by default, it saves 1 ms on SQLite and loses the gain on Lua.
 
 Access facts end where ops start to move: before loop inversion and the loop stage the driver
 clears the access part of every word (loop depth and cold bit stay, they describe the place).
@@ -213,7 +220,8 @@ readers.
 `GPUCC_OPT2B` (see [daemon.md](daemon.md)): bit 16 the optimizer reads the array; 17 remembered
 memory; 18 parking; 19 dead stores; 20 entries live across jump targets; 21 rule R3 (off by
 default); 22 frame slots; 23 the shifted second scan; 24 loop depth from the facts for the
-frame-slot priorities (off by default); 25 cold accesses count nothing there.
+frame-slot priorities (off by default); 25 cold accesses count nothing there; 26 remembered memory
+only inside loops (off by default).
 
 ## Tests
 

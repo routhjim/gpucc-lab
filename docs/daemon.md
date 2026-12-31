@@ -102,7 +102,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
 | 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
 
-`GPUCC_OPT2B` (default `0x0EDFFFFF`: all of them but bits 21 and 24; bits 5-15 are free for others, 16 and up belong to [facts.md](facts.md)):
+`GPUCC_OPT2B` (default `0x0ADFFFFF`: all of them but bits 21, 24 and 26; bits 5-15 are free for others, 16 and up belong to [facts.md](facts.md)):
 
 | Bit | Value | Pass |
 |---|---|---|
@@ -121,3 +121,4 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 23 | `0x800000` | … a second pass with the chunk boundaries shifted by half a chunk |
 | 24 | `0x1000000` | frame-slot priorities: loop depth from the facts (the source's loops) instead of from backward jumps. **Off by default** |
 | 25 | `0x2000000` | frame-slot priorities: an access on a path the source marks cold counts nothing |
+| 26 | `0x4000000` | remembered memory only for code inside loops (by the facts). **Off by default**: the stage looks at all code |
