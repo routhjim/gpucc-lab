@@ -186,13 +186,13 @@ static bool offload_on(const CliOpts& opt) {
     return opt.gpu_offload < 0 ? !opt.opt_level0 : opt.gpu_offload != 0;
 }
 // Does an object or archive on the link line contain a nest that can use the GPU? Such objects define
-// the weak symbol gpucc_rt_mm_p (gpu_offload_rewrite.hpp); a look for the name is enough, since the
+// the weak symbol gpucc_rt_mm_p or gpucc_rt_region_p (gpu_offload_rewrite.hpp, gpu_nest_rewrite.hpp); a look for the name is enough, since the
 // answer only decides whether the run-time library is linked in.
 static bool has_offload_nest(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
     const std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return memmem(data.data(), data.size(), "gpucc_rt_mm_p", 14) != nullptr;
+    return memmem(data.data(), data.size(), "gpucc_rt_mm_p", 14) || memmem(data.data(), data.size(), "gpucc_rt_region_p", 18);
 }
 
 // Where libgpucc_idle.a lives: GPUCC_IDLE_LIBDIR, else the directory of this executable (runtime/build.sh).
@@ -226,7 +226,7 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
-        "  -fno-gpu-offload       Do not let matrix-multiply loop nests use the GPU at run time (docs/gpu-offload.md;\n"
+        "  -fno-gpu-offload       Do not let matrix multiplies and time-stepped loop nests use the GPU (docs/gpu-offload.md;\n"
         "                         on by default except at -O0 and in kernel mode; -fgpu-offload-report lists the nests)\n"
         "  -fidle-cores           Calls that write no memory may run at the same time on idle cores\n"
         "                         (docs/idle-cores.md); -fidle-cores-report lists what was taken and why not\n"
