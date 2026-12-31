@@ -2,6 +2,7 @@
 #include "host_vfs.hpp"
 #include "prof.hpp"
 #include "gpu_vec_ops.hpp"   // --print-vec-insns
+#include "target_desc.hpp"
 
 // Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
 #ifdef GPUCC_WARP_DBG
@@ -108,6 +109,12 @@ struct CliOpts {
     bool show_help = false;
     bool prof_instrument = false;   // -fprofile: plant counters (docs/profile.md)
     std::string prof_use;           // -fprofile-use=<file>
+    // CPU the output is tuned for (src/target_desc.hpp). This lab build defaults to znver4: output may
+    // use Zen 4 instruction sets. --target=generic, -march=x86-64 or GPUCC_TARGET=generic for portable output.
+    // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
+    TargetDesc target = target_preset_znver4();
+    bool print_target = false;
+    std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
     // GPUCC_INLINE_MAX_TOKS (largest callee body, tokens), GPUCC_INLINE_COLD_TOKS (largest body inlined outside
@@ -226,6 +233,27 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         if (a == "--print-prof-rt") { printf("%s\n", resolve_prof_rt().c_str()); exit(0); }
         if (a == "-fprofile") { opt.prof_instrument = true; continue; }
         if (a.rfind("-fprofile-use=", 0) == 0) { opt.prof_use = a.substr(14); continue; }
+        if (a == "--print-target") { opt.print_target = true; continue; }
+        if (a.rfind("--target=", 0) == 0) {   // our own syntax, strict: preset and/or field=value list
+            if (!target_parse(opt.target, a.substr(9), opt.target_err)) return false;
+            continue;
+        }
+        if (a.rfind("-march=", 0) == 0 || a.rfind("-mtune=", 0) == 0) {
+            // gcc spellings. -march=znver4|native: instruction sets and tuning. -mtune=: tuning only,
+            // the instruction sets stay as they were. CPU names we have no table for are ignored.
+            const std::string cpu = a.substr(7);
+            if (cpu == "znver4" || cpu == "native" || cpu == "x86-64" || cpu == "generic") {
+                const TargetDesc old = opt.target; std::string e;
+                target_parse(opt.target, cpu, e);
+                if (a[2] == 't') {
+#define X(n) opt.target.n = old.n;
+                    X(bmi1) X(bmi2) X(lzcnt) X(popcnt) X(movbe) X(adx) X(avx2) X(fma) X(avx512) X(sha) X(vaes) X(gfni)
+                    X(vec_regs) X(mask_regs) X(vector_bits)
+#undef X
+                }
+            }
+            continue;
+        }
         if (a == "--client" || a == "--daemon" || a == "--daemon-stop") continue;
         if (a == "--daemon-sock" && i + 1 < argc) { i++; continue; }
         if (a == "-c") { opt.compile_only = true; }
@@ -1541,10 +1569,16 @@ int main(int argc, char** argv) {
     setenv("CUDA_MODULE_LOADING", "LAZY", 0);
 
     CliOpts opt;
+    if (const char* te = getenv("GPUCC_TARGET")) {
+        if (!target_parse(opt.target, te, opt.target_err)) { fprintf(stderr, "gpucc: GPUCC_TARGET: %s\n", opt.target_err.c_str()); return 1; }
+    }
     if (!parse_cli_opts(argc, argv, opt)) {
+        if (!opt.target_err.empty()) { fprintf(stderr, "gpucc: --target: %s\n", opt.target_err.c_str()); return 1; }
+        if (opt.print_target) { target_print(opt.target, stdout); return 0; }
         print_usage(opt.show_help ? stdout : stderr);
         return opt.show_help ? 0 : 1;
     }
+    if (opt.print_target) { target_print(opt.target, stdout); return 0; }
 
     return run_compile_and_link(opt, nullptr);
 }
