@@ -1171,6 +1171,14 @@ struct FuncCompilerT {
         return is_type_start(tc, *env, &ltc);
     }
 
+    // v, the value of the arm that the `?:` [s, e) selects, in the type of the whole (only a negative int changes: `1 ? -1 : 0u`)
+    __device__ __forceinline__ int64_t arm_value(uint32_t s, uint32_t e, int64_t v) { return (v < 0) ? arm_value_neg(s, e, v) : v; }
+    __device__ __noinline__ int64_t arm_value_neg(uint32_t s, uint32_t e, int64_t v) {
+        LocalTypedefTable lt = get_ltabs();
+        TokCursor r{cur.ts, s, e, cur.dscr};
+        const uint32_t t = resolve_expr_type_id(r, *env, &lt, 0);
+        return (t != UINT32_MAX && t < env->max_types && env->types[t].size == 4u && env->types[t].is_unsigned) ? (int64_t)(uint32_t)v : v;
+    }
     __device__ __noinline__ bool is_range_pure_const(uint32_t s, uint32_t e, int64_t& out_val, int pdep = 0) {
         ConstProfGuard _pg(prof);
         if (pdep > 48 || s >= e || e - s > 16384) return false;
@@ -1298,7 +1306,7 @@ struct FuncCompilerT {
                 if (fr == 0) return memo_store(false, 0, 0);
                 if (fr < 0 && !is_range_pure_const(ts, tq, cv, pdep + 1)) return memo_store(false, 0, 0);
                 if (cv != 0) {
-                    if (tq + 1 == tc) { out_val = cv; return memo_store(true, out_val, 0); }
+                    if (tq + 1 == tc) { out_val = arm_value(s, e, cv); return memo_store(true, out_val, 0); }
                     ts = tq + 1; te = tc;
                 } else {
                     ts = tc + 1;
@@ -1321,9 +1329,10 @@ struct FuncCompilerT {
                 }
                 if (tq == UINT32_MAX || tc == UINT32_MAX) {
                     int fr2 = try_eval_fast_const(ts, te, out_val);
-                    if (fr2 == 1) return memo_store(true, out_val, 0);
+                    if (fr2 == 1) { out_val = arm_value(s, e, out_val); return memo_store(true, out_val, 0); }
                     if (fr2 == 0) return memo_store(false, 0, 0);
                     bool ok = is_range_pure_const(ts, te, out_val, pdep + 1);
+                    if (ok) out_val = arm_value(s, e, out_val);
                     return memo_store(ok, out_val, 0);
                 }
             }
@@ -1665,16 +1674,18 @@ struct FuncCompilerT {
             int64_t cv = 0; bool cse = false;
             if (is_range_const_bool(s, qpos, cv, bdep + 1, out_has_se ? &cse : nullptr)) {
                 if (cv != 0) {
-                    if (qpos + 1 == cpos) { if (out_has_se && cse) *out_has_se = true; out_val = 1; return memo_bstore(true, 1, cse, false); }
+                    if (qpos + 1 == cpos) { if (out_has_se && cse) *out_has_se = true; out_val = arm_value(s, e, cv); return memo_bstore(true, out_val, cse, false); }
                     bool tse = false;
                     if (is_range_const_bool(qpos + 1, cpos, out_val, bdep + 1, out_has_se ? &tse : nullptr)) {
                         if (out_has_se && (cse || tse)) *out_has_se = true;
+                        out_val = arm_value(s, e, out_val);
                         return memo_bstore(true, out_val, cse || tse, false);
                     }
                 } else {
                     bool fse = false;
                     if (is_range_const_bool(cpos + 1, e, out_val, bdep + 1, out_has_se ? &fse : nullptr)) {
                         if (out_has_se && (cse || fse)) *out_has_se = true;
+                        out_val = arm_value(s, e, out_val);
                         return memo_bstore(true, out_val, cse || fse, false);
                     }
                 }

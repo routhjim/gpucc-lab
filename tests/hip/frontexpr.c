@@ -42,7 +42,9 @@ NI static void types(int x, u32 u, long l, char c, char* s) {
     if ((0 | (-255L) <= (1u)) ? 1 : 0) T(1); else T(2); if (-1 < 1u) T(3); else T(4); if (-1L < 1u) T(5); else T(6); if ((~0u >> 1) == 0x7fffffff) T(7); else T(8); if (0u - 1 > 0) T(9); if (-1 / 2u > 5) T(10); if ((1 << 31) < 0) T(11); if (0xffffffff + 1 == 0) T(12); if (4294967295 + 1 == 0) T(13); if (~0ul >> 63 == 1) T(14); if ((2147483647 + 1u) / 2 == 1073741824) T(15);
     switch (-1 / 2u > 5) { case 1: T(16); break; default: T(17); } T(((0) ? (l) || 1 >> 22 : (-185)) / ((1 ? -1 : 0u) & 63)); const int k = -3; const u32 m = 2; if (k / m > 5) T(18); if (k < 0 && k + m > 0) T(19); if (k * 1L < m) T(20);
 }
-int main(int argc, char** argv) {
+static u64 id(u64 x) { return x; } static long idl(long x) { return x * 2; }
+NI static void args(void) { T(id(1 ? -1 : 0u)); T(id(0 ? 0u : -1)); T(idl(1 ? -7 : 1u)); T(id(5 ?: 3)); T(idl(-5 ?: 3u)); T((1 ? 1 | (-1) : 1 ? 1 : (sizeof(struct A)) % 1) % 2); T((0 ? (sizeof(struct A)) : (8u)) * (-1)); T(TY((sizeof(int)))); T(TY(((char)1))); T(TY((1L))); long z = 1 ? -1 : 0u; T(z); if ((1 ? -1 : 0u) > 5) T(1); switch (1 ? -1 : 0u) { case 4294967295: T(2); break; default: T(3); } }
+int main(int argc, char** argv) { args();
     types(-4, 7, 9, 'x', "hello");
     struct BF q = { 3, -5, 8000, 30, 1000000, -500000, 3 }; bits(&q, argc); logic(argc); logic(0);
     char* v[4]; struct A a[5]; int ia[40]; memset(a, 0, sizeof a);

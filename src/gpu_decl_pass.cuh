@@ -825,8 +825,13 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
             if (low == 99) break;
             if (low == 1 || low == 2 || low == 6 || low == 7) return TID_I32;
         }
-        // no binary operator: a sign, `~` or `!` in front
+        // no binary operator: a parenthesized expression, sizeof, or a sign, `~` or `!` in front
         const uint8_t k0 = tc.kind();
+        if (tc.pos < end_p && (k0 == TK_SIZEOF || k0 == TK_ALIGNOF || k0 == TK_BUILTIN_OFFSETOF)) return TID_U64;
+        if (k0 == TK_LPAREN && tc.ts->d_match && __ldg(tc.ts->d_match + tc.pos) == end_p - 1u && tc.kind(1) != TK_LBRACE) {
+            TokCursor in{tc.ts, tc.pos + 1u, end_p - 1u, tc.dscr};
+            if (!is_type_start(in, env, ltabs)) return resolve_expr_type_id(in, env, ltabs, depth + 1);
+        }
         if (tc.pos < end_p && (k0 == TK_BANG || k0 == TK_MINUS || k0 == TK_PLUS || k0 == TK_TILDE)) {
             if (k0 == TK_BANG) return TID_I32;
             TokCursor rest{tc.ts, tc.pos + 1u, end_p, tc.dscr};
