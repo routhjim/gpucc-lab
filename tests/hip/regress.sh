@@ -165,6 +165,20 @@ for t in tests/hip/rmw.c $W/rmw_as.c $W/rmw_enc.c; do
     && ! objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(vol|used|other|rsub)>:/,/ret/' | grep -qE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(' && ok "read-modify-write [$(basename $t)]" || bad "read-modify-write [$(basename $t)]"
 done
 
+# Functions with external linkage inlined, recursive functions copied into themselves, short loops written out, early exits
+# (tests/hip/callexit.c): each switched off, no optimizer, and in the object: the early exits come first, the short loops
+# have no backward jump and their look-alikes keep it, -fPIC and weak functions stay calls.
+gcc -O1 -w -ffp-contract=off tests/hip/callexit.c -lm -o $W/callexit.gcc
+for v in GPUCC_FE_OFF=0 GPUCC_FE_OFF=1 GPUCC_FE_OFF=2 GPUCC_FE_OFF=4 GPUCC_EARLY_EXIT=0 GPUCC_INLINE_SMALL=0 GPUCC_OPT2=0 GPUCC_XSLOT=0; do
+  rm -f $W/callexit.v; env $v $R 60 $G tests/hip/callexit.c -lm -o $W/callexit.v >/dev/null 2>&1
+  [ -x $W/callexit.v ] && [ "$($W/callexit.gcc)" = "$(timeout 20 $W/callexit.v)" ] && ok "callexit [$v]" || bad "callexit [$v]"
+done
+$R 60 $G -c tests/hip/callexit.c -o $W/ce.o >/dev/null 2>&1; $R 60 $G -fPIC -c tests/hip/callexit.c -o $W/cep.o >/dev/null 2>&1
+ce_fn() { objdump -dr --no-show-raw-insn $1 | awk "/<$2>:/,/^\$/"; }
+ce_back() { ce_fn $W/ce.o $1 | awk '$2 ~ /^j/ { split($1, a, ":"); if (("0000000" $3) <= ("0000000" a[1]) && length($3) <= length(a[1])) n++ } END { print n + 0 }'; }
+for f in ex_null ex_void ex_param ex_fp ex_mem ex_flags2 sum walk; do ce_fn $W/ce.o $f | sed -n '2,7p' | grep -n -m1 -oE 'ret|push' | sed 's/.*://'; done | xargs | grep -qx 'ret ret ret ret ret ret ret ret' && ok "early exits in front of the prologue" || bad "early exits in front of the prologue"
+[ "$(for f in norm with_break with_cont with_ret idx2 unit; do ce_back $f; done | xargs)" = "0 0 0 0 0 0" ] && [ "$(for f in body_changes by_ptr is_vol nine; do [ $(ce_back $f) -gt 0 ] && echo y; done | xargs)" = "y y y y" ] && ok "short loops written out" || bad "short loops written out"
+[ "$(ce_fn $W/ce.o callee_loop | grep -c 'ext_add-')" = 0 ] && [ "$(ce_fn $W/cep.o callee_loop | grep -c 'ext_add-')" -gt 0 ] && ce_fn $W/ce.o main | grep -q 'weak_f-' && ok "external functions: inlined, not with -fPIC, not weak" || bad "external functions: inlined, not with -fPIC, not weak"
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
 # long functions' path and without vector code; stores to a volatile double / float all stay; and random
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.

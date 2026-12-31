@@ -131,6 +131,7 @@ struct CliOpts {
     // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
     TargetDesc target = target_preset_znver4();
     bool print_target = false;
+    uint8_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
     std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
@@ -287,6 +288,8 @@ static void cli_target_finish(CliOpts& opt) {
         | inl_tune_bits(t.inline_max_toks, 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits(t.inline_budget, 256u, CF_INL_BUDGET_SHIFT);
     gpucc_target() = t;
     gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
+    if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint8_t)strtoul(e, nullptr, 0);
+    gpucc_target_cfg_ref().fe_off = opt.fe_off;
 }
 
 static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
@@ -337,6 +340,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a.rfind("-D", 0) == 0) { opt.defines.push_back(a.substr(2)); }
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
         else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
+        else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE; }
+        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~FE_NO_EXTERN_INLINE; }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
         else if (a == "-fcommon") { opt.fcommon = true; }
@@ -728,6 +733,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.reserve(1024);
         env_key.append(cwd); env_key.push_back('\0');
         env_key.append(std::to_string(opt.compile_flags)); env_key.push_back('\0');
+        env_key.append(std::to_string(opt.fe_off)); env_key.push_back('\0');
         env_key.append(std::to_string(target_hash(opt.target))); env_key.push_back('\0');
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
@@ -1455,7 +1461,7 @@ static const std::vector<const char*>& daemon_env_keys() {
         std::vector<const char*> k = {
             "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
             "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS",
-            "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
+            "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_FE_OFF", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
             "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
         };
         size_t n = 0; const char* const* t = target_env_names(n);

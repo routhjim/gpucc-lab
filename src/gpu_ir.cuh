@@ -676,8 +676,8 @@ struct X64IrRec {
     __device__ __forceinline__ void bsf32_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSF32, d, s, 0, 1u); }
     __device__ __forceinline__ void bsf64_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSF64, d, s, 0, 1u); }
 
-    __device__ __forceinline__ void movsd_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVSD_RR, d, s); }
-    __device__ __forceinline__ void movss_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVSS_RR, d, s); }
+    __device__ __forceinline__ void movsd_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVAPS_XX, d, s); }   // (only the scalar is ever read; `movsd` would wait for the old d)
+    __device__ __forceinline__ void movss_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVAPS_XX, d, s); }
     __device__ __forceinline__ void movsd_xm(uint8_t d, uint8_t b, int32_t disp) { emit_ir(IR_MOVSD_XM, d, b, (uint64_t)(int64_t)disp); }
     __device__ __forceinline__ void movsd_mx(uint8_t b, int32_t disp, uint8_t s) { emit_ir(IR_MOVSD_MX, b, s, (uint64_t)(int64_t)disp); }
     __device__ __forceinline__ void movss_xm(uint8_t d, uint8_t b, int32_t disp) { emit_ir(IR_MOVSS_XM, d, b, (uint64_t)(int64_t)disp); }

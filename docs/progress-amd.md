@@ -348,3 +348,33 @@ the parts of the frame no access names.
 
 Left: a hot loop that touches a slot once keeps it in memory in the whole loop; `FSE_initCState2` is not inlined, so the three
 `FSE_CState_t` of the encoder really escape; functions of 6000 IR ops or more (`sqlite3VdbeExec`) are not split.
+
+### 2026-12-31: calls, recursion and floating-point code outside array loops (branch fpcode)
+
+Olden power, bh and treeadd. What the extra instructions were:
+
+| cause | programs | fix |
+|---|---|---|
+| loops of 2 or 3 iterations over small local arrays: counter, guard and branch every time, and an indexed array cannot live in registers | power, bh | written out by the code generator (`try_unroll_for`, [inlining.md](inlining.md)) |
+| a recursive function runs one level per call | treeadd, bisort, health | copies of the function inside itself (`inl5_self_levels`) |
+| `if (p == NULL) return 0;` behind a full prologue | treeadd | early exits in front of the prologue (`src/gpu_ir_exit.cuh`) |
+| only `static` functions were inlined | power | external ones too, except weak ones and with `-fPIC` |
+| `1 / (1 + x)`: the integer constant converted at run time; copies made with `movsd r,r`, which waits for the old target | power | constant folded in the value pass; `movaps` |
+
+Billions of user-mode cycles (middle of 3 runs, busy machine; before and after not in the same minute):
+
+| program | gcc -O3 | before | after | before / gcc | after / gcc | instructions after / gcc |
+|---|---:|---:|---:|---:|---:|---:|
+| power | 1.65-1.67 | 3.94 | 2.43 | 2.38 | 1.46 | 2.67 |
+| bh | 4.43-4.66 | 8.56 | 8.11 | 1.93 | 1.74 | 2.01 |
+| treeadd | 8.88-9.40 | 20.57 | 11.91 | 2.32 | 1.27 | 0.98 |
+
+Not better: heartwall (3 frames) takes 12% fewer instructions and 5 to 8% more cycles; not explained (not the loop alignment).
+sqlite3.c: `.text` +9%, compile time unchanged within the noise.
+
+Left: struct copies of a parameter passed by value (bh: the frame-slot stage's field work); values that live across the `sqrt` errno
+call stay in memory although the call is almost never made; address of a local array handed to an inlined function stays a pointer;
+pairs of divisions that gcc does in one `divpd`; `fabs` through a general register.
+
+Found on the way, older than this branch: decimal floating-point literals are not always rounded correctly (`1e300`, `1e23`, `1e50` are one unit off,
+`2.2250738585072014e-308` becomes 0).
