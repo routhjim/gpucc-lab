@@ -102,6 +102,7 @@ struct CliOpts {
     static constexpr bool VECTORIZE_DEFAULT = false;
     bool vectorize = getenv("GPUCC_VECTORIZE") ? getenv("GPUCC_VECTORIZE")[0] == '1' : VECTORIZE_DEFAULT;
     bool vectorize_report = false;                                                               // -fvectorize-report
+    bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
@@ -259,6 +260,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
         else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
+        else if (a == "-fno-strict-aliasing") { opt.strict_aliasing = false; }
+        else if (a == "-fstrict-aliasing") { opt.strict_aliasing = true; }
         else if (a == "-fvectorize" || a == "-ftree-vectorize") { opt.vectorize = true; }
         else if (a == "-fvectorize-report") { opt.vectorize = true; opt.vectorize_report = true; }
         else if (a == "-fno-vectorize" || a == "-fno-tree-vectorize") { opt.vectorize = false; }
@@ -898,6 +901,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
         }
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
+        gpucc_fx_strict(opt.strict_aliasing);
         gpu_frontend_set_vectorize((opt.vectorize && opt.vector_isa_avx2 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0)) : 0);

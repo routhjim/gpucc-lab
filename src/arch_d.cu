@@ -929,6 +929,89 @@ __global__ void k_clear_sym_hash_ro(TuEnv* __restrict__ d_envs, uint32_t num_tus
 }
 
 // ============================================================
+// F: `volatile` (docs/facts.md). The type system drops the qualifier, so the facts about loads and
+// stores go by names and places. One thread per token; a token is a "place" when it is
+//   mode 0: the keyword, or __auto_type (which copies the qualifiers of its initialiser's type);
+//   mode 1: an identifier that is a volatile type name (FXV_TYPE) used as one - followed by an
+//           identifier, `*` or a qualifier - or a typeof whose operand names something volatile.
+// Every place marks its block of 8 tokens: a function compiled from tokens of a marked block gets no
+// access facts at all. That covers locals, casts and whatever else a body does with the keyword.
+// A place outside all braces and parentheses declares names up to the end of its declaration:
+// they become volatile variables and members, and type names if the declaration is a typedef. In a
+// parameter list outside all braces it marks the block of the function body that follows, if one
+// does. Inside braces (a struct body; or a function body, where the mark already says everything)
+// the names up to the `;` become volatile members.
+// The host runs mode 1 twice (typedefs of typedefs).
+// ============================================================
+__device__ __forceinline__ void fxv_set(uint32_t* b, uint64_t h, uint32_t kind) {
+    const uint64_t m = fxv_mix(h, kind);
+    const uint32_t b1 = (uint32_t)(m >> 48), b2 = (uint32_t)(m >> 28) & 0xFFFFu;
+    atomicOr(b + (b1 >> 5), 1u << (b1 & 31u));
+    atomicOr(b + (b2 >> 5), 1u << (b2 & 31u));
+}
+__global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d_fxv, uint32_t* __restrict__ d_map, uint32_t mode) {
+    const uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= n) return;
+    const uint8_t k0 = ts.d_kind[p];
+    if (mode == 0u) {
+        if (k0 != TK_VOLATILE && k0 != TK_AUTO_TYPE) return;
+    } else if (k0 == TK_IDENT) {
+        if (p + 1u >= n || !fxv_has(d_fxv, ts.d_val[p], FXV_TYPE)) return;
+        const uint8_t k1 = ts.d_kind[p + 1u];
+        if (k1 != TK_IDENT && k1 != TK_STAR && k1 != TK_CONST && k1 != TK_RESTRICT && k1 != TK_VOLATILE) return;
+    } else if (k0 == TK_TYPEOF) {
+        bool hit = false; int d = 0;
+        for (uint32_t q = p + 1u; q < n && q < p + 256u; q++) {
+            const uint8_t k = ts.d_kind[q];
+            if (k == TK_LPAREN) d++;
+            else if (k == TK_RPAREN) { if (--d <= 0) break; }
+            else if (k == TK_IDENT && (fxv_has(d_fxv, ts.d_val[q], FXV_VAR) || fxv_has(d_fxv, ts.d_val[q], FXV_MEMBER) ||
+                                       fxv_has(d_fxv, ts.d_val[q], FXV_TYPE))) { hit = true; break; }
+            else if (k == TK_EOF) break;
+        }
+        if (!hit) return;
+    } else return;
+    atomicAdd(d_fxv + FXV_COUNT, 1u);
+    atomicOr(d_map + (p >> (FXV_BLK_SHIFT + 5u)), 1u << ((p >> FXV_BLK_SHIFT) & 31u));
+    if (k0 == TK_AUTO_TYPE) return;
+    // where is it? (no depth array: assume both a struct body and file scope)
+    const bool in_braces = (ts.d_depth == nullptr) || ts.d_depth[p] > 0;
+    bool in_parens = false, is_typedef = false;
+    if (!in_braces || ts.d_depth == nullptr) {
+        int pd = 0;
+        for (uint32_t q = p; q-- > 0u && p - q < 4096u;) {
+            const uint8_t k = ts.d_kind[q];
+            if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF) break;
+            if (k == TK_RPAREN) pd++;
+            else if (k == TK_LPAREN) { if (pd == 0) in_parens = true; else pd--; }
+            else if (k == TK_TYPEDEF) is_typedef = true;
+        }
+    }
+    int depth = 0;
+    for (uint32_t q = p + 1u; q < n; q++) {
+        const uint8_t k = ts.d_kind[q];
+        if (k == TK_EOF) break;
+        if (k == TK_SEMI) { if (depth <= 0) break; }
+        else if (k == TK_LBRACE) {
+            // the body of a function whose declarator the place is in: no facts for it
+            if (depth <= 0 && ts.d_kind[q - 1u] == TK_RPAREN) { atomicOr(d_map + (q >> (FXV_BLK_SHIFT + 5u)), 1u << ((q >> FXV_BLK_SHIFT) & 31u)); break; }
+            depth++;
+        }
+        else if (k == TK_LPAREN || k == TK_LBRACK) depth++;
+        else if (k == TK_RPAREN || k == TK_RBRACK) depth--;
+        else if (k == TK_RBRACE) { if (depth <= 0) break; depth--; }
+        else if (k == TK_IDENT) {
+            if (in_braces) fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
+            if ((!in_braces || ts.d_depth == nullptr) && !in_parens) {
+                fxv_set(d_fxv, ts.d_val[q], FXV_VAR);
+                fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
+                if (is_typedef) fxv_set(d_fxv, ts.d_val[q], FXV_TYPE);
+            }
+        }
+    }
+}
+
+// ============================================================
 // 3-Stage Zero-Stack-Overhead Post-BFS Inline Classifier (ONLY on ~55K live funcs!)
 // ============================================================
 // Conservative zero-stack O(N) pre-filter for check_const_p_range(s, e):
@@ -3525,7 +3608,8 @@ __global__ void k_par_stitch(
     uint32_t n_par_funcs,
     const ParChunkResult* __restrict__ d_par_chunks,
     uint32_t* __restrict__ d_fallback_jids,
-    uint32_t* __restrict__ d_fallback_cnt)
+    uint32_t* __restrict__ d_fallback_cnt,
+    uint32_t* __restrict__ d_ir_facts = nullptr)   // F: one word per op of the IR arena, or null
 {
     uint32_t pfid = blockIdx.x;
     if (pfid >= n_par_funcs) return;
@@ -3653,6 +3737,11 @@ __global__ void k_par_stitch(
 
     const IrOp* skel_ops = d_ir_arena + pd.skel_ir_off;
     IrOp* dst = d_ir_arena + s_final_ir_off;
+    // F: the fact words travel with the ops; what thread 0 writes below (the dispatch) has none
+    const uint32_t* fx_skel = d_ir_facts ? d_ir_facts + pd.skel_ir_off : nullptr;
+    uint32_t* fx_dst = d_ir_facts ? d_ir_facts + s_final_ir_off : nullptr;
+    if (fx_dst && s_j_after_body != UINT32_MAX)
+        for (uint32_t i = s_j_after_body + tid; i < s_suffix_base; i += blockDim.x) fx_dst[i] = 0u;
 
     // 1. Copy PREFIX [0 .. hole_ir_pos) with suffix branch shifting
     for (uint32_t i = tid; i < pd.hole_ir_pos; i += blockDim.x) {
@@ -3661,6 +3750,7 @@ __global__ void k_par_stitch(
             o.imm = (uint64_t)((int64_t)o.imm + (int64_t)s_suffix_delta);
         }
         dst[i] = o;
+        if (fx_dst) fx_dst[i] = fx_skel[i];
     }
 
     // 2. Copy SUFFIX [suffix_skel_pos .. skel_ir_len) with suffix branch shifting
@@ -3670,6 +3760,7 @@ __global__ void k_par_stitch(
             o.imm = (uint64_t)((int64_t)o.imm + (int64_t)s_suffix_delta);
         }
         dst[s_suffix_base + i] = o;
+        if (fx_dst) fx_dst[s_suffix_base + i] = fx_skel[pd.suffix_skel_pos + i];
     }
 
     // 3. Copy all K chunk IR arrays with chunk-base branch shifting
@@ -3684,6 +3775,7 @@ __global__ void k_par_stitch(
                 o.imm += (uint64_t)cbase;
             }
             dst[cbase + i] = o;
+            if (fx_dst) fx_dst[cbase + i] = d_ir_facts[cr.ir_off + i];
         }
     }
     __syncthreads();
@@ -4289,7 +4381,9 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
     uint32_t* __restrict__ d_def_static_cnt,
     uint32_t lpw = 1u,
     uint32_t use_cas_claim = 0u,
-    ParseTraceRec* __restrict__ d_trace = nullptr)
+    ParseTraceRec* __restrict__ d_trace = nullptr,
+    uint32_t* __restrict__ d_ir_facts = nullptr,   // F: one word per op of the IR arena (IRF_*), or null
+    const uint32_t* __restrict__ d_fxv = nullptr)  // F: what k_fx_vol found (FXV_*), or null
 {
     uint32_t lane = threadIdx.x & 31u;
     uint32_t w_in_blk = threadIdx.x >> 5;
@@ -4350,6 +4444,13 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         fc.pch_ts  = pch_ts.d_src ? &pch_ts : nullptr;
         fc.env = &d_envs[fj.tu_id];
         fc.a   = {d_ir_arena + ir_off, 0, est_ir, 0, false};
+        fc.a.facts = (d_ir_facts != nullptr && (fc.env->fx & FXE_RECORD)) ? d_ir_facts + ir_off : nullptr;   // F
+        fc.fx_vmap_ok = (d_fxv != nullptr);
+        if (d_fxv != nullptr && d_fxv[FXV_COUNT] != 0u) {
+            fc.fx_vol = d_fxv;
+            fc.fx_vmap[0] = d_fxv + FXV_MAPS;
+            fc.fx_vmap[1] = d_fxv + FXV_MAPS + FXV_MAP_WORDS(ts.total_tokens);
+        }
         fc.sc  = my_sc;
         fc.local_hash_ptr   = s_local_hash[w_in_blk];
         fc.sym_cache_ptr    = s_sym_cache[w_in_blk];
@@ -4419,6 +4520,13 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         fc.pch_ts  = pch_ts.d_src ? &pch_ts : nullptr;
         fc.env = &d_envs[fj.tu_id];
         fc.a   = {d_ir_arena + ir_off, 0, est_ir, 0, false};
+        fc.a.facts = (d_ir_facts != nullptr && (fc.env->fx & FXE_RECORD)) ? d_ir_facts + ir_off : nullptr;   // F
+        fc.fx_vmap_ok = (d_fxv != nullptr);
+        if (d_fxv != nullptr && d_fxv[FXV_COUNT] != 0u) {
+            fc.fx_vol = d_fxv;
+            fc.fx_vmap[0] = d_fxv + FXV_MAPS;
+            fc.fx_vmap[1] = d_fxv + FXV_MAPS + FXV_MAP_WORDS(ts.total_tokens);
+        }
         fc.sc  = my_sc;
         fc.local_hash_ptr   = s_local_hash[w_in_blk];
         fc.sym_cache_ptr    = s_sym_cache[w_in_blk];
@@ -5236,6 +5344,8 @@ struct ArchDPool {
     DevBuf jobs, raw_flat_jobs, job_alive, front_a, front_b, live_cnt, live_off;
     DevBuf keys_in, keys_out, vals_in, vals_out;
     DevBuf ir_arena, meta, bumps, scratches;
+    DevBuf ir_facts;   // F: one fact word per op of ir_arena
+    DevBuf fx_vol;     // F: what k_fx_vol found
     DevBuf ir_to_byte, code_arena, reloc_arena, opt2_pre, opt2_ctl, opt2_slot, opt2_work;
     DevBuf elf_out, elf_szs, elf_offs, sym_map, elf_buf, cub_tmp;
     DevBuf mini_cnts, mini_offs, mini_funcs, mini_aliases, mini_ops, mini_strs, mini_asms;
@@ -5276,7 +5386,7 @@ struct ArchDPool {
         jobs.release(); raw_flat_jobs.release(); job_alive.release();
         front_a.release(); front_b.release(); live_cnt.release(); live_off.release();
         keys_in.release(); keys_out.release(); vals_in.release(); vals_out.release();
-        ir_arena.release(); meta.release(); bumps.release(); scratches.release();
+        ir_arena.release(); meta.release(); bumps.release(); scratches.release(); ir_facts.release(); fx_vol.release();
         ir_to_byte.release(); code_arena.release(); reloc_arena.release();
         opt2_pre.release(); opt2_ctl.release(); opt2_slot.release(); opt2_work.release();
         elf_out.release(); elf_szs.release(); elf_offs.release();
@@ -5402,6 +5512,7 @@ void gpu_build_multi_pch(
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
         e.place           = gpucc_place_knobs();
+        e.fx              = (compile_flags & CF_KERNEL_MODEL) ? (gpucc_fx_knobs() & ~FXE_TBAA) : gpucc_fx_knobs();
         e.custom_secs     = (CustomSecRec*)out_pch.d_slab_csecs  + (size_t)k * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = (CustomDataItem*)out_pch.d_slab_cdata + (size_t)k * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
         e.asm_text        = (char*)out_pch.d_slab_asmtxt       + (size_t)k * P_ASMTXT;  e.asm_text_cap    = P_ASMTXT;
@@ -5687,6 +5798,7 @@ static bool arch_d_backend_pass(
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
         e.place           = gpucc_place_knobs();
+        e.fx              = (compile_flags & CF_KERNEL_MODEL) ? (gpucc_fx_knobs() & ~FXE_TBAA) : gpucc_fx_knobs();
         e.custom_secs     = d_all_csecs   + (size_t)t * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = d_all_cdata   + tu_cd_off[t]; e.max_cdata_items = tu_cd_cap[t];
         e.asm_text        = d_all_asm_txt + tu_as_off[t];     e.asm_text_cap    = tu_as_cap[t];
@@ -5776,6 +5888,7 @@ static bool arch_d_backend_pass(
         FILE* f = fopen((std::string(be_dd) + "/" + name).c_str(), "wb");
         if (f) { fwrite(h.data(), 1, bytes, f); fclose(f); }
     };
+    const uint32_t* be_dump_facts = nullptr;   // F: set once the facts array exists; dumped next to the IR
     auto be_dump = [&](const char* stage, const FuncJob* dj, uint32_t nj, const IrFuncMeta* dm, const IrOp* dir, const uint8_t* dcode) {
         if (!be_dd) return;
         const char* only_s = getenv("GPUCC_DUMP_TU_IDX");
@@ -5819,6 +5932,7 @@ static bool arch_d_backend_pass(
                 if (only >= 0 && hj[j].tu_id != (uint32_t)only) continue;
                 std::string pf = st + "f" + std::to_string(j) + "_tu" + std::to_string(hj[j].tu_id) + "_sym" + std::to_string(hj[j].sym_id);
                 if (dm && dir && hm[j].ir_len && hm[j].ir_len < (1u << 24)) be_wr(pf + "_ir.bin", dir + hm[j].ir_off, sizeof(IrOp) * hm[j].ir_len);
+                if (dm && dir && be_dump_facts && hm[j].ir_len && hm[j].ir_len < (1u << 24)) be_wr(pf + "_fx.bin", be_dump_facts + hm[j].ir_off, sizeof(uint32_t) * hm[j].ir_len);
                 if (dcode && hj[j].code_len && hj[j].code_len < (1u << 24)) be_wr(pf + "_code.bin", dcode + hj[j].code_off, hj[j].code_len);
             }
         }
@@ -6351,6 +6465,23 @@ static bool arch_d_backend_pass(
 
     IrOp*       d_ir_arena = P.ir_arena.ensure<IrOp>(IR_ARENA_CAP);
     IrFuncMeta* d_meta     = P.meta.ensure<IrFuncMeta>(job_alloc);
+    // F: front-end facts, one word per op, written by the IR recorder (docs/facts.md). Not with the
+    // lean parsers, which do not record them.
+    uint32_t*   d_ir_facts = ((gpucc_fx_knobs() & FXE_RECORD) && !getenv("GPUCC_ENABLE_LEAN") && !getenv("GPUCC_DUAL_LEAN"))
+                             ? P.ir_facts.ensure<uint32_t>(IR_ARENA_CAP) : nullptr;
+    be_dump_facts = d_ir_facts;
+    // F: where the source says `volatile` (the facts about loads and stores depend on it)
+    uint32_t* d_fxv = nullptr;
+    if (d_ir_facts != nullptr) {
+        const size_t wm = FXV_MAP_WORDS(ts.total_tokens), pm = FXV_MAP_WORDS(pch_ts.d_src ? pch_ts.total_tokens : 0u);
+        d_fxv = P.fx_vol.ensure<uint32_t>(FXV_MAPS + wm + pm);
+        CUDA_CHECK(cudaMemsetAsync(d_fxv, 0, sizeof(uint32_t) * (FXV_MAPS + wm + pm)));
+        for (uint32_t mode = 0; mode < 3u; mode++) {
+            if (ts.total_tokens) k_fx_vol<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_fxv, d_fxv + FXV_MAPS, mode ? 1u : 0u);
+            if (pch_ts.d_src && pch_ts.total_tokens)
+                k_fx_vol<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_fxv, d_fxv + FXV_MAPS + wm, mode ? 1u : 0u);
+        }
+    }
     CUDA_CHECK(cudaMemsetAsync(d_bumps, 0, sizeof(uint32_t) * 6));
     CUDA_CHECK(cudaMemsetAsync(d_bumps + 9, 0, sizeof(uint32_t)));
 
@@ -6593,7 +6724,7 @@ static bool arch_d_backend_pass(
                     sm_cnt, d_sm_heavy, d_heavy_armed, phase,
                     d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
                     d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
-                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr);
+                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
             } else {
                 k_arch_d_parse_to_ir<false, false><<<grid_n, bdim>>>(
                     ts, pch_ts, d_envs, d_jobs, d_vals_out, total_funcs,
@@ -6601,7 +6732,7 @@ static bool arch_d_backend_pass(
                     sm_cnt, d_sm_heavy, d_heavy_armed, phase,
                     d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
                     d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
-                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr);
+                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
             }
         };
 
@@ -6639,7 +6770,7 @@ static bool arch_d_backend_pass(
         if (n_par_funcs > 0) {
             k_par_stitch<<<n_par_funcs, 128>>>(
                 ts.d_src, d_envs, d_jobs, d_ir_arena, d_bumps + 1, IR_ARENA_CAP, d_meta,
-                d_par_funcs, n_par_funcs, d_par_chunks, d_par_fallback, d_par_ctrl + 6);
+                d_par_funcs, n_par_funcs, d_par_chunks, d_par_fallback, d_par_ctrl + 6, d_ir_facts);
             CUDA_CHECK(cudaMemcpy(&h_par_ctrl[6], d_par_ctrl + 6, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             uint32_t n_fb = (h_par_ctrl[6] < PAR_MAX_FUNCS) ? h_par_ctrl[6] : PAR_MAX_FUNCS;
             if (n_fb > 0) {
@@ -6788,7 +6919,7 @@ static bool arch_d_backend_pass(
         const char* e = getenv("GPUCC_OPT2B"); const char* r = getenv("GPUCC_OPT2_ROUNDS");
         const uint32_t m = e ? (uint32_t)strtoul(e, nullptr, 0) : O2B_DEFAULT;
         const uint32_t lim = r ? (uint32_t)strtoul(r, nullptr, 0) : 0u;
-        return (m & O2B_DEFAULT) | ((lim > 15u ? 15u : lim) << 28);
+        return (m & O2B_ALL) | ((lim > 15u ? 15u : lim) << 28);
     }();
     // GPUCC_OLD_PROM: how many callee-saved registers the use-count promotion (Step 2C of
     // opt_regalloc_warp) may take, 0..5. It pins a register to one local for the whole function; the
@@ -6841,13 +6972,15 @@ static bool arch_d_backend_pass(
         const uint32_t o2_passes = (compile_flags & CF_KERNEL_MODEL) ? (s_opt2 & ~O2C_HOSTED) : s_opt2;
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
-            d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom, s_opt2b);
+            d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom, s_opt2b,
+            d_ir_facts);
         if (big_min != 0xFFFFFFFFu) {
             uint32_t n_big = 0;   // this copy waits for the kernel above
             CUDA_CHECK(cudaMemcpy(&n_big, d_o2_ctl + O2C_BIG_CNT, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;   // the rest were optimised in the kernel above
             if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, o2_passes, d_o2_slot, d_meta,
-                                                  d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr, s_opt2b);
+                                                  d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr, s_opt2b,
+                                                  d_ir_facts);
         }
     }
     CUDA_CHECK(cudaEventRecord(P.ev1));

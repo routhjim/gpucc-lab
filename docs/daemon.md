@@ -60,6 +60,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | `GPUCC_OPT2=<mask>`, `GPUCC_OPT2B=<mask>` | Passes of the dataflow optimizer, one bit each (decimal or `0x…`; default all, `GPUCC_OPT2=0` turns the optimizer off): see the table below. For bisecting a miscompile |
 | `GPUCC_OPT2_ROUNDS=<n>` | Stop the optimizer's driver after `n` rounds (1–15; default no limit), to look at the code in between |
 | `GPUCC_OLD_PROM=<0..5>` | Callee-saved registers the older use-count promotion may pin to locals. Default `0` while the frame-slot stage is on, else `5` |
+| `GPUCC_FACTS=0` | The code generator records no front-end facts per IR op (see [facts.md](facts.md)); the optimizer then has none to read |
 | `GPUCC_OPT2_BIG=<n>` | Separate kernel for long functions in the dataflow optimizer: `0` never, `1` when it pays off (default), `n > 1` whenever the longest function has at least `n` IR ops. Does not change the output |
 
 ### Pass bits of the dataflow optimizer
@@ -101,7 +102,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
 | 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
 
-`GPUCC_OPT2B` (default: all of them):
+`GPUCC_OPT2B` (default `0x0EDFFFFF`: all of them but bits 21 and 24; bits 5-15 are free for others, 16 and up belong to [facts.md](facts.md)):
 
 | Bit | Value | Pass |
 |---|---|---|
@@ -110,3 +111,13 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 2 | `0x4` | one more value pass after the frame-slot stage when if-conversion or narrowing changed something |
 | 3 | `0x8` | loads of a slot that only ever holds one frame address become that address |
 | 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |
+| 16 | `0x10000` | the passes read the front-end facts (see [facts.md](facts.md)); off = as if no fact were known |
+| 17 | `0x20000` | remembered memory: a second load of a location through a pointer, or a load after a store, takes the value from a register |
+| 18 | `0x40000` | … a value no register holds any more is parked in a free one |
+| 19 | `0x80000` | … a store through a pointer that is overwritten before anything can read it is removed |
+| 20 | `0x100000` | … remembered locations live across the join of an `if` / `else` |
+| 21 | `0x200000` | … alias rule R3: members of different struct types do not overlap. **Off by default** |
+| 22 | `0x400000` | … frame slots whose address is not taken are remembered the same way |
+| 23 | `0x800000` | … a second pass with the chunk boundaries shifted by half a chunk |
+| 24 | `0x1000000` | frame-slot priorities: loop depth from the facts (the source's loops) instead of from backward jumps. **Off by default** |
+| 25 | `0x2000000` | frame-slot priorities: an access on a path the source marks cold counts nothing |

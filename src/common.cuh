@@ -103,6 +103,122 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(uint32_t num_cases, uint6
     return num_cases >= 5u && range <= 1024ull && range <= 4ull * num_cases + 8ull;
 }
 
+// ============================================================
+// F: front-end facts per IR op (docs/facts.md). A side array parallel to the IR arena, one 32-bit
+// word per op, written by the IR recorder for every op it emits and kept next to the op by every
+// stage that copies or moves ops. 0 = nothing known; a pass that gets no array behaves as if every
+// word were 0.
+//   bits 0-2   loop depth of the op in the source (0..7, 7 = that or deeper; an inlined body adds
+//              its own loops to those around the call)
+//   bit  3     cold: on a path the source marks unlikely
+//   for a load or store emitted for one C lvalue (everything else has these bits 0):
+//   bits 4-6   type class of the lvalue (IRF_C_*). 0 = nothing is known about the access: it may
+//              touch an object of any type and it may be volatile, so it is never removed, moved or
+//              merged. Every other value says "an ordinary access of a non-volatile lvalue".
+//   bit  7     the struct id below is the type id itself (else a hash of it)
+//   bits 8-18  struct id (0 = none): the struct type whose direct member the lvalue is, or lies in
+//   bits 19-31 byte offset of that member in the struct
+//   for a call:
+//   bit  4     the callee writes no memory the program can read back (IRF_CALL_NOWRITE)
+// ============================================================
+#define IRF_DEPTH_MASK   7u
+#define IRF_COLD         8u
+#define IRF_CLS_SHIFT    4
+#define IRF_CLS_MASK     (7u << IRF_CLS_SHIFT)
+#define IRF_C_NONE       0u    // unknown access (see above)
+#define IRF_C_I16        1u    // short, unsigned short, 2-byte enums
+#define IRF_C_I32        2u    // int, unsigned, 4-byte enums
+#define IRF_C_I64        3u    // long, long long and their unsigned variants, 8-byte enums
+#define IRF_C_PTR        4u    // every pointer type (object and function pointers alike)
+#define IRF_C_F32        5u
+#define IRF_C_F64        6u    // double
+#define IRF_C_ANY        7u    // ordinary access that may alias every type: character types, bool, long
+                               // double, a member reached through a union, and everything when
+                               // type-based rules are off
+#define IRF_SID_EXACT    (1u << 7)
+#define IRF_SID_SHIFT    8
+#define IRF_SID_MASK     (0x7FFu << IRF_SID_SHIFT)
+#define IRF_OFF_SHIFT    19
+#define IRF_OFF_MAX      0x1FFFu
+#define IRF_ACC_MASK     0xFFFFFFF0u      // everything that describes the access (not the place)
+#define IRF_CALL_NOWRITE (1u << 4)
+#define IRF_PLACE_MASK   (IRF_DEPTH_MASK | IRF_COLD)
+__host__ __device__ __forceinline__ uint32_t irf_cls(uint32_t f) { return (f & IRF_CLS_MASK) >> IRF_CLS_SHIFT; }
+__host__ __device__ __forceinline__ uint32_t irf_sid(uint32_t f) { return (f & IRF_SID_MASK) >> IRF_SID_SHIFT; }
+__host__ __device__ __forceinline__ uint32_t irf_off(uint32_t f) { return f >> IRF_OFF_SHIFT; }
+// The struct part of a fact word for member offset `off` of struct type `tid` (0 when it does not fit).
+__host__ __device__ __forceinline__ uint32_t irf_mk_field(uint32_t tid, uint32_t off) {
+    if (off >= IRF_OFF_MAX) return 0u;
+    const bool exact = (tid != 0u && tid < 0x7FFu);
+    const uint32_t sid = exact ? tid : (1u + (uint32_t)(((uint64_t)tid * 0x9E3779B1ull) >> 7) % 0x7FFu);
+    return (sid << IRF_SID_SHIFT) | (exact ? IRF_SID_EXACT : 0u) | (off << IRF_OFF_SHIFT);
+}
+// May two accesses through pointers overlap as far as their fact words tell? (true = cannot rule it
+// out.) For accesses that are not known to be at the same address. An access of class 0 may overlap
+// anything. Otherwise:
+//   R1  both have a type class other than "any" and the classes differ: no overlap (C11 6.5p7: an
+//       object is accessed through an lvalue of a compatible type, its signed / unsigned variant, or
+//       a character type; the classes merge every pair of types that rule allows, and more).
+//   R2  both name a member of the same struct type, at different offsets: no overlap (two objects of
+//       one struct type are the same object or disjoint; direct members of one object are disjoint).
+//       With a hashed struct id "the same type" is not certain; the claim then stands on R3's ground
+//       and is made only where R3 would make it.
+//   R3  (`r3`) both name a member, of different struct types, and both have a type class other than
+//       "any": no overlap (an lvalue `p->m` designates a member of an object of p's struct type;
+//       neither struct can hold the other's member at the place in question, because a fact names
+//       the innermost struct of its access path).
+// The code generator emits no struct ids and only the class "any" under -fno-strict-aliasing and
+// -mcmodel=kernel, so none of the three rules can fire there.
+__host__ __device__ __forceinline__ bool irf_may_alias(uint32_t fa, uint32_t fb, bool r3) {
+    const uint32_t ca = irf_cls(fa), cb = irf_cls(fb);
+    if (ca == IRF_C_NONE || cb == IRF_C_NONE) return true;
+    const bool typed = (ca != IRF_C_ANY && cb != IRF_C_ANY);
+    if (typed && ca != cb) return false;                                                               // R1
+    const uint32_t sa = irf_sid(fa), sb = irf_sid(fb);
+    if (sa == 0u || sb == 0u) return true;
+    if (sa == sb && ((fa ^ fb) & IRF_SID_EXACT) == 0u) {
+        if (irf_off(fa) == irf_off(fb)) return true;
+        return !(((fa & fb & IRF_SID_EXACT) != 0u) || (typed && r3));                                 // R2
+    }
+    return !(typed && r3);                                                                           // R3
+}
+
+// `volatile` (the type system drops the qualifier; docs/facts.md). k_fx_vol (arch_d.cu) fills one
+// buffer per compile:
+//   words [0, FXV_BLOOM_WORDS)   Bloom filter (two bits per entry) over the hashes of identifiers that
+//                                are, at file scope, declared with the keyword or with a type name that
+//                                was: as a variable or function (FXV_VAR), as a member (FXV_MEMBER) or
+//                                as a type name (FXV_TYPE). The kind is mixed into the hash.
+//   word  FXV_COUNT              number of places found
+//   from  FXV_MAPS               one bit per 8 tokens of the wave's token stream, then of the PCH's:
+//                                code compiled from this block may contain a volatile access that no
+//                                name gives away (the keyword in a body or a parameter list, a
+//                                volatile type name used there, __auto_type)
+#define FXV_BLOOM_WORDS 2048u
+#define FXV_COUNT       2048u
+#define FXV_MAPS        2050u
+#define FXV_BLK_SHIFT   3u                                    // tokens per map bit: 2^3
+#define FXV_MAP_WORDS(ntok) (((ntok) >> (FXV_BLK_SHIFT + 5u)) + 1u)
+#define FXV_VAR         1u
+#define FXV_MEMBER      2u
+#define FXV_TYPE        3u
+__host__ __device__ __forceinline__ uint64_t fxv_mix(uint64_t h, uint32_t kind) { return (h ^ ((uint64_t)kind << 61)) * 0x9E3779B97F4A7C15ull; }
+__host__ __device__ __forceinline__ bool fxv_has(const uint32_t* b, uint64_t h, uint32_t kind) {
+    const uint64_t m = fxv_mix(h, kind);
+    const uint32_t b1 = (uint32_t)(m >> 48), b2 = (uint32_t)(m >> 28) & 0xFFFFu;
+    return ((b[b1 >> 5] >> (b1 & 31u)) & 1u) != 0u && ((b[b2 >> 5] >> (b2 & 31u)) & 1u) != 0u;
+}
+
+// F knobs (host): what the code generator may record. Bit 0 (FXE_RECORD): the facts array is written
+// (GPUCC_FACTS=0 turns it off). Bit 1 (FXE_TBAA): type-based facts; cleared by -fno-strict-aliasing
+// (gpucc_fx_strict(false)) and, in the back end, for -mcmodel=kernel.
+inline __host__ bool& gpucc_fx_strict_ref() { static bool s = true; return s; }
+inline __host__ void gpucc_fx_strict(bool on) { gpucc_fx_strict_ref() = on; }
+inline __host__ uint32_t gpucc_fx_knobs() {
+    static const bool rec = []() { const char* e = getenv("GPUCC_FACTS"); return !(e && e[0] == '0'); }();
+    return rec ? (1u | (gpucc_fx_strict_ref() ? 2u : 0u)) : 0u;
+}
+
 // Code placement knobs for measurement-driven tuning (scripts/autotune, docs/autotune.md). All are off
 // by default and then change nothing. Packed into one word: bits 0-7 pad, 8-15 function alignment
 // (0 = the built-in 16), 16-23 loop alignment (0 = none).

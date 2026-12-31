@@ -109,6 +109,12 @@ struct X64Asm {
     __device__ __forceinline__ bool try_pop_rax_load(uint32_t) { return false; }
     __device__ __forceinline__ bool c1_frame_addr(uint32_t, int32_t&, uint32_t&) const { return false; }   // (IR recorder only)
     __device__ __forceinline__ bool c1_frame_load(uint32_t, int32_t&) const { return false; }
+    // F (front-end facts): the IR recorder only
+    __device__ __forceinline__ void f_acc(uint32_t) {}
+    __device__ __forceinline__ void f_depth(int) {}
+    __device__ __forceinline__ void f_cold(bool) {}
+    __device__ __forceinline__ bool f_is_cold() const { return false; }
+    __device__ __forceinline__ void f_mark_cold(uint32_t, uint32_t) {}
     __device__ __forceinline__ void add_reloc(uint32_t off, uint32_t target_id, int32_t addend, uint8_t type, uint8_t tkind) {
         if (num_relocs < max_relocs) {
             relocs[num_relocs] = {off, target_id, addend, type, tkind};

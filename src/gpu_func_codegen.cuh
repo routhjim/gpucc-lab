@@ -158,7 +158,18 @@ struct ExprVal {
     uint8_t  bit_off;
     uint8_t  bit_width;
     uint8_t  addr_space; // 0=normal, 1=__seg_gs, 2=__seg_fs
+    uint32_t af;         // F: access path of an lvalue (FXA_*, see fx_acc); 0 = unknown
 };
+// F: ExprVal::af. FXA_TYPED: a C lvalue whose type is the ExprVal's type, reached by a path the code
+// generator followed (a variable, `*p`, `p[i]`, `.m`, `->m`). FXA_UNION: a union member (or a member
+// found through an anonymous member) lies on that path. The bits of FXA_LABEL are those of the fact
+// word: the member of the innermost struct on the path that is not below a union.
+#define FXA_TYPED 1u
+#define FXA_UNION 2u
+#define FXA_LABEL (IRF_SID_EXACT | IRF_SID_MASK | (IRF_OFF_MAX << IRF_OFF_SHIFT))
+// TuEnv::fx
+#define FXE_RECORD 1u    // the IR recorder writes the facts array
+#define FXE_TBAA   2u    // type-based facts allowed (off under -fno-strict-aliasing and -mcmodel=kernel)
 
 #ifdef GPUCC_ARCH_D_ONLY
 static constexpr uint32_t PAR_MAX_FUNCS           = 256;
@@ -259,6 +270,8 @@ struct ParFuncDesc {
     uint32_t snap_scope_depth;
     uint32_t snap_num_const_locals;
     int32_t  snap_branch_depth;
+    int32_t  snap_fx_depth;   // F: loops around the part compiled elsewhere
+    uint32_t snap_fx_plain;   // F: nothing volatile named up to there
 
     LocalVar          snap_locals[FC_MAX_LOCALS];
     int16_t           snap_local_hash[256];
@@ -328,6 +341,20 @@ struct FuncCompilerT {
     uint32_t     fn_local_base;  // local base of current function / inlined helper (for return cleanups)
     int32_t      branch_depth;
     bool         stmt_terminated;
+    int32_t      fx_depth;       // F: loops around the code being generated (inlined bodies and split chunks included)
+    uint32_t     fx_noret_at;    // F: IR position behind the last call to a function that does not return (0 = none)
+    // F: `volatile`. The type system does not carry the qualifier, so the code generator goes by names
+    // and places (k_fx_vol in arch_d.cu): fx_vol is the set of identifiers declared volatile (a Bloom
+    // filter, FXV_*), fx_vmap[0 / 1] say which blocks of the wave's / the PCH's token stream
+    // hold something volatile that no name gives away (one bit per 8 tokens).
+    // fx_plain_fn: the body being compiled (the function's, or an inlined one) is from unmarked blocks.
+    // fx_plain: and nothing volatile has been named in the statement being compiled. Only then does a
+    // load or store get an access class. A statement starts with fx_plain = fx_plain_fn.
+    const uint32_t* fx_vol;      // nullptr: no identifier is volatile
+    const uint32_t* fx_vmap[2];  // nullptr: nothing marked
+    bool            fx_vmap_ok;  // the scan ran (else nothing counts as plain)
+    bool            fx_plain_fn;
+    mutable bool    fx_plain;
     bool         has_any_const_local; // O(1) guard for invalidate_mutated_locals!
     bool         has_any_cleanup;     // O(1) guard for has_cleanup_in!
     uint32_t     num_const_locals;    // tracked known_kind==1 locals in sc->const_local_list
@@ -754,7 +781,26 @@ struct FuncCompilerT {
         return {sc->ltypedefs, num_ltypedefs, sc->locals, local_hash_ptr, env, vis_ltd_base, (int32_t)vis_local_base};
     }
 
+    // F: an identifier with hash h is being looked up as a variable / function (FXV_VAR) or as a member
+    // (FXV_MEMBER). One that was declared volatile ends fx_plain for the rest of the statement.
+    __device__ __forceinline__ void fx_name(uint64_t h, uint32_t kind) const {
+        if (fx_plain && fx_vol != nullptr && fxv_has(fx_vol, h, kind)) fx_plain = false;
+    }
+    // F: tokens [lo, hi) of stream `tsp` are about to be compiled into this function.
+    __device__ __forceinline__ void fx_enter_toks(const TokenStreamSoA* tsp, uint32_t lo, uint32_t hi) {
+        const uint32_t* m = fx_vmap[(pch_ts != nullptr && tsp == pch_ts) ? 1 : 0];
+        if (!fx_plain_fn || m == nullptr || hi <= lo) return;
+        const uint32_t b0 = lo >> FXV_BLK_SHIFT, b1 = (hi - 1u) >> FXV_BLK_SHIFT;
+        for (uint32_t w = b0 >> 5; w <= (b1 >> 5); w++) {
+            uint32_t bits = m[w];
+            if (bits == 0u) continue;
+            if (w == (b0 >> 5)) bits &= 0xFFFFFFFFu << (b0 & 31u);
+            if (w == (b1 >> 5)) bits &= 0xFFFFFFFFu >> (31u - (b1 & 31u));
+            if (bits != 0u) { fx_plain_fn = false; fx_plain = false; return; }
+        }
+    }
     __device__ inline int32_t find_local(uint64_t h, const char* /*nm*/, uint32_t len) const {
+        fx_name(h, FXV_VAR);
         int32_t i = (int32_t)local_hash_ptr[(uint32_t)(h & 255u)];
         while (i >= (int32_t)vis_local_base) {   // newest first; the caller's locals are hidden in an inlined body
             const LocalVar& lv = sc->locals[i];
@@ -767,6 +813,7 @@ struct FuncCompilerT {
     }
 
     __device__ __forceinline__ int32_t find_global_sym_cached(uint64_t h, const char* nm, uint32_t nl) const {
+        fx_name(h, FXV_VAR);
         SymCacheEntry& ce = sym_cache_ptr[(uint32_t)h & sym_cache_mask];
         if (ce.epoch == cache_epoch && ce.sid >= 0 && ce.name_hash == h && ce.name_len == nl) return ce.sid;
         int32_t sid = tu_find_sym(*env, cur.ts->d_src, env->sym_hash, h, nm, nl);
@@ -776,6 +823,7 @@ struct FuncCompilerT {
 
     __device__ __forceinline__ bool find_field_cached(uint32_t agg_tid, uint64_t h, const char* nm, uint32_t nl,
                                                       FieldRec& out_f, uint32_t& out_ex) const {
+        fx_name(h, FXV_MEMBER);
         FieldCacheEntry& fe = field_cache_ptr[(((agg_tid * 2654435761u) ^ (uint32_t)h) & field_cache_mask)];
         if (fe.pad == cache_epoch && fe.agg_tid == agg_tid && fe.name_hash == h && fe.name_len == nl) {
             out_f = fe.field; out_ex = fe.extra_off; return true;
@@ -783,6 +831,16 @@ struct FuncCompilerT {
         if (tu_find_field(*env, cur.ts->d_src, agg_tid, h, nm, nl, out_f, out_ex)) {
             // A packed bit-field wider than one access unit can reach (see the struct layout).
             if (out_f.pad & 2) tu_diag(*env, TUD_PACKED_BITFIELD);
+            {   // F: in the copy handed out, is_anon = "found through an anonymous member" (the record of a
+                // named member has it 0, and nothing reads it from the copy except fx_member)
+                const TypeRec& fx_t = env->types[agg_tid];
+                bool fx_direct = false;
+                for (uint32_t i = 0; i < fx_t.members_count && fx_t.members_start + i < env->max_fields; i++) {
+                    const FieldRec& fx_f = env->fields[fx_t.members_start + i];
+                    if (!fx_f.is_anon && fx_f.name_off == out_f.name_off && fx_f.name_hash == out_f.name_hash && fx_f.offset == out_f.offset) { fx_direct = true; break; }
+                }
+                out_f.is_anon = fx_direct ? 0 : 1;
+            }
             fe.agg_tid = agg_tid; fe.name_len = nl; fe.extra_off = out_ex; fe.pad = cache_epoch; fe.name_hash = h; fe.field = out_f;
             return true;
         }
@@ -1812,12 +1870,108 @@ struct FuncCompilerT {
                 break;
         }
     }
-    __device__ __forceinline__ void emit_load(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0) {
+    // (fx: the access part of the op's fact word, from fx_acc / fxl; it goes to the next op emitted,
+    //  which is the load or store itself for every scalar type, and is dropped if none is emitted)
+    __device__ __forceinline__ void emit_load(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0, uint32_t fx = 0) {
         uint8_t tk = env->types[tid].kind;
+        a.f_acc(fx);
         if (tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_rm64(RAX, base_reg, disp); return; }
         if (tk == TY_I32) { if (seg) a.set_next_seg(seg); a.movsxd_rm(RAX, base_reg, disp); return; }
         if (tk == TY_U32) { if (seg) a.set_next_seg(seg); a.mov_rm32(RAX, base_reg, disp); return; }
         emit_load_slow(tid, base_reg, disp, seg);
+        a.f_acc(0u);
+    }
+
+    // ---- F: front-end facts for loads and stores (docs/facts.md) ----
+    // The access part of the fact word for a load or store of an lvalue of type `tid` with path `af`.
+    __device__ __noinline__ uint32_t fx_acc_slow(uint32_t tid, uint32_t af) const {
+        if (tid >= env->max_types) return 0u;
+        const TypeRec& t = env->types[tid];
+        uint32_t cls;
+        switch (t.kind) {
+            case TY_I16: case TY_U16: cls = IRF_C_I16; break;
+            case TY_I32: case TY_U32: cls = IRF_C_I32; break;
+            case TY_I64: case TY_U64: cls = IRF_C_I64; break;
+            case TY_PTR: cls = IRF_C_PTR; break;
+            case TY_F32: cls = IRF_C_F32; break;
+            case TY_F64: cls = IRF_C_F64; break;
+            case TY_ENUM: cls = (t.size == 2) ? IRF_C_I16 : (t.size == 4) ? IRF_C_I32 : (t.size == 8) ? IRF_C_I64 : IRF_C_ANY; break;
+            case TY_BOOL: case TY_I8: case TY_U8: case TY_F80: cls = IRF_C_ANY; break;   // character types (and bool, long double: to be safe)
+            default: return 0u;                                             // not one scalar load or store
+        }
+        if (!(env->fx & FXE_TBAA)) return IRF_C_ANY << IRF_CLS_SHIFT;        // no type-based facts: an ordinary access, no more
+        if (af & FXA_UNION) cls = IRF_C_ANY;
+        return (cls << IRF_CLS_SHIFT) | (af & FXA_LABEL);
+    }
+    // (fx_plain: nothing volatile has been named in this function so far, see fx_name)
+    __device__ __forceinline__ uint32_t fx_acc(uint32_t tid, uint32_t af) const {
+        if (!(af & FXA_TYPED) || !fx_plain) return 0u;
+        return fx_acc_slow(tid, af);
+    }
+    __device__ __forceinline__ uint32_t fxl(const ExprVal& v) const {
+        return (v.bit_width != 0 || v.addr_space != 0) ? 0u : fx_acc(v.type_id, v.af);
+    }
+    // The path of member `f` (as find_field_cached returned it) of an aggregate of type `agg_tid` whose
+    // own path is `base`.
+    __device__ __forceinline__ uint32_t fx_member(uint32_t agg_tid, const FieldRec& f, uint32_t base) const {
+        if (!(base & FXA_TYPED) || f.bit_width != 0 || agg_tid >= env->max_types) return 0u;
+        if (env->types[agg_tid].kind != TY_STRUCT || f.is_anon) return (base & (FXA_TYPED | FXA_LABEL)) | FXA_UNION;
+        if (base & FXA_UNION) return base;
+        return FXA_TYPED | irf_mk_field(agg_tid, f.offset);
+    }
+    __device__ __forceinline__ void fx_loop_in()  { fx_depth++; a.f_depth(fx_depth); }
+    __device__ __forceinline__ void fx_loop_out() { if (fx_depth > 0) fx_depth--; a.f_depth(fx_depth); }
+    // What is known about a directly called function from its name alone (the front end does not see
+    // attributes): 1 = it writes no memory the program can read back, errno included (hosted code only);
+    // 2 = it does not return.
+    __device__ __noinline__ uint32_t fx_callee_kind(uint32_t sid) const {
+        if (sid >= env->num_syms) return 0u;
+        const SymRec& sr = env->syms[sid];
+        if (sr.kind != SYM_FUNC || sr.name_len < 3u || sr.name_len > 18u) return 0u;
+        const char* nm = tu_str_ptr(*env, cur.src, sr.name_off);
+        const uint32_t nl = sr.name_len;
+#define FX_N(x) dev_streq_cstr(nm, nl, x)
+        if (FX_N("abort") || FX_N("exit") || FX_N("_exit") || FX_N("_Exit") || FX_N("__assert_fail") || FX_N("__assert") ||
+            FX_N("longjmp") || FX_N("_longjmp") || FX_N("siglongjmp") || FX_N("__stack_chk_fail") || FX_N("panic") ||
+            FX_N("quick_exit") || FX_N("__assert_rtn") || FX_N("pthread_exit")) return 2u;
+        if (env->compile_flags & CF_KERNEL_MODEL) return 0u;
+        if (FX_N("strlen") || FX_N("strcmp") || FX_N("strncmp") || FX_N("memcmp") || FX_N("strchr") || FX_N("strrchr") ||
+            FX_N("strstr") || FX_N("memchr") || FX_N("strcasecmp") || FX_N("strncasecmp") || FX_N("strspn") || FX_N("strcspn") ||
+            FX_N("strpbrk") || FX_N("strnlen") || FX_N("abs") || FX_N("labs") || FX_N("llabs") || FX_N("toupper") ||
+            FX_N("tolower") || FX_N("isdigit") || FX_N("isalpha") || FX_N("isalnum") || FX_N("isspace") || FX_N("isupper") ||
+            FX_N("islower") || FX_N("isxdigit") || FX_N("ispunct") || FX_N("isprint") || FX_N("__ctype_b_loc") ||
+            FX_N("__ctype_tolower_loc") || FX_N("__ctype_toupper_loc") || FX_N("__errno_location") || FX_N("fabs") ||
+            FX_N("fabsf") || FX_N("floor") || FX_N("floorf") || FX_N("ceil") || FX_N("ceilf") || FX_N("trunc") || FX_N("truncf")) return 1u;
+#undef FX_N
+        return 0u;
+    }
+    // `if (` at token lp: 1 = the source says the condition is unlikely (`__builtin_expect(c, 0)`, alone
+    // in the parentheses, possibly inside more of them), 2 = likely, 0 = it says nothing.
+    __device__ __noinline__ uint32_t fx_if_expect(uint32_t lp) const {
+        uint32_t p = lp + 1u, k = 0u;
+        while (p < cur.end && __ldg(cur.kinds + p) == TK_LPAREN && k < 4u) { p++; k++; }
+        if (p + 1u >= cur.end || __ldg(cur.kinds + p) != TK_BUILTIN_EXPECT || __ldg(cur.kinds + p + 1u) != TK_LPAREN) return 0u;
+        TokCursor pr{cur.ts, p + 1u, cur.end};
+        pr.skip_balanced(TK_LPAREN, TK_RPAREN);
+        if (pr.pos < p + 5u || pr.pos > cur.end) return 0u;
+        const uint32_t q = pr.pos - 1u;   // the `)` of the call
+        if (__ldg(cur.kinds + q) != TK_RPAREN || __ldg(cur.kinds + q - 1u) != TK_INT || __ldg(cur.kinds + q - 2u) != TK_COMMA) return 0u;
+        for (uint32_t i = 1u; i <= k + 1u; i++) if (q + i >= cur.end || __ldg(cur.kinds + q + i) != TK_RPAREN) return 0u;
+        TokCursor all{cur.ts, lp, cur.end};
+        all.skip_balanced(TK_LPAREN, TK_RPAREN);
+        if (all.pos != q + k + 2u) return 0u;
+        return (__ldg(cur.vals + q - 1u) == 0ull) ? 1u : 2u;
+    }
+    // The arm of an `if` that began at IR position `from` is done: it is cold if the source said so, or
+    // if it ends in a call to a function that does not return.
+    // Returns whether it is. `jcc`: the conditional jump of the `if` (or UINT32_MAX): one way of it is
+    // then known to be rare, so it stays a branch (if-conversion would run the rare arm's code every time).
+    __device__ __forceinline__ bool fx_arm_done(uint32_t from, bool unlikely, uint32_t jcc) {
+        const bool noret = fx_noret_at > from && a.pos >= fx_noret_at && a.pos - fx_noret_at <= 6u;
+        if (!(unlikely || noret)) return false;
+        a.f_mark_cold(from, a.pos);
+        if (jcc != UINT32_MAX && (env->fx & FXE_RECORD)) a.mark_biased(jcc);
+        return true;
     }
 
     // Store RAX (or XMM0) of type `tid` into [base_reg + disp]
@@ -1864,11 +2018,13 @@ struct FuncCompilerT {
             default: break;
         }
     }
-    __device__ __forceinline__ void emit_store(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0) {
+    __device__ __forceinline__ void emit_store(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0, uint32_t fx = 0) {
         uint8_t tk = env->types[tid].kind;
+        a.f_acc(fx);
         if (tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_mr64(base_reg, disp, RAX); return; }
         if (tk == TY_I32 || tk == TY_U32) { if (seg) a.set_next_seg(seg); a.mov_mr32(base_reg, disp, RAX); return; }
         emit_store_slow(tid, base_reg, disp, seg);
+        a.f_acc(0u);
     }
 
     // Extract bitfield after loading storage unit into RAX
@@ -2483,10 +2639,14 @@ struct FuncCompilerT {
                     cur.pos = bs_raw;
                     cur.end = hs.body_end + 1;
                 }
+                // F: a body with something volatile in it gets no access facts; the caller's statement goes on as it was
+                const bool fx_save_fn = fx_plain_fn, fx_save_st = fx_plain;
+                fx_enter_toks(cur.ts, cur.pos, cur.end);
                 const_memo_epoch++;
                 const_local_gen++;
                 if (env->prof.mode & 1u) pgo_count(pgo_site(PROF_K_FN, cur.pos));   // -fprofile: an entry of the callee
                 gen_stmt(depth + 1);
+                fx_plain_fn = fx_save_fn; fx_plain = fx_save_st;   // F
                 const_memo_epoch++;
                 const_local_gen++;
 
@@ -2944,7 +3104,10 @@ struct FuncCompilerT {
         }
 
         if (direct_sym >= 0) {
+            const uint32_t fx_ck = (env->fx & FXE_RECORD) ? fx_callee_kind((uint32_t)direct_sym) : 0u;   // F
+            if (fx_ck == 1u) a.f_acc(IRF_CALL_NOWRITE);
             a.call_sym((uint32_t)direct_sym);
+            if (fx_ck == 2u) fx_noret_at = a.pos;
         } else {
             a.mov_rm64(R10, RBP, fn_ptr_slot);
             a.call_r64(R10);
@@ -2997,7 +3160,7 @@ struct FuncCompilerT {
             ExprVal v = gen_unary(depth + 1);
             uint32_t dt = ty_decay(*env, v.type_id);
             uint32_t elem = (env->types[dt].kind == TY_PTR) ? env->types[dt].base : TID_I8;
-            return {elem, true, 0, 0, env->types[elem].addr_space};
+            return {elem, true, 0, 0, env->types[elem].addr_space, FXA_TYPED};
         }
         if (k == TK_LPAREN) {
             // GNU statement expression `({ ...; ptr; })->field` (e.g. `&PF_NO_TAIL(page, 1)->flags`!)
@@ -3047,14 +3210,14 @@ struct FuncCompilerT {
                     if (lv.known_kind == 1) { lv.known_kind = 0; const_memo_epoch++; } // address taken / mutated via pointer!
                     uint32_t lsz = env->types[lv.type_id].size ? env->types[lv.type_id].size : 8;
                     a.lea(RAX, RBP, lv.rbp_off, lsz);
-                    return {lv.type_id, true, 0, 0};
+                    return {lv.type_id, true, 0, 0, 0, FXA_TYPED};
                 } else if (lv.kind == 4) {
                     // VLA: stack slot holds base pointer to VLA buffer (already a value, not ptr-to-ptr!)
                     a.mov_rm64(RAX, RBP, lv.rbp_off);
                     return {lv.type_id, false, 0, 0};
                 } else if (lv.kind == 1) {
                     emit_sym_addr(RAX, (uint32_t)lv.rbp_off);
-                    return {lv.type_id, true, 0, 0};
+                    return {lv.type_id, true, 0, 0, 0, FXA_TYPED};
                 }
             }
             uint64_t pt_sym0 = prof ? clock64() : 0ULL;
@@ -3067,7 +3230,7 @@ struct FuncCompilerT {
                     return rv;
                 }
                 emit_sym_addr(RAX, (uint32_t)sid);
-                return {env->syms[sid].type_id, true, 0, 0};
+                return {env->syms[sid].type_id, true, 0, 0, 0, FXA_TYPED};
             }
             a.mov_ri64(RAX, 0);
             return {TID_I32, true, 0, 0};
@@ -3204,8 +3367,10 @@ struct FuncCompilerT {
             if (k == TK_LBRACK) {
                 cur.pos++;
                 bool was_ptr = (env->types[v.type_id].kind == TY_PTR);
+                const uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 // If v is a pointer lvalue (not array), load pointer value first!
                 if (was_ptr && v.is_lval) {
+                    a.f_acc(fxl(v));
                     if (v.addr_space) a.set_next_seg(v.addr_space);
                     a.mov_rm64(RAX, RAX, 0);
                 }
@@ -3221,7 +3386,7 @@ struct FuncCompilerT {
                         else if (c1_k == 1) c1_gen_index(v.type_id, elem_tid, c1_slot, c1_tid, c1_c);
                         if (c1_k != 0) {
                             cur.pos = c1_rb + 1u;
-                            v = {elem_tid, true, 0, 0, new_as};
+                            v = {elem_tid, true, 0, 0, new_as, fx_naf};
                             continue;
                         }
                     }
@@ -3234,13 +3399,15 @@ struct FuncCompilerT {
                 if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
                 a.pop(RCX);
                 a.add_rr64(RAX, RCX);
-                v = {elem_tid, true, 0, 0, new_as};
+                v = {elem_tid, true, 0, 0, new_as, fx_naf};
             } else if (k == TK_DOT || k == TK_ARROW) {
                 bool is_arrow = (k == TK_ARROW);
                 cur.pos++;
                 uint8_t new_as = v.addr_space;
+                const uint32_t fx_base = is_arrow ? FXA_TYPED : v.af;   // F: `->` starts a path
                 if (is_arrow) {
                     if (v.is_lval && env->types[v.type_id].kind == TY_PTR) {
+                        a.f_acc(fxl(v));
                         if (v.addr_space) a.set_next_seg(v.addr_space);
                         a.mov_rm64(RAX, RAX, 0);
                     }
@@ -3256,7 +3423,7 @@ struct FuncCompilerT {
                 uint32_t off = f.offset + ex;
                 if (off > 0) a.add_ri64(RAX, (int32_t)off);
                 if (!new_as) new_as = env->types[f.type_id].addr_space;
-                v = {f.type_id, true, f.bit_offset, f.bit_width, new_as};
+                v = {f.type_id, true, f.bit_offset, f.bit_width, new_as, fx_member(v.type_id, f, fx_base)};
             } else if (k == TK_LPAREN) {
                 // Function call returning struct or pointer used as base of .field or [i]!
                 uint32_t ftid = v.type_id;
@@ -3347,9 +3514,9 @@ struct FuncCompilerT {
                 if (lv.kind == 1) { // static local
                     emit_sym_addr(RAX, (uint32_t)lv.rbp_off);
                     if (env->types[lv.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[lv.type_id]) && env->types[lv.type_id].kind != TY_VA_LIST) {
-                        emit_load(lv.type_id, RAX, 0);
+                        emit_load(lv.type_id, RAX, 0, 0, fx_acc(lv.type_id, FXA_TYPED));
                     }
-                    return {lv.type_id, true, 0, 0};
+                    return {lv.type_id, true, 0, 0, 0, FXA_TYPED};
                 }
                 // Stack local
                 if (env->types[lv.type_id].kind == TY_ARRAY || ty_is_agg(env->types[lv.type_id]) || env->types[lv.type_id].kind == TY_VA_LIST) {
@@ -3358,7 +3525,7 @@ struct FuncCompilerT {
                 } else {
                     emit_load(lv.type_id, RBP, lv.rbp_off);
                 }
-                return {lv.type_id, true, 0, 0};
+                return {lv.type_id, true, 0, 0, 0, FXA_TYPED};
             }
 
             uint64_t pt_sym0 = prof ? clock64() : 0ULL;
@@ -3395,9 +3562,9 @@ struct FuncCompilerT {
                 // Global variable
                 emit_sym_addr(RAX, (uint32_t)sid);
                 if (env->types[sr.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[sr.type_id]) && env->types[sr.type_id].kind != TY_VA_LIST) {
-                    emit_load(sr.type_id, RAX, 0);
+                    emit_load(sr.type_id, RAX, 0, 0, fx_acc(sr.type_id, FXA_TYPED));
                 }
-                return {sr.type_id, true, 0, 0};
+                return {sr.type_id, true, 0, 0, 0, FXA_TYPED};
             }
 
             // Implicit external function call (C89/legacy compatibility)
@@ -4136,8 +4303,9 @@ struct FuncCompilerT {
                             if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
                             a.pop(RCX);
                             a.add_rr64(RAX, RCX);
-                            if (env->types[elem_tid].kind != TY_ARRAY && !ty_is_agg(env->types[elem_tid])) emit_load(elem_tid, RAX, 0, new_as);
-                            v = {elem_tid, true, 0, 0, new_as};
+                            const uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;
+                            if (env->types[elem_tid].kind != TY_ARRAY && !ty_is_agg(env->types[elem_tid])) emit_load(elem_tid, RAX, 0, new_as, new_as ? 0u : fx_acc(elem_tid, fx_naf));
+                            v = {elem_tid, true, 0, 0, new_as, fx_naf};
                         } else if (k2 == TK_ARROW) {
                             cur.pos++;
                             uint32_t dt = ty_decay(*env, v.type_id);
@@ -4151,11 +4319,11 @@ struct FuncCompilerT {
                             uint32_t off = f.offset + ex;
                             if (off > 0) a.add_ri64(RAX, (int32_t)off);
                             if (!new_as) new_as = env->types[f.type_id].addr_space;
+                            v = {f.type_id, true, f.bit_offset, f.bit_width, new_as, fx_member(v.type_id, f, FXA_TYPED)};
                             if (env->types[f.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[f.type_id])) {
-                                emit_load(f.type_id, RAX, 0, new_as);
+                                emit_load(f.type_id, RAX, 0, new_as, fxl(v));
                                 if (f.bit_width > 0) emit_bitfield_extract(f.type_id, f.bit_offset, f.bit_width);
                             }
-                            v = {f.type_id, true, f.bit_offset, f.bit_width, new_as};
                         } else break;
                     }
                     return v;
@@ -4181,6 +4349,7 @@ struct FuncCompilerT {
                 uint32_t ptid = ty_decay(*env, v.type_id);
                 uint32_t elem_tid = (env->types[ptid].kind == TY_PTR) ? env->types[ptid].base : TID_I8;
                 uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
+                uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 {   // core1: `base[constant]` and `base[local ± constants]`
                     uint32_t c1_rb = 0, c1_tid = 0; int32_t c1_slot = 0; int64_t c1_c = 0;
                     const uint8_t c1_bk = env->types[v.type_id].kind;
@@ -4207,8 +4376,8 @@ struct FuncCompilerT {
                             if (c1_ld && c1_k == 2 && !new_as && a.c1_frame_addr(save_code, c1_d, c1_cov)) {
                                 a.pos = save_code;                      // a constant frame address: load in place
                                 emit_load(elem_tid, RBP, c1_d);
-                            } else if (c1_ld) emit_load(elem_tid, RAX, 0, new_as);
-                            v = {elem_tid, true, 0, 0, new_as};
+                            } else if (c1_ld) emit_load(elem_tid, RAX, 0, new_as, new_as ? 0u : fx_acc(elem_tid, fx_naf));
+                            v = {elem_tid, true, 0, 0, new_as, fx_naf};
                             continue;
                         }
                     }
@@ -4223,6 +4392,7 @@ struct FuncCompilerT {
                     uint32_t dt = ty_decay(*env, iv.type_id);
                     elem_tid = env->types[dt].base;
                     new_as = env->types[elem_tid].addr_space;
+                    fx_naf = (env->types[iv.type_id].kind == TY_PTR) ? FXA_TYPED : 0u;
                     uint32_t esz = env->types[elem_tid].size;
                     a.pop(RCX);
                     if (esz > 1) a.imul_rri64(RCX, RCX, (int32_t)esz);
@@ -4234,13 +4404,14 @@ struct FuncCompilerT {
                     a.add_rr64(RAX, RCX);
                 }
                 if (env->types[elem_tid].kind != TY_ARRAY && !ty_is_agg(env->types[elem_tid])) {
-                    emit_load(elem_tid, RAX, 0, new_as);
+                    emit_load(elem_tid, RAX, 0, new_as, new_as ? 0u : fx_acc(elem_tid, fx_naf));
                 }
-                v = {elem_tid, true, 0, 0, new_as};
+                v = {elem_tid, true, 0, 0, new_as, fx_naf};
             } else if (k == TK_DOT || k == TK_ARROW) {
                 bool is_arrow = (k == TK_ARROW);
                 cur.pos++;
                 uint8_t new_as = v.addr_space;
+                const uint32_t fx_base = is_arrow ? FXA_TYPED : v.af;   // F: `->` starts a path
                 if (is_arrow) {
                     uint32_t dt = ty_decay(*env, v.type_id);
                     if (env->types[dt].kind == TY_PTR) v.type_id = env->types[dt].base;
@@ -4263,16 +4434,17 @@ struct FuncCompilerT {
                 }
                 if (off > 0) a.add_ri64(RAX, (int32_t)off);
                 if (!new_as) new_as = env->types[f.type_id].addr_space;
+                const uint32_t fx_maf = fx_member(v.type_id, f, fx_base);
+                v = {f.type_id, true, f.bit_offset, f.bit_width, new_as, fx_maf};
                 if (env->types[f.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[f.type_id])) {
                     int32_t c1_d = 0; uint32_t c1_cov = 0;
                     if (!new_as && a.c1_frame_addr(save_code, c1_d, c1_cov)) {   // core1: a field of a local, loaded in place
                         a.pos = save_code;
                         emit_load(f.type_id, RBP, c1_d);
                     } else
-                    emit_load(f.type_id, RAX, 0, new_as);
+                    emit_load(f.type_id, RAX, 0, new_as, fxl(v));
                     if (f.bit_width > 0) emit_bitfield_extract(f.type_id, f.bit_offset, f.bit_width);
                 }
-                v = {f.type_id, true, f.bit_offset, f.bit_width, new_as};
             } else if (k == TK_LPAREN) {
                 // Indirect call (function pointer or computed callee in RAX)
                 uint32_t ftid = v.type_id;
@@ -4317,7 +4489,7 @@ struct FuncCompilerT {
                 cur.pos++; // consume ++/--
                 a.push(RAX); // save lvalue address
                 if (ty_is_float(env->types[lv.type_id])) {
-                    emit_load(lv.type_id, RAX, 0);
+                    emit_load(lv.type_id, RAX, 0, 0, fxl(lv));
                     a.movsd_rr(XMM2, XMM0); // old value
                     emit_float_imm(0x3FF0000000000000ULL, env->types[lv.type_id].kind == TY_F32); // 1.0 in XMM0
                     if (env->types[lv.type_id].kind == TY_F32) {
@@ -4328,10 +4500,10 @@ struct FuncCompilerT {
                         if (is_inc) a.addsd(XMM0, XMM1); else a.subsd(XMM0, XMM1);
                     }
                     a.pop(RCX);
-                    emit_store(lv.type_id, RCX, 0);
+                    emit_store(lv.type_id, RCX, 0, 0, fxl(lv));
                     a.movsd_rr(XMM0, XMM2); // return OLD value!
                 } else {
-                    emit_load(lv.type_id, RAX, 0, lv.addr_space);
+                    emit_load(lv.type_id, RAX, 0, lv.addr_space, fxl(lv));
                     if (lv.bit_width > 0) emit_bitfield_extract(lv.type_id, lv.bit_off, lv.bit_width);
                     a.mov_rr64(R11, RAX); // save OLD value
                     int64_t step = (env->types[lv.type_id].kind == TY_PTR) ? (int64_t)(env->types[env->types[lv.type_id].base].size ? env->types[env->types[lv.type_id].base].size : 1) : 1;
@@ -4340,7 +4512,7 @@ struct FuncCompilerT {
                     a.pop(RCX); // lvalue addr
                     a.push(R11);
                     if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
-                    else emit_store(lv.type_id, RCX, 0, lv.addr_space);
+                    else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
                     a.pop(RAX); // return OLD value!
                 }
                 v = {lv.type_id, false, 0, 0};
@@ -4469,9 +4641,9 @@ struct FuncCompilerT {
             uint32_t elem = (env->types[pt].kind == TY_PTR) ? env->types[pt].base : TID_I8;
             uint8_t as = env->types[elem].addr_space;
             if (env->types[elem].kind != TY_ARRAY && !ty_is_agg(env->types[elem]) && env->types[elem].kind != TY_FUNC) {
-                emit_load(elem, RAX, 0, as);
+                emit_load(elem, RAX, 0, as, as ? 0u : fx_acc(elem, FXA_TYPED));
             }
-            return {elem, true, 0, 0, as};
+            return {elem, true, 0, 0, as, FXA_TYPED};
         }
         if (k == TK_PLUS) {
             cur.pos++;
@@ -4572,7 +4744,7 @@ struct FuncCompilerT {
             }
             a.push(RAX);
             if (ty_is_float(env->types[lv.type_id])) {
-                emit_load(lv.type_id, RAX, 0);
+                emit_load(lv.type_id, RAX, 0, 0, fxl(lv));
                 a.movsd_rr(XMM2, XMM0);
                 emit_float_imm(0x3FF0000000000000ULL, env->types[lv.type_id].kind == TY_F32);
                 if (env->types[lv.type_id].kind == TY_F32) {
@@ -4583,9 +4755,9 @@ struct FuncCompilerT {
                     if (is_inc) a.addsd(XMM0, XMM1); else a.subsd(XMM0, XMM1);
                 }
                 a.pop(RCX);
-                emit_store(lv.type_id, RCX, 0);
+                emit_store(lv.type_id, RCX, 0, 0, fxl(lv));
             } else {
-                emit_load(lv.type_id, RAX, 0, lv.addr_space);
+                emit_load(lv.type_id, RAX, 0, lv.addr_space, fxl(lv));
                 if (lv.bit_width > 0) emit_bitfield_extract(lv.type_id, lv.bit_off, lv.bit_width);
                 int64_t step = (env->types[lv.type_id].kind == TY_PTR) ? (int64_t)(env->types[env->types[lv.type_id].base].size ? env->types[env->types[lv.type_id].base].size : 1) : 1;
                 if (!is_inc) step = -step;
@@ -4593,7 +4765,7 @@ struct FuncCompilerT {
                 emit_cast(TID_I64, lv.type_id);
                 a.pop(RCX);
                 if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
-                else emit_store(lv.type_id, RCX, 0, lv.addr_space);
+                else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
             }
             return {lv.type_id, false, 0, 0};
         }
@@ -5265,7 +5437,7 @@ struct FuncCompilerT {
                         else if (base_kind == 2) a.mov_rm64(RAX, RBP, base_slot);
                         else emit_sym_addr(RAX, base_sid);
                         if (boff != 0) a.add_ri64(RAX, (int32_t)boff);
-                        emit_load(elem_tid, RAX, 0, new_as);
+                        emit_load(elem_tid, RAX, 0, new_as, new_as ? 0u : fx_acc(elem_tid, FXA_TYPED));
                     }
                     handled_arr = true;
                 }
@@ -5299,7 +5471,7 @@ struct FuncCompilerT {
                         else if (base_kind == 2) a.mov_rm64(RCX, RBP, base_slot);
                         else emit_sym_addr(RCX, base_sid);
                         a.add_rr64(RAX, RCX);
-                        emit_load(elem_tid, RAX, 0, new_as);
+                        emit_load(elem_tid, RAX, 0, new_as, new_as ? 0u : fx_acc(elem_tid, FXA_TYPED));
                         handled_arr = true;
                     }
                 }
@@ -5307,7 +5479,7 @@ struct FuncCompilerT {
         }
         if (handled_arr) {
             cur.pos = rb + 1u;
-            out_lhs = {elem_tid, true, 0, 0, new_as};
+            out_lhs = {elem_tid, true, 0, 0, new_as, FXA_TYPED};
             return true;
         }
         return false;
@@ -5594,15 +5766,16 @@ struct FuncCompilerT {
                                     uint32_t off = f.offset + ex;
                                     uint8_t new_as = is_arr ? env->types[stid].addr_space : 0;
                                     if (!new_as) new_as = ft.addr_space;
+                                    const uint32_t fx_maf = fx_member(stid, f, FXA_TYPED);
                                     if (is_arr) {
                                         a.mov_rm64(RAX, RBP, sc->locals[li].rbp_off);
                                         if (off > 0) a.add_ri64(RAX, (int32_t)off);
-                                        emit_load(f.type_id, RAX, 0, new_as);
+                                        emit_load(f.type_id, RAX, 0, new_as, new_as ? 0u : fx_acc(f.type_id, fx_maf));
                                     } else {
                                         emit_load(f.type_id, RBP, sc->locals[li].rbp_off + (int32_t)off);
                                     }
                                     cur.pos += 3u;
-                                    lhs = {f.type_id, true, 0, 0, new_as};
+                                    lhs = {f.type_id, true, 0, 0, new_as, fx_maf};
                                     cur_is_imm = false;
                                     has_runtime_lhs = true;
                                     break;
@@ -6319,7 +6492,7 @@ struct FuncCompilerT {
             if (!ty_is_agg(env->types[lv.type_id]) || env->types[lv.type_id].kind == TY_I128 || env->types[lv.type_id].kind == TY_U128) emit_cast(rtid, lv.type_id);
             a.pop(RCX); // lvalue addr
             if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
-            else emit_store(lv.type_id, RCX, 0, lv.addr_space);
+            else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
             if (ty_is_agg(env->types[lv.type_id])) a.mov_rr64(RAX, RCX);
             return {lv.type_id, false, 0, 0};
         }
@@ -6327,7 +6500,7 @@ struct FuncCompilerT {
         // Compound assignment: += -= *= /= %= <<= >>= &= ^= |=
         // Load current LHS value from [rsp] (addr)
         a.mov_rm64(RAX, RSP, 0);
-        emit_load(lv.type_id, RAX, 0, lv.addr_space);
+        emit_load(lv.type_id, RAX, 0, lv.addr_space, fxl(lv));
         if (lv.bit_width > 0) emit_bitfield_extract(lv.type_id, lv.bit_off, lv.bit_width);
 
         bool lfloat = ty_is_float(env->types[lv.type_id]);
@@ -6357,7 +6530,7 @@ struct FuncCompilerT {
         emit_cast(res_tid, lv.type_id);
         a.pop(RCX); // lvalue addr
         if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
-        else emit_store(lv.type_id, RCX, 0, lv.addr_space);
+        else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
         return {lv.type_id, false, 0, 0};
     }
 
@@ -6849,6 +7022,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ void gen_local_decl(int depth) {
+        if (se_depth == 0u) fx_plain = fx_plain_fn;   // F: a declaration is a statement of its own
 #ifdef GPUCC_ARCH_D_ONLY
         if (par_in_chunk && scope_depth <= par_root_scope_depth) {
             par_chunk_abort = true;
@@ -8693,6 +8867,7 @@ struct FuncCompilerT {
     // ---- Statement Codegen ----
     __device__ __noinline__ void gen_stmt(int depth) {
         stmt_terminated = false;
+        if (se_depth == 0u) fx_plain = fx_plain_fn;   // F: a new statement (not one inside an expression)
         if (depth > 128 || cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
 
@@ -8965,6 +9140,7 @@ struct FuncCompilerT {
                 }
                 const uint32_t pgo_if = pgo_reach(PROF_K_IF, cur.pos ? cur.pos - 1u : 0u);   // -fprofile
                 const bool pgo_biased = pgo_if_biased(cur.pos ? cur.pos - 1u : 0u);          // -fprofile-use
+                const uint32_t fx_exp = ((env->fx & FXE_RECORD) && cur.kind() == TK_LPAREN) ? fx_if_expect(cur.pos) : 0u;   // F
                 cur.match(TK_LPAREN);
                 uint32_t j_else = 0u;
                 bool fast_if = false;
@@ -9007,7 +9183,9 @@ struct FuncCompilerT {
                 branch_depth++;
                 if (pgo_biased) a.mark_biased(j_else);
                 pgo_count(pgo_if);
+                const uint32_t fx_arm_s = a.pos;
                 gen_stmt(depth + 1);
+                fx_arm_done(fx_arm_s, fx_exp == 1u, j_else);
                 if (cur.match(TK_ELSE)) {
                     uint32_t j_end = a.jmp_rel32();
 #ifdef GPUCC_ARCH_D_ONLY
@@ -9030,7 +9208,9 @@ struct FuncCompilerT {
                         chain_prior = true;
                         continue; // iterate instead of recursing!
                     }
+                    const uint32_t fx_else_s = a.pos;
                     gen_stmt(depth + 1);
+                    fx_arm_done(fx_else_s, fx_exp == 2u, j_else);
                     branch_depth--;
                     stmt_terminated = false;
                     break;
@@ -9059,6 +9239,7 @@ struct FuncCompilerT {
             const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, cur.pos);   // -fprofile
             const uint8_t pgo_al = pgo_loop_align(cur.pos);            // -fprofile-use
             cur.pos++; cur.match(TK_LPAREN);
+            fx_loop_in();
             uint32_t loop_top = a.pos;
             ExprVal cv = gen_expr(depth + 1);
             cur.match(TK_RPAREN);
@@ -9075,6 +9256,7 @@ struct FuncCompilerT {
             uint32_t j_back = a.jmp_rel32();
             a.patch_branch(j_back, loop_top);
             if (pgo_al) a.mark_align(j_back, pgo_al);
+            fx_loop_out();
             uint32_t exit_pos = a.pos;
             a.patch_branch(j_exit, exit_pos);
             for (uint32_t i = c_start; i < num_conts; i++) a.patch_branch(sc->cont_patches[i], loop_top);
@@ -9090,6 +9272,7 @@ struct FuncCompilerT {
             const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, cur.pos);   // -fprofile
             const uint8_t pgo_al = pgo_loop_align(cur.pos);            // -fprofile-use
             cur.pos++;
+            fx_loop_in();
             uint32_t loop_top = a.pos;
             uint32_t b_start = num_breaks, c_start = num_conts;
             if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
@@ -9109,6 +9292,7 @@ struct FuncCompilerT {
             uint32_t j_back = emit_branch_cond(ty_decay(*env, cv.type_id), false);
             a.patch_branch(j_back, loop_top);
             if (pgo_al && j_back != UINT32_MAX) a.mark_align(j_back, pgo_al);
+            fx_loop_out();
 
             uint32_t exit_pos = a.pos;
             for (uint32_t i = b_start; i < num_breaks; i++) a.patch_branch(sc->break_patches[i], exit_pos);
@@ -9131,6 +9315,7 @@ struct FuncCompilerT {
 
             const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, pgo_for_tok);   // -fprofile
             const uint8_t pgo_al = pgo_loop_align(pgo_for_tok);            // -fprofile-use
+            fx_loop_in();
             uint32_t cond_pos = a.pos;
             uint32_t j_exit = UINT32_MAX;
             if (cur.kind() != TK_SEMI) {
@@ -9174,6 +9359,7 @@ struct FuncCompilerT {
             uint32_t j_back = a.jmp_rel32();
             a.patch_branch(j_back, cond_pos);
             if (pgo_al) a.mark_align(j_back, pgo_al);
+            fx_loop_out();
 
             uint32_t exit_pos = a.pos;
             if (j_exit != UINT32_MAX) a.patch_branch(j_exit, exit_pos);
@@ -9358,6 +9544,9 @@ struct FuncCompilerT {
         par_hole_emitted = false;
         num_locals = num_ltypedefs = scope_depth = num_breaks = num_conts = num_cases = 0;
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
+        fx_depth = 0; fx_noret_at = 0u; a.f_depth(0);   // F
+        fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok;
+        fx_enter_toks(cur.ts, cur.pos, cur.end);
         sret_rbp_off = rsa_rbp_off = 0;
         va_gp_start = va_fp_start = 0;
         va_overflow_off = 16;
@@ -9598,6 +9787,8 @@ struct FuncCompilerT {
         pd.snap_num_const_locals = num_const_locals;
         pd.has_const_local       = has_any_const_local ? 1u : 0u;
         pd.snap_branch_depth     = branch_depth;
+        pd.snap_fx_depth         = fx_depth;
+        pd.snap_fx_plain         = fx_plain_fn ? 1u : 0u;
         for (uint32_t i = 0; i < num_locals; i++) pd.snap_locals[i] = sc->locals[i];
         for (uint32_t b = 0; b < 256u; b++) pd.snap_local_hash[b] = local_hash_ptr[b];
         for (uint32_t i = 0; i < num_ltypedefs; i++) pd.snap_ltypedefs[i] = sc->ltypedefs[i];
@@ -9635,6 +9826,9 @@ struct FuncCompilerT {
         cur_inline_id         = 0;
         fn_local_base         = 0;
         branch_depth          = pd.snap_branch_depth;
+        fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; a.f_depth(fx_depth);   // F
+        fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok && pd.snap_fx_plain != 0u;
+        fx_enter_toks(cur.ts, cur.pos, cur.end);
         stmt_terminated       = false;
         has_any_const_local   = (pd.has_const_local != 0u);
         has_any_cleanup       = false;

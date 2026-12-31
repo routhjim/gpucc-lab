@@ -37,6 +37,28 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
+# Front-end facts and remembered memory (docs/facts.md). tests/hip/memfacts.c as by default, with rule R3
+# on as well, with each part of the stage off (parking, dead stores, joins, frame slots, the shifted
+# pass), with the weights from the facts off, with the stage off, with the facts not read, not
+# recorded, and without type-based facts; type punning through pointers under
+# -fno-strict-aliasing (memfacts_nsa.c, gcc built the same way); volatile accesses counted in the
+# object code (memfacts_vol.c); and -mcmodel=kernel implies -fno-strict-aliasing (same code).
+gcc -O1 -w tests/hip/memfacts.c -o $W/memfacts.gcc; gcc -O1 -w -fno-strict-aliasing tests/hip/memfacts_nsa.c -o $W/memfacts_nsa.gcc
+for v in "A=1" "GPUCC_OPT2B=0x0FFFFFFF" "GPUCC_OPT2B=0x0FFBFFFF" "GPUCC_OPT2B=0x0FF7FFFF" "GPUCC_OPT2B=0x0FEFFFFF" "GPUCC_OPT2B=0x0FBFFFFF" \
+         "GPUCC_OPT2B=0x0F7FFFFF" "GPUCC_OPT2B=0x0CFFFFFF" "GPUCC_OPT2B=0x0FFDFFFF" "GPUCC_OPT2B=0x0FFEFFFF" "GPUCC_FACTS=0" \
+         "F=-fno-strict-aliasing" "GPUCC_OPT2_ROUNDS=4" "GPUCC_INLINE_SMALL=0"; do
+  fl=; [ "${v%%=*}" = F ] && fl=${v#F=}
+  rm -f $W/memfacts.v; env $v timeout 60 $G $fl tests/hip/memfacts.c -o $W/memfacts.v >/dev/null 2>&1
+  [ -x $W/memfacts.v ] && [ "$($W/memfacts.gcc)" = "$($W/memfacts.v)" ] && ok "memfacts [$v]" || bad "memfacts [$v]"
+done
+timeout 60 $G -fno-strict-aliasing tests/hip/memfacts_nsa.c -o $W/memfacts_nsa.gpu >/dev/null 2>&1
+[ -x $W/memfacts_nsa.gpu ] && [ "$($W/memfacts_nsa.gcc)" = "$($W/memfacts_nsa.gpu)" ] && ok "memfacts_nsa" || bad "memfacts_nsa"
+timeout 60 $G -c tests/hip/memfacts_vol.c -o $W/memfacts_vol.o >/dev/null 2>&1
+[ -s $W/memfacts_vol.o ] && python3 tests/hip/memfacts_vol.py $W/memfacts_vol.o > $W/memfacts_vol.log 2>&1 && ok "memfacts_vol" || { bad "memfacts_vol"; cat $W/memfacts_vol.log 2>/dev/null; }
+timeout 60 $G -c -mcmodel=kernel tests/hip/memfacts_nsa.c -o $W/mf_k1.o >/dev/null 2>&1; timeout 60 $G -c -mcmodel=kernel -fno-strict-aliasing tests/hip/memfacts_nsa.c -o $W/mf_k2.o >/dev/null 2>&1
+timeout 60 $G -c -fno-strict-aliasing tests/hip/memfacts.c -o $W/mf_n.o >/dev/null 2>&1; timeout 60 $G -c tests/hip/memfacts.c -o $W/mf_s.o >/dev/null 2>&1
+for o in mf_k1 mf_k2 mf_n mf_s; do objcopy -O binary --only-section=.text $W/$o.o $W/$o.text 2>/dev/null; done
+[ -s $W/mf_k1.text ] && cmp -s $W/mf_k1.text $W/mf_k2.text && [ -s $W/mf_n.text ] && ! cmp -s $W/mf_n.text $W/mf_s.text && ok "memfacts: kernel code has no type-based facts" || bad "memfacts: kernel code has no type-based facts"
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
