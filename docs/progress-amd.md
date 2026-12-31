@@ -302,3 +302,23 @@ Kernel seconds (minimum; busy machine, taken while the changes were being made, 
 
 Still behind: Rodinia (kmeans: rows through `float**` and a call per point; particlefilter: `findIndex` is not
 inlined; srad_v1: integer temporaries as subscripts; heartwall: everything is a struct member) and nbody (struct fields).
+
+### 2026-12-31: floating-point locals in registers, column loops, values carried between steps (branch vec3)
+
+`scripts/quick.py` (PolyBench at MEDIUM size), new = this state, old = the clean baseline before the syrk fix:
+
+```
+over gcc -O3       new cycles  new instr   old cycles  old instr
+zlib                     1.42       1.38         1.48       1.38
+lua                      1.37       1.48         1.37       1.48
+zstd                     2.22       1.96         2.24       1.99
+mbedtls                  1.31       1.32         1.31       1.32
+sqlite                   1.53       1.51         1.55       1.52
+five, mean               1.54       1.52         1.56       1.52
+PolyBench, mean          0.46                    0.82           
+slowest: syr2k 1.1, seidel-2d 1.0, deriche 1.0, trisolv 1.0, cholesky 1.0, syrk 1.0
+changed over 7% (new/old): syrk 0.10, symm 0.19, syr2k 0.22, cholesky 0.24, bicg 0.26, mvt 0.26, atax 0.28, nussinov 0.30, durbin 0.31, gemver 0.31, lu 0.32, deriche 0.43, ludcmp 0.63, adi 0.74, seidel-2d 0.79, covariance 0.92
+build 33 s, waited 0 s, measured 6 s
+```
+
+Checks: gate 303, PolyBench 30/30, LLVM SingleSource 201 and GCC torture 1434 matching (as before), Rodinia as before, kernel boots.
