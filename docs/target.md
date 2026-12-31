@@ -75,7 +75,7 @@ To add a field: one line in `GPUCC_TARGET_FIELDS` (name, generic value, znver4 v
 | `loop_align_max_ops` | 0 | 16384 | lowering: no loop alignment in larger functions (0: no limit) |
 | `memcpy_inline_max` | 64 | 64 | code generator: largest constant-size `memcpy` / `memset` expanded in line |
 | `jtab_min_cases`, `jtab_density`, `jtab_max_entries` | 5, 4, 1024 | same | switch lowering (both sites): when a jump table is used |
-| `cmov_max_ops` | 1 | 1 | optimizer: 0 switches if-conversion off (arms of more than one op are not implemented) |
+| `cmov_max_ops` | 4 | 4 | optimizer: 0 switches if-conversion off, 1 allows one-op arms, 2 to 4 also the combiner's longer arms and `&&` chains ([combiner.md](combiner.md)) |
 | `inline_max_toks`, `inline_cold_toks`, `inline_budget`, `inline_growth` | 96, 96, 4096, 4 | same | inliner ([inlining.md](inlining.md)) |
 | `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks`, `hot_loop_align`, `loop_align_min_trip`, `branch_bias_keep` | 384, 8192, 64, 1024, 24, 16, 4, 95 | same | `-fprofile-use` ([profile.md](profile.md)) |
 
@@ -262,7 +262,7 @@ match-length code. The loop kernels contain none.
 * Register counts, cache sizes, pipeline widths and latencies have no reader: the register
   allocator, a future prefetcher or blocking transformation, and cost decisions (multiply by
   shifts, `lea` forms) should take them from here.
-* `cmov_max_ops` above 1, `mul_to_shift_add`: the passes have one fixed shape.
+* `mul_to_shift_add`, `cmov_max_ops` above 4: the passes have one fixed shape.
 * Shifts by a variable count still load the count into RCX when RCX is read afterwards or the
   shift is not directly preceded by that load; the allocator could keep counts out of RCX
   altogether on a BMI2 target.

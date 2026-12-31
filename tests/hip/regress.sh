@@ -46,7 +46,8 @@ suite asm tests/asm_torture.c
 for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
-  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
+  f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
+  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | $f)" = "$($W/$t.gpu | $f)" ] && ok "$t" || bad "$t"
 done
 # Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
 # 1..1000, 2^k, 2^k-1, 2^k+1, the extremes, negative and random ones, 32 and 64 bit, signed and unsigned,
@@ -86,18 +87,18 @@ done
 # driver stopped after two rounds, with every frame kept and with the callee-saved trim off (the frame
 # removal counts the saved registers); the flag tests (tests/hip/mayflags.c) with either source of
 # "flags still in place" switched off.
-for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x77" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
+for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
-         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
-         "loopopt:GPUCC_OPT2B=0x3F" "hoist:GPUCC_OPT2B=0x3F" "cgoto:GPUCC_OPT2B=0x3F" \
+         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=-0x10" "leaf:GPUCC_OPT2B=-0x10" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
+         "loopopt:GPUCC_OPT2B=-0x40" "hoist:GPUCC_OPT2B=-0x40" "cgoto:GPUCC_OPT2B=-0x40" \
          "coldmix:GPUCC_NO_COLD_LAYOUT=1" "coldmix:GPUCC_OPT2=0" "coldmix:GPUCC_TARGET=generic" "coldmix:GPUCC_VECTORIZE=1" \
-         "coldmix:GPUCC_TARGET=znver4,loop_align=64,loop_align_max_pad=63" "expect:GPUCC_TARGET=generic" "byteload:GPUCC_TARGET=generic" "byteload:GPUCC_OPT2B=0x1F" \
-         "ptrstep:GPUCC_OPT2B=0x00FFFFFF" "ptrstep:GPUCC_OPT2=0" "byteload:GPUCC_OPT2=0" "byteload:GPUCC_INLINE_SMALL=0" \
+         "coldmix:GPUCC_TARGET=znver4,loop_align=64,loop_align_max_pad=63" "expect:GPUCC_TARGET=generic" "byteload:GPUCC_TARGET=generic" "byteload:GPUCC_OPT2B=-0x20" \
+         "ptrstep:GPUCC_OPT2B=-0x1000000" "ptrstep:GPUCC_OPT2B=-0x7F00" "ptrstep:GPUCC_OPT2=0" "byteload:GPUCC_OPT2=0" "byteload:GPUCC_INLINE_SMALL=0" \
          "expect:GPUCC_NO_COLD_LAYOUT=1" "expect:GPUCC_OPT2=0" "expect:GPUCC_LOOP_ALIGN=32" "expect:GPUCC_INLINE_SMALL=0" "attrs:GPUCC_OPT2=0" \
          "constglob:GPUCC_OPT2=0" "constglob:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0" "countdown:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0xFFFFFFDF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" \
-         "combine:GPUCC_OPT2B=0x0FFFFEFF" "combine:GPUCC_OPT2B=0x0FFFFDFF" "combine:GPUCC_OPT2B=0x0FFFFBFF" "combine:GPUCC_OPT2B=0x0FFFF7FF" \
-         "combine:GPUCC_OPT2B=0x0FFFEFFF" "combine:GPUCC_OPT2B=0x0FFFDFFF" "combine:GPUCC_OPT2B=0x0FFFBFFF" "combine:GPUCC_OPT2B=0x0FFF00FF" "tidy:GPUCC_OPT2B=0x0FFF00FF" "stages:GPUCC_OPT2B=0x0FFF00FF"; do
+         "combine:GPUCC_TARGET=generic" "combine:GPUCC_TARGET=znver4,cmov_max_ops=1" "combine:GPUCC_TARGET=znver4,cmov_max_ops=0" "combine:GPUCC_OPT2B=-0x100" "combine:GPUCC_OPT2B=-0x200" "combine:GPUCC_OPT2B=-0x400" "combine:GPUCC_OPT2B=-0x800" \
+         "combine:GPUCC_OPT2B=-0x1000" "combine:GPUCC_OPT2B=-0x2000" "combine:GPUCC_OPT2B=-0x4000" "combine:GPUCC_OPT2B=-0x7F00" "tidy:GPUCC_OPT2B=-0x7F00" "stages:GPUCC_OPT2B=-0x7F00"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
@@ -325,11 +326,11 @@ for v in "znver4,func_align=64,loop_align=32" "generic,func_align=64,loop_align=
 done
 # GPUCC_OPT2B bit 5 off: no instruction selection for the target's extensions on the final IR (the code
 # generator's popcnt stays), same output.
-rm -f $W/target_isa.b5 $W/target_isa.z5; GPUCC_OPT2B=0x1F $R 60 $G --target=znver4 tests/hip/target_isa.c -o $W/target_isa.b5 >/dev/null 2>&1
+rm -f $W/target_isa.b5 $W/target_isa.z5; GPUCC_OPT2B=-0x20 $R 60 $G --target=znver4 tests/hip/target_isa.c -o $W/target_isa.b5 >/dev/null 2>&1
 $R 60 $G --target=znver4 tests/hip/target_isa.c -o $W/target_isa.z5 >/dev/null 2>&1
 [ -x $W/target_isa.b5 ] && [ "$($W/target_isa.gcc)" = "$($W/target_isa.b5)" ] &&
   ! objdump -d --no-show-raw-insn $W/target_isa.b5 | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -q -E -x 'shlx|shrx|sarx|rorx|andn|lzcnt|tzcnt|movbe' &&
-  objdump -d --no-show-raw-insn $W/target_isa.z5 | grep -q -E 'shlx|rorx|tzcnt' && ok "target: instruction selection off [GPUCC_OPT2B=0x1F]" || bad "target: instruction selection off [GPUCC_OPT2B=0x1F]"
+  objdump -d --no-show-raw-insn $W/target_isa.z5 | grep -q -E 'shlx|rorx|tzcnt' && ok "target: instruction selection off [GPUCC_OPT2B=-0x20]" || bad "target: instruction selection off [GPUCC_OPT2B=-0x20]"
 # Kernel mode: no instruction-set extension and no placement beyond 16-byte functions, whatever the target.
 rm -f $W/target_k.o; $R 60 $G -mcmodel=kernel -c tests/hip/target_isa.c -o $W/target_k.o >/dev/null 2>&1
 [ -s $W/target_k.o ] && ! objdump -d --no-show-raw-insn $W/target_k.o | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -q -E -x 'shlx|shrx|sarx|rorx|andn|lzcnt|tzcnt|popcnt|movbe|v[a-z][a-z0-9]*' &&

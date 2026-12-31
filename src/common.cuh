@@ -177,14 +177,14 @@ struct TargetCfg {
     uint16_t jtab_max_entries;    // a switch gets a jump table when it has at least jtab_min_cases
     uint8_t  jtab_min_cases;      //   cases whose values span at most jtab_density * cases + 8 and at
     uint8_t  jtab_density;        //   most jtab_max_entries table entries
-    uint8_t  cmov_max_ops;        // if-conversion: 0 = none, 1 = one-op arms
+    uint8_t  cmov_max_ops;        // if-conversion: 0 = none, 1 = one-op arms, more = arms of up to that many ops (the optimizer does at most 4)
     uint8_t  pad0;
     uint32_t loop_align_max_ops;  // functions of more IR ops than this get no loop alignment (0 = no limit)
 };
 // The values every field had before the table existed (also what a zero-filled TuEnv must not be used with).
 __host__ __device__ __forceinline__ TargetCfg target_cfg_baseline() {
     TargetCfg c{}; c.func_align = 16; c.memcpy_inline_max = 64; c.jtab_max_entries = 1024;
-    c.jtab_min_cases = 5; c.jtab_density = 4; c.cmov_max_ops = 1;
+    c.jtab_min_cases = 5; c.jtab_density = 4; c.cmov_max_ops = 4;
     return c;
 }
 __host__ __device__ __forceinline__ uint32_t place_func_mask(const TargetCfg& t) {

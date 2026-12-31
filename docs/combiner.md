@@ -77,5 +77,4 @@ function that used to be called, see `o2_du_ref` in `src/gpu_ir_opt2.cuh`) gave 
 - A copy that only feeds one arithmetic op (`mov %esi,%ecx; xor %ecx,%eax`), when the combiner itself
   produced it: the value pass would have read the original, but it has run by then.
 - Sibling calls.
-- The limit of four ops for an arm that runs unconditionally is a constant (`O2K_IFC_MAX`); it should
-  come from the target description's cmov threshold.
+- Arms of more than four ops (`O2K_IFC_MAX`; the target table's `cmov_max_ops` can lower the limit).

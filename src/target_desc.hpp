@@ -92,7 +92,7 @@
     X(lat_store_fwd,   5,    7, "store-to-load forwarding")                                            \
     X(mispredict,     15,   13, "branch mispredict penalty")                                           \
     /* thresholds derived from the above; here so a search can move them */                            \
-    X(cmov_max_ops,    1,    1, "if-conversion: ops per arm worth a conditional move (0: none; more than 1 not implemented)") \
+    X(cmov_max_ops,    4,    4, "if-conversion: ops per arm worth a conditional move (0: none; at most 4 are done)") \
     X(mul_to_shift_add, 2,   2, "replace a constant multiply by at most this many shift/add/LEA ops")  \
     X(memcpy_inline_max, 64,  64, "largest constant-size memcpy / memset expanded in line, bytes")     \
     X(prefetch_dist,   0,    0, "software prefetch distance in lines (0: none)")                       \

@@ -55,8 +55,7 @@
 #define O2K_IFC  (1u << 13)
 #define O2K_EXT  (1u << 14)
 #define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC | O2K_EXT)
-// Longest arm (in ops) that o2k_ifc runs unconditionally. (The target description's cmov threshold
-// belongs here once the optimizer can see that table.)
+// Longest arm (in ops) that o2k_ifc can run unconditionally; the target table's cmov_max_ops lowers it.
 #define O2K_IFC_MAX 4u
 
 __host__ __device__ __forceinline__ uint32_t o2k_bit(bool xm, uint8_t r) { return xm ? o2_x(r) : O2_G(r); }
@@ -775,7 +774,7 @@ __host__ __device__ inline bool o2k_read_before(const IrOp* ops, uint32_t c_s, u
 
 // ---- O2K_IFC at op i, a conditional jump forward over a short arm ----
 // Returns the index of the last op of the rewritten region, or 0 when nothing was done.
-__host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i) {
+__host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t kmax) {
     const IrOp jc = ops[i];
     if (jc.r1 > 15u || (jc.flags & 0x70u)) return 0u;   // (0x40: measured to go one way nearly always)
     const uint32_t tA = (uint32_t)jc.imm;
@@ -800,7 +799,7 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
         defs |= dq.def; uses |= dq.use;
         ai[k++] = x;
     }
-    if (k == 0u || k > O2K_IFC_MAX) return 0u;
+    if (k == 0u || k > kmax) return 0u;
     if (defs & O2_XMM_ALL & lt) return 0u;
     if (lt & O2_FLAGS) return 0u;                         // (the flags behind the arm differ by path)
     const IrOp last = ops[ai[k - 1u]];
@@ -856,7 +855,7 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
         nw[m++] = IrOp{IR_CMOV64, R, T2, 0, 0u, last.imm};
     } else {
         // ---- `cmp; jcc S; R = <pure ops>; S:` ----
-        if (k > O2K_IFC_MAX - 1u || (jc.flags & 1u)) return 0u;
+        if (k > kmax - 1u || (jc.flags & 1u)) return 0u;
         uint32_t ci = i; bool okc = false;
         while (ci > c_s) {
             ci--;
@@ -912,7 +911,7 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
 // stay usable). Not inlined: one call per function, and the kernel that hosts opt2_run is compiled
 // faster and no worse without this body in it.
 __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
-                                              uint32_t passes2) {
+                                              uint32_t passes2, uint32_t cmov_max) {
     uint32_t nchg = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
@@ -950,10 +949,13 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
     }
     // Short arms without a branch, once the arms have their final shape. (It reads L only at the
     // jump's target, a label, where the sweep above has left it a superset of the liveness.)
-    if (passes2 & O2K_IFC) {
+    // (cmov_max: ops of an arm worth a conditional move, a field of the target table; 0 and 1 leave
+    //  only the one-op arms of pass 9)
+    const uint32_t kmax = (cmov_max < O2K_IFC_MAX) ? cmov_max : O2K_IFC_MAX;
+    if ((passes2 & O2K_IFC) && kmax >= 2u) {
         for (uint32_t i = c_s; i < c_e; i++) {
             if (ops[i].op != IR_JCC) continue;
-            const uint32_t e = o2k_ifc(ops, L, n, c_s, c_e, i);
+            const uint32_t e = o2k_ifc(ops, L, n, c_s, c_e, i, kmax);
             if (e) { nchg++; i = e; }
         }
     }
@@ -994,10 +996,10 @@ __device__ inline bool o2k_liveness(SY& sy, IrOp* __restrict__ ops, uint32_t n, 
 // branch-target marks are exact (the loop stage leaves them so).
 template <class SY>
 __device__ inline void o2k_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
-                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e, bool marks_ok) {
+                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e, bool marks_ok, uint32_t cmov_max) {
     if (!(passes2 & O2K_ALL)) return;
     if (!marks_ok) o2l_marks(sy, ops, n, c_s, c_e);
     if (!o2k_liveness(sy, ops, n, L, P, c_s, c_e)) return;
-    o2k_chunk(ops, L, n, c_s, c_e, passes2);
+    o2k_chunk(ops, L, n, c_s, c_e, passes2, cmov_max);
     sy.sync();
 }
