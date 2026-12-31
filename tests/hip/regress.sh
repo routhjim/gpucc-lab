@@ -129,7 +129,7 @@ for o in mf_k1 mf_k2 mf_n mf_s; do objcopy -O binary --only-section=.text $W/$o.
 # objects) against gcc -O0, 24 seeds per setting, compiled in one process per setting.
 mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_mem.py $i > $W/fz/s$i.c; done
 seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_TARGET=generic" "GPUCC_VECTORIZE=1" "GPUCC_OPT2_BIG=100"; do
+for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_TARGET=generic" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
   rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"

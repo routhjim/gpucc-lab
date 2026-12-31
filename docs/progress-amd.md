@@ -125,7 +125,8 @@ of the difference to 573cdfb, 7.6 ms are the optimizer stage (150.6 -> 158.2, th
 ### Combiner and remembered memory on the merged state (580d7d0)
 
 Columns: hip-port at 2e9335b, the combiner alone on its older base (step2, f8d0e58), the merge, gcc 16.2.1. The
-merge has the znver4 target. Executed instructions, billions:
+merge has the znver4 target. Rows without `-fvectorize` are with the vectoriser off (`GPUCC_VECTORIZE=0`; it is
+on by default since 8d333d4, which changes the loops.c and x264 rows only). Executed instructions, billions:
 
 | workload | 2e9335b | step2 alone | merge | gcc -O3 | gcc -O3 znver4 | merge / 2e9335b | merge / gcc -O3 |
 |---|---:|---:|---:|---:|---:|---:|---:|

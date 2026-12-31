@@ -18,7 +18,7 @@ Off by default. Nothing in the pipeline changes without the switch (section "Off
 The vectoriser is never applied with `-mno-sse`, with `-mcmodel=kernel` (or `-fno-pie`, which selects
 the same code model in gpucc), or when `GPUCC_VECTOR_ISA` is set to anything but `avx2`.
 
-Default on or off for hosted builds is one line: `VECTORIZE_DEFAULT` in `src/main.cu`.
+On by default for hosted builds (`VECTORIZE_DEFAULT` in `src/main.cu`); `-fno-vectorize` or `GPUCC_VECTORIZE=0` turn it off.
 
 In short (Ryzen 9 8945HX, gcc 16.2.1, 2026-12-30; details in "Measurements"): on the twelve loop
 kernels gpucc goes from 2.64x of gcc -O3 to 0.73x (geometric mean of times; seven kernels
