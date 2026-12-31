@@ -8,20 +8,24 @@
 //
 // becomes
 //
-//     { int i = 0;
-//       if (<declared types are what the rewriter read> && <trip count >= 2 vectors> && <y and x do not overlap, or are equal>) {
-//           long __gvN0 = (long)(n) - 8;
-//           <broadcast a>
-//           while ((long)(i) <= __gvN0) { <load, multiply, add, store: 8 elements>; i += 8; }
-//           <vzeroupper>
-//       }
-//       for (; i < n; i++) y[i] = a * x[i] + y[i]; }
+//     { int i = 0; int T = 0;
+//       if (<declared types are what the rewriter read> && <trip count >= 2 vectors>) {
+//           long C = (long)(n) - (long)(i); float* P0 = &y[i]; const float* P1 = &x[i];
+//           if (<[P0, P0 + C) and [P1, P1 + C) are the same range or do not overlap>) {
+//               T = 1; long J = 0, M = C - 16;
+//               <broadcast a>
+//               while (J <= M) { <load, multiply, add, store: 2 x 8 elements at P + J>; J += 16; }
+//               <the same for single vectors>; i += J; <vzeroupper>
+//           } }
+//       if (T) { for (; i < n; i++) y[i] = a * x[i] + y[i]; }
+//       else { i = 0; for (; i < n; i++) y[i] = a * x[i] + y[i]; } }
 //
 // The original loop stays, without its initialisation: it is the scalar remainder, the fallback when
-// the guard fails, and the reason the counter has the right value afterwards. The vector loop is
-// written with `__builtin_gpucc_vec` (one vector instruction per call, src/gpu_vec_ops.hpp) on
-// explicit YMM register numbers; the rewriter does instruction selection and register assignment,
-// the code generator only encodes.
+// the guard fails, and the reason the counter has the right value afterwards (two copies when the
+// counter starts at a literal, see the end of loop()). The vector loop is written with
+// `__builtin_gpucc_vec` (one vector instruction per call, src/gpu_vec_ops.hpp) on explicit YMM
+// register numbers; the rewriter does instruction selection and register assignment, the code
+// generator only encodes.
 //
 // The rewriter reads types from the declarations it can see in the text (parameters, locals,
 // globals, typedefs) and applies C's conversion rules itself. Every type it relied on is checked
@@ -46,7 +50,7 @@ struct Options {
     bool fp_reassoc = false;   // floating-point reductions (reorders the additions) and FMA contraction
     bool fma = true;           // target has FMA (only used with fp_reassoc)
     int  min_vectors = 2;      // the guard wants at least this many full vectors
-    bool wide_copy = true;     // memcpy / memmove of a literal 16, 32, 48 or 64 bytes become 16-byte moves
+    bool wide_copy = false;    // memcpy / memmove of a literal 16, 32, 48 or 64 bytes become 16-byte moves
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
 };
 
@@ -94,7 +98,7 @@ inline int kvk(Kind k) {
     return v[k];
 }
 
-struct Tok { uint32_t off, len; uint8_t kind; };
+struct Tok { uint32_t off, len; uint8_t kind; char c0; };   // c0: first character
 enum { T_ID = 0, T_NUM = 1, T_PUNCT = 2, T_STR = 3 };
 
 inline void lex(std::string_view s, std::vector<Tok>& out) {
@@ -107,7 +111,7 @@ inline void lex(std::string_view s, std::vector<Tok>& out) {
         size_t b = i;
         if (c == '#') {   // a line marker or pragma left by the preprocessor: one opaque token
             while (i < n && s[i] != '\n') i++;
-            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_STR});
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_STR, (char)c});
         } else if (dig(c) || (c == '.' && i + 1 < n && dig((unsigned char)s[i + 1]))) {
             i++;
             while (i < n) {
@@ -116,23 +120,31 @@ inline void lex(std::string_view s, std::vector<Tok>& out) {
                 if (idc(d) || d == '.') { i++; continue; }
                 break;
             }
-            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_NUM});
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_NUM, (char)c});
         } else if (idc(c)) {
             while (i < n && idc((unsigned char)s[i])) i++;
-            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_ID});
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_ID, (char)c});
         } else if (c == '"' || c == '\'') {
             i++;
             while (i < n && s[i] != (char)c && s[i] != '\n') { if (s[i] == '\\' && i + 1 < n) i++; i++; }
             if (i < n) i++;
-            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_STR});
+            out.push_back({(uint32_t)b, (uint32_t)(i - b), T_STR, (char)c});
         } else {
-            static const char* const p3[] = {"<<=", ">>=", "..."};
-            static const char* const p2[] = {"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--", "->", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "##"};
+            // the longest punctuator: three characters (<<= >>= ...), two, or one
             size_t l = 1;
-            for (const char* p : p3) if (i + 3 <= n && s.compare(i, 3, p) == 0) l = 3;
-            if (l == 1) for (const char* p : p2) if (i + 2 <= n && s.compare(i, 2, p) == 0) l = 2;
+            const char c1 = i + 1 < n ? s[i + 1] : 0, c2 = i + 2 < n ? s[i + 2] : 0;
+            switch (c) {
+                case '<': case '>': if (c1 == (char)c) l = (c2 == '=') ? 3 : 2; else if (c1 == '=') l = 2; break;
+                case '.': if (c1 == '.' && c2 == '.') l = 3; break;
+                case '+': if (c1 == '+' || c1 == '=') l = 2; break;
+                case '-': if (c1 == '-' || c1 == '=' || c1 == '>') l = 2; break;
+                case '&': if (c1 == '&' || c1 == '=') l = 2; break;
+                case '|': if (c1 == '|' || c1 == '=') l = 2; break;
+                case '*': case '/': case '%': case '^': case '=': case '!': if (c1 == '=') l = 2; break;
+                default: break;
+            }
             i += l;
-            out.push_back({(uint32_t)b, (uint32_t)l, T_PUNCT});
+            out.push_back({(uint32_t)b, (uint32_t)l, T_PUNCT, (char)c});
         }
     }
 }
@@ -182,7 +194,7 @@ struct Stmt {
 
 class Rewriter {
 public:
-    Rewriter(std::string_view src, const Options& o) : s(src), opt(o) { lex(s, T); }
+    Rewriter(std::string_view src, const Options& o) : s(src), opt(o) { T.reserve(src.size() / 3 + 16); lex(s, T); }
 
     int run(std::string& out, std::vector<std::string>* report) {
         struct Rep { uint32_t t0, t1; std::string text; };
@@ -218,7 +230,7 @@ public:
                 if (j < fend && T[j].kind == T_ID) {
                     uint32_t e = j + 1;
                     while (par > 0 && is(e, ")")) { e++; par--; }
-                    if (!is(e, "[") && !is(e, "->")) addr_taken.insert(std::string(tx(j)));
+                    if (!is(e, "[") && !is(e, "->")) addr_taken.insert(tx(j));
                 }
             }
             cur_fn = fname;
@@ -231,7 +243,7 @@ public:
                 if (is(i, "{")) { scopes.emplace_back(); i++; continue; }
                 if (is(i, "}")) { if (scopes.size() > 2) scopes.pop_back(); i++; continue; }
                 // memcpy / memmove of a literal 16, 32, 48 or 64 bytes: 16-byte moves
-                if (opt.wide_copy && is_id(i) && is(i + 1, "(") && !(i > 0 && (is(i - 1, ".") || is(i - 1, "->"))) &&
+                if (opt.wide_copy && is_id(i) && (T[i].c0 == 'm' || T[i].c0 == '_') && is(i + 1, "(") && !(i > 0 && (is(i - 1, ".") || is(i - 1, "->"))) &&
                     (tx(i) == "memcpy" || tx(i) == "memmove" || tx(i) == "__builtin_memcpy" || tx(i) == "__builtin_memmove")) {
                     const Sym* sy = find(tx(i));
                     const uint32_t rp = match_close(i + 1);
@@ -288,25 +300,31 @@ private:
     std::string_view s;
     Options opt;
     std::vector<Tok> T;
-    std::vector<std::unordered_map<std::string, Sym>> scopes;   // [0] file scope, [1] parameters, [2..] blocks
-    std::unordered_set<std::string> addr_taken;
+    // (keys are views into the source text, which outlives the tables)
+    std::vector<std::unordered_map<std::string_view, Sym>> scopes;   // [0] file scope, [1] parameters, [2..] blocks
+    std::unordered_set<std::string_view> addr_taken;
     std::string cur_fn;
     int loop_id = 0;
     int n_copies = 0;
 
     // ---------- tokens ----------
     std::string_view tx(uint32_t i) const { return i < T.size() ? s.substr(T[i].off, T[i].len) : std::string_view(); }
-    bool is(uint32_t i, const char* p) const { return i < T.size() && T[i].kind != T_STR && tx(i) == p; }
+    bool is(uint32_t i, const char* p) const {
+        if (i >= T.size()) return false;
+        const Tok& t = T[i];
+        if (t.c0 != p[0] || t.kind == T_STR) return false;   // (almost every test ends here)
+        const size_t n = strlen(p);
+        return t.len == n && memcmp(s.data() + t.off, p, n) == 0;
+    }
     bool is_id(uint32_t i) const { return i < T.size() && T[i].kind == T_ID; }
     static bool keyword(std::string_view v) {
-        static const char* const kw[] = {"for", "if", "else", "while", "do", "return", "sizeof", "int", "long", "unsigned", "signed", "short",
+        static const std::unordered_set<std::string_view> kw = {"for", "if", "else", "while", "do", "return", "sizeof", "int", "long", "unsigned", "signed", "short",
             "char", "double", "float", "const", "volatile", "static", "register", "struct", "union", "enum", "goto", "break", "continue",
             "switch", "case", "default", "void", "typedef", "extern", "auto", "restrict", "inline", "_Bool", "_Generic", "__typeof__", "typeof",
             "__restrict", "__restrict__", "__inline", "__inline__", "__extension__", "__attribute__", "_Atomic", "_Alignof", "__alignof__",
             "_Noreturn", "__const", "__volatile__", "__signed__", "_Complex", "__int128", "__asm__", "asm", "__builtin_va_list", "_Static_assert",
             "__typeof", "_Alignas", "_Thread_local", "__thread"};
-        for (const char* k : kw) if (v == k) return true;
-        return false;
+        return kw.count(v) != 0;
     }
     bool is_name(uint32_t i) const { return is_id(i) && !keyword(tx(i)); }
     std::string text(uint32_t t0, uint32_t t1) const {
@@ -352,11 +370,10 @@ private:
     }
 
     // ---------- declarations ----------
-    const Sym* find(const std::string& name) const {
+    const Sym* find(std::string_view name) const {
         for (size_t i = scopes.size(); i-- > 0;) { auto it = scopes[i].find(name); if (it != scopes[i].end()) return &it->second; }
         return nullptr;
     }
-    const Sym* find(std::string_view name) const { return find(std::string(name)); }
     void skip_attrs(uint32_t& p) const {
         for (;;) {
             if ((is(p, "__attribute__") || is(p, "__asm__") || is(p, "asm") || is(p, "_Alignas")) && is(p + 1, "(")) p = skip_group(p + 1);
@@ -418,8 +435,8 @@ private:
         return true;
     }
     // One declarator at p. name empty: abstract. fn_lp: index of the `(` of a function declarator, else 0.
-    bool declarator(uint32_t& p, Sym& sy, std::string& name, uint32_t& fn_lp) const {
-        name.clear(); fn_lp = 0;
+    bool declarator(uint32_t& p, Sym& sy, std::string_view& name, uint32_t& fn_lp) const {
+        name = std::string_view(); fn_lp = 0;
         for (;;) {
             skip_attrs(p);
             if (is(p, "*")) { sy.ptr++; p++; }
@@ -430,7 +447,7 @@ private:
         if (is(p, "(")) {   // (*name)(...), (*name)[n], (name): not a shape this file handles
             const uint32_t e = match_close(p);
             if (e >= T.size()) return false;
-            for (uint32_t j = p + 1; j < e; j++) if (is_name(j)) { name = std::string(tx(j)); break; }
+            for (uint32_t j = p + 1; j < e; j++) if (is_name(j)) { name = tx(j); break; }
             sy.k = K_NONE;
             p = e + 1;
             while (is(p, "(") || is(p, "[")) p = skip_group(p);
@@ -438,7 +455,7 @@ private:
             return true;
         }
         if (is_name(p)) {
-            name = std::string(tx(p)); p++;
+            name = tx(p); p++;
             if (is(p, "(")) { fn_lp = p; p = skip_group(p); sy.k = K_NONE; }
             else while (is(p, "[")) { sy.dims++; p = skip_group(p); }
         } else {
@@ -447,7 +464,7 @@ private:
         skip_attrs(p);
         return true;
     }
-    void define(const std::string& name, const Sym& sy) { if (!name.empty()) scopes.back()[name] = sy; }
+    void define(std::string_view name, const Sym& sy) { if (!name.empty()) scopes.back()[name] = sy; }
     // A declaration statement at p (block scope when `local`). True: its names are defined and p is after its `;`.
     bool decl(uint32_t& p, bool local) {
         uint32_t q = p; Sym base; bool td = false, ex = false;
@@ -459,13 +476,13 @@ private:
             while (is(r, "*") || is(r, "const") || is(r, "restrict") || is(r, "volatile")) { star = star || is(r, "*"); r++; }
             if (!is_name(r)) return false;
             if (!(is(r + 1, ";") || is(r + 1, "=") || is(r + 1, ",") || is(r + 1, "[") || (!star && is(r + 1, ")")))) return false;
-            Sym u; u.local = local; define(std::string(tx(r)), u);
+            Sym u; u.local = local; define(tx(r), u);
             q = r + 1;
             while (q < T.size() && !is(q, ";")) { if (is(q, "}")) return false; q = skip_group(q); }
             p = q + 1; return true;
         }
         for (;;) {
-            Sym sy = base; std::string name; uint32_t fn_lp = 0;
+            Sym sy = base; std::string_view name; uint32_t fn_lp = 0;
             if (!declarator(q, sy, name, fn_lp)) return false;
             sy.local = local && !ex; sy.is_typedef = td;
             if (fn_lp) sy.local = false;
@@ -487,7 +504,7 @@ private:
         if (!specs(q, base, td, ex)) return false;
         if (is(q, ";")) { p = q + 1; return true; }   // struct / enum definition alone
         for (;;) {
-            Sym sy = base; std::string name; uint32_t fn_lp = 0;
+            Sym sy = base; std::string_view name; uint32_t fn_lp = 0;
             if (!declarator(q, sy, name, fn_lp)) return false;
             sy.is_typedef = td;
             define(name, sy);
@@ -501,15 +518,15 @@ private:
                     while (e < rp && !is(e, ",")) e = skip_group(e);
                     uint32_t r = a; Sym pb; bool ptd = false, pex = false;
                     if (specs(r, pb, ptd, pex)) {
-                        Sym ps = pb; std::string pn; uint32_t plp = 0;
+                        Sym ps = pb; std::string_view pn; uint32_t plp = 0;
                         if (declarator(r, ps, pn, plp) && r == e) { ps.local = true; if (plp) ps.k = K_NONE; define(pn, ps); }
-                        else { for (uint32_t j = e; j-- > a;) if (is_name(j)) { Sym u; u.local = true; define(std::string(tx(j)), u); break; } }
+                        else { for (uint32_t j = e; j-- > a;) if (is_name(j)) { Sym u; u.local = true; define(tx(j), u); break; } }
                     } else if (!is(a, "...")) {
-                        for (uint32_t j = e; j-- > a;) if (is_name(j)) { Sym u; u.local = true; define(std::string(tx(j)), u); break; }
+                        for (uint32_t j = e; j-- > a;) if (is_name(j)) { Sym u; u.local = true; define(tx(j), u); break; }
                     }
                     a = e + 1;
                 }
-                fname = name; fdef = true; p = q; return true;
+                fname = std::string(name); fdef = true; p = q; return true;
             }
             if (is(q, "=")) {
                 q++;
@@ -1293,13 +1310,13 @@ private:
         if (s1 >= rp || s2 >= rp) return false;
         const std::string init = text(lp + 1, s1);
         // the counter: declared in the header (`int i = ...`) or assigned there (`i = ...`), or just named in the condition
-        bool declared = false; Sym vs;
+        bool declared = false; Sym vs; uint32_t var_tok = 0;
         {
             uint32_t q = lp + 1; Sym b; bool td = false, ex = false;
             if (q < s1 && specs(q, b, td, ex)) {
                 if (td || ex || b.ptr || b.dims || !is_name(q) || !is(q + 1, "=")) return false;
                 for (uint32_t j = q + 2; j < s1; j = skip_group(j)) if (is(j, ",")) return false;
-                var = std::string(tx(q)); vs = b; vs.local = true; declared = true;
+                var = std::string(tx(q)); var_tok = q; vs = b; vs.local = true; declared = true;
             }
         }
         // condition
@@ -1331,7 +1348,7 @@ private:
         past_header = true;   // from here on a failure has a reason worth reporting
         // The header's scope: the counter hides any outer variable of the same name.
         scopes.emplace_back();
-        if (declared) define(var, vs);
+        if (declared) define(tx(var_tok), vs);   // (the key must be a view into the source text)
         struct Pop { Rewriter* r; ~Pop() { r->scopes.pop_back(); } } pop{this};
         // bound: an invariant integer expression
         pos = c0 + 2; lim = s2;

@@ -1,6 +1,6 @@
 // The loop vectoriser's source rewrite as a stand-alone filter: preprocessed C on stdin, rewritten
 // C on stdout, one line per vectorised loop on stderr.
-//   rewrite_filter [reassoc] [unroll=1|2|4] < prog.i > prog.vec.i
+//   rewrite_filter [reassoc] [unroll=1|2|4] [copy] < prog.i > prog.vec.i
 #include "../../../src/gpu_vec_rewrite.hpp"
 #include <cstdio>
 #include <iostream>
@@ -11,6 +11,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "reassoc")) o.fp_reassoc = true;
         if (!strncmp(argv[i], "unroll=", 7)) o.unroll = atoi(argv[i] + 7);
+        if (!strcmp(argv[i], "copy")) o.wide_copy = true;
     }
     std::string in((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>()), out;
     std::vector<std::string> rep;

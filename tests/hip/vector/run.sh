@@ -58,12 +58,12 @@ timeout 20 $W/fp.vec > $W/fp.out
 paste -d' ' $W/fp.ref $W/fp.out | awk '{ t = ($1 ~ /f32/ && $1 !~ /dsum/) ? 1e-4 : 1e-11; d = $2 - $4; if (d < 0) d = -d; m = $2 < 0 ? -$2 : $2; if ($1 != $3 || d > t * (m > 1 ? m : 1)) { print "differs:", $0; e = 1 } } END { exit e + 0 }' > $W/fp.diff \
   && [ "$NF" = 8 ] && [ -s $W/fp.out ] && ok "fp reductions with the switch: 8 loops, within 1e-4 (float) / 1e-11 (double) of gcc" || { bad "fp reductions with the switch ($NF loops)"; head -3 $W/fp.diff; }
 
-# 5a. constant-size copies as 16-byte moves
+# 5a. constant-size copies as 16-byte moves (GPUCC_VECTOR_COPY=1; off by default)
 gcc -O1 -w $T/copy.c -o $W/copy.gcc && $W/copy.gcc > $W/copy.ref
-cc -fvectorize-report $T/copy.c -o $W/copy.vec; cp $W/cc.err $W/copy.rep
+GPUCC_VECTOR_COPY=1 cc -fvectorize-report $T/copy.c -o $W/copy.vec; cp $W/cc.err $W/copy.rep
 [ -x $W/copy.vec ] && timeout 20 $W/copy.vec | cmp -s - $W/copy.ref && grep -q "1[0-9] constant-size memcpy/memmove" $W/copy.rep && objdump -d $W/copy.vec | grep -q "vmovdqu" \
   && ok "wide copies: $(grep -o '[0-9]* constant-size' $W/copy.rep | head -1) calls, output equal to gcc" || bad "wide copies"
-GPUCC_VECTOR_COPY=0 cc -fvectorize $T/copy.c -o $W/copy.nc && timeout 20 $W/copy.nc | cmp -s - $W/copy.ref && ! objdump -d $W/copy.nc | grep -q "vmovdqu" && ok "wide copies off with GPUCC_VECTOR_COPY=0" || bad "GPUCC_VECTOR_COPY=0"
+cc -fvectorize $T/copy.c -o $W/copy.nc && timeout 20 $W/copy.nc | cmp -s - $W/copy.ref && ! objdump -d $W/copy.nc | grep -q "vmovdqu" && ok "wide copies: not without GPUCC_VECTOR_COPY=1" || bad "wide copies off by default"
 
 # 6. the twelve loop kernels: checksums equal to gcc's
 gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loops.c -lm -o $W/loops.vec \
