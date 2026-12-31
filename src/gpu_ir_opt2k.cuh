@@ -110,6 +110,7 @@ __host__ __device__ __forceinline__ bool o2k_zx32_def(const IrOp& q) {
         case IR_MOV_RM32: case IR_MOVZX_RM8: case IR_MOVZX_RM16: case IR_MOVZX_RR8: case IR_MOVZX_RR16:
         case IR_MOV_RI32: case IR_SETCC: case IR_ROL32_I: case IR_BSWAP32: case IR_POPCNT32:
         case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32: case IR_IMUL_RM32:
+        case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI32:
             return true;
         case IR_MOV_RI64: return q.imm <= 0xFFFFFFFFull;
         default: return false;
@@ -282,6 +283,7 @@ __host__ __device__ __forceinline__ int o2k_mem_write(const IrOp& q, const O2Du&
         case IR_MOV_MI32: sz = 4; break;
         case IR_MOV_MI16: sz = 2; break;
         case IR_MOV_MI8:  sz = 1; break;
+        case IR_RMW_MR: case IR_RMW_MI: return 1;
         // known not to write memory although not "pure": loads (a load through a pointer is never
         // removable), the memory-operand ops other than the stores above, divisions (they may trap)
         case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM: case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
@@ -399,7 +401,7 @@ __host__ __device__ inline uint32_t o2k_find_def(const IrOp* ops, uint32_t c_s, 
     const uint32_t bR = O2_G(R);
     dmask = 0u;
     uint32_t k = i;
-    for (int steps = 0; k > c_s && steps < 16; steps++) {
+    for (int steps = 0; k > c_s && steps < 80; steps++) {
         if (ops[k].flags & 1u) return 0xFFFFFFFFu;
         k--;
         const IrOp q = ops[k];
@@ -482,6 +484,8 @@ __host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t 
                     X = d.r2; step = true;
                 } else if (d.op == IR_LEA && d.r2 < 16u && d.r2 != RSP && !(dm & O2_G(d.r2)) && o2_fits32(disp + dd * (1ll << sc))) {
                     X = d.r2; disp += dd * (1ll << sc); step = true;
+                } else if (d.op == IR_LEA_IDX && ir_has_idx(d) && d.r2 == ir_idx_reg(d) && ir_idx_scale(d) == 0u && dd == 0 && sc < 3u && d.r2 != X && !(dm & O2_G(d.r2))) {
+                    X = d.r2; sc++; step = true;       // (x + x: made from a shift by o2f_three)
                 } else if ((d.op == IR_ADD_RI64 || d.op == IR_SUB_RI64) && fl_dead && o2_fits32((int64_t)d.imm)) {
                     const int64_t v = (int64_t)d.imm * (1ll << sc), nd = (d.op == IR_ADD_RI64) ? disp + v : disp - v;
                     if (o2_fits32(nd)) { disp = nd; step = true; }
@@ -933,11 +937,14 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
     return tA - 1u;
 }
 
+// The late folds at op i (gpu_ir_latefold.cuh); run by the sweep below behind its own rewrites at i.
+__host__ __device__ inline void o2f_op(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t tgt);
+
 // One chunk, forward. L = live-in sets, or supersets of them (see the head of this file for why they
 // stay usable). Not inlined: one call per function, and the kernel that hosts opt2_run is compiled
 // faster and no worse without this body in it.
 __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
-                                              uint32_t passes2, uint32_t tgt) {
+                                              uint32_t passes2, uint32_t tgt, bool late) {
     uint32_t nchg = 0u;
     // (the core forwards a store to a plain load of the same frame slot at rename: O2K_FRAME_LD)
     const bool frame_ren = (tgt & O2_TGT_MEM_RENAME) != 0u && (passes2 & O2K_FRAME_LD) != 0u;
@@ -954,6 +961,7 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
                     o2k_swap(ops, c_s, i, o.r1, o.r2, xm, 0, true); nchg++;
                 }
             }
+            if (late) o2f_op(ops, L, n, c_s, c_e, i, tgt);
             continue;
         }
         if (passes2 & O2K_SWAP) {
@@ -974,6 +982,7 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
         if ((passes2 & O2K_EXT) && o2k_ext(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2, frame_ren)) nchg++;
+        if (late) o2f_op(ops, L, n, c_s, c_e, i, tgt);
     }
     // Short arms without a branch, once the arms have their final shape. (It reads L only at the
     // jump's target, a label, where the sweep above has left it a superset of the liveness.)
@@ -1024,10 +1033,10 @@ __device__ inline bool o2k_liveness(SY& sy, IrOp* __restrict__ ops, uint32_t n, 
 // branch-target marks are exact (the loop stage leaves them so).
 template <class SY>
 __device__ inline void o2k_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
-                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e, bool marks_ok, uint32_t tgt) {
+                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e, bool marks_ok, uint32_t tgt, bool late) {
     if (!(passes2 & O2K_ALL)) return;
     if (!marks_ok) o2l_marks(sy, ops, n, c_s, c_e);
     if (!o2k_liveness(sy, ops, n, L, P, c_s, c_e)) return;
-    o2k_chunk(ops, L, n, c_s, c_e, passes2, tgt);
+    o2k_chunk(ops, L, n, c_s, c_e, passes2, tgt, late);
     sy.sync();
 }
