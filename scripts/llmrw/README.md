@@ -161,6 +161,7 @@ program executes at least 0.5% fewer instructions. docs/llm-rewrite-branchy.md h
 | `examples-branchy/setup_db.py` | configures xz and x264 in the scratch directory and records their compile commands |
 | `examples-branchy/<program>/` | `profile.json`, `prompts/`, `replies/` with a `.verdict` each, `check.json`, one sidecar per source file |
 | `examples-branchy/controls/` | deliberately wrong replies that `bcheck` must reject |
+| `examples-branchy/drivers/` | fuzz drivers (one so far: zlib's `slide_hash`) |
 
 ## A program
 
@@ -172,7 +173,7 @@ program executes at least 0.5% fewer instructions. docs/llm-rewrite-branchy.md h
 | `harness` | a C file with `main()`, compiled by gcc -O2 in every build |
 | `inputs` | `[{name, args | steps, stdin, bench, sanitize, timeout, count}]`: a step is `{args, stdin, stdout}`; `@in` = generated inputs, `@inputs` = stored ones, `@run` = the run directory, `@repo`; `bench: true` marks the benchmark input; `sanitize: false` skips the sanitizer run |
 | `gen` | function of `inputs_gen.py` that writes the generated inputs |
-| `targets` | `[{file, fn, symptom}]`: the functions to prompt for |
+| `targets` | `[{file, fn, symptom, driver}]`: the functions to prompt for; `driver`: a hand-written fuzz driver for a function that needs set-up |
 | `local` | keep prompts, replies and sidecars in the scratch directory (sources that may not be quoted here) |
 
 ## The reply (additions to the format above)
@@ -204,11 +205,16 @@ parse and kinds; **unguarded-fact**; **alias-lint** (a scalar-cache / hoist repl
 inline check that stores through a pointer it has itself copied out of the object whose other fields
 it holds in locals); compile; **diff-gcc, diff-gpucc** on every input (exit status, output, hashes of
 files written); **sanitizer**; **fuzz** when the reply has a `fuzz:` line (the function alone,
-linked against the rest of the program, 1000 random argument sets with overlapping pointers);
+linked against the rest of the program, 1000 random argument sets with overlapping pointers) or the
+target has a `driver` (a C file defining `static void LLMRW_DRIVER(void)`, which builds a state from
+`llmrw_alloc()`, an arena of random bytes, and calls `FN(...)` once; it is compiled twice, for the
+original and the rewrite, and the arena must be identical after 1000 runs of each);
 **diff-gcc3** (the benchmark input once more with gcc -O3); **gain**: user-mode instructions of the
 gpucc build (tests/hip/icount.c) on every counted input. Results: `accepted`, `no-gain` (correct;
 below 0.5% on the benchmark input, or more than 0.5% slower on some input), `rejected` (by which
 check). `no-gain` and `rejected` both produce a retry prompt; three attempts are read.
 
 Environment in addition to the above: `JOBS` (parallel gcc compiles, default 8), `LLMRW_BATCH=0`
-(one gpucc process per file for the baseline instead of one per flag group), `BENCH_CPU`, `ROUNDS`.
+(one gpucc process per file for the baseline instead of one per flag group: needed for xz, see
+`examples-branchy/found/`), `LLMRW_ALIAS_LINT=0` (to see what the dynamic checks alone accept),
+`BENCH_CPU`, `ROUNDS`.
