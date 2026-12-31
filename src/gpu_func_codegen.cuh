@@ -1773,6 +1773,28 @@ struct FuncCompilerT {
     }
 
     // Skip one balanced C statement (for dead-branch elimination on constant `if (0)` / `if (1)`)!
+    // Does [s, e) hold a case label of the switch around it (not one of a switch inside)? Then a jump may come in.
+    __device__ __noinline__ bool range_has_own_case(uint32_t s, uint32_t e) const {
+        for (uint32_t p = s; p < e; p++) {
+            const uint8_t k = cur.kinds[p];
+            if (k == TK_CASE || (k == TK_DEFAULT && p + 1u < e && cur.kinds[p + 1u] == TK_COLON && !(p > s && cur.kinds[p - 1u] == TK_COMMA))) return true;
+            if (k != TK_SWITCH) continue;
+            TokCursor sw = cur; sw.pos = p + 1u; sw.end = e;
+            sw.skip_balanced(TK_LPAREN, TK_RPAREN);
+            if (sw.pos < e && cur.kinds[sw.pos] == TK_LBRACE && cur.ts->d_match[sw.pos] != UINT32_MAX && cur.ts->d_match[sw.pos] < e) p = cur.ts->d_match[sw.pos];
+            else return true;   // (a switch without braces: say yes)
+        }
+        return false;
+    }
+    __device__ __forceinline__ bool range_is_entered(uint32_t s, uint32_t e) const {
+        return range_has_label(s, e) || (switch_depth > 0u && range_has_own_case(s, e));
+    }
+    // A case value, converted to the (promoted) type of the controlling expression, as the switch value is held in RAX
+    __device__ __forceinline__ int64_t sw_case_conv(uint32_t tid, int64_t v) const {
+        const TypeRec& t = env->types[tid];
+        if (t.size == 4u) return t.is_unsigned ? (int64_t)(uint32_t)v : (int64_t)(int32_t)v;
+        return v;
+    }
     __device__ __noinline__ void skip_dead_stmt(int depth = 0) {
         if (depth > 128 || cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
@@ -9776,7 +9798,8 @@ struct FuncCompilerT {
                 // Only the chosen case is compiled, up to where control certainly leaves it. That takes a body whose
                 // other parts nobody needs: `whole` = compile all of it the ordinary way. (A label some goto may use;
                 // a case label inside a block or behind an `if`; a declaration at the top of the body.)
-                bool whole = range_has_label(body_lbrace + 1u, body_rbrace);
+                // Nor does a value count that depends on the type of the controlling expression: negative ones and large ones.
+                bool whole = sw_val < 0 || sw_val > 2147483647LL || range_has_label(body_lbrace + 1u, body_rbrace);
                 uint32_t p = body_lbrace + 1;
                 int bdep = 0;
                 while (p < body_rbrace && !whole) {
@@ -9807,6 +9830,7 @@ struct FuncCompilerT {
                         int64_t cv_hi = cv;
                         if (cc.match(TK_ELLIPSIS)) cv_hi = parse_const_expr(cc, *env, 0);
                         cc.match(TK_COLON);
+                        if (cv < -2147483648LL || cv_hi > 4294967295LL) { whole = true; break; }
                         if (sw_val >= cv && sw_val <= cv_hi && match_pos == UINT32_MAX) match_pos = cc.pos;
                         p = cc.pos;
                         continue;
@@ -10147,7 +10171,7 @@ struct FuncCompilerT {
         if (u.body_e <= u.body_s || u.body_e - u.body_s > UNR_MAX_TOKS || u.body_e > lim) return false;
         for (uint32_t t = c[0] + 3u; t < c[1]; t++)      // a bound that is a local known to be constant must stay it
             if (__ldg(cur.kinds + t) == TK_IDENT && (__ldg(cur.vals + t) == h || unr_mutates(u.body_s, u.body_e, t))) return false;
-        if (unr_mutates(u.body_s, u.body_e, u.id) || range_has_label(u.body_s, u.body_e)) return false;
+        if (unr_mutates(u.body_s, u.body_e, u.id) || range_is_entered(u.body_s, u.body_e)) return false;
         uint32_t toks = 0u;
         for (uint32_t t = u.body_s; t < u.body_e; t++) {
             const uint8_t k = __ldg(cur.kinds + t);
@@ -10381,7 +10405,7 @@ struct FuncCompilerT {
                     cur.match(TK_COLON);
                     if (switch_depth > 0) {
                         for (int64_t cv = val; cv <= val_hi && num_cases < FC_MAX_CASES; cv++) {
-                            sc->cases[num_cases++] = {cv, a.pos, 0};
+                            sc->cases[num_cases++] = {sw_case_conv(sc->switches[switch_depth - 1].expr_tid, cv), a.pos, 0};
                             sc->switches[switch_depth - 1].case_count++;
                         }
                     }
@@ -10457,13 +10481,13 @@ struct FuncCompilerT {
                             if (cval == 0) {
                                 uint32_t ds = cur.pos;
                                 skip_dead_stmt(0);
-                                dead_has_label = range_has_label(ds, cur.pos);
+                                dead_has_label = range_is_entered(ds, cur.pos);
                             } else {
                                 skip_dead_stmt(0);
                                 if (cur.match(TK_ELSE)) {
                                     uint32_t ds = cur.pos;
                                     skip_dead_stmt(0);
-                                    dead_has_label = range_has_label(ds, cur.pos);
+                                    dead_has_label = range_is_entered(ds, cur.pos);
                                 }
                             }
                             cur.pos = save_after;
