@@ -1,0 +1,95 @@
+[
+ {
+  "name": "init_array",
+  "hash": "843885263d08925e97e3",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "b8dc5634b34b46894062",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_seidel_2d",
+  "hash": "d1ab23be5c8c46276d99",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "t",
+    "header": "(t = 0; t <= tsteps - 1; t++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 1; i<= n - 2; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 1; j <= n - 2; j++)",
+    "status": "vec",
+    "why": "loop over j: 4 elements per vector x2, 9 array reference(s), 0 reduction(s), 8 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "0d6797a309733c9fe1eb",
+  "loops": []
+ }
+]

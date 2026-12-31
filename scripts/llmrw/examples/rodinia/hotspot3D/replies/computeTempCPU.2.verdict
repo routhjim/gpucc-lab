@@ -1,0 +1,6 @@
+accepted
+before: [1, 0, 0]
+after: [3, 1, 1]
+fp_reassoc: False
+inputs: ['own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)']
+fuzz: 1000 random argument sets incl. overlapping pointers: identical, sanitizers clean

@@ -1,0 +1,155 @@
+[
+ {
+  "name": "init_array",
+  "hash": "c40729e8551224c4bc74",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < 1400; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < 1200; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "0b770ae168048fff0cd8",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < m; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < m; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_correlation",
+  "hash": "8fe1fc4965be1158a6db",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < m; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < m; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+13",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+19",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+20",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < m; j++)",
+    "status": "rejected",
+    "why": "call"
+   },
+   {
+    "key": "+25",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < m-1; i++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+28",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = i+1; j < m; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+31",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < n; k++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "1e587b77ed14afa3bc8b",
+  "loops": []
+ }
+]

@@ -203,6 +203,12 @@ static inline void emit_ir_func_body(
                 }
                 break;
             case IR_LEAVE:
+                if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage)
+                    if (o.r1 == 2) out.append("\tpopq %rcx\n");
+                    for (int r = 4; r >= 0; r--)
+                        if (used_callee_mask & (1u << r)) { out.append("\tpopq "); out.append(reg64(CALLEE_REGS[r])); out.push_back('\n'); }
+                    break;
+                }
                 if (used_callee_mask) {
                     int sl = 0;
                     for (int r = 0; r < 5; r++) {
@@ -215,6 +221,12 @@ static inline void emit_ir_func_body(
                 out.append("\tleave\n", 7);
                 break;
             case IR_PROLOGUE_SUB_RSP:
+                if (o.r2 != 0) {   // core1: frameless function
+                    for (int r = 0; r < 5; r++)
+                        if (used_callee_mask & (1u << r)) { out.append("\tpushq "); out.append(reg64(CALLEE_REGS[r])); out.push_back('\n'); }
+                    if (o.r2 == 2) out.append("\tpushq %rax\n");
+                    break;
+                }
                 if (o.imm != 0) {
                     out.append("\tsubq $", 7); app_u64(out, (uint32_t)o.imm); out.append(", %rsp\n", 7);
                 }
@@ -958,6 +970,11 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_UD2: enc.ud2(); break;
                 case IR_RET: enc.ret(); break;
                 case IR_LEAVE:
+                    if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage)
+                        if (o.r1 == 2) enc.pop(RCX);
+                        for (int r = 4; r >= 0; r--) if (fd.used_callee_mask & (1u << r)) enc.pop(CALLEE_REGS[r]);
+                        break;
+                    }
                     if (fd.used_callee_mask) {
                         int slot = 0;
                         for (int r = 0; r < 5; r++) {
@@ -970,6 +987,11 @@ static inline bool assemble_mini_funcs_inproc(
                     enc.leave();
                     break;
                 case IR_PROLOGUE_SUB_RSP:
+                    if (o.r2 != 0) {   // core1: frameless function
+                        for (int r = 0; r < 5; r++) if (fd.used_callee_mask & (1u << r)) enc.push(CALLEE_REGS[r]);
+                        if (o.r2 == 2) enc.push(RAX);
+                        break;
+                    }
                     if (o.imm != 0) {
                         enc.rex(true, 0, 0, RSP); enc.emit8(0x81); enc.modrm(3, 5, RSP); enc.emit32((uint32_t)o.imm);
                     }

@@ -18,7 +18,7 @@
 #endif
 
 #ifndef GPUCC_DEFAULT_STACK_BYTES
-#define GPUCC_DEFAULT_STACK_BYTES 49152
+#define GPUCC_DEFAULT_STACK_BYTES 98304
 #endif
 
 #define CUDA_CHECK(call) do { \
@@ -29,7 +29,8 @@
     } \
 } while (0)
 
-// Per-thread GPU stack size. 48 KB is the upstream (NVIDIA) value; GPUCC_STACK_KB overrides it.
+// Per-thread GPU stack size. Upstream (NVIDIA) uses 48 KB; on this port SQLite needs 40 KB and the
+// recursive parser kernels have no static bound, so the default is 96 KB. GPUCC_STACK_KB overrides it.
 inline size_t gpucc_stack_bytes() {
     static const size_t v = []() -> size_t {
         const char* e = getenv("GPUCC_STACK_KB");

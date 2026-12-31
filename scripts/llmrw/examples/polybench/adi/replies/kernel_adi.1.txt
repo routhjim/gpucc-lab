@@ -1,0 +1,3 @@
+function: kernel_adi
+verdict: none
+note: the rejected loops are recurrences (p[i][j] from p[i][j-1], v[j][i] from v[j+1][i]); nothing to vectorise without changing the algorithm

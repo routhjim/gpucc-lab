@@ -1,0 +1,75 @@
+[
+ {
+  "name": "init_array",
+  "hash": "2863e7ace37fb8958512",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j <= i; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "323f2e341dd5bc44de90",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "kernel_trisolv",
+  "hash": "dc567ae8708a3f7bd166",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j <i; j++)",
+    "status": "rejected",
+    "why": "assignment target"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "e71abfeb4822da1648ed",
+  "loops": []
+ }
+]

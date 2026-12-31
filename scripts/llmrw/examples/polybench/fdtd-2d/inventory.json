@@ -1,0 +1,195 @@
+[
+ {
+  "name": "init_array",
+  "hash": "e871d4f5ca8aba6caf78",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < tmax; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nx; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ny; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "6316b26b29cc23a64b90",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nx; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ny; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+26",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nx; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+27",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ny; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+41",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nx; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+42",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ny; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_fdtd_2d",
+  "hash": "6b8bd4992d5aedf371c4",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "t",
+    "header": "(t = 0; t < tmax; t++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ny; j++)",
+    "status": "vec",
+    "why": "loop over j: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 1; i < nx; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ny; j++)",
+    "status": "vec",
+    "why": "loop over j: 4 elements per vector x2, 3 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nx; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 1; j < ny; j++)",
+    "status": "vec",
+    "why": "loop over j: 4 elements per vector x2, 3 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   },
+   {
+    "key": "+12",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nx - 1; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+13",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < ny - 1; j++)",
+    "status": "vec",
+    "why": "loop over j: 4 elements per vector x2, 5 array reference(s), 0 reduction(s), 4 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "d9faeadeed8cd1274e95",
+  "loops": []
+ }
+]

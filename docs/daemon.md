@@ -64,7 +64,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 
 ### Pass bits of the dataflow optimizer
 
-`GPUCC_OPT2` (default `0xFFFFFFFF`); every bit is one pass of `src/gpu_ir_opt2.cuh`:
+`GPUCC_OPT2` (default `0xFFFFFFFF`); every bit is one pass of `src/gpu_ir_opt2.cuh`. All 32 are taken: new passes go into `GPUCC_OPT2B`.
 
 | Bit | Value | Pass |
 |---|---|---|
@@ -74,7 +74,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 3 | `0x8` | jump to the next instruction |
 | 4 | `0x10` | narrowing and in-place update |
 | 5 | `0x20` | loop inversion |
-| 6 | `0x40` | indexed addressing; with `-fvectorize` also address arithmetic folded into the memory operand of a vector instruction |
+| 6 | `0x40` | indexed addressing; a frame address that is only the base of the next memory operands goes into them; with `-fvectorize` also address arithmetic folded into the memory operand of a vector instruction |
 | 7 | `0x80` | XMM copy cleanup |
 | 8 | `0x100` | branch threading and unreachable code |
 | 9 | `0x200` | if-conversion |
@@ -93,8 +93,8 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 22 | `0x400000` | … or a new frame slot |
 | 23 | `0x800000` | … loop counters used directly as index registers |
 | 24 | `0x1000000` | second push/pop pass with shifted chunk boundaries |
-| 25 | `0x2000000` | loads of a slot that only ever holds one frame address become that address |
-| 26 | `0x4000000` | no save / restore for a callee-saved register that ended up unused |
+| 25 | `0x2000000` | functions without a frame: prologue and epilogue go when nothing needs them, callee-saved registers are pushed and popped |
+| 26 | `0x4000000` | not a pass: the code is hosted, so the frame removal may keep a leaf function's locals in the red zone and drop the frame of functions that make calls (cleared by the compiler for `-mcmodel=kernel`) |
 | 27 | `0x8000000` | tidy: jump cleanup (a conditional jump over a jump is inverted, a jump to a jump goes to the final target) |
 | 28 | `0x10000000` | tidy: copy coalescing (a value computed in one register and copied to another is computed there) |
 | 29 | `0x20000000` | tidy: value ranges (extensions and masks of values that are already small) |
@@ -108,3 +108,5 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 0 | `0x1` | loop-weighted slot priorities in the frame-slot stage |
 | 1 | `0x2` | if-conversion of arms that load from the frame |
 | 2 | `0x4` | one more value pass after the frame-slot stage when if-conversion or narrowing changed something |
+| 3 | `0x8` | loads of a slot that only ever holds one frame address become that address |
+| 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |

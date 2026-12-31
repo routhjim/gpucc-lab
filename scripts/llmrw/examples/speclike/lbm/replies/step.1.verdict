@@ -1,0 +1,7 @@
+rejected by check: recogniser
+the recognisers accept no more loops than before (0 of 2). Still rejected: step loop `(int i = 0; i < 19; i++)`: declaration in the body; step loop `(int i = 0; i < 19; i++)`: out of vector registers
+before: [2, 0, 0]
+after: [2, 0, 0]
+fp_reassoc: False
+inputs: []
+fuzz: not run

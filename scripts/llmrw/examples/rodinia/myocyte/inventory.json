@@ -1,0 +1,128 @@
+[
+ {
+  "name": "main",
+  "hash": "2adcf1e478bb2c507767",
+  "loops": [
+   {
+    "key": "+56",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<workload; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+58",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<(1+xmax); j++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+63",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i= 0; i<workload; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+67",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i= 0; i<workload; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+71",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<workload; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+78",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<workload; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+87",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<workload; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+96",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<workload; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+105",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i= 0; i< workload; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+106",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j= 0; j< (1+xmax); j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+112",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i= 0; i< workload; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+116",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i= 0; i< workload; i++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ }
+]

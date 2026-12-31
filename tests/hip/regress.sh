@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -26,11 +26,13 @@ for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0
   [ -x $W/inline.v ] && [ "$($W/inline.gcc)" = "$($W/inline.v)" ] && ok "inline [$v]" || bad "inline [$v]"
 done
 # The stages that lay out the frame (tests/hip/stages.c: temporaries, address slots, hoisted values), with
-# each of them and then the frame-slot stage switched off, with the second mask cleared and with the
-# driver stopped after two rounds; the flag tests (tests/hip/mayflags.c) with either source of
+# each of them and then the frame-slot stage switched off, with the second mask cleared, with the
+# driver stopped after two rounds, with every frame kept and with the callee-saved trim off (the frame
+# removal counts the saved registers); the flag tests (tests/hip/mayflags.c) with either source of
 # "flags still in place" switched off.
-for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
+for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
+         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
@@ -70,6 +72,14 @@ done
 GPUCC_PGO=0 timeout 60 $G -fprofile-use=$W/prof.prof -c tests/hip/prof.c -o $W/prof.use0.o >/dev/null 2>&1; timeout 60 $G -c tests/hip/prof.c -o $W/prof.def.o >/dev/null 2>&1
 objcopy -O binary --only-section=.text $W/prof.use0.o $W/prof.use0.text 2>/dev/null; objcopy -O binary --only-section=.text $W/prof.def.o $W/prof.def.text 2>/dev/null
 [ -s $W/prof.def.text ] && cmp -s $W/prof.use0.text $W/prof.def.text && ok "profile-use: consumers off = plain compile" || bad "profile-use: consumers off = plain compile"
+# The local-aggregate and frame tests again without opt2 (what the code generator emits must be right on
+# its own, and the older register promotion then sees it), and with the frame kept (GPUCC_OPT2 bit 25 off).
+for v in "GPUCC_OPT2=0" "GPUCC_OPT2=0xFDFFFFFF"; do
+  for t in subscript localagg leaf loopopt rotate; do
+    rm -f $W/$t.v; env $v timeout 120 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
+    [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [$v]" || bad "$t [$v]"
+  done
+done
 # The same loop test through the two host assembler back ends (a TU with inline asm is not encoded on the GPU):
 # top-level asm goes through the text emitter and `as`, an asm statement with operands through the in-process encoder.
 (echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/loopopt.c) > $W/loopopt_as.c
@@ -115,6 +125,14 @@ if [ -d $B/sqlite-amalgamation-3470200 ]; then
   timeout 120 $W/sql_gcc :memory: < tests/hip/sqlite_mix.sql >$W/sql.gcc.out 2>&1; timeout 120 $W/sql_gpu :memory: < tests/hip/sqlite_mix.sql >$W/sql.gpu.out 2>&1
   cmp -s $W/sql.gcc.out $W/sql.gpu.out && ok sqlite || bad sqlite
 fi
+if [ -d $B/mbedtls-2.28.9 ]; then
+  # mbedTLS SHA-256 (sha256.c and platform_util.c from gpucc): digest must equal that of a gcc build.
+  M=$B/mbedtls-2.28.9; MF="-I$M/include -I$M/library -D_POSIX_C_SOURCE=200112L"; mkdir -p $W/mb
+  timeout 120 $G --outdir $W/mb $MF $M/library/sha256.c $M/library/platform_util.c >/dev/null 2>&1
+  gcc -O2 -I$M/include tests/hip/sha256_bench.c $W/mb/*.o -o $W/sha_gpu 2>/dev/null
+  gcc -O1 -w $MF tests/hip/sha256_bench.c $M/library/sha256.c $M/library/platform_util.c -o $W/sha_gcc
+  [ -x $W/sha_gpu ] && [ -n "$($W/sha_gcc)" ] && [ "$($W/sha_gcc)" = "$(timeout 60 $W/sha_gpu)" ] && ok sha256 || bad sha256
+fi
 # Reduced wrong-code cases that were fixed (tests/hip/correct/*.c): stdout and exit code must equal
 # those of the gcc build.
 for f in tests/hip/correct/*.c; do
@@ -146,11 +164,16 @@ if gcc -O2 tests/hip/icount.c -o $W/icount 2>/dev/null && [ "$($W/icount true 2>
   [ -x $W/zs/exe ] && perf_chk zstd $W/zs/exe
   [ -x $W/lua_gpu ] && perf_chk lua $W/lua_gpu tests/hip/lua_mix.lua
   [ -x $W/sql_gpu ] && perf_chk sqlite sh -c "$W/sql_gpu :memory: < tests/hip/sqlite_mix.sql"
+  [ -x $W/sha_gpu ] && perf_chk sha256 $W/sha_gpu
 else
   echo "skip  perf (no hardware counters)"
 fi
 # Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
+# Same input, same code on large inputs too: sqlite3.c, zstd_compress.c and lvm.c, five compiles each.
+tests/hip/determinism.sh $G 5 > $W/determinism.log 2>&1 && ok "determinism: $(grep -c '^ok' $W/determinism.log) large files, one .text each in 5 compiles" || { bad determinism; grep -A6 FAIL $W/determinism.log; }
+# The device code of this build has no vector write in front of a lane re-enable (docs/amd-toolchain.md).
+tests/hip/execjoin/run.sh $G > $W/execjoin.log 2>&1 && ok "exec-join: $(grep -c '^ok' $W/execjoin.log) checks" || { bad exec-join; grep FAIL $W/execjoin.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
 # Loop vectoriser (-fvectorize; its own report: tests/hip/vector/run.sh)

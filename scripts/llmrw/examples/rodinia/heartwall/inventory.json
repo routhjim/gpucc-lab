@@ -1,0 +1,204 @@
+[
+ {
+  "name": "write_data",
+  "hash": "8bbefe6498e1ee3aa150",
+  "loops": [
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j<frames_processed;j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+19",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<endoPoints; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+23",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<endoPoints; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+27",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<epiPoints; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+31",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<epiPoints; i++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "5b39cd559c70279a864e",
+  "loops": [
+   {
+    "key": "+155",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+165",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+173",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+179",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.endoPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+188",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=public.endoPoints; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+203",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+212",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+227",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+242",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+249",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+268",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+275",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "",
+    "header": "(public.frame_no=0; public.frame_no<frames_processed; public.frame_no++)",
+    "status": "rejected",
+    "why": "header is not `for (i = start; i < bound; i++)` over a local int/long counter"
+   },
+   {
+    "key": "+282",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+315",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<public.allPoints; i++)",
+    "status": "rejected",
+    "why": "member access or increment"
+   }
+  ]
+ }
+]

@@ -1,0 +1,64 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite bicg.c kernel_bicg key=90dcc4b8abdbd1bfc34b kinds=local-accumulator fp-reassoc=yes attempts=1 guards=1 lines=56 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard bicg.c kernel_bicg DISJOINT(q, n, s, m) && DISJOINT(q, n, A, n) && DISJOINT(q, n, p, m) && DISJOINT(q, n, r, n)
+| static
+| void kernel_bicg__llmrw_orig(int m, int n,
+| 		 DATA_TYPE POLYBENCH_2D(A,N,M,n,m),
+| 		 DATA_TYPE POLYBENCH_1D(s,M,m),
+| 		 DATA_TYPE POLYBENCH_1D(q,N,n),
+| 		 DATA_TYPE POLYBENCH_1D(p,M,m),
+| 		 DATA_TYPE POLYBENCH_1D(r,N,n))
+| {
+|   int i, j;
+| 
+| #pragma scop
+|   for (i = 0; i < _PB_M; i++)
+|     s[i] = 0;
+|   for (i = 0; i < _PB_N; i++)
+|     {
+|       q[i] = SCALAR_VAL(0.0);
+|       for (j = 0; j < _PB_M; j++)
+| 	{
+| 	  s[j] = s[j] + r[i] * A[i][j];
+| 	  q[i] = q[i] + A[i][j] * p[j];
+| 	}
+|     }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_bicg__llmrw_fast(int m, int n,
+| 		 DATA_TYPE POLYBENCH_2D(A,N,M,n,m),
+| 		 DATA_TYPE POLYBENCH_1D(s,M,m),
+| 		 DATA_TYPE POLYBENCH_1D(q,N,n),
+| 		 DATA_TYPE POLYBENCH_1D(p,M,m),
+| 		 DATA_TYPE POLYBENCH_1D(r,N,n))
+| {
+|   int i, j;
+| 
+|   for (i = 0; i < _PB_M; i++)
+|     s[i] = 0;
+|   for (i = 0; i < _PB_N; i++)
+|     {
+|       DATA_TYPE qi = SCALAR_VAL(0.0);
+|       for (j = 0; j < _PB_M; j++)
+| 	{
+| 	  s[j] = s[j] + r[i] * A[i][j];
+| 	  qi = qi + A[i][j] * p[j];
+| 	}
+|       q[i] = qi;
+|     }
+| }
+| static
+| void kernel_bicg(int m, int n,
+| 		 DATA_TYPE POLYBENCH_2D(A,N,M,n,m),
+| 		 DATA_TYPE POLYBENCH_1D(s,M,m),
+| 		 DATA_TYPE POLYBENCH_1D(q,N,n),
+| 		 DATA_TYPE POLYBENCH_1D(p,M,m),
+| 		 DATA_TYPE POLYBENCH_1D(r,N,n))
+| { if ((((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(s) || (unsigned long)(s) + (unsigned long)(m) * sizeof *(s) <= (unsigned long)(q)) && ((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(q)) && ((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(p) || (unsigned long)(p) + (unsigned long)(m) * sizeof *(p) <= (unsigned long)(q)) && ((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(r) || (unsigned long)(r) + (unsigned long)(n) * sizeof *(r) <= (unsigned long)(q)))) { kernel_bicg__llmrw_fast(m, n, A, s, q, p, r); return; } kernel_bicg__llmrw_orig(m, n, A, s, q, p, r); }
+[unverified]
+noalias bicg.c kernel_bicg +0 needed=yes covered=guard src=predicted # noalias q against s, A, p, r: q[i] is kept in a local during the loop over j
+noalias bicg.c kernel_bicg +0 needed=yes covered=recogniser-guard src=predicted # noalias s against r, A, p

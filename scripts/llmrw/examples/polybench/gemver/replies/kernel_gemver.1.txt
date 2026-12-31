@@ -1,0 +1,43 @@
+function: kernel_gemver
+verdict: rewrite
+kinds: interchange, local-accumulator
+guard: DISJOINT(x, n, A, n) && DISJOINT(x, n, y, n) && DISJOINT(w, n, A, n) && DISJOINT(w, n, x, n)
+fact: noalias x A, x y: the second nest is interchanged (j outer) | needed: yes | covered: guard
+fact: noalias w A, w x: w[i] is kept in a local during its row | needed: yes | covered: guard
+fuzz: n = rnd(0, N); alpha = frnd; beta = frnd; A = arr(double, N * N); u1 = arr(double, N); v1 = arr(double, N); u2 = arr(double, N); v2 = arr(double, N); w = arr(double, N); x = arr(double, N); y = arr(double, N); z = arr(double, N)
+code:
+static
+void kernel_gemver(int n,
+		   DATA_TYPE alpha,
+		   DATA_TYPE beta,
+		   DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+		   DATA_TYPE POLYBENCH_1D(u1,N,n),
+		   DATA_TYPE POLYBENCH_1D(v1,N,n),
+		   DATA_TYPE POLYBENCH_1D(u2,N,n),
+		   DATA_TYPE POLYBENCH_1D(v2,N,n),
+		   DATA_TYPE POLYBENCH_1D(w,N,n),
+		   DATA_TYPE POLYBENCH_1D(x,N,n),
+		   DATA_TYPE POLYBENCH_1D(y,N,n),
+		   DATA_TYPE POLYBENCH_1D(z,N,n))
+{
+  int i, j;
+
+  for (i = 0; i < _PB_N; i++)
+    for (j = 0; j < _PB_N; j++)
+      A[i][j] = A[i][j] + u1[i] * v1[j] + u2[i] * v2[j];
+
+  for (j = 0; j < _PB_N; j++)
+    for (i = 0; i < _PB_N; i++)
+      x[i] = x[i] + beta * A[j][i] * y[j];
+
+  for (i = 0; i < _PB_N; i++)
+    x[i] = x[i] + z[i];
+
+  for (i = 0; i < _PB_N; i++)
+    {
+      DATA_TYPE t = w[i];
+      for (j = 0; j < _PB_N; j++)
+        t = t + alpha * A[i][j] * x[j];
+      w[i] = t;
+    }
+}

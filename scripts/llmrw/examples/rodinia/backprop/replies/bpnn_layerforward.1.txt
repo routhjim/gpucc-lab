@@ -1,0 +1,3 @@
+function: bpnn_layerforward
+verdict: none
+note: conn[k][j] is walked with k: one element from each separately allocated row (float**), i.e. a gather; interchanging would need one accumulator per unit and reorder nothing, but then the store l2[j] = squash(sum) (a call) blocks it; no accepted form

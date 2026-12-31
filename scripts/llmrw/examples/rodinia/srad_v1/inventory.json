@@ -1,0 +1,118 @@
+[
+ {
+  "name": "main",
+  "hash": "751cacad368c19909d81",
+  "loops": [
+   {
+    "key": "+84",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<Nr; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+88",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<Nc; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+97",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<Ne; i++)",
+    "status": "rejected",
+    "why": "call"
+   },
+   {
+    "key": "+101",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "iter",
+    "header": "(iter=0; iter<niter; iter++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+104",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=r1; i<=r2; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+105",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=c1; j<=c2; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+114",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j<Nc; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+115",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<Nr; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+136",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j<Nc; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+137",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<Nr; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+149",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<Ne; i++)",
+    "status": "rejected",
+    "why": "call"
+   }
+  ]
+ }
+]

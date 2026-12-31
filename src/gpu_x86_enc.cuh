@@ -107,6 +107,8 @@ struct X64Asm {
     }
     __device__ __forceinline__ bool try_get_single_imm(uint32_t, int64_t&) const { return false; }
     __device__ __forceinline__ bool try_pop_rax_load(uint32_t) { return false; }
+    __device__ __forceinline__ bool c1_frame_addr(uint32_t, int32_t&, uint32_t&) const { return false; }   // (IR recorder only)
+    __device__ __forceinline__ bool c1_frame_load(uint32_t, int32_t&) const { return false; }
     __device__ __forceinline__ void add_reloc(uint32_t off, uint32_t target_id, int32_t addend, uint8_t type, uint8_t tkind) {
         if (num_relocs < max_relocs) {
             relocs[num_relocs] = {off, target_id, addend, type, tkind};
@@ -131,6 +133,8 @@ struct X64Asm {
     __device__ __forceinline__ void movaps_xx(uint8_t d, uint8_t s) { rex(false, d, 0, s); emit8(0x0F); emit8(0x28); modrm(3, d, s); }
     __device__ __forceinline__ void cmov64(uint8_t cc, uint8_t d, uint8_t s) { rex(true, d, 0, s); emit8(0x0F); emit8(0x40 + (cc & 15)); modrm(3, d, s); }
     __device__ __forceinline__ void rol_i(bool w, uint8_t d, uint8_t imm) { rex(w, 0, 0, d); emit8(0xC1); modrm(3, 0, d); emit8(imm); }
+    __device__ __forceinline__ void rol32_i(uint8_t d, uint8_t i) { rol_i(false, d, i); }
+    __device__ __forceinline__ void rol64_i(uint8_t d, uint8_t i) { rol_i(true, d, i); }
     __device__ __forceinline__ void modrm(uint8_t mod, uint8_t reg, uint8_t rm) {
         emit8((uint8_t)((mod << 6) | ((reg & 7) << 3) | (rm & 7)));
     }

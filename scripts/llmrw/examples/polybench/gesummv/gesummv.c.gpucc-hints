@@ -1,0 +1,69 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite gesummv.c kernel_gesummv key=9d39124ac1812e77ca36 kinds=local-accumulator fp-reassoc=yes attempts=1 guards=1 lines=62 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard gesummv.c kernel_gesummv DISJOINT(tmp, n, A, n) && DISJOINT(tmp, n, B, n) && DISJOINT(tmp, n, x, n) && DISJOINT(tmp, n, y, n) && DISJOINT(y, n, A, n) && DISJOINT(y, n, B, n) && DISJOINT(y, n, x, n)
+| static
+| void kernel_gesummv__llmrw_orig(int n,
+| 		    DATA_TYPE alpha,
+| 		    DATA_TYPE beta,
+| 		    DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+| 		    DATA_TYPE POLYBENCH_2D(B,N,N,n,n),
+| 		    DATA_TYPE POLYBENCH_1D(tmp,N,n),
+| 		    DATA_TYPE POLYBENCH_1D(x,N,n),
+| 		    DATA_TYPE POLYBENCH_1D(y,N,n))
+| {
+|   int i, j;
+| 
+| #pragma scop
+|   for (i = 0; i < _PB_N; i++)
+|     {
+|       tmp[i] = SCALAR_VAL(0.0);
+|       y[i] = SCALAR_VAL(0.0);
+|       for (j = 0; j < _PB_N; j++)
+| 	{
+| 	  tmp[i] = A[i][j] * x[j] + tmp[i];
+| 	  y[i] = B[i][j] * x[j] + y[i];
+| 	}
+|       y[i] = alpha * tmp[i] + beta * y[i];
+|     }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_gesummv__llmrw_fast(int n,
+| 		    DATA_TYPE alpha,
+| 		    DATA_TYPE beta,
+| 		    DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+| 		    DATA_TYPE POLYBENCH_2D(B,N,N,n,n),
+| 		    DATA_TYPE POLYBENCH_1D(tmp,N,n),
+| 		    DATA_TYPE POLYBENCH_1D(x,N,n),
+| 		    DATA_TYPE POLYBENCH_1D(y,N,n))
+| {
+|   int i, j;
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     {
+|       DATA_TYPE t = SCALAR_VAL(0.0);
+|       DATA_TYPE s = SCALAR_VAL(0.0);
+|       for (j = 0; j < _PB_N; j++)
+| 	{
+| 	  t = t + A[i][j] * x[j];
+| 	  s = s + B[i][j] * x[j];
+| 	}
+|       tmp[i] = t;
+|       y[i] = alpha * t + beta * s;
+|     }
+| }
+| static
+| void kernel_gesummv(int n,
+| 		    DATA_TYPE alpha,
+| 		    DATA_TYPE beta,
+| 		    DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+| 		    DATA_TYPE POLYBENCH_2D(B,N,N,n,n),
+| 		    DATA_TYPE POLYBENCH_1D(tmp,N,n),
+| 		    DATA_TYPE POLYBENCH_1D(x,N,n),
+| 		    DATA_TYPE POLYBENCH_1D(y,N,n))
+| { if ((((unsigned long)(tmp) + (unsigned long)(n) * sizeof *(tmp) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(tmp)) && ((unsigned long)(tmp) + (unsigned long)(n) * sizeof *(tmp) <= (unsigned long)(B) || (unsigned long)(B) + (unsigned long)(n) * sizeof *(B) <= (unsigned long)(tmp)) && ((unsigned long)(tmp) + (unsigned long)(n) * sizeof *(tmp) <= (unsigned long)(x) || (unsigned long)(x) + (unsigned long)(n) * sizeof *(x) <= (unsigned long)(tmp)) && ((unsigned long)(tmp) + (unsigned long)(n) * sizeof *(tmp) <= (unsigned long)(y) || (unsigned long)(y) + (unsigned long)(n) * sizeof *(y) <= (unsigned long)(tmp)) && ((unsigned long)(y) + (unsigned long)(n) * sizeof *(y) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(y)) && ((unsigned long)(y) + (unsigned long)(n) * sizeof *(y) <= (unsigned long)(B) || (unsigned long)(B) + (unsigned long)(n) * sizeof *(B) <= (unsigned long)(y)) && ((unsigned long)(y) + (unsigned long)(n) * sizeof *(y) <= (unsigned long)(x) || (unsigned long)(x) + (unsigned long)(n) * sizeof *(x) <= (unsigned long)(y)))) { kernel_gesummv__llmrw_fast(n, alpha, beta, A, B, tmp, x, y); return; } kernel_gesummv__llmrw_orig(n, alpha, beta, A, B, tmp, x, y); }
+[unverified]
+noalias gesummv.c kernel_gesummv +0 needed=yes covered=guard src=predicted # noalias tmp and y against A, B, x and each other: both sums are kept in locals during the row

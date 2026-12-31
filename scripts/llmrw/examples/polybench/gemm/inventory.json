@@ -1,0 +1,145 @@
+[
+ {
+  "name": "init_array",
+  "hash": "4d8368af0372cebae9b6",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nj; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nk; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nk; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+11",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nj; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "c9c680861f44e1ab0ce4",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nj; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_gemm",
+  "hash": "1ed9b2dc18f24e695342",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < ni; i++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,k,j: C[i][j] = beta * C[i][j] + alpha * sum(A[i][k] * B[k][j])"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nj; j++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,k,j: C[i][j] = beta * C[i][j] + alpha * sum(A[i][k] * B[k][j])"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "k",
+    "header": "(k = 0; k < nk; k++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,k,j: C[i][j] = beta * C[i][j] + alpha * sum(A[i][k] * B[k][j])"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nj; j++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,k,j: C[i][j] = beta * C[i][j] + alpha * sum(A[i][k] * B[k][j])"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "49ccafe340d6d9ef5176",
+  "loops": []
+ }
+]

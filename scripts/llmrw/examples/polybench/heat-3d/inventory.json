@@ -1,0 +1,155 @@
+[
+ {
+  "name": "init_array",
+  "hash": "ab658e8aa0301432723c",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < n; k++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "b96478dee48d6816dbc8",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 0; k < n; k++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_heat_3d",
+  "hash": "cf4ed7f69ec20a762b3c",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "t",
+    "header": "(t = 1; t <= 500; t++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 1; i < n-1; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 1; j < n-1; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 1; k < n-1; k++)",
+    "status": "vec",
+    "why": "loop over k: 4 elements per vector x2, 8 array reference(s), 0 reduction(s), 7 overlap test(s)"
+   },
+   {
+    "key": "+13",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 1; i < n-1; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 1; j < n-1; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "k",
+    "header": "(k = 1; k < n-1; k++)",
+    "status": "vec",
+    "why": "loop over k: 4 elements per vector x2, 8 array reference(s), 0 reduction(s), 7 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "bffb008e4571ae32c808",
+  "loops": []
+ }
+]

@@ -1,0 +1,20 @@
+[
+ {
+  "unit": "rodinia/backprop",
+  "fn": "bpnn_adjust_weights",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "interchanging k and j would give row-wise loops over w[k][] and oldw[k][], but that is only valid if no row of w or oldw overlaps delta, ly or another row; the rows are separate allocations behind float** and no cheap guard can test them all. Also a K&R definition, which the recogniser skips entirely."
+ },
+ {
+  "unit": "rodinia/backprop",
+  "fn": "bpnn_layerforward",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "conn[k][j] is walked with k: one element from each separately allocated row (float**), i.e. a gather; interchanging would need one accumulator per unit and reorder nothing, but then the store l2[j] = squash(sum) (a call) blocks it; no accepted form"
+ }
+]

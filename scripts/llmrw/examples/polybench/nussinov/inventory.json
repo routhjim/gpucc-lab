@@ -1,0 +1,105 @@
+[
+ {
+  "name": "init_array",
+  "hash": "d0457be3aa100a86d146",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i <n; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i <n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j <n; j++)",
+    "status": "vec",
+    "why": "loop over j: 8 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "aad46427fa1fe752e6ef",
+  "loops": [
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = i; j < n; j++)",
+    "status": "rejected",
+    "why": "remainder"
+   }
+  ]
+ },
+ {
+  "name": "kernel_nussinov",
+  "hash": "8cf83622546155f7a455",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = n-1; i >= 0; i--)",
+    "status": "rejected",
+    "why": "header is not `for (i = start; i < bound; i++)` over a local int/long counter"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=i+1; j<n; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+14",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "k",
+    "header": "(k=i+1; k<j; k++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "c10e30d61763ffc900d0",
+  "loops": []
+ }
+]

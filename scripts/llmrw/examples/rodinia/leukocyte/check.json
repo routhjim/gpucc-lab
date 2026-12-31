@@ -1,0 +1,78 @@
+[
+ {
+  "unit": "rodinia/leukocyte",
+  "fn": "dilate_f",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the innermost loop reads the image through m_get_val (struct member, row pointer array) under bounds checks and a conditional maximum over two nested structuring-element loops"
+ },
+ {
+  "unit": "rodinia/leukocyte",
+  "fn": "ellipsematching",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "body-temporary"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": true,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "one-frame: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "three-frames: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    5,
+    0,
+    1
+   ],
+   "after": [
+    5,
+    0,
+    2
+   ],
+   "loops_after": [
+    {
+     "fn": "ellipsematching",
+     "key": "+3",
+     "header": "(n = 0; n < 150; n++)",
+     "status": "rejected",
+     "why": "counter used as a value"
+    },
+    {
+     "fn": "ellipsematching",
+     "key": "+11",
+     "header": "(n = 0; n < 150; n++)",
+     "status": "rejected",
+     "why": "call"
+    },
+    {
+     "fn": "ellipsematching",
+     "key": "+25",
+     "header": "(n = 0; n < 150; n++)",
+     "status": "rejected",
+     "why": "statement"
+    },
+    {
+     "fn": "ellipsematching",
+     "key": "+31",
+     "header": "(n = 0; n < 150; n++)",
+     "status": "vec-reassoc",
+     "why": "loop over n: 4 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "ellipsematching",
+     "key": "+34",
+     "header": "(n = 0; n < 150; n++)",
+     "status": "vec-reassoc",
+     "why": "loop over n: 4 elements per vector, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

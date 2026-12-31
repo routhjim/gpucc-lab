@@ -1,0 +1,135 @@
+[
+ {
+  "name": "init_array",
+  "hash": "a3468d8d165c5ffaa84d",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "a00ff01330f7cb16981f",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_adi",
+  "hash": "50db8f746c1b45888f79",
+  "loops": [
+   {
+    "key": "+19",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "t",
+    "header": "(t=1; t<=tsteps; t++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+20",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=1; i<n-1; i++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+24",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=1; j<n-1; j++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+29",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=n-2; j>=1; j--)",
+    "status": "rejected",
+    "why": "header is not `for (i = start; i < bound; i++)` over a local int/long counter"
+   },
+   {
+    "key": "+33",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=1; i<n-1; i++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+37",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=1; j<n-1; j++)",
+    "status": "vec",
+    "why": "loop over j: 4 elements per vector x2, 7 array reference(s), 0 reduction(s), 11 overlap test(s)"
+   },
+   {
+    "key": "+42",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=n-2; j>=1; j--)",
+    "status": "rejected",
+    "why": "header is not `for (i = start; i < bound; i++)` over a local int/long counter"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "5aca7e4f3bd9777563cf",
+  "loops": []
+ }
+]

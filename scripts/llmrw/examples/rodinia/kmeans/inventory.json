@@ -1,0 +1,210 @@
+[
+ {
+  "name": "find_nearest_point",
+  "hash": "ddb28c250c4200044866",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<npts; i++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   }
+  ]
+ },
+ {
+  "name": "euclid_dist_2",
+  "hash": "a0fee3c74e92080a9412",
+  "loops": [
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<numdims; i++)",
+    "status": "vec-reassoc",
+    "why": "loop over i: 8 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "kmeans_clustering",
+  "hash": "95ee812e70dae1cb5c3a",
+  "loops": [
+   {
+    "key": "+13",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=1; i<nclusters; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+15",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<nclusters; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+16",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<nfeatures; j++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+20",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=0; i<npoints; i++)",
+    "status": "vec",
+    "why": "loop over i: 8 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+25",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=1; i<nclusters; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+29",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=1; i<nthreads; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+33",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i=1; i<nthreads; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+35",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<nthreads; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+37",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<nclusters; j++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+41",
+    "kind": "do",
+    "depth": 0,
+    "innermost": false,
+    "var": "",
+    "header": "",
+    "status": "rejected",
+    "why": "not a `for` statement (do loop)"
+   },
+   {
+    "key": "+46",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<npoints; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+54",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<nfeatures; j++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+58",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<nclusters; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+59",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "j",
+    "header": "(j=0; j<nthreads; j++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   },
+   {
+    "key": "+62",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "k",
+    "header": "(k=0; k<nfeatures; k++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+68",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<nclusters; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+69",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<nfeatures; j++)",
+    "status": "rejected",
+    "why": "conditional store"
+   }
+  ]
+ }
+]

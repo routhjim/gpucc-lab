@@ -1,0 +1,170 @@
+[
+ {
+  "name": "init",
+  "hash": "d5e702e522ff914b2b0b",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "z",
+    "header": "(int z = 0; z < NZ; z++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "y",
+    "header": "(int y = 0; y < NY; y++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "x",
+    "header": "(int x = 0; x < NX; x++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+10",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < 19; i++)",
+    "status": "vec",
+    "why": "loop over i: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "step",
+  "hash": "bf9365a146b311b7faeb",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "z",
+    "header": "(int z = 0; z < NZ; z++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "y",
+    "header": "(int y = 0; y < NY; y++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "x",
+    "header": "(int x = 0; x < NX; x++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+11",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < 19; i++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   },
+   {
+    "key": "+26",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < 19; i++)",
+    "status": "rejected",
+    "why": "a name read in the loop is global or has its address taken, and the loop stores to memory"
+   }
+  ]
+ },
+ {
+  "name": "report",
+  "hash": "976a75633abe2a5db6ea",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "z",
+    "header": "(int z = 0; z < NZ; z++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "y",
+    "header": "(int y = 0; y < NY; y++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "x",
+    "header": "(int x = 0; x < NX; x++)",
+    "status": "rejected",
+    "why": "cast"
+   },
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < 19; i++)",
+    "status": "vec-reassoc",
+    "why": "loop over i: 4 elements per vector, 4 array reference(s), 4 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+16",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "k",
+    "header": "(int k = 1; k <= 4; k++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+20",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < 19; i++)",
+    "status": "vec-reassoc",
+    "why": "loop over i: 4 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ }
+]
