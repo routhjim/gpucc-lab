@@ -5426,9 +5426,11 @@ __host__ __device__ __forceinline__ uint8_t o2m_regno(uint32_t bit) { return (ui
 // Finds a dead slot behind the first access of an entry and a register that is free from there to op i,
 // and parks the (general register) value there. `lo` < slot < `hi` (indices), `src_bit` holds the value in that range.
 // `want` (a register bit, or 0): the register the load at i writes, the best home if it is free.
+// `pat`: the liveness array knows the holders of the value as live up to here. That can be long before `lo`, the
+// last time a register joined them: src_bit has held the value since some op behind pat, and is read at the slot now.
 // Returns the register bit number, or 0xFF.
 __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict__ L, const uint32_t* __restrict__ S,
-                                    uint32_t* __restrict__ F, uint32_t n, uint32_t lo, uint32_t hi, uint32_t i,
+                                    uint32_t* __restrict__ F, uint32_t n, uint32_t pat, uint32_t lo, uint32_t hi, uint32_t i,
                                     uint32_t src_bit, uint32_t allowed, uint32_t want) {
     if (hi > i) hi = i;
     if (i - lo > 96u || hi <= lo + 1u) return 0xFFu;
@@ -5460,7 +5462,7 @@ __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict
         ops[h] = IrOp{IR_MOV_RR64, (uint8_t)r, (uint8_t)src_bit, 0, 0u, 0ull};
         if (F != nullptr) F[h] &= IRF_PLACE_MASK;
         // the liveness array learns the two ranges this lengthens: the source up to the slot, the register from there to op i
-        for (uint32_t k = lo + 1u; k <= h; k++) L[k] |= 1u << src_bit;
+        for (uint32_t k = pat + 1u; k <= h; k++) L[k] |= 1u << src_bit;
         for (uint32_t k = h + 1u; k <= i; k++) L[k] |= 1u << r;
         return r;
     }
@@ -5596,7 +5598,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                         // place, so every further use needs a copy of its own, and the load would have
                         // become the operand of its one reader.
                         const uint32_t r = xmm ? 0xFFu
-                                               : o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, park_g, 1u << dbit);
+                                               : o2m_park(ops, L, S, F, n, c_s + O2M_TB(hit, O2M_PAT), (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, park_g, 1u << dbit);
                         if (r != 0xFFu) {
                             touched |= (1u << r) | (1u << (lost & 31u));
                             // (the register has a new value from the slot on: it is no copy of anything, and nothing of it)
@@ -6030,6 +6032,53 @@ __device__ inline bool o2_addrflow_run(SY& sy, uint32_t lane, IrOp* __restrict__
     return any;
 }
 
+// Debug aid (build with -DGPUCC_O2_CHECK): the registers that really are live, computed in scratch, against L, which the
+// stages that rewrite ops within a round promise to keep an upper bound.
+//   every op:   behind the stages that enter what they lengthen in L
+//   cuts only:  behind the value pass, which lengthens live ranges inside a straight run without telling L. Dead code
+//               removal follows those backward from the end of its chunk; it reads L there and at the targets of jumps.
+#ifdef GPUCC_O2_CHECK
+template <class SY>
+__device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops, uint32_t n, const uint32_t* __restrict__ L,
+                                           uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e, bool cuts, const char* where) {
+    if (S == nullptr) return;
+    #define O2C_X(i) S[O2S_W * (i)]
+    sy.sync();
+    for (uint32_t i = c_s; i < c_e; i++) O2C_X(i) = 0u;
+    sy.sync();
+    bool again = true;
+    for (uint32_t it = 0; again && it < 400u; it++) {
+        uint32_t my = 0u;
+        for (uint32_t i = c_e; i-- > c_s;) {
+            const O2Pre p = o2_pre(ops[i], o2_du(ops[i]), n);
+            uint32_t out = ((p.nx & O2_NX_STOP) || i + 1u >= n) ? 0u : O2C_X(i + 1u);
+            const uint32_t bt = p.nx & O2_NX_OUT;
+            if (bt && bt != O2_NX_OUT) out |= O2C_X(bt - 1u);
+            const uint32_t v = p.use | (out & ~p.def);
+            if (v != O2C_X(i)) { O2C_X(i) = v; my = 1u; }
+        }
+        again = sy.any(my != 0u);
+    }
+    if (!again) for (uint32_t i = c_s; i < c_e; i++) {
+        uint32_t at = i;
+        if (cuts && i != c_s) {
+            const uint32_t bt = o2_pre(ops[i], o2_du(ops[i]), n).nx & O2_NX_OUT;
+            if (bt == 0u || bt == O2_NX_OUT) continue;
+            at = bt - 1u;
+        }
+        const uint32_t m = O2C_X(at) & ~L[at];
+        if (m) { printf("O2_CHECK %s: op %u of %u (code %u): registers %x are live and not known to be\n", where, at, n, (unsigned)ops[at].op, m); break; }
+    }
+    sy.sync();
+    #undef O2C_X
+}
+#define O2_CHECK_LIVE(where) o2_check_live(sy, ops, n, L, S, c_s, c_e, false, where)
+#define O2_CHECK_CUTS(where) o2_check_live(sy, ops, n, L, S, c_s, c_e, true, where)
+#else
+#define O2_CHECK_LIVE(where) ((void)0)
+#define O2_CHECK_CUTS(where) ((void)0)
+#endif
+
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use,
@@ -6169,6 +6218,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             uint32_t r = 0u;
             while (!ranges_done && !(r & 2u)) {
                 r |= o2_range_stage(sy, lane, ops, n, L, P, S, fm, c_s, c_e, W, F, range_batch, big ? 4u : 5u, (tgt & O2_TGT_RSPLIT) ? 3u : 0u);
+                if (!(r & 2u)) O2_CHECK_LIVE("o2_range_stage");
                 range_batch++;
                 if (W[O2S_NC] < 32u || range_batch >= (big ? 1u : 2u)) ranges_done = true;
             }
@@ -6187,7 +6237,9 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         //      live ranges and enters every one of them in L, which therefore still covers the code.
         if (round >= 2 && slots_done && !mem_done) {
             mem_done = true;
+            O2_CHECK_LIVE("in front of o2m_stage");
             if (o2m_stage(sy, lane, ops, n, L, S, F, fm, c_s, c_e, passes2)) vals_again = true;
+            O2_CHECK_LIVE("o2m_stage");
         }
         if (round <= 1) {
             if (round == 1 && S != nullptr && (passes2 & O2B_SPLIT)) { o2_unreach_stage(sy, lane, ops, n, P, S, c_s, c_e); sy.sync(); }
@@ -6259,6 +6311,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             }
             continue;        // liveness is stale now: recompute before the next step
         }
+        O2_CHECK_CUTS("value pass");
         uint32_t rem = (passes & 4u) ? o2_dce_chunk(ops, L, n, c_s, c_e) : 0u;
         uint32_t rem_late = 0u;   // changes by if-conversion and narrowing (they run behind the value pass)
         sy.sync();
