@@ -63,7 +63,7 @@
  * towards the CPU. Index: element type 1 float, 2 double, 3 32-bit integer, 4 64-bit integer. */
 static const double CPU_NS_STEP[5] = { 0, 0.047, 0.10, 0.054, 1.5 };
 static const double GPU_NS_STEP[5] = { 0, 0.001, 0.004, 0.001, 0.002 };
-static const double GPU_NS_BYTE = 0.12, GPU_NS_CALL = 250e3, GPU_NS_START = 110e6, GPU_NS_LAUNCH = 6e3;
+static const double GPU_NS_BYTE = 0.12, GPU_NS_CALL = 250e3, GPU_NS_START = 110e6, GPU_NS_LAUNCH = 6e3, GPU_NS_SYNC = 40e3;
 #ifndef GPUCC_OFFLOAD_DEFAULT_MIN_FIRST
 #define GPUCC_OFFLOAD_DEFAULT_MIN_FIRST 1e8     /* the kernels of -fgpu-kernels, in their own unit of work */
 #endif
@@ -91,7 +91,7 @@ static unsigned long g_n_ok, g_n_refused;
 
 static double g_reserve_bytes = 2048.0 * 1048576.0, g_kmin = -1;
 static int g_poison, g_min_cpus = 1, g_whole_copyback;
-int (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*) = gpucc_rt_region;
+int (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*, long*, double*, long (*)(long, void* const*, long*, double*, long, const long*)) = gpucc_rt_region;
 double gpucc_rt_region_min = 5e6; /* operations below which a time loop is not worth a call; reset by rt_config */
 long gpucc_rt_kernel_force; /* nonzero: generated code calls gpucc_rt_kernel whatever the amount of work */
 
@@ -428,8 +428,8 @@ static const char* why(int rc) {
     static const char* const t[] = { "ok", "no GPU", "below threshold", "arrays overlap", "bad arguments",
                                      "over memory budget", "GPU error", "GPU not started yet (too little work so far)",
                                      "kernel library not found", "result has a NaN", "floating-point mode is not the default", "GPU in use by another thread",
-                                     "not enough free memory" };
-    return (rc >= 0 && rc <= 12) ? t[rc] : "?";
+                                     "not enough free memory", "an access outside the arrays, or a value the processors treat differently" };
+    return (rc >= 0 && rc <= 13) ? t[rc] : "?";
 }
 
 /* Rounding to nearest, no flushing of denormals, every exception masked: what the kernels compute with. */
@@ -613,9 +613,24 @@ int gpucc_rt_gemm_f32(int ta, int tb, long n, long m, long k, float alpha, const
     return gpucc_rt_gemm(1, ta, tb, n, m, k, alpha, A, lda, B, ldb, beta, C, ldc);
 }
 
+/* dst[i] = now[i] wherever now[i] differs from was[i]: the bytes the kernel changed, and no others.
+ * An 'inout' array comes back with elements the nest never writes (borders, the gaps between short
+ * rows); storing those again would undo a store another thread made to them meanwhile. */
+static void store_changed(unsigned char* dst, const unsigned char* now, const unsigned char* was, size_t n) {
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t a, b;
+        memcpy(&a, now + i, 8); memcpy(&b, was + i, 8);
+        if (a == b) continue;
+        for (size_t k = i; k < i + 8; k++) if (now[k] != was[k]) dst[k] = now[k];
+    }
+    for (; i < n; i++) if (now[i] != was[i]) dst[i] = now[i];
+}
+
 /* ---- time loops over generated kernels (src/gpu_nest_rewrite.hpp) ---- */
-enum { R_ARR = 12, R_KERN = 12, R_IV = 30, R_FV = 16, R_HEAD = 10, R_BOX = 9 };
-struct region_args { void* buf[R_ARR]; long iv[R_IV]; double fv[R_FV]; long t, lo[3], n[3]; unsigned* nan; };
+enum { R_ARR = 12, R_KERN = 12, R_IV = 40, R_FV = 24, R_HEAD = 13, R_KER = 11, R_ITEM = 3, R_BOX = 10 };
+struct region_args { void* buf[R_ARR]; long off[R_ARR], len[R_ARR], iv[R_IV]; double fv[R_FV]; long t, lo[3], n[3]; unsigned* flag; long* cell; };
+typedef long (*region_host)(long op, void* const* arrays, long* iv, double* fv, long t, const long* cells);
 static struct { const void* code; int id; void* fn[R_KERN]; } g_region[64];
 static int g_nregion;
 
@@ -647,26 +662,41 @@ static void** region_kernels(const void* code, int id, int nkern) {
     return fn;
 }
 
-/* P: address of element 0 of every array. D: narr, nkern, nbox, niv, nfv, first step, number of steps, the
- * two arrays that change places after every step (or -1, -1), id; per array: first byte used, relative
- * to P, and bytes used; per kernel: dimensions, then start and count for each of three; per box of
- * stored elements: array, first byte, bytes of a run, then count and distance for each of three outer
- * dimensions; the integer scalars. F: ns of one step on the CPU and on the GPU, the other scalars. */
-static int region_impl(const void* code, long len, void* const* P, const long* D, const double* F, double* tm) {
-    const int na = (int)D[0], nk = (int)D[1], nb = (int)D[2], ni = (int)D[3], nf = (int)D[4], sa = (int)D[7], sb = (int)D[8], id = (int)D[9];
+/* P: address of element 0 of every array.
+ * D: narr, nkern, nbox, niv, nfv, first step, number of steps (-1: not known), nitem, id, the two arrays
+ *    that change places (or -1, -1), the host operation that evaluates the loop's condition (or -1),
+ *    whether that comes before a step; then
+ *    per array: first byte used, relative to P, and bytes used;
+ *    per kernel: dimensions, start and count for each of three, and up to four results (1 sum, 2 largest, 3 smallest);
+ *    per item of a step: 0 a kernel, 1 a host operation, 2 the swap, 3 a host operation that takes the
+ *    results of the kernel before it; its number; the arrays a host operation reads (bits);
+ *    per box of stored elements: array, first byte, bytes of a run, count and distance for each of three
+ *    outer dimensions, and whether only some of its elements may be stored.
+ * F: ns of one step on the CPU, of its kernels, and of its host operations.
+ * V, W: the scalars, integers and floating point; what the loop leaves in them comes back in place, and
+ *    the number of steps behind the last integer. */
+static int region_impl(const void* code, long len, void* const* P, const long* D, const double* F, long* V, double* W, region_host host, double* tm, long* done) {
+    const int na = (int)D[0], nk = (int)D[1], nb = (int)D[2], ni = (int)D[3], nf = (int)D[4], nit = (int)D[7], id = (int)D[8], sa = (int)D[9], sb = (int)D[10], cop = (int)D[11], before = (int)D[12];
     const long t0 = D[5], steps = D[6];
-    const long *arr = D + R_HEAD, *ker = arr + 2 * na, *box = ker + 7 * nk, *iv = box + R_BOX * nb;
-    if (len < 64 || na < 1 || na > R_ARR || nk < 1 || nk > R_KERN || ni > R_IV || nf > R_FV || steps < 1) return GPUCC_RT_BAD_ARGS;
-    char written[R_ARR] = { 0 };
-    double total = 0, launches = (double)steps * nk;
-    for (int i = 0; i < nb; i++) written[box[i * R_BOX]] = 1;
+    const long *arr = D + R_HEAD, *ker = arr + 2 * na, *item = ker + R_KER * nk, *box = item + R_ITEM * nit;
+    if (len < 64 || na < 1 || na > R_ARR || nk < 1 || nk > R_KERN || ni > R_IV || nf > R_FV || steps == 0 || (steps < 0 && cop < 0)) return GPUCC_RT_BAD_ARGS;
+    const double guess = steps > 0 ? (double)steps : 50;      /* a loop that runs until it converges */
+    char written[R_ARR] = { 0 }, some[R_ARR] = { 0 }, role[R_ARR][R_ARR] = { { 0 } };
+    double total = 0, hostbytes = 0; int syncs = 0;
+    for (int i = 0; i < nb; i++) { const int x = (int)box[i * R_BOX]; written[x] = 1; if (box[i * R_BOX + 9]) some[x] = 1; }
+    if (sa >= 0) { written[sa] = written[sb] = written[sa] | written[sb]; some[sa] = some[sb] = some[sa] | some[sb]; }
     for (int i = 0; i < na; i++) {
         if (arr[2 * i + 1] < 1) return GPUCC_RT_BAD_ARGS;
         /* (one element could legally be the same object as a scalar the loop reads) */
         if (written[i] && arr[2 * i + 1] < 16) return GPUCC_RT_BAD_ARGS;
         total += (double)arr[2 * i + 1] + 4096;
     }
-    for (int k = 0; k < nk; k++) for (int d = 0; d < 3; d++) if (ker[7 * k + 2 + 2 * d] < 1 || ker[7 * k + 2 + 2 * d] > INT_MAX) return GPUCC_RT_BAD_ARGS;
+    for (int i = 0; i < nit; i++) {
+        const long* q = item + i * R_ITEM;
+        if (q[0] == 3) syncs++;
+        if (q[0] == 1 && q[2]) { syncs++; for (int a = 0; a < na; a++) if (q[2] >> a & 1) hostbytes += (double)arr[2 * a + 1]; }
+    }
+    for (int k = 0; k < nk; k++) for (int d = 0; d < 3; d++) if (ker[R_KER * k + 2 + 2 * d] < 1 || ker[R_KER * k + 2 + 2 * d] > INT_MAX) return GPUCC_RT_BAD_ARGS;
     if (total > g_max_bytes) return GPUCC_RT_TOO_BIG;
     for (int i = 0; i < na; i++) if (written[i]) for (int j = 0; j < na; j++) {
         const uintptr_t a = (uintptr_t)P[i] + (uintptr_t)arr[2 * i], b = (uintptr_t)P[j] + (uintptr_t)arr[2 * j];
@@ -675,17 +705,18 @@ static int region_impl(const void* code, long len, void* const* P, const long* D
     if (!fp_mode_is_default()) return GPUCC_RT_FPMODE;
     if (pthread_mutex_trylock(&g_lock) != 0) return GPUCC_RT_BUSY;
     int rc = GPUCC_RT_GPU_ERROR, first = G.state == 0;
-    char *dev = NULL, *stage = NULL;
+    char *dev = NULL, *stage = NULL, *was = NULL;
     double at0 = now_ms();
     if (G.state < 0) { rc = GPUCC_RT_NO_GPU; goto out; }
     if (g_nan_seen >= 2) { rc = GPUCC_RT_NAN; goto out; }
     if (g_min_work < 0) {
-        const double gain = (double)steps * (F[0] - F[1]) - launches * GPU_NS_LAUNCH - 2.0 * total * GPU_NS_BYTE - GPU_NS_CALL;
+        const double step = F[1] + F[2] + nk * GPU_NS_LAUNCH + syncs * GPU_NS_SYNC + hostbytes * GPU_NS_BYTE;
+        const double gain = guess * (F[0] - step) - 2.0 * total * GPU_NS_BYTE - GPU_NS_CALL;
         if (gain <= 0) { rc = GPUCC_RT_SMALL; goto out; }
         if (first && !g_warm && (g_missed_ns += gain) < GPU_NS_START) { rc = GPUCC_RT_WARMUP; goto out; }
     }
     if (first) { const double fr = sysfs_free_vram(); if (fr >= 0 && fr < total + g_reserve_bytes + 512e6) { rc = GPUCC_RT_NO_MEM; goto out; } }
-    { const double av = host_available(); if (av >= 0 && av < total + 2e9) { rc = GPUCC_RT_NO_MEM; goto out; } }
+    { const double av = host_available(); if (av >= 0 && av < 2 * total + 2e9) { rc = GPUCC_RT_NO_MEM; goto out; } }
     if (rt_init_locked() != 1) { rc = GPUCC_RT_NO_GPU; goto out; }
     {
         size_t fr = 0, tot = 0;
@@ -693,77 +724,128 @@ static int region_impl(const void* code, long len, void* const* P, const long* D
     }
     void** fn = region_kernels(code, id, nk);
     if (!fn) { rc = GPUCC_RT_NO_KERNEL; goto out; }
-    /* one block for all arrays, each at the alignment it has in the program; the NaN flag first */
-    size_t at[R_ARR], size = 256, wsize = 0;
+    /* one block for all arrays, each at the alignment it has in the program; in front the flag that says
+     * "a NaN was stored" or "an access outside the arrays", and the cells for results */
+    size_t at[R_ARR], size = 256, need = 0, sat[R_ARR], snap[R_ARR], nsnap = 0;
     for (int i = 0; i < na; i++) {
         size = (size + 255) / 256 * 256 + ((uintptr_t)P[i] + (uintptr_t)arr[2 * i]) % 256;
         at[i] = size; size += (size_t)arr[2 * i + 1];
-        if (written[i] && (size_t)arr[2 * i + 1] > wsize) wsize = (size_t)arr[2 * i + 1];
+        need = (need + 63) / 64 * 64; sat[i] = need; need += (size_t)arr[2 * i + 1];
+        snap[i] = nsnap; if (some[i]) nsnap += (size_t)arr[2 * i + 1];
     }
     if (G.hipMalloc((void**)&dev, size) != 0 || !dev) { dev = NULL; goto out; }
-    unsigned nan = 0;
-    if (G.hipMemcpy(dev, &nan, sizeof nan, HIP_H2D) != 0) goto out;
+    if (!(stage = malloc(need)) || (nsnap && !(was = malloc(nsnap)))) goto out;
+    unsigned flag[32] = { 0 };
+    if (G.hipMemcpy(dev, flag, sizeof flag, HIP_H2D) != 0) goto out;
     struct region_args a;
     memset(&a, 0, sizeof a);
+    int holds[R_ARR];                                          /* which of the program's arrays stands in each place now */
     for (int i = 0; i < na; i++) {
-        if (G.hipMemcpy(dev + at[i], (char*)P[i] + arr[2 * i], (size_t)arr[2 * i + 1], HIP_H2D) != 0) goto out;
-        a.buf[i] = dev + at[i] - arr[2 * i];        /* so that the source's own subscripts work */
+        const char* from = (char*)P[i] + arr[2 * i];
+        if (some[i]) { memcpy(was + snap[i], from, (size_t)arr[2 * i + 1]); from = was + snap[i]; }
+        if (G.hipMemcpy(dev + at[i], from, (size_t)arr[2 * i + 1], HIP_H2D) != 0) goto out;
+        a.buf[i] = dev + at[i] - arr[2 * i];                   /* so that the source's own subscripts work */
+        a.off[i] = arr[2 * i]; a.len[i] = arr[2 * i + 1]; holds[i] = i;
     }
-    memcpy(a.iv, iv, (size_t)ni * sizeof *iv);
-    memcpy(a.fv, F + 2, (size_t)nf * sizeof *F);
-    a.nan = (unsigned*)dev;
+    memcpy(a.iv, V, (size_t)ni * sizeof *V);
+    memcpy(a.fv, W, (size_t)nf * sizeof *W);
+    a.flag = (unsigned*)dev; a.cell = (long*)(dev + 64);
     tm[0] = now_ms() - at0;
     static const unsigned bx[4][3] = { { 1, 1, 1 }, { 256, 1, 1 }, { 64, 4, 1 }, { 64, 2, 2 } };
     double since = 0;
-    for (long s = 0; s < steps; s++) {
+    long s = 0, cells[4] = { 0 };
+    if (before && host(cop, NULL, a.iv, a.fv, t0, cells) != 0) { rc = GPUCC_RT_SMALL; goto out; }      /* not a single step */
+    for (;;) {
         a.t = t0 + s;
-        for (int k = 0; k < nk; k++) {
-            const long* q = ker + 7 * k; const int nd = (int)q[0]; unsigned g[3] = { 1, 1, 1 }; void* params[1] = { &a };
-            for (int d = 0; d < 3; d++) { a.lo[d] = q[1 + 2 * d]; a.n[d] = q[2 + 2 * d]; }
-            for (int d = 0; d < nd; d++) { const unsigned b = bx[nd][nd - 1 - d]; g[nd - 1 - d] = (unsigned)((a.n[d] + b - 1) / b); }
-            if (G.launch(fn[k], g[0], g[1], g[2], bx[nd][0], bx[nd][1], bx[nd][2], 0, NULL, params, NULL) != 0) goto out;
+        for (int x = 0; x < nit; x++) {
+            const long* it = item + x * R_ITEM;
+            if (it[0] == 2) {
+                void* p = a.buf[sa]; a.buf[sa] = a.buf[sb]; a.buf[sb] = p;
+                long o = a.off[sa]; a.off[sa] = a.off[sb]; a.off[sb] = o; o = a.len[sa]; a.len[sa] = a.len[sb]; a.len[sb] = o;
+                int h = holds[sa]; holds[sa] = holds[sb]; holds[sb] = h;
+                continue;
+            }
+            if (it[0] == 0) {
+                const long* q = ker + R_KER * it[1]; const int nd = (int)q[0]; unsigned g[3] = { 1, 1, 1 }; void* params[1] = { &a };
+                if (q[7]) {
+                    for (int r = 0; r < 4; r++) cells[r] = q[7 + r] == 2 ? LONG_MIN : q[7 + r] == 3 ? LONG_MAX : 0;
+                    if (G.hipSync() != 0 || G.hipMemcpy(a.cell, cells, sizeof cells, HIP_H2D) != 0) goto out;
+                }
+                for (int d = 0; d < 3; d++) { a.lo[d] = q[1 + 2 * d]; a.n[d] = q[2 + 2 * d]; }
+                for (int d = 0; d < nd; d++) { const unsigned b = bx[nd][nd - 1 - d]; g[nd - 1 - d] = (unsigned)((a.n[d] + b - 1) / b); }
+                if (G.launch(fn[it[1]], g[0], g[1], g[2], bx[nd][0], bx[nd][1], bx[nd][2], 0, NULL, params, NULL) != 0) goto out;
+                for (int i = 0; i < na; i++) role[holds[i]][i] = 1;
+                continue;
+            }
+            /* a part that runs in order, on copies of the arrays it reads */
+            void* hb[R_ARR] = { 0 };
+            if (it[0] == 3 || it[2]) {
+                if (G.hipSync() != 0 || G.hipMemcpy(flag, dev, sizeof flag, HIP_D2H) != 0) goto out;
+                if (flag[0]) goto flagged;
+                memcpy(cells, (char*)flag + 64, sizeof cells);
+                since = 0;
+            }
+            for (int i = 0; i < na; i++) if (it[0] == 1 && (it[2] >> i & 1)) {
+                if (G.hipMemcpy(stage + sat[i], (char*)a.buf[i] + a.off[i], (size_t)a.len[i], HIP_D2H) != 0) goto out;
+                hb[i] = stage + sat[i] - a.off[i];
+            }
+            const long r = host(it[1], hb, a.iv, a.fv, a.t, cells);
+            if (r != 0) { rc = GPUCC_RT_NAN; goto out; }
         }
-        if (sa >= 0) { void* x = a.buf[sa]; a.buf[sa] = a.buf[sb]; a.buf[sb] = x; }
+        s++;
+        const int last = cop >= 0 ? host(cop, NULL, a.iv, a.fv, a.t, cells) != 0 : s == steps;
         /* Wait now and then: it bounds what is queued, and a NaN ends the attempt early. */
         since += F[1] + nk * GPU_NS_LAUNCH;
-        if (since > 50e6 || s + 1 == steps) {
+        if (since > 50e6 || last) {
             since = 0;
-            if (G.hipSync() != 0 || G.hipMemcpy(&nan, dev, sizeof nan, HIP_D2H) != 0) goto out;
-            if (nan) { g_nan_seen++; rc = GPUCC_RT_NAN; goto out; }
+            if (G.hipSync() != 0 || G.hipMemcpy(flag, dev, sizeof flag, HIP_D2H) != 0) goto out;
+            if (flag[0]) goto flagged;
         }
+        if (last) break;
     }
     tm[1] = now_ms() - at0 - tm[0];
     /* Everything comes to the host first; the program's arrays are written only when every copy has
      * arrived, and of them only the elements the nests store. */
-    size_t need = 0, sat[R_ARR];
-    for (int i = 0; i < na; i++) { sat[i] = need; if (written[i]) need += (size_t)arr[2 * i + 1]; }
-    if (!(stage = malloc(need))) goto out;
     for (int i = 0; i < na; i++) if (written[i] && G.hipMemcpy(stage + sat[i], dev + at[i], (size_t)arr[2 * i + 1], HIP_D2H) != 0) goto out;
-    for (int b = 0; b < nb; b++) {
-        const long* q = box + b * R_BOX; const int i = (int)q[0]; const char* from = stage + sat[i] - arr[2 * i];
+    for (int b = 0; b < nb; b++) for (int i = 0; i < na; i++) {
+        const long* q = box + b * R_BOX;
+        if (!role[i][q[0]] || (i != q[0] && !((i == sa || i == sb) && (q[0] == sa || q[0] == sb)))) continue;
+        const char* from = stage + sat[i] - arr[2 * i];
         for (long x = 0; x < q[3]; x++) for (long y = 0; y < q[5]; y++) for (long z = 0; z < q[7]; z++) {
-            const long o = q[1] + x * q[4] + y * q[6] + z * q[8];
-            memcpy((char*)P[i] + o, from + o, (size_t)q[2]);
+            long o = q[1] + x * q[4] + y * q[6] + z * q[8], n = q[2];
+            if (!q[9]) { memcpy((char*)P[i] + o, from + o, (size_t)n); continue; }
+            /* stores under a condition: those that changed something, of the elements that exist */
+            if (o < arr[2 * i]) { n -= arr[2 * i] - o; o = arr[2 * i]; }
+            if (o + n > arr[2 * i] + arr[2 * i + 1]) n = arr[2 * i] + arr[2 * i + 1] - o;
+            if (n > 0) store_changed((unsigned char*)P[i] + o, (const unsigned char*)from + o, (const unsigned char*)was + snap[i] - arr[2 * i] + o, (size_t)n);
         }
     }
+    memcpy(V, a.iv, (size_t)ni * sizeof *V);
+    memcpy(W, a.fv, (size_t)nf * sizeof *W);
+    V[ni] = *done = s;
     tm[2] = now_ms() - at0 - tm[0] - tm[1];
     rc = GPUCC_RT_OK;
+    goto out;
+flagged:
+    if (flag[0] == 1) { g_nan_seen++; rc = GPUCC_RT_NAN; }
+    else { fn[0] = NULL; rc = GPUCC_RT_OUTSIDE; }               /* it would happen again: this loop is not tried again */
 out:
     if (rc == GPUCC_RT_GPU_ERROR) G.state = -1;
     if (dev) { if (rc != GPUCC_RT_OK) G.hipSync(); G.hipFree(dev); }
-    free(stage);
+    free(stage); free(was);
     pthread_mutex_unlock(&g_lock);
     return rc;
 }
 
-int gpucc_rt_region(const void* code, long len, void* const* P, const long* D, const double* F) {
+int gpucc_rt_region(const void* code, long len, void* const* P, const long* D, const double* F, long* V, double* W, long (*host)(long, void* const*, long*, double*, long, const long*)) {
     const int e = errno;
     double tm[3] = { 0, 0, 0 };
-    const int rc = region_impl(code, len, P, D, F, tm);
+    long s = D[6];
+    const int rc = region_impl(code, len, P, D, F, V, W, host, tm, &s);
     __atomic_add_fetch(rc == 0 ? &g_n_ok : &g_n_refused, 1, __ATOMIC_RELAXED);
-    if (g_verbose) fprintf(stderr, "gpucc-offload: time loop %ld, %ld steps of %ld nest(s): %s\n", D[9], D[6], D[1], rc == 0 ? "ran on the GPU" : why(rc));
-    if (g_verbose >= 2 && rc == 0) fprintf(stderr, "gpucc-offload: start and to GPU %.2f ms, steps %.2f ms, back %.2f ms (estimates: CPU %.2f, steps on the GPU %.2f)\n", tm[0], tm[1], tm[2],
-                                          (double)D[6] * F[0] / 1e6, (double)D[6] * (F[1] + (double)D[1] * GPU_NS_LAUNCH) / 1e6);
+    if (g_verbose) fprintf(stderr, "gpucc-offload: time loop %ld, %ld steps of %ld nest(s): %s\n", D[8], s, D[1], rc == 0 ? "ran on the GPU" : why(rc));
+    if (g_verbose >= 2 && rc == 0) fprintf(stderr, "gpucc-offload: start and to GPU %.2f ms, steps %.2f ms, back %.2f ms (estimates for the steps: CPU %.2f, GPU %.2f and %.2f on the host)\n", tm[0], tm[1], tm[2],
+                                          (double)s * F[0] / 1e6, (double)s * (F[1] + (double)D[1] * GPU_NS_LAUNCH) / 1e6, (double)s * F[2] / 1e6);
     errno = e;
     return rc;
 }
@@ -787,20 +869,6 @@ static fn_kernel_run klib_get(const char* path) {
     if (!(G.klib[G.nklib].path = strdup(path))) return NULL;
     G.klib[G.nklib++].run = run;
     return run;
-}
-
-/* dst[i] = now[i] wherever now[i] differs from was[i]: the bytes the kernel changed, and no others.
- * An 'inout' array comes back with elements the nest never writes (borders, the gaps between short
- * rows); storing those again would undo a store another thread made to them meanwhile. */
-static void store_changed(unsigned char* dst, const unsigned char* now, const unsigned char* was, size_t n) {
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        uint64_t a, b;
-        memcpy(&a, now + i, 8); memcpy(&b, was + i, 8);
-        if (a == b) continue;
-        for (size_t k = i; k < i + 8; k++) if (now[k] != was[k]) dst[k] = now[k];
-    }
-    for (; i < n; i++) if (now[i] != was[i]) dst[i] = now[i];
 }
 
 static int kernel_impl(const char* lib, double work, double min_work, int narr, void* const* ptr, const long* bytes,

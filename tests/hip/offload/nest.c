@@ -11,7 +11,7 @@
 #define S 12
 static double A[N][M], B[N][M], P[N][M], Q[N][M]; static float fa[N * M], fb[N * M], fc[N * M];
 static double C3[20][24][28], D3[20][24][28]; static int ia[N][M], ib[N][M]; static double line[S + 4];
-static double big[3 * N * M]; static long out[6]; static double w0 = 0.2; static float fw = 0.11f;
+static int ix1[N]; static unsigned short us[N * M]; static signed char sc[N]; static double big[3 * N * M]; static long out[6]; static double w0 = 0.2; static float fw = 0.11f;
 typedef double real;
 
 static void g_jacobi(int steps, int n, int m, double a[N][M], double b[N][M]) {
@@ -75,7 +75,7 @@ static void c_flat(int steps, int n, int m, int ld, double* a, double* b) {     
 
 static void n_seidel(int steps) { for (int t = 0; t < steps; t++) for (int i = 1; i < N - 1; i++) for (int j = 1; j < M - 1; j++) A[i][j] = (A[i-1][j] + A[i][j-1] + A[i][j] + A[i+1][j]) / 4.0; }
 static void n_sum(int steps) { double s = 0; for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) s += A[i][j]; B[0][0] = s; }
-static void n_if(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) if (A[i][j] > 0.5) A[i][j] = A[i][j] * 0.5; }
+static void g_if(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) if (A[i][j] > 0.5) A[i][j] = A[i][j] * 0.5; }
 static void n_call(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) A[i][j] = sin(A[i][j]); }
 static void n_volatile(int steps, volatile double (*a)[M]) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) a[i][j] = a[i][j] * 0.5; }
 typedef volatile double vd;
@@ -85,24 +85,99 @@ static void n_rows(int steps, double** a) { for (int t = 0; t < steps; t++) for 
 static void n_index(int steps, int* ix) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) A[ix[i]][j] = A[ix[i]][j] * 0.5 + 1.0; }
 static void n_gap(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N / 2; i++) for (int j = 0; j < M; j++) A[2 * i][j] = A[2 * i][j] * 0.5; }
 static void n_step(int steps) { for (int t = 0; t < steps; t++) for (int i = t; i < N; i++) for (int j = 0; j < M; j++) A[i][j] = A[i][j] * 0.5; }
-static void n_unsigned(int steps, unsigned n, unsigned m) { for (int t = 0; t < steps; t++) for (unsigned i = 0; i < n; i++) for (unsigned j = 0; j < m; j++) fa[i * m + j] = fa[i * m + j] * 0.5f; }
-static void n_toint(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) ia[i][j] = A[i][j] * 10.0; }
+static void g_unsigned(int steps, unsigned n, unsigned m) { for (int t = 0; t < steps; t++) for (unsigned i = 0; i < n; i++) for (unsigned j = 0; j < m; j++) fa[i * m + j] = fa[i * m + j] * 0.5f; }
+static void g_toint(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) ia[i][j] = A[i][j] * 10.0; }
 static void n_single(void) { for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) B[i][j] = A[i][j] * 2.0 + 1.0; }         /* one pass over the data: never worth it */
 static void n_matvec(double* y, const double* x) { for (int i = 0; i < N; i++) { y[i] = 0; for (int j = 0; j < M; j++) y[i] += A[i][j] * x[j]; } }
 static void n_small(void) { static double a[4][4]; for (int t = 0; t < 4; t++) for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) a[i][j] = a[i][j] * 0.5 + t; B[1][1] = a[2][2]; }
 static void n_extern(int steps) { extern int putchar(int); for (int t = 0; t < steps; t++) { for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) A[i][j] = A[i][j] * 0.5; putchar('.'); } }
-static int n_two(int steps) { int k = 0; for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) { A[i][j] = A[i][j] * 0.5; k++; } return k; }
+static int g_count(int steps) { int k = 0; for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) { A[i][j] = A[i][j] * 0.5; k++; } return k; }
+
+/* ---- conditions, calls, reductions, parts that stay on the host ---- */
+typedef float FLOAT; typedef double grid[N][M]; typedef grid* gridp;
+static void sweep(double (*to)[M], double (*from)[M], int n, int m, double k) { int i, j; for (i = 1; i < n - 1; i++) for (j = 1; j < m - 1; j++) to[i][j] = from[i][j] + k * (from[i-1][j] + from[i+1][j] - 2.0 * from[i][j]); }
+static double lap(double w, double c, double e) { return w - 2.0 * c + e; }
+static void copy_back(int n, double* to, const double* from) { double t; for (int i = 0; i < n; i++) { t = from[i]; to[i] = t; } return; }
+static void g_calls(int steps) { for (int t = 0; t < steps; t++) { sweep(B, A, N, M, 0.2); sweep(A, B, N, M, 0.1 + w0); } }                   /* the nests are in a function */
+static void n_calls2(int steps, double* a, double* b, int n) { for (int t = 0; t < steps; t++) { for (int i = 1; i < n - 1; i++) b[i] = a[i] + 0.3 * lap(a[i-1], a[i], a[i+1]); b[0] = 0.0; copy_back(n, a, b); } }   /* one element stored on its own */
+static void g_calls3(int steps, double* a, double* b, int n) { for (int t = 0; t < steps; t++) { for (int i = 1; i < n - 1; i++) b[i] = a[i] + 0.3 * lap(a[i-1], a[i], a[i+1]); copy_back(n - 1, a, b); } }
+static void g_typedef(int steps, grid a, grid b) { for (int t = 0; t < steps; t++) { for (int i = 1; i < N - 1; i++) for (int j = 1; j < M - 1; j++) b[i][j] = 0.25 * (a[i-1][j] + a[i+1][j] + a[i][j-1] + a[i][j+1]); for (int i = 1; i < N - 1; i++) for (int j = 1; j < M - 1; j++) a[i][j] = b[i][j]; } }
+static void g_border(int steps, int n, int m, FLOAT* p, FLOAT* q) {                             /* neighbours that do not exist are not read */
+    for (int t = 0; t < steps; t++) {
+        for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) {
+            FLOAT c = p[i * m + j], s = 0;
+            if (i > 0) s += p[(i - 1) * m + j] - c;
+            if (i < n - 1) s += p[(i + 1) * m + j] - c; else if (j == 0 || j == m - 1) s -= 0.5f * c;
+            s += (j > 0 ? p[i * m + j - 1] : c) + (j < m - 1 && i != 3 ? p[i * m + j + 1] : c) - 2.0f * c;
+            q[i * m + j] = c + 0.1f * s;
+        }
+        FLOAT* tmp = p; p = q; q = tmp;
+    }
+}
+static void g_index(int steps, int nx, int ny, int nz, float* a, float* b) {                    /* as Rodinia's hotspot3D */
+    int i = 0, c, w, e, n, s, d, u;
+    do {
+        for (int z = 0; z < nz; z++) for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) {
+            c = x + y * nx + z * nx * ny; w = x == 0 ? c : c - 1; e = x == nx - 1 ? c : c + 1; n = y == 0 ? c : c - nx; s = y == ny - 1 ? c : c + nx; d = z == 0 ? c : c - nx * ny; u = z == nz - 1 ? c : c + nx * ny;
+            b[c] = 0.3f * a[c] + 0.1f * a[w] + 0.12f * a[e] + 0.11f * a[n] + 0.13f * a[s] + 0.09f * a[d] + 0.14f * a[u] + 0.001f * c;
+        }
+        float* h = a; a = b; b = h; i++;
+    } while (i < steps);
+    out[0] = i;
+}
+static int g_converge(double (*a)[M], double (*b)[M], double eps, int most) {                  /* until nothing moves much */
+    double err; int it = 0;
+    do {
+        err = 0;
+        for (int i = 1; i < N - 1; i++) for (int j = 1; j < M - 1; j++) { b[i][j] = 0.25 * (a[i-1][j] + a[i+1][j] + a[i][j-1] + a[i][j+1]); double d = fabs(b[i][j] - a[i][j]); if (d > err) err = d; }
+        for (int i = 1; i < N - 1; i++) for (int j = 1; j < M - 1; j++) a[i][j] = b[i][j];
+        it++;
+    } while (err > eps && it < most);
+    big[0] = err;
+    return it;
+}
+static void g_while(int steps, int* lo, long* total) {                                         /* integer sums, smallest value */
+    int t = 0; int least = 1 << 30; long sum = 0; unsigned odd = 0;
+    while (t < steps) {
+        for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) { ia[i][j] = ia[i][j] * 3 % 101 - 50; sum += ia[i][j]; if (ia[i][j] < least) least = ia[i][j]; if (ia[i][j] & 1) odd++; }
+        t++;
+    }
+    *lo = least; *total = sum * 1000003 + odd;
+}
+static void g_srad(int steps, float* im, float* c, long nr, long nc) {                         /* a sum in source order, on the host */
+    int* up = ix1; long i, j, k; float sum, tmp, mean, x;
+    for (int t = 0; t < steps; t++) {
+        sum = 0; for (j = 0; j < nc; j++) for (i = 0; i < nr; i++) { tmp = im[i + nr * j]; sum += tmp * tmp; }
+        mean = sum / (nr * nc);
+        for (j = 0; j < nc; j++) for (i = 0; i < nr; i++) { k = i + nr * j; x = im[up[i] + nr * j] - im[k]; c[k] = 1.0 / (1.0 + x * x / mean); if (c[k] < 0.2) { c[k] = 0.2; } else if (c[k] > 0.9) c[k] = 0.9; }
+        for (j = 0; j < nc; j++) for (i = 0; i < nr; i++) { k = i + nr * j; im[k] = im[k] + 0.25 * c[k] * im[up[i] + nr * j]; }
+    }
+    big[1] = sum; big[2] = mean; i = 0; big[3] = j;
+}
+static void g_sqrt(int steps, double* a, float* f, int n) { for (int t = 0; t < steps; t++) for (int i = 0; i < n; i++) { a[i] = sqrt(a[i]); f[i] = sqrtf(f[i]); } }
+static void g_inner(int steps) {                                                               /* loops inside the thread that end early, small integers */
+    for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) { int k, n = 0; for (k = 0; k < M; k++) { if (us[i * M + k] % 7 == 3) break; if (us[i * M + k] & 1) continue; n += us[i * M + k]; } us[i * M] = (unsigned short)(us[i * M] * 5 + n + i / (t + 1)); sc[i] = (signed char)(sc[i] + n); }
+}
+static void c_outside(int steps, double* a, double* b, int n, int d) { for (int t = 0; t < steps; t++) for (int i = 0; i < n; i++) { b[i] = a[i] * 0.5; if (i == 5) b[i] = a[i + d]; } }         /* a[n + something] exists but was not copied */
+static void c_toint(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) ia[i][j] = (int)(A[i][j] * 1e13); }
+static void n_delta(int steps, double* a, double* b, int n) { double d = 0; for (int t = 0; t < steps; t++) { for (int i = 0; i < n; i++) { if (a[i] > 0) d = a[i]; b[i] = d; } for (int i = 0; i < n; i++) a[i] = b[i] - 0.01; } }   /* d comes from an earlier i, as in Rodinia's hotspot */
+static double n_last(int steps) { double v; for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) { v = A[i][j] * 0.5; A[i][j] = v; } return v; }
+static void n_scatter(int steps, int* ix) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) Q[0][ix[i] % M] = P[0][i % M] + t; }
+static void n_return(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) { if (A[i][j] == 12345.0) return; A[i][j] = A[i][j] * 0.5; } }
+static void helper_static(double* a) { static int k; for (int i = 0; i < N; i++) a[i] += k; k++; }
+static void n_static(int steps) { for (int t = 0; t < steps; t++) helper_static(P[0]); }
 
 static unsigned sd = 5; static unsigned long bits(void) { unsigned long r = 0; for (int i = 0; i < 4; i++) { sd = sd * 1103515245u + 12345u; r = r << 16 | (sd >> 12 & 0xffff); } return r; }
 static double rnd(void) { return (double)(bits() >> 12) / 4503599627370496.0 - 0.5; }
 static void init(void) {
-    for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) { A[i][j] = rnd(); B[i][j] = rnd(); P[i][j] = rnd(); Q[i][j] = rnd(); ia[i][j] = (int)(bits() % 50); ib[i][j] = 3; fa[i * M + j] = (float)rnd(); fb[i * M + j] = (float)rnd(); fc[i * M + j] = 1; }
+    for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) { A[i][j] = rnd(); B[i][j] = rnd(); P[i][j] = rnd(); Q[i][j] = rnd(); ia[i][j] = (int)(bits() % 50); ib[i][j] = 3; fa[i * M + j] = (float)rnd(); fb[i * M + j] = (float)rnd(); fc[i * M + j] = 1; us[i * M + j] = (unsigned short)bits(); }
+    for (int i = 0; i < N; i++) { ix1[i] = i ? i - 1 : 0; sc[i] = (signed char)i; }
     for (int i = 0; i < 20; i++) for (int j = 0; j < 24; j++) for (int k = 0; k < 28; k++) C3[i][j][k] = D3[i][j][k] = rnd();
     for (int i = 0; i < 3 * N * M; i++) big[i] = rnd(); for (int i = 0; i < S + 4; i++) line[i] = i; memset(out, 0, sizeof out);
 }
 static unsigned long H; static void h(const void* p, size_t n) { for (size_t i = 0; i < n; i++) { H ^= ((const unsigned char*)p)[i]; H *= 1099511628211ul; } }
 static void show(const char* n) {
-    H = 1469598103934665603ul; h(A, sizeof A); h(B, sizeof B); h(P, sizeof P); h(Q, sizeof Q); h(fa, sizeof fa); h(fb, sizeof fb); h(fc, sizeof fc); h(C3, sizeof C3); h(D3, sizeof D3); h(ia, sizeof ia); h(ib, sizeof ib); h(big, sizeof big); h(out, sizeof out);
+    H = 1469598103934665603ul; h(A, sizeof A); h(B, sizeof B); h(P, sizeof P); h(Q, sizeof Q); h(fa, sizeof fa); h(fb, sizeof fb); h(fc, sizeof fc); h(C3, sizeof C3); h(D3, sizeof D3); h(ia, sizeof ia); h(ib, sizeof ib); h(big, sizeof big); h(us, sizeof us); h(sc, sizeof sc); h(out, sizeof out);
     printf("%s %016lx\n", n, H); init();
 }
 int main(int argc, char** argv) {
@@ -129,10 +204,17 @@ int main(int argc, char** argv) {
         for (int t = 0; t < steps; t++) { for (int i = 1; i < 11; i++) for (int j = 1; j < 511; j++) b[i * 512 + j] = 0.3 * (a[(i-1) * 512 + j] + a[(i+1) * 512 + j] + a[i * 512 + j - 1]); for (int i = 1; i < 11; i++) for (int j = 1; j < 511; j++) a[i * 512 + j] = b[i * 512 + j]; }
         memcpy(big, a, 24 * pg); munmap(a, 24 * pg); show("g_pages");
     }
+    g_calls(S); show("g_calls"); n_calls2(S, big, big + 6000, 5000); show("n_calls2"); g_calls3(S, big, big + 6000, 5000); show("g_calls3"); g_typedef(S, A, B); show("g_typedef"); g_border(S, N, M, fa, fb); show("g_border"); g_border(S + 1, N, M, fa, fb); show("g_border");
+    g_index(S, 30, 14, 12, fa, fb); show("g_index"); printf("%d\n", g_converge(A, B, 1e-3, 500)); show("g_converge"); printf("%d\n", g_converge(A, B, 0.3, 500)); show("g_converge");
+    { int lo; long to; g_while(S, &lo, &to); printf("%d %ld\n", lo, to); show("g_while"); g_while(0, &lo, &to); printf("%d %ld\n", lo, to); show("c_while no steps"); }
+    for (int i = 0; i < N * M; i++) fa[i] = fabsf(fa[i]) + 0.5f; g_srad(S, fa, fb, N, M); show("g_srad");
+    for (int i = 0; i < N * M; i++) { unsigned long u = bits() & 0x7fffffffffffffffUL; unsigned v = (unsigned)bits() & 0x7fffffffu; memcpy(&big[i], &u, 8); memcpy(&fa[i], &v, 4); if (!(big[i] < INFINITY)) big[i] = i; if (!(fa[i] < INFINITY)) fa[i] = i; } g_sqrt(1, big, fa, N * M); show("g_sqrt");
+    g_inner(S); show("g_inner"); c_outside(S, big, big + 9000, 5000, 6000); show("c_outside"); c_toint(S); show("c_toint");
+    n_delta(S, big, big + 9000, 5000); show("n_delta"); printf("%g\n", n_last(S)); show("n_last"); { static int ix[N]; for (int i = 0; i < N; i++) ix[i] = i * 7 % 50; n_scatter(S, ix); show("n_scatter"); } n_return(S); show("n_return"); n_static(S); show("n_static");
     c_flat(S, 40, M, M, big, big + 40 * M); show("c_flat fits"); c_flat(S, 40, M, M, big, big + 7 * M + 3); show("c_flat overlap"); c_flat(S, 40, M, M - 5, big, big + 60 * M); show("c_flat short rows");
     c_flat(0, 40, M, M, big, big + 40 * M); show("c_flat no steps"); c_flat(S, 0, M, M, big, big + 40 * M); show("c_flat no rows"); g_jacobi(0, N, M, A, B); show("no steps");
-    n_seidel(S); show("n_seidel"); n_sum(S); show("n_sum"); n_if(S); show("n_if"); n_call(S); show("n_call"); n_volatile(S, A); show("n_volatile"); n_volatile2(S, A); show("n_volatile2"); n_volatile3(S); show("n_volatile3");
+    n_seidel(S); show("n_seidel"); n_sum(S); show("n_sum"); g_if(S); show("g_if"); n_call(S); show("n_call"); n_volatile(S, A); show("n_volatile"); n_volatile2(S, A); show("n_volatile2"); n_volatile3(S); show("n_volatile3");
     { static double* r[N]; for (int i = 0; i < N; i++) r[i] = A[i]; n_rows(S, r); show("n_rows"); } { static int ix[N]; for (int i = 0; i < N; i++) ix[i] = i / 2; n_index(S, ix); show("n_index"); }
-    n_gap(S); show("n_gap"); n_step(S); show("n_step"); n_unsigned(S, N, M); show("n_unsigned"); n_toint(S); show("n_toint"); n_single(); show("n_single"); n_matvec(P[0], Q[0]); show("n_matvec"); n_small(); show("n_small"); n_extern(3); show("n_extern"); printf("%d\n", n_two(S)); show("n_two");
+    n_gap(S); show("n_gap"); n_step(S); show("n_step"); g_unsigned(S, N, M); show("g_unsigned"); g_toint(S); show("g_toint"); n_single(); show("n_single"); n_matvec(P[0], Q[0]); show("n_matvec"); n_small(); show("n_small"); n_extern(3); show("n_extern"); printf("%d\n", g_count(S)); show("g_count");
     return 0;
 }
