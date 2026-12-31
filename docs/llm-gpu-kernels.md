@@ -15,9 +15,12 @@ the tool wrote, with at most three attempts and only the tool's rejection text a
 network, no model server.
 
 Machine: RX 7900 XTX (24 GB), Ryzen 9 8945HX (Zen 4), gcc 16.2.1, ROCm 7.10 clang, gpucc from
-branch `llmg` (base hip-port 36a772a). The machine was shared with eight other agents the whole
-time (compiles on the same GPU, test suites on the same CPUs): times are minima of 5 rounds and
-still only good to roughly 10-20%.
+branch `llmg`. The timings were taken with the compiler at base hip-port 36a772a, before the
+integrated optimizer branch was merged: the `gpucc` and `gpucc -fvectorize` columns are that
+compiler's code, the GPU columns do not depend on it. The verification was run again after the
+merge (a1a30f4). The machine was shared with eight other agents the whole time (compiles on the
+same GPU, test suites on the same CPUs): times are minima of 5 rounds and still only good to
+roughly 10-20%.
 
 ## Conclusion first
 
@@ -50,8 +53,8 @@ verification harness is the valuable part, as in docs/llm-rewrite.md, and it is 
 a weaker model be tried safely (`llmgk.py ask --endpoint` exists; no other model was run).
 One more condition is outside this work: a HIP runtime that hangs instead of failing cannot be
 turned into a fallback. A program pinned to one CPU hung in HIP start-up every time (matmul path
-included; the library now refuses to start the GPU then), and what else makes it hang is not
-known.
+included) until the run-time library got a guard against the race behind it; whether other
+hangs remain is not known.
 A compiler-side generator for the plain Jacobi shape would cover jacobi-1d/2d, heat-3d and
 fdtd-2d without a model; adi (recurrences kept sequential inside a thread), hotspot3D (a
 `do`-`while` with pointer swapping, where the result array depends on the parity of the step
@@ -79,7 +82,7 @@ place.
 | tool | `scripts/llmrw/llmgk.py` (prompts, check, controls, build, addkey), `gk/gpucc_kernel.h` (what a kernel is written against), `gk/gk_shadow.c` (instrumented run), `gk/gkfilter.cpp` (the rewrite as a host program), `gk/catalogue-gpu.md` (the fixed part of every prompt) | 1,160 lines of Python |
 | measurements | `scripts/llmrw/gkbench.py`, `gkreport.py`, `gk/text_identity.sh` | |
 | experiment files | `scripts/llmrw/examples-gpu/` (units, prompts, replies, verdicts, kernels, sidecars, controls, bench.json) | |
-| tests in the gate | `tests/hip/offload/kernels.sh` (called by `tests/hip/offload/run.sh`), program and sidecars in `tests/hip/offload/kernels/` | 15 checks (16 with `HOSTCXX`) |
+| tests in the gate | `tests/hip/offload/kernels.sh` (called by `tests/hip/offload/run.sh`), program and sidecars in `tests/hip/offload/kernels/` | 16 checks (17 with `HOSTCXX`) |
 
 Using it:
 
@@ -149,8 +152,8 @@ in this order; any "no" returns nonzero and the program's nest runs:
    (see below); read-only arrays may overlap each other;
 4. deferred start as for matmul: the work is counted and the GPU started only once
    `GPUCC_OFFLOAD_MIN_FIRST` has gone by;
-5. start HIP (rocBLAS is now loaded only by the matmul path); **refused when the process may
-   run on fewer than 4 CPUs** (see "Found on the way");
+5. start HIP (rocBLAS is now loaded only by the matmul path), behind a guard against a start-up
+   race of the HSA runtime (see "Found on the way");
 6. load the kernel library (`GPUCC_OFFLOAD_KERNEL_DIR` or the path gpucc wrote); a missing
    library is remembered and never retried;
 7. **device memory**: what must be newly allocated has to leave `GPUCC_OFFLOAD_RESERVE_MB`
@@ -320,7 +323,8 @@ three-run check had it slipped past the comparison once.
 
 `scripts/llmrw/gkbench.py`: per size one program per variant, calling the function three times
 (four to six for the cheap ones) on the same data; times in ms per call. CPU variants pinned to
-one CPU; minimum over 5 rounds, every round under the GPU lock and the timing lock; all variants
+one CPU, GPU variants not pinned (pinned GPU programs hung when this was measured, see "Found on
+the way"); minimum over 5 rounds, every round under the GPU lock and the timing lock; all variants
 alternate within a round. The GPU variants run with the thresholds off so that the crossover
 shows. "first call": the first call of a process, which starts HIP (about 60-80 ms), loads the
 kernel library and allocates the device buffers. "steady": best later call, copies included.
@@ -582,13 +586,19 @@ Not sure, or known to be open:
 
 ### Found on the way
 
-- **A process pinned to one CPU hangs in HIP start-up** (12 of 12 runs; pinned to two CPUs: 8 of
-  12 hang or crash with `rocr::AMD::hsa_exception`; 4, 8 or 16 CPUs: 0 of 30; not pinned: 0 of 12). This holds for the
-  existing matmul path as well (`taskset -c 3` on `tests/hip/offload/rt_direct`: 6 of 6 hang),
-  and every timing script on this machine pins. The run-time library now counts the CPUs the
-  process may use and does not start the GPU below 4 (`GPUCC_OFFLOAD_MIN_CPUS`); the gate has a
-  check. The first benchmark run of this experiment pinned its GPU programs, and one of them
-  hung for ten minutes while holding the machine's GPU lock; that is how this was found.
+- **A process pinned to one CPU hung in HIP start-up** (12 of 12 runs; pinned to two CPUs: 8 of
+  12 hung or crashed with `rocr::AMD::hsa_exception`; 4, 8 or 16 CPUs: 0 of 30; not pinned: 0 of
+  12). The same held for the existing matmul path (`taskset -c 3` on
+  `tests/hip/offload/rt_direct`: 6 of 6 hung), and every timing script on this machine pins.
+  The first benchmark run of this experiment pinned its GPU programs, and one of them hung for
+  ten minutes while holding the machine's GPU lock; that is how this was found. Another branch
+  found the cause in the same night (docs/amd-toolchain.md, "A start-up race in the HSA
+  runtime": the runtime starts two service threads before the lists they wait on exist; with
+  one CPU the new thread runs before its creator has finished) and guards gpucc's own start. The
+  run-time library now has the same guard for the programs it is linked into (it defines
+  `pthread_create` and holds back threads created during the first HIP call until that call
+  returns): pinned to one CPU and to two, 10 of 10 runs work. The gate has a check (4 runs
+  pinned to CPU 0). `GPUCC_OFFLOAD_MIN_CPUS` remains as a switch.
 - **gpucc**: the token `for` of `#pragma omp for` survives its preprocessor and looked like a
   loop to the rewriter (fixed in the rewriter). NaN sign differs between two gpucc compilations
   of the same nest (operand order; harmless, but it rules out byte comparison of NaNs).
@@ -607,6 +617,7 @@ Not sure, or known to be open:
 - `min-work` is the model's guess; the measured crossovers below are not written back into the
   sidecars.
 - gpucc's daemon mode (`--client`) does not pass `-fgpu-kernels`.
+- The timings were not repeated after the last merge (the CPU columns are the older compiler's).
 - Only one device, one ROCm version. No float timings separately from double. Nothing with
   several threads.
 - Dirty-range tracking between calls (keep `in` arrays that did not change on the device) was

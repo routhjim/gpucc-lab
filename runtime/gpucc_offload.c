@@ -16,8 +16,8 @@
  *                              other place is tried
  *   GPUCC_OFFLOAD_VERBOSE=1    one line on stderr per call; 2 adds timings
  *   GPUCC_OFFLOAD_MIN_CPUS=<n> the GPU is not started when the process may run on fewer CPUs than
- *                              this (default 4): pinned to one CPU the HIP runtime hangs while it
- *                              starts, pinned to two it does so in most runs (RX 7900 XTX, ROCm 7.10)
+ *                              this (default 1: no limit). Before the start-up guard below, a
+ *                              process pinned to one CPU hung every time in the HIP runtime.
  * For gpucc_rt_kernel (docs/llm-gpu-kernels.md) also:
  *   GPUCC_OFFLOAD_KMIN=<count> replaces every kernel's own smallest amount of work
  *   GPUCC_OFFLOAD_KERNEL_DIR=<dir>  where the kernel libraries are (nothing else is tried)
@@ -70,7 +70,7 @@ static void* rt_warm_thread(void* arg);
 static unsigned long g_n_ok, g_n_refused;
 
 static double g_reserve_bytes = 2048.0 * 1048576.0, g_kmin = -1;
-static int g_poison, g_min_cpus = 4, g_whole_copyback;
+static int g_poison, g_min_cpus = 1, g_whole_copyback;
 long gpucc_rt_kernel_force; /* nonzero: generated code calls gpucc_rt_kernel whatever the amount of work */
 
 static void rt_after_fork_in_child(void);
@@ -128,6 +128,54 @@ static struct {
 } G;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* ---- guard against a start-up race in the ROCm 7.10 HSA runtime (docs/amd-toolchain.md) ----
+ * While the runtime initialises, inside the first HIP call of the process, it starts two service
+ * threads before it has built the lists they wait on. A thread that looks first either waits for
+ * ever (the program hangs at its first kernel) or reads through a null pointer. gpucc guards its
+ * own start the same way (hip-compat/rt_start_guard.hpp): this library defines pthread_create, and a
+ * thread created by a thread that is inside the first HIP call starts with a wait for that call to
+ * return (two seconds at most). Every other pthread_create of the program goes straight through.
+ * Without the guard a program confined to one CPU hung every time. */
+static __thread int t_in_start;
+static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
+static int s_started;
+struct held { void* (*fn)(void*); void* arg; };
+
+static void* held_thread(void* p) {
+    struct held h = *(struct held*)p;
+    struct timespec until;
+    free(p);
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 2;
+    pthread_mutex_lock(&s_mu);
+    while (!s_started && pthread_cond_timedwait(&s_cv, &s_mu, &until) == 0) {}
+    pthread_mutex_unlock(&s_mu);
+    return h.fn(h.arg);
+}
+
+int pthread_create(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
+    typedef int (*create_fn)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+    static create_fn real;
+    if (!real) real = (create_fn)dlsym(RTLD_NEXT, "pthread_create");
+    if (!real) return 11; /* EAGAIN */
+    if (!t_in_start) return real(t, attr, fn, arg);
+    struct held* h = malloc(sizeof *h);
+    if (!h) return real(t, attr, fn, arg);
+    h->fn = fn; h->arg = arg;
+    int r = real(t, attr, held_thread, h);
+    if (r != 0) free(h);
+    return r;
+}
+
+static void rt_start_done(void) {
+    t_in_start = 0;
+    pthread_mutex_lock(&s_mu);
+    s_started = 1;
+    pthread_cond_broadcast(&s_cv);
+    pthread_mutex_unlock(&s_mu);
+}
+
 static double now_ms(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
@@ -155,7 +203,7 @@ static int rt_init_locked(void) {
     if (G.state) return G.state;
     G.state = -1;
     if (g_disabled) return -1;
-    {   /* A process confined to a few CPUs (taskset, a small cgroup cpuset) must not start HIP: see above. */
+    {   /* An escape for machines on which HIP does not start reliably in a process confined to a few CPUs. */
         cpu_set_t set;
         int n = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : g_min_cpus;
         if (n < g_min_cpus) {
@@ -178,7 +226,12 @@ static int rt_init_locked(void) {
         return -1;
     }
     int ndev = 0;
-    if (hipInit(0) != 0 || hipGetDeviceCount(&ndev) != 0 || ndev < 1) {
+    t_in_start = 1;
+    int st = hipInit(0) != 0 || hipGetDeviceCount(&ndev) != 0;
+    void* probe = NULL;                       /* the runtime itself starts in the first call that needs the device */
+    if (!st && ndev >= 1 && G.hipMalloc(&probe, 64) == 0 && probe) G.hipFree(probe);
+    rt_start_done();
+    if (st || ndev < 1) {
         if (g_verbose) fprintf(stderr, "gpucc-offload: no usable GPU device\n");
         return -1;
     }

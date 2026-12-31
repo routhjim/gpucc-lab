@@ -49,10 +49,7 @@ env $ON GPUCC_OFFLOAD=0 LD_PRELOAD= $W/prog 40 3 2> $W/log | cmp -s - $W/ref40 &
 gpu $ON HIP_VISIBLE_DEVICES=63 $W/prog 40 3 2> $W/log | cmp -s - $W/ref40 && ! grep -q "ran on the GPU" $W/log && ok "no GPU device: same output as gcc" || bad "no GPU device"
 gpu $ON GPUCC_OFFLOAD_KERNEL_DIR=/nonexistent $W/prog 40 3 2> $W/log | cmp -s - $W/ref40 && ! grep -q "ran on the GPU" $W/log && ok "kernel libraries missing: same output as gcc" || bad "kernel libraries missing"
 
-# (pinned to one CPU the HIP runtime hangs at start-up: the library must not start it then)
-if command -v taskset >/dev/null; then
-  gpu $ON taskset -c 0 $W/prog 40 3 2> $W/log | cmp -s - $W/ref40 && ! grep -q "ran on the GPU" $W/log && grep -q "fewer than" $W/log && ok "pinned to one CPU: GPU not started, same output as gcc" || bad "pinned to one CPU"
-fi
+gpu $ON GPUCC_OFFLOAD_MIN_CPUS=100000 $W/prog 40 3 2> $W/log | cmp -s - $W/ref40 && ! grep -q "ran on the GPU" $W/log && grep -q "fewer than" $W/log && ok "fewer CPUs than GPUCC_OFFLOAD_MIN_CPUS: GPU not started, same output as gcc" || bad "GPUCC_OFFLOAD_MIN_CPUS"
 
 # 2. the GPU path
 if [ $havelib = 1 ] && gpu $ON $W/prog 40 3 > $W/out 2> $W/log && grep -q "ran on the GPU" $W/log; then
@@ -61,6 +58,12 @@ if [ $havelib = 1 ] && gpu $ON $W/prog 40 3 > $W/out 2> $W/log && grep -q "ran o
   cmp -s $W/out $W/ref40 && [ "$(grep -c 'ran on the GPU' $W/log)" = 4 ] && [ "$(grep -c 'arrays overlap' $W/log)" = 3 ] \
     && ok "GPU path: 4 nests on the GPU, 3 refused for overlap, output bit-identical to gcc" || bad "GPU path: $(grep -c 'ran on the GPU' $W/log) ran, $(grep -c 'arrays overlap' $W/log) overlap"
   gpu $ON $W/prog 300 20 2> $W/log | cmp -s - $W/ref300 && ok "GPU path, 300 x 300, 20 steps: bit-identical to gcc" || bad "GPU path 300"
+  # Pinned to one CPU: without the guard in the run-time library the HSA runtime hung at start-up
+  # every time (docs/amd-toolchain.md, "A start-up race in the HSA runtime").
+  if command -v taskset >/dev/null; then
+    pin=0; for i in 1 2 3 4; do gpu $ON taskset -c 0 $W/prog 40 3 2> $W/log | cmp -s - $W/ref40 && [ "$(grep -c 'ran on the GPU' $W/log)" = 4 ] && pin=$((pin + 1)); done
+    [ $pin = 4 ] && ok "pinned to one CPU: 4 of 4 runs on the GPU, same output" || bad "pinned to one CPU: $pin of 4 runs"
+  fi
   # the same program three times: identical
   gpu $ON $W/prog 300 20 > $W/o2 2>/dev/null; gpu $ON $W/prog 300 20 > $W/o3 2>/dev/null
   cmp -s $W/o2 $W/o3 && cmp -s $W/o2 $W/ref300 && ok "three GPU runs give the same output" || bad "GPU runs differ"
