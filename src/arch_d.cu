@@ -7161,6 +7161,9 @@ static bool arch_d_backend_pass(
             if (s_opt2_big != 0u && n_max >= O2_BIG_MIN && (uint64_t)n_max >= pays_from)
                 big_min = (n_max / 8u > O2_BIG_MIN) ? (n_max / 8u) : O2_BIG_MIN;
         }
+        // GPUCC_XSLOT=0: floating-point locals stay in the frame (o2_xslot_stage off, the older whole-function promotion on)
+        static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_xslot;
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).
@@ -7168,14 +7171,14 @@ static bool arch_d_backend_pass(
         const uint32_t o2_passes = cf_red_zone(compile_flags) ? o2_tgt : (o2_tgt & ~O2C_HOSTED);
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
-            d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom, s_opt2b, o2_target_word(gpucc_target_cfg_ref()),
+            d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom, s_opt2b, o2_tgt_w,
             d_ir_facts);
         if (big_min != 0xFFFFFFFFu) {
             uint32_t n_big = 0;   // this copy waits for the kernel above
             CUDA_CHECK(cudaMemcpy(&n_big, d_o2_ctl + O2C_BIG_CNT, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;   // the rest were optimised in the kernel above
             if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, o2_passes, d_o2_slot, d_meta,
-                                                  d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr, s_opt2b, o2_target_word(gpucc_target_cfg_ref()),
+                                                  d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr, s_opt2b, o2_tgt_w,
                                                   d_ir_facts);
         }
     }

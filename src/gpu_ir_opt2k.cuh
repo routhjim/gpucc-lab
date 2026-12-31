@@ -273,6 +273,7 @@ __host__ __device__ inline bool o2k_swap(IrOp* ops, uint32_t c_s, uint32_t i, ui
 
 // What `q` may write in memory: 0 = nothing, 1 = something unknown, 2 = the frame bytes [d, d + sz).
 __host__ __device__ __forceinline__ int o2k_mem_write(const IrOp& q, const O2Du& dq, int32_t& d, int32_t& sz) {
+    if (ir_is_k_rmw(q.op)) return 1;
     switch (q.op) {
         case IR_MOV_MR64: case IR_MOVSD_MX: sz = 8; break;
         case IR_MOV_MR32: case IR_MOVSS_MX: sz = 4; break;
@@ -712,6 +713,77 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
         ops[j].op = IR_NOP;
         return true;
     }
+    // ---- `mov R,[m]; op R,x; mov [m],R` and `op R,[m]; mov [m],R` -> `op [m],x` / `op [m],R` ----
+    // R and EFLAGS dead behind the store, both accesses ordinary ones (IR_FL_PLAIN), nothing in between.
+    // (Not for frame slots: those are forwarded at rename as separate loads and stores.) A counter in
+    // memory (`hist[x]++`): 4 cycles a step instead of 6.5 on Zen 4.
+    if ((passes2 & O2K_MEM) && (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32) && o.r1 != RBP && o.r1 != RSP && (o.flags & 0x33u) == IR_FL_PLAIN &&
+        o.r2 < 16u && o.r2 != RSP && o.r2 != RBP && o.r2 != o.r1 && !(ir_has_idx(o) && ir_idx_reg(o) == o.r2) && !(lo & (O2_G(o.r2) | O2_FLAGS))) {
+        const uint8_t R = o.r2;
+        const bool w64 = (o.op == IR_MOV_MR64);
+        auto prev = [&](uint32_t k) -> uint32_t {
+            while (k > c_s) {
+                if (ops[k].flags & 1u) return 0xFFFFFFFFu;
+                k--;
+                if (ops[k].op != IR_NOP && ops[k].op != IR_FRAME_KILL) return k;
+            }
+            return 0xFFFFFFFFu;
+        };
+        auto same = [&](const IrOp& q) {
+            return q.r1 == R && q.r2 == o.r1 && (q.flags & 0x32u) == IR_FL_PLAIN && (int32_t)(uint32_t)q.imm == (int32_t)(uint32_t)o.imm &&
+                   ir_has_idx(q) == ir_has_idx(o) && (!ir_has_idx(o) || q.aux == o.aux);
+        };
+        const uint32_t a = prev(i);
+        if (a != 0xFFFFFFFFu && ops[a].r1 == R) {
+            const IrOp q = ops[a];
+            int which = -1; bool ri = false, rm = false, q64 = false;   // which: add or and sub xor, as in the enumeration
+            switch (q.op) {
+                case IR_ADD_RR64: q64 = true; which = 0; break;  case IR_ADD_RR32: which = 0; break;
+                case IR_OR_RR64:  q64 = true; which = 1; break;  case IR_OR_RR32:  which = 1; break;
+                case IR_AND_RR64: q64 = true; which = 2; break;  case IR_AND_RR32: which = 2; break;
+                case IR_SUB_RR64: q64 = true; which = 3; break;  case IR_SUB_RR32: which = 3; break;
+                case IR_XOR_RR64: q64 = true; which = 4; break;  case IR_XOR_RR32: which = 4; break;
+                case IR_ADD_RI64: q64 = true; ri = true; which = 0; break;  case IR_ADD_RI32: ri = true; which = 0; break;
+                case IR_OR_RI64:  q64 = true; ri = true; which = 1; break;  case IR_OR_RI32:  ri = true; which = 1; break;
+                case IR_AND_RI64: q64 = true; ri = true; which = 2; break;  case IR_AND_RI32: ri = true; which = 2; break;
+                case IR_SUB_RI64: q64 = true; ri = true; which = 3; break;  case IR_SUB_RI32: ri = true; which = 3; break;
+                case IR_XOR_RI64: q64 = true; ri = true; which = 4; break;  case IR_XOR_RI32: ri = true; which = 4; break;
+                case IR_ADD_RM64: q64 = true; rm = true; which = 0; break;  case IR_ADD_RM32: rm = true; which = 0; break;
+                case IR_OR_RM64:  q64 = true; rm = true; which = 1; break;  case IR_OR_RM32:  rm = true; which = 1; break;
+                case IR_AND_RM64: q64 = true; rm = true; which = 2; break;  case IR_AND_RM32: rm = true; which = 2; break;
+                case IR_XOR_RM64: q64 = true; rm = true; which = 4; break;  case IR_XOR_RM32: rm = true; which = 4; break;
+                default: break;
+            }
+            // `mov Q,[m]; lea R,[Q + imm]; mov [m],R`, Q dead behind the store as well
+            if (w64 && q.op == IR_LEA && !(q.flags & 0x30u) && q.r2 < 16u && q.r2 != R && q.r2 != RSP && q.r2 != RBP && !(lo & O2_G(q.r2))) {
+                const uint32_t b = prev(a);
+                IrOp ld = (b != 0xFFFFFFFFu) ? ops[b] : o;
+                const bool okq = ld.op == IR_MOV_RM64 && ld.r1 == q.r2;
+                ld.r1 = R;
+                if (okq && same(ld) && o.r1 != q.r2 && !(ir_has_idx(o) && ir_idx_reg(o) == q.r2)) {
+                    ops[i] = IrOp{IR_ADD_MI64, 0u, o.r1, o.flags, ir_has_idx(o) ? o.aux : 0u, ir_k_mk_imm((int32_t)(uint32_t)q.imm, (int32_t)(uint32_t)o.imm)};
+                    ops[a].op = IR_NOP; ops[b].op = IR_NOP;
+                    return true;
+                }
+            }
+            // (a 64-bit operation in front of a 32-bit store: the low half is the same)
+            const uint8_t mr = (uint8_t)((w64 ? IR_ADD_MR64 : IR_ADD_MR32) + which), mi = (uint8_t)((w64 ? IR_ADD_MI64 : IR_ADD_MI32) + which);
+            if (which >= 0 && rm && q64 == w64 && same(q)) {
+                ops[i] = IrOp{mr, R, o.r1, o.flags, ir_has_idx(o) ? o.aux : 0u, (uint64_t)(int64_t)(int32_t)(uint32_t)o.imm};
+                ops[a].op = IR_NOP;
+                return true;
+            }
+            if (which >= 0 && !rm && (q64 || !w64) && !(q.flags & 0x30u) && (ri || (q.r2 != R && q.r2 != RSP && q.r2 != RBP))) {
+                const uint32_t b = prev(a);
+                if (b != 0xFFFFFFFFu && ops[b].op == (w64 ? IR_MOV_RM64 : IR_MOV_RM32) && same(ops[b]) && (!ri || !w64 || o2_fits32((int64_t)q.imm))) {
+                    if (ri) ops[i] = IrOp{mi, 0u, o.r1, o.flags, ir_has_idx(o) ? o.aux : 0u, ir_k_mk_imm((int32_t)(uint32_t)q.imm, (int32_t)(uint32_t)o.imm)};
+                    else    ops[i] = IrOp{mr, q.r2, o.r1, o.flags, ir_has_idx(o) ? o.aux : 0u, (uint64_t)(int64_t)(int32_t)(uint32_t)o.imm};
+                    ops[a].op = IR_NOP; ops[b].op = IR_NOP;
+                    return true;
+                }
+            }
+        }
+    }
     // ---- `mov R,imm; mov [m],R` ----
     if ((passes2 & O2K_IMM) && (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8)) {
         const uint8_t R = o.r2;
@@ -973,7 +1045,11 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
         }
         if ((passes2 & O2K_EXT) && o2k_ext(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
-        if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2, frame_ren)) nchg++;
+        if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2, frame_ren)) {
+            nchg++;
+            // (the address had two readers, the load and the store: now it has one)
+            if ((passes2 & O2K_ADDR) && ir_is_k_rmw(ops[i].op) && o2k_addr(ops, L, n, c_s, i)) nchg++;
+        }
     }
     // Short arms without a branch, once the arms have their final shape. (It reads L only at the
     // jump's target, a label, where the sweep above has left it a superset of the liveness.)
