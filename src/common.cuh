@@ -123,6 +123,12 @@ enum CompileFlags : uint32_t {
 //   cf_sse(cf)          XMM registers may be used (variadic prologues save them, floating point exists)
 //   cf_inline_math(cf)  fabs / sqrt / the classification builtins as SSE instructions
 //   cf_vectorize(cf)    the loop vectoriser may run (the target table then decides: avx2, vector_bits)
+//   cf_byte_loads(cf)   bytes read one by one and joined by shifts become one load (docs/cgfix.md). Not in
+//                       kernel mode: gpucc does not record `volatile`, and four reads of a device register
+//                       must stay four reads
+//   cf_cold_layout(cf)  arms that __builtin_expect calls unlikely are marked for the lowering to place
+//                       behind the function. Not in kernel mode (not tested there; the kernel's sections and
+//                       objtool-style tools expect a function's code in one piece)
 __host__ __device__ __forceinline__ bool cf_hosted(uint32_t cf)      { return (cf & CF_KERNEL_MODEL) == 0u; }
 __host__ __device__ __forceinline__ bool cf_red_zone(uint32_t cf)    { return cf_hosted(cf); }
 __host__ __device__ __forceinline__ bool cf_target_ext(uint32_t cf)  { return cf_hosted(cf); }
@@ -131,6 +137,8 @@ __host__ __device__ __forceinline__ bool cf_hosted_opt(uint32_t cf)  { return cf
 __host__ __device__ __forceinline__ bool cf_sse(uint32_t cf)         { return (cf & CF_NO_SSE) == 0u; }
 __host__ __device__ __forceinline__ bool cf_inline_math(uint32_t cf) { return cf_sse(cf); }
 __host__ __device__ __forceinline__ bool cf_vectorize(uint32_t cf)   { return cf_hosted(cf) && cf_sse(cf); }
+__host__ __device__ __forceinline__ bool cf_byte_loads(uint32_t cf)  { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_cold_layout(uint32_t cf) { return cf_hosted(cf); }
 
 // ---- Target configuration for device code ----
 // The fields of the target table (src/target_desc.hpp) that GPU stages decide by, as one small
@@ -155,6 +163,9 @@ enum TgtIsa : uint32_t {
     // same slot at rename (field mem_renaming), so such a load is better left as a mov than folded into
     // an instruction with a memory operand
     TGT_MEM_RENAME = 1u << 16,
+    // not an instruction set either: GPUCC_NO_COLD_LAYOUT=1, the lowering leaves arms that __builtin_expect
+    // calls unlikely where the source has them (ir_cold_mark; set by the host for the lowering kernel only)
+    TGT_NO_COLD_LAYOUT = 1u << 17,
 };
 struct TargetCfg {
     uint32_t isa;                 // TgtIsa bits: instruction sets the generated code may use (none in kernel builds), core properties
@@ -238,8 +249,9 @@ enum InlFact : uint32_t {
     INLF_LOOP       = 1u << 13, // contains a loop (informational unless INLF_LOOP_BIG)
     INLF_LOOP_BIG   = 1u << 14, // loop in a body over INL5_SMALL_TOKS tokens: a function of its own gets registers
                                 // for its loop variables, an inlined body mostly does not (see docs/inlining.md)
+    INLF_ATTR_NO    = 1u << 15, // cgfix: __attribute__((noinline)) or ((cold)) on the definition
     INLF_REJECT     = INLF_LOOP_BIG | INLF_NOT_STATIC | INLF_BIG | INLF_SIG | INLF_ASM | INLF_STATIC_LOC | INLF_GOTO |
-                      INLF_VA | INLF_ALLOCA | INLF_RECURSIVE | INLF_FUNC_NAME | INLF_SHAPE,
+                      INLF_VA | INLF_ALLOCA | INLF_RECURSIVE | INLF_FUNC_NAME | INLF_SHAPE | INLF_ATTR_NO,
 };
 
 // ============================================================

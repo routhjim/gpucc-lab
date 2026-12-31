@@ -200,6 +200,33 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
         default: return false;
     }
 }
+// cgfix: unlikely code out of the fall-through path.
+// A forward IR_JMP or IR_JCC whose `aux` is IR_COLD_MAGIC | <its own target> says: the ops between me
+// and my target are an arm that __builtin_expect calls unlikely. Nothing about the IR changes: read in
+// order it means what it meant without the mark, and every pass and every emitter may ignore it. The
+// GPU lowering (lower_x86_warp) places such a region behind the rest of the function:
+//     jcc  E; <region>; E:        ->   j!cc R; E: ...  ret;   R: <region>; jmp E
+//     jmp  E; <region>; E:        ->   E: ...  ret;           R: <region>; jmp E      (the jmp is dropped)
+// This is a permutation of the layout, correct for any region whatever it contains: the only way in by
+// falling through is from the marked jump, the only way out by falling through is into E, and both
+// become jumps. A pass that retargets the jump changes `imm` and not `aux`, and the mark is void.
+#define IR_COLD_MAGIC 0xC0000000u
+__host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32_t i, uint32_t& e) {
+    const IrOp& o = ops[i];
+    if ((o.aux & 0xC0000000u) != IR_COLD_MAGIC) return false;
+    if (!(o.op == IR_JMP || (o.op == IR_JCC && o.r1 <= 15u)) || (o.flags & 0x30u)) return false;
+    e = (uint32_t)o.imm;
+    if ((o.aux & 0x3FFFFFFFu) != e || o.imm != (uint64_t)e || e <= i + 1u || e >= n) return false;
+    bool any = false;
+    for (uint32_t k = i + 1u; k < e; k++) {
+        const uint8_t op = ops[k].op;
+        if (op == IR_NOP || op == IR_FRAME_KILL) continue;
+        // (ops whose place in the function means something to someone else stay where they are)
+        if (op == IR_PROLOGUE_SUB_RSP || op == IR_INLINE_ASM || op == IR_ASM_BARRIER || op == IR_RAW_BYTES || op == IR_CLABEL) return false;
+        any = true;
+    }
+    return any;
+}
 
 // ============================================================
 // X64IrRec: Drop-in IR Recorder matching X64Asm's API for Kernel D1
@@ -293,6 +320,24 @@ struct X64IrRec {
         disp = (int32_t)(int64_t)o.imm;
         return true;
     }
+    // cgfix: are the last three ops exactly `push rax; mov rax, imm; pop rcx`? Gives the constant.
+    __device__ __forceinline__ bool cg_tail_push_imm_pop(int64_t& c) const {
+        if (overflow || next_seg || pos < 3u || pos > cap) return false;
+        const IrOp& p0 = ops[pos - 3u]; const IrOp& p1 = ops[pos - 2u]; const IrOp& p2 = ops[pos - 1u];
+        if (p0.op != IR_PUSH || p0.r1 != RAX || p2.op != IR_POP || p2.r1 != RCX) return false;
+        if ((p1.op != IR_MOV_RI64 && p1.op != IR_MOV_RI32) || p1.r1 != RAX) return false;
+        if ((p0.flags | p1.flags | p2.flags) & 0x30u) return false;
+        c = (p1.op == IR_MOV_RI32) ? (int64_t)(uint64_t)(uint32_t)p1.imm : (int64_t)p1.imm;
+        return true;
+    }
+    // cgfix: is the last op the plain byte load `movzx eax, byte [rax]`? Drops it (the address stays in RAX).
+    __device__ __forceinline__ bool cg_pop_byte_load() {
+        if (overflow || next_seg || pos == 0u || pos > cap) return false;
+        const IrOp& o = ops[pos - 1u];
+        if (o.op != IR_MOVZX_RM8 || o.r1 != RAX || o.r2 != RAX || o.imm != 0ull || o.aux != 0u || (o.flags & 0x30u)) return false;
+        pos--;
+        return true;
+    }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
@@ -316,6 +361,15 @@ struct X64IrRec {
     // if-conversion leaves it a branch (flag bit 6; on a backward jump the bit is part of the alignment code)
     __device__ __forceinline__ void mark_biased(uint32_t idx) {
         if (idx < cap && idx < pos && ops[idx].op == IR_JCC) ops[idx].flags |= 0x40u;
+    }
+    // cgfix: the ops between forward jump `idx` and its target (already patched in) are unlikely to run
+    // (__builtin_expect): see ir_cold_mark. The mark is the target itself, kept in `aux`.
+    __device__ __forceinline__ void mark_cold(uint32_t idx) {
+        if (idx >= cap || idx >= pos || overflow) return;
+        IrOp& o = ops[idx];
+        if (!(o.op == IR_JMP || (o.op == IR_JCC && o.r1 <= 15u)) || o.aux != 0u) return;
+        if (o.imm <= (uint64_t)idx + 1ull || o.imm >= 0x3FFFFFFFull) return;
+        o.aux = IR_COLD_MAGIC | (uint32_t)o.imm;
     }
     __device__ __forceinline__ void prof_inc(uint32_t data_off) {
         const uint8_t seg = next_seg; next_seg = 0;
@@ -1634,6 +1688,49 @@ __device__ inline void ir_target_select(uint32_t lane, IrOp* ops, uint32_t* mark
     __syncwarp();
 }
 
+// cgfix: one function in layout order, the regions marked unlikely (ir_cold_mark) behind everything else.
+// nn = n on the lane that does the work and 0 on the others. `write`: record ir_pos and fill in the jumps
+// that end the regions. Out of line and with one call of emit_one_ir_op, so that the lowering of
+// functions without marks is the code it was.
+__device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t n, uint32_t nn, const IrFuncMeta& fm,
+                                          X64Asm& as, uint32_t* __restrict__ ir_pos, bool write) {
+    uint32_t i = 0u, phase = 0u, reg_e = 0u;
+    uint8_t last = IR_NOP;
+    while (true) {
+        IrOp q = ops[0];
+        bool have = false;
+        if (phase == 0u) {                                  // everything outside the regions
+            if (i >= nn) { phase = 1u; i = 0u; reg_e = 0u; if (nn == 0u) break; continue; }
+            uint32_t e = 0u;
+            if (write) ir_pos[i] = as.pos;
+            if (ir_cold_mark(ops, n, i, e)) {
+                if (ops[i].op == IR_JCC) { q = ops[i]; q.r1 ^= 1u; have = true; }   // inverted, to the region (an IR_JMP: nothing)
+                i = e;
+            } else { q = ops[i]; have = true; i++; }
+        } else if (reg_e == 0u) {                           // find the next region
+            if (i >= nn) break;
+            uint32_t e = 0u;
+            if (ir_cold_mark(ops, n, i, e)) { reg_e = e; last = IR_NOP; }
+            i++;
+            continue;
+        } else if (i < reg_e) {                             // inside a region
+            if (write) ir_pos[i] = as.pos;
+            q = ops[i]; have = true;
+            if (q.op != IR_NOP && q.op != IR_FRAME_KILL) last = q.op;
+            i++;
+        } else {                                            // its end: back to where the source goes on
+            if (last != IR_JMP && last != IR_RET && last != IR_UD2) {
+                const uint32_t at = as.pos;
+                as.jmp_rel32(0);
+                if (write) as.patch_branch(at + 1u, ir_pos[reg_e]);   // (reg_e is outside every region: its place is known)
+            }
+            reg_e = 0u;                                     // (i == the region's end: the search goes on from there)
+            continue;
+        }
+        if (have) emit_one_ir_op(q, fm, as);
+    }
+}
+
 __device__ inline void lower_x86_warp(
     uint32_t jid,
     uint32_t lane,
@@ -1724,9 +1821,21 @@ __device__ inline void lower_x86_warp(
         return (la != 1u && ((at + p) & 63u) + lz.pos <= 64u) ? p : ((0u - at) & 63u);
     };
 
+    // cgfix: a function with regions marked unlikely (ir_cold_mark) is lowered by lane 0 in layout
+    // order: everything else first, the regions behind it (ir_cold_walk; loop heads are not padded in
+    // such a function). GPUCC_NO_COLD_LAYOUT=1 (TGT_NO_COLD_LAYOUT in the target word) switches the layout off.
+    uint32_t cg_cold = 0u;
+    if (!(tgt.isa & TGT_NO_COLD_LAYOUT)) {
+        for (uint32_t i = lane; i < n; i += 32u) {
+            const IrOp& o = ops[i];
+            if ((o.aux & 0xC0000000u) == IR_COLD_MAGIC && (o.op == IR_JMP || o.op == IR_JCC)) cg_cold = 1u;
+        }
+    }
+    cg_cold = __ballot_sync(0xFFFFFFFFu, cg_cold != 0u);
+
     // Unified 32-lane Warp-Cooperative Lowering (for n < 128 only lane 0 does work; eliminates 3rd switch copy!)
     uint32_t c_s = 0u, c_e = 0u;
-    if (n < 128u || la_on || pgo_al) {
+    if (n < 128u || la_on || pgo_al || cg_cold) {
         if (lane == 0u) { c_s = 0u; c_e = n; }
     } else {
         uint32_t chunk = (n + 31u) >> 5;
@@ -1736,6 +1845,11 @@ __device__ inline void lower_x86_warp(
 
     // Pass 1A: Zero-write exact sizing per chunk
     X64Asm sizer{nullptr, 0, 0, nullptr, 0, 0, false};
+    if (cg_cold) {   // cgfix (c_e is n on lane 0 and 0 on the others; an assembler of its own, so that `sizer` stays in registers)
+        X64Asm cg_sz{nullptr, 0, 0, nullptr, 0, 0, false};
+        ir_cold_walk(ops, n, c_e, fm, cg_sz, ir_pos, false);
+        sizer.pos = cg_sz.pos; sizer.num_relocs = cg_sz.num_relocs;
+    } else
     for (uint32_t i = c_s; i < c_e; i++) {
         if ((la_on || pgo_al) && ir_pos[i]) sizer.pos += loop_pad(i, sizer.pos);
         emit_one_ir_op(ops[i], fm, sizer);
@@ -1769,6 +1883,10 @@ __device__ inline void lower_x86_warp(
 
     // Pass 1B: Parallel emit into exact disjoint slices!
     X64Asm a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
+    if (cg_cold) {   // cgfix
+        X64Asm cg_a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
+        ir_cold_walk(ops, n, c_e, fm, cg_a, ir_pos, true);
+    } else
     for (uint32_t i = c_s; i < c_e; i++) {
         if ((la_on || pgo_al) && ir_pos[i]) {
             // multi-byte NOPs, at most 8 bytes each
@@ -1788,6 +1906,25 @@ __device__ inline void lower_x86_warp(
 
     // Pass 2: Parallel JMP / JCC patching!
     X64Asm pa{d_code_arena + code_off, tot_code, tot_code, nullptr, 0, 0, false};
+    // cgfix: with regions moved, lane 0 patches in IR order, so that it knows which marks the walk used
+    // (a mark inside a region was not one): their jumps go to the region, or are not there at all.
+    if (cg_cold) {
+        uint32_t in_e = 0u;
+        for (uint32_t i = 0; i < c_e; i++) {
+            const uint8_t op = ops[i].op;
+            if (op != IR_JMP && op != IR_JCC) continue;
+            uint32_t e = 0u;
+            if (i >= in_e && ir_cold_mark(ops, n, i, e)) {
+                in_e = e;
+                if (op == IR_JCC) pa.patch_branch(ir_pos[i] + 2u, ir_pos[i + 1u]);
+                continue;
+            }
+            const uint32_t tgt_ir = (uint32_t)ops[i].imm;
+            const uint32_t tgt_byte = (tgt_ir < n) ? ir_pos[tgt_ir] : tot_code;
+            if (op == IR_JCC && ops[i].r1 == IR_CC_JTAB) { pa.patch32(ir_pos[i], tgt_byte - (ir_pos[i] - 4u * ops[i].aux)); continue; }
+            pa.patch_branch(ir_pos[i] + ((op == IR_JMP) ? 1u : 2u), tgt_byte);
+        }
+    } else
     for (uint32_t i = lane; i < n; i += 32u) {
         uint8_t op = ops[i].op;
         if (op == IR_JMP || op == IR_JCC) {

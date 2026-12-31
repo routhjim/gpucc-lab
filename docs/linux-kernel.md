@@ -118,6 +118,8 @@ What kernel mode (`-mcmodel=kernel`, `-mno-sse`) switches off in the compiler is
 | `fabs` / `sqrt` / classification builtins, variadic XMM saves, vectoriser | SSE / AVX2 code | none with `-mno-sse` (`cf_sse`, `cf_inline_math`, `cf_vectorize`) |
 | locals of a leaf function, frames | red zone, frame dropped where nothing needs it | no red zone; only a leaf with nothing in memory loses its frame (`cf_red_zone`) |
 | BMI / LZCNT / MOVBE / POPCNT, loop and function padding | from the target table | baseline x86-64, 16-byte functions (`cf_target_ext`) |
+| bytes read one by one and joined by shifts | one load (and `bswap` / `movbe`) | left as written: a device register read byte by byte stays four reads (`cf_byte_loads`) |
+| arms that `__builtin_expect` calls unlikely | placed behind the function | left in place (`cf_cold_layout`) |
 | globals | through the GOT or RIP-relative | RIP-relative for reads and writes, 32-bit absolute for addresses |
 
 `tests/hip/kernel/mode_rules.c` holds one candidate for each row; the gate checks its kernel-flag object

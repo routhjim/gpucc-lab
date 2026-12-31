@@ -4414,6 +4414,8 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
     sy.sync();
 }
 
+#include "gpu_ir_cgfix.cuh"   // cgfix: late clean-ups of pointer steps and counted loops (GPUCC_OPT2B bits 24..)
+
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use,
@@ -4797,6 +4799,8 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     }
     // core1: last of all, when nothing will look at frame slots or RSP again
     if (passes & O2C_ADDR) { o2c_addr_chunk(ops, c_s, c_e, passes); sy.sync(); }
+    // cgfix: several steps of one pointer in a straight run (behind the stage above: both only read their own chunk)
+    if (passes2 & O2B_CG_BUMP) { cgf_bump_chunk(ops, c_s, c_e); sy.sync(); }
     // Debug aid (-DGPUCC_O2_ROUNDS_DIAG): the number of rounds the driver took for this function is
     // added to its frame size, shifted left by 20 (and every function keeps its frame, to show it).
     // The code is not meant to run; read the counts off the `sub $...,%rsp` of each function with objdump.

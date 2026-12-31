@@ -40,10 +40,38 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
+done
+# Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
+# 1..1000, 2^k, 2^k-1, 2^k+1, the extremes, negative and random ones, 32 and 64 bit, signed and unsigned,
+# must give what gcc gives, with the optimizer and without it.
+python3 tests/hip/gen_divconst.py > $W/divconst.c 2>/dev/null && gcc -O1 -w $W/divconst.c -o $W/divconst.gcc && $W/divconst.gcc > $W/divconst.ref
+for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
+  rm -f $W/divconst.gpu; env $v $R 120 $G $W/divconst.c -o $W/divconst.gpu >/dev/null 2>&1
+  [ -s $W/divconst.ref ] && [ -x $W/divconst.gpu ] && timeout 60 $W/divconst.gpu | cmp -s - $W/divconst.ref && ok "divconst [$v]" || bad "divconst [$v]"
+done
+# __builtin_expect and the inlining attributes, looked at in the object: in f1 of tests/hip/expect.c the
+# unlikely arm (the call) lies behind the ret; `use` of tests/hip/attrs.c calls the noinline and cold
+# functions and does not call the plain one.
+$R 60 $G -c tests/hip/expect.c -o $W/expect.o >/dev/null 2>&1; $R 60 $G -c tests/hip/attrs.c -o $W/attrs.o >/dev/null 2>&1
+objdump -d --no-show-raw-insn $W/expect.o 2>/dev/null | awk '/<f1>:$/ {on = 1; next} on && /^$/ {exit} on && /\tret/ && !r {r = NR} on && /\tcall/ {c = NR} END {exit !(r && c && c > r)}' && ok "expect: unlikely arm behind the ret" || bad "expect: unlikely arm behind the ret"
+objdump -dr --no-show-raw-insn $W/attrs.o 2>/dev/null | awk '/<use>:$/ {on = 1; next} on && /^$/ {exit} on' > $W/attrs.use
+grep -q small_ni $W/attrs.use && grep -q small_cold $W/attrs.use && grep -q small_ni2 $W/attrs.use && ! grep -q small_plain $W/attrs.use && ! grep -q cnt_ai $W/attrs.use && ok "attrs: noinline, cold, always_inline" || bad "attrs: noinline, cold, always_inline"
+# File-scope const integers defined in a header and used in 18 files of one compile (from 16 files on the
+# header is compiled once and its state copied: the values must come out of the copied data too), with
+# the header snapshot and without it.
+mkdir -p $W/cgh; printf 'static const unsigned KA = 1000003u; static const long KB = -99; static const unsigned char KC = 250;\nint fa(int), fb(int), ff(int, int);\n' > $W/cgh/k.h
+printf '#include "k.h"\nstatic const int own = 11;\nint fa(int x) { return (int)(x * KA) + (int)KB + KC + own; }\n' > $W/cgh/a.c
+printf '#include <stdio.h>\n#include "k.h"\nstatic const int own = 22;\nint fb(int x) { return (int)(x %% KA) - (int)KB * KC - own; }\nint main(void) { printf("%%d %%d %%d\\n", fa(12345), fb(987654321), ff(7, 16)); return 0; }\n' > $W/cgh/b.c
+for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do printf '#include "k.h"\nstatic const short own = %d;\nint f%d(int x) { return (int)(x * KA / KC) + (int)KB %% own + own; }\n' $((i * 37 + 3)) $i > $W/cgh/f$i.c; done
+printf '#include "k.h"\n%s\nint ff(int x, int n) { int t = 0; %s return t; }\n' "$(for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do printf 'int f%d(int); ' $i; done)" "$(for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do printf 'if (n > %d) t += f%d(x + t); ' $i $i; done)" > $W/cgh/ff.c
+gcc -O1 -w $W/cgh/*.c -o $W/cgh/ref
+for v in "CGFIX_HDR=snapshot" "GPUCC_NO_PCH=1"; do
+  rm -rf $W/cgh/o; mkdir -p $W/cgh/o; (cd $W/cgh && env $v $R 120 $G --outdir o *.c >/dev/null 2>&1); gcc $W/cgh/o/*.o -o $W/cgh/exe 2>/dev/null
+  [ -x $W/cgh/exe ] && [ "$($W/cgh/ref)" = "$($W/cgh/exe)" ] && ok "constglob: 18 files, one header [$v]" || bad "constglob: 18 files, one header [$v]"; rm -f $W/cgh/exe
 done
 # The inlining edge cases again with every eligible body inlined (loops and large bodies too), and with inlining off.
 for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0"; do
@@ -59,6 +87,9 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x77" "stages:GPUCC_
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
          "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
          "loopopt:GPUCC_OPT2B=0x3F" "hoist:GPUCC_OPT2B=0x3F" "cgoto:GPUCC_OPT2B=0x3F" \
+         "ptrstep:GPUCC_OPT2B=0x00FFFFFF" "ptrstep:GPUCC_OPT2=0" "byteload:GPUCC_OPT2=0" "byteload:GPUCC_INLINE_SMALL=0" \
+         "expect:GPUCC_NO_COLD_LAYOUT=1" "expect:GPUCC_OPT2=0" "expect:GPUCC_LOOP_ALIGN=32" "expect:GPUCC_INLINE_SMALL=0" "attrs:GPUCC_OPT2=0" \
+         "constglob:GPUCC_OPT2=0" "constglob:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0" "countdown:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0xFFFFFFDF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
