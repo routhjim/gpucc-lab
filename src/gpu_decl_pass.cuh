@@ -5951,11 +5951,25 @@ static __device__ __noinline__ void warp_exec_int_expr_array(
             dsh.deferred_arr = all_deferred;
             dsh.is_hdr_only  = 1u;
             TokCursor ec{&ts, es, ee, all_deferred ? &dsh : nullptr};
-            ConstEval cev{ec, env, 1, nullptr};
-            if (!cev.try_fast_eval_int_const(val, false) || ec.pos != ee) {
-                ec.pos = es;
-                val = cev.eval_cond();
-                lane_ok = (ec.pos == ee);
+            // An element that mentions floating point, e.g. `(int)(5.737 * 256 + .5)`, needs the typed
+            // evaluator: the integer one would truncate each operand before the arithmetic.
+            bool has_fp = false;
+            for (uint32_t fp = es; fp < ee; fp++) {
+                uint8_t fk = __ldg(kinds + fp);
+                if (fk == TK_FLOAT || fk == TK_DOUBLE || fk == TK_FLOAT_KW) { has_fp = true; break; }
+            }
+            if (has_fp) {
+                FConstEval fe{ec, env, nullptr};
+                FConstVal fv = fe.eval_cond(1);
+                lane_ok = !fe.failed && ec.pos == ee;
+                val = fv.fk ? ((fv.f >= 9223372036854775808.0) ? (int64_t)(uint64_t)fv.f : (int64_t)fv.f) : fv.i;
+            } else {
+                ConstEval cev{ec, env, 1, nullptr};
+                if (!cev.try_fast_eval_int_const(val, false) || ec.pos != ee) {
+                    ec.pos = es;
+                    val = cev.eval_cond();
+                    lane_ok = (ec.pos == ee);
+                }
             }
         }
         if (__ballot_sync(0xFFFFFFFFu, !lane_ok) != 0u) { ok = 0; break; }

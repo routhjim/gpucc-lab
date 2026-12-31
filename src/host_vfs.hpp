@@ -494,6 +494,37 @@ struct HostVfsBuilder {
         return r;
     }
 
+    // A backslash-newline inside a string or character literal of a macro body ("ab\<newline>cd"): the
+    // macro expander copies literals of a body as they are, so the pair is moved behind the closing
+    // quote, where every scanner of directive lines expects continuations. Same logical line, same
+    // line count. `p` points into the first line of a #define. (LF line ends only.)
+    static void move_string_continuations(char* p, char* end) {
+        while (p < end) {
+            char c = *p;
+            if (c == '\n') return;
+            if (c == '\\' && p + 1 < end && p[1] == '\n') { p += 2; continue; }
+            if (c == '/' && p + 1 < end && (p[1] == '/' || p[1] == '*')) return;
+            if (c != '"' && c != '\'') { p++; continue; }
+            char* r = p + 1; int n = 0;
+            while (r < end && *r != c && *r != '\n') {
+                if (*r == '\\' && r + 1 < end) { if (r[1] == '\n') n++; r += 2; }
+                else r++;
+            }
+            if (r >= end || *r != c) return;
+            if (n > 0) {
+                char* w = p + 1;
+                for (char* q = p + 1; q < r; ) {
+                    if (*q == '\\' && q[1] == '\n') { q += 2; continue; }
+                    if (*q == '\\') *w++ = *q++;
+                    *w++ = *q++;
+                }
+                *w++ = c;
+                while (w <= r) { *w++ = '\\'; *w++ = '\n'; }
+            }
+            p = r + 1;
+        }
+    }
+
     // ============================================================
     // Fast Single-Pass AVX2 Scanner: '\r' -> ' ' AND extract #include/#define
     // ============================================================
@@ -505,6 +536,7 @@ struct HostVfsBuilder {
         int  if_depth = 0;
 
         auto handle_hash = [&](const char* hp) {
+            if (*hp != '#') return;   // (move_string_continuations may have shifted the text of a string)
             const char* b = hp;
             while (b > base && b[-1] != '\n') {
                 char ch = b[-1];
@@ -529,6 +561,7 @@ struct HostVfsBuilder {
                     // TU redefines pr_fmt at its own epoch after PCH state, NEVER changes header ABI/types!)
                     const char* m = p + 6;
                     while (m < le && (*m == ' ' || *m == '\t' || *m == '\r')) m++;
+                    if (le > hp && le[-1] == '\\' && le < end) move_string_continuations(const_cast<char*>(m), end);
                     // `#define __attribute__(x)` (glibc's <sys/cdefs.h> and many programs do this when
                     // __GNUC__ is not defined, as here) would silently remove packed, aligned, section,
                     // ... from everything that follows. gpucc implements attributes: drop the directive.
@@ -1752,6 +1785,8 @@ struct HostVfsBuilder {
             "#define __unix 1\n"
             "#define unix 1\n"
             "#define __ELF__ 1\n"
+            "#define __USER_LABEL_PREFIX__\n"
+            "#define __REGISTER_PREFIX__\n"
             "#define __ORDER_LITTLE_ENDIAN__ 1234\n"
             "#define __ORDER_BIG_ENDIAN__ 4321\n"
             "#define __BYTE_ORDER__ 1234\n"
