@@ -1,0 +1,113 @@
+[
+ {
+  "unit": "rodinia/kmeans",
+  "fn": "find_nearest_point",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the loop calls euclid_dist_2 (whose own loop is accepted) and tracks the position of a minimum"
+ },
+ {
+  "unit": "rodinia/kmeans",
+  "fn": "kmeans_clustering",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "row-pointer"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "three: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "seven: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    10,
+    1,
+    1
+   ],
+   "after": [
+    10,
+    2,
+    2
+   ],
+   "loops_after": [
+    {
+     "fn": "kmeans_clustering",
+     "key": "+13",
+     "header": "(i=1; i<nclusters; i++)",
+     "status": "rejected",
+     "why": "array shape or element type"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+16",
+     "header": "(j=0; j<nfeatures; j++)",
+     "status": "rejected",
+     "why": "array shape or element type"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+20",
+     "header": "(i=0; i<npoints; i++)",
+     "status": "vec",
+     "why": "loop over i: 8 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+25",
+     "header": "(i=1; i<nclusters; i++)",
+     "status": "rejected",
+     "why": "array shape or element type"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+29",
+     "header": "(i=1; i<nthreads; i++)",
+     "status": "rejected",
+     "why": "array shape or element type"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+33",
+     "header": "(i=1; i<nthreads; i++)",
+     "status": "rejected",
+     "why": "array shape or element type"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+37",
+     "header": "(j=0; j<nclusters; j++)",
+     "status": "rejected",
+     "why": "array shape or element type"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+57",
+     "header": "(j=0; j<nfeatures; j++)",
+     "status": "vec",
+     "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+66",
+     "header": "(k=0; k<nfeatures; k++)",
+     "status": "rejected",
+     "why": "array shape or element type"
+    },
+    {
+     "fn": "kmeans_clustering",
+     "key": "+73",
+     "header": "(j=0; j<nfeatures; j++)",
+     "status": "rejected",
+     "why": "conditional store"
+    }
+   ]
+  }
+ }
+]

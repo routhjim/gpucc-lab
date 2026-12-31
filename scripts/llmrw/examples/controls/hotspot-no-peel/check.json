@@ -1,0 +1,54 @@
+[
+ {
+  "unit": "hotspot-no-peel",
+  "fn": "computeTempCPU",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "diff-gcc",
+  "kinds": [
+   "peel",
+   "hoist-invariant-index",
+   "hoist-global",
+   "merge-equal-invariants"
+  ],
+  "msg": "input own: output of the rewritten program differs from the original (gcc, exit 0 vs 0)",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    3,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "computeTempCPU__llmrw_fast",
+     "key": "+21",
+     "header": "(x = 0; x < nx && x < 1; x++)",
+     "status": "rejected",
+     "why": "bound is not an invariant integer expression"
+    },
+    {
+     "fn": "computeTempCPU__llmrw_fast",
+     "key": "+32",
+     "header": "(x = 1; x < nx; x++)",
+     "status": "vec",
+     "why": "loop over x: 8 elements per vector x2, 9 array reference(s), 0 reduction(s), 8 overlap test(s)"
+    },
+    {
+     "fn": "computeTempCPU__llmrw_fast",
+     "key": "+34",
+     "header": "(; x < nx; x++)",
+     "status": "rejected",
+     "why": "statement"
+    }
+   ]
+  }
+ }
+]

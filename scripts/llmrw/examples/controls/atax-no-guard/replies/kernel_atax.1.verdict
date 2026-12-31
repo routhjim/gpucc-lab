@@ -1,0 +1,7 @@
+rejected by check: fuzz
+fuzz of the function alone: FUZZ MISMATCH trial 4 (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)
+before: [3, 2, 2]
+after: [3, 2, 3]
+fp_reassoc: True
+inputs: ['mini: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)', 'small: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)', 'odd: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)', 'tiny: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)', 'large: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc)']
+fuzz: not run

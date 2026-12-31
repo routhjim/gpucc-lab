@@ -1,0 +1,48 @@
+[
+ {
+  "name": "kernel_cpu",
+  "hash": "a0ec3cf0ffbdf399e420",
+  "loops": [
+   {
+    "key": "+29",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "l",
+    "header": "(l=0; l<dim.number_boxes; l=l+1)",
+    "status": "rejected",
+    "why": "member access or increment"
+   },
+   {
+    "key": "+33",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "k",
+    "header": "(k=0; k<(1+box[l].nn); k++)",
+    "status": "rejected",
+    "why": "indirect subscript"
+   },
+   {
+    "key": "+44",
+    "kind": "for",
+    "depth": 2,
+    "innermost": false,
+    "var": "i",
+    "header": "(i=0; i<100; i=i+1)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+45",
+    "kind": "for",
+    "depth": 3,
+    "innermost": true,
+    "var": "j",
+    "header": "(j=0; j<100; j=j+1)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ }
+]

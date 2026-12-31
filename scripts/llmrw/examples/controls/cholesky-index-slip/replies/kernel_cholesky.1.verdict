@@ -1,0 +1,7 @@
+rejected by check: diff-gcc
+input mini: output of the rewritten program differs from the original (gcc, exit 0 vs 0)
+before: [2, 0, 0]
+after: [2, 0, 1]
+fp_reassoc: True
+inputs: []
+fuzz: not run

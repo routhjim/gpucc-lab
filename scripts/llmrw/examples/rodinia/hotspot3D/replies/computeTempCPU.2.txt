@@ -1,0 +1,74 @@
+function: computeTempCPU
+verdict: rewrite
+kinds: peel, hoist-invariant-index, hoist-global, merge-equal-invariants
+guard: DISJOINT(tOut, nx * ny * nz, &amb_temp, 1) && DISJOINT(tIn, nx * ny * nz, &amb_temp, 1)
+fact: the global amb_temp is not inside tIn or tOut (it is read into a local once; the loop stores floats through both pointers) | needed: yes | covered: guard
+fact: noalias tOut against tIn and pIn within a row | needed: yes | covered: recogniser-guard
+fuzz: pIn = arr(float, nx * ny * nz); tIn = arr(float, nx * ny * nz); tOut = arr(float, nx * ny * nz); nx = rnd(1, 40); ny = rnd(1, 4); nz = rnd(1, 3); Cap = frnd; Rx = frnd; Ry = frnd; Rz = frnd; dt = frnd; numiter = rnd(1, 3)
+note: only x == 0 and x == nx - 1 take the boundary branch of w and e; n, s, b, t depend on y and z only. The first and last iteration are kept as written, the interior ones use constant offsets from c.
+note: the floating-point expression is unchanged, term by term, in value: cw, cs, cb hold the same values as ce, cn, ct (assigned together: `ce = cw = ...`), and dt/Cap and ct*amb_temp are invariant float operations computed once; this brings the loop from nine broadcast invariants to six (the first attempt ran out of vector registers)
+code:
+void computeTempCPU(float *pIn, float* tIn, float *tOut, 
+        int nx, int ny, int nz, float Cap, 
+        float Rx, float Ry, float Rz, 
+        float dt, int numiter) 
+{   float ce, cw, cn, cs, ct, cb, cc;
+    float stepDivCap = dt / Cap;
+    ce = cw =stepDivCap/ Rx;
+    cn = cs =stepDivCap/ Ry;
+    ct = cb =stepDivCap/ Rz;
+
+    cc = 1.0 - (2.0*ce + 2.0*cn + 3.0*ct);
+
+    int c,w,e,n,s,b,t;
+    int x,y,z;
+    int i = 0;
+    float amb = amb_temp;
+    float dtc = dt/Cap;
+    float cta = ct*amb;
+    do{
+        for(z = 0; z < nz; z++)
+            for(y = 0; y < ny; y++)
+            {
+                int row = y * nx + z * nx * ny;
+                int on = (y == 0) ? 0 : -nx;
+                int os = (y == ny - 1) ? 0 : nx;
+                int ob = (z == 0) ? 0 : -(nx * ny);
+                int ot = (z == nz - 1) ? 0 : nx * ny;
+                for(x = 0; x < nx && x < 1; x++)
+                {
+                    c = x + y * nx + z * nx * ny;
+
+                    w = (x == 0) ? c      : c - 1;
+                    e = (x == nx - 1) ? c : c + 1;
+                    n = (y == 0) ? c      : c - nx;
+                    s = (y == ny - 1) ? c : c + nx;
+                    b = (z == 0) ? c      : c - nx * ny;
+                    t = (z == nz - 1) ? c : c + nx * ny;
+
+                    tOut[c] = tIn[c]*cc + tIn[n]*cn + tIn[s]*cs + tIn[e]*ce + tIn[w]*cw + tIn[t]*ct + tIn[b]*cb + (dt/Cap) * pIn[c] + ct*amb_temp;
+                }
+                for(x = 1; x < nx - 1; x++)
+                    tOut[row + x] = tIn[row + x]*cc + tIn[row + x + on]*cn + tIn[row + x + os]*cn + tIn[row + x + 1]*ce + tIn[row + x - 1]*ce + tIn[row + x + ot]*ct + tIn[row + x + ob]*ct + dtc * pIn[row + x] + cta;
+                for(; x < nx; x++)
+                {
+                    c = x + y * nx + z * nx * ny;
+
+                    w = (x == 0) ? c      : c - 1;
+                    e = (x == nx - 1) ? c : c + 1;
+                    n = (y == 0) ? c      : c - nx;
+                    s = (y == ny - 1) ? c : c + nx;
+                    b = (z == 0) ? c      : c - nx * ny;
+                    t = (z == nz - 1) ? c : c + nx * ny;
+
+                    tOut[c] = tIn[c]*cc + tIn[n]*cn + tIn[s]*cs + tIn[e]*ce + tIn[w]*cw + tIn[t]*ct + tIn[b]*cb + (dt/Cap) * pIn[c] + ct*amb_temp;
+                }
+            }
+        float *temp = tIn;
+        tIn = tOut;
+        tOut = temp; 
+        i++;
+    }
+    while(i < numiter);
+
+}

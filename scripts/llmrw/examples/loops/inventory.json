@@ -1,0 +1,244 @@
+[
+ {
+  "name": "k_sum_u32",
+  "hash": "5b2e471baa30f2156d7c",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "vec",
+    "why": "loop over i: 4 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_dot_i32",
+  "hash": "6f527e688f257a8aaaba",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "vec",
+    "why": "loop over i: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_saxpy",
+  "hash": "4289065611c8591a89ea",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "vec",
+    "why": "loop over i: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_dot_f64",
+  "hash": "882168b0601f4592dccd",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "vec-reassoc",
+    "why": "loop over i: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_matmul",
+  "hash": "91293d8365ee3ad91a89",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,k,j: c[i*n+j] = c[i*n+j] + sum(a[i*n+k] * b[k*n+j])"
+   },
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 1,
+    "innermost": false,
+    "var": "k",
+    "header": "(int k = 0; k < n; k++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,k,j: c[i*n+j] = c[i*n+j] + sum(a[i*n+k] * b[k*n+j])"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 2,
+    "innermost": true,
+    "var": "j",
+    "header": "(int j = 0; j < n; j++)",
+    "status": "offload",
+    "why": "matrix multiply, loops i,k,j: c[i*n+j] = c[i*n+j] + sum(a[i*n+k] * b[k*n+j])"
+   }
+  ]
+ },
+ {
+  "name": "k_stencil",
+  "hash": "62d94037085d24239b5e",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "y",
+    "header": "(int y = 1; y < h - 1; y++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "x",
+    "header": "(int x = 1; x < w - 1; x++)",
+    "status": "vec",
+    "why": "loop over x: 8 elements per vector x2, 6 array reference(s), 0 reduction(s), 5 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_histogram",
+  "hash": "f45f826a74ffd25ec822",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "indirect subscript"
+   }
+  ]
+ },
+ {
+  "name": "k_prefix_sum",
+  "hash": "cf1e37d59aa98ce2e596",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 1; i < n; i++)",
+    "status": "vec",
+    "why": "loop over i: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_xorshift_mix",
+  "hash": "ea0689a568354def50ec",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "k_count_if",
+  "hash": "af0a8358df13ab6250a1",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "vec",
+    "why": "loop over i: 8 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_byte_scale",
+  "hash": "c45bf8d845afcc7f7b26",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "vec",
+    "why": "loop over i: 8 elements per vector, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "k_nbody_step",
+  "hash": "baecd4cc94e51bfadbf9",
+  "loops": [
+   {
+    "key": "+1",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "declaration in the body"
+   },
+   {
+    "key": "+3",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(int j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   },
+   {
+    "key": "+11",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(int i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   }
+  ]
+ }
+]

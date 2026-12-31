@@ -1,0 +1,170 @@
+[
+ {
+  "unit": "rodinia/hotspot3D",
+  "fn": "computeTempCPU",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "recogniser",
+  "kinds": [
+   "peel",
+   "hoist-invariant-index",
+   "hoist-global"
+  ],
+  "msg": "the recognisers accept no more loops than before (0 of 3). Still rejected: computeTempCPU__llmrw_fast loop `(x = 0; x < nx && x < 1; x++)`: bound is not an invariant integer expression; computeTempCPU__llmrw_fast loop `(x = 1; x < nx - 1; x++)`: out of vector registers; computeTempCPU__llmrw_fast lo",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    3,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "unit": "rodinia/hotspot3D",
+  "fn": "computeTempCPU",
+  "attempt": 2,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "peel",
+   "hoist-invariant-index",
+   "hoist-global",
+   "merge-equal-invariants"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    3,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "computeTempCPU__llmrw_fast",
+     "key": "+21",
+     "header": "(x = 0; x < nx && x < 1; x++)",
+     "status": "rejected",
+     "why": "bound is not an invariant integer expression"
+    },
+    {
+     "fn": "computeTempCPU__llmrw_fast",
+     "key": "+32",
+     "header": "(x = 1; x < nx - 1; x++)",
+     "status": "vec",
+     "why": "loop over x: 8 elements per vector x2, 9 array reference(s), 0 reduction(s), 8 overlap test(s)"
+    },
+    {
+     "fn": "computeTempCPU__llmrw_fast",
+     "key": "+34",
+     "header": "(; x < nx; x++)",
+     "status": "rejected",
+     "why": "statement"
+    }
+   ]
+  }
+ },
+ {
+  "unit": "rodinia/hotspot3D",
+  "fn": "computeTempOMP",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "recogniser",
+  "kinds": [
+   "peel",
+   "hoist-invariant-index",
+   "hoist-global"
+  ],
+  "msg": "the recognisers accept no more loops than before (0 of 3). Still rejected: computeTempOMP__llmrw_fast loop `(x = 0; x < nx && x < 1; x++)`: bound is not an invariant integer expression; computeTempOMP__llmrw_fast loop `(x = 1; x < nx - 1; x++)`: out of vector registers; computeTempOMP__llmrw_fast lo",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    3,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "unit": "rodinia/hotspot3D",
+  "fn": "computeTempOMP",
+  "attempt": 2,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "peel",
+   "hoist-invariant-index",
+   "hoist-global",
+   "merge-equal-invariants"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    3,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "computeTempOMP__llmrw_fast",
+     "key": "+26",
+     "header": "(x = 0; x < nx && x < 1; x++)",
+     "status": "rejected",
+     "why": "bound is not an invariant integer expression"
+    },
+    {
+     "fn": "computeTempOMP__llmrw_fast",
+     "key": "+38",
+     "header": "(x = 1; x < nx - 1; x++)",
+     "status": "vec",
+     "why": "loop over x: 8 elements per vector x2, 9 array reference(s), 0 reduction(s), 8 overlap test(s)"
+    },
+    {
+     "fn": "computeTempOMP__llmrw_fast",
+     "key": "+41",
+     "header": "(; x < nx; x++)",
+     "status": "rejected",
+     "why": "declaration in the body"
+    }
+   ]
+  }
+ }
+]

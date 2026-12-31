@@ -1,0 +1,75 @@
+[
+ {
+  "name": "init_array",
+  "hash": "0ec3be518526cb324a06",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "0d3bf220037afe351232",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_gesummv",
+  "hash": "5fca726c4ddbe395bd12",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "assignment target"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "2a32209d2bc924b8b3e6",
+  "loops": []
+ }
+]

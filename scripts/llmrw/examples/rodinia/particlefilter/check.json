@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/particlefilter",
+  "fn": "particleFilter",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the loops over particles that are simple are accepted already; the rest call randu/randn/exp/log/roundDouble or search (findIndex)"
+ }
+]

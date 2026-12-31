@@ -1,0 +1,27 @@
+function: kernel_cholesky
+verdict: rewrite
+kinds: local-accumulator
+fuzz: n = rnd(0, N); A = arr(double, N * N)
+note: A[i][j] is never one of the elements its own k loop reads (k < j, and row j is another row than i), so keeping it in a local needs no assumption about other arrays
+code:
+static
+void kernel_cholesky(int n,
+		     DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+{
+  int i, j, k;
+
+  for (i = 0; i < _PB_N; i++) {
+     for (j = 0; j < i; j++) {
+        DATA_TYPE a = A[i][j];
+        for (k = 0; k < j; k++)
+           a -= A[i][k] * A[k][j];
+        A[i][j] = a / A[j][j];
+     }
+     {
+        DATA_TYPE d = A[i][i];
+        for (k = 0; k < i; k++)
+           d -= A[i][k] * A[i][k];
+        A[i][i] = SQRT_FUN(d);
+     }
+  }
+}

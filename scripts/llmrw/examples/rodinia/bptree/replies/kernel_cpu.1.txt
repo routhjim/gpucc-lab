@@ -1,0 +1,3 @@
+function: kernel_cpu
+verdict: none
+note: both innermost loops are tree searches: indirect subscripts through struct members with a conditional store; never accepted

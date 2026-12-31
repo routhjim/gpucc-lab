@@ -1,0 +1,33 @@
+function: kernel_gesummv
+verdict: rewrite
+kinds: local-accumulator
+guard: DISJOINT(tmp, n, A, n) && DISJOINT(tmp, n, B, n) && DISJOINT(tmp, n, x, n) && DISJOINT(tmp, n, y, n) && DISJOINT(y, n, A, n) && DISJOINT(y, n, B, n) && DISJOINT(y, n, x, n)
+fact: noalias tmp and y against A, B, x and each other: both sums are kept in locals during the row | needed: yes | covered: guard
+fuzz: n = rnd(0, N); alpha = frnd; beta = frnd; A = arr(double, N * N); B = arr(double, N * N); tmp = arr(double, N); x = arr(double, N); y = arr(double, N)
+note: `e + s` is written `s + e`: IEEE addition is commutative in value (only the payload of a NaN could differ, which C does not define)
+code:
+static
+void kernel_gesummv(int n,
+		    DATA_TYPE alpha,
+		    DATA_TYPE beta,
+		    DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+		    DATA_TYPE POLYBENCH_2D(B,N,N,n,n),
+		    DATA_TYPE POLYBENCH_1D(tmp,N,n),
+		    DATA_TYPE POLYBENCH_1D(x,N,n),
+		    DATA_TYPE POLYBENCH_1D(y,N,n))
+{
+  int i, j;
+
+  for (i = 0; i < _PB_N; i++)
+    {
+      DATA_TYPE t = SCALAR_VAL(0.0);
+      DATA_TYPE s = SCALAR_VAL(0.0);
+      for (j = 0; j < _PB_N; j++)
+	{
+	  t = t + A[i][j] * x[j];
+	  s = s + B[i][j] * x[j];
+	}
+      tmp[i] = t;
+      y[i] = alpha * t + beta * s;
+    }
+}

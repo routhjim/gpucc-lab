@@ -1,0 +1,69 @@
+function: kernel_correlation
+verdict: rewrite
+kinds: interchange, loop-split, hoist-call
+guard: DISJOINT(mean, m, data, n) && DISJOINT(stddev, m, data, n) && DISJOINT(stddev, m, mean, m) && DISJOINT(corr, m, data, n)
+fact: noalias mean data: the column sums are interchanged so that mean[] is stored while later rows of data are still to be read | needed: yes | covered: guard
+fact: noalias stddev data, stddev mean: same for the interchanged sum of squares | needed: yes | covered: guard
+fact: noalias corr data: row i of corr is accumulated over k with j innermost, and the mirror stores corr[j][i] are done after the row | needed: yes | covered: guard
+fuzz: m = rnd(1, M); n = rnd(0, N); float_n = frnd; data = arr(double, N * M); corr = arr(double, M * M); mean = arr(double, M); stddev = arr(double, M)
+note: every element still receives its additions in the original order (i, resp. k, ascending), so no floating-point sum is reordered
+note: sqrt(float_n) is hoisted only when the nest runs at least once (the original never calls it otherwise)
+code:
+static
+void kernel_correlation(int m, int n,
+			DATA_TYPE float_n,
+			DATA_TYPE POLYBENCH_2D(data,N,M,n,m),
+			DATA_TYPE POLYBENCH_2D(corr,M,M,m,m),
+			DATA_TYPE POLYBENCH_1D(mean,M,m),
+			DATA_TYPE POLYBENCH_1D(stddev,M,m))
+{
+  int i, j, k;
+  DATA_TYPE eps = SCALAR_VAL(0.1);
+  DATA_TYPE sq;
+
+  for (j = 0; j < _PB_M; j++)
+    mean[j] = SCALAR_VAL(0.0);
+  for (i = 0; i < _PB_N; i++)
+    for (j = 0; j < _PB_M; j++)
+      mean[j] += data[i][j];
+  for (j = 0; j < _PB_M; j++)
+    mean[j] /= float_n;
+
+  for (j = 0; j < _PB_M; j++)
+    stddev[j] = SCALAR_VAL(0.0);
+  for (i = 0; i < _PB_N; i++)
+    for (j = 0; j < _PB_M; j++)
+      stddev[j] += (data[i][j] - mean[j]) * (data[i][j] - mean[j]);
+  for (j = 0; j < _PB_M; j++)
+    {
+      stddev[j] /= float_n;
+      stddev[j] = SQRT_FUN(stddev[j]);
+      stddev[j] = stddev[j] <= eps ? SCALAR_VAL(1.0) : stddev[j];
+    }
+
+  /* Center and reduce the column vectors. */
+  if (_PB_N > 0 && _PB_M > 0)
+    {
+      sq = SQRT_FUN(float_n);
+      for (i = 0; i < _PB_N; i++)
+        for (j = 0; j < _PB_M; j++)
+          {
+            data[i][j] -= mean[j];
+            data[i][j] /= sq * stddev[j];
+          }
+    }
+
+  /* Calculate the m * m correlation matrix. */
+  for (i = 0; i < _PB_M-1; i++)
+    {
+      corr[i][i] = SCALAR_VAL(1.0);
+      for (j = i+1; j < _PB_M; j++)
+        corr[i][j] = SCALAR_VAL(0.0);
+      for (k = 0; k < _PB_N; k++)
+        for (j = i+1; j < _PB_M; j++)
+          corr[i][j] += (data[k][i] * data[k][j]);
+      for (j = i+1; j < _PB_M; j++)
+        corr[j][i] = corr[i][j];
+    }
+  corr[_PB_M-1][_PB_M-1] = SCALAR_VAL(1.0);
+}

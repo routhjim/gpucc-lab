@@ -1,0 +1,105 @@
+[
+ {
+  "name": "init_array",
+  "hash": "1343a4b98612ffc106d2",
+  "loops": [
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   },
+   {
+    "key": "+6",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < m; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "print_array",
+  "hash": "1c45d323524178baba99",
+  "loops": [
+   {
+    "key": "+8",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "counter used as a value"
+   }
+  ]
+ },
+ {
+  "name": "kernel_atax",
+  "hash": "1488a128720b5e2bf05d",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "vec",
+    "why": "loop over i: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < m; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+7",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "rejected",
+    "why": "assignment target"
+   },
+   {
+    "key": "+9",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < n; j++)",
+    "status": "vec",
+    "why": "loop over j: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 2 overlap test(s)"
+   }
+  ]
+ },
+ {
+  "name": "main",
+  "hash": "e9de0b97b768f667cb82",
+  "loops": []
+ }
+]

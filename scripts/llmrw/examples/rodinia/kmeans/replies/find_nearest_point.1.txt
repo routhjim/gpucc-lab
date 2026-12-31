@@ -1,0 +1,3 @@
+function: find_nearest_point
+verdict: none
+note: the loop calls euclid_dist_2 (whose own loop is accepted) and tracks the position of a minimum

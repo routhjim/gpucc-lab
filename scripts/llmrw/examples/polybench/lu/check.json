@@ -1,0 +1,44 @@
+[
+ {
+  "unit": "polybench/lu",
+  "fn": "kernel_lu",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "reorder-elimination",
+   "interchange"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    1,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_lu",
+     "key": "+5",
+     "header": "(j = k + 1; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 2 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

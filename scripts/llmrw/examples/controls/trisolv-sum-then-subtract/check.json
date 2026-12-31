@@ -1,0 +1,43 @@
+[
+ {
+  "unit": "trisolv-sum-then-subtract",
+  "fn": "kernel_trisolv",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "fuzz",
+  "kinds": [
+   "local-accumulator"
+  ],
+  "msg": "fuzz of the function alone: FUZZ MISMATCH trial 2 (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)",
+  "info": {
+   "fp_reassoc": true,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    1,
+    0,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_trisolv__llmrw_fast",
+     "key": "+5",
+     "header": "(j = 0; j <i; j++)",
+     "status": "vec-reassoc",
+     "why": "loop over j: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

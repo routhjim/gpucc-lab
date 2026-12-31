@@ -52,6 +52,8 @@ struct Options {
     int  min_vectors = 2;      // the guard wants at least this many full vectors
     bool wide_copy = false;    // memcpy / memmove of a literal 16, 32, 48 or 64 bytes become 16-byte moves
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
+    bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the
+                               // counted form get a line too (scripts/llmrw maps report lines to loops with it)
 };
 
 enum Kind : int8_t { K_NONE = -1, K_I8, K_U8, K_I16, K_U16, K_I32, K_U32, K_I64, K_U64, K_F32, K_F64 };
@@ -266,10 +268,11 @@ public:
                     std::string text, what;
                     if (fe <= fend && loop(i, fe, text, what)) {
                         reps.push_back({i, fe, text});
-                        if (report) report->push_back(fname + ": " + what);
+                        if (report) report->push_back(fname + ": " + what + pos_tag(i));
                         i = fe; continue;
                     }
-                    if (report && past_header) report->push_back(fname + ": loop over " + var + " not vectorised: " + (why.empty() ? "shape" : why));
+                    if (report && past_header) report->push_back(fname + ": loop over " + var + " not vectorised: " + (why.empty() ? "shape" : why) + pos_tag(i));
+                    else if (report && opt.report_pos) report->push_back(fname + ": loop not vectorised: header is not `for (i = start; i < bound; i++)` over a local int/long counter" + pos_tag(i));
                     // not recognised: its header may declare a counter, visible to the end of the statement
                     for_end.push_back(fe); for_depth.push_back(scopes.size());
                     scopes.emplace_back();
@@ -308,6 +311,7 @@ private:
     int n_copies = 0;
 
     // ---------- tokens ----------
+    std::string pos_tag(uint32_t i) const { return opt.report_pos ? " @" + std::to_string(T[i].off) : std::string(); }
     std::string_view tx(uint32_t i) const { return i < T.size() ? s.substr(T[i].off, T[i].len) : std::string_view(); }
     bool is(uint32_t i, const char* p) const {
         if (i >= T.size()) return false;

@@ -1,0 +1,19 @@
+[
+ {
+  "unit": "mvt-fact-uncovered",
+  "fn": "kernel_mvt",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "unguarded-fact",
+  "kinds": [
+   "local-accumulator",
+   "interchange"
+  ],
+  "msg": "fact needed for correctness is not covered by a guard: noalias x1 A, x1 y_1: x1[i] is kept in a local during its row",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run"
+  }
+ }
+]

@@ -1,0 +1,3 @@
+function: bpnn_adjust_weights
+verdict: none
+note: interchanging k and j would give row-wise loops over w[k][] and oldw[k][], but that is only valid if no row of w or oldw overlaps delta, ly or another row; the rows are separate allocations behind float** and no cheap guard can test them all. Also a K&R definition, which the recogniser skips entirely.

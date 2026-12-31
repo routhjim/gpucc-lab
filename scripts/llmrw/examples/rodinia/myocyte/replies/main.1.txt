@@ -1,0 +1,3 @@
+function: main
+verdict: none
+note: the loops in main allocate, read parameters and call the solver once per workload item; the arithmetic is in other files: ecc, cam and fin are long straight-line formulas with exp/pow and no loops, and embedded_fehlberg_7_8.c has short loops over the 91 equations through row pointers, which are not part of this unit

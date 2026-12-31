@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/lavaMD",
+  "fn": "kernel_cpu",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the innermost loop works on arrays of structs (rA[i].x, fA[i].v, a struct temporary d) and calls exp() per pair; neither is ever accepted, and a struct-of-arrays layout would change the callers"
+ }
+]

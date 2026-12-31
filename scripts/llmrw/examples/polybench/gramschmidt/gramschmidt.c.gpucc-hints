@@ -1,0 +1,71 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite gramschmidt.c kernel_gramschmidt key=58aa6248fa5bb40642c7 kinds=interchange,loop-split fp-reassoc=no attempts=1 guards=1 lines=64 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard gramschmidt.c kernel_gramschmidt DISJOINT(R, n, A, m) && DISJOINT(R, n, Q, m) && DISJOINT(A, m, Q, m)
+| static
+| void kernel_gramschmidt__llmrw_orig(int m, int n,
+| 			DATA_TYPE POLYBENCH_2D(A,M,N,m,n),
+| 			DATA_TYPE POLYBENCH_2D(R,N,N,n,n),
+| 			DATA_TYPE POLYBENCH_2D(Q,M,N,m,n))
+| {
+|   int i, j, k;
+| 
+|   DATA_TYPE nrm;
+| 
+| #pragma scop
+|   for (k = 0; k < _PB_N; k++)
+|     {
+|       nrm = SCALAR_VAL(0.0);
+|       for (i = 0; i < _PB_M; i++)
+|         nrm += A[i][k] * A[i][k];
+|       R[k][k] = SQRT_FUN(nrm);
+|       for (i = 0; i < _PB_M; i++)
+|         Q[i][k] = A[i][k] / R[k][k];
+|       for (j = k + 1; j < _PB_N; j++)
+| 	{
+| 	  R[k][j] = SCALAR_VAL(0.0);
+| 	  for (i = 0; i < _PB_M; i++)
+| 	    R[k][j] += Q[i][k] * A[i][j];
+| 	  for (i = 0; i < _PB_M; i++)
+| 	    A[i][j] = A[i][j] - Q[i][k] * R[k][j];
+| 	}
+|     }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_gramschmidt__llmrw_fast(int m, int n,
+| 			DATA_TYPE POLYBENCH_2D(A,M,N,m,n),
+| 			DATA_TYPE POLYBENCH_2D(R,N,N,n,n),
+| 			DATA_TYPE POLYBENCH_2D(Q,M,N,m,n))
+| {
+|   int i, j, k;
+|   DATA_TYPE nrm;
+| 
+|   for (k = 0; k < _PB_N; k++)
+|     {
+|       nrm = SCALAR_VAL(0.0);
+|       for (i = 0; i < _PB_M; i++)
+|         nrm += A[i][k] * A[i][k];
+|       R[k][k] = SQRT_FUN(nrm);
+|       for (i = 0; i < _PB_M; i++)
+|         Q[i][k] = A[i][k] / R[k][k];
+|       for (j = k + 1; j < _PB_N; j++)
+|         R[k][j] = SCALAR_VAL(0.0);
+|       for (i = 0; i < _PB_M; i++)
+|         for (j = k + 1; j < _PB_N; j++)
+|           R[k][j] += Q[i][k] * A[i][j];
+|       for (i = 0; i < _PB_M; i++)
+|         for (j = k + 1; j < _PB_N; j++)
+|           A[i][j] = A[i][j] - Q[i][k] * R[k][j];
+|     }
+| }
+| static
+| void kernel_gramschmidt(int m, int n,
+| 			DATA_TYPE POLYBENCH_2D(A,M,N,m,n),
+| 			DATA_TYPE POLYBENCH_2D(R,N,N,n,n),
+| 			DATA_TYPE POLYBENCH_2D(Q,M,N,m,n))
+| { if ((((unsigned long)(R) + (unsigned long)(n) * sizeof *(R) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(R)) && ((unsigned long)(R) + (unsigned long)(n) * sizeof *(R) <= (unsigned long)(Q) || (unsigned long)(Q) + (unsigned long)(m) * sizeof *(Q) <= (unsigned long)(R)) && ((unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(Q) || (unsigned long)(Q) + (unsigned long)(m) * sizeof *(Q) <= (unsigned long)(A)))) { kernel_gramschmidt__llmrw_fast(m, n, A, R, Q); return; } kernel_gramschmidt__llmrw_orig(m, n, A, R, Q); }
+[unverified]
+noalias gramschmidt.c kernel_gramschmidt +0 needed=yes covered=guard src=predicted # noalias R A, R Q, A Q: the loop over j is split in three and the loops over i are moved outside j

@@ -1,0 +1,3 @@
+function: main
+verdict: none
+note: the distance loop calls sqrt per record, reads struct members and stores under a condition; the k-nearest update loops have trip count k = 5

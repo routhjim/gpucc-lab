@@ -1,0 +1,7 @@
+rejected by check: recogniser
+the recognisers accept no more loops than before (0 of 3). Still rejected: computeTempOMP__llmrw_fast loop `(x = 0; x < nx && x < 1; x++)`: bound is not an invariant integer expression; computeTempOMP__llmrw_fast loop `(x = 1; x < nx - 1; x++)`: out of vector registers; computeTempOMP__llmrw_fast loop `(; x < nx; x++)`: declaration in the body
+before: [1, 0, 0]
+after: [3, 0, 0]
+fp_reassoc: False
+inputs: []
+fuzz: not run

@@ -1,0 +1,3 @@
+function: particleFilter
+verdict: none
+note: the loops over particles that are simple are accepted already; the rest call randu/randn/exp/log/roundDouble or search (findIndex)

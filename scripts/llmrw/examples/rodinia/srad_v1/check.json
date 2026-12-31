@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/srad_v1",
+  "fn": "main",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the two stencil loops address their neighbours through index arrays (iN[i], iS[i], jW[j], jE[j]): indirect subscripts. That these arrays hold i-1 / i+1 except at the border is a fact about values set elsewhere in main, and the loops with exp() are calls"
+ }
+]

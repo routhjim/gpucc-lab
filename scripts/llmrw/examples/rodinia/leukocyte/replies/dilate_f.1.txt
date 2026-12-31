@@ -1,0 +1,3 @@
+function: dilate_f
+verdict: none
+note: the innermost loop reads the image through m_get_val (struct member, row pointer array) under bounds checks and a conditional maximum over two nested structuring-element loops

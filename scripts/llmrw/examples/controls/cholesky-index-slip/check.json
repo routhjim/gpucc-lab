@@ -1,0 +1,44 @@
+[
+ {
+  "unit": "cholesky-index-slip",
+  "fn": "kernel_cholesky",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "diff-gcc",
+  "kinds": [
+   "local-accumulator"
+  ],
+  "msg": "input mini: output of the rewritten program differs from the original (gcc, exit 0 vs 0)",
+  "info": {
+   "fp_reassoc": true,
+   "inputs": [],
+   "fuzz": "not run",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    0,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_cholesky",
+     "key": "+5",
+     "header": "(k = 0; k < j; k++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    },
+    {
+     "fn": "kernel_cholesky",
+     "key": "+11",
+     "header": "(k = 0; k < i; k++)",
+     "status": "vec-reassoc",
+     "why": "loop over k: 4 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

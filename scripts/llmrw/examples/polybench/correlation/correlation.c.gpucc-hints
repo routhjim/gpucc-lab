@@ -1,0 +1,135 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite correlation.c kernel_correlation key=462ece0939a9dc34b285 kinds=interchange,loop-split,hoist-call fp-reassoc=no attempts=1 guards=1 lines=126 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard correlation.c kernel_correlation DISJOINT(mean, m, data, n) && DISJOINT(stddev, m, data, n) && DISJOINT(stddev, m, mean, m) && DISJOINT(corr, m, data, n)
+| static
+| void kernel_correlation__llmrw_orig(int m, int n,
+| 			DATA_TYPE float_n,
+| 			DATA_TYPE POLYBENCH_2D(data,N,M,n,m),
+| 			DATA_TYPE POLYBENCH_2D(corr,M,M,m,m),
+| 			DATA_TYPE POLYBENCH_1D(mean,M,m),
+| 			DATA_TYPE POLYBENCH_1D(stddev,M,m))
+| {
+|   int i, j, k;
+| 
+|   DATA_TYPE eps = SCALAR_VAL(0.1);
+| 
+| 
+| #pragma scop
+|   for (j = 0; j < _PB_M; j++)
+|     {
+|       mean[j] = SCALAR_VAL(0.0);
+|       for (i = 0; i < _PB_N; i++)
+| 	mean[j] += data[i][j];
+|       mean[j] /= float_n;
+|     }
+| 
+| 
+|    for (j = 0; j < _PB_M; j++)
+|     {
+|       stddev[j] = SCALAR_VAL(0.0);
+|       for (i = 0; i < _PB_N; i++)
+|         stddev[j] += (data[i][j] - mean[j]) * (data[i][j] - mean[j]);
+|       stddev[j] /= float_n;
+|       stddev[j] = SQRT_FUN(stddev[j]);
+|       /* The following in an inelegant but usual way to handle
+|          near-zero std. dev. values, which below would cause a zero-
+|          divide. */
+|       stddev[j] = stddev[j] <= eps ? SCALAR_VAL(1.0) : stddev[j];
+|     }
+| 
+|   /* Center and reduce the column vectors. */
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_M; j++)
+|       {
+|         data[i][j] -= mean[j];
+|         data[i][j] /= SQRT_FUN(float_n) * stddev[j];
+|       }
+| 
+|   /* Calculate the m * m correlation matrix. */
+|   for (i = 0; i < _PB_M-1; i++)
+|     {
+|       corr[i][i] = SCALAR_VAL(1.0);
+|       for (j = i+1; j < _PB_M; j++)
+|         {
+|           corr[i][j] = SCALAR_VAL(0.0);
+|           for (k = 0; k < _PB_N; k++)
+|             corr[i][j] += (data[k][i] * data[k][j]);
+|           corr[j][i] = corr[i][j];
+|         }
+|     }
+|   corr[_PB_M-1][_PB_M-1] = SCALAR_VAL(1.0);
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_correlation__llmrw_fast(int m, int n,
+| 			DATA_TYPE float_n,
+| 			DATA_TYPE POLYBENCH_2D(data,N,M,n,m),
+| 			DATA_TYPE POLYBENCH_2D(corr,M,M,m,m),
+| 			DATA_TYPE POLYBENCH_1D(mean,M,m),
+| 			DATA_TYPE POLYBENCH_1D(stddev,M,m))
+| {
+|   int i, j, k;
+|   DATA_TYPE eps = SCALAR_VAL(0.1);
+|   DATA_TYPE sq;
+| 
+|   for (j = 0; j < _PB_M; j++)
+|     mean[j] = SCALAR_VAL(0.0);
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_M; j++)
+|       mean[j] += data[i][j];
+|   for (j = 0; j < _PB_M; j++)
+|     mean[j] /= float_n;
+| 
+|   for (j = 0; j < _PB_M; j++)
+|     stddev[j] = SCALAR_VAL(0.0);
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_M; j++)
+|       stddev[j] += (data[i][j] - mean[j]) * (data[i][j] - mean[j]);
+|   for (j = 0; j < _PB_M; j++)
+|     {
+|       stddev[j] /= float_n;
+|       stddev[j] = SQRT_FUN(stddev[j]);
+|       stddev[j] = stddev[j] <= eps ? SCALAR_VAL(1.0) : stddev[j];
+|     }
+| 
+|   /* Center and reduce the column vectors. */
+|   if (_PB_N > 0 && _PB_M > 0)
+|     {
+|       sq = SQRT_FUN(float_n);
+|       for (i = 0; i < _PB_N; i++)
+|         for (j = 0; j < _PB_M; j++)
+|           {
+|             data[i][j] -= mean[j];
+|             data[i][j] /= sq * stddev[j];
+|           }
+|     }
+| 
+|   /* Calculate the m * m correlation matrix. */
+|   for (i = 0; i < _PB_M-1; i++)
+|     {
+|       corr[i][i] = SCALAR_VAL(1.0);
+|       for (j = i+1; j < _PB_M; j++)
+|         corr[i][j] = SCALAR_VAL(0.0);
+|       for (k = 0; k < _PB_N; k++)
+|         for (j = i+1; j < _PB_M; j++)
+|           corr[i][j] += (data[k][i] * data[k][j]);
+|       for (j = i+1; j < _PB_M; j++)
+|         corr[j][i] = corr[i][j];
+|     }
+|   corr[_PB_M-1][_PB_M-1] = SCALAR_VAL(1.0);
+| }
+| static
+| void kernel_correlation(int m, int n,
+| 			DATA_TYPE float_n,
+| 			DATA_TYPE POLYBENCH_2D(data,N,M,n,m),
+| 			DATA_TYPE POLYBENCH_2D(corr,M,M,m,m),
+| 			DATA_TYPE POLYBENCH_1D(mean,M,m),
+| 			DATA_TYPE POLYBENCH_1D(stddev,M,m))
+| { if ((((unsigned long)(mean) + (unsigned long)(m) * sizeof *(mean) <= (unsigned long)(data) || (unsigned long)(data) + (unsigned long)(n) * sizeof *(data) <= (unsigned long)(mean)) && ((unsigned long)(stddev) + (unsigned long)(m) * sizeof *(stddev) <= (unsigned long)(data) || (unsigned long)(data) + (unsigned long)(n) * sizeof *(data) <= (unsigned long)(stddev)) && ((unsigned long)(stddev) + (unsigned long)(m) * sizeof *(stddev) <= (unsigned long)(mean) || (unsigned long)(mean) + (unsigned long)(m) * sizeof *(mean) <= (unsigned long)(stddev)) && ((unsigned long)(corr) + (unsigned long)(m) * sizeof *(corr) <= (unsigned long)(data) || (unsigned long)(data) + (unsigned long)(n) * sizeof *(data) <= (unsigned long)(corr)))) { kernel_correlation__llmrw_fast(m, n, float_n, data, corr, mean, stddev); return; } kernel_correlation__llmrw_orig(m, n, float_n, data, corr, mean, stddev); }
+[unverified]
+noalias correlation.c kernel_correlation +0 needed=yes covered=guard src=predicted # noalias mean data: the column sums are interchanged so that mean[] is stored while later rows of data are still to be read
+noalias correlation.c kernel_correlation +0 needed=yes covered=guard src=predicted # noalias stddev data, stddev mean: same for the interchanged sum of squares
+noalias correlation.c kernel_correlation +0 needed=yes covered=guard src=predicted # noalias corr data: row i of corr is accumulated over k with j innermost, and the mirror stores corr[j][i] are done after the row

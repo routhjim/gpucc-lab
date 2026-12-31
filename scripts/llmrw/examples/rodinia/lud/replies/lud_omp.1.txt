@@ -1,0 +1,3 @@
+function: lud_omp
+verdict: none
+note: the interior update (sum[j] += temp_left * temp_top), where the time goes, is accepted already; the two perimeter loops are sums of at most 15 terms with a column operand: below the vectoriser's minimum trip count and with a stride

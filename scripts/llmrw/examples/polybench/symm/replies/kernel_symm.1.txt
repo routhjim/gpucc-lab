@@ -1,0 +1,35 @@
+function: kernel_symm
+verdict: rewrite
+kinds: interchange, scalar-expansion
+guard: DISJOINT(C, m, A, m) && DISJOINT(C, m, B, m)
+fact: noalias C A, C B: the loops over j and k are interchanged, so rows k < i of C are stored while A and B are still read | needed: yes | covered: guard
+fact: n <= N (temp2 becomes an array of N elements) | needed: yes | covered: guard
+guard: n <= N
+fuzz: m = rnd(0, M); n = rnd(0, N); alpha = frnd; beta = frnd; C = arr(double, M * N); A = arr(double, M * M); B = arr(double, M * N)
+note: temp2 becomes one accumulator per column j; every C[k][j] gets one update per i and every temp2[j] its additions in ascending k, as before
+code:
+static
+void kernel_symm(int m, int n,
+		 DATA_TYPE alpha,
+		 DATA_TYPE beta,
+		 DATA_TYPE POLYBENCH_2D(C,M,N,m,n),
+		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+{
+  int i, j, k;
+  DATA_TYPE temp2[N];
+
+   for (i = 0; i < _PB_M; i++)
+     {
+       for (j = 0; j < _PB_N; j++)
+         temp2[j] = 0;
+       for (k = 0; k < i; k++)
+         for (j = 0; j < _PB_N; j++)
+           {
+             C[k][j] += alpha*B[i][j] * A[i][k];
+             temp2[j] += B[k][j] * A[i][k];
+           }
+       for (j = 0; j < _PB_N; j++)
+         C[i][j] = beta * C[i][j] + alpha*B[i][j] * A[i][i] + alpha * temp2[j];
+     }
+}

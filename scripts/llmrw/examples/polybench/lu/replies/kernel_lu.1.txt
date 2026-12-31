@@ -1,0 +1,21 @@
+function: kernel_lu
+verdict: rewrite
+kinds: reorder-elimination, interchange
+fuzz: n = rnd(0, N); A = arr(double, N * N)
+note: row i is eliminated column by column (k outer): A[i][k] is final once it is divided by A[k][k], and from then on it is subtracted, times A[k][j], from every A[i][j] with j > k. Each A[i][j] receives the same subtractions in the same order (k ascending) as in the original, then (for j < i) its division.
+note: only one array is involved; the elements read (A[i][k], row k < i) are never the ones stored in the loop over j > k
+code:
+static
+void kernel_lu(int n,
+	       DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+{
+  int i, j, k;
+
+  for (i = 0; i < _PB_N; i++) {
+    for (k = 0; k < i; k++) {
+       A[i][k] /= A[k][k];
+       for (j = k + 1; j < _PB_N; j++)
+          A[i][j] -= A[i][k] * A[k][j];
+    }
+  }
+}
