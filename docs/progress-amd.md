@@ -111,9 +111,9 @@ Cycles (millions, minimum of 5 pinned runs, two passes; 573cdfb / cc39069 / merg
 instruction counts here: zlib is 5% slower than at cc39069 with 1% fewer instructions, and zstd is 4%
 slower than at 573cdfb with fewer instructions (cc39069 alone: 7%); neither is explained yet.
 The vectoriser stays off by default. Suites on this state: PolyBench/C 30/30 with the vectoriser off and
-on, LLVM SingleSource 201 of 228 match gcc (26 refused; the last one is `flops.c`, where only the gcc -O1
-reference differs), GCC torture 1434 of 1589 before the code-generator fixes were merged in (1177 at
-573cdfb). Linux 6.12.6 (1,977 of 1,980 C files from gpucc) boots in QEMU and passes the init's 42 checks
+on, LLVM SingleSource 201 match gcc and 26 are refused (`flops.c` prints a timing-derived value and
+is left out when gcc's own two runs disagree), GCC torture 1434 of 1589 (1177 at 573cdfb; one file that
+matched there by accident, 920415-1.c with a nested function, does not). Linux 6.12.6 (1,977 of 1,980 C files from gpucc) boots in QEMU and passes the init's 42 checks
 (docs/linux-kernel.md).
 Compile time, SQLite two files, median of 7 (573cdfb / cc39069 / merge): GPU total 301.0 / 308.3 / 318.4 ms;
 of the difference to 573cdfb, 7.6 ms are the optimizer stage (150.6 -> 158.2, the same for
