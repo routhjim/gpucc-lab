@@ -206,6 +206,21 @@ static inline void emit_ir_func_body(
                 app_rm(m.c_str(), d32, reg64(o.r2), o.op == IR_RORX_RM64 ? reg64(o.r1) : reg32(o.r1));
                 break;
             }
+            // late folding (gpu_ir_latefold.cuh)
+            case IR_LEA32: app_rm("leal", d32, reg64(o.r2), reg32(o.r1)); break;
+            case IR_SHL_I32: app_ri("shll", (int32_t)o.r2, reg32(o.r1)); break;
+            case IR_SHR_I32: app_ri("shrl", (int32_t)o.r2, reg32(o.r1)); break;
+            case IR_SAR_I32: app_ri("sarl", (int32_t)o.r2, reg32(o.r1)); break;
+            case IR_IMUL_RRI32:
+                out.append("\timull $", 8); app_i64(out, d32); out.append(", ", 2);
+                out.append(reg32(o.r2)); out.append(", ", 2); out.append(reg32(o.r1)); out.push_back('\n');
+                break;
+            case IR_BZHI64: case IR_BZHI32: {
+                const bool w = o.op == IR_BZHI64; const uint8_t c = (uint8_t)(o.aux & 15u);
+                out.append("\tbzhi ", 6); out.append(w ? reg64(c) : reg32(c)); out.append(", ", 2);
+                out.append(w ? reg64(o.r2) : reg32(o.r2)); out.append(", ", 2); out.append(w ? reg64(o.r1) : reg32(o.r1)); out.push_back('\n');
+                break;
+            }
             case IR_ROL32_I: app_ri("roll", (int32_t)o.r2, reg32(o.r1)); break;
             case IR_ROL64_I: app_ri("rolq", (int32_t)o.r2, reg64(o.r1)); break;
             case IR_CMOV64: {
@@ -221,13 +236,10 @@ static inline void emit_ir_func_body(
                 out.push_back('\n');
                 break;
             }
-            case IR_ADD_MR64: case IR_OR_MR64: case IR_AND_MR64: case IR_SUB_MR64: case IR_XOR_MR64:
-            case IR_ADD_MR32: case IR_OR_MR32: case IR_AND_MR32: case IR_SUB_MR32: case IR_XOR_MR32:
-            case IR_ADD_MI64: case IR_OR_MI64: case IR_AND_MI64: case IR_SUB_MI64: case IR_XOR_MI64:
-            case IR_ADD_MI32: case IR_OR_MI32: case IR_AND_MI32: case IR_SUB_MI32: case IR_XOR_MI32:
             case IR_ADD_RM64: case IR_OR_RM64: case IR_AND_RM64: case IR_SUB_RM64: case IR_XOR_RM64: case IR_CMP_RM64:
             case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32: case IR_CMP_RM32:
             case IR_TEST_RM64: case IR_TEST_RM32: case IR_IMUL_RM64: case IR_IMUL_RM32: case IR_CMP_MR64: case IR_CMP_MR32:
+            case IR_CMP_MR16: case IR_CMP_MR8: case IR_RMW_MR: case IR_RMW_MI:
             case IR_ADDSD_XM: case IR_MULSD_XM: case IR_SUBSD_XM: case IR_DIVSD_XM:
             case IR_ADDSS_XM: case IR_MULSS_XM: case IR_SUBSS_XM: case IR_DIVSS_XM: case IR_UCOMISD_XM: case IR_UCOMISS_XM:
             case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
@@ -1003,18 +1015,16 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
                 case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
                 case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+                case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32:
                     ir_emit_target_op(enc, o); break;   // instruction-set extensions of the target (ir_target_select)
                 case IR_ROL32_I:   enc.rol_i(false, o.r1, o.r2); break;
                 case IR_ROL64_I:   enc.rol_i(true, o.r1, o.r2); break;
                 case IR_NOP: case IR_ASM_BARRIER: case IR_FRAME_KILL: break;
                 case IR_VEX: vec_encode(enc, o.r1, o.r2, d32, o.aux); break;   // loop vectoriser
-                case IR_ADD_MR64: case IR_OR_MR64: case IR_AND_MR64: case IR_SUB_MR64: case IR_XOR_MR64:
-                case IR_ADD_MR32: case IR_OR_MR32: case IR_AND_MR32: case IR_SUB_MR32: case IR_XOR_MR32:
-                case IR_ADD_MI64: case IR_OR_MI64: case IR_AND_MI64: case IR_SUB_MI64: case IR_XOR_MI64:
-                case IR_ADD_MI32: case IR_OR_MI32: case IR_AND_MI32: case IR_SUB_MI32: case IR_XOR_MI32:
                 case IR_ADD_RM64: case IR_OR_RM64: case IR_AND_RM64: case IR_SUB_RM64: case IR_XOR_RM64: case IR_CMP_RM64:
                 case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32: case IR_CMP_RM32:
                 case IR_TEST_RM64: case IR_TEST_RM32: case IR_IMUL_RM64: case IR_IMUL_RM32: case IR_CMP_MR64: case IR_CMP_MR32:
+            case IR_CMP_MR16: case IR_CMP_MR8: case IR_RMW_MR: case IR_RMW_MI:
                 case IR_ADDSD_XM: case IR_MULSD_XM: case IR_SUBSD_XM: case IR_DIVSD_XM:
                 case IR_ADDSS_XM: case IR_MULSS_XM: case IR_SUBSS_XM: case IR_DIVSS_XM: case IR_UCOMISD_XM: case IR_UCOMISS_XM:
                 case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:

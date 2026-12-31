@@ -167,6 +167,7 @@ struct Sym {
 struct Node {
     enum Op { REF, SCAL, LIT, TEMP, LOOPVAR, CAST, NEG, BNOT, ADD, SUB, MUL, DIV, AND, OR, XOR, SHL, SHR,
               LT, GT, LE, GE, EQ, NE, LAND, LOR, COND, CONV, INV,
+              LNOT, MASK,         // made up for if / else: the opposite of a mask, a mask kept in temps[ref]
               ABS, SQRT } op;   // abs / labs / llabs / fabs / fabsf and sqrt / sqrtf of the C library (name: which)
     int a = -1, b = -1, c = -1;
     Kind k = K_NONE;          // C type of the value (comparisons and && ||: the kind of the lanes of the mask)
@@ -176,12 +177,17 @@ struct Node {
     bool inv = false;         // no array element, temporary or counter below this node
     bool wide_mul = false;    // MUL of two values extended from 32 bits: vpmuldq / vpmuludq
     bool cond_ctx = false;    // REF: only evaluated under a condition in the source
+    // COND made from an assignment on one or both sides of an `if`: each side converts to the target by
+    // itself, not to the common type of the two. 1: a store or a variable of kind `to`; 2: added to an
+    // accumulator of kind `to`, where side `negated` (1: a, 2: b) is subtracted.
+    int8_t assign = 0, negated = 0;
+    Kind to = K_NONE;
     std::string name;         // SCAL / cast type text
 };
 struct Ref {
     std::string name, text;   // array, and the element as written, e.g. `y[i]`
     Sym sym;
-    bool stored = false, loaded = false, uncond = false;
+    bool stored = false, loaded = false;
     int group = -1;           // which pointer of the vector loop it goes through
     long off = 0;             // constant element offset from that pointer
     std::string group_text;   // the element the pointer starts at
@@ -202,7 +208,10 @@ struct IRef {
     std::string local;        // the variable that stands for it when promoted
     std::vector<std::pair<uint32_t, uint32_t>> occ;   // token ranges of its occurrences in the body
 };
-struct Temp { std::string name; Kind k; int reg = -1; std::string type_text; bool outer = false; };
+struct Temp { std::string name; Kind k; int reg = -1; std::string type_text; bool outer = false;
+    bool assigned = true;     // while parsing: on every path of the iteration up to here
+    bool mask = false;        // the condition of an `if`
+};
 struct Stmt {
     enum K { STORE, REDUCE, TEMPSET, ISTORE } k;
     int iref = -1;            // ISTORE: the invariant element assigned; REDUCE: the promoted element it accumulates into, or -1
@@ -217,6 +226,7 @@ struct Stmt {
     bool count = false;       // REDUCE of the constant 1 under a condition
     bool sad = false;         // REDUCE: acc += abs(a[i] - b[i]) over unsigned bytes: vpsadbw on the refs sad_a, sad_b
     int sad_a = -1, sad_b = -1;
+    bool cond_store = false;  // STORE made from an assignment under a condition (one source statement or two)
     uint32_t eq_tok = 0, end_tok = 0;   // STORE: the assignment operator and the `;`
 };
 
@@ -653,6 +663,17 @@ private:
     uint32_t pos = 0, lim = 0;  // parser position and end
     bool in_idx = false, in_cond = false, fail = false;
     std::set<std::string> scal_names, idx_names, cast_checks;
+    // While parsing the body: the elements every path of the iteration up to here reads or writes (refs:
+    // index; irefs: index + must_iref), and those it writes. An element that is in `must` at the end of
+    // the body is accessed in every iteration: reading it on the paths that do not is safe. Only an
+    // element in `must_store` may be stored on the paths that do not store it.
+    static constexpr int must_iref = 1 << 24;
+    std::set<int> must, must_store;
+    static std::set<int> both(const std::set<int>& a, const std::set<int>& b) {
+        std::set<int> o;
+        for (int x : a) if (b.count(x)) o.insert(x);
+        return o;
+    }
     std::string why;
     bool past_header = false;
 
@@ -758,6 +779,7 @@ private:
         const int ti = temp_of(name);
         if (ti >= 0) {
             if (in_idx || is(pos, "[")) return bad("temporary in a subscript");
+            if (!temps[ti].assigned) return bad("a variable is read where it may not have been assigned in this iteration");
             int n = mk(Node::TEMP, -1, -1, t0); N[n].ref = ti; N[n].k = temps[ti].k;
             return n;
         }
@@ -825,10 +847,9 @@ private:
                 IRef ir; ir.name = name; ir.text = text(t0, pos); ir.sym = *sy;
                 int have = -1;
                 for (size_t x = 0; x < irefs.size(); x++) if (irefs[x].text == ir.text) have = (int)x;
-                // (irefs holds only elements some statement of the body reads in every iteration:
-                // `path[i][j] < path[i][k] + .. ? .. : path[i][k] + ..`)
-                if (in_cond && have < 0) return bad("invariant element read under a condition");
+                // (loop() refuses those that are not in `must` at the end of the body)
                 if (have < 0) { irefs.push_back(ir); have = (int)irefs.size() - 1; }
+                must.insert(must_iref + have);
                 irefs[have].occ.push_back({t0, pos});
                 int n = mk(Node::SCAL, -1, -1, t0); N[n].k = sy->k; N[n].inv = true; N[n].ref = have;
                 return n;
@@ -854,6 +875,7 @@ private:
             int ri = -1;
             for (size_t i = 0; i < refs.size(); i++) if (refs[i].text == r.text) ri = (int)i;
             if (ri < 0) { shape_of(r); refs.push_back(r); ri = (int)refs.size() - 1; }
+            must.insert(ri);
             refs[ri].occ.push_back({t0, pos, in_cond});
             int n = mk(Node::REF, -1, -1, t0); N[n].ref = ri; N[n].k = sy->k; N[n].cond_ctx = in_cond;
             return n;
@@ -961,9 +983,11 @@ private:
             }
             pos++;
             const bool saved = in_cond;
-            if (level <= 1) in_cond = true;   // the right side of && and || is evaluated conditionally
+            std::set<int> before;
+            if (level <= 1) { in_cond = true; before = must; }   // the right side of && and || is evaluated conditionally
             int r = binary(level + 1);
             in_cond = saved;
+            if (level <= 1) must.swap(before);
             if (r < 0) return -1;
             l = mk(nop[level][which], l, r, t0);
         }
@@ -974,9 +998,13 @@ private:
         if (!eat("?")) return c;
         if (in_idx) return bad("conditional subscript");
         const bool saved = in_cond; in_cond = true;
+        const std::set<int> before = must;
         int a = ternary(); if (a < 0) return -1;
         if (!eat(":")) return bad("conditional");
+        const std::set<int> first = must;
+        must = before;
         int b = ternary(); if (b < 0) return -1;
+        must = both(first, must);
         in_cond = saved;
         int n = mk(Node::COND, a, b, t0); N[n].c = c;
         return n;
@@ -984,7 +1012,7 @@ private:
 
     // ---------- typing (C's conversions made explicit) ----------
     static bool is_cmp(Node::Op o) { return o >= Node::LT && o <= Node::NE; }
-    static bool is_mask(Node::Op o) { return is_cmp(o) || o == Node::LAND || o == Node::LOR; }
+    static bool is_mask(Node::Op o) { return is_cmp(o) || o == Node::LAND || o == Node::LOR || o == Node::LNOT || o == Node::MASK; }
     int conv(int n, Kind to) {
         if (n < 0 || fail) return -1;
         if (N[n].k == to) return n;
@@ -1009,7 +1037,7 @@ private:
         switch (op) {
             case Node::LIT: case Node::SCAL: N[n].inv = true; return n;
             case Node::TEMP: return n;
-            case Node::REF: refs[N[n].ref].loaded = true; if (!N[n].cond_ctx) refs[N[n].ref].uncond = true; return n;
+            case Node::REF: refs[N[n].ref].loaded = true; return n;
             case Node::LOOPVAR: bad("counter used as a value"); return -1;
             case Node::CAST: {
                 int a = ty(N[n].a); if (a < 0) return -1;
@@ -1081,10 +1109,27 @@ private:
                 N[n].a = a; N[n].b = b; N[n].k = N[a].k;
                 return n;
             }
+            case Node::MASK: N[n].k = temps[N[n].ref].k; return n;   // (its TEMPSET was typed before)
+            case Node::LNOT: {
+                int a = tymask(N[n].a); if (a < 0) return -1;
+                N[n].a = a; N[n].k = N[a].k;
+                return n;
+            }
             case Node::COND: {
+                const Kind to = N[n].to; const int mode = N[n].assign;
+                if (mode == 1 && ksize(to) < 4) for (int* x : {&N[n].a, &N[n].b})   // `(uint8_t)(...)` is the store's own truncation
+                    if (N[*x].op == Node::CAST && ksize(N[*x].k) == ksize(to)) { const int in = N[*x].a; N[*x].k = K_NONE; *x = in; }
                 int c = tymask(N[n].c), a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0 || c < 0) return -1;
-                const Kind k = kcommon(N[a].k, N[b].k);
+                if (is_mask(N[a].op) || is_mask(N[b].op)) { bad("comparison result used as a number"); return -1; }
+                Kind k = kcommon(N[a].k, N[b].k);
+                if (mode == 1) k = ksize(to) < 4 ? K_I32 : to;
+                else if (mode == 2) k = kcommon(kcommon(to, N[a].k), N[b].k);
                 a = conv(a, k); b = conv(b, k); if (a < 0 || b < 0) return -1;
+                if (N[n].negated) {
+                    int& x = N[n].negated == 1 ? a : b;
+                    Node m; m.op = Node::NEG; m.a = x; m.k = k;
+                    N.push_back(m); x = (int)N.size() - 1;
+                }
                 if (ksize(N[c].k) != ksize(k)) { bad("condition and selected values of different width"); return -1; }
                 N[n].a = a; N[n].b = b; N[n].c = c; N[n].k = k;
                 return n;
@@ -1101,9 +1146,11 @@ private:
     // ---------- code generation ----------
     std::string pre, body, post;
     uint32_t free_regs = 0;         // bit r: YMM r is free
+    uint32_t temp_regs = 0;         // bit r: the loop body has used YMM r as a temporary
     int vf = 0;
     std::map<std::string, int> inv_reg;      // broadcast invariants: key -> register
     std::map<int, int> load_reg;             // per statement: ref -> register (when it is read more than once)
+    std::map<std::pair<int, int>, int> wide_reg;   // the same for (ref, size of the lanes it is widened to)
     std::map<int, int> ref_uses;
     int ones_reg = -1;
     int neg_reg = -1;               // sqrt: lanes that were negative, ORed over the loop
@@ -1119,10 +1166,12 @@ private:
         // an accumulator) uses XMM0..7, and nothing else in the function touches XMM8 and up (the
         // optimizer checks that before it puts a floating-point local there). Temporaries of one
         // statement of the loop body, where only addresses are computed in between, take YMM0..7 first.
+        // A register that was a temporary once is no use for a value set in front of the loop: the body
+        // would overwrite it on every pass, also where the temporary comes earlier in the text.
         if (pinned) {
-            for (int r = 8; r < 16; r++) if (free_regs & (1u << r)) { free_regs &= ~(1u << r); return r; }
+            for (int r = 8; r < 16; r++) if (free_regs & ~temp_regs & (1u << r)) { free_regs &= ~(1u << r); return r; }
         } else {
-            for (int r = 0; r < 16; r++) if (free_regs & (1u << r)) { free_regs &= ~(1u << r); return r; }
+            for (int r = 0; r < 16; r++) if (free_regs & (1u << r)) { free_regs &= ~(1u << r); temp_regs |= 1u << r; return r; }
         }
         bad("out of vector registers"); return 8;
     }
@@ -1154,7 +1203,7 @@ private:
         if (it != inv_reg.end()) return {it->second, false};
         auto sp = inv_slot.find(key);
         if (sp == inv_slot.end()) {
-            for (int r = 8; r < 16; r++) if (free_regs & (1u << r)) {
+            for (int r = 8; r < 16; r++) if (free_regs & ~temp_regs & (1u << r)) {
                 free_regs &= ~(1u << r);
                 ins(pre, VI_BCAST, L(k), r, 0, 0, kvk(k), "(" + expr + ")");
                 inv_reg[key] = r;
@@ -1265,7 +1314,15 @@ private:
         const Kind k = nd.k;
         if (nd.inv && nd.op != Node::CONV) return invariant(ntext(n), k);
         switch (nd.op) {
-            case Node::TEMP: return {temps[nd.ref].reg, false};
+            case Node::TEMP: case Node::MASK:
+                if (temps[nd.ref].reg < 0) { bad("a variable is read where it may not have been assigned in this iteration"); return {0, false}; }
+                return {temps[nd.ref].reg, false};
+            case Node::LNOT: {
+                R a = gen(nd.a);
+                const int r = a.owned ? a.r : alloc(false);
+                ins(body, VI_VPXOR, L(k), r, a.r, all_ones(k), 0);
+                return {r, true};
+            }
             case Node::REF: {
                 auto it = load_reg.find(nd.ref);
                 if (it != load_reg.end()) return {it->second, false};
@@ -1289,6 +1346,15 @@ private:
                         const int r = alloc(false);
                         ins(body, in, L(k), r, 0, 0, 0, addr(ch.ref));
                         return {r, true};
+                    }
+                    if (ch.op == Node::REF && !refs[ch.ref].col) {   // used more than once in the statement: widened once
+                        const std::pair<int, int> key(ch.ref, ksize(k));
+                        auto it = wide_reg.find(key);
+                        if (it != wide_reg.end()) return {it->second, false};
+                        const int r = alloc(false);
+                        ins(body, in, L(k), r, 0, 0, 0, addr(ch.ref));
+                        wide_reg[key] = r;
+                        return {r, false};
                     }
                     R a = gen(nd.a);
                     const int r = a.owned ? a.r : alloc(false);
@@ -1450,6 +1516,10 @@ private:
                 return {r, true};
             }
             case Node::COND: {
+                // (a variable that no path has assigned yet: nothing to keep in the other lanes)
+                auto unset = [&](int x) { return nd.assign && N[x].op == Node::TEMP && temps[N[x].ref].reg < 0; };
+                if (unset(nd.b)) return gen(nd.a);
+                if (unset(nd.a)) return gen(nd.b);
                 R c = gen(nd.c), a = gen(nd.a), b = gen(nd.b);
                 const int r = a.owned ? a.r : b.owned ? b.r : c.owned ? c.r : alloc(false);
                 // lanes where the mask is set take the first value
@@ -1926,48 +1996,11 @@ private:
     }
     bool statement() {
         if (fail) return false;
-        if (is(pos, "{")) {   // a nested block: its statements, flattened (declarations in it would change scope)
-            return (bad("nested block"), false);
-        }
-        if (is(pos, "if") && is(pos + 1, "(")) {
-            pos += 2;
-            const std::set<std::string> scal_before = scal_names;
-            int c = ternary(); if (c < 0) return false;
-            if (!eat(")")) return (bad("condition"), false);
-            // `if (e > m) m = e;` (any of < > <= >=, m on either side): a running maximum or minimum
-            if (!in_cond && is_name(pos) && is(pos + 1, "=") && !(is(pos + 2, std::string(tx(pos)).c_str()) && (is(pos + 3, "+") || is(pos + 3, "|") || is(pos + 3, "^") || is(pos + 3, "&")))) {
-                const std::string m(tx(pos));
-                const Node& cn = N[c];
-                if (!(cn.op == Node::LT || cn.op == Node::GT || cn.op == Node::LE || cn.op == Node::GE)) return (bad("statement"), false);
-                const bool m_left = N[cn.a].op == Node::SCAL && N[cn.a].name == m, m_right = N[cn.b].op == Node::SCAL && N[cn.b].name == m;
-                if (m_left == m_right || temp_of(m) >= 0 || m == var) return (bad("conditional assignment is not a minimum or maximum"), false);
-                const int other = m_left ? cn.b : cn.a;
-                const std::string etext = text(N[other].t0, N[other].t1);
-                pos += 2;
-                const uint32_t e0 = pos;
-                int e = ternary(); if (e < 0) return false;
-                if (text(e0, pos) != etext && "(" + text(e0, pos) + ")" != etext && text(e0, pos) != "(" + etext + ")") return (bad("conditional assignment is not a minimum or maximum"), false);
-                if (!eat(";")) return (bad("statement"), false);
-                const bool greater = cn.op == Node::GT || cn.op == Node::GE;      // e > m: maximum; m > e: minimum
-                Stmt st; st.k = Stmt::REDUCE; st.acc = m; st.val = e; st.op = (greater != m_left) ? 'M' : 'm';
-                stmts.push_back(st);
-                if (!scal_before.count(m)) scal_names.erase(m);   // its use in the condition is part of the form
-                return true;
-            }
-            const bool braces = eat("{");
-            const size_t n0 = stmts.size();
-            in_cond = true;
-            const bool ok = statement();
-            in_cond = false;
-            if (!ok) return false;
-            if (braces && !eat("}")) return (bad("more than one statement under a condition"), false);
-            if (is(pos, "else")) return (bad("else"), false);
-            if (stmts.size() != n0 + 1 || stmts.back().k != Stmt::REDUCE) return (bad("conditional statement is not a reduction"), false);
-            stmts.back().cond = c;
-            return true;
-        }
+        if (eat(";")) return true;
+        if (is(pos, "{")) return block();
+        if (is(pos, "if") && is(pos + 1, "(")) return if_else();
         // a temporary declared in the body
-        if (is_id(pos) && !in_cond) {
+        if (is_id(pos)) {
             const std::string_view v = tx(pos);
             const Sym* t = find(v);
             const bool typeish = v == "unsigned" || v == "signed" || v == "short" || v == "int" || v == "long" || v == "float" ||
@@ -1975,34 +2008,41 @@ private:
             if (typeish) {
                 uint32_t q = pos; Sym b; bool td = false, ex = false;
                 if (!specs(q, b, td, ex) || td || ex || b.vol || b.ptr || b.dims || b.k == K_NONE || ksize(b.k) < 4) return (bad("declaration in the body"), false);
-                const std::string ttext = text(pos, q);
-                if (!is_name(q) || !is(q + 1, "=")) return (bad("declaration in the body"), false);
-                const std::string name(tx(q));
-                if (temp_of(name) >= 0 || name == var) return (bad("temporary declared twice"), false);
-                pos = q + 2;
-                int e = ternary(); if (e < 0) return false;
-                if (!eat(";")) return (bad("declaration in the body"), false);
-                std::string tq = ttext;   // the type without qualifiers, for the compile-time check
+                std::string tq = text(pos, q);   // the type without qualifiers, for the compile-time check
+                const std::string ttext = tq;
                 for (const char* w : {"const ", "register "}) { size_t f; while ((f = tq.find(w)) != std::string::npos) tq.erase(f, strlen(w)); }
                 cast_checks.insert(kcheck(tq, b.k, true));
-                temps.push_back({name, b.k, -1, ttext});
-                Stmt st; st.k = Stmt::TEMPSET; st.temp = (int)temps.size() - 1; st.val = e;
-                stmts.push_back(st);
-                return true;
+                for (;;) {   // `= e` or nothing (a variable that the statements below assign), and more names after a comma
+                    if (!is_name(q) || !(is(q + 1, "=") || is(q + 1, ",") || is(q + 1, ";"))) return (bad("declaration in the body"), false);
+                    const std::string name(tx(q));
+                    if (temp_of(name) >= 0 || name == var) return (bad("temporary declared twice"), false);
+                    pos = q + 1;
+                    Temp t; t.name = name; t.k = b.k; t.type_text = ttext;
+                    if (eat("=")) {
+                        int e = ternary(); if (e < 0) return false;
+                        temps.push_back(t);
+                        Stmt st; st.k = Stmt::TEMPSET; st.temp = (int)temps.size() - 1; st.val = e;
+                        stmts.push_back(st);
+                    } else { t.assigned = false; temps.push_back(t); }
+                    if (eat(";")) return true;
+                    if (!eat(",")) return (bad("declaration in the body"), false);
+                    q = pos;
+                }
             }
         }
         // lvalue op expr ;
         const uint32_t t0 = pos;
-        if (!is_name(pos)) return (bad("statement"), false);
-        const std::string name(tx(pos));
+        const bool paren = is(pos, "(");   // `(x[i]) = e;`, as macros write it
+        if (!is_name(pos) && !paren) return (bad("statement"), false);
+        const std::string name(paren ? std::string_view() : tx(pos));
         const int ti = temp_of(name);
-        if (ti < 0 && !is(pos + 1, "[") && is(pos + 1, "=") &&
+        if (!paren && ti < 0 && !is(pos + 1, "[") && is(pos + 1, "=") &&
             !(is(pos + 2, name.c_str()) && (is(pos + 3, "+") || is(pos + 3, "|") || is(pos + 3, "^") || is(pos + 3, "&")))) {
             // `t = e;` with t declared outside the loop: a temporary, if every iteration assigns it
             // before reading it. Its value after the loop is the last iteration's: the vector loop
             // then always leaves the last iteration to the scalar loop.
             const Sym* sy = find(name);
-            if (!sy || name == var || in_cond) return (bad("statement"), false);
+            if (!sy || name == var) return (bad("statement"), false);
             if (sy->ptr || sy->dims || sy->vol || sy->is_typedef || sy->k == K_NONE || ksize(sy->k) < 4 || !sy->local || addr_taken.count(name))
                 return (bad("assignment to a variable that is not a local temporary of 4 or 8 bytes"), false);
             const Kind tk = sy->k;
@@ -2014,7 +2054,7 @@ private:
             {
                 Stmt st; int v = -1;
                 st.op = min_max(e, [&](int n) { return N[n].op == Node::SCAL && N[n].ref < 0 && N[n].name == name; }, v);
-                if (st.op && !read_before) {
+                if (st.op && !read_before && !in_cond) {
                     scal_names.erase(name);   // (its uses in the expression are part of the form)
                     std::set<std::string> below; names_in(v, below);
                     if (below.count(name)) scal_names.insert(name);
@@ -2030,7 +2070,7 @@ private:
             stmts.push_back(st);
             return true;
         }
-        if (ti < 0 && !is(pos + 1, "[")) {
+        if (!paren && ti < 0 && !is(pos + 1, "[")) {
             // a reduction: acc += e, acc -= e, acc |= e, acc &= e, acc ^= e, acc = acc + e, acc++
             const Sym* sy = find(name);
             if (!sy || name == var) return (bad("assignment to the counter or an unknown name"), false);
@@ -2038,6 +2078,7 @@ private:
             pos++;
             int e = -1;
             if (eat("++")) { st.op = '+'; e = lit_one(); }
+            else if (eat("--")) { st.op = '-'; e = lit_one(); }
             else {
                 const std::string_view o = tx(pos);
                 if (o == "+=" || o == "-=" || o == "|=" || o == "&=" || o == "^=") { st.op = o[0]; pos++; e = ternary(); }
@@ -2055,8 +2096,10 @@ private:
             stmts.push_back(st);
             return true;
         }
-        if (in_cond) return (bad("conditional store"), false);
-        int lv = primary(); if (lv < 0) return false;
+        int lv;
+        if (ti >= 0) { pos++; lv = mk(Node::TEMP, -1, -1, t0); N[lv].ref = ti; N[lv].k = temps[ti].k; }   // (not a read)
+        else lv = primary();
+        if (lv < 0) return false;
         const std::string_view o = tx(pos);
         char op = 0;
         if (o == "=") op = '=';
@@ -2070,11 +2113,16 @@ private:
         const uint32_t semi = pos;
         if (!eat(";")) return (bad("statement"), false);
         if (N[lv].op == Node::SCAL && N[lv].ref >= 0) {
+            if (in_cond) return (bad("conditional store"), false);
             // the target is an invariant element: kept in a variable for the whole loop (see loop())
             Stmt st; st.k = Stmt::ISTORE; st.iref = N[lv].ref; st.lvn = lv; st.val = e; st.op = op;
             irefs[st.iref].stored = true;
             stmts.push_back(st);
             return true;
+        }
+        if (ti >= 0) {
+            if (op != '=' && !temps[ti].assigned) return (bad("a variable is read where it may not have been assigned in this iteration"), false);
+            temps[ti].assigned = true;
         }
         if (op != '=') {
             const Node::Op bo = op == '+' ? Node::ADD : op == '-' ? Node::SUB : op == '*' ? Node::MUL : op == '/' ? Node::DIV : op == '&' ? Node::AND :
@@ -2086,9 +2134,148 @@ private:
         }
         Stmt st; st.val = e;
         if (N[lv].op == Node::TEMP) { st.k = Stmt::TEMPSET; st.temp = N[lv].ref; }
-        else if (N[lv].op == Node::REF) { st.k = Stmt::STORE; st.ref = N[lv].ref; refs[st.ref].stored = true; st.eq_tok = eq; st.end_tok = semi; }
+        else if (N[lv].op == Node::REF) { st.k = Stmt::STORE; st.ref = N[lv].ref; refs[st.ref].stored = true; must_store.insert(st.ref); st.eq_tok = eq; st.end_tok = semi; }
         else return (bad("assignment target"), false);
         stmts.push_back(st);
+        return true;
+    }
+    // `{ ... }` inside the body: its statements; the names it declares end with it
+    bool block() {
+        const size_t t0 = temps.size();
+        pos++;
+        while (!is(pos, "}")) if (pos >= lim || !statement()) return (bad("block"), false);
+        pos++;
+        for (size_t t = t0; t < temps.size(); t++) if (!temps[t].outer) temps[t].name.clear();
+        return true;
+    }
+    // `e > m) m = e;` (any of < > <= >=, m on either side, braces allowed) behind `if (`: a running maximum or minimum
+    bool running_extreme() {
+        const std::set<std::string> scal_before = scal_names;
+        int c = ternary();
+        if (c < 0 || !eat(")")) return false;
+        const Node cn = N[c];
+        if (!(cn.op == Node::LT || cn.op == Node::GT || cn.op == Node::LE || cn.op == Node::GE)) return false;
+        const bool braces = eat("{");
+        if (!is_name(pos) || !is(pos + 1, "=")) return false;
+        const std::string m(tx(pos));
+        const bool m_left = N[cn.a].op == Node::SCAL && N[cn.a].name == m, m_right = N[cn.b].op == Node::SCAL && N[cn.b].name == m;
+        if (m_left == m_right || temp_of(m) >= 0 || m == var) return false;
+        const int other = m_left ? cn.b : cn.a;
+        const std::string etext = text(N[other].t0, N[other].t1);
+        pos += 2;
+        const uint32_t e0 = pos;
+        int e = ternary(); if (e < 0) return false;
+        if (text(e0, pos) != etext && "(" + text(e0, pos) + ")" != etext && text(e0, pos) != "(" + etext + ")") return false;
+        if (!eat(";") || (braces && !eat("}")) || is(pos, "else")) return false;
+        const bool greater = cn.op == Node::GT || cn.op == Node::GE;      // e > m: maximum; m > e: minimum
+        Stmt st; st.k = Stmt::REDUCE; st.acc = m; st.val = e; st.op = (greater != m_left) ? 'M' : 'm';
+        stmts.push_back(st);
+        if (!scal_before.count(m)) scal_names.erase(m);   // its use in the condition is part of the form
+        return true;
+    }
+    int node(const Node& n) { N.push_back(n); return (int)N.size() - 1; }
+    // `if (c) A` and `if (c) A else B`, both sides computed in every lane. A side changes only the lanes
+    // that take it, so the statements of the two may be interleaved in any way that keeps each side's
+    // order: assignments to the same target are paired into one, `X = c ? a : b`; one that has no
+    // partner keeps the old value in the other lanes, `X = c ? a : X` (for an element: only when every
+    // path stores to it, see must_store; no store is made up). An accumulator gets the condition instead:
+    // the other lanes add nothing. The condition is computed once, before either side can change what
+    // it reads.
+    bool if_else() {
+        pos += 2;
+        if (!in_cond) {
+            const uint32_t p0 = pos;
+            const auto N0 = N; const auto refs0 = refs; const auto irefs0 = irefs; const auto scal0 = scal_names, idx0 = idx_names, cast0 = cast_checks;
+            const auto must0 = must;
+            if (running_extreme()) return true;
+            pos = p0; N = N0; refs = refs0; irefs = irefs0; scal_names = scal0; idx_names = idx0; cast_checks = cast0; must = must0;
+            fail = false; why.clear(); in_cond = false; in_idx = false;
+        }
+        int c = ternary(); if (c < 0) return false;
+        if (!eat(")")) return (bad("condition"), false);
+        const bool outer_cond = in_cond;
+        const size_t s0 = stmts.size(), t0 = temps.size();
+        const auto must0 = must, store0 = must_store;
+        std::vector<bool> set0, setA;
+        for (auto& t : temps) set0.push_back(t.assigned);
+        in_cond = true;
+        if (!statement()) return false;
+        std::vector<Stmt> A(stmts.begin() + s0, stmts.end()), B;
+        stmts.resize(s0);
+        const auto mustA = must, storeA = must_store;
+        must = must0; must_store = store0;
+        for (size_t t = 0; t < temps.size(); t++) { setA.push_back(temps[t].assigned); temps[t].assigned = t < t0 && set0[t]; }
+        if (is(pos, "else") && pos < lim) {
+            pos++;
+            if (!statement()) return false;
+            B.assign(stmts.begin() + s0, stmts.end());
+            stmts.resize(s0);
+        }
+        in_cond = outer_cond;
+        must = both(must, mustA); must_store = both(must_store, storeA);
+        for (size_t t = 0; t < temps.size(); t++) temps[t].assigned = temps[t].assigned && t < setA.size() && setA[t];
+
+        // variables declared inside a side, and conditions: nobody else sees them
+        auto own = [&](const Stmt& st) { return st.k == Stmt::TEMPSET && (temps[st.temp].mask || ((size_t)st.temp >= t0 && !temps[st.temp].outer)); };
+        auto sum = [](const Stmt& st) { return st.op == '+' || st.op == '-'; };
+        auto pairs = [&](const Stmt& a, const Stmt& b) {
+            if (a.k != b.k || own(a) || own(b)) return false;
+            if (a.k == Stmt::STORE) return a.ref == b.ref;
+            if (a.k == Stmt::TEMPSET) return a.temp == b.temp;
+            return a.k == Stmt::REDUCE && a.acc == b.acc && a.cond < 0 && b.cond < 0 && (a.op == b.op || (sum(a) && sum(b)));
+        };
+        std::vector<std::pair<int, int>> plan;
+        size_t j = 0;
+        for (size_t i = 0; i < A.size(); i++) {
+            size_t m = j;
+            while (m < B.size() && !pairs(A[i], B[m])) m++;
+            if (m < B.size()) { while (j < m) plan.push_back({-1, (int)j++}); plan.push_back({(int)i, (int)j++}); }
+            else plan.push_back({(int)i, -1});
+        }
+        while (j < B.size()) plan.push_back({-1, (int)j++});
+        int mt = -1;
+        if (plan.size() > 1) {
+            Temp t; t.mask = true; t.k = K_I32;
+            temps.push_back(t); mt = (int)temps.size() - 1;
+            Stmt st; st.k = Stmt::TEMPSET; st.temp = mt; st.val = c;
+            stmts.push_back(st);
+        }
+        auto mask = [&]() { if (mt < 0) return c; Node n; n.op = Node::MASK; n.ref = mt; return node(n); };
+        for (auto& pr : plan) {
+            const bool first = pr.first >= 0, two = first && pr.second >= 0;
+            Stmt st = first ? A[pr.first] : B[pr.second];
+            if (own(st)) { stmts.push_back(st); continue; }
+            Node n; n.op = Node::COND; n.assign = 1;
+            if (st.k == Stmt::REDUCE) {
+                if (st.op == 'M' || st.op == 'm') return (bad("minimum or maximum under a condition"), false);
+                if (!two) {
+                    int m = mask();
+                    if (!first) { Node x; x.op = Node::LNOT; x.a = m; m = node(x); }
+                    if (st.cond >= 0) { Node x; x.op = Node::LAND; x.a = m; x.b = st.cond; m = node(x); }
+                    st.cond = m;
+                    stmts.push_back(st); continue;
+                }
+                const Stmt& b = B[pr.second];
+                const Sym* sy = find(st.acc);
+                if (!sy || sy->k == K_NONE) return (bad("accumulator is not an arithmetic variable"), false);
+                n.assign = 2; n.to = sy->k;
+                if (st.op != b.op) { n.negated = st.op == '-' ? 1 : 2; st.op = '+'; }
+                st.acc_toks.insert(st.acc_toks.end(), b.acc_toks.begin(), b.acc_toks.end());
+            } else if (st.k == Stmt::STORE) { n.to = refs[st.ref].sym.k; st.cond_store = true; }
+            else if (st.k == Stmt::TEMPSET) n.to = temps[st.temp].k;
+            else return (bad("conditional store"), false);
+            n.a = st.val; n.b = two ? B[pr.second].val : -1;
+            if (!two) {   // the other lanes keep what they have
+                Node old; old.k = n.to;
+                if (st.k == Stmt::STORE) { old.op = Node::REF; old.ref = st.ref; old.cond_ctx = true; }
+                else { old.op = Node::TEMP; old.ref = st.temp; }
+                n.b = node(old);
+                if (!first) std::swap(n.a, n.b);
+            }
+            n.c = mask();
+            st.val = node(n);
+            stmts.push_back(st);
+        }
         return true;
     }
     int lit_one() { Node n; n.op = Node::LIT; n.k = K_I32; n.ival = 1; n.inv = true; n.t0 = n.t1 = pos; N.push_back(n); return (int)N.size() - 1; }
@@ -2177,6 +2364,7 @@ private:
                 dec(tx(s1 - 1), a) && dec(tx(c0 + 2), b)) const_trip = std::max(0L, b - a + (incl ? 1 : 0));
         }
         std::set<std::string> bound_names = idx_names;
+        must.clear(); must_store.clear();
         // ---- body ----
         pos = rp + 1; lim = fe;
         const bool braces = eat("{");
@@ -2184,6 +2372,8 @@ private:
         while (pos < lim && !fail) { if (!statement()) return false; }
         if (fail || stmts.empty()) { bad("empty body"); return false; }
         if (braces && !(pos == fe - 1 && is(pos, "}"))) { bad("body"); return false; }
+        for (size_t x = 0; x < irefs.size(); x++) if (!must.count(must_iref + (int)x)) { bad("invariant element read under a condition"); return false; }
+        for (auto& t : temps) if (t.outer && !t.assigned) { bad("a variable keeps its value from an earlier iteration on some path"); return false; }
 
         // sqrt can write errno, an `int` somewhere in the C library's memory. The vector loop makes
         // that one write after the loop and the promoted elements are read before it, so nothing the
@@ -2327,6 +2517,11 @@ private:
                 // `(uint8_t)(...)` at the top of a value stored to a same-sized element is the store's own truncation
                 if (st.k == Stmt::STORE && N[st.val].op == Node::CAST && ksize(N[st.val].k) < 4 && ksize(N[st.val].k) == ksize(refs[st.ref].sym.k))
                     { N[st.val].k = K_NONE; st.val = N[st.val].a; }
+                if (st.k == Stmt::TEMPSET && temps[st.temp].mask) {
+                    st.val = tymask(st.val); if (st.val < 0) return false;
+                    temps[st.temp].k = N[st.val].k;
+                    continue;
+                }
                 int v = ty(st.val); if (v < 0) return false;
                 if (is_mask(N[v].op)) { bad("comparison result used as a number"); return false; }
                 if (st.cond >= 0) { st.cond = tymask(st.cond); if (st.cond < 0) return false; }
@@ -2366,8 +2561,9 @@ private:
                 }
                 if (scal_names.count(a) || idx_names.count(a)) { bad("accumulator read elsewhere in the loop"); return false; }
             }
-            // conditionally evaluated elements must also be read unconditionally in the same iteration
-            for (auto& n : N) if (n.op == Node::REF && n.cond_ctx && !refs[n.ref].uncond) { bad("element read only under a condition (it might not be readable in every iteration)"); return false; }
+            // conditionally evaluated elements must be read or written on every path of the iteration
+            for (auto& st : stmts) if (st.k == Stmt::STORE && st.cond_store && !must_store.count(st.ref)) { bad("element stored only under a condition"); return false; }
+            for (auto& n : N) if (n.op == Node::REF && n.cond_ctx && !must.count(n.ref)) { bad("element read only under a condition (it might not be readable in every iteration)"); return false; }
             // ---- vector width ----
             int mx = 1;
             for (auto& st : stmts) {
@@ -2453,7 +2649,7 @@ private:
         if (!vec_ok) for (size_t d = 0; d < refs.size(); d++) {
             if (!refs[d].stored || refs[d].shape.empty()) continue;
             int n_st = 0; bool only = true;
-            for (auto& st : stmts) if (st.k == Stmt::STORE && st.ref == (int)d) n_st++;
+            for (auto& st : stmts) if (st.k == Stmt::STORE && st.ref == (int)d) n_st += st.cond_store ? 2 : 1;   // (under a condition: not carried)
             for (size_t x = 0; x < refs.size(); x++) if (x != d && refs[x].stored && refs[x].shape == refs[d].shape) only = false;
             if (n_st != 1 || !only) continue;
             for (size_t r = 0; r < refs.size(); r++) {
@@ -2681,7 +2877,7 @@ private:
     int count_ops(int n) const {
         if (n < 0) return 0;
         const Node& nd = N[n];
-        if (nd.inv || nd.op == Node::REF || nd.op == Node::TEMP) return 0;
+        if (nd.inv || nd.op == Node::REF || nd.op == Node::TEMP || nd.op == Node::MASK) return 0;
         const bool conv_ = nd.op == Node::CONV || nd.op == Node::CAST;
         return (conv_ ? 0 : 1) + count_ops(nd.a) + count_ops(nd.b) + count_ops(nd.c);
     }
@@ -2696,7 +2892,7 @@ private:
 
     // One statement of the body for the unrolled copy `cur_copy`, appended to `body`.
     bool gen_stmt(Stmt& st, std::map<std::string, std::vector<int>>& acc_reg) {
-        load_reg.clear(); ref_uses.clear();
+        load_reg.clear(); wide_reg.clear(); ref_uses.clear();
         count_refs(st.val); count_refs(st.cond);
         if (st.k == Stmt::STORE) {
             R v = gen(st.val);
@@ -2790,7 +2986,8 @@ private:
             }
         }
         for (auto& lr : load_reg) release(lr.second, true);
-        load_reg.clear();
+        for (auto& lr : wide_reg) release(lr.second, true);
+        load_reg.clear(); wide_reg.clear();
         return !fail;
     }
 
@@ -2801,7 +2998,7 @@ private:
         fail = false; why.clear();
         inv_slot.clear(); spill_decls.clear(); neg_reg = -1; neg_fn.clear();
         inv_reg.clear(); load_reg.clear(); ref_uses.clear(); pre.clear(); body.clear(); post.clear(); ones_reg = -1;
-        free_regs = 0xFFFFu;
+        free_regs = 0xFFFFu; temp_regs = 0;
         const std::string id = std::to_string(loop_id);
         jname = "__gvJ" + id; pname = "__gvP" + id + "_";
         no_j = fixed > 0;
@@ -2838,6 +3035,7 @@ private:
             tail.swap(body); body.swap(main_body);
         }
         cur_copy = 0;
+        temp_regs = 0;
         // ---- after the loop: fold each accumulator's copies and lanes into the scalar ----
         for (auto& ir : inv_reg) release(ir.second, true);   // the invariants are dead after the loop
         if (ones_reg >= 0) release(ones_reg, true);

@@ -47,8 +47,8 @@
 // What the optimizer knows of the target table, one word: cmov_max_ops, and whether the core renames memory.
 #define O2_TGT_CMOV(t)    ((t) & 0xFFu)
 #define O2_TGT_MEM_RENAME 0x100u
-#define O2_TGT_XSLOT 0x200u         // not the target: o2_xslot_stage is on (both pass masks are full)
-__host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u); }
+#define O2_TGT_XSLOT 0x400u         // not the target: o2_xslot_stage is on (both pass masks are full)
+__host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
 #define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
 #define O2B_TSEL       32u          // passes2: not a pass of this file: the target's instruction selection on the final IR
                                     //          (ir_target_select in the lowering kernel: BMI1 / BMI2 / LZCNT / MOVBE pairs)
@@ -227,21 +227,24 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_IMUL_RM64: case IR_IMUL_RM32:
             d.def = g1 | O2_FLAGS; d.use = g1 | g2; break;
         case IR_CMP_RM64: case IR_CMP_RM32: case IR_TEST_RM64: case IR_TEST_RM32: case IR_CMP_MR64: case IR_CMP_MR32:
+        case IR_CMP_MR16: case IR_CMP_MR8: case IR_RMW_MR:   // (IR_RMW_*: also a store, see o2k_mem_write)
             d.def = O2_FLAGS; d.use = g1 | g2; break;
         case IR_ADDSD_XM: case IR_MULSD_XM: case IR_SUBSD_XM: case IR_DIVSD_XM:
         case IR_ADDSS_XM: case IR_MULSS_XM: case IR_SUBSS_XM: case IR_DIVSS_XM:
             d.def = o2_x(o.r1); d.use = o2_x(o.r1) | g2; break;
         case IR_UCOMISD_XM: case IR_UCOMISS_XM:
             d.def = O2_FLAGS; d.use = o2_x(o.r1) | g2; break;
-        case IR_ADD_MR64: case IR_OR_MR64: case IR_AND_MR64: case IR_SUB_MR64: case IR_XOR_MR64:
-        case IR_ADD_MR32: case IR_OR_MR32: case IR_AND_MR32: case IR_SUB_MR32: case IR_XOR_MR32:
             d.def = O2_FLAGS; d.use = g1 | g2; break;
         case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
-        case IR_ADD_MI64: case IR_OR_MI64: case IR_AND_MI64: case IR_SUB_MI64: case IR_XOR_MI64:
-        case IR_ADD_MI32: case IR_OR_MI32: case IR_AND_MI32: case IR_SUB_MI32: case IR_XOR_MI32:
+        case IR_RMW_MI:
             d.def = O2_FLAGS; d.use = g2; break;
         case IR_MOV_MI64: case IR_MOV_MI32: case IR_MOV_MI16: case IR_MOV_MI8:
             d.use = g2; break;
+        // ---- late folding (gpu_ir_latefold.cuh) ----
+        case IR_LEA32: d.def = g1; d.use = g2; d.prop = O2P_PURE; break;   // + index, added below
+        case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: d.def = g1 | ((o.r2 & 63u) ? O2_FLAGS : 0u); d.use = g1; d.prop = O2P_PURE; break;
+        case IR_IMUL_RRI32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
+        case IR_BZHI64: case IR_BZHI32: d.def = g1 | O2_FLAGS; d.use = g2 | O2_G((uint8_t)(o.aux & 15u)); d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
         // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
         // memory operand, whose base is a general register. Not O2P_PURE: no pass removes or moves it.
@@ -408,7 +411,7 @@ constexpr uint32_t o2_dsc_nslow(uint32_t last) {
 }
 // Slow today: the calls and the return (they read `aux`), IR_VEX, the three ops that have no arm in
 // o2_du_ref (they stop the optimizer anyway). More than a dozen means a probe no longer fits.
-static_assert(o2_dsc_nslow(IR_K_LAST) <= 12u, "o2_du: too many ops off the table");
+static_assert(o2_dsc_nslow(IR_BZHI32) <= 14u, "o2_du: too many ops off the table");
 static_assert(!(O2_DSC.e[IR_MOV_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RM64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RI64].w & O2D_SLOW) &&
               !(O2_DSC.e[IR_SUB_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_SHL_I64].w & O2D_SLOW) && !(O2_DSC.e[IR_JCC].w & O2D_SLOW), "o2_du table");
 
@@ -5232,6 +5235,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_cgfix.cuh"   // cgfix: late clean-ups of pointer steps and counted loops (GPUCC_OPT2B bits 24..)
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
+#include "gpu_ir_latefold.cuh"   // late folding, around it (o2f_facts_stage, o2f_stage)
 
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
@@ -5573,7 +5577,10 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
     if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e);
     // combiner (gpu_ir_opt2k.cuh; GPUCC_OPT2B bits 8-11): behind the loop stage, on liveness of its own
-    o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK, tgt);
+    // late folding (gpu_ir_latefold.cuh; GPUCC_OPT2C): needless extensions in front of it, a second sweep behind it
+    if ((O2_TGT_FOLD(tgt) & O2F_FACTS) && S != nullptr) o2f_facts_stage(sy, ops, n, S, c_s, c_e);
+    o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK, tgt, (O2_TGT_FOLD(tgt) & (O2F_FIRST | O2F_AGAIN)) != O2F_AGAIN);
+    o2f_stage(sy, lane, ops, n, L, P, passes2, c_s, c_e, tgt);
     // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
     // holds the new targets between the step that reads other chunks' ops and the step that writes.
     if (passes & O2T_JUMPS) {

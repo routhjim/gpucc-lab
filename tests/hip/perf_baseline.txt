@@ -1,8 +1,8 @@
 # Executed user-mode instructions of gpucc-built test programs (tests/hip/regress.sh, "perf" checks).
 # A check fails if the count is more than 3% above the value here. When a change lowers a count by
 # more than 3%, lower the value (the gate prints the new one). Merging two branches: keep the smaller.
-loops 8203206019
-zstd 3384129501
-lua 100999596
-sqlite 555106787
-sha256 2708654407
+loops 7342810809
+zstd 3057915329
+lua 97644377
+sqlite 528232220
+sha256 2185937463

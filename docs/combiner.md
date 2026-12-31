@@ -83,11 +83,10 @@ function that used to be called, see `o2_du_ref` in `src/gpu_ir_opt2.cuh`) gave 
 
 ## Not done
 
-- Read-modify-write on memory (`add $1,0xac(%rbx)`): needs ten more IR ops.
+(Read-modify-write on memory and copies that only feed one op came later: [latefold.md](latefold.md).)
+
 - A scratch register that is busy between a value's definition and its copy is not moved out of the
   way (`mov M,%rax; mov 8(%rax),%edx` between the value in `%rcx` and `mov %rcx,%rax`).
 - Diamonds (`x < 0 ? -x : x`) beyond what pass 9 converts; arms that read their own result.
-- A copy that only feeds one arithmetic op (`mov %esi,%ecx; xor %ecx,%eax`), when the combiner itself
-  produced it: the value pass would have read the original, but it has run by then.
 - Sibling calls.
 - Arms of more than four ops (`O2K_IFC_MAX`; the target table's `cmov_max_ops` can lower the limit).

@@ -69,6 +69,21 @@ cc -fvectorize-report $T/carry.c -o $W/ca.vec; cp $W/cc.err $W/ca.rep
 miss=; for f in $(grep -o "^NI [A-Za-z]* \(ca\|al\)_[a-z0-9_]*(" $T/carry.c | sed 's/.* //; s/(//'); do grep ": $f: " $W/ca.rep | grep -q "carried to the next step" || miss="$miss $f"; done
 [ -z "$miss" ] && ! grep ": no_" $W/ca.rep | grep -q "carried" && ok "carried elements: the right loops changed" || bad "carried elements: which loops changed$miss"
 
+# 4c. `if` / `else` computed with a mask, elements read under a condition but on every path
+gcc -O1 -ffp-contract=off -w $T/ifelse.c -o $W/ie.gcc && $W/ie.gcc > $W/ie.ref
+cc -fvectorize-report $T/ifelse.c -o $W/ie.vec; cp $W/cc.err $W/ie.rep
+[ -x $W/ie.vec ] && timeout 60 $W/ie.vec | cmp -s - $W/ie.ref && ok "if / else: $(wc -l < $W/ie.ref) results equal to gcc" || bad "if / else: results"
+miss=; for f in $(grep -o "^\(static I gs; \)\?NI [A-Za-z]* if_[a-z0-9_]*(" $T/ifelse.c | sed 's/.* //; s/(//'); do grep ": $f: " $W/ie.rep | grep -q "elements per vector" || miss="$miss $f"; done
+[ -z "$miss" ] && ! grep ": no_" $W/ie.rep | grep -q "elements per vector" && ok "if / else: the right loops changed" || bad "if / else: which loops changed$miss"
+for v in GPUCC_VECTORIZE=0 GPUCC_VECTOR_UNROLL=1 GPUCC_VECTOR_UNROLL=4 GPUCC_VECTOR_FP_REASSOC=1; do
+  rm -f $W/ie.v; env $v $R 120 $G $T/ifelse.c -o $W/ie.v 2>/dev/null; [ -x $W/ie.v ] && timeout 60 $W/ie.v | cmp -s - $W/ie.ref && ok "if / else [$v]" || bad "if / else [$v]"
+done
+
+# 4d. 250 random loop bodies with if / else
+python3 $T/fuzz_ifelse.py 1 > $W/fz.c; gcc -O1 -fwrapv -ffp-contract=off -w $W/fz.c -o $W/fz.gcc && $W/fz.gcc > $W/fz.ref
+cc -fvectorize-report $W/fz.c -o $W/fz.vec; NZ=$(grep -c "elements per vector" $W/cc.err)
+[ -x $W/fz.vec ] && timeout 60 $W/fz.vec | cmp -s - $W/fz.ref && [ "$NZ" -ge 100 ] && ok "random if / else bodies: $NZ of 250 vectorised, equal to gcc" || bad "random if / else bodies ($NZ vectorised)"
+
 # 5. floating-point reductions: only with the switch, and equal to rounding
 gcc -O1 -ffp-contract=off -w $T/fpred.c -o $W/fp.gcc && $W/fp.gcc > $W/fp.ref
 cc -fvectorize-report $T/fpred.c -o $W/fp.off; ! grep -q "elements per vector" $W/cc.err && timeout 20 $W/fp.off | cmp -s - $W/fp.ref && ok "fp reductions: untouched without the switch" || bad "fp reductions without the switch"
