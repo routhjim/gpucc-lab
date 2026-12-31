@@ -4240,8 +4240,30 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
         if (is_type_start(probe, env, ltabs)) {
             outer_cast = true;
             cur.pos++;
-            parse_type_name(cur, env, depth + 1, ltabs);
+            uint32_t cast_tid = parse_type_name(cur, env, depth + 1, ltabs);
             cur.match(TK_RPAREN);
+            if (cur.kind() == TK_LBRACE && cast_tid < env.max_types && env.types[cast_tid].kind == TY_ARRAY) {
+                // File-scope array compound literal used as a pointer value: `(const u8 []){ 1, 2, 0 }`.
+                // The array is an unnamed static object; the initializer is its address.
+                uint32_t clit_tid = cast_tid;
+                if (!env.types[clit_tid].is_complete) {
+                    uint32_t cnt = count_init_array_len(cur, env);
+                    clit_tid = tu_make_array(env, env.types[clit_tid].base, cnt, true);
+                }
+                ensure_type_complete(env, cur.ts, clit_tid, cur.dscr, 0);
+                const TypeRec& ct = env.types[clit_tid];
+                uint32_t csz = ct.size ? ct.size : 8;
+                uint32_t cal = ct.align ? ct.align : 8;
+                uint32_t anon_off = tu_alloc_data(env, csz, cal);
+                emit_global_init(cur, env, anon_off, clit_tid, depth + 1, SEC_DATA, ltabs);
+                while (outer_parens > 0 && cur.match(TK_RPAREN)) outer_parens--;
+                res.has_reloc = true;
+                res.reloc_target = anon_off;
+                res.reloc_tkind = REL_DATA;
+                res.ival = 0;
+                if (cur.match(TK_PLUS)) res.ival = parse_const_expr(cur, env, depth + 1) * (int64_t)(env.types[ct.base].size ? env.types[ct.base].size : 1);
+                return res;
+            }
             continue;
         }
         cur.pos++;
