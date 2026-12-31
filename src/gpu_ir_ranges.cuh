@@ -552,16 +552,15 @@ __device__ __noinline__ bool o2r_rename(SY& sy, IrOp* __restrict__ ops, uint32_t
     return sy.any(my_chg != 0u);
 }
 
-// Debug aid (GPUCC_O2_CHECK), behind o2r_rename's choice and in front of its work: where a slot of `on` is in its
+// Debug aid (GPUCC_O2_CHECK=1), behind o2r_rename's choice and in front of its work: where a slot of `on` is in its
 // register, that register got the slot's value on every way there. So for every edge into such a place: the op
 // in front stores the slot, or the slot is in its register there too and the op leaves the register alone; an edge
 // that carries a move (kept: phase B) may also come from memory.
-#ifdef GPUCC_O2_CHECK
 template <class SY>
 __device__ __noinline__ void o2r_check(SY& sy, uint32_t n, const uint32_t* __restrict__ L, const O2Pre* __restrict__ P, const uint32_t* __restrict__ S,
-                                       const uint32_t* __restrict__ W, uint32_t on, bool moves, uint32_t c_s, uint32_t c_e) {
+                                       const uint32_t* __restrict__ W, uint32_t on, bool moves, IrFuncMeta* fm, uint32_t c_s, uint32_t c_e) {
     sy.sync();
-    if (c_s == 0u && (O2R_LV(0) & ~O2R_T(0) & on)) printf("O2_CHECK ranges: slots %x are in registers at the entry\n", O2R_LV(0) & ~O2R_T(0) & on);
+    if (c_s == 0u && (O2R_LV(0) & ~O2R_T(0) & on)) o2_check_fail(fm, O2CHK_RANGE_EDGE, 0u, O2R_LV(0) & ~O2R_T(0) & on);
     for (uint32_t i = c_s; i < c_e; i++) {
         const uint32_t sb = O2R_IS_ST(O2R_K(i)) ? O2R_M(i) : 0u, here = O2R_LV(i) & ~O2R_T(i) & on;
         for (uint32_t k = 0; k < 2u; k++) {
@@ -571,26 +570,22 @@ __device__ __noinline__ void o2r_check(SY& sy, uint32_t n, const uint32_t* __res
             if (moves && (O2R_KW(i) & (k ? 0x200u : 0x100u))) in &= ~(O2R_LV(i) & O2R_T(i));
             uint32_t bad = in & ~here;
             for (uint32_t q = in & here; q; q &= q - 1u) if ((P[i].def >> W[O2S_REG + O2R_LOW(q)]) & 1u) bad |= q & (0u - q);
-            if (bad) printf("O2_CHECK ranges: op %u of %u to %u: slots %x are read from a register nothing wrote (kind %u, LV %x T %x -> LV %x T %x)\n",
-                            i, n, s, bad, O2R_K(i), O2R_LV(i), O2R_T(i), O2R_LV(s), O2R_T(s));
+            if (bad) o2_check_fail(fm, O2CHK_RANGE_EDGE, i, bad);
         }
         // and two slots never share a register, nor a slot one that is in use
         uint32_t u = 0u;
-        for (uint32_t q = here; q; q &= q - 1u) { const uint32_t r = 1u << W[O2S_REG + O2R_LOW(q)]; if ((u | (moves ? 0u : L[i])) & r) printf("O2_CHECK ranges: op %u of %u: register %x has two values\n", i, n, r); u |= r; }
+        for (uint32_t q = here; q; q &= q - 1u) { const uint32_t r = 1u << W[O2S_REG + O2R_LOW(q)]; if ((u | (moves ? 0u : L[i])) & r) o2_check_fail(fm, O2CHK_RANGE_TWICE, i, r); u |= r; }
     }
     sy.sync();
 }
-#define O2R_CHECK(on, moves) o2r_check(sy, n, L, P, S, W, on, moves, c_s, c_e)
-#else
-#define O2R_CHECK(on, moves) ((void)0)
-#endif
+#define O2R_CHECK(on, moves) do { if (check && fm != nullptr) o2r_check(sy, n, L, P, S, W, on, moves, fm, c_s, c_e); } while (0)
 
 // Bit 0: the function changed (L, P and the scratch still describe it); bit 1: moves were put between the ops (they do
 // not: the caller starts a new round).
 template <class SY>
 __device__ __noinline__ uint32_t o2_range_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P,
-                                                uint32_t* __restrict__ S, const IrFuncMeta* fm, uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W,
-                                                uint32_t* __restrict__ F, uint32_t batch, uint32_t whole, uint32_t part) {
+                                                uint32_t* __restrict__ S, IrFuncMeta* fm, uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W,
+                                                uint32_t* __restrict__ F, uint32_t batch, uint32_t whole, uint32_t part, bool check) {
     sy.sync();
     bool use_kill = false;
     o2r_freq(sy, lane, ops, n, P, S, F, W, c_s, c_e);
