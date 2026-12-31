@@ -1,0 +1,28 @@
+function: quickscan
+verdict: rewrite
+kinds: hoist, shorten-chain
+note: The marked IsSpace test now reuses one ctype table pointer instead of calling __ctype_b_loc and reloading the table pointer for every character.
+patch:
+@@ quickscan
+<<<<
+  char cin;
+  char cWait = (char)qss; /* intentional narrowing loss */
+====
+  char cin;
+  char cWait = (char)qss; /* intentional narrowing loss */
+  const unsigned short *ctype_b = 0;
+>>>> 
+<<<<
+  PlainScan:
+====
+  PlainScan:
+    if( ctype_b==0 && *zLine )
+      ctype_b = *__ctype_b_loc();
+>>>> 
+<<<<
+      if( IsSpace(cin) )
+        continue;
+====
+      if( ctype_b[(unsigned char)cin] & _ISspace )
+        continue;
+>>>>

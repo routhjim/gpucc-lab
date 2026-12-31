@@ -1,0 +1,8 @@
+accepted
+functions: ['longest_match']
+lines: [142, 144]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -5.6% cycles (1884 -> 1779 million), +0.7% instructions, wrong branch guesses 0.59 -> 0.58 million; gcc -O3 on the same rewrite: -1.7% cycles, +2.4% instructions, wrong guesses 0.41 -> 0.43 million
+gain: 0.05576475379891266
+gain3: 0.016878549120333708

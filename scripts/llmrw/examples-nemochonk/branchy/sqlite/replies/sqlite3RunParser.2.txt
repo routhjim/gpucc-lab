@@ -1,0 +1,22 @@
+function: sqlite3RunParser
+verdict: rewrite
+kinds: shorten-chain
+also: sqlite3Parser
+note: The marked sqlite3Parser call no longer reloads sLastToken after stores; sqlite3Parser initializes sLastToken from its by-value token instead.
+patch:
+@@ sqlite3Parser
+<<<<
+  Parse *pParse=yypParser->pParse;
+====
+  Parse *pParse=yypParser->pParse;
+  pParse->sLastToken.z = yyminor.z;
+  pParse->sLastToken.n = yyminor.n;
+>>>>
+@@ sqlite3RunParser
+<<<<
+    pParse->sLastToken.z = zSql;
+    pParse->sLastToken.n = n;
+    sqlite3Parser(pEngine, tokenType, pParse->sLastToken);
+====
+    sqlite3Parser(pEngine, tokenType, (Token){zSql, n});
+>>>>

@@ -1,0 +1,15 @@
+function: sqlite3RunParser
+verdict: rewrite
+kinds: shorten-chain
+note: The marked sqlite3Parser call avoids reloading the just-stored sLastToken fields by passing the same zSql and n directly.
+patch:
+@@ sqlite3RunParser
+<<<<
+    pParse->sLastToken.z = zSql;
+    pParse->sLastToken.n = n;
+    sqlite3Parser(pEngine, tokenType, pParse->sLastToken);
+====
+    pParse->sLastToken.z = zSql;
+    pParse->sLastToken.n = n;
+    sqlite3Parser(pEngine, tokenType, (Token){zSql, n});
+>>>>

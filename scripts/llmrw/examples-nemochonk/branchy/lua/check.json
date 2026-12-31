@@ -1,0 +1,264 @@
+[
+ {
+  "fn": "luaD_precall",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "test-order",
+   "specialise",
+   "shorten-chain"
+  ],
+  "msg": "correct on every input, but not faster: the program takes -3.0% cycles (2458 -> 2386 million), -5.0% instructions, wrong branch guesses 3.55 -> 3.56 million; at least -3% cycles are needed",
+  "info": {
+   "functions": [
+    "luaD_precall"
+   ],
+   "lines": [
+    30,
+    40
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "features: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 2458261834,
+     "instr": 10183109178,
+     "misses": 3550839
+    },
+    "new": {
+     "cycles": 2385502075,
+     "instr": 9675477416,
+     "misses": 3562702,
+     "ratios": [
+      0.9616,
+      0.9824
+     ]
+    },
+    "old3": {
+     "cycles": 1773237650,
+     "instr": 7002846844,
+     "misses": 3614658
+    },
+    "new3": {
+     "cycles": 1734576468,
+     "instr": 6763961077,
+     "misses": 3612279,
+     "ratios": [
+      0.928,
+      1.0026
+     ]
+    }
+   },
+   "gain": 0.0295980509454552,
+   "gain3": 0.02180259481857949,
+   "measured": "the program takes -3.0% cycles (2458 -> 2386 million), -5.0% instructions, wrong branch guesses 3.55 -> 3.56 million; gcc -O3 on the same rewrite: -2.2% cycles, -3.4% instructions, wrong guesses 3.61 -> 3.61 million",
+   "seconds": 56
+  },
+  "reply": "2f959fdc66aae671"
+ },
+ {
+  "fn": "luaD_precall",
+  "attempt": 2,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "test-order",
+   "specialise",
+   "shorten-chain"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "luaD_precall"
+   ],
+   "lines": [
+    30,
+    40
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "features: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 2479539387,
+     "instr": 10183109856,
+     "misses": 3597437
+    },
+    "new": {
+     "cycles": 2392918780,
+     "instr": 9675477194,
+     "misses": 3572646,
+     "ratios": [
+      0.9356,
+      0.9898
+     ]
+    },
+    "old3": {
+     "cycles": 1771364171,
+     "instr": 7002846950,
+     "misses": 3611808
+    },
+    "new3": {
+     "cycles": 1688297014,
+     "instr": 6704239367,
+     "misses": 3623002,
+     "ratios": [
+      0.9409,
+      0.9932
+     ]
+    }
+   },
+   "gain": 0.03493415246966591,
+   "gain3": 0.04689445477103982,
+   "measured": "the program takes -3.5% cycles (2480 -> 2393 million), -5.0% instructions, wrong branch guesses 3.60 -> 3.57 million; gcc -O3 on the same rewrite: -4.7% cycles, -4.3% instructions, wrong guesses 3.61 -> 3.62 million",
+   "seconds": 23
+  },
+  "reply": "e31c4c5a1d7b111b"
+ },
+ {
+  "fn": "luaV_execute",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "shorten-chain"
+  ],
+  "msg": "correct on every input, but not faster: the program takes +0.2% cycles (2449 -> 2453 million), -0.0% instructions, wrong branch guesses 3.55 -> 3.63 million; at least -3% cycles are needed",
+  "info": {
+   "functions": [
+    "luaV_execute"
+   ],
+   "lines": [
+    747,
+    752
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "features: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 2449421131,
+     "instr": 10183109134,
+     "misses": 3551417
+    },
+    "new": {
+     "cycles": 2453275360,
+     "instr": 10183108994,
+     "misses": 3627307,
+     "ratios": [
+      0.9935,
+      1.0194
+     ]
+    },
+    "old3": {
+     "cycles": 1734461046,
+     "instr": 7002846479,
+     "misses": 3606526
+    },
+    "new3": {
+     "cycles": 1738533291,
+     "instr": 7002846477,
+     "misses": 3594542,
+     "ratios": [
+      1.0011,
+      1.0054
+     ]
+    }
+   },
+   "gain": -0.0015735264757950063,
+   "gain3": -0.0023478445995610553,
+   "measured": "the program takes +0.2% cycles (2449 -> 2453 million), -0.0% instructions, wrong branch guesses 3.55 -> 3.63 million; gcc -O3 on the same rewrite: +0.2% cycles, -0.0% instructions, wrong guesses 3.61 -> 3.59 million",
+   "seconds": 60
+  },
+  "reply": "7920789825a85e48"
+ },
+ {
+  "fn": "luaV_execute",
+  "attempt": 2,
+  "result": "rejected",
+  "check": "parse",
+  "kinds": [
+   "branch-free"
+  ],
+  "msg": "patch for `luaV_execute`: the old text of a hunk occurs 0 times in the function (must be exactly once): vmcase(OP_ADDI) {\n        StkId ra = RA(i);\n        TValue *v1 = vRB(i);\n        int imm = GETARG_sC(i);\n        if (tti",
+  "info": {
+   "seconds": 0
+  },
+  "reply": "fbdc9e138b9f3ee3"
+ },
+ {
+  "fn": "luaV_execute",
+  "attempt": 3,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "branch-free"
+  ],
+  "msg": "correct on every input, but not faster: the program takes +8.4% cycles (2462 -> 2670 million), +11.1% instructions, wrong branch guesses 3.56 -> 5.44 million; at least -3% cycles are needed",
+  "info": {
+   "functions": [
+    "luaV_execute"
+   ],
+   "lines": [
+    747,
+    766
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "features: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "m": {
+    "old": {
+     "cycles": 2462014669,
+     "instr": 10183109006,
+     "misses": 3555418
+    },
+    "new": {
+     "cycles": 2669778554,
+     "instr": 11317815973,
+     "misses": 5436960,
+     "ratios": [
+      1.0779,
+      1.1152
+     ]
+    },
+    "old3": {
+     "cycles": 1758106018,
+     "instr": 7002846349,
+     "misses": 3611174
+    },
+    "new3": {
+     "cycles": 1841412243,
+     "instr": 7241732256,
+     "misses": 3547554,
+     "ratios": [
+      1.0141,
+      1.0768
+     ]
+    }
+   },
+   "gain": -0.08438775268726872,
+   "gain3": -0.04738407362644037,
+   "measured": "the program takes +8.4% cycles (2462 -> 2670 million), +11.1% instructions, wrong branch guesses 3.56 -> 5.44 million; gcc -O3 on the same rewrite: +4.7% cycles, +3.4% instructions, wrong guesses 3.61 -> 3.55 million",
+   "seconds": 26
+  },
+  "reply": "49b03b3ce8ad88a2"
+ }
+]

@@ -1,0 +1,8 @@
+accepted
+functions: ['slide_hash']
+lines: [23, 31]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: 1000 runs of the unit's driver (random state): identical memory, sanitizers clean
+measured: the program takes -10.5% cycles (1910 -> 1710 million), +1.4% instructions, wrong branch guesses 0.60 -> 0.44 million; gcc -O3 on the same rewrite: -7.2% cycles, -10.7% instructions, wrong guesses 0.41 -> 0.41 million
+gain: 0.1049467489751944
+gain3: 0.07210526916611115

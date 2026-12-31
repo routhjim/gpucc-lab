@@ -1,0 +1,2 @@
+rejected by check: parse
+the patch does not change `ZSTD_decompressSequences_body`

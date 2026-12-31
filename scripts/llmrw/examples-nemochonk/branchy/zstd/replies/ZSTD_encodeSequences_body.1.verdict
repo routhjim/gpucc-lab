@@ -1,0 +1,8 @@
+accepted
+functions: ['ZSTD_encodeSequences_body']
+lines: [93, 145]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -16.7% cycles (1155 -> 962 million), -5.1% instructions, wrong branch guesses 0.04 -> 0.04 million; gcc -O3 on the same rewrite: +1.5% cycles, +0.2% instructions, wrong guesses 0.03 -> 0.04 million
+gain: 0.1671244101156153
+gain3: -0.014831301256645002

@@ -1,0 +1,45 @@
+function: luaD_precall
+verdict: rewrite
+kinds: test-order, specialise, shorten-chain
+note: Test the Lua-closure case first, and load p->code before checkstackGCp so savedpc no longer waits for the CallInfo setup.
+code:
+CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {
+  int tag;
+ retry:
+  tag = ttypetag(s2v(func));
+  if (__builtin_expect(tag == LUA_VLCL, 1)) {  /* Lua function */
+    CallInfo *ci;
+    StkId top;
+    Instruction *code;
+    Proto *p = clLvalue(s2v(func))->p;
+    int narg = cast_int(L->top.p - func) - 1;
+    int nfixparams = p->numparams;
+    int fsize = p->maxstacksize;
+    code = p->code;
+    checkstackGCp(L, fsize, func);
+    top = func + 1 + fsize;
+    ci = L->ci->next;
+    if (__builtin_expect(ci == NULL, 0))
+      ci = luaE_extendCI(L);
+    L->ci = ci;
+    ci->func.p = func;
+    ci->nresults = nresults;
+    ci->callstatus = 0;
+    ci->top.p = top;
+    ci->u.l.savedpc = code;
+    for (; narg < nfixparams; narg++)
+      setnilvalue(s2v(L->top.p++));
+    lua_assert(ci->top.p <= L->stack_last.p);
+    return ci;
+  }
+  if (tag == LUA_VCCL) {  /* C closure */
+    precallC(L, func, nresults, clCvalue(s2v(func))->f);
+    return NULL;
+  }
+  if (tag == LUA_VLCF) {  /* light C function */
+    precallC(L, func, nresults, fvalue(s2v(func)));
+    return NULL;
+  }
+  func = tryfuncTM(L, func);
+  goto retry;
+}
