@@ -13,6 +13,6 @@
 norm() {
   tr -d '\r' < "$1" | perl -0pe 's/\[ *[0-9.]+\] [^\n]{0,40}\(\d+\) used greatest stack depth: \d+ bytes left\n//g' |
     grep -av 'Linux version\|^SeaBIOS\|^Booting from\|iPXE\|^$\|hash matches' |
-    sed 's/^\[ *[0-9.]*\] //; s/RTC time: [0-9:]*/RTC time:/; s/percpu: Embedded [0-9]* pages/percpu: Embedded N pages/; s/0x[0-9a-fA-F]*//g; s/[0-9][0-9.]* *\(ns\|MHz\|BogoMIPS\|K\|kB\|MB\)\b//g; s/[0-9]\{3,\}//g' | sort
+    sed 's/^\[ *[0-9.]*\] //; s/RTC time: [0-9:]*/RTC time:/; s/Magic number: [0-9:]*/Magic number:/; s/percpu: Embedded [0-9]* pages/percpu: Embedded N pages/; s/0x[0-9a-fA-F]*//g; s/[0-9][0-9.]* *\(ns\|MHz\|BogoMIPS\|K\|kB\|MB\)\b//g; s/[0-9]\{3,\}//g' | sort
 }
 diff <(norm "$1") <(norm "$2")

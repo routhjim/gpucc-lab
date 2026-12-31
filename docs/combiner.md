@@ -3,7 +3,7 @@
 Roadmap step 2 of [gcc-gap-plan.md](gcc-gap-plan.md): single-use substitution and temporary renaming
 over straight runs of the x86-level IR. Code: `src/gpu_ir_opt2k.cuh` (stage), the memory-operand IR ops
 and their encoder in `src/gpu_ir.cuh` (`IR_ADD_RM64` .. `IR_MOV_MI8`, `ir_k_encode`). Test:
-`tests/hip/combine.c`. Switches: `GPUCC_OPT2B` bits 8-14 ([daemon.md](daemon.md)).
+`tests/hip/combine.c`. Switches: `GPUCC_OPT2B` bits 7-14 ([daemon.md](daemon.md)).
 
 ## Where it runs and what it relies on
 
@@ -43,6 +43,16 @@ conditional jumps.
 | 12 | address arithmetic that one operand reads | `mov %rax,%rcx; lea 2(%rdx),%rax; mov (%rcx,%rax,8),%rax` | `mov 0x10(%rcx,%rdx,8),%rax` |
 | 13 | `if (a && b) r = x` and arms of up to three pure ops without a branch | `cmp %esi,%ecx; jl S; mov (m),%ecx; cmp %edx,%ecx; lea 1(%r9),%r11; cmovl %r11,%r9; S:` | `cmp %edx,(m); lea 1(%r9),%r11; cmovl %r9,%r11; cmp %r10d,(m); cmovl %r11,%r9` |
 | 14 | extensions made unnecessary by a narrow store, an earlier extension or the load itself | `movzwl %r10w,%eax; mov %ax,(%r8)` / `movsbq (%rbx),%rax; movzbl %al,%eax` | `mov %r10w,(%r8)` / `movzbl (%rbx),%eax` |
+
+Bit 7 is a rule for bit 10, not a part: when the target field `mem_renaming` is set, a load of a frame slot
+(`[rbp + d]`, no index) is not folded. The core forwards a store to a later plain load of the same slot at
+rename, for free; the same load inside `add r,[m]` waits for the store. SHA-256, whose state lives in frame
+slots, runs 5% fewer cycles with 7% more instructions; the other four programs move by less than 1%.
+([target.md](target.md) has the same rule for `movbe` and `rorx`.)
+
+The sweep's liveness is a superset, so a walk that follows a register forward must stop where the register is
+written again, not where the array says it is dead (loop inversion moves a loop's last ops without updating the
+array).
 
 Byte and word compares against immediates (`cmpb $7,(%rdi)`, `testb $4,(%rcx,%rax)`) are made only when
 every reader of the flags uses a condition that reads the same in the narrow and in the extended

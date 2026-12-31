@@ -140,7 +140,9 @@ displacement]` per chunk whose content is known to equal a register:
 - if no register holds the value any more, but one was free from the first access to here, the
   value is parked in it: a `mov` goes into a dead slot (a NOP) behind the first access, as close to
   it as possible so that the copy coalesces with the load. The register is a call-clobbered one, or
-  a call-preserved one that the function saves anyway (so a value can also be kept across a call);
+  a call-preserved one that the function saves anyway (so a value can also be kept across a call).
+  Not for XMM values: scalar floating-point code changes its operands in place, so each further use
+  needs a copy of its own, while the load can become the operand of its reader (combiner.md);
 - a store through a pointer that is overwritten by a store to the same place, at least as wide,
   before anything can have read it is removed.
 
