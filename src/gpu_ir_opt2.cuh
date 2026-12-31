@@ -5430,10 +5430,10 @@ __host__ __device__ __forceinline__ uint8_t o2m_regno(uint32_t bit) { return (ui
 // Finds a dead slot behind the first access of an entry and a register that is free from there to op i,
 // and parks the (general register) value there. `lo` < slot < `hi` (indices), `src_bit` holds the value in that range.
 // `want` (a register bit, or 0): the register the load at i writes, the best home if it is free.
-// Returns the register bit number, or 0xFF.
+// `known`: the op up to which the liveness array has the holders as live (O2M_PAT). Returns the register bit number, or 0xFF.
 __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict__ L, const uint32_t* __restrict__ S,
                                     uint32_t* __restrict__ F, uint32_t n, uint32_t lo, uint32_t hi, uint32_t i,
-                                    uint32_t src_bit, uint32_t allowed, uint32_t want) {
+                                    uint32_t src_bit, uint32_t allowed, uint32_t want, uint32_t known) {
     if (hi > i) hi = i;
     if (i - lo > 96u || hi <= lo + 1u) return 0xFFu;
     // First the earliest dead slot in (lo, hi): directly behind the first access the copy coalesces
@@ -5463,8 +5463,10 @@ __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict
         const uint32_t r = (want != 0u && (cand & want)) ? o2m_low(want) : o2m_low(cand);
         ops[h] = IrOp{IR_MOV_RR64, (uint8_t)r, (uint8_t)src_bit, 0, 0u, 0ull};
         if (F != nullptr) F[h] &= IRF_PLACE_MASK;
-        // the liveness array learns the two ranges this lengthens: the source up to the slot, the register from there to op i
-        for (uint32_t k = lo + 1u; k <= h; k++) L[k] |= 1u << src_bit;
+        // The liveness array learns the two ranges this lengthens: the source up to the slot, the register from there to op i.
+        // (Not from `lo`: that is where the last register got the value, and the source may be another one, which got it
+        //  earlier and whose last reader stands in front of `lo`. Dead code removal then took the op that wrote it.)
+        for (uint32_t k = known + 1u; k <= h; k++) L[k] |= 1u << src_bit;
         for (uint32_t k = h + 1u; k <= i; k++) L[k] |= 1u << r;
         return r;
     }
@@ -5600,7 +5602,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                         // place, so every further use needs a copy of its own, and the load would have
                         // become the operand of its one reader.
                         const uint32_t r = xmm ? 0xFFu
-                                               : o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, park_g, 1u << dbit);
+                                               : o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, park_g, 1u << dbit, c_s + O2M_TB(hit, O2M_PAT));
                         if (r != 0xFFu) {
                             touched |= (1u << r) | (1u << (lost & 31u));
                             // (the register has a new value from the slot on: it is no copy of anything, and nothing of it)

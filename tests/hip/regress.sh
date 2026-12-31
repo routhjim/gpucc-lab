@@ -209,6 +209,11 @@ ce_back() { ce_fn $W/ce.o $1 | awk '$2 ~ /^j/ { split($1, a, ":"); if (("0000000
 for f in ex_null ex_void ex_param ex_fp ex_mem ex_flags2 sum walk; do ce_fn $W/ce.o $f | sed -n '2,7p' | grep -n -m1 -oE 'ret|push' | sed 's/.*://'; done | xargs | grep -qx 'ret ret ret ret ret ret ret ret' && ok "early exits in front of the prologue" || bad "early exits in front of the prologue"
 [ "$(for f in norm with_break with_cont with_ret idx2 unit; do ce_back $f; done | xargs)" = "0 0 0 0 0 0" ] && [ "$(for f in body_changes by_ptr is_vol nine; do [ $(ce_back $f) -gt 0 ] && echo y; done | xargs)" = "y y y y" ] && ok "short loops written out" || bad "short loops written out"
 [ "$(ce_fn $W/ce.o callee_loop | grep -c 'ext_add-')" = 0 ] && [ "$(ce_fn $W/cep.o callee_loop | grep -c 'ext_add-')" -gt 0 ] && ce_fn $W/ce.o main | grep -q 'weak_f-' && ok "external functions: inlined, not with -fPIC, not weak" || bad "external functions: inlined, not with -fPIC, not weak"
+# A remembered value parked in a free register (o2m_park): with and without the ranges stage, with and without small pointers.
+for v in "park GPUCC_RANGES=2 -fno-ptr32" "park GPUCC_RANGES=0 -fno-ptr32" "park_p32 GPUCC_RANGES=0 -fptr32" "park_p32 GPUCC_RANGES=2 -fptr32" "park_p32 GPUCC_RANGES=2 -fno-ptr32"; do
+  set -- $v; gcc -O1 -w tests/hip/$1.c -o $W/$1.gcc; rm -f $W/$1.v; env $2 $R 60 $G $3 tests/hip/$1.c -o $W/$1.v >/dev/null 2>&1
+  [ "$($W/$1.v 2>&1)" = "$($W/$1.gcc)" ] && ok "parked value: $v" || bad "parked value: $v"
+done
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
 # long functions' path and without vector code; stores to a volatile double / float all stay; and random
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.
