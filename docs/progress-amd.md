@@ -348,3 +348,10 @@ the parts of the frame no access names.
 
 Left: a hot loop that touches a slot once keeps it in memory in the whole loop; `FSE_initCState2` is not inlined, so the three
 `FSE_CState_t` of the encoder really escape; functions of 6000 IR ops or more (`sqlite3VdbeExec`) are not split.
+
+### 2026-12-31: a register per live range (GPUCC_RANGES)
+
+`o2_range_stage` ([ranges.md](ranges.md)): what the frame-slot stage left in memory gets registers live range by live range, and a value may be
+in memory only around a call in an unlikely arm. Cycles over gcc -O3, before -> after: Lua 1.37 -> 1.20 (median of six link positions); minimum
+of 3 runs at one position: zstd 1.90 -> 1.75; SQLite 1.48 -> 1.49, zlib 1.36 -> 1.36 and mbedTLS 1.03 -> 1.06 are within the noise of such a run.
+Instructions: Lua -6.6%, zstd -2.5%, SQLite -1.1%. Compile time of sqlite3.c and shell.c 606 -> 640 ms. Functions of more than 16384 IR ops are left out.
