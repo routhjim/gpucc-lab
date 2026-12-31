@@ -1,0 +1,59 @@
+function: slide_hash
+verdict: rewrite
+kinds: branch-free, idiom
+note: CONTROL (deliberately wrong): the lane-wise less-than is taken from the sign of the difference alone
+code:
+local void slide_hash(deflate_state *s) {
+    unsigned n, m, i;
+    Posf *p;
+    uInt wsize = s->w_size;
+    const int wide = sizeof(Pos) == 2 && wsize <= 0xFFFF;
+    const unsigned long long H = 0x8000800080008000ULL;
+    const unsigned long long W = wide ? wsize * 0x0001000100010001ULL : 0;
+    const unsigned long long WL = W & ~H;
+    const unsigned long long NW = ~W;
+
+    n = s->hash_size;
+    p = s->head;
+    i = n;
+    if (wide) {
+        while (i >= 4) {
+            unsigned long long x, d, lt;
+            i -= 4;
+            memcpy(&x, p + i, 8);
+            d = ((x | H) - WL) ^ ((x ^ NW) & H);
+            lt = d & H;
+            d &= ~((lt >> 15) * 0xFFFFULL);
+            memcpy(p + i, &d, 8);
+        }
+    }
+    while (i != 0) {
+        i--;
+        m = p[i];
+        p[i] = (Pos)(m >= wsize ? m - wsize : NIL);
+    }
+    n = wsize;
+#ifndef FASTEST
+    p = s->prev;
+    i = n;
+    if (wide) {
+        while (i >= 4) {
+            unsigned long long x, d, lt;
+            i -= 4;
+            memcpy(&x, p + i, 8);
+            d = ((x | H) - WL) ^ ((x ^ NW) & H);
+            lt = d & H;
+            d &= ~((lt >> 15) * 0xFFFFULL);
+            memcpy(p + i, &d, 8);
+        }
+    }
+    while (i != 0) {
+        i--;
+        m = p[i];
+        p[i] = (Pos)(m >= wsize ? m - wsize : NIL);
+        /* If n is not on any hash chain, prev[n] is garbage but
+         * its value will never be used.
+         */
+    }
+#endif
+}

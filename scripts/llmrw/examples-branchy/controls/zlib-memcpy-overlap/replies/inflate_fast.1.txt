@@ -1,0 +1,21 @@
+function: inflate_fast
+verdict: rewrite
+kinds: idiom
+note: CONTROL (deliberately wrong): the match copy becomes memcpy, although source and destination overlap when the distance is shorter than the length
+patch:
+@@ inflate_fast
+<<<<
+                    from = out - dist;          /* copy direct from output */
+                    do {                        /* minimum length is three */
+                        *out++ = *from++;
+                        *out++ = *from++;
+                        *out++ = *from++;
+                        len -= 3;
+                    } while (len > 2);
+====
+                    from = out - dist;          /* copy direct from output */
+                    memcpy(out, from, len);
+                    out += len;
+                    from += len;
+                    len = 0;
+>>>>

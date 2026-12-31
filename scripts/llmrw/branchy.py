@@ -26,6 +26,7 @@ L = None                    # the llmrw module (set by main)
 MIN_GAIN = 0.005            # accepted: the benchmark input drops by at least this fraction of executed instructions
 MAX_LOSS = 0.005            # and no counted input rises by more than this
 JOBS = int(os.environ.get("JOBS", "8"))
+MAX_PROMPT_LINES = 900     # a function longer than this (as written) is not sent to the model
 KINDS = ("scalar-cache", "specialise", "outline-cold", "branch-free", "idiom", "hoist")
 OPT = {"gcc": "-O1", "san": "-O1", "gcc3": "-O3"}
 
@@ -38,7 +39,10 @@ def say(*a):
 class Prog:
     def __init__(self, d, base):
         self.d, self.name, self.base = d, d["name"], base
-        self.dir = os.path.join(base, self.name)
+        # "local": the unit's files (prompts, replies, sidecars) stay in the scratch directory: sources whose
+        # licence does not allow quoting them in this repository (x264: GPL)
+        self.dir = os.path.join(L.TMP, "local_" + self.name) if d.get("local") else os.path.join(base, self.name)
+        self.sname = d.get("scratch", self.name)      # controls share the build directory of the program they copy
         self.root = L.ROOT if d.get("root") == "@repo" else os.path.join(L.BENCH, d.get("root", ""))
         self.flags = d.get("flags", [])
         self.gpucc_flags = d.get("gpucc_flags", [])
@@ -62,14 +66,15 @@ class Prog:
                 for f in sorted(glob.glob(os.path.join(self.root, pat), recursive=True)):
                     if os.path.basename(f) not in ex and not any(x in f for x in d.get("exclude_dirs", [])):
                         self.tus.append(dict(src=f, cwd=self.root, flags=[x.replace("@root", self.root) for x in self.flags]))
-        self.harness = os.path.join(base, d["harness"]) if d.get("harness") else None
+        self.res = os.path.normpath(os.path.join(base, d.get("base", ".")))     # where harness/, inputs/ and inputs_gen.py are
+        self.harness = os.path.join(self.res, d["harness"]) if d.get("harness") else None
 
     def path(self, *p):
         os.makedirs(self.dir, exist_ok=True)
         return os.path.join(self.dir, *p)
 
     def scratch(self, *p):
-        d = os.path.join(L.TMP, "b_" + self.name)
+        d = os.path.join(L.TMP, "b_" + self.sname)
         os.makedirs(d, exist_ok=True)
         q = os.path.join(d, *p)
         os.makedirs(os.path.dirname(q), exist_ok=True)
@@ -110,7 +115,7 @@ class Prog:
             return "gpucc rc=%d: %s" % (rc, (e + o).decode(errors="replace")[-800:])
         opt = OPT.get(kind, "-O3")
         cmd = [L.SAN_CC if kind == "san" else L.GCC, opt, "-w", "-c"] + (["-ffp-contract=off"] if kind in ("gcc", "san") else []) \
-            + (L.SAN if kind == "san" else []) + self.gcc_flags + inc + tu["flags"] + [s, "-o", out]
+            + (L.SAN + ["-fPIE"] if kind == "san" else []) + self.gcc_flags + inc + tu["flags"] + [s, "-o", out]
         rc, _, err = L.run(cmd, 1800, cwd=tu["cwd"], env=L.clean_env())
         return "" if rc == 0 else "%s: %s" % (kind, err.decode(errors="replace")[-800:])
 
@@ -119,7 +124,7 @@ class Prog:
             return []
         o = self.scratch(kind, "harness.o")
         if not os.path.exists(o) or os.path.getmtime(o) < os.path.getmtime(self.harness):
-            cmd = [L.SAN_CC if kind == "san" else L.GCC, "-O2", "-w", "-c"] + (L.SAN if kind == "san" else []) \
+            cmd = [L.SAN_CC if kind == "san" else L.GCC, "-O2", "-w", "-c"] + (L.SAN + ["-fPIE"] if kind == "san" else []) \
                 + [x.replace("@root", self.root) for x in self.flags] + [self.harness, "-o", o]
             rc, _, err = L.run(cmd, 600, cwd=self.root, env=L.clean_env())
             if rc != 0:
@@ -136,8 +141,39 @@ class Prog:
                 todo.append(i)
         errs = []
         if kind == "gpucc":
+            # one gpucc process per group of files with the same directory and flags (one wait for the GPU
+            # instead of one per file); whatever a batch does not produce is compiled alone
+            groups = {}
             for i in todo:
-                e = self.compile_tu(kind, i, self.obj(kind, i))
+                tu = self.tus[i]
+                if os.path.basename(tu["src"]) in self.force_gcc:
+                    continue
+                gl = groups.setdefault((tu["cwd"], tuple(tu["flags"])), [[]])
+                for g in gl:
+                    if os.path.basename(tu["src"]) not in [os.path.basename(self.tus[j]["src"]) for j in g]:
+                        g.append(i); break
+                else:
+                    gl.append([i])
+            for (cwd, flags), gl in groups.items():
+                for g in gl:
+                    if len(g) < 2 or os.environ.get("LLMRW_BATCH", "1") == "0":
+                        continue
+                    od = self.scratch("batch", ".dir")
+                    od = os.path.dirname(od)
+                    shutil.rmtree(od, ignore_errors=True)
+                    os.makedirs(od)
+                    L.gpucc_run(["--outdir", od] + list(flags) + self.gpucc_flags + [self.tus[j]["src"] for j in g], cwd=cwd, timeout=280)
+                    for j in g:
+                        o = os.path.join(od, os.path.basename(self.tus[j]["src"])[:-2] + ".o")
+                        if os.path.exists(o):
+                            shutil.move(o, self.obj(kind, j))
+                    shutil.rmtree(od, ignore_errors=True)
+            for i in todo:
+                o = self.obj(kind, i)
+                tu = self.tus[i]
+                if os.path.exists(o) and os.path.getmtime(o) >= max(os.path.getmtime(tu["src"]), stamp):
+                    continue
+                e = self.compile_tu(kind, i, o)
                 if e:
                     errs.append("%s: %s" % (self.rel(i), e))
         else:
@@ -151,7 +187,7 @@ class Prog:
         objs = [(override or {}).get(i, self.obj(kind, i)) for i in range(len(self.tus))] + self.harness_obj(kind)
         rsp = exe + ".rsp"
         open(rsp, "w").write("\n".join(objs) + "\n")
-        cmd = [L.SAN_CC if kind == "san" else L.GCC] + (L.SAN if kind == "san" else []) + ["@" + rsp, "-o", exe] + list(extra) + self.libs
+        cmd = [L.SAN_CC if kind == "san" else L.GCC] + (L.SAN + ["-pie"] if kind == "san" else []) + ["@" + rsp, "-o", exe] + list(extra) + self.libs
         rc, _, err = L.run(cmd, 600, env=L.clean_env())
         return "" if rc == 0 else "link: " + err.decode(errors="replace")[-800:]
 
@@ -162,7 +198,7 @@ class Prog:
         d = os.path.dirname(d)
         gen = self.d.get("gen")
         if gen and not os.path.exists(os.path.join(d, ".done")):
-            sys.path.insert(0, self.base)
+            sys.path.insert(0, self.res)
             import inputs_gen
             getattr(inputs_gen, gen)(d)
             open(os.path.join(d, ".done"), "w").write("ok\n")
@@ -219,7 +255,7 @@ class Prog:
 
 def subst(p, a, ind, top):
     """@inputs (stored input files), @in (generated ones), @run (the run directory), @repo."""
-    return a.replace("@inputs", os.path.join(p.base, "inputs")).replace("@in", ind).replace("@run", top).replace("@repo", L.ROOT)
+    return a.replace("@inputs", os.path.join(p.res, "inputs")).replace("@in", ind).replace("@run", top).replace("@repo", L.ROOT)
 
 
 def load_programs(path, names):
@@ -256,7 +292,7 @@ class Baseline:
         self.p, self.out, self.dropped, self.count, self.count3 = p, {}, {}, {}, {}
         cache = p.scratch("baseline.json")
         stamp = "%s %s" % (os.path.getmtime(L.GPUCC) if os.path.exists(L.GPUCC) else 0,
-                           hashlib.sha256(json.dumps(p.d, sort_keys=True).encode()).hexdigest()[:16])
+                           hashlib.sha256(json.dumps({k: v for k, v in p.d.items() if k not in ("name", "targets", "scratch", "base")}, sort_keys=True).encode()).hexdigest()[:16])
         for kind in kinds:
             e = p.build_all(kind)
             if e:
@@ -264,6 +300,8 @@ class Baseline:
             e = p.link(kind, self.exe(kind))
             if e:
                 raise RuntimeError("%s: the original does not link (%s): %s" % (p.name, kind, e[:1500]))
+        if not set(kinds) >= {"gcc", "gpucc", "san", "gcc3"}:
+            return              # a partial baseline (profiling): objects and executables only
         if os.path.exists(cache):
             c = json.load(open(cache))
             if c.get("stamp") == stamp:
@@ -274,6 +312,8 @@ class Baseline:
             nm = inp["name"]
             for kind in ["gcc", "gpucc"] + (["san"] if inp.get("sanitize", True) else []):
                 rc, out, err, _ = p.run_input(self.exe(kind), inp, "orig." + nm + "." + kind)
+                if rc == 127:
+                    raise RuntimeError("%s: cannot run the %s build of the original: %s" % (p.name, kind, err[-300:]))
                 if rc == 124 or rc < 0 or (kind == "san" and L.san_report(out.decode("latin-1"))):
                     self.dropped[nm] = "original fails on this input (%s, rc=%d): %s" % (kind, rc, err[-200:]); break
                 self.out[(nm, kind)] = (rc, out)
@@ -342,7 +382,9 @@ def profile_exe(p, kind, exe_tag):
     shutil.rmtree(top, ignore_errors=True)
     os.makedirs(top)
     samples = []
-    period = int(p.d.get("period", 100003))
+    # one sample per `period` instructions, about 20,000 samples: a higher rate gets throttled by the kernel
+    c = p.run_input(exe, inp, "cnt.prof", count=True)[3] or 0
+    period = int(p.d.get("period", max(100003, (c // 20000) | 1)))
     sub = lambda a: subst(p, a, ind, top)
     for k, st in enumerate(p.steps(inp)):
         sf = os.path.join(L.TMP, "samp.%s.%d" % (p.name, k))
@@ -413,16 +455,22 @@ def base_count(p, base, kind, nm):
 def pp_text(p, i, src=None):
     tu = p.tus[i]
     inc = ["-I", os.path.dirname(tu["src"])] if src else []
-    rc, out, err = L.run([L.GCC, "-E", "-w"] + p.gcc_flags + inc + tu["flags"] + p.gpucc_flags + [src or tu["src"]], cwd=tu["cwd"], env=L.clean_env())
+    rc, out, err = L.run([L.GCC, "-E", "-w"] + p.gcc_flags + inc + tu["flags"] + as_gpucc(p) + [src or tu["src"]], cwd=tu["cwd"], env=L.clean_env())
     if rc != 0:
         raise RuntimeError("preprocessing failed: " + err.decode(errors="replace")[-500:])
     return out.decode("latin-1")
 
 
+def as_gpucc(p):
+    """Flags that make gcc -E see the source the way gpucc does: gpucc does not define __GNUC__
+    unless the program's own gpucc flags do (Lua then takes its switch, not its computed gotos)."""
+    return p.gpucc_flags + ([] if any("__GNUC__" in f for f in p.gpucc_flags) else ["-U__GNUC__"])
+
+
 def macro_defs(p, i):
     """{name: `#define ...` line} of every macro defined while preprocessing translation unit i (not the predefined ones)."""
     tu = p.tus[i]
-    rc, out, _ = L.run([L.GCC, "-E", "-dD", "-w"] + p.gcc_flags + tu["flags"] + p.gpucc_flags + [tu["src"]], cwd=tu["cwd"], env=L.clean_env())
+    rc, out, _ = L.run([L.GCC, "-E", "-dD", "-w"] + p.gcc_flags + tu["flags"] + as_gpucc(p) + [tu["src"]], cwd=tu["cwd"], env=L.clean_env())
     defs, infile = {}, False
     for l in out.decode("latin-1").split("\n"):
         m = re.match(r'#\s*\d+\s+"([^"]*)"', l)
@@ -480,7 +528,7 @@ def top_level_decls(pp):
     return out
 
 
-def context_for(p, i, fn_text, pp, max_helper_lines=40, budget=24000):
+def context_for(p, i, fn_text, pp, max_helper_lines=40, budget=36000, hot=()):
     """Helpers (small functions the target calls), types and macros the target uses: text for the prompt."""
     b = CT.blank(pp)
     fns = {}
@@ -499,14 +547,14 @@ def context_for(p, i, fn_text, pp, max_helper_lines=40, budget=24000):
     want |= ids(ppf)
     helpers, seen = [], {sig_fn_name(plain)}
     frontier = [n for n in sorted(want) if n in fns and n not in seen]
-    for depth in range(2):
+    for depth in range(4):
         nxt = []
         for n in frontier:
             if n in seen:
                 continue
             seen.add(n)
             t = fns[n]
-            if t.count("\n") <= max_helper_lines:
+            if t.count("\n") <= (220 if n in hot else max_helper_lines):      # a hot callee is shown in full
                 helpers.append(clean_pp(t))
                 nxt += [x for x in sorted(ids(t)) if x in fns and x not in seen]
             else:
@@ -558,12 +606,21 @@ def sig_fn_name(text):
 
 
 def plain_function(p, i, name):
-    text = open(p.tus[i]["src"], errors="replace").read()
-    b = CT.blank(text)
-    for fn in CT.functions(b):
-        if fn.name == name:
-            return text, fn
-    return text, None
+    text, b, scan = file_scan(p.tus[i]["src"])
+    return text, CT.find_function(text, b, name, scan)
+
+
+_scans = {}
+
+
+def file_scan(path):
+    """(text, blanked text, functions) of a source file, kept for the run (sqlite3.c is 9 MB)."""
+    st = os.path.getmtime(path)
+    if path not in _scans or _scans[path][0] != st:
+        text = open(path, errors="replace").read()
+        b = CT.blank_else(text, CT.blank(text))     # braces of #else branches are not counted twice
+        _scans[path] = (st, text, b, CT.functions(b))
+    return _scans[path][1:]
 
 
 def hot_windows(pg, lo, hi, width=28, n=2):
@@ -595,9 +652,15 @@ def hot_windows(pg, lo, hi, width=28, n=2):
             break
         taken.append(bi)
         lines = ["%6d  %s" % (w[j], ins[j][1]) for j in range(bi, min(len(ins), bi + width))]
-        out.append("window of %d instructions holding %.0f%% of the function's samples (left column: samples per instruction):\n%s" % (
+        out.append("window of %d instructions holding %.0f%% of the function's samples (left column: samples per instruction; "
+                   "a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):\n%s" % (
             width, 100.0 * best / max(1, tot), "\n".join(lines)))
     return "\n\n".join(out), len(ins)
+
+
+def scrub(t):
+    """No machine-specific paths in what is written next to the prompts and replies."""
+    return t.replace(L.TMP, "<tmp>").replace(L.BENCH, "<benchmarks>").replace(L.ROOT, "<repo>").replace(os.path.expanduser("~"), "~")
 
 
 def catalogue():
@@ -626,7 +689,8 @@ def prompt_parts(p, tg, pg=None, prof=None):
     if pf is None:
         return None
     plain = text[pf.start:pf.end]
-    ctx, ppf = context_for(p, i, plain, pp_text(p, i))
+    hot = set(t["fn"] for t in p.targets) | set(r["fn"] for r in (prof or {}).get("top", []) if r["share"] >= 1.0)
+    ctx, ppf = context_for(p, i, plain, pp_text(p, i), hot=hot)
     lines = []
     rec = next((r for r in (prof or {}).get("top", []) if r["fn"] == tg["fn"]), None)
     if rec:
@@ -665,17 +729,25 @@ def cmd_bprompts(a):
             pg = profile_exe(p, "gpucc", "gpucc")
         os.makedirs(p.path("prompts"), exist_ok=True)
         n = 0
+        sk = p.path("not-prompted.json")
+        skipped = json.load(open(sk)) if os.path.exists(sk) else {}
         for tg in p.targets:
             if a.only and tg["fn"] not in a.only.split(","):
                 continue
             parts = prompt_parts(p, tg, pg, prof)
             if parts is None:
-                say("%s: %s not found in %s as written (macro-generated?)" % (p.name, tg["fn"], tg["file"])); continue
+                say("%s: %s not found in %s as written (macro-generated?)" % (p.name, tg["fn"], tg["file"]))
+                skipped[tg["fn"]] = "no definition in the file as written (generated by a macro)"; continue
+            if parts[0].count("\n") + 1 > MAX_PROMPT_LINES:
+                say("%s: %s is %d lines: too large for a prompt" % (p.name, tg["fn"], parts[0].count("\n") + 1))
+                skipped[tg["fn"]] = "%d lines as written: too large for one prompt (limit %d)" % (parts[0].count("\n") + 1, MAX_PROMPT_LINES); continue
             txt = prompt_text(p, tg, *parts)
+            txt = scrub(txt)
             open(p.path("prompts", tg["fn"] + ".txt"), "w").write(txt)
             json.dump(dict(plain=parts[0], ctx=parts[1], ppf=parts[2], prof=parts[3]), open(p.scratch("pp", tg["fn"] + ".json"), "w"))
             n += 1
             say("%s: %s (%d bytes)" % (p.name, tg["fn"], len(txt)))
+        json.dump(skipped, open(sk, "w"), indent=1)
         say("%s: %d prompt(s)" % (p.name, n))
 
 
@@ -706,15 +778,15 @@ def apply_patch(fn_text, hunks, name):
 def patched_file(p, i, r, name):
     """(text of the patched file, {function: (original text, new text)}, text of new helpers).
     `code:` replies give whole definitions; `patch:` replies give hunks per function."""
-    text = open(p.tus[i]["src"], errors="replace").read()
-    b = CT.blank(text)
+    text, b, scan = file_scan(p.tus[i]["src"])
     fns = {}
-    for fn in CT.functions(b):
-        fns.setdefault(fn.name, fn)
     touched = [name] + [x for x in r.also if x != name]
     for x in touched:
-        if x not in fns:
+        f = CT.find_function(text, b, x, scan)
+        if f is None:
             raise ValueError("function `%s` is not in the file as written (generated by a macro?)" % x)
+        fns[x] = f
+    names_in_file = set(f.name for f in scan)
     new, helpers = {}, ""
     if r.patch:
         for fn_name, hunks in r.patch.items():
@@ -747,7 +819,7 @@ def patched_file(p, i, r, name):
                 if f.name in touched:
                     helpers += pre          # declarations and prototypes written before the definition
                     new[f.name] = body
-                elif f.name in fns:
+                elif f.name in names_in_file:
                     raise ValueError("the code redefines `%s`, which exists in the file but is not listed in `also:`" % f.name)
                 else:
                     helpers += pre + body + "\n"
@@ -794,7 +866,7 @@ def fuzz_check(p, i, r, name, orig_text, new_fn_text, helpers, info):
             open(rsp, "w").write("\n".join(others) + "\n")
             L.run(["ar", "rcs", ar, "@" + rsp], env=L.clean_env())
         exe = p.scratch("fuzz", name + "." + kind)
-        cmd = [L.SAN_CC if extra else L.GCC, "-O1", "-w", "-ffp-contract=off"] + p.gcc_flags + extra + ["-I", os.path.dirname(tu["src"])] + tu["flags"] \
+        cmd = [L.SAN_CC if extra else L.GCC, "-O1", "-w", "-ffp-contract=off"] + p.gcc_flags + extra + (["-fPIE", "-pie"] if extra else []) + ["-I", os.path.dirname(tu["src"])] + tu["flags"] \
             + [fc] + ([ar] if others else []) + ["-o", exe] + p.libs
         rc, _, err = L.run(cmd, 1800, cwd=tu["cwd"], env=L.clean_env())
         if rc != 0:
@@ -814,6 +886,31 @@ def fuzz_check(p, i, r, name, orig_text, new_fn_text, helpers, info):
     return True, "", ""
 
 
+def alias_lint(r, changed):
+    """A narrow static check for one mistake no program run can show: a scalar-cache / hoist reply
+    with no guard and no inline check that (1) copies fields of an object reached through a pointer
+    into new locals and (2) stores through one of those new locals, i.e. through a pointer that was
+    itself loaded from that object (`T *a = s->a; n = s->n; ... a[i] = x;`). The store may hit the
+    object, so the other copies may be stale. Returns "" or the complaint. It does not see stores
+    made inside helpers, nor whether a copy is still live at the store."""
+    if not (set(r.kinds) & {"scalar-cache", "hoist"}) or r.guards or any(f["covered"] in ("guard", "inline-check") for f in r.facts):
+        return ""
+    for name, (orig, new) in changed.items():
+        ob, nb = CT.blank(orig), CT.blank(new)
+        cache = {}
+        for m in re.finditer(r"\b([A-Za-z_]\w*)\s*=\s*(?:\([^()]*\)\s*)?([A-Za-z_]\w*)\s*->\s*[A-Za-z_]\w*\s*[;,]", nb):
+            if not re.search(r"\b%s\b" % re.escape(m.group(1)), ob):
+                cache[m.group(1)] = m.group(2)
+        for m in re.finditer(r"(?:\b([A-Za-z_]\w*)\s*\[[^\]]*\]|\*\s*([A-Za-z_]\w*)(?:\s*\+\+)?|\b([A-Za-z_]\w*)\s*->\s*\w+)\s*(?:[-+*/|&^]|<<|>>)?=(?!=)", nb):
+            x = m.group(1) or m.group(2) or m.group(3)
+            others = [v for v, b in cache.items() if v != x and b == cache.get(x)]
+            if x in cache and others:
+                return ("`%s` is loaded from `%s->...` into a local and then stored through, while other fields of `%s` (%s) are held in locals: "
+                        "the store may change them. State the no-overlap fact and cover it with a guard or an inline check" % (
+                            x, cache[x], cache[x], ", ".join(sorted(others)[:4])))
+    return ""
+
+
 def check_reply(p, tg, r, base, info):
     """Returns (result, check, message): result is accepted | no-gain | rejected."""
     name = tg["fn"]
@@ -831,6 +928,9 @@ def check_reply(p, tg, r, base, info):
         text, changed, helpers, first = patched_file(p, i, r, name)
     except ValueError as e:
         return "rejected", "parse", str(e)
+    lint = alias_lint(r, changed)
+    if lint:
+        return "rejected", "alias-lint", lint
     info["functions"] = sorted(changed)
     info["lines"] = [sum(o.count("\n") + 1 for o, _ in changed.values()), sum(n.count("\n") + 1 for _, n in changed.values()) + helpers.count("\n")]
     src = p.scratch("patched", name, os.path.basename(tu["src"]))
@@ -1019,9 +1119,9 @@ def cmd_bcheck(a):
                     pj = p.scratch("pp", name + ".json")
                     if os.path.exists(pj):
                         pr = json.load(open(pj))
-                        open(p.path("prompts", "%s.retry%d.txt" % (name, k)), "w").write(
+                        open(p.path("prompts", "%s.retry%d.txt" % (name, k)), "w").write(scrub(
                             prompt_text(p, tg, pr["plain"], pr["ctx"], pr["ppf"], pr["prof"],
-                                        retry="Attempt %d %s: %s" % (k, "was correct but is not accepted" if res == "no-gain" else "was rejected by the check `%s`" % chk, msg)))
+                                        retry="Attempt %d %s: %s" % (k, "was correct but is not accepted" if res == "no-gain" else "was rejected by the check `%s`" % chk, msg))))
         write_hints(p, entries, a.by)
         json.dump(stats, open(cj, "w"), indent=1)
         allstats += stats

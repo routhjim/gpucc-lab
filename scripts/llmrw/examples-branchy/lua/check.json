@@ -1,0 +1,59 @@
+[
+ {
+  "fn": "luaD_precall",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "outline-cold",
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "luaD_precall"
+   ],
+   "lines": [
+    30,
+    38
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "features: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: dropped (gpucc and gcc -O1 disagree on the ORIGINAL program for this input)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     12019598809,
+     11601547588
+    ],
+    "mix": [
+     113583589,
+     113504747
+    ],
+    "features": [
+     746994095,
+     746305292
+    ]
+   },
+   "instr_gcc3": [
+    7002843106,
+    6823679696
+   ],
+   "gain": 0.03478079656760036,
+   "seconds": 7
+  },
+  "reply": "33a093a8aff30825"
+ },
+ {
+  "fn": "luaV_execute",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the interpreter state (pc, base, k, ci, cl, trap, i) is already in locals whose address is never taken, every opcode decodes its operands once into block locals, and the hot opcodes of the benchmark (comparisons with an immediate, integer add, upvalue load, call, return) have no load that is repeated and no call left on their fast paths. What the disassembly shows as slow (L and trap living in the stack frame, the reload of the saved registers at each `startfunc`) is the compiler's choice of which locals get registers in a function with hundreds of block locals; no equivalent source form of a 900-line function changes that choice in a way that can be argued in advance. Reordering opcodes or adding fast paths would change which helper is called when, which rule 1 forbids.",
+  "reply": "44e3c9f0960460e7"
+ }
+]

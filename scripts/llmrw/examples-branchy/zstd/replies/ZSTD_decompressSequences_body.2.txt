@@ -1,0 +1,3 @@
+function: ZSTD_decompressSequences_body
+verdict: none
+note: second attempt. Writing ZSTD_decodeSequence into the loop was correct and made the program 11% slower: the loop then has some twenty-five locals live at once in a function that also calls ZSTD_execSequence, and this compiler keeps about a dozen in registers, so the decode ran out of the stack frame. Without that inlining what is left in this function per sequence is the call itself and the 24-byte result passed back and on to ZSTD_execSequence by value; both are fixed by the two callees' signatures, which a change to this function alone cannot alter. The decode's own cost is addressed in ZSTD_decodeSequence.

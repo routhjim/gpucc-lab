@@ -1,0 +1,35 @@
+function: ZSTD_seqToCodes
+verdict: rewrite
+kinds: specialise, idiom
+note: ZSTD_LLcode and ZSTD_MLcode are called once per sequence and are not inlined (each holds a static table). Their bodies, as shown in the prompt, are written into the loop with file-scope copies of the two tables, so the loop has no call left. The loads of sequences[u] and the three byte stores stay in the original order.
+patch:
+@@ new
+<<<<
+====
+static const BYTE ZSTD_seqToCodes_LL[64] = {  0,  1,  2,  3,  4,  5,  6,  7,
+                                               8,  9, 10, 11, 12, 13, 14, 15,
+                                              16, 16, 17, 17, 18, 18, 19, 19,
+                                              20, 20, 20, 20, 21, 21, 21, 21,
+                                              22, 22, 22, 22, 22, 22, 22, 22,
+                                              23, 23, 23, 23, 23, 23, 23, 23,
+                                              24, 24, 24, 24, 24, 24, 24, 24,
+                                              24, 24, 24, 24, 24, 24, 24, 24 };
+static const BYTE ZSTD_seqToCodes_ML[128] = { 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
+                                              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                                              32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37,
+                                              38, 38, 38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39,
+                                              40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
+                                              41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41,
+                                              42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+                                              42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42 };
+>>>>
+@@ ZSTD_seqToCodes
+<<<<
+        llCodeTable[u] = (BYTE)ZSTD_LLcode(llv);
+        ofCodeTable[u] = (BYTE)ofCode;
+        mlCodeTable[u] = (BYTE)ZSTD_MLcode(mlv);
+====
+        llCodeTable[u] = (BYTE)((llv > 63) ? ZSTD_highbit32(llv) + 19 : ZSTD_seqToCodes_LL[llv]);
+        ofCodeTable[u] = (BYTE)ofCode;
+        mlCodeTable[u] = (BYTE)((mlv > 127) ? ZSTD_highbit32(mlv) + 36 : ZSTD_seqToCodes_ML[mlv]);
+>>>>

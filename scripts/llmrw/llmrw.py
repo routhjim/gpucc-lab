@@ -992,8 +992,14 @@ def apply_hints(src, hints, pp_flags=(), cwd=None, reassoc=False, quiet=False):
     ents = [e for e in read_hints(hints) if e["file"] in (os.path.basename(src), "*")]
     applied, skipped = [], []
     # replace from the end of the file backwards so earlier offsets stay valid
-    b = CT.blank(text)
-    fns = {fn.name: fn for fn in CT.functions(b)}
+    b = CT.blank_else(text, CT.blank(text))
+    scan = CT.functions(b)
+    fns = {}
+    for e in ents:
+        if e["name"] not in fns:
+            f = CT.find_function(text, b, e["name"], scan)
+            if f is not None:
+                fns[e["name"]] = f
     # records with the same group= are one rewrite over several functions: all of them apply, or none
     stale = set(e["group"] for e in ents if e["group"] and (e["name"] not in fns or CT.fhash(text[fns[e["name"]].start:fns[e["name"]].end]) != e["key"]))
     taken = {}

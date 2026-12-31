@@ -1,0 +1,55 @@
+[
+ {
+  "fn": "mbedtls_internal_sha256_process",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "scalar-cache",
+   "idiom",
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "mbedtls_internal_sha256_process"
+   ],
+   "lines": [
+    87,
+    148
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: dropped (gpucc and gcc -O1 disagree on the ORIGINAL program for this input)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "instr": {
+    "bench": [
+     6734142097,
+     5255648429
+    ],
+    "mixed": [
+     2047638022,
+     1637024857
+    ]
+   },
+   "instr_gcc3": [
+    4117933934,
+    4117933925
+   ],
+   "gain": 0.21955189639652184,
+   "seconds": 7
+  },
+  "reply": "5a8beb4d6a047e9d"
+ },
+ {
+  "fn": "mbedtls_sha256_update_ret",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "0.3% of the program: it runs once per call and hands whole 64-byte blocks to mbedtls_internal_sha256_process, where the time is. Nothing here could reach the 0.5% threshold.",
+  "reply": "a2b306c86ae9fbc3"
+ }
+]

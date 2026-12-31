@@ -1,0 +1,678 @@
+[
+ {
+  "name": "zstd-missing-writeback",
+  "root": "zstd-1.5.6",
+  "files": [
+   "lib/**/*.c"
+  ],
+  "exclude_dirs": [
+   "/legacy/"
+  ],
+  "licence": "BSD (zstd)",
+  "flags": [
+   "-I@root/lib",
+   "-I@root/lib/common",
+   "-DZSTD_DISABLE_ASM",
+   "-DXXH_NAMESPACE=ZSTD_"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "gpucc_flags": [
+   "-D__GNUC__=4",
+   "-D__GNUC_MINOR__=8",
+   "-D__float128=long double",
+   "-D_Float128=long double"
+  ],
+  "harness": "harness/zstd_rt.c",
+  "libs": [
+   "-lpthread"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "lib/decompress/zstd_decompress_block.c",
+    "fn": "ZSTD_decodeSequence"
+   }
+  ],
+  "scratch": "zstd",
+  "base": ".."
+ },
+ {
+  "name": "zstd-missing-writeback-last",
+  "root": "zstd-1.5.6",
+  "files": [
+   "lib/**/*.c"
+  ],
+  "exclude_dirs": [
+   "/legacy/"
+  ],
+  "licence": "BSD (zstd)",
+  "flags": [
+   "-I@root/lib",
+   "-I@root/lib/common",
+   "-DZSTD_DISABLE_ASM",
+   "-DXXH_NAMESPACE=ZSTD_"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "gpucc_flags": [
+   "-D__GNUC__=4",
+   "-D__GNUC_MINOR__=8",
+   "-D__float128=long double",
+   "-D_Float128=long double"
+  ],
+  "harness": "harness/zstd_rt.c",
+  "libs": [
+   "-lpthread"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "lib/decompress/zstd_decompress_block.c",
+    "fn": "ZSTD_decodeSequence"
+   }
+  ],
+  "scratch": "zstd",
+  "base": ".."
+ },
+ {
+  "name": "zstd-stale-after-call",
+  "root": "zstd-1.5.6",
+  "files": [
+   "lib/**/*.c"
+  ],
+  "exclude_dirs": [
+   "/legacy/"
+  ],
+  "licence": "BSD (zstd)",
+  "flags": [
+   "-I@root/lib",
+   "-I@root/lib/common",
+   "-DZSTD_DISABLE_ASM",
+   "-DXXH_NAMESPACE=ZSTD_"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "gpucc_flags": [
+   "-D__GNUC__=4",
+   "-D__GNUC_MINOR__=8",
+   "-D__float128=long double",
+   "-D_Float128=long double"
+  ],
+  "harness": "harness/zstd_rt.c",
+  "libs": [
+   "-lpthread"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "lib/decompress/zstd_decompress_block.c",
+    "fn": "ZSTD_decodeSequence"
+   }
+  ],
+  "scratch": "zstd",
+  "base": ".."
+ },
+ {
+  "name": "zstd-specialised-on-variable",
+  "root": "zstd-1.5.6",
+  "files": [
+   "lib/**/*.c"
+  ],
+  "exclude_dirs": [
+   "/legacy/"
+  ],
+  "licence": "BSD (zstd)",
+  "flags": [
+   "-I@root/lib",
+   "-I@root/lib/common",
+   "-DZSTD_DISABLE_ASM",
+   "-DXXH_NAMESPACE=ZSTD_"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "gpucc_flags": [
+   "-D__GNUC__=4",
+   "-D__GNUC_MINOR__=8",
+   "-D__float128=long double",
+   "-D_Float128=long double"
+  ],
+  "harness": "harness/zstd_rt.c",
+  "libs": [
+   "-lpthread"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "lib/compress/zstd_double_fast.c",
+    "fn": "ZSTD_compressBlock_doubleFast_noDict_generic"
+   }
+  ],
+  "scratch": "zstd",
+  "base": ".."
+ },
+ {
+  "name": "zstd-table-slip",
+  "root": "zstd-1.5.6",
+  "files": [
+   "lib/**/*.c"
+  ],
+  "exclude_dirs": [
+   "/legacy/"
+  ],
+  "licence": "BSD (zstd)",
+  "flags": [
+   "-I@root/lib",
+   "-I@root/lib/common",
+   "-DZSTD_DISABLE_ASM",
+   "-DXXH_NAMESPACE=ZSTD_"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "gpucc_flags": [
+   "-D__GNUC__=4",
+   "-D__GNUC_MINOR__=8",
+   "-D__float128=long double",
+   "-D_Float128=long double"
+  ],
+  "harness": "harness/zstd_rt.c",
+  "libs": [
+   "-lpthread"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "lib/compress/zstd_compress.c",
+    "fn": "ZSTD_seqToCodes"
+   }
+  ],
+  "scratch": "zstd",
+  "base": ".."
+ },
+ {
+  "name": "zlib-memcpy-overlap",
+  "root": "zlib-1.3.1",
+  "files": [
+   "*.c"
+  ],
+  "exclude": [
+   "example.c",
+   "minigzip.c"
+  ],
+  "licence": "zlib licence",
+  "flags": [
+   "-I@root",
+   "-DHAVE_UNISTD_H",
+   "-D_LARGEFILE64_SOURCE=1"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "harness": "harness/zlib_rt.c",
+  "libs": [],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "inffast.c",
+    "fn": "inflate_fast"
+   }
+  ],
+  "scratch": "zlib",
+  "base": ".."
+ },
+ {
+  "name": "zlib-lane-compare",
+  "root": "zlib-1.3.1",
+  "files": [
+   "*.c"
+  ],
+  "exclude": [
+   "example.c",
+   "minigzip.c"
+  ],
+  "licence": "zlib licence",
+  "flags": [
+   "-I@root",
+   "-DHAVE_UNISTD_H",
+   "-D_LARGEFILE64_SOURCE=1"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "harness": "harness/zlib_rt.c",
+  "libs": [],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "deflate.c",
+    "fn": "slide_hash"
+   }
+  ],
+  "scratch": "zlib",
+  "base": ".."
+ },
+ {
+  "name": "zlib-fact-uncovered",
+  "root": "zlib-1.3.1",
+  "files": [
+   "*.c"
+  ],
+  "exclude": [
+   "example.c",
+   "minigzip.c"
+  ],
+  "licence": "zlib licence",
+  "flags": [
+   "-I@root",
+   "-DHAVE_UNISTD_H",
+   "-D_LARGEFILE64_SOURCE=1"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "harness": "harness/zlib_rt.c",
+  "libs": [],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "deflate.c",
+    "fn": "deflate_slow"
+   }
+  ],
+  "scratch": "zlib",
+  "base": ".."
+ },
+ {
+  "name": "zlib-alias-assumed",
+  "root": "zlib-1.3.1",
+  "files": [
+   "*.c"
+  ],
+  "exclude": [
+   "example.c",
+   "minigzip.c"
+  ],
+  "licence": "zlib licence",
+  "flags": [
+   "-I@root",
+   "-DHAVE_UNISTD_H",
+   "-D_LARGEFILE64_SOURCE=1"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "harness": "harness/zlib_rt.c",
+  "libs": [],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "deflate.c",
+    "fn": "deflate_slow"
+   }
+  ],
+  "scratch": "zlib",
+  "base": ".."
+ },
+ {
+  "name": "lua-stale-pointer",
+  "root": "lua-5.4.7",
+  "files": [
+   "src/*.c"
+  ],
+  "exclude": [
+   "luac.c"
+  ],
+  "licence": "MIT (Lua)",
+  "flags": [
+   "-I@root/src",
+   "-DLUA_USE_POSIX"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "libs": [
+   "-lm"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "bench": true,
+    "sanitize": false,
+    "args": [
+     "-e",
+     "local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))"
+    ]
+   },
+   {
+    "name": "mix",
+    "args": [
+     "@repo/tests/hip/lua_mix.lua"
+    ]
+   },
+   {
+    "name": "features",
+    "args": [
+     "@inputs/lua_features.lua"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "@inputs/lua_adversarial.lua",
+     "a1",
+     "a2"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "src/ldo.c",
+    "fn": "luaD_precall"
+   }
+  ],
+  "scratch": "lua",
+  "base": ".."
+ },
+ {
+  "name": "lua-wrong-fast-test",
+  "root": "lua-5.4.7",
+  "files": [
+   "src/*.c"
+  ],
+  "exclude": [
+   "luac.c"
+  ],
+  "licence": "MIT (Lua)",
+  "flags": [
+   "-I@root/src",
+   "-DLUA_USE_POSIX"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "libs": [
+   "-lm"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "bench": true,
+    "sanitize": false,
+    "args": [
+     "-e",
+     "local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(35))"
+    ]
+   },
+   {
+    "name": "mix",
+    "args": [
+     "@repo/tests/hip/lua_mix.lua"
+    ]
+   },
+   {
+    "name": "features",
+    "args": [
+     "@inputs/lua_features.lua"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "@inputs/lua_adversarial.lua",
+     "a1",
+     "a2"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "src/ldo.c",
+    "fn": "luaD_precall"
+   }
+  ],
+  "scratch": "lua",
+  "base": ".."
+ },
+ {
+  "name": "mbedtls-round-slip",
+  "root": "mbedtls-2.28.9",
+  "files": [
+   "library/*.c"
+  ],
+  "licence": "Apache-2.0 (Mbed TLS)",
+  "flags": [
+   "-I@root/include",
+   "-I@root/library",
+   "-D_POSIX_C_SOURCE=200112L"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "harness": "harness/sha_rt.c",
+  "libs": [],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "library/sha256.c",
+    "fn": "mbedtls_internal_sha256_process"
+   }
+  ],
+  "scratch": "mbedtls",
+  "base": ".."
+ }
+]

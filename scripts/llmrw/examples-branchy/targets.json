@@ -1,18 +1,166 @@
 {
  "zlib": [
-  {"file": "deflate.c", "fn": "deflate_slow"},
-  {"file": "deflate.c", "fn": "slide_hash"},
-  {"file": "deflate.c", "fn": "longest_match"},
-  {"file": "adler32.c", "fn": "adler32_z"},
-  {"file": "inffast.c", "fn": "inflate_fast"}
+  {
+   "file": "deflate.c",
+   "fn": "deflate_slow"
+  },
+  {
+   "file": "deflate.c",
+   "fn": "slide_hash"
+  },
+  {
+   "file": "deflate.c",
+   "fn": "longest_match"
+  },
+  {
+   "file": "adler32.c",
+   "fn": "adler32_z"
+  },
+  {
+   "file": "inffast.c",
+   "fn": "inflate_fast"
+  }
  ],
  "zstd": [
-  {"file": "lib/decompress/zstd_decompress_block.c", "fn": "ZSTD_decodeSequence"},
-  {"file": "lib/compress/zstd_compress_sequences.c", "fn": "ZSTD_encodeSequences_body"},
-  {"file": "lib/compress/zstd_double_fast.c", "fn": "ZSTD_compressBlock_doubleFast_noDict_generic"},
-  {"file": "lib/decompress/zstd_decompress_block.c", "fn": "ZSTD_decompressSequences_body"},
-  {"file": "lib/compress/zstd_compress.c", "fn": "ZSTD_seqToCodes"},
-  {"file": "lib/compress/hist.c", "fn": "HIST_count_parallel_wksp"},
-  {"file": "lib/decompress/zstd_decompress_block.c", "fn": "ZSTD_buildFSETable_body"}
+  {
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "fn": "ZSTD_decodeSequence"
+  },
+  {
+   "file": "lib/compress/zstd_compress_sequences.c",
+   "fn": "ZSTD_encodeSequences_body"
+  },
+  {
+   "file": "lib/compress/zstd_double_fast.c",
+   "fn": "ZSTD_compressBlock_doubleFast_noDict_generic"
+  },
+  {
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "fn": "ZSTD_decompressSequences_body"
+  },
+  {
+   "file": "lib/compress/zstd_compress.c",
+   "fn": "ZSTD_seqToCodes"
+  },
+  {
+   "file": "lib/compress/hist.c",
+   "fn": "HIST_count_parallel_wksp"
+  },
+  {
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "fn": "ZSTD_buildFSETable_body"
+  }
+ ],
+ "mbedtls": [
+  {
+   "file": "library/sha256.c",
+   "fn": "mbedtls_internal_sha256_process"
+  },
+  {
+   "file": "library/sha256.c",
+   "fn": "mbedtls_sha256_update_ret"
+  }
+ ],
+ "lua": [
+  {
+   "file": "src/lvm.c",
+   "fn": "luaV_execute"
+  },
+  {
+   "file": "src/ldo.c",
+   "fn": "luaD_precall"
+  }
+ ],
+ "sqlite": [
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3VdbeExec"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3RunParser"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "yy_find_shift_action"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "yy_reduce"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "vdbeSorterCompareInt"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3Insert"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3_complete"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3Parser"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3BtreeTableMoveto"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3VdbeAddOp3"
+  },
+  {
+   "file": "sqlite3.c",
+   "fn": "sqlite3GetVarint"
+  },
+  {
+   "file": "shell.c",
+   "fn": "quickscan"
+  }
+ ],
+ "x264": [
+  {
+   "file": "common/pixel.c",
+   "fn": "x264_pixel_satd_8x4"
+  },
+  {
+   "file": "common/pixel.c",
+   "fn": "x264_pixel_sad_16x16"
+  },
+  {
+   "file": "common/pixel.c",
+   "fn": "x264_pixel_sad_8x8"
+  },
+  {
+   "file": "common/pixel.c",
+   "fn": "pixel_hadamard_ac"
+  },
+  {
+   "file": "common/pixel.c",
+   "fn": "x264_pixel_satd_4x4"
+  },
+  {
+   "file": "common/mc.c",
+   "fn": "pixel_avg"
+  },
+  {
+   "file": "common/mc.c",
+   "fn": "mc_chroma"
+  },
+  {
+   "file": "common/mc.c",
+   "fn": "hpel_filter"
+  },
+  {
+   "file": "common/dct.c",
+   "fn": "sub4x4_dct"
+  },
+  {
+   "file": "common/quant.c",
+   "fn": "quant_4x4x4"
+  }
  ]
 }

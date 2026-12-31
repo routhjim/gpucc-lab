@@ -1,0 +1,8 @@
+accepted
+functions: ['deflate_slow']
+lines: [121, 147]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [9969026540, 9483021191], 'mixed': [21412322725, 21393129428], 'adversarial': [1209716923, 1178718440]}
+instr_gcc3: [5065797023, 4409086255]
+gain: 0.048751535272770985

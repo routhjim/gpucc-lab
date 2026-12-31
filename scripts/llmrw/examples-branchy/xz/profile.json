@@ -1,0 +1,30 @@
+{
+ "program": "xz",
+ "period": 100003,
+ "samples": 6,
+ "samples_gcc3": 19999,
+ "instr_gpucc": 686863,
+ "instr_gcc3": 10445135790,
+ "top": [
+  {
+   "fn": "[outside the program: libc, kernel entry]",
+   "file": "",
+   "share": 83.33,
+   "cum": 83.3,
+   "instr": 0,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 0.34
+  },
+  {
+   "fn": "rc_bittree_price",
+   "file": "lzma_encoder.c",
+   "share": 16.67,
+   "cum": 100.0,
+   "instr": 40,
+   "stack": 2,
+   "calls": 0,
+   "gcc3_share": null
+  }
+ ]
+}

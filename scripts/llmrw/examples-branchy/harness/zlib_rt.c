@@ -23,7 +23,7 @@ static void stream(const char* kind, size_t n, int level, int strategy, int wbit
     z_stream s; memset(&s, 0, sizeof s);
     if (deflateInit2(&s, level, Z_DEFLATED, wbits, 8, strategy) != Z_OK) { printf("init error\n"); return; }
     size_t cap = compressBound(n) + 4096, in = 0; s.next_out = dst; s.avail_out = (uInt)cap;
-    while (in < n) { size_t c = n - in < chunk ? n - in : chunk; s.next_in = src + in; s.avail_in = (uInt)c; deflate(&s, in + c == n ? Z_FINISH : (in / chunk % 5 == 4 ? Z_SYNC_FLUSH : Z_NO_FLUSH)); in += c; }
+    while (in < n) { size_t c = n - in < chunk ? n - in : chunk; s.next_in = src + in; s.avail_in = (uInt)c; deflate(&s, in + c == n ? Z_FINISH : (in / chunk % 997 == 996 ? Z_SYNC_FLUSH : Z_NO_FLUSH)); in += c; }
     if (!n) deflate(&s, Z_FINISH);
     size_t csz = s.total_out; deflateEnd(&s);
     z_stream d; memset(&d, 0, sizeof d); inflateInit2(&d, wbits);

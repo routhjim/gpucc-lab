@@ -1,0 +1,60 @@
+{
+ "program": "mbedtls",
+ "period": 336707,
+ "samples": 18359,
+ "samples_gcc3": 12666,
+ "instr_gpucc": 6734142111,
+ "instr_gcc3": 4117933894,
+ "top": [
+  {
+   "fn": "mbedtls_internal_sha256_process",
+   "file": "library/sha256.c",
+   "share": 95.63,
+   "cum": 95.6,
+   "instr": 1312,
+   "stack": 289,
+   "calls": 1,
+   "gcc3_share": 93.36
+  },
+  {
+   "fn": "main",
+   "file": "harness.o",
+   "share": 2.49,
+   "cum": 98.1,
+   "instr": 382,
+   "stack": 55,
+   "calls": 47,
+   "gcc3_share": 5.9
+  },
+  {
+   "fn": "[outside the program: libc, kernel entry]",
+   "file": "",
+   "share": 1.39,
+   "cum": 99.5,
+   "instr": 0,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 0.74
+  },
+  {
+   "fn": "mbedtls_sha256_update_ret",
+   "file": "library/sha256.c",
+   "share": 0.29,
+   "cum": 99.8,
+   "instr": 82,
+   "stack": 0,
+   "calls": 4,
+   "gcc3_share": null
+  },
+  {
+   "fn": "mbedtls_platform_zeroize",
+   "file": "library/platform_util.c",
+   "share": 0.19,
+   "cum": 100.0,
+   "instr": 11,
+   "stack": 0,
+   "calls": 1,
+   "gcc3_share": null
+  }
+ ]
+}

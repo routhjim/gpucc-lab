@@ -2,7 +2,7 @@
 """Writes programs.json for the experiment of docs/llm-rewrite-branchy.md. Usage: make_programs.py > programs.json
 The builds and benchmark workloads are those of scripts/bench_runtime_hip.py (zlib, Lua, zstd, mbedTLS, SQLite)
 and scripts/suites/speclike.py (xz, x264); targets.json holds the functions chosen from the profiles."""
-import json, os
+import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 T = json.load(open(os.path.join(HERE, "targets.json"))) if os.path.exists(os.path.join(HERE, "targets.json")) else {}
 GNUC4 = ["-D__GNUC__=4", "-D__GNUC_MINOR__=8", "-D__float128=long double", "-D_Float128=long double"]
@@ -42,7 +42,7 @@ P = [
                                                  dict(args=["-6", "-T1", "-c", "@in/xz_random.bin"], stdout="r.xz"), dict(args=["-d", "-c", "@run/r.xz"], stdout="rb"),
                                                  dict(args=["--format=lzma", "-2", "-c", "@in/xz_runs.bin"], stdout="l.lzma"), dict(args=["-d", "--format=lzma", "-c", "@run/l.lzma"], stdout="lb"),
                                                  dict(args=["-d", "-c", "@in/xz_random.bin"]), dict(args=["-t", "@run/r.xz", "@run/o.xz"]), dict(args=["-l", "@run/r.xz"])])]),
-    dict(name="x264", db="db/x264.json", licence="GPL-2.0-or-later (x264): described only, nothing of it is stored", gen="x264", gpucc_flags=GNUC7, libs=["-lm"],
+    dict(name="x264", local=True, db="db/x264.json", licence="GPL-2.0-or-later (x264): described only, nothing of it is stored", gen="x264", gpucc_flags=GNUC7, libs=["-lm"],
          force_gcc=["tables.c"], ignore=r"encoded \d+ frames|kb/s|x264 \[info\]: (using cpu|profile)",
          inputs=[dict(name="bench", bench=True, sanitize=False, args=["--preset", "medium", "--crf", "23", "--input-res", "640x360", "-o", "@run/out.264", "@in/clip-640x360.yuv"] + X264),
                  dict(name="small-slow", sanitize=False, args=["--preset", "slow", "--crf", "20", "--input-res", "320x176", "-o", "@run/out.264", "@in/clip-320x176.yuv"] + X264),
@@ -54,4 +54,21 @@ P = [
 ]
 for p in P:
     p["targets"] = T.get(p["name"], [])
-print(json.dumps(P, indent=1))
+
+# Deliberately wrong replies (controls/): each is a copy of a program with one target; bcheck must reject every one.
+CONTROLS = [
+    ("zstd-missing-writeback", "zstd", "ZSTD_decodeSequence"), ("zstd-missing-writeback-last", "zstd", "ZSTD_decodeSequence"),
+    ("zstd-stale-after-call", "zstd", "ZSTD_decodeSequence"), ("zstd-specialised-on-variable", "zstd", "ZSTD_compressBlock_doubleFast_noDict_generic"),
+    ("zstd-table-slip", "zstd", "ZSTD_seqToCodes"), ("zlib-memcpy-overlap", "zlib", "inflate_fast"), ("zlib-lane-compare", "zlib", "slide_hash"),
+    ("zlib-fact-uncovered", "zlib", "deflate_slow"), ("zlib-alias-assumed", "zlib", "deflate_slow"),
+    ("lua-stale-pointer", "lua", "luaD_precall"), ("lua-wrong-fast-test", "lua", "luaD_precall"), ("mbedtls-round-slip", "mbedtls", "mbedtls_internal_sha256_process"),
+]
+if len(sys.argv) > 1 and sys.argv[1] == "controls":
+    C = []
+    for cid, base, fn in CONTROLS:
+        b = dict(next(p for p in P if p["name"] == base))
+        b.update(name=cid, scratch=base, base="..", targets=[t for t in T[base] if t["fn"] == fn])
+        C.append(b)
+    print(json.dumps(C, indent=1))
+else:
+    print(json.dumps(P, indent=1))
