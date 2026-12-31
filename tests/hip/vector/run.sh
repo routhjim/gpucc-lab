@@ -24,12 +24,13 @@ $G --print-vec-insns > $W/vi.h && cc -include $W/vi.h $T/builtin.c -o $W/builtin
 gcc -O1 -ffp-contract=off -w $T/forms.c -o $W/forms.gcc -lm && $W/forms.gcc > $W/forms.ref
 GPUCC_VECTORIZE=0 cc $T/forms.c -lm -o $W/forms.off && timeout 60 $W/forms.off | cmp -s - $W/forms.ref && ok "forms, vectoriser off" || bad "forms, vectoriser off"
 cc -fvectorize-report $T/forms.c -lm -o $W/forms.vec; cp $W/cc.err $W/forms.rep
-NV=$(grep -c "elements per vector" $W/forms.rep)
-[ -x $W/forms.vec ] && timeout 60 $W/forms.vec | cmp -s - $W/forms.ref && [ "$NV" -ge 99 ] && ok "forms, vectoriser on: $NV loops, $(wc -l < $W/forms.ref) results equal to gcc" || bad "forms, vectoriser on ($NV loops)"
+NV=$(grep -c "elements per vector" $W/forms.rep); NS=$(grep -c ": scalar loop (" $W/forms.rep)   # (scalar loops with an element kept in a register)
+[ -x $W/forms.vec ] && timeout 60 $W/forms.vec | cmp -s - $W/forms.ref && [ "$NV" -ge 170 ] && [ "$NS" -ge 4 ] && ok "forms, vectoriser on: $NV vector loops + $NS scalar with promoted elements, $(wc -l < $W/forms.ref) results equal to gcc" || bad "forms, vectoriser on ($NV + $NS loops)"
 for u in 1 2 4; do
   GPUCC_VECTOR_UNROLL=$u cc -fvectorize $T/forms.c -lm -o $W/forms.v$u && timeout 60 $W/forms.v$u | cmp -s - $W/forms.ref && ok "forms, $u vector(s) per pass" || bad "forms, $u vector(s) per pass"
 done
-GPUCC_VECTORIZE=1 GPUCC_VECTOR_FP_REASSOC=1 cc $T/forms.c -lm -o $W/forms.vr && timeout 60 $W/forms.vr | cmp -s - $W/forms.ref && ok "forms, with -fvectorize-fp-reassoc (no reduction over floating point in this file)" || bad "forms, reassoc"
+# (acc_f32* and acc_f64* are sums over floating point kept in an array element: split across lanes with the switch; fpred.c checks those)
+GPUCC_VECTORIZE=1 GPUCC_VECTOR_FP_REASSOC=1 cc $T/forms.c -lm -o $W/forms.vr && timeout 60 $W/forms.vr | grep -v "^acc_f" | cmp -s - <(grep -v "^acc_f" $W/forms.ref) && ok "forms, with -fvectorize-fp-reassoc (apart from the two floating-point sums of the file)" || bad "forms, reassoc"
 
 # 3a. the same file through the two host assembler back ends (a translation unit with inline asm is
 #     not encoded on the GPU): top-level asm goes through the text emitter and `as`, an asm statement
@@ -47,8 +48,8 @@ cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/c
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
 [ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 3 ] && ok "near misses + reassoc: only the three floating-point reductions change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector" $W/nm.rep | grep -q ": nm_" \
-  && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 3 ] && ok "near misses: none vectorised, 3 guarded loops correct" || bad "near misses"
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|: scalar loop (" $W/nm.rep | grep -q ": nm_" \
+  && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 14 ] && ok "near misses: none vectorised or promoted, 14 guarded loops correct" || bad "near misses"
 
 # 5. floating-point reductions: only with the switch, and equal to rounding
 gcc -O1 -ffp-contract=off -w $T/fpred.c -o $W/fp.gcc && $W/fp.gcc > $W/fp.ref
@@ -56,7 +57,7 @@ cc -fvectorize-report $T/fpred.c -o $W/fp.off; ! grep -q "elements per vector" $
 cc -fvectorize-report -fvectorize-fp-reassoc $T/fpred.c -o $W/fp.vec; NF=$(grep -c "elements per vector" $W/cc.err)
 timeout 20 $W/fp.vec > $W/fp.out
 paste -d' ' $W/fp.ref $W/fp.out | awk '{ t = ($1 ~ /f32/ && $1 !~ /dsum/) ? 1e-4 : 1e-11; d = $2 - $4; if (d < 0) d = -d; m = $2 < 0 ? -$2 : $2; if ($1 != $3 || d > t * (m > 1 ? m : 1)) { print "differs:", $0; e = 1 } } END { exit e + 0 }' > $W/fp.diff \
-  && [ "$NF" = 8 ] && [ -s $W/fp.out ] && ok "fp reductions with the switch: 8 loops, within 1e-4 (float) / 1e-11 (double) of gcc" || { bad "fp reductions with the switch ($NF loops)"; head -3 $W/fp.diff; }
+  && [ "$NF" = 12 ] && [ -s $W/fp.out ] && ok "fp reductions with the switch: 12 loops, within 1e-4 (float) / 1e-11 (double) of gcc" || { bad "fp reductions with the switch ($NF loops)"; head -3 $W/fp.diff; }
 
 # 5a. constant-size copies as 16-byte moves (GPUCC_VECTOR_COPY=1; off by default)
 gcc -O1 -w $T/copy.c -o $W/copy.gcc && $W/copy.gcc > $W/copy.ref
