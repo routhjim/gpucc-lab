@@ -1491,7 +1491,8 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
 // ---- Target instruction selection (TargetCfg::isa; nothing happens when it is 0) ----
 // Rewrites the final IR of one function in place, all lanes together, before it is encoded:
 //   BMI2   mov rcx, X ; shl/shr/sar T, cl   ->  shlx/shrx/sarx T, T, X     when RCX is dead afterwards
-//          mov D, S   ; rol D, k            ->  rorx D, S, width - k      (S a register or a memory operand)
+//          mov D, S   ; rol D, k            ->  rorx D, S, width - k      (S a register or a memory operand;
+//                                                                           not a frame slot with TGT_MEM_RENAME)
 //   BMI1   not T      ; and T, S            ->  andn T, T, S
 //          bsf D, S (from __builtin_ctz)    ->  tzcnt D, S                  when EFLAGS are dead afterwards
 //   LZCNT  bsr D, S ; xor D, 31|63 (__builtin_clz) -> lzcnt D, S            when EFLAGS are dead afterwards
@@ -1580,6 +1581,10 @@ __device__ inline void ir_target_select(uint32_t lane, IrOp* ops, uint32_t* mark
                  (b.op == IR_XOR_RI32 || b.imm == (uint64_t)want) && ir_tsel_dead_after(ops, mark, n, j, O2_FLAGS);
         } else if (kind == IR_TSEL_MOVBE) {
             if (b.r1 != a.r1 || a.r1 >= 16u) continue;
+            // A frame slot on a core that renames memory (TGT_MEM_RENAME): the plain load costs nothing when
+            // the slot was stored to shortly before, a load folded into another instruction waits for the store.
+            // (SHA-256, whose state lives in frame slots: 9% fewer instructions folded, but 1.7% more cycles.)
+            if ((isa & TGT_MEM_RENAME) && (a.r2 == RBP || a.r2 == RSP) && !ir_has_idx(a)) continue;
             if ((isa & TGT_MOVBE) && ((a.op == IR_MOV_RM32 && b.op == IR_BSWAP32) || (a.op == IR_MOV_RM64 && b.op == IR_BSWAP64))) ok = true;
             else if ((isa & TGT_BMI2) &&     // a 32-bit rotate reads only the low half, so a sign-extending load will do too
                      ((b.op == IR_ROL32_I && a.op != IR_MOV_RM64 && b.r2 >= 1u && b.r2 <= 31u) ||
@@ -1654,10 +1659,11 @@ __device__ inline void lower_x86_warp(
 
     // Target field loop_align (TargetCfg; GPUCC_LOOP_ALIGN overrides it): pad loop heads, i.e. targets of
     // backward jumps, to `la` bytes. The padding depends on the byte position, so lane 0 lowers the whole
-    // function; a function without a backward jump is lowered as if the field were 0. Until the emit pass
-    // overwrites it, ir_pos[i] != 0 marks op i as a loop head and is the number of ops up to and including
-    // the nearest backward jump to it.
-    const uint32_t la = tgt.loop_align, la_bias = tgt.func_pad, la_max = tgt.loop_align_max_pad;
+    // function; a function without a backward jump, or of more than loop_align_max_ops ops, is lowered as
+    // if the field were 0. Until the emit pass overwrites it, ir_pos[i] != 0 marks op i as a loop head and
+    // is the number of ops up to and including the nearest backward jump to it.
+    const uint32_t la = (tgt.loop_align_max_ops == 0u || n <= tgt.loop_align_max_ops) ? tgt.loop_align : 0u;
+    const uint32_t la_bias = tgt.func_pad, la_max = tgt.loop_align_max_pad;
     uint32_t la_on = 0u;
     if (la) {
         for (uint32_t i = lane; i < n; i += 32u) ir_pos[i] = 0xFFFFFFFFu;

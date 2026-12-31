@@ -181,6 +181,10 @@ for v in "znver4,func_align=64,loop_align=32" "generic,func_align=64,loop_align=
     [ -x $W/$t.tg ] && [ "$($W/$t.gcc)" = "$($W/$t.tg)" ] && ok "target: $t [$v]" || bad "target: $t [$v]"
   done
 done
+# Kernel mode: no instruction-set extension and no placement beyond 16-byte functions, whatever the target.
+rm -f $W/target_k.o; timeout 60 $G -mcmodel=kernel -c tests/hip/target_isa.c -o $W/target_k.o >/dev/null 2>&1
+[ -s $W/target_k.o ] && ! objdump -d --no-show-raw-insn $W/target_k.o | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -q -E -x 'shlx|shrx|sarx|rorx|andn|lzcnt|tzcnt|popcnt|movbe|v[a-z][a-z0-9]*' &&
+  [ "$(objdump -h $W/target_k.o | awk '$2 == ".text" { print $7 }')" = "2**4" ] && ok "target: kernel mode is baseline x86-64, 16-byte alignment" || bad "target: kernel mode is baseline x86-64, 16-byte alignment"
 TARGET_CHECK_PROGRAMS="zlib lua mbedtls sqlite" tests/hip/target_check.sh $G > $W/target.log 2>&1 && ok "target: $(grep -c '^ok' $W/target.log) checks of generic output" || { bad "target: generic output"; grep FAIL $W/target.log; }
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
 exit $fail

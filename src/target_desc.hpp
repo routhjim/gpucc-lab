@@ -66,10 +66,11 @@
     X(uop_cache_width, 4,    9, "ops per cycle from the decoded-op cache")                             \
     X(uop_cache_ops,   0, 6750, "decoded-op cache capacity (0: none assumed)")                         \
     X(rename_width,    4,    6, "ops renamed per cycle")                                               \
-    X(func_align,     16,   16, "function start alignment: 16, 32, 64")                                \
+    X(func_align,     16,   64, "function start alignment: 16, 32, 64")                                \
     X(func_pad,        0,    0, "functions start this many bytes after an aligned address (measurement)") \
-    X(loop_align,      0,    0, "loop head alignment: 16, 32, 64; 1: only loops that would cross a line; 0: none") \
-    X(loop_align_max_pad, 255, 255, "leave a loop head that needs more padding than this (line-crossing loops excepted)") \
+    X(loop_align,      0,   32, "loop head alignment: 16, 32, 64; 1: only loops that would cross a line; 0: none") \
+    X(loop_align_max_pad, 255, 15, "leave a loop head that needs more padding than this (line-crossing loops excepted)") \
+    X(loop_align_max_ops, 0, 16384, "no loop alignment in functions of more IR ops than this (they compile slower; 0: no limit)") \
     X(fuse_cmp_jcc,    1,    1, "compare/test + branch fuse into one op")                              \
     /* back end */                                                                                     \
     X(int_alus,        3,    4, "integer ALUs")                                                        \
@@ -109,7 +110,7 @@
     X(inline_short_call, 64, 64, "profile: a call doing at most this many counted events is short")    \
     X(inline_heavy_call, 1024, 1024, "profile: a function doing this many events per call is never inlined") \
     X(inline_cold_max_toks, 24, 24, "profile: largest body inlined into or from cold code")            \
-    X(hot_loop_align, 16,   16, "profile: alignment of hot loop heads when loop_align is 0")           \
+    X(hot_loop_align, 16,   16, "profile: alignment of hot loop heads in functions without loop_align")           \
     X(loop_align_min_trip, 4, 4, "profile: a loop is aligned from this many passes per entry on")      \
     X(branch_bias_keep, 95, 95, "profile: an `if` this many percent one-sided stays a branch")
 
@@ -147,6 +148,7 @@ inline bool target_set_field(TargetDesc& t, const std::string& key, uint32_t v) 
 #define GPUCC_TARGET_ENV(X)                                                    \
     X("GPUCC_FUNC_ALIGN", func_align) X("GPUCC_FUNC_PAD", func_pad)            \
     X("GPUCC_LOOP_ALIGN", loop_align) X("GPUCC_LOOP_ALIGN_MAX_PAD", loop_align_max_pad) \
+    X("GPUCC_LOOP_ALIGN_MAX_OPS", loop_align_max_ops)                          \
     X("GPUCC_MEMCPY_INLINE_MAX", memcpy_inline_max)                            \
     X("GPUCC_INLINE_MAX_TOKS", inline_max_toks) X("GPUCC_INLINE_COLD_TOKS", inline_cold_toks) \
     X("GPUCC_INLINE_BUDGET", inline_budget) X("GPUCC_INLINE_GROWTH", inline_growth) \
@@ -169,24 +171,30 @@ inline void target_apply_env(TargetDesc& t) {
 #define X(e, f) if (const char* v = getenv(e)) t.f = (uint32_t)strtoul(v, nullptr, 0);
     GPUCC_TARGET_ENV(X)
 #undef X
-    // GPUCC_LOOP_ALIGN used to mean "every loop head, whatever the padding"
+    // GPUCC_LOOP_ALIGN used to mean "every loop head, whatever the padding and the function's size"
     if (getenv("GPUCC_LOOP_ALIGN") && !getenv("GPUCC_LOOP_ALIGN_MAX_PAD")) t.loop_align_max_pad = 255;
+    if (getenv("GPUCC_LOOP_ALIGN") && !getenv("GPUCC_LOOP_ALIGN_MAX_OPS")) t.loop_align_max_ops = 0;
     // the vectoriser's switch (docs/vectorize.md): anything but avx2 means no vector instruction set
     if (const char* v = getenv("GPUCC_VECTOR_ISA")) { if (strcmp(v, "avx2") != 0) t.avx2 = 0; else t.avx2 = 1; }
 }
 
 // The part of the table that GPU stages read (src/common.cuh). `hosted` = not -mcmodel=kernel: kernel
-// builds get no instruction-set extension at all.
+// builds get no instruction-set extension at all, and no alignment padding.
 inline TargetCfg target_cfg(const TargetDesc& t, bool hosted) {
     auto cl = [](uint32_t v, uint32_t hi) { return v > hi ? hi : v; };
     TargetCfg c = target_cfg_baseline();
     if (hosted)
         c.isa = (t.bmi1 ? TGT_BMI1 : 0u) | (t.bmi2 ? TGT_BMI2 : 0u) | (t.lzcnt ? TGT_LZCNT : 0u) | (t.popcnt ? TGT_POPCNT : 0u) |
                 (t.movbe ? TGT_MOVBE : 0u) | (t.avx2 ? TGT_AVX2 : 0u) | (t.fma ? TGT_FMA : 0u) | (t.avx512 ? TGT_AVX512 : 0u);
+    if (t.mem_renaming) c.isa |= TGT_MEM_RENAME;
     c.func_align = (uint8_t)((t.func_align == 32u || t.func_align == 64u) ? t.func_align : 16u);
     c.func_pad   = (uint8_t)cl(t.func_pad, 255u);
     c.loop_align = (uint8_t)((t.loop_align == 1u || t.loop_align == 16u || t.loop_align == 32u || t.loop_align == 64u) ? t.loop_align : 0u);
     c.loop_align_max_pad = (uint8_t)cl(t.loop_align_max_pad, 255u);
+    c.loop_align_max_ops = t.loop_align_max_ops;
+    // Kernel builds ask for their own placement (-falign-loops=1, -fmin-function-alignment=16) and count
+    // every byte of text: no padding beyond the 16-byte function alignment.
+    if (!hosted) { c.func_align = 16; c.func_pad = 0; c.loop_align = 0; }
     c.memcpy_inline_max  = (uint16_t)cl(t.memcpy_inline_max, 4096u);
     c.jtab_max_entries   = (uint16_t)cl(t.jtab_max_entries, 1024u);
     c.jtab_min_cases     = (uint8_t)cl(t.jtab_min_cases, 255u);

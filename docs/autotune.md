@@ -62,6 +62,11 @@ by 0.3% to 1.2% between minima, 3% at compression level 9.
 
 ## 1. Placement
 
+(Since then the knobs of this section have become fields of the target table, and the znver4 target
+aligns functions to 64 and loop heads to 32 by default: [target.md](target.md). The variables still
+work as overrides and mean what they mean here; the measurements below were taken with the old
+default, functions at 16 and loops unaligned.)
+
 New opt-in knobs (default behaviour and object code unchanged): `GPUCC_FUNC_ALIGN=16|32|64`
 aligns function starts and `.text`; `GPUCC_FUNC_PAD=n` starts every function n bytes after an
 aligned address; `GPUCC_LOOP_ALIGN=16|32|64` pads loop heads (targets of backward jumps) with NOPs;

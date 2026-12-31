@@ -110,12 +110,19 @@ enum CompileFlags : uint32_t {
 //   loop_align_max_pad  a loop head that needs more padding than this is left where it is, except
 //                that a loop of at most one cache line which would lie across a line boundary is
 //                still moved ("fit"; needs func_align >= 64)
+//   loop_align_max_ops  padding depends on the byte position, so a function with aligned loops is
+//                lowered by one lane instead of 32: larger functions are not worth that, they are
+//                lowered in parallel as without loop alignment
 enum TgtIsa : uint32_t {
     TGT_BMI1 = 1u << 0, TGT_BMI2 = 1u << 1, TGT_LZCNT = 1u << 2, TGT_POPCNT = 1u << 3,
     TGT_MOVBE = 1u << 4, TGT_AVX2 = 1u << 5, TGT_FMA = 1u << 6, TGT_AVX512 = 1u << 7,
+    // not an instruction set: the core forwards a store to a plain `mov reg, [rbp/rsp + disp]` load of the
+    // same slot at rename (field mem_renaming), so such a load is better left as a mov than folded into
+    // an instruction with a memory operand
+    TGT_MEM_RENAME = 1u << 16,
 };
 struct TargetCfg {
-    uint32_t isa;                 // TgtIsa bits the generated code may use (0 in kernel builds)
+    uint32_t isa;                 // TgtIsa bits: instruction sets the generated code may use (none in kernel builds), core properties
     uint8_t  func_align;
     uint8_t  func_pad;
     uint8_t  loop_align;
@@ -126,6 +133,7 @@ struct TargetCfg {
     uint8_t  jtab_density;        //   most jtab_max_entries table entries
     uint8_t  cmov_max_ops;        // if-conversion: 0 = none, 1 = one-op arms
     uint8_t  pad0;
+    uint32_t loop_align_max_ops;  // functions of more IR ops than this get no loop alignment (0 = no limit)
 };
 // The values every field had before the table existed (also what a zero-filled TuEnv must not be used with).
 __host__ __device__ __forceinline__ TargetCfg target_cfg_baseline() {
