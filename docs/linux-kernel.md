@@ -78,3 +78,120 @@ GPUCC_VM_BOOT_OK
 ```
 
 See [demo/README.md](../demo/README.md) for the side-by-side `gcc` vs. `gpucc` + QEMU race scripts.
+
+---
+
+## gpucc-lab on AMD (RX 7900 XTX, HIP): boot with per-file flags, 2026-12-30
+
+Everything above describes the upstream CUDA build and its own demo configurations. This section is what
+was reproduced with the HIP port, and how to repeat it.
+
+**Result.** Linux 6.12.6 x86_64, reduced configuration (below), 1,932 C files: **1,929 are compiled by gpucc**,
+the kernel boots in QEMU (KVM, 2 CPUs) to an init process that exercises `fork`/`wait4`, `pipe`, `mmap`,
+`uname`, and powers off. Its console log has **the same messages as the gcc-built kernel's**
+(`scripts/kernel/bootdiff.sh`: timestamps, sizes and addresses masked). The three files left to gcc are listed
+with reasons in `scripts/kernel/gcc-only.txt`: `init/version-timestamp.c` (Kbuild recompiles it during every
+link), `kernel/bpf/core.c` (computed goto is refused), `drivers/md/dm.c` (needs a static inline that ignores
+its arguments to be inlined, so that an unused table and its functions disappear).
+
+```text
+[    0.727603] Run /init as init process
+GPUCC_INIT_START
+  ok   getpid == 1
+  ok   uname
+  release 6.12.6
+  ok   mmap 1 MB, touch, munmap
+  ok   pipe
+  ok   fork
+  ok   wait4 exit status 7
+  ok   read from pipe
+GPUCC_VM_BOOT_OK
+[    0.734209] ACPI: PM: Preparing to enter system sleep state S5
+[    0.734984] reboot: Power down
+```
+
+### Reproduce
+
+```bash
+K=<linux-6.12.6 source tree>                      # a private copy: it is built in place
+scripts/kernel/mkconfig.sh $K                     # reduced configuration -> $K/.config
+make -C $K -j8 ARCH=x86_64 CC="gcc -std=gnu11" \
+     KCFLAGS="-Wno-error -Wno-unterminated-string-initialization" bzImage     # gcc reference build
+. ~/.config/gpucc/env.sh                          # GPU environment of this machine
+KREF=$K scripts/kernel/smoke.sh work              # compile with gpucc, link, boot, compare console logs
+```
+
+`smoke.sh` prints `smoke: PASS` and exits 0 when the gpucc kernel boots and its console log matches. The
+first run also boots the all-gcc kernel once to record the reference log (`work/boot-gcc.log`) and copies
+`$K` to `work/linktree` (set `KTREE` to reuse a link tree). After that a run is about 17 s of compiling plus
+15 s of linking and booting on an idle GPU; when other jobs hold the GPU lock each of the 17 compiler
+invocations waits its turn and the whole run takes one to two minutes.
+
+The pieces, usable on their own:
+
+| script | does |
+|---|---|
+| `mkconfig.sh <tree>` | defconfig minus the options listed in the script (reason next to each group) |
+| `kcompile.py --ref <tree> --list <files> --work <dir>` | compiles the files with the flags Kbuild recorded for gcc in `.<name>.o.cmd`; one gpucc run per distinct flag set; per-file `KBUILD_MODNAME` / `KBUILD_BASENAME` / `KBUILD_MODFILE` through a two-line wrapper per file |
+| `ktry.sh <dir> [<use-list>]` | puts the gpucc objects named in the list (default all) over a link tree, gcc objects elsewhere, links `bzImage`, boots it, prints `BOOT_OK` / `BOOT_FAIL` / `LINK_FAIL`; refuses to count a boot if `make` recompiled an overlaid file |
+| `bootdiff.sh <ref log> <log>` | message-level comparison of two console logs |
+| `init.c`, `mkinitrd.sh` | the init program (no libc) and its one-file initramfs |
+
+Bisecting a boot failure or a console difference is `ktry.sh <dir> <list>` with half the files in the list.
+Why per-file flags matter: with one `KBUILD_MODNAME` for every file the kernel registers duplicate module
+parameter names and hits `WARNING`/`BUG` in `kernel/params.c`.
+
+### Time
+
+| | files | wall | notes |
+|---|---|---|---|
+| gcc 16, `make -j32 bzImage`, full rebuild | 1,932 C + asm + link | 46.4 s | 17.6 CPU-minutes; measured while other jobs were running |
+| gpucc, 17 invocations, `--batch-size 100` | 1,929 C | 6.7 s summed compiler wall (6.2 s GPU) | the main group of 1,735 files: 3.9 s |
+| gpucc, same, as run by `kcompile.py` | 1,929 C | 16.8 s | about 0.6 s of process start and device setup per invocation |
+| gpucc, one invocation, one flag set for all files | 1,931 C | 2.2 s (1.8 s GPU) | `--batch-size 600`; wrong `KBUILD_MODNAME`, kernel does not boot cleanly |
+
+The per-file wrappers cost a factor of three: gpucc's shared-header cache ("Multi-PCH") only works for files
+given directly on the command line, and `--batch-size` has to stay low because without it every file's
+headers are tokenised separately. A way to give per-file defines inside one invocation would recover the
+2.2 s figure. GPU memory in use during the build, sampled from `mem_info_vram_used`: 12.7 GB at batch 100,
+14.0 GB at 150, 18.2 GB at 300; batch 600 with wrappers faults. `kcompile.py` defaults to 100.
+
+### Reduced configuration
+
+`mkconfig.sh` is the definition. Two groups of options are off because gpucc cannot do them yet, not to save
+time:
+
+- `X86_5LEVEL`, `RANDOMIZE_BASE`, `AMD_MEM_ENCRYPT`: gpucc addresses globals with absolute `R_X86_64_32S`
+  relocations; the early boot code of these features runs before the kernel is at its link address and needs
+  RIP-relative addressing.
+- `JUMP_LABEL`: the static-branch `asm goto` gets an empty string for `%c0` when the key arrives as
+  `&(&key)->member` through an inlined helper, so `__jump_table` entries have null keys.
+- `UNWINDER_ORC` (frame pointers instead), `CPU_MITIGATIONS`, `X86_KERNEL_IBT`, `STACKPROTECTOR`: need
+  compiler features gpucc does not have (unwind hints checked by objtool, return thunks, `endbr64`, canaries).
+
+`LOG_BUF_SHIFT=16` is a leftover from a per-file data limit that has since been fixed; it was not re-tested
+at the default.
+
+### Compiler defects found on the way (all fixed, each with a reduced test)
+
+| symptom in the kernel | cause | test |
+|---|---|---|
+| NULL dereference in `ata_lookup_timeout_table` | file-scope `(const u8 []){ ... }` used as a pointer initializer gave a null pointer | `tests/hip/correct/compound_literal_array_init.c` |
+| `amd_pstate` warning not printed | kernel-mode known-constant locals: look-ahead for assignments stopped after 4096 tokens | `tests/hip/kernel/known_local_far_assign.c` |
+| "PMU not available due to virtualization" | `GENMASK_ULL(bitfield - 1, 0)`: `__is_constexpr` always true inside `__builtin_choose_expr`; `sizeof(struct { int:(-!!(e)); })` wrong when `e` names a member | `tests/hip/correct/is_constexpr.c` |
+| "Leaving ESR disabled." | designated bit-field members in a struct initializer on the deferred path written as whole words | `tests/hip/correct/bitfield_init_deferred.c` |
+| (silent) netlink policy table one element short | `extern T a[N]; T a[] = {...};` sized from the initializer | `tests/hip/correct/extern_array_then_def.c` |
+
+How they were found: the first by the oops; the next three by `bootdiff.sh` against the gcc kernel and then
+`ktry.sh` with single files; the last by comparing the sizes of all data symbols in the 1,931 object pairs.
+The same comparison still shows 11 objects whose symbol *size* (not storage) omits an initialised flexible
+array member (`init_mm`, `fontdata_8x16`, the `ata_piix` map tables).
+
+### Known gaps in the code gpucc generates for the kernel
+
+- A function that contains any inline assembly is not optimised at all (`opt_regalloc_warp` returns early):
+  in this kernel that is 9,742 functions holding 28% of all instructions (static-key tests, per-CPU accessors,
+  atomics, `WARN`).
+- No inlining with `-mcmodel=kernel`, and switch jump tables are off.
+- The boot check exercises boot, initcalls, the scheduler, fork/exec, pipes and anonymous memory. It does
+  not exercise file systems on a block device, networking, or signal delivery.
