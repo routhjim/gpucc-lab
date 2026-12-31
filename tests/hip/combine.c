@@ -1,7 +1,7 @@
 // Patterns the combiner stage of the dataflow optimizer rewrites (src/gpu_ir_opt2k.cuh, GPUCC_OPT2B
 // bits 8-12): copies between scratch registers, a saved value around a recomputation, loads that
 // become memory operands, immediates stored or compared directly, address arithmetic that goes into
-// the operand. Prints "name checksum" lines;
+// the operand, short conditional arms without a branch. Prints "name checksum" lines;
 // compared with a gcc build. The nasty cases: a store between a load and its use (same address, or
 // overlapping frame bytes), the base register of a load rewritten before the use, byte and word
 // compares at the edges of their ranges in every signedness, flags that stay live across a deleted
@@ -105,6 +105,25 @@ NOINLINE double a_fp(const double *p, const float *f, long i, long j) { return p
 NOINLINE long a_lea(const char *p, long i, long j) { const char *q = p + i * 8 + 16; const char *r = q + j; return (long)(r - p) + *r + q[1]; }
 NOINLINE unsigned a_byte(const unsigned char *p, unsigned i, int k) { return p[i] + p[i + 1] * 3u + p[k + 2] * 5u + p[(i >> 1) + (unsigned)k]; }
 
+// ---- branch-free conditions ----
+NOINLINE int b_count(const int *a, int n, int lo, int hi) { int c = 0; for (int i = 0; i < n; i++) if (a[i] >= lo && a[i] < hi) c++; return c; }
+NOINLINE long b_count2(const long *a, int n, long lo, long hi) { long c = 0; for (int i = 0; i < n; i++) { if (a[i] > lo && a[i] != hi) c += 3; if (a[i] < lo || a[i] == hi) c -= 1; } return c; }
+NOINLINE int b_abs(int x) { return x < 0 ? (int)(0u - (unsigned)x) : x; }
+NOINLINE long b_clamp(long x, long lo, long hi) { if (x < lo) x = lo; if (x > hi) x = hi; return x; }
+NOINLINE long b_sel(long a, long b, long c, long d) { long r = d; if (a < b) r = (long)((UL)c * 3 + (UL)a); if (c == d) r = (long)((UL)r ^ (UL)b) >> 1; return r; }
+NOINLINE unsigned b_sel32(unsigned a, unsigned b, int c) { unsigned r = a; if (c > 5) r = (b << 3) + 7u; if ((int)a < c) r = ~r + b; return r; }
+NOINLINE long b_null(const S *p, long m) { if (p && p->c > m) m = p->c; return m; }                         // the load must stay behind the test
+NOINLINE long b_null2(const long *p, long i, long m) { if (i >= 0 && p[i] > m) m = p[i]; return m; }          // so must this one
+NOINLINE long b_same(const long *p, long i, long m) { if (p[i] > 0 && p[i] < m) m = p[i]; return m; }
+NOINLINE long b_frame(long a, long b, long c) { volatile long v = a; long m = c; if (b > 0 && v < m) m = v; if (a < b && c > 5) m += 100; return m; }
+NOINLINE long b_live(long a, long b, long c) { long t = (long)((UL)a + (UL)b); long r = c; if (a < b) r = t; return (long)((UL)r + (UL)t * 2); }   // the arm's input lives on
+NOINLINE long b_two(long a, long b, long c) { long r = c, q = b; if (a < b) { r = a; q = c; } return (long)((UL)r * 31u + (UL)q); }           // two results: stays a branch
+NOINLINE int b_flag(int a, int b, int c) { int r = c; if (a < b) r = (a < c) + (b < c) * 2; return r; }
+NOINLINE int b_setcc(const int *a, int n, int x) { int c = 0; for (int i = 0; i < n; i++) { c += (a[i] < x); c += (a[i] == x) * 4; } return c; }
+NOINLINE int b_fp(double a, double b, int c) { int r = c; if (a < b) r = c * 3 + 1; if (a != a) r ^= 64; if (b >= a && c > 2) r += 5; return r; }
+NOINLINE long b_minmax(const long *a, int n) { long mn = a[0], mx = a[0]; for (int i = 1; i < n; i++) { if (a[i] < mn) mn = a[i]; if (a[i] > mx) mx = a[i]; } return (long)((UL)mx - (UL)mn); }
+NOINLINE unsigned b_store(unsigned *p, unsigned a, unsigned b) { unsigned r = 1; if (a < b) { *p = a; r = 2; } if (a > 9u && b > 9u) r += 4; return r; }   // an arm with a store
+
 // ---- scalar floating point ----
 NOINLINE double f_dot(const double *a, const double *b, int n) { double s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
 NOINLINE float f_dotf(const float *a, const float *b, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
@@ -168,6 +187,12 @@ int main(void) {
           a_store(al + 32, i0, e2); for (int j = 32; j < 64; j++) MIX(al[j]);
           MIX(a_chain(s, it)); MIX(dbits(a_fp(ad, af, i0, j0))); MIX(a_lea((const char *)buf, i0 % 4, j0)); MIX(a_byte(buf, (unsigned)i0, (int)j0));
           put("addr"); }
+        MIX(b_count(iv, 16, (int)(e0 & 0xFFFF) - 300, (int)(e1 & 0xFFFF))); MIX(b_count2(lv, 16, e0, lv[it & 15])); MIX(b_abs((int)e0)); MIX(b_abs(iv[it & 15])); MIX(b_clamp(e0, e1, e2)); MIX(b_clamp(e2, -5, 5));
+        MIX(b_sel(e0, e1, e2, e3)); MIX(b_sel(e0, e0, e1, e1)); MIX(b_sel32((unsigned)e0, (unsigned)e1, (int)e2)); MIX(b_null((it & 3) ? s : 0, e1)); MIX(b_null(t, t->c - (it & 1)));
+        MIX(b_null2(lv + 8, (it & 1) ? (long)(it & 7) : -1 - (long)((unsigned)it << 20), e0)); MIX(b_same(lv, it & 15, e0)); MIX(b_frame(e0, e1, e2)); MIX(b_live(e0, e1, e2)); MIX(b_two(e0, e1, e2));
+        MIX(b_flag((int)e0, (int)e1, (int)e2)); MIX(b_setcc(iv, 16, iv[it & 15])); MIX(b_fp(dv[it & 15], dw[(it >> 2) & 15] - 60.0, it)); MIX(b_fp(ss[0].d, 1.0, it)); MIX(b_minmax(lv, 16));
+        { unsigned cell = 77; MIX(b_store(&cell, (unsigned)e0, (unsigned)e1)); MIX(cell); }
+        put("branch");
         MIX(dbits(f_dot(dv, dw, 16))); MIX(fbits(f_dotf(fv, fw, 16))); MIX(dbits(f_expr(t, dv[1], dw[2]))); MIX(fbits(f_exprf(t, fv[1], fw[2])));
         MIX(f_cmp(s, dv[3], fv[4])); MIX(f_cmp(t, t->d, t->f)); MIX(f_cmp(&ss[2], dv[5], ss[2].f)); MIX(dbits(f_alias(dv, dv + (it & 1), dw[1]))); MIX(dbits(f_alias(dw, dw, 1.5)));
         MIX(dbits(f_swap(dv[6], dw[7], dv[8]))); MIX(dbits(f_horner(dw, 8, dv[9] / 64.0)));

@@ -10,8 +10,8 @@
 // register dead here". Every rewrite is anchored at an op and, inside a straight run that no jump
 // enters (no branch-target mark strictly inside),
 //   - changes ops at or in front of the anchor, or
-//   - behind the anchor only in ways that make no register live where L has it dead
-//     (o2k_copy lets a reader behind the copy read the copy's destination only where that is live),
+//   - behind the anchor only in one way, which L is told of (o2k_copy lets readers behind the copy
+//     read the copy's destination, whose life may get longer by that),
 // so L stays a superset of the liveness behind the anchor, at every label and at the start of every
 // chunk, which is all the sweep (and the other lanes) read of it. In front of the anchor only its
 // EFLAGS bit is read again, and no rewrite makes EFLAGS live anywhere.
@@ -33,6 +33,11 @@
 //   12 O2K_ADDR  address arithmetic whose only reader is a memory operand (or an `lea`) goes into it:
 //                `add Y,X` / `lea Y,[W + X*s + d]` / `add Y,imm` / `mov Y,W` in front of `[Y + e]`, and
 //                `shl X,k` / `mov X,W` / `add X,imm` in front of `[.. + X*s]`.
+//   13 O2K_IFC   branch-free conditions beyond the one-op arms of pass 9 (o2k_ifc):
+//                `cmp; jcc S; R = ...up to three pure ops...; S:` -> the ops on a scratch register, the
+//                compare behind them, one cmov; and the second half of `if (a && b) R = x`, which pass
+//                9 has left as `jcc S; ...; cmp; cmovcc R,T; S:` -> T is first made equal to R when the
+//                jump would have been taken, the rest runs unconditionally.
 // A load is never moved across a store, a call or an op this file does not know, except a frame
 // load ([rbp + d], no index) across frame stores that do not overlap it. A load through a pointer
 // keeps its width (it may be a device register).
@@ -43,7 +48,11 @@
 #define O2K_MEM  (1u << 10)
 #define O2K_IMM  (1u << 11)
 #define O2K_ADDR (1u << 12)
-#define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR)
+#define O2K_IFC  (1u << 13)
+#define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC)
+// Longest arm (in ops) that o2k_ifc runs unconditionally. (The target description's cmov threshold
+// belongs here once the optimizer can see that table.)
+#define O2K_IFC_MAX 4u
 
 __host__ __device__ __forceinline__ uint32_t o2k_bit(bool xm, uint8_t r) { return xm ? o2_x(r) : O2_G(r); }
 
@@ -99,7 +108,7 @@ __host__ __device__ __forceinline__ bool o2k_zx32_def(const IrOp& q) {
 // ---- O2K_COPY: op i is `mov B,A` (MOV_RR64, MOV_RR32 or MOVAPS_XX) ----
 // Runs twice: with apply == false it only decides, with apply == true it repeats the same walk and
 // writes (no list of ops to keep in between). Returns whether the rewrite is possible / was done.
-__host__ __device__ inline bool o2k_copy(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
+__host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
                                          uint32_t i, bool apply) {
     const IrOp o = ops[i];
     const bool xm = (o.op == IR_MOVAPS_XX), z32 = (o.op == IR_MOV_RR32);
@@ -111,7 +120,7 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, const uint32_t* L, uint32_t 
     // -- behind the copy: A must be dead, at the latest once its readers read B --
     {
         bool dead = false, b_gone = false;
-        uint32_t k = i + 1u;
+        uint32_t k = i + 1u, lastu = i;
         for (; k < c_e && k < i + 20u; k++) {
             if (!(L[k] & bA)) { dead = true; break; }
             const IrOp q = ops[k];
@@ -121,15 +130,18 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, const uint32_t* L, uint32_t 
             if (dq.prop & O2P_BAIL) return false;
             if (dq.use & bA) {
                 IrOp t;
-                // (B must be live here already - the copy has a reader at or behind this op: the sweep goes
-                //  on trusting L behind the anchor, so no register may become live where L has it dead)
-                if (b_gone || !(L[k] & bB) || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
+                if (b_gone || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
                 if (apply) ops[k] = t;
+                lastu = k;
             } else if (dq.def & bB) b_gone = true;
             if (dq.prop & O2P_BRANCH) { const uint32_t t = (uint32_t)q.imm; if (t >= n || (L[t] & bA)) return false; }
             if (dq.prop & O2P_STOP) { dead = true; break; }
         }
         if (!dead && !(k == c_e && k < n && !(L[k] & bA))) return false;
+        // B now lives from the copy to the last reader that was renamed, possibly further than L knows:
+        // the sweep goes on trusting L behind this op, so L learns it. (These are ops of this chunk in
+        // a straight run, none of them a label or the chunk's first op: no other lane reads the words.)
+        if (apply) for (uint32_t x = i + 1u; x <= lastu; x++) L[x] |= bB;
     }
     // -- in front of the copy: the chain that computes A --
     bool busy = false, zchk = !z32, uses = false;
@@ -590,10 +602,199 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
     return false;
 }
 
+// A compare: writes EFLAGS and nothing else, reads registers and possibly memory.
+__host__ __device__ __forceinline__ bool o2k_is_cmp(uint8_t op) {
+    switch (op) {
+        case IR_CMP_RR64: case IR_CMP_RR32: case IR_CMP_RI64: case IR_CMP_RI32: case IR_TEST_RR64: case IR_TEST_RR32:
+        case IR_UCOMISD: case IR_UCOMISS:
+        case IR_CMP_RM64: case IR_CMP_RM32: case IR_TEST_RM64: case IR_TEST_RM32: case IR_CMP_MR64: case IR_CMP_MR32:
+        case IR_UCOMISD_XM: case IR_UCOMISS_XM:
+        case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
+            return true;
+        default: return false;
+    }
+}
+// The address and width (bytes) op q reads from memory, as (base, index aux, displacement); false: reads none
+// this file knows about.
+__host__ __device__ __forceinline__ bool o2k_mem_read(const IrOp& q, uint8_t& base, uint32_t& ix, int32_t& disp, int32_t& w) {
+    switch (q.op) {
+        case IR_MOV_RM64: case IR_MOVSD_XM: case IR_ADD_RM64: case IR_OR_RM64: case IR_AND_RM64: case IR_SUB_RM64: case IR_XOR_RM64:
+        case IR_CMP_RM64: case IR_TEST_RM64: case IR_IMUL_RM64: case IR_CMP_MR64: case IR_CMP_MI64:
+        case IR_ADDSD_XM: case IR_MULSD_XM: case IR_SUBSD_XM: case IR_DIVSD_XM: case IR_UCOMISD_XM:
+            w = 8; break;
+        case IR_MOV_RM32: case IR_MOVSXD_RM: case IR_MOVSS_XM: case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32:
+        case IR_XOR_RM32: case IR_CMP_RM32: case IR_TEST_RM32: case IR_IMUL_RM32: case IR_CMP_MR32: case IR_CMP_MI32: case IR_TEST_MI32:
+        case IR_ADDSS_XM: case IR_MULSS_XM: case IR_SUBSS_XM: case IR_DIVSS_XM: case IR_UCOMISS_XM:
+            w = 4; break;
+        case IR_MOVSX_RM16: case IR_MOVZX_RM16: case IR_CMP_MI16: w = 2; break;
+        case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_CMP_MI8: case IR_TEST_MI8: w = 1; break;
+        default: return false;
+    }
+    if (q.flags & 0x30u) return false;
+    base = q.r2; ix = ir_has_idx(q) ? q.aux : 0u; disp = (int32_t)(uint32_t)q.imm;
+    return true;
+}
+// Op q (a memory read that the caller wants to run unconditionally at `at`) cannot fault there: an op
+// in the straight run in front of `at` reads the same address at least as wide, with no write to
+// the address registers in between. (A frame load needs no such witness: the caller knows.)
+__host__ __device__ inline bool o2k_read_before(const IrOp* ops, uint32_t c_s, uint32_t at, const IrOp& q) {
+    uint8_t b = 0, b2 = 0; uint32_t ix = 0, ix2 = 0; int32_t d = 0, d2 = 0, w = 0, w2 = 0;
+    if (!o2k_mem_read(q, b, ix, d, w)) return false;
+    const uint32_t am = O2_G(b) | (ix ? O2_G((uint8_t)(ix & 15u)) : 0u);
+    uint32_t k = at;
+    for (int steps = 0; k > c_s && steps < 8; steps++) {
+        if (ops[k].flags & 1u) return false;
+        k--;
+        const IrOp p = ops[k];
+        if (p.op == IR_NOP || p.op == IR_FRAME_KILL) continue;
+        if (p.op == IR_CLABEL) return false;
+        const O2Du dp = o2_du(p);
+        if (dp.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL)) return false;
+        if (o2k_mem_read(p, b2, ix2, d2, w2) && b2 == b && ix2 == ix && d2 == d && w2 >= w) return true;
+        if (dp.def & am) return false;
+    }
+    return false;
+}
+
+// ---- O2K_IFC at op i, a conditional jump forward over a short arm ----
+// Returns the index of the last op of the rewritten region, or 0 when nothing was done.
+__host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i) {
+    const IrOp jc = ops[i];
+    if (jc.r1 > 15u || (jc.flags & 0x70u)) return 0u;   // (0x40: measured to go one way nearly always)
+    const uint32_t tA = (uint32_t)jc.imm;
+    if (tA <= i + 1u || tA > c_e || tA >= n || tA - i > 14u) return 0u;
+    const uint32_t lt = L[tA];
+    // the arm
+    uint32_t ai[O2K_IFC_MAX + 1u]; uint32_t k = 0u, nslots = 0u;
+    uint32_t defs = 0u, uses = 0u;
+    bool fl_def = false, fl_use_last = false;
+    for (uint32_t x = i + 1u; x < tA; x++) {
+        const IrOp q = ops[x];
+        if ((q.flags & 1u) || q.op == IR_CLABEL) return 0u;
+        if (q.op == IR_FRAME_KILL) continue;
+        nslots++;
+        if (q.op == IR_NOP) continue;
+        if (k > O2K_IFC_MAX || (q.flags & 0x30u)) return 0u;
+        const O2Du dq = o2_du(q);
+        if (dq.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL | O2P_STACK | O2P_MAYFLAGS)) return 0u;
+        fl_use_last = (dq.use & O2_FLAGS) != 0u;
+        if (fl_use_last && !fl_def) return 0u;           // reads the flags the jump reads
+        if (dq.def & O2_FLAGS) fl_def = true;
+        defs |= dq.def; uses |= dq.use;
+        ai[k++] = x;
+    }
+    if (k == 0u || k > O2K_IFC_MAX) return 0u;
+    if (defs & O2_XMM_ALL & lt) return 0u;
+    if (lt & O2_FLAGS) return 0u;                         // (the flags behind the arm differ by path)
+    const IrOp last = ops[ai[k - 1u]];
+    IrOp nw[O2K_IFC_MAX + 3u]; uint32_t m = 0u;
+    uint32_t first = i;                                   // first slot of the region
+    // ---- the second half of an `&&`: the arm ends in a cmov on a compare of its own ----
+    if (last.op == IR_CMOV64 && fl_use_last && k >= 2u) {
+        const uint8_t R = last.r1, T = last.r2;
+        if (R >= 16u || T >= 16u || R == T || R == RSP || R == RBP || T == RSP || T == RBP) return 0u;
+        if ((defs & 0xFFFFu & ~O2_G(R) & lt) != 0u) return 0u;   // everything but R dies with the arm
+        // the ops in front of the cmov: at most one writes T, flag-neutral and movable to the front; none writes R
+        uint32_t bt = 0xFFFFFFFFu, before = 0u;
+        for (uint32_t a = 0; a + 1u < k; a++) {
+            const IrOp q = ops[ai[a]];
+            const O2Du dq = o2_du(q);
+            if (dq.def & O2_G(R)) return 0u;
+            if (dq.use & O2_FLAGS) return 0u;
+            if (dq.def & O2_G(T)) {
+                if (bt != 0xFFFFFFFFu || dq.def != O2_G(T) || !(dq.prop & O2P_PURE) || (dq.use & (before | O2_G(T)))) return 0u;
+                bt = a;
+            } else {
+                if (bt != 0xFFFFFFFFu && (dq.use & O2_G(T))) return 0u;
+                if (bt == 0xFFFFFFFFu && (dq.use & O2_G(T))) { /* reads the old T: fine, T is only rewritten behind it if bt comes later */ }
+                // must be safe to run when the jump would have skipped it
+                if (!(dq.prop & O2P_PURE) && !(o2k_is_cmp(q.op) || q.op == IR_MOV_RM64 || q.op == IR_MOV_RM32 || q.op == IR_MOVSXD_RM ||
+                                               q.op == IR_MOVZX_RM8 || q.op == IR_MOVSX_RM8 || q.op == IR_MOVZX_RM16 || q.op == IR_MOVSX_RM16)) return 0u;
+                if (!(dq.prop & O2P_PURE)) {
+                    uint8_t b = 0; uint32_t ix = 0; int32_t d = 0, w = 0;
+                    const bool rd = o2k_mem_read(q, b, ix, d, w);
+                    if (rd && !o2k_read_before(ops, c_s, i, q)) return 0u;
+                    if (!rd && !o2k_is_cmp(q.op)) return 0u;
+                    if (rd && (before & (O2_G(b) | (ix ? O2_G((uint8_t)(ix & 15u)) : 0u)))) return 0u;   // (its address is made in the arm)
+                }
+            }
+            before |= dq.def;
+        }
+        // an op in front of bt that reads T reads the value T had before the arm: it must stay in front of nothing
+        if (bt != 0xFFFFFFFFu) for (uint32_t a = 0; a < bt; a++) if (o2_du(ops[ai[a]]).use & O2_G(T)) return 0u;
+        uint8_t T2 = T;
+        if (bt == 0xFFFFFFFFu) {
+            // T is made in front of the jump and may be wanted afterwards: a scratch register takes its part
+            if (nslots < k + 1u) return 0u;                  // (one op more than the jump and the arm had: needs a dead slot)
+            const uint8_t cand[9] = {R11, R10, R9, R8, RDI, RSI, RDX, RCX, RAX};
+            T2 = 0xFFu;
+            for (int c = 0; c < 9; c++) if (!((lt | defs | uses | O2_G(R) | O2_G(T)) & O2_G(cand[c]))) { T2 = cand[c]; break; }
+            if (T2 == 0xFFu) return 0u;
+            nw[m++] = IrOp{IR_MOV_RR64, T2, T, 0, 0u, 0ull};
+        } else {
+            nw[m++] = ops[ai[bt]];
+        }
+        nw[m++] = IrOp{IR_CMOV64, T2, R, 0, 0u, (uint64_t)jc.r1};
+        for (uint32_t a = 0; a + 1u < k; a++) if (a != bt) nw[m++] = ops[ai[a]];
+        nw[m++] = IrOp{IR_CMOV64, R, T2, 0, 0u, last.imm};
+    } else {
+        // ---- `cmp; jcc S; R = <pure ops>; S:` ----
+        if (k > O2K_IFC_MAX - 1u || (jc.flags & 1u)) return 0u;
+        uint32_t ci = i; bool okc = false;
+        while (ci > c_s) {
+            ci--;
+            if (ops[ci].op == IR_NOP || ops[ci].op == IR_FRAME_KILL) { if (ops[ci].flags & 1u) break; continue; }
+            okc = o2k_is_cmp(ops[ci].op) && !(ops[ci].flags & 0x30u);
+            break;
+        }
+        if (!okc) return 0u;
+        const IrOp cmp = ops[ci];
+        const O2Du dc = o2_du(cmp);
+        const uint32_t live = defs & 0xFFFFu & lt;
+        if (live == 0u || (live & (live - 1u)) != 0u) return 0u;   // exactly one result
+        uint8_t R = 0; while (!((live >> R) & 1u)) R++;
+        if (R == RSP || R == RBP) return 0u;
+        if (dc.use & defs) return 0u;                     // the compare moves behind the arm
+        const uint8_t cand[9] = {R11, R10, R9, R8, RDI, RSI, RDX, RCX, RAX};
+        uint8_t T = 0xFFu;
+        for (int c = 0; c < 9; c++) if (!((lt | defs | uses | dc.use) & O2_G(cand[c]))) { T = cand[c]; break; }
+        if (T == 0xFFu) return 0u;
+        bool started = false;
+        for (uint32_t a = 0; a < k; a++) {
+            const IrOp q = ops[ai[a]];
+            const O2Du dq = o2_du(q);
+            if (!(dq.prop & O2P_PURE)) return 0u;
+            IrOp t = q;
+            if ((dq.use | dq.def) & O2_G(R)) {
+                if (!started && ((dq.use & O2_G(R)) || !(dq.def & O2_G(R)))) return 0u;   // R's old value is read
+                started = true;
+                if (!o2k_ren(q, dq, R, T, false, t)) return 0u;
+            }
+            nw[m++] = t;
+        }
+        if (!started) return 0u;
+        nw[m++] = cmp;
+        nw[m++] = IrOp{IR_CMOV64, R, T, 0, 0u, (uint64_t)(jc.r1 ^ 1u)};
+        first = ci;
+    }
+    // write the new ops into the slots of the region, in order; what is left over becomes NOP
+    // (the jump's slot, the arm's slots without the frame markers, and for the first form the
+    //  compare's slot: one more than the jump and the arm together, which is what both forms need
+    //  at most - the scratch copy of the second form was checked above)
+    uint32_t w = 0u;
+    for (uint32_t x = first; x < tA; x++) {
+        const uint8_t keep = (uint8_t)(ops[x].flags & ((x == first) ? 0xC9u : 0x09u));
+        if (ops[x].op == IR_FRAME_KILL) continue;
+        if (w < m) { IrOp q = nw[w++]; q.flags = (uint8_t)((q.flags & 0x30u) | keep); ops[x] = q; }
+        else { ops[x].op = IR_NOP; }
+    }
+    return tA - 1u;
+}
+
 // One chunk, forward. L = live-in sets, or supersets of them (see the head of this file for why they
 // stay usable). Not inlined: one call per function, and the kernel that hosts opt2_run is compiled
 // faster and no worse without this body in it.
-__host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
+__host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
                                               uint32_t passes2) {
     uint32_t nchg = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
@@ -628,6 +829,15 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, cons
         }
         if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2)) nchg++;
+    }
+    // Short arms without a branch, once the arms have their final shape. (It reads L only at the
+    // jump's target, a label, where the sweep above has left it a superset of the liveness.)
+    if (passes2 & O2K_IFC) {
+        for (uint32_t i = c_s; i < c_e; i++) {
+            if (ops[i].op != IR_JCC) continue;
+            const uint32_t e = o2k_ifc(ops, L, n, c_s, c_e, i);
+            if (e) { nchg++; i = e; }
+        }
     }
     return nchg;
 }

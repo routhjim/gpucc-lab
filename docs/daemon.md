@@ -117,5 +117,6 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 11 | `0x800` | combiner: a constant that is only stored is stored as an immediate (`mov [m],imm`) |
 
 | 12 | `0x1000` | combiner: address arithmetic that only one memory operand (or `lea`) reads goes into that operand (`add`, `lea`, `shl` of the index, copies) |
+| 13 | `0x2000` | combiner: branch-free conditions beyond the one-op arms of pass 9: `if (c) r = <up to three pure ops>` computes on a scratch register and ends in one cmov; the second half of `if (a && b) r = x` runs unconditionally (arms of at most four ops; this constant should become the target description's cmov threshold) |
 
-Bits 8-12 are the combiner stage (`src/gpu_ir_opt2k.cuh`), which runs once behind the loop stage.
+Bits 8-13 are the combiner stage (`src/gpu_ir_opt2k.cuh`), which runs once behind the loop stage.
