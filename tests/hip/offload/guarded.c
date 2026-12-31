@@ -1,8 +1,8 @@
 /* Loop nests that have the shape of a matrix multiply, are big enough for the GPU with the default
- * threshold, and still must run on the CPU: the element type is wrong, the arrays are rows of
+ * threshold, and still must run on the CPU: the element types differ, the arrays are rows of
  * pointers, the arrays overlap, a counter or bound has a type the rewrite does not accept, the
- * row stride is shorter than the row. The run-time library must never report "ran on the GPU" for
- * this program, and the output is bit-identical to gcc's. */
+ * row stride is shorter than the row. The run-time library must report "ran on the GPU" only for
+ * the first two (integers, which are fine), and the output is bit-identical to gcc's. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

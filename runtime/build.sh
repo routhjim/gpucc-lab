@@ -1,15 +1,38 @@
 #!/bin/bash
-# Build the -fgpu-offload run-time library: libgpucc_offload.so and libgpucc_offload.a.
+# Build the GPU offload run-time library: libgpucc_offload.o (what gpucc links into programs that
+# have a candidate loop nest) and libgpucc_offload.so (the same for other link lines). No archive: the
+# programs' weak definitions would keep the linker from taking anything out of it.
 #   runtime/build.sh [output directory]     (default: build-hip, next to the gpucc binary)
-# ROCM (optional): root of a ROCm SDK. Its lib/ directory becomes the first place the library looks
-# for libamdhip64.so and librocblas.so at run time; without it the dynamic loader's search path is
-# used. GPUCC_OFFLOAD_ROCM_LIB overrides both when a program runs. No ROCm file is needed to build.
+# ROCM (optional): root of a ROCm SDK. Its compiler builds the library's kernels for the
+# architectures in GPU_ARCH (default gfx1100; without ROCM the library has no kernels and exact
+# offload is off), and its lib/ directory becomes the first place the library looks for
+# libamdhip64.so and librocblas.so at run time; without it the dynamic loader's search path is used.
+# GPUCC_OFFLOAD_ROCM_LIB overrides both when a program runs.
+# TOOLCHAIN (optional): as for build-hip.sh.
 set -e
 cd "$(dirname "$0")/.."
 B=${1:-${BUILD:-build-hip}}; mkdir -p "$B"
-DEF=; [ -n "$ROCM" ] && DEF="-DGPUCC_ROCM_LIBDIR=\"$ROCM/lib\""
 CC=${HOSTCC:-gcc}
+DEF=; [ -n "$ROCM" ] && DEF="-DGPUCC_ROCM_LIBDIR=\"$ROCM/lib\""
+CO="$B/gpucc_offload_kernels.co"; rm -f "$CO"
+if [ -n "$ROCM" ] && [ -x "$ROCM/lib/llvm/bin/clang++" ]; then
+  LLVM="$ROCM/lib/llvm/bin"
+  F="--rocm-path=$ROCM --rocm-device-lib-path=$ROCM/lib/llvm/amdgcn/bitcode"
+  if [ -n "$TOOLCHAIN" ]; then
+    F="$F --gcc-install-dir=$(ls -d $TOOLCHAIN/lib/gcc/x86_64-conda-linux-gnu/* | tail -1) --sysroot=$TOOLCHAIN/x86_64-conda-linux-gnu/sysroot"
+  fi
+  A=; for a in ${GPU_ARCH:-gfx1100}; do A="$A --offload-arch=$a"; done
+  # no fused multiply-add and no other licence with floating point: the results must be the source
+  # loop's. The register allocator: as in build-hip.sh.
+  $LLVM/clang++ -x hip --cuda-device-only --gpu-bundle-output $A $F -isystem $ROCM/include -std=c++17 -O3 \
+    -ffp-contract=off -fno-fast-math -mllvm -sgpr-regalloc=basic -c runtime/gpucc_offload_kernels.hip -o "$CO"
+fi
+[ -f "$CO" ] || : > "$CO"
 $CC -O2 -Wall -fPIC $DEF -c runtime/gpucc_offload.c -o "$B/gpucc_offload.o"
-$CC -shared "$B/gpucc_offload.o" -o "$B/libgpucc_offload.so" -ldl -lpthread
-rm -f "$B/libgpucc_offload.a"; ar rcs "$B/libgpucc_offload.a" "$B/gpucc_offload.o"
-echo "built $B/libgpucc_offload.so $B/libgpucc_offload.a"
+printf '%s\n' '.section .rodata.gpucc_mm_co,"a",@progbits' '.balign 4096' '.globl gpucc_mm_co' '.hidden gpucc_mm_co' 'gpucc_mm_co:' \
+  ".incbin \"$CO\"" '.globl gpucc_mm_co_end' '.hidden gpucc_mm_co_end' 'gpucc_mm_co_end:' '.byte 0' '.section .note.GNU-stack,"",@progbits' \
+  | $CC -x assembler -c - -o "$B/gpucc_offload_co.o"
+$CC -r -nostdlib "$B/gpucc_offload.o" "$B/gpucc_offload_co.o" -o "$B/libgpucc_offload.o"
+$CC -shared "$B/libgpucc_offload.o" -o "$B/libgpucc_offload.so" -ldl -lpthread
+rm -f "$B/libgpucc_offload.a"
+echo "built $B/libgpucc_offload.o .so ($([ -s "$CO" ] && echo "kernels: ${GPU_ARCH:-gfx1100}" || echo "no kernels: ROCM not set"))"

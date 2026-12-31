@@ -8,21 +8,29 @@
 #include "gpu_kernel_rewrite.hpp"
 #include <algorithm>
 
-static int g_offload_mode = 0;
+static int g_offload_mode = 0;   // 1: rewrite, 2: also report, 4: sums may be reordered (-ffast-math)
 void gpu_frontend_set_offload(int mode) { g_offload_mode = mode; }
 
 // -fgpu-offload: bring the preprocessed text to the host, wrap the matrix-multiply loop nests found
 // in it (gpu_offload_rewrite.hpp), and send it back for the lexer. Nothing is touched when no
 // translation unit has such a nest.
+// The host copy is left in g_pp_host for the vectoriser, which reads the same text next.
+static std::vector<char> g_pp_host;
+static std::vector<TuDesc> g_pp_tus;
+static bool g_pp_host_valid = false;
 static void offload_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
     if (ts.src_size == 0 || num_tus == 0) return;
-    std::vector<char> h(ts.src_size);
-    std::vector<TuDesc> tus(num_tus);
+    std::vector<char>& h = g_pp_host;
+    std::vector<TuDesc>& tus = g_pp_tus;
+    h.resize(ts.src_size);
+    tus.resize(num_tus);
     CUDA_CHECK(cudaMemcpy(h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
     std::vector<uint32_t> order(num_tus);
     for (uint32_t i = 0; i < num_tus; i++) order[i] = i;
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return tus[a].pp_off < tus[b].pp_off; });
+    gpucc_offload::Options oo;
+    oo.relaxed = (g_offload_mode & 4) != 0;
     std::string out, piece;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {
@@ -31,14 +39,14 @@ static void offload_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_t
         out.append(h.data() + at, t.pp_off - at);
         std::string_view src(h.data() + t.pp_off, t.pp_len);
         std::vector<std::string> rep;
-        int n = (t.error_code == 0 && t.pp_len > 0) ? gpucc_offload::rewrite(src, piece, g_offload_mode >= 2 ? &rep : nullptr) : 0;
+        int n = (t.error_code == 0 && t.pp_len > 0) ? gpucc_offload::rewrite(src, piece, (g_offload_mode & 2) ? &rep : nullptr, oo) : 0;
         for (auto& r : rep) fprintf(stderr, "gpucc: gpu-offload: input %u: %s\n", t.tu_id, r.c_str());
         at = t.pp_off + t.pp_len;
         t.pp_off = (uint32_t)out.size();
         if (n > 0) { out += piece; changed++; } else out.append(src);
         t.pp_len = (uint32_t)out.size() - t.pp_off;
     }
-    if (!changed) return;
+    if (!changed) { g_pp_host_valid = true; return; }
     out.append(h.data() + at, ts.src_size - at);
     if (out.size() + 64u > ts.src_cap) {
         if (ts.d_src) cudaFree(ts.d_src);
@@ -106,10 +114,15 @@ void gpu_frontend_set_vectorize(int mode) { g_vectorize_mode = mode; }
 // Nothing is touched when no loop was recognised.
 static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
     if (ts.src_size == 0 || num_tus == 0) return;
-    std::vector<char> h(ts.src_size);
-    std::vector<TuDesc> tus(num_tus);
-    CUDA_CHECK(cudaMemcpy(h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    std::vector<char> h;
+    std::vector<TuDesc> tus;
+    if (g_pp_host_valid) { h.swap(g_pp_host); tus.swap(g_pp_tus); }
+    else {
+        h.resize(ts.src_size);
+        tus.resize(num_tus);
+        CUDA_CHECK(cudaMemcpy(h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    }
     std::vector<uint32_t> order(num_tus);
     for (uint32_t i = 0; i < num_tus; i++) order[i] = i;
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return tus[a].pp_off < tus[b].pp_off; });
@@ -157,6 +170,7 @@ void gpu_run_frontend(
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
     if (g_gk_mode) kernel_rewrite_pp(ts, d_tus, num_tus);
+    g_pp_host_valid = false;
     if (g_offload_mode) offload_rewrite_pp(ts, d_tus, num_tus);
     if (g_vectorize_mode & 1) vectorize_rewrite_pp(ts, d_tus, num_tus);   // loop vectoriser
     prof.total_pp_bytes = ts.src_size;

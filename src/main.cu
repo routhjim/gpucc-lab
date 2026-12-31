@@ -89,10 +89,13 @@ struct CliOpts {
     std::string builtin_inc = resolve_builtin_inc();
     GpuArchMode arch = ARCH_D_IR_PIPELINE;
     uint32_t batch_size = 96;
-    // -fgpu-offload: matrix-multiply loop nests try the GPU run-time library first. A host-side source
+    // GPU offload: matrix-multiply loop nests try the GPU run-time library first. A host-side source
     // rewrite in the front end (docs/gpu-offload.md); the back end never hears of it, so this is not
-    // one of the compile_flags bits.
-    bool gpu_offload = false;
+    // one of the compile_flags bits. On by default for hosted builds (offload_on); -fno-gpu-offload or
+    // GPUCC_GPU_OFFLOAD=0 turn it off, -fgpu-offload turns it on at -O0 too.
+    int gpu_offload = getenv("GPUCC_GPU_OFFLOAD") ? (getenv("GPUCC_GPU_OFFLOAD")[0] == '0' ? 0 : 1) : -1;   // -1: not given
+    bool freestanding = false;     // -ffreestanding, -nostdlib, -nodefaultlibs
+    bool opt_level0 = false;       // -O0
     bool offload_report = false;   // -fgpu-offload-report
     // -fgpu-kernels=<sidecar>: nests with a verified GPU kernel try it first (docs/llm-gpu-kernels.md).
     // Implies -fgpu-offload for the link step. -fgpu-kernels-keys lists every function with the hash
@@ -174,7 +177,22 @@ static inline void make_obj_names(
     }
 }
 
-// Where libgpucc_offload.so/.a live: GPUCC_OFFLOAD_LIBDIR, else the directory of this executable.
+// Kernel mode and freestanding code never offload, whatever the flags say.
+static bool offload_on(const CliOpts& opt) {
+    if (opt.freestanding || !cf_vectorize(opt.compile_flags)) return false;
+    return opt.gpu_offload < 0 ? !opt.opt_level0 : opt.gpu_offload != 0;
+}
+// Does an object or archive on the link line contain a nest that can use the GPU? Such objects define
+// the weak symbol gpucc_rt_mm_p (gpu_offload_rewrite.hpp); a look for the name is enough, since the
+// answer only decides whether the run-time library is linked in.
+static bool has_offload_nest(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    const std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return memmem(data.data(), data.size(), "gpucc_rt_mm_p", 14) != nullptr;
+}
+
+// Where libgpucc_offload.o/.so/.a live: GPUCC_OFFLOAD_LIBDIR, else the directory of this executable.
 static std::string offload_lib_dir() {
     if (const char* e = getenv("GPUCC_OFFLOAD_LIBDIR")) if (e[0]) return e;
     char exe[4096];
@@ -198,10 +216,10 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
-        "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
-        "                         -fgpu-offload-report also lists the nests found\n"
-        "  -fgpu-kernels=<file>   Loop nests with a verified GPU kernel in this sidecar try it at run time\n"
-        "                         (docs/llm-gpu-kernels.md); implies the -fgpu-offload link step\n"
+        "  -fno-gpu-offload       Do not let matrix-multiply loop nests use the GPU at run time (docs/gpu-offload.md;\n"
+        "                         on by default except at -O0 and in kernel mode; -fgpu-offload-report lists the nests)\n"
+        "  -fgpu-kernels=<file>   Loop nests listed in the sidecar try their verified GPU kernel first\n"
+        "                         (docs/llm-gpu-kernels.md); links the offload run-time library\n"
         "  -fno-vectorize         No AVX2 versions of simple array loops (on by default; docs/vectorize.md);\n"
         "                         -fvectorize-report lists them, -fvectorize-fp-reassoc also reorders FP sums\n"
         "  -fllm-rewrite[=<dir>]  Apply the saved, verified source rewrites of <source>.gpucc-hints; contacts\n"
@@ -314,9 +332,11 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
-        else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
-        else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
-        else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
+        else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
+        else if (a == "-ffreestanding" || a == "-nostdlib" || a == "-nodefaultlibs") { opt.freestanding = true; }
+        else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
+        else if (a == "-fgpu-offload-report") { opt.gpu_offload = 1; opt.offload_report = true; }
+        else if (a == "-fno-gpu-offload") { opt.gpu_offload = 0; }
         else if (a == "-fno-strict-aliasing") { opt.strict_aliasing = false; }
         else if (a == "-fstrict-aliasing") { opt.strict_aliasing = true; }
         else if (a.rfind("-fgpu-kernels=", 0) == 0) { opt.gpu_kernel_files.push_back(a.substr(14)); }
@@ -1050,7 +1070,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             if (ph.instrument || !ph.use_file.empty())
                 for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
         }
-        gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
+        gpu_frontend_set_offload(offload_on(opt) ? 1 | (opt.offload_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) : 0);
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         gpucc_fx_strict(opt.strict_aliasing);
         {
@@ -1669,14 +1689,24 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);
-        if (opt.gpu_offload || !opt.gpu_kernel_files.empty()) {
-            // The run-time library the rewritten loop nests call (runtime/build.sh puts it next to gpucc).
-            std::string dir = offload_lib_dir();
-            args.push_back("-L" + dir);
-            args.push_back("-lgpucc_offload");
-            args.push_back("-Wl,-rpath," + dir);
-            args.push_back("-ldl");
-            args.push_back("-lpthread");
+        {   // The run-time library goes in only when some object can use it. It is linked statically: the
+            // program needs no file of gpucc's to start. Shared objects and static programs do without
+            // (a static program cannot load the GPU libraries); their nests run their own loops, or use
+            // the library of the program that loads them.
+            bool stat = false, shared = false, want = !opt.gpu_kernel_files.empty();
+            for (const auto& lf : opt.link_flags) { stat |= lf == "-static"; shared |= lf == "-shared"; }
+            if (!want && offload_on(opt) && !stat && !shared) {
+                for (const auto& o : objs) want = want || has_offload_nest(o);
+                for (const auto& li : opt.link_inputs) want = want || (!has_suffix(li, ".so") && has_offload_nest(li));
+            }
+            const std::string lib = offload_lib_dir() + "/libgpucc_offload.o";
+            if (want && ::access(lib.c_str(), R_OK) == 0) {
+                args.push_back(lib);
+                args.push_back("-ldl");
+                args.push_back("-lpthread");
+            } else if (want && opt.gpu_offload == 1) {
+                fprintf(stderr, "gpucc: warning: -fgpu-offload: %s not found (runtime/build.sh makes it); the program will not use the GPU\n", lib.c_str());
+            }
         }
 
         std::vector<char*> argv_c;

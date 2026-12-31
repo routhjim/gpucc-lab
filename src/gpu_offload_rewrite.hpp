@@ -1,5 +1,6 @@
-// -fgpu-offload: find matrix-multiply loop nests in preprocessed C text and wrap each one in a
-// run-time test that hands the multiply to the GPU run-time library (runtime/gpucc_offload.c).
+// GPU offload (on by default for hosted builds): find matrix-multiply loop nests in preprocessed C
+// text and wrap each one in a run-time test that hands the multiply to the GPU run-time library
+// (runtime/gpucc_offload.c).
 //
 // This is plain host C++ with no GPU or gpucc dependency: text in, text out. The front end calls it
 // between the preprocessor and the lexer (src/frontend.cu), and tests/hip/offload/ builds it into a
@@ -11,23 +12,34 @@
 //
 // becomes
 //
-//     { if (<types are right> && <big enough> && gpucc_rt_gemm(...) == 0) { i = (n); j = (m); k = (p); }
+//     { if (<types are right> && <big enough> && gpucc_rt_mm_p(...) == 0) { i = (n); j = (m); k = (p); }
 //       else <the nest, untouched> }
+//
+// The result must be the loop's bit for bit, so the recogniser keeps track of where the scalars stand
+// in the product (floating-point multiplication does not associate) and passes that on; a grouping
+// the kernels cannot reproduce is only accepted with Options::relaxed (-ffast-math).
 //
 // The recogniser only looks at the shape of the nest. Everything that needs types (element type,
 // "is this really a two-dimensional array", row length, integer bounds) is written into the test as
 // _Generic / sizeof expressions on the program's own variables, so the compiler proper decides it,
 // and a nest whose types are wrong keeps running its own loop. The overlap, size and "is there a
-// GPU" checks are made by gpucc_rt_gemm at run time. docs/gpu-offload.md lists the accepted forms.
+// GPU" checks are made by the library at run time. The test goes through a function pointer and a
+// limit of which every object carries weak definitions (null, LONG_MAX): an object links and runs
+// without the library, and the library's own definitions replace them when it is linked in.
+// docs/gpu-offload.md lists the accepted forms.
 #pragma once
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
+#include "../runtime/gpucc_offload_mm.h"
 
 namespace gpucc_offload {
+
+struct Options { bool relaxed = false; };          // relaxed: sums and products may be reordered
 
 struct Tok { uint32_t off, len; uint8_t kind; };   // kind: 0 identifier, 1 number, 2 punctuator, 3 string/char literal
 enum { T_ID = 0, T_NUM = 1, T_PUNCT = 2, T_STR = 3 };
@@ -85,7 +97,7 @@ struct Stmt {
     std::string type, name;
     // DECL: init expression; ASSIGN: lhs op rhs
     int lhs = -1, rhs = -1;
-    char op = 0;                 // '=', '+' (+=), '*' (*=)
+    char op = 0;                 // '=', '+' (+=), '-' (-=), '*' (*=)
     uint32_t t0 = 0, t1 = 0;
 };
 
@@ -94,7 +106,13 @@ struct Ref {                     // one use of a matrix element
     bool flat = false;
     bool same(const Ref& o) const { return name == o.name && r == o.r && c == o.c && ld == o.ld && flat == o.flat; }
 };
-struct Prod { std::vector<Ref> refs; std::vector<std::string> scal; };   // a product of matrix elements and scalars
+// A product of matrix elements and scalars. The first two members are the bag of factors; the rest
+// is how the source groups them. form: where the one scalar part `s` stands.
+struct Prod {
+    std::vector<Ref> refs; std::vector<std::string> scal;
+    enum { NONE, ON_FIRST, ON_SECOND, POST, OTHER } form = NONE;   // OTHER: more than one scalar part
+    std::string s;
+};
 
 struct Match {
     uint32_t t0, t1;             // token range of the nest's outermost for statement
@@ -105,7 +123,7 @@ struct Match {
 
 class Parser {
 public:
-    Parser(std::string_view src, const std::vector<Tok>& toks) : s(src), T(toks) {}
+    Parser(std::string_view src, const std::vector<Tok>& toks, Options o = {}) : s(src), T(toks), opt(o) {}
 
     // Try to read a matrix-multiply nest starting at token `at` (a `for`). True: `m` is filled.
     bool match(uint32_t at, Match& m) {
@@ -121,6 +139,7 @@ public:
 private:
     std::string_view s;
     const std::vector<Tok>& T;
+    Options opt;
     std::vector<Expr> E;
     std::vector<Stmt> S;
     uint32_t pos = 0;
@@ -246,10 +265,18 @@ private:
             int body = stmt(depth + 1);
             if (body < 0) return -1;
             st.kids.push_back(body);
-        } else if (is(pos, "double") || is(pos, "float") || is(pos, "const")) {
+        } else if (is(pos, "double") || is(pos, "float") || is(pos, "const") || is(pos, "int") || is(pos, "unsigned") || is(pos, "long")) {
             st.k = Stmt::DECL;
             eat("const");
-            if (is(pos, "double") || is(pos, "float")) st.type = std::string(tx(pos++)); else return -1;
+            if (is(pos, "double") || is(pos, "float")) st.type = std::string(tx(pos++));
+            else {
+                uint32_t d0 = pos;
+                while (is(pos, "int") || is(pos, "unsigned") || is(pos, "long")) pos++;
+                st.type = squeeze(text(d0, pos));
+                bool ok = false;
+                for (const char* t : {"int", "unsigned", "unsigned int", "long", "unsigned long", "long int", "unsigned long int", "long long", "unsigned long long"}) ok |= (st.type == t);
+                if (!ok) return -1;
+            }
             eat("const");
             if (!is_name(pos)) return -1;
             st.name = std::string(tx(pos++));
@@ -260,7 +287,7 @@ private:
             st.k = Stmt::ASSIGN;
             st.lhs = primary();
             if (st.lhs < 0) return -1;
-            if (eat("=")) st.op = '='; else if (eat("+=")) st.op = '+'; else if (eat("*=")) st.op = '*'; else return -1;
+            if (eat("=")) st.op = '='; else if (eat("+=")) st.op = '+'; else if (eat("-=")) st.op = '-'; else if (eat("*=")) st.op = '*'; else return -1;
             st.rhs = add();
             if (st.rhs < 0 || !eat(";")) return -1;
         }
@@ -327,19 +354,48 @@ private:
     // e as a product of matrix elements and outside scalars, temporaries expanded.
     bool prod(int e, int open, Prod& p) {
         switch (E[e].k) {
-            case Expr::MUL: return prod(E[e].a, open, p) && prod(E[e].b, open, p);
+            case Expr::MUL: {
+                Prod x, y;
+                if (!prod(E[e].a, open, x) || !prod(E[e].b, open, y)) return false;
+                p = times(x, y);
+                return true;
+            }
             case Expr::IDX: { Ref r; if (!ref(e, open, r)) return false; p.refs.push_back(r); return true; }
-            case Expr::NUM: p.scal.push_back(std::string(inner_num(e))); return true;
+            case Expr::NUM: p.scal.push_back(std::string(inner_num(e))); p.s = p.scal[0]; return true;
             case Expr::ID: {
                 std::string v;
                 e_is_id(e, &v);
-                if (const Temp* t = temp(v)) { p.refs.insert(p.refs.end(), t->p.refs.begin(), t->p.refs.end()); p.scal.insert(p.scal.end(), t->p.scal.begin(), t->p.scal.end()); return true; }
+                if (const Temp* t = temp(v)) {
+                    p = t->p;
+                    if (p.refs.empty()) p.s = "(" + t->type + ")(" + p.s + ")";
+                    return true;
+                }
                 if (!outer(v)) return false;
                 p.scal.push_back(v);
+                p.s = v;
                 return true;
             }
             default: return false;
         }
+    }
+    // The product x * y (which is y * x bit for bit).
+    static Prod times(const Prod& x, const Prod& y) {
+        Prod p;
+        p.refs = x.refs; p.refs.insert(p.refs.end(), y.refs.begin(), y.refs.end());
+        p.scal = x.scal; p.scal.insert(p.scal.end(), y.scal.begin(), y.scal.end());
+        if (x.refs.empty() && y.refs.empty()) { p.s = "(" + x.s + ") * (" + y.s + ")"; return p; }
+        if (x.form == Prod::OTHER || y.form == Prod::OTHER) { p.form = Prod::OTHER; return p; }
+        if (x.refs.empty() || y.refs.empty()) {
+            const Prod& sc = x.refs.empty() ? x : y; const Prod& el = x.refs.empty() ? y : x;
+            p.s = sc.s;
+            p.form = el.form != Prod::NONE ? Prod::OTHER : el.refs.size() == 1 ? Prod::ON_FIRST : Prod::POST;
+            return p;
+        }
+        if (x.form == Prod::NONE && y.form == Prod::NONE) return p;
+        if (x.refs.size() != 1 || y.refs.size() != 1 || (x.form != Prod::NONE && y.form != Prod::NONE)) { p.form = Prod::OTHER; return p; }
+        p.form = x.form != Prod::NONE ? Prod::ON_FIRST : Prod::ON_SECOND;
+        p.s = x.form != Prod::NONE ? x.s : y.s;
+        return p;
     }
     std::vector<int> body(int f) const {
         int b = S[f].kids[0];
@@ -349,7 +405,10 @@ private:
     // What the nest computes, filled by analyze().
     Ref C, A, B;
     bool ta = false, tb = false;
-    std::string alpha, beta, bp, bq, bz;               // scale factors and the three bounds as text
+    std::string alpha, beta, bp, bq, bz;               // scale factors (as one double) and the three bounds as text
+    std::string s_alpha, s_beta;                       // the scalar in the product and the scale of C as the source groups them
+    int mode = 0;                                      // GPUCC_MM_*
+    bool negative = false;                             // C -= product
     std::vector<std::pair<std::string, std::string>> finals;   // counters declared outside the nest, with their bounds
     std::vector<std::string> pre_counters, bounds_to_check, scalar_types, counter_types;
     std::string order;
@@ -358,12 +417,14 @@ private:
     bool init_stmt(int si, int open, Ref& target) {
         const Stmt& st = S[si];
         if (st.k != Stmt::ASSIGN || !ref(st.lhs, open, target)) return false;
-        if (st.op == '=' && E[st.rhs].k == Expr::NUM && zero_literal(inner_num(st.rhs))) { beta = "0"; return true; }
+        if (st.op == '=' && E[st.rhs].k == Expr::NUM && zero_literal(inner_num(st.rhs))) { beta = "0"; mode |= GPUCC_MM_CLEAR; return true; }
         Prod p;
         if (st.op == '*') { if (!prod(st.rhs, open, p) || !p.refs.empty()) return false; }
         else if (st.op == '=') { if (!prod(st.rhs, open, p) || p.refs.size() != 1 || !p.refs[0].same(target)) return false; }
         else return false;
-        beta = join(p.scal);
+        if (p.form == Prod::POST || p.form == Prod::OTHER) { if (!opt.relaxed) return false; }
+        beta = join(p.scal); s_beta = p.s;
+        if (!p.scal.empty()) mode |= GPUCC_MM_SCALE;
         return true;
     }
     static std::string join(const std::vector<std::string>& v) {
@@ -385,7 +446,7 @@ private:
     bool analyze(int f1) {
         counters.clear(); temps.clear(); acc_name.clear(); acc_type.clear(); outer_names.clear();
         finals.clear(); pre_counters.clear(); bounds_to_check.clear(); scalar_types.clear(); counter_types.clear();
-        alpha.clear(); beta = "1";
+        alpha.clear(); beta = "1"; s_alpha.clear(); s_beta.clear(); mode = 0; negative = false;
         // The path of three loops: the last statement of each of the two outer bodies is the next loop
         // (after it only the accumulator's store may follow).
         std::vector<int> b1 = body(f1);
@@ -443,7 +504,7 @@ private:
             Ref r;
             return E[e].k == Expr::IDX && ref(e, 3, r) && r.same(C);
         };
-        if (acc.op == '+') { if (!prod(acc.rhs, 3, P)) return false; }
+        if (acc.op == '+' || acc.op == '-') { if (!prod(acc.rhs, 3, P)) return false; negative = acc.op == '-'; }
         else if (acc.op == '=' && E[acc.rhs].k == Expr::ADD) {
             int x = E[acc.rhs].a, y = E[acc.rhs].b;
             if (same_as_lhs(x)) { if (!prod(y, 3, P)) return false; }
@@ -455,7 +516,8 @@ private:
             const Stmt& st = S[store_si];
             std::string v;
             if (!ref(st.lhs, 2, C) || !e_is_id(st.rhs, &v) || v != acc_name) return false;
-            if (st.op == '=') beta = "0"; else if (st.op != '+') return false;
+            mode |= GPUCC_MM_ACC;
+            if (st.op == '=') { beta = "0"; mode |= GPUCC_MM_CLEAR; } else if (st.op != '+') return false;
             if (init_si >= 0) return false;
         } else if (!acc_name.empty()) return false;
 
@@ -475,6 +537,18 @@ private:
         }
         if (!gotA || !gotB) return false;
         alpha = join(P.scal);
+        s_alpha = P.s;
+        // c - p is c + (-p) bit for bit, and the sign can go to any factor
+        if (negative) { alpha = "-(" + alpha + ")"; if (P.form == Prod::NONE) { P.form = Prod::ON_FIRST; s_alpha = "1"; } }
+        const bool first_is_a = P.refs[0].name == A.name && P.refs[0].same(A);
+        switch (P.form) {
+            case Prod::NONE: break;
+            case Prod::ON_FIRST: mode |= (first_is_a ? GPUCC_MM_SA : GPUCC_MM_SB) << GPUCC_MM_FORM_SHIFT; break;
+            case Prod::ON_SECOND: mode |= (first_is_a ? GPUCC_MM_SB : GPUCC_MM_SA) << GPUCC_MM_FORM_SHIFT; break;
+            case Prod::POST: mode |= GPUCC_MM_POST << GPUCC_MM_FORM_SHIFT; break;
+            default: if (!opt.relaxed) return false; mode |= GPUCC_MM_ANYFORM;
+        }
+        if (opt.relaxed) mode |= GPUCC_MM_RELAXED;
 
         // The scaling statement must run once for every element of C, before that element's first
         // accumulation: directly in loop 2 with loop 3 running over z, or as its own loop over the
@@ -532,23 +606,40 @@ private:
     }
     void emit(Match& m) const {
         const char* INTS = "int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, default: 0";
-        std::string tc = "_Generic(" + elem0(C) + ", double*: 2, float*: 1, default: 0)";
+        const std::string I4 = "int*: 3, unsigned int*: 3", I8 = "long*: 4, unsigned long*: 4, long long*: 4, unsigned long long*: 4";
+        const std::string CI = "const int*: 3, const unsigned int*: 3, const long*: 4, const unsigned long*: 4, const long long*: 4, const unsigned long long*: 4";
+        std::string tc = "_Generic(" + elem0(C) + ", double*: 2, float*: 1, " + I4 + ", " + I8 + ", default: 0)";
         std::string g = "(" + tc + ") != 0";
         for (const Ref* r : {&A, &B})
-            g += " && _Generic(" + elem0(*r) + ", double*: 2, const double*: 2, float*: 1, const float*: 1, default: -1) == (" + tc + ")";
+            g += " && _Generic(" + elem0(*r) + ", double*: 2, const double*: 2, float*: 1, const float*: 1, " + I4 + ", " + I8 + ", " + CI + ", default: -1) == (" + tc + ")";
         // X[i][j] must be an array of arrays (or a pointer to rows), not an array of row pointers
         for (const Ref* r : {&C, &A, &B})
             if (!r->flat)
-                for (const char* t : {"double*", "const double*", "float*", "const float*"})
+                for (const char* t : {"double*", "const double*", "float*", "const float*", "int*", "const int*", "unsigned*", "const unsigned*", "long*", "const long*",
+                                      "unsigned long*", "const unsigned long*", "long long*", "const long long*", "unsigned long long*", "const unsigned long long*"})
                     g += " && !__builtin_types_compatible_p(__typeof__((" + r->name + ")[0]), " + t + ")";
         for (auto& t : uniq(scalar_types)) g += " && _Generic(" + elem0(C) + ", " + t + "*: 1, default: 0)";
         for (auto& v : uniq(pre_counters)) g += " && _Generic((" + v + "), " + INTS + ")";
         for (auto& t : uniq(counter_types)) g += " && _Generic((" + t + ")0, " + INTS + ")";
         for (auto& v : uniq(bounds_to_check)) g += " && _Generic((" + v + ") + 0, " + INTS + ")";
         g += " && ((long)(" + bp + ") >= gpucc_rt_gemm_min_dim || (long)(" + bq + ") >= gpucc_rt_gemm_min_dim || (long)(" + bz + ") >= gpucc_rt_gemm_min_dim)";
-        g += " && gpucc_rt_gemm(" + tc + ", " + (ta ? "1" : "0") + ", " + (tb ? "1" : "0") + ", (long)(" + bp + "), (long)(" + bq + "), (long)(" + bz + "), " +
-             alpha + ", (const void*)" + elem0(A) + ", " + stride(A) + ", (const void*)" + elem0(B) + ", " + stride(B) + ", " +
-             beta + ", (void*)" + elem0(C) + ", " + stride(C) + ") == 0";
+        // A scalar must not widen the arithmetic (float elements times a double), nor be floating point
+        // among integers. It reaches the library converted the way the loop converts it.
+        auto scalar_ok = [&](const std::string& v) {
+            const std::string fp = opt.relaxed ? "(" + tc + ") <= 2" : "(" + tc + ") == 2";
+            return " && _Generic((" + v + "), double: " + fp + ", float: (" + tc + ") <= 2, " + INTS + ")";
+        };
+        auto as_fp = [&](const std::string& v) { return "((" + tc + ") == 1 ? (double)(float)(" + v + ") : (double)(" + v + "))"; };
+        auto as_int = [&](const std::string& v) { return "(long)_Generic((" + v + "), double: 0, float: 0, default: (" + v + "))"; };
+        const bool any = (mode & GPUCC_MM_ANYFORM) != 0, sa = any || !s_alpha.empty(), sb = (mode & GPUCC_MM_SCALE) != 0;
+        const std::string neg = negative ? "-" : "";
+        if (!any && sa) g += scalar_ok(s_alpha);
+        if (any) g += " && (" + tc + ") <= 2";
+        if (sb && !s_beta.empty()) g += scalar_ok(s_beta);
+        g += " && gpucc_rt_mm_p(" + tc + ", " + (ta ? "1" : "0") + ", " + (tb ? "1" : "0") + ", " + std::to_string(mode) + ", (long)(" + bp + "), (long)(" + bq + "), (long)(" + bz + "), " +
+             (any ? alpha : sa ? neg + as_fp(s_alpha) : "1.0") + ", " + (!any && sa ? neg + as_int(s_alpha) : "1L") +
+             ", (const void*)" + elem0(A) + ", " + stride(A) + ", (const void*)" + elem0(B) + ", " + stride(B) + ", " +
+             (sb ? as_fp(s_beta) : "1.0") + ", " + (sb ? as_int(s_beta) : "1L") + ", (void*)" + elem0(C) + ", " + stride(C) + ") == 0";
         std::string fin;
         for (auto& f : finals) fin += " " + f.first + " = (" + f.second + ");";
         m.names = uniq(outer_names);
@@ -558,7 +649,7 @@ private:
         m.guard_close = " }";
         auto el = [](const Ref& r) { return r.name + (r.flat ? "[" + r.r + "*" + r.ld + "+" + r.c + "]" : "[" + r.r + "][" + r.c + "]"); };
         m.what = "matrix multiply, loops " + order.substr(0, order.size()) + ": " + el(C) + " = " +
-                 (beta == "1" ? el(C) + " + " : beta == "0" ? "" : "beta * " + el(C) + " + ") + (alpha == "1" ? "" : "alpha * ") +
+                 (beta == "1" ? el(C) + " + " : beta == "0" ? "" : "beta * " + el(C) + " + ") + (alpha == "1" ? "" : negative ? "-alpha * " : "alpha * ") +
                  "sum(" + el(A) + " * " + el(B) + ")";
     }
 };
@@ -625,18 +716,45 @@ inline void drop_qualified(std::string_view src, const std::vector<Tok>& toks, s
 
 // Declarations the rewritten text needs, put at the start of the translation unit.
 inline const char* prologue() {
-    return "extern int gpucc_rt_gemm(int, int, int, long, long, long, double, const void*, long, const void*, long, double, void*, long); "
-           "extern long gpucc_rt_gemm_min_dim; ";
+    return "__attribute__((weak)) int (*gpucc_rt_mm_p)(int, int, int, int, long, long, long, double, long, const void*, long, const void*, long, double, long, void*, long) = 0; "
+           "__attribute__((weak)) long gpucc_rt_gemm_min_dim = 0x7fffffffffffffffL; ";
+}
+
+// Cheap test that spares nearly every input the full pass: is there a `for` with two more `for`
+// inside the few hundred characters a multiply nest takes, and does the nest there match?
+inline bool maybe(std::string_view src, Options opt) {
+    auto idc = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9'); };
+    size_t p[2] = {std::string_view::npos, std::string_view::npos};    // the two `for` before this one
+    enum { GAP = 1024, WINDOW = 8192 };
+    std::vector<Tok> toks;
+    const char* b = src.data(); const char* end = b + src.size();
+    for (const char* q = b; (q = (const char*)memmem(q, (size_t)(end - q), "for", 3)) != nullptr; q += 3) {
+        size_t at = (size_t)(q - b);
+        if ((at && idc(src[at - 1])) || at + 3 >= src.size() || idc(src[at + 3])) continue;
+        // characters that no nest the parser reads can contain between its first and third `for`
+        if (p[0] != std::string_view::npos && at - p[1] < GAP && p[1] - p[0] < GAP &&
+            src.substr(p[0], at - p[0]).find_first_of("?!&|^~%/'\":>#\\,") == std::string_view::npos) {
+            toks.clear();
+            lex(src.substr(p[0], WINDOW), toks);
+            Parser ps(src.substr(p[0], WINDOW), toks, opt);
+            Match m;
+            if (ps.match(0, m)) return true;
+        }
+        p[0] = p[1]; p[1] = at;
+    }
+    return false;
 }
 
 // Rewrite one translation unit. Returns the number of nests wrapped; `out` is set only when > 0.
 // `report`, when given, receives one line per nest.
-inline int rewrite(std::string_view src, std::string& out, std::vector<std::string>* report = nullptr) {
-    if (src.find("for") == std::string_view::npos) return 0;
+inline int rewrite(std::string_view src, std::string& out, std::vector<std::string>* report = nullptr, Options opt = {}) {
+    if (!maybe(src, opt)) return 0;
+    // the program looks at the floating-point environment (flags raised by the loop, for one)
+    if (src.find("FENV_ACCESS") != std::string_view::npos) return 0;
     std::vector<Tok> toks;
     lex(src, toks);
     std::vector<Match> ms;
-    Parser ps(src, toks);
+    Parser ps(src, toks, opt);
     int depth = 0;
     for (uint32_t i = 0; i < toks.size(); i++) {
         if (toks[i].kind == T_PUNCT) { char c = src[toks[i].off]; if (c == '{') depth++; else if (c == '}') depth--; continue; }

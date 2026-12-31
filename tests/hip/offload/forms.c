@@ -1,8 +1,8 @@
 /* Loop nests that -fgpu-offload must recognise, one per function. Each result is checked against a
  * reference computed with while loops (which are never recognised). Output: one line per form with
  * a hash of the result bytes, the counters after the nest, and the largest relative error.
- * On the CPU path the whole output is bit-identical to gcc's; on the GPU path only the error column
- * is meaningful (run.sh checks it against a tolerance). */
+ * On every path the whole output is bit-identical to gcc's (with -ffast-math only the error column
+ * is meaningful; run.sh checks it against a tolerance). */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>

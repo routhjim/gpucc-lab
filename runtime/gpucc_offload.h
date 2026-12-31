@@ -21,7 +21,7 @@ extern "C" {
 enum {
     GPUCC_RT_OK        = 0,
     GPUCC_RT_NO_GPU    = 1, /* switched off, or the GPU libraries or the device could not be set up */
-    GPUCC_RT_SMALL     = 2, /* n * m * k is under the threshold (GPUCC_OFFLOAD_MIN) */
+    GPUCC_RT_SMALL     = 2, /* the program's own loop is expected to be as fast */
     GPUCC_RT_OVERLAP   = 3, /* C shares bytes with A or B */
     GPUCC_RT_BAD_ARGS  = 4, /* a dimension under 1 or over INT_MAX, a row stride under the row length,
                                a result of one element, an unknown element type */
@@ -29,7 +29,11 @@ enum {
     GPUCC_RT_GPU_ERROR = 6, /* a device allocation, copy or the multiply itself failed */
     GPUCC_RT_WARMUP    = 7, /* the GPU is not started yet and the work seen so far does not justify
                                starting it (GPUCC_OFFLOAD_MIN_FIRST) */
-    GPUCC_RT_NO_KERNEL = 8  /* gpucc_rt_kernel: the kernel library is missing or cannot be loaded */
+    GPUCC_RT_NO_KERNEL = 8, /* gpucc_rt_kernel: the kernel library is missing or cannot be loaded */
+    GPUCC_RT_NAN       = 9, /* a result is a NaN, whose sign and payload the loop would choose differently */
+    GPUCC_RT_FPMODE    = 10, /* rounding, flush-to-zero or exception settings are not the default ones */
+    GPUCC_RT_BUSY      = 11, /* another thread is using the GPU */
+    GPUCC_RT_NO_MEM    = 12  /* the call would leave too little device or host memory free */
 };
 
 int gpucc_rt_gemm_f64(int ta, int tb, long n, long m, long k, double alpha, const double* A, long lda,
@@ -37,11 +41,23 @@ int gpucc_rt_gemm_f64(int ta, int tb, long n, long m, long k, double alpha, cons
 int gpucc_rt_gemm_f32(int ta, int tb, long n, long m, long k, float alpha, const float* A, long lda,
                       const float* B, long ldb, float beta, float* C, long ldc);
 
-/* What gpucc's generated code calls. tc: 2 = double, 1 = float, anything else is refused. */
+/* What gpucc's generated code calls. tc: 1 = float, 2 = double, 3 = 32-bit integer, 4 = 64-bit
+ * integer. mode: GPUCC_MM_* in gpucc_offload_mm.h; without GPUCC_MM_RELAXED the result is bit for bit
+ * that of the loop. (fs, is) is the scalar in the product and (fb, ib) the scale of C, as floating
+ * point and as integer; the type decides which one counts.
+ *
+ * Generated code reaches it through gpucc_rt_mm_p, after comparing the sizes with
+ * gpucc_rt_gemm_min_dim. Every object with a recognised nest carries weak definitions of the two (a
+ * null pointer and LONG_MAX), so it links and runs without this library. */
+int gpucc_rt_mm(int tc, int ta, int tb, int mode, long n, long m, long k, double fs, long is, const void* A, long lda,
+                const void* B, long ldb, double fb, long ib, void* C, long ldc);
+extern int (*gpucc_rt_mm_p)(int, int, int, int, long, long, long, double, long, const void*, long, const void*, long,
+                            double, long, void*, long);
+/* The same with the freedom of GPUCC_MM_RELAXED (a GPU BLAS, results equal to rounding). */
 int gpucc_rt_gemm(int tc, int ta, int tb, long n, long m, long k, double alpha, const void* A, long lda,
                   const void* B, long ldb, double beta, void* C, long ldc);
-/* Generated code calls gpucc_rt_gemm only when one of n, m, k is at least this (the cube root of
- * the threshold, rounded down), so that small multiplies do not pay for a call. */
+/* Generated code calls only when one of n, m, k is at least this, so that small multiplies do not
+ * pay for a call. */
 extern long gpucc_rt_gemm_min_dim;
 
 /* A loop nest whose GPU version is a kernel library built by scripts/llmrw/llmgk.py from a model's

@@ -1,59 +1,141 @@
-# Opportunistic GPU execution: `-fgpu-offload`
+# GPU offload
 
-A prototype. With `-fgpu-offload`, when the program being compiled contains a matrix-multiply loop
-nest, the compiled program asks a small run-time library to do that multiply on the GPU. The library
-says yes only when it is safe and worth it; otherwise the program runs its own loop, which is always
-still there. Matrix multiply is the only kernel so far.
+When a program contains a matrix-multiply loop nest, gpucc compiles it so that the program can hand
+the multiply to an AMD GPU at run time. **On by default** for hosted builds. The program's own loop is
+always still there and runs whenever the GPU is absent, busy, short of memory or not worth it. The
+result is the same **bit for bit** either way. Matrix multiply (float, double, 32- and 64-bit integers)
+is the only class so far; the survey below says what comes next. docs/gpu-offload-research.md is the
+reading behind the design.
 
-Off by default, and it has to stay opt-in: a GPU BLAS adds the products in a different order than
-the source loop, so results agree to rounding, not bit for bit (the same reason gcc needs
-`-ffast-math` to reorder a sum). Without the flag gpucc's output is unchanged.
-
-Numbers below: RX 7900 XTX, Ryzen 9 8945HX, gcc 16.2.1, ROCm 7.10 (rocBLAS 5.2), 2026-12-30, with
-other jobs using the same CPU and GPU (run times good to roughly 10%).
+Numbers: RX 7900 XTX, Ryzen 9 8945HX, gcc 16.2.1, ROCm 7.10, 2026-12-31, on a machine that other jobs
+were using.
 
 ## Using it
 
-    runtime/build.sh                       # once: build-hip/libgpucc_offload.so and .a (ROCM set as for build-hip.sh)
-    gpucc -fgpu-offload prog.c -o prog     # gpucc links the library and sets an rpath to it
-    gpucc -fgpu-offload-report prog.c ...  # same, and lists the loop nests it recognised
+Nothing to do: `build-hip.sh` also builds the run-time library (`runtime/build.sh`) next to gpucc, and
+gpucc links it into a program when, and only when, one of its objects contains a candidate nest.
 
-Objects compiled with `-c` and linked by another compiler need the library on the link line:
+| option | |
+|---|---|
+| `-fno-gpu-offload`, or `GPUCC_GPU_OFFLOAD=0` when compiling | off; the compile is the one of a gpucc without the feature |
+| `-fgpu-offload` | on, at `-O0` too |
+| `-fgpu-offload-report` | on, and lists the nests found |
+| `-ffast-math` | lets rocBLAS do floating-point multiplies: results equal to rounding only |
 
-    gpucc -c -fgpu-offload prog.c -o prog.o
-    gcc prog.o -o prog -L<dir> -lgpucc_offload -Wl,-rpath,<dir> -lm           # shared
-    gcc prog.o <dir>/libgpucc_offload.a -o prog -lm -ldl -lpthread            # static
+Always off: kernel mode (`-mcmodel=kernel`), `-mno-sse`, `-ffreestanding`, `-nostdlib`, and `-O0` unless
+asked for. Shared objects and static programs get the test but not the library.
 
-`<dir>` is where `runtime/build.sh` put the library (next to the gpucc binary by default; gpucc
-looks there, or in `GPUCC_OFFLOAD_LIBDIR`). The library does not link against ROCm. It loads
-`libamdhip64.so` and `librocblas.so` with `dlopen` the first time a multiply qualifies, from
-`GPUCC_OFFLOAD_ROCM_LIB` if set, else from the `$ROCM/lib` it was built with, else from the loader's
-search path. On a machine without them, or without a GPU, the program runs its own loops.
+Objects may be linked by any compiler. Without the library they run their own loops; with it:
 
-Run-time switches (environment of the compiled program):
+    gcc prog.o <dir>/libgpucc_offload.o -o prog -lm -ldl -lpthread
+    gcc prog.o -o prog -L<dir> -lgpucc_offload -Wl,-rpath,<dir> -lm
+
+The library is linked statically (95 KB, half of it GPU code), so the program needs no file of gpucc's
+to start. It loads `libamdhip64.so` with `dlopen` when a multiply is worth starting the GPU for: from
+`GPUCC_OFFLOAD_ROCM_LIB` if set, else the `$ROCM/lib` it was built with, else the loader's search path.
+Its kernels are built for the architectures in `GPU_ARCH` (default gfx1100); on others the program
+runs its own loops, and so it does when the library was built without ROCm.
+
+Environment of the compiled program:
 
 | variable | meaning | default |
 |---|---|---|
 | `GPUCC_OFFLOAD=0` | never use the GPU | on |
-| `GPUCC_OFFLOAD_MIN` | smallest n·m·k sent to the GPU | 262144 (64³) |
-| `GPUCC_OFFLOAD_MIN_FIRST` | the GPU is started only once the multiplies that qualified so far add up to this much n·m·k | 1e8 |
-| `GPUCC_OFFLOAD_WARM=1` | start the GPU from a background thread at program start instead | off |
-| `GPUCC_OFFLOAD_MAX_MB` | largest total size of the three matrices | 4096 |
-| `GPUCC_OFFLOAD_ROCM_LIB` | directory with the HIP and rocBLAS libraries (nothing else is tried) | |
 | `GPUCC_OFFLOAD_VERBOSE` | 1: one line on stderr per call and why; 2: adds timings | 0 |
-| `GPUCC_OFFLOAD_MIN_CPUS` | the GPU is not started when the process may run on fewer CPUs than this | 1 (no limit) |
+| `GPUCC_OFFLOAD_MIN` | send every multiply of at least this many steps (n·m·k) to the GPU | cost model |
+| `GPUCC_OFFLOAD_MIN_FIRST` | with `_MIN`: start the GPU once the multiplies that qualified add up to this | 1e8 |
+| `GPUCC_OFFLOAD_WARM=1` | start the GPU from a background thread at program start | off |
+| `GPUCC_OFFLOAD_MAX_MB` | largest total size of the three matrices | 4096 |
+| `GPUCC_OFFLOAD_RESERVE_MB` | GPU memory that must stay free | 2048 |
+| `GPUCC_OFFLOAD_ROCM_LIB` | directory with the HIP and rocBLAS libraries (nothing else is tried) | |
+| `GPUCC_OFFLOAD_MIN_CPUS` | the GPU is not started when the process may run on fewer CPUs than this | 1 |
 
-The library defines `pthread_create` for the whole program, to hold back the two service threads
-that the HSA runtime starts during the first HIP call until that call has returned
-(docs/amd-toolchain.md, "A start-up race in the HSA runtime"; gpucc guards its own start the same
-way). Without it a program pinned to one CPU (`taskset -c 3`) hung in the start-up every time (6
-runs of 6 with this library's own test, 12 of 12 with a kernel test), pinned to two CPUs in 8 runs
-of 12; with it, 10 of 10 run in both cases. Every other `pthread_create` goes straight through.
+Loop nests with a GPU kernel from a sidecar file (`-fgpu-kernels=`, docs/llm-gpu-kernels.md) use the same
+library; their extra variables are at the top of `runtime/gpucc_offload.c`.
 
-Loop nests with a GPU kernel from a sidecar file (`-fgpu-kernels=`, docs/llm-gpu-kernels.md) use
-the same library and the same switches, plus `GPUCC_OFFLOAD_KMIN`, `GPUCC_OFFLOAD_KERNEL_DIR`,
-`GPUCC_OFFLOAD_RESERVE_MB` and `GPUCC_OFFLOAD_WHOLE_COPYBACK` (described there and at the top of
-`runtime/gpucc_offload.c`). rocBLAS is loaded only when a matrix multiply qualifies.
+## Same results, bit for bit
+
+A GPU BLAS adds the products of an element in another order than the loop, which changes the last bits.
+The library's own kernels (`runtime/gpucc_offload_kernels.hip`) do not: every element of C is computed by
+one thread that adds its products for z = 0, 1, 2, ... exactly as the loop does, and only different
+elements run in parallel. In all six loop orders the additions to one element happen in ascending z, so
+one kernel serves them all. The rest of the argument, each part with a test:
+
+- **No fused multiply-add**: compiled with contraction off, and the compiled code contains none.
+- **Grouping**: floating-point multiplication does not associate. The recogniser keeps where the scalar
+  stands, `(s*a)*b`, `(s*b)*a` or `(a*b)*s`, and the kernels compute that. Scalars in two places
+  (`x*a*y*b`) are not offloaded. `c - p` is `c + (-s)*a*b`, which is exact.
+- **Width**: a `double` scalar among `float` elements makes the loop compute in double: not offloaded.
+- **Start**: clearing, scaling (also by 0, which is not clearing: NaN, -0) and sums in a separate variable
+  added at the end are different computations and are kept apart.
+- **Denormals and infinities** are treated as x86 does (checked on data whose products are denormal). If
+  the program has changed rounding, flush-to-zero or exception masks (MXCSR), it runs its own loop.
+- **NaN**: which NaN comes out differs between x86 and the GPU, and even between two compilers. When a
+  result contains a NaN, the GPU's result is dropped and the loop runs. After two such results the
+  program stops trying.
+- **Integers** are exact modulo 2^32 or 2^64 whatever the order.
+- Not reproduced: the floating-point exception *flags* the loop would raise. A file that mentions
+  `FENV_ACCESS` is not offloaded.
+
+`-ffast-math` allows reordering; then rocBLAS is used. It is no faster here (3mm: 0.23 s both ways).
+
+## Is it worth it?
+
+Per call the library estimates both times from the number of steps and the bytes to copy, with
+measured constants: the CPU loop at its best (0.047 ns a step for float, 0.10 double, 0.054 int, 1.5 for
+64-bit integers, which measured 2.6), the GPU at 0.001 to 0.004 ns a step plus 0.12 ns a byte copied plus
+0.25 ms. Starting the GPU costs about 0.1 s, once. It is started when the savings missed so far for want
+of it, this call's included, exceed that. A program therefore never loses more than about one start.
+
+Whole process, one `double` multiply of n cubed, seconds, three runs:
+
+| n | own loop | default | |
+|---:|---|---|---|
+| 1000 | 0.117 0.123 0.119 | 0.121 0.123 0.119 | not started |
+| 1150 | 0.164 0.164 0.168 | 0.123 0.112 0.134 | GPU |
+| 1300 | 0.278 0.272 0.265 | 0.126 0.123 0.131 | GPU |
+| 1600 | 0.596 0.595 0.624 | 0.151 0.141 0.147 | GPU |
+
+(Measured with a start charge of 0.15 s; it is 0.11 s now, which moves the switch to about n = 1000.)
+Small multiplies pay three comparisons with a variable: at n = 16, 32 and 100 no difference was
+measurable (20,000 calls each: 14.7 against 14.6 ms, 92.6 against 94.5, 2060 against 2061).
+
+PolyBench EXTRALARGE, the program's own kernel time, start-up included; gcc and "gpucc" one run, offload
+three runs. "Process" is the wall time of the whole process, initialisation and exit included. The two CPU columns
+come from different runs (single runs of 2mm took 3.6 and 4.7 s):
+
+| | gcc -O3 | gpucc without | gpucc | process without | process |
+|---|---:|---:|---|---:|---|
+| gemm | 5.53 | 4.14 | 0.154 0.144 0.153 | 4.16 | 0.27 - 0.28 |
+| 2mm | 18.5 | 4.74 | 0.180 0.179 0.170 | 3.65 | 0.31 - 0.36 |
+| 3mm | 27.1 | 6.04 | 0.230 0.266 0.238 | 5.57 | 0.36 - 0.41 |
+
+At LARGE these programs need 0.11 to 0.22 s on the CPU, about what a GPU start costs: little to gain.
+
+**Compile time**: the search for candidates takes 0.7 ms on SQLite (2.7 MB preprocessed); the text is
+copied to the host for the vectoriser anyway.
+
+## Survey: where else could it pay?
+
+PolyBench LARGE, seconds with gpucc's own code (one run), against at least 0.1 s for a start plus copies.
+The cost model counts copies at 8 GB/s, while one core runs saxpy over memory at 45 GB/s
+(docs/llm-gpu-kernels.md: 600 MB in 13.3 ms): a nest that touches its data once or twice can never win,
+whatever the GPU does.
+
+| nests | CPU time | could it pay? |
+|---|---|---|
+| **time-stepped stencils**: jacobi-2d 0.82, heat-3d 1.07, fdtd-2d 0.69, adi 6.7; Rodinia hotspot3D, hotspot, srad | high | **yes, first**: with the data kept on the GPU over the time loop 3 to 9 times faster than the best CPU code (measured in docs/llm-gpu-kernels.md); per sweep never |
+| seidel-2d 13.2 | highest | yes, but only as wavefronts (diagonals in time and space); results stay exact. Largest single gain, hardest |
+| floyd-warshall 2.7 (integers) | high | **yes**: n sweeps over one array |
+| lu 1.05, ludcmp 1.14, cholesky 0.79, gramschmidt 0.19 | high | yes at these sizes: an outer loop that stays on the GPU, triangular inner loops |
+| syr2k 0.74, syrk 0.31, symm 0.15, covariance and correlation 0.12, trmm 0.04 | medium | yes above LARGE: the present kernels with triangular bounds |
+| nussinov 1.18 (integers) | high | yes as anti-diagonals |
+| nbody (loops.c), lattice-Boltzmann step | high | **yes**: much work per byte, 8 and 3 times (docs/llm-gpu-kernels.md) |
+| lavaMD | high | not by default: `exp` differs in the last bit |
+| kmeans, streamcluster, backprop | medium | distances yes, floating-point sums over points no (order) |
+| deriche 0.12, doitgen 0.03, durbin, jacobi-1d; atax, bicg, mvt, gemver, gesummv, trisolv (1 to 5 ms) | low | no: one pass over the data |
+| saxpy, single stencil sweeps, histogram, byte loops (loops.c) | low | no: slower at every size (docs/llm-gpu-kernels.md) |
+| nw, pathfinder, bfs, lud | - | read only, not timed |
 
 ## Design
 
@@ -67,7 +149,7 @@ copies it back; translation units after a changed one get new offsets. A nest
 
 becomes
 
-    { if (<types are right> && <not tiny> && gpucc_rt_gemm(...) == 0) { i = (ni); j = (nj); k = (nk); }
+    { if (<types are right> && <not tiny> && gpucc_rt_mm_p(...) == 0) { i = (ni); j = (nj); k = (nk); }
       else <the nest, untouched> }
 
 Why there, and not in the code generator or the optimizer:
@@ -88,10 +170,14 @@ Why there, and not in the code generator or the optimizer:
 - The x86-level IR has lost the loop structure and the array shapes; recognising there is the
   hardest option and gains nothing for this kernel.
 
-Costs of the choice: with the flag on, the text of every input goes to the host and is scanned
-there (the SQLite amalgamation, which has no such nest: 177 ms without the flag, 225 ms with it,
-wall time inside gpucc, two runs each), and recognition is limited to what can be seen in the text
-of the nest itself.
+The cost of the choice: recognition is limited to what can be seen in the text of the nest itself.
+
+`gpucc_rt_mm_p` is a pointer to the library's function, and "not tiny" compares the sizes with the
+variable `gpucc_rt_gemm_min_dim`. Every rewritten file carries *weak definitions* of the two (null, and a
+limit no size reaches). Without the library the test is false after three comparisons and nothing is
+left undefined for any linker; the library's object holds the real definitions, which win. gpucc
+decides whether to link it by looking for the name in the objects and archives on its command line
+(not in `-l` libraries).
 
 ## What is recognised
 
@@ -106,25 +192,26 @@ described here. Any of the six loop orders.
 - **Matrix element**: `X[r][c]` or flattened `X[r*ld + c]`, `X[ld*r + c]`, `X[c + r*ld]`,
   `X[c + ld*r]`; `X` an identifier, `r` and `c` two different loop counters, `ld` an identifier or an
   integer constant. The three matrices may mix the two spellings.
-- **The multiply**, in the innermost loop: `C[p][q] += P;`, `C[p][q] = C[p][q] + P;` or
+- **The multiply**, in the innermost loop: `C[p][q] += P;`, `C[p][q] -= P;`, `C[p][q] = C[p][q] + P;` or
   `C[p][q] = P + C[p][q];` where `P` is a product (`*` only, any order, parentheses allowed) of
   exactly two matrix elements and any number of scalars. One element must be indexed by `p` and the
   third counter, the other by `q` and the third counter, in either index order, so `A[i][k]*B[k][j]`,
   `A[k][i]*B[k][j]` (A transposed), `A[i][k]*B[j][k]` (B transposed) and both are all accepted.
-  Scalars are identifiers from outside the nest or numeric constants; together they form alpha.
-- **Hoisted temporaries**: `[const] double|float t = <product>;` at any level of the nest, used later
+  Scalars are identifiers from outside the nest or numeric constants, in one place of the product
+  (see "Same results"; anywhere with `-ffast-math`).
+- **Hoisted temporaries**: `[const] <type> t = <product>;` at any level of the nest, used later
   in the product (`double aik = a[i*n+k];` as in `tests/hip/loops.c`).
 - **Scaling or clearing C first** (beta), one of `C[p][q] = 0;` (any zero constant),
   `C[p][q] *= s;`, `C[p][q] = s * C[p][q];`, placed either in the body of the second loop before
   the innermost loop (which must then run over the summation index: PolyBench 2mm, 3mm), or in a
   loop of its own over C's second index, inside the outermost loop and before the other two loops
   (PolyBench gemm).
-- **Scalar accumulator**: `double|float s = 0;` in the body of the second loop, `s += P;` (or
+- **Scalar accumulator**: `<type> s = 0;` in the body of the second loop, `s += P;` (or
   `s = s + P;`) in the innermost loop, then `C[p][q] = s;` or `C[p][q] += s;`.
 
 The test compiled into the program then requires, all at compile time:
 
-- C's elements are `double` or `float`, and A's and B's have the same type (`const` allowed);
+- C's elements are `double`, `float` or a 32- or 64-bit integer, and A's and B's have the same type (`const` allowed);
 - for `X[r][c]`: `X` is an array of arrays or a pointer to rows (`double X[N][M]`, a parameter
   `double X[N][M]`, `double (*X)[M]`), not an array of row pointers (`double **`, `double *X[N]`);
 - temporaries and the accumulator have the element type;
@@ -140,13 +227,13 @@ to the compiled test).
 conditions, steps other than 1, counting down; a bound that is an expression (`n - 1`, `p->n`,
 `dims[0]`) or depends on another counter (triangular loops); `while` and `do` loops; matrices that
 are not plain identifiers (`m->data[i][j]`, `(*p)[i][j]`); subscripts other than the forms above
-(`a[i*n + k + 1]`, `a[(i + 1)*n + k]`); `-=`, division, an added term (`... + D[i][j]`), three
+(`a[i*n + k + 1]`, `a[(i + 1)*n + k]`); division, an added term (`... + D[i][j]`), three
 matrix factors; any other statement in the nest (a call, an `if`, a second assignment, a counter
-update); clearing C in a separate loop nest before the multiply (the multiply nest itself is then
+update); `C = C - P`; clearing C in a separate loop nest before the multiply (the multiply nest itself is then
 still recognised, as `C += A*B`); an accumulator declared outside the nest or stored scaled
 (`C[i][j] = 2 * s`); matrix-vector products and anything with two loops; unrolled code such as
-`matmul_f64_4x4.c`. Recognised in shape but refused by the compiled test: `int`, `long`, complex
-or `long double` elements; mixed `float` and `double`; rows of pointers; `short` or `char`
+`matmul_f64_4x4.c`. Recognised in shape but refused by the compiled test: complex
+or `long double` elements; mixed element types; scalars that would widen the arithmetic; rows of pointers; `short` or `char`
 counters; a floating-point bound. `tests/hip/offload/nearmiss.c` and `guarded.c` hold one function
 per case.
 
@@ -156,136 +243,61 @@ same with and without the flag), `tests/hip/offload/forms.c` (25 forms).
 
 ## The guard
 
-In the program, before the nest (`gpucc_rt_gemm_min_dim` is the cube root of the threshold):
+In `gpucc_rt_mm` (`runtime/gpucc_offload.c`), in this order; any "no" returns nonzero and the program's
+loop runs:
 
-    <the compile-time type tests above>
-    && (n >= gpucc_rt_gemm_min_dim || m >= gpucc_rt_gemm_min_dim || k >= gpucc_rt_gemm_min_dim)
-    && gpucc_rt_gemm(type, transA, transB, n, m, k, alpha, &A[0][0], lda, &B[0][0], ldb, beta, &C[0][0], ldc) == 0
+1. A known element type; n, m, k between 1 and INT_MAX; every row stride at least the row length; n·m at
+   least 2 (a one-element result could legally be the same object as a scalar the loop reads).
+2. Too small whatever else holds; or larger than the memory budget.
+3. The bytes of C (first to last element, gaps between rows included) do not intersect those of A or
+   of B. A and B may overlap each other.
+4. The floating-point mode is the default one.
+5. No other thread is using the GPU (that thread's work would have to be waited for).
+6. The estimate above says the GPU is worth it, and worth starting.
+7. Memory, before anything is started or allocated: what is needed plus a reserve of 2 GB is free on the
+   card according to the kernel driver, and 2 GB more than the result's size on the host; asked again
+   through HIP before allocating. An over-committed card does not fail, it evicts into system memory.
+8. Nothing speaks against starting a GPU run-time in this process: `/dev/kfd` is accessible, the address
+   space is not limited, there is no seccomp sandbox. A failed start is remembered.
+9. Copy in, compute, check for NaNs, copy to a host staging buffer, and only then write the elements the
+   loop would have written. A failure at any step leaves C as it was, and the GPU is not asked again.
 
-In `gpucc_rt_gemm` (`runtime/gpucc_offload.c`), in this order; any "no" returns nonzero and the
-program's loop runs:
+A launch does at most 2^34 steps (some 60 ms), so that a card that also draws the desktop keeps
+answering. Buffers over 256 MB are given back after each call.
 
-1. Element type `double` or `float`; n, m, k between 1 and INT_MAX; every row stride at least the
-   row length; n·m at least 2
-   (a one-element result could legally be the same object as a scalar the loop reads).
-2. n·m·k at least `GPUCC_OFFLOAD_MIN`.
-3. The three matrices fit the memory budget.
-4. The bytes of C (first to last element, gaps between rows included) do not intersect those of
-   A or of B. A and B may overlap each other.
-5. If the GPU is not started yet: add n·m·k to a running total and refuse until the total reaches
-   `GPUCC_OFFLOAD_MIN_FIRST` (so a program with one mid-sized multiply never pays the start-up).
-6. Start the GPU once: `dlopen` HIP and rocBLAS, `hipInit`, a device exists, a rocBLAS handle.
-   A failure is remembered and never retried.
-7. Copy A and B (and C unless beta is 0) to device buffers kept between calls, `rocblas_dgemm` /
-   `rocblas_sgemm`, wait, copy the result to a host staging buffer, and only then copy the elements
-   the loop would have written into C. A failure at any step leaves C as it was.
-
-C row-major `C = A·B` is passed to the column-major BLAS as `Cᵀ = Bᵀ·Aᵀ`: the operands swap and
-each keeps its own transpose flag; no data is rearranged.
-
-## Timings: one nest, square and one non-square
-
-`tests/hip/offload/bench.sh`: `C (n×m) += A (n×k) · B (k×m)`, `double`, flattened arrays, loop
-order i,k,j, wall time of the nest in ms. CPU columns: best of 3 calls (2 at 1024 and 1000×3000×500,
-1 from 2048). "first": first GPU call of the process, start-up included. "steady": best of the
-later calls, copies included. Last three columns: one steady call split into copy to the device,
-`rocblas_dgemm`, copy back (the direct cost of the GPU BLAS; the rest of "steady" is the call
-overhead and the final copy into C).
-
-| size | gcc -O3 | gpucc | offload, first call | offload, steady | copy in | multiply | copy out |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 32 | 0.006 | 0.037 | 118.2 | 0.144 | 0.08 | 0.04 | 0.02 |
-| 48 | 0.013 | 0.124 | 124.0 | 0.105 | 0.04 | 0.05 | 0.01 |
-| 64 | 0.044 | 0.293 | 125.0 | 0.116 | 0.05 | 0.06 | 0.01 |
-| 96 | 0.097 | 1.000 | 127.4 | 0.148 | 0.06 | 0.07 | 0.02 |
-| 128 | 0.260 | 2.394 | 123.9 | 0.195 | 0.08 | 0.08 | 0.03 |
-| 192 | 0.757 | 7.980 | 123.3 | 0.260 | 0.12 | 0.09 | 0.04 |
-| 256 | 1.818 | 18.89 | 122.9 | 0.378 | 0.16 | 0.16 | 0.06 |
-| 512 | 15.93 | 154.6 | 120.2 | 1.150 | 0.27 | 0.73 | 0.15 |
-| 1024 | 125.3 | 1206 | 130.0 | 3.374 | 0.94 | 1.89 | 0.54 |
-| 2048 | 2761 | 9918 | 159.0 | 22.48 | 3.89 | 15.29 | 3.30 |
-| 4096 | 25084 | 86837 | 365.2 | 151.5 | 14.40 | 122.9 | 14.14 |
-| 1000×3000×500 | 167.8 | 1581 | 160.7 | 6.921 | 1.65 | 2.73 | 2.54 |
-
-The checksums (sum and sum of squares of C) of the offload build agree with gcc's to 1e-9 relative
-at every size.
-
-Reading it:
-
-- **Steady state crossover**: against gpucc's own code for the loop, the GPU call wins from
-  n ≈ 48 (0.105 ms against 0.124 ms); against gcc -O3's, from n ≈ 120 (between 96 and 128). The
-  loop that runs when the library says no is gpucc's, so the default threshold is 64³, just above
-  gpucc's break-even. At n = 64 that is 2.5 times faster than gpucc's loop and 2.6 times slower
-  than what gcc -O3 would have made of it; from n = 128 it beats both. If gpucc's loop code gets
-  faster the threshold should move up with it.
-- **Start-up**: the first GPU call costs about 0.12 s more (HIP start, rocBLAS handle, first kernel
-  load), as much as gpucc's loop needs for n ≈ 480 or gcc -O3's for n ≈ 1000. Hence
-  `GPUCC_OFFLOAD_MIN_FIRST` = 1e8: the GPU is started only when the multiplies seen so far would
-  have paid for it at gpucc's speed.
-- **Copy against compute**: up to n = 256 the copies are half or more of a GPU call; from 512 the
-  multiply dominates (64% at 512, 81% at 4096). At 4096 the copies are 28.5 ms of 151.5 ms
-  (384 MB up, 128 MB back, pageable host memory). The split is taken from timestamps around
-  `hipMemcpy` and assumes it returns when the data has arrived; if HIP defers part of an upload,
-  that part is counted under "multiply". The total is not affected.
-- At n = 4096: gcc -O3 25.1 s, gpucc 86.8 s, GPU path 0.15 s (166× and 573×).
-
-## Timings: PolyBench gemm, 2mm, 3mm
-
-`tests/hip/offload/polybench.sh`: kernel time in seconds as the program prints it
-(`-DPOLYBENCH_TIME`), one run each, default thresholds. The GPU start-up is inside the offload
-times, since each program is one process. Results are dumped with 17 significant digits (PolyBench's
-own format keeps two decimals, which would hide differences) and compared with the gcc -O3 build's
-dump. Tolerance: |a−b| / (|b|+1) ≤ 1e-10 on every element; the largest value seen is in the table.
-
-| kernel | dataset | gcc -O3 | gpucc | gpucc -fgpu-offload | same with `GPUCC_OFFLOAD_WARM=1` | nests on the GPU | gpucc vs gcc -O3 | offload vs gcc -O3, largest difference |
-|---|---|---:|---:|---:|---:|---:|---|---:|
-| gemm | LARGE | 0.184 | 1.236 | 0.126 | 0.101 | 1 of 1 | bit-identical | 2.1e-14 |
-| 2mm | LARGE | 1.012 | 4.044 | 0.129 | 0.093 | 2 of 2 | bit-identical | 6.0e-15 |
-| 3mm | LARGE | 1.585 | 6.169 | 0.144 | 0.115 | 3 of 3 | bit-identical | 5.9e-15 |
-| gemm | EXTRALARGE | 4.634 | 11.89 | 0.166 | 0.086 | 1 of 1 | bit-identical | 3.6e-14 |
-| 2mm | EXTRALARGE | 12.64 | 36.84 | 0.187 | 0.126 | 2 of 2 | bit-identical | 8.9e-15 |
-| 3mm | EXTRALARGE | 19.06 | 57.26 | 0.226 | 0.158 | 3 of 3 | bit-identical | 8.5e-15 |
-
-Most of every offload time is the one-off start-up (about 0.12 s): 3mm EXTRALARGE spends roughly
-0.1 s computing. With `GPUCC_OFFLOAD_WARM=1` the start-up overlaps the program's own
-initialisation, which helps only as far as that initialisation lasts.
+**What the process sees.** The threads of the GPU run-time are created with all signals blocked. Files it
+opens are closed in programs the program starts, and environment variables that ROCm's libraries add
+are taken out again (both only if the program had one thread when the GPU was started). errno is kept.
+A forked child runs its own loops. The library defines `pthread_create` (weakly) for the program, to hold
+back the service threads of the HSA runtime until its first call has returned (docs/amd-toolchain.md, "A
+start-up race in the HSA runtime"); every other call goes straight through.
 
 ## Tests
 
-`tests/hip/offload/run.sh` (run by `tests/hip/regress.sh`; needs a GPU for the GPU-path checks):
+`tests/hip/offload/run.sh` (part of `tests/hip/regress.sh`). "Identical" means byte for byte.
 
-- the library alone, every transpose combination, padded rows, float and double, refusals, and
-  `beta = 0` over a C full of NaN (`rt_direct.c`);
-- 25 recognised forms: all reported, all run on the GPU, results within 1e-12 (double) and 1e-5
-  (float) of a reference computed with `while` loops, counters after the nest equal to gcc's
-  (`forms.c`);
-- the same program takes the CPU path and prints output bit-identical to gcc's when it is under
-  the threshold, with `GPUCC_OFFLOAD=0`, with the GPU libraries missing, with no GPU device, and
-  in a forked child;
-- `-c` objects linked by gcc against the shared and the static library; five files in one
-  invocation;
-- 30 near misses: none recognised, object the same as without the flag, output bit-identical to
-  gcc's (`nearmiss.c`);
-- 18 cases that must stay on the CPU (wrong element type, rows of pointers, overlap
-  with A, C the same as B, stride under the row length, `short` counters, floating-point bound,
-  narrowing temporary, `volatile` operands, a one-element result, tiny and thin products): never
-  "ran on the GPU", output bit-identical to gcc's (`guarded.c`);
-- deferred start: of the 8 multiplies in `tests/hip/loops.c` the first 5 run on the CPU;
-- PolyBench gemm, 2mm, 3mm (MEDIUM) on the GPU within 1e-10 of gcc, on the CPU path bit-identical;
-- with `BASE_GPUCC` set: objects compiled without the flag are the same as those of a compiler
-  built without this change; with `HOSTCXX` set: the rewrite as a filter, its output compiled by
-  gcc with `-Wall -Werror`.
+- `rt_exact.c`: the kernels alone, 4 types × 4 transpose combinations × 4 scalar positions × 5 ways to start,
+  on ordinary values, exponents spread over the range, and denormals: 2560 multiplies identical to the
+  loop, again when cut into many launches; NaN results refused and C untouched; changed MXCSR refused.
+- `forms.c`, 25 loop forms, and `exact.c`, 24 groupings and types on three kinds of data: all on the GPU, all
+  identical to gcc. With NaNs and infinities: identical to gpucc's own loop.
+- `process.c`: errno, signal mask, signals, environment, inherited files, four threads at once, a forked
+  child, also pinned to one CPU.
+- Fallbacks, output identical: switched off, no libraries, no device, under the threshold, too little free
+  GPU memory (simulated by a huge reserve), over the budget, limited address space.
+- Linking: by gcc with the library as object or shared, and without it (also `-pie`, `-no-pie`); gpucc
+  finding the nest in an object made earlier; no library in a program without a candidate; every switch
+  that must turn it off.
+- `nearmiss.c`, 30 look-alikes not recognised; `guarded.c`, wrong types, overlap, `volatile`, short strides.
+- PolyBench gemm, 2mm, 3mm (MEDIUM) and `loops.c`: on the GPU, identical to gcc.
+- With `BASE_GPUCC`: `-fno-gpu-offload` gives the baseline compiler's objects. With `HOSTCXX`: the rewritten text
+  compiled by gcc with `-Wall -Werror`.
 
-"Same object" is tested as "of four compiles each way, some object is common to both": gpucc's
-object bytes are not fully reproducible (for `tests/hip/loops.c` and `matmul_f64_4x4.c` two
-variants turn up from run to run, with the unchanged compiler as well).
+gpucc's object bytes are not fully reproducible (the data section comes out in different orders), so "same
+object" is tested as "of four compiles each way, some object is common to both".
 
 ## Limits and open questions
 
-- **Floating point**: results differ from the loop's in rounding (measured above). Beyond rounding:
-  the sign of a zero result can differ; a sum whose partial sums overflow in one order and not in
-  another can differ in Inf/NaN; floating-point exception flags are not reproduced; alpha is
-  applied to the finished sum instead of to every product.
 - **`volatile` and `_Atomic`** operands are excluded by a textual rule, not by the type system
   (see above). The rule errs towards refusing, but it is a rule about text.
 - **Other threads**: the result is written to C at the end of the call, not element by element, and
@@ -296,12 +308,12 @@ variants turn up from run to run, with the unchanged compiler as well).
   two paths. The guard assumes subscripts stay inside the matrices.
 - **A forked child** gets no GPU (its loops run on the CPU). A GPU fault that the HIP runtime turns
   into `abort()` (seen on this machine under contention, in gpucc itself) cannot be caught and
-  takes the program down.
-- **Memory**: device buffers (up to the budget) and one host staging buffer the size of C are kept
-  until the program exits.
-- **Not measured**: `float` timings; compile-time cost on many-file builds (one file: see Design);
-  behaviour with several threads multiplying at once (calls are serialised by a lock);
-  pinned host memory for the copies; machines other than this one; gpucc's daemon mode.
+  takes the program down. The library asks HIP to return an error instead
+  (`HIP_SKIP_ABORT_ON_GPU_ERROR`), but no GPU fault was provoked to test it: the machine is shared.
+- **More threads than the program made**: once the GPU has started, calls that need a single-threaded
+  process (`unshare(CLONE_NEWUSER)`) fail. File descriptor numbers handed out later are higher.
+- **Not tested**: other AMD cards, `-static` (no static C library here), `-shared` with a program that has the
+  library, a system that is really short of memory, gpucc's daemon mode.
 - **VLAs** (`double a[n][m]` parameters) are accepted by the recogniser, but gpucc's own VLA
   indexing is wrong today (see `docs/suites-amd.md`), so they were not tested.
 
