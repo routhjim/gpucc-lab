@@ -5332,7 +5332,7 @@ static __device__ __noinline__ uint32_t struct_flex_extra_bytes(TokCursor ic, Tu
                 dev_streq(ic.ts->d_src + ic.tok_off(1), ic.tok_len(1), tu_str_ptr(env, ic.ts->d_src, last_f.name_off), last_f.name_len)) {
                 ic.pos += 2;
                 ic.match(TK_ASSIGN);
-                if (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && esz == 1)) {
+                if (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && str_fits_elem(env, ft.base, ic))) {
                     uint32_t cnt = count_init_array_len(ic, env);
                     return cnt * esz;
                 }
@@ -5343,7 +5343,7 @@ static __device__ __noinline__ uint32_t struct_flex_extra_bytes(TokCursor ic, Tu
                 else ic.pos++;
             }
             ic.match(TK_ASSIGN);
-        } else if (fidx == vt.members_count - 1 && (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && esz == 1))) {
+        } else if (fidx == vt.members_count - 1 && (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && str_fits_elem(env, ft.base, ic)))) {
             uint32_t cnt = count_init_array_len(ic, env);
             return cnt * esz;
         }

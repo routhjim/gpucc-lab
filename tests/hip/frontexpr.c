@@ -44,7 +44,12 @@ NI static void types(int x, u32 u, long l, char c, char* s) {
 }
 static u64 id(u64 x) { return x; } static long idl(long x) { return x * 2; }
 NI static void args(void) { T(id(1 ? -1 : 0u)); T(id(0 ? 0u : -1)); T(idl(1 ? -7 : 1u)); T(id(5 ?: 3)); T(idl(-5 ?: 3u)); T((1 ? 1 | (-1) : 1 ? 1 : (sizeof(struct A)) % 1) % 2); T((0 ? (sizeof(struct A)) : (8u)) * (-1)); T(TY((sizeof(int)))); T(TY(((char)1))); T(TY((1L))); long z = 1 ? -1 : 0u; T(z); if ((1 ? -1 : 0u) > 5) T(1); switch (1 ? -1 : 0u) { case 4294967295: T(2); break; default: T(3); } }
-int main(int argc, char** argv) { args();
+// a long constant expression as a condition whose dead arm holds a label (so that it is compiled as well), and its value again
+NI static long memo(int x) {
+    long r = 0; if (!(((((-2)) * (255UL))) << 48)) { L1:; return 1; } if ((((((((1UL)) << 40)) + (0UL)) * (1UL)) >> 38) == 4) r += 2; else { L2:; r += 100; }
+    if ((((((3L)) * (1L)) << 33) + ((0L) * (5L))) > 0x7fffffffL) r += 4; else { L3:; r += 200; } while ((((((1UL)) << 35) + ((0UL) * (7UL))) >> 34) == 0) { L4:; r += 1000; break; } if (x > 90) goto L2; if (x > 80) goto L3; if (x > 70) goto L4; if (x > 60) goto L1; return r + ((((((5UL)) << 40) + ((0UL) * (7UL)))) >> 40);
+}
+int main(int argc, char** argv) { args(); T(memo(1)); T(memo(argc));
     types(-4, 7, 9, 'x', "hello");
     struct BF q = { 3, -5, 8000, 30, 1000000, -500000, 3 }; bits(&q, argc); logic(argc); logic(0);
     char* v[4]; struct A a[5]; int ia[40]; memset(a, 0, sizeof a);

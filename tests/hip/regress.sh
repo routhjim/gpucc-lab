@@ -43,7 +43,7 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -103,7 +103,7 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "latefold:GPUCC_OPT2C=-0x20" "latefold:GPUCC_OPT2C=-0x240" "latefold:GPUCC_OPT2C=-0x800" "latefold:GPUCC_OPT2C=-0x2000" "latefold:GPUCC_OPT2B=-0x7F00" \
          "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0" \
          "splitslot:GPUCC_OPT2B=-0x8000" "splitslot:GPUCC_OPT2B=-0x8" "splitslot:GPUCC_OPT2B=-0x10000" "splitslot:GPUCC_OPT2=0" "splitslot:GPUCC_INLINE_SMALL=0" "stages:GPUCC_OPT2B=-0x8000" "slots:GPUCC_OPT2B=-0x8000" \
-         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "inlsem:GPUCC_INLINE_MAX_TOKS=2048"; do
+         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "widestr:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_MAX_TOKS=2048"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done

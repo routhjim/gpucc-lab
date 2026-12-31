@@ -21,6 +21,11 @@ static int vl(int n) { char b[n]; b[0] = 3; b[n - 1] = (char)n; b[0]++; return b
 static long deep(int n) { long s = 0; for (int i = 0; i < n; i++) { int v[i % 500 + 1]; v[i % 500] = i; v[0]++; if (i % 7 == 0) continue; s += v[i % 500]; if (i % 11 == 0) { char w[(i & 255) + 1]; w[i & 255] = 1; s += w[i & 255]; } s += vl((i & 127) + 1); } return s; }
 static long nest(int n) { long s = 0; for (int i = 1; i < n; i++) { int a[i % 90 + 1]; a[0] = i; int j = 0; while (j < 20) { int b[j + 1]; b[j] = a[0] + j; if (j++ == 15) break; if (j & 1) continue; s += b[j - 1]; } do { long c[4 + (i & 3)]; c[3] = i; s ^= c[3]; } while (j-- > 0); s += a[0]; } return s; }
 static int calls_in_loop(int n) { int s = 0; for (int i = 0; i < n; i++) s += al(100 + (i & 7)) & 3; return s; }
+static long gl(int n) { long s = 0; int i = 0; again:; { int v[i % 700 + 1]; v[0] = 1; v[i % 700] = i; s += v[i % 700] + v[0]; if (i % 5 == 0) { i++; goto again; } } { char w[i % 300 + 1]; w[i % 300] = 3; s += w[i % 300]; i++; } if (i < n) goto again; return s; }
+static long gl2(int n) { char keep[n % 50 + 20]; strcpy(keep, "kept"); long s = 0; int i = 0; again:; { int v[i % 90 + 1]; v[i % 90] = i; s += v[i % 90]; } if (++i < 3000) goto again; return s + keep[2]; }
+static long ga(int n) { char* first = 0; long s = 0; int i = 0; again:; { int v[i + 1]; v[i] = i; s += v[i]; char* a = alloca(16); a[0] = (char)i; if (!first) { first = a; first[0] = 77; } } if (++i < n) goto again; return s + first[0]; }
+// ++ and -- of 128-bit integers
+static void wide(void) { __int128 i = 5; ++i; T(i); i++; T(i--); T(--i); i = -1; T((long)++i); __int128 k = (__int128)~0ul; k++; T((long)k); T((long)(k >> 64)); k--; T((long)(k >> 64)); T(k--); int n = 0; i = 0; do { ++i; if (++n > 50) break; } while (i != 11); T(n); struct { __int128 x; } q = { 7 }; q.x++; T(q.x); __int128 a[2] = { 1, 2 }, *w = a; ++*w; w[1]--; (*w)++; T(a[0]); T(a[1]); }
 // state: static locals, tables whose address is seen, string literals
 static int cnt(void) { static int c = 5; return c++; } static int* cp(void) { static int c; return &c; }
 static const int* tab(void) { static const int t[4] = {1, 2, 3, 4}; return t; } static const int* tabi(int i) { static const int t[4] = {1, 2, 3, 4}; return &t[i]; } static int tabv(int i) { static const int t[4] = {7, 8, 9, 10}; return t[i & 3]; }
@@ -43,7 +48,7 @@ static int pc(signed char c, unsigned short u) { c += 100; u -= 1; return c * 10
 int wk(int x) __attribute__((weak)); int wk(int x) { return x + 1; }
 int main(int argc, char** argv) {
     void* r[4]; for (int i = 0; i < 2; i++) { r[0] = ra1(i); r[1] = ra1(i + 1); r[2] = ra1(i + 2); T(r[0] == r[1] && r[1] == r[2]); r[0] = ra2(1); r[1] = ra2(2); T(r[0] == r[1]); r[0] = ra3(1); r[1] = ra3(2); T(r[0] == r[1]); } T(calls);
-    T(al(9)); T(vl(9)); T(deep(200000)); T(nest(20000)); T(calls_in_loop(200000)); T(cnt() + cnt() * 10); T(cnt()); T(cp() == cp()); T(tab() == tab()); T(tabi(1) == tabi(1)); T(tabi(2) - tab() > 0 || 1); T(tabv(argc)); T(strcmp(nm(), "nm")); T(once()); T(self(4));
+    T(al(9)); T(vl(9)); T(deep(200000)); T(nest(20000)); T(calls_in_loop(200000)); T(gl(300000)); T(gl2(33)); T(ga(500)); wide(); T(cnt() + cnt() * 10); T(cnt()); T(cp() == cp()); T(tab() == tab()); T(tabi(1) == tabi(1)); T(tabi(2) - tab() > 0 || 1); T(tabv(argc)); T(strcmp(nm(), "nm")); T(once()); T(self(4));
     T(sj(0)); T(sj(3)); T(sc(0)); T(sc(2)); T(va(3, 1, 2, 3)); T(lab(0) * 10 + lab(1)); T(cl(1)); T(cl(5)); T(fin); T(ce(4)); T(cx(4)); T(cs(4)); T(cs2(4)); T(cg()); T(gy);
     T(rg(1000000000000000000ULL)); T(rg(5)); T(rg(~0ull)); T(rg(9999999999999999999ULL)); T(rgx(1000000000000000000ULL)); T(rgx(9999999999999999999ULL)); T(rgx(~0ull)); T(rgx(~0ull - 99)); for (int i = 0; i < 3; i++) T(rgx(argc * 4000000000000000000ull * i)); T(rs(-6)); T(rs(-4)); T(rs(5000000001)); T(rs(5000000000)); T(rs(argc - 7000000000000000000)); T(rs(0x7fffffffffffffff));
     T(pc(100, 0)); T(pc(300, 65536)); int k = 4; T(pa(k) + k); T(pf(1) * 1000); struct S s = {{1, 2}}; T(ps(s) + s.a[1]); T(wk(1)); return 0;

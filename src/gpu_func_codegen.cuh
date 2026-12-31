@@ -145,6 +145,7 @@ struct FuncScratch {
     // Cold / large-function-only arrays
     LocalTypedefEntry ltypedefs[128];
     VlaLoop           vla_loops[FC_MAX_VLA_LOOPS]; uint32_t num_vla_loops;
+    uint32_t          fn_mark; bool seen_vla, seen_alloca;   // for a goto back out of the scope of such an array (vla_goto_back)
     uint32_t          break_patches[FC_MAX_BREAKS];
     uint32_t          cont_patches[FC_MAX_CONTS];
     SwitchCaseRec     cases[FC_MAX_CASES];
@@ -778,6 +779,7 @@ struct FuncCompilerT {
 #endif
     }
     __device__ __noinline__ void vla_in_loop() {
+        sc->seen_vla = true;
         for (int32_t li = (int32_t)loop_depth - 1; li >= 0; li--) {
             LoopFrame& lf = sc->loops[li];
             if (lf.is_switch || lf.pre == 0u) continue;
@@ -789,6 +791,16 @@ struct FuncCompilerT {
             return;
         }
         if (in_part()) table_full();   // the loop may be in the other part of the function
+    }
+    // In front of a goto back to label l, where no such array is in scope: the stack as it was when the function began.
+    // (Not when alloca has been called: its memory lives on.)
+    __device__ __noinline__ void vla_goto_back(const LabelRec& l) {
+        if (!sc->seen_vla || sc->seen_alloca || in_part() || inline_depth || se_depth || sc->fn_mark == 0u) return;
+        for (uint32_t i = 0; i < l.nloc && i < num_locals; i++) if (sc->locals[i].kind == 4) return;
+        if (sc->num_vla_loops >= FC_MAX_VLA_LOOPS) { table_full(); return; }
+        const uint32_t at = loop_mark();
+        sc->vla_loops[sc->num_vla_loops++] = {sc->fn_mark, at, UINT32_MAX};
+        a.frame_kill(0, 1);
     }
     // The other parts of a function compiled in parallel would use the slots as frame: compile it in one piece
     __device__ __forceinline__ bool par_vla_conflict() const {
@@ -802,12 +814,15 @@ struct FuncCompilerT {
     // At the end of the function (of the part): the slots, below all others
     __device__ __noinline__ void vla_patch() {
 #ifdef GPUCC_ARCH_D_ONLY
+        int32_t fn_slot = 0;
         for (uint32_t i = 0; i < sc->num_vla_loops; i++) {
             const VlaLoop& v = sc->vla_loops[i];
-            max_frame_used = ((max_frame_used + 7) & ~7) + 8;
-            a.patch_rsp_save(v.pre, -max_frame_used);
-            a.patch_rsp_restore(v.top, -max_frame_used);
-            a.patch_rsp_restore(v.out, -max_frame_used);
+            int32_t d;
+            if (v.pre == sc->fn_mark && fn_slot) d = fn_slot;
+            else { max_frame_used = ((max_frame_used + 7) & ~7) + 8; d = -max_frame_used; if (v.pre == sc->fn_mark) fn_slot = d; }
+            a.patch_rsp_save(v.pre, d);
+            a.patch_rsp_restore(v.top, d);
+            a.patch_rsp_restore(v.out, d);
         }
 #endif
     }
@@ -1570,14 +1585,15 @@ struct FuncCompilerT {
             }
             return false;
         }
-        auto memo_bstore = [&](bool ok, int64_t v, bool has_se_flag, bool pure_bool) -> bool {
+        // is_b: the value is 0 or 1 and an int (`a || b`), so that the code generator may use it without knowing the type
+        auto memo_bstore = [&](bool ok, int64_t v, bool has_se_flag, bool pure_bool, bool is_b = true) -> bool {
             if (orig_e - orig_s >= 6u) {
                 uint32_t mi = memo_idx(orig_s, orig_e);
                 const ConstMemoEntry& cur_m = sc->const_memo[mi];
                 // Never downgrade an existing pure_true entry for the same range!
                 if (!(cur_m.epoch == const_memo_epoch && cur_m.s == orig_s && cur_m.e == orig_e && cur_m.status == 1u)) {
                     uint8_t st = ok ? (has_se_flag ? 4u : (pure_bool ? 1u : 3u)) : (out_has_se ? 5u : 6u);
-                    if (st != 0u) sc->const_memo[mi] = {orig_s, orig_e, const_memo_epoch, st, pure_bool ? (uint8_t)1u : (uint8_t)0u, 0u, v};
+                    if (st != 0u) sc->const_memo[mi] = {orig_s, orig_e, const_memo_epoch, st, (pure_bool && is_b) ? (uint8_t)1u : (uint8_t)0u, 0u, v};
                 }
             }
             if ((s != orig_s || e != orig_e) && e - s >= 6u) {
@@ -1585,7 +1601,7 @@ struct FuncCompilerT {
                 const ConstMemoEntry& cur_m = sc->const_memo[mi];
                 if (!(cur_m.epoch == const_memo_epoch && cur_m.s == s && cur_m.e == e && cur_m.status == 1u)) {
                     uint8_t st = ok ? (has_se_flag ? 4u : (pure_bool ? 1u : 3u)) : (out_has_se ? 5u : 6u);
-                    if (st != 0u) sc->const_memo[mi] = {s, e, const_memo_epoch, st, pure_bool ? (uint8_t)1u : (uint8_t)0u, 0u, v};
+                    if (st != 0u) sc->const_memo[mi] = {s, e, const_memo_epoch, st, (pure_bool && is_b) ? (uint8_t)1u : (uint8_t)0u, 0u, v};
                 }
             }
             return ok;
@@ -1826,7 +1842,7 @@ struct FuncCompilerT {
         if (has_impure && !has_meta_kw) return memo_bstore(false, 0, false, false);
         if (!has_impure && !has_meta_kw) {
             int fr = try_eval_fast_const(s, e, out_val);
-            if (fr == 1) return memo_bstore(true, out_val, false, true);
+            if (fr == 1) return memo_bstore(true, out_val, false, true, false);
             if (fr == 0) return memo_bstore(false, 0, false, false);
         }
         bool ok = is_range_pure_const(s, e, out_val);
@@ -1917,6 +1933,9 @@ struct FuncCompilerT {
             a.mov_rm64(RAX, RBP, sf.expr_slot);
             sw_case_chain(sf.case_start, sf.case_count);
             sf.dispatch_jmp = a.jmp_rel32();
+#ifdef GPUCC_ARCH_D_ONLY
+            a.f_mark_switch(top);
+#endif
             a.patch_branch(over, a.pos);
             num_cases = sf.case_start; sf.case_count = 0u;
             const uint32_t at = a.pos;
@@ -2305,10 +2324,12 @@ struct FuncCompilerT {
         bool t128 = (t.kind == TY_I128 || t.kind == TY_U128);
         if (f128 && t128) return;
         if (t128 && !f128) {
-            emit_cast(from_tid, (t.kind == TY_U128) ? TID_U64 : TID_I64);
+            // the upper half: the sign of the source (zero for an unsigned one, whatever the target is)
+            const bool zext = ty_is_float(f) ? t.kind == TY_U128 : (f.is_unsigned || f.kind == TY_PTR || f.kind == TY_BOOL);
+            emit_cast(from_tid, zext ? TID_U64 : TID_I64);
             int32_t s = alloc_stack(16, 16);
             a.mov_mr64(RBP, s, RAX);
-            if (t.kind == TY_U128) { a.xor_rr32(RCX, RCX); a.mov_mr64(RBP, s + 8, RCX); }
+            if (zext) { a.xor_rr32(RCX, RCX); a.mov_mr64(RBP, s + 8, RCX); }
             else { a.cqo(); a.mov_mr64(RBP, s + 8, RDX); }
             a.lea(RAX, RBP, s, 16);
             return;
@@ -3252,6 +3273,7 @@ struct FuncCompilerT {
             ExprVal szv = gen_assign(depth + 1);
             cur.match(TK_RPAREN);
             emit_cast(ty_decay(*env, szv.type_id), TID_U64);
+            sc->seen_alloca = true;
             gen_stack_block();
             return {TID_VOIDPTR, false, 0, 0};
         }
@@ -4519,6 +4541,7 @@ struct FuncCompilerT {
             ExprVal szv = gen_assign(depth + 1);
             cur.match(TK_RPAREN);
             emit_cast(ty_decay(*env, szv.type_id), TID_U64);
+            sc->seen_alloca = true;
             gen_stack_block();
             return {TID_VOIDPTR, false, 0, 0};
         }
@@ -5089,6 +5112,7 @@ struct FuncCompilerT {
                     lv = gen_addr(depth + 1);
                 }
                 cur.pos++; // consume ++/--
+                if (is_i128(lv.type_id)) { i128_step(is_inc, true); v = {lv.type_id, false, 0, 0}; break; }
                 a.push(RAX); // save lvalue address
                 if (ty_is_float(env->types[lv.type_id])) {
                     emit_load(lv.type_id, RAX, 0, 0, fxl(lv));
@@ -5374,6 +5398,7 @@ struct FuncCompilerT {
             cur.pos++;
             const uint32_t c1_ir_s = a.pos, c1_rel_s = a.num_relocs;
             ExprVal lv = gen_addr(depth + 1);
+            if (is_i128(lv.type_id)) { i128_step(is_inc, false); return {lv.type_id, false, 0, 0}; }
             {   // core1: `++x.f` / `--a[2]` at a constant frame address, in place
                 int32_t c1_d = 0; uint32_t c1_cov = 0;
                 const TypeRec& c1_t = env->types[lv.type_id];
@@ -5419,6 +5444,23 @@ struct FuncCompilerT {
         }
         return gen_postfix(depth + 1);
     }
+
+    // `++` / `--` of the 128-bit integer at [RAX]; RAX = address of the result (old: of a copy of the value before)
+    __device__ __noinline__ void i128_step(bool inc, bool old) {
+        int32_t s = 0;
+        a.mov_rm64(RCX, RAX, 0);
+        a.mov_rm64(RDX, RAX, 8);
+        if (old) { s = alloc_stack(16, 16); a.mov_mr64(RBP, s, RCX); a.mov_mr64(RBP, s + 8, RDX); }
+        if (inc) a.add_ri64(RCX, 1);
+        a.test_rr64(RCX, RCX);           // the carry: the low half has become 0; the borrow: it is 0
+        a.setcc(CC_E, R11);
+        a.movzx_rr8(R11, R11);
+        if (inc) a.add_rr64(RDX, R11); else { a.sub_ri64(RCX, 1); a.sub_rr64(RDX, R11); }
+        a.mov_mr64(RAX, 0, RCX);
+        a.mov_mr64(RAX, 8, RDX);
+        if (old) a.lea(RAX, RBP, s, 16);
+    }
+    __device__ __forceinline__ bool is_i128(uint32_t tid) const { return env->types[tid].kind == TY_I128 || env->types[tid].kind == TY_U128; }
 
     // Binary operator helper (LHS in RCX/XMM1, RHS in RAX/XMM0 -> result in RAX/XMM0)
     __device__ __noinline__ uint32_t emit_binary_op(uint8_t op, uint32_t ltid, uint32_t rtid) {
@@ -11048,14 +11090,15 @@ struct FuncCompilerT {
                 {
                     // a backward goto that keeps a later-declared local alive: IR_FRAME_KILL is off for this function
                     const uint64_t gh = cur.tok_val(); const uint32_t gl = cur.tok_len();
-                    bool found = false, unsafe = false;
+                    bool found = false, unsafe = false; uint32_t back = 0u;
                     for (uint32_t li = 0; li < num_labels; li++) {
                         const LabelRec& lr = sc->labels[li];
-                        if (lr.inline_id == cur_inline_id && lr.hash == gh && lr.len == gl) { found = true; if (label_back_unsafe(lr)) unsafe = true; }
+                        if (lr.inline_id == cur_inline_id && lr.hash == gh && lr.len == gl) { found = true; back = li; if (label_back_unsafe(lr)) unsafe = true; }
                     }
                     // (a label the skeleton pass cannot see may lie in the part compiled elsewhere, behind us)
                     if ((!found && par_hole_emitted) || num_labels >= FC_MAX_LABELS) unsafe = true;
                     if (unsafe) a.frame_kill(0, 1);
+                    if (found) vla_goto_back(sc->labels[back]);
                 }
                 uint32_t jp = a.jmp_rel32();
                 if (num_gotos < FC_MAX_GOTOS) sc->gotos[num_gotos++] = {cur.tok_val(), tag_cur_off(cur.tok_off()), cur.tok_len(), jp, cur_inline_id};
@@ -11183,7 +11226,7 @@ struct FuncCompilerT {
         max_frame_used = 0;
         se_depth = 0;
         par_hole_emitted = false;
-        sc->num_vla_loops = 0u;
+        sc->num_vla_loops = 0u; sc->fn_mark = 0u; sc->seen_vla = sc->seen_alloca = false;
         num_locals = num_ltypedefs = scope_depth = num_breaks = num_conts = num_cases = 0;
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
         fx_depth = 0; fx_noret_at = 0u; p32_safe = 0; a.f_depth(0);   // F
@@ -11249,6 +11292,7 @@ struct FuncCompilerT {
         a.rex(true, 0, 0, RSP); a.emit8(0x81); a.modrm(3, 5, RSP); // sub rsp, imm32
         uint32_t frame_imm_at = a.pos;
         a.emit32(0);
+        sc->fn_mark = loop_mark();
 
         // Save Register Save Area (176 bytes) for variadic functions
         if (ft.is_variadic) {
@@ -11477,7 +11521,7 @@ struct FuncCompilerT {
         num_locals            = pd.snap_num_locals;
         num_ltypedefs         = pd.snap_num_ltypedefs;
         scope_depth           = pd.snap_scope_depth;
-        sc->num_vla_loops = 0u;
+        sc->num_vla_loops = 0u; sc->fn_mark = 0u; sc->seen_vla = sc->seen_alloca = false;
         num_breaks = num_conts = num_cases = num_labels = num_gotos = num_rets = 0;
         switch_depth = loop_depth = 0;
         static_seq            = (res.chunk_idx + 1u) * 10000u;
