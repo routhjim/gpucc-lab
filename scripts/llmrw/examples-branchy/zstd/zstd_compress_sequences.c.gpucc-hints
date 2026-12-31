@@ -1,0 +1,177 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), verified by scripts/llmrw bcheck (docs/llm-rewrite-branchy.md)
+[rewrites]
+rewrite zstd_compress_sequences.c ZSTD_encodeSequences_body key=88880a6d0a128adf4b1d kinds=scalar-cache fp-reassoc=no attempts=1 guards=0 lines=173 group=ZSTD_encodeSequences_body gain=11.30% src=predicted checks=diff-gcc,diff-gpucc,asan-ubsan,icount
+| FORCE_INLINE_TEMPLATE size_t
+| ZSTD_encodeSequences_body(
+|             void* dst, size_t dstCapacity,
+|             FSE_CTable const* CTable_MatchLength, BYTE const* mlCodeTable,
+|             FSE_CTable const* CTable_OffsetBits, BYTE const* ofCodeTable,
+|             FSE_CTable const* CTable_LitLength, BYTE const* llCodeTable,
+|             seqDef const* sequences, size_t nbSeq, int longOffsets)
+| {
+|     BIT_CStream_t blockStream;
+|     FSE_CState_t  stateMatchLength;
+|     FSE_CState_t  stateOffsetBits;
+|     FSE_CState_t  stateLitLength;
+| 
+|     RETURN_ERROR_IF(
+|         ERR_isError(BIT_initCStream(&blockStream, dst, dstCapacity)),
+|         dstSize_tooSmall, "not enough space remaining");
+|     DEBUGLOG(6, "available space for bitstream : %i  (dstCapacity=%u)",
+|                 (int)(blockStream.endPtr - blockStream.startPtr),
+|                 (unsigned)dstCapacity);
+| 
+|     /* first symbols */
+|     FSE_initCState2(&stateMatchLength, CTable_MatchLength, mlCodeTable[nbSeq-1]);
+|     FSE_initCState2(&stateOffsetBits,  CTable_OffsetBits,  ofCodeTable[nbSeq-1]);
+|     FSE_initCState2(&stateLitLength,   CTable_LitLength,   llCodeTable[nbSeq-1]);
+|     BIT_addBits(&blockStream, sequences[nbSeq-1].litLength, LL_bits[llCodeTable[nbSeq-1]]);
+|     if (MEM_32bits()) BIT_flushBits(&blockStream);
+|     BIT_addBits(&blockStream, sequences[nbSeq-1].mlBase, ML_bits[mlCodeTable[nbSeq-1]]);
+|     if (MEM_32bits()) BIT_flushBits(&blockStream);
+|     if (longOffsets) {
+|         U32 const ofBits = ofCodeTable[nbSeq-1];
+|         unsigned const extraBits = ofBits - MIN(ofBits, STREAM_ACCUMULATOR_MIN-1);
+|         if (extraBits) {
+|             BIT_addBits(&blockStream, sequences[nbSeq-1].offBase, extraBits);
+|             BIT_flushBits(&blockStream);
+|         }
+|         BIT_addBits(&blockStream, sequences[nbSeq-1].offBase >> extraBits,
+|                     ofBits - extraBits);
+|     } else {
+|         BIT_addBits(&blockStream, sequences[nbSeq-1].offBase, ofCodeTable[nbSeq-1]);
+|     }
+|     BIT_flushBits(&blockStream);
+| 
+|     {   size_t n;
+|         /* the bit stream and the FSE states as scalars for the duration of the loop */
+|         size_t bitContainer = blockStream.bitContainer;
+|         unsigned bitPos = blockStream.bitPos;
+|         char* ptr = blockStream.ptr;
+|         char* const endPtr = blockStream.endPtr;
+|         ptrdiff_t mlValue = stateMatchLength.value;
+|         ptrdiff_t ofValue = stateOffsetBits.value;
+|         ptrdiff_t llValue = stateLitLength.value;
+|         const U16* const mlStateTable = (const U16*)(stateMatchLength.stateTable);
+|         const U16* const ofStateTable = (const U16*)(stateOffsetBits.stateTable);
+|         const U16* const llStateTable = (const U16*)(stateLitLength.stateTable);
+|         const FSE_symbolCompressionTransform* const mlTT = (const FSE_symbolCompressionTransform*)(stateMatchLength.symbolTT);
+|         const FSE_symbolCompressionTransform* const ofTT = (const FSE_symbolCompressionTransform*)(stateOffsetBits.symbolTT);
+|         const FSE_symbolCompressionTransform* const llTT = (const FSE_symbolCompressionTransform*)(stateLitLength.symbolTT);
+|         for (n=nbSeq-2 ; n<nbSeq ; n--) {      /* intentional underflow */
+|             BYTE const llCode = llCodeTable[n];
+|             BYTE const ofCode = ofCodeTable[n];
+|             BYTE const mlCode = mlCodeTable[n];
+|             U32  const llBits = LL_bits[llCode];
+|             U32  const ofBits = ofCode;
+|             U32  const mlBits = ML_bits[mlCode];
+|             DEBUGLOG(6, "encoding: litlen:%2u - matchlen:%2u - offCode:%7u",
+|                         (unsigned)sequences[n].litLength,
+|                         (unsigned)sequences[n].mlBase + MINMATCH,
+|                         (unsigned)sequences[n].offBase);
+|             /* FSE_encodeSymbol(&blockStream, &stateOffsetBits, ofCode) */
+|             {   FSE_symbolCompressionTransform const symbolTT = ofTT[ofCode];
+|                 U32 const nbBitsOut = (U32)((ofValue + symbolTT.deltaNbBits) >> 16);
+|                 bitContainer |= ((size_t)ofValue & BIT_mask[nbBitsOut]) << bitPos;
+|                 bitPos += nbBitsOut;
+|                 ofValue = ofStateTable[(ofValue >> nbBitsOut) + symbolTT.deltaFindState];
+|             }
+|             /* FSE_encodeSymbol(&blockStream, &stateMatchLength, mlCode) */
+|             {   FSE_symbolCompressionTransform const symbolTT = mlTT[mlCode];
+|                 U32 const nbBitsOut = (U32)((mlValue + symbolTT.deltaNbBits) >> 16);
+|                 bitContainer |= ((size_t)mlValue & BIT_mask[nbBitsOut]) << bitPos;
+|                 bitPos += nbBitsOut;
+|                 mlValue = mlStateTable[(mlValue >> nbBitsOut) + symbolTT.deltaFindState];
+|             }
+|             if (MEM_32bits()) {                                             /* BIT_flushBits */
+|                 size_t const nbBytes = bitPos >> 3;
+|                 MEM_writeLEST(ptr, bitContainer);
+|                 ptr += nbBytes;
+|                 if (ptr > endPtr) ptr = endPtr;
+|                 bitPos &= 7;
+|                 bitContainer >>= nbBytes*8;
+|             }
+|             /* FSE_encodeSymbol(&blockStream, &stateLitLength, llCode) */
+|             {   FSE_symbolCompressionTransform const symbolTT = llTT[llCode];
+|                 U32 const nbBitsOut = (U32)((llValue + symbolTT.deltaNbBits) >> 16);
+|                 bitContainer |= ((size_t)llValue & BIT_mask[nbBitsOut]) << bitPos;
+|                 bitPos += nbBitsOut;
+|                 llValue = llStateTable[(llValue >> nbBitsOut) + symbolTT.deltaFindState];
+|             }
+|             if (MEM_32bits() || (ofBits+mlBits+llBits >= 64-7-(LLFSELog+MLFSELog+OffFSELog))) {
+|                 size_t const nbBytes = bitPos >> 3;
+|                 MEM_writeLEST(ptr, bitContainer);
+|                 ptr += nbBytes;
+|                 if (ptr > endPtr) ptr = endPtr;
+|                 bitPos &= 7;
+|                 bitContainer >>= nbBytes*8;
+|             }
+|             bitContainer |= ((size_t)sequences[n].litLength & BIT_mask[llBits]) << bitPos;
+|             bitPos += llBits;
+|             if (MEM_32bits() && ((llBits+mlBits)>24)) {
+|                 size_t const nbBytes = bitPos >> 3;
+|                 MEM_writeLEST(ptr, bitContainer);
+|                 ptr += nbBytes;
+|                 if (ptr > endPtr) ptr = endPtr;
+|                 bitPos &= 7;
+|                 bitContainer >>= nbBytes*8;
+|             }
+|             bitContainer |= ((size_t)sequences[n].mlBase & BIT_mask[mlBits]) << bitPos;
+|             bitPos += mlBits;
+|             if (MEM_32bits() || (ofBits+mlBits+llBits > 56)) {
+|                 size_t const nbBytes = bitPos >> 3;
+|                 MEM_writeLEST(ptr, bitContainer);
+|                 ptr += nbBytes;
+|                 if (ptr > endPtr) ptr = endPtr;
+|                 bitPos &= 7;
+|                 bitContainer >>= nbBytes*8;
+|             }
+|             if (longOffsets) {
+|                 unsigned const extraBits = ofBits - MIN(ofBits, STREAM_ACCUMULATOR_MIN-1);
+|                 if (extraBits) {
+|                     size_t nbBytes;
+|                     bitContainer |= ((size_t)sequences[n].offBase & BIT_mask[extraBits]) << bitPos;
+|                     bitPos += extraBits;
+|                     nbBytes = bitPos >> 3;
+|                     MEM_writeLEST(ptr, bitContainer);
+|                     ptr += nbBytes;
+|                     if (ptr > endPtr) ptr = endPtr;
+|                     bitPos &= 7;
+|                     bitContainer >>= nbBytes*8;
+|                 }
+|                 bitContainer |= ((size_t)(sequences[n].offBase >> extraBits) & BIT_mask[ofBits - extraBits]) << bitPos;
+|                 bitPos += ofBits - extraBits;
+|             } else {
+|                 bitContainer |= ((size_t)sequences[n].offBase & BIT_mask[ofBits]) << bitPos;
+|                 bitPos += ofBits;
+|             }
+|             {   size_t const nbBytes = bitPos >> 3;                         /* BIT_flushBits */
+|                 MEM_writeLEST(ptr, bitContainer);
+|                 ptr += nbBytes;
+|                 if (ptr > endPtr) ptr = endPtr;
+|                 bitPos &= 7;
+|                 bitContainer >>= nbBytes*8;
+|             }
+|             DEBUGLOG(7, "remaining space : %i", (int)(endPtr - ptr));
+|         }
+|         blockStream.bitContainer = bitContainer;
+|         blockStream.bitPos = bitPos;
+|         blockStream.ptr = ptr;
+|         stateMatchLength.value = mlValue;
+|         stateOffsetBits.value = ofValue;
+|         stateLitLength.value = llValue;
+|     }
+| 
+|     DEBUGLOG(6, "ZSTD_encodeSequences: flushing ML state with %u bits", stateMatchLength.stateLog);
+|     FSE_flushCState(&blockStream, &stateMatchLength);
+|     DEBUGLOG(6, "ZSTD_encodeSequences: flushing Off state with %u bits", stateOffsetBits.stateLog);
+|     FSE_flushCState(&blockStream, &stateOffsetBits);
+|     DEBUGLOG(6, "ZSTD_encodeSequences: flushing LL state with %u bits", stateLitLength.stateLog);
+|     FSE_flushCState(&blockStream, &stateLitLength);
+| 
+|     {   size_t const streamSize = BIT_closeCStream(&blockStream);
+|         RETURN_ERROR_IF(streamSize==0, dstSize_tooSmall, "not enough space");
+|         return streamSize;
+|     }
+| }

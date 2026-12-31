@@ -1,0 +1,29 @@
+[
+ {
+  "fn": "slide_hash",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "fuzz",
+  "kinds": [
+   "branch-free",
+   "idiom"
+  ],
+  "msg": "fuzz of the function alone: FUZZ MISMATCH trial 0 (random arguments and state, including values the program itself never produces; a rewrite must behave like the original there too, or carry a guard)",
+  "info": {
+   "functions": [
+    "slide_hash"
+   ],
+   "lines": [
+    23,
+    54
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "seconds": 13
+  },
+  "reply": "f0247da30332e5bb"
+ }
+]

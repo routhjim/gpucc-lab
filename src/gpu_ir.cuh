@@ -1190,7 +1190,8 @@ __global__ void k_arch_d_opt_regalloc(
     uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u,
     uint32_t* __restrict__ d_opt2_slot = nullptr,          // O2S_W words per O2Pre record (frame-slot stage), or null
     uint32_t* __restrict__ d_opt2_work = nullptr,          // O2S_WORK words per warp of this kernel
-    int max_prom = 5)                                      // callee-saved registers for the old promotion (Step 2C)
+    int max_prom = 5,                                      // callee-saved registers for the old promotion (Step 2C)
+    uint32_t opt2_passes2 = 0x0FFFFFFFu)                   // GPUCC_OPT2B (see O2B_* in gpu_ir_opt2.cuh)
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1236,7 +1237,7 @@ __global__ void k_arch_d_opt_regalloc(
             } else {
                 opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
                           d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + jid,
-                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr);
+                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr, opt2_passes2);
             }
         }
         GPUCC_REJOIN();

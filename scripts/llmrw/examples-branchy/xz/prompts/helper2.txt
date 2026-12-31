@@ -1,0 +1,1105 @@
+# Task: rewrite one hot C function so that a simple compiler executes fewer instructions
+
+A C compiler (gpucc) is fast at compiling and weak at optimising. Below is one function that is
+hot in a benchmark, the types and helpers it uses, and what the compiler makes of it. Rewrite the
+function at source level into an **equivalent** one that this compiler turns into fewer executed
+instructions, or say that no such rewrite exists.
+
+You are doing by hand what an optimising compiler does with alias analysis, inlining heuristics
+and reasoning across basic blocks. Your answer is checked by machine: the program is rebuilt with
+your function and run against the original on several inputs, including adversarial ones (empty,
+tiny, incompressible, damaged), with two compilers and under address and undefined-behaviour
+sanitizers; where you give a `fuzz:` line the function is also called alone with random arguments,
+**including pointer arguments that overlap each other**. Then executed instructions are counted.
+Accepted means: identical behaviour everywhere, and at least 0.5% fewer executed instructions of
+the whole program on its benchmark input, no input slower by more than 0.5%. A correct rewrite
+that does not reach that is recorded as "no gain".
+
+## Rules
+
+1. Same observable behaviour for every input the original defines: same return value, same values
+   in every object that is read later (by this function, by a callee, by the caller, after an
+   early return, after a `goto`), same calls in the same order with the same arguments. Do not
+   change the function's name, parameters or return type.
+2. Assume nothing the code does not guarantee. In particular:
+   - **A store through a pointer may change any object whose address could be that pointer.** A
+     store through `unsigned char *` may legally change *any* object, including the fields of the
+     struct you are caching. Do **not** argue from the types of two pointers alone. A value may be
+     kept in a local across a store only if (a) the stored-to object is a local of this function
+     whose address does not escape, or (b) both addresses are derived, inside this function, from
+     the same base with different constant offsets, or (c) a run-time test you write establishes
+     it: either an `if` inside the function (`covered: inline-check`), or a `guard:` line
+     (`covered: guard`), for which the tool emits `if (guard) <your function> else <the
+     original>`. In a guard, `DISJOINT(p, n, q, k)` is true when the `n` elements at `p` and the
+     `k` elements at `q` share no byte. A guard may use the parameters only (`s->window` is fine
+     when `s` is a parameter) and must be cheap: it runs on every call.
+   - **A call may read or write anything reachable from its arguments and from globals.** Before
+     a call that could observe a cached value, write it back; after a call that could change it,
+     load it again. A helper whose body you can see in the prompt may be reasoned about; a
+     function whose body you cannot see may do anything.
+   - A value cached in a local must be written back on **every** way out: each `return`, each
+     `goto` or `break` that leaves the region, the fall-through.
+   - A specialised copy may be used only at call sites where the argument is that constant by
+     the text of the code (a literal, an enumerator, a `const` local initialised with one), not
+     where it "always is in practice".
+   - No new undefined behaviour: no signed overflow the original did not have, no shift by a
+     negative or too large count, no read before a bounds check that the original did after it,
+     no load that the original would not have executed (a hoisted load must be one the original
+     executes on every path through the region, or be guarded).
+3. Change only this function. You may add new `static` functions and file-scope `static const`
+   tables (they are placed before the function), and, with an `also:` line, redefine other
+   functions **of the same file** (needed when a call site in another function must change).
+   Types, macros, headers and other files stay as they are.
+4. Keep it small. Every changed line is a line the checks have to cover.
+
+## What this compiler does and does not do (measured on its output)
+
+- **It remembers nothing about memory.** Every `p->f`, `*p`, `a[i]` and every global is loaded
+  each time the text reads it and stored each time the text assigns it, also inside a loop in
+  which nothing else touches memory; `s->n += 1; if (s->n > k)` is load, add, store, load,
+  compare. The address of a global or `static` table is computed again at each use, and a global
+  scalar read in a loop is read in every iteration. Locals whose address is not taken live in
+  registers (about a dozen at once; the rest in the stack frame).
+- **Inlining**: small `static` functions and `static inline` helpers are inlined (a token budget
+  per callee and per caller; a helper containing a loop is not inlined). What is not inlined is
+  called with all arguments evaluated; a constant argument is then **not** propagated into the
+  callee, and `if (mode == CONST)` inside it is tested at run time on every call. The prompt
+  lists the calls that were left in the function.
+- **`__attribute__((noinline))` is ignored** for small statics (they are inlined anyway), and a
+  large static is kept out of line because of its size, not because of the attribute.
+  `__builtin_expect` is accepted and has no effect; code is laid out in source order. So moving
+  a rare path into a separate function only pays when that function is too big to be inlined, or
+  when it removes work from the common path (spills, saved registers, a long jump).
+- **Conditions**: `a < b ? a : b` and one-armed `if (c) x = y;` with simple operands become
+  conditional moves; `v < 0 ? -v : v`, nested `?:`, and `if / else` chains become branches.
+  `abs()`, `labs()` are inlined without a branch. `c += (a >= lo) & (a < hi)` is branch-free;
+  `if (a >= lo && a < hi) c++` branches on the first comparison.
+- **Arithmetic**: a rotate by a constant written `(x << k) | (x >> (32 - k))` becomes one `rol`;
+  by a variable count it stays two shifts. A byte swap written with shifts and masks, and a
+  big- or little-endian load written byte by byte, stay 12 to 15 instructions; `memcpy` of 2, 4
+  or 8 bytes into a local is one load, `__builtin_bswap32/64` is one instruction. Division and
+  remainder by a constant are a real `idiv`/`div` (slow, but only a few instructions; the count
+  of executed instructions barely changes when you replace them by shifts, the time does).
+- **Loops**: a byte-copy or byte-fill loop is compiled as written, one byte per iteration
+  (`memcpy`/`memset`/`memchr`/`memcmp` calls go to libc, which is far faster for more than a few
+  bytes and slower for 1 to 3). `*d++ = *s++` costs more than `d[i] = s[i]`. A loop-invariant
+  load is **not** hoisted: `for (i = 0; i < q->n; i++) s += q->d[i];` loads `q->n` and `q->d` in
+  every iteration, even though the loop stores nothing.
+- **Division**: also `x / 8` and `x % 8` on `unsigned` are a `div` instruction (20 to 40 cycles);
+  written as `x >> 3` and `x & 7` they are one cheap instruction each. Only the unsigned forms
+  are equivalent as they stand; a signed `x / 8` needs the rounding fix-up.
+
+## The rewrite kinds (name the ones you use in `kinds:`)
+
+- `scalar-cache`: a struct field, global or `*p` that is read and written repeatedly is copied
+  into a local at entry (or around a loop), used from the local, and written back at every exit
+  and before every call that could observe it. State why nothing in between can change or
+  observe it (rule 2), or guard it.
+- `specialise`: a function called with constant arguments gets a copy with the constants folded
+  and the dead branches removed; the call sites with those constants call the copy.
+- `outline-cold`: error handling or a rare case inside a hot loop moves into a separate
+  `static` function, so that the hot path keeps more values in registers and stays short.
+- `branch-free`: counts, min/max/clamp/abs/select, sign tricks, a compare chain replaced by a
+  table lookup when the domain is small.
+- `idiom`: a hand-written loop or expression replaced by what the compiler or libc does well
+  (`memcpy`, `memset`, `memchr`, `memcmp`, a rotate, `__builtin_bswap`, a fixed-size `memcpy`
+  load), pointer walking replaced by indexing.
+- `hoist`: an invariant load or address computation moved out of a loop in which the compiler
+  cannot prove it invariant (pointer stores or calls in the loop), with the argument or a guard.
+
+## Reply format
+
+Plain text, exactly these keys, one per line, then the code:
+
+    function: <name>
+    verdict: rewrite            (or: none, when no correct rewrite would help)
+    kinds: <comma-separated, from the six names above>
+    also: <other functions of the same file that you redefine>      (optional)
+    guard: <C condition over the parameters>                         (zero or more lines; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check|none      (zero or more lines)
+    fuzz: <how to call the function alone with random arguments, see below>     (optional)
+    note: <one line of explanation>                                  (zero or more lines)
+    code:
+    <new static helpers and tables, then the complete definition of every function you change;
+     the function named in `function:` comes last>
+
+For a long function you may send a patch instead of `code:`:
+
+    patch:
+    @@ new
+    <<<<
+    ====
+    <text of new static helpers and tables>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines of the function exactly as written, enough of them to occur only once in it>
+    ====
+    <their replacement>
+    >>>>
+
+(any number of hunks per function, any number of `@@` blocks for the functions named in
+`function:` and `also:`).
+
+`fact` lines: every assumption about memory or values that the rewrite relies on and that the
+text of the function (plus the helpers shown) does not already guarantee. `needed: yes` = the
+rewrite is wrong without it; such a fact must be `covered` by a `guard:` line or by a test inside
+your code. An uncovered needed fact is rejected before anything is compiled. What the code itself
+guarantees goes into a `note:`.
+
+`fuzz` (only for a function that can be called on its own: scalars and pointers to plain data, no
+set-up through other functions): one binding per parameter, in parameter order, separated by `;`:
+`n = rnd(lo, hi)` for an integer, `x = arr(<element type>, <count>)` for a pointer to arithmetic
+data (the count may use earlier names; `arr(type, count, lo, hi)` restricts the values),
+`s = raw(<type>, <count>)` for a pointer to objects of any type filled with random bytes. Choose
+sizes so that the ORIGINAL stays inside every array. Pointer arguments will sometimes overlap.
+
+If the function is already written the way this compiler needs (everything hot is in locals, no
+repeated loads, no constant arguments to fold), say `verdict: none` and name in a `note:` what
+the remaining cost is. A wrong `rewrite` costs more than an honest `none`.
+
+
+## The function
+
+Program `xz`, file `lzma/lzma_encoder_optimum_normal.c`, function `helper2`. As written:
+
+```c
+static inline uint32_t
+helper2(lzma_lzma1_encoder *coder, uint32_t *reps, const uint8_t *buf,
+		uint32_t len_end, uint32_t position, const uint32_t cur,
+		const uint32_t nice_len, const uint32_t buf_avail_full)
+{
+	uint32_t matches_count = coder->matches_count;
+	uint32_t new_len = coder->longest_match_length;
+	uint32_t pos_prev = coder->opts[cur].pos_prev;
+	lzma_lzma_state state;
+
+	if (coder->opts[cur].prev_1_is_literal) {
+		--pos_prev;
+
+		if (coder->opts[cur].prev_2) {
+			state = coder->opts[coder->opts[cur].pos_prev_2].state;
+
+			if (coder->opts[cur].back_prev_2 < REPS)
+				update_long_rep(state);
+			else
+				update_match(state);
+
+		} else {
+			state = coder->opts[pos_prev].state;
+		}
+
+		update_literal(state);
+
+	} else {
+		state = coder->opts[pos_prev].state;
+	}
+
+	if (pos_prev == cur - 1) {
+		if (is_short_rep(coder->opts[cur]))
+			update_short_rep(state);
+		else
+			update_literal(state);
+	} else {
+		uint32_t pos;
+		if (coder->opts[cur].prev_1_is_literal
+				&& coder->opts[cur].prev_2) {
+			pos_prev = coder->opts[cur].pos_prev_2;
+			pos = coder->opts[cur].back_prev_2;
+			update_long_rep(state);
+		} else {
+			pos = coder->opts[cur].back_prev;
+			if (pos < REPS)
+				update_long_rep(state);
+			else
+				update_match(state);
+		}
+
+		if (pos < REPS) {
+			reps[0] = coder->opts[pos_prev].backs[pos];
+
+			uint32_t i;
+			for (i = 1; i <= pos; ++i)
+				reps[i] = coder->opts[pos_prev].backs[i - 1];
+
+			for (; i < REPS; ++i)
+				reps[i] = coder->opts[pos_prev].backs[i];
+
+		} else {
+			reps[0] = pos - REPS;
+
+			for (uint32_t i = 1; i < REPS; ++i)
+				reps[i] = coder->opts[pos_prev].backs[i - 1];
+		}
+	}
+
+	coder->opts[cur].state = state;
+
+	for (uint32_t i = 0; i < REPS; ++i)
+		coder->opts[cur].backs[i] = reps[i];
+
+	const uint32_t cur_price = coder->opts[cur].price;
+
+	const uint8_t current_byte = *buf;
+	const uint8_t match_byte = *(buf - reps[0] - 1);
+
+	const uint32_t pos_state = position & coder->pos_mask;
+
+	const uint32_t cur_and_1_price = cur_price
+			+ rc_bit_0_price(coder->is_match[state][pos_state])
+			+ get_literal_price(coder, position, buf[-1],
+			!is_literal_state(state), match_byte, current_byte);
+
+	bool next_is_literal = false;
+
+	if (cur_and_1_price < coder->opts[cur + 1].price) {
+		coder->opts[cur + 1].price = cur_and_1_price;
+		coder->opts[cur + 1].pos_prev = cur;
+		make_literal(&coder->opts[cur + 1]);
+		next_is_literal = true;
+	}
+
+	const uint32_t match_price = cur_price
+			+ rc_bit_1_price(coder->is_match[state][pos_state]);
+	const uint32_t rep_match_price = match_price
+			+ rc_bit_1_price(coder->is_rep[state]);
+
+	if (match_byte == current_byte
+			&& !(coder->opts[cur + 1].pos_prev < cur
+				&& coder->opts[cur + 1].back_prev == 0)) {
+
+		const uint32_t short_rep_price = rep_match_price
+				+ get_short_rep_price(coder, state, pos_state);
+
+		if (short_rep_price <= coder->opts[cur + 1].price) {
+			coder->opts[cur + 1].price = short_rep_price;
+			coder->opts[cur + 1].pos_prev = cur;
+			make_short_rep(&coder->opts[cur + 1]);
+			next_is_literal = true;
+		}
+	}
+
+	if (buf_avail_full < 2)
+		return len_end;
+
+	const uint32_t buf_avail = my_min(buf_avail_full, nice_len);
+
+	if (!next_is_literal && match_byte != current_byte) { // speed optimization
+		// try literal + rep0
+		const uint8_t *const buf_back = buf - reps[0] - 1;
+		const uint32_t limit = my_min(buf_avail_full, nice_len + 1);
+
+		const uint32_t len_test = lzma_memcmplen(buf, buf_back, 1, limit) - 1;
+
+		if (len_test >= 2) {
+			lzma_lzma_state state_2 = state;
+			update_literal(state_2);
+
+			const uint32_t pos_state_next = (position + 1) & coder->pos_mask;
+			const uint32_t next_rep_match_price = cur_and_1_price
+					+ rc_bit_1_price(coder->is_match[state_2][pos_state_next])
+					+ rc_bit_1_price(coder->is_rep[state_2]);
+
+			//for (; len_test >= 2; --len_test) {
+			const uint32_t offset = cur + 1 + len_test;
+
+			while (len_end < offset)
+				coder->opts[++len_end].price = RC_INFINITY_PRICE;
+
+			const uint32_t cur_and_len_price = next_rep_match_price
+					+ get_rep_price(coder, 0, len_test,
+						state_2, pos_state_next);
+
+			if (cur_and_len_price < coder->opts[offset].price) {
+				coder->opts[offset].price = cur_and_len_price;
+				coder->opts[offset].pos_prev = cur + 1;
+				coder->opts[offset].back_prev = 0;
+				coder->opts[offset].prev_1_is_literal = true;
+				coder->opts[offset].prev_2 = false;
+			}
+			//}
+		}
+	}
+
+
+	uint32_t start_len = 2; // speed optimization
+
+	for (uint32_t rep_index = 0; rep_index < REPS; ++rep_index) {
+		const uint8_t *const buf_back = buf - reps[rep_index] - 1;
+		if (not_equal_16(buf, buf_back))
+			continue;
+
+		uint32_t len_test = lzma_memcmplen(buf, buf_back, 2, buf_avail);
+
+		while (len_end < cur + len_test)
+			coder->opts[++len_end].price = RC_INFINITY_PRICE;
+
+		const uint32_t len_test_temp = len_test;
+		const uint32_t price = rep_match_price + get_pure_rep_price(
+				coder, rep_index, state, pos_state);
+
+		do {
+			const uint32_t cur_and_len_price = price
+					+ get_len_price(&coder->rep_len_encoder,
+							len_test, pos_state);
+
+			if (cur_and_len_price < coder->opts[cur + len_test].price) {
+				coder->opts[cur + len_test].price = cur_and_len_price;
+				coder->opts[cur + len_test].pos_prev = cur;
+				coder->opts[cur + len_test].back_prev = rep_index;
+				coder->opts[cur + len_test].prev_1_is_literal = false;
+			}
+		} while (--len_test >= 2);
+
+		len_test = len_test_temp;
+
+		if (rep_index == 0)
+			start_len = len_test + 1;
+
+
+		uint32_t len_test_2 = len_test + 1;
+		const uint32_t limit = my_min(buf_avail_full,
+				len_test_2 + nice_len);
+		// NOTE: len_test_2 may be greater than limit so the call to
+		// lzma_memcmplen() must be done conditionally.
+		if (len_test_2 < limit)
+			len_test_2 = lzma_memcmplen(buf, buf_back, len_test_2, limit);
+
+		len_test_2 -= len_test + 1;
+
+		if (len_test_2 >= 2) {
+			lzma_lzma_state state_2 = state;
+			update_long_rep(state_2);
+
+			uint32_t pos_state_next = (position + len_test) & coder->pos_mask;
+
+			const uint32_t cur_and_len_literal_price = price
+					+ get_len_price(&coder->rep_len_encoder,
+						len_test, pos_state)
+					+ rc_bit_0_price(coder->is_match[state_2][pos_state_next])
+					+ get_literal_price(coder, position + len_test,
+						buf[len_test - 1], true,
+						buf_back[len_test], buf[len_test]);
+
+			update_literal(state_2);
+
+			pos_state_next = (position + len_test + 1) & coder->pos_mask;
+
+			const uint32_t next_rep_match_price = cur_and_len_literal_price
+					+ rc_bit_1_price(coder->is_match[state_2][pos_state_next])
+					+ rc_bit_1_price(coder->is_rep[state_2]);
+
+			//for(; len_test_2 >= 2; len_test_2--) {
+			const uint32_t offset = cur + len_test + 1 + len_test_2;
+
+			while (len_end < offset)
+				coder->opts[++len_end].price = RC_INFINITY_PRICE;
+
+			const uint32_t cur_and_len_price = next_rep_match_price
+					+ get_rep_price(coder, 0, len_test_2,
+						state_2, pos_state_next);
+
+			if (cur_and_len_price < coder->opts[offset].price) {
+				coder->opts[offset].price = cur_and_len_price;
+				coder->opts[offset].pos_prev = cur + len_test + 1;
+				coder->opts[offset].back_prev = 0;
+				coder->opts[offset].prev_1_is_literal = true;
+				coder->opts[offset].prev_2 = true;
+				coder->opts[offset].pos_prev_2 = cur;
+				coder->opts[offset].back_prev_2 = rep_index;
+			}
+			//}
+		}
+	}
+
+
+	//for (uint32_t len_test = 2; len_test <= new_len; ++len_test)
+	if (new_len > buf_avail) {
+		new_len = buf_avail;
+
+		matches_count = 0;
+		while (new_len > coder->matches[matches_count].len)
+			++matches_count;
+
+		coder->matches[matches_count++].len = new_len;
+	}
+
+
+	if (new_len >= start_len) {
+		const uint32_t normal_match_price = match_price
+				+ rc_bit_0_price(coder->is_rep[state]);
+
+		while (len_end < cur + new_len)
+			coder->opts[++len_end].price = RC_INFINITY_PRICE;
+
+		uint32_t i = 0;
+		while (start_len > coder->matches[i].len)
+			++i;
+
+		for (uint32_t len_test = start_len; ; ++len_test) {
+			const uint32_t cur_back = coder->matches[i].dist;
+			uint32_t cur_and_len_price = normal_match_price
+					+ get_dist_len_price(coder,
+						cur_back, len_test, pos_state);
+
+			if (cur_and_len_price < coder->opts[cur + len_test].price) {
+				coder->opts[cur + len_test].price = cur_and_len_price;
+				coder->opts[cur + len_test].pos_prev = cur;
+				coder->opts[cur + len_test].back_prev
+						= cur_back + REPS;
+				coder->opts[cur + len_test].prev_1_is_literal = false;
+			}
+
+			if (len_test == coder->matches[i].len) {
+				// Try Match + Literal + Rep0
+				const uint8_t *const buf_back = buf - cur_back - 1;
+				uint32_t len_test_2 = len_test + 1;
+				const uint32_t limit = my_min(buf_avail_full,
+						len_test_2 + nice_len);
+
+				// NOTE: len_test_2 may be greater than limit
+				// so the call to lzma_memcmplen() must be
+				// done conditionally.
+				if (len_test_2 < limit)
+					len_test_2 = lzma_memcmplen(buf, buf_back,
+							len_test_2, limit);
+
+				len_test_2 -= len_test + 1;
+
+				if (len_test_2 >= 2) {
+					lzma_lzma_state state_2 = state;
+					update_match(state_2);
+					uint32_t pos_state_next
+							= (position + len_test) & coder->pos_mask;
+
+					const uint32_t cur_and_len_literal_price = cur_and_len_price
+							+ rc_bit_0_price(
+								coder->is_match[state_2][pos_state_next])
+							+ get_literal_price(coder,
+								position + len_test,
+								buf[len_test - 1],
+								true,
+								buf_back[len_test],
+								buf[len_test]);
+
+					update_literal(state_2);
+					pos_state_next = (pos_state_next + 1) & coder->pos_mask;
+
+					const uint32_t next_rep_match_price
+							= cur_and_len_literal_price
+							+ rc_bit_1_price(
+								coder->is_match[state_2][pos_state_next])
+							+ rc_bit_1_price(coder->is_rep[state_2]);
+
+					// for(; len_test_2 >= 2; --len_test_2) {
+					const uint32_t offset = cur + len_test + 1 + len_test_2;
+
+					while (len_end < offset)
+						coder->opts[++len_end].price = RC_INFINITY_PRICE;
+
+					cur_and_len_price = next_rep_match_price
+							+ get_rep_price(coder, 0, len_test_2,
+								state_2, pos_state_next);
+
+					if (cur_and_len_price < coder->opts[offset].price) {
+						coder->opts[offset].price = cur_and_len_price;
+						coder->opts[offset].pos_prev = cur + len_test + 1;
+						coder->opts[offset].back_prev = 0;
+						coder->opts[offset].prev_1_is_literal = true;
+						coder->opts[offset].prev_2 = true;
+						coder->opts[offset].pos_prev_2 = cur;
+						coder->opts[offset].back_prev_2
+								= cur_back + REPS;
+					}
+					//}
+				}
+
+				if (++i == matches_count)
+					break;
+			}
+		}
+	}
+
+	return len_end;
+}
+```
+
+After preprocessing (what the compiler sees):
+
+```c
+static inline uint32_t
+helper2(lzma_lzma1_encoder *coder, uint32_t *reps, const uint8_t *buf,
+  uint32_t len_end, uint32_t position, const uint32_t cur,
+  const uint32_t nice_len, const uint32_t buf_avail_full)
+{
+ uint32_t matches_count = coder->matches_count;
+ uint32_t new_len = coder->longest_match_length;
+ uint32_t pos_prev = coder->opts[cur].pos_prev;
+ lzma_lzma_state state;
+ if (coder->opts[cur].prev_1_is_literal) {
+  --pos_prev;
+  if (coder->opts[cur].prev_2) {
+   state = coder->opts[coder->opts[cur].pos_prev_2].state;
+   if (coder->opts[cur].back_prev_2 < 4)
+    state = ((state) < 7 ? STATE_LIT_LONGREP : STATE_NONLIT_REP);
+   else
+    state = ((state) < 7 ? STATE_LIT_MATCH : STATE_NONLIT_MATCH);
+  } else {
+   state = coder->opts[pos_prev].state;
+  }
+  state = ((state) <= STATE_SHORTREP_LIT_LIT ? STATE_LIT_LIT : ((state) <= STATE_LIT_SHORTREP ? (state) - 3 : (state) - 6));
+ } else {
+  state = coder->opts[pos_prev].state;
+ }
+ if (pos_prev == cur - 1) {
+  if (((coder->opts[cur]).back_prev == 0))
+   state = ((state) < 7 ? STATE_LIT_SHORTREP : STATE_NONLIT_REP);
+  else
+   state = ((state) <= STATE_SHORTREP_LIT_LIT ? STATE_LIT_LIT : ((state) <= STATE_LIT_SHORTREP ? (state) - 3 : (state) - 6));
+ } else {
+  uint32_t pos;
+  if (coder->opts[cur].prev_1_is_literal
+    && coder->opts[cur].prev_2) {
+   pos_prev = coder->opts[cur].pos_prev_2;
+   pos = coder->opts[cur].back_prev_2;
+   state = ((state) < 7 ? STATE_LIT_LONGREP : STATE_NONLIT_REP);
+  } else {
+   pos = coder->opts[cur].back_prev;
+   if (pos < 4)
+    state = ((state) < 7 ? STATE_LIT_LONGREP : STATE_NONLIT_REP);
+   else
+    state = ((state) < 7 ? STATE_LIT_MATCH : STATE_NONLIT_MATCH);
+  }
+  if (pos < 4) {
+   reps[0] = coder->opts[pos_prev].backs[pos];
+   uint32_t i;
+   for (i = 1; i <= pos; ++i)
+    reps[i] = coder->opts[pos_prev].backs[i - 1];
+   for (; i < 4; ++i)
+    reps[i] = coder->opts[pos_prev].backs[i];
+  } else {
+   reps[0] = pos - 4;
+   for (uint32_t i = 1; i < 4; ++i)
+    reps[i] = coder->opts[pos_prev].backs[i - 1];
+  }
+ }
+ coder->opts[cur].state = state;
+ for (uint32_t i = 0; i < 4; ++i)
+  coder->opts[cur].backs[i] = reps[i];
+ const uint32_t cur_price = coder->opts[cur].price;
+ const uint8_t current_byte = *buf;
+ const uint8_t match_byte = *(buf - reps[0] - 1);
+ const uint32_t pos_state = position & coder->pos_mask;
+ const uint32_t cur_and_1_price = cur_price
+   + rc_bit_0_price(coder->is_match[state][pos_state])
+   + get_literal_price(coder, position, buf[-1],
+   !((state) < 7), match_byte, current_byte);
+ bool next_is_literal = false;
+ if (cur_and_1_price < coder->opts[cur + 1].price) {
+  coder->opts[cur + 1].price = cur_and_1_price;
+  coder->opts[cur + 1].pos_prev = cur;
+  make_literal(&coder->opts[cur + 1]);
+  next_is_literal = true;
+ }
+ const uint32_t match_price = cur_price
+   + rc_bit_1_price(coder->is_match[state][pos_state]);
+ const uint32_t rep_match_price = match_price
+   + rc_bit_1_price(coder->is_rep[state]);
+ if (match_byte == current_byte
+   && !(coder->opts[cur + 1].pos_prev < cur
+    && coder->opts[cur + 1].back_prev == 0)) {
+  const uint32_t short_rep_price = rep_match_price
+    + get_short_rep_price(coder, state, pos_state);
+  if (short_rep_price <= coder->opts[cur + 1].price) {
+   coder->opts[cur + 1].price = short_rep_price;
+   coder->opts[cur + 1].pos_prev = cur;
+   make_short_rep(&coder->opts[cur + 1]);
+   next_is_literal = true;
+  }
+ }
+ if (buf_avail_full < 2)
+  return len_end;
+ const uint32_t buf_avail = ((buf_avail_full) < (nice_len) ? (buf_avail_full) : (nice_len));
+ if (!next_is_literal && match_byte != current_byte) {
+  const uint8_t *const buf_back = buf - reps[0] - 1;
+  const uint32_t limit = ((buf_avail_full) < (nice_len + 1) ? (buf_avail_full) : (nice_len + 1));
+  const uint32_t len_test = lzma_memcmplen(buf, buf_back, 1, limit) - 1;
+  if (len_test >= 2) {
+   lzma_lzma_state state_2 = state;
+   state_2 = ((state_2) <= STATE_SHORTREP_LIT_LIT ? STATE_LIT_LIT : ((state_2) <= STATE_LIT_SHORTREP ? (state_2) - 3 : (state_2) - 6));
+   const uint32_t pos_state_next = (position + 1) & coder->pos_mask;
+   const uint32_t next_rep_match_price = cur_and_1_price
+     + rc_bit_1_price(coder->is_match[state_2][pos_state_next])
+     + rc_bit_1_price(coder->is_rep[state_2]);
+   const uint32_t offset = cur + 1 + len_test;
+   while (len_end < offset)
+    coder->opts[++len_end].price = (1U << 30);
+   const uint32_t cur_and_len_price = next_rep_match_price
+     + get_rep_price(coder, 0, len_test,
+      state_2, pos_state_next);
+   if (cur_and_len_price < coder->opts[offset].price) {
+    coder->opts[offset].price = cur_and_len_price;
+    coder->opts[offset].pos_prev = cur + 1;
+    coder->opts[offset].back_prev = 0;
+    coder->opts[offset].prev_1_is_literal = true;
+    coder->opts[offset].prev_2 = false;
+   }
+  }
+ }
+ uint32_t start_len = 2;
+ for (uint32_t rep_index = 0; rep_index < 4; ++rep_index) {
+  const uint8_t *const buf_back = buf - reps[rep_index] - 1;
+  if ((read16ne(buf) != read16ne(buf_back)))
+   continue;
+  uint32_t len_test = lzma_memcmplen(buf, buf_back, 2, buf_avail);
+  while (len_end < cur + len_test)
+   coder->opts[++len_end].price = (1U << 30);
+  const uint32_t len_test_temp = len_test;
+  const uint32_t price = rep_match_price + get_pure_rep_price(
+    coder, rep_index, state, pos_state);
+  do {
+   const uint32_t cur_and_len_price = price
+     + get_len_price(&coder->rep_len_encoder,
+       len_test, pos_state);
+   if (cur_and_len_price < coder->opts[cur + len_test].price) {
+    coder->opts[cur + len_test].price = cur_and_len_price;
+    coder->opts[cur + len_test].pos_prev = cur;
+    coder->opts[cur + len_test].back_prev = rep_index;
+    coder->opts[cur + len_test].prev_1_is_literal = false;
+   }
+  } while (--len_test >= 2);
+  len_test = len_test_temp;
+  if (rep_index == 0)
+   start_len = len_test + 1;
+  uint32_t len_test_2 = len_test + 1;
+  const uint32_t limit = ((buf_avail_full) < (len_test_2 + nice_len) ? (buf_avail_full) : (len_test_2 + nice_len))
+                          ;
+  if (len_test_2 < limit)
+   len_test_2 = lzma_memcmplen(buf, buf_back, len_test_2, limit);
+  len_test_2 -= len_test + 1;
+  if (len_test_2 >= 2) {
+   lzma_lzma_state state_2 = state;
+   state_2 = ((state_2) < 7 ? STATE_LIT_LONGREP : STATE_NONLIT_REP);
+   uint32_t pos_state_next = (position + len_test) & coder->pos_mask;
+   const uint32_t cur_and_len_literal_price = price
+     + get_len_price(&coder->rep_len_encoder,
+      len_test, pos_state)
+     + rc_bit_0_price(coder->is_match[state_2][pos_state_next])
+     + get_literal_price(coder, position + len_test,
+      buf[len_test - 1], true,
+      buf_back[len_test], buf[len_test]);
+   state_2 = ((state_2) <= STATE_SHORTREP_LIT_LIT ? STATE_LIT_LIT : ((state_2) <= STATE_LIT_SHORTREP ? (state_2) - 3 : (state_2) - 6));
+   pos_state_next = (position + len_test + 1) & coder->pos_mask;
+   const uint32_t next_rep_match_price = cur_and_len_literal_price
+     + rc_bit_1_price(coder->is_match[state_2][pos_state_next])
+     + rc_bit_1_price(coder->is_rep[state_2]);
+   const uint32_t offset = cur + len_test + 1 + len_test_2;
+   while (len_end < offset)
+    coder->opts[++len_end].price = (1U << 30);
+   const uint32_t cur_and_len_price = next_rep_match_price
+     + get_rep_price(coder, 0, len_test_2,
+      state_2, pos_state_next);
+   if (cur_and_len_price < coder->opts[offset].price) {
+    coder->opts[offset].price = cur_and_len_price;
+    coder->opts[offset].pos_prev = cur + len_test + 1;
+    coder->opts[offset].back_prev = 0;
+    coder->opts[offset].prev_1_is_literal = true;
+    coder->opts[offset].prev_2 = true;
+    coder->opts[offset].pos_prev_2 = cur;
+    coder->opts[offset].back_prev_2 = rep_index;
+   }
+  }
+ }
+ if (new_len > buf_avail) {
+  new_len = buf_avail;
+  matches_count = 0;
+  while (new_len > coder->matches[matches_count].len)
+   ++matches_count;
+  coder->matches[matches_count++].len = new_len;
+ }
+ if (new_len >= start_len) {
+  const uint32_t normal_match_price = match_price
+    + rc_bit_0_price(coder->is_rep[state]);
+  while (len_end < cur + new_len)
+   coder->opts[++len_end].price = (1U << 30);
+  uint32_t i = 0;
+  while (start_len > coder->matches[i].len)
+   ++i;
+  for (uint32_t len_test = start_len; ; ++len_test) {
+   const uint32_t cur_back = coder->matches[i].dist;
+   uint32_t cur_and_len_price = normal_match_price
+     + get_dist_len_price(coder,
+      cur_back, len_test, pos_state);
+   if (cur_and_len_price < coder->opts[cur + len_test].price) {
+    coder->opts[cur + len_test].price = cur_and_len_price;
+    coder->opts[cur + len_test].pos_prev = cur;
+    coder->opts[cur + len_test].back_prev
+      = cur_back + 4;
+    coder->opts[cur + len_test].prev_1_is_literal = false;
+   }
+   if (len_test == coder->matches[i].len) {
+    const uint8_t *const buf_back = buf - cur_back - 1;
+    uint32_t len_test_2 = len_test + 1;
+    const uint32_t limit = ((buf_avail_full) < (len_test_2 + nice_len) ? (buf_avail_full) : (len_test_2 + nice_len))
+                            ;
+    if (len_test_2 < limit)
+     len_test_2 = lzma_memcmplen(buf, buf_back,
+       len_test_2, limit);
+    len_test_2 -= len_test + 1;
+    if (len_test_2 >= 2) {
+     lzma_lzma_state state_2 = state;
+     state_2 = ((state_2) < 7 ? STATE_LIT_MATCH : STATE_NONLIT_MATCH);
+     uint32_t pos_state_next
+       = (position + len_test) & coder->pos_mask;
+     const uint32_t cur_and_len_literal_price = cur_and_len_price
+       + rc_bit_0_price(
+        coder->is_match[state_2][pos_state_next])
+       + get_literal_price(coder,
+        position + len_test,
+        buf[len_test - 1],
+        true,
+        buf_back[len_test],
+        buf[len_test]);
+     state_2 = ((state_2) <= STATE_SHORTREP_LIT_LIT ? STATE_LIT_LIT : ((state_2) <= STATE_LIT_SHORTREP ? (state_2) - 3 : (state_2) - 6));
+     pos_state_next = (pos_state_next + 1) & coder->pos_mask;
+     const uint32_t next_rep_match_price
+       = cur_and_len_literal_price
+       + rc_bit_1_price(
+        coder->is_match[state_2][pos_state_next])
+       + rc_bit_1_price(coder->is_rep[state_2]);
+     const uint32_t offset = cur + len_test + 1 + len_test_2;
+     while (len_end < offset)
+      coder->opts[++len_end].price = (1U << 30);
+     cur_and_len_price = next_rep_match_price
+       + get_rep_price(coder, 0, len_test_2,
+        state_2, pos_state_next);
+     if (cur_and_len_price < coder->opts[offset].price) {
+      coder->opts[offset].price = cur_and_len_price;
+      coder->opts[offset].pos_prev = cur + len_test + 1;
+      coder->opts[offset].back_prev = 0;
+      coder->opts[offset].prev_1_is_literal = true;
+      coder->opts[offset].prev_2 = true;
+      coder->opts[offset].pos_prev_2 = cur;
+      coder->opts[offset].back_prev_2
+        = cur_back + 4;
+     }
+    }
+    if (++i == matches_count)
+     break;
+   }
+  }
+ }
+ return len_end;
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define RC_INFINITY_PRICE (UINT32_C(1) << 30)
+#define REPS 4
+#define is_literal_state(state) ((state) < LIT_STATES)
+#define is_short_rep(optimal) ((optimal).back_prev == 0)
+#define my_min(x,y) ((x) < (y) ? (x) : (y))
+#define not_equal_16(a,b) (read16ne(a) != read16ne(b))
+#define update_literal(state) state = ((state) <= STATE_SHORTREP_LIT_LIT ? STATE_LIT_LIT : ((state) <= STATE_LIT_SHORTREP ? (state) - 3 : (state) - 6))
+#define update_long_rep(state) state = ((state) < LIT_STATES ? STATE_LIT_LONGREP : STATE_NONLIT_REP)
+#define update_match(state) state = ((state) < LIT_STATES ? STATE_LIT_MATCH : STATE_NONLIT_MATCH)
+#define update_short_rep(state) state = ((state) < LIT_STATES ? STATE_LIT_SHORTREP : STATE_NONLIT_REP)
+```
+
+### Types
+
+```c
+typedef unsigned char __uint8_t;
+typedef unsigned short int __uint16_t;
+typedef unsigned int __uint32_t;
+typedef unsigned long int __uint64_t;
+typedef __uint8_t uint8_t;
+typedef __uint16_t uint16_t;
+typedef __uint32_t uint32_t;
+typedef __uint64_t uint64_t;
+typedef uint16_t probability;
+typedef enum {
+ STATE_LIT_LIT,
+ STATE_MATCH_LIT_LIT,
+ STATE_REP_LIT_LIT,
+ STATE_SHORTREP_LIT_LIT,
+ STATE_MATCH_LIT,
+ STATE_REP_LIT,
+ STATE_SHORTREP_LIT,
+ STATE_LIT_MATCH,
+ STATE_LIT_LONGREP,
+ STATE_LIT_SHORTREP,
+ STATE_NONLIT_MATCH,
+ STATE_NONLIT_REP,
+} lzma_lzma_state;
+typedef struct lzma_lzma1_encoder_s lzma_lzma1_encoder;
+typedef struct {
+ probability choice;
+ probability choice2;
+ probability low[(1 << 4)][(1 << 3)];
+ probability mid[(1 << 4)][(1 << 3)];
+ probability high[(1 << 8)];
+ uint32_t prices[(1 << 4)][((1 << 3) + (1 << 3) + (1 << 8))];
+ uint32_t table_size;
+ uint32_t counters[(1 << 4)];
+} lzma_length_encoder;
+typedef struct {
+ lzma_lzma_state state;
+ bool prev_1_is_literal;
+ bool prev_2;
+ uint32_t pos_prev_2;
+ uint32_t back_prev_2;
+ uint32_t price;
+ uint32_t pos_prev;
+ uint32_t back_prev;
+ uint32_t backs[4];
+} lzma_optimal;
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+static inline uint32_t
+get_dist_len_price(const lzma_lzma1_encoder *const coder, const uint32_t dist,
+  const uint32_t len, const uint32_t pos_state)
+{
+ const uint32_t dist_state = ((len) < 4 + 2 ? (len) - 2 : 4 - 1);
+ uint32_t price;
+ if (dist < (1 << (14 / 2))) {
+  price = coder->dist_prices[dist_state][dist];
+ } else {
+  const uint32_t dist_slot = get_dist_slot_2(dist);
+  price = coder->dist_slot_prices[dist_state][dist_slot]
+    + coder->align_prices[dist & ((1 << 4) - 1)];
+ }
+ price += get_len_price(&coder->match_len_encoder, len, pos_state);
+ return price;
+}
+static inline uint32_t
+get_len_price(const lzma_length_encoder *const lencoder,
+  const uint32_t len, const uint32_t pos_state)
+{
+ return lencoder->prices[pos_state][len - 2];
+}
+static uint32_t
+get_literal_price(const lzma_lzma1_encoder *const coder, const uint32_t pos,
+  const uint32_t prev_byte, const bool match_mode,
+  uint32_t match_byte, uint32_t symbol)
+{
+ const probability *const subcoder = ((coder->literal) + 3U * (((((pos) << 8) + (prev_byte)) & (coder->literal_mask)) << (coder->literal_context_bits)))
+                  ;
+ uint32_t price = 0;
+ if (!match_mode) {
+  price = rc_bittree_price(subcoder, 8, symbol);
+ } else {
+  uint32_t offset = 0x100;
+  symbol += 1U << 8;
+  do {
+   match_byte <<= 1;
+   const uint32_t match_bit = match_byte & offset;
+   const uint32_t subcoder_index
+     = offset + match_bit + (symbol >> 8);
+   const uint32_t bit = (symbol >> 7) & 1;
+   price += rc_bit_price(subcoder[subcoder_index], bit);
+   symbol <<= 1;
+   offset &= ~(match_byte ^ symbol);
+  } while (symbol < (1U << 16));
+ }
+ return price;
+}
+static inline uint32_t
+get_pure_rep_price(const lzma_lzma1_encoder *const coder, const uint32_t rep_index,
+  const lzma_lzma_state state, uint32_t pos_state)
+{
+ uint32_t price;
+ if (rep_index == 0) {
+  price = rc_bit_0_price(coder->is_rep0[state]);
+  price += rc_bit_1_price(coder->is_rep0_long[state][pos_state]);
+ } else {
+  price = rc_bit_1_price(coder->is_rep0[state]);
+  if (rep_index == 1) {
+   price += rc_bit_0_price(coder->is_rep1[state]);
+  } else {
+   price += rc_bit_1_price(coder->is_rep1[state]);
+   price += rc_bit_price(coder->is_rep2[state],
+     rep_index - 2);
+  }
+ }
+ return price;
+}
+static inline uint32_t
+get_rep_price(const lzma_lzma1_encoder *const coder, const uint32_t rep_index,
+  const uint32_t len, const lzma_lzma_state state,
+  const uint32_t pos_state)
+{
+ return get_len_price(&coder->rep_len_encoder, len, pos_state)
+  + get_pure_rep_price(coder, rep_index, state, pos_state);
+}
+static inline uint32_t
+get_short_rep_price(const lzma_lzma1_encoder *const coder,
+  const lzma_lzma_state state, const uint32_t pos_state)
+{
+ return rc_bit_0_price(coder->is_rep0[state])
+  + rc_bit_0_price(coder->is_rep0_long[state][pos_state]);
+}
+static inline __attribute__((__always_inline__)) uint32_t
+lzma_memcmplen(const uint8_t *buf1, const uint8_t *buf2,
+  uint32_t len, uint32_t limit)
+{
+((void) (0))
+                    ;
+((void) (0))
+                               ;
+ while (len < limit) {
+  const uint64_t x = read64ne(buf1 + len) - read64ne(buf2 + len);
+  if (x != 0) {
+   len += (uint32_t)__builtin_ctzll(x) >> 3;
+   return ((len) < (limit) ? (len) : (limit));
+  }
+  len += 8;
+ }
+ return limit;
+}
+static inline void
+make_literal(lzma_optimal *optimal)
+{
+ optimal->back_prev = 
+                     (4294967295U)
+                               ;
+ optimal->prev_1_is_literal = false;
+}
+static inline void
+make_short_rep(lzma_optimal *optimal)
+{
+ optimal->back_prev = 0;
+ optimal->prev_1_is_literal = false;
+}
+static inline uint32_t
+rc_bit_0_price(const probability prob)
+{
+ return lzma_rc_prices[prob >> 4];
+}
+static inline uint32_t
+rc_bit_1_price(const probability prob)
+{
+ return lzma_rc_prices[(prob ^ ((1U << 11) - 1))
+   >> 4];
+}
+static inline uint16_t
+read16ne(const uint8_t *buf)
+{
+ uint16_t num;
+ memcpy(&num, buf, sizeof(num));
+ return num;
+}
+static inline uint32_t
+get_dist_slot_2(uint32_t dist)
+{
+((void) (0))
+                              ;
+ if (dist < (1U << (13 + (((14 / 2) - 1) + (0) * (13 - 1)))))
+  return (uint32_t)(lzma_fastpos[(dist) >> (((14 / 2) - 1) + (0) * (13 - 1))]) + 2 * (((14 / 2) - 1) + (0) * (13 - 1));
+ if (dist < (1U << (13 + (((14 / 2) - 1) + (1) * (13 - 1)))))
+  return (uint32_t)(lzma_fastpos[(dist) >> (((14 / 2) - 1) + (1) * (13 - 1))]) + 2 * (((14 / 2) - 1) + (1) * (13 - 1));
+ return (uint32_t)(lzma_fastpos[(dist) >> (((14 / 2) - 1) + (2) * (13 - 1))]) + 2 * (((14 / 2) - 1) + (2) * (13 - 1));
+}
+static inline uint32_t
+rc_bit_price(const probability prob, const uint32_t bit)
+{
+ return lzma_rc_prices[(prob ^ ((0U - bit)
+   & ((1U << 11) - 1))) >> 4];
+}
+static inline uint32_t
+rc_bittree_price(const probability *const probs,
+  const uint32_t bit_levels, uint32_t symbol)
+{
+ uint32_t price = 0;
+ symbol += 1U << bit_levels;
+ do {
+  const uint32_t bit = symbol & 1;
+  symbol >>= 1;
+  price += rc_bit_price(probs[symbol], bit);
+ } while (symbol != 1);
+ return price;
+}
+static inline uint64_t
+read64ne(const uint8_t *buf)
+{
+ uint64_t num;
+ memcpy(&num, buf, sizeof(num));
+ return num;
+}
+```
+
+## How hot it is, and what the compiler makes of it
+
+On the benchmark input the gpucc build executes 2.18e+10 instructions, gcc -O3 1.04e+10 (2.08x). This function holds **23.0%** of gpucc's (samples in the function itself; callees that were not inlined count separately). As compiled by gpucc it has 1404 instructions, 249 of them with a stack-frame operand, and 12 calls.
+Calls left in it (not inlined), with each callee's own share of the program: `lzma_memcmplen` x4 (2.2%), `get_pure_rep_price` x4 (0.9%), `get_literal_price` x3 (5.0%), `get_dist_len_price` x1 (5.4%).
+
+Hottest code (AT&T syntax, gpucc's output):
+
+```
+window of 28 instructions holding 17% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+    74  mov %r10,%rcx
+     2  sub %rax,%rcx
+     2  lea -0x1(%rcx),%rax
+     9  mov %rax,-0x180(%rbp)
+     9  mov %r10,%rax
+     1  mov %r11,%r10
+    10  movzwl (%rax),%r11d
+    18  mov %r11w,-0x190(%rbp)
+    16  movzwl -0x190(%rbp),%eax
+   161  push %rax
+     6  mov -0x180(%rbp),%rax
+     2  mov %rax,-0x190(%rbp)
+     6  movzwl (%rax),%r11d
+    12  mov %r11w,-0x198(%rbp)
+    15  mov %r10,%r11
+     4  movzwl -0x198(%rbp),%eax
+   183  pop %rcx
+    92  cmp %eax,%ecx
+     5  jne 427d97 <helper2+0xff7>
+     0  mov -0x18(%rbp),%rdi
+    12  mov -0x180(%rbp),%rsi
+     1  mov $0x2,%edx
+     0  mov -0x2b8(%rbp),%rcx
+     3  call 425bc0 <lzma_memcmplen>
+     0  mov %eax,-0x198(%rbp)
+    24  mov -0x198(%rbp),%eax
+    82  add %r12d,%eax
+     5  mov %rax,%r10
+
+window of 28 instructions holding 16% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+     3  mov %rcx,-0x2b8(%rbp)
+    16  lea 0x2dc(%rbx),%rcx
+    10  mov -0x188(%rbp),%eax
+    36  mov 0x4(%rcx,%rax,8),%r15d
+    28  mov -0x178(%rbp),%eax
+    23  push %rax
+    18  mov -0x190(%rbp),%r9d
+    14  sub $0x8,%rsp
+    27  mov %rbx,%rdi
+    14  mov %r15,%rsi
+    10  mov %r9,%rdx
+    11  mov -0x2b8(%rbp),%rcx
+    23  call 425eb0 <get_dist_len_price>
+    25  add $0x8,%rsp
+     8  pop %rcx
+    72  add %ecx,%eax
+    36  mov %eax,-0x1a0(%rbp)
+    17  mov %rax,%r10
+     9  lea 0x10ecc(%rbx),%r11
+     0  mov -0x190(%rbp),%eax
+    27  add %r12d,%eax
+    14  imul $0x2c,%rax,%rax
+     9  mov 0x10(%r11,%rax,1),%eax
+   182  cmp %eax,%r10d
+     0  jae 427fcf <helper2+0x122f>
+     0  lea 0x10ecc(%rbx),%r11
+    84  mov -0x190(%rbp),%eax
+     6  add %r12d,%eax
+```

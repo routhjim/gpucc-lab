@@ -7420,6 +7420,34 @@ struct FuncCompilerT {
             return;
         }
 
+        // Alignment directives and plain `nop`s without operands change nothing a program can observe.
+        // Hosted builds drop them: any inline asm keeps the optimizer away from the whole function,
+        // and zstd pads its hot decode loop this way (`__asm__(".p2align 6"); __asm__("nop");`).
+        if (!is_goto && cur.pos >= cur.end && (env->compile_flags & CF_INLINE_SMALL) && !(env->compile_flags & CF_KERNEL_MODEL)) {
+            bool only_pad = true, any_pad = false;
+            uint32_t i = 0;
+            while (only_pad) {
+                while (i < tpl_len && (tpl[i] == ' ' || tpl[i] == '\t' || tpl[i] == '\n' || tpl[i] == '\r' || tpl[i] == ';')) i++;
+                if (i >= tpl_len) break;
+                auto word = [&](const char* w, uint32_t wl) -> bool {
+                    if (i + wl > tpl_len) return false;
+                    for (uint32_t k = 0; k < wl; k++) if (tpl[i + k] != w[k]) return false;
+                    const char nc = (i + wl < tpl_len) ? tpl[i + wl] : '\n';
+                    return nc == ' ' || nc == '\t' || nc == '\n' || nc == '\r' || nc == ';';
+                };
+                if (word("nop", 3)) { i += 3; any_pad = true; }
+                else if (word(".p2align", 8) || word(".balign", 7) || word(".align", 6)) {
+                    while (i < tpl_len && tpl[i] != '\n' && tpl[i] != ';') i++;
+                    any_pad = true;
+                } else only_pad = false;
+            }
+            if (only_pad && any_pad) {
+                cur = saved_cur;
+                cur.pos = after_semi;
+                return;
+            }
+        }
+
         // Real inline assembly -> mark TU for hybrid GAS `.s` + `/usr/bin/as`!
         atomicOr(&env->has_real_asm, 1u);
 
@@ -9241,9 +9269,20 @@ struct FuncCompilerT {
                         } else if (sret_rbp_off != 0) {
                             // Copy struct at [RAX] to hidden sret ptr at [rbp + sret_rbp_off] and return sret ptr in RAX!
                             a.mov_rm64(RDI, RBP, sret_rbp_off);
-                            a.mov_rr64(RSI, RAX);
-                            a.mov_ri64(RCX, env->types[ret_tid].size);
-                            a.rep_movsb();
+                            const uint32_t rsz = env->types[ret_tid].size;
+                            if ((env->compile_flags & CF_INLINE_SMALL) && rsz <= 64u) {
+                                // Small fixed-size copy from [RAX] to [RDI]: plain moves through RCX (a short
+                                // `rep movsb` costs a microcode start-up on every call).
+                                uint32_t o = 0u;
+                                while (rsz - o >= 8u) { a.mov_rm64(RCX, RAX, (int32_t)o); a.mov_mr64(RDI, (int32_t)o, RCX); o += 8u; }
+                                if (rsz - o >= 4u)    { a.mov_rm32(RCX, RAX, (int32_t)o); a.mov_mr32(RDI, (int32_t)o, RCX); o += 4u; }
+                                if (rsz - o >= 2u)    { a.movzx_rm16(RCX, RAX, (int32_t)o); a.mov_mr16(RDI, (int32_t)o, RCX); o += 2u; }
+                                if (rsz - o >= 1u)    { a.movzx_rm8(RCX, RAX, (int32_t)o); a.mov_mr8(RDI, (int32_t)o, RCX); o += 1u; }
+                            } else {
+                                a.mov_rr64(RSI, RAX);
+                                a.mov_ri64(RCX, rsz);
+                                a.rep_movsb();
+                            }
                             a.mov_rm64(RAX, RBP, sret_rbp_off);
                         } else {
                             SysvClass rc = classify_sysv_agg(*env, ret_tid);

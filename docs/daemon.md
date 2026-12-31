@@ -57,6 +57,56 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | `GPUCC_NO_PRELOAD=1` | Do not load the device code from the start-up threads (cold runs only; the load then happens inside the PP and Decl stages) |
 | `GPUCC_INLINE_SMALL=0`, `GPUCC_INLINE_MAX_TOKS`, `GPUCC_INLINE_BUDGET`, ... | Inlining of plain static helpers: see [inlining.md](inlining.md) |
 | `GPUCC_PGO=<mask>`, `GPUCC_PGO_*`, `GPUCC_PROFILE_FILE`, `GPUCC_PROF_RT` | `-fprofile` / `-fprofile-use`: see [profile.md](profile.md) |
-| `GPUCC_OPT2=<mask>` | Passes of the dataflow optimizer, one bit each (decimal or `0x…`; default all, `0` turns it off). Bits 0–11 are the passes listed at `opt2_run` in `src/gpu_ir_opt2.cuh`; bit 12 the frame-slot stage (dead frame stores, registers for frame slots), 13 flow-sensitive address escapes in it, 14 it may claim more callee-saved registers, 15 it honours the code generator's frame-kill markers, 16 static stack alignment at call sites; the five highest bits are the "tidy" rewrites: 31 late constant folding (NOT / NEG of a constant, a constant on the left of a commutative operation, multiply by a power of two), 30 a branch on a materialised boolean reads the original flags, 29 value ranges (extensions and masks of values that are already small), 28 copy coalescing (a value computed in one register and copied to another is computed there), 27 jump cleanup (a conditional jump over a jump is inverted, a jump to a jump goes to the final target). For bisecting a miscompile |
+| `GPUCC_OPT2=<mask>`, `GPUCC_OPT2B=<mask>` | Passes of the dataflow optimizer, one bit each (decimal or `0x…`; default all, `GPUCC_OPT2=0` turns the optimizer off): see the table below. For bisecting a miscompile |
+| `GPUCC_OPT2_ROUNDS=<n>` | Stop the optimizer's driver after `n` rounds (1–15; default no limit), to look at the code in between |
 | `GPUCC_OLD_PROM=<0..5>` | Callee-saved registers the older use-count promotion may pin to locals. Default `0` while the frame-slot stage is on, else `5` |
 | `GPUCC_OPT2_BIG=<n>` | Separate kernel for long functions in the dataflow optimizer: `0` never, `1` when it pays off (default), `n > 1` whenever the longest function has at least `n` IR ops. Does not change the output |
+
+### Pass bits of the dataflow optimizer
+
+`GPUCC_OPT2` (default `0xFFFFFFFF`); every bit is one pass of `src/gpu_ir_opt2.cuh`. All 32 are taken: new passes go into `GPUCC_OPT2B`.
+
+| Bit | Value | Pass |
+|---|---|---|
+| 0 | `0x1` | PUSH..POP pairs become register moves |
+| 1 | `0x2` | value pass: copy propagation, constant folding, frame store/load forwarding |
+| 2 | `0x4` | dead code removal |
+| 3 | `0x8` | jump to the next instruction |
+| 4 | `0x10` | narrowing and in-place update |
+| 5 | `0x20` | loop inversion |
+| 6 | `0x40` | indexed addressing; a frame address that is only the base of the next memory operands goes into them; with `-fvectorize` also address arithmetic folded into the memory operand of a vector instruction |
+| 7 | `0x80` | XMM copy cleanup |
+| 8 | `0x100` | branch threading and unreachable code |
+| 9 | `0x200` | if-conversion |
+| 10 | `0x400` | return-value registers from the function type |
+| 11 | `0x800` | rotates |
+| 12 | `0x1000` | frame-slot stage (dead frame stores, registers for frame slots) |
+| 13 | `0x2000` | … flow-sensitive address escapes in it |
+| 14 | `0x4000` | … it may claim more callee-saved registers |
+| 15 | `0x8000` | … it honours the code generator's frame-kill markers |
+| 16 | `0x10000` | static stack alignment at call sites |
+| 17 | `0x20000` | more folding in the value pass (NOT / NEG of a constant, a shift for a multiplication by a power of two and for a known count, address arithmetic through copies, a test of the result of an add / sub / and / or / xor / neg reads the flags that op left) and dead code removal in front of the frame-slot stage |
+| 18 | `0x40000` | stack temporaries that the pair pass left become frame slots |
+| 19 | `0x80000` | byte and word scalars are frame slots |
+| 20 | `0x100000` | loop stage: loop-invariant code motion |
+| 21 | `0x200000` | … a hoisted value may take a free register |
+| 22 | `0x400000` | … or a new frame slot |
+| 23 | `0x800000` | … loop counters used directly as index registers |
+| 24 | `0x1000000` | second push/pop pass with shifted chunk boundaries |
+| 25 | `0x2000000` | functions without a frame: prologue and epilogue go when nothing needs them, callee-saved registers are pushed and popped |
+| 26 | `0x4000000` | not a pass: the code is hosted, so the frame removal may keep a leaf function's locals in the red zone and drop the frame of functions that make calls (cleared by the compiler for `-mcmodel=kernel`) |
+| 27 | `0x8000000` | tidy: jump cleanup (a conditional jump over a jump is inverted, a jump to a jump goes to the final target) |
+| 28 | `0x10000000` | tidy: copy coalescing (a value computed in one register and copied to another is computed there) |
+| 29 | `0x20000000` | tidy: value ranges (extensions and masks of values that are already small) |
+| 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
+| 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
+
+`GPUCC_OPT2B` (default: all of them):
+
+| Bit | Value | Pass |
+|---|---|---|
+| 0 | `0x1` | loop-weighted slot priorities in the frame-slot stage |
+| 1 | `0x2` | if-conversion of arms that load from the frame |
+| 2 | `0x4` | one more value pass after the frame-slot stage when if-conversion or narrowing changed something |
+| 3 | `0x8` | loads of a slot that only ever holds one frame address become that address |
+| 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |

@@ -1,0 +1,17 @@
+[
+ {
+  "fn": "deflate_slow",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "alias-lint",
+  "kinds": [
+   "scalar-cache",
+   "hoist"
+  ],
+  "msg": "`prev` is loaded from `s->...` into a local and then stored through, while other fields of `s` (h, hash_mask, hash_shift, head) are held in locals: the store may change them. State the no-overlap fact and cover it with a guard or an inline check",
+  "info": {
+   "seconds": 0
+  },
+  "reply": "50133d97d54b2926"
+ }
+]

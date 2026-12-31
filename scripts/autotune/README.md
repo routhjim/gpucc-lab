@@ -69,7 +69,7 @@ timing lock; the breakdown lists that separately.
 | `GPUCC_FUNC_PAD=<n>` | every function starts n bytes after an aligned address | `placement` (0..63) |
 | `GPUCC_LOOP_ALIGN=16\|32\|64` | NOP padding so that loop heads (targets of backward jumps) are aligned; use with a `GPUCC_FUNC_ALIGN` at least as large | `placement`, `rules`, `zstd_tune.py` |
 | `GPUCC_LOOP_ALIGN=1` | "fit": only a loop of at most 64 bytes that would lie across a 64-byte line is moved to the line start; use with `GPUCC_FUNC_ALIGN=64` | `rules`, `zstd_tune.py` |
-| `GPUCC_OPT2=<mask>` | optimizer passes, one bit each (`src/gpu_ir_opt2.cuh`) | `opt2`, `zstd_tune.py --passes` |
+| `GPUCC_OPT2=<mask>` | optimizer passes, one bit each (table in `docs/daemon.md`; the search drops bits 0-11 and leaves the others on) | `opt2`, `zstd_tune.py --passes` |
 | `GPUCC_INLINE_*` | inlining limits (`docs/inlining.md`) | `zstd_tune.py` |
 
 All knobs are per gpucc process. The harness starts one gpucc process per distinct setting and gives

@@ -1,0 +1,26 @@
+function: sqlite3_complete
+verdict: rewrite
+kinds: scalar-cache
+note: the function stores nothing to memory at all (state, token, zSql, nId and c are locals), yet each trip round the loop loads *zSql up to four times: the loop test, the outer switch, IdChar and the inner switch. The byte is loaded once per trip into a local. zSql does not move between those four uses on the path that reaches them.
+patch:
+@@ sqlite3_complete
+<<<<
+  while( *zSql ){
+    switch( *zSql ){
+====
+  char cur;       /* *zSql, loaded once per trip */
+  while( (cur = *zSql)!=0 ){
+    switch( cur ){
+>>>>
+<<<<
+        if( IdChar((u8)*zSql) ){
+====
+        if( IdChar((u8)cur) ){
+>>>>
+<<<<
+          switch( *zSql ){
+            case 'c': case 'C': {
+====
+          switch( cur ){
+            case 'c': case 'C': {
+>>>>

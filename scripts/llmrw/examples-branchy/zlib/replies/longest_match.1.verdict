@@ -1,0 +1,8 @@
+accepted
+functions: ['longest_match']
+lines: [142, 150]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [9969026540, 9704364929], 'mixed': [21412322725, 21371413638], 'adversarial': [1209716923, 1200227896]}
+instr_gcc3: [5065797023, 5066123621]
+gain: 0.02654839065159109

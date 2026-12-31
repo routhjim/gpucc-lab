@@ -1,0 +1,26 @@
+[
+ {
+  "fn": "inflate_fast",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "diff-gcc",
+  "kinds": [
+   "idiom"
+  ],
+  "msg": "input mixed: output of the rewritten program differs from the original's (gcc -O1 build, exit status 0, original 0); first differing line: `text 1500000 L1 uncompress error -3` (original: `text n=1500000 L1 -> 453958 hash 9e8e548cf2916146 crc 9ee44cf2 adler 893c4934 OK`)",
+  "info": {
+   "functions": [
+    "inflate_fast"
+   ],
+   "lines": [
+    255,
+    253
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)"
+   ],
+   "seconds": 6
+  },
+  "reply": "5a18aa5f52247896"
+ }
+]

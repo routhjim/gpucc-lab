@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -25,13 +25,25 @@ for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0
   rm -f $W/inline.v; env $v timeout 120 $G tests/hip/inline.c -o $W/inline.v >/dev/null 2>&1
   [ -x $W/inline.v ] && [ "$($W/inline.gcc)" = "$($W/inline.v)" ] && ok "inline [$v]" || bad "inline [$v]"
 done
+# The stages that lay out the frame (tests/hip/stages.c: temporaries, address slots, hoisted values), with
+# each of them and then the frame-slot stage switched off, with the second mask cleared, with the
+# driver stopped after two rounds, with every frame kept and with the callee-saved trim off (the frame
+# removal counts the saved registers); the flag tests (tests/hip/mayflags.c) with either source of
+# "flags still in place" switched off.
+for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
+         "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
+         "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
+         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
+  t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
+  [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
+done
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
 gcc -O1 -w tests/hip/prof.c -o $W/prof.gcc
 (cat tests/hip/prof.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/prof_enc.c
 (echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/prof.c) > $W/prof_as.c
-for t in prof prof_enc prof_as loops loopopt; do
+for t in prof prof_enc prof_as loops loopopt mayflags; do
   src=tests/hip/$t.c; [ -f $W/$t.c ] && src=$W/$t.c
   ref=$W/${t%_*}.gcc; rm -f $W/$t.inst $W/$t.prof
   timeout 60 $G -fprofile $src -lm -o $W/$t.inst >/dev/null 2>&1
@@ -90,11 +102,14 @@ if [ -d $B/zlib-1.3.1 ]; then
 fi
 if [ -d $B/zstd-1.5.6 ]; then
   # zstd in its GCC-compatible configuration (as scripts/bench_runtime_hip.py builds it): every file must compile.
-  mkdir -p $W/zs; ZS=$B/zstd-1.5.6/lib; zs_ok=1
+  # (32 separate compiles: the check most exposed to a stall. A file that fails is named with the exit
+  #  status: 124 = timed out, and the time limit includes the wait for the GPU lock; 139 = SIGSEGV, which
+  #  is what the HIP runtime does when it cannot write its files under $TMPDIR; 134 = abort.)
+  mkdir -p $W/zs; ZS=$B/zstd-1.5.6/lib; zs_ok=1; zs_why=
   for f in $(find $ZS -name "*.c" | grep -v /legacy/ | sort); do
-    timeout 120 $G -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" $f -o $W/zs/$(basename $f .c).o >/dev/null 2>&1 || zs_ok=0
+    timeout 120 $G -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" $f -o $W/zs/$(basename $f .c).o >/dev/null 2>&1 || { zs_why="$zs_why $(basename $f): exit $?;"; zs_ok=0; }
   done
-  [ $zs_ok = 1 ] && gcc -O2 -I$ZS tests/hip/zstd_roundtrip.c $W/zs/*.o -lpthread -o $W/zs/exe 2>/dev/null && timeout 60 $W/zs/exe >/dev/null 2>&1 && ok zstd || bad zstd
+  [ $zs_ok = 1 ] && gcc -O2 -I$ZS tests/hip/zstd_roundtrip.c $W/zs/*.o -lpthread -o $W/zs/exe 2>/dev/null && timeout 60 $W/zs/exe >/dev/null 2>&1 && ok zstd || bad "zstd${zs_why:+ (compile:$zs_why)}"
 fi
 if [ -d $B/lua-5.4.7 ]; then
   mkdir -p $W/lg $W/lc; LF=$(ls $B/lua-5.4.7/src/*.c | grep -v luac.c)
@@ -159,6 +174,8 @@ tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 ru
 tests/hip/determinism.sh $G 5 > $W/determinism.log 2>&1 && ok "determinism: $(grep -c '^ok' $W/determinism.log) large files, one .text each in 5 compiles" || { bad determinism; grep -A6 FAIL $W/determinism.log; }
 # The device code of this build has no vector write in front of a lane re-enable (docs/amd-toolchain.md).
 tests/hip/execjoin/run.sh $G > $W/execjoin.log 2>&1 && ok "exec-join: $(grep -c '^ok' $W/execjoin.log) checks" || { bad exec-join; grep FAIL $W/execjoin.log; }
+# The HSA runtime's event threads start after its initialisation, whatever the scheduler does (docs/amd-toolchain.md).
+tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -c '^ok' $W/rtstart.log) compiles" || { bad "runtime start"; grep FAIL $W/rtstart.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
 # Loop vectoriser (-fvectorize; its own report: tests/hip/vector/run.sh)

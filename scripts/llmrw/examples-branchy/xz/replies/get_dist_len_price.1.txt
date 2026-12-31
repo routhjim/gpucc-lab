@@ -1,0 +1,18 @@
+function: get_dist_len_price
+verdict: rewrite
+kinds: specialise
+note: get_dist_slot_2 is called for every distance of 128 or more and is not inlined; its body (three range tests, one table load) is written in place with the constants of the preprocessed text shown in the prompt (table shifts 6, 18 and 30; 2*6, 2*18, 2*30 added). No memory is written here.
+patch:
+@@ get_dist_len_price
+<<<<
+		const uint32_t dist_slot = get_dist_slot_2(dist);
+====
+		/* get_dist_slot_2(dist), written out */
+		uint32_t dist_slot;
+		if (dist < (UINT32_C(1) << 19))
+			dist_slot = (uint32_t)(lzma_fastpos[dist >> 6]) + 2 * 6;
+		else if (dist < (UINT32_C(1) << 31))
+			dist_slot = (uint32_t)(lzma_fastpos[dist >> 18]) + 2 * 18;
+		else
+			dist_slot = (uint32_t)(lzma_fastpos[dist >> 30]) + 2 * 30;
+>>>>

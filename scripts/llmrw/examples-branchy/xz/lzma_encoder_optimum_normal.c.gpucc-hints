@@ -1,0 +1,30 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), verified by scripts/llmrw bcheck (docs/llm-rewrite-branchy.md)
+[rewrites]
+rewrite lzma_encoder_optimum_normal.c get_dist_len_price key=10f169b7e3850aa804de kinds=specialise fp-reassoc=no attempts=1 guards=0 lines=26 group=get_dist_len_price gain=3.86% src=predicted checks=diff-gcc,diff-gpucc,asan-ubsan,icount
+| static inline uint32_t
+| get_dist_len_price(const lzma_lzma1_encoder *const coder, const uint32_t dist,
+| 		const uint32_t len, const uint32_t pos_state)
+| {
+| 	const uint32_t dist_state = get_dist_state(len);
+| 	uint32_t price;
+| 
+| 	if (dist < FULL_DISTANCES) {
+| 		price = coder->dist_prices[dist_state][dist];
+| 	} else {
+| 		/* get_dist_slot_2(dist), written out */
+| 		uint32_t dist_slot;
+| 		if (dist < (UINT32_C(1) << 19))
+| 			dist_slot = (uint32_t)(lzma_fastpos[dist >> 6]) + 2 * 6;
+| 		else if (dist < (UINT32_C(1) << 31))
+| 			dist_slot = (uint32_t)(lzma_fastpos[dist >> 18]) + 2 * 18;
+| 		else
+| 			dist_slot = (uint32_t)(lzma_fastpos[dist >> 30]) + 2 * 30;
+| 		price = coder->dist_slot_prices[dist_state][dist_slot]
+| 				+ coder->align_prices[dist & ALIGN_MASK];
+| 	}
+| 
+| 	price += get_len_price(&coder->match_len_encoder, len, pos_state);
+| 
+| 	return price;
+| }

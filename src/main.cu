@@ -3,6 +3,11 @@
 #include "prof.hpp"
 #include "gpu_vec_ops.hpp"   // --print-vec-insns
 #include "gpu_kernel_rewrite.hpp"   // -fgpu-kernels: the sidecar reader
+#ifdef GPUCC_HIP
+#include "rt_start_guard.hpp"   // (hip-compat/) the HSA runtime's event threads start after its initialisation
+#else
+struct GpuccRtStart {};
+#endif
 
 // Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
 #ifdef GPUCC_WARP_DBG
@@ -331,7 +336,7 @@ struct DaemonState {
     }
 
     void init_once() {
-        cudaFree(0);
+        { GpuccRtStart rt_start; cudaFree(0); }
         gpucc_warp_dbg_init();
         CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
         (void)gpu_dev_info();
@@ -502,14 +507,14 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     struct JoinOnExit { std::thread t; ~JoinOnExit() { if (t.joinable()) t.join(); } } be_preload;
     if (!daemon) {
         cuda_init_thr = std::thread([]() {
-            cudaFree(0);
+            { GpuccRtStart rt_start; cudaFree(0); }
             gpucc_warp_dbg_init();
             CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
             (void)gpu_dev_info();
             if (!getenv("GPUCC_NO_PRELOAD")) gpu_frontend_preload();
         });
         if (!getenv("GPUCC_NO_PRELOAD") && opt.arch == ARCH_D_IR_PIPELINE)
-            be_preload.t = std::thread([]() { cudaFree(0); gpu_backend_arch_d_preload(); });
+            be_preload.t = std::thread([]() { { GpuccRtStart rt_start; cudaFree(0); } gpu_backend_arch_d_preload(); });
     }
 
     auto wall_t0 = std::chrono::high_resolution_clock::now();

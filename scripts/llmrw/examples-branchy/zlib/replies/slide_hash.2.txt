@@ -1,0 +1,37 @@
+function: slide_hash
+verdict: rewrite
+kinds: idiom, branch-free
+note: second attempt. The mask form (compare, set, negate, and) turned out longer than the branch it replaced. This version keeps the index instead of `*--p` (no push/pop of the pointer around the conditional) and writes the saturating subtraction as a subtraction followed by a one-armed `if` with plain operands, which this compiler turns into a conditional move.
+note: same loads and stores in the same order as the original; s->prev is read after the first loop as before.
+code:
+local void slide_hash(deflate_state *s) {
+    unsigned n, m, d, i;
+    Posf *p;
+    uInt wsize = s->w_size;
+
+    n = s->hash_size;
+    p = s->head;
+    i = n;
+    do {
+        i--;
+        m = p[i];
+        d = m - wsize;
+        if (m < wsize) d = NIL;
+        p[i] = (Pos)d;
+    } while (i != 0);
+    n = wsize;
+#ifndef FASTEST
+    p = s->prev;
+    i = n;
+    do {
+        i--;
+        m = p[i];
+        d = m - wsize;
+        if (m < wsize) d = NIL;
+        p[i] = (Pos)d;
+        /* If n is not on any hash chain, prev[n] is garbage but
+         * its value will never be used.
+         */
+    } while (i != 0);
+#endif
+}

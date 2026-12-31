@@ -108,3 +108,65 @@ build-hip/gpucc -c <SQLite flags of tests/hip/regress.sh> sqlite3.c -o bad.o
 
 and compare `.text` with the same tree built by plain `./build-hip.sh`. Without `EXEC_JOIN_CHECK=0`
 the first build stops at `arch_d.OPT` and prints where the write is.
+
+# A start-up race in the HSA runtime, and the guard against it
+
+This one is in the runtime library, not in the compiler: `libhsa-runtime64.so.1.18.0` of ROCm 7.10.
+
+## What was seen
+
+- About one compile in a few hundred never finished. It did not matter which file or which build of
+  gpucc. The process showed two busy threads and an idle GPU; `GPUCC_TRACE=1` ended at `PP start`.
+- About as often a compile died with SIGSEGV and left no object. The kernel log names the place:
+  `segfault at 0 ... in libhsa-runtime64.so.1[ee8d1,...]`, the same address every time.
+
+Both were taken for load-related flakiness of the test gate for a while, because a hung compile also
+holds the GPU lock and every other compile then runs into its timeout.
+
+## Cause
+
+The runtime keeps two "async events" control blocks, one for signals and one for GPU exceptions,
+each served by its own thread (`rocr::core::Runtime::AsyncEventsLoop`). The constructor of a block
+(`AsyncEventsInfo::AsyncEventsInfo(bool)`) first constructs its control member, which creates the
+wake-up signal and **starts the thread**, and only then constructs the list of signals the thread
+waits on and appends the wake-up signal to it. The thread and its creator race for that list:
+
+- The signal thread tests whether the list is empty, finds it empty, and enters its polling wait
+  with a signal count of zero. The count is kept in a register and the loop has no other exit, so it
+  spins for ever. Kernels still run without this thread until one needs something from it: each
+  hung compile examined stopped in the preprocessor, waiting in `hipFree` for the kernels launched
+  after the first read-back (`k_vfs_dir_emit` and its neighbours). The likely reason, not verified,
+  is that these are the first kernels with a stack and the handler that gives a queue its scratch
+  memory runs on this thread.
+- The exception thread takes the other path, reads the first element of a list whose data pointer
+  is still null, and the process dies.
+
+## Proof
+
+- Core dump of a hung compile: main thread in `pp_ensure_vfs_pass0` -> `hipFree` -> `sched_yield`;
+  one thread at `AsyncEventsLoop+1016` in the four instructions
+  `cmp 0xb8(%rsp),%rcx; ja; test %r12b,%r12b; je` with `rcx` = 0 and `r12b` = 0, while the list in
+  memory has length one by then.
+- The disassembly of `AsyncEventsInfo::AsyncEventsInfo(bool)` calls the control block's constructor
+  (`hsa_signal_create`, `os::CreateThread(AsyncEventsLoop, this)`) before `AsyncEvents::PushBack`.
+- Making the creator of a thread sleep right after `pthread_create` (`tests/hip/rtstart/slow_creator.c`)
+  turns "rarely" into "always": delayed after the first runtime thread, every compile hangs as
+  described; after the second, every compile dies at `libhsa-runtime64.so.1 + 0xee8d1`.
+
+## What gpucc does
+
+`hip-compat/rt_start_guard.hpp`: gpucc defines `pthread_create` (the link step exports it, so the
+runtime's calls reach it). A thread created by a thread that is inside the first HIP call of the
+process (`GpuccRtStart` around it in `src/main.cu`) begins by waiting for that call to return. All
+constructors have finished by then. Start-up time does not change, because the initialisation does
+not wait for these threads. `tests/hip/rtstart/run.sh` (in the gate) runs compiles with every
+creator delayed.
+
+## Limits
+
+- Any other program that uses this runtime has the same race: programs built with `-fgpu-offload`
+  (the run-time library initialises HIP inside the user's process), rocBLAS tools, and so on.
+- A new "first HIP call" added to gpucc outside a `GpuccRtStart` scope is unguarded; the gate test
+  fails in that case.
+- The guard holds every thread the initialisation creates. If a later runtime waits for one of them
+  during initialisation, start-up takes the two seconds after which a held thread runs anyway.

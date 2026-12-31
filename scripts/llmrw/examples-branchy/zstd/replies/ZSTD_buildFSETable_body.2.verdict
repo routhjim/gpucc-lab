@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but no gain: executed instructions on the benchmark input -0.42% (4799710171 -> 4779326077); at least -0.5% is needed
+functions: ['ZSTD_buildFSETable_body']
+lines: [120, 120]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [4799710171, 4779326077], 'mixed': [8253494447, 8248000560], 'adversarial': [463348118, 462573997]}
+instr_gcc3: [1700111891, 1699144243]
+gain: 0.004246942684823174

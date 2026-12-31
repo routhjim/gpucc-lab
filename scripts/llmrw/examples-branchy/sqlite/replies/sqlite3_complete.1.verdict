@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but no gain: executed instructions on the benchmark input +0.05% (7856216652 -> 7860416761); at least -0.5% is needed
+functions: ['sqlite3_complete']
+lines: [158, 159]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mix: identical (gcc -O1, gpucc, sanitizers clean)', 'join: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [7856216652, 7860416761], 'mix': [620113069, 620401834], 'join': [2301343766, 2302264211], 'adversarial': [31777596, 31779325]}
+instr_gcc3: [4528922931, 4528922905]
+gain: -0.0005346223489051116

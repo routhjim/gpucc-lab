@@ -137,3 +137,84 @@ libraries; default `GCC`), `HOSTCXX` (C++17 compiler for `recog.cpp`; default `c
   reading globals are checked by the program runs only.
 - `apply` works on the source as written, so one sidecar serves every `-D` configuration; the
   price is that the hash does not see a macro whose definition changed in a header.
+
+# Branchy code: rewrites of hot functions, accepted by instruction count
+
+A second mode for code the recognisers never see (compressors, interpreters, parsers). There is no
+recogniser to satisfy; the model applies at source level what an optimising compiler does with
+alias analysis and inlining, and a reply is accepted when it is correct everywhere **and** the
+program executes at least 0.5% fewer instructions. docs/llm-rewrite-branchy.md has the experiment.
+
+    llmrw.py bhot     PROGRAMS.json [program ...]   profile the gpucc build on its benchmark input
+    llmrw.py bprompts PROGRAMS.json [program ...]   one prompt per target function
+    llmrw.py bask     PROGRAMS.json --endpoint URL --model NAME            (optional)
+    llmrw.py bcheck   PROGRAMS.json [program ...] [--only FN,FN] [--force]
+    llmrw.py bbench   PROGRAMS.json [program ...]   all accepted rewrites together, gpucc and gcc -O3
+    llmrw.py breport  PROGRAMS.json                 the tables of the document
+
+| file | what |
+|---|---|
+| `branchy.py` | the commands above |
+| `catalogue-branchy.md` | the fixed part of every prompt: rules, what gpucc does and does not do, the six kinds, the reply format |
+| `examples-branchy/programs.json` | the programs, written by `make_programs.py` from `targets.json` |
+| `examples-branchy/harness/`, `inputs/`, `inputs_gen.py` | round-trip harnesses with generated data (zlib, zstd, SHA-256), Lua and SQL scripts, generators for the large inputs |
+| `examples-branchy/setup_db.py` | configures xz and x264 in the scratch directory and records their compile commands |
+| `examples-branchy/<program>/` | `profile.json`, `prompts/`, `replies/` with a `.verdict` each, `check.json`, one sidecar per source file |
+| `examples-branchy/controls/` | deliberately wrong replies that `bcheck` must reject |
+| `examples-branchy/drivers/` | fuzz drivers (one so far: zlib's `slide_hash`) |
+
+## A program
+
+| field | meaning |
+|---|---|
+| `name`, `root` | name (also the directory of its files); source directory under the benchmarks root |
+| `files`, `exclude`, `exclude_dirs` | globs of the C files, relative to `root`; or `db`: a compile database in the scratch directory (`[{src, cwd, flags}]`) |
+| `flags`, `gcc_flags`, `gpucc_flags`, `libs`, `force_gcc` | preprocessor flags (`@root`), extra flags per compiler, link arguments, files gpucc cannot compile |
+| `harness` | a C file with `main()`, compiled by gcc -O2 in every build |
+| `inputs` | `[{name, args | steps, stdin, bench, sanitize, timeout, count}]`: a step is `{args, stdin, stdout}`; `@in` = generated inputs, `@inputs` = stored ones, `@run` = the run directory, `@repo`; `bench: true` marks the benchmark input; `sanitize: false` skips the sanitizer run |
+| `gen` | function of `inputs_gen.py` that writes the generated inputs |
+| `targets` | `[{file, fn, symptom, driver}]`: the functions to prompt for; `driver`: a hand-written fuzz driver for a function that needs set-up |
+| `local` | keep prompts, replies and sidecars in the scratch directory (sources that may not be quoted here) |
+
+## The reply (additions to the format above)
+
+    kinds: scalar-cache, specialise, outline-cold, branch-free, idiom, hoist      (one or more of these six)
+    also: f2, f3                 other functions of the same file that the code redefines
+    fact: ... | needed: yes | covered: guard | inline-check | none
+    fuzz: n = rnd(0, 9); buf = arr(unsigned char, n); st = raw(struct state, 1)
+    code:  new static helpers and tables, then every function changed; the target last
+    patch: (instead of code:)
+    @@ new
+    <<<<
+    ====
+    text placed before the first function touched
+    >>>>
+    @@ function
+    <<<<
+    lines exactly as written (must occur once)
+    ====
+    replacement
+    >>>>
+
+A rewrite that touches several functions becomes one sidecar record per function with a common
+`group=`; `apply` takes all of a group or none.
+
+## The checks, in order
+
+parse and kinds; **unguarded-fact**; **alias-lint** (a scalar-cache / hoist reply without guard or
+inline check that stores through a pointer it has itself copied out of the object whose other fields
+it holds in locals); compile; **diff-gcc, diff-gpucc** on every input (exit status, output, hashes of
+files written); **sanitizer**; **fuzz** when the reply has a `fuzz:` line (the function alone,
+linked against the rest of the program, 1000 random argument sets with overlapping pointers) or the
+target has a `driver` (a C file defining `static void LLMRW_DRIVER(void)`, which builds a state from
+`llmrw_alloc()`, an arena of random bytes, and calls `FN(...)` once; it is compiled twice, for the
+original and the rewrite, and the arena must be identical after 1000 runs of each);
+**diff-gcc3** (the benchmark input once more with gcc -O3); **gain**: user-mode instructions of the
+gpucc build (tests/hip/icount.c) on every counted input. Results: `accepted`, `no-gain` (correct;
+below 0.5% on the benchmark input, or more than 0.5% slower on some input), `rejected` (by which
+check). `no-gain` and `rejected` both produce a retry prompt; three attempts are read.
+
+Environment in addition to the above: `JOBS` (parallel gcc compiles, default 8), `LLMRW_BATCH=0`
+(one gpucc process per file for the baseline instead of one per flag group: needed for xz, see
+`examples-branchy/found/`), `LLMRW_ALIAS_LINT=0` (to see what the dynamic checks alone accept),
+`BENCH_CPU`, `ROUNDS`.
