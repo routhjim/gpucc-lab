@@ -1,0 +1,5 @@
+rejected by check: diff-gcc
+input bench: output of the rewritten program differs from the original's (gcc -O1 build, exit status -6, original 0); first differing line: `--step 0 rc=-6--` (original: `--step 0 rc=0--`)
+functions: ['luaD_precall']
+lines: [30, 39]
+inputs: []

@@ -1,0 +1,3 @@
+function: lzma_mf_bt4_find
+verdict: none
+note: the function is a prologue to bt_find_func: one hash computation, three table reads and three table writes, two short comparisons, then the call. mf->hash is loaded six times, but the three stores to mf->hash[...] lie between the uses and could only be bridged with a test that the table does not overlap *mf, which costs about what the three saved loads do. The time is in the callee's loop and in the call's ten arguments, four of them passed on the stack; neither is changed by editing this function.

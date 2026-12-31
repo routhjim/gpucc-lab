@@ -1,0 +1,3 @@
+function: HIST_count_parallel_wksp
+verdict: none
+note: everything the loop uses is already in locals whose address is not taken (ip, iend, cached, the four table pointers), there is no call in the loop and no field or global that is read twice. What is left is sixteen `table[byte]++` per sixteen input bytes: a load, an add and a store each, which the source cannot make cheaper without changing which counters are touched in which order. The function holds 2.3% of the program, so a rewrite would have to remove more than a fifth of it to count.

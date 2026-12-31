@@ -1,0 +1,8 @@
+accepted
+functions: ['inflate_fast']
+lines: [255, 257]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [9969026540, 9605553494], 'mixed': [21412322725, 21314157904], 'adversarial': [1209716923, 1186450711]}
+instr_gcc3: [5065797023, 5065472181]
+gain: 0.036460234561678684

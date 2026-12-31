@@ -1,0 +1,3 @@
+function: adler32_z
+verdict: none
+note: second attempt. The word-at-a-time form of attempt 1 was correct and changed the count by -0.10%: two masks, three 64-bit multiplications by constants and the adds cost this compiler about as many instructions per eight bytes as eight byte steps do (four each). The byte steps themselves are already minimal at source level (one load and two adds per byte, everything in locals); the fourth instruction per byte is a register copy the code generator adds. No other equivalent form with fewer operations per byte is known to me short of vector instructions.

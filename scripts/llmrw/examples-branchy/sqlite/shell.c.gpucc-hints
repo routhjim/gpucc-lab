@@ -1,0 +1,98 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), verified by scripts/llmrw bcheck (docs/llm-rewrite-branchy.md)
+[rewrites]
+rewrite shell.c quickscan key=f35f401f21cde2445c29 kinds=hoist fp-reassoc=no attempts=1 guards=0 lines=94 group=quickscan gain=0.92% src=predicted checks=diff-gcc,diff-gpucc,asan-ubsan,icount
+| static QuickScanState quickscan(char *zLine, QuickScanState qss,
+|                                 SCAN_TRACKER_REFTYPE pst){
+|   char cin;
+|   char cWait = (char)qss; /* intentional narrowing loss */
+| #ifdef __GLIBC__
+|   const unsigned short *qsTab;  /* the table isspace() indexes */
+| #endif
+|   if( cWait==0 ){
+|   PlainScan:
+| #ifdef __GLIBC__
+|     qsTab = *__ctype_b_loc();
+| #endif
+|     while( (cin = *zLine++)!=0 ){
+| #ifdef __GLIBC__
+|       if( qsTab[(unsigned char)cin] & (unsigned short)_ISspace )
+| #else
+|       if( IsSpace(cin) )
+| #endif
+|         continue;
+|       switch (cin){
+|       case '-':
+|         if( *zLine!='-' )
+|           break;
+|         while((cin = *++zLine)!=0 )
+|           if( cin=='\n')
+|             goto PlainScan;
+|         return qss;
+|       case ';':
+|         qss |= QSS_EndingSemi;
+|         continue;
+|       case '/':
+|         if( *zLine=='*' ){
+|           ++zLine;
+|           cWait = '*';
+|           CONTINUE_PROMPT_AWAITS(pst, "/*");
+|           qss = QSS_SETV(qss, cWait);
+|           goto TermScan;
+|         }
+|         break;
+|       case '[':
+|         cin = ']';
+|         deliberate_fall_through;
+|       case '`': case '\'': case '"':
+|         cWait = cin;
+|         qss = QSS_HasDark | cWait;
+|         CONTINUE_PROMPT_AWAITC(pst, cin);
+|         goto TermScan;
+|       case '(':
+|         CONTINUE_PAREN_INCR(pst, 1);
+| #ifdef __GLIBC__
+|         qsTab = *__ctype_b_loc();
+| #endif
+|         break;
+|       case ')':
+|         CONTINUE_PAREN_INCR(pst, -1);
+| #ifdef __GLIBC__
+|         qsTab = *__ctype_b_loc();
+| #endif
+|         break;
+|       default:
+|         break;
+|       }
+|       qss = (qss & ~QSS_EndingSemi) | QSS_HasDark;
+|     }
+|   }else{
+|   TermScan:
+|     while( (cin = *zLine++)!=0 ){
+|       if( cin==cWait ){
+|         switch( cWait ){
+|         case '*':
+|           if( *zLine != '/' )
+|             continue;
+|           ++zLine;
+|           CONTINUE_PROMPT_AWAITC(pst, 0);
+|           qss = QSS_SETV(qss, 0);
+|           goto PlainScan;
+|         case '`': case '\'': case '"':
+|           if(*zLine==cWait){
+|             /* Swallow doubled end-delimiter.*/
+|             ++zLine;
+|             continue;
+|           }
+|           deliberate_fall_through;
+|         case ']':
+|           CONTINUE_PROMPT_AWAITC(pst, 0);
+|           qss = QSS_SETV(qss, 0);
+|           goto PlainScan;
+|         default: assert(0);
+|         }
+|       }
+|     }
+|   }
+|   return qss;
+| }

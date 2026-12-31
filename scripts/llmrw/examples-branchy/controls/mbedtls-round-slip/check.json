@@ -1,0 +1,50 @@
+[
+ {
+  "fn": "mbedtls_internal_sha256_process",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "scalar-cache",
+   "idiom",
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "mbedtls_internal_sha256_process"
+   ],
+   "lines": [
+    87,
+    148
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "instr": {
+    "bench": [
+     6734142353,
+     5261940167
+    ],
+    "mixed": [
+     2047638308,
+     1638772436
+    ],
+    "adversarial": [
+     218127000,
+     170756055
+    ]
+   },
+   "instr_gcc3": [
+    4117934178,
+    3983716307
+   ],
+   "gain": 0.21861762178878608,
+   "seconds": 8
+  },
+  "reply": "646cc90ac0d4629f"
+ }
+]

@@ -1,0 +1,3 @@
+function: yy_find_shift_action
+verdict: none
+note: straight-line code over constant tables: one load from each of yy_shift_ofst, yy_lookahead and yy_action (or yyFallback / yy_default on a miss) per call, each index used once, no loop that iterates in the common case, no struct field or global scalar read twice, no call. There is nothing to cache, fold or hoist; what the compiler adds (the address of each table formed at its use, zero-extensions of the 16-bit values) is not visible in the source.

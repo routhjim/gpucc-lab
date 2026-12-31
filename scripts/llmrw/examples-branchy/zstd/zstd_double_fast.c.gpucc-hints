@@ -1,0 +1,225 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), verified by scripts/llmrw bcheck (docs/llm-rewrite-branchy.md)
+[rewrites]
+rewrite zstd_double_fast.c ZSTD_compressBlock_doubleFast_noDict_generic key=0eb27771f0cab21e2f4f kinds=specialise,hoist fp-reassoc=no attempts=1 guards=0 lines=221 group=ZSTD_compressBlock_doubleFast_noDict_generic gain=1.64% src=predicted checks=diff-gcc,diff-gpucc,asan-ubsan,icount
+| FORCE_INLINE_TEMPLATE
+| ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
+| size_t ZSTD_compressBlock_doubleFast_noDict_generic(
+|         ZSTD_matchState_t* ms, seqStore_t* seqStore, U32 rep[ZSTD_REP_NUM],
+|         void const* src, size_t srcSize, U32 const mls /* template */)
+| {
+|     ZSTD_compressionParameters const* cParams = &ms->cParams;
+|     U32* const hashLong = ms->hashTable;
+|     const U32 hBitsL = cParams->hashLog;
+|     U32* const hashSmall = ms->chainTable;
+|     const U32 hBitsS = cParams->chainLog;
+|     const BYTE* const base = ms->window.base;
+|     const BYTE* const istart = (const BYTE*)src;
+|     const BYTE* anchor = istart;
+|     const U32 endIndex = (U32)((size_t)(istart - base) + srcSize);
+|     /* presumes that, if there is a dictionary, it must be using Attach mode */
+|     const U32 prefixLowestIndex = ZSTD_getLowestPrefixIndex(ms, endIndex, cParams->windowLog);
+|     const BYTE* const prefixLowest = base + prefixLowestIndex;
+|     const BYTE* const iend = istart + srcSize;
+|     const BYTE* const ilimit = iend - HASH_READ_SIZE;
+|     /* hash parameters, fixed for the whole call */
+|     const U64 prime8 = prime8bytes;
+|     const U32 shiftL = 64 - hBitsL;
+|     const U32 shiftS = 64 - hBitsS;
+|     const int mls5to8 = (mls >= 5) & (mls <= 8);
+|     const U64 primeS = (mls == 5) ? prime5bytes : (mls == 6) ? prime6bytes : (mls == 7) ? prime7bytes : prime8bytes;
+|     const U32 preShiftS = mls5to8 ? 64 - 8*mls : 0;
+|     U32 offset_1=rep[0], offset_2=rep[1];
+|     U32 offsetSaved1 = 0, offsetSaved2 = 0;
+| 
+|     size_t mLength;
+|     U32 offset;
+|     U32 curr;
+| 
+|     /* how many positions to search before increasing step size */
+|     const size_t kStepIncr = 1 << kSearchStrength;
+|     /* the position at which to increment the step size if no match is found */
+|     const BYTE* nextStep;
+|     size_t step; /* the current step size */
+| 
+|     size_t hl0; /* the long hash at ip */
+|     size_t hl1; /* the long hash at ip1 */
+| 
+|     U32 idxl0; /* the long match index for ip */
+|     U32 idxl1; /* the long match index for ip1 */
+| 
+|     const BYTE* matchl0; /* the long match for ip */
+|     const BYTE* matchs0; /* the short match for ip */
+|     const BYTE* matchl1; /* the long match for ip1 */
+| 
+|     const BYTE* ip = istart; /* the current position */
+|     const BYTE* ip1; /* the next position */
+| 
+|     DEBUGLOG(5, "ZSTD_compressBlock_doubleFast_noDict_generic");
+| 
+|     /* init */
+|     ip += ((ip - prefixLowest) == 0);
+|     {
+|         U32 const current = (U32)(ip - base);
+|         U32 const windowLow = ZSTD_getLowestPrefixIndex(ms, current, cParams->windowLog);
+|         U32 const maxRep = current - windowLow;
+|         if (offset_2 > maxRep) offsetSaved2 = offset_2, offset_2 = 0;
+|         if (offset_1 > maxRep) offsetSaved1 = offset_1, offset_1 = 0;
+|     }
+| 
+|     /* Outer Loop: one iteration per match found and stored */
+|     while (1) {
+|         step = 1;
+|         nextStep = ip + kStepIncr;
+|         ip1 = ip + step;
+| 
+|         if (ip1 > ilimit) {
+|             goto _cleanup;
+|         }
+| 
+|         hl0 = (size_t)((MEM_readLE64(ip) * prime8) >> shiftL);
+|         idxl0 = hashLong[hl0];
+|         matchl0 = base + idxl0;
+| 
+|         /* Inner Loop: one iteration per search / position */
+|         do {
+|             const size_t hs0 = mls5to8 ? (size_t)(((MEM_readLE64(ip) << preShiftS) * primeS) >> shiftS) : ZSTD_hashPtr(ip, hBitsS, mls);
+|             const U32 idxs0 = hashSmall[hs0];
+|             curr = (U32)(ip-base);
+|             matchs0 = base + idxs0;
+| 
+|             hashLong[hl0] = hashSmall[hs0] = curr;   /* update hash tables */
+| 
+|             /* check noDict repcode */
+|             if ((offset_1 > 0) && (MEM_read32(ip+1-offset_1) == MEM_read32(ip+1))) {
+|                 mLength = ZSTD_count(ip+1+4, ip+1+4-offset_1, iend) + 4;
+|                 ip++;
+|                 ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend, REPCODE1_TO_OFFBASE, mLength);
+|                 goto _match_stored;
+|             }
+| 
+|             hl1 = (size_t)((MEM_readLE64(ip1) * prime8) >> shiftL);
+| 
+|             if (idxl0 > prefixLowestIndex) {
+|                 /* check prefix long match */
+|                 if (MEM_read64(matchl0) == MEM_read64(ip)) {
+|                     mLength = ZSTD_count(ip+8, matchl0+8, iend) + 8;
+|                     offset = (U32)(ip-matchl0);
+|                     while (((ip>anchor) & (matchl0>prefixLowest)) && (ip[-1] == matchl0[-1])) { ip--; matchl0--; mLength++; } /* catch up */
+|                     goto _match_found;
+|                 }
+|             }
+| 
+|             idxl1 = hashLong[hl1];
+|             matchl1 = base + idxl1;
+| 
+|             if (idxs0 > prefixLowestIndex) {
+|                 /* check prefix short match */
+|                 if (MEM_read32(matchs0) == MEM_read32(ip)) {
+|                     goto _search_next_long;
+|                 }
+|             }
+| 
+|             if (ip1 >= nextStep) {
+|                 PREFETCH_L1(ip1 + 64);
+|                 PREFETCH_L1(ip1 + 128);
+|                 step++;
+|                 nextStep += kStepIncr;
+|             }
+|             ip = ip1;
+|             ip1 += step;
+| 
+|             hl0 = hl1;
+|             idxl0 = idxl1;
+|             matchl0 = matchl1;
+|     #if defined(__aarch64__)
+|             PREFETCH_L1(ip+256);
+|     #endif
+|         } while (ip1 <= ilimit);
+| 
+| _cleanup:
+|         /* If offset_1 started invalid (offsetSaved1 != 0) and became valid (offset_1 != 0),
+|          * rotate saved offsets. See comment in ZSTD_compressBlock_fast_noDict for more context. */
+|         offsetSaved2 = ((offsetSaved1 != 0) && (offset_1 != 0)) ? offsetSaved1 : offsetSaved2;
+| 
+|         /* save reps for next block */
+|         rep[0] = offset_1 ? offset_1 : offsetSaved1;
+|         rep[1] = offset_2 ? offset_2 : offsetSaved2;
+| 
+|         /* Return the last literals size */
+|         return (size_t)(iend - anchor);
+| 
+| _search_next_long:
+| 
+|         /* check prefix long +1 match */
+|         if (idxl1 > prefixLowestIndex) {
+|             if (MEM_read64(matchl1) == MEM_read64(ip1)) {
+|                 ip = ip1;
+|                 mLength = ZSTD_count(ip+8, matchl1+8, iend) + 8;
+|                 offset = (U32)(ip-matchl1);
+|                 while (((ip>anchor) & (matchl1>prefixLowest)) && (ip[-1] == matchl1[-1])) { ip--; matchl1--; mLength++; } /* catch up */
+|                 goto _match_found;
+|             }
+|         }
+| 
+|         /* if no long +1 match, explore the short match we found */
+|         mLength = ZSTD_count(ip+4, matchs0+4, iend) + 4;
+|         offset = (U32)(ip - matchs0);
+|         while (((ip>anchor) & (matchs0>prefixLowest)) && (ip[-1] == matchs0[-1])) { ip--; matchs0--; mLength++; } /* catch up */
+| 
+|         /* fall-through */
+| 
+| _match_found: /* requires ip, offset, mLength */
+|         offset_2 = offset_1;
+|         offset_1 = offset;
+| 
+|         if (step < 4) {
+|             /* It is unsafe to write this value back to the hashtable when ip1 is
+|              * greater than or equal to the new ip we will have after we're done
+|              * processing this match. Rather than perform that test directly
+|              * (ip1 >= ip + mLength), which costs speed in practice, we do a simpler
+|              * more predictable test. The minmatch even if we take a short match is
+|              * 4 bytes, so as long as step, the distance between ip and ip1
+|              * (initially) is less than 4, we know ip1 < new ip. */
+|             hashLong[hl1] = (U32)(ip1 - base);
+|         }
+| 
+|         ZSTD_storeSeq(seqStore, (size_t)(ip-anchor), anchor, iend, OFFSET_TO_OFFBASE(offset), mLength);
+| 
+| _match_stored:
+|         /* match found */
+|         ip += mLength;
+|         anchor = ip;
+| 
+|         if (ip <= ilimit) {
+|             /* Complementary insertion */
+|             /* done after iLimit test, as candidates could be > iend-8 */
+|             {   U32 const indexToInsert = curr+2;
+|                 hashLong[(size_t)((MEM_readLE64(base+indexToInsert) * prime8) >> shiftL)] = indexToInsert;
+|                 hashLong[(size_t)((MEM_readLE64(ip-2) * prime8) >> shiftL)] = (U32)(ip-2-base);
+|                 if (mls5to8) {
+|                     hashSmall[(size_t)(((MEM_readLE64(base+indexToInsert) << preShiftS) * primeS) >> shiftS)] = indexToInsert;
+|                     hashSmall[(size_t)(((MEM_readLE64(ip-1) << preShiftS) * primeS) >> shiftS)] = (U32)(ip-1-base);
+|                 } else {
+|                     hashSmall[ZSTD_hashPtr(base+indexToInsert, hBitsS, mls)] = indexToInsert;
+|                     hashSmall[ZSTD_hashPtr(ip-1, hBitsS, mls)] = (U32)(ip-1-base);
+|                 }
+|             }
+| 
+|             /* check immediate repcode */
+|             while ( (ip <= ilimit)
+|                  && ( (offset_2>0)
+|                     && (MEM_read32(ip) == MEM_read32(ip - offset_2)) )) {
+|                 /* store sequence */
+|                 size_t const rLength = ZSTD_count(ip+4, ip+4-offset_2, iend) + 4;
+|                 U32 const tmpOff = offset_2; offset_2 = offset_1; offset_1 = tmpOff;  /* swap offset_2 <=> offset_1 */
+|                 hashSmall[mls5to8 ? (size_t)(((MEM_readLE64(ip) << preShiftS) * primeS) >> shiftS) : ZSTD_hashPtr(ip, hBitsS, mls)] = (U32)(ip-base);
+|                 hashLong[(size_t)((MEM_readLE64(ip) * prime8) >> shiftL)] = (U32)(ip-base);
+|                 ZSTD_storeSeq(seqStore, 0, anchor, iend, REPCODE1_TO_OFFBASE, rLength);
+|                 ip += rLength;
+|                 anchor = ip;
+|                 continue;   /* faster when present ... (?) */
+|             }
+|         }
+|     }
+| }

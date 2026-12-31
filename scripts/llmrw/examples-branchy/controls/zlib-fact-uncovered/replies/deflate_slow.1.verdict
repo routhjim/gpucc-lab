@@ -1,0 +1,2 @@
+rejected by check: unguarded-fact
+fact needed for correctness is not covered by a guard or by a check in the code: head[] and prev[] do not overlap *s

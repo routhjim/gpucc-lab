@@ -1,0 +1,8 @@
+accepted
+functions: ['luaD_precall']
+lines: [30, 38]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mix: identical (gcc -O1, gpucc, sanitizers clean)', 'features: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [12019597960, 11601547019], 'mix': [113567833, 113625007], 'features': [747499249, 746034775], 'adversarial': [412510981, 408007233]}
+instr_gcc3: [7002843892, 6823678282]
+gain: 0.03478077572904115
