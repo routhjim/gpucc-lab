@@ -7,7 +7,7 @@ and nothing is marked in it:
     gpucc -fptr32 *.c -o prog             # all files of the program in one invocation
     gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
-**State: works, off by default** (`PTR32_DEFAULT` in `src/main.cu`; `GPUCC_PTR32=1` turns it on for a whole build, `-fno-ptr32` off).
+**State: works, off by default, because a program whose nodes all sit in the L1 cache can get much slower (`lists` under "Other programs")** (`PTR32_DEFAULT` in `src/main.cu`; `GPUCC_PTR32=1` turns it on for a whole build, `-fno-ptr32` off).
 
 A program in which nothing is taken compiles and links exactly as without the option.
 
@@ -104,6 +104,28 @@ Unmodified Olden sources, one invocation, no language model, Ryzen 9 8945HX, 202
 
 In `bh` nothing is taken (its nodes are cast between types); `power` (3.94 and 3.93) has too little data to matter. With small inputs nothing changes (runs of a few milliseconds), except
 `health` with 10 MB of data: 4.75 and 2.84.
+
+### Other programs
+
+The selection was run over the C programs of the LLVM test-suite that could be preprocessed (2172 programs besides Olden; 1910 have nothing to take, 231 are not understood, mostly inline
+assembly). Of 31 where it takes something, 22 give gcc's output with their real inputs, with data low and all in the window; none is wrong because of it; 9 could not be judged (gcc or plain gpucc does not
+build or run them). Cycles of those that run long enough, billions, minimum of 3:
+
+| program | gpucc | gpucc -fptr32 | change |
+|---|---:|---:|---:|
+| BitBench/five11 | 3.67 | 1.96 | -47% |
+| McCat/01-qbsort | 0.113 | 0.081 | -28% |
+| Ptrdist/ft | 0.384 | 0.295 | -23% |
+| Shootout/hash | 6.54 | 5.16 | -21% |
+| Ptrdist/bc | 0.707 | 0.584 | -17% |
+| llubenchmark | 14.28 | 12.26 | -14% |
+| McGill/chomp | 2.00 | 1.75 | -12% |
+| Pathfinder, misr, richards, dijkstra, McCat/08-main | | | -8% to +1% |
+| Trimaran/netbench-url | 17.26 | 17.75 | +3% |
+| **Shootout/lists** | 13.32 | 19.11 | **+43%** |
+
+`lists` moves nodes between short lists that never leave the L1 cache: twice the instructions for coding and decoding and nothing in return. This is why the option is not
+on by default.
 
 ### With the attribute put in by hand
 
