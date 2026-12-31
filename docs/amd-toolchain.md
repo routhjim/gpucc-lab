@@ -80,6 +80,7 @@ them. The place in the machine code was not found, so that it is this defect is 
 (`o2s_lay_moves`, `__noinline__`) the code is the same at -O2 and -O3 for every function of zlib, Lua, zstd, mbedTLS and SQLite.
 That comparison (`OPT=-O2 BUILD=build-o2 ./build-hip.sh`, compile the same files, compare the disassembly) is a cheap
 check after a change to a large kernel. Compare the functions, not the files: the order of data in an object varies from run to run.
+With the floating-point slot stage merged in, the build check stopped `opt2_run` twice more; both slot stages are functions of their own now.
 
 ## What the build does
 

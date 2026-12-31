@@ -272,6 +272,57 @@ Compile time of sqlite3.c, wall, median of 7: start 0.48 s, now 0.51 s; gcc -O3 
 
 A copied compiler binary needs the repository's `include/` directory next to its own directory; without it xz, x264 and Rodinia do not build.
 
+### 2026-12-31: loops where gcc -O3 was still ahead (branch vec3)
+
+| cause | programs | fix |
+|---|---|---|
+| floating-point locals stayed in the stack frame, so a sum went through memory in every step | atax, mvt, gemver, cholesky, deriche, bicg, nbody | `o2_xslot_stage` (src/gpu_ir_xslot.cuh): up to 32 frame slots to XMM0..13, per live range; `GPUCC_XSLOT=0` turns it off |
+| no vector loop or promoted element next to a column, flat or reversed reference | lu, ludcmp, syrk, syr2k, durbin | linear subscripts |
+| a scalar sum inside a nest that walks a column | symm, deriche | private scalars as rows |
+| a stored value reloaded in the next step | seidel-2d, adi | carried elements |
+| maximum written with `?:` | nussinov | conditional maximum |
+| load, add, store as three operations | histogram | `op [m],x` in the combiner |
+
+Kernel seconds (minimum; busy machine, taken while the changes were being made, not all on the final tree):
+
+| program | gcc -O3 | before | after | before / gcc | after / gcc |
+|---|---:|---:|---:|---:|---:|
+| atax | 0.00325 | 0.00943 | 0.00299 | 2.90 | 0.92 |
+| mvt | 0.00598 | 0.01035 | 0.00359 | 1.73 | 0.60 |
+| gemver | 0.00782 | 0.01153 | 0.00495 | 1.47 | 0.63 |
+| cholesky | 0.00512 | 0.02099 | 0.00516 | 4.10 | 1.01 |
+| lu | 0.01035 | 0.02113 | 0.00682 | 2.04 | 0.66 |
+| syrk | 0.29966 | 0.39893 | 0.30097 | 1.33 | 1.00 |
+| symm | 0.51974 | 0.66558 | 0.12992 | 1.28 | 0.25 |
+| durbin | 0.00163 | 0.00511 | 0.00191 | 3.14 | 1.17 |
+| nussinov | 0.01147 | 0.01765 | 0.00533 | 1.54 | 0.46 |
+| deriche | 0.11187 | 0.22077 | 0.11283 | 1.97 | 1.01 |
+| adi | 0.05200 | 0.06405 | 0.04747 | 1.23 | 0.91 |
+| seidel-2d | 0.09063 | 0.11889 | 0.09538 | 1.31 | 1.05 |
+
+Still behind: Rodinia (kmeans: rows through `float**` and a call per point; particlefilter: `findIndex` is not
+inlined; srad_v1: integer temporaries as subscripts; heartwall: everything is a struct member) and nbody (struct fields).
+
+### 2026-12-31: floating-point locals in registers, column loops, values carried between steps (branch vec3)
+
+`scripts/quick.py` (PolyBench at MEDIUM size), new = this state, old = the clean baseline before the syrk fix:
+
+```
+over gcc -O3       new cycles  new instr   old cycles  old instr
+zlib                     1.42       1.38         1.48       1.38
+lua                      1.37       1.48         1.37       1.48
+zstd                     2.22       1.96         2.24       1.99
+mbedtls                  1.31       1.32         1.31       1.32
+sqlite                   1.53       1.51         1.55       1.52
+five, mean               1.54       1.52         1.56       1.52
+PolyBench, mean          0.46                    0.82           
+slowest: syr2k 1.1, seidel-2d 1.0, deriche 1.0, trisolv 1.0, cholesky 1.0, syrk 1.0
+changed over 7% (new/old): syrk 0.10, symm 0.19, syr2k 0.22, cholesky 0.24, bicg 0.26, mvt 0.26, atax 0.28, nussinov 0.30, durbin 0.31, gemver 0.31, lu 0.32, deriche 0.43, ludcmp 0.63, adi 0.74, seidel-2d 0.79, covariance 0.92
+build 33 s, waited 0 s, measured 6 s
+```
+
+Checks: gate 303, PolyBench 30/30, LLVM SingleSource 201 and GCC torture 1434 matching (as before), Rodinia as before, kernel boots.
+
 ### 2026-12-31: local structs and arrays in registers (GPUCC_OPT2B bit 15)
 
 What kept them in memory. In mbedTLS's SHA-256 three places need `local.A[]` in memory: the fill loop with a variable index, the output
@@ -287,6 +338,9 @@ zlib and Lua within 1%. SQLite was 4% slower at first: a 2-byte store followed b
 (no store forwarding) in the parser. Such slots are not split any more, and SQLite is within the spread of link positions.
 Of the -16.7% in zstd about 12 come from the address and dead-code stages alone. These numbers were
 taken before the 6000-op limit went in. Compile time of sqlite3.c: about +20 ms (loaded machine, minimum 510 -> 528 ms).
+
+On the tree with vec3 merged, `scripts/quick.py` against gcc -O3 (old = ed3671f, which has neither): zstd 2.06 -> 1.75, mbedTLS 1.30 -> 1.14,
+SQLite 1.51 -> 1.50, Lua 1.38 -> 1.36, zlib 1.44 -> 1.45. (The PolyBench change in that run is vec3's.)
 
 Two older defects of the stage went with it. Volatile locals were given registers; now they stay in memory (tests/hip/vollocal.c, counted in the
 object code). And in a function of fewer than 1024 ops the locals behind a large array get registers too: the slot table skips

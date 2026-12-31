@@ -1,0 +1,348 @@
+#pragma once
+// ============================================================
+// Floating-point frame slots in XMM registers (O2_TGT_XSLOT; GPUCC_XSLOT=0 switches it off). Included by gpu_ir_opt2.cuh in front of
+// opt2_run, which calls o2_xslot_stage once, behind the frame-slot stage for general registers.
+// (Not inlined: inside opt2_run it brings the stale-register defect of docs/amd-toolchain.md back; the build check reports it.)
+//
+// The code generator keeps every `double` / `float` local, and every floating-point temporary, in the
+// frame. A sum in a loop then goes through memory once per iteration: about 8 cycles instead of the 3
+// of the addition. This stage does for them what o2_slot_stage does for integers, with the same
+// dataflow: up to 32 slots, those with the most accesses (weighted by loop depth), each connected live
+// range either in memory or in a register, a register for a slot chosen by the clash rule "R is written
+// while S is live, or S is written while R is live".
+//
+// It is simpler in two ways. Every XMM register is caller-saved, so a live range that contains a call
+// stays in memory and there is one allocation unit per slot. And there is no flow-sensitive escape
+// analysis: a slot covered by any address computation stays in memory everywhere.
+//
+// Vector code of the loop vectoriser is no obstacle: IR_VEX says which registers it reads and writes,
+// so its YMM registers clash like any others; vzeroupper leaves the scalar in the low half alone.
+// XMM14 and XMM15 share one bit of the register sets and are not used.
+//
+// Slots of volatile objects: opt_regalloc_warp marks every floating-point frame access whose bytes some
+// `lea` covers (the code generator emits one for a volatile local) with IR_FL_NOREG while those ops
+// still exist; dead code removal deletes them before this stage runs.
+//
+// Scratch: S (O2S_W words per op): word 0 V (slot live in front of the op), 1 T (memory mode),
+// 2 mask, 3 kind; in phase 0 words 0, 2 and 3 are a hash table of frame cells, so that a slot behind a
+// large local array is found in a short function too. W: the layout of o2_slot_stage.
+// ============================================================
+
+#define O2X_NONE 0u
+#define O2X_LD   1u
+#define O2X_ST   2u
+#define O2X_ESC  3u   // reads (or may read) the slots in the mask in memory
+#define O2X_REJ  4u   // the slots in the mask cannot be renamed at all
+#define O2X_REGS 0x3FFFu   // XMM0..13, as bits 17..30 of the optimizer's register sets
+
+// frame bytes [d, d + w) an op touches directly; w = 0: none, -1: any part of the frame
+__host__ __device__ inline void o2x_frame_ref(const IrOp& o, uint32_t i, int32_t& d, int32_t& w, bool& addr) {
+    d = 0; w = 0; addr = false;
+    if (o.op == IR_NOP || o.op == IR_FRAME_KILL) return;
+    if (o.op == IR_VEX) {
+        if (!(o.aux & VX_MEM)) return;
+        if ((o.aux & VX_IDX) && VX_AUX_S2(o.aux) == RBP) { w = -1; return; }
+        if (o.r2 != RBP) return;
+        if (o.aux & VX_IDX) { w = -1; return; }
+        d = (int32_t)(int64_t)o.imm; w = 32; return;
+    }
+    if (o.op == IR_LEA && o.r2 == RBP) {
+        int32_t cd; uint32_t cs;
+        o2_lea_cover(o, cd, cs);
+        addr = true;
+        if (cs == 0u) { w = ((int32_t)(int64_t)o.imm >= 0) ? 0 : -1; return; }   // (the caller's side of the frame: no local)
+        d = cd; w = (int32_t)cs; return;
+    }
+    if (ir_is_mem_op(o.op)) {
+        const bool st = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8 ||
+                         o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
+        const uint8_t base = st ? o.r1 : o.r2;
+        const bool idx = ir_has_idx(o);
+        if (idx && ir_idx_reg(o) == RBP) { w = -1; return; }
+        if (st && o.op != IR_MOVSD_MX && o.op != IR_MOVSS_MX && o.r2 == RBP) { w = -1; return; }   // stores the frame pointer
+        if (base != RBP) return;
+        if (idx || o.op == IR_LEA_IDX || (o.flags & 0x30u) != 0u) { w = -1; return; }
+        d = (int32_t)(int64_t)o.imm;
+        if (o.op >= IR_K_FIRST) d = (int32_t)(uint32_t)o.imm;
+        w = (o.op == IR_MOVSS_XM || o.op == IR_MOVSS_MX || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM || o.op == IR_MOV_MR32) ? 4 : 8;
+        return;
+    }
+    switch (o.op) {
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2: case IR_JMP: case IR_JCC: case IR_CLABEL: return;
+        default: break;
+    }
+    if (i < 2u && ((o.op == IR_PUSH && o.r1 == RBP) || (o.op == IR_MOV_RR64 && o.r1 == RBP && o.r2 == RSP))) return;
+    const O2Du du = o2_du(o);
+    if ((du.use | du.def) & O2_G(RBP)) w = -1;
+}
+
+// 0: not a renamable access; 8 / 4: a double / float load or store of one frame slot
+__host__ __device__ __forceinline__ int32_t o2x_access(const IrOp& o, bool& st) {
+    st = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
+    const bool ld = (o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM);
+    if (!st && !ld) return 0;
+    if ((st ? o.r1 : o.r2) != RBP || ir_has_idx(o) || (o.flags & (0x30u | IR_FL_NOREG)) != 0u) return 0;
+    return (o.op == IR_MOVSD_XM || o.op == IR_MOVSD_MX) ? 8 : 4;
+}
+
+// Returns true (in every chunk alike) when it changed the function. L and P describe the ops exactly.
+template <class SY>
+__device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n,
+                                      const uint32_t* __restrict__ L, const O2Pre* __restrict__ P, uint32_t* __restrict__ S,
+                                      uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W) {
+    #define O2X_V(i) S[O2S_W * (i)]
+    #define O2X_T(i) S[O2S_W * (i) + 1u]
+    #define O2X_M(i) S[O2S_W * (i) + 2u]
+    #define O2X_K(i) S[O2S_W * (i) + 3u]
+    uint32_t my_any = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) { bool st; if (o2x_access(ops[i], st) && !st) { my_any = 1u; break; } }
+    if (!sy.any(my_any != 0u)) return false;
+
+    // ---- phase 0: the slots, most used first ----
+    // table entry h: M = cell + 1 (0: free), V = widths seen, K = weight
+    const uint32_t cap = (n < O2S_CELLS) ? n : O2S_CELLS;
+    uint32_t my_full = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) { O2X_V(i) = 0u; O2X_T(i) = 0u; O2X_M(i) = 0u; O2X_K(i) = 0u; }
+    sy.sync();
+    // (loop depth as in o2_slot_stage: +1 at the target of a backward branch, -1 behind the branch)
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const uint32_t bt = P[i].nx & O2_NX_OUT;
+        if (bt && bt != O2_NX_OUT && bt - 1u <= i) {
+            atomicAdd(&O2X_T(bt - 1u), 1u);
+            if (i + 1u < n) atomicAdd(&O2X_T(i + 1u), 0xFFFFFFFFu);
+        }
+    }
+    sy.sync();
+    uint32_t depth = 0u;
+    {
+        uint32_t sum = 0u;
+        for (uint32_t i = c_s; i < c_e; i++) sum += O2X_T(i);
+        W[O2S_SSA + (lane & 31u)] = sum;
+        sy.sync();
+        for (uint32_t l = 0; l < (lane & 31u); l++) depth += W[O2S_SSA + l];
+    }
+    for (uint32_t i = c_s; i < c_e; i++) {
+        depth += O2X_T(i);
+        bool st;
+        const int32_t w = o2x_access(ops[i], st);
+        if (!w) continue;
+        const int32_t d = (int32_t)(int64_t)ops[i].imm;
+        if (d >= 0 || (d & 3) != 0 || d + w > 0) continue;
+        const uint32_t k = ((uint32_t)(-d - 4) >> 2) + 1u;
+        uint32_t h = (k * 2654435761u >> 12) % cap, tries = 0u;
+        for (; tries < cap; tries++) {
+            uint32_t c = O2X_M(h);
+            if (c == 0u) c = atomicCAS(&O2X_M(h), 0u, k);
+            if (c == 0u || c == k) break;
+            h = (h + 1u < cap) ? h + 1u : 0u;
+        }
+        if (tries == cap) { my_full = 1u; break; }
+        atomicOr(&O2X_V(h), (w == 8) ? 2u : 1u);
+        atomicAdd(&O2X_K(h), 1u << (2u * ((depth > 5u) ? 5u : depth)));
+    }
+    if (sy.any(my_full != 0u)) return false;   // (more slots than entries: which ones got one would depend on timing)
+    if (lane == 0u) {
+        // (K: table entries, best first; the lower cell wins a tie, so the order of insertion does not show)
+        uint32_t* const K = W + O2S_WT;
+        uint32_t cnt = 0u, w8m = 0u;
+        for (uint32_t h = 0; h < cap; h++) {
+            const uint32_t wt = O2X_K(h), c = O2X_M(h);
+            if (wt < 2u || O2X_V(h) == 3u) continue;   // (both widths at one place: a union)
+            uint32_t j = cnt;
+            while (j > 0u && (O2X_K(K[j - 1u]) < wt || (O2X_K(K[j - 1u]) == wt && O2X_M(K[j - 1u]) > c))) {
+                if (j < 32u) K[j] = K[j - 1u];
+                j--;
+            }
+            if (j < 32u) { K[j] = h; if (cnt < 32u) cnt++; }
+        }
+        for (uint32_t j = 0; j < cnt; j++) {
+            ((int32_t*)(W + O2S_DISP))[j] = -(int32_t)(4u * O2X_M(K[j]));
+            if (O2X_V(K[j]) == 2u) w8m |= (1u << j);
+        }
+        for (uint32_t u = 0; u < 32u; u++) { W[O2S_CL + u] = 0u; W[O2S_SSA + u] = 0u; W[O2S_REG + u] = 0xFFu; }
+        W[O2S_NC] = cnt; W[O2S_W8] = w8m;
+    }
+    sy.sync();
+    const uint32_t nc = W[O2S_NC], w8 = W[O2S_W8];
+    if (nc == 0u) return false;
+    const uint32_t all = (nc >= 32u) ? 0xFFFFFFFFu : ((1u << nc) - 1u);
+
+    // ---- phase 1: what every op does to the slots ----
+    uint32_t my_rej = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        O2X_V(i) = 0u; O2X_T(i) = 0u; O2X_M(i) = 0u; O2X_K(i) = O2X_NONE;
+        const IrOp o = ops[i];
+        if (o.op == IR_NOP) continue;
+        int32_t d, w; bool addr;
+        o2x_frame_ref(o, i, d, w, addr);
+        if (w == 0) continue;
+        if (w < 0) { my_rej = all; continue; }
+        bool st;
+        const int32_t aw = o2x_access(o, st);
+        const int32_t* const disp = (const int32_t*)(W + O2S_DISP);
+        uint32_t m = 0u, exact = 0u;
+        for (uint32_t j = 0; j < nc; j++) {
+            const int32_t sw = ((w8 >> j) & 1u) ? 8 : 4;
+            if (disp[j] < d + w && d < disp[j] + sw) m |= (1u << j);
+            if (disp[j] == d && aw == sw) exact = 1u << j;
+        }
+        if (!m) continue;
+        if (addr || (o.flags & IR_FL_NOREG) || o.op == IR_VEX) { my_rej |= m; continue; }
+        if (exact && m == exact) { O2X_M(i) = m; O2X_K(i) = st ? O2X_ST : O2X_LD; }
+        else { O2X_M(i) = m; O2X_K(i) = O2X_ESC; }
+    }
+    const uint32_t rej = sy.or_all(my_rej);
+    if ((rej & all) == all) return false;
+
+    // ---- phase 2: V, backward ----
+    {
+        bool again = true; uint32_t iters = 0u;
+        while (again && iters < 400u) {
+            uint32_t my_ch = 0u;
+            uint32_t nv = (c_e < n) ? O2X_V(c_e) : 0u;
+            for (uint32_t i = c_e; i-- > c_s;) {
+                const uint32_t nx = P[i].nx, kd = O2X_K(i), m = O2X_M(i);
+                uint32_t out = (nx & O2_NX_STOP) ? 0u : nv;
+                const uint32_t bt = nx & O2_NX_OUT;
+                if (bt && bt != O2_NX_OUT) out |= O2X_V(bt - 1u);
+                nv = (kd == O2X_ST) ? (out & ~m) : (kd == O2X_NONE) ? out : (out | m);
+                if (nv != O2X_V(i)) { O2X_V(i) = nv; my_ch = 1u; }
+            }
+            again = sy.any(my_ch != 0u);
+            iters++;
+        }
+        if (again) return false;
+    }
+
+    // ---- phase 3: T, spread along the edges on which the slot is live, both ways ----
+    {
+        uint32_t my_t = 0u;
+        for (uint32_t i = c_s; i < c_e; i++) {
+            uint32_t t = (O2X_K(i) == O2X_ESC) ? O2X_M(i) : 0u;
+            if ((P[i].def & O2_XMM_ALL) == O2_XMM_ALL) t |= O2X_V(i);   // a call
+            O2X_T(i) = t; my_t |= t;
+        }
+        bool again = sy.any(my_t != 0u);
+        uint32_t iters = 0u;
+        while (again && iters < 800u) {
+            uint32_t my_ch = 0u;
+            const bool fwd = (iters & 1u) != 0u;
+            for (uint32_t x = c_s; x < c_e; x++) {
+                const uint32_t i = fwd ? x : (c_e - 1u - (x - c_s));
+                const uint32_t nx = P[i].nx;
+                const uint32_t s1 = (!(nx & O2_NX_STOP) && i + 1u < n) ? (i + 1u) : 0xFFFFFFFFu;
+                const uint32_t bt = nx & O2_NX_OUT;
+                const uint32_t s2 = (bt && bt != O2_NX_OUT) ? (bt - 1u) : 0xFFFFFFFFu;
+                const uint32_t l1 = (s1 != 0xFFFFFFFFu) ? O2X_V(s1) : 0u, l2 = (s2 != 0xFFFFFFFFu) ? O2X_V(s2) : 0u;
+                if ((l1 | l2) == 0u) continue;
+                const uint32_t la = O2X_V(i), sb = (O2X_K(i) == O2X_ST) ? O2X_M(i) : 0u;
+                uint32_t g = 0u;
+                if (l1) g |= O2X_T(s1) & l1;
+                if (l2) g |= O2X_T(s2) & l2;
+                uint32_t my = O2X_T(i);
+                const uint32_t need = g & la & ~sb & ~my;
+                if (need) { atomicOr(&O2X_T(i), need); my |= need; my_ch = 1u; }
+                const uint32_t out = (my & la & ~sb) | (g & sb);
+                if (out) {
+                    if (l1) { const uint32_t nd = out & l1 & ~O2X_T(s1); if (nd) { atomicOr(&O2X_T(s1), nd); my_ch = 1u; } }
+                    if (l2) { const uint32_t nd = out & l2 & ~O2X_T(s2); if (nd) { atomicOr(&O2X_T(s2), nd); my_ch = 1u; } }
+                }
+            }
+            again = sy.any(my_ch != 0u);
+            iters++;
+        }
+        if (again) return false;
+    }
+
+    // ---- phase 4: clashes ----
+    #define O2X_OR(idx, bits) do { const uint32_t b_ = (bits); if (b_ & ~W[idx]) atomicOr(&W[idx], b_); } while (0)
+    uint32_t my_has = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const uint32_t D = (P[i].def >> 17) & O2X_REGS, kd = O2X_K(i);
+        if (D == 0u && kd != O2X_ST && kd != O2X_LD) continue;
+        const uint32_t nx = P[i].nx, bt = nx & O2_NX_OUT;
+        uint32_t so = 0u;   // slots live behind this op, in register mode
+        if (!(nx & O2_NX_STOP) && i + 1u < n) so |= O2X_V(i + 1u) & ~O2X_T(i + 1u);
+        if (bt && bt != O2_NX_OUT) so |= O2X_V(bt - 1u) & ~O2X_T(bt - 1u);
+        so &= ~rej;
+        uint32_t excl = 0u;
+        const uint32_t b = O2X_M(i) & ~rej;
+        if (kd == O2X_LD && b && !(O2X_T(i) & b)) {
+            uint32_t j = 0; while (!((b >> j) & 1u)) j++;
+            my_has |= b;
+            if (ops[i].r1 < 14u) O2X_OR(O2S_CL + j, 1u << (16u + ops[i].r1));
+            excl = b;   // loading the slot into its own register keeps both
+        } else if (kd == O2X_ST && (so & b)) {
+            uint32_t j = 0; while (!((b >> j) & 1u)) j++;
+            my_has |= b;
+            const uint32_t src = (ops[i].r2 < 14u) ? (1u << ops[i].r2) : 0u;
+            const uint32_t rout = (((i + 1u < n) ? L[i + 1u] : O2_ALL) >> 17) & O2X_REGS;   // (a store neither branches nor stops)
+            O2X_OR(O2S_CL + j, (src << 16) | (rout & ~src));
+            O2X_OR(O2S_SSA + j, so & ~b);
+        }
+        if (D) {
+            uint32_t m = so & ~excl;
+            while (m) { uint32_t j = 0; while (!((m >> j) & 1u)) j++; m &= ~(1u << j); O2X_OR(O2S_CL + j, D); }
+        }
+    }
+    if (c_s == 0u && c_e > 0u) {
+        const uint32_t ein = O2X_V(0u) & ~O2X_T(0u) & ~rej;
+        uint32_t m = ein;
+        while (m) {
+            uint32_t j = 0; while (!((m >> j) & 1u)) j++; m &= ~(1u << j);
+            O2X_OR(O2S_CL + j, (L[0] >> 17) & O2X_REGS);
+            O2X_OR(O2S_SSA + j, ein & ~(1u << j));
+        }
+    }
+    #undef O2X_OR
+    const uint32_t has = sy.or_all(my_has);
+
+    // ---- phase 5: registers (lane 0) ----
+    if (lane == 0u) {
+        uint32_t* const cl = W + O2S_CL; uint32_t* const ssa = W + O2S_SSA; uint32_t* const reg = W + O2S_REG;
+        for (uint32_t u = 0; u < nc; u++) {
+            uint32_t m = ssa[u];
+            while (m) { uint32_t k = 0; while (!((m >> k) & 1u)) k++; m &= ~(1u << k); ssa[k] |= (1u << u); }
+        }
+        for (uint32_t u = 0; u < nc; u++) {
+            if (!((has >> u) & 1u)) continue;
+            uint32_t busy = cl[u] & O2X_REGS, m = ssa[u];
+            while (m) { uint32_t k = 0; while (!((m >> k) & 1u)) k++; m &= ~(1u << k); if (reg[k] != 0xFFu) busy |= 1u << reg[k]; }
+            const uint32_t avail = O2X_REGS & ~busy;
+            uint32_t pick = avail & (cl[u] >> 16);
+            if (pick) pick &= 0u - pick;
+            // (XMM8 and up first: the code generator's scratch registers are XMM0 to 7)
+            for (uint32_t c = 0; c < 14u && !pick; c++) { const uint32_t r = (c < 6u) ? 8u + c : 13u - c; pick = avail & (1u << r); }
+            if (!pick) continue;
+            uint32_t r = 0; while (!((pick >> r) & 1u)) r++;
+            reg[u] = r;
+        }
+    }
+    sy.sync();
+
+    // ---- phase 6: rewrite ----
+    uint32_t my_chg = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const uint32_t kd = O2X_K(i), b = O2X_M(i);
+        if ((kd != O2X_LD && kd != O2X_ST) || (rej & b)) continue;
+        uint32_t j = 0; while (!((b >> j) & 1u)) j++;
+        const uint8_t r = (uint8_t)W[O2S_REG + j];
+        const IrOp o = ops[i];
+        if (kd == O2X_LD) {
+            if ((O2X_T(i) & b) || r == 0xFFu) continue;
+            if (o.r1 == r) ops[i].op = IR_NOP; else ops[i] = IrOp{IR_MOVAPS_XX, o.r1, r, (uint8_t)(o.flags & 0xF9u), 0u, 0ull};
+        } else {
+            const uint32_t v = (i + 1u < n) ? O2X_V(i + 1u) : 0u, t = (i + 1u < n) ? O2X_T(i + 1u) : 0u;
+            if (v & t & b) continue;
+            if (!(v & b)) { ops[i].op = IR_NOP; my_chg = 1u; continue; }   // nobody reads this value
+            if (r == 0xFFu) continue;
+            if (o.r2 == r) ops[i].op = IR_NOP; else ops[i] = IrOp{IR_MOVAPS_XX, r, o.r2, (uint8_t)(o.flags & 0xF9u), 0u, 0ull};
+        }
+        my_chg = 1u;
+    }
+    #undef O2X_V
+    #undef O2X_T
+    #undef O2X_M
+    #undef O2X_K
+    return sy.any(my_chg != 0u);
+}

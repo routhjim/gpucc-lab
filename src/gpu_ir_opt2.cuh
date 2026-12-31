@@ -48,6 +48,7 @@
 // What the optimizer knows of the target table, one word: cmov_max_ops, and whether the core renames memory.
 #define O2_TGT_CMOV(t)    ((t) & 0xFFu)
 #define O2_TGT_MEM_RENAME 0x100u
+#define O2_TGT_XSLOT 0x200u         // not the target: o2_xslot_stage is on (both pass masks are full)
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u); }
 #define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
 #define O2B_TSEL       32u          // passes2: not a pass of this file: the target's instruction selection on the final IR
@@ -232,7 +233,12 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
             d.def = o2_x(o.r1); d.use = o2_x(o.r1) | g2; break;
         case IR_UCOMISD_XM: case IR_UCOMISS_XM:
             d.def = O2_FLAGS; d.use = o2_x(o.r1) | g2; break;
+        case IR_ADD_MR64: case IR_OR_MR64: case IR_AND_MR64: case IR_SUB_MR64: case IR_XOR_MR64:
+        case IR_ADD_MR32: case IR_OR_MR32: case IR_AND_MR32: case IR_SUB_MR32: case IR_XOR_MR32:
+            d.def = O2_FLAGS; d.use = g1 | g2; break;
         case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
+        case IR_ADD_MI64: case IR_OR_MI64: case IR_AND_MI64: case IR_SUB_MI64: case IR_XOR_MI64:
+        case IR_ADD_MI32: case IR_OR_MI32: case IR_AND_MI32: case IR_SUB_MI32: case IR_XOR_MI32:
             d.def = O2_FLAGS; d.use = g2; break;
         case IR_MOV_MI64: case IR_MOV_MI32: case IR_MOV_MI16: case IR_MOV_MI8:
             d.use = g2; break;
@@ -2964,7 +2970,7 @@ __device__ __noinline__ void o2s_lay_moves(SY& sy, IrOp* __restrict__ ops, uint3
 // taken anywhere is left alone), bit 14 = may claim callee-saved registers the function does not use
 // yet, bit 15 = honour IR_FRAME_KILL markers.
 template <class SY>
-__device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n,
+__device__ __noinline__ bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n,
                                      uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S,
                                      IrFuncMeta* fm, uint32_t passes, uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W,
                                      uint32_t batch, uint32_t passes2,
@@ -5871,6 +5877,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 }
 #include "gpu_ir_cgfix.cuh"   // cgfix: late clean-ups of pointer steps and counted loops (GPUCC_OPT2B bits 24..)
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
+#include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 
 // The branch-target marks from scratch (bit 0 = target, bit 3 = reached from behind or from more than 8
 // ops before): deleted jumps leave stale ones.
@@ -6039,6 +6046,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     //              come behind the trim: it decides from the number of saved registers whether a
     //              function that makes calls needs one more push to keep rsp aligned.
     bool slots_done = (S == nullptr) || (W == nullptr) || !(passes & 4096u);
+    bool xslots_done = (S == nullptr) || (W == nullptr) || !(tgt & O2_TGT_XSLOT);
     bool vals_again = false, vals_rerun = false, addr_done = false;
     bool mem_done = (F == nullptr) || (S == nullptr) || !(passes2 & O2B_MEM);   // step 3: o2m_stage has run
     uint32_t slot_batch = 0u;
@@ -6105,6 +6113,12 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 if (W[O2S_NC] < 32u || slot_batch >= O2S_BATCHES || n >= O2S_BATCH_MAX_N) slots_done = true;
             }
             if (chg) { vals_again = true; max_round = round + 3; continue; }
+        }
+        // Floating-point slots, once, on exact liveness: behind the general ones, in front of the stage
+        // below, which would otherwise remember the slots this one renames.
+        if (round >= 2 && slots_done && !xslots_done) {
+            xslots_done = true;
+            if (o2_xslot_stage(sy, lane, ops, n, L, P, S, c_s, c_e, W)) { vals_again = true; max_round = round + 3; continue; }
         }
         // ---- step 3 (docs/facts.md): remembered memory, once, on the code the frame-slot stage left. ----
         //      In the first round that starts with the frame slots done: its liveness is exact, and its
@@ -6222,7 +6236,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         {
             const bool more = sy.any(rem != 0u);
             const bool late = sy.any(rem_late != 0u);
-            if (round >= 2 && !more && slots_done) break;
+            if (round >= 2 && !more && slots_done && xslots_done) break;
             // What dead code removal, if-conversion and narrowing just changed (an index folded into an
             // operand, a copy gone) is input for the value pass: it runs again in the next round.
             // (once, when the frame-slot stage is through: later rounds only tidy up)
