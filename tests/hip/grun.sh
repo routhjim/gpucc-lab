@@ -88,7 +88,7 @@ elif [ $rc != 0 ]; then st=fail; fi
 if [ $st = fail ] && [ -n "$errf" ] && grep -q 'HSA_STATUS\|\[CUDA ERROR\]' "$errf"; then st=crash; fi
 # gpucc started itself again after the GPU run-time crashed while starting (docs/amd-toolchain.md):
 # the run is good, and it is counted
-if [ $st = ok ] && [ -n "$errf" ] && grep -q 'run-time crashed while it was starting' "$errf"; then st=restarted; fi
+if [ $st = ok ] && [ -n "$errf" ] && grep -q '^gpucc: the GPU run-time .*starting again, once' "$errf"; then st=restarted; fi
 wait_s=$(echo "($t0 - $t_wait) / 1000000" | bc -l); run_s=$(echo "($t1 - $t0) / 1000000" | bc -l)
 printf '%s\t%s\t%d\t%d\t%.3f\t%.3f\t%s\t%s\n' "$(date +%H:%M:%S)" $st $rc $sig "$wait_s" "$run_s" "$PWD" "$*" >> "$GPUCC_RUN_LOG/invocations.tsv"
 if [ $st != ok ] && [ $st != restarted ]; then

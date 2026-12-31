@@ -48,7 +48,7 @@ its stderr and the other processes that had the GPU open at that moment. Status 
 | status | meaning |
 |---|---|
 | `ok` | exit status 0 |
-| `restarted` | exit status 0 after gpucc started itself again because the GPU run-time crashed while starting (`docs/amd-toolchain.md`); counted separately, not a failure (the suite scripts mark it `"restarted": true`) |
+| `restarted` | exit status 0 after gpucc started itself again because the GPU run-time crashed or hung while starting (`docs/amd-toolchain.md`); counted separately, not a failure (the suite scripts mark it `"restarted": true`) |
 | `fail` | non-zero exit: gpucc refused the input or reported an error |
 | `crash` | died on a signal, or printed a GPU run-time error (`HSA_STATUS`, `[CUDA ERROR]`) |
 | `timeout` | ran into the time limit (exit 124), or was stopped by the lock library's watchdog |
@@ -97,8 +97,9 @@ produced a result, unless `--allow-retry` is given; otherwise the script's own v
   between runs.
 - Run the gate repeatedly with a log directory per run:
   `GPUCC_RUN_LOG=<dir>/run$i tests/hip/regress.sh > <dir>/gate$i.log`.
-- `GPUCC_TEST_RT_CRASH=<ms>` and `GPUCC_TEST_FAIL_ALLOC=<k>` provoke the two failures that cannot be
-  had on demand otherwise (run-time start-up crash, device allocation failure).
+- `GPUCC_TEST_RT_CRASH=<ms>`, `GPUCC_TEST_RT_HANG=1` and `GPUCC_TEST_FAIL_ALLOC=<k>` provoke the
+  failures that cannot be had on demand otherwise (run-time start-up crash and hang, device
+  allocation failure).
 
 ## gpucc's out-of-memory message
 

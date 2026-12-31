@@ -467,26 +467,36 @@ static void write_all_parallel(const WriteJob& j, bool& err) {
 // ============================================================
 // Core Compilation Driver (works identically in Cold-Start AND Daemon Mode!)
 // ============================================================
-// Start-up guard for a defect of the ROCm run-time (docs/amd-toolchain.md, "The run-time can crash
-// while it starts"): about once in several hundred processes one of the run-time's own threads
-// dies with SIGSEGV during the first call into it. Nothing has been compiled or written at that
-// point, so the process starts itself again, once, and says so on stderr. The guard is taken off as
-// soon as the run-time is up; a crash at any other time, or in the second start, is left alone.
-// GPUCC_RT_RESTART=0 turns the guard off; GPUCC_TEST_RT_CRASH=<ms> provokes the crash that many
-// milliseconds into the start, if the run-time is still starting then (for the test).
+// Start-up guard for a defect of the ROCm run-time (docs/amd-toolchain.md, "The run-time can fail
+// while it starts"): about once in several hundred processes the run-time's event thread goes wrong
+// during the first call into it. The process then dies with SIGSEGV, or dies in abort() on an
+// exception thrown in that thread, or the thread spins for ever and the first GPU operation never
+// returns. Nothing has been compiled or written at that point, so the process starts itself again,
+// once, and says so on stderr. The guard covers the start of the run-time and one small GPU
+// operation that needs the event thread (the canary in run_compile); after that a crash or a hang
+// is left alone, and so is everything in the second start.
+//   GPUCC_RT_RESTART=0         guard off
+//   GPUCC_RT_START_MAX_S=<s>   how long the start may take before it counts as hung (default 10)
+//   GPUCC_TEST_RT_CRASH=<ms>   test: SIGSEGV in another thread that many ms into the start
+//   GPUCC_TEST_RT_HANG=1       test: the start never finishes
 static char** g_rt_argv = nullptr;
 static char** g_rt_envp = nullptr;
-static volatile sig_atomic_t g_rt_starting = 0;
-static struct sigaction g_rt_old_segv;
+static std::atomic<int> g_rt_starting{0};
+static std::atomic<int> g_rt_canary_ok{0};       // set when the canary has returned: the time limit ends there
+static struct sigaction g_rt_old_segv, g_rt_old_abrt;
+static void gpucc_rt_restart(const char* msg, size_t len) {
+    if (write(2, msg, len)) {}
+    alarm(0);                                    // a watchdog set for this start must not hit the next one early
+    execve("/proc/self/exe", g_rt_argv, g_rt_envp);
+}
 static void gpucc_rt_start_crash(int sig) {
-    if (g_rt_starting) {
-        g_rt_starting = 0;
+    if (g_rt_starting.exchange(0)) {
         static const char msg[] = "gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once\n";
-        if (write(2, msg, sizeof msg - 1)) {}
-        alarm(0);                                // a watchdog set for this start must not hit the next one early
-        execve("/proc/self/exe", g_rt_argv, g_rt_envp);
+        gpucc_rt_restart(msg, sizeof msg - 1);
     }
-    sigaction(sig, &g_rt_old_segv, nullptr);     // back to what it was: the fault repeats and ends the process as usual
+    // back to what it was: the fault repeats (or abort() raises again) and ends the process as usual
+    sigaction(SIGSEGV, &g_rt_old_segv, nullptr);
+    sigaction(SIGABRT, &g_rt_old_abrt, nullptr);
 }
 static void gpucc_rt_start_guard() {
     const char* e = getenv("GPUCC_RT_RESTART");
@@ -497,17 +507,32 @@ static void gpucc_rt_start_guard() {
     static char marker[] = "GPUCC_RT_RESTART=0";
     envp.clear();
     for (size_t i = 0; i < n; i++)
-        if (strncmp(environ[i], "GPUCC_RT_RESTART=", 17) != 0 && strncmp(environ[i], "GPUCC_TEST_RT_CRASH=", 20) != 0) envp.push_back(environ[i]);
+        if (strncmp(environ[i], "GPUCC_RT_RESTART=", 17) != 0 && strncmp(environ[i], "GPUCC_TEST_RT_", 14) != 0) envp.push_back(environ[i]);
     envp.push_back(marker);
     envp.push_back(nullptr);
     g_rt_envp = envp.data();
     struct sigaction sa{};
     sa.sa_handler = gpucc_rt_start_crash;
     sigemptyset(&sa.sa_mask);
-    if (sigaction(SIGSEGV, &sa, &g_rt_old_segv) == 0) g_rt_starting = 1;
+    if (sigaction(SIGSEGV, &sa, &g_rt_old_segv) != 0) return;
+    if (sigaction(SIGABRT, &sa, &g_rt_old_abrt) != 0) { sigaction(SIGSEGV, &g_rt_old_segv, nullptr); return; }
+    g_rt_starting = 1;
+    const char* m = getenv("GPUCC_RT_START_MAX_S");
+    long max_ms = (m ? atol(m) : 10) * 1000;
+    if (max_ms <= 0) return;
+    std::thread([max_ms]() {                     // the hang: no answer within the limit
+        for (long t = 0; t < max_ms && g_rt_starting.load() && !g_rt_canary_ok.load(); t += 20) usleep(20000);
+        if (!g_rt_canary_ok.load() && g_rt_starting.exchange(0)) {
+            static const char msg[] = "gpucc: the GPU run-time did not come up in time (ROCm defect, see docs/amd-toolchain.md); starting again, once\n";
+            gpucc_rt_restart(msg, sizeof msg - 1);
+        }
+    }).detach();
 }
 static void gpucc_rt_start_done() {
-    if (g_rt_starting) { g_rt_starting = 0; sigaction(SIGSEGV, &g_rt_old_segv, nullptr); }
+    if (g_rt_starting.exchange(0)) {
+        sigaction(SIGSEGV, &g_rt_old_segv, nullptr);
+        sigaction(SIGABRT, &g_rt_old_abrt, nullptr);
+    }
 }
 
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
@@ -538,12 +563,24 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         cuda_init_thr = std::thread([]() {
             if (const char* tc = getenv("GPUCC_TEST_RT_CRASH")) {    // SIGSEGV in another thread, <value> ms into the start
                 const int ms = atoi(tc);
-                std::thread([ms]() { usleep((useconds_t)ms * 1000u); if (g_rt_starting || getenv("GPUCC_RT_RESTART")) raise(SIGSEGV); }).detach();
+                std::thread([ms]() { usleep((useconds_t)ms * 1000u); if (g_rt_starting.load() || getenv("GPUCC_RT_RESTART")) raise(SIGSEGV); }).detach();
             }
+            if (getenv("GPUCC_TEST_RT_HANG")) for (;;) pause();
             cudaFree(0);
             gpucc_warp_dbg_init();
             CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
             (void)gpu_dev_info();
+            if (g_rt_starting.load()) {
+                // the canary: one small GPU operation whose completion the run-time's event thread
+                // has to deliver; if that thread is stuck, this is where it shows
+                void* canary = nullptr;
+                if (cudaMalloc(&canary, 256) == cudaSuccess) {
+                    (void)cudaMemset(canary, 0, 256);
+                    (void)cudaDeviceSynchronize();
+                    (void)cudaFree(canary);
+                }
+            }
+            g_rt_canary_ok = 1;
             if (!getenv("GPUCC_NO_PRELOAD")) gpu_frontend_preload();
             gpucc_rt_start_done();
         });

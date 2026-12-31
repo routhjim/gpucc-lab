@@ -109,35 +109,59 @@ build-hip/gpucc -c <SQLite flags of tests/hip/regress.sh> sqlite3.c -o bad.o
 and compare `.text` with the same tree built by plain `./build-hip.sh`. Without `EXEC_JOIN_CHECK=0`
 the first build stops at `arch_d.OPT` and prints where the write is.
 
-## The run-time can crash while it starts
+## The run-time can fail while it starts
 
-About once in several hundred gpucc processes (more often on a loaded machine) the process died
-with SIGSEGV a few tenths of a second after it started, with nothing on stderr and no object
-written. This was the "sporadic abort" seen all through the port: test scripts recorded it as a
-failed check or as "passed after a retry".
+About once in several hundred gpucc processes (more often on a loaded machine) a process failed in
+its first few tenths of a second, in one of three ways, with no object written:
 
-The crash is not in gpucc. The core files (`coredumpctl info <pid>`; systemd keeps them) show it in
-one of the run-time's own threads, `rocr::core::Runtime::AsyncEventsLoop` in
-`libhsa-runtime64.so.1`, while the thread that called into HIP first is still inside
-`hsa_init` -> `Runtime::Load` (24 of 27 core files of one day; in the other three it had just
-returned). The faulting instruction reads an element of a `std::vector` through a pointer to its
-storage that the loop loaded earlier, while the loop bound is read again from the vector on every
-pass: the vector was reallocated by another thread in between. It is a data race inside the
-run-time's start-up (ROCm 7.10), independent of what the program does afterwards, of GPU memory and
-of the GPU stack size.
+1. it died with SIGSEGV and nothing on stderr;
+2. it died with SIGABRT after `terminate called after throwing an instance of
+   'rocr::AMD::hsa_exception'`;
+3. it hung: no output, two threads busy, until something killed it.
+
+These were the "sporadic abort", the "compile that produced no object" and the "compile hang" seen
+all through the port; test scripts recorded them as failed checks or as "passed after a retry".
+
+None of the three is in gpucc. The core files (`coredumpctl info <pid>`; systemd keeps them, and
+the test scripts now make a hung process dump core) put all three in the same thread of the
+run-time, `rocr::core::Runtime::AsyncEventsLoop` in `libhsa-runtime64.so.1` (ROCm 7.10), which
+delivers completions of GPU work, at the time when the thread that called into HIP first is still
+inside `hsa_init` -> `Runtime::Load` and registers the first event handlers
+(`BindErrorHandlers` -> `SetAsyncSignalHandler`):
+
+- SIGSEGV (27 core files in one day, 24 of them with the first caller still in `hsa_init`): the
+  loop reads an element of a `std::vector` through a pointer to its storage that it loaded
+  earlier, while the bound is read from the vector again on every pass; the other thread has
+  reallocated the vector in between.
+- SIGABRT: the same loop throws `hsa_exception` while the other thread is in
+  `AsyncEventsPool::alloc`; nothing catches it.
+- Hang: the event thread sits in a two-instruction loop (`cmp; ja; test; je` back to the `cmp`, at
+  `AsyncEventsLoop+0x3f0`) that compares the vector's size with an index, both loaded before the
+  loop. It can only leave when the size was already larger on entry; entered while the vector is
+  still empty it never ends. The thread that waits for the first GPU operation
+  (`pp_ensure_vfs_pass0`, a `memset` on the device) then waits for ever.
+
+So it is one data race between the start of the event thread and the registration of the first
+handlers, independent of what the program does afterwards, of GPU memory and of the GPU stack size.
 
 What gpucc does about it (`gpucc_rt_start_guard` in `src/main.cu`): while the run-time starts, a
-SIGSEGV makes the process start itself again, once (`execve` of its own executable with the same
-arguments), with a line on stderr:
+SIGSEGV or SIGABRT, or a start that takes longer than `GPUCC_RT_START_MAX_S` (default 10 s; it
+normally takes 0.15 s), makes the process start itself again, once (`execve` of its own executable
+with the same arguments), with a line on stderr:
 
     gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once
+    gpucc: the GPU run-time did not come up in time (ROCm defect, see docs/amd-toolchain.md); starting again, once
 
-Nothing has been compiled or written at that point. The guard is removed as soon as the run-time is
-up, so a crash at any other time, or in the second start, ends the process as before.
-`GPUCC_RT_RESTART=0` turns the guard off. `GPUCC_TEST_RT_CRASH=<ms>` provokes a SIGSEGV in another
-thread that many milliseconds into the start; the gate uses it. The test scripts count such runs
-separately (status `restarted`, `docs/testing-amd.md`). The daemon is not covered: it starts the
-run-time once and stays up.
+The start includes a canary: one 256-byte `memset` on the device and a synchronise, which only
+return when the event thread works (no measurable cost: 0.194 s against 0.192 s per compile of a
+small file, mean of 12). Nothing has been compiled or written at that point. The guard is removed
+when the canary has returned, so a crash or hang at any other time, or in the second start, is
+left alone. `GPUCC_RT_RESTART=0` turns the guard off. `GPUCC_TEST_RT_CRASH=<ms>` (SIGSEGV in
+another thread that many milliseconds into the start) and `GPUCC_TEST_RT_HANG=1` (the start never
+finishes) provoke the two paths; the gate uses both. The test scripts count such runs separately
+(status `restarted`, `docs/testing-amd.md`). Not covered: the daemon (it starts the run-time once
+and stays up; a start-up failure there is visible at once), and a failure of the event thread
+after the canary, which has not been seen.
 
 ## A full temporary directory kills gpucc inside the run-time
 

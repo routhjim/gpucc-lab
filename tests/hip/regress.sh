@@ -203,9 +203,11 @@ tests/hip/vector/run.sh $G > $W/vector.log 2>&1 && ok "vectorize: $(grep -c '^ok
 GPUCC_RUN_LOG= GPUCC_TEST_FAIL_ALLOC=7 $R 60 $G -c tests/hip/leaf.c -o $W/oom.o >$W/oom.log 2>&1; rc=$?
 [ $rc != 0 ] && [ $rc != 124 ] && grep -q "GPU out of memory: the failed request was for [0-9]* bytes" $W/oom.log && grep -q "MB free of" $W/oom.log && ok "out-of-memory report" || bad "out-of-memory report"
 # The start-up guard: a crash of the GPU run-time while it starts (provoked by the test switch, 20 ms
-# into the start) makes gpucc start again once, and the compile succeeds.
+# into the start), or a start that never finishes, makes gpucc start again once, and the compile succeeds.
 rm -f $W/rt.o; GPUCC_TEST_RT_CRASH=20 $R 60 $G -c tests/hip/leaf.c -o $W/rt.o >$W/rt.log 2>&1; rc=$?
 [ $rc = 0 ] && [ -s $W/rt.o ] && grep -q "starting again, once" $W/rt.log && ok "run-time start-up crash: restarted" || bad "run-time start-up crash: restarted"
+rm -f $W/rt.o; GPUCC_TEST_RT_HANG=1 GPUCC_RT_START_MAX_S=2 $R 60 $G -c tests/hip/leaf.c -o $W/rt.o >$W/rt.log 2>&1; rc=$?
+[ $rc = 0 ] && [ -s $W/rt.o ] && grep -q "did not come up in time.*starting again, once" $W/rt.log && ok "run-time start-up hang: restarted" || bad "run-time start-up hang: restarted"
 # What the gpucc processes of this run did, whatever the checks say.
 summary=$(awk -F'\t' '{ n++; c[$2]++; if ($5 > mw) mw = $5; w += $5 } END { printf "%d runs: %d ok, %d ok after restarting on a run-time start-up crash, %d non-zero exit, %d crashed, %d timed out, %d gave up waiting for the GPU lock; lock wait %.0f s in total, longest %.1f s", n, c["ok"], c["restarted"], c["fail"], c["crash"], c["timeout"], c["lock-timeout"], w, mw }' $GPUCC_RUN_LOG/invocations.tsv)
 echo "gpucc: $summary"

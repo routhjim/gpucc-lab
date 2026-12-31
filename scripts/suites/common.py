@@ -225,7 +225,7 @@ def gpu_run(cmd, cwd=None, timeout=COMPILE_TIMEOUT, what="gpucc", expect=None, e
         _tls.seq = getattr(_tls, "seq", 0) + 1
     rec["id"] = "%d.%d.%d" % (os.getpid(), threading.get_ident() % 100000, _tls.seq)
     # gpucc starts itself again, once, when the GPU run-time crashes while starting (docs/amd-toolchain.md)
-    rec["restarted"] = "run-time crashed while it was starting" in text
+    rec["restarted"] = "gpucc: the GPU run-time" in text and "starting again, once" in text
     _append("invocations.jsonl", rec)
     rec["out"] = text
     _tls.last = rec
