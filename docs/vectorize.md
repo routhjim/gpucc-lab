@@ -226,10 +226,10 @@ Unsigned 32-bit comparisons use `vpminud`/`vpmaxud` + `vpcmpeqd`. Conditions sel
 whose header matched): steps other than 1, counting down, `!=` conditions, `while`/`do`; `short` or
 `char` counters; a bound that calls a function or reads memory (`p->n`, `a[0]`); calls, `break`,
 `return`, `goto`, nested blocks or loops in the body; stores under a condition; a counter used as a
-value (`a[i] = i`); indirect subscripts (`a[b[i]]`, histograms), non-unit strides (`a[2 * i]`,
-`a[i][j]` in a loop over `i`), `a[n - 1 - i]`; struct members and pointer dereferences (`p[i].x`,
+value (`a[i] = i`); indirect subscripts (`a[b[i]]`, histograms); a store to elements that are not
+consecutive (loads are fine, see "Linear subscripts"); struct members and pointer dereferences (`p[i].x`,
 `*p++`); any accumulator update that is not one of the forms above (`h = (h ^ x) * k`,
-`m = a[i] > m ? a[i] : m`, the position of a maximum, 64-bit minimum/maximum), accumulators
+the position of a maximum, 64-bit minimum/maximum), accumulators
 reached through `*p` or `p->m`, minimum/maximum or conditional updates of an accumulator in
 memory; integer division and remainder, `!`,
 comparison results used as numbers; 64-bit multiplies other than 32 x 32, arithmetic right shift
@@ -269,6 +269,27 @@ loop and stores it once afterwards:
 - Not promoted: a conditional assignment (the store must not be made unconditional), an element
   that is also read as a plain value elsewhere in the same loop in another spelling (the run-time
   test then refuses, since the two overlap).
+
+## Linear subscripts, carried elements, conditional maximum (2026-12-31)
+
+- **Linear subscripts.** A load whose subscript is linear in the counter in any way (`A[k][j]` over `k`,
+  `a[i * w + j]` over `i`, `y[k - i - 1]`) may stand in a vector loop. The distance between two steps is
+  measured at run time and the lanes are filled one element at a time. Only signed subscripts (unsigned
+  arithmetic may wrap), elements of 4 or 8 bytes, and at least two operations per such reference;
+  otherwise the loop stays scalar. Stores must be consecutive. The overlap test uses the lowest and
+  the highest byte, whichever way the reference runs.
+- **Carried elements.** In `p[i][j] = f(p[i][j - 1], ..)` each step reads what the one before stored.
+  The scalar loop keeps the value in a variable: read once in front of the loop, updated at the end of
+  the body. The store stays. Needs one store to that spelling, a read in every step (not only under a
+  condition) and, at run time, no other store that touches the elements read. The value kept has the
+  element's type, so a `short` is cut as in memory. Report: `N stored element(s) carried to the next step`.
+- **Counting down.** `for (j = n - 2; j >= 1; j--)` with a signed counter: carried and promoted
+  elements in a scalar loop, and the inner loop of an exchanged nest. No vector loop.
+- **Conditional maximum.** `x = x >= e ? x : e`, any of `< > <= >=` and either way round, with `x` a
+  local or an invariant element (nussinov), is a maximum or minimum reduction. 32-bit integers;
+  floating point only with `-fvectorize-fp-reassoc`.
+
+Tests: `columns.c`, `carry.c`.
 
 ## Loop nests: exchanging two loops
 
@@ -324,7 +345,7 @@ as written. Both counters end with the values the original leaves (both loops ra
 
 Not exchanged (each has a look-alike in `nearmiss.c`): a stored element selected by both counters in
 one subscript, or by neither (`x[0] += A[k][j]`: that is a reduction whose order would
-change); triangular nests (`k < j`); scalar accumulators (`s += A[k][j]`); nests reading or
+change); triangular nests (`k < j`); a scalar that is read before the instance sets it; nests reading or
 writing the same array in two spellings whose ranges overlap, such as `lu` and `cholesky`
 (the run-time test refuses, the bounding ranges are too coarse to do better); nests with
 three levels to permute.
@@ -342,6 +363,14 @@ three levels to permute.
 - **Stores selected by both counters** (`A[i][j] -= ...`), each counter in a subscript of its own:
   different `j` are still different elements. Flattened `a[i * w + j]` is not accepted.
 
+- **Private scalars as rows** (symm, deriche): `s = 0; for (k) s += a[k] * b[k][j]; c[j] = s;`. A scalar
+  that every instance sets before reading it belongs to that instance alone. After the exchange it is
+  a row with one element per instance. The outer loop runs in strips of 256, so the row is a small array
+  on the stack; the last instance's value is written back. Refused when the scalar is `volatile`, has
+  its address taken, or appears in a subscript or a bound.
+- **Flat matrices**: subscripts may mix the counters linearly (`b[k * w + j]`). A factor may be negative,
+  so the ranges of the overlap test then cover all four corners of the nest. An assigned element must
+  still have the outer counter as a plain term.
 - **An exchange is taken back** when its new inner loop did not become a vector loop (syrk and syr2k
   without `-fvectorize-fp-reassoc`): the scalar sum waits for its own last addition each step.
   syrk 1.58 s exchanged, 0.39 s as written.
@@ -707,8 +736,8 @@ compiler's) and belongs in the gate.
 5. **More forms**, roughly by how often they were the reason in `-fvectorize-report` on the suites:
    counter as a value (`a[i] = i`), `unsigned`/`long` to floating point and back, bounds with
    member access (`p->n`), struct-of-arrays access with a constant stride (nbody's `b[j].x`), 8- and
-   16-bit lanes for byte loops (32 elements per vector instead of 8), `min`/`max` reductions
-   written with `?:`, enum constants as bounds.
+   16-bit lanes for byte loops (32 elements per vector instead of 8), enum constants as bounds, an
+   integer temporary used as a subscript (`k = i + n * j`, srad), rows through `float**` (kmeans).
 6. **The guard's cost for short loops**: the pointer and index temporaries enlarge the frame of the
    whole function. Outlining the vector part into its own function would keep the original
    function's frame as it was.
@@ -728,6 +757,8 @@ compiler's) and belongs in the gate.
 | `forms.c` | 179 vector loops, 5 scalar loops with promoted elements, 8 exchanged nests: every form x element type; trip counts 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 1000; three alignments; destination ahead of, behind and exactly on a source; invariant elements inside and at the end of the destination; counters of four types, non-zero starts, `<=`, the counter's value after the loop; unsigned wrap and values at the `int` limits. Hash of all results and of the bytes around every destination: equal to gcc's, with the vectoriser off, on, and with 1, 2, 4 vectors per pass. Promoted elements, memory scalars and exchanged nests are each called with the assigned element apart from, inside, at the first and last element of, and just past the other ranges; `sqrt` with and without negative arguments (`errno`); constant trip counts 2 to 64 with overlapping arguments; old-style definitions |
 | `builtin.c` (second half) | `VI_ISREG`: parameters, globals, statics, arrays, structs, `&x` behind and in front, `(char*)&y`, binary `&`, a shadowing block, an argument of an inlined call, an old-style definition |
 | `nearmiss.c` | 85 functions whose loops and nests must not be vectorised, promoted or exchanged (the report is checked) and 16 that are but whose guard must refuse at run time (a dependence at distance 20, overlapping arguments, short trip counts, an unsigned counter near 2^32); output equal to gcc's |
+| `columns.c` | linear subscripts, private scalars as rows, downward inner loops, conditional maximum, and look-alikes: 1596 results equal to gcc's, including overlapping arrays and trip counts around the strip of 256; the report is checked by function name |
+| `carry.c` | carried elements and look-alikes: 710 results equal to gcc's, with other stores in front of, on and behind the carried elements |
 | `fpred.c` | floating-point reductions: untouched without the switch, within tolerance with it |
 | `copy.c` | `GPUCC_VECTOR_COPY=1`: constant-size `memcpy`/`memmove` of 16..64 bytes, overlapping `memmove`, sizes that must be left alone; nothing without the variable |
 | `tests/hip/loops.c` | the twelve kernels with `-fvectorize`: checksums equal to gcc's |

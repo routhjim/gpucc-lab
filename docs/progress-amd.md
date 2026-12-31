@@ -271,3 +271,34 @@ Time over gcc -O3, candidate only: xz 1.31, x264 2.02, Olden 1.62 (10 programs),
 Compile time of sqlite3.c, wall, median of 7: start 0.48 s, now 0.51 s; gcc -O3 18.5 s (median of 3).
 
 A copied compiler binary needs the repository's `include/` directory next to its own directory; without it xz, x264 and Rodinia do not build.
+
+### 2026-12-31: loops where gcc -O3 was still ahead (branch vec3)
+
+| cause | programs | fix |
+|---|---|---|
+| floating-point locals stayed in the stack frame, so a sum went through memory in every step | atax, mvt, gemver, cholesky, deriche, bicg, nbody | `o2_xslot_stage` (src/gpu_ir_xslot.cuh): up to 32 frame slots to XMM0..13, per live range; `GPUCC_XSLOT=0` turns it off |
+| no vector loop or promoted element next to a column, flat or reversed reference | lu, ludcmp, syrk, syr2k, durbin | linear subscripts |
+| a scalar sum inside a nest that walks a column | symm, deriche | private scalars as rows |
+| a stored value reloaded in the next step | seidel-2d, adi | carried elements |
+| maximum written with `?:` | nussinov | conditional maximum |
+| load, add, store as three operations | histogram | `op [m],x` in the combiner |
+
+Kernel seconds (minimum; busy machine, taken while the changes were being made, not all on the final tree):
+
+| program | gcc -O3 | before | after | before / gcc | after / gcc |
+|---|---:|---:|---:|---:|---:|
+| atax | 0.00325 | 0.00943 | 0.00299 | 2.90 | 0.92 |
+| mvt | 0.00598 | 0.01035 | 0.00359 | 1.73 | 0.60 |
+| gemver | 0.00782 | 0.01153 | 0.00495 | 1.47 | 0.63 |
+| cholesky | 0.00512 | 0.02099 | 0.00516 | 4.10 | 1.01 |
+| lu | 0.01035 | 0.02113 | 0.00682 | 2.04 | 0.66 |
+| syrk | 0.29966 | 0.39893 | 0.30097 | 1.33 | 1.00 |
+| symm | 0.51974 | 0.66558 | 0.12992 | 1.28 | 0.25 |
+| durbin | 0.00163 | 0.00511 | 0.00191 | 3.14 | 1.17 |
+| nussinov | 0.01147 | 0.01765 | 0.00533 | 1.54 | 0.46 |
+| deriche | 0.11187 | 0.22077 | 0.11283 | 1.97 | 1.01 |
+| adi | 0.05200 | 0.06405 | 0.04747 | 1.23 | 0.91 |
+| seidel-2d | 0.09063 | 0.11889 | 0.09538 | 1.31 | 1.05 |
+
+Still behind: Rodinia (kmeans: rows through `float**` and a call per point; particlefilter: `findIndex` is not
+inlined; srad_v1: integer temporaries as subscripts; heartwall: everything is a struct member) and nbody (struct fields).
