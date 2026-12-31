@@ -396,6 +396,8 @@ m=$(tests/hip/llmflags.sh $G $W/llm 2>&1) && ok "llm flags" || bad "llm flags: $
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 # Same input, same code on large inputs too: sqlite3.c, zstd_compress.c and lvm.c, five compiles each.
 tests/hip/determinism.sh $G 5 > $W/determinism.log 2>&1 && ok "determinism: $(grep -c '^ok' $W/determinism.log) large files, one .text each in 5 compiles" || { bad determinism; grep -A6 FAIL $W/determinism.log; }
+# One batch, one code, whatever the GPU memory held before.
+tests/hip/batch/run.sh $G > $W/batch.log 2>&1 && ok "batch: $(sed 's/^ok *//' $W/batch.log)" || { bad batch; grep FAIL $W/batch.log; }
 # The device code of this build has no vector write in front of a lane re-enable (docs/amd-toolchain.md).
 tests/hip/execjoin/run.sh $G > $W/execjoin.log 2>&1 && ok "exec-join: $(grep -c '^ok' $W/execjoin.log) checks" || { bad exec-join; grep FAIL $W/execjoin.log; }
 # The HSA runtime's event threads start after its initialisation, whatever the scheduler does (docs/amd-toolchain.md).

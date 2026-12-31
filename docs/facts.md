@@ -65,7 +65,7 @@ bytes, and the frame-slot, address-slot and remembered-memory stages leave those
 volatile gets no marker, and a load whose value nobody uses, `(void)x;`, is still removed.)
 
 The type system drops the qualifier, so volatility is tracked by names and places (`k_fx_vol` in
-`src/arch_d.cu`, one thread per token, three launches per token stream):
+`src/arch_d.cu`, one thread per token, repeated until a round adds no name):
 
 - a `volatile` keyword, an `__auto_type`, a volatile type name used as a type, or a `typeof` whose
   operand names something volatile is a *place*. Each place marks its block of 8 tokens. A function
@@ -75,15 +75,21 @@ The type system drops the qualifier, so volatility is tracked by names and place
 - a place at file scope makes the identifiers of its declaration volatile: as variables and
   functions, as members, and as type names if the declaration is a typedef. A place inside a struct
   body makes the names up to the `;` volatile members; one in a block of a function does not (its mark covers the
-  function, and `volatile unsigned char *p` in one helper used to make every member `p` volatile). These names go into a Bloom filter
-  (65,536 bits, two per name and kind).
+  function, and `volatile unsigned char *p` in one helper used to make every member `p` volatile). Only declared
+  names count: not the type names and tags of the declaration, nor what stands in its parameter lists, `typeof`,
+  attributes, brackets or initialisers. These names go into a Bloom filter (65,536 bits, two per name and kind).
+- a volatile type name and a `typeof` depend on names found before, so the pass runs in rounds. A round reads the filter
+  as the round before left it, never the one it is filling. Until 2026-12-31 it read the latter: how far a chain of
+  typedefs got was a matter of timing, and one binary gave different code for the same command
+  (docs/progress-amd.md).
 - while a statement is compiled, looking up a volatile variable or member name ends the
   classification for the rest of that statement (`fx_plain`): every access emitted after it has
   class 0. Statements inside a statement expression do not start afresh, and after an inlined body
   the caller's statement goes on in the state it was in.
 
 The rule is by name, not by object: a member `trap` declared volatile in one struct makes every
-member of that name volatile, in every file of the invocation. That is the price of not having the
+member of that name volatile, in every file of the same wave (`--batch-size`), so a file's code can depend on which files
+it is compiled with. That is the price of not having the
 qualifier in the types; it errs on the safe side.
 
 What this does not catch: an object that is volatile only through a pointer whose volatility was

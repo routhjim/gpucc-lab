@@ -297,12 +297,14 @@ __host__ __device__ __forceinline__ bool irf_may_alias(uint32_t fa, uint32_t fb,
 //                                was: as a variable or function (FXV_VAR), as a member (FXV_MEMBER) or
 //                                as a type name (FXV_TYPE). The kind is mixed into the hash.
 //   word  FXV_COUNT              number of places found
+//   word  FXV_CHANGED            the round added something to the filter
 //   from  FXV_MAPS               one bit per 8 tokens of the wave's token stream, then of the PCH's:
 //                                code compiled from this block may contain a volatile access that no
 //                                name gives away (the keyword in a body or a parameter list, a
 //                                volatile type name used there, __auto_type)
 #define FXV_BLOOM_WORDS 2048u
 #define FXV_COUNT       2048u
+#define FXV_CHANGED     2049u
 #define FXV_MAPS        2050u
 #define FXV_BLK_SHIFT   3u                                    // tokens per map bit: 2^3
 #define FXV_MAP_WORDS(ntok) (((ntok) >> (FXV_BLK_SHIFT + 5u)) + 1u)

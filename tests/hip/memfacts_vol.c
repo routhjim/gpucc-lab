@@ -58,3 +58,26 @@ int w8_eq(struct R *r) { return r->b == 7; }
 void w32_put(volatile int *p) { *p = 0; }
 // constants through a stepped volatile pointer: every store stays, in order
 void o4_steps(volatile int *p) { *p++ = 1; *p++ = 0; *p++ = 7; *p++ = 1; }
+// Which names a declaration with a volatile type declares (docs/facts.md): all its declarators ...
+typedef vint2 vint3; typedef vint3 vint4; typedef vint4 vint5; typedef vint5 vint6;
+typedef volatile struct { int vs_a; } vstruct;
+extern volatile int vd1, vd2[4], (vd3), __attribute__((aligned(8))) vd4;
+extern volatile __typeof__(int) vd5;
+extern __typeof__(vd5) vd6;
+struct F { int (*cb)(volatile int *reg, struct V *dev_f, int plain_f); int *volatile *(*get)(int nr_f); int *(*volatile fp)(int); vint6 last_f; };
+int v2_chain(vint6 *p) { return *p + *p; }
+int v2_vstruct(vstruct *p) { return p->vs_a + p->vs_a; }
+int v2_last(struct F *f) { return f->last_f + f->last_f; }
+int v2_fp(struct F *f) { return (f->fp != 0) + (f->fp != 0); }
+extern int spacer4(int, int, int, int);
+// ... and nothing else: not the type names and tags in it, its parameters, or what an initialiser uses
+typedef int plain_t;
+struct G { plain_t dev_f, plain_f, nr_f, init_g, G2; };
+extern volatile plain_t vd7; extern volatile struct G vd8;
+extern vint6 *vfun(struct G *dev_f, plain_t plain_f, int nr_f);
+extern int spacer5(int, int, int, int);
+int p1_params(struct G *q) { return q->dev_f + q->dev_f; }
+int p1_params2(struct G *q) { return q->plain_f + q->plain_f; }
+int p1_params3(struct G *q) { return q->nr_f + q->nr_f; }
+int p1_type(plain_t *q) { __typeof__(*(plain_t *)q) *p = q; return *p + *p; }
+int p1_tag(struct G *q) { struct G *p = q; return p->init_g + p->init_g; }

@@ -943,15 +943,50 @@ __global__ void k_clear_sym_hash_ro(TuEnv* __restrict__ d_envs, uint32_t num_tus
 // parameter list outside all braces it marks the block of the function body that follows, if one
 // does. Inside the braces of a struct body the names up to the `;` become volatile members; inside those
 // of a function body the mark already says everything.
-// The host runs mode 1 twice (typedefs of typedefs).
+// Typedefs of typedefs: the host repeats mode 1 until a round adds no name. A round asks the set as the
+// round before left it (d_prev), never the one that its own threads are filling: when it did that, how far a
+// chain got in one launch was a matter of timing, and the same compile gave different code.
 // ============================================================
 __device__ __forceinline__ void fxv_set(uint32_t* b, uint64_t h, uint32_t kind) {
     const uint64_t m = fxv_mix(h, kind);
     const uint32_t b1 = (uint32_t)(m >> 48), b2 = (uint32_t)(m >> 28) & 0xFFFFu;
-    atomicOr(b + (b1 >> 5), 1u << (b1 & 31u));
-    atomicOr(b + (b2 >> 5), 1u << (b2 & 31u));
+    const uint32_t m1 = 1u << (b1 & 31u), m2 = 1u << (b2 & 31u);
+    // (most names come up thousands of times: look before the atomic. A stale 0 only costs the atomic.)
+    if ((b[b1 >> 5] & m1) == 0u && (atomicOr(b + (b1 >> 5), m1) & m1) == 0u) b[FXV_CHANGED] = 1u;
+    if ((b[b2 >> 5] & m2) == 0u && (atomicOr(b + (b2 >> 5), m2) & m2) == 0u) b[FXV_CHANGED] = 1u;
 }
-__global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d_fxv, uint32_t* __restrict__ d_map, uint32_t mode) {
+// Which identifiers behind a place does its declaration declare? Not the type names and tags in it, nor what
+// stands in a parameter list, a typeof, an attribute, brackets or an initialiser. (Taking those too made
+// the set feed itself: `bool`, `u32` and `device` became volatile, then every typeof that has one of them.)
+// The identifier at q: false for a tag and for a type name (a declarator, or more of the type, follows it).
+__device__ __forceinline__ bool fxv_declared(const TokenStreamSoA& ts, uint32_t n, uint32_t q) {
+    const uint8_t b = q ? ts.d_kind[q - 1u] : (uint8_t)TK_EOF, a = q + 1u < n ? ts.d_kind[q + 1u] : (uint8_t)TK_EOF;
+    if (b == TK_STRUCT || b == TK_UNION || b == TK_ENUM) return false;
+    if (a == TK_IDENT || a == TK_STAR || a == TK_CONST || a == TK_VOLATILE || a == TK_RESTRICT) return false;
+    return !(a == TK_LPAREN && q + 2u < n && ts.d_kind[q + 2u] == TK_STAR);
+}
+// The `(` at q: true if nothing inside it is a declared name. `T (x)` could be one, so a lone identifier counts.
+__device__ __forceinline__ bool fxv_no_names(const TokenStreamSoA& ts, uint32_t n, uint32_t q) {
+    const uint8_t b = q ? ts.d_kind[q - 1u] : (uint8_t)TK_EOF;
+    if (b == TK_TYPEOF || b == TK_ATTRIBUTE || b == TK_ALIGNAS || b == TK_ASM) return true;
+    if ((b != TK_IDENT && b != TK_RPAREN) || q + 2u >= n) return false;
+    const uint8_t a = ts.d_kind[q + 1u];
+    return a != TK_STAR && a != TK_LPAREN && !(a == TK_IDENT && (ts.d_kind[q + 2u] == TK_RPAREN || ts.d_kind[q + 2u] == TK_LPAREN || ts.d_kind[q + 2u] == TK_LBRACK));
+}
+// The last token of the group that opens at q, or of the initialiser whose `=` is at q.
+__device__ __forceinline__ uint32_t fxv_skip(const TokenStreamSoA& ts, uint32_t n, uint32_t q) {
+    int d = ts.d_kind[q] == TK_ASSIGN ? 0 : 1;
+    for (const bool init = d == 0; ++q < n;) {
+        const uint8_t k = ts.d_kind[q];
+        if (k == TK_EOF) return q - 1u;
+        if (init && d == 0 && (k == TK_COMMA || k == TK_SEMI)) return q - 1u;
+        if (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE) d++;
+        else if ((k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE) && --d <= 0 && !init) return q;
+    }
+    return n;
+}
+__global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d_fxv, uint32_t* __restrict__ d_map,
+                         const uint32_t* __restrict__ d_prev, uint32_t mode) {
     const uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= n) return;
     const uint8_t k0 = ts.d_kind[p];
@@ -967,7 +1002,7 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
     } else if (mode == 0u) {
         if (k0 != TK_VOLATILE && k0 != TK_AUTO_TYPE) return;
     } else if (k0 == TK_IDENT) {
-        if (p + 1u >= n || !fxv_has(d_fxv, ts.d_val[p], FXV_TYPE)) return;
+        if (p + 1u >= n || !fxv_has(d_prev, ts.d_val[p], FXV_TYPE)) return;
         const uint8_t k1 = ts.d_kind[p + 1u];
         if (k1 != TK_IDENT && k1 != TK_STAR && k1 != TK_CONST && k1 != TK_RESTRICT && k1 != TK_VOLATILE) return;
     } else if (k0 == TK_TYPEOF) {
@@ -976,8 +1011,9 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
             const uint8_t k = ts.d_kind[q];
             if (k == TK_LPAREN) d++;
             else if (k == TK_RPAREN) { if (--d <= 0) break; }
-            else if (k == TK_IDENT && (fxv_has(d_fxv, ts.d_val[q], FXV_VAR) || fxv_has(d_fxv, ts.d_val[q], FXV_MEMBER) ||
-                                       fxv_has(d_fxv, ts.d_val[q], FXV_TYPE))) { hit = true; break; }
+            else if (k == TK_VOLATILE) { hit = true; break; }
+            else if (k == TK_IDENT && (fxv_has(d_prev, ts.d_val[q], FXV_VAR) || fxv_has(d_prev, ts.d_val[q], FXV_MEMBER) ||
+                                       fxv_has(d_prev, ts.d_val[q], FXV_TYPE))) { hit = true; break; }
             else if (k == TK_EOF) break;
         }
         if (!hit) return;
@@ -989,9 +1025,9 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
     const bool in_braces = (ts.d_depth == nullptr) || ts.d_depth[p] > 0;
     bool in_parens = false, is_typedef = false;
     // Inside braces: a local of a function body is no member of anything, and the mark covers every
-    // use of it. Only claimed where the `{` around the place is certainly that of a statement.
+    // use of it. Only claimed where the `{` around the place is certainly that of a statement (or `({`).
     bool in_block = false;
-    if (in_braces && ts.d_depth != nullptr && k0 == TK_VOLATILE) {
+    if (in_braces && ts.d_depth != nullptr && !may_alias) {
         int bd = 0; uint32_t b = p; bool found = false;
         while (b-- > 0u && p - b < 4096u) {
             const uint8_t k = ts.d_kind[b];
@@ -1001,7 +1037,7 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
         }
         if (found && b > 0u) {
             const uint8_t k = ts.d_kind[b - 1u];
-            if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_ELSE || k == TK_DO) in_block = true;
+            if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_ELSE || k == TK_DO || k == TK_LPAREN || k == TK_COLON) in_block = true;
             else if (k == TK_RPAREN) {   // (`struct __attribute__((..)) {` ends in one as well)
                 int pd = 0;
                 for (uint32_t q = b; q-- > 0u && b - q < 4096u;) {
@@ -1013,13 +1049,13 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
             }
         }
     }
-    if (!in_braces || ts.d_depth == nullptr) {
+    if (!in_block) {
         int pd = 0;
         for (uint32_t q = p; q-- > 0u && p - q < 4096u;) {
             const uint8_t k = ts.d_kind[q];
             if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF) break;
             if (k == TK_RPAREN) pd++;
-            else if (k == TK_LPAREN) { if (pd == 0) in_parens = true; else pd--; }
+            else if (k == TK_LPAREN) { if (pd > 0) pd--; else if (ts.d_kind[q + 1u] != TK_STAR) in_parens = true; }   // (`(* volatile name)` declares it)
             else if (k == TK_TYPEDEF) is_typedef = true;
         }
     }
@@ -1058,10 +1094,11 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
             }
             else if (k == TK_LBRACE) { if (bd == 0) break; bd--; }
             else if (k == TK_SEMI) { if (bd == 0) break; }
-            else if (k == TK_IDENT) { fxv_set(d_fxv, ts.d_val[q], FXV_VAR); fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER); fxv_set(d_fxv, ts.d_val[q], FXV_TYPE); }
+            else if (k == TK_IDENT) { fxv_set(d_fxv, ts.d_val[q], FXV_VAR); fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER); if (bd == 0) fxv_set(d_fxv, ts.d_val[q], FXV_TYPE); }
         }
     }
-    int depth = 0;
+    if (in_block) return;
+    int depth = 0, braces = 0;
     for (uint32_t q = p + 1u; q < n; q++) {
         const uint8_t k = ts.d_kind[q];
         if (k == TK_EOF) break;
@@ -1069,17 +1106,20 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
         else if (k == TK_LBRACE) {
             // the body of a function whose declarator the place is in: no facts for it
             if (depth <= 0 && ts.d_kind[q - 1u] == TK_RPAREN) { atomicOr(d_map + (q >> (FXV_BLK_SHIFT + 5u)), 1u << ((q >> FXV_BLK_SHIFT) & 31u)); break; }
-            depth++;
+            depth++; braces++;
+        }
+        else if (!may_alias && ((k == TK_LPAREN && fxv_no_names(ts, n, q)) || k == TK_LBRACK || (k == TK_ASSIGN && depth <= 0))) {
+            q = fxv_skip(ts, n, q);      // (on the last token of what declares nothing)
         }
         else if (k == TK_LPAREN || k == TK_LBRACK) depth++;
         else if (k == TK_RPAREN || k == TK_RBRACK) depth--;
-        else if (k == TK_RBRACE) { if (depth <= 0) break; depth--; }
-        else if (k == TK_IDENT) {
-            if (in_braces && !in_block) fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
-            if ((!in_braces || ts.d_depth == nullptr || may_alias) && !in_parens) {
+        else if (k == TK_RBRACE) { if (depth <= 0) break; depth--; braces--; }
+        else if (k == TK_IDENT && !in_parens && (may_alias || fxv_declared(ts, n, q))) {
+            if (in_braces) fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
+            if (!in_braces || ts.d_depth == nullptr || may_alias) {
                 fxv_set(d_fxv, ts.d_val[q], FXV_VAR);
                 fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
-                if (is_typedef) fxv_set(d_fxv, ts.d_val[q], FXV_TYPE);
+                if (is_typedef && braces == 0) fxv_set(d_fxv, ts.d_val[q], FXV_TYPE);
             }
         }
     }
@@ -4631,6 +4671,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
     if (lane == 0u) {
         my_sc->memo_epoch  = 1u;
         my_sc->cache_epoch = 1u;
+        my_sc->dscr.init();      // (the parser reads its buffer pointers and capacities; the allocation is not cleared)
     }
     __syncwarp();
     if (lane != 0u) return;
@@ -6709,12 +6750,21 @@ static bool arch_d_backend_pass(
     uint32_t* d_fxv = nullptr;
     if (d_ir_facts != nullptr) {
         const size_t wm = FXV_MAP_WORDS(ts.total_tokens), pm = FXV_MAP_WORDS(pch_ts.d_src ? pch_ts.total_tokens : 0u);
-        d_fxv = P.fx_vol.ensure<uint32_t>(FXV_MAPS + wm + pm);
-        CUDA_CHECK(cudaMemsetAsync(d_fxv, 0, sizeof(uint32_t) * (FXV_MAPS + wm + pm)));
-        for (uint32_t mode = 0; mode < 3u; mode++) {
-            if (ts.total_tokens) k_fx_vol<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_fxv, d_fxv + FXV_MAPS, mode ? 1u : 0u);
+        const size_t used = FXV_MAPS + wm + pm;
+        d_fxv = P.fx_vol.ensure<uint32_t>(used + FXV_BLOOM_WORDS);
+        uint32_t* d_prev = d_fxv + used;      // the set as the round before left it
+        CUDA_CHECK(cudaMemsetAsync(d_fxv, 0, sizeof(uint32_t) * used));
+        for (uint32_t mode = 0;; mode++) {
+            CUDA_CHECK(cudaMemsetAsync(d_fxv + FXV_CHANGED, 0, sizeof(uint32_t)));
+            if (mode) CUDA_CHECK(cudaMemcpyAsync(d_prev, d_fxv, sizeof(uint32_t) * FXV_BLOOM_WORDS, cudaMemcpyDeviceToDevice));
+            if (ts.total_tokens) k_fx_vol<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_fxv, d_fxv + FXV_MAPS, d_prev, mode ? 1u : 0u);
             if (pch_ts.d_src && pch_ts.total_tokens)
-                k_fx_vol<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_fxv, d_fxv + FXV_MAPS + wm, mode ? 1u : 0u);
+                k_fx_vol<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_fxv, d_fxv + FXV_MAPS + wm, d_prev, mode ? 1u : 0u);
+            if (mode) {
+                uint32_t changed = 0;
+                CUDA_CHECK(cudaMemcpy(&changed, d_fxv + FXV_CHANGED, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+                if (!changed) break;
+            }
         }
     }
     CUDA_CHECK(cudaMemsetAsync(d_bumps, 0, sizeof(uint32_t) * 6));
