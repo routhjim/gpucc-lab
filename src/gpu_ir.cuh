@@ -121,6 +121,8 @@ enum IrOpcode : uint8_t {
     IR_TEST_RM64, IR_TEST_RM32,     // test [m],r1
     IR_IMUL_RM64, IR_IMUL_RM32,     // imul r1,[m]
     IR_CMP_MR64, IR_CMP_MR32,       // cmp [m],r1: the flags of [m] - r1
+    IR_CMP_MR16, IR_CMP_MR8,        // the same on 16 and 8 bits       (these two and the next: gpu_ir_latefold.cuh)
+    IR_RMW_MR,                      // op [m],r1: read-modify-write; the upper half of imm is ir_rmw_kind()
     IR_ADDSD_XM, IR_MULSD_XM, IR_SUBSD_XM, IR_DIVSD_XM,   // op xmm r1,[m]
     IR_ADDSS_XM, IR_MULSS_XM, IR_SUBSS_XM, IR_DIVSS_XM,
     IR_UCOMISD_XM, IR_UCOMISS_XM,
@@ -128,10 +130,16 @@ enum IrOpcode : uint8_t {
     // (ir_k_imm / ir_set_disp). The immediate is 32 bits, sign-extended for the 64-bit forms.
     IR_CMP_MI64, IR_CMP_MI32, IR_CMP_MI16, IR_CMP_MI8,   // cmp [m],imm
     IR_TEST_MI32, IR_TEST_MI8,                           // test [m],imm
-    IR_MOV_MI64, IR_MOV_MI32, IR_MOV_MI16, IR_MOV_MI8    // mov [m],imm
+    IR_MOV_MI64, IR_MOV_MI32, IR_MOV_MI16, IR_MOV_MI8,   // mov [m],imm
+    IR_RMW_MI,                                           // op [m],imm; r1 = ir_rmw_kind()
+    // ---- late folding (src/gpu_ir_latefold.cuh), created behind the combiner ----
+    IR_LEA32,                            // r1 = low 32 bits of r2 + imm (+ index), zero-extended; operands as for IR_LEA_IDX, index optional
+    IR_SHL_I32, IR_SHR_I32, IR_SAR_I32,  // r1 shifted by the constant r2 (1..31), 32-bit
+    IR_IMUL_RRI32,                       // r1 = r2 * imm, 32-bit
+    IR_BZHI64, IR_BZHI32                 // BMI2: r1 = the low (aux & 15 = register) bits of r2
 };
 #define IR_K_FIRST    IR_ADD_RM64
-#define IR_K_LAST     IR_MOV_MI8
+#define IR_K_LAST     IR_RMW_MI
 #define IR_K_MI_FIRST IR_CMP_MI64
 #define IR_CC_JTAB 0x10u
 // Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
@@ -175,7 +183,7 @@ __host__ __device__ constexpr __forceinline__ bool ir_is_mem_op(uint8_t op) {
         case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
         case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
         case IR_MOVSD_XM: case IR_MOVSD_MX: case IR_MOVSS_XM: case IR_MOVSS_MX:
-        case IR_LEA_IDX: case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+        case IR_LEA_IDX: case IR_LEA32: case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
             return true;
         default: return op >= IR_K_FIRST && op <= IR_K_LAST;   // the combiner's memory-operand ops
     }
@@ -215,6 +223,19 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
         case IR_MOVBE_RM64: case IR_MOVBE_RM32:   // the caller has set the index register, if any
             e.rex(o.op == IR_MOVBE_RM64, o.r1, 0, o.r2); e.emit8(0x0F); e.emit8(0x38); e.emit8(0xF0);
             e.emit_mem_disp(o.r1, o.r2, (int32_t)(int64_t)o.imm); return true;
+        case IR_LEA32: e.rex(false, o.r1, 0, o.r2); e.emit8(0x8D); e.emit_mem_disp(o.r1, o.r2, (int32_t)(int64_t)o.imm); return true;
+        case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: {
+            const uint8_t ext = (o.op == IR_SHL_I32) ? 4 : (o.op == IR_SHR_I32) ? 5 : 7;
+            e.rex(false, 0, 0, o.r1); e.emit8(0xC1); e.modrm(3, ext, o.r1); e.emit8((uint8_t)(o.r2 & 31u)); return true;
+        }
+        case IR_IMUL_RRI32: {
+            const int32_t v = (int32_t)(uint32_t)o.imm;
+            const bool s8 = v >= -128 && v <= 127;
+            e.rex(false, o.r1, 0, o.r2); e.emit8(s8 ? 0x6B : 0x69); e.modrm(3, o.r1, o.r2);
+            for (int k = 0; k < (s8 ? 1 : 4); k++) e.emit8((uint8_t)((uint32_t)v >> (8 * k)));
+            return true;
+        }
+        case IR_BZHI64: case IR_BZHI32: ir_emit_vex_gpr(e, 2, 0, o.op == IR_BZHI64, 0xF5, o.r1, (uint8_t)(o.aux & 15u), o.r2); return true;
         case IR_RORX_RM64: case IR_RORX_RM32: {   // VEX.LZ.F2.0F3A F0 /r ib with a memory operand
             const uint8_t ix = (e.idx_reg != 0xFFu) ? e.idx_reg : (uint8_t)0;
             e.emit8(0xC4);
@@ -258,15 +279,18 @@ __host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32
 // ---- the combiner's memory-operand ops (IR_K_FIRST .. IR_K_LAST) ----
 __host__ __device__ __forceinline__ bool ir_is_k(uint8_t op)    { return op >= IR_K_FIRST && op <= IR_K_LAST; }
 __host__ __device__ __forceinline__ bool ir_is_k_mi(uint8_t op) { return op >= IR_K_MI_FIRST && op <= IR_K_LAST; }
-__host__ __device__ __forceinline__ bool ir_k_r1_gpr(uint8_t op) { return op >= IR_K_FIRST && op <= IR_CMP_MR32; }   // r1 is a general register that the op reads
+__host__ __device__ __forceinline__ bool ir_k_r1_gpr(uint8_t op) { return op >= IR_K_FIRST && op <= IR_RMW_MR; }   // r1 is a general register that the op reads
 __host__ __device__ __forceinline__ int32_t ir_k_imm(const IrOp& o) { return (int32_t)(uint32_t)(o.imm >> 32); }
 __host__ __device__ __forceinline__ uint64_t ir_k_mk_imm(int32_t imm, int32_t disp) {
     return ((uint64_t)(uint32_t)imm << 32) | (uint64_t)(uint32_t)disp;
 }
+// What a read-modify-write op does: bits 0-2 the operation as x86 numbers it (0 add, 1 or, 4 and, 5 sub,
+// 6 xor), bits 4-5 log2 of the width in bytes.
+__host__ __device__ __forceinline__ uint32_t ir_rmw_kind(uint32_t ext, uint32_t wl) { return ext | (wl << 4); }
 // The `imm` field of memory op `o` with the displacement replaced by d (a memory-immediate op keeps
-// its immediate in the upper half; every other memory op holds the sign-extended displacement).
+// its immediate in the upper half, IR_RMW_MR its kind; every other memory op holds the sign-extended displacement).
 __host__ __device__ __forceinline__ uint64_t ir_set_disp(const IrOp& o, int64_t d) {
-    return ir_is_k_mi(o.op) ? ((o.imm & 0xFFFFFFFF00000000ull) | (uint64_t)(uint32_t)(int32_t)d) : (uint64_t)d;
+    return (ir_is_k_mi(o.op) || o.op == IR_RMW_MR) ? ((o.imm & 0xFFFFFFFF00000000ull) | (uint64_t)(uint32_t)(int32_t)d) : (uint64_t)d;
 }
 // Machine code of one of them. E: anything with emit8(uint8_t); the index operand is read from the op
 // itself (an encoder with a pending index for the "next memory operand" must drop it).
@@ -277,7 +301,7 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
     const uint8_t ix = (uint8_t)(o.aux & 15u), sc = (uint8_t)((o.aux >> 8) & 3u);
     const int32_t disp = (int32_t)(uint32_t)o.imm;
     uint8_t reg = o.r1, pfx = 0u, b0 = 0u, b1 = 0u, immw = 0u;   // pfx: mandatory prefix, b0: 0x0F escape or 0, b1: opcode
-    bool w = false, opsz = false, two = false;
+    bool w = false, opsz = false, two = false, r8 = false;   // r8: reg is a byte register
     int32_t imm = 0;
     if (op <= IR_CMP_RM32) {
         static const uint8_t EXT[6] = {0u, 1u, 4u, 5u, 6u, 7u};
@@ -286,6 +310,12 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
     } else if (op == IR_TEST_RM64 || op == IR_TEST_RM32) { w = (op == IR_TEST_RM64); b1 = 0x85u; }
     else if (op == IR_IMUL_RM64 || op == IR_IMUL_RM32) { w = (op == IR_IMUL_RM64); two = true; b1 = 0xAFu; }
     else if (op == IR_CMP_MR64 || op == IR_CMP_MR32) { w = (op == IR_CMP_MR64); b1 = 0x39u; }
+    else if (op == IR_CMP_MR16) { opsz = true; b1 = 0x39u; }
+    else if (op == IR_CMP_MR8) { r8 = true; b1 = 0x38u; }
+    else if (op == IR_RMW_MR) {
+        const uint32_t k = (uint32_t)(o.imm >> 32), wl = (k >> 4) & 3u;
+        w = wl == 3u; opsz = wl == 1u; r8 = wl == 0u; b1 = (uint8_t)(8u * (k & 7u) + (wl ? 1u : 0u));
+    }
     else if (op <= IR_UCOMISS_XM) {
         static const uint8_t SOP[4] = {0x58u, 0x59u, 0x5Cu, 0x5Eu};
         two = true;
@@ -305,6 +335,11 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
             case IR_MOV_MI64: w = true;   // fall through
             case IR_MOV_MI32: reg = 0u; b1 = 0xC7u; immw = 4u; break;
             case IR_MOV_MI16: reg = 0u; opsz = true; b1 = 0xC7u; immw = 2u; break;
+            case IR_RMW_MI: {
+                const uint32_t wl = (o.r1 >> 4) & 3u;
+                reg = o.r1 & 7u; w = wl == 3u; opsz = wl == 1u;
+                b1 = wl == 0u ? 0x80u : s8 ? 0x83u : 0x81u; immw = (wl == 0u || s8) ? 1u : (wl == 1u ? 2u : 4u); break;
+            }
             default:          reg = 0u; b1 = 0xC6u; immw = 1u; break;   // IR_MOV_MI8
         }
     }
@@ -314,7 +349,7 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
     if (opsz) e.emit8(0x66);
     if (pfx) e.emit8(pfx);
     const uint8_t rex = (uint8_t)(0x40u | (w ? 8u : 0u) | ((reg >> 3) << 2) | ((idx ? (ix >> 3) : 0u) << 1) | (base >> 3));
-    if (rex != 0x40u) e.emit8(rex);
+    if (rex != 0x40u || (r8 && reg >= 4u)) e.emit8(rex);   // (spl .. dil need the prefix)
     if (b0) e.emit8(b0);
     e.emit8(b1);
     const uint8_t b3 = base & 7u;
@@ -1499,6 +1534,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
             case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
             case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+            case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32:
                 ir_emit_target_op(a, o); break;
             default:
                 if (ir_is_k(o.op)) { a.idx_reg = 0xFFu; ir_k_encode(a, o); }   // combiner: memory-operand ops
