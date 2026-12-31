@@ -513,8 +513,8 @@ Open, one reduced file each in `tests/hip/findings/`:
 | 2 | wrong object, silent until the link | `_Float128` is not known; `typedef _Float128 _Float128_t;` (glibc `<math.h>` under `__GNUC__ >= 7`) defines a global variable of that name in every object: "multiple definition" | `float128_typedef.c` | `-D_Float128=long double` |
 | 3 | build failure (assembler error) | an inline-asm template longer than about 4 KB is cut off mid-instruction (xz's x86-64 range decoder) | `asm_long_template.c` | C range decoder for both compilers |
 | 4 | missing | `__USER_LABEL_PREFIX__` is not predefined; glibc's `__asm__` renames then ask for `__USER_LABEL_PREFIX____isoc23_strtoull` | `user_label_prefix.c` | `-D__USER_LABEL_PREFIX__=` |
-| 5 | missing (clear error) | `__builtin_assume_aligned` | `builtin_assume_aligned.c` | config macro off for both compilers |
-| 6 | missing (clear error) | `__builtin_isfinite`, `__builtin_isnan`, `__builtin_isinf_sign`: glibc's `isfinite()` etc. under `__GNUC__` | `builtin_isfinite.c` | a `-D` macro for `__builtin_isfinite` |
+| 5 | FIXED (was: missing, clear error) | `__builtin_assume_aligned` | now `tests/hip/correct/builtin_assume_aligned.c` | none needed any more |
+| 6 | FIXED (was: missing, clear error) | `__builtin_isfinite`, `__builtin_isnan`, `__builtin_isinf_sign`: glibc's `isfinite()` etc. under `__GNUC__` | now `tests/hip/correct/builtin_isfinite.c` | none needed any more |
 | 7 | missing, silent | `-fcommon` is accepted and ignored (Olden bh keeps its globals in a header without `extern`) | `fcommon_ignored.c` | bh linked with `--allow-multiple-definition` |
 | 8 | object quality | every declared function gets an undefined symbol, called or not (98 for `<stdio.h>`): linker warnings about `tempnam`, `gets`, ... on every gpucc object, and static-library members pulled in for nothing | `unused_extern_decl.c` | none needed |
 

@@ -2566,6 +2566,135 @@ struct FuncCompilerT {
         return true;
     }
 
+    // Library math in line: fabs, sqrt, the classification builtins and __builtin_assume_aligned.
+    // On entry cur is at the `(` of the call; false = not handled, nothing emitted, cursor untouched.
+    //   MB_FABS / MB_FABSF    clear the sign bit
+    //   MB_SQRT / MB_SQRTF    sqrtsd / sqrtss; the library is called only when the result is a NaN (a
+    //                         negative argument, for which it sets errno, or a NaN argument), so the
+    //                         program sees exactly what the library call would have given it
+    //   MB_ISNAN .. MB_SIGNBIT  type-generic: tested on the bits of a float or a double (long double is
+    //                         computed in double precision here)
+    //   MB_ALIGNED            __builtin_assume_aligned(p, n [, off]): its first argument
+    enum { MB_FABS = 0, MB_FABSF, MB_SQRT, MB_SQRTF, MB_ISNAN, MB_ISFINITE, MB_ISINF, MB_ISINF_SIGN, MB_SIGNBIT, MB_ALIGNED };
+    __device__ __noinline__ bool try_gen_math_builtin(int which, int depth, ExprVal& out_val) {
+        if (cur.kind() != TK_LPAREN) return false;
+        uint32_t arg_s[3], arg_e[3];
+        int nargs = 0;
+        uint32_t q = cur.pos + 1u, rp = 0u;
+        {
+            int pd = 0, bd = 0;
+            uint32_t as = q;
+            while (q < cur.end) {
+                const uint8_t tk = cur.kinds[q];
+                if (tk == TK_LPAREN) pd++;
+                else if (tk == TK_RPAREN) { if (pd == 0) { if (nargs < 3) { arg_s[nargs] = as; arg_e[nargs] = q; } nargs++; rp = q; break; } pd--; }
+                else if (tk == TK_LBRACE) bd++;
+                else if (tk == TK_RBRACE) { if (bd > 0) bd--; }
+                else if (tk == TK_COMMA && pd == 0 && bd == 0) { if (nargs < 3) { arg_s[nargs] = as; arg_e[nargs] = q; } nargs++; as = q + 1u; }
+                q++;
+            }
+        }
+        if (rp == 0u) return false;
+        if (which == MB_ALIGNED) {
+            if (nargs != 2 && nargs != 3) return false;
+            for (int i = 1; i < nargs; i++) {       // the alignment arguments are constants: nothing to evaluate
+                int64_t cv = 0;
+                if (arg_s[i] >= arg_e[i] || !is_range_const_bool(arg_s[i], arg_e[i], cv)) return false;
+            }
+        } else if (nargs != 1) return false;
+        if (arg_s[0] >= arg_e[0]) return false;
+        // An aggregate argument is an error in the program; leave it to the ordinary call.
+        TokCursor saved = cur;
+        cur.pos = arg_s[0]; cur.end = arg_e[0];
+        ExprVal av = gen_assign(depth + 1);          // RAX or XMM0 = argument
+        cur = saved;
+        cur.pos = rp + 1u;
+        const uint32_t dt = ty_decay(*env, av.type_id);
+        if (which == MB_ALIGNED) {
+            emit_cast(dt, TID_VOIDPTR);
+            out_val = {TID_VOIDPTR, false, 0, 0};
+            return true;
+        }
+        bool f32 = (which == MB_FABSF || which == MB_SQRTF);
+        if (which >= MB_ISNAN) f32 = (dt < env->max_types && env->types[dt].kind == TY_F32);
+        emit_cast(dt, f32 ? TID_F32 : TID_F64);
+        if (which == MB_FABS || which == MB_FABSF) {
+            if (f32) { a.movd_rx(RAX, XMM0); a.and_ri32(RAX, 0x7FFFFFFF); a.movd_xr(XMM0, RAX); }
+            else     { a.movq_rx(RAX, XMM0); a.shl_i64(RAX, 1); a.shr_i64(RAX, 1); a.movq_xr(XMM0, RAX); }
+            out_val = {f32 ? (uint32_t)TID_F32 : (uint32_t)TID_F64, false, 0, 0};
+            return true;
+        }
+        if (which == MB_SQRT || which == MB_SQRTF) {
+            const int32_t sym = find_or_add_extern_func(f32 ? "sqrtf" : "sqrt", f32 ? 5u : 4u, f32 ? TID_F32 : TID_F64);
+            const int32_t f0 = frame_used;
+            const int32_t slot = alloc_stack(8, 8);
+            if (f32) { a.movss_mx(RBP, slot, XMM0); a.sqrtss(XMM0, XMM0); a.ucomiss(XMM0, XMM0); }
+            else     { a.movsd_mx(RBP, slot, XMM0); a.sqrtsd(XMM0, XMM0); a.ucomisd(XMM0, XMM0); }
+            const uint32_t j_ok = a.jcc_rel32(CC_NP);
+            // the rare path, laid out as gen_call lays out a call (stack re-aligned, argument register
+            // loaded directly in front of the CALL)
+            a.mov_rr64(R11, RSP);
+            a.sub_ri64(RSP, 16);
+            a.and_ri64(RSP, -16);
+            a.mov_mr64(RSP, 0, R11);
+            if (f32) a.movss_xm(XMM0, RBP, slot); else a.movsd_xm(XMM0, RBP, slot);
+            a.call_sym((uint32_t)sym);
+            a.mov_rm64(RSP, RSP, 0);
+            a.patch_branch(j_ok, a.pos);
+            frame_used = f0;
+            out_val = {f32 ? (uint32_t)TID_F32 : (uint32_t)TID_F64, false, 0, 0};
+            return true;
+        }
+        if (which == MB_ISNAN) {
+            if (f32) a.ucomiss(XMM0, XMM0); else a.ucomisd(XMM0, XMM0);
+            a.setcc(CC_P, RAX);
+            a.movzx_rr8(RAX, RAX);
+            out_val = {TID_I32, false, 0, 0};
+            return true;
+        }
+        // RAX = the value's bits with the sign bit on top; RCX = the same without the sign bit, so that
+        // every finite value is below K, an infinity equals K and a NaN is above it.
+        if (f32) { a.movd_rx(RAX, XMM0); a.shl_i64(RAX, 32); }
+        else     { a.movq_rx(RAX, XMM0); }
+        if (which == MB_SIGNBIT) {
+            a.shr_i64(RAX, 63);
+            out_val = {TID_I32, false, 0, 0};
+            return true;
+        }
+        a.mov_rr64(RCX, RAX);
+        a.shl_i64(RCX, 1);
+        a.mov_ri64(RDX, f32 ? 0xFF00000000000000ull : 0xFFE0000000000000ull);
+        a.cmp_rr64(RCX, RDX);
+        if (which == MB_ISINF_SIGN) {
+            a.setcc(CC_E, RCX);
+            a.movzx_rr8(RCX, RCX);
+            a.sar_i64(RAX, 63);
+            a.or_ri64(RAX, 1);                       // +1 or -1
+            a.imul_rr64(RAX, RCX);
+        } else {
+            a.setcc(which == MB_ISFINITE ? CC_B : CC_E, RAX);
+            a.movzx_rr8(RAX, RAX);
+        }
+        out_val = {TID_I32, false, 0, 0};
+        return true;
+    }
+
+    // The __builtin_ spellings handled by try_gen_math_builtin (h = hash of the name, nl = its length).
+    __device__ __noinline__ int math_builtin_by_name(uint64_t h, uint32_t nl) {
+        if (nl == 14u && h == fc_cexpr_hash("__builtin_fabs")) return MB_FABS;
+        if (nl == 15u && h == fc_cexpr_hash("__builtin_fabsf")) return MB_FABSF;
+        if (nl == 14u && h == fc_cexpr_hash("__builtin_sqrt")) return MB_SQRT;
+        if (nl == 15u && h == fc_cexpr_hash("__builtin_sqrtf")) return MB_SQRTF;
+        if (nl == 15u && h == fc_cexpr_hash("__builtin_isnan")) return MB_ISNAN;
+        if (nl == 18u && h == fc_cexpr_hash("__builtin_isfinite")) return MB_ISFINITE;
+        if (nl == 15u && h == fc_cexpr_hash("__builtin_isinf")) return MB_ISINF;
+        if (nl == 20u && h == fc_cexpr_hash("__builtin_isinf_sign")) return MB_ISINF_SIGN;
+        if (nl == 17u && h == fc_cexpr_hash("__builtin_signbit")) return MB_SIGNBIT;
+        if (nl == 18u && h == fc_cexpr_hash("__builtin_signbitf")) return MB_SIGNBIT;
+        if (nl == 24u && h == fc_cexpr_hash("__builtin_assume_aligned")) return MB_ALIGNED;
+        return -1;
+    }
+
     __device__ __noinline__ bool try_gen_mem_builtin(int which, int depth, ExprVal& out_val) {
         if (cur.kind() != TK_LPAREN) return false;
         uint32_t arg_s[4], arg_e[4];
@@ -2712,6 +2841,15 @@ struct FuncCompilerT {
                 if (aw >= 0) {
                     ExprVal ar{};
                     if (try_gen_abs_builtin(aw == 1, depth + 1, ar)) return ar;
+                }
+                int mb = -1;
+                if (nl == 4u && nh == fc_cexpr_hash("fabs")) mb = MB_FABS;
+                else if (nl == 5u && nh == fc_cexpr_hash("fabsf")) mb = MB_FABSF;
+                else if (nl == 4u && nh == fc_cexpr_hash("sqrt")) mb = MB_SQRT;
+                else if (nl == 5u && nh == fc_cexpr_hash("sqrtf")) mb = MB_SQRTF;
+                if (mb >= 0) {
+                    ExprVal mr2{};
+                    if (try_gen_math_builtin(mb, depth + 1, mr2)) return mr2;
                 }
             }
         }
@@ -3402,6 +3540,12 @@ struct FuncCompilerT {
 
             // Implicit external function call (C89/legacy compatibility)
             if (cur.kind() == TK_LPAREN) {
+                if (nl >= 14u && nl <= 24u && nm[0] == '_' && nm[2] == 'b') {
+                    const int mb = math_builtin_by_name(h, nl);
+                    ExprVal mr{};
+                    // the floating-point ones need SSE registers: not with -mno-sse (kernel code)
+                    if (mb >= 0 && (mb == MB_ALIGNED || !(env->compile_flags & CF_NO_SSE)) && try_gen_math_builtin(mb, depth + 1, mr)) return mr;
+                }
                 diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;

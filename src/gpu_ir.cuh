@@ -98,7 +98,9 @@ enum IrOpcode : uint8_t {
     // and no frame slot; the code generator plants it only where EFLAGS are dead.
     IR_PROF_INC,
     // ---- loop vectoriser (src/gpu_vec_ops.hpp) ----
-    IR_VEX           // one VEX-encoded vector instruction: r1 = d, r2 = memory base, imm = disp, aux = vec_mk_aux()
+    IR_VEX,          // one VEX-encoded vector instruction: r1 = d, r2 = memory base, imm = disp, aux = vec_mk_aux()
+    // ---- library math in line (try_gen_math_builtin) ----
+    IR_SQRTSD, IR_SQRTSS   // r1 = dst xmm, r2 = src xmm (the upper bits of dst are kept, as for IR_ADDSD)
 };
 #define IR_CC_JTAB 0x10u
 // Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
@@ -417,6 +419,8 @@ struct X64IrRec {
     __device__ __forceinline__ void cvtsi2ss64(uint8_t d, uint8_t s) { emit_ir(IR_CVTSI2SS64, d, s); }
     __device__ __forceinline__ void cvttsd2si64(uint8_t d, uint8_t s) { emit_ir(IR_CVTTSD2SI64, d, s); }
     __device__ __forceinline__ void cvttss2si64(uint8_t d, uint8_t s) { emit_ir(IR_CVTTSS2SI64, d, s); }
+    __device__ __forceinline__ void sqrtsd(uint8_t d, uint8_t s) { emit_ir(IR_SQRTSD, d, s); }
+    __device__ __forceinline__ void sqrtss(uint8_t d, uint8_t s) { emit_ir(IR_SQRTSS, d, s); }
     // ---- loop vectoriser: one IR_VEX op (operands as in src/gpu_vec_ops.hpp) ----
     __device__ __forceinline__ void vec_insn(uint32_t insn, uint32_t l, uint8_t d, uint8_t s1, uint8_t s2, uint8_t imm8,
                                              bool mem, uint8_t base, int32_t disp) {
@@ -1423,6 +1427,8 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_CVTSI2SS64: a.cvtsi2ss64(o.r1, o.r2); break;
             case IR_CVTTSD2SI64: a.cvttsd2si64(o.r1, o.r2); break;
             case IR_CVTTSS2SI64: a.cvttss2si64(o.r1, o.r2); break;
+            case IR_SQRTSD:   a.sqrtsd(o.r1, o.r2); break;
+            case IR_SQRTSS:   a.sqrtss(o.r1, o.r2); break;
     }
 }
 
