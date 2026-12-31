@@ -5,6 +5,10 @@ Settings come from the environment so that no key is ever written into a command
   GPUCC_LLM_KEY        the key itself (overrides the file)
   GPUCC_LLM_MAX_TOKENS answer budget including the model's reasoning (default 16000)
   GPUCC_LLM_EFFORT     reasoning_effort to send (default: not sent)
+  GPUCC_LLM_TEMPERATURE, GPUCC_LLM_TOP_P, GPUCC_LLM_MIN_P
+                       sampling settings; when set they replace what the calling tool asks for
+                       (some models are meant to be run at their maker's settings, not at 0)
+  GPUCC_LLM_SYSTEM_FILE  a file whose text is sent as the system message
 Requests go one at a time. An answer cut off by the token budget is asked once more with twice the
 budget and otherwise raises: a truncated answer must not be mistaken for a bad one. A refused
 connection raises at once (no retry loop: the server may be stopped on purpose).
@@ -39,8 +43,15 @@ def chat(endpoint, model, prompt, temperature=0.0, timeout=1800, log=None):
     if k:
         headers["Authorization"] = "Bearer " + k
     for attempt in (1, 2):
-        body = {"model": model, "temperature": temperature, "max_tokens": budget,
-                "messages": [{"role": "user", "content": prompt}]}
+        msgs = [{"role": "user", "content": prompt}]
+        sysf = os.environ.get("GPUCC_LLM_SYSTEM_FILE", "").strip()
+        if sysf:
+            msgs.insert(0, {"role": "system", "content": open(sysf).read()})
+        body = {"model": model, "temperature": temperature, "max_tokens": budget, "messages": msgs}
+        for env, key in (("GPUCC_LLM_TEMPERATURE", "temperature"), ("GPUCC_LLM_TOP_P", "top_p"), ("GPUCC_LLM_MIN_P", "min_p")):
+            v = os.environ.get(env, "").strip()
+            if v:
+                body[key] = float(v)
         eff = os.environ.get("GPUCC_LLM_EFFORT", "").strip()
         if eff:
             body["reasoning_effort"] = eff
