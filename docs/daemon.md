@@ -74,7 +74,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 3 | `0x8` | jump to the next instruction |
 | 4 | `0x10` | narrowing and in-place update |
 | 5 | `0x20` | loop inversion |
-| 6 | `0x40` | indexed addressing |
+| 6 | `0x40` | indexed addressing; with `-fvectorize` also address arithmetic folded into the memory operand of a vector instruction |
 | 7 | `0x80` | XMM copy cleanup |
 | 8 | `0x100` | branch threading and unreachable code |
 | 9 | `0x200` | if-conversion |

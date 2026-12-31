@@ -1,5 +1,6 @@
 #pragma once
 #include "common.cuh"
+#include "gpu_vec_ops.hpp"
 
 // ============================================================
 // GPU x86-64 + SSE2 Machine Code Encoder (SysV AMD64 ABI)
@@ -473,5 +474,10 @@ struct X64Asm {
     }
     __device__ __forceinline__ void raw_bytes(const uint8_t* b, uint8_t n) {
         for (uint8_t i = 0; i < n; i++) emit8(b[i]);
+    }
+    // ---- loop vectoriser: one VEX-encoded instruction (operands as in src/gpu_vec_ops.hpp) ----
+    __device__ __forceinline__ void vec_insn(uint32_t insn, uint32_t l, uint8_t d, uint8_t s1, uint8_t s2, uint8_t imm8,
+                                             bool mem, uint8_t base, int32_t disp) {
+        vec_encode(*this, d, base, disp, vec_mk_aux(insn, l, s1, s2, imm8, mem));
     }
 };
