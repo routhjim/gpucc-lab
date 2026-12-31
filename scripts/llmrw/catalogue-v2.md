@@ -134,9 +134,12 @@ Do not propose a rewrite "to try": a reply that does not get one more loop accep
 - Do not write a `fact:` line without both fields `| needed: yes|no | covered: guard|recogniser-guard|none`.
   A `fact:` is a short claim (one line), not an explanation; explanations go to `note:`.
 - Do not mark a fact `needed: yes` with `covered: none`: guard it, or do not rely on it.
-- Do not give a `fuzz:` line when a parameter is a pointer to a struct, a pointer to pointers
-  (`float **`), or the function reads or writes global arrays: the harness cannot build those
-  arguments. Leave the line out; the program runs still check the reply.
+- Do not leave out the `fuzz:` line of a rewrite whose parameters are all integers, floating-point
+  scalars and pointers or arrays of numbers (an array declared through a macro, such as
+  `DATA_TYPE POLYBENCH_2D(A,N,M,n,m)`, is an array of numbers: `arr(DATA_TYPE, N * M)`). The
+  random-argument test is what shows that a guard is sufficient. Leave the line out ONLY when a
+  parameter is a pointer to a struct or a pointer to pointers (`float **`), or the function reads
+  or writes global arrays: the harness cannot build those arguments.
 - Do not add helper functions, `#include`s, `restrict`, `#pragma`s or OpenMP directives; do not
   remove pragmas that are there (`#pragma scop`).
 - Do not unroll loops, block them, or introduce vector intrinsics: the recogniser wants the
@@ -199,7 +202,8 @@ create one; do not try unless the function plainly is one.
 
 ## Reply template
 
-Fill in this template. Lines in angle brackets are yours; leave out lines that do not apply.
+Fill in this template. Lines in angle brackets are yours. `guard:` and `fact:` are left out when
+the rewrite needs none; `fuzz:` is left out only in the cases named under "Do not".
 
     function: <name of the function>
     verdict: rewrite
