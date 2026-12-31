@@ -80,6 +80,7 @@ gemm 6.4x -> 3.1x. Loop kernel set: 25.5 billion instructions executed (30.1 bef
 
 | 12-31 | 573cdfb | second register round integrated with tidy, loop stage, vectoriser hooks and core1 (local aggregates in place, frameless functions) | 1.60x | 1.48x | 2.14x | 1.35x | 1.68x | loaded, one pass (0.450/0.281, 0.537/0.364, 0.172/0.080, 0.261/0.194, 0.594/0.353 s) |
 | 12-31 | 785338b | five branches merged onto the integrated optimizer (front-end fixes and computed goto, library math in line, target table with znver4 instruction selection and placement, vectoriser extensions (off by default), kernel-boot fixes), then the code-generator fixes of docs/cgfix.md | 1.55x | 1.41x | 2.22x | 1.37x | 1.61x | one pass, minimum of 5 pinned runs, other jobs running (0.422/0.273, 0.510/0.362, 0.180/0.081, 0.245/0.179, 0.539/0.334 s) |
+| 12-31 | 580d7d0 | combiner stage (docs/combiner.md) and front-end facts with remembered memory (docs/facts.md) merged onto the state above | 1.41x | 1.40x | 2.22x | 1.30x | 1.54x | user-mode **cycles**, median over 10 link addresses (`scripts/bench_cycles.py`; before: 1.53x / 1.41x / 2.33x / 1.40x / 1.60x); executed instructions 1.38x / 1.48x / 2.01x / 1.32x / 1.52x |
 
 Executed instructions at 573cdfb against gcc -O3 (benchmark workloads, integration agent's measurement):
 zlib 8.39 vs 5.04 billion (1.67x), Lua 11.75 vs 7.00 (1.68x), zstd 3.97 vs 1.70 (2.33x), mbedTLS SHA-256
@@ -120,6 +121,59 @@ Compile time, SQLite two files, median of 7 (573cdfb / cc39069 / merge): GPU tot
 of the difference to 573cdfb, 7.6 ms are the optimizer stage (150.6 -> 158.2, the same for
 `--target=generic`: not explained), 1.7 ms the lowering (instruction selection and placement) and about
 4 ms the parse stage.
+
+### Combiner and remembered memory on the merged state (580d7d0)
+
+Columns: hip-port at 2e9335b, the combiner alone on its older base (step2, f8d0e58), the merge, gcc 16.2.1. The
+merge has the znver4 target. Executed instructions, billions:
+
+| workload | 2e9335b | step2 alone | merge | gcc -O3 | gcc -O3 znver4 | merge / 2e9335b | merge / gcc -O3 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| zlib | 8.220 | 7.369 | 6.954 | 5.036 | 3.935 | -15.4% | 1.38x |
+| Lua | 11.930 | 10.452 | 10.362 | 7.003 | 7.197 | -13.1% | 1.48x |
+| zstd | 3.942 | 3.433 | 3.409 | 1.700 | 1.761 | -13.5% | 2.01x |
+| mbedTLS SHA-256 | 6.120 | 5.674 | 5.434 | 4.118 | 3.500 | -11.2% | 1.32x |
+| SQLite | 7.625 | 6.849 | 6.880 | 4.529 | 4.735 | -9.8% | 1.52x |
+| loops.c, 12 kernels | 24.018 | 20.112 | 19.925 | 8.881 | 5.772 | -17.0% | 2.24x |
+| loops.c, -fvectorize | 9.445 | | 8.099 | 8.881 | 5.772 | -14.2% | 0.91x |
+| xz | 19.451 | 17.32 | 17.023 | 10.445 | 10.457 | -12.5% | 1.63x |
+| x264 | 127.851 | 109.91 | 110.764 | 28.979 | 23.563 | -13.4% | 3.82x |
+| x264, -fvectorize | 86.73 | | 74.892 | 28.979 | 23.563 | -13.6% | 2.58x |
+
+User-mode cycles, billions. The five programs: median over 8 to 10 link addresses of the minimum of 3 runs
+(`scripts/bench_cycles.py`), builds taking turns; loops.c, xz and x264: one binary, minimum of 5. Other
+jobs were running.
+
+| workload | 2e9335b | step2 alone | merge | gcc -O3 | gcc -O3 znver4 | merge / 2e9335b | merge / gcc -O3 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| zlib | 1.988 | 1.983 | 1.833 | 1.298 | 1.115 | -7.8% | 1.41x |
+| Lua | 2.458 | 2.520 | 2.432 | 1.740 | 1.736 | -1.1% | 1.40x |
+| zstd | 0.855 | 0.792 | 0.814 | 0.367 | 0.366 | -4.7% | 2.22x |
+| mbedTLS SHA-256 | 1.089 | 1.137 | 1.016 | 0.780 | 0.763 | -6.7% | 1.30x |
+| SQLite | 2.566 | 2.547 | 2.464 | 1.600 | 1.662 | -3.9% | 1.54x |
+| loops.c, 12 kernels | 5.657 | 5.115 | 4.592 | 2.544 | 1.855 | -18.8% | 1.81x |
+| loops.c, -fvectorize | | | 2.281 | 2.544 | 1.855 | | 0.90x |
+| xz | 8.358 | | 8.162 | 6.035 | 6.094 | -2.3% | 1.35x |
+| x264 | 26.477 | | 24.411 | 8.486 | 7.883 | -7.8% | 2.88x |
+| x264, -fvectorize | | | 17.197 | 8.486 | 7.883 | | 2.03x |
+
+**Cycles fall by about half as much as instructions**, because most of what went were register moves, which
+Zen 4 removes at rename. Of the merge's instructions the combiner accounts for 10% to 13% on the
+five programs (`GPUCC_OPT2B=-0x7F80`), remembered memory for 4.6% on zlib, 1.4% on Lua, 0.9% on zstd and nothing on
+SHA-256 and SQLite (`-0x20000`); in cycles (measured on an earlier commit of the
+merge) remembered memory gave 4% on zlib, 6% on Lua and 3% on zstd. Two results that only cycles show:
+
+- One link of a program is a sample, not a measurement. Lua ran 2.42 G cycles in 9 of 10 links of one set of
+  objects and 4.7 G in the tenth, at the same instruction count: one always-taken branch in the dispatch
+  loop was missing from the branch target buffer 30 million times (found with the core's branch records). Alignment settings do not prevent it;
+  any shift of the program does. Hence `bench_cycles.py`.
+- A frame slot as the operand of an arithmetic op defeats the core's memory renaming (SHA-256: 5% more cycles), as
+  the operand of a compare it saves cycles (Lua 5%).
+
+Not explained: the xorshift_mix kernel takes 12% more cycles with 5% fewer instructions (4.5 instead of 4.0 per iteration).
+
+Compile time, SQLite two files, median of 7, 2e9335b / merge: optimizer stage 158.1 / 153.7 ms, parse stage
+62.2 / 67.4 (recording the facts), GPU total 312.6 / 316.1, wall 344.6 / 348.8.
 
 Executed instructions at 9867434 against gcc -O3 (short test workloads): zstd round trip 5.08 vs 1.70
 billion (3.0x); Lua `tests/hip/lua_mix.lua` 144 vs 62 million (2.3x); SQLite `tests/hip/sqlite_mix.sql`
