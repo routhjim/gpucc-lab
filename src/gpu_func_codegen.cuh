@@ -5072,6 +5072,127 @@ struct FuncCompilerT {
         }
     }
 
+    // ---- core1: a rotate written as two shifts of the same operand ----
+    // `(X >> a) | (X << b)` with a + b == 32 (X unsigned int) or 64 (X unsigned long), in either order,
+    // joined by | ^ or +, where X is the same side-effect-free token sequence twice: what a ROTR(x, n)
+    // macro expands to. opt2 finds the pattern when both copies of X end up as the same register value;
+    // when X is a memory operand (`W[t - 15]`, `ctx->h[2]`) they are two loads and it cannot. Here X is
+    // evaluated once and rotated. The right-shift side may carry mbedTLS's `& 0xFFFFFFFF`.
+    // The cursor is on the `(` of the first shift. On success the whole `( .. ) op ( .. )` is consumed.
+    // min_prec / pend_prec / pend_op: what gen_binop is in the middle of (the idiom is only taken as one
+    // operand where C's grouping of the surrounding operators allows that).
+    __device__ __noinline__ bool c1_try_rotate(ExprVal& out, int depth, int min_prec, int pend_prec, uint8_t pend_op) {
+        const uint32_t* dm = cur.ts->d_match;
+        const uint32_t lp = cur.pos;
+        const uint32_t rp = __ldg(dm + lp);
+        if (rp == UINT32_MAX || rp + 3u >= cur.end || rp <= lp + 3u) return false;
+        const uint8_t jop = __ldg(cur.kinds + rp + 1u);
+        if ((jop != TK_PIPE && jop != TK_CARET && jop != TK_PLUS) || __ldg(cur.kinds + rp + 2u) != TK_LPAREN) return false;
+        const uint32_t rp2 = __ldg(dm + rp + 2u);
+        if (rp2 == UINT32_MAX || rp2 >= cur.end || rp2 <= rp + 5u || rp2 - lp > 160u) return false;
+        const int jprec = binop_prec_of(jop);
+        if (jprec < min_prec || !(pend_prec < jprec || (pend_prec == jprec && pend_op == jop))) return false;
+        const uint8_t nk = (rp2 + 1u < cur.end) ? __ldg(cur.kinds + rp2 + 1u) : (uint8_t)TK_EOF;
+        if (nk == TK_LBRACK || nk == TK_DOT || nk == TK_ARROW || nk == TK_LPAREN || nk == TK_INC || nk == TK_DEC ||
+            binop_prec_of(nk) > jprec) return false;
+        // one side: [gs, ge) = X shift constant. Finds the last top-level shift operator.
+        auto split = [&](uint32_t gs, uint32_t ge, uint32_t& xs, uint32_t& xe, int64_t& cnt, bool& right) -> bool {
+            while (ge > gs + 2u && __ldg(cur.kinds + gs) == TK_LPAREN && __ldg(dm + gs) == ge - 1u) { gs++; ge--; }
+            uint32_t sh = UINT32_MAX;
+            for (uint32_t p = gs; p < ge; p++) {
+                const uint8_t k = __ldg(cur.kinds + p);
+                if (k == TK_LPAREN || k == TK_LBRACK) { const uint32_t m = __ldg(dm + p); if (m == UINT32_MAX || m >= ge) return false; p = m; continue; }
+                if (k == TK_SHL || k == TK_SHR) { sh = p; continue; }
+                const int pr = binop_prec_of(k);
+                if ((pr != 0 && pr < 8) || k == TK_QUEST || k == TK_COLON || k == TK_COMMA || (k >= TK_ASSIGN && k <= TK_OR_ASSIGN)) {
+                    // (a lower operator at top level is fine only on the X side of a parenthesized X)
+                    return false;
+                }
+            }
+            if (sh == UINT32_MAX || sh == gs || sh + 1u >= ge) return false;
+            if (try_eval_fast_const(sh + 1u, ge, cnt) != 1) return false;
+            right = (__ldg(cur.kinds + sh) == TK_SHR);
+            xs = gs; xe = sh;
+            return true;
+        };
+        uint32_t as = 0, ae = 0, bs = 0, be = 0; int64_t ca = 0, cb = 0; bool ra = false, rb_ = false;
+        if (!split(lp + 1u, rp, as, ae, ca, ra) || !split(rp + 3u, rp2, bs, be, cb, rb_)) return false;
+        if (ra == rb_ || ca <= 0 || cb <= 0 || (ca + cb != 32 && ca + cb != 64)) return false;
+        // r = the right-shift side, l = the left-shift side
+        uint32_t rs = ra ? as : bs, re = ra ? ae : be, ls = ra ? bs : as, le = ra ? be : ae;
+        const int64_t cl = ra ? cb : ca;
+        auto peel = [&](uint32_t& a0, uint32_t& a1) {
+            while (a1 > a0 + 2u && __ldg(cur.kinds + a0) == TK_LPAREN && __ldg(dm + a0) == a1 - 1u) { a0++; a1--; }
+        };
+        peel(rs, re); peel(ls, le);
+        bool masked = false;
+        if (re > rs + 2u && __ldg(cur.kinds + re - 1u) == TK_INT && __ldg(cur.vals + re - 1u) == 0xFFFFFFFFull &&
+            __ldg(cur.kinds + re - 2u) == TK_AMP) {
+            // `Y & 0xFFFFFFFF`: Y is one parenthesized operand or one identifier
+            uint32_t ys = rs, ye = re - 2u;
+            const bool one = (ye == ys + 1u && __ldg(cur.kinds + ys) == TK_IDENT) ||
+                             (ye > ys + 2u && __ldg(cur.kinds + ys) == TK_LPAREN && __ldg(dm + ys) == ye - 1u);
+            if (!one) return false;
+            rs = ys; re = ye; masked = true;
+            peel(rs, re);
+        }
+        if (re - rs != le - ls || le == ls || le - ls > 40u) return false;
+        for (uint32_t q = 0; q < le - ls; q++) {
+            const uint8_t k = __ldg(cur.kinds + ls + q);
+            if (k != __ldg(cur.kinds + rs + q)) return false;
+            switch (k) {
+                case TK_IDENT:
+                    if (__ldg(cur.vals + ls + q) != __ldg(cur.vals + rs + q) || __ldg(cur.lens + ls + q) != __ldg(cur.lens + rs + q)) return false;
+                    // a call would have side effects
+                    if (ls + q + 1u < le && __ldg(cur.kinds + ls + q + 1u) == TK_LPAREN) return false;
+                    break;
+                case TK_INT:
+                    if (__ldg(cur.vals + ls + q) != __ldg(cur.vals + rs + q)) return false;
+                    break;
+                case TK_LPAREN:
+                    // no call through a parenthesized or subscripted callee, no cast: `(` only groups, so what
+                    // stands in front of it must not be an operand end and what follows must not be a type
+                    if (q > 0u) { const uint8_t pk = __ldg(cur.kinds + ls + q - 1u); if (pk == TK_RPAREN || pk == TK_RBRACK || pk == TK_IDENT) return false; }
+                    { const uint8_t fk = __ldg(cur.kinds + ls + q + 1u); if (fk != TK_IDENT && fk != TK_INT && fk != TK_LPAREN && fk != TK_STAR && fk != TK_MINUS) return false; }
+                    break;
+                case TK_RPAREN: case TK_LBRACK: case TK_RBRACK: case TK_DOT: case TK_ARROW:
+                case TK_PLUS: case TK_MINUS: case TK_STAR:
+                    break;
+                default: return false;
+            }
+        }
+        // a parenthesized identifier followed by `(` .. is excluded above; an identifier that names a type
+        // (a cast `(T)x`) cannot be told apart cheaply: take only names that are locals or global variables
+        for (uint32_t q = ls; q < le; q++) {
+            if (__ldg(cur.kinds + q) != TK_IDENT) continue;
+            if (q > ls && (__ldg(cur.kinds + q - 1u) == TK_DOT || __ldg(cur.kinds + q - 1u) == TK_ARROW)) continue;   // a member name
+            const int32_t li = find_local(__ldg(cur.vals + q), cur.src + __ldg(cur.offs + q), __ldg(cur.lens + q));
+            if (li >= 0) { if (sc->locals[li].kind == 2) return false; continue; }
+            const int32_t sid = find_global_sym_cached(__ldg(cur.vals + q), cur.src + __ldg(cur.offs + q), __ldg(cur.lens + q));
+            if (sid < 0 || env->syms[sid].kind != SYM_VAR) return false;
+        }
+        // evaluate X once; its type decides
+        const uint32_t sv_ir = a.pos, sv_rel = a.num_relocs, sv_end = cur.end, sv_la = ((num_labels & 0xFFFFu) << 16) ^ (asm_seq & 0xFFFFu);
+        const bool sv_ovf = a.overflow;
+        cur.pos = ls; cur.end = le;
+        ExprVal xv = gen_expr(depth + 1);
+        const bool whole = (cur.pos == le);
+        cur.end = sv_end;
+        const uint32_t xt = ty_decay(*env, xv.type_id);
+        const uint8_t xk = env->types[xt].kind;
+        const bool ok32 = (xk == TY_U32 && ca + cb == 32), ok64 = (xk == TY_U64 && ca + cb == 64 && !masked);
+        if (!whole || !(ok32 || ok64) || (((num_labels & 0xFFFFu) << 16) ^ (asm_seq & 0xFFFFu)) != sv_la) {
+            a.pos = sv_ir; a.num_relocs = sv_rel; a.overflow = sv_ovf;
+            cur.pos = lp;
+            return false;
+        }
+        if (ok32) a.rol32_i(RAX, (uint8_t)cl); else a.rol64_i(RAX, (uint8_t)cl);
+        cur.pos = rp2 + 1u;
+        out = {xt, false, 0, 0};
+        return true;
+    }
+
+
     struct BinFrame {
         uint8_t  kind;   // 0 = pending binary op (prec >= 3), 1 = opened non-cast '('
         uint8_t  op;     // kind==0: binary op
@@ -5107,6 +5228,15 @@ struct FuncCompilerT {
             uint32_t next_p = 0, tid_f = 0;
             int64_t  iv_f = 0;
             int32_t  slot_f = 0;
+            // core1: `(X >> a) | (X << b)` as one rotate of X
+            if (cur.kind() == TK_LPAREN && cur.ts->d_match) {
+                const bool c1_pend = (sp > 0 && stk[sp - 1].kind == 0);
+                if (c1_try_rotate(lhs, depth, (sp > 0) ? 0 : min_prec, c1_pend ? (int)stk[sp - 1].prec : 0, c1_pend ? stk[sp - 1].op : (uint8_t)0)) {
+                    cur_is_imm = false;
+                    has_runtime_lhs = true;
+                    break;
+                }
+            }
             if (try_peek_imm_leaf(next_p, iv_f, tid_f)) {
                 cur_imm_ir = a.pos;
                 a.mov_ri64(RAX, (uint64_t)iv_f);

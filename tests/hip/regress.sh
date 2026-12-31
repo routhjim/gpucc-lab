@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -28,7 +28,7 @@ done
 # The local-aggregate and frame tests again without opt2 (what the code generator emits must be right on
 # its own, and the older register promotion then sees it), and with the frame kept (GPUCC_OPT2 bit 25 off).
 for v in "GPUCC_OPT2=0" "GPUCC_OPT2=0xFDFFFFFF"; do
-  for t in subscript localagg leaf loopopt; do
+  for t in subscript localagg leaf loopopt rotate; do
     rm -f $W/$t.v; env $v timeout 120 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
     [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [$v]" || bad "$t [$v]"
   done

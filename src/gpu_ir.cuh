@@ -343,6 +343,9 @@ struct X64IrRec {
     __device__ __forceinline__ void shr_i64(uint8_t d, uint8_t i) { emit_ir(IR_SHR_I64, d, i); }
     __device__ __forceinline__ void sar_i64(uint8_t d, uint8_t i) { emit_ir(IR_SAR_I64, d, i); }
 
+    // core1: rotate left by a constant (count 1..31 / 1..63), from the code generator's rotate idiom
+    __device__ __forceinline__ void rol32_i(uint8_t d, uint8_t i) { emit_ir(IR_ROL32_I, d, i); }
+    __device__ __forceinline__ void rol64_i(uint8_t d, uint8_t i) { emit_ir(IR_ROL64_I, d, i); }
     __device__ __forceinline__ void setcc(uint8_t cc, uint8_t d) { emit_ir(IR_SETCC, cc, d); }
     __device__ __forceinline__ uint32_t jmp_rel32(int32_t = 0) { return emit_ir(IR_JMP, 0, 0, UINT32_MAX); }
     __device__ __forceinline__ uint32_t jcc_rel32(uint8_t cc, int32_t = 0) { return emit_ir(IR_JCC, cc, 0, UINT32_MAX); }
