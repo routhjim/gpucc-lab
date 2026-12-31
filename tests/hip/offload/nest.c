@@ -151,13 +151,20 @@ static void g_srad(int steps, float* im, float* c, long nr, long nc) {          
         sum = 0; for (j = 0; j < nc; j++) for (i = 0; i < nr; i++) { tmp = im[i + nr * j]; sum += tmp * tmp; }
         mean = sum / (nr * nc);
         for (j = 0; j < nc; j++) for (i = 0; i < nr; i++) { k = i + nr * j; x = im[up[i] + nr * j] - im[k]; c[k] = 1.0 / (1.0 + x * x / mean); if (c[k] < 0.2) { c[k] = 0.2; } else if (c[k] > 0.9) c[k] = 0.9; }
-        for (j = 0; j < nc; j++) for (i = 0; i < nr; i++) { k = i + nr * j; im[k] = im[k] + 0.25 * c[k] * im[up[i] + nr * j]; }
+        for (j = 0; j < nc; j++) for (i = 0; i < nr; i++) { k = i + nr * j; im[k] = im[k] + 0.25 * c[k] * c[up[i] + nr * j]; }
     }
     big[1] = sum; big[2] = mean; i = 0; big[3] = j;
 }
 static void g_sqrt(int steps, double* a, float* f, int n) { for (int t = 0; t < steps; t++) for (int i = 0; i < n; i++) { a[i] = sqrt(a[i]); f[i] = sqrtf(f[i]); } }
 static void g_inner(int steps) {                                                               /* loops inside the thread that end early, small integers */
-    for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) { int k, n = 0; for (k = 0; k < M; k++) { if (us[i * M + k] % 7 == 3) break; if (us[i * M + k] & 1) continue; n += us[i * M + k]; } us[i * M] = (unsigned short)(us[i * M] * 5 + n + i / (t + 1)); sc[i] = (signed char)(sc[i] + n); }
+    for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) { int k, n = 0; for (k = 0; k < M; k++) n += us[i * M + k] >> 9; for (k = 0; k < M; k++) { if (us[i * M + k] % 7 == 3) break; if (us[i * M + k] & 1) continue; n += us[i * M + k]; } us[i * M] = (unsigned short)(us[i * M] * 5 + n + i / (t + 1)); sc[i] = (signed char)(sc[i] + n); }
+}
+static void g_many(int steps, int n, int m, int i0, int i1, long l0, long l1, double a0, double a1, double a2, double a3, double a4, double a5, float f0, float f1, float f2, float f3) {   /* 5 arrays, 25 scalars */
+    double b0 = a0 * 0.5, b1 = a1 * 0.5, b2 = a2 * 0.5, b3 = a3 * 0.5; int k0 = i0 + 1, k1 = i1 + 2; long k2 = l0 * 3, k3 = l1 - 4;
+    for (int t = 0; t < steps; t++) {
+        for (int i = 1; i < n - 1; i++) for (int j = 1; j < m - 1; j++) { P[i][j] = a0 * A[i][j] + a1 * A[i-1][j] + a2 * A[i+1][j] + a3 * B[i][j-1] + a4 * B[i][j+1] + a5 + b0 * Q[i][j] + b1 + b2 * Q[i][j-1] + b3; ia[i][j] = ia[i][j] * k0 + k1 + i0 * i1; fa[i * 70 + j] = f0 * fa[i * 70 + j] + f1 + f2 * f3; }
+        for (int i = 1; i < n - 1; i++) for (int j = 1; j < m - 1; j++) { A[i][j] = 0.1 * P[i][j] + l0 + k2; B[i][j] = 0.2 * P[i][j] - l1 * 0.001 + k3; }
+    }
 }
 static void c_outside(int steps, double* a, double* b, int n, int d) { for (int t = 0; t < steps; t++) for (int i = 0; i < n; i++) { b[i] = a[i] * 0.5; if (i == 5) b[i] = a[i + d]; } }         /* a[n + something] exists but was not copied */
 static void c_toint(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) ia[i][j] = (int)(A[i][j] * 1e13); }
@@ -210,7 +217,7 @@ int main(int argc, char** argv) {
     { int lo; long to; g_while(S, &lo, &to); printf("%d %ld\n", lo, to); show("g_while"); g_while(0, &lo, &to); printf("%d %ld\n", lo, to); show("c_while no steps"); }
     for (int i = 0; i < N * M; i++) fa[i] = fabsf(fa[i]) + 0.5f; g_srad(S, fa, fb, N, M); show("g_srad");
     for (int i = 0; i < N * M; i++) { unsigned long u = bits() & 0x7fffffffffffffffUL; unsigned v = (unsigned)bits() & 0x7fffffffu; memcpy(&big[i], &u, 8); memcpy(&fa[i], &v, 4); if (!(big[i] < INFINITY)) big[i] = i; if (!(fa[i] < INFINITY)) fa[i] = i; } g_sqrt(1, big, fa, N * M); show("g_sqrt");
-    g_inner(S); show("g_inner"); c_outside(S, big, big + 9000, 5000, 6000); show("c_outside");
+    g_inner(S); show("g_inner"); g_many(S, N, M, 3, 5, 7, 11, .11, .12, .13, .14, .15, .16, .5f, .25f, .125f, .75f); show("g_many"); c_outside(S, big, big + 9000, 5000, 6000); show("c_outside");
     n_delta(S, big, big + 9000, 5000); show("n_delta"); printf("%g\n", n_last(S)); show("n_last"); { static int ix[N]; for (int i = 0; i < N; i++) ix[i] = i * 7 % 50; n_scatter(S, ix); show("n_scatter"); } n_return(S); show("n_return"); n_static(S); show("n_static");
     c_flat(S, 40, M, M, big, big + 40 * M); show("c_flat fits"); c_flat(S, 40, M, M, big, big + 7 * M + 3); show("c_flat overlap"); c_flat(S, 40, M, M - 5, big, big + 60 * M); show("c_flat short rows");
     c_flat(0, 40, M, M, big, big + 40 * M); show("c_flat no steps"); c_flat(S, 0, M, M, big, big + 40 * M); show("c_flat no rows"); g_jacobi(0, N, M, A, B); show("no steps");

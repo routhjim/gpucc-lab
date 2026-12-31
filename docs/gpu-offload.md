@@ -144,6 +144,9 @@ come from different runs (single runs of 2mm took 3.6 and 4.7 s):
 | 2mm | 18.5 | 4.74 | 0.180 0.179 0.170 | 3.65 | 0.31 - 0.36 |
 | 3mm | 27.1 | 6.04 | 0.230 0.266 0.238 | 5.57 | 0.36 - 0.41 |
 
+These were taken when the GPU still ran inside the program. With the helper process (one run each): gemm 0.18, 2mm
+0.23, 3mm 0.30.
+
 At LARGE these programs need 0.11 to 0.22 s on the CPU, about what a GPU start costs: little to gain.
 
 **Compile time**: the searches for candidates take 0.7 and 6.5 ms on SQLite (2.7 MB preprocessed); the text is
@@ -159,23 +162,23 @@ copied to the host for the vectoriser anyway.
 `src/gpu_nest_rewrite.hpp`, a pass of its own over the preprocessed text, takes the whole time loop. The
 arrays are copied to the GPU once, all steps run there, and the results come back once: that is what
 makes it pay (docs/llm-gpu-kernels.md: one kernel call per sweep never did). PolyBench LARGE, seconds,
-start-up included, single runs of the CPU columns, three of ours:
+start-up included, one run each, on the final version with the helper process:
 
 | | gcc -O3 | gpucc without | gpucc |
 |---|---:|---:|---|
-| jacobi-2d | 0.855 | 0.731 | 0.105 0.104 0.106 |
-| heat-3d | 1.172 | 0.912 | 0.138 0.145 0.146 |
-| fdtd-2d | 0.680 | 0.590 | 0.121 0.119 0.119 |
-| adi | 7.06 | 7.77 | 1.30 1.30 1.30 |
+| jacobi-2d | 1.12 | 0.85 | 0.14 |
+| heat-3d | 1.26 | 1.12 | 0.19 |
+| fdtd-2d | 0.74 | 0.58 | 0.16 |
+| adi | 6.93 | 6.27 | 1.31 |
 | jacobi-1d (0.4 ms) | 0.0004 | 0.0003 | 0.0003 (not worth it) |
 
 Whole processes around the break-even (jacobi-2d n = 500, 650, 800; heat-3d 60, 80; adi 250, 400): no size at
 which the default was slower beyond the noise; heat-3d gains from n = 80 on (0.23 to 0.13 s).
 
 Rodinia, the program's own figure for the computation, output files identical to gcc's and to gpucc's without
-offload: hotspot3D (512 x 512 x 8, 100 steps) 0.37 s with gcc -O3, 0.59 without offload, 0.12 with; srad_v1 (2048 x
-2048, 100 steps) 7.4, 7.6 and 2.4. Taken on the day the GPU start needed a second (see "The helper"), which hides most of
-the gain of the shorter one: at its default size (502 x 458) srad_v1 needs 0.15 s with gcc.
+offload: hotspot3D (512 x 512 x 8, 100
+steps) 0.37 s with gcc -O3, 0.63 without offload, 0.13 with; srad_v1 (100 steps) at 502 x 458 0.16, 0.25 and 0.15, at
+2048 x 2048 5.0, 9.9 and 2.7 (one run each; the CPU times of the last vary by half between runs).
 
 **What is taken.** Steps: `for` that counts up by 1, `do ... while` and `while` with a condition over scalars. In a step,
 in any number:
@@ -238,7 +241,7 @@ What the declarations say is read from the text as a guess, and the generated te
 it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
 declaration in scope and refuses.
 
-Tests: `nest.c` (23 loops taken, 18 look-alikes not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
+Tests: `nest.c` (27 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
 above, of which many are not parallel. An earlier version of the pass was run with its dependence test broken on
 purpose, in two ways: the fuzzer reported 5 of 5 programs.
 
