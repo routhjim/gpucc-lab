@@ -212,6 +212,14 @@ readers.
 - **A pass that writes a load, store or call to an index other than its own must copy the word of
   the op it moves, or clear the access part of the word at the new index** (`F[i] &=
   IRF_PLACE_MASK`). A stale access part on a memory op is a silent wrong-code bug.
+- The fact words end in front of loop inversion, the loop stage and the combiner, but "this access is not
+  volatile" does not: the recorder also sets `IR_FL_PLAIN` (bit 1 of `IrOp::flags`) on every load and
+  store that gets an access class, and that bit moves with the op. A pass that builds a memory op from
+  another one takes the bit from the op whose access it is, never from the slot it writes to. Without
+  the bit an access may be moved or folded into its consumer, but it is not repeated, not run where the
+  source does not run it, not changed in width, and not exchanged with another access without the bit.
+  ([combiner.md](combiner.md) is the one user behind the loop stage.) The code generator's byte-order
+  loads ([cgfix.md](cgfix.md)) ask the same question through `fx_plain`.
 - New IR ops with a memory operand must be in `ir_is_mem_op()`; the remembered-memory stage treats a
   memory op it does not know as a store to everything.
 
@@ -229,4 +237,4 @@ only inside loops (off by default). (Bit 24 belongs to docs/cgfix.md.)
 `tests/hip/memfacts.c` (every transformation with arguments that alias and that do not; output
 compared with gcc's), `tests/hip/memfacts_nsa.c` (type punning through pointers, compiled with
 `-fno-strict-aliasing` by both compilers), `tests/hip/memfacts_vol.c` with `memfacts_vol.py`
-(volatile accesses counted in the object code).
+(volatile accesses in the object code: their number, order and width, and that none became unconditional).

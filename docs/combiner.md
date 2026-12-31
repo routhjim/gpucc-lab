@@ -28,7 +28,8 @@ conditional jumps.
 - **Loads.** A load is not moved across a store, a call or an op the stage does not know (an unknown
   op counts as a store unless it is pure). The exception is a frame load `[rbp + d]` without index
   across frame stores that do not overlap it. A load through a pointer keeps its width: it may be a
-  device register. A load is only run unconditionally (bit 13) when it is a frame load or when the
+  device register. Two loads that may both be volatile (no `IR_FL_PLAIN`, [facts.md](facts.md)) do not
+  change places. A load is only run unconditionally (bit 13) when it is a frame load or when the
   code in front of the jump has just read the same address at least as wide.
 
 ## The parts

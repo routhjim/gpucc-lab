@@ -5536,7 +5536,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             if (!free_slots) continue;
             for (int c = 0; c < k; c++) {
                 IrOp q = h[c];
-                q.flags = (uint8_t)((q.flags & 0x30u) | (ops[s0 + (uint32_t)c].flags & 1u));
+                q.flags = (uint8_t)((q.flags & (0x30u | IR_FL_PLAIN)) | (ops[s0 + (uint32_t)c].flags & 1u));
                 ops[s0 + (uint32_t)c] = q;
             }
             ops[i] = IrOp{IR_JCC, (uint8_t)(ops[hj].r1 ^ 1u), 0, (uint8_t)(ops[i].flags & 1u), 0u, (uint64_t)(hj + 1u)};

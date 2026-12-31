@@ -153,10 +153,17 @@ struct alignas(16) IrOp {
     uint8_t  op;
     uint8_t  r1;      // dst / base / cc / tkind
     uint8_t  r2;      // src / aux
-    uint8_t  flags;   // bit 0 = is_branch_target
+    uint8_t  flags;   // bit 0 = is_branch_target, bit 1 = IR_FL_PLAIN
     uint32_t aux;     // addend or secondary field
     uint64_t imm;     // imm64, disp32, target IR idx, or sym_id
 };
+
+// IrOp::flags bit 1, on a load or store through a pointer: an ordinary access of a non-volatile lvalue
+// (it had an access class in its fact word, docs/facts.md). It says less than the fact word and lives
+// longer: the word stays with the index and is dropped when ops start to move, the bit moves with the
+// op. Without it an access may be volatile: it may move or become a memory operand, but it happens
+// exactly as often as in the source, at its width, and in order with every other such access.
+#define IR_FL_PLAIN 0x02u
 
 // Indexed memory operands. opt2 may give a load, store or IR_LEA_IDX the address
 // [base + index * 2^scale + disp] by setting aux = IR_IDX_MAGIC | (scale << 8) | index register.
@@ -353,6 +360,7 @@ struct X64IrRec {
         uint32_t idx = pos;
         uint8_t fl = (uint8_t)((next_seg & 3u) << 4);
         next_seg = 0;
+        if ((f_next & IRF_CLS_MASK) != 0u && op != IR_CALL_SYM && op != IR_LEA_IDX && ir_is_mem_op(op)) fl |= IR_FL_PLAIN;
         if (pos < cap) {
             uint64_t lo = (uint64_t)op | ((uint64_t)r1 << 8) | ((uint64_t)r2 << 16) |
                           ((uint64_t)fl << 24) | ((uint64_t)aux << 32);
@@ -759,7 +767,7 @@ __device__ inline void opt_regalloc_warp(
     uint32_t nsyms = env.num_syms;
     for (uint32_t i = lane; i < n; i += 32u) {
         uint8_t op = ops[i].op;
-        ops[i].flags &= 0xF0u; // preserve segment prefix bits (4..5) and the loop alignment code (6..7, IR_FL_ALIGN)!
+        ops[i].flags &= (uint8_t)(0xF0u | IR_FL_PLAIN); // preserve IR_FL_PLAIN, segment prefix bits (4..5) and the loop alignment code (6..7, IR_FL_ALIGN)!
         if (op == IR_CALL_SYM || op == IR_CALL_R64) my_call = 1u;
         if (op == IR_INLINE_ASM || op == IR_ASM_BARRIER || op == IR_RAW_BYTES) my_asm = 1u;
         else if (op == IR_CALL_SYM) {

@@ -44,7 +44,8 @@
 //                movzbl %al,%eax` -> `movzbl [m],%eax`).
 // A load is never moved across a store, a call or an op this file does not know, except a frame
 // load ([rbp + d], no index) across frame stores that do not overlap it. A load through a pointer
-// keeps its width (it may be a device register).
+// keeps its width (it may be a device register). An access without IR_FL_PLAIN may be volatile: it is
+// never run where the source would not run it, and two of them keep their order.
 // ============================================================
 
 #define O2K_COPY (1u << 8)
@@ -292,15 +293,24 @@ __host__ __device__ __forceinline__ int o2k_mem_write(const IrOp& q, const O2Du&
     return 2;
 }
 
+// Op q reads memory in a way whose order with other such reads counts: through a pointer, and not
+// known to be an ordinary access (IR_FL_PLAIN).
+__host__ __device__ __forceinline__ bool o2k_ordered_read(const IrOp& q) {
+    if ((q.flags & IR_FL_PLAIN) || !ir_is_mem_op(q.op) || q.op == IR_LEA_IDX) return false;
+    return q.r2 != RBP || (q.flags & 0x30u) != 0u;
+}
+
 // The load of register S (general, or XMM when xm) that op i can take as its memory operand: the op
 // in front of i that defines S, reached without a label, branch or call, with S unread in between,
-// the registers of its address unchanged and no store in between that might hit what it reads.
+// the registers of its address unchanged and no store in between that might hit what it reads. Two
+// reads that may both be volatile do not change places.
 // `want` = the load opcode asked for (0 with *any = true: whatever defines S, for the caller to judge).
 // Returns its index or 0xFFFFFFFF.
 __host__ __device__ inline uint32_t o2k_find_load(const IrOp* ops, uint32_t c_s, uint32_t i, uint8_t S, bool xm,
                                                   uint8_t want, uint8_t want2) {
     const uint32_t bS = o2k_bit(xm, S);
     uint32_t dmask = 0u;
+    bool rd_ord = false;                             // an ordered read in between
     bool wr_any = false; int32_t wlo = 0, whi = 0; bool wr_frame = false;   // frame bytes written in between: [wlo, whi)
     uint32_t k = i;
     for (int steps = 0; k > c_s && steps < 16; steps++) {
@@ -318,7 +328,7 @@ __host__ __device__ inline uint32_t o2k_find_load(const IrOp* ops, uint32_t c_s,
             uint32_t am = O2_G(q.r2) | (idx ? O2_G(ir_idx_reg(q)) : 0u);
             if (!xm) am &= ~bS;   // (`mov S,[S + d]`: with the load gone S still holds the address)
             if (dmask & am) return 0xFFFFFFFFu;
-            if (wr_any) return 0xFFFFFFFFu;
+            if (wr_any || (rd_ord && o2k_ordered_read(q))) return 0xFFFFFFFFu;
             if (wr_frame) {
                 if (q.r2 != RBP || idx || (q.flags & 0x30u)) return 0xFFFFFFFFu;
                 const int32_t d = (int32_t)(uint32_t)q.imm;
@@ -328,6 +338,7 @@ __host__ __device__ inline uint32_t o2k_find_load(const IrOp* ops, uint32_t c_s,
         }
         if (dq.use & bS) return 0xFFFFFFFFu;
         dmask |= dq.def;
+        if (o2k_ordered_read(q)) rd_ord = true;
         int32_t d = 0, sz = 0;
         const int w = o2k_mem_write(q, dq, d, sz);
         if (w == 1) wr_any = true;
@@ -372,7 +383,7 @@ __host__ __device__ inline bool o2k_flag_readers(const IrOp* ops, const uint32_t
 // The memory-operand op that load D turns into (the address, index and segment prefix are D's).
 __host__ __device__ __forceinline__ IrOp o2k_mk_mem(uint8_t op, uint8_t r1, const IrOp& D, uint8_t uflags, bool has_imm, int32_t imm) {
     const int32_t disp = (int32_t)(uint32_t)D.imm;
-    return IrOp{op, r1, D.r2, (uint8_t)((uflags & ~0x30u) | (D.flags & 0x30u)), ir_has_idx(D) ? D.aux : 0u,
+    return IrOp{op, r1, D.r2, (uint8_t)((uflags & ~(0x30u | IR_FL_PLAIN)) | (D.flags & (0x30u | IR_FL_PLAIN))), ir_has_idx(D) ? D.aux : 0u,
                 has_imm ? ir_k_mk_imm(imm, disp) : (uint64_t)(int64_t)disp};
 }
 
@@ -568,7 +579,7 @@ __host__ __device__ inline bool o2k_ext(IrOp* ops, const uint32_t* L, uint32_t n
         else if (uw == 2u && l8) nl = (d.op == IR_MOVZX_RM8) ? IR_MOVZX_RM8 : (usx ? IR_MOVSX_RM8 : (uint8_t)0u);   // (zero-extending a sign-extended byte to 16 bits is neither)
         else if (uw == 4u && (l8 || l16)) nl = (d.op == IR_MOVZX_RM8 || d.op == IR_MOVZX_RM16) ? d.op : (usx ? d.op : (uint8_t)0u);
         if (nl && o2k_find_load(ops, c_s, i, S, false, d.op, d.op) == j) {
-            IrOp u = d; u.op = nl; u.r1 = o.r1; u.flags = (uint8_t)((o.flags & ~0x30u) | (d.flags & 0x30u));
+            IrOp u = d; u.op = nl; u.r1 = o.r1; u.flags = (uint8_t)((o.flags & ~(0x30u | IR_FL_PLAIN)) | (d.flags & (0x30u | IR_FL_PLAIN)));
             ops[i] = u;
             ops[j].op = IR_NOP;
             return true;
@@ -833,6 +844,8 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
                 if (!(dq.prop & O2P_PURE)) {
                     uint8_t b = 0; uint32_t ix = 0; int32_t d = 0, w = 0;
                     const bool rd = o2k_mem_read(q, b, ix, d, w);
+                    // (one read more than the source has when the first condition fails: not of something volatile)
+                    if (rd && o2k_ordered_read(q)) return 0u;
                     if (rd && !o2k_read_before(ops, c_s, i, q)) return 0u;
                     if (!rd && !o2k_is_cmp(q.op)) return 0u;
                     if (rd && (before & (O2_G(b) | (ix ? O2_G((uint8_t)(ix & 15u)) : 0u)))) return 0u;   // (its address is made in the arm)
@@ -905,7 +918,7 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
     for (uint32_t x = first; x < tA; x++) {
         const uint8_t keep = (uint8_t)(ops[x].flags & ((x == first) ? 0xC9u : 0x09u));
         if (ops[x].op == IR_FRAME_KILL) continue;
-        if (w < m) { IrOp q = nw[w++]; q.flags = (uint8_t)((q.flags & 0x30u) | keep); ops[x] = q; }
+        if (w < m) { IrOp q = nw[w++]; q.flags = (uint8_t)((q.flags & (0x30u | IR_FL_PLAIN)) | keep); ops[x] = q; }
         else { ops[x].op = IR_NOP; }
     }
     return tA - 1u;

@@ -6469,12 +6469,14 @@ struct FuncCompilerT {
         cur.end = sv_end;
         const bool okv = whole && xv.is_lval && xv.bit_width == 0 && xv.addr_space == 0 && xv.type_id < env->max_types &&
                          env->types[xv.type_id].kind == TY_U8 && !a.overflow &&
+                         (fx_plain || !(env->fx & FXE_RECORD)) &&    // nothing volatile named in it: four accesses may become one
                          (((num_labels & 0xFFFFu) << 16) ^ (asm_seq & 0xFFFFu)) == sv_la;
         if (!okv || !a.cg_pop_byte_load()) {
             a.pos = sv_ir; a.num_relocs = sv_rel; a.overflow = sv_ovf;
             cur.pos = lp;
             return false;
         }
+        if (fx_plain) a.f_acc(IRF_C_ANY << IRF_CLS_SHIFT);
         if (nt == 4u) { a.mov_rm32(RAX, RAX, 0); if (be) a.bswap32(RAX); }
         else { a.mov_rm64(RAX, RAX, 0); if (be) a.bswap64(RAX); }
         cur.pos = endp;
