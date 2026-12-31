@@ -173,6 +173,26 @@ static long scopes(int n) {
     }
     return r;
 }
+/* 13b. parenthesized scalars whose value the compiler knew: the assignment must end that knowledge */
+#define NI __attribute__((noinline))
+NI static int k1(int y) { int x = 0; ((x)) = y; if (x) return 1; return 2; }
+NI static int k2(int y) { int x = 1; ((x)) = y; if (x) return 1; return 2; }
+NI static int k3(int y) { int x = 0; (x)++; if (x) return 1 + y; return 2; }
+NI static int k4(int y) { int x = 0; ((x)) |= y; return x ? 10 : 20; }
+NI static int k5(int y) { const int n = 4; int x = n; ((x)) -= y; int a[8] = {0}; a[x] = 7; return a[0] + a[4] * 2 + (x == 4); }
+NI static int k6(int y) { int x = 0; ((x))++; ((x)) = ((x)) + y; while (x) { x--; y += 2; } return y; }
+NI static int k7(int y) { struct { int f; } s; int x = 2; s.f = x; (s.f) = y; ((s).f) += x; (s.f)++; return s.f * 10 + x; }
+/* 13c. an array at the end of a union member, indexed past its declared length into the union's storage */
+NI static long trail(unsigned k, int n) {
+    union { struct { int n; int v[1]; } s; int all[8]; } u; long r = 0;
+    for (int i = 0; i < 8; i++) u.all[i] = i * 11;
+    u.all[5] = n; r += u.s.v[k];          /* k == 4: all[5] */
+    u.s.v[k] = n + 1; r = r * 7 + u.all[5];
+    u.all[6] += 3; r = r * 7 + u.s.v[k + 1];
+    struct { int head; struct { short a[2]; int b[2]; } in; int tail; } t; t.head = 1; t.in.a[0] = 2; t.in.a[1] = 3; t.in.b[0] = 4; t.in.b[1] = 5; t.tail = 6;
+    t.in.b[k & 1] += n; t.tail += t.in.b[1] + t.in.a[k & 1]; t.in.a[n & 1] = 9;
+    return r * 31 + t.in.b[0] + t.in.b[1] * 3 + t.tail * 5 + t.in.a[0] + t.in.a[1] * 7 + t.head;
+}
 /* 14. an element address handed out as the array (decay), the struct reached from a member address */
 __attribute__((noinline)) static long sum3(const int *p) { return p[0] + p[1] + p[2]; }
 static long decay(int n) {
@@ -194,6 +214,8 @@ int main(void) {
     printf("vla %ld %ld\n", vla(3), vla(10));
     printf("ptrs %ld %ld\n", ptrs(0), ptrs(1));
     printf("ops2 %ld %ld\n", ops2(41), ops2(-7));
+    printf("known %d %d %d %d %d %d %d %d %d %d\n", k1(0), k1(5), k2(0), k2(5), k3(3), k4(0), k4(2), k5(4), k6(3), k7(8));
     printf("va %ld scopes %ld decay %ld\n", va(4, 10, 20, 30, 40), scopes(9), decay(8));
+    printf("trail %ld %ld\n", trail(4u, 100), trail(4u, -7));
     return 0;
 }

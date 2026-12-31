@@ -3920,6 +3920,10 @@ struct FuncCompilerT {
         uint32_t save_rel = a.num_relocs;
 
         ExprVal v = gen_primary(depth + 1);
+        // core1: may an out-of-range subscript of the array member reached so far land in other storage of
+        // the same variable by the usual leniency for arrays at the end of an object (a union on the
+        // way, then only last members)? See the subscript case below.
+        bool c1_flex = false;
 
         while (cur.pos < cur.end) {
             uint8_t k = cur.kind();
@@ -3937,10 +3941,11 @@ struct FuncCompilerT {
                         const int c1_k = c1_idx_split(c1_rb, c1_slot, c1_tid, c1_c);
                         if (c1_k == 2) {
                             if (c1_c != 0) a.add_ri64(RAX, (int32_t)(c1_c * (int64_t)env->types[elem_tid].size));
-                        } else if (c1_ld && c1_bk == TY_ARRAY && env->types[v.type_id].is_complete && env->types[v.type_id].size != 0u) {
+                        } else if (c1_ld && !c1_flex && c1_bk == TY_ARRAY && env->types[v.type_id].is_complete && env->types[v.type_id].size != 0u) {
                             // A variable index into a local array whose element is read or written right
                             // here: the access stays inside this array, so the address taken for it is that
-                            // of the array alone, not of the variable the array is a member of.
+                            // of the array alone, not of the variable the array is a member of. (Not for an
+                            // array that ends a union member: c1_flex.)
                             int32_t c1_d = 0; uint32_t c1_cov = 0;
                             if (a.c1_frame_addr(save_code, c1_d, c1_cov) && c1_cov != 0u) {
                                 a.pos = save_code;
@@ -3999,6 +4004,15 @@ struct FuncCompilerT {
                     cur.pos++;
                 }
                 uint32_t off = f.offset + ex;
+                {   // core1: see c1_flex
+                    const TypeRec& c1_st = env->types[v.type_id];
+                    if (is_arrow || c1_st.kind != TY_STRUCT || f.type_id >= env->max_types) c1_flex = true;
+                    else {
+                        const uint32_t c1_al = c1_st.align ? c1_st.align : 1u;
+                        const uint64_t c1_end = (((uint64_t)off + env->types[f.type_id].size + c1_al - 1u) / c1_al) * c1_al;
+                        if (c1_end < c1_st.size) c1_flex = false;   // something of the struct lies behind this member
+                    }
+                }
                 if (off > 0) a.add_ri64(RAX, (int32_t)off);
                 if (!new_as) new_as = env->types[f.type_id].addr_space;
                 if (env->types[f.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[f.type_id])) {
@@ -4025,9 +4039,13 @@ struct FuncCompilerT {
                                     !ty_is_agg(vt_inc) && vt_inc.kind != TY_ARRAY &&
                                     vt_inc.kind != TY_VA_LIST && vt_inc.kind != TY_FUNC &&
                                     a.try_pop_rax_load(save_code));
-                {   // core1: `x.f++` / `a[2]--` at a constant frame address, in place (as for a plain local above)
+                {   // core1: `x.f++` / `a[2]--` at a constant frame address, in place (as for a plain local above).
+                    // (Not `(x)++`: that goes through gen_addr below, which forgets a known value of x.)
                     int32_t c1_d = 0;
-                    if (!popped_addr && v.is_lval && v.bit_width == 0 && v.addr_space == 0 && a.num_relocs == save_rel &&
+                    const uint8_t c1_pk = (cur.pos > save_pos) ? __ldg(cur.kinds + cur.pos - 1u) : (uint8_t)TK_EOF;
+                    const bool c1_shape = c1_pk == TK_RBRACK ||
+                                          (c1_pk == TK_IDENT && cur.pos >= save_pos + 3u && __ldg(cur.kinds + cur.pos - 2u) == TK_DOT);
+                    if (c1_shape && !popped_addr && v.is_lval && v.bit_width == 0 && v.addr_space == 0 && a.num_relocs == save_rel &&
                         ((vt_inc.kind >= TY_BOOL && vt_inc.kind <= TY_U64) || vt_inc.kind == TY_PTR || vt_inc.kind == TY_ENUM) &&
                         a.c1_frame_load(save_code, c1_d)) {
                         cur.pos++;
@@ -5980,8 +5998,14 @@ struct FuncCompilerT {
         }
         // core1: the left side was read with one plain frame load (gen_postfix: a field or constant-index
         // element of a local aggregate). Its address is that constant; nothing needs to be parsed again.
+        // Only when the left side ends in `.field` or `]`: a parenthesized scalar local, `((x)) = y`, is one
+        // frame load too, but it must go through gen_addr below, which is where a local whose value was
+        // known at compile time stops being known.
         int32_t c1_d = 0;
-        const bool c1_direct = !zero_rw && lhs.is_lval && lhs.bit_width == 0 && lhs.addr_space == 0 && !a.overflow &&
+        const uint8_t c1_pk = (cur.pos > save_pos) ? __ldg(cur.kinds + cur.pos - 1u) : (uint8_t)TK_EOF;
+        const bool c1_shape = c1_pk == TK_RBRACK ||
+                              (c1_pk == TK_IDENT && cur.pos >= save_pos + 3u && __ldg(cur.kinds + cur.pos - 2u) == TK_DOT);
+        const bool c1_direct = c1_shape && !zero_rw && lhs.is_lval && lhs.bit_width == 0 && lhs.addr_space == 0 && !a.overflow &&
                                ((lht.kind >= TY_BOOL && lht.kind <= TY_U64) || lht.kind == TY_PTR || lht.kind == TY_ENUM ||
                                 lht.kind == TY_F32 || lht.kind == TY_F64) &&
                                a.num_relocs == save_rel && a.c1_frame_load(save_code, c1_d);
