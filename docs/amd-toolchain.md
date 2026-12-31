@@ -108,3 +108,45 @@ build-hip/gpucc -c <SQLite flags of tests/hip/regress.sh> sqlite3.c -o bad.o
 
 and compare `.text` with the same tree built by plain `./build-hip.sh`. Without `EXEC_JOIN_CHECK=0`
 the first build stops at `arch_d.OPT` and prints where the write is.
+
+## The run-time can crash while it starts
+
+About once in several hundred gpucc processes (more often on a loaded machine) the process died
+with SIGSEGV a few tenths of a second after it started, with nothing on stderr and no object
+written. This was the "sporadic abort" seen all through the port: test scripts recorded it as a
+failed check or as "passed after a retry".
+
+The crash is not in gpucc. The core files (`coredumpctl info <pid>`; systemd keeps them) show it in
+one of the run-time's own threads, `rocr::core::Runtime::AsyncEventsLoop` in
+`libhsa-runtime64.so.1`, while the thread that called into HIP first is still inside
+`hsa_init` -> `Runtime::Load` (24 of 27 core files of one day; in the other three it had just
+returned). The faulting instruction reads an element of a `std::vector` through a pointer to its
+storage that the loop loaded earlier, while the loop bound is read again from the vector on every
+pass: the vector was reallocated by another thread in between. It is a data race inside the
+run-time's start-up (ROCm 7.10), independent of what the program does afterwards, of GPU memory and
+of the GPU stack size.
+
+What gpucc does about it (`gpucc_rt_start_guard` in `src/main.cu`): while the run-time starts, a
+SIGSEGV makes the process start itself again, once (`execve` of its own executable with the same
+arguments), with a line on stderr:
+
+    gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once
+
+Nothing has been compiled or written at that point. The guard is removed as soon as the run-time is
+up, so a crash at any other time, or in the second start, ends the process as before.
+`GPUCC_RT_RESTART=0` turns the guard off. `GPUCC_TEST_RT_CRASH=<ms>` provokes a SIGSEGV in another
+thread that many milliseconds into the start; the gate uses it. The test scripts count such runs
+separately (status `restarted`, `docs/testing-amd.md`). The daemon is not covered: it starts the
+run-time once and stays up.
+
+## A full temporary directory kills gpucc inside the run-time
+
+HIP's code-object manager (`libamd_comgr`, which contains LLVM) creates a directory
+`comgr-<pid>-...` under `/tmp` in every process. When `/tmp` is full it cannot write there, LLVM
+reports a fatal error from the destructor of the output stream and calls `exit()` inside the
+library, and the process then dies with SIGSEGV in another thread that is still inside HIP
+(`gpu_backend_arch_d_preload`). On a machine where `/tmp` is a RAM disk shared by many jobs this
+comes in bursts: 108 core files in four bursts on one day, each at a time when `/tmp` had reached
+its quota, and each burst left its empty `/tmp/comgr-*` directories behind. The remedy is space in
+`/tmp`; gpucc's own temporary files should not go there either (it does not honour `TMPDIR` for its
+link directory `gpucc_link_<pid>_<n>` yet).

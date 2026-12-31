@@ -15,13 +15,16 @@
 #        script that starts gpucc.
 #  - The time limit covers the command only. The wait for the lock is measured separately; where this
 #    script takes the lock it is limited by GPUCC_LOCK_WAIT_MAX (default 3600 s).
+#  - At the time limit the command gets SIGABRT (where core dumps are collected, `coredumpctl info
+#    <pid>` then shows where a hung process was), and SIGKILL ten seconds later.
 #  - Exit status: the command's; 124 = it ran into the time limit (or was stopped by the lock
 #    library's own watchdog); 125 = the lock was not free within GPUCC_LOCK_WAIT_MAX (a problem of
 #    the test set-up, not of the command).
 #  - With GPUCC_RUN_LOG=<directory>: one line per run in <directory>/invocations.tsv
 #        time  status  exit  signal  lock-wait-s  run-s  directory  command
-#    (status: ok / fail = non-zero exit / crash = died on a signal or reported a GPU error / timeout /
-#    lock-timeout), and for every run that is not `ok` a block in <directory>/failures.log with the
+#    (status: ok / restarted = ok after gpucc started itself again because the GPU run-time crashed
+#    while starting / fail = non-zero exit / crash = died on a signal or reported a GPU error /
+#    timeout / lock-timeout), and for every run that did not end well a block in <directory>/failures.log with the
 #    last lines of its stderr and the other processes that had the GPU open at that moment.
 lim=$1; shift
 lock=${GPUCC_GPU_LOCK:-${XDG_CACHE_HOME:-$HOME/.cache}/gpucc-gpu.lock}
@@ -46,11 +49,11 @@ if [ $self = 1 ]; then
   ( # the watcher: time runs only while the command is not queued for the lock
     acq=
     while kill -0 $pid 2>/dev/null; do
-      if grep -q "^[0-9]*: -> FLOCK .* $pid " /proc/locks 2>/dev/null; then acq=
+      if grep -q "^[0-9]*: *-> FLOCK .* $pid " /proc/locks 2>/dev/null; then acq=
       else
         [ -z "$acq" ] && { acq=$(us); echo $acq > $st; }
         if [ $(( $(us) - acq )) -ge $(( lim * 1000000 )) ]; then
-          echo timeout > $st.to; kill -TERM $pid 2>/dev/null; sleep 5; kill -KILL $pid 2>/dev/null; break
+          echo timeout > $st.to; kill -ABRT $pid 2>/dev/null; sleep 10; kill -KILL $pid 2>/dev/null; break
         fi
       fi
       sleep 0.1
@@ -71,8 +74,8 @@ else
   fi
   t0=$(us)
   if [ -z "$rc" ]; then
-    if [ -n "$errf" ]; then timeout -k 5 "$lim" $pd "$@" 9>&- 2> "$errf"; rc=$?; cat "$errf" >&2
-    else timeout -k 5 "$lim" $pd "$@" 9>&-; rc=$?; fi
+    if [ -n "$errf" ]; then timeout -s ABRT -k 10 "$lim" $pd "$@" 9>&- 2> "$errf"; rc=$?; cat "$errf" >&2
+    else timeout -s ABRT -k 10 "$lim" $pd "$@" 9>&-; rc=$?; fi
   fi
   t1=$(us)
 fi
@@ -83,9 +86,12 @@ elif [ $rc = 124 ] || [ $rc = 137 ]; then st=timeout
 elif [ $rc -gt 128 ]; then sig=$((rc - 128)); st=crash
 elif [ $rc != 0 ]; then st=fail; fi
 if [ $st = fail ] && [ -n "$errf" ] && grep -q 'HSA_STATUS\|\[CUDA ERROR\]' "$errf"; then st=crash; fi
+# gpucc started itself again after the GPU run-time crashed while starting (docs/amd-toolchain.md):
+# the run is good, and it is counted
+if [ $st = ok ] && [ -n "$errf" ] && grep -q 'run-time crashed while it was starting' "$errf"; then st=restarted; fi
 wait_s=$(echo "($t0 - $t_wait) / 1000000" | bc -l); run_s=$(echo "($t1 - $t0) / 1000000" | bc -l)
 printf '%s\t%s\t%d\t%d\t%.3f\t%.3f\t%s\t%s\n' "$(date +%H:%M:%S)" $st $rc $sig "$wait_s" "$run_s" "$PWD" "$*" >> "$GPUCC_RUN_LOG/invocations.tsv"
-if [ $st != ok ]; then
+if [ $st != ok ] && [ $st != restarted ]; then
   {
     printf -- '---- %s  %s  exit %d%s  lock wait %.1f s  run %.2f s (limit %s s)\n' "$(date +%H:%M:%S)" $st $rc "$([ $sig != 0 ] && echo " (SIG$(kill -l $sig 2>/dev/null))")" "$wait_s" "$run_s" "$lim"
     echo "     $*"

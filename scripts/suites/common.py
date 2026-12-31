@@ -187,7 +187,14 @@ def gpu_run(cmd, cwd=None, timeout=COMPILE_TIMEOUT, what="gpucc", expect=None, e
                         continue
                 killed = True
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)       # the whole group: no orphan keeps the GPU
+                    # SIGABRT first: where core dumps are collected (coredumpctl) the stacks of the hung
+                    # process can then be read; then the whole group, so that no orphan keeps the GPU
+                    os.kill(p.pid, signal.SIGABRT)
+                    try:
+                        p.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    os.killpg(p.pid, signal.SIGKILL)
                 except OSError:
                     pass
                 out, err = p.communicate()
@@ -217,6 +224,8 @@ def gpu_run(cmd, cwd=None, timeout=COMPILE_TIMEOUT, what="gpucc", expect=None, e
     with _log_lock:
         _tls.seq = getattr(_tls, "seq", 0) + 1
     rec["id"] = "%d.%d.%d" % (os.getpid(), threading.get_ident() % 100000, _tls.seq)
+    # gpucc starts itself again, once, when the GPU run-time crashes while starting (docs/amd-toolchain.md)
+    rec["restarted"] = "run-time crashed while it was starting" in text
     _append("invocations.jsonl", rec)
     rec["out"] = text
     _tls.last = rec
@@ -258,8 +267,8 @@ def finish(rc=0):
     inv, ev = _read("invocations.jsonl"), _read("events.jsonl")
     n = lambda st: sum(1 for r in inv if r["status"] == st)
     waits = sorted(r["lock_wait_s"] for r in inv) or [0.0]
-    print("gpucc processes: %d (%d ok, %d refused the input, %d CRASHED, %d TIMED OUT); retries: %d; files compiled by gcc instead: %d; "
-          "lock wait median %.2f s, longest %.1f s" % (len(inv), n("ok"), n("fail"), n("crash"), n("timeout"), sum(1 for e in ev if e["kind"] == "retry"),
+    print("gpucc processes: %d (%d ok, of which %d after restarting on a run-time start-up crash; %d refused the input, %d CRASHED, %d TIMED OUT); retries: %d; files compiled by gcc instead: %d; "
+          "lock wait median %.2f s, longest %.1f s" % (len(inv), n("ok"), sum(1 for r in inv if r.get("restarted")), n("fail"), n("crash"), n("timeout"), sum(1 for e in ev if e["kind"] == "retry"),
                                                    sum(1 for e in ev if e["kind"] == "fallback"), waits[len(waits) // 2], waits[-1]), file=sys.stderr)
     for r in inv:
         if r["status"] in ("crash", "timeout"):

@@ -30,6 +30,11 @@ clock while the process is queued. A status of `timeout` therefore always means 
 that long"; before, a compile that queued behind other jobs for longer than its limit was reported
 as a failed check.
 
+At the time limit the process gets SIGABRT, and SIGKILL ten seconds later. On a system that collects
+core dumps (systemd: `coredumpctl list gpucc`, `coredumpctl info <pid>`) the stacks of every thread
+of a hung or crashed gpucc can then be read after the fact; this is how the start-up crash of the
+ROCm run-time was found.
+
 ## The record
 
 `tests/hip/regress.sh` writes `invocations.tsv` in `$GPUCC_RUN_LOG` (default: a new directory under
@@ -43,6 +48,7 @@ its stderr and the other processes that had the GPU open at that moment. Status 
 | status | meaning |
 |---|---|
 | `ok` | exit status 0 |
+| `restarted` | exit status 0 after gpucc started itself again because the GPU run-time crashed while starting (`docs/amd-toolchain.md`); counted separately, not a failure (the suite scripts mark it `"restarted": true`) |
 | `fail` | non-zero exit: gpucc refused the input or reported an error |
 | `crash` | died on a signal, or printed a GPU run-time error (`HSA_STATUS`, `[CUDA ERROR]`) |
 | `timeout` | ran into the time limit (exit 124), or was stopped by the lock library's watchdog |
@@ -83,6 +89,16 @@ exit 1) even when no check noticed it, for example because a loop simply compile
 
 Exit status of a suite script: 3 when a gpucc process crashed or timed out, even if a retry then
 produced a result, unless `--allow-retry` is given; otherwise the script's own verdict.
+
+## Hunting failures that happen once in hundreds of runs
+
+- `scripts/suites/compile_loop.py [--runs N] [kernel ...]` compiles every PolyBench kernel N times
+  (default 20) and reports every compile that was not clean and every kernel whose `.text` differed
+  between runs.
+- Run the gate repeatedly with a log directory per run:
+  `GPUCC_RUN_LOG=<dir>/run$i tests/hip/regress.sh > <dir>/gate$i.log`.
+- `GPUCC_TEST_RT_CRASH=<ms>` and `GPUCC_TEST_FAIL_ALLOC=<k>` provoke the two failures that cannot be
+  had on demand otherwise (run-time start-up crash, device allocation failure).
 
 ## gpucc's out-of-memory message
 

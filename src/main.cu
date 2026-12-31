@@ -467,6 +467,49 @@ static void write_all_parallel(const WriteJob& j, bool& err) {
 // ============================================================
 // Core Compilation Driver (works identically in Cold-Start AND Daemon Mode!)
 // ============================================================
+// Start-up guard for a defect of the ROCm run-time (docs/amd-toolchain.md, "The run-time can crash
+// while it starts"): about once in several hundred processes one of the run-time's own threads
+// dies with SIGSEGV during the first call into it. Nothing has been compiled or written at that
+// point, so the process starts itself again, once, and says so on stderr. The guard is taken off as
+// soon as the run-time is up; a crash at any other time, or in the second start, is left alone.
+// GPUCC_RT_RESTART=0 turns the guard off; GPUCC_TEST_RT_CRASH=<ms> provokes the crash that many
+// milliseconds into the start, if the run-time is still starting then (for the test).
+static char** g_rt_argv = nullptr;
+static char** g_rt_envp = nullptr;
+static volatile sig_atomic_t g_rt_starting = 0;
+static struct sigaction g_rt_old_segv;
+static void gpucc_rt_start_crash(int sig) {
+    if (g_rt_starting) {
+        g_rt_starting = 0;
+        static const char msg[] = "gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once\n";
+        if (write(2, msg, sizeof msg - 1)) {}
+        alarm(0);                                // a watchdog set for this start must not hit the next one early
+        execve("/proc/self/exe", g_rt_argv, g_rt_envp);
+    }
+    sigaction(sig, &g_rt_old_segv, nullptr);     // back to what it was: the fault repeats and ends the process as usual
+}
+static void gpucc_rt_start_guard() {
+    const char* e = getenv("GPUCC_RT_RESTART");
+    if (!g_rt_argv || (e && e[0] == '0')) return;            // off, or this is the second start
+    size_t n = 0;
+    while (environ[n]) n++;
+    static std::vector<char*> envp;
+    static char marker[] = "GPUCC_RT_RESTART=0";
+    envp.clear();
+    for (size_t i = 0; i < n; i++)
+        if (strncmp(environ[i], "GPUCC_RT_RESTART=", 17) != 0 && strncmp(environ[i], "GPUCC_TEST_RT_CRASH=", 20) != 0) envp.push_back(environ[i]);
+    envp.push_back(marker);
+    envp.push_back(nullptr);
+    g_rt_envp = envp.data();
+    struct sigaction sa{};
+    sa.sa_handler = gpucc_rt_start_crash;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGSEGV, &sa, &g_rt_old_segv) == 0) g_rt_starting = 1;
+}
+static void gpucc_rt_start_done() {
+    if (g_rt_starting) { g_rt_starting = 0; sigaction(SIGSEGV, &g_rt_old_segv, nullptr); }
+}
+
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     int out_dir_fd = -1;
     if (!opt.out_dir.empty() && opt.emit_archive.empty()) {
@@ -491,12 +534,18 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     // thread, which is only joined when run_compile returns: it finishes while the frontend runs.
     struct JoinOnExit { std::thread t; ~JoinOnExit() { if (t.joinable()) t.join(); } } be_preload;
     if (!daemon) {
+        gpucc_rt_start_guard();
         cuda_init_thr = std::thread([]() {
+            if (const char* tc = getenv("GPUCC_TEST_RT_CRASH")) {    // SIGSEGV in another thread, <value> ms into the start
+                const int ms = atoi(tc);
+                std::thread([ms]() { usleep((useconds_t)ms * 1000u); if (g_rt_starting || getenv("GPUCC_RT_RESTART")) raise(SIGSEGV); }).detach();
+            }
             cudaFree(0);
             gpucc_warp_dbg_init();
             CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
             (void)gpu_dev_info();
             if (!getenv("GPUCC_NO_PRELOAD")) gpu_frontend_preload();
+            gpucc_rt_start_done();
         });
         if (!getenv("GPUCC_NO_PRELOAD") && opt.arch == ARCH_D_IR_PIPELINE)
             be_preload.t = std::thread([]() { cudaFree(0); gpu_backend_arch_d_preload(); });
@@ -1539,6 +1588,7 @@ int main(int argc, char** argv) {
 
     // Enable lazy CUDA module loading BEFORE first CUDA runtime call!
     setenv("CUDA_MODULE_LOADING", "LAZY", 0);
+    g_rt_argv = argv;        // for the start-up guard (gpucc_rt_start_guard)
 
     CliOpts opt;
     if (!parse_cli_opts(argc, argv, opt)) {

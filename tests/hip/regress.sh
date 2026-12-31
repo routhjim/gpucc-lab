@@ -134,7 +134,7 @@ fi
 if [ -d $B/lua-5.4.7 ]; then
   mkdir -p $W/lg $W/lc; LF=$(ls $B/lua-5.4.7/src/*.c | grep -v luac.c)
   $R 120 $G --outdir $W/lg -I$B/lua-5.4.7/src -DLUA_USE_POSIX $LF >/dev/null 2>&1; gcc $W/lg/*.o -lm -o $W/lua_gpu 2>/dev/null
-  (cd $W/lc && for f in $LF; do gcc -O2 -w -c -I$B/lua-5.4.7/src -DLUA_USE_POSIX $f & done; wait; gcc *.o -lm -o $W/lua_gcc)
+  (cd $W/lc && printf '%s\n' $LF | xargs -P 8 -n 4 gcc -O2 -w -c -I$B/lua-5.4.7/src -DLUA_USE_POSIX; gcc *.o -lm -o $W/lua_gcc)
   timeout 60 $W/lua_gcc tests/hip/lua_mix.lua >$W/lua.gcc.out 2>&1; timeout 60 $W/lua_gpu tests/hip/lua_mix.lua >$W/lua.gpu.out 2>&1
   cmp -s $W/lua.gcc.out $W/lua.gpu.out && ok lua || bad lua
 fi
@@ -202,8 +202,12 @@ tests/hip/vector/run.sh $G > $W/vector.log 2>&1 && ok "vectorize: $(grep -c '^ok
 # provoked by the test switch that fails one allocation; the GPU's memory is never used up for a test.
 GPUCC_RUN_LOG= GPUCC_TEST_FAIL_ALLOC=7 $R 60 $G -c tests/hip/leaf.c -o $W/oom.o >$W/oom.log 2>&1; rc=$?
 [ $rc != 0 ] && [ $rc != 124 ] && grep -q "GPU out of memory: the failed request was for [0-9]* bytes" $W/oom.log && grep -q "MB free of" $W/oom.log && ok "out-of-memory report" || bad "out-of-memory report"
+# The start-up guard: a crash of the GPU run-time while it starts (provoked by the test switch, 20 ms
+# into the start) makes gpucc start again once, and the compile succeeds.
+rm -f $W/rt.o; GPUCC_TEST_RT_CRASH=20 $R 60 $G -c tests/hip/leaf.c -o $W/rt.o >$W/rt.log 2>&1; rc=$?
+[ $rc = 0 ] && [ -s $W/rt.o ] && grep -q "starting again, once" $W/rt.log && ok "run-time start-up crash: restarted" || bad "run-time start-up crash: restarted"
 # What the gpucc processes of this run did, whatever the checks say.
-summary=$(awk -F'\t' '{ n++; c[$2]++; if ($5 > mw) mw = $5; w += $5 } END { printf "%d runs: %d ok, %d non-zero exit, %d crashed, %d timed out, %d gave up waiting for the GPU lock; lock wait %.0f s in total, longest %.1f s", n, c["ok"], c["fail"], c["crash"], c["timeout"], c["lock-timeout"], w, mw }' $GPUCC_RUN_LOG/invocations.tsv)
+summary=$(awk -F'\t' '{ n++; c[$2]++; if ($5 > mw) mw = $5; w += $5 } END { printf "%d runs: %d ok, %d ok after restarting on a run-time start-up crash, %d non-zero exit, %d crashed, %d timed out, %d gave up waiting for the GPU lock; lock wait %.0f s in total, longest %.1f s", n, c["ok"], c["restarted"], c["fail"], c["crash"], c["timeout"], c["lock-timeout"], w, mw }' $GPUCC_RUN_LOG/invocations.tsv)
 echo "gpucc: $summary"
 nhard=$(awk -F'\t' '$2 == "crash" || $2 == "timeout" || $2 == "lock-timeout"' $GPUCC_RUN_LOG/invocations.tsv | wc -l)
 if [ "$nhard" -gt 0 ]; then
