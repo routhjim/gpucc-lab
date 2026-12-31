@@ -394,3 +394,8 @@ names of volatile objects ([facts.md](facts.md)), and one found on the way:
 
 The batch's code: 11,201 KB before, 11,086 KB now, the same functions in every run. Still open: the order of functions in `.text` differs in about 40 of the
 1,778 objects from run to run (their code does not), as does the order of literals.
+
+### 2026-12-31: wrong code from the front end ([frontend-fixes.md](frontend-fixes.md))
+
+Twelve defects, all from the first commit. Before: 18 of 36 programs of `tests/hip/fuzz_front.py` and 1 in 25 to 30 of the simpler generator differed from gcc. After: see
+the table there. The C programs of the LLVM test-suite's MultiSource part: before, oggenc crashed and no other program that builds differed.

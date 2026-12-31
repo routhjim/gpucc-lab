@@ -1003,8 +1003,12 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         }
         if (tc.kind() == TK_INT) {
             uint16_t fl = tc.tok_flags();
-            res_tid = (fl & (TF_LONG | TF_LLONG)) ? ((fl & TF_UNSIGNED) ? TID_U64 : TID_I64)
-                                                  : ((fl & TF_UNSIGNED) ? TID_U32 : TID_I32);
+            // (the first type of C11 6.4.4.1p5 that holds the value: 0x80000000 is unsigned, 2147483648 is long)
+            const uint64_t uv = tc.tok_val();
+            const bool u = (fl & TF_UNSIGNED) != 0, hex = (fl & TF_HEX) != 0;
+            const bool wide = (fl & (TF_LONG | TF_LLONG)) != 0 || uv > 0xFFFFFFFFull || (!u && !hex && uv > 0x7FFFFFFFull);
+            if (wide) res_tid = (u || uv > 0x7FFFFFFFFFFFFFFFull) ? TID_U64 : TID_I64;
+            else res_tid = (u || uv > 0x7FFFFFFFull) ? TID_U32 : TID_I32;
             tc.pos++;
             break;
         }
