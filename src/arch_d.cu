@@ -1,4 +1,5 @@
 #include "compiler_api.hpp"
+#include "target_desc.hpp"
 #include "prof.hpp"
 #include "gpu_x86_enc.cuh"
 #include "gpu_types.cuh"
@@ -3613,9 +3614,9 @@ __global__ void k_par_stitch(
                     // Area: the load, sub / cmp / ja, the dispatch, the entries, a closing jump, and the
                     // N scratch slots the sorted case list needs while the table is written.
                     const uint32_t sw_cf = d_envs[d_jobs[jid].tu_id].compile_flags;
-                    if (sw_all_i32 && sw_total_cases >= 5u && (sw_cf & CF_INLINE_SMALL) && !(sw_cf & CF_KERNEL_MODEL)) {
+                    if (sw_all_i32 && (sw_cf & CF_INLINE_SMALL) && !(sw_cf & CF_KERNEL_MODEL)) {
                         const uint64_t range = (uint64_t)(sw_max - sw_min) + 1ull;
-                        if (sw_jtab_dense(sw_total_cases, range)) {
+                        if (sw_jtab_dense(d_envs[d_jobs[jid].tu_id].tgt, sw_total_cases, range)) {
                             s_sw_bsearch = sw_total_cases;
                             s_sw_tab_range = (uint32_t)range; s_sw_tab_min = sw_min;
                             total_disp = 1u + 5u + (uint32_t)range + sw_total_cases;
@@ -5401,7 +5402,7 @@ void gpu_build_multi_pch(
         e.synth_names     = (char*)out_pch.d_slab_synth        + (size_t)k * P_SYNTH;   e.synth_cap       = P_SYNTH;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
-        e.place           = gpucc_place_knobs();
+        e.tgt             = gpucc_target_cfg_ref();
         e.custom_secs     = (CustomSecRec*)out_pch.d_slab_csecs  + (size_t)k * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = (CustomDataItem*)out_pch.d_slab_cdata + (size_t)k * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
         e.asm_text        = (char*)out_pch.d_slab_asmtxt       + (size_t)k * P_ASMTXT;  e.asm_text_cap    = P_ASMTXT;
@@ -5686,7 +5687,7 @@ static bool arch_d_backend_pass(
         e.synth_names     = d_all_synth   + (size_t)t * MAX_SYNTH_TU;   e.synth_cap       = MAX_SYNTH_TU;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
-        e.place           = gpucc_place_knobs();
+        e.tgt             = gpucc_target_cfg_ref();
         e.custom_secs     = d_all_csecs   + (size_t)t * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = d_all_cdata   + tu_cd_off[t]; e.max_cdata_items = tu_cd_cap[t];
         e.asm_text        = d_all_asm_txt + tu_as_off[t];     e.asm_text_cap    = tu_as_cap[t];
@@ -6828,7 +6829,10 @@ static bool arch_d_backend_pass(
                 big_min = (n_max / 8u > O2_BIG_MIN) ? (n_max / 8u) : O2_BIG_MIN;
         }
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
-        const uint32_t o2_passes = (compile_flags & CF_KERNEL_MODEL) ? (s_opt2 & ~O2C_HOSTED) : s_opt2;
+        // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask; arms of more than one op are
+        // not implemented, so every other value means the one-op arms of o2_ifconv_chunk).
+        const uint32_t o2_tgt = gpucc_target_cfg_ref().cmov_max_ops ? s_opt2 : (s_opt2 & ~512u);
+        const uint32_t o2_passes = (compile_flags & CF_KERNEL_MODEL) ? (o2_tgt & ~O2C_HOSTED) : o2_tgt;
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
             d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom);
@@ -6865,7 +6869,7 @@ static bool arch_d_backend_pass(
         k_arch_d_lower_x86<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, total_funcs, d_bumps + 5, d_ir_arena, d_meta, d_ir_to_byte,
             d_code_arena, d_bumps + 2, CODE_ARENA_CAP,
-            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP, gpucc_place_knobs());
+            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP, gpucc_target_cfg_ref());
         if (enable_icf) {
             const TuEnv* d_pch_envs_ptr = use_pch ? (const TuEnv*)pch->d_pch_envs : nullptr;
             uint32_t icf_blocks = (total_funcs + 255u) / 256u;

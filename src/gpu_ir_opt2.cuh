@@ -138,6 +138,17 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_BSR32: case IR_BSR64: case IR_BSF32: case IR_BSF64:
             d.def = g1 | O2_FLAGS; d.use = g1 | g2; d.prop = O2P_PURE; break; // dst unchanged when src == 0
         case IR_POPCNT32: case IR_POPCNT64: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
+        // Instruction-set extensions of the target. ir_target_select() creates them in the lowering kernel,
+        // after the last pass, so no pass of this file meets one; only the tables that every op must be in
+        // (this one and o2l_roles) know them.
+        case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
+            d.def = g1; d.use = g1 | g2; d.prop = O2P_PURE; break;                       // EFLAGS untouched
+        case IR_RORX32: case IR_RORX64: d.def = g1; d.use = g2; d.prop = O2P_PURE; break;   // EFLAGS untouched
+        case IR_ANDN32: case IR_ANDN64: d.def = g1 | O2_FLAGS; d.use = g1 | g2; d.prop = O2P_PURE; break;
+        case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
+            d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
+        case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+            d.def = g1; d.use = g2; break;          // + index, added below; a load through a pointer
 
         case IR_MOVSD_RR: case IR_MOVSS_RR:   // merges into the upper bits of dst
         case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD:
@@ -2965,6 +2976,10 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32: case IR_CMP_RR32: case IR_TEST_RR32:
         case IR_IMUL_RR64: case IR_IMUL_RR32: case IR_IMUL_RRI64: case IR_CMOV64:
         case IR_BSR32: case IR_BSR64: case IR_BSF32: case IR_BSF64: case IR_POPCNT32: case IR_POPCNT64:
+        case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
+        case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
+        case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64: case IR_MOVBE_RM32: case IR_MOVBE_RM64:
+        case IR_RORX_RM32: case IR_RORX_RM64:
             return 5u;
         case IR_MOVSD_RR: case IR_MOVSS_RR:
         case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD:

@@ -417,6 +417,10 @@ struct X64Asm {
     __device__ __forceinline__ void bsr64(uint8_t d, uint8_t s) { rex(true,  d, 0, s); emit8(0x0F); emit8(0xBD); modrm(3, d, s); }
     __device__ __forceinline__ void bsf32(uint8_t d, uint8_t s) { rex(false, d, 0, s); emit8(0x0F); emit8(0xBC); modrm(3, d, s); }
     __device__ __forceinline__ void bsf64(uint8_t d, uint8_t s) { rex(true,  d, 0, s); emit8(0x0F); emit8(0xBC); modrm(3, d, s); }
+    __device__ __forceinline__ void bsr32_nz(uint8_t d, uint8_t s) { bsr32(d, s); }   // (see X64IrRec)
+    __device__ __forceinline__ void bsr64_nz(uint8_t d, uint8_t s) { bsr64(d, s); }
+    __device__ __forceinline__ void bsf32_nz(uint8_t d, uint8_t s) { bsf32(d, s); }
+    __device__ __forceinline__ void bsf64_nz(uint8_t d, uint8_t s) { bsf64(d, s); }
     __device__ __forceinline__ void popcnt32(uint8_t d, uint8_t s) { emit8(0xF3); rex(false, d, 0, s); emit8(0x0F); emit8(0xB8); modrm(3, d, s); }
     __device__ __forceinline__ void popcnt64(uint8_t d, uint8_t s) { emit8(0xF3); rex(true,  d, 0, s); emit8(0x0F); emit8(0xB8); modrm(3, d, s); }
 
