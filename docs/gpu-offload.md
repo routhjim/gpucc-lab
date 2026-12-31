@@ -41,6 +41,12 @@ Run-time switches (environment of the compiled program):
 | `GPUCC_OFFLOAD_MAX_MB` | largest total size of the three matrices | 4096 |
 | `GPUCC_OFFLOAD_ROCM_LIB` | directory with the HIP and rocBLAS libraries (nothing else is tried) | |
 | `GPUCC_OFFLOAD_VERBOSE` | 1: one line on stderr per call and why; 2: adds timings | 0 |
+| `GPUCC_OFFLOAD_MIN_CPUS` | the GPU is not started when the process may run on fewer CPUs than this: pinned to one CPU (`taskset -c 3`) the HIP runtime hangs while it starts, 6 runs of 6 with this library's own test | 4 |
+
+Loop nests with a GPU kernel from a sidecar file (`-fgpu-kernels=`, docs/llm-gpu-kernels.md) use
+the same library and the same switches, plus `GPUCC_OFFLOAD_KMIN`, `GPUCC_OFFLOAD_KERNEL_DIR`,
+`GPUCC_OFFLOAD_RESERVE_MB` and `GPUCC_OFFLOAD_WHOLE_COPYBACK` (described there and at the top of
+`runtime/gpucc_offload.c`). rocBLAS is loaded only when a matrix multiply qualifies.
 
 ## Design
 

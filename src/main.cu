@@ -2,6 +2,7 @@
 #include "host_vfs.hpp"
 #include "prof.hpp"
 #include "gpu_vec_ops.hpp"   // --print-vec-insns
+#include "gpu_kernel_rewrite.hpp"   // -fgpu-kernels: the sidecar reader
 
 // Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
 #ifdef GPUCC_WARP_DBG
@@ -90,6 +91,11 @@ struct CliOpts {
     // one of the compile_flags bits.
     bool gpu_offload = false;
     bool offload_report = false;   // -fgpu-offload-report
+    // -fgpu-kernels=<sidecar>: nests with a verified GPU kernel try it first (docs/llm-gpu-kernels.md).
+    // Implies -fgpu-offload for the link step. -fgpu-kernels-keys lists every function with the hash
+    // a sidecar entry must carry.
+    std::vector<std::string> gpu_kernel_files;
+    bool gpu_kernel_keys = false;
     // Loop vectoriser (docs/vectorize.md): simple array loops get an AVX2 version behind a run-time
     // guard. A host-side source rewrite like -fgpu-offload. -fvectorize / GPUCC_VECTORIZE=1 turn it on;
     // it is never applied with -mno-sse or -mcmodel=kernel, or when GPUCC_VECTOR_ISA is not avx2.
@@ -185,6 +191,8 @@ static void print_usage(FILE* fp) {
         "  --profile              Print per-stage GPU pipeline timings\n"
         "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
         "                         -fgpu-offload-report also lists the nests found\n"
+        "  -fgpu-kernels=<file>   Loop nests with a verified GPU kernel in this sidecar try it at run time\n"
+        "                         (docs/llm-gpu-kernels.md); implies the -fgpu-offload link step\n"
         "  -fvectorize            AVX2 versions of simple array loops behind a run-time guard (docs/vectorize.md);\n"
         "                         -fvectorize-report lists them, -fvectorize-fp-reassoc also reorders FP sums\n"
         "  -h, --help             Show this help message\n"
@@ -254,6 +262,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
         else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
+        else if (a.rfind("-fgpu-kernels=", 0) == 0) { opt.gpu_kernel_files.push_back(a.substr(14)); }
+        else if (a == "-fgpu-kernels-keys") { opt.gpu_kernel_keys = true; }
         else if (a == "-fvectorize" || a == "-ftree-vectorize") { opt.vectorize = true; }
         else if (a == "-fvectorize-report") { opt.vectorize = true; opt.vectorize_report = true; }
         else if (a == "-fno-vectorize" || a == "-fno-tree-vectorize") { opt.vectorize = false; }
@@ -893,6 +903,12 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
         }
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
+        {
+            std::vector<gpucc_gk::Entry> gk;
+            for (const auto& f : opt.gpu_kernel_files)
+                if (!gpucc_gk::load(f, gk)) fprintf(stderr, "gpucc: warning: -fgpu-kernels: cannot read %s\n", f.c_str());
+            gpu_frontend_set_kernels(&gk, (gk.empty() ? 0 : (opt.offload_report ? 3 : 1)) | (opt.gpu_kernel_keys ? 4 : 0));
+        }
         gpu_frontend_set_vectorize((opt.vectorize && opt.vector_isa_avx2 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0)) : 0);
@@ -1481,7 +1497,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);
-        if (opt.gpu_offload) {
+        if (opt.gpu_offload || !opt.gpu_kernel_files.empty()) {
             // The run-time library the rewritten loop nests call (runtime/build.sh puts it next to gpucc).
             std::string dir = offload_lib_dir();
             args.push_back("-L" + dir);
