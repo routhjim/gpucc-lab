@@ -478,8 +478,10 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
     return false;
 }
 
-// One chunk, forward. L = exact live-in sets (see the head of this file for why they stay usable).
-__host__ __device__ inline uint32_t o2k_chunk(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
+// One chunk, forward. L = live-in sets, or supersets of them (see the head of this file for why they
+// stay usable). Not inlined: one call per function, and the kernel that hosts opt2_run is compiled
+// faster and no worse without this body in it.
+__host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
                                               uint32_t passes2) {
     uint32_t nchg = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
@@ -517,13 +519,44 @@ __host__ __device__ inline uint32_t o2k_chunk(IrOp* ops, const uint32_t* L, uint
     return nchg;
 }
 
-// The stage: marks, liveness, one sweep. Called once from opt2_run, behind the loop stage.
+// Liveness for the sweep. Every question the sweep asks of L is "is this register dead here", so any
+// superset of the true live-in sets will do. What L holds on entry is the liveness of an earlier state
+// of the function (every stage before this one leaves a liveness there, nearly the final one), so the
+// iteration starts from it and only adds what is missing: it ends at a fixed point above the true
+// liveness after one or two sweeps, where a start from nothing needs about one sweep per chunk that
+// a long-lived register crosses.
+template <class SY>
+__device__ inline bool o2k_liveness(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
+                                    O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e) {
+    for (uint32_t i = c_s; i < c_e; i++) P[i] = o2_pre(ops[i], o2_du(ops[i]), n);
+    sy.sync();
+    bool again = true;
+    uint32_t iters = 0u;
+    while (again && iters < 200u) {
+        uint32_t my_ch = 0u;
+        uint32_t nxt = (c_e < n) ? L[c_e] : O2_ALL;
+        for (uint32_t i = c_e; i-- > c_s;) {
+            const O2Pre p = P[i];
+            uint32_t out = (p.nx & O2_NX_STOP) ? 0u : nxt;
+            const uint32_t bt = p.nx & O2_NX_OUT;
+            if (bt) out |= (bt == O2_NX_OUT) ? O2_ALL : L[bt - 1u];
+            nxt = L[i] | p.use | (out & ~p.def);
+            if (nxt != L[i]) { L[i] = nxt; my_ch = 1u; }
+        }
+        again = sy.any(my_ch != 0u);
+        iters++;
+    }
+    return !again;
+}
+
+// The stage: liveness, one sweep. Called once from opt2_run, behind the loop stage. marks_ok: the
+// branch-target marks are exact (the loop stage leaves them so).
 template <class SY>
 __device__ inline void o2k_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
-                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e) {
+                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e, bool marks_ok) {
     if (!(passes2 & O2K_ALL)) return;
-    o2l_marks(sy, ops, n, c_s, c_e);
-    if (!o2l_liveness(sy, ops, n, L, P, c_s, c_e)) return;
+    if (!marks_ok) o2l_marks(sy, ops, n, c_s, c_e);
+    if (!o2k_liveness(sy, ops, n, L, P, c_s, c_e)) return;
     o2k_chunk(ops, L, n, c_s, c_e, passes2);
     sy.sync();
 }

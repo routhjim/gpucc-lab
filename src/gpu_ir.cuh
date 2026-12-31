@@ -149,7 +149,7 @@ struct alignas(16) IrOp {
 // [base + index * 2^scale + disp] by setting aux = IR_IDX_MAGIC | (scale << 8) | index register.
 // The code generator leaves aux = 0 on those ops, and index never is RSP.
 #define IR_IDX_MAGIC 0x49440000u
-__host__ __device__ __forceinline__ bool ir_is_mem_op(uint8_t op) {
+__host__ __device__ constexpr __forceinline__ bool ir_is_mem_op(uint8_t op) {
     switch (op) {
         case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM:
         case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
@@ -160,10 +160,10 @@ __host__ __device__ __forceinline__ bool ir_is_mem_op(uint8_t op) {
         default: return op >= IR_K_FIRST && op <= IR_K_LAST;   // the combiner's memory-operand ops
     }
 }
-__host__ __device__ __forceinline__ bool ir_has_idx(const IrOp& o) {
+__host__ __device__ constexpr __forceinline__ bool ir_has_idx(const IrOp& o) {
     return (o.aux & 0xFFFF0000u) == IR_IDX_MAGIC && ir_is_mem_op(o.op);
 }
-__host__ __device__ __forceinline__ uint8_t  ir_idx_reg(const IrOp& o)   { return (uint8_t)(o.aux & 15u); }
+__host__ __device__ constexpr __forceinline__ uint8_t  ir_idx_reg(const IrOp& o)   { return (uint8_t)(o.aux & 15u); }
 __host__ __device__ __forceinline__ uint8_t  ir_idx_scale(const IrOp& o) { return (uint8_t)((o.aux >> 8) & 3u); }
 __host__ __device__ __forceinline__ uint32_t ir_mk_idx(uint8_t idx, uint8_t scale) {
     return IR_IDX_MAGIC | ((uint32_t)(scale & 3u) << 8) | (uint32_t)(idx & 15u);

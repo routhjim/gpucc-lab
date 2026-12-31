@@ -46,7 +46,7 @@
 #define O2B_CSR_TRIM   16u          // passes2: no save / restore for a callee-saved register nobody names at the end
 #define O2B_DEFAULT    0x0FFFFFFFu  // passes2 default; its top four bits carry GPUCC_OPT2_ROUNDS
 
-__host__ __device__ __forceinline__ uint32_t o2_x(uint8_t x) {
+__host__ __device__ constexpr __forceinline__ uint32_t o2_x(uint8_t x) {
     uint32_t b = 17u + (uint32_t)(x & 15u);
     return 1u << (b > 31u ? 31u : b);
 }
@@ -59,7 +59,10 @@ struct O2Du { uint32_t def, use, prop; };
 __host__ __device__ __forceinline__ bool o2_fl_wr(const O2Du& d) { return (d.def & O2_FLAGS) != 0u || (d.prop & O2P_MAYFLAGS) != 0u; }
 __host__ __device__ __forceinline__ uint32_t o2_wr(const O2Du& d) { return d.def | ((d.prop & O2P_MAYFLAGS) ? O2_FLAGS : 0u); }
 
-__host__ __device__ inline O2Du o2_du(const IrOp& o) {
+// The definition of what every op reads and writes. The passes call o2_du() further down, which
+// answers from a table that is derived from this function when the compiler is built: a new op only
+// needs its arm here.
+__host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
     O2Du d{0u, 0u, 0u};
     const uint32_t g1 = O2_G(o.r1), g2 = O2_G(o.r2);
     switch (o.op) {
@@ -215,6 +218,185 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
     if (ir_has_idx(o)) d.use |= O2_G(ir_idx_reg(o));
     if ((d.use | d.def) & O2_G(RSP)) d.prop |= O2P_STACK;
     return d;
+}
+
+// ---- o2_du(): the same answers as o2_du_ref(), from a table ----
+// o2_du_ref() is a switch with well over a hundred arms, and the 32 lanes of a warp (each looking at
+// a different kind of op) walk through the arms they need one after the other: it was the largest
+// single cost of this optimizer. For nearly every op the answer has one shape: fixed register sets,
+// plus the bit of r1 and / or r2 as a general or as an XMM register, plus one of five small
+// conditions. That shape is found per opcode at compile time, by calling o2_du_ref() on probe
+// operands (o2_dsc_of), so o2_du_ref() stays the only place that describes an op. An op whose answers
+// do not fit the shape (calls and returns, which read `aux`; IR_VEX) is marked O2D_SLOW and still goes
+// through o2_du_ref(). GPUCC_DU_SELFCHECK=1 compares the two on every op with every operand
+// combination that matters (o2_du_selfcheck, in the gate).
+struct O2Dsc { uint32_t w, fdef, fuse; };
+#define O2D_UG1  (1u << 0)    // use / def: the bit of r1, r2 as a general register ...
+#define O2D_UG2  (1u << 1)
+#define O2D_DG1  (1u << 2)
+#define O2D_DG2  (1u << 3)
+#define O2D_UX1  (1u << 4)    // ... and as an XMM register
+#define O2D_UX2  (1u << 5)
+#define O2D_DX1  (1u << 6)
+#define O2D_DX2  (1u << 7)
+#define O2D_EQZ  (1u << 8)    // r1 == r2: reads nothing but the fixed set (`xor r,r`)
+#define O2D_Z64  (1u << 9)    // imm == 0: writes EFLAGS as well (`mov r,0` is encoded as xor)
+#define O2D_Z32  (1u << 10)   // (uint32_t)imm == 0: the same
+#define O2D_CNT  (1u << 11)   // (r2 & 63) == 0: does not write EFLAGS (a shift by a constant count)
+#define O2D_FRM  (1u << 12)   // r2 == RBP without segment prefix: pure (a load from the frame)
+#define O2D_SLOW (1u << 13)   // ask o2_du_ref()
+#define O2D_PROP_SH 16        // the O2P_* bits
+
+__host__ __device__ constexpr __forceinline__ O2Du o2_dsc_eval(const O2Dsc& t, const IrOp& o) {
+    const uint32_t g1 = O2_G(o.r1), g2 = O2_G(o.r2), x1 = o2_x(o.r1), x2 = o2_x(o.r2), w = t.w;
+    uint32_t use = ((w & O2D_UG1) ? g1 : 0u) | ((w & O2D_UG2) ? g2 : 0u) | ((w & O2D_UX1) ? x1 : 0u) | ((w & O2D_UX2) ? x2 : 0u);
+    uint32_t def = t.fdef | ((w & O2D_DG1) ? g1 : 0u) | ((w & O2D_DG2) ? g2 : 0u) | ((w & O2D_DX1) ? x1 : 0u) | ((w & O2D_DX2) ? x2 : 0u);
+    uint32_t prop = w >> O2D_PROP_SH;
+    if ((w & O2D_EQZ) && o.r1 == o.r2) use = 0u;
+    use |= t.fuse;
+    if (((w & O2D_Z64) && o.imm == 0ull) || ((w & O2D_Z32) && (uint32_t)o.imm == 0u)) def |= O2_FLAGS;
+    if ((w & O2D_CNT) && (o.r2 & 63u) == 0u) def &= ~O2_FLAGS;
+    if ((w & O2D_FRM) && o.r2 == RBP && (o.flags & 0x30u) == 0u) prop |= O2P_PURE;
+    if (ir_has_idx(o)) use |= O2_G(ir_idx_reg(o));
+    if ((use | def) & O2_G(RSP)) prop |= O2P_STACK;
+    return O2Du{def, use, prop};
+}
+__host__ __device__ constexpr __forceinline__ bool o2_du_eq(const O2Du& a, const O2Du& b) { return a.def == b.def && a.use == b.use && a.prop == b.prop; }
+constexpr O2Du o2_dsc_probe(uint8_t op, uint8_t r1, uint8_t r2, uint8_t fl, uint32_t aux, uint64_t imm) {
+    return o2_du_ref(IrOp{op, r1, r2, fl, aux, imm});
+}
+// The shape of opcode `op`, or O2D_SLOW. Every probe below is compared with what the shape found so
+// far predicts; a difference is either one of the five known conditions or makes the op slow.
+constexpr O2Dsc o2_dsc_of(uint8_t op) {
+    const O2Dsc slow{O2D_SLOW, 0u, 0u};
+    if (op == IR_VEX) return slow;   // (vec_du() is not a constant expression)
+    const uint32_t VA = O2_G(8) | O2_G(9) | o2_x(8) | o2_x(9), VB = O2_G(10) | O2_G(11) | o2_x(10) | o2_x(11);
+    const O2Du a = o2_dsc_probe(op, 8, 9, 0, 0u, 1ull), b = o2_dsc_probe(op, 10, 11, 0, 0u, 1ull);
+    if ((a.prop & O2P_BAIL) || (a.def & ~VA) != (b.def & ~VB) || (a.use & ~VA) != (b.use & ~VB) || a.prop != b.prop) return slow;
+    if (((a.def | a.use) & VB) || ((b.def | b.use) & VA)) return slow;
+    uint32_t w = 0u;
+    const uint32_t ba[4] = {O2_G(8), O2_G(9), o2_x(8), o2_x(9)}, bb[4] = {O2_G(10), O2_G(11), o2_x(10), o2_x(11)};
+    const uint32_t ub[4] = {O2D_UG1, O2D_UG2, O2D_UX1, O2D_UX2}, db[4] = {O2D_DG1, O2D_DG2, O2D_DX1, O2D_DX2};
+    for (int i = 0; i < 4; i++) {
+        if (((a.use & ba[i]) != 0u) != ((b.use & bb[i]) != 0u) || ((a.def & ba[i]) != 0u) != ((b.def & bb[i]) != 0u)) return slow;
+        if (a.use & ba[i]) w |= ub[i];
+        if (a.def & ba[i]) w |= db[i];
+    }
+    // (the "touches RSP" bit is added again from the sets)
+    O2Dsc t{w | ((a.prop & ~O2P_STACK) << O2D_PROP_SH), a.def & ~VA, a.use & ~VA};
+    if ((a.prop & O2P_STACK) && !((a.def | a.use) & O2_G(RSP))) t.w |= O2P_STACK << O2D_PROP_SH;
+    if (!o2_du_eq(o2_dsc_eval(t, IrOp{op, 8, 9, 0, 0u, 1ull}), a)) return slow;
+    // r1 == r2
+    {
+        const IrOp o{op, 8, 8, 0, 0u, 1ull};
+        const O2Du c = o2_du_ref(o);
+        if (!o2_du_eq(o2_dsc_eval(t, o), c)) {
+            t.w |= O2D_EQZ;
+            if (!o2_du_eq(o2_dsc_eval(t, o), c)) return slow;
+        }
+    }
+    // imm == 0
+    {
+        const IrOp o{op, 8, 9, 0, 0u, 0ull}, o32{op, 8, 9, 0, 0u, 1ull << 32};
+        const O2Du z = o2_du_ref(o), z32 = o2_du_ref(o32);
+        if (!o2_du_eq(o2_dsc_eval(t, o), z) || !o2_du_eq(o2_dsc_eval(t, o32), z32)) {
+            O2Dsc t64 = t, t32 = t; t64.w |= O2D_Z64; t32.w |= O2D_Z32;
+            if (o2_du_eq(o2_dsc_eval(t64, o), z) && o2_du_eq(o2_dsc_eval(t64, o32), z32)) t = t64;
+            else if (o2_du_eq(o2_dsc_eval(t32, o), z) && o2_du_eq(o2_dsc_eval(t32, o32), z32)) t = t32;
+            else return slow;
+        }
+    }
+    // r2 a count of zero
+    {
+        const IrOp o{op, 8, 0, 0, 0u, 1ull}, o64{op, 8, 64, 0, 0u, 1ull};
+        const O2Du c = o2_du_ref(o);
+        if (!o2_du_eq(o2_dsc_eval(t, o), c)) {
+            t.w |= O2D_CNT;
+            if (!o2_du_eq(o2_dsc_eval(t, o), c) || !o2_du_eq(o2_dsc_eval(t, o64), o2_du_ref(o64))) return slow;
+        }
+    }
+    // a frame operand
+    {
+        const IrOp o{op, 8, RBP, 0, 0u, 1ull};
+        const O2Du c = o2_du_ref(o);
+        if (!o2_du_eq(o2_dsc_eval(t, o), c)) {
+            t.w |= O2D_FRM;
+            if (!o2_du_eq(o2_dsc_eval(t, o), c)) return slow;
+        }
+    }
+    // everything else must not matter, or must matter the way the shape says (a sample here, to keep
+    // the constant evaluation short; all of it in o2_du_selfcheck)
+    const uint8_t rr[8] = {RAX, RCX, RSP, RBP, 8, 13, 14, 15}, ff[6] = {0x00, 0x01, 0x10, 0x20, 0x40, 0x89};
+    const uint32_t aa[4] = {0u, O2_FLAGS | O2_G(RBX) | O2_G(RDI), IR_IDX_MAGIC | (2u << 8) | 12u, 0x00030007u};
+    const uint64_t ii[4] = {0ull, 63ull, 64ull, 0xFFFFFFFFFFFFFFFFull};
+    for (int i = 0; i < 8; i++) {
+        const IrOp o{op, rr[i], rr[(i * 3 + 1) % 8], ff[i % 6], aa[i % 4], ii[(i + 1) % 4]};
+        if (!o2_du_eq(o2_dsc_eval(t, o), o2_du_ref(o))) return slow;
+    }
+    for (int i = 0; i < 6; i++) {
+        const IrOp o{op, 8, 9, ff[i], aa[(i + 1) % 4], ii[i % 4]};
+        if (!o2_du_eq(o2_dsc_eval(t, o), o2_du_ref(o))) return slow;
+    }
+    return t;
+}
+// (eight pieces: each is one constant evaluation, with the compiler's step limit to itself)
+struct O2DscPiece { O2Dsc e[32]; };
+struct O2DscTab { O2Dsc e[256]; };
+constexpr O2DscPiece o2_dsc_piece(uint32_t first) {
+    O2DscPiece t{};
+    for (uint32_t i = 0; i < 32u; i++) t.e[i] = o2_dsc_of((uint8_t)(first + i));
+    return t;
+}
+static constexpr O2DscPiece O2_DSCP0 = o2_dsc_piece(0u), O2_DSCP1 = o2_dsc_piece(32u), O2_DSCP2 = o2_dsc_piece(64u),
+                            O2_DSCP3 = o2_dsc_piece(96u), O2_DSCP4 = o2_dsc_piece(128u), O2_DSCP5 = o2_dsc_piece(160u),
+                            O2_DSCP6 = o2_dsc_piece(192u), O2_DSCP7 = o2_dsc_piece(224u);
+constexpr O2DscTab o2_dsc_join() {
+    O2DscTab t{};
+    for (uint32_t i = 0; i < 32u; i++) {
+        t.e[i] = O2_DSCP0.e[i]; t.e[32u + i] = O2_DSCP1.e[i]; t.e[64u + i] = O2_DSCP2.e[i]; t.e[96u + i] = O2_DSCP3.e[i];
+        t.e[128u + i] = O2_DSCP4.e[i]; t.e[160u + i] = O2_DSCP5.e[i]; t.e[192u + i] = O2_DSCP6.e[i]; t.e[224u + i] = O2_DSCP7.e[i];
+    }
+    return t;
+}
+static constexpr O2DscTab O2_DSC = o2_dsc_join();
+constexpr uint32_t o2_dsc_nslow(uint32_t last) {
+    uint32_t c = 0u;
+    for (uint32_t i = 0; i <= last; i++) if (O2_DSC.e[i].w & O2D_SLOW) c++;
+    return c;
+}
+// Slow today: the calls and the return (they read `aux`), IR_VEX, the three ops that have no arm in
+// o2_du_ref (they stop the optimizer anyway). More than a dozen means a probe no longer fits.
+static_assert(o2_dsc_nslow(IR_K_LAST) <= 12u, "o2_du: too many ops off the table");
+static_assert(!(O2_DSC.e[IR_MOV_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RM64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RI64].w & O2D_SLOW) &&
+              !(O2_DSC.e[IR_SUB_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_SHL_I64].w & O2D_SLOW) && !(O2_DSC.e[IR_JCC].w & O2D_SLOW), "o2_du table");
+
+__host__ __device__ __forceinline__ O2Du o2_du(const IrOp& o) {
+    const O2Dsc t = O2_DSC.e[o.op];
+    if (t.w & O2D_SLOW) return o2_du_ref(o);
+    return o2_dsc_eval(t, o);
+}
+// Host: o2_du() against o2_du_ref() for every opcode and operand combination; the number of differences.
+inline uint32_t o2_du_selfcheck(bool verbose, uint64_t* checked = nullptr) {
+    uint32_t bad = 0u; uint64_t cnt = 0u;
+    const uint8_t ff[6] = {0x00, 0x01, 0x10, 0x20, 0x40, 0xB9};
+    const uint32_t aa[6] = {0u, O2_FLAGS | O2_G(RBX) | O2_G(RDI), IR_IDX_MAGIC | (2u << 8) | 12u, IR_IDX_MAGIC | 4u, 0x00030007u, 0xFFFFFFFFu};
+    const uint64_t ii[8] = {0ull, 1ull, 63ull, 64ull, 1ull << 32, 0xFFFFFFFFull, 0xFFFFFFFFFFFFFFFFull, 0x8000000000000040ull};
+    for (uint32_t op = 0; op < 256u; op++) {
+        if (op == IR_VEX) continue;   // (always through o2_du_ref)
+        for (uint32_t r1 = 0; r1 < 16u; r1++) for (uint32_t r2 = 0; r2 < 80u; r2 += (r2 < 16u ? 1u : 16u))
+        for (int f = 0; f < 6; f++) for (int a = 0; a < 6; a++) for (int i = 0; i < 8; i++) {
+            const IrOp o{(uint8_t)op, (uint8_t)r1, (uint8_t)r2, ff[f], aa[a], ii[i]};
+            const O2Du x = o2_du(o), y = o2_du_ref(o);
+            cnt++;
+            if (!o2_du_eq(x, y)) {
+                if (verbose && bad < 20u) fprintf(stderr, "[o2_du selfcheck] op %u r1 %u r2 %u flags %02x aux %08x imm %llx: table %08x/%08x/%x ref %08x/%08x/%x\n",
+                                                  op, r1, r2, ff[f], aa[a], (unsigned long long)ii[i], x.def, x.use, x.prop, y.def, y.use, y.prop);
+                bad++;
+            }
+        }
+    }
+    if (checked) *checked = cnt;
+    return bad;
 }
 
 // The registers a call reads, found from the untouched generator output.
@@ -4702,7 +4884,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
     if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e);
     // combiner (gpu_ir_opt2k.cuh; GPUCC_OPT2B bits 8-11): behind the loop stage, on liveness of its own
-    o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e);
+    o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
     // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
     // holds the new targets between the step that reads other chunks' ops and the step that writes.
     if (passes & O2T_JUMPS) {
