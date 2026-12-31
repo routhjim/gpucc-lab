@@ -1,0 +1,8 @@
+accepted
+functions: ['luaD_precall']
+lines: [30, 40]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mix: identical (gcc -O1, gpucc, sanitizers clean)', 'features: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -3.5% cycles (2480 -> 2393 million), -5.0% instructions, wrong branch guesses 3.60 -> 3.57 million; gcc -O3 on the same rewrite: -4.7% cycles, -4.3% instructions, wrong guesses 3.61 -> 3.62 million
+gain: 0.03493415246966591
+gain3: 0.04689445477103982

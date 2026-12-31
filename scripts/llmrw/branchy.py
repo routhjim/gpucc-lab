@@ -1,12 +1,12 @@
-"""Branchy-code rewrites for scripts/llmrw: whole programs, hot functions, acceptance by instruction count.
+"""Branchy-code rewrites for scripts/llmrw: whole programs, hot functions, acceptance by cycles.
 
 Used through llmrw.py:
 
-  llmrw.py bhot     PROGRAMS.json [program ...]   profile the gpucc build on the benchmark input: profile.json
+  llmrw.py bhot     PROGRAMS.json [program ...]   cycles and wrong branch guesses per function, gpucc and gcc -O3: profile.json
   llmrw.py bprompts PROGRAMS.json [program ...]   one prompt per target function (catalogue-branchy.md + context)
   llmrw.py bask     PROGRAMS.json --endpoint URL --model NAME        (optional; same client as `ask`)
   llmrw.py bcheck   PROGRAMS.json [program ...] [--only FN] [--force]   verify the replies, write the sidecars
-  llmrw.py bbench   PROGRAMS.json [program ...]   all accepted rewrites together: instructions and time, both compilers
+  llmrw.py bbench   PROGRAMS.json [program ...]   all accepted rewrites together: cycles, both compilers
   llmrw.py breport  PROGRAMS.json                 the tables of docs/llm-rewrite-branchy.md
 
 A program (one entry of PROGRAMS.json) is a list of C files with their flags, an optional harness
@@ -14,21 +14,23 @@ with main(), inputs (each a list of steps to run) and target functions. README.m
 
 There is no recogniser for these rewrites. A reply is accepted when every correctness check passes
 (same output with gcc -O1 and with gpucc on every input, sanitizers clean, function-level fuzz when
-the reply gives a fuzz line) AND the gpucc build executes at least MIN_GAIN fewer instructions on
-the benchmark input, with no counted input getting slower by more than MAX_LOSS. Correct but not
-faster is recorded as "no gain", not accepted.
+the reply gives a fuzz line) AND the gpucc build takes at least MIN_GAIN fewer cycles on the
+benchmark input (three link addresses, original and rewrite taking turns). Correct but not faster is
+recorded as "no gain", not accepted. LLMRW_TIMEIT names a wrapper for every timed run.
 """
 import bisect, collections, glob, hashlib, json, os, re, shutil, sys, time
 from concurrent.futures import ThreadPoolExecutor
 import ctext as CT
 
 L = None                    # the llmrw module (set by main)
-MIN_GAIN = 0.005            # accepted: the benchmark input drops by at least this fraction of executed instructions
-MAX_LOSS = 0.005            # and no counted input rises by more than this
+MIN_GAIN = 0.03             # accepted: the benchmark input takes at least this fraction fewer cycles
 JOBS = int(os.environ.get("JOBS", "8"))
 MAX_PROMPT_LINES = 900     # a function longer than this (as written) is not sent to the model
-KINDS = ("scalar-cache", "specialise", "outline-cold", "branch-free", "idiom", "hoist")
-OPT = {"gcc": "-O1", "san": "-O1", "gcc3": "-O3"}
+KINDS = ("branch-free", "table", "test-order", "merge-tests", "specialise", "scalar-cache", "outline-cold", "idiom", "hoist", "shorten-chain")
+# `mark`: gcc build in which every branch of the source is still a branch, with line numbers: it says which source lines cost time
+OPT = {"gcc": "-O1", "san": "-O1", "gcc3": "-O3", "mark": "-O1"}
+MARK = ["-g", "-fno-if-conversion", "-fno-if-conversion2", "-fno-ssa-phiopt", "-fno-tree-loop-if-convert", "-fno-reorder-blocks", "-fno-crossjumping"]
+PADS = (0, 5, 21)          # links of one object set that differ in where the code starts (units of 64 bytes): the predictor hashes addresses
 
 
 def say(*a):
@@ -115,7 +117,7 @@ class Prog:
             return "gpucc rc=%d: %s" % (rc, (e + o).decode(errors="replace")[-800:])
         opt = OPT.get(kind, "-O3")
         cmd = [L.SAN_CC if kind == "san" else L.GCC, opt, "-w", "-c"] + (["-ffp-contract=off"] if kind in ("gcc", "san") else []) \
-            + (L.SAN + ["-fPIE"] if kind == "san" else []) + self.gcc_flags + inc + tu["flags"] + [s, "-o", out]
+            + (L.SAN + ["-fPIE"] if kind == "san" else MARK if kind == "mark" else []) + self.gcc_flags + inc + tu["flags"] + [s, "-o", out]
         rc, _, err = L.run(cmd, 1800, cwd=tu["cwd"], env=L.clean_env())
         return "" if rc == 0 else "%s: %s" % (kind, err.decode(errors="replace")[-800:])
 
@@ -183,8 +185,8 @@ class Prog:
                         errs.append("%s: %s" % (self.rel(i), e))
         return "\n".join(errs)
 
-    def link(self, kind, exe, override=None, extra=()):
-        objs = [(override or {}).get(i, self.obj(kind, i)) for i in range(len(self.tus))] + self.harness_obj(kind)
+    def link(self, kind, exe, override=None, extra=(), first=()):
+        objs = list(first) + [(override or {}).get(i, self.obj(kind, i)) for i in range(len(self.tus))] + self.harness_obj(kind)
         rsp = exe + ".rsp"
         open(rsp, "w").write("\n".join(objs) + "\n")
         cmd = [L.SAN_CC if kind == "san" else L.GCC] + (L.SAN + ["-pie"] if kind == "san" else []) + ["@" + rsp, "-o", exe] + list(extra) + self.libs
@@ -324,9 +326,6 @@ class Baseline:
                 self.out[(nm, kind)] = (rc, out)
             if nm not in self.dropped and self.out[(nm, "gcc")] != self.out[(nm, "gpucc")]:
                 self.dropped[nm] = "gpucc and gcc -O1 disagree on the ORIGINAL program for this input"
-            if nm not in self.dropped and inp.get("count", True):
-                self.count[nm] = p.run_input(self.exe("gpucc"), inp, "cnt." + nm, count=True)[3]
-                self.count3[nm] = p.run_input(self.exe("gcc3"), inp, "cnt3." + nm, count=True)[3]
         json.dump(dict(stamp=stamp, out={"|".join(k): [v[0], v[1].hex()] for k, v in self.out.items()}, dropped=self.dropped,
                        count=self.count, count3=self.count3, nosan=self.nosan), open(cache, "w"))
 
@@ -372,35 +371,91 @@ def disasm(exe, lo, hi):
     return ins
 
 
+def ev_bin():
+    return tool("ev", os.path.join(L.HERE, "ev.c"))
+
+
+def pad_obj(k):
+    o = os.path.join(L.TMP, "pad%d.o" % k)
+    if not os.path.exists(o):
+        src = o[:-2] + ".s"
+        open(src, "w").write('.text\n.p2align 6\n.globl llmrw_pad\nllmrw_pad:\n' + ('.skip %d, 0x90\n' % (64 * k) if k else '') + '.section .note.GNU-stack,""\n')
+        L.run([L.GCC, "-c", src, "-o", o], env=L.clean_env())
+    return o
+
+
+def run_ev(p, exe, head, tag, slot=True):
+    """The benchmark input once under `ev` (head: its arguments per step k), pinned, in the timing slot.
+    Returns the last stderr line of every step."""
+    inp = next(i for i in p.inputs if i.get("bench"))
+    ind = p.gen_inputs()
+    top = os.path.dirname(p.scratch("run." + tag, ".dir"))
+    shutil.rmtree(top, ignore_errors=True)
+    os.makedirs(top)
+    out_ = []
+    timeit = os.environ.get("LLMRW_TIMEIT", "")
+    for k, st in enumerate(p.steps(inp)):
+        stdin = open(subst(p, st["stdin"], ind, top), "rb").read() if st.get("stdin") else None
+        cmd = (timeit.split() if timeit and slot else []) + ["taskset", "-c", os.environ.get("BENCH_CPU", "5"), ev_bin()] + head(k) + [exe] + [subst(p, x, ind, top) for x in st.get("args", [])]
+        rc, out, err = L.run(cmd, 900, cwd=top, env=L.clean_env(), stdin=stdin)
+        if st.get("stdout"):
+            open(os.path.join(top, st["stdout"]), "wb").write(out)
+        out_.append(err.rstrip(b"\n").split(b"\n")[-1])
+    shutil.rmtree(top, ignore_errors=True)
+    return out_
+
+
+def measure(p, exes, runs=3, tag="ev"):
+    """{label: [exe, ...one per link address]} -> {label: dict(cycles, instr, misses)}. The labels take turns. Each run of
+    `newX` is compared with the run of `oldX` next to it (same link address), and cycles of `newX` are those of `oldX` times
+    the median of these ratios: other jobs on the machine move single runs by far more than a rewrite does. Two copies of
+    one program still differ by up to 3% this way (docs/llm-rewrite-branchy.md), hence MIN_GAIN."""
+    v = collections.defaultdict(list)
+    for r in range(runs):
+        for j in range(len(next(iter(exes.values())))):
+            for l in (list(exes) if r % 2 == 0 else list(exes)[::-1]):
+                x = [list(map(int, x.split())) for x in run_ev(p, exes[l][j], lambda k: ["cnt"], tag)]
+                v[l].append([sum(c) for c in zip(*x)])
+    med = lambda q: sorted(q)[len(q) // 2]
+    res = {l: dict(zip(("cycles", "instr", "misses"), (med([x[i] for x in v[l]]) for i in range(3)))) for l in exes}
+    for l in exes:
+        if l.startswith("new"):
+            o = "old" + l[3:]
+            q = sorted(a[0] / b[0] for a, b in zip(v[l], v[o]))
+            res[l]["cycles"] = int(res[o]["cycles"] * med(q))
+            res[l]["ratios"] = [round(q[len(q) // 4], 4), round(q[-1 - len(q) // 4], 4)]
+    return res
+
+
+def pad_links(p, kind, stem, override=None):
+    es = []
+    for k in PADS:
+        e = "%s.p%d" % (stem, k)
+        er = p.link(kind, e, override=override, extra=["-no-pie"], first=[pad_obj(k)])
+        if er:
+            raise RuntimeError(er)
+        es.append(e)
+    return es
+
+
 def profile_exe(p, kind, exe_tag):
-    """Link `kind` objects without PIE, sample the benchmark input every PERIOD instructions.
-    Returns dict(total, fns={name: dict(samples, lo, hi, obj)}, exe, samples=[addresses])."""
+    """Link `kind` objects without PIE, sample the benchmark input by cycles and by mispredicted branches.
+    Returns dict(cnt, total, mtotal, fns={(name, file): dict(samples, misses, lo, hi)}, exe, samples, msamples)."""
     exe = p.scratch("prof." + exe_tag)
     mapf = exe + ".map"
     e = p.link(kind, exe, extra=["-no-pie", "-Wl,-Map=" + mapf])
     if e:
         raise RuntimeError(e)
-    isamp = tool("isamp", os.path.join(L.ROOT, "scripts", "gccstudy", "isamp.c"))
-    inp = next(i for i in p.inputs if i.get("bench"))
-    ind = p.gen_inputs()
-    top = os.path.dirname(p.scratch("run.prof", ".dir"))
-    shutil.rmtree(top, ignore_errors=True)
-    os.makedirs(top)
-    samples = []
-    # one sample per `period` instructions, about 20,000 samples: a higher rate gets throttled by the kernel
-    c = p.run_input(exe, inp, "cnt.prof", count=True)[3] or 0
-    period = int(p.d.get("period", max(100003, (c // 20000) | 1)))
-    sub = lambda a: subst(p, a, ind, top)
-    for k, st in enumerate(p.steps(inp)):
-        sf = os.path.join(L.TMP, "samp.%s.%d" % (p.name, k))
-        stdin = open(sub(st["stdin"]), "rb").read() if st.get("stdin") else None
-        rc, out, err = L.run(["setarch", "-R", isamp, str(period), sf, exe] + [sub(a) for a in st.get("args", [])], 1800, cwd=top, env=L.clean_env(), stdin=stdin)
-        if st.get("stdout"):
-            open(os.path.join(top, st["stdout"]), "wb").write(out)
-        if os.path.exists(sf):
-            samples += [int(l, 16) for l in open(sf) if l.strip()]
-            os.unlink(sf)
-    shutil.rmtree(top, ignore_errors=True)
+    c = [sum(int(x.split()[i]) for x in run_ev(p, exe, lambda k: ["cnt"], "prof")) for i in range(3)]
+    got = {}
+    for what, n in (("cycles", c[0]), ("misses", c[2])):
+        period = max(97, n // 16000) | 1
+        sf = lambda k: os.path.join(L.TMP, "samp.%s.%d" % (p.name, k))
+        run_ev(p, exe, lambda k: [what, str(period), sf(k)], "prof", slot=False)
+        got[what] = []
+        for k in range(len(p.steps(next(i for i in p.inputs if i.get("bench"))))):
+            got[what] += [int(l, 16) for l in open(sf(k)) if l.strip()]
+            os.unlink(sf(k))
     syms = sym_table(exe)
     addrs = [a for a, _ in syms]
     objs = map_objects(mapf)
@@ -408,52 +463,130 @@ def profile_exe(p, kind, exe_tag):
     obj_src = {p.obj(kind, i): p.rel(i) for i in range(len(p.tus))}
     fns = {}
     text_end = max(o[1] for o in objs) if objs else 0
-    for a in samples:
-        i = bisect.bisect_right(addrs, a) - 1
-        if i < 0 or a >= text_end + 4096:
-            key = ("[outside the program: libc, kernel entry]", "")
-            lo = hi = 0
-        else:
-            lo, hi = addrs[i], addrs[i + 1] if i + 1 < len(addrs) else addrs[i] + 1
-            j = bisect.bisect_right(ostart, a) - 1
-            src = obj_src.get(objs[j][2], os.path.basename(objs[j][2])) if j >= 0 and a < objs[j][1] else ""
-            key = (syms[i][1], src)
-        f = fns.setdefault(key, dict(samples=0, lo=lo, hi=hi))
-        f["samples"] += 1
-    return dict(total=len(samples), fns=fns, exe=exe, samples=samples, period=period)
+    for what, key_ in (("cycles", "samples"), ("misses", "misses")):
+        for a in got[what]:
+            i = bisect.bisect_right(addrs, a) - 1
+            if i < 0 or a >= text_end + 4096:
+                key = ("[outside the program: libc, kernel entry]", "")
+                lo = hi = 0
+            else:
+                lo, hi = addrs[i], addrs[i + 1] if i + 1 < len(addrs) else addrs[i] + 1
+                j = bisect.bisect_right(ostart, a) - 1
+                src = obj_src.get(objs[j][2], os.path.basename(objs[j][2])) if j >= 0 and a < objs[j][1] else ""
+                key = (syms[i][1], src)
+            f = fns.setdefault(key, dict(samples=0, misses=0, lo=lo, hi=hi))
+            f[key_] += 1
+    return dict(cnt=c, total=max(1, len(got["cycles"])), mtotal=max(1, len(got["misses"])), fns=fns, exe=exe,
+                samples=got["cycles"], msamples=got["misses"])
+
+
+JCC = re.compile(r"j(?!mp)\w+\s+([0-9a-f]+)")
+JMP = re.compile(r"jmp\w*\s+([0-9a-f]+)")
+
+
+def blame(ins, msamples):
+    """Counter {address of a branch: samples}. The interrupt of a mispredicted branch arrives behind it, in the block
+    that was really next: the branch is the one that leads to this block (in front of it, or a jump to its start)."""
+    ad = [a for a, _ in ins]
+    ix = {a: i for i, a in enumerate(ad)}
+    to = collections.defaultdict(list)
+    lead = {0}
+    for i, (a, t) in enumerate(ins):
+        m, j = JCC.match(t), JMP.match(t)
+        if (m or j) and int((m or j).group(1), 16) in ix:
+            k = ix[int((m or j).group(1), 16)]
+            to[k].append((i, bool(m))); lead.add(k)
+        if t.startswith(("j", "call", "ret", "notrack")):
+            lead.add(i + 1)
+    lead = sorted(lead)
+
+    def into(b, depth=0):
+        r = [i for i, c in to[b] if c]
+        if b > 0:
+            t = ins[b - 1][1]
+            if JCC.match(t):
+                r.append(b - 1)
+            elif depth < 2 and not t.startswith(("jmp", "ret", "notrack", "call")):
+                r += into(lead[max(0, bisect.bisect_left(lead, b) - 1)], depth + 1)
+        if not r and depth < 2:
+            for i, c in to[b]:
+                if not c:
+                    r += into(lead[bisect.bisect_right(lead, i) - 1], depth + 1)
+        return r
+    n = collections.Counter(bisect.bisect_right(ad, a) - 1 for a in msamples)
+    out = collections.Counter()
+    memo = {}
+    for i, k in n.items():
+        if i < 0:
+            continue
+        b = lead[bisect.bisect_right(lead, i) - 1]
+        if b not in memo:
+            memo[b] = sorted(set(into(b)))
+        for x in memo[b]:
+            out[ad[x]] += k / len(memo[b])
+    return out
+
+
+def line_marks(p, tg, first, last):
+    """{line of the file: [% of the program's time, % of its wrong guesses]} of a function's lines, from the `mark` build.
+    A sample inside an inlined helper also counts for the line that calls the helper."""
+    if not hasattr(p, "mark"):
+        e = p.build_all("mark")
+        if e:
+            raise RuntimeError(e)
+        p.mark = profile_exe(p, "mark", "mark")
+        pm = p.mark
+        cyc, mis = collections.Counter(pm["samples"]), collections.Counter()
+        for (n, s), f in pm["fns"].items():
+            if f["hi"] and f["misses"]:
+                mis.update(blame(disasm(pm["exe"], f["lo"], f["hi"]), [a for a in pm["msamples"] if f["lo"] <= a < f["hi"]]))
+        adr = sorted(set(cyc) | set(mis))
+        rc, out, _ = L.run(["addr2line", "-a", "-i", "-e", pm["exe"]], 600, env=L.clean_env(), stdin="".join("%x\n" % a for a in adr).encode())
+        fr, cur = {}, None
+        for l in out.decode(errors="replace").splitlines():
+            if re.match(r"0x[0-9a-f]+$", l):
+                cur = fr.setdefault(int(l, 16), []); continue
+            m = re.match(r"(.*):(\d+)", l)
+            if m and cur is not None:
+                cur.append((os.path.basename(m.group(1)), int(m.group(2))))
+        p.mark_rows = [(fr.get(a, []), cyc.get(a, 0), mis.get(a, 0)) for a in adr]
+    out = {}
+    base = os.path.basename(tg["file"])
+    for frames, c, m in p.mark_rows:
+        for f, l in frames:
+            if f == base and first <= l <= last:
+                v = out.setdefault(l, [0.0, 0.0])
+                v[0] += 100.0 * c / p.mark["total"]; v[1] += 100.0 * m / p.mark["mtotal"]
+                break
+    return out
 
 
 def cmd_bhot(a):
     for p in load_programs(a.units, a.names):
-        base = Baseline(p, kinds=("gpucc", "gcc3"))
+        Baseline(p, kinds=("gpucc", "gcc3"))
         pg = profile_exe(p, "gpucc", "gpucc")
         p3 = profile_exe(p, "gcc3", "gcc3")
         rows = sorted(pg["fns"].items(), key=lambda kv: -kv[1]["samples"])
-        g3 = {k[0]: v["samples"] for k, v in p3["fns"].items()}
+        g3 = {k[0]: v for k, v in p3["fns"].items()}
         out, cum = [], 0.0
+        mc = lambda q, n, w="samples", t="total", i=0: q["cnt"][i] * n[w] / q[t] / 1e6
         for (name, src), f in rows[:a.top]:
-            sh = 100.0 * f["samples"] / max(1, pg["total"])
+            sh = 100.0 * f["samples"] / pg["total"]
             cum += sh
             ins = disasm(pg["exe"], f["lo"], f["hi"]) if f["hi"] else []
+            g = g3.get(name)
             out.append(dict(fn=name, file=src, share=round(sh, 2), cum=round(cum, 1), instr=len(ins),
                             stack=sum(1 for _, t in ins if "(%rsp)" in t or "(%rbp)" in t), calls=sum(1 for _, t in ins if t.startswith("call")),
-                            gcc3_share=round(100.0 * g3.get(name, 0) / max(1, p3["total"]), 2) if name in g3 else None))
-        bench = next(i for i in p.inputs if i.get("bench"))["name"]
-        json.dump(dict(program=p.name, period=pg["period"], samples=pg["total"], samples_gcc3=p3["total"],
-                       instr_gpucc=base_count(p, base, "gpucc", bench), instr_gcc3=base_count(p, base, "gcc3", bench), top=out),
-                  open(p.path("profile.json"), "w"), indent=1)
-        say("## %s: gpucc %d samples, gcc -O3 %d samples (one per %d instructions): %.2fx" % (
-            p.name, pg["total"], p3["total"], pg["period"], pg["total"] / max(1, p3["total"])))
-        say("| function | file | share % | cumulative % | instructions | stack operands | calls | share under gcc -O3 % |")
-        say("|---|---|---:|---:|---:|---:|---:|---:|")
+                            mcyc=round(mc(pg, f), 1), mmiss=round(mc(pg, f, "misses", "mtotal", 2), 2),
+                            gcc3_mcyc=round(mc(p3, g), 1) if g else None, gcc3_mmiss=round(mc(p3, g, "misses", "mtotal", 2), 2) if g else None))
+        json.dump(dict(program=p.name, gpucc=pg["cnt"], gcc3=p3["cnt"], top=out), open(p.path("profile.json"), "w"), indent=1)
+        say("## %s: Mcycles %.0f against gcc -O3 %.0f (%.2fx), instructions %.2fx, wrong guesses %.1fM against %.1fM" % (
+            p.name, pg["cnt"][0] / 1e6, p3["cnt"][0] / 1e6, pg["cnt"][0] / p3["cnt"][0], pg["cnt"][1] / p3["cnt"][1], pg["cnt"][2] / 1e6, p3["cnt"][2] / 1e6))
+        say("| function | file | share % | cum % | Mcycles | gcc -O3 | wrong guesses M | gcc -O3 | instructions | stack operands | calls |")
+        say("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for r in out:
-            say("| `%s` | %s | %.2f | %.1f | %d | %d | %d | %s |" % (r["fn"], r["file"], r["share"], r["cum"], r["instr"], r["stack"], r["calls"],
-                                                                 "inlined or absent" if r["gcc3_share"] is None else "%.2f" % r["gcc3_share"]))
-
-
-def base_count(p, base, kind, nm):
-    inp = next(i for i in p.inputs if i["name"] == nm)
-    return p.run_input(base.exe(kind), inp, "cnt." + kind + "." + nm, count=True)[3]
+            say("| `%s` | %s | %.1f | %.0f | %.0f | %s | %.2f | %s | %d | %d | %d |" % (r["fn"], r["file"], r["share"], r["cum"], r["mcyc"],
+                "inlined" if r["gcc3_mcyc"] is None else "%.0f" % r["gcc3_mcyc"], r["mmiss"], "" if r["gcc3_mmiss"] is None else "%.2f" % r["gcc3_mmiss"], r["instr"], r["stack"], r["calls"]))
 
 
 # ----------------------------------------------------------------------------- prompts
@@ -628,39 +761,33 @@ def file_scan(path):
     return _scans[path][1:]
 
 
-def hot_windows(pg, lo, hi, width=28, n=2):
-    """The n hottest windows of `width` instructions in [lo, hi): text with a sample count per instruction."""
+def hot_windows(pg, lo, hi, width=30, n=3):
+    """The hottest windows of `width` instructions in [lo, hi): time and wrong guesses per instruction, in % of the function's."""
     ins = disasm(pg["exe"], lo, hi)
     if not ins:
-        return "", 0
-    c = collections.Counter(a for a in pg["samples"] if lo <= a < hi)
-    addrs = [a for a, _ in ins]
+        return ""
+    ad = [a for a, _ in ins]
     w = [0] * len(ins)
-    for a, k in c.items():       # a sample address is the instruction after the one that retired, roughly: keep as is
-        j = bisect.bisect_right(addrs, a) - 1
-        if j >= 0:
-            w[j] += k
-    tot = sum(w)
-    pre = [0]
-    for x in w:
-        pre.append(pre[-1] + x)
+    for a in pg["samples"]:
+        if lo <= a < hi:
+            w[bisect.bisect_right(ad, a) - 1] += 1
+    mis = blame(ins, [a for a in pg["msamples"] if lo <= a < hi])
+    tot, mt = max(1, sum(w)), max(1, sum(mis.values()))
+    v = [w[j] / tot + mis.get(ad[j], 0) / mt for j in range(len(ins))]
     out, taken = [], []
     for _ in range(n):
-        best, bi = -1, 0
-        for s in range(0, max(1, len(ins) - width + 1)):
-            if any(abs(s - t) < width for t in taken):
-                continue
-            v = pre[min(len(ins), s + width)] - pre[s]
-            if v > best:
-                best, bi = v, s
-        if best <= 0:
+        best = max(((sum(v[x:x + width]), x) for x in range(0, max(1, len(ins) - width + 1)) if not any(abs(x - t) < width for t in taken)), default=(0, 0))
+        if best[0] < 0.08:
             break
-        taken.append(bi)
-        lines = ["%6d  %s" % (w[j], ins[j][1]) for j in range(bi, min(len(ins), bi + width))]
-        out.append("window of %d instructions holding %.0f%% of the function's samples (left column: samples per instruction; "
-                   "a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):\n%s" % (
-            width, 100.0 * best / max(1, tot), "\n".join(lines)))
-    return "\n\n".join(out), len(ins)
+        x = best[1]; taken.append(x)
+        out.append("\n".join("%5s %6s  %x: %s" % ("%.1f" % (100.0 * w[j] / tot) if w[j] * 200 > tot else "",
+                                                  "%.0f!" % (100.0 * mis[ad[j]] / mt) if mis.get(ad[j], 0) * 100 > mt else "", ad[j] - lo, short_jump(ins[j][1], lo))
+                             for j in range(x, min(len(ins), x + width))))
+    return "\n...\n".join(out)
+
+
+def short_jump(t, lo):
+    return re.sub(r"^(j\w+)\s+([0-9a-f]+) <.*", lambda m: "%s %x" % (m.group(1), int(m.group(2), 16) - lo), t)
 
 
 def scrub(t):
@@ -674,17 +801,14 @@ def catalogue():
 
 def prompt_text(p, tg, plain, ctx, ppf, prof_txt, retry=None):
     t = [catalogue(), "", "## The function", "",
-         "Program `%s`, file `%s`, function `%s`. As written:" % (p.name, tg["file"], tg["fn"]), "", "```c", plain.strip("\n"), "```", ""]
-    if ppf and CT.norm(plain) != CT.norm(ppf) and ppf.count("\n") < 400:
-        t += ["After preprocessing (what the compiler sees):", "", "```c", clean_pp(ppf), "```", ""]
+         "Program `%s`, file `%s`, function `%s`. As written, with marks `/*@ ... @*/` at the lines that cost most (the marks are not "
+         "part of the file: leave them out of your answer):" % (p.name, tg["file"], tg["fn"]), "", "```c", plain.strip("\n"), "```", ""]
     if ctx:
         t += ["## Context", "", ctx]
-    t += ["## How hot it is, and what the compiler makes of it", "", prof_txt, ""]
-    if tg.get("symptom"):
-        t += ["Seen in the disassembly: " + tg["symptom"], ""]
+    t += ["## What was measured", "", prof_txt, ""]
     if retry:
-        t += ["## Your previous answer was rejected", "", retry.strip(), "",
-              "Answer again in the same format. If no correct rewrite that helps exists, answer `verdict: none`.", ""]
+        t += ["## Your previous answer", "", retry.strip(), "",
+              "Answer again in the same format, with something different. If nothing correct would be faster, answer `verdict: none`.", ""]
     return "\n".join(t)
 
 
@@ -694,35 +818,43 @@ def prompt_parts(p, tg, pg=None, prof=None):
     if pf is None:
         return None
     plain = text[pf.start:pf.end]
+    first = text.count("\n", 0, pf.start) + 1
+    marks = line_marks(p, tg, first, first + plain.count("\n")) if pg else {}
+    ls = plain.split("\n")
+    for k, l in enumerate(ls):
+        c, m = marks.get(first + k, (0, 0))
+        w = (["%.1f%% of the time" % c] if c >= 0.8 else []) + (["%.0f%% of all wrong branch guesses" % m] if m >= 1.5 else [])
+        if w and not l.rstrip().endswith("\\"):
+            ls[k] = l + "   /*@ " + "; ".join(w) + " @*/"
     hot = set(t["fn"] for t in p.targets) | set(r["fn"] for r in (prof or {}).get("top", []) if r["share"] >= 1.0)
     ctx, ppf = context_for(p, i, plain, pp_text(p, i), hot=hot)
     lines = []
     rec = next((r for r in (prof or {}).get("top", []) if r["fn"] == tg["fn"]), None)
     if rec:
-        lines.append("On the benchmark input the gpucc build executes %.3g instructions, gcc -O3 %.3g (%.2fx). "
-                     "This function holds **%.1f%%** of gpucc's (samples in the function itself; callees that were not inlined count separately)%s. "
-                     "As compiled by gpucc it has %d instructions, %d of them with a stack-frame operand, and %d calls." % (
-                         prof["instr_gpucc"], prof["instr_gcc3"], prof["instr_gpucc"] / max(1, prof["instr_gcc3"]), rec["share"],
-                         "" if rec["gcc3_share"] is None else "; under gcc -O3 it holds %.1f%% of gcc's" % rec["gcc3_share"],
-                         rec["instr"], rec["stack"], rec["calls"]))
+        cy = 13 * rec["mmiss"]
+        lines.append("The program takes %.0f million cycles built by this compiler, %.0f million built by gcc -O3. The function itself holds %.0f million (%.1f%%)%s. "
+                     "In it %.2f million branches are guessed wrong%s; at 13 cycles each that is about %.0f million cycles. "
+                     "Its machine code has %d instructions, %d of them with an operand in the stack frame, and %d calls." % (
+                         prof["gpucc"][0] / 1e6, prof["gcc3"][0] / 1e6, rec["mcyc"], rec["share"],
+                         "" if rec["gcc3_mcyc"] is None else "; in the gcc -O3 build %.0f million" % rec["gcc3_mcyc"], rec["mmiss"],
+                         "" if rec["gcc3_mmiss"] is None else " (gcc -O3: %.2f million)" % rec["gcc3_mmiss"], cy, rec["instr"], rec["stack"], rec["calls"]))
+        lines.append("A correct rewrite is accepted when the whole program takes at least %.0f million cycles (%.0f%%) less." % (MIN_GAIN * prof["gpucc"][0] / 1e6, 100 * MIN_GAIN))
     if pg:
         f = next((v for (n, s), v in pg["fns"].items() if n == tg["fn"]), None)
         if f and f["hi"]:
-            ins = disasm(pg["exe"], f["lo"], f["hi"])
-            syms = dict(sym_table(pg["exe"]))
             callees = collections.Counter()
-            for _, tx in ins:
+            for _, tx in disasm(pg["exe"], f["lo"], f["hi"]):
                 m = re.match(r"call\s+[0-9a-f]+ <([^>+]+)", tx)
                 if m:
                     callees[m.group(1)] += 1
             if callees:
                 sh = {n: v["samples"] for (n, s), v in pg["fns"].items()}
-                lines.append("Calls left in it (not inlined), with each callee's own share of the program: " + ", ".join(
-                    "`%s` x%d (%.1f%%)" % (n, k, 100.0 * sh.get(n, 0) / max(1, pg["total"])) for n, k in callees.most_common(12)) + ".")
-            hw, _ = hot_windows(pg, f["lo"], f["hi"])
+                lines.append("Calls left in it: " + ", ".join("`%s` x%d (%.1f%% of the program)" % (n, k, 100.0 * sh.get(n, 0) / pg["total"]) for n, k in callees.most_common(10)) + ".")
+            hw = hot_windows(pg, f["lo"], f["hi"])
             if hw:
-                lines += ["", "Hottest code (AT&T syntax, gpucc's output):", "", "```", hw, "```"]
-    return plain, ctx, ppf, "\n".join(lines)
+                lines += ["", "Hottest machine code (AT&T syntax). First column: % of the function's time at this instruction (it piles up just behind the slow one). "
+                          "Second column, with `!`: % of the function's wrong guesses that this branch makes.", "", "```", hw, "```"]
+    return "\n".join(ls), ctx, ppf, "\n".join(lines)
 
 
 def cmd_bprompts(a):
@@ -758,13 +890,17 @@ def cmd_bprompts(a):
 
 def cmd_bask(a):
     for p in load_programs(a.units, a.names):
-        L.ask_dir(p.path("prompts"), p.path("replies"), p.name, a)
+        L.ask_dir(p.path("prompts"), p.path("replies"), p.name, a, os.path.join(L.HERE, "system-branchy.txt"))
 
 
 # ----------------------------------------------------------------------------- applying a reply to a file
+UNMARK = re.compile(r"[ \t]*/\*@.*?@\*/")
+
+
 def apply_patch(fn_text, hunks, name):
     """Apply search/replace hunks to a function's text. Each `old` must occur exactly once."""
     t = fn_text
+    hunks = [tuple(UNMARK.sub("", x) for x in h) for h in hunks]
     for old, new in hunks:
         k = t.count(old)
         if k != 1:
@@ -1027,39 +1163,30 @@ def check_reply(p, tg, r, base, info):
             return "rejected", chk, msg
     else:
         info["fuzz"] = "not run (no fuzz line: the function cannot be called alone)"
-    # the gain: executed instructions of the gpucc build, every counted input
-    bench = next(x for x in p.inputs if x.get("bench"))["name"]
-    info["instr"] = {}
-    worst = 0.0
-    for inp in p.inputs:
-        nm = inp["name"]
-        if nm in base.dropped or nm not in base.count or not base.count[nm]:
-            continue
-        c = p.run_input(p.scratch("patched", name, "exe.gpucc"), inp, "cnt." + name, count=True)[3]
-        if not c:
-            return "rejected", "no-count", "no instruction count (hardware counters unavailable)"
-        info["instr"][nm] = [base.count[nm], c]
-        worst = max(worst, c / base.count[nm] - 1.0)
-    # the same rewritten source under gcc -O3 (does gcc gain too?)
+    # the gain: cycles of the benchmark input, original and rewrite taking turns, gpucc and gcc -O3
     o3 = p.scratch("patched", name, "gcc3.o")
     e = p.compile_tu("gcc3", i, o3, src=src)
-    if not e:
-        exe3 = p.scratch("patched", name, "exe.gcc3")
-        if not p.link("gcc3", exe3, override={i: o3}):
-            binp = next(x for x in p.inputs if x.get("bench"))
-            rc, out, _, c3 = p.run_input(exe3, binp, "cnt3." + name, count=True)
-            info["instr_gcc3"] = [base.count3.get(bench), c3]
-            if (rc, out) != base.out[(bench, "gcc")]:
-                return "rejected", "diff-gcc3", "input %s: output differs from the original's when built with gcc -O3" % bench
-    b0, b1 = info["instr"][bench]
-    gain = 1.0 - b1 / b0
-    info["gain"] = gain
-    if worst > MAX_LOSS:
-        return "no-gain", "gain", "correct on every input, but slower on one: executed instructions %s (limit +%.1f%%)" % (
-            ", ".join("%s %+.2f%%" % (k, 100.0 * (v[1] / v[0] - 1)) for k, v in info["instr"].items()), 100 * MAX_LOSS)
+    if e:
+        return "rejected", "build-gcc3", e
+    exe3 = p.scratch("patched", name, "exe.gcc3")
+    e = p.link("gcc3", exe3, override={i: o3})
+    binp = next(x for x in p.inputs if x.get("bench"))
+    if e or p.run_input(exe3, binp, "o3." + name)[:2] != base.out[(binp["name"], "gcc")]:
+        return "rejected", "diff-gcc3", "input %s: output differs from the original's when built with gcc -O3" % binp["name"]
+    m = measure(p, {"old": pad_links(p, "gpucc", p.scratch("base.gpucc")),
+                    "new": pad_links(p, "gpucc", p.scratch("patched", name, "exe.gpucc"), {i: objs["gpucc"]}),
+                    "old3": pad_links(p, "gcc3", p.scratch("base.gcc3")),
+                    "new3": pad_links(p, "gcc3", exe3, {i: o3})}, runs=int(os.environ.get("ROUNDS", "3")))
+    info["m"] = m
+    ch = lambda x="", y="cycles": 100.0 * (m["new" + x][y] / max(1, m["old" + x][y]) - 1)
+    gain = 1.0 - m["new"]["cycles"] / m["old"]["cycles"]
+    info["gain"], info["gain3"] = gain, 1.0 - m["new3"]["cycles"] / m["old3"]["cycles"]
+    txt = "the program takes %+.1f%% cycles (%.0f -> %.0f million), %+.1f%% instructions, wrong branch guesses %.2f -> %.2f million" % (
+        ch(), m["old"]["cycles"] / 1e6, m["new"]["cycles"] / 1e6, ch("", "instr"), m["old"]["misses"] / 1e6, m["new"]["misses"] / 1e6)
+    info["measured"] = txt + "; gcc -O3 on the same rewrite: %+.1f%% cycles, %+.1f%% instructions, wrong guesses %.2f -> %.2f million" % (
+        ch("3"), ch("3", "instr"), m["old3"]["misses"] / 1e6, m["new3"]["misses"] / 1e6)
     if gain < MIN_GAIN:
-        return "no-gain", "gain", "correct on every input, but no gain: executed instructions on the benchmark input %+.2f%% (%d -> %d); at least -%.1f%% is needed" % (
-            -100.0 * gain, b0, b1, 100 * MIN_GAIN)
+        return "no-gain", "gain", "correct on every input, but not faster: %s; at least -%.0f%% cycles are needed" % (txt, 100 * MIN_GAIN)
     return "accepted", "", ""
 
 
@@ -1149,7 +1276,7 @@ def cmd_bcheck(a):
                 v = [{"accepted": "accepted", "no-gain": "no gain (correct, not accepted)", "rejected": "rejected by check: " + chk}[res]]
                 if msg:
                     v.append(msg)
-                for kx in ("functions", "lines", "inputs", "fuzz", "instr", "instr_gcc3", "gain"):
+                for kx in ("functions", "lines", "inputs", "fuzz", "measured", "gain", "gain3"):
                     if kx in info:
                         v.append("%s: %s" % (kx, info[kx]))
                 open(rp[:-4] + ".verdict", "w").write("\n".join(v) + "\n")
@@ -1160,7 +1287,7 @@ def cmd_bcheck(a):
                     _, changed, helpers, first = patched_file(p, i, r, name)
                     entries.append(dict(name=name, file=tg["file"], kinds=r.kinds, attempts=k, guards=r.guards, facts=r.facts, changed=changed,
                                         helpers=helpers, first=first, gain=info.get("gain", 0.0),
-                                        checks="diff-gcc,diff-gpucc,asan-ubsan" + (",fuzz" if r.fuzz else "") + ",icount"))
+                                        checks="diff-gcc,diff-gpucc,asan-ubsan" + (",fuzz" if r.fuzz else "") + ",cycles"))
                     break
                 if k < L.MAX_ATTEMPTS:
                     pj = p.scratch("pp", name + ".json")
@@ -1169,7 +1296,7 @@ def cmd_bcheck(a):
                         os.makedirs(p.path("prompts"), exist_ok=True)
                         open(p.path("prompts", "%s.retry%d.txt" % (name, k)), "w").write(scrub(
                             prompt_text(p, tg, pr["plain"], pr["ctx"], pr["ppf"], pr["prof"],
-                                        retry="Attempt %d %s: %s" % (k, "was correct but is not accepted" if res == "no-gain" else "was rejected by the check `%s`" % chk, msg))))
+                                        retry="Attempt %d %s: %s" % (k, "was" if res == "no-gain" else "was rejected by the check `%s`" % chk, msg) + "\n\nIt was:\n\n" + rtext[:12000])))
         write_hints(p, entries, a.by)
         json.dump(stats, open(cj, "w"), indent=1)
         allstats += stats
@@ -1193,131 +1320,59 @@ def apply_all(p):
     return out
 
 
-def timed(exe, p, inp, rounds, tag):
-    best = None
-    cpu = os.environ.get("BENCH_CPU", "5")
-    ind = p.gen_inputs()
-    for _ in range(rounds):
-        top = os.path.dirname(p.scratch("run.t" + tag, ".dir"))
-        shutil.rmtree(top, ignore_errors=True)
-        os.makedirs(top)
-        sub = lambda a: subst(p, a, ind, top)
-        t = 0.0
-        for st in p.steps(inp):
-            stdin = open(sub(st["stdin"]), "rb").read() if st.get("stdin") else None
-            t0 = time.perf_counter()
-            rc, out, _ = L.run(["taskset", "-c", cpu, exe] + [sub(x) for x in st.get("args", [])], 900, cwd=top, env=L.clean_env(), stdin=stdin)
-            t += time.perf_counter() - t0
-            if st.get("stdout"):
-                open(os.path.join(top, st["stdout"]), "wb").write(out)
-        shutil.rmtree(top, ignore_errors=True)
-        best = t if best is None else min(best, t)
-    return best
-
-
 def cmd_bbench(a):
-    import fcntl
     res = {}
     outp = a.out or os.path.join(os.path.dirname(os.path.abspath(a.units)), "bench.json")
     if os.path.exists(outp):
         res = json.load(open(outp))
-    rounds = int(os.environ.get("ROUNDS", "5"))
     for p in load_programs(a.units, a.names):
         base = Baseline(p)
-        binp = next(x for x in p.inputs if x.get("bench"))
         patched = apply_all(p)
-        r = dict(applied=sorted(n for _, ns in patched.values() for n in ns), inputs={})
-        exes = {("gpucc", 0): base.exe("gpucc"), ("gcc3", 0): base.exe("gcc3")}
-        for kind in ("gpucc", "gcc3"):
+        binp = next(x for x in p.inputs if x.get("bench"))
+        exes = {}
+        for kind, x in (("gpucc", ""), ("gcc3", "3")):
             ov = {}
             for i, (text, _) in patched.items():
                 src = p.scratch("all", os.path.basename(p.tus[i]["src"]))
                 open(src, "w").write(text)
-                o = p.scratch("all", "%s.%04d.o" % (kind, i))
-                e = p.compile_tu(kind, i, o, src=src)
+                ov[i] = p.scratch("all", "%s.%04d.o" % (kind, i))
+                e = p.compile_tu(kind, i, ov[i], src=src)
                 if e:
                     sys.exit("%s: %s" % (p.name, e))
-                ov[i] = o
-            exe = p.scratch("all", "exe." + kind)
-            e = p.link(kind, exe, override=ov)
-            if e:
-                sys.exit("%s: %s" % (p.name, e))
-            exes[(kind, 1)] = exe
-        for inp in p.inputs:
-            nm = inp["name"]
-            if nm in base.dropped or not inp.get("count", True):
-                continue
-            row = {}
-            for (kind, w), exe in exes.items():
-                rc, out, _, c = p.run_input(exe, inp, "bb." + nm, count=True)
-                row["%s_%s" % (kind, "after" if w else "before")] = c
-                if (rc, out) != base.out[(nm, "gcc")]:
-                    sys.exit("%s: input %s: output of %s %s differs from the reference" % (p.name, nm, kind, "after" if w else "before"))
-            r["inputs"][nm] = row
-        lockf = os.environ.get("GPUCC_TIMING_LOCK", os.path.join(os.path.expanduser("~"), ".cache", "gpucc-timing.lock"))
-        with open(lockf, "a") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
-            t = {}
-            for rnd in range(rounds):
-                for (kind, w), exe in exes.items():
-                    k = "%s_%s" % (kind, "after" if w else "before")
-                    v = timed(exe, p, binp, 1, k)
-                    t[k] = v if k not in t else min(t[k], v)
-        r["time"] = t
-        r["bench"] = binp["name"]
-        res[p.name] = r
+            exes["old" + x] = pad_links(p, kind, p.scratch("base." + kind))
+            exes["new" + x] = pad_links(p, kind, p.scratch("all", "exe." + kind), ov)
+            if p.run_input(exes["new" + x][0], binp, "bb")[:2] != base.out[(binp["name"], "gcc")]:
+                sys.exit("%s: output of the %s build with all rewrites differs" % (p.name, kind))
+        m = measure(p, exes, runs=int(os.environ.get("ROUNDS", "3")))
+        res[p.name] = dict(applied=sorted(n for _, ns in patched.values() for n in ns), m=m)
         json.dump(res, open(outp, "w"), indent=1)
-        b = r["inputs"][binp["name"]]
-        say("%s: gpucc %.4g -> %.4g instr (%+.2f%%), gcc -O3 %.4g -> %.4g (%+.2f%%); of gcc -O3: %.2fx -> %.2fx; time gpucc %.3f -> %.3f s, gcc %.3f -> %.3f s" % (
-            p.name, b["gpucc_before"], b["gpucc_after"], 100.0 * (b["gpucc_after"] / b["gpucc_before"] - 1), b["gcc3_before"], b["gcc3_after"],
-            100.0 * (b["gcc3_after"] / b["gcc3_before"] - 1), b["gpucc_before"] / b["gcc3_before"], b["gpucc_after"] / b["gcc3_before"],
-            t["gpucc_before"], t["gpucc_after"], t["gcc3_before"], t["gcc3_after"]))
+        say("%s: gpucc %.0f -> %.0f Mcycles (%+.1f%%), gcc -O3 %.0f -> %.0f (%+.1f%%); of gcc -O3: %.2fx -> %.2fx" % (
+            p.name, m["old"]["cycles"] / 1e6, m["new"]["cycles"] / 1e6, 100.0 * (m["new"]["cycles"] / m["old"]["cycles"] - 1), m["old3"]["cycles"] / 1e6,
+            m["new3"]["cycles"] / 1e6, 100.0 * (m["new3"]["cycles"] / m["old3"]["cycles"] - 1), m["old"]["cycles"] / m["old3"]["cycles"], m["new"]["cycles"] / m["old3"]["cycles"]))
 
 
 # ----------------------------------------------------------------------------- report
 def cmd_breport(a):
-    progs = load_programs(a.units, a.names)
     base = os.path.dirname(os.path.abspath(a.units))
     bench = json.load(open(os.path.join(base, "bench.json"))) if os.path.exists(os.path.join(base, "bench.json")) else {}
-    say("### Per program\n")
-    say("| program | benchmark input | gcc -O3 instr | gpucc instr | of gcc | gpucc + rewrites | of gcc | change | gcc -O3 + rewrites | change | time gpucc s | + rewrites s | gcc -O3 s | + rewrites s | functions tried | accepted |")
-    say("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    say("| program | functions tried | accepted | gpucc Mcycles | + rewrites | change | gcc -O3 | + rewrites | change |")
+    say("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     allst = []
-    for p in progs:
+    for p in load_programs(a.units, a.names):
         st = json.load(open(p.path("check.json"))) if os.path.exists(p.path("check.json")) else []
-        for s in st:
-            s["program"] = p.name
-        allst += st
-        b = bench.get(p.name)
-        tried = len(set(s["fn"] for s in st))
-        acc = len(set(s["fn"] for s in st if s["result"] == "accepted"))
-        if not b:
-            say("| %s | | | | | | | | | | | | | | %d | %d |" % (p.name, tried, acc)); continue
-        r = b["inputs"][b["bench"]]
-        t = b["time"]
-        say("| %s | %s | %.4g | %.4g | %.2fx | %.4g | %.2fx | %+.2f%% | %.4g | %+.2f%% | %.3f | %.3f | %.3f | %.3f | %d | %d |" % (
-            p.name, b["bench"], r["gcc3_before"], r["gpucc_before"], r["gpucc_before"] / r["gcc3_before"], r["gpucc_after"],
-            r["gpucc_after"] / r["gcc3_before"], 100.0 * (r["gpucc_after"] / r["gpucc_before"] - 1), r["gcc3_after"],
-            100.0 * (r["gcc3_after"] / r["gcc3_before"] - 1), t["gpucc_before"], t["gpucc_after"], t["gcc3_before"], t["gcc3_after"], tried, acc))
-    say("\n### Per function\n")
-    say("| program | function | attempt | kinds | result | check | gpucc instr change (benchmark input) | gcc -O3 change | note |")
-    say("|---|---|---:|---|---|---|---:|---:|---|")
+        allst += [dict(s, program=p.name) for s in st]
+        m = bench.get(p.name, {}).get("m")
+        c = [m[k]["cycles"] / 1e6 for k in ("old", "new", "old3", "new3")] if m else None
+        say("| %s | %d | %d | %s |" % (p.name, len(set(s["fn"] for s in st)), len(set(s["fn"] for s in st if s["result"] == "accepted")),
+            "%.0f | %.0f | %+.1f%% | %.0f | %.0f | %+.1f%%" % (c[0], c[1], 100 * (c[1] / c[0] - 1), c[2], c[3], 100 * (c[3] / c[2] - 1)) if c else " | | | | | "))
+    say("\n| program | function | attempt | kinds | result | gpucc cycles | gpucc instructions | wrong guesses M | gcc -O3 cycles | note |")
+    say("|---|---|---:|---|---|---:|---:|---:|---:|---|")
     for s in allst:
-        info = s.get("info", {})
-        g = "%+.2f%%" % (-100.0 * info["gain"]) if "gain" in info else ""
-        g3 = "%+.2f%%" % (100.0 * (info["instr_gcc3"][1] / info["instr_gcc3"][0] - 1)) if info.get("instr_gcc3") and info["instr_gcc3"][0] and info["instr_gcc3"][1] else ""
-        say("| %s | `%s` | %d | %s | %s | %s | %s | %s | %s |" % (s["program"], s["fn"], s["attempt"], ", ".join(s["kinds"]), s["result"], s["check"], g, g3,
-                                                         s["msg"][:140].replace("|", "/").replace("\n", " ") if s["result"] in ("none", "rejected") else ""))
-    say("\n### Per kind\n")
-    say("| kind | proposals | correct | helpful (accepted) | mean gpucc change when accepted | mean gcc -O3 change of the same |")
-    say("|---|---:|---:|---:|---:|---:|")
-    for kd in KINDS:
-        ss = [s for s in allst if kd in s["kinds"]]
-        ok = [s for s in ss if s["result"] in ("accepted", "no-gain")]
-        acc = [s for s in ss if s["result"] == "accepted"]
-        mg = sum(-100.0 * s["info"]["gain"] for s in acc) / len(acc) if acc else 0.0
-        a3 = [100.0 * (s["info"]["instr_gcc3"][1] / s["info"]["instr_gcc3"][0] - 1) for s in acc if s["info"].get("instr_gcc3") and s["info"]["instr_gcc3"][1]]
-        say("| %s | %d | %d | %d | %s | %s |" % (kd, len(ss), len(ok), len(acc), "%+.2f%%" % mg if acc else "", "%+.2f%%" % (sum(a3) / len(a3)) if a3 else ""))
+        m = s.get("info", {}).get("m")
+        d = lambda x, y: "%+.1f%%" % (100.0 * (m["new" + x][y] / m["old" + x][y] - 1))
+        say("| %s | `%s` | %d | %s | %s | %s | %s |" % (s["program"], s["fn"], s["attempt"], ", ".join(s["kinds"]), s["result"] + (" (%s)" % s["check"] if s["result"] == "rejected" else ""),
+            "%s | %s | %.2f -> %.2f | %s" % (d("", "cycles"), d("", "instr"), m["old"]["misses"] / 1e6, m["new"]["misses"] / 1e6, d("3", "cycles")) if m else " | | | ",
+            s["msg"][:140].replace("|", "/").replace("\n", " ") if s["result"] in ("none", "rejected") else ""))
     c = collections.Counter(s["result"] for s in allst)
     say("\nreplies: %d; accepted %d, correct without gain %d, rejected %d, no proposal %d" % (len(allst), c["accepted"], c["no-gain"], c["rejected"], c["none"]))
 

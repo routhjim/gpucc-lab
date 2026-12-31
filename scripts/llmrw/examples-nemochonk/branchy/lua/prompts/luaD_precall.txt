@@ -1,0 +1,701 @@
+# Task: make one hot C function take less time
+
+You get ONE function of a real program, with marks at the lines where the time goes and at the branches
+that the processor guesses wrong. Write an **equivalent** function that takes fewer cycles on an
+AMD Zen 4 processor, or answer `verdict: none`.
+
+What counts: (1) identical results for every input; (2) the cycles of the whole program, measured.
+Executing fewer instructions is not the goal: five more simple instructions that remove one wrong
+branch guess are a good trade.
+
+## What costs time on this processor
+
+| event | cost in cycles |
+|---|---|
+| a branch guessed wrong | 13 or more, and all work begun behind it is lost |
+| a branch guessed right | almost nothing: a loop exit after many rounds, an error check that never fires |
+| a load whose address comes from another load (`p = p->next`, `tab[tab2[i]]`) | 4 to 5 each, one after the other; far more when the data is not in the cache |
+| a value written to memory and read back at once (a struct field updated in a loop) | 4 to 7 per step, and the steps must wait for each other |
+| simple arithmetic, compare, shift, conditional select | 1, and four or more run side by side **if none needs the result of another** |
+| multiply 3; division 10 to 18 | |
+
+So a loop is slow when its branches depend on the data, or when each step waits for the step before
+it. It is not slow because it has many independent instructions.
+
+## The moves (name the ones you use in `kinds:`)
+
+- `branch-free`: a data-dependent two-way choice becomes arithmetic or a select. `x = c ? a : b;` with
+  plain variables or constants on both sides, and `if (c) x = y;` alone, are compiled without a branch.
+  An `if` with a store, a call or a memory read in an arm stays a branch: read both values into locals
+  first (only if both reads are always allowed), select, then store once.
+  Only for branches marked with many wrong guesses. A branch that is guessed right is *faster* than a select.
+- `table`: a chain of compares or a `switch` on a small value becomes a look-up in a `static const` table.
+- `test-order`: the case that happens most often is tested first; a cheap test that decides almost
+  always goes in front of an expensive one.
+- `merge-tests`: several tests that are rarely true become one: `if ((a | b | c) != 0)`, a range test
+  `(unsigned)(x - lo) < n`, one compare of 4 or 8 bytes (`memcpy` into a `uint32_t` / `uint64_t`)
+  instead of byte by byte, a limit checked once for several steps instead of at every step.
+- `shorten-chain`: work that each step waits for is made shorter: the next address is computed or
+  loaded before the work of this step, a sum is split in two, a value is kept instead of recomputed.
+- `scalar-cache`: a field `s->x` updated in every step of a loop lives in a local during the loop and is
+  written back at every way out and before every call that could see it.
+- `specialise`: a copy of a helper or of the loop for a constant argument or for a condition that does not
+  change in the loop, so that the test inside disappears.
+- `outline-cold`, `idiom`, `hoist`: a rare long path moved into its own function; a hand-written loop
+  replaced by `memcpy`, `memset`, `__builtin_ctzll`, `__builtin_bswap32`; an unchanging computation moved out of a loop.
+
+## What the compiler already does by itself (do NOT hand this in: it gains nothing)
+
+It keeps a value it has just loaded or stored instead of loading it again, when nothing in between can change
+it. It inlines small `static` helpers. It turns `*p++` walks into indexed ones. It folds constants, additions
+and shifts into addresses, recognises byte-order loads and rotates, and turns `s->n += x` into one instruction. It
+turns division by a constant into multiplication or shifts. It makes vector code of simple counted loops over arrays.
+It turns `if (c) x = y;` and `c ? a : b` on plain values into selects.
+
+What it does NOT do: change the order of tests, join tests, see that an `if` in a loop always goes the same way,
+copy a function or a loop for a special case, copy the code behind an `if / else` into both arms, or
+keep a struct field in a register across a store through another pointer.
+
+## Procedure
+
+1. Read the marks. Take the one or two lines with the most wrong guesses or the most time. Everything else is
+   irrelevant: a change where there is no mark cannot be measured.
+2. For a wrongly guessed branch: what does it depend on? If each arm only computes values: `branch-free` or `table`.
+   If an arm does real work: can a cheaper test or another order decide earlier? If neither: leave it.
+3. For a slow line without wrong guesses: which earlier result does it wait for? Can the wait start earlier or go away?
+4. Check equivalence with the rules below. One careful change is better than five.
+5. If the marked lines are already as short as they can be, answer `none` and say what they wait for.
+
+## Rules
+
+1. Same return value, same values in every object that is read later, same calls in the same order with the same
+   arguments. The function keeps its name, parameters and return type.
+2. A store through a pointer may change any object that the pointer could point to; a store through a `char *` any object at
+   all. A call may change anything that is not a local. Do not argue "in practice they never overlap": test it in the code
+   (`covered: inline-check`) or give a `guard:`.
+3. A value kept in a local is written back on **every** way out: each `return`, `goto`, `break`, and before a call that can see it.
+4. No read that the original would not have done, unless it is certainly inside the same object. No signed overflow, no
+   shift by the width or more, no use of an uninitialised value.
+5. You may add `static` helpers and `static const` tables, and change other functions of the same file with an `also:` line. Types,
+   macros and headers stay as they are.
+
+## Reply format
+
+    function: <name>
+    verdict: rewrite            (or: none)
+    kinds: <comma-separated, from the names above>
+    also: <other functions of the same file that you change>        (optional)
+    guard: <C condition over the parameters; otherwise the original runs>   (optional; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check    (only for something the code itself does not guarantee)
+    note: <one line: which marked line gets faster, and why>
+    patch:
+    @@ new
+    <<<<
+    ====
+    <new static helpers and tables, if any; otherwise leave out this block>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines copied exactly from the function as written, enough of them to occur only once in it, without the /*@ @*/ marks>
+    ====
+    <their replacement>
+    >>>>
+
+Any number of `<<<< ==== >>>>` blocks may follow one `@@` line. A short function may be given whole instead: `code:` in place of
+`patch:`, then new helpers, then the complete function. `kinds:` is one line; every `fact` is one line.
+
+## Example
+
+    function: count_and_max
+    verdict: rewrite
+    kinds: branch-free
+    note: `if (v < lim) n++` is guessed wrong half of the time; the sum of the comparison needs no guess
+    patch:
+    @@ count_and_max
+    <<<<
+            if (v[i] < lim) {
+                n++;
+                s->bytes += len[i];
+            }
+    ====
+            unsigned hit = v[i] < lim;
+            n += hit;
+            bytes += len[i] & -hit;
+    >>>>
+    <<<<
+        return n;
+    ====
+        s->bytes += bytes;
+        return n;
+    >>>>
+    <<<<
+        unsigned n = 0;
+    ====
+        unsigned n = 0, bytes = 0;
+    >>>>
+
+(This one is correct only because `len[i]` may be read for every `i`, and because nothing in the loop reads `s->bytes`.)
+
+
+## The function
+
+Program `lua`, file `src/ldo.c`, function `luaD_precall`. As written, with marks `/*@ ... @*/` at the lines that cost most (the marks are not part of the file: leave them out of your answer):
+
+```c
+CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {   /*@ 3.9% of the time @*/
+ retry:
+  switch (ttypetag(s2v(func))) {   /*@ 1.9% of the time; 2% of all wrong branch guesses @*/
+    case LUA_VCCL:  /* C closure */
+      precallC(L, func, nresults, clCvalue(s2v(func))->f);
+      return NULL;
+    case LUA_VLCF:  /* light C function */
+      precallC(L, func, nresults, fvalue(s2v(func)));
+      return NULL;
+    case LUA_VLCL: {  /* Lua function */
+      CallInfo *ci;
+      Proto *p = clLvalue(s2v(func))->p;
+      int narg = cast_int(L->top.p - func) - 1;  /* number of real arguments */
+      int nfixparams = p->numparams;
+      int fsize = p->maxstacksize;  /* frame size */   /*@ 2.0% of the time @*/
+      checkstackGCp(L, fsize, func);   /*@ 3% of all wrong branch guesses @*/
+      L->ci = ci = prepCallInfo(L, func, nresults, 0, func + 1 + fsize);   /*@ 28.8% of the time; 21% of all wrong branch guesses @*/
+      ci->u.l.savedpc = p->code;  /* starting point */
+      for (; narg < nfixparams; narg++)
+        setnilvalue(s2v(L->top.p++));  /* complete missing arguments */
+      lua_assert(ci->top.p <= L->stack_last.p);
+      return ci;
+    }
+    default: {  /* not a function */
+      func = tryfuncTM(L, func);  /* try to get '__call' metamethod */
+      /* return luaD_precall(L, func, nresults); */
+      goto retry;  /* try again with metamethod */
+    }
+  }
+}   /*@ 1.3% of the time @*/
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define LUA_VCCL makevariant(LUA_TFUNCTION, 2)
+#define LUA_VLCF makevariant(LUA_TFUNCTION, 1)
+#define LUA_VLCL makevariant(LUA_TFUNCTION, 0)
+#define cast_int(i) cast(int, (i))
+#define checkstackGCp(L,n,p) luaD_checkstackaux(L, n, ptrdiff_t t__ = savestack(L, p); luaC_checkGC(L), p = restorestack(L, t__))
+#define clCvalue(o) check_exp(ttisCclosure(o), gco2ccl(val_(o).gc))
+#define clLvalue(o) check_exp(ttisLclosure(o), gco2lcl(val_(o).gc))
+#define fvalue(o) check_exp(ttislcf(o), val_(o).f)
+#define lua_assert(c) ((void)0)
+#define s2v(o) (&(o)->val)
+#define setnilvalue(obj) settt_(obj, LUA_VNIL)
+#define ttypetag(o) withvariant(rawtt(o))
+```
+
+### Types
+
+```c
+typedef long unsigned int size_t;
+typedef long int ptrdiff_t;
+typedef struct lua_State lua_State;
+typedef int (*lua_CFunction) (lua_State *L);
+typedef void * (*lua_Alloc) (void *ud, void *ptr, size_t osize, size_t nsize);
+typedef void (*lua_WarnFunction) (void *ud, const char *msg, int tocont);
+typedef struct lua_Debug lua_Debug;
+typedef void (*lua_Hook) (lua_State *L, lua_Debug *ar);
+typedef size_t lu_mem;
+typedef ptrdiff_t l_mem;
+typedef unsigned char lu_byte;
+typedef signed char ls_byte;
+typedef l_uint32 Instruction;
+typedef struct CallInfo CallInfo;
+typedef union Value {
+  struct GCObject *gc;
+  void *p;
+  lua_CFunction f;
+  lua_Integer i;
+  lua_Number n;
+  lu_byte ub;
+} Value;
+typedef struct TValue {
+  Value value_; lu_byte tt_;
+} TValue;
+typedef union StackValue {
+  TValue val;
+  struct {
+    Value value_; lu_byte tt_;
+    unsigned short delta;
+  } tbclist;
+} StackValue;
+typedef StackValue *StkId;
+typedef struct GCObject {
+  struct GCObject *next; lu_byte tt; lu_byte marked;
+} GCObject;
+typedef struct TString {
+  struct GCObject *next; lu_byte tt; lu_byte marked;
+  lu_byte extra;
+  lu_byte shrlen;
+  unsigned int hash;
+  union {
+    size_t lnglen;
+    struct TString *hnext;
+  } u;
+  char contents[1];
+} TString;
+typedef struct Udata {
+  struct GCObject *next; lu_byte tt; lu_byte marked;
+  unsigned short nuvalue;
+  size_t len;
+  struct Table *metatable;
+  GCObject *gclist;
+  UValue uv[1];
+} Udata;
+typedef struct Upvaldesc {
+  TString *name;
+  lu_byte instack;
+  lu_byte idx;
+  lu_byte kind;
+} Upvaldesc;
+typedef struct LocVar {
+  TString *varname;
+  int startpc;
+  int endpc;
+} LocVar;
+typedef struct AbsLineInfo {
+  int pc;
+  int line;
+} AbsLineInfo;
+typedef struct Proto {
+  struct GCObject *next; lu_byte tt; lu_byte marked;
+  lu_byte numparams;
+  lu_byte is_vararg;
+  lu_byte maxstacksize;
+  int sizeupvalues;
+  int sizek;
+  int sizecode;
+  int sizelineinfo;
+  int sizep;
+  int sizelocvars;
+  int sizeabslineinfo;
+  int linedefined;
+  int lastlinedefined;
+  TValue *k;
+  Instruction *code;
+  struct Proto **p;
+  Upvaldesc *upvalues;
+  ls_byte *lineinfo;
+  AbsLineInfo *abslineinfo;
+  LocVar *locvars;
+  TString *source;
+  GCObject *gclist;
+} Proto;
+typedef struct UpVal {
+  struct GCObject *next; lu_byte tt; lu_byte marked;
+  union {
+    TValue *p;
+    ptrdiff_t offset;
+  } v;
+  union {
+    struct {
+      struct UpVal *next;
+      struct UpVal **previous;
+    } open;
+    TValue value;
+  } u;
+} UpVal;
+typedef union Closure {
+  CClosure c;
+  LClosure l;
+} Closure;
+typedef struct Table {
+  struct GCObject *next; lu_byte tt; lu_byte marked;
+  lu_byte flags;
+  lu_byte lsizenode;
+  unsigned int alimit;
+  TValue *array;
+  Node *node;
+  Node *lastfree;
+  struct Table *metatable;
+  GCObject *gclist;
+} Table;
+typedef struct stringtable {
+  TString **hash;
+  int nuse;
+  int size;
+} stringtable;
+typedef struct global_State {
+  lua_Alloc frealloc;
+  void *ud;
+  l_mem totalbytes;
+  l_mem GCdebt;
+  lu_mem GCestimate;
+  lu_mem lastatomic;
+  stringtable strt;
+  TValue l_registry;
+  TValue nilvalue;
+  unsigned int seed;
+  lu_byte currentwhite;
+  lu_byte gcstate;
+  lu_byte gckind;
+  lu_byte gcstopem;
+  lu_byte genminormul;
+  lu_byte genmajormul;
+  lu_byte gcstp;
+  lu_byte gcemergency;
+  lu_byte gcpause;
+  lu_byte gcstepmul;
+  lu_byte gcstepsize;
+  GCObject *allgc;
+  GCObject **sweepgc;
+  GCObject *finobj;
+  GCObject *gray;
+  GCObject *grayagain;
+  GCObject *weak;
+  GCObject *ephemeron;
+  GCObject *allweak;
+  GCObject *tobefnz;
+  GCObject *fixedgc;
+  GCObject *survival;
+  GCObject *old1;
+  GCObject *reallyold;
+  GCObject *firstold1;
+  GCObject *finobjsur;
+  GCObject *finobjold1;
+  GCObject *finobjrold;
+  struct lua_State *twups;
+  lua_CFunction panic;
+  struct lua_State *mainthread;
+  TString *memerrmsg;
+  TString *tmname[TM_N];
+  struct Table *mt[9];
+  TString *strcache[53][2];
+  lua_WarnFunction warnf;
+  void *ud_warn;
+} global_State;
+union GCUnion {
+  GCObject gc;
+  struct TString ts;
+  struct Udata u;
+  union Closure cl;
+  struct Table h;
+  struct Proto p;
+  struct lua_State th;
+  struct UpVal upv;
+};
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+int luaD_growstack (lua_State *L, int n, int raiseerror) {
+  int size = ((int)(((L)->stack_last.p - (L)->stack.p)));
+  if ((size > 1000000)) {
+    ((void)0);
+    if (raiseerror)
+      luaD_throw(L, 5);
+    return 0;
+  }
+  else if (n < 1000000) {
+    int newsize = 2 * size;
+    int needed = ((int)((L->top.p - L->stack.p))) + n;
+    if (newsize > 1000000)
+      newsize = 1000000;
+    if (newsize < needed)
+      newsize = needed;
+    if ((newsize <= 1000000))
+      return luaD_reallocstack(L, newsize, raiseerror);
+  }
+  luaD_reallocstack(L, (1000000 + 200), raiseerror);
+  if (raiseerror)
+    luaG_runerror(L, "stack overflow");
+  return 0;
+}
+static inline int precallC (lua_State *L, StkId func, int nresults,
+                                            lua_CFunction f) {
+  int n;
+  CallInfo *ci;
+  if ((L->stack_last.p - L->top.p <= (20))) { ptrdiff_t t__ = (((char *)((func))) - ((char *)((L->stack.p)))); { if ((L->l_G)->GCdebt > 0) { (void)0; luaC_step(L); (void)0;}; ((void)0); }; luaD_growstack(L, 20, 1); func = ((StkId)(((char *)((L->stack.p))) + (t__))); } else { ((void)0); };
+  L->ci = ci = prepCallInfo(L, func, nresults, (1<<1),
+                               L->top.p + 20);
+  ((void)0);
+  if ((L->hookmask & (1 << 0))) {
+    int narg = ((int)((L->top.p - func))) - 1;
+    luaD_hook(L, 0, -1, 1, narg);
+  }
+  ((void) 0);
+  n = (*f)(L);
+  ((void) 0);
+  ((void)L, ((void)0));
+  luaD_poscall(L, ci, n);
+  return n;
+}
+static inline CallInfo *prepCallInfo (lua_State *L, StkId func, int nret,
+                                                int mask, StkId top) {
+  CallInfo *ci = L->ci = (L->ci->next ? L->ci->next : luaE_extendCI(L));
+  ci->func.p = func;
+  ci->nresults = nret;
+  ci->callstatus = mask;
+  ci->top.p = top;
+  return ci;
+}
+static StkId tryfuncTM (lua_State *L, StkId func) {
+  const TValue *tm;
+  StkId p;
+  if ((L->stack_last.p - L->top.p <= (1))) { ptrdiff_t t__ = (((char *)((func))) - ((char *)((L->stack.p)))); { if ((L->l_G)->GCdebt > 0) { (void)0; luaC_step(L); (void)0;}; ((void)0); }; luaD_growstack(L, 1, 1); func = ((StkId)(((char *)((L->stack.p))) + (t__))); } else { ((void)0); };
+  tm = luaT_gettmbyobj(L, (&(func)->val), TM_CALL);
+  if (((((((((tm))->tt_)) & 0x0F)) == (0))))
+    luaG_callerror(L, (&(func)->val));
+  for (p = L->top.p; p > func; p--)
+    { TValue *io1=((&(p)->val)); const TValue *io2=((&(p-1)->val)); io1->value_ = io2->value_; ((io1)->tt_=(io2->tt_)); ((void)L, ((void)0)); ((void)0); };
+  L->top.p++;
+  { TValue *io1=((&(func)->val)); const TValue *io2=(tm); io1->value_ = io2->value_; ((io1)->tt_=(io2->tt_)); ((void)L, ((void)0)); ((void)0); };
+  return func;
+}
+int luaD_reallocstack (lua_State *L, int newsize, int raiseerror) {
+  int oldsize = ((int)(((L)->stack_last.p - (L)->stack.p)));
+  int i;
+  StkId newstack;
+  int oldgcstop = (L->l_G)->gcstopem;
+  ((void)0);
+  relstack(L);
+  (L->l_G)->gcstopem = 1;
+  newstack = (((StackValue *)(luaM_realloc_(L, L->stack.p, ((size_t)((oldsize + 5))) * sizeof(StackValue), ((size_t)((newsize + 5))) * sizeof(StackValue)))))
+                                                                     ;
+  (L->l_G)->gcstopem = oldgcstop;
+  if ((newstack == 
+     ((void *)0)
+     )) {
+    correctstack(L);
+    if (raiseerror)
+      luaD_throw(L, 4);
+    else return 0;
+  }
+  L->stack.p = newstack;
+  correctstack(L);
+  L->stack_last.p = L->stack.p + newsize;
+  for (i = oldsize + 5; i < newsize + 5; i++)
+    (((&(newstack + i)->val))->tt_=(((0) | ((0) << 4))));
+  return 1;
+}
+void luaD_throw (lua_State *L, int errcode) {
+  if (L->errorJmp) {
+    L->errorJmp->status = errcode;
+    _longjmp((L->errorJmp)->b, 1);
+  }
+  else {
+    global_State *g = (L->l_G);
+    errcode = luaE_resetthread(L, errcode);
+    if (g->mainthread->errorJmp) {
+      { TValue *io1=((&(g->mainthread->top.p++)->val)); const TValue *io2=((&(L->top.p - 1)->val)); io1->value_ = io2->value_; ((io1)->tt_=(io2->tt_)); ((void)L, ((void)0)); ((void)0); };
+      luaD_throw(g->mainthread, errcode);
+    }
+    else {
+      if (g->panic) {
+        ((void) 0);
+        g->panic(L);
+      }
+      abort();
+    }
+  }
+}
+void luaD_hook (lua_State *L, int event, int line,
+                              int ftransfer, int ntransfer) {
+  lua_Hook hook = L->hook;
+  if (hook && L->allowhook) {
+    int mask = (1<<3);
+    CallInfo *ci = L->ci;
+    ptrdiff_t top = (((char *)((L->top.p))) - ((char *)((L->stack.p))));
+    ptrdiff_t ci_top = (((char *)((ci->top.p))) - ((char *)((L->stack.p))));
+    lua_Debug ar;
+    ar.event = event;
+    ar.currentline = line;
+    ar.i_ci = ci;
+    if (ntransfer != 0) {
+      mask |= (1<<8);
+      ci->u2.transferinfo.ftransfer = ftransfer;
+      ci->u2.transferinfo.ntransfer = ntransfer;
+    }
+    if ((!((ci)->callstatus & (1<<1))) && L->top.p < ci->top.p)
+      L->top.p = ci->top.p;
+    if ((L->stack_last.p - L->top.p <= (20))) { (void)0; luaD_growstack(L, 20, 1); (void)0; } else { ((void)0); };
+    if (ci->top.p < L->top.p + 20)
+      ci->top.p = L->top.p + 20;
+    L->allowhook = 0;
+    ci->callstatus |= mask;
+    ((void) 0);
+    (*hook)(L, &ar);
+    ((void) 0);
+    ((void)0);
+    L->allowhook = 1;
+    ci->top.p = ((StkId)(((char *)((L->stack.p))) + (ci_top)));
+    L->top.p = ((StkId)(((char *)((L->stack.p))) + (top)));
+    ci->callstatus &= ~mask;
+  }
+}
+void luaD_poscall (lua_State *L, CallInfo *ci, int nres) {
+  int wanted = ci->nresults;
+  if ((L->hookmask && !((wanted) < (-1))))
+    rethook(L, ci, nres);
+  moveresults(L, ci->func.p, nres, wanted);
+  ((void)0)
+                                                                          ;
+  L->ci = ci->previous;
+}
+static void correctstack (lua_State *L) {
+  CallInfo *ci;
+  UpVal *up;
+  L->top.p = ((StkId)(((char *)((L->stack.p))) + (L->top.offset)));
+  L->tbclist.p = ((StkId)(((char *)((L->stack.p))) + (L->tbclist.offset)));
+  for (up = L->openupval; up != 
+                               ((void *)0)
+                                   ; up = up->u.open.next)
+    up->v.p = (&(((StkId)(((char *)((L->stack.p))) + (up->v.offset))))->val);
+  for (ci = L->ci; ci != 
+                        ((void *)0)
+                            ; ci = ci->previous) {
+    ci->top.p = ((StkId)(((char *)((L->stack.p))) + (ci->top.offset)));
+    ci->func.p = ((StkId)(((char *)((L->stack.p))) + (ci->func.offset)));
+    if ((!((ci)->callstatus & (1<<1))))
+      ci->u.l.trap = 1;
+  }
+}
+static void relstack (lua_State *L) {
+  CallInfo *ci;
+  UpVal *up;
+  L->top.offset = (((char *)((L->top.p))) - ((char *)((L->stack.p))));
+  L->tbclist.offset = (((char *)((L->tbclist.p))) - ((char *)((L->stack.p))));
+  for (up = L->openupval; up != 
+                               ((void *)0)
+                                   ; up = up->u.open.next)
+    up->v.offset = (((char *)(((((StkId)((up)->v.p)))))) - ((char *)((L->stack.p))));
+  for (ci = L->ci; ci != 
+                        ((void *)0)
+                            ; ci = ci->previous) {
+    ci->top.offset = (((char *)((ci->top.p))) - ((char *)((L->stack.p))));
+    ci->func.offset = (((char *)((ci->func.p))) - ((char *)((L->stack.p))));
+  }
+}
+/* moveresults: 44 lines, not shown */ static inline void moveresults (lua_State *L, StkId res, int nres, int wanted);
+static void rethook (lua_State *L, CallInfo *ci, int nres) {
+  if (L->hookmask & (1 << 1)) {
+    StkId firstres = L->top.p - nres;
+    int delta = 0;
+    int ftransfer;
+    if ((!((ci)->callstatus & (1<<1)))) {
+      Proto *p = (((&((((union GCUnion *)(((((&((ci)->func.p)->val))->value_).gc))))->cl.l))))->p;
+      if (p->is_vararg)
+        delta = ci->u.l.nextraargs + p->numparams + 1;
+    }
+    ci->func.p += delta;
+    ftransfer = ((unsigned short)(firstres - ci->func.p));
+    luaD_hook(L, 1, -1, ftransfer, nres);
+    ci->func.p -= delta;
+  }
+  if ((!((ci = ci->previous)->callstatus & (1<<1))))
+    L->oldpc = (((int)(((ci->u.l.savedpc) - ((((&((((union GCUnion *)(((((&((ci)->func.p)->val))->value_).gc))))->cl.l))))->p)->code))) - 1);
+}
+```
+
+## What was measured
+
+The program takes 2534 million cycles built by this compiler, 1759 million built by gcc -O3. The function itself holds 842 million (33.2%); in the gcc -O3 build 383 million. In it 2.17 million branches are guessed wrong (gcc -O3: 1.54 million); at 13 cycles each that is about 28 million cycles. Its machine code has 121 instructions, 25 of them with an operand in the stack frame, and 6 calls.
+A correct rewrite is accepted when the whole program takes at least 76 million cycles (3%) less.
+Calls left in it: `precallC` x2 (0.0% of the program), `luaC_step` x1 (0.0% of the program), `luaD_growstack` x1 (0.0% of the program), `luaE_extendCI` x1 (0.0% of the program), `tryfuncTM` x1 (0.0% of the program).
+
+Hottest machine code (AT&T syntax). First column: % of the function's time at this instruction (it piles up just behind the slow one). Second column, with `!`: % of the function's wrong guesses that this branch makes.
+
+```
+              100: mov %rsi,%r12
+              103: mov -0x18(%rbp),%eax
+  1.8         106: mov %eax,-0x60(%rbp)
+  0.7         109: movl $0x0,-0x68(%rbp)
+  1.4         110: shl $0x4,%r15
+              114: lea 0x10(%rsi,%r15,1),%r15
+              119: lea 0x20(%rbx),%rax
+              11d: mov %rax,-0x90(%rbp)
+              124: mov 0x20(%r8),%rcx
+  2.1         128: cmpq $0x0,0x18(%rcx)
+  8.3    89!  12d: je 13c
+  4.2         133: mov 0x18(%rcx),%rax
+  0.5         137: jmp 144
+              13c: mov %r8,%rdi
+              13f: call 42fb40 <luaE_extendCI>
+              144: mov -0x90(%rbp),%rcx
+              14b: mov %rax,(%rcx)
+              14e: mov %rax,%rdi
+              151: mov %r12,(%rax)
+ 13.7         154: mov -0x60(%rbp),%eax
+  4.2         157: mov %ax,0x3c(%rdi)
+  8.0         15b: mov -0x68(%rbp),%eax
+              15e: mov %ax,0x3e(%rdi)
+  5.2         162: mov %r15,0x8(%rdi)
+  6.1         166: mov -0x88(%rbp),%rcx
+              16d: mov %rdi,(%rcx)
+  8.0         170: mov 0x40(%r13),%rax
+              174: mov %rax,0x20(%rdi)
+  7.8         178: cmp -0x40(%rbp),%r14d
+              17c: jge 1a3
+...
+              186: mov 0x10(%rbx),%rax
+              18a: add $0x10,%rax
+              18e: mov %rax,0x10(%rbx)
+              192: movb $0x0,-0x8(%rax)
+              196: add $0x1,%r14d
+              19a: cmp %r11d,%r14d
+              19d: jl 186
+              1a3: mov %rdi,%rax
+              1a6: jmp 1f3
+              1ab: nopl 0x0(%rax,%rax,1)
+              1b3: nopl 0x0(%rax,%rax,1)
+              1bb: nopl 0x0(%rax,%rax,1)
+              1c0: mov %rbx,%rdi
+              1c3: call 418000 <tryfuncTM>
+              1c8: mov %rax,%rsi
+              1cb: jmp 40
+              1d0: cmp $0x26,%rax
+              1d4: je 4c
+              1da: cmp $0x16,%rax
+              1de: je 66
+              1e4: cmp $0x6,%rax
+          5!  1e8: je 80
+              1ee: jmp 1c0
+              1f3: mov -0x98(%rbp),%rbx
+  1.1         1fa: mov -0xa0(%rbp),%r12
+              201: mov -0xa8(%rbp),%r13
+  4.3         208: mov -0xb0(%rbp),%r14
+              20f: mov -0xb8(%rbp),%r15
+  7.4         216: leave
+              217: ret
+...
+              44: and $0x3f,%eax
+  2.3         47: jmp 1d0
+              4c: mov %rbx,%rdi
+              4f: movslq -0x18(%rbp),%rdx
+              53: mov (%rsi),%rax
+              56: mov 0x18(%rax),%rcx
+              5a: call 418340 <precallC>
+              5f: xor %eax,%eax
+              61: jmp 1f3
+              66: mov %rbx,%rdi
+              69: movslq -0x18(%rbp),%rdx
+              6d: mov (%rsi),%rcx
+              70: call 418340 <precallC>
+              75: xor %eax,%eax
+              77: jmp 1f3
+              7c: nopl 0x0(%rax)
+              80: mov (%rsi),%rax
+              83: mov 0x18(%rax),%r13
+              87: mov 0x10(%rbx),%r14
+              8b: sub %rsi,%r14
+  2.2         8e: sar $0x4,%r14
+              92: sub $0x1,%r14d
+              96: movzbl 0xa(%r13),%eax
+  0.7         9b: mov %eax,-0x40(%rbp)
+              9e: movzbl 0xc(%r13),%r15d
+              a3: mov 0x28(%rbx),%rcx
+  0.8         a7: sub 0x10(%rbx),%rcx
+  1.7         ab: sar $0x4,%rcx
+              af: cmp %r15,%rcx
+          5!  b2: jg f2
+```

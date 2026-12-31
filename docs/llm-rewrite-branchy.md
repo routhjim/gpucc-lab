@@ -1,5 +1,8 @@
 # LLM pre-compile rewrites for branchy code
 
+(First round, scored by executed instructions. The second one, by cycles and with the ranked list of tricks:
+[llm-rewrite-branchy2.md](llm-rewrite-branchy2.md). The commands below now score by cycles.)
+
 An experiment, run in the night of 2026-12-30/31. docs/llm-rewrite.md showed that a language model
 rewriting loops into forms the vectoriser accepts gives large gains on numeric kernels and nothing
 on zstd, zlib, Lua, SQLite, mbedTLS, xz and x264's non-loop code, which is where gpucc is furthest

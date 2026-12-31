@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but not faster: the program takes +8.4% cycles (2462 -> 2670 million), +11.1% instructions, wrong branch guesses 3.56 -> 5.44 million; at least -3% cycles are needed
+functions: ['luaV_execute']
+lines: [747, 766]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mix: identical (gcc -O1, gpucc, sanitizers clean)', 'features: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes +8.4% cycles (2462 -> 2670 million), +11.1% instructions, wrong branch guesses 3.56 -> 5.44 million; gcc -O3 on the same rewrite: +4.7% cycles, +3.4% instructions, wrong guesses 3.61 -> 3.55 million
+gain: -0.08438775268726872
+gain3: -0.04738407362644037

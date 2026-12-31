@@ -1,0 +1,3 @@
+*.reasoning
+prompts/sqlite3Insert*
+prompts/luaV_execute*

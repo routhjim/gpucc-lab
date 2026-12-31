@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but not faster: the program takes -1.4% cycles (1891 -> 1864 million), -4.8% instructions, wrong branch guesses 0.61 -> 0.59 million; at least -3% cycles are needed
+functions: ['inflate_fast']
+lines: [255, 285]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -1.4% cycles (1891 -> 1864 million), -4.8% instructions, wrong branch guesses 0.61 -> 0.59 million; gcc -O3 on the same rewrite: +0.2% cycles, -0.9% instructions, wrong guesses 0.43 -> 0.46 million
+gain: 0.014269170299415546
+gain3: -0.0018533040063881678

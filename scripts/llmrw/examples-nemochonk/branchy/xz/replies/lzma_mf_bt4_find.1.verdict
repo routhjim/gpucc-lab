@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but not faster: the program takes +1.9% cycles (10285 -> 10479 million), +0.1% instructions, wrong branch guesses 78.72 -> 78.71 million; at least -1% cycles are needed
+functions: ['lzma_mf_bt4_find']
+lines: [51, 57]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'levels: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes +1.9% cycles (10285 -> 10479 million), +0.1% instructions, wrong branch guesses 78.72 -> 78.71 million; gcc -O3 on the same rewrite: +0.0% cycles, -0.1% instructions, wrong guesses 78.76 -> 79.08 million
+gain: -0.01886414774615508
+gain3: -0.0003078412386050555
