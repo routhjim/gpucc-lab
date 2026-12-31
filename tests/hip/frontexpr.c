@@ -35,7 +35,15 @@ NI static void bits(struct BF* q, int x) {
     v.a /= -1; T(v.a); v.a = 6; v.a %= -4; T(v.a); v.b >>= 1; T(v.b); v.b += v.a; T(v.b); T(v.c++); T(++v.a); T(--v.b); T(v.d -= 9); T((v.c = 8195)); T(v.a = v.b); (v.d) = 4; T(v.d); T((v.d | v.a) == ~3);
 }
 NI static void logic(int x) { const s8 k = 5; const int z = 0; u32 b = 7; T(11 - ((k) || 1)); T(((k) || x) + 1); b += (k) || x; T(b); T(11 - ((z) && x)); T(((z) || 7) * 3); T(((k) && 9) * 3); T((x > 100) + ((k) || x)); T(x + ((k) && x) * 2); T((x, k) || x); T(!(k) + ((z) && 1)); T(((x) && 0) + ((x) || 4)); }
+// the type of an expression that is not evaluated, and constant conditions with operands of different types
+NI static void types(int x, u32 u, long l, char c, char* s) {
+    T(TY(1 + 2L)); T(TY(c + c)); T(TY(x + u)); T(TY(c << 3L)); T(TY(l >> 1)); T(TY(x < l)); T(TY(x < l | 1L)); T(TY(u && l)); T(TY(s + 1)); T(TY(1 + s)); T(TY(s - s)); T(TY(-c)); T(TY(~u)); T(TY(!l)); T(TY(x * 2.0f)); T(TY((char)x + l)); T(TY((long)-x)); T(TY((c) + 1u)); T(TY(sizeof(x) * x)); T(TY(x = l)); T(TY(*s)); T(TY(*s + 0)); T(TY(s[1] - 1L)); T(TY(x ? u : l)); T(TY(x & u ^ 1)); T(TY(1 | 2 | 3u));
+    __typeof__(1 + 2L) a = 1L << 40; T(a); __typeof__(c + c) b = 100000; T(b); __typeof__(u > 1 ? 1L : 2) d = 1L << 41; T(d); __typeof__(x + 1.5) e = 2.5; T(e * 2);
+    if ((0 | (-255L) <= (1u)) ? 1 : 0) T(1); else T(2); if (-1 < 1u) T(3); else T(4); if (-1L < 1u) T(5); else T(6); if ((~0u >> 1) == 0x7fffffff) T(7); else T(8); if (0u - 1 > 0) T(9); if (-1 / 2u > 5) T(10); if ((1 << 31) < 0) T(11); if (0xffffffff + 1 == 0) T(12); if (4294967295 + 1 == 0) T(13); if (~0ul >> 63 == 1) T(14); if ((2147483647 + 1u) / 2 == 1073741824) T(15);
+    switch (-1 / 2u > 5) { case 1: T(16); break; default: T(17); } T(((0) ? (l) || 1 >> 22 : (-185)) / ((1 ? -1 : 0u) & 63)); const int k = -3; const u32 m = 2; if (k / m > 5) T(18); if (k < 0 && k + m > 0) T(19); if (k * 1L < m) T(20);
+}
 int main(int argc, char** argv) {
+    types(-4, 7, 9, 'x', "hello");
     struct BF q = { 3, -5, 8000, 30, 1000000, -500000, 3 }; bits(&q, argc); logic(argc); logic(0);
     char* v[4]; struct A a[5]; int ia[40]; memset(a, 0, sizeof a);
     for (int n = 1; n < 40; n += 6) { p("al1", al1(v, n)); p("al2", al2(a, n % 5, n)); p("al3", al3(n, 1000 + n)); p("al4", al4(n % 11)); p("al5", al5(ia, n)); }

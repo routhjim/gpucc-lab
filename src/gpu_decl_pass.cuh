@@ -765,6 +765,75 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
             return t1;
         }
     }
+    // Binary operators at the top level: the one that binds least decides, with the types of all its operands.
+    {
+        auto prec_of = [](uint8_t k) -> int {
+            switch (k) {
+                case TK_STAR: case TK_SLASH: case TK_PERCENT: return 10;
+                case TK_PLUS: case TK_MINUS: return 9;
+                case TK_SHL: case TK_SHR: return 8;
+                case TK_LT: case TK_LE: case TK_GT: case TK_GE: return 7;
+                case TK_EQ: case TK_NE: return 6;
+                case TK_AMP: return 5;
+                case TK_CARET: return 4;
+                case TK_PIPE: return 3;
+                case TK_LAND: return 2;
+                case TK_LOR: return 1;
+                default: return (k >= TK_ASSIGN && k <= TK_OR_ASSIGN) ? 0 : -1;
+            }
+        };
+        // Is the operator at p binary: does an operand end in front of it? (A `)` may close a cast.)
+        auto after_operand = [&](uint32_t p) -> bool {
+            if (p == tc.pos) return false;
+            const uint8_t q = __ldg(tc.kinds + p - 1u);
+            if (q == TK_IDENT || q == TK_INT || q == TK_CHAR || q == TK_FLOAT || q == TK_STR || q == TK_RBRACK || q == TK_RBRACE || q == TK_INC || q == TK_DEC) return true;
+            if (q != TK_RPAREN || !tc.ts->d_match) return q == TK_RPAREN;
+            const uint32_t o = __ldg(tc.ts->d_match + p - 1u);
+            if (o == UINT32_MAX || o < tc.pos) return true;
+            const uint8_t b = (o > tc.pos) ? __ldg(tc.kinds + o - 1u) : (uint8_t)TK_EOF;
+            if (b == TK_IDENT || b == TK_SIZEOF || b == TK_ALIGNOF || b == TK_RPAREN || b == TK_RBRACK) return true;
+            TokCursor in{tc.ts, o + 1u, p - 1u, tc.dscr};
+            return !is_type_start(in, env, ltabs);
+        };
+        int low = 99; uint32_t from = tc.pos;
+        for (uint32_t pass = 0u; pass < 2u; pass++) {
+            uint32_t acc = UINT32_MAX;
+            for (uint32_t p = tc.pos; p <= end_p; p++) {
+                const uint8_t k = (p < end_p) ? __ldg(tc.kinds + p) : (uint8_t)TK_EOF;
+                if (p < end_p && (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE)) {
+                    const uint32_t m = tc.ts->d_match ? __ldg(tc.ts->d_match + p) : UINT32_MAX;
+                    if (m != UINT32_MAX && m < end_p) { p = m; continue; }
+                    low = 99; pass = 2u; break;   // (not balanced: leave it to the code below)
+                }
+                const int pr = (p < end_p) ? prec_of(k) : -1;
+                const bool bin = pr >= 0 && after_operand(p);
+                if (pass == 0u) { if (bin && pr < low) low = pr; continue; }
+                if (!(p == end_p || (bin && pr == low))) continue;
+                TokCursor part{tc.ts, from, p, tc.dscr};
+                uint32_t t = resolve_expr_type_id(part, env, ltabs, depth + 1);
+                if (low == 0) return t;                                            // an assignment: the type of its left side
+                if (t == UINT32_MAX || t >= env.max_types) return acc;             // unknown: the first operand has to do
+                t = ty_decay(env, t);
+                if (low == 8) return ty_is_int(env.types[t]) ? ty_int_promote(env, t) : t;   // a shift: the promoted left side
+                if (acc == UINT32_MAX) acc = t;
+                else if (ty_is_arith(env.types[acc]) && ty_is_arith(env.types[t])) acc = ty_usual_arith(env, acc, t);
+                else if (env.types[acc].kind == TY_PTR && env.types[t].kind == TY_PTR) acc = TID_I64;
+                else if (env.types[t].kind == TY_PTR) acc = t;
+                from = p + 1u;
+            }
+            if (pass == 1u) return acc;
+            if (low == 99) break;
+            if (low == 1 || low == 2 || low == 6 || low == 7) return TID_I32;
+        }
+        // no binary operator: a sign, `~` or `!` in front
+        const uint8_t k0 = tc.kind();
+        if (tc.pos < end_p && (k0 == TK_BANG || k0 == TK_MINUS || k0 == TK_PLUS || k0 == TK_TILDE)) {
+            if (k0 == TK_BANG) return TID_I32;
+            TokCursor rest{tc.ts, tc.pos + 1u, end_p, tc.dscr};
+            const uint32_t t = resolve_expr_type_id(rest, env, ltabs, depth + 1);
+            return (t != UINT32_MAX && t < env.max_types && ty_is_int(env.types[t])) ? ty_int_promote(env, t) : t;
+        }
+    }
     uint8_t uop_stk[16]; // 0 = '*', 1 = '&' (applied right-to-left after postfix!)
     int uop_sp = 0;
     uint32_t res_tid = UINT32_MAX;
