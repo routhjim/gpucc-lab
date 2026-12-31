@@ -280,6 +280,8 @@ if gcc -O2 tests/hip/icount.c -o $W/icount 2>/dev/null && [ "$($W/icount true 2>
 else
   echo "skip  perf (no hardware counters)"
 fi
+# The opt-in language-model flags, without a model (docs/llm-flags.md).
+m=$(tests/hip/llmflags.sh $G $W/llm 2>&1) && ok "llm flags" || bad "llm flags: $m"
 # Same input, same object: 20 two-file compiles must give one b.o (see tests/hip/nondet/run.sh).
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 # Same input, same code on large inputs too: sqlite3.c, zstd_compress.c and lvm.c, five compiles each.

@@ -203,6 +203,9 @@ static void print_usage(FILE* fp) {
         "                         (docs/llm-gpu-kernels.md); implies the -fgpu-offload link step\n"
         "  -fvectorize            AVX2 versions of simple array loops behind a run-time guard (docs/vectorize.md);\n"
         "                         -fvectorize-report lists them, -fvectorize-fp-reassoc also reorders FP sums\n"
+        "  -fllm-rewrite[=<dir>]  Apply the saved, verified source rewrites of <source>.gpucc-hints; contacts\n"
+        "                         no model (docs/llm-flags.md)\n"
+        "  -fllm-update=<units>   Ask the configured language model for new rewrites, verify and save them\n"
         "  -h, --help             Show this help message\n"
         "\n"
         "Advanced & daemon options:\n"
@@ -1698,7 +1701,41 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     return rc;
 }
 
+// -fllm-rewrite[=dir] and -fllm-update=<units.json> (docs/llm-flags.md) are opt-in and handled by
+// scripts/llmq/llm_driver.py, which calls gpucc again without them. Nothing of it runs, and no model is
+// ever contacted, unless one of the two is on the command line. Returns only when neither is, or on error.
+static int run_llm_driver(int argc, char** argv) {
+    std::string mode, val; std::vector<std::string> rest;
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        std::string m, v;
+        if (a == "-fllm-rewrite") m = "rewrite";
+        else if (a.rfind("-fllm-rewrite=", 0) == 0) { m = "rewrite"; v = a.substr(14); }
+        else if (a.rfind("-fllm-update=", 0) == 0) { m = "update"; v = a.substr(13); }
+        else if (a.rfind("-fllm-", 0) == 0) { fprintf(stderr, "gpucc: error: unknown option %s\n", a.c_str()); return 1; }
+        else { rest.push_back(a); continue; }
+        if (!mode.empty() && mode != m) { fprintf(stderr, "gpucc: error: -fllm-rewrite and -fllm-update are separate steps\n"); return 1; }
+        mode = m; val = v;
+    }
+    if (mode.empty()) return -1;
+    char exe[4096]; const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n <= 0) { fprintf(stderr, "gpucc: error: cannot find the gpucc executable\n"); return 1; }
+    exe[n] = 0;
+    const char* td = getenv("GPUCC_LLM_TOOLS");      // default: <directory of gpucc>/../scripts
+    std::string tool = td ? std::string(td) : std::string(exe, strrchr(exe, '/') - exe) + "/../scripts";
+    tool += "/llmq/llm_driver.py";
+    if (access(tool.c_str(), R_OK) != 0) { fprintf(stderr, "gpucc: error: -fllm-*: %s not found (set GPUCC_LLM_TOOLS)\n", tool.c_str()); return 1; }
+    std::vector<std::string> cmd = { "python3", tool, mode, exe, val };
+    cmd.insert(cmd.end(), rest.begin(), rest.end());
+    std::vector<char*> av; for (auto& c : cmd) av.push_back(&c[0]); av.push_back(nullptr);
+    alarm(0);                                        // a pending alarm would survive the exec
+    execvp(av[0], av.data());
+    fprintf(stderr, "gpucc: error: -fllm-*: cannot run python3\n");
+    return 1;
+}
+
 int main(int argc, char** argv) {
+    if (const int lr = run_llm_driver(argc, argv); lr >= 0) return lr;
     // Check daemon / client / stop mode BEFORE any CUDA initialization (client takes <0.5ms!)
     bool is_daemon = false, is_client = false, is_stop = false;
     std::string sock_path = default_daemon_sock();
