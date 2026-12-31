@@ -1,0 +1,67 @@
+{
+ "unit": "polybench/adi",
+ "function": "kernel_adi",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep",
+    "timeloop"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 3,
+  "accepted": 3,
+  "shadow_cases": 48,
+  "gpu_runs": 69,
+  "overlap_refusals": 23,
+  "fallback_runs": 12
+ },
+ "variants": {
+  "timeloop": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_adi_timeloop0_e4f376db",
+     "loop": 0,
+     "guard": "tsteps >= 1 && n >= 3",
+     "min_work": "4000000",
+     "contraction": "1424 value(s) differ; first: case 0, data set random, array 0, element 17: expected 1.2641601593836302, got 1.26416015938363",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 15
+    }
+   ]
+  },
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_adi_sweep1_27402b68",
+     "loop": 1,
+     "guard": "n >= 3",
+     "min_work": "4000000",
+     "contraction": "1424 value(s) differ; first: case 0, data set random, array 0, element 17: expected 1.2641601593836302, got 1.26416015938363",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 54
+    },
+    {
+     "id": "kernel_adi_sweep4_183e72a9",
+     "loop": 4,
+     "guard": "n >= 3",
+     "min_work": "4000000",
+     "contraction": "1424 value(s) differ; first: case 0, data set random, array 0, element 17: expected 1.2641601593836302, got 1.26416015938363",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 54
+    }
+   ]
+  }
+ },
+ "default_variant": "timeloop"
+}

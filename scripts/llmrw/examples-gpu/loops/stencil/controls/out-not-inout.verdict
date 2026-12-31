@@ -1,0 +1,2 @@
+rejected (as it must be)
+variant sweep: shadow-out: with every 'out' array filled with a pattern before the nest, the original nest gives a different result (2877 value(s) differ; first: case 0, data set random, array 0, element 0: expected 1.3597941398620605, got -2.8735182454018313e-16). An 'out' array must be written completely by the nest and never read before it is written; otherwise declare it inout.

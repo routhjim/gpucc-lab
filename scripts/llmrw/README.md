@@ -20,6 +20,10 @@ Nothing here touches the network except `ask`, which posts each prompt to the Op
 endpoint you name. Without `ask`, whoever answers (a person, an agent reading the files) writes the
 reply files by hand.
 
+`llmgk.py` is the sibling for loop nests that need a GPU kernel of their own: the model writes
+the kernel, `llmgk.py check` verifies it against the original nest, and `gpucc -fgpu-kernels=`
+uses what passed (docs/llm-gpu-kernels.md; `gk/`, `gkbench.py`, `gkreport.py`, `examples-gpu/`).
+
 ## Files
 
 | file | what |

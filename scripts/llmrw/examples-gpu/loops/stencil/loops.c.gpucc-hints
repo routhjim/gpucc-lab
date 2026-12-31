@@ -1,0 +1,22 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel loops.c k_stencil id=k_stencil_sweep0_a33085d3 key=62d94037085d24239b5e nest=0 variant=sweep attempts=1 lib=gk_k_stencil_sweep0_a33085d3.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array k_stencil_sweep0_a33085d3 out | inout | float | out | (long)(h - 2) * w + w - 1
+array k_stencil_sweep0_a33085d3 in | in | float | in | (long)(h - 1) * w + w - 1
+scalars k_stencil_sweep0_a33085d3 ints: w | h ; floats:  ; guard-objects: 
+guard k_stencil_sweep0_a33085d3 w >= 3 && h >= 3
+work k_stencil_sweep0_a33085d3 (double)(w - 2) * (h - 2) min 4000000
+fields k_stencil_sweep0_a33085d3 {"arrays": [{"base": "out", "dir": "b", "extent": "(long)(h - 2) * w + w - 1", "name": "out", "type": "float"}, {"base": "in", "dir": "i", "extent": "(long)(h - 1) * w + w - 1", "name": "in", "type": "float"}], "finals": [], "floats": [], "guard": "w >= 3 && h >= 3", "ints": ["w", "h"], "lib": "gk_k_stencil_sweep0_a33085d3.so", "min_work": "4000000", "work": "(double)(w - 2) * (h - 2)"}
+| #include "gpucc_kernel.h"
+| __global__ void k_stencil(float* out, const float* in, long w, long h) {
+|     long t = GK_TID, x = 1 + t % (w - 2), y = 1 + t / (w - 2);
+|     if (y >= h - 1) return;
+|     out[y * w + x] = 0.2f * (in[y * w + x] + in[y * w + x - 1] + in[y * w + x + 1] + in[(y - 1) * w + x] + in[(y + 1) * w + x]);
+| }
+| GK_RUN {
+|     long w = I[0], h = I[1];
+|     GK_LAUNCH(k_stencil, (w - 2) * (h - 2), (float*)buf[0], (const float*)buf[1], w, h);
+|     return GK_STATUS;
+| }
+gpu-kernel loops.c k_stencil id=k_stencil_sweep0_a33085d3.1 ppkey=6eb3ed4f4b20c15a nest=0
+open k_stencil_sweep0_a33085d3.1 { int __gk_ok = 0; if ((w >= 3 && h >= 3) && _Generic((out), float*: 1, const float*: 1, default: 0) && _Generic((in), float*: 1, const float*: 1, default: 0) && _Generic((w) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((h) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && ((double)((double)(w - 2) * (h - 2)) >= 4000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[2] = { (void*)(out), (void*)(in) }; long __gk_b[2] = { (long)((long)(h - 2) * w + w - 1) * (long)sizeof(float), (long)((long)(h - 1) * w + w - 1) * (long)sizeof(float) }; long __gk_i[3] = { (long)(w), (long)(h), 0 }; double __gk_f[1] = { 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_k_stencil_sweep0_a33085d3.so", (double)((double)(w - 2) * (h - 2)), 4000000.0, 2, __gk_p, __gk_b, "bi", __gk_i, __gk_f) == 0; } if (__gk_ok) { } else
