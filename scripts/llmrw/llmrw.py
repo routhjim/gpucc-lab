@@ -291,7 +291,8 @@ def prompt_text(u, f, plain, retry=None):
     t = [catalogue(), "", "## The function", "",
          "File `%s`, function `%s`. As written:" % (os.path.basename(u.src), f["name"]), "", "```c", plain.strip("\n"), "```", ""]
     if CT.norm(plain) != CT.norm(f["text"]):
-        t += ["After preprocessing (what the recognisers see):", "", "```c", f["text"].strip("\n"), "```", ""]
+        t += ["After preprocessing (what the recognisers see; for reading only: write your code against the text above,",
+              "keeping its macros and its parameter list exactly as written):", "", "```c", f["text"].strip("\n"), "```", ""]
     t += ["Its loops (position = code line below the opening brace of the preprocessed text) and what the recognisers say today:", "",
           "```", loop_table(f), "```", ""]
     if retry:
@@ -332,11 +333,14 @@ def cmd_ask(a):
             rp = u.path("replies", "%s.%d.txt" % (m.group(1), k))
             if os.path.exists(rp):
                 continue
-            body = json.dumps({"model": a.model, "temperature": 0, "messages": [{"role": "user", "content": open(os.path.join(pd, p)).read()}]}).encode()
-            req = urllib.request.Request(a.endpoint.rstrip("/") + "/chat/completions", body, {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=900) as r:
-                open(rp, "w").write(json.load(r)["choices"][0]["message"]["content"])
-            print("%s: %s answered" % (u.name, p))
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
+            import llm_client
+            text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0)
+            open(rp, "w").write(text)
+            open(rp + ".meta.json", "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
+            if info["reasoning"]:
+                open(rp + ".reasoning", "w").write(info["reasoning"])
+            print("%s: %s answered in %.0f s" % (u.name, p, info["seconds"]), flush=True)
 
 
 # ----------------------------------------------------------------------------- replies
@@ -376,7 +380,9 @@ def parse_reply(text):
         elif k == "verdict": r.verdict = v.split()[0] if v else ""
         elif k == "kinds": r.kinds = [x.strip() for x in v.split(",") if x.strip()]
         elif k == "reasoning": r.reasoning = v
-        elif k == "guard": r.guards.append(v)
+        elif k == "guard":
+            if v.strip() and v.strip().lower() not in ("none", "(none)", "-", "n/a", "true", "1"):
+                r.guards.append(v)
         elif k == "fuzz": r.fuzz = (r.fuzz + "; " + v) if r.fuzz else v
         elif k == "note": r.notes.append(v)
         elif k == "fp-reassoc": pass     # the tool decides this itself from the recogniser's report
@@ -389,7 +395,7 @@ def parse_reply(text):
                     raise ValueError("fact field is not `needed: yes|no` or `covered: guard|recogniser-guard|none`: " + x[:60])
                 fact[mm.group(1)] = mm.group(2)
             if fact["needed"] not in ("yes", "no"):
-                raise ValueError("fact without `needed: yes|no`: " + parts[0][:60])
+                fact["needed"] = "yes"      # not stated: treated as needed, so it must be covered
             r.facts.append(fact)
         else:
             raise ValueError("unknown key `%s`" % k)
