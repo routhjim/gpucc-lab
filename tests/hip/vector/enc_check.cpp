@@ -29,13 +29,14 @@ int main(int argc, char** argv) {
         const char* nm = vec_insn_name(k);
         // widths and operand kinds that exist: scalar moves are 128-bit only, the 128-bit-lane
         // instructions 256-bit only; an immediate shift or vmovhlps has no memory form
-        const bool only0 = !strncmp(nm, "VMOVD_", 6) || !strncmp(nm, "VMOVQ_", 6) || !strcmp(nm, "VMOVHLPS") || !strcmp(nm, "VZEROUPPER");
-        const bool only1 = !strcmp(nm, "VBROADCASTSD") || !strncmp(nm, "VEXTRACT", 8) || !strncmp(nm, "VPERM", 5);
+        const bool only0 = !strncmp(nm, "VMOVD_", 6) || !strncmp(nm, "VMOVQ_", 6) || !strcmp(nm, "VMOVHLPS") || !strcmp(nm, "VMOVHPD_LD") || !strcmp(nm, "VINSERTPS") || !strcmp(nm, "VZEROUPPER");
+        const bool only1 = !strcmp(nm, "VBROADCASTSD") || !strncmp(nm, "VEXTRACT", 8) || !strcmp(nm, "VINSERTF128") || !strncmp(nm, "VPERM", 5);
         const bool nomem = form == VF_VMI || !strcmp(nm, "VMOVHLPS");
         for (uint32_t l = 0; l < 2; l++) {
             if ((only0 && l == 1) || (only1 && l == 0)) continue;
             for (auto& r : regs) {
                 for (int mem = 0; mem < 2; mem++) {
+                    if (!mem && !strcmp(nm, "VMOVHPD_LD")) continue;   // (its register form is another instruction)
                     if (mem && (form == VF_GX || form == VF_XG || form == VF_NONE || nomem)) continue;
                     for (uint8_t base : bases) for (int32_t disp : disps) {
                         Buf b;

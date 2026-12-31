@@ -104,6 +104,9 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     X(VPBLENDVB,    1, 3, 0, 0x4C, VF_RVM, 0, VXF_IMM | VXF_IS4) \
     X(VEXTRACTF128, 1, 3, 0, 0x19, VF_MR,  0, VXF_IMM) \
     X(VEXTRACTI128, 1, 3, 0, 0x39, VF_MR,  0, VXF_IMM) \
+    X(VMOVHPD_LD,   1, 1, 0, 0x16, VF_RVM, 0, 0)       /* memory form only: low half of s1, high half from memory */ \
+    X(VINSERTPS,    1, 3, 0, 0x21, VF_RVM, 0, VXF_IMM) \
+    X(VINSERTF128,  1, 3, 0, 0x18, VF_RVM, 0, VXF_IMM) \
     X(VMOVHLPS,     0, 1, 0, 0x12, VF_RVM, 0, 0) \
     X(VMOVSHDUP,    2, 1, 0, 0x16, VF_RM,  0, 0) \
     X(VUNPCKHPD,    1, 1, 0, 0x15, VF_RVM, 0, 0) \

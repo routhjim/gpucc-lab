@@ -49,8 +49,18 @@ cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/c
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
 [ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 3 ] && ok "near misses + reassoc: only the three floating-point reductions change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|: scalar loop (\|exchanged" $W/nm.rep | grep -q ": nm_" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 16 ] && ok "near misses: none vectorised, promoted or exchanged, 16 guarded loops correct" || bad "near misses"
+
+# 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
+gcc -O1 -ffp-contract=off -w $T/columns.c -o $W/col.gcc && $W/col.gcc > $W/col.ref
+cc -fvectorize-report $T/columns.c -o $W/col.vec; cp $W/cc.err $W/col.rep
+want() { for f in $(grep -o "^NI [A-Za-z]* $1[a-z0-9]*(" $T/columns.c | sed 's/.* //; s/(//'); do grep ": $f: " $W/col.rep | grep -q "$2" || { echo "  $f: no '$2'"; return 1; }; done; }
+[ -x $W/col.vec ] && timeout 60 $W/col.vec | cmp -s - $W/col.ref && ok "columns: $(wc -l < $W/col.ref) results equal to gcc" || bad "columns: results"
+want col_ "elements per vector" && want row_ "scalar(s) as rows" && want al_ "elements per vector" && ! grep ": no_" $W/col.rep | grep -q "elements per vector\|exchanged" && ok "columns: the right loops changed" || bad "columns: which loops changed"
+for v in GPUCC_VECTORIZE=0 GPUCC_VECTOR_UNROLL=1 GPUCC_VECTOR_UNROLL=4; do
+  rm -f $W/col.v; env $v $R 120 $G $T/columns.c -o $W/col.v 2>/dev/null; [ -x $W/col.v ] && timeout 60 $W/col.v | cmp -s - $W/col.ref && ok "columns [$v]" || bad "columns [$v]"
+done
 
 # 5. floating-point reductions: only with the switch, and equal to rounding
 gcc -O1 -ffp-contract=off -w $T/fpred.c -o $W/fp.gcc && $W/fp.gcc > $W/fp.ref
