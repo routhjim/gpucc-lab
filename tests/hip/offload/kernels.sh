@@ -81,7 +81,9 @@ if [ $havelib = 1 ] && gpu $ON $W/prog 40 3 > $W/out 2> $W/log && grep -q "ran o
   # that the test can fail).
   $W/prog.gcc 100 4 ro > $W/refro
   gpu $ON $W/prog 100 4 ro > $W/out 2> $W/log; rc1=$?
-  gpu $ON GPUCC_OFFLOAD_WHOLE_COPYBACK=1 $W/prog 100 4 ro > /dev/null 2>&1; rc2=$?
+  # (this run is meant to die on the read-only pages: it is kept out of the gate's log of GPU processes,
+  #  where a crash fails the whole run)
+  GPUCC_RUN_LOG= gpu $ON GPUCC_OFFLOAD_WHOLE_COPYBACK=1 $W/prog 100 4 ro > /dev/null 2>&1; rc2=$?
   [ $rc1 = 0 ] && cmp -s $W/out $W/refro && grep -q "ran on the GPU" $W/log && [ $rc2 != 0 ] && ok "elements the nest does not write are not stored (read-only pages)" || bad "read-only rows: status $rc1, whole copy-back status $rc2"
   # device memory: a call whose buffers would not leave the reserve free is refused (the reserve set absurdly high)
   gpu $ON GPUCC_OFFLOAD_RESERVE_MB=100000000 $W/prog 40 3 2> $W/log | cmp -s - $W/ref40 && grep -q "over memory budget" $W/log && ! grep -q "ran on the GPU" $W/log \
