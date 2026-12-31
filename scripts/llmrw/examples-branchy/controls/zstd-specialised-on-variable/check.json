@@ -1,0 +1,28 @@
+[
+ {
+  "fn": "ZSTD_compressBlock_doubleFast_noDict_generic",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "diff-gcc",
+  "kinds": [
+   "specialise",
+   "hoist"
+  ],
+  "msg": "input adversarial: output of the rewritten program differs from the original's (gcc -O1 build, exit status 0, original 0); first differing line: `runs n=1023 L3 -> 79 hash 19eace7b38b6c968 OK` (original: `runs n=1023 L3 -> 78 hash f1849aeff863c8f6 OK`)",
+  "info": {
+   "functions": [
+    "ZSTD_compressBlock_doubleFast_noDict_generic"
+   ],
+   "lines": [
+    209,
+    221
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "seconds": 8
+  },
+  "reply": "138329cd41391b54"
+ }
+]

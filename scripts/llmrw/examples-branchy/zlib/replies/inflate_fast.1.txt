@@ -1,0 +1,25 @@
+function: inflate_fast
+verdict: rewrite
+kinds: idiom
+note: nine tenths of the samples are in the copy of a match from earlier output: `*out++ = *from++` three times costs seven instructions per byte (each pointer is copied, advanced and copied back). Indexed stores with one pointer update per three bytes keep the same byte order, which matters because source and destination may overlap (distance 1 or 2).
+patch:
+@@ inflate_fast
+<<<<
+                    from = out - dist;          /* copy direct from output */
+                    do {                        /* minimum length is three */
+                        *out++ = *from++;
+                        *out++ = *from++;
+                        *out++ = *from++;
+                        len -= 3;
+                    } while (len > 2);
+====
+                    from = out - dist;          /* copy direct from output */
+                    do {                        /* minimum length is three */
+                        out[0] = from[0];
+                        out[1] = from[1];
+                        out[2] = from[2];
+                        out += 3;
+                        from += 3;
+                        len -= 3;
+                    } while (len > 2);
+>>>>

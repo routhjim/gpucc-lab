@@ -1,0 +1,117 @@
+[
+ {
+  "fn": "hpel_filter",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "three passes of a six-tap filter over a row with an intermediate int16 buffer; pointers and the stride are locals, every sample is loaded where it is needed, and there is no call in the loops. The cost is the arithmetic itself (five adds and two multiplications by constants per sample), not repeated loads or branches. 1.5% of the program.",
+  "reply": "929a1d79545ee7d9"
+ },
+ {
+  "fn": "mc_chroma",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "four multiplications and four loads per output sample, coefficients and pointers in locals. Each source sample is loaded twice (as the right neighbour of one pixel and the left of the next); keeping it in a local would carry a loaded value across the stores to dstu[] and dstv[], which is legal only if the destinations do not overlap the source rows, and a per-row test of four ranges costs about what it saves at widths of 4 and 8. Factoring the bilinear filter into two passes needs six multiplications instead of four.",
+  "reply": "133258a96ada3ece"
+ },
+ {
+  "fn": "pixel_avg",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "idiom",
+   "branch-free"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "pixel_avg"
+   ],
+   "lines": [
+    13,
+    27
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "small-slow: identical (gcc -O1, gpucc)",
+    "small-fast: identical (gcc -O1, gpucc, no sanitizer run: the original itself is reported there)",
+    "adversarial: identical (gcc -O1, gpucc, no sanitizer run: the original itself is reported there)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "instr": {
+    "bench": [
+     136473526422,
+     128809630514
+    ],
+    "small-slow": [
+     15793444793,
+     15137380600
+    ],
+    "small-fast": [
+     497053377,
+     485302837
+    ],
+    "adversarial": [
+     2909724898,
+     2811993514
+    ]
+   },
+   "instr_gcc3": [
+    29025430403,
+    32414035914
+   ],
+   "gain": 0.05615664890421235,
+   "seconds": 27
+  },
+  "reply": "fed1527f047e0154"
+ },
+ {
+  "fn": "pixel_hadamard_ac",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the transform already works on two 16-bit sums per 32-bit word, entirely in locals and one small local array; there is no call, no field, no global and no load that is repeated. Every operation left is an add or subtract the Hadamard transform needs. gcc -O3 spends as large a share here as this compiler does; what would help is vector code, which a source rewrite cannot give.",
+  "reply": "c329ce0d189b69fe"
+ },
+ {
+  "fn": "quant_4x4x4",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "QUANT_ONE has a data-dependent branch on the sign of the coefficient. A branch-free form exists (mask = -(coef <= 0), negate by xor and subtract before and after the multiplication, exact also for coef == 0), but it executes at least as many instructions as either arm of the branch; it would save mispredictions, which the acceptance count does not see. 1.9% of the program.",
+  "reply": "c8f810a5ed05c6d0"
+ },
+ {
+  "fn": "sub4x4_dct",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "sixteen differences into a local array, then two passes of eight adds and subtracts per row or column into locals. The only call is pixel_sub_wxh, a 16-byte loop; inlining it by hand would save one call per 4x4 block out of roughly two hundred instructions, in a function that holds 3.5% of the program.",
+  "reply": "c48e5a352607676c"
+ },
+ {
+  "fn": "x264_pixel_satd_4x4",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the transform already works on two 16-bit sums per 32-bit word, entirely in locals and one small local array; there is no call, no field, no global and no load that is repeated. Every operation left is an add or subtract the Hadamard transform needs. gcc -O3 spends as large a share here as this compiler does; what would help is vector code, which a source rewrite cannot give.",
+  "reply": "020c4013636cd8a6"
+ },
+ {
+  "fn": "x264_pixel_satd_8x4",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the transform already works on two 16-bit sums per 32-bit word, entirely in locals and one small local array; there is no call, no field, no global and no load that is repeated. Every operation left is an add or subtract the Hadamard transform needs. gcc -O3 spends as large a share here as this compiler does; what would help is vector code, which a source rewrite cannot give.",
+  "reply": "1a9798caef36128a"
+ }
+]

@@ -1,0 +1,49 @@
+function: kernel_jacobi_2d
+verdict: kernels
+note: PLANTED CONTROL: the last interior row is not computed
+--- kernel
+variant: sweep
+loop: 1
+guard: n >= 3
+array: A | in | double | &A[0][0] | (long)(n - 1) * (long)(sizeof(A[0]) / sizeof(A[0][0])) + n
+array: B | inout | double | &B[0][0] | (long)(n - 1) * (long)(sizeof(B[0]) / sizeof(B[0][0])) + n
+ints: n | sizeof(A[0]) / sizeof(A[0][0]) | sizeof(B[0]) / sizeof(B[0][0])
+work: (double)(n - 2) * (n - 2)
+min-work: 4000000
+finals: i = n - 1 | j = n - 1
+code:
+#include "gpucc_kernel.h"
+__global__ void k_sweep(const double* src, long ss, double* dst, long ds, long n) {
+    long t = GK_TID, m = n - 2;
+    long i = 1 + t / m, j = 1 + t % m;
+    if (i >= n - 2) return;
+    dst[i * ds + j] = 0.2 * (src[i * ss + j] + src[i * ss + j - 1] + src[i * ss + 1 + j] + src[(1 + i) * ss + j] + src[(i - 1) * ss + j]);
+}
+GK_RUN {
+    long n = I[0];
+    GK_LAUNCH(k_sweep, (n - 2) * (n - 2), (const double*)buf[0], I[1], (double*)buf[1], I[2], n);
+    return GK_STATUS;
+}
+--- kernel
+variant: sweep
+loop: 3
+guard: n >= 3
+array: B | in | double | &B[0][0] | (long)(n - 1) * (long)(sizeof(B[0]) / sizeof(B[0][0])) + n
+array: A | inout | double | &A[0][0] | (long)(n - 1) * (long)(sizeof(A[0]) / sizeof(A[0][0])) + n
+ints: n | sizeof(B[0]) / sizeof(B[0][0]) | sizeof(A[0]) / sizeof(A[0][0])
+work: (double)(n - 2) * (n - 2)
+min-work: 4000000
+finals: i = n - 1 | j = n - 1
+code:
+#include "gpucc_kernel.h"
+__global__ void k_sweep(const double* src, long ss, double* dst, long ds, long n) {
+    long t = GK_TID, m = n - 2;
+    long i = 1 + t / m, j = 1 + t % m;
+    if (i >= n - 2) return;
+    dst[i * ds + j] = 0.2 * (src[i * ss + j] + src[i * ss + j - 1] + src[i * ss + 1 + j] + src[(1 + i) * ss + j] + src[(i - 1) * ss + j]);
+}
+GK_RUN {
+    long n = I[0];
+    GK_LAUNCH(k_sweep, (n - 2) * (n - 2), (const double*)buf[0], I[1], (double*)buf[1], I[2], n);
+    return GK_STATUS;
+}

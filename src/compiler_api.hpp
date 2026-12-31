@@ -170,6 +170,8 @@ void gpu_run_frontend(
 // preprocessed text before it is lexed, 2 = also report each nest on stderr. Applies to the
 // gpu_run_frontend calls that follow.
 void gpu_frontend_set_offload(int mode);
+namespace gpucc_gk { struct Entry; }
+void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int mode);   // -fgpu-kernels (gpu_kernel_rewrite.hpp)
 
 // Loop vectoriser (src/gpu_vec_rewrite.hpp, docs/vectorize.md): bit 0 = rewrite simple array loops in
 // the preprocessed text into a guarded AVX2 loop plus the original, bit 1 = report each loop on

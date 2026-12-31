@@ -1,0 +1,61 @@
+{
+ "unit": "rodinia/hotspot3D",
+ "function": "computeTempOMP",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep",
+    "timeloop"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 2,
+  "accepted": 2,
+  "shadow_cases": 48,
+  "gpu_runs": 62,
+  "overlap_refusals": 18,
+  "fallback_runs": 6
+ },
+ "variants": {
+  "timeloop": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "computeTempOMP_timeloop0_cc11a75b",
+     "loop": 0,
+     "guard": "nx >= 1 && ny >= 1 && nz >= 1",
+     "min_work": "4000000",
+     "contraction": "3522 value(s) differ; first: case 0, data set random, array 1, element 2: expected 1.8045631647109985, got 1.804563283920288",
+     "notes": [],
+     "guard_objects": [
+      "amb_temp"
+     ],
+     "gpu_runs": 19
+    }
+   ]
+  },
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "computeTempOMP_sweep1_a3405c41",
+     "loop": 1,
+     "guard": "nx >= 1 && ny >= 1 && nz >= 1",
+     "min_work": "4000000",
+     "contraction": "3522 value(s) differ; first: case 0, data set random, array 1, element 2: expected 1.8045631647109985, got 1.804563283920288",
+     "notes": [],
+     "guard_objects": [
+      "amb_temp"
+     ],
+     "gpu_runs": 43
+    }
+   ]
+  }
+ },
+ "default_variant": "timeloop"
+}

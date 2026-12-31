@@ -1,0 +1,41 @@
+{
+ "unit": "loops/saxpy",
+ "function": "k_saxpy",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 1,
+  "accepted": 1,
+  "shadow_cases": 20,
+  "gpu_runs": 13,
+  "overlap_refusals": 3,
+  "fallback_runs": 3
+ },
+ "variants": {
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "k_saxpy_sweep0_cb2ec963",
+     "loop": 0,
+     "guard": "n >= 1",
+     "min_work": "50000000",
+     "contraction": "62741 value(s) differ; first: case 0, data set random, array 0, element 628: expected 1.4023463726043701, got 1.4023462533950806",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 13
+    }
+   ]
+  }
+ },
+ "default_variant": "sweep"
+}

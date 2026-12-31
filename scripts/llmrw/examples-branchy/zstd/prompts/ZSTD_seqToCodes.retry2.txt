@@ -1,0 +1,389 @@
+# Task: rewrite one hot C function so that a simple compiler executes fewer instructions
+
+A C compiler (gpucc) is fast at compiling and weak at optimising. Below is one function that is
+hot in a benchmark, the types and helpers it uses, and what the compiler makes of it. Rewrite the
+function at source level into an **equivalent** one that this compiler turns into fewer executed
+instructions, or say that no such rewrite exists.
+
+You are doing by hand what an optimising compiler does with alias analysis, inlining heuristics
+and reasoning across basic blocks. Your answer is checked by machine: the program is rebuilt with
+your function and run against the original on several inputs, including adversarial ones (empty,
+tiny, incompressible, damaged), with two compilers and under address and undefined-behaviour
+sanitizers; where you give a `fuzz:` line the function is also called alone with random arguments,
+**including pointer arguments that overlap each other**. Then executed instructions are counted.
+Accepted means: identical behaviour everywhere, and at least 0.5% fewer executed instructions of
+the whole program on its benchmark input, no input slower by more than 0.5%. A correct rewrite
+that does not reach that is recorded as "no gain".
+
+## Rules
+
+1. Same observable behaviour for every input the original defines: same return value, same values
+   in every object that is read later (by this function, by a callee, by the caller, after an
+   early return, after a `goto`), same calls in the same order with the same arguments. Do not
+   change the function's name, parameters or return type.
+2. Assume nothing the code does not guarantee. In particular:
+   - **A store through a pointer may change any object whose address could be that pointer.** A
+     store through `unsigned char *` may legally change *any* object, including the fields of the
+     struct you are caching. Do **not** argue from the types of two pointers alone. A value may be
+     kept in a local across a store only if (a) the stored-to object is a local of this function
+     whose address does not escape, or (b) both addresses are derived, inside this function, from
+     the same base with different constant offsets, or (c) a run-time test you write establishes
+     it: either an `if` inside the function (`covered: inline-check`), or a `guard:` line
+     (`covered: guard`), for which the tool emits `if (guard) <your function> else <the
+     original>`. In a guard, `DISJOINT(p, n, q, k)` is true when the `n` elements at `p` and the
+     `k` elements at `q` share no byte. A guard may use the parameters only (`s->window` is fine
+     when `s` is a parameter) and must be cheap: it runs on every call.
+   - **A call may read or write anything reachable from its arguments and from globals.** Before
+     a call that could observe a cached value, write it back; after a call that could change it,
+     load it again. A helper whose body you can see in the prompt may be reasoned about; a
+     function whose body you cannot see may do anything.
+   - A value cached in a local must be written back on **every** way out: each `return`, each
+     `goto` or `break` that leaves the region, the fall-through.
+   - A specialised copy may be used only at call sites where the argument is that constant by
+     the text of the code (a literal, an enumerator, a `const` local initialised with one), not
+     where it "always is in practice".
+   - No new undefined behaviour: no signed overflow the original did not have, no shift by a
+     negative or too large count, no read before a bounds check that the original did after it,
+     no load that the original would not have executed (a hoisted load must be one the original
+     executes on every path through the region, or be guarded).
+3. Change only this function. You may add new `static` functions and file-scope `static const`
+   tables (they are placed before the function), and, with an `also:` line, redefine other
+   functions **of the same file** (needed when a call site in another function must change).
+   Types, macros, headers and other files stay as they are.
+4. Keep it small. Every changed line is a line the checks have to cover.
+
+## What this compiler does and does not do (measured on its output)
+
+- **It remembers nothing about memory.** Every `p->f`, `*p`, `a[i]` and every global is loaded
+  each time the text reads it and stored each time the text assigns it, also inside a loop in
+  which nothing else touches memory; `s->n += 1; if (s->n > k)` is load, add, store, load,
+  compare. The address of a global or `static` table is computed again at each use, and a global
+  scalar read in a loop is read in every iteration. Locals whose address is not taken live in
+  registers (about a dozen at once; the rest in the stack frame).
+- **Inlining**: small `static` functions and `static inline` helpers are inlined (a token budget
+  per callee and per caller; a helper containing a loop is not inlined). What is not inlined is
+  called with all arguments evaluated; a constant argument is then **not** propagated into the
+  callee, and `if (mode == CONST)` inside it is tested at run time on every call. The prompt
+  lists the calls that were left in the function.
+- **`__attribute__((noinline))` is ignored** for small statics (they are inlined anyway), and a
+  large static is kept out of line because of its size, not because of the attribute.
+  `__builtin_expect` is accepted and has no effect; code is laid out in source order. So moving
+  a rare path into a separate function only pays when that function is too big to be inlined, or
+  when it removes work from the common path (spills, saved registers, a long jump).
+- **Conditions**: `a < b ? a : b` and one-armed `if (c) x = y;` with simple operands become
+  conditional moves; `v < 0 ? -v : v`, nested `?:`, and `if / else` chains become branches.
+  `abs()`, `labs()` are inlined without a branch. `c += (a >= lo) & (a < hi)` is branch-free;
+  `if (a >= lo && a < hi) c++` branches on the first comparison.
+- **Arithmetic**: a rotate by a constant written `(x << k) | (x >> (32 - k))` becomes one `rol`;
+  by a variable count it stays two shifts. A byte swap written with shifts and masks, and a
+  big- or little-endian load written byte by byte, stay 12 to 15 instructions; `memcpy` of 2, 4
+  or 8 bytes into a local is one load, `__builtin_bswap32/64` is one instruction. Division and
+  remainder by a constant are a real `idiv`/`div` (slow, but only a few instructions; the count
+  of executed instructions barely changes when you replace them by shifts, the time does).
+- **Loops**: a byte-copy or byte-fill loop is compiled as written, one byte per iteration
+  (`memcpy`/`memset`/`memchr`/`memcmp` calls go to libc, which is far faster for more than a few
+  bytes and slower for 1 to 3). `*d++ = *s++` costs more than `d[i] = s[i]`. A loop-invariant
+  load is **not** hoisted: `for (i = 0; i < q->n; i++) s += q->d[i];` loads `q->n` and `q->d` in
+  every iteration, even though the loop stores nothing.
+- **Division**: also `x / 8` and `x % 8` on `unsigned` are a `div` instruction (20 to 40 cycles);
+  written as `x >> 3` and `x & 7` they are one cheap instruction each. Only the unsigned forms
+  are equivalent as they stand; a signed `x / 8` needs the rounding fix-up.
+
+## The rewrite kinds (name the ones you use in `kinds:`)
+
+- `scalar-cache`: a struct field, global or `*p` that is read and written repeatedly is copied
+  into a local at entry (or around a loop), used from the local, and written back at every exit
+  and before every call that could observe it. State why nothing in between can change or
+  observe it (rule 2), or guard it.
+- `specialise`: a function called with constant arguments gets a copy with the constants folded
+  and the dead branches removed; the call sites with those constants call the copy.
+- `outline-cold`: error handling or a rare case inside a hot loop moves into a separate
+  `static` function, so that the hot path keeps more values in registers and stays short.
+- `branch-free`: counts, min/max/clamp/abs/select, sign tricks, a compare chain replaced by a
+  table lookup when the domain is small.
+- `idiom`: a hand-written loop or expression replaced by what the compiler or libc does well
+  (`memcpy`, `memset`, `memchr`, `memcmp`, a rotate, `__builtin_bswap`, a fixed-size `memcpy`
+  load), pointer walking replaced by indexing.
+- `hoist`: an invariant load or address computation moved out of a loop in which the compiler
+  cannot prove it invariant (pointer stores or calls in the loop), with the argument or a guard.
+
+## Reply format
+
+Plain text, exactly these keys, one per line, then the code:
+
+    function: <name>
+    verdict: rewrite            (or: none, when no correct rewrite would help)
+    kinds: <comma-separated, from the six names above>
+    also: <other functions of the same file that you redefine>      (optional)
+    guard: <C condition over the parameters>                         (zero or more lines; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check|none      (zero or more lines)
+    fuzz: <how to call the function alone with random arguments, see below>     (optional)
+    note: <one line of explanation>                                  (zero or more lines)
+    code:
+    <new static helpers and tables, then the complete definition of every function you change;
+     the function named in `function:` comes last>
+
+For a long function you may send a patch instead of `code:`:
+
+    patch:
+    @@ new
+    <<<<
+    ====
+    <text of new static helpers and tables>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines of the function exactly as written, enough of them to occur only once in it>
+    ====
+    <their replacement>
+    >>>>
+
+(any number of hunks per function, any number of `@@` blocks for the functions named in
+`function:` and `also:`).
+
+`fact` lines: every assumption about memory or values that the rewrite relies on and that the
+text of the function (plus the helpers shown) does not already guarantee. `needed: yes` = the
+rewrite is wrong without it; such a fact must be `covered` by a `guard:` line or by a test inside
+your code. An uncovered needed fact is rejected before anything is compiled. What the code itself
+guarantees goes into a `note:`.
+
+`fuzz` (only for a function that can be called on its own: scalars and pointers to plain data, no
+set-up through other functions): one binding per parameter, in parameter order, separated by `;`:
+`n = rnd(lo, hi)` for an integer, `x = arr(<element type>, <count>)` for a pointer to arithmetic
+data (the count may use earlier names; `arr(type, count, lo, hi)` restricts the values),
+`s = raw(<type>, <count>)` for a pointer to objects of any type filled with random bytes. Choose
+sizes so that the ORIGINAL stays inside every array. Pointer arguments will sometimes overlap.
+
+If the function is already written the way this compiler needs (everything hot is in locals, no
+repeated loads, no constant arguments to fold), say `verdict: none` and name in a `note:` what
+the remaining cost is. A wrong `rewrite` costs more than an honest `none`.
+
+
+## The function
+
+Program `zstd`, file `lib/compress/zstd_compress.c`, function `ZSTD_seqToCodes`. As written:
+
+```c
+int ZSTD_seqToCodes(const seqStore_t* seqStorePtr)
+{
+    const seqDef* const sequences = seqStorePtr->sequencesStart;
+    BYTE* const llCodeTable = seqStorePtr->llCode;
+    BYTE* const ofCodeTable = seqStorePtr->ofCode;
+    BYTE* const mlCodeTable = seqStorePtr->mlCode;
+    U32 const nbSeq = (U32)(seqStorePtr->sequences - seqStorePtr->sequencesStart);
+    U32 u;
+    int longOffsets = 0;
+    assert(nbSeq <= seqStorePtr->maxNbSeq);
+    for (u=0; u<nbSeq; u++) {
+        U32 const llv = sequences[u].litLength;
+        U32 const ofCode = ZSTD_highbit32(sequences[u].offBase);
+        U32 const mlv = sequences[u].mlBase;
+        llCodeTable[u] = (BYTE)ZSTD_LLcode(llv);
+        ofCodeTable[u] = (BYTE)ofCode;
+        mlCodeTable[u] = (BYTE)ZSTD_MLcode(mlv);
+        assert(!(MEM_64bits() && ofCode >= STREAM_ACCUMULATOR_MIN));
+        if (MEM_32bits() && ofCode >= STREAM_ACCUMULATOR_MIN)
+            longOffsets = 1;
+    }
+    if (seqStorePtr->longLengthType==ZSTD_llt_literalLength)
+        llCodeTable[seqStorePtr->longLengthPos] = MaxLL;
+    if (seqStorePtr->longLengthType==ZSTD_llt_matchLength)
+        mlCodeTable[seqStorePtr->longLengthPos] = MaxML;
+    return longOffsets;
+}
+```
+
+After preprocessing (what the compiler sees):
+
+```c
+int ZSTD_seqToCodes(const seqStore_t* seqStorePtr)
+{
+    const seqDef* const sequences = seqStorePtr->sequencesStart;
+    BYTE* const llCodeTable = seqStorePtr->llCode;
+    BYTE* const ofCodeTable = seqStorePtr->ofCode;
+    BYTE* const mlCodeTable = seqStorePtr->mlCode;
+    U32 const nbSeq = (U32)(seqStorePtr->sequences - seqStorePtr->sequencesStart);
+    U32 u;
+    int longOffsets = 0;
+    ((void)0);
+    for (u=0; u<nbSeq; u++) {
+        U32 const llv = sequences[u].litLength;
+        U32 const ofCode = ZSTD_highbit32(sequences[u].offBase);
+        U32 const mlv = sequences[u].mlBase;
+        llCodeTable[u] = (BYTE)ZSTD_LLcode(llv);
+        ofCodeTable[u] = (BYTE)ofCode;
+        mlCodeTable[u] = (BYTE)ZSTD_MLcode(mlv);
+        ((void)0);
+        if (MEM_32bits() && ofCode >= ((U32)(MEM_32bits() ? 25 : 57)))
+            longOffsets = 1;
+    }
+    if (seqStorePtr->longLengthType==ZSTD_llt_literalLength)
+        llCodeTable[seqStorePtr->longLengthPos] = 35;
+    if (seqStorePtr->longLengthType==ZSTD_llt_matchLength)
+        mlCodeTable[seqStorePtr->longLengthPos] = 52;
+    return longOffsets;
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define MaxLL 35
+#define MaxML 52
+#define STREAM_ACCUMULATOR_MIN ((U32)(MEM_32bits() ? STREAM_ACCUMULATOR_MIN_32 : STREAM_ACCUMULATOR_MIN_64))
+#define assert(condition) ((void)0)
+```
+
+### Types
+
+```c
+typedef long unsigned int size_t;
+typedef __uint8_t uint8_t;
+typedef __uint32_t uint32_t;
+ typedef uint8_t BYTE;
+typedef uint16_t U16;
+typedef uint32_t U32;
+typedef struct seqDef_s {
+    U32 offBase;
+    U16 litLength;
+    U16 mlBase;
+} seqDef;
+typedef enum {
+    ZSTD_llt_none = 0,
+    ZSTD_llt_literalLength = 1,
+    ZSTD_llt_matchLength = 2
+} ZSTD_longLengthType_e;
+typedef struct {
+    seqDef* sequencesStart;
+    seqDef* sequences;
+    BYTE* litStart;
+    BYTE* lit;
+    BYTE* llCode;
+    BYTE* mlCode;
+    BYTE* ofCode;
+    size_t maxNbSeq;
+    size_t maxNbLit;
+    ZSTD_longLengthType_e longLengthType;
+    U32 longLengthPos;
+} seqStore_t;
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+static __inline __attribute__((unused)) unsigned MEM_32bits(void) { return sizeof(size_t)==4; }
+static __inline __attribute__((unused)) unsigned MEM_64bits(void) { return sizeof(size_t)==8; }
+static __inline __attribute__((unused)) U32 ZSTD_LLcode(U32 litLength)
+{
+    static const BYTE LL_Code[64] = { 0, 1, 2, 3, 4, 5, 6, 7,
+                                       8, 9, 10, 11, 12, 13, 14, 15,
+                                      16, 16, 17, 17, 18, 18, 19, 19,
+                                      20, 20, 20, 20, 21, 21, 21, 21,
+                                      22, 22, 22, 22, 22, 22, 22, 22,
+                                      23, 23, 23, 23, 23, 23, 23, 23,
+                                      24, 24, 24, 24, 24, 24, 24, 24,
+                                      24, 24, 24, 24, 24, 24, 24, 24 };
+    static const U32 LL_deltaCode = 19;
+    return (litLength > 63) ? ZSTD_highbit32(litLength) + LL_deltaCode : LL_Code[litLength];
+}
+static __inline __attribute__((unused)) U32 ZSTD_MLcode(U32 mlBase)
+{
+    static const BYTE ML_Code[128] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                                      32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37,
+                                      38, 38, 38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39,
+                                      40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
+                                      41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41,
+                                      42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+                                      42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42 };
+    static const U32 ML_deltaCode = 36;
+    return (mlBase > 127) ? ZSTD_highbit32(mlBase) + ML_deltaCode : ML_Code[mlBase];
+}
+static __inline __attribute__((unused)) unsigned ZSTD_highbit32(U32 val)
+{
+    ((void)0);
+    return 31 - ZSTD_countLeadingZeros32(val);
+}
+static __inline __attribute__((unused)) unsigned ZSTD_countLeadingZeros32(U32 val)
+{
+    ((void)0);
+        return (unsigned)__builtin_clz(val);
+}
+```
+
+## How hot it is, and what the compiler makes of it
+
+On the benchmark input the gpucc build executes 4.8e+09 instructions, gcc -O3 1.7e+09 (2.82x). This function holds **3.4%** of gpucc's (samples in the function itself; callees that were not inlined count separately); under gcc -O3 it holds 3.9% of gcc's. As compiled by gpucc it has 90 instructions, 22 of them with a stack-frame operand, and 2 calls.
+Calls left in it (not inlined), with each callee's own share of the program: `ZSTD_LLcode` x1 (0.6%), `ZSTD_MLcode` x1 (0.6%).
+
+Hottest code (AT&T syntax, gpucc's output):
+
+```
+window of 28 instructions holding 81% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+     1  mov %ecx,-0x50(%rbp)
+     0  mov %ebx,%eax
+    71  movzwl 0x6(%r13,%rax,8),%r14d
+     0  add %r15,%rax
+     0  push %rax
+     5  sub $0x8,%rsp
+     2  mov %r8,%rdi
+     0  call 411300 <ZSTD_LLcode>
+    79  add $0x8,%rsp
+     0  pop %rcx
+     1  mov %al,(%rcx)
+     1  mov %ebx,%eax
+     0  mov -0x20(%rbp),%rcx
+     1  add %rax,%rcx
+     0  mov -0x50(%rbp),%eax
+    63  mov %al,(%rcx)
+     8  mov %ebx,%eax
+     0  mov -0x28(%rbp),%rcx
+     2  add %rcx,%rax
+     1  push %rax
+     5  sub $0x8,%rsp
+     0  mov %r14,%rdi
+    76  call 411340 <ZSTD_MLcode>
+   107  add $0x8,%rsp
+     1  movzbl %al,%eax
+     0  pop %rcx
+     1  mov %al,(%rcx)
+     1  add $0x1,%ebx
+
+window of 28 instructions holding 18% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+     0  mov %r13,-0x88(%rbp)
+     0  mov %r14,-0x90(%rbp)
+     0  mov %r15,-0x98(%rbp)
+     0  mov %rdi,%r12
+     0  mov (%rdi),%r13
+     0  mov 0x20(%rdi),%r15
+     0  mov 0x30(%rdi),%rax
+     0  mov %rax,-0x20(%rbp)
+     0  mov 0x28(%rdi),%rax
+     0  mov %rax,-0x28(%rbp)
+     0  mov 0x8(%rdi),%rcx
+     0  mov (%rdi),%rax
+     0  sub %rax,%rcx
+     0  mov %rcx,%rax
+     0  sar $0x3,%rax
+     0  mov %eax,-0x30(%rbp)
+     0  xor %eax,%eax
+     0  mov %eax,-0x40(%rbp)
+     1  xor %ebx,%ebx
+     0  mov -0x30(%rbp),%eax
+     0  cmp %eax,%ebx
+     0  jae 4195c2 <ZSTD_seqToCodes+0xe2>
+     0  mov %ebx,%eax
+    94  movzwl 0x4(%r13,%rax,8),%r8d
+     0  mov 0x0(%r13,%rax,8),%eax
+     0  mov %eax,%eax
+     0  bsr %eax,%eax
+     1  xor $0x1f,%eax
+```
+
+## Your previous answer was rejected
+
+Attempt 2 was correct but is not accepted: correct on every input, but no gain: executed instructions on the benchmark input -0.49% (4799710171 -> 4776097545); at least -0.5% is needed
+
+Answer again in the same format. If no correct rewrite that helps exists, answer `verdict: none`.

@@ -1,0 +1,77 @@
+{
+ "unit": "polybench/fdtd-2d",
+ "function": "kernel_fdtd_2d",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep",
+    "timeloop"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 4,
+  "accepted": 4,
+  "shadow_cases": 64,
+  "gpu_runs": 207,
+  "overlap_refusals": 5,
+  "fallback_runs": 12
+ },
+ "variants": {
+  "timeloop": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_fdtd_2d_timeloop0_602abeda",
+     "loop": 0,
+     "guard": "tmax >= 1 && nx >= 2 && ny >= 2",
+     "min_work": "4000000",
+     "contraction": "967 value(s) differ; first: case 0, data set random, array 0, element 6: expected 0.6653946218746254, got 0.6653946218746253",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 15
+    }
+   ]
+  },
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_fdtd_2d_sweep2_8d3d4f78",
+     "loop": 2,
+     "guard": "nx >= 2 && ny >= 1",
+     "min_work": "4000000",
+     "contraction": "2232 value(s) differ; first: case 0, data set random, array 0, element 6: expected 0.6653946218746254, got 0.6653946218746253",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 192
+    },
+    {
+     "id": "kernel_fdtd_2d_sweep4_329232b6",
+     "loop": 4,
+     "guard": "nx >= 1 && ny >= 2",
+     "min_work": "4000000",
+     "contraction": "2232 value(s) differ; first: case 0, data set random, array 0, element 6: expected 0.6653946218746254, got 0.6653946218746253",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 192
+    },
+    {
+     "id": "kernel_fdtd_2d_sweep6_59d70c6d",
+     "loop": 6,
+     "guard": "nx >= 2 && ny >= 2",
+     "min_work": "4000000",
+     "contraction": "2232 value(s) differ; first: case 0, data set random, array 0, element 6: expected 0.6653946218746254, got 0.6653946218746253",
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 192
+    }
+   ]
+  }
+ },
+ "default_variant": "timeloop"
+}

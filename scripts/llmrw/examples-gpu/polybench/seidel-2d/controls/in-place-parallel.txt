@@ -1,0 +1,26 @@
+function: kernel_seidel_2d
+verdict: kernels
+note: PLANTED CONTROL: the in-place sweep run with one thread per element: a data race on the array itself
+--- kernel
+variant: timeloop
+loop: 0
+guard: tsteps >= 1 && n >= 3
+array: A | inout | double | &A[0][0] | (long)(n - 1) * (long)(sizeof(A[0]) / sizeof(A[0][0])) + n
+ints: tsteps | n | sizeof(A[0]) / sizeof(A[0][0])
+work: (double)tsteps * (n - 2) * (n - 2)
+min-work: 4000000
+finals: t = tsteps | i = n - 1 | j = n - 1
+code:
+#include "gpucc_kernel.h"
+__global__ void k_sweep(double* A, long s, long n) {
+    long q = GK_TID, m = n - 2, i = 1 + q / m, j = 1 + q % m;
+    if (i > n - 2) return;
+    A[i * s + j] = (A[(i-1) * s + j-1] + A[(i-1) * s + j] + A[(i-1) * s + j+1]
+                  + A[i * s + j-1] + A[i * s + j] + A[i * s + j+1]
+                  + A[(i+1) * s + j-1] + A[(i+1) * s + j] + A[(i+1) * s + j+1]) / 9.0;
+}
+GK_RUN {
+    long tsteps = I[0], n = I[1], s = I[2];
+    for (long t = 0; t < tsteps; t++) GK_LAUNCH(k_sweep, (n - 2) * (n - 2), (double*)buf[0], s, n);
+    return GK_STATUS;
+}

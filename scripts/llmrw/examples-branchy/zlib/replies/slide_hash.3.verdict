@@ -1,0 +1,8 @@
+accepted
+functions: ['slide_hash']
+lines: [23, 54]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: 1000 runs of the unit's driver (random state): identical memory, sanitizers clean
+instr: {'bench': [9969026768, 9449629778], 'mixed': [21412322628, 21205831546], 'adversarial': [1209717203, 1170465229]}
+instr_gcc3: [5065797290, 5107443127]
+gain: 0.0521010728617195

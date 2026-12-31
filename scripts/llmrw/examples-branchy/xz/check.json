@@ -1,0 +1,241 @@
+[
+ {
+  "fn": "bt_find_func",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "specialise"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "bt_find_func"
+   ],
+   "lines": [
+    64,
+    81
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     21759597271,
+     21433765515
+    ],
+    "levels": [
+     25156446674,
+     24862695944
+    ],
+    "adversarial": [
+     2132759223,
+     2128960279
+    ]
+   },
+   "instr_gcc3": [
+    10445137766,
+    10445136239
+   ],
+   "gain": 0.014974162983900974,
+   "seconds": 27
+  },
+  "reply": "d839c8a6ad548b10"
+ },
+ {
+  "fn": "bt_skip_func",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "specialise"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "bt_skip_func"
+   ],
+   "lines": [
+    54,
+    71
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     21759597271,
+     21600900748
+    ],
+    "levels": [
+     25156446674,
+     25156440575
+    ],
+    "adversarial": [
+     2132759223,
+     2132752012
+    ]
+   },
+   "instr_gcc3": [
+    10445137766,
+    10445136454
+   ],
+   "gain": 0.007293173721165447,
+   "seconds": 137
+  },
+  "reply": "5348f534707e5e62"
+ },
+ {
+  "fn": "get_dist_len_price",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "specialise"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "get_dist_len_price"
+   ],
+   "lines": [
+    19,
+    26
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     21759597271,
+     20919839867
+    ],
+    "levels": [
+     25156446674,
+     22540250459
+    ],
+    "adversarial": [
+     2132759223,
+     2131934967
+    ]
+   },
+   "instr_gcc3": [
+    10445137766,
+    10426055354
+   ],
+   "gain": 0.038592506724340114,
+   "seconds": 25
+  },
+  "reply": "4b9a52e888b871fc"
+ },
+ {
+  "fn": "get_literal_price",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "specialise"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input -0.34% (21759597271 -> 21686701366); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "get_literal_price"
+   ],
+   "lines": [
+    34,
+    40
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     21759597271,
+     21686701366
+    ],
+    "levels": [
+     25156446674,
+     25118844478
+    ],
+    "adversarial": [
+     2132759223,
+     2131992711
+    ]
+   },
+   "instr_gcc3": [
+    10445137766,
+    10445668670
+   ],
+   "gain": 0.003350057636275827,
+   "seconds": 24
+  },
+  "reply": "f9e8abe61f626f1a"
+ },
+ {
+  "fn": "helper2",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "hoist"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input -0.26% (21759597271 -> 21701945844); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "helper2"
+   ],
+   "lines": [
+    358,
+    359
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "levels: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     21759597271,
+     21701945844
+    ],
+    "levels": [
+     25156446674,
+     25204676393
+    ],
+    "adversarial": [
+     2132759223,
+     2132987875
+    ]
+   },
+   "instr_gcc3": [
+    10445137766,
+    10445137988
+   ],
+   "gain": 0.002649471232486267,
+   "seconds": 25
+  },
+  "reply": "07f1adb04aa260f4"
+ },
+ {
+  "fn": "lzma_mf_bt4_find",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the function is a prologue to bt_find_func: one hash computation, three table reads and three table writes, two short comparisons, then the call. mf->hash is loaded six times, but the three stores to mf->hash[...] lie between the uses and could only be bridged with a test that the table does not overlap *mf, which costs about what the three saved loads do. The time is in the callee's loop and in the call's ten arguments, four of them passed on the stack; neither is changed by editing this function.",
+  "reply": "b331fc7d6fbe989d"
+ }
+]

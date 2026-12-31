@@ -1,0 +1,63 @@
+[
+ {
+  "fn": "luaD_precall",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "outline-cold",
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "luaD_precall"
+   ],
+   "lines": [
+    30,
+    38
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "features: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     12019597960,
+     11601547019
+    ],
+    "mix": [
+     113567833,
+     113625007
+    ],
+    "features": [
+     747499249,
+     746034775
+    ],
+    "adversarial": [
+     412510981,
+     408007233
+    ]
+   },
+   "instr_gcc3": [
+    7002843892,
+    6823678282
+   ],
+   "gain": 0.03478077572904115,
+   "seconds": 8
+  },
+  "reply": "33a093a8aff30825"
+ },
+ {
+  "fn": "luaV_execute",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the interpreter state (pc, base, k, ci, cl, trap, i) is already in locals whose address is never taken, every opcode decodes its operands once into block locals, and the hot opcodes of the benchmark (comparisons with an immediate, integer add, upvalue load, call, return) have no load that is repeated and no call left on their fast paths. What the disassembly shows as slow (L and trap living in the stack frame, the reload of the saved registers at each `startfunc`) is the compiler's choice of which locals get registers in a function with hundreds of block locals; no equivalent source form of a 900-line function changes that choice in a way that can be argued in advance. Reordering opcodes or adding fast paths would change which helper is called when, which rule 1 forbids.",
+  "reply": "44e3c9f0960460e7"
+ }
+]

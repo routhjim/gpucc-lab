@@ -1,0 +1,170 @@
+{
+ "program": "zlib",
+ "period": 498451,
+ "samples": 20000,
+ "samples_gcc3": 19957,
+ "instr_gpucc": 9969026509,
+ "instr_gcc3": 5065796998,
+ "top": [
+  {
+   "fn": "deflate_slow",
+   "file": "deflate.c",
+   "share": 40.55,
+   "cum": 40.6,
+   "instr": 516,
+   "stack": 20,
+   "calls": 10,
+   "gcc3_share": 45.97
+  },
+  {
+   "fn": "slide_hash",
+   "file": "deflate.c",
+   "share": 25.01,
+   "cum": 65.6,
+   "instr": 48,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "longest_match",
+   "file": "deflate.c",
+   "share": 17.7,
+   "cum": 83.3,
+   "instr": 180,
+   "stack": 14,
+   "calls": 0,
+   "gcc3_share": 16.45
+  },
+  {
+   "fn": "inflate_fast",
+   "file": "inffast.c",
+   "share": 7.62,
+   "cum": 90.9,
+   "instr": 578,
+   "stack": 54,
+   "calls": 0,
+   "gcc3_share": 1.69
+  },
+  {
+   "fn": "adler32_z",
+   "file": "adler32.c",
+   "share": 7.59,
+   "cum": 98.5,
+   "instr": 246,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 11.43
+  },
+  {
+   "fn": "crc32_z",
+   "file": "crc32.c",
+   "share": 0.62,
+   "cum": 99.1,
+   "instr": 552,
+   "stack": 55,
+   "calls": 10,
+   "gcc3_share": 0.28
+  },
+  {
+   "fn": "compress_block",
+   "file": "trees.c",
+   "share": 0.51,
+   "cum": 99.6,
+   "instr": 509,
+   "stack": 14,
+   "calls": 0,
+   "gcc3_share": 0.58
+  },
+  {
+   "fn": "[outside the program: libc, kernel entry]",
+   "file": "",
+   "share": 0.2,
+   "cum": 99.8,
+   "instr": 0,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 0.34
+  },
+  {
+   "fn": "dg_fill",
+   "file": "harness.o",
+   "share": 0.14,
+   "cum": 99.9,
+   "instr": 489,
+   "stack": 7,
+   "calls": 7,
+   "gcc3_share": 0.3
+  },
+  {
+   "fn": "inflate_table",
+   "file": "inftrees.c",
+   "share": 0.02,
+   "cum": 100.0,
+   "instr": 510,
+   "stack": 110,
+   "calls": 0,
+   "gcc3_share": 0.01
+  },
+  {
+   "fn": "fill_window",
+   "file": "deflate.c",
+   "share": 0.01,
+   "cum": 100.0,
+   "instr": 207,
+   "stack": 0,
+   "calls": 5,
+   "gcc3_share": 22.95
+  },
+  {
+   "fn": "gen_bitlen",
+   "file": "trees.c",
+   "share": 0.01,
+   "cum": 100.0,
+   "instr": 199,
+   "stack": 20,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "gen_codes",
+   "file": "trees.c",
+   "share": 0.01,
+   "cum": 100.0,
+   "instr": 61,
+   "stack": 8,
+   "calls": 1,
+   "gcc3_share": null
+  },
+  {
+   "fn": "build_tree",
+   "file": "trees.c",
+   "share": 0.01,
+   "cum": 100.0,
+   "instr": 210,
+   "stack": 13,
+   "calls": 5,
+   "gcc3_share": 0.01
+  },
+  {
+   "fn": "send_tree",
+   "file": "trees.c",
+   "share": 0.01,
+   "cum": 100.0,
+   "instr": 618,
+   "stack": 13,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "one",
+   "file": "harness.o",
+   "share": 0.01,
+   "cum": 100.0,
+   "instr": 133,
+   "stack": 8,
+   "calls": 10,
+   "gcc3_share": null
+  }
+ ]
+}

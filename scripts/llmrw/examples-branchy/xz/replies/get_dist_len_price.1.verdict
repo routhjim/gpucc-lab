@@ -1,0 +1,8 @@
+accepted
+functions: ['get_dist_len_price']
+lines: [19, 26]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'levels: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [21759597271, 20919839867], 'levels': [25156446674, 22540250459], 'adversarial': [2132759223, 2131934967]}
+instr_gcc3: [10445137766, 10426055354]
+gain: 0.038592506724340114

@@ -1,0 +1,39 @@
+function: ZSTD_buildFSETable_body
+verdict: rewrite
+kinds: scalar-cache, hoist
+note: second attempt: attempt 1 (last loop only) gave -0.21%. Added: the spreading loop's inner loop over `unroll` (a constant 2) written as two statements, without the multiplication `u * step` and the inner loop control; loads of spread[] and stores to tableDecode[] stay in the original order.
+note: the last loop stores tableDecode[u].nbBits and reads it back in the next statement, and forms the address of tableDecode[u] five times. The value just stored is kept in a local (nothing is stored between the store and the read-back, so it is the same value) and the cell address is computed once. All loads and stores stay in the original order.
+patch:
+@@ ZSTD_buildFSETable_body
+<<<<
+            U32 const symbol = tableDecode[u].baseValue;
+            U32 const nextState = symbolNext[symbol]++;
+            tableDecode[u].nbBits = (BYTE) (tableLog - ZSTD_highbit32(nextState) );
+            tableDecode[u].nextState = (U16) ( (nextState << tableDecode[u].nbBits) - tableSize);
+            assert(nbAdditionalBits[symbol] < 255);
+            tableDecode[u].nbAdditionalBits = nbAdditionalBits[symbol];
+            tableDecode[u].baseValue = baseValue[symbol];
+====
+            ZSTD_seqSymbol* const cell = tableDecode + u;
+            U32 const symbol = cell->baseValue;
+            U32 const nextState = symbolNext[symbol]++;
+            BYTE const nbBits = (BYTE) (tableLog - ZSTD_highbit32(nextState) );
+            cell->nbBits = nbBits;
+            cell->nextState = (U16) ( (nextState << nbBits) - tableSize);
+            assert(nbAdditionalBits[symbol] < 255);
+            cell->nbAdditionalBits = nbAdditionalBits[symbol];
+            cell->baseValue = baseValue[symbol];
+>>>>
+<<<<
+                size_t u;
+                for (u = 0; u < unroll; ++u) {
+                    size_t const uPosition = (position + (u * step)) & tableMask;
+                    tableDecode[uPosition].baseValue = spread[s + u];
+                }
+                position = (position + (unroll * step)) & tableMask;
+====
+                tableDecode[position].baseValue = spread[s];
+                tableDecode[(position + step) & tableMask].baseValue = spread[s + 1];
+                position = (position + (2 * step)) & tableMask;
+                (void)unroll;
+>>>>

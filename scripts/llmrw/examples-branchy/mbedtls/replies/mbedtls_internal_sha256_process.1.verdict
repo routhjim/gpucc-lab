@@ -1,0 +1,8 @@
+accepted
+functions: ['mbedtls_internal_sha256_process']
+lines: [87, 148]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: 1000 random argument sets incl. overlapping pointers: identical, sanitizers clean
+instr: {'bench': [6734142353, 5255648723], 'mixed': [2047638308, 1637025147], 'adversarial': [218127000, 170553617]}
+instr_gcc3: [4117934178, 4117934193]
+gain: 0.2195518824073186

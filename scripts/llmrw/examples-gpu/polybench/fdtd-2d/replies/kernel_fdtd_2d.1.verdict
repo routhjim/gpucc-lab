@@ -1,0 +1,11 @@
+accepted
+ variant timeloop: 1 kernel(s), loops 0
+  kernel kernel_fdtd_2d_timeloop0_602abeda compiled
+  config 0 (-DNX=20 -DNY=30 -DTMAX=4): shadow ok (9 nest runs checked), GPU = original on 24 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 1 (-DNX=65 -DNY=33 -DTMAX=6): shadow ok (6 nest runs checked), GPU = original on 8 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+ variant sweep: 3 kernel(s), loops 2,4,6
+  kernel kernel_fdtd_2d_sweep2_8d3d4f78 compiled
+  kernel kernel_fdtd_2d_sweep4_329232b6 compiled
+  kernel kernel_fdtd_2d_sweep6_59d70c6d compiled
+  config 0 (-DNX=20 -DNY=30 -DTMAX=4): shadow ok (108 nest runs checked), GPU = original on 24 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 1 (-DNX=65 -DNY=33 -DTMAX=6): shadow ok (84 nest runs checked), GPU = original on 8 cases x 3 runs, gpucc build ok, 3 fallbacks ok

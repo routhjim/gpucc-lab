@@ -320,27 +320,30 @@ def cmd_prompts(a):
         print("%s: %d prompt(s)" % (u.name, n))
 
 
+def ask_dir(pd, rdir, label, a):
+    """Post every prompt of directory pd that has no reply yet; replies go to rdir."""
+    os.makedirs(rdir, exist_ok=True)
+    for p in sorted(os.listdir(pd)) if os.path.isdir(pd) else []:
+        m = re.match(r"(.+?)(?:\.retry(\d))?\.txt$", p)
+        if not m:
+            continue
+        k = int(m.group(2) or 0) + 1
+        rp = os.path.join(rdir, "%s.%d.txt" % (m.group(1), k))
+        if os.path.exists(rp):
+            continue
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
+        import llm_client
+        text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0)
+        open(rp, "w").write(text)
+        open(rp + ".meta.json", "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
+        if info["reasoning"]:
+            open(rp + ".reasoning", "w").write(info["reasoning"])
+        print("%s: %s answered in %.0f s" % (label, p, info["seconds"]), flush=True)
+
+
 def cmd_ask(a):
-    import urllib.request
     for u in load_units(a.units, a.names):
-        pd = u.path("prompts")
-        os.makedirs(u.path("replies"), exist_ok=True)
-        for p in sorted(os.listdir(pd)) if os.path.isdir(pd) else []:
-            m = re.match(r"(.+?)(?:\.retry(\d))?\.txt$", p)
-            if not m:
-                continue
-            k = int(m.group(2) or 0) + 1
-            rp = u.path("replies", "%s.%d.txt" % (m.group(1), k))
-            if os.path.exists(rp):
-                continue
-            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
-            import llm_client
-            text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0)
-            open(rp, "w").write(text)
-            open(rp + ".meta.json", "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
-            if info["reasoning"]:
-                open(rp + ".reasoning", "w").write(info["reasoning"])
-            print("%s: %s answered in %.0f s" % (u.name, p, info["seconds"]), flush=True)
+        ask_dir(u.path("prompts"), u.path("replies"), u.name, a)
 
 
 # ----------------------------------------------------------------------------- replies
@@ -352,6 +355,7 @@ def parse_reply(text):
     """Header lines `key: value`, then `code:` and the function text. Raises ValueError."""
     r = Reply()
     r.verdict, r.kinds, r.guards, r.facts, r.fuzz, r.notes, r.code, r.reasoning = "", [], [], [], "", [], "", ""
+    r.also, r.patch = [], None          # branchy replies: other functions redefined; search/replace hunks per function
     # a model may wrap everything in a ``` fence or add prose before the first header
     lines = text.replace("\r", "").split("\n")
     i = 0
@@ -376,6 +380,10 @@ def parse_reply(text):
                 body.pop(0)
             r.code = "\n".join(body) + "\n"
             break
+        elif k == "patch":
+            r.patch = parse_patch(lines[i:])
+            break
+        elif k == "also": r.also += [x.strip() for x in v.split(",") if x.strip()]
         elif k == "function": r.function = v
         elif k == "verdict": r.verdict = v.split()[0] if v else ""
         elif k == "kinds": r.kinds = [x.strip() for x in v.split(",") if x.strip()]
@@ -401,9 +409,43 @@ def parse_reply(text):
             raise ValueError("unknown key `%s`" % k)
     if r.verdict not in ("rewrite", "none"):
         raise ValueError("verdict must be `rewrite` or `none`")
-    if r.verdict == "rewrite" and not r.code.strip():
-        raise ValueError("verdict is rewrite but there is no `code:` section")
+    if r.verdict == "rewrite" and not r.code.strip() and not r.patch:
+        raise ValueError("verdict is rewrite but there is no `code:` (or `patch:`) section")
     return r
+
+
+def parse_patch(lines):
+    """`@@ <function>` (or `@@ new`), then hunks `<<<<` old `====` new `>>>>`. Returns {function: [(old, new)]}."""
+    out, cur, state, old, new = {}, None, "", [], []
+    for ln in lines:
+        s = ln.strip()
+        if state == "" and (not s or s.startswith("```")):
+            continue
+        if state == "" and s.startswith("@@"):
+            cur = s[2:].strip()
+            if not cur:
+                raise ValueError("patch: `@@` without a function name")
+            out.setdefault(cur, [])
+        elif state == "" and s.startswith("<<<<"):
+            if cur is None:
+                raise ValueError("patch: a hunk before the first `@@ <function>` line")
+            state, old, new = "old", [], []
+        elif state == "old" and s.startswith("===="):
+            state = "new"
+        elif state == "new" and s.startswith(">>>>"):
+            out[cur].append(("\n".join(old), "\n".join(new)))
+            state = ""
+        elif state == "old":
+            old.append(ln)
+        elif state == "new":
+            new.append(ln)
+        else:
+            raise ValueError("patch: unexpected line outside a hunk: " + s[:80])
+    if state:
+        raise ValueError("patch: unterminated hunk")
+    if not any(out.values()):
+        raise ValueError("patch: no hunks")
+    return out
 
 
 def params_of(sig):
@@ -651,11 +693,11 @@ def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000):
         if not m:
             raise ValueError("fuzz binding is not `name = ...`: " + bnd)
         nm, e = m.group(1), m.group(2).strip()
-        ma = re.match(r"arr\(\s*([^,]+?)\s*,\s*(.+)\)$", e)
+        ma = re.match(r"(arr|raw)\(\s*([^,]+?)\s*,\s*(.+)\)$", e)
         if ma:
-            ty, cnt, rng = ma.group(1), ma.group(2), None
+            ty, cnt, rng = ma.group(2), ma.group(3), ("raw" if ma.group(1) == "raw" else None)
             mr = re.match(r"(.+),\s*(-?\d+)\s*,\s*(-?\d+)\s*$", cnt)     # arr(type, count, lo, hi)
-            if mr:
+            if mr and rng is None:
                 cnt, rng = mr.group(1), (mr.group(2), mr.group(3))
             arrs.append((nm, ty, cnt, rng))
             args_o.append("(void*)(A + off[%d])" % k); args_n.append("(void*)(B + off[%d])" % k)
@@ -676,7 +718,9 @@ def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000):
     body.append("top += 64; unsigned char* A = __builtin_malloc(top); unsigned char* B = __builtin_malloc(top);")
     body.append("for (long i = 0; i < top; i++) A[i] = (unsigned char)llmrw_r();")
     for i, (nm, ty, cnt, rng) in enumerate(arrs):
-        if rng:
+        if rng == "raw":
+            pass            # raw(type, count): any object type, left filled with the arena's random bytes
+        elif rng:
             body.append("for (long i_ = 0; i_ < cnt%d; i_++) ((%s*)(A + off[%d]))[i_] = (%s)llmrw_rnd(%s, %s);" % (i, ty, i, ty, rng[0], rng[1]))
         else:
             body.append("LLMRW_FILL(%s, A + off[%d], cnt%d);" % (ty, i, i))
@@ -867,7 +911,7 @@ def read_hints(path):
         w = ln.split()
         if len(w) >= 4 and w[0] == "rewrite":
             kv = dict(x.split("=", 1) for x in w[3:] if "=" in x)
-            cur = dict(file=w[1], name=w[2], key=kv.get("key", ""), fp_reassoc=kv.get("fp-reassoc") == "yes", text="")
+            cur = dict(file=w[1], name=w[2], key=kv.get("key", ""), fp_reassoc=kv.get("fp-reassoc") == "yes", text="", group=kv.get("group", ""))
             out.append(cur)
     return out
 
@@ -951,10 +995,24 @@ def apply_hints(src, hints, pp_flags=(), cwd=None, reassoc=False, quiet=False):
     ents = [e for e in read_hints(hints) if e["file"] in (os.path.basename(src), "*")]
     applied, skipped = [], []
     # replace from the end of the file backwards so earlier offsets stay valid
-    b = CT.blank(text)
-    fns = {fn.name: fn for fn in CT.functions(b)}
+    b = CT.blank_else(text, CT.blank(text))
+    scan = CT.functions(b)
+    fns = {}
+    for e in ents:
+        if e["name"] not in fns:
+            f = CT.find_function(text, b, e["name"], scan)
+            if f is not None:
+                fns[e["name"]] = f
+    # records with the same group= are one rewrite over several functions: all of them apply, or none
+    stale = set(e["group"] for e in ents if e["group"] and (e["name"] not in fns or CT.fhash(text[fns[e["name"]].start:fns[e["name"]].end]) != e["key"]))
+    taken = {}
+    for e in ents:      # two rewrites that touch the same function: the first one in the file wins
+        if e["group"] and e["group"] not in stale and taken.setdefault(e["name"], e["group"]) != e["group"]:
+            stale.add(e["group"])
     for e in sorted(ents, key=lambda e: -(fns[e["name"]].start if e["name"] in fns else -1)):
         fn = fns.get(e["name"])
+        if e["group"] in stale:
+            skipped.append((e["name"], "part of rewrite `%s`, which is stale or collides with another rewrite" % e["group"])); continue
         if fn is None:
             skipped.append((e["name"], "function not in the file")); continue
         if CT.fhash(text[fn.start:fn.end]) != e["key"]:
@@ -1007,7 +1065,11 @@ def cmd_cc(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["inventory", "prompts", "ask", "check", "apply", "cc"])
+    ap.add_argument("cmd", choices=["inventory", "prompts", "ask", "check", "apply", "cc", "bhot", "bprompts", "bask", "bcheck", "bbench", "breport"])
+    ap.add_argument("--only", help="bprompts, bcheck: comma-separated function names")
+    ap.add_argument("--force", action="store_true", help="bcheck: check again replies that already have a verdict")
+    ap.add_argument("--top", type=int, default=25, help="bhot: rows to print")
+    ap.add_argument("--no-profile", action="store_true", help="bprompts: without the disassembly excerpts")
     ap.add_argument("units", nargs="?", help="UNITS.json (apply: the source file)")
     ap.add_argument("names", nargs="*")
     ap.add_argument("--endpoint")
@@ -1028,6 +1090,11 @@ def main():
         return cmd_cc(a)
     if not a.units:
         ap.error("need UNITS.json (or the source file for apply)")
+    if a.cmd.startswith("b"):
+        if a.cmd == "bask" and not a.endpoint:
+            ap.error("bask needs --endpoint")
+        import branchy
+        return branchy.main(sys.modules[__name__], a)
     if a.cmd == "ask" and not a.endpoint:
         ap.error("ask needs --endpoint")
     if a.cmd == "apply" and not a.hints:
