@@ -244,7 +244,7 @@ static void cli_target_finish(CliOpts& opt) {
         | inl_tune_bits(t.inline_cold_toks, 8u, CF_INL_COLD_SHIFT)
         | inl_tune_bits(t.inline_max_toks, 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits(t.inline_budget, 256u, CF_INL_BUDGET_SHIFT);
     gpucc_target() = t;
-    gpucc_target_cfg_ref() = target_cfg(t, !(opt.compile_flags & CF_KERNEL_MODEL));
+    gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
 }
 
 static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
@@ -1039,10 +1039,10 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         // -fvectorize with a target that has no 256-bit AVX2 (--target=generic, avx2=0, vector_bits=128), with
         // -mno-sse or in kernel mode compiles the plain loops; the report says so, once.
         if (opt.vectorize && opt.vectorize_report && w_start == 0 &&
-            (!opt.target.avx2 || opt.target.vector_bits < 256 || (opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL))))
+            (!opt.target.avx2 || opt.target.vector_bits < 256 || !cf_vectorize(opt.compile_flags)))
             fprintf(stderr, "gpucc: vectorize: off for this compile: %s\n",
-                    (opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)) ? "-mno-sse / kernel mode" : "the target has no 256-bit AVX2 (fields avx2, vector_bits)");
-        gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
+                    !cf_vectorize(opt.compile_flags) ? "-mno-sse / kernel mode" : "the target has no 256-bit AVX2 (fields avx2, vector_bits)");
+        gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
                                           (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256)) : 0);

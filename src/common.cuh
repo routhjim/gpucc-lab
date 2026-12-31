@@ -103,6 +103,35 @@ enum CompileFlags : uint32_t {
     CF_INL_BUDGET_SHIFT = 24,   // 8 bits: callee tokens one function may absorb, in units of 256 tokens
 };
 
+// ---- Kernel mode: the one list of what it switches off ----
+// Kernel code is built with -mcmodel=kernel (the driver also takes -fno-pie for it) and -mno-sse. What
+// those two flags mean for code generation is decided by the functions below and nowhere else: a stage
+// asks one of them instead of testing CF_KERNEL_MODEL / CF_NO_SSE itself, so a new consumer cannot
+// forget a rule and the rules can be read in one place.
+//   cf_hosted(cf)       not kernel mode. In kernel mode: globals are reached RIP-relative or by a 32-bit
+//                       absolute address, never through the GOT (FuncCompilerT::is_kernel_model); no red
+//                       zone, and only leaf functions with nothing in memory lose their frame (the
+//                       optimizer's O2C_HOSTED bit is cleared: cf_red_zone); no instruction-set extension
+//                       and no padding beyond 16-byte functions (target_cfg(): cf_target_ext)
+//   cf_jump_tables(cf)  a dense switch and `goto *` dispatch through a table of offsets in .text. Not in
+//                       kernel mode (retpoline builds allow no indirect jump of the compiler's own):
+//                       compare trees / chains instead
+//   cf_hosted_opt(cf)   the front end's expansions for hosted code: static helpers inlined at their call
+//                       sites, small constant memcpy / memmove / memset and abs as moves, padding-only asm
+//                       statements dropped. Kernel mode inlines only what it must (asm helpers and their
+//                       wrappers, k_classify_trivial)
+//   cf_sse(cf)          XMM registers may be used (variadic prologues save them, floating point exists)
+//   cf_inline_math(cf)  fabs / sqrt / the classification builtins as SSE instructions
+//   cf_vectorize(cf)    the loop vectoriser may run (the target table then decides: avx2, vector_bits)
+__host__ __device__ __forceinline__ bool cf_hosted(uint32_t cf)      { return (cf & CF_KERNEL_MODEL) == 0u; }
+__host__ __device__ __forceinline__ bool cf_red_zone(uint32_t cf)    { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_target_ext(uint32_t cf)  { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_jump_tables(uint32_t cf) { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_hosted_opt(uint32_t cf)  { return cf_hosted(cf) && (cf & CF_INLINE_SMALL) != 0u; }
+__host__ __device__ __forceinline__ bool cf_sse(uint32_t cf)         { return (cf & CF_NO_SSE) == 0u; }
+__host__ __device__ __forceinline__ bool cf_inline_math(uint32_t cf) { return cf_sse(cf); }
+__host__ __device__ __forceinline__ bool cf_vectorize(uint32_t cf)   { return cf_hosted(cf) && cf_sse(cf); }
+
 // ---- Target configuration for device code ----
 // The fields of the target table (src/target_desc.hpp) that GPU stages decide by, as one small
 // struct: a member of every TuEnv (uploaded with it) and a by-value argument of the kernels that
@@ -187,7 +216,7 @@ inline __host__ __device__ uint32_t inl5_fn_budget(uint32_t cf, uint32_t toks) {
 }
 // Extra IR room a function of `toks` body tokens gets for inlined callee bodies (ops).
 inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks) {
-    if (!(cf & CF_INLINE_SMALL) || (cf & CF_KERNEL_MODEL)) return 0u;
+    if (!cf_hosted_opt(cf)) return 0u;
     uint32_t t = inl5_fn_budget(cf, toks);
     return (t + (t >> 1) + 64u) * 6u;       // 6 IR ops per token, as for the function's own tokens
 }

@@ -2893,8 +2893,7 @@ struct FuncCompilerT {
             return {TID_VOIDPTR, false, 0, 0};
         }
         // Hosted builds: the library memcpy / memmove / memset with a small constant size become plain moves.
-        if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms && !(env->compile_flags & CF_KERNEL_MODEL) &&
-            (env->compile_flags & CF_INLINE_SMALL) && cur.kind() == TK_LPAREN) {
+        if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms && cf_hosted_opt(env->compile_flags) && cur.kind() == TK_LPAREN) {
             const uint64_t nh = env->syms[direct_sym].name_hash;
             const uint32_t nl = env->syms[direct_sym].name_len;
             int which = -1;
@@ -2919,7 +2918,7 @@ struct FuncCompilerT {
                 else if (nl == 5u && nh == fc_cexpr_hash("fabsf")) mb = MB_FABSF;
                 else if (nl == 4u && nh == fc_cexpr_hash("sqrt")) mb = MB_SQRT;
                 else if (nl == 5u && nh == fc_cexpr_hash("sqrtf")) mb = MB_SQRTF;
-                if (mb >= 0 && !(env->compile_flags & CF_NO_SSE)) {
+                if (mb >= 0 && cf_inline_math(env->compile_flags)) {
                     // only for the library's declaration: one parameter (or an old-style declaration), returning double (float for the f forms)
                     const TypeRec& mft = env->types[fn_tid];
                     const uint32_t mrt = (mft.kind == TY_FUNC) ? mft.base : (uint32_t)TID_I32;
@@ -3624,7 +3623,7 @@ struct FuncCompilerT {
                     const int mb = math_builtin_by_name(h, nl);
                     ExprVal mr{};
                     // the floating-point ones need SSE registers: not with -mno-sse (kernel code)
-                    if (mb >= 0 && (mb == MB_ALIGNED || !(env->compile_flags & CF_NO_SSE)) && try_gen_math_builtin(mb, depth + 1, mr)) return mr;
+                    if (mb >= 0 && (mb == MB_ALIGNED || cf_inline_math(env->compile_flags)) && try_gen_math_builtin(mb, depth + 1, mr)) return mr;
                 }
                 // `__builtin_abort()` and the like: the library function of that name (hosted or kernel alike).
                 if (nl > 10u && dev_streq_cstr(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], 10, "__builtin_")) {
@@ -7812,7 +7811,7 @@ struct FuncCompilerT {
         if (num_gotos + n > FC_MAX_GOTOS) { tu_diag(*env, TUD_COMPUTED_GOTO); return; }
         cg_entries += n + 6u;
 #ifdef GPUCC_ARCH_D_ONLY
-        if (!(env->compile_flags & CF_KERNEL_MODEL)) {
+        if (cf_jump_tables(env->compile_flags)) {
             a.cmp_ri64(RAX, (int32_t)n);
             const uint32_t ja = a.jcc_rel32(CC_A);
             a.jtab(RAX, RCX);
@@ -8008,7 +8007,7 @@ struct FuncCompilerT {
         // Alignment directives and plain `nop`s without operands change nothing a program can observe.
         // Hosted builds drop them: any inline asm keeps the optimizer away from the whole function,
         // and zstd pads its hot decode loop this way (`__asm__(".p2align 6"); __asm__("nop");`).
-        if (!is_goto && cur.pos >= cur.end && (env->compile_flags & CF_INLINE_SMALL) && !(env->compile_flags & CF_KERNEL_MODEL)) {
+        if (!is_goto && cur.pos >= cur.end && cf_hosted_opt(env->compile_flags)) {
             bool only_pad = true, any_pad = false;
             uint32_t i = 0;
             while (only_pad) {
@@ -9195,7 +9194,7 @@ struct FuncCompilerT {
             bool sw_table = false;
             uint64_t sw_range = 0ull;
 #ifdef GPUCC_ARCH_D_ONLY
-            if (sw_sorted && !(env->compile_flags & CF_KERNEL_MODEL)) {
+            if (sw_sorted && cf_jump_tables(env->compile_flags)) {
                 sw_range = (uint64_t)(sw_cs[sw_nc - 1u].val - sw_cs[0].val) + 1ull;
                 sw_table = sw_jtab_dense(env->tgt, sw_nc, sw_range) && (sf.default_pos >= 0 || num_breaks < FC_MAX_BREAKS);
             }
@@ -10015,7 +10014,7 @@ struct FuncCompilerT {
             a.mov_mr64(RBP, rsa_rbp_off + 24, RCX);
             a.mov_mr64(RBP, rsa_rbp_off + 32, R8);
             a.mov_mr64(RBP, rsa_rbp_off + 40, R9);
-            if (!(env->compile_flags & CF_NO_SSE)) {
+            if (cf_sse(env->compile_flags)) {
                 for (int x = 0; x < 8; x++) a.movsd_mx(RBP, rsa_rbp_off + 48 + x * 16, (uint8_t)x);
             }
         }

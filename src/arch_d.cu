@@ -1360,7 +1360,7 @@ __global__ void k_classify_trivial(
     // 1b. `is_inline_asm == 5`: plain static helper (with or without `inline`), inlined at its call sites
     // when the call site's budget allows (try_gen_call_inline). The out-of-line copy is still emitted and
     // is dropped later if nothing references it. A trivial-constant body (class 2 below) overrides this.
-    if ((env.compile_flags & CF_INLINE_SMALL) && !(env.compile_flags & CF_KERNEL_MODEL)) {
+    if (cf_hosted_opt(env.compile_flags)) {
         uint32_t facts = is_si ? 0u : (uint32_t)INLF_NO_INLINE;
         if (tlen < 4u || __ldg(f_kind + body_s) != TK_LBRACE) facts |= INLF_SHAPE;
         // -fprofile-use, inlining by heat (docs/profile.md): a function the profile ranks hot or warm may
@@ -3696,7 +3696,7 @@ __global__ void k_par_stitch(
                     // Area: the load, sub / cmp / ja, the dispatch, the entries, a closing jump, and the
                     // N scratch slots the sorted case list needs while the table is written.
                     const uint32_t sw_cf = d_envs[d_jobs[jid].tu_id].compile_flags;
-                    if (sw_all_i32 && (sw_cf & CF_INLINE_SMALL) && !(sw_cf & CF_KERNEL_MODEL)) {
+                    if (sw_all_i32 && (sw_cf & CF_INLINE_SMALL) && cf_jump_tables(sw_cf)) {
                         const uint64_t range = (uint64_t)(sw_max - sw_min) + 1ull;
                         if (sw_jtab_dense(d_envs[d_jobs[jid].tu_id].tgt, sw_total_cases, range)) {
                             s_sw_bsearch = sw_total_cases;
@@ -6616,7 +6616,7 @@ static bool arch_d_backend_pass(
         if (tr) CUDA_CHECK(cudaEventRecord(pe_plan));
         CUDA_CHECK(cudaMemcpy(h_par_ctrl, d_par_ctrl, sizeof(uint32_t) * 8, cudaMemcpyDeviceToHost));
         // Small-helper inlining lives in the inline-capable parser variant (same one inline asm selects).
-        if ((compile_flags & CF_INLINE_SMALL) && !(compile_flags & CF_KERNEL_MODEL)) h_par_ctrl[5] = 1u;
+        if (cf_hosted_opt(compile_flags)) h_par_ctrl[5] = 1u;
         uint32_t n_par_funcs  = (h_par_ctrl[0] < PAR_MAX_FUNCS) ? h_par_ctrl[0] : PAR_MAX_FUNCS;
         uint32_t n_par_chunks = (h_par_ctrl[1] < max_par_chunks) ? h_par_ctrl[1] : max_par_chunks;
         uint32_t n_solo_total = (h_par_ctrl[7] < SOLO_MAX_ITEMS) ? h_par_ctrl[7] : SOLO_MAX_ITEMS;
@@ -6932,7 +6932,7 @@ static bool arch_d_backend_pass(
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask; arms of more than one op are
         // not implemented, so every other value means the one-op arms of o2_ifconv_chunk).
         const uint32_t o2_tgt = gpucc_target_cfg_ref().cmov_max_ops ? s_opt2 : (s_opt2 & ~512u);
-        const uint32_t o2_passes = (compile_flags & CF_KERNEL_MODEL) ? (o2_tgt & ~O2C_HOSTED) : o2_tgt;
+        const uint32_t o2_passes = cf_red_zone(compile_flags) ? o2_tgt : (o2_tgt & ~O2C_HOSTED);
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
             d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom, s_opt2b);

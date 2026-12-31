@@ -141,6 +141,9 @@ for v in "GPUCC_OPT2=0:tests/hip/cgoto.c" "GPUCC_OPT2=0xFDFFFFFF:tests/hip/cgoto
   n="cgoto [$(echo "$v" | sed "s|X=1:||; s|$W/||; s|:tests/hip/cgoto.c||; s| tests/hip/cgoto.c||")]"
   [ -x $W/cgoto.v ] && [ "$($W/cgoto.gcc)" = "$($W/cgoto.v)" ] && ok "$n" || bad "$n"
 done
+# ... and compiled the way kernel code is (compare chains, frames kept, no red zone).
+rm -f $W/cgoto.k.o $W/cgoto.k; $R 60 $G -mcmodel=kernel -mno-sse -mno-mmx -mno-red-zone -fno-pie -c tests/hip/cgoto.c -o $W/cgoto.k.o >/dev/null 2>&1 && gcc -no-pie $W/cgoto.k.o -o $W/cgoto.k 2>/dev/null
+[ -x $W/cgoto.k ] && [ "$($W/cgoto.gcc)" = "$($W/cgoto.k)" ] && ok "cgoto [kernel flags]" || bad "cgoto [kernel flags]"
 if [ -d $B/zlib-1.3.1 ]; then
   mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")
   $R 120 $G --outdir $W/z -I$B/zlib-1.3.1 -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 $ZF >/dev/null 2>&1
@@ -195,6 +198,20 @@ for f in tests/hip/kernel/*.c; do
   gcc -O1 -w $f -o $W/$t.gcc && $R 60 $G -mcmodel=kernel -mno-sse -mno-mmx -mno-red-zone -fno-pie -c $f -o $W/$t.o >/dev/null 2>&1 && gcc -no-pie $W/$t.o -o $W/$t.gpu 2>/dev/null
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc 2>&1; echo "exit $?")" = "$(timeout 20 $W/$t.gpu 2>&1; echo "exit $?")" ] && ok "$t" || bad "$t"
 done
+# Kernel mode rules on the object of tests/hip/kernel/mode_rules.c (the cf_* list in src/common.cuh): no jump
+# through a register (no jump table), no XMM / VEX, no instruction-set extension, nothing addressed below
+# the stack pointer (no red zone), 16-byte function alignment and no NOP padding in front of loops, the
+# static helper not inlined, memcpy left to the kernel's own. A hosted compile of the same file does use
+# a jump table, so the checks have something to find.
+kd() { objdump -d --no-show-raw-insn $1; }
+if [ -s $W/k_mode_rules.o ] && $R 60 $G -c tests/hip/kernel/mode_rules.c -o $W/k_mode_rules.hosted.o >/dev/null 2>&1 &&
+   kd $W/k_mode_rules.hosted.o | grep -q 'jmp  *\*%r' &&
+   ! kd $W/k_mode_rules.o | grep -q -E 'jmp +\*%r|%[xy]mm|-0x[0-9a-f]+\(%rsp\)|nopw|nopl|data16' &&
+   ! kd $W/k_mode_rules.o | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -q -E -x 'shlx|shrx|sarx|rorx|andn|lzcnt|tzcnt|popcnt|movbe|v[a-z][a-z0-9]*' &&
+   [ "$(objdump -h $W/k_mode_rules.o | awk '$2 == ".text" { print $7 }')" = "2**4" ] &&
+   nm $W/k_mode_rules.o | grep -q ' t helper_mix$' && objdump -dr $W/k_mode_rules.o | grep -q 'R_X86_64_P[LC][T3][32].*memcpy'; then
+  ok "kernel mode: no jump tables, SSE, extensions, red zone, padding, inlining or in-line memcpy"
+else bad "kernel mode: no jump tables, SSE, extensions, red zone, padding, inlining or in-line memcpy"; fi
 # No relocation slot may be listed twice (a relocating loader would apply its offset twice).
 readelf -rW $W/k_struct_init_relocs.o 2>/dev/null | awk '/^Relocation section/ { s = $3; n++ } /^[0-9a-f]+ +[0-9a-f]+ R_/ { if (seen[s $1]++) d++ } END { exit !(n > 0 && d == 0) }' \
   && ok "no duplicate relocations" || bad "no duplicate relocations"
