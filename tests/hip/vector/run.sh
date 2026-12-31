@@ -128,5 +128,11 @@ cc -c -fvectorize $W/k.c -o $W/k6.o && GPUCC_OPT2B=-0x40 $R 60 $G -c -fvectorize
 cc -c -fvectorize -fno-vectorize $W/k.c -o $W/k1.o && GPUCC_VECTORIZE=0 $R 60 $G -c $W/k.c -o $W/k2.o 2>/dev/null && cmp -s $W/k1.o $W/k2.o \
   && ! objdump -d $W/k1.o | grep -q "ymm\|vzeroupper" && ok "-fno-vectorize: same object as with GPUCC_VECTORIZE=0, no vector code" || bad "-fno-vectorize"
 
+# 8. many files in one run: the same vector loops as alone (types from headers have to be known)
+mkdir -p $W/many; printf '#include <stdint.h>\ntypedef int16_t elem_t;\n' > $W/many/t.h
+for i in $(seq 40); do printf '#include "t.h"\nvoid f%d(elem_t* d, const elem_t* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] + %d; }\n' $i $i > $W/many/m$i.c; done
+rm -rf $W/many/o; mkdir -p $W/many/o; $R 60 $G --outdir $W/many/o $W/many/m*.c 2>/dev/null
+[ "$(for f in $W/many/o/*.o; do objdump -d $f | grep -q ymm && echo x; done | wc -l)" = 40 ] && ok "40 files in one run: all vectorised" || bad "40 files in one run: not all vectorised"
+
 [ $fail = 0 ] && echo "VECTOR ALL PASSED" || echo "VECTOR SOME FAILED"
 exit $fail

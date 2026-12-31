@@ -766,7 +766,11 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
     bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
-                       !opt.idle_cores && !opt.ptr32_whole);   // the proofs of -fidle-cores and -fptr32 have to see every declaration
+                       !opt.idle_cores && !opt.ptr32_whole &&   // the proofs of -fidle-cores and -fptr32 have to see every declaration
+                       // ... and so do the loop rewriters: with the headers in a shared prefix they do not know the types a
+                       // loop uses and leave it alone (mbedTLS, 96 files: 248 instead of 516 vector instructions). Sharing
+                       // saved no time on zlib, Lua, zstd or mbedTLS; kernel builds, which have no vectoriser, keep it.
+                       (!cf_vectorize(opt.compile_flags) || (!opt.vectorize && !offload_on(opt))));
     uint32_t max_pchs = 0u;
     if (enable_pch) {
         bool high_vram = daemon ? (gpu_dev_info().vram_bytes >= (20ULL << 30)) : true;
