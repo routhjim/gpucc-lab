@@ -40,7 +40,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -87,6 +87,8 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x77" "stages:GPUCC_
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
          "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2B=0x6F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
          "loopopt:GPUCC_OPT2B=0x3F" "hoist:GPUCC_OPT2B=0x3F" "cgoto:GPUCC_OPT2B=0x3F" \
+         "coldmix:GPUCC_NO_COLD_LAYOUT=1" "coldmix:GPUCC_OPT2=0" "coldmix:GPUCC_TARGET=generic" "coldmix:GPUCC_VECTORIZE=1" \
+         "coldmix:GPUCC_TARGET=znver4,loop_align=64,loop_align_max_pad=63" "expect:GPUCC_TARGET=generic" "byteload:GPUCC_TARGET=generic" "byteload:GPUCC_OPT2B=0x1F" \
          "ptrstep:GPUCC_OPT2B=0x00FFFFFF" "ptrstep:GPUCC_OPT2=0" "byteload:GPUCC_OPT2=0" "byteload:GPUCC_INLINE_SMALL=0" \
          "expect:GPUCC_NO_COLD_LAYOUT=1" "expect:GPUCC_OPT2=0" "expect:GPUCC_LOOP_ALIGN=32" "expect:GPUCC_INLINE_SMALL=0" "attrs:GPUCC_OPT2=0" \
          "constglob:GPUCC_OPT2=0" "constglob:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0" "countdown:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0xFFFFFFDF" \
@@ -100,7 +102,7 @@ done
 gcc -O1 -w tests/hip/prof.c -o $W/prof.gcc
 (cat tests/hip/prof.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/prof_enc.c
 (echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/prof.c) > $W/prof_as.c
-for t in prof prof_enc prof_as loops loopopt mayflags cgoto mathloops; do
+for t in prof prof_enc prof_as loops loopopt mayflags cgoto mathloops coldmix; do
   src=tests/hip/$t.c; [ -f $W/$t.c ] && src=$W/$t.c
   ref=$W/${t%_*}.gcc; rm -f $W/$t.inst $W/$t.prof
   $R 60 $G -fprofile $src -lm -o $W/$t.inst >/dev/null 2>&1
