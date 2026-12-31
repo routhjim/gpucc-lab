@@ -1382,6 +1382,7 @@ __global__ void k_classify_trivial(
             constexpr uint64_t H_FUNC = decl_fnv1a_cstr("__func__");
             constexpr uint64_t H_FN   = decl_fnv1a_cstr("__FUNCTION__");
             constexpr uint64_t H_PFN  = decl_fnv1a_cstr("__PRETTY_FUNCTION__");
+            constexpr uint64_t H_ALLOCA = decl_fnv1a_cstr("alloca");
             const uint64_t self_hash = env.syms[sid].name_hash;
             for (uint32_t ap = body_s; ap <= body_e; ap++) {
                 uint8_t ak = __ldg(f_kind + ap);
@@ -1421,6 +1422,10 @@ __global__ void k_classify_trivial(
                     uint64_t ah = __ldg(f_val + ap);
                     if (ah == self_hash) facts |= INLF_RECURSIVE;
                     else if (ah == H_FUNC || ah == H_FN || ah == H_PFN) facts |= INLF_FUNC_NAME;
+                    // alloca() by its plain name is expanded like the builtin (gen_call): the memory lives until
+                    // the function returns, so a body that calls it must keep its own frame. Inlined into a
+                    // loop it would take new stack on every pass.
+                    else if (ah == H_ALLOCA && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
                 }
             }
         }
