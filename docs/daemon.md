@@ -61,6 +61,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | `GPUCC_OPT2=<mask>`, `GPUCC_OPT2B=<mask>` | Passes of the dataflow optimizer, one bit each (decimal or `0x…`; default all, `GPUCC_OPT2=0` turns the optimizer off): see the table below. For bisecting a miscompile |
 | `GPUCC_OPT2_ROUNDS=<n>` | Stop the optimizer's driver after `n` rounds (1–15; default no limit), to look at the code in between |
 | `GPUCC_OLD_PROM=<0..5>` | Callee-saved registers the older use-count promotion may pin to locals. Default `0` while the frame-slot stage is on, else `5` |
+| `GPUCC_DU_SELFCHECK=1` | Compare the optimizer's table of what each IR op reads and writes (`o2_du`) with the function it is derived from (`o2_du_ref` in `src/gpu_ir_opt2.cuh`), print the number of differences and exit. Run it after adding an IR op |
 | `GPUCC_OPT2_BIG=<n>` | Separate kernel for long functions in the dataflow optimizer: `0` never, `1` when it pays off (default), `n > 1` whenever the longest function has at least `n` IR ops. Does not change the output |
 
 ### Pass bits of the dataflow optimizer
@@ -113,6 +114,13 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |
 | 5 | `0x20` | not a pass of the optimizer: the target's instruction selection on the final IR in the lowering kernel (BMI1 / BMI2 / LZCNT / MOVBE pairs, [target.md](target.md)); off = baseline encodings whatever the target table says |
 | 6 | `0x40` | loop inversion makes room: when the dead slots a loop's test would go into at the bottom are not the last ones before the back jump, the ops in between move down over them (without it a loop whose last op was folded into the slot in front of the jump kept its test at the top; every vector loop did) |
+| 8 | `0x100` | combiner: a value that is computed in one scratch register and then copied is computed where the copy wanted it (chains of ops are renamed; a commutative op is turned round) |
+| 9 | `0x200` | combiner: a value saved in a second register around a recomputation stays where it was (the recomputation is renamed, the save and the restore go) |
+| 10 | `0x400` | combiner: a load whose only reader is the next arithmetic or compare op becomes that op's memory operand (`add r,[m]`, `cmp r,[m]`, `imul r,[m]`, `addsd x,[m]`, `cmp [m],imm`, `test [m],imm`) |
+| 11 | `0x800` | combiner: a constant that is only stored is stored as an immediate (`mov [m],imm`) |
+| 12 | `0x1000` | combiner: address arithmetic that only one memory operand (or `lea`) reads goes into that operand (`add`, `lea`, `shl` of the index, copies) |
+| 13 | `0x2000` | combiner: branch-free conditions beyond the one-op arms of pass 9: `if (c) r = <up to three pure ops>` computes on a scratch register and ends in one cmov; the second half of `if (a && b) r = x` runs unconditionally (arms of at most four ops; this constant should become the target description's cmov threshold) |
+| 14 | `0x4000` | combiner: extensions: one whose result is only stored narrower goes; a sign extension of a value that is sign-extended already goes; an extension of a freshly loaded byte / word / dword becomes the load; an extension of an extension reads the original |
 | 24 | `0x1000000` | several steps of one pointer in a straight run become one (`cgf_bump_chunk`, [cgfix.md](cgfix.md)); last in the optimizer |
 
-Bits 7 to 23 and 25 to 27 are free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.
+Bits 8-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`, [combiner.md](combiner.md)), which runs once behind the loop stage. Bits 7, 15 to 23 and 25 to 27 are free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.

@@ -37,10 +37,13 @@ suite() { # name, flags..., source
   n=$1; shift
   $R 120 $G "$@" -o $W/$n >/dev/null 2>&1 && timeout 60 $W/$n >$W/$n.out 2>&1 && ok "$n: $(tail -1 $W/$n.out)" || bad "$n"
 }
+# The table behind the optimizer's o2_du() against the function it is derived from (every opcode with
+# every operand combination that matters).
+GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 && grep -q "selfcheck\] 0 differences in" $W/du.log && ok "o2_du table: $(tail -1 $W/du.log | sed 's/.*\] //')" || bad "o2_du table"
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -92,10 +95,13 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x77" "stages:GPUCC_
          "ptrstep:GPUCC_OPT2B=0x00FFFFFF" "ptrstep:GPUCC_OPT2=0" "byteload:GPUCC_OPT2=0" "byteload:GPUCC_INLINE_SMALL=0" \
          "expect:GPUCC_NO_COLD_LAYOUT=1" "expect:GPUCC_OPT2=0" "expect:GPUCC_LOOP_ALIGN=32" "expect:GPUCC_INLINE_SMALL=0" "attrs:GPUCC_OPT2=0" \
          "constglob:GPUCC_OPT2=0" "constglob:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0" "countdown:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0xFFFFFFDF" \
-         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
+         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" \
+         "combine:GPUCC_OPT2B=0x0FFFFEFF" "combine:GPUCC_OPT2B=0x0FFFFDFF" "combine:GPUCC_OPT2B=0x0FFFFBFF" "combine:GPUCC_OPT2B=0x0FFFF7FF" \
+         "combine:GPUCC_OPT2B=0x0FFFEFFF" "combine:GPUCC_OPT2B=0x0FFFDFFF" "combine:GPUCC_OPT2B=0x0FFFBFFF" "combine:GPUCC_OPT2B=0x0FFF00FF" "tidy:GPUCC_OPT2B=0x0FFF00FF" "stages:GPUCC_OPT2B=0x0FFF00FF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
+# (the combiner test of tests/hip/combine.c with each of its parts switched off, then all of them)
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
@@ -181,6 +187,13 @@ rm -f $W/mathloops.v; $R 60 $G -fvectorize tests/hip/mathloops.c -lm -o $W/mathl
 # ... and compiled the way kernel code is (compare chains, frames kept, no red zone).
 rm -f $W/cgoto.k.o $W/cgoto.k; $R 60 $G -mcmodel=kernel -mno-sse -mno-mmx -mno-red-zone -fno-pie -c tests/hip/cgoto.c -o $W/cgoto.k.o >/dev/null 2>&1 && gcc -no-pie $W/cgoto.k.o -o $W/cgoto.k 2>/dev/null
 [ -x $W/cgoto.k ] && [ "$($W/cgoto.gcc)" = "$($W/cgoto.k)" ] && ok "cgoto [kernel flags]" || bad "cgoto [kernel flags]"
+# The combiner's memory-operand ops through the same two host back ends.
+(echo '__asm__(".globl gpucc_asm_marker4\n.set gpucc_asm_marker4, 1");'; cat tests/hip/combine.c) > $W/combine_as.c
+(cat tests/hip/combine.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/combine_enc.c
+for t in combine_as combine_enc; do
+  $R 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/combine.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
+done
 if [ -d $B/zlib-1.3.1 ]; then
   mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")
   $R 120 $G --outdir $W/z -I$B/zlib-1.3.1 -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 $ZF >/dev/null 2>&1

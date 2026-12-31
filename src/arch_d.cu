@@ -6903,6 +6903,16 @@ static bool arch_d_backend_pass(
     uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
     static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0xFFFFFFFFu; }();
+    // GPUCC_DU_SELFCHECK=1: the table behind o2_du() against the function it is derived from, then exit.
+    static const int s_du_chk = []() {
+        if (!getenv("GPUCC_DU_SELFCHECK")) return 0;
+        uint64_t cnt = 0;
+        const uint32_t bad = o2_du_selfcheck(true, &cnt);
+        fprintf(stderr, "[o2_du selfcheck] %u differences in %llu comparisons\n", bad, (unsigned long long)cnt);
+        exit(bad ? 1 : 0);
+        return 0;
+    }();
+    (void)s_du_chk;
     // GPUCC_OPT2B = second pass mask (bits O2B_*); GPUCC_OPT2_ROUNDS = N stops the opt2 driver after N
     // rounds (1..15, debugging: to look at the code in between). Both travel in one kernel argument.
     static const uint32_t s_opt2b = []() {

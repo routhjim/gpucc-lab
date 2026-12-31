@@ -72,6 +72,7 @@ same run; "loaded" means other jobs were running.
 | 12-30 | 569a70f | plain static helpers inlined; frame slots in registers | 1.6x | 1.7x | 3.2x | 2.4x | 1.9x | loaded, two passes |
 
 | 12-30 | (this merge) | loop stage: invariant code moved out of loops, counters as indices | - | - | - | - | - | five programs unchanged within noise (agent) |
+| 12-31 | step2 | combiner stage (copies computed in place, memory operands, immediates, address folding, short branch-free arms, extensions): [combiner.md](combiner.md) | 1.45x | 1.51x | 2.10x | 1.40x | 1.53x | loaded, minimum of 5; executed instructions: 1.46x / 1.49x / 2.02x / 1.38x / 1.51x (were 1.67x / 1.68x / 2.33x / 1.63x / 1.68x) |
 
 PolyBench/C after the loop stage (agent's measurement, all 30 kernels correct): geometric mean 1.97x of
 gcc -O3 (was 2.67x on the same base) and 1.09x of gcc -O1; heat-3d 8.1x -> 1.9x, fdtd-2d 4.3x -> 1.4x,
