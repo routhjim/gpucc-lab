@@ -6807,14 +6807,16 @@ static bool arch_d_backend_pass(
             if (s_opt2_big != 0u && n_max >= O2_BIG_MIN && (uint64_t)n_max >= pays_from)
                 big_min = (n_max / 8u > O2_BIG_MIN) ? (n_max / 8u) : O2_BIG_MIN;
         }
+        // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
+        const uint32_t o2_passes = (compile_flags & CF_KERNEL_MODEL) ? (s_opt2 & ~O2C_HOSTED) : s_opt2;
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
-            d_o2_L, s_opt2, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom);
+            d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom);
         if (big_min != 0xFFFFFFFFu) {
             uint32_t n_big = 0;   // this copy waits for the kernel above
             CUDA_CHECK(cudaMemcpy(&n_big, d_o2_ctl + O2C_BIG_CNT, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;   // the rest were optimised in the kernel above
-            if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, s_opt2, d_o2_slot, d_meta,
+            if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, o2_passes, d_o2_slot, d_meta,
                                                   d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr);
         }
     }

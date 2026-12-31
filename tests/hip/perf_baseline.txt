@@ -3,6 +3,6 @@
 # more than 3%, lower the value (the gate prints the new one). Merging two branches: keep the smaller.
 loops 25483634905
 zstd 4858686420
-lua 121850524
+lua 113661178
 sqlite 636737279
 sha256 4372751532

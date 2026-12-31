@@ -76,6 +76,13 @@ static long overlap(uint32_t x) {
     uint64_t wide; uint32_t parts[2]; parts[0] = x; parts[1] = ~x; memcpy(&wide, parts, 8);
     return r ^ (long)wide;
 }
+/* 5b. a double and the two words under it: no address is taken anywhere */
+static double pun_d(double x, int n) {
+    union { double d; unsigned long u; unsigned w[2]; } v; double acc = 0;
+    for (int i = 0; i < n; i++) { v.d = x + i; acc += (double)(v.w[1] >> 20) + (double)(v.u & 0xFF); v.w[1] ^= 0x100000u; acc += v.d; v.w[0] += 3; acc += v.d * 1e-9; }
+    return acc;
+}
+static long halves(long x) { union { long l; int h[2]; short q[4]; } v; v.l = x; v.h[1] += 5; v.q[0] ^= 0x7f; long r = v.l; v.h[0] = -1; return r ^ v.l; }
 /* 6. memcpy / memset / struct assignment of the whole object */
 static long whole(int n) {
     struct P a, b, c; int v[4], w[4];
@@ -180,6 +187,7 @@ int main(void) {
     printf("var_index %ld %ld %ld\n", var_index(1, 2u), var_index(3, 5u), var_index(-2, 9u));
     printf("passed %ld\n", passed(4));
     printf("overlap %ld %ld\n", overlap(0x80402010u), overlap(1u));
+    printf("pun %.17g %ld\n", pun_d(3.25, 40), halves(0x123456789abcdefL));
     printf("whole %ld\n", whole(6));
     printf("retval %ld\n", retval(7));
     printf("vol %ld sj %ld\n", vol(3), sj(1));

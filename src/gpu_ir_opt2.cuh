@@ -3665,6 +3665,90 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
 #undef O2L_U
 #undef O2L_X
 
+// ---- core1: functions without a frame ----
+// Every function starts with `push rbp; mov rbp,rsp; sub rsp,N; <callee-saved registers to the frame>`
+// and ends with `<reload them>; leave; ret`: four instructions plus two per saved register on every
+// call. Once the frame-slot stage has put the locals into registers, many functions have no use for
+// the frame. This last step of opt2 removes it when nothing but the prologue, the IR_LEAVEs and the
+// calls reads or writes RSP (no push, pop, stack argument, alloca), and
+//   - RBP is not used at all, or
+//   - the function calls nothing, uses RBP only as the base of memory operands, and its whole frame
+//     fits into the 128-byte red zone that the SysV ABI leaves below RSP to leaf functions: then
+//     [rbp+d] is [rsp+d-8] with the prologue gone.
+// Callee-saved registers are pushed and popped instead (IR_PROLOGUE_SUB_RSP with r2 != 0 and
+// IR_LEAVE with r1 != 0 are lowered that way); a function that makes calls pushes one more word when
+// their number is even, which keeps RSP at 0 mod 16 at its call sites as the old prologue did.
+// The other prologue ops become NOPs (their branch-target marks stay). RBP keeps the caller's value.
+// passes: bit 25 (O2C_FRAME) = this stage. Bit 26 (O2C_HOSTED) = code that may rely on the red zone
+// and need not keep a frame-pointer chain through functions that make calls; the host clears it for
+// -mcmodel=kernel (interrupts use the stack below RSP, the kernel's unwinder walks RBP), which leaves
+// only leaf functions that keep nothing in memory.
+#define O2C_FRAME   (1u << 25)
+#define O2C_HOSTED  (1u << 26)
+template <class SY>
+__device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, IrFuncMeta* fm,
+                                       uint32_t passes, uint32_t c_s, uint32_t c_e) {
+    // my: bit 0 = keep the frame, bit 1 = RBP is a memory base somewhere, bit 2 = the function makes a call,
+    //     bits 8.. = number of callee-saved registers it saves (from lane 0)
+    uint32_t my = 0u, my_frame = 0u;
+    if (lane == 0u) {
+        if (fm == nullptr || c_e < 3u || !(ops[0].op == IR_PUSH && ops[0].r1 == RBP) ||
+            !(ops[1].op == IR_MOV_RR64 && ops[1].r1 == RBP && ops[1].r2 == RSP)) my |= 1u;
+        else my |= (uint32_t)__popc((uint32_t)fm->used_callee_mask & 31u) << 8;
+    }
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp o = ops[i];
+        if (i < 2u || o.op == IR_NOP || o.op == IR_FRAME_KILL || o.op == IR_LEAVE || o.op == IR_RET) continue;
+        if (o.op == IR_PROLOGUE_SUB_RSP) {
+            if (i >= 8u || my_frame != 0u || o.imm > 0x7FFFFFFFull || o.r2 != 0u) my |= 1u;
+            my_frame = (uint32_t)o.imm + 1u;
+            continue;
+        }
+        const O2Du du = o2_du(o);
+        if (du.prop & O2P_BAIL) { my |= 1u; break; }
+        if (du.prop & O2P_CALL) {
+            if (o.op == IR_CALL_R64 && (o.r1 == RBP || o.r1 == RSP)) { my |= 1u; break; }
+            my |= 4u;
+            continue;
+        }
+        const uint32_t sp = (du.use | du.def) & (O2_G(RSP) | O2_G(RBP));
+        if (sp == 0u) continue;
+        bool base_only = false;
+        if (!(sp & O2_G(RSP)) && !(du.def & O2_G(RBP)) && (ir_is_mem_op(o.op) || o.op == IR_LEA)) {
+            const bool st_g = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8);
+            const bool st_x = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
+            const uint8_t base = (st_g || st_x) ? o.r1 : o.r2;
+            base_only = (base == RBP) && !(st_g && o.r2 == RBP) && !(ir_has_idx(o) && ir_idx_reg(o) == RBP);
+        }
+        if (!base_only) { my |= 1u; break; }
+        my |= 2u;
+    }
+    const uint32_t all = sy.or_all(my);
+    const uint32_t frame = sy.max_all(my_frame);
+    if ((all & 1u) || frame == 0u) return;
+    const bool has_call = (all & 4u) != 0u, in_mem = (all & 2u) != 0u, hosted = (passes & O2C_HOSTED) != 0u;
+    const uint32_t nsave = all >> 8;
+    if (has_call && (in_mem || !hosted)) return;
+    if (in_mem && (!hosted || frame - 1u > 112u)) return;
+    const uint8_t how = (uint8_t)((has_call && (nsave & 1u) == 0u) ? 2u : (nsave ? 1u : 0u));
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp o = ops[i];
+        if (i < 2u) { ops[i].op = IR_NOP; continue; }
+        if (o.op == IR_PROLOGUE_SUB_RSP) { if (how) { ops[i].r2 = how; ops[i].imm = 0ull; } else ops[i].op = IR_NOP; continue; }
+        if (o.op == IR_LEAVE) { if (how) ops[i].r1 = how; else ops[i].op = IR_NOP; continue; }
+        if (!in_mem || !(ir_is_mem_op(o.op) || o.op == IR_LEA)) continue;
+        const bool st = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8 ||
+                         o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
+        if ((st ? o.r1 : o.r2) != RBP) continue;
+        if (st) ops[i].r1 = RSP; else ops[i].r2 = RSP;
+        // locals move below the pushed registers; what the caller put above the return address stays
+        const int64_t d = (int64_t)(int32_t)(int64_t)o.imm;
+        ops[i].imm = (uint64_t)((d < 0) ? (d - 8) : (d - 8 + 8 * (int64_t)nsave));
+        if (o.op == IR_LEA) ops[i].aux = 0u;   // (the frame-object note of an lea is relative to rbp)
+    }
+    sy.sync();
+}
+
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use,
@@ -3927,6 +4011,8 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         }
     }
     sy.sync();
+    // core1: last of all, when nothing will look at frame slots or RSP again
+    if (passes & O2C_FRAME) o2c_frame_stage(sy, lane, ops, n, fm, passes, c_s, c_e);
 }
 
 __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,

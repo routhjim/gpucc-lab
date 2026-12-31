@@ -935,6 +935,28 @@ __device__ inline void opt_regalloc_warp(
             }
         }
         if (best_s < 0) break;
+        {   // core1: the code generator reads and writes fields and elements of local aggregates in place
+            // now, so a candidate can overlap a frame access at another displacement (a union member,
+            // half of a 64-bit field) without any LEA to say so. Such a slot stays in memory.
+            const int32_t c1_d = ws.ht_disp[best_s];
+            const int32_t c1_w = ((ws.ht_state[best_s] >> 24) == 1u) ? 8 : 4;
+            uint32_t c1_ov = ws.ht_fail;   // (a full table: some access is not in it)
+            for (uint32_t s = lane; s < 256u; s += 32u) {
+                const int32_t e = ws.ht_disp[s];
+                if (e < 0 && (int32_t)s != best_s) {
+                    const uint32_t ek = ws.ht_state[s] >> 24;
+                    const int32_t ew = ((ek >= 2u && ek <= 4u) || ek == 6u) ? 4 : 8;
+                    if (c1_d < e + ew && e < c1_d + c1_w) c1_ov = 1u;
+                }
+            }
+            if (__any_sync(0xFFFFFFFFu, c1_ov != 0u)) {
+                if (lane == 0) ws.ht_state[best_s] = (255u << 24);
+                __syncwarp();
+                r--;   // (terminates: every pass through here takes one entry out of the running)
+                GPUCC_REJOIN();
+                continue;
+            }
+        }
         prom_disp[nprom] = ws.ht_disp[best_s];
         prom_kind[nprom] = (uint8_t)(ws.ht_state[best_s] >> 24);
         if (lane == 0) ws.ht_state[best_s] = (254u << 24);
@@ -1215,6 +1237,11 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_UD2: a.ud2(); break;
             case IR_RET: a.ret(); break;
             case IR_LEAVE:
+                if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage): pops instead of `leave`
+                    if (o.r1 == 2) a.pop(RCX);
+                    for (int r = 4; r >= 0; r--) if (fm.used_callee_mask & (1u << r)) a.pop(CALLEE_REGS[r]);
+                    break;
+                }
                 // Restore callee-saved registers before `leave; ret`!
                 if (fm.used_callee_mask) {
                     int slot = 0;
@@ -1228,6 +1255,11 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
                 a.leave();
                 break;
             case IR_PROLOGUE_SUB_RSP:
+                if (o.r2 != 0) {   // core1: frameless function: callee-saved registers are pushed, r2 == 2: one more push aligns rsp for calls
+                    for (int r = 0; r < 5; r++) if (fm.used_callee_mask & (1u << r)) a.push(CALLEE_REGS[r]);
+                    if (o.r2 == 2) a.push(RAX);
+                    break;
+                }
                 if (o.imm != 0) {
                     a.rex(true, 0, 0, RSP); a.emit8(0x81); a.modrm(3, 5, RSP); a.emit32((uint32_t)o.imm);
                 }
