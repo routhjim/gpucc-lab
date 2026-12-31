@@ -322,3 +322,29 @@ build 33 s, waited 0 s, measured 6 s
 ```
 
 Checks: gate 303, PolyBench 30/30, LLVM SingleSource 201 and GCC torture 1434 matching (as before), Rodinia as before, kernel boots.
+
+### 2026-12-31: local structs and arrays in registers (GPUCC_OPT2B bit 15)
+
+What kept them in memory. In mbedTLS's SHA-256 three places need `local.A[]` in memory: the fill loop with a variable index, the output
+loop, and the wipe at the end. Rewriting one or two of them by hand helps little, all three gives 872 instructions instead of
+1107 (gcc -O3: 983). In zstd's sequence encoder it was something else: the address of the bit stream sat in the parameter slots of inlined
+helpers, the code generator uses those slots for ordinary values as well, and dead `if (MEM_32bits())` arms added more uses.
+
+What was built (`src/gpu_ir_opt2.cuh`, comment "splitting"): a slot may change between register and memory on the way, with the moves
+in front of and behind loops; addresses in slots are followed along the flow (`o2_addrflow_stage`); unreachable code goes first.
+
+Cycles against ed3671f, two to four link positions, minimum of 2 runs: zstd -16.7%, mbedTLS -10.6% (instructions -7.9%, -17.2%);
+zlib and Lua within 1%. SQLite was 4% slower at first: a 2-byte store followed by an 8-byte load of the same slot
+(no store forwarding) in the parser. Such slots are not split any more, and SQLite is within the spread of link positions.
+Of the -16.7% in zstd about 12 come from the address and dead-code stages alone. These numbers were
+taken before the 6000-op limit went in. Compile time of sqlite3.c: about +20 ms (loaded machine, minimum 510 -> 528 ms).
+
+On the tree with vec3 merged, `scripts/quick.py` against gcc -O3 (old = ed3671f, which has neither): zstd 2.06 -> 1.75, mbedTLS 1.30 -> 1.14,
+SQLite 1.51 -> 1.50, Lua 1.38 -> 1.36, zlib 1.44 -> 1.45. (The PolyBench change in that run is vec3's.)
+
+Two older defects of the stage went with it. Volatile locals were given registers; now they stay in memory (tests/hip/vollocal.c, counted in the
+object code). And in a function of fewer than 1024 ops the locals behind a large array get registers too: the slot table skips
+the parts of the frame no access names.
+
+Left: a hot loop that touches a slot once keeps it in memory in the whole loop; `FSE_initCState2` is not inlined, so the three
+`FSE_CState_t` of the encoder really escape; functions of 6000 IR ops or more (`sqlite3VdbeExec`) are not split.

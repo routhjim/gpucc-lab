@@ -212,7 +212,8 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 //   bits 4-6   type class of the lvalue (IRF_C_*). 0 = nothing is known about the access: it may
 //              touch an object of any type and it may be volatile, so it is never removed, moved or
 //              merged. Every other value says "an ordinary access of a non-volatile lvalue".
-//   bit  7     the struct id below is the type id itself (else a hash of it)
+//   bit  7     class 0: no volatile access all the same (IRF_NONVOL). Else:
+//              the struct id below is the type id itself (else a hash of it)
 //   bits 8-18  struct id (0 = none): the struct type whose direct member the lvalue is, or lies in
 //   bits 19-31 byte offset of that member in the struct
 //   for a call:
@@ -233,6 +234,7 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
                                // double, a member reached through a union, and everything when
                                // type-based rules are off
 #define IRF_SID_EXACT    (1u << 7)
+#define IRF_NONVOL       (1u << 7)        // on an access of class 0 (all else 0): what it touches is unknown, but nothing volatile was named
 #define IRF_SID_SHIFT    8
 #define IRF_SID_MASK     (0x7FFu << IRF_SID_SHIFT)
 #define IRF_OFF_SHIFT    19
@@ -241,6 +243,8 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 #define IRF_CALL_NOWRITE (1u << 4)
 #define IRF_PLACE_MASK   (IRF_DEPTH_MASK | IRF_COLD)
 __host__ __device__ __forceinline__ uint32_t irf_cls(uint32_t f) { return (f & IRF_CLS_MASK) >> IRF_CLS_SHIFT; }
+// certainly no volatile access?
+__host__ __device__ __forceinline__ bool irf_nonvol(uint32_t f) { return (f & (IRF_CLS_MASK | IRF_NONVOL)) != 0u; }
 __host__ __device__ __forceinline__ uint32_t irf_sid(uint32_t f) { return (f & IRF_SID_MASK) >> IRF_SID_SHIFT; }
 __host__ __device__ __forceinline__ uint32_t irf_off(uint32_t f) { return f >> IRF_OFF_SHIFT; }
 // The struct part of a fact word for member offset `off` of struct type `tid` (0 when it does not fit).

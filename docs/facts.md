@@ -16,7 +16,7 @@ as if every word were 0.
 | 0-2 | loop depth in the source, 0-7 (7 = that or deeper). An inlined body adds its own loops to those around the call; the chunks of a function that is compiled in parts start at the depth of the place they are cut from |
 | 3 | cold: the source marks the path as unlikely |
 | 4-6 | on a load or store: type class of the lvalue. 0 = unknown access, see below |
-| 7 | the struct id is the type id itself (otherwise a hash of it) |
+| 7 | class 1-7: the struct id is the type id itself (otherwise a hash of it). Class 0: `IRF_NONVOL`, see below |
 | 8-18 | struct id: the struct type whose direct member the lvalue is (0 = none) |
 | 19-31 | byte offset of that member in its struct |
 | 4 | on a call: the callee writes no memory the program can read back |
@@ -31,6 +31,10 @@ an object of any type and it may be volatile, so no pass may remove it, move it 
 another. Everything the code generator emits without describing it has class 0: struct copies,
 bit-field reads and writes, `va_arg`, inline-asm operands, accesses through a segment prefix, the
 loads and stores of the frame (those the optimizer understands by their address).
+
+One thing can be known about a class 0 access: that nothing volatile was named in its statement. The recorder then
+sets bit 7 (`IRF_NONVOL`; `irf_nonvol()` asks for it or a class). The frame-slot stage splits a slot
+(`GPUCC_OPT2B` bit 15) only if every direct access has it, because splitting changes the number of accesses.
 
 The recorder (`X64IrRec::emit_ir`, `src/gpu_ir.cuh`) writes the word of every op: the loop depth and
 cold bit that are current, plus the access part handed to it for the next op, which it keeps only if
@@ -56,6 +60,10 @@ the lean parsers (`GPUCC_ENABLE_LEAN`, `GPUCC_DUAL_LEAN`), which do not record f
 
 ### volatile
 
+(Volatile *locals* do not depend on the facts, except for a volatile type name: their declaration leaves an `IR_FRAME_KILL` marker with r1 = 2 that names their
+bytes, and the frame-slot, address-slot and remembered-memory stages leave those alone. Two gaps: a parameter declared
+volatile gets no marker, and a load whose value nobody uses, `(void)x;`, is still removed.)
+
 The type system drops the qualifier, so volatility is tracked by names and places (`k_fx_vol` in
 `src/arch_d.cu`, one thread per token, three launches per token stream):
 
@@ -66,7 +74,8 @@ The type system drops the qualifier, so volatility is tracked by names and place
 - a place in a parameter list marks the function body that follows.
 - a place at file scope makes the identifiers of its declaration volatile: as variables and
   functions, as members, and as type names if the declaration is a typedef. A place inside a struct
-  body makes the names up to the `;` volatile members. These names go into a Bloom filter
+  body makes the names up to the `;` volatile members; one in a block of a function does not (its mark covers the
+  function, and `volatile unsigned char *p` in one helper used to make every member `p` volatile). These names go into a Bloom filter
   (65,536 bits, two per name and kind).
 - while a statement is compiled, looking up a volatile variable or member name ends the
   classification for the rest of that statement (`fx_plain`): every access emitted after it has

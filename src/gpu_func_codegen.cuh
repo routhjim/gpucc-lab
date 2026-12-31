@@ -800,7 +800,7 @@ struct FuncCompilerT {
     // F: an identifier with hash h is being looked up as a variable / function (FXV_VAR) or as a member
     // (FXV_MEMBER). One that was declared volatile ends fx_plain for the rest of the statement.
     __device__ __forceinline__ void fx_name(uint64_t h, uint32_t kind) const {
-        if (fx_plain && fx_vol != nullptr && fxv_has(fx_vol, h, kind)) fx_plain = false;
+        if (fx_plain && fx_vol != nullptr && fxv_has(fx_vol, h, kind)) { fx_plain = false; a.f_nonvol(false); }
     }
     // F: tokens [lo, hi) of stream `tsp` are about to be compiled into this function.
     __device__ __forceinline__ void fx_enter_toks(const TokenStreamSoA* tsp, uint32_t lo, uint32_t hi) {
@@ -812,7 +812,7 @@ struct FuncCompilerT {
             if (bits == 0u) continue;
             if (w == (b0 >> 5)) bits &= 0xFFFFFFFFu << (b0 & 31u);
             if (w == (b1 >> 5)) bits &= 0xFFFFFFFFu >> (31u - (b1 & 31u));
-            if (bits != 0u) { fx_plain_fn = false; fx_plain = false; return; }
+            if (bits != 0u) { fx_plain_fn = false; fx_plain = false; a.f_nonvol(false); return; }
         }
     }
     __device__ inline int32_t find_local(uint64_t h, const char* /*nm*/, uint32_t len) const {
@@ -2671,7 +2671,7 @@ struct FuncCompilerT {
                 const_local_gen++;
                 if (env->prof.mode & 1u) pgo_count(pgo_site(PROF_K_FN, cur.pos));   // -fprofile: an entry of the callee
                 gen_stmt(depth + 1);
-                fx_plain_fn = fx_save_fn; fx_plain = fx_save_st;   // F
+                fx_plain_fn = fx_save_fn; fx_plain = fx_save_st; a.f_nonvol(fx_plain);   // F
                 const_memo_epoch++;
                 const_local_gen++;
 
@@ -7950,7 +7950,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ void gen_local_decl(int depth) {
-        if (se_depth == 0u) fx_plain = fx_plain_fn;   // F: a declaration is a statement of its own
+        if (se_depth == 0u) { fx_plain = fx_plain_fn; a.f_nonvol(fx_plain); }   // F: a declaration is a statement of its own
 #ifdef GPUCC_ARCH_D_ONLY
         if (par_in_chunk && scope_depth <= par_root_scope_depth) {
             par_chunk_abort = true;
@@ -8043,7 +8043,12 @@ struct FuncCompilerT {
         uint16_t flags = 0, align_ov = 0;
         DeclAttrInfo base_attr{};
         LocalTypedefTable lt = get_ltabs();
+        const uint32_t spec_p = cur.pos;
         uint32_t base_tid = parse_type_specifiers(cur, *env, flags, align_ov, 0, &lt, &base_attr);
+        // (a type name that was declared volatile at file scope says it as well)
+        if (fx_vol != nullptr)
+            for (uint32_t p = spec_p; p < cur.pos && p < spec_p + 8u; p++)
+                if (cur.ts->d_kind[p] == TK_IDENT && fxv_has(fx_vol, cur.ts->d_val[p], FXV_TYPE)) flags |= SF_VOLATILE;
         if (cur.match(TK_SEMI)) return;
 
         while (cur.pos < cur.end && cur.kind() != TK_SEMI && cur.kind() != TK_EOF) {
@@ -8261,6 +8266,16 @@ struct FuncCompilerT {
                     if (dflags & SF_VOLATILE) {
                         // Mark volatile slot as address-taken so GPU RegAlloc NEVER promotes it!
                         a.lea(R11, RBP, slot, vt.size ? vt.size : 8);
+                    }
+                    {
+                        // The optimizer takes that `lea` for dead: tell it as well. `volatile T* p` is no volatile
+                        // object, `T* volatile p` is one.
+                        uint32_t et = decl_tid;
+                        while (env->types[et].kind == TY_ARRAY) et = env->types[et].base;
+                        const bool ptr = env->types[et].kind == TY_PTR && et != base_tid;
+                        const bool ptr_vol = name_tok != UINT32_MAX && name_tok > spec_p &&
+                                             (cur.ts->d_kind[name_tok - 1u] == TK_VOLATILE || (cur.ts->d_kind[name_tok - 1u] == TK_CONST && cur.ts->d_kind[name_tok - 2u] == TK_VOLATILE));
+                        if (ptr ? ptr_vol : (dflags & SF_VOLATILE) != 0) a.frame_volatile(slot, vt.size ? vt.size : 8);
                     }
                     uint8_t l_kk = 0;
                     int32_t l_ksym = -1;
@@ -9985,7 +10000,7 @@ struct FuncCompilerT {
     // ---- Statement Codegen ----
     __device__ __noinline__ void gen_stmt(int depth) {
         stmt_terminated = false;
-        if (se_depth == 0u) fx_plain = fx_plain_fn;   // F: a new statement (not one inside an expression)
+        if (se_depth == 0u) { fx_plain = fx_plain_fn; a.f_nonvol(fx_plain); }   // F: a new statement (not one inside an expression)
         if (depth > 128 || cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
 
@@ -10692,6 +10707,7 @@ struct FuncCompilerT {
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
         fx_depth = 0; fx_noret_at = 0u; a.f_depth(0);   // F
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok;
+        a.f_nonvol(fx_plain);
         fx_enter_toks(cur.ts, cur.pos, cur.end);
         sret_rbp_off = rsa_rbp_off = 0;
         va_gp_start = va_fp_start = 0;
@@ -10994,6 +11010,7 @@ struct FuncCompilerT {
         branch_depth          = pd.snap_branch_depth;
         fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; a.f_depth(fx_depth);   // F
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok && pd.snap_fx_plain != 0u;
+        a.f_nonvol(fx_plain);
         fx_enter_toks(cur.ts, cur.pos, cur.end);
         stmt_terminated       = false;
         has_any_const_local   = (pd.has_const_local != 0u);

@@ -105,7 +105,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
 | 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
 
-`GPUCC_OPT2B` (default `0x05DFFFFF`: all of them but bits 21, 25 and 27; bit 15 is free; `-0x40` = the default without bit 6, `+0x40` = the default with it):
+`GPUCC_OPT2B` (default `0x05DFFFFF`: all of them but bits 21, 25 and 27; `-0x40` = the default without bit 6, `+0x40` = the default with it):
 
 | Bit | Value | Pass |
 |---|---|---|
@@ -124,6 +124,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 12 | `0x1000` | combiner: address arithmetic that only one memory operand (or `lea`) reads goes into that operand (`add`, `lea`, `shl` of the index, copies) |
 | 13 | `0x2000` | combiner: branch-free conditions beyond the one-op arms of pass 9: `if (c) r = <up to three pure ops>` computes on a scratch register and ends in one cmov; the second half of `if (a && b) r = x` runs unconditionally (arms of at most `cmov_max_ops` ops, a field of the target table, four by default) |
 | 14 | `0x4000` | combiner: extensions: one whose result is only stored narrower goes; a sign extension of a value that is sign-extended already goes; an extension of a freshly loaded byte / word / dword becomes the load; an extension of an extension reads the original |
+| 15 | `0x8000` | the frame-slot stage splits live ranges: a field of a local struct or an element of a small array sits in a register except where memory is needed (an element read by a variable index, an access through a pointer, a call that gets the address); slots that hold a frame address are resolved along the flow; unreachable code goes. Needs bit 16; functions of 6000 IR ops or more are left out |
 | 16 | `0x10000` | the passes read the front-end facts (see [facts.md](facts.md)); off = as if no fact were known |
 | 17 | `0x20000` | remembered memory: a second load of a location through a pointer, or a load after a store, takes the value from a register |
 | 18 | `0x40000` | … a value no register holds any more is parked in a free one |
@@ -137,4 +138,4 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 26 | `0x4000000` | frame-slot priorities: an access on a path the source marks cold counts nothing |
 | 27 | `0x8000000` | remembered memory only for code inside loops (by the facts). **Off by default**: the stage looks at all code |
 
-Bits 7-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`, [combiner.md](combiner.md)), which runs once behind the loop stage. A script that switches one pass off should say `GPUCC_OPT2B=-<bit>`: it stays right when passes are added. Bits 16 to 23 and 25 to 27 belong to [facts.md](facts.md). Bit 15 is free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.
+Bits 7-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`, [combiner.md](combiner.md)), which runs once behind the loop stage. A script that switches one pass off should say `GPUCC_OPT2B=-<bit>`: it stays right when passes are added. Bits 16 to 23 and 25 to 27 belong to [facts.md](facts.md). Bit 15 belongs to the frame-slot stage; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.
