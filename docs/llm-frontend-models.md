@@ -57,6 +57,27 @@ attempt's error message, it found the fast version (2.57 s to 0.13 s). So the up
 time each accepted rewrite, drop those that do not help, and tell the model the measured result
 when it asks again. It does not do that yet.
 
+### After changing the goal (2026-12-31, compiler 2e9335b)
+
+The prompt used to ask for "at least one more innermost loop"; the model's reasoning on covariance
+says it therefore took the easiest one. It now asks for a faster function and marks the deepest
+loops. Kernel seconds, both wordings on the same compiler, one answer each:
+
+| program | no rewrite | old wording | new wording | Claude |
+|---|---:|---:|---:|---:|
+| covariance | 2.56 | 0.123 | 0.130 | 0.125 |
+| ludcmp | 1.84 | 0.347 | 0.379 | 0.339 |
+| gramschmidt | 2.45 | 0.178 | 0.180 | 0.182 |
+| lu | 3.54 | none | 0.360 | 0.391 |
+| correlation | 0.134 | 0.124 | 0.127 | 0.129 |
+| floyd-warshall | 0.115 | 0.088 | 0.085 | 0.008 |
+
+So most of the gain over the table above comes from the compiler, not the wording: it now vectorises
+the easy loops itself, which leaves the model only the loop that matters. The wording does help on
+`lu`: asked four times each, the old one gave a rewrite once, the new one every time (one of them
+verified). It costs time: 26 to 99 s per answer. Both miss the split at `j == k` that makes
+floyd-warshall fast.
+
 ## Hot-spot predictions
 
 Share of the measured work that lies in what the model called hot or warm (functions / loops):

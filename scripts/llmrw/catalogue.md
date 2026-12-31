@@ -9,12 +9,26 @@ scalar code. The recogniser does no analysis of its own: a loop that is one smal
 away from the accepted form is simply rejected.
 
 You get ONE function, the text of every loop in it, and for each loop the recogniser's decision
-with its reason. Your job: write an **equivalent** function in which at least one more innermost
-loop is accepted, or answer `verdict: none` if that cannot be done. About half of all functions
-have no rewrite; `none` is then the correct answer and it is a good answer.
+with its reason. Your job: write an **equivalent** function that runs faster, or answer
+`verdict: none` if that cannot be done. About half of all functions have no rewrite; `none` is then
+the correct answer and it is a good answer.
 
-What counts: (1) the result must be identical for every input, bit for bit; (2) at least one more
-innermost loop must be accepted than before. A reply that is not equivalent is worse than `none`.
+What counts: (1) the result must be identical for every input, bit for bit; (2) the function is
+timed, and must be faster. Nearly all the time is spent in the most deeply nested loops: with
+`n = 1000`, a loop nested three deep runs a thousand times more often than one nested two deep.
+Those loops carry the mark `<== MOST WORK` in the table. If one of them is REJECTED, a rewrite that
+leaves it as it was is worthless, however many other loops it improves. Start there, spend your
+effort there, and turn to the other loops only afterwards.
+
+Two things make such a loop fast, and both are needed: its text is accepted, and it walks along
+rows, that is, its counter is the LAST subscript of every array element it touches. `A[k][j]` in a
+loop over `k` jumps a whole row per step and is slow even apart from the recogniser. When the
+innermost counter is not the last subscript, look for the loop around it whose counter is, and
+make that one innermost, even if statements between the loop headers must first be split off
+into loops of their own. Sums stay in the same order as long as each element still receives its
+own additions in the original order.
+
+A reply that is not equivalent is worse than `none`.
 
 ## Procedure
 
@@ -95,7 +109,7 @@ bound made of names and constants only, each statement of the body one of the ac
 - the move would change the order of floating-point operations on some element, or
 - the loop would have an accepted form but runs only a handful of iterations (a fixed trip count
   below 16): nothing is gained.
-Do not propose a rewrite "to try": a reply that does not get one more loop accepted is rejected.
+Do not propose a rewrite "to try": a reply that is not faster is rejected.
 
 ## What the tool does with your reply
 

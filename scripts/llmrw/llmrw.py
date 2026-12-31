@@ -347,10 +347,12 @@ def plain_function(u, name):
 
 def loop_table(f):
     out = []
+    deep = max((l["depth"] for l in f["loops"] if l["innermost"]), default=0)
     for l in f["loops"]:
         tag = {"vec": "ACCEPTED (vectoriser)", "vec-reassoc": "ACCEPTED only with -fvectorize-fp-reassoc", "offload": "ACCEPTED (GPU offload)",
                "rejected": "REJECTED"}[l["status"]]
-        out.append("  %-7s %s%s %s %s -- %s: %s" % (l["key"], "  " * l["depth"], l["kind"], l["header"], "" if l["innermost"] else "(outer)", tag, l["why"]))
+        out.append("  %-7s %s%s %s %s -- %s: %s" % (l["key"], "  " * l["depth"], l["kind"], l["header"], "" if l["innermost"] else "(outer)", tag, l["why"])
+                   + ("   <== MOST WORK" if l["innermost"] and l["depth"] == deep else ""))
     return "\n".join(out)
 
 
