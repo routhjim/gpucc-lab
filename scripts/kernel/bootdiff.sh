@@ -6,12 +6,13 @@
 # Two messages depend on when the kernel runs, not on how it was compiled, and are left out: the
 # "used greatest stack depth" line, which the kernel prints from another context in the middle of whatever
 # the init is printing (it is cut out together with its line end, so the init's line is whole again), and
-# "<device>: hash matches" of the PM trace code, which compares a hash of each device name with a number
-# made from the RTC time ("Magic number") and so fires for about one boot in a hundred per device.
+# the "hash matches" lines of the PM trace code ("<device>: hash matches", "hash matches <file>:<line>"),
+# which compares hashes of device names and of source positions with a number made from the RTC time
+# ("Magic number") and so fires in some boots of any kernel, the gcc-built reference included.
 # usage: bootdiff.sh <reference boot.log> <test boot.log>
 norm() {
   tr -d '\r' < "$1" | perl -0pe 's/\[ *[0-9.]+\] [^\n]{0,40}\(\d+\) used greatest stack depth: \d+ bytes left\n//g' |
-    grep -av 'Linux version\|^SeaBIOS\|^Booting from\|iPXE\|^$\|: hash matches$' |
+    grep -av 'Linux version\|^SeaBIOS\|^Booting from\|iPXE\|^$\|hash matches' |
     sed 's/^\[ *[0-9.]*\] //; s/RTC time: [0-9:]*/RTC time:/; s/percpu: Embedded [0-9]* pages/percpu: Embedded N pages/; s/0x[0-9a-fA-F]*//g; s/[0-9][0-9.]* *\(ns\|MHz\|BogoMIPS\|K\|kB\|MB\)\b//g; s/[0-9]\{3,\}//g' | sort
 }
 diff <(norm "$1") <(norm "$2")
