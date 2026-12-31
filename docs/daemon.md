@@ -55,6 +55,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | `GPUCC_MAX_PCHS=<N>` | Cap the number of Multi-PCH anchors (`0–32`) |
 | `GPUCC_NO_INPROC_ASM=1` | Force external GNU `as` instead of in-process Mini-GAS |
 | `GPUCC_NO_PRELOAD=1` | Do not load the device code from the start-up threads (cold runs only; the load then happens inside the PP and Decl stages) |
+| `GPUCC_TARGET=<preset>[,field=value,...]` | The processor to compile for (default `znver4`; `generic` for baseline x86-64) and single fields of its description: see [target.md](target.md). The client sends this and the single-field variables (`GPUCC_FUNC_ALIGN`, `GPUCC_LOOP_ALIGN`, `GPUCC_INLINE_*`, `GPUCC_PGO_*`, ...) with every request; `--target` / `-march` travel with the arguments |
 | `GPUCC_INLINE_SMALL=0`, `GPUCC_INLINE_MAX_TOKS`, `GPUCC_INLINE_BUDGET`, ... | Inlining of plain static helpers: see [inlining.md](inlining.md) |
 | `GPUCC_PGO=<mask>`, `GPUCC_PGO_*`, `GPUCC_PROFILE_FILE`, `GPUCC_PROF_RT` | `-fprofile` / `-fprofile-use`: see [profile.md](profile.md) |
 | `GPUCC_OPT2=<mask>`, `GPUCC_OPT2B=<mask>` | Passes of the dataflow optimizer, one bit each (decimal or `0x…`; default all, `GPUCC_OPT2=0` turns the optimizer off): see the table below. For bisecting a miscompile |

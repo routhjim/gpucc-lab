@@ -103,33 +103,59 @@ enum CompileFlags : uint32_t {
     CF_INL_BUDGET_SHIFT = 24,   // 8 bits: callee tokens one function may absorb, in units of 256 tokens
 };
 
-// A switch gets a jump table when it has at least 5 cases whose values span at most 4 * cases + 8
-// (and at most 1024) table entries; the entries are IR ops, so the bound also limits the IR's growth.
-__host__ __device__ __forceinline__ bool sw_jtab_dense(uint32_t num_cases, uint64_t range) {
-    return num_cases >= 5u && range <= 1024ull && range <= 4ull * num_cases + 8ull;
+// ---- Target configuration for device code ----
+// The fields of the target table (src/target_desc.hpp) that GPU stages decide by, as one small
+// struct: a member of every TuEnv (uploaded with it) and a by-value argument of the kernels that
+// see no TuEnv. The host fills it per compile with target_cfg(); nothing on the device reads the
+// environment. Placement (docs/autotune.md):
+//   func_align   16|32|64: alignment of every function start and of .text
+//   func_pad     every function starts this many bytes after an aligned address (measurement only)
+//   loop_align   16|32|64: loop heads (targets of backward jumps) are padded with NOPs to this
+//                alignment, counted from the aligned address before the function; 1 = "fit" only;
+//                0 = none
+//   loop_align_max_pad  a loop head that needs more padding than this is left where it is, except
+//                that a loop of at most one cache line which would lie across a line boundary is
+//                still moved ("fit"; needs func_align >= 64)
+//   loop_align_max_ops  padding depends on the byte position, so a function with aligned loops is
+//                lowered by one lane instead of 32: larger functions are not worth that, they are
+//                lowered in parallel as without loop alignment
+enum TgtIsa : uint32_t {
+    TGT_BMI1 = 1u << 0, TGT_BMI2 = 1u << 1, TGT_LZCNT = 1u << 2, TGT_POPCNT = 1u << 3,
+    TGT_MOVBE = 1u << 4, TGT_AVX2 = 1u << 5, TGT_FMA = 1u << 6, TGT_AVX512 = 1u << 7,
+    // not an instruction set: the core forwards a store to a plain `mov reg, [rbp/rsp + disp]` load of the
+    // same slot at rename (field mem_renaming), so such a load is better left as a mov than folded into
+    // an instruction with a memory operand
+    TGT_MEM_RENAME = 1u << 16,
+};
+struct TargetCfg {
+    uint32_t isa;                 // TgtIsa bits: instruction sets the generated code may use (none in kernel builds), core properties
+    uint8_t  func_align;
+    uint8_t  func_pad;
+    uint8_t  loop_align;
+    uint8_t  loop_align_max_pad;
+    uint16_t memcpy_inline_max;   // largest constant-size memcpy / memset expanded in line, bytes
+    uint16_t jtab_max_entries;    // a switch gets a jump table when it has at least jtab_min_cases
+    uint8_t  jtab_min_cases;      //   cases whose values span at most jtab_density * cases + 8 and at
+    uint8_t  jtab_density;        //   most jtab_max_entries table entries
+    uint8_t  cmov_max_ops;        // if-conversion: 0 = none, 1 = one-op arms
+    uint8_t  pad0;
+    uint32_t loop_align_max_ops;  // functions of more IR ops than this get no loop alignment (0 = no limit)
+};
+// The values every field had before the table existed (also what a zero-filled TuEnv must not be used with).
+__host__ __device__ __forceinline__ TargetCfg target_cfg_baseline() {
+    TargetCfg c{}; c.func_align = 16; c.memcpy_inline_max = 64; c.jtab_max_entries = 1024;
+    c.jtab_min_cases = 5; c.jtab_density = 4; c.cmov_max_ops = 1;
+    return c;
 }
-
-// Code placement knobs for measurement-driven tuning (scripts/autotune, docs/autotune.md). All are off
-// by default and then change nothing. Packed into one word: bits 0-7 pad, 8-15 function alignment
-// (0 = the built-in 16), 16-23 loop alignment (0 = none).
-//   GPUCC_FUNC_ALIGN=16|32|64  alignment of every function start and of .text
-//   GPUCC_FUNC_PAD=<0..255>    every function starts this many bytes after an aligned address
-//   GPUCC_LOOP_ALIGN=16|32|64  loop heads (targets of backward jumps) are padded with NOPs to this
-//                              alignment, counted from the aligned address before the function
-//   GPUCC_LOOP_ALIGN=1         "fit": only a loop of at most 64 bytes that would lie across a 64-byte
-//                              boundary is moved to the boundary (use with GPUCC_FUNC_ALIGN=64)
-inline __host__ uint32_t gpucc_place_knobs() {
-    static const uint32_t v = []() -> uint32_t {
-        auto num = [](const char* n) -> uint32_t { const char* e = getenv(n); return e ? (uint32_t)atoi(e) : 0u; };
-        uint32_t fa = num("GPUCC_FUNC_ALIGN"), la = num("GPUCC_LOOP_ALIGN"), pad = num("GPUCC_FUNC_PAD");
-        if (fa != 32u && fa != 64u) fa = 0u;
-        if (la != 1u && la != 16u && la != 32u && la != 64u) la = 0u;
-        if (pad > 255u) pad = 255u;
-        return pad | (fa << 8) | (la << 16);
-    }();
-    return v;
+__host__ __device__ __forceinline__ uint32_t place_func_mask(const TargetCfg& t) {
+    return (t.func_align == 32u || t.func_align == 64u) ? (uint32_t)t.func_align - 1u : 15u;
 }
-inline __host__ __device__ uint32_t place_func_mask(uint32_t place) { uint32_t fa = (place >> 8) & 255u; return fa ? fa - 1u : 15u; }
+// The entries are IR ops, so the bound on them also limits the IR's growth (at most 1024).
+__host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint32_t num_cases, uint64_t range) {
+    const uint64_t cap = t.jtab_max_entries < 1024u ? t.jtab_max_entries : 1024u;
+    return t.jtab_min_cases != 0u && num_cases >= t.jtab_min_cases && range <= cap &&
+           range <= (uint64_t)t.jtab_density * num_cases + 8ull;
+}
 
 // Inlining limits (class 5). A callee body of at most INL5_SMALL_TOKS tokens is "small".
 static constexpr uint32_t INL5_SMALL_TOKS    = 96u;

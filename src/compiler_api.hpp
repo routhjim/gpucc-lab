@@ -175,7 +175,7 @@ void gpu_frontend_set_offload(int mode);
 // the preprocessed text into a guarded AVX2 loop plus the original, bit 1 = report each loop on
 // stderr, bit 2 = floating-point reductions and FMA contraction allowed, bit 3 = constant-size
 // memcpy / memmove calls of 16..64 bytes become 16-byte moves, bits 4..6 = vectors per
-// loop pass (1, 2 or 4; 0 = the rewriter chooses).
+// loop pass (1, 2 or 4; 0 = the rewriter chooses), bit 7 = the target has no FMA.
 // Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_vectorize(int mode);
 

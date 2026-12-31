@@ -9,6 +9,7 @@
 // ============================================================
 #include "gpu_x86_enc.cuh"
 #include "gpu_types.cuh"
+#include "target_desc.hpp"
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -130,8 +131,7 @@ inline uint32_t prof_env_num(const char* name, uint32_t def) {
 }
 
 // Fills TuEnv::prof of the wave's environments (host copies, before they are uploaded).
-// Thresholds come from the environment for now; the target-description field each should become is
-// named in docs/profile.md.
+// Thresholds are fields of the target table (src/target_desc.hpp; docs/profile.md names them).
 inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
     ProfHost& h = prof_host();
     if (!h.instrument && h.use_file.empty()) return;
@@ -146,16 +146,17 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         p.mode = (h.instrument ? 1u : 0u) | (use ? 2u : 0u);
         start[t] = (uint32_t)all.size();
         if (!use) continue;
+        const TargetDesc& T = gpucc_target();   // GPUCC_PGO_* variables override these fields (target_apply_env)
         p.use            = prof_env_num("GPUCC_PGO", PROF_USE_INLINE | PROF_USE_ALIGN | PROF_USE_BRANCH);
-        p.inl_hot_toks   = (uint16_t)std::min(prof_env_num("GPUCC_PGO_INLINE_TOKS", 384u), 8160u);
-        p.inl_hot_budget = (uint16_t)std::min((prof_env_num("GPUCC_PGO_INLINE_BUDGET", 8192u) + 255u) / 256u, 255u);
-        uint32_t la = prof_env_num("GPUCC_PGO_LOOP_ALIGN", 16u);
+        p.inl_hot_toks   = (uint16_t)std::min(T.inline_hot_max_toks, 8160u);
+        p.inl_hot_budget = (uint16_t)std::min((T.inline_hot_budget + 255u) / 256u, 255u);
+        const uint32_t la = T.hot_loop_align;
         p.loop_align     = (uint8_t)((la == 16u || la == 32u || la == 64u) ? la : 0u);
-        p.align_min_trip = (uint8_t)std::min(prof_env_num("GPUCC_PGO_ALIGN_MIN_TRIP", 4u), 255u);
-        p.inl_cold_toks  = (uint8_t)std::min(prof_env_num("GPUCC_PGO_COLD_TOKS", 24u), 255u);
-        p.inl_max_work   = (uint16_t)std::min(prof_env_num("GPUCC_PGO_INLINE_WORK", 64u), 65535u);
-        p.inl_heavy      = (uint16_t)std::min(prof_env_num("GPUCC_PGO_HEAVY", 1024u), 65535u);
-        p.bias_keep      = (uint8_t)std::min(std::max(prof_env_num("GPUCC_PGO_BIAS", 95u), 51u), 100u);
+        p.align_min_trip = (uint8_t)std::min(T.loop_align_min_trip, 255u);
+        p.inl_cold_toks  = (uint8_t)std::min(T.inline_cold_max_toks, 255u);
+        p.inl_max_work   = (uint16_t)std::min(T.inline_short_call, 65535u);
+        p.inl_heavy      = (uint16_t)std::min(T.inline_heavy_call, 65535u);
+        p.bias_keep      = (uint8_t)std::min(std::max(T.branch_bias_keep, 51u), 100u);
         // A prediction is believed only when it is confident enough: "this is hot" from 0.3 on (the cost of
         // being wrong is code size), "this is cold" from 0.9 on (the cost of being wrong is speed).
         const double cold_conf = getenv("GPUCC_PGO_COLD_CONF") ? atof(getenv("GPUCC_PGO_COLD_CONF")) : 0.9;

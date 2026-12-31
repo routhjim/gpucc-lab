@@ -2727,7 +2727,7 @@ struct FuncCompilerT {
         if (rp == 0u || nargs != 3) return false;
         for (int i = 0; i < 3; i++) if (arg_s[i] >= arg_e[i]) return false;
         int64_t n = 0;
-        if (!is_range_const_bool(arg_s[2], arg_e[2], n) || n < 1 || n > 64) return false;
+        if (!is_range_const_bool(arg_s[2], arg_e[2], n) || n < 1 || n > (int64_t)env->tgt.memcpy_inline_max) return false;
         int64_t fill = 0;
         if (which == 2 && !is_range_const_bool(arg_s[1], arg_e[1], fill)) return false;
         if (which == 1 && !(n == 1 || n == 2 || n == 4 || n == 8 || n == 16)) return false;
@@ -4175,18 +4175,36 @@ struct FuncCompilerT {
         }
         if (k == TK_BUILTIN_CLZ || k == TK_BUILTIN_CLZLL) {
             cur.pos++; cur.match(TK_LPAREN); gen_assign(depth + 1); cur.match(TK_RPAREN);
-            if (k == TK_BUILTIN_CLZ) { a.bsr32(RAX, RAX); a.xor_ri64(RAX, 31); }
-            else { a.bsr64(RAX, RAX); a.xor_ri64(RAX, 63); }
+            if (k == TK_BUILTIN_CLZ) { a.bsr32_nz(RAX, RAX); a.xor_ri64(RAX, 31); }   // lzcnt on a target that has it (ir_target_select)
+            else { a.bsr64_nz(RAX, RAX); a.xor_ri64(RAX, 63); }
             return {TID_I32, false, 0, 0};
         }
         if (k == TK_BUILTIN_CTZ || k == TK_BUILTIN_CTZLL) {
             cur.pos++; cur.match(TK_LPAREN); gen_assign(depth + 1); cur.match(TK_RPAREN);
-            if (k == TK_BUILTIN_CTZ) a.bsf32(RAX, RAX); else a.bsf64(RAX, RAX);
+            if (k == TK_BUILTIN_CTZ) a.bsf32_nz(RAX, RAX); else a.bsf64_nz(RAX, RAX);   // tzcnt on a target that has it
             return {TID_I32, false, 0, 0};
         }
         if (k == TK_BUILTIN_POPCOUNT || k == TK_BUILTIN_POPCOUNTLL) {
             cur.pos++; cur.match(TK_LPAREN); gen_assign(depth + 1); cur.match(TK_RPAREN);
-            if (k == TK_BUILTIN_POPCOUNT) a.popcnt32(RAX, RAX); else a.popcnt64(RAX, RAX);
+            if (env->tgt.isa & TGT_POPCNT) {
+                if (k == TK_BUILTIN_POPCOUNT) a.popcnt32(RAX, RAX); else a.popcnt64(RAX, RAX);
+            } else {
+                // No POPCNT instruction on this target (baseline x86-64, kernel builds): count in parallel
+                // within the word. x -= (x >> 1) & 0x55..; x = (x & 0x33..) + ((x >> 2) & 0x33..);
+                // x = (x + (x >> 4)) & 0x0F..; x = (x * 0x01..) >> 56.
+                if (k == TK_BUILTIN_POPCOUNT) a.mov_rr32(RAX, RAX);
+                a.push(RDX);
+                a.mov_rr64(RCX, RAX); a.shr_i64(RCX, 1); a.mov_ri64(RDX, 0x5555555555555555ull); a.and_rr64(RCX, RDX);
+                a.sub_rr64(RAX, RCX);
+                a.mov_ri64(RDX, 0x3333333333333333ull);
+                a.mov_rr64(RCX, RAX); a.shr_i64(RCX, 2); a.and_rr64(RCX, RDX); a.and_rr64(RAX, RDX);
+                a.add_rr64(RAX, RCX);
+                a.mov_rr64(RCX, RAX); a.shr_i64(RCX, 4); a.add_rr64(RAX, RCX);
+                a.mov_ri64(RDX, 0x0F0F0F0F0F0F0F0Full); a.and_rr64(RAX, RDX);
+                a.mov_ri64(RDX, 0x0101010101010101ull); a.imul_rr64(RAX, RDX);
+                a.shr_i64(RAX, 56);
+                a.pop(RDX);
+            }
             return {TID_I32, false, 0, 0};
         }
         if (k == TK_BUILTIN_INF) {
@@ -8981,7 +8999,7 @@ struct FuncCompilerT {
 #ifdef GPUCC_ARCH_D_ONLY
             if (sw_sorted && !(env->compile_flags & CF_KERNEL_MODEL)) {
                 sw_range = (uint64_t)(sw_cs[sw_nc - 1u].val - sw_cs[0].val) + 1ull;
-                sw_table = sw_jtab_dense(sw_nc, sw_range) && (sf.default_pos >= 0 || num_breaks < FC_MAX_BREAKS);
+                sw_table = sw_jtab_dense(env->tgt, sw_nc, sw_range) && (sf.default_pos >= 0 || num_breaks < FC_MAX_BREAKS);
             }
             if (sw_table) {
                 const int64_t mn = sw_cs[0].val;

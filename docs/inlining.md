@@ -44,6 +44,10 @@ measured again once more locals get registers.
 
 ## Knobs (environment)
 
+The four limits (`MAX_TOKS`, `COLD_TOKS`, `BUDGET`, `GROWTH`) are fields of the target table
+(`inline_max_toks`, `inline_cold_toks`, `inline_budget`, `inline_growth`: [target.md](target.md));
+the variables override the fields.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `GPUCC_INLINE_SMALL=0` | on | no class 5 inlining (also turns off the small `memcpy` expansion and the binary-search switch) |

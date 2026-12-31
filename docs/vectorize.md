@@ -120,17 +120,18 @@ declarations; and the vector loop's control code is only as good as gpucc's scal
 
 ### Target description
 
-The switches stand in for fields of the target table (`src/target_desc.hpp` on branch
-`target-desc`, not merged here). When that table arrives:
+The vectoriser reads the target table ([target.md](target.md)):
 
-| now | target table |
-|---|---|
-| `GPUCC_VECTOR_ISA=avx2` (anything else: off) | `avx2` (0: off; an SSE2 body is not implemented) |
-| FMA under `-fvectorize-fp-reassoc` (`Options::fma`) | `fma` |
-| 32-byte vectors | `vector_bits` (256 on znver4, which runs 512-bit operations as two halves) |
-| YMM0..15 | `vec_regs` |
-| (none yet) | `avx512`: masked remainders, see "Next steps" |
-| guard threshold: 2 vectors; unroll 2 or 4 | candidates for new fields |
+| switch | target table | state |
+|---|---|---|
+| `GPUCC_VECTOR_ISA=avx2` (anything else: off) | `avx2` (0: off; an SSE2 body is not implemented) | read; the variable overrides the field |
+| 32-byte vectors | `vector_bits` (256 on znver4, which runs 512-bit operations as two halves) | read: below 256 the vectoriser is off |
+| FMA under `-fvectorize-fp-reassoc` (`Options::fma`) | `fma` | read |
+| YMM0..15 | `vec_regs` | not read |
+| (none yet) | `avx512`: masked remainders, see "Next steps" | not read |
+| guard threshold: 2 vectors; unroll 2 or 4 | candidates for new fields | not fields |
+
+So `--target=generic` (no `avx2`) never vectorises, whatever `-fvectorize` says.
 
 `-mno-sse` and kernel mode override the table, as now.
 

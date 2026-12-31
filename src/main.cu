@@ -7,6 +7,7 @@
 #else
 struct GpuccRtStart {};
 #endif
+#include "target_desc.hpp"
 
 // Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
 #ifdef GPUCC_WARP_DBG
@@ -68,12 +69,9 @@ static std::string resolve_builtin_inc() {
     return "include";
 }
 
-// An inlining limit from the environment, packed into its 8-bit compile_flags field (0 = keep the default).
-static inline uint32_t inl_tune_bits(const char* name, uint32_t unit, uint32_t shift) {
-    const char* e = getenv(name);
-    if (!e) return 0u;
-    long v = atol(e);
-    uint32_t q = (v <= 0) ? 1u : (uint32_t)((v + unit - 1) / unit);
+// An inlining limit of the target table, packed into its 8-bit compile_flags field.
+static inline uint32_t inl_tune_bits(uint32_t v, uint32_t unit, uint32_t shift) {
+    uint32_t q = (v == 0u) ? 1u : (v + unit - 1u) / unit;
     return ((q > 255u) ? 255u : q) << shift;
 }
 
@@ -97,7 +95,8 @@ struct CliOpts {
     bool offload_report = false;   // -fgpu-offload-report
     // Loop vectoriser (docs/vectorize.md): simple array loops get an AVX2 version behind a run-time
     // guard. A host-side source rewrite like -fgpu-offload. -fvectorize / GPUCC_VECTORIZE=1 turn it on;
-    // it is never applied with -mno-sse or -mcmodel=kernel, or when GPUCC_VECTOR_ISA is not avx2.
+    // it is never applied with -mno-sse or -mcmodel=kernel, or when the target has no AVX2
+    // (field avx2; GPUCC_VECTOR_ISA=<anything but avx2> clears it).
     // VECTORIZE_DEFAULT is the one line to flip to make it the default for hosted builds.
     static constexpr bool VECTORIZE_DEFAULT = false;
     bool vectorize = getenv("GPUCC_VECTORIZE") ? getenv("GPUCC_VECTORIZE")[0] == '1' : VECTORIZE_DEFAULT;
@@ -106,7 +105,6 @@ struct CliOpts {
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
-    bool vector_isa_avx2 = !getenv("GPUCC_VECTOR_ISA") || std::string(getenv("GPUCC_VECTOR_ISA")) == "avx2";
     bool profile = false;
     bool compile_only = false;
     bool nostdinc = false;
@@ -114,16 +112,19 @@ struct CliOpts {
     bool show_help = false;
     bool prof_instrument = false;   // -fprofile: plant counters (docs/profile.md)
     std::string prof_use;           // -fprofile-use=<file>
+    // CPU the output is tuned for (src/target_desc.hpp). This lab build defaults to znver4: output may
+    // use Zen 4 instruction sets. --target=generic, -march=x86-64 or GPUCC_TARGET=generic for portable output.
+    // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
+    TargetDesc target = target_preset_znver4();
+    bool print_target = false;
+    std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
-    // GPUCC_INLINE_MAX_TOKS (largest callee body, tokens), GPUCC_INLINE_COLD_TOKS (largest body inlined outside
-    // loops), GPUCC_INLINE_BUDGET (callee tokens one function may absorb) override the built-in limits;
+    // The limits are fields of the target table (inline_max_toks, inline_cold_toks, inline_budget,
+    // inline_growth); GPUCC_INLINE_MAX_TOKS / _COLD_TOKS / _BUDGET / _GROWTH override them.
     // GPUCC_INLINE_LOOPS=1 also inlines larger bodies that contain loops.
     uint32_t compile_flags = ((getenv("GPUCC_INLINE_SMALL") && getenv("GPUCC_INLINE_SMALL")[0] == '0') ? (uint32_t)CF_NONE : (uint32_t)CF_INLINE_SMALL)
-        | ((getenv("GPUCC_INLINE_LOOPS") && getenv("GPUCC_INLINE_LOOPS")[0] == '1') ? (uint32_t)CF_INLINE_LOOPS : 0u)
-        | (inl_tune_bits("GPUCC_INLINE_GROWTH", 1u, 0u) > 7u ? 7u << CF_INL_GROWTH_SHIFT : inl_tune_bits("GPUCC_INLINE_GROWTH", 1u, CF_INL_GROWTH_SHIFT))
-        | inl_tune_bits("GPUCC_INLINE_COLD_TOKS", 8u, CF_INL_COLD_SHIFT)
-        | inl_tune_bits("GPUCC_INLINE_MAX_TOKS", 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits("GPUCC_INLINE_BUDGET", 256u, CF_INL_BUDGET_SHIFT);
+        | ((getenv("GPUCC_INLINE_LOOPS") && getenv("GPUCC_INLINE_LOOPS")[0] == '1') ? (uint32_t)CF_INLINE_LOOPS : 0u);
 };
 
 static inline std::string fast_stem(const std::string& p) {
@@ -225,6 +226,26 @@ static std::string resolve_prof_rt() {
     return "src/rt/gpucc_prof_rt.c";
 }
 
+// Target table of one compile (src/target_desc.hpp). Order: preset default, GPUCC_TARGET, then the
+// options in command-line order (parse_cli_opts), then the single-field environment overrides.
+static bool cli_target_begin(CliOpts& opt) {
+    if (const char* te = getenv("GPUCC_TARGET")) {
+        if (!target_parse(opt.target, te, opt.target_err)) { fprintf(stderr, "gpucc: GPUCC_TARGET: %s\n", opt.target_err.c_str()); return false; }
+    }
+    return true;
+}
+// After the options: makes the table the one every stage reads, and derives what travels packed.
+static void cli_target_finish(CliOpts& opt) {
+    TargetDesc& t = opt.target;
+    target_apply_env(t);
+    opt.compile_flags &= ~((7u << CF_INL_GROWTH_SHIFT) | (255u << CF_INL_COLD_SHIFT) | (255u << CF_INL_MAXTOK_SHIFT) | (255u << CF_INL_BUDGET_SHIFT));
+    opt.compile_flags |= ((t.inline_growth < 1u ? 1u : t.inline_growth > 7u ? 7u : t.inline_growth) << CF_INL_GROWTH_SHIFT)
+        | inl_tune_bits(t.inline_cold_toks, 8u, CF_INL_COLD_SHIFT)
+        | inl_tune_bits(t.inline_max_toks, 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits(t.inline_budget, 256u, CF_INL_BUDGET_SHIFT);
+    gpucc_target() = t;
+    gpucc_target_cfg_ref() = target_cfg(t, !(opt.compile_flags & CF_KERNEL_MODEL));
+}
+
 static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -232,6 +253,27 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         if (a == "--print-prof-rt") { printf("%s\n", resolve_prof_rt().c_str()); exit(0); }
         if (a == "-fprofile") { opt.prof_instrument = true; continue; }
         if (a.rfind("-fprofile-use=", 0) == 0) { opt.prof_use = a.substr(14); continue; }
+        if (a == "--print-target") { opt.print_target = true; continue; }
+        if (a.rfind("--target=", 0) == 0) {   // our own syntax, strict: preset and/or field=value list
+            if (!target_parse(opt.target, a.substr(9), opt.target_err)) return false;
+            continue;
+        }
+        if (a.rfind("-march=", 0) == 0 || a.rfind("-mtune=", 0) == 0) {
+            // gcc spellings. -march=znver4|native: instruction sets and tuning. -mtune=: tuning only,
+            // the instruction sets stay as they were. CPU names we have no table for are ignored.
+            const std::string cpu = a.substr(7);
+            if (cpu == "znver4" || cpu == "native" || cpu == "x86-64" || cpu == "generic") {
+                const TargetDesc old = opt.target; std::string e;
+                target_parse(opt.target, cpu, e);
+                if (a[2] == 't') {
+#define X(n) opt.target.n = old.n;
+                    X(bmi1) X(bmi2) X(lzcnt) X(popcnt) X(movbe) X(adx) X(avx2) X(fma) X(avx512) X(sha) X(vaes) X(gfni)
+                    X(vec_regs) X(mask_regs) X(vector_bits)
+#undef X
+                }
+            }
+            continue;
+        }
         if (a == "--client" || a == "--daemon" || a == "--daemon-stop") continue;
         if (a == "--daemon-sock" && i + 1 < argc) { i++; continue; }
         if (a == "-c") { opt.compile_only = true; }
@@ -633,6 +675,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.reserve(1024);
         env_key.append(cwd); env_key.push_back('\0');
         env_key.append(std::to_string(opt.compile_flags)); env_key.push_back('\0');
+        env_key.append(std::to_string(target_hash(opt.target))); env_key.push_back('\0');
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
         env_key.push_back('\0');
@@ -992,9 +1035,10 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         }
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
-        gpu_frontend_set_vectorize((opt.vectorize && opt.vector_isa_avx2 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
+        gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
-                                          ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0)) : 0);
+                                          ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
+                                          (opt.target.fma ? 0 : 128)) : 0);
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
         gpucc_rt_first_pass_done();
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
@@ -1332,6 +1376,24 @@ static int connect_daemon_sock(const std::string& sock_path) {
     return fd;
 }
 
+// Environment variables that travel from the client to the daemon with every request (the server
+// clears them all first, so a request never sees another request's or the server's own values):
+// the ones the driver reads per compile, plus everything that changes the target table.
+static const std::vector<const char*>& daemon_env_keys() {
+    static const std::vector<const char*> keys = []() {
+        std::vector<const char*> k = {
+            "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
+            "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS",
+            "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
+            "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
+        };
+        size_t n = 0; const char* const* t = target_env_names(n);
+        k.insert(k.end(), t, t + n);
+        return k;
+    }();
+    return keys;
+}
+
 static int run_daemon_client(int argc, char** argv, const std::string& sock_path, bool stop_cmd) {
     int fd = connect_daemon_sock(sock_path);
     if (fd < 0 && !stop_cmd) {
@@ -1379,12 +1441,8 @@ static int run_daemon_client(int argc, char** argv, const std::string& sock_path
         std::string cwd = ::getcwd(cwdbuf, sizeof(cwdbuf)) ? cwdbuf : ".";
         write_str(req, cwd);
 
-        static const char* ENV_KEYS[] = {
-            "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
-            "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS"
-        };
         std::vector<std::pair<std::string, std::string>> envs;
-        for (const char* k : ENV_KEYS) {
+        for (const char* k : daemon_env_keys()) {
             if (const char* v = getenv(k)) envs.emplace_back(k, v);
         }
         write_u32(req, (uint32_t)envs.size());
@@ -1447,11 +1505,6 @@ static int run_daemon_server(const std::string& sock_path) {
     int mf_out = (int)::syscall(SYS_memfd_create, "gpucc_out", 0);
     int mf_err = (int)::syscall(SYS_memfd_create, "gpucc_err", 0);
 
-    static const char* ENV_KEYS[] = {
-        "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
-        "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS"
-    };
-
     while (true) {
         int cfd = ::accept(srv, nullptr, nullptr);
         if (cfd < 0) {
@@ -1486,7 +1539,7 @@ static int run_daemon_server(const std::string& sock_path) {
         if (!ok) { ::close(cfd); continue; }
 
         // Apply client env & cwd
-        for (const char* k : ENV_KEYS) ::unsetenv(k);
+        for (const char* k : daemon_env_keys()) ::unsetenv(k);
         for (const auto& kv : envs) ::setenv(kv.first.c_str(), kv.second.c_str(), 1);
         if (!cwd.empty()) { int cr = ::chdir(cwd.c_str()); (void)cr; }
 
@@ -1503,11 +1556,16 @@ static int run_daemon_server(const std::string& sock_path) {
         for (uint32_t i = 0; i < rargc; i++) cargv[i] = &args[i][0];
         CliOpts opt;
         int rc = 1;
-        if (!parse_cli_opts((int)rargc, cargv.data(), opt)) {
-            print_usage(opt.show_help ? stdout : stderr);
+        if (!cli_target_begin(opt)) {
+            rc = 1;
+        } else if (!parse_cli_opts((int)rargc, cargv.data(), opt)) {
+            if (!opt.target_err.empty()) fprintf(stderr, "gpucc: --target: %s\n", opt.target_err.c_str());
+            else print_usage(opt.show_help ? stdout : stderr);
             rc = opt.show_help ? 0 : 1;
         } else {
-            rc = run_compile_and_link(opt, &daemon);
+            cli_target_finish(opt);
+            if (opt.print_target) { target_print(opt.target, stdout); rc = 0; }
+            else rc = run_compile_and_link(opt, &daemon);
         }
 
         fflush(stdout); fflush(stderr);
@@ -1642,10 +1700,15 @@ int main(int argc, char** argv) {
     g_rt_argv = argv;        // for the start-up guard (gpucc_rt_start_guard)
 
     CliOpts opt;
+    if (!cli_target_begin(opt)) return 1;
     if (!parse_cli_opts(argc, argv, opt)) {
+        if (!opt.target_err.empty()) { fprintf(stderr, "gpucc: --target: %s\n", opt.target_err.c_str()); return 1; }
+        if (opt.print_target) { cli_target_finish(opt); target_print(opt.target, stdout); return 0; }
         print_usage(opt.show_help ? stdout : stderr);
         return opt.show_help ? 0 : 1;
     }
+    cli_target_finish(opt);
+    if (opt.print_target) { target_print(opt.target, stdout); return 0; }
 
     return run_compile_and_link(opt, nullptr);
 }

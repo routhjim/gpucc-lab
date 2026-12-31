@@ -116,14 +116,14 @@ costs code size), "cold or never" from 0.9 on (`GPUCC_PGO_COLD_CONF`; being wron
 ### Consumers
 
 Each has its own bit in the mask `GPUCC_PGO` (default 7 = all; `GPUCC_PGO=0` reads the file and changes
-nothing). Thresholds come from the environment for now; the last column names the field of the target
-table (`src/target_desc.hpp` on branch `target-desc`) each should become.
+nothing). The thresholds are fields of the target table ([target.md](target.md)), named in the last
+column; the variables in the third column override them.
 
 | Bit | Consumer | Knobs and defaults | Target-table field |
 |---|---|---|---|
-| 1 | **Inlining by heat** | `GPUCC_PGO_INLINE_TOKS=384`, `GPUCC_PGO_INLINE_BUDGET=8192`, `GPUCC_PGO_INLINE_WORK=64`, `GPUCC_PGO_HEAVY=1024`, `GPUCC_PGO_COLD_TOKS=24` | new: `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks` |
-| 2 | **Alignment of hot loop heads** | `GPUCC_PGO_LOOP_ALIGN=16`, `GPUCC_PGO_ALIGN_MIN_TRIP=4` | `loop_align`; new: `loop_align_min_trip` |
-| 4 | **Biased `if`s stay branches** | `GPUCC_PGO_BIAS=95` (percent) | `cmov_max_ops` decides what may become a conditional move; new: `branch_bias_keep` |
+| 1 | **Inlining by heat** | `GPUCC_PGO_INLINE_TOKS=384`, `GPUCC_PGO_INLINE_BUDGET=8192`, `GPUCC_PGO_INLINE_WORK=64`, `GPUCC_PGO_HEAVY=1024`, `GPUCC_PGO_COLD_TOKS=24` | `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks` |
+| 2 | **Alignment of hot loop heads** (acts in functions that get no loop alignment from the target: all of them for `generic`, those over `loop_align_max_ops` for `znver4`) | `GPUCC_PGO_LOOP_ALIGN=16`, `GPUCC_PGO_ALIGN_MIN_TRIP=4` | `hot_loop_align`, `loop_align_min_trip` |
+| 4 | **Biased `if`s stay branches** | `GPUCC_PGO_BIAS=95` (percent) | `cmov_max_ops` decides what may become a conditional move; `branch_bias_keep` |
 
 **Inlining by heat** (classification in `k_classify_trivial`, call sites in `try_gen_call_inline`; see
 [inlining.md](inlining.md) for the rules without a profile):

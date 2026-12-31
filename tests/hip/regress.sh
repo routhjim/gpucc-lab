@@ -228,6 +228,29 @@ tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
 # Loop vectoriser (-fvectorize; its own report: tests/hip/vector/run.sh)
 tests/hip/vector/run.sh $G > $W/vector.log 2>&1 && ok "vectorize: $(grep -c '^ok' $W/vector.log) checks" || { bad vectorize; grep FAIL $W/vector.log; }
+# Target table (docs/target.md). The instruction-set consumers (tests/hip/target_isa.c) give gcc's output
+# for the default target and for generic, and through the text emitter (top-level asm); the alignment rules
+# keep the loop test right; generic output is baseline x86-64 and differs from the default target's only
+# where a consumer acts (tests/hip/target_check.sh; zstd is left to a stand-alone run of that script).
+gcc -O1 -w tests/hip/target_isa.c -o $W/target_isa.gcc
+(echo '__asm__(".globl gpucc_asm_marker4\n.set gpucc_asm_marker4, 1");'; cat tests/hip/target_isa.c) > $W/target_isa_as.c
+for v in "znver4:target_isa" "generic:target_isa" "znver4:target_isa_as" "native:target_isa"; do
+  t=${v#*:}; src=tests/hip/$t.c; [ -f $W/$t.c ] && src=$W/$t.c
+  rm -f $W/$t.gpu; $R 60 $G --target=${v%%:*} $src -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/target_isa.gcc)" = "$($W/$t.gpu)" ] && ok "target: $t [${v%%:*}]" || bad "target: $t [${v%%:*}]"
+done
+for v in "znver4,func_align=64,loop_align=32" "generic,func_align=64,loop_align=64,loop_align_max_pad=7" "znver4,func_align=32,func_pad=5,loop_align=16,loop_align_max_pad=3" \
+         "znver4,memcpy_inline_max=256,jtab_min_cases=3,jtab_density=16,cmov_max_ops=0"; do
+  for t in loopopt memops switch; do
+    rm -f $W/$t.tg; $R 60 $G --target=$v tests/hip/$t.c -lm -o $W/$t.tg >/dev/null 2>&1
+    [ -x $W/$t.tg ] && [ "$($W/$t.gcc)" = "$($W/$t.tg)" ] && ok "target: $t [$v]" || bad "target: $t [$v]"
+  done
+done
+# Kernel mode: no instruction-set extension and no placement beyond 16-byte functions, whatever the target.
+rm -f $W/target_k.o; $R 60 $G -mcmodel=kernel -c tests/hip/target_isa.c -o $W/target_k.o >/dev/null 2>&1
+[ -s $W/target_k.o ] && ! objdump -d --no-show-raw-insn $W/target_k.o | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -q -E -x 'shlx|shrx|sarx|rorx|andn|lzcnt|tzcnt|popcnt|movbe|v[a-z][a-z0-9]*' &&
+  [ "$(objdump -h $W/target_k.o | awk '$2 == ".text" { print $7 }')" = "2**4" ] && ok "target: kernel mode is baseline x86-64, 16-byte alignment" || bad "target: kernel mode is baseline x86-64, 16-byte alignment"
+TARGET_CHECK_PROGRAMS="zlib lua mbedtls sqlite" tests/hip/target_check.sh $G > $W/target.log 2>&1 && ok "target: $(grep -c '^ok' $W/target.log) checks of generic output" || { bad "target: generic output"; grep FAIL $W/target.log; }
 # gpucc's out-of-memory report (what was asked for, what the device has free, who else is on the GPU),
 # provoked by the test switch that fails one allocation; the GPU's memory is never used up for a test.
 GPUCC_RUN_LOG= GPUCC_TEST_FAIL_ALLOC=7 $R 60 $G -c tests/hip/leaf.c -o $W/oom.o >$W/oom.log 2>&1; rc=$?
