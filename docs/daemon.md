@@ -118,5 +118,6 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 
 | 12 | `0x1000` | combiner: address arithmetic that only one memory operand (or `lea`) reads goes into that operand (`add`, `lea`, `shl` of the index, copies) |
 | 13 | `0x2000` | combiner: branch-free conditions beyond the one-op arms of pass 9: `if (c) r = <up to three pure ops>` computes on a scratch register and ends in one cmov; the second half of `if (a && b) r = x` runs unconditionally (arms of at most four ops; this constant should become the target description's cmov threshold) |
+| 14 | `0x4000` | combiner: extensions: one whose result is only stored narrower goes; a sign extension of a value that is sign-extended already goes; an extension of a freshly loaded byte / word / dword becomes the load; an extension of an extension reads the original |
 
-Bits 8-13 are the combiner stage (`src/gpu_ir_opt2k.cuh`), which runs once behind the loop stage.
+Bits 8-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`), which runs once behind the loop stage.

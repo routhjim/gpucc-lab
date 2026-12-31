@@ -1,7 +1,8 @@
 // Patterns the combiner stage of the dataflow optimizer rewrites (src/gpu_ir_opt2k.cuh, GPUCC_OPT2B
 // bits 8-12): copies between scratch registers, a saved value around a recomputation, loads that
 // become memory operands, immediates stored or compared directly, address arithmetic that goes into
-// the operand, short conditional arms without a branch. Prints "name checksum" lines;
+// the operand, short conditional arms without a branch, extensions that
+// a narrow store or the load itself makes unnecessary. Prints "name checksum" lines;
 // compared with a gcc build. The nasty cases: a store between a load and its use (same address, or
 // overlapping frame bytes), the base register of a load rewritten before the use, byte and word
 // compares at the edges of their ranges in every signedness, flags that stay live across a deleted
@@ -124,6 +125,16 @@ NOINLINE int b_fp(double a, double b, int c) { int r = c; if (a < b) r = c * 3 +
 NOINLINE long b_minmax(const long *a, int n) { long mn = a[0], mx = a[0]; for (int i = 1; i < n; i++) { if (a[i] < mn) mn = a[i]; if (a[i] > mx) mx = a[i]; } return (long)((UL)mx - (UL)mn); }
 NOINLINE unsigned b_store(unsigned *p, unsigned a, unsigned b) { unsigned r = 1; if (a < b) { *p = a; r = 2; } if (a > 9u && b > 9u) r += 4; return r; }   // an arm with a store
 
+// ---- extensions ----
+typedef struct { unsigned char b; signed char sb; unsigned short w; short sw; int i; unsigned u; long l; } X8;
+NOINLINE void x_store(X8 *x, unsigned short a, unsigned char b, int c, long d) { x->w = a; x->b = b; x->sw = (short)c; x->sb = (signed char)d; x->i = (int)d; x->u = (unsigned)(a + b); x->l = c; }
+NOINLINE long x_sext(const signed char *p, const short *q, const int *r, long i) { long a = p[i]; long b = q[i]; long c = r[i]; int t = p[i + 1]; long e = t; return (long)((UL)a * 3 + (UL)b * 5 + (UL)c * 7 + (UL)e); }
+NOINLINE unsigned x_reext(const signed char *p, const short *q, long i) { unsigned char a = (unsigned char)p[i]; unsigned short b = (unsigned short)q[i]; signed char c = (signed char)((const unsigned char *)p)[i + 1]; return a + b * 3u + (unsigned)(int)c * 5u; }
+NOINLINE int x_ctype(const char *z, const unsigned short *tab) { int n = 0; while (*z) { if (tab[(unsigned char)*z] & 0x2000) n++; if ((signed char)*z < 0) n += 100; z++; } return n; }
+NOINLINE long x_keep(const signed char *p, long *out) { long a = p[0]; out[0] = a; int b = (int)a; out[1] = b; unsigned char c = (unsigned char)a; return (long)((UL)a + (UL)b + c); }   // the extended value lives on
+NOINLINE unsigned x_wide(const X8 *x) { unsigned a = x->w; unsigned b = (unsigned short)x->sw; int c = x->sb; unsigned d = (unsigned char)x->sb; long e = x->i; unsigned long f = x->u; return a + b * 3u + (unsigned)c * 5u + d * 7u + (unsigned)(e >> 3) + (unsigned)(f >> 1); }
+NOINLINE void x_alias(X8 *x, X8 *y) { unsigned char t = y->b; x->b = 0; x->w = t; signed char u = y->sb; x->sb = 1; x->sw = u; }
+
 // ---- scalar floating point ----
 NOINLINE double f_dot(const double *a, const double *b, int n) { double s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
 NOINLINE float f_dotf(const float *a, const float *b, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
@@ -193,6 +204,12 @@ int main(void) {
         MIX(b_flag((int)e0, (int)e1, (int)e2)); MIX(b_setcc(iv, 16, iv[it & 15])); MIX(b_fp(dv[it & 15], dw[(it >> 2) & 15] - 60.0, it)); MIX(b_fp(ss[0].d, 1.0, it)); MIX(b_minmax(lv, 16));
         { unsigned cell = 77; MIX(b_store(&cell, (unsigned)e0, (unsigned)e1)); MIX(cell); }
         put("branch");
+        { static X8 xa, xb; static unsigned short ct[256]; for (int j = 0; j < 256; j += 5) ct[j] = (unsigned short)rnd();
+          x_store(&xa, (unsigned short)e0, (unsigned char)e1, (int)e2, e3); MIX(xa.b); MIX(xa.sb); MIX(xa.w); MIX(xa.sw); MIX(xa.i); MIX(xa.u); MIX(xa.l);
+          MIX(x_sext((const signed char *)buf, hv, iv, it & 7)); MIX(x_reext((const signed char *)buf + 8, hv, it & 7)); MIX(x_ctype((const char *)buf + (it & 31), ct));
+          { long o2[2]; MIX(x_keep((const signed char *)buf + (it & 15), o2)); MIX(o2[0]); MIX(o2[1]); }
+          MIX(x_wide(&xa)); xb = xa; x_alias(&xa, (it & 1) ? &xa : &xb); MIX(xa.b); MIX(xa.sb); MIX(xa.w); MIX(xa.sw);
+          put("ext"); }
         MIX(dbits(f_dot(dv, dw, 16))); MIX(fbits(f_dotf(fv, fw, 16))); MIX(dbits(f_expr(t, dv[1], dw[2]))); MIX(fbits(f_exprf(t, fv[1], fw[2])));
         MIX(f_cmp(s, dv[3], fv[4])); MIX(f_cmp(t, t->d, t->f)); MIX(f_cmp(&ss[2], dv[5], ss[2].f)); MIX(dbits(f_alias(dv, dv + (it & 1), dw[1]))); MIX(dbits(f_alias(dw, dw, 1.5)));
         MIX(dbits(f_swap(dv[6], dw[7], dv[8]))); MIX(dbits(f_horner(dw, 8, dv[9] / 64.0)));

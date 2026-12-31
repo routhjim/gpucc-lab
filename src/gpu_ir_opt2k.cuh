@@ -38,6 +38,10 @@
 //                compare behind them, one cmov; and the second half of `if (a && b) R = x`, which pass
 //                9 has left as `jcc S; ...; cmp; cmovcc R,T; S:` -> T is first made equal to R when the
 //                jump would have been taken, the rest runs unconditionally.
+//   14 O2K_EXT   extensions: one whose result is only stored narrower goes (`movzwl %r10w,%eax;
+//                mov %ax,[m]`); a sign extension of a value that is sign-extended already goes; an
+//                extension of a freshly loaded byte / word / dword becomes the load (`movsbq [m],%rax;
+//                movzbl %al,%eax` -> `movzbl [m],%eax`).
 // A load is never moved across a store, a call or an op this file does not know, except a frame
 // load ([rbp + d], no index) across frame stores that do not overlap it. A load through a pointer
 // keeps its width (it may be a device register).
@@ -49,7 +53,8 @@
 #define O2K_IMM  (1u << 11)
 #define O2K_ADDR (1u << 12)
 #define O2K_IFC  (1u << 13)
-#define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC)
+#define O2K_EXT  (1u << 14)
+#define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC | O2K_EXT)
 // Longest arm (in ops) that o2k_ifc runs unconditionally. (The target description's cmov threshold
 // belongs here once the optimizer can see that table.)
 #define O2K_IFC_MAX 4u
@@ -267,10 +272,16 @@ __host__ __device__ __forceinline__ int o2k_mem_write(const IrOp& q, const O2Du&
         case IR_MOV_MI32: sz = 4; break;
         case IR_MOV_MI16: sz = 2; break;
         case IR_MOV_MI8:  sz = 1; break;
-        case IR_REP_MOVSB: case IR_REP_STOSB: case IR_PUSH: case IR_PROF_INC: case IR_VEX:
-            return 1;
+        // known not to write memory although not "pure": loads (a load through a pointer is never
+        // removable), the memory-operand ops other than the stores above, divisions (they may trap)
+        case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM: case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
+        case IR_MOVSD_XM: case IR_MOVSS_XM: case IR_IDIV64: case IR_DIV64: case IR_IDIV32: case IR_DIV32:
+        case IR_NOP: case IR_FRAME_KILL: case IR_CLABEL: case IR_POP:
+            return 0;
         default:
-            return (dq.prop & (O2P_BAIL | O2P_CALL)) ? 1 : 0;
+            // anything else: nothing if it has no effect besides its register results, else unknown (an
+            // op this file has not heard of may be a store)
+            return ((dq.prop & O2P_PURE) || (ir_is_k(q.op) && !(dq.prop & O2P_BAIL))) ? 0 : 1;
     }
     const uint8_t base = ir_is_k(q.op) ? q.r2 : q.r1;
     if (base != RBP || ir_has_idx(q) || (q.flags & 0x30u)) return 1;
@@ -390,9 +401,19 @@ __host__ __device__ inline uint32_t o2k_find_def(const IrOp* ops, uint32_t c_s, 
 __host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
     const IrOp o = ops[i];
     const bool is_lea = (o.op == IR_LEA);
-    if (!is_lea && !ir_is_mem_op(o.op)) return false;
     const bool st_g = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8);
     const bool st = st_g || o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX;
+    // (only the memory ops whose operand layout this file knows: base in r1 for the stores, in r2 otherwise)
+    switch (o.op) {
+        case IR_LEA: case IR_LEA_IDX:
+        case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM: case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
+        case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
+        case IR_MOVSD_XM: case IR_MOVSD_MX: case IR_MOVSS_XM: case IR_MOVSS_MX:
+            break;
+        default:
+            if (!ir_is_k(o.op)) return false;
+            break;
+    }
     // the general register op i names besides its address (0xFF: none)
     const uint8_t other = st_g ? o.r2 : (ir_k_r1_gpr(o.op) ? o.r1 : (uint8_t)0xFFu);
     uint8_t base = st ? o.r1 : o.r2;
@@ -461,6 +482,102 @@ __host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t 
     u.imm = ir_set_disp(u, disp);
     ops[i] = u;
     return true;
+}
+
+// Width in bytes that a register-to-register extension (or move) keeps of its source; 0: not one.
+__host__ __device__ __forceinline__ uint32_t o2k_ext_w(uint8_t op) {
+    switch (op) {
+        case IR_MOVZX_RR8: case IR_MOVSX_RR8: return 1u;
+        case IR_MOVZX_RR16: case IR_MOVSX_RR16: return 2u;
+        case IR_MOV_RR32: case IR_MOVSXD_RR: return 4u;
+        case IR_MOV_RR64: return 8u;
+        default: return 0u;
+    }
+}
+// ---- O2K_EXT at op i ----
+__host__ __device__ inline bool o2k_ext(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
+    const IrOp o = ops[i];
+    if (o.flags & 0x30u) return false;
+    const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;
+    // -- a narrow store of an extended value --
+    const uint32_t sw = (o.op == IR_MOV_MR8) ? 1u : (o.op == IR_MOV_MR16) ? 2u : (o.op == IR_MOV_MR32) ? 4u : (o.op == IR_MOV_MR64) ? 8u : 0u;
+    if (sw) {
+        const uint8_t V = o.r2;
+        if (V >= 16u || V == RSP || V == RBP || V == o.r1 || (ir_has_idx(o) && ir_idx_reg(o) == V) || (lo & O2_G(V))) return false;
+        uint32_t dm = 0u;
+        const uint32_t j = o2k_find_def(ops, c_s, i, V, dm);
+        if (j == 0xFFFFFFFFu) return false;
+        const IrOp d = ops[j];
+        const uint32_t w = o2k_ext_w(d.op);
+        if (w < sw || d.r1 != V || d.r2 >= 16u || d.r2 == RSP || (d.flags & 0x30u) || (dm & O2_G(d.r2))) return false;
+        ops[i].r2 = d.r2;
+        ops[j].op = IR_NOP;
+        return true;
+    }
+    const uint32_t uw = o2k_ext_w(o.op);
+    if (!uw || uw == 8u || o.r1 >= 16u || o.r2 >= 16u || o.r1 == RSP || o.r2 == RSP) return false;
+    const bool usx = (o.op == IR_MOVSX_RR8 || o.op == IR_MOVSX_RR16 || o.op == IR_MOVSXD_RR);
+    const uint8_t S = o.r2;
+    // the op that last wrote S (S may have been read since: rd; dm = what was written in between)
+    uint32_t j = 0xFFFFFFFFu, dm = 0u;
+    bool rd = false;
+    {
+        uint32_t k = i;
+        for (int steps = 0; k > c_s && steps < 12; steps++) {
+            if (ops[k].flags & 1u) break;
+            k--;
+            if (ops[k].op == IR_NOP || ops[k].op == IR_FRAME_KILL) continue;
+            if (ops[k].op == IR_CLABEL) break;
+            const O2Du dq = o2_du(ops[k]);
+            if (dq.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL)) break;
+            if (dq.def & O2_G(S)) { j = k; break; }
+            if (dq.use & O2_G(S)) rd = true;
+            dm |= dq.def;
+        }
+    }
+    if (j == 0xFFFFFFFFu) return false;
+    const IrOp d = ops[j];
+    if (d.r1 != S && d.op != IR_SETCC) return false;
+    // -- in place, and S is extended that way already --
+    if (o.r1 == S) {
+        // dsx / dzx: S is the sign / zero extension of its low dw bytes (a zero-extended value narrower
+        // than the sign extension asked for is non-negative: sign-extended as well)
+        uint32_t dw = 0u; bool dsx = false, dzx = false;
+        switch (d.op) {
+            case IR_MOVSX_RM8: case IR_MOVSX_RR8: dw = 1u; dsx = true; break;
+            case IR_MOVSX_RM16: case IR_MOVSX_RR16: dw = 2u; dsx = true; break;
+            case IR_MOVSXD_RM: case IR_MOVSXD_RR: dw = 4u; dsx = true; break;
+            case IR_MOVZX_RM8: case IR_MOVZX_RR8: dw = 1u; dzx = true; break;
+            case IR_MOVZX_RM16: case IR_MOVZX_RR16: dw = 2u; dzx = true; break;
+            default: break;
+        }
+        if (d.op == IR_SETCC && d.r2 == S) { dw = 1u; dzx = true; }
+        if (dw && ((usx && ((dsx && dw <= uw) || (dzx && dw < uw))) || (!usx && dzx && dw <= uw))) { ops[i].op = IR_NOP; return true; }
+    }
+    // -- S was loaded just for this: the load extends the way op i asks --
+    if ((o.r1 == S || !(lo & O2_G(S))) && d.r1 == S) {
+        uint8_t nl = 0u;
+        const bool l8 = (d.op == IR_MOVSX_RM8 || d.op == IR_MOVZX_RM8), l16 = (d.op == IR_MOVSX_RM16 || d.op == IR_MOVZX_RM16);
+        const bool l32 = (d.op == IR_MOVSXD_RM || d.op == IR_MOV_RM32);
+        if (uw == 1u && l8) nl = usx ? IR_MOVSX_RM8 : IR_MOVZX_RM8;
+        else if (uw == 2u && l16) nl = usx ? IR_MOVSX_RM16 : IR_MOVZX_RM16;
+        else if (uw == 4u && l32) nl = usx ? IR_MOVSXD_RM : IR_MOV_RM32;
+        else if (uw == 2u && l8) nl = (d.op == IR_MOVZX_RM8) ? IR_MOVZX_RM8 : (usx ? IR_MOVSX_RM8 : (uint8_t)0u);   // (zero-extending a sign-extended byte to 16 bits is neither)
+        else if (uw == 4u && (l8 || l16)) nl = (d.op == IR_MOVZX_RM8 || d.op == IR_MOVZX_RM16) ? d.op : (usx ? d.op : (uint8_t)0u);
+        if (nl && o2k_find_load(ops, c_s, i, S, false, d.op, d.op) == j) {
+            IrOp u = d; u.op = nl; u.r1 = o.r1; u.flags = (uint8_t)((o.flags & ~0x30u) | (d.flags & 0x30u));
+            ops[i] = u;
+            ops[j].op = IR_NOP;
+            return true;
+        }
+    }
+    // -- S is itself an extension (or copy) of W that keeps the bytes op i looks at: op i reads W --
+    if (d.r1 == S && o2k_ext_w(d.op) >= uw && d.r2 < 16u && d.r2 != RSP && d.r2 != S && !(d.flags & 0x30u) && !(dm & O2_G(d.r2))) {
+        ops[i].r2 = d.r2;
+        if (!rd && (o.r1 == S || !(lo & O2_G(S)))) ops[j].op = IR_NOP;   // and nothing else wanted S
+        return true;
+    }
+    return false;
 }
 
 // ---- O2K_MEM / O2K_IMM at op i ----
@@ -827,6 +944,7 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
                 }
             }
         }
+        if ((passes2 & O2K_EXT) && o2k_ext(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2)) nchg++;
     }

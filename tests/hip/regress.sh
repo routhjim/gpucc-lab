@@ -38,7 +38,7 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_
          "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" \
          "combine:GPUCC_OPT2B=0x0FFFFEFF" "combine:GPUCC_OPT2B=0x0FFFFDFF" "combine:GPUCC_OPT2B=0x0FFFFBFF" "combine:GPUCC_OPT2B=0x0FFFF7FF" \
-         "combine:GPUCC_OPT2B=0x0FFFEFFF" "combine:GPUCC_OPT2B=0x0FFFDFFF" "combine:GPUCC_OPT2B=0x0FFF00FF" "tidy:GPUCC_OPT2B=0x0FFF00FF" "stages:GPUCC_OPT2B=0x0FFF00FF"; do
+         "combine:GPUCC_OPT2B=0x0FFFEFFF" "combine:GPUCC_OPT2B=0x0FFFDFFF" "combine:GPUCC_OPT2B=0x0FFFBFFF" "combine:GPUCC_OPT2B=0x0FFF00FF" "tidy:GPUCC_OPT2B=0x0FFF00FF" "stages:GPUCC_OPT2B=0x0FFF00FF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
