@@ -32,6 +32,7 @@
 // again by the compiler proper (`__builtin_types_compatible_p(__typeof__(x), T)` in the guard, a
 // compile-time constant), so a declaration it misread gives a guard that is false, not wrong code.
 #pragma once
+#include "target_desc.hpp"
 #include "gpu_vec_ops.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -2582,6 +2583,8 @@ private:
             // with a narrowing store, which packs a whole 32-byte vector, nor with a division in lanes
             // that would then be partly empty), and straight-line code for up to 8 vectors.
             fixed = 0;
+            // (up to 3 iterations: the code generator writes them out, and an array of that size can live in registers)
+            if (const_trip >= 0 && const_trip <= 3 && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL)) { bad("constant trip count of at most 3"); return false; }
             if (const_trip >= 0) {
                 bool halvable = vf >= 4;
                 if (vf == 4) {

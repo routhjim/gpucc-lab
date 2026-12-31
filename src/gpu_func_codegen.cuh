@@ -2542,11 +2542,22 @@ struct FuncCompilerT {
                     const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
                     int rej = -1;
                     const uint32_t pgo_rule = pgo_inline_rule(direct_sym, callee_toks);   // 0 without -fprofile-use
+                    const uint32_t self_n = (uint32_t)hs.val;   // calls of itself in the callee's body
                     if (nargs != (int)nparams || nparams > 8u) rej = 2;
                     else if (a.pos + need_ir + 256u >= a.cap) rej = 3;
+                    else if (self_n != 0u || direct_sym == (int32_t)func_sym_id) {
+                        // Copies of a recursive function inside itself, the same number of levels everywhere. Not
+                        // into other functions, and not from within another inlined body (which would multiply them).
+                        rej = 6;
+                        if (self_n != 0u && direct_sym == (int32_t)func_sym_id && !inl5_chunk && pgo_rule != 1u &&
+                            inline_depth < inl5_self_levels(env->compile_flags, callee_toks + 1u, self_n)) {
+                            rej = -1;
+                            for (uint32_t i = 0; i < inline_depth; i++) if (inl_active[i] != direct_sym) rej = 6;
+                        }
+                    }
                     else if (inl5_toks + callee_toks > lim) rej = 4;
                     else if (pgo_rule == 1u) rej = 7;
-                    else if (pgo_rule != 2u && callee_toks > inl5_cold_toks(env->compile_flags) && !inl5_in_loop()) rej = 7;
+                    else if (pgo_rule != 2u && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
                     else {
                         for (uint32_t i = 0; i < inline_depth && i < INL5_MAX_DEPTH; i++) {
@@ -2555,7 +2566,7 @@ struct FuncCompilerT {
                     }
                     if (rej < 0) {
                         do_inline = true;
-                        inl5_toks += callee_toks;
+                        if (self_n == 0u) inl5_toks += callee_toks;
                         if (prof) { prof->inl5[0]++; prof->inl5[1] += callee_toks; }
                     } else if (prof) {
                         prof->inl5[rej]++;
@@ -3076,7 +3087,7 @@ struct FuncCompilerT {
         // Outlined GPU-side constant/symbol-propagating inlining for `is_inline_asm == 1` & `is_inline_asm == 4`!
         if constexpr (ENABLE_INLINE_ASM) {
             if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms &&
-                direct_sym != (int32_t)func_sym_id &&
+                (direct_sym != (int32_t)func_sym_id || env->syms[direct_sym].is_inline_asm == 5) &&
                 (env->syms[direct_sym].is_inline_asm == 1 || env->syms[direct_sym].is_inline_asm == 4 ||
                  (env->syms[direct_sym].is_inline_asm == 5 && depth < 72)) &&
                 inline_depth < 8 && depth < 112) {
@@ -3475,6 +3486,14 @@ struct FuncCompilerT {
     }
 
 
+    // Is token p the counter of a loop that is being written out (try_unroll_for), or another local `int` constant?
+    __device__ __noinline__ bool unr_const(uint32_t p, int64_t& v) const {
+        const int32_t li = find_local(__ldg(cur.vals + p), cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p));
+        if (li < 0 || sc->locals[li].kind != 3 || (sc->locals[li].type_id != 0u && sc->locals[li].type_id != TID_I32)) return false;
+        v = sc->locals[li].enum_val;
+        return v >= 0 && v <= 0xFFFFF;
+    }
+
     // ---- core1: subscripts of the form `base[local ± constants]` ----
     // The subscript whose `[` was just consumed is, apart from parentheses, one local integer variable
     // with plain `int` literals added or subtracted in front of or behind it: `[i + 1]`, `[(t) - 15]`
@@ -3490,6 +3509,7 @@ struct FuncCompilerT {
         if (e - s > 24u) return 0;
         int64_t c = 0; bool peeled = false;
         auto plain_int = [&](uint32_t p, int64_t& v) -> bool {
+            if (__ldg(cur.kinds + p) == TK_IDENT) return unr_const(p, v);
             if (__ldg(cur.kinds + p) != TK_INT) return false;
             const uint64_t val = __ldg(cur.vals + p);
             if (val > 0xFFFFFull || int_lit_type(val, __ldg(cur.ts->d_flags + p)) != TID_I32) return false;
@@ -6081,8 +6101,18 @@ struct FuncCompilerT {
         uint32_t p_i = cur.pos + 2u;
         uint8_t k_i = __ldg(cur.kinds + p_i);
         bool handled_arr = false;
-        if (rb == cur.pos + 3u && k_i == TK_INT) {
-            uint64_t ic = __ldg(cur.vals + p_i);
+        // (the counter of a loop that is written out is a literal: `v[i]`, `v[i + 1]`, `v[i - 1]`)
+        int64_t uc = 0;
+        bool uc_ok = (k_i == TK_IDENT) && unr_const(p_i, uc);
+        if (uc_ok && rb == cur.pos + 5u) {
+            const uint8_t o1 = __ldg(cur.kinds + p_i + 1u);
+            if ((o1 == TK_PLUS || o1 == TK_MINUS) && __ldg(cur.kinds + p_i + 2u) == TK_INT && __ldg(cur.vals + p_i + 2u) <= 0xFFFFFull)
+                uc += (o1 == TK_PLUS) ? (int64_t)__ldg(cur.vals + p_i + 2u) : -(int64_t)__ldg(cur.vals + p_i + 2u);
+            else uc_ok = false;
+        }
+        if (uc_ok && uc < 0) uc_ok = false;
+        if ((rb == cur.pos + 3u && k_i == TK_INT) || uc_ok) {
+            uint64_t ic = uc_ok ? (uint64_t)uc : __ldg(cur.vals + p_i);
             if (ic <= 0x100000ULL) {
                 int64_t boff = (int64_t)ic * (int64_t)esz;
                 if (boff <= 0x7FFFFFFFLL) {
@@ -9982,6 +10012,186 @@ struct FuncCompilerT {
         stmt_terminated = false;
     }
 
+    // ---- Short loops with a constant trip count, written out (docs/inlining.md) ----
+    // `for (i = C; i < D; i++) body` with at most UNR_MAX_TRIP iterations becomes that many copies of the body, in
+    // each of which i is a known constant: `v[i]` is then a fixed place, which for a local array is a
+    // frame slot that can live in a register. Only when the body cannot change i, jumps in from nowhere, and stays
+    // within UNR_MAX_TOKS tokens over all copies.
+    struct UnrPlan {
+        uint32_t id;            // token of i in the first clause
+        uint32_t body_s, body_e;
+        uint32_t cost;          // body tokens over all iterations
+        int64_t  start, step, last;   // last: the value of i behind the loop
+        uint32_t trip;
+    };
+    // Can the tokens [s, e) change the variable named like token `id`?
+    __device__ __noinline__ bool unr_mutates(uint32_t s, uint32_t e, uint32_t id) const {
+        const uint64_t h = __ldg(cur.vals + id);
+        for (uint32_t p = s; p < e; p++) {
+            if (__ldg(cur.kinds + p) != TK_IDENT || __ldg(cur.vals + p) != h) continue;
+            uint32_t l = p, r = p + 1u;
+            while (l > s && __ldg(cur.kinds + l - 1u) == TK_LPAREN) l--;
+            while (r < e && __ldg(cur.kinds + r) == TK_RPAREN) r++;
+            const uint8_t pk = (l > s) ? __ldg(cur.kinds + l - 1u) : 0, nk = (r < e) ? __ldg(cur.kinds + r) : 0;
+            if (pk == TK_AMP || pk == TK_INC || pk == TK_DEC || nk == TK_INC || nk == TK_DEC ||
+                (nk >= TK_ASSIGN && nk <= TK_OR_ASSIGN)) return true;
+        }
+        return false;
+    }
+    // Reads the `for` at token p. False: not such a loop.
+    __device__ __noinline__ bool unr_plan(uint32_t p, uint32_t lim, UnrPlan& u, int nest) {
+        if (nest > 3 || p + 10u >= lim || __ldg(cur.kinds + p + 1u) != TK_LPAREN) return false;
+        uint32_t c[3], n = 0; int pd = 0;     // c: `;` `;` `)`
+        uint32_t q = p + 2u;
+        for (; q < lim && q < p + 64u; q++) {
+            const uint8_t k = __ldg(cur.kinds + q);
+            if (k == TK_LPAREN) pd++;
+            else if (k == TK_RPAREN) { if (pd == 0) break; pd--; }
+            else if (k == TK_LBRACE || k == TK_COMMA) return false;
+            else if (k == TK_SEMI) { if (pd != 0 || n >= 2u) return false; c[n++] = q; }
+        }
+        if (n != 2u || q >= lim || __ldg(cur.kinds + q) != TK_RPAREN) return false;
+        c[2] = q;
+        // `[int] i = C`
+        uint32_t as = p + 2u;
+        while (as < c[0] && __ldg(cur.kinds + as) != TK_ASSIGN) {
+            const uint8_t k = __ldg(cur.kinds + as);
+            if (as + 1u < c[0] && __ldg(cur.kinds + as + 1u) == TK_ASSIGN ? k != TK_IDENT : (k != TK_INT_KW && k != TK_REGISTER)) return false;
+            as++;
+        }
+        if (as >= c[0] || as < p + 3u || __ldg(cur.kinds + as - 1u) != TK_IDENT) return false;
+        u.id = as - 1u;
+        const uint64_t h = __ldg(cur.vals + u.id);
+        if (!is_range_pure_const(as + 1u, c[0], u.start)) return false;
+        // `i < D`
+        if (__ldg(cur.kinds + c[0] + 1u) != TK_IDENT || __ldg(cur.vals + c[0] + 1u) != h) return false;
+        const uint8_t rel = __ldg(cur.kinds + c[0] + 2u);
+        if (rel != TK_LT && rel != TK_LE && rel != TK_GT && rel != TK_GE && rel != TK_NE) return false;
+        int64_t bound = 0;
+        for (uint32_t t = c[0] + 3u; t < c[1]; t++) {   // (nothing that binds weaker than the comparison)
+            const uint8_t k = __ldg(cur.kinds + t);
+            if (k != TK_INT && k != TK_IDENT && k != TK_PLUS && k != TK_MINUS && k != TK_STAR && k != TK_SLASH && k != TK_LPAREN && k != TK_RPAREN) return false;
+        }
+        if (c[0] + 3u >= c[1] || !is_range_pure_const(c[0] + 3u, c[1], bound)) return false;
+        // `i++`, `++i`, `i--`, `--i`, `i += C`, `i -= C`
+        const uint32_t s3 = c[1] + 1u, l3 = c[2] - s3;
+        u.step = 0;
+        if (l3 == 2u) {
+            const uint8_t k0 = __ldg(cur.kinds + s3), k1 = __ldg(cur.kinds + s3 + 1u);
+            const uint32_t idp = (k0 == TK_IDENT) ? s3 : s3 + 1u;
+            const uint8_t op = (k0 == TK_IDENT) ? k1 : k0;
+            if (__ldg(cur.kinds + idp) != TK_IDENT || __ldg(cur.vals + idp) != h) return false;
+            u.step = (op == TK_INC) ? 1 : (op == TK_DEC) ? -1 : 0;
+        } else if (l3 == 3u && __ldg(cur.kinds + s3) == TK_IDENT && __ldg(cur.vals + s3) == h && __ldg(cur.kinds + s3 + 2u) == TK_INT) {
+            const int64_t v = (int64_t)__ldg(cur.vals + s3 + 2u);
+            if (v > 0 && v < 4096) u.step = (__ldg(cur.kinds + s3 + 1u) == TK_ADD_ASSIGN) ? v : (__ldg(cur.kinds + s3 + 1u) == TK_SUB_ASSIGN) ? -v : 0;
+        }
+        if (u.step == 0) return false;
+        // (small non-negative values: the comparison means the same in every integer type; -1 only as the end of a
+        // downward loop, compared with a plain literal)
+        if (u.start < 0 || u.start > 4096 || bound < 0 || bound > 4096) return false;
+        int64_t v = u.start; u.trip = 0u;
+        while ((rel == TK_LT) ? v < bound : (rel == TK_LE) ? v <= bound : (rel == TK_GT) ? v > bound : (rel == TK_GE) ? v >= bound : v != bound) {
+            if (++u.trip > UNR_MAX_TRIP || v < 0 || v > 8192) return false;
+            v += u.step;
+        }
+        u.last = v;
+        if (v < 0) {
+            const uint32_t t = c[0] + 3u;
+            if (t + 1u != c[1] || __ldg(cur.kinds + t) != TK_INT) return false;
+            const char ch = cur.src[__ldg(cur.offs + t) + __ldg(cur.lens + t) - 1u];
+            if (ch < '0' || ch > '9') return false;
+        }
+        // the body
+        TokCursor sv = cur;
+        cur.pos = c[2] + 1u; cur.end = lim;
+        skip_dead_stmt(0);
+        u.body_s = c[2] + 1u; u.body_e = cur.pos;
+        cur = sv;
+        if (u.body_e <= u.body_s || u.body_e - u.body_s > UNR_MAX_TOKS || u.body_e > lim) return false;
+        for (uint32_t t = c[0] + 3u; t < c[1]; t++)      // a bound that is a local known to be constant must stay it
+            if (__ldg(cur.kinds + t) == TK_IDENT && (__ldg(cur.vals + t) == h || unr_mutates(u.body_s, u.body_e, t))) return false;
+        if (unr_mutates(u.body_s, u.body_e, u.id) || range_has_label(u.body_s, u.body_e)) return false;
+        uint32_t toks = 0u;
+        for (uint32_t t = u.body_s; t < u.body_e; t++) {
+            const uint8_t k = __ldg(cur.kinds + t);
+            if (k == TK_WHILE || k == TK_DO || k == TK_SWITCH || k == TK_CASE || k == TK_DEFAULT || k == TK_GOTO || k == TK_ASM || k == TK_STATIC ||
+                k == TK_EXTERN || k == TK_TYPEDEF || k == TK_THREAD || k == TK_VOLATILE || k == TK_LAND && __ldg(cur.kinds + t - 1u) == TK_LPAREN) return false;
+            if ((k == TK_STRUCT || k == TK_UNION || k == TK_ENUM) &&
+                (__ldg(cur.kinds + t + 1u) == TK_LBRACE || __ldg(cur.kinds + t + 2u) == TK_LBRACE)) return false;
+            if (k == TK_FOR) {                           // an inner loop: written out too, or the outer one stays
+                UnrPlan in;
+                if (!unr_plan(t, u.body_e, in, nest + 1)) return false;
+                toks += (in.body_s - t) + in.cost;
+                t = in.body_e - 1u;
+                continue;
+            }
+            toks++;
+        }
+        u.cost = toks * u.trip;
+        return u.cost <= UNR_MAX_TOKS;
+    }
+    // The loop at `cur` (TK_FOR), written out. False: nothing emitted, cur unchanged.
+    __device__ __noinline__ bool try_unroll_for(int depth) {
+        if (!cf_hosted_opt(env->compile_flags) || (env->tgt.fe_off & FE_NO_UNROLL) || (env->prof.mode & 1u)) return false;
+        UnrPlan u;
+        if (!unr_plan(cur.pos, cur.end, u, 0)) return false;
+        const uint32_t own = u.body_e - u.body_s, extra = (u.cost > own) ? (u.cost - own) : 0u;
+        if (inl5_toks + extra > inl5_cap || a.pos + u.cost * 6u + 384u >= a.cap || loop_depth >= FC_MAX_LOOPS) return false;
+#ifdef GPUCC_ARCH_D_ONLY
+        if (par_desc && par_desc->mode != 0 && !inline_depth && par_desc->split_lbrace >= cur.pos && par_desc->split_lbrace < u.body_e) return false;
+#endif
+        const uint64_t h = __ldg(cur.vals + u.id);
+        const uint32_t hl = __ldg(cur.lens + u.id);
+        const bool decl = (u.id != cur.pos + 2u);
+        if (fx_vol != nullptr && fxv_has(fx_vol, h, FXV_VAR)) return false;      // (the name is declared volatile somewhere)
+        if (!decl) {
+            if (!fx_plain_fn) return false;      // something volatile in this body: it may be the counter
+            const int32_t l0 = find_local(h, nullptr, hl);
+            if (l0 < 0 || sc->locals[l0].kind != 0 || sc->locals[l0].known_kind > 1) return false;   // (5: its address was taken)
+            if (sc->locals[l0].type_id != TID_I32) return false;   // (other types would need their own arithmetic on the constant)
+        }
+        inl5_toks += extra;
+        const TokCursor at = cur;
+        cur.pos += 2u;
+        push_scope();
+        if (decl) gen_local_decl(depth + 1);
+        const int32_t li = find_local(h, nullptr, hl);
+        const uint32_t ltid = sc->locals[li].type_id;
+        const int32_t slot = sc->locals[li].rbp_off;
+        const uint32_t b_start = num_breaks;
+        sc->loops[loop_depth++] = {b_start, num_conts, false, num_locals};
+        branch_depth++;                                  // (nothing assigned in the copies becomes a known constant)
+        // While a copy is compiled the counter is a named constant (like a local enumerator, kind 3): nothing in the body can
+        // change it. Its slot is written where the program could see it: in front of a `break`, and behind the loop.
+        bool has_break = false;
+        for (uint32_t t = u.body_s; t < u.body_e && !decl; t++) if (__ldg(cur.kinds + t) == TK_BREAK) has_break = true;
+        LocalVar& lv = sc->locals[li];
+        int64_t v = u.start;
+        for (uint32_t it = 0; it < u.trip; it++, v += u.step) {
+            if (has_break) { a.mov_ri64(RAX, (uint64_t)v); emit_store(ltid, RBP, slot); }
+            lv.enum_val = v; lv.kind = 3; lv.known_kind = 0;
+            const_memo_epoch++;
+            const uint32_t c_start = num_conts;
+            sc->loops[loop_depth - 1u].cont_start = c_start;
+            cur.pos = u.body_s; cur.end = u.body_e;
+            gen_stmt(depth + 1);
+            for (uint32_t i = c_start; i < num_conts; i++) a.patch_branch(sc->cont_patches[i], a.pos);
+            num_conts = c_start;
+        }
+        lv.kind = 0; lv.known_kind = 0;
+        if (!decl) { a.mov_ri64(RAX, (uint64_t)v); emit_store(ltid, RBP, slot); }
+        const_memo_epoch++;
+        branch_depth--;
+        loop_depth--;
+        for (uint32_t i = b_start; i < num_breaks; i++) a.patch_branch(sc->break_patches[i], a.pos);
+        num_breaks = b_start;
+        cur = at; cur.pos = u.body_e;
+        stmt_terminated = false;
+        pop_scope(true);
+        return true;
+    }
+
     // ---- Statement Codegen ----
     __device__ __noinline__ void gen_stmt(int depth) {
         stmt_terminated = false;
@@ -10447,6 +10657,7 @@ struct FuncCompilerT {
 
         // `for (init; cond; inc) stmt` (including C99 `for (int i = 0; ...)`)
         if (k == TK_FOR) {
+            if (try_unroll_for(depth)) return;
             invalidate_mutated_locals(cur.pos, cur.end);
             const uint32_t pgo_for_tok = cur.pos;
             cur.pos++; cur.match(TK_LPAREN);

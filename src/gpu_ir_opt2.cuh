@@ -47,6 +47,7 @@
 // What the optimizer knows of the target table, one word: cmov_max_ops, and whether the core renames memory.
 #define O2_TGT_CMOV(t)    ((t) & 0xFFu)
 #define O2_TGT_MEM_RENAME 0x100u
+#define O2_TGT_EXIT  0x800u         // not the target: o2e_stage is on (GPUCC_EARLY_EXIT=0: off)
 #define O2_TGT_XSLOT 0x400u         // not the target: o2_xslot_stage is on (both pass masks are full)
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
 #define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
@@ -2012,17 +2013,40 @@ __host__ __device__ inline uint32_t o2_narrow_chunk(IrOp* ops, const uint32_t* L
             if (dup) { ops[i].op = IR_NOP; nchg++; continue; }
         }
 
+        // `mov $5,R; cvtsi2sd R,X` (R dead) -> `mov $<bits of 5.0>,R; movq R,X`, when the conversion is exact
+        if (!seg && (passes & 128u) && (o.op == IR_CVTSI2SD64 || o.op == IR_CVTSI2SS64) && !(out & O2_G(o.r2))) {
+            uint32_t j = i; bool okp = true;
+            for (int back = 0; back < 6; back++) {
+                j = prev_op(j, okp);
+                if (!okp) break;
+                const IrOp q = ops[j];
+                const O2Du qd = o2_du(q);
+                if ((q.op == IR_MOV_RI64 || q.op == IR_MOV_RI32) && q.r1 == o.r2) {
+                    const int64_t v = (q.op == IR_MOV_RI32) ? (int64_t)(uint32_t)q.imm : (int64_t)q.imm;
+                    const int64_t lim = (o.op == IR_CVTSI2SD64) ? (1ll << 53) : (1ll << 24);
+                    if (v < -lim || v > lim) break;
+                    IrOp q2 = q;
+                    if (o.op == IR_CVTSI2SD64) { const double dv = (double)v; uint64_t b; memcpy(&b, &dv, 8); q2.op = IR_MOV_RI64; q2.imm = b; o.op = IR_MOVQ_XR; }
+                    else { const float fv = (float)v; uint32_t b; memcpy(&b, &fv, 4); q2.op = IR_MOV_RI32; q2.imm = b; o.op = IR_MOVD_XR; }
+                    ops[j] = q2; ops[i] = o; du = o2_du(o);
+                    break;
+                }
+                if (((qd.use | qd.def) & O2_G(o.r2)) || (qd.prop & (O2P_CALL | O2P_STOP | O2P_BRANCH | O2P_BAIL))) break;
+            }
+        }
+
         // XMM copies
         if (!seg && (passes & 128u)) {
             const bool mrg = (o.op == IR_MOVSD_RR || o.op == IR_MOVSS_RR);
             // `op S,D; movs D,S` -> `op D,S` (+ `movaps S,D` while S is still wanted) for commutative op.
             // Only the scalar in the low bits of an XMM register is ever read (see the note at the top).
-            if (mrg && o.r1 != o.r2) {
+            // (IR_MOVAPS_XX, the form the code generator emits, only when S dies: else the two orders would alternate)
+            if ((mrg || (o.op == IR_MOVAPS_XX && !(out & o2_x(o.r2)))) && o.r1 != o.r2) {
                 bool okp; const uint32_t j = prev_op(i, okp);
                 if (okp) {
                     const IrOp q = ops[j];
-                    const bool cm = (o.op == IR_MOVSD_RR) ? (q.op == IR_ADDSD || q.op == IR_MULSD)
-                                                          : (q.op == IR_ADDSS || q.op == IR_MULSS);
+                    const bool cm = (o.op != IR_MOVSS_RR && (q.op == IR_ADDSD || q.op == IR_MULSD)) ||
+                                    (o.op != IR_MOVSD_RR && (q.op == IR_ADDSS || q.op == IR_MULSS));
                     if (cm && q.r1 == o.r2 && q.r2 == o.r1) {
                         ops[j].r1 = o.r1; ops[j].r2 = o.r2;
                         if (!(out & o2_x(o.r2))) { ops[i].op = IR_NOP; continue; }
@@ -5234,6 +5258,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_cgfix.cuh"   // cgfix: late clean-ups of pointer steps and counted loops (GPUCC_OPT2B bits 24..)
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
+#include "gpu_ir_exit.cuh"   // early exits in front of the prologue (o2e_stage)
 #include "gpu_ir_latefold.cuh"   // late folding, around it (o2f_facts_stage, o2f_stage)
 
 template <class SY>
@@ -5662,6 +5687,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
 #else
     (void)rounds_used;
     if (passes & O2C_FRAME) o2c_frame_stage(sy, lane, ops, n, fm, passes, c_s, c_e);
+    if ((passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
 #endif
 }
 

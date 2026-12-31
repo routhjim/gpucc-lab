@@ -1320,6 +1320,26 @@ static __device__ __noinline__ bool cls_body_has_asm(const TokenStreamSoA& t, ui
     return false;
 }
 
+// Is the `for` at token p of the form `for ([type] i = INT; i < INT; ...)` with at most UNR_MAX_TRIP iterations (step 1)? The code
+// generator writes such a loop out (try_unroll_for), so a body that has no other loop counts as loop-free.
+__device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, uint32_t p, uint32_t e) {
+    uint32_t q = p + 2u;
+    if (q + 8u > e || __ldg(k + p + 1u) != TK_LPAREN) return false;
+    for (uint32_t n = 0; n < 3u; n++) {
+        const uint8_t t = __ldg(k + q);
+        if (t == TK_INT_KW || t == TK_UNSIGNED || t == TK_LONG || t == TK_REGISTER) q++; else break;
+    }
+    if (q + 7u > e || __ldg(k + q) != TK_IDENT || __ldg(k + q + 1u) != TK_ASSIGN || __ldg(k + q + 2u) != TK_INT ||
+        __ldg(k + q + 3u) != TK_SEMI || __ldg(k + q + 4u) != TK_IDENT || __ldg(v + q + 4u) != __ldg(v + q) ||
+        __ldg(k + q + 6u) != TK_INT || __ldg(k + q + 7u) != TK_SEMI) return false;
+    const uint8_t rel = __ldg(k + q + 5u);
+    const uint64_t a = __ldg(v + q + 2u), b = __ldg(v + q + 6u);
+    if (a > 4096u || b > 4096u) return false;
+    if (rel == TK_LT || rel == TK_LE || rel == TK_NE) return b >= a && b - a < UNR_MAX_TRIP;
+    if (rel == TK_GT || rel == TK_GE) return a >= b && a - b < UNR_MAX_TRIP;
+    return false;
+}
+
 // Stage A1 (ZERO STACK): detects `is_inline_asm == 1` (TK_ASM) and trivial `is_inline_asm == 2`
 // ONLY on functions that are ACTUALLY directly called somewhere in their TU (`d_job_alive[jid] & 4u`)!
 __global__ void k_classify_trivial(
@@ -1337,10 +1357,16 @@ __global__ void k_classify_trivial(
     uint32_t jid = d_bfs_queue[idx];
     if ((d_job_alive[jid] & 4u) == 0u) return; // NEVER directly called -> inlining/const-folding can NEVER fire!
     FuncJob& fj = d_flat_raw[jid];
-    if (!(fj.func_flags & 128u)) { if (pass == 0u) d_job_alive[jid] |= (uint32_t)INLF_NOT_STATIC << 8; return; }
-
     TuEnv& env = d_envs[fj.tu_id];
     uint32_t sid = fj.sym_id;
+    // External linkage: only a class 5 candidate (its out-of-line copy is always emitted), and only when the definition
+    // here is the one every caller gets: not weak, no -fPIC (FE_NO_EXTERN_INLINE).
+    const bool is_ext = !(fj.func_flags & 128u);
+    if (is_ext && (pass != 0u || !cf_hosted_opt(env.compile_flags) || (env.tgt.fe_off & FE_NO_EXTERN_INLINE) ||
+                   sid >= env.max_syms || env.syms[sid].is_weak || env.syms[sid].is_alias)) {
+        if (pass == 0u) d_job_alive[jid] |= (uint32_t)INLF_NOT_STATIC << 8;
+        return;
+    }
     if (sid >= env.max_syms || env.syms[sid].is_inline_asm != 0) return;
 
     if (pass != 0u) {
@@ -1531,6 +1557,7 @@ __global__ void k_classify_trivial(
             }
         }
         if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
+        uint32_t self_n = 0u;
         if (tlen > pgo_max) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
@@ -1540,6 +1567,8 @@ __global__ void k_classify_trivial(
             constexpr uint64_t H_PFN  = decl_fnv1a_cstr("__PRETTY_FUNCTION__");
             constexpr uint64_t H_ALLOCA = decl_fnv1a_cstr("alloca");
             const uint64_t self_hash = env.syms[sid].name_hash;
+            uint32_t self_calls = 0u;
+            bool self_other = false;    // the name is used in another way than `name(...)`
             for (uint32_t ap = body_s; ap <= body_e; ap++) {
                 uint8_t ak = __ldg(f_kind + ap);
                 if (ak == TK_ASM) facts |= INLF_ASM;
@@ -1555,7 +1584,7 @@ __global__ void k_classify_trivial(
                     }
                     if (!ro) facts |= INLF_STATIC_LOC;
                 }
-                else if (ak == TK_FOR) facts |= INLF_LOOP;
+                else if (ak == TK_FOR) { if ((env.tgt.fe_off & FE_NO_UNROLL) || !cls_short_const_for(f_kind, f_val, ap, body_e)) facts |= INLF_LOOP; }
                 else if (ak == TK_WHILE) {
                     // `do { ... } while (0)` from a statement macro is not a loop
                     bool once = (ap + 3u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN && __ldg(f_kind + ap + 2u) == TK_INT &&
@@ -1576,7 +1605,9 @@ __global__ void k_classify_trivial(
                 else if (ak == TK_BUILTIN_ALLOCA || ak == TK_BUILTIN_RET_ADDR || ak == TK_BUILTIN_FRAME_ADDR) facts |= INLF_ALLOCA;
                 else if (ak == TK_IDENT) {
                     uint64_t ah = __ldg(f_val + ap);
-                    if (ah == self_hash) facts |= INLF_RECURSIVE;
+                    if (ah == self_hash) {
+                        if (ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) self_calls++; else self_other = true;
+                    }
                     else if (ah == H_FUNC || ah == H_FN || ah == H_PFN) facts |= INLF_FUNC_NAME;
                     // alloca() by its plain name is expanded like the builtin (gen_call): the memory lives until
                     // the function returns, so a body that calls it must keep its own frame. Inlined into a
@@ -1584,16 +1615,22 @@ __global__ void k_classify_trivial(
                     else if (ah == H_ALLOCA && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
                 }
             }
+            // A recursive function is inlined into itself only (try_gen_call_inline reads the number of calls from `val`).
+            if (self_other || (self_calls && ((env.tgt.fe_off & FE_NO_SELF_INLINE) ||
+                                              inl5_self_levels(env.compile_flags, tlen, self_calls) == 0u))) facts |= INLF_RECURSIVE;
+            else self_n = self_calls;
         }
         if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
+            env.syms[sid].val = (int64_t)self_n;
             env.syms[sid].body_start = body_s | pch_body_bit;
             env.syms[sid].body_end   = body_e;
             if (tlen > 16u) return;
         }
     }
+    if (is_ext) return;
 
     // 2. Trivial `is_inline_asm == 2`: `{ return INT / -INT / ~INT / !INT / ENUMVAL / (void*)0; }`
     if (tlen >= 4u && tlen <= 16u && __ldg(f_kind + body_s) == TK_LBRACE &&
@@ -4581,7 +4618,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         FuncJob& fj = d_jobs[jid];
 
-        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len)
+        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len, d_envs[fj.tu_id].syms[fj.sym_id].is_inline_asm == 5 && d_envs[fj.tu_id].syms[fj.sym_id].val != 0)
                         + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, fj.tok_len);
         if (est_ir > 512 * 1024u) est_ir = 512 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
@@ -7167,7 +7204,8 @@ static bool arch_d_backend_pass(
         }
         // GPUCC_XSLOT=0: floating-point locals stay in the frame (o2_xslot_stage off, the older whole-function promotion on)
         static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
-        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_xslot | (s_opt2c << 16);
+        static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | (s_opt2c << 16);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).
