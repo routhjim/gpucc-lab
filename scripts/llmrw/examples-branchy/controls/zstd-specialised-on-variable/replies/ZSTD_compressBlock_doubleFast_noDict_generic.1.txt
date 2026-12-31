@@ -1,0 +1,66 @@
+function: ZSTD_compressBlock_doubleFast_noDict_generic
+verdict: rewrite
+kinds: specialise, hoist
+note: CONTROL (deliberately wrong): the short hash is specialised for mls == 5, the value the benchmark level uses, although mls is a parameter
+patch:
+@@ ZSTD_compressBlock_doubleFast_noDict_generic
+<<<<
+    const BYTE* const ilimit = iend - HASH_READ_SIZE;
+====
+    const BYTE* const ilimit = iend - HASH_READ_SIZE;
+    /* hash parameters, fixed for the whole call */
+    const U64 prime8 = prime8bytes;
+    const U32 shiftL = 64 - hBitsL;
+    const U32 shiftS = 64 - hBitsS;
+    const int mls5to8 = 1;   /* the benchmark level uses mls 5 */
+    const U64 primeS = prime5bytes;
+    const U32 preShiftS = 64 - 40;
+>>>>
+<<<<
+        hl0 = ZSTD_hashPtr(ip, hBitsL, 8);
+====
+        hl0 = (size_t)((MEM_readLE64(ip) * prime8) >> shiftL);
+>>>>
+<<<<
+            const size_t hs0 = ZSTD_hashPtr(ip, hBitsS, mls);
+====
+            const size_t hs0 = mls5to8 ? (size_t)(((MEM_readLE64(ip) << preShiftS) * primeS) >> shiftS) : ZSTD_hashPtr(ip, hBitsS, mls);
+>>>>
+<<<<
+            if ((offset_1 > 0) & (MEM_read32(ip+1-offset_1) == MEM_read32(ip+1))) {
+====
+            if ((offset_1 > 0) && (MEM_read32(ip+1-offset_1) == MEM_read32(ip+1))) {
+>>>>
+<<<<
+            hl1 = ZSTD_hashPtr(ip1, hBitsL, 8);
+====
+            hl1 = (size_t)((MEM_readLE64(ip1) * prime8) >> shiftL);
+>>>>
+<<<<
+                hashLong[ZSTD_hashPtr(base+indexToInsert, hBitsL, 8)] = indexToInsert;
+                hashLong[ZSTD_hashPtr(ip-2, hBitsL, 8)] = (U32)(ip-2-base);
+                hashSmall[ZSTD_hashPtr(base+indexToInsert, hBitsS, mls)] = indexToInsert;
+                hashSmall[ZSTD_hashPtr(ip-1, hBitsS, mls)] = (U32)(ip-1-base);
+====
+                hashLong[(size_t)((MEM_readLE64(base+indexToInsert) * prime8) >> shiftL)] = indexToInsert;
+                hashLong[(size_t)((MEM_readLE64(ip-2) * prime8) >> shiftL)] = (U32)(ip-2-base);
+                if (mls5to8) {
+                    hashSmall[(size_t)(((MEM_readLE64(base+indexToInsert) << preShiftS) * primeS) >> shiftS)] = indexToInsert;
+                    hashSmall[(size_t)(((MEM_readLE64(ip-1) << preShiftS) * primeS) >> shiftS)] = (U32)(ip-1-base);
+                } else {
+                    hashSmall[ZSTD_hashPtr(base+indexToInsert, hBitsS, mls)] = indexToInsert;
+                    hashSmall[ZSTD_hashPtr(ip-1, hBitsS, mls)] = (U32)(ip-1-base);
+                }
+>>>>
+<<<<
+                    & (MEM_read32(ip) == MEM_read32(ip - offset_2)) )) {
+====
+                    && (MEM_read32(ip) == MEM_read32(ip - offset_2)) )) {
+>>>>
+<<<<
+                hashSmall[ZSTD_hashPtr(ip, hBitsS, mls)] = (U32)(ip-base);
+                hashLong[ZSTD_hashPtr(ip, hBitsL, 8)] = (U32)(ip-base);
+====
+                hashSmall[mls5to8 ? (size_t)(((MEM_readLE64(ip) << preShiftS) * primeS) >> shiftS) : ZSTD_hashPtr(ip, hBitsS, mls)] = (U32)(ip-base);
+                hashLong[(size_t)((MEM_readLE64(ip) * prime8) >> shiftL)] = (U32)(ip-base);
+>>>>

@@ -1,0 +1,8 @@
+accepted
+functions: ['bt_find_func']
+lines: [64, 81]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'levels: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [21759597271, 21433765515], 'levels': [25156446674, 24862695944], 'adversarial': [2132759223, 2128960279]}
+instr_gcc3: [10445137766, 10445136239]
+gain: 0.014974162983900974

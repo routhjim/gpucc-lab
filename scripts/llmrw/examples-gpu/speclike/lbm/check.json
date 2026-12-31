@@ -1,0 +1,53 @@
+{
+ "unit": "speclike/lbm",
+ "function": "step",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 1,
+  "accepted": 1,
+  "shadow_cases": 18,
+  "gpu_runs": 18,
+  "overlap_refusals": 0,
+  "fallback_runs": 3
+ },
+ "variants": {
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "step_sweep0_e0229cd5",
+     "loop": 0,
+     "guard": "NX >= 1 && NY >= 1 && NZ >= 1",
+     "min_work": "4000000",
+     "contraction": "87415 value(s) differ; first: case 0, data set random, array 1, element 1919: expected 9.861731135531643, got 9.861731135531645",
+     "notes": [
+      "gk-shadow: note array 3 is outside the harness's arrays: its range is not checked",
+      "gk-shadow: note array 4 is outside the harness's arrays: its range is not checked",
+      "gk-shadow: note array 5 is outside the harness's arrays: its range is not checked",
+      "gk-shadow: note array 6 is outside the harness's arrays: its range is not checked",
+      "gk-shadow: note array 7 is outside the harness's arrays: its range is not checked"
+     ],
+     "guard_objects": [
+      "FORCE",
+      "NX",
+      "NY",
+      "NZ",
+      "OMEGA"
+     ],
+     "gpu_runs": 18
+    }
+   ]
+  }
+ },
+ "default_variant": "sweep"
+}

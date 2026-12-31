@@ -1,0 +1,8 @@
+accepted
+functions: ['ZSTD_decodeSequence']
+lines: [119, 167]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [4799710171, 4693883382], 'mixed': [8253494447, 8172694787], 'adversarial': [463348118, 453597005]}
+instr_gcc3: [1700111891, 1696179746]
+gain: 0.02204857902450208

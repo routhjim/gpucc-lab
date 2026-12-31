@@ -1,0 +1,44 @@
+function: luaD_precall
+verdict: rewrite
+kinds: outline-cold, hoist
+note: CONTROL (deliberately wrong): the function pointer is kept in a local across checkstackGCp, which may move the stack
+code:
+CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {
+ retry:
+  if (l_likely(ttypetag(s2v(func)) == LUA_VLCL)) {  /* Lua function */
+    CallInfo *ci;
+    CallInfo *next;
+    StkId func0 = func;   /* remembered before the stack check */
+    Proto *p = clLvalue(s2v(func))->p;
+    int narg = cast_int(L->top.p - func) - 1;  /* number of real arguments */
+    int nfixparams = p->numparams;
+    int fsize = p->maxstacksize;  /* frame size */
+    checkstackGCp(L, fsize, func);
+    /* prepCallInfo(L, func, nresults, 0, func + 1 + fsize) */
+    next = L->ci->next;
+    ci = L->ci = (next ? next : luaE_extendCI(L));
+    ci->func.p = func0;
+    ci->nresults = nresults;
+    ci->callstatus = 0;
+    ci->top.p = func + 1 + fsize;
+    L->ci = ci;
+    ci->u.l.savedpc = p->code;  /* starting point */
+    for (; narg < nfixparams; narg++)
+      setnilvalue(s2v(L->top.p++));  /* complete missing arguments */
+    lua_assert(ci->top.p <= L->stack_last.p);
+    return ci;
+  }
+  switch (ttypetag(s2v(func))) {
+    case LUA_VCCL:  /* C closure */
+      precallC(L, func, nresults, clCvalue(s2v(func))->f);
+      return NULL;
+    case LUA_VLCF:  /* light C function */
+      precallC(L, func, nresults, fvalue(s2v(func)));
+      return NULL;
+    default: {  /* not a function */
+      func = tryfuncTM(L, func);  /* try to get '__call' metamethod */
+      /* return luaD_precall(L, func, nresults); */
+      goto retry;  /* try again with metamethod */
+    }
+  }
+}

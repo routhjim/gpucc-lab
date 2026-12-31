@@ -1,0 +1,10 @@
+accepted
+ variant timeloop: 1 kernel(s), loops 0
+  kernel kernel_adi_timeloop0_e4f376db compiled
+  config 0 (-DN=16 -DTSTEPS=3): shadow ok (9 nest runs checked), GPU = original on 16 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 1 (-DN=47 -DTSTEPS=2): shadow ok (6 nest runs checked), GPU = original on 8 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+ variant sweep: 2 kernel(s), loops 1,4
+  kernel kernel_adi_sweep1_27402b68 compiled
+  kernel kernel_adi_sweep4_183e72a9 compiled
+  config 0 (-DN=16 -DTSTEPS=3): shadow ok (36 nest runs checked), GPU = original on 16 cases x 3 runs, gpucc build ok, 3 fallbacks ok
+  config 1 (-DN=47 -DTSTEPS=2): shadow ok (18 nest runs checked), GPU = original on 8 cases x 3 runs, gpucc build ok, 3 fallbacks ok

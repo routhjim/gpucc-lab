@@ -1,0 +1,8 @@
+accepted
+functions: ['ZSTD_compressBlock_doubleFast_noDict_generic']
+lines: [209, 221]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [4799710171, 4720941705], 'mixed': [8253494447, 8053449135], 'adversarial': [463348118, 459638614]}
+instr_gcc3: [1700111891, 1711914477]
+gain: 0.016411088001921814

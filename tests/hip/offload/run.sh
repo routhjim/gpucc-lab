@@ -140,5 +140,8 @@ if [ -n "$HOSTCXX" ]; then
     && ! grep -q "ran on the GPU" $W/guarded.rw.log \
     && ok "rewrite filter + gcc: forms on the GPU, guarded on the CPU" || bad "rewrite filter + gcc"
 fi
+# 9. loop nests with a GPU kernel from a sidecar file (-fgpu-kernels, docs/llm-gpu-kernels.md)
+$T/kernels.sh $G > $W/kernels.log 2>&1 || fail=1
+grep '^ok\|^FAIL\|^skip' $W/kernels.log
 [ $fail = 0 ] && echo "OFFLOAD ALL PASSED" || echo "OFFLOAD SOME FAILED"
 exit $fail

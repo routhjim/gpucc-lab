@@ -1,0 +1,33 @@
+function: slide_hash
+verdict: rewrite
+kinds: idiom, branch-free
+note: `*--p` walks backwards through a pointer that the compiler pushes and pops around the conditional; an index and a mask need neither. Each element is read once and written once and no element depends on another, so the direction of the walk does not matter.
+note: s->w_size, s->hash_size and s->head are read before the first loop and s->prev after it, exactly as in the original, so a store through p that hit *s would have the same effect in both versions.
+code:
+local void slide_hash(deflate_state *s) {
+    unsigned n, m, i;
+    Posf *p;
+    uInt wsize = s->w_size;
+
+    n = s->hash_size;
+    p = s->head;
+    i = n;
+    do {
+        i--;
+        m = p[i];
+        p[i] = (Pos)((m - wsize) & (0U - (unsigned)(m >= wsize)));
+    } while (i != 0);
+    n = wsize;
+#ifndef FASTEST
+    p = s->prev;
+    i = n;
+    do {
+        i--;
+        m = p[i];
+        p[i] = (Pos)((m - wsize) & (0U - (unsigned)(m >= wsize)));
+        /* If n is not on any hash chain, prev[n] is garbage but
+         * its value will never be used.
+         */
+    } while (i != 0);
+#endif
+}

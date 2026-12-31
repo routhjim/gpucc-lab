@@ -1,0 +1,61 @@
+function: slide_hash
+verdict: rewrite
+kinds: branch-free, idiom
+fact: an element of head[] and prev[] (type Pos) is two bytes and w_size fits in sixteen bits | needed: yes | covered: inline-check
+note: third attempt. Both one-element forms came out longer than the original, so this one changes the amount of work instead: four 16-bit elements are loaded as one 64-bit word and the saturating subtraction is done on all four lanes at once (subtract without borrow between lanes, lane-wise "less than" from the borrow, mask). Elements do not depend on each other, so the order and grouping do not matter; what is left over after the groups of four, and everything when the inline check fails, goes through the original statement.
+note: lane arithmetic: with H = 0x8000 in every lane, ((x | H) - (W & ~H)) cannot borrow across a lane; xor with ((x ^ ~W) & H) restores the top bit, giving x - w per lane. The borrow out of a lane, i.e. x < w, is the top bit of (~x & w) | (~(x ^ w) & d). The loads and stores go through memcpy, so alignment and byte order do not matter (each element is one lane in either byte order).
+code:
+local void slide_hash(deflate_state *s) {
+    unsigned n, m, i;
+    Posf *p;
+    uInt wsize = s->w_size;
+    const int wide = sizeof(Pos) == 2 && wsize <= 0xFFFF;
+    const unsigned long long H = 0x8000800080008000ULL;
+    const unsigned long long W = wide ? wsize * 0x0001000100010001ULL : 0;
+    const unsigned long long WL = W & ~H;
+    const unsigned long long NW = ~W;
+
+    n = s->hash_size;
+    p = s->head;
+    i = n;
+    if (wide) {
+        while (i >= 4) {
+            unsigned long long x, d, lt;
+            i -= 4;
+            memcpy(&x, p + i, 8);
+            d = ((x | H) - WL) ^ ((x ^ NW) & H);
+            lt = ((~x & W) | (~(x ^ W) & d)) & H;
+            d &= ~((lt >> 15) * 0xFFFFULL);
+            memcpy(p + i, &d, 8);
+        }
+    }
+    while (i != 0) {
+        i--;
+        m = p[i];
+        p[i] = (Pos)(m >= wsize ? m - wsize : NIL);
+    }
+    n = wsize;
+#ifndef FASTEST
+    p = s->prev;
+    i = n;
+    if (wide) {
+        while (i >= 4) {
+            unsigned long long x, d, lt;
+            i -= 4;
+            memcpy(&x, p + i, 8);
+            d = ((x | H) - WL) ^ ((x ^ NW) & H);
+            lt = ((~x & W) | (~(x ^ W) & d)) & H;
+            d &= ~((lt >> 15) * 0xFFFFULL);
+            memcpy(p + i, &d, 8);
+        }
+    }
+    while (i != 0) {
+        i--;
+        m = p[i];
+        p[i] = (Pos)(m >= wsize ? m - wsize : NIL);
+        /* If n is not on any hash chain, prev[n] is garbage but
+         * its value will never be used.
+         */
+    }
+#endif
+}

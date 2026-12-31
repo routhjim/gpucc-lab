@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but no gain: executed instructions on the benchmark input -0.26% (21759597271 -> 21701945844); at least -0.5% is needed
+functions: ['helper2']
+lines: [358, 359]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'levels: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+instr: {'bench': [21759597271, 21701945844], 'levels': [25156446674, 25204676393], 'adversarial': [2132759223, 2132987875]}
+instr_gcc3: [10445137766, 10445137988]
+gain: 0.002649471232486267

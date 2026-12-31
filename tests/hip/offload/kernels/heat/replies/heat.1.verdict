@@ -1,0 +1,4 @@
+accepted
+ variant timeloop: 1 kernel(s), loops 0
+  kernel heat_timeloop0_1166ff40 compiled
+  config 0 (): shadow ok (12 nest runs checked), GPU = original on 24 cases x 3 runs, gpucc build ok, 3 fallbacks ok

@@ -1,0 +1,3 @@
+function: kernel_seidel_2d
+verdict: none
+note: The sweep updates A in place and every element reads neighbours that the same sweep has already written (A[i-1][*] and A[i][j-1]) and neighbours it has not yet written (A[i][j+1], A[i+1][*]). The result of element (i, j) therefore depends on the exact order of the updates; any thread-per-element kernel would read old values where the loop reads new ones. A wavefront schedule over anti-diagonals would keep the values, but with the 9-point stencil the dependence (i-1, j+1) -> (i, j) forces fronts of constant 2i + j, each a strided sliver of the array, launched 3n times per step: not a data-parallel kernel in the sense asked for, and I cannot make it bit-exact with confidence. No kernel.

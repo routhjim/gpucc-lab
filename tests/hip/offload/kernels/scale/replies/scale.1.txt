@@ -1,0 +1,23 @@
+function: scale
+verdict: kernels
+note: Element-wise; bias is a global that the loop reads, passed as a scalar (the tool guards it against overlap with y). Written by hand for the regression test.
+--- kernel
+variant: sweep
+loop: 0
+guard: n >= 1
+array: y | out | float | y | n
+array: x | in | float | x | n
+ints: n
+floats: f | bias
+work: n
+min-work: 50000
+code:
+#include "gpucc_kernel.h"
+__global__ void k_scale(float* y, const float* x, float f, float bias, long n) {
+    long i = GK_TID;
+    if (i < n) y[i] = f * x[i] + bias;
+}
+GK_RUN {
+    GK_LAUNCH(k_scale, I[0], (float*)buf[0], (const float*)buf[1], (float)F[0], (float)F[1], I[0]);
+    return GK_STATUS;
+}

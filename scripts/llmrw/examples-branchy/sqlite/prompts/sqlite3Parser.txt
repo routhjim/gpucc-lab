@@ -1,0 +1,754 @@
+# Task: rewrite one hot C function so that a simple compiler executes fewer instructions
+
+A C compiler (gpucc) is fast at compiling and weak at optimising. Below is one function that is
+hot in a benchmark, the types and helpers it uses, and what the compiler makes of it. Rewrite the
+function at source level into an **equivalent** one that this compiler turns into fewer executed
+instructions, or say that no such rewrite exists.
+
+You are doing by hand what an optimising compiler does with alias analysis, inlining heuristics
+and reasoning across basic blocks. Your answer is checked by machine: the program is rebuilt with
+your function and run against the original on several inputs, including adversarial ones (empty,
+tiny, incompressible, damaged), with two compilers and under address and undefined-behaviour
+sanitizers; where you give a `fuzz:` line the function is also called alone with random arguments,
+**including pointer arguments that overlap each other**. Then executed instructions are counted.
+Accepted means: identical behaviour everywhere, and at least 0.5% fewer executed instructions of
+the whole program on its benchmark input, no input slower by more than 0.5%. A correct rewrite
+that does not reach that is recorded as "no gain".
+
+## Rules
+
+1. Same observable behaviour for every input the original defines: same return value, same values
+   in every object that is read later (by this function, by a callee, by the caller, after an
+   early return, after a `goto`), same calls in the same order with the same arguments. Do not
+   change the function's name, parameters or return type.
+2. Assume nothing the code does not guarantee. In particular:
+   - **A store through a pointer may change any object whose address could be that pointer.** A
+     store through `unsigned char *` may legally change *any* object, including the fields of the
+     struct you are caching. Do **not** argue from the types of two pointers alone. A value may be
+     kept in a local across a store only if (a) the stored-to object is a local of this function
+     whose address does not escape, or (b) both addresses are derived, inside this function, from
+     the same base with different constant offsets, or (c) a run-time test you write establishes
+     it: either an `if` inside the function (`covered: inline-check`), or a `guard:` line
+     (`covered: guard`), for which the tool emits `if (guard) <your function> else <the
+     original>`. In a guard, `DISJOINT(p, n, q, k)` is true when the `n` elements at `p` and the
+     `k` elements at `q` share no byte. A guard may use the parameters only (`s->window` is fine
+     when `s` is a parameter) and must be cheap: it runs on every call.
+   - **A call may read or write anything reachable from its arguments and from globals.** Before
+     a call that could observe a cached value, write it back; after a call that could change it,
+     load it again. A helper whose body you can see in the prompt may be reasoned about; a
+     function whose body you cannot see may do anything.
+   - A value cached in a local must be written back on **every** way out: each `return`, each
+     `goto` or `break` that leaves the region, the fall-through.
+   - A specialised copy may be used only at call sites where the argument is that constant by
+     the text of the code (a literal, an enumerator, a `const` local initialised with one), not
+     where it "always is in practice".
+   - No new undefined behaviour: no signed overflow the original did not have, no shift by a
+     negative or too large count, no read before a bounds check that the original did after it,
+     no load that the original would not have executed (a hoisted load must be one the original
+     executes on every path through the region, or be guarded).
+3. Change only this function. You may add new `static` functions and file-scope `static const`
+   tables (they are placed before the function), and, with an `also:` line, redefine other
+   functions **of the same file** (needed when a call site in another function must change).
+   Types, macros, headers and other files stay as they are.
+4. Keep it small. Every changed line is a line the checks have to cover.
+
+## What this compiler does and does not do (measured on its output)
+
+- **It remembers nothing about memory.** Every `p->f`, `*p`, `a[i]` and every global is loaded
+  each time the text reads it and stored each time the text assigns it, also inside a loop in
+  which nothing else touches memory; `s->n += 1; if (s->n > k)` is load, add, store, load,
+  compare. The address of a global or `static` table is computed again at each use, and a global
+  scalar read in a loop is read in every iteration. Locals whose address is not taken live in
+  registers (about a dozen at once; the rest in the stack frame).
+- **Inlining**: small `static` functions and `static inline` helpers are inlined (a token budget
+  per callee and per caller; a helper containing a loop is not inlined). What is not inlined is
+  called with all arguments evaluated; a constant argument is then **not** propagated into the
+  callee, and `if (mode == CONST)` inside it is tested at run time on every call. The prompt
+  lists the calls that were left in the function.
+- **`__attribute__((noinline))` is ignored** for small statics (they are inlined anyway), and a
+  large static is kept out of line because of its size, not because of the attribute.
+  `__builtin_expect` is accepted and has no effect; code is laid out in source order. So moving
+  a rare path into a separate function only pays when that function is too big to be inlined, or
+  when it removes work from the common path (spills, saved registers, a long jump).
+- **Conditions**: `a < b ? a : b` and one-armed `if (c) x = y;` with simple operands become
+  conditional moves; `v < 0 ? -v : v`, nested `?:`, and `if / else` chains become branches.
+  `abs()`, `labs()` are inlined without a branch. `c += (a >= lo) & (a < hi)` is branch-free;
+  `if (a >= lo && a < hi) c++` branches on the first comparison.
+- **Arithmetic**: a rotate by a constant written `(x << k) | (x >> (32 - k))` becomes one `rol`;
+  by a variable count it stays two shifts. A byte swap written with shifts and masks, and a
+  big- or little-endian load written byte by byte, stay 12 to 15 instructions; `memcpy` of 2, 4
+  or 8 bytes into a local is one load, `__builtin_bswap32/64` is one instruction. Division and
+  remainder by a constant are a real `idiv`/`div` (slow, but only a few instructions; the count
+  of executed instructions barely changes when you replace them by shifts, the time does).
+- **Loops**: a byte-copy or byte-fill loop is compiled as written, one byte per iteration
+  (`memcpy`/`memset`/`memchr`/`memcmp` calls go to libc, which is far faster for more than a few
+  bytes and slower for 1 to 3). `*d++ = *s++` costs more than `d[i] = s[i]`. A loop-invariant
+  load is **not** hoisted: `for (i = 0; i < q->n; i++) s += q->d[i];` loads `q->n` and `q->d` in
+  every iteration, even though the loop stores nothing.
+- **Division**: also `x / 8` and `x % 8` on `unsigned` are a `div` instruction (20 to 40 cycles);
+  written as `x >> 3` and `x & 7` they are one cheap instruction each. Only the unsigned forms
+  are equivalent as they stand; a signed `x / 8` needs the rounding fix-up.
+
+## The rewrite kinds (name the ones you use in `kinds:`)
+
+- `scalar-cache`: a struct field, global or `*p` that is read and written repeatedly is copied
+  into a local at entry (or around a loop), used from the local, and written back at every exit
+  and before every call that could observe it. State why nothing in between can change or
+  observe it (rule 2), or guard it.
+- `specialise`: a function called with constant arguments gets a copy with the constants folded
+  and the dead branches removed; the call sites with those constants call the copy.
+- `outline-cold`: error handling or a rare case inside a hot loop moves into a separate
+  `static` function, so that the hot path keeps more values in registers and stays short.
+- `branch-free`: counts, min/max/clamp/abs/select, sign tricks, a compare chain replaced by a
+  table lookup when the domain is small.
+- `idiom`: a hand-written loop or expression replaced by what the compiler or libc does well
+  (`memcpy`, `memset`, `memchr`, `memcmp`, a rotate, `__builtin_bswap`, a fixed-size `memcpy`
+  load), pointer walking replaced by indexing.
+- `hoist`: an invariant load or address computation moved out of a loop in which the compiler
+  cannot prove it invariant (pointer stores or calls in the loop), with the argument or a guard.
+
+## Reply format
+
+Plain text, exactly these keys, one per line, then the code:
+
+    function: <name>
+    verdict: rewrite            (or: none, when no correct rewrite would help)
+    kinds: <comma-separated, from the six names above>
+    also: <other functions of the same file that you redefine>      (optional)
+    guard: <C condition over the parameters>                         (zero or more lines; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check|none      (zero or more lines)
+    fuzz: <how to call the function alone with random arguments, see below>     (optional)
+    note: <one line of explanation>                                  (zero or more lines)
+    code:
+    <new static helpers and tables, then the complete definition of every function you change;
+     the function named in `function:` comes last>
+
+For a long function you may send a patch instead of `code:`:
+
+    patch:
+    @@ new
+    <<<<
+    ====
+    <text of new static helpers and tables>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines of the function exactly as written, enough of them to occur only once in it>
+    ====
+    <their replacement>
+    >>>>
+
+(any number of hunks per function, any number of `@@` blocks for the functions named in
+`function:` and `also:`).
+
+`fact` lines: every assumption about memory or values that the rewrite relies on and that the
+text of the function (plus the helpers shown) does not already guarantee. `needed: yes` = the
+rewrite is wrong without it; such a fact must be `covered` by a `guard:` line or by a test inside
+your code. An uncovered needed fact is rejected before anything is compiled. What the code itself
+guarantees goes into a `note:`.
+
+`fuzz` (only for a function that can be called on its own: scalars and pointers to plain data, no
+set-up through other functions): one binding per parameter, in parameter order, separated by `;`:
+`n = rnd(lo, hi)` for an integer, `x = arr(<element type>, <count>)` for a pointer to arithmetic
+data (the count may use earlier names; `arr(type, count, lo, hi)` restricts the values),
+`s = raw(<type>, <count>)` for a pointer to objects of any type filled with random bytes. Choose
+sizes so that the ORIGINAL stays inside every array. Pointer arguments will sometimes overlap.
+
+If the function is already written the way this compiler needs (everything hot is in locals, no
+repeated loads, no constant arguments to fold), say `verdict: none` and name in a `note:` what
+the remaining cost is. A wrong `rewrite` costs more than an honest `none`.
+
+
+## The function
+
+Program `sqlite`, file `sqlite3.c`, function `sqlite3Parser`. As written:
+
+```c
+SQLITE_PRIVATE void sqlite3Parser(
+  void *yyp,                   /* The parser */
+  int yymajor,                 /* The major token code number */
+  sqlite3ParserTOKENTYPE yyminor       /* The value for the token */
+  sqlite3ParserARG_PDECL               /* Optional %extra_argument parameter */
+){
+  YYMINORTYPE yyminorunion;
+  YYACTIONTYPE yyact;   /* The parser action. */
+#if !defined(YYERRORSYMBOL) && !defined(YYNOERRORRECOVERY)
+  int yyendofinput;     /* True if we are at the end of input */
+#endif
+#ifdef YYERRORSYMBOL
+  int yyerrorhit = 0;   /* True if yymajor has invoked an error */
+#endif
+  yyParser *yypParser = (yyParser*)yyp;  /* The parser */
+  sqlite3ParserCTX_FETCH
+  sqlite3ParserARG_STORE
+
+  assert( yypParser->yytos!=0 );
+#if !defined(YYERRORSYMBOL) && !defined(YYNOERRORRECOVERY)
+  yyendofinput = (yymajor==0);
+#endif
+
+  yyact = yypParser->yytos->stateno;
+#ifndef NDEBUG
+  if( yyTraceFILE ){
+    if( yyact < YY_MIN_REDUCE ){
+      fprintf(yyTraceFILE,"%sInput '%s' in state %d\n",
+              yyTracePrompt,yyTokenName[yymajor],yyact);
+    }else{
+      fprintf(yyTraceFILE,"%sInput '%s' with pending reduce %d\n",
+              yyTracePrompt,yyTokenName[yymajor],yyact-YY_MIN_REDUCE);
+    }
+  }
+#endif
+
+  while(1){ /* Exit by "break" */
+    assert( yypParser->yytos>=yypParser->yystack );
+    assert( yyact==yypParser->yytos->stateno );
+    yyact = yy_find_shift_action((YYCODETYPE)yymajor,yyact);
+    if( yyact >= YY_MIN_REDUCE ){
+      unsigned int yyruleno = yyact - YY_MIN_REDUCE; /* Reduce by this rule */
+#ifndef NDEBUG
+      assert( yyruleno<(int)(sizeof(yyRuleName)/sizeof(yyRuleName[0])) );
+      if( yyTraceFILE ){
+        int yysize = yyRuleInfoNRhs[yyruleno];
+        if( yysize ){
+          fprintf(yyTraceFILE, "%sReduce %d [%s]%s, pop back to state %d.\n",
+            yyTracePrompt,
+            yyruleno, yyRuleName[yyruleno],
+            yyruleno<YYNRULE_WITH_ACTION ? "" : " without external action",
+            yypParser->yytos[yysize].stateno);
+        }else{
+          fprintf(yyTraceFILE, "%sReduce %d [%s]%s.\n",
+            yyTracePrompt, yyruleno, yyRuleName[yyruleno],
+            yyruleno<YYNRULE_WITH_ACTION ? "" : " without external action");
+        }
+      }
+#endif /* NDEBUG */
+
+      /* Check that the stack is large enough to grow by a single entry
+      ** if the RHS of the rule is empty.  This ensures that there is room
+      ** enough on the stack to push the LHS value */
+      if( yyRuleInfoNRhs[yyruleno]==0 ){
+#ifdef YYTRACKMAXSTACKDEPTH
+        if( (int)(yypParser->yytos - yypParser->yystack)>yypParser->yyhwm ){
+          yypParser->yyhwm++;
+          assert( yypParser->yyhwm ==
+                  (int)(yypParser->yytos - yypParser->yystack));
+        }
+#endif
+        if( yypParser->yytos>=yypParser->yystackEnd ){
+          if( yyGrowStack(yypParser) ){
+            yyStackOverflow(yypParser);
+            break;
+          }
+        }
+      }
+      yyact = yy_reduce(yypParser,yyruleno,yymajor,yyminor sqlite3ParserCTX_PARAM);
+    }else if( yyact <= YY_MAX_SHIFTREDUCE ){
+      yy_shift(yypParser,yyact,(YYCODETYPE)yymajor,yyminor);
+#ifndef YYNOERRORRECOVERY
+      yypParser->yyerrcnt--;
+#endif
+      break;
+    }else if( yyact==YY_ACCEPT_ACTION ){
+      yypParser->yytos--;
+      yy_accept(yypParser);
+      return;
+    }else{
+      assert( yyact == YY_ERROR_ACTION );
+      yyminorunion.yy0 = yyminor;
+#ifdef YYERRORSYMBOL
+      int yymx;
+#endif
+#ifndef NDEBUG
+      if( yyTraceFILE ){
+        fprintf(yyTraceFILE,"%sSyntax Error!\n",yyTracePrompt);
+      }
+#endif
+#ifdef YYERRORSYMBOL
+      /* A syntax error has occurred.
+      ** The response to an error depends upon whether or not the
+      ** grammar defines an error token "ERROR".
+      **
+      ** This is what we do if the grammar does define ERROR:
+      **
+      **  * Call the %syntax_error function.
+      **
+      **  * Begin popping the stack until we enter a state where
+      **    it is legal to shift the error symbol, then shift
+      **    the error symbol.
+      **
+      **  * Set the error count to three.
+      **
+      **  * Begin accepting and shifting new tokens.  No new error
+      **    processing will occur until three tokens have been
+      **    shifted successfully.
+      **
+      */
+      if( yypParser->yyerrcnt<0 ){
+        yy_syntax_error(yypParser,yymajor,yyminor);
+      }
+      yymx = yypParser->yytos->major;
+      if( yymx==YYERRORSYMBOL || yyerrorhit ){
+#ifndef NDEBUG
+        if( yyTraceFILE ){
+          fprintf(yyTraceFILE,"%sDiscard input token %s\n",
+             yyTracePrompt,yyTokenName[yymajor]);
+        }
+#endif
+        yy_destructor(yypParser, (YYCODETYPE)yymajor, &yyminorunion);
+        yymajor = YYNOCODE;
+      }else{
+        while( yypParser->yytos > yypParser->yystack ){
+          yyact = yy_find_reduce_action(yypParser->yytos->stateno,
+                                        YYERRORSYMBOL);
+          if( yyact<=YY_MAX_SHIFTREDUCE ) break;
+          yy_pop_parser_stack(yypParser);
+        }
+        if( yypParser->yytos <= yypParser->yystack || yymajor==0 ){
+          yy_destructor(yypParser,(YYCODETYPE)yymajor,&yyminorunion);
+          yy_parse_failed(yypParser);
+#ifndef YYNOERRORRECOVERY
+          yypParser->yyerrcnt = -1;
+#endif
+          yymajor = YYNOCODE;
+        }else if( yymx!=YYERRORSYMBOL ){
+          yy_shift(yypParser,yyact,YYERRORSYMBOL,yyminor);
+        }
+      }
+      yypParser->yyerrcnt = 3;
+      yyerrorhit = 1;
+      if( yymajor==YYNOCODE ) break;
+      yyact = yypParser->yytos->stateno;
+#elif defined(YYNOERRORRECOVERY)
+      /* If the YYNOERRORRECOVERY macro is defined, then do not attempt to
+      ** do any kind of error recovery.  Instead, simply invoke the syntax
+      ** error routine and continue going as if nothing had happened.
+      **
+      ** Applications can set this macro (for example inside %include) if
+      ** they intend to abandon the parse upon the first syntax error seen.
+      */
+      yy_syntax_error(yypParser,yymajor, yyminor);
+      yy_destructor(yypParser,(YYCODETYPE)yymajor,&yyminorunion);
+      break;
+#else  /* YYERRORSYMBOL is not defined */
+      /* This is what we do if the grammar does not define ERROR:
+      **
+      **  * Report an error message, and throw away the input token.
+      **
+      **  * If the input token is $, then fail the parse.
+      **
+      ** As before, subsequent error messages are suppressed until
+      ** three input tokens have been successfully shifted.
+      */
+      if( yypParser->yyerrcnt<=0 ){
+        yy_syntax_error(yypParser,yymajor, yyminor);
+      }
+      yypParser->yyerrcnt = 3;
+      yy_destructor(yypParser,(YYCODETYPE)yymajor,&yyminorunion);
+      if( yyendofinput ){
+        yy_parse_failed(yypParser);
+#ifndef YYNOERRORRECOVERY
+        yypParser->yyerrcnt = -1;
+#endif
+      }
+      break;
+#endif
+    }
+  }
+#ifndef NDEBUG
+  if( yyTraceFILE ){
+    yyStackEntry *i;
+    char cDiv = '[';
+    fprintf(yyTraceFILE,"%sReturn. Stack=",yyTracePrompt);
+    for(i=&yypParser->yystack[1]; i<=yypParser->yytos; i++){
+      fprintf(yyTraceFILE,"%c%s", cDiv, yyTokenName[i->major]);
+      cDiv = ' ';
+    }
+    fprintf(yyTraceFILE,"]\n");
+  }
+#endif
+  return;
+}
+```
+
+After preprocessing (what the compiler sees):
+
+```c
+static void sqlite3Parser(
+  void *yyp,
+  int yymajor,
+  Token yyminor
+){
+  YYMINORTYPE yyminorunion;
+  unsigned short int yyact;
+  yyParser *yypParser = (yyParser*)yyp;
+  Parse *pParse=yypParser->pParse;
+ ((void) (0))
+                              ;
+  yyact = yypParser->yytos->stateno;
+  while(1){
+   ((void) (0))
+                                                 ;
+   ((void) (0))
+                                             ;
+    yyact = yy_find_shift_action((unsigned short int)yymajor,yyact);
+    if( yyact >= 1257 ){
+      unsigned int yyruleno = yyact - 1257;
+      if( yyRuleInfoNRhs[yyruleno]==0 ){
+        if( yypParser->yytos>=yypParser->yystackEnd ){
+          if( yyGrowStack(yypParser) ){
+            yyStackOverflow(yypParser);
+            break;
+          }
+        }
+      }
+      yyact = yy_reduce(yypParser,yyruleno,yymajor,yyminor ,pParse);
+    }else if( yyact <= 1253 ){
+      yy_shift(yypParser,yyact,(unsigned short int)yymajor,yyminor);
+      break;
+    }else if( yyact==1255 ){
+      yypParser->yytos--;
+      yy_accept(yypParser);
+      return;
+    }else{
+     ((void) (0))
+                                       ;
+      yyminorunion.yy0 = yyminor;
+      yy_syntax_error(yypParser,yymajor, yyminor);
+      yy_destructor(yypParser,(unsigned short int)yymajor,&yyminorunion);
+      break;
+    }
+  }
+  return;
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define SQLITE_PRIVATE static
+#define YYACTIONTYPE unsigned short int
+#define YYCODETYPE unsigned short int
+#define YYNOCODE 322
+#define YYNRULE_WITH_ACTION 344
+#define YY_ACCEPT_ACTION 1255
+#define YY_ERROR_ACTION 1254
+#define YY_MAX_SHIFTREDUCE 1253
+#define YY_MIN_REDUCE 1257
+#define sqlite3ParserARG_PDECL 
+#define sqlite3ParserARG_STORE 
+#define sqlite3ParserCTX_FETCH Parse *pParse=yypParser->pParse;
+#define sqlite3ParserCTX_PARAM ,pParse
+#define sqlite3ParserTOKENTYPE Token
+```
+
+### Types
+
+```c
+typedef struct sqlite3 sqlite3;
+typedef unsigned long long int sqlite_uint64;
+typedef sqlite_uint64 sqlite3_uint64;
+typedef sqlite_uint64 u64;
+typedef unsigned int u32;
+typedef unsigned char u8;
+typedef struct Cte Cte;
+typedef struct Expr Expr;
+typedef struct ExprList ExprList;
+typedef struct IdList IdList;
+typedef struct OnOrUsing OnOrUsing;
+typedef struct Parse Parse;
+typedef struct Select Select;
+typedef struct SrcList SrcList;
+typedef struct Token Token;
+typedef struct TriggerStep TriggerStep;
+typedef struct Upsert Upsert;
+typedef struct Window Window;
+typedef struct With With;
+typedef union {
+  int yyinit;
+  Token yy0;
+  ExprList* yy14;
+  With* yy59;
+  Cte* yy67;
+  Upsert* yy122;
+  IdList* yy132;
+  int yy144;
+  const char* yy168;
+  SrcList* yy203;
+  Window* yy211;
+  OnOrUsing yy269;
+  struct TrigEvent yy286;
+  struct {int value; int mask;} yy383;
+  u32 yy391;
+  TriggerStep* yy427;
+  Expr* yy454;
+  u8 yy462;
+  struct FrameBound yy509;
+  Select* yy555;
+} YYMINORTYPE;
+typedef struct yyStackEntry yyStackEntry;
+typedef struct yyParser yyParser;
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+static int yyGrowStack(yyParser *p){
+  int oldSize = 1 + (int)(p->yystackEnd - p->yystack);
+  int newSize;
+  int idx;
+  yyStackEntry *pNew;
+  newSize = oldSize*2 + 100;
+  idx = (int)(p->yytos - p->yystack);
+  if( p->yystack==p->yystk0 ){
+    pNew = parserStackRealloc(0, newSize*sizeof(pNew[0]));
+    if( pNew==0 ) return 1;
+    memcpy(pNew, p->yystack, oldSize*sizeof(pNew[0]));
+  }else{
+    pNew = parserStackRealloc(p->yystack, newSize*sizeof(pNew[0]));
+    if( pNew==0 ) return 1;
+  }
+  p->yystack = pNew;
+  p->yytos = &p->yystack[idx];
+  p->yystackEnd = &p->yystack[newSize-1];
+  return 0;
+}
+static void yyStackOverflow(yyParser *yypParser){
+   Parse *pParse=yypParser->pParse;
+   while( yypParser->yytos>yypParser->yystack ) yy_pop_parser_stack(yypParser);
+  sqlite3OomFault(pParse->db);
+   yypParser->pParse=pParse;
+}
+static void yy_accept(
+  yyParser *yypParser
+){
+  Parse *pParse=yypParser->pParse;
+ ((void) (0))
+                                               ;
+  yypParser->pParse=pParse;
+}
+/* yy_destructor: 107 lines, not shown */ static void yy_destructor( yyParser *yypParser, unsigned short int yymajor, YYMINORTYPE *yypminor );
+static unsigned short int yy_find_reduce_action(
+  unsigned short int stateno,
+  unsigned short int iLookAhead
+){
+  int i;
+ ((void) (0))
+                                   ;
+  i = yy_reduce_ofst[stateno];
+ ((void) (0))
+                               ;
+  i += iLookAhead;
+ ((void) (0))
+                                    ;
+ ((void) (0))
+                                      ;
+  return yy_action[i];
+}
+static unsigned short int yy_find_shift_action(
+  unsigned short int iLookAhead,
+  unsigned short int stateno
+){
+  int i;
+  if( stateno>582 ) return stateno;
+ ((void) (0))
+                                    ;
+  do{
+    i = yy_shift_ofst[stateno];
+   ((void) (0))
+                 ;
+   ((void) (0))
+                               ;
+   ((void) (0))
+                                           ;
+   ((void) (0))
+                                 ;
+   ((void) (0))
+                                  ;
+    i += iLookAhead;
+   ((void) (0))
+                                 ;
+    if( yy_lookahead[i]!=iLookAhead ){
+      unsigned short int iFallback;
+     ((void) (0))
+                                                                  ;
+      iFallback = yyFallback[iLookAhead];
+      if( iFallback!=0 ){
+       ((void) (0))
+                                         ;
+        iLookAhead = iFallback;
+        continue;
+      }
+      {
+        int j = i - iLookAhead + 102;
+       ((void) (0))
+                                                                      ;
+        if( yy_lookahead[j]==102 && iLookAhead>0 ){
+          return yy_action[j];
+        }
+      }
+      return yy_default[stateno];
+    }else{
+     ((void) (0))
+                                                                      ;
+      return yy_action[i];
+    }
+  }while(1);
+}
+static void yy_pop_parser_stack(yyParser *pParser){
+  yyStackEntry *yytos;
+ ((void) (0))
+                            ;
+ ((void) (0))
+                                            ;
+  yytos = pParser->yytos--;
+  yy_destructor(pParser, yytos->major, &yytos->minor);
+}
+/* yy_reduce: 1709 lines, not shown */ static unsigned short int yy_reduce( yyParser *yypParser, unsigned int yyruleno, int yyLookahead, Token yyLookaheadToken ,Parse *pParse );
+static void yy_shift(
+  yyParser *yypParser,
+  unsigned short int yyNewState,
+  unsigned short int yyMajor,
+  Token yyMinor
+){
+  yyStackEntry *yytos;
+  yypParser->yytos++;
+  yytos = yypParser->yytos;
+  if( yytos>yypParser->yystackEnd ){
+    if( yyGrowStack(yypParser) ){
+      yypParser->yytos--;
+      yyStackOverflow(yypParser);
+      return;
+    }
+    yytos = yypParser->yytos;
+   ((void) (0))
+                                           ;
+  }
+  if( yyNewState > 582 ){
+    yyNewState += 1257 - 845;
+  }
+  yytos->stateno = yyNewState;
+  yytos->major = yyMajor;
+  yytos->minor.yy0 = yyMinor;
+  ;
+}
+static void yy_syntax_error(
+  yyParser *yypParser,
+  int yymajor,
+  Token yyminor
+){
+  Parse *pParse=yypParser->pParse;
+  (void)(yymajor);
+  if( yyminor.z[0] ){
+    sqlite3ErrorMsg(pParse, "near \"%T\": syntax error", &yyminor);
+  }else{
+    sqlite3ErrorMsg(pParse, "incomplete input");
+  }
+  yypParser->pParse=pParse;
+}
+static void *parserStackRealloc(void *pOld, sqlite3_uint64 newSize){
+    return sqlite3FaultSim(700) ? 0 : sqlite3_realloc(pOld, newSize);
+  }
+static void *sqlite3OomFault(sqlite3 *db){
+  if( db->mallocFailed==0 && db->bBenignMalloc==0 ){
+    db->mallocFailed = 1;
+    if( db->nVdbeExec>0 ){
+      __atomic_store_n((&db->u1.isInterrupted),(1),0);
+    }
+    db->lookaside.bDisable++;db->lookaside.sz=0;
+    if( db->pParse ){
+      Parse *pParse;
+      sqlite3ErrorMsg(db->pParse, "out of memory");
+      db->pParse->rc = 7;
+      for(pParse=db->pParse->pOuterParse; pParse; pParse = pParse->pOuterParse){
+        pParse->nErr++;
+        pParse->rc = 7;
+      }
+    }
+  }
+  return 0;
+}
+/* sqlite3ErrorMsg: 53 lines, not shown */ static void sqlite3ErrorMsg(Parse *pParse, const char *zFormat, ...);
+static int sqlite3FaultSim(int iTest){
+  int (*xCallback)(int) = sqlite3Config.xTestCallback;
+  return xCallback ? xCallback(iTest) : 0;
+}
+void *sqlite3_realloc(void *pOld, int n){
+  if( sqlite3_initialize() ) return 0;
+  if( n<0 ) n = 0;
+  return sqlite3Realloc(pOld, n);
+}
+/* sqlite3Realloc: 67 lines, not shown */ static void *sqlite3Realloc(void *pOld, u64 nBytes);
+/* sqlite3_initialize: 111 lines, not shown */ int sqlite3_initialize(void);
+```
+
+## How hot it is, and what the compiler makes of it
+
+On the benchmark input the gpucc build executes 7.86e+09 instructions, gcc -O3 4.53e+09 (1.73x). This function holds **2.8%** of gpucc's (samples in the function itself; callees that were not inlined count separately). As compiled by gpucc it has 112 instructions, 29 of them with a stack-frame operand, and 8 calls.
+Calls left in it (not inlined), with each callee's own share of the program: `sqlite3ErrorMsg` x2 (0.0%), `yy_find_shift_action` x1 (3.5%), `yyGrowStack` x1 (0.0%), `yyStackOverflow` x1 (0.0%), `yy_reduce` x1 (4.8%), `yy_shift` x1 (1.2%), `yy_destructor` x1 (0.0%).
+
+Hottest code (AT&T syntax, gpucc's output):
+
+```
+window of 28 instructions holding 58% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+    34  mov %rbx,-0x98(%rbp)
+     0  mov %r12,-0xa0(%rbp)
+     0  mov %r13,-0xa8(%rbp)
+     0  mov %r14,-0xb0(%rbp)
+     0  mov %r15,-0xb8(%rbp)
+     0  mov %esi,%r14d
+     0  mov %rdx,%r15
+    45  mov %rcx,%r13
+     0  mov %rdi,%rbx
+     0  mov 0x8(%rdi),%rax
+     0  mov %rax,-0x48(%rbp)
+     0  mov (%rdi),%rax
+     0  movzwl (%rax),%eax
+     0  mov %ax,-0x38(%rbp)
+     0  mov -0x48(%rbp),%rax
+    34  mov %rax,%r9
+     0  mov %r9,-0xc8(%rbp)
+     3  movzwl %r14w,%edi
+    10  movzwl -0x38(%rbp),%esi
+    88  call 548910 <yy_find_shift_action>
+     1  movzwl %ax,%eax
+    12  mov %ax,-0x38(%rbp)
+    20  cmp $0x4e9,%eax
+    21  jl 55302f <sqlite3Parser+0xef>
+     0  sub $0x4e9,%eax
+    31  mov %rax,%r12
+     5  lea 0x6a2ec(%rip),%rcx # 5bd2b6 <yyRuleInfoNRhs>
+    18  movsbq (%rcx,%rax,1),%rax
+
+window of 28 instructions holding 28% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+     0  je 553005 <sqlite3Parser+0xc5>
+     0  mov %rbx,%rdi
+     0  call 548a30 <yyStackOverflow>
+     0  jmp 553100 <sqlite3Parser+0x1c0>
+     0  mov %r12d,%r9d
+     3  movslq %r14d,%rdx
+    19  mov %r15,%rcx
+     1  mov %r13,%r8
+    37  mov %rbx,%rdi
+     4  mov %r9,%rsi
+     9  mov -0xc8(%rbp),%r9
+     0  call 548b30 <yy_reduce>
+     8  movzwl %ax,%eax
+     7  mov %ax,-0x38(%rbp)
+     0  jmp 552f9a <sqlite3Parser+0x5a>
+     0  movzwl -0x38(%rbp),%eax
+    31  cmp $0x4e5,%eax
+     5  jg 553065 <sqlite3Parser+0x125>
+     0  mov %rbx,%rdi
+     0  movzwl -0x38(%rbp),%esi
+    16  movzwl %r14w,%eax
+     4  mov %rax,-0x60(%rbp)
+     1  mov %r13,-0x68(%rbp)
+     0  mov %rax,%rdx
+     2  mov %r15,%rcx
+     0  mov %r13,%r8
+     6  call 548a80 <yy_shift>
+     3  jmp 553100 <sqlite3Parser+0x1c0>
+```

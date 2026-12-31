@@ -1,0 +1,67 @@
+{
+ "unit": "polybench/heat-3d",
+ "function": "kernel_heat_3d",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep",
+    "timeloop"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 3,
+  "accepted": 3,
+  "shadow_cases": 56,
+  "gpu_runs": 102,
+  "overlap_refusals": 34,
+  "fallback_runs": 18
+ },
+ "variants": {
+  "timeloop": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_heat_3d_timeloop0_1f6a5263",
+     "loop": 0,
+     "guard": "TSTEPS >= 1 && n >= 3",
+     "min_work": "4000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 18
+    }
+   ]
+  },
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_heat_3d_sweep1_456c1502",
+     "loop": 1,
+     "guard": "n >= 3",
+     "min_work": "4000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 84
+    },
+    {
+     "id": "kernel_heat_3d_sweep4_fa6a6144",
+     "loop": 4,
+     "guard": "n >= 3",
+     "min_work": "4000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 84
+    }
+   ]
+  }
+ },
+ "default_variant": "timeloop"
+}

@@ -1,0 +1,5 @@
+# prompts that quote most of a large function are left out (regenerate with `llmrw.py bprompts`)
+lua/prompts/luaV_execute*.txt
+sqlite/prompts/sqlite3Insert*.txt
+sqlite/prompts/sqlite3RunParser*.txt
+controls/*/prompts/

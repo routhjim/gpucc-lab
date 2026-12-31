@@ -1,0 +1,49 @@
+function: quickscan
+verdict: rewrite
+kinds: hoist
+note: IsSpace(cin) is isspace(), which with this C library expands to `(*__ctype_b_loc())[c] & _ISspace` (see the preprocessed text): a call through the PLT for every character of every input line. The table pointer it returns can only change when the locale changes, which takes a call; so it is fetched once at the `PlainScan` label and again after each statement of that loop that may call something (the two CONTINUE_PAREN_INCR uses; the other CONTINUE_ macros leave the loop and come back through the label). The test itself is the expansion shown in the prompt.
+note: only for glibc (`__GLIBC__`); elsewhere the original test is compiled.
+patch:
+@@ quickscan
+<<<<
+  char cWait = (char)qss; /* intentional narrowing loss */
+====
+  char cWait = (char)qss; /* intentional narrowing loss */
+#ifdef __GLIBC__
+  const unsigned short *qsTab;  /* the table isspace() indexes */
+#endif
+>>>>
+<<<<
+  PlainScan:
+    while( (cin = *zLine++)!=0 ){
+      if( IsSpace(cin) )
+        continue;
+====
+  PlainScan:
+#ifdef __GLIBC__
+    qsTab = *__ctype_b_loc();
+#endif
+    while( (cin = *zLine++)!=0 ){
+#ifdef __GLIBC__
+      if( qsTab[(unsigned char)cin] & (unsigned short)_ISspace )
+#else
+      if( IsSpace(cin) )
+#endif
+        continue;
+>>>>
+<<<<
+        CONTINUE_PAREN_INCR(pst, 1);
+====
+        CONTINUE_PAREN_INCR(pst, 1);
+#ifdef __GLIBC__
+        qsTab = *__ctype_b_loc();
+#endif
+>>>>
+<<<<
+        CONTINUE_PAREN_INCR(pst, -1);
+====
+        CONTINUE_PAREN_INCR(pst, -1);
+#ifdef __GLIBC__
+        qsTab = *__ctype_b_loc();
+#endif
+>>>>

@@ -1,0 +1,771 @@
+# Task: rewrite one hot C function so that a simple compiler executes fewer instructions
+
+A C compiler (gpucc) is fast at compiling and weak at optimising. Below is one function that is
+hot in a benchmark, the types and helpers it uses, and what the compiler makes of it. Rewrite the
+function at source level into an **equivalent** one that this compiler turns into fewer executed
+instructions, or say that no such rewrite exists.
+
+You are doing by hand what an optimising compiler does with alias analysis, inlining heuristics
+and reasoning across basic blocks. Your answer is checked by machine: the program is rebuilt with
+your function and run against the original on several inputs, including adversarial ones (empty,
+tiny, incompressible, damaged), with two compilers and under address and undefined-behaviour
+sanitizers; where you give a `fuzz:` line the function is also called alone with random arguments,
+**including pointer arguments that overlap each other**. Then executed instructions are counted.
+Accepted means: identical behaviour everywhere, and at least 0.5% fewer executed instructions of
+the whole program on its benchmark input, no input slower by more than 0.5%. A correct rewrite
+that does not reach that is recorded as "no gain".
+
+## Rules
+
+1. Same observable behaviour for every input the original defines: same return value, same values
+   in every object that is read later (by this function, by a callee, by the caller, after an
+   early return, after a `goto`), same calls in the same order with the same arguments. Do not
+   change the function's name, parameters or return type.
+2. Assume nothing the code does not guarantee. In particular:
+   - **A store through a pointer may change any object whose address could be that pointer.** A
+     store through `unsigned char *` may legally change *any* object, including the fields of the
+     struct you are caching. Do **not** argue from the types of two pointers alone. A value may be
+     kept in a local across a store only if (a) the stored-to object is a local of this function
+     whose address does not escape, or (b) both addresses are derived, inside this function, from
+     the same base with different constant offsets, or (c) a run-time test you write establishes
+     it: either an `if` inside the function (`covered: inline-check`), or a `guard:` line
+     (`covered: guard`), for which the tool emits `if (guard) <your function> else <the
+     original>`. In a guard, `DISJOINT(p, n, q, k)` is true when the `n` elements at `p` and the
+     `k` elements at `q` share no byte. A guard may use the parameters only (`s->window` is fine
+     when `s` is a parameter) and must be cheap: it runs on every call.
+   - **A call may read or write anything reachable from its arguments and from globals.** Before
+     a call that could observe a cached value, write it back; after a call that could change it,
+     load it again. A helper whose body you can see in the prompt may be reasoned about; a
+     function whose body you cannot see may do anything.
+   - A value cached in a local must be written back on **every** way out: each `return`, each
+     `goto` or `break` that leaves the region, the fall-through.
+   - A specialised copy may be used only at call sites where the argument is that constant by
+     the text of the code (a literal, an enumerator, a `const` local initialised with one), not
+     where it "always is in practice".
+   - No new undefined behaviour: no signed overflow the original did not have, no shift by a
+     negative or too large count, no read before a bounds check that the original did after it,
+     no load that the original would not have executed (a hoisted load must be one the original
+     executes on every path through the region, or be guarded).
+3. Change only this function. You may add new `static` functions and file-scope `static const`
+   tables (they are placed before the function), and, with an `also:` line, redefine other
+   functions **of the same file** (needed when a call site in another function must change).
+   Types, macros, headers and other files stay as they are.
+4. Keep it small. Every changed line is a line the checks have to cover.
+
+## What this compiler does and does not do (measured on its output)
+
+- **It remembers nothing about memory.** Every `p->f`, `*p`, `a[i]` and every global is loaded
+  each time the text reads it and stored each time the text assigns it, also inside a loop in
+  which nothing else touches memory; `s->n += 1; if (s->n > k)` is load, add, store, load,
+  compare. The address of a global or `static` table is computed again at each use, and a global
+  scalar read in a loop is read in every iteration. Locals whose address is not taken live in
+  registers (about a dozen at once; the rest in the stack frame).
+- **Inlining**: small `static` functions and `static inline` helpers are inlined (a token budget
+  per callee and per caller; a helper containing a loop is not inlined). What is not inlined is
+  called with all arguments evaluated; a constant argument is then **not** propagated into the
+  callee, and `if (mode == CONST)` inside it is tested at run time on every call. The prompt
+  lists the calls that were left in the function.
+- **`__attribute__((noinline))` is ignored** for small statics (they are inlined anyway), and a
+  large static is kept out of line because of its size, not because of the attribute.
+  `__builtin_expect` is accepted and has no effect; code is laid out in source order. So moving
+  a rare path into a separate function only pays when that function is too big to be inlined, or
+  when it removes work from the common path (spills, saved registers, a long jump).
+- **Conditions**: `a < b ? a : b` and one-armed `if (c) x = y;` with simple operands become
+  conditional moves; `v < 0 ? -v : v`, nested `?:`, and `if / else` chains become branches.
+  `abs()`, `labs()` are inlined without a branch. `c += (a >= lo) & (a < hi)` is branch-free;
+  `if (a >= lo && a < hi) c++` branches on the first comparison.
+- **Arithmetic**: a rotate by a constant written `(x << k) | (x >> (32 - k))` becomes one `rol`;
+  by a variable count it stays two shifts. A byte swap written with shifts and masks, and a
+  big- or little-endian load written byte by byte, stay 12 to 15 instructions; `memcpy` of 2, 4
+  or 8 bytes into a local is one load, `__builtin_bswap32/64` is one instruction. Division and
+  remainder by a constant are a real `idiv`/`div` (slow, but only a few instructions; the count
+  of executed instructions barely changes when you replace them by shifts, the time does).
+- **Loops**: a byte-copy or byte-fill loop is compiled as written, one byte per iteration
+  (`memcpy`/`memset`/`memchr`/`memcmp` calls go to libc, which is far faster for more than a few
+  bytes and slower for 1 to 3). `*d++ = *s++` costs more than `d[i] = s[i]`. A loop-invariant
+  load is **not** hoisted: `for (i = 0; i < q->n; i++) s += q->d[i];` loads `q->n` and `q->d` in
+  every iteration, even though the loop stores nothing.
+- **Division**: also `x / 8` and `x % 8` on `unsigned` are a `div` instruction (20 to 40 cycles);
+  written as `x >> 3` and `x & 7` they are one cheap instruction each. Only the unsigned forms
+  are equivalent as they stand; a signed `x / 8` needs the rounding fix-up.
+
+## The rewrite kinds (name the ones you use in `kinds:`)
+
+- `scalar-cache`: a struct field, global or `*p` that is read and written repeatedly is copied
+  into a local at entry (or around a loop), used from the local, and written back at every exit
+  and before every call that could observe it. State why nothing in between can change or
+  observe it (rule 2), or guard it.
+- `specialise`: a function called with constant arguments gets a copy with the constants folded
+  and the dead branches removed; the call sites with those constants call the copy.
+- `outline-cold`: error handling or a rare case inside a hot loop moves into a separate
+  `static` function, so that the hot path keeps more values in registers and stays short.
+- `branch-free`: counts, min/max/clamp/abs/select, sign tricks, a compare chain replaced by a
+  table lookup when the domain is small.
+- `idiom`: a hand-written loop or expression replaced by what the compiler or libc does well
+  (`memcpy`, `memset`, `memchr`, `memcmp`, a rotate, `__builtin_bswap`, a fixed-size `memcpy`
+  load), pointer walking replaced by indexing.
+- `hoist`: an invariant load or address computation moved out of a loop in which the compiler
+  cannot prove it invariant (pointer stores or calls in the loop), with the argument or a guard.
+
+## Reply format
+
+Plain text, exactly these keys, one per line, then the code:
+
+    function: <name>
+    verdict: rewrite            (or: none, when no correct rewrite would help)
+    kinds: <comma-separated, from the six names above>
+    also: <other functions of the same file that you redefine>      (optional)
+    guard: <C condition over the parameters>                         (zero or more lines; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check|none      (zero or more lines)
+    fuzz: <how to call the function alone with random arguments, see below>     (optional)
+    note: <one line of explanation>                                  (zero or more lines)
+    code:
+    <new static helpers and tables, then the complete definition of every function you change;
+     the function named in `function:` comes last>
+
+For a long function you may send a patch instead of `code:`:
+
+    patch:
+    @@ new
+    <<<<
+    ====
+    <text of new static helpers and tables>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines of the function exactly as written, enough of them to occur only once in it>
+    ====
+    <their replacement>
+    >>>>
+
+(any number of hunks per function, any number of `@@` blocks for the functions named in
+`function:` and `also:`).
+
+`fact` lines: every assumption about memory or values that the rewrite relies on and that the
+text of the function (plus the helpers shown) does not already guarantee. `needed: yes` = the
+rewrite is wrong without it; such a fact must be `covered` by a `guard:` line or by a test inside
+your code. An uncovered needed fact is rejected before anything is compiled. What the code itself
+guarantees goes into a `note:`.
+
+`fuzz` (only for a function that can be called on its own: scalars and pointers to plain data, no
+set-up through other functions): one binding per parameter, in parameter order, separated by `;`:
+`n = rnd(lo, hi)` for an integer, `x = arr(<element type>, <count>)` for a pointer to arithmetic
+data (the count may use earlier names; `arr(type, count, lo, hi)` restricts the values),
+`s = raw(<type>, <count>)` for a pointer to objects of any type filled with random bytes. Choose
+sizes so that the ORIGINAL stays inside every array. Pointer arguments will sometimes overlap.
+
+If the function is already written the way this compiler needs (everything hot is in locals, no
+repeated loads, no constant arguments to fold), say `verdict: none` and name in a `note:` what
+the remaining cost is. A wrong `rewrite` costs more than an honest `none`.
+
+
+## The function
+
+Program `sqlite`, file `sqlite3.c`, function `sqlite3BtreeTableMoveto`. As written:
+
+```c
+SQLITE_PRIVATE int sqlite3BtreeTableMoveto(
+  BtCursor *pCur,          /* The cursor to be moved */
+  i64 intKey,              /* The table key */
+  int biasRight,           /* If true, bias the search to the high end */
+  int *pRes                /* Write search results here */
+){
+  int rc;
+
+  assert( cursorOwnsBtShared(pCur) );
+  assert( sqlite3_mutex_held(pCur->pBtree->db->mutex) );
+  assert( pRes );
+  assert( pCur->pKeyInfo==0 );
+  assert( pCur->eState!=CURSOR_VALID || pCur->curIntKey!=0 );
+
+  /* If the cursor is already positioned at the point we are trying
+  ** to move to, then just return without doing any work */
+  if( pCur->eState==CURSOR_VALID && (pCur->curFlags & BTCF_ValidNKey)!=0 ){
+    if( pCur->info.nKey==intKey ){
+      *pRes = 0;
+      return SQLITE_OK;
+    }
+    if( pCur->info.nKey<intKey ){
+      if( (pCur->curFlags & BTCF_AtLast)!=0 ){
+        assert( cursorIsAtLastEntry(pCur) || CORRUPT_DB );
+        *pRes = -1;
+        return SQLITE_OK;
+      }
+      /* If the requested key is one more than the previous key, then
+      ** try to get there using sqlite3BtreeNext() rather than a full
+      ** binary search.  This is an optimization only.  The correct answer
+      ** is still obtained without this case, only a little more slowly. */
+      if( pCur->info.nKey+1==intKey ){
+        *pRes = 0;
+        rc = sqlite3BtreeNext(pCur, 0);
+        if( rc==SQLITE_OK ){
+          getCellInfo(pCur);
+          if( pCur->info.nKey==intKey ){
+            return SQLITE_OK;
+          }
+        }else if( rc!=SQLITE_DONE ){
+          return rc;
+        }
+      }
+    }
+  }
+
+#ifdef SQLITE_DEBUG
+  pCur->pBtree->nSeek++;   /* Performance measurement during testing */
+#endif
+
+  rc = moveToRoot(pCur);
+  if( rc ){
+    if( rc==SQLITE_EMPTY ){
+      assert( pCur->pgnoRoot==0 || pCur->pPage->nCell==0 );
+      *pRes = -1;
+      return SQLITE_OK;
+    }
+    return rc;
+  }
+  assert( pCur->pPage );
+  assert( pCur->pPage->isInit );
+  assert( pCur->eState==CURSOR_VALID );
+  assert( pCur->pPage->nCell > 0 );
+  assert( pCur->iPage==0 || pCur->apPage[0]->intKey==pCur->curIntKey );
+  assert( pCur->curIntKey );
+
+  for(;;){
+    int lwr, upr, idx, c;
+    Pgno chldPg;
+    MemPage *pPage = pCur->pPage;
+    u8 *pCell;                          /* Pointer to current cell in pPage */
+
+    /* pPage->nCell must be greater than zero. If this is the root-page
+    ** the cursor would have been INVALID above and this for(;;) loop
+    ** not run. If this is not the root-page, then the moveToChild() routine
+    ** would have already detected db corruption. Similarly, pPage must
+    ** be the right kind (index or table) of b-tree page. Otherwise
+    ** a moveToChild() or moveToRoot() call would have detected corruption.  */
+    assert( pPage->nCell>0 );
+    assert( pPage->intKey );
+    lwr = 0;
+    upr = pPage->nCell-1;
+    assert( biasRight==0 || biasRight==1 );
+    idx = upr>>(1-biasRight); /* idx = biasRight ? upr : (lwr+upr)/2; */
+    for(;;){
+      i64 nCellKey;
+      pCell = findCellPastPtr(pPage, idx);
+      if( pPage->intKeyLeaf ){
+        while( 0x80 <= *(pCell++) ){
+          if( pCell>=pPage->aDataEnd ){
+            return SQLITE_CORRUPT_PAGE(pPage);
+          }
+        }
+      }
+      getVarint(pCell, (u64*)&nCellKey);
+      if( nCellKey<intKey ){
+        lwr = idx+1;
+        if( lwr>upr ){ c = -1; break; }
+      }else if( nCellKey>intKey ){
+        upr = idx-1;
+        if( lwr>upr ){ c = +1; break; }
+      }else{
+        assert( nCellKey==intKey );
+        pCur->ix = (u16)idx;
+        if( !pPage->leaf ){
+          lwr = idx;
+          goto moveto_table_next_layer;
+        }else{
+          pCur->curFlags |= BTCF_ValidNKey;
+          pCur->info.nKey = nCellKey;
+          pCur->info.nSize = 0;
+          *pRes = 0;
+          return SQLITE_OK;
+        }
+      }
+      assert( lwr+upr>=0 );
+      idx = (lwr+upr)>>1;  /* idx = (lwr+upr)/2; */
+    }
+    assert( lwr==upr+1 || !pPage->leaf );
+    assert( pPage->isInit );
+    if( pPage->leaf ){
+      assert( pCur->ix<pCur->pPage->nCell );
+      pCur->ix = (u16)idx;
+      *pRes = c;
+      rc = SQLITE_OK;
+      goto moveto_table_finish;
+    }
+moveto_table_next_layer:
+    if( lwr>=pPage->nCell ){
+      chldPg = get4byte(&pPage->aData[pPage->hdrOffset+8]);
+    }else{
+      chldPg = get4byte(findCell(pPage, lwr));
+    }
+    pCur->ix = (u16)lwr;
+    rc = moveToChild(pCur, chldPg);
+    if( rc ) break;
+  }
+moveto_table_finish:
+  pCur->info.nSize = 0;
+  assert( (pCur->curFlags & BTCF_ValidOvfl)==0 );
+  return rc;
+}
+```
+
+After preprocessing (what the compiler sees):
+
+```c
+static int sqlite3BtreeTableMoveto(
+  BtCursor *pCur,
+  i64 intKey,
+  int biasRight,
+  int *pRes
+){
+  int rc;
+ ((void) (0))
+                                   ;
+ ((void) (0))
+                                                      ;
+ ((void) (0))
+               ;
+ ((void) (0))
+                            ;
+ ((void) (0))
+                                                           ;
+  if( pCur->eState==0 && (pCur->curFlags & 0x02)!=0 ){
+    if( pCur->info.nKey==intKey ){
+      *pRes = 0;
+      return 0;
+    }
+    if( pCur->info.nKey<intKey ){
+      if( (pCur->curFlags & 0x08)!=0 ){
+       ((void) (0))
+                                                        ;
+        *pRes = -1;
+        return 0;
+      }
+      if( pCur->info.nKey+1==intKey ){
+        *pRes = 0;
+        rc = sqlite3BtreeNext(pCur, 0);
+        if( rc==0 ){
+          getCellInfo(pCur);
+          if( pCur->info.nKey==intKey ){
+            return 0;
+          }
+        }else if( rc!=101 ){
+          return rc;
+        }
+      }
+    }
+  }
+  rc = moveToRoot(pCur);
+  if( rc ){
+    if( rc==16 ){
+     ((void) (0))
+                                                         ;
+      *pRes = -1;
+      return 0;
+    }
+    return rc;
+  }
+ ((void) (0))
+                      ;
+ ((void) (0))
+                              ;
+ ((void) (0))
+                                     ;
+ ((void) (0))
+                                 ;
+ ((void) (0))
+                                                                     ;
+ ((void) (0))
+                          ;
+  for(;;){
+    int lwr, upr, idx, c;
+    Pgno chldPg;
+    MemPage *pPage = pCur->pPage;
+    u8 *pCell;
+   ((void) (0))
+                           ;
+   ((void) (0))
+                          ;
+    lwr = 0;
+    upr = pPage->nCell-1;
+   ((void) (0))
+                                         ;
+    idx = upr>>(1-biasRight);
+    for(;;){
+      i64 nCellKey;
+      pCell = ((pPage)->aDataOfst + ((pPage)->maskPage & ((&(pPage)->aCellIdx[2*(idx)])[0]<<8 | (&(pPage)->aCellIdx[2*(idx)])[1])));
+      if( pPage->intKeyLeaf ){
+        while( 0x80 <= *(pCell++) ){
+          if( pCell>=pPage->aDataEnd ){
+            return sqlite3CorruptError(76482);
+          }
+        }
+      }
+      sqlite3GetVarint(pCell, (u64*)&nCellKey);
+      if( nCellKey<intKey ){
+        lwr = idx+1;
+        if( lwr>upr ){ c = -1; break; }
+      }else if( nCellKey>intKey ){
+        upr = idx-1;
+        if( lwr>upr ){ c = +1; break; }
+      }else{
+       ((void) (0))
+                                 ;
+        pCur->ix = (u16)idx;
+        if( !pPage->leaf ){
+          lwr = idx;
+          goto moveto_table_next_layer;
+        }else{
+          pCur->curFlags |= 0x02;
+          pCur->info.nKey = nCellKey;
+          pCur->info.nSize = 0;
+          *pRes = 0;
+          return 0;
+        }
+      }
+     ((void) (0))
+                         ;
+      idx = (lwr+upr)>>1;
+    }
+   ((void) (0))
+                                       ;
+   ((void) (0))
+                          ;
+    if( pPage->leaf ){
+     ((void) (0))
+                                          ;
+      pCur->ix = (u16)idx;
+      *pRes = c;
+      rc = 0;
+      goto moveto_table_finish;
+    }
+moveto_table_next_layer:
+    if( lwr>=pPage->nCell ){
+      chldPg = sqlite3Get4byte(&pPage->aData[pPage->hdrOffset+8]);
+    }else{
+      chldPg = sqlite3Get4byte(((pPage)->aData + ((pPage)->maskPage & ((&(pPage)->aCellIdx[2*(lwr)])[0]<<8 | (&(pPage)->aCellIdx[2*(lwr)])[1]))));
+    }
+    pCur->ix = (u16)lwr;
+    rc = moveToChild(pCur, chldPg);
+    if( rc ) break;
+  }
+moveto_table_finish:
+  pCur->info.nSize = 0;
+ ((void) (0))
+                                               ;
+  return rc;
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define BTCF_AtLast 0x08
+#define BTCF_ValidNKey 0x02
+#define BTCF_ValidOvfl 0x04
+#define CORRUPT_DB (sqlite3Config.neverCorrupt==0)
+#define CURSOR_VALID 0
+#define SQLITE_CORRUPT_PAGE(pMemPage) SQLITE_CORRUPT_PGNO(pMemPage->pgno)
+#define SQLITE_DONE 101
+#define SQLITE_EMPTY 16
+#define SQLITE_OK 0
+#define SQLITE_PRIVATE static
+#define findCell(P,I) ((P)->aData + ((P)->maskPage & get2byteAligned(&(P)->aCellIdx[2*(I)])))
+#define findCellPastPtr(P,I) ((P)->aDataOfst + ((P)->maskPage & get2byteAligned(&(P)->aCellIdx[2*(I)])))
+#define get4byte sqlite3Get4byte
+#define getVarint sqlite3GetVarint
+```
+
+### Types
+
+```c
+typedef __builtin_va_list __gnuc_va_list;
+typedef __gnuc_va_list va_list;
+  typedef long long int sqlite_int64;
+typedef unsigned long long int sqlite_uint64;
+typedef struct sqlite3_str sqlite3_str;
+typedef sqlite_int64 i64;
+typedef sqlite_uint64 u64;
+typedef unsigned int u32;
+typedef unsigned short int u16;
+typedef unsigned char u8;
+typedef struct sqlite3_str StrAccum;
+typedef u32 Pgno;
+typedef struct BtCursor BtCursor;
+typedef struct MemPage MemPage;
+typedef struct CellInfo CellInfo;
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+static void getCellInfo(BtCursor *pCur){
+  if( pCur->info.nSize==0 ){
+    pCur->curFlags |= 0x02;
+    btreeParseCell(pCur->pPage,pCur->ix,&pCur->info);
+  }else{
+    ;
+  }
+}
+/* moveToChild: 48 lines, not shown */ static int moveToChild(BtCursor *pCur, u32 newPgno);
+/* moveToRoot: 108 lines, not shown */ static int moveToRoot(BtCursor *pCur);
+static int sqlite3BtreeNext(BtCursor *pCur, int flags){
+  MemPage *pPage;
+  (void)(flags);
+ ((void) (0))
+                                   ;
+ ((void) (0))
+                               ;
+  pCur->info.nSize = 0;
+  pCur->curFlags &= ~(0x02|0x04);
+  if( pCur->eState!=0 ) return btreeNext(pCur);
+  pPage = pCur->pPage;
+  if( (++pCur->ix)>=pPage->nCell ){
+    pCur->ix--;
+    return btreeNext(pCur);
+  }
+  if( pPage->leaf ){
+    return 0;
+  }else{
+    return moveToLeftmost(pCur);
+  }
+}
+static int sqlite3CorruptError(int lineno){
+  ;
+  return sqlite3ReportError(11, lineno, "database corruption");
+}
+static u32 sqlite3Get4byte(const u8 *p){
+  ;
+  return ((unsigned)p[0]<<24) | (p[1]<<16) | (p[2]<<8) | p[3];
+}
+static u8 sqlite3GetVarint(const unsigned char *p, u64 *v){
+  u32 a,b,s;
+  if( ((signed char*)p)[0]>=0 ){
+    *v = *p;
+    return 1;
+  }
+  if( ((signed char*)p)[1]>=0 ){
+    *v = ((u32)(p[0]&0x7f)<<7) | p[1];
+    return 2;
+  }
+ ((void) (0))
+                                            ;
+ ((void) (0))
+                                                           ;
+  a = ((u32)p[0])<<14;
+  b = p[1];
+  p += 2;
+  a |= *p;
+  if (!(a&0x80))
+  {
+    a &= 0x001fc07f;
+    b &= 0x7f;
+    b = b<<7;
+    a |= b;
+    *v = a;
+    return 3;
+  }
+  a &= 0x001fc07f;
+  p++;
+  b = b<<14;
+  b |= *p;
+  if (!(b&0x80))
+  {
+    b &= 0x001fc07f;
+    a = a<<7;
+    a |= b;
+    *v = a;
+    return 4;
+  }
+  b &= 0x001fc07f;
+  s = a;
+  p++;
+  a = a<<14;
+  a |= *p;
+  if (!(a&0x80))
+  {
+    b = b<<7;
+    a |= b;
+    s = s>>18;
+    *v = ((u64)s)<<32 | a;
+    return 5;
+  }
+  s = s<<7;
+  s |= b;
+  p++;
+  b = b<<14;
+  b |= *p;
+  if (!(b&0x80))
+  {
+    a &= 0x001fc07f;
+    a = a<<7;
+    a |= b;
+    s = s>>18;
+    *v = ((u64)s)<<32 | a;
+    return 6;
+  }
+  p++;
+  a = a<<14;
+  a |= *p;
+  if (!(a&0x80))
+  {
+    a &= 0xf01fc07f;
+    b &= 0x001fc07f;
+    b = b<<7;
+    a |= b;
+    s = s>>11;
+    *v = ((u64)s)<<32 | a;
+    return 7;
+  }
+  a &= 0x001fc07f;
+  p++;
+  b = b<<14;
+  b |= *p;
+  if (!(b&0x80))
+  {
+    b &= 0xf01fc07f;
+    a = a<<7;
+    a |= b;
+    s = s>>4;
+    *v = ((u64)s)<<32 | a;
+    return 8;
+  }
+  p++;
+  a = a<<15;
+  a |= *p;
+  b &= 0x001fc07f;
+  b = b<<8;
+  a |= b;
+  s = s<<4;
+  b = p[-4];
+  b &= 0x7f;
+  b = b>>3;
+  s |= b;
+  *v = ((u64)s)<<32 | a;
+  return 9;
+}
+static void btreeParseCell(
+  MemPage *pPage,
+  int iCell,
+  CellInfo *pInfo
+){
+  pPage->xParseCell(pPage, ((pPage)->aData + ((pPage)->maskPage & ((&(pPage)->aCellIdx[2*(iCell)])[0]<<8 | (&(pPage)->aCellIdx[2*(iCell)])[1]))), pInfo);
+}
+/* btreeNext: 62 lines, not shown */ static int btreeNext(BtCursor *pCur);
+static int moveToLeftmost(BtCursor *pCur){
+  Pgno pgno;
+  int rc = 0;
+  MemPage *pPage;
+ ((void) (0))
+                                   ;
+ ((void) (0))
+                                     ;
+  while( rc==0 && !(pPage = pCur->pPage)->leaf ){
+   ((void) (0))
+                                  ;
+    pgno = sqlite3Get4byte(((pPage)->aData + ((pPage)->maskPage & ((&(pPage)->aCellIdx[2*(pCur->ix)])[0]<<8 | (&(pPage)->aCellIdx[2*(pCur->ix)])[1]))));
+    rc = moveToChild(pCur, pgno);
+  }
+  return rc;
+}
+static int sqlite3ReportError(int iErr, int lineno, const char *zType){
+  sqlite3_log(iErr, "%s at line %d of [%.10s]",
+              zType, lineno, 20+sqlite3_sourceid());
+  return iErr;
+}
+void sqlite3_log(int iErrCode, const char *zFormat, ...){
+  va_list ap;
+  if( sqlite3Config.xLog ){
+   __builtin_va_start(
+   ap
+   ,
+   zFormat
+   )
+                        ;
+    renderLogMsg(iErrCode, zFormat, ap);
+   __builtin_va_end(
+   ap
+   )
+             ;
+  }
+}
+const char *sqlite3_sourceid(void){ return "2024-12-07 20:39:59 2aabe05e2e8cae4847a802ee2daddc1d7413d8fc560254d93ee3e72c14685b6c"; }
+static void renderLogMsg(int iErrCode, const char *zFormat, va_list ap){
+  StrAccum acc;
+  char zMsg[70*3];
+  sqlite3StrAccumInit(&acc, 0, zMsg, sizeof(zMsg), 0);
+  sqlite3_str_vappendf(&acc, zFormat, ap);
+  sqlite3Config.xLog(sqlite3Config.pLogArg, iErrCode,
+                           sqlite3StrAccumFinish(&acc));
+}
+```
+
+## How hot it is, and what the compiler makes of it
+
+On the benchmark input the gpucc build executes 7.86e+09 instructions, gcc -O3 4.53e+09 (1.73x). This function holds **2.3%** of gpucc's (samples in the function itself; callees that were not inlined count separately); under gcc -O3 it holds 2.5% of gcc's. As compiled by gpucc it has 314 instructions, 31 of them with a stack-frame operand, and 7 calls.
+Calls left in it (not inlined), with each callee's own share of the program: `sqlite3BtreeNext` x1 (0.1%), `moveToRoot` x1 (0.1%), `sqlite3_sourceid` x1 (0.0%), `sqlite3_log` x1 (0.0%), `sqlite3GetVarint` x1 (1.1%), `moveToChild` x1 (0.3%).
+
+Hottest code (AT&T syntax, gpucc's output):
+
+```
+window of 28 instructions holding 57% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+     2  mov 0x68(%rbx),%r8
+     5  movzwl 0x1a(%rbx),%r9d
+     8  mov 0x60(%rbx),%r11
+     7  mov $0x2,%ecx
+     2  mov %r15d,%eax
+     9  imul %ecx,%eax
+     0  movslq %eax,%rax
+     4  movzbl (%r11,%rax,1),%eax
+    64  shl $0x8,%rax
+    11  mov %eax,%r10d
+     1  mov 0x60(%rbx),%r11
+     8  mov $0x2,%ecx
+     1  mov %r15d,%eax
+     1  imul %ecx,%eax
+     1  movslq %eax,%rax
+     7  movzbl 0x1(%r11,%rax,1),%eax
+     5  or %r10d,%eax
+    45  and %r9d,%eax
+     0  add %r8,%rax
+     7  mov %rax,%rdx
+    22  movzbl 0x2(%rbx),%eax
+     1  test %rax,%rax
+     0  je 461f4e <sqlite3BtreeTableMoveto+0x2ce>
+     0  mov %rdx,%r11
+     5  lea 0x1(%rdx),%rdx
+     5  movzbl (%r11),%eax
+    40  mov $0x80,%ecx
+    17  cmp %eax,%ecx
+
+window of 28 instructions holding 15% of the function's samples (left column: samples per instruction; a sample lands on the instruction after the one that was executing, and piles up behind slow ones, so read the columns as a region, not per line):
+     0  xor %eax,%eax
+     0  call 56efa0 <sqlite3_sourceid>
+     0  add $0x14,%rax
+     0  mov $0xb,%edi
+     0  mov %r13,%rsi
+     0  mov %r14,%rdx
+     0  mov $0x12ac2,%ecx
+     0  mov %rax,%r8
+     0  xor %eax,%eax
+     0  call 437780 <sqlite3_log>
+     0  mov $0xb,%eax
+     0  jmp 462142 <sqlite3BtreeTableMoveto+0x4c2>
+     0  jmp 461ee4 <sqlite3BtreeTableMoveto+0x264>
+     0  mov %rdx,%rdi
+     2  lea -0x68(%rbp),%rsi
+     1  call 43c0d0 <sqlite3GetVarint>
+     1  mov -0x68(%rbp),%rcx
+    46  mov -0x10(%rbp),%rax
+    16  cmp %rax,%rcx
+     0  jge 461f8f <sqlite3BtreeTableMoveto+0x30f>
+     0  mov %r15d,%eax
+     0  add $0x1,%eax
+     0  mov %rax,%r13
+     6  mov %rax,%rcx
+     2  cmp %r14d,%ecx
+     0  jle 46200e <sqlite3BtreeTableMoveto+0x38e>
+     0  mov $0xffffffff,%edi
+     1  jmp 462023 <sqlite3BtreeTableMoveto+0x3a3>
+```

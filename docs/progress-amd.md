@@ -77,6 +77,14 @@ PolyBench/C after the loop stage (agent's measurement, all 30 kernels correct): 
 gcc -O3 (was 2.67x on the same base) and 1.09x of gcc -O1; heat-3d 8.1x -> 1.9x, fdtd-2d 4.3x -> 1.4x,
 gemm 6.4x -> 3.1x. Loop kernel set: 25.5 billion instructions executed (30.1 before).
 
+| 12-31 | 573cdfb | second register round integrated with tidy, loop stage, vectoriser hooks and core1 (local aggregates in place, frameless functions) | 1.60x | 1.48x | 2.14x | 1.35x | 1.68x | loaded, one pass (0.450/0.281, 0.537/0.364, 0.172/0.080, 0.261/0.194, 0.594/0.353 s) |
+
+Executed instructions at 573cdfb against gcc -O3 (benchmark workloads, integration agent's measurement):
+zlib 8.39 vs 5.04 billion (1.67x), Lua 11.75 vs 7.00 (1.68x), zstd 3.97 vs 1.70 (2.33x), mbedTLS SHA-256
+6.71 vs 4.12 (1.63x), SQLite 7.62 vs 4.53 (1.68x), xz 19.8 vs 10.5 (1.90x), x264 126.9 vs 29.0 (4.38x).
+The sporadic start-up hangs and crashes of gpucc were traced to a race in the ROCm runtime library and
+are guarded against from this commit on (docs/amd-toolchain.md).
+
 Executed instructions at 9867434 against gcc -O3 (short test workloads): zstd round trip 5.08 vs 1.70
 billion (3.0x); Lua `tests/hip/lua_mix.lua` 144 vs 62 million (2.3x); SQLite `tests/hip/sqlite_mix.sql`
 686 vs 347 million (2.0x). Instructions per cycle are the same or slightly higher for gpucc: the gap

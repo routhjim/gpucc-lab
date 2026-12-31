@@ -1,0 +1,2 @@
+rejected by check: alias-lint
+`prev` is loaded from `s->...` into a local and then stored through, while other fields of `s` (h, hash_mask, hash_shift, head) are held in locals: the store may change them. State the no-overlap fact and cover it with a guard or an inline check

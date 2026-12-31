@@ -1,0 +1,260 @@
+{
+ "program": "x264",
+ "period": 6823677,
+ "samples": 20000,
+ "samples_gcc3": 20000,
+ "instr_gpucc": 136473526032,
+ "instr_gcc3": 29025429905,
+ "top": [
+  {
+   "fn": "x264_pixel_satd_8x4",
+   "file": "pixel.c",
+   "share": 20.82,
+   "cum": 20.8,
+   "instr": 282,
+   "stack": 22,
+   "calls": 0,
+   "gcc3_share": 31.91
+  },
+  {
+   "fn": "x264_pixel_sad_16x16",
+   "file": "pixel.c",
+   "share": 16.86,
+   "cum": 37.7,
+   "instr": 30,
+   "stack": 2,
+   "calls": 0,
+   "gcc3_share": 1.04
+  },
+  {
+   "fn": "pixel_avg",
+   "file": "mc.c",
+   "share": 11.46,
+   "cum": 49.1,
+   "instr": 42,
+   "stack": 14,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "x264_pixel_sad_8x8",
+   "file": "pixel.c",
+   "share": 8.94,
+   "cum": 58.1,
+   "instr": 30,
+   "stack": 2,
+   "calls": 0,
+   "gcc3_share": 0.68
+  },
+  {
+   "fn": "mc_chroma",
+   "file": "mc.c",
+   "share": 6.05,
+   "cum": 64.1,
+   "instr": 172,
+   "stack": 30,
+   "calls": 0,
+   "gcc3_share": 8.71
+  },
+  {
+   "fn": "pixel_hadamard_ac",
+   "file": "pixel.c",
+   "share": 4.29,
+   "cum": 68.4,
+   "instr": 470,
+   "stack": 19,
+   "calls": 0,
+   "gcc3_share": 3.96
+  },
+  {
+   "fn": "sub4x4_dct",
+   "file": "dct.c",
+   "share": 3.55,
+   "cum": 72.0,
+   "instr": 223,
+   "stack": 12,
+   "calls": 1,
+   "gcc3_share": 3.4
+  },
+  {
+   "fn": "quant_4x4x4",
+   "file": "quant.c",
+   "share": 1.89,
+   "cum": 73.8,
+   "instr": 67,
+   "stack": 7,
+   "calls": 0,
+   "gcc3_share": 3.71
+  },
+  {
+   "fn": "x264_pixel_satd_4x4",
+   "file": "pixel.c",
+   "share": 1.59,
+   "cum": 75.4,
+   "instr": 218,
+   "stack": 12,
+   "calls": 0,
+   "gcc3_share": 4.25
+  },
+  {
+   "fn": "x264_8_me_search_ref",
+   "file": "me.c",
+   "share": 1.56,
+   "cum": 77.0,
+   "instr": 6505,
+   "stack": 2387,
+   "calls": 53,
+   "gcc3_share": 4.64
+  },
+  {
+   "fn": "hpel_filter",
+   "file": "mc.c",
+   "share": 1.53,
+   "cum": 78.5,
+   "instr": 222,
+   "stack": 21,
+   "calls": 0,
+   "gcc3_share": 1.13
+  },
+  {
+   "fn": "sub8x8_dct8",
+   "file": "dct.c",
+   "share": 1.42,
+   "cum": 80.0,
+   "instr": 504,
+   "stack": 28,
+   "calls": 1,
+   "gcc3_share": 1.46
+  },
+  {
+   "fn": "pixel_sub_wxh",
+   "file": "dct.c",
+   "share": 1.36,
+   "cum": 81.3,
+   "instr": 37,
+   "stack": 8,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "sa8d_8x8",
+   "file": "pixel.c",
+   "share": 1.34,
+   "cum": 82.7,
+   "instr": 452,
+   "stack": 51,
+   "calls": 0,
+   "gcc3_share": 2.08
+  },
+  {
+   "fn": "get_ref",
+   "file": "mc.c",
+   "share": 1.28,
+   "cum": 83.9,
+   "instr": 123,
+   "stack": 24,
+   "calls": 3,
+   "gcc3_share": 4.49
+  },
+  {
+   "fn": "mc_weight",
+   "file": "mc.c",
+   "share": 1.22,
+   "cum": 85.2,
+   "instr": 118,
+   "stack": 18,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "refine_subpel",
+   "file": "me.c",
+   "share": 0.99,
+   "cum": 86.2,
+   "instr": 2431,
+   "stack": 897,
+   "calls": 65,
+   "gcc3_share": 1.44
+  },
+  {
+   "fn": "pixel_avg_wxh",
+   "file": "mc.c",
+   "share": 0.94,
+   "cum": 87.1,
+   "instr": 42,
+   "stack": 14,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "x264_pixel_ssd_16x16",
+   "file": "pixel.c",
+   "share": 0.81,
+   "cum": 87.9,
+   "instr": 26,
+   "stack": 2,
+   "calls": 0,
+   "gcc3_share": 0.29
+  },
+  {
+   "fn": "frame_init_lowres_core",
+   "file": "mc.c",
+   "share": 0.64,
+   "cum": 88.5,
+   "instr": 222,
+   "stack": 30,
+   "calls": 0,
+   "gcc3_share": 0.86
+  },
+  {
+   "fn": "pixel_var2_8x8",
+   "file": "pixel.c",
+   "share": 0.54,
+   "cum": 89.1,
+   "instr": 90,
+   "stack": 20,
+   "calls": 0,
+   "gcc3_share": 3.0
+  },
+  {
+   "fn": "quant_8x8",
+   "file": "quant.c",
+   "share": 0.42,
+   "cum": 89.5,
+   "instr": 37,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 1.01
+  },
+  {
+   "fn": "x264_pixel_ssd_8x8",
+   "file": "pixel.c",
+   "share": 0.4,
+   "cum": 89.9,
+   "instr": 26,
+   "stack": 2,
+   "calls": 0,
+   "gcc3_share": 0.12
+  },
+  {
+   "fn": "quant_4x4",
+   "file": "quant.c",
+   "share": 0.34,
+   "cum": 90.2,
+   "instr": 37,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 0.04
+  },
+  {
+   "fn": "slicetype_mb_cost",
+   "file": "analyse.c",
+   "share": 0.34,
+   "cum": 90.6,
+   "instr": 1581,
+   "stack": 499,
+   "calls": 21,
+   "gcc3_share": 0.47
+  }
+ ]
+}
