@@ -233,7 +233,7 @@ if gcc -O2 tests/hip/icount.c -o $W/icount 2>/dev/null && [ "$($W/icount true 2>
     if [ -z "$base" ] || [ -z "$got" ] || [ "$got" -le 0 ] 2>/dev/null; then bad "perf $name (no count)"; return; fi
     if [ $((got * 100)) -gt $((base * 103)) ]; then bad "perf $name: $got instructions, baseline $base (+$(( (got - base) * 100 / base ))%)"
     elif [ $((got * 100)) -lt $((base * 97)) ]; then ok "perf $name: $got instructions, $(( (base - got) * 100 / base ))% below baseline $base: lower the baseline"
-    else ok "perf $name"; fi
+    else ok "perf $name: $got instructions (baseline $base)"; fi
   }
   [ -x $W/loops.gpu ] && perf_chk loops $W/loops.gpu
   [ -x $W/zs/exe ] && perf_chk zstd $W/zs/exe
