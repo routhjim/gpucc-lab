@@ -1,6 +1,7 @@
 // Patterns the combiner stage of the dataflow optimizer rewrites (src/gpu_ir_opt2k.cuh, GPUCC_OPT2B
-// bits 8-11): copies between scratch registers, a saved value around a recomputation, loads that
-// become memory operands, immediates stored or compared directly. Prints "name checksum" lines;
+// bits 8-12): copies between scratch registers, a saved value around a recomputation, loads that
+// become memory operands, immediates stored or compared directly, address arithmetic that goes into
+// the operand. Prints "name checksum" lines;
 // compared with a gcc build. The nasty cases: a store between a load and its use (same address, or
 // overlapping frame bytes), the base register of a load rewritten before the use, byte and word
 // compares at the edges of their ranges in every signedness, flags that stay live across a deleted
@@ -88,6 +89,22 @@ NOINLINE long c_call(UL a, UL b) { UL t = ext_g(a) + b; UL u = ext_g(b) - a; ret
 NOINLINE long c_cond(UL a, UL b, UL c) { UL r = a + b; if (c & 1) r = r * 5; else r = r - c; UL s = r; if (c & 2) r += b; return (long)(r ^ s); }
 NOINLINE long c_loop(const long *v, int n) { UL s = 0, t = 1; for (int i = 0; i < n; i++) { UL x = (UL)v[i]; UL y = s; s = t + x; t = y ^ x; } return (long)(s * 31 + t); }
 
+// ---- address arithmetic into the operand ----
+typedef struct { int k; short s; unsigned char b[2]; long v; } E16;
+NOINLINE long a_idx(const long *p, long i, long j) { return p[i + j] + p[i * 2 + 1] + p[(i << 1) + (j << 2) + 3]; }
+NOINLINE int a_idx32(const int *p, long i, unsigned u, int k) { return p[i + 3] ^ p[u] ^ p[u + 1u] ^ p[k + 1] ^ p[(long)k + 2]; }
+NOINLINE long a_rec(E16 *e, long i, long j) { e[i].k = (int)j; e[i].s = (short)(j >> 3); e[i].b[j & 1] = (unsigned char)i; e[i + 1].v ^= j; return e[i].v + e[j & 3].k + e[i].b[1]; }
+NOINLINE unsigned a_hash(unsigned short *head, unsigned short *prev, unsigned h, unsigned str, unsigned mask) { unsigned m = prev[str & mask] = head[h]; head[h] = (unsigned short)str; return m; }
+NOINLINE long a_live(long *p, long i) { long *q = p + i; long v = *q; return v + (long)(q - p) + q[1]; }           // the address lives on
+NOINLINE long a_live2(const long *p, long i) { long k = i << 2; long v = *(const long *)((const char *)p + k * 2); return v ^ k; }   // the shifted index lives on
+NOINLINE long a_flags(long *p, long n) { long *q = p + n; if (q != 0) return *q; return -1; }
+NOINLINE long a_flags2(const long *p, long n) { long k = n - 4; if (k < 0) return p[k + 4]; return p[k]; }
+NOINLINE void a_store(long *p, long i, long v) { p[i] = v; p[i + 1] = i; p[i * 2 + 2] = v + i; (&p[i])[3] = 7; }
+NOINLINE long a_chain(S *s, long i) { S *t = s->next ? s->next : s; long *q = &t->arr[0]; q += i & 1; q += 1; return q[0] + q[1] + (long)(q - t->arr); }
+NOINLINE double a_fp(const double *p, const float *f, long i, long j) { return p[i + j] * p[i * 2 + 1] + (double)f[i + 2] - p[(j << 1) + 1]; }
+NOINLINE long a_lea(const char *p, long i, long j) { const char *q = p + i * 8 + 16; const char *r = q + j; return (long)(r - p) + *r + q[1]; }
+NOINLINE unsigned a_byte(const unsigned char *p, unsigned i, int k) { return p[i] + p[i + 1] * 3u + p[k + 2] * 5u + p[(i >> 1) + (unsigned)k]; }
+
 // ---- scalar floating point ----
 NOINLINE double f_dot(const double *a, const double *b, int n) { double s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
 NOINLINE float f_dotf(const float *a, const float *b, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
@@ -141,6 +158,16 @@ int main(void) {
         MIX(c_twice(e0, e1)); MIX(c_twice2(e0, e1)); c_store(t, e0, e1); for (int j = 0; j < 4; j++) MIX(t->arr[j]); MIX(t->c);
         MIX(c_ptr(s, it)); MIX(s->arr[it & 3]); MIX(c_call(e0 & 0xFFFF, e1 & 0xFFFF)); MIX(c_cond(e0, e1, it)); MIX(c_loop(lv, 16));
         put("copy");
+        { static long al[64]; static int ai[64]; static E16 ae[8]; static unsigned short hd[64], pv[64]; static float af[64]; static double ad[64];
+          for (int j = 0; j < 64; j++) { al[j] = (j & 1) ? edge[rnd() % NE] : (long)rnd(); ai[j] = (int)rnd(); hd[j] = (unsigned short)rnd(); pv[j] = (unsigned short)rnd(); af[j] = (float)(int)(rnd() % 4001) / 32.0f; ad[j] = (double)(int)(rnd() % 4001) / 32.0 - 50.0; }
+          for (int j = 0; j < 8; j++) { ae[j].k = (int)rnd(); ae[j].s = (short)rnd(); ae[j].b[0] = (unsigned char)rnd(); ae[j].b[1] = (unsigned char)rnd(); ae[j].v = (long)rnd(); }
+          const long i0 = (long)(rnd() % 8), j0 = (long)(rnd() % 4);
+          MIX(a_idx(al, i0, j0)); MIX(a_idx32(ai + 8, i0 - 4, (unsigned)i0, (int)j0 - 3)); MIX(a_rec(ae, i0 % 6, j0 + it)); for (int j = 0; j < 8; j++) { MIX(ae[j].k); MIX(ae[j].s); MIX(ae[j].b[0]); MIX(ae[j].b[1]); MIX(ae[j].v); }
+          MIX(a_hash(hd, pv, (unsigned)(e0 & 63), (unsigned)e1, 63u)); for (int j = 0; j < 64; j += 7) { MIX(hd[j]); MIX(pv[j]); }
+          MIX(a_live(al, i0)); MIX(a_live2(al, i0)); MIX(a_flags(al, i0)); MIX(a_flags(al - 1, 1)); MIX(a_flags2(al + 4, j0 - 2 * (it & 1) * 2)); MIX(a_flags2(al, i0 + 4));
+          a_store(al + 32, i0, e2); for (int j = 32; j < 64; j++) MIX(al[j]);
+          MIX(a_chain(s, it)); MIX(dbits(a_fp(ad, af, i0, j0))); MIX(a_lea((const char *)buf, i0 % 4, j0)); MIX(a_byte(buf, (unsigned)i0, (int)j0));
+          put("addr"); }
         MIX(dbits(f_dot(dv, dw, 16))); MIX(fbits(f_dotf(fv, fw, 16))); MIX(dbits(f_expr(t, dv[1], dw[2]))); MIX(fbits(f_exprf(t, fv[1], fw[2])));
         MIX(f_cmp(s, dv[3], fv[4])); MIX(f_cmp(t, t->d, t->f)); MIX(f_cmp(&ss[2], dv[5], ss[2].f)); MIX(dbits(f_alias(dv, dv + (it & 1), dw[1]))); MIX(dbits(f_alias(dw, dw, 1.5)));
         MIX(dbits(f_swap(dv[6], dw[7], dv[8]))); MIX(dbits(f_horner(dw, 8, dv[9] / 64.0)));

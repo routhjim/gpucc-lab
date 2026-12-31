@@ -116,4 +116,6 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 10 | `0x400` | combiner: a load whose only reader is the next arithmetic or compare op becomes that op's memory operand (`add r,[m]`, `cmp r,[m]`, `imul r,[m]`, `addsd x,[m]`, `cmp [m],imm`, `test [m],imm`) |
 | 11 | `0x800` | combiner: a constant that is only stored is stored as an immediate (`mov [m],imm`) |
 
-Bits 8-11 are the combiner stage (`src/gpu_ir_opt2k.cuh`), which runs once behind the loop stage.
+| 12 | `0x1000` | combiner: address arithmetic that only one memory operand (or `lea`) reads goes into that operand (`add`, `lea`, `shl` of the index, copies) |
+
+Bits 8-12 are the combiner stage (`src/gpu_ir_opt2k.cuh`), which runs once behind the loop stage.

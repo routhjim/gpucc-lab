@@ -5,12 +5,17 @@
 // The code generator evaluates every expression through RAX / RCX and shuffles the results to where
 // they are wanted; the stages before this one put locals into registers but leave the shuffles and
 // the one-instruction-per-operation shape. This stage runs once, behind the loop stage (a load that
-// the loop stage could hoist must still be a load when it looks), on fresh liveness, as ONE forward
-// sweep per chunk. Every rewrite is anchored at its LAST op and changes only ops at or in front of
-// the anchor, inside a straight run that no jump enters (no branch-target mark strictly inside):
-//   - the live-in sets in L stay exact for every op behind the anchor, at every label and at the
-//     start of every chunk, which is all the sweep (and the other lanes) ever read;
-//   - nothing is inserted: ops are rewritten in place or become IR_NOP (the mark of a NOP stays).
+// the loop stage could hoist must still be a load when it looks), as ONE forward sweep per chunk.
+// L holds live-in sets or supersets of them (o2k_liveness): the sweep only ever asks "is this
+// register dead here". Every rewrite is anchored at an op and, inside a straight run that no jump
+// enters (no branch-target mark strictly inside),
+//   - changes ops at or in front of the anchor, or
+//   - behind the anchor only in ways that make no register live where L has it dead
+//     (o2k_copy lets a reader behind the copy read the copy's destination only where that is live),
+// so L stays a superset of the liveness behind the anchor, at every label and at the start of every
+// chunk, which is all the sweep (and the other lanes) read of it. In front of the anchor only its
+// EFLAGS bit is read again, and no rewrite makes EFLAGS live anywhere.
+// Nothing is inserted: ops are rewritten in place or become IR_NOP (the mark of a NOP stays).
 //
 // passes2 (GPUCC_OPT2B) bits:
 //   8  O2K_COPY  copies. `<A = ...>; ...; mov B,A` with A dead behind the copy (or dead once the reads
@@ -25,6 +30,9 @@
 //                operand (integer and scalar SSE); compares and tests of a loaded value against an
 //                immediate read memory directly.
 //   11 O2K_IMM   `mov R,imm; mov [m],R` with R dead becomes `mov [m],imm`.
+//   12 O2K_ADDR  address arithmetic whose only reader is a memory operand (or an `lea`) goes into it:
+//                `add Y,X` / `lea Y,[W + X*s + d]` / `add Y,imm` / `mov Y,W` in front of `[Y + e]`, and
+//                `shl X,k` / `mov X,W` / `add X,imm` in front of `[.. + X*s]`.
 // A load is never moved across a store, a call or an op this file does not know, except a frame
 // load ([rbp + d], no index) across frame stores that do not overlap it. A load through a pointer
 // keeps its width (it may be a device register).
@@ -34,7 +42,8 @@
 #define O2K_SWAP (1u << 9)
 #define O2K_MEM  (1u << 10)
 #define O2K_IMM  (1u << 11)
-#define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM)
+#define O2K_ADDR (1u << 12)
+#define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR)
 
 __host__ __device__ __forceinline__ uint32_t o2k_bit(bool xm, uint8_t r) { return xm ? o2_x(r) : O2_G(r); }
 
@@ -112,7 +121,9 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, const uint32_t* L, uint32_t 
             if (dq.prop & O2P_BAIL) return false;
             if (dq.use & bA) {
                 IrOp t;
-                if (b_gone || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
+                // (B must be live here already - the copy has a reader at or behind this op: the sweep goes
+                //  on trusting L behind the anchor, so no register may become live where L has it dead)
+                if (b_gone || !(L[k] & bB) || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
                 if (apply) ops[k] = t;
             } else if (dq.def & bB) b_gone = true;
             if (dq.prop & O2P_BRANCH) { const uint32_t t = (uint32_t)q.imm; if (t >= n || (L[t] & bA)) return false; }
@@ -339,6 +350,107 @@ __host__ __device__ __forceinline__ IrOp o2k_mk_mem(uint8_t op, uint8_t r1, cons
                 has_imm ? ir_k_mk_imm(imm, disp) : (uint64_t)(int64_t)disp};
 }
 
+// The op in front of i that defines general register R, reached without a label, branch, call or
+// unknown op and with R unread in between; dmask = what the ops in between write. 0xFFFFFFFF: none.
+__host__ __device__ inline uint32_t o2k_find_def(const IrOp* ops, uint32_t c_s, uint32_t i, uint8_t R, uint32_t& dmask) {
+    const uint32_t bR = O2_G(R);
+    dmask = 0u;
+    uint32_t k = i;
+    for (int steps = 0; k > c_s && steps < 16; steps++) {
+        if (ops[k].flags & 1u) return 0xFFFFFFFFu;
+        k--;
+        const IrOp q = ops[k];
+        if (q.op == IR_NOP || q.op == IR_FRAME_KILL) continue;
+        if (q.op == IR_CLABEL) return 0xFFFFFFFFu;
+        const O2Du dq = o2_du(q);
+        if (dq.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL)) return 0xFFFFFFFFu;
+        if (dq.def & bR) return k;
+        if (dq.use & bR) return 0xFFFFFFFFu;
+        dmask |= dq.def;
+    }
+    return 0xFFFFFFFFu;
+}
+
+// ---- O2K_ADDR at op i: a memory op or an `lea` ----
+// The op that computes the base (index) register is folded into the operand and removed when op i is
+// the only reader of what it computed: nothing reads the register in between, and behind op i it is
+// dead or op i has rewritten it. An `add` or `shl` that goes had to leave EFLAGS dead.
+__host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
+    const IrOp o = ops[i];
+    const bool is_lea = (o.op == IR_LEA);
+    if (!is_lea && !ir_is_mem_op(o.op)) return false;
+    const bool st_g = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8);
+    const bool st = st_g || o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX;
+    // the general register op i names besides its address (0xFF: none)
+    const uint8_t other = st_g ? o.r2 : (ir_k_r1_gpr(o.op) ? o.r1 : (uint8_t)0xFFu);
+    uint8_t base = st ? o.r1 : o.r2;
+    bool idx = !is_lea && ir_has_idx(o);
+    uint8_t X = idx ? ir_idx_reg(o) : (uint8_t)0xFFu, sc = idx ? ir_idx_scale(o) : (uint8_t)0u;
+    int64_t disp = (int64_t)(int32_t)(uint32_t)o.imm;
+    const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;
+    const uint32_t udef = o2_du(o).def;
+    bool chg = false;
+    for (int rep = 0; rep < 4; rep++) {
+        bool step = false;
+        if (base < 16u && base != RSP && base != RBP && base != other && !(idx && X == base) &&
+            (!(lo & O2_G(base)) || (udef & O2_G(base)))) {
+            uint32_t dm = 0u;
+            const uint32_t j = o2k_find_def(ops, c_s, i, base, dm);
+            if (j != 0xFFFFFFFFu && !(ops[j].flags & 0x30u) && ops[j].r1 == base) {
+                const IrOp d = ops[j];
+                const bool fl_dead = (j + 1u < n) && !(L[j + 1u] & O2_FLAGS);
+                const int64_t dd = (int64_t)(int32_t)(uint32_t)d.imm;
+                if (d.op == IR_ADD_RR64 && d.r2 != base && d.r2 != RSP && d.r2 < 16u && !idx && fl_dead && !(dm & O2_G(d.r2))) {
+                    X = d.r2; sc = 0u; idx = true; step = true;
+                } else if (d.op == IR_LEA && d.r2 < 16u && !(dm & O2_G(d.r2)) && o2_fits32(disp + dd)) {
+                    base = d.r2; disp += dd; step = true;
+                } else if (d.op == IR_LEA_IDX && ir_has_idx(d) && !idx && d.r2 < 16u &&
+                           !(dm & (O2_G(d.r2) | O2_G(ir_idx_reg(d)))) && o2_fits32(disp + dd)) {
+                    base = d.r2; X = ir_idx_reg(d); sc = ir_idx_scale(d); idx = true; disp += dd; step = true;
+                } else if ((d.op == IR_ADD_RI64 || d.op == IR_SUB_RI64) && fl_dead) {
+                    const int64_t v = (int64_t)d.imm, nd = (d.op == IR_ADD_RI64) ? disp + v : disp - v;
+                    if (o2_fits32(v) && o2_fits32(nd)) { disp = nd; step = true; }
+                } else if (d.op == IR_MOV_RR64 && d.r2 < 16u && d.r2 != base && !(dm & O2_G(d.r2))) {
+                    base = d.r2; step = true;
+                }
+                if (step) ops[j].op = IR_NOP;
+            }
+        }
+        if (!step && idx && X < 16u && X != base && X != other && (!(lo & O2_G(X)) || (udef & O2_G(X)))) {
+            uint32_t dm = 0u;
+            const uint32_t j = o2k_find_def(ops, c_s, i, X, dm);
+            if (j != 0xFFFFFFFFu && !(ops[j].flags & 0x30u) && ops[j].r1 == X) {
+                const IrOp d = ops[j];
+                const bool fl_dead = (j + 1u < n) && !(L[j + 1u] & O2_FLAGS);
+                const int64_t dd = (int64_t)(int32_t)(uint32_t)d.imm;
+                if (d.op == IR_SHL_I64 && (d.r2 & 63u) != 0u && (uint32_t)(d.r2 & 63u) + sc <= 3u && fl_dead) {
+                    sc = (uint8_t)(sc + (d.r2 & 63u)); step = true;
+                } else if (d.op == IR_MOV_RR64 && d.r2 < 16u && d.r2 != RSP && d.r2 != X && !(dm & O2_G(d.r2))) {
+                    X = d.r2; step = true;
+                } else if (d.op == IR_LEA && d.r2 < 16u && d.r2 != RSP && !(dm & O2_G(d.r2)) && o2_fits32(disp + dd * (1ll << sc))) {
+                    X = d.r2; disp += dd * (1ll << sc); step = true;
+                } else if ((d.op == IR_ADD_RI64 || d.op == IR_SUB_RI64) && fl_dead && o2_fits32((int64_t)d.imm)) {
+                    const int64_t v = (int64_t)d.imm * (1ll << sc), nd = (d.op == IR_ADD_RI64) ? disp + v : disp - v;
+                    if (o2_fits32(nd)) { disp = nd; step = true; }
+                }
+                if (step) ops[j].op = IR_NOP;
+            }
+        }
+        if (!step) break;
+        chg = true;
+    }
+    if (!chg) return false;
+    IrOp u = o;
+    if (st) u.r1 = base; else u.r2 = base;
+    if (is_lea) {
+        // (the note about the frame object in an lea's aux described the old operand)
+        if (idx) { u.op = IR_LEA_IDX; u.aux = ir_mk_idx(X, sc); } else u.aux = 0u;
+    } else if (idx) u.aux = ir_mk_idx(X, sc);
+    u.imm = ir_set_disp(u, disp);
+    ops[i] = u;
+    return true;
+}
+
 // ---- O2K_MEM / O2K_IMM at op i ----
 __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
                                          uint32_t i, uint32_t passes2) {
@@ -514,6 +626,7 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, cons
                 }
             }
         }
+        if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2)) nchg++;
     }
     return nchg;

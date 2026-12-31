@@ -38,11 +38,11 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_
          "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" \
          "combine:GPUCC_OPT2B=0x0FFFFEFF" "combine:GPUCC_OPT2B=0x0FFFFDFF" "combine:GPUCC_OPT2B=0x0FFFFBFF" "combine:GPUCC_OPT2B=0x0FFFF7FF" \
-         "combine:GPUCC_OPT2B=0x0FFFF0FF" "tidy:GPUCC_OPT2B=0x0FFFF0FF" "stages:GPUCC_OPT2B=0x0FFFF0FF"; do
+         "combine:GPUCC_OPT2B=0x0FFFEFFF" "combine:GPUCC_OPT2B=0x0FFF00FF" "tidy:GPUCC_OPT2B=0x0FFF00FF" "stages:GPUCC_OPT2B=0x0FFF00FF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
-# (the combiner test of tests/hip/combine.c with each of its four parts switched off, then all of them)
+# (the combiner test of tests/hip/combine.c with each of its parts switched off, then all of them)
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
