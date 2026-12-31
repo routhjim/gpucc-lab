@@ -1,0 +1,13 @@
+# Shape of the defect found in k_arch_d_opt_regalloc (docs/amd-toolchain.md): the block at 0x10 is the
+# exit of a loop, entered through s_cbranch_execz only. The constant for v32 is written in front of the
+# s_or that re-enables the lanes, so no lane gets it, and the atomic OR after it uses a stale v32.
+0000000000000000 <k_example>:
+	s_and_not1_b32 exec_lo, exec_lo, s36                       // 000000000000: 917E247E
+	s_cbranch_execz 2                                          // 000000000004: BFA50002 <k_example+0x10>
+	v_add_nc_u32_e32 v0, 1, v0                                 // 000000000008: 4A000081
+	s_branch -4                                                // 00000000000C: BFA0FFFC <k_example>
+	v_mov_b32_e32 v32, 0x1000000                               // 000000000010: 7E4002FF 01000000
+	s_mov_b32 s3, s28                                          // 000000000018: BE83001C
+	s_or_b32 exec_lo, exec_lo, s36                             // 00000000001C: 8C7E247E
+	global_atomic_or_b32 v[2:3], v32, off                      // 000000000020: DD040000 007C2002
+	s_endpgm                                                   // 000000000028: BFB00000

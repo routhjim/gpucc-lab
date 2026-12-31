@@ -43,6 +43,14 @@ PARTS_main="NONE"
 # vectorizer produces that copy; turning that one pass off for the preprocessor object avoids the
 # crash and keeps the rest of -O3.
 FLAGS_frontend="-mllvm -amdgpu-load-store-vectorizer=0"
+# Device code only. ROCm clang 22 can place a vector-register write of its register allocator in front
+# of the instruction that re-enables the lanes of a wave at the top of a block; the lanes that join
+# there (all of them, at a loop exit) then read a stale register (docs/amd-toolchain.md). It happens
+# when the allocator for scalar registers has put a copy of its own at the top of that block, which
+# the basic allocator never does: it costs about 2.5% of gpucc's GPU time on SQLite.
+# SGPR_RA=greedy gives clang's default back. Every device object is also checked for the one form of
+# the defect that can be recognised for certain (scripts/check_exec_join.py; EXEC_JOIN_CHECK=0 skips it).
+DEVFLAGS="-mllvm -sgpr-regalloc=${SGPR_RA:-basic}"
 
 force=" $* "
 [ "$force" = " link " ] && UNITS=
@@ -55,6 +63,14 @@ stale() {
   [ -f "$1" ] && [ -f "$1.d" ] && [ "$(cat "$1.cmd" 2>/dev/null)" = "$2" ] || return 0
   local f
   for f in "${BASH_SOURCE##*/}" $(sed -e 's/^[^:]*: *//' -e 's/ *\\$//' "$1.d"); do [ "$f" -nt "$1" ] && return 0; done
+  return 1
+}
+
+# exec_join_ok <name> <device object>: true unless scripts/check_exec_join.py finds the defect in it.
+exec_join_ok() {
+  [ "${EXEC_JOIN_CHECK:-1}" != 0 ] && [ -x $LLVM/llvm-objdump ] && command -v python3 >/dev/null || return 0
+  $LLVM/llvm-objdump -d --no-show-raw-insn $2 | python3 scripts/check_exec_join.py > $B/$1.xj 2>&1 && return 0
+  { echo "$1: device code that reads a stale register (docs/amd-toolchain.md):"; grep -v '^exec-join check' $B/$1.xj; } >&2
   return 1
 }
 
@@ -75,7 +91,8 @@ piece() {
   esac
   rm -f $out $out.cmd $B/$u.o
   $pp 2>/dev/null | md5sum > $out.pp.tmp
-  if /usr/bin/time -f "$name: %es %MKB" $cmd -o $out.tmp 2> $B/$name.log; then
+  if /usr/bin/time -f "$name: %es %MKB" $cmd -o $out.tmp 2> $B/$name.log &&
+     { case $out in *.dev.o) exec_join_ok $name $out.tmp ;; esac; }; then
     # Dated from before the compiler started, so that an edit made while it ran counts as newer.
     touch -r $out.pp.tmp $out.tmp
     echo "$cmd" > $out.cmd; mv $out.pp.tmp $out.pp; mv $out.tmp $out
@@ -93,7 +110,7 @@ unit() {
     [ $p = NONE ] && break
     # -S -Xclang -emit-obj: stop after the compiler proper and keep its relocatable device object
     # (plain -c would also link and bundle it, one image per piece).
-    piece $u $u.$p $B/$u.$p.dev.o "--cuda-device-only $([ $p = ALL ] || echo -DGPUCC_PARTS=GPUCC_PART_$p)" -S -Xclang -emit-obj &
+    piece $u $u.$p $B/$u.$p.dev.o "--cuda-device-only $DEVFLAGS $([ $p = ALL ] || echo -DGPUCC_PARTS=GPUCC_PART_$p)" -S -Xclang -emit-obj &
     devs="$devs $B/$u.$p.dev.o"
   done
   # The host object is compiled with an empty device image so that it need not wait for the pieces.
