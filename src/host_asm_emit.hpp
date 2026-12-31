@@ -184,6 +184,12 @@ static inline void emit_ir_func_body(
                 break;
             }
             case IR_NOP: case IR_ASM_BARRIER: case IR_FRAME_KILL: break;
+            case IR_VEX: {   // loop vectoriser: emitted as its machine bytes
+                struct { std::string* o; int n; void emit8(uint8_t b) { o->append(n++ ? "," : "\t.byte "); app_hex2(*o, b); } } bw{&out, 0};
+                vec_encode(bw, o.r1, o.r2, d32, o.aux);
+                out.push_back('\n');
+                break;
+            }
             case IR_UD2: out.append("\tud2\n", 5); break;
             case IR_RET: out.append("\tret\n", 5); break;
             case IR_RAW_BYTES:
@@ -933,6 +939,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_ROL32_I:   enc.rol_i(false, o.r1, o.r2); break;
                 case IR_ROL64_I:   enc.rol_i(true, o.r1, o.r2); break;
                 case IR_NOP: case IR_ASM_BARRIER: case IR_FRAME_KILL: break;
+                case IR_VEX: vec_encode(enc, o.r1, o.r2, d32, o.aux); break;   // loop vectoriser
                 case IR_CLABEL: {
                     std::string lbl;
                     lbl.reserve(40);

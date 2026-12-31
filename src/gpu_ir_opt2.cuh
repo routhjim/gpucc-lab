@@ -162,6 +162,18 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
 
         case IR_CLABEL:   // a C label marker: no code. Plain gotos are IR_JMPs (the only indirect jump is IR_JTAB).
             break;
+        // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
+        // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
+        // memory operand, whose base is a general register. Not O2P_PURE: no pass removes or moves it.
+        case IR_VEX: {
+            const VecDu v = vec_du(o.r1, o.r2, o.aux);
+            for (uint32_t x = 0; x < 16u; x++) {
+                if ((v.xdef >> x) & 1u) d.def |= o2_x((uint8_t)x);
+                if ((v.xuse >> x) & 1u) d.use |= o2_x((uint8_t)x);
+            }
+            d.def |= v.gdef & 0xFFFFu; d.use |= v.guse & 0xFFFFu;
+            break;
+        }
         default: // IR_ASM_BARRIER, IR_INLINE_ASM, IR_RAW_BYTES, anything new
             d.prop = O2P_BAIL; break;
     }
@@ -1293,6 +1305,9 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                 res_zx = true; break;
             case IR_CALL_SYM: case IR_REP_MOVSB: case IR_REP_STOSB:
                 V.mem_clear(); break;
+            // loop vectoriser: a vector store through a pointer may hit any address-taken local.
+            // (Deliberately one test and nothing else: see docs/vectorize.md, "A fragile spot".)
+            case IR_VEX: if (o.aux & VX_STORE) V.mem_clear(); break;
             // ---- compares against an immediate: constant flags ----
             case IR_CMP_RI64: if (V.is_const(o.r1)) new_fl = o2_flags_sub(V.cval[o.r1], o.imm, true); break;
             case IR_CMP_RI32: if (V.is_const(o.r1)) new_fl = o2_flags_sub(V.cval[o.r1], o.imm, false); break;
@@ -2010,6 +2025,65 @@ __host__ __device__ __forceinline__ O2Pre o2_pre(const IrOp& o, const O2Du& du, 
     uint32_t nx = (du.prop & O2P_STOP) ? O2_NX_STOP : 0u;
     if (du.prop & O2P_BRANCH) { const uint32_t t = (uint32_t)o.imm; nx |= (t < n) ? (t + 1u) : O2_NX_OUT; }
     return O2Pre{du.use, du.def, nx};
+}
+
+// ---- loop vectoriser: address arithmetic into the memory operand of a vector instruction ----
+// The code generator computes every vector operand's address into a register and uses [reg]:
+//     lea A,[B + X*2^s + d] ; vop ..,[A]      ->   vop ..,[B + X*2^s + d]
+//     lea A,[B + d] / mov A,B / add A,imm ; vop ..,[A + e]   ->   vop ..,[B + d + e]
+// when A dies at the instruction (and, for `add`, EFLAGS are dead). One chunk, backward, with its own
+// running liveness; the folded op and the ones it replaces are adjacent, so no live-in set that
+// another chunk or a branch reads changes. Returns the number of instructions folded.
+__host__ __device__ inline uint32_t o2_vex_fold_chunk(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e) {
+    uint32_t nchg = 0u;
+    uint32_t live_next = (c_e < n) ? L[c_e] : O2_ALL;
+    for (uint32_t i = c_e; i-- > c_s;) {
+        IrOp o = ops[i];
+        if (o.op == IR_NOP || o.op == IR_CLABEL) continue;
+        O2Du du = o2_du(o);
+        uint32_t out = 0u;
+        if (!(du.prop & O2P_STOP)) out |= live_next;
+        if (du.prop & O2P_BRANCH) { const uint32_t t = (uint32_t)o.imm; out |= (t < n) ? L[t] : O2_ALL; }
+        if (o.op == IR_VEX && (o.aux & VX_MEM) && (o.flags & 0x31u) == 0u) {
+            bool any = false;
+            uint32_t j = i;
+            for (int step = 0; step < 4; step++) {
+                const uint8_t A = o.r2;
+                if (A == RSP || A == RBP || (out & O2_G(A))) break;
+                if ((o.aux & VX_IDX) && VX_AUX_S2(o.aux) == A) break;   // A is the index as well
+                // the previous instruction, with nothing that could be jumped to in between
+                bool okp = false;
+                while (j-- > c_s) {
+                    if (ops[j].op == IR_NOP) { if (ops[j].flags & 1u) break; continue; }
+                    if (ops[j].op == IR_CLABEL || (ops[j].flags & 0x30u)) break;
+                    okp = true; break;
+                }
+                if (!okp) break;
+                const IrOp q = ops[j];
+                int64_t nd = (int64_t)(int32_t)(int64_t)o.imm;
+                uint8_t nb = 0xFFu; uint32_t naux = o.aux;
+                if ((q.op == IR_ADD_RI64 || q.op == IR_SUB_RI64) && q.r1 == A && !(out & O2_FLAGS)) {
+                    nd += (q.op == IR_ADD_RI64) ? (int64_t)q.imm : -(int64_t)q.imm; nb = A;
+                } else if (q.op == IR_LEA && q.r1 == A && q.r2 != RSP && q.r2 != RBP) {
+                    nd += (int64_t)(int32_t)(int64_t)q.imm; nb = q.r2;
+                } else if (q.op == IR_MOV_RR64 && q.r1 == A && q.r2 != RSP && q.r2 != RBP) {
+                    nb = q.r2;
+                } else if (q.op == IR_LEA_IDX && q.r1 == A && ir_has_idx(q) && !(o.aux & VX_IDX) && q.r2 != RSP && q.r2 != RBP &&
+                           ir_idx_reg(q) != RSP && ir_idx_reg(q) != RBP) {
+                    nd += (int64_t)(int32_t)(int64_t)q.imm; nb = q.r2;
+                    naux = (o.aux & ~(15u << 24)) | VX_IDX | ((uint32_t)ir_idx_reg(q) << 24) | ((uint32_t)ir_idx_scale(q) << 29);
+                }
+                if (nb == 0xFFu || !o2_fits32(nd)) break;
+                ops[j].op = IR_NOP;
+                o.r2 = nb; o.aux = naux; o.imm = (uint64_t)nd;
+                any = true; nchg++;
+                if (nb != A && q.op != IR_MOV_RR64 && q.op != IR_LEA) break;
+            }
+            if (any) { ops[i] = o; du = o2_du(o); }
+        }
+        live_next = du.use | (out & ~du.def);
+    }
+    return nchg;
 }
 
 // ---- driver: 32 lanes, one function ----
@@ -3811,6 +3885,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 sy.sync();
                 rem += o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes);
             }
+            if (passes & 64u) rem += o2_vex_fold_chunk(ops, L, n, c_s, c_e);   // loop vectoriser: addresses into vector operands
             if (passes & 16u) rem += o2_narrow_chunk(ops, L, n, c_s, c_e, nup, passes);
             sy.sync();
         }

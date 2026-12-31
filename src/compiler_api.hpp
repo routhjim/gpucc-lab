@@ -171,6 +171,14 @@ void gpu_run_frontend(
 // gpu_run_frontend calls that follow.
 void gpu_frontend_set_offload(int mode);
 
+// Loop vectoriser (src/gpu_vec_rewrite.hpp, docs/vectorize.md): bit 0 = rewrite simple array loops in
+// the preprocessed text into a guarded AVX2 loop plus the original, bit 1 = report each loop on
+// stderr, bit 2 = floating-point reductions and FMA contraction allowed, bit 3 = constant-size
+// memcpy / memmove calls of 16..64 bytes become 16-byte moves, bits 4..6 = vectors per
+// loop pass (1, 2 or 4; 0 = the rewriter chooses).
+// Applies to the gpu_run_frontend calls that follow.
+void gpu_frontend_set_vectorize(int mode);
+
 void gpu_run_frontend_pchs(
     const GpuVfs& vfs,
     TuDesc* d_pch_tus, uint32_t num_pchs,

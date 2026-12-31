@@ -140,5 +140,7 @@ fi
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
+# Loop vectoriser (-fvectorize; its own report: tests/hip/vector/run.sh)
+tests/hip/vector/run.sh $G > $W/vector.log 2>&1 && ok "vectorize: $(grep -c '^ok' $W/vector.log) checks" || { bad vectorize; grep FAIL $W/vector.log; }
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
 exit $fail
