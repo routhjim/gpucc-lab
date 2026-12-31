@@ -1,0 +1,34 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel 3D.c computeTempOMP id=computeTempOMP_sweep1_a3405c41 key=ee2bab861475ba1f0697 nest=1 variant=sweep attempts=1 lib=gk_computeTempOMP_sweep1_a3405c41.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array computeTempOMP_sweep1_a3405c41 tIn_t | in | float | tIn_t | (long)nx * ny * nz
+array computeTempOMP_sweep1_a3405c41 tOut_t | out | float | tOut_t | (long)nx * ny * nz
+array computeTempOMP_sweep1_a3405c41 pIn | in | float | pIn | (long)nx * ny * nz
+scalars computeTempOMP_sweep1_a3405c41 ints: nx | ny | nz ; floats: cc | cw | ce | cs | cn | cb | ct | dt | Cap | amb_temp ; guard-objects: amb_temp
+guard computeTempOMP_sweep1_a3405c41 nx >= 1 && ny >= 1 && nz >= 1
+work computeTempOMP_sweep1_a3405c41 (double)nx * ny * nz min 4000000
+fields computeTempOMP_sweep1_a3405c41 {"arrays": [{"base": "tIn_t", "dir": "i", "extent": "(long)nx * ny * nz", "name": "tIn_t", "type": "float"}, {"base": "tOut_t", "dir": "o", "extent": "(long)nx * ny * nz", "name": "tOut_t", "type": "float"}, {"base": "pIn", "dir": "i", "extent": "(long)nx * ny * nz", "name": "pIn", "type": "float"}], "finals": [["z", "nz"]], "floats": ["cc", "cw", "ce", "cs", "cn", "cb", "ct", "dt", "Cap", "amb_temp"], "guard": "nx >= 1 && ny >= 1 && nz >= 1", "ints": ["nx", "ny", "nz"], "lib": "gk_computeTempOMP_sweep1_a3405c41.so", "min_work": "4000000", "work": "(double)nx * ny * nz"}
+| #include "gpucc_kernel.h"
+| __global__ void k_step(const float* tIn, float* tOut, const float* pIn, long nx, long ny, long nz,
+|                        float cc, float cw, float ce, float cs, float cn, float cb, float ct, float dt, float Cap, float amb_temp) {
+|     long q = GK_TID;
+|     if (q >= nx * ny * nz) return;
+|     long x = q % nx, y = (q / nx) % ny, z = q / (nx * ny);
+|     long c = x + y * nx + z * nx * ny;
+|     long w = (x == 0) ? c : c - 1;
+|     long e = (x == nx - 1) ? c : c + 1;
+|     long n = (y == 0) ? c : c - nx;
+|     long s = (y == ny - 1) ? c : c + nx;
+|     long b = (z == 0) ? c : c - nx * ny;
+|     long t = (z == nz - 1) ? c : c + nx * ny;
+|     tOut[c] = cc * tIn[c] + cw * tIn[w] + ce * tIn[e]
+|             + cs * tIn[s] + cn * tIn[n] + cb * tIn[b] + ct * tIn[t] + (dt / Cap) * pIn[c] + ct * amb_temp;
+| }
+| GK_RUN {
+|     long nx = I[0], ny = I[1], nz = I[2];
+|     GK_LAUNCH(k_step, nx * ny * nz, (const float*)buf[0], (float*)buf[1], (const float*)buf[2], nx, ny, nz,
+|               (float)F[0], (float)F[1], (float)F[2], (float)F[3], (float)F[4], (float)F[5], (float)F[6], (float)F[7], (float)F[8], (float)F[9]);
+|     return GK_STATUS;
+| }
+gpu-kernel 3D.c computeTempOMP id=computeTempOMP_sweep1_a3405c41.1 ppkey=fc610aa6c345a2b9 nest=1
+open computeTempOMP_sweep1_a3405c41.1 { int __gk_ok = 0; if ((nx >= 1 && ny >= 1 && nz >= 1) && _Generic((tIn_t), float*: 1, const float*: 1, default: 0) && _Generic((tOut_t), float*: 1, const float*: 1, default: 0) && _Generic((pIn), float*: 1, const float*: 1, default: 0) && _Generic((nx) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((ny) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((nz) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((cc), double: 1, float: 1, default: 0) && _Generic((cw), double: 1, float: 1, default: 0) && _Generic((ce), double: 1, float: 1, default: 0) && _Generic((cs), double: 1, float: 1, default: 0) && _Generic((cn), double: 1, float: 1, default: 0) && _Generic((cb), double: 1, float: 1, default: 0) && _Generic((ct), double: 1, float: 1, default: 0) && _Generic((dt), double: 1, float: 1, default: 0) && _Generic((Cap), double: 1, float: 1, default: 0) && _Generic((amb_temp), double: 1, float: 1, default: 0) && ((double)((double)nx * ny * nz) >= 4000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[4] = { (void*)(tIn_t), (void*)(tOut_t), (void*)(pIn), (void*)&(amb_temp) }; long __gk_b[4] = { (long)((long)nx * ny * nz) * (long)sizeof(float), (long)((long)nx * ny * nz) * (long)sizeof(float), (long)((long)nx * ny * nz) * (long)sizeof(float), (long)sizeof(amb_temp) }; long __gk_i[4] = { (long)(nx), (long)(ny), (long)(nz), 0 }; double __gk_f[11] = { (double)(cc), (double)(cw), (double)(ce), (double)(cs), (double)(cn), (double)(cb), (double)(ct), (double)(dt), (double)(Cap), (double)(amb_temp), 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_computeTempOMP_sweep1_a3405c41.so", (double)((double)nx * ny * nz), 4000000.0, 4, __gk_p, __gk_b, "ioig", __gk_i, __gk_f) == 0; } if (__gk_ok) { z = (nz); } else

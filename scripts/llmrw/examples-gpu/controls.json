@@ -1,0 +1,128 @@
+[
+ {
+  "unit": "polybench/jacobi-2d",
+  "control": "gauss-seidel-order",
+  "caught": true,
+  "by": "diff",
+  "why": "variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 2041 value(s) differ; first: case 0, data set random, array 0, element 25: expected 0.9260618175572373, got 0.8186832392065302"
+ },
+ {
+  "unit": "polybench/jacobi-2d",
+  "control": "halo-off-by-one",
+  "caught": true,
+  "by": "diff",
+  "why": "variant sweep: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 524 value(s) differ; first: case 0, data set random, array 0, element 409: expected 0.9833286588252795, got 0.9832013990488684"
+ },
+ {
+  "unit": "polybench/jacobi-2d",
+  "control": "one-step-short",
+  "caught": true,
+  "by": "diff",
+  "why": "variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 2431 value(s) differ; first: case 0, data set random, array 0, element 25: expected 0.9260618175572373, got 0.9354540813212815"
+ },
+ {
+  "unit": "polybench/jacobi-2d",
+  "control": "reassociated",
+  "caught": true,
+  "by": "diff",
+  "why": "variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 442 value(s) differ; first: case 0, data set random, array 0, element 31: expected 1.089134984356201, got 1.0891349843562008"
+ },
+ {
+  "unit": "polybench/jacobi-2d",
+  "control": "weak-guard",
+  "caught": true,
+  "by": "shadow",
+  "why": "variant timeloop: shadow: after the nest the counter i does not have the stated final value (case 4: int n = 9, tsteps = 0;; data set random)"
+ },
+ {
+  "unit": "polybench/jacobi-2d",
+  "control": "wrong-final",
+  "caught": true,
+  "by": "shadow",
+  "why": "variant sweep: shadow: after the nest the counter i does not have the stated final value (case 0: int n = 24, tsteps = 3;; data set random)"
+ },
+ {
+  "unit": "polybench/fdtd-2d",
+  "control": "missing-copy-back",
+  "caught": true,
+  "by": "shadow",
+  "why": "variant timeloop: shadow: the nest writes array 0, which the proposal declares as in (case 0: int tmax = 4, nx = 20, ny = 30;; data set random)"
+ },
+ {
+  "unit": "polybench/fdtd-2d",
+  "control": "sweeps-swapped",
+  "caught": true,
+  "by": "diff",
+  "why": "variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 2403 value(s) differ; first: case 0, data set random, array 0, element 1: expected 0.9084184616175862, got 0.7243424665628164"
+ },
+ {
+  "unit": "polybench/seidel-2d",
+  "control": "in-place-parallel",
+  "caught": true,
+  "by": "diff",
+  "why": "variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 1257 value(s) differ; first: case 0, data set random, array 0, element 25: expected 0.9275325142844354, got 0.9351786492823483"
+ },
+ {
+  "unit": "polybench/seidel-2d",
+  "control": "jacobi-instead",
+  "caught": true,
+  "by": "diff",
+  "why": "variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 1257 value(s) differ; first: case 0, data set random, array 0, element 25: expected 0.9275325142844354, got 0.9351786492823483"
+ },
+ {
+  "unit": "loops/stencil",
+  "control": "double-arithmetic",
+  "caught": true,
+  "by": "diff",
+  "why": "variant sweep: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 4150 value(s) differ; first: case 0, data set random, array 0, element 65: expected 0.8761680722236633, got 0.8761681318283081"
+ },
+ {
+  "unit": "loops/stencil",
+  "control": "extent-too-large",
+  "caught": true,
+  "by": "shadow",
+  "why": "variant sweep: shadow: the declared extent of array 1 reaches beyond the array the program passes (case 0: int w = 64, h = 48;; data set random)"
+ },
+ {
+  "unit": "loops/stencil",
+  "control": "extent-too-small",
+  "caught": true,
+  "by": "shadow-range",
+  "why": "variant sweep: shadow-range: the original nest makes a READ of 4 bytes outside the arrays and extents the proposal declares (case 0: int w = 64, h = 48;; data set random). Every byte the nest reads or writes must lie in a declared array."
+ },
+ {
+  "unit": "loops/stencil",
+  "control": "out-not-inout",
+  "caught": true,
+  "by": "shadow-out",
+  "why": "variant sweep: shadow-out: with every 'out' array filled with a pattern before the nest, the original nest gives a different result (2877 value(s) differ; first: case 0, data set random, array 0, element 0: expected 1.3597941398620605, got -2.8735182454018313e-16). An 'out' array must be written completely by the nest and never read before it is written; otherwise declare it inout."
+ },
+ {
+  "unit": "loops/nbody",
+  "control": "accumulator-race",
+  "caught": true,
+  "by": "diff",
+  "why": "variant sweep: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 4102 value(s) differ; first: case 0, data set random, array 0, element 0: expected 1.3407261137026598, got 1.3667664759517746"
+ },
+ {
+  "unit": "loops/prefix_sum",
+  "control": "parallel-recurrence",
+  "caught": true,
+  "by": "diff",
+  "why": "variant sweep: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 660220 value(s) differ; first: case 0, data set random, array 0: 3947 bytes differ"
+ },
+ {
+  "unit": "rodinia/hotspot3D",
+  "control": "global-as-constant",
+  "caught": true,
+  "by": "diff",
+  "why": "variant sweep: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 1644 value(s) differ; first: case 1, data set random, array 1, element 0: expected 1.5489773750305176, got 1.8510894775390625"
+ },
+ {
+  "unit": "rodinia/hotspot3D",
+  "control": "no-swap",
+  "caught": true,
+  "by": "diff",
+  "why": "variant timeloop: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 10203 value(s) differ; first: case 0, data set random, array 1, element 0: expected 2.0273797512054443, got 0.998301088809967"
+ }
+]

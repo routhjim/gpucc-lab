@@ -57,7 +57,37 @@
     "5"
    ]
   ],
-  "hint": ""
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 1000,
+     "t": 100
+    },
+    {
+     "n": 10000,
+     "t": 100
+    },
+    {
+     "n": 100000,
+     "t": 100
+    },
+    {
+     "n": 1000000,
+     "t": 100
+    },
+    {
+     "n": 10000000,
+     "t": 100
+    }
+   ]
+  }
  },
  {
   "root": "PolyBenchC-4.2.1",
@@ -117,7 +147,49 @@
     "N + 1"
    ]
   ],
-  "hint": ""
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 32,
+     "t": 50
+    },
+    {
+     "n": 64,
+     "t": 50
+    },
+    {
+     "n": 128,
+     "t": 50
+    },
+    {
+     "n": 256,
+     "t": 50
+    },
+    {
+     "n": 512,
+     "t": 50
+    },
+    {
+     "n": 1024,
+     "t": 50
+    },
+    {
+     "n": 2048,
+     "t": 50
+    },
+    {
+     "n": 1300,
+     "t": 500
+    }
+   ]
+  }
  },
  {
   "root": "PolyBenchC-4.2.1",
@@ -185,7 +257,41 @@
     "N * N + N + 1"
    ]
   ],
-  "hint": "the time loop of this function runs to the macro TSTEPS, not to the parameter tsteps"
+  "hint": "the time loop of this function runs to the macro TSTEPS, not to the parameter tsteps",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 10,
+     "t": 20
+    },
+    {
+     "n": 16,
+     "t": 20
+    },
+    {
+     "n": 32,
+     "t": 20
+    },
+    {
+     "n": 64,
+     "t": 20
+    },
+    {
+     "n": 120,
+     "t": 20
+    },
+    {
+     "n": 200,
+     "t": 20
+    }
+   ]
+  }
  },
  {
   "root": "PolyBenchC-4.2.1",
@@ -258,7 +364,53 @@
     "NY + 1"
    ]
   ],
-  "hint": ""
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DNX={n}",
+    "-DNY={m}",
+    "-DTMAX={t}"
+   ],
+   "case": "int tmax = {t}, nx = {n}, ny = {m};",
+   "label": "{n}x{m} t={t}",
+   "sizes": [
+    {
+     "n": 32,
+     "m": 32,
+     "t": 50
+    },
+    {
+     "n": 64,
+     "m": 64,
+     "t": 50
+    },
+    {
+     "n": 128,
+     "m": 128,
+     "t": 50
+    },
+    {
+     "n": 256,
+     "m": 256,
+     "t": 50
+    },
+    {
+     "n": 512,
+     "m": 512,
+     "t": 50
+    },
+    {
+     "n": 1000,
+     "m": 1200,
+     "t": 50
+    },
+    {
+     "n": 2048,
+     "m": 2048,
+     "t": 50
+    }
+   ]
+  }
  },
  {
   "root": "PolyBenchC-4.2.1",
@@ -327,7 +479,45 @@
     "N + 1"
    ]
   ],
-  "hint": ""
+  "hint": "",
+  "bench": {
+   "flags": [
+    "-DN={n}",
+    "-DTSTEPS={t}"
+   ],
+   "case": "int n = {n}, tsteps = {t};",
+   "label": "n={n} t={t}",
+   "sizes": [
+    {
+     "n": 32,
+     "t": 10
+    },
+    {
+     "n": 64,
+     "t": 10
+    },
+    {
+     "n": 128,
+     "t": 10
+    },
+    {
+     "n": 256,
+     "t": 10
+    },
+    {
+     "n": 512,
+     "t": 10
+    },
+    {
+     "n": 1000,
+     "t": 10
+    },
+    {
+     "n": 2000,
+     "t": 10
+    }
+   ]
+  }
  },
  {
   "root": "PolyBenchC-4.2.1",
@@ -415,7 +605,38 @@
     "out",
     "w + 1"
    ]
-  ]
+  ],
+  "bench": {
+   "case": "int w = {n}, h = {n};",
+   "label": "{n}x{n}",
+   "reps": 6,
+   "sizes": [
+    {
+     "n": 64
+    },
+    {
+     "n": 128
+    },
+    {
+     "n": 256
+    },
+    {
+     "n": 512
+    },
+    {
+     "n": 1024
+    },
+    {
+     "n": 2048
+    },
+    {
+     "n": 4096
+    },
+    {
+     "n": 8192
+    }
+   ]
+  }
  },
  {
   "root": "@repo",
@@ -454,7 +675,29 @@
     "y",
     "1"
    ]
-  ]
+  ],
+  "bench": {
+   "case": "int n = {n}; float a = 0.001f;",
+   "label": "n={n}",
+   "reps": 6,
+   "sizes": [
+    {
+     "n": 10000
+    },
+    {
+     "n": 100000
+    },
+    {
+     "n": 1000000
+    },
+    {
+     "n": 10000000
+    },
+    {
+     "n": 100000000
+    }
+   ]
+  }
  },
  {
   "root": "@repo",
@@ -482,7 +725,38 @@
      "int n = 2; double dt = 0.01;"
     ]
    }
-  ]
+  ],
+  "bench": {
+   "case": "int n = {n}; double dt = 0.01;",
+   "label": "n={n}",
+   "reps": 4,
+   "sizes": [
+    {
+     "n": 32
+    },
+    {
+     "n": 64
+    },
+    {
+     "n": 128
+    },
+    {
+     "n": 256
+    },
+    {
+     "n": 512
+    },
+    {
+     "n": 1024
+    },
+    {
+     "n": 4096
+    },
+    {
+     "n": 16384
+    }
+   ]
+  }
  },
  {
   "root": "@repo",
@@ -520,6 +794,7 @@
   "root": "gpu-rodinia/openmp",
   "src": "hotspot3D/3D.c",
   "function": "computeTempOMP",
+  "pre": "int omp_get_num_threads(void);   /* the source calls it without a declaration */",
   "others": [
    "@repo/scripts/suites/rodinia_stub/omp_stub.c"
   ],
@@ -564,7 +839,45 @@
     "tOut",
     "nx + 1"
    ]
-  ]
+  ],
+  "bench": {
+   "case": "int nx = {n}, ny = {n}, nz = 8, numiter = {t}; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+   "label": "{n}x{n}x8 it={t}",
+   "sizes": [
+    {
+     "n": 16,
+     "t": 20
+    },
+    {
+     "n": 32,
+     "t": 20
+    },
+    {
+     "n": 64,
+     "t": 20
+    },
+    {
+     "n": 128,
+     "t": 20
+    },
+    {
+     "n": 256,
+     "t": 20
+    },
+    {
+     "n": 512,
+     "t": 20
+    },
+    {
+     "n": 1024,
+     "t": 20
+    },
+    {
+     "n": 512,
+     "t": 100
+    }
+   ]
+  }
  },
  {
   "name": "speclike/lbm",
@@ -608,6 +921,43 @@
      "NX = 24; NY = 16; NZ = 11;"
     ]
    }
-  ]
+  ],
+  "bench": {
+   "case": "NX = {x}; NY = {y}; NZ = {z};",
+   "label": "{x}x{y}x{z}",
+   "reps": 4,
+   "sizes": [
+    {
+     "x": 8,
+     "y": 8,
+     "z": 8
+    },
+    {
+     "x": 16,
+     "y": 16,
+     "z": 16
+    },
+    {
+     "x": 32,
+     "y": 32,
+     "z": 32
+    },
+    {
+     "x": 64,
+     "y": 64,
+     "z": 64
+    },
+    {
+     "x": 100,
+     "y": 96,
+     "z": 90
+    },
+    {
+     "x": 160,
+     "y": 96,
+     "z": 90
+    }
+   ]
+  }
  }
 ]

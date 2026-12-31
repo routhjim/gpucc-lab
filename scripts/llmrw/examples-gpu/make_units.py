@@ -67,6 +67,7 @@ units.append(dict(LOOPS, name="loops/prefix_sum", function="k_prefix_sum", array
 
 HS = "float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;"
 units.append(dict(name="rodinia/hotspot3D", root="gpu-rodinia/openmp", src="hotspot3D/3D.c", function="computeTempOMP",
+                  pre="int omp_get_num_threads(void);   /* the source calls it without a declaration */",
                   others=["@repo/scripts/suites/rodinia_stub/omp_stub.c"], flags=["-I@repo/scripts/suites/rodinia_stub"], licence="Rodinia 3.1",
                   arrays=arr("pIn tIn tOut", "float", "(long)nx * ny * nz"),
                   call="computeTempOMP(pIn, tIn, tOut, nx, ny, nz, Cap, Rx, Ry, Rz, dt, numiter);",
@@ -83,6 +84,37 @@ units.append(dict(name="speclike/lbm", root="@repo", src="scripts/llmrw/examples
                   hint="NX, NY, NZ are file-scope variables set once in main; the harness sets them before each call and puts solid walls (solid = 1) on the y and z faces, as the program's init does",
                   configs=[dict(flags=[], cases=["NX = 10; NY = 9; NZ = 8;", "NX = 8; NY = 8; NZ = 8;", "NX = 17; NY = 5; NZ = 3;", "NX = 3; NY = 3; NZ = 3;",
                                                  "NX = 1; NY = 4; NZ = 6;", "NX = 24; NY = 16; NZ = 11;"])]))
+
+# ---- what gkbench.py measures: sizes under 2 GB of device memory, a few seconds of gcc -O3 at most
+def sizes(keys, rows):
+    return [dict(zip(keys.split(), r)) for r in rows]
+
+
+BENCH = {
+    "polybench/jacobi-1d": dict(flags=["-DN={n}", "-DTSTEPS={t}"], case="int n = {n}, tsteps = {t};", label="n={n} t={t}",
+                                sizes=sizes("n t", [(1000, 100), (10000, 100), (100000, 100), (1000000, 100), (10000000, 100)])),
+    "polybench/jacobi-2d": dict(flags=["-DN={n}", "-DTSTEPS={t}"], case="int n = {n}, tsteps = {t};", label="n={n} t={t}",
+                                sizes=sizes("n t", [(32, 50), (64, 50), (128, 50), (256, 50), (512, 50), (1024, 50), (2048, 50), (1300, 500)])),
+    "polybench/heat-3d": dict(flags=["-DN={n}", "-DTSTEPS={t}"], case="int n = {n}, tsteps = {t};", label="n={n} t={t}",
+                              sizes=sizes("n t", [(10, 20), (16, 20), (32, 20), (64, 20), (120, 20), (200, 20)])),
+    "polybench/fdtd-2d": dict(flags=["-DNX={n}", "-DNY={m}", "-DTMAX={t}"], case="int tmax = {t}, nx = {n}, ny = {m};", label="{n}x{m} t={t}",
+                              sizes=sizes("n m t", [(32, 32, 50), (64, 64, 50), (128, 128, 50), (256, 256, 50), (512, 512, 50), (1000, 1200, 50), (2048, 2048, 50)])),
+    "polybench/adi": dict(flags=["-DN={n}", "-DTSTEPS={t}"], case="int n = {n}, tsteps = {t};", label="n={n} t={t}",
+                          sizes=sizes("n t", [(32, 10), (64, 10), (128, 10), (256, 10), (512, 10), (1000, 10), (2000, 10)])),
+    "loops/stencil": dict(case="int w = {n}, h = {n};", label="{n}x{n}", reps=6,
+                          sizes=sizes("n", [(64,), (128,), (256,), (512,), (1024,), (2048,), (4096,), (8192,)])),
+    "loops/saxpy": dict(case="int n = {n}; float a = 0.001f;", label="n={n}", reps=6,
+                        sizes=sizes("n", [(10000,), (100000,), (1000000,), (10000000,), (100000000,)])),
+    "loops/nbody": dict(case="int n = {n}; double dt = 0.01;", label="n={n}", reps=4,
+                        sizes=sizes("n", [(32,), (64,), (128,), (256,), (512,), (1024,), (4096,), (16384,)])),
+    "rodinia/hotspot3D": dict(case="int nx = {n}, ny = {n}, nz = 8, numiter = {t}; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
+                              label="{n}x{n}x8 it={t}", sizes=sizes("n t", [(16, 20), (32, 20), (64, 20), (128, 20), (256, 20), (512, 20), (1024, 20), (512, 100)])),
+    "speclike/lbm": dict(case="NX = {x}; NY = {y}; NZ = {z};", label="{x}x{y}x{z}", reps=4,
+                         sizes=sizes("x y z", [(8, 8, 8), (16, 16, 16), (32, 32, 32), (64, 64, 64), (100, 96, 90), (160, 96, 90)])),
+}
+for u in units:
+    if u["name"] in BENCH:
+        u["bench"] = BENCH[u["name"]]
 
 json.dump(units, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "units.json"), "w"), indent=1)
 print(len(units), "units")

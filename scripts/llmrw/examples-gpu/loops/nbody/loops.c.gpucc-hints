@@ -1,0 +1,29 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel loops.c k_nbody_step id=k_nbody_step_sweep0_8edfe007 key=baecd4cc94e51bfadbf9 nest=0 variant=sweep attempts=1 lib=gk_k_nbody_step_sweep0_8edfe007.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array k_nbody_step_sweep0_8edfe007 b | inout | Body | b | n
+scalars k_nbody_step_sweep0_8edfe007 ints: n ; floats: dt ; guard-objects: 
+guard k_nbody_step_sweep0_8edfe007 n >= 1 && sizeof(Body) == 56
+work k_nbody_step_sweep0_8edfe007 (double)n * n min 1000000
+fields k_nbody_step_sweep0_8edfe007 {"arrays": [{"base": "b", "dir": "b", "extent": "n", "name": "b", "type": "Body"}], "finals": [], "floats": ["dt"], "guard": "n >= 1 && sizeof(Body) == 56", "ints": ["n"], "lib": "gk_k_nbody_step_sweep0_8edfe007.so", "min_work": "1000000", "work": "(double)n * n"}
+| #include "gpucc_kernel.h"
+| struct Body { double x, y, z, vx, vy, vz, m; };
+| __global__ void k_acc(Body* b, long n, double dt) {
+|     long i = GK_TID;
+|     if (i >= n) return;
+|     double ax = 0, ay = 0, az = 0;
+|     for (long j = 0; j < n; j++) {
+|         double dx = b[j].x - b[i].x, dy = b[j].y - b[i].y, dz = b[j].z - b[i].z;
+|         double d2 = dx * dx + dy * dy + dz * dz + 0.01;
+|         double inv = b[j].m / (d2 * d2);
+|         ax += dx * inv; ay += dy * inv; az += dz * inv;
+|     }
+|     b[i].vx += ax * dt; b[i].vy += ay * dt; b[i].vz += az * dt;
+| }
+| GK_RUN {
+|     long n = I[0];
+|     GK_LAUNCH(k_acc, n, (Body*)buf[0], n, F[0]);
+|     return GK_STATUS;
+| }
+gpu-kernel loops.c k_nbody_step id=k_nbody_step_sweep0_8edfe007.1 ppkey=97a631ec98955abf nest=0
+open k_nbody_step_sweep0_8edfe007.1 { int __gk_ok = 0; if ((n >= 1 && sizeof(Body) == 56) && _Generic((b), Body*: 1, const Body*: 1, default: 0) && _Generic((n) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((dt), double: 1, float: 1, default: 0) && ((double)((double)n * n) >= 1000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[1] = { (void*)(b) }; long __gk_b[1] = { (long)(n) * (long)sizeof(Body) }; long __gk_i[2] = { (long)(n), 0 }; double __gk_f[2] = { (double)(dt), 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_k_nbody_step_sweep0_8edfe007.so", (double)((double)n * n), 1000000.0, 1, __gk_p, __gk_b, "b", __gk_i, __gk_f) == 0; } if (__gk_ok) { } else

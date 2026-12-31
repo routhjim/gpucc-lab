@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""gkbench: wall time of a unit's function with and without its GPU kernels (docs/llm-gpu-kernels.md).
+
+    gkbench.py UNITS.json [unit ...] --out bench.json [--rounds 5]
+
+Per unit and size, one program per variant, each calling the function `reps` times on the same
+data and printing the time of every call:
+
+    gcc-O3, gcc-znver4, gpucc, gpucc-vec       the original source
+    gk-timeloop, gk-sweep                      gpucc -fgpu-kernels=<the unit's sidecar>
+
+A size under another preprocessor configuration than the ones `llmgk.py check` verified gets
+its sidecar entry the way `llmgk.py addkey` makes one, in a scratch copy, and the result of every
+variant (a hash over all arrays after the last call) must agree with gcc -O3's or the size is
+reported as failed. GPU variants run with the thresholds off (GPUCC_OFFLOAD_KMIN=1,
+GPUCC_OFFLOAD_MIN_FIRST=1), so that the table shows where the crossover is.
+
+A round runs every variant once, in turn, pinned (BENCH_CPU, default 3; the GPU variants get
+BENCH_CPU and the next one, for the HIP runtime's own thread), holding the machine's GPU lock and
+timing lock (GPUCC_GPU_LOCK, GPUCC_TIMING_LOCK). Reported: first call of a process (for the GPU
+variants that includes starting HIP and loading the kernel), and the minimum over all rounds of
+the later calls; for the GPU variants also the split of that best call into copy to the device,
+kernel, copy back.
+"""
+import argparse, fcntl, json, os, re, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import llmgk as K  # noqa: E402
+
+CPU = int(os.environ.get("BENCH_CPU", "3"))
+LIMIT = int(os.environ.get("BENCH_LIMIT", "150"))   # seconds one program may run
+TLOCK = os.environ.get("GPUCC_TIMING_LOCK", os.path.expanduser("~/.cache/gpucc-timing.lock"))
+
+BENCH_MAIN = r'''
+extern long syscall(long, ...); extern int atoi(const char*); extern int printf(const char*, ...);
+static double gk_now(void) { long t[2]; syscall(228L /* clock_gettime */, 1L /* CLOCK_MONOTONIC */, t); return t[0] * 1e3 + t[1] / 1e6; }
+int main(int argc, char** argv) {
+    int reps = argc > 1 ? atoi(argv[1]) : 3, r, ds = 0, ci = 0;
+    unsigned long h = 1469598103934665603ul;
+    %(case)s
+    %(alloc)s
+    for (r = 0; r < reps; r++) {
+        gk_s = 0x9e3779b97f4a7c15ul;
+        %(fill)s
+        gk_mark(r, 0);
+        double t0 = gk_now();
+        %(call)s
+        printf("call %%d %%.4f\n", r, gk_now() - t0);
+    }
+    %(hash)s
+    printf("hash %%016lx\n", h);
+    (void)ds; (void)ci;
+    return 0;
+}
+'''
+
+
+def bench_text(u, case):
+    al, fi, ha = [], [], []
+    for a in u.arrays:
+        kind = a.get("kind") or K.KINDS[a["type"]]
+        lo, hi = a.get("range", [0, 100])
+        al.append("long gk_n_%s = (long)(%s) * (long)sizeof(%s); %s* %s = malloc((unsigned long)gk_n_%s + 64); if (!%s) return 9;"
+                  % (a["name"], a["count"], a["type"], a["type"], a["name"], a["name"], a["name"]))
+        fi.append("gk_fill(%s, gk_n_%s, %d, 0, %d, %d);" % (a["name"], a["name"], K.KIND_CODE[kind], lo, hi))
+        ha.append("{ long i; const unsigned char* p = (const unsigned char*)%s; for (i = 0; i < gk_n_%s; i++) { h ^= p[i]; h *= 1099511628211ul; } }" % (a["name"], a["name"]))
+    if u.d.get("post_fill"):
+        fi.append(u.d["post_fill"])
+    return K.HARNESS_HEAD + u.d.get("decls", "") + BENCH_MAIN % {"case": case, "alloc": "\n    ".join(al), "fill": "\n        ".join(fi),
+                                                                "call": u.d["call"], "hash": "\n    ".join(ha)}
+
+
+def lock(path):
+    if not path:
+        return None
+    f = open(path, "a")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def parse(out, err):
+    calls = [float(m.group(1)) for m in re.finditer(r"call \d+ ([\d.]+)", out)]
+    m = re.search(r"hash (\w+)", out)
+    # per call: sums of the run-time library's three phases, and how many kernel calls ran / were refused
+    per, cur = [], None
+    for line in err.splitlines():
+        if line.startswith("gk-case"):
+            cur = {"in": 0.0, "k": 0.0, "out": 0.0, "ran": 0, "refused": 0}
+            per.append(cur)
+        elif cur is not None:
+            t = re.search(r"kernel timing.*: to GPU ([\d.]+) ms, compute ([\d.]+) ms, back ([\d.]+) ms", line)
+            if t:
+                cur["in"] += float(t.group(1)); cur["k"] += float(t.group(2)); cur["out"] += float(t.group(3))
+            elif "ran on the GPU" in line:
+                cur["ran"] += 1
+            elif "gpucc-offload: kernel" in line:
+                cur["refused"] += 1
+    return calls, (m.group(1) if m else None), per
+
+
+def bench_unit(u, rounds, log):
+    spec = u.d.get("bench")
+    if not spec:
+        return None
+    res = {"unit": u.name, "function": u.fn, "sizes": []}
+    hints = {v: K.read_hints(K.hints_path(u, None if v == "default" else v)) for v in ("default", "sweep")}
+    default_variant = hints["default"][0]["variant"] if hints["default"] else None
+    for sz in spec["sizes"]:
+        flags = [f.format(**sz) for f in spec.get("flags", [])]
+        case = spec["case"].format(**sz)
+        label = spec["label"].format(**sz)
+        tag = "b_" + re.sub(r"\W", "_", label)
+        w = u.scratch(tag + ".c")
+        open(w, "w").write(K.wrapped_source(u) + bench_text(u, case))
+        fl = u.flags + flags
+        b = {"w": w, "fl": fl}
+        exes, notes = {}, []
+        for name, cmd in (("gcc-O3", [K.GCC, "-O3", "-w"]), ("gcc-znver4", [K.GCC, "-O3", "-march=znver4", "-w"])):
+            exe = u.scratch(tag + "." + name)
+            rc, _, err = K.run(cmd + fl + [w] + u.others + ["-o", exe] + u.libs, cwd=u.cwd, env=K.clean_env())
+            if rc == 0:
+                exes[name] = exe
+            else:
+                notes.append("%s: build failed" % name)
+        keyline = None
+        for name, extra in (("gpucc", ["-fgpu-kernels-keys"]), ("gpucc-vec", ["-fvectorize"])):
+            exe = u.scratch(tag + "." + name)
+            if os.path.exists(exe):
+                os.remove(exe)
+            rc, _, err = K.gpucc_run(extra + fl + [w] + u.others + ["-o", exe] + u.libs, cwd=u.cwd)
+            if rc == 0 and os.path.exists(exe):
+                exes[name] = exe
+                m = re.search(r"gpu-kernels: input \d+: fn %s ppkey=([0-9a-f]+)" % re.escape(u.fn), err.decode(errors="replace"))
+                keyline = keyline or (m.group(1) if m else None)
+            else:
+                notes.append("%s: build failed" % name)
+        for v in ("default", "sweep"):
+            ents = hints[v]
+            if not ents or not keyline:
+                continue
+            name = "gk-" + ents[0]["variant"]
+            b["pp_fn"] = K.pp_function_of(u, w, fl)
+            texts = [K.texts(u, b, e["fields"])[0] for e in ents]
+            trial = u.scratch(tag + "." + name + ".gpucc-hints")
+            K.entries_file(trial, [(u.fn, e["id"], int(e["nest"]), [keyline], t.replace("@GKDIR@", u.dir), None) for e, t in zip(ents, texts)])
+            exe = u.scratch(tag + "." + name)
+            if os.path.exists(exe):
+                os.remove(exe)
+            rc, _, err = K.gpucc_run(["-fgpu-offload-report", "-fgpu-kernels=" + trial] + fl + [w] + u.others + ["-o", exe] + u.libs, cwd=u.cwd)
+            n = len(re.findall(r"gpu-kernels: input \d+: kernel ", err.decode(errors="replace")))
+            if rc == 0 and os.path.exists(exe) and n == len(ents):
+                exes[name] = exe
+            else:
+                notes.append("%s: build failed or entries not applied (%d of %d)" % (name, n, len(ents)))
+        reps = sz.get("reps", spec.get("reps", 3))
+        rec = {"label": label, "size": sz, "variants": {}, "notes": notes}
+        data = {n: {"first": [], "steady": [], "best": None, "hash": None} for n in exes}
+        for rnd in range(rounds):
+            for name, exe in exes.items():
+                # The GPU lock is held for every variant: a gpucc compile running beside a CPU timing
+                # would disturb it, and beside a GPU timing even more. One program at a time, so that
+                # nobody waits for more than one program.
+                g, t = lock(K.LOCK), lock(TLOCK)
+                try:
+                    gk = name.startswith("gk-")
+                    env = K.clean_env({"GPUCC_OFFLOAD_KMIN": "1", "GPUCC_OFFLOAD_MIN_FIRST": "1", "GPUCC_OFFLOAD_VERBOSE": "2"} if gk else None)
+                    pin = "%d,%d" % (CPU, CPU + 1) if gk else str(CPU)
+                    # (both locks are held here: no program may keep them long)
+                    rc, out, err = K.run(["timeout", "-k", "5", str(LIMIT), "taskset", "-c", pin, exe, str(reps)], env=env, timeout=LIMIT + 30)
+                    calls, h, per = parse(out.decode(errors="replace"), err.decode(errors="replace"))
+                    d = data[name]
+                    if rc or len(calls) != reps:
+                        d["failed"] = "status %d" % rc
+                        continue
+                    d["hash"] = h if d["hash"] in (None, h) else "UNSTABLE"
+                    d["first"].append(calls[0])
+                    if reps > 1:
+                        i = min(range(1, reps), key=lambda k: calls[k])
+                        d["steady"].append(calls[i])
+                        if gk and (d["best"] is None or calls[i] < d["best"]["ms"]):
+                            d["best"] = dict(per[i], ms=calls[i]) if i < len(per) else None
+                        if gk and per:
+                            d["first_split"] = per[0]
+                finally:
+                    if t: t.close()
+                    if g: g.close()
+        ref = data.get("gcc-O3", {}).get("hash")
+        for name, d in data.items():
+            v = {"first_ms": min(d["first"]) if d["first"] else None, "steady_ms": min(d["steady"]) if d["steady"] else None,
+                 "same_result": d["hash"] == ref and ref is not None}
+            if d.get("failed"):
+                v["failed"] = d["failed"]
+            if d["best"]:
+                v.update(copy_in_ms=d["best"]["in"], kernel_ms=d["best"]["k"], copy_out_ms=d["best"]["out"], gpu_calls=d["best"]["ran"], refused=d["best"]["refused"])
+            rec["variants"][name] = v
+        res["sizes"].append(rec)
+        log("%-20s %-14s " % (u.name, label) + "  ".join("%s %s%s" % (n, ("%.3f" % v["steady_ms"]) if v["steady_ms"] is not None else "-", "" if v["same_result"] else "(!)")
+                                                          for n, v in rec["variants"].items()))
+    res["default_variant"] = default_variant
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("units"); ap.add_argument("names", nargs="*")
+    ap.add_argument("--out", required=True); ap.add_argument("--rounds", type=int, default=5)
+    a = ap.parse_args()
+    os.makedirs(K.TMP, exist_ok=True)
+    allres = json.load(open(a.out)) if os.path.exists(a.out) else {}
+    for u in K.load_units(a.units, a.names):
+        r = bench_unit(u, a.rounds, lambda s: print(s, flush=True))
+        if r:
+            allres[u.name] = r
+            json.dump(allres, open(a.out, "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main()

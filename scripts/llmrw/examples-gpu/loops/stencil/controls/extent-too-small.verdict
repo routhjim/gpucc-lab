@@ -1,0 +1,2 @@
+rejected (as it must be)
+variant sweep: shadow-range: the original nest makes a READ of 4 bytes outside the arrays and extents the proposal declares (case 0: int w = 64, h = 48;; data set random). Every byte the nest reads or writes must lie in a declared array.

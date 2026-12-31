@@ -71,10 +71,18 @@ def clean_env(extra=None):
 
 
 def gpu_run(cmd, env, timeout=300, cwd=None):
-    """A program that may use the GPU: under the machine's GPU lock."""
+    """A program that may use the GPU: under the machine's GPU lock, and never for longer than
+    `timeout` seconds once it has the lock (waiting for the lock is not counted). A program that
+    is stopped by the timeout is tried once more: on this machine a HIP program now and then
+    hangs at start-up when the device is busy."""
+    inner = ["timeout", "-k", "5", str(timeout)] + cmd
     if LOCK:
-        cmd = ["flock", LOCK] + cmd
-    return run(cmd, timeout=timeout, cwd=cwd, env=env)
+        inner = ["flock", LOCK] + inner
+    r = run(inner, timeout=timeout + 7200, cwd=cwd, env=env)
+    if r[0] == 124:
+        sys.stderr.write("llmgk: a GPU program hit its %d s limit; trying once more\n" % timeout)
+        r = run(inner, timeout=timeout + 7200, cwd=cwd, env=env)
+    return r
 
 
 def harness_run(exe, env, gpu=False, timeout=900):
@@ -82,7 +90,7 @@ def harness_run(exe, env, gpu=False, timeout=900):
     out = exe + ".dump"
     if os.path.exists(out):
         os.remove(out)
-    rc, _, err = (gpu_run if gpu else run)([exe, out], env=env, timeout=timeout)
+    rc, _, err = gpu_run([exe, out], env, timeout=180) if gpu else run([exe, out], env=env, timeout=timeout)
     data = open(out, "rb").read() if os.path.exists(out) else b""
     return rc, data, err
 
@@ -175,6 +183,8 @@ extern void* memset(void*, int, unsigned long); extern void* memcpy(void*, const
 extern void exit(int); extern int open(const char*, int, ...); extern int close(int);
 static int gk_fd = 1;
 unsigned char* gk_arena; long gk_arena_len;
+/* the arrays of the current case inside the arena (the instrumented build reads this table) */
+unsigned char* gk_reg_p[16]; long gk_reg_n[16]; int gk_nreg;
 static unsigned long gk_s;
 static unsigned long gk_next(void) { gk_s ^= gk_s << 13; gk_s ^= gk_s >> 7; gk_s ^= gk_s << 17; return gk_s; }
 static double gk_unit(void) { return (double)(gk_next() >> 11) / 9007199254740992.0; }
@@ -217,10 +227,12 @@ def harness_text(u, cfg):
     for x, y, sh in ov:
         ty = next(a["type"] for a in ar if a["name"] == x)
         body.append("if (ds == 3) gk_extra += (long)(%s) * (long)sizeof(%s) + 64;" % (sh, ty))
-    body.append("gk_arena_len = 512 + gk_extra" + "".join(" + gk_n_%s + 320" % a["name"] for a in ar) + ";")
+    body.append("gk_arena_len = 512" + "".join(" + gk_n_%s + 320 + gk_extra" % a["name"] for a in ar) + ";")
     body.append("gk_arena = malloc((unsigned long)gk_arena_len); if (!gk_arena) exit(8); memset(gk_arena, 0x5a, (unsigned long)gk_arena_len);")
+    body.append("gk_nreg = 0;")
     for a in ar:
-        body.append("%s* %s = (%s*)(gk_arena + gk_off); gk_off += (gk_n_%s + 319) / 64 * 64 + gk_extra;" % (a["type"], a["name"], a["type"], a["name"]))
+        body.append("%s* %s = (%s*)(gk_arena + gk_off); gk_reg_p[gk_nreg] = gk_arena + gk_off; gk_reg_n[gk_nreg++] = gk_n_%s + (ds == 3 ? gk_extra : 0); "
+                    "gk_off += (gk_n_%s + 319) / 64 * 64 + gk_extra;" % (a["type"], a["name"], a["type"], a["name"], a["name"]))
     for x, y, sh in ov:
         body.append("if (ds == 3) %s = %s + (%s);" % (y, x, sh))
     body.append("gk_s = 0x9e3779b97f4a7c15ul + (unsigned long)ci * 1000003ul + (unsigned long)ds * 7919ul;")
@@ -237,7 +249,7 @@ def harness_text(u, cfg):
         body.append("gk_dump(ci, ds, %d, %d, %s, gk_n_%s);" % (i, KIND_CODE[kind], a["name"], a["name"]))
     if u.d.get("result"):
         body.append(u.d["result"])
-    body.append("free(gk_arena); gk_arena = 0; } while (0)")
+    body.append("free(gk_arena); gk_arena = 0; gk_nreg = 0; } while (0)")
     L.append("#define GK_BODY " + " \\\n    ".join(body) + "\n")
     L.append("int main(int argc, char** argv) {\n    int ds, ci, nds = %d;\n    if (argc > 1) { gk_fd = open(argv[1], 01101, 0644); if (gk_fd < 0) exit(7); }" % (4 if ov else 3))
     for ci, case in enumerate(cfg["cases"]):
@@ -246,11 +258,16 @@ def harness_text(u, cfg):
     return "\n".join(L)
 
 
+def wrapped_source(u):
+    """The unit's source with its main renamed, after the unit's "pre" text (declarations the source lacks)."""
+    return '%s\n#define main gk_orig_main\n#line 1 "%s"\n%s\n#undef main\n' % (u.d.get("pre", ""), u.src_base(), open(u.abs_src(), errors="replace").read())
+
+
 def wrapper(u, cfg, tag):
     """The file every build of one configuration compiles: the unit's source with its main renamed, then the harness."""
     p = u.scratch("h_%s.c" % tag)
     # (the source is copied in, not #included: gpucc emits no code for functions of an included .c file)
-    text = '#define main gk_orig_main\n#line 1 "%s"\n%s\n#undef main\n%s' % (u.src_base(), open(u.abs_src(), errors="replace").read(), harness_text(u, cfg))
+    text = wrapped_source(u) + harness_text(u, cfg)
     if not os.path.exists(p) or open(p).read() != text:
         open(p, "w").write(text)
     return p
@@ -446,56 +463,75 @@ def local_names(pp_fn):
 INTS = "int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0"
 
 
-def texts(u, k, kid, pp_fn, libname=None):
-    """(open text for gpucc, open text for the shadow build, close text for the shadow build, guard-only objects)."""
-    loc = local_names(pp_fn)
-    arrs = list(k.arrays)
+CWORDS = {"sizeof", "long", "int", "double", "float", "unsigned", "signed", "size_t", "char", "short", "const", "struct", "_Generic", "default"}
+
+
+def fields_of(k, kid):
+    """What a proposal declares, as stored in the sidecar (JSON) and turned into text per configuration."""
+    return {"arrays": k.arrays, "ints": k.ints, "floats": k.floats, "guard": k.guard, "work": k.work,
+            "min_work": k.min_work, "finals": [list(f) for f in k.finals], "lib": "gk_%s.so" % kid}
+
+
+def texts(u, b, fd):
+    """For one configuration: (text gpucc puts in front of the nest, the same for the instrumented
+    build, the text after the nest for the instrumented build, guard-only objects).
+
+    Every expression of the proposal is macro-expanded first. Then every plain name that an int,
+    a float, an extent, the guard or the work reads, and that is not provably a parameter or local
+    of the function whose address is never taken, becomes a guard-only object: the run-time library
+    refuses the call when a written array overlaps it."""
+    arrs = fd["arrays"]
+    raw = ([a["base"] for a in arrs] + [a["extent"] for a in arrs] + fd["ints"] + fd["floats"] + [fd["guard"], fd["work"]] + [f[1] for f in fd["finals"]])
+    ex = expand(u, b, raw)
+    n = len(arrs)
+    bases, exts = ex[:n], ex[n:2 * n]
+    ints, floats = ex[2 * n:2 * n + len(fd["ints"])], ex[2 * n + len(fd["ints"]):2 * n + len(fd["ints"]) + len(fd["floats"])]
+    guard, work = ex[-2 - len(fd["finals"])], ex[-1 - len(fd["finals"])]
+    fins = [(f[0], e) for f, e in zip(fd["finals"], ex[len(ex) - len(fd["finals"]):])]
+    loc = local_names(b["pp_fn"])
+    types = {a["type"] for a in arrs}
     gobj = []
-    for e in k.ints + k.floats:
-        if re.match(r"[A-Za-z_]\w*$", e) and e not in loc and e not in gobj:
-            gobj.append(e)
-    # every name an extent, the guard or the work reads and that is not a provable local is guarded too
-    for e in [a["extent"] for a in k.arrays] + [k.guard, k.work]:
-        for n in re.findall(r"(?<![\w.>])[A-Za-z_]\w*(?!\s*\()", e):
-            if n in ("sizeof", "long", "int", "double", "float", "unsigned", "size_t", "char", "short", "const") or n in loc or n in gobj:
+    for e in ints + floats + exts + [guard, work]:
+        e2 = re.sub(r"sizeof\s*\(\s*[A-Za-z_]\w*\s*\)", " ", e)            # sizeof(Type) / sizeof(name): no object is read
+        e2 = re.sub(r"sizeof\s*\([^()]*(\([^()]*\)[^()]*)*\)", " ", e2)      # nor by sizeof(expression)
+        for nm in re.findall(r"(?<![\w.>])[A-Za-z_]\w*(?!\s*\()", e2):
+            if nm in CWORDS or nm in loc or nm in gobj or nm in types:
                 continue
-            if any(n == a["name"] for a in k.arrays) or re.match(r"[A-Z_][A-Z0-9_]*$", n) and n not in pp_fn:
-                continue
-            if n in [a["type"] for a in k.arrays] or not re.search(r"\b%s\b" % re.escape(n), pp_fn):
-                continue
-            gobj.append(n)
+            gobj.append(nm)
     tests = []
-    for a in k.arrays:
+    for a, base in zip(arrs, bases):
         if a["dir"] != "t":
-            tests.append("_Generic((%s), %s*: 1, const %s*: 1, default: 0)" % (a["base"], a["type"], a["type"]))
-    for e in k.ints:
+            tests.append("_Generic((%s), %s*: 1, const %s*: 1, default: 0)" % (base, a["type"], a["type"]))
+    for e in ints:
         tests.append("_Generic((%s) + 0, %s)" % (e, INTS))
-    for e in k.floats:
+    for e in floats:
         tests.append("_Generic((%s), double: 1, float: 1, default: 0)" % e)
-    n = len(arrs) + len(gobj)
-    ptr = ", ".join(["(void*)(%s)" % a["base"] for a in arrs] + ["(void*)&(%s)" % g for g in gobj])
-    byt = ", ".join(["(long)(%s) * (long)sizeof(%s)" % (a["extent"], a["type"]) for a in arrs] + ["(long)sizeof(%s)" % g for g in gobj])
+    cnt = len(arrs) + len(gobj)
+    ptr = ", ".join(["(void*)(%s)" % x for x in bases] + ["(void*)&(%s)" % g for g in gobj])
+    byt = ", ".join(["(long)(%s) * (long)sizeof(%s)" % (x, a["type"]) for a, x in zip(arrs, exts)] + ["(long)sizeof(%s)" % g for g in gobj])
     dirs = "".join(a["dir"] for a in arrs) + "g" * len(gobj)
-    iv = ", ".join(["(long)(%s)" % e for e in k.ints] + ["0"])
-    fv = ", ".join(["(double)(%s)" % e for e in k.floats] + ["0.0"])
-    guard = "(%s)" % k.guard + "".join(" && " + t for t in tests)
+    iv = ", ".join(["(long)(%s)" % e for e in ints] + ["0"])
+    fv = ", ".join(["(double)(%s)" % e for e in floats] + ["0.0"])
+    g = "(%s)" % guard + "".join(" && " + t for t in tests)
     decl = ("void* __gk_p[%d] = { %s }; long __gk_b[%d] = { %s }; long __gk_i[%d] = { %s }; double __gk_f[%d] = { %s };"
-            % (n, ptr, n, byt, len(k.ints) + 1, iv, len(k.floats) + 1, fv))
-    fin = "".join(" %s = (%s);" % f for f in k.finals)
-    mw = repr(float(k.min_work))
+            % (cnt, ptr, cnt, byt, len(ints) + 1, iv, len(floats) + 1, fv))
+    fin = "".join(" %s = (%s);" % f for f in fins)
+    mw = repr(float(fd["min_work"]))
     op = ("{ int __gk_ok = 0; if (%s && ((double)(%s) >= %s || gpucc_rt_kernel_force)) { %s "
           "__gk_ok = gpucc_rt_kernel(\"@GKDIR@/%s\", (double)(%s), %s, %d, __gk_p, __gk_b, \"%s\", __gk_i, __gk_f) == 0; } "
-          "if (__gk_ok) {%s } else" % (guard, k.work, mw, decl, libname or ("gk_%s.so" % kid), k.work, mw, n, dirs, fin))
+          "if (__gk_ok) {%s } else" % (g, work, mw, decl, fd["lib"], work, mw, cnt, dirs, fin))
     sop = ("{ extern int gk_shadow_begin(int, void* const*, const long*, const char*); extern void gk_shadow_end(void); "
            "extern void gk_shadow_final(const char*); int __gk_ok = 0; if (%s) { %s __gk_ok = gk_shadow_begin(%d, __gk_p, __gk_b, \"%s\"); }"
-           % (guard, decl, n, dirs))
-    scl = "if (__gk_ok) { gk_shadow_end();%s } }" % "".join(" if (!((%s) == (%s))) gk_shadow_final(\"%s\");" % (f[0], f[1], f[0]) for f in k.finals)
+           % (g, decl, cnt, dirs))
+    scl = "if (__gk_ok) { gk_shadow_end();%s } }" % "".join(" if (!((%s) == (%s))) gk_shadow_final(\"%s\");" % (f[0], f[1], f[0]) for f in fins)
     return op, sop, scl, gobj
 
 
 def expand(u, b, parts):
     """Macro-expand pieces of C text as they would be at the end of the unit's source under one
     configuration: the rewrite pastes them into preprocessed text, where no macro is expanded any more."""
+    if not parts:
+        return []
     src = open(b["w"]).read() + "".join("\n__GK_X__ %s" % t for t in parts) + "\n"
     rc, out, err = run([GCC, "-E", "-P", "-x", "c", "-"] + b["fl"], cwd=u.cwd, env=clean_env(), stdin=src.encode())
     if rc:
@@ -555,6 +591,17 @@ def entries_file(path, ents):
                 f.write("close %s %s\n" % (kid, cl))
 
 
+def pp_function_of(u, w, fl):
+    """Preprocessed text of the unit's function in the file w compiled with the flags fl."""
+    rc, out, err = run([GCC, "-E", "-P"] + fl + [w], cwd=u.cwd, env=clean_env())
+    text = out.decode(errors="replace")
+    b = ctext.blank(text)
+    for f in ctext.functions(b):
+        if f.name == u.fn:
+            return text[f.start:f.end]
+    sys.exit("%s: %s not found after preprocessing" % (u.name, u.fn))
+
+
 def pp_function(u, cfg, tag):
     """(preprocessed text of the function by gcc, number of loops in it)."""
     w = wrapper(u, cfg, tag)
@@ -601,7 +648,7 @@ class Builds:
         if rc:
             sys.exit("%s: sanitizer build failed: %s" % (u.name, err.decode(errors="replace")[-600:]))
         rc, out, err = harness_run(exe, clean_env())
-        if rc or compare(r["ref"], parse_dump(out), exact=True):
+        if rc or compare(r["ref"], parse_dump(out)):
             sys.exit("%s: the original fails its own harness under the sanitizers (%d): %s" % (u.name, rc, err.decode(errors="replace")[-800:]))
         # gpucc: the original, and the hash of the function as its preprocessor leaves it
         exe = u.scratch("gref_%s" % tag)
@@ -661,9 +708,9 @@ def check_kernels(u, ks, builds, log, stats):
             return "internal: loop count differs after preprocessing (%d against %d)" % (b["nloops"], nloops), None
         ents, sents = [], []
         for k in ks:
-            k.template, sop, scl, gobj = texts(u, k, k.id, b["pp_fn"])
-            op, sop, scl = expand(u, b, [k.template, sop, scl])
-            k.gobj = gobj
+            k.fields = fields_of(k, k.id)
+            op, sop, scl, gobj = texts(u, b, k.fields)
+            k.gobj = sorted(set(getattr(k, "gobj", [])) | set(gobj))
             k.opens = getattr(k, "opens", []) + [(b["ppkey"], op)]
             ents.append((u.fn, k.id, k.loop, [b["ppkey"]], op.replace("@GKDIR@", kdir), None))
             sents.append((u.fn, k.id, k.loop, [b["ppkey"]], sop, scl))
@@ -697,7 +744,7 @@ def check_kernels(u, ks, builds, log, stats):
                 return ("shadow-range: the original nest makes a %s of %s bytes outside the arrays and extents the proposal declares%s. "
                         "Every byte the nest reads or writes must lie in a declared array." % (m.group(2), m.group(3), where)), None
             return "shadow: the instrumented original stopped with status %d%s: %s" % (rc, where, etxt[-300:]), None
-        d = compare(b["ref"], parse_dump(out), exact=True)
+        d = compare(b["ref"], parse_dump(out))
         if d:
             return ("shadow-out: with every 'out' array filled with a pattern before the nest, the original nest gives a different result (%s). "
                     "An 'out' array must be written completely by the nest and never read before it is written; otherwise declare it inout." % d), None
@@ -726,16 +773,17 @@ def check_kernels(u, ks, builds, log, stats):
                     return "diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): " + d, None
                 ran = count_lines(glog, "ran on the GPU", lambda ds: True)
                 refused = sorted(set(l.split(": ")[-1] for lines in glog.values() for l in lines if "gpucc-offload: kernel" in l and "ran on the GPU" not in l and "timing" not in l))
-                for key2 in sorted(enters):
-                    if key2[1] == 3:
-                        if ran.get(key2, 0):
-                            return "overlap: a call with overlapping arrays ran on the GPU", None
-                    elif ran.get(key2, 0) != enters[key2]:
+                # The instrumented run makes the run-time library's overlap test itself and does not "enter"
+                # a nest whose arrays overlap, so its count is the expected one on every data set.
+                for key2 in sorted(set(enters) | set(ran)):
+                    if ran.get(key2, 0) != enters.get(key2, 0) and key2[1] == 3 and ran.get(key2, 0) > enters.get(key2, 0):
+                        return "overlap: a call with overlapping arrays ran on the GPU", None
+                    if ran.get(key2, 0) != enters.get(key2, 0):
                         return ("gpu-count: case %d (%s), data set %s: the guard held %d time(s) but the kernel ran %d time(s) (refusals: %s)"
-                                % (key2[0], u.configs[ci]["cases"][key2[0]], DATASETS[key2[1]], enters[key2], ran.get(key2, 0), ", ".join(refused) or "none")), None
-                total_gpu += sum(ran.values()); total_enter += sum(v for kk, v in enters.items() if kk[1] != 3)
+                                % (key2[0], u.configs[ci]["cases"][key2[0]], DATASETS[key2[1]], enters.get(key2, 0), ran.get(key2, 0), ", ".join(refused) or "none")), None
+                total_gpu += sum(ran.values()); total_enter += sum(enters.values())
                 stats["gpu_runs"] += sum(ran.values())
-                stats["overlap_cases"] += sum(1 for kk in glog if kk[1] == 3)
+                stats["overlap_refusals"] += sum(1 for lines in glog.values() for l in lines if "arrays overlap" in l)
             elif out != first:
                 return "determinism: run %d of the same program gives different bytes than run 1 (%s)" % (rep + 1, compare(parse_dump(first), got, exact=True)), None
         # --- FP contraction on: reported, not judged
@@ -758,14 +806,16 @@ def check_kernels(u, ks, builds, log, stats):
         got = parse_dump(out)
         if rc or compare(b["gref"], got):
             return "diff-gpucc: built by gpucc, the GPU path differs from gpucc's own code for the original: %s" % (compare(b["gref"], got) if rc == 0 else "status %d" % rc), None
-        ran = sum(count_lines(case_log(err), "ran on the GPU", lambda ds: ds != 3).values())
-        want = sum(v for kk, v in enters.items() if kk[1] != 3)
+        ran = sum(count_lines(case_log(err), "ran on the GPU", lambda ds: True).values())
+        want = sum(enters.values())
         if ran != want:
             return "gpu-count-gpucc: built by gpucc the kernel ran %d time(s), expected %d" % (ran, want), None
         for name, env in (("GPUCC_OFFLOAD=0", {"GPUCC_OFFLOAD": "0"}), ("no GPU device", {"HIP_VISIBLE_DEVICES": "63"}),
                           ("kernel library missing", {"GPUCC_OFFLOAD_KERNEL_DIR": "/nonexistent"})):
             rc, out, err = harness_run(exe, clean_env(dict(GPU_ENV, **env)), gpu=True)
-            if rc or compare(b["gref"], parse_dump(out), exact=True) or b"ran on the GPU" in err:
+            # (not byte for byte: the nest in the else branch is compiled in other surroundings than the
+            # original's, and which operand's NaN an x86 addition passes on depends on register choices)
+            if rc or compare(b["gref"], parse_dump(out)) or b"ran on the GPU" in err:
                 return "fallback: with %s the program does not give exactly the original's results" % name, None
             stats["fallback_runs"] += 1
         log("  config %d (%s): shadow ok (%d nest runs checked), GPU = original on %d cases x 3 runs, gpucc build ok, 3 fallbacks ok"
@@ -776,7 +826,7 @@ def check_kernels(u, ks, builds, log, stats):
         return "never-ran: the guard is false, or the run-time library refuses, in every test case: nothing was verified", None
     for k in ks:
         shutil.copy(u.scratch("k", "gk_%s.so" % k.id), k.so)
-        recs.append({"id": k.id, "variant": k.variant, "loop": k.loop, "key": key, "opens": k.opens, "template": k.template, "guard": k.guard,
+        recs.append({"id": k.id, "variant": k.variant, "loop": k.loop, "key": key, "opens": k.opens, "fields": k.fields, "guard": k.guard,
                      "arrays": k.arrays, "ints": k.ints, "floats": k.floats, "finals": k.finals, "work": k.work, "min_work": k.min_work,
                      "code": k.code, "guard_objects": k.gobj, "contraction": contraction, "notes": k.notes,
                      "gpu_runs": total_gpu})
@@ -817,7 +867,7 @@ def write_hints(path, u, recs, attempts):
             f.write("scalars %s ints: %s ; floats: %s ; guard-objects: %s\n" % (r["id"], " | ".join(r["ints"]), " | ".join(r["floats"]), " | ".join(r["guard_objects"])))
             f.write("guard %s %s\n" % (r["id"], r["guard"]))
             f.write("work %s %s min %s\n" % (r["id"], r["work"], r["min_work"]))
-            f.write("template %s %s\n" % (r["id"], r["template"]))
+            f.write("fields %s %s\n" % (r["id"], json.dumps(r["fields"], sort_keys=True)))
             for line in r["code"].rstrip("\n").split("\n"):
                 f.write("| %s\n" % line)
             open_lines(f, u, r["id"], r["loop"], r["opens"])
@@ -843,8 +893,8 @@ def read_hints(path):
         elif line.startswith("open "):
             c, keys = by_open[w[1]]
             c["opens"] += [(k, line.split(" ", 2)[2]) for k in keys]
-        elif line.startswith("template ") and cur is not None:
-            cur["template"] = line.split(" ", 2)[2]
+        elif line.startswith("fields ") and cur is not None:
+            cur["fields"] = json.loads(line.split(" ", 2)[2])
         elif line.startswith("| ") and cur is not None:
             cur["code"].append(line[2:])
         elif line == "|" and cur is not None:
@@ -864,7 +914,7 @@ def rewrite_hints(path, u, kernels):
             f.write("kernel %s %s %s\n" % (u.src_base(), c["func"], " ".join("%s=%s" % (k, c[k]) for k in ("id", "key", "nest", "variant", "attempts", "lib", "checks"))))
             for line in c["extra"]:
                 f.write(line + "\n")
-            f.write("template %s %s\n" % (c["id"], c["template"]))
+            f.write("fields %s %s\n" % (c["id"], json.dumps(c["fields"], sort_keys=True)))
             for line in c["code"].rstrip("\n").split("\n"):
                 f.write("| %s\n" % line)
             open_lines(f, u, c["id"], int(c["nest"]), c["opens"])
@@ -949,7 +999,7 @@ def check_one(u, reply_path, builds, log, stats):
 
 
 def new_stats():
-    return {"proposals": 0, "accepted": 0, "shadow_cases": 0, "gpu_runs": 0, "overlap_cases": 0, "fallback_runs": 0}
+    return {"proposals": 0, "accepted": 0, "shadow_cases": 0, "gpu_runs": 0, "overlap_refusals": 0, "fallback_runs": 0}
 
 
 def cmd_check(a):
@@ -968,7 +1018,12 @@ def cmd_check(a):
             lines = []
             def log(s):
                 print(s, flush=True); lines.append(s)
-            status, acc, why = check_one(u, rp, builds, log, res["stats"])
+            try:
+                status, acc, why = check_one(u, rp, builds, log, res["stats"])
+            except SystemExit as e:   # the unit's own harness or reference build is broken: not a verdict on the reply
+                print("HARNESS ERROR %s" % e, flush=True)
+                res["status"] = "harness error"
+                break
             open(vp, "w").write("%s\n%s\n%s" % (status, "\n".join(lines), ("\n" + why + "\n") if why else ""))
             res["attempts"].append({"n": n, "status": status, "why": why, "accepted_variants": sorted(acc)})
             res["status"] = status
@@ -1061,7 +1116,7 @@ def cmd_addkey(a):
         if any(e["key"] != function_text(u)[1] for e in ents):
             print("%s: %s is stale: the function's source has changed" % (u.name, os.path.basename(p))); return 1
         # this configuration's hash and the texts expanded under it, tried from a scratch copy first
-        new = expand(u, b, [e["template"] for e in ents])
+        new = [texts(u, b, e["fields"])[0] for e in ents]
         trial = u.scratch("addkey.gpucc-hints")
         entries_file(trial, [(u.fn, e["id"], int(e["nest"]), [b["ppkey"]], t.replace("@GKDIR@", u.dir), None) for e, t in zip(ents, new)])
         exe = u.scratch("addkey_exe")

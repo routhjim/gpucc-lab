@@ -1,0 +1,57 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel speclike_lbm.c step id=step_sweep0_e0229cd5 key=1dfdf53a63ac2839b964 nest=0 variant=sweep attempts=1 lib=gk_step_sweep0_e0229cd5.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array step_sweep0_e0229cd5 src | in | double | src | (long)NX * NY * NZ * Q
+array step_sweep0_e0229cd5 dst | out | double | dst | (long)NX * NY * NZ * Q
+array step_sweep0_e0229cd5 solid | in | unsigned char | solid | (long)NX * NY * NZ
+array step_sweep0_e0229cd5 cx | in | int | &cx[0] | Q
+array step_sweep0_e0229cd5 cy | in | int | &cy[0] | Q
+array step_sweep0_e0229cd5 cz | in | int | &cz[0] | Q
+array step_sweep0_e0229cd5 opp | in | int | &opp[0] | Q
+array step_sweep0_e0229cd5 wt | in | double | &wt[0] | Q
+scalars step_sweep0_e0229cd5 ints: NX | NY | NZ ; floats: OMEGA | FORCE ; guard-objects: FORCE | NX | NY | NZ | OMEGA
+guard step_sweep0_e0229cd5 NX >= 1 && NY >= 1 && NZ >= 1
+work step_sweep0_e0229cd5 (double)NX * NY * NZ * Q min 4000000
+fields step_sweep0_e0229cd5 {"arrays": [{"base": "src", "dir": "i", "extent": "(long)NX * NY * NZ * Q", "name": "src", "type": "double"}, {"base": "dst", "dir": "o", "extent": "(long)NX * NY * NZ * Q", "name": "dst", "type": "double"}, {"base": "solid", "dir": "i", "extent": "(long)NX * NY * NZ", "name": "solid", "type": "unsigned char"}, {"base": "&cx[0]", "dir": "i", "extent": "Q", "name": "cx", "type": "int"}, {"base": "&cy[0]", "dir": "i", "extent": "Q", "name": "cy", "type": "int"}, {"base": "&cz[0]", "dir": "i", "extent": "Q", "name": "cz", "type": "int"}, {"base": "&opp[0]", "dir": "i", "extent": "Q", "name": "opp", "type": "int"}, {"base": "&wt[0]", "dir": "i", "extent": "Q", "name": "wt", "type": "double"}], "finals": [], "floats": ["OMEGA", "FORCE"], "guard": "NX >= 1 && NY >= 1 && NZ >= 1", "ints": ["NX", "NY", "NZ"], "lib": "gk_step_sweep0_e0229cd5.so", "min_work": "4000000", "work": "(double)NX * NY * NZ * Q"}
+| #include "gpucc_kernel.h"
+| #define Q 19
+| __global__ void k_step(const double* src, double* dst, const unsigned char* solid, const int* cx, const int* cy, const int* cz,
+|                        const int* opp, const double* wt, long NX, long NY, long NZ, double OMEGA, double FORCE) {
+|     long cell = GK_TID;
+|     if (cell >= NX * NY * NZ) return;
+|     long x = cell % NX, y = (cell / NX) % NY, z = cell / (NX * NY);
+|     double* out = dst + cell * Q;
+|     if (solid[cell]) {
+|         for (int i = 0; i < Q; i++) out[i] = src[cell * Q + i];
+|         return;
+|     }
+|     double fl[Q], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+|     for (int i = 0; i < Q; i++) {
+|         long xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+|         if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;
+|         long nb = (zs * NY + ys) * NX + xs;
+|         double v = solid[nb] ? src[cell * Q + opp[i]] : src[nb * Q + i];
+|         fl[i] = v;
+|         rho += v;
+|         ux += v * cx[i];
+|         uy += v * cy[i];
+|         uz += v * cz[i];
+|     }
+|     ux = ux / rho + FORCE / OMEGA;
+|     uy /= rho;
+|     uz /= rho;
+|     double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+|     for (int i = 0; i < Q; i++) {
+|         double cu = 3.0 * (cx[i] * ux + cy[i] * uy + cz[i] * uz);
+|         double feq = wt[i] * rho * (1.0 + cu + 0.5 * cu * cu - usq);
+|         out[i] = fl[i] + OMEGA * (feq - fl[i]);
+|     }
+| }
+| GK_RUN {
+|     long NX = I[0], NY = I[1], NZ = I[2];
+|     GK_LAUNCH(k_step, NX * NY * NZ, (const double*)buf[0], (double*)buf[1], (const unsigned char*)buf[2], (const int*)buf[3],
+|               (const int*)buf[4], (const int*)buf[5], (const int*)buf[6], (const double*)buf[7], NX, NY, NZ, F[0], F[1]);
+|     return GK_STATUS;
+| }
+gpu-kernel speclike_lbm.c step id=step_sweep0_e0229cd5.1 ppkey=c1b754f581e6b76a nest=0
+open step_sweep0_e0229cd5.1 { int __gk_ok = 0; if ((NX >= 1 && NY >= 1 && NZ >= 1) && _Generic((src), double*: 1, const double*: 1, default: 0) && _Generic((dst), double*: 1, const double*: 1, default: 0) && _Generic((solid), unsigned char*: 1, const unsigned char*: 1, default: 0) && _Generic((&cx[0]), int*: 1, const int*: 1, default: 0) && _Generic((&cy[0]), int*: 1, const int*: 1, default: 0) && _Generic((&cz[0]), int*: 1, const int*: 1, default: 0) && _Generic((&opp[0]), int*: 1, const int*: 1, default: 0) && _Generic((&wt[0]), double*: 1, const double*: 1, default: 0) && _Generic((NX) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((NY) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((NZ) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((OMEGA), double: 1, float: 1, default: 0) && _Generic((FORCE), double: 1, float: 1, default: 0) && ((double)((double)NX * NY * NZ * 19) >= 4000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[13] = { (void*)(src), (void*)(dst), (void*)(solid), (void*)(&cx[0]), (void*)(&cy[0]), (void*)(&cz[0]), (void*)(&opp[0]), (void*)(&wt[0]), (void*)&(NX), (void*)&(NY), (void*)&(NZ), (void*)&(OMEGA), (void*)&(FORCE) }; long __gk_b[13] = { (long)((long)NX * NY * NZ * 19) * (long)sizeof(double), (long)((long)NX * NY * NZ * 19) * (long)sizeof(double), (long)((long)NX * NY * NZ) * (long)sizeof(unsigned char), (long)(19) * (long)sizeof(int), (long)(19) * (long)sizeof(int), (long)(19) * (long)sizeof(int), (long)(19) * (long)sizeof(int), (long)(19) * (long)sizeof(double), (long)sizeof(NX), (long)sizeof(NY), (long)sizeof(NZ), (long)sizeof(OMEGA), (long)sizeof(FORCE) }; long __gk_i[4] = { (long)(NX), (long)(NY), (long)(NZ), 0 }; double __gk_f[3] = { (double)(OMEGA), (double)(FORCE), 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_step_sweep0_e0229cd5.so", (double)((double)NX * NY * NZ * 19), 4000000.0, 13, __gk_p, __gk_b, "ioiiiiiiggggg", __gk_i, __gk_f) == 0; } if (__gk_ok) { } else

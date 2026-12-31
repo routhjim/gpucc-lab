@@ -1,0 +1,21 @@
+{
+ "unit": "polybench/seidel-2d",
+ "function": "kernel_seidel_2d",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "none",
+   "why": null,
+   "accepted_variants": []
+  }
+ ],
+ "status": "none",
+ "stats": {
+  "proposals": 0,
+  "accepted": 0,
+  "shadow_cases": 0,
+  "gpu_runs": 0,
+  "overlap_refusals": 0,
+  "fallback_runs": 0
+ }
+}

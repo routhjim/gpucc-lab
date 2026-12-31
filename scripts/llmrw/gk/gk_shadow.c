@@ -2,8 +2,9 @@
  *
  * The tool wraps the ORIGINAL nest in gk_shadow_begin / gk_shadow_end with the array list of the
  * proposal under test, and builds the program with AddressSanitizer. While the nest runs, every
- * byte of the harness's arena outside the declared ranges is poisoned, so an access outside what
+ * byte of the harness's arrays outside the declared ranges is poisoned, so an access outside what
  * the proposal declared stops the program. In addition:
+ *   a declared range must lie inside one of the arrays the harness allocated;
  *   'i' ranges are compared with a copy taken before the nest: the nest must not write them;
  *   'o' ranges are filled with a pattern first: a nest that reads them, or does not write all
  *       of them, then gives a result that differs from the reference run;
@@ -15,16 +16,23 @@
 #include <stdlib.h>
 #include <string.h>
 
-unsigned char* gk_arena;
-long gk_arena_len;
+extern unsigned char* gk_arena;   /* the harness's arena and the arrays in it (defined by the generated harness) */
+extern long gk_arena_len;
+extern unsigned char* gk_reg_p[16];
+extern long gk_reg_n[16];
+extern int gk_nreg;
 
 enum { MAXA = 16 };
 static struct { void* p; long n; char d; void* snap; } A[MAXA];
 static int NA;
-static long n_enter;
 
-static int inside(void* p, long n) {
-    return gk_arena && (unsigned char*)p >= gk_arena && (unsigned char*)p + n <= gk_arena + gk_arena_len;
+static int in_arena(void* p) {
+    return gk_arena && (unsigned char*)p >= gk_arena && (unsigned char*)p < gk_arena + gk_arena_len;
+}
+static int in_one_array(void* p, long n) {
+    for (int r = 0; r < gk_nreg; r++)
+        if ((unsigned char*)p >= gk_reg_p[r] && (unsigned char*)p + n <= gk_reg_p[r] + gk_reg_n[r]) return 1;
+    return 0;
 }
 
 int gk_shadow_begin(int narr, void* const* p, const long* b, const char* dir) {
@@ -45,17 +53,18 @@ int gk_shadow_begin(int narr, void* const* p, const long* b, const char* dir) {
     NA = narr;
     for (int i = 0; i < narr; i++) {
         A[i].p = p[i]; A[i].n = b[i]; A[i].d = dir[i]; A[i].snap = NULL;
-        if (dir[i] == 't') continue;
-        if (dir[i] != 'g' && !inside(p[i], b[i])) fprintf(stderr, "gk-shadow: note array %d is outside the arena: its range is not checked\n", i);
+        if (dir[i] == 't' || dir[i] == 'g') continue;
+        if (!in_arena(p[i])) fprintf(stderr, "gk-shadow: note array %d is outside the harness's arrays: its range is not checked\n", i);
+        else if (!in_one_array(p[i], b[i])) {
+            fprintf(stderr, "gk-shadow: FAIL the declared extent of array %d reaches beyond the array the program passes\n", i);
+            exit(3);
+        }
         if (dir[i] == 'i') { A[i].snap = malloc((size_t)b[i]); memcpy(A[i].snap, p[i], (size_t)b[i]); }
         if (dir[i] == 'o') memset(p[i], 0xA5, (size_t)b[i]);
     }
-    if (gk_arena) {
-        ASAN_POISON_MEMORY_REGION(gk_arena, (size_t)gk_arena_len);
-        for (int i = 0; i < narr; i++)
-            if (A[i].d != 't' && inside(A[i].p, A[i].n)) ASAN_UNPOISON_MEMORY_REGION(A[i].p, (size_t)A[i].n);
-    }
-    n_enter++;
+    if (gk_arena) ASAN_POISON_MEMORY_REGION(gk_arena, (size_t)gk_arena_len);   /* the gaps between the arrays too */
+    for (int i = 0; i < narr; i++)
+        if (A[i].d != 't' && in_arena(A[i].p)) ASAN_UNPOISON_MEMORY_REGION(A[i].p, (size_t)A[i].n);
     fprintf(stderr, "gk-shadow: enter\n");
     return 1;
 }
