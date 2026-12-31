@@ -1,0 +1,199 @@
+[
+ {
+  "unit": "worked",
+  "fn": "ex_colsum",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "interchange",
+   "loop-split"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "one: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "float: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    2,
+    2
+   ],
+   "loops_after": [
+    {
+     "fn": "ex_colsum__llmrw_fast",
+     "key": "+2",
+     "header": "(j = 0; j < nc; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "ex_colsum__llmrw_fast",
+     "key": "+5",
+     "header": "(j = 0; j < nc; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    }
+   ]
+  }
+ },
+ {
+  "unit": "worked",
+  "fn": "ex_dot_into",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "local-accumulator"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "one: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "float: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    1,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "ex_dot_into__llmrw_fast",
+     "key": "+3",
+     "header": "(i = 0; i < n; i++)",
+     "status": "vec",
+     "why": "loop over i: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    }
+   ]
+  }
+ },
+ {
+  "unit": "worked",
+  "fn": "ex_half_energy",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "hoist-bound"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "one: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "float: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "ex_half_energy",
+     "key": "+3",
+     "header": "(i = 0; i < half; i++)",
+     "status": "vec",
+     "why": "loop over i: 8 elements per vector x4, 1 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "ex_half_energy",
+     "key": "+5",
+     "header": "(i = 0; i < n; i++)",
+     "status": "rejected",
+     "why": "statement"
+    }
+   ]
+  }
+ },
+ {
+  "unit": "worked",
+  "fn": "ex_lengths",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "every element is a struct member (p[i].x) and the body calls sqrt; neither is ever accepted, and separate arrays for x, y and len would change the callers"
+ },
+ {
+  "unit": "worked",
+  "fn": "ex_matvec",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "local-accumulator"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": true,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "one: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "float: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize, within 1e-09 with -fvectorize-fp-reassoc, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    1,
+    0,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "ex_matvec__llmrw_fast",
+     "key": "+5",
+     "header": "(j = 0; j < nc; j++)",
+     "status": "vec-reassoc",
+     "why": "loop over j: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    }
+   ]
+  }
+ },
+ {
+  "unit": "worked",
+  "fn": "ex_smooth",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "out[i] is computed from out[i - 1], the value the previous iteration stored: a recurrence, which never runs as vector code in any form"
+ }
+]

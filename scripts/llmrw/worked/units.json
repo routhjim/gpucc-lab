@@ -1,0 +1,6 @@
+[{"name": "worked", "root": "@repo", "src": "scripts/llmrw/worked/worked.c", "licence": "MIT (this repository)", "skip": ["main"],
+  "inputs": [{"name": "own", "fuzz": true},
+             {"name": "odd", "flags": ["-DNR=7", "-DNC=9"]},
+             {"name": "one", "flags": ["-DNR=1", "-DNC=1"]},
+             {"name": "float", "flags": ["-DREAL=float", "-DNR=33", "-DNC=65"], "fp_tol": 1e-4},
+             {"name": "large", "flags": ["-DNR=300", "-DNC=420"]}]}]

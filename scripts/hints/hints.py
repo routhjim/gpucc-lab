@@ -445,15 +445,25 @@ def cmd_prompts(a):
 def cmd_ask(a):
     import urllib.request
     d = os.path.join(workdir(a), "prompts")
+    done = 0
     for n in sorted(os.listdir(d)):
         rp = os.path.join(workdir(a), "replies", n)
-        if os.path.exists(rp):
+        if not n.endswith(".txt") or os.path.exists(rp):
             continue
+        if a.limit and done >= a.limit:
+            break
+        done += 1
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
         import llm_client
         text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(d, n)).read(), temperature=0.2)
         os.makedirs(os.path.dirname(rp), exist_ok=True)
         open(rp, "w").write(text)
+        # seconds, token counts and the model's reasoning go to a directory of their own: `merge` reads every file in replies/
+        md = os.path.join(workdir(a), "replies-meta")
+        os.makedirs(md, exist_ok=True)
+        open(os.path.join(md, n + ".meta.json"), "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
+        if info["reasoning"]:
+            open(os.path.join(md, n + ".reasoning"), "w").write(info["reasoning"])
         print("answered %s in %.0f s" % (n, info["seconds"]), flush=True)
 
 
@@ -593,6 +603,7 @@ def main():
     ap.add_argument("--overview", type=int, default=150)
     ap.add_argument("--maxlines", type=int, default=120)
     ap.add_argument("--endpoint")
+    ap.add_argument("--limit", type=int, default=0, help="ask: answer at most this many prompts in this call (0 = all)")
     ap.add_argument("--model", default="default")
     ap.add_argument("--by", default="unnamed model")
     ap.add_argument("--out")

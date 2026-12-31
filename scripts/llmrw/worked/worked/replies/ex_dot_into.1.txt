@@ -1,0 +1,18 @@
+function: ex_dot_into
+verdict: rewrite
+kinds: local-accumulator
+guard: n >= 1 && DISJOINT(total, 1, a, n) && DISJOINT(total, 1, b, n)
+fact: min-trip n >= 1: with n <= 0 the original never touches *total, the rewrite loads and stores it | needed: yes | covered: guard
+fact: noalias total a, total b: *total is held in a local while a and b are read | needed: yes | covered: guard
+fuzz: n = rnd(0, 64); a = arr(int, 64); b = arr(int, 64); total = arr(long, 1)
+note: *total is loaded once, summed in a local long in the same order, stored once
+code:
+void ex_dot_into(int n, const int *a, const int *b, long *total)
+{
+  int i;
+  long sum = *total;
+
+  for (i = 0; i < n; i++)
+    sum += (long)a[i] * b[i];
+  *total = sum;
+}

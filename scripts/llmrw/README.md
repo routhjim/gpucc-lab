@@ -27,6 +27,8 @@ reply files by hand.
 | `recog.cpp` | both recognisers as one host program (no GPU): preprocessed C in, one line per loop out. Built on first use with `$HOSTCXX` |
 | `ctext.py` | functions and loops of a C file found without a parser; the function hash |
 | `catalogue.md` | the fixed part of every prompt: rules, the accepted forms, the reply format |
+| `catalogue-v2.md`, `system-v2.txt` | prompt version 2 (`--prompt-variant 2` or `GPUCC_LLMRW_PROMPT=2`): a system message, the goal, a numbered procedure with a table from each rejection reason to its usual move, the guards, what the tool does with a reply, a list of mistakes, a template and six worked examples. Retry prompts of version 2 repeat the rejected reply and say what the rejection usually means |
+| `worked/` | the small functions of the worked examples (not from any benchmark), verified with `check` like any other unit |
 | `llmrw.py` | the commands above |
 | `bench.py`, `report.py` | measurements and tables |
 | `examples/units.json` | the units of the experiment, written by `examples/make_units.py` |
@@ -122,7 +124,7 @@ not know, so a file with a `[rewrites]` section still loads as a profile.
 `GPUCC` (default `build-hip/gpucc`), `GCC` (`gcc`), `SAN_CC` (a gcc that has the sanitizer
 libraries; default `GCC`), `HOSTCXX` (C++17 compiler for `recog.cpp`; default `c++`),
 `GPUCC_BENCH` (benchmarks root; default `<repo>/benchmarks`), `LLMRW_TMP` (scratch directory),
-`GPUCC_GPU_LOCK` (lock file held around every gpucc process), and for `bench.py`: `CNT`,
+`LLMRW_BASELINE_CACHE` (directory keeping the original programs' outputs between `check` runs), `GPUCC_LLMRW_PROMPT` (prompt version), `GPUCC_GPU_LOCK` (lock file held around every gpucc process), and for `bench.py`: `CNT`,
 `BENCH_CPU`, `ROUNDS`, `LARGE_LIMIT`, `GPUCC_TIMING_LOCK`.
 
 ## Limits

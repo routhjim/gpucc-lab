@@ -264,8 +264,80 @@ def cmd_inventory(a):
 
 
 # ----------------------------------------------------------------------------- prompts
+VARIANT = os.environ.get("GPUCC_LLMRW_PROMPT", "1").lstrip("v")     # prompt version: 1 (catalogue.md) or 2 (catalogue-v2.md + system-v2.txt)
+
+
 def catalogue():
-    return open(os.path.join(HERE, "catalogue.md")).read()
+    return open(os.path.join(HERE, "catalogue.md" if VARIANT == "1" else "catalogue-v%s.md" % VARIANT)).read()
+
+
+def system_file():
+    """The system message of the prompt version, if it has one (version 1 has none)."""
+    p = os.path.join(HERE, "system-v%s.txt" % VARIANT)
+    return p if os.path.exists(p) else None
+
+
+# what a rejection usually means, by check: one line added to a version-2 retry prompt
+RETRY_ADVICE = {
+    "parse": "The reply did not have the required shape. Start with `function:`, use only the keys of the template, put the complete function after `code:` and nothing after it.",
+    "unguarded-fact": "A fact marked `needed: yes` must say `covered: guard` and a `guard:` line must test it, or `covered: recogniser-guard`. If the rewrite is safe without the fact, mark it `needed: no`.",
+    "compile": "The file did not compile with your function in it. The usual causes: the parameter list was changed or its macros were replaced by numbers, a `guard:` uses a name that is not a parameter, a variable is not declared, or the text after `code:` is not exactly one function definition.",
+    "recogniser": "Your function compiled, but no additional innermost loop has an accepted form. Read the reasons given for the loops still rejected, look each one up in the table of step 2, and change exactly that. If the reason cannot be removed, the right answer is `verdict: none`.",
+    "diff-gcc": "Your function changes the program's output: it is not equivalent. Look for a changed order of floating-point operations, a wrong index, a changed bound, or an iteration that was dropped or added.",
+    "diff-gpucc": "Your function changes the program's output when compiled by gpucc: it is not equivalent (or it reads a value the vector loop overwrites).",
+    "diff-gpucc-reassoc": "Your function changes the program's output beyond rounding: it is not equivalent.",
+    "sanitizer": "Your function reads or writes outside an array, or overflows, on an input where the original does not. Check the first and last iteration of every loop you changed and every load you moved out of a loop.",
+    "fuzz": "Called alone with random arguments, your function gives another result than the original. Some trials pass overlapping arrays on purpose: that is the usual cause. Add the `guard:` (DISJOINT for every pair of arrays the rewrite must keep apart, or a trip-count test) or undo the move that needs it.",
+    "fuzz-spec": "The `fuzz:` line is wrong, not necessarily the code: one binding per parameter, named as the parameter; `arr(type, count)` only for pointers to numbers; sizes for which the ORIGINAL stays inside its arrays and does not overflow. If a parameter is a pointer to a struct or to pointers, or the function uses global arrays, leave the `fuzz:` line out.",
+    "fuzz-sanitizer": "Under the sanitizers the random-argument test failed inside your function or in the harness: an access outside an array for some sizes (check 0 and 1), or a `fuzz:` line whose array counts are smaller than what the function touches.",
+}
+
+
+def function_section(u, f, plain):
+    if VARIANT == "1":
+        t = ["## The function", "",
+             "File `%s`, function `%s`. As written:" % (os.path.basename(u.src), f["name"]), "", "```c", plain.strip("\n"), "```", ""]
+        if CT.norm(plain) != CT.norm(f["text"]):
+            t += ["After preprocessing (what the recognisers see; for reading only: write your code against the text above,",
+                  "keeping its macros and its parameter list exactly as written):", "", "```c", f["text"].strip("\n"), "```", ""]
+        t += ["Its loops (position = code line below the opening brace of the preprocessed text) and what the recognisers say today:", "",
+              "```", loop_table(f), "```", ""]
+        return t
+    t = ["## Your function", "",
+         "File `%s`, function `%s`." % (os.path.basename(u.src), f["name"]), "",
+         "### As written in the file", "",
+         "Write your code against THIS text: copy its first lines (everything up to the opening brace) unchanged and keep",
+         "every macro it uses. Your `code:` section replaces exactly this text in the file.", "", "```c", plain.strip("\n"), "```", ""]
+    if CT.norm(plain) != CT.norm(f["text"]):
+        t += ["### After preprocessing (for reading only)", "",
+              "The same function with its macros expanded for ONE configuration: this is what the recogniser sees, and it shows",
+              "what each macro stands for. The numbers and type names in it change from build to build: never copy them into",
+              "your answer.", "", "```c", f["text"].strip("\n"), "```", ""]
+    rej = [l for l in f["loops"] if l["innermost"] and l["status"] == "rejected"]
+    t += ["### Loop table", "",
+          "One line per loop: position (code line below the opening brace of the preprocessed text), the loop header, `(outer)` for a",
+          "loop that contains another loop, and the recogniser's decision with its reason. Only the %d innermost loop(s) marked" % len(rej),
+          "REJECTED are your job; a REJECTED `(outer)` loop is normal and needs nothing.", "",
+          "```", loop_table(f), "```", ""]
+    return t
+
+
+def prompt_text(u, f, plain, retry=None, prev_reply=None, check=None):
+    t = [catalogue(), ""] + function_section(u, f, plain)
+    if retry and VARIANT == "1":
+        t += ["## Your previous answer was rejected", "", retry.strip(), "",
+              "Answer again in the same format. If no correct rewrite exists, answer `verdict: none`.", ""]
+    elif retry:
+        t += ["## Your previous answer was rejected", ""]
+        if prev_reply:
+            t += ["This was your reply:", "", "```", prev_reply.strip("\n")[:6000], "```", ""]
+        t += ["The checker's message:", "", retry.strip(), ""]
+        if RETRY_ADVICE.get(check):
+            t += ["What that usually means: " + RETRY_ADVICE[check], ""]
+        t += ["Answer again with the complete reply in the same format (not a patch to the previous one). Fix the cause named",
+              "above; do not start a different rewrite unless the message shows the idea itself cannot work. If you now see that",
+              "no correct rewrite gets another loop accepted, answer `verdict: none`.", ""]
+    return "\n".join(t)
 
 
 def plain_function(u, name):
@@ -285,20 +357,6 @@ def loop_table(f):
                "rejected": "REJECTED"}[l["status"]]
         out.append("  %-7s %s%s %s %s -- %s: %s" % (l["key"], "  " * l["depth"], l["kind"], l["header"], "" if l["innermost"] else "(outer)", tag, l["why"]))
     return "\n".join(out)
-
-
-def prompt_text(u, f, plain, retry=None):
-    t = [catalogue(), "", "## The function", "",
-         "File `%s`, function `%s`. As written:" % (os.path.basename(u.src), f["name"]), "", "```c", plain.strip("\n"), "```", ""]
-    if CT.norm(plain) != CT.norm(f["text"]):
-        t += ["After preprocessing (what the recognisers see; for reading only: write your code against the text above,",
-              "keeping its macros and its parameter list exactly as written):", "", "```c", f["text"].strip("\n"), "```", ""]
-    t += ["Its loops (position = code line below the opening brace of the preprocessed text) and what the recognisers say today:", "",
-          "```", loop_table(f), "```", ""]
-    if retry:
-        t += ["## Your previous answer was rejected", "", retry.strip(), "",
-              "Answer again in the same format. If no correct rewrite exists, answer `verdict: none`.", ""]
-    return "\n".join(t)
 
 
 def cmd_prompts(a):
@@ -321,7 +379,7 @@ def cmd_prompts(a):
 
 
 def cmd_ask(a):
-    import urllib.request
+    asked = 0
     for u in load_units(a.units, a.names):
         pd = u.path("prompts")
         os.makedirs(u.path("replies"), exist_ok=True)
@@ -333,11 +391,16 @@ def cmd_ask(a):
             rp = u.path("replies", "%s.%d.txt" % (m.group(1), k))
             if os.path.exists(rp):
                 continue
+            if a.limit and asked >= a.limit:
+                return
+            asked += 1
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
             import llm_client
-            text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0)
+            text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0, system_file=system_file())
             open(rp, "w").write(text)
-            open(rp + ".meta.json", "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
+            meta = {k: info[k] for k in ("seconds", "usage", "finish_reason", "settings", "reasoning_tokens_est", "thinking_truncated") if k in info}
+            meta["prompt_variant"] = VARIANT
+            open(rp + ".meta.json", "w").write(json.dumps(meta))
             if info["reasoning"]:
                 open(rp + ".reasoning", "w").write(info["reasoning"])
             print("%s: %s answered in %.0f s" % (u.name, p, info["seconds"]), flush=True)
@@ -638,11 +701,27 @@ static long llmrw_place(long* offs, long* szs, int k, long sz, long es, long* to
 '''
 
 
-def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000):
+def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000, params=None):
     """C text: the unit's source (its main renamed), the rewritten function under another name, and
     a main that calls both on the same random arguments (pointers into two copies of one arena,
     some of them overlapping on purpose) and compares return value and arena."""
     binds = [x.strip() for x in spec.split(";") if x.strip()]
+    if params:
+        # bindings are matched to the parameters by name, so their order in the reply does not matter
+        by = {}
+        for bnd in binds:
+            m = re.match(r"(\w+)\s*=", bnd)
+            if not m:
+                raise ValueError("fuzz binding is not `name = ...`: " + bnd)
+            by[m.group(1)] = bnd
+        missing = [x for x in params if x not in by]
+        if missing:
+            raise ValueError("no fuzz binding for parameter(s) " + ", ".join(missing))
+        extra = [b for n, b in by.items() if n not in params]
+        if extra:
+            raise ValueError("fuzz binding for a name that is not a parameter: " + extra[0])
+        # scalars first (array counts may use them), arguments in parameter order
+        binds = [by[x] for x in params]
     decl, place, args_o, args_n, fill = [], [], [], [], []
     k = 0
     arrs = []
@@ -709,6 +788,20 @@ class Baseline:
     """Original program: builds and outputs per input, made once per unit."""
     def __init__(self, u):
         self.u, self.out, self.dropped = u, {}, {}
+        cd = os.environ.get("LLMRW_BASELINE_CACHE")      # outputs of the ORIGINAL program: the same for every reply while compiler and sources stand still
+        cp = os.path.join(cd, u.name.replace("/", "_") + ".pkl") if cd else None
+        if cp and os.path.exists(cp):
+            import pickle
+            self.out, self.dropped = pickle.load(open(cp, "rb"))
+            return
+        self._fill(u)
+        if cp and not any(re.search(r"Disk quota|No space left|Cannot allocate|Resource temporarily", str(v)) for v in self.dropped.values()):
+            import pickle
+            os.makedirs(cd, exist_ok=True)
+            pickle.dump((self.out, self.dropped), open(cp + ".tmp%d" % os.getpid(), "wb"))
+            os.replace(cp + ".tmp%d" % os.getpid(), cp)
+
+    def _fill(self, u):
         for inp in u.inputs:
             nm = inp["name"]
             kinds = ["gcc", "gpucc"] + (["san"] if inp.get("sanitize", True) else [])
@@ -781,8 +874,9 @@ def check_reply(u, f, r, base_get, log):
             if kind == "san" and san_report(out.decode("latin-1")):
                 return False, "sanitizer", "input %s: the rewritten program fails under -fsanitize=address,undefined: %s" % (nm, err[-400:]), info
             if kind == "gpucc-reassoc":
-                if rc != ref[0] or not close_enough(out, ref[1], FP_TOL):
-                    return False, "diff-gpucc-reassoc", "input %s: output differs from the original by more than %g (relative) with -fvectorize-fp-reassoc" % (nm, FP_TOL), info
+                tol = inp.get("fp_tol", FP_TOL)      # an input built with single-precision elements needs a wider tolerance
+                if rc != ref[0] or not close_enough(out, ref[1], tol):
+                    return False, "diff-gpucc-reassoc", "input %s: output differs from the original by more than %g (relative) with -fvectorize-fp-reassoc" % (nm, tol), info
             elif (rc, out) != ref:
                 return False, "diff-" + kind, "input %s: output of the rewritten program differs from the original (%s, exit %d vs %d)" % (nm, kind, rc, ref[0]), info
         info["inputs"].append(nm + ": identical (gcc -O1, gpucc -fvectorize%s%s)" % (
@@ -800,7 +894,9 @@ def check_reply(u, f, r, base_get, log):
             code, _ = replacement(name, orig, r, f["text"])
             # the clone under test: the rewrite itself, or with guards the dispatching function
             newn = name + "__llmrw_new"
-            prog = fuzz_program(text, name, newn, rename_def(code, name, newn), r.fuzz, void)
+            pb_ = CT.blank(f["text"])
+            pf_ = CT.functions(pb_)[-1]
+            prog = fuzz_program(text, name, newn, rename_def(code, name, newn), r.fuzz, void, params=params_of(f["text"][pf_.start:pf_.lb]))
         except (ValueError, StopIteration) as e:
             return False, "fuzz-spec", "fuzz harness: %s" % e, info
         fc = u.scratch("fuzz_" + name + ".c")
@@ -895,6 +991,22 @@ def cmd_check(a):
                 rp = os.path.join(rd, "%s.%d.txt" % (name, k))
                 if not os.path.exists(rp):
                     break
+                vp, ep = rp[:-4] + ".verdict", rp[:-4] + ".entry.json"
+                if a.resume and os.path.exists(vp):
+                    v0 = open(vp).read().split("\n")
+                    try:
+                        kinds0 = parse_reply(open(rp).read()).kinds
+                    except ValueError:
+                        kinds0 = []
+                    if v0[0].startswith("no rewrite proposed"):
+                        stats.append(dict(unit=u.name, fn=name, attempt=k, result="none", check="", kinds=[], msg="", resumed=True)); break
+                    if v0[0].startswith("rejected by check: "):
+                        stats.append(dict(unit=u.name, fn=name, attempt=k, result="rejected", check=v0[0][19:].strip(), kinds=kinds0,
+                                          msg=" ".join(v0[1:2])[:300], resumed=True))
+                        continue
+                    if v0[0].startswith("accepted") and os.path.exists(ep):
+                        entries.append(json.load(open(ep)))
+                        stats.append(dict(unit=u.name, fn=name, attempt=k, result="accepted", check="", kinds=kinds0, msg="", resumed=True)); break
                 try:
                     r = parse_reply(open(rp).read())
                 except ValueError as e:
@@ -923,6 +1035,9 @@ def cmd_check(a):
                 if ok:
                     text, pf = plain_function(u, name)
                     new_text, _ = replacement(name, text[pf.start:pf.end], r, f["text"])
+                    json.dump(dict(name=name, key=CT.fhash(text[pf.start:pf.end]), pp=f["hash"], kinds=r.kinds, fp_reassoc=info["fp_reassoc"], attempts=k,
+                                   guards=r.guards, facts=r.facts, text=new_text,
+                                   checks="recog,diff-gcc,diff-gpucc,asan-ubsan" + (",fuzz" if r.fuzz else "")), open(rp[:-4] + ".entry.json", "w"))
                     entries.append(dict(name=name, key=CT.fhash(text[pf.start:pf.end]), pp=f["hash"], kinds=r.kinds, fp_reassoc=info["fp_reassoc"], attempts=k,
                                         guards=r.guards, facts=r.facts, text=new_text,
                                         checks="recog,diff-gcc,diff-gpucc,asan-ubsan" + (",fuzz" if r.fuzz else "")))
@@ -932,7 +1047,8 @@ def cmd_check(a):
                     text = open(u.abs_src(), errors="replace").read()
                     os.makedirs(u.path("prompts"), exist_ok=True)
                     open(u.path("prompts", "%s.retry%d.txt" % (name, k)), "w").write(
-                        prompt_text(u, f, text[pf0.start:pf0.end], retry="Attempt %d was rejected by the check `%s`: %s" % (k, chk, msg)))
+                        prompt_text(u, f, text[pf0.start:pf0.end], retry="Attempt %d was rejected by the check `%s`: %s" % (k, chk, msg),
+                                    prev_reply=open(rp).read(), check=chk))
         if entries:
             write_hints(hints_path(u), os.path.basename(u.src), entries, a.by)
         elif os.path.exists(hints_path(u)):
@@ -1013,6 +1129,9 @@ def main():
     ap.add_argument("--endpoint")
     ap.add_argument("--model", default="default")
     ap.add_argument("--by", default="unnamed model")
+    ap.add_argument("--prompt-variant", default=None, help="prompt version: 1 = catalogue.md (default), 2 = catalogue-v2.md with system-v2.txt and worked examples; also GPUCC_LLMRW_PROMPT")
+    ap.add_argument("--limit", type=int, default=0, help="ask: answer at most this many prompts in this call (0 = all)")
+    ap.add_argument("--resume", action="store_true", help="check: keep the verdicts already written, verify only replies without one")
     ap.add_argument("--hints")
     ap.add_argument("--hints-dir")
     ap.add_argument("--compiler")
@@ -1024,6 +1143,9 @@ def main():
         i = argv.index("--"); rest = argv[i + 1:]; argv = argv[:i]
     a = ap.parse_args(argv)
     a.rest = rest
+    if a.prompt_variant:
+        global VARIANT
+        VARIANT = a.prompt_variant.lstrip("v")
     if a.cmd == "cc":
         return cmd_cc(a)
     if not a.units:

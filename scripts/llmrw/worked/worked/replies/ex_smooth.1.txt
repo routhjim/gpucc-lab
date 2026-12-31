@@ -1,0 +1,3 @@
+function: ex_smooth
+verdict: none
+note: out[i] is computed from out[i - 1], the value the previous iteration stored: a recurrence, which never runs as vector code in any form

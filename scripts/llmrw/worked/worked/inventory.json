@@ -1,0 +1,128 @@
+[
+ {
+  "name": "ex_matvec",
+  "hash": "ac062d38e1c6e765cb21",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "i",
+    "header": "(i = 0; i < nr; i++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "j",
+    "header": "(j = 0; j < nc; j++)",
+    "status": "rejected",
+    "why": "assignment target"
+   }
+  ]
+ },
+ {
+  "name": "ex_colsum",
+  "hash": "2109b827b7a318a852a3",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": false,
+    "var": "j",
+    "header": "(j = 0; j < nc; j++)",
+    "status": "rejected",
+    "why": "statement"
+   },
+   {
+    "key": "+5",
+    "kind": "for",
+    "depth": 1,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < nr; i++)",
+    "status": "rejected",
+    "why": "subscript is not counter + invariant"
+   }
+  ]
+ },
+ {
+  "name": "ex_dot_into",
+  "hash": "d472eae82b982cfc55e9",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ },
+ {
+  "name": "ex_smooth",
+  "hash": "4db924508df86291432e",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 1; i < n; i++)",
+    "status": "rejected",
+    "why": "an iteration reads or writes an element another iteration stores (constant distance)"
+   }
+  ]
+ },
+ {
+  "name": "ex_lengths",
+  "hash": "bb78299560ac1c308a1a",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "array shape or element type"
+   }
+  ]
+ },
+ {
+  "name": "ex_half_energy",
+  "hash": "f9eaf24ebb3ec889605b",
+  "loops": [
+   {
+    "key": "+2",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n / 2; i++)",
+    "status": "rejected",
+    "why": "bound is not an invariant integer expression"
+   },
+   {
+    "key": "+4",
+    "kind": "for",
+    "depth": 0,
+    "innermost": true,
+    "var": "i",
+    "header": "(i = 0; i < n; i++)",
+    "status": "rejected",
+    "why": "statement"
+   }
+  ]
+ }
+]
