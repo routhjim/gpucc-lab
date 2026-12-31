@@ -43,7 +43,7 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -98,10 +98,16 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "constglob:GPUCC_OPT2=0" "constglob:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0" "countdown:GPUCC_INLINE_SMALL=0" "countdown:GPUCC_OPT2=0xFFFFFFDF" \
          "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" \
          "combine:GPUCC_TARGET=generic" "combine:GPUCC_TARGET=znver4,cmov_max_ops=1" "combine:GPUCC_TARGET=znver4,cmov_max_ops=0" "combine:GPUCC_OPT2B=-0x80" "combine:GPUCC_OPT2B=-0x100" "combine:GPUCC_OPT2B=-0x200" "combine:GPUCC_OPT2B=-0x400" "combine:GPUCC_OPT2B=-0x800" \
-         "combine:GPUCC_OPT2B=-0x1000" "combine:GPUCC_OPT2B=-0x2000" "combine:GPUCC_OPT2B=-0x4000" "combine:GPUCC_OPT2B=-0x7F00" "tidy:GPUCC_OPT2B=-0x7F00" "stages:GPUCC_OPT2B=-0x7F00"; do
+         "combine:GPUCC_OPT2B=-0x1000" "combine:GPUCC_OPT2B=-0x2000" "combine:GPUCC_OPT2B=-0x4000" "combine:GPUCC_OPT2B=-0x7F00" "tidy:GPUCC_OPT2B=-0x7F00" "stages:GPUCC_OPT2B=-0x7F00" \
+         "latefold:GPUCC_OPT2C=0" "latefold:GPUCC_OPT2C=+0x400" "latefold:GPUCC_OPT2C=-0x1" "latefold:GPUCC_OPT2C=-0x2" "latefold:GPUCC_OPT2C=-0x4" "latefold:GPUCC_OPT2C=-0x8" \
+         "latefold:GPUCC_OPT2C=-0x20" "latefold:GPUCC_OPT2C=-0x240" "latefold:GPUCC_OPT2C=-0x800" "latefold:GPUCC_OPT2C=-0x2000" "latefold:GPUCC_OPT2B=-0x7F00" \
+         "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
+# The late folds through the text emitter and `as` (a file with top-level asm).
+(echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/latefold.c) > $W/latefold_as.c; $R 60 $G $W/latefold_as.c -o $W/latefold_as.v >/dev/null 2>&1
+[ -x $W/latefold_as.v ] && [ "$($W/latefold.gcc)" = "$($W/latefold_as.v)" ] && ok "latefold, text emitter" || bad "latefold, text emitter"
 # (the combiner test of tests/hip/combine.c with each of its parts switched off, then all of them)
 # Front-end facts and remembered memory (docs/facts.md). tests/hip/memfacts.c as by default, with rule R3
 # and the fact weights on as well, with every switch on (the stage then only looks at loops), with each
@@ -129,7 +135,7 @@ for o in mf_k1 mf_k2 mf_n mf_s; do objcopy -O binary --only-section=.text $W/$o.
 # objects) against gcc -O0, 24 seeds per setting, compiled in one process per setting.
 mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_mem.py $i > $W/fz/s$i.c; done
 seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_TARGET=generic" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
+for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_OPT2C=+0x400" "GPUCC_TARGET=generic" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
   rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"

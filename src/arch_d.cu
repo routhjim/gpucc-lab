@@ -7109,6 +7109,15 @@ static bool arch_d_backend_pass(
         const uint32_t lim = r ? (uint32_t)strtoul(r, nullptr, 0) : 0u;
         return (m & O2B_ALL) | ((lim > 15u ? 15u : lim) << 28);
     }();
+    // GPUCC_OPT2C = the switches O2F_* of gpu_ir_latefold.cuh, spelled like GPUCC_OPT2B.
+    static const uint32_t s_opt2c = []() {
+        const char* e = getenv("GPUCC_OPT2C");
+        uint32_t m = O2F_DEFAULT;
+        if (e && e[0] == '-') m &= ~(uint32_t)strtoul(e + 1, nullptr, 0);
+        else if (e && e[0] == '+') m |= (uint32_t)strtoul(e + 1, nullptr, 0);
+        else if (e) m = (uint32_t)strtoul(e, nullptr, 0);
+        return m & 0xFFFFu;
+    }();
     // GPUCC_OLD_PROM: how many callee-saved registers the use-count promotion (Step 2C of
     // opt_regalloc_warp) may take, 0..5. It pins a register to one local for the whole function; the
     // frame-slot stage of opt2 shares registers between live ranges and does better without it
@@ -7158,7 +7167,7 @@ static bool arch_d_backend_pass(
         }
         // GPUCC_XSLOT=0: floating-point locals stay in the frame (o2_xslot_stage off, the older whole-function promotion on)
         static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
-        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_xslot;
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_xslot | (s_opt2c << 16);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).

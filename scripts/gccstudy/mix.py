@@ -5,7 +5,8 @@
 
 Runs each executable under isamp (address-space randomisation off), spreads every sample over the
 basic block it fell in (the sampled address is only near the right instruction), and prints one row per class with the estimated number of executed instructions
-(samples x period) per executable. Classes:
+(samples x period) per executable. The kernel drops samples beyond kernel.perf_event_max_sample_rate per second:
+use a period of 400000 or more and check the total against tests/hip/icount.c (docs/latefold.md). Classes:
   stack      mov to/from [rsp/rbp], push, pop           (locals and temporaries kept in memory)
   stackop    any other instruction with a stack operand
   regmove    register-to-register mov

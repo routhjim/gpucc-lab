@@ -1,0 +1,86 @@
+# Late folding
+
+What the combiner ([combiner.md](combiner.md)) leaves of extensions, constants, address arithmetic and register
+copies. Code: `src/gpu_ir_latefold.cuh`. Test: `tests/hip/latefold.c`. Switches: `GPUCC_OPT2C` ([daemon.md](daemon.md)).
+
+## Where it runs
+
+1. **In front of the combiner**, `o2f_facts_stage`: a forward dataflow problem over the function. For every general
+   register, four bits: upper half zero; sign-extended from 32 bits; below 2^16; below 2^8. A label takes what holds on every
+   way into it; a jump on `cmp r,imm` adds what the comparison says about `r` on each way out, which bounds the counter
+   of `for (i = 0; i < 64; i++)`. With it
+   - an extension of a value that is extended already becomes a copy, and goes into the address or operand that reads it;
+   - a 32-bit sum that cannot reach 2^31 becomes a 64-bit sum, and `K[i + 7]` becomes `28(K,i,4)`. (Without the bound `i + 7`
+     may wrap for an `unsigned` i, and the 32-bit sum has to stay.)
+2. **Inside the combiner's sweep**, `o2f_op`, at each op behind the combiner's own rewrites (table below).
+3. **Behind it**, `o2f_stage`: the same sweep again, chunk boundaries moved up by half a chunk, on a liveness computed from
+   nothing.
+
+The second sweep must have a liveness of its own. A rename leaves the array short of the truth in front of its anchor;
+the first version ran the new rewrites as a separate sweep on the old array and broke zlib's `deflate_slow` (a store
+became `addl`, although the sum was still read behind it under its new name). For the same reason `o2f_op` never asks the array about a
+register in front of its anchor: it looks at the ops in between (`O2FSpan`).
+
+## The rewrites
+
+| `GPUCC_OPT2C` bit | from | to |
+|---|---|---|
+| 0 `0x1` | extensions and sums of bounded values (step 1) | copies, 64-bit sums |
+| 1 `0x2` | | the second sweep (step 3) |
+| 2 `0x4` | `mov R,[m]; op R,x; mov [m],R`, R dead | `op [m],x` for add, or, and, sub, xor; 8 to 64 bits; the flags may be read afterwards when the widths agree |
+| 3 `0x8` | `mov D,S; add D,x` and `x * 2, 3, 5, 9` | `lea`, 64 or 32 bits |
+| 4 `0x10` | `mov D,S; op D,X`, X dead, op commutative | `op X,S`; the readers of D read X |
+| 5 `0x20` | an operand register that holds a constant; `0 ^ x`; `x * 2^k` | the immediate form; `x`; a shift |
+| 6 `0x40` | `x & ((1 << n) - 1)` | `bzhi` (target field `bmi2`) |
+| 7 `0x80` | bytes or words loaded only to be compared | `cmp [m],r8` |
+| 8 `0x100` | `setcc R; test R,R; jne` | `jcc` |
+| 9 `0x200` | `n & 63` in front of a 64-bit shift by n, `n & 31` in front of a 32-bit one | the shift alone |
+| 10 `0x400` | bit 2 on frame slots although the core renames them (target field `mem_renaming`) | **off**: fewer instructions on zstd, no fewer cycles |
+| 11 `0x800` | `mov S,W` with W living on | the readers of S read W |
+| 12 `0x1000` | | the second sweep's liveness starts from nothing (off: from the array as it is, which calls more registers live) |
+| 13 `0x2000` | | step 2 (off: the rewrites run in the second sweep only) |
+
+`x & ((1 << (n & 63)) - 1)` keeps its mask: `bzhi` takes a count of 64 to mean "all bits". A read-modify-write is only made from
+two accesses known to be ordinary (`IR_FL_PLAIN`), so volatile objects keep their separate load and store.
+
+New IR ops: `IR_RMW_MR`, `IR_RMW_MI`, `IR_CMP_MR16`, `IR_CMP_MR8`, `IR_LEA32`, `IR_SHL_I32`, `IR_SHR_I32`, `IR_SAR_I32`,
+`IR_IMUL_RRI32`, `IR_BZHI64`, `IR_BZHI32`. Nothing in front of the combiner creates one.
+
+## Results
+
+Executed instructions, billions, against the clean baseline of [progress-amd.md](progress-amd.md):
+
+| program | before | now | change | now / gcc -O3 |
+|---|---:|---:|---:|---:|
+| zlib | 6.954 | 6.119 | -12.0% | 1.22 |
+| Lua | 10.362 | 10.183 | -1.7% | 1.45 |
+| zstd | 3.384 | 3.058 | -9.6% | 1.80 |
+| mbedTLS SHA-256 | 5.434 | 4.405 | -18.9% | 1.07 |
+| SQLite | 6.879 | 6.669 | -3.1% | 1.47 |
+
+Cycles over gcc -O3, one run of `quick.py` (minimum of 3, good to 5-10% on one program), before -> now: zlib 1.47 -> 1.40,
+Lua 1.40 -> 1.41, zstd 2.22 -> 2.14, SHA-256 1.30 -> 1.12, SQLite 1.59 -> 1.54; geometric mean 1.57 -> 1.49.
+
+Compile time of sqlite3.c: the optimizer stage takes about 172 ms instead of 150, the whole compile 400 ms instead of 376 (GPU and
+host time as `--profile` counts it, median of 5).
+
+## What the excess was, and what is left
+
+The starting guess, constants that become known after inlining, was a small part: `0 ^ x` from zstd's hash salt and a few
+constant operands. The larger parts were extensions of values already extended (every `unsigned` index), index sums that
+could not enter the address, copies in front of a two-operand instruction, loads and stores around one operation on a field, and
+patterns that straddled a chunk boundary of the optimizer.
+
+Left, in the order of what the profile shows:
+
+- Frame slots: about a quarter of the instructions of zstd, SHA-256, SQLite and Lua.
+- `lea table(%rip),%rcx` in front of each access to a global table: 2.4% of SQLite, 1.4% of SHA-256, 0.8% of zstd. gcc puts the
+  address into the operand, which needs a non-PIE link; gpucc's objects can be linked either way.
+- A `switch` on a parameter that is constant at every call of a function too large to inline (`ZSTD_hashPtr` in
+  `ZSTD_compressBlock_doubleFast`): needs a copy of the function per constant.
+- `movslq` of an `int` index that lives in a register: 1.8% of zlib, part of SQLite's 2.9%.
+
+**Sampling.** `scripts/gccstudy/mix.py` samples every N instructions, and the kernel drops samples beyond
+`kernel.perf_event_max_sample_rate`. At 4 to 5 instructions per cycle a period of 250,000 is already past a limit of 63,000 per second:
+the profile then covers part of the run, a different part for each compiler. Compare the total it prints with
+`tests/hip/icount.c`; periods of 400,000 and more, several runs with different ones, agree to 1%.
