@@ -6824,8 +6824,10 @@ static bool arch_d_backend_pass(
             const uint32_t n_max = h_ctl[O2C_MAX_LEN];
             d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + 16);
             // (work areas: one per warp of the main kernel, then one per block of k_opt2_big)
-            if (s_opt2 & 4096u) d_o2_work = P.opt2_work.ensure<uint32_t>(O2S_WORK * ((size_t)warp_blocks * 4u + O2_BIG_CAP));
-            if (s_opt2 & (4096u | 65536u | (1u << 20))) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
+            // (the frame-slot and address-slot stages need the work area; those two, call alignment, the
+            //  temporaries stage and the loop stage need the per-op scratch)
+            if (s_opt2 & (4096u | O2K_ADDRSLOT)) d_o2_work = P.opt2_work.ensure<uint32_t>(O2S_WORK * ((size_t)warp_blocks * 4u + O2_BIG_CAP));
+            if (s_opt2 & (4096u | 65536u | 262144u | (1u << 20) | O2K_ADDRSLOT)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
             // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
             // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
             // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
