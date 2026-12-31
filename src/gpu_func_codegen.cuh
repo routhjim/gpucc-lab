@@ -2847,9 +2847,14 @@ struct FuncCompilerT {
                 else if (nl == 5u && nh == fc_cexpr_hash("fabsf")) mb = MB_FABSF;
                 else if (nl == 4u && nh == fc_cexpr_hash("sqrt")) mb = MB_SQRT;
                 else if (nl == 5u && nh == fc_cexpr_hash("sqrtf")) mb = MB_SQRTF;
-                if (mb >= 0) {
+                if (mb >= 0 && !(env->compile_flags & CF_NO_SSE)) {
+                    // only for the library's declaration: one parameter (or an old-style declaration), returning double (float for the f forms)
+                    const TypeRec& mft = env->types[fn_tid];
+                    const uint32_t mrt = (mft.kind == TY_FUNC) ? mft.base : (uint32_t)TID_I32;
+                    const bool mf32 = (mb == MB_FABSF || mb == MB_SQRTF);
                     ExprVal mr2{};
-                    if (try_gen_math_builtin(mb, depth + 1, mr2)) return mr2;
+                    if (mft.kind == TY_FUNC && mft.members_count <= 1u && !mft.is_variadic && mrt < env->max_types &&
+                        env->types[mrt].kind == (mf32 ? TY_F32 : TY_F64) && try_gen_math_builtin(mb, depth + 1, mr2)) return mr2;
                 }
             }
         }
