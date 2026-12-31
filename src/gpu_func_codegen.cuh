@@ -4018,6 +4018,28 @@ struct FuncCompilerT {
                         m--;
                     }
                     if (m > 0u && __ldg(K + m - 1u) == TK_IDENT) break;
+                } else if (b >= 2u && __ldg(K + b - 2u) == TK_SEMI) {
+                    // an old-style definition, `name(a, b) int a; float* b; {`: behind this brace and in
+                    // front of any other there is `name ( identifiers )` followed by the start of a
+                    // declaration (inside a function a call is followed by an operator or `;`)
+                    bool kr = false;
+                    uint32_t m = b - 2u;
+                    for (uint32_t steps = 0; m > 2u && steps < 4096u && !kr; steps++, m--) {
+                        const uint8_t mk = __ldg(K + m);
+                        if (mk == TK_LBRACE || mk == TK_RBRACE) break;
+                        if (mk != TK_RPAREN) continue;
+                        const uint8_t nk = __ldg(K + m + 1u);
+                        if (!(nk == TK_IDENT || (nk > TK_CHAR && nk < TK_ATTRIBUTE))) continue;
+                        uint32_t l = m, cnt = 0; bool ids = true;
+                        while (l > 0u) {
+                            l--;
+                            const uint8_t lk = __ldg(K + l);
+                            if (lk == TK_LPAREN) break;
+                            if (lk == ((cnt & 1u) ? TK_COMMA : TK_IDENT)) cnt++; else { ids = false; break; }
+                        }
+                        if (ids && (cnt & 1u) && l > 0u && __ldg(K + l) == TK_LPAREN && __ldg(K + l - 1u) == TK_IDENT) kr = true;
+                    }
+                    if (kr) break;
                 }
             }
             b--;

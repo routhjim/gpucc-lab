@@ -119,6 +119,27 @@ NI void g_acc_scal(int32_t* x, const int32_t* a, int n, int k) { for (int j = 0;
 NI long g_acc_cnt(int32_t* x, const int32_t* a, int k) { int j; for (j = 0; j < g_cnt; j++) x[k] += a[j] | -2; return j; }   // adds -1 or -2: the bound comes down to meet j
 NI long g_neg_bound(int32_t* d, const int32_t* a, int n) { unsigned i; for (i = 0; i < n; i++) { d[i] = a[i]; if (0) break; } return i; }   // (not vectorised: break)
 NI long g_unsigned_wrap(const int32_t* a, unsigned n) { long s = 0; for (unsigned i = 4000000000u; i < n; i++) s += a[i - 4000000000u]; return s; }
+static long rnd0(long v) { return v ^ 5; }
+// ---- nests that look like the exchangeable ones (forms.c, ix_*) and are not ----
+#define NW 16
+typedef int32_t row_t[NW];
+NI void nm_ix_inner(int32_t C[][NW], int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) C[k][j] = A[k][j] + 1; }        // the assigned element moves with the inner counter
+NI long nm_ix_scalar(int32_t A[][NW], int n) { long s = 0; for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) s += A[k][j]; return s; }      // a scalar is assigned
+NI void nm_ix_tri(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < j; k++) x[j] += A[k][j]; }               // the inner bound depends on the outer counter
+NI void nm_ix_tri2(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = j; k < n; k++) x[j] += A[k][j]; }              // ... and the inner start
+NI void nm_ix_fixed(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) x[0] += A[k][j]; }             // one element for every j
+NI void nm_ix_both(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) x[j + k] += A[k][j]; }          // selected by both counters
+NI void nm_ix_cond(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) if (A[k][j] > 0) x[j] += A[k][j]; }
+NI void nm_ix_glob(int32_t* x, int32_t A[][NW]) { for (int j = 0; j < g_cnt; j++) for (int k = 0; k < 5; k++) x[j] += A[k][j]; }                 // a bound in memory
+NI void nm_ix_stale(int32_t* x, int32_t A[][NW], int n) { int k = 0; for (int j = 0; j < n; j++) { x[j] = A[k][j]; for (k = 0; k < n - 1; k++) x[j] += A[k][j]; } }   // the statement in front reads the inner counter the pass before left
+NI long nm_ix_addr(int32_t* x, int32_t A[][NW], int n) { int k; int* pk = &k; for (int j = 0; j < n; j++) for (k = 0; k < n; k++) x[j] += A[k][j]; return *pk; }
+NI void nm_ix_step(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j += 2) for (int k = 0; k < n; k++) x[j] += A[k][j]; }
+NI void nm_ix_two(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) { for (int k = 0; k < n; k++) x[j] += A[k][j]; for (int k = 0; k < n; k++) x[j] ^= A[k][j]; } }   // two inner loops
+NI void nm_ix_call(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) x[j] += (int32_t)rnd0(A[k][j]); }
+NI void nm_ix_mirror(int32_t* x, int32_t A[][NW], int n) { for (int k = 0; k < n; k++) { for (int j = 0; j < n; j++) x[j] += A[j][k]; x[k] ^= 1; } }   // assigned by the inner counter, and a statement after the loop
+NI void nm_ix_same(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) { for (int k = 0; k < n; k++) x[j] += A[k][j]; x[j + 1] = 1; } }         // two spellings of one assigned array: one pass writes what the next reads
+// exchanged, but the test at run time must refuse: the assigned vector lies in the matrix
+NI void g_ix(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) x[j] += A[k][j] * 3; }
 
 static uint32_t rs = 7;
 static uint32_t rnd(void) { rs = rs * 1664525u + 1013904223u; return rs >> 4; }
@@ -169,5 +190,12 @@ int main(void) {
     for (int n = 0; n < 20; n++) T("g_map_small", g_map(gc, ga, n));
     T("g_map_ovl", g_map(ga + 1, ga, N - 2)); T("g_map_ovl2", g_map(ga, ga + 3, N - 4)); T("g_map_same", g_map(ga, ga, N));
     T("g_neg_bound", r_ = g_neg_bound(gc, ga, 0)); T("g_unsigned_wrap", r_ = g_unsigned_wrap(ga, 4000000100u));
+    #define RW(p) ((row_t*)(p))
+    T("ix_inner", nm_ix_inner(RW(gc), RW(ga), 12)); T("ix_scalar", r_ = nm_ix_scalar(RW(ga), 12)); T("ix_tri", nm_ix_tri(gc, RW(ga), 12)); T("ix_tri2", nm_ix_tri2(gc, RW(ga), 12));
+    T("ix_fixed", nm_ix_fixed(gc, RW(ga), 12)); T("ix_both", nm_ix_both(gc, RW(ga), 12)); T("ix_cond", nm_ix_cond(gc, RW(ga), 12)); T("ix_glob", { g_cnt = 12; nm_ix_glob(gc, RW(ga)); });
+    T("ix_stale", nm_ix_stale(gc, RW(ga), 12)); T("ix_addr", r_ = nm_ix_addr(gc, RW(ga), 12)); T("ix_step", nm_ix_step(gc, RW(ga), 12)); T("ix_two", nm_ix_two(gc, RW(ga), 12));
+    T("ix_call", nm_ix_call(gc, RW(ga), 12)); T("ix_mirror", nm_ix_mirror(gc, RW(ga), 12)); T("ix_same", nm_ix_same(gc, RW(ga), 12));
+    T("g_ix", g_ix(gc, RW(ga), 12)); T("g_ix_in", g_ix(ga + 3 * NW, RW(ga), 12)); T("g_ix_in0", g_ix(ga, RW(ga), 12)); T("g_ix_last", g_ix(ga + 11 * NW + 11, RW(ga), 12));
+    T("g_ix_past", g_ix(ga + 11 * NW + 12, RW(ga), 12)); T("g_ix_before", g_ix(ga, RW(ga + 12), 12)); T("g_ix_before1", g_ix(ga, RW(ga + 11), 12));
     return 0;
 }

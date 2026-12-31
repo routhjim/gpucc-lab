@@ -13,6 +13,7 @@ Off by default. Nothing in the pipeline changes without the switch (section "Off
                                                 # GPUCC_VECTOR_FP_REASSOC=1): results then differ in rounding
     GPUCC_VECTOR_UNROLL=1|2|4                   # vectors per pass (default: 4 for pure reductions, 2 with stores)
     GPUCC_VECTOR_COPY=1                         # also 16-byte moves for memcpy(d, s, 16|32|48|64); no gain measured
+    GPUCC_VECTOR_INTERCHANGE=0                  # no exchange of loop nests (section "Loop nests")
 
 The vectoriser is never applied with `-mno-sse`, with `-mcmodel=kernel` (or `-fno-pie`, which selects
 the same code model in gpucc), or when `GPUCC_VECTOR_ISA` is set to anything but `avx2`.
@@ -158,7 +159,13 @@ and whose body is one statement or a block of statements, each one of
   floating point only with `-fvectorize-fp-reassoc` (`vmaxps` treats NaN differently from the
   source's comparison);
 - **temporary** `int v = e;` declared in the body (a type of 4 or 8 bytes), later `v = e;`,
-  `v op= e;`.
+  `v op= e;`. Also a local declared outside the loop that every iteration assigns before it reads
+  it (`t = a[k] - mean; v += t * t;`): the vector loop then leaves at least the last iteration to
+  the scalar loop, so the variable ends with the value the source gives it;
+- **accumulation into an element with invariant subscripts, or into a variable in memory**
+  (`x[i] += A[i][j] * y[j]` in a loop over `j`; `x[i] = x[i] + e`, `x[i] = e + x[i]`, `-=`, `|=`,
+  `&=`, `^=`; `g += e` with `g` a global, a `static`, or a local whose address is taken): see
+  "Promoted elements".
 
 Array elements are `X[i + c]`, `X[c + i]`, `X[inv + i - c]`, `X[inv][i]`, in general: every
 subscript but the last invariant, the last one `i` plus or minus invariant terms (`in[(y - 1) * w +
@@ -168,7 +175,34 @@ subscripts are all invariant (`A[i][k]` in a loop over `j`) is read once before 
 
 Expressions `e`: array elements, scalar variables, constants, temporaries, casts to arithmetic types
 of 4 or 8 bytes, unary `- + ~`, `+ - *`, `/` on floating point, `& | ^`, `<< >>` by an invariant
-count, comparisons and `&& ||` as conditions, and `c ? a : b`.
+count, comparisons and `&& ||` as conditions, `c ? a : b`, and calls of `abs`, `labs`, `llabs`,
+`fabs`, `fabsf`, `sqrt`, `sqrtf` when the name is the C library's (declared, not defined in the
+file, not hidden by a local): `vpabsd`, a compare/xor/subtract for 64 bits, a sign-bit mask,
+`vsqrtps/pd`. `abs(INT_MIN)` stays `INT_MIN`, as in gpucc's inline scalar `abs`. `sqrt` of a
+negative value sets `errno` in the library; the vector loop collects "some lane was negative" and
+calls the scalar function once after the loop if so (`errno` is the only observable effect, and its
+value is the same). Because that moves the write of `errno`, a loop with `sqrt` is not rewritten
+when it touches `int` or character elements through a pointer (such an lvalue could be `errno`
+itself). `sqrt` under a condition is not recognised.
+
+**Sums of absolute differences** `s += abs(a[i] - b[i])` over `unsigned char` elements use
+`vpsadbw`, 32 elements per vector (x264's SAD).
+
+**Scalars in memory.** A global, a `static`, or a local whose address is taken, read by a loop that
+stores (`d[i] = a[i] * g_scale`, a bound `g_n`, a global pointer `g_p[i]`), is accepted: the vector
+loop reads it once, and the guard tests at run time that its bytes lie outside every stored range.
+`static const` scalars are the common case.
+
+**More invariants than registers.** Broadcast invariants beyond YMM8..15 are kept in 32-byte slots
+on the stack and loaded where they are used, instead of rejecting the loop.
+
+**Constant trip counts.** When start and bound are literals (`for (x = 0; x < 16; x++)`) the trip
+test disappears from the guard; a loop shorter than one 32-byte vector uses 16-byte vectors (4
+`int`, 2 `double`; SAD loops down to 4 bytes), and up to 8 vectors are written as straight-line
+code without an index. Not halved: narrowing stores, floating-point division next to wider lanes,
+bytes or 32-bit accumulators in two-lane loops.
+
+**Old-style function definitions** (`f(a, n) float *a; int n; { ... }`) are scanned like any other.
 
 Element and variable types: `signed/unsigned char` (through `int8_t`/`uint8_t`; plain `char` is not
 handled because its signedness is a compiler flag), `short`, `int`, `long`, `long long` and their
@@ -194,15 +228,102 @@ whose header matched): steps other than 1, counting down, `!=` conditions, `whil
 value (`a[i] = i`); indirect subscripts (`a[b[i]]`, histograms), non-unit strides (`a[2 * i]`,
 `a[i][j]` in a loop over `i`), `a[n - 1 - i]`; struct members and pointer dereferences (`p[i].x`,
 `*p++`); any accumulator update that is not one of the forms above (`h = (h ^ x) * k`,
-`m = a[i] > m ? a[i] : m`, the position of a maximum, 64-bit minimum/maximum), accumulators that
-are globals, `*p`, or array elements (`x[i] += A[i][j] * y[j]` in a loop over `j`); integer
-division and remainder, `!`,
+`m = a[i] > m ? a[i] : m`, the position of a maximum, 64-bit minimum/maximum), accumulators
+reached through `*p` or `p->m`, minimum/maximum or conditional updates of an accumulator in
+memory; integer division and remainder, `!`,
 comparison results used as numbers; 64-bit multiplies other than 32 x 32, arithmetic right shift
 of 64-bit values, shifts by a varying count; `unsigned` to floating point, floating point to
 integer; unsigned 64-bit comparisons; an element read only under a condition (`a[i] > 0 ? b[i] :
-0`: `b[i]` might not be readable in every iteration); `volatile` or `_Atomic` anything; and, in a
-loop that stores to memory, any scalar or pointer the loop reads that is a global or has its
-address taken anywhere in the function (the store could change it), with one exception: arrays.
+0`: `b[i]` might not be readable in every iteration); `volatile` or `_Atomic` anything; rows
+reached through a pointer to pointers (`float **w; w[k][j]`); any function with an `asm`
+statement.
+
+## Promoted elements
+
+    for (j = 0; j < n; j++) x[i] = x[i] + A[i][j] * y[j];          /* mvt, atax, gesummv, trisolv, ... */
+
+`x[i]` is the same element in every iteration. The rewriter keeps it in a new local for the whole
+loop and stores it once afterwards:
+
+    { j = 0; int T = 0;
+      if (<names are registers> && <types> && (long)n - (long)j >= 1) {
+          long C = ...; <pointers to A[i][j], y[j]>
+          if (<&x[i] lies outside [&A[i][j], +C) and [&y[j], +C), and outside every other promoted
+               element and every scalar in memory the loop reads>) {
+              T = 1; double X = x[i];
+              <vector loop adding into X, if there can be one>
+              for (; j < n; j++) X = X + A[i][j] * y[j];
+              x[i] = X; } }
+      if (!T) { j = 0; for (; j < n; j++) x[i] = x[i] + A[i][j] * y[j]; } }
+
+- Same computation, same order: `X` receives exactly the values `x[i]` would have, because nothing
+  else the loop reads or writes is that memory (the run-time test) and the loop runs at least once
+  (so the read before and the write after it are of an element the source reads and writes).
+- When the accumulation can be split across lanes (integers; floating point only with
+  `-fvectorize-fp-reassoc`) there is a vector loop in front, exactly as for a local accumulator.
+  Otherwise the loop stays scalar and still gains: the load and store per iteration are gone
+  (`scalar loop (...), 1 element(s) kept in a register` in the report).
+- An element that is assigned in a way that is not an accumulation (`x[k] = (x[k] ^ a[j]) * 3`) is
+  promoted too, scalar only.
+- Not promoted: a conditional assignment (the store must not be made unconditional), an element
+  that is also read as a plain value elsewhere in the same loop in another spelling (the run-time
+  test then refuses, since the two overlap).
+
+## Loop nests: exchanging two loops
+
+    for (j = 0; j < nj; j++) {                    for (j ...) { tmp[i][j] = 0.0; }
+        tmp[i][j] = 0.0;                          for (k ...)
+        for (k = 0; k < nk; ++k)             =>       for (j ...) { tmp[i][j] += alpha * A[i][k] * B[k][j]; }
+            tmp[i][j] += alpha * A[i][k] * B[k][j];
+    }
+
+The inner loop of the left form walks down a column of `B` and cannot be a vector loop. The
+exchanged nest's inner loops run along rows and are then vectorised like any other loop (the text
+is scanned a second time). The nest is rewritten when, at compile time,
+
+- it is `for (j) { P  for (k) { S }  Q }` with both headers of the counted form, `P`, `S`, `Q`
+  sequences of assignments to array elements (`X[..] = e;`, `X[..] op= e;`) and nothing else: no
+  scalar is assigned, no call other than `abs`/`fabs` is made, no `if`;
+- every subscript is invariant or one counter plus invariant terms;
+- every **assigned** element has `j` in at least one subscript and `k` in none (so for one
+  reference, different `j` are different elements, and the element does not change with `k`);
+- `P` and `Q` do not mention `k`;
+- starts and bounds are expressions of literals and of locals whose address is never taken
+  (checked again by `VI_ISREG`), and mention neither counter: the nest is rectangular; the same
+  holds for every scalar and pointer variable the statements read;
+- some reference in `S` has `k` in a subscript that is not the last (there is a column to get rid
+  of) and none has `j` in one (the new inner loop would walk a column);
+
+and when, at run time,
+
+- both loops run at least once;
+- for every assigned reference `W` and every other reference `R` of the nest that is not spelled
+  exactly like `W`: the bytes from `W`'s element at the first `j` to its element at the last `j`,
+  and the bytes from `R`'s element at the first `j` and `k` to its element at the last `j` and `k`,
+  do not overlap (addresses grow with both counters, so these are the lowest and highest bytes
+  touched).
+
+The mirrored case is exchanged too, for a nest without `P` and `Q`: every assigned element selected
+by the **inner** counter alone (`for (k) for (j <= i) C[i][j] += alpha * A[i][k] * A[j][k]`, syrk
+and syr2k). The new inner loop is then an accumulation into one element along two rows (see
+"Promoted elements": a vector loop with `-fvectorize-fp-reassoc`, a scalar loop with the element
+in a register otherwise). Not exchanged at all: a nest that assigns elements of one array in two
+spellings (`cov[i][j]` and `cov[j][i]`): the ranges overlap and the test would always refuse.
+
+Why that is enough: call "instance j" the statements `P(j), S(j, k0), S(j, k0 + 1), ..., Q(j)`.
+With the conditions above the only memory any instance writes is what its own `W`s select, no other
+instance reads or writes it, and no scalar is assigned. Instances are therefore independent, and
+any interleaving that keeps each instance's own order computes the same values with the same
+operations in the same order: bit-identical, floating point included. The exchanged nest keeps
+that order (`P(j)` first, `S(j, k)` by ascending `k`, `Q(j)` last). When a test fails the nest runs
+as written. Both counters end with the values the original leaves (both loops ran).
+
+Not exchanged (each has a look-alike in `nearmiss.c`): a stored element selected by the inner
+counter or by both, or by neither (`x[0] += A[k][j]`: that is a reduction whose order would
+change); triangular nests (`k < j`); scalar accumulators (`s += A[k][j]`); nests reading or
+writing the same array in two spellings whose ranges overlap, such as `lu` and `cholesky`
+(the run-time test refuses, the bounding ranges are too coarse to do better); nests with
+three levels to permute.
 
 `tests/hip/vector/nearmiss.c` has one function per case.
 
@@ -227,6 +348,14 @@ kept, tested, and off.
 
 Three tests, evaluated in this order; the first two parts are skipped at compile time when false.
 
+0. **Registers** (a compile-time constant): `__builtin_gpucc_vec(VI_ISREG, 0,0,0,0,0, names...)`.
+   The rewriter decides from the text which names are automatic scalars whose address is never
+   taken (so that no store of the loop can change them: the counter, accumulators, and in a loop
+   that writes memory every scalar and pointer variable it reads). The code generator evaluates
+   the builtin with its own scopes and its own tokens: 1 only if every name is a local or
+   parameter of scalar type and no unary `&` stands in front of that name anywhere in the body of
+   the function being compiled (every doubt counts as taken; any `asm` in the body counts as
+   taken). A wrong textual guess therefore gives a guard that is false at compile time.
 1. **Types** (compile-time constants): each array element, scalar, accumulator, counter, cast and
    temporary type has the type the rewriter read from the declarations.
 2. **Trip count**: `(long)bound - (long)i >= 2 * elements per vector` (`+ 1` for `<=`). When the
@@ -242,14 +371,17 @@ Three tests, evaluated in this order; the first two parts are skipped at compile
    - otherwise `&D == &R  ||  &D + count <= &R  ||  &R + count <= &D` on the addresses at loop
      entry: the two ranges are the same range (every iteration then reads and writes its own
      element) or do not touch;
-   - an invariant element must lie outside every stored range.
+   - an invariant element that is only read, and every scalar in memory the loop reads, must
+     lie outside every stored range;
+   - a promoted element must lie outside every array range of the loop (read or written), every
+     other invariant element and every scalar in memory.
 
 Nothing is proved at compile time about aliasing. `restrict` is ignored.
 
-Everything else the loop reads (bounds, scalars, pointer variables) is invariant by construction:
-in a loop with stores these must be locals or parameters whose address is never taken in the
-function, so no store can reach them; arrays cannot be reassigned; accumulators and temporaries
-are the only variables the body assigns.
+Everything else the loop reads (bounds, scalars, pointer variables) is invariant because, in a
+loop that writes memory, it is either a local or parameter whose address is never taken in the
+function (test 0), so no store can reach it, or its address is in test 3; arrays cannot be
+reassigned; accumulators and temporaries are the only variables the body assigns.
 
 ## Correctness
 
@@ -435,12 +567,16 @@ compiler's) and belongs in the gate.
 
 ## Next steps
 
-1. **Accumulators in memory and outer loops.** `x[i] += A[i][j] * y[j]` (mvt, atax, gesummv,
-   trisolv, the matrix products of 2mm/3mm in their k-inner form) is a reduction into an invariant
-   element: the rewriter has both pieces (invariant elements, reductions) but not the combination,
-   and for floating point it needs the reassociation switch. Vectorising the middle loop of a
-   matrix product (four rows of C per pass, the j loop as the vector) would remove the per-row
-   guard and pointer set-up, which is what separates matmul (181M instructions) from gcc (62M).
+1. **Nests the exchange does not reach** (section "Loop nests"): assigned elements in two
+   spellings of one array (covariance's `cov[i][j]` / `cov[j][i]`: needs "distinct subscript pairs
+   are distinct elements", i.e. a run-time test that every last subscript stays inside its row),
+   triangular nests (lu's first nest, cholesky), a scalar temporary around the inner loop (ludcmp,
+   symm, gramschmidt: the temporary would have to become a row of temporaries), rows reached
+   through `float **` (Rodinia backprop, kmeans), boundary peeling for `?:` neighbour indices
+   (hotspot3D), floyd-warshall (the invariant element lies in the stored row).
+   Vectorising the middle loop of a matrix product (four rows of C per pass, the j loop as the
+   vector) would remove the per-row guard and pointer set-up, which is what separates matmul
+   (181M instructions) from gcc (62M).
 2. **AVX-512 masks for remainders** (`avx512` in the target table): one masked pass instead of the
    scalar loop for the last elements, and masked loads would allow elements read only under a
    condition. Needs EVEX encodings (a second table next to the VEX one) and k-register operands in
@@ -452,9 +588,8 @@ compiler's) and belongs in the gate.
 5. **More forms**, roughly by how often they were the reason in `-fvectorize-report` on the suites:
    counter as a value (`a[i] = i`), `unsigned`/`long` to floating point and back, bounds with
    member access (`p->n`), struct-of-arrays access with a constant stride (nbody's `b[j].x`), 8- and
-   16-bit lanes for byte loops (32 elements per vector instead of 8), `min`/`max` written with
-   `?:`, enum constants as bounds, and global scalars in storing loops (the guard can test their
-   address against the stored range).
+   16-bit lanes for byte loops (32 elements per vector instead of 8), `min`/`max` reductions
+   written with `?:`, enum constants as bounds.
 6. **The guard's cost for short loops**: the pointer and index temporaries enlarge the frame of the
    whole function. Outlining the vector part into its own function would keep the original
    function's frame as it was.
@@ -471,8 +606,9 @@ compiler's) and belongs in the gate.
 | `enc_check.cpp`, `enc_check.py` | every table row x register combinations x memory forms (64,369 encodings) decoded by objdump: mnemonic and length (needs `HOSTCXX`) |
 | `builtin.c` | the builtin used directly, self-checking |
 | `forms.c` through the host back ends | the same file with a top-level `asm` and with an `asm` statement, so that the vector code goes through the host assembly emitter and the host encoder |
-| `forms.c` | 99 loops: every form x element type; trip counts 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 1000; three alignments; destination ahead of, behind and exactly on a source; invariant elements inside and at the end of the destination; counters of four types, non-zero starts, `<=`, the counter's value after the loop; unsigned wrap and values at the `int` limits. Hash of all results and of the bytes around every destination: equal to gcc's, with the vectoriser off, on, and with 1, 2, 4 vectors per pass |
-| `nearmiss.c` | 60 loops that must not be vectorised (the report is checked) and 3 that are but whose guard must refuse at run time (a dependence at distance 20, overlapping arguments, short trip counts, an unsigned counter near 2^32); output equal to gcc's |
+| `forms.c` | 179 vector loops, 5 scalar loops with promoted elements, 8 exchanged nests: every form x element type; trip counts 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 1000; three alignments; destination ahead of, behind and exactly on a source; invariant elements inside and at the end of the destination; counters of four types, non-zero starts, `<=`, the counter's value after the loop; unsigned wrap and values at the `int` limits. Hash of all results and of the bytes around every destination: equal to gcc's, with the vectoriser off, on, and with 1, 2, 4 vectors per pass. Promoted elements, memory scalars and exchanged nests are each called with the assigned element apart from, inside, at the first and last element of, and just past the other ranges; `sqrt` with and without negative arguments (`errno`); constant trip counts 2 to 64 with overlapping arguments; old-style definitions |
+| `builtin.c` (second half) | `VI_ISREG`: parameters, globals, statics, arrays, structs, `&x` behind and in front, `(char*)&y`, binary `&`, a shadowing block, an argument of an inlined call, an old-style definition |
+| `nearmiss.c` | 85 functions whose loops and nests must not be vectorised, promoted or exchanged (the report is checked) and 15 that are but whose guard must refuse at run time (a dependence at distance 20, overlapping arguments, short trip counts, an unsigned counter near 2^32); output equal to gcc's |
 | `fpred.c` | floating-point reductions: untouched without the switch, within tolerance with it |
 | `copy.c` | `GPUCC_VECTOR_COPY=1`: constant-size `memcpy`/`memmove` of 16..64 bytes, overlapping `memmove`, sizes that must be left alone; nothing without the variable |
 | `tests/hip/loops.c` | the twelve kernels with `-fvectorize`: checksums equal to gcc's |

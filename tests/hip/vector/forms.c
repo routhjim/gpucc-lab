@@ -298,6 +298,30 @@ NI void ct_dist(u32* d) { for (int i = 0; i < 4; i++) d[i] = d[i + 4] + 1; }    
 NI void ct_dist3(u32* d) { for (int i = 0; i < 4; i++) d[i] = d[i + 3] + 1; }                                   // (shorter: scalar)
 NI void ct_zero(u32* d, const u32* a) { for (int i = 5; i < 5; i++) d[i] = a[i]; }
 NI void ct_ul(u32* d, const u32* a) { for (unsigned long i = 2; i <= 9; i++) d[i] = a[i] | 1; }
+// ---- nests whose inner loop walks down a column: the loops change places, behind a test at run time ----
+// (every assigned element is selected by the outer counter alone; results are bit-identical, floating
+// point included, because each element still receives its terms in the same order)
+#define IW 24
+NI void ix_mm(int ni, int nj, int nk, u32 C[][IW], u32 A[][IW], u32 B[][IW], u32 alpha) {                      // 2mm, 3mm
+    for (int i = 0; i < ni; i++) for (int j = 0; j < nj; j++) { C[i][j] = 0; for (int k = 0; k < nk; ++k) C[i][j] += alpha * A[i][k] * B[k][j]; }
+}
+NI void ix_mvt(int n, u32* x, u32 A[][IW], const u32* y) { int i, j; for (i = 0; i < n; i++) for (j = 0; j < n; j++) x[i] = x[i] + A[j][i] * y[j]; }   // mvt, gemver
+NI long ix_trmm(int m, int n, u32 B[][IW], u32 A[][IW], u32 alpha) {                                           // trmm: a statement after the inner loop
+    int i, j = -3, k = -7;
+    for (i = 0; i < m; i++) for (j = 0; j < n; j++) { for (k = i + 1; k < m; k++) B[i][j] += A[k][i] * B[k][j]; B[i][j] = alpha * B[i][j]; }
+    return i * 10000 + j * 100 + k;
+}
+NI void ix_f64(int n, int m, double* s, double A[][IW], const double* c) {                                     // doitgen; floating point
+    for (int p = 0; p < m; p++) { s[p] = 0.0; for (int q = 0; q < n; q++) s[p] += A[q][p] * c[q]; s[p] /= 3.0; }
+}
+NI long ix_le(unsigned n, u32* x, u32 A[][IW]) { unsigned i; unsigned long j = 99; for (i = 1; i <= n; i++) for (j = 2; j <= 7; j++) x[i] ^= A[j][i] + 1; return (long)(i * 100 + j); }
+NI void ix_two(int n, int m, u32* x, u32* z, u32 A[][IW]) { for (int i = 0; i < n; i++) { for (int k = 0; k < m; k++) { x[i] += A[k][i]; z[i + 1] -= A[k][i + 1] * x[i]; } } }
+// the mirrored nest: assigned elements selected by the inner counter (syrk); then one element accumulates along rows
+NI void ix_syrk(int m, int i, u32 C[][IW], u32 A[][IW], u32 alpha) { for (int k = 0; k < m; k++) for (int j = 0; j <= i; j++) C[i][j] += alpha * A[i][k] * A[j][k]; }
+NI void ix_syrk_f(int m, int i, double C[][IW], double A[][IW]) { int j, k; for (k = 0; k < m; k++) for (j = 0; j <= i; j++) C[i][j] += 0.5 * A[i][k] * A[j][k]; }
+// ---- an old-style function definition ----
+NI void kr_axpy(d, a, k, n) u32* d; const u32* a; u32 k; int n; { int i; for (i = 0; i < n; i++) d[i] += a[i] * k; }
+NI long kr_sum(a, n) const int32_t a[]; int n; { long s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
 
 static uint32_t rs = 1;
 static uint32_t rnd(void) { rs = rs * 1664525u + 1013904223u; return rs >> 3; }
@@ -461,5 +485,26 @@ int main(void) {
                                  + 10000 * ct_sqrt2((double*)D.c + 4, (double*)B.c, 1e12); }, D)
     OTHERT("ct_red", int32_t, r_ = ct_max8((int32_t*)A.c + off) + 1000 * ct_cnt12((int32_t*)A.c, (int32_t*)B.c + off), D)
     OTHERT("ct_misc", u32, { ct_dist(U(D) + off); ct_dist3(U(D) + 20 + off); ct_zero(U(D) + 40, U(A)); ct_ul(U(D) + 60 + off, U(A)); ct_ul(U(D) + 81, U(D) + 80 + off); }, D)
+    // exchanged nests: apart; then the assigned elements inside what the nest reads, and the two assigned vectors on each other
+    #define M2(Pp, o) ((u32(*)[IW])((Pp).c + 4 * (o)))
+    OTHERT("ix_mm", u32, ix_mm(1 + n % 5, n % (IW + 1), (n / 3) % (IW + 1), M2(D, off), M2(A, 0), M2(B, 0), 3 + off), D)
+    OTHERT("ix_mm_in", u32, ix_mm(1 + n % 5, n % (IW + 1), (n / 3) % (IW + 1), M2(A, IW * off), M2(A, 0), M2(B, 0), 5), A)            // C is A, or A one row down
+    OTHERT("ix_mm_inB", u32, ix_mm(2, n % (IW + 1), 7, M2(B, IW * 6 + off * (n % (IW + 1))), M2(A, 0), M2(B, 0), 5), B)                // C's first row is B's row 6, or begins where the part read of it ends
+    OTHERT("ix_mvt", u32, ix_mvt(n % (IW + 1), U(D) + off, M2(A, 0), U(B)), D)
+    OTHERT("ix_mvt_in", u32, ix_mvt(n % (IW + 1), U(A) + off * IW * (n % (IW + 1)), M2(A, 0), U(B)), A)                                 // x is A's first row, or the row after the last one read
+    OTHERT("ix_mvt_y", u32, ix_mvt(n % (IW + 1), U(B) + off * (n % (IW + 1)), M2(A, 0), U(B)), B)                                       // x is y, or follows it
+    OTHERT("ix_trmm", u32, r_ = ix_trmm(n % 20, (n / 2) % (IW + 1), M2(D, off), M2(A, 0), 3), D)
+    OTHERT("ix_trmm_in", u32, r_ = ix_trmm(n % 20, (n / 2) % (IW + 1), M2(D, 0), M2(D, off), 3), D)                                      // A is B
+    OTHERT("ix_f64", double, ix_f64(n % 30, (n / 2) % (IW + 1), (double*)D.c + off, (double(*)[IW])A.c, (double*)B.c), D)
+    OTHERT("ix_f64_in", double, ix_f64(n % 30, (n / 2) % (IW + 1), (double*)A.c + off * IW * (n % 30), (double(*)[IW])A.c, (double*)B.c), A)
+    OTHERT("ix_f64_c", double, ix_f64(n % 30, (n / 2) % (IW + 1), (double*)B.c + 30 - off * ((n / 2) % (IW + 1)), (double(*)[IW])A.c, (double*)B.c), B)   // s follows c, or ends where c begins
+    OTHERT("ix_le", u32, r_ = ix_le(n % IW, U(D) + off, M2(A, 0)), D)
+    OTHERT("ix_two", u32, ix_two(n % (IW - 1), 1 + n % 9, U(D), U(D) + 100 + off, M2(A, 0)), D)
+    OTHERT("ix_two_ov", u32, ix_two(n % (IW - 1), 1 + n % 9, U(D), U(D) + off * (n % (IW - 1)) - 1 + off, M2(A, 0)), D)                 // z[i + 1] is x[i], or z begins where x ends
+    OTHERT("ix_syrk", u32, ix_syrk(n % (IW + 1), (n / 2) % 20, M2(D, off), M2(A, 0), 3), D)
+    OTHERT("ix_syrk_in", u32, ix_syrk(n % (IW + 1), (n / 2) % 20, M2(A, IW * off), M2(A, 0), 3), A)                                     // C is A, or A one row down (row i of C is then outside the rows read)
+    OTHERT("acc_f_syrk", double, ix_syrk_f(n % (IW + 1), (n / 2) % 20, (double(*)[IW])(D.c + 8 * off), (double(*)[IW])A.c), D)
+    OTHERT("acc_f_syrk_in", double, ix_syrk_f(n % (IW + 1), (n / 2) % 20, (double(*)[IW])(A.c + 8 * IW * off), (double(*)[IW])A.c), A)
+    OTHERT("kr", u32, { kr_axpy(U(D) + off, U(A), 7u, n); kr_axpy(U(D) + 1, U(D) + 2 * off, 3u, n); r_ = kr_sum((int32_t*)B.c + off, n); }, D)
     return 0;
 }

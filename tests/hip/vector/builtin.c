@@ -123,6 +123,8 @@ static int ir_g;
 struct ir_s { int m; };
 static void ir_sink(void* p) { (void)p; }
 static inline int ir_id(int v) { return v; }
+// an old-style definition; the block inside stands behind a `;`
+__attribute__((noinline)) static int isreg_kr(a, n, p) int a; long n; double* p; { int z = 0; ir_sink(&z); ir_id(a); { return ISREG(a, n, p) * 2 + ISREG(z); } }
 __attribute__((noinline)) static int isreg_checks(int a, int b, double* p, double A[4][4]) {
     int x = 1, y = 2, z = 3, w = 4, v = 5, arr[3] = {0}; static int st; long q = 5; double d = 1.0; struct ir_s s = {0};
     int bad = 0;
@@ -134,6 +136,7 @@ __attribute__((noinline)) static int isreg_checks(int a, int b, double* p, doubl
     if (ISREG(ir_g) && a > 0) bad = 1;      // as part of a condition
     if (!(ISREG(a) && a > 0)) bad = 1;
     { int w2 = 7; EXPECT(0, w2) ir_sink(&w2); }
+    { int qq = a; ir_sink(&qq); ir_id(a); { EXPECT(0, qq) } }   // a block behind `call(name);` is not an old-style function body
     ir_sink(&x); ir_sink((char*)&y); ir_sink(&v);
     return bad + 0 * ((z & w) + (int)((x >> 1) & q) + (int)p[0] + (int)A[1][1] + (int)d + s.m + st + arr[0]);
 }
@@ -170,7 +173,8 @@ int main(void) {
         int c = 0; for (int i = 0; i < n; i++) if (ia[i] > 5000) c++;
         if (count_v(ia, 5000, n) != c) { printf("count n=%d FAIL\n", n); bad = 1; }
     }
-    { double p1[1] = {0}; double A4[4][4] = {{0}}; if (isreg_checks(1, 2, p1, A4)) bad = 1; }
+    { double p1[1] = {0}; double A4[4][4] = {{0}}; if (isreg_checks(1, 2, p1, A4)) bad = 1; 
+      if (isreg_kr(1, 2L, p1) != 2) { printf("isreg in an old-style function: %d\n", isreg_kr(1, 2L, p1)); bad = 1; } }
     printf(bad ? "builtin FAILED\n" : "builtin OK\n");
     return bad;
 }
