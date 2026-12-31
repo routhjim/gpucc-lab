@@ -556,6 +556,17 @@ struct X64IrRec {
     __device__ __forceinline__ void leave() { emit_ir(IR_LEAVE); }
     __device__ __forceinline__ void push(uint8_t r) { emit_ir(IR_PUSH, r); }
     __device__ __forceinline__ void pop(uint8_t r)  { emit_ir(IR_POP, r); }
+    // values pushed so far and not popped yet (the arms of a branch are balanced, so counting along the code will do)
+    __device__ __noinline__ uint32_t pending_pushes() const {
+        uint32_t k = 0u;
+        for (uint32_t i = 0u; i < pos && i < cap; i++) {
+            const uint8_t op = ops[i].op;
+            if (op == IR_PROLOGUE_SUB_RSP) k = 0u;       // (rbp, pushed in front of it, is not one of them)
+            else if (op == IR_PUSH) k++;
+            else if (op == IR_POP && k) k--;
+        }
+        return k;
+    }
 
     __device__ __forceinline__ void mov_rr64(uint8_t d, uint8_t s) { emit_ir(IR_MOV_RR64, d, s); }
     __device__ __forceinline__ void mov_rr32(uint8_t d, uint8_t s) { emit_ir(IR_MOV_RR32, d, s); }

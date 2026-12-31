@@ -181,6 +181,7 @@ void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int m
 // of loop nests.
 // Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_vectorize(int mode);
+void gpu_frontend_set_unsigned_char(bool on);   // before the first file is lexed
 
 // -fidle-cores (src/idle_rewrite.hpp): 0 = off, else bit 0 = let proven calls overlap on idle cores, bit 1 = report on
 // stderr what was taken and why other calls were not, bit 2 = the files of this compilation are linked into one program by the same

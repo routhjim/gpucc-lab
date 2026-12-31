@@ -1,0 +1,35 @@
+// Forms found by tests/hip/fuzz_front.py and the LLVM test-suite that were compiled wrongly, one group per cause.
+#include <stdio.h>
+#include <string.h>
+#include <alloca.h>
+#include <wchar.h>
+typedef unsigned long u64; typedef unsigned u32; typedef unsigned char u8; typedef signed char s8;
+#define NI __attribute__((noinline))
+static void p(const char* n, long v) { printf("%s %ld\n", n, v); }
+#define T(x) p(#x, (long)(x))
+#define TY(x) _Generic((x), int: 1, unsigned: 2, long: 3, unsigned long: 4, double: 5, float: 6, char*: 7, void*: 8, default: 9)
+// alloca and arrays of variable length while the expression around them has values on the stack
+struct A { char* q; int n; char* r[3]; };
+NI static int fill(char* b, int n, int v) { memset(b, v, n); return b[0] + b[n - 1]; }
+NI static int al1(char** v, int n) { int s = 0; for (int i = 0; i < 4; i++) v[i] = alloca(n + i); for (int i = 0; i < 4; i++) s += fill(v[i], n + i, i + 1); for (int i = 0; i < 4; i++) s = s * 3 + v[i][0]; return s; }
+NI static int al2(struct A* a, int k, int n) { a[k].q = __builtin_alloca(n); a[k].r[k % 3] = a->r[2] = alloca(n * 2); fill(a[k].q, n, 5); fill(a[k].r[k % 3], n * 2, 6); return a[k].q[n - 1] * 10 + a[0].r[2][0] + (((u64)a[k].q | (u64)a->r[2]) & 15); }
+NI static long al3(int n, long x) { char** t = alloca(sizeof(char*) * 3); int i = 0; t[i++] = (char*)(x * n + (long)strlen(memset(memset(alloca(n + 1), 0, n + 1), 'a', n))); *(t + (i++)) = (char*)(x - (long)strlen(memset(memset(alloca(9), 0, 9), 'b', n & 7))); t[n & 1 ? 2 : i] = alloca(32); fill(t[2], 32, 9); return (long)t[0] * 7 + (long)t[1] + t[2][31]; }
+NI static int al4(int n) { int s = 1; for (int i = 1; i < n; i++) { int v[i]; char w[i * 3]; v[i - 1] = i; w[i * 3 - 1] = (char)i; s = s * 3 + v[i - 1] + w[i * 3 - 1] + ({ int z[i]; z[0] = s; z[0] & 7; }); } return s; }
+static inline int inl(int n) { char* b = alloca(n); return fill(b, n, n) + n; }
+NI static int al5(int* a, int n) { a[n] = inl(n + 1) * 2 + (a[0] = inl(n + 2)); return a[n] + a[0] * 5; }
+// character constants
+NI static void chars(void) {
+    T('\377'); T('\200'); T('\x80'); T('\x7f'); T('a'); T('ab'); T('abcd'); T('\377\1'); T('\1\377'); T('\377' == (char)0xFF); T('\377' < 0); T((u8)'\377'); T(L'\377'); T(L'a'); T(L'\x263a'); T(sizeof 'a');
+    static const int tab['\x05'] = { ['\2'] = '\376' }; T(tab[2]); switch (-1) { case '\377': T(1); break; default: T(2); } enum { EC = '\xf0' }; T(EC); char c = '\xe9'; T(c == '\xe9'); static signed char sc = '\x90'; T(sc);
+}
+// the type of `?:` is the common type of both arms, whichever a constant condition selects
+NI static void cond(int x, u32 u, long l, double d) {
+    T((1 ? -1 : 0u) / 2); T((0 ? 0u : -1) / 2); T((1 ? -1 : 0u) > 0); T((1 ? -1 : 0ul) > 0); T((1 ? -2 : 0u) >> 1); T((1 ? x : u) < 1); T((1 ? x : u) / 3); T((0 ? l : x) >> 33); T((1 ? 7 : 0.5) / 2 * 10); T((1 ? x : d) / 2 * 10); T((long)(1 ? x : u)); T((long)(1 ? (s8)-1 : (u8)1)); T((1 ? (u8)200 : (s8)1) + 100);
+    T(TY(1 ? 1 : 0u)); T(TY(1 ? 1 : 0L)); T(TY(0 ? 1.0 : 1)); T(TY(1 ? 'a' : (s8)1)); T(sizeof(1 ? 1 : 2L)); T((1 ? (1 ? -1 : 0u) : 0L) / 2); T((-1 ?: 0u) / 2); T((sizeof(int) == 4 ? -5 : 1u) % 7); T(1 ? x > 0 : u); T(-(1 ? 1 : 0u) / 2);
+    static const long g = (1 ? -1 : 0u); static const u64 h = (1 ? -1 : 0u) / 2; T(g); T(h);
+}
+int main(int argc, char** argv) {
+    char* v[4]; struct A a[5]; int ia[40]; memset(a, 0, sizeof a);
+    for (int n = 1; n < 40; n += 6) { p("al1", al1(v, n)); p("al2", al2(a, n % 5, n)); p("al3", al3(n, 1000 + n)); p("al4", al4(n % 11)); p("al5", al5(ia, n)); }
+    chars(); cond(-6 + argc, 5, -7, 2.5); return 0;
+}

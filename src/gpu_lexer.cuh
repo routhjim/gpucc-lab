@@ -361,6 +361,32 @@ __device__ __forceinline__ uint32_t find_chunk_safe_start(
     return n;
 }
 
+// Value of a character constant s[1 .. end) (s[2 .. end) with a prefix), as an int: one plain character is a `char`, negative
+// from 128 on where that is signed; several make an int, eight bits each; L'x' is one code point.
+__device__ __noinline__ uint64_t lex_char_value(const char* s, uint32_t len, bool wide, bool uchar) {
+    uint32_t i = wide ? 2u : 1u, cnt = 0u;
+    const uint32_t end = (len > 0u) ? len - 1u : 0u;
+    uint64_t v = 0;
+    while (i < end) {
+        int c;
+        const bool esc = s[i] == '\\';
+        if (esc) { i++; c = decode_escape_char(s, i, end); }
+        else c = (unsigned char)s[i++];
+        if (wide) {
+            if (!esc && c >= 0xC0) {
+                uint32_t more = (c >= 0xF0) ? 3u : (c >= 0xE0) ? 2u : 1u;
+                c &= (0x3F >> more);
+                while (more-- && i < end && ((unsigned char)s[i] & 0xC0) == 0x80) c = (c << 6) | ((unsigned char)s[i++] & 0x3F);
+            }
+            v = (uint64_t)(int64_t)c;
+        } else v = (v << 8) | (uint64_t)(c & 0xFF);
+        cnt++;
+    }
+    if (wide) return v;
+    if (cnt == 1u) return uchar ? v : (uint64_t)(int64_t)(int8_t)v;
+    return (uint64_t)(int64_t)(int32_t)v;
+}
+
 // 1-thread-per-token inline classifier (called inside the coalesced write-out loop while `src` is hot in L1!)
 __device__ __forceinline__ void lex_classify_and_store_one(
     const char* __restrict__ src, uint32_t gidx,
@@ -395,19 +421,9 @@ __device__ __forceinline__ void lex_classify_and_store_one(
         d_flags[gidx] = nf;
         d_val[gidx]   = nv;
     } else if (k == TK_CHAR) {
-        const char* s = src + off;
-        uint32_t ci = (fl & TF_WIDE) ? 2u : 1u;
-        uint32_t cend = (len > 0) ? (len - 1u) : 0u;
-        uint64_t ch = 0;
-        while (ci < cend) {
-            int cv;
-            if (s[ci] == '\\') { ci++; cv = decode_escape_char(s, ci, cend); }
-            else { cv = (unsigned char)s[ci++]; }
-            ch = (ch << 8) | (uint64_t)(cv & 0xFF);
-        }
         d_kind[gidx]  = TK_CHAR;
         d_flags[gidx] = fl;
-        d_val[gidx]   = ch;
+        d_val[gidx]   = lex_char_value(src + off, len, (fl & TF_WIDE) != 0, false);
     } else {
         d_kind[gidx]  = k;
         d_flags[gidx] = fl;
@@ -856,7 +872,7 @@ __global__ void k_lex_classify_tokens(
     const uint32_t* __restrict__ d_len,
     uint64_t* __restrict__ d_val,
     uint16_t* __restrict__ d_flags,
-    uint32_t total_tokens)
+    uint32_t total_tokens, bool uchar)
 {
     uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= total_tokens) return;
@@ -895,16 +911,7 @@ __global__ void k_lex_classify_tokens(
         d_val[tid] = nv;
         if (nf != 0) d_flags[tid] = nf;
     } else {
-        uint32_t i = (d_flags[tid] & TF_WIDE) ? 2u : 1u;
-        uint32_t end = (len > 0) ? (len - 1u) : 0u;
-        uint64_t ch = 0;
-        while (i < end) {
-            int c;
-            if (s[i] == '\\') { i++; c = decode_escape_char(s, i, end); }
-            else { c = (unsigned char)s[i++]; }
-            ch = (ch << 8) | (uint64_t)(c & 0xFF);
-        }
-        d_val[tid] = ch;
+        d_val[tid] = lex_char_value(s, len, (d_flags[tid] & TF_WIDE) != 0, uchar);
     }
 }
 
@@ -950,6 +957,7 @@ struct GpuLexCache {
     }
 };
 static GpuLexCache g_lex_cache;
+static bool g_lex_unsigned_char = false;   // -funsigned-char: the values of character constants
 inline void lex_release_cache() { g_lex_cache.release_all(); }
 
 // Host wrapper for Data-Parallel GPU Lexer (returns timing in ms)
@@ -1030,7 +1038,7 @@ inline void run_gpu_data_parallel_lexer(
                                                 ts.d_kind, ts.d_off, ts.d_len, ts.d_flags);
         if (tr_lex) cudaEventRecord(el_e);
         uint32_t tgrid = (total_tokens + 255) / 256;
-        k_lex_classify_tokens<<<tgrid, 256>>>(ts.d_src, ts.d_kind, ts.d_off, ts.d_len, ts.d_val, ts.d_flags, total_tokens);
+        k_lex_classify_tokens<<<tgrid, 256>>>(ts.d_src, ts.d_kind, ts.d_off, ts.d_len, ts.d_val, ts.d_flags, total_tokens, g_lex_unsigned_char);
     } else if (tr_lex) {
         cudaEventRecord(el_e);
     }

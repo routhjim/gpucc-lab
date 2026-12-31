@@ -699,6 +699,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             be_preload.t = std::thread([]() { { GpuccRtStart rt_start; cudaFree(0); } gpu_backend_arch_d_preload(); });
     }
 
+    gpu_frontend_set_unsigned_char((opt.compile_flags & CF_UNSIGNED_CHAR) != 0u);
     auto wall_t0 = std::chrono::high_resolution_clock::now();
     CompileProfile tot{};
     tot.total_tus = (uint32_t)opt.inputs.size();

@@ -762,6 +762,22 @@ struct FuncCompilerT {
         }
     }
 
+    // alloca / variable-length array: RAX bytes (rounded up to 16) from the stack, address in RAX. The expression around it
+    // may have pushed values it is still going to pop (`p[i] = alloca(n)`): they move down, below the block.
+    __device__ __noinline__ void gen_stack_block() {
+        uint32_t k = 0u;
+#ifdef GPUCC_ARCH_D_ONLY
+        k = a.pending_pushes();
+#endif
+        a.add_ri64(RAX, 15);
+        a.and_ri64(RAX, -16);
+        if (k) a.mov_rr64(R11, RSP);
+        a.sub_rr64(RSP, RAX);
+        for (uint32_t w = 0u; w < k; w++) { a.mov_rm64(RCX, R11, (int32_t)(8u * w)); a.mov_mr64(RSP, (int32_t)(8u * w), RCX); }
+        a.mov_rr64(RAX, RSP);
+        if (k) a.add_ri64(RAX, (int32_t)(8u * k));
+    }
+
     // mark: tell the optimizer that the frame below the current watermark holds no live object here
     // (IR_FRAME_KILL), at the entry of the scope and again where its frame is given back. The frame
     // allocator hands those bytes to the next declaration anyway. Only for statement-level blocks:
@@ -3132,10 +3148,7 @@ struct FuncCompilerT {
             ExprVal szv = gen_assign(depth + 1);
             cur.match(TK_RPAREN);
             emit_cast(ty_decay(*env, szv.type_id), TID_U64);
-            a.add_ri64(RAX, 15);
-            a.and_ri64(RAX, -16);
-            a.sub_rr64(RSP, RAX);
-            a.mov_rr64(RAX, RSP);
+            gen_stack_block();
             return {TID_VOIDPTR, false, 0, 0};
         }
         // Hosted builds: the library memcpy / memmove / memset with a small constant size become plain moves.
@@ -4406,10 +4419,7 @@ struct FuncCompilerT {
             ExprVal szv = gen_assign(depth + 1);
             cur.match(TK_RPAREN);
             emit_cast(ty_decay(*env, szv.type_id), TID_U64);
-            a.add_ri64(RAX, 15);
-            a.and_ri64(RAX, -16);
-            a.sub_rr64(RSP, RAX);
-            a.mov_rr64(RAX, RSP);
+            gen_stack_block();
             return {TID_VOIDPTR, false, 0, 0};
         }
         if (k == TK_BUILTIN_MEMCPY || k == TK_BUILTIN_MEMSET || k == TK_BUILTIN_MEMMOVE ||
@@ -7160,18 +7170,41 @@ struct FuncCompilerT {
                               ((is_kernel_model() || (qpos - cond_s <= 8u)) && is_range_pure_const(cond_s, qpos, cv));
             if (is_const_c) {
                 a.pos = ir_s; a.num_relocs = rel_s; a.overflow = ovf_s;
+                // The value is that of one arm, the type is the common type of both (`1 ? -1 : 0u` is 4294967295u).
+                ExprVal tv;
+                TokCursor other = cur;
                 if (cv != 0) {
-                    ExprVal tv;
-                    if (cur.kind() == TK_COLON) { a.mov_ri64(RAX, (uint64_t)cv); tv = {TID_I64, false, 0, 0}; }
+                    if (cur.kind() == TK_COLON) { a.mov_ri64(RAX, (uint64_t)cv); tv = c; }
                     else tv = gen_expr(depth + 1);
                     cur.match(TK_COLON);
+                    other.pos = cur.pos;
                     skip_dead_expr(TK_COMMA, TK_RPAREN);
-                    return tv;
+                    other.end = cur.pos;
                 } else {
+                    other.pos = cur.pos;
                     skip_dead_expr(TK_COLON, TK_EOF);
+                    other.end = cur.pos;
                     cur.match(TK_COLON);
-                    return gen_cond(depth + 1);
+                    tv = gen_cond(depth + 1);
                 }
+                const uint32_t ttid = ty_decay(*env, tv.type_id);
+                if (other.end > other.pos && ty_is_arith(env->types[ttid])) {
+                    LocalTypedefTable lt_o = get_ltabs();
+                    uint32_t otid = resolve_expr_type_id(other, *env, &lt_o, 0);
+                    if (otid != UINT32_MAX && otid < env->max_types) {
+                        otid = ty_decay(*env, otid);
+                        const uint32_t r = ty_is_arith(env->types[otid]) ? ty_usual_arith(*env, ttid, otid) : ttid;
+                        if (r != ttid) {
+                            int64_t iv = 0;
+                            const bool one = a.try_get_single_imm(ir_s, iv);   // still a constant for whoever looks at it
+                            if (one && env->types[r].size == 4u && !ty_is_float(env->types[r])) {
+                                a.pos = ir_s; a.mov_ri64(RAX, env->types[r].is_unsigned ? (uint64_t)(uint32_t)iv : (uint64_t)(int64_t)(int32_t)iv);
+                            } else if (!(one && env->types[r].size == 8u && !ty_is_float(env->types[r]))) emit_cast(ttid, r);
+                            tv = {r, false, 0, 0};
+                        }
+                    }
+                }
+                return tv;
             }
         }
 
@@ -8227,10 +8260,8 @@ struct FuncCompilerT {
                 if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
                 int32_t ptr_slot = alloc_stack(16, 8);       // [slot] = address, [slot + 8] = size in bytes (for sizeof)
                 a.mov_mr64(RBP, ptr_slot + 8, RAX);
-                a.add_ri64(RAX, 15);
-                a.and_ri64(RAX, -16);
-                a.sub_rr64(RSP, RAX);
-                a.mov_mr64(RBP, ptr_slot, RSP);
+                gen_stack_block();
+                a.mov_mr64(RBP, ptr_slot, RAX);
                 add_local(cur.ts->d_val[name_tok], cur.ts->d_off[name_tok], cur.ts->d_len[name_tok],
                           tu_make_ptr(*env, base_tid), ptr_slot, 4);
                 if (!cur.match(TK_COMMA)) break;
