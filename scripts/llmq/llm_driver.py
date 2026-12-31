@@ -9,7 +9,7 @@
       the ones that pass. The only step that contacts a model.
 
 The model is configured in ~/.config/gpucc/llm.conf (`key = value` lines; $GPUCC_LLM_CONF names
-another file): endpoint, model, and optionally effort, temperature, top_p, min_p, max_tokens, prompt.
+another file): endpoint, model, and optionally effort, temperature, top_p, min_p, max_tokens.
 A GPUCC_LLM_<KEY> environment variable overrides the line. The API key, if the server wants one, is
 read by llm_client.py from its own file and never passes through here.
 """
@@ -41,7 +41,7 @@ def config():
                 die("%s:%d: expected `key = value`" % (path, n))
             k, v = line.split("=", 1)
             c[k.strip().lower()] = v.strip()
-    for k in ("endpoint", "model", "effort", "temperature", "top_p", "min_p", "max_tokens", "prompt"):
+    for k in ("endpoint", "model", "effort", "temperature", "top_p", "min_p", "max_tokens"):
         v = os.environ.get("GPUCC_LLM_" + k.upper())
         if v:
             c[k] = v
@@ -93,8 +93,6 @@ def update(gpucc, units, names):
     env = dict(os.environ, GPUCC=gpucc)
     for k, dflt in (("effort", "low"), ("temperature", "1.0"), ("top_p", "1.0"), ("min_p", "0.005"), ("max_tokens", "48000")):
         env["GPUCC_LLM_" + k.upper()] = c.get(k, dflt)
-    if c.get("prompt"):
-        env["GPUCC_LLMRW_PROMPT"] = c["prompt"]
     tool = [sys.executable, os.path.join(LLMRW, "llmrw.py")]
 
     def run(cmd, *more):
