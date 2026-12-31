@@ -7,8 +7,7 @@ and nothing is marked in it:
     gpucc -fptr32 *.c -o prog             # all files of the program in one invocation
     gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
-**State: works, off by default** (`PTR32_DEFAULT` in `src/main.cu`; `GPUCC_PTR32=1` turns it on for a whole build, `-fno-ptr32` off). What is missing before
-it can be the default is an allocator that is good with threads; until then a program that calls `pthread_create` is left alone.
+**State: works, off by default** (`PTR32_DEFAULT` in `src/main.cu`; `GPUCC_PTR32=1` turns it on for a whole build, `-fno-ptr32` off).
 
 A program in which nothing is taken compiles and links exactly as without the option.
 
@@ -20,11 +19,14 @@ Host code reads the preprocessed text of all files (a C parser with types), deci
 **It must be safe.** Nothing needs to be known about where a pointer comes from: every pointer can be stored (next section). What must be
 certain is that nobody else sees the layout. A structure is refused when
 
-- a pointer to it is cast to or from another type, made from an integer, or passed to a function that is not in the program
+- a pointer to it is cast to or from another type, or passed to a function that is not in the program
   (except `malloc` and relatives, `free`, `memset` with 0, `memcpy` between two of its kind, `qsort`, `printf`), or in a variable argument list;
 - its bytes are looked at through a `void *` or `char *`, however many variables, parameters and members lie between;
 - it is in a union, packed, aligned by request, has a volatile or atomic member, or is defined inside another structure;
-- its size is compared or printed, its alignment is asked for, or `offsetof` is used on it (also written by hand);
+- its size is shown: printed, compared with a constant, used as a subscript, or passed out of the program. Sizes are followed through variables, members,
+  parameters and results; as an amount of memory they are harmless, the compiler computes them anew;
+- its address is computed with as an integer that becomes a pointer again (followed the same way), its alignment is asked for, or `offsetof` is used on it (also written by hand);
+- it is made from memory that is also used as another type;
 - two files define it differently, or declare a function or variable with it differently;
 - a structure it is part of is refused.
 
@@ -32,7 +34,7 @@ One member alone keeps 8 bytes when its address is taken, when a static initiali
 used as an array, or when it is given the address of a local variable directly.
 
 Nothing is taken at all when some text is not understood (inline assembly, `__thread`, `_Generic`, vector types, atomics), with
-`-fno-strict-aliasing`, with object files, archives or libraries other than `-lm`, when the program has its own `malloc`, or creates threads.
+`-fno-strict-aliasing`, with object files, archives or libraries other than `-lm`, or when the program has its own `malloc`.
 
 Values of type `void *` and `char *` are followed as groups: an assignment joins two of them. What went into a group, what comes out,
 and whether its bytes are used are properties of the group. Memory written as one structure and read as another is outside of C; the
@@ -63,11 +65,26 @@ program has linked data (a taken structure that leads to itself).
 - `GPUCC_PTR32_STATS=1` in the environment prints at exit how much of each area was used and how many pointers were numbered.
   `GPUCC_PTR32_LOW_MB=<n>` makes the low area n MB (0: none): tests the rest without using gigabytes.
 
+## The allocator
+
+glibc's `malloc` cannot be kept: its smallest block is 32 bytes, so a node of 12 bytes takes as much as one of 24, and the gain is gone in most programs. The library's own:
+blocks without headers, 16 bytes apart; per thread and size two lists of free blocks and a piece of memory to cut new ones from, exchanged with a shared store in batches;
+areas grown past 4 MB ask for huge pages, which removes most page walks. ns per malloc and free, glibc / this one, on 8 cores:
+
+| threads | each frees its own | handed to another thread to free |
+|---:|---|---|
+| 1 | 5.2 / 3.2 | 16 / 4.4 |
+| 2 | 6.3 / 5.3 | 131 / 7.4 |
+| 4 | 6.5 / 5.4 | 92 / 18 |
+| 8 | 9.6 / 7.4 | 110 / 33 |
+
+Memory of a size class stays with that size; large blocks are returned to the system from 1 MB on.
+
 ## Limits
 
 - One invocation must see the whole program. Make-style builds get nothing yet.
-- The allocator has one lock and no per-thread caches: pairs of malloc and free, ns per pair, glibc against this one: 5.0 and 6.7
-  with one thread, 5.3 and 18 with two, 5.7 and 53 with four, 7.7 and 121 with eight.
+- A loop that only follows pointers in data that lies wholly in the L1 cache pays for the decoding and gains nothing: walking a list of 200 nodes +12% cycles,
+  reversing it +4%, tree search and recursion 0. (The loop is not rotated, because the out-of-line decoding joins it in the middle.)
 - Arrays of pointers on the heap keep 8 bytes per element; only members shrink (`em3d` and `mst` would gain from it).
 
 ## Measurements
@@ -76,16 +93,17 @@ Unmodified Olden sources, one invocation, no language model, Ryzen 9 8945HX, 202
 
 | program | gpucc | gpucc -fptr32 | change | peak MB | taken |
 |---|---:|---:|---:|---|---|
-| health | 7.77 | 5.04 | -35% | 474 -> 246 | List, Patient |
-| bisort | 7.20 | 5.74 | -20% | 66 -> 34 | node |
-| voronoi | 4.41 | 3.68 | -17% | 818 -> 418 | VERTEX, EDGE_STACK |
-| perimeter | 1.84 | 1.61 | -13% | 343 -> 173 | quad_struct |
-| treeadd | 20.66 | 20.16 | -2% | 514 -> 258 | tree |
-| em3d | 5.85 | 5.84 | 0 | 96 -> 101 | node_t, graph_t |
-| mst | 3.78 | 3.89 | +3% | 400 -> 278 | hash, hash_entry, vert_st |
-| tsp | 4.18 | 4.38 | +5% | 130 -> 98 | tree |
+| health | 7.59 | 4.36 | -43% | 474 -> 249 | List, Patient |
+| voronoi | 4.73 | 3.59 | -24% | 818 -> 423 | VERTEX, EDGE_STACK |
+| bisort | 8.49 | 6.52 | -23% | 66 -> 36 | node |
+| perimeter | 1.88 | 1.59 | -15% | 343 -> 174 | quad_struct |
+| tsp | 4.59 | 3.97 | -14% | 130 -> 101 | tree |
+| mst | 4.08 | 3.66 | -10% | 400 -> 278 | hash, hash_entry, vert_st |
+| treeadd | 20.43 | 20.01 | -2% | 514 -> 260 | tree |
+| em3d | 5.88 | 5.83 | -1% | 96 -> 102 | node_t, graph_t |
 
-Differences under about 5% are within the variation of these runs. In `bh` nothing is taken (its nodes are cast between types); `power` has too little data to matter.
+In `bh` nothing is taken (its nodes are cast between types); `power` (3.94 and 3.93) has too little data to matter. With small inputs nothing changes (runs of a few milliseconds), except
+`health` with 10 MB of data: 4.75 and 2.84.
 
 ### With the attribute put in by hand
 
@@ -220,4 +238,5 @@ and for null.
 
 `tests/hip/ptr32_select.sh` (programs that must be taken, look-alikes that must not, each against gcc's output, with data low and all in the window),
 `tests/hip/ptr32.c` and `ptr32.sh` (every form of use through the attribute, the limits of each range, linking), `tests/hip/fuzz_ptr32.py` (random
-structures). All are part of `tests/hip/regress.sh`.
+structures), `tests/hip/fuzz_ptr32_select.py` (random whole programs, some of which look at a layout in a roundabout way), `tests/hip/ptr32_malloc.c`
+(the allocator with threads and `fork`). All are part of `tests/hip/regress.sh`.

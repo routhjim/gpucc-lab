@@ -15,7 +15,7 @@ $CC -shared "$B/gpucc_offload.o" -o "$B/libgpucc_offload.so" -ldl -lpthread
 rm -f "$B/libgpucc_offload.a"; ar rcs "$B/libgpucc_offload.a" "$B/gpucc_offload.o"
 # The allocator and message library for 32-bit pointers (docs/ptr32.md), one per form.
 for f in 34 10 4; do
-  $CC -O2 -Wall -fPIC -fno-builtin -mgeneral-regs-only -DP32_FORM=$f -c runtime/gpucc_ptr32.c -o "$B/gpucc_ptr32_${f}g.o"
+  $CC -O2 -Wall -fPIC -fno-builtin -mgeneral-regs-only -ftls-model=initial-exec -DP32_FORM=$f -c runtime/gpucc_ptr32.c -o "$B/gpucc_ptr32_${f}g.o"
   rm -f "$B/libgpucc_ptr32_${f}g.a"; ar rcs "$B/libgpucc_ptr32_${f}g.a" "$B/gpucc_ptr32_${f}g.o"
 done
 echo "built $B/libgpucc_offload.so $B/libgpucc_offload.a $B/libgpucc_ptr32_{34g,10g,4g}.a"

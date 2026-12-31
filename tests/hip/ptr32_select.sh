@@ -76,13 +76,25 @@ case_ "bytes read two calls away" "$N" "$H int h(const void *p) { return ((const
 case_ "written to a file" "$N" "$H$M { FILE *f = tmpfile(); l->next = l->other = 0; fwrite(l, sizeof *l, 1, f); printf(\"%ld\\n\", ftell(f)); } return 0; }"
 case_ "read from a file into raw memory" "$N" "$H$M { FILE *f = tmpfile(); char z[64] = {0}; void *b = malloc(64); struct node *q; z[16] = 7; fwrite(z, 1, 64, f); rewind(f); fread(b, 1, 64, f); q = b; printf(\"%d %d\\n\", q->key, q->next == 0); } return 0; }"
 case_ "copied into a byte buffer" "$N" "$H$M { char b[64]; int k; memcpy(b, l, sizeof *l); memcpy(&k, b + 16, 4); printf(\"%d\\n\", k); } return 0; }"
+case_ "copied into a buffer behind a void * parameter" "$N" "$H int rd(const void *v) { long b[8]; memcpy(b, v, sizeof(struct node)); return ((int *)b)[4]; } $M printf(\"%d\\n\", rd(l)); return 0; }"
 case_ "copied behind void * parameters" "$N" "$H void cp(void *d, void *s, int n) { char *a = d, *b = s; while (n--) *a++ = *b++; } $M { long b[8]; cp(b, l, sizeof *l); printf(\"%d\\n\", ((int *)b)[4]); } return 0; }"
 case_ "offsetof" "$N" "$H$M printf(\"%d %ld\\n\", (int)offsetof(struct node, key), sum(l)); return 0; }"
 case_ "offset by hand" "$N" "$H$M printf(\"%d %ld\\n\", (int)(long)&((struct node *)0)->key, sum(l)); return 0; }"
 case_ "filled with bytes" "$N" "$H$M memset(l, 255, sizeof *l); printf(\"%d\\n\", l->next == l->other); return 0; }"
 case_ "size printed" "$N" "$H$M printf(\"%d %ld\\n\", (int)sizeof(struct node), sum(l)); return 0; }"
+case_ "size printed by way of a variable" "$N" "$H$M { int z = sizeof(struct node), y; y = z * 2; printf(\"%d %ld\\n\", y, sum(l)); } return 0; }"
+case_ "size printed by another function" "$N" "$H void show(int a, unsigned long z) { long k = z; printf(\"%ld\\n\", k + a); } $M show(1, sizeof *l); printf(\"%ld\\n\", sum(l)); return 0; }"
+case_ "size kept in a member, printed later" "$N" "$H struct info { int n; long z; } in; $M { struct info *q = &in; q->z = sizeof(struct node); q->n = 1; printf(\"%ld\\n\", in.z); } return 0; }"
+case_ "size as a subscript" "$N" "$H int t[64]; $M { int z = sizeof(struct node); for (i = 0; i < 64; i++) t[i] = i * i; printf(\"%d %ld\\n\", t[z], sum(l)); } return 0; }"
+case_ "size returned, then compared" "$N" "$H int zs(void) { return sizeof(struct node); } $M if (zs() == 24) puts(\"24\"); printf(\"%ld\\n\", sum(l)); return 0; }"
+case_ "size through a pointer to an integer" "$N" "$H void put(int *p, int v) { *p = v; } $M { int z; put(&z, sizeof *l); printf(\"%d %ld\\n\", z, sum(l)); } return 0; }"
+case_ "size used for memory only" "$T" "$H static long used; void *more(size_t n, int k) { size_t t = n * k; used += k; return calloc(1, t); } $M { struct node *a = more(sizeof *a, 5); int z = 5 * sizeof(struct node); memset(a, 0, z); a[4].next = l; printf(\"%ld %ld\\n\", used, sum(a + 4)); } return 0; }"
 case_ "size compared" "$N" "$H$M if (sizeof(struct node) > 20) puts(\"big\"); printf(\"%ld\\n\", sum(l)); return 0; }"
 case_ "pointer made from an integer" "$N" "$H$M { unsigned long a = (unsigned long)l; struct node *q = (struct node *)(a & ~7UL); printf(\"%ld\\n\", sum(q)); } return 0; }"
+case_ "address computed as an integer, read as int" "$N" "$H int rd(unsigned long a) { unsigned long b = a + 16; int *p = (int *)b; return *p; } $M printf(\"%d %ld\\n\", rd((unsigned long)l), sum(l)); return 0; }"
+case_ "address only hashed and printed as equal" "$T" "$H$M { unsigned long a = (unsigned long)l, b = (unsigned long)l->next; printf(\"%d %d %ld\\n\", a % 7 < 7, a != b, sum(l)); } return 0; }"
+case_ "memory filled as integers, used as a structure" "$N" "$H$M { void *b = calloc(1, 64); struct node *q; ((int *)b)[4] = 77; q = b; printf(\"%d %ld\\n\", q->key, sum(l)); } return 0; }"
+case_ "the same, filled in the allocation function" "$N" "$H void *mk(void) { int *b = calloc(1, 64); void *v; b[4] = 77; v = b; return v; } $M { struct node *q = mk(); printf(\"%d %ld\\n\", q->key, sum(l)); } return 0; }"
 case_ "in a union" "$N" "$H union u { struct node n; long w[3]; }; $M { union u x; x.n = *l; x.w[2] = 5; printf(\"%d\\n\", x.n.key); } return 0; }"
 case_ "cast to another structure" "$N" "$H struct look { long a, b; int k; }; $M printf(\"%d\\n\", ((struct look *)l)->k); return 0; }"
 case_ "another structure through a void *" "$N" "$H struct look { long a, b; int k; }; int k(void *p) { struct look *q = p; return q->k; } $M printf(\"%d\\n\", k(l)); return 0; }"
@@ -96,8 +108,12 @@ case_ "the same memory under another name in another file" "$N" "$H int far(stru
 case_ "function pointer cast" "$N" "$H int cmp(struct node *a, struct node *b) { return a->key - b->key; } $M { int (*f)(const void *, const void *) = (int (*)(const void *, const void *))cmp; printf(\"%d\\n\", f(l, l->next)); } return 0; }"
 case_ "goes to code that is not here" "$N" "$H extern int puts(const char *); $M { setvbuf(stdout, 0, 2, 0); struct node *q = l; fputs((char *)\"x\", stdout); fwrite(&q->key, 4, 0, stdout); qsort(l, 1, sizeof *l, (int (*)(const void *, const void *))strcmp); printf(\"%ld\\n\", sum(l)); } return 0; }"
 case_ "own malloc" "nothing taken: the program has its own" "$H static char a[100000]; static int u; void *malloc(size_t n) { void *p = a + u; u += (n + 15) / 16 * 16; return p; } void free(void *p) {} $M printf(\"%ld\\n\", sum(l)); return 0; }"
-X=-lpthread; case_ "threads" "nothing taken: the program calls pthread_create" "$H#include <pthread.h>
-void *t(void *x) { return x; } $M { pthread_t h; pthread_create(&h, 0, t, 0); pthread_join(h, 0); printf(\"%ld\\n\", sum(l)); } return 0; }"
+X=-lpthread; case_ "threads that build, pass on and free lists" "$T" "$H#include <pthread.h>
+static struct node *box[4]; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; struct job { int n; struct node *got; long s; };
+void *work(void *x) { struct job *j = x; struct node *l = 0, *o; int i, r; for (r = 0; r < 40; r++) { for (i = 0; i < 500; i++) l = cons(i, l); pthread_mutex_lock(&mu); o = box[r & 3]; box[r & 3] = l; pthread_mutex_unlock(&mu); l = 0; while (o) { struct node *t = o->next; j->s += o->key; free(o); o = t; } } j->got = cons(j->n, 0); return 0; }
+$M { pthread_t t[4]; struct job jb[4]; long s = 0; memset(jb, 0, sizeof jb); for (i = 0; i < 4; i++) { jb[i].n = i; pthread_create(t + i, 0, work, jb + i); } for (i = 0; i < 4; i++) { pthread_join(t[i], 0); s += jb[i].s + jb[i].got->key; } for (i = 0; i < 4; i++) for (l = box[i]; l; l = l->next) s += l->key; printf(\"%ld\\n\", s); } return 0; }"
+case_ "a thread's argument is another structure" "$N" "$H#include <pthread.h>
+struct twin { long a, b; int k; }; void *t(void *x) { struct twin *w = x; w->k++; return 0; } $M { pthread_t h; pthread_create(&h, 0, t, l); pthread_join(h, 0); printf(\"%d\\n\", l->key); } return 0; }"
 X="-fno-strict-aliasing"; case_ "-fno-strict-aliasing" "nothing taken: the inputs are not" "$H$M printf(\"%ld\\n\", sum(l)); return 0; }"; X=
 case_ "nothing linked" "no linked data" "#include <stdio.h>
 #include <stdlib.h>

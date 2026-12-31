@@ -110,7 +110,7 @@ struct CliOpts {
     bool vectorize_report = false;                                                               // -fvectorize-report
     bool ptr32_check = true;       // -fno-ptr32-check: no range test when a 32-bit pointer is stored (docs/ptr32.md)
     // Small pointers chosen by the compiler when the inputs are the whole program: -fptr32 / GPUCC_PTR32=1 turn it on,
-    // -fno-ptr32 / GPUCC_PTR32=0 off. PTR32_DEFAULT: off until its allocator is good with threads (docs/ptr32.md).
+    // -fno-ptr32 / GPUCC_PTR32=0 off. PTR32_DEFAULT: docs/ptr32.md.
     static constexpr bool PTR32_DEFAULT = false;
     bool ptr32_auto = getenv("GPUCC_PTR32") ? getenv("GPUCC_PTR32")[0] == '1' : PTR32_DEFAULT;
     bool ptr32_report = false;

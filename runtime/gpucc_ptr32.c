@@ -3,10 +3,16 @@
 //     12-byte node takes 16 bytes and not 32;
 //   - the message for a pointer that did not fit (the compiler emits `ud2`, "P32" and a register number).
 //
-// Memory below a limit is reserved once and cut into spans of 64 KB. A span holds blocks of one size class,
-// or belongs to a large block; info[] says which. Requests above 16 KB take whole spans; when no area has
-// room for them they are placed elsewhere. One lock for everything: programs that allocate from many threads
-// at once will wait for each other.
+// Layout. An area is an address range reserved once and used from its start; info[] has a word per page of 4 KB. Memory is
+// handed out in runs of pages: to a size class (blocks up to 32 KB, no header in front of a block), or as one large
+// block. Free runs are kept by address, neighbours merged, and reused first.
+//
+// Threads. Each thread has, per class, two lists of free blocks (cur, full) and a piece of a run to cut new blocks from,
+// so that nearly every malloc and free touches no lock. Lists move to and from a shared store in whole batches,
+// under a lock per class. A thread that ends gives its lists back.
+//
+// Areas beyond their first 4 MB ask for huge pages (MADV_HUGEPAGE; the system decides): small nodes in one place are of
+// little use when every step needs a page walk.
 //
 // Compiled once per form of the stored pointer (GpuccP32Form in src/common.cuh), P32_FORM = 34, 10 or 4.
 // 4: the area ends at 4 GB. 34 and 10: it ends at 2 GB, and a second one, used once the first is full, is the
@@ -64,11 +70,11 @@
 #define FAR_LO 0x10000000000ull                 // the third area: every pointer into it is numbered
 #define FAR_HI 0x20000000000ull
 #endif
-#define SPAN  65536ull
-#define SMALL 16384u
-#define NCLS  52
-#define LARGE 0x80000000u
 #define PAGE  4096ull
+#define SMALL 32768u
+#define NCLS  56
+#define LARGE 0x80000000u
+#define HUGE  (2ull << 20)
 
 // Files compiled for marked pointers refer to this name (include/gpucc_ptr32.h).
 const char NAME[] = "libgpucc_ptr32";
@@ -78,35 +84,47 @@ __thread char gpucc_ptr32_and_fno_ptr32_files_mixed;
 
 static struct area {
     char *lo, *top, *committed, *end;
-    size_t used, peak;                 // spans in use
-    uint32_t *info;                    // per span: class + 1, or LARGE | number of spans (first span only)
+    size_t used, peak;                 // pages in use
+    uint32_t *info;                    // per page: class + 1, or LARGE | number of pages (first page only)
 } areas[NAREA];
-static void *freel[NCLS];
-static char *bump[NCLS], *blim[NCLS];
-struct run { struct run *next; size_t n; };   // free spans, by address, neighbours merged
+struct run { struct run *next; size_t n; };   // free pages, by address, neighbours merged
 static struct run *runs;
-static size_t high_used, high_peak;     // bytes in blocks outside the areas
-static int lk;
+static size_t high_used, high_peak;    // bytes in blocks outside the areas
+static int lk;                         // areas, runs, high blocks
 
-static void lock(void) { while (__atomic_exchange_n(&lk, 1, __ATOMIC_ACQUIRE)) sched_yield(); }
-static void unlock(void) { __atomic_store_n(&lk, 0, __ATOMIC_RELEASE); }
+struct batch { void *next; struct batch *more; };      // the first block of a list, while the list is in the shared store
+static struct central { int lk; struct batch *store; char *at, *lim; } central[NCLS];
+static __thread struct cache {
+    void *cur[NCLS], *full[NCLS];
+    char *at[NCLS], *lim[NCLS];
+    int room[NCLS];                    // how many more blocks cur takes (at most; a list from the store may be shorter)
+    int known;                         // its end is watched
+} tc;
+static pthread_key_t tc_key;
+static int tc_key_ok;
+
+static void take(int *l) { while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) sched_yield(); }
+static void drop(int *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+static void lock(void) { take(&lk); }
+static void unlock(void) { drop(&lk); }
 
 static void say(const char *m) { ssize_t r = write(2, m, strlen(m)); (void)r; }
 static void die(const char *m) { say(m); abort(); }
 
 static struct area *area_of(const void *q) {
     const char *p = q;
-    for (int i = 0; i < NAREA; i++) if (p >= areas[i].lo && p < areas[i].top) return &areas[i];
+    if (__builtin_expect(p < areas[0].top && p >= areas[0].lo, 1)) return &areas[0];
+    for (int i = 1; i < NAREA; i++) if (p >= areas[i].lo && p < areas[i].top) return &areas[i];
     return 0;
 }
-static uint32_t *info_of(const struct area *a, const char *p) { return &a->info[(p - a->lo) / SPAN]; }
+static uint32_t *info_of(const struct area *a, const char *p) { return &a->info[(p - a->lo) / PAGE]; }
 
 static int reserve(struct area *a, uint64_t from, uint64_t to) {
     void *want = (void *)(uintptr_t)from;
     char *p = mmap(want, to - from, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED) return 0;
     if (p != want) { munmap(p, to - from); return 0; }       // a kernel that does not know the flag
-    a->info = mmap(0, (to - from) / SPAN * sizeof *a->info, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    a->info = mmap(0, (to - from) / PAGE * sizeof *a->info, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (a->info == MAP_FAILED) die("gpucc_ptr32: out of memory\n");
     a->lo = a->top = a->committed = p; a->end = p + (to - from);
     return 1;
@@ -145,10 +163,10 @@ static uint32_t *hash_new(uint64_t n) {
     return h;
 }
 __attribute__((used)) uint64_t gpucc_p32_number(uint64_t p) {      // called by gpucc_p32_enc, which saves the registers
-    while (__atomic_exchange_n(&tab_lk, 1, __ATOMIC_ACQUIRE)) sched_yield();
+    take(&tab_lk);
     uint64_t i = hash_at(p);
     for (; hash_tab[i]; i = (i + 1) & (hash_size - 1))
-        if (TABLE[hash_tab[i] - TAB] == p) { uint32_t c = hash_tab[i]; __atomic_store_n(&tab_lk, 0, __ATOMIC_RELEASE); return c; }
+        if (TABLE[hash_tab[i] - TAB] == p) { uint32_t c = hash_tab[i]; drop(&tab_lk); return c; }
     if (tab_n >= TAB_N) die("gpucc_ptr32: more than 67 million different pointers that do not fit in 32 bits (docs/ptr32.md). Way out: -fno-ptr32\n");
     const uint32_t c = (uint32_t)TAB + tab_n;
     TABLE[tab_n++] = p;
@@ -163,7 +181,7 @@ __attribute__((used)) uint64_t gpucc_p32_number(uint64_t p) {      // called by 
         }
         munmap(old, n * sizeof *old);
     }
-    __atomic_store_n(&tab_lk, 0, __ATOMIC_RELEASE);
+    drop(&tab_lk);
     return c;
 }
 // In: RAX. Out: RDX. Everything else is as before, whatever the stack's alignment (this file is compiled without vector registers).
@@ -185,50 +203,61 @@ static void table_init(void) {
 
 static void count(struct area *a, size_t n) { a->used += n; if (a->used > a->peak) a->peak = a->used; }
 
-// n spans; *fresh: they were never used, so they read as zero.
-static char *spans_get(size_t n, int *fresh) {
+static int commit(struct area *a, char *t) {        // memory up to t can be used
+    if (t <= a->committed) return 1;
+    const size_t have = (size_t)(a->committed - a->lo);
+    size_t g = have / 8;
+    if (g < (1u << 20)) g = 1u << 20;
+    if (have >= 2 * HUGE && g < HUGE) g = HUGE;
+    uintptr_t c = ((uintptr_t)t + g + HUGE - 1) & ~(uintptr_t)(HUGE - 1);
+    if (have < HUGE) c = ((uintptr_t)t + g) & ~(uintptr_t)(PAGE - 1);
+    if (c > (uintptr_t)a->end) c = (uintptr_t)a->end;
+    if (mprotect(a->committed, c - (uintptr_t)a->committed, PROT_READ | PROT_WRITE)) return 0;
+    uintptr_t h = (uintptr_t)a->lo + 2 * HUGE;
+    if (h < (uintptr_t)a->committed) h = (uintptr_t)a->committed;
+    if (h < c) madvise((void *)h, c - h, MADV_HUGEPAGE);
+    a->committed = (char *)c;
+    return 1;
+}
+
+// n pages; *fresh: they were never used, so they read as zero. Under the lock.
+static char *pages_get(size_t n, int *fresh) {
     *fresh = 0;
     for (struct run **r = &runs; *r; r = &(*r)->next) {
         struct run *x = *r;
         if (x->n < n) continue;
         if (x->n == n) *r = x->next;
         else {
-            struct run *y = (struct run *)((char *)x + n * SPAN);
+            struct run *y = (struct run *)((char *)x + n * PAGE);
             y->n = x->n - n; y->next = x->next; *r = y;
         }
         count(area_of(x), n);
         return (char *)x;
     }
     for (struct area *a = areas; a < areas + NAREA; a++) {
-        if ((size_t)(a->end - a->top) / SPAN < n) continue;
-        char *p = a->top, *t = p + n * SPAN;
-        if (t > a->committed) {
-            size_t g = (size_t)(a->committed - a->lo) / 8 / SPAN * SPAN;
-            if (g < 16 * SPAN) g = 16 * SPAN;
-            char *c = (size_t)(a->end - t) < g ? a->end : t + g;
-            if (mprotect(a->committed, (size_t)(c - a->committed), PROT_READ | PROT_WRITE)) continue;
-            a->committed = c;
-        }
-        a->top = t; *fresh = 1; count(a, n);
+        if ((size_t)(a->end - a->top) / PAGE < n) continue;
+        char *p = a->top;
+        if (!commit(a, p + n * PAGE)) continue;
+        a->top = p + n * PAGE; *fresh = 1; count(a, n);
         return p;
     }
     return 0;
 }
 
-static void spans_put(char *p, size_t n) {
+static void pages_put(char *p, size_t n) {
     area_of(p)->used -= n;
-    if (n >= 16) madvise(p, n * SPAN, MADV_DONTNEED);
+    if (n >= 256) madvise(p, n * PAGE, MADV_DONTNEED);
     struct run *x = (struct run *)p, *prev = 0, *next = runs;
     while (next && next < x) { prev = next; next = next->next; }
     x->n = n; x->next = next;
-    if (next && p + n * SPAN == (char *)next) { x->n += next->n; x->next = next->next; }
-    if (prev && (char *)prev + prev->n * SPAN == p) { prev->n += x->n; prev->next = x->next; }
+    if (next && p + n * PAGE == (char *)next) { x->n += next->n; x->next = next->next; }
+    if (prev && (char *)prev + prev->n * PAGE == p) { prev->n += x->n; prev->next = x->next; }
     else if (prev) prev->next = x;
     else runs = x;
 }
 
-// Classes: every 16 bytes up to 512, then four per power of two up to 16 KB.
-static int cls(size_t n) {
+// Classes: every 16 bytes up to 512, then four per power of two up to 32 KB.
+static inline int cls(size_t n) {
     if (n <= 512) return (int)((n + 15) / 16) - 1;
     int b = 63 - __builtin_clzl(n - 1);
     return 32 + (b - 9) * 4 + (int)(((n - 1) >> (b - 2)) & 3);
@@ -237,6 +266,7 @@ static size_t csize(int c) {
     if (c < 32) return (size_t)(c + 1) * 16;
     return (size_t)(5 + (c - 32) % 4) << ((c - 32) / 4 + 7);
 }
+static unsigned batch_of(size_t s) { return s <= 64 ? 128 : s >= 4096 ? 2 : (unsigned)(8192 / s); }
 
 // Blocks outside the areas: a page in front of the block holds the mapping's address and length.
 struct high { char *map; size_t len, usable; struct high *next, **prev; };
@@ -259,63 +289,128 @@ static void *high_get(size_t align, size_t n) {
     return p;
 }
 
-static void *get(size_t n, int *fresh) {
-    char *p;
-    *fresh = 0;
-    if (!n) n = 1;
-    lock();
-    if (!areas[0].lo) init();
-    if (n <= SMALL) {
-        int c = cls(n);
-        if (freel[c]) { p = freel[c]; freel[c] = *(void **)p; }
-        else {
-            size_t s = csize(c);
-            if ((size_t)(blim[c] - bump[c]) < s) {
-                int f;
-                char *q = spans_get(1, &f);
-                if (!q) { unlock(); errno = ENOMEM; return 0; }
-                *info_of(area_of(q), q) = (uint32_t)c + 1;
-                bump[c] = q; blim[c] = q + SPAN;
-            }
-            p = bump[c]; bump[c] += s;
+static void give(int c, void *list) {               // a list to the shared store
+    struct central *k = &central[c]; struct batch *b = list;
+    take(&k->lk);
+    b->more = k->store; __atomic_store_n(&k->store, b, __ATOMIC_RELAXED);
+    drop(&k->lk);
+}
+static void tc_end(void *x) {                        // a thread ends
+    (void)x;
+    tc.known = 0;
+    for (int c = 0; c < NCLS; c++) {
+        if (tc.cur[c]) give(c, tc.cur[c]);
+        if (tc.full[c]) give(c, tc.full[c]);
+        tc.cur[c] = tc.full[c] = 0; tc.room[c] = 0;
+        const size_t s = csize(c);
+        void *l = 0;
+        while ((size_t)(tc.lim[c] - tc.at[c]) >= s) { *(void **)tc.at[c] = l; l = tc.at[c]; tc.at[c] += s; }
+        if (l) give(c, l);
+        tc.at[c] = tc.lim[c] = 0;
+    }
+}
+
+// No block in cur: the other list, a batch from the store, the thread's piece of a run, or a new piece.
+static __attribute__((noinline)) void *small_slow(int c) {
+    if (!tc.known && tc_key_ok) { tc.known = 1; pthread_setspecific(tc_key, &tc); }
+    struct central *k = &central[c];
+    const size_t s = csize(c);
+    void *p = tc.full[c];
+    tc.room[c] = (int)batch_of(s);
+    if (p) tc.full[c] = 0;
+    else if (__atomic_load_n(&k->store, __ATOMIC_RELAXED)) {
+        take(&k->lk);
+        struct batch *b = k->store;
+        if (b) __atomic_store_n(&k->store, b->more, __ATOMIC_RELAXED);
+        drop(&k->lk);
+        p = b;
+    }
+    if (p) { tc.cur[c] = *(void **)p; tc.room[c] = 1; return p; }
+    if ((size_t)(tc.lim[c] - tc.at[c]) < s) {
+        size_t piece = s * batch_of(s);
+        take(&k->lk);
+        if ((size_t)(k->lim - k->at) < s) {
+            size_t n = (s * 8 > 65536 ? s * 8 : 65536) / PAGE; int f;
+            lock();
+            if (!areas[0].lo) init();
+            char *q = pages_get(n, &f);
+            if (q) { uint32_t *i = info_of(area_of(q), q); for (size_t j = 0; j < n; j++) i[j] = (uint32_t)c + 1; }
+            unlock();
+            if (!q) { drop(&k->lk); errno = ENOMEM; return 0; }
+            k->at = q; k->lim = q + n * PAGE;
+        }
+        size_t left = (size_t)(k->lim - k->at) / s * s;
+        if (piece > left) piece = left;
+        tc.at[c] = k->at; tc.lim[c] = k->at + piece; k->at += piece;
+        drop(&k->lk);
+    }
+    p = tc.at[c]; tc.at[c] += s;
+    return p;
+}
+
+static void *large(size_t n, size_t align, int *fresh) {   // align: pages
+    char *p = 0;
+    if (n < SIZE_MAX / 2) {
+        const size_t k = (n + PAGE - 1) / PAGE;
+        lock();
+        if (!areas[0].lo) init();
+        p = pages_get(k + align - 1, fresh);
+        if (p) {
+            const size_t head = align > 1 ? (size_t)(-((uintptr_t)p / PAGE) & (align - 1)) : 0, tail = align - 1 - head;
+            if (head) pages_put(p, head);
+            p += head * PAGE;
+            if (tail) pages_put(p + k * PAGE, tail);
+            *info_of(area_of(p), p) = LARGE | (uint32_t)k;
         }
         unlock();
-        return p;
     }
-    p = 0;
-    if (n < SIZE_MAX / 2) {
-        size_t k = (n + SPAN - 1) / SPAN;
-        p = spans_get(k, fresh);
-        if (p) *info_of(area_of(p), p) = LARGE | (uint32_t)k;
-    }
-    unlock();
-    if (!p) { p = high_get(PAGE, n); *fresh = 1; }
+    if (!p) { p = high_get(align * PAGE, n); *fresh = 1; }
     if (!p) errno = ENOMEM;
     return p;
 }
 
-void *malloc(size_t n) { int f; return get(n, &f); }
+void *malloc(size_t n) {
+    if (n <= SMALL) {
+        const int c = n ? cls(n) : 0;
+        void *p = tc.cur[c];
+        if (p) { tc.cur[c] = *(void **)p; tc.room[c]++; return p; }
+        return small_slow(c);
+    }
+    int f;
+    return large(n, 1, &f);
+}
+
+static __attribute__((noinline)) void small_full(int c) {   // cur takes no more: it becomes the full one, which goes to the store
+    if (!tc.known && tc_key_ok) { tc.known = 1; pthread_setspecific(tc_key, &tc); }
+    if (tc.full[c]) give(c, tc.full[c]);
+    tc.full[c] = tc.cur[c]; tc.cur[c] = 0; tc.room[c] = (int)batch_of(csize(c)) - 1;
+}
 
 void free(void *q) {
     char *p = q;
     if (!p) return;
-    int e = errno;
     struct area *a = area_of(p);
     if (!a) {
+        const int e = errno;
         if ((uintptr_t)p < 0x100000000ull) die("gpucc_ptr32: free() of an address that malloc() did not return\n");
         struct high *h = high_of(p);
         lock();
         *h->prev = h->next; if (h->next) h->next->prev = h->prev;
         high_used -= h->usable;
         unlock();
-        munmap(h->map, h->len); errno = e; return;
+        munmap(h->map, h->len); errno = e;
+        return;
     }
-    lock();
-    uint32_t i = *info_of(a, p);
-    if (i & LARGE) spans_put(p, i & ~LARGE);
-    else { *(void **)p = freel[i - 1]; freel[i - 1] = p; }
-    unlock();
-    errno = e;
+    const uint32_t i = *info_of(a, p);
+    if (i & LARGE) {
+        const int e = errno;
+        lock(); pages_put(p, i & ~LARGE); unlock();
+        errno = e;
+        return;
+    }
+    const int c = (int)i - 1;
+    if (__builtin_expect(--tc.room[c] < 0, 0)) small_full(c);
+    *(void **)p = tc.cur[c]; tc.cur[c] = p;
 }
 
 size_t malloc_usable_size(void *q) {
@@ -324,22 +419,37 @@ size_t malloc_usable_size(void *q) {
     const struct area *a = area_of(p);
     if (!a) return high_of(p)->usable;
     uint32_t i = *info_of(a, p);
-    return (i & LARGE) ? (size_t)(i & ~LARGE) * SPAN : csize((int)i - 1);
+    return (i & LARGE) ? (size_t)(i & ~LARGE) * PAGE : csize((int)i - 1);
 }
 
 void *calloc(size_t a, size_t b) {
-    size_t n; int f;
+    size_t n; int f = 0;
     if (__builtin_mul_overflow(a, b, &n)) { errno = ENOMEM; return 0; }
-    void *p = get(n, &f);
+    void *p = n <= SMALL ? malloc(n) : large(n, 1, &f);
     if (p && !f) memset(p, 0, n);
     return p;
+}
+
+// A large block at the end of its area grows where it is.
+static int grow(char *p, size_t n) {
+    struct area *a = area_of(p);
+    if (!a || n <= SMALL || n >= SIZE_MAX / 2) return 0;
+    const size_t k = (n + PAGE - 1) / PAGE; int ok = 0;
+    lock();
+    uint32_t *i = info_of(a, p);
+    const size_t have = *i & ~LARGE;
+    if ((*i & LARGE) && p + have * PAGE == a->top && (size_t)(a->end - p) / PAGE >= k && commit(a, p + k * PAGE)) {
+        a->top = p + k * PAGE; count(a, k - have); *i = LARGE | (uint32_t)k; ok = 1;
+    }
+    unlock();
+    return ok;
 }
 
 void *realloc(void *p, size_t n) {
     if (!p) return malloc(n);
     if (!n) { free(p); return 0; }
     size_t have = malloc_usable_size(p);
-    if (n <= have && n >= have / 2) return p;
+    if ((n <= have && n >= have / 2) || (n > have && grow(p, n))) return p;
     void *q = malloc(n);
     if (!q) return 0;
     memcpy(q, p, n < have ? n : have);
@@ -348,11 +458,12 @@ void *realloc(void *p, size_t n) {
 }
 
 static void *aligned(size_t a, size_t n) {
+    int f;
     if (a <= 16) return malloc(n);
-    if (a > SPAN) { void *p = high_get(a, n); if (!p) errno = ENOMEM; return p; }
+    if (a > PAGE) return large(n ? n : 1, a / PAGE, &f);
     if (n < a) n = a;
-    if (n > SMALL) return malloc(n);            // whole spans
-    size_t s = 32;                              // a power of two is a class, aligned to itself
+    if (n > SMALL) return large(n, 1, &f);
+    size_t s = 32;                              // a power of two is a class, aligned to itself up to a page
     while (s < n) s *= 2;
     return malloc(s);
 }
@@ -439,14 +550,14 @@ static void mb(const char *what, uint64_t bytes) {
     say(what); say(d + n); say(" MB");
 }
 static void stats(void) {
-    mb("gpucc_ptr32: peak in the low area ", areas[0].peak * SPAN);
+    mb("gpucc_ptr32: peak in the low area ", areas[0].peak * PAGE);
     mb(" of ", (uint64_t)(areas[0].end - areas[0].lo));
 #if NAREA > 1
-    mb(", in the overflow area ", areas[1].peak * SPAN);
+    mb(", in the overflow area ", areas[1].peak * PAGE);
     mb(" of ", (uint64_t)(areas[1].end - areas[1].lo));
 #endif
 #if NAREA > 1
-    mb(", past it ", areas[2].peak * SPAN);
+    mb(", past it ", areas[2].peak * PAGE);
 #endif
     mb(", elsewhere ", high_peak);
 #if NAREA > 1
@@ -454,17 +565,19 @@ static void stats(void) {
 #endif
     say("\n");
 }
-static void both_lock(void) {
+static void both_lock(void) {                        // fork: in the order in which they nest
+    for (int c = 0; c < NCLS; c++) take(&central[c].lk);
     lock();
 #if NAREA > 1
-    while (__atomic_exchange_n(&tab_lk, 1, __ATOMIC_ACQUIRE)) sched_yield();
+    take(&tab_lk);
 #endif
 }
 static void both_unlock(void) {
 #if NAREA > 1
-    __atomic_store_n(&tab_lk, 0, __ATOMIC_RELEASE);
+    drop(&tab_lk);
 #endif
     unlock();
+    for (int c = 0; c < NCLS; c++) drop(&central[c].lk);
 }
 __attribute__((constructor(101))) static void start(void) {
     lock(); if (!areas[0].lo) init(); unlock();          // before any code of the program can store a pointer
@@ -473,6 +586,7 @@ __attribute__((constructor(101))) static void start(void) {
     sa.sa_sigaction = on_ill;
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGILL, &sa, &old_ill);
+    tc_key_ok = pthread_key_create(&tc_key, tc_end) == 0;
     pthread_atfork(both_lock, both_unlock, both_unlock);
     const char *e = getenv("GPUCC_PTR32_STATS");
     if (e && *e && *e != '0') atexit(stats);
