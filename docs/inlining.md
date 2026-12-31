@@ -20,12 +20,14 @@ Never inlined, because the inliner would get them wrong (each has a case in `tes
 | `static` local other than a `static const` object without pointer declarator | every inlined copy would get its own state |
 | `goto` | not tested inside inlined bodies |
 | `__func__`, `__FUNCTION__`, `__PRETTY_FUNCTION__` | would name the caller |
-| `va_start` and friends, `alloca`, `__builtin_return_address`, `__builtin_frame_address` | refer to the frame of the function itself |
+| `va_start` and friends, `alloca`, `__builtin_return_address`, `__builtin_frame_address`, `setjmp`, `vfork`, `getcontext` | refer to the frame of the function itself |
+| a `static const` object whose address is seen (`&t`, `return t;`) | every copy would have its own address |
 | inline asm | handled by the older classes 1 and 4 |
 | the address of itself, or a recursive body too large for one level of copies | see "Recursive functions" |
 
 A `static const` table is allowed; each inlined copy then has its own read-only copy of it.
-`__attribute__((noinline))` and `always_inline` are not seen by the front end and have no effect.
+`noinline`, `noclone`, `noipa` and `cold` keep a function out of line, on whichever of its declarations they stand; `always_inline` on the
+definition lifts the size limit. (The condition of `__builtin_choose_expr` does not see values that inlining makes known.)
 
 ## The call site
 
