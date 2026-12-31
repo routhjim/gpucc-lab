@@ -1,0 +1,18 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite lu.c kernel_lu key=3a97b565f845e583e0d1 kinds=reorder-elimination,interchange fp-reassoc=no attempts=1 guards=0 lines=14 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+| static
+| void kernel_lu(int n,
+| 	       DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+| {
+|   int i, j, k;
+| 
+|   for (i = 0; i < _PB_N; i++) {
+|     for (k = 0; k < i; k++) {
+|        A[i][k] /= A[k][k];
+|        for (j = k + 1; j < _PB_N; j++)
+|           A[i][j] -= A[i][k] * A[k][j];
+|     }
+|   }
+| }

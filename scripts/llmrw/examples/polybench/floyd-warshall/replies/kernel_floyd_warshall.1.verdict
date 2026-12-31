@@ -1,0 +1,7 @@
+rejected by check: fuzz-spec
+the ORIGINAL function is undefined on the fuzz arguments (runtime error: signed integer overflow: -1476554892 + -738278486 cannot be represented in type 'int'): choose sizes and value ranges the original defines; an array may be given as arr(type, count, lo, hi)
+before: [1, 0, 0]
+after: [2, 2, 2]
+fp_reassoc: False
+inputs: ['mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', "large: dropped (original does not build (gpucc): gpucc rc=-6: terminate called after throwing an instance of 'rocr::AMD::hsa_exception'\n  what():  \ntimeout: the monitored command dumped core\n)"]
+fuzz: not run

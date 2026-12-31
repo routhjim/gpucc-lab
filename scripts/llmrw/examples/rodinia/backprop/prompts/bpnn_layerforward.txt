@@ -25,6 +25,9 @@ A rewrite that changes any result is thrown away. So:
    `A[i][j]`. Either the function itself rules that out, or you state the fact and give a guard:
    a C condition over the function's parameters, true only when the rewrite is safe. The tool then
    emits `if (guard) <your function> else <original function>`. A guard may be conservative.
+   In a guard you may write `DISJOINT(p, n, q, k)`: true when the `n` elements starting at `p` and
+   the `k` elements starting at `q` share no byte (for a 2-D array parameter `A`, an element is a
+   row, so `DISJOINT(x, n, A, m)` covers `m` rows of `A`).
    Overlap between the arrays an accepted loop **stores to** and the arrays it reads is tested by
    the vectoriser itself at run time (`covered: recogniser-guard`); everything else is yours.
    Other facts that need a guard or must be avoided: a trip count being at least 1 (when you move
@@ -132,7 +135,10 @@ only makes the code faster.
 
 `fuzz`: one binding per parameter, in parameter order, separated by `;`:
 `n = rnd(lo, hi)` for an integer, `a = frnd` for a floating-point scalar, `x = arr(<element type>,
-<number of elements>)` for a pointer or array parameter (the count may use earlier names). Choose
+<number of elements>)` for a pointer or array parameter (the count may use the integer names;
+`arr(type, count, lo, hi)` fills with integers from lo to hi instead of the default: small
+integers for signed 32/64-bit types, eighths between -8 and 8 for floating point, any bit pattern
+for unsigned and narrow types). Choose
 sizes so that the ORIGINAL function stays inside every array; include 0 and 1 in the ranges of
 trip counts when the original allows them. The dimension macros of the file are those of its
 smallest data set when the harness is built.

@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/heartwall",
+  "fn": "main",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "every loop in main walks arrays through members of the `public` / `private` structs and calls the kernel; the arithmetic is in kernel.c (included), whose loops use struct members and computed 1-based indices"
+ }
+]

@@ -1,0 +1,58 @@
+[
+ {
+  "unit": "polybench/symm",
+  "fn": "kernel_symm",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "interchange",
+   "scalar-expansion"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    3,
+    3,
+    3
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_symm__llmrw_fast",
+     "key": "+5",
+     "header": "(j = 0; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "kernel_symm__llmrw_fast",
+     "key": "+8",
+     "header": "(j = 0; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 4 array reference(s), 0 reduction(s), 7 overlap test(s)"
+    },
+    {
+     "fn": "kernel_symm__llmrw_fast",
+     "key": "+13",
+     "header": "(j = 0; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 3 array reference(s), 0 reduction(s), 3 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

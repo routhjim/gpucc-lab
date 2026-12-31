@@ -1,0 +1,438 @@
+[
+ {
+  "name": "atax-no-guard",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/atax/atax.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_atax"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=7",
+     "-DN=9"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DM=1",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "mvt-no-guard",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/mvt/mvt.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_mvt"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "mvt-fact-uncovered",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/kernels/mvt/mvt.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_mvt"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "floyd-hoist",
+  "root": "PolyBenchC-4.2.1",
+  "src": "medley/floyd-warshall/floyd-warshall.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_floyd_warshall"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "cholesky-index-slip",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/cholesky/cholesky.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_cholesky"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "gemver-two-sums",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/blas/gemver/gemver.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_gemver"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ },
+ {
+  "name": "hotspot-no-peel",
+  "root": "gpu-rodinia/openmp",
+  "src": "hotspot3D/3D.c",
+  "others": [],
+  "stubs": [
+   "rodinia_stub/omp_stub.c"
+  ],
+  "flags": [
+   "-I",
+   "@suites/rodinia_stub"
+  ],
+  "std": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
+  "focus": [
+   "computeTempCPU",
+   "computeTempOMP"
+  ],
+  "rundir": "openmp/hotspot3D",
+  "links": {
+   "data": "@rodinia-data"
+  },
+  "copy": [],
+  "args": [
+   "512",
+   "8",
+   "100",
+   "../../data/hotspot3D/power_512x8",
+   "../../data/hotspot3D/temp_512x8",
+   "output.out"
+  ],
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "inputs": [
+   {
+    "name": "own",
+    "sanitize": true
+   }
+  ]
+ },
+ {
+  "name": "trisolv-sum-then-subtract",
+  "root": "PolyBenchC-4.2.1",
+  "src": "linear-algebra/solvers/trisolv/trisolv.c",
+  "others": [
+   "utilities/polybench.c"
+  ],
+  "flags": [
+   "-I",
+   "utilities"
+  ],
+  "licence": "PolyBench/C 4.2.1 licence (BSD-style, Ohio State University; see its LICENSE.txt)",
+  "focus": [
+   "kernel_trisolv"
+  ],
+  "inputs": [
+   {
+    "name": "mini",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DMINI_DATASET"
+    ],
+    "fuzz": true
+   },
+   {
+    "name": "small",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DSMALL_DATASET"
+    ]
+   },
+   {
+    "name": "odd",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=7"
+    ]
+   },
+   {
+    "name": "tiny",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DN=1"
+    ]
+   },
+   {
+    "name": "large",
+    "flags": [
+     "-DPOLYBENCH_DUMP_ARRAYS",
+     "-DLARGE_DATASET"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   }
+  ]
+ }
+]

@@ -22,7 +22,7 @@ The tool is model-agnostic: it writes prompts and reads replies. `ask` posts eac
 a reply to an OpenAI-compatible endpoint (POST <endpoint>/chat/completions); nothing else here
 uses the network.
 
-Environment: GPUCC (default build-hip/gpucc), GCC (gcc), HOSTCXX (C++17 compiler for the report
+Environment: GPUCC (default build-hip/gpucc), GCC (gcc), SAN_CC (gcc with sanitizer libraries; default GCC), HOSTCXX (C++17 compiler for the report
 tool; default c++), GPUCC_BENCH (benchmarks root; default <repo>/benchmarks), LLMRW_TMP (scratch).
 """
 import argparse, fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile
@@ -33,6 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 BENCH = os.path.abspath(os.environ.get("GPUCC_BENCH", os.path.join(ROOT, "benchmarks")))
 GPUCC = os.path.abspath(os.environ.get("GPUCC", os.path.join(ROOT, "build-hip", "gpucc")))
 GCC = os.environ.get("GCC", "gcc")
+SAN_CC = os.environ.get("SAN_CC", GCC)       # a gcc that has the sanitizer run-time libraries
 TMP = os.environ.get("LLMRW_TMP") or tempfile.mkdtemp(prefix="llmrw-")
 os.makedirs(TMP, exist_ok=True)
 MAX_ATTEMPTS = 3
@@ -307,7 +308,7 @@ def cmd_prompts(a):
         for f in fns:
             if f["name"] in u.skip or (u.focus is not None and f["name"] not in u.focus):
                 continue
-            if not any(l["status"] != "vec" and l["status"] != "offload" for l in innermost(f)):
+            if not any(l["status"] == "rejected" for l in innermost(f)):
                 continue
             _, pf = plain_function(u, f["name"])
             if pf is None:
@@ -487,7 +488,7 @@ def rename_def(text, name, new):
     return re.sub(r"\b%s\b" % re.escape(name), new, text)
 
 
-def replacement(name, orig_text, r):
+def replacement(name, orig_text, r, pp_text=None):
     """What replaces the original function: the rewrite itself, or with guards
     `orig clone + fast clone + a function of the original name that tests the guards`."""
     code = r.code.strip("\n") + "\n"
@@ -501,7 +502,13 @@ def replacement(name, orig_text, r):
     of = CT.functions(ob)[-1]
     sig = orig_text[:of.lb - 0].rstrip()
     sig = sig[of.start:] if of.start else sig
-    names = params_of(sig)
+    # parameter names come from the preprocessed definition (the signature may be written with macros)
+    if pp_text:
+        pb = CT.blank(pp_text)
+        pfn = CT.functions(pb)[-1]
+        names = params_of(pp_text[pfn.start:pfn.lb])
+    else:
+        names = params_of(sig)
     void = re.search(r"\bvoid\s+%s\s*\($" % re.escape(name), sig[:sig.find("(", sig.find(name)) + 1].replace("\n", " ")) is not None
     on, fn_ = name + "__llmrw_orig", name + "__llmrw_fast"
 
@@ -522,7 +529,7 @@ def build(u, kind, src_path, inp, exe, extra=()):
     srcs = [src_path] + u.others
     fl = u.iflags(inp) + list(extra)
     if kind in ("gcc", "san"):
-        cmd = [GCC, "-O1", "-w", "-ffp-contract=off"] + u.std + (SAN if kind == "san" else []) + fl + srcs + ["-o", exe] + u.libs
+        cmd = [SAN_CC if kind == "san" else GCC, "-O1", "-w", "-ffp-contract=off"] + u.std + (SAN if kind == "san" else []) + fl + srcs + ["-o", exe] + u.libs
         rc, _, err = run(cmd, cwd=u.cwd, env=clean_env())
         return "" if rc == 0 else "gcc: " + err.decode(errors="replace")[-800:]
     objs = []
@@ -572,7 +579,7 @@ NUM = re.compile(rb"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
 
 def close_enough(a, b, tol):
-    """Same text apart from numbers, which agree to a relative tolerance."""
+    """Same text apart from numbers, which agree to a relative tolerance plus one unit of the last printed digit."""
     if a == b:
         return True
     if NUM.sub(b"#", a) != NUM.sub(b"#", b):
@@ -581,7 +588,12 @@ def close_enough(a, b, tol):
         if x.group(0) == y.group(0):
             continue
         fx, fy = float(x.group(0)), float(y.group(0))
-        if abs(fx - fy) > tol * max(1.0, abs(fx), abs(fy)):
+        # one unit of the last printed digit is allowed on top: a value that sits on a rounding
+        # boundary of the program's own print format (PolyBench: %0.2lf) flips with any change in rounding
+        tx = x.group(0).decode()
+        m = re.search(r"\.(\d*)", tx)
+        unit = 10.0 ** -len(m.group(1)) if m and "e" not in tx.lower() else (1.0 if "e" not in tx.lower() else 0.0)
+        if abs(fx - fy) > tol * max(1.0, abs(fx), abs(fy)) + unit * 1.0000001:
             return False
     return True
 
@@ -634,8 +646,11 @@ def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000):
         nm, e = m.group(1), m.group(2).strip()
         ma = re.match(r"arr\(\s*([^,]+?)\s*,\s*(.+)\)$", e)
         if ma:
-            ty, cnt = ma.group(1), ma.group(2)
-            arrs.append((nm, ty, cnt))
+            ty, cnt, rng = ma.group(1), ma.group(2), None
+            mr = re.match(r"(.+),\s*(-?\d+)\s*,\s*(-?\d+)\s*$", cnt)     # arr(type, count, lo, hi)
+            if mr:
+                cnt, rng = mr.group(1), (mr.group(2), mr.group(3))
+            arrs.append((nm, ty, cnt, rng))
             args_o.append("(void*)(A + off[%d])" % k); args_n.append("(void*)(B + off[%d])" % k)
             k += 1
         elif re.match(r"rnd\(", e):
@@ -649,12 +664,15 @@ def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000):
             args_o.append(nm); args_n.append(nm)
     na = max(1, len(arrs))
     body = ["long off[%d], szs[%d], top = 0;" % (na, na)] + decl
-    for i, (nm, ty, cnt) in enumerate(arrs):
+    for i, (nm, ty, cnt, rng) in enumerate(arrs):
         body.append("long cnt%d = (long)(%s); if (cnt%d < 0) cnt%d = 0; llmrw_place(off, szs, %d, cnt%d * (long)sizeof(%s), (long)sizeof(%s), &top);" % (i, cnt, i, i, i, i, ty, ty))
     body.append("top += 64; unsigned char* A = __builtin_malloc(top); unsigned char* B = __builtin_malloc(top);")
     body.append("for (long i = 0; i < top; i++) A[i] = (unsigned char)llmrw_r();")
-    for i, (nm, ty, cnt) in enumerate(arrs):
-        body.append("LLMRW_FILL(%s, A + off[%d], cnt%d);" % (ty, i, i))
+    for i, (nm, ty, cnt, rng) in enumerate(arrs):
+        if rng:
+            body.append("for (long i_ = 0; i_ < cnt%d; i_++) ((%s*)(A + off[%d]))[i_] = (%s)llmrw_rnd(%s, %s);" % (i, ty, i, ty, rng[0], rng[1]))
+        else:
+            body.append("LLMRW_FILL(%s, A + off[%d], cnt%d);" % (ty, i, i))
     body.append("__builtin_memcpy(B, A, top);")
     if void:
         body.append("%s(%s); %s(%s);" % (name, ", ".join(args_o), new_name, ", ".join(args_n)))
@@ -714,12 +732,15 @@ def check_reply(u, f, r, base_get, log):
         return False, "parse", "function not found in the source as written", info
     orig = text[pf.start:pf.end]
     try:
-        new_text, fast = replacement(name, orig, r)
+        new_text, fast = replacement(name, orig, r, f["text"])
         p = patched_source(u, name, new_text)
     except ValueError as e:
         return False, "parse", str(e), info
-    rc, _, err = run([GCC, "-fsyntax-only", "-Werror=implicit-function-declaration", "-Werror=incompatible-pointer-types",
-                      "-Werror=int-conversion", "-Werror=return-type"] + u.std + u.iflags(u.inputs[0]) + [p], cwd=u.cwd, env=clean_env())
+    strict = ["-Werror=implicit-function-declaration", "-Werror=incompatible-pointer-types", "-Werror=int-conversion", "-Werror=return-type"]
+    syn = [GCC, "-fsyntax-only", "-w"] + u.std + u.iflags(u.inputs[0])
+    if run(syn + strict + [u.src], cwd=u.cwd, env=clean_env())[0] != 0:
+        strict = []        # the original itself does not pass the strict check (old-style code)
+    rc, _, err = run(syn + strict + [p], cwd=u.cwd, env=clean_env())
     if rc != 0:
         return False, "compile", "gcc does not accept the rewritten function: " + err.decode(errors="replace")[-600:], info
     # (1) the recognisers must now accept more innermost loops than before
@@ -769,7 +790,7 @@ def check_reply(u, f, r, base_get, log):
             sig = orig[of.start:of.lb]
             void = re.search(r"\bvoid\s+%s\s*\($" % re.escape(name), sig[:sig.find("(", sig.find(name)) + 1].replace("\n", " ")) is not None
             inp = next((i for i in u.inputs if i.get("fuzz")), u.inputs[0])
-            code, _ = replacement(name, orig, r)
+            code, _ = replacement(name, orig, r, f["text"])
             # the clone under test: the rewrite itself, or with guards the dispatching function
             newn = name + "__llmrw_new"
             prog = fuzz_program(text, name, newn, rename_def(code, name, newn), r.fuzz, void)
@@ -777,19 +798,24 @@ def check_reply(u, f, r, base_get, log):
             return False, "fuzz-spec", "fuzz harness: %s" % e, info
         fc = u.scratch("fuzz_" + name + ".c")
         open(fc, "w").write(prog)
-        for kind, extra in (("plain", []), ("san", SAN)):
+        n_orig_lines = text.count("\n") + 1
+        for kind, extra in (("san", SAN), ("plain", [])):
             exe = u.scratch("fuzz_" + name + "." + kind)
-            rc, _, err = run([GCC, "-O1", "-w", "-ffp-contract=off"] + u.std + extra + u.iflags(inp) + [fc] + u.others + ["-o", exe] + u.libs, cwd=u.cwd, env=clean_env())
+            rc, _, err = run([SAN_CC if extra else GCC, "-O1", "-w", "-ffp-contract=off"] + u.std + extra + u.iflags(inp) + [fc] + u.others + ["-o", exe] + u.libs, cwd=u.cwd, env=clean_env())
             if rc != 0:
                 return False, "fuzz-spec", "fuzz harness does not compile: " + err.decode(errors="replace")[-500:], info
             env = clean_env(); env["ASAN_OPTIONS"] = "detect_leaks=0"
             rc, out, err = run([exe], 300, env=env)
-            o = out.decode(errors="replace")
-            if "FUZZ OK" not in o:
-                if kind == "san" and "FUZZ MISMATCH" not in o:
-                    # a sanitizer report: is it the original's own (bad harness sizes) or the rewrite's?
-                    return False, "fuzz-sanitizer", "fuzz (1000 random argument sets, sanitizers): %s" % (err.decode(errors="replace")[-500:]), info
-                return False, "fuzz", "fuzz of the function alone: %s (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)" % (o.strip()[-200:] or "crash rc=%d" % rc), info
+            o, e = out.decode(errors="replace"), err.decode(errors="replace")
+            if "FUZZ OK" in o:
+                continue
+            if "FUZZ MISMATCH" in o:
+                return False, "fuzz", "fuzz of the function alone: %s (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)" % o.strip()[-200:], info
+            # a sanitizer report (the original runs first in every trial): whose code is it in?
+            m = re.search(re.escape(os.path.basename(fc)) + r":(\d+)", e)
+            if m and int(m.group(1)) <= n_orig_lines:
+                return False, "fuzz-spec", "the ORIGINAL function is undefined on the fuzz arguments (%s): choose sizes and value ranges the original defines; an array may be given as arr(type, count, lo, hi)" % " ".join(e.strip().split("\n")[0].split()[1:])[:200], info
+            return False, "fuzz-sanitizer", "fuzz (1000 random argument sets, sanitizers): %s" % e[-500:], info
         info["fuzz"] = "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean"
     return True, "", "", info
 
@@ -883,7 +909,7 @@ def cmd_check(a):
                 print("%s %s attempt %d: %s %s" % (u.name, name, k, v[0], msg[:160]))
                 if ok:
                     text, pf = plain_function(u, name)
-                    new_text, _ = replacement(name, text[pf.start:pf.end], r)
+                    new_text, _ = replacement(name, text[pf.start:pf.end], r, f["text"])
                     entries.append(dict(name=name, key=CT.fhash(text[pf.start:pf.end]), pp=f["hash"], kinds=r.kinds, fp_reassoc=info["fp_reassoc"], attempts=k,
                                         guards=r.guards, facts=r.facts, text=new_text,
                                         checks="recog,diff-gcc,diff-gpucc,asan-ubsan" + (",fuzz" if r.fuzz else "")))
@@ -891,6 +917,7 @@ def cmd_check(a):
                 # the retry prompt: the same prompt plus the rejection
                 if k < MAX_ATTEMPTS and pf0 is not None:
                     text = open(u.abs_src(), errors="replace").read()
+                    os.makedirs(u.path("prompts"), exist_ok=True)
                     open(u.path("prompts", "%s.retry%d.txt" % (name, k)), "w").write(
                         prompt_text(u, f, text[pf0.start:pf0.end], retry="Attempt %d was rejected by the check `%s`: %s" % (k, chk, msg)))
         if entries:

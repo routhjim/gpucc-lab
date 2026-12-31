@@ -1,0 +1,27 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite floyd-warshall.c kernel_floyd_warshall key=d8a20e882c47465be7ab kinds=peel,hoist-load fp-reassoc=no attempts=2 guards=0 lines=23 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+| static
+| void kernel_floyd_warshall(int n,
+| 			   DATA_TYPE POLYBENCH_2D(path,N,N,n,n))
+| {
+|   int i, j, k;
+| 
+|   for (k = 0; k < _PB_N; k++)
+|     {
+|       for(i = 0; i < _PB_N; i++)
+| 	{
+| 	  DATA_TYPE pik = path[i][k];
+| 	  for (j = 0; j < k; j++)
+| 	    path[i][j] = path[i][j] < pik + path[k][j] ?
+| 	      path[i][j] : pik + path[k][j];
+| 	  path[i][k] = path[i][k] < path[i][k] + path[k][k] ?
+| 	    path[i][k] : path[i][k] + path[k][k];
+| 	  pik = path[i][k];
+| 	  for (j = k + 1; j < _PB_N; j++)
+| 	    path[i][j] = path[i][j] < pik + path[k][j] ?
+| 	      path[i][j] : pik + path[k][j];
+| 	}
+|     }
+| }

@@ -1,0 +1,6 @@
+accepted
+before: [1, 0, 0]
+after: [2, 2, 2]
+fp_reassoc: False
+inputs: ['mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', "large: dropped (original does not build (gpucc): gpucc rc=-6: terminate called after throwing an instance of 'rocr::AMD::hsa_exception'\n  what():  \ntimeout: the monitored command dumped core\n)"]
+fuzz: 1000 random argument sets incl. overlapping pointers: identical, sanitizers clean

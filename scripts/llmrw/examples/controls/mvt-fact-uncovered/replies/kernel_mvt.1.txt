@@ -1,0 +1,29 @@
+function: kernel_mvt
+verdict: rewrite
+kinds: local-accumulator, interchange
+fact: noalias x1 A, x1 y_1: x1[i] is kept in a local during its row | needed: yes | covered: none
+fact: noalias x2 A, x2 y_2: the second nest is interchanged (j outer) so that A[j][i] is walked along a row | needed: yes | covered: none
+fuzz: n = rnd(0, N); x1 = arr(double, N); x2 = arr(double, N); y_1 = arr(double, N); y_2 = arr(double, N); A = arr(double, N * N)
+note: each x2[i] still gets its additions in ascending j
+code:
+static
+void kernel_mvt(int n,
+		DATA_TYPE POLYBENCH_1D(x1,N,n),
+		DATA_TYPE POLYBENCH_1D(x2,N,n),
+		DATA_TYPE POLYBENCH_1D(y_1,N,n),
+		DATA_TYPE POLYBENCH_1D(y_2,N,n),
+		DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+{
+  int i, j;
+
+  for (i = 0; i < _PB_N; i++)
+    {
+      DATA_TYPE t = x1[i];
+      for (j = 0; j < _PB_N; j++)
+        t = t + A[i][j] * y_1[j];
+      x1[i] = t;
+    }
+  for (j = 0; j < _PB_N; j++)
+    for (i = 0; i < _PB_N; i++)
+      x2[i] = x2[i] + A[j][i] * y_2[j];
+}

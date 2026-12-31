@@ -1773,7 +1773,9 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "kernel_cpu"
+  ],
   "rundir": "openmp/b+tree",
   "links": {
    "data": "@rodinia-data"
@@ -1788,6 +1790,10 @@
    "../../data/b+tree/command.txt"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "([0-9.]+) s,.*CPU/MCPU: KERNEL",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
@@ -1816,7 +1822,10 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "bpnn_layerforward",
+   "bpnn_adjust_weights"
+  ],
   "rundir": "openmp/backprop",
   "links": {
    "data": "@rodinia-data"
@@ -1826,6 +1835,7 @@
    "65536"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": null,
   "inputs": [
    {
     "name": "own",
@@ -1856,7 +1866,9 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "main"
+  ],
   "rundir": "openmp/heartwall",
   "links": {
    "data": "@rodinia-data"
@@ -1868,6 +1880,7 @@
    "4"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": null,
   "inputs": [
    {
     "name": "own",
@@ -1892,7 +1905,10 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "computeTempCPU",
+   "computeTempOMP"
+  ],
   "rundir": "openmp/hotspot3D",
   "links": {
    "data": "@rodinia-data"
@@ -1907,10 +1923,36 @@
    "output.out"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "Time: ([0-9.]+) \\(s\\)",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
     "sanitize": true
+   },
+   {
+    "name": "odd",
+    "args": [
+     "33",
+     "3",
+     "7",
+     "../../data/hotspot3D/power_512x8",
+     "../../data/hotspot3D/temp_512x8",
+     "output.out"
+    ]
+   },
+   {
+    "name": "tiny",
+    "args": [
+     "2",
+     "1",
+     "2",
+     "../../data/hotspot3D/power_512x8",
+     "../../data/hotspot3D/temp_512x8",
+     "output.out"
+    ]
    }
   ]
  },
@@ -1935,7 +1977,11 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "kmeans_clustering",
+   "find_nearest_point",
+   "euclid_dist_2"
+  ],
   "rundir": "openmp/kmeans",
   "links": {
    "data": "@rodinia-data"
@@ -1948,10 +1994,32 @@
    "../../data/kmeans/kdd_cup"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "Time for process: ([0-9.]+)",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
     "sanitize": true
+   },
+   {
+    "name": "three",
+    "args": [
+     "-n",
+     "3",
+     "-i",
+     "../../data/kmeans/kdd_cup"
+    ]
+   },
+   {
+    "name": "seven",
+    "args": [
+     "-n",
+     "7",
+     "-i",
+     "../../data/kmeans/kdd_cup"
+    ]
    }
   ]
  },
@@ -1978,7 +2046,9 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "kernel_cpu"
+  ],
   "rundir": "openmp/lavaMD",
   "links": {
    "data": "@rodinia-data"
@@ -1991,6 +2061,10 @@
    "10"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "([0-9.]+) s,.*CPU/MCPU: KERNEL",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
@@ -2085,7 +2159,10 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "ellipsematching",
+   "dilate_f"
+  ],
   "rundir": "openmp/leukocyte",
   "links": {
    "data": "@rodinia-data"
@@ -2097,10 +2174,30 @@
    "../../data/leukocyte/testfile.avi"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "(?:GICOV computation|MGVF computation): ([0-9.]+) seconds",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
     "sanitize": true
+   },
+   {
+    "name": "one-frame",
+    "args": [
+     "1",
+     "4",
+     "../../data/leukocyte/testfile.avi"
+    ]
+   },
+   {
+    "name": "three-frames",
+    "args": [
+     "3",
+     "2",
+     "../../data/leukocyte/testfile.avi"
+    ]
    }
   ]
  },
@@ -2126,7 +2223,10 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "lud_diagonal_omp",
+   "lud_omp"
+  ],
   "rundir": "openmp/lud",
   "links": {
    "data": "@rodinia-data"
@@ -2137,6 +2237,10 @@
    "../../data/lud/2048.dat"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "Time consumed\\(ms\\): ([0-9.]+)",
+   0.001
+  ],
   "inputs": [
    {
     "name": "own",
@@ -2161,7 +2265,9 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "main"
+  ],
   "rundir": "openmp/myocyte",
   "links": {
    "data": "@rodinia-data"
@@ -2174,6 +2280,10 @@
    "4"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "([0-9.]+) s,.*RUN COMPUTATION",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
@@ -2198,7 +2308,9 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "main"
+  ],
   "rundir": "openmp/nn",
   "links": {
    "data": "@rodinia-data"
@@ -2213,6 +2325,10 @@
    "90"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "total time :\\s*([0-9.]+) s",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
@@ -2238,7 +2354,9 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "particleFilter"
+  ],
   "rundir": "openmp/particlefilter",
   "links": {
    "data": "@rodinia-data"
@@ -2255,6 +2373,10 @@
    "10000"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "PARTICLE FILTER TOOK ([0-9.]+)",
+   1
+  ],
   "inputs": [
    {
     "name": "own",
@@ -2279,7 +2401,9 @@
    "-fpermissive"
   ],
   "licence": "Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
-  "focus": null,
+  "focus": [
+   "main"
+  ],
   "rundir": "openmp/srad/srad_v1",
   "links": {
    "data": "@rodinia-data"
@@ -2293,6 +2417,10 @@
    "4"
   ],
   "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "hot": [
+   "([0-9.]+) s,.*: COMPUTE",
+   1
+  ],
   "inputs": [
    {
     "name": "own",

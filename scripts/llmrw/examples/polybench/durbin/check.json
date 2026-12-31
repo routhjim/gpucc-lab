@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/durbin",
+  "fn": "kernel_durbin",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the two rejected loops read r[k-i-1] and y[k-i-1]: the counter runs backwards through one operand, which the vectoriser never accepts; no equivalent form avoids it"
+ }
+]

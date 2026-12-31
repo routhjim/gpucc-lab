@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/adi",
+  "fn": "kernel_adi",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the rejected loops are recurrences (p[i][j] from p[i][j-1], v[j][i] from v[j+1][i]); nothing to vectorise without changing the algorithm"
+ }
+]

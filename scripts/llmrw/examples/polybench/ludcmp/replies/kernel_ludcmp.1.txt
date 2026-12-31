@@ -1,0 +1,39 @@
+function: kernel_ludcmp
+verdict: rewrite
+kinds: reorder-elimination, interchange
+fuzz: n = rnd(0, N); A = arr(double, N * N); b = arr(double, N); x = arr(double, N); y = arr(double, N)
+note: the factorisation is rewritten as in a row-wise elimination with k outer: each A[i][j] receives the same subtractions in ascending k, then (j < i) its division; the two substitution loops are unchanged
+note: the factorisation touches A only, so no fact about b, x, y is needed for it
+code:
+static
+void kernel_ludcmp(int n,
+		   DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+		   DATA_TYPE POLYBENCH_1D(b,N,n),
+		   DATA_TYPE POLYBENCH_1D(x,N,n),
+		   DATA_TYPE POLYBENCH_1D(y,N,n))
+{
+  int i, j, k;
+  DATA_TYPE w;
+
+  for (i = 0; i < _PB_N; i++) {
+    for (k = 0; k < i; k++) {
+       A[i][k] = A[i][k] / A[k][k];
+       for (j = k + 1; j < _PB_N; j++)
+          A[i][j] -= A[i][k] * A[k][j];
+    }
+  }
+
+  for (i = 0; i < _PB_N; i++) {
+     w = b[i];
+     for (j = 0; j < i; j++)
+        w -= A[i][j] * y[j];
+     y[i] = w;
+  }
+
+   for (i = _PB_N-1; i >=0; i--) {
+     w = y[i];
+     for (j = i+1; j < _PB_N; j++)
+        w -= A[i][j] * x[j];
+     x[i] = w / A[i][i];
+  }
+}

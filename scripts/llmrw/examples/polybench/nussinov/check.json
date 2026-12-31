@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/nussinov",
+  "fn": "kernel_nussinov",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the k loop is a maximum kept in an array element and reads table[k+1][j] down a column; a local accumulator would leave the column stride"
+ }
+]

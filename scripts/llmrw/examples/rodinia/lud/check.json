@@ -1,0 +1,20 @@
+[
+ {
+  "unit": "rodinia/lud",
+  "fn": "lud_diagonal_omp",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the first k loop could be interchanged with j to run along a row, but the block size is 16: the inner loops run at most 16 - i times, below the vectoriser's minimum of two vectors of 8 floats, so nothing would ever take the vector path; the second k loop walks a column"
+ },
+ {
+  "unit": "rodinia/lud",
+  "fn": "lud_omp",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the interior update (sum[j] += temp_left * temp_top), where the time goes, is accepted already; the two perimeter loops are sums of at most 15 terms with a column operand: below the vectoriser's minimum trip count and with a stride"
+ }
+]

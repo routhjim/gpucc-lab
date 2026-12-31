@@ -1,0 +1,56 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite trmm.c kernel_trmm key=fb6671a32b21a6f7d450 kinds=interchange,loop-split fp-reassoc=no attempts=1 guards=1 lines=49 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard trmm.c kernel_trmm DISJOINT(B, m, A, m)
+| static
+| void kernel_trmm__llmrw_orig(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| {
+|   int i, j, k;
+| 
+| //BLAS parameters
+| //SIDE   = 'L'
+| //UPLO   = 'L'
+| //TRANSA = 'T'
+| //DIAG   = 'U'
+| // => Form  B := alpha*A**T*B.
+| // A is MxM
+| // B is MxN
+| #pragma scop
+|   for (i = 0; i < _PB_M; i++)
+|      for (j = 0; j < _PB_N; j++) {
+|         for (k = i+1; k < _PB_M; k++)
+|            B[i][j] += A[k][i] * B[k][j];
+|         B[i][j] = alpha * B[i][j];
+|      }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_trmm__llmrw_fast(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| {
+|   int i, j, k;
+| 
+|   for (i = 0; i < _PB_M; i++)
+|     {
+|       for (k = i+1; k < _PB_M; k++)
+|         for (j = 0; j < _PB_N; j++)
+|           B[i][j] += A[k][i] * B[k][j];
+|       for (j = 0; j < _PB_N; j++)
+|         B[i][j] = alpha * B[i][j];
+|     }
+| }
+| static
+| void kernel_trmm(int m, int n,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+| 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+| { if ((((unsigned long)(B) + (unsigned long)(m) * sizeof *(B) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(B)))) { kernel_trmm__llmrw_fast(m, n, alpha, A, B); return; } kernel_trmm__llmrw_orig(m, n, alpha, A, B); }
+[unverified]
+noalias trmm.c kernel_trmm needed=yes covered=guard src=predicted # noalias B A: loops j and k are interchanged, so row i of B is stored while A is still read

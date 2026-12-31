@@ -1,0 +1,25 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite cholesky.c kernel_cholesky key=4c22a4329ca87ed53943 kinds=local-accumulator fp-reassoc=yes attempts=1 guards=0 lines=21 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+| static
+| void kernel_cholesky(int n,
+| 		     DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+| {
+|   int i, j, k;
+| 
+|   for (i = 0; i < _PB_N; i++) {
+|      for (j = 0; j < i; j++) {
+|         DATA_TYPE a = A[i][j];
+|         for (k = 0; k < j; k++)
+|            a -= A[i][k] * A[j][k];
+|         A[i][j] = a / A[j][j];
+|      }
+|      {
+|         DATA_TYPE d = A[i][i];
+|         for (k = 0; k < i; k++)
+|            d -= A[i][k] * A[i][k];
+|         A[i][i] = SQRT_FUN(d);
+|      }
+|   }
+| }

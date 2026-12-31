@@ -36,12 +36,19 @@ for line in open(os.path.join(PB, "utilities", "benchmark_list")):
 
 import rodinia as R
 HOT = {  # the file holding each program's hot loops, and the functions in it worth a prompt (None: all)
-    "backprop": ("backprop/backprop.c", None), "b+tree": ("b+tree/kernel/kernel_cpu.c", None),
-    "heartwall": ("heartwall/main.c", None), "hotspot3D": ("hotspot3D/3D.c", None),
-    "kmeans": ("kmeans/kmeans_openmp/kmeans_clustering.c", None), "lavaMD": ("lavaMD/kernel/kernel_cpu.c", None),
-    "leukocyte": ("leukocyte/OpenMP/find_ellipse.c", None), "lud": ("lud/omp/lud_omp.c", None),
-    "myocyte": ("myocyte/main.c", None), "nn": ("nn/nn_openmp.c", None),
-    "particlefilter": ("particlefilter/ex_particle_OPENMP_seq.c", None), "srad_v1": ("srad/srad_v1/main.c", None),
+    "backprop": ("backprop/backprop.c", ["bpnn_layerforward", "bpnn_adjust_weights"]), "b+tree": ("b+tree/kernel/kernel_cpu.c", ["kernel_cpu"]),
+    "heartwall": ("heartwall/main.c", ["main"]), "hotspot3D": ("hotspot3D/3D.c", ["computeTempCPU", "computeTempOMP"]),
+    "kmeans": ("kmeans/kmeans_openmp/kmeans_clustering.c", ["kmeans_clustering", "find_nearest_point", "euclid_dist_2"]), "lavaMD": ("lavaMD/kernel/kernel_cpu.c", ["kernel_cpu"]),
+    "leukocyte": ("leukocyte/OpenMP/find_ellipse.c", ["ellipsematching", "dilate_f"]), "lud": ("lud/omp/lud_omp.c", ["lud_diagonal_omp", "lud_omp"]),
+    "myocyte": ("myocyte/main.c", ["main"]), "nn": ("nn/nn_openmp.c", ["main"]),
+    "particlefilter": ("particlefilter/ex_particle_OPENMP_seq.c", ["particleFilter"]), "srad_v1": ("srad/srad_v1/main.c", ["main"]),
+}
+D = "../../data/"
+EXTRA = {  # two more inputs for the programs that got a rewrite: other sizes, one of them odd or tiny
+    "hotspot3D": [dict(name="odd", args=["33", "3", "7", D + "hotspot3D/power_512x8", D + "hotspot3D/temp_512x8", "output.out"]),
+                  dict(name="tiny", args=["2", "1", "2", D + "hotspot3D/power_512x8", D + "hotspot3D/temp_512x8", "output.out"])],
+    "kmeans": [dict(name="three", args=["-n", "3", "-i", D + "kmeans/kdd_cup"]), dict(name="seven", args=["-n", "7", "-i", D + "kmeans/kdd_cup"])],
+    "leukocyte": [dict(name="one-frame", args=["1", "4", D + "leukocyte/testfile.avi"]), dict(name="three-frames", args=["3", "2", D + "leukocyte/testfile.avi"])],
 }
 for name, p in sorted(R.P.items()):
     src, focus = HOT[name]
@@ -52,5 +59,5 @@ for name, p in sorted(R.P.items()):
         flags=["-I", "@suites/rodinia_stub"] + p.get("flags", []), std=[p.get("std", "-std=gnu17"), "-fpermissive"],
         licence="Rodinia 3.1 licence (BSD-style, University of Virginia; see its LICENSE)",
         focus=focus, rundir=os.path.join("openmp", p.get("rundir", name)), links={"data": "@rodinia-data"},
-        copy=p.get("copy", []), args=p["args"], ignore=R.TIMING_LINE.pattern.decode(), inputs=[dict(name="own", sanitize=True)]))
+        copy=p.get("copy", []), args=p["args"], ignore=R.TIMING_LINE.pattern.decode(), hot=list(p["hot"]) if p.get("hot") else None, inputs=[dict(name="own", sanitize=True)] + EXTRA.get(name, [])))
 json.dump(units, sys.stdout, indent=1)

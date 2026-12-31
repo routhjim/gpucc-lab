@@ -1,0 +1,5 @@
+rejected by check: unguarded-fact
+fact needed for correctness is not covered by a guard: noalias x1 A, x1 y_1: x1[i] is kept in a local during its row
+fp_reassoc: False
+inputs: []
+fuzz: not run

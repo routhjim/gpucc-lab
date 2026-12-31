@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/deriche",
+  "fn": "kernel_deriche",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "all four rejected loops are recurrences (each iteration needs the value the previous one computed: ym1, ym2, yp1, yp2); two also run along a column"
+ }
+]

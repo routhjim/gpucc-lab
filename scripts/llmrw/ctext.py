@@ -62,7 +62,9 @@ def blank(text, markers=None):
                 out[k] = " "
             i = j + 1; continue
         i += 1
-    return "".join(out)
+    b = "".join(out)
+    # `extern "C" {` inside #ifdef __cplusplus is not a block of C
+    return re.sub(r'extern\s+"\s*"\s*\{', lambda m: " " * len(m.group(0)), b)
 
 
 def match_close(b, i):

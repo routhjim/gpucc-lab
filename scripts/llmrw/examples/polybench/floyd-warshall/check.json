@@ -1,0 +1,100 @@
+[
+ {
+  "unit": "polybench/floyd-warshall",
+  "fn": "kernel_floyd_warshall",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "fuzz-spec",
+  "kinds": [
+   "peel",
+   "hoist-load"
+  ],
+  "msg": "the ORIGINAL function is undefined on the fuzz arguments (runtime error: signed integer overflow: -1476554892 + -738278486 cannot be represented in type 'int'): choose sizes and value ranges the original defines; an array may be given as arr(type, count, lo, hi)",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: dropped (original does not build (gpucc): gpucc rc=-6: terminate called after throwing an instance of 'rocr::AMD::hsa_exception'\n  what():  \ntimeout: the monitored command dumped core\n)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    2,
+    2
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_floyd_warshall",
+     "key": "+7",
+     "header": "(j = 0; j < k; j++)",
+     "status": "vec",
+     "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "kernel_floyd_warshall",
+     "key": "+13",
+     "header": "(j = k + 1; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    }
+   ]
+  }
+ },
+ {
+  "unit": "polybench/floyd-warshall",
+  "fn": "kernel_floyd_warshall",
+  "attempt": 2,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "peel",
+   "hoist-load"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: dropped (original does not build (gpucc): gpucc rc=-6: terminate called after throwing an instance of 'rocr::AMD::hsa_exception'\n  what():  \ntimeout: the monitored command dumped core\n)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    2,
+    2
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_floyd_warshall",
+     "key": "+7",
+     "header": "(j = 0; j < k; j++)",
+     "status": "vec",
+     "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "kernel_floyd_warshall",
+     "key": "+13",
+     "header": "(j = k + 1; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

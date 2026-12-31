@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/myocyte",
+  "fn": "main",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the loops in main allocate, read parameters and call the solver once per workload item; the arithmetic is in other files (ecc, cam, fin: long straight-line formulas with exp/pow, no array loops)"
+ }
+]

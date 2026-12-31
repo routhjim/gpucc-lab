@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/bptree",
+  "fn": "kernel_cpu",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "both innermost loops are tree searches: indirect subscripts through struct members with a conditional store; never accepted"
+ }
+]

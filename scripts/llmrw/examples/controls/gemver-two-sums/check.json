@@ -1,0 +1,72 @@
+[
+ {
+  "unit": "gemver-two-sums",
+  "fn": "kernel_gemver",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "fuzz",
+  "kinds": [
+   "interchange",
+   "local-accumulator"
+  ],
+  "msg": "fuzz of the function alone: FUZZ MISMATCH trial 20 (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    4,
+    2,
+    2
+   ],
+   "after": [
+    5,
+    3,
+    4
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_gemver__llmrw_fast",
+     "key": "+3",
+     "header": "(j = 0; j < n; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 3 array reference(s), 0 reduction(s), 4 overlap test(s)"
+    },
+    {
+     "fn": "kernel_gemver__llmrw_fast",
+     "key": "+6",
+     "header": "(i = 0; i < n; i++)",
+     "status": "vec",
+     "why": "loop over i: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 2 overlap test(s)"
+    },
+    {
+     "fn": "kernel_gemver__llmrw_fast",
+     "key": "+8",
+     "header": "(i = 0; i < n; i++)",
+     "status": "vec",
+     "why": "loop over i: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "kernel_gemver__llmrw_fast",
+     "key": "+14",
+     "header": "(j = 0; j < n / 2; j++)",
+     "status": "rejected",
+     "why": "bound is not an invariant integer expression"
+    },
+    {
+     "fn": "kernel_gemver__llmrw_fast",
+     "key": "+16",
+     "header": "(j = n / 2; j < n; j++)",
+     "status": "vec-reassoc",
+     "why": "loop over j: 4 elements per vector x4, 2 array reference(s), 1 reduction(s), 0 overlap test(s)"
+    }
+   ]
+  }
+ }
+]
