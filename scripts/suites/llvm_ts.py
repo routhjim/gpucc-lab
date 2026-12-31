@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """llvm-test-suite single-file C programs with gpucc, checked against gcc -O1.
 
-Usage: scripts/suites/llvm_ts.py [--torture] [--only SUBSTRING] [--list FILE] [--gpucc-flag FLAG]... [--name TAG] [--regroup]
+Usage: scripts/suites/llvm_ts.py [--allow-retry] [--torture] [--only SUBSTRING] [--list FILE] [--gpucc-flag FLAG]... [--name TAG] [--regroup]
 Data root: benchmarks/llvm-test-suite.
 
 Default set: every .c file that defines main under SingleSource/Benchmarks and SingleSource/UnitTests,
@@ -135,6 +135,8 @@ def test(rel, ref, W):
             early.append("%s: %s" % (st, msg[-300:]))
         if st == "match" or (st == "timeout" and n >= 1):
             break
+        if st != "compile-fail" and n + 1 < C.RETRIES:     # a refusal is the same every time: retried quietly
+            C.note("retry", what=rel, attempt=n + 1, why=st + (": gpucc " + C.describe() if st in ("crash", "timeout") else ""))
     last = tries[-1]
     result = "flaky" if last == "match" and len(tries) > 1 else last
     if last != "match" and len(set(tries)) > 1:
@@ -251,6 +253,7 @@ def main():
     C.save(name + ".json", {"results": res, "skipped": dict(skipped),
                             "skipped_files": [{k: r[k] for k in ("file", "skip")} for r in refs if "skip" in r]})
     C.save(name + ".md", text)
+    sys.exit(C.finish(0))
 
 
 if __name__ == "__main__":

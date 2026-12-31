@@ -21,10 +21,16 @@
 #define GPUCC_DEFAULT_STACK_BYTES 98304
 #endif
 
+// A port may define GPUCC_CUDA_FAIL_NOTE(err) to add detail to a failed call (hip-compat: memory asked
+// for and free, other processes on the GPU, when the error is out of memory).
+#ifndef GPUCC_CUDA_FAIL_NOTE
+#define GPUCC_CUDA_FAIL_NOTE(err) ((void)0)
+#endif
 #define CUDA_CHECK(call) do { \
     cudaError_t _err = (call); \
     if (_err != cudaSuccess) { \
         fprintf(stderr, "[CUDA ERROR] %s:%d: %s (%d)\n", __FILE__, __LINE__, cudaGetErrorString(_err), (int)_err); \
+        GPUCC_CUDA_FAIL_NOTE(_err); \
         exit(1); \
     } \
 } while (0)

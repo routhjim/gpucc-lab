@@ -12,7 +12,7 @@ one() { # name, flags..., source
   any=1
   for i in $(seq $N); do
     rm -f $W/o.o $W/o.text
-    timeout 120 $G -c "$@" -o $W/o.o >$W/$n.$i.log 2>&1 && objcopy -O binary --only-section=.text $W/o.o $W/o.text 2>/dev/null
+    $PWD/tests/hip/grun.sh 120 $G -c "$@" -o $W/o.o >$W/$n.$i.log 2>&1 && objcopy -O binary --only-section=.text $W/o.o $W/o.text 2>/dev/null
     if [ -s $W/o.text ]; then md5sum < $W/o.text; else echo "no-object-run-$i"; fi
   done | sort | uniq -c > $W/$n.sums
   if [ "$(wc -l < $W/$n.sums)" = 1 ] && ! grep -q no-object $W/$n.sums; then echo "ok    $n: one .text in $N compiles"

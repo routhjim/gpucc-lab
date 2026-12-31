@@ -9,7 +9,8 @@ W=${TMPDIR:-/tmp}/gpucc-vector-$$; mkdir -p $W; trap 'rm -rf $W' EXIT
 fail=0
 ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
-cc() { timeout 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
+R=$PWD/tests/hip/grun.sh
+cc() { $R 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
 
 # 1. the instruction table: every row, several operand combinations, against objdump
 if [ -n "$HOSTCXX" ]; then
@@ -18,7 +19,7 @@ if [ -n "$HOSTCXX" ]; then
 fi
 
 # 2. the builtin used directly (self-checking)
-$G --print-vec-insns > $W/vi.h && cc -include $W/vi.h $T/builtin.c -o $W/builtin && [ "$(timeout 20 $W/builtin | tail -1)" = "builtin OK" ] && ok builtin || bad builtin
+$R 60 $G --print-vec-insns > $W/vi.h && cc -include $W/vi.h $T/builtin.c -o $W/builtin && [ "$(timeout 20 $W/builtin | tail -1)" = "builtin OK" ] && ok builtin || bad builtin
 
 # 3. every recognised form x element type x trip count x alignment x overlap
 gcc -O1 -ffp-contract=off -w $T/forms.c -o $W/forms.gcc -lm && $W/forms.gcc > $W/forms.ref
@@ -72,11 +73,11 @@ gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loo
 # 7. never with -mno-sse or -mcmodel=kernel, or with a target that is not AVX2
 printf 'void f(int* d, const int* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] * 3 + 1; }\n' > $W/k.c
 for v in "-mno-sse" "-mcmodel=kernel" "GPUCC_VECTOR_ISA=sse2"; do
-  case $v in -*) cc -c -fvectorize-report $v $W/k.c -o $W/k.o ;; *) env $v timeout 60 $G -c -fvectorize-report $W/k.c -o $W/k.o 2>$W/cc.err ;; esac
+  case $v in -*) cc -c -fvectorize-report $v $W/k.c -o $W/k.o ;; *) env $v $R 60 $G -c -fvectorize-report $W/k.c -o $W/k.o 2>$W/cc.err ;; esac
   [ -s $W/k.o ] && ! grep -q "elements per vector" $W/cc.err && ! objdump -d $W/k.o | grep -q "ymm\|vzeroupper" && ok "off with $v" || bad "off with $v"
 done
 cc -c -fvectorize $W/k.c -o $W/k.o && objdump -d $W/k.o | grep -q "vpmulld" && ok "on with -fvectorize" || bad "on with -fvectorize"
-cc -c -fvectorize -fno-vectorize $W/k.c -o $W/k1.o && GPUCC_VECTORIZE=0 timeout 60 $G -c $W/k.c -o $W/k2.o 2>/dev/null && cmp -s $W/k1.o $W/k2.o \
+cc -c -fvectorize -fno-vectorize $W/k.c -o $W/k1.o && GPUCC_VECTORIZE=0 $R 60 $G -c $W/k.c -o $W/k2.o 2>/dev/null && cmp -s $W/k1.o $W/k2.o \
   && ! objdump -d $W/k1.o | grep -q "ymm\|vzeroupper" && ok "-fno-vectorize: same object as with GPUCC_VECTORIZE=0, no vector code" || bad "-fno-vectorize"
 
 [ $fail = 0 ] && echo "VECTOR ALL PASSED" || echo "VECTOR SOME FAILED"
