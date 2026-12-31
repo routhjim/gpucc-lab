@@ -137,6 +137,10 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uin
                 if (b_gone || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
                 if (apply) ops[k] = t;
                 lastu = k;
+            } else if (dq.def & bA) {
+                // A gets a new value here without being read: what the copy read dies here. (L may still
+                // call A live at this op: it is a superset, and loop inversion moves ops without updating it.)
+                dead = true; break;
             } else if (dq.def & bB) b_gone = true;
             if (dq.prop & O2P_BRANCH) { const uint32_t t = (uint32_t)q.imm; if (t >= n || (L[t] & bA)) return false; }
             if (dq.prop & O2P_STOP) { dead = true; break; }
