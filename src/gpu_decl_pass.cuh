@@ -102,6 +102,10 @@ struct DeclScratchHdr {
     const uint32_t*    fn_vis_base;      // first local that name lookup may see (an inlined body hides its caller's)
     const void*        fn_pch_ts;        // name offsets read through this token stream (a precompiled header) get the 0x40000000 tag
     uint32_t           fn_max_locals;
+    // Labels of the function whose address is taken (`&&label`), in order of first mention. The value of
+    // `&&label` is its 1-based position in this list (see FuncCompiler::gen_computed_goto).
+    uint32_t           fn_num_alabels;
+    const struct FnALabel* fn_alabels;
 };
 
 struct DeclScratch {
@@ -125,6 +129,8 @@ struct DeclScratch {
     const uint32_t*    fn_vis_base;
     const void*        fn_pch_ts;
     uint32_t           fn_max_locals;
+    uint32_t           fn_num_alabels;
+    const struct FnALabel* fn_alabels;
     FieldRec           field_stack[2048];
     FuncParamRec       param_stack[256];
 
@@ -153,6 +159,8 @@ struct DeclScratch {
         fn_vis_base          = nullptr;
         fn_pch_ts            = nullptr;
         fn_max_locals        = 0;
+        fn_num_alabels       = 0;
+        fn_alabels           = nullptr;
     }
 };
 
@@ -308,6 +316,17 @@ struct LocalTypedefEntry {
     uint32_t len;
     uint32_t type_id;
 };
+
+struct FnALabel { uint64_t hash; uint32_t off; uint32_t len; };
+// The value of `&&label` inside the function being compiled: 1-based index in its list of address-taken
+// labels, 0 when the cursor is not in a function or the name is not in the list.
+__device__ inline uint32_t dscr_label_index(const TokCursor& cur, uint64_t h, uint32_t len) {
+    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
+    if (!d || !d->func_tag_salt || !d->fn_alabels) return 0u;
+    for (uint32_t i = 0; i < d->fn_num_alabels; i++)
+        if (d->fn_alabels[i].hash == h && d->fn_alabels[i].len == len) return i + 1u;
+    return 0u;
+}
 
 // Name lookup among the locals of the function being compiled, for the constant evaluators that have a
 // cursor but no LocalTypedefTable: 1 = a local enumerator (its value in `val`), 0 = another kind of local
@@ -1241,6 +1260,10 @@ struct ConstEval {
             cur.pos++;
             last_ct = 2;
             return (int64_t)dv;
+        }
+        if (k == TK_LAND && cur.kind(1) == TK_IDENT) {   // `&&label` in a static initialiser of the function
+            const uint32_t li = dscr_label_index(cur, cur.tok_val(1), cur.tok_len(1));
+            if (li) { cur.pos += 2; last_ct = 2; return (int64_t)li; }
         }
         if (k == TK_IDENT) {
             {
