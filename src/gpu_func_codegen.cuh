@@ -9773,13 +9773,35 @@ struct FuncCompilerT {
                 uint32_t body_rbrace = (cur.ts->d_match[body_lbrace] != UINT32_MAX && cur.ts->d_match[body_lbrace] < cur.end)
                                        ? cur.ts->d_match[body_lbrace] : cur.end;
                 uint32_t match_pos = UINT32_MAX, def_pos = UINT32_MAX;
+                // Only the chosen case is compiled, up to where control certainly leaves it. That takes a body whose
+                // other parts nobody needs: `whole` = compile all of it the ordinary way. (A label some goto may use;
+                // a case label inside a block or behind an `if`; a declaration at the top of the body.)
+                bool whole = range_has_label(body_lbrace + 1u, body_rbrace);
                 uint32_t p = body_lbrace + 1;
                 int bdep = 0;
-                while (p < body_rbrace) {
+                while (p < body_rbrace && !whole) {
                     uint8_t tk = cur.kinds[p];
+                    const uint8_t pk = cur.kinds[p - 1u];
                     if (tk == TK_LBRACE) { bdep++; p++; continue; }
                     if (tk == TK_RBRACE) { if (bdep > 0) bdep--; p++; continue; }
-                    if (bdep == 0 && tk == TK_CASE) {
+                    if (tk == TK_SWITCH) {   // its cases are its own
+                        TokCursor sw = cur; sw.pos = p + 1u; sw.end = body_rbrace;
+                        sw.skip_balanced(TK_LPAREN, TK_RPAREN);
+                        if (sw.pos >= body_rbrace || cur.kinds[sw.pos] != TK_LBRACE || cur.ts->d_match[sw.pos] == UINT32_MAX || cur.ts->d_match[sw.pos] >= body_rbrace) { whole = true; break; }
+                        p = cur.ts->d_match[sw.pos] + 1u;
+                        continue;
+                    }
+                    if (tk == TK_CASE || tk == TK_DEFAULT) {
+                        if (tk == TK_DEFAULT && pk == TK_COMMA) { p++; continue; }   // _Generic
+                        if (bdep != 0 || (pk != TK_LBRACE && pk != TK_RBRACE && pk != TK_SEMI && pk != TK_COLON)) { whole = true; break; }
+                    } else if (bdep == 0 && (pk == TK_LBRACE || pk == TK_RBRACE || pk == TK_SEMI || pk == TK_COLON)) {
+                        const uint32_t save_p = cur.pos;
+                        cur.pos = p;
+                        const bool dcl = is_local_or_global_type_start();
+                        cur.pos = save_p;
+                        if (dcl) { whole = true; break; }
+                    }
+                    if (tk == TK_CASE) {
                         TokCursor cc{cur.ts, p + 1, body_rbrace, cur.dscr};
                         int64_t cv = parse_const_expr(cc, *env, 0);
                         int64_t cv_hi = cv;
@@ -9789,7 +9811,7 @@ struct FuncCompilerT {
                         p = cc.pos;
                         continue;
                     }
-                    if (bdep == 0 && tk == TK_DEFAULT) {
+                    if (tk == TK_DEFAULT) {
                         p++;
                         if (p < body_rbrace && cur.kinds[p] == TK_COLON) p++;
                         if (def_pos == UINT32_MAX) def_pos = p;
@@ -9797,6 +9819,7 @@ struct FuncCompilerT {
                     }
                     p++;
                 }
+                if (!whole) {
                 uint32_t pick = (match_pos != UINT32_MAX) ? match_pos : def_pos;
                 uint32_t b_start = num_breaks;
                 if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, num_conts, true, num_locals};
@@ -9809,7 +9832,6 @@ struct FuncCompilerT {
                     while (cur.pos < cur.end && !broke) {
                         uint8_t nk = cur.kind();
                         if (nk == TK_CASE || nk == TK_DEFAULT) {
-                            if (num_breaks > b_start) { broke = true; break; }
                             if (nk == TK_CASE) {
                                 cur.pos++; parse_const_expr(cur, *env, 0);
                                 if (cur.match(TK_ELLIPSIS)) parse_const_expr(cur, *env, 0);
@@ -9819,13 +9841,9 @@ struct FuncCompilerT {
                         }
                         if (nk == TK_BREAK) { cur.pos++; cur.match(TK_SEMI); broke = true; break; }
                         uint32_t bf = cur.pos;
-                        uint32_t r_before = num_rets;
-                        if (is_local_or_global_type_start()) gen_local_decl(depth + 1);
-                        else gen_stmt(depth + 1);
-                        if (num_breaks > b_start || num_rets > r_before) {
-                            uint8_t after_k = cur.kind();
-                            if (after_k == TK_CASE || after_k == TK_DEFAULT || after_k == TK_RBRACE) { broke = true; break; }
-                        }
+                        gen_stmt(depth + 1);
+                        // (a `break` or `return` that control may pass by is no end: what follows, the next cases included, still runs)
+                        if (stmt_terminated) { broke = true; break; }
                         if (cur.pos == bf) cur.pos++;
                     }
                     pop_scope();
@@ -9833,11 +9851,14 @@ struct FuncCompilerT {
                 }
                 if (loop_depth > 0) loop_depth--;
                 uint32_t exit_pos = a.pos;
+                // a jump to the exit from the middle: locals the body changes are not constant behind it
+                if (num_breaks > b_start) invalidate_mutated_locals(body_lbrace, body_rbrace);
                 for (uint32_t bi = b_start; bi < num_breaks; bi++) a.patch_branch(sc->break_patches[bi], exit_pos);
                 num_breaks = b_start;
                 cur.pos = (body_rbrace < cur.end) ? (body_rbrace + 1) : cur.end;
                 stmt_terminated = false;
                 return;
+                }
             }
             cur.pos = save_lp;
         }
