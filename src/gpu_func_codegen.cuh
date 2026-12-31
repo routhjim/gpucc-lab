@@ -7779,6 +7779,11 @@ struct FuncCompilerT {
     __device__ __noinline__ void scan_addr_labels(uint32_t s, uint32_t e) {
         num_alabels = 0; cg_entries = 0; cg_shared_head = UINT32_MAX;
         sc->dscr.fn_alabels = sc->alabels; sc->dscr.fn_num_alabels = 0;
+        // Names that stand in front of a `:` anywhere in the body, as a 256-bit filter, built when the
+        // first `) && name` is met: almost every such name is a variable, and looking for its `name:`
+        // through the whole body each time made this scan quadratic (SQLite: +30 ms of parse time).
+        uint64_t colon_names[4] = {0ull, 0ull, 0ull, 0ull};
+        bool colon_names_ready = false;
         for (uint32_t p = s; p + 1u < e; p++) {
             if (__ldg(cur.kinds + p) != TK_LAND || __ldg(cur.kinds + p + 1u) != TK_IDENT) continue;
             // `x && y` is the binary operator: the token before a unary `&&` cannot end an operand.
@@ -7787,6 +7792,15 @@ struct FuncCompilerT {
             const uint64_t h = __ldg(cur.vals + p + 1u); const uint32_t l = __ldg(cur.lens + p + 1u);
             if (pk == TK_RPAREN) {
                 // `(void *)&&lab` or `(a) && lab`: a label only if the function defines `lab:` somewhere.
+                if (!colon_names_ready) {
+                    for (uint32_t q = s; q + 1u < e; q++)
+                        if (__ldg(cur.kinds + q) == TK_IDENT && __ldg(cur.kinds + q + 1u) == TK_COLON) {
+                            const uint64_t ch = __ldg(cur.vals + q);
+                            colon_names[(ch >> 6) & 3u] |= 1ull << (ch & 63u);
+                        }
+                    colon_names_ready = true;
+                }
+                if (!((colon_names[(h >> 6) & 3u] >> (h & 63u)) & 1ull)) continue;
                 bool def = false;
                 for (uint32_t q = s; q + 1u < e && !def; q++)
                     def = (__ldg(cur.kinds + q) == TK_IDENT && __ldg(cur.kinds + q + 1u) == TK_COLON &&
