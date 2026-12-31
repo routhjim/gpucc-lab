@@ -332,11 +332,14 @@ def cmd_ask(a):
             rp = u.path("replies", "%s.%d.txt" % (m.group(1), k))
             if os.path.exists(rp):
                 continue
-            body = json.dumps({"model": a.model, "temperature": 0, "messages": [{"role": "user", "content": open(os.path.join(pd, p)).read()}]}).encode()
-            req = urllib.request.Request(a.endpoint.rstrip("/") + "/chat/completions", body, {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=900) as r:
-                open(rp, "w").write(json.load(r)["choices"][0]["message"]["content"])
-            print("%s: %s answered" % (u.name, p))
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
+            import llm_client
+            text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0)
+            open(rp, "w").write(text)
+            open(rp + ".meta.json", "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
+            if info["reasoning"]:
+                open(rp + ".reasoning", "w").write(info["reasoning"])
+            print("%s: %s answered in %.0f s" % (u.name, p, info["seconds"]), flush=True)
 
 
 # ----------------------------------------------------------------------------- replies
