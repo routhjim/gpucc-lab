@@ -61,13 +61,36 @@ case_ "sorted, by a comparison function of its own" "$T" "$H int cmp(const void 
 case_ "K&R definitions" "$T" "$H int len(p, k) struct node *p; int k; { return p ? 1 + len(p->next, k) : k; } $M printf(\"%d\\n\", len(l, 3)); return 0; }"
 
 # ---- one member stays wide ----
-case_ "address of a member" "taken, 24 -> 16 bytes \(stay 8 bytes: next\)" "$H$M { struct node **q = &l; while (*q) q = &(*q)->next; *q = cons(99, 0); printf(\"%ld\\n\", sum(l)); } return 0; }"
+case_ "address of a member and of a local pointer" "taken, 24 -> 16 bytes \(stay 8 bytes: next: address of a local pointer\)" "$H$M { struct node **q = &l; while (*q) q = &(*q)->next; *q = cons(99, 0); printf(\"%ld\\n\", sum(l)); } return 0; }"
 Q='struct q { struct q *a, *b, *c; int k; }; struct q *mkq(struct q *n, int k) { struct q *p = calloc(1, sizeof *p); p->a = n; p->b = n ? n->a : 0; p->k = k; return p; } int sq(struct q *p) { int s = 0; for (; p; p = p->a) s = s * 3 + p->k + (p->b ? p->b->k : 0) + (p->c != 0); return s; }'
-case_ "static initializer" "struct q: taken, 32 -> 24 bytes \(stay 8 bytes: c\)" "$H$Q struct q s1 = {0, 0, 0, 5}; struct q s2 = {0, 0, &s1, 6}; $M printf(\"%d %d\\n\", s2.c->k, sq(mkq(mkq(mkq(&s2, 1), 2), 3))); return 0; }"
-case_ "static initializer by name" "struct q: taken, 32 -> 24 bytes \(stay 8 bytes: c\)" "$H$Q struct q s1 = {0, 0, 0, 5}; struct q s2[2] = {{0, 0, 0, 1}, {.k = 3, .c = &s1}}; $M printf(\"%d %d\\n\", s2[1].c->k, sq(mkq(mkq(s2 + 1, 2), 3))); return 0; }"
-case_ "member array used as an array" "stay 8 bytes: kid" "#include <stdio.h>
+case_ "static initializer" "struct q: taken, 32 -> 24 bytes \(stay 8 bytes: c: static initializer\)" "$H$Q struct q s1 = {0, 0, 0, 5}; struct q s2 = {0, 0, &s1, 6}; $M printf(\"%d %d\\n\", s2.c->k, sq(mkq(mkq(mkq(&s2, 1), 2), 3))); return 0; }"
+case_ "static initializer by name" "struct q: taken, 32 -> 24 bytes \(stay 8 bytes: c: static initializer\)" "$H$Q struct q s1 = {0, 0, 0, 5}; struct q s2[2] = {{0, 0, 0, 1}, {.k = 3, .c = &s1}}; $M printf(\"%d %d\\n\", s2[1].c->k, sq(mkq(mkq(s2 + 1, 2), 3))); return 0; }"
+case_ "member passed to a function that is not here" "$N" "$H$M { char *e; l->other = 0; e = (char *)0; strtol(\"12x\", (char **)&l->other, 10); printf(\"%s %ld\\n\", (char *)l->other, sum(l->next)); } return 0; }"
+
+# ---- arrays of pointers, and pointers to pointers: a whole class in 4 bytes, or in 8 ----
+A='struct node **arr(int n) { struct node **a = (struct node **)malloc(n * sizeof(struct node *)); int i; for (i = 0; i < n; i++) a[i] = cons(i * 3, i ? a[i - 1] : 0); return a; } long sa(struct node **a, int n) { long s = 0; while (n--) s = s * 5 + (*a++)->key; return s; }'
+case_ "member address walked through a member array" "taken, 48 -> 24" "#include <stdio.h>
 #include <stdlib.h>
 struct t { struct t *kid[2]; struct t *a, *b, *c; int k; }; int n(struct t **v) { return v[0] ? v[0]->k + v[1]->k : 0; } int main(void) { struct t *x = calloc(1, sizeof *x), *y = calloc(1, sizeof *y), *z = calloc(1, sizeof *z); y->k = 3; z->k = 4; x->kid[0] = y; x->kid[1] = z; x->a = y; printf(\"%d %d %d\\n\", n(x->kid), n(y->kid), x->a->k); return 0; }"
+case_ "array on the heap" "$T" "$H$A $M { struct node **a = arr(50), **b = &a[7]; a = realloc(a, 90 * sizeof(struct node *)); a[70] = l; b = a + 70; printf(\"%ld %d %d\\n\", sa(a, 50), (int)(b - a), (*b)->key); } return 0; }"
+case_ "array, sized by sizeof *a, cleared and copied by it" "$T" "$H$M { struct node **a, **b; a = calloc(20, sizeof *a); b = malloc(20 * sizeof *b); memset(b, 0, 20 * sizeof *b); for (i = 0; i < 20; i++) a[i] = i % 3 ? l : 0; memcpy(b, a, 20 * sizeof *b); for (i = 0; i < 20; i++) printf(\"%d\", b[i] == l); puts(\"\"); } return 0; }"
+case_ "array cleared by a number of bytes" "$T" "$H$M { struct node **a = malloc(20 * sizeof *a), **g = malloc(8); g[0] = l; memset(a, 0, 160); a[19] = l; printf(\"%d %d %ld\\n\", a[3] == 0, a[19] == g[0], sum(*g)); } return 0; }"
+case_ "array copied by a size kept in a variable" "$T" "$H$M { int z = 20 * sizeof(struct node *); struct node **a = malloc(z), **b = malloc(z), **g = malloc(16); g[0] = g[1] = l; for (i = 0; i < 20; i++) a[i] = l; memcpy(b, a, z); printf(\"%d %d\\n\", b[19] == l, g[1] == l); } return 0; }"
+case_ "array sized by sizeof(void *)" "$T" "$H$M { struct node **a = malloc(20 * sizeof(void *)), **b = malloc(20 * sizeof(void *)); for (i = 0; i < 20; i++) a[i] = l; memcpy(b, a, 20 * sizeof(void *)); printf(\"%d\\n\", b[19] == l); } return 0; }"
+case_ "array sorted" "$T" "$H int cmp(const void *a, const void *b) { struct node *x = *(struct node *const *)a, *y = *(struct node *const *)b; return x->key - y->key; } $M { struct node **a = malloc(12 * sizeof *a); for (i = 0; i < 12; i++) a[i] = cons(i * 5 % 12, 0); qsort(a, 12, sizeof *a, cmp); for (i = 0; i < 12; i++) printf(\"%d \", a[i]->key); } return 0; }"
+case_ "array sorted by a size in numbers" "$T" "$H int cmp(const void *a, const void *b) { struct node *x = *(struct node **)a, *y = *(struct node **)b; return x->key - y->key; } $M { struct node **a = malloc(12 * sizeof *a); for (i = 0; i < 12; i++) a[i] = cons(i * 5 % 12, 0); qsort(a, 12, 8, cmp); for (i = 0; i < 12; i++) printf(\"%d \", a[i]->key); } return 0; }"
+case_ "array read as numbers" "$N" "$H$M { struct node **a = malloc(8 * sizeof *a); long *w; for (i = 0; i < 8; i++) a[i] = i == 5 ? l : 0; w = (long *)a; for (i = 0; i < 8; i++) printf(\"%d\", w[i] != 0); puts(\"\"); } return 0; }"
+case_ "array read as numbers behind a void *" "$N" "$H int c(void *v, int n) { long *w = v; int s = 0; while (n--) s += w[n] != 0; return s; } $M { struct node **a = calloc(8, sizeof *a); a[5] = l; printf(\"%d\\n\", c(a, 8)); } return 0; }"
+case_ "size of a pointer printed" "$T" "$H$M { struct node **a = malloc(8 * sizeof *a); a[1] = l; printf(\"%d %d %d\\n\", (int)sizeof *a, (int)sizeof(struct node *), a[1]->key); } return 0; }"
+case_ "arrays of arrays" "$T" "$H$M { struct node ***t = malloc(5 * sizeof *t); int j; for (i = 0; i < 5; i++) { t[i] = malloc(4 * sizeof *t[i]); for (j = 0; j < 4; j++) t[i][j] = cons(i * 10 + j, l); } printf(\"%d %d\\n\", t[4][3]->key, (*t[2]++)->key + t[2][0]->key); } return 0; }"
+case_ "array handed to another file" "$T" "$H$A long far(struct node **, int); $M { struct node **a = arr(30); printf(\"%ld %ld\\n\", far(a, 30), far(a + 4, 3)); } return 0; }" "struct node { struct node *next; struct node *other; int key; }; long far(struct node **v, int n) { long s = 0; int i; for (i = 0; i < n; i++) s = s * 2 + v[i]->key + (v[i]->next == v[i ? i - 1 : 0]); return s; }"
+case_ "swap through pointers to members" "$T" "$H void sw(struct node **a, struct node **b) { struct node *t = *a; *a = *b; *b = t; } $M { l->other = l->next->next; sw(&l->next, &l->other); sw(&l->next->next, &l->other->other); printf(\"%d %d %d\\n\", l->next->key, l->other->key, l->next->next == 0); } return 0; }"
+case_ "arguments of main beside it" "$T" "#include <stddef.h>
+$H int main(int argc, char **argv) { struct node *l = 0; char **names = malloc(4 * sizeof *names); int i; for (i = 0; i < 4; i++) names[i] = i < argc ? argv[0] : \"none\"; for (i = 0; i < 9; i++) l = cons(i, l); printf(\"%s %d %ld\\n\", names[3], names[0] == argv[0], sum(l)); return 0; }"
+case_ "typedef of a pointer, member and array" "struct ent: taken, 24 -> 12" "#include <stdio.h>
+#include <stdlib.h>
+typedef struct ent { struct ent *next; int k; char *s; } *Ent; typedef struct tab { int n; Ent *a; } *Tab;
+int main(void) { Tab t = malloc(sizeof *t); int i, s = 0; t->n = 7; t->a = (Ent *)malloc(7 * sizeof(Ent)); for (i = 0; i < 7; i++) t->a[i] = 0; for (i = 0; i < 40; i++) { Ent e = malloc(sizeof *e), *h = &t->a[i % 7]; while (*h && (*h)->k < 20) h = &(*h)->next; e->k = i; e->s = \"q\"; e->next = *h; *h = e; } for (i = 0; i < 7; i++) { Ent e; for (e = t->a[i]; e; e = e->next) s = (s * 3 + e->k) % 10007; } printf(\"%d\\n\", s); return 0; }"
 
 # ---- refused ----
 case_ "bytes read through char *" "$N" "$H$M { char *c = (char *)l; int z = 0; for (i = 0; i < (int)sizeof *l; i++) z += c[i] == 9; printf(\"%d %ld\\n\", z > 0, sum(l)); } return 0; }"
@@ -85,6 +108,9 @@ case_ "size printed" "$N" "$H$M printf(\"%d %ld\\n\", (int)sizeof(struct node), 
 case_ "size printed by way of a variable" "$N" "$H$M { int z = sizeof(struct node), y; y = z * 2; printf(\"%d %ld\\n\", y, sum(l)); } return 0; }"
 case_ "size printed by another function" "$N" "$H void show(int a, unsigned long z) { long k = z; printf(\"%ld\\n\", k + a); } $M show(1, sizeof *l); printf(\"%ld\\n\", sum(l)); return 0; }"
 case_ "size kept in a member, printed later" "$N" "$H struct info { int n; long z; } in; $M { struct info *q = &in; q->z = sizeof(struct node); q->n = 1; printf(\"%ld\\n\", in.z); } return 0; }"
+case_ "distance of two elements in bytes" "$N" "$H$M { struct node *a = malloc(5 * sizeof *a); char *e = (char *)(a + 3); a[3].key = 1; printf(\"%d %ld\\n\", (int)(e - (char *)a), sum(l)); } return 0; }"
+case_ "distance of two array elements in bytes" "$T" "$H$M { struct node **a = malloc(5 * sizeof *a); char *e = (char *)(a + 3); a[3] = l; printf(\"%d %ld\\n\", (int)(e - (char *)a), sum(a[3])); } return 0; }"
+case_ "distance in elements" "$T" "$H$M { struct node *a = malloc(5 * sizeof *a), *e = a + 3, **b = malloc(9 * sizeof *b), **g = b + 7; *g = l; printf(\"%d %d %ld\\n\", (int)(e - a), (int)(g - b), sum(*g)); } return 0; }"
 case_ "size as a subscript" "$N" "$H int t[64]; $M { int z = sizeof(struct node); for (i = 0; i < 64; i++) t[i] = i * i; printf(\"%d %ld\\n\", t[z], sum(l)); } return 0; }"
 case_ "size returned, then compared" "$N" "$H int zs(void) { return sizeof(struct node); } $M if (zs() == 24) puts(\"24\"); printf(\"%ld\\n\", sum(l)); return 0; }"
 case_ "size through a pointer to an integer" "$N" "$H void put(int *p, int v) { *p = v; } $M { int z; put(&z, sizeof *l); printf(\"%d %ld\\n\", z, sum(l)); } return 0; }"

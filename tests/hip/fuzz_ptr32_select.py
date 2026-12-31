@@ -54,7 +54,7 @@ class Gen:
             g.main.append(f"struct {N} *l{i} = 0, *q{i}, *t{i}; for (i = 0; i < {r.randint(3, 40)}; i++) l{i} = mk{i}(i * {r.randint(1, 9)}, l{i});")
     def op(g):
         r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; l = f"l{i}"; q = f"q{i}"; t = f"t{i}"; f = r.choice(s.f); j = r.randrange(g.n)
-        c = r.randrange(13)
+        c = r.randrange(19)
         if c == 0: return f"for ({t} = 0; {l}; {l} = {q}) {{ {q} = {l}->next; {l}->next = {t}; {t} = {l}; }} {l} = {t};"
         if c == 1:
             for n, k, T, cnt in s.f:
@@ -80,6 +80,15 @@ class Gen:
         if c == 11:
             for n, k, T, cnt in s.f:
                 if k == "s": return f"for (i = 0, {q} = {l}; {q}; {q} = {q}->next, i++) {q}->{n} = \"abcdefgh\" + i % 8;"
+        if c >= 13:                                                      # arrays of pointers on the heap, pointers to pointers
+            z = r.choice(["sizeof *a", f"sizeof(struct {N} *)", f"sizeof(struct {N} *)", "sizeof a[0]", "sizeof(void *)", "8"] if r.random() < .4 else ["sizeof *a", f"sizeof(struct {N} *)"]); m = r.randint(3, 30)
+            al = r.choice([f"malloc({m} * {z})", f"calloc({m}, {z})", f"(struct {N} **)malloc({z} * {m})", f"get({m} * {z})"]); fill = f"for (i = 0; i < {m}; i++) a[i] = mk{i}(i * 7 % {m}, i ? a[i - 1] : 0);"
+            if c == 13: return f"{{ struct {N} **a = {al}; {fill} printf(\"%ld %ld \", sum{i}(a[{m - 1}]), sum{i}(a[{r.randrange(m)}])); {l} = a[{m // 2}]; }}"
+            if c == 14: return f"{{ struct {N} **a = {al}, **b = malloc({m} * {z}), **e; {r.choice([f'memset(b, 0, {m} * {z});', ''])} {fill} memcpy(b, a, {m} * {z}); for (e = b + {m}; b < e; b++) printf(\"%d\", (*b)->key); }}"
+            if c == 15: nm = g.new("pc"); g.fn.append(f"int {nm}(const void *a, const void *b) {{ struct {N} *x = *(struct {N} *const *)a, *y = *(struct {N} **)b; return x->key - y->key; }}"); return f"{{ struct {N} **a = {al}; {fill} qsort(a, {m}, {z}, {nm}); for (i = 0; i < {m}; i++) printf(\"%d \", a[i]->key); }}"
+            if c == 16: nm = g.new("sw"); g.fn.append(f"void {nm}(struct {N} **a, struct {N} **b) {{ struct {N} *t = *a; *a = *b; *b = t; }}"); p = r.choice([x[0] for x in s.ptrs() if x[2] == i]); return f"{{ struct {N} **a = {al}; {fill} {nm}(a, a + {r.randrange(m)}); {nm}(&a[0]->{p}, &a[1]->{p}); if (a[0]->{p}) printf(\"%d \", a[0]->{p}->key); a[0]->{p} = 0; a[1]->{p} = a[0]; printf(\"%ld \", sum{i}(a[1])); }}"
+            if c == 17: nm = g.new("tab"); g.fn.append(f"struct {N} **{nm}(int n) {{ struct {N} **a = {al.replace(str(m) + ' *', '(n + ' + str(m) + ') *') if 'malloc(' + str(m) in al else f'calloc(n + {m}, sizeof *a)'}; int i; for (i = 0; i < n; i++) a[i] = mk{i}(i, 0); return a; }}"); return f"{{ struct {N} **a = {nm}({m}), **b = a; a = realloc(a, {2 * m} * sizeof *a); (void)b; a[{2 * m - 1}] = {l}; printf(\"%d %d \", a[{r.randrange(m)}]->key, a[{2 * m - 1}] == {l}); }}"
+            return f"{{ struct {N} ***t = malloc(4 * sizeof *t); int j; for (i = 0; i < 4; i++) {{ struct {N} **a = {al}; t[i] = a; for (j = 0; j < 3; j++) t[i][j] = mk{i}(i * 9 + j, {l}); }} printf(\"%d %d \", t[3][2]->key, (*t[1])->key); {l} = t[2][1]; }}"
         return f"printf(\"%ld \", sum{i}({l}));"
     def hide(g, i, use, ret="long"):                                     # `use` looks at `void *v`; reached in a roundabout way
         r = g.r; N = g.S[i].name; nm = g.new("look"); g.fn.append(f"{ret} {nm}(const void *v) {{ {use} }}"); a = f"l{i}"
@@ -93,7 +102,7 @@ class Gen:
             nm = n2
         return f"printf(\"%ld \", (long){nm}({a}));"
     def trap(g):
-        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(14); g.traps.append(c)
+        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(18); g.traps.append(c)
         if c == 0: return g.hide(i, f"return *(const int *)((const char *)v + {o});")
         if c == 1: return g.hide(i, f"const unsigned char *c = v; return c[{o}] + 256 * c[{o + 1}];")
         if c == 2: return g.hide(i, f"long b[40]; memcpy(b, v, {s.off()}); return ((int *)b)[{o // 4}];")
@@ -107,6 +116,10 @@ class Gen:
         if c == 10: v = g.new("sz"); g.fn.append(f"int {v}(unsigned long z) {{ return z == {s.off()}; }}"); return f"printf(\"%d \", {v}(sizeof(struct {N})));"
         if c == 11: return f"{{ unsigned long a = (unsigned long)l{i} + {o}; printf(\"%d \", *(int *)a); }}"
         if c == 12: return f"{{ int t[400], z = sizeof(struct {N}); for (i = 0; i < 400; i++) t[i] = i * 3; printf(\"%d \", t[z]); }}"
+        if c == 14: return f"{{ struct {N} **a = calloc(9, sizeof *a); long *w; a[4] = l{i}; w = (void *)a; for (i = 0; i < 9; i++) printf(\"%d\", w[i] != 0); }}"
+        if c == 15: v = g.new("rd"); g.fn.append(f"int {v}(void *v, int n) {{ unsigned long *w = v; return *(int *)(w[n] + {o}); }}"); return f"{{ struct {N} **a = calloc(9, sizeof *a); a[6] = l{i}; printf(\"%d \", {v}(a, 6)); }}"
+        if c == 16: return f"{{ struct {N} **a = malloc(6 * sizeof *a), **g = malloc(16); g[0] = g[1] = l{i}; memset(a, 0, 48); a[5] = g[0]; printf(\"%d %d %d \", (int)sizeof *a, g[1] == a[5], a[2] == 0); }}"
+        if c == 17: return f"{{ struct {N} **a = malloc(5 * sizeof *a); char *e; a[3] = l{i}; e = (char *)(a + 3); printf(\"%d %d \", (int)(e - (char *)a), *(struct {N} **)e == l{i}); }}"
         return f"{{ void *b = calloc(1, 400); struct {N} *a; ((int *)b)[{o // 4}] = 77; a = b; printf(\"%d \", a->key); }}"
     def program(g):
         r = g.r; g.base()

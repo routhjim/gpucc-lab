@@ -31,8 +31,15 @@ certain is that nobody else sees the layout. A structure is refused when
 - two files define it differently, or declare a function or variable with it differently;
 - a structure it is part of is refused.
 
-One member alone keeps 8 bytes when its address is taken, when a static initializer gives it an address, when a member array is
-used as an array, or when it is given the address of a local variable directly.
+**Members, arrays and pointers to pointers.** Every place in memory that holds a pointer (a member, an element of an array, a static variable) belongs to a class: all places that a
+`T **` of the program can point to are one. `q = &p->next`, `*q = x`, `a[i]`, passing `T **` to a function and `realloc` of an array join classes. A class is stored in 4 bytes as a
+whole or not at all; so arrays of pointers on the heap shrink too, and a member whose address is taken can still be small. A class stays wide when
+
+- the address of a local pointer variable is in it (`T *l; T **q = &l;`), since variables are always 8 bytes;
+- a static initializer gives one of its places an address, or the address of a local variable is stored in one directly;
+- it is reached by code that is not in the program, `main`'s arguments included, or read as another type, or in a union or a structure that is not taken;
+- it is sorted, filled or copied (`qsort`, `memset`, `memcpy`) by a size that is not written with `sizeof` of such a pointer, or `sizeof(void *)` may stand for it: a number like 8 would run
+  over an array of half the size.
 
 Nothing is taken at all when some text is not understood (inline assembly, `__thread`, `_Generic`, vector types, atomics), with
 `-fno-strict-aliasing`, with object files, archives or libraries other than `-lm`, or when the program has its own `malloc`.
@@ -88,22 +95,21 @@ Memory of a size class stays with that size; large blocks are returned to the sy
 - A loop that does nothing but follow a list that lies wholly in the L1 cache takes 0.45 cycles more per node (+11%), for the jump that is not taken.
 - Compile time of an invocation that links: nothing measurable for a small program, Lua (32 files) 0.45 -> 0.50 s, SQLite with its shell 0.69 -> 0.79 s. Half of it for Lua is that
   precompiled headers are not used, since the analysis has to see every declaration.
-- Arrays of pointers on the heap keep 8 bytes per element; only members shrink (`em3d` and `mst` would gain from it).
 
 ## Measurements
 
 Unmodified Olden sources, one invocation, no language model, Ryzen 9 8945HX, 2026-12-31. User-mode cycles in billions, minimum of 3 runs, other jobs running:
 
-| program | gpucc | gpucc -fptr32 | change | peak MB | taken |
+| program | -fno-ptr32 | default | change | peak MB | taken |
 |---|---:|---:|---:|---|---|
-| health | 7.59 | 4.36 | -43% | 474 -> 249 | List, Patient |
-| voronoi | 4.73 | 3.59 | -24% | 818 -> 423 | VERTEX, EDGE_STACK |
-| bisort | 8.49 | 6.52 | -23% | 66 -> 36 | node |
-| perimeter | 1.88 | 1.59 | -15% | 343 -> 174 | quad_struct |
-| tsp | 4.59 | 3.97 | -14% | 130 -> 101 | tree |
-| mst | 4.08 | 3.66 | -10% | 400 -> 278 | hash, hash_entry, vert_st |
-| treeadd | 20.43 | 20.01 | -2% | 514 -> 260 | tree |
-| em3d | 5.88 | 5.83 | -1% | 96 -> 102 | node_t, graph_t |
+| health | 7.19 | 4.09 | -43% | 474 -> 249 | List, Patient |
+| voronoi | 4.74 | 3.53 | -26% | 818 -> 423 | VERTEX, EDGE_STACK |
+| bisort | 7.14 | 5.74 | -20% | 66 -> 36 | node |
+| perimeter | 1.86 | 1.64 | -12% | 343 -> 174 | quad_struct |
+| tsp | 4.65 | 4.04 | -13% | 130 -> 101 | tree |
+| mst | 4.41 | 3.74 | -15% | 400 -> 202 | hash, hash_entry, vert_st, graph_st, the hash arrays |
+| treeadd | 12.04 | 10.97 | -9% | 514 -> 260 | tree |
+| em3d | 5.95 | 5.95 | 0 | 96 -> 70 | node_t, graph_t, table_t, all arrays of pointers |
 
 In `bh` nothing is taken (its nodes are cast between types); `power` (3.94 and 3.93) has too little data to matter. With small inputs nothing changes (runs of a few milliseconds), except
 `health` with 10 MB of data: 4.75 and 2.84.
