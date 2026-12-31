@@ -1,0 +1,80 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite find_ellipse.c ellipsematching key=627252a34951dd2a0c3f kinds=body-temporary fp-reassoc=yes attempts=1 guards=0 lines=76 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan
+| MAT * ellipsematching(MAT * grad_x, MAT * grad_y) {
+| 	int i, n, k;
+| 	// Compute the sine and cosine of the angle to each point in each sample circle
+| 	//  (which are the same across all sample circles)
+| 	double sin_angle[NPOINTS], cos_angle[NPOINTS], theta[NPOINTS];
+| 	for (n = 0; n < NPOINTS; n++) {
+| 		theta[n] = (double) n * 2.0 * PI / (double) NPOINTS;
+| 		sin_angle[n] = sin(theta[n]);
+| 		cos_angle[n] = cos(theta[n]);
+| 	}
+| 
+| 	// Compute the (x,y) pixel offsets of each sample point in each sample circle
+| 	int tX[NCIRCLES][NPOINTS], tY[NCIRCLES][NPOINTS];
+| 	for (k = 0; k < NCIRCLES; k++) {
+| 		double rad = (double) (MIN_RAD + 2 * k); 
+| 		for (n = 0; n < NPOINTS; n++) {
+| 			tX[k][n] = (int) (cos(theta[n]) * rad);
+| 			tY[k][n] = (int) (sin(theta[n]) * rad);
+| 		}
+| 	}
+| 	
+| 	int MaxR = MAX_RAD + 2;
+| 	
+| 	// Allocate memory for the result matrix
+| 	int height = grad_x->m, width = grad_x->n;
+| 	MAT * gicov = m_get(height, width);
+| 	
+| 	// Split the work among multiple threads, if OPEN is defined
+| 	#ifdef OPEN
+| 	#pragma omp parallel for num_threads(omp_num_threads)
+| 	#endif
+| 	// Scan from left to right, top to bottom, computing GICOV values
+| 	for (i = MaxR; i < width - MaxR; i++) {
+| 		double Grad[NPOINTS];
+| 		int j, k, n, x, y;
+| 		
+| 		for (j = MaxR; j < height - MaxR; j++) {
+| 			// Initialize the maximal GICOV score to 0
+| 			double max_GICOV = 0;	
+| 			
+| 			// Iterate across each stencil
+| 			for (k = 0; k < NCIRCLES; k++) {
+| 				// Iterate across each sample point in the current stencil
+| 				for (n = 0; n < NPOINTS; n++)	{
+| 					// Determine the x- and y-coordinates of the current sample point
+| 					y = j + tY[k][n];
+| 					x = i + tX[k][n];
+| 					//
+| 					// Compute the combined gradient value at the current sample point
+| 					Grad[n] = m_get_val(grad_x, y, x) * cos_angle[n] + m_get_val(grad_y, y, x) * sin_angle[n];
+| 				}
+| 				
+| 				// Compute the mean gradient value across all sample points
+| 				double sum = 0.0;
+| 				for (n = 0; n < NPOINTS; n++) sum += Grad[n];
+| 				double mean = sum / (double)NPOINTS;
+| 				
+| 				// Compute the variance of the gradient values
+| 				double var = 0.0;				
+| 				for (n = 0; n < NPOINTS; n++)	{
+| 					double sum = Grad[n] - mean;
+| 					var += sum * sum;
+| 				}				
+| 				var = var / (double) (NPOINTS - 1);
+| 				
+| 				// Keep track of the maximal GICOV value seen so far
+| 				if (mean * mean / var > max_GICOV) {
+| 					m_set_val(gicov, j, i, mean / sqrt(var));
+| 					max_GICOV = mean * mean / var;
+| 				}
+| 			}
+| 		}
+| 	}
+| 	
+| 	return gicov;
+| }

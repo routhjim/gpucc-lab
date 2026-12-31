@@ -1,0 +1,7 @@
+fn send_all_trees calls=20 conf=0.8
+fn send_tree calls=40
+loop send_all_trees +8 trip=18 conf=0.8
+if send_all_trees +5 p=0
+if send_all_trees +6 p=0
+if send_all_trees +7 p=1
+if send_all_trees +10 p=0.167 conf=0.8

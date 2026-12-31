@@ -1,0 +1,2 @@
+fn adler32 calls=42
+show adler32_z

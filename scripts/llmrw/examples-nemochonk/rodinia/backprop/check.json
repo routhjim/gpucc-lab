@@ -1,0 +1,20 @@
+[
+ {
+  "unit": "rodinia/backprop",
+  "fn": "bpnn_adjust_weights",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the function uses old-style K&R parameter declarations, so the recogniser skips both loops entirely; the header cannot be changed to make them reachable"
+ },
+ {
+  "unit": "rodinia/backprop",
+  "fn": "bpnn_layerforward",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the function uses old-style K&R parameter declarations, so the recogniser does not reach either loop; the header cannot be changed"
+ }
+]

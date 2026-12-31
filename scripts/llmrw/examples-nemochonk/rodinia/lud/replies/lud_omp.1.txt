@@ -1,0 +1,3 @@
+function: lud_omp
+verdict: none
+note: Both rejected innermost k loops use computed or strided flat-array subscripts ((i_global+k)*size+... and BS*k+j); neither can be changed into the accepted last-subscript counter form without altering the reduction and store order.

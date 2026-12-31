@@ -1,0 +1,3 @@
+cold luaH_get getgeneric luaH_getint luaV_flttointeger conf=0.9
+fn luaH_getshortstr calls=1 conf=0.9
+show luaV_execute

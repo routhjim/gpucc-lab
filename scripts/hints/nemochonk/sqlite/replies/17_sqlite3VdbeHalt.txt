@@ -1,0 +1,30 @@
+fn sqlite3VdbeHalt calls=300005
+fn closeAllCursors calls=300005
+fn sqlite3VdbeEnter calls=300000
+fn sqlite3VdbeLeave calls=300000
+fn sqlite3VdbeCheckFk calls=300000
+fn sqlite3VdbeCloseStatement calls=300000
+fn sqlite3VdbeSetChanges calls=300000
+fn vdbeCommit calls=3 conf=0.7
+fn sqlite3CommitInternalChanges calls=3 conf=0.7
+cold sqlite3CloseSavepoints sqlite3DbFree sqlite3RollbackAll sqlite3SystemError
+if sqlite3VdbeHalt +4 p=0
+if sqlite3VdbeHalt +9 p=0.99999
+if sqlite3VdbeHalt +14 p=0
+if sqlite3VdbeHalt +23 p=0
+if sqlite3VdbeHalt +35 p=1
+if sqlite3VdbeHalt +38 p=0.00001 conf=0.6
+if sqlite3VdbeHalt +42 p=1
+if sqlite3VdbeHalt +44 p=0
+if sqlite3VdbeHalt +50 p=0
+if sqlite3VdbeHalt +56 p=0
+if sqlite3VdbeHalt +59 p=0
+if sqlite3VdbeHalt +77 p=1
+if sqlite3VdbeHalt +78 p=1
+if sqlite3VdbeHalt +89 p=0.99999
+if sqlite3VdbeHalt +91 p=0
+if sqlite3VdbeHalt +103 p=0.99999
+if sqlite3VdbeHalt +104 p=1
+if sqlite3VdbeHalt +114 p=0.99999
+if sqlite3VdbeHalt +115 p=0.99999
+show closeAllCursors sqlite3VdbeCloseStatement sqlite3VdbeSetChanges sqlite3VdbeCheckFk vdbeCommit

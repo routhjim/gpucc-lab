@@ -1,0 +1,6 @@
+fn luaS_new calls=200 conf=0.5
+loop luaS_new +4 trip=1.95 conf=0.5
+if luaS_new +5 p=0.05 conf=0.4
+loop luaS_new +8 trip=1
+cold auxgetstr auxsetstr luaT_objtypename resume_error
+show strcmp luaS_newlstr strlen

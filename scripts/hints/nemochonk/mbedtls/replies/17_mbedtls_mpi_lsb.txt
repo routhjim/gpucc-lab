@@ -1,0 +1,3 @@
+fn mbedtls_mpi_lsb calls=0
+cold mbedtls_mpi_lsb
+show mbedtls_sha256_ret

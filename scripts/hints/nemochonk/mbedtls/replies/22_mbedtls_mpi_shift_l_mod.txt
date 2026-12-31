@@ -1,0 +1,5 @@
+fn mbedtls_mpi_shift_l_mod calls=0
+fn mbedtls_sha256_ret calls=1
+cold mbedtls_mpi_shift_l_mod
+cold-rest
+show mbedtls_sha256_ret

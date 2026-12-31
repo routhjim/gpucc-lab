@@ -1,0 +1,20 @@
+function: ex_matvec
+verdict: rewrite
+kinds: local-accumulator
+guard: DISJOINT(y, nr, A, nr) && DISJOINT(y, nr, x, nc)
+fact: noalias y A, y x: y[i] is held in a local while row i of A and x are read | needed: yes | covered: guard
+fuzz: nr = rnd(0, NR); nc = rnd(0, NC); A = arr(REAL, NR * NC); x = arr(REAL, NC); y = arr(REAL, NR)
+note: the sum is added in the same order; y[i] is stored once, after the loop over j
+code:
+void ex_matvec(int nr, int nc, REAL A[NR][NC], REAL x[NC], REAL y[NR])
+{
+  int i, j;
+
+  for (i = 0; i < nr; i++)
+    {
+      REAL acc = 0;
+      for (j = 0; j < nc; j++)
+        acc += A[i][j] * x[j];
+      y[i] = acc;
+    }
+}

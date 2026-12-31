@@ -1,0 +1,3 @@
+function: ex_lengths
+verdict: none
+note: every element is a struct member (p[i].x) and the body calls sqrt; neither is ever accepted, and separate arrays for x, y and len would change the callers

@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/durbin",
+  "fn": "kernel_durbin",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "both rejected innermost loops read r[k-i-1] or y[k-i-1], a reversed computed subscript that cannot be put in the accepted form without changing the algorithm."
+ }
+]

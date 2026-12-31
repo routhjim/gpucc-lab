@@ -1,0 +1,12 @@
+fn sqlite3VdbeExec calls=300000
+loop sqlite3VdbeExec +39 trip=25
+loop sqlite3VdbeExec +49 trip=0
+loop sqlite3VdbeExec +4173 trip=0
+if sqlite3VdbeExec +17 p=0
+if sqlite3VdbeExec +20 p=0
+if sqlite3VdbeExec +27 p=0
+if sqlite3VdbeExec +37 p=0
+if sqlite3VdbeExec +48 p=0
+if sqlite3VdbeExec +52 p=0
+cold __builtin_offsetof filterHash sqlite3AnalysisLoad sqlite3BtreeClearCursor sqlite3BtreeClearTable sqlite3BtreeClearTableOfCursor sqlite3BtreeCount
+show sqlite3BtreeBeginTrans sqlite3BtreeBeginStmt sqlite3BtreeCursor sqlite3BtreeCursorHasHint sqlite3BtreeCursorHasMoved sqlite3BtreeCursorIsValidNN sqlite3AddInt64

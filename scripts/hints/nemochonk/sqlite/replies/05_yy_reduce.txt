@@ -1,0 +1,10 @@
+fn yy_reduce calls=10000000 conf=0.5
+fn parserAddExprIdListTerm calls=5
+fn sqlite3AddColumn calls=3
+fn sqlite3AddPrimaryKey calls=1
+fn sqlite3BeginTransaction calls=1
+if yy_reduce +11 p=0
+if yy_reduce +14 p=0
+if yy_reduce +94 p=0
+if yy_reduce +104 p=0
+cold attachWithToSelect binaryToUnaryIfNull disableLookaside parserDoubleLinkSelect sqlite3AddCheckConstraint sqlite3AddCollateType sqlite3AddDefaultValue sqlite3AddGenerated sqlite3AddNotNull sqlite3AddReturning sqlite3AlterBeginAddColumn sqlite3AlterDropColumn sqlite3AlterFinishAddColumn sqlite3AlterRenameColumn sqlite3AlterRenameTable sqlite3Analyze sqlite3Attach sqlite3BeginTrigger sqlite3CreateForeignKey sqlite3CreateIndex sqlite3CreateView

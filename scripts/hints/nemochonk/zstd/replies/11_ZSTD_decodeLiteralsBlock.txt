@@ -1,0 +1,14 @@
+fn ZSTD_decodeLiteralsBlock calls=1920 conf=0.8
+fn ZSTD_blockSizeMax calls=1920 conf=0.8
+fn ZSTD_allocateLiteralsBuffer calls=1920 conf=0.8
+fn MEM_readLE16 calls=60 conf=0.8
+loop ZSTD_decodeLiteralsBlock +1 trip=1
+loop ZSTD_decodeLiteralsBlock +2 trip=1
+loop ZSTD_decodeLiteralsBlock +121 trip=1
+if ZSTD_decodeLiteralsBlock +2 p=0
+if ZSTD_decodeLiteralsBlock +116 p=0
+if ZSTD_decodeLiteralsBlock +117 p=0
+if ZSTD_decodeLiteralsBlock +118 p=0
+if ZSTD_decodeLiteralsBlock +121 p=0
+cold ERR_isError HUF_decompress1X1_DCtx_wksp HUF_decompress1X_usingDTable HUF_decompress4X_hufOnly_wksp HUF_decompress4X_usingDTable MEM_readLE24 MEM_readLE32 ZSTD_DCtx_get_bmi2 __builtin_memcpy __builtin_memmove __builtin_memset __builtin_prefetch _force_has_format_string conf=0.8
+show ZSTD_allocateLiteralsBuffer ZSTD_blockSizeMax MEM_readLE16

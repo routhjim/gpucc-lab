@@ -1,0 +1,3 @@
+fn sqlite3BtreeNext calls=600000
+if sqlite3BtreeNext +7 p=1.0
+show btreeNext sqlite3VdbeExec sqlite3BtreeTableMoveto

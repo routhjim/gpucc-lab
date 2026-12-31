@@ -1,0 +1,35 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite cholesky.c kernel_cholesky key=4c22a4329ca87ed53943 kinds=local-accumulator fp-reassoc=yes attempts=1 guards=0 lines=31 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan
+| static
+| void kernel_cholesky(int n,
+| 		     DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+| {
+|   int i, j, k;
+| 
+| 
+| #pragma scop
+|   for (i = 0; i < _PB_N; i++) {
+|      //j<i
+|      for (j = 0; j < i; j++) {
+|         DATA_TYPE acc = A[i][j];
+|         for (k = 0; k < j; k++) {
+|            acc -= A[i][k] * A[j][k];
+|         }
+|         A[i][j] = acc;
+|         A[i][j] /= A[j][j];
+|      }
+|      // i==j case
+|      {
+|         DATA_TYPE acc = A[i][i];
+|         for (k = 0; k < i; k++) {
+|            acc -= A[i][k] * A[i][k];
+|         }
+|         A[i][i] = acc;
+|      }
+|      A[i][i] = SQRT_FUN(A[i][i]);
+|   }
+| #pragma endscop
+| 
+| }

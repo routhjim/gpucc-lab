@@ -1,0 +1,11 @@
+fn compress_block calls=1 conf=0.85
+loop compress_block +6 trip=16321 conf=0.8
+if compress_block +6 p=1
+if compress_block +10 p=0.004 conf=0.8
+if compress_block +11 p=0.4 conf=0.5
+if compress_block +15 p=0.06 conf=0.5
+if compress_block +17 p=0.000062 conf=0.8
+if compress_block +24 p=0.06 conf=0.5
+if compress_block +26 p=1 conf=0.9
+if compress_block +28 p=0.25 conf=0.5
+show _tr_flush_block

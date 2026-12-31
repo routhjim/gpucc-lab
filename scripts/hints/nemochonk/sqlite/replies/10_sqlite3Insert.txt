@@ -1,0 +1,27 @@
+fn sqlite3Insert calls=300000
+fn autoIncBegin calls=300000
+fn sqlite3AuthCheck calls=300000
+fn sqlite3GetVdbe calls=300000
+fn sqlite3BeginWriteOperation calls=300000
+fn sqlite3CompleteInsertion calls=300000
+fn sqlite3AutoincrementEnd calls=300000
+fn sqlite3ExprListDelete calls=300000
+fn sqlite3GenerateConstraintChecks calls=300000
+fn sqlite3CodeChangeCount calls=300000
+fn sqlite3ColumnExpr calls=900000
+cold autoIncStep readsTable sqlite3CodeRowTrigger sqlite3ComputeGeneratedColumns sqlite3ErrorMsg sqlite3FkCheck sqlite3GetVTable
+loop sqlite3Insert +204 trip=0
+loop sqlite3Insert +216 trip=3
+loop sqlite3Insert +247 trip=0
+loop sqlite3Insert +296 trip=3
+if sqlite3Insert +35 p=0
+if sqlite3Insert +40 p=0
+if sqlite3Insert +48 p=0
+if sqlite3Insert +53 p=0
+if sqlite3Insert +61 p=0
+if sqlite3Insert +64 p=0
+if sqlite3Insert +68 p=0
+if sqlite3Insert +69 p=1
+if sqlite3Insert +71 p=0
+if sqlite3Insert +83 p=1
+if sqlite3Insert +89 p=0

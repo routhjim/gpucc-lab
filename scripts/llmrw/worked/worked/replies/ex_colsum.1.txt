@@ -1,0 +1,18 @@
+function: ex_colsum
+verdict: rewrite
+kinds: interchange, loop-split
+guard: DISJOINT(s, nc, A, nr)
+fact: noalias s A: after the interchange s[j] is stored between reads of A that used to come before or after it | needed: yes | covered: guard
+fuzz: nr = rnd(0, NR); nc = rnd(0, NC); A = arr(REAL, NR * NC); s = arr(REAL, NC)
+note: every s[j] still receives A[0][j], A[1][j], ... in this order; the zeroing moved into a loop of its own
+code:
+void ex_colsum(int nr, int nc, REAL A[NR][NC], REAL s[NC])
+{
+  int i, j;
+
+  for (j = 0; j < nc; j++)
+    s[j] = 0;
+  for (i = 0; i < nr; i++)
+    for (j = 0; j < nc; j++)
+      s[j] += A[i][j];
+}

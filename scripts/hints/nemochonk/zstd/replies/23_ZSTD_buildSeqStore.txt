@@ -1,0 +1,19 @@
+fn ZSTD_buildSeqStore calls=1920
+fn ZSTD_assertEqualCParams calls=1920
+fn ZSTD_resetSeqStore calls=1920
+fn ZSTD_matchState_dictMode calls=1920
+fn ZSTD_hasExtSeqProd calls=1920
+fn ZSTD_selectBlockCompressor calls=1920
+fn blockCompressor calls=1920
+fn ZSTD_storeLastLiterals calls=1920
+loop ZSTD_buildSeqStore +2 trip=1
+if ZSTD_buildSeqStore +5 p=0
+if ZSTD_buildSeqStore +20 p=1
+if ZSTD_buildSeqStore +21 p=0
+loop ZSTD_buildSeqStore +27 trip=3
+if ZSTD_buildSeqStore +30 p=0
+if ZSTD_buildSeqStore +41 p=0
+if ZSTD_buildSeqStore +59 p=0
+cold ERR_isError ZSTD_copySequencesToSeqStoreExplicitBlockDelim ZSTD_fastSequenceLengthSum ZSTD_ldm_blockCompress ZSTD_ldm_generateSequences ZSTD_ldm_skipRawSeqStoreBytes ZSTD_ldm_skipSequences ZSTD_postProcessSequenceProducerResult _force_has_format_string
+cold-rest
+show ZSTD_compressBlock_fast ZSTD_compressBlock_doubleFast ZSTD_compressBlock_btlazy2

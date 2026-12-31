@@ -1,0 +1,30 @@
+fn main calls=1
+fn ZSTD_compress calls=60
+fn ZSTD_decompress calls=60
+fn ZSTD_decompressFrame calls=60 conf=0.9
+fn ZSTD_decompressBlock_internal calls=1920
+fn ERR_isError calls=3840
+fn MEM_32bits calls=1920
+fn MEM_64bits calls=1920
+fn ZSTD_blockSizeMax calls=5760 conf=0.8
+fn ZSTD_decodeLiteralsBlock calls=1920
+fn ZSTD_decodeSeqHeaders calls=1920
+fn ZSTD_totalHistorySize calls=1920
+fn ZSTD_maybeNullPtrAdd calls=1920
+fn ZSTD_decompressSequences calls=1920 conf=0.9
+loop ZSTD_decompressBlock_internal +2 trip=1
+loop ZSTD_decompressBlock_internal +3 trip=1
+loop ZSTD_decompressBlock_internal +20 trip=1
+loop ZSTD_decompressBlock_internal +21 trip=1
+if ZSTD_decompressBlock_internal +3 p=0
+if ZSTD_decompressBlock_internal +6 p=0
+if ZSTD_decompressBlock_internal +17 p=0
+if ZSTD_decompressBlock_internal +20 p=0
+if ZSTD_decompressBlock_internal +21 p=0
+if ZSTD_decompressBlock_internal +23 p=0
+if ZSTD_decompressBlock_internal +34 p=0 conf=0.9
+if ZSTD_decompressBlock_internal +37 p=0 conf=0.9
+cold ZSTD_decompressSequencesLong ZSTD_decompressSequencesSplitLitBuffer ZSTD_getOffsetInfo _force_has_format_string
+cold ZSTD_maxShortOffset conf=0.9
+cold ZSTD_decompressBlock_deprecated ZSTD_decompressContinue conf=0.8
+show ZSTD_decompressSequences ZSTD_decodeLiteralsBlock ZSTD_decodeSeqHeaders ZSTD_decompressFrame

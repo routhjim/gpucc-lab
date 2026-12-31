@@ -1,0 +1,14 @@
+fn quickscan calls=300004
+fn __ctype_b_loc calls=13000000 conf=0.2
+loop quickscan +5 trip=22.5 conf=0.2
+loop quickscan +49 trip=11 conf=0.3
+if quickscan +3 p=1
+if quickscan +6 p=0.08 conf=0.2
+if quickscan +34 p=0
+if quickscan +37 p=0
+if quickscan +40 p=0
+if quickscan +50 p=0.1 conf=0.3
+if quickscan +60 p=0
+if quickscan +66 p=0
+cold __assert_fail __assert_single_arg setLexemeOpen trackParenLevel
+show quickscan __ctype_b_loc

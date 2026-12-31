@@ -1,0 +1,5 @@
+fn main calls=1
+fn mbedtls_sha256_ret calls=1
+fn mbedtls_mpi_add_mod calls=0
+cold mbedtls_mpi_add_mod ecp_check_pubkey_sw ecp_double_add_mxz ecp_double_jac
+show mbedtls_sha256_ret mbedtls_sha256_update_ret mbedtls_sha256_process

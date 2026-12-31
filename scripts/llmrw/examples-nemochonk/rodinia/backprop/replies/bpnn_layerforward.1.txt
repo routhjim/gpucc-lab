@@ -1,0 +1,3 @@
+function: bpnn_layerforward
+verdict: none
+note: the function uses old-style K&R parameter declarations, so the recogniser does not reach either loop; the header cannot be changed

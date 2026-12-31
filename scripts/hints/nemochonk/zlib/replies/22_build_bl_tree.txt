@@ -1,0 +1,4 @@
+fn build_bl_tree calls=20 conf=0.7
+loop build_bl_tree +5 trip=2
+if build_bl_tree +6 p=0.5
+show _tr_flush_block build_tree scan_tree

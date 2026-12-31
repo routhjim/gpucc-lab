@@ -25,7 +25,7 @@ uses the network.
 Environment: GPUCC (default build-hip/gpucc), GCC (gcc), SAN_CC (gcc with sanitizer libraries; default GCC), HOSTCXX (C++17 compiler for the report
 tool; default c++), GPUCC_BENCH (benchmarks root; default <repo>/benchmarks), LLMRW_TMP (scratch).
 """
-import argparse, fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile
+import argparse, fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 import ctext as CT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -92,9 +92,13 @@ def recog_bin():
             os.path.join(ROOT, "src", "gpu_vec_ops.hpp"), os.path.join(ROOT, "src", "gpu_offload_rewrite.hpp")]
     if not os.path.exists(exe) or any(os.path.getmtime(d) > os.path.getmtime(exe) for d in deps):
         cxx = os.environ.get("HOSTCXX", "c++")
-        rc, _, err = run([cxx, "-O1", "-std=c++17", deps[0], "-o", exe], env=clean_env())
+        # built under another name and moved into place: several `check` processes may share the scratch directory,
+        # and one of them must never run a half-written program
+        tmp = "%s.%d" % (exe, os.getpid())
+        rc, _, err = run([cxx, "-O1", "-std=c++17", deps[0], "-o", tmp], env=clean_env())
         if rc != 0:
             sys.exit("cannot build the report tool with %s (set HOSTCXX): %s" % (cxx, err.decode(errors="replace")[-400:]))
+        os.replace(tmp, exe)
     _recog = exe
     return exe
 
@@ -161,6 +165,8 @@ def preprocess(u, src_path, inp=None):
 def recognise(pp_blank, reassoc):
     """{offset of `for`: (recogniser, accepted, text)} and the list of offload nests."""
     rc, out, err = run([recog_bin()] + (["reassoc"] if reassoc else []), stdin=pp_blank.encode("latin-1"), env=clean_env())
+    if rc != 0:
+        raise RuntimeError("the recogniser program failed (exit %d): %s" % (rc, err.decode(errors="replace")[-200:]))
     vec, off = {}, []
     for line in out.decode("latin-1").split("\n"):
         w = line.split(" ", 3)
@@ -273,6 +279,62 @@ def catalogue():
     return open(os.path.join(HERE, "catalogue.md")).read()
 
 
+def system_file():
+    """The system message sent with every prompt."""
+    return os.path.join(HERE, "system.txt")
+
+
+# what a rejection usually means, by check: one line added to a retry prompt
+RETRY_ADVICE = {
+    "parse": "The reply did not have the required shape. Start with `function:`, use only the keys of the template, put the complete function after `code:` and nothing after it.",
+    "unguarded-fact": "A fact marked `needed: yes` must say `covered: guard` and a `guard:` line must test it, or `covered: recogniser-guard`. If the rewrite is safe without the fact, mark it `needed: no`.",
+    "compile": "The file did not compile with your function in it. The usual causes: the parameter list was changed or its macros were replaced by numbers, a `guard:` uses a name that is not a parameter, a variable is not declared, or the text after `code:` is not exactly one function definition.",
+    "recogniser": "Your function compiled, but no additional innermost loop has an accepted form. Read the reasons given for the loops still rejected, look each one up in the table of step 2, and change exactly that. If the reason cannot be removed, the right answer is `verdict: none`.",
+    "diff-gcc": "Your function changes the program's output: it is not equivalent. Look for a changed order of floating-point operations, a wrong index, a changed bound, or an iteration that was dropped or added.",
+    "diff-gpucc": "Your function changes the program's output when compiled by gpucc: it is not equivalent (or it reads a value the vector loop overwrites).",
+    "diff-gpucc-reassoc": "Your function changes the program's output beyond rounding: it is not equivalent.",
+    "sanitizer": "Your function reads or writes outside an array, or overflows, on an input where the original does not. Check the first and last iteration of every loop you changed and every load you moved out of a loop.",
+    "fuzz": "Called alone with random arguments, your function gives another result than the original. Some trials pass overlapping arrays on purpose: that is the usual cause. Add the `guard:` (DISJOINT for every pair of arrays the rewrite must keep apart, or a trip-count test) or undo the move that needs it.",
+    "fuzz-spec": "The `fuzz:` line is wrong, not necessarily the code: one binding per parameter, named as the parameter; `arr(type, count)` only for pointers to numbers; sizes for which the ORIGINAL stays inside its arrays and does not overflow. If a parameter is a pointer to a struct or to pointers, or the function uses global arrays, leave the `fuzz:` line out.",
+    "fuzz-sanitizer": "Under the sanitizers the random-argument test failed inside your function or in the harness: an access outside an array for some sizes (check 0 and 1), or a `fuzz:` line whose array counts are smaller than what the function touches.",
+}
+
+
+def function_section(u, f, plain):
+    t = ["## Your function", "",
+         "File `%s`, function `%s`." % (os.path.basename(u.src), f["name"]), "",
+         "### As written in the file", "",
+         "Write your code against THIS text: copy its first lines (everything up to the opening brace) unchanged and keep",
+         "every macro it uses. Your `code:` section replaces exactly this text in the file.", "", "```c", plain.strip("\n"), "```", ""]
+    if CT.norm(plain) != CT.norm(f["text"]):
+        t += ["### After preprocessing (for reading only)", "",
+              "The same function with its macros expanded for ONE configuration: this is what the recogniser sees, and it shows",
+              "what each macro stands for. The numbers and type names in it change from build to build: never copy them into",
+              "your answer.", "", "```c", f["text"].strip("\n"), "```", ""]
+    rej = [l for l in f["loops"] if l["innermost"] and l["status"] == "rejected"]
+    t += ["### Loop table", "",
+          "One line per loop: position (code line below the opening brace of the preprocessed text), the loop header, `(outer)` for a",
+          "loop that contains another loop, and the recogniser's decision with its reason. Only the %d innermost loop(s) marked" % len(rej),
+          "REJECTED are your job; a REJECTED `(outer)` loop is normal and needs nothing.", "",
+          "```", loop_table(f), "```", ""]
+    return t
+
+
+def prompt_text(u, f, plain, retry=None, prev_reply=None, check=None):
+    t = [catalogue(), ""] + function_section(u, f, plain)
+    if retry:
+        t += ["## Your previous answer was rejected", ""]
+        if prev_reply:
+            t += ["This was your reply:", "", "```", prev_reply.strip("\n")[:6000], "```", ""]
+        t += ["The checker's message:", "", retry.strip(), ""]
+        if RETRY_ADVICE.get(check):
+            t += ["What that usually means: " + RETRY_ADVICE[check], ""]
+        t += ["Answer again with the complete reply in the same format (not a patch to the previous one). Fix the cause named",
+              "above; do not start a different rewrite unless the message shows the idea itself cannot work. If you now see that",
+              "no correct rewrite gets another loop accepted, answer `verdict: none`.", ""]
+    return "\n".join(t)
+
+
 def plain_function(u, name):
     """(text of the whole file, Fn) for function `name` in the unit's source as written, or (text, None)."""
     text = open(u.abs_src(), errors="replace").read()
@@ -290,20 +352,6 @@ def loop_table(f):
                "rejected": "REJECTED"}[l["status"]]
         out.append("  %-7s %s%s %s %s -- %s: %s" % (l["key"], "  " * l["depth"], l["kind"], l["header"], "" if l["innermost"] else "(outer)", tag, l["why"]))
     return "\n".join(out)
-
-
-def prompt_text(u, f, plain, retry=None):
-    t = [catalogue(), "", "## The function", "",
-         "File `%s`, function `%s`. As written:" % (os.path.basename(u.src), f["name"]), "", "```c", plain.strip("\n"), "```", ""]
-    if CT.norm(plain) != CT.norm(f["text"]):
-        t += ["After preprocessing (what the recognisers see; for reading only: write your code against the text above,",
-              "keeping its macros and its parameter list exactly as written):", "", "```c", f["text"].strip("\n"), "```", ""]
-    t += ["Its loops (position = code line below the opening brace of the preprocessed text) and what the recognisers say today:", "",
-          "```", loop_table(f), "```", ""]
-    if retry:
-        t += ["## Your previous answer was rejected", "", retry.strip(), "",
-              "Answer again in the same format. If no correct rewrite exists, answer `verdict: none`.", ""]
-    return "\n".join(t)
 
 
 def cmd_prompts(a):
@@ -325,30 +373,34 @@ def cmd_prompts(a):
         print("%s: %d prompt(s)" % (u.name, n))
 
 
-def ask_dir(pd, rdir, label, a):
+def ask_dir(pd, rdir, label, a, system=None):
     """Post every prompt of directory pd that has no reply yet; replies go to rdir."""
     os.makedirs(rdir, exist_ok=True)
     for p in sorted(os.listdir(pd)) if os.path.isdir(pd) else []:
         m = re.match(r"(.+?)(?:\.retry(\d))?\.txt$", p)
         if not m:
             continue
-        k = int(m.group(2) or 0) + 1
-        rp = os.path.join(rdir, "%s.%d.txt" % (m.group(1), k))
+        rp = os.path.join(rdir, "%s.%d.txt" % (m.group(1), int(m.group(2) or 0) + 1))
         if os.path.exists(rp):
             continue
+        if a.limit and getattr(a, "asked", 0) >= a.limit:
+            return
+        a.asked = getattr(a, "asked", 0) + 1
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "llmq"))
         import llm_client
-        text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0)
+        text, info = llm_client.chat(a.endpoint, a.model, open(os.path.join(pd, p)).read(), temperature=0, system_file=system)
         open(rp, "w").write(text)
-        open(rp + ".meta.json", "w").write(json.dumps({k: info[k] for k in ("seconds", "usage", "finish_reason")}))
+        keep = ("seconds", "usage", "finish_reason", "settings", "reasoning_tokens_est", "thinking_truncated")
+        open(rp + ".meta.json", "w").write(json.dumps({k: info[k] for k in keep if k in info}))
         if info["reasoning"]:
             open(rp + ".reasoning", "w").write(info["reasoning"])
         print("%s: %s answered in %.0f s" % (label, p, info["seconds"]), flush=True)
 
 
 def cmd_ask(a):
+    a.asked = 0
     for u in load_units(a.units, a.names):
-        ask_dir(u.path("prompts"), u.path("replies"), u.name, a)
+        ask_dir(u.path("prompts"), u.path("replies"), u.name, a, system_file())
 
 
 # ----------------------------------------------------------------------------- replies
@@ -591,7 +643,13 @@ def build(u, kind, src_path, inp, exe, extra=()):
     for i, s in enumerate(srcs):
         o = os.path.join(od, "%d.o" % i)
         vf = ["-fvectorize"] + (["-fvectorize-fp-reassoc"] if kind == "gpucc-reassoc" else [])
-        rc, out, err = gpucc_run(["-c"] + (vf if i == 0 else []) + fl + [s, "-o", o], cwd=u.cwd)
+        for attempt in (1, 2, 3):
+            rc, out, err = gpucc_run(["-c"] + (vf if i == 0 else []) + fl + [s, "-o", o], cwd=u.cwd)
+            # a time-out or an abort of the compiler process (seen sporadically when several jobs share the GPU) is tried again:
+            # only a failure that repeats says something about the source
+            if rc in (0, 1) or not (rc == 124 or rc < 0 or rc > 128):
+                break
+            time.sleep(5 * attempt)
         if rc != 0 or not os.path.exists(o):
             return "gpucc rc=%d: %s" % (rc, (err + out).decode(errors="replace")[-800:])
         objs.append(o)
@@ -685,11 +743,27 @@ static long llmrw_place(long* offs, long* szs, int k, long sz, long es, long* to
 '''
 
 
-def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000):
+def fuzz_program(src_text, name, new_name, new_code, spec, void, trials=1000, params=None):
     """C text: the unit's source (its main renamed), the rewritten function under another name, and
     a main that calls both on the same random arguments (pointers into two copies of one arena,
     some of them overlapping on purpose) and compares return value and arena."""
     binds = [x.strip() for x in spec.split(";") if x.strip()]
+    if params:
+        # bindings are matched to the parameters by name, so their order in the reply does not matter
+        by = {}
+        for bnd in binds:
+            m = re.match(r"(\w+)\s*=", bnd)
+            if not m:
+                raise ValueError("fuzz binding is not `name = ...`: " + bnd)
+            by[m.group(1)] = bnd
+        missing = [x for x in params if x not in by]
+        if missing:
+            raise ValueError("no fuzz binding for parameter(s) " + ", ".join(missing))
+        extra = [b for n, b in by.items() if n not in params]
+        if extra:
+            raise ValueError("fuzz binding for a name that is not a parameter: " + extra[0])
+        # scalars first (array counts may use them), arguments in parameter order
+        binds = [by[x] for x in params]
     decl, place, args_o, args_n, fill = [], [], [], [], []
     k = 0
     arrs = []
@@ -758,6 +832,20 @@ class Baseline:
     """Original program: builds and outputs per input, made once per unit."""
     def __init__(self, u):
         self.u, self.out, self.dropped = u, {}, {}
+        cd = os.environ.get("LLMRW_BASELINE_CACHE")      # outputs of the ORIGINAL program: the same for every reply while compiler and sources stand still
+        cp = os.path.join(cd, u.name.replace("/", "_") + ".pkl") if cd else None
+        if cp and os.path.exists(cp):
+            import pickle
+            self.out, self.dropped = pickle.load(open(cp, "rb"))
+            return
+        self._fill(u)
+        if cp and not any(re.search(r"Disk quota|No space left|Cannot allocate|Resource temporarily", str(v)) for v in self.dropped.values()):
+            import pickle
+            os.makedirs(cd, exist_ok=True)
+            pickle.dump((self.out, self.dropped), open(cp + ".tmp%d" % os.getpid(), "wb"))
+            os.replace(cp + ".tmp%d" % os.getpid(), cp)
+
+    def _fill(self, u):
         for inp in u.inputs:
             nm = inp["name"]
             kinds = ["gcc", "gpucc"] + (["san"] if inp.get("sanitize", True) else [])
@@ -830,8 +918,9 @@ def check_reply(u, f, r, base_get, log):
             if kind == "san" and san_report(out.decode("latin-1")):
                 return False, "sanitizer", "input %s: the rewritten program fails under -fsanitize=address,undefined: %s" % (nm, err[-400:]), info
             if kind == "gpucc-reassoc":
-                if rc != ref[0] or not close_enough(out, ref[1], FP_TOL):
-                    return False, "diff-gpucc-reassoc", "input %s: output differs from the original by more than %g (relative) with -fvectorize-fp-reassoc" % (nm, FP_TOL), info
+                tol = inp.get("fp_tol", FP_TOL)      # an input built with single-precision elements needs a wider tolerance
+                if rc != ref[0] or not close_enough(out, ref[1], tol):
+                    return False, "diff-gpucc-reassoc", "input %s: output differs from the original by more than %g (relative) with -fvectorize-fp-reassoc" % (nm, tol), info
             elif (rc, out) != ref:
                 return False, "diff-" + kind, "input %s: output of the rewritten program differs from the original (%s, exit %d vs %d)" % (nm, kind, rc, ref[0]), info
         info["inputs"].append(nm + ": identical (gcc -O1, gpucc -fvectorize%s%s)" % (
@@ -849,15 +938,28 @@ def check_reply(u, f, r, base_get, log):
             code, _ = replacement(name, orig, r, f["text"])
             # the clone under test: the rewrite itself, or with guards the dispatching function
             newn = name + "__llmrw_new"
-            prog = fuzz_program(text, name, newn, rename_def(code, name, newn), r.fuzz, void)
+            pb_ = CT.blank(f["text"])
+            pf_ = CT.functions(pb_)[-1]
+            prog = fuzz_program(text, name, newn, rename_def(code, name, newn), r.fuzz, void, params=params_of(f["text"][pf_.start:pf_.lb]))
         except (ValueError, StopIteration) as e:
             return False, "fuzz-spec", "fuzz harness: %s" % e, info
         fc = u.scratch("fuzz_" + name + ".c")
         open(fc, "w").write(prog)
         n_orig_lines = text.count("\n") + 1
+        # the harness text is C11 with declarations in `for`; an old-style source keeps its inline rules under a newer -std
+        std = ["-std=gnu17", "-fgnu89-inline"] + [x for x in u.std if not x.startswith("-std=")] if any(re.match(r"-std=(gnu|c)(89|90|99)$", x) for x in u.std) else u.std
         for kind, extra in (("san", SAN), ("plain", [])):
             exe = u.scratch("fuzz_" + name + "." + kind)
-            rc, _, err = run([SAN_CC if extra else GCC, "-O1", "-w", "-ffp-contract=off"] + u.std + extra + u.iflags(inp) + [fc] + u.others + ["-o", exe] + u.libs, cwd=u.cwd, env=clean_env())
+            cc = [SAN_CC if extra else GCC, "-O1", "-w", "-ffp-contract=off"]
+            # the program's own `main` may be in one of its other files: rename it there, the harness brings its own
+            objs = []
+            for i, s in enumerate(u.others):
+                o = u.scratch("fuzz_%s.%s.%d.o" % (name, kind, i))
+                rc, _, err = run(cc + u.std + extra + u.iflags(inp) + ["-Dmain=llmrw_unused_other_main", "-c", s, "-o", o], cwd=u.cwd, env=clean_env())
+                if rc != 0:
+                    raise RuntimeError("fuzz harness: %s of the ORIGINAL program does not compile: %s" % (s, err.decode(errors="replace")[-300:]))
+                objs.append(o)
+            rc, _, err = run(cc + std + extra + u.iflags(inp) + [fc] + objs + ["-o", exe] + u.libs, cwd=u.cwd, env=clean_env())
             if rc != 0:
                 return False, "fuzz-spec", "fuzz harness does not compile: " + err.decode(errors="replace")[-500:], info
             env = clean_env(); env["ASAN_OPTIONS"] = "detect_leaks=0"
@@ -944,6 +1046,22 @@ def cmd_check(a):
                 rp = os.path.join(rd, "%s.%d.txt" % (name, k))
                 if not os.path.exists(rp):
                     break
+                vp, ep = rp[:-4] + ".verdict", rp[:-4] + ".entry.json"
+                if a.resume and os.path.exists(vp):
+                    v0 = open(vp).read().split("\n")
+                    try:
+                        kinds0 = parse_reply(open(rp).read()).kinds
+                    except ValueError:
+                        kinds0 = []
+                    if v0[0].startswith("no rewrite proposed"):
+                        stats.append(dict(unit=u.name, fn=name, attempt=k, result="none", check="", kinds=[], msg="", resumed=True)); break
+                    if v0[0].startswith("rejected by check: "):
+                        stats.append(dict(unit=u.name, fn=name, attempt=k, result="rejected", check=v0[0][19:].strip(), kinds=kinds0,
+                                          msg=" ".join(v0[1:2])[:300], resumed=True))
+                        continue
+                    if v0[0].startswith("accepted") and os.path.exists(ep):
+                        entries.append(json.load(open(ep)))
+                        stats.append(dict(unit=u.name, fn=name, attempt=k, result="accepted", check="", kinds=kinds0, msg="", resumed=True)); break
                 try:
                     r = parse_reply(open(rp).read())
                 except ValueError as e:
@@ -955,7 +1073,8 @@ def cmd_check(a):
                         break
                     ok, chk, msg, info = check_reply(u, f, r, base_get, None)
                 # a failure of the machine is not a verdict on the reply: stop without writing anything
-                if re.search(r"Disk quota exceeded|No space left on device|Cannot allocate memory|Resource temporarily unavailable", msg + " ".join(map(str, info.get("inputs", [])))):
+                # (gpucc rc=124: the compiler ran into its time limit, which under a contended GPU lock says nothing about the reply)
+                if re.search(r"Disk quota exceeded|No space left on device|Cannot allocate memory|Resource temporarily unavailable|gpucc rc=124", msg + " ".join(map(str, info.get("inputs", [])))):
                     sys.exit("%s %s: the environment failed, not the reply (%s); nothing was recorded for this unit, run check again" % (u.name, name, msg[-160:]))
                 # no machine-specific paths in what gets written next to the replies
                 msg = msg.replace(TMP, "<tmp>").replace(BENCH, "<benchmarks>").replace(ROOT, "<repo>").replace(os.path.expanduser("~"), "~")
@@ -972,6 +1091,9 @@ def cmd_check(a):
                 if ok:
                     text, pf = plain_function(u, name)
                     new_text, _ = replacement(name, text[pf.start:pf.end], r, f["text"])
+                    json.dump(dict(name=name, key=CT.fhash(text[pf.start:pf.end]), pp=f["hash"], kinds=r.kinds, fp_reassoc=info["fp_reassoc"], attempts=k,
+                                   guards=r.guards, facts=r.facts, text=new_text,
+                                   checks="recog,diff-gcc,diff-gpucc,asan-ubsan" + (",fuzz" if r.fuzz else "")), open(rp[:-4] + ".entry.json", "w"))
                     entries.append(dict(name=name, key=CT.fhash(text[pf.start:pf.end]), pp=f["hash"], kinds=r.kinds, fp_reassoc=info["fp_reassoc"], attempts=k,
                                         guards=r.guards, facts=r.facts, text=new_text,
                                         checks="recog,diff-gcc,diff-gpucc,asan-ubsan" + (",fuzz" if r.fuzz else "")))
@@ -981,7 +1103,8 @@ def cmd_check(a):
                     text = open(u.abs_src(), errors="replace").read()
                     os.makedirs(u.path("prompts"), exist_ok=True)
                     open(u.path("prompts", "%s.retry%d.txt" % (name, k)), "w").write(
-                        prompt_text(u, f, text[pf0.start:pf0.end], retry="Attempt %d was rejected by the check `%s`: %s" % (k, chk, msg)))
+                        prompt_text(u, f, text[pf0.start:pf0.end], retry="Attempt %d was rejected by the check `%s`: %s" % (k, chk, msg),
+                                    prev_reply=open(rp).read(), check=chk))
         if entries:
             write_hints(hints_path(u), os.path.basename(u.src), entries, a.by)
         elif os.path.exists(hints_path(u)):
@@ -1080,6 +1203,8 @@ def main():
     ap.add_argument("--endpoint")
     ap.add_argument("--model", default="default")
     ap.add_argument("--by", default="unnamed model")
+    ap.add_argument("--limit", type=int, default=0, help="ask: answer at most this many prompts in this call (0 = all)")
+    ap.add_argument("--resume", action="store_true", help="check: keep the verdicts already written, verify only replies without one")
     ap.add_argument("--hints")
     ap.add_argument("--hints-dir")
     ap.add_argument("--compiler")

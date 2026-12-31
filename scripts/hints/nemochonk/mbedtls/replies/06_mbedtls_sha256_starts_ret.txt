@@ -1,0 +1,6 @@
+fn mbedtls_sha256_ret calls=1
+fn mbedtls_sha256_starts_ret calls=1
+loop mbedtls_sha256_starts_ret +1 trip=1
+loop mbedtls_sha256_starts_ret +2 trip=1
+if mbedtls_sha256_starts_ret +5 p=1
+cold-rest

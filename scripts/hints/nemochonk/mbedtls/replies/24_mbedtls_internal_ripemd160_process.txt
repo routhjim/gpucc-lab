@@ -1,0 +1,3 @@
+fn mbedtls_internal_ripemd160_process calls=0
+cold mbedtls_platform_zeroize
+cold-rest

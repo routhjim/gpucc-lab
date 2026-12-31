@@ -1,0 +1,3 @@
+fn ecp_mul_comb_core calls=0
+cold ecp_mul_comb_after_precomp ecp_add_mixed ecp_double_jac ecp_randomize_jac ecp_select_comb mbedtls_ecp_point_free mbedtls_ecp_point_init mbedtls_mpi_lset
+show mbedtls_sha256_ret

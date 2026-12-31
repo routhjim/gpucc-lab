@@ -1,0 +1,3 @@
+function: computeTempCPU
+verdict: none
+note: the innermost stencil has several related index temporaries and conditional neighbour subscripts; no accumulator, hoist, body-temporary, or simple split rewrite gives its store the accepted form

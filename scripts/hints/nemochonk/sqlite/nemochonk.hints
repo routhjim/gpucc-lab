@@ -1,0 +1,481 @@
+gpucc-profile 1
+# predicted by: unnamed model; program sqlite; scripts/hints/hints.py merge
+fn sqlite3.c sqlite3Malloc entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_free entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3DbNNFreeNN entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3DbFree entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3DbMallocRawNN entries=10000000 src=predicted conf=0.6
+if sqlite3.c sqlite3DbMallocRawNN +5.0 reached=10000000 taken=10000 src=predicted conf=0.6
+if sqlite3.c sqlite3DbMallocRawNN +6.0 reached=10000 taken=10000 src=predicted conf=0.6
+if sqlite3.c sqlite3DbMallocRawNN +13.0 reached=10000000 taken=8000000 src=predicted conf=0.6
+if sqlite3.c sqlite3DbMallocRawNN +14.0 reached=8000000 taken=6400000 src=predicted conf=0.6
+if sqlite3.c sqlite3DbMallocRawNN +24.0 reached=10000000 taken=7000000 src=predicted conf=0.6
+fn sqlite3.c sqlite3MPrintf entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_log entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeMemTranslate entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3Utf8CharLen entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3SystemError entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ErrorMsg entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_strnicmp entries=3 src=predicted conf=0.6
+fn sqlite3.c sqlite3AtoF entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3DecOrHexToI64 entries=600000 src=predicted conf=0.6
+fn sqlite3.c sqlite3GetInt32 entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3PutVarint entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3Get4byte entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3Put4byte entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3LogEst entries=10 src=predicted conf=0.6
+fn sqlite3.c sqlite3BitvecSet entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BitvecClear entries=0 src=predicted conf=0.6
+fn sqlite3.c pcacheSortDirtyList entries=0 src=predicted conf=0.6
+fn sqlite3.c rowSetEntryAlloc entries=0 src=predicted conf=0.6
+fn sqlite3.c rowSetEntrySort entries=0 src=predicted conf=0.6
+fn sqlite3.c subjRequiresPage entries=0 src=predicted conf=0.6
+fn sqlite3.c pager_playback entries=0 src=predicted conf=0.6
+fn sqlite3.c pagerPlaybackSavepoint entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3PagerWrite entries=300000 src=predicted conf=0.6
+fn sqlite3.c walIndexRecover entries=0 src=predicted conf=0.6
+fn sqlite3.c walIteratorNext entries=0 src=predicted conf=0.6
+fn sqlite3.c walMergesort entries=0 src=predicted conf=0.6
+fn sqlite3.c walIteratorInit entries=0 src=predicted conf=0.6
+fn sqlite3.c walFindFrame entries=0 src=predicted conf=0.6
+fn sqlite3.c invalidateIncrblobCursors entries=0 src=predicted conf=0.6
+fn sqlite3.c btreeReleaseAllCursorPages entries=0 src=predicted conf=0.6
+fn sqlite3.c saveAllCursors entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeClearCursor entries=0 src=predicted conf=0.6
+fn sqlite3.c btreeMoveto entries=300000 src=predicted conf=0.6
+fn sqlite3.c ptrmapPageno entries=0 src=predicted conf=0.6
+fn sqlite3.c ptrmapPut entries=0 src=predicted conf=0.6
+fn sqlite3.c ptrmapPutOvflPtr entries=0 src=predicted conf=0.6
+fn sqlite3.c defragmentPage entries=0 src=predicted conf=0.8
+fn sqlite3.c pageFindSlot entries=0 src=predicted conf=0.8
+fn sqlite3.c allocateSpace entries=300000 src=predicted conf=0.9
+if sqlite3.c allocateSpace +19.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c allocateSpace +25.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c allocateSpace +31.0 reached=300000 taken=0 src=predicted conf=0.8
+if sqlite3.c allocateSpace +47.0 reached=300000 taken=0 src=predicted conf=0.8
+fn sqlite3.c btreeComputeFreeSpace entries=0 src=predicted conf=0.6
+fn sqlite3.c releasePage entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeOpen entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeClose entries=1 src=predicted conf=0.6
+fn sqlite3.c btreeBeginTrans entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeBeginTrans entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeCommit entries=2 src=predicted conf=0.6
+fn sqlite3.c getCellInfo entries=0 src=predicted conf=0.6
+fn sqlite3.c moveToRoot entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeTableMoveto entries=300000 src=predicted conf=0.9
+if sqlite3.c sqlite3BtreeTableMoveto +7.0 reached=300000 taken=0 src=predicted conf=0.8
+if sqlite3.c sqlite3BtreeTableMoveto +33.0 reached=300000 taken=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3BtreeTableMoveto +47.0 entries=300000 iters=900000 src=predicted conf=0.8
+loop sqlite3.c sqlite3BtreeTableMoveto +58.0 entries=900000 iters=5400000 src=predicted conf=0.7
+if sqlite3.c sqlite3BtreeTableMoveto +61.0 reached=5400000 taken=2160000 src=predicted conf=0.7
+loop sqlite3.c sqlite3BtreeTableMoveto +62.0 entries=2160000 iters=0 src=predicted conf=0.9
+if sqlite3.c sqlite3BtreeTableMoveto +69.0 reached=5400000 taken=5400000 src=predicted conf=0.8
+if sqlite3.c sqlite3BtreeTableMoveto +71.0 reached=5400000 taken=864000 src=predicted conf=0.7
+if sqlite3.c sqlite3BtreeTableMoveto +72.0 reached=0 taken=0 src=predicted conf=0.8
+if sqlite3.c sqlite3BtreeTableMoveto +94.0 reached=900000 taken=315000 src=predicted conf=0.7
+if sqlite3.c sqlite3BtreeTableMoveto +102.0 reached=900000 taken=900000 src=predicted conf=0.8
+if sqlite3.c sqlite3BtreeTableMoveto +109.0 reached=900000 taken=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeIndexMoveto entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeNext entries=600000 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeNext +7.0 reached=600000 taken=600000 src=predicted conf=0.6
+fn sqlite3.c allocateBtreePage entries=2000 src=predicted conf=0.6
+fn sqlite3.c clearCellOverflow entries=0 src=predicted conf=0.6
+fn sqlite3.c fillInCell entries=300000 src=predicted conf=0.6
+if sqlite3.c fillInCell +15.0 reached=300000 taken=300000 src=predicted conf=0.6
+if sqlite3.c fillInCell +29.0 reached=300000 taken=300000 src=predicted conf=0.6
+if sqlite3.c fillInCell +33.0 reached=300000 taken=0 src=predicted conf=0.6
+fn sqlite3.c dropCell entries=0 src=predicted conf=0.6
+fn sqlite3.c insertCell entries=2000 src=predicted conf=0.5
+if sqlite3.c insertCell +14.0 reached=2000 taken=10 src=predicted conf=0.5
+if sqlite3.c insertCell +28.0 reached=1990 taken=0 src=predicted conf=0.6
+if sqlite3.c insertCell +35.0 reached=1990 taken=0 src=predicted conf=0.6
+if sqlite3.c insertCell +46.0 reached=1990 taken=8 src=predicted conf=0.5
+if sqlite3.c insertCell +48.0 reached=1990 taken=0 src=predicted conf=0.6
+fn sqlite3.c insertCellFast entries=300000 src=predicted conf=0.6
+fn sqlite3.c pageFreeArray entries=1000 src=predicted conf=0.6
+fn sqlite3.c balance_nonroot entries=1000 src=predicted conf=0.6
+fn sqlite3.c balance entries=1000 src=predicted conf=0.6
+fn sqlite3.c btreeOverwriteCell entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeInsert entries=300000 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +11.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +18.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +29.0 reached=300000 taken=300000 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +31.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +34.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +42.0 reached=300000 taken=300000 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +45.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +80.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +93.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +111.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3BtreeInsert +117.0 reached=300000 taken=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeTransferRow entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeDelete entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeClearTable entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeClearTableOfCursor entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3BtreeCount entries=0 src=predicted conf=0.6
+fn sqlite3.c growOp3 entries=300000 src=predicted conf=0.6
+fn sqlite3.c addOp4IntSlow entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeAddOp3 entries=3000000 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeAddOp3 +6.0 reached=3000000 taken=300000 src=predicted conf=0.6
+fn sqlite3.c resolveP2Values entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeAddOpList entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeEnter entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeLeave entries=300000 src=predicted conf=0.6
+fn sqlite3.c initMemArray entries=600010 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeNextOpcode entries=0 src=predicted conf=0.6
+fn sqlite3.c allocSpace entries=1200020 src=predicted conf=0.7
+fn sqlite3.c sqlite3VdbeRewind entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeMakeReady entries=300005 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeMakeReady +22.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeMakeReady +31.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeMakeReady +42.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeMakeReady +52.0 reached=300005 taken=0 src=predicted conf=0.6
+fn sqlite3.c closeAllCursors entries=300005 src=predicted conf=0.6
+fn sqlite3.c vdbeCommit entries=3 src=predicted conf=0.7
+fn sqlite3.c sqlite3VdbeCloseStatement entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeCheckFk entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeHalt entries=300005 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +4.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +9.0 reached=300005 taken=300002 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +14.0 reached=300002 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +23.0 reached=300002 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +35.0 reached=300002 taken=300002 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +38.0 reached=300002 taken=3 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +42.0 reached=3 taken=3 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +44.0 reached=3 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +50.0 reached=3 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +56.0 reached=3 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +59.0 reached=3 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +77.0 reached=299999 taken=299999 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +78.0 reached=299999 taken=299999 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +89.0 reached=300002 taken=299999 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +91.0 reached=299999 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +103.0 reached=300002 taken=299999 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +104.0 reached=299999 taken=299999 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +114.0 reached=300005 taken=300002 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeHalt +115.0 reached=300005 taken=300002 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeDelete entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeSetChanges entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3_finalize entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3Step entries=300011 src=predicted conf=0.6
+fn sqlite3.c sqlite3_step entries=300011 src=predicted conf=0.6
+fn sqlite3.c findNextHostParameter entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeExpandSql entries=0 src=predicted conf=0.6
+fn sqlite3.c filterHash entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3VdbeExec entries=300000 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeExec +17.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeExec +20.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeExec +27.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeExec +37.0 reached=300000 taken=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3VdbeExec +39.0 entries=300000 iters=7500000 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeExec +48.0 reached=1875000 taken=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3VdbeExec +49.0 entries=1875000 iters=0 src=predicted conf=0.6
+if sqlite3.c sqlite3VdbeExec +52.0 reached=0 taken=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3VdbeExec +4173.0 entries=300000 iters=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_blob_open entries=0 src=predicted conf=0.6
+fn sqlite3.c vdbeSorterCompareTail entries=0 src=predicted conf=0.6
+fn sqlite3.c vdbeSorterCompareInt entries=5000000 src=predicted conf=0.8
+if sqlite3.c vdbeSorterCompareInt +10.0 reached=5000000 taken=4200000 src=predicted conf=0.6
+loop sqlite3.c vdbeSorterCompareInt +15.0 entries=4200000 iters=6090000 src=predicted conf=0.5
+if sqlite3.c vdbeSorterCompareInt +16.0 reached=6090000 taken=2862300 src=predicted conf=0.5
+if sqlite3.c vdbeSorterCompareInt +17.0 reached=2862300 taken=0 src=predicted conf=0.6
+if sqlite3.c vdbeSorterCompareInt +34.0 reached=400000 taken=200000 src=predicted conf=0.6
+if sqlite3.c vdbeSorterCompareInt +35.0 reached=200000 taken=0 src=predicted conf=0.6
+if sqlite3.c vdbeSorterCompareInt +37.0 reached=200000 taken=0 src=predicted conf=0.6
+if sqlite3.c vdbeSorterCompareInt +40.0 reached=5000000 taken=1400000 src=predicted conf=0.5
+if sqlite3.c vdbeSorterCompareInt +41.0 reached=1400000 taken=0 src=predicted conf=0.7
+if sqlite3.c vdbeSorterCompareInt +46.0 reached=3600000 taken=0 src=predicted conf=0.6
+fn sqlite3.c vdbeSorterSort entries=2 src=predicted conf=0.6
+fn sqlite3.c vdbeSorterMergeTreeBuild entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprDataType entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprCollSeq entries=4 src=predicted conf=0.6
+fn sqlite3.c codeVectorCompare entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprAlloc entries=900000 src=predicted conf=0.6
+fn sqlite3.c exprDup entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprListDelete entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3FindInIndex entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3CodeRhsOfIN entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3CodeSubselect entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprCodeIN entries=0 src=predicted conf=0.6
+fn sqlite3.c codeReal entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprCodeGeneratedColumn entries=0 src=predicted conf=0.6
+fn sqlite3.c exprCodeVector entries=0 src=predicted conf=0.6
+fn sqlite3.c exprPartidxExprLookup entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprCodeTarget entries=2100000 src=predicted conf=0.7
+if sqlite3.c sqlite3ExprCodeTarget +12.0 reached=2100000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3ExprCodeTarget +14.0 reached=2100000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3ExprCodeTarget +115.0 reached=262500 taken=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3ExprCodeTarget +356.0 entries=525000 iters=0 src=predicted conf=0.9
+loop sqlite3.c sqlite3ExprCodeTarget +558.0 entries=525000 iters=0 src=predicted conf=0.9
+fn sqlite3.c sqlite3ExprCodeRunJustOnce entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExprCode entries=900000 src=predicted conf=0.6
+fn sqlite3.c exprCodeBetween entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AlterRenameTable entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AlterFinishAddColumn entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AlterBeginAddColumn entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AlterRenameColumn entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AlterDropColumn entries=0 src=predicted conf=0.6
+fn sqlite3.c analyzeOneTable entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3Analyze entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AnalysisLoad entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3Attach entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3FixTriggerStep entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AuthCheck entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3FinishCoding entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3CommitInternalChanges entries=3 src=predicted conf=0.7
+fn sqlite3.c sqlite3ColumnExpr entries=900000 src=predicted conf=0.6
+fn sqlite3.c sqlite3DeleteTable entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3StartTable entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddReturning entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddColumn entries=3 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddNotNull entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddDefaultValue entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddPrimaryKey entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddCheckConstraint entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddCollateType entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AddGenerated entries=0 src=predicted conf=0.6
+fn sqlite3.c convertToWithoutRowidTable entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3EndTable entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3CreateView entries=0 src=predicted conf=0.6
+fn sqlite3.c destroyTable entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3CreateForeignKey entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3CreateIndex entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3SrcListEnlarge entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3BeginTransaction entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3BeginWriteOperation entries=300000 src=predicted conf=0.6
+fn sqlite3.c reindexDatabases entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3FindFunction entries=4 src=predicted conf=0.6
+fn sqlite3.c sqlite3CodeChangeCount entries=300000 src=predicted conf=0.6
+fn sqlite3.c patternCompare entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3FkLocateIndex entries=0 src=predicted conf=0.6
+fn sqlite3.c fkLookupParent entries=0 src=predicted conf=0.6
+fn sqlite3.c fkScanChildren entries=0 src=predicted conf=0.6
+fn sqlite3.c fkParentIsModified entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3FkCheck entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3FkOldmask entries=0 src=predicted conf=0.6
+fn sqlite3.c readsTable entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3ComputeGeneratedColumns entries=300000 src=predicted conf=0.6
+fn sqlite3.c autoIncBegin entries=300000 src=predicted conf=0.6
+fn sqlite3.c autoIncStep entries=0 src=predicted conf=0.6
+fn sqlite3.c autoIncrementEnd entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3AutoincrementEnd entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3Insert entries=300000 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +35.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +40.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +48.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +53.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +61.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +64.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +68.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +69.0 reached=300000 taken=300000 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +71.0 reached=300000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +83.0 reached=300000 taken=300000 src=predicted conf=0.6
+if sqlite3.c sqlite3Insert +89.0 reached=300000 taken=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3Insert +204.0 entries=75000 iters=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3Insert +216.0 entries=75000 iters=225000 src=predicted conf=0.6
+loop sqlite3.c sqlite3Insert +247.0 entries=150000 iters=0 src=predicted conf=0.6
+loop sqlite3.c sqlite3Insert +296.0 entries=300000 iters=900000 src=predicted conf=0.6
+fn sqlite3.c sqlite3GenerateConstraintChecks entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3CompleteInsertion entries=300000 src=predicted conf=0.6
+fn sqlite3.c xferOptimization entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_exec entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3Pragma entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_prepare_v2 entries=300005 src=predicted conf=0.6
+fn sqlite3.c clearSelect entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3JoinType entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3SetJoinExpr entries=2 src=predicted conf=0.6
+fn sqlite3.c unsetJoinExpr entries=2 src=predicted conf=0.6
+fn sqlite3.c codeOffset entries=0 src=predicted conf=0.6
+fn sqlite3.c codeDistinct entries=0 src=predicted conf=0.6
+fn sqlite3.c selectInnerLoop entries=2 src=predicted conf=0.6
+fn sqlite3.c columnTypeImpl entries=6 src=predicted conf=0.6
+fn sqlite3.c sqlite3ColumnsFromExprList entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3SubqueryColumnTypes entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3GetVdbe entries=300000 src=predicted conf=0.6
+fn sqlite3.c multiSelect entries=0 src=predicted conf=0.6
+fn sqlite3.c multiSelectOrderBy entries=0 src=predicted conf=0.6
+fn sqlite3.c substSelect entries=0 src=predicted conf=0.6
+fn sqlite3.c srclistRenumberCursors entries=2 src=predicted conf=0.6
+fn sqlite3.c compoundHasDifferentAffinities entries=0 src=predicted conf=0.6
+fn sqlite3.c flattenSubquery entries=0 src=predicted conf=0.6
+fn sqlite3.c pushDownWhereTerms entries=1 src=predicted conf=0.6
+fn sqlite3.c disableUnusedSubqueryResultColumns entries=0 src=predicted conf=0.6
+fn sqlite3.c finalizeAggFunctions entries=2 src=predicted conf=0.6
+fn sqlite3.c updateAccumulator entries=4 src=predicted conf=0.6
+fn sqlite3.c sqlite3Select entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3BeginTrigger entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3DeleteTrigger entries=0 src=predicted conf=0.6
+fn sqlite3.c triggersReallyExist entries=300000 src=predicted conf=0.6
+fn sqlite3.c sqlite3ExpandReturning entries=0 src=predicted conf=0.6
+fn sqlite3.c codeReturningTrigger entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3CodeRowTrigger entries=0 src=predicted conf=0.6
+fn sqlite3.c updateFromSelect entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3Update entries=0 src=predicted conf=0.6
+fn sqlite3.c updateVirtualTable entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3UpsertAnalyzeTarget entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3GetVTable entries=0 src=predicted conf=0.6
+fn sqlite3.c vtabCallConstructor entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_declare_vtab entries=0 src=predicted conf=0.6
+fn sqlite3.c explainAppendTerm entries=0 src=predicted conf=0.6
+fn sqlite3.c adjustOrderByCol entries=0 src=predicted conf=0.6
+fn sqlite3.c removeUnindexableInClauseTerms entries=0 src=predicted conf=0.6
+fn sqlite3.c codeINTerm entries=0 src=predicted conf=0.6
+fn sqlite3.c codeEqualityTerm entries=0 src=predicted conf=0.6
+fn sqlite3.c codeAllEqualityTerms entries=2 src=predicted conf=0.6
+fn sqlite3.c codeDeferredSeek entries=0 src=predicted conf=0.6
+fn sqlite3.c codeExprOrVector entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3WhereRightJoinLoop entries=0 src=predicted conf=0.6
+fn sqlite3.c isLikeOrGlob entries=0 src=predicted conf=0.6
+fn sqlite3.c exprAnalyzeOrTerm entries=1 src=predicted conf=0.6
+fn sqlite3.c exprSelectUsage entries=1 src=predicted conf=0.6
+fn sqlite3.c exprMightBeIndexed2 entries=1 src=predicted conf=0.6
+fn sqlite3.c exprMightBeIndexed entries=1 src=predicted conf=0.6
+fn sqlite3.c exprAnalyze entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3WhereTabFuncArgs entries=0 src=predicted conf=0.6
+fn sqlite3.c whereOrInsert entries=1 src=predicted conf=0.6
+fn sqlite3.c isDistinctRedundant entries=1 src=predicted conf=0.6
+fn sqlite3.c columnIsGoodIndexCandidate entries=2 src=predicted conf=0.5
+fn sqlite3.c constructAutomaticIndex entries=0 src=predicted conf=0.6
+fn sqlite3.c allocateIndexInfo entries=0 src=predicted conf=0.6
+fn sqlite3.c whereInfoFree entries=2 src=predicted conf=0.6
+fn sqlite3.c whereLoopCheaperProperSubset entries=4 src=predicted conf=0.6
+fn sqlite3.c whereLoopOutputAdjust entries=2 src=predicted conf=0.6
+fn sqlite3.c whereLoopAddBtreeIndex entries=0 src=predicted conf=0.6
+fn sqlite3.c indexMightHelpWithOrderBy entries=2 src=predicted conf=0.6
+fn sqlite3.c whereUsablePartialIndex entries=0 src=predicted conf=0.6
+fn sqlite3.c whereLoopAddBtree entries=2 src=predicted conf=0.6
+fn sqlite3.c whereLoopAddVirtualOne entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3VtabUsesAllSchemas entries=0 src=predicted conf=0.6
+fn sqlite3.c whereLoopAddVirtual entries=0 src=predicted conf=0.6
+fn sqlite3.c whereLoopAddOr entries=0 src=predicted conf=0.6
+fn sqlite3.c whereLoopAddAll entries=2 src=predicted conf=0.6
+fn sqlite3.c wherePathMatchSubqueryOB entries=0 src=predicted conf=0.6
+fn sqlite3.c wherePathSatisfiesOrderBy entries=2 src=predicted conf=0.6
+fn sqlite3.c computeMxChoice entries=2 src=predicted conf=0.6
+fn sqlite3.c wherePathSolver entries=2 src=predicted conf=0.6
+fn sqlite3.c whereInterstageHeuristic entries=2 src=predicted conf=0.6
+fn sqlite3.c whereShortCut entries=2 src=predicted conf=0.6
+fn sqlite3.c whereOmitNoopJoin entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3WhereBegin entries=2 src=predicted conf=0.6
+fn sqlite3.c sqlite3WhereEnd entries=2 src=predicted conf=0.6
+fn sqlite3.c windowAggStep entries=0 src=predicted conf=0.6
+fn sqlite3.c disableLookaside entries=0 src=predicted conf=0.6
+fn sqlite3.c parserDoubleLinkSelect entries=0 src=predicted conf=0.6
+fn sqlite3.c attachWithToSelect entries=0 src=predicted conf=0.6
+fn sqlite3.c binaryToUnaryIfNull entries=0 src=predicted conf=0.6
+fn sqlite3.c parserAddExprIdListTerm entries=5 src=predicted conf=0.6
+fn sqlite3.c yyGrowStack entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ParserInit entries=300005 src=predicted conf=0.6
+fn sqlite3.c yy_destructor entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ParserFinalize entries=300005 src=predicted conf=0.6
+fn sqlite3.c yy_find_shift_action entries=5000000 src=predicted conf=0.6
+if sqlite3.c yy_find_shift_action +2.0 reached=5000000 taken=750000 src=predicted conf=0.5
+loop sqlite3.c yy_find_shift_action +4.0 entries=5000000 iters=5500000 src=predicted conf=0.5
+if sqlite3.c yy_find_shift_action +13.0 reached=5500000 taken=2475000 src=predicted conf=0.5
+if sqlite3.c yy_find_shift_action +17.0 reached=2475000 taken=247500 src=predicted conf=0.5
+if sqlite3.c yy_find_shift_action +25.0 reached=2475000 taken=12375 src=predicted conf=0.5
+fn sqlite3.c yyStackOverflow entries=0 src=predicted conf=0.6
+fn sqlite3.c yy_shift entries=5400000 src=predicted conf=0.8
+fn sqlite3.c yy_reduce entries=10000000 src=predicted conf=0.5
+if sqlite3.c yy_reduce +11.0 reached=2500000 taken=0 src=predicted conf=0.6
+if sqlite3.c yy_reduce +14.0 reached=2500000 taken=0 src=predicted conf=0.6
+if sqlite3.c yy_reduce +94.0 reached=2500000 taken=0 src=predicted conf=0.6
+if sqlite3.c yy_reduce +104.0 reached=2500000 taken=0 src=predicted conf=0.6
+fn sqlite3.c yy_syntax_error entries=0 src=predicted conf=0.6
+fn sqlite3.c yy_accept entries=300000 src=predicted conf=0.8
+fn sqlite3.c sqlite3Parser entries=5700000 src=predicted conf=0.8
+loop sqlite3.c sqlite3Parser +7.0 entries=5700000 iters=10260000 src=predicted conf=0.6
+if sqlite3.c sqlite3Parser +11.0 reached=10260000 taken=4514400 src=predicted conf=0.6
+if sqlite3.c sqlite3Parser +13.0 reached=4514400 taken=316008 src=predicted conf=0.5
+if sqlite3.c sqlite3Parser +14.0 reached=316008 taken=0 src=predicted conf=0.9
+if sqlite3.c sqlite3Parser +22.0 reached=5745600 taken=5458320 src=predicted conf=0.6
+if sqlite3.c sqlite3Parser +25.0 reached=287280 taken=287280 src=predicted conf=0.9
+fn sqlite3.c keywordCode entries=1200000 src=predicted conf=0.6
+loop sqlite3.c keywordCode +5.0 entries=1200000 iters=1800000 src=predicted conf=0.7
+if sqlite3.c keywordCode +6.0 reached=1800000 taken=900000 src=predicted conf=0.7
+if sqlite3.c keywordCode +8.0 reached=1800000 taken=0 src=predicted conf=0.8
+if sqlite3.c keywordCode +9.0 reached=1800000 taken=0 src=predicted conf=0.8
+loop sqlite3.c keywordCode +11.0 entries=1800000 iters=5940000 src=predicted conf=0.9
+if sqlite3.c keywordCode +12.0 reached=1800000 taken=0 src=predicted conf=0.8
+fn sqlite3.c analyzeWindowKeyword entries=0 src=predicted conf=0.6
+fn sqlite3.c analyzeOverKeyword entries=0 src=predicted conf=0.6
+fn sqlite3.c analyzeFilterKeyword entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3GetToken entries=6300095 src=predicted conf=0.6
+loop sqlite3.c sqlite3GetToken +9.0 entries=1575024 iters=5040076 src=predicted conf=0.6
+loop sqlite3.c sqlite3GetToken +125.0 entries=1575024 iters=16695252 src=predicted conf=0.7
+loop sqlite3.c sqlite3GetToken +297.0 entries=6300095 iters=630010 src=predicted conf=0.5
+fn sqlite3.c sqlite3RunParser entries=300005 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +13.0 reached=300005 taken=300005 src=predicted conf=0.6
+loop sqlite3.c sqlite3RunParser +26.0 entries=300005 iters=6300105 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +29.0 reached=6300105 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +34.0 reached=6300105 taken=1799940 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +37.0 reached=1799940 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +42.0 reached=1799940 taken=899970 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +46.0 reached=1799940 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +55.0 reached=1799940 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +58.0 reached=1799940 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +61.0 reached=1799940 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +64.0 reached=1799940 taken=1799940 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +78.0 reached=6300105 taken=350034 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +82.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +85.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +94.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +97.0 reached=300005 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3RunParser +100.0 reached=300005 taken=299999 src=predicted conf=0.6
+fn sqlite3.c sqlite3_complete entries=300000 src=predicted conf=0.6
+loop sqlite3.c sqlite3_complete +13.0 entries=300000 iters=13800000 src=predicted conf=0.6
+loop sqlite3.c sqlite3_complete +61.0 entries=3450000 iters=33120000 src=predicted conf=0.6
+if sqlite3.c sqlite3_complete +62.0 reached=3450000 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3_complete +67.0 reached=3450000 taken=2070000 src=predicted conf=0.6
+loop sqlite3.c sqlite3_complete +69.0 entries=2070000 iters=6831000 src=predicted conf=0.6
+if sqlite3.c sqlite3_complete +72.0 reached=517500 taken=103500 src=predicted conf=0.6
+if sqlite3.c sqlite3_complete +80.0 reached=517500 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3_complete +82.0 reached=517500 taken=0 src=predicted conf=0.6
+if sqlite3.c sqlite3_complete +84.0 reached=517500 taken=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3_complete16 entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3CloseSavepoints entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3Close entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3LeaveMutexAndCloseZombie entries=300005 src=predicted conf=0.6
+fn sqlite3.c sqlite3RollbackAll entries=0 src=predicted conf=0.6
+fn sqlite3.c sqlite3ErrStr entries=0 src=predicted conf=0.6
+fn sqlite3.c openDatabase entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3_open entries=1 src=predicted conf=0.6
+fn sqlite3.c sqlite3CorruptError entries=0 src=predicted conf=0.8
+fn sqlite3.c sqlite3_sleep entries=0 src=predicted conf=0.6
+fn shell.c trackParenLevel entries=0 src=predicted conf=0.6
+fn shell.c setLexemeOpen entries=0 src=predicted conf=0.6
+fn shell.c dynamicContinuePrompt entries=0 src=predicted conf=0.6
+fn shell.c shell_check_oom entries=1 src=predicted conf=0.6
+fn shell.c local_getline entries=300006 src=predicted conf=0.6
+loop shell.c local_getline +3.0 entries=300006 iters=300006 src=predicted conf=0.6
+if shell.c local_getline +4.0 reached=300006 taken=1 src=predicted conf=0.6
+if shell.c local_getline +9.0 reached=300006 taken=1 src=predicted conf=0.6
+if shell.c local_getline +10.0 reached=1 taken=1 src=predicted conf=0.6
+loop shell.c local_getline +17.0 entries=300006 iters=13830277 src=predicted conf=0.6
+if shell.c local_getline +18.0 reached=300006 taken=300006 src=predicted conf=0.6
+if shell.c local_getline +20.0 reached=300006 taken=0 src=predicted conf=0.6
+fn shell.c one_input_line entries=300006 src=predicted conf=0.6
+if shell.c one_input_line +3.0 reached=300006 taken=300006 src=predicted conf=0.6
+loop shell.c one_input_line +9.0 entries=0 iters=0 src=predicted conf=0.6
+fn shell.c idxFindCompatible entries=0 src=predicted conf=0.6
+fn shell.c idxFindIndexes entries=0 src=predicted conf=0.6
+fn shell.c output_quoted_escaped_string entries=0 src=predicted conf=0.6
+fn shell.c printSchemaLine entries=0 src=predicted conf=0.6
+fn shell.c shell_callback entries=6 src=predicted conf=0.6
+fn shell.c translateForDisplayAndDup entries=0 src=predicted conf=0.6
+fn shell.c exec_prepared_stmt entries=300005 src=predicted conf=0.6
+fn shell.c do_meta_command entries=0 src=predicted conf=0.6
+fn shell.c quickscan entries=300004 src=predicted conf=0.6
+if shell.c quickscan +3.0 reached=300004 taken=300004 src=predicted conf=0.6
+loop shell.c quickscan +5.0 entries=300004 iters=6750090 src=predicted conf=0.2
+if shell.c quickscan +6.0 reached=6750090 taken=540007 src=predicted conf=0.2
+if shell.c quickscan +34.0 reached=1687522 taken=0 src=predicted conf=0.6
+if shell.c quickscan +37.0 reached=1687522 taken=0 src=predicted conf=0.6
+if shell.c quickscan +40.0 reached=1687522 taken=0 src=predicted conf=0.6
+loop shell.c quickscan +49.0 entries=0 iters=0 src=predicted conf=0.3
+if shell.c quickscan +50.0 reached=0 taken=0 src=predicted conf=0.3
+if shell.c quickscan +60.0 reached=0 taken=0 src=predicted conf=0.6
+if shell.c quickscan +66.0 reached=0 taken=0 src=predicted conf=0.6
+fn shell.c line_is_complete entries=300005 src=predicted conf=0.6
+fn shell.c process_input entries=1 src=predicted conf=0.6
+fn shell.c main entries=1 src=predicted conf=0.6

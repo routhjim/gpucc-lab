@@ -1,0 +1,6 @@
+fn sqlite3GetToken calls=6600000 conf=0.8
+loop sqlite3GetToken +9 trip=3.2
+loop sqlite3GetToken +125 trip=10.6 conf=0.7
+loop sqlite3GetToken +297 trip=0.1 conf=0.5
+cold sqlite3_declare_vtab findNextHostParameter
+show getToken keywordCode sqlite3RunParser

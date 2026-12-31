@@ -1,0 +1,2 @@
+fn numusearray calls=0
+cold numusearray

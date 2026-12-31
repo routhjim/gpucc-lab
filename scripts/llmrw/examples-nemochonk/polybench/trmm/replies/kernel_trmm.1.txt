@@ -1,0 +1,37 @@
+function: kernel_trmm
+verdict: rewrite
+kinds: interchange, loop-split
+guard: DISJOINT(A, M, B, M)
+fact: noalias A B: interchanging j and k changes when A is read relative to stores to B | needed: yes | covered: guard
+fact: B[i][*] and B[k][*] are distinct rows because k > i, and different columns j are independent | needed: no | covered: none
+fuzz: m = rnd(0, M); n = rnd(0, N); alpha = frnd; A = arr(DATA_TYPE, M * M); B = arr(DATA_TYPE, M * N)
+note: j and k are interchanged and the final scaling gets its own j loop; each B[i][j] keeps the same k-order additions
+code:
+static
+void kernel_trmm(int m, int n,
+		 DATA_TYPE alpha,
+		 DATA_TYPE POLYBENCH_2D(A,M,M,m,m),
+		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
+{
+  int i, j, k;
+
+//BLAS parameters
+//SIDE   = 'L'
+//UPLO   = 'L'
+//TRANSA = 'T'
+//DIAG   = 'U'
+// => Form  B := alpha*A**T*B.
+// A is MxM
+// B is MxN
+#pragma scop
+  for (i = 0; i < _PB_M; i++)
+    {
+      for (k = i+1; k < _PB_M; k++)
+        for (j = 0; j < _PB_N; j++)
+           B[i][j] += A[k][i] * B[k][j];
+      for (j = 0; j < _PB_N; j++)
+        B[i][j] = alpha * B[i][j];
+    }
+#pragma endscop
+
+}

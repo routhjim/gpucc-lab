@@ -1,0 +1,15 @@
+fn main calls=1
+fn mbedtls_sha256_ret calls=1
+fn mbedtls_sha256_update_ret calls=1
+fn mbedtls_internal_sha256_process calls=1048576
+loop mbedtls_sha256_update_ret +4 trip=1
+loop mbedtls_sha256_update_ret +5 trip=1
+if mbedtls_sha256_update_ret +6 p=0
+if mbedtls_sha256_update_ret +13 p=0
+if mbedtls_sha256_update_ret +16 p=0
+loop mbedtls_sha256_update_ret +25 trip=1048576
+if mbedtls_sha256_update_ret +26 p=0
+if mbedtls_sha256_update_ret +32 p=0
+cold mbedtls_md_update mbedtls_psa_hash_update mbedtls_sha256_self_test mbedtls_sha256_update ssl_update_checksum_sha256 ssl_update_checksum_start memcpy
+cold-rest
+show mbedtls_internal_sha256_process

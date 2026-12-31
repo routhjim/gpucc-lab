@@ -1,0 +1,4 @@
+fn rehash calls=25 conf=0.5
+loop rehash +6 trip=32
+if rehash +11 p=0.1 conf=0.5
+show luaH_newkey numusehash luaH_resize computesizes numusearray setlimittosize countint

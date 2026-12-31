@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/lu",
+  "fn": "kernel_lu",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "both innermost k-loops read A[k][j] down a column while successively updating A[i][j]; interchanging loops would reorder LU dependencies, and no other rewrite gives them an accepted form without changing the arithmetic order."
+ }
+]

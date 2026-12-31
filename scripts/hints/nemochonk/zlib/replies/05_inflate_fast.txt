@@ -1,0 +1,12 @@
+fn inflate_fast calls=20
+loop inflate_fast +38 trip=16300 conf=0.8
+loop inflate_fast +146 trip=86 conf=0.6
+if inflate_fast +39 p=0.3 conf=0.4
+if inflate_fast +51 p=0.004 conf=0.7
+if inflate_fast +55 p=0.996 conf=0.8
+if inflate_fast +58 p=0.001 conf=0.6
+if inflate_fast +68 p=0.15 conf=0.4
+if inflate_fast +80 p=1.0 conf=0.8
+if inflate_fast +83 p=0.0 conf=0.6
+if inflate_fast +96 p=0.0 conf=0.8
+cold inflateBack

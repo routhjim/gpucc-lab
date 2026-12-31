@@ -1,0 +1,2 @@
+fn luaS_hash calls=220
+loop luaS_hash +2 trip=7

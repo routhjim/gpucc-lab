@@ -1,0 +1,76 @@
+[
+ {
+  "unit": "speclike/lbm",
+  "fn": "step",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "hoist-global"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    6,
+    4,
+    4
+   ],
+   "loops_after": [
+    {
+     "fn": "step__llmrw_fast",
+     "key": "+11",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "rejected",
+     "why": "declaration in the body"
+    },
+    {
+     "fn": "step__llmrw_fast",
+     "key": "+29",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "vec",
+     "why": "loop over i: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "step__llmrw_fast",
+     "key": "+31",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "vec",
+     "why": "loop over i: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "step__llmrw_fast",
+     "key": "+33",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "vec",
+     "why": "loop over i: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "step__llmrw_fast",
+     "key": "+35",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "vec",
+     "why": "loop over i: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "step__llmrw_fast",
+     "key": "+37",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "rejected",
+     "why": "out of vector registers"
+    }
+   ]
+  }
+ }
+]

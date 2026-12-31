@@ -1,0 +1,5 @@
+fn luaS_newlstr calls=100
+if luaS_newlstr +1 p=0.98
+if luaS_newlstr +5 p=0
+cold luaM_toobig
+show internshrstr luaS_createlngstrobj memcpy

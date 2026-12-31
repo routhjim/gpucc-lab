@@ -1,0 +1,95 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite gemver.c kernel_gemver key=bb859d85f37ce733caf7 kinds=local-accumulator fp-reassoc=yes attempts=1 guards=1 lines=88 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan
+guard gemver.c kernel_gemver DISJOINT(w, n, A, n) && DISJOINT(w, n, x, n)
+| static
+| void kernel_gemver__llmrw_orig(int n,
+| 		   DATA_TYPE alpha,
+| 		   DATA_TYPE beta,
+| 		   DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+| 		   DATA_TYPE POLYBENCH_1D(u1,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(v1,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(u2,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(v2,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(w,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(x,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(y,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(z,N,n))
+| {
+|   int i, j;
+| 
+| #pragma scop
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_N; j++)
+|       A[i][j] = A[i][j] + u1[i] * v1[j] + u2[i] * v2[j];
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_N; j++)
+|       x[i] = x[i] + beta * A[j][i] * y[j];
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     x[i] = x[i] + z[i];
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_N; j++)
+|       w[i] = w[i] +  alpha * A[i][j] * x[j];
+| 
+| #pragma endscop
+| }
+| static
+| void kernel_gemver__llmrw_fast(int n,
+| 		   DATA_TYPE alpha,
+| 		   DATA_TYPE beta,
+| 		   DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+| 		   DATA_TYPE POLYBENCH_1D(u1,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(v1,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(u2,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(v2,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(w,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(x,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(y,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(z,N,n))
+| {
+|   int i, j;
+| 
+| #pragma scop
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_N; j++)
+|       A[i][j] = A[i][j] + u1[i] * v1[j] + u2[i] * v2[j];
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     for (j = 0; j < _PB_N; j++)
+|       x[i] = x[i] + beta * A[j][i] * y[j];
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     x[i] = x[i] + z[i];
+| 
+|   for (i = 0; i < _PB_N; i++)
+|     {
+|       DATA_TYPE acc = w[i];
+|       for (j = 0; j < _PB_N; j++)
+|         acc = acc + alpha * A[i][j] * x[j];
+|       w[i] = acc;
+|     }
+| 
+| #pragma endscop
+| }
+| static
+| void kernel_gemver(int n,
+| 		   DATA_TYPE alpha,
+| 		   DATA_TYPE beta,
+| 		   DATA_TYPE POLYBENCH_2D(A,N,N,n,n),
+| 		   DATA_TYPE POLYBENCH_1D(u1,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(v1,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(u2,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(v2,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(w,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(x,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(y,N,n),
+| 		   DATA_TYPE POLYBENCH_1D(z,N,n))
+| { if ((((unsigned long)(w) + (unsigned long)(n) * sizeof *(w) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(w)) && ((unsigned long)(w) + (unsigned long)(n) * sizeof *(w) <= (unsigned long)(x) || (unsigned long)(x) + (unsigned long)(n) * sizeof *(x) <= (unsigned long)(w)))) { kernel_gemver__llmrw_fast(n, alpha, beta, A, u1, v1, u2, v2, w, x, y, z); return; } kernel_gemver__llmrw_orig(n, alpha, beta, A, u1, v1, u2, v2, w, x, y, z); }
+[unverified]
+noalias gemver.c kernel_gemver +0 needed=yes covered=guard src=predicted # noalias w A, w x: w[i] is held in a local while row i of A and x are read

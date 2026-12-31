@@ -1,0 +1,4 @@
+fn init_block calls=2
+loop init_block +2 trip=286
+loop init_block +3 trip=30
+loop init_block +4 trip=19

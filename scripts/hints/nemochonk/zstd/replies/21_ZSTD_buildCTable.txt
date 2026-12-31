@@ -1,0 +1,10 @@
+fn ZSTD_buildCTable calls=5760 conf=0.6
+fn ERR_isError calls=5760 conf=0.6
+fn FSE_buildCTable_rle calls=5760 conf=0.6
+loop ZSTD_buildCTable +3 trip=1 conf=0.6
+loop ZSTD_buildCTable +6 trip=1 conf=0.6
+loop ZSTD_buildCTable +7 trip=1 conf=0.6
+if ZSTD_buildCTable +6 p=0 conf=0.6
+if ZSTD_buildCTable +7 p=0 conf=0.6
+cold FSE_buildCTable_wksp FSE_normalizeCount FSE_optimalTableLog FSE_writeNCount ZSTD_useLowProbCount __builtin_memcpy _force_has_format_string conf=0.6
+show ZSTD_buildSequencesStatistics FSE_buildCTable_rle

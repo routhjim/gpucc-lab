@@ -1,0 +1,2 @@
+fn luaE_extendCI calls=36
+fn luaM_malloc_ calls=36

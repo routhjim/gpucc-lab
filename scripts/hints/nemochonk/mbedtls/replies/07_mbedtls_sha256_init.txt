@@ -1,0 +1,4 @@
+fn mbedtls_sha256_init calls=1
+fn memset calls=1
+loop mbedtls_sha256_init +1 trip=1
+cold-rest

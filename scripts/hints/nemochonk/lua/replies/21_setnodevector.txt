@@ -1,0 +1,8 @@
+fn setnodevector calls=57
+fn luaM_malloc_ calls=33
+fn luaO_ceillog2 calls=33
+loop setnodevector +13 trip=13.2
+if setnodevector +1 p=0.42
+if setnodevector +9 p=0
+cold luaG_runerror
+show luaH_resize luaH_new

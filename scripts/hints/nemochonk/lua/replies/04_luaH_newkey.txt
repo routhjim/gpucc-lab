@@ -1,0 +1,12 @@
+fn luaH_newkey calls=100 conf=0.4
+if luaH_newkey +3 p=0
+if luaH_newkey +5 p=0.01 conf=0.5
+if luaH_newkey +15 p=0
+if luaH_newkey +18 p=0.2 conf=0.4
+if luaH_newkey +21 p=1
+if luaH_newkey +28 p=0.4 conf=0.4
+loop luaH_newkey +29 trip=1 conf=0.4
+if luaH_newkey +33 p=0.3 conf=0.4
+if luaH_newkey +40 p=0.3 conf=0.4
+cold luaG_runerror luaV_flttointeger
+show fib rehash luaH_set luaH_finishset luaH_setint mainpositionTV

@@ -1,0 +1,10 @@
+fn adler32_z calls=42 conf=0.8
+loop adler32_z +26 trip=755
+loop adler32_z +29 trip=347
+loop adler32_z +37 trip=159
+loop adler32_z +42 trip=0
+if adler32_z +5 p=0
+if adler32_z +14 p=0.5
+if adler32_z +16 p=0
+if adler32_z +36 p=1
+show deflate inflate

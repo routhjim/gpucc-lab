@@ -1,0 +1,3 @@
+cold ecp_modp mbedtls_mpi_mul_mod mbedtls_mpi_add_mpi mbedtls_mpi_bitlen mbedtls_mpi_cmp_int mbedtls_mpi_cmp_mpi mbedtls_mpi_mod_mpi mbedtls_mpi_sub_abs modp
+fn mbedtls_sha256_ret calls=1
+show mbedtls_sha256_update_ret mbedtls_sha256_process

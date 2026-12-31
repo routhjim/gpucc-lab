@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/deriche",
+  "fn": "kernel_deriche",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "all four rejected innermost loops are recursive IIR scans that carry xm1/xp1/tm1/tp1 and ym1/ym2/yp1/yp2 between iterations; two also count down, and none can be rewritten without changing the recurrence order"
+ }
+]

@@ -31,7 +31,8 @@ uses what passed (docs/llm-gpu-kernels.md; `gk/`, `gkbench.py`, `gkreport.py`, `
 |---|---|
 | `recog.cpp` | both recognisers as one host program (no GPU): preprocessed C in, one line per loop out. Built on first use with `$HOSTCXX` |
 | `ctext.py` | functions and loops of a C file found without a parser; the function hash |
-| `catalogue.md` | the fixed part of every prompt: rules, the accepted forms, the reply format |
+| `catalogue.md`, `system.txt` | the prompt: goal, numbered procedure, table from rejection reason to fix, accepted forms, reply template, six worked examples; and the system message |
+| `worked/` | the small functions of the worked examples (not from any benchmark), verified with `check` like any other unit |
 | `llmrw.py` | the commands above |
 | `bench.py`, `report.py` | measurements and tables |
 | `selfcheck.py` | what the vectoriser does with every innermost loop of the units as written (vector, vector with the reassociation switch, scalar with promoted elements, rejected and why), and the experiment's checks applied to gpucc's own code for them: program output on every input against gcc, and the function-level fuzz with overlapping pointers, bit-exact, gpucc's arrays lying against inaccessible pages |
@@ -98,6 +99,8 @@ One C file to look at, plus what is needed to build and run the program it belon
    Return value and the whole arena must be bit-identical. If the sanitizer stops in the original
    function, the verdict says the fuzz arguments are outside what the original defines
    (`fuzz-spec`), not that the rewrite is wrong.
+   The program's other files are linked with their `main` renamed, and an old `-std` (gnu89) is raised
+   for the harness text only (`-fgnu89-inline` keeps the source's inline rules).
 
 A rejected reply gets `prompts/<fn>.retryN.txt` (the prompt plus the rejection); up to three
 attempts are read. The number of the accepted attempt is stored.
@@ -128,7 +131,7 @@ not know, so a file with a `[rewrites]` section still loads as a profile.
 `GPUCC` (default `build-hip/gpucc`), `GCC` (`gcc`), `SAN_CC` (a gcc that has the sanitizer
 libraries; default `GCC`), `HOSTCXX` (C++17 compiler for `recog.cpp`; default `c++`),
 `GPUCC_BENCH` (benchmarks root; default `<repo>/benchmarks`), `LLMRW_TMP` (scratch directory),
-`GPUCC_GPU_LOCK` (lock file held around every gpucc process), and for `bench.py`: `BENCH_MARCH` (also gcc -O3 -march=<this>), `BENCH_ONLY_BASE=1` (gcc and the original source only), `BENCH_NO_PROF=1`, `CNT`,
+`LLMRW_BASELINE_CACHE` (directory keeping the original programs' outputs between `check` runs), `GPUCC_GPU_LOCK` (lock file held around every gpucc process), and for `bench.py`: `BENCH_MARCH` (also gcc -O3 -march=<this>), `BENCH_ONLY_BASE=1` (gcc and the original source only), `BENCH_NO_PROF=1`, `CNT`,
 `BENCH_CPU`, `ROUNDS`, `LARGE_LIMIT`, `GPUCC_TIMING_LOCK`.
 
 ## Limits

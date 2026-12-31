@@ -1,0 +1,71 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite syrk.c kernel_syrk key=d39a82695251b86ff5c2 kinds=interchange,local-accumulator fp-reassoc=yes attempts=1 guards=1 lines=63 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan,fuzz
+guard syrk.c kernel_syrk n >= 1 && m >= 1 && DISJOINT(C, n, A, n)
+| static
+| void kernel_syrk__llmrw_orig(int n, int m,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE beta,
+| 		 DATA_TYPE POLYBENCH_2D(C,N,N,n,n),
+| 		 DATA_TYPE POLYBENCH_2D(A,N,M,n,m))
+| {
+|   int i, j, k;
+| 
+| //BLAS PARAMS
+| //TRANS = 'N'
+| //UPLO  = 'L'
+| // =>  Form  C := alpha*A*A**T + beta*C.
+| //A is NxM
+| //C is NxN
+| #pragma scop
+|   for (i = 0; i < _PB_N; i++) {
+|     for (j = 0; j <= i; j++)
+|       C[i][j] *= beta;
+|     for (k = 0; k < _PB_M; k++) {
+|       for (j = 0; j <= i; j++)
+|         C[i][j] += alpha * A[i][k] * A[j][k];
+|     }
+|   }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_syrk__llmrw_fast(int n, int m,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE beta,
+| 		 DATA_TYPE POLYBENCH_2D(C,N,N,n,n),
+| 		 DATA_TYPE POLYBENCH_2D(A,N,M,n,m))
+| {
+|   int i, j, k;
+| 
+| //BLAS PARAMS
+| //TRANS = 'N'
+| //UPLO  = 'L'
+| // =>  Form  C := alpha*A*A**T + beta*C.
+| //A is NxM
+| //C is NxN
+| #pragma scop
+|   for (i = 0; i < _PB_N; i++) {
+|     for (j = 0; j <= i; j++)
+|       C[i][j] *= beta;
+|     for (j = 0; j <= i; j++) {
+|       DATA_TYPE acc = C[i][j];
+|       for (k = 0; k < _PB_M; k++)
+|         acc += alpha * A[i][k] * A[j][k];
+|       C[i][j] = acc;
+|     }
+|   }
+| #pragma endscop
+| 
+| }
+| static
+| void kernel_syrk(int n, int m,
+| 		 DATA_TYPE alpha,
+| 		 DATA_TYPE beta,
+| 		 DATA_TYPE POLYBENCH_2D(C,N,N,n,n),
+| 		 DATA_TYPE POLYBENCH_2D(A,N,M,n,m))
+| { if ((n >= 1 && m >= 1 && ((unsigned long)(C) + (unsigned long)(n) * sizeof *(C) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(C)))) { kernel_syrk__llmrw_fast(n, m, alpha, beta, C, A); return; } kernel_syrk__llmrw_orig(n, m, alpha, beta, C, A); }
+[unverified]
+min-trip syrk.c kernel_syrk +0 needed=yes covered=guard src=predicted # min-trip n >= 1 && m >= 1: the rewritten loops run at least once
+noalias syrk.c kernel_syrk +0 needed=yes covered=guard src=predicted # noalias C A: C[i][j] is held in a local while A is read

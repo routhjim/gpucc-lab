@@ -1,0 +1,8 @@
+fn sqlite3DbMallocRawNN calls=10000000 conf=0.6
+if sqlite3DbMallocRawNN +5 p=0.001
+if sqlite3DbMallocRawNN +6 p=1.0
+if sqlite3DbMallocRawNN +13 p=0.8 conf=0.6
+if sqlite3DbMallocRawNN +14 p=0.8 conf=0.6
+if sqlite3DbMallocRawNN +24 p=0.7 conf=0.6
+cold analyzeOneTable autoIncBegin multiSelectOrderBy rowSetEntryAlloc sqlite3CodeRhsOfIN exprDup
+show dbMallocRawFinish sqlite3DbMallocRaw attachFunc exprAnalyzeOrTerm

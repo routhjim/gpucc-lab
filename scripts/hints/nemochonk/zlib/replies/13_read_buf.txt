@@ -1,0 +1,9 @@
+fn read_buf calls=128
+fn adler32 calls=128
+fn memcpy calls=128
+if read_buf +2 p=0.99
+if read_buf +3 p=0
+if read_buf +6 p=1
+if read_buf +9 p=0
+cold crc32 deflate_stored
+show fill_window deflate uncompress inflate
