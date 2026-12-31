@@ -104,7 +104,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
 | 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
 
-`GPUCC_OPT2B` (default `0x05DFFFFF`: all of them but bits 21, 25 and 27; bits 7 and 15 are free; `-0x40` = the default without bit 6, `+0x40` = the default with it):
+`GPUCC_OPT2B` (default `0x05DFFFFF`: all of them but bits 21, 25 and 27; bit 15 is free; `-0x40` = the default without bit 6, `+0x40` = the default with it):
 
 | Bit | Value | Pass |
 |---|---|---|
@@ -115,6 +115,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |
 | 5 | `0x20` | not a pass of the optimizer: the target's instruction selection on the final IR in the lowering kernel (BMI1 / BMI2 / LZCNT / MOVBE pairs, [target.md](target.md)); off = baseline encodings whatever the target table says |
 | 6 | `0x40` | loop inversion makes room: when the dead slots a loop's test would go into at the bottom are not the last ones before the back jump, the ops in between move down over them (without it a loop whose last op was folded into the slot in front of the jump kept its test at the top; every vector loop did) |
+| 7 | `0x80` | combiner: bit 10 leaves loads of frame slots alone when the target field `mem_renaming` is set |
 | 8 | `0x100` | combiner: a value that is computed in one scratch register and then copied is computed where the copy wanted it (chains of ops are renamed; a commutative op is turned round) |
 | 9 | `0x200` | combiner: a value saved in a second register around a recomputation stays where it was (the recomputation is renamed, the save and the restore go) |
 | 10 | `0x400` | combiner: a load whose only reader is the next arithmetic or compare op becomes that op's memory operand (`add r,[m]`, `cmp r,[m]`, `imul r,[m]`, `addsd x,[m]`, `cmp [m],imm`, `test [m],imm`) |
@@ -135,4 +136,4 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 26 | `0x4000000` | frame-slot priorities: an access on a path the source marks cold counts nothing |
 | 27 | `0x8000000` | remembered memory only for code inside loops (by the facts). **Off by default**: the stage looks at all code |
 
-Bits 8-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`, [combiner.md](combiner.md)), which runs once behind the loop stage. A script that switches one pass off should say `GPUCC_OPT2B=-<bit>`: it stays right when passes are added. Bits 16 to 23 and 25 to 27 belong to [facts.md](facts.md). Bits 7 and 15 are free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.
+Bits 7-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`, [combiner.md](combiner.md)), which runs once behind the loop stage. A script that switches one pass off should say `GPUCC_OPT2B=-<bit>`: it stays right when passes are added. Bits 16 to 23 and 25 to 27 belong to [facts.md](facts.md). Bit 15 is free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.

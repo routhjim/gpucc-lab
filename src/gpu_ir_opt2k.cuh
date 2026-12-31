@@ -29,6 +29,9 @@
 //   10 O2K_MEM   a load whose only reader is the next arithmetic / compare op becomes that op's memory
 //                operand (integer and scalar SSE); compares and tests of a loaded value against an
 //                immediate read memory directly.
+//    7 O2K_FRAME_LD  ... but not a load of a frame slot when the target core renames memory (a plain
+//                load of a slot stored shortly before is then free, an operand waits for the store):
+//                SHA-256 5% fewer cycles with 7% more instructions, the other programs within 1%.
 //   11 O2K_IMM   `mov R,imm; mov [m],R` with R dead becomes `mov [m],imm`.
 //   12 O2K_ADDR  address arithmetic whose only reader is a memory operand (or an `lea`) goes into it:
 //                `add Y,X` / `lea Y,[W + X*s + d]` / `add Y,imm` / `mov Y,W` in front of `[Y + e]`, and
@@ -55,6 +58,7 @@
 #define O2K_ADDR (1u << 12)
 #define O2K_IFC  (1u << 13)
 #define O2K_EXT  (1u << 14)
+#define O2K_FRAME_LD (1u << 7)   // with a target whose field mem_renaming is set: O2K_MEM leaves loads of frame slots alone
 #define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC | O2K_EXT)
 // Longest arm (in ops) that o2k_ifc can run unconditionally; the target table's cmov_max_ops lowers it.
 #define O2K_IFC_MAX 4u
@@ -594,9 +598,12 @@ __host__ __device__ inline bool o2k_ext(IrOp* ops, const uint32_t* L, uint32_t n
     return false;
 }
 
+// A load of a frame slot by a fixed displacement (what the core's memory renaming covers).
+__host__ __device__ __forceinline__ bool o2k_frame_load(const IrOp& d) { return d.r2 == RBP && !ir_has_idx(d) && (d.flags & 0x30u) == 0u; }
+
 // ---- O2K_MEM / O2K_IMM at op i ----
 __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
-                                         uint32_t i, uint32_t passes2) {
+                                         uint32_t i, uint32_t passes2, bool frame_ren) {
     const IrOp o = ops[i];
     if (o.flags & 0x30u) return false;
     const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;   // live behind op i (no op handled here branches)
@@ -637,7 +644,7 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
         if (o.r1 != o.r2 && o.r1 < 16u && o.r2 < 16u && (xm ? (o.r1 < 14u && o.r2 < 14u) : (o.r1 != RSP && o.r1 != RBP))) {
             if (!(lo & o2k_bit(xm, o.r2))) {
                 const uint32_t j = o2k_find_load(ops, c_s, i, o.r2, xm, lop, lop);
-                if (j != 0xFFFFFFFFu) {
+                if (j != 0xFFFFFFFFu && !(frame_ren && o2k_frame_load(ops[j]))) {
                     ops[i] = o2k_mk_mem(kop, o.r1, ops[j], o.flags, false, 0);
                     ops[j].op = IR_NOP;
                     return true;
@@ -646,7 +653,7 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
             // the first operand of a compare or test comes from memory: `cmp [m],r2`, `test [m],r2`
             if ((is_test || is_cmp) && !(lo & O2_G(o.r1)) && o.r2 != RSP && o.r2 != RBP) {
                 const uint32_t j = o2k_find_load(ops, c_s, i, o.r1, false, lop, lop);
-                if (j != 0xFFFFFFFFu) {
+                if (j != 0xFFFFFFFFu && !(frame_ren && o2k_frame_load(ops[j]))) {
                     const uint8_t mop = is_test ? kop : (uint8_t)(o.op == IR_CMP_RR64 ? IR_CMP_MR64 : IR_CMP_MR32);
                     ops[i] = o2k_mk_mem(mop, o.r2, ops[j], o.flags, false, 0);
                     ops[j].op = IR_NOP;
@@ -698,6 +705,7 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
             mop = (dop == IR_MOVSX_RM8) ? IR_CMP_MI8 : (dop == IR_MOVSX_RM16) ? IR_CMP_MI16 : IR_CMP_MI32; ccm = O2K_CC_SGN;
         } else return false;
         if (o2k_find_load(ops, c_s, i, R, false, dop, dop) != j) return false;
+        if (frame_ren && o2k_frame_load(ops[j])) return false;
         if (ccm != 0xFFFFu && !o2k_flag_readers(ops, L, n, c_e, i, ccm)) return false;
         ops[i] = o2k_mk_mem(mop, 0u, ops[j], o.flags, true, (int32_t)v);
         ops[j].op = IR_NOP;
@@ -928,8 +936,10 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
 // stay usable). Not inlined: one call per function, and the kernel that hosts opt2_run is compiled
 // faster and no worse without this body in it.
 __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
-                                              uint32_t passes2, uint32_t cmov_max) {
+                                              uint32_t passes2, uint32_t tgt) {
     uint32_t nchg = 0u;
+    // (the core forwards a store to a plain load of the same frame slot at rename: O2K_FRAME_LD)
+    const bool frame_ren = (tgt & O2_TGT_MEM_RENAME) != 0u && (passes2 & O2K_FRAME_LD) != 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
         if (o.op == IR_NOP) continue;
@@ -962,13 +972,13 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
         }
         if ((passes2 & O2K_EXT) && o2k_ext(ops, L, n, c_s, i)) nchg++;
         if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
-        if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2)) nchg++;
+        if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2, frame_ren)) nchg++;
     }
     // Short arms without a branch, once the arms have their final shape. (It reads L only at the
     // jump's target, a label, where the sweep above has left it a superset of the liveness.)
-    // (cmov_max: ops of an arm worth a conditional move, a field of the target table; 0 and 1 leave
-    //  only the one-op arms of pass 9)
-    const uint32_t kmax = (cmov_max < O2K_IFC_MAX) ? cmov_max : O2K_IFC_MAX;
+    // (cmov_max_ops of the target table: ops of an arm worth a conditional move; 0 and 1 leave only the
+    //  one-op arms of pass 9)
+    const uint32_t cmov_max = O2_TGT_CMOV(tgt), kmax = (cmov_max < O2K_IFC_MAX) ? cmov_max : O2K_IFC_MAX;
     if ((passes2 & O2K_IFC) && kmax >= 2u) {
         for (uint32_t i = c_s; i < c_e; i++) {
             if (ops[i].op != IR_JCC) continue;
@@ -1013,10 +1023,10 @@ __device__ inline bool o2k_liveness(SY& sy, IrOp* __restrict__ ops, uint32_t n, 
 // branch-target marks are exact (the loop stage leaves them so).
 template <class SY>
 __device__ inline void o2k_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
-                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e, bool marks_ok, uint32_t cmov_max) {
+                                 O2Pre* __restrict__ P, uint32_t passes2, uint32_t c_s, uint32_t c_e, bool marks_ok, uint32_t tgt) {
     if (!(passes2 & O2K_ALL)) return;
     if (!marks_ok) o2l_marks(sy, ops, n, c_s, c_e);
     if (!o2k_liveness(sy, ops, n, L, P, c_s, c_e)) return;
-    o2k_chunk(ops, L, n, c_s, c_e, passes2, cmov_max);
+    o2k_chunk(ops, L, n, c_s, c_e, passes2, tgt);
     sy.sync();
 }

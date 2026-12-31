@@ -1430,7 +1430,7 @@ __global__ void k_arch_d_opt_regalloc(
     uint32_t* __restrict__ d_opt2_work = nullptr,          // O2S_WORK words per warp of this kernel
     int max_prom = 5,                                      // callee-saved registers for the old promotion (Step 2C)
     uint32_t opt2_passes2 = O2B_DEFAULT,                   // GPUCC_OPT2B (see O2B_* in gpu_ir_opt2.cuh)
-    uint32_t opt2_cmov_max = 4u,                            // TargetCfg::cmov_max_ops
+    uint32_t opt2_tgt = 4u,                                // o2_target_word()
     uint32_t* __restrict__ d_ir_facts = nullptr)           // F: one word per op of the IR arena (IRF_*), or null
 {
     __shared__ OptWarpSmem s_warps[4];
@@ -1477,7 +1477,7 @@ __global__ void k_arch_d_opt_regalloc(
             } else {
                 opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
                           d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + jid,
-                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr, opt2_passes2, opt2_cmov_max,
+                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr, opt2_passes2, opt2_tgt,
                           d_ir_facts ? d_ir_facts + o2_off : nullptr);
             }
         }
