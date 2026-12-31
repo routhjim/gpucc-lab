@@ -35,9 +35,8 @@ TIMING_LOCK = os.environ.get("GPUCC_TIMING_LOCK", os.path.join(os.path.expanduse
 OLDEN = os.path.join(C.BENCH, "llvm-test-suite", "MultiSource", "Benchmarks", "Olden")
 
 # What gpucc needs to take the same source paths as gcc in glibc and in these programs:
-# it does not define __GNUC__ or __USER_LABEL_PREFIX__, has no _Float128 and no __builtin_isfinite.
-GNUC = ["-D__GNUC__=7", "-D__GNUC_MINOR__=5", "-D__USER_LABEL_PREFIX__=", "-D_Float128=long double",
-        "-D__builtin_isfinite(x)=((x)-(x)==0)"]
+# it does not define __GNUC__ and has no __builtin_isfinite.
+GNUC = ["-D__GNUC__=7", "-D__GNUC_MINOR__=5", "-D__builtin_isfinite(x)=((x)-(x)==0)"]
 
 XZ_VER = "5.8.5"
 XZ_URL = "https://github.com/tukaani-project/xz/releases/download/v%s/xz-%s.tar.gz" % (XZ_VER, XZ_VER)
@@ -434,9 +433,7 @@ def x264(W, timed):
         open(p, "w").write(s)
     tg, tp = os.path.join(W, "x264.gcc"), os.path.join(W, "x264.gpu")
     bg = make_build(tg, "gcc", cfg, post)
-    # common/tables.c (constant tables, no code) goes to gcc: gpucc gets integer arrays initialised
-    # from floating constant expressions wrong (tests/hip/findings/int_array_float_const_init.c).
-    bp = make_build(tp, "gpucc", cfg, post, force_gcc=["tables.c"])
+    bp = make_build(tp, "gpucc", cfg, post)
     r.update(files=bp.get("files"), gpucc_files=bp.get("gpucc"), by_gcc=bp.get("by_gcc", []), gcc_make_s=bg.get("make_s"),
              gpucc_make_s=bp.get("make_s"), gpucc_s=bp.get("gpucc_s"), detail=bg.get("detail") or bp.get("detail", ""))
     if bg["ok"]:
@@ -477,14 +474,12 @@ def olden(p, W, timed):
     r = {"name": name, "spec": "505.mcf_r (kind)", "workload": "%s %s" % (p, " ".join(OLDEN_ARGS[p]))}
     d = os.path.join(OLDEN, p)
     srcs = sorted(glob.glob(os.path.join(d, "*.c")))
-    # bh declares its globals in a header without `extern` (needs -fcommon); gpucc always emits
-    # strong definitions, so the gpucc objects are linked with duplicate definitions allowed.
-    eg, ex, objs, info = simple_build(name, srcs, ["-DTORONTO", "-I", d], ["-std=gnu89", "-fcommon"], W,
-                                      gpu_link=["-Wl,--allow-multiple-definition"] if p == "bh" else [])
+    # bh declares its globals in a header without `extern`: -fcommon.
+    eg, ex, objs, info = simple_build(name, srcs, ["-DTORONTO", "-I", d], ["-std=gnu89", "-fcommon"], W)
     r.update(files=info["files"], gpucc_files=info["gpucc"], by_gcc=info["by_gcc"], gcc_make_s=info.get("gcc_s"),
              gpucc_s=info.get("gpucc_s"), detail=info.get("detail", ""), exe_gcc=eg, exe_gpu=ex)
     steps = lambda exe, tag: [([exe] + OLDEN_ARGS[p], os.path.join(W, "%s.%s.out" % (name, tag)), None)]
-    link = ["-lm"] + (["-Wl,--allow-multiple-definition"] if p == "bh" else [])
+    link = ["-lm"]
     return finish(r, steps, lambda tag: [os.path.join(W, "%s.%s.out" % (name, tag))], lambda: True, objs, link, W, timed)
 
 
