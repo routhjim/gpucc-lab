@@ -260,7 +260,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fvectorize-fp-reassoc" || a == "-ffast-math" || a == "-fassociative-math") { opt.vector_fp_reassoc = true; }
         else if (a == "--print-vec-insns") {   // the numbers `__builtin_gpucc_vec` takes, as #defines (for tests)
             for (uint32_t k = 0; k < VI_COUNT; k++) printf("#define VI_%s %u\n", vec_insn_name(k), k);
-            printf("#define VI_BCAST %u\n#define VI_OUT %u\n", (unsigned)VI_BCAST, (unsigned)VI_OUT);
+            printf("#define VI_BCAST %u\n#define VI_OUT %u\n#define VI_ISREG %u\n", (unsigned)VI_BCAST, (unsigned)VI_OUT, (unsigned)VI_ISREG);
             static const char* const vk[] = {"F32", "F64", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"};
             for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
             exit(0);

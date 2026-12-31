@@ -3996,6 +3996,80 @@ struct FuncCompilerT {
     }
 
     // ---- loop vectoriser ----
+    // Does the function being compiled take the address of the variable named (hash h, length nl) anywhere
+    // in its body? A scan of the body's tokens for a unary `&` in front of the name; every doubt counts
+    // as yes (`(T)&x` and `(a) & x` look alike: yes), and so does any `asm` in the body.
+    __device__ __noinline__ bool vec_addr_named(uint64_t h, uint32_t nl) const {
+        const uint8_t* K = cur.kinds;
+        // the body's opening brace: the nearest unmatched `{` behind `name(...)`; if none is found,
+        // everything from the start of the file is scanned (more than the body: still safe)
+        uint32_t b = cur.pos; int dp = 0;
+        while (b > 0u) {
+            const uint8_t k = __ldg(K + b - 1u);
+            if (k == TK_RBRACE) dp++;
+            else if (k == TK_LBRACE) {
+                if (dp > 0) dp--;
+                else if (b >= 2u && __ldg(K + b - 2u) == TK_RPAREN) {
+                    uint32_t m = b - 2u; int pd = 0;
+                    while (m > 0u) {
+                        const uint8_t mk = __ldg(K + m);
+                        if (mk == TK_RPAREN) pd++;
+                        else if (mk == TK_LPAREN) { if (--pd == 0) break; }
+                        m--;
+                    }
+                    if (m > 0u && __ldg(K + m - 1u) == TK_IDENT) break;
+                }
+            }
+            b--;
+        }
+        // ... to the brace that closes the body. (Not to cur.end: while an argument of an inlined
+        // call is compiled the cursor ends at the argument, and a loop can stand in a statement
+        // expression there.)
+        uint32_t fe = cur.ts ? cur.ts->total_tokens : cur.end;
+        if (fe < cur.end) fe = cur.end;
+        int bd = 1;
+        for (uint32_t i = b; i < fe; i++) {
+            const uint8_t k = __ldg(K + i);
+            if (k == TK_EOF) break;
+            if (k == TK_LBRACE) { bd++; continue; }
+            if (k == TK_RBRACE) { if (b > 0u && --bd == 0) break; continue; }
+            if (k == TK_ASM) return true;
+            if (k != TK_AMP || i == 0u) continue;
+            const uint8_t pk = __ldg(K + i - 1u);
+            if (pk == TK_IDENT || pk == TK_INT || pk == TK_FLOAT || pk == TK_CHAR || pk == TK_STR || pk == TK_RBRACK) continue;   // binary &
+            if (pk == TK_RPAREN) {
+                // `(...) & x`: binary unless the parentheses can be a cast
+                uint32_t m = i - 1u; int pd = 0;
+                while (m > 0u) {
+                    const uint8_t mk = __ldg(K + m);
+                    if (mk == TK_RPAREN) pd++;
+                    else if (mk == TK_LPAREN) { if (--pd == 0) break; }
+                    m--;
+                }
+                bool expr = false;
+                if (m > 0u) { const uint8_t bk = __ldg(K + m - 1u); if (bk == TK_IDENT || bk == TK_RPAREN || bk == TK_RBRACK || bk == TK_SIZEOF) expr = true; }   // a call
+                uint32_t ids = 0;
+                for (uint32_t j = m + 1u; j + 1u < i && !expr; j++) {
+                    const uint8_t jk = __ldg(K + j);
+                    if (jk == TK_IDENT) { if (++ids > 1u || __ldg(K + j - 1u) == TK_STAR) expr = true; }
+                    else if (jk == TK_FLOAT || jk == TK_CHAR || jk == TK_STR) expr = true;
+                    else if (jk == TK_INT || jk == TK_STAR || jk == TK_LPAREN || jk == TK_RPAREN || jk == TK_LBRACK || jk == TK_RBRACK) {}
+                    else if (jk > TK_CHAR && jk < TK_LPAREN) {}          // keywords: part of a type name
+                    else expr = true;                                    // any other operator
+                }
+                if (expr) continue;
+            }
+            uint32_t j = i + 1u; int par = 0;
+            while (j < fe && __ldg(K + j) == TK_LPAREN) { j++; par++; }
+            if (j >= fe || __ldg(K + j) != TK_IDENT || __ldg(cur.vals + j) != h || __ldg(cur.lens + j) != nl) continue;
+            uint32_t e = j + 1u;
+            while (par > 0 && e < fe && __ldg(K + e) == TK_RPAREN) { e++; par--; }
+            const uint8_t ek = e < fe ? __ldg(K + e) : (uint8_t)TK_EOF;
+            if (ek != TK_LBRACK && ek != TK_ARROW) return true;   // (`&p[..]`, `&p->..` use p's value only)
+        }
+        return false;
+    }
+
     // `__builtin_gpucc_vec(insn, L, d, s1, s2, imm [, expr])`: one vector instruction of the table in
     // src/gpu_vec_ops.hpp. The first six arguments are integer literals. With `expr` (a pointer) the
     // instruction's memory operand is [expr]. Written by the host-side loop rewriter
@@ -4013,6 +4087,36 @@ struct FuncCompilerT {
             if (i < 5 && !cur.match(TK_COMMA)) bad = true;
         }
         const bool has_expr = !bad && cur.match(TK_COMMA);
+        if (!bad && insn == VI_ISREG) {
+            // The loop rewriter decided from the text that these names are automatic scalars whose
+            // address is never taken. Checked again here, with the compiler's own scopes and tokens;
+            // the guard it is part of is then a constant, and a wrong guess costs the vector loop only.
+            uint64_t okv = has_expr ? 1u : 0u;
+            while (okv) {
+                if (cur.kind() != TK_IDENT) { okv = 0; break; }
+                const uint64_t h = cur.tok_val();
+                const uint32_t nl = cur.tok_len();
+                const int32_t li = find_local(h, cur.tok_str(), nl);
+                if (li < 0) { okv = 0; break; }
+                const LocalVar& lv = sc->locals[li];
+                const TypeRec& lt = env->types[lv.type_id];
+                // (known_kind 5 is no evidence either way: the generator sets it for `&p[i]` too. 3, 4: asm register, cleanup)
+                if (lv.kind != 0 || lv.known_kind == 3 || lv.known_kind == 4 || ty_is_agg(lt) || lt.kind == TY_ARRAY || lt.kind == TY_VA_LIST ||
+                    lt.kind == TY_FUNC || lt.kind == TY_VOID || vec_addr_named(h, nl)) { okv = 0; break; }
+                cur.pos++;
+                if (!cur.match(TK_COMMA)) { if (cur.kind() != TK_RPAREN) okv = 0; break; }
+            }
+            int pd = 0;
+            while (cur.pos < cur.end) {
+                uint8_t tk = cur.kind();
+                if (tk == TK_LPAREN) pd++;
+                else if (tk == TK_RPAREN) { if (pd == 0) break; pd--; }
+                cur.pos++;
+            }
+            cur.match(TK_RPAREN);
+            a.mov_ri64(RAX, okv);
+            return {TID_I32, false, 0, 0};
+        }
         if (bad || d > 15u || s1 > 15u || s2 > 15u || l > 1u || imm > 255u ||
             (insn != VI_BCAST && insn != VI_OUT && insn != VI_COPY && vec_insn_info(insn) == 0u)) {
             int pd = 0;   // malformed: skip to the closing parenthesis and trap if ever executed

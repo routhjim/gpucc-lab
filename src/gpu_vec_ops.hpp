@@ -202,9 +202,14 @@ enum VecInsn : uint8_t {
     //   VI_COPY   two expressions follow, dst and src: copy imm bytes (16, 32, 48 or 64) with 16-byte
     //             moves, all loads before all stores (so correct for overlapping ranges too); the
     //             builtin's value is dst
+    //   VI_ISREG  names follow (identifiers only). The builtin's value is the constant 1 when every one
+    //             of them is, at this point of the function, an automatic scalar variable or parameter
+    //             whose address the function never takes (so no store through a pointer can change
+    //             it), else 0. See gen_gpucc_vec.
     VI_BCAST = 250,
     VI_OUT   = 251,
-    VI_COPY  = 252
+    VI_COPY  = 252,
+    VI_ISREG = 253
 };
 // element kinds of VI_BCAST / VI_OUT
 enum VecKind : uint8_t { VK_F32 = 0, VK_F64, VK_I8, VK_U8, VK_I16, VK_U16, VK_I32, VK_U32, VK_I64, VK_U64 };
