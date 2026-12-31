@@ -188,6 +188,16 @@ for f in tests/hip/correct/*.c; do
 done
 # Symbol tables and -fcommon (prints its own ok/FAIL lines).
 tests/hip/objchecks.sh $G $W || fail=1
+# The same for code compiled the way the Linux kernel is (tests/hip/kernel/*.c): -mcmodel=kernel switches on
+# front-end paths (known-constant locals across branches, no inlining) that hosted builds never take.
+for f in tests/hip/kernel/*.c; do
+  t=k_$(basename $f .c)
+  gcc -O1 -w $f -o $W/$t.gcc && $R 60 $G -mcmodel=kernel -mno-sse -mno-mmx -mno-red-zone -fno-pie -c $f -o $W/$t.o >/dev/null 2>&1 && gcc -no-pie $W/$t.o -o $W/$t.gpu 2>/dev/null
+  [ -x $W/$t.gpu ] && [ "$($W/$t.gcc 2>&1; echo "exit $?")" = "$(timeout 20 $W/$t.gpu 2>&1; echo "exit $?")" ] && ok "$t" || bad "$t"
+done
+# No relocation slot may be listed twice (a relocating loader would apply its offset twice).
+readelf -rW $W/k_struct_init_relocs.o 2>/dev/null | awk '/^Relocation section/ { s = $3; n++ } /^[0-9a-f]+ +[0-9a-f]+ R_/ { if (seen[s $1]++) d++ } END { exit !(n > 0 && d == 0) }' \
+  && ok "no duplicate relocations" || bad "no duplicate relocations"
 # What gpucc cannot compile correctly it must refuse (tests/hip/correct/errors/*.c): non-zero exit, a
 # message naming the file and the reason given on the test's first line, and no object left behind.
 for f in tests/hip/correct/errors/*.c; do

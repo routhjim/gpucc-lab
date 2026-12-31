@@ -1,0 +1,10 @@
+# Kernel C files that are not taken from gpucc (one path per line; '#' starts a comment).
+# init/version-timestamp.c is recompiled by the kernel's own link step on every link, so its object always
+# comes from the host compiler; that is how Kbuild works, not a gpucc limitation.
+init/version-timestamp.c
+# gpucc refuses computed goto (&&label, goto *expr): the BPF interpreter's dispatch table.
+kernel/bpf/core.c
+# With CONFIG_DAX off, alloc_dax() is a static inline that ignores its arguments; gcc inlines it, which leaves
+# the static dm_dax_ops table and the three dm_dax_* functions unreferenced and they are dropped. gpucc does
+# not inline in kernel mode, keeps them, and they call dax_get_private(), which does not exist: link error.
+drivers/md/dm.c
