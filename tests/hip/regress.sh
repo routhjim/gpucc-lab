@@ -92,11 +92,14 @@ if [ -d $B/zlib-1.3.1 ]; then
 fi
 if [ -d $B/zstd-1.5.6 ]; then
   # zstd in its GCC-compatible configuration (as scripts/bench_runtime_hip.py builds it): every file must compile.
-  mkdir -p $W/zs; ZS=$B/zstd-1.5.6/lib; zs_ok=1
+  # (32 separate compiles: the check most exposed to a stall. A file that fails is named with the exit
+  #  status: 124 = timed out, and the time limit includes the wait for the GPU lock; 139 = SIGSEGV, which
+  #  is what the HIP runtime does when it cannot write its files under $TMPDIR; 134 = abort.)
+  mkdir -p $W/zs; ZS=$B/zstd-1.5.6/lib; zs_ok=1; zs_why=
   for f in $(find $ZS -name "*.c" | grep -v /legacy/ | sort); do
-    timeout 120 $G -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" $f -o $W/zs/$(basename $f .c).o >/dev/null 2>&1 || zs_ok=0
+    timeout 120 $G -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" $f -o $W/zs/$(basename $f .c).o >/dev/null 2>&1 || { zs_why="$zs_why $(basename $f): exit $?;"; zs_ok=0; }
   done
-  [ $zs_ok = 1 ] && gcc -O2 -I$ZS tests/hip/zstd_roundtrip.c $W/zs/*.o -lpthread -o $W/zs/exe 2>/dev/null && timeout 60 $W/zs/exe >/dev/null 2>&1 && ok zstd || bad zstd
+  [ $zs_ok = 1 ] && gcc -O2 -I$ZS tests/hip/zstd_roundtrip.c $W/zs/*.o -lpthread -o $W/zs/exe 2>/dev/null && timeout 60 $W/zs/exe >/dev/null 2>&1 && ok zstd || bad "zstd${zs_why:+ (compile:$zs_why)}"
 fi
 if [ -d $B/lua-5.4.7 ]; then
   mkdir -p $W/lg $W/lc; LF=$(ls $B/lua-5.4.7/src/*.c | grep -v luac.c)
