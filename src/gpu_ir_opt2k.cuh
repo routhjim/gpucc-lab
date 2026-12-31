@@ -29,9 +29,11 @@
 //   10 O2K_MEM   a load whose only reader is the next arithmetic / compare op becomes that op's memory
 //                operand (integer and scalar SSE); compares and tests of a loaded value against an
 //                immediate read memory directly.
-//    7 O2K_FRAME_LD  ... but not a load of a frame slot when the target core renames memory (a plain
-//                load of a slot stored shortly before is then free, an operand waits for the store):
-//                SHA-256 5% fewer cycles with 7% more instructions, the other programs within 1%.
+//    7 O2K_FRAME_LD  ... but not the load of a frame slot into arithmetic when the target core renames
+//                memory (a plain load of a slot stored shortly before is then free, an operand waits for
+//                the store): SHA-256 5% fewer cycles with 7% more instructions. Compares and tests take
+//                the slot all the same: nothing waits for a predicted branch, and an op less counts
+//                (`cmpl $0,slot` in Lua's dispatch loop: 5% of its cycles).
 //   11 O2K_IMM   `mov R,imm; mov [m],R` with R dead becomes `mov [m],imm`.
 //   12 O2K_ADDR  address arithmetic whose only reader is a memory operand (or an `lea`) goes into it:
 //                `add Y,X` / `lea Y,[W + X*s + d]` / `add Y,imm` / `mov Y,W` in front of `[Y + e]`, and
@@ -58,7 +60,7 @@
 #define O2K_ADDR (1u << 12)
 #define O2K_IFC  (1u << 13)
 #define O2K_EXT  (1u << 14)
-#define O2K_FRAME_LD (1u << 7)   // with a target whose field mem_renaming is set: O2K_MEM leaves loads of frame slots alone
+#define O2K_FRAME_LD (1u << 7)   // with a target whose field mem_renaming is set: O2K_MEM does not fold loads of frame slots into arithmetic
 #define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC | O2K_EXT)
 // Longest arm (in ops) that o2k_ifc can run unconditionally; the target table's cmov_max_ops lowers it.
 #define O2K_IFC_MAX 4u
@@ -644,7 +646,7 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
         if (o.r1 != o.r2 && o.r1 < 16u && o.r2 < 16u && (xm ? (o.r1 < 14u && o.r2 < 14u) : (o.r1 != RSP && o.r1 != RBP))) {
             if (!(lo & o2k_bit(xm, o.r2))) {
                 const uint32_t j = o2k_find_load(ops, c_s, i, o.r2, xm, lop, lop);
-                if (j != 0xFFFFFFFFu && !(frame_ren && o2k_frame_load(ops[j]))) {
+                if (j != 0xFFFFFFFFu && !(frame_ren && !is_test && !is_cmp && o2k_frame_load(ops[j]))) {
                     ops[i] = o2k_mk_mem(kop, o.r1, ops[j], o.flags, false, 0);
                     ops[j].op = IR_NOP;
                     return true;
@@ -653,7 +655,7 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
             // the first operand of a compare or test comes from memory: `cmp [m],r2`, `test [m],r2`
             if ((is_test || is_cmp) && !(lo & O2_G(o.r1)) && o.r2 != RSP && o.r2 != RBP) {
                 const uint32_t j = o2k_find_load(ops, c_s, i, o.r1, false, lop, lop);
-                if (j != 0xFFFFFFFFu && !(frame_ren && o2k_frame_load(ops[j]))) {
+                if (j != 0xFFFFFFFFu) {
                     const uint8_t mop = is_test ? kop : (uint8_t)(o.op == IR_CMP_RR64 ? IR_CMP_MR64 : IR_CMP_MR32);
                     ops[i] = o2k_mk_mem(mop, o.r2, ops[j], o.flags, false, 0);
                     ops[j].op = IR_NOP;
@@ -705,7 +707,6 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
             mop = (dop == IR_MOVSX_RM8) ? IR_CMP_MI8 : (dop == IR_MOVSX_RM16) ? IR_CMP_MI16 : IR_CMP_MI32; ccm = O2K_CC_SGN;
         } else return false;
         if (o2k_find_load(ops, c_s, i, R, false, dop, dop) != j) return false;
-        if (frame_ren && o2k_frame_load(ops[j])) return false;
         if (ccm != 0xFFFFu && !o2k_flag_readers(ops, L, n, c_e, i, ccm)) return false;
         ops[i] = o2k_mk_mem(mop, 0u, ops[j], o.flags, true, (int32_t)v);
         ops[j].op = IR_NOP;

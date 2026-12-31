@@ -15,7 +15,7 @@ ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
 # Everything the znver4 preset switches on that changes code, switched back.
 SAME="znver4,bmi1=0,bmi2=0,lzcnt=0,popcnt=0,movbe=0,avx2=0,fma=0,avx512=0"
-for f in func_align func_pad loop_align loop_align_max_pad loop_align_max_ops memcpy_inline_max cmov_max_ops jtab_min_cases jtab_density \
+for f in mem_renaming func_align func_pad loop_align loop_align_max_pad loop_align_max_ops memcpy_inline_max cmov_max_ops jtab_min_cases jtab_density \
          jtab_max_entries inline_max_toks inline_cold_toks inline_budget inline_growth; do
   SAME="$SAME,$f=$($G --target=generic --print-target | awk -v f=$f '$1 == f { print $2 }')"
 done

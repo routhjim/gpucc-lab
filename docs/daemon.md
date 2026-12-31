@@ -115,7 +115,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |
 | 5 | `0x20` | not a pass of the optimizer: the target's instruction selection on the final IR in the lowering kernel (BMI1 / BMI2 / LZCNT / MOVBE pairs, [target.md](target.md)); off = baseline encodings whatever the target table says |
 | 6 | `0x40` | loop inversion makes room: when the dead slots a loop's test would go into at the bottom are not the last ones before the back jump, the ops in between move down over them (without it a loop whose last op was folded into the slot in front of the jump kept its test at the top; every vector loop did) |
-| 7 | `0x80` | combiner: bit 10 leaves loads of frame slots alone when the target field `mem_renaming` is set |
+| 7 | `0x80` | combiner: bit 10 does not fold loads of frame slots into arithmetic when the target field `mem_renaming` is set (compares do take them) |
 | 8 | `0x100` | combiner: a value that is computed in one scratch register and then copied is computed where the copy wanted it (chains of ops are renamed; a commutative op is turned round) |
 | 9 | `0x200` | combiner: a value saved in a second register around a recomputation stays where it was (the recomputation is renamed, the save and the restore go) |
 | 10 | `0x400` | combiner: a load whose only reader is the next arithmetic or compare op becomes that op's memory operand (`add r,[m]`, `cmp r,[m]`, `imul r,[m]`, `addsd x,[m]`, `cmp [m],imm`, `test [m],imm`) |

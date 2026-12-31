@@ -48,6 +48,8 @@ Bit 7 is a rule for bit 10, not a part: when the target field `mem_renaming` is 
 (`[rbp + d]`, no index) is not folded. The core forwards a store to a later plain load of the same slot at
 rename, for free; the same load inside `add r,[m]` waits for the store. SHA-256, whose state lives in frame
 slots, runs 5% fewer cycles with 7% more instructions; the other four programs move by less than 1%.
+Compares and tests do take a slot as operand: their result only feeds a branch that is predicted anyway, and
+the op saved counts (leaving `cmpl $0,slot` in Lua's dispatch loop unfolded cost 5% of its cycles).
 ([target.md](target.md) has the same rule for `movbe` and `rorx`.)
 
 The sweep's liveness is a superset, so a walk that follows a register forward must stop where the register is
