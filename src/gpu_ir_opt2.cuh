@@ -50,6 +50,12 @@
 #define O2_TGT_MEM_RENAME 0x100u
 #define O2_TGT_EXIT  0x800u         // not the target: o2e_stage is on (GPUCC_EARLY_EXIT=0: off)
 #define O2_TGT_XSLOT 0x400u         // not the target: o2_xslot_stage is on (both pass masks are full)
+#define O2_TGT_RANGES 0x2000u       // not the target: o2_range_stage is on
+#define O2_TGT_RSPLIT 0x1000u       // ... and may keep a value in a register in parts of its live range
+// Every flag of this word has a bit of its own (branches have picked the same one three times). Add new flags here.
+static_assert((0xFFu + O2_TGT_MEM_RENAME + 0x200u /* O2_TGT_BMI2 */ + O2_TGT_XSLOT + O2_TGT_EXIT + O2_TGT_RSPLIT + O2_TGT_RANGES) ==
+              (0xFFu | O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES), "O2_TGT_* flags overlap");
+static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES) >> 16) == 0u, "bits 16 and up belong to GPUCC_OPT2C");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
 #define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
 #define O2B_TSEL       32u          // passes2: not a pass of this file: the target's instruction selection on the final IR
@@ -97,6 +103,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_FRAME_KILL: break;   // a marker for the frame-slot stage: no code, no register effect
         case IR_PROF_INC: d.def = O2_FLAGS; break;   // -fprofile counter: a store to its own static word, never removable
         case IR_UD2: d.prop = O2P_STOP | O2P_STACK; break;
+        case IR_UD2_P32: d.use = g1; d.prop = O2P_STOP | O2P_STACK; break;
         case IR_RET:
             // opt2 records the registers that carry the return value in `aux` (bit 16 = recorded)
             // when the function's return type is known to be void, an integer / pointer, or float / double.
@@ -145,6 +152,8 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
             d.def = O2_FLAGS; d.use = g1; d.prop = O2P_PURE; break;
         case IR_IMUL_RRI64: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         case IR_CQO: case IR_CDQ: d.def = O2_G(RDX); d.use = O2_G(RAX); d.prop = O2P_PURE; break;
+        case IR_P32_DEC: d.def = g1 | O2_FLAGS; d.use = g1; d.prop = O2P_PURE; break;
+        case IR_P32_ENC: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         case IR_IDIV64: case IR_DIV64: case IR_IDIV32: case IR_DIV32:
             d.def = O2_G(RAX) | O2_G(RDX) | O2_FLAGS; d.use = O2_G(RAX) | O2_G(RDX) | g1; break;
         case IR_MUL64:
@@ -1743,6 +1752,7 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                     zw = 1; break;
                 case IR_ADD_RI64: case IR_SUB_RI64: case IR_AND_RI64: case IR_OR_RI64: case IR_XOR_RI64:
                 case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_XOR_RR64: case IR_NEG64:
+                case IR_P32_DEC:
                     zw = 2; break;
                 default: break;
             }
@@ -1888,7 +1898,7 @@ __host__ __device__ inline int o2_chain_op(const IrOp& o, uint8_t T, uint8_t P) 
             return 3;
         case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32: case IR_IMUL_RR32:
             return (o.r2 != T && o.r2 != P && o.r2 != RSP) ? 2 : 0;
-        case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64:
+        case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_P32_DEC:
             return 1;
         case IR_ADD_RI32: case IR_OR_RI32: case IR_AND_RI32: case IR_SUB_RI32: case IR_XOR_RI32:
         case IR_NEG32: case IR_NOT32:
@@ -2668,7 +2678,7 @@ __device__ __forceinline__ void o2_mark_target(IrOp* ops, uint32_t t, bool far) 
 
 // Shared work area of the function being optimized (O2S_WORK words, one per warp / per block):
 // the slots, most used first, and what the stage finds out about them.
-#define O2S_WORK   448u
+#define O2S_WORK   1024u   // (from 448 on: gpu_ir_ranges.cuh)
 #define O2S_DISP   0u     // [32] displacement of slot j (int32)
 #define O2S_WT     32u    // [32] number of accesses (the selection key while the slots are being chosen)
 // per allocation unit: u = j for the live ranges of slot j without a call, 32 + j for those with one
@@ -2684,6 +2694,11 @@ __device__ __forceinline__ void o2_mark_target(IrOp* ops, uint32_t t, bool far) 
 #define O2S_SKIP   384u   // [64] displacements of the slots of earlier batches (see `batch`)
 #define O2S_BATCHES 3u    // the stage runs up to this many times per function, on 32 new slots each time,
 #define O2S_BATCH_MAX_N 6000u   // ... if the function has fewer IR ops than this
+
+// A jump of the dispatch of a `switch`: it goes back to a case and is no loop.
+__host__ __device__ __forceinline__ bool o2_is_dispatch(const IrOp& o, const uint32_t* F, uint32_t i) {
+    return (o.op == IR_JCC && o.r1 == IR_CC_JTAB) || (F != nullptr && (o.op == IR_JCC || o.op == IR_JMP) && (F[i] & IRF_SWITCH) != 0u);
+}
 
 // kind and mask of op i for the slot dataflow
 __host__ __device__ inline uint32_t o2s_classify(const IrOp& o, uint32_t i, const uint32_t* W, uint32_t nc, uint32_t w8,
@@ -2771,7 +2786,7 @@ __host__ __device__ inline uint32_t o2s_classify(const IrOp& o, uint32_t i, cons
     }
     // any other op that reads or writes RBP as a plain register
     switch (o.op) {
-        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2:
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2: case IR_UD2_P32:
         case IR_JMP: case IR_JCC: case IR_CLABEL:
             return O2S_NONE;
         case IR_CALL_R64:
@@ -2934,7 +2949,12 @@ __device__ __noinline__ void o2s_lay_moves(SY& sy, IrOp* __restrict__ ops, uint3
     sy.sync();
     // jump targets, then the ops: those that go up in the array from the last one, then the others
     for (uint32_t i = l_s; i < l_e; i++) {
-        if ((ops[i].op == IR_JMP || ops[i].op == IR_JCC) && (uint32_t)ops[i].imm < n) ops[i].imm = (uint64_t)O2S_T((uint32_t)ops[i].imm);
+        if ((ops[i].op == IR_JMP || ops[i].op == IR_JCC) && (uint32_t)ops[i].imm < n) {
+            const uint32_t t = (uint32_t)ops[i].imm, nt = O2S_T(t);
+            // (the mark of an unlikely arm is the target itself, see ir_cold_mark: it goes along)
+            if (!(ops[i].op == IR_JCC && ops[i].r1 == IR_CC_JTAB) && ops[i].aux == (IR_COLD_MAGIC | t)) ops[i].aux = IR_COLD_MAGIC | nt;
+            ops[i].imm = (uint64_t)nt;
+        }
         ops[i].flags &= (uint8_t)~9u;
     }
     #define O2S_NP(i) (O2S_T(i) + (uint32_t)__popc(O2S_E(i)) + (uint32_t)__popc(L[i]))
@@ -3066,7 +3086,7 @@ __device__ __noinline__ bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restri
     if (loopw) {
         for (uint32_t i = c_s; i < c_e; i++) {
             const uint32_t bt = P[i].nx & O2_NX_OUT;
-            if (bt && bt != O2_NX_OUT && bt - 1u <= i) {
+            if (bt && bt != O2_NX_OUT && bt - 1u <= i && !o2_is_dispatch(ops[i], F, i)) {
                 atomicAdd(&O2S_LO(bt - 1u), 1u);
                 if (i + 1u < n) atomicAdd(&O2S_LO(i + 1u), 0xFFFFFFFFu);
             }
@@ -3086,7 +3106,7 @@ __device__ __noinline__ bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restri
         sy.sync();
         for (uint32_t i = c_s; i < c_e; i++) {
             const uint32_t bt = P[i].nx & O2_NX_OUT;
-            if (bt && bt != O2_NX_OUT && bt - 1u <= i && !(F[i] & IRF_COLD)) atomicMax(&O2S_X(bt - 1u), i + 1u);
+            if (bt && bt != O2_NX_OUT && bt - 1u <= i && !(F[i] & IRF_COLD) && !o2_is_dispatch(ops[i], F, i)) atomicMax(&O2S_X(bt - 1u), i + 1u);
         }
         sy.sync();
         for (uint32_t i = c_s; i < c_e; i++) {
@@ -4370,11 +4390,11 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_NEG64: case IR_NOT64: case IR_NEG32: case IR_NOT32:
         case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
         case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_ROL32_I: case IR_ROL64_I:
-        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64:
+        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64: case IR_UD2_P32: case IR_P32_DEC:
             return 1u;
         case IR_SETCC: return 4u;
         case IR_MOV_RR64: case IR_MOV_RR32:
-        case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16: case IR_MOVSXD_RR:
+        case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16: case IR_MOVSXD_RR: case IR_P32_ENC:
         case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM:
         case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
         case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
@@ -4451,7 +4471,7 @@ __host__ __device__ inline uint32_t o2l_frame_fx(const IrOp& o, const O2Du& du, 
         return o2l_cells((int64_t)cd, (int64_t)cs);
     }
     switch (o.op) {
-        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_CALL_R64: case IR_UD2:
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_CALL_R64: case IR_UD2: case IR_UD2_P32:
         case IR_JMP: case IR_JCC: case IR_CLABEL: case IR_FRAME_KILL: case IR_NOP:
             return 0u;
         default: break;
@@ -5904,6 +5924,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 }
 #include "gpu_ir_cgfix.cuh"   // cgfix: late clean-ups of pointer steps and counted loops (GPUCC_OPT2B bits 24..)
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
+#include "gpu_ir_ranges.cuh"  // general-purpose slots again, a register per live range (o2_range_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_exit.cuh"   // early exits in front of the prologue (o2e_stage)
 #include "gpu_ir_latefold.cuh"   // late folding, around it (o2f_facts_stage, o2f_stage)
@@ -6076,6 +6097,8 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     //              function that makes calls needs one more push to keep rsp aligned.
     bool slots_done = (S == nullptr) || (W == nullptr) || !(passes & 4096u);
     bool xslots_done = (S == nullptr) || (W == nullptr) || !(tgt & O2_TGT_XSLOT);
+    bool ranges_done = slots_done || F == nullptr || n > O2R_MAX_N || !(tgt & O2_TGT_RANGES);
+    uint32_t range_batch = 0u;
     bool vals_again = false, vals_rerun = false, addr_done = false;
     bool mem_done = (F == nullptr) || (S == nullptr) || !(passes2 & O2B_MEM);   // step 3: o2m_stage has run
     uint32_t slot_batch = 0u;
@@ -6142,6 +6165,18 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 if (W[O2S_NC] < 32u || slot_batch >= O2S_BATCHES || n >= O2S_BATCH_MAX_N) slots_done = true;
             }
             if (chg) { vals_again = true; max_round = round + 3; continue; }
+        }
+        // What is still in memory, live range by live range (gpu_ir_ranges.cuh). Moves between the ops
+        // end the round, whole renamed ranges do not: L and P are kept up to date.
+        if (round >= 2 && slots_done && !ranges_done) {
+            const bool big = n >= O2S_BATCH_MAX_N;
+            uint32_t r = 0u;
+            while (!ranges_done && !(r & 2u)) {
+                r |= o2_range_stage(sy, lane, ops, n, L, P, S, fm, c_s, c_e, W, F, range_batch, big ? 4u : 5u, (tgt & O2_TGT_RSPLIT) ? 3u : 0u);
+                range_batch++;
+                if (W[O2S_NC] < 32u || range_batch >= (big ? 1u : 2u)) ranges_done = true;
+            }
+            if (r) { vals_again = true; max_round = round + 3; continue; }
         }
         // Floating-point slots, once, on exact liveness: behind the general ones, in front of the stage
         // below, which would otherwise remember the slots this one renames.
@@ -6265,7 +6300,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         {
             const bool more = sy.any(rem != 0u);
             const bool late = sy.any(rem_late != 0u);
-            if (round >= 2 && !more && slots_done && xslots_done) break;
+            if (round >= 2 && !more && slots_done && ranges_done && xslots_done) break;
             // What dead code removal, if-conversion and narrowing just changed (an index folded into an
             // operand, a copy gone) is input for the value pass: it runs again in the next round.
             // (once, when the frame-slot stage is through: later rounds only tidy up)

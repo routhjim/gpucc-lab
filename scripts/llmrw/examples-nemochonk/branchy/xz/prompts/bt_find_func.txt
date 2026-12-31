@@ -1,0 +1,363 @@
+# Task: make one hot C function take less time
+
+You get ONE function of a real program, with marks at the lines where the time goes and at the branches
+that the processor guesses wrong. Write an **equivalent** function that takes fewer cycles on an
+AMD Zen 4 processor, or answer `verdict: none`.
+
+What counts: (1) identical results for every input; (2) the cycles of the whole program, measured.
+Executing fewer instructions is not the goal: five more simple instructions that remove one wrong
+branch guess are a good trade.
+
+## What costs time on this processor
+
+| event | cost in cycles |
+|---|---|
+| a branch guessed wrong | 13 or more, and all work begun behind it is lost |
+| a branch guessed right | almost nothing: a loop exit after many rounds, an error check that never fires |
+| a load whose address comes from another load (`p = p->next`, `tab[tab2[i]]`) | 4 to 5 each, one after the other; far more when the data is not in the cache |
+| a value written to memory and read back at once (a struct field updated in a loop) | 4 to 7 per step, and the steps must wait for each other |
+| simple arithmetic, compare, shift, conditional select | 1, and four or more run side by side **if none needs the result of another** |
+| multiply 3; division 10 to 18 | |
+
+So a loop is slow when its branches depend on the data, or when each step waits for the step before
+it. It is not slow because it has many independent instructions.
+
+## The moves (name the ones you use in `kinds:`)
+
+- `branch-free`: a data-dependent two-way choice becomes arithmetic or a select. `x = c ? a : b;` with
+  plain variables or constants on both sides, and `if (c) x = y;` alone, are compiled without a branch.
+  An `if` with a store, a call or a memory read in an arm stays a branch: read both values into locals
+  first (only if both reads are always allowed), select, then store once.
+  Only for branches marked with many wrong guesses. A branch that is guessed right is *faster* than a select.
+- `table`: a chain of compares or a `switch` on a small value becomes a look-up in a `static const` table.
+- `test-order`: the case that happens most often is tested first; a cheap test that decides almost
+  always goes in front of an expensive one.
+- `merge-tests`: several tests that are rarely true become one: `if ((a | b | c) != 0)`, a range test
+  `(unsigned)(x - lo) < n`, one compare of 4 or 8 bytes (`memcpy` into a `uint32_t` / `uint64_t`)
+  instead of byte by byte, a limit checked once for several steps instead of at every step.
+- `shorten-chain`: work that each step waits for is made shorter: the next address is computed or
+  loaded before the work of this step, a sum is split in two, a value is kept instead of recomputed.
+- `scalar-cache`: a field `s->x` updated in every step of a loop lives in a local during the loop and is
+  written back at every way out and before every call that could see it.
+- `specialise`: a copy of a helper or of the loop for a constant argument or for a condition that does not
+  change in the loop, so that the test inside disappears.
+- `outline-cold`, `idiom`, `hoist`: a rare long path moved into its own function; a hand-written loop
+  replaced by `memcpy`, `memset`, `__builtin_ctzll`, `__builtin_bswap32`; an unchanging computation moved out of a loop.
+
+## What the compiler already does by itself (do NOT hand this in: it gains nothing)
+
+It keeps a value it has just loaded or stored instead of loading it again, when nothing in between can change
+it. It inlines small `static` helpers. It turns `*p++` walks into indexed ones. It folds constants, additions
+and shifts into addresses, recognises byte-order loads and rotates, and turns `s->n += x` into one instruction. It
+turns division by a constant into multiplication or shifts. It makes vector code of simple counted loops over arrays.
+It turns `if (c) x = y;` and `c ? a : b` on plain values into selects.
+
+What it does NOT do: change the order of tests, join tests, see that an `if` in a loop always goes the same way,
+copy a function or a loop for a special case, copy the code behind an `if / else` into both arms, or
+keep a struct field in a register across a store through another pointer.
+
+## Procedure
+
+1. Read the marks. Take the one or two lines with the most wrong guesses or the most time. Everything else is
+   irrelevant: a change where there is no mark cannot be measured.
+2. For a wrongly guessed branch: what does it depend on? If each arm only computes values: `branch-free` or `table`.
+   If an arm does real work: can a cheaper test or another order decide earlier? If neither: leave it.
+3. For a slow line without wrong guesses: which earlier result does it wait for? Can the wait start earlier or go away?
+4. Check equivalence with the rules below. One careful change is better than five.
+5. If the marked lines are already as short as they can be, answer `none` and say what they wait for.
+
+## Rules
+
+1. Same return value, same values in every object that is read later, same calls in the same order with the same
+   arguments. The function keeps its name, parameters and return type.
+2. A store through a pointer may change any object that the pointer could point to; a store through a `char *` any object at
+   all. A call may change anything that is not a local. Do not argue "in practice they never overlap": test it in the code
+   (`covered: inline-check`) or give a `guard:`.
+3. A value kept in a local is written back on **every** way out: each `return`, `goto`, `break`, and before a call that can see it.
+4. No read that the original would not have done, unless it is certainly inside the same object. No signed overflow, no
+   shift by the width or more, no use of an uninitialised value.
+5. You may add `static` helpers and `static const` tables, and change other functions of the same file with an `also:` line. Types,
+   macros and headers stay as they are.
+
+## Reply format
+
+    function: <name>
+    verdict: rewrite            (or: none)
+    kinds: <comma-separated, from the names above>
+    also: <other functions of the same file that you change>        (optional)
+    guard: <C condition over the parameters; otherwise the original runs>   (optional; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check    (only for something the code itself does not guarantee)
+    note: <one line: which marked line gets faster, and why>
+    patch:
+    @@ new
+    <<<<
+    ====
+    <new static helpers and tables, if any; otherwise leave out this block>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines copied exactly from the function as written, enough of them to occur only once in it, without the /*@ @*/ marks>
+    ====
+    <their replacement>
+    >>>>
+
+Any number of `<<<< ==== >>>>` blocks may follow one `@@` line. A short function may be given whole instead: `code:` in place of
+`patch:`, then new helpers, then the complete function. `kinds:` is one line; every `fact` is one line.
+
+## Example
+
+    function: count_and_max
+    verdict: rewrite
+    kinds: branch-free
+    note: `if (v < lim) n++` is guessed wrong half of the time; the sum of the comparison needs no guess
+    patch:
+    @@ count_and_max
+    <<<<
+            if (v[i] < lim) {
+                n++;
+                s->bytes += len[i];
+            }
+    ====
+            unsigned hit = v[i] < lim;
+            n += hit;
+            bytes += len[i] & -hit;
+    >>>>
+    <<<<
+        return n;
+    ====
+        s->bytes += bytes;
+        return n;
+    >>>>
+    <<<<
+        unsigned n = 0;
+    ====
+        unsigned n = 0, bytes = 0;
+    >>>>
+
+(This one is correct only because `len[i]` may be read for every `i`, and because nothing in the loop reads `s->bytes`.)
+
+
+## The function
+
+Program `xz`, file `lz/lz_encoder_mf.c`, function `bt_find_func`. As written, with marks `/*@ ... @*/` at the lines that cost most (the marks are not part of the file: leave them out of your answer):
+
+```c
+static lzma_match *
+bt_find_func(
+		const uint32_t len_limit,
+		const uint32_t pos,
+		const uint8_t *const cur,
+		uint32_t cur_match,
+		uint32_t depth,
+		uint32_t *const son,
+		const uint32_t cyclic_pos,
+		const uint32_t cyclic_size,
+		lzma_match *matches,
+		uint32_t len_best)
+{
+	uint32_t *ptr0 = son + (cyclic_pos << 1) + 1;
+	uint32_t *ptr1 = son + (cyclic_pos << 1);
+
+	uint32_t len0 = 0;
+	uint32_t len1 = 0;
+
+	while (true) {
+		const uint32_t delta = pos - cur_match;
+		if (depth-- == 0 || delta >= cyclic_size) {   /*@ 1.2% of the time; 2% of all wrong branch guesses @*/
+			*ptr0 = EMPTY_HASH_VALUE;
+			*ptr1 = EMPTY_HASH_VALUE;
+			return matches;
+		}
+
+		uint32_t *const pair = son + ((cyclic_pos - delta
+				+ (delta > cyclic_pos ? cyclic_size : 0))   /*@ 8% of all wrong branch guesses @*/
+				<< 1);
+
+		const uint8_t *const pb = cur - delta;
+		uint32_t len = my_min(len0, len1);
+
+		if (pb[len] == cur[len]) {   /*@ 9.8% of the time; 2% of all wrong branch guesses @*/
+			len = lzma_memcmplen(pb, cur, len + 1, len_limit);   /*@ 2.2% of the time; 2% of all wrong branch guesses @*/
+
+			if (len_best < len) {
+				len_best = len;
+				matches->len = len;
+				matches->dist = delta - 1;
+				++matches;
+
+				if (len == len_limit) {
+					*ptr1 = pair[0];
+					*ptr0 = pair[1];
+					return matches;
+				}
+			}
+		}
+
+		if (pb[len] < cur[len]) {   /*@ 2.1% of the time; 13% of all wrong branch guesses @*/
+			*ptr1 = cur_match;
+			ptr1 = pair + 1;   /*@ 1.2% of the time @*/
+			cur_match = *ptr1;
+			len1 = len;   /*@ 7.2% of the time @*/
+		} else {
+			*ptr0 = cur_match;   /*@ 1.0% of the time @*/
+			ptr0 = pair;
+			cur_match = *ptr0;
+			len0 = len;   /*@ 7.3% of the time @*/
+		}
+	}
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define EMPTY_HASH_VALUE 0
+#define my_min(x,y) ((x) < (y) ? (x) : (y))
+```
+
+### Types
+
+```c
+typedef unsigned char __uint8_t;
+typedef unsigned int __uint32_t;
+typedef unsigned long int __uint64_t;
+typedef __uint8_t uint8_t;
+typedef __uint32_t uint32_t;
+typedef __uint64_t uint64_t;
+typedef struct {
+ uint32_t len;
+ uint32_t dist;
+} lzma_match;
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+static inline __attribute__((__always_inline__)) uint32_t
+lzma_memcmplen(const uint8_t *buf1, const uint8_t *buf2,
+  uint32_t len, uint32_t limit)
+{
+((void) (0))
+                    ;
+((void) (0))
+                               ;
+ while (len < limit) {
+  const uint64_t x = read64ne(buf1 + len) - read64ne(buf2 + len);
+  if (x != 0) {
+   len += (uint32_t)__builtin_ctzll(x) >> 3;
+   return ((len) < (limit) ? (len) : (limit));
+  }
+  len += 8;
+ }
+ return limit;
+}
+static inline uint64_t
+read64ne(const uint8_t *buf)
+{
+ uint64_t num;
+ memcpy(&num, buf, sizeof(num));
+ return num;
+}
+```
+
+## What was measured
+
+
+Hottest machine code (AT&T syntax). First column: % of the function's time at this instruction (it piles up just behind the slow one). Second column, with `!`: % of the function's wrong guesses that this branch makes.
+
+```
+              1c4: lea 0x8(%rdi),%rdi
+              1c8: cmp -0x8(%rbp),%r8d
+          3!  1cc: jne 1ef
+              1d2: mov -0x60(%rbp),%rcx
+              1d6: mov (%r12),%eax
+              1da: mov %eax,(%rcx)
+              1dc: mov -0x58(%rbp),%rcx
+              1e0: mov 0x4(%r12),%eax
+              1e5: mov %eax,(%rcx)
+              1e7: mov %rdi,%rax
+              1ea: jmp 23d
+              1ef: mov -0x88(%rbp),%rcx
+  1.6         1f6: movzbl (%rcx,%r8,1),%r11d
+  6.2         1fb: movzbl (%r15,%r8,1),%eax
+  0.7         200: cmp %eax,%r11d
+  0.6    44!  203: jge 226
+              209: mov -0x60(%rbp),%rcx
+  2.1         20d: mov %edx,(%rcx)
+  1.0         20f: lea 0x4(%r12),%rax
+              214: mov %rax,-0x60(%rbp)
+              218: mov 0x4(%r12),%edx
+ 19.9         21d: mov %r8d,-0x70(%rbp)
+              221: jmp a0
+              226: mov -0x58(%rbp),%rcx
+  2.2         22a: mov %edx,(%rcx)
+  1.0         22c: mov %r12,-0x58(%rbp)
+              230: mov (%r12),%edx
+ 19.8         234: mov %r8d,-0x68(%rbp)
+              238: jmp a0
+              23d: mov -0xe8(%rbp),%rbx
+...
+         30!  f5: jbe 103
+              fb: mov -0x40(%rbp),%eax
+              fe: jmp 105
+              103: xor %eax,%eax
+              105: add %r8d,%eax
+              108: shl $0x1,%rax
+              10c: mov %eax,%eax
+              10e: lea (%rsi,%rax,4),%r12
+              112: mov %r15,%rcx
+              115: sub %rbx,%rcx
+              118: mov %rcx,-0x88(%rbp)
+              11f: mov -0x68(%rbp),%r8d
+              123: mov -0x70(%rbp),%r10d
+              127: cmp %r10d,%r8d
+              12a: cmovae %r10,%r8
+              12e: mov -0x88(%rbp),%rcx
+  1.1         135: movzbl (%rcx,%r8,1),%r10d
+ 24.3         13a: cmp %r10b,(%r15,%r8,1)
+          5!  13e: jne 1ef
+              144: mov %rcx,%r13
+  0.8         147: add $0x1,%r8d
+              14b: mov -0x8(%rbp),%r9d
+              14f: cmp %r9d,%r8d
+          2!  152: jae 1aa
+              158: nopl 0x0(%rax,%rax,1)
+              160: mov 0x0(%r13,%r8,1),%rcx
+  0.9         165: mov (%r8,%r14,1),%r10
+              169: mov %r10,-0xd0(%rbp)
+              170: mov -0xd0(%rbp),%rax
+  0.7         177: sub %rax,%rcx
+...
+              79: mov %eax,%eax
+              7b: lea (%r9,%rax,4),%rax
+              7f: mov %rax,-0x60(%rbp)
+              83: movl $0x0,-0x68(%rbp)
+              8a: movl $0x0,-0x70(%rbp)
+              91: mov -0x38(%rbp),%r9d
+              95: mov %r9,-0x118(%rbp)
+              9c: mov %r15,%r14
+              9f: nop
+              a0: mov -0x10(%rbp),%ebx
+              a3: sub %edx,%ebx
+              a5: mov -0x28(%rbp),%eax
+  0.6         a8: mov %rax,%r11
+              ab: add $0xffffffff,%eax
+              ae: mov %eax,-0x28(%rbp)
+              b1: cmp $0x0,%r11d
+          2!  b5: je c4
+              bb: cmp -0x40(%rbp),%ebx
+  0.9     5!  be: jb e0
+              c4: mov -0x58(%rbp),%rcx
+  0.5         c8: movl $0x0,(%rcx)
+  0.6         ce: mov -0x60(%rbp),%rcx
+              d2: movl $0x0,(%rcx)
+              d8: mov %rdi,%rax
+              db: jmp 23d
+              e0: mov -0x30(%rbp),%rsi
+  0.8         e4: mov -0x38(%rbp),%r8d
+              e8: mov -0x118(%rbp),%r9
+              ef: sub %ebx,%r8d
+              f2: cmp %r9d,%ebx
+```

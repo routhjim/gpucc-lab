@@ -1,0 +1,5 @@
+rejected by check: diff-gcc
+input mixed: output of the rewritten program differs from the original's (gcc -O1 build, exit status 0, original 0); first differing line: `text n=1200000 L3 -> 325941 hash 818e38aa18e3ebe5 OK` (original: `text n=1200000 L3 -> 324776 hash 4487e941750ee1f4 OK`)
+functions: ['ZSTD_compressBlock_doubleFast_noDict_generic']
+lines: [209, 209]
+inputs: ['bench: identical (gcc -O1, gpucc)']

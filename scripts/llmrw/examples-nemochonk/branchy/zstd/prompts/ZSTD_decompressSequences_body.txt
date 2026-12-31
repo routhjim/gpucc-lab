@@ -1,0 +1,634 @@
+# Task: make one hot C function take less time
+
+You get ONE function of a real program, with marks at the lines where the time goes and at the branches
+that the processor guesses wrong. Write an **equivalent** function that takes fewer cycles on an
+AMD Zen 4 processor, or answer `verdict: none`.
+
+What counts: (1) identical results for every input; (2) the cycles of the whole program, measured.
+Executing fewer instructions is not the goal: five more simple instructions that remove one wrong
+branch guess are a good trade.
+
+## What costs time on this processor
+
+| event | cost in cycles |
+|---|---|
+| a branch guessed wrong | 13 or more, and all work begun behind it is lost |
+| a branch guessed right | almost nothing: a loop exit after many rounds, an error check that never fires |
+| a load whose address comes from another load (`p = p->next`, `tab[tab2[i]]`) | 4 to 5 each, one after the other; far more when the data is not in the cache |
+| a value written to memory and read back at once (a struct field updated in a loop) | 4 to 7 per step, and the steps must wait for each other |
+| simple arithmetic, compare, shift, conditional select | 1, and four or more run side by side **if none needs the result of another** |
+| multiply 3; division 10 to 18 | |
+
+So a loop is slow when its branches depend on the data, or when each step waits for the step before
+it. It is not slow because it has many independent instructions.
+
+## The moves (name the ones you use in `kinds:`)
+
+- `branch-free`: a data-dependent two-way choice becomes arithmetic or a select. `x = c ? a : b;` with
+  plain variables or constants on both sides, and `if (c) x = y;` alone, are compiled without a branch.
+  An `if` with a store, a call or a memory read in an arm stays a branch: read both values into locals
+  first (only if both reads are always allowed), select, then store once.
+  Only for branches marked with many wrong guesses. A branch that is guessed right is *faster* than a select.
+- `table`: a chain of compares or a `switch` on a small value becomes a look-up in a `static const` table.
+- `test-order`: the case that happens most often is tested first; a cheap test that decides almost
+  always goes in front of an expensive one.
+- `merge-tests`: several tests that are rarely true become one: `if ((a | b | c) != 0)`, a range test
+  `(unsigned)(x - lo) < n`, one compare of 4 or 8 bytes (`memcpy` into a `uint32_t` / `uint64_t`)
+  instead of byte by byte, a limit checked once for several steps instead of at every step.
+- `shorten-chain`: work that each step waits for is made shorter: the next address is computed or
+  loaded before the work of this step, a sum is split in two, a value is kept instead of recomputed.
+- `scalar-cache`: a field `s->x` updated in every step of a loop lives in a local during the loop and is
+  written back at every way out and before every call that could see it.
+- `specialise`: a copy of a helper or of the loop for a constant argument or for a condition that does not
+  change in the loop, so that the test inside disappears.
+- `outline-cold`, `idiom`, `hoist`: a rare long path moved into its own function; a hand-written loop
+  replaced by `memcpy`, `memset`, `__builtin_ctzll`, `__builtin_bswap32`; an unchanging computation moved out of a loop.
+
+## What the compiler already does by itself (do NOT hand this in: it gains nothing)
+
+It keeps a value it has just loaded or stored instead of loading it again, when nothing in between can change
+it. It inlines small `static` helpers. It turns `*p++` walks into indexed ones. It folds constants, additions
+and shifts into addresses, recognises byte-order loads and rotates, and turns `s->n += x` into one instruction. It
+turns division by a constant into multiplication or shifts. It makes vector code of simple counted loops over arrays.
+It turns `if (c) x = y;` and `c ? a : b` on plain values into selects.
+
+What it does NOT do: change the order of tests, join tests, see that an `if` in a loop always goes the same way,
+copy a function or a loop for a special case, copy the code behind an `if / else` into both arms, or
+keep a struct field in a register across a store through another pointer.
+
+## Procedure
+
+1. Read the marks. Take the one or two lines with the most wrong guesses or the most time. Everything else is
+   irrelevant: a change where there is no mark cannot be measured.
+2. For a wrongly guessed branch: what does it depend on? If each arm only computes values: `branch-free` or `table`.
+   If an arm does real work: can a cheaper test or another order decide earlier? If neither: leave it.
+3. For a slow line without wrong guesses: which earlier result does it wait for? Can the wait start earlier or go away?
+4. Check equivalence with the rules below. One careful change is better than five.
+5. If the marked lines are already as short as they can be, answer `none` and say what they wait for.
+
+## Rules
+
+1. Same return value, same values in every object that is read later, same calls in the same order with the same
+   arguments. The function keeps its name, parameters and return type.
+2. A store through a pointer may change any object that the pointer could point to; a store through a `char *` any object at
+   all. A call may change anything that is not a local. Do not argue "in practice they never overlap": test it in the code
+   (`covered: inline-check`) or give a `guard:`.
+3. A value kept in a local is written back on **every** way out: each `return`, `goto`, `break`, and before a call that can see it.
+4. No read that the original would not have done, unless it is certainly inside the same object. No signed overflow, no
+   shift by the width or more, no use of an uninitialised value.
+5. You may add `static` helpers and `static const` tables, and change other functions of the same file with an `also:` line. Types,
+   macros and headers stay as they are.
+
+## Reply format
+
+    function: <name>
+    verdict: rewrite            (or: none)
+    kinds: <comma-separated, from the names above>
+    also: <other functions of the same file that you change>        (optional)
+    guard: <C condition over the parameters; otherwise the original runs>   (optional; not with `also:`)
+    fact: <claim> | needed: yes|no | covered: guard|inline-check    (only for something the code itself does not guarantee)
+    note: <one line: which marked line gets faster, and why>
+    patch:
+    @@ new
+    <<<<
+    ====
+    <new static helpers and tables, if any; otherwise leave out this block>
+    >>>>
+    @@ <function name>
+    <<<<
+    <lines copied exactly from the function as written, enough of them to occur only once in it, without the /*@ @*/ marks>
+    ====
+    <their replacement>
+    >>>>
+
+Any number of `<<<< ==== >>>>` blocks may follow one `@@` line. A short function may be given whole instead: `code:` in place of
+`patch:`, then new helpers, then the complete function. `kinds:` is one line; every `fact` is one line.
+
+## Example
+
+    function: count_and_max
+    verdict: rewrite
+    kinds: branch-free
+    note: `if (v < lim) n++` is guessed wrong half of the time; the sum of the comparison needs no guess
+    patch:
+    @@ count_and_max
+    <<<<
+            if (v[i] < lim) {
+                n++;
+                s->bytes += len[i];
+            }
+    ====
+            unsigned hit = v[i] < lim;
+            n += hit;
+            bytes += len[i] & -hit;
+    >>>>
+    <<<<
+        return n;
+    ====
+        s->bytes += bytes;
+        return n;
+    >>>>
+    <<<<
+        unsigned n = 0;
+    ====
+        unsigned n = 0, bytes = 0;
+    >>>>
+
+(This one is correct only because `len[i]` may be read for every `i`, and because nothing in the loop reads `s->bytes`.)
+
+
+## The function
+
+Program `zstd`, file `lib/decompress/zstd_decompress_block.c`, function `ZSTD_decompressSequences_body`. As written, with marks `/*@ ... @*/` at the lines that cost most (the marks are not part of the file: leave them out of your answer):
+
+```c
+FORCE_INLINE_TEMPLATE size_t
+DONT_VECTORIZE
+ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
+    void* dst, size_t maxDstSize,
+    const void* seqStart, size_t seqSize, int nbSeq,
+    const ZSTD_longOffset_e isLongOffset)
+{
+    const BYTE* ip = (const BYTE*)seqStart;
+    const BYTE* const iend = ip + seqSize;
+    BYTE* const ostart = (BYTE*)dst;
+    BYTE* const oend = dctx->litBufferLocation == ZSTD_not_in_dst ? ZSTD_maybeNullPtrAdd(ostart, maxDstSize) : dctx->litBuffer;
+    BYTE* op = ostart;
+    const BYTE* litPtr = dctx->litPtr;
+    const BYTE* const litEnd = litPtr + dctx->litSize;
+    const BYTE* const prefixStart = (const BYTE*)(dctx->prefixStart);
+    const BYTE* const vBase = (const BYTE*)(dctx->virtualStart);
+    const BYTE* const dictEnd = (const BYTE*)(dctx->dictEnd);
+    DEBUGLOG(5, "ZSTD_decompressSequences_body: nbSeq = %d", nbSeq);
+
+    /* Regen sequences */
+    if (nbSeq) {
+        seqState_t seqState;
+        dctx->fseEntropy = 1;
+        { U32 i; for (i = 0; i < ZSTD_REP_NUM; i++) seqState.prevOffset[i] = dctx->entropy.rep[i]; }
+        RETURN_ERROR_IF(
+            ERR_isError(BIT_initDStream(&seqState.DStream, ip, iend - ip)),
+            corruption_detected, "");
+        ZSTD_initFseState(&seqState.stateLL, &seqState.DStream, dctx->LLTptr);
+        ZSTD_initFseState(&seqState.stateOffb, &seqState.DStream, dctx->OFTptr);
+        ZSTD_initFseState(&seqState.stateML, &seqState.DStream, dctx->MLTptr);
+        assert(dst != NULL);
+
+#if defined(__GNUC__) && defined(__x86_64__)
+            __asm__(".p2align 6");
+            __asm__("nop");
+#  if __GNUC__ >= 7
+            __asm__(".p2align 5");
+            __asm__("nop");
+            __asm__(".p2align 3");
+#  else
+            __asm__(".p2align 4");
+            __asm__("nop");
+            __asm__(".p2align 3");
+#  endif
+#endif
+
+        for ( ; nbSeq ; nbSeq--) {   /*@ 3% of all wrong branch guesses @*/
+            seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);   /*@ 23.9% of the time; 7% of all wrong branch guesses @*/
+            size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litEnd, prefixStart, vBase, dictEnd);   /*@ 5.3% of the time; 2% of all wrong branch guesses @*/
+#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
+            assert(!ZSTD_isError(oneSeqSize));
+            ZSTD_assertValidSequence(dctx, op, oend, sequence, prefixStart, vBase);
+#endif
+            if (UNLIKELY(ZSTD_isError(oneSeqSize)))
+                return oneSeqSize;
+            DEBUGLOG(6, "regenerated sequence size : %u", (U32)oneSeqSize);
+            op += oneSeqSize;
+        }
+
+        /* check if reached exact end */
+        assert(nbSeq == 0);
+        RETURN_ERROR_IF(!BIT_endOfDStream(&seqState.DStream), corruption_detected, "");
+        /* save reps for next block */
+        { U32 i; for (i=0; i<ZSTD_REP_NUM; i++) dctx->entropy.rep[i] = (U32)(seqState.prevOffset[i]); }
+    }
+
+    /* last literal segment */
+    {   size_t const lastLLSize = (size_t)(litEnd - litPtr);
+        DEBUGLOG(6, "copy last literals : %u", (U32)lastLLSize);
+        RETURN_ERROR_IF(lastLLSize > (size_t)(oend-op), dstSize_tooSmall, "");
+        if (op != NULL) {
+            ZSTD_memcpy(op, litPtr, lastLLSize);
+            op += lastLLSize;
+    }   }
+
+    DEBUGLOG(6, "decoded block of size %u bytes", (U32)(op - ostart));
+    return (size_t)(op - ostart);
+}
+```
+
+## Context
+
+### Macros it uses
+
+```c
+#define DEBUGLOG(l,...) do { } while (0)
+#define DONT_VECTORIZE __attribute__((optimize("no-tree-vectorize")))
+#define FORCE_INLINE_TEMPLATE static INLINE_KEYWORD FORCE_INLINE_ATTR UNUSED_ATTR
+#define RETURN_ERROR_IF(cond,err,...) do { if (cond) { RAWLOG(3, "%s:%d: ERROR!: check %s failed, returning %s", __FILE__, __LINE__, ERR_QUOTE(cond), ERR_QUOTE(ERROR(err))); _FORCE_HAS_FORMAT_STRING(__VA_ARGS__); RAWLOG(3, ": " __VA_ARGS__); RAWLOG(3, "\n"); return ERROR(err); } } while (0)
+#define UNLIKELY(x) (__builtin_expect((x), 0))
+#define ZSTD_REP_NUM 3
+#define ZSTD_isError ERR_isError
+#define ZSTD_memcpy(d,s,l) __builtin_memcpy((d),(s),(l))
+#define assert(condition) ((void)0)
+```
+
+### Types
+
+```c
+typedef long int ptrdiff_t;
+typedef long unsigned int size_t;
+typedef __uint8_t uint8_t;
+typedef __uint32_t uint32_t;
+typedef __uint64_t uint64_t;
+ typedef uint8_t BYTE;
+typedef uint16_t U16;
+typedef uint32_t U32;
+typedef uint64_t U64;
+typedef size_t BitContainerType;
+typedef struct {
+    BitContainerType bitContainer;
+    unsigned bitsConsumed;
+    const char* ptr;
+    const char* start;
+    const char* limitPtr;
+} BIT_DStream_t;
+typedef enum { BIT_DStream_unfinished = 0,
+               BIT_DStream_endOfBuffer = 1,
+               BIT_DStream_completed = 2,
+               BIT_DStream_overflow = 3
+    } BIT_DStream_status;
+typedef struct ZSTD_DCtx_s ZSTD_DCtx;
+typedef enum {
+    ZSTD_no_overlap,
+    ZSTD_overlap_src_before_dst
+} ZSTD_overlap_e;
+typedef struct {
+     U32 fastMode;
+     U32 tableLog;
+ } ZSTD_seqSymbol_header;
+typedef struct {
+     U16 nextState;
+     BYTE nbAdditionalBits;
+     BYTE nbBits;
+     U32 baseValue;
+ } ZSTD_seqSymbol;
+typedef struct {
+    size_t litLength;
+    size_t matchLength;
+    size_t offset;
+} seq_t;
+typedef struct {
+    size_t state;
+    const ZSTD_seqSymbol* table;
+} ZSTD_fseState;
+typedef struct {
+    BIT_DStream_t DStream;
+    ZSTD_fseState stateLL;
+    ZSTD_fseState stateOffb;
+    ZSTD_fseState stateML;
+    size_t prevOffset[3];
+} seqState_t;
+typedef enum { ZSTD_lo_isRegularOffset, ZSTD_lo_isLongOffset=1 } ZSTD_longOffset_e;
+```
+
+### Helpers it calls (preprocessed)
+
+```c
+static __inline __attribute__((unused)) unsigned BIT_endOfDStream(const BIT_DStream_t* DStream)
+{
+    return ((DStream->ptr == DStream->start) && (DStream->bitsConsumed == sizeof(DStream->bitContainer)*8));
+}
+/* BIT_initDStream: 47 lines, not shown */ static __inline __attribute__((unused)) size_t BIT_initDStream(BIT_DStream_t* bitD, const void* srcBuffer, size_t srcSize);
+static __attribute__((unused)) unsigned ERR_isError(size_t code) { return (code > ((size_t)-ZSTD_error_maxCode)); }
+/* ZSTD_decodeSequence: 103 lines, not shown */ static inline __attribute__((always_inline)) __attribute__((unused)) seq_t ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, const int isLastSeq);
+static inline
+__attribute__((no_sanitize("signed-integer-overflow")))
+size_t ZSTD_execSequence(BYTE* op,
+    BYTE* const oend, seq_t sequence,
+    const BYTE** litPtr, const BYTE* const litLimit,
+    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
+{
+    BYTE* const oLitEnd = op + sequence.litLength;
+    size_t const sequenceLength = sequence.litLength + sequence.matchLength;
+    BYTE* const oMatchEnd = op + sequenceLength;
+    BYTE* const oend_w = oend - 32;
+    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
+    const BYTE* match = oLitEnd - sequence.offset;
+    ((void)0);
+    ((void)0);
+    if ((__builtin_expect((iLitEnd > litLimit || oMatchEnd > oend_w || (MEM_32bits() && (size_t)(oend - op) < sequenceLength + 32)), 0))
+                                                                                     )
+        return ZSTD_execSequenceEnd(op, oend, sequence, litPtr, litLimit, prefixStart, virtualStart, dictEnd);
+    ((void)0);
+    ((void)0);
+    ((void)0);
+    ((void)0);
+    ((void)0);
+    ((void)0);
+    ((void)0);
+    ZSTD_copy16(op, (*litPtr));
+    if ((__builtin_expect((sequence.litLength > 16), 0))) {
+        ZSTD_wildcopy(op + 16, (*litPtr) + 16, sequence.litLength - 16, ZSTD_no_overlap);
+    }
+    op = oLitEnd;
+    *litPtr = iLitEnd;
+    if (sequence.offset > (size_t)(oLitEnd - prefixStart)) {
+        do { if ((__builtin_expect((sequence.offset > (size_t)(oLitEnd - virtualStart)), 0))) { do { } while (0); do { if (0) { _force_has_format_string(""); } } while (0); do { } while (0); do { } while (0); return ((size_t)-ZSTD_error_corruption_detected); } } while (0);
+        match = dictEnd + (match - prefixStart);
+        if (match + sequence.matchLength <= dictEnd) {
+            __builtin_memmove((oLitEnd),(match),(sequence.matchLength));
+            return sequenceLength;
+        }
+        { size_t const length1 = dictEnd - match;
+        __builtin_memmove((oLitEnd),(match),(length1));
+        op = oLitEnd + length1;
+        sequence.matchLength -= length1;
+        match = prefixStart;
+        }
+    }
+    ((void)0);
+    ((void)0);
+    ((void)0);
+    ((void)0);
+    if ((__builtin_expect((sequence.offset >= 16), 1))) {
+        ZSTD_wildcopy(op, match, (ptrdiff_t)sequence.matchLength, ZSTD_no_overlap);
+        return sequenceLength;
+    }
+    ((void)0);
+    ZSTD_overlapCopy8(&op, &match, sequence.offset);
+    if (sequence.matchLength > 8) {
+        ((void)0);
+        ZSTD_wildcopy(op, match, (ptrdiff_t)sequence.matchLength - 8, ZSTD_overlap_src_before_dst);
+    }
+    return sequenceLength;
+}
+static void
+ZSTD_initFseState(ZSTD_fseState* DStatePtr, BIT_DStream_t* bitD, const ZSTD_seqSymbol* dt)
+{
+    const void* ptr = dt;
+    const ZSTD_seqSymbol_header* const DTableH = (const ZSTD_seqSymbol_header*)ptr;
+    DStatePtr->state = BIT_readBits(bitD, DTableH->tableLog);
+    do { } while (0)
+                                                         ;
+    BIT_reloadDStream(bitD);
+    DStatePtr->table = dt + 1;
+}
+static __inline __attribute__((unused))
+unsigned char* ZSTD_maybeNullPtrAdd(unsigned char* ptr, ptrdiff_t add)
+{
+    return add > 0 ? ptr + add : ptr;
+}
+static inline __attribute__((unused))
+void _force_has_format_string(const char *format, ...) {
+  (void)format;
+}
+static __inline __attribute__((unused)) unsigned MEM_32bits(void) { return sizeof(size_t)==4; }
+static void ZSTD_copy16(void* dst, const void* src) {
+    _mm_storeu_si128((__m128i*)dst, _mm_loadu_si128((const __m128i*)src));
+}
+/* ZSTD_execSequenceEnd: 44 lines, not shown */ static __attribute__((__noinline__)) __attribute__((no_sanitize("signed-integer-overflow"))) size_t ZSTD_execSequenceEnd(BYTE* op, BYTE* const oend, seq_t sequence, const BYTE** litPtr, const BYTE* const litLimit, const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd);
+static inline void ZSTD_overlapCopy8(BYTE** op, BYTE const** ip, size_t offset) {
+    ((void)0);
+    if (offset < 8) {
+        static const U32 dec32table[] = { 0, 1, 2, 1, 4, 4, 4, 4 };
+        static const int dec64table[] = { 8, 8, 8, 7, 8, 9,10,11 };
+        int const sub2 = dec64table[offset];
+        (*op)[0] = (*ip)[0];
+        (*op)[1] = (*ip)[1];
+        (*op)[2] = (*ip)[2];
+        (*op)[3] = (*ip)[3];
+        *ip += dec32table[offset];
+        ZSTD_copy4(*op+4, *ip);
+        *ip -= sub2;
+    } else {
+        ZSTD_copy8(*op, *ip);
+    }
+    *ip += 8;
+    *op += 8;
+    ((void)0);
+}
+static __inline __attribute__((unused)) __attribute__((always_inline))
+void ZSTD_wildcopy(void* dst, const void* src, ptrdiff_t length, ZSTD_overlap_e const ovtype)
+{
+    ptrdiff_t diff = (BYTE*)dst - (const BYTE*)src;
+    const BYTE* ip = (const BYTE*)src;
+    BYTE* op = (BYTE*)dst;
+    BYTE* const oend = op + length;
+    if (ovtype == ZSTD_overlap_src_before_dst && diff < 16) {
+        do {
+            do { ZSTD_copy8(op,ip); op+=8; ip+=8; } while (0);
+        } while (op < oend);
+    } else {
+        ((void)0);
+        ZSTD_copy16(op, ip);
+        if (16 >= length) return;
+        op += 16;
+        ip += 16;
+        do {
+            do { ZSTD_copy16(op,ip); op+=16; ip+=16; } while (0);
+            do { ZSTD_copy16(op,ip); op+=16; ip+=16; } while (0);
+        }
+        while (op < oend);
+    }
+}
+static inline __attribute__((always_inline)) __attribute__((unused)) size_t BIT_readBits(BIT_DStream_t* bitD, unsigned nbBits)
+{
+    size_t const value = BIT_lookBits(bitD, nbBits);
+    BIT_skipBits(bitD, nbBits);
+    return value;
+}
+static inline __attribute__((always_inline)) __attribute__((unused)) BIT_DStream_status BIT_reloadDStream(BIT_DStream_t* bitD)
+{
+    if ((__builtin_expect((bitD->bitsConsumed > (sizeof(bitD->bitContainer)*8)), 0))) {
+        static const BitContainerType zeroFilled = 0;
+        bitD->ptr = (const char*)&zeroFilled;
+        return BIT_DStream_overflow;
+    }
+    ((void)0);
+    if (bitD->ptr >= bitD->limitPtr) {
+        return BIT_reloadDStream_internal(bitD);
+    }
+    if (bitD->ptr == bitD->start) {
+        if (bitD->bitsConsumed < sizeof(bitD->bitContainer)*8) return BIT_DStream_endOfBuffer;
+        return BIT_DStream_completed;
+    }
+    { U32 nbBytes = bitD->bitsConsumed >> 3;
+        BIT_DStream_status result = BIT_DStream_unfinished;
+        if (bitD->ptr - nbBytes < bitD->start) {
+            nbBytes = (U32)(bitD->ptr - bitD->start);
+            result = BIT_DStream_endOfBuffer;
+        }
+        bitD->ptr -= nbBytes;
+        bitD->bitsConsumed -= nbBytes*8;
+        bitD->bitContainer = MEM_readLEST(bitD->ptr);
+        return result;
+    }
+}
+extern __inline __m128i __attribute__((__gnu_inline__, __always_inline__, __artificial__))
+_mm_loadu_si128 (__m128i_u const *__P)
+{
+  return *__P;
+}
+extern __inline void __attribute__((__gnu_inline__, __always_inline__, __artificial__))
+_mm_storeu_si128 (__m128i_u *__P, __m128i __B)
+{
+  *__P = __B;
+}
+static void ZSTD_copy4(void* dst, const void* src) { __builtin_memcpy((dst),(src),(4)); }
+static void ZSTD_copy8(void* dst, const void* src) {
+    __builtin_memcpy((dst),(src),(8));
+}
+static inline __attribute__((always_inline)) __attribute__((unused)) size_t BIT_lookBits(const BIT_DStream_t* bitD, U32 nbBits)
+{
+    return BIT_getMiddleBits(bitD->bitContainer, (sizeof(bitD->bitContainer)*8) - bitD->bitsConsumed - nbBits, nbBits);
+}
+static inline __attribute__((always_inline)) __attribute__((unused)) void BIT_skipBits(BIT_DStream_t* bitD, U32 nbBits)
+{
+    bitD->bitsConsumed += nbBits;
+}
+static __inline __attribute__((unused)) BIT_DStream_status BIT_reloadDStream_internal(BIT_DStream_t* bitD)
+{
+    ((void)0);
+    bitD->ptr -= bitD->bitsConsumed >> 3;
+    ((void)0);
+    bitD->bitsConsumed &= 7;
+    bitD->bitContainer = MEM_readLEST(bitD->ptr);
+    return BIT_DStream_unfinished;
+}
+static __inline __attribute__((unused)) size_t MEM_readLEST(const void* memPtr)
+{
+    if (MEM_32bits())
+        return (size_t)MEM_readLE32(memPtr);
+    else
+        return (size_t)MEM_readLE64(memPtr);
+}
+static inline __attribute__((always_inline)) __attribute__((unused)) size_t BIT_getMiddleBits(BitContainerType bitContainer, U32 const start, U32 const nbBits)
+{
+    U32 const regMask = sizeof(bitContainer)*8 - 1;
+    ((void)0);
+    return (bitContainer >> (start & regMask)) & ((((U64)1) << nbBits) - 1);
+}
+static __inline __attribute__((unused)) U32 MEM_readLE32(const void* memPtr)
+{
+    if (MEM_isLittleEndian())
+        return MEM_read32(memPtr);
+    else
+        return MEM_swap32(MEM_read32(memPtr));
+}
+static __inline __attribute__((unused)) U64 MEM_readLE64(const void* memPtr)
+{
+    if (MEM_isLittleEndian())
+        return MEM_read64(memPtr);
+    else
+        return MEM_swap64(MEM_read64(memPtr));
+}
+```
+
+## What was measured
+
+The program takes 789 million cycles built by this compiler, 368 million built by gcc -O3. The function itself holds 223 million (28.3%). In it 0.01 million branches are guessed wrong; at 13 cycles each that is about 0 million cycles. Its machine code has 584 instructions, 153 of them with an operand in the stack frame, and 8 calls.
+A correct rewrite is accepted when the whole program takes at least 24 million cycles (3%) less.
+Calls left in it: `BIT_reloadDStream` x5 (2.5% of the program), `BIT_initDStream` x1 (0.0% of the program), `ZSTD_execSequence` x1 (6.9% of the program), `memcpy@plt` x1 (0.0% of the program).
+
+Hottest machine code (AT&T syntax). First column: % of the function's time at this instruction (it piles up just behind the slow one). Second column, with `!`: % of the function's wrong guesses that this branch makes.
+
+```
+              80d: mov %rax,-0x1e0(%rbp)
+              814: mov -0x88(%rbp),%rax
+              81b: mov %rax,-0x1e8(%rbp)
+  0.7         822: mov -0x90(%rbp),%rax
+              829: mov %rax,-0x1f0(%rbp)
+              830: mov -0x98(%rbp),%rax
+              837: mov %rax,-0x1f8(%rbp)
+              83e: sub $0x20,%rsp
+              842: mov %r10,(%rsp)
+              846: mov %r8,0x8(%rsp)
+  1.0         84b: mov %r9,0x10(%rsp)
+              850: mov %rax,0x18(%rsp)
+              855: mov -0x1e0(%rbp),%rcx
+              85c: mov -0x1e8(%rbp),%r8
+              863: mov -0x1f0(%rbp),%r9
+              86a: call 4515c0 <ZSTD_execSequence>
+  2.6         86f: add $0x20,%rsp
+              873: mov %rax,%rsi
+              876: cmp $0xffffffffffffff88,%rax
+         41!  87a: ja 987
+              880: lea (%rsi,%rbx,1),%rax
+              884: mov %rax,-0x70(%rbp)
+              888: mov -0x30(%rbp),%eax
+  0.8         88b: add $0xffffffff,%eax
+              88e: mov %eax,-0x30(%rbp)
+  2.3         891: movslq -0x30(%rbp),%rax
+ 21.9         895: test %rax,%rax
+  2.1    10!  898: jne 24c
+              89e: mov -0xf8(%rbp),%rcx
+              8a5: cmp -0xf0(%rbp),%rcx
+...
+         26!  6bb: jne 7c5
+              6c1: lea 0x28(%rbx),%rsi
+              6c5: movzwl -0x200(%rbp),%eax
+              6cc: mov %ax,-0x268(%rbp)
+              6d3: mov -0x218(%rbp),%edi
+              6d9: mov %edi,-0x288(%rbp)
+              6df: mov (%rbx),%r11
+              6e2: mov %r11,-0x2a8(%rbp)
+              6e9: mov $0x40,%edx
+              6ee: sub 0x8(%rbx),%edx
+  5.3         6f1: sub %edi,%edx
+  2.2         6f3: shrx %rdx,%r11,%r11
+  3.4         6f8: mov %rdi,%rdx
+              6fb: bzhi %rdi,%r11,%rax
+  2.2         700: mov %rbx,-0x2a8(%rbp)
+              707: mov -0x2a8(%rbp),%rdi
+              70e: lea 0x8(%rdi),%r11
+              712: mov 0x8(%rdi),%ecx
+              715: lea (%rdx,%rcx,1),%edi
+              718: mov %edi,(%r11)
+              71b: movzwl -0x268(%rbp),%ecx
+              722: add %rcx,%rax
+  1.6         725: mov %rax,(%rsi)
+              728: movzwl -0x208(%rbp),%eax
+              72f: mov %ax,-0x288(%rbp)
+              736: mov -0x220(%rbp),%edi
+              73c: mov %edi,-0x2a8(%rbp)
+              742: mov (%rbx),%rsi
+              745: mov $0x40,%edx
+              74a: mov 0x8(%rbx),%r13d
+...
+  2.7         74e: sub %r13d,%edx
+  0.6         751: sub %edi,%edx
+              753: mov %rsi,%r11
+              756: shrx %rdx,%r11,%r11
+  0.5         75b: mov %rsi,%r14
+              75e: bzhi %rdi,%r11,%r8
+  1.6         763: lea (%rdi,%r13,1),%eax
+              767: mov %eax,0x8(%rbx)
+              76a: movzwl -0x288(%rbp),%ecx
+              771: lea (%r8,%rcx,1),%rax
+  2.7         775: mov %rax,0x48(%rbx)
+              779: lea 0x38(%rbx),%r13
+              77d: movzwl -0x210(%rbp),%eax
+              784: mov %ax,-0x2a8(%rbp)
+              78b: mov -0x228(%rbp),%r8d
+              792: mov %r8,%rsi
+              795: mov %r14,%r11
+              798: mov $0x40,%ecx
+  3.5         79d: sub 0x8(%rbx),%ecx
+ 11.1         7a0: sub %r8d,%ecx
+              7a3: shr %cl,%r11
+  2.8         7a6: bzhi %r8,%r11,%r10
+              7ab: add %esi,0x8(%rbx)
+              7ae: movzwl -0x2a8(%rbp),%ecx
+              7b5: lea (%r10,%rcx,1),%rax
+  1.8         7b9: mov %rax,0x0(%r13)
+              7bd: mov %rbx,%rdi
+              7c0: call 44f600 <BIT_reloadDStream>
+              7c5: mov -0x1a0(%rbp),%rdi
+              7cc: mov -0x1b8(%rbp),%rcx
+```

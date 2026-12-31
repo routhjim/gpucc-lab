@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but not faster: the program takes +11.7% cycles (9909 -> 11068 million), +3.5% instructions, wrong branch guesses 78.76 -> 69.92 million; at least -1% cycles are needed
+functions: ['bt_find_func']
+lines: [64, 64]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'levels: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes +11.7% cycles (9909 -> 11068 million), +3.5% instructions, wrong branch guesses 78.76 -> 69.92 million; gcc -O3 on the same rewrite: +13.9% cycles, +0.8% instructions, wrong guesses 78.76 -> 78.70 million
+gain: -0.11692542108670434
+gain3: -0.13868828643224673

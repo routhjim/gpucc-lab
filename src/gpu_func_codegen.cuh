@@ -359,6 +359,7 @@ struct FuncCompilerT {
     int32_t      branch_depth;
     bool         stmt_terminated;
     int32_t      fx_depth;       // F: loops around the code being generated (inlined bodies and split chunks included)
+    uint8_t      p32_safe;       // p32_rhs, for the next store of a 32-bit pointer: 0 = test and encode RAX, 1 = RAX fits as it is, 2 = RAX is the stored form
     uint32_t     fx_noret_at;    // F: IR position behind the last call to a function that does not return (0 = none)
     // F: `volatile`. The type system does not carry the qualifier, so the code generator goes by names
     // and places (k_fx_vol in arch_d.cu): fx_vol is the set of identifiers declared volatile (a Bloom
@@ -2043,9 +2044,9 @@ struct FuncCompilerT {
     __device__ __forceinline__ void emit_load(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0, uint32_t fx = 0) {
         uint8_t tk = env->types[tid].kind;
         a.f_acc(fx);
-        if (tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_rm64(RAX, base_reg, disp); return; }
+        if (tk == TY_I64 || tk == TY_U64 || (tk == TY_PTR && env->types[tid].size != 4u)) { if (seg) a.set_next_seg(seg); a.mov_rm64(RAX, base_reg, disp); return; }
         if (tk == TY_I32) { if (seg) a.set_next_seg(seg); a.movsxd_rm(RAX, base_reg, disp); return; }
-        if (tk == TY_U32) { if (seg) a.set_next_seg(seg); a.mov_rm32(RAX, base_reg, disp); return; }
+        if (tk == TY_U32 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_rm32(RAX, base_reg, disp); if (tk == TY_PTR && (env->fx & FXE_P32OVF)) { a.f_acc(0u); a.p32_dec(RAX, p32_shift()); } return; }   // TY_PTR: a 32-bit pointer
         emit_load_slow(tid, base_reg, disp, seg);
         a.f_acc(0u);
     }
@@ -2173,10 +2174,60 @@ struct FuncCompilerT {
     __device__ __forceinline__ void emit_store(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0, uint32_t fx = 0) {
         uint8_t tk = env->types[tid].kind;
         a.f_acc(fx);
-        if (tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_mr64(base_reg, disp, RAX); return; }
+        if (tk == TY_I64 || tk == TY_U64 || (tk == TY_PTR && env->types[tid].size != 4u)) { if (seg) a.set_next_seg(seg); a.mov_mr64(base_reg, disp, RAX); return; }
+        if (tk == TY_PTR) { emit_store_p32(base_reg, disp, seg, fx); return; }
         if (tk == TY_I32 || tk == TY_U32) { if (seg) a.set_next_seg(seg); a.mov_mr32(base_reg, disp, RAX); return; }
         emit_store_slow(tid, base_reg, disp, seg);
         a.f_acc(0u);
+    }
+
+    __device__ __forceinline__ uint8_t p32_shift() const { return (env->fx & FXE_P32UNIT4) ? 2u : 4u; }
+    // try_pop_rax_load, for a load that may have a decoding behind it: both go, or nothing.
+    __device__ __noinline__ bool pop_rax_load(uint32_t from) {
+        const bool dec = a.pop_p32_dec(from);
+        if (a.try_pop_rax_load(from)) return true;
+        if (dec) a.pos++;
+        return false;
+    }
+    // Store the pointer in RAX into a 32-bit pointer object (docs/ptr32.md). RAX keeps the full value: it is
+    // the value of the assignment. A pointer that has no 32-bit form stops the program: `ud2` followed by
+    // a marker that the run-time library (runtime/gpucc_ptr32.c) turns into a message.
+    // Overwrites RDX and EFLAGS, like a bit-field store.
+    __device__ __noinline__ void emit_store_p32(uint8_t base_reg, int32_t disp, uint8_t seg, uint32_t fx) {
+        const uint8_t how = p32_safe;
+        const bool ovf = (env->fx & FXE_P32OVF) != 0u;
+        uint8_t reg = RAX;
+        p32_safe = 0;
+        a.f_acc(0u);
+        if (how == 0u && ovf) { a.p32_enc(RDX, RAX, p32_shift()); reg = RDX; }
+        else if (how == 0u && !(env->fx & FXE_P32NOCHECK)) {
+            a.mov_rr32(RDX, RAX);
+            a.cmp_rr64(RDX, RAX);
+            const uint32_t j_ok = a.jcc_rel32(CC_E);
+            const uint32_t cold = a.pos;
+            a.ud2_p32(RAX);
+            a.patch_branch(j_ok, a.pos);
+            a.f_mark_cold(cold, a.pos);
+            a.mark_biased(j_ok);
+            a.mark_cold(j_ok);
+        }
+        a.f_acc(fx);
+        if (seg) a.set_next_seg(seg);
+        a.mov_mr32(base_reg, disp, reg);
+        a.f_acc(0u);
+        if (how == 2u) a.p32_dec(RAX, p32_shift());
+    }
+    // The right-hand side of an assignment to a 32-bit pointer has just been generated, from IR position
+    // `from` on. Is it certain to fit (a 32-bit pointer read from memory, or a small constant such as NULL)?
+    // With an overflow window the value read is stored as it was read, and decoded behind the store.
+    __device__ __noinline__ void p32_rhs(uint32_t lv_tid, const ExprVal& rhs, uint32_t from) {
+        if (!ty_is_p32(env->types[lv_tid])) return;
+        const bool ovf = (env->fx & FXE_P32OVF) != 0u;
+        int64_t c = 0;
+        p32_safe = 0;
+        if (a.try_get_single_imm(from, c) && ((uint64_t)c >> (ovf ? 31 : 32)) == 0ull) p32_safe = 1;
+        else if (rhs.is_lval && rhs.bit_width == 0 && ty_is_p32(env->types[rhs.type_id])) p32_safe = !ovf ? 1 : a.pop_p32_dec(from) ? 2 : 0;
+        else if (const uint32_t k = ovf ? 0u : a.p32_addr_kind(from)) tu_diag(*env, k == 1u ? TUW_P32_LOCAL : TUW_P32_STATIC);
     }
 
     // Extract bitfield after loading storage unit into RAX
@@ -2240,6 +2291,7 @@ struct FuncCompilerT {
         if (tk == TY_VOID) return;
         if (tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) {
             uint8_t fk = env->types[from_tid].kind;
+            if (fk == TY_PTR && tk == TY_PTR && ty_p32_conflict(*env, from_tid, to_tid)) tu_diag(*env, TUD_P32_PTR);
             if ((fk >= TY_BOOL && fk <= TY_U64) || fk == TY_PTR || fk == TY_ENUM) return;
         }
         emit_cast_slow(from_tid, to_tid);
@@ -3747,9 +3799,7 @@ struct FuncCompilerT {
                 const uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 // If v is a pointer lvalue (not array), load pointer value first!
                 if (was_ptr && v.is_lval) {
-                    a.f_acc(fxl(v));
-                    if (v.addr_space) a.set_next_seg(v.addr_space);
-                    a.mov_rm64(RAX, RAX, 0);
+                    emit_load(v.type_id, RAX, 0, v.addr_space, fxl(v));
                 }
                 uint32_t ptid = ty_decay(*env, v.type_id);
                 uint32_t elem_tid = (env->types[ptid].kind == TY_PTR) ? env->types[ptid].base : TID_I8;
@@ -3784,9 +3834,7 @@ struct FuncCompilerT {
                 const uint32_t fx_base = is_arrow ? FXA_TYPED : v.af;   // F: `->` starts a path
                 if (is_arrow) {
                     if (v.is_lval && env->types[v.type_id].kind == TY_PTR) {
-                        a.f_acc(fxl(v));
-                        if (v.addr_space) a.set_next_seg(v.addr_space);
-                        a.mov_rm64(RAX, RAX, 0);
+                        emit_load(v.type_id, RAX, 0, v.addr_space, fxl(v));
                     }
                     uint32_t dt = ty_decay(*env, v.type_id);
                     if (env->types[dt].kind == TY_PTR) v.type_id = env->types[dt].base;
@@ -3805,7 +3853,7 @@ struct FuncCompilerT {
                 // Function call returning struct or pointer used as base of .field or [i]!
                 uint32_t ftid = v.type_id;
                 if (env->types[ftid].kind == TY_PTR) {
-                    if (v.is_lval) a.mov_rm64(RAX, RAX, 0);
+                    if (v.is_lval) emit_load(v.type_id, RAX, 0);
                     ftid = env->types[ftid].base;
                 }
                 a.push(RAX);
@@ -4187,7 +4235,7 @@ struct FuncCompilerT {
             gen_assign(depth + 1); // ap pointer in RAX
             a.push(RAX);
             cur.match(TK_COMMA);
-            uint32_t vtid = parse_type_name(cur, *env, 0);
+            uint32_t vtid = ty_unmark(*env, parse_type_name(cur, *env, 0));
             cur.match(TK_RPAREN);
             a.pop(R10); // ap pointer in R10
 
@@ -5012,7 +5060,7 @@ struct FuncCompilerT {
                 bool popped_addr = (v.is_lval && v.bit_width == 0 &&
                                     !ty_is_agg(vt_inc) && vt_inc.kind != TY_ARRAY &&
                                     vt_inc.kind != TY_VA_LIST && vt_inc.kind != TY_FUNC &&
-                                    a.try_pop_rax_load(save_code));
+                                    pop_rax_load(save_code));
                 {   // core1: `x.f++` / `a[2]--` at a constant frame address, in place (as for a plain local above).
                     // (Not `(x)++`: that goes through gen_addr below, which forgets a known value of x.)
                     int32_t c1_d = 0;
@@ -7486,7 +7534,7 @@ struct FuncCompilerT {
             if (ty_is_agg(lht)) {
                 zero_rw = true; // aggregate lvalue already leaves address in RAX!
             } else if (lht.kind != TY_ARRAY && lht.kind != TY_VA_LIST && lht.kind != TY_FUNC &&
-                       a.try_pop_rax_load(save_code)) {
+                       pop_rax_load(save_code)) {
                 zero_rw = true;
             }
         }
@@ -7524,7 +7572,9 @@ struct FuncCompilerT {
                 a.pos = save_code;
                 cur.pos++;
                 if (op == TK_ASSIGN) {
+                    const uint32_t p32_s = a.pos;
                     ExprVal rhs = gen_assign(depth + 1);
+                    p32_rhs(lv.type_id, rhs, p32_s);
                     emit_cast(ty_decay(*env, rhs.type_id), lv.type_id);
                     emit_store(lv.type_id, RBP, c1_d);
                     return {lv.type_id, false, 0, 0};
@@ -7560,7 +7610,9 @@ struct FuncCompilerT {
         a.push(RAX); // save lvalue address on stack
 
         if (op == TK_ASSIGN) {
+            const uint32_t p32_s = a.pos;
             ExprVal rhs = gen_assign(depth + 1);
+            p32_rhs(lv.type_id, rhs, p32_s);
             uint32_t rtid = ty_decay(*env, rhs.type_id);
             if (!ty_is_agg(env->types[lv.type_id]) || env->types[lv.type_id].kind == TY_I128 || env->types[lv.type_id].kind == TY_U128) emit_cast(rtid, lv.type_id);
             a.pop(RCX); // lvalue addr
@@ -7850,7 +7902,9 @@ struct FuncCompilerT {
                 }
             } else {
                 if (cur.kind() != TK_RBRACE) {
+                    const uint32_t p32_s = a.pos;
                     ExprVal ev = gen_assign(depth + 1);
+                    p32_rhs(tid, ev, p32_s);
                     emit_cast(ty_decay(*env, ev.type_id), tid);
                     emit_store(tid, RBP, base_rbp_off);
                 }
@@ -7909,7 +7963,9 @@ struct FuncCompilerT {
         }
 
         // Scalar or struct copy initialization
+        const uint32_t p32_s = a.pos;
         ExprVal ev = gen_assign(depth + 1);
+        p32_rhs(tid, ev, p32_s);
         uint32_t etid = ty_decay(*env, ev.type_id);
         if (!ty_is_agg(t) || t.kind == TY_I128 || t.kind == TY_U128) emit_cast(etid, tid);
         emit_store(tid, RBP, base_rbp_off);
@@ -8466,6 +8522,7 @@ struct FuncCompilerT {
                     }
                 } else {
                     // Normal stack local variable
+                    decl_tid = ty_unmark(*env, decl_tid);
                     bool has_init = cur.match(TK_ASSIGN);
                     if (has_init && env->types[decl_tid].kind == TY_ARRAY && !env->types[decl_tid].is_complete) {
                         uint32_t cnt = count_init_array_len(cur, *env, env->types[decl_tid].base);
@@ -10126,6 +10183,7 @@ struct FuncCompilerT {
         a.patch_branch(switch_depth > 0 ? sc->switches[switch_depth - 1u].dispatch_jmp : j_disp, a.pos);   // (sw_note_case may have moved it on)
         if (switch_depth > 0) {
             SwitchFrame sf = sc->switches[--switch_depth];
+            [[maybe_unused]] const uint32_t sw_disp = a.pos;
             a.mov_rm64(RAX, RBP, sf.expr_slot);
             // Larger switches: binary search over the sorted case values instead of a linear chain.
             const uint32_t sw_nc = sf.case_count;
@@ -10211,6 +10269,9 @@ struct FuncCompilerT {
                 a.patch_branch(jd, (uint32_t)sf.default_pos);
             }
             }
+#ifdef GPUCC_ARCH_D_ONLY
+            a.f_mark_switch(sw_disp);
+#endif
             num_cases = sf.case_start;
         }
 
@@ -11125,7 +11186,7 @@ struct FuncCompilerT {
         sc->num_vla_loops = 0u;
         num_locals = num_ltypedefs = scope_depth = num_breaks = num_conts = num_cases = 0;
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
-        fx_depth = 0; fx_noret_at = 0u; a.f_depth(0);   // F
+        fx_depth = 0; fx_noret_at = 0u; p32_safe = 0; a.f_depth(0);   // F
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok;
         a.f_nonvol(fx_plain);
         fx_enter_toks(cur.ts, cur.pos, cur.end);
@@ -11431,7 +11492,7 @@ struct FuncCompilerT {
         cur_inline_id         = 0;
         fn_local_base         = 0;
         branch_depth          = pd.snap_branch_depth;
-        fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; a.f_depth(fx_depth);   // F
+        fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; p32_safe = 0; a.f_depth(fx_depth);   // F
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok && pd.snap_fx_plain != 0u;
         a.f_nonvol(fx_plain);
         fx_enter_toks(cur.ts, cur.pos, cur.end);

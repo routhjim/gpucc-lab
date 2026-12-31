@@ -124,6 +124,7 @@ struct CompiledObjResult {
     // Compile errors: (index of the TU in the wave, or UINT32_MAX for the whole wave; message).
     // The objects of the TUs named here are wrong and must not be kept.
     std::vector<std::pair<uint32_t, std::string>> errors;
+    std::vector<std::pair<uint32_t, std::string>> warnings;   // the same, but the objects are good
 };
 
 struct GpuPchContext {
@@ -183,6 +184,11 @@ void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int m
 void gpu_frontend_set_vectorize(int mode);
 void gpu_frontend_set_unsigned_char(bool on);   // before the first file is lexed
 
+// Small pointers chosen by the compiler (src/ptr32_select.hpp, docs/ptr32.md). The driver asks for it when the inputs are the
+// whole program (names: for the messages); the front end then edits the preprocessed text and reports
+// whether anything was taken, and whether pointers into the middle of blocks were seen.
+struct Ptr32Request { bool on = false, report = false; std::vector<std::string> names; bool taken = false, unit4 = false; };
+Ptr32Request& gpu_frontend_ptr32();
 // -fidle-cores (src/idle_rewrite.hpp): 0 = off, else bit 0 = let proven calls overlap on idle cores, bit 1 = report on
 // stderr what was taken and why other calls were not, bit 2 = the files of this compilation are linked into one program by the same
 // command (proofs may cross files), bit 3 = strict aliasing. Applies to the gpu_run_frontend calls that follow.

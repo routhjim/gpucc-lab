@@ -1,0 +1,31 @@
+function: bt_find_func
+verdict: rewrite
+kinds: branch-free
+note: The `pb[len] < cur[len]` branch is replaced by pointer and value selects with one unified store and load, removing its frequent mispredicts.
+patch:
+@@ bt_find_func
+<<<<
+		if (pb[len] < cur[len]) {
+			*ptr1 = cur_match;
+			ptr1 = pair + 1;
+			cur_match = *ptr1;
+			len1 = len;
+		} else {
+			*ptr0 = cur_match;
+			ptr0 = pair;
+			cur_match = *ptr0;
+			len0 = len;
+		}
+====
+		const uint32_t less = pb[len] < cur[len];
+		uint32_t *const next = pair + less;
+		uint32_t *const dst = less ? ptr1 : ptr0;
+
+		*dst = cur_match;
+		cur_match = *next;
+
+		ptr0 = less ? ptr0 : next;
+		ptr1 = less ? next : ptr1;
+		len0 = less ? len0 : len;
+		len1 = less ? len : len1;
+>>>>

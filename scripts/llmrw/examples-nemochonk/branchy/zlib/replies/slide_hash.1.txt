@@ -1,0 +1,35 @@
+function: slide_hash
+verdict: rewrite
+kinds: branch-free, shorten-chain
+note: The select removes the mispredicted `m >= wsize` branch, while four independent loads per unrolled iteration hide array-load latency and reduce loop-branch frequency.
+code:
+static inline void slide_hash_array(Posf *p, uInt n, uInt wsize) {
+    while (n > 4) {
+        Pos m0 = p[-1];
+        Pos m1 = p[-2];
+        Pos m2 = p[-3];
+        Pos m3 = p[-4];
+        p[-1] = (Pos)((m0 - wsize) & -(uInt)(m0 >= wsize));
+        p[-2] = (Pos)((m1 - wsize) & -(uInt)(m1 >= wsize));
+        p[-3] = (Pos)((m2 - wsize) & -(uInt)(m2 >= wsize));
+        p[-4] = (Pos)((m3 - wsize) & -(uInt)(m3 >= wsize));
+        p -= 4;
+        n -= 4;
+    }
+    do {
+        unsigned m = *--p;
+        *p = (Pos)((m - wsize) & -(uInt)(m >= wsize));
+    } while (--n);
+}
+
+local void slide_hash(deflate_state *s) {
+    unsigned n;
+    uInt wsize = s->w_size;
+
+    n = s->hash_size;
+    slide_hash_array(&s->head[n], n, wsize);
+    n = wsize;
+#ifndef FASTEST
+    slide_hash_array(&s->prev[n], n, wsize);
+#endif
+}

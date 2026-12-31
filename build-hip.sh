@@ -150,6 +150,9 @@ if [ -n "$relink" ] || [ "$force" = " link " ]; then
 else
   echo "up to date"
 fi
+for f in 34 10 4; do   # the run-time libraries (gpucc looks for them next to itself)
+  [ $B/libgpucc_ptr32_${f}g.a -nt runtime/gpucc_ptr32.c ] || { runtime/build.sh "$B" || exit 1; break; }
+done
 [ $B/gpucc-client -nt src/gpucc_client.c ] || gcc -O2 src/gpucc_client.c -o $B/gpucc-client
 # The run-time libraries gpucc links into programs that use them: GPU offload and -fidle-cores.
 [ -f $B/libgpucc_offload.o ] && [ -f $B/libgpucc_idle.a ] && [ -z "$(find runtime -type f -newer $B/libgpucc_offload.o)" ] || runtime/build.sh $B
