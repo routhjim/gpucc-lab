@@ -220,9 +220,11 @@ if [ -n "$HOSTCXX" ]; then
     && ok "rewrite filter + gcc: forms on the GPU, guarded on the CPU" || bad "rewrite filter + gcc"
 fi
 # 8a. time loops over generated kernels (src/gpu_nest_rewrite.hpp)
-NL=23
-[ "$(grep -c 'time loop.*parallel over' $W/nest.rep)" = $NL ] && ok "time loops: $NL recognised, 18 look-alikes not" || bad "time loops: $(grep -c 'time loop.*parallel over' $W/nest.rep) of $NL recognised"
-gpu $ON $W/nest.on > $W/nest.out 2> $W/nest.log; cmp -s $W/nest.out $W/nest.ref && [ "$(ran $W/nest.log)" = 23 ] && grep -q "an access outside" $W/nest.log && [ "$(grep -c 'arrays overlap' $W/nest.log)" = 1 ] \
+# every function called g_... or c_... has a loop that must be taken (g_calls... in their callers; main has one more), no n_... has
+want=$({ grep -oE '^static [a-z]+ (g|c)_[a-z0-9]+' $T/nest.c | awk '{print $3}'; echo main; } | sort | tr '\n' ' '); NL=$(echo $want | wc -w)
+got=$(sed -n 's/.*in `\([a-z0-9_]*\)`, time loop.*parallel over.*/\1/p' $W/nest.rep | sort | tr '\n' ' ')
+[ "$got" = "$want" ] && ok "time loops: $NL recognised, the look-alikes not" || bad "time loops recognised: $(comm -3 <(echo $want | tr ' ' '\n') <(echo $got | tr ' ' '\n') | tr '\n' ' ')"
+gpu $ON $W/nest.on > $W/nest.out 2> $W/nest.log; cmp -s $W/nest.out $W/nest.ref && [ "$(ran $W/nest.log)" = 28 ] && grep -q "an access outside" $W/nest.log && [ "$(grep -c 'arrays overlap' $W/nest.log)" = 1 ] \
   && ok "time loops on the GPU: bit-identical to gcc; every kind of division operand; elements not stored lie on read-only pages" || bad "time loops on the GPU ($(ran $W/nest.log) ran): $(diff $W/nest.out $W/nest.ref | grep '<' | head -3)"
 $W/nest.off nan > $W/nest.nref; gpu $ON $W/nest.on nan > $W/nest.nout 2> $W/nest.nlog; cmp -s $W/nest.nout $W/nest.nref && [ "$(grep -c 'has a NaN' $W/nest.nlog)" -ge 2 ] && ok "time loops with NaNs or numbers that do not fit: left to the program's own loop" || bad "time loops, NaN"
 nfall() { local n=$1 t=$2; shift 2; gpu "$@" $W/nest.on > $W/nf.out 2> $W/nf.log; cmp -s $W/nf.out $W/nest.ref && ! grep -q "ran on the GPU" $W/nf.log && { [ -z "$t" ] || grep -q "$t" $W/nf.log; } && ok "time loops: $n" || bad "time loops: $n"; }
@@ -231,7 +233,7 @@ nfall "GPUCC_OFFLOAD=0" "" $ON env GPUCC_OFFLOAD=0
 nfall "no GPU device" "no GPU" $ON env HIP_VISIBLE_DEVICES=63
 nfall "no GPU libraries" "no GPU" $ON env GPUCC_OFFLOAD_ROCM_LIB=/nonexistent
 nfall "too little free GPU memory" "not enough free memory" $ON env GPUCC_OFFLOAD_RESERVE_MB=9999999
-gpu $ON taskset -c 3 $W/nest.on 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 23 ] && ok "time loops: the same on one CPU" || bad "time loops on one CPU"
+gpu $ON taskset -c 3 $W/nest.on 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 28 ] && ok "time loops: the same on one CPU" || bad "time loops on one CPU"
 cc_gpucc -c $T/nest.c -o $W/nest.o > /dev/null; gcc $W/nest.o -o $W/nest.nolib -lm 2>/dev/null && $W/nest.nolib | cmp -s - $W/nest.ref && ok "time loops: linked by gcc without the library" || bad "time loops without the library"
 # no ROCm compiler: the loops stay, the report says why, and nothing of the feature is in the object
 GPUCC_OFFLOAD_CLANG=/nonexistent cc_gpucc -c -fgpu-offload-report $T/nest.c -o $W/nest.nocc.o > $W/nest.norep; grep -q "$NL time loop(s) stay on the CPU: no ROCm compiler" $W/nest.norep && ! has $W/nest.nocc.o && ok "time loops: without a ROCm compiler they stay on the CPU, and the report says so" || bad "no ROCm compiler"

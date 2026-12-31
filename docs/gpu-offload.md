@@ -238,7 +238,7 @@ What the declarations say is read from the text as a guess, and the generated te
 it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
 declaration in scope and refuses.
 
-Tests: `nest.c` (23 loops taken, 18 look-alikes not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
+Tests: `nest.c` (27 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
 above, of which many are not parallel. An earlier version of the pass was run with its dependence test broken on
 purpose, in two ways: the fuzzer reported 5 of 5 programs.
 
