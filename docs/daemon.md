@@ -110,3 +110,9 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 2 | `0x4` | one more value pass after the frame-slot stage when if-conversion or narrowing changed something |
 | 3 | `0x8` | loads of a slot that only ever holds one frame address become that address |
 | 4 | `0x10` | no save / restore for a callee-saved register that ended up unused |
+| 8 | `0x100` | combiner: a value that is computed in one scratch register and then copied is computed where the copy wanted it (chains of ops are renamed; a commutative op is turned round) |
+| 9 | `0x200` | combiner: a value saved in a second register around a recomputation stays where it was (the recomputation is renamed, the save and the restore go) |
+| 10 | `0x400` | combiner: a load whose only reader is the next arithmetic or compare op becomes that op's memory operand (`add r,[m]`, `cmp r,[m]`, `imul r,[m]`, `addsd x,[m]`, `cmp [m],imm`, `test [m],imm`) |
+| 11 | `0x800` | combiner: a constant that is only stored is stored as an immediate (`mov [m],imm`) |
+
+Bits 8-11 are the combiner stage (`src/gpu_ir_opt2k.cuh`), which runs once behind the loop stage.

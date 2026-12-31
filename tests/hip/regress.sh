@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages combine; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -33,10 +33,13 @@ done
 for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=0x17" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
          "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
          "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2B=0x0F" "leaf:GPUCC_OPT2=0xFFFBFFFF" \
-         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
+         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF" \
+         "combine:GPUCC_OPT2B=0x0FFFFEFF" "combine:GPUCC_OPT2B=0x0FFFFDFF" "combine:GPUCC_OPT2B=0x0FFFFBFF" "combine:GPUCC_OPT2B=0x0FFFF7FF" \
+         "combine:GPUCC_OPT2B=0x0FFFF0FF" "tidy:GPUCC_OPT2B=0x0FFFF0FF" "stages:GPUCC_OPT2B=0x0FFFF0FF"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
+# (the combiner test of tests/hip/combine.c with each of its four parts switched off, then all of them)
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
@@ -94,6 +97,13 @@ done
 for t in tidy_as tidy_enc; do
   timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   [ -x $W/$t.gpu ] && [ "$($W/tidy.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
+done
+# The combiner's memory-operand ops through the same two host back ends.
+(echo '__asm__(".globl gpucc_asm_marker3\n.set gpucc_asm_marker3, 1");'; cat tests/hip/combine.c) > $W/combine_as.c
+(cat tests/hip/combine.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/combine_enc.c
+for t in combine_as combine_enc; do
+  timeout 60 $G $W/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  [ -x $W/$t.gpu ] && [ "$($W/combine.gcc)" = "$($W/$t.gpu)" ] && ok "$t" || bad "$t"
 done
 if [ -d $B/zlib-1.3.1 ]; then
   mkdir -p $W/z; ZF=$(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")

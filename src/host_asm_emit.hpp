@@ -190,6 +190,19 @@ static inline void emit_ir_func_body(
                 out.push_back('\n');
                 break;
             }
+            case IR_ADD_RM64: case IR_OR_RM64: case IR_AND_RM64: case IR_SUB_RM64: case IR_XOR_RM64: case IR_CMP_RM64:
+            case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32: case IR_CMP_RM32:
+            case IR_TEST_RM64: case IR_TEST_RM32: case IR_IMUL_RM64: case IR_IMUL_RM32: case IR_CMP_MR64: case IR_CMP_MR32:
+            case IR_ADDSD_XM: case IR_MULSD_XM: case IR_SUBSD_XM: case IR_DIVSD_XM:
+            case IR_ADDSS_XM: case IR_MULSS_XM: case IR_SUBSS_XM: case IR_DIVSS_XM: case IR_UCOMISD_XM: case IR_UCOMISS_XM:
+            case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
+            case IR_MOV_MI64: case IR_MOV_MI32: case IR_MOV_MI16: case IR_MOV_MI8: {
+                // combiner: an operation with a memory operand, emitted as its machine bytes
+                struct { std::string* o; int n; void emit8(uint8_t b) { o->append(n++ ? "," : "\t.byte "); app_hex2(*o, b); } } bw{&out, 0};
+                ir_k_encode(bw, o);
+                out.push_back('\n');
+                break;
+            }
             case IR_UD2: out.append("\tud2\n", 5); break;
             case IR_RET: out.append("\tret\n", 5); break;
             case IR_RAW_BYTES:
@@ -952,6 +965,14 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_ROL64_I:   enc.rol_i(true, o.r1, o.r2); break;
                 case IR_NOP: case IR_ASM_BARRIER: case IR_FRAME_KILL: break;
                 case IR_VEX: vec_encode(enc, o.r1, o.r2, d32, o.aux); break;   // loop vectoriser
+                case IR_ADD_RM64: case IR_OR_RM64: case IR_AND_RM64: case IR_SUB_RM64: case IR_XOR_RM64: case IR_CMP_RM64:
+                case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32: case IR_CMP_RM32:
+                case IR_TEST_RM64: case IR_TEST_RM32: case IR_IMUL_RM64: case IR_IMUL_RM32: case IR_CMP_MR64: case IR_CMP_MR32:
+                case IR_ADDSD_XM: case IR_MULSD_XM: case IR_SUBSD_XM: case IR_DIVSD_XM:
+                case IR_ADDSS_XM: case IR_MULSS_XM: case IR_SUBSS_XM: case IR_DIVSS_XM: case IR_UCOMISD_XM: case IR_UCOMISS_XM:
+                case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
+                case IR_MOV_MI64: case IR_MOV_MI32: case IR_MOV_MI16: case IR_MOV_MI8:
+                    enc.idx_reg = 0xFFu; ir_k_encode(enc, o); break;   // combiner: memory-operand ops
                 case IR_CLABEL: {
                     std::string lbl;
                     lbl.reserve(40);

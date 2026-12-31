@@ -179,6 +179,24 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
 
         case IR_CLABEL:   // a C label marker: no code. Plain gotos are IR_JMPs (the only indirect jump is IR_JTAB).
             break;
+        // ---- combiner (gpu_ir_opt2k.cuh): memory-operand ops; r2 = base, the index is added below ----
+        // (a load through a pointer is never removable, see IR_MOV_RM64; the stage that creates these
+        //  is the last one that would ask)
+        case IR_ADD_RM64: case IR_OR_RM64: case IR_AND_RM64: case IR_SUB_RM64: case IR_XOR_RM64:
+        case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32:
+        case IR_IMUL_RM64: case IR_IMUL_RM32:
+            d.def = g1 | O2_FLAGS; d.use = g1 | g2; break;
+        case IR_CMP_RM64: case IR_CMP_RM32: case IR_TEST_RM64: case IR_TEST_RM32: case IR_CMP_MR64: case IR_CMP_MR32:
+            d.def = O2_FLAGS; d.use = g1 | g2; break;
+        case IR_ADDSD_XM: case IR_MULSD_XM: case IR_SUBSD_XM: case IR_DIVSD_XM:
+        case IR_ADDSS_XM: case IR_MULSS_XM: case IR_SUBSS_XM: case IR_DIVSS_XM:
+            d.def = o2_x(o.r1); d.use = o2_x(o.r1) | g2; break;
+        case IR_UCOMISD_XM: case IR_UCOMISS_XM:
+            d.def = O2_FLAGS; d.use = o2_x(o.r1) | g2; break;
+        case IR_CMP_MI64: case IR_CMP_MI32: case IR_CMP_MI16: case IR_CMP_MI8: case IR_TEST_MI32: case IR_TEST_MI8:
+            d.def = O2_FLAGS; d.use = g2; break;
+        case IR_MOV_MI64: case IR_MOV_MI32: case IR_MOV_MI16: case IR_MOV_MI8:
+            d.use = g2; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
         // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
         // memory operand, whose base is a general register. Not O2P_PURE: no pass removes or moves it.
@@ -4294,6 +4312,7 @@ __device__ inline void o2c_addr_chunk(IrOp* __restrict__ ops, uint32_t c_s, uint
                 const bool st_g = (q.op == IR_MOV_MR64 || q.op == IR_MOV_MR32 || q.op == IR_MOV_MR16 || q.op == IR_MOV_MR8);
                 const bool st_x = (q.op == IR_MOVSD_MX || q.op == IR_MOVSS_MX);
                 if (((st_g || st_x) ? q.r1 : q.r2) != R || (st_g && q.r2 == R) || (ir_has_idx(q) && ir_idx_reg(q) == R)) break;
+                if (ir_k_r1_gpr(q.op) && q.r1 == R) break;   // combiner op that also reads R as its register operand
                 if (!o2_fits32(D + (int64_t)(int32_t)(int64_t)q.imm)) break;
                 use[nu++] = j;
             }
@@ -4305,7 +4324,7 @@ __device__ inline void o2c_addr_chunk(IrOp* __restrict__ ops, uint32_t c_s, uint
             const bool st = (q.op == IR_MOV_MR64 || q.op == IR_MOV_MR32 || q.op == IR_MOV_MR16 || q.op == IR_MOV_MR8 ||
                              q.op == IR_MOVSD_MX || q.op == IR_MOVSS_MX);
             if (st) q.r1 = RBP; else q.r2 = RBP;
-            q.imm = (uint64_t)(D + (int64_t)(int32_t)(int64_t)q.imm);
+            q.imm = ir_set_disp(q, D + (int64_t)(int32_t)(int64_t)q.imm);
         }
         ops[i].op = IR_NOP;
     }
@@ -4389,11 +4408,13 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
         if (st) ops[i].r1 = RSP; else ops[i].r2 = RSP;
         // locals move below the pushed registers; what the caller put above the return address stays
         const int64_t d = (int64_t)(int32_t)(int64_t)o.imm;
-        ops[i].imm = (uint64_t)((d < 0) ? (d - 8) : (d - 8 + 8 * (int64_t)nsave));
+        ops[i].imm = ir_set_disp(o, (d < 0) ? (d - 8) : (d - 8 + 8 * (int64_t)nsave));
         if (o.op == IR_LEA) ops[i].aux = 0u;   // (the frame-object note of an lea is relative to rbp)
     }
     sy.sync();
 }
+
+#include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
 
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
@@ -4680,6 +4701,8 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
 
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
     if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e);
+    // combiner (gpu_ir_opt2k.cuh; GPUCC_OPT2B bits 8-11): behind the loop stage, on liveness of its own
+    o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e);
     // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
     // holds the new targets between the step that reads other chunks' ops and the step that writes.
     if (passes & O2T_JUMPS) {
