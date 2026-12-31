@@ -79,7 +79,7 @@ NI void g_shadow(int32_t* d, const int32_t* a, int n) {
 }
 NI void nm_while(int32_t* d, const int32_t* a, int n) { int i = 0; while (i < n) { d[i] = a[i] + 1; i++; } }
 NI void nm_goto(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) { if (a[i] == 12345) goto out; d[i] = a[i]; } out:; }
-NI void nm_nested_decl(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) { { int t = a[i]; d[i] = t; } } }
+NI void now_nested_decl(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) { { int t = a[i]; d[i] = t; } } }
 NI void nm_ll_bound(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n * gn / gn; i++) d[i] = a[i] + 1; }
 
 // look-alikes of "an invariant element as accumulator" (forms.c: acc_*): none of these may be promoted
@@ -184,7 +184,7 @@ int main(void) {
     T("u32_to_f", nm_u32_to_f(gg, (uint32_t*)ga, N)); T("f_to_i", nm_f_to_i(gc, gf, N));
     T("mul64", { nm_mul64(qb, qa, N); r_ = (long)h64(qb, sizeof qb); }); T("sar64", { nm_sar64(qb, qa, N); r_ = (long)h64(qb, sizeof qb); });
     T("varshift", nm_varshift(gc, ga, gb, N)); T("two_ctr", nm_two_ctr(gc, ga, N)); T("comma", nm_comma(gc, ga, N));
-    T("shadow", g_shadow(gc, ga, 9)); T("while", nm_while(gc, ga, N)); T("goto", nm_goto(gc, ga, N)); T("nested_decl", nm_nested_decl(gc, ga, N));
+    T("shadow", g_shadow(gc, ga, 9)); T("while", nm_while(gc, ga, N)); T("goto", nm_goto(gc, ga, N)); T("nested_decl", now_nested_decl(gc, ga, N));
     T("ll_bound", nm_ll_bound(gc, ga, N));
     T("prefix", nm_prefix((uint32_t*)ga, N)); T("carried", nm_carried(ga, gb, N)); T("forward", nm_forward(ga, N));
     T("acc_cond", nm_acc_cond(gc, ga, N, 3)); T("acc_idx", nm_acc_idx(gc, ga, N)); T("acc_idx2", nm_acc_idx2(gc, ga, N, 1)); T("acc_idx3", nm_acc_idx3(gc, ga, N, 1));

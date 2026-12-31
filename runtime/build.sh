@@ -1,7 +1,8 @@
 #!/bin/bash
-# Build the GPU offload run-time library: libgpucc_offload.o (what gpucc links into programs that
+# Build the run-time libraries. GPU offload: libgpucc_offload.o (what gpucc links into programs that
 # have a candidate loop nest) and libgpucc_offload.so (the same for other link lines). No archive: the
 # programs' weak definitions would keep the linker from taking anything out of it.
+# -fidle-cores: libgpucc_idle.a.
 #   runtime/build.sh [output directory]     (default: build-hip, next to the gpucc binary)
 # ROCM (optional): root of a ROCm SDK. Its compiler builds the library's kernels for the
 # architectures in GPU_ARCH (default gfx1100; without ROCM the library has no kernels and exact
@@ -35,4 +36,6 @@ printf '%s\n' '.section .rodata.gpucc_mm_co,"a",@progbits' '.balign 4096' '.glob
 $CC -r -nostdlib "$B/gpucc_offload.o" "$B/gpucc_offload_co.o" -o "$B/libgpucc_offload.o"
 $CC -shared "$B/libgpucc_offload.o" -o "$B/libgpucc_offload.so" -ldl -lpthread
 rm -f "$B/libgpucc_offload.a"
-echo "built $B/libgpucc_offload.o .so ($([ -s "$CO" ] && echo "kernels: ${GPU_ARCH:-gfx1100}" || echo "no kernels: ROCM not set"))"
+$CC -O2 -Wall -fPIC -c runtime/gpucc_idle.c -o "$B/gpucc_idle.o"
+rm -f "$B/libgpucc_idle.a"; ar rcs "$B/libgpucc_idle.a" "$B/gpucc_idle.o"
+echo "built $B/libgpucc_idle.a $B/libgpucc_offload.o .so ($([ -s "$CO" ] && echo "kernels: ${GPU_ARCH:-gfx1100}" || echo "no kernels: ROCM not set"))"

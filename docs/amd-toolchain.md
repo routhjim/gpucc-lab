@@ -72,6 +72,16 @@ in the source (`-ftrivial-auto-var-init=zero` and `=pattern` do change the outco
 IR has no phi with an undefined input: they change the register allocation, and with it whether the
 constant lands in front of the `s_or`).
 
+## A second case (2026-12-31), not caught by the checker
+
+With the splitting code inside `o2_slot_stage`, the -O3 build laid out the ops of `ZSTD_encodeSequences_body` with room for four
+stores and left the stores out; the program crashed. The same source at -O2, and at -O3 with a few `printf`s, wrote
+them. The place in the machine code was not found, so that it is this defect is an inference. As a function of its own
+(`o2s_lay_moves`, `__noinline__`) the code is the same at -O2 and -O3 for every function of zlib, Lua, zstd, mbedTLS and SQLite.
+That comparison (`OPT=-O2 BUILD=build-o2 ./build-hip.sh`, compile the same files, compare the disassembly) is a cheap
+check after a change to a large kernel. Compare the functions, not the files: the order of data in an object varies from run to run.
+With the floating-point slot stage merged in, the build check stopped `opt2_run` twice more; both slot stages are functions of their own now.
+
 ## What the build does
 
 - `build-hip.sh` compiles device code with `-mllvm -sgpr-regalloc=basic`. The basic allocator spills

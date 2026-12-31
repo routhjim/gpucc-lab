@@ -151,5 +151,5 @@ else
   echo "up to date"
 fi
 [ $B/gpucc-client -nt src/gpucc_client.c ] || gcc -O2 src/gpucc_client.c -o $B/gpucc-client
-# The run-time library that gpucc links into programs with a loop nest the GPU can take (docs/gpu-offload.md).
-[ -f $B/libgpucc_offload.o ] && [ -z "$(find runtime -type f -newer $B/libgpucc_offload.o)" ] || runtime/build.sh $B
+# The run-time libraries gpucc links into programs that use them: GPU offload and -fidle-cores.
+[ -f $B/libgpucc_offload.o ] && [ -f $B/libgpucc_idle.a ] && [ -z "$(find runtime -type f -newer $B/libgpucc_offload.o)" ] || runtime/build.sh $B

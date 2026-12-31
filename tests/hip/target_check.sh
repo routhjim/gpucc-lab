@@ -41,7 +41,8 @@ used=0
 for p in ${TARGET_CHECK_PROGRAMS:-zlib lua zstd mbedtls sqlite}; do
   [ -d $B/$(src_dir $p) ] || continue
   build $p generic $W/$p.g >/dev/null 2>&1 && build $p "$SAME" $W/$p.s >/dev/null 2>&1 && build $p znver4 $W/$p.z >/dev/null 2>&1 || { bad "target: $p compiles for generic and znver4"; continue; }
-  hits=$(for o in $W/$p.g/*.o; do objdump -d --no-show-raw-insn $o; done | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -E -x "$EXT" | sort | uniq -c | tr '\n' ' ')
+  # (jump tables lie in .text: behind an undecodable byte the disassembly may be out of step for a few lines)
+  hits=$(for o in $W/$p.g/*.o; do objdump -d --no-show-raw-insn $o; done | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] == "(bad)") b = NR; if (!b || NR - b > 8) print a[1] }' | grep -E -x "$EXT" | sort | uniq -c | tr '\n' ' ')
   [ -z "$hits" ] && ok "target: $p for generic is baseline x86-64" || bad "target: $p for generic is baseline x86-64 (found: $hits)"
   [ "$(text_of $W/$p.g)" = "$(text_of $W/$p.s)" ] && ok "target: $p, znver4 with generic's code fields = generic" || bad "target: $p, znver4 with generic's code fields = generic"
   n=$(for o in $W/$p.z/*.o; do objdump -d --no-show-raw-insn $o; done | awk -F'\t' 'NF >= 2 { split($2, a, " "); print a[1] }' | grep -E -x -c "$EXT")

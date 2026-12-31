@@ -65,7 +65,7 @@ To add a field: one line in `GPUCC_TARGET_FIELDS` (name, generic value, znver4 v
 | `lzcnt` | 0 | 1 | instruction selection: `lzcnt` |
 | `movbe` | 0 | 1 | instruction selection: `movbe` |
 | `popcnt` | 0 | 1 | code generator: `popcnt` for `__builtin_popcount*`, else an in-line bit count |
-| `avx2`, `vector_bits` | 0, 128 | 1, 256 | the loop vectoriser runs only with `avx2` and at least 256 bits (`-fvectorize` is still off by default) |
+| `avx2`, `vector_bits` | 0, 128 | 1, 256 | the loop vectoriser runs only with `avx2` and at least 256 bits |
 | `fma` | 0 | 1 | the vectoriser's FMA contraction (under `-fvectorize-fp-reassoc`) |
 | `mem_renaming` | 0 | 1 | instruction selection and the combiner: a load from a frame slot is not folded into `rorx` / `movbe` or an arithmetic op (see below) |
 | `func_align` | 16 | 64 | ELF layout: alignment of function starts and of `.text` |

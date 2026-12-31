@@ -111,6 +111,25 @@ for f in -fno-gpu-offload -O0 -ffreestanding -mcmodel=kernel -mno-sse; do cc_gpu
 GPUCC_GPU_OFFLOAD=0 cc_gpucc -c $T/forms.c -o $W/f.o > /dev/null; has $W/f.o && { off=0; echo "      GPUCC_GPU_OFFLOAD=0 does not turn it off"; }
 has $W/forms.o && [ $off = 1 ] && ok "on by default; off without a candidate, with -fno-gpu-offload, -O0, freestanding, kernel mode, GPUCC_GPU_OFFLOAD=0" || bad "default switches"
 
+# 3b. together with -fidle-cores: both rewrites of one file survive, and so does the vectoriser's
+cat > $W/both.c <<'E'
+#include <stdio.h>
+#include <stdlib.h>
+typedef struct node { struct node *l, *r; int v; } node;
+static double A[90][90], B[90][90], C[90][90];
+int sum(node *t) { if (!t) return 0; int a = sum(t->l); int b = sum(t->r); return a + b + t->v; }
+static node *mk(int d) { if (!d) return 0; node *t = malloc(sizeof *t); t->v = d; t->l = mk(d - 1); t->r = mk(d - 1); return t; }
+int main(void) {
+    for (int i = 0; i < 90; i++) for (int j = 0; j < 90; j++) { A[i][j] = i + 0.1 * j; B[i][j] = j - 0.3 * i; }
+    for (int i = 0; i < 90; i++) for (int j = 0; j < 90; j++) for (int k = 0; k < 90; k++) C[i][j] += A[i][k] * B[k][j];
+    printf("%d %.17g\n", sum(mk(12)), C[17][71]);
+    return 0;
+}
+E
+gcc -O1 -ffp-contract=off $W/both.c -o $W/both.gcc && cc_gpucc -fidle-cores -fgpu-offload-report $W/both.c -o $W/both.on > $W/both.rep
+gpu $ON $W/both.on > $W/both.out 2> $W/both.log; [ "$(cat $W/both.out)" = "$($W/both.gcc)" ] && [ "$(ran $W/both.log)" = 1 ] && nm $W/both.on | grep -q __ic_p_sum \
+  && ok "together with -fidle-cores: both rewrites in one file" || bad "together with -fidle-cores"
+
 # 4. near misses: nothing recognised, same object as without the flag, same output as gcc
 gcc -O1 -ffp-contract=off -w $T/nearmiss.c -o $W/nearmiss.gcc && $W/nearmiss.gcc > $W/nearmiss.ref
 cc_gpucc -c -fgpu-offload-report $T/nearmiss.c -o $W/nearmiss.on.o > $W/nearmiss.rep
