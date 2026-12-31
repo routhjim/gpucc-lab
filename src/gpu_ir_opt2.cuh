@@ -1194,6 +1194,9 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                         if (s_dead && c > -2147483647LL && c <= 2147483647LL) {
                             ops[pv].op = IR_NOP;
                             V.inplace_add(o.r2, -c);   // (S is back to the value it had in front of the add)
+                            // (the add is gone and its flags with it: S no longer stands for them. S has
+                            //  no reader left, but o2t_fuse also accepts a register whose root is S.)
+                            V.sc_set = 0;
                             o = IrOp{IR_LEA, o.r1, o.r2, fl, 0u, (uint64_t)c}; changed = true; again = true;
                             break;
                         }

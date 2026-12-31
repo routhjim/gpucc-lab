@@ -40,6 +40,11 @@ int s_zero(int a, unsigned x, int s) { unsigned y = x >> s; int c = a < 0; if (y
 // --- a zero that may be loaded with `xor` (which writes flags) next to the shift ---
 int z_xor(int a, int b, unsigned x, int s) { int c = a < b; unsigned z = 0; x <<= s; if (c) z = x; return (int)(z + (x >> 1)); }
 
+// --- an add whose flags a later test could reuse is folded into an `lea` by another rewrite ---
+long sink[2];
+long d_add(long a, long b) { long t = a * b; long y = t; long d = t + 8; sink[0] = d; if (y) return 1; return 2; }
+long d_inc(long a) { long t = a; long y = t; t += 8; long d = t; sink[1] = d; if (y) return 31; return 32; }
+
 // --- loops: an invariant variable shift may be moved in front of the loop; a zero-trip loop must not notice ---
 typedef unsigned long ul;
 ul l_inv(const long* p, int n, ul x, int s) { ul sum = 0; for (int i = 0; i < n; i++) sum += (ul)p[i] ^ (x << s); return sum; }
@@ -76,7 +81,7 @@ static const int A[] = {-7, -1, 0, 1, 2, 9}, S[] = {0, 1, 5, 31, 0, 13};
 static const unsigned X[] = {0u, 1u, 0x80000000u, 0x12345678u, 0xFFFFFFFFu, 6u};
 int main(void) {
     long p[8] = {3, -5, 8, 13, -21, 34, 55, -89}; unsigned q[8] = {1, 200, 3, 4000, 5, 60000, 7, 8};
-    unsigned long h[32] = {0}; int nh = 0;
+    unsigned long h[40] = {0}; int nh = 0;
     for (int ia = 0; ia < 6; ia++) for (int ib = 0; ib < 6; ib++) for (int ix = 0; ix < 6; ix++) for (int is = 0; is < 6; is++) {
         int a = A[ia], b = A[ib], s = S[is]; unsigned x = X[ix]; unsigned long xl = ((unsigned long)x << 21) ^ x; int k = 0;
 #define H(v) h[k] = h[k] * 1000003ul + (unsigned long)(long)(v), k++
@@ -86,7 +91,7 @@ int main(void) {
         H(r_add(a, b, x, s)); H(r_sub(a, b, xl, s)); H(r_and(a, b, x, s)); H(r_xor((unsigned)a, (unsigned)b, (int)x, s)); H(r_neg(a, x, s));
         H(s_self(a, b, x, s)); H(s_zero(a, x, s)); H(z_xor(a, b, x, s));
         H(l_inv(p, ib, xl, s)); H(l_invu(p, ib, xl, (unsigned)s)); H(l_invl(p, ib + 1, (long)xl, s)); H(l_inv2(p, ib + 2, xl, s, S[ia]));
-        H(l_cmp(q, ib + 1, x, (unsigned)s, a * 100)); H(l_nest(p, ia, ib, xl, s)); H(l_do(p, ib, xl, s)); H(j_tab(a, b, x, s));
+        H(l_cmp(q, ib + 1, x, (unsigned)s, a * 100)); H(l_nest(p, ia, ib, xl, s)); H(l_do(p, ib, xl, s)); H(j_tab(a, b, x, s)); H(d_add(a, b - a) + (sink[0] & 255)); H(d_inc(a + b) ^ sink[1]);
         nh = k;
     }
     for (int k = 0; k < nh; k++) printf("f%02d %016lx\n", k, h[k]);
