@@ -2135,6 +2135,13 @@ struct FuncCompilerT {
     }
 
     // Extract bitfield after loading storage unit into RAX
+    // The type a bit-field takes part in an expression with: `int` when that holds all its values (C11 6.3.1.1p2; for a
+    // field declared `long` as well, as gcc has it).
+    __device__ __forceinline__ uint32_t bf_type(uint32_t tid, uint32_t width) const {
+        if (width == 0u || width > 32u || !ty_is_int(env->types[tid])) return tid;
+        return (width < 32u || !env->types[tid].is_unsigned) ? (uint32_t)TID_I32 : (uint32_t)TID_U32;
+    }
+    __device__ __forceinline__ void bf_promote(ExprVal& v) const { if (v.bit_width) v = {bf_type(v.type_id, v.bit_width), false, 0, 0}; }
     __device__ __noinline__ void emit_bitfield_extract(uint32_t tid, uint8_t bit_off, uint8_t bit_width) {
         if (bit_width == 0 || bit_width >= 64) return;
         const TypeRec& t = env->types[tid];
@@ -5193,6 +5200,7 @@ struct FuncCompilerT {
         if (k == TK_PLUS) {
             cur.pos++;
             ExprVal v = gen_unary(depth + 1);
+            bf_promote(v);
             uint32_t dt = ty_decay(*env, v.type_id);
             if (ty_is_int(env->types[dt])) { uint32_t pt = ty_int_promote(*env, dt); emit_cast(dt, pt); dt = pt; }
             return {dt, false, 0, 0};
@@ -5200,6 +5208,7 @@ struct FuncCompilerT {
         if (k == TK_MINUS) {
             cur.pos++;
             ExprVal v = gen_unary(depth + 1);
+            bf_promote(v);
             uint32_t dt = ty_decay(*env, v.type_id);
             if (ty_is_float(env->types[dt])) {
                 // Negation flips the sign bit (0 - x would turn -x into +0.0 for x == 0.0).
@@ -5218,6 +5227,7 @@ struct FuncCompilerT {
         if (k == TK_TILDE) {
             cur.pos++;
             ExprVal v = gen_unary(depth + 1);
+            bf_promote(v);
             uint32_t dt = ty_int_promote(*env, ty_decay(*env, v.type_id));
             emit_cast(v.type_id, dt);
             if (env->types[dt].size <= 4) { a.not32(RAX); if (!env->types[dt].is_unsigned) a.movsxd_rr(RAX, RAX); }
@@ -6870,6 +6880,7 @@ struct FuncCompilerT {
         while (true) {
             uint8_t op = (cur.pos < cur.end) ? cur.kind() : TK_EOF;
             int prec = binop_prec_of(op);
+            if (lhs.bit_width && (prec > 0 || op == TK_QUEST || (sp > 0 && stk[sp - 1].kind == 0))) bf_promote(lhs);   // an operand (else it may be assigned to)
 
             // Step 2A: Reduce pending binary ops with precedence >= prec (or all if prec < 3)
             while (sp > 0 && stk[sp - 1].kind == 0 && (prec < 3 || stk[sp - 1].prec >= prec)) {
@@ -6981,7 +6992,7 @@ struct FuncCompilerT {
                             cur_imm_ir = a.pos;
                             a.mov_ri32(RAX, 0);
                             cur_is_imm = true; cur_imm = 0;
-                        } else cur_is_imm = false;
+                        } else { a.mov_ri32(RAX, 0); cur_is_imm = false; }   // (RAX held the operand itself)
                         skip_logical_rhs(TK_LAND);
                         lhs = {TID_I32, false, 0, 0};
                         lhs_known_bool = 0;
@@ -7034,7 +7045,7 @@ struct FuncCompilerT {
                             cur_imm_ir = a.pos;
                             a.mov_ri32(RAX, 1);
                             cur_is_imm = true; cur_imm = 1;
-                        } else cur_is_imm = false;
+                        } else { a.mov_ri32(RAX, 1); cur_is_imm = false; }
                         skip_logical_rhs(TK_LOR);
                         lhs = {TID_I32, false, 0, 0};
                         lhs_known_bool = 1;
@@ -7187,6 +7198,7 @@ struct FuncCompilerT {
                     cur.match(TK_COLON);
                     tv = gen_cond(depth + 1);
                 }
+                bf_promote(tv);
                 const uint32_t ttid = ty_decay(*env, tv.type_id);
                 if (other.end > other.pos && ty_is_arith(env->types[ttid])) {
                     LocalTypedefTable lt_o = get_ltabs();
@@ -7215,12 +7227,14 @@ struct FuncCompilerT {
         } else {
             tv = gen_expr(depth + 1);
         }
+        bf_promote(tv);
         uint32_t ttid = ty_decay(*env, tv.type_id);
         cur.match(TK_COLON);
 
         uint32_t j_end = a.jmp_rel32();
         a.patch_branch(j_false, a.pos);
         ExprVal fv = gen_cond(depth + 1);
+        bf_promote(fv);
         uint32_t ftid = ty_decay(*env, fv.type_id);
 
         uint32_t res_tid = ttid;
@@ -7540,7 +7554,8 @@ struct FuncCompilerT {
             case TK_XOR_ASSIGN: binop = TK_CARET; break;
             case TK_OR_ASSIGN:  binop = TK_PIPE; break;
         }
-        uint32_t res_tid = emit_binary_op(binop, lv.type_id, rtid);
+        bf_promote(rhs); rtid = ty_decay(*env, rhs.type_id);
+        uint32_t res_tid = emit_binary_op(binop, bf_type(lv.type_id, lv.bit_width), rtid);
         emit_cast(res_tid, lv.type_id);
         a.pop(RCX); // lvalue addr
         if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);

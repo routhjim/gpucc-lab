@@ -36,6 +36,7 @@ def uac(a, b):
     if T[a][0] != T[b][0]: return a if T[a][0] > T[b][0] else b
     return a if not T[a][1] else b
 SF = [("a", "s8"), ("b", "u16"), ("c", "s32"), ("d", "u64"), ("i.a", "u8"), ("i.b", "s16"), ("i.c", "u32")]
+# (fields wider than int are read through a cast: gcc computes in the width of the field, clang in the declared type)
 BF = [("a", "u32", 3), ("b", "s32", 7), ("c", "u32", 13), ("d", "u8", 8), ("e", "u64", 37), ("f", "s64", 20)]
 def lval():
     k = R.randrange(20)
@@ -98,7 +99,7 @@ def other(I):
     elif k == 2: P(f"{I}{R.choice(S.sv)}.i = {R.choice(S.sv)}.i;")
     elif k == 3: P(f"{I}qq = qf(qq, (u64)({ex(1)[0]}));")
     elif k == 4: f = R.choice(BF); P(f"{I}bb.{f[0]} = {ex(1)[0]};")
-    elif k == 5: f = R.choice(BF); n, t = R.choice([v for v in S.sc if v[0] not in S.ro]); P(f"{I}{n} = ({t})(bb.{f[0]} {R.choice(['^', '|', '&'])} {R.choice(BF)[0].join(['bb.', ''])});")
+    elif k == 5: f = R.choice(BF); n, t = R.choice([v for v in S.sc if v[0] not in S.ro]); rb = lambda q: f"(u64)bb.{q[0]}" if q[2] > 32 else f"bb.{q[0]}"; P(f"{I}{n} = ({t})({rb(f)} {R.choice(['^', '|', '&', '<', '==', '-'] if f[2] < 32 else ['^', '|', '&'])} {rb(R.choice(BF))});")
     elif k == 6: t = nm("t"); P(f"{I}{{ u64 {t} = c1({ex(1)[0]}); mem[{R.randrange(16)}] ^= {t}; }}")
     elif k == 7: t = nm("t"); P(f"{I}{{ s32 {t} = c2({ex(2)[0]}, {ex(2)[0]}, {ex(2)[0]}); gi ^= {t}; }}")
     elif k == 8: P(f"{I}un.{R.choice(['q', 'd[1]', 'w[1]', 'b[5]', 'i[0]'])} = {ex(1)[0]};")

@@ -28,7 +28,15 @@ NI static void cond(int x, u32 u, long l, double d) {
     T(TY(1 ? 1 : 0u)); T(TY(1 ? 1 : 0L)); T(TY(0 ? 1.0 : 1)); T(TY(1 ? 'a' : (s8)1)); T(sizeof(1 ? 1 : 2L)); T((1 ? (1 ? -1 : 0u) : 0L) / 2); T((-1 ?: 0u) / 2); T((sizeof(int) == 4 ? -5 : 1u) % 7); T(1 ? x > 0 : u); T(-(1 ? 1 : 0u) / 2);
     static const long g = (1 ? -1 : 0u); static const u64 h = (1 ? -1 : 0u) / 2; T(g); T(h);
 }
+// a bit-field takes part in an expression as an int when it fits; `||` and `&&` of a known value are 0 or 1
+struct BF { u32 a : 3; int b : 7; u32 c : 13; u8 d : 5; u64 e : 20; long f : 20; u32 g : 32; };
+NI static void bits(struct BF* q, int x) {
+    struct BF v = *q; T((long)(v.c ^ v.b)); T(v.a - 5 < 0); T(q->a - 5 < 0); T((long)(v.a - 7)); T((long)-v.c); T((long)~v.a); T((long)+v.e - 3000000); T(v.e - 3000000 < 0); T((long)(v.g - 5)); T(v.g > -1); T((v.a - 6) / 2); T(v.c * v.b); T((long)(v.c << 5)); T((long)(x ? v.a : v.b)); T((x ? v.a : v.c) - 7000 < 0); T((1 ? v.a : 9) - 8 < 0); T(v.f + v.a); T((v.a, v.a) >= 0);
+    v.a /= -1; T(v.a); v.a = 6; v.a %= -4; T(v.a); v.b >>= 1; T(v.b); v.b += v.a; T(v.b); T(v.c++); T(++v.a); T(--v.b); T(v.d -= 9); T((v.c = 8195)); T(v.a = v.b); (v.d) = 4; T(v.d); T((v.d | v.a) == ~3);
+}
+NI static void logic(int x) { const s8 k = 5; const int z = 0; u32 b = 7; T(11 - ((k) || 1)); T(((k) || x) + 1); b += (k) || x; T(b); T(11 - ((z) && x)); T(((z) || 7) * 3); T(((k) && 9) * 3); T((x > 100) + ((k) || x)); T(x + ((k) && x) * 2); T((x, k) || x); T(!(k) + ((z) && 1)); T(((x) && 0) + ((x) || 4)); }
 int main(int argc, char** argv) {
+    struct BF q = { 3, -5, 8000, 30, 1000000, -500000, 3 }; bits(&q, argc); logic(argc); logic(0);
     char* v[4]; struct A a[5]; int ia[40]; memset(a, 0, sizeof a);
     for (int n = 1; n < 40; n += 6) { p("al1", al1(v, n)); p("al2", al2(a, n % 5, n)); p("al3", al3(n, 1000 + n)); p("al4", al4(n % 11)); p("al5", al5(ia, n)); }
     chars(); cond(-6 + argc, 5, -7, 2.5); return 0;

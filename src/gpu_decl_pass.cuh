@@ -749,9 +749,8 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
                 if (v2 && !v1) return expr_range_mentions_object(b2, env, ltabs) ? t2 : t1;
                 return t1;
             }
+            if (ty_is_arith(r1) && ty_is_arith(r2)) return ty_usual_arith(env, t1, t2);
             if (r2.size > r1.size) return t2;
-            if (r1.size > r2.size) return t1;
-            if (r2.is_unsigned && !r1.is_unsigned) return t2;
             return t1;
         }
     }
@@ -930,6 +929,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
             break;
         }
         if (tc.kind() == TK_CHAR) { res_tid = TID_I32; tc.pos++; break; }
+        if (tc.kind() == TK_FLOAT) { res_tid = (tc.tok_flags() & TF_FLOAT32) ? TID_F32 : (tc.tok_flags() & TF_LDOUBLE) ? TID_F80 : TID_F64; tc.pos++; break; }
         if (tc.kind() == TK_STR) {
             uint32_t sz = 1;
             bool is_w = (tc.tok_flags() & TF_WIDE) != 0;
@@ -2071,6 +2071,22 @@ struct ConstEval {
         cur.pos = p;
     }
 
+    // Type class (last_ct) of the expression [s, e), which is not evaluated; 0 when it is not known.
+    __device__ __noinline__ uint8_t ct_of_range(uint32_t s, uint32_t e) {
+        if (e <= s) return 0;
+        if (e == s + 1u && __ldg(cur.kinds + s) == TK_INT) return ce_int_lit_ct(__ldg(cur.vals + s), __ldg(cur.ts->d_flags + s));
+        if (e == s + 1u && __ldg(cur.kinds + s) == TK_CHAR) return 0;
+        TokCursor r{cur.ts, s, e, cur.dscr};
+        const uint32_t tid = resolve_expr_type_id(r, env, ltabs, 0);
+        if (tid == UINT32_MAX || tid >= env.max_types || !ty_is_int(env.types[tid])) return 0;
+        const TypeRec& t = env.types[ty_int_promote(env, tid)];
+        return (uint8_t)((t.size >= 8u ? 2 : 0) + (t.is_unsigned ? 1 : 0));
+    }
+    // The value of the arm a `?:` selects, in the common type of all its arms
+    __device__ __forceinline__ int64_t ct_common(int64_t v, uint8_t ct, uint8_t other) {
+        last_ct = (other > ct) ? other : ct;
+        return (last_ct == 1) ? (int64_t)(uint32_t)v : v;
+    }
     __device__ int64_t eval_cond() {
         // O(1) fast-path for Linux `const_ilog2(n)`:
         // `(n) < 2 ? 0 : (n) & (1ULL << 63) ? 63 : ... : 1` -> evaluates `n` ONCE + __clzll (~750x faster!)
@@ -2129,17 +2145,12 @@ struct ConstEval {
             }
         }
 
-        int64_t chosen = 0;
-        uint8_t chosen_ct = 0;
-        bool has_chosen = false;
+        uint8_t dead_ct = 0;   // common type class of the arms passed by
         for (int iter = 0; iter < 256; iter++) {
             int64_t c = 0;
             if (!try_fast_eval_int_const(c)) c = eval_prec(1);
             uint8_t cct = last_ct;
-            if (!cur.match(TK_QUEST)) {
-                last_ct = has_chosen ? chosen_ct : cct;
-                return has_chosen ? chosen : c;
-            }
+            if (!cur.match(TK_QUEST)) return ct_common(c, cct, dead_ct);
             if (c) {
                 int64_t t = c;
                 uint8_t tct = cct;
@@ -2149,26 +2160,28 @@ struct ConstEval {
                     tct = last_ct;
                     depth--;
                 }
-                if (!has_chosen) { chosen = t; chosen_ct = tct; has_chosen = true; }
-                if (!cur.match(TK_COLON)) {
-                    last_ct = chosen_ct;
-                    return chosen;
+                if (cur.match(TK_COLON)) {
+                    // Short-circuit: answer is already chosen -> skip remaining dead else/ternary tail in O(1)!
+                    const uint32_t s0 = cur.pos;
+                    skip_ternary_tokens(false);
+                    const uint8_t oct = ct_of_range(s0, cur.pos);
+                    if (oct > dead_ct) dead_ct = oct;
                 }
-                // Short-circuit: answer is already chosen -> skip remaining dead else/ternary tail in O(1)!
-                skip_ternary_tokens(false);
-                last_ct = chosen_ct;
-                return chosen;
+                return ct_common(t, tct, dead_ct);
             } else {
                 // Condition is FALSE -> skip untaken `then` branch without recursive eval!
+                const uint32_t s0 = cur.pos;
                 if (cur.kind() != TK_COLON) skip_ternary_tokens(true);
+                const uint8_t oct = ct_of_range(s0, cur.pos);
+                if (oct > dead_ct) dead_ct = oct;
                 if (!cur.match(TK_COLON)) {
                     last_ct = 0;
                     return 0;
                 }
             }
         }
-        last_ct = chosen_ct;
-        return chosen;
+        last_ct = 0;
+        return 0;
     }
 };
 
