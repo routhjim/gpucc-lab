@@ -311,8 +311,8 @@ and syr2k). The new inner loop is then an accumulation into one element along tw
 in a register otherwise). A nest that assigns elements of one array in two spellings is exchanged
 when their ranges are apart at run time (correlation: `corr[i][j]` and `corr[j][i]` for `j > i`)
 and left alone when they name the same element in the first pass (covariance: the same with
-`j >= i`, where both name `cov[i][i]`; recognised from the text when the start is a single name
-or literal, otherwise the test at run time refuses).
+`j >= i`, where both name `cov[i][i]`; see "first pass on its own" below when the start is a single
+name or literal, otherwise the test at run time refuses).
 
 Why that is enough: call "instance j" the statements `P(j), S(j, k0), S(j, k0 + 1), ..., Q(j)`.
 With the conditions above the only memory any instance writes is what its own `W`s select, no other
@@ -322,14 +322,41 @@ operations in the same order: bit-identical, floating point included. The exchan
 that order (`P(j)` first, `S(j, k)` by ascending `k`, `Q(j)` last). When a test fails the nest runs
 as written. Both counters end with the values the original leaves (both loops ran).
 
-Not exchanged (each has a look-alike in `nearmiss.c`): a stored element selected by the inner
-counter or by both, or by neither (`x[0] += A[k][j]`: that is a reduction whose order would
+Not exchanged (each has a look-alike in `nearmiss.c`): a stored element selected by both counters in
+one subscript, or by neither (`x[0] += A[k][j]`: that is a reduction whose order would
 change); triangular nests (`k < j`); scalar accumulators (`s += A[k][j]`); nests reading or
 writing the same array in two spellings whose ranges overlap, such as `lu` and `cholesky`
 (the run-time test refuses, the bounding ranges are too coarse to do better); nests with
 three levels to permute.
 
 `tests/hip/vector/nearmiss.c` has one function per case.
+
+### Added 2026-12-31: first pass on its own, several inner loops, stores selected by both counters
+
+- **First pass on its own** (covariance). When two assigned spellings name the same element in the
+  first pass (`cov[i][j]` and `cov[j][i]` from `j = i`), that pass is written out as it stands and the
+  exchanged nest starts one later, where the ranges are apart.
+- **Several inner loops** (gramschmidt): `for (j) { P; for (i) S1; for (i) S2 }`, all inner loops with
+  the same header. The exchanged nest keeps the order `P`, all of `S1`, all of `S2` for each `j`, so
+  the argument above holds unchanged.
+- **Stores selected by both counters** (`A[i][j] -= ...`), each counter in a subscript of its own:
+  different `j` are still different elements. Flattened `a[i * w + j]` is not accepted.
+
+## Splitting a loop at one step
+
+    for (j = 0; j < n; j++) path[i][j] = f(path[i][j], path[i][k], path[k][j]);     /* floyd-warshall */
+
+`path[i][k]` is one fixed element of the row being stored to, so the overlap test would refuse the
+vector loop every time. Only the step `j == k` can change it. The loop is written as `j < k`, the one
+step `j == k`, and `j > k`, each with the original body: the same steps in the same order, which is
+right whatever the body reads. Behind a test that `start <= k < n`; otherwise the element lies outside
+the stored range and the loop stays whole. Needs: start, bound and `k` signed locals of the counter's
+type whose address is never taken (checked again by `VI_ISREG`), a body that stores only to array
+elements, with no jump, label, call or nested loop. An invariant element read inside `?:` is accepted
+when the same element is also read unconditionally.
+
+Kernel seconds (minimum of 3): covariance 2.33 -> 0.126 (gcc -O3 0.87), gramschmidt 2.32 -> 0.174
+(1.21), floyd-warshall MEDIUM 0.110 -> 0.0088 (0.050). Tests: `tests/hip/vector/tricks.c`.
 
 ## Constant-size copies (`GPUCC_VECTOR_COPY=1`, off by default)
 
