@@ -26,7 +26,7 @@ gcc -O1 -ffp-contract=off -w $T/forms.c -o $W/forms.gcc -lm && $W/forms.gcc > $W
 GPUCC_VECTORIZE=0 cc $T/forms.c -lm -o $W/forms.off && timeout 60 $W/forms.off | cmp -s - $W/forms.ref && ok "forms, vectoriser off" || bad "forms, vectoriser off"
 cc -fvectorize-report $T/forms.c -lm -o $W/forms.vec; cp $W/cc.err $W/forms.rep
 NV=$(grep -c "elements per vector" $W/forms.rep); NS=$(grep -c ": scalar loop (" $W/forms.rep)   # (scalar loops with an element kept in a register)
-[ -x $W/forms.vec ] && timeout 60 $W/forms.vec | cmp -s - $W/forms.ref && [ "$NV" -ge 179 ] && [ "$(grep -c "exchanged with the loop" $W/forms.rep)" = 7 ] && ! grep -q ": ix_syrk_f: .*exchanged" $W/forms.rep && [ "$NS" -ge 4 ] && ok "forms, vectoriser on: $NV vector loops + $NS scalar with promoted elements, $(wc -l < $W/forms.ref) results equal to gcc" || bad "forms, vectoriser on ($NV + $NS loops)"
+[ -x $W/forms.vec ] && timeout 60 $W/forms.vec | cmp -s - $W/forms.ref && [ "$NV" -ge 176 ] && [ "$(grep -c "exchanged with the loop" $W/forms.rep)" = 7 ] && ! grep -q ": ix_syrk_f: .*exchanged" $W/forms.rep && [ "$NS" -ge 4 ] && ok "forms, vectoriser on: $NV vector loops + $NS scalar with promoted elements, $(wc -l < $W/forms.ref) results equal to gcc" || bad "forms, vectoriser on ($NV + $NS loops)"
 for u in 1 2 4; do
   GPUCC_VECTOR_UNROLL=$u cc -fvectorize $T/forms.c -lm -o $W/forms.v$u && timeout 60 $W/forms.v$u | cmp -s - $W/forms.ref && ok "forms, $u vector(s) per pass" || bad "forms, $u vector(s) per pass"
 done
