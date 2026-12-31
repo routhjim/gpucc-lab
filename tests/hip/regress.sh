@@ -134,6 +134,33 @@ for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_TARGET=gene
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"
 done
+# Read-modify-write on memory (combiner): results through the GPU encoder and both host back ends, and which forms change
+gcc -O1 -w tests/hip/rmw.c -o $W/rmw.gcc
+(echo '__asm__(".globl rmw_marker\n.set rmw_marker, 1");'; cat tests/hip/rmw.c) > $W/rmw_as.c
+(cat tests/hip/rmw.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/rmw_enc.c
+for t in tests/hip/rmw.c $W/rmw_as.c $W/rmw_enc.c; do
+  rm -f $W/rmw.v; $R 60 $G $t -o $W/rmw.v >/dev/null 2>&1
+  [ -x $W/rmw.v ] && [ "$($W/rmw.gcc)" = "$($W/rmw.v)" ] && [ "$(objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(add|sub|and|or|xor|addi|subi|andi|ori|xori|inc|dec)_[wq]>:/,/ret/' | grep -cE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(')" = 24 ] \
+    && ! objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(vol|used|flag|other|rsub)>:/,/ret/' | grep -qE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(' && ok "read-modify-write [$(basename $t)]" || bad "read-modify-write [$(basename $t)]"
+done
+
+# Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
+# long functions' path and without vector code; stores to a volatile double / float all stay; and random
+# programs (tests/hip/fuzz_fp.py) against gcc -O0.
+gcc -O1 -w -ffp-contract=off tests/hip/xslot.c -lm -o $W/xslot.gcc
+for v in "A=1" "GPUCC_XSLOT=0" "GPUCC_VECTORIZE=0" "GPUCC_OPT2=0" "GPUCC_OPT2_BIG=50" "GPUCC_INLINE_SMALL=0" "GPUCC_OPT2=0xFFFFEFFF"; do
+  rm -f $W/xslot.v; env $v $R 60 $G tests/hip/xslot.c -lm -o $W/xslot.v >/dev/null 2>&1
+  [ -x $W/xslot.v ] && [ "$($W/xslot.gcc)" = "$($W/xslot.v)" ] && ok "xslot [$v]" || bad "xslot [$v]"
+done
+$R 60 $G -c tests/hip/xslot.c -o $W/xslot.o >/dev/null 2>&1
+for f in vol_d vol_f; do objdump -d --no-show-raw-insn $W/xslot.o 2>/dev/null | awk "/<$f>:/,/^\$/" | grep -c 'movs[sd] *%xmm[0-9]*,.*(%r[bs]p)'; done | xargs | grep -q '^5 5$' && ok "xslot: volatile stores" || bad "xslot: volatile stores"
+mkdir -p $W/ff; for i in $(seq 1 24); do python3 tests/hip/fuzz_fp.py $i > $W/ff/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w -ffp-contract=off $W/ff/s{}.c -o $W/ff/r{} && timeout 30 $W/ff/r{} > $W/ff/r{}.out"
+for v in "A=1" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
+  rm -rf $W/ff/o; mkdir -p $W/ff/o; env $v $R 120 $G --outdir $W/ff/o $W/ff/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/ff/o/s$i.o -o $W/ff/g 2>/dev/null && timeout 30 $W/ff/g 2>/dev/null | cmp -s - $W/ff/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/ff/g; done
+  [ $n = 24 ] && ok "random floating-point programs [$v]" || bad "random floating-point programs [$v]"
+done
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.

@@ -121,6 +121,8 @@ enum IrOpcode : uint8_t {
     IR_TEST_RM64, IR_TEST_RM32,     // test [m],r1
     IR_IMUL_RM64, IR_IMUL_RM32,     // imul r1,[m]
     IR_CMP_MR64, IR_CMP_MR32,       // cmp [m],r1: the flags of [m] - r1
+    IR_ADD_MR64, IR_OR_MR64, IR_AND_MR64, IR_SUB_MR64, IR_XOR_MR64,   // op [m],r1: read, modify, write
+    IR_ADD_MR32, IR_OR_MR32, IR_AND_MR32, IR_SUB_MR32, IR_XOR_MR32,
     IR_ADDSD_XM, IR_MULSD_XM, IR_SUBSD_XM, IR_DIVSD_XM,   // op xmm r1,[m]
     IR_ADDSS_XM, IR_MULSS_XM, IR_SUBSS_XM, IR_DIVSS_XM,
     IR_UCOMISD_XM, IR_UCOMISS_XM,
@@ -128,10 +130,12 @@ enum IrOpcode : uint8_t {
     // (ir_k_imm / ir_set_disp). The immediate is 32 bits, sign-extended for the 64-bit forms.
     IR_CMP_MI64, IR_CMP_MI32, IR_CMP_MI16, IR_CMP_MI8,   // cmp [m],imm
     IR_TEST_MI32, IR_TEST_MI8,                           // test [m],imm
-    IR_MOV_MI64, IR_MOV_MI32, IR_MOV_MI16, IR_MOV_MI8    // mov [m],imm
+    IR_MOV_MI64, IR_MOV_MI32, IR_MOV_MI16, IR_MOV_MI8,   // mov [m],imm
+    IR_ADD_MI64, IR_OR_MI64, IR_AND_MI64, IR_SUB_MI64, IR_XOR_MI64,   // op [m],imm: read, modify, write
+    IR_ADD_MI32, IR_OR_MI32, IR_AND_MI32, IR_SUB_MI32, IR_XOR_MI32
 };
 #define IR_K_FIRST    IR_ADD_RM64
-#define IR_K_LAST     IR_MOV_MI8
+#define IR_K_LAST     IR_XOR_MI32
 #define IR_K_MI_FIRST IR_CMP_MI64
 #define IR_CC_JTAB 0x10u
 // Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
@@ -164,6 +168,10 @@ struct alignas(16) IrOp {
 // op. Without it an access may be volatile: it may move or become a memory operand, but it happens
 // exactly as often as in the source, at its width, and in order with every other such access.
 #define IR_FL_PLAIN 0x02u
+// IrOp::flags bit 2, on a floating-point load or store of a frame slot: the slot stays in memory (some
+// `lea` covered it before the optimizer ran: a volatile local, or one whose address is taken). Set by
+// opt_regalloc_warp, read by o2_xslot_stage. (On other ops the bit is scratch of opt_regalloc_warp.)
+#define IR_FL_NOREG 0x04u
 
 // Indexed memory operands. opt2 may give a load, store or IR_LEA_IDX the address
 // [base + index * 2^scale + disp] by setting aux = IR_IDX_MAGIC | (scale << 8) | index register.
@@ -258,7 +266,9 @@ __host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32
 // ---- the combiner's memory-operand ops (IR_K_FIRST .. IR_K_LAST) ----
 __host__ __device__ __forceinline__ bool ir_is_k(uint8_t op)    { return op >= IR_K_FIRST && op <= IR_K_LAST; }
 __host__ __device__ __forceinline__ bool ir_is_k_mi(uint8_t op) { return op >= IR_K_MI_FIRST && op <= IR_K_LAST; }
-__host__ __device__ __forceinline__ bool ir_k_r1_gpr(uint8_t op) { return op >= IR_K_FIRST && op <= IR_CMP_MR32; }   // r1 is a general register that the op reads
+__host__ __device__ __forceinline__ bool ir_k_r1_gpr(uint8_t op) { return op >= IR_K_FIRST && op <= IR_XOR_MR32; }   // r1 is a general register that the op reads
+// op [m],r1 / op [m],imm: these read and write memory
+__host__ __device__ __forceinline__ bool ir_is_k_rmw(uint8_t op) { return (op >= IR_ADD_MR64 && op <= IR_XOR_MR32) || (op >= IR_ADD_MI64 && op <= IR_XOR_MI32); }
 __host__ __device__ __forceinline__ int32_t ir_k_imm(const IrOp& o) { return (int32_t)(uint32_t)(o.imm >> 32); }
 __host__ __device__ __forceinline__ uint64_t ir_k_mk_imm(int32_t imm, int32_t disp) {
     return ((uint64_t)(uint32_t)imm << 32) | (uint64_t)(uint32_t)disp;
@@ -286,6 +296,11 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
     } else if (op == IR_TEST_RM64 || op == IR_TEST_RM32) { w = (op == IR_TEST_RM64); b1 = 0x85u; }
     else if (op == IR_IMUL_RM64 || op == IR_IMUL_RM32) { w = (op == IR_IMUL_RM64); two = true; b1 = 0xAFu; }
     else if (op == IR_CMP_MR64 || op == IR_CMP_MR32) { w = (op == IR_CMP_MR64); b1 = 0x39u; }
+    else if (op <= IR_XOR_MR32) {
+        static const uint8_t EXT[5] = {0u, 1u, 4u, 5u, 6u};
+        const uint8_t k = (uint8_t)(op - IR_ADD_MR64);
+        w = k < 5u; b1 = (uint8_t)(0x01u + 8u * EXT[k % 5u]);
+    }
     else if (op <= IR_UCOMISS_XM) {
         static const uint8_t SOP[4] = {0x58u, 0x59u, 0x5Cu, 0x5Eu};
         two = true;
@@ -305,7 +320,12 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
             case IR_MOV_MI64: w = true;   // fall through
             case IR_MOV_MI32: reg = 0u; b1 = 0xC7u; immw = 4u; break;
             case IR_MOV_MI16: reg = 0u; opsz = true; b1 = 0xC7u; immw = 2u; break;
-            default:          reg = 0u; b1 = 0xC6u; immw = 1u; break;   // IR_MOV_MI8
+            case IR_MOV_MI8:  reg = 0u; b1 = 0xC6u; immw = 1u; break;
+            default: {
+                static const uint8_t EXT[5] = {0u, 1u, 4u, 5u, 6u};
+                const uint8_t k = (uint8_t)(op - IR_ADD_MI64);
+                w = k < 5u; reg = EXT[k % 5u]; b1 = s8 ? 0x83u : 0x81u; immw = s8 ? 1u : 4u; break;
+            }
         }
     }
     if (two) b0 = 0x0Fu;
@@ -733,7 +753,8 @@ __device__ inline void opt_regalloc_warp(
     IrOp* __restrict__ d_ir_arena,
     IrFuncMeta* __restrict__ d_meta,
     OptTraceRec* __restrict__ d_opt_tr = nullptr,
-    int max_prom = 5)   // callee-saved registers Step 2C may hand out
+    int max_prom = 5,   // callee-saved registers Step 2C may hand out
+    bool fp_prom = true)   // Step 2B' (off when o2_xslot_stage will do its work)
 {
     if (d_jobs[jid].func_flags & 512u) return; // FJ_ICF_DUP: canonical representative optimizes shared IR!
     uint64_t t_all = (d_opt_tr && lane == 0) ? clock64() : 0ULL;
@@ -1094,12 +1115,29 @@ __device__ inline void opt_regalloc_warp(
     }
     __syncwarp();
 
+    // Floating-point accesses of slots whose address is taken: the optimizer must not rename them, and
+    // the `lea`s that say so may be gone when it looks (see IR_FL_NOREG).
+    if (ws.n_leas != 0u || ws.lea_ovf != 0u) {
+        for (uint32_t i = lane; i < n; i += 32u) {
+            const IrOp o = ops[i];
+            const bool ld = (o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) && o.r2 == RBP;
+            const bool st = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX) && o.r1 == RBP;
+            if (!ld && !st) continue;
+            const int32_t d = (int32_t)(int64_t)o.imm;
+            const int32_t w = (o.op == IR_MOVSD_XM || o.op == IR_MOVSD_MX) ? 8 : 4;
+            bool cov = ws.lea_ovf != 0u;
+            for (uint32_t l = 0; l < ws.n_leas && l < 128u && !cov; l++) cov = d < ws.lea_disp[l] + ws.lea_span[l] && d + w > ws.lea_disp[l];
+            if (cov) ops[i].flags |= IR_FL_NOREG;
+        }
+        __syncwarp();
+    }
+
     // Step 2B' : floating-point locals -> XMM8..XMM13, in functions that make no call.
     // Every XMM register is caller-saved, so a promoted value could not survive a call; without calls
     // nothing else in the function touches XMM8 and up (the code generator only uses XMM0..XMM7).
     // A slot qualifies when all its accesses are movsd (kind 5) or all are movss (kind 6), no LEA
     // covers it (Step 2B), and no other frame access overlaps its bytes.
-    if (!has_call) {
+    if (!has_call && fp_prom) {
         uint32_t my_fp = 0u;
         for (uint32_t s = lane; s < 256u; s += 32u) {
             const uint32_t k = ws.ht_state[s] >> 24;
@@ -1445,7 +1483,8 @@ __global__ void k_arch_d_opt_regalloc(
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
         if (lane == 0u) ws.opt2_ok = 0u;
         __syncwarp();
-        opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr, max_prom);
+        opt_regalloc_warp(jid, lane, ws, d_jobs, d_envs, d_src, d_ir_arena, d_meta, d_opt_tr, max_prom,
+                         !(d_opt2_scratch && d_opt2_slot && d_opt2_work && (opt2_tgt & O2_TGT_XSLOT) && slot >= opt2_lo && slot < opt2_hi));
         __syncwarp();
         if (d_opt2_scratch && ws.opt2_ok && slot >= opt2_lo && slot < opt2_hi) {
             const uint32_t o2_off = d_meta[jid].ir_off, o2_len = d_meta[jid].ir_len;
