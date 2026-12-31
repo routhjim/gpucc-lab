@@ -106,6 +106,8 @@ struct X64Asm {
     }
     __device__ __forceinline__ bool try_get_single_imm(uint32_t, int64_t&) const { return false; }
     __device__ __forceinline__ bool try_pop_rax_load(uint32_t) { return false; }
+    __device__ __forceinline__ bool c1_frame_addr(uint32_t, int32_t&, uint32_t&) const { return false; }   // (IR recorder only)
+    __device__ __forceinline__ bool c1_frame_load(uint32_t, int32_t&) const { return false; }
     __device__ __forceinline__ void add_reloc(uint32_t off, uint32_t target_id, int32_t addend, uint8_t type, uint8_t tkind) {
         if (num_relocs < max_relocs) {
             relocs[num_relocs] = {off, target_id, addend, type, tkind};

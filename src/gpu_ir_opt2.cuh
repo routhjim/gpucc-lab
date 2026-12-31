@@ -2416,13 +2416,15 @@ __device__ inline bool o2_slot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
                 if (bt && bt != O2_NX_OUT) { olo |= O2S_LO(bt - 1u); ohi |= O2S_HI(bt - 1u); }
                 const uint32_t e = O2S_E(i);
                 switch (kd) {
-                    case O2S_L64: case O2S_ESC: nlo = olo | m; nhi = ohi | m; break;
+                    // (core1: a 4-byte slot has no upper half. Counting one as read at an escape made it
+                    //  "live" all the way up through every 32-bit store, and the slot was rejected below.)
+                    case O2S_L64: case O2S_ESC: nlo = olo | m; nhi = ohi | (m & w8); break;
                     case O2S_L32: nlo = olo | m; nhi = ohi; break;
                     case O2S_S64: case O2S_KILL: nlo = olo & ~m; nhi = ohi & ~m; break;
                     case O2S_S32: nlo = olo & ~m; nhi = ohi; break;
                     default: nlo = olo; nhi = ohi; break;
                 }
-                nlo |= e; nhi |= e;
+                nlo |= e; nhi |= (e & w8);
                 if (nlo != O2S_LO(i)) { O2S_LO(i) = nlo; my_ch = 1u; }
                 if (nhi != O2S_HI(i)) { O2S_HI(i) = nhi; my_ch = 1u; }
             }

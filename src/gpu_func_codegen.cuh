@@ -2960,6 +2960,94 @@ struct FuncCompilerT {
         return fv;
     }
 
+
+    // ---- core1: subscripts of the form `base[local ± constants]` ----
+    // The subscript whose `[` was just consumed is, apart from parentheses, one local integer variable
+    // with plain `int` literals added or subtracted in front of or behind it: `[i + 1]`, `[(t) - 15]`
+    // where t is `i+7` (macro arguments). Outputs the variable (frame slot and type), the sum of the
+    // literals and the position of the closing `]`. Nothing is emitted.
+    // Returns 1 for that form, 2 when the subscript is a single plain `int` literal (out_c), else 0.
+    __device__ __noinline__ int c1_idx_split(uint32_t& out_rb, int32_t& out_slot, uint32_t& out_tid, int64_t& out_c) const {
+        const uint32_t* dm = cur.ts->d_match;
+        if (!dm || cur.pos == 0u) return 0;
+        const uint32_t rb = __ldg(dm + cur.pos - 1u);
+        if (rb == UINT32_MAX || rb >= cur.end || rb <= cur.pos) return 0;
+        uint32_t s = cur.pos, e = rb;
+        if (e - s > 24u) return 0;
+        int64_t c = 0; bool peeled = false;
+        auto plain_int = [&](uint32_t p, int64_t& v) -> bool {
+            if (__ldg(cur.kinds + p) != TK_INT) return false;
+            const uint64_t val = __ldg(cur.vals + p);
+            if (val > 0xFFFFFull || int_lit_type(val, __ldg(cur.ts->d_flags + p)) != TID_I32) return false;
+            v = (int64_t)val; return true;
+        };
+        for (int guard = 0; guard < 12; guard++) {
+            while (e > s + 2u && __ldg(cur.kinds + s) == TK_LPAREN && __ldg(dm + s) == e - 1u) { s++; e--; }
+            if (e < s + 3u) break;
+            int64_t v = 0;
+            // `X + 2`, `X - 2`, `X + (2)`, `X - (2)`
+            uint32_t ce = e, cs = e - 1u;
+            if (__ldg(cur.kinds + cs) == TK_RPAREN && e >= s + 5u && __ldg(cur.kinds + e - 3u) == TK_LPAREN) cs = e - 2u;
+            const uint32_t opp = (cs == e - 1u) ? (e - 2u) : (e - 4u);
+            const uint8_t opk = __ldg(cur.kinds + opp);
+            const uint8_t prv = __ldg(cur.kinds + opp - 1u);
+            if (plain_int(cs, v) && (opk == TK_PLUS || opk == TK_MINUS) && opp > s &&
+                (prv == TK_IDENT || prv == TK_INT || prv == TK_RPAREN)) {
+                c += (opk == TK_PLUS) ? v : -v; e = opp; peeled = true; (void)ce;
+                continue;
+            }
+            // `2 + X`
+            if (plain_int(s, v) && __ldg(cur.kinds + s + 1u) == TK_PLUS) { c += v; s += 2u; peeled = true; continue; }
+            break;
+        }
+        while (e > s + 2u && __ldg(cur.kinds + s) == TK_LPAREN && __ldg(dm + s) == e - 1u) { s++; e--; }
+        if (e != s + 1u) return 0;
+        if (!peeled) {
+            int64_t v = 0;
+            if (!plain_int(s, v)) return 0;
+            out_rb = rb; out_c = v;
+            return 2;
+        }
+        if (__ldg(cur.kinds + s) != TK_IDENT) return 0;
+        if (c > 0x100000ll || c < -0x100000ll) return 0;
+        const int32_t li = find_local(__ldg(cur.vals + s), cur.src + __ldg(cur.offs + s), __ldg(cur.lens + s));
+        if (li < 0 || sc->locals[li].kind != 0 || (sc->locals[li].known_kind != 0 && sc->locals[li].known_kind != 5)) return 0;
+        const uint32_t tid = sc->locals[li].type_id;
+        const uint8_t tk = env->types[tid].kind;
+        if (!(tk == TY_I8 || tk == TY_U8 || tk == TY_I16 || tk == TY_U16 || tk == TY_I32 || tk == TY_U32 ||
+              tk == TY_I64 || tk == TY_U64)) return 0;
+        out_rb = rb; out_slot = sc->locals[li].rbp_off; out_tid = tid; out_c = c;
+        return 1;
+    }
+    // RAX = address of the indexed object (array or pointer value of type base_tid) on entry, the
+    // address of element [local + c] on exit. Clobbers RCX. The constant goes into the address where
+    // that cannot change the result of a valid program:
+    //   - 64-bit index arithmetic: address arithmetic is the same arithmetic;
+    //   - `int` arithmetic: the sum does not overflow (as in the `arr[i + 1]` fast path of gen_binop);
+    //   - `unsigned` arithmetic wraps, so `a[i + 1]` with i == UINT_MAX is element 0 and the constant
+    //     is added in 32 bits. A negative constant under an array of known length is different:
+    //     if `i - 13` wraps, the index is at least 2^32 - 13, far outside the array.
+    __device__ __noinline__ void c1_gen_index(uint32_t base_tid, uint32_t elem_tid, int32_t slot, uint32_t itid, int64_t c) {
+        const uint32_t esz = env->types[elem_tid].size;
+        const TypeRec& pt = env->types[ty_int_promote(*env, itid)];
+        const TypeRec& bt = env->types[base_tid];
+        a.mov_rr64(RCX, RAX);
+        emit_load(itid, RBP, slot);
+        int64_t addr_c = 0;
+        if (c != 0) {
+            if (pt.size == 8 || !pt.is_unsigned) addr_c = c;
+            else if (c < 0 && bt.kind == TY_ARRAY && bt.is_complete && bt.array_len > 0u && bt.array_len < 0x40000000u) addr_c = c;
+            else a.add_ri32(RAX, (int32_t)c);
+        }
+        if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
+        a.add_rr64(RAX, RCX);
+        if (addr_c != 0) {
+            const int64_t d = addr_c * (int64_t)(esz ? esz : 1u);
+            if (d >= -0x7FFFFFFFll && d <= 0x7FFFFFFFll) a.add_ri64(RAX, (int32_t)d);
+            else { a.mov_ri64(RCX, (uint64_t)d); a.add_rr64(RAX, RCX); }
+        }
+    }
+
     __device__ __noinline__ ExprVal gen_postfix_addr(ExprVal v, int depth) {
         while (cur.pos < cur.end) {
             uint8_t k = cur.kind();
@@ -2974,6 +3062,20 @@ struct FuncCompilerT {
                 uint32_t ptid = ty_decay(*env, v.type_id);
                 uint32_t elem_tid = (env->types[ptid].kind == TY_PTR) ? env->types[ptid].base : TID_I8;
                 uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
+                {   // core1: `base[constant]` and `base[local ± constants]`
+                    uint32_t c1_rb = 0, c1_tid = 0; int32_t c1_slot = 0; int64_t c1_c = 0;
+                    const uint8_t c1_bk = env->types[v.type_id].kind;
+                    if ((c1_bk == TY_PTR || c1_bk == TY_ARRAY) && env->types[elem_tid].size != 0u) {
+                        const int c1_k = c1_idx_split(c1_rb, c1_slot, c1_tid, c1_c);
+                        if (c1_k == 2) { if (c1_c != 0) a.add_ri64(RAX, (int32_t)(c1_c * (int64_t)env->types[elem_tid].size)); }
+                        else if (c1_k == 1) c1_gen_index(v.type_id, elem_tid, c1_slot, c1_tid, c1_c);
+                        if (c1_k != 0) {
+                            cur.pos = c1_rb + 1u;
+                            v = {elem_tid, true, 0, 0, new_as};
+                            continue;
+                        }
+                    }
+                }
                 a.push(RAX);
                 ExprVal iv = gen_expr(depth + 1);
                 cur.match(TK_RBRACK);
@@ -3827,6 +3929,37 @@ struct FuncCompilerT {
                 uint32_t ptid = ty_decay(*env, v.type_id);
                 uint32_t elem_tid = (env->types[ptid].kind == TY_PTR) ? env->types[ptid].base : TID_I8;
                 uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
+                {   // core1: `base[constant]` and `base[local ± constants]`
+                    uint32_t c1_rb = 0, c1_tid = 0; int32_t c1_slot = 0; int64_t c1_c = 0;
+                    const uint8_t c1_bk = env->types[v.type_id].kind;
+                    const bool c1_ld = (env->types[elem_tid].kind != TY_ARRAY && !ty_is_agg(env->types[elem_tid]));
+                    if ((c1_bk == TY_PTR || c1_bk == TY_ARRAY) && env->types[elem_tid].size != 0u) {
+                        const int c1_k = c1_idx_split(c1_rb, c1_slot, c1_tid, c1_c);
+                        if (c1_k == 2) {
+                            if (c1_c != 0) a.add_ri64(RAX, (int32_t)(c1_c * (int64_t)env->types[elem_tid].size));
+                        } else if (c1_ld && c1_bk == TY_ARRAY && env->types[v.type_id].is_complete && env->types[v.type_id].size != 0u) {
+                            // A variable index into a local array whose element is read or written right
+                            // here: the access stays inside this array, so the address taken for it is that
+                            // of the array alone, not of the variable the array is a member of.
+                            int32_t c1_d = 0; uint32_t c1_cov = 0;
+                            if (a.c1_frame_addr(save_code, c1_d, c1_cov) && c1_cov != 0u) {
+                                a.pos = save_code;
+                                a.lea(RAX, RBP, c1_d, env->types[v.type_id].size);
+                            }
+                        }
+                        if (c1_k == 1) c1_gen_index(v.type_id, elem_tid, c1_slot, c1_tid, c1_c);
+                        if (c1_k != 0) {
+                            cur.pos = c1_rb + 1u;
+                            int32_t c1_d = 0; uint32_t c1_cov = 0;
+                            if (c1_ld && c1_k == 2 && !new_as && a.c1_frame_addr(save_code, c1_d, c1_cov)) {
+                                a.pos = save_code;                      // a constant frame address: load in place
+                                emit_load(elem_tid, RBP, c1_d);
+                            } else if (c1_ld) emit_load(elem_tid, RAX, 0, new_as);
+                            v = {elem_tid, true, 0, 0, new_as};
+                            continue;
+                        }
+                    }
+                }
                 a.push(RAX);
                 ExprVal iv = gen_expr(depth + 1);
                 cur.match(TK_RBRACK);
@@ -3869,6 +4002,11 @@ struct FuncCompilerT {
                 if (off > 0) a.add_ri64(RAX, (int32_t)off);
                 if (!new_as) new_as = env->types[f.type_id].addr_space;
                 if (env->types[f.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[f.type_id])) {
+                    int32_t c1_d = 0; uint32_t c1_cov = 0;
+                    if (!new_as && a.c1_frame_addr(save_code, c1_d, c1_cov)) {   // core1: a field of a local, loaded in place
+                        a.pos = save_code;
+                        emit_load(f.type_id, RBP, c1_d);
+                    } else
                     emit_load(f.type_id, RAX, 0, new_as);
                     if (f.bit_width > 0) emit_bitfield_extract(f.type_id, f.bit_offset, f.bit_width);
                 }
@@ -3887,6 +4025,22 @@ struct FuncCompilerT {
                                     !ty_is_agg(vt_inc) && vt_inc.kind != TY_ARRAY &&
                                     vt_inc.kind != TY_VA_LIST && vt_inc.kind != TY_FUNC &&
                                     a.try_pop_rax_load(save_code));
+                {   // core1: `x.f++` / `a[2]--` at a constant frame address, in place (as for a plain local above)
+                    int32_t c1_d = 0;
+                    if (!popped_addr && v.is_lval && v.bit_width == 0 && v.addr_space == 0 && a.num_relocs == save_rel &&
+                        ((vt_inc.kind >= TY_BOOL && vt_inc.kind <= TY_U64) || vt_inc.kind == TY_PTR || vt_inc.kind == TY_ENUM) &&
+                        a.c1_frame_load(save_code, c1_d)) {
+                        cur.pos++;
+                        a.mov_rr64(R11, RAX);
+                        int64_t c1_step = (vt_inc.kind == TY_PTR) ? (int64_t)(env->types[vt_inc.base].size ? env->types[vt_inc.base].size : 1) : 1;
+                        if (!is_inc) c1_step = -c1_step;
+                        a.add_ri64(RAX, (int32_t)c1_step);
+                        emit_store(v.type_id, RBP, c1_d);
+                        a.mov_rr64(RAX, R11);
+                        v = {v.type_id, false, 0, 0};
+                        break;
+                    }
+                }
                 if (!popped_addr) {
                     // Fallback: re-evaluate lvalue address cleanly by rewinding to save_pos!
                     cur.pos = save_pos;
@@ -4132,7 +4286,24 @@ struct FuncCompilerT {
                 }
             }
             cur.pos++;
+            const uint32_t c1_ir_s = a.pos, c1_rel_s = a.num_relocs;
             ExprVal lv = gen_addr(depth + 1);
+            {   // core1: `++x.f` / `--a[2]` at a constant frame address, in place
+                int32_t c1_d = 0; uint32_t c1_cov = 0;
+                const TypeRec& c1_t = env->types[lv.type_id];
+                if (lv.is_lval && lv.bit_width == 0 && lv.addr_space == 0 && a.num_relocs == c1_rel_s &&
+                    ((c1_t.kind >= TY_BOOL && c1_t.kind <= TY_U64) || c1_t.kind == TY_PTR || c1_t.kind == TY_ENUM) &&
+                    a.c1_frame_addr(c1_ir_s, c1_d, c1_cov)) {
+                    a.pos = c1_ir_s;
+                    emit_load(lv.type_id, RBP, c1_d);
+                    int64_t c1_step = (c1_t.kind == TY_PTR) ? (int64_t)(env->types[c1_t.base].size ? env->types[c1_t.base].size : 1) : 1;
+                    if (!is_inc) c1_step = -c1_step;
+                    a.add_ri64(RAX, (int32_t)c1_step);
+                    emit_cast(TID_I64, lv.type_id);
+                    emit_store(lv.type_id, RBP, c1_d);
+                    return {lv.type_id, false, 0, 0};
+                }
+            }
             a.push(RAX);
             if (ty_is_float(env->types[lv.type_id])) {
                 emit_load(lv.type_id, RAX, 0);
@@ -5677,7 +5848,14 @@ struct FuncCompilerT {
                 zero_rw = true;
             }
         }
-        if (!zero_rw) {
+        // core1: the left side was read with one plain frame load (gen_postfix: a field or constant-index
+        // element of a local aggregate). Its address is that constant; nothing needs to be parsed again.
+        int32_t c1_d = 0;
+        const bool c1_direct = !zero_rw && lhs.is_lval && lhs.bit_width == 0 && lhs.addr_space == 0 && !a.overflow &&
+                               ((lht.kind >= TY_BOOL && lht.kind <= TY_U64) || lht.kind == TY_PTR || lht.kind == TY_ENUM ||
+                                lht.kind == TY_F32 || lht.kind == TY_F64) &&
+                               a.num_relocs == save_rel && a.c1_frame_load(save_code, c1_d);
+        if (!zero_rw && !c1_direct) {
             // Fallback (bitfields, Arch C, or parenthesized local): rewind and compute lvalue address cleanly!
             uint64_t pt_rw0 = prof ? clock64() : 0ULL;
             cur.pos = save_pos;
@@ -5685,6 +5863,50 @@ struct FuncCompilerT {
             a.num_relocs = save_rel;
             lv = gen_addr(depth + 1);
             if (prof) { prof->clk_assign_rw += (clock64() - pt_rw0); prof->cnt_assign_rw++; }
+        }
+        // core1: an lvalue at a constant frame address (a field or constant-index element of a local
+        // aggregate) is read and written in place: no address in a register, no push / pop around the
+        // right-hand side. The frame-slot stage then sees a plain slot instead of an escaped address.
+        {
+            uint32_t c1_cov = 0;
+            const uint8_t c1_tk = env->types[lv.type_id].kind;
+            if (lv.is_lval && lv.bit_width == 0 && lv.addr_space == 0 && a.num_relocs == save_rel &&
+                ((c1_tk >= TY_BOOL && c1_tk <= TY_U64) || c1_tk == TY_PTR || c1_tk == TY_ENUM || c1_tk == TY_F32 || c1_tk == TY_F64) &&
+                (c1_direct || a.c1_frame_addr(save_code, c1_d, c1_cov))) {
+                a.pos = save_code;
+                cur.pos++;
+                if (op == TK_ASSIGN) {
+                    ExprVal rhs = gen_assign(depth + 1);
+                    emit_cast(ty_decay(*env, rhs.type_id), lv.type_id);
+                    emit_store(lv.type_id, RBP, c1_d);
+                    return {lv.type_id, false, 0, 0};
+                }
+                emit_load(lv.type_id, RBP, c1_d);
+                const bool c1_lf = ty_is_float(env->types[lv.type_id]);
+                if (c1_lf) { a.sub_ri64(RSP, 8); a.movsd_mx(RSP, 0, XMM0); }
+                else a.push(RAX);
+                ExprVal rhs = gen_assign(depth + 1);
+                const uint32_t c1_rtid = ty_decay(*env, rhs.type_id);
+                if (c1_lf) { a.movsd_xm(XMM1, RSP, 0); a.add_ri64(RSP, 8); }
+                else a.pop(RCX);
+                uint8_t c1_bop = TK_PLUS;
+                switch (op) {
+                    case TK_MUL_ASSIGN: c1_bop = TK_STAR; break;
+                    case TK_DIV_ASSIGN: c1_bop = TK_SLASH; break;
+                    case TK_MOD_ASSIGN: c1_bop = TK_PERCENT; break;
+                    case TK_ADD_ASSIGN: c1_bop = TK_PLUS; break;
+                    case TK_SUB_ASSIGN: c1_bop = TK_MINUS; break;
+                    case TK_SHL_ASSIGN: c1_bop = TK_SHL; break;
+                    case TK_SHR_ASSIGN: c1_bop = TK_SHR; break;
+                    case TK_AND_ASSIGN: c1_bop = TK_AMP; break;
+                    case TK_XOR_ASSIGN: c1_bop = TK_CARET; break;
+                    case TK_OR_ASSIGN:  c1_bop = TK_PIPE; break;
+                }
+                const uint32_t c1_res = emit_binary_op(c1_bop, lv.type_id, c1_rtid);
+                emit_cast(c1_res, lv.type_id);
+                emit_store(lv.type_id, RBP, c1_d);
+                return {lv.type_id, false, 0, 0};
+            }
         }
         cur.pos++; // consume assignment operator
         a.push(RAX); // save lvalue address on stack

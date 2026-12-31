@@ -203,6 +203,37 @@ struct X64IrRec {
         return false;
     }
 
+    // core1: is everything recorded since start_pos one `lea rax,[rbp+d]` followed only by
+    // `add rax,imm`s, that is, RAX = a constant frame address and no other effect? Gives the
+    // address and the lea's aux (the frame object it points into, see o2_lea_cover).
+    __device__ __forceinline__ bool c1_frame_addr(uint32_t start_pos, int32_t& disp, uint32_t& cover) const {
+        if (overflow || next_seg || pos <= start_pos || pos > cap || pos - start_pos > 8u) return false;
+        const IrOp& l = ops[start_pos];
+        if (l.op != IR_LEA || l.r1 != RAX || l.r2 != RBP || (l.flags & 0x30u)) return false;
+        int64_t d = (int64_t)(int32_t)(int64_t)l.imm;
+        for (uint32_t i = start_pos + 1u; i < pos; i++) {
+            const IrOp& o = ops[i];
+            if (o.op != IR_ADD_RI64 || o.r1 != RAX || (o.flags & 0x30u)) return false;
+            d += (int64_t)o.imm;
+        }
+        if (d < -0x40000000ll || d > 0x40000000ll) return false;
+        disp = (int32_t)d; cover = l.aux;
+        return true;
+    }
+
+    // core1: is the only thing recorded since start_pos one plain load of a frame location into RAX /
+    // XMM0 (what the code generator emits for a field or constant-index element of a local aggregate)?
+    __device__ __forceinline__ bool c1_frame_load(uint32_t start_pos, int32_t& disp) const {
+        if (overflow || next_seg || pos != start_pos + 1u || pos > cap) return false;
+        const IrOp& o = ops[start_pos];
+        if (o.r2 != RBP || (o.flags & 0x30u) || o.aux != 0u) return false;
+        const bool gpr = (o.op == IR_MOV_RM64 || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM || o.op == IR_MOVSX_RM8 ||
+                          o.op == IR_MOVZX_RM8 || o.op == IR_MOVSX_RM16 || o.op == IR_MOVZX_RM16) && o.r1 == RAX;
+        const bool fp = (o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) && o.r1 == XMM0;
+        if (!gpr && !fp) return false;
+        disp = (int32_t)(int64_t)o.imm;
+        return true;
+    }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
