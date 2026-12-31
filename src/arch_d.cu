@@ -941,8 +941,8 @@ __global__ void k_clear_sym_hash_ro(TuEnv* __restrict__ d_envs, uint32_t num_tus
 // A place outside all braces and parentheses declares names up to the end of its declaration:
 // they become volatile variables and members, and type names if the declaration is a typedef. In a
 // parameter list outside all braces it marks the block of the function body that follows, if one
-// does. Inside braces (a struct body; or a function body, where the mark already says everything)
-// the names up to the `;` become volatile members.
+// does. Inside the braces of a struct body the names up to the `;` become volatile members; inside those
+// of a function body the mark already says everything.
 // The host runs mode 1 twice (typedefs of typedefs).
 // ============================================================
 __device__ __forceinline__ void fxv_set(uint32_t* b, uint64_t h, uint32_t kind) {
@@ -988,6 +988,31 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
     // where is it? (no depth array: assume both a struct body and file scope)
     const bool in_braces = (ts.d_depth == nullptr) || ts.d_depth[p] > 0;
     bool in_parens = false, is_typedef = false;
+    // Inside braces: a local of a function body is no member of anything, and the mark covers every
+    // use of it. Only claimed where the `{` around the place is certainly that of a statement.
+    bool in_block = false;
+    if (in_braces && ts.d_depth != nullptr && k0 == TK_VOLATILE) {
+        int bd = 0; uint32_t b = p; bool found = false;
+        while (b-- > 0u && p - b < 4096u) {
+            const uint8_t k = ts.d_kind[b];
+            if (k == TK_EOF) break;
+            if (k == TK_RBRACE) bd++;
+            else if (k == TK_LBRACE && bd-- == 0) { found = true; break; }
+        }
+        if (found && b > 0u) {
+            const uint8_t k = ts.d_kind[b - 1u];
+            if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_ELSE || k == TK_DO) in_block = true;
+            else if (k == TK_RPAREN) {   // (`struct __attribute__((..)) {` ends in one as well)
+                int pd = 0;
+                for (uint32_t q = b; q-- > 0u && b - q < 4096u;) {
+                    const uint8_t kq = ts.d_kind[q];
+                    if (kq == TK_EOF) break;
+                    if (kq == TK_RPAREN) pd++;
+                    else if (kq == TK_LPAREN && --pd == 0) { in_block = q > 0u && ts.d_kind[q - 1u] != TK_ATTRIBUTE; break; }
+                }
+            }
+        }
+    }
     if (!in_braces || ts.d_depth == nullptr) {
         int pd = 0;
         for (uint32_t q = p; q-- > 0u && p - q < 4096u;) {
@@ -1050,7 +1075,7 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
         else if (k == TK_RPAREN || k == TK_RBRACK) depth--;
         else if (k == TK_RBRACE) { if (depth <= 0) break; depth--; }
         else if (k == TK_IDENT) {
-            if (in_braces) fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
+            if (in_braces && !in_block) fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
             if ((!in_braces || ts.d_depth == nullptr || may_alias) && !in_parens) {
                 fxv_set(d_fxv, ts.d_val[q], FXV_VAR);
                 fxv_set(d_fxv, ts.d_val[q], FXV_MEMBER);
