@@ -1,0 +1,33 @@
+function: ZSTD_decompressSequences_body
+verdict: rewrite
+kinds: shorten-chain
+also: BIT_reloadDStream, ZSTD_execSequence
+note: The marked decode/execSequence path inlines reloads and sequence execution, removing calls and their seqState/litPtr stack traffic.
+patch:
+@@ BIT_reloadDStream
+<<<<
+static __inline __attribute__((unused)) BIT_DStream_status BIT_reloadDStream(BIT_DStream_t* bitD)
+====
+static __inline __attribute__((unused, always_inline)) BIT_DStream_status BIT_reloadDStream(BIT_DStream_t* bitD)
+>>>>>
+<<<<
+    if (bitD->ptr >= bitD->limitPtr) {
+        return BIT_reloadDStream_internal(bitD);
+    }
+====
+    if (bitD->ptr >= bitD->limitPtr) {
+        bitD->ptr -= bitD->bitsConsumed >> 3;
+        bitD->bitsConsumed &= 7;
+        bitD->bitContainer = MEM_readLEST(bitD->ptr);
+        return BIT_DStream_unfinished;
+    }
+>>>>>
+@@ ZSTD_execSequence
+<<<<
+__attribute__((no_sanitize("signed-integer-overflow")))
+size_t ZSTD_execSequence(BYTE* op,
+====
+__attribute__((no_sanitize("signed-integer-overflow")))
+__attribute__((always_inline))
+size_t ZSTD_execSequence(BYTE* op,
+>>>>>

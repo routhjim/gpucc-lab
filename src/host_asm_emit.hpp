@@ -251,6 +251,18 @@ static inline void emit_ir_func_body(
                 break;
             }
             case IR_UD2: out.append("\tud2\n", 5); break;
+            case IR_P32_DEC: case IR_P32_ENC: {   // the bytes, with a label for the distance to the stub
+                struct { uint8_t b[24]; uint32_t n; void emit8(uint8_t x) { b[n++] = x; } } w{{}, 0};
+                ir_emit_p32(w, o);
+                const uint32_t j = ir_p32_jcc_at(o);
+                for (uint32_t k = 0; k < w.n; k++) {
+                    if (k == j) { out.append("\t.long .Lp32s_"); app_u64(out, sym_id); out.push_back('_'); app_u64(out, i); out.append("-.-4\n"); k += 3; continue; }
+                    out.append("\t.byte "); app_hex2(out, w.b[k]); out.push_back('\n');
+                }
+                out.append(".Lp32b_"); app_u64(out, sym_id); out.push_back('_'); app_u64(out, i); out.append(":\n");
+                break;
+            }
+            case IR_UD2_P32: out.append("\tud2\n\t.ascii \"P32\"\n\t.byte " + std::to_string((unsigned)o.r1) + "\n"); break;
             case IR_RET: out.append("\tret\n", 5); break;
             case IR_RAW_BYTES:
                 if (o.r1 > 0) {
@@ -999,6 +1011,7 @@ static inline bool assemble_mini_funcs_inproc(
         const IrOp* ops = pack.ops.data() + fd.op_off;
         uint32_t n = fd.op_len;
         ir_pos.resize(n);
+        std::vector<std::pair<uint32_t, uint32_t>> p32_at;
         MiniFuncAsmCtx fctx;
 
         for (uint32_t i = 0; i < n; i++) {
@@ -1045,6 +1058,8 @@ static inline bool assemble_mini_funcs_inproc(
                     for (uint8_t k = 0; k < o.r1; k++) enc.emit8((uint8_t)(o.imm >> (k * 8)));
                     break;
                 case IR_UD2: enc.ud2(); break;
+                case IR_UD2_P32: ir_emit_ud2_p32(enc, o.r1); break;
+                case IR_P32_DEC: case IR_P32_ENC: ir_emit_p32(enc, o); p32_at.push_back({i, enc.pos()}); break;
                 case IR_RET: enc.ret(); break;
                 case IR_LEAVE:
                     if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage)
@@ -1244,6 +1259,13 @@ static inline bool assemble_mini_funcs_inproc(
                 }
                 default: break;
             }
+        }
+        for (const auto& [i, end] : p32_at) {      // small pointers: the stubs
+            P32Stub t; ir_p32_stub(ops[i], t);
+            const uint32_t at = enc.pos(), jcc = ir_pos[i] + ir_p32_jcc_at(ops[i]);
+            enc.patch32(jcc, at - (jcc + 4u));
+            for (uint32_t b = 0; b < t.nb; b++) { const uint32_t q = end - (at + t.back[b] + 4u); for (uint32_t k = 0; k < 4u; k++) t.b[t.back[b] + k] = (uint8_t)(q >> (8u * k)); }
+            for (uint32_t k = 0; k < t.n; k++) enc.emit8(t.b[k]);
         }
         uint32_t fn_end = enc.pos();
         // Pass 2: Patch all JMP / JCC displacements & inline-asm C-label fixups

@@ -114,6 +114,14 @@ struct CliOpts {
     bool vectorize = getenv("GPUCC_VECTORIZE") ? getenv("GPUCC_VECTORIZE")[0] == '1' : VECTORIZE_DEFAULT;
     bool fcommon = false;   // -fcommon: tentative definitions are common symbols (the default is -fno-common, as in gcc 10+)
     bool vectorize_report = false;                                                               // -fvectorize-report
+    bool ptr32_check = true;       // -fno-ptr32-check: no range test when a 32-bit pointer is stored (docs/ptr32.md)
+    // Small pointers chosen by the compiler when the inputs are the whole program (docs/ptr32.md): only with
+    // -fptr32 / GPUCC_PTR32=1. Off by default since 2026-12-31: random programs that look at a structure's layout found wrong choices.
+    // 1 = asked for, 0 = off, -1 = not said.
+    int  ptr32_auto = getenv("GPUCC_PTR32") ? (getenv("GPUCC_PTR32")[0] == '1' ? 1 : 0) : -1;
+    bool ptr32_report = false;
+    bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
+    GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
@@ -213,6 +221,41 @@ static std::string offload_lib_dir() {
     return std::filesystem::path(exe).parent_path().string();
 }
 
+// Which run-time library for 32-bit pointers do these objects and archives need (none: lib stays empty)?
+// include/gpucc_ptr32.h makes every file that includes it name the form it was compiled for.
+static bool ptr32_library(const std::vector<std::string>& files, std::string& lib) {
+    static const char* const NAME[4] = {"gpucc_ptr32_and_fno_ptr32_files_mixed", "gpucc_ptr32_lib_34g", "gpucc_ptr32_lib_10g", "gpucc_ptr32_lib_4g"};
+    std::string who[4];
+    for (const auto& f : files) {
+        const size_t dot = f.rfind('.');
+        if (dot == std::string::npos || (f.compare(dot, std::string::npos, ".o") != 0 && f.compare(dot, std::string::npos, ".a") != 0)) continue;
+        FILE* fp = fopen(f.c_str(), "rb");
+        if (!fp) continue;
+        std::string d; char buf[65536]; size_t n;
+        while ((n = fread(buf, 1, sizeof buf, fp)) > 0) d.append(buf, n);
+        fclose(fp);
+        for (int k = 0; k < 4; k++)
+            if (who[k].empty() && memmem(d.data(), d.size(), NAME[k], strlen(NAME[k]) + 1)) who[k] = f;
+    }
+    int form = 0;
+    for (int k = 1; k < 4; k++) if (!who[k].empty()) {
+        const int other = form ? form : who[0].empty() ? 0 : -1;
+        if (other) {
+            fprintf(stderr, "gpucc: error: %s and %s were compiled for different forms of 32-bit pointers (-fptr32=..., -fno-ptr32 or another compiler): "
+                            "their structures do not match\n", who[other > 0 ? other : 0].c_str(), who[k].c_str());
+            return false;
+        }
+        form = k;
+    }
+    if (!form) return true;
+    lib = offload_lib_dir() + "/lib" + std::string(NAME[form]).replace(12, 4, "") + ".a";     // libgpucc_ptr32_34g.a
+    if (access(lib.c_str(), R_OK) != 0) {
+        fprintf(stderr, "gpucc: error: %s is missing (32-bit pointers need it): run runtime/build.sh\n", lib.c_str());
+        return false;
+    }
+    return true;
+}
+
 static void print_usage(FILE* fp) {
     fprintf(fp,
         "Usage: gpucc [options] file1.c [file2.c ...] [@filelist.txt]\n"
@@ -227,6 +270,9 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
+        "  -fptr32                Store pointers in 4 bytes where that pays (docs/ptr32.md), when all files of the program\n"
+        "                         are in one invocation. Experimental: off by default, wrong choices are still being found;\n"
+        "                         -fptr32-report says what was taken and why not\n"
         "  -fno-gpu-offload       Do not let matrix multiplies and time-stepped loop nests use the GPU (docs/gpu-offload.md;\n"
         "                         on by default except at -O0 and in kernel mode; -fgpu-offload-report lists the nests)\n"
         "  -fidle-cores           Calls that write no memory may run at the same time on idle cores\n"
@@ -349,6 +395,14 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
+        else if (a == "-fptr32") { opt.ptr32_auto = 1; opt.ptr32_form = P32_34G; }
+        else if (a == "-fptr32-report") { opt.ptr32_report = true; if (opt.ptr32_auto < 0) opt.ptr32_auto = 1; }
+        else if (a == "-fptr32=34g") { opt.ptr32_form = P32_34G; }
+        else if (a == "-fptr32=10g") { opt.ptr32_form = P32_10G; }
+        else if (a == "-fptr32=4g") { opt.ptr32_form = P32_4G; }
+        else if (a == "-fno-ptr32") { opt.ptr32_form = P32_OFF; opt.ptr32_auto = 0; }
+        else if (a == "-fno-ptr32-check") { opt.ptr32_check = false; }
+        else if (a == "-fptr32-check") { opt.ptr32_check = true; }
         else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
         else if (a == "-ffreestanding" || a == "-nostdlib" || a == "-nodefaultlibs") { opt.freestanding = true; }
         else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
@@ -394,6 +448,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             opt.inputs.push_back(a);
         }
     }
+    if (opt.ptr32_form != P32_34G)      // include/gpucc_ptr32.h asks for these
+        opt.defines.push_back(opt.ptr32_form == P32_OFF ? "__GPUCC_NO_PTR32__=1" : opt.ptr32_form == P32_4G ? "__GPUCC_PTR32_4G__=1" : "__GPUCC_PTR32_10G__=1");
     return !opt.inputs.empty();
 }
 
@@ -699,6 +755,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             be_preload.t = std::thread([]() { { GpuccRtStart rt_start; cudaFree(0); } gpu_backend_arch_d_preload(); });
     }
 
+    gpu_frontend_set_unsigned_char((opt.compile_flags & CF_UNSIGNED_CHAR) != 0u);
     auto wall_t0 = std::chrono::high_resolution_clock::now();
     CompileProfile tot{};
     tot.total_tus = (uint32_t)opt.inputs.size();
@@ -711,7 +768,11 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
     bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
-                       !opt.idle_cores);   // the proof of -fidle-cores has to see every declaration
+                       !opt.idle_cores && !opt.ptr32_whole &&   // the proofs of -fidle-cores and -fptr32 have to see every declaration
+                       // ... and so do the loop rewriters: with the headers in a shared prefix they do not know the types a
+                       // loop uses and leave it alone (mbedTLS, 96 files: 248 instead of 516 vector instructions). Sharing
+                       // saved no time on zlib, Lua, zstd or mbedTLS; kernel builds, which have no vectoriser, keep it.
+                       (!cf_vectorize(opt.compile_flags) || (!opt.vectorize && !offload_on(opt))));
     uint32_t max_pchs = 0u;
     if (enable_pch) {
         bool high_vram = daemon ? (gpu_dev_info().vram_bytes >= (20ULL << 30)) : true;
@@ -1100,6 +1161,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         gpucc_fx_strict(opt.strict_aliasing);
+        gpucc_p32_nocheck_ref() = !opt.ptr32_check;
+        gpucc_p32_form_ref() = opt.ptr32_form;
         {
             std::vector<gpucc_gk::Entry> gk;
             for (const auto& f : opt.gpu_kernel_files)
@@ -1116,7 +1179,14 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
                                           (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256)) : 0);
+        {   // small pointers: only with every file of the program in this wave
+            Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
+            rq.on = opt.ptr32_whole && num_waves == 1; rq.report = opt.ptr32_report;
+            if (rq.on) for (uint32_t i = 0; i < w_count; i++) rq.names.push_back(opt.inputs[wave_order[w_start + i]]);
+            else if (opt.ptr32_report && w_start == 0) fprintf(stderr, "gpucc: ptr32: nothing taken: the inputs are not the whole program (one invocation that links, no object files or archives, no option it does not go with)\n");
+        }
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
+        if (gpu_frontend_ptr32().taken) gpucc_p32_form_ref() = gpu_frontend_ptr32().unit4 ? P32_10G : P32_34G;
         gpucc_rt_first_pass_done();
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
         // arrays) for this wave, to compare runs when hunting nondeterminism.
@@ -1177,6 +1247,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         auto tw_s3 = std::chrono::high_resolution_clock::now();
         // Compile errors from the back end: report them by input file; the objects of those TUs are
         // removed once they have been written, and the exit status is non-zero.
+        for (const auto& w : obj_out.warnings)
+            fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
         for (const auto& er : obj_out.errors) {
             compile_err = true;
             if (er.first < w_count) {
@@ -1676,6 +1748,16 @@ static int run_daemon_server(const std::string& sock_path) {
     _exit(0);
 }
 
+// Can small pointers be chosen for this command? Every byte of the program must be in the inputs.
+static bool ptr32_whole_program(const CliOpts& opt) {
+    if (opt.ptr32_auto <= 0 || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
+    if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload == 1 || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
+    if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
+    for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
+    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return false;
+    return true;
+}
+
 static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     bool auto_link = !opt.compile_only && opt.out_dir.empty() && opt.emit_archive.empty() &&
                      !has_suffix(opt.out_file, ".o");
@@ -1695,7 +1777,14 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     // Prevent run_compile from calling _exit(0) before we invoke the linker
     bool had_clean_exit = (getenv("GPUCC_CLEAN_EXIT") != nullptr);
     if (!daemon && !had_clean_exit) setenv("GPUCC_CLEAN_EXIT", "1", 1);
+    comp_opt.ptr32_whole = ptr32_whole_program(opt);
     int rc = run_compile(comp_opt, daemon);
+    if (rc != 0 && gpu_frontend_ptr32().taken) {
+        // The selection hands the compiler text it can refuse (a use of a member the selection misjudged): then without it.
+        fprintf(stderr, "gpucc: ptr32: compiling again without small pointers\n");
+        comp_opt.ptr32_whole = false;
+        rc = run_compile(comp_opt, daemon);
+    }
     if (!daemon && !had_clean_exit) unsetenv("GPUCC_CLEAN_EXIT");
 
     if (rc == 0) {
@@ -1721,6 +1810,17 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
             args.push_back(idle_lib_dir() + "/libgpucc_idle.a");
             args.push_back("-lpthread");
         }
+        {   // 32-bit pointers: the library (it replaces malloc) only for a program with an object that asks for it
+            std::vector<std::string> in = objs; in.insert(in.end(), opt.link_inputs.begin(), opt.link_inputs.end());
+            std::string lib;
+            if (!ptr32_library(in, lib)) return 1;
+            if (comp_opt.ptr32_whole && gpu_frontend_ptr32().taken) {
+                lib = offload_lib_dir() + (gpu_frontend_ptr32().unit4 ? "/libgpucc_ptr32_10g.a" : "/libgpucc_ptr32_34g.a");
+                args.push_back("-Wl,-u,malloc");                 // (the archive comes last; the program may never name malloc itself)
+                args.push_back("-no-pie");                       // static objects and functions then lie where a small pointer is the address
+            }
+            if (!lib.empty()) args.push_back(lib);
+        }
         {   // The run-time library goes in only when some object can use it. It is linked statically: the
             // program needs no file of gpucc's to start. Shared objects and static programs do without
             // (a static program cannot load the GPU libraries); their nests run their own loops, or use
@@ -1734,6 +1834,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
             const std::string lib = offload_lib_dir() + "/libgpucc_offload.o";
             if (want && ::access(lib.c_str(), R_OK) == 0) {
                 args.push_back(lib);
+                if (!opt.gpu_kernel_files.empty()) args.push_back(offload_lib_dir() + "/libgpucc_offload_kernel.o");   // their route is a file of its own
                 args.push_back("-ldl");
                 args.push_back("-lpthread");
             } else if (want && opt.gpu_offload == 1) {

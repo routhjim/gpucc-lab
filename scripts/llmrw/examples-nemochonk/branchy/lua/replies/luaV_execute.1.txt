@@ -1,0 +1,28 @@
+function: luaV_execute
+verdict: rewrite
+kinds: shorten-chain
+note: Load `savedpc` and `ci->func.p` before the closure/constant chain and reuse `func` for `base`, so the next fetch does not wait for `cl->p->k`; reload `func` after `luaG_tracecall`.
+patch:
+@@ luaV_execute
+<<<<
+ returning:  /* trap already set */
+  cl = ci_func(ci);
+  k = cl->p->k;
+  pc = ci->u.l.savedpc;
+  if (l_unlikely(trap))
+    trap = luaG_tracecall(L);
+  base = ci->func.p + 1;
+====
+ returning:  /* trap already set */
+  {
+    StkId func = ci->func.p;
+    base = func + 1;
+    pc = ci->u.l.savedpc;
+    cl = clLvalue(s2v(func));
+    k = cl->p->k;
+    if (l_unlikely(trap)) {
+      trap = luaG_tracecall(L);
+      base = ci->func.p + 1;
+    }
+  }
+>>>>

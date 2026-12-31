@@ -103,6 +103,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_FRAME_KILL: break;   // a marker for the frame-slot stage: no code, no register effect
         case IR_PROF_INC: d.def = O2_FLAGS; break;   // -fprofile counter: a store to its own static word, never removable
         case IR_UD2: d.prop = O2P_STOP | O2P_STACK; break;
+        case IR_UD2_P32: d.use = g1; d.prop = O2P_STOP | O2P_STACK; break;
         case IR_RET:
             // opt2 records the registers that carry the return value in `aux` (bit 16 = recorded)
             // when the function's return type is known to be void, an integer / pointer, or float / double.
@@ -151,6 +152,8 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
             d.def = O2_FLAGS; d.use = g1; d.prop = O2P_PURE; break;
         case IR_IMUL_RRI64: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         case IR_CQO: case IR_CDQ: d.def = O2_G(RDX); d.use = O2_G(RAX); d.prop = O2P_PURE; break;
+        case IR_P32_DEC: d.def = g1 | O2_FLAGS; d.use = g1; d.prop = O2P_PURE; break;
+        case IR_P32_ENC: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         case IR_IDIV64: case IR_DIV64: case IR_IDIV32: case IR_DIV32:
             d.def = O2_G(RAX) | O2_G(RDX) | O2_FLAGS; d.use = O2_G(RAX) | O2_G(RDX) | g1; break;
         case IR_MUL64:
@@ -1749,6 +1752,7 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                     zw = 1; break;
                 case IR_ADD_RI64: case IR_SUB_RI64: case IR_AND_RI64: case IR_OR_RI64: case IR_XOR_RI64:
                 case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_XOR_RR64: case IR_NEG64:
+                case IR_P32_DEC:
                     zw = 2; break;
                 default: break;
             }
@@ -1894,7 +1898,7 @@ __host__ __device__ inline int o2_chain_op(const IrOp& o, uint8_t T, uint8_t P) 
             return 3;
         case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_XOR_RR32: case IR_IMUL_RR32:
             return (o.r2 != T && o.r2 != P && o.r2 != RSP) ? 2 : 0;
-        case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64:
+        case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_P32_DEC:
             return 1;
         case IR_ADD_RI32: case IR_OR_RI32: case IR_AND_RI32: case IR_SUB_RI32: case IR_XOR_RI32:
         case IR_NEG32: case IR_NOT32:
@@ -2782,7 +2786,7 @@ __host__ __device__ inline uint32_t o2s_classify(const IrOp& o, uint32_t i, cons
     }
     // any other op that reads or writes RBP as a plain register
     switch (o.op) {
-        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2:
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_UD2: case IR_UD2_P32:
         case IR_JMP: case IR_JCC: case IR_CLABEL:
             return O2S_NONE;
         case IR_CALL_R64:
@@ -4386,11 +4390,11 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_NEG64: case IR_NOT64: case IR_NEG32: case IR_NOT32:
         case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
         case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_ROL32_I: case IR_ROL64_I:
-        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64:
+        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64: case IR_UD2_P32: case IR_P32_DEC:
             return 1u;
         case IR_SETCC: return 4u;
         case IR_MOV_RR64: case IR_MOV_RR32:
-        case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16: case IR_MOVSXD_RR:
+        case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16: case IR_MOVSXD_RR: case IR_P32_ENC:
         case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM:
         case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
         case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
@@ -4467,7 +4471,7 @@ __host__ __device__ inline uint32_t o2l_frame_fx(const IrOp& o, const O2Du& du, 
         return o2l_cells((int64_t)cd, (int64_t)cs);
     }
     switch (o.op) {
-        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_CALL_R64: case IR_UD2:
+        case IR_RET: case IR_LEAVE: case IR_PROLOGUE_SUB_RSP: case IR_CALL_SYM: case IR_CALL_R64: case IR_UD2: case IR_UD2_P32:
         case IR_JMP: case IR_JCC: case IR_CLABEL: case IR_FRAME_KILL: case IR_NOP:
             return 0u;
         default: break;

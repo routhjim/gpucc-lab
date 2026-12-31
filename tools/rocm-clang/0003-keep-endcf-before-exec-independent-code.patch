@@ -1,0 +1,72 @@
+A second defect with the same effect: control-flow lowering drops the EXEC restore of an inner join when only
+instructions that ignore EXEC (fences, wave barriers) stand between it and the outer restore. Their block
+then runs with the inner region's lanes only, and what the register allocator puts there misses the others.
+Reported by others as LLVM issue 238129, open on 2026-12-31. This change was written for gpucc, not taken
+from anywhere: the restore goes only if nothing is left between the two. Against ROCm/llvm-project
+8e85e3138dd485c4221cc12aff9eb60ab48ed3b5.
+A change to a file of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+See https://llvm.org/LICENSE.txt for license information.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+diff --git a/llvm/lib/Target/AMDGPU/SILowerControlFlow.cpp b/llvm/lib/Target/AMDGPU/SILowerControlFlow.cpp
+index 8586d6c18..bd31fcc6d 100644
+--- a/llvm/lib/Target/AMDGPU/SILowerControlFlow.cpp
++++ b/llvm/lib/Target/AMDGPU/SILowerControlFlow.cpp
+@@ -128,6 +128,11 @@ private:
+     return I;
+   }
+ 
++  /// \returns true if no instruction and no block would be left between the
++  /// place of the EXEC restore \p MI and the EXEC restore \p Next.
++  bool nothingLeftBetween(const MachineInstr &MI,
++                          const MachineInstr &Next) const;
++
+   // Remove redundant SI_END_CF instructions.
+   void optimizeEndCf();
+ 
+@@ -618,6 +623,31 @@ void SILowerControlFlow::combineMasks(MachineInstr &MI) {
+     MRI->getUniqueVRegDef(Reg)->eraseFromParent();
+ }
+ 
++bool SILowerControlFlow::nothingLeftBetween(const MachineInstr &MI,
++                                            const MachineInstr &Next) const {
++  // A restore that is a terminator leaves the top of its block to others.
++  if (Next.getOpcode() != LMC.OrOpc)
++    return false;
++  auto IsNothing = [](const MachineInstr &I) {
++    return I.isDebugInstr() || I.isUnconditionalBranch();
++  };
++  const MachineBasicBlock &MBB = *MI.getParent();
++  const MachineBasicBlock &NextBB = *Next.getParent();
++  MachineBasicBlock::const_iterator Before = NextBB.begin();
++  if (&MBB == &NextBB) {
++    Before = std::next(MachineBasicBlock::const_iterator(MI));
++  } else {
++    // removeMBBifRedundant() must be able to delete MBB.
++    if (MBB.succ_size() != 1 || *MBB.succ_begin() != &NextBB)
++      return false;
++    for (const MachineInstr &I : MBB)
++      if (&I != &MI && !IsNothing(I))
++        return false;
++  }
++  return std::all_of(Before, MachineBasicBlock::const_iterator(Next),
++                     IsNothing);
++}
++
+ void SILowerControlFlow::optimizeEndCf() {
+   // If the only instruction immediately following this END_CF is another
+   // END_CF in the only successor we can avoid emitting exec mask restore here.
+@@ -630,6 +660,13 @@ void SILowerControlFlow::optimizeEndCf() {
+       skipIgnoreExecInstsTrivialSucc(MBB, std::next(MI->getIterator()));
+     if (Next == MBB.end() || !LoweredEndCf.count(&*Next))
+       continue;
++    // Instructions that ignore EXEC may stand between the two (a fence, a wave
++    // barrier). Their block would run with the narrower EXEC of the inner
++    // region, and nothing tells the register allocator: a copy, reload or
++    // rematerialized constant that it puts there misses the lanes that skipped
++    // the inner region.
++    if (!nothingLeftBetween(*MI, *Next))
++      continue;
+     // Only skip inner END_CF if outer ENDCF belongs to SI_IF.
+     // If that belongs to SI_ELSE then saved mask has an inverted value.
+     Register SavedExec

@@ -327,6 +327,18 @@ __host__ __device__ __forceinline__ bool fxv_has(const uint32_t* b, uint64_t h, 
 // (gpucc_fx_strict(false)) and, in the back end, for -mcmodel=kernel.
 inline __host__ bool& gpucc_fx_strict_ref() { static bool s = true; return s; }
 inline __host__ void gpucc_fx_strict(bool on) { gpucc_fx_strict_ref() = on; }
+// 32-bit pointers, `T * __attribute__((gpucc_ptr32))` (docs/ptr32.md): the forms of the stored value v.
+//   4G        the address
+//   34G, 10G  below 2^31 the address; from there on the address is v << 4 (34G) or v << 2 (10G), which makes an
+//             overflow window [2^35, 2^36) or [2^33, 2^34) in units of 16 or 4 bytes. The codes from GPUCC_P32_TAB
+//             on are no window: they number the pointers that fit neither form, and the pointer stands in a
+//             table at address v * 8 (just below the 34G window).
+// runtime/gpucc_ptr32.c has the same numbers.
+#define GPUCC_P32_TAB 0xFC000000u
+#define GPUCC_P32_ENC 0x1FFF0000u   // here lies the address of the function that stubs of IR_P32_ENC call
+enum GpuccP32Form : uint8_t { P32_OFF, P32_4G, P32_34G, P32_10G };
+inline __host__ GpuccP32Form& gpucc_p32_form_ref() { static GpuccP32Form f = P32_34G; return f; }
+inline __host__ bool& gpucc_p32_nocheck_ref() { static bool off = false; return off; }   // -fno-ptr32-check (docs/ptr32.md)
 inline __host__ uint32_t gpucc_fx_knobs() {
     static const bool rec = []() { const char* e = getenv("GPUCC_FACTS"); return !(e && e[0] == '0'); }();
     return rec ? (1u | (gpucc_fx_strict_ref() ? 2u : 0u)) : 0u;
@@ -502,6 +514,20 @@ __host__ __device__ __forceinline__ int decode_escape_char(const char* s, uint32
             }
             return (unsigned char)c;
     }
+}
+// Value of a character constant in a preprocessor condition, s[p] behind the opening quote; p moves behind the closing one.
+// (Plain `char` counts as signed here, also with -funsigned-char.)
+__host__ __device__ inline int64_t pp_char_const(const char* s, uint32_t& p, uint32_t n, bool wide) {
+    uint64_t v = 0; uint32_t cnt = 0;
+    while (p < n && s[p] != '\'') {
+        int c;
+        if (s[p] == '\\') { p++; c = decode_escape_char(s, p, n); } else c = (unsigned char)s[p++];
+        v = wide ? (uint64_t)(int64_t)c : (v << 8) | (uint64_t)(c & 0xFF);
+        cnt++;
+    }
+    if (p < n) p++;
+    if (wide) return (int64_t)v;
+    return cnt == 1u ? (int64_t)(int8_t)v : (int64_t)(int32_t)v;
 }
 
 // ============================================================

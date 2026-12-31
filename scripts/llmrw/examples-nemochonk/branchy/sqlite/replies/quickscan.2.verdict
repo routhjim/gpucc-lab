@@ -1,0 +1,8 @@
+accepted
+functions: ['quickscan']
+lines: [78, 81]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mix: identical (gcc -O1, gpucc, sanitizers clean)', 'join: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -4.2% cycles (2504 -> 2398 million), -1.0% instructions, wrong branch guesses 0.88 -> 0.92 million; gcc -O3 on the same rewrite: -0.5% cycles, -0.1% instructions, wrong guesses 1.14 -> 1.15 million
+gain: 0.042211548739127025
+gain3: 0.00520099609972835

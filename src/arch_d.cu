@@ -1405,6 +1405,56 @@ __device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, 
     return false;
 }
 
+// noinline, noclone, noipa and cold count on whichever declaration of a function they stand (`void f(int) __attribute__((noinline));`
+// in front of a plain definition). One thread per token: at such a name inside `__attribute__((...))` every function declared by
+// the declaration around it is marked, in all TUs for the shared header tokens (over_all; marking too many does no harm).
+__global__ void k_mark_noinline(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs, bool over_all) {
+    const uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= n_tok || __ldg(ts.d_kind + t) != TK_IDENT) return;
+    const uint64_t h = __ldg(ts.d_val + t);
+    constexpr uint64_t H1 = decl_fnv1a_cstr("noinline"), H2 = decl_fnv1a_cstr("__noinline__"), H3 = decl_fnv1a_cstr("noipa"), H4 = decl_fnv1a_cstr("__noipa__"),
+                       H5 = decl_fnv1a_cstr("cold"), H6 = decl_fnv1a_cstr("__cold__"), H7 = decl_fnv1a_cstr("noclone"), H8 = decl_fnv1a_cstr("__noclone__"),
+                       H9 = decl_fnv1a_cstr("returns_twice"), HA = decl_fnv1a_cstr("__returns_twice__");
+    if (h != H1 && h != H2 && h != H3 && h != H4 && h != H5 && h != H6 && h != H7 && h != H8 && h != H9 && h != HA) return;
+    // the `__attribute__` in front, then the start of the declaration
+    int d = 0; uint32_t p = t; bool in_attr = false;
+    for (uint32_t n = 0; p > 0u && n < 512u; n++) {
+        p--;
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (k == TK_RPAREN) d++; else if (k == TK_LPAREN) d--;
+        else if (k == TK_ATTRIBUTE && d == -2 && !in_attr) { in_attr = true; d = 0; }
+        else if (d == 0 && in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) { p++; break; }
+        else if (!in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) return;
+    }
+    if (!in_attr) return;
+    uint32_t tu0 = 0u, tu1 = num_tus;
+    if (!over_all) {
+        uint32_t lo = 0u, hi = num_tus;
+        while (lo + 1u < hi) { const uint32_t m = (lo + hi) >> 1; if (d_tus[m].tok_start <= t) lo = m; else hi = m; }
+        tu0 = lo; tu1 = lo + 1u;
+    }
+    d = 0;
+    for (uint32_t n = 0; p < n_tok && n < 1024u; p++, n++) {
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (k == TK_ATTRIBUTE || k == TK_ASM || k == TK_TYPEOF) {   // skip its parentheses
+            while (p + 1u < n_tok && __ldg(ts.d_kind + p) != TK_LPAREN) p++;
+            int e = 0;
+            for (; p < n_tok; p++) { const uint8_t q = __ldg(ts.d_kind + p); if (q == TK_LPAREN) e++; else if (q == TK_RPAREN && --e == 0) break; else if (q == TK_EOF) return; }
+            continue;
+        }
+        if (k == TK_LPAREN) d++; else if (k == TK_RPAREN) d--;
+        else if (k == TK_SEMI || k == TK_LBRACE || k == TK_ASSIGN || k == TK_EOF) break;
+        else if (k == TK_IDENT && p + 1u < n_tok && (__ldg(ts.d_kind + p + 1u) == TK_LPAREN || (d > 0 && __ldg(ts.d_kind + p + 1u) == TK_RPAREN && __ldg(ts.d_kind + p + 2u) == TK_LPAREN))) {
+            const uint64_t nh = __ldg(ts.d_val + p);
+            for (uint32_t u = tu0; u < tu1; u++) {
+                TuEnv& env = d_envs[u];
+                const int32_t sid = tu_find_sym_ro(env, ts.d_src, env.sym_hash, nh, ts.d_src + __ldg(ts.d_off + p), __ldg(ts.d_len + p));
+                if (sid >= 0 && env.syms[sid].kind == SYM_FUNC) env.syms[sid].no_inline = 1;
+            }
+        }
+    }
+}
+
 // Stage A1 (ZERO STACK): detects `is_inline_asm == 1` (TK_ASM) and trivial `is_inline_asm == 2`
 // ONLY on functions that are ACTUALLY directly called somewhere in their TU (`d_job_alive[jid] & 4u`)!
 __global__ void k_classify_trivial(
@@ -1602,6 +1652,7 @@ __global__ void k_classify_trivial(
         // and the loop rule (the hard reasons below still apply). Only names inside the double
         // parentheses of __attribute__((...)) count; an attribute on an earlier prototype is not seen.
         bool cg_always = false;
+        if (env.syms[sid].no_inline) facts |= INLF_ATTR_NO;   // on any declaration, see k_mark_noinline
         {
             constexpr uint64_t H_NI = decl_fnv1a_cstr("noinline"), H_NI2 = decl_fnv1a_cstr("__noinline__");
             constexpr uint64_t H_CO = decl_fnv1a_cstr("cold"), H_CO2 = decl_fnv1a_cstr("__cold__");
@@ -1631,6 +1682,9 @@ __global__ void k_classify_trivial(
             constexpr uint64_t H_FN   = decl_fnv1a_cstr("__FUNCTION__");
             constexpr uint64_t H_PFN  = decl_fnv1a_cstr("__PRETTY_FUNCTION__");
             constexpr uint64_t H_ALLOCA = decl_fnv1a_cstr("alloca");
+            // what saves or duplicates the frame of the function that calls it
+            constexpr uint64_t H_SJ1 = decl_fnv1a_cstr("setjmp"), H_SJ2 = decl_fnv1a_cstr("_setjmp"), H_SJ3 = decl_fnv1a_cstr("__sigsetjmp"), H_SJ4 = decl_fnv1a_cstr("sigsetjmp"),
+                               H_VF = decl_fnv1a_cstr("vfork"), H_GC = decl_fnv1a_cstr("getcontext"), H_SJ5 = decl_fnv1a_cstr("__builtin_setjmp");
             const uint64_t self_hash = env.syms[sid].name_hash;
             uint32_t self_calls = 0u;
             bool self_other = false;    // the name is used in another way than `name(...)`
@@ -1646,6 +1700,23 @@ __global__ void k_classify_trivial(
                         uint8_t qk = __ldg(f_kind + q);
                         if (qk == TK_ASSIGN || qk == TK_SEMI) break;
                         if (qk == TK_STAR || qk == TK_LPAREN || qk == TK_COMMA || qk == TK_VOLATILE) ro = false;
+                    }
+                    // ... unless its address is seen: that is one address, whichever copy asks. An array may only be
+                    // indexed, a scalar only be read.
+                    if (ro) {
+                        uint32_t nt = 0u; bool arr = false;
+                        for (uint32_t q = ap + 2u; q <= body_e && !nt; q++) {
+                            const uint8_t qn = (q < body_e) ? __ldg(f_kind + q + 1u) : (uint8_t)TK_EOF;
+                            if (__ldg(f_kind + q) == TK_IDENT && (qn == TK_LBRACK || qn == TK_ASSIGN || qn == TK_SEMI)) { nt = q; arr = (qn == TK_LBRACK); }
+                        }
+                        const uint64_t nh = nt ? __ldg(f_val + nt) : 0ull;
+                        if (!nt) ro = false;
+                        for (uint32_t q = nt + 1u; ro && q <= body_e; q++) {
+                            if (__ldg(f_kind + q) != TK_IDENT || __ldg(f_val + q) != nh) continue;
+                            uint32_t b = q - 1u;
+                            while (b > body_s && __ldg(f_kind + b) == TK_LPAREN) b--;
+                            if (__ldg(f_kind + b) == TK_AMP || (arr && (q >= body_e || __ldg(f_kind + q + 1u) != TK_LBRACK))) ro = false;
+                        }
                     }
                     if (!ro) facts |= INLF_STATIC_LOC;
                 }
@@ -1678,6 +1749,7 @@ __global__ void k_classify_trivial(
                     // the function returns, so a body that calls it must keep its own frame. Inlined into a
                     // loop it would take new stack on every pass.
                     else if (ah == H_ALLOCA && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
+                    else if (ah == H_SJ1 || ah == H_SJ2 || ah == H_SJ3 || ah == H_SJ4 || ah == H_SJ5 || ah == H_VF || ah == H_GC) facts |= INLF_ALLOCA;
                 }
             }
             // A recursive function is inlined into itself only (try_gen_call_inline reads the number of calls from `val`).
@@ -5777,6 +5849,8 @@ void gpu_build_multi_pch(
         e.compile_flags   = compile_flags;
         e.tgt             = gpucc_target_cfg_ref();
         e.fx              = cf_tbaa(compile_flags) ? gpucc_fx_knobs() : (gpucc_fx_knobs() & ~FXE_TBAA);
+        if (gpucc_p32_nocheck_ref()) e.fx |= FXE_P32NOCHECK;
+        { const GpuccP32Form pf = gpucc_p32_form_ref(); e.fx |= pf == P32_OFF ? FXE_P32OFF : pf == P32_34G ? FXE_P32OVF : pf == P32_10G ? (FXE_P32OVF | FXE_P32UNIT4) : 0u; }
         e.custom_secs     = (CustomSecRec*)out_pch.d_slab_csecs  + (size_t)k * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = (CustomDataItem*)out_pch.d_slab_cdata + (size_t)k * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
         e.asm_text        = (char*)out_pch.d_slab_asmtxt       + (size_t)k * P_ASMTXT;  e.asm_text_cap    = P_ASMTXT;
@@ -5924,7 +5998,7 @@ static const char* const TU_LIMIT_NAMES[11] = {
 
 static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint32_t, std::string>>& errs) {
     static const struct { uint32_t bit; const char* msg; } T[] = {
-        { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer overflow)" },
+        { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer, or a table of the code generator is full)" },
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_VECTOR,        "unsupported: GNU vector types (__attribute__((vector_size)))" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
@@ -5939,7 +6013,11 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
         { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_TENTATIVE_ARRAY, "unsupported: this redeclaration of an array" },
+        { TUD_PARAMS,        "a function with more parameters, or a call with more arguments, than gpucc can handle (about 250 and 1000)" },
         { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
+        { TUD_P32_PLACE,     "__attribute__((gpucc_ptr32)) must stand directly after the `*` it applies to" },
+        { TUD_P32_INIT,      "a 32-bit pointer (gpucc_ptr32) in a static initializer can only be null: set it when the program runs" },
+        { TUD_P32_PTR,       "the address of a 32-bit pointer (gpucc_ptr32) is used as the address of an ordinary pointer, or the other way round" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
     for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
@@ -6067,6 +6145,8 @@ static bool arch_d_backend_pass(
         e.compile_flags   = compile_flags;
         e.tgt             = gpucc_target_cfg_ref();
         e.fx              = cf_tbaa(compile_flags) ? gpucc_fx_knobs() : (gpucc_fx_knobs() & ~FXE_TBAA);
+        if (gpucc_p32_nocheck_ref()) e.fx |= FXE_P32NOCHECK;
+        { const GpuccP32Form pf = gpucc_p32_form_ref(); e.fx |= pf == P32_OFF ? FXE_P32OFF : pf == P32_34G ? FXE_P32OVF : pf == P32_10G ? (FXE_P32OVF | FXE_P32UNIT4) : 0u; }
         e.custom_secs     = d_all_csecs   + (size_t)t * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = d_all_cdata   + tu_cd_off[t]; e.max_cdata_items = tu_cd_cap[t];
         e.asm_text        = d_all_asm_txt + tu_as_off[t];     e.asm_text_cap    = tu_as_cap[t];
@@ -6270,7 +6350,11 @@ static bool arch_d_backend_pass(
         // Errors are recorded once, by the final check.
         if (!final_check) return 0;
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
-        for (uint32_t t = 0; t < num_tus; t++) tu_diag_text(t, he[t].diag, out.errors);
+        for (uint32_t t = 0; t < num_tus; t++) {
+            tu_diag_text(t, he[t].diag, out.errors);
+            if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
+            if (he[t].diag & TUW_P32_STATIC) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a static object, string or function: it fits only in a program linked with -no-pie"});
+        }
         if (hard) k_clamp_tu_sizes<<<(num_tus + 63u) / 64u, 64>>>(d_envs, num_tus);
         return 0;
     };
@@ -6542,6 +6626,10 @@ static bool arch_d_backend_pass(
             uint32_t* d_pch_dup_slots = d_vals_in;
 
             uint32_t bg = (bfs_alive + 127u) / 128u;
+            if (cf_hosted_opt(compile_flags)) {
+                k_mark_noinline<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_tus, num_tus, d_envs, false);
+                if (pch_ts.d_src && pch_ts.total_tokens) k_mark_noinline<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_tus, num_tus, d_envs, true);
+            }
             k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs);
             if (compile_flags & CF_KERNEL_MODEL) {   // wrappers of the asm helpers just found, two levels
                 k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs, 1u);
@@ -7280,8 +7368,9 @@ static bool arch_d_backend_pass(
         // GPUCC_XSLOT=0: floating-point locals stay in the frame (o2_xslot_stage off, the older whole-function promotion on)
         static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
         static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
-        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only (gpu_ir_ranges.cuh)
-        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 2; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
+        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
+        // OFF by default since 2026-12-31 17:45: wrong code in a random program (a store of a slot is lost while a load of it reads the register).
+        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 0; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
         const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (s_opt2c << 16);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of

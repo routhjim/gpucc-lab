@@ -7,6 +7,7 @@
 #include "gpu_nest_rewrite.hpp"
 #include "gpu_vec_rewrite.hpp"
 #include "idle_rewrite.hpp"
+#include "ptr32_select.hpp"
 #include "gpu_kernel_rewrite.hpp"
 #include <algorithm>
 #include <dlfcn.h>
@@ -180,6 +181,7 @@ static void kernel_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tu
 // ---- loop vectoriser ----
 static int g_vectorize_mode = 0;
 void gpu_frontend_set_vectorize(int mode) { g_vectorize_mode = mode; }
+void gpu_frontend_set_unsigned_char(bool on) { g_lex_unsigned_char = on; }
 
 // Same scheme as offload_rewrite_pp: the preprocessed text comes to the host, every translation unit
 // goes through the loop rewriter (gpu_vec_rewrite.hpp), and the text goes back for the lexer.
@@ -279,6 +281,56 @@ static void idle_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus)
     CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
 }
 
+// ---- small pointers ----
+Ptr32Request& gpu_frontend_ptr32() { static Ptr32Request r; return r; }
+
+// All files of the program at once: gpucc_p32::select() decides, its edits go into the text for the lexer.
+static void ptr32_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
+    Ptr32Request& rq = gpu_frontend_ptr32();
+    if (ts.src_size == 0 || num_tus == 0) return;
+    std::vector<char> h(ts.src_size);
+    std::vector<TuDesc> tus(num_tus);
+    CUDA_CHECK(cudaMemcpy(h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    std::vector<uint32_t> order(num_tus);
+    for (uint32_t i = 0; i < num_tus; i++) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return tus[a].pp_off < tus[b].pp_off; });
+    std::vector<std::string_view> text(num_tus);
+    std::vector<std::string> names(num_tus);
+    uint64_t end = 0;
+    for (uint32_t oi = 0; oi < num_tus; oi++) {
+        const TuDesc& t = tus[order[oi]];
+        if (t.error_code != 0 || t.pp_off < end || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return;
+        end = (uint64_t)t.pp_off + t.pp_len;
+        text[oi] = std::string_view(h.data() + t.pp_off, t.pp_len);
+        names[oi] = t.tu_id < rq.names.size() ? rq.names[t.tu_id] : "input " + std::to_string(t.tu_id);
+    }
+    const gpucc_p32::Result R = gpucc_p32::select(text, names);
+    if (rq.report) for (const auto& l : R.report) fprintf(stderr, "gpucc: ptr32: %s\n", l.c_str());
+    if (!R.taken) return;
+    rq.taken = true; rq.unit4 = R.unit4;
+    std::string out;
+    uint32_t at = 0;
+    for (uint32_t oi = 0; oi < num_tus; oi++) {
+        TuDesc& t = tus[order[oi]];
+        out.append(h.data() + at, t.pp_off - at);
+        const uint32_t b = t.pp_off, off = (uint32_t)out.size();
+        at = b;
+        for (const auto& e : R.edits[oi]) { out.append(h.data() + at, b + e.at - at); out += e.ins; at = b + e.at + e.del; }
+        out.append(h.data() + at, b + t.pp_len - at); at = b + t.pp_len;
+        t.pp_off = off; t.pp_len = (uint32_t)out.size() - off;
+    }
+    out.append(h.data() + at, ts.src_size - at);
+    if (out.size() + 64u > ts.src_cap) {
+        if (ts.d_src) cudaFree(ts.d_src);
+        ts.src_cap = (uint32_t)out.size() + (uint32_t)(out.size() >> 3) + 65536u;
+        CUDA_CHECK(cudaMalloc(&ts.d_src, ts.src_cap));
+    }
+    ts.src_size = (uint32_t)out.size();
+    CUDA_CHECK(cudaMemcpy(ts.d_src, out.data(), out.size(), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
+}
+
 void gpu_run_frontend(
     const GpuVfs& vfs,
     TuDesc* d_tus, uint32_t num_tus,
@@ -289,6 +341,7 @@ void gpu_run_frontend(
     bool tr = (getenv("GPUCC_TRACE") != nullptr);
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
+    if (gpu_frontend_ptr32().on) ptr32_rewrite_pp(ts, d_tus, num_tus);
     if (g_gk_mode) kernel_rewrite_pp(ts, d_tus, num_tus);
     g_pp_host_valid = false;
     if (g_offload_mode) offload_rewrite_pp(ts, d_tus, num_tus);

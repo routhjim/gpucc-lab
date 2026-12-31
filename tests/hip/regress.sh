@@ -43,7 +43,7 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -103,7 +103,7 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "latefold:GPUCC_OPT2C=-0x20" "latefold:GPUCC_OPT2C=-0x240" "latefold:GPUCC_OPT2C=-0x800" "latefold:GPUCC_OPT2C=-0x2000" "latefold:GPUCC_OPT2B=-0x7F00" \
          "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0" \
          "splitslot:GPUCC_OPT2B=-0x8000" "splitslot:GPUCC_OPT2B=-0x8" "splitslot:GPUCC_OPT2B=-0x10000" "splitslot:GPUCC_OPT2=0" "splitslot:GPUCC_INLINE_SMALL=0" "stages:GPUCC_OPT2B=-0x8000" "slots:GPUCC_OPT2B=-0x8000" \
-         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0"; do
+         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "widestr:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_MAX_TOKS=2048"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
@@ -163,12 +163,29 @@ if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o 
 # a register in front of the move that saved it), the same way.
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 21 44); do python3 tests/hip/fuzz_ranges.py $i 40 > $W/fz/s$i.c; done
 seq 21 44 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-for v in "A=1" "GPUCC_RANGES=1" "GPUCC_RANGES=0"; do
+for v in "A=1" "GPUCC_RANGES=1" "GPUCC_RANGES=2"; do
   rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 21 44); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs, many locals [$v]" || bad "random programs, many locals [$v]"
 done
+# Random programs for the front end and the code generator (tests/hip/fuzz_front.py), and functions that hold more cases,
+# breaks, continues and returns than the code generator's tables (gen_limits.py; with too many labels: an error, never wrong code).
+rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 36); do python3 tests/hip/fuzz_front.py $i 40 > $W/fz/s$i.c; done
+python3 tests/hip/gen_limits.py > $W/fz/s37.c; python3 tests/hip/fuzz_front.py 1168 40 > $W/fz/s38.c; python3 tests/hip/fuzz_front.py 1356 40 > $W/fz/s39.c
+seq 1 39 | xargs -P 6 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 60 $W/fz/r{} > $W/fz/r{}.out"
+for v in "A=1" "GPUCC_OPT2=0"; do
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 200 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 39); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 60 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
+  [ $n = 39 ] && ok "random front-end programs [$v]" || bad "random front-end programs [$v]"
+done
+python3 tests/hip/gen_limits.py labels > $W/lab.c; $R 60 $G $W/lab.c -o $W/lab >/dev/null 2>$W/lab.err; [ $? != 0 ] && grep -q "too large" $W/lab.err && ok "too many labels: refused" || bad "too many labels: refused"
+# Long parameter and argument lists: right, or refused with an error, never cut
+python3 tests/hip/gen_params.py > $W/par.c; gcc -O1 -w -std=gnu17 $W/par.c -o $W/par.gcc && $W/par.gcc > $W/par.ref
+for v in "A=1" "GPUCC_OPT2=0" "GPUCC_INLINE_SMALL=0"; do rm -f $W/par; env $v $R 60 $G $W/par.c -o $W/par >/dev/null 2>&1; [ -x $W/par ] && $W/par | cmp -s - $W/par.ref && ok "long parameter lists [$v]" || bad "long parameter lists [$v]"; done
+python3 tests/hip/gen_params.py too-many > $W/par2.c; $R 60 $G -c $W/par2.c -o $W/par2.o >/dev/null 2>$W/par2.err; [ $? != 0 ] && grep -q "more parameters" $W/par2.err && ok "too many parameters: refused" || bad "too many parameters: refused"
 # Read-modify-write on memory (combiner): results through the GPU encoder and both host back ends, and which forms change
+# macro names at every position of the slices the preprocessor searches in parallel
+ppo=$(tests/hip/ppslice.sh $G $W 2>&1) && ok "macro names across slices: $ppo" || bad "macro names across slices: $(echo "$ppo" | tail -1)"
 gcc -O1 -w tests/hip/rmw.c -o $W/rmw.gcc
 (echo '__asm__(".globl rmw_marker\n.set rmw_marker, 1");'; cat tests/hip/rmw.c) > $W/rmw_as.c
 (cat tests/hip/rmw.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/rmw_enc.c
@@ -416,6 +433,18 @@ tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -
 tests/hip/idle/run.sh $G $W/idle > $W/idle.log 2>&1 && ok "idle-cores: $(grep -c '^ok' $W/idle.log) checks" || { bad idle-cores; grep FAIL $W/idle.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
+# 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.
+tests/hip/ptr32.sh $G > $W/ptr32.log 2>&1 && ok "ptr32: $(grep -c '^ok' $W/ptr32.log) checks" || { bad ptr32; grep FAIL $W/ptr32.log; }
+tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: $(grep -c '^ok' $W/ptr32_select.log) programs" || { bad "ptr32 selection"; grep FAIL $W/ptr32_select.log; }
+python3 tests/hip/fuzz_ptr32_select.py --seeds 30 $G > $W/fuzz_ptr32_select.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32_select.log)" || { bad fuzz_ptr32_select; head -5 $W/fuzz_ptr32_select.log; }
+for f in 34 10 4; do   # their allocator, with threads
+  gcc -O2 -w tests/hip/ptr32_malloc.c $(dirname $G)/libgpucc_ptr32_${f}g.a -o $W/p32m$f -lpthread 2>/dev/null
+  low=2; [ $f = 4 ] && low=   # (4g has one area: when that is full, malloc gives NULL, which this test does not expect)
+  [ "$(timeout 60 $W/p32m$f)" = "malloc ok" ] && [ "$(GPUCC_PTR32_LOW_MB=$low timeout 60 $W/p32m$f)" = "malloc ok" ] && ok "ptr32 malloc [${f}g]" || bad "ptr32 malloc [${f}g]"
+done
+for f in 34g 10g 4g; do
+  python3 tests/hip/fuzz_ptr32.py --form $f --seeds 5 $G > $W/fuzz_ptr32.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32.log) [$f]" || { bad "fuzz_ptr32 [$f]"; head -5 $W/fuzz_ptr32.log; }
+done
 # Loop vectoriser (-fvectorize; its own report: tests/hip/vector/run.sh)
 tests/hip/vector/run.sh $G > $W/vector.log 2>&1 && ok "vectorize: $(grep -c '^ok' $W/vector.log) checks" || { bad vectorize; grep FAIL $W/vector.log; }
 # Target table (docs/target.md). The instruction-set consumers (tests/hip/target_isa.c) give gcc's output

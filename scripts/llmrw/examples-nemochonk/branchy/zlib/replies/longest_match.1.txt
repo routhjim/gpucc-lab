@@ -1,0 +1,34 @@
+function: longest_match
+verdict: rewrite
+kinds: shorten-chain
+guard: s->prev != 0 && s->w_mask < s->hash_size && ((unsigned long)s->prev < (unsigned long)s || (unsigned long)s->prev >= (unsigned long)(s + 1))
+note: Preload the next hash-chain entry before the current scan so the marked tail-load latency overlaps the match comparisons.
+patch:
+@@ longest_match
+<<<<
+    Posf *prev = s->prev;
+    uInt wmask = s->w_mask;
+====
+    Posf *prev = s->prev;
+    uInt wmask = s->w_mask;
+    IPos next;
+>>>>>
+<<<<
+    Assert((ulg)s->strstart <= s->window_size - MIN_LOOKAHEAD,
+           "need lookahead");
+
+    do {
+====
+    Assert((ulg)s->strstart <= s->window_size - MIN_LOOKAHEAD,
+           "need lookahead");
+
+    next = prev[cur_match & wmask];
+    do {
+>>>>>
+<<<<
+    } while ((cur_match = prev[cur_match & wmask]) > limit
+             && --chain_length != 0);
+====
+    } while ((cur_match = next) > limit
+             && (next = prev[cur_match & wmask], --chain_length != 0));
+>>>>>

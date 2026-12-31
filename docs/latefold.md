@@ -31,6 +31,7 @@ register in front of its anchor: it looks at the ops in between (`O2FSpan`).
 | 3 `0x8` | `mov D,S; add D,x` and `x * 2, 3, 5, 9` | `lea`, 64 or 32 bits |
 | 4 `0x10` | `mov D,S; op D,X`, X dead, op commutative | `op X,S`; the readers of D read X |
 | 5 `0x20` | an operand register that holds a constant; `0 ^ x`; `x * 2^k` | the immediate form; `x`; a shift |
+| 5 | `mov C,%ecx; shl %cl,R` on 32 bits, C not 0 (`src/gpu_ir_shiftimm.cuh`) | `shl $C,R` |
 | 6 `0x40` | `x & ((1 << n) - 1)` | `bzhi` (target field `bmi2`) |
 | 7 `0x80` | bytes or words loaded only to be compared | `cmp [m],r8` |
 | 8 `0x100` | `setcc R; test R,R; jne` | `jcc` |

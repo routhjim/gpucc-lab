@@ -1,0 +1,6 @@
+rejected by check: parse
+patch for `luaV_execute`: the old text of a hunk occurs 0 times in the function (must be exactly once): vmcase(OP_ADDI) {
+        StkId ra = RA(i);
+        TValue *v1 = vRB(i);
+        int imm = GETARG_sC(i);
+        if (tti

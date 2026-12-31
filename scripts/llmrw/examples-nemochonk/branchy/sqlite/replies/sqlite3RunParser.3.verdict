@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but not faster: the program takes -0.5% cycles (2504 -> 2492 million), +0.2% instructions, wrong branch guesses 0.83 -> 1.02 million; at least -3% cycles are needed
+functions: ['sqlite3RunParser']
+lines: [155, 159]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mix: identical (gcc -O1, gpucc, sanitizers clean)', 'join: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -0.5% cycles (2504 -> 2492 million), +0.2% instructions, wrong branch guesses 0.83 -> 1.02 million; gcc -O3 on the same rewrite: -3.5% cycles, +1.0% instructions, wrong guesses 1.15 -> 0.54 million
+gain: 0.0050103440799549315
+gain3: 0.03490808380046284

@@ -75,7 +75,7 @@ if [ $havelib = 1 ] && gpu $ON $W/prog 40 3 > $W/out 2> $W/log && grep -q "ran o
   # scale call starts the GPU.
   $W/prog.gcc 800 20 > $W/ref800
   gpu GPUCC_OFFLOAD_MIN_FIRST=26000000 GPUCC_OFFLOAD_VERBOSE=1 $W/prog 800 20 > $W/out 2> $W/log
-  cmp -s $W/out $W/ref800 && [ "$(grep -c 'ran on the GPU' $W/log)" = 1 ] && [ "$(grep -c 'not started yet' $W/log)" = 1 ] && ok "thresholds: deferred start, then the GPU; same output" || bad "thresholds"
+  cmp -s $W/out $W/ref800 && [ "$(grep -c 'ran on the GPU' $W/log)" = 1 ] && [ "$(grep -c 'kernel .*not started yet' $W/log)" = 1 ] && ok "thresholds: deferred start, then the GPU; same output" || bad "thresholds"
   # Only the bytes the kernel changed are stored: with the rows the nest never writes on read-only
   # pages the GPU path must still work (and copying the arrays back whole must fault, which shows
   # that the test can fail).

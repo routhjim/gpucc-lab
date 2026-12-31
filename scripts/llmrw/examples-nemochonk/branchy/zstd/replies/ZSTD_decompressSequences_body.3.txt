@@ -1,0 +1,12 @@
+function: ZSTD_decompressSequences_body
+verdict: rewrite
+kinds: shorten-chain
+also: ZSTD_execSequence
+note: The marked sequence-execution call is inlined, removing its call/return and stack argument traffic from the hot loop.
+patch:
+@@ ZSTD_execSequence
+<<<<
+size_t ZSTD_execSequence(BYTE* op,
+====
+__attribute__((always_inline)) size_t ZSTD_execSequence(BYTE* op,
+>>>>

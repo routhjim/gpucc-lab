@@ -1,0 +1,28 @@
+function: ZSTD_compressBlock_doubleFast_noDict_generic
+verdict: rewrite
+kinds: specialise, merge-tests
+also: ZSTD_hashPtr
+note: The marked short-hash dispatch no longer uses an indirect jump-table branch; compares select the same hash directly, with all default cases retaining hash4.
+patch:
+@@ ZSTD_hashPtr
+<<<<
+    ((void)0);
+    switch(mls)
+    {
+    default:
+    case 4: return ZSTD_hash4Ptr(p, hBits);
+    case 5: return ZSTD_hash5Ptr(p, hBits);
+    case 6: return ZSTD_hash6Ptr(p, hBits);
+    case 7: return ZSTD_hash7Ptr(p, hBits);
+    case 8: return ZSTD_hash8Ptr(p, hBits);
+    }
+====
+    ((void)0);
+    if ((unsigned)(mls - 5) >= 4) return ZSTD_hash4Ptr(p, hBits);
+    if (mls < 7) {
+        if (mls < 6) return ZSTD_hash5Ptr(p, hBits);
+        return ZSTD_hash6Ptr(p, hBits);
+    }
+    if (mls == 7) return ZSTD_hash7Ptr(p, hBits);
+    return ZSTD_hash8Ptr(p, hBits);
+>>>>

@@ -1,0 +1,17 @@
+function: ZSTD_decompressSequences_body
+verdict: rewrite
+kinds: shorten-chain
+also: ZSTD_execSequence
+note: The marked sequence-execution line avoids the call, its stack argument traffic, and the return around the hot inlined decode/execute path.
+patch:
+@@ ZSTD_execSequence
+<<<<
+static inline
+__attribute__((no_sanitize("signed-integer-overflow")))
+size_t ZSTD_execSequence(BYTE* op,
+====
+static inline
+__attribute__((no_sanitize("signed-integer-overflow")))
+__attribute__((always_inline))
+size_t ZSTD_execSequence(BYTE* op,
+>>>>>

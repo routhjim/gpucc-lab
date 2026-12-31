@@ -5,7 +5,7 @@ compiles it so that the program can hand that work to an AMD GPU at run time. **
 always still there and runs whenever the GPU is absent, busy, short of memory or not worth it. The
 result is the same **bit for bit** either way. Two classes so far: matrix multiply, with kernels in the
 library, and time loops over affine nests, with kernels generated from the source (section "Time-stepped
-stencils"); the survey below says what comes next. docs/gpu-offload-research.md is the
+loops"); the survey below says what comes next. docs/gpu-offload-research.md is the
 reading behind the design.
 
 Numbers: RX 7900 XTX, Ryzen 9 8945HX, gcc 16.2.1, ROCm 7.10, 2026-12-31, on a machine that other jobs
@@ -28,14 +28,14 @@ asked for. Shared objects and static programs get the test but not the library.
 
 Objects may be linked by any compiler. Without the library they run their own loops; with it:
 
-    gcc prog.o <dir>/libgpucc_offload.o -o prog -lm -ldl -lpthread
+    gcc prog.o <dir>/libgpucc_offload.o -o prog -lm
     gcc prog.o -o prog -L<dir> -lgpucc_offload -Wl,-rpath,<dir> -lm
 
-The library is linked statically (95 KB, half of it GPU code), so the program needs no file of gpucc's
-to start. It loads `libamdhip64.so` with `dlopen` when a multiply is worth starting the GPU for: from
-`GPUCC_OFFLOAD_ROCM_LIB` if set, else the `$ROCM/lib` it was built with, else the loader's search path.
-Its kernels are built for the architectures in `GPU_ARCH` (default gfx1100); on others the program
-runs its own loops, and so it does when the library was built without ROCm.
+The library is linked statically (125 KB, most of it the helper described below), so the program needs no
+file of gpucc's to start. The HIP library is looked for when the GPU is first worth starting: in
+`GPUCC_OFFLOAD_ROCM_LIB` if set, else in the `$ROCM/lib` the library was built with, else on the loader's
+search path. The kernels are built for the architectures in `GPU_ARCH` (default gfx1100); on others the
+program runs its own loops, and so it does when the library was built without ROCm.
 
 Environment of the compiled program:
 
@@ -45,14 +45,46 @@ Environment of the compiled program:
 | `GPUCC_OFFLOAD_VERBOSE` | 1: one line on stderr per call and why; 2: adds timings | 0 |
 | `GPUCC_OFFLOAD_MIN` | send every multiply of at least this many steps (n·m·k), and every time loop of this many operations, to the GPU | cost model |
 | `GPUCC_OFFLOAD_MIN_FIRST` | with `_MIN`: start the GPU once the multiplies that qualified add up to this | 1e8 |
-| `GPUCC_OFFLOAD_WARM=1` | start the GPU from a background thread at program start | off |
+| `GPUCC_OFFLOAD_WARM=1` | start the GPU when the program starts | off |
 | `GPUCC_OFFLOAD_MAX_MB` | largest total size of the three matrices | 4096 |
 | `GPUCC_OFFLOAD_RESERVE_MB` | GPU memory that must stay free | 2048 |
 | `GPUCC_OFFLOAD_ROCM_LIB` | directory with the HIP and rocBLAS libraries (nothing else is tried) | |
+| `GPUCC_OFFLOAD_PATIENCE_MS` | how long the GPU may take for an answer beyond ten times the estimate | 10000 |
 | `GPUCC_OFFLOAD_MIN_CPUS` | the GPU is not started when the process may run on fewer CPUs than this | 1 |
 
 Loop nests with a GPU kernel from a sidecar file (`-fgpu-kernels=`, docs/llm-gpu-kernels.md) use the same
 library; their extra variables are at the top of `runtime/gpucc_offload.c`.
+
+## The helper: what happens when the GPU fails
+
+The program never touches the GPU itself. The run-time library carries a second executable, starts it from
+memory (`memfd_create`, `execveat`) and lets that process hold the GPU.
+
+The reason is what a GPU failure looks like from inside. On 2026-12-31 a faulty kernel of another program made
+the driver reset this machine's card. The core dump of the process that caused it shows no error code
+from any HIP call: a thread of the HSA runtime (`VMFaultHandler`) called `abort()`, while the main thread
+was still spinning in `hsa_signal_wait`, which would never have returned. The names in that library suggest the same for
+a process that is merely present at a reset ("HW Exception by GPU node"). HIP's `HIP_SKIP_ABORT_ON_GPU_ERROR`
+applies to another layer. So a program with a GPU context can be ended by somebody else's mistake, even
+long after its own work on the GPU. That is not acceptable for something nobody asked for.
+
+With the helper, the abort ends the helper. The program notices (it looks every 50 ms while it waits), has
+changed nothing of its own yet, runs its loop, and does not try the GPU again. An answer that does not come
+within ten times the estimate plus 10 s counts as a failure too. Both are tested by simulation
+(`GPUCC_OFFLOAD_TEST`): the helper aborts, or stops, at different points of the work. A real reset was not provoked.
+
+- The arrays go straight from the program's memory into the helper's transfer buffers and back
+  (`process_vm_writev`, `process_vm_readv`, 8 MB at a time while the previous piece is on its way to the card).
+- Parts of a time loop that must run in order run in the program, when the helper asks for them.
+- The helper is not a child of the program: no SIGCHLD, nothing for `wait()`. It holds none of the program's
+  files, has its own session, writes no core file, ends when the program ends (within 0.1 s) or after 30 s
+  without work, and is started again when needed.
+- The program gets no threads, no new environment variables, no open files and no replaced functions.
+
+**Start-up.** Normally 0.04 to 0.07 s for HIP. After the driver errors of that day every process on the machine
+needed 1.1 s, blocked in the kernel in `open("/dev/kfd")`. A program cannot know this beforehand, so it waits
+for the start at most a quarter of the time it expects to gain (0.2 s at least), then goes on with its own loop;
+later calls find the helper ready.
 
 ## Same results, bit for bit
 
@@ -83,7 +115,8 @@ one kernel serves them all. The rest of the argument, each part with a test:
 ## Is it worth it?
 
 Per call the library estimates both times from the number of steps and the bytes to copy, with
-measured constants: the CPU loop at its best (0.047 ns a step for float, 0.10 double, 0.054 int, 1.5 for
+measured constants (time loops: 0.05 ns an operation in double, 0.025 in float, plus 0.01 ns for every byte of arrays
+that do not fit the inner caches; multiplies: the CPU loop at its best, 0.047 ns a step for float, 0.10 double, 0.054 int, 1.5 for
 64-bit integers, which measured 2.6), the GPU at 0.001 to 0.004 ns a step plus 0.12 ns a byte copied plus
 0.25 ms. Starting the GPU costs about 0.1 s, once. It is started when the savings missed so far for want
 of it, this call's included, exceed that. A program therefore never loses more than about one start.
@@ -113,10 +146,10 @@ come from different runs (single runs of 2mm took 3.6 and 4.7 s):
 
 At LARGE these programs need 0.11 to 0.22 s on the CPU, about what a GPU start costs: little to gain.
 
-**Compile time**: the search for candidates takes 0.7 ms on SQLite (2.7 MB preprocessed); the text is
+**Compile time**: the searches for candidates take 0.7 and 6.5 ms on SQLite (2.7 MB preprocessed); the text is
 copied to the host for the vectoriser anyway.
 
-## Time-stepped stencils
+## Time-stepped loops
 
     for (t = 0; t < steps; t++) {
         for (i = 1; i < n - 1; i++) for (j = 1; j < m - 1; j++) B[i][j] = 0.2 * (A[i][j] + A[i][j-1] + ...);
@@ -139,46 +172,75 @@ start-up included, single runs of the CPU columns, three of ours:
 Whole processes around the break-even (jacobi-2d n = 500, 650, 800; heat-3d 60, 80; adi 250, 400): no size at
 which the default was slower beyond the noise; heat-3d gains from n = 80 on (0.23 to 0.13 s).
 
-**What is taken.** A `for` that counts up by 1, whose body is one or more loop nests, and optionally, at the
-end, `tmp = a; a = b; b = tmp;` for two pointers. In the nests: `for` loops that count up or down by 1 between
-bounds made of integer scalars; assignments (`=`, `+=`, `-=`, `*=`, `/=`) to array elements; temporaries declared
-there; `+ - * /`, casts, `fabs`. Elements are float, double, or 32- or 64-bit integers; arrays have constant
-dimensions, are pointers to rows, or are flat (`a[(i-1)*n + j]`, `a[z*n*n + y*n + x]`), with subscripts that are
-sums of counters and scalars. `#pragma` lines are skipped, as gpucc ignores them.
+Rodinia, the program's own figure for the computation, output files identical to gcc's and to gpucc's without
+offload: hotspot3D (512 x 512 x 8, 100 steps) 0.37 s with gcc -O3, 0.59 without offload, 0.12 with; srad_v1 (2048 x
+2048, 100 steps) 7.4, 7.6 and 2.4. Taken on the day the GPU start needed a second (see "The helper"), which hides most of
+the gain of the shorter one: at its default size (502 x 458) srad_v1 needs 0.15 s with gcc.
 
-**What is not** (the report says which, `-fgpu-offload-report`): conditions, calls, stores to scalars outside the
-nest (sums), subscripts through other arrays, bounds that change with the step or with another counter,
-32-bit unsigned counters or bounds (their arithmetic wraps), conversion to integer, integer division,
-`volatile`, variable-length and typedef'd arrays, a time loop in another function than the nests, `while`
-loops. Also a loop that walks an array afresh at every step (`y[j] += A[t][j] * x[t]`): that is a single pass
-over the data and never pays. A program with only such loops gets neither kernels nor library.
+**What is taken.** Steps: `for` that counts up by 1, `do ... while` and `while` with a condition over scalars. In a step,
+in any number:
+
+- *Loop nests*, with bounds made of integer scalars, counting up or down by 1. In them: assignments (all
+  operators), temporaries, `if` / `else`, `?:`, `&&`, `||`, `continue`, inner loops that end early, `+ - * / %`, bit operations,
+  shifts by constants, casts, `fabs`, `sqrt`. Elements are 8- to 64-bit integers, `float` or `double`; arrays have constant
+  dimensions (typedefs included), are pointers to rows, or are flat (`a[(i-1)*n + j]`, `a[z*n*n + y*n + x]`).
+  Counters may be 32-bit unsigned or `size_t`.
+- *Calls* of functions of the same file: void functions, whose bodies are put in place (with the nests they hold),
+  and functions that are one `return`.
+- *Sums of integers*, and *minima and maxima* (`if (x > m) m = x;`) of anything, over a whole nest.
+- *Parts that must run in order*, if they only read arrays: a floating-point sum, say. They run on the CPU, on a copy
+  the GPU sends back for them, and what they compute goes to the next nest. Order and result are the source's.
+- *A pointer swap*, `tmp = a; a = b; b = tmp;`, behind all nests.
+
+**What is not** (the report says which, `-fgpu-offload-report`): other calls, stores through other arrays
+(`a[ix[i]] = ...`), scalars that carry a value from one iteration to a later one, nests whose bounds change with the
+step or with another counter, `volatile`, plain `char`, structs, variable-length arrays, `break` out of a parallel loop,
+a `return` inside. Also a loop that walks an array afresh at every step (`y[j] += A[t][j] * x[t]`): that is a single pass over
+the data and never pays. A program with only such loops gets neither kernels nor library.
+
+Rodinia's *hotspot* is refused, and has to be: its `delta` is only set for cells on the border, and the cells beside
+them in the same block add whatever an earlier cell left in it. In ten steps on 256 x 256, 107,550 cells used
+the value of an earlier cell of their block and 35,850 one of an earlier block (counted with an instrumented copy).
+Blocks computed at the same time would give other numbers. (It is also C++, which gpucc does not compile.)
 
 **The proof.** A loop over x may run in parallel when any two accesses to one array, at least one a store, are
 apart whenever x differs: some subscript position holds x + c in both with the same c, or holds constants that
-differ. The pass takes up to three loops from the outside in; what is inside them runs in order within one
-GPU thread, so that recurrences along a row are fine (adi). seidel-2d fails the test, rightly. Checked at run
-time by the generated code: every loop runs at least once, and every subscript stays inside its dimension
-(rows shorter than the stride). By the library: no stored array overlaps another.
+differ. Scalars set in the nest must be set before they are used, on every path of an iteration, and must not be needed
+after the loop. The pass takes up to three loops from the outside in; what is inside them runs in order within
+one GPU thread, so that recurrences along a row are fine (adi). seidel-2d fails the test, rightly.
+
+**Accesses.** Those that surely happen (no condition, subscript known) define the memory that is copied, and the
+generated code checks beforehand that they stay inside their dimension. All others are checked by the kernel at the
+moment they happen: an access outside the copied memory is not made. Then, as after a division by zero or a
+conversion that does not fit, the GPU's result is dropped, the program's own loop does the work, and this
+loop is not tried again. So a neighbour that does not exist (`i > 0 ? a[i-1] : 0`) is not read on the GPU either, and no
+kernel can cause a page fault on the device by itself. The library checks that no stored array overlaps another.
 
 **The kernels** contain the statements word for word, one thread per iteration, compiled by the ROCm clang when
 gpucc compiles the file, with contraction off, and stored in the object as a constant (about 10 KB for two
 nests). A file with such a loop takes about 0.1 s longer to compile (0.20 against 0.10 s for jacobi-2d), half of it
-the ROCm compiler; others pay for the search only (0.7 ms on SQLite). gpucc finds that compiler beside the HIP library it runs on, or at
+the ROCm compiler; others pay for the search only (6.5 ms on SQLite). gpucc finds that compiler beside the HIP library it runs on, or at
 `GPUCC_OFFLOAD_CLANG`; the architecture is that of the compiling machine's GPU, or `GPUCC_OFFLOAD_ARCH` (a list).
 **Without a ROCm compiler gpucc works as before: the loops stay on the CPU and the report says so.** On a GPU of
 another architecture the program runs its own loops.
 
-**Same results.** The element is computed by the source's own expression; division is correctly rounded on
-this GPU (12,600 pairs of random bit patterns in the tests). The other rules are those above: any stored
+**Same results.** The element is computed by the source's own expression. Division is correctly rounded on
+this GPU (12,600 pairs of random bit patterns in the tests); the square root is corrected to that (12,600 as well).
+A largest or smallest value that is a zero whose sign depends on the order is left to the loop. The other rules are those above: any stored
 NaN, or an unusual floating-point mode, and the program's own loop does the work. Only the elements the nests store
-are written back; `nest.c` has the others on read-only pages.
+are written back (stores under a condition: only what changed); `nest.c` has the others on read-only pages.
+
+**Cost when the GPU is not used.** The test is a function of its own, so that it takes no registers from the loop;
+the loop itself is untouched. Vectorised stencils run at the same speed as without the feature; hotspot3D, whose loop
+is not vectorised, was 4% slower (0.570 against 0.550 s; 9% with the test in place).
 
 What the declarations say is read from the text as a guess, and the generated test makes the compiler verify
 it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
 declaration in scope and refuses.
 
-Tests: `nest.c` (11 loops taken, 18 look-alikes not, all fallbacks) and `fuzz_nest.py`, random time loops of which many are
-not parallel (6 programs in the gate; 80 more, with 630 loops on the GPU, were run by hand). With the dependence test broken on purpose, in two ways, the fuzzer reported 5 of 5 programs.
+Tests: `nest.c` (23 loops taken, 18 look-alikes not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
+above, of which many are not parallel. An earlier version of the pass was run with its dependence test broken on
+purpose, in two ways: the fuzzer reported 5 of 5 programs.
 
 ## Survey: where else could it pay?
 
@@ -189,7 +251,7 @@ whatever the GPU does.
 
 | nests | CPU time | could it pay? |
 |---|---|---|
-| time-stepped stencils: jacobi-2d 0.82, heat-3d 1.07, fdtd-2d 0.69, adi 6.7 | high | **done**, see above. Still open: Rodinia's hotspot, hotspot3D and srad (conditions, `do` loops, sums) and loops.c, whose time loop is in the caller |
+| time-stepped stencils: jacobi-2d 0.82, heat-3d 1.07, fdtd-2d 0.69, adi 6.7 | high | **done**, see above. Rodinia's hotspot3D and srad_v1 and the stencil of loops.c too; hotspot cannot (above) |
 | seidel-2d 13.2 | highest | yes, but only as wavefronts (diagonals in time and space); results stay exact. Largest single gain, hardest |
 | floyd-warshall 2.7 (integers) | high | **yes**: n sweeps over one array |
 | lu 1.05, ludcmp 1.14, cholesky 0.79, gramschmidt 0.19 | high | yes at these sizes: an outer loop that stays on the GPU, triangular inner loops |
@@ -322,20 +384,15 @@ loop runs:
 7. Memory, before anything is started or allocated: what is needed plus a reserve of 2 GB is free on the
    card according to the kernel driver, and 2 GB more than the result's size on the host; asked again
    through HIP before allocating. An over-committed card does not fail, it evicts into system memory.
-8. Nothing speaks against starting a GPU run-time in this process: `/dev/kfd` is accessible, the address
-   space is not limited, there is no seccomp sandbox. A failed start is remembered.
+8. Nothing speaks against starting the helper: `/dev/kfd` is accessible, address space and file size are
+   not limited, there is no seccomp sandbox. A failed start is remembered.
 9. Copy in, compute, check for NaNs, copy to a host staging buffer, and only then write the elements the
    loop would have written. A failure at any step leaves C as it was, and the GPU is not asked again.
 
 A launch does at most 2^34 steps (some 60 ms), so that a card that also draws the desktop keeps
 answering. Buffers over 256 MB are given back after each call.
 
-**What the process sees.** The threads of the GPU run-time are created with all signals blocked. Files it
-opens are closed in programs the program starts, and environment variables that ROCm's libraries add
-are taken out again (both only if the program had one thread when the GPU was started). errno is kept.
-A forked child runs its own loops. The library defines `pthread_create` (weakly) for the program, to hold
-back the service threads of the HSA runtime until its first call has returned (docs/amd-toolchain.md, "A
-start-up race in the HSA runtime"); every other call goes straight through.
+errno is kept. A forked child runs its own loops.
 
 ## Tests
 
@@ -348,6 +405,7 @@ start-up race in the HSA runtime"); every other call goes straight through.
   identical to gcc. With NaNs and infinities: identical to gpucc's own loop.
 - `process.c`: errno, signal mask, signals, environment, inherited files, four threads at once, a forked
   child, also pinned to one CPU.
+- The helper aborts or stops at different moments: ten runs, right output every time; no helper left behind.
 - Fallbacks, output identical: switched off, no libraries, no device, under the threshold, too little free
   GPU memory (simulated by a huge reserve), over the budget, limited address space.
 - Linking: by gcc with the library as object or shared, and without it (also `-pie`, `-no-pie`); gpucc
@@ -371,13 +429,7 @@ object" is tested as "of four compiles each way, some object is common to both".
 - **A program with undefined behaviour** (indexes past a row into the next, a result that really
   overlaps an input through a pointer the guard cannot see through) can behave differently on the
   two paths. The guard assumes subscripts stay inside the matrices.
-- **A forked child** gets no GPU (its loops run on the CPU). A GPU fault that the HIP runtime turns
-  into `abort()` (seen on this machine under contention, in gpucc itself) cannot be caught and
-  takes the program down. The library asks HIP to return an error instead
-  (`HIP_SKIP_ABORT_ON_GPU_ERROR`), but no GPU fault was provoked to test it: the machine is shared.
-- **More threads than the program made**: once the GPU has started, calls that need a single-threaded
-  process (`unshare(CLONE_NEWUSER)`) fail. File descriptor numbers handed out later are higher.
-- **Not tested**: other AMD cards, `-static` (no static C library here), `-shared` with a program that has the
+- **Not tested**: a real GPU fault or reset (see "The helper"), other AMD cards, `-static` (no static C library here), `-shared` with a program that has the
   library, a system that is really short of memory, gpucc's daemon mode.
 - **VLAs** (`double a[n][m]` parameters) are accepted by the recogniser, but gpucc's own VLA
   indexing is wrong today (see `docs/suites-amd.md`), so they were not tested.

@@ -1,5 +1,7 @@
 # Registers per live range (`o2_range_stage`)
 
+**Off by default since 2026-12-31** (`GPUCC_RANGES=2` turns it on): a random program found wrong code in it; the fix is under way.
+
 `src/gpu_ir_ranges.cuh`, called by `opt2_run` once the frame-slot stage is through. `GPUCC_RANGES=0` switches it
 off, `1` leaves only part A, `2` (default) has both. The algorithm is described at the top of the file.
 

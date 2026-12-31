@@ -1,0 +1,5 @@
+rejected by check: diff-gcc
+input bench: output of the rewritten program differs from the original's (gcc -O1 build, exit status 0, original 0); first differing line: `pattern 4194304 L3 decompress error Destination buffer is too small` (original: `pattern n=4194304 L3 -> 29463 hash 68eca7ddae95364a OK`)
+functions: ['ZSTD_seqToCodes']
+lines: [27, 86]
+inputs: []

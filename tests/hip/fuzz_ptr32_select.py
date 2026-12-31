@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Random whole programs against the selection of small pointers (docs/ptr32.md, src/ptr32_select.hpp).
+Each program has a few structures that point to each other and does ordinary things with them. Some programs also look at the
+layout of a structure: bytes, offsets, sizes, another type for the same memory, hidden behind variables, parameters, members,
+results, function pointers or a second file. gcc says what each must print; a structure taken wrongly prints
+something else. Every program runs with data low and with all of it in the overflow window.
+    tests/hip/fuzz_ptr32_select.py [--seeds N] [--start S] [--keep DIR] [gpucc]"""
+import argparse, os, random, re, subprocess, sys, tempfile
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SC = {"int": (4, 4), "char": (1, 1), "long": (8, 8), "short": (2, 2), "double": (8, 8), "unsigned": (4, 4)}
+
+class St:
+    def __init__(s, r, i, n):
+        s.name = f"S{i}"; s.f = []; s.ptr = []                         # (name, kind, target, count)
+        s.f.append(("next", "p", i, 0)); s.f.append(("key", "int", 0, 0))
+        for k in range(r.randint(1, 5)):
+            c = r.random()
+            if c < .5: s.f.append((f"p{k}", "p", r.randrange(n), 0))
+            elif c < .6: s.f.append((f"v{k}", "v", 0, 0))
+            elif c < .7: s.f.append((f"a{k}", "a", r.randrange(n), r.randint(2, 3)))
+            elif c < .75: s.f.append((f"c{k}", "s", 0, 0))
+            else: s.f.append((f"x{k}", r.choice(list(SC)), 0, 0))
+        r.shuffle(s.f)
+    def text(s):
+        o = []
+        for n, k, t, c in s.f: o.append(f"struct S{t} *{n};" if k == "p" else f"void *{n};" if k == "v" else f"const char *{n};" if k == "s" else f"struct S{t} *{n}[{c}];" if k == "a" else f"{k} {n};")
+        return f"struct {s.name} {{ {' '.join(o)} }};"
+    def off(s, want=None):                                              # layout with 8-byte pointers
+        at = 0; al = 1
+        for n, k, t, c in s.f:
+            z, a = SC.get(k, (8 * max(c, 1), 8)); at = (at + a - 1) // a * a
+            if n == want: return at
+            at += z; al = max(al, a)
+        return (at + al - 1) // al * al
+    def ptrs(s): return [x for x in s.f if x[1] == "p"]
+
+class Gen:
+    def __init__(g, seed):
+        g.r = random.Random(seed); r = g.r; g.n = r.randint(1, 4); g.S = [St(r, i, g.n) for i in range(g.n)]; g.fn = []; g.main = []; g.id = 0; g.two = r.random() < .3; g.far = []; g.traps = []
+    def new(g, p): g.id += 1; return f"{p}{g.id}"
+    def base(g):
+        r = g.r
+        for i, s in enumerate(g.S):
+            N = s.name; al = r.choice([f"malloc(sizeof(struct {N}))", f"calloc(1, sizeof *p)", f"get(sizeof(struct {N}))", f"malloc(sizeof *p)"])
+            g.fn.append(f"struct {N} *mk{i}(int k, struct {N} *n) {{ struct {N} *p = {al}; memset(p, 0, sizeof *p); p->key = k; p->next = n; return p; }}")
+            links = [x for x in s.ptrs() if x[0] != "next"]
+            body = "".join(f" if (p->{n}) s = s * 7 + p->{n}->key;" for n, k, t, c in links)
+            for n, k, t, c in s.f:
+                if k == "v": body += f" if (p->{n}) s = s * 3 + ((struct {N} *)p->{n})->key;"
+                if k == "s": body += f" if (p->{n}) s = s * 3 + p->{n}[0];"
+                if k == "a": body += "".join(f" if (p->{n}[{q}]) s = s * 5 + p->{n}[{q}]->key;" for q in range(c))
+                if k in SC and n != "key": body += f" s += (long)p->{n};"
+            (g.far if g.two and r.random() < .5 else g.fn).append(f"long sum{i}(struct {N} *p) {{ long s = {i}; for (; p; p = p->next) {{ s = s * 3 + p->key;{body} }} return s; }}")
+            g.main.append(f"struct {N} *l{i} = 0, *q{i}, *t{i}; for (i = 0; i < {r.randint(3, 40)}; i++) l{i} = mk{i}(i * {r.randint(1, 9)}, l{i});")
+    def op(g):
+        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; l = f"l{i}"; q = f"q{i}"; t = f"t{i}"; f = r.choice(s.f); j = r.randrange(g.n)
+        c = r.randrange(13)
+        if c == 0: return f"for ({t} = 0; {l}; {l} = {q}) {{ {q} = {l}->next; {l}->next = {t}; {t} = {l}; }} {l} = {t};"
+        if c == 1:
+            for n, k, T, cnt in s.f:
+                if k == "p" and n != "next": return f"for ({q} = {l}; {q}; {q} = {q}->next) {q}->{n} = l{T};" if T != i else f"for ({q} = {l}; {q}; {q} = {q}->next) {q}->{n} = {q}->next ? {q}->next : {l};"
+        if c == 2: return f"if ({l} && {l}->next) {{ {q} = {l}->next; {l}->next = {q}->next; free({q}); " + "}" if not any(k in "pva" for n, k, *_ in s.f if n != "next") else f"if ({l}) {l}->key ^= {r.randint(1, 99)};"
+        if c == 3: return f"{{ struct {N} z = *{l}, y; y = z; y.key += {r.randint(1, 9)}; *{l} = y; }}"
+        if c == 4: return f"{{ struct {N} *a = malloc({r.randint(2, 9)} * sizeof *a); int n = 2; memset(a, 0, 2 * sizeof *a); a = realloc(a, 20 * sizeof *a); for (i = 0; i < 20; i++) {{ if (i >= n) memset(a + i, 0, sizeof *a); a[i].key = i; a[i].next = i ? &a[i - 1] : {l}; }} {l} = a + 19; printf(\"%ld \", (long)({l} - a)); }}"
+        if c == 5:
+            nm = g.new("own"); g.fn.append(f"static struct {N} {nm}[3]; void set{nm}(struct {N} *p, struct {N} *v) {{ p->next = v; }}")
+            return f"{{ struct {N} loc; memset(&loc, 0, sizeof loc); loc.key = 5; {nm}[1].key = 9; set{nm}({nm} + 1, {l}); set{nm}(&loc, {nm} + 1); {q} = mk{i}(3, 0); set{nm}({q}, &loc); printf(\"%ld %d \", sum{i}({q}), {q}->next == &loc); {l} = {nm} + 1; }}"
+        if c == 6:
+            for n, k, T, cnt in s.f:
+                if k == "v": return f"{{ void *w = {l}; for ({q} = {l}; {q}; {q} = {q}->next) {{ {q}->{n} = w; w = {q}; }} }}"
+        if c == 7:
+            for n, k, T, cnt in s.f:
+                if k == "a": return f"{l}->{n}[{r.randrange(cnt)}] = l{T}; if ({l}->{n}[0] == {l}->{n}[1]) printf(\"eq \");"
+        if c == 8:
+            nm = g.new("walk"); g.fn.append(f"int {nm}(struct {N} *p) {{ return p ? p->key + {nm}(p->next) % 1000 : {r.randint(0, 9)}; }}"); return f"printf(\"%d \", {nm}({l}));"
+        if c == 9: return f"{{ struct {N} **w = &{l}; while (*w) w = &(*w)->next; *w = mk{i}({r.randint(1, 50)}, 0); }}"
+        if c == 10:
+            nm = g.new("cmp"); g.fn.append(f"int {nm}(const void *a, const void *b) {{ const struct {N} *x = a, *y = b; return x->key < y->key ? -1 : x->key > y->key; }}")
+            return f"{{ struct {N} *a = calloc(12, sizeof *a); for (i = 0; i < 12; i++) a[i].key = i * 5 % 12; qsort(a, 12, sizeof *a, {nm}); for (i = 0; i < 12; i++) a[i].next = i ? a + i - 1 : 0; printf(\"%ld \", sum{i}(a + 11)); }}"
+        if c == 11:
+            for n, k, T, cnt in s.f:
+                if k == "s": return f"for (i = 0, {q} = {l}; {q}; {q} = {q}->next, i++) {q}->{n} = \"abcdefgh\" + i % 8;"
+        return f"printf(\"%ld \", sum{i}({l}));"
+    def hide(g, i, use, ret="long"):                                     # `use` looks at `void *v`; reached in a roundabout way
+        r = g.r; N = g.S[i].name; nm = g.new("look"); g.fn.append(f"{ret} {nm}(const void *v) {{ {use} }}"); a = f"l{i}"
+        for _ in range(r.randint(0, 3)):
+            k = r.randrange(5); n2 = g.new("via")
+            if k == 0: g.fn.append(f"{ret} {n2}(const void *w) {{ const void *u = w; return {nm}(u); }}")
+            elif k == 1: g.fn.append(f"static const void *box{n2}; {ret} {n2}(const void *w) {{ box{n2} = w; return {nm}(box{n2}); }}")
+            elif k == 2: g.fn.append(f"struct B{n2} {{ int z; const void *d; }}; {ret} {n2}(const void *w) {{ struct B{n2} b, *c = &b; b.d = w; return {nm}(c->d); }}")
+            elif k == 3: g.fn.append(f"{ret} {n2}(const void *w) {{ {ret} (*f)(const void *) = {nm}; return f(w); }}")
+            else: g.fn.append(f"const void *id{n2}(const void *w) {{ return w; }} {ret} {n2}(const void *w) {{ return {nm}(id{n2}(w)); }}")
+            nm = n2
+        return f"printf(\"%ld \", (long){nm}({a}));"
+    def trap(g):
+        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(14); g.traps.append(c)
+        if c == 0: return g.hide(i, f"return *(const int *)((const char *)v + {o});")
+        if c == 1: return g.hide(i, f"const unsigned char *c = v; return c[{o}] + 256 * c[{o + 1}];")
+        if c == 2: return g.hide(i, f"long b[40]; memcpy(b, v, {s.off()}); return ((int *)b)[{o // 4}];")
+        if c == 3: tw = g.new("Twin"); g.fn.append(f"struct {tw} {{ " + " ".join(f"{k} {n};" if k in SC else f"long {n}{'[%d]' % cnt if cnt else ''};" for n, k, t, cnt in s.f) + " };"); return g.hide(i, f"const struct {tw} *t = v; return t->key;")
+        if c == 4: return f"printf(\"%d \", (int)offsetof(struct {N}, key));"
+        if c == 5: return f"{{ int z = sizeof(struct {N}), y = z + 1; printf(\"%d \", y); }}"
+        if c == 6: u = g.new("U"); g.fn.append(f"union {u} {{ struct {N} s; int w[60]; }};"); return f"{{ union {u} u; memset(&u, 0, sizeof u); u.s = *l{i}; printf(\"%d \", u.w[{o // 4}]); }}"
+        if c == 7: return f"{{ FILE *f = tmpfile(); char b[400]; int k; fwrite(l{i}, sizeof *l{i}, 1, f); rewind(f); printf(\"%d \", (int)fread(b, 1, 400, f)); memcpy(&k, b + {o}, 4); printf(\"%d \", k); fclose(f); }}"
+        if c == 8: return f"{{ int *k = &l{i}->key; struct {N} *b = (struct {N} *)((char *)k - {o}); printf(\"%d \", b == l{i}); }}"
+        if c == 9: v = g.new("va"); g.fn.append(f"int {v}(int n, ...) {{ va_list a; long *w; va_start(a, n); w = va_arg(a, long *); va_end(a); return ((int *)w)[{o // 4}]; }}"); return f"printf(\"%d \", {v}(1, (void *)l{i}));"
+        if c == 10: v = g.new("sz"); g.fn.append(f"int {v}(unsigned long z) {{ return z == {s.off()}; }}"); return f"printf(\"%d \", {v}(sizeof(struct {N})));"
+        if c == 11: return f"{{ unsigned long a = (unsigned long)l{i} + {o}; printf(\"%d \", *(int *)a); }}"
+        if c == 12: return f"{{ int t[400], z = sizeof(struct {N}); for (i = 0; i < 400; i++) t[i] = i * 3; printf(\"%d \", t[z]); }}"
+        return f"{{ void *b = calloc(1, 400); struct {N} *a; ((int *)b)[{o // 4}] = 77; a = b; printf(\"%d \", a->key); }}"
+    def program(g):
+        r = g.r; g.base()
+        for _ in range(r.randint(3, 12)): x = g.op(); g.main.append(x)
+        if r.random() < .5:
+            for _ in range(r.randint(1, 2)): g.main.insert(r.randint(g.n, len(g.main)), g.trap())
+        g.main += [f"printf(\"%ld \", sum{i}(l{i}));" for i in range(g.n)]
+        head = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdarg.h>\n#include <stddef.h>\n" + "".join(f"struct S{i};\n" for i in range(g.n)) + "\n".join(s.text() for s in g.S) + "\n" + "".join(f"long sum{i}(struct S{i} *p);\n" for i in range(g.n)) + "void *get(unsigned long n);\n"
+        get = "static char *pool; static unsigned long left; void *get(unsigned long n) { void *p; n = (n + 15) & ~15UL; if (left < n) { pool = malloc(4000); left = 4000; } p = pool; pool += n; left -= n; return p; }" if r.random() < .3 else "void *get(unsigned long n) { void *p = malloc(n); if (!p) exit(3); return p; }"
+        a = head + get + "\n" + "\n".join(g.fn) + "\nint main(void) {\n int i;\n " + "\n ".join(g.main) + "\n puts(\"\"); return 0;\n}\n"
+        return [a] + ([head + "\n".join(g.far) + "\n"] if g.far else [])
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("gpucc", nargs="?", default=os.path.join(ROOT, "build-hip/gpucc"))
+    ap.add_argument("--seeds", type=int, default=40); ap.add_argument("--start", type=int, default=1); ap.add_argument("--keep")
+    o = ap.parse_args(); bad = took = trapped = skipped = 0
+    with tempfile.TemporaryDirectory() as W:
+        for s in range(o.start, o.start + o.seeds):
+            g = Gen(s); fs = []
+            for k, t in enumerate(g.program()): fs.append(f"{W}/s{s}_{k}.c"); open(fs[-1], "w").write(t)
+            c = subprocess.run(["gcc", "-w", "-O1", *fs, "-o", f"{W}/r{s}"], capture_output=True, text=True)
+            if c.returncode: print(f"seed {s}: gcc: {c.stderr[:300]}"); bad += 1; continue
+            run = lambda exe, env={}: (lambda p: (p.returncode, p.stdout))(subprocess.run([exe], capture_output=True, text=True, errors="replace", timeout=60, env={**os.environ, **env}))
+            want = run(f"{W}/r{s}")
+            if want[0]: skipped += 1; continue                                          # the program itself is at fault
+            c = subprocess.run([os.path.join(ROOT, "tests/hip/grun.sh"), "60", o.gpucc, "-fptr32-report", *fs, "-o", f"{W}/g{s}"], capture_output=True, text=True)
+            taken = re.findall(r"struct (S\d+): taken", c.stderr); took += bool(taken); trapped += bool(g.traps)
+            why = "does not compile" if not os.path.exists(f"{W}/g{s}") else "compiled again" if "compiling again" in c.stderr else "not understood" if "nothing taken: /" in c.stderr else ""
+            if not why:
+                for env in ({}, {"GPUCC_PTR32_LOW_MB": "0"}):
+                    if run(f"{W}/g{s}", env) != want: why = f"wrong output {env}"
+            if why:
+                bad += 1; print(f"seed {s}: {why}; taken {taken}; traps {g.traps}; {[l for l in c.stderr.splitlines() if 'nothing taken' in l or 'error' in l][:2]}")
+                if o.keep: os.makedirs(o.keep, exist_ok=True); [open(os.path.join(o.keep, os.path.basename(f)), "w").write(open(f).read()) for f in fs]
+    print(f"fuzz_ptr32_select: {o.seeds} programs, {took} with something taken, {trapped} that look at a layout, {skipped} left out, {bad} bad"); return bad != 0
+sys.exit(main())

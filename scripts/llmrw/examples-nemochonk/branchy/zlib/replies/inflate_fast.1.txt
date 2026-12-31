@@ -1,0 +1,67 @@
+function: inflate_fast
+verdict: rewrite
+kinds: shorten-chain, idiom
+note: The marked direct-match copy loop is replaced by memcpy/memset where valid and by preloaded copy blocks for overlapping matches, breaking the store-to-load dependency chain.
+patch:
+@@ inflate_fast
+<<<<
+                else {
+                    from = out - dist;          /* copy direct from output */
+                    do {                        /* minimum length is three */
+                        *out++ = *from++;
+                        *out++ = *from++;
+                        *out++ = *from++;
+                        len -= 3;
+                    } while (len > 2);
+                    if (len) {
+                        *out++ = *from++;
+                        if (len > 1)
+                            *out++ = *from++;
+                    }
+                }
+====
+                else {
+                    unsigned char a, b, c;
+                    from = out - dist;          /* copy direct from output */
+                    if (dist >= len) {
+                        __builtin_memcpy(out, from, len);
+                        out += len;
+                        len = 0;
+                    }
+                    else if (dist == 1) {
+                        a = from[0];
+                        __builtin_memset(out, a, len);
+                        out += len;
+                        len = 0;
+                    }
+                    else if (dist == 2) {
+                        while (len > 1) {
+                            a = from[0];
+                            b = from[1];
+                            *out++ = a;
+                            *out++ = b;
+                            from += 2;
+                            len -= 2;
+                        }
+                        if (len)
+                            *out++ = *from++;
+                    }
+                    else {
+                        while (len > 2) {
+                            a = from[0];
+                            b = from[1];
+                            c = from[2];
+                            *out++ = a;
+                            *out++ = b;
+                            *out++ = c;
+                            from += 3;
+                            len -= 3;
+                        }
+                        if (len) {
+                            *out++ = *from++;
+                            if (len > 1)
+                                *out++ = *from++;
+                        }
+                    }
+                }
+>>>>
