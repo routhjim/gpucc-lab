@@ -170,6 +170,12 @@ enum TgtIsa : uint32_t {
     // calls unlikely where the source has them (ir_cold_mark; set by the host for the lowering kernel only)
     TGT_NO_COLD_LAYOUT = 1u << 17,
 };
+// Transforms of the code generator that can be switched off (TargetCfg::fe_off; GPUCC_FE_OFF=<number>).
+enum FeOff : uint8_t {
+    FE_NO_EXTERN_INLINE = 1u << 0,   // keep calls of functions with external linkage (also set by -fPIC: they may be replaced at load time)
+    FE_NO_SELF_INLINE   = 1u << 1,   // no copies of a recursive function inside itself
+    FE_NO_UNROLL        = 1u << 2,   // short loops with a constant trip count stay loops
+};
 struct TargetCfg {
     uint32_t isa;                 // TgtIsa bits: instruction sets the generated code may use (none in kernel builds), core properties
     uint8_t  func_align;
@@ -181,7 +187,7 @@ struct TargetCfg {
     uint8_t  jtab_min_cases;      //   cases whose values span at most jtab_density * cases + 8 and at
     uint8_t  jtab_density;        //   most jtab_max_entries table entries
     uint8_t  cmov_max_ops;        // if-conversion: 0 = none, 1 = one-op arms, more = arms of up to that many ops (the optimizer does at most 4)
-    uint8_t  pad0;
+    uint8_t  fe_off;              // FeOff bits: front-end transforms switched off (0 = all on)
     uint32_t loop_align_max_ops;  // functions of more IR ops than this get no loop alignment (0 = no limit)
 };
 // The values every field had before the table existed (also what a zero-filled TuEnv must not be used with).
@@ -212,11 +218,15 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 //   bits 4-6   type class of the lvalue (IRF_C_*). 0 = nothing is known about the access: it may
 //              touch an object of any type and it may be volatile, so it is never removed, moved or
 //              merged. Every other value says "an ordinary access of a non-volatile lvalue".
-//   bit  7     the struct id below is the type id itself (else a hash of it)
+//   bit  7     class 0: no volatile access all the same (IRF_NONVOL). Else:
+//              the struct id below is the type id itself (else a hash of it)
 //   bits 8-18  struct id (0 = none): the struct type whose direct member the lvalue is, or lies in
 //   bits 19-31 byte offset of that member in the struct
 //   for a call:
 //   bit  4     the callee writes no memory the program can read back (IRF_CALL_NOWRITE)
+//   for a jump (IR_JMP, IR_JCC):
+//   bit  8     part of the dispatch of a `switch` (IRF_SWITCH). The dispatch stands behind the cases, so its jumps
+//              go backward and are no loops
 // ============================================================
 #define IRF_DEPTH_MASK   7u
 #define IRF_COLD         8u
@@ -233,14 +243,18 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
                                // double, a member reached through a union, and everything when
                                // type-based rules are off
 #define IRF_SID_EXACT    (1u << 7)
+#define IRF_NONVOL       (1u << 7)        // on an access of class 0 (all else 0): what it touches is unknown, but nothing volatile was named
 #define IRF_SID_SHIFT    8
 #define IRF_SID_MASK     (0x7FFu << IRF_SID_SHIFT)
 #define IRF_OFF_SHIFT    19
 #define IRF_OFF_MAX      0x1FFFu
 #define IRF_ACC_MASK     0xFFFFFFF0u      // everything that describes the access (not the place)
 #define IRF_CALL_NOWRITE (1u << 4)
+#define IRF_SWITCH       (1u << 8)
 #define IRF_PLACE_MASK   (IRF_DEPTH_MASK | IRF_COLD)
 __host__ __device__ __forceinline__ uint32_t irf_cls(uint32_t f) { return (f & IRF_CLS_MASK) >> IRF_CLS_SHIFT; }
+// certainly no volatile access?
+__host__ __device__ __forceinline__ bool irf_nonvol(uint32_t f) { return (f & (IRF_CLS_MASK | IRF_NONVOL)) != 0u; }
 __host__ __device__ __forceinline__ uint32_t irf_sid(uint32_t f) { return (f & IRF_SID_MASK) >> IRF_SID_SHIFT; }
 __host__ __device__ __forceinline__ uint32_t irf_off(uint32_t f) { return f >> IRF_OFF_SHIFT; }
 // The struct part of a fact word for member offset `off` of struct type `tid` (0 when it does not fit).
@@ -287,12 +301,14 @@ __host__ __device__ __forceinline__ bool irf_may_alias(uint32_t fa, uint32_t fb,
 //                                was: as a variable or function (FXV_VAR), as a member (FXV_MEMBER) or
 //                                as a type name (FXV_TYPE). The kind is mixed into the hash.
 //   word  FXV_COUNT              number of places found
+//   word  FXV_CHANGED            the round added something to the filter
 //   from  FXV_MAPS               one bit per 8 tokens of the wave's token stream, then of the PCH's:
 //                                code compiled from this block may contain a volatile access that no
 //                                name gives away (the keyword in a body or a parameter list, a
 //                                volatile type name used there, __auto_type)
 #define FXV_BLOOM_WORDS 2048u
 #define FXV_COUNT       2048u
+#define FXV_CHANGED     2049u
 #define FXV_MAPS        2050u
 #define FXV_BLK_SHIFT   3u                                    // tokens per map bit: 2^3
 #define FXV_MAP_WORDS(ntok) (((ntok) >> (FXV_BLK_SHIFT + 5u)) + 1u)
@@ -333,6 +349,7 @@ static constexpr uint32_t INL5_SMALL_TOKS    = 96u;
 static constexpr uint32_t INL5_DEF_MAX_TOKS  = 96u;
 static constexpr uint32_t INL5_DEF_BUDGET    = 4096u;
 static constexpr uint32_t INL5_DEF_COLD_TOKS = 96u;    // = INL5_SMALL_TOKS: no extra limit outside loops by default
+static constexpr uint32_t INL5_EXT_COLD_TOKS = 32u;    // the same for a callee with external linkage: its own copy stays in the object, so size only grows
 static constexpr uint32_t INL5_MAX_DEPTH     = 8u;     // nested inlined bodies
 static constexpr uint32_t INL5_REL_NUM       = 4u;     // per-function budget = min(budget, INL5_REL_BASE + INL5_REL_NUM * own tokens)
 static constexpr uint32_t INL5_REL_BASE      = 256u;
@@ -356,12 +373,34 @@ inline __host__ __device__ uint32_t inl5_fn_budget(uint32_t cf, uint32_t toks) {
     uint32_t t = toks * (g ? g : INL5_REL_NUM) + INL5_REL_BASE;
     return (t < b) ? t : b;
 }
+// Self-inlining (docs/inlining.md): the callee tokens a recursive function of `toks` body tokens may absorb as copies
+// of itself. (k_generate's IR arena is sized for a growth factor of 7.)
+static constexpr uint32_t INL5_SELF_DEPTH = 4u;     // most levels of copies
+inline __host__ __device__ uint32_t inl5_self_budget(uint32_t cf, uint32_t toks) {
+    const uint32_t b = inl5_budget(cf), t = toks * 7u + INL5_REL_BASE;
+    return (t < b) ? t : b;
+}
+// Levels of copies for a body of `toks` tokens with `calls` calls of itself: every level is complete or absent.
+inline __host__ __device__ uint32_t inl5_self_levels(uint32_t cf, uint32_t toks, uint32_t calls) {
+    const uint32_t cap = inl5_self_budget(cf, toks);
+    uint32_t sum = 0u, lvl = toks, d = 0u;
+    while (d < INL5_SELF_DEPTH) {
+        lvl *= calls; sum += lvl;
+        if (calls == 0u || sum > cap) break;
+        d++;
+    }
+    return d;
+}
 // Extra IR room a function of `toks` body tokens gets for inlined callee bodies (ops).
-inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks) {
+inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks, bool self_calls = false) {
     if (!cf_hosted_opt(cf)) return 0u;
     uint32_t t = inl5_fn_budget(cf, toks);
+    if (self_calls) { const uint32_t s = inl5_self_budget(cf, toks); if (s > t) t = s; }
     return (t + (t >> 1) + 64u) * 6u;       // 6 IR ops per token, as for the function's own tokens
 }
+// Short loops with a constant trip count (try_unroll_for): limits.
+static constexpr uint32_t UNR_MAX_TRIP = 8u;        // iterations
+static constexpr uint32_t UNR_MAX_TOKS = 288u;      // body tokens times iterations, inner loops multiplied out
 // Why a called function is not an inlining candidate (GPUCC_INLINE_TRACE=1 prints these per function).
 enum InlFact : uint32_t {
     INLF_NOT_STATIC = 1u << 0,  // external linkage

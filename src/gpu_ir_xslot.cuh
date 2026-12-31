@@ -2,6 +2,7 @@
 // ============================================================
 // Floating-point frame slots in XMM registers (O2_TGT_XSLOT; GPUCC_XSLOT=0 switches it off). Included by gpu_ir_opt2.cuh in front of
 // opt2_run, which calls o2_xslot_stage once, behind the frame-slot stage for general registers.
+// (Not inlined: inside opt2_run it brings the stale-register defect of docs/amd-toolchain.md back; the build check reports it.)
 //
 // The code generator keeps every `double` / `float` local, and every floating-point temporary, in the
 // frame. A sum in a loop then goes through memory once per iteration: about 8 cycles instead of the 3
@@ -86,7 +87,7 @@ __host__ __device__ __forceinline__ int32_t o2x_access(const IrOp& o, bool& st) 
 
 // Returns true (in every chunk alike) when it changed the function. L and P describe the ops exactly.
 template <class SY>
-__device__ inline bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n,
+__device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n,
                                       const uint32_t* __restrict__ L, const O2Pre* __restrict__ P, uint32_t* __restrict__ S,
                                       uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W) {
     #define O2X_V(i) S[O2S_W * (i)]

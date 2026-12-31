@@ -1,4 +1,5 @@
 #pragma once
+#include "fp_literal.hpp"
 #include "common.cuh"
 #include <cub/cub.cuh>
 
@@ -264,87 +265,13 @@ __device__ __noinline__ void parse_float_token(
     if (end > 0 && (s[end-1] == 'f' || s[end-1] == 'F')) { fl |= TF_FLOAT32; end--; }
     else if (end > 0 && (s[end-1] == 'l' || s[end-1] == 'L')) { fl |= TF_LDOUBLE; end--; }
 
+    // Correctly rounded (fp_literal.hpp). out_val is always a double; a literal with suffix f is rounded once, to
+    // float, and that float is what the double holds.
+    const bool f32 = (fl & TF_FLOAT32) != 0;
     double dv = 0.0;
-    if (is_hex) {
-        uint32_t i = 2;
-        double mant = 0.0;
-        while (i < end && is_xdigit_ch((unsigned char)s[i])) {
-            char c = s[i++];
-            int d = (c >= '0' && c <= '9') ? (c - '0') :
-                    (c >= 'a' && c <= 'f') ? (c - 'a' + 10) : (c - 'A' + 10);
-            mant = mant * 16.0 + d;
-        }
-        if (i < end && s[i] == '.') {
-            i++;
-            double frac = 1.0 / 16.0;
-            while (i < end && is_xdigit_ch((unsigned char)s[i])) {
-                char c = s[i++];
-                int d = (c >= '0' && c <= '9') ? (c - '0') :
-                        (c >= 'a' && c <= 'f') ? (c - 'a' + 10) : (c - 'A' + 10);
-                mant += d * frac;
-                frac /= 16.0;
-            }
-        }
-        int exp2 = 0;
-        if (i < end && (s[i] == 'p' || s[i] == 'P')) {
-            i++;
-            int sign = 1;
-            if (i < end && (s[i] == '+' || s[i] == '-')) { if (s[i] == '-') sign = -1; i++; }
-            while (i < end && is_digit_ch((unsigned char)s[i])) exp2 = exp2 * 10 + (s[i++] - '0');
-            exp2 *= sign;
-        }
-        dv = ldexp(mant, exp2);
-    } else {
-        uint32_t i = 0;
-        double mant = 0.0;
-        uint64_t mant_u = 0;   // the same digits as an exact integer (up to 19 digits fit)
-        int exp10 = 0;
-        int sig_digits = 0;
-        while (i < end && is_digit_ch((unsigned char)s[i])) {
-            if (sig_digits < 19) {
-                mant_u = mant_u * 10u + (uint64_t)(s[i] - '0');
-                mant = mant * 10.0 + (s[i] - '0');
-                if (mant > 0.0) sig_digits++;
-            } else {
-                exp10++;
-            }
-            i++;
-        }
-        if (i < end && s[i] == '.') {
-            i++;
-            while (i < end && is_digit_ch((unsigned char)s[i])) {
-                if (sig_digits < 19) {
-                    mant_u = mant_u * 10u + (uint64_t)(s[i] - '0');
-                    mant = mant * 10.0 + (s[i] - '0');
-                    if (mant > 0.0) sig_digits++;
-                    exp10--;
-                }
-                i++;
-            }
-        }
-        if (i < end && (s[i] == 'e' || s[i] == 'E')) {
-            i++;
-            int sign = 1;
-            if (i < end && (s[i] == '+' || s[i] == '-')) { if (s[i] == '-') sign = -1; i++; }
-            int e = 0;
-            while (i < end && is_digit_ch((unsigned char)s[i])) {
-                if (e < 10000) e = e * 10 + (s[i] - '0');
-                i++;
-            }
-            exp10 += sign * e;
-        }
-        // Correctly rounded fast path: an integer below 2^53 and a power of ten up to 1e22 are both
-        // exact doubles, so one multiply or divide gives the nearest double (e.g. 1.2 = 12 / 10).
-        static const double P10[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12,
-                                       1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
-        if (mant_u != 0 && mant_u < (1ull << 53) && exp10 >= -22 && exp10 <= 22) {
-            dv = (exp10 < 0) ? ((double)mant_u / P10[-exp10]) : ((double)mant_u * P10[exp10]);
-        } else if (exp10 != 0 && mant != 0.0) {
-            dv = mant * pow(10.0, (double)exp10);
-        } else {
-            dv = mant;
-        }
-    }
+    uint64_t v = is_hex ? fpl_hex(s, end, f32) : fpl_decimal(s, end, f32);
+    if (f32) { const uint32_t v32 = (uint32_t)v; float fv; memcpy(&fv, &v32, 4); dv = (double)fv; }
+    else memcpy(&dv, &v, 8);
     uint64_t bits = 0;
     memcpy(&bits, &dv, sizeof(double));
     out_val = bits;

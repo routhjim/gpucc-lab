@@ -322,3 +322,82 @@ build 33 s, waited 0 s, measured 6 s
 ```
 
 Checks: gate 303, PolyBench 30/30, LLVM SingleSource 201 and GCC torture 1434 matching (as before), Rodinia as before, kernel boots.
+
+### 2026-12-31: local structs and arrays in registers (GPUCC_OPT2B bit 15)
+
+What kept them in memory. In mbedTLS's SHA-256 three places need `local.A[]` in memory: the fill loop with a variable index, the output
+loop, and the wipe at the end. Rewriting one or two of them by hand helps little, all three gives 872 instructions instead of
+1107 (gcc -O3: 983). In zstd's sequence encoder it was something else: the address of the bit stream sat in the parameter slots of inlined
+helpers, the code generator uses those slots for ordinary values as well, and dead `if (MEM_32bits())` arms added more uses.
+
+What was built (`src/gpu_ir_opt2.cuh`, comment "splitting"): a slot may change between register and memory on the way, with the moves
+in front of and behind loops; addresses in slots are followed along the flow (`o2_addrflow_stage`); unreachable code goes first.
+
+Cycles against ed3671f, two to four link positions, minimum of 2 runs: zstd -16.7%, mbedTLS -10.6% (instructions -7.9%, -17.2%);
+zlib and Lua within 1%. SQLite was 4% slower at first: a 2-byte store followed by an 8-byte load of the same slot
+(no store forwarding) in the parser. Such slots are not split any more, and SQLite is within the spread of link positions.
+Of the -16.7% in zstd about 12 come from the address and dead-code stages alone. These numbers were
+taken before the 6000-op limit went in. Compile time of sqlite3.c: about +20 ms (loaded machine, minimum 510 -> 528 ms).
+
+On the tree with vec3 merged, `scripts/quick.py` against gcc -O3 (old = ed3671f, which has neither): zstd 2.06 -> 1.75, mbedTLS 1.30 -> 1.14,
+SQLite 1.51 -> 1.50, Lua 1.38 -> 1.36, zlib 1.44 -> 1.45. (The PolyBench change in that run is vec3's.)
+
+Two older defects of the stage went with it. Volatile locals were given registers; now they stay in memory (tests/hip/vollocal.c, counted in the
+object code). And in a function of fewer than 1024 ops the locals behind a large array get registers too: the slot table skips
+the parts of the frame no access names.
+
+Left: a hot loop that touches a slot once keeps it in memory in the whole loop; `FSE_initCState2` is not inlined, so the three
+`FSE_CState_t` of the encoder really escape; functions of 6000 IR ops or more (`sqlite3VdbeExec`) are not split.
+
+### 2026-12-31: calls, recursion and floating-point code outside array loops (branch fpcode)
+
+Olden power, bh and treeadd. What the extra instructions were:
+
+| cause | programs | fix |
+|---|---|---|
+| loops of 2 or 3 iterations over small local arrays: counter, guard and branch every time, and an indexed array cannot live in registers | power, bh | written out by the code generator (`try_unroll_for`, [inlining.md](inlining.md)) |
+| a recursive function runs one level per call | treeadd, bisort, health | copies of the function inside itself (`inl5_self_levels`) |
+| `if (p == NULL) return 0;` behind a full prologue | treeadd | early exits in front of the prologue (`src/gpu_ir_exit.cuh`) |
+| only `static` functions were inlined | power | external ones too, except weak ones and with `-fPIC` |
+| `1 / (1 + x)`: the integer constant converted at run time; copies made with `movsd r,r`, which waits for the old target | power | constant folded in the value pass; `movaps` |
+
+Billions of user-mode cycles (middle of 3 runs, busy machine; before and after not in the same minute):
+
+| program | gcc -O3 | before | after | before / gcc | after / gcc | instructions after / gcc |
+|---|---:|---:|---:|---:|---:|---:|
+| power | 1.65-1.67 | 3.94 | 2.43 | 2.38 | 1.46 | 2.67 |
+| bh | 4.43-4.66 | 8.56 | 8.11 | 1.93 | 1.74 | 2.01 |
+| treeadd | 8.88-9.40 | 20.57 | 11.91 | 2.32 | 1.27 | 0.98 |
+
+Not better: heartwall (3 frames) takes 12% fewer instructions and 5 to 8% more cycles; not explained (not the loop alignment).
+sqlite3.c: `.text` +9%, compile time unchanged within the noise.
+
+Left: struct copies of a parameter passed by value (bh: the frame-slot stage's field work); values that live across the `sqrt` errno
+call stay in memory although the call is almost never made; address of a local array handed to an inlined function stays a pointer;
+pairs of divisions that gcc does in one `divpd`; `fabs` through a general register.
+
+Found on the way, older than this branch: decimal floating-point literals are not always rounded correctly (`1e300`, `1e23`, `1e50` are one unit off,
+`2.2250738585072014e-308` becomes 0).
+
+### 2026-12-31: the same command gave different code (branch unstable)
+
+A kernel batch (1,778 files, 18 waves) compiled `drivers/pci/remove.c` right once and wrong from then on, with the same binary: a
+call that `CONFIG_OF=n` makes dead stayed, and the kernel did not link. Two defects in `k_fx_vol`, the pass that collects the
+names of volatile objects ([facts.md](facts.md)), and one found on the way:
+
+| defect | effect | fix |
+|---|---|---|
+| its threads read the filter that other threads were filling | the set depended on timing; since volatile type names mark locals (branch sroa) that decides whether a local's value is known | rounds that read the previous round's filter, until nothing is added |
+| it took type names, parameters and initialisers for declared names | `bool`, `device`, `device_node` became volatile and fed the next `typeof`; more than half of the filter's bits were set in two waves | only declared names: about 200 to 300 bits per wave |
+| a typedef of a typedef of a typedef of a volatile type could be missed (fixed number of rounds) | accesses merged that must not be | the same rounds |
+| the code generator's `DeclScratch` header was never initialised | right only while fresh GPU memory is zero; crash or hang otherwise | `dscr.init()` per worker |
+
+The batch's code: 11,201 KB before, 11,086 KB now, the same functions in every run. Still open: the order of functions in `.text` differs in about 40 of the
+1,778 objects from run to run (their code does not), as does the order of literals.
+
+### 2026-12-31: a register per live range (GPUCC_RANGES)
+
+`o2_range_stage` ([ranges.md](ranges.md)): what the frame-slot stage left in memory gets registers live range by live range, and a value may be
+in memory only around a call in an unlikely arm. Cycles over gcc -O3, before -> after: Lua 1.37 -> 1.20 (median of six link positions); minimum
+of 3 runs at one position: zstd 1.90 -> 1.75; SQLite 1.48 -> 1.49, zlib 1.36 -> 1.36 and mbedTLS 1.03 -> 1.06 are within the noise of such a run.
+Instructions: Lua -6.6%, zstd -2.5%, SQLite -1.1%. Compile time of sqlite3.c and shell.c 606 -> 640 ms. Functions of more than 16384 IR ops are left out.

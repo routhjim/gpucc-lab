@@ -114,6 +114,7 @@ struct X64Asm {
     // F (front-end facts): the IR recorder only
     __device__ __forceinline__ void f_acc(uint32_t) {}
     __device__ __forceinline__ void f_depth(int) {}
+    __device__ __forceinline__ void f_nonvol(bool) const {}
     __device__ __forceinline__ void f_cold(bool) {}
     __device__ __forceinline__ bool f_is_cold() const { return false; }
     __device__ __forceinline__ void f_mark_cold(uint32_t, uint32_t) {}
@@ -186,6 +187,7 @@ struct X64Asm {
     __device__ __forceinline__ void inline_asm(uint32_t, uint32_t) {}
     __device__ __forceinline__ void clabel(uint32_t, uint32_t, uint32_t = 0) {}
     __device__ __forceinline__ void frame_kill(int32_t, uint8_t = 0) {}
+    __device__ __forceinline__ void frame_volatile(int32_t, uint32_t) {}
     __device__ __forceinline__ void ret() { emit8(0xC3); }
     __device__ __forceinline__ void leave() { emit8(0xC9); }
     __device__ __forceinline__ void push(uint8_t r) { if (r >= 8) emit8(0x41); emit8(0x50 + (r & 7)); }

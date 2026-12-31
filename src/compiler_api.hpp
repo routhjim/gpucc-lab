@@ -188,6 +188,10 @@ void gpu_frontend_set_vectorize(int mode);
 // whether anything was taken, and whether pointers into the middle of blocks were seen.
 struct Ptr32Request { bool on = false, report = false; std::vector<std::string> names; bool taken = false, unit4 = false; };
 Ptr32Request& gpu_frontend_ptr32();
+// -fidle-cores (src/idle_rewrite.hpp): 0 = off, else bit 0 = let proven calls overlap on idle cores, bit 1 = report on
+// stderr what was taken and why other calls were not, bit 2 = the files of this compilation are linked into one program by the same
+// command (proofs may cross files), bit 3 = strict aliasing. Applies to the gpu_run_frontend calls that follow.
+void gpu_frontend_set_idle(int mode);
 
 // Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become
 // common symbols). Applies to the gpu_run_backend_arch_d calls that follow.

@@ -43,7 +43,7 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -101,7 +101,9 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "combine:GPUCC_OPT2B=-0x1000" "combine:GPUCC_OPT2B=-0x2000" "combine:GPUCC_OPT2B=-0x4000" "combine:GPUCC_OPT2B=-0x7F00" "tidy:GPUCC_OPT2B=-0x7F00" "stages:GPUCC_OPT2B=-0x7F00" \
          "latefold:GPUCC_OPT2C=0" "latefold:GPUCC_OPT2C=+0x400" "latefold:GPUCC_OPT2C=-0x1" "latefold:GPUCC_OPT2C=-0x2" "latefold:GPUCC_OPT2C=-0x4" "latefold:GPUCC_OPT2C=-0x8" \
          "latefold:GPUCC_OPT2C=-0x20" "latefold:GPUCC_OPT2C=-0x240" "latefold:GPUCC_OPT2C=-0x800" "latefold:GPUCC_OPT2C=-0x2000" "latefold:GPUCC_OPT2B=-0x7F00" \
-         "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0"; do
+         "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0" \
+         "splitslot:GPUCC_OPT2B=-0x8000" "splitslot:GPUCC_OPT2B=-0x8" "splitslot:GPUCC_OPT2B=-0x10000" "splitslot:GPUCC_OPT2=0" "splitslot:GPUCC_INLINE_SMALL=0" "stages:GPUCC_OPT2B=-0x8000" "slots:GPUCC_OPT2B=-0x8000" \
+         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
@@ -131,6 +133,12 @@ $R 60 $G -c -mcmodel=kernel tests/hip/memfacts_nsa.c -o $W/mf_k1.o >/dev/null 2>
 $R 60 $G -c -fno-strict-aliasing tests/hip/memfacts.c -o $W/mf_n.o >/dev/null 2>&1; $R 60 $G -c tests/hip/memfacts.c -o $W/mf_s.o >/dev/null 2>&1
 for o in mf_k1 mf_k2 mf_n mf_s; do objcopy -O binary --only-section=.text $W/$o.o $W/$o.text 2>/dev/null; done
 [ -s $W/mf_k1.text ] && cmp -s $W/mf_k1.text $W/mf_k2.text && [ -s $W/mf_n.text ] && ! cmp -s $W/mf_n.text $W/mf_s.text && ok "memfacts: kernel code has no type-based facts" || bad "memfacts: kernel code has no type-based facts"
+# Volatile locals: the loads and stores of the loops of tests/hip/vollocal.c, counted in the object code, also with
+# the optimizer not reading the facts.
+for v in "A=1" "GPUCC_OPT2B=-0x10000"; do
+  rm -f $W/vollocal.o; env $v $R 60 $G -c tests/hip/vollocal.c -o $W/vollocal.o >/dev/null 2>&1
+  [ -s $W/vollocal.o ] && python3 tests/hip/vollocal.py $W/vollocal.o && ok "volatile locals [$v]" || bad "volatile locals [$v]"
+done
 # Random programs (tests/hip/fuzz_mem.py: aliasing pointers, struct members, steps, short arms, volatile
 # objects) against gcc -O0, 24 seeds per setting, compiled in one process per setting.
 mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_mem.py $i > $W/fz/s$i.c; done
@@ -139,6 +147,26 @@ for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_OPT2C=+0x40
   rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"
+done
+# Random programs around local aggregates whose address is taken (tests/hip/fuzz_frame.py), the same way.
+rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_frame.py $i > $W/fz/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
+for v in "A=1" "GPUCC_OPT2B=-0x8000"; do
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
+  [ $n = 24 ] && ok "random frame programs [$v]" || bad "random frame programs [$v]"
+done
+# Floating-point literals: the converter on the host against strtod, about 140,000 values (needs a C++ compiler)
+FPC=${HOSTCXX:-$(ls ${TOOLCHAIN:-/nonexistent}/bin/*-g++ 2>/dev/null | head -1)}
+if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o $W/fplit 2>/dev/null && timeout 60 $W/fplit 5 > $W/fplit.log && ok "fp literals: $(tail -1 $W/fplit.log)" || bad "fp literals"; fi
+# Random programs with more locals than registers (tests/hip/fuzz_ranges.py; seeds 21, 33, 34, 35, 40 failed when a store wrote
+# a register in front of the move that saved it), the same way.
+rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 21 44); do python3 tests/hip/fuzz_ranges.py $i 40 > $W/fz/s$i.c; done
+seq 21 44 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
+for v in "A=1" "GPUCC_RANGES=1" "GPUCC_RANGES=0"; do
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 21 44); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
+  [ $n = 24 ] && ok "random programs, many locals [$v]" || bad "random programs, many locals [$v]"
 done
 # Read-modify-write on memory (combiner): results through the GPU encoder and both host back ends, and which forms change
 gcc -O1 -w tests/hip/rmw.c -o $W/rmw.gcc
@@ -150,6 +178,20 @@ for t in tests/hip/rmw.c $W/rmw_as.c $W/rmw_enc.c; do
     && ! objdump -d --no-show-raw-insn $W/rmw.v | awk '/<(vol|used|other|rsub)>:/,/ret/' | grep -qE '(add|sub|and|or|xor)[lq]? .*,[0-9a-fx]*\(' && ok "read-modify-write [$(basename $t)]" || bad "read-modify-write [$(basename $t)]"
 done
 
+# Functions with external linkage inlined, recursive functions copied into themselves, short loops written out, early exits
+# (tests/hip/callexit.c): each switched off, no optimizer, and in the object: the early exits come first, the short loops
+# have no backward jump and their look-alikes keep it, -fPIC and weak functions stay calls.
+gcc -O1 -w -ffp-contract=off tests/hip/callexit.c -lm -o $W/callexit.gcc
+for v in GPUCC_FE_OFF=0 GPUCC_FE_OFF=1 GPUCC_FE_OFF=2 GPUCC_FE_OFF=4 GPUCC_EARLY_EXIT=0 GPUCC_INLINE_SMALL=0 GPUCC_OPT2=0 GPUCC_XSLOT=0; do
+  rm -f $W/callexit.v; env $v $R 60 $G tests/hip/callexit.c -lm -o $W/callexit.v >/dev/null 2>&1
+  [ -x $W/callexit.v ] && [ "$($W/callexit.gcc)" = "$(timeout 20 $W/callexit.v)" ] && ok "callexit [$v]" || bad "callexit [$v]"
+done
+$R 60 $G -c tests/hip/callexit.c -o $W/ce.o >/dev/null 2>&1; $R 60 $G -fPIC -c tests/hip/callexit.c -o $W/cep.o >/dev/null 2>&1
+ce_fn() { objdump -dr --no-show-raw-insn $1 | awk "/<$2>:/,/^\$/"; }
+ce_back() { ce_fn $W/ce.o $1 | awk '$2 ~ /^j/ { split($1, a, ":"); if (("0000000" $3) <= ("0000000" a[1]) && length($3) <= length(a[1])) n++ } END { print n + 0 }'; }
+for f in ex_null ex_void ex_param ex_fp ex_mem ex_flags2 sum walk; do ce_fn $W/ce.o $f | sed -n '2,7p' | grep -n -m1 -oE 'ret|push' | sed 's/.*://'; done | xargs | grep -qx 'ret ret ret ret ret ret ret ret' && ok "early exits in front of the prologue" || bad "early exits in front of the prologue"
+[ "$(for f in norm with_break with_cont with_ret idx2 unit; do ce_back $f; done | xargs)" = "0 0 0 0 0 0" ] && [ "$(for f in body_changes by_ptr is_vol nine; do [ $(ce_back $f) -gt 0 ] && echo y; done | xargs)" = "y y y y" ] && ok "short loops written out" || bad "short loops written out"
+[ "$(ce_fn $W/ce.o callee_loop | grep -c 'ext_add-')" = 0 ] && [ "$(ce_fn $W/cep.o callee_loop | grep -c 'ext_add-')" -gt 0 ] && ce_fn $W/ce.o main | grep -q 'weak_f-' && ok "external functions: inlined, not with -fPIC, not weak" || bad "external functions: inlined, not with -fPIC, not weak"
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
 # long functions' path and without vector code; stores to a volatile double / float all stay; and random
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.
@@ -364,10 +406,14 @@ m=$(tests/hip/llmflags.sh $G $W/llm 2>&1) && ok "llm flags" || bad "llm flags: $
 tests/hip/nondet/run.sh $G 20 >/dev/null 2>&1 && ok "nondet: one object in 20 runs" || bad nondet
 # Same input, same code on large inputs too: sqlite3.c, zstd_compress.c and lvm.c, five compiles each.
 tests/hip/determinism.sh $G 5 > $W/determinism.log 2>&1 && ok "determinism: $(grep -c '^ok' $W/determinism.log) large files, one .text each in 5 compiles" || { bad determinism; grep -A6 FAIL $W/determinism.log; }
+# One batch, one code, whatever the GPU memory held before.
+tests/hip/batch/run.sh $G > $W/batch.log 2>&1 && ok "batch: $(sed 's/^ok *//' $W/batch.log)" || { bad batch; grep FAIL $W/batch.log; }
 # The device code of this build has no vector write in front of a lane re-enable (docs/amd-toolchain.md).
 tests/hip/execjoin/run.sh $G > $W/execjoin.log 2>&1 && ok "exec-join: $(grep -c '^ok' $W/execjoin.log) checks" || { bad exec-join; grep FAIL $W/execjoin.log; }
 # The HSA runtime's event threads start after its initialisation, whatever the scheduler does (docs/amd-toolchain.md).
 tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -c '^ok' $W/rtstart.log) compiles" || { bad "runtime start"; grep FAIL $W/rtstart.log; }
+# -fidle-cores (its own report: tests/hip/idle/run.sh)
+tests/hip/idle/run.sh $G $W/idle > $W/idle.log 2>&1 && ok "idle-cores: $(grep -c '^ok' $W/idle.log) checks" || { bad idle-cores; grep FAIL $W/idle.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
 # 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.

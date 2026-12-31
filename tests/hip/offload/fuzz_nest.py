@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Random time loops for the GPU nest pass (src/gpu_nest_rewrite.hpp): gpucc's program, with everything that may
+go to the GPU sent there, must print what gcc's prints (every byte of every array, hashed, and the counters);
+where a loop ends in NaNs, what gpucc's own loops print.
+
+    tests/hip/offload/fuzz_nest.py [gpucc] [first seed] [seeds]
+
+One program holds 12 time loops over 1- to 3-dimensional arrays (declared dimensions, pointers to rows, flat
+subscripts a[i*n + j]), with stencils, in-place updates, recurrences, loops that run down, temporaries,
+pointer swaps, integers and mixed types. About a third of the loops have a dependence that forbids running
+them in parallel: the pass must see that. Every subscript stays inside its array. Prints how many loops ran
+on the GPU; exit status 1 on any difference."""
+import os, random, subprocess, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(HERE + "/../../..")
+G = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else ROOT + "/build-hip/gpucc"
+FIRST = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+COUNT = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+GRUN = HERE + "/../grun.sh"
+SZ = [61, 47, 23]                       # one size per dimension
+
+def loop(r, k):
+    nd = r.choice([1, 2, 2, 2, 3]); style = r.choice(["dim", "row", "flat", "flat", "const"]) if nd > 1 else r.choice(["dim", "flat"])
+    ty = r.choice(["double", "double", "float", "int", "unsigned", "long"]); fp = ty in ("double", "float")
+    na = r.randint(2, 3); arr = [f"a{x}" for x in range(na)]
+    dims = SZ[:nd]; names = ["n0", "n1", "n2"][:nd]; ct = r.choice(["int", "int", "long"]); decl = r.random() < 0.5
+    def ref(a, ix):
+        if style in ("dim", "row"): return a + "".join(f"[{x}]" for x in ix)
+        st = [str(d) for d in dims] if style == "const" else names
+        e = ix[0]
+        for d in range(1, nd): e = f"({e})*{st[d]} + {ix[d]}" if r.random() < 0.7 else f"{ix[d]} + {st[d]}*({e})"
+        return f"{a}[{e}]"
+    def off(v, m=1):
+        o = r.choice([0, 0, 0, 1, -1, m, -m]); return v if o == 0 else f"{v} {'+' if o > 0 else '-'} {abs(o)}" if r.random() < 0.8 else f"{o} + {v}"
+    V = ["i", "j", "k"][:nd]
+    def lit(): return (f"{r.uniform(-1, 1):.3f}" + ("f" if ty == "float" and r.random() < 0.8 else "")) if fp else str(r.randint(1, 9))
+    def expr(srcs, vars_, extra=()):
+        t = []
+        for _ in range(r.randint(1, 5)):
+            q = ref(r.choice(srcs), [off(v, 2) for v in vars_]); c = r.random()
+            if c < 0.4: q = f"{lit()} * {q}"
+            elif c < 0.5 and fp: q = f"{q} / {r.choice(['3.7', 's0', '(1.5 + s1)'])}"
+            elif c < 0.6 and fp: q = f"fabs({q})"
+            elif c < 0.7: q = f"-{q}" if not t else q
+            t.append(q)
+        t += [e for e in extra if r.random() < 0.6]
+        if r.random() < 0.3: t.append("t")
+        if r.random() < 0.3 and fp: t.append("s1")
+        e = t[0]
+        for x in t[1:]: e += r.choice([" + ", " + ", " - "]) + x
+        if r.random() < 0.3 and len(t) > 1: e = f"{'0.25' if fp else '3'} * ({e})"
+        return e
+    def nest(dst, srcs):
+        depth = nd; order = list(range(nd))
+        if r.random() < 0.2: r.shuffle(order)
+        down = [r.random() < 0.15 for _ in range(nd)]; head = []
+        for d in order:
+            v, n = V[d], names[d] if style != "const" or r.random() < 0.5 else str(dims[d]); q = f"{ct} " if decl else ""
+            if down[d]: head.append(f"for ({q}{v} = {n} - 3; {v} {r.choice(['>= 2', '> 1'])}; {r.choice([v + '--', '--' + v, v + ' -= 1'])})")
+            else: head.append(f"for ({q}{v} = 2; {v} {r.choice(['< ' + n + ' - 2', '<= ' + n + ' - 3'])}; {r.choice([v + '++', '++' + v, v + ' += 1'])})")
+        body = []; at = [off(v) if r.random() < 0.15 else v for v in V]
+        c = r.random()
+        if c < 0.25: body.append(f"{ty} q = {expr(srcs, V)};"); body.append(f"{ref(dst, at)} = q{' * q' if fp and r.random() < .3 else ''};")
+        elif c < 0.45: body.append(f"{ref(dst, at)} {r.choice(['+=', '-=', '*=' if not fp else '+='])} {expr(srcs, V)};")
+        else: body.append(f"{ref(dst, at)} = {expr(srcs, V)};")
+        if r.random() < 0.2 and len(srcs) > 1: body.append(f"{ref(srcs[-1], V)} = {expr([dst], V)};")
+        if r.random() < 0.5 or len(body) > 1: return " ".join(head) + " { " + " ".join(body) + " }"
+        return "\n      ".join(head) + " " + body[0]
+    nests = []; bad = r.random()
+    if style in ("flat", "const") and nd > 0 and na >= 2 and r.random() < 0.4 and ty != "unsigned":
+        nests = [nest("a1", ["a0"] + (["a2"] if na > 2 else []))]
+        tail = r.choice([f"{ty}* tmp = a0; a0 = a1; a1 = tmp;", "w = a0; a0 = a1; a1 = w;"])
+    else:
+        tail = ""
+        for _ in range(r.randint(1, 3)):
+            d = r.choice(arr); srcs = [a for a in arr if a != d]
+            if bad < 0.35: srcs.append(d)                    # reads its own neighbours: mostly not parallel
+            nests.append(nest(d, srcs))
+        if nd == 2 and r.random() < 0.4:                       # rows in parallel, a recurrence along each
+            d = arr[0]; q = f"{ct} " if decl else ""
+            nests.append(f"for ({q}i = 1; i < n0 - 1; i++) {{ {ref(d, ['i', '0'])} = {ref(arr[1], ['i', '1'])}; for ({q}j = 1; j < n1; j++) {ref(d, ['i', 'j'])} = {lit()} * {ref(d, ['i', 'j - 1'])} + {ref(arr[1], ['i', 'j'])}; }}")
+    def par(a): 
+        if style == "dim": return f"{ty} {a}" + "".join(f"[{d}]" for d in dims)
+        if style == "row": return f"{ty} (*{a})" + "".join(f"[{d}]" for d in dims[1:])
+        return f"{ty} *{r.choice(['', 'restrict '])}{a}"
+    tdecl = r.random() < 0.5; steps = r.choice(["for (%st = 0; t < steps; t++)", "for (%st = 1; t <= steps; ++t)"]) % ("int " if tdecl else "")
+    vars_ = "" if decl else f"{ct} i = -7, j = -7, k = -7;"
+    src = f"static void f{k}(int steps, " + ", ".join(par(a) for a in arr) + "".join(f", {ct} n{d}" for d in range(3)) + f", double s0, float s1, long* out) {{\n  {vars_} {'' if tdecl else 'int t = -7;'} {ty}* w = 0;\n"
+    src += ("#pragma omp parallel\n" if r.random() < 0.1 else "") + f"  {steps} {{\n    " + "\n    ".join(nests) + (f"\n    {tail}" if tail else "") + "\n  }\n"
+    if not decl: src += "  out[0] = i; out[1] = j; out[2] = k;\n"
+    if not tdecl: src += "  out[3] = t;\n"
+    src += f"  out[4] = (long)((char*)a0 - (char*)buf); out[5] = (long)((char*)a1 - (char*)buf); out[6] = w ? (long)((char*)w - (char*)buf) : -1;\n  (void)w; (void)n0; (void)n1; (void)n2;\n}}\n"
+    cells = 1
+    for d in dims: cells *= d
+    cast = {"dim": f"({ty} (*)" + "".join(f"[{d}]" for d in dims[1:]) + ")", "row": f"({ty} (*)" + "".join(f"[{d}]" for d in dims[1:]) + ")"}.get(style, f"({ty}*)")
+    call = f"  fill_{ty}(({ty}*)buf, {na * (cells + 8)}); memset(out, 0, sizeof out);\n  f{k}({r.randint(2, 9)}, " + ", ".join(f"{cast}(({ty}*)buf + {x * (cells + 8)})" for x in range(na))
+    call += f", {SZ[0]}, {SZ[1]}, {SZ[2]}, 2.3, 0.7f, out);\n  show({k}, sizeof({ty}) * {na * (cells + 8)}, {2 if ty == 'double' else 1 if ty == 'float' else 0});\n"
+    return src, call
+
+def program(seed):
+    r = random.Random(seed); fs, cs = [], []
+    for k in range(12):
+        f, c = loop(r, k); fs.append(f); cs.append(c)
+    fills = "".join(f"static void fill_{t}({t}* p, int n) {{ for (int q = 0; q < n; q++) p[q] = ({t})({e}); }}\n" for t, e in
+                    [("double", "(rnd() - 500000) * 1e-6 * (rnd() % 50 ? 1 : 1e-306)"), ("float", "(rnd() - 500000) * 1e-6 * (rnd() % 50 ? 1 : 1e-38)"), ("int", "rnd() % 100 - 50"), ("unsigned", "rnd()"), ("long", "rnd() - 500000")])
+    return ("#include <math.h>\n#include <stdio.h>\n#include <string.h>\nstatic double buf[220000]; static long out[8]; static unsigned sd = 7;\n"
+            "static int rnd(void) { sd = sd * 1103515245u + 12345u; return (int)(sd >> 8) % 1000000; }\n" + fills +
+            "static void show(int k, long n, int fp) { unsigned long h = 1469598103934665603ul; for (long q = 0; q < n; q++) { h ^= ((unsigned char*)buf)[q]; h *= 1099511628211ul; }\n"
+            "  long bad = 0; if (fp == 2) for (long q = 0; q < n / 8; q++) bad += buf[q] != buf[q]; if (fp == 1) for (long q = 0; q < n / 4; q++) bad += ((float*)buf)[q] != ((float*)buf)[q];\n"
+            "  printf(\"%d %016lx nan %ld\", k, h, bad); for (int q = 0; q < 8; q++) printf(\" %ld\", out[q]); printf(\"\\n\"); }\n" + "".join(fs) + "int main(void) {\n" + "".join(cs) + "  return 0;\n}\n")
+
+bad = ran = taken = nans = 0
+with tempfile.TemporaryDirectory(prefix="gpucc-nest-") as W:
+    for seed in range(FIRST, FIRST + COUNT):
+        c = f"{W}/p{seed}.c"; open(c, "w").write(program(seed))
+        subprocess.run(["gcc", "-O1", "-w", "-fwrapv", "-ffp-contract=off", c, "-o", W + "/ref", "-lm"], check=True)
+        b = subprocess.run([GRUN, "120", G, "-fgpu-offload-report", c, "-o", W + "/gpu", "-lm"], capture_output=True, text=True)
+        if b.returncode: print(f"FAIL seed {seed}: gpucc: {b.stderr[-300:]}"); bad += 1; continue
+        taken += b.stderr.count("time loop over")
+        want = subprocess.run([W + "/ref"], capture_output=True, text=True).stdout
+        env = dict(os.environ, GPUCC_OFFLOAD_MIN="1", GPUCC_OFFLOAD_MIN_FIRST="1", GPUCC_OFFLOAD_VERBOSE="1")
+        g = subprocess.run([GRUN, "120", W + "/gpu"], capture_output=True, text=True, env=env)
+        off = subprocess.run([W + "/gpu"], capture_output=True, text=True, env=dict(os.environ, GPUCC_OFFLOAD="0"))
+        ran += g.stderr.count("ran on the GPU")
+        # Which NaN a loop leaves depends on the compiler: lines with NaNs are compared with gpucc's own loops only.
+        W1, O1 = want.splitlines(), off.stdout.splitlines()
+        if len(W1) == len(O1): want = "".join((o if " nan 0 " not in w else w) + "\n" for w, o in zip(W1, O1))
+        nans += sum(" nan 0 " not in w for w in W1)
+        for name, got in (("GPU", g), ("own loops", off)):
+            if got.stdout != want:
+                bad += 1; d = [x.split()[0] for x, y in zip(want.splitlines(), got.stdout.splitlines()) if x != y]
+                print(f"FAIL seed {seed}, {name}: loops {' '.join(d) or '(output cut short)'} rc {got.returncode}")
+                if os.environ.get("KEEP"): open(f"{os.environ['KEEP']}/p{seed}.c", "w").write(program(seed))
+print(f"{'FAIL' if bad else 'ok'}: {COUNT} programs of 12 time loops, {taken} taken, {ran} ran on the GPU, {nans} with NaNs, {bad} differences")
+sys.exit(bad != 0)

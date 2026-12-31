@@ -89,11 +89,17 @@ struct CliOpts {
     std::string builtin_inc = resolve_builtin_inc();
     GpuArchMode arch = ARCH_D_IR_PIPELINE;
     uint32_t batch_size = 96;
-    // -fgpu-offload: matrix-multiply loop nests try the GPU run-time library first. A host-side source
+    // GPU offload: matrix-multiply loop nests try the GPU run-time library first. A host-side source
     // rewrite in the front end (docs/gpu-offload.md); the back end never hears of it, so this is not
-    // one of the compile_flags bits.
-    bool gpu_offload = false;
+    // one of the compile_flags bits. On by default for hosted builds (offload_on); -fno-gpu-offload or
+    // GPUCC_GPU_OFFLOAD=0 turn it off, -fgpu-offload turns it on at -O0 too.
+    int gpu_offload = getenv("GPUCC_GPU_OFFLOAD") ? (getenv("GPUCC_GPU_OFFLOAD")[0] == '0' ? 0 : 1) : -1;   // -1: not given
+    bool freestanding = false;     // -ffreestanding, -nostdlib, -nodefaultlibs
+    bool opt_level0 = false;       // -O0
     bool offload_report = false;   // -fgpu-offload-report
+    // -fidle-cores: calls proven to write nothing outside their frame may run on idle cores (docs/idle-cores.md). A
+    // host-side source rewrite too; links runtime/gpucc_idle.c. -fidle-cores-report says what was and was not taken.
+    bool idle_cores = false, idle_report = false, idle_linked = false;   // idle_linked: this command links what it compiles
     // -fgpu-kernels=<sidecar>: nests with a verified GPU kernel try it first (docs/llm-gpu-kernels.md).
     // Implies -fgpu-offload for the link step. -fgpu-kernels-keys lists every function with the hash
     // a sidecar entry must carry.
@@ -133,6 +139,7 @@ struct CliOpts {
     // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
     TargetDesc target = target_preset_znver4();
     bool print_target = false;
+    uint8_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
     std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
@@ -182,7 +189,29 @@ static inline void make_obj_names(
     }
 }
 
-// Where libgpucc_offload.so/.a live: GPUCC_OFFLOAD_LIBDIR, else the directory of this executable.
+// Kernel mode and freestanding code never offload, whatever the flags say.
+static bool offload_on(const CliOpts& opt) {
+    if (opt.freestanding || !cf_vectorize(opt.compile_flags)) return false;
+    return opt.gpu_offload < 0 ? !opt.opt_level0 : opt.gpu_offload != 0;
+}
+// Does an object or archive on the link line contain a nest that can use the GPU? Such objects define
+// the weak symbol gpucc_rt_mm_p or gpucc_rt_region_p (gpu_offload_rewrite.hpp, gpu_nest_rewrite.hpp); a look for the name is enough, since the
+// answer only decides whether the run-time library is linked in.
+static bool has_offload_nest(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    const std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return memmem(data.data(), data.size(), "gpucc_rt_mm_p", 14) || memmem(data.data(), data.size(), "gpucc_rt_region_p", 18);
+}
+
+// Where libgpucc_idle.a lives: GPUCC_IDLE_LIBDIR, else the directory of this executable (runtime/build.sh).
+static std::string idle_lib_dir() {
+    if (const char* e = getenv("GPUCC_IDLE_LIBDIR")) if (e[0]) return e;
+    std::error_code ec;
+    return std::filesystem::path(std::filesystem::read_symlink("/proc/self/exe", ec)).parent_path().string();
+}
+
+// Where libgpucc_offload.o/.so live: GPUCC_OFFLOAD_LIBDIR, else the directory of this executable.
 static std::string offload_lib_dir() {
     if (const char* e = getenv("GPUCC_OFFLOAD_LIBDIR")) if (e[0]) return e;
     char exe[4096];
@@ -243,10 +272,12 @@ static void print_usage(FILE* fp) {
         "  --profile              Print per-stage GPU pipeline timings\n"
         "  -fptr32                Store pointers in 4 bytes where that is proven safe and pays (docs/ptr32.md); needs all\n"
         "                         files of the program in one invocation. -fptr32-report says what was taken and why not\n"
-        "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
-        "                         -fgpu-offload-report also lists the nests found\n"
-        "  -fgpu-kernels=<file>   Loop nests with a verified GPU kernel in this sidecar try it at run time\n"
-        "                         (docs/llm-gpu-kernels.md); implies the -fgpu-offload link step\n"
+        "  -fno-gpu-offload       Do not let matrix multiplies and time-stepped loop nests use the GPU (docs/gpu-offload.md;\n"
+        "                         on by default except at -O0 and in kernel mode; -fgpu-offload-report lists the nests)\n"
+        "  -fidle-cores           Calls that write no memory may run at the same time on idle cores\n"
+        "                         (docs/idle-cores.md); -fidle-cores-report lists what was taken and why not\n"
+        "  -fgpu-kernels=<file>   Loop nests listed in the sidecar try their verified GPU kernel first\n"
+        "                         (docs/llm-gpu-kernels.md); links the offload run-time library\n"
         "  -fno-vectorize         No AVX2 versions of simple array loops (on by default; docs/vectorize.md);\n"
         "                         -fvectorize-report lists them, -fvectorize-fp-reassoc also reorders FP sums\n"
         "  -fllm-rewrite[=<dir>]  Apply the saved, verified source rewrites of <source>.gpucc-hints; contacts\n"
@@ -302,6 +333,8 @@ static void cli_target_finish(CliOpts& opt) {
         | inl_tune_bits(t.inline_max_toks, 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits(t.inline_budget, 256u, CF_INL_BUDGET_SHIFT);
     gpucc_target() = t;
     gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
+    if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint8_t)strtoul(e, nullptr, 0);
+    gpucc_target_cfg_ref().fe_off = opt.fe_off;
 }
 
 static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
@@ -352,6 +385,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a.rfind("-D", 0) == 0) { opt.defines.push_back(a.substr(2)); }
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
         else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
+        else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE; }
+        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~FE_NO_EXTERN_INLINE; }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
         else if (a == "-fcommon") { opt.fcommon = true; }
@@ -359,9 +394,6 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
-        else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
-        else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
-        else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
         else if (a == "-fptr32") { opt.ptr32_auto = true; opt.ptr32_form = P32_34G; }
         else if (a == "-fptr32-report") { opt.ptr32_auto = opt.ptr32_report = true; }
         else if (a == "-fptr32=34g") { opt.ptr32_form = P32_34G; }
@@ -370,6 +402,14 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fno-ptr32") { opt.ptr32_form = P32_OFF; opt.ptr32_auto = false; }
         else if (a == "-fno-ptr32-check") { opt.ptr32_check = false; }
         else if (a == "-fptr32-check") { opt.ptr32_check = true; }
+        else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
+        else if (a == "-ffreestanding" || a == "-nostdlib" || a == "-nodefaultlibs") { opt.freestanding = true; }
+        else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
+        else if (a == "-fgpu-offload-report") { opt.gpu_offload = 1; opt.offload_report = true; }
+        else if (a == "-fno-gpu-offload") { opt.gpu_offload = 0; }
+        else if (a == "-fidle-cores") { opt.idle_cores = true; }
+        else if (a == "-fidle-cores-report") { opt.idle_cores = true; opt.idle_report = true; }
+        else if (a == "-fno-idle-cores") { opt.idle_cores = opt.idle_report = false; }
         else if (a == "-fno-strict-aliasing") { opt.strict_aliasing = false; }
         else if (a == "-fstrict-aliasing") { opt.strict_aliasing = true; }
         else if (a.rfind("-fgpu-kernels=", 0) == 0) { opt.gpu_kernel_files.push_back(a.substr(14)); }
@@ -725,7 +765,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     HostVfsBuilder vfs_b;
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
-    bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr) && !opt.ptr32_whole;
+    bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
+                       !opt.idle_cores && !opt.ptr32_whole);   // the proofs of -fidle-cores and -fptr32 have to see every declaration
     uint32_t max_pchs = 0u;
     if (enable_pch) {
         bool high_vram = daemon ? (gpu_dev_info().vram_bytes >= (20ULL << 30)) : true;
@@ -747,6 +788,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.reserve(1024);
         env_key.append(cwd); env_key.push_back('\0');
         env_key.append(std::to_string(opt.compile_flags)); env_key.push_back('\0');
+        env_key.append(std::to_string(opt.fe_off)); env_key.push_back('\0');
         env_key.append(std::to_string(target_hash(opt.target))); env_key.push_back('\0');
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
@@ -1105,7 +1147,12 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             if (ph.instrument || !ph.use_file.empty())
                 for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
         }
-        gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
+        gpu_frontend_set_offload(offload_on(opt) ? 1 | (opt.offload_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) : 0);
+        {   // -fidle-cores: not for kernel code, and not with -fprofile, whose counters are writes
+            const char* no = !cf_vectorize(opt.compile_flags) ? "-mno-sse / kernel mode" : opt.prof_instrument ? "-fprofile" : nullptr;
+            if (opt.idle_cores && no && w_start == 0) fprintf(stderr, "gpucc: idle-cores: off for this compile: %s\n", no);
+            gpu_frontend_set_idle(opt.idle_cores && !no ? 1 | (opt.idle_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) | (opt.strict_aliasing ? 8 : 0) : 0);
+        }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         gpucc_fx_strict(opt.strict_aliasing);
         gpucc_p32_nocheck_ref() = !opt.ptr32_check;
@@ -1480,7 +1527,7 @@ static const std::vector<const char*>& daemon_env_keys() {
         std::vector<const char*> k = {
             "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
             "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS",
-            "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
+            "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_FE_OFF", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
             "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
         };
         size_t n = 0; const char* const* t = target_env_names(n);
@@ -1698,7 +1745,7 @@ static int run_daemon_server(const std::string& sock_path) {
 // Can small pointers be chosen for this command? Every byte of the program must be in the inputs.
 static bool ptr32_whole_program(const CliOpts& opt) {
     if (!opt.ptr32_auto || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
-    if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload || !opt.gpu_kernel_files.empty()) return false;
+    if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload == 1 || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
     for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return false;
@@ -1717,6 +1764,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
                           std::to_string(link_seq.fetch_add(1, std::memory_order_relaxed));
     CliOpts comp_opt = opt;
     comp_opt.compile_only = true;
+    comp_opt.idle_linked = std::find(opt.link_flags.begin(), opt.link_flags.end(), "-shared") == opt.link_flags.end();
     comp_opt.out_file.clear();
     comp_opt.out_dir = tmp_dir;
 
@@ -1752,13 +1800,8 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);
-        if (opt.gpu_offload || !opt.gpu_kernel_files.empty()) {
-            // The run-time library the rewritten loop nests call (runtime/build.sh puts it next to gpucc).
-            std::string dir = offload_lib_dir();
-            args.push_back("-L" + dir);
-            args.push_back("-lgpucc_offload");
-            args.push_back("-Wl,-rpath," + dir);
-            args.push_back("-ldl");
+        if (opt.idle_cores) {
+            args.push_back(idle_lib_dir() + "/libgpucc_idle.a");
             args.push_back("-lpthread");
         }
         {   // 32-bit pointers: the library (it replaces malloc) only for a program with an object that asks for it
@@ -1771,6 +1814,25 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
                 args.push_back("-no-pie");                       // static objects and functions then lie where a small pointer is the address
             }
             if (!lib.empty()) args.push_back(lib);
+        }
+        {   // The run-time library goes in only when some object can use it. It is linked statically: the
+            // program needs no file of gpucc's to start. Shared objects and static programs do without
+            // (a static program cannot load the GPU libraries); their nests run their own loops, or use
+            // the library of the program that loads them.
+            bool stat = false, shared = false, want = !opt.gpu_kernel_files.empty();
+            for (const auto& lf : opt.link_flags) { stat |= lf == "-static"; shared |= lf == "-shared"; }
+            if (!want && offload_on(opt) && !stat && !shared) {
+                for (const auto& o : objs) want = want || has_offload_nest(o);
+                for (const auto& li : opt.link_inputs) want = want || (!has_suffix(li, ".so") && has_offload_nest(li));
+            }
+            const std::string lib = offload_lib_dir() + "/libgpucc_offload.o";
+            if (want && ::access(lib.c_str(), R_OK) == 0) {
+                args.push_back(lib);
+                args.push_back("-ldl");
+                args.push_back("-lpthread");
+            } else if (want && opt.gpu_offload == 1) {
+                fprintf(stderr, "gpucc: warning: -fgpu-offload: %s not found (runtime/build.sh makes it); the program will not use the GPU\n", lib.c_str());
+            }
         }
 
         std::vector<char*> argv_c;

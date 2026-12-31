@@ -16,7 +16,7 @@ as if every word were 0.
 | 0-2 | loop depth in the source, 0-7 (7 = that or deeper). An inlined body adds its own loops to those around the call; the chunks of a function that is compiled in parts start at the depth of the place they are cut from |
 | 3 | cold: the source marks the path as unlikely |
 | 4-6 | on a load or store: type class of the lvalue. 0 = unknown access, see below |
-| 7 | the struct id is the type id itself (otherwise a hash of it) |
+| 7 | class 1-7: the struct id is the type id itself (otherwise a hash of it). Class 0: `IRF_NONVOL`, see below |
 | 8-18 | struct id: the struct type whose direct member the lvalue is (0 = none) |
 | 19-31 | byte offset of that member in its struct |
 | 4 | on a call: the callee writes no memory the program can read back |
@@ -31,6 +31,10 @@ an object of any type and it may be volatile, so no pass may remove it, move it 
 another. Everything the code generator emits without describing it has class 0: struct copies,
 bit-field reads and writes, `va_arg`, inline-asm operands, accesses through a segment prefix, the
 loads and stores of the frame (those the optimizer understands by their address).
+
+One thing can be known about a class 0 access: that nothing volatile was named in its statement. The recorder then
+sets bit 7 (`IRF_NONVOL`; `irf_nonvol()` asks for it or a class). The frame-slot stage splits a slot
+(`GPUCC_OPT2B` bit 15) only if every direct access has it, because splitting changes the number of accesses.
 
 The recorder (`X64IrRec::emit_ir`, `src/gpu_ir.cuh`) writes the word of every op: the loop depth and
 cold bit that are current, plus the access part handed to it for the next op, which it keeps only if
@@ -56,8 +60,12 @@ the lean parsers (`GPUCC_ENABLE_LEAN`, `GPUCC_DUAL_LEAN`), which do not record f
 
 ### volatile
 
+(Volatile *locals* do not depend on the facts, except for a volatile type name: their declaration leaves an `IR_FRAME_KILL` marker with r1 = 2 that names their
+bytes, and the frame-slot, address-slot and remembered-memory stages leave those alone. Two gaps: a parameter declared
+volatile gets no marker, and a load whose value nobody uses, `(void)x;`, is still removed.)
+
 The type system drops the qualifier, so volatility is tracked by names and places (`k_fx_vol` in
-`src/arch_d.cu`, one thread per token, three launches per token stream):
+`src/arch_d.cu`, one thread per token, repeated until a round adds no name):
 
 - a `volatile` keyword, an `__auto_type`, a volatile type name used as a type, or a `typeof` whose
   operand names something volatile is a *place*. Each place marks its block of 8 tokens. A function
@@ -66,15 +74,22 @@ The type system drops the qualifier, so volatility is tracked by names and place
 - a place in a parameter list marks the function body that follows.
 - a place at file scope makes the identifiers of its declaration volatile: as variables and
   functions, as members, and as type names if the declaration is a typedef. A place inside a struct
-  body makes the names up to the `;` volatile members. These names go into a Bloom filter
-  (65,536 bits, two per name and kind).
+  body makes the names up to the `;` volatile members; one in a block of a function does not (its mark covers the
+  function, and `volatile unsigned char *p` in one helper used to make every member `p` volatile). Only declared
+  names count: not the type names and tags of the declaration, nor what stands in its parameter lists, `typeof`,
+  attributes, brackets or initialisers. These names go into a Bloom filter (65,536 bits, two per name and kind).
+- a volatile type name and a `typeof` depend on names found before, so the pass runs in rounds. A round reads the filter
+  as the round before left it, never the one it is filling. Until 2026-12-31 it read the latter: how far a chain of
+  typedefs got was a matter of timing, and one binary gave different code for the same command
+  (docs/progress-amd.md).
 - while a statement is compiled, looking up a volatile variable or member name ends the
   classification for the rest of that statement (`fx_plain`): every access emitted after it has
   class 0. Statements inside a statement expression do not start afresh, and after an inlined body
   the caller's statement goes on in the state it was in.
 
 The rule is by name, not by object: a member `trap` declared volatile in one struct makes every
-member of that name volatile, in every file of the invocation. That is the price of not having the
+member of that name volatile, in every file of the same wave (`--batch-size`), so a file's code can depend on which files
+it is compiled with. That is the price of not having the
 qualifier in the types; it errs on the safe side.
 
 What this does not catch: an object that is volatile only through a pointer whose volatility was
@@ -207,6 +222,9 @@ readers.
 - The conditional jump of an `if` with a cold arm is marked as going one way (the mark
   `-fprofile-use` sets from measurements): if-conversion leaves it a branch instead of running the
   rare arm's code every time.
+
+- A jump of the dispatch of a `switch` carries `IRF_SWITCH` (bit 8 of a jump's word). The dispatch stands behind the cases, so these jumps go
+  backward; the loop depths of the frame-slot stages leave them out.
 
 ## Rules for other passes
 

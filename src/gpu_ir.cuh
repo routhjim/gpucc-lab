@@ -400,9 +400,11 @@ struct X64IrRec {
     uint32_t* facts;     // nullptr: not recorded
     uint32_t  f_amb;
     uint32_t  f_next;
+    mutable uint32_t f_plain;   // IRF_NONVOL while nothing volatile has been named (fx_plain of the code generator), else 0
 
     __device__ __forceinline__ void set_next_seg(uint8_t seg) { next_seg = seg; }
     __device__ __forceinline__ void f_acc(uint32_t f) { f_next = f; }
+    __device__ __forceinline__ void f_nonvol(bool y) const { f_plain = y ? IRF_NONVOL : 0u; }
     __device__ __forceinline__ void f_depth(int d) { f_amb = (f_amb & ~IRF_DEPTH_MASK) | (uint32_t)(d < 0 ? 0 : (d > 7 ? 7 : d)); }
     __device__ __forceinline__ void f_cold(bool c) { f_amb = c ? (f_amb | IRF_COLD) : (f_amb & ~IRF_COLD); }
     __device__ __forceinline__ bool f_is_cold() const { return (f_amb & IRF_COLD) != 0u; }
@@ -414,8 +416,15 @@ struct X64IrRec {
         for (uint32_t i = from; i < to; i++) facts[i] |= IRF_COLD;
     }
 
+    // the jumps in [from, here) dispatch a `switch`
+    __device__ __forceinline__ void f_mark_switch(uint32_t from) {
+        if (facts == nullptr) return;
+        for (uint32_t i = from; i < pos && i < cap; i++) if (ops[i].op == IR_JCC || ops[i].op == IR_JMP) facts[i] |= IRF_SWITCH;
+    }
+
     __device__ __forceinline__ uint32_t emit_ir(uint8_t op, uint8_t r1 = 0, uint8_t r2 = 0, uint64_t imm = 0, uint32_t aux = 0) {
         uint32_t idx = pos;
+        const uint8_t next_seg0 = next_seg;
         uint8_t fl = (uint8_t)((next_seg & 3u) << 4);
         next_seg = 0;
         if ((f_next & IRF_CLS_MASK) != 0u && op != IR_CALL_SYM && op != IR_LEA_IDX && ir_is_mem_op(op)) fl |= IR_FL_PLAIN;
@@ -427,6 +436,8 @@ struct X64IrRec {
                 uint32_t fa = f_next;
                 // (the access part only ever sits on the load, store or call it was made for)
                 if (fa != 0u && !(op == IR_CALL_SYM || (ir_is_mem_op(op) && op != IR_LEA_IDX))) fa = 0u;
+                // (nothing is known of what it touches, but it is no volatile access)
+                if (fa == 0u && next_seg0 == 0u && op != IR_LEA_IDX && ir_is_mem_op(op)) fa = f_plain;
                 facts[pos] = f_amb | fa;
             }
         } else {
@@ -540,6 +551,12 @@ struct X64IrRec {
 #endif
         const uint8_t seg = next_seg; next_seg = 0;
         emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below);
+        next_seg = seg;
+    }
+    // The same op as a marker for a volatile object in the frame: bytes [off, off + size) stay in memory
+    __device__ __forceinline__ void frame_volatile(int32_t off, uint32_t size) {
+        const uint8_t seg = next_seg; next_seg = 0;
+        emit_ir(IR_FRAME_KILL, 2, 0, (uint64_t)(int64_t)off, size);
         next_seg = seg;
     }
     // -fprofile-use: ask for the target of backward jump `idx` to be aligned (code 1 / 2 / 3 = 16 / 32 / 64 bytes)
@@ -700,8 +717,8 @@ struct X64IrRec {
     __device__ __forceinline__ void bsf32_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSF32, d, s, 0, 1u); }
     __device__ __forceinline__ void bsf64_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSF64, d, s, 0, 1u); }
 
-    __device__ __forceinline__ void movsd_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVSD_RR, d, s); }
-    __device__ __forceinline__ void movss_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVSS_RR, d, s); }
+    __device__ __forceinline__ void movsd_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVAPS_XX, d, s); }   // (only the scalar is ever read; `movsd` would wait for the old d)
+    __device__ __forceinline__ void movss_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVAPS_XX, d, s); }
     __device__ __forceinline__ void movsd_xm(uint8_t d, uint8_t b, int32_t disp) { emit_ir(IR_MOVSD_XM, d, b, (uint64_t)(int64_t)disp); }
     __device__ __forceinline__ void movsd_mx(uint8_t b, int32_t disp, uint8_t s) { emit_ir(IR_MOVSD_MX, b, s, (uint64_t)(int64_t)disp); }
     __device__ __forceinline__ void movss_xm(uint8_t d, uint8_t b, int32_t disp) { emit_ir(IR_MOVSS_XM, d, b, (uint64_t)(int64_t)disp); }

@@ -17,7 +17,7 @@ static void m_tri(void)      { for (int i = 0; i < N; i++) for (int j = 0; j < i
 static void m_tri_k(void)    { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < j; k++) C[i][j] += A[i][k] * B[k][j]; }
 static void m_extra(void)    { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) { C[i][j] += A[i][k] * B[k][j]; hits++; } }
 static void m_call(void)     { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] += bump(A[i][k]) * B[k][j]; }
-static void m_minus(void)    { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] -= A[i][k] * B[k][j]; }
+static void m_minus(void)    { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] = C[i][j] - A[i][k] * B[k][j]; }
 static void m_plus1(void)    { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] += A[i][k] * B[k][j] + 1.0; }
 static void m_div(void)      { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] += A[i][k] / (B[k][j] + 3.0); }
 static void m_elem(void)     { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) for (int k = 0; k < N; k++) C[i][j] += A[i][k] * B[i][j]; }

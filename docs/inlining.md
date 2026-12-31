@@ -8,8 +8,9 @@ whether a given call is inlined is decided at the call site. It is on by default
 
 ## What qualifies
 
-A function that is `static` (with or without `inline`), is called directly somewhere in its file, has a body
-of at most 96 tokens, at most 8 parameters, and is not variadic. Its out-of-line copy is still compiled and
+A function that is called directly somewhere in its file, has a body of at most 96 tokens, at most 8 parameters,
+and is not variadic. It may be `static` or have external linkage; the latter only when every caller is certain to
+get this definition: not `weak`, not with `-fPIC` (a shared object's functions can be replaced at load time). Its out-of-line copy is still compiled and
 is dropped by the usual dead-function pass when nothing references it any more.
 
 Never inlined, because the inliner would get them wrong (each has a case in `tests/hip/inline.c`):
@@ -21,7 +22,7 @@ Never inlined, because the inliner would get them wrong (each has a case in `tes
 | `__func__`, `__FUNCTION__`, `__PRETTY_FUNCTION__` | would name the caller |
 | `va_start` and friends, `alloca`, `__builtin_return_address`, `__builtin_frame_address` | refer to the frame of the function itself |
 | inline asm | handled by the older classes 1 and 4 |
-| a call to itself | recursion |
+| the address of itself, or a recursive body too large for one level of copies | see "Recursive functions" |
 
 A `static const` table is allowed; each inlined copy then has its own read-only copy of it.
 `__attribute__((noinline))` and `always_inline` are not seen by the front end and have no effect.
@@ -29,8 +30,33 @@ A `static const` table is allowed; each inlined copy then has its own read-only 
 ## The call site
 
 A call is inlined when the argument count matches, the IR buffer of the function has room, fewer than 8
-bodies are nested, the callee is not one of the bodies currently being inlined (mutual recursion), and the
+bodies are nested, the callee is not one of the bodies currently being inlined (mutual recursion), a callee with
+external linkage has at most 32 tokens or the call is inside a loop (its own copy stays in the object), and the
 function stays within its budget of absorbed callee tokens: `min(4096, 256 + 4 x its own tokens)`.
+
+## Recursive functions
+
+A recursive function is inlined into itself and nowhere else: its calls of itself are replaced by copies of the body, the same
+number of levels at every call, at most 4, as long as all copies together stay within 7 x its own tokens + 256
+(`inl5_self_levels`). `TreeAdd` of Olden treeadd gets two levels: seven nodes per call instead of one. The number of calls of itself
+is counted by `k_classify_trivial` and kept in `SymRec::val`.
+
+## Loops with a constant trip count
+
+`for (i = C; i < D; i++)` with an `int` counter, at most 8 iterations and at most 288 body tokens over all of them (inner
+loops multiplied out) is written out by the code generator (`try_unroll_for`), one copy of the body per iteration, in each of which `i` is a
+constant. `d[i]` of a local array is then a frame slot that can live in a register: this matters more than the branches saved.
+The loop stays a loop when the body can change `i` or the bound, has a label, `goto`, `switch`, `while`, `asm` or a `static`
+local, or contains a loop that is not of this form; when the address of `i` was taken; when `i` is declared outside the loop in a body that mentions `volatile`; and when the function has used up its budget
+of absorbed tokens. The vectoriser leaves loops of up to 3 iterations to this. A body whose only loops are of this form counts as loop-free
+above.
+
+## Early exits
+
+`if (p == NULL) return 0;` at the top of a function runs in front of the prologue (`o2e_stage`, `src/gpu_ir_exit.cuh`): the ops from the
+function's first to the end of the exit path are put in the order compare, jump, return value, `ret`, prologue. Not for
+two conditions, nor for `if (c) return;` compiled to one jump to the exit unless a dead slot is free for the `ret`. Kernel code
+keeps its prologue first.
 
 ## Why only small bodies
 
@@ -56,6 +82,8 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out |
+| `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 
 With `GPUCC_TRACE=1` the line `[TRACE] inline5 call sites:` counts inlined calls and calls refused by reason.
