@@ -5,6 +5,7 @@
 #include "gpu_struct_index.cuh"
 #include "gpu_offload_rewrite.hpp"
 #include "gpu_vec_rewrite.hpp"
+#include "idle_rewrite.hpp"
 #include "gpu_kernel_rewrite.hpp"
 #include <algorithm>
 
@@ -146,6 +147,47 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
 }
 
+// ---- -fidle-cores ----
+static int g_idle_mode = 0;
+void gpu_frontend_set_idle(int mode) { g_idle_mode = mode; }
+
+// Same scheme as offload_rewrite_pp, with src/idle_rewrite.hpp (docs/idle-cores.md).
+static void idle_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
+    if (ts.src_size == 0 || num_tus == 0) return;
+    std::vector<char> h(ts.src_size);
+    std::vector<TuDesc> tus(num_tus);
+    CUDA_CHECK(cudaMemcpy(h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    std::vector<uint32_t> order(num_tus);
+    for (uint32_t i = 0; i < num_tus; i++) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return tus[a].pp_off < tus[b].pp_off; });
+    std::string out, piece;
+    uint32_t at = 0, changed = 0;
+    for (uint32_t oi = 0; oi < num_tus; oi++) {
+        TuDesc& t = tus[order[oi]];
+        if (t.pp_off < at || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return;   // not the layout this code expects: leave everything alone
+        out.append(h.data() + at, t.pp_off - at);
+        std::string_view src(h.data() + t.pp_off, t.pp_len);
+        std::vector<std::string> rep;
+        int n = (t.error_code == 0 && t.pp_len > 0) ? gpucc_ic::rewrite(src, piece, g_idle_mode == 2 ? &rep : nullptr) : 0;
+        for (auto& r : rep) fprintf(stderr, "gpucc: idle-cores: input %u: %s\n", t.tu_id, r.c_str());
+        at = t.pp_off + t.pp_len;
+        t.pp_off = (uint32_t)out.size();
+        if (n > 0) { out += piece; changed++; } else out.append(src);
+        t.pp_len = (uint32_t)out.size() - t.pp_off;
+    }
+    if (!changed) return;
+    out.append(h.data() + at, ts.src_size - at);
+    if (out.size() + 64u > ts.src_cap) {
+        if (ts.d_src) cudaFree(ts.d_src);
+        ts.src_cap = (uint32_t)out.size() + (uint32_t)(out.size() >> 3) + 65536u;
+        CUDA_CHECK(cudaMalloc(&ts.d_src, ts.src_cap));
+    }
+    ts.src_size = (uint32_t)out.size();
+    CUDA_CHECK(cudaMemcpy(ts.d_src, out.data(), out.size(), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
+}
+
 void gpu_run_frontend(
     const GpuVfs& vfs,
     TuDesc* d_tus, uint32_t num_tus,
@@ -158,6 +200,7 @@ void gpu_run_frontend(
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
     if (g_gk_mode) kernel_rewrite_pp(ts, d_tus, num_tus);
     if (g_offload_mode) offload_rewrite_pp(ts, d_tus, num_tus);
+    if (g_idle_mode) idle_rewrite_pp(ts, d_tus, num_tus);
     if (g_vectorize_mode & 1) vectorize_rewrite_pp(ts, d_tus, num_tus);   // loop vectoriser
     prof.total_pp_bytes = ts.src_size;
     if (tr) { fprintf(stderr, "[TRACE] PP done (%.2fms, pp_bytes=%u)\n", prof.gpu_preprocess_ms, ts.src_size); fflush(stderr); }

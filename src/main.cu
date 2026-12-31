@@ -94,6 +94,9 @@ struct CliOpts {
     // one of the compile_flags bits.
     bool gpu_offload = false;
     bool offload_report = false;   // -fgpu-offload-report
+    // -fidle-cores: calls proven to write nothing outside their frame may run on idle cores (docs/idle-cores.md). A
+    // host-side source rewrite too; links runtime/gpucc_idle.c. -fidle-cores-report says what was and was not taken.
+    bool idle_cores = false, idle_report = false;
     // -fgpu-kernels=<sidecar>: nests with a verified GPU kernel try it first (docs/llm-gpu-kernels.md).
     // Implies -fgpu-offload for the link step. -fgpu-kernels-keys lists every function with the hash
     // a sidecar entry must carry.
@@ -174,6 +177,13 @@ static inline void make_obj_names(
     }
 }
 
+// Where libgpucc_idle.a lives: GPUCC_IDLE_LIBDIR, else the directory of this executable (runtime/build.sh).
+static std::string idle_lib_dir() {
+    if (const char* e = getenv("GPUCC_IDLE_LIBDIR")) if (e[0]) return e;
+    std::error_code ec;
+    return std::filesystem::path(std::filesystem::read_symlink("/proc/self/exe", ec)).parent_path().string();
+}
+
 // Where libgpucc_offload.so/.a live: GPUCC_OFFLOAD_LIBDIR, else the directory of this executable.
 static std::string offload_lib_dir() {
     if (const char* e = getenv("GPUCC_OFFLOAD_LIBDIR")) if (e[0]) return e;
@@ -200,6 +210,8 @@ static void print_usage(FILE* fp) {
         "  --profile              Print per-stage GPU pipeline timings\n"
         "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
         "                         -fgpu-offload-report also lists the nests found\n"
+        "  -fidle-cores           Calls that write no memory may run at the same time on idle cores\n"
+        "                         (docs/idle-cores.md); -fidle-cores-report lists what was taken and why not\n"
         "  -fgpu-kernels=<file>   Loop nests with a verified GPU kernel in this sidecar try it at run time\n"
         "                         (docs/llm-gpu-kernels.md); implies the -fgpu-offload link step\n"
         "  -fno-vectorize         No AVX2 versions of simple array loops (on by default; docs/vectorize.md);\n"
@@ -317,6 +329,9 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
         else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
+        else if (a == "-fidle-cores") { opt.idle_cores = true; }
+        else if (a == "-fidle-cores-report") { opt.idle_cores = true; opt.idle_report = true; }
+        else if (a == "-fno-idle-cores") { opt.idle_cores = opt.idle_report = false; }
         else if (a == "-fno-strict-aliasing") { opt.strict_aliasing = false; }
         else if (a == "-fstrict-aliasing") { opt.strict_aliasing = true; }
         else if (a.rfind("-fgpu-kernels=", 0) == 0) { opt.gpu_kernel_files.push_back(a.substr(14)); }
@@ -670,7 +685,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     HostVfsBuilder vfs_b;
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
-    bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr);
+    bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
+                       !opt.idle_cores);   // the proof of -fidle-cores has to see every declaration
     uint32_t max_pchs = 0u;
     if (enable_pch) {
         bool high_vram = daemon ? (gpu_dev_info().vram_bytes >= (20ULL << 30)) : true;
@@ -1051,6 +1067,11 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
         }
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
+        {   // -fidle-cores: not for kernel code, and not with -fprofile, whose counters are writes
+            const char* no = !cf_vectorize(opt.compile_flags) ? "-mno-sse / kernel mode" : opt.prof_instrument ? "-fprofile" : nullptr;
+            if (opt.idle_cores && no && w_start == 0) fprintf(stderr, "gpucc: idle-cores: off for this compile: %s\n", no);
+            gpu_frontend_set_idle(opt.idle_cores && !no ? (opt.idle_report ? 2 : 1) : 0);
+        }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         gpucc_fx_strict(opt.strict_aliasing);
         {
@@ -1669,6 +1690,10 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);
+        if (opt.idle_cores) {
+            args.push_back(idle_lib_dir() + "/libgpucc_idle.a");
+            args.push_back("-lpthread");
+        }
         if (opt.gpu_offload || !opt.gpu_kernel_files.empty()) {
             // The run-time library the rewritten loop nests call (runtime/build.sh puts it next to gpucc).
             std::string dir = offload_lib_dir();
