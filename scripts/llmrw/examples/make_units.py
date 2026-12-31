@@ -11,6 +11,12 @@ units = [dict(name="loops", root="@repo", src="tests/hip/loops.c", licence="MIT 
               strip=r"[ \t]+[0-9.]+$",      # the milliseconds column
               inputs=[dict(name="own")], skip=["main", "now_ms"])]
 
+# our own lattice-Boltzmann kernel from scripts/suites (branch speclike), copied to examples/src
+units.append(dict(name="speclike/lbm", root="@repo", src="scripts/llmrw/examples/src/speclike_lbm.c", licence="MIT (this repository)",
+                  focus=["step"], skip=["main"],
+                  inputs=[dict(name="own", args=["12"], sanitize=False, timeout=900),
+                          dict(name="odd", args=["3", "9", "8", "11"]), dict(name="tiny", args=["2", "8", "8", "8"])]))
+
 PB = os.path.join(BENCH, "PolyBenchC-4.2.1")
 ODD = [7, 9, 5, 11, 13, 3]
 for line in open(os.path.join(PB, "utilities", "benchmark_list")):

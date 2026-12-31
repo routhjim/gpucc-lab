@@ -135,7 +135,10 @@ only makes the code faster.
 
 `fuzz`: one binding per parameter, in parameter order, separated by `;`:
 `n = rnd(lo, hi)` for an integer, `a = frnd` for a floating-point scalar, `x = arr(<element type>,
-<number of elements>)` for a pointer or array parameter (the count may use earlier names). Choose
+<number of elements>)` for a pointer or array parameter (the count may use the integer names;
+`arr(type, count, lo, hi)` fills with integers from lo to hi instead of the default: small
+integers for signed 32/64-bit types, values with full mantissas between -8 and 8 for floating point, any bit pattern
+for unsigned and narrow types). Choose
 sizes so that the ORIGINAL function stays inside every array; include 0 and 1 in the ranges of
 trip counts when the original allows them. The dimension macros of the file are those of its
 smallest data set when the harness is built.
@@ -143,29 +146,90 @@ smallest data set when the harness is built.
 
 ## The function
 
-File `loops.c`, function `k_xorshift_mix`. As written:
+File `speclike_lbm.c`, function `step`. As written:
 
 ```c
-static uint32_t k_xorshift_mix(uint32_t* a, int n) {
-    uint32_t h = 2166136261u;
-    for (int i = 0; i < n; i++) {
-        uint32_t x = a[i];
-        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-        a[i] = x;
-        h = (h ^ x) * 16777619u;
-    }
-    return h;
+static void step(const double *restrict src, double *restrict dst, const unsigned char *solid)
+{
+    for (int z = 0; z < NZ; z++)
+        for (int y = 0; y < NY; y++)
+            for (int x = 0; x < NX; x++) {
+                size_t cell = ((size_t)z * NY + y) * NX + x;
+                double *out = dst + cell * Q;
+                if (solid[cell]) {
+                    memcpy(out, src + cell * Q, Q * sizeof(double));
+                    continue;
+                }
+                double fl[Q], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+                for (int i = 0; i < Q; i++) {
+                    int xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+                    if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;      /* periodic in x; y and z never leave: walls */
+                    size_t nb = ((size_t)zs * NY + ys) * NX + xs;
+                    double v = solid[nb] ? src[cell * Q + opp[i]] : src[nb * Q + i];
+                    fl[i] = v;
+                    rho += v;
+                    ux += v * cx[i];
+                    uy += v * cy[i];
+                    uz += v * cz[i];
+                }
+                ux = ux / rho + FORCE / OMEGA;
+                uy /= rho;
+                uz /= rho;
+                double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+                for (int i = 0; i < Q; i++) {
+                    double cu = 3.0 * (cx[i] * ux + cy[i] * uy + cz[i] * uz);
+                    double feq = wt[i] * rho * (1.0 + cu + 0.5 * cu * cu - usq);
+                    out[i] = fl[i] + OMEGA * (feq - fl[i]);
+                }
+            }
+}
+```
+
+After preprocessing (what the recognisers see):
+
+```c
+static void step(const double *restrict src, double *restrict dst, const unsigned char *solid)
+{
+    for (int z = 0; z < NZ; z++)
+        for (int y = 0; y < NY; y++)
+            for (int x = 0; x < NX; x++) {
+                size_t cell = ((size_t)z * NY + y) * NX + x;
+                double *out = dst + cell * 19;
+                if (solid[cell]) {
+                    memcpy(out, src + cell * 19, 19 * sizeof(double));
+                    continue;
+                }
+                double fl[19], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+                for (int i = 0; i < 19; i++) {
+                    int xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+                    if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;
+                    size_t nb = ((size_t)zs * NY + ys) * NX + xs;
+                    double v = solid[nb] ? src[cell * 19 + opp[i]] : src[nb * 19 + i];
+                    fl[i] = v;
+                    rho += v;
+                    ux += v * cx[i];
+                    uy += v * cy[i];
+                    uz += v * cz[i];
+                }
+                ux = ux / rho + FORCE / OMEGA;
+                uy /= rho;
+                uz /= rho;
+                double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+                for (int i = 0; i < 19; i++) {
+                    double cu = 3.0 * (cx[i] * ux + cy[i] * uy + cz[i] * uz);
+                    double feq = wt[i] * rho * (1.0 + cu + 0.5 * cu * cu - usq);
+                    out[i] = fl[i] + OMEGA * (feq - fl[i]);
+                }
+            }
 }
 ```
 
 Its loops (position = code line below the opening brace of the preprocessed text) and what the recognisers say today:
 
 ```
-  +2      for (int i = 0; i < n; i++)  -- REJECTED: statement
+  +1      for (int z = 0; z < NZ; z++) (outer) -- REJECTED: statement
+  +2        for (int y = 0; y < NY; y++) (outer) -- REJECTED: statement
+  +3          for (int x = 0; x < NX; x++) (outer) -- REJECTED: counter used as a value
+  +11           for (int i = 0; i < 19; i++)  -- REJECTED: declaration in the body
+  +26           for (int i = 0; i < 19; i++)  -- REJECTED: a name read in the loop is global or has its address taken, and the loop stores to memory
 ```
-
-## Your previous answer was rejected
-
-Attempt 1 was rejected by the check `no-input`: no input left to compare on
-
-Answer again in the same format. If no correct rewrite exists, answer `verdict: none`.

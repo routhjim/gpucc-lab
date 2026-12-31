@@ -9,7 +9,7 @@
    "interchange",
    "local-accumulator"
   ],
-  "msg": "fuzz of the function alone: FUZZ MISMATCH trial 20 (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)",
+  "msg": "fuzz of the function alone: FUZZ MISMATCH trial 1 (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)",
   "info": {
    "fp_reassoc": false,
    "inputs": [

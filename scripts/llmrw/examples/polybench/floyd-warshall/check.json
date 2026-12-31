@@ -17,7 +17,7 @@
     "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
     "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
     "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
-    "large: dropped (original does not build (gpucc): gpucc rc=-6: terminate called after throwing an instance of 'rocr::AMD::hsa_exception'\n  what():  \ntimeout: the monitored command dumped core\n)"
+    "large: identical (gcc -O1, gpucc -fvectorize)"
    ],
    "fuzz": "not run",
    "before": [
@@ -66,7 +66,7 @@
     "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
     "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
     "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
-    "large: dropped (original does not build (gpucc): gpucc rc=-6: terminate called after throwing an instance of 'rocr::AMD::hsa_exception'\n  what():  \ntimeout: the monitored command dumped core\n)"
+    "large: identical (gcc -O1, gpucc -fvectorize)"
    ],
    "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
    "before": [

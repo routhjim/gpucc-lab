@@ -60,5 +60,5 @@ guard bicg.c kernel_bicg DISJOINT(q, n, s, m) && DISJOINT(q, n, A, n) && DISJOIN
 | 		 DATA_TYPE POLYBENCH_1D(r,N,n))
 | { if ((((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(s) || (unsigned long)(s) + (unsigned long)(m) * sizeof *(s) <= (unsigned long)(q)) && ((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(q)) && ((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(p) || (unsigned long)(p) + (unsigned long)(m) * sizeof *(p) <= (unsigned long)(q)) && ((unsigned long)(q) + (unsigned long)(n) * sizeof *(q) <= (unsigned long)(r) || (unsigned long)(r) + (unsigned long)(n) * sizeof *(r) <= (unsigned long)(q)))) { kernel_bicg__llmrw_fast(m, n, A, s, q, p, r); return; } kernel_bicg__llmrw_orig(m, n, A, s, q, p, r); }
 [unverified]
-noalias bicg.c kernel_bicg needed=yes covered=guard src=predicted # noalias q against s, A, p, r: q[i] is kept in a local during the loop over j
-noalias bicg.c kernel_bicg needed=yes covered=recogniser-guard src=predicted # noalias s against r, A, p
+noalias bicg.c kernel_bicg +0 needed=yes covered=guard src=predicted # noalias q against s, A, p, r: q[i] is kept in a local during the loop over j
+noalias bicg.c kernel_bicg +0 needed=yes covered=recogniser-guard src=predicted # noalias s against r, A, p

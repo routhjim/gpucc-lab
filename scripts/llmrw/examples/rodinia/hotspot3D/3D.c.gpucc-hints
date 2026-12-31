@@ -247,7 +247,7 @@ guard 3D.c computeTempOMP DISJOINT(tOut, nx * ny * nz, &amb_temp, 1) && DISJOINT
 |         float dt, int numiter)
 | { if ((((unsigned long)(tOut) + (unsigned long)(nx * ny * nz) * sizeof *(tOut) <= (unsigned long)(&amb_temp) || (unsigned long)(&amb_temp) + (unsigned long)(1) * sizeof *(&amb_temp) <= (unsigned long)(tOut)) && ((unsigned long)(tIn) + (unsigned long)(nx * ny * nz) * sizeof *(tIn) <= (unsigned long)(&amb_temp) || (unsigned long)(&amb_temp) + (unsigned long)(1) * sizeof *(&amb_temp) <= (unsigned long)(tIn)))) { computeTempOMP__llmrw_fast(pIn, tIn, tOut, nx, ny, nz, Cap, Rx, Ry, Rz, dt, numiter); return; } computeTempOMP__llmrw_orig(pIn, tIn, tOut, nx, ny, nz, Cap, Rx, Ry, Rz, dt, numiter); }
 [unverified]
-the 3D.c computeTempCPU needed=yes covered=guard src=predicted # the global amb_temp is not inside tIn or tOut (it is read into a local once; the loop stores floats through both pointers)
-noalias 3D.c computeTempCPU needed=yes covered=recogniser-guard src=predicted # noalias tOut against tIn and pIn within a row
-the 3D.c computeTempOMP needed=yes covered=guard src=predicted # the global amb_temp is not inside tIn or tOut (read into a local once)
-noalias 3D.c computeTempOMP needed=yes covered=recogniser-guard src=predicted # noalias tOut_t against tIn_t and pIn within a row
+fact 3D.c computeTempCPU +0 needed=yes covered=guard src=predicted # the global amb_temp is not inside tIn or tOut (it is read into a local once; the loop stores floats through both pointers)
+noalias 3D.c computeTempCPU +0 needed=yes covered=recogniser-guard src=predicted # noalias tOut against tIn and pIn within a row
+fact 3D.c computeTempOMP +0 needed=yes covered=guard src=predicted # the global amb_temp is not inside tIn or tOut (read into a local once)
+noalias 3D.c computeTempOMP +0 needed=yes covered=recogniser-guard src=predicted # noalias tOut_t against tIn_t and pIn within a row

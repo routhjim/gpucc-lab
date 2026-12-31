@@ -71,5 +71,5 @@ guard symm.c kernel_symm n <= N
 | 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
 | { if ((((unsigned long)(C) + (unsigned long)(m) * sizeof *(C) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(C)) && ((unsigned long)(C) + (unsigned long)(m) * sizeof *(C) <= (unsigned long)(B) || (unsigned long)(B) + (unsigned long)(m) * sizeof *(B) <= (unsigned long)(C))) && (n <= N)) { kernel_symm__llmrw_fast(m, n, alpha, beta, C, A, B); return; } kernel_symm__llmrw_orig(m, n, alpha, beta, C, A, B); }
 [unverified]
-noalias symm.c kernel_symm needed=yes covered=guard src=predicted # noalias C A, C B: the loops over j and k are interchanged, so rows k < i of C are stored while A and B are still read
-n symm.c kernel_symm needed=yes covered=guard src=predicted # n <= N (temp2 becomes an array of N elements)
+noalias symm.c kernel_symm +0 needed=yes covered=guard src=predicted # noalias C A, C B: the loops over j and k are interchanged, so rows k < i of C are stored while A and B are still read
+fact symm.c kernel_symm +0 needed=yes covered=guard src=predicted # n <= N (temp2 becomes an array of N elements)

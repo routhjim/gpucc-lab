@@ -63,4 +63,4 @@ guard syr2k.c kernel_syr2k DISJOINT(C, n, A, n) && DISJOINT(C, n, B, n)
 | 		  DATA_TYPE POLYBENCH_2D(B,N,M,n,m))
 | { if ((((unsigned long)(C) + (unsigned long)(n) * sizeof *(C) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(C)) && ((unsigned long)(C) + (unsigned long)(n) * sizeof *(C) <= (unsigned long)(B) || (unsigned long)(B) + (unsigned long)(n) * sizeof *(B) <= (unsigned long)(C)))) { kernel_syr2k__llmrw_fast(n, m, alpha, beta, C, A, B); return; } kernel_syr2k__llmrw_orig(n, m, alpha, beta, C, A, B); }
 [unverified]
-noalias syr2k.c kernel_syr2k needed=yes covered=guard src=predicted # noalias C A, C B: loops k and j are interchanged and C[i][j] is kept in a local over k
+noalias syr2k.c kernel_syr2k +0 needed=yes covered=guard src=predicted # noalias C A, C B: loops k and j are interchanged and C[i][j] is kept in a local over k

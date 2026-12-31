@@ -1,5 +1,5 @@
 rejected by check: fuzz
-fuzz of the function alone: FUZZ MISMATCH trial 20 (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)
+fuzz of the function alone: FUZZ MISMATCH trial 1 (pointers overlap in some trials; a rewrite must behave like the original there too, or carry a guard)
 before: [4, 2, 2]
 after: [5, 3, 4]
 fp_reassoc: False

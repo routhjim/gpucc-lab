@@ -68,4 +68,4 @@ guard gramschmidt.c kernel_gramschmidt DISJOINT(R, n, A, m) && DISJOINT(R, n, Q,
 | 			DATA_TYPE POLYBENCH_2D(Q,M,N,m,n))
 | { if ((((unsigned long)(R) + (unsigned long)(n) * sizeof *(R) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(R)) && ((unsigned long)(R) + (unsigned long)(n) * sizeof *(R) <= (unsigned long)(Q) || (unsigned long)(Q) + (unsigned long)(m) * sizeof *(Q) <= (unsigned long)(R)) && ((unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(Q) || (unsigned long)(Q) + (unsigned long)(m) * sizeof *(Q) <= (unsigned long)(A)))) { kernel_gramschmidt__llmrw_fast(m, n, A, R, Q); return; } kernel_gramschmidt__llmrw_orig(m, n, A, R, Q); }
 [unverified]
-noalias gramschmidt.c kernel_gramschmidt needed=yes covered=guard src=predicted # noalias R A, R Q, A Q: the loop over j is split in three and the loops over i are moved outside j
+noalias gramschmidt.c kernel_gramschmidt +0 needed=yes covered=guard src=predicted # noalias R A, R Q, A Q: the loop over j is split in three and the loops over i are moved outside j

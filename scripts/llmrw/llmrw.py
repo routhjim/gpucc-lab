@@ -607,7 +607,8 @@ FUZZ_C = r'''
 static unsigned long long llmrw_s = 0x9E3779B97F4A7C15ULL;
 static unsigned long long llmrw_r(void) { llmrw_s ^= llmrw_s << 13; llmrw_s ^= llmrw_s >> 7; llmrw_s ^= llmrw_s << 17; return llmrw_s; }
 static long llmrw_rnd(long lo, long hi) { return hi < lo ? lo : lo + (long)(llmrw_r() % (unsigned long long)(hi - lo + 1)); }
-static double llmrw_frnd(void) { return (double)llmrw_rnd(-64, 64) / 8.0; }
+/* floating-point test values: full mantissas in (-8, 8), so that any change in the order of operations rounds differently */
+static double llmrw_frnd(void) { return ((double)(llmrw_r() >> 11) * (1.0 / 9007199254740992.0) - 0.5) * 16.0; }
 #define LLMRW_FILL(T, p, n) do { T* q_ = (T*)(p); long n_ = (n); for (long i_ = 0; i_ < n_; i_++) q_[i_] = \
     _Generic((T)0, float: (T)llmrw_frnd(), double: (T)llmrw_frnd(), signed char: (T)llmrw_r(), unsigned char: (T)llmrw_r(), \
              short: (T)llmrw_r(), unsigned short: (T)llmrw_r(), unsigned: (T)llmrw_r(), unsigned long: (T)llmrw_r(), \
@@ -837,8 +838,9 @@ def write_hints(path, src_base, entries, by):
         for ln in e["text"].rstrip("\n").split("\n"):
             L.append("| " + ln)
         for fact in e["facts"]:
-            U.append("%s %s %s needed=%s covered=%s src=predicted # %s" % (
-                fact["text"].split()[0] if fact["text"].split() else "fact", src_base, e["name"], fact["needed"], fact["covered"], fact["text"]))
+            first = fact["text"].split()[0] if fact["text"].split() else ""
+            U.append("%s %s %s +0 needed=%s covered=%s src=predicted # %s" % (
+                first if first in ("noalias", "nonzero", "min-trip") else "fact", src_base, e["name"], fact["needed"], fact["covered"], fact["text"]))
     if U:
         L += ["[unverified]"] + U
     open(path, "w").write("\n".join(L) + "\n")
@@ -897,6 +899,11 @@ def cmd_check(a):
                         stats.append(dict(unit=u.name, fn=name, attempt=k, result="none", check="", kinds=[], msg=" ".join(r.notes)))
                         break
                     ok, chk, msg, info = check_reply(u, f, r, base_get, None)
+                # a failure of the machine is not a verdict on the reply: stop without writing anything
+                if re.search(r"Disk quota exceeded|No space left on device|Cannot allocate memory|Resource temporarily unavailable", msg + " ".join(map(str, info.get("inputs", [])))):
+                    sys.exit("%s %s: the environment failed, not the reply (%s); nothing was recorded for this unit, run check again" % (u.name, name, msg[-160:]))
+                # no machine-specific paths in what gets written next to the replies
+                msg = msg.replace(TMP, "<tmp>").replace(BENCH, "<benchmarks>").replace(ROOT, "<repo>").replace(os.path.expanduser("~"), "~")
                 v = ["accepted" if ok else "rejected by check: " + chk]
                 if msg:
                     v.append(msg)

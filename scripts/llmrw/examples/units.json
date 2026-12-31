@@ -16,6 +16,46 @@
   ]
  },
  {
+  "name": "speclike/lbm",
+  "root": "@repo",
+  "src": "scripts/llmrw/examples/src/speclike_lbm.c",
+  "licence": "MIT (this repository)",
+  "focus": [
+   "step"
+  ],
+  "skip": [
+   "main"
+  ],
+  "inputs": [
+   {
+    "name": "own",
+    "args": [
+     "12"
+    ],
+    "sanitize": false,
+    "timeout": 900
+   },
+   {
+    "name": "odd",
+    "args": [
+     "3",
+     "9",
+     "8",
+     "11"
+    ]
+   },
+   {
+    "name": "tiny",
+    "args": [
+     "2",
+     "8",
+     "8",
+     "8"
+    ]
+   }
+  ]
+ },
+ {
   "name": "polybench/correlation",
   "root": "PolyBenchC-4.2.1",
   "src": "datamining/correlation/correlation.c",

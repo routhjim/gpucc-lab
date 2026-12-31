@@ -88,5 +88,5 @@ guard gemver.c kernel_gemver DISJOINT(x, n, A, n) && DISJOINT(x, n, y, n) && DIS
 | 		   DATA_TYPE POLYBENCH_1D(z,N,n))
 | { if ((((unsigned long)(x) + (unsigned long)(n) * sizeof *(x) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(x)) && ((unsigned long)(x) + (unsigned long)(n) * sizeof *(x) <= (unsigned long)(y) || (unsigned long)(y) + (unsigned long)(n) * sizeof *(y) <= (unsigned long)(x)) && ((unsigned long)(w) + (unsigned long)(n) * sizeof *(w) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(w)) && ((unsigned long)(w) + (unsigned long)(n) * sizeof *(w) <= (unsigned long)(x) || (unsigned long)(x) + (unsigned long)(n) * sizeof *(x) <= (unsigned long)(w)))) { kernel_gemver__llmrw_fast(n, alpha, beta, A, u1, v1, u2, v2, w, x, y, z); return; } kernel_gemver__llmrw_orig(n, alpha, beta, A, u1, v1, u2, v2, w, x, y, z); }
 [unverified]
-noalias gemver.c kernel_gemver needed=yes covered=guard src=predicted # noalias x A, x y: the second nest is interchanged (j outer)
-noalias gemver.c kernel_gemver needed=yes covered=guard src=predicted # noalias w A, w x: w[i] is kept in a local during its row
+noalias gemver.c kernel_gemver +0 needed=yes covered=guard src=predicted # noalias x A, x y: the second nest is interchanged (j outer)
+noalias gemver.c kernel_gemver +0 needed=yes covered=guard src=predicted # noalias w A, w x: w[i] is kept in a local during its row

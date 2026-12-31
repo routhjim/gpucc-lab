@@ -1,0 +1,83 @@
+[
+ {
+  "unit": "speclike/lbm",
+  "fn": "step",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "recogniser",
+  "kinds": [
+   "hoist-const-global"
+  ],
+  "msg": "the recognisers accept no more loops than before (0 of 2). Still rejected: step loop `(int i = 0; i < 19; i++)`: declaration in the body; step loop `(int i = 0; i < 19; i++)`: out of vector registers",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "unit": "speclike/lbm",
+  "fn": "step",
+  "attempt": 2,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "hoist-const-global",
+   "loop-split",
+   "scalar-expansion"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    3,
+    2,
+    2
+   ],
+   "loops_after": [
+    {
+     "fn": "step",
+     "key": "+11",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "rejected",
+     "why": "declaration in the body"
+    },
+    {
+     "fn": "step",
+     "key": "+28",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "vec",
+     "why": "loop over i: 4 elements per vector x2, 4 array reference(s), 0 reduction(s), 3 overlap test(s)"
+    },
+    {
+     "fn": "step",
+     "key": "+30",
+     "header": "(int i = 0; i < 19; i++)",
+     "status": "vec",
+     "why": "loop over i: 4 elements per vector, 4 array reference(s), 0 reduction(s), 3 overlap test(s)"
+    }
+   ]
+  }
+ }
+]

@@ -55,4 +55,4 @@ guard atax.c kernel_atax DISJOINT(tmp, m, A, m) && DISJOINT(tmp, m, x, n)
 | 		 DATA_TYPE POLYBENCH_1D(tmp,M,m))
 | { if ((((unsigned long)(tmp) + (unsigned long)(m) * sizeof *(tmp) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(tmp)) && ((unsigned long)(tmp) + (unsigned long)(m) * sizeof *(tmp) <= (unsigned long)(x) || (unsigned long)(x) + (unsigned long)(n) * sizeof *(x) <= (unsigned long)(tmp)))) { kernel_atax__llmrw_fast(m, n, A, x, y, tmp); return; } kernel_atax__llmrw_orig(m, n, A, x, y, tmp); }
 [unverified]
-noalias atax.c kernel_atax needed=yes covered=guard src=predicted # noalias tmp A, tmp x: tmp[i] is kept in a local while row i of A and x are read
+noalias atax.c kernel_atax +0 needed=yes covered=guard src=predicted # noalias tmp A, tmp x: tmp[i] is kept in a local while row i of A and x are read

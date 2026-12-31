@@ -134,4 +134,4 @@ rewrite kmeans_clustering.c kmeans_clustering key=76b07de4bee96b7ff020 kinds=row
 |     return clusters;
 | }
 [unverified]
-noalias kmeans_clustering.c kmeans_clustering needed=yes covered=recogniser-guard src=predicted # noalias the accumulated row against feature[i]
+noalias kmeans_clustering.c kmeans_clustering +0 needed=yes covered=recogniser-guard src=predicted # noalias the accumulated row against feature[i]

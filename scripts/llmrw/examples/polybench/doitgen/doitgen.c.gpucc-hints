@@ -48,4 +48,4 @@ guard doitgen.c kernel_doitgen DISJOINT(sum, np, C4, np) && DISJOINT(sum, np, A,
 | 		    DATA_TYPE POLYBENCH_1D(sum,NP,np))
 | { if ((((unsigned long)(sum) + (unsigned long)(np) * sizeof *(sum) <= (unsigned long)(C4) || (unsigned long)(C4) + (unsigned long)(np) * sizeof *(C4) <= (unsigned long)(sum)) && ((unsigned long)(sum) + (unsigned long)(np) * sizeof *(sum) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(nr) * sizeof *(A) <= (unsigned long)(sum)))) { kernel_doitgen__llmrw_fast(nr, nq, np, A, C4, sum); return; } kernel_doitgen__llmrw_orig(nr, nq, np, A, C4, sum); }
 [unverified]
-noalias doitgen.c kernel_doitgen needed=yes covered=guard src=predicted # noalias sum C4, sum A: the loops over p and s are interchanged, so sum[] is stored while C4 and A[r][q][] are still read
+noalias doitgen.c kernel_doitgen +0 needed=yes covered=guard src=predicted # noalias sum C4, sum A: the loops over p and s are interchanged, so sum[] is stored while C4 and A[r][q][] are still read

@@ -53,4 +53,4 @@ guard trmm.c kernel_trmm DISJOINT(B, m, A, m)
 | 		 DATA_TYPE POLYBENCH_2D(B,M,N,m,n))
 | { if ((((unsigned long)(B) + (unsigned long)(m) * sizeof *(B) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(m) * sizeof *(A) <= (unsigned long)(B)))) { kernel_trmm__llmrw_fast(m, n, alpha, A, B); return; } kernel_trmm__llmrw_orig(m, n, alpha, A, B); }
 [unverified]
-noalias trmm.c kernel_trmm needed=yes covered=guard src=predicted # noalias B A: loops j and k are interchanged, so row i of B is stored while A is still read
+noalias trmm.c kernel_trmm +0 needed=yes covered=guard src=predicted # noalias B A: loops j and k are interchanged, so row i of B is stored while A is still read

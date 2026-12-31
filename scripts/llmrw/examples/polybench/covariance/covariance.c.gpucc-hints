@@ -80,5 +80,5 @@ guard covariance.c kernel_covariance DISJOINT(mean, m, data, n) && DISJOINT(cov,
 | 		       DATA_TYPE POLYBENCH_1D(mean,M,m))
 | { if ((((unsigned long)(mean) + (unsigned long)(m) * sizeof *(mean) <= (unsigned long)(data) || (unsigned long)(data) + (unsigned long)(n) * sizeof *(data) <= (unsigned long)(mean)) && ((unsigned long)(cov) + (unsigned long)(m) * sizeof *(cov) <= (unsigned long)(data) || (unsigned long)(data) + (unsigned long)(n) * sizeof *(data) <= (unsigned long)(cov)))) { kernel_covariance__llmrw_fast(m, n, float_n, data, cov, mean); return; } kernel_covariance__llmrw_orig(m, n, float_n, data, cov, mean); }
 [unverified]
-noalias covariance.c kernel_covariance needed=yes covered=guard src=predicted # noalias mean data: the column sums are interchanged
-noalias covariance.c kernel_covariance needed=yes covered=guard src=predicted # noalias cov data: row i of cov is accumulated over k with j innermost; division and mirror store follow the row
+noalias covariance.c kernel_covariance +0 needed=yes covered=guard src=predicted # noalias mean data: the column sums are interchanged
+noalias covariance.c kernel_covariance +0 needed=yes covered=guard src=predicted # noalias cov data: row i of cov is accumulated over k with j innermost; division and mirror store follow the row

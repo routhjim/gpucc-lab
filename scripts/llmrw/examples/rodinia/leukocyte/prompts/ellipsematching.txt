@@ -137,7 +137,7 @@ only makes the code faster.
 `n = rnd(lo, hi)` for an integer, `a = frnd` for a floating-point scalar, `x = arr(<element type>,
 <number of elements>)` for a pointer or array parameter (the count may use the integer names;
 `arr(type, count, lo, hi)` fills with integers from lo to hi instead of the default: small
-integers for signed 32/64-bit types, eighths between -8 and 8 for floating point, any bit pattern
+integers for signed 32/64-bit types, values with full mantissas between -8 and 8 for floating point, any bit pattern
 for unsigned and narrow types). Choose
 sizes so that the ORIGINAL function stays inside every array; include 0 and 1 in the ranges of
 trip counts when the original allows them. The dimension macros of the file are those of its

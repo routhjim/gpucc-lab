@@ -8,6 +8,8 @@ Variants per unit:
   gcc-O3     gcc -O3 (and gcc -O3 -ffast-math when the unit has fp-reassoc rewrites)
   base       gpucc -fvectorize                      [-fvectorize-fp-reassoc when the unit has fp-reassoc rewrites]
   rewritten  the same flags, source from `llmrw.py apply`
+  rewritten-novec    gpucc without -fvectorize on the rewritten source (what the rewrite alone does)
+  gcc-O3-rewritten   gcc -O3 on the rewritten source (what the rewrite is worth to gcc)
 
 Measured: executed instructions and cycles (user mode; the perf_event launcher named by CNT), wall
 time as the minimum of ROUNDS (default 5) pinned runs with all variants alternating under the
@@ -47,7 +49,17 @@ def build_gpucc(u, src, fl, exe, vflags, prof=False):
         objs.append(o)
     rc, _, err = L.run([L.GCC] + objs + ["-o", exe] + u.libs, cwd=u.cwd, env=L.clean_env())
     if rc == 0 and prof:
-        rc, _, err = L.run([L.GCC, "-no-pie", "-O1", PROF] + objs + ["-o", exe + ".prof"] + u.libs, cwd=u.cwd, env=L.clean_env())
+        # the profiled copy is compiled without inlining, so that samples carry the function's own name
+        pobjs = []
+        os.environ["GPUCC_INLINE_SMALL"] = "0"
+        try:
+            for i, s in enumerate([src] + u.others):
+                o = os.path.join(od, "p%d.o" % i)
+                L.gpucc_run(["-c"] + (vflags if i == 0 else []) + fl + [s, "-o", o], cwd=u.cwd)
+                pobjs.append(o)
+        finally:
+            del os.environ["GPUCC_INLINE_SMALL"]
+        rc, _, err = L.run([L.GCC, "-no-pie", "-O1", PROF] + pobjs + ["-o", exe + ".prof"] + u.libs, cwd=u.cwd, env=L.clean_env())
     return "" if rc == 0 else err.decode(errors="replace")[-400:]
 
 
@@ -132,6 +144,10 @@ def one(u):
         errs.append(build_gpucc(u, u.src, fl, exes["base"], vflags, prof=True))
         exes["rewritten"] = u.scratch("b.rw")
         errs.append(build_gpucc(u, patched, fl, exes["rewritten"], vflags, prof=True))
+        exes["rewritten-novec"] = u.scratch("b.rwnv")      # the rewrite alone, recognisers off
+        errs.append(build_gpucc(u, patched, fl, exes["rewritten-novec"], []))
+        exes["gcc-O3-rewritten"] = u.scratch("b.gccO3rw")   # what the rewrite is worth to gcc
+        errs.append(build_gcc(u, patched, fl, exes["gcc-O3-rewritten"], ["-O3"]))
         return [e for e in errs if e]
     e = builds(fl)
     if e:

@@ -1,0 +1,43 @@
+gpucc-profile 1
+# rewrites proposed by Claude (claude-fable-5-2), acting as the model, verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite speclike_lbm.c step key=1dfdf53a63ac2839b964 kinds=hoist-const-global,loop-split,scalar-expansion fp-reassoc=no attempts=2 guards=0 lines=37 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan
+| static void step(const double *restrict src, double *restrict dst, const unsigned char *solid)
+| {
+|     for (int z = 0; z < NZ; z++)
+|         for (int y = 0; y < NY; y++)
+|             for (int x = 0; x < NX; x++) {
+|                 size_t cell = ((size_t)z * NY + y) * NX + x;
+|                 double *out = dst + cell * Q;
+|                 if (solid[cell]) {
+|                     memcpy(out, src + cell * Q, Q * sizeof(double));
+|                     continue;
+|                 }
+|                 double fl[Q], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+|                 for (int i = 0; i < Q; i++) {
+|                     int xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+|                     if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;      /* periodic in x; y and z never leave: walls */
+|                     size_t nb = ((size_t)zs * NY + ys) * NX + xs;
+|                     double v = solid[nb] ? src[cell * Q + opp[i]] : src[nb * Q + i];
+|                     fl[i] = v;
+|                     rho += v;
+|                     ux += v * cx[i];
+|                     uy += v * cy[i];
+|                     uz += v * cz[i];
+|                 }
+|                 ux = ux / rho + FORCE / OMEGA;
+|                 uy /= rho;
+|                 uz /= rho;
+|                 double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+|                 const double omega = OMEGA;
+|                 double cuv[Q];
+|                 for (int i = 0; i < Q; i++)
+|                     cuv[i] = 3.0 * (cx[i] * ux + cy[i] * uy + cz[i] * uz);
+|                 for (int i = 0; i < Q; i++) {
+|                     double feq = wt[i] * rho * (1.0 + cuv[i] + 0.5 * cuv[i] * cuv[i] - usq);
+|                     out[i] = fl[i] + omega * (feq - fl[i]);
+|                 }
+|             }
+| }
+[unverified]
+noalias speclike_lbm.c step +0 needed=yes covered=recogniser-guard src=predicted # noalias out against fl and the constant tables

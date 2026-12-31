@@ -53,5 +53,5 @@ guard mvt.c kernel_mvt DISJOINT(x1, n, A, n) && DISJOINT(x1, n, y_1, n) && DISJO
 | 		DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
 | { if ((((unsigned long)(x1) + (unsigned long)(n) * sizeof *(x1) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(x1)) && ((unsigned long)(x1) + (unsigned long)(n) * sizeof *(x1) <= (unsigned long)(y_1) || (unsigned long)(y_1) + (unsigned long)(n) * sizeof *(y_1) <= (unsigned long)(x1)) && ((unsigned long)(x2) + (unsigned long)(n) * sizeof *(x2) <= (unsigned long)(A) || (unsigned long)(A) + (unsigned long)(n) * sizeof *(A) <= (unsigned long)(x2)) && ((unsigned long)(x2) + (unsigned long)(n) * sizeof *(x2) <= (unsigned long)(y_2) || (unsigned long)(y_2) + (unsigned long)(n) * sizeof *(y_2) <= (unsigned long)(x2)))) { kernel_mvt__llmrw_fast(n, x1, x2, y_1, y_2, A); return; } kernel_mvt__llmrw_orig(n, x1, x2, y_1, y_2, A); }
 [unverified]
-noalias mvt.c kernel_mvt needed=yes covered=guard src=predicted # noalias x1 A, x1 y_1: x1[i] is kept in a local during its row
-noalias mvt.c kernel_mvt needed=yes covered=guard src=predicted # noalias x2 A, x2 y_2: the second nest is interchanged (j outer) so that A[j][i] is walked along a row
+noalias mvt.c kernel_mvt +0 needed=yes covered=guard src=predicted # noalias x1 A, x1 y_1: x1[i] is kept in a local during its row
+noalias mvt.c kernel_mvt +0 needed=yes covered=guard src=predicted # noalias x2 A, x2 y_2: the second nest is interchanged (j outer) so that A[j][i] is walked along a row
