@@ -40,7 +40,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -68,7 +68,7 @@ done
 gcc -O1 -w tests/hip/prof.c -o $W/prof.gcc
 (cat tests/hip/prof.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/prof_enc.c
 (echo '__asm__(".globl gpucc_asm_marker\n.set gpucc_asm_marker, 1");'; cat tests/hip/prof.c) > $W/prof_as.c
-for t in prof prof_enc prof_as loops loopopt mayflags cgoto; do
+for t in prof prof_enc prof_as loops loopopt mayflags cgoto mathloops; do
   src=tests/hip/$t.c; [ -f $W/$t.c ] && src=$W/$t.c
   ref=$W/${t%_*}.gcc; rm -f $W/$t.inst $W/$t.prof
   $R 60 $G -fprofile $src -lm -o $W/$t.inst >/dev/null 2>&1
@@ -141,6 +141,9 @@ for v in "GPUCC_OPT2=0:tests/hip/cgoto.c" "GPUCC_OPT2=0xFDFFFFFF:tests/hip/cgoto
   n="cgoto [$(echo "$v" | sed "s|X=1:||; s|$W/||; s|:tests/hip/cgoto.c||; s| tests/hip/cgoto.c||")]"
   [ -x $W/cgoto.v ] && [ "$($W/cgoto.gcc)" = "$($W/cgoto.v)" ] && ok "$n" || bad "$n"
 done
+# In-line math in loops (tests/hip/mathloops.c) with the vectoriser, which has its own sqrt / fabs forms.
+rm -f $W/mathloops.v; $R 60 $G -fvectorize tests/hip/mathloops.c -lm -o $W/mathloops.v >/dev/null 2>&1
+[ -x $W/mathloops.v ] && [ "$($W/mathloops.gcc)" = "$($W/mathloops.v)" ] && ok "mathloops [-fvectorize]" || bad "mathloops [-fvectorize]"
 # ... and compiled the way kernel code is (compare chains, frames kept, no red zone).
 rm -f $W/cgoto.k.o $W/cgoto.k; $R 60 $G -mcmodel=kernel -mno-sse -mno-mmx -mno-red-zone -fno-pie -c tests/hip/cgoto.c -o $W/cgoto.k.o >/dev/null 2>&1 && gcc -no-pie $W/cgoto.k.o -o $W/cgoto.k 2>/dev/null
 [ -x $W/cgoto.k ] && [ "$($W/cgoto.gcc)" = "$($W/cgoto.k)" ] && ok "cgoto [kernel flags]" || bad "cgoto [kernel flags]"
