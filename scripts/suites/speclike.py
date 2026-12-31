@@ -8,11 +8,12 @@
 
 These are the real programs (or, for lbm, our own kernel), not the SPEC benchmarks: inputs and sizes are ours.
 
-Usage: scripts/suites/speclike.py [--no-time] [--only name[,name...]]
+Usage: scripts/suites/speclike.py [--no-time] [--allow-retry] [--only name[,name...]]
        names: xz x264 olden (all ten) olden-mst ... lbm
 
 For each program: fetch the source if it is missing (xz, x264), build it with gcc -O3 and with gpucc
-(gpucc compiles, gcc links; a file gpucc cannot compile is compiled by gcc and listed), run both on a
+(gpucc compiles, gcc links; a file gpucc cannot compile is compiled by gcc: that is announced on
+stderr, listed, and the program is marked NOT COMPARABLE when the gcc-compiled code is hot), run both on a
 generated input, require identical output, then measure executed instructions, cycles and L1D misses
 with the perf_event launcher (cnt.c) and wall time (minimum of ROUNDS pinned runs, gcc and gpucc
 alternating, under the timing lock), and take a sampling profile of the gpucc build.
@@ -35,8 +36,8 @@ TIMING_LOCK = os.environ.get("GPUCC_TIMING_LOCK", os.path.join(os.path.expanduse
 OLDEN = os.path.join(C.BENCH, "llvm-test-suite", "MultiSource", "Benchmarks", "Olden")
 
 # What gpucc needs to take the same source paths as gcc in glibc and in these programs:
-# it does not define __GNUC__ and has no __builtin_isfinite.
-GNUC = ["-D__GNUC__=7", "-D__GNUC_MINOR__=5", "-D__builtin_isfinite(x)=((x)-(x)==0)"]
+# it does not define __GNUC__.
+GNUC = ["-D__GNUC__=7", "-D__GNUC_MINOR__=5"]
 
 XZ_VER = "5.8.5"
 XZ_URL = "https://github.com/tukaani-project/xz/releases/download/v%s/xz-%s.tar.gz" % (XZ_VER, XZ_VER)
@@ -161,13 +162,18 @@ def make_build(tree, mode, configure, post, force_gcc=()):
     post(tree)
     log = os.path.join(tree, "cc.log")
     t0 = time.time()
+    C.logdir()                                   # fixes SUITES_LOG for the compiler wrappers
+    seen = C.announce_events(10 ** 9)
     p = subprocess.run(["make", "-j%d" % MAKE_JOBS, "CC=" + CCW], cwd=tree, env=cc_env(mode, log, force_gcc),
                        stdout=open(os.path.join(tree, "make.log"), "w"), stderr=subprocess.STDOUT)
     wall = time.time() - t0
+    C.announce_events(seen)                      # retries and gcc fallbacks that happened under make
     recs = read_log(log)
     r = {"ok": p.returncode == 0, "make_s": wall, "files": len(recs), "gpucc": sum(1 for x in recs if x["by"] == "gpucc"),
          "gpucc_s": sum(x["s"] for x in recs if x["by"] == "gpucc"),
          "by_gcc": [(os.path.basename(x["src"]), x.get("why", ""), x.get("msg", "").strip().split("\n")[-1][-200:]) for x in recs if x["by"] == "gcc-fallback"],
+         "gcc_objs": [x["obj"] for x in recs if x["by"] == "gcc-fallback" and x.get("obj")],
+         "retried": [(os.path.basename(x["src"]), "; ".join(x["retried"])) for x in recs if x.get("retried")],
          "recs": recs}
     if p.returncode != 0:
         tail = [l for l in open(os.path.join(tree, "make.log"), errors="replace").read().split("\n") if "rror" in l or "undefined" in l]
@@ -177,21 +183,8 @@ def make_build(tree, mode, configure, post, force_gcc=()):
 
 def run_gpucc(cmd, cwd=None, timeout=600):
     """gpucc under the GPU lock convention of common.gpucc_compile. Returns (rc, seconds inside gpucc)."""
-    lock = os.environ.get("GPUCC_GPU_LOCK")
-    lf = open(lock, "a") if lock else None
-    if lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
-    try:
-        t0 = time.time()
-        try:
-            rc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=timeout, env=C._gpucc_env() if lf else None).returncode
-        except subprocess.TimeoutExpired:
-            rc = 124
-        return rc, time.time() - t0
-    finally:
-        if lf:
-            lf.close()
+    r = C.gpu_run(cmd, cwd=cwd, timeout=timeout, what="gpucc batch")
+    return (0 if r["status"] == "ok" else r["rc"] or 1), r["run_s"]
 
 
 def batched_compile(recs, W):
@@ -229,7 +222,7 @@ def simple_build(name, srcs, flags, gcc_flags, W, libs=("-lm",), gpu_link=()):
     eg = os.path.join(W, name + ".gcc")
     t0 = time.time()
     ok, err = C.gcc_build(srcs, eg, list(gcc_flags) + list(flags), opt="-O3", libs=libs)
-    info = {"files": len(srcs), "gcc_s": time.time() - t0, "by_gcc": [], "gpucc": 0}
+    info = {"files": len(srcs), "gcc_s": time.time() - t0, "by_gcc": [], "gpucc": 0, "gcc_objs": []}
     if not ok:
         info["detail"] = "gcc: " + err[-300:]
         return None, None, [], info
@@ -246,6 +239,8 @@ def simple_build(name, srcs, flags, gcc_flags, W, libs=("-lm",), gpu_link=()):
             info["gpucc_s"] += C.last_gpucc_seconds
         else:
             info["by_gcc"].append((os.path.basename(s), st, msg.strip().split("\n")[-1][-200:]))
+            info["gcc_objs"].append(o)
+            C.note("fallback", what="%s %s" % (name, os.path.basename(s)), why="%s: %s" % (st, C.describe()))
             C.run([C.GCC, "-O3", "-w", "-c"] + list(gcc_flags) + list(flags) + [s, "-o", o], 300)
         objs.append(o)
     ex = os.path.join(W, name + ".gpu")
@@ -347,7 +342,47 @@ def profile(objs, link, steps_for, W, name):
         i = bisect.bisect_right(addrs, a) - 1
         c["[libc/libm]" if i < 0 or a > end + 4096 or syms[i][1] in ("_fini", "_init") else syms[i][1]] += 1
     n = max(1, len(samples))
+    _profile_all[name] = {k: 100.0 * v / n for k, v in c.items()}
     return [(100.0 * v / n, k) for k, v in c.most_common(6)]
+
+
+_profile_all = {}        # program -> {function: percent of samples} of the last profile() call
+
+
+def gcc_code(objs):
+    """Functions defined in the given objects (the ones gcc compiled in a gpucc build): {name: bytes}."""
+    out = {}
+    for o in objs:
+        if not os.path.exists(o):
+            continue
+        for l in subprocess.run(["nm", "-S", "--defined-only", o], stdout=subprocess.PIPE, text=True).stdout.splitlines():
+            p = l.split()
+            if len(p) == 4 and p[2] in "tT":
+                out[p[3]] = out.get(p[3], 0) + int(p[1], 16)
+    return out
+
+
+def comparability(r):
+    """A gpucc result is comparable with gcc's only when the code that runs was compiled by gpucc.
+    Sets r["comparable"] (True / False) and r["comparable_why"]. Files gcc compiled that contain no
+    code (tables) do not count. With a profile: not comparable when functions from gcc-compiled files
+    take 1% of the samples or more. Without one (--no-time): not comparable as soon as gcc compiled
+    any code, because how hot it is was not measured."""
+    code = gcc_code(r.pop("gcc_objs", []))
+    r["gcc_code_bytes"] = sum(code.values())
+    if not code:
+        r["comparable"], r["comparable_why"] = True, ""
+        return
+    prof = _profile_all.get(r["name"])
+    if prof is None:
+        r["comparable"] = False
+        r["comparable_why"] = "%d functions (%d bytes) were compiled by gcc and no profile was taken" % (len(code), sum(code.values()))
+        return
+    hot = sorted(((v, k) for k, v in prof.items() if k in code), reverse=True)
+    share = sum(v for v, _ in hot)
+    r["gcc_code_share"] = share
+    r["comparable"] = share < 1.0
+    r["comparable_why"] = "gcc-compiled functions take %.1f%% of the samples%s" % (share, (": " + ", ".join("%s %.1f%%" % (k, v) for v, k in hot[:3])) if hot else "")
 
 
 def same(a, b):
@@ -374,6 +409,9 @@ def finish(r, steps_of, outputs_of, extra_check, objs, link, W, timed):
     r["m"] = measure(steps_of(eg, "gcc"), steps_of(ex, "gpu"), W, timed)
     if timed:
         r["profile"] = profile(objs, link, lambda exe: steps_of(exe, "prof"), W, r["name"])
+    comparability(r)
+    if not r["comparable"]:
+        C.loud("NOT COMPARABLE %s: %s" % (r["name"], r["comparable_why"]))
     return r
 
 
@@ -387,15 +425,14 @@ def xz(W, timed):
            "--enable-sandbox=no", "--disable-dependency-tracking", "ac_cv_header_immintrin_h=no", "ac_cv_header_cpuid_h=no",
            "CFLAGS=-O3", "CPPFLAGS=-DLZMA_RANGE_DECODER_CONFIG=0"]
 
-    def post(tree):   # gpucc has no __builtin_assume_aligned (a hint only): off for both builds
-        p = os.path.join(tree, "config.h")
-        s = open(p).read().replace("#define HAVE___BUILTIN_ASSUME_ALIGNED 1", "/* #undef HAVE___BUILTIN_ASSUME_ALIGNED */")
-        open(p, "w").write(s)
+    def post(tree):
+        pass
     tg, tp = os.path.join(W, "xz.gcc"), os.path.join(W, "xz.gpu")
     bg = make_build(tg, "gcc", cfg, post)
     bp = make_build(tp, "gpucc", cfg, post)
     r.update(files=bp.get("files"), gpucc_files=bp.get("gpucc"), by_gcc=bp.get("by_gcc", []), gcc_make_s=bg.get("make_s"),
-             gpucc_make_s=bp.get("make_s"), gpucc_s=bp.get("gpucc_s"), detail=bg.get("detail") or bp.get("detail", ""))
+             gpucc_make_s=bp.get("make_s"), gpucc_s=bp.get("gpucc_s"), detail=bg.get("detail") or bp.get("detail", ""),
+             gcc_objs=bp.get("gcc_objs", []), retried=bp.get("retried", []))
     if bg["ok"]:
         r["exe_gcc"] = os.path.join(tg, "src", "xz", "xz")
     if bp["ok"]:
@@ -435,7 +472,8 @@ def x264(W, timed):
     bg = make_build(tg, "gcc", cfg, post)
     bp = make_build(tp, "gpucc", cfg, post)
     r.update(files=bp.get("files"), gpucc_files=bp.get("gpucc"), by_gcc=bp.get("by_gcc", []), gcc_make_s=bg.get("make_s"),
-             gpucc_make_s=bp.get("make_s"), gpucc_s=bp.get("gpucc_s"), detail=bg.get("detail") or bp.get("detail", ""))
+             gpucc_make_s=bp.get("make_s"), gpucc_s=bp.get("gpucc_s"), detail=bg.get("detail") or bp.get("detail", ""),
+             gcc_objs=bp.get("gcc_objs", []), retried=bp.get("retried", []))
     if bg["ok"]:
         r["exe_gcc"] = os.path.join(tg, "x264")
     if bp["ok"]:
@@ -477,7 +515,7 @@ def olden(p, W, timed):
     # bh declares its globals in a header without `extern`: -fcommon, for both compilers.
     eg, ex, objs, info = simple_build(name, srcs, ["-DTORONTO", "-I", d] + (["-fcommon"] if p == "bh" else []), ["-std=gnu89"], W)
     r.update(files=info["files"], gpucc_files=info["gpucc"], by_gcc=info["by_gcc"], gcc_make_s=info.get("gcc_s"),
-             gpucc_s=info.get("gpucc_s"), detail=info.get("detail", ""), exe_gcc=eg, exe_gpu=ex)
+             gpucc_s=info.get("gpucc_s"), detail=info.get("detail", ""), exe_gcc=eg, exe_gpu=ex, gcc_objs=info.get("gcc_objs", []))
     steps = lambda exe, tag: [([exe] + OLDEN_ARGS[p], os.path.join(W, "%s.%s.out" % (name, tag)), None)]
     link = ["-lm"]
     return finish(r, steps, lambda tag: [os.path.join(W, "%s.%s.out" % (name, tag))], lambda: True, objs, link, W, timed)
@@ -487,7 +525,7 @@ def lbm(W, timed):
     r = {"name": "lbm", "spec": "519.lbm_r (kind; our own kernel)", "workload": "D3Q19, 160x96x90 cells, 12 steps"}
     eg, ex, objs, info = simple_build("lbm", [os.path.join(HERE, "speclike_lbm.c")], [], ["-std=gnu11"], W)
     r.update(files=info["files"], gpucc_files=info["gpucc"], by_gcc=info["by_gcc"], gcc_make_s=info.get("gcc_s"),
-             gpucc_s=info.get("gpucc_s"), detail=info.get("detail", ""), exe_gcc=eg, exe_gpu=ex)
+             gpucc_s=info.get("gpucc_s"), detail=info.get("detail", ""), exe_gcc=eg, exe_gpu=ex, gcc_objs=info.get("gcc_objs", []))
     steps = lambda exe, tag: [([exe], os.path.join(W, "lbm.%s.out" % tag), None)]
     return finish(r, steps, lambda tag: [os.path.join(W, "lbm.%s.out" % tag)], lambda: True, objs, ["-lm"], W, timed)
 
@@ -509,7 +547,8 @@ def tables(rs, timed):
     for r in rs:
         m = r.get("m")
         g, p = (m["gcc"], m["gpucc"]) if m else ({}, {})
-        row = [r["name"], r["spec"], r.get("workload", ""), r["result"], big(g.get("instr")), big(p.get("instr")), ratio(g.get("instr"), p.get("instr")),
+        verdict = r["result"] + ("" if r.get("comparable", True) else ", NOT COMPARABLE")
+        row = [r["name"], r["spec"], r.get("workload", ""), verdict, big(g.get("instr")), big(p.get("instr")), ratio(g.get("instr"), p.get("instr")),
                big(g.get("cycles")), big(p.get("cycles")), ratio(g.get("cycles"), p.get("cycles"))]
         if timed:
             row += ["%.3f" % g["wall"] if m else "-", "%.3f" % p["wall"] if m else "-", ratio(g.get("wall"), p.get("wall"))]
@@ -537,6 +576,10 @@ def tables(rs, timed):
         md += ["", "Times: minimum of %d pinned runs (core %s), gcc and gpucc alternating; %d rounds dropped because gcc's own time was more than 5%% above its best."
                % (ROUNDS, CPU, dropped)]
     for r in rs:
+        if not r.get("comparable", True):
+            md += ["", "%s is NOT COMPARABLE with gcc: %s. Its ratios describe a mix of gpucc's and gcc's code." % (r["name"], r["comparable_why"])]
+        for f, how in r.get("retried", []):
+            md += ["", "%s, %s: compiled by gpucc on the second attempt; the first was %s" % (r["name"], f, how)]
         if r.get("detail"):
             md += ["", "%s: %s" % (r["name"], r["detail"])]
         for f, why, msg in r.get("by_gcc", []):
@@ -568,7 +611,7 @@ def main():
     print(text)
     C.save("speclike.json", rs)
     C.save("speclike.md", text)
-    sys.exit(0 if all(r["result"] == "pass" for r in rs) else 1)
+    sys.exit(C.finish(0 if all(r["result"] == "pass" for r in rs) else 1))
 
 
 if __name__ == "__main__":

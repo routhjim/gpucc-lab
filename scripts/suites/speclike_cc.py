@@ -5,7 +5,8 @@ SPECLIKE_CC=gcc    every command goes to gcc unchanged.
 SPECLIKE_CC=gpucc  a compile (-c with one .c file) goes to gpucc with the -I/-D/-U/-include options of
                    the command line and SPECLIKE_GPUCC_FLAGS added; everything else (links, -E, -M,
                    assembler files, configure probes) goes to gcc. A file gpucc refuses, crashes on or
-                   times out on is compiled by gcc instead, and so is any file whose base name is in
+                   times out on is compiled by gcc instead (announced with a `!!! GCC FALLBACK` line
+                   and recorded in the suite's event log), and so is any file whose base name is in
                    SPECLIKE_FORCE_GCC (space separated).
 SPECLIKE_LOG       file that gets one JSON line per compile: source, who compiled it, seconds (for
                    gpucc without the wait for the GPU lock), and for gpucc the directory and flags.
@@ -62,16 +63,25 @@ def main():
         import shlex
         import common as C
         flags = keep + shlex.split(os.environ.get("SPECLIKE_GPUCC_FLAGS", ""))
-        for attempt in range(2):                     # one retry: gpucc sometimes dies under GPU contention
+        retried = []
+        for attempt in range(2):                     # one retry after a crash, recorded and announced
             st, msg = C.gpucc_compile(src, obj, flags, timeout=int(os.environ.get("SPECLIKE_TIMEOUT", "120")))
             if st != "crash":
                 break
+            retried.append(C.describe())
+            if attempt == 0:
+                C.note("retry", what=os.path.basename(src), attempt=1, why="gpucc " + C.describe())
     if st == "ok":
-        log({"src": os.path.abspath(src), "by": "gpucc", "s": C.last_gpucc_seconds, "cwd": os.getcwd(), "flags": flags})
+        log({"src": os.path.abspath(src), "by": "gpucc", "s": C.last_gpucc_seconds, "cwd": os.getcwd(), "flags": flags,
+             "obj": os.path.abspath(obj), "retried": retried})
         return 0
+    why = st if forced else "%s: %s" % (st, C.describe())
+    if not forced:
+        C.note("fallback", what=os.path.basename(src), why=why)
     t1 = time.time()
     rc = run_gcc(argv)
-    log({"src": os.path.abspath(src), "by": "gcc-fallback", "why": st, "msg": msg[-600:], "s": time.time() - t1, "rc": rc})
+    log({"src": os.path.abspath(src), "by": "gcc-fallback", "why": st, "how": why, "msg": msg[-600:], "s": time.time() - t1, "rc": rc,
+         "obj": os.path.abspath(obj)})
     return rc
 
 

@@ -153,12 +153,15 @@ def one(name, W):
         if attempt:
             st, msg = C.gpucc_build(srcs, eg, flags, os.path.join(W, name + ".o"), libs=[stub, "-lm"], cwd=SRC)
             if st != "ok":
-                tries.append(st)
+                tries.append("compile-" + st if st in ("crash", "timeout") else st)
+                C.note("retry", what="rodinia " + name, attempt=attempt + 1, why="gpucc " + C.describe())
                 continue
         rc, out, wg, hg = execute(name, p, eg, "gpucc", W)
         good = out == ref and rc >= 0 and rc != 124
         r["exit_codes"] = "same" if rc == rc1 else "gcc %d, gpucc %d" % (rc1, rc)
         tries.append("match" if good else "run-timeout" if rc == 124 else "run-crash" if rc < 0 else "wrong")
+        if not good and attempt + 1 < C.RETRIES:
+            C.note("retry", what="rodinia " + name, attempt=attempt + 1, why="program " + tries[-1])
         if good or attempt == C.RETRIES - 1:
             _, _, wg2, hg2 = execute(name, p, eg, "gpucc", W)
             r.update(gpucc_wall=min(wg, wg2), gpucc_hot=min(hg, hg2) if hg is not None and hg2 is not None else None)
@@ -201,6 +204,7 @@ def main():
     print(text)
     C.save("rodinia.json", res)
     C.save("rodinia.md", text)
+    sys.exit(C.finish(0))
 
 
 if __name__ == "__main__":

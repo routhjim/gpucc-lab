@@ -2,7 +2,7 @@
 # Timings behind docs/gpu-offload.md: the matrix-multiply nest of bench_matmul.c built by gcc -O3,
 # by gpucc, and by gpucc -fgpu-offload, at a list of sizes.
 # Usage: tests/hip/offload/bench.sh [path-to-gpucc] [size ...]     a size is n or nxmxk
-# Environment: GPUCC_GPU_LOCK, GPUCC_TIMING_LOCK (flock files; optional), CPU_MAX (largest n*m*k the
+# Environment: GPUCC_GPU_LOCK (flock file, default ~/.cache/gpucc-gpu.lock), GPUCC_TIMING_LOCK (flock file; optional), CPU_MAX (largest n*m*k the
 # two CPU builds are run at; default: all).
 # Output: one row per size. CPU columns are the best call; "first" is the first GPU call of the
 # process (includes loading HIP and rocBLAS and starting the device), "steady" the best later call,
@@ -12,11 +12,12 @@ G=${1:-$PWD/build-hip/gpucc}; shift
 SIZES=${*:-64 128 256 512 1024 2048 4096 1000x3000x500}
 T=tests/hip/offload
 W=${TMPDIR:-/tmp}/gpucc-offload-bench-$$; mkdir -p $W; trap 'rm -rf $W' EXIT
-lk() { local c=("$@"); [ -n "$GPUCC_GPU_LOCK" ] && c=(flock "$GPUCC_GPU_LOCK" "${c[@]}"); [ -n "$GPUCC_TIMING_LOCK" ] && c=(flock "$GPUCC_TIMING_LOCK" "${c[@]}"); "${c[@]}"; }
+GL=${GPUCC_GPU_LOCK:-${XDG_CACHE_HOME:-$HOME/.cache}/gpucc-gpu.lock}   # the lock gpucc runs take too (`none`: no lock)
+lk() { local c=("$@"); [ "$GL" != none ] && c=(flock "$GL" "${c[@]}"); [ -n "$GPUCC_TIMING_LOCK" ] && c=(flock "$GPUCC_TIMING_LOCK" "${c[@]}"); "${c[@]}"; }
 tl() { if [ -n "$GPUCC_TIMING_LOCK" ]; then flock "$GPUCC_TIMING_LOCK" "$@"; else "$@"; fi; }
 gcc -O3 $T/bench_matmul.c -o $W/b.gcc
-timeout 120 $G $T/bench_matmul.c -o $W/b.gpucc >/dev/null 2>&1
-timeout 120 $G -fgpu-offload $T/bench_matmul.c -o $W/b.off >/dev/null 2>&1
+tests/hip/grun.sh 120 $G $T/bench_matmul.c -o $W/b.gpucc >/dev/null 2>&1
+tests/hip/grun.sh 120 $G -fgpu-offload $T/bench_matmul.c -o $W/b.off >/dev/null 2>&1
 best() { awk '/^call/ { if (min == "" || $3 < min) min = $3 } END { print min }' $1; }
 echo "| size | gcc -O3 ms | gpucc ms | offload first ms | offload steady ms | copy in ms | multiply ms | copy out ms | checksum agrees |"
 echo "|---|---:|---:|---:|---:|---:|---:|---:|---|"

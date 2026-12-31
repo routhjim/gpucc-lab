@@ -8,9 +8,8 @@ object file, `tests/hip/objchecks.sh`).
 
 | file | defect |
 |---|---|
-| `builtin_assume_aligned.c` | `__builtin_assume_aligned` missing (clear error) |
-| `builtin_isfinite.c` | `__builtin_isfinite` / `isnan` / `isinf_sign` missing (clear error) |
 | `line_macro_arg_continuation.c` | `__LINE__` one too small after a backslash-newline inside a string that is a macro argument |
+| `float_literal_rounding.c` | decimal floating constants one unit in the last place off; the smallest normal double reads as 0 |
 | `string_backslash_continuation.c` | `"...\\<newline>..."`: the newline stays in the string |
 
 History: `docs/suites-amd.md` sections 7 to 9.

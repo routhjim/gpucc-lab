@@ -159,7 +159,7 @@ __host__ __device__ inline O2Du o2_du(const IrOp& o) {
         case IR_MOVSD_RR: case IR_MOVSS_RR:   // merges into the upper bits of dst
         case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD:
         case IR_ADDSS: case IR_SUBSS: case IR_MULSS: case IR_DIVSS:
-        case IR_CVTSS2SD: case IR_CVTSD2SS:
+        case IR_CVTSS2SD: case IR_CVTSD2SS: case IR_SQRTSD: case IR_SQRTSS:
             d.def = o2_x(o.r1); d.use = o2_x(o.r1) | o2_x(o.r2); d.prop = O2P_PURE; break;
         case IR_MOVAPS_XX: d.def = o2_x(o.r1); d.use = o2_x(o.r2); d.prop = O2P_PURE; break;
         case IR_PXOR_XX:
@@ -3469,6 +3469,7 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD:
         case IR_ADDSS: case IR_SUBSS: case IR_MULSS: case IR_DIVSS:
         case IR_CVTSS2SD: case IR_CVTSD2SS: case IR_MOVAPS_XX: case IR_PXOR_XX: case IR_UCOMISD: case IR_UCOMISS:
+        case IR_SQRTSD: case IR_SQRTSS:
             return 10u;
         case IR_MOVSD_XM: case IR_MOVSS_XM: case IR_MOVQ_XR: case IR_MOVD_XR: case IR_CVTSI2SD64: case IR_CVTSI2SS64:
             return 6u;

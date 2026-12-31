@@ -6,7 +6,8 @@
 #                                                        the flag are the same as that compiler's
 #   HOSTCXX=<C++17 compiler>   also runs the rewrite as a stand-alone filter and compiles its output
 #                              with gcc (an independent check of the generated test)
-#   GPUCC_GPU_LOCK=<file>      test programs that use the GPU take this lock (flock) while they run
+#   GPUCC_GPU_LOCK=<file>      gpucc and the test programs that use the GPU take this lock (flock) while
+#                              they run (tests/hip/grun.sh; default ~/.cache/gpucc-gpu.lock, `none`: no lock)
 # Needs a working GPU for the "runs on the GPU" checks; the CPU-path checks run anywhere.
 cd "$(dirname "$0")/../../.."
 G=${1:-$PWD/build-hip/gpucc}
@@ -16,14 +17,15 @@ W=${TMPDIR:-/tmp}/gpucc-offload-$$; mkdir -p $W; trap 'rm -rf $W' EXIT
 fail=0
 ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
-gpu() { if [ -n "$GPUCC_GPU_LOCK" ]; then flock "$GPUCC_GPU_LOCK" timeout 120 "$@"; else timeout 120 "$@"; fi; }
-cc_gpucc() { timeout 120 $G "$@" 2>&1 | grep -v "is dangerous\|not implemented and will"; }
+R=$PWD/tests/hip/grun.sh        # one GPU user at a time, time limit, optional log: see that script
+gpu() { $R 120 "$@"; }
+cc_gpucc() { $R 120 $G "$@" 2>&1 | grep -v "is dangerous\|not implemented and will"; }
 # gpucc's object bytes are not fully reproducible (for some files the data section comes out in one
 # of a few orders from run to run), so "same object" is tested as: of four compiles each way, some
 # object is common to both.
 sums() { # <file for the checksums> <compiler> <arguments...>: four compiles of one file
   local out=$1 c=$2 i; shift 2; : > $out
-  for i in 1 2 3 4; do timeout 120 $c -c "$@" -o $W/sums.o >/dev/null 2>&1 && md5sum < $W/sums.o >> $out; done
+  for i in 1 2 3 4; do $R 120 $c -c "$@" -o $W/sums.o >/dev/null 2>&1 && md5sum < $W/sums.o >> $out; done
 }
 common() { [ -n "$(comm -12 <(sort -u $1) <(sort -u $2))" ]; }
 # compare the columns that must agree on the GPU path (name, counters, gaps), and bound the error column
@@ -32,7 +34,7 @@ forms_check() { # <output> <reference> <tolerance for double> <tolerance for flo
   awk -v td=$3 -v tf=$4 '/counters/ { t = ($1 ~ /^float/) ? tf : td; if (!($10 <= t)) bad = 1 } END { exit bad }' $1
 }
 
-[ -f $L/libgpucc_offload.so ] && [ $L/libgpucc_offload.so -nt runtime/gpucc_offload.c ] || LD_PRELOAD= runtime/build.sh $L >/dev/null || bad "runtime library build"
+[ -f $L/libgpucc_offload.so ] && [ $L/libgpucc_offload.so -nt runtime/gpucc_offload.c ] || runtime/build.sh $L >/dev/null || bad "runtime library build"
 LINK="-L$L -lgpucc_offload -Wl,-rpath,$L"
 
 # 1. the run-time library on its own

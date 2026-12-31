@@ -67,10 +67,15 @@ def gpucc_run(args, cwd=None, timeout=180):
     """One gpucc process under the GPU lock convention (GPUCC_GPU_LOCK names the lock file)."""
     cmd = ["timeout", str(timeout), GPUCC] + args
     lock = os.environ.get("GPUCC_GPU_LOCK")
-    if lock:
+    if lock and "gpulock" not in os.environ.get("LD_PRELOAD", ""):
         with open(lock, "a") as lf:
             fcntl.flock(lf, fcntl.LOCK_EX)
-            return run(cmd, timeout + 10, cwd=cwd, env=clean_env())
+            return run(cmd, timeout + 10, cwd=cwd)
+    # a set-up that preloads a lock library into gpucc: gpucc takes the lock itself and is never run
+    # without that library; the wait for the lock is then allowed on top of the time limit
+    if lock:
+        cmd = [GPUCC] + args
+        return run(cmd, timeout + 3600, cwd=cwd)
     return run(cmd, timeout + 10, cwd=cwd)
 
 

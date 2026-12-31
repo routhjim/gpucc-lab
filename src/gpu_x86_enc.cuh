@@ -459,6 +459,8 @@ struct X64Asm {
     __device__ __forceinline__ void subss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x5C, d, s); }
     __device__ __forceinline__ void mulss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x59, d, s); }
     __device__ __forceinline__ void divss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x5E, d, s); }
+    __device__ __forceinline__ void sqrtsd(uint8_t d, uint8_t s) { sse_rr(0xF2, 0x51, d, s); }
+    __device__ __forceinline__ void sqrtss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x51, d, s); }
     __device__ __forceinline__ void ucomisd(uint8_t d, uint8_t s) { sse_rr(0x66, 0x2E, d, s); }
     __device__ __forceinline__ void ucomiss(uint8_t d, uint8_t s) { sse_rr(0x00, 0x2E, d, s); }
     __device__ __forceinline__ void pxor_xx(uint8_t d, uint8_t s) { sse_rr(0x66, 0xEF, d, s); }

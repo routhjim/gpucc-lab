@@ -418,6 +418,8 @@ static inline void emit_ir_func_body(
             case IR_CVTSI2SS64: out.append("\tcvtsi2ssq ", 11); out.append(reg64(o.r2)); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_CVTTSD2SI64:out.append("\tcvttsd2siq ", 12); app_xmm(o.r2); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n'); break;
             case IR_CVTTSS2SI64:out.append("\tcvttss2siq ", 12); app_xmm(o.r2); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n'); break;
+            case IR_SQRTSD:     out.append("\tsqrtsd ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_SQRTSS:     out.append("\tsqrtss ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_CLABEL:
                 out.append(".Lclbl_", 7); app_u64(out, sym_id);
                 if (o.aux > 0) { out.append("_i", 2); app_u64(out, o.aux); }
@@ -1154,6 +1156,8 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_CVTSI2SS64:  enc.cvtsi2ss64(o.r1, o.r2); break;
                 case IR_CVTTSD2SI64: enc.cvttsd2si64(o.r1, o.r2); break;
                 case IR_CVTTSS2SI64: enc.cvttss2si64(o.r1, o.r2); break;
+                case IR_SQRTSD:      enc.sse_rr(0xF2, 0x51, o.r1, o.r2); break;
+                case IR_SQRTSS:      enc.sse_rr(0xF3, 0x51, o.r1, o.r2); break;
                 case IR_INLINE_ASM: {
                     uint32_t aoff = (uint32_t)(o.imm & 0xFFFFFFFFULL);
                     uint32_t alen = (uint32_t)(o.imm >> 32);
