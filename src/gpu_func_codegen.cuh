@@ -594,7 +594,11 @@ struct FuncCompilerT {
             return;
         }
         // Amortized O(N) scan: skip tokens already scanned for this exact const_local_gen!
-        uint32_t lim = (e - s > 4096u) ? (s + 4096u) : e;
+        // The scan must reach the end of the range: a window (it used to be 4096 tokens) misses an
+        // assignment that follows a long condition, and the local then stays "known" across it
+        // (`bool warn = false; if (<two long macro conditions>) warn = true; if (warn) ...` lost the last
+        // statement: Linux amd_cppc_supported). The cost is amortized by last_inval_end below.
+        uint32_t lim = e;
         uint32_t scan_s = s;
         if (last_inval_gen == const_local_gen && last_inval_end > s) {
             if (last_inval_end >= lim) {
@@ -3775,7 +3779,9 @@ struct FuncCompilerT {
         }
         if (k == TK_BUILTIN_CHOOSE_EXPR) {
             cur.pos++; cur.match(TK_LPAREN);
-            int64_t cond = parse_const_expr(cur, *env, 0);
+            // the condition may name locals (types for sizeof, enumerators): evaluate it with them in view
+            LocalTypedefTable lt_ce = get_ltabs();
+            int64_t cond = eval_const_expr_lt(cur, *env, &lt_ce, 0);
             cur.match(TK_COMMA);
             ExprVal res{TID_I32, false, 0, 0};
             if (cond) {
@@ -4398,6 +4404,39 @@ struct FuncCompilerT {
             bool is_al = (k == TK_ALIGNOF);
             cur.pos++;
             uint32_t tid = TID_I32;
+            // `sizeof(struct { int:(-!!(e)); })` (Linux BUILD_BUG_ON_ZERO): a lone unnamed bit-field whose width
+            // can only be 0 in a valid program, so the size is 0. `e` may mention locals and members, which
+            // the declaration parser cannot evaluate (it produced a nonsense size).
+            if (!is_al && cur.kind() == TK_LPAREN && cur.kind(1) == TK_STRUCT && cur.kind(2) == TK_LBRACE &&
+                cur.kind(3) == TK_INT_KW && cur.kind(4) == TK_COLON && cur.kind(5) == TK_LPAREN && cur.kind(6) == TK_MINUS) {
+                TokCursor pb = cur;
+                pb.pos += 5;
+                pb.skip_balanced(TK_LPAREN, TK_RPAREN);
+                if (pb.kind() == TK_SEMI && pb.kind(1) == TK_RBRACE && pb.kind(2) == TK_RPAREN) {
+                    cur.pos = pb.pos + 3;
+                    a.mov_ri64(RAX, 0);
+                    return {TID_U64, false, 0, 0};
+                }
+            }
+            // `sizeof(*(<integer literal> ? a : b))` (Linux __is_constexpr): the type is that of the whole
+            // conditional (null-pointer-constant rule), not of the arm a constant condition selects, which is
+            // what the dry run below would see.
+            if (!is_al && cur.kind() == TK_LPAREN && cur.kind(1) == TK_STAR && cur.kind(2) == TK_LPAREN &&
+                cur.kind(3) == TK_INT && cur.kind(4) == TK_QUEST) {
+                TokCursor pb = cur;
+                pb.skip_balanced(TK_LPAREN, TK_RPAREN);
+                if (pb.pos > cur.pos + 6) {
+                    LocalTypedefTable lt_q = get_ltabs();
+                    TokCursor in{cur.ts, cur.pos + 3, pb.pos - 2, cur.dscr};
+                    uint32_t qt = resolve_expr_type_id(in, *env, &lt_q, 0);
+                    if (qt != UINT32_MAX && qt < env->max_types && env->types[qt].kind == TY_PTR) {
+                        uint32_t bt = env->types[qt].base;
+                        cur.pos = pb.pos;
+                        a.mov_ri64(RAX, env->types[bt].kind == TY_VOID ? 1 : env->types[bt].size);
+                        return {TID_U64, false, 0, 0};
+                    }
+                }
+            }
             if (cur.kind() == TK_LPAREN) {
                 TokCursor probe{cur.ts, cur.pos + 1, cur.end};
                 LocalTypedefTable lt_s = get_ltabs();
