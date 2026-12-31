@@ -28,7 +28,7 @@ static constexpr uint32_t FC_MAX_RETS     = 512;
 struct SwitchCaseRec {
     int64_t  val;
     uint32_t target_pos;  // code offset of case body
-    uint32_t span;        // `case lo ... hi` in one record: hi - lo (0: one value)
+    uint64_t span;        // `case lo ... hi` in one record: hi - lo (0: one value)
 };
 
 struct SwitchFrame {
@@ -46,7 +46,13 @@ struct LoopFrame {
     uint32_t cont_start;
     bool     is_switch;    // if true, break targets switch, continue searches outer loop!
     uint32_t local_base;   // num_locals at loop/switch body entry (for __attribute__((cleanup)))
+    uint32_t pre = 0u, top = 0u;   // the two dead ops described at VlaLoop (0: none)
+    uint32_t vla = 0u;     // index + 1 in vla_loops when the body declares an array of variable length
 };
+// Such an array is gone at the end of its block, that is, before the next pass of the loop: two dead ops, in front of the loop
+// and at its top, become `slot = rsp` and `rsp = slot` once such an array is met (vla_in_loop, vla_patch); behind it stands another.
+struct VlaLoop { uint32_t pre, top, out; };
+static constexpr uint32_t FC_MAX_VLA_LOOPS = 64;
 
 struct LabelRec {
     uint64_t hash;
@@ -138,6 +144,7 @@ struct FuncScratch {
     LocalVar          locals[FC_MAX_LOCALS];
     // Cold / large-function-only arrays
     LocalTypedefEntry ltypedefs[128];
+    VlaLoop           vla_loops[FC_MAX_VLA_LOOPS]; uint32_t num_vla_loops;
     uint32_t          break_patches[FC_MAX_BREAKS];
     uint32_t          cont_patches[FC_MAX_CONTS];
     SwitchCaseRec     cases[FC_MAX_CASES];
@@ -760,6 +767,51 @@ struct FuncCompilerT {
                 a.mov_rm64(RSP, RSP, 0);
             }
         }
+    }
+
+    __device__ __forceinline__ uint32_t loop_mark() {   // a dead op, its place
+#ifdef GPUCC_ARCH_D_ONLY
+        const uint32_t at = a.pos; a.nop(); return at;
+#else
+        return 0u;
+#endif
+    }
+    __device__ __noinline__ void vla_in_loop() {
+        for (int32_t li = (int32_t)loop_depth - 1; li >= 0; li--) {
+            LoopFrame& lf = sc->loops[li];
+            if (lf.is_switch || lf.pre == 0u) continue;
+            if (lf.vla) return;
+            if (sc->num_vla_loops >= FC_MAX_VLA_LOOPS) { table_full(); return; }
+            sc->vla_loops[sc->num_vla_loops++] = {lf.pre, lf.top, UINT32_MAX};
+            lf.vla = sc->num_vla_loops;
+            a.frame_kill(0, 1);   // (the slot lies below everything the markers know)
+            return;
+        }
+        if (in_part()) table_full();   // the loop may be in the other part of the function
+    }
+    // The other parts of a function compiled in parallel would use the slots as frame: compile it in one piece
+    __device__ __forceinline__ bool par_vla_conflict() const {
+#ifdef GPUCC_ARCH_D_ONLY
+        return par_desc && par_desc->skel_ok && sc->num_vla_loops != 0u;
+#else
+        return false;
+#endif
+    }
+    __device__ __forceinline__ void vla_loop_out(const LoopFrame& lf) { if (lf.vla) sc->vla_loops[lf.vla - 1u].out = loop_mark(); }
+    // At the end of the function (of the part): the slots, below all others
+    __device__ __noinline__ void vla_patch() {
+#ifdef GPUCC_ARCH_D_ONLY
+        for (uint32_t i = 0; i < sc->num_vla_loops; i++) {
+            const VlaLoop& v = sc->vla_loops[i];
+            max_frame_used = ((max_frame_used + 7) & ~7) + 8;
+            const uint64_t at = (uint64_t)(int64_t)(-max_frame_used);
+            if (v.pre < a.cap) { a.ops[v.pre].op = IR_MOV_MR64; a.ops[v.pre].r1 = RBP; a.ops[v.pre].r2 = RSP; a.ops[v.pre].imm = at; }
+            for (uint32_t k = 0; k < 2u; k++) {
+                const uint32_t q = k ? v.out : v.top;
+                if (q < a.cap) { a.ops[q].op = IR_MOV_RM64; a.ops[q].r1 = RSP; a.ops[q].r2 = RBP; a.ops[q].imm = at; }
+            }
+        }
+#endif
     }
 
     // alloca / variable-length array: RAX bytes (rounded up to 16) from the stack, address in RAX. The expression around it
@@ -1832,7 +1884,7 @@ struct FuncCompilerT {
                 a.mov_ri64(RCX, (uint64_t)cr.val);
                 a.mov_rr64(RDX, RAX);
                 a.sub_rr64(RDX, RCX);
-                a.mov_ri64(RCX, (uint64_t)cr.span);
+                a.mov_ri64(RCX, cr.span);
                 a.cmp_rr64(RDX, RCX);
                 cc = CC_BE;
             } else if (cr.val >= -2147483648LL && cr.val <= 2147483647LL) {
@@ -8260,6 +8312,7 @@ struct FuncCompilerT {
                 if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
                 int32_t ptr_slot = alloc_stack(16, 8);       // [slot] = address, [slot + 8] = size in bytes (for sizeof)
                 a.mov_mr64(RBP, ptr_slot + 8, RAX);
+                vla_in_loop();
                 gen_stack_block();
                 a.mov_mr64(RBP, ptr_slot, RAX);
                 add_local(cur.ts->d_val[name_tok], cur.ts->d_off[name_tok], cur.ts->d_len[name_tok],
@@ -9930,7 +9983,7 @@ struct FuncCompilerT {
                         int64_t cv_hi = cv;
                         if (cc.match(TK_ELLIPSIS)) cv_hi = parse_const_expr(cc, *env, 0);
                         cc.match(TK_COLON);
-                        if (cv < -2147483648LL || cv_hi > 4294967295LL || (cv < 0 && cv_hi >= 0)) { whole = true; break; }
+                        if (cv < -2147483648LL || cv > 4294967295LL || cv_hi < cv || cv_hi > 4294967295LL || (cv < 0 && cv_hi >= 0)) { whole = true; break; }
                         if (sw_val >= cv && sw_val <= cv_hi && match_pos == UINT32_MAX) match_pos = cc.pos;
                         p = cc.pos;
                         continue;
@@ -10494,14 +10547,13 @@ struct FuncCompilerT {
                     cur.match(TK_COLON);
                     if (switch_depth > 0) {
                         const uint32_t etid = sc->switches[switch_depth - 1].expr_tid;
-                        const uint64_t cnt = (val_hi >= val) ? (uint64_t)(val_hi - val) + 1ull : 0ull;
+                        // Both ends in the type of the switch; empty when they come out the wrong way round (`-1 ... 1`, unsigned)
                         const int64_t clo = sw_case_conv(etid, val), chi = sw_case_conv(etid, val_hi);
-                        // (`-1 ... 1` in an unsigned switch: empty once both ends are converted)
-                        if (cnt > 1ull && (env->types[etid].is_unsigned ? (uint64_t)clo > (uint64_t)chi : clo > chi)) continue;
-                        if (cnt > 256ull && !in_part() && cnt <= 0xFFFFFFFFull && chi - clo == val_hi - val) {
-                            sw_note_case({clo, a.pos, (uint32_t)(cnt - 1ull)});
-                        } else if (cnt > 4096ull || (cnt == 0ull && val_hi >= val)) table_full();   // (a long range that wraps around in the switch's type)
-                        else for (uint64_t c = 0; c < cnt; c++) sw_note_case({sw_case_conv(etid, val + (int64_t)c), a.pos, 0u});
+                        if (env->types[etid].is_unsigned ? (uint64_t)clo > (uint64_t)chi : clo > chi) continue;
+                        const uint64_t span = (uint64_t)chi - (uint64_t)clo;
+                        if (span < 256ull || (in_part() && span < 4096ull)) for (uint64_t c = 0; c <= span; c++) sw_note_case({clo + (int64_t)c, a.pos, 0ull});
+                        else if (in_part()) table_full();
+                        else sw_note_case({clo, a.pos, span});
                     }
                     continue;
                 }
@@ -10736,12 +10788,13 @@ struct FuncCompilerT {
             const uint8_t pgo_al = pgo_loop_align(cur.pos);            // -fprofile-use
             cur.pos++; cur.match(TK_LPAREN);
             fx_loop_in();
-            uint32_t loop_top = a.pos;
+            const uint32_t vl_pre = loop_mark();
+            uint32_t loop_top = loop_mark();
             // cgfix: `while (n--)` reads the flags of the decrement; the loop proper then starts behind this guard
             int32_t cg_li = -1; uint32_t cg_form = 0u;
             uint32_t j_exit = cg_cond_postdec(true, &cg_li, &cg_form);
             const bool cg_rot = (j_exit != UINT32_MAX);
-            if (cg_rot) loop_top = a.pos;
+            if (cg_rot) loop_top = loop_mark();
             else {
             ExprVal cv = gen_expr(depth + 1);
             cur.match(TK_RPAREN);
@@ -10749,7 +10802,7 @@ struct FuncCompilerT {
             }
 
             uint32_t b_start = num_breaks, c_start = num_conts;
-            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals}; else table_full();
+            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals, vl_pre, loop_top, 0u}; else table_full();
             branch_depth++;
             pgo_count(pgo_lp);
             gen_stmt(depth + 1);
@@ -10762,6 +10815,7 @@ struct FuncCompilerT {
             if (pgo_al) a.mark_align(j_back, pgo_al);
             fx_loop_out();
             uint32_t exit_pos = a.pos;
+            if (loop_depth < FC_MAX_LOOPS) vla_loop_out(sc->loops[loop_depth]);
             a.patch_branch(j_exit, exit_pos);
             for (uint32_t i = c_start; i < num_conts; i++) a.patch_branch(sc->cont_patches[i], cg_cont);
             for (uint32_t i = b_start; i < num_breaks; i++) a.patch_branch(sc->break_patches[i], exit_pos);
@@ -10777,9 +10831,10 @@ struct FuncCompilerT {
             const uint8_t pgo_al = pgo_loop_align(cur.pos);            // -fprofile-use
             cur.pos++;
             fx_loop_in();
-            uint32_t loop_top = a.pos;
+            const uint32_t vl_pre = loop_mark();
+            uint32_t loop_top = loop_mark();
             uint32_t b_start = num_breaks, c_start = num_conts;
-            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals}; else table_full();
+            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals, vl_pre, loop_top, 0u}; else table_full();
             branch_depth++;
             pgo_count(pgo_lp);
             gen_stmt(depth + 1);
@@ -10803,6 +10858,7 @@ struct FuncCompilerT {
             fx_loop_out();
 
             uint32_t exit_pos = a.pos;
+            if (loop_depth < FC_MAX_LOOPS) vla_loop_out(sc->loops[loop_depth]);
             for (uint32_t i = b_start; i < num_breaks; i++) a.patch_branch(sc->break_patches[i], exit_pos);
             num_breaks = b_start;
             stmt_terminated = false;
@@ -10825,7 +10881,8 @@ struct FuncCompilerT {
             const uint32_t pgo_lp = pgo_reach(PROF_K_LOOP, pgo_for_tok);   // -fprofile
             const uint8_t pgo_al = pgo_loop_align(pgo_for_tok);            // -fprofile-use
             fx_loop_in();
-            uint32_t cond_pos = a.pos;
+            const uint32_t vl_pre = loop_mark();
+            uint32_t cond_pos = loop_mark();
             uint32_t j_exit = UINT32_MAX;
             if (cur.kind() != TK_SEMI) {
                 ExprVal cv = gen_expr(depth + 1);
@@ -10847,7 +10904,7 @@ struct FuncCompilerT {
             cur.match(TK_RPAREN);
 
             uint32_t b_start = num_breaks, c_start = num_conts;
-            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals}; else table_full();
+            if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals, vl_pre, cond_pos, 0u}; else table_full();
             branch_depth++;
             pgo_count(pgo_lp);
             gen_stmt(depth + 1);
@@ -10871,6 +10928,7 @@ struct FuncCompilerT {
             fx_loop_out();
 
             uint32_t exit_pos = a.pos;
+            if (loop_depth < FC_MAX_LOOPS) vla_loop_out(sc->loops[loop_depth]);
             if (j_exit != UINT32_MAX) a.patch_branch(j_exit, exit_pos);
             for (uint32_t i = b_start; i < num_breaks; i++) a.patch_branch(sc->break_patches[i], exit_pos);
             num_breaks = b_start;
@@ -11058,6 +11116,7 @@ struct FuncCompilerT {
         max_frame_used = 0;
         se_depth = 0;
         par_hole_emitted = false;
+        sc->num_vla_loops = 0u;
         num_locals = num_ltypedefs = scope_depth = num_breaks = num_conts = num_cases = 0;
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
         fx_depth = 0; fx_noret_at = 0u; a.f_depth(0);   // F
@@ -11254,6 +11313,8 @@ struct FuncCompilerT {
         a.ret();
 
         // Patch stack frame allocation (16-byte aligned!)
+        if (par_vla_conflict()) err_code = -96;
+        vla_patch();
         uint32_t aligned_frame = ((uint32_t)max_frame_used + 15u) & ~15u;
         a.patch32(frame_imm_at, aligned_frame);
 
@@ -11349,6 +11410,7 @@ struct FuncCompilerT {
         num_locals            = pd.snap_num_locals;
         num_ltypedefs         = pd.snap_num_ltypedefs;
         scope_depth           = pd.snap_scope_depth;
+        sc->num_vla_loops = 0u;
         num_breaks = num_conts = num_cases = num_labels = num_gotos = num_rets = 0;
         switch_depth = loop_depth = 0;
         static_seq            = (res.chunk_idx + 1u) * 10000u;
@@ -11514,6 +11576,7 @@ struct FuncCompilerT {
             return;
         }
 
+        vla_patch();
         res.ir_len      = a.pos;
         res.frame_used  = max_frame_used;
         res.default_pos = (pd.mode == PAR_SWITCH) ? sc->switches[0].default_pos : -1;
