@@ -151,8 +151,8 @@ and whose body is one statement or a block of statements, each one of
 - **store** `X[..] = e;` or `X[..] op= e;` with `op` one of `+ - * / & | ^ << >>`;
 - **reduction** `s += e;  s -= e;  s |= e;  s &= e;  s ^= e;  s = s + e;` (and `| ^ &`), `s++;`,
   where `s` is a local arithmetic variable whose address is never taken and that appears nowhere
-  else in the loop. Also under a condition: `if (c) s += e;`, `if (c) s++;` (one statement, no
-  `else`). Several accumulators per loop are fine. The accumulator may be wider than the summed
+  else in the loop. Also under a condition: `if (c) s += e;`, `if (c) s++;`, with or without an
+  `else` (section "`if` and `else`"). Several accumulators per loop are fine. The accumulator may be wider than the summed
   value (`uint64_t s; s += a[i]` with `uint32_t` elements).
   Over `float`/`double` only with `-fvectorize-fp-reassoc`;
 - **minimum / maximum** `if (e > m) m = e;` with any of `< > <= >=` and `m` on either side, the two
@@ -225,7 +225,7 @@ Unsigned 32-bit comparisons use `vpminud`/`vpmaxud` + `vpcmpeqd`. Conditions sel
 **Not recognised** (compiled exactly as before; `-fvectorize-report` gives the reason for each loop
 whose header matched): steps other than 1, counting down, `!=` conditions, `while`/`do`; `short` or
 `char` counters; a bound that calls a function or reads memory (`p->n`, `a[0]`); calls, `break`,
-`return`, `goto`, nested blocks or loops in the body; stores under a condition; a counter used as a
+`return`, `goto`, loops in the body; an element stored on some paths only; a counter used as a
 value (`a[i] = i`); indirect subscripts (`a[b[i]]`, histograms); a store to elements that are not
 consecutive (loads are fine, see "Linear subscripts"); struct members and pointer dereferences (`p[i].x`,
 `*p++`); any accumulator update that is not one of the forms above (`h = (h ^ x) * k`,
@@ -234,10 +234,56 @@ reached through `*p` or `p->m`, minimum/maximum or conditional updates of an acc
 memory; integer division and remainder, `!`,
 comparison results used as numbers; 64-bit multiplies other than 32 x 32, arithmetic right shift
 of 64-bit values, shifts by a varying count; `unsigned` to floating point, floating point to
-integer; unsigned 64-bit comparisons; an element read only under a condition (`a[i] > 0 ? b[i] :
+integer; unsigned 64-bit comparisons; an element read on some paths only (`a[i] > 0 ? b[i] :
 0`: `b[i]` might not be readable in every iteration); `volatile` or `_Atomic` anything; rows
 reached through a pointer to pointers (`float **w; w[k][j]`); any function with an `asm`
 statement.
+
+## `if` and `else`
+
+    if (x[i] > 0) x[i] = (f[i] + (uint32_t)x[i]) * m[i] >> 16;          /* x264's quantiser */
+    else          x[i] = -(int32_t)((f[i] + (uint32_t)-x[i]) * m[i] >> 16);
+    nz |= x[i];
+
+Both sides are computed in every lane and the condition, a mask, selects (`if_else()` in the
+rewriter). A side changes only the lanes that take it, so the statements of the two sides may be
+interleaved as long as each side keeps its own order:
+
+- assignments to the same element or variable on both sides become one, `X = c ? a : b`, each side
+  converted to X's type by itself;
+- an assignment without a partner keeps the old value in the other lanes, `X = c ? a : X`;
+- an accumulator gets the condition: the other lanes add nothing. `if (c) s += a; else s -= b;` adds
+  `c ? a : -b`;
+- the condition is computed once, in front, because a side may change what it reads.
+
+Several statements per side, `else if`, nested `if`, blocks, variables declared inside a side, and
+variables assigned on both sides (`int v; if (c) v = a; else v = b;`) are accepted.
+
+What makes it safe:
+
+- **Reads.** An element is read in every lane only if every path through the body reads or writes
+  that element (`must`: both sides of an `if` or `?:`, or anywhere outside a condition). The same rule
+  serves `?:`, `&&` and `||`, and elements with invariant subscripts.
+- **Stores.** An element is stored in every lane only if every path stores it (`must_store`).
+  `if (c) d[i] = 1;` alone stays scalar, also when `d[i]` is read in every iteration: the page may be
+  read-only, or another thread may write the elements this loop does not. `d[i] = a[i]; if (c) d[i] = 1;`
+  is fine.
+- **Variables.** One declared outside the loop must be assigned on every path before it is read;
+  otherwise its value comes from an earlier iteration.
+- Integer division, calls (`sqrt` too, because of `errno`), jumps, and anything `volatile` refuse the
+  loop as before.
+
+Still refused: a condition whose operands have another width than the values it selects (`int`
+compared, `double` stored), a condition that is not a comparison (`if (x[i])`, `!`), a conditional update of an
+accumulator in memory (both sides updating it is fine), a minimum or maximum inside an `if`, `&=` under a condition.
+
+Tests: `ifelse.c`, `fuzz_ifelse.py` (random bodies). The latter also found an older defect: a constant
+broadcast in front of the loop could get a register above YMM7 that the body had already used as a temporary,
+and was overwritten from the second pass on. Such registers are now excluded (`temp_regs`).
+
+x264 (`speclike.py --only x264`, 2026-12-31; minimum of 6 runs on a machine that was not idle): the four
+quantisers of `common/quant.c` are vector loops. Branch misses 68 M -> 19.7 M (gcc -O3 14.5 M), cycles
+17.6 G -> 16.1 G (gcc 8.8 G), time 4.0 s -> 3.6 s (gcc 2.0 s).
 
 ## Promoted elements
 
