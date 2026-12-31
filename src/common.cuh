@@ -21,10 +21,16 @@
 #define GPUCC_DEFAULT_STACK_BYTES 98304
 #endif
 
+// A port may define GPUCC_CUDA_FAIL_NOTE(err) to add detail to a failed call (hip-compat: memory asked
+// for and free, other processes on the GPU, when the error is out of memory).
+#ifndef GPUCC_CUDA_FAIL_NOTE
+#define GPUCC_CUDA_FAIL_NOTE(err) ((void)0)
+#endif
 #define CUDA_CHECK(call) do { \
     cudaError_t _err = (call); \
     if (_err != cudaSuccess) { \
         fprintf(stderr, "[CUDA ERROR] %s:%d: %s (%d)\n", __FILE__, __LINE__, cudaGetErrorString(_err), (int)_err); \
+        GPUCC_CUDA_FAIL_NOTE(_err); \
         exit(1); \
     } \
 } while (0)
@@ -97,33 +103,99 @@ enum CompileFlags : uint32_t {
     CF_INL_BUDGET_SHIFT = 24,   // 8 bits: callee tokens one function may absorb, in units of 256 tokens
 };
 
-// A switch gets a jump table when it has at least 5 cases whose values span at most 4 * cases + 8
-// (and at most 1024) table entries; the entries are IR ops, so the bound also limits the IR's growth.
-__host__ __device__ __forceinline__ bool sw_jtab_dense(uint32_t num_cases, uint64_t range) {
-    return num_cases >= 5u && range <= 1024ull && range <= 4ull * num_cases + 8ull;
-}
+// ---- Kernel mode: the one list of what it switches off ----
+// Kernel code is built with -mcmodel=kernel (the driver also takes -fno-pie for it) and -mno-sse. What
+// those two flags mean for code generation is decided by the functions below and nowhere else: a stage
+// asks one of them instead of testing CF_KERNEL_MODEL / CF_NO_SSE itself, so a new consumer cannot
+// forget a rule and the rules can be read in one place.
+//   cf_hosted(cf)       not kernel mode. In kernel mode: globals are reached RIP-relative or by a 32-bit
+//                       absolute address, never through the GOT (FuncCompilerT::is_kernel_model); no red
+//                       zone, and only leaf functions with nothing in memory lose their frame (the
+//                       optimizer's O2C_HOSTED bit is cleared: cf_red_zone); no instruction-set extension
+//                       and no padding beyond 16-byte functions (target_cfg(): cf_target_ext)
+//   cf_jump_tables(cf)  a dense switch and `goto *` dispatch through a table of offsets in .text. Not in
+//                       kernel mode (retpoline builds allow no indirect jump of the compiler's own):
+//                       compare trees / chains instead
+//   cf_hosted_opt(cf)   the front end's expansions for hosted code: static helpers inlined at their call
+//                       sites, small constant memcpy / memmove / memset and abs as moves, padding-only asm
+//                       statements dropped. Kernel mode inlines only what it must (asm helpers and their
+//                       wrappers, k_classify_trivial)
+//   cf_sse(cf)          XMM registers may be used (variadic prologues save them, floating point exists)
+//   cf_inline_math(cf)  fabs / sqrt / the classification builtins as SSE instructions
+//   cf_vectorize(cf)    the loop vectoriser may run (the target table then decides: avx2, vector_bits)
+//   cf_byte_loads(cf)   bytes read one by one and joined by shifts become one load (docs/cgfix.md). Not in
+//                       kernel mode: gpucc does not record `volatile`, and four reads of a device register
+//                       must stay four reads
+//   cf_cold_layout(cf)  arms that __builtin_expect calls unlikely are marked for the lowering to place
+//                       behind the function. Not in kernel mode (not tested there; the kernel's sections and
+//                       objtool-style tools expect a function's code in one piece)
+__host__ __device__ __forceinline__ bool cf_hosted(uint32_t cf)      { return (cf & CF_KERNEL_MODEL) == 0u; }
+__host__ __device__ __forceinline__ bool cf_red_zone(uint32_t cf)    { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_target_ext(uint32_t cf)  { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_jump_tables(uint32_t cf) { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_hosted_opt(uint32_t cf)  { return cf_hosted(cf) && (cf & CF_INLINE_SMALL) != 0u; }
+__host__ __device__ __forceinline__ bool cf_sse(uint32_t cf)         { return (cf & CF_NO_SSE) == 0u; }
+__host__ __device__ __forceinline__ bool cf_inline_math(uint32_t cf) { return cf_sse(cf); }
+__host__ __device__ __forceinline__ bool cf_vectorize(uint32_t cf)   { return cf_hosted(cf) && cf_sse(cf); }
+__host__ __device__ __forceinline__ bool cf_byte_loads(uint32_t cf)  { return cf_hosted(cf); }
+__host__ __device__ __forceinline__ bool cf_cold_layout(uint32_t cf) { return cf_hosted(cf); }
 
-// Code placement knobs for measurement-driven tuning (scripts/autotune, docs/autotune.md). All are off
-// by default and then change nothing. Packed into one word: bits 0-7 pad, 8-15 function alignment
-// (0 = the built-in 16), 16-23 loop alignment (0 = none).
-//   GPUCC_FUNC_ALIGN=16|32|64  alignment of every function start and of .text
-//   GPUCC_FUNC_PAD=<0..255>    every function starts this many bytes after an aligned address
-//   GPUCC_LOOP_ALIGN=16|32|64  loop heads (targets of backward jumps) are padded with NOPs to this
-//                              alignment, counted from the aligned address before the function
-//   GPUCC_LOOP_ALIGN=1         "fit": only a loop of at most 64 bytes that would lie across a 64-byte
-//                              boundary is moved to the boundary (use with GPUCC_FUNC_ALIGN=64)
-inline __host__ uint32_t gpucc_place_knobs() {
-    static const uint32_t v = []() -> uint32_t {
-        auto num = [](const char* n) -> uint32_t { const char* e = getenv(n); return e ? (uint32_t)atoi(e) : 0u; };
-        uint32_t fa = num("GPUCC_FUNC_ALIGN"), la = num("GPUCC_LOOP_ALIGN"), pad = num("GPUCC_FUNC_PAD");
-        if (fa != 32u && fa != 64u) fa = 0u;
-        if (la != 1u && la != 16u && la != 32u && la != 64u) la = 0u;
-        if (pad > 255u) pad = 255u;
-        return pad | (fa << 8) | (la << 16);
-    }();
-    return v;
+// ---- Target configuration for device code ----
+// The fields of the target table (src/target_desc.hpp) that GPU stages decide by, as one small
+// struct: a member of every TuEnv (uploaded with it) and a by-value argument of the kernels that
+// see no TuEnv. The host fills it per compile with target_cfg(); nothing on the device reads the
+// environment. Placement (docs/autotune.md):
+//   func_align   16|32|64: alignment of every function start and of .text
+//   func_pad     every function starts this many bytes after an aligned address (measurement only)
+//   loop_align   16|32|64: loop heads (targets of backward jumps) are padded with NOPs to this
+//                alignment, counted from the aligned address before the function; 1 = "fit" only;
+//                0 = none
+//   loop_align_max_pad  a loop head that needs more padding than this is left where it is, except
+//                that a loop of at most one cache line which would lie across a line boundary is
+//                still moved ("fit"; needs func_align >= 64)
+//   loop_align_max_ops  padding depends on the byte position, so a function with aligned loops is
+//                lowered by one lane instead of 32: larger functions are not worth that, they are
+//                lowered in parallel as without loop alignment
+enum TgtIsa : uint32_t {
+    TGT_BMI1 = 1u << 0, TGT_BMI2 = 1u << 1, TGT_LZCNT = 1u << 2, TGT_POPCNT = 1u << 3,
+    TGT_MOVBE = 1u << 4, TGT_AVX2 = 1u << 5, TGT_FMA = 1u << 6, TGT_AVX512 = 1u << 7,
+    // not an instruction set: the core forwards a store to a plain `mov reg, [rbp/rsp + disp]` load of the
+    // same slot at rename (field mem_renaming), so such a load is better left as a mov than folded into
+    // an instruction with a memory operand
+    TGT_MEM_RENAME = 1u << 16,
+    // not an instruction set either: GPUCC_NO_COLD_LAYOUT=1, the lowering leaves arms that __builtin_expect
+    // calls unlikely where the source has them (ir_cold_mark; set by the host for the lowering kernel only)
+    TGT_NO_COLD_LAYOUT = 1u << 17,
+};
+struct TargetCfg {
+    uint32_t isa;                 // TgtIsa bits: instruction sets the generated code may use (none in kernel builds), core properties
+    uint8_t  func_align;
+    uint8_t  func_pad;
+    uint8_t  loop_align;
+    uint8_t  loop_align_max_pad;
+    uint16_t memcpy_inline_max;   // largest constant-size memcpy / memset expanded in line, bytes
+    uint16_t jtab_max_entries;    // a switch gets a jump table when it has at least jtab_min_cases
+    uint8_t  jtab_min_cases;      //   cases whose values span at most jtab_density * cases + 8 and at
+    uint8_t  jtab_density;        //   most jtab_max_entries table entries
+    uint8_t  cmov_max_ops;        // if-conversion: 0 = none, 1 = one-op arms
+    uint8_t  pad0;
+    uint32_t loop_align_max_ops;  // functions of more IR ops than this get no loop alignment (0 = no limit)
+};
+// The values every field had before the table existed (also what a zero-filled TuEnv must not be used with).
+__host__ __device__ __forceinline__ TargetCfg target_cfg_baseline() {
+    TargetCfg c{}; c.func_align = 16; c.memcpy_inline_max = 64; c.jtab_max_entries = 1024;
+    c.jtab_min_cases = 5; c.jtab_density = 4; c.cmov_max_ops = 1;
+    return c;
 }
-inline __host__ __device__ uint32_t place_func_mask(uint32_t place) { uint32_t fa = (place >> 8) & 255u; return fa ? fa - 1u : 15u; }
+__host__ __device__ __forceinline__ uint32_t place_func_mask(const TargetCfg& t) {
+    return (t.func_align == 32u || t.func_align == 64u) ? (uint32_t)t.func_align - 1u : 15u;
+}
+// The entries are IR ops, so the bound on them also limits the IR's growth (at most 1024).
+__host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint32_t num_cases, uint64_t range) {
+    const uint64_t cap = t.jtab_max_entries < 1024u ? t.jtab_max_entries : 1024u;
+    return t.jtab_min_cases != 0u && num_cases >= t.jtab_min_cases && range <= cap &&
+           range <= (uint64_t)t.jtab_density * num_cases + 8ull;
+}
 
 // Inlining limits (class 5). A callee body of at most INL5_SMALL_TOKS tokens is "small".
 static constexpr uint32_t INL5_SMALL_TOKS    = 96u;
@@ -155,7 +227,7 @@ inline __host__ __device__ uint32_t inl5_fn_budget(uint32_t cf, uint32_t toks) {
 }
 // Extra IR room a function of `toks` body tokens gets for inlined callee bodies (ops).
 inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks) {
-    if (!(cf & CF_INLINE_SMALL) || (cf & CF_KERNEL_MODEL)) return 0u;
+    if (!cf_hosted_opt(cf)) return 0u;
     uint32_t t = inl5_fn_budget(cf, toks);
     return (t + (t >> 1) + 64u) * 6u;       // 6 IR ops per token, as for the function's own tokens
 }
@@ -177,8 +249,9 @@ enum InlFact : uint32_t {
     INLF_LOOP       = 1u << 13, // contains a loop (informational unless INLF_LOOP_BIG)
     INLF_LOOP_BIG   = 1u << 14, // loop in a body over INL5_SMALL_TOKS tokens: a function of its own gets registers
                                 // for its loop variables, an inlined body mostly does not (see docs/inlining.md)
+    INLF_ATTR_NO    = 1u << 15, // cgfix: __attribute__((noinline)) or ((cold)) on the definition
     INLF_REJECT     = INLF_LOOP_BIG | INLF_NOT_STATIC | INLF_BIG | INLF_SIG | INLF_ASM | INLF_STATIC_LOC | INLF_GOTO |
-                      INLF_VA | INLF_ALLOCA | INLF_RECURSIVE | INLF_FUNC_NAME | INLF_SHAPE,
+                      INLF_VA | INLF_ALLOCA | INLF_RECURSIVE | INLF_FUNC_NAME | INLF_SHAPE | INLF_ATTR_NO,
 };
 
 // ============================================================

@@ -1,0 +1,33 @@
+fn inflate calls=20
+fn inflateStateCheck calls=20
+fn adler32 calls=40
+fn inflate_fast calls=20
+fn inflate_table calls=60 conf=0.7
+fn updatewindow calls=20 conf=0.6
+loop inflate +22 trip=1
+loop inflate +33.1 trip=2
+loop inflate +56 trip=1
+loop inflate +70 trip=1
+loop inflate +219 trip=1
+loop inflate +223.1 trip=1
+loop inflate +283.1 trip=2
+loop inflate +285 trip=1
+loop inflate +287 trip=1
+loop inflate +289 trip=1
+loop inflate +299 trip=18 conf=0.6
+loop inflate +302 trip=1
+loop inflate +304 trip=1 conf=0.6
+loop inflate +320 trip=60 conf=0.4
+loop inflate +362 trip=15 conf=0.4
+if inflate +17 p=0
+if inflate +21 p=0
+if inflate +29 p=0
+if inflate +34 p=0
+if inflate +43 p=0
+if inflate +45 p=0
+if inflate +51 p=0
+if inflate +58 p=0
+if inflate +60 p=0
+cold crc32 fixedtables memcpy gz_decomp
+cold-rest
+show inflate_fast inflate_table adler32 updatewindow

@@ -1,0 +1,67 @@
+{
+ "unit": "polybench/jacobi-1d",
+ "function": "kernel_jacobi_1d",
+ "attempts": [
+  {
+   "n": 1,
+   "status": "accepted",
+   "why": null,
+   "accepted_variants": [
+    "sweep",
+    "timeloop"
+   ]
+  }
+ ],
+ "status": "accepted",
+ "stats": {
+  "proposals": 3,
+  "accepted": 3,
+  "shadow_cases": 56,
+  "gpu_runs": 102,
+  "overlap_refusals": 30,
+  "fallback_runs": 12
+ },
+ "variants": {
+  "timeloop": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_jacobi_1d_timeloop0_a03fa7d9",
+     "loop": 0,
+     "guard": "tsteps >= 1 && n >= 3",
+     "min_work": "8000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 16
+    }
+   ]
+  },
+  "sweep": {
+   "attempt": 1,
+   "kernels": [
+    {
+     "id": "kernel_jacobi_1d_sweep1_4df069dc",
+     "loop": 1,
+     "guard": "n >= 3",
+     "min_work": "8000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 86
+    },
+    {
+     "id": "kernel_jacobi_1d_sweep2_68d1ac0d",
+     "loop": 2,
+     "guard": "n >= 3",
+     "min_work": "8000000",
+     "contraction": null,
+     "notes": [],
+     "guard_objects": [],
+     "gpu_runs": 86
+    }
+   ]
+  }
+ },
+ "default_variant": "timeloop"
+}

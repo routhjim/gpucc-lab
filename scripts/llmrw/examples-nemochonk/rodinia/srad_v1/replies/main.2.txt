@@ -1,0 +1,311 @@
+function: main
+verdict: rewrite
+kinds: body-temporary
+note: declares tmp with its value inside the ROI innermost loop, leaving the two local reductions in accepted form
+code:
+int main(int argc, char *argv []){
+
+	//================================================================================80
+	// 	VARIABLES
+	//================================================================================80
+
+	// time
+	long long time0;
+	long long time1;
+	long long time2;
+	long long time3;
+	long long time4;
+	long long time5;
+	long long time6;
+	long long time7;
+	long long time8;
+	long long time9;
+	long long time10;
+
+	time0 = get_time();
+
+    // inputs image, input paramenters
+    fp* image_ori;                                                              // originalinput image
+	int image_ori_rows;
+	int image_ori_cols;
+	long image_ori_elem;
+
+    // inputs image, input paramenters
+    fp* image;                                                                  // input image
+    long Nr,Nc;                                                                 // IMAGE nbr of rows/cols/elements
+	long Ne;
+
+	// algorithm parameters
+    int niter;                                                                  // nbr of iterations
+    fp lambda;                                                                  // update step size
+
+    // size of IMAGE
+	int r1,r2,c1,c2;                                                            // row/col coordinates of uniform ROI
+	long NeROI;                                                                 // ROI nbr of elements
+
+    // ROI statistics
+    fp meanROI, varROI, q0sqr;                                                  //local region statistics
+
+    // surrounding pixel indicies
+    int *iN,*iS,*jE,*jW;
+
+    // center pixel value
+    fp Jc;
+
+	// directional derivatives
+	fp *dN,*dS,*dW,*dE;
+
+    // calculation variables
+    fp tmp,sum,sum2;
+    fp G2,L,num,den,qsqr,D;
+
+    // diffusion coefficient
+    fp *c;
+	fp cN,cS,cW,cE;
+
+    // counters
+    int iter;   // primary loop
+    long i,j;    // image row/col
+    long k;      // image single index
+
+	// number of threads
+	int threads;
+
+	time1 = get_time();
+
+	//================================================================================80
+	// 	GET INPUT PARAMETERS
+	//================================================================================80
+
+	if(argc != 6){
+		printf("ERROR: wrong number of arguments\n");
+		return 0;
+	}
+	else{
+		niter = atoi(argv[1]);
+		lambda = atof(argv[2]);
+		Nr = atoi(argv[3]);
+		Nc = atoi(argv[4]);
+		threads = atoi(argv[5]);
+	}
+
+	omp_set_num_threads(threads);
+	time2 = get_time();
+
+	//================================================================================80
+	// 	READ IMAGE (SIZE OF IMAGE HAS TO BE KNOWN)
+	//================================================================================80
+
+    image_ori_rows = 502;
+	image_ori_cols = 458;
+	image_ori_elem = image_ori_rows * image_ori_cols;
+
+	image_ori = (fp*)malloc(sizeof(fp) * image_ori_elem);
+
+	read_graphics(	"../../../data/srad/image.pgm",
+								image_ori,
+								image_ori_rows,
+								image_ori_cols,
+								1);
+
+	time3 = get_time();
+
+	//================================================================================80
+	// 	RESIZE IMAGE (ASSUMING COLUMN MAJOR STORAGE OF image_orig)
+	//================================================================================80
+
+	Ne = Nr*Nc;
+
+	image = (fp*)malloc(sizeof(fp) * Ne);
+
+	resize(	image_ori,
+				image_ori_rows,
+				image_ori_cols,
+				image,
+				Nr,
+				Nc,
+				1);
+
+	time4 = get_time();
+
+	//================================================================================80
+	// 	SETUP
+	//================================================================================80
+
+    r1     = 0;
+    r2     = Nr - 1;
+    c1     = 0;
+    c2     = Nc - 1;
+
+    NeROI = (r2-r1+1)*(c2-c1+1);
+
+    iN = malloc(sizeof(int*)*Nr) ;
+    iS = malloc(sizeof(int*)*Nr) ;
+    jW = malloc(sizeof(int*)*Nc) ;
+    jE = malloc(sizeof(int*)*Nc) ;
+
+	dN = malloc(sizeof(fp)*Ne) ;
+    dS = malloc(sizeof(fp)*Ne) ;
+    dW = malloc(sizeof(fp)*Ne) ;
+    dE = malloc(sizeof(fp)*Ne) ;
+
+    c  = malloc(sizeof(fp)*Ne) ;
+
+    for (i=0; i<Nr; i++) {
+        iN[i] = i-1;
+        iS[i] = i+1;
+    }
+    for (j=0; j<Nc; j++) {
+        jW[j] = j-1;
+        jE[j] = j+1;
+    }
+    iN[0]    = 0;
+    iS[Nr-1] = Nr-1;
+    jW[0]    = 0;
+    jE[Nc-1] = Nc-1;
+
+	time5 = get_time();
+
+	//================================================================================80
+	// 	SCALE IMAGE DOWN FROM 0-255 TO 0-1 AND EXTRACT
+	//================================================================================80
+
+	for (i=0; i<Ne; i++) {
+		image[i] = exp(image[i]/255);
+    }
+
+	time6 = get_time();
+
+	//================================================================================80
+	// 	COMPUTATION
+	//================================================================================80
+
+    for (iter=0; iter<niter; iter++){
+
+        sum=0;
+		sum2=0;
+        for (i=r1; i<=r2; i++) {
+            for (j=c1; j<=c2; j++) {
+                fp tmp = image[i + Nr*j];
+                sum  += tmp;
+                sum2 += tmp*tmp;
+            }
+        }
+        meanROI = sum / NeROI;
+        varROI  = (sum2 / NeROI) - meanROI*meanROI;
+        q0sqr   = varROI / (meanROI*meanROI);
+
+		#pragma omp parallel for shared(image, dN, dS, dW, dE, c, Nr, Nc, iN, iS, jW, jE) private(i, j, k, Jc, G2, L, num, den, qsqr)
+		for (j=0; j<Nc; j++) {
+
+            for (i=0; i<Nr; i++) {
+
+                k = i + Nr*j;
+                Jc = image[k];
+
+                dN[k] = image[iN[i] + Nr*j] - Jc;
+                dS[k] = image[iS[i] + Nr*j] - Jc;
+                dW[k] = image[i + Nr*jW[j]] - Jc;
+                dE[k] = image[i + Nr*jE[j]] - Jc;
+
+                G2 = (dN[k]*dN[k] + dS[k]*dS[k]
+                    + dW[k]*dW[k] + dE[k]*dE[k]) / (Jc*Jc);
+
+                L = (dN[k] + dS[k] + dW[k] + dE[k]) / Jc;
+
+                num  = (0.5*G2) - ((1.0/16.0)*(L*L)) ;
+                den  = 1 + (.25*L);
+                qsqr = num/(den*den);
+
+                den = (qsqr-q0sqr) / (q0sqr * (1+q0sqr)) ;
+                c[k] = 1.0 / (1.0+den) ;
+
+                if (c[k] < 0)
+					{c[k] = 0;}
+                else if (c[k] > 1)
+					{c[k] = 1;}
+
+            }
+
+        }
+
+		#pragma omp parallel for shared(image, c, Nr, Nc, lambda) private(i, j, k, D, cS, cN, cW, cE)
+        for (j=0; j<Nc; j++) {
+
+            for (i=0; i<Nr; i++) {
+
+                k = i + Nr*j;
+
+                cN = c[k];
+                cS = c[iS[i] + Nr*j];
+                cW = c[k];
+                cE = c[i + Nr*jE[j]];
+
+                D = cN*dN[k] + cS*dS[k] + cW*dW[k] + cE*dE[k];
+
+                image[k] = image[k] + 0.25*lambda*D;
+
+            }
+
+        }
+
+	}
+
+	time7 = get_time();
+
+	//================================================================================80
+	// 	SCALE IMAGE UP FROM 0-1 TO 0-255 AND COMPRESS
+	//================================================================================80
+
+	for (i=0; i<Ne; i++) {
+		image[i] = log(image[i])*255;
+    }
+
+	time8 = get_time();
+
+	//================================================================================80
+	// 	WRITE IMAGE AFTER PROCESSING
+	//================================================================================80
+
+	write_graphics(	"image_out.pgm",
+								image,
+								Nr,
+								Nc,
+								1,
+								255);
+
+	time9 = get_time();
+
+	//================================================================================80
+	// 	DEALLOCATE
+	//================================================================================80
+
+	free(image_ori);
+	free(image);
+
+    free(iN); free(iS); free(jW); free(jE);
+    free(dN); free(dS); free(dW); free(dE);
+    free(c);
+
+	time10 = get_time();
+
+	//================================================================================80
+	//		DISPLAY TIMING
+	//================================================================================80
+
+	printf("Time spent in different stages of the application:\n");
+	printf("%.12f s, %.12f % : SETUP VARIABLES\n", 		(float) (time1-time0) / 1000000, (float) (time1-time0) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : READ COMMAND LINE PARAMETERS\n", 	(float) (time2-time1) / 1000000, (float) (time2-time1) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : READ IMAGE FROM FILE\n", 		(float) (time3-time2) / 1000000, (float) (time3-time2) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : RESIZE IMAGE\n", 			(float) (time4-time3) / 1000000, (float) (time4-time3) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : SETUP, MEMORY ALLOCATION\n", 		(float) (time5-time4) / 1000000, (float) (time5-time4) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : EXTRACT IMAGE\n", 			(float) (time6-time5) / 1000000, (float) (time6-time5) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : COMPUTE\n", 			(float) (time7-time6) / 1000000, (float) (time7-time6) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : COMPRESS IMAGE\n", 			(float) (time8-time7) / 1000000, (float) (time8-time7) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : SAVE IMAGE INTO FILE\n", 			(float) (time9-time8) / 1000000, (float) (time9-time8) / (float) (time10-time0) * 100);
+	printf("%.12f s, %.12f % : FREE MEMORY\n", 			(float) (time10-time9) / 1000000, (float) (time10-time9) / (float) (time10-time0) * 100);
+	printf("Total time:\n");
+	printf("%.12f s\n", 			(float) (time10-time0) / 1000000);
+
+}
+}

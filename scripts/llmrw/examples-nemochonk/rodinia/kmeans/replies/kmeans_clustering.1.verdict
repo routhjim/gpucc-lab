@@ -1,0 +1,6 @@
+accepted
+before: [10, 1, 1]
+after: [10, 2, 2]
+fp_reassoc: False
+inputs: ['own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'three: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)', 'seven: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)']
+fuzz: not run

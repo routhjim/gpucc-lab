@@ -1,0 +1,40 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel jacobi-1d.c kernel_jacobi_1d id=kernel_jacobi_1d_sweep1_4df069dc key=669cecabf085ecf15c1e nest=1 variant=sweep attempts=1 lib=gk_kernel_jacobi_1d_sweep1_4df069dc.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array kernel_jacobi_1d_sweep1_4df069dc A | in | double | &A[0] | n
+array kernel_jacobi_1d_sweep1_4df069dc B | inout | double | &B[0] | n - 1
+scalars kernel_jacobi_1d_sweep1_4df069dc ints: n ; floats:  ; guard-objects: 
+guard kernel_jacobi_1d_sweep1_4df069dc n >= 3
+work kernel_jacobi_1d_sweep1_4df069dc n - 2 min 8000000
+fields kernel_jacobi_1d_sweep1_4df069dc {"arrays": [{"base": "&A[0]", "dir": "i", "extent": "n", "name": "A", "type": "double"}, {"base": "&B[0]", "dir": "b", "extent": "n - 1", "name": "B", "type": "double"}], "finals": [["i", "n - 1"]], "floats": [], "guard": "n >= 3", "ints": ["n"], "lib": "gk_kernel_jacobi_1d_sweep1_4df069dc.so", "min_work": "8000000", "work": "n - 2"}
+| #include "gpucc_kernel.h"
+| __global__ void k_sweep(const double* src, double* dst, long n) {
+|     long i = 1 + GK_TID;
+|     if (i < n - 1) dst[i] = 0.33333 * (src[i - 1] + src[i] + src[i + 1]);
+| }
+| GK_RUN {
+|     long n = I[0];
+|     GK_LAUNCH(k_sweep, n - 2, (const double*)buf[0], (double*)buf[1], n);
+|     return GK_STATUS;
+| }
+gpu-kernel jacobi-1d.c kernel_jacobi_1d id=kernel_jacobi_1d_sweep1_4df069dc.1 ppkey=ec79e8a06f2b1587 ppkey=701c764392374d7f nest=1
+open kernel_jacobi_1d_sweep1_4df069dc.1 { int __gk_ok = 0; if ((n >= 3) && _Generic((&A[0]), double*: 1, const double*: 1, default: 0) && _Generic((&B[0]), double*: 1, const double*: 1, default: 0) && _Generic((n) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && ((double)(n - 2) >= 8000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[2] = { (void*)(&A[0]), (void*)(&B[0]) }; long __gk_b[2] = { (long)(n) * (long)sizeof(double), (long)(n - 1) * (long)sizeof(double) }; long __gk_i[2] = { (long)(n), 0 }; double __gk_f[1] = { 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_kernel_jacobi_1d_sweep1_4df069dc.so", (double)(n - 2), 8000000.0, 2, __gk_p, __gk_b, "ib", __gk_i, __gk_f) == 0; } if (__gk_ok) { i = (n - 1); } else
+kernel jacobi-1d.c kernel_jacobi_1d id=kernel_jacobi_1d_sweep2_68d1ac0d key=669cecabf085ecf15c1e nest=2 variant=sweep attempts=1 lib=gk_kernel_jacobi_1d_sweep2_68d1ac0d.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array kernel_jacobi_1d_sweep2_68d1ac0d B | in | double | &B[0] | n
+array kernel_jacobi_1d_sweep2_68d1ac0d A | inout | double | &A[0] | n - 1
+scalars kernel_jacobi_1d_sweep2_68d1ac0d ints: n ; floats:  ; guard-objects: 
+guard kernel_jacobi_1d_sweep2_68d1ac0d n >= 3
+work kernel_jacobi_1d_sweep2_68d1ac0d n - 2 min 8000000
+fields kernel_jacobi_1d_sweep2_68d1ac0d {"arrays": [{"base": "&B[0]", "dir": "i", "extent": "n", "name": "B", "type": "double"}, {"base": "&A[0]", "dir": "b", "extent": "n - 1", "name": "A", "type": "double"}], "finals": [["i", "n - 1"]], "floats": [], "guard": "n >= 3", "ints": ["n"], "lib": "gk_kernel_jacobi_1d_sweep2_68d1ac0d.so", "min_work": "8000000", "work": "n - 2"}
+| #include "gpucc_kernel.h"
+| __global__ void k_sweep(const double* src, double* dst, long n) {
+|     long i = 1 + GK_TID;
+|     if (i < n - 1) dst[i] = 0.33333 * (src[i - 1] + src[i] + src[i + 1]);
+| }
+| GK_RUN {
+|     long n = I[0];
+|     GK_LAUNCH(k_sweep, n - 2, (const double*)buf[0], (double*)buf[1], n);
+|     return GK_STATUS;
+| }
+gpu-kernel jacobi-1d.c kernel_jacobi_1d id=kernel_jacobi_1d_sweep2_68d1ac0d.1 ppkey=ec79e8a06f2b1587 ppkey=701c764392374d7f nest=2
+open kernel_jacobi_1d_sweep2_68d1ac0d.1 { int __gk_ok = 0; if ((n >= 3) && _Generic((&B[0]), double*: 1, const double*: 1, default: 0) && _Generic((&A[0]), double*: 1, const double*: 1, default: 0) && _Generic((n) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && ((double)(n - 2) >= 8000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[2] = { (void*)(&B[0]), (void*)(&A[0]) }; long __gk_b[2] = { (long)(n) * (long)sizeof(double), (long)(n - 1) * (long)sizeof(double) }; long __gk_i[2] = { (long)(n), 0 }; double __gk_f[1] = { 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_kernel_jacobi_1d_sweep2_68d1ac0d.so", (double)(n - 2), 8000000.0, 2, __gk_p, __gk_b, "ib", __gk_i, __gk_f) == 0; } if (__gk_ok) { i = (n - 1); } else

@@ -1,0 +1,6 @@
+fn internshrstr calls=200 conf=0.4
+loop internshrstr +7 trip=0.8 conf=0.5
+if internshrstr +8 p=0.27 conf=0.5
+if internshrstr +14 p=0 conf=0.6
+cold growstrtab conf=0.6
+show luaV_execute luaD_precall luaS_newlstr createstrobj luaS_hash

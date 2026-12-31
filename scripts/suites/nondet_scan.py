@@ -43,6 +43,7 @@ def main():
     print(text)
     C.save("nondet-scan.json", res)
     C.save("nondet-scan.md", text)
+    sys.exit(C.finish(0))
 
 
 if __name__ == "__main__":

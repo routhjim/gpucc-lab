@@ -1,0 +1,27 @@
+[
+ {
+  "fn": "luaD_precall",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "diff-gcc",
+  "kinds": [
+   "outline-cold",
+   "hoist"
+  ],
+  "msg": "input mix: output of the rewritten program differs from the original's (gcc -O1 build, exit status -11, original 0); first differing line: `--step 0 rc=-11--` (original: `--step 0 rc=0--`)",
+  "info": {
+   "functions": [
+    "luaD_precall"
+   ],
+   "lines": [
+    30,
+    38
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)"
+   ],
+   "seconds": 17
+  },
+  "reply": "418ec1c38ed38af7"
+ }
+]

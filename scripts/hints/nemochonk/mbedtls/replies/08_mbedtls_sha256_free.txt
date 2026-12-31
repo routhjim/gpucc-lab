@@ -1,0 +1,5 @@
+fn mbedtls_sha256_free calls=1
+if mbedtls_sha256_free +1 p=0
+fn mbedtls_platform_zeroize calls=1
+cold mbedtls_md_free mbedtls_psa_hash_abort mbedtls_sha256_self_test mbedtls_ssl_handshake_free ssl_calc_finished_tls_sha256 ssl_calc_verify_tls_sha256
+show mbedtls_sha256_ret mbedtls_sha256_update_ret

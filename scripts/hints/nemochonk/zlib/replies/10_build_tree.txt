@@ -1,0 +1,13 @@
+fn build_tree calls=3 conf=0.8
+fn _tr_flush_block calls=1 conf=0.8
+fn build_bl_tree calls=1 conf=0.8
+fn gen_bitlen calls=3 conf=0.8
+fn gen_codes calls=3 conf=0.8
+fn pqdownheap calls=180 conf=0.5
+loop build_tree +8 trip=112 conf=0.8
+if build_tree +9 p=0.22 conf=0.6
+loop build_tree +16 trip=0.33 conf=0.6
+if build_tree +20 p=0.67 conf=0.8
+loop build_tree +23 trip=12 conf=0.5
+loop build_tree +25 trip=24 conf=0.5
+show _tr_flush_block build_bl_tree gen_bitlen

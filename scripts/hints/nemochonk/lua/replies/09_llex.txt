@@ -1,0 +1,15 @@
+fn llex calls=37
+fn check_next1 calls=2
+fn luaX_newstring calls=18
+fn read_numeral calls=4
+fn save calls=64 conf=0.8
+fn luaZ_fill calls=2 conf=0.8
+loop llex +2 trip=1.32
+loop llex +95 trip=3.28
+if llex +14 p=1
+if llex +46 p=0
+if llex +47 p=0
+if llex +93 p=1
+if llex +101 p=0.44
+cold inclinenumber lexerror read_long_string read_string skip_sep
+show read_numeral luaX_newstring save luaZ_fill check_next1

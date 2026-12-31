@@ -1,0 +1,53 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel adi.c kernel_adi id=kernel_adi_timeloop0_e4f376db key=ba33cc73781e3bc0a8ca nest=0 variant=timeloop attempts=1 lib=gk_kernel_adi_timeloop0_e4f376db.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array kernel_adi_timeloop0_e4f376db u | inout | double | &u[0][0] | (long)(n - 2) * (long)(sizeof(u[0]) / sizeof(u[0][0])) + n
+array kernel_adi_timeloop0_e4f376db v | inout | double | &v[0][0] | (long)(n - 1) * (long)(sizeof(v[0]) / sizeof(v[0][0])) + n - 1
+array kernel_adi_timeloop0_e4f376db p | inout | double | &p[0][0] | (long)(n - 2) * (long)(sizeof(p[0]) / sizeof(p[0][0])) + n - 1
+array kernel_adi_timeloop0_e4f376db q | inout | double | &q[0][0] | (long)(n - 2) * (long)(sizeof(q[0]) / sizeof(q[0][0])) + n - 1
+scalars kernel_adi_timeloop0_e4f376db ints: tsteps | n | sizeof(u[0]) / sizeof(u[0][0]) | sizeof(v[0]) / sizeof(v[0][0]) | sizeof(p[0]) / sizeof(p[0][0]) | sizeof(q[0]) / sizeof(q[0][0]) ; floats: a | b | c | d | e | f ; guard-objects: 
+guard kernel_adi_timeloop0_e4f376db tsteps >= 1 && n >= 3
+work kernel_adi_timeloop0_e4f376db 4.0 * tsteps * (n - 2) * (n - 2) min 4000000
+fields kernel_adi_timeloop0_e4f376db {"arrays": [{"base": "&u[0][0]", "dir": "b", "extent": "(long)(n - 2) * (long)(sizeof(u[0]) / sizeof(u[0][0])) + n", "name": "u", "type": "double"}, {"base": "&v[0][0]", "dir": "b", "extent": "(long)(n - 1) * (long)(sizeof(v[0]) / sizeof(v[0][0])) + n - 1", "name": "v", "type": "double"}, {"base": "&p[0][0]", "dir": "b", "extent": "(long)(n - 2) * (long)(sizeof(p[0]) / sizeof(p[0][0])) + n - 1", "name": "p", "type": "double"}, {"base": "&q[0][0]", "dir": "b", "extent": "(long)(n - 2) * (long)(sizeof(q[0]) / sizeof(q[0][0])) + n - 1", "name": "q", "type": "double"}], "finals": [["t", "tsteps + 1"], ["i", "n - 1"], ["j", "0"]], "floats": ["a", "b", "c", "d", "e", "f"], "guard": "tsteps >= 1 && n >= 3", "ints": ["tsteps", "n", "sizeof(u[0]) / sizeof(u[0][0])", "sizeof(v[0]) / sizeof(v[0][0])", "sizeof(p[0]) / sizeof(p[0][0])", "sizeof(q[0]) / sizeof(q[0][0])"], "lib": "gk_kernel_adi_timeloop0_e4f376db.so", "min_work": "4000000", "work": "4.0 * tsteps * (n - 2) * (n - 2)"}
+| #include "gpucc_kernel.h"
+| __global__ void k_col(const double* u, long su, double* v, long sv, double* p, long sp, double* q, long sq, long n,
+|                       double a, double b, double c, double d, double f) {
+|     long i = 1 + GK_TID;
+|     if (i >= n - 1) return;
+|     v[0 * sv + i] = 1.0;
+|     p[i * sp + 0] = 0.0;
+|     q[i * sq + 0] = v[0 * sv + i];
+|     for (long j = 1; j < n - 1; j++) {
+|         p[i * sp + j] = -c / (a * p[i * sp + j - 1] + b);
+|         q[i * sq + j] = (-d * u[j * su + i - 1] + (1.0 + 2.0 * d) * u[j * su + i] - f * u[j * su + i + 1] - a * q[i * sq + j - 1]) / (a * p[i * sp + j - 1] + b);
+|     }
+|     v[(n - 1) * sv + i] = 1.0;
+|     for (long j = n - 2; j >= 1; j--)
+|         v[j * sv + i] = p[i * sp + j] * v[(j + 1) * sv + i] + q[i * sq + j];
+| }
+| __global__ void k_row(double* u, long su, const double* v, long sv, double* p, long sp, double* q, long sq, long n,
+|                       double a, double c, double d, double e, double f) {
+|     long i = 1 + GK_TID;
+|     if (i >= n - 1) return;
+|     u[i * su + 0] = 1.0;
+|     p[i * sp + 0] = 0.0;
+|     q[i * sq + 0] = u[i * su + 0];
+|     for (long j = 1; j < n - 1; j++) {
+|         p[i * sp + j] = -f / (d * p[i * sp + j - 1] + e);
+|         q[i * sq + j] = (-a * v[(i - 1) * sv + j] + (1.0 + 2.0 * a) * v[i * sv + j] - c * v[(i + 1) * sv + j] - d * q[i * sq + j - 1]) / (d * p[i * sp + j - 1] + e);
+|     }
+|     u[i * su + n - 1] = 1.0;
+|     for (long j = n - 2; j >= 1; j--)
+|         u[i * su + j] = p[i * sp + j] * u[i * su + j + 1] + q[i * sq + j];
+| }
+| GK_RUN {
+|     long tsteps = I[0], n = I[1], su = I[2], sv = I[3], sp = I[4], sq = I[5];
+|     double *u = (double*)buf[0], *v = (double*)buf[1], *p = (double*)buf[2], *q = (double*)buf[3];
+|     for (long t = 1; t <= tsteps; t++) {
+|         GK_LAUNCH(k_col, n - 2, u, su, v, sv, p, sp, q, sq, n, F[0], F[1], F[2], F[3], F[5]);
+|         GK_LAUNCH(k_row, n - 2, u, su, v, sv, p, sp, q, sq, n, F[0], F[2], F[3], F[4], F[5]);
+|     }
+|     return GK_STATUS;
+| }
+gpu-kernel adi.c kernel_adi id=kernel_adi_timeloop0_e4f376db.1 ppkey=1f5786b6f17470c2 ppkey=7011b2018e0c67aa nest=0
+open kernel_adi_timeloop0_e4f376db.1 { int __gk_ok = 0; if ((tsteps >= 1 && n >= 3) && _Generic((&u[0][0]), double*: 1, const double*: 1, default: 0) && _Generic((&v[0][0]), double*: 1, const double*: 1, default: 0) && _Generic((&p[0][0]), double*: 1, const double*: 1, default: 0) && _Generic((&q[0][0]), double*: 1, const double*: 1, default: 0) && _Generic((tsteps) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((n) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((sizeof(u[0]) / sizeof(u[0][0])) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((sizeof(v[0]) / sizeof(v[0][0])) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((sizeof(p[0]) / sizeof(p[0][0])) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((sizeof(q[0]) / sizeof(q[0][0])) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((a), double: 1, float: 1, default: 0) && _Generic((b), double: 1, float: 1, default: 0) && _Generic((c), double: 1, float: 1, default: 0) && _Generic((d), double: 1, float: 1, default: 0) && _Generic((e), double: 1, float: 1, default: 0) && _Generic((f), double: 1, float: 1, default: 0) && ((double)(4.0 * tsteps * (n - 2) * (n - 2)) >= 4000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[4] = { (void*)(&u[0][0]), (void*)(&v[0][0]), (void*)(&p[0][0]), (void*)(&q[0][0]) }; long __gk_b[4] = { (long)((long)(n - 2) * (long)(sizeof(u[0]) / sizeof(u[0][0])) + n) * (long)sizeof(double), (long)((long)(n - 1) * (long)(sizeof(v[0]) / sizeof(v[0][0])) + n - 1) * (long)sizeof(double), (long)((long)(n - 2) * (long)(sizeof(p[0]) / sizeof(p[0][0])) + n - 1) * (long)sizeof(double), (long)((long)(n - 2) * (long)(sizeof(q[0]) / sizeof(q[0][0])) + n - 1) * (long)sizeof(double) }; long __gk_i[7] = { (long)(tsteps), (long)(n), (long)(sizeof(u[0]) / sizeof(u[0][0])), (long)(sizeof(v[0]) / sizeof(v[0][0])), (long)(sizeof(p[0]) / sizeof(p[0][0])), (long)(sizeof(q[0]) / sizeof(q[0][0])), 0 }; double __gk_f[7] = { (double)(a), (double)(b), (double)(c), (double)(d), (double)(e), (double)(f), 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_kernel_adi_timeloop0_e4f376db.so", (double)(4.0 * tsteps * (n - 2) * (n - 2)), 4000000.0, 4, __gk_p, __gk_b, "bbbb", __gk_i, __gk_f) == 0; } if (__gk_ok) { t = (tsteps + 1); i = (n - 1); j = (0); } else

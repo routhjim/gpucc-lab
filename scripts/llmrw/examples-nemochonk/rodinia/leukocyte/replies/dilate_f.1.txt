@@ -1,0 +1,3 @@
+function: dilate_f
+verdict: none
+note: The innermost loop accesses MAT's pointer-to-pointer me arrays and reads img_in only under boundary and nonzero tests; hoisting member bounds cannot make it accepted, and unconditional reads could be out of bounds.

@@ -1,0 +1,8 @@
+fn sqlite3ExprCodeTarget calls=2100000 conf=0.7
+loop sqlite3ExprCodeTarget +356 trip=0 conf=0.9
+loop sqlite3ExprCodeTarget +558 trip=0 conf=0.9
+if sqlite3ExprCodeTarget +12 p=0
+if sqlite3ExprCodeTarget +14 p=0
+if sqlite3ExprCodeTarget +115 p=0
+cold codeEqualityTerm exprCodeBetween exprPartidxExprLookup codeVectorCompare exprCodeVector sqlite3CodeSubselect sqlite3ErrorMsg sqlite3ExprCodeGeneratedColumn sqlite3ExprCodeIN codeReal sqlite3ExprCodeRunJustOnce
+show sqlite3ExprCodeTemp sqlite3ExprCode sqlite3ExprCodeExprList sqlite3Insert codeInteger

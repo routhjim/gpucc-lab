@@ -1,0 +1,18 @@
+function: k_xorshift_mix
+verdict: rewrite
+kinds: loop-split
+fact: both loops use index i and each iteration touches only a[i], so no later iteration changes an earlier a[i] | needed: no | covered: none
+note: split the element transformation from the h update; the h updates still occur in the same order and read the same transformed values
+code:
+static uint32_t k_xorshift_mix(uint32_t* a, int n) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; i++) {
+        uint32_t x = a[i];
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        a[i] = x;
+    }
+    for (int i = 0; i < n; i++) {
+        h = (h ^ a[i]) * 16777619u;
+    }
+    return h;
+}

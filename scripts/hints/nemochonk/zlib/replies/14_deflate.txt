@@ -1,0 +1,33 @@
+fn deflate calls=1
+fn deflateStateCheck calls=1
+fn adler32 calls=2
+fn putShortMSB calls=3
+fn flush_pending calls=2 conf=0.7
+fn memcpy calls=2 conf=0.4
+fn memset calls=3 conf=0.3
+cold _tr_align _tr_stored_block crc32 deflate_huff deflate_rle deflate_stored
+if deflate +3 p=0
+if deflate +7 p=0
+if deflate +12 p=0
+if deflate +15 p=0
+if deflate +21 p=0
+if deflate +25 p=0
+if deflate +28 p=0
+if deflate +30 p=1
+if deflate +33 p=0
+if deflate +35 p=0
+if deflate +37 p=1
+if deflate +42 p=0
+if deflate +45 p=0
+if deflate +52 p=0
+if deflate +57 p=0
+if deflate +107 p=0
+loop deflate +111 trip=0
+loop deflate +129 trip=0
+loop deflate +138 trip=0
+loop deflate +140 trip=0
+loop deflate +151 trip=0
+loop deflate +160 trip=0
+loop deflate +162 trip=0
+loop deflate +173 trip=0
+show deflate_slow fill_window longest_match _tr_flush_block

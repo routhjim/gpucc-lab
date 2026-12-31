@@ -1,0 +1,11 @@
+fn ZSTD_buildSeqTable calls=5760 conf=0.65
+fn ZSTD_buildSeqTable_rle calls=300 conf=0.35
+loop ZSTD_buildSeqTable +4 trip=1
+loop ZSTD_buildSeqTable +5 trip=1
+loop ZSTD_buildSeqTable +17 trip=1 conf=0.5
+if ZSTD_buildSeqTable +4 p=0
+if ZSTD_buildSeqTable +5 p=0
+if ZSTD_buildSeqTable +17 p=0 conf=0.5
+if ZSTD_buildSeqTable +18 p=0
+cold ERR_isError FSE_readNCount ZSTD_buildFSETable __builtin_prefetch _force_has_format_string
+show ZSTD_decodeSeqHeaders ZSTD_buildSeqTable_rle ZSTD_decompressSequences

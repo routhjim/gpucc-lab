@@ -1,4 +1,4 @@
-/* Small functions written for the worked examples of prompt version 2 (scripts/llmrw/catalogue-v2.md).
+/* Small functions written for the worked examples of the prompt (scripts/llmrw/catalogue.md).
    Not taken from any benchmark; MIT, as this repository. Every example reply in the prompt was
    verified on this file by `llmrw.py check` (units.json next to this file). */
 #include <math.h>

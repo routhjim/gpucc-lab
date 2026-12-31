@@ -1,0 +1,40 @@
+function: helper2
+verdict: rewrite
+kinds: hoist
+note: the two loops that try every match length form the address of coder->opts[cur + len_test] five times per trip (multiply by the element size, add the member offset, add the base). The address is computed once per trip into a pointer; the loads and stores through it are the same ones in the same order, so nothing about overlap is assumed.
+note: the calls left in the loops (get_dist_len_price, get_literal_price, lzma_memcmplen) and the reloads of coder->matches[i] after stores to coder->opts[] are not touched: bridging them would need an argument that an in-bounds index into one member array cannot reach another member, which the rules do not allow from the types alone.
+patch:
+@@ helper2
+<<<<
+			if (cur_and_len_price < coder->opts[cur + len_test].price) {
+				coder->opts[cur + len_test].price = cur_and_len_price;
+				coder->opts[cur + len_test].pos_prev = cur;
+				coder->opts[cur + len_test].back_prev = rep_index;
+				coder->opts[cur + len_test].prev_1_is_literal = false;
+			}
+====
+			lzma_optimal *const opt = &coder->opts[cur + len_test];
+			if (cur_and_len_price < opt->price) {
+				opt->price = cur_and_len_price;
+				opt->pos_prev = cur;
+				opt->back_prev = rep_index;
+				opt->prev_1_is_literal = false;
+			}
+>>>>
+<<<<
+			if (cur_and_len_price < coder->opts[cur + len_test].price) {
+				coder->opts[cur + len_test].price = cur_and_len_price;
+				coder->opts[cur + len_test].pos_prev = cur;
+				coder->opts[cur + len_test].back_prev
+						= cur_back + REPS;
+				coder->opts[cur + len_test].prev_1_is_literal = false;
+			}
+====
+			lzma_optimal *const optn = &coder->opts[cur + len_test];
+			if (cur_and_len_price < optn->price) {
+				optn->price = cur_and_len_price;
+				optn->pos_prev = cur;
+				optn->back_prev = cur_back + REPS;
+				optn->prev_1_is_literal = false;
+			}
+>>>>

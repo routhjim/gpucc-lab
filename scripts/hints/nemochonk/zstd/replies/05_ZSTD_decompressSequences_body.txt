@@ -1,0 +1,20 @@
+fn ZSTD_decompressSequences_body calls=1920 conf=0.7
+fn ZSTD_decodeSequence calls=1920 conf=0.7
+fn ZSTD_execSequence calls=1920 conf=0.7
+fn ZSTD_initFseState calls=5760 conf=0.7
+fn BIT_initDStream calls=1920 conf=0.7
+fn BIT_endOfDStream calls=1920 conf=0.7
+fn ERR_isError calls=3840 conf=0.5
+fn ZSTD_maybeNullPtrAdd calls=1920 conf=0.5
+fn __builtin_memcpy calls=1920 conf=0.5
+loop ZSTD_decompressSequences_body +15 trip=3
+loop ZSTD_decompressSequences_body +27 trip=1 conf=0.7
+loop ZSTD_decompressSequences_body +37 trip=3
+if ZSTD_decompressSequences_body +12 p=1
+if ZSTD_decompressSequences_body +16 p=0
+if ZSTD_decompressSequences_body +30 p=0
+if ZSTD_decompressSequences_body +36 p=0
+if ZSTD_decompressSequences_body +41 p=0
+if ZSTD_decompressSequences_body +42 p=1
+cold _force_has_format_string
+show ZSTD_execSequence ZSTD_decodeSequence ZSTD_initFseState BIT_initDStream BIT_endOfDStream

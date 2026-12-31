@@ -1,0 +1,17 @@
+fn ZSTD_compressBlock_doubleFast_noDict_generic calls=1920 conf=0.9
+loop ZSTD_compressBlock_doubleFast_noDict_generic +31 trip=1
+loop ZSTD_compressBlock_doubleFast_noDict_generic +40 trip=1
+loop ZSTD_compressBlock_doubleFast_noDict_generic +50 trip=3 conf=0.85
+loop ZSTD_compressBlock_doubleFast_noDict_generic +67 trip=1
+if ZSTD_compressBlock_doubleFast_noDict_generic +37 p=0
+if ZSTD_compressBlock_doubleFast_noDict_generic +38 p=0
+if ZSTD_compressBlock_doubleFast_noDict_generic +44 p=0
+if ZSTD_compressBlock_doubleFast_noDict_generic +56 p=0.32 conf=0.85
+if ZSTD_compressBlock_doubleFast_noDict_generic +63 p=0.015 conf=0.85
+if ZSTD_compressBlock_doubleFast_noDict_generic +64 p=1
+if ZSTD_compressBlock_doubleFast_noDict_generic +73 p=0
+if ZSTD_compressBlock_doubleFast_noDict_generic +78 p=0
+if ZSTD_compressBlock_doubleFast_noDict_generic +111 p=1
+if ZSTD_compressBlock_doubleFast_noDict_generic +118 p=0
+cold ZSTD_compressBlock_doubleFast_noDict_5 ZSTD_compressBlock_doubleFast_noDict_6 ZSTD_compressBlock_doubleFast_noDict_7 conf=0.8
+show ZSTD_count ZSTD_storeSeq ZSTD_hashPtr ZSTD_getLowestPrefixIndex

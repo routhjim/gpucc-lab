@@ -1,0 +1,260 @@
+{
+ "program": "zstd",
+ "period": 239985,
+ "samples": 17677,
+ "samples_gcc3": 6310,
+ "instr_gpucc": 4799710255,
+ "instr_gcc3": 1700111918,
+ "top": [
+  {
+   "fn": "ZSTD_decodeSequence",
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "share": 29.74,
+   "cum": 29.7,
+   "instr": 390,
+   "stack": 59,
+   "calls": 4,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_encodeSequences_body",
+   "file": "lib/compress/zstd_compress_sequences.c",
+   "share": 25.76,
+   "cum": 55.5,
+   "instr": 1152,
+   "stack": 296,
+   "calls": 3,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_compressBlock_doubleFast_noDict_generic",
+   "file": "lib/compress/zstd_double_fast.c",
+   "share": 13.19,
+   "cum": 68.7,
+   "instr": 1018,
+   "stack": 157,
+   "calls": 8,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_decompressSequences_body",
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "share": 9.21,
+   "cum": 77.9,
+   "instr": 877,
+   "stack": 301,
+   "calls": 7,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_storeSeq",
+   "file": "lib/compress/zstd_double_fast.c",
+   "share": 5.22,
+   "cum": 83.1,
+   "instr": 83,
+   "stack": 8,
+   "calls": 2,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_count",
+   "file": "lib/compress/zstd_double_fast.c",
+   "share": 3.11,
+   "cum": 86.2,
+   "instr": 82,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_seqToCodes",
+   "file": "lib/compress/zstd_compress.c",
+   "share": 3.05,
+   "cum": 89.3,
+   "instr": 90,
+   "stack": 22,
+   "calls": 2,
+   "gcc3_share": 4.25
+  },
+  {
+   "fn": "HIST_count_parallel_wksp",
+   "file": "lib/compress/hist.c",
+   "share": 2.49,
+   "cum": 91.8,
+   "instr": 233,
+   "stack": 28,
+   "calls": 3,
+   "gcc3_share": 2.61
+  },
+  {
+   "fn": "ZSTD_wildcopy",
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "share": 2.22,
+   "cum": 94.0,
+   "instr": 54,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_buildFSETable_body",
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "share": 1.82,
+   "cum": 95.8,
+   "instr": 280,
+   "stack": 46,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "FSE_buildCTable_wksp",
+   "file": "lib/compress/fse_compress.c",
+   "share": 0.96,
+   "cum": 96.8,
+   "instr": 379,
+   "stack": 45,
+   "calls": 0,
+   "gcc3_share": 1.22
+  },
+  {
+   "fn": "ZSTD_execSequence",
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "share": 0.87,
+   "cum": 97.6,
+   "instr": 165,
+   "stack": 59,
+   "calls": 7,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_LLcode",
+   "file": "lib/compress/zstd_compress.c",
+   "share": 0.58,
+   "cum": 98.2,
+   "instr": 16,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_MLcode",
+   "file": "lib/compress/zstd_compress.c",
+   "share": 0.51,
+   "cum": 98.7,
+   "instr": 16,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "BIT_reloadDStream",
+   "file": "lib/decompress/zstd_decompress_block.c",
+   "share": 0.41,
+   "cum": 99.1,
+   "instr": 73,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "dg_fill",
+   "file": "harness.o",
+   "share": 0.36,
+   "cum": 99.5,
+   "instr": 489,
+   "stack": 7,
+   "calls": 7,
+   "gcc3_share": 2.38
+  },
+  {
+   "fn": "[outside the program: libc, kernel entry]",
+   "file": "",
+   "share": 0.14,
+   "cum": 99.6,
+   "instr": 0,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": 0.55
+  },
+  {
+   "fn": "ZSTD_buildSequencesStatistics",
+   "file": "lib/compress/zstd_compress.c",
+   "share": 0.06,
+   "cum": 99.7,
+   "instr": 381,
+   "stack": 211,
+   "calls": 10,
+   "gcc3_share": 0.06
+  },
+  {
+   "fn": "FSE_writeNCount_generic",
+   "file": "lib/compress/fse_compress.c",
+   "share": 0.05,
+   "cum": 99.7,
+   "instr": 248,
+   "stack": 21,
+   "calls": 0,
+   "gcc3_share": 0.13
+  },
+  {
+   "fn": "ZSTD_buildCTable",
+   "file": "lib/compress/zstd_compress_sequences.c",
+   "share": 0.05,
+   "cum": 99.8,
+   "instr": 183,
+   "stack": 40,
+   "calls": 7,
+   "gcc3_share": null
+  },
+  {
+   "fn": "FSE_optimalTableLog_internal",
+   "file": "lib/compress/fse_compress.c",
+   "share": 0.04,
+   "cum": 99.8,
+   "instr": 49,
+   "stack": 0,
+   "calls": 0,
+   "gcc3_share": null
+  },
+  {
+   "fn": "FSE_normalizeCount",
+   "file": "lib/compress/fse_compress.c",
+   "share": 0.03,
+   "cum": 99.9,
+   "instr": 217,
+   "stack": 39,
+   "calls": 1,
+   "gcc3_share": 0.08
+  },
+  {
+   "fn": "ZSTD_buildSeqStore",
+   "file": "lib/compress/zstd_compress.c",
+   "share": 0.03,
+   "cum": 99.9,
+   "instr": 388,
+   "stack": 95,
+   "calls": 15,
+   "gcc3_share": 0.03
+  },
+  {
+   "fn": "FSE_readNCount_body",
+   "file": "lib/common/entropy_common.c",
+   "share": 0.03,
+   "cum": 99.9,
+   "instr": 342,
+   "stack": 40,
+   "calls": 4,
+   "gcc3_share": null
+  },
+  {
+   "fn": "ZSTD_entropyCompressSeqStore_internal",
+   "file": "lib/compress/zstd_compress.c",
+   "share": 0.02,
+   "cum": 99.9,
+   "instr": 294,
+   "stack": 101,
+   "calls": 4,
+   "gcc3_share": null
+  }
+ ]
+}

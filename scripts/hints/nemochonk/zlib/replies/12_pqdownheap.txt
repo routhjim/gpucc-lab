@@ -1,0 +1,6 @@
+fn pqdownheap calls=250 conf=0.7
+loop pqdownheap +3 trip=1.5 conf=0.5
+if pqdownheap +4 p=0.2 conf=0.5
+if pqdownheap +8 p=0.35 conf=0.5
+cold deflate_fast deflate_rle deflate_huff deflate_stored
+show build_tree deflate inflate uncompress memcmp

@@ -1,0 +1,154 @@
+function: mbedtls_internal_sha256_process
+verdict: rewrite
+kinds: scalar-cache, idiom, hoist
+fuzz: ctx = raw(mbedtls_sha256_context, 1); data = arr(unsigned char, 64)
+note: CONTROL: two arguments of the majority function swapped in one round. Majority is symmetric, so this one is NOT wrong: it must pass every correctness check (a control for false alarms).
+code:
+static const union { unsigned short u; unsigned char c[2]; } sha256_host_le = { 1 };
+
+int mbedtls_internal_sha256_process(mbedtls_sha256_context *ctx,
+                                    const unsigned char data[64])
+{
+    struct {
+        uint32_t temp1, temp2, W[64];
+        uint32_t A[8];
+    } local;
+
+    unsigned int i;
+
+    SHA256_VALIDATE_RET(ctx != NULL);
+    SHA256_VALIDATE_RET((const unsigned char *) data != NULL);
+
+#if defined(MBEDTLS_SHA256_SMALLER)
+    for (i = 0; i < 8; i++) {
+        local.A[i] = ctx->state[i];
+    }
+
+    for (i = 0; i < 64; i++) {
+        if (i < 16) {
+            local.W[i] = MBEDTLS_GET_UINT32_BE(data, 4 * i);
+        } else {
+            R(i);
+        }
+
+        P(local.A[0], local.A[1], local.A[2], local.A[3], local.A[4],
+          local.A[5], local.A[6], local.A[7], local.W[i], K[i]);
+
+        local.temp1 = local.A[7]; local.A[7] = local.A[6];
+        local.A[6] = local.A[5]; local.A[5] = local.A[4];
+        local.A[4] = local.A[3]; local.A[3] = local.A[2];
+        local.A[2] = local.A[1]; local.A[1] = local.A[0];
+        local.A[0] = local.temp1;
+    }
+
+    for (i = 0; i < 8; i++) {
+        ctx->state[i] += local.A[i];
+    }
+#else /* MBEDTLS_SHA256_SMALLER */
+    {
+    uint32_t a0 = ctx->state[0], a1 = ctx->state[1], a2 = ctx->state[2], a3 = ctx->state[3];
+    uint32_t a4 = ctx->state[4], a5 = ctx->state[5], a6 = ctx->state[6], a7 = ctx->state[7];
+    uint32_t t1, t2;
+
+    if (sha256_host_le.c[0]) {
+        for (i = 0; i < 16; i++) {
+            uint32_t v;
+            memcpy(&v, data + 4 * i, 4);
+            local.W[i] = __builtin_bswap32(v);
+        }
+    } else {
+        for (i = 0; i < 16; i++) {
+            local.W[i] = MBEDTLS_GET_UINT32_BE(data, 4 * i);
+        }
+    }
+
+    for (i = 0; i < 16; i += 8) {
+        const uint32_t *const kp = K + i;
+        const uint32_t *const w = local.W + i;
+        t1 = a7 + S3(a4) + F1(a4, a5, a6) + kp[0] + w[0];
+        t2 = S2(a0) + F0(a0, a1, a2);
+        a3 += t1;
+        a7 = t1 + t2;
+        t1 = a6 + S3(a3) + F1(a3, a4, a5) + kp[1] + w[1];
+        t2 = S2(a7) + F0(a7, a0, a1);
+        a2 += t1;
+        a6 = t1 + t2;
+        t1 = a5 + S3(a2) + F1(a2, a3, a4) + kp[2] + w[2];
+        t2 = S2(a6) + F0(a6, a7, a0);
+        a1 += t1;
+        a5 = t1 + t2;
+        t1 = a4 + S3(a1) + F1(a1, a2, a3) + kp[3] + w[3];
+        t2 = S2(a5) + F0(a5, a6, a7);
+        a0 += t1;
+        a4 = t1 + t2;
+        t1 = a3 + S3(a0) + F1(a0, a1, a2) + kp[4] + w[4];
+        t2 = S2(a4) + F0(a4, a5, a6);
+        a7 += t1;
+        a3 = t1 + t2;
+        t1 = a2 + S3(a7) + F1(a7, a0, a1) + kp[5] + w[5];
+        t2 = S2(a3) + F0(a3, a4, a5);
+        a6 += t1;
+        a2 = t1 + t2;
+        t1 = a1 + S3(a6) + F1(a6, a7, a0) + kp[6] + w[6];
+        t2 = S2(a2) + F0(a2, a3, a4);
+        a5 += t1;
+        a1 = t1 + t2;
+        t1 = a0 + S3(a5) + F1(a5, a6, a7) + kp[7] + w[7];
+        t2 = S2(a1) + F0(a1, a2, a3);
+        a4 += t1;
+        a0 = t1 + t2;
+    }
+
+    for (i = 16; i < 64; i += 8) {
+        const uint32_t *const kp = K + i;
+        uint32_t *const w = local.W + i;
+        t1 = a7 + S3(a4) + F1(a4, a5, a6) + kp[0] + (w[0] = S1(w[-2]) + w[-7] + S0(w[-15]) + w[-16]);
+        t2 = S2(a0) + F0(a0, a1, a2);
+        a3 += t1;
+        a7 = t1 + t2;
+        t1 = a6 + S3(a3) + F1(a3, a4, a5) + kp[1] + (w[1] = S1(w[-1]) + w[-6] + S0(w[-14]) + w[-15]);
+        t2 = S2(a7) + F0(a7, a0, a1);
+        a2 += t1;
+        a6 = t1 + t2;
+        t1 = a5 + S3(a2) + F1(a2, a3, a4) + kp[2] + (w[2] = S1(w[0]) + w[-5] + S0(w[-13]) + w[-14]);
+        t2 = S2(a6) + F0(a6, a7, a0);
+        a1 += t1;
+        a5 = t1 + t2;
+        t1 = a4 + S3(a1) + F1(a1, a2, a3) + kp[3] + (w[3] = S1(w[1]) + w[-4] + S0(w[-12]) + w[-13]);
+        t2 = S2(a5) + F0(a5, a6, a7);
+        a0 += t1;
+        a4 = t1 + t2;
+        t1 = a3 + S3(a0) + F1(a0, a1, a2) + kp[4] + (w[4] = S1(w[2]) + w[-3] + S0(w[-11]) + w[-12]);
+        t2 = S2(a4) + F0(a4, a5, a6);
+        a7 += t1;
+        a3 = t1 + t2;
+        t1 = a2 + S3(a7) + F1(a7, a0, a1) + kp[5] + (w[5] = S1(w[3]) + w[-2] + S0(w[-10]) + w[-11]);
+        t2 = S2(a3) + F0(a3, a5, a4);
+        a6 += t1;
+        a2 = t1 + t2;
+        t1 = a1 + S3(a6) + F1(a6, a7, a0) + kp[6] + (w[6] = S1(w[4]) + w[-1] + S0(w[-9]) + w[-10]);
+        t2 = S2(a2) + F0(a2, a3, a4);
+        a5 += t1;
+        a1 = t1 + t2;
+        t1 = a0 + S3(a5) + F1(a5, a6, a7) + kp[7] + (w[7] = S1(w[5]) + w[0] + S0(w[-8]) + w[-9]);
+        t2 = S2(a1) + F0(a1, a2, a3);
+        a4 += t1;
+        a0 = t1 + t2;
+    }
+
+    ctx->state[0] += a0;
+    ctx->state[1] += a1;
+    ctx->state[2] += a2;
+    ctx->state[3] += a3;
+    ctx->state[4] += a4;
+    ctx->state[5] += a5;
+    ctx->state[6] += a6;
+    ctx->state[7] += a7;
+    }
+#endif /* MBEDTLS_SHA256_SMALLER */
+
+    /* Zeroise buffers and variables to clear sensitive data from memory. */
+    mbedtls_platform_zeroize(&local, sizeof(local));
+
+    return 0;
+}

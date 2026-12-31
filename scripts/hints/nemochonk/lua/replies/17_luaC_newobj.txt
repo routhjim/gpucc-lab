@@ -1,0 +1,3 @@
+fn luaC_newobj calls=500 conf=0.6
+fn luaC_newobjdt calls=500 conf=0.6
+show createstrobj luaF_newLclosure luaF_newproto luaH_new

@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but slower on one: executed instructions bench +6.69%, mixed +1.56%, adversarial +4.17% (limit +0.5%)
+functions: ['slide_hash']
+lines: [23, 27]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: 1000 runs of the unit's driver (random state): identical memory, sanitizers clean
+instr: {'bench': [9969026768, 10635527907], 'mixed': [21412322628, 21746014776], 'adversarial': [1209717203, 1260107911]}
+instr_gcc3: [5065797290, 5149025487]
+gain: -0.0668571922325889

@@ -170,14 +170,21 @@ void gpu_run_frontend(
 // preprocessed text before it is lexed, 2 = also report each nest on stderr. Applies to the
 // gpu_run_frontend calls that follow.
 void gpu_frontend_set_offload(int mode);
+namespace gpucc_gk { struct Entry; }
+void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int mode);   // -fgpu-kernels (gpu_kernel_rewrite.hpp)
 
 // Loop vectoriser (src/gpu_vec_rewrite.hpp, docs/vectorize.md): bit 0 = rewrite simple array loops in
 // the preprocessed text into a guarded AVX2 loop plus the original, bit 1 = report each loop on
 // stderr, bit 2 = floating-point reductions and FMA contraction allowed, bit 3 = constant-size
 // memcpy / memmove calls of 16..64 bytes become 16-byte moves, bits 4..6 = vectors per
-// loop pass (1, 2 or 4; 0 = the rewriter chooses).
+// loop pass (1, 2 or 4; 0 = the rewriter chooses), bit 7 = the target has no FMA, bit 8 = no exchange
+// of loop nests.
 // Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_vectorize(int mode);
+
+// Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become
+// common symbols). Applies to the gpu_run_backend_arch_d calls that follow.
+void gpu_backend_set_obj_opts(int mode);
 
 void gpu_run_frontend_pchs(
     const GpuVfs& vfs,

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """PolyBench/C 4.2.1 with gpucc: correctness against gcc -O1, then kernel time against gcc -O1/-O3.
 
-Usage: scripts/suites/polybench.py [--no-time] [kernel ...]
+Usage: scripts/suites/polybench.py [--no-time] [--allow-retry] [kernel ...]
 Data root: benchmarks/PolyBenchC-4.2.1. Prints two markdown tables; raw data goes to results/suites.
 
 Correctness: -DPOLYBENCH_DUMP_ARRAYS -DSMALL_DATASET, the array dump (stderr) must be byte-identical.
 Speed: -DPOLYBENCH_TIME, LARGE_DATASET when gcc -O3 needs under LARGE_LIMIT seconds, else MEDIUM;
 the program prints its own kernel time. TIME_JOBS programs are timed at once (default 2).
+
+A kernel that only passes on a later attempt is reported with what the earlier attempts were (wrong
+output, compiler crash with its signal, compiler timeout); every gpucc process is logged (common.py),
+and the exit status is 3 when one aborted or timed out unless --allow-retry is given, 1 when a kernel
+failed.
 """
 import hashlib, os, subprocess, sys
 import common as C
@@ -43,25 +48,33 @@ def correctness(src, W):
         return {"name": name, "result": "gcc-fail", "detail": err[-300:]}
     rrc, _, rerr, _ = C.run([ref], 120)
     tries = []
+    first = []
     detail = ""
     for attempt in range(C.RETRIES):
         exe = os.path.join(W, "%s.gpu%d" % (name, attempt))
         st, msg = C.gpucc_build(srcs(src), exe, fl, os.path.join(W, "%s.o%d" % (name, attempt)))
         if st != "ok":
-            tries.append(st); detail = msg[-300:]
+            # which kind of failure: the compiler's own record (signal, exit status, times)
+            tries.append("compile-" + st if st in ("crash", "timeout") else st)
+            detail = msg[-300:]
+            first.append("attempt %d: gpucc %s: %s" % (attempt + 1, C.describe(), " ".join(msg.split())[-200:]))
             if st == "fail":
                 break
+            C.note("retry", what="polybench " + name, attempt=attempt + 1, why="gpucc " + C.describe())
             continue
         rc, _, err, _ = C.run([exe], 120)
         good = rc == rrc and err == rerr
         tries.append("match" if good else ("run-timeout" if rc == 124 else "run-crash" if rc < 0 else "wrong"))
         if good:
             break
+        first.append("attempt %d: program %s (exit %d, reference %d)" % (attempt + 1, tries[-1], rc, rrc))
+        if attempt + 1 < C.RETRIES:
+            C.note("retry", what="polybench " + name, attempt=attempt + 1, why="program " + tries[-1])
     if tries[-1] == "match":
         result = "pass" if len(tries) == 1 else "flaky"
     else:
         result = tries[-1]
-    return {"name": name, "result": result, "tries": tries, "detail": detail}
+    return {"name": name, "result": result, "tries": tries, "detail": detail, "failed_attempts": first}
 
 
 def kernel_time(exe):
@@ -109,11 +122,14 @@ def timing(src, W):
         eg = os.path.join(W, name + ".t.gpu")
         st, msg = C.gpucc_build(srcs(src), eg, fl, os.path.join(W, name + ".t.o"))
         if st != "ok":
-            r["tries"].append(st)
+            r["tries"].append("compile-" + st if st in ("crash", "timeout") else st)
+            C.note("retry", what="polybench timing " + name, attempt=attempt + 1, why="gpucc " + C.describe())
             continue
         t, hg = kernel_time(eg)
         good = t is not None and hg == h3
         r["tries"].append("match" if good else "wrong")
+        if not good and attempt + 1 < C.RETRIES:
+            C.note("retry", what="polybench timing " + name, attempt=attempt + 1, why="wrong output or no time")
         if good:
             r["gpucc"] = t
             break
@@ -138,6 +154,16 @@ def main():
     md.append("")
     md.append("Summary: %d kernels, %d pass first time, %d pass after a retry (failed sometimes), %d failed every time."
               % (len(corr), n("pass"), n("flaky"), len(corr) - n("pass") - n("flaky")))
+    kinds = {}
+    for r in corr:
+        for t in r.get("tries", [])[:-1] if r["result"] == "flaky" else []:
+            kinds[t] = kinds.get(t, 0) + 1
+    if kinds:
+        md.append("Failed attempts of the kernels that passed after a retry: " + ", ".join("%d %s" % (v, k) for k, v in sorted(kinds.items()))
+                  + " (wrong = the program ran and printed something else; compile-crash / compile-timeout = gpucc itself).")
+    for r in corr:
+        for line in r.get("failed_attempts", []):
+            md.append("- %s, %s" % (r["name"], line))
     out = {"correctness": corr}
     if "--no-time" not in sys.argv:
         tm = C.pmap(lambda k: timing(k, W), ks, TIME_JOBS)
@@ -157,6 +183,7 @@ def main():
     print(text)
     C.save("polybench.json", out)
     C.save("polybench.md", text)
+    sys.exit(C.finish(0 if all(r["result"] in ("pass", "flaky") for r in corr) else 1))
 
 
 if __name__ == "__main__":

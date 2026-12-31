@@ -1,0 +1,3 @@
+function: sqlite3BtreeTableMoveto
+verdict: none
+note: the binary search reloads pPage->aDataOfst, maskPage, aCellIdx and intKeyLeaf in every step; the only store in the inner loop is sqlite3GetVarint writing the local nCellKey, so they could be read once per page. That saves four loads out of roughly forty instructions plus a varint call per step, in a function that holds 2.3% of the program: about a tenth of what the threshold needs. Nothing else is repeated; the page walk itself (moveToRoot, moveToChild) is in callees.

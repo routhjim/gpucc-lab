@@ -1,0 +1,5 @@
+fn getfreepos calls=100 conf=0.5
+loop getfreepos +2 trip=2 conf=0.5
+if getfreepos +1 p=0.95 conf=0.5
+if getfreepos +4 p=0.5 conf=0.5
+show fib luaV_execute luaH_newkey

@@ -1,0 +1,21 @@
+fn deflate_slow calls=1
+fn fill_window calls=128 conf=0.7
+fn longest_match calls=16000 conf=0.8
+fn _tr_flush_block calls=1 conf=0.6
+fn flush_pending calls=1 conf=0.5
+loop deflate_slow +3 trip=32500 conf=0.8
+loop deflate_slow +34 trip=256 conf=0.8
+if deflate_slow +4 p=0.004 conf=0.7
+if deflate_slow +6 p=0
+if deflate_slow +9 p=0.008 conf=0.7
+if deflate_slow +12 p=0.999
+if deflate_slow +17 p=0.5
+if deflate_slow +20 p=0
+if deflate_slow +27 p=0.5
+if deflate_slow +35 p=0.999
+if deflate_slow +43 p=0.004 conf=0.7
+if deflate_slow +46 p=0
+if deflate_slow +51 p=0
+if deflate_slow +65 p=1
+cold deflate_fast deflate_stored deflate_rle deflate_huff
+show longest_match fill_window _tr_flush_block

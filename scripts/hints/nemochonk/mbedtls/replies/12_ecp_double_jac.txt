@@ -1,0 +1,3 @@
+fn mbedtls_sha256_ret calls=1
+cold ecp_double_jac
+show mbedtls_sha256_ret

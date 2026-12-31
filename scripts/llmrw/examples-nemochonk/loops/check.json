@@ -1,0 +1,64 @@
+[
+ {
+  "unit": "loops",
+  "fn": "k_histogram",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "hist[data[i]]++ uses an indirect subscript, which the recogniser never accepts."
+ },
+ {
+  "unit": "loops",
+  "fn": "k_nbody_step",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "both rejected innermost loops access arrays of structs through b[i].x and similar members, which the loop recogniser cannot accept in any equivalent form without changing the caller's data layout"
+ },
+ {
+  "unit": "loops",
+  "fn": "k_xorshift_mix",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "loop-split"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    1,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "k_xorshift_mix",
+     "key": "+2",
+     "header": "(int i = 0; i < n; i++)",
+     "status": "vec",
+     "why": "loop over i: 8 elements per vector, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "k_xorshift_mix",
+     "key": "+7",
+     "header": "(int i = 0; i < n; i++)",
+     "status": "rejected",
+     "why": "statement"
+    }
+   ]
+  }
+ }
+]

@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/lavaMD",
+  "fn": "kernel_cpu",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the innermost loop operates on arrays of structs and calls exp for each element; struct member access and per-element calls are never accepted, and no guarded rewrite removes both"
+ }
+]

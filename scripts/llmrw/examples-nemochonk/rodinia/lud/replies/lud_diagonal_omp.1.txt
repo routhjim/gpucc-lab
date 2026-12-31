@@ -1,0 +1,28 @@
+function: lud_diagonal_omp
+verdict: rewrite
+kinds: interchange
+guard: size >= BS
+fact: with size >= BS, row-i stores in the interchanged nest cannot alias reads from rows k < i or columns k < i | needed: yes | covered: guard
+note: the first j/k nest is interchanged so j is innermost; each element still receives k = 0..i-1 in the same order
+code:
+void lud_diagonal_omp (float* a, int size, int offset)
+{
+    int i, j, k;
+    for (i = 0; i < BS; i++) {
+
+        for (k = 0; k < i; k++) {
+            for (j = i; j < BS; j++) {
+                AA(i,j) = AA(i,j) - AA(i,k) * AA(k,j);
+            }
+        }
+   
+        float temp = 1.f/AA(i,i);
+        for (j = i+1; j < BS; j++) {
+            for (k = 0; k < i ; k++) {
+                AA(j,i) = AA(j,i) - AA(j,k) * AA(k,i);
+            }
+            AA(j,i) = AA(j,i)*temp;
+        }
+    }
+
+}

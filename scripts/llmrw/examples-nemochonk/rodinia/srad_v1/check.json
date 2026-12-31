@@ -1,0 +1,60 @@
+[
+ {
+  "unit": "rodinia/srad_v1",
+  "fn": "main",
+  "attempt": 1,
+  "result": "rejected",
+  "check": "compile",
+  "kinds": [
+   "body-temporary"
+  ],
+  "msg": "gcc does not accept the rewritten function:                                                                                                              ^\n      |                                                                                                                                          ",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run"
+  }
+ },
+ {
+  "unit": "rodinia/srad_v1",
+  "fn": "main",
+  "attempt": 2,
+  "result": "rejected",
+  "check": "compile",
+  "kinds": [
+   "body-temporary"
+  ],
+  "msg": "gcc does not accept the rewritten function: <tmp>/rodinia_srad_v1/patched_main_main.c:345:1: error: expected identifier or \u2018(\u2019 before \u2018}\u2019 token\n  345 | }\n      | ^\n",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run"
+  }
+ },
+ {
+  "unit": "rodinia/srad_v1",
+  "fn": "main",
+  "attempt": 3,
+  "result": "rejected",
+  "check": "recogniser",
+  "kinds": [
+   "body-temporary"
+  ],
+  "msg": "the recognisers accept no more loops than before (0 of 7). Still rejected: main loop `(i=0; i<Nr; i++)`: counter used as a value; main loop `(j=0; j<Nc; j++)`: counter used as a value; main loop `(i=0; i<Ne; i++)`: call; main loop `(j=c1; j<=c2; j++)`: subscript is not counter + invariant; main loop",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [],
+   "fuzz": "not run",
+   "before": [
+    7,
+    0,
+    0
+   ],
+   "after": [
+    7,
+    0,
+    0
+   ]
+  }
+ }
+]

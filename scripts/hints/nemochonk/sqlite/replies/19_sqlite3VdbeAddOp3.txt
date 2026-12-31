@@ -1,0 +1,6 @@
+fn sqlite3VdbeAddOp3 calls=3000000
+fn growOp3 calls=300000
+if sqlite3VdbeAddOp3 +6 p=0.1
+cold addOp4IntSlow analyzeOneTable autoIncrementEnd codeAllEqualityTerms codeDeferredSeek codeDistinct codeExprOrVector codeINTerm codeOffset codeReturningTrigger
+cold-rest
+show sqlite3VdbeAddOp3 growOp3

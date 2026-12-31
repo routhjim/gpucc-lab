@@ -1,0 +1,42 @@
+function: longest_match
+verdict: rewrite
+kinds: idiom, hoist
+note: the byte comparison advances two pointers before every compare (lea, load, lea, load, compare, branch per byte); with constant offsets from two pointers that move once per eight bytes it is load, load, compare, branch. Same bytes read in the same order, same value of scan at the exit; match is not used after the loop.
+note: s->window is loaded once per chain step; the only store in the loop is s->match_start, another field of the same struct, so the pointer is read once before the loop.
+patch:
+@@ longest_match
+<<<<
+    Posf *prev = s->prev;
+    uInt wmask = s->w_mask;
+====
+    Posf *prev = s->prev;
+    uInt wmask = s->w_mask;
+    Bytef *window = s->window;
+>>>>
+<<<<
+        match = s->window + cur_match;
+====
+        match = window + cur_match;
+>>>>
+<<<<
+        do {
+        } while (*++scan == *++match && *++scan == *++match &&
+                 *++scan == *++match && *++scan == *++match &&
+                 *++scan == *++match && *++scan == *++match &&
+                 *++scan == *++match && *++scan == *++match &&
+                 scan < strend);
+====
+        for (;;) {
+            if (scan[1] != match[1]) { scan += 1; break; }
+            if (scan[2] != match[2]) { scan += 2; break; }
+            if (scan[3] != match[3]) { scan += 3; break; }
+            if (scan[4] != match[4]) { scan += 4; break; }
+            if (scan[5] != match[5]) { scan += 5; break; }
+            if (scan[6] != match[6]) { scan += 6; break; }
+            if (scan[7] != match[7]) { scan += 7; break; }
+            if (scan[8] != match[8]) { scan += 8; break; }
+            scan += 8;
+            match += 8;
+            if (scan >= strend) break;
+        }
+>>>>

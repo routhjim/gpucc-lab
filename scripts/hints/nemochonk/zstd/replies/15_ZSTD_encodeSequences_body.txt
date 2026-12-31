@@ -1,0 +1,21 @@
+fn ZSTD_encodeSequences_body calls=32
+fn BIT_initCStream calls=32
+fn BIT_closeCStream calls=32
+fn ERR_isError calls=32
+fn FSE_initCState2 calls=96
+fn FSE_encodeSymbol calls=96 conf=0.7
+fn FSE_flushCState calls=96
+fn BIT_addBits calls=192 conf=0.7
+fn BIT_flushBits calls=64 conf=0.7
+fn MEM_32bits calls=192
+loop ZSTD_encodeSequences_body +30 trip=1 conf=0.7
+if ZSTD_encodeSequences_body +5 p=0
+if ZSTD_encodeSequences_body +13 p=0
+if ZSTD_encodeSequences_body +15 p=0
+if ZSTD_encodeSequences_body +41 p=0
+if ZSTD_encodeSequences_body +43 p=0
+if ZSTD_encodeSequences_body +46 p=0
+if ZSTD_encodeSequences_body +48 p=0
+if ZSTD_encodeSequences_body +70 p=0
+cold _force_has_format_string
+show ZSTD_compressSequences ZSTD_compressBlock ZSTD_compressContinue ZSTD_decompress

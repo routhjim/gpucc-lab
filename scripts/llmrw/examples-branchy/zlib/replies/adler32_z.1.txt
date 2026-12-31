@@ -1,0 +1,63 @@
+function: adler32_z
+verdict: rewrite
+kinds: idiom
+fuzz: adler = rnd(0, 4294967295); buf = arr(unsigned char, len + 1); len = rnd(0, 20000)
+note: sixteen unrolled byte steps cost four instructions per byte. Eight bytes loaded as one word give the same two sums with two masks and three multiplications: adler grows by the sum of the bytes, sum2 by 8*adler + 8*b0 + 7*b1 + ... + 1*b7. The byte sums are formed in 16-bit lanes whose totals stay below 65536 (at most 255*20), so nothing carries between lanes and the result is exact, not approximate.
+note: the lane weights assume that the first byte in memory is the low byte of the word; a file-scope constant tests that at run time and the original steps are used otherwise.
+patch:
+@@ new
+<<<<
+====
+static const union { unsigned short u; unsigned char c[2]; } adler32_le = { 1 };
+>>>>
+@@ adler32_z
+<<<<
+        do {
+            DO16(buf);          /* 16 sums unrolled */
+            buf += 16;
+        } while (--n);
+====
+        if (adler32_le.c[0]) {
+            n = NMAX / 8;
+            do {
+                unsigned long long w, e, o;
+                memcpy(&w, buf, 8);
+                e = w & 0x00FF00FF00FF00FFULL;
+                o = (w >> 8) & 0x00FF00FF00FF00FFULL;
+                sum2 += 8 * adler + (unsigned long)((e * 0x0008000600040002ULL) >> 48)
+                                  + (unsigned long)((o * 0x0007000500030001ULL) >> 48);
+                adler += (unsigned long)(((e + o) * 0x0001000100010001ULL) >> 48);
+                buf += 8;
+            } while (--n);
+        } else
+        do {
+            DO16(buf);          /* 16 sums unrolled */
+            buf += 16;
+        } while (--n);
+>>>>
+<<<<
+        while (len >= 16) {
+            len -= 16;
+            DO16(buf);
+            buf += 16;
+        }
+====
+        if (adler32_le.c[0]) {
+            while (len >= 8) {
+                unsigned long long w, e, o;
+                len -= 8;
+                memcpy(&w, buf, 8);
+                e = w & 0x00FF00FF00FF00FFULL;
+                o = (w >> 8) & 0x00FF00FF00FF00FFULL;
+                sum2 += 8 * adler + (unsigned long)((e * 0x0008000600040002ULL) >> 48)
+                                  + (unsigned long)((o * 0x0007000500030001ULL) >> 48);
+                adler += (unsigned long)(((e + o) * 0x0001000100010001ULL) >> 48);
+                buf += 8;
+            }
+        }
+        while (len >= 16) {
+            len -= 16;
+            DO16(buf);
+            buf += 16;
+        }
+>>>>

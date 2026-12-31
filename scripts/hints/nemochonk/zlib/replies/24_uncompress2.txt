@@ -1,0 +1,12 @@
+fn uncompress2 calls=20
+fn inflateInit_ calls=20
+fn inflate calls=40 conf=0.8
+fn inflateEnd calls=20
+loop uncompress2 +24 trip=2 conf=0.8
+if uncompress2 +7 p=1
+if uncompress2 +21 p=0
+if uncompress2 +25 p=1
+if uncompress2 +29 p=0.5 conf=0.8
+if uncompress2 +36 p=0
+if uncompress2 +38 p=0
+show inflate inflateInit_ inflateEnd

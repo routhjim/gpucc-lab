@@ -320,8 +320,8 @@ static __global__ void k_elf_layout_tus(
     __syncthreads();
 
     // 1. Assign 16-byte aligned code offsets & exact reloc offsets for all functions!
-    // (GPUCC_FUNC_ALIGN / GPUCC_FUNC_PAD, see gpucc_place_knobs: other alignment, start `fpad` bytes after it)
-    const uint32_t fam = place_func_mask(env.place), fpad = env.place & 255u;
+    // (target fields func_align / func_pad, see TargetCfg: other alignment, start `fpad` bytes after it)
+    const uint32_t fam = place_func_mask(env.tgt), fpad = env.tgt.func_pad;
     uint32_t fc = td.func_count;
     uint32_t fs_base = td.func_start;
     for (uint32_t base = 0u; base < fc; base += 256u) {
@@ -769,7 +769,7 @@ static __global__ void k_elf_emit_tus(
 
         // Emit Section Headers
         Elf64_Shdr_Dev* sh = (Elf64_Shdr_Dev*)(out + s_shdr_off);
-        sh[1] = {1,  1, 6, 0, s_text_off,   text_sz,         0, 0, place_func_mask(env.place) + 1u, 0};
+        sh[1] = {1,  1, 6, 0, s_text_off,   text_sz,         0, 0, place_func_mask(env.tgt) + 1u, 0};
         sh[2] = {7,  1, 2, 0, s_rodata_off, env.rodata_size, 0, 0, 16, 0};
         sh[3] = {15, 1, 3, 0, s_data_off,   env.data_size,   0, 0, 16, 0};
         sh[4] = {21, 8, 3, 0, s_data_off + env.data_size, env.bss_size, 0, 0, 16, 0};

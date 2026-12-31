@@ -1,4 +1,5 @@
 #include "compiler_api.hpp"
+#include "target_desc.hpp"
 #include "prof.hpp"
 #include "gpu_x86_enc.cuh"
 #include "gpu_types.cuh"
@@ -1152,6 +1153,42 @@ __device__ __forceinline__ bool fast_may_be_const_range(
     return fast_atom_may_be_const(f_kind, f_off, f_len, f_val, f_src, wave_src, env, s, e, false);
 }
 
+// k_classify_trivial, passes 1 and 2: a body of the form `{ return [!] callee(args); }` whose arguments
+// mention one of the function's parameters (np == 0: any identifier). Returns the callee's symbol or -1.
+static __device__ __noinline__ int32_t cls_wrapper_callee(const TuEnv& env, const TokenStreamSoA& t, uint32_t bs, uint32_t be,
+                                                          uint32_t ms, uint32_t np) {
+    const uint8_t* wk = t.d_kind;
+    if (be < bs + 7u || be - bs > 96u || __ldg(wk + bs) != TK_LBRACE || __ldg(wk + bs + 1u) != TK_RETURN) return -1;
+    uint32_t q = bs + 2u;
+    if (__ldg(wk + q) == TK_BANG) q++;
+    if (__ldg(wk + q) != TK_IDENT || __ldg(wk + q + 1u) != TK_LPAREN) return -1;
+    const uint32_t callee_tok = q;
+    bool fwd = false;
+    int pd = 1;
+    q += 2u;
+    while (q < be && pd > 0) {
+        uint8_t k = __ldg(wk + q);
+        if (k == TK_LPAREN) pd++;
+        else if (k == TK_RPAREN) pd--;
+        else if (k == TK_LBRACE || k == TK_SEMI || k == TK_INC || k == TK_DEC || (k >= TK_ASSIGN && k <= TK_OR_ASSIGN)) return -1;
+        else if (k == TK_IDENT && __ldg(wk + q + 1u) != TK_LPAREN) {
+            if (np == 0u) fwd = true;
+            const uint64_t h = __ldg(t.d_val + q);
+            for (uint32_t pi = 0; pi < np && pi < 8u; pi++)
+                if (ms + pi < env.max_params && env.params[ms + pi].name_hash == h) fwd = true;
+        }
+        q++;
+    }
+    if (pd != 0 || !fwd || __ldg(wk + q) != TK_SEMI || q + 1u != be) return -1;
+    int32_t csid = tu_find_sym(env, t.d_src, env.sym_hash, __ldg(t.d_val + callee_tok), t.d_src + __ldg(t.d_off + callee_tok), __ldg(t.d_len + callee_tok));
+    return (csid >= 0 && env.syms[csid].kind == SYM_FUNC) ? csid : -1;
+}
+static __device__ __noinline__ bool cls_body_has_asm(const TokenStreamSoA& t, uint32_t bs, uint32_t be) {
+    if (be < bs || be - bs > 4096u) return false;
+    for (uint32_t c = bs; c <= be; c++) if (__ldg(t.d_kind + c) == TK_ASM) return true;
+    return false;
+}
+
 // Stage A1 (ZERO STACK): detects `is_inline_asm == 1` (TK_ASM) and trivial `is_inline_asm == 2`
 // ONLY on functions that are ACTUALLY directly called somewhere in their TU (`d_job_alive[jid] & 4u`)!
 __global__ void k_classify_trivial(
@@ -1161,18 +1198,57 @@ __global__ void k_classify_trivial(
     const uint32_t* __restrict__ d_bfs_queue,
     uint32_t* __restrict__ d_job_alive,
     uint32_t bfs_alive,
-    TuEnv* __restrict__ d_envs)
+    TuEnv* __restrict__ d_envs,
+    uint32_t pass = 0u)   // 1: second run, kernel model only: wrappers of the asm helpers found by the first
 {
     uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= bfs_alive) return;
     uint32_t jid = d_bfs_queue[idx];
     if ((d_job_alive[jid] & 4u) == 0u) return; // NEVER directly called -> inlining/const-folding can NEVER fire!
     FuncJob& fj = d_flat_raw[jid];
-    if (!(fj.func_flags & 128u)) { d_job_alive[jid] |= (uint32_t)INLF_NOT_STATIC << 8; return; }
+    if (!(fj.func_flags & 128u)) { if (pass == 0u) d_job_alive[jid] |= (uint32_t)INLF_NOT_STATIC << 8; return; }
 
     TuEnv& env = d_envs[fj.tu_id];
     uint32_t sid = fj.sym_id;
     if (sid >= env.max_syms || env.syms[sid].is_inline_asm != 0) return;
+
+    if (pass != 0u) {
+        // A `static inline` function that only hands one of its parameters on to an asm helper which must be
+        // inlined (class 1), e.g. Linux `static_key_false(key) { return arch_static_branch(key, false); }`:
+        // the helper's asm needs the value as a link-time constant (`"i"(key)`), which it can only be at
+        // the wrapper's call sites. So the wrapper is inlined too and gets no out-of-line copy (in one its
+        // asm operand would be empty: a `__jump_table` entry without a key).
+        // Shape: `{ return [!] callee(args); }` with a parameter mentioned in the arguments.
+        // Pass 1 takes wrappers of functions whose own body has `asm`; pass 2 also wrappers of pass-1
+        // wrappers (`__perf_sw_enabled(e)` -> `static_key_false(&keys[e])` -> asm). Both tests read only
+        // tokens and the marks of the first run, so the result does not depend on thread timing.
+        if (!(env.compile_flags & CF_KERNEL_MODEL) || !(fj.func_flags & 1u) || fj.tok_len > 96u) return;
+        bool w_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
+        uint32_t tid = fj.type_id;
+        if (tid >= env.max_types) return;
+        int32_t csid = cls_wrapper_callee(env, w_pch ? pch_ts : ts, fj.body_start, fj.body_end,
+                                          env.types[tid].members_start, env.types[tid].members_count);
+        if (csid < 0 || env.syms[csid].is_inline_asm != 1) return;
+        const uint32_t cbs = env.syms[csid].body_start, cbe = env.syms[csid].body_end;
+        const TokenStreamSoA& cts = (cbs & 0x80000000u) ? pch_ts : ts;
+        if (!cts.d_kind) return;
+        bool ok = cls_body_has_asm(cts, cbs & 0x7FFFFFFFu, cbe);
+        if (!ok && pass >= 2u) {
+            // the callee is itself such a wrapper (its parameters are not at hand here: any identifier counts)
+            int32_t dsid = cls_wrapper_callee(env, cts, cbs & 0x7FFFFFFFu, cbe, 0u, 0u);
+            if (dsid >= 0 && env.syms[dsid].is_inline_asm == 1) {
+                const uint32_t dbs = env.syms[dsid].body_start;
+                const TokenStreamSoA& dts = (dbs & 0x80000000u) ? pch_ts : ts;
+                ok = dts.d_kind && cls_body_has_asm(dts, dbs & 0x7FFFFFFFu, env.syms[dsid].body_end);
+            }
+        }
+        if (!ok) return;
+        env.syms[sid].is_inline_asm = 1;
+        env.syms[sid].body_start = fj.body_start | (w_pch ? 0x80000000u : 0u);
+        env.syms[sid].body_end   = fj.body_end;
+        fj.func_flags |= 2u;
+        return;
+    }
 
     bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
     const uint8_t*  f_kind = in_pch ? pch_ts.d_kind : ts.d_kind;
@@ -1284,7 +1360,7 @@ __global__ void k_classify_trivial(
     // 1b. `is_inline_asm == 5`: plain static helper (with or without `inline`), inlined at its call sites
     // when the call site's budget allows (try_gen_call_inline). The out-of-line copy is still emitted and
     // is dropped later if nothing references it. A trivial-constant body (class 2 below) overrides this.
-    if ((env.compile_flags & CF_INLINE_SMALL) && !(env.compile_flags & CF_KERNEL_MODEL)) {
+    if (cf_hosted_opt(env.compile_flags)) {
         uint32_t facts = is_si ? 0u : (uint32_t)INLF_NO_INLINE;
         if (tlen < 4u || __ldg(f_kind + body_s) != TK_LBRACE) facts |= INLF_SHAPE;
         // -fprofile-use, inlining by heat (docs/profile.md): a function the profile ranks hot or warm may
@@ -1299,6 +1375,31 @@ __global__ void k_classify_trivial(
             // loop gets better registers in a function of its own than as part of its caller
             if (pe && env.prof.inl_heavy && pe->bias >= env.prof.inl_heavy) pgo_max = 0u;
         }
+        // cgfix: attributes written on the definition, between the end of the previous declaration and
+        // the body: noinline and cold keep the function out of line, always_inline lifts the size limit
+        // and the loop rule (the hard reasons below still apply). Only names inside the double
+        // parentheses of __attribute__((...)) count; an attribute on an earlier prototype is not seen.
+        bool cg_always = false;
+        {
+            constexpr uint64_t H_NI = decl_fnv1a_cstr("noinline"), H_NI2 = decl_fnv1a_cstr("__noinline__");
+            constexpr uint64_t H_CO = decl_fnv1a_cstr("cold"), H_CO2 = decl_fnv1a_cstr("__cold__");
+            constexpr uint64_t H_AI = decl_fnv1a_cstr("always_inline"), H_AI2 = decl_fnv1a_cstr("__always_inline__");
+            int cg_d = 0;
+            uint32_t cg_q = body_s;
+            for (uint32_t cg_n = 0; cg_q > 0u && cg_n < 96u; cg_n++) {
+                cg_q--;
+                const uint8_t ck = __ldg(f_kind + cg_q);
+                if (ck == TK_RPAREN) cg_d++;
+                else if (ck == TK_LPAREN) cg_d--;
+                else if (cg_d <= 0 && (ck == TK_SEMI || ck == TK_RBRACE || ck == TK_LBRACE)) break;
+                else if (ck == TK_IDENT && cg_d >= 2) {
+                    const uint64_t ch = __ldg(f_val + cg_q);
+                    if (ch == H_NI || ch == H_NI2 || ch == H_CO || ch == H_CO2) facts |= INLF_ATTR_NO;
+                    else if (ch == H_AI || ch == H_AI2) cg_always = true;
+                }
+            }
+        }
+        if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
         if (tlen > pgo_max) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
@@ -1306,6 +1407,7 @@ __global__ void k_classify_trivial(
             constexpr uint64_t H_FUNC = decl_fnv1a_cstr("__func__");
             constexpr uint64_t H_FN   = decl_fnv1a_cstr("__FUNCTION__");
             constexpr uint64_t H_PFN  = decl_fnv1a_cstr("__PRETTY_FUNCTION__");
+            constexpr uint64_t H_ALLOCA = decl_fnv1a_cstr("alloca");
             const uint64_t self_hash = env.syms[sid].name_hash;
             for (uint32_t ap = body_s; ap <= body_e; ap++) {
                 uint8_t ak = __ldg(f_kind + ap);
@@ -1330,6 +1432,13 @@ __global__ void k_classify_trivial(
                     if (!once) facts |= INLF_LOOP;
                 }
                 else if (ak == TK_GOTO) facts |= INLF_GOTO;
+                else if (ak == TK_LAND && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_IDENT) {
+                    // `&&label` (unary: the token before it cannot end an operand): label numbers belong to the
+                    // function that is compiled on its own (see gen_computed_goto), so it is not inlined.
+                    const uint8_t pk = __ldg(f_kind + ap - 1u);
+                    if (pk != TK_IDENT && pk != TK_INT && pk != TK_CHAR && pk != TK_STR && pk != TK_FLOAT &&
+                        pk != TK_RBRACK && pk != TK_RPAREN) facts |= INLF_GOTO;
+                }
                 else if (ak == TK_SWITCH) facts |= INLF_SWITCH;
                 else if (ak == TK_BUILTIN_VA_START || ak == TK_BUILTIN_VA_ARG || ak == TK_BUILTIN_VA_END ||
                          ak == TK_BUILTIN_VA_COPY) facts |= INLF_VA;
@@ -1338,10 +1447,14 @@ __global__ void k_classify_trivial(
                     uint64_t ah = __ldg(f_val + ap);
                     if (ah == self_hash) facts |= INLF_RECURSIVE;
                     else if (ah == H_FUNC || ah == H_FN || ah == H_PFN) facts |= INLF_FUNC_NAME;
+                    // alloca() by its plain name is expanded like the builtin (gen_call): the memory lives until
+                    // the function returns, so a body that calls it must keep its own frame. Inlined into a
+                    // loop it would take new stack on every pass.
+                    else if (ah == H_ALLOCA && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
                 }
             }
         }
-        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
@@ -3613,9 +3726,9 @@ __global__ void k_par_stitch(
                     // Area: the load, sub / cmp / ja, the dispatch, the entries, a closing jump, and the
                     // N scratch slots the sorted case list needs while the table is written.
                     const uint32_t sw_cf = d_envs[d_jobs[jid].tu_id].compile_flags;
-                    if (sw_all_i32 && sw_total_cases >= 5u && (sw_cf & CF_INLINE_SMALL) && !(sw_cf & CF_KERNEL_MODEL)) {
+                    if (sw_all_i32 && (sw_cf & CF_INLINE_SMALL) && cf_jump_tables(sw_cf)) {
                         const uint64_t range = (uint64_t)(sw_max - sw_min) + 1ull;
-                        if (sw_jtab_dense(sw_total_cases, range)) {
+                        if (sw_jtab_dense(d_envs[d_jobs[jid].tu_id].tgt, sw_total_cases, range)) {
                             s_sw_bsearch = sw_total_cases;
                             s_sw_tab_range = (uint32_t)range; s_sw_tab_min = sw_min;
                             total_disp = 1u + 5u + (uint32_t)range + sw_total_cases;
@@ -4341,7 +4454,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         my_sc->dscr.param_sp = 0;
         my_sc->if_jmp_sp     = 0;
         my_sc->dscr.func_tag_salt   = fj.sym_id + 1u;
-        my_sc->dscr.func_local_tags = 0;
+        my_sc->dscr.func_local_tags = 0; my_sc->dscr.fn_num_locals = nullptr;
 
         bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
         fc = {};
@@ -4410,7 +4523,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         my_sc->dscr.param_sp = 0;
         my_sc->if_jmp_sp     = 0;
         my_sc->dscr.func_tag_salt   = fj.sym_id + 1u;   // same salt as the skeleton: its tags are visible here
-        my_sc->dscr.func_local_tags = pd.snap_local_tags;
+        my_sc->dscr.func_local_tags = pd.snap_local_tags; my_sc->dscr.fn_num_locals = nullptr;
 
         bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
         fc = {};
@@ -5401,7 +5514,7 @@ void gpu_build_multi_pch(
         e.synth_names     = (char*)out_pch.d_slab_synth        + (size_t)k * P_SYNTH;   e.synth_cap       = P_SYNTH;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
-        e.place           = gpucc_place_knobs();
+        e.tgt             = gpucc_target_cfg_ref();
         e.custom_secs     = (CustomSecRec*)out_pch.d_slab_csecs  + (size_t)k * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = (CustomDataItem*)out_pch.d_slab_cdata + (size_t)k * MAX_CDATA_ITEMS_TU; e.max_cdata_items = MAX_CDATA_ITEMS_TU;
         e.asm_text        = (char*)out_pch.d_slab_asmtxt       + (size_t)k * P_ASMTXT;  e.asm_text_cap    = P_ASMTXT;
@@ -5564,10 +5677,14 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
         { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_TENTATIVE_ARRAY, "unsupported: this redeclaration of an array" },
+        { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
     for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
 }
+
+static int g_obj_opts = 0;
+void gpu_backend_set_obj_opts(int mode) { g_obj_opts = mode; }
 
 static bool arch_d_backend_pass(
     const TokenStreamSoA& ts,
@@ -5686,7 +5803,7 @@ static bool arch_d_backend_pass(
         e.synth_names     = d_all_synth   + (size_t)t * MAX_SYNTH_TU;   e.synth_cap       = MAX_SYNTH_TU;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
-        e.place           = gpucc_place_knobs();
+        e.tgt             = gpucc_target_cfg_ref();
         e.custom_secs     = d_all_csecs   + (size_t)t * MAX_CUSTOM_SECS_TU; e.max_custom_secs = MAX_CUSTOM_SECS_TU;
         e.cdata_items     = d_all_cdata   + tu_cd_off[t]; e.max_cdata_items = tu_cd_cap[t];
         e.asm_text        = d_all_asm_txt + tu_as_off[t];     e.asm_text_cap    = tu_as_cap[t];
@@ -6161,6 +6278,10 @@ static bool arch_d_backend_pass(
 
             uint32_t bg = (bfs_alive + 127u) / 128u;
             k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs);
+            if (compile_flags & CF_KERNEL_MODEL) {   // wrappers of the asm helpers just found, two levels
+                k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs, 1u);
+                k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs, 2u);
+            }
             k_classify_filter<<<bg, 128>>>(
                 ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs,
                 d_const_cands, d_cand_slots, d_bumps + 7,
@@ -6525,7 +6646,7 @@ static bool arch_d_backend_pass(
         if (tr) CUDA_CHECK(cudaEventRecord(pe_plan));
         CUDA_CHECK(cudaMemcpy(h_par_ctrl, d_par_ctrl, sizeof(uint32_t) * 8, cudaMemcpyDeviceToHost));
         // Small-helper inlining lives in the inline-capable parser variant (same one inline asm selects).
-        if ((compile_flags & CF_INLINE_SMALL) && !(compile_flags & CF_KERNEL_MODEL)) h_par_ctrl[5] = 1u;
+        if (cf_hosted_opt(compile_flags)) h_par_ctrl[5] = 1u;
         uint32_t n_par_funcs  = (h_par_ctrl[0] < PAR_MAX_FUNCS) ? h_par_ctrl[0] : PAR_MAX_FUNCS;
         uint32_t n_par_chunks = (h_par_ctrl[1] < max_par_chunks) ? h_par_ctrl[1] : max_par_chunks;
         uint32_t n_solo_total = (h_par_ctrl[7] < SOLO_MAX_ITEMS) ? h_par_ctrl[7] : SOLO_MAX_ITEMS;
@@ -6782,6 +6903,14 @@ static bool arch_d_backend_pass(
     uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
     static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0xFFFFFFFFu; }();
+    // GPUCC_OPT2B = second pass mask (bits O2B_*); GPUCC_OPT2_ROUNDS = N stops the opt2 driver after N
+    // rounds (1..15, debugging: to look at the code in between). Both travel in one kernel argument.
+    static const uint32_t s_opt2b = []() {
+        const char* e = getenv("GPUCC_OPT2B"); const char* r = getenv("GPUCC_OPT2_ROUNDS");
+        const uint32_t m = e ? (uint32_t)strtoul(e, nullptr, 0) : O2B_DEFAULT;
+        const uint32_t lim = r ? (uint32_t)strtoul(r, nullptr, 0) : 0u;
+        return (m & O2B_DEFAULT) | ((lim > 15u ? 15u : lim) << 28);
+    }();
     // GPUCC_OLD_PROM: how many callee-saved registers the use-count promotion (Step 2C of
     // opt_regalloc_warp) may take, 0..5. It pins a register to one local for the whole function; the
     // frame-slot stage of opt2 shares registers between live ranges and does better without it
@@ -6816,8 +6945,10 @@ static bool arch_d_backend_pass(
             const uint32_t n_max = h_ctl[O2C_MAX_LEN];
             d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + 16);
             // (work areas: one per warp of the main kernel, then one per block of k_opt2_big)
-            if (s_opt2 & 4096u) d_o2_work = P.opt2_work.ensure<uint32_t>(O2S_WORK * ((size_t)warp_blocks * 4u + O2_BIG_CAP));
-            if (s_opt2 & (4096u | 65536u | (1u << 20))) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
+            // (the frame-slot and address-slot stages need the work area; those two, call alignment, the
+            //  temporaries stage and the loop stage need the per-op scratch)
+            if ((s_opt2 & 4096u) || (s_opt2b & O2B_ADDRSLOT)) d_o2_work = P.opt2_work.ensure<uint32_t>(O2S_WORK * ((size_t)warp_blocks * 4u + O2_BIG_CAP));
+            if ((s_opt2 & (4096u | 65536u | 262144u | (1u << 20))) || (s_opt2b & O2B_ADDRSLOT)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
             // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
             // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
             // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
@@ -6828,16 +6959,19 @@ static bool arch_d_backend_pass(
                 big_min = (n_max / 8u > O2_BIG_MIN) ? (n_max / 8u) : O2_BIG_MIN;
         }
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
-        const uint32_t o2_passes = (compile_flags & CF_KERNEL_MODEL) ? (s_opt2 & ~O2C_HOSTED) : s_opt2;
+        // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask; arms of more than one op are
+        // not implemented, so every other value means the one-op arms of o2_ifconv_chunk).
+        const uint32_t o2_tgt = gpucc_target_cfg_ref().cmov_max_ops ? s_opt2 : (s_opt2 & ~512u);
+        const uint32_t o2_passes = cf_red_zone(compile_flags) ? o2_tgt : (o2_tgt & ~O2C_HOSTED);
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
-            d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom);
+            d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom, s_opt2b);
         if (big_min != 0xFFFFFFFFu) {
             uint32_t n_big = 0;   // this copy waits for the kernel above
             CUDA_CHECK(cudaMemcpy(&n_big, d_o2_ctl + O2C_BIG_CNT, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;   // the rest were optimised in the kernel above
             if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, o2_passes, d_o2_slot, d_meta,
-                                                  d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr);
+                                                  d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr, s_opt2b);
         }
     }
     CUDA_CHECK(cudaEventRecord(P.ev1));
@@ -6860,12 +6994,19 @@ static bool arch_d_backend_pass(
     uint8_t*  d_code_arena  = P.code_arena.ensure<uint8_t>(CODE_ARENA_CAP);
     RelocRec* d_reloc_arena = P.reloc_arena.ensure<RelocRec>(RELOC_ARENA_CAP);
 
+    // GPUCC_OPT2B bit 5 (O2B_TSEL) off: the lowering kernel's instruction selection for the target's
+    // extensions (ir_target_select) is skipped, whatever the target table says. For bisecting; placement
+    // and the code generator's own use of the table (popcnt, memcpy, jump tables) are not affected.
+    TargetCfg low_tgt = gpucc_target_cfg_ref();
+    if (!(s_opt2b & O2B_TSEL)) low_tgt.isa &= ~(uint32_t)(TGT_BMI1 | TGT_BMI2 | TGT_LZCNT | TGT_MOVBE);
+    // GPUCC_NO_COLD_LAYOUT=1: unlikely arms stay where the source has them (docs/cgfix.md)
+    if (const char* ncl = getenv("GPUCC_NO_COLD_LAYOUT")) { if (atoi(ncl) == 1) low_tgt.isa |= TGT_NO_COLD_LAYOUT; }
     CUDA_CHECK(cudaEventRecord(P.ev0));
     if (total_funcs > 0) {
         k_arch_d_lower_x86<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, total_funcs, d_bumps + 5, d_ir_arena, d_meta, d_ir_to_byte,
             d_code_arena, d_bumps + 2, CODE_ARENA_CAP,
-            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP, gpucc_place_knobs());
+            d_reloc_arena, d_bumps + 3, RELOC_ARENA_CAP, low_tgt);
         if (enable_icf) {
             const TuEnv* d_pch_envs_ptr = use_pch ? (const TuEnv*)pch->d_pch_envs : nullptr;
             uint32_t icf_blocks = (total_funcs + 255u) / 256u;
@@ -7117,6 +7258,14 @@ static bool arch_d_backend_pass(
     }
     auto td1 = std::chrono::high_resolution_clock::now();
     prof.d2h_ms = std::chrono::duration<double, std::milli>(td1 - td0).count();
+
+    // Unused undefined symbols out, -fcommon (host_elf::tidy_gpu_obj). GPUCC_NO_OBJ_TIDY=1 keeps the raw object.
+    if (total_elf_bytes > 0 && !getenv("GPUCC_NO_OBJ_TIDY")) {
+        uint8_t* eb = used_pinned ? (uint8_t*)out.pinned_buf : out.elf_buf.data();
+        for (uint32_t i = 0; i < num_tus; i++)
+            if (h_elf_out[i].out_size > 0)
+                host_elf::tidy_gpu_obj(eb + h_elf_out[i].out_off, h_elf_out[i].out_size, (g_obj_opts & 1) != 0);
+    }
 
     uint64_t code_sum = 0;
     for (uint32_t i = 0; i < num_tus; i++) {

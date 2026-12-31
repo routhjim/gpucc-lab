@@ -1,0 +1,52 @@
+function: step
+verdict: rewrite
+kinds: hoist-global
+guard: DISJOINT(dst, (size_t)NX * NY * NZ * Q, cx, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, cy, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, cz, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, wt, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, &OMEGA, 1)
+fact: dst does not overlap cx, cy, cz, wt or OMEGA, so the pre-copied globals retain the values read by the original loop | needed: yes | covered: guard
+note: the second innermost loop uses local copies of all global values; its arithmetic and store order are unchanged
+code:
+static void step(const double *restrict src, double *restrict dst, const unsigned char *solid)
+{
+    for (int z = 0; z < NZ; z++)
+        for (int y = 0; y < NY; y++)
+            for (int x = 0; x < NX; x++) {
+                size_t cell = ((size_t)z * NY + y) * NX + x;
+                double *out = dst + cell * Q;
+                if (solid[cell]) {
+                    memcpy(out, src + cell * Q, Q * sizeof(double));
+                    continue;
+                }
+                double fl[Q], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+                for (int i = 0; i < Q; i++) {
+                    int xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+                    if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;      /* periodic in x; y and z never leave: walls */
+                    size_t nb = ((size_t)zs * NY + ys) * NX + xs;
+                    double v = solid[nb] ? src[cell * Q + opp[i]] : src[nb * Q + i];
+                    fl[i] = v;
+                    rho += v;
+                    ux += v * cx[i];
+                    uy += v * cy[i];
+                    uz += v * cz[i];
+                }
+                ux = ux / rho + FORCE / OMEGA;
+                uy /= rho;
+                uz /= rho;
+                double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+                int lcx[Q], lcy[Q], lcz[Q];
+                double lwt[Q];
+                double omega = OMEGA;
+                for (int i = 0; i < Q; i++)
+                    lcx[i] = cx[i];
+                for (int i = 0; i < Q; i++)
+                    lcy[i] = cy[i];
+                for (int i = 0; i < Q; i++)
+                    lcz[i] = cz[i];
+                for (int i = 0; i < Q; i++)
+                    lwt[i] = wt[i];
+                for (int i = 0; i < Q; i++) {
+                    double cu = 3.0 * (lcx[i] * ux + lcy[i] * uy + lcz[i] * uz);
+                    double feq = lwt[i] * rho * (1.0 + cu + 0.5 * cu * cu - usq);
+                    out[i] = fl[i] + omega * (feq - fl[i]);
+                }
+            }
+}

@@ -1,0 +1,6 @@
+fn ZSTD_execSequence calls=3840 conf=0.6
+fn ZSTD_execSequenceEnd calls=3840 conf=0.6
+if ZSTD_execSequence +9 p=1 conf=0.8
+cold ZSTD_copy16 ZSTD_wildcopy ZSTD_overlapCopy8 MEM_32bits __builtin_memmove _force_has_format_string
+cold-rest
+show ZSTD_execSequenceEnd ZSTD_execSequence

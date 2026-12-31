@@ -1,0 +1,7 @@
+fn yy_find_shift_action calls=5000000 conf=0.6
+loop yy_find_shift_action +4 trip=1.1 conf=0.5
+if yy_find_shift_action +2 p=0.15 conf=0.5
+if yy_find_shift_action +13 p=0.45 conf=0.5
+if yy_find_shift_action +17 p=0.1 conf=0.5
+if yy_find_shift_action +25 p=0.005 conf=0.5
+show sqlite3Parser sqlite3VdbeExec sqlite3_step

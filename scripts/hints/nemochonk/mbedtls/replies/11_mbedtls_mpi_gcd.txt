@@ -1,0 +1,2 @@
+fn mbedtls_mpi_gcd calls=0
+cold mbedtls_mpi_gcd

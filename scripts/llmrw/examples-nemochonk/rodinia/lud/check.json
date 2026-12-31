@@ -1,0 +1,55 @@
+[
+ {
+  "unit": "rodinia/lud",
+  "fn": "lud_diagonal_omp",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "interchange"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "own: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    2,
+    0,
+    0
+   ],
+   "after": [
+    2,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "lud_diagonal_omp__llmrw_fast",
+     "key": "+4",
+     "header": "(j = i; j < 16; j++)",
+     "status": "vec",
+     "why": "loop over j: 8 elements per vector x2, 2 array reference(s), 0 reduction(s), 2 overlap test(s)"
+    },
+    {
+     "fn": "lud_diagonal_omp__llmrw_fast",
+     "key": "+10",
+     "header": "(k = 0; k < i ; k++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    }
+   ]
+  }
+ },
+ {
+  "unit": "rodinia/lud",
+  "fn": "lud_omp",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "Both rejected innermost k loops use computed or strided flat-array subscripts ((i_global+k)*size+... and BS*k+j); neither can be changed into the accepted last-subscript counter form without altering the reduction and store order."
+ }
+]

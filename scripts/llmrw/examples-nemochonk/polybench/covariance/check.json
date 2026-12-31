@@ -1,0 +1,72 @@
+[
+ {
+  "unit": "polybench/covariance",
+  "fn": "kernel_covariance",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "interchange",
+   "loop-split"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    3,
+    1,
+    1
+   ],
+   "after": [
+    5,
+    4,
+    4
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_covariance__llmrw_fast",
+     "key": "+2",
+     "header": "(j = 0; j < m; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "kernel_covariance__llmrw_fast",
+     "key": "+5",
+     "header": "(j = 0; j < m; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "kernel_covariance__llmrw_fast",
+     "key": "+7",
+     "header": "(j = 0; j < m; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 1 array reference(s), 0 reduction(s), 0 overlap test(s)"
+    },
+    {
+     "fn": "kernel_covariance__llmrw_fast",
+     "key": "+10",
+     "header": "(j = 0; j < m; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 2 array reference(s), 0 reduction(s), 1 overlap test(s)"
+    },
+    {
+     "fn": "kernel_covariance__llmrw_fast",
+     "key": "+16",
+     "header": "(k = 0; k < n; k++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    }
+   ]
+  }
+ }
+]

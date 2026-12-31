@@ -1,0 +1,9 @@
+no gain (correct, not accepted)
+correct on every input, but no gain: executed instructions on the benchmark input -0.10% (9969026540 -> 9959383674); at least -0.5% is needed
+functions: ['adler32_z']
+lines: [65, 92]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: 1000 random argument sets incl. overlapping pointers: identical, sanitizers clean
+instr: {'bench': [9969026540, 9959383674], 'mixed': [21412322725, 21407596751], 'adversarial': [1209716923, 1208569251]}
+instr_gcc3: [5065797023, 5064809280]
+gain: 0.0009672826089196507

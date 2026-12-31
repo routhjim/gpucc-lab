@@ -1,0 +1,7 @@
+fn allocateSpace calls=300000 conf=0.9
+if allocateSpace +19 p=0.0
+if allocateSpace +25 p=0.0
+if allocateSpace +31 p=0.0 conf=0.8
+if allocateSpace +47 p=0.0 conf=0.8
+cold sqlite3CorruptError pageFindSlot defragmentPage conf=0.8
+show insertCellFast insertCell

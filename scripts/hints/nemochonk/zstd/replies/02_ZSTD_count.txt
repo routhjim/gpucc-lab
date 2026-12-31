@@ -1,0 +1,9 @@
+fn ZSTD_count calls=2000 conf=0.7
+loop ZSTD_count +7 trip=16000 conf=0.7
+if ZSTD_count +3 p=1
+if ZSTD_count +5 p=0 conf=0.8
+if ZSTD_count +9 p=1 conf=0.8
+if ZSTD_count +13 p=1 conf=0.5
+if ZSTD_count +14 p=1 conf=0.6
+if ZSTD_count +15 p=1 conf=0.6
+cold ZSTD_NbCommonBytes conf=0.7

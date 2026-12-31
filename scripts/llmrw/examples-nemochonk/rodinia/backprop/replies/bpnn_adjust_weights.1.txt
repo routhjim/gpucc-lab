@@ -1,0 +1,3 @@
+function: bpnn_adjust_weights
+verdict: none
+note: the function uses old-style K&R parameter declarations, so the recogniser skips both loops entirely; the header cannot be changed to make them reachable

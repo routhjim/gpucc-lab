@@ -1,0 +1,8 @@
+rejected by check: compile
+gcc does not accept the rewritten function: <tmp>/rodinia_srad_v1/patched_main_main.c:345:1: error: expected identifier or ‘(’ before ‘}’ token
+  345 | }
+      | ^
+
+fp_reassoc: False
+inputs: []
+fuzz: not run

@@ -1,0 +1,5 @@
+fn lua_settop calls=50 conf=0.65
+loop lua_settop +10 trip=0 conf=0.9
+if lua_settop +7 p=0 conf=0.9
+if lua_settop +19 p=0 conf=0.9
+cold add_value addreturn addtoclib auxresume auxsort checkclib checktab createmeta createmetatable db_debug luaF_close conf=0.8

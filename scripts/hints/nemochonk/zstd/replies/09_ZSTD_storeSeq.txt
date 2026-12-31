@@ -1,0 +1,7 @@
+fn ZSTD_storeSeq calls=1920 conf=0.8
+if ZSTD_storeSeq +7 p=1.0
+if ZSTD_storeSeq +10 p=0.03 conf=0.6
+if ZSTD_storeSeq +17 p=0.0
+if ZSTD_storeSeq +26 p=1.0
+cold ZSTD_compressBlock_doubleFast_dictMatchState_generic ZSTD_compressBlock_doubleFast_extDict_generic ZSTD_compressBlock_doubleFast_noDict_generic ZSTD_compressBlock_fast_dictMatchState_generic ZSTD_compressBlock_fast_extDict_generic ZSTD_compressBlock_lazy_extDict_generic ZSTD_compressBlock_lazy_generic ZSTD_compressBlock_opt_generic ZSTD_copySequencesToSeqStoreExplicitBlockDelim
+show ZSTD_compressBlock_fast_noDict_generic ZSTD_count ZSTD_safecopyLiterals ZSTD_wildcopy

@@ -1,0 +1,394 @@
+[
+ {
+  "fn": "HIST_count_parallel_wksp",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "everything the loop uses is already in locals whose address is not taken (ip, iend, cached, the four table pointers), there is no call in the loop and no field or global that is read twice. What is left is sixteen `table[byte]++` per sixteen input bytes: a load, an add and a store each, which the source cannot make cheaper without changing which counters are touched in which order. The function holds 2.3% of the program, so a rewrite would have to remove more than a fifth of it to count.",
+  "reply": "a80ca146fa3d7644"
+ },
+ {
+  "fn": "ZSTD_buildFSETable_body",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "scalar-cache",
+   "hoist"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input -0.21% (4799710171 -> 4789572595); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "ZSTD_buildFSETable_body"
+   ],
+   "lines": [
+    120,
+    122
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     4789572595
+    ],
+    "mixed": [
+     8253494447,
+     8249052480
+    ],
+    "adversarial": [
+     463348118,
+     462645073
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1700111913
+   ],
+   "gain": 0.0021121225321586445,
+   "seconds": 11
+  },
+  "reply": "e06c6c77844d4bf6"
+ },
+ {
+  "fn": "ZSTD_buildFSETable_body",
+  "attempt": 2,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "scalar-cache",
+   "hoist"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input -0.42% (4799710171 -> 4779326077); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "ZSTD_buildFSETable_body"
+   ],
+   "lines": [
+    120,
+    120
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     4779326077
+    ],
+    "mixed": [
+     8253494447,
+     8248000560
+    ],
+    "adversarial": [
+     463348118,
+     462573997
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1699144243
+   ],
+   "gain": 0.004246942684823174,
+   "seconds": 40
+  },
+  "reply": "86c3493138de5823"
+ },
+ {
+  "fn": "ZSTD_compressBlock_doubleFast_noDict_generic",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "specialise",
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "ZSTD_compressBlock_doubleFast_noDict_generic"
+   ],
+   "lines": [
+    209,
+    221
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     4720941705
+    ],
+    "mixed": [
+     8253494447,
+     8053449135
+    ],
+    "adversarial": [
+     463348118,
+     459638614
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1711914477
+   ],
+   "gain": 0.016411088001921814,
+   "seconds": 10
+  },
+  "reply": "7f1841b7bbe334c0"
+ },
+ {
+  "fn": "ZSTD_decodeSequence",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "scalar-cache"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "ZSTD_decodeSequence"
+   ],
+   "lines": [
+    119,
+    167
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     4693883382
+    ],
+    "mixed": [
+     8253494447,
+     8172694787
+    ],
+    "adversarial": [
+     463348118,
+     453597005
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1696179746
+   ],
+   "gain": 0.02204857902450208,
+   "seconds": 10
+  },
+  "reply": "83f77a42da91a335"
+ },
+ {
+  "fn": "ZSTD_decompressSequences_body",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "specialise",
+   "scalar-cache"
+  ],
+  "msg": "correct on every input, but slower on one: executed instructions bench +11.21%, mixed +4.59%, adversarial +9.49% (limit +0.5%)",
+  "info": {
+   "functions": [
+    "ZSTD_decompressSequences_body"
+   ],
+   "lines": [
+    78,
+    224
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     5337806880
+    ],
+    "mixed": [
+     8253494447,
+     8632604182
+    ],
+    "adversarial": [
+     463348118,
+     507322436
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1700184210
+   ],
+   "gain": -0.11211025037536593,
+   "seconds": 15
+  },
+  "reply": "27ec626a8a0f0680"
+ },
+ {
+  "fn": "ZSTD_decompressSequences_body",
+  "attempt": 2,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "second attempt. Writing ZSTD_decodeSequence into the loop was correct and made the program 11% slower: the loop then has some twenty-five locals live at once in a function that also calls ZSTD_execSequence, and this compiler keeps about a dozen in registers, so the decode ran out of the stack frame. Without that inlining what is left in this function per sequence is the call itself and the 24-byte result passed back and on to ZSTD_execSequence by value; both are fixed by the two callees' signatures, which a change to this function alone cannot alter. The decode's own cost is addressed in ZSTD_decodeSequence.",
+  "reply": "d03c5bf205031fd6"
+ },
+ {
+  "fn": "ZSTD_encodeSequences_body",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "scalar-cache"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "ZSTD_encodeSequences_body"
+   ],
+   "lines": [
+    93,
+    173
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     4257355594
+    ],
+    "mixed": [
+     8253494447,
+     7869575694
+    ],
+    "adversarial": [
+     463348118,
+     446642089
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1704042215
+   ],
+   "gain": 0.11299735977328873,
+   "seconds": 7
+  },
+  "reply": "7ad4503f02ae6adb"
+ },
+ {
+  "fn": "ZSTD_seqToCodes",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "specialise",
+   "idiom"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input -0.49% (4799710171 -> 4776095617); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "ZSTD_seqToCodes"
+   ],
+   "lines": [
+    27,
+    43
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     4776095617
+    ],
+    "mixed": [
+     8253494447,
+     8236597292
+    ],
+    "adversarial": [
+     463348118,
+     462619368
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1700113884
+   ],
+   "gain": 0.004919995824472889,
+   "seconds": 10
+  },
+  "reply": "aab3f2ed012f0b6e"
+ },
+ {
+  "fn": "ZSTD_seqToCodes",
+  "attempt": 2,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "specialise",
+   "idiom"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input -0.49% (4799710171 -> 4776097545); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "ZSTD_seqToCodes"
+   ],
+   "lines": [
+    27,
+    44
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     4799710171,
+     4776097545
+    ],
+    "mixed": [
+     8253494447,
+     8236597808
+    ],
+    "adversarial": [
+     463348118,
+     462619469
+    ]
+   },
+   "instr_gcc3": [
+    1700111891,
+    1700113903
+   ],
+   "gain": 0.004919594133551697,
+   "seconds": 11
+  },
+  "reply": "f7b863e9cab16087"
+ }
+]

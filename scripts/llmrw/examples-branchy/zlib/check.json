@@ -1,0 +1,338 @@
+[
+ {
+  "fn": "adler32_z",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "idiom"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input -0.10% (9969026540 -> 9959383674); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "adler32_z"
+   ],
+   "lines": [
+    65,
+    92
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "1000 random argument sets incl. overlapping pointers: identical, sanitizers clean",
+   "instr": {
+    "bench": [
+     9969026540,
+     9959383674
+    ],
+    "mixed": [
+     21412322725,
+     21407596751
+    ],
+    "adversarial": [
+     1209716923,
+     1208569251
+    ]
+   },
+   "instr_gcc3": [
+    5065797023,
+    5064809280
+   ],
+   "gain": 0.0009672826089196507,
+   "seconds": 15
+  },
+  "reply": "5402e2cab7a49a42"
+ },
+ {
+  "fn": "adler32_z",
+  "attempt": 2,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "second attempt. The word-at-a-time form of attempt 1 was correct and changed the count by -0.10%: two masks, three 64-bit multiplications by constants and the adds cost this compiler about as many instructions per eight bytes as eight byte steps do (four each). The byte steps themselves are already minimal at source level (one load and two adds per byte, everything in locals); the fourth instruction per byte is a register copy the code generator adds. No other equivalent form with fewer operations per byte is known to me short of vector instructions.",
+  "reply": "987eea4848b4e286"
+ },
+ {
+  "fn": "deflate_slow",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "scalar-cache",
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "deflate_slow"
+   ],
+   "lines": [
+    121,
+    147
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     9969026540,
+     9483021191
+    ],
+    "mixed": [
+     21412322725,
+     21393129428
+    ],
+    "adversarial": [
+     1209716923,
+     1178718440
+    ]
+   },
+   "instr_gcc3": [
+    5065797023,
+    4409086255
+   ],
+   "gain": 0.048751535272770985,
+   "seconds": 122
+  },
+  "reply": "375f8816b092eb66"
+ },
+ {
+  "fn": "inflate_fast",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "idiom"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "inflate_fast"
+   ],
+   "lines": [
+    255,
+    257
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     9969026540,
+     9605553494
+    ],
+    "mixed": [
+     21412322725,
+     21314157904
+    ],
+    "adversarial": [
+     1209716923,
+     1186450711
+    ]
+   },
+   "instr_gcc3": [
+    5065797023,
+    5065472181
+   ],
+   "gain": 0.036460234561678684,
+   "seconds": 14
+  },
+  "reply": "18c2e3843ae96e46"
+ },
+ {
+  "fn": "longest_match",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "idiom",
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "longest_match"
+   ],
+   "lines": [
+    142,
+    150
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     9969026540,
+     9704364929
+    ],
+    "mixed": [
+     21412322725,
+     21371413638
+    ],
+    "adversarial": [
+     1209716923,
+     1200227896
+    ]
+   },
+   "instr_gcc3": [
+    5065797023,
+    5066123621
+   ],
+   "gain": 0.02654839065159109,
+   "seconds": 13
+  },
+  "reply": "f4a86b8c0212e9e0"
+ },
+ {
+  "fn": "slide_hash",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "idiom",
+   "branch-free"
+  ],
+  "msg": "correct on every input, but slower on one: executed instructions bench +6.69%, mixed +1.56%, adversarial +4.17% (limit +0.5%)",
+  "info": {
+   "functions": [
+    "slide_hash"
+   ],
+   "lines": [
+    23,
+    27
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "1000 runs of the unit's driver (random state): identical memory, sanitizers clean",
+   "instr": {
+    "bench": [
+     9969026768,
+     10635527907
+    ],
+    "mixed": [
+     21412322628,
+     21746014776
+    ],
+    "adversarial": [
+     1209717203,
+     1260107911
+    ]
+   },
+   "instr_gcc3": [
+    5065797290,
+    5149025487
+   ],
+   "gain": -0.0668571922325889,
+   "seconds": 17
+  },
+  "reply": "f07528f8fb6ad8a8"
+ },
+ {
+  "fn": "slide_hash",
+  "attempt": 2,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "idiom",
+   "branch-free"
+  ],
+  "msg": "correct on every input, but slower on one: executed instructions bench +5.85%, mixed +1.45%, adversarial +3.65% (limit +0.5%)",
+  "info": {
+   "functions": [
+    "slide_hash"
+   ],
+   "lines": [
+    23,
+    31
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "1000 runs of the unit's driver (random state): identical memory, sanitizers clean",
+   "instr": {
+    "bench": [
+     9969026768,
+     10552629936
+    ],
+    "mixed": [
+     21412322628,
+     21722470356
+    ],
+    "adversarial": [
+     1209717203,
+     1253846409
+    ]
+   },
+   "instr_gcc3": [
+    5065797290,
+    4982548732
+   ],
+   "gain": -0.058541639177189575,
+   "seconds": 16
+  },
+  "reply": "2e00b1347c1872ce"
+ },
+ {
+  "fn": "slide_hash",
+  "attempt": 3,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "branch-free",
+   "idiom"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "slide_hash"
+   ],
+   "lines": [
+    23,
+    54
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mixed: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "1000 runs of the unit's driver (random state): identical memory, sanitizers clean",
+   "instr": {
+    "bench": [
+     9969026768,
+     9449629778
+    ],
+    "mixed": [
+     21412322628,
+     21205831546
+    ],
+    "adversarial": [
+     1209717203,
+     1170465229
+    ]
+   },
+   "instr_gcc3": [
+    5065797290,
+    5107443127
+   ],
+   "gain": 0.0521010728617195,
+   "seconds": 16
+  },
+  "reply": "ffe9d838381e5362"
+ }
+]

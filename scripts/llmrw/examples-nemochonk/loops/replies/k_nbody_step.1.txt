@@ -1,0 +1,3 @@
+function: k_nbody_step
+verdict: none
+note: both rejected innermost loops access arrays of structs through b[i].x and similar members, which the loop recogniser cannot accept in any equivalent form without changing the caller's data layout

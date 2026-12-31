@@ -1,0 +1,6 @@
+fn lua_pushcclosure calls=130 conf=0.7
+loop lua_pushcclosure +13 trip=1 conf=0.8
+if lua_pushcclosure +2 p=0.97 conf=0.8
+if lua_pushcclosure +19 p=0.25 conf=0.4
+cold aux_lines gmatch iter_codes lookforfunc luaB_cowrap luaB_ipairs luaB_pairs conf=0.9
+show luaL_setfuncs createsearcherstable luaF_newCclosure luaC_step

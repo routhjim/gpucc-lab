@@ -1,0 +1,10 @@
+fn luaD_precall calls=29860705
+fn prepCallInfo calls=29860704
+fn precallC calls=1
+fn luaD_growstack calls=5 conf=0.5
+fn luaC_step calls=1 conf=0.5
+cold tryfuncTM
+loop luaD_precall +18 trip=0
+if luaD_precall +15 p=0.0000002
+if luaD_precall +15.1 p=0.0000001 conf=0.5
+show luaV_execute

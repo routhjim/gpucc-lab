@@ -1,0 +1,42 @@
+gpucc-profile 1
+[gpu-kernels]
+kernel fdtd-2d.c kernel_fdtd_2d id=kernel_fdtd_2d_timeloop0_602abeda key=6c3de14aac71252a005a nest=0 variant=timeloop attempts=1 lib=gk_kernel_fdtd_2d_timeloop0_602abeda.so checks=shadow-asan,diff-gcc,diff-gpucc,overlap,determinism,fallback
+array kernel_fdtd_2d_timeloop0_602abeda ex | inout | double | &ex[0][0] | (long)(nx - 1) * (long)(sizeof(ex[0]) / sizeof(ex[0][0])) + ny
+array kernel_fdtd_2d_timeloop0_602abeda ey | inout | double | &ey[0][0] | (long)(nx - 1) * (long)(sizeof(ey[0]) / sizeof(ey[0][0])) + ny
+array kernel_fdtd_2d_timeloop0_602abeda hz | inout | double | &hz[0][0] | (long)(nx - 1) * (long)(sizeof(hz[0]) / sizeof(hz[0][0])) + ny
+array kernel_fdtd_2d_timeloop0_602abeda _fict_ | in | double | &_fict_[0] | tmax
+scalars kernel_fdtd_2d_timeloop0_602abeda ints: tmax | nx | ny | sizeof(ex[0]) / sizeof(ex[0][0]) | sizeof(ey[0]) / sizeof(ey[0][0]) | sizeof(hz[0]) / sizeof(hz[0][0]) ; floats:  ; guard-objects: 
+guard kernel_fdtd_2d_timeloop0_602abeda tmax >= 1 && nx >= 2 && ny >= 2
+work kernel_fdtd_2d_timeloop0_602abeda 3.0 * tmax * nx * ny min 4000000
+fields kernel_fdtd_2d_timeloop0_602abeda {"arrays": [{"base": "&ex[0][0]", "dir": "b", "extent": "(long)(nx - 1) * (long)(sizeof(ex[0]) / sizeof(ex[0][0])) + ny", "name": "ex", "type": "double"}, {"base": "&ey[0][0]", "dir": "b", "extent": "(long)(nx - 1) * (long)(sizeof(ey[0]) / sizeof(ey[0][0])) + ny", "name": "ey", "type": "double"}, {"base": "&hz[0][0]", "dir": "b", "extent": "(long)(nx - 1) * (long)(sizeof(hz[0]) / sizeof(hz[0][0])) + ny", "name": "hz", "type": "double"}, {"base": "&_fict_[0]", "dir": "i", "extent": "tmax", "name": "_fict_", "type": "double"}], "finals": [["t", "tmax"], ["i", "nx - 1"], ["j", "ny - 1"]], "floats": [], "guard": "tmax >= 1 && nx >= 2 && ny >= 2", "ints": ["tmax", "nx", "ny", "sizeof(ex[0]) / sizeof(ex[0][0])", "sizeof(ey[0]) / sizeof(ey[0][0])", "sizeof(hz[0]) / sizeof(hz[0][0])"], "lib": "gk_kernel_fdtd_2d_timeloop0_602abeda.so", "min_work": "4000000", "work": "3.0 * tmax * nx * ny"}
+| #include "gpucc_kernel.h"
+| __global__ void k_row0(double* ey, const double* fict, long t, long ny) {
+|     long j = GK_TID;
+|     if (j < ny) ey[j] = fict[t];
+| }
+| __global__ void k_ey(double* ey, long sy, const double* hz, long sh, long nx, long ny) {
+|     long q = GK_TID, i = 1 + q / ny, j = q % ny;
+|     if (i < nx) ey[i * sy + j] = ey[i * sy + j] - 0.5 * (hz[i * sh + j] - hz[(i - 1) * sh + j]);
+| }
+| __global__ void k_ex(double* ex, long sx, const double* hz, long sh, long nx, long ny) {
+|     long q = GK_TID, i = q / (ny - 1), j = 1 + q % (ny - 1);
+|     if (i < nx) ex[i * sx + j] = ex[i * sx + j] - 0.5 * (hz[i * sh + j] - hz[i * sh + j - 1]);
+| }
+| __global__ void k_hz(double* hz, long sh, const double* ex, long sx, const double* ey, long sy, long nx, long ny) {
+|     long q = GK_TID, i = q / (ny - 1), j = q % (ny - 1);
+|     if (i < nx - 1) hz[i * sh + j] = hz[i * sh + j] - 0.7 * (ex[i * sx + j + 1] - ex[i * sx + j] + ey[(i + 1) * sy + j] - ey[i * sy + j]);
+| }
+| GK_RUN {
+|     long tmax = I[0], nx = I[1], ny = I[2], sx = I[3], sy = I[4], sh = I[5];
+|     double *ex = (double*)buf[0], *ey = (double*)buf[1], *hz = (double*)buf[2];
+|     const double* fict = (const double*)buf[3];
+|     for (long t = 0; t < tmax; t++) {
+|         GK_LAUNCH(k_row0, ny, ey, fict, t, ny);
+|         GK_LAUNCH(k_ey, (nx - 1) * ny, ey, sy, hz, sh, nx, ny);
+|         GK_LAUNCH(k_ex, nx * (ny - 1), ex, sx, hz, sh, nx, ny);
+|         GK_LAUNCH(k_hz, (nx - 1) * (ny - 1), hz, sh, ex, sx, ey, sy, nx, ny);
+|     }
+|     return GK_STATUS;
+| }
+gpu-kernel fdtd-2d.c kernel_fdtd_2d id=kernel_fdtd_2d_timeloop0_602abeda.1 ppkey=d082598789496c80 ppkey=63860a3698f2910e nest=0
+open kernel_fdtd_2d_timeloop0_602abeda.1 { int __gk_ok = 0; if ((tmax >= 1 && nx >= 2 && ny >= 2) && _Generic((&ex[0][0]), double*: 1, const double*: 1, default: 0) && _Generic((&ey[0][0]), double*: 1, const double*: 1, default: 0) && _Generic((&hz[0][0]), double*: 1, const double*: 1, default: 0) && _Generic((&_fict_[0]), double*: 1, const double*: 1, default: 0) && _Generic((tmax) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((nx) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((ny) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((sizeof(ex[0]) / sizeof(ex[0][0])) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((sizeof(ey[0]) / sizeof(ey[0][0])) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && _Generic((sizeof(hz[0]) / sizeof(hz[0][0])) + 0, int: 1, unsigned int: 1, long: 1, unsigned long: 1, long long: 1, unsigned long long: 1, short: 1, unsigned short: 1, default: 0) && ((double)(3.0 * tmax * nx * ny) >= 4000000.0 || gpucc_rt_kernel_force)) { void* __gk_p[4] = { (void*)(&ex[0][0]), (void*)(&ey[0][0]), (void*)(&hz[0][0]), (void*)(&_fict_[0]) }; long __gk_b[4] = { (long)((long)(nx - 1) * (long)(sizeof(ex[0]) / sizeof(ex[0][0])) + ny) * (long)sizeof(double), (long)((long)(nx - 1) * (long)(sizeof(ey[0]) / sizeof(ey[0][0])) + ny) * (long)sizeof(double), (long)((long)(nx - 1) * (long)(sizeof(hz[0]) / sizeof(hz[0][0])) + ny) * (long)sizeof(double), (long)(tmax) * (long)sizeof(double) }; long __gk_i[7] = { (long)(tmax), (long)(nx), (long)(ny), (long)(sizeof(ex[0]) / sizeof(ex[0][0])), (long)(sizeof(ey[0]) / sizeof(ey[0][0])), (long)(sizeof(hz[0]) / sizeof(hz[0][0])), 0 }; double __gk_f[1] = { 0.0 }; __gk_ok = gpucc_rt_kernel("@GKDIR@/gk_kernel_fdtd_2d_timeloop0_602abeda.so", (double)(3.0 * tmax * nx * ny), 4000000.0, 4, __gk_p, __gk_b, "bbbi", __gk_i, __gk_f) == 0; } if (__gk_ok) { t = (tmax); i = (nx - 1); j = (ny - 1); } else

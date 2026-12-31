@@ -1,0 +1,7 @@
+rejected by check: recogniser
+the recognisers accept no more loops than before (0 of 7). Still rejected: main loop `(i=0; i<Nr; i++)`: counter used as a value; main loop `(j=0; j<Nc; j++)`: counter used as a value; main loop `(i=0; i<Ne; i++)`: call; main loop `(j=c1; j<=c2; j++)`: subscript is not counter + invariant; main loop `(i=0; i<Nr; i++)`: statement; main loop `(i=0; i<Nr; i++)`: statement; main loop `(i=0; i<Ne; i++)`: call
+before: [7, 0, 0]
+after: [7, 0, 0]
+fp_reassoc: False
+inputs: []
+fuzz: not run

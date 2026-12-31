@@ -718,4 +718,88 @@ static inline bool merge_elf64_objs(
     return true;
 }
 
+// Tidies a relocatable object the GPU wrote, in place (the file keeps its size; the symbol table shrinks):
+//  - an undefined symbol that no relocation refers to is dropped. The GPU writer lists every declared
+//    function and extern variable, used or not (98 names for <stdio.h>), which made ld print glibc's
+//    "the use of `tempnam' is dangerous" for every object and pulled archive members in for nothing;
+//  - with `fcommon` (-fcommon), a global variable in .bss becomes a common symbol. The compiler puts
+//    exactly the tentative definitions (`int x;` with no initialiser anywhere in the file) there; one
+//    with an initialiser, even a zero one, is in .data. The space in .bss stays behind, unused.
+// Returns false (object untouched) when the object does not look as expected.
+static inline bool tidy_gpu_obj(uint8_t* obj, size_t sz, bool fcommon) {
+    if (sz < sizeof(Elf64_Ehdr)) return false;
+    Elf64_Ehdr* eh = reinterpret_cast<Elf64_Ehdr*>(obj);
+    if (eh->e_ident[0] != 0x7f || eh->e_ident[1] != 'E' || eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F') return false;
+    if (eh->e_shoff == 0 || eh->e_shentsize != sizeof(Elf64_Shdr) ||
+        eh->e_shoff + (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr) > sz) return false;
+    Elf64_Shdr* sh = reinterpret_cast<Elf64_Shdr*>(obj + eh->e_shoff);
+    uint32_t nsh = eh->e_shnum, symtab = 0;
+    for (uint32_t i = 1; i < nsh; i++) {
+        if (sh[i].sh_type != M_SHT_NOBITS && sh[i].sh_offset + sh[i].sh_size > sz) return false;
+        if (sh[i].sh_type == M_SHT_SYMTAB) { if (symtab) return false; symtab = i; }
+    }
+    if (!symtab || sh[symtab].sh_entsize != sizeof(Elf64_Sym)) return false;
+    Elf64_Sym* syms = reinterpret_cast<Elf64_Sym*>(obj + sh[symtab].sh_offset);
+    uint32_t nsyms = (uint32_t)(sh[symtab].sh_size / sizeof(Elf64_Sym));
+    if (nsyms == 0) return false;
+
+    if (fcommon && eh->e_shstrndx < nsh) {
+        const Elf64_Shdr& ss = sh[eh->e_shstrndx];
+        for (uint32_t i = 1; i < nsh; i++) {
+            if (sh[i].sh_type != M_SHT_NOBITS || sh[i].sh_name + 5u > ss.sh_size ||
+                memcmp(obj + ss.sh_offset + sh[i].sh_name, ".bss", 5) != 0) continue;
+            uint64_t sec_al = sh[i].sh_addralign ? sh[i].sh_addralign : 1;
+            for (uint32_t k = 1; k < nsyms; k++) {
+                Elf64_Sym& y = syms[k];
+                if (y.st_shndx != i || (y.st_info >> 4) != M_STB_GLOBAL || (y.st_info & 15) != 1 /*STT_OBJECT*/ || y.st_size == 0) continue;
+                // Its alignment is not recorded: the lowest set bit of its offset is at least that
+                // (the offset was aligned for it), and so is the alignment of the section.
+                uint64_t al = y.st_value ? (y.st_value & (~y.st_value + 1)) : sec_al;
+                if (al > sec_al) al = sec_al;
+                y.st_shndx = 0xfff2;   // SHN_COMMON: st_value holds the alignment
+                y.st_value = al;
+            }
+        }
+    }
+
+    std::vector<uint8_t> used(nsyms, 0);
+    bool any_drop = false;
+    for (uint32_t i = 1; i < nsh; i++) {
+        if (sh[i].sh_type != M_SHT_RELA) continue;
+        if (sh[i].sh_link != symtab || sh[i].sh_entsize != sizeof(Elf64_Rela)) return false;
+        const Elf64_Rela* r = reinterpret_cast<const Elf64_Rela*>(obj + sh[i].sh_offset);
+        size_t n = (size_t)(sh[i].sh_size / sizeof(Elf64_Rela));
+        for (size_t k = 0; k < n; k++) {
+            uint64_t si = r[k].r_info >> 32;
+            if (si >= nsyms) return false;
+            used[si] = 1;
+        }
+    }
+    for (uint32_t k = 1; k < nsyms && !any_drop; k++)
+        any_drop = (syms[k].st_shndx == M_SHN_UNDEF && !used[k] && (syms[k].st_info & 15) != M_STT_SECTION);
+    if (!any_drop) return true;
+
+    std::vector<uint32_t> map(nsyms, 0);
+    uint32_t w = 1, first_global = (uint32_t)sh[symtab].sh_info, new_first_global = 0;
+    for (uint32_t k = 1; k < nsyms; k++) {
+        if (k == first_global) new_first_global = w;
+        if (syms[k].st_shndx == M_SHN_UNDEF && !used[k] && (syms[k].st_info & 15) != M_STT_SECTION) continue;
+        map[k] = w;
+        if (w != k) syms[w] = syms[k];
+        w++;
+    }
+    if (first_global >= nsyms) new_first_global = w;
+    memset(static_cast<void*>(syms + w), 0, (size_t)(nsyms - w) * sizeof(Elf64_Sym));
+    sh[symtab].sh_size = (uint64_t)w * sizeof(Elf64_Sym);
+    sh[symtab].sh_info = new_first_global;
+    for (uint32_t i = 1; i < nsh; i++) {
+        if (sh[i].sh_type != M_SHT_RELA) continue;
+        Elf64_Rela* r = reinterpret_cast<Elf64_Rela*>(obj + sh[i].sh_offset);
+        size_t n = (size_t)(sh[i].sh_size / sizeof(Elf64_Rela));
+        for (size_t k = 0; k < n; k++)
+            r[k].r_info = ((uint64_t)map[r[k].r_info >> 32] << 32) | (r[k].r_info & 0xffffffffull);
+    }
+    return true;
+}
+
 } // namespace host_elf

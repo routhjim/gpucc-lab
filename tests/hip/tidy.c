@@ -1,4 +1,4 @@
-// Patterns the "tidy" part of the dataflow optimizer rewrites (GPUCC_OPT2 bits 29-31): constants the
+// Patterns the "tidy" part of the dataflow optimizer rewrites (GPUCC_OPT2 bits 29-31, and bit 17 for the constants): constants the
 // code generator computes at run time, branches on materialised booleans, extensions and masks of
 // values that are already small. Prints "name checksum" lines; compared with a gcc build.
 #include <stdio.h>

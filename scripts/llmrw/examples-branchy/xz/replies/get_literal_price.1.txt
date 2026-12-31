@@ -1,0 +1,17 @@
+function: get_literal_price
+verdict: rewrite
+kinds: specialise
+note: rc_bittree_price(subcoder, 8, symbol) is the only call left; it has a loop, so it is not inlined, and bit_levels is the constant 8. Its body is written in place with the constant folded. Nothing is stored to memory in this function.
+patch:
+@@ get_literal_price
+<<<<
+		price = rc_bittree_price(subcoder, 8, symbol);
+====
+		/* rc_bittree_price(subcoder, 8, symbol), written out */
+		uint32_t sym = symbol + (UINT32_C(1) << 8);
+		do {
+			const uint32_t bit = sym & 1;
+			sym >>= 1;
+			price += rc_bit_price(subcoder[sym], bit);
+		} while (sym != 1);
+>>>>

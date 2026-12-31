@@ -1,0 +1,5 @@
+fn index2value calls=200 conf=0.5
+if index2value +2 p=0.05
+if index2value +5 p=0.01
+if index2value +8 p=0.85
+if index2value +13 p=0.9 conf=0.5

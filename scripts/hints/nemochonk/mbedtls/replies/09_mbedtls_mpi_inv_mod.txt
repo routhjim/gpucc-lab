@@ -1,0 +1,4 @@
+fn mbedtls_mpi_inv_mod calls=0
+cold mbedtls_mpi_inv_mod
+cold-rest
+show mbedtls_sha256_ret

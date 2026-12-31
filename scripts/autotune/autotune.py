@@ -31,7 +31,8 @@ OPT2_BITS = ["push/pop", "copy propagation", "dead code", "jump-to-next", "narro
              "indexed addressing", "XMM copy cleanup", "branch threading", "if-conversion",
              "return-value registers", "rotates"]
 UNIT = "ms"                  # set from --metric
-OPT2_ALL = 0xFFFF            # the compiler's default mask
+OPT2_ALL = 0xFFFFFFFF        # the compiler's default mask: every pass on. The search drops the twelve passes named
+                             # above one at a time; the passes of the higher bits (docs/daemon.md) stay on.
 INPUTS = {                   # driver arguments: N M W NB seed
     "A": [],                                              # 2^20 elements: arrays of 1 to 8 MB
     "B": ["131072", "128", "384", "512", "777"],          # an eighth of that, other data: fits the 1 MB L2

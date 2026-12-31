@@ -1,0 +1,6 @@
+fn mbedtls_platform_zeroize calls=0
+loop mbedtls_platform_zeroize +1 trip=0
+if mbedtls_platform_zeroize +2 p=0
+cold block_cipher_df chacha20_block ctr_drbg_update_internal ecp_drbg_seed entropy_gather_internal entropy_update hmac_drbg_reseed_core load_file mbedtls_aes_free mbedtls_arc4_free memset_func
+cold-rest
+show mbedtls_sha256_ret mbedtls_sha256_process

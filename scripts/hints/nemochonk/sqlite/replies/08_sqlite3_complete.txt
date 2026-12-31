@@ -1,0 +1,13 @@
+fn sqlite3_complete calls=300000
+fn sqlite3_strnicmp calls=3
+loop sqlite3_complete +13 trip=46
+loop sqlite3_complete +61 trip=9.6
+loop sqlite3_complete +69 trip=3.3
+if sqlite3_complete +62 p=0
+if sqlite3_complete +67 p=0.6
+if sqlite3_complete +72 p=0.2
+if sqlite3_complete +80 p=0
+if sqlite3_complete +82 p=0
+if sqlite3_complete +84 p=0
+cold printSchemaLine sqlite3_complete16
+show sqlite3_complete sqlite3_strnicmp

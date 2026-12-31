@@ -1,0 +1,70 @@
+function: kernel_jacobi_1d
+verdict: kernels
+note: Each sweep reads one array and writes the interior of the other, one expression per element, so each is parallel over i with the element's operations in source order. The time loop alternates the two sweeps and becomes a sequence of launches. Elements 0 and n-1 are never written: both arrays are inout.
+--- kernel
+variant: timeloop
+loop: 0
+guard: tsteps >= 1 && n >= 3
+array: A | inout | double | &A[0] | n
+array: B | inout | double | &B[0] | n
+ints: tsteps | n
+work: 2.0 * tsteps * (n - 2)
+min-work: 8000000
+finals: t = tsteps | i = n - 1
+code:
+#include "gpucc_kernel.h"
+__global__ void k_sweep(const double* src, double* dst, long n) {
+    long i = 1 + GK_TID;
+    if (i < n - 1) dst[i] = 0.33333 * (src[i - 1] + src[i] + src[i + 1]);
+}
+GK_RUN {
+    long tsteps = I[0], n = I[1];
+    double *A = (double*)buf[0], *B = (double*)buf[1];
+    for (long t = 0; t < tsteps; t++) {
+        GK_LAUNCH(k_sweep, n - 2, A, B, n);
+        GK_LAUNCH(k_sweep, n - 2, B, A, n);
+    }
+    return GK_STATUS;
+}
+--- kernel
+variant: sweep
+loop: 1
+guard: n >= 3
+array: A | in | double | &A[0] | n
+array: B | inout | double | &B[0] | n - 1
+ints: n
+work: n - 2
+min-work: 8000000
+finals: i = n - 1
+code:
+#include "gpucc_kernel.h"
+__global__ void k_sweep(const double* src, double* dst, long n) {
+    long i = 1 + GK_TID;
+    if (i < n - 1) dst[i] = 0.33333 * (src[i - 1] + src[i] + src[i + 1]);
+}
+GK_RUN {
+    long n = I[0];
+    GK_LAUNCH(k_sweep, n - 2, (const double*)buf[0], (double*)buf[1], n);
+    return GK_STATUS;
+}
+--- kernel
+variant: sweep
+loop: 2
+guard: n >= 3
+array: B | in | double | &B[0] | n
+array: A | inout | double | &A[0] | n - 1
+ints: n
+work: n - 2
+min-work: 8000000
+finals: i = n - 1
+code:
+#include "gpucc_kernel.h"
+__global__ void k_sweep(const double* src, double* dst, long n) {
+    long i = 1 + GK_TID;
+    if (i < n - 1) dst[i] = 0.33333 * (src[i - 1] + src[i] + src[i + 1]);
+}
+GK_RUN {
+    long n = I[0];
+    GK_LAUNCH(k_sweep, n - 2, (const double*)buf[0], (double*)buf[1], n);
+    return GK_STATUS;
+}

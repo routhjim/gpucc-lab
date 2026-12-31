@@ -1,0 +1,10 @@
+fn ZSTD_wildcopy calls=5000 conf=0.4
+fn ZSTD_copy16 calls=16000000 conf=0.4
+if ZSTD_wildcopy +5 p=0 conf=0.8
+if ZSTD_wildcopy +12 p=0.5 conf=0.4
+loop ZSTD_wildcopy +15 trip=3000 conf=0.4
+loop ZSTD_wildcopy +16 trip=1
+loop ZSTD_wildcopy +17 trip=1
+loop ZSTD_wildcopy +19 trip=3000 conf=0.4
+cold ZSTD_execSequenceSplitLitBuffer ZSTD_copy8
+show ZSTD_decompressSequences ZSTD_execSequence ZSTD_storeSeq

@@ -108,6 +108,8 @@ struct X64Asm {
     __device__ __forceinline__ bool try_get_single_imm(uint32_t, int64_t&) const { return false; }
     __device__ __forceinline__ bool try_pop_rax_load(uint32_t) { return false; }
     __device__ __forceinline__ bool c1_frame_addr(uint32_t, int32_t&, uint32_t&) const { return false; }   // (IR recorder only)
+    __device__ __forceinline__ bool cg_tail_push_imm_pop(int64_t&) const { return false; }                  // (IR recorder only)
+    __device__ __forceinline__ bool cg_pop_byte_load() { return false; }                                    // (IR recorder only)
     __device__ __forceinline__ bool c1_frame_load(uint32_t, int32_t&) const { return false; }
     __device__ __forceinline__ void add_reloc(uint32_t off, uint32_t target_id, int32_t addend, uint8_t type, uint8_t tkind) {
         if (num_relocs < max_relocs) {
@@ -273,6 +275,7 @@ struct X64Asm {
     }
     __device__ __forceinline__ void mark_align(uint32_t, uint8_t) {}   // only the IR recorder keeps alignment requests
     __device__ __forceinline__ void mark_biased(uint32_t) {}
+    __device__ __forceinline__ void mark_cold(uint32_t) {}     // cgfix (IR recorder only)
     // -fprofile counter: `add qword [rip + .data + data_off], 1` (IR_PROF_INC)
     __device__ __forceinline__ void prof_inc(uint32_t data_off) {
         emit8(0x48); emit8(0x83); emit8(0x05);
@@ -417,6 +420,10 @@ struct X64Asm {
     __device__ __forceinline__ void bsr64(uint8_t d, uint8_t s) { rex(true,  d, 0, s); emit8(0x0F); emit8(0xBD); modrm(3, d, s); }
     __device__ __forceinline__ void bsf32(uint8_t d, uint8_t s) { rex(false, d, 0, s); emit8(0x0F); emit8(0xBC); modrm(3, d, s); }
     __device__ __forceinline__ void bsf64(uint8_t d, uint8_t s) { rex(true,  d, 0, s); emit8(0x0F); emit8(0xBC); modrm(3, d, s); }
+    __device__ __forceinline__ void bsr32_nz(uint8_t d, uint8_t s) { bsr32(d, s); }   // (see X64IrRec)
+    __device__ __forceinline__ void bsr64_nz(uint8_t d, uint8_t s) { bsr64(d, s); }
+    __device__ __forceinline__ void bsf32_nz(uint8_t d, uint8_t s) { bsf32(d, s); }
+    __device__ __forceinline__ void bsf64_nz(uint8_t d, uint8_t s) { bsf64(d, s); }
     __device__ __forceinline__ void popcnt32(uint8_t d, uint8_t s) { emit8(0xF3); rex(false, d, 0, s); emit8(0x0F); emit8(0xB8); modrm(3, d, s); }
     __device__ __forceinline__ void popcnt64(uint8_t d, uint8_t s) { emit8(0xF3); rex(true,  d, 0, s); emit8(0x0F); emit8(0xB8); modrm(3, d, s); }
 
@@ -459,6 +466,8 @@ struct X64Asm {
     __device__ __forceinline__ void subss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x5C, d, s); }
     __device__ __forceinline__ void mulss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x59, d, s); }
     __device__ __forceinline__ void divss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x5E, d, s); }
+    __device__ __forceinline__ void sqrtsd(uint8_t d, uint8_t s) { sse_rr(0xF2, 0x51, d, s); }
+    __device__ __forceinline__ void sqrtss(uint8_t d, uint8_t s) { sse_rr(0xF3, 0x51, d, s); }
     __device__ __forceinline__ void ucomisd(uint8_t d, uint8_t s) { sse_rr(0x66, 0x2E, d, s); }
     __device__ __forceinline__ void ucomiss(uint8_t d, uint8_t s) { sse_rr(0x00, 0x2E, d, s); }
     __device__ __forceinline__ void pxor_xx(uint8_t d, uint8_t s) { sse_rr(0x66, 0xEF, d, s); }

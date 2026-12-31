@@ -1,0 +1,3 @@
+function: computeTempOMP
+verdict: none
+note: the innermost loop uses computed and conditional neighbour indices rather than counter-plus-invariant subscripts, and also reads global amb_temp while storing, so initialising its declarations alone cannot produce an accepted loop

@@ -1,0 +1,3 @@
+function: vdbeSorterCompareInt
+verdict: none
+note: the keys are read through two byte pointers that are already locals; the compare loop runs over at most eight bytes and stops at the first difference. Reading the value as one word and comparing would load bytes the original does not load when it stops early (rule 2), and the length differs per serial type. The chain pTask->pSorter->pKeyInfo is walked once per call on either exit. No field is read twice, there is no constant argument, and gcc -O3 spends the same share of its time here.

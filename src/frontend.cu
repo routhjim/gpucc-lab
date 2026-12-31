@@ -5,6 +5,7 @@
 #include "gpu_struct_index.cuh"
 #include "gpu_offload_rewrite.hpp"
 #include "gpu_vec_rewrite.hpp"
+#include "gpu_kernel_rewrite.hpp"
 #include <algorithm>
 
 static int g_offload_mode = 0;
@@ -49,6 +50,53 @@ static void offload_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_t
     CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
 }
 
+// ---- -fgpu-kernels: nests with a verified GPU kernel in a sidecar file (gpu_kernel_rewrite.hpp) ----
+static std::vector<gpucc_gk::Entry> g_gk_entries;
+static int g_gk_mode = 0;   // 1: rewrite, 2: also report, 4: list every function with its hash
+void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int mode) {
+    g_gk_entries.clear();
+    if (entries) g_gk_entries = *entries;
+    g_gk_mode = mode;
+}
+
+// Same scheme as offload_rewrite_pp. Runs first, so that the hash it compares is that of the text
+// as the preprocessor left it.
+static void kernel_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
+    if (ts.src_size == 0 || num_tus == 0) return;
+    std::vector<char> h(ts.src_size);
+    std::vector<TuDesc> tus(num_tus);
+    CUDA_CHECK(cudaMemcpy(h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    std::vector<uint32_t> order(num_tus);
+    for (uint32_t i = 0; i < num_tus; i++) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return tus[a].pp_off < tus[b].pp_off; });
+    std::string out, piece;
+    uint32_t at = 0, changed = 0;
+    for (uint32_t oi = 0; oi < num_tus; oi++) {
+        TuDesc& t = tus[order[oi]];
+        if (t.pp_off < at || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return;   // not the layout this code expects: leave everything alone
+        out.append(h.data() + at, t.pp_off - at);
+        std::string_view src(h.data() + t.pp_off, t.pp_len);
+        std::vector<std::string> rep;
+        int n = (t.error_code == 0 && t.pp_len > 0) ? gpucc_gk::rewrite(src, g_gk_entries, piece, (g_gk_mode & 6) ? &rep : nullptr, (g_gk_mode & 4) != 0) : 0;
+        for (auto& r : rep) fprintf(stderr, "gpucc: gpu-kernels: input %u: %s\n", t.tu_id, r.c_str());
+        at = t.pp_off + t.pp_len;
+        t.pp_off = (uint32_t)out.size();
+        if (n > 0) { out += piece; changed++; } else out.append(src);
+        t.pp_len = (uint32_t)out.size() - t.pp_off;
+    }
+    if (!changed) return;
+    out.append(h.data() + at, ts.src_size - at);
+    if (out.size() + 64u > ts.src_cap) {
+        if (ts.d_src) cudaFree(ts.d_src);
+        ts.src_cap = (uint32_t)out.size() + (uint32_t)(out.size() >> 3) + 65536u;
+        CUDA_CHECK(cudaMalloc(&ts.d_src, ts.src_cap));
+    }
+    ts.src_size = (uint32_t)out.size();
+    CUDA_CHECK(cudaMemcpy(ts.d_src, out.data(), out.size(), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
+}
+
 // ---- loop vectoriser ----
 static int g_vectorize_mode = 0;
 void gpu_frontend_set_vectorize(int mode) { g_vectorize_mode = mode; }
@@ -69,6 +117,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.fp_reassoc = (g_vectorize_mode & 4) != 0;
     vo.unroll = (g_vectorize_mode >> 4) & 7;
     vo.wide_copy = (g_vectorize_mode & 8) != 0;
+    vo.fma = (g_vectorize_mode & 128) == 0;          // target table field `fma`
+    vo.interchange = (g_vectorize_mode & 256) == 0;
     std::string out, piece;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {
@@ -106,6 +156,7 @@ void gpu_run_frontend(
     bool tr = (getenv("GPUCC_TRACE") != nullptr);
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
+    if (g_gk_mode) kernel_rewrite_pp(ts, d_tus, num_tus);
     if (g_offload_mode) offload_rewrite_pp(ts, d_tus, num_tus);
     if (g_vectorize_mode & 1) vectorize_rewrite_pp(ts, d_tus, num_tus);   // loop vectoriser
     prof.total_pp_bytes = ts.src_size;

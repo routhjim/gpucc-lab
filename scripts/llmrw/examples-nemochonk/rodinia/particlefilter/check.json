@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "rodinia/particlefilter",
+  "fn": "particleFilter",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "every rejected innermost loop has per-element calls, a counter used as a value, conditional/indirect stores, or a recurrence; none has an accepted equivalent form."
+ }
+]

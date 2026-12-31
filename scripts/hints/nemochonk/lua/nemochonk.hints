@@ -1,0 +1,237 @@
+gpucc-profile 1
+# predicted by: unnamed model; program lua; scripts/hints/hints.py merge
+fn lapi.c index2value entries=200 src=predicted conf=0.5
+if lapi.c index2value +2.0 reached=200 taken=10 src=predicted conf=0.6
+if lapi.c index2value +5.0 reached=10 taken=0 src=predicted conf=0.6
+if lapi.c index2value +8.0 reached=190 taken=162 src=predicted conf=0.6
+if lapi.c index2value +13.0 reached=29 taken=26 src=predicted conf=0.5
+fn lapi.c lua_settop entries=50 src=predicted conf=0.65
+if lapi.c lua_settop +7.0 reached=50 taken=0 src=predicted conf=0.9
+loop lapi.c lua_settop +10.0 entries=0 iters=0 src=predicted conf=0.9
+if lapi.c lua_settop +19.0 reached=50 taken=0 src=predicted conf=0.9
+fn lapi.c lua_pushstring entries=20 src=predicted conf=0.7
+if lapi.c lua_pushstring +2.0 reached=20 taken=0 src=predicted conf=0.6
+if lapi.c lua_pushstring +11.0 reached=20 taken=1 src=predicted conf=0.5
+fn lapi.c lua_pushcclosure entries=130 src=predicted conf=0.7
+if lapi.c lua_pushcclosure +2.0 reached=130 taken=126 src=predicted conf=0.8
+loop lapi.c lua_pushcclosure +13.0 entries=4 iters=4 src=predicted conf=0.8
+if lapi.c lua_pushcclosure +19.0 reached=4 taken=1 src=predicted conf=0.4
+fn lapi.c lua_pushboolean entries=6 src=predicted conf=0.8
+fn lapi.c auxgetstr entries=0 src=predicted conf=0.6
+fn lapi.c auxsetstr entries=0 src=predicted conf=0.6
+fn lapi.c lua_setfield entries=132 src=predicted conf=0.7
+fn lauxlib.c findfield entries=0 src=predicted conf=0.6
+fn lauxlib.c lastlevel entries=0 src=predicted conf=0.6
+fn lauxlib.c luaL_checkstack entries=11 src=predicted conf=0.8
+fn lauxlib.c luaL_tolstring entries=1 src=predicted conf=0.6
+fn lauxlib.c luaL_setfuncs entries=11 src=predicted conf=0.8
+loop lauxlib.c luaL_setfuncs +2.0 entries=11 iters=132 src=predicted conf=0.8
+if lauxlib.c luaL_setfuncs +3.0 reached=132 taken=7 src=predicted conf=0.8
+loop lauxlib.c luaL_setfuncs +7.0 entries=125 iters=0 src=predicted conf=0.95
+fn lbaselib.c luaB_print entries=1 src=predicted conf=0.6
+fn lbaselib.c luaB_warn entries=0 src=predicted conf=0.6
+fn lbaselib.c luaB_pairs entries=0 src=predicted conf=0.9
+fn lbaselib.c luaB_ipairs entries=0 src=predicted conf=0.9
+fn lbaselib.c luaB_tostring entries=1 src=predicted conf=0.6
+fn lcorolib.c auxresume entries=0 src=predicted conf=0.8
+fn lcorolib.c luaB_cowrap entries=0 src=predicted conf=0.9
+fn ldblib.c db_debug entries=0 src=predicted conf=0.8
+fn ldebug.c getbaseline entries=0 src=predicted conf=0.6
+fn ldebug.c luaG_getfuncline entries=0 src=predicted conf=0.6
+fn ldebug.c lua_getstack entries=0 src=predicted conf=0.6
+fn ldebug.c collectvalidlines entries=0 src=predicted conf=0.6
+fn ldebug.c auxgetinfo entries=0 src=predicted conf=0.6
+fn ldebug.c findsetreg entries=0 src=predicted conf=0.6
+fn ldebug.c instack entries=0 src=predicted conf=0.6
+fn ldebug.c getupvalname entries=0 src=predicted conf=0.6
+fn ldebug.c luaG_runerror entries=0 src=predicted conf=0.6
+fn ldebug.c changedline entries=0 src=predicted conf=0.6
+fn ldebug.c luaG_tracecall entries=0 src=predicted conf=0.6
+fn ldebug.c luaG_traceexec entries=0 src=predicted conf=0.6
+fn ldo.c luaD_throw entries=0 src=predicted conf=0.6
+fn ldo.c correctstack entries=3 src=predicted conf=0.5
+fn ldo.c luaD_reallocstack entries=3 src=predicted conf=0.5
+fn ldo.c luaD_growstack entries=5 src=predicted conf=0.5
+fn ldo.c luaD_hookcall entries=0 src=predicted conf=0.6
+fn ldo.c tryfuncTM entries=0 src=predicted conf=0.6
+fn ldo.c luaD_poscall entries=3 src=predicted conf=0.6
+fn ldo.c prepCallInfo entries=29860704 src=predicted conf=0.6
+fn ldo.c precallC entries=1 src=predicted conf=0.6
+fn ldo.c luaD_pretailcall entries=0 src=predicted conf=0.6
+fn ldo.c luaD_precall entries=29860705 src=predicted conf=0.6
+if ldo.c luaD_precall +15.0 reached=7465176 taken=1 src=predicted conf=0.6
+if ldo.c luaD_precall +15.1 reached=1 taken=0 src=predicted conf=0.5
+loop ldo.c luaD_precall +18.0 entries=7465176 iters=0 src=predicted conf=0.6
+fn ldo.c luaD_call entries=2 src=predicted conf=0.6
+fn ldo.c resume_error entries=0 src=predicted conf=0.6
+fn ldump.c dumpSize entries=0 src=predicted conf=0.6
+fn ldump.c dumpDebug entries=0 src=predicted conf=0.6
+fn lfunc.c luaF_newLclosure entries=1 src=predicted conf=0.6
+fn lfunc.c luaF_findupval entries=1 src=predicted conf=0.6
+fn lfunc.c luaF_newtbcupval entries=0 src=predicted conf=0.6
+fn lfunc.c luaF_closeupval entries=1 src=predicted conf=0.6
+fn lfunc.c poptbclist entries=0 src=predicted conf=0.6
+fn lfunc.c luaF_close entries=1 src=predicted conf=0.8
+fn lgc.c luaC_barrier_ entries=0 src=predicted conf=0.6
+fn lgc.c luaC_barrierback_ entries=0 src=predicted conf=0.6
+fn lgc.c luaC_newobjdt entries=500 src=predicted conf=0.6
+fn lgc.c luaC_newobj entries=500 src=predicted conf=0.6
+fn lgc.c luaC_step entries=1 src=predicted conf=0.5
+fn liolib.c aux_lines entries=0 src=predicted conf=0.9
+fn liolib.c read_number entries=0 src=predicted conf=0.6
+fn liolib.c read_line entries=0 src=predicted conf=0.6
+fn liolib.c read_all entries=0 src=predicted conf=0.6
+fn liolib.c createmeta entries=0 src=predicted conf=0.8
+fn llex.c save entries=64 src=predicted conf=0.8
+fn llex.c lexerror entries=0 src=predicted conf=0.6
+fn llex.c luaX_newstring entries=18 src=predicted conf=0.6
+fn llex.c inclinenumber entries=0 src=predicted conf=0.6
+fn llex.c check_next1 entries=2 src=predicted conf=0.6
+fn llex.c read_numeral entries=4 src=predicted conf=0.6
+fn llex.c skip_sep entries=0 src=predicted conf=0.6
+fn llex.c read_long_string entries=0 src=predicted conf=0.6
+fn llex.c readutf8esc entries=0 src=predicted conf=0.6
+fn llex.c utf8esc entries=0 src=predicted conf=0.6
+fn llex.c readdecesc entries=0 src=predicted conf=0.6
+fn llex.c read_string entries=0 src=predicted conf=0.6
+fn llex.c llex entries=37 src=predicted conf=0.6
+loop llex.c llex +2.0 entries=37 iters=49 src=predicted conf=0.6
+if llex.c llex +14.0 reached=12 taken=12 src=predicted conf=0.6
+if llex.c llex +46.0 reached=12 taken=0 src=predicted conf=0.6
+if llex.c llex +47.0 reached=12 taken=0 src=predicted conf=0.6
+if llex.c llex +93.0 reached=12 taken=12 src=predicted conf=0.6
+loop llex.c llex +95.0 entries=12 iters=40 src=predicted conf=0.6
+if llex.c llex +101.0 reached=12 taken=5 src=predicted conf=0.6
+fn lmem.c luaM_toobig entries=0 src=predicted conf=0.6
+fn lmem.c tryagain entries=0 src=predicted conf=0.6
+fn lmem.c luaM_realloc_ entries=30 src=predicted conf=0.6
+fn lmem.c luaM_malloc_ entries=33 src=predicted conf=0.6
+if lmem.c luaM_malloc_ +1.0 reached=33 taken=0 src=predicted conf=0.6
+if lmem.c luaM_malloc_ +6.0 reached=33 taken=0 src=predicted conf=0.6
+if lmem.c luaM_malloc_ +8.0 reached=0 taken=0 src=predicted conf=0.6
+fn loadlib.c checkclib entries=0 src=predicted conf=0.8
+fn loadlib.c addtoclib entries=0 src=predicted conf=0.8
+fn loadlib.c lookforfunc entries=0 src=predicted conf=0.9
+fn lobject.c luaO_ceillog2 entries=33 src=predicted conf=0.6
+fn lobject.c l_str2dloc entries=0 src=predicted conf=0.6
+fn lobject.c luaO_utf8esc entries=0 src=predicted conf=0.6
+fn lobject.c luaO_pushvfstring entries=1 src=predicted conf=0.6
+fn loslib.c checkoption entries=0 src=predicted conf=0.6
+fn lparser.c solvegoto entries=0 src=predicted conf=0.6
+fn lparser.c findlabel entries=0 src=predicted conf=0.6
+fn lparser.c constructor entries=0 src=predicted conf=0.6
+fn lparser.c forlist entries=0 src=predicted conf=0.6
+fn lparser.c funcname entries=0 src=predicted conf=0.6
+fn lparser.c luaY_parser entries=1 src=predicted conf=0.6
+fn lstate.c luaE_extendCI entries=36 src=predicted conf=0.6
+fn lstate.c lua_newstate entries=1 src=predicted conf=0.6
+fn lstring.c luaS_hash entries=220 src=predicted conf=0.6
+loop lstring.c luaS_hash +2.0 entries=220 iters=1540 src=predicted conf=0.6
+fn lstring.c growstrtab entries=0 src=predicted conf=0.6
+fn lstring.c internshrstr entries=200 src=predicted conf=0.4
+loop lstring.c internshrstr +7.0 entries=200 iters=160 src=predicted conf=0.5
+if lstring.c internshrstr +8.0 reached=160 taken=43 src=predicted conf=0.5
+if lstring.c internshrstr +14.0 reached=200 taken=0 src=predicted conf=0.6
+fn lstring.c luaS_newlstr entries=100 src=predicted conf=0.6
+if lstring.c luaS_newlstr +1.0 reached=100 taken=98 src=predicted conf=0.6
+if lstring.c luaS_newlstr +5.0 reached=2 taken=0 src=predicted conf=0.6
+fn lstring.c luaS_new entries=200 src=predicted conf=0.5
+loop lstring.c luaS_new +4.0 entries=200 iters=390 src=predicted conf=0.5
+if lstring.c luaS_new +5.0 reached=390 taken=20 src=predicted conf=0.4
+loop lstring.c luaS_new +8.0 entries=200 iters=200 src=predicted conf=0.6
+fn lstrlib.c classend entries=0 src=predicted conf=0.6
+fn lstrlib.c matchbracketclass entries=0 src=predicted conf=0.6
+fn lstrlib.c matchbalance entries=0 src=predicted conf=0.6
+fn lstrlib.c max_expand entries=0 src=predicted conf=0.6
+fn lstrlib.c gmatch entries=0 src=predicted conf=0.9
+fn lstrlib.c add_s entries=0 src=predicted conf=0.6
+fn lstrlib.c add_value entries=0 src=predicted conf=0.8
+fn lstrlib.c getnum entries=0 src=predicted conf=0.6
+fn lstrlib.c packint entries=0 src=predicted conf=0.6
+fn lstrlib.c str_pack entries=0 src=predicted conf=0.6
+fn lstrlib.c unpackint entries=0 src=predicted conf=0.6
+fn lstrlib.c createmetatable entries=0 src=predicted conf=0.8
+fn ltable.c setlimittosize entries=30 src=predicted conf=0.6
+fn ltable.c getgeneric entries=0 src=predicted conf=0.9
+fn ltable.c freehash entries=30 src=predicted conf=0.6
+fn ltable.c computesizes entries=20 src=predicted conf=0.5
+loop ltable.c computesizes +6.0 entries=20 iters=60 src=predicted conf=0.5
+if ltable.c computesizes +10.0 reached=60 taken=0 src=predicted conf=0.6
+fn ltable.c numusearray entries=0 src=predicted conf=0.6
+fn ltable.c setnodevector entries=57 src=predicted conf=0.6
+if ltable.c setnodevector +1.0 reached=57 taken=24 src=predicted conf=0.6
+if ltable.c setnodevector +9.0 reached=33 taken=0 src=predicted conf=0.6
+loop ltable.c setnodevector +13.0 entries=33 iters=436 src=predicted conf=0.6
+fn ltable.c reinsert entries=30 src=predicted conf=0.6
+fn ltable.c exchangehashpart entries=30 src=predicted conf=0.6
+fn ltable.c luaH_resize entries=30 src=predicted conf=0.5
+if ltable.c luaH_resize +6.0 reached=30 taken=0 src=predicted conf=0.6
+if ltable.c luaH_resize +17.0 reached=30 taken=0 src=predicted conf=0.6
+loop ltable.c luaH_resize +24.0 entries=30 iters=6 src=predicted conf=0.5
+fn ltable.c rehash entries=25 src=predicted conf=0.5
+loop ltable.c rehash +6.0 entries=25 iters=800 src=predicted conf=0.6
+if ltable.c rehash +11.0 reached=25 taken=2 src=predicted conf=0.5
+fn ltable.c luaH_new entries=0 src=predicted conf=0.6
+fn ltable.c getfreepos entries=100 src=predicted conf=0.5
+if ltable.c getfreepos +1.0 reached=100 taken=95 src=predicted conf=0.5
+loop ltable.c getfreepos +2.0 entries=95 iters=190 src=predicted conf=0.5
+if ltable.c getfreepos +4.0 reached=190 taken=95 src=predicted conf=0.5
+fn ltable.c luaH_newkey entries=100 src=predicted conf=0.4
+if ltable.c luaH_newkey +3.0 reached=100 taken=0 src=predicted conf=0.6
+if ltable.c luaH_newkey +5.0 reached=100 taken=1 src=predicted conf=0.5
+if ltable.c luaH_newkey +15.0 reached=100 taken=0 src=predicted conf=0.6
+if ltable.c luaH_newkey +18.0 reached=100 taken=20 src=predicted conf=0.4
+if ltable.c luaH_newkey +21.0 reached=20 taken=20 src=predicted conf=0.6
+if ltable.c luaH_newkey +28.0 reached=20 taken=8 src=predicted conf=0.4
+loop ltable.c luaH_newkey +29.0 entries=8 iters=8 src=predicted conf=0.4
+if ltable.c luaH_newkey +33.0 reached=8 taken=2 src=predicted conf=0.4
+if ltable.c luaH_newkey +40.0 reached=12 taken=4 src=predicted conf=0.4
+fn ltable.c luaH_getint entries=0 src=predicted conf=0.9
+fn ltable.c luaH_getshortstr entries=1 src=predicted conf=0.9
+loop ltable.c luaH_getshortstr +3.0 entries=1 iters=1 src=predicted conf=0.5
+if ltable.c luaH_getshortstr +4.0 reached=1 taken=1 src=predicted conf=0.4
+if ltable.c luaH_getshortstr +8.0 reached=0 taken=0 src=predicted conf=0.4
+fn ltable.c luaH_getstr entries=1 src=predicted conf=0.6
+fn ltable.c luaH_get entries=0 src=predicted conf=0.9
+fn ltable.c luaH_setint entries=4 src=predicted conf=0.5
+fn ltablib.c checktab entries=0 src=predicted conf=0.8
+fn ltablib.c l_randomizePivot entries=0 src=predicted conf=0.6
+fn ltablib.c partition entries=0 src=predicted conf=0.6
+fn ltablib.c auxsort entries=0 src=predicted conf=0.8
+fn ltm.c luaT_gettm entries=0 src=predicted conf=0.5
+fn ltm.c luaT_gettmbyobj entries=0 src=predicted conf=0.5
+fn ltm.c luaT_objtypename entries=0 src=predicted conf=0.6
+fn ltm.c luaT_adjustvarargs entries=1 src=predicted conf=0.7
+fn ltm.c luaT_getvarargs entries=0 src=predicted conf=0.6
+fn lua.c addreturn entries=0 src=predicted conf=0.8
+fn lua.c multiline entries=0 src=predicted conf=0.6
+fn lundump.c loadUnsigned entries=0 src=predicted conf=0.6
+fn lundump.c loadCode entries=0 src=predicted conf=0.6
+fn lundump.c loadConstants entries=0 src=predicted conf=0.6
+fn lundump.c loadProtos entries=0 src=predicted conf=0.6
+fn lundump.c loadUpvalues entries=0 src=predicted conf=0.6
+fn lundump.c loadDebug entries=0 src=predicted conf=0.6
+fn lutf8lib.c utf8_decode entries=0 src=predicted conf=0.6
+fn lutf8lib.c byteoffset entries=0 src=predicted conf=0.6
+fn lutf8lib.c iter_codes entries=0 src=predicted conf=0.9
+fn lvm.c luaV_flttointeger entries=0 src=predicted conf=0.9
+fn lvm.c forprep entries=0 src=predicted conf=0.6
+fn lvm.c floatforloop entries=0 src=predicted conf=0.6
+fn lvm.c luaV_finishget entries=0 src=predicted conf=0.6
+fn lvm.c luaV_finishset entries=0 src=predicted conf=0.6
+fn lvm.c l_strcmp entries=0 src=predicted conf=0.6
+fn lvm.c LTnum entries=9227464 src=predicted conf=0.6
+fn lvm.c LEnum entries=0 src=predicted conf=0.6
+fn lvm.c lessthanothers entries=0 src=predicted conf=0.6
+fn lvm.c lessequalothers entries=0 src=predicted conf=0.6
+fn lvm.c copy2buff entries=0 src=predicted conf=0.6
+fn lvm.c luaV_concat entries=0 src=predicted conf=0.6
+fn lvm.c pushclosure entries=1 src=predicted conf=0.6
+fn lvm.c luaV_execute entries=1 src=predicted conf=0.6
+if lvm.c luaV_execute +12.0 reached=1 taken=0 src=predicted conf=0.6
+loop lvm.c luaV_execute +15.0 entries=1 iters=5 src=predicted conf=0.6
+if lvm.c luaV_execute +17.0 reached=5 taken=0 src=predicted conf=0.6
+loop lvm.c luaV_execute +71.0 entries=1 iters=1 src=predicted conf=0.6
+if lvm.c luaV_execute +95.0 reached=1 taken=1 src=predicted conf=0.6
+loop lvm.c luaV_execute +586.0 entries=1 iters=1 src=predicted conf=0.5
+fn lzio.c luaZ_fill entries=2 src=predicted conf=0.8

@@ -1,0 +1,35 @@
+fn ZSTD_decompressFrame calls=60
+fn ZSTD_frameHeaderSize_internal calls=60
+fn ZSTD_decodeFrameHeader calls=60
+fn ZSTD_getcBlockSize calls=2000 conf=0.85
+fn ZSTD_decompressBlock_internal calls=2000 conf=0.85
+fn ERR_isError calls=4000 conf=0.85
+fn ZSTD_DCtx_trace_end calls=60
+loop ZSTD_decompressFrame +7 trip=1
+loop ZSTD_decompressFrame +8 trip=1
+loop ZSTD_decompressFrame +13 trip=1
+loop ZSTD_decompressFrame +15 trip=1
+loop ZSTD_decompressFrame +20 trip=32 conf=0.85
+loop ZSTD_decompressFrame +28 trip=1
+loop ZSTD_decompressFrame +48 trip=1
+loop ZSTD_decompressFrame +49 trip=1
+loop ZSTD_decompressFrame +62 trip=1 conf=0.8
+loop ZSTD_decompressFrame +77 trip=1
+if ZSTD_decompressFrame +8 p=0
+if ZSTD_decompressFrame +12 p=0
+if ZSTD_decompressFrame +13 p=0
+if ZSTD_decompressFrame +15 p=0
+if ZSTD_decompressFrame +18 p=0
+if ZSTD_decompressFrame +25 p=0
+if ZSTD_decompressFrame +28 p=0
+if ZSTD_decompressFrame +29 p=0
+if ZSTD_decompressFrame +48 p=0
+if ZSTD_decompressFrame +50 p=0
+if ZSTD_decompressFrame +53 p=1
+if ZSTD_decompressFrame +59 p=0.03 conf=0.85
+if ZSTD_decompressFrame +61 p=1 conf=0.8
+if ZSTD_decompressFrame +62 p=0 conf=0.8
+if ZSTD_decompressFrame +65 p=0
+cold ZSTD_XXH64_digest ZSTD_XXH64_update ZSTD_copyRawBlock ZSTD_setRleBlock MEM_readLE32 _force_has_format_string
+show ZSTD_decompressBlock_internal ZSTD_getcBlockSize ZSTD_decodeFrameHeader
+cold-rest

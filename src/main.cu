@@ -2,6 +2,13 @@
 #include "host_vfs.hpp"
 #include "prof.hpp"
 #include "gpu_vec_ops.hpp"   // --print-vec-insns
+#include "gpu_kernel_rewrite.hpp"   // -fgpu-kernels: the sidecar reader
+#ifdef GPUCC_HIP
+#include "rt_start_guard.hpp"   // (hip-compat/) the HSA runtime's event threads start after its initialisation
+#else
+struct GpuccRtStart {};
+#endif
+#include "target_desc.hpp"
 
 // Debug aid for the AMD build (-DGPUCC_WARP_DBG): see hip-compat/cuda_runtime.h.
 #ifdef GPUCC_WARP_DBG
@@ -63,12 +70,9 @@ static std::string resolve_builtin_inc() {
     return "include";
 }
 
-// An inlining limit from the environment, packed into its 8-bit compile_flags field (0 = keep the default).
-static inline uint32_t inl_tune_bits(const char* name, uint32_t unit, uint32_t shift) {
-    const char* e = getenv(name);
-    if (!e) return 0u;
-    long v = atol(e);
-    uint32_t q = (v <= 0) ? 1u : (uint32_t)((v + unit - 1) / unit);
+// An inlining limit of the target table, packed into its 8-bit compile_flags field.
+static inline uint32_t inl_tune_bits(uint32_t v, uint32_t unit, uint32_t shift) {
+    uint32_t q = (v == 0u) ? 1u : (v + unit - 1u) / unit;
     return ((q > 255u) ? 255u : q) << shift;
 }
 
@@ -90,17 +94,24 @@ struct CliOpts {
     // one of the compile_flags bits.
     bool gpu_offload = false;
     bool offload_report = false;   // -fgpu-offload-report
+    // -fgpu-kernels=<sidecar>: nests with a verified GPU kernel try it first (docs/llm-gpu-kernels.md).
+    // Implies -fgpu-offload for the link step. -fgpu-kernels-keys lists every function with the hash
+    // a sidecar entry must carry.
+    std::vector<std::string> gpu_kernel_files;
+    bool gpu_kernel_keys = false;
     // Loop vectoriser (docs/vectorize.md): simple array loops get an AVX2 version behind a run-time
     // guard. A host-side source rewrite like -fgpu-offload. -fvectorize / GPUCC_VECTORIZE=1 turn it on;
-    // it is never applied with -mno-sse or -mcmodel=kernel, or when GPUCC_VECTOR_ISA is not avx2.
+    // it is never applied with -mno-sse or -mcmodel=kernel, or when the target has no AVX2
+    // (field avx2; GPUCC_VECTOR_ISA=<anything but avx2> clears it).
     // VECTORIZE_DEFAULT is the one line to flip to make it the default for hosted builds.
     static constexpr bool VECTORIZE_DEFAULT = false;
     bool vectorize = getenv("GPUCC_VECTORIZE") ? getenv("GPUCC_VECTORIZE")[0] == '1' : VECTORIZE_DEFAULT;
+    bool fcommon = false;   // -fcommon: tentative definitions are common symbols (the default is -fno-common, as in gcc 10+)
     bool vectorize_report = false;                                                               // -fvectorize-report
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
+    bool vector_interchange = !(getenv("GPUCC_VECTOR_INTERCHANGE") && getenv("GPUCC_VECTOR_INTERCHANGE")[0] == '0');   // exchange loop nests whose inner loop walks down a column
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
-    bool vector_isa_avx2 = !getenv("GPUCC_VECTOR_ISA") || std::string(getenv("GPUCC_VECTOR_ISA")) == "avx2";
     bool profile = false;
     bool compile_only = false;
     bool nostdinc = false;
@@ -108,16 +119,19 @@ struct CliOpts {
     bool show_help = false;
     bool prof_instrument = false;   // -fprofile: plant counters (docs/profile.md)
     std::string prof_use;           // -fprofile-use=<file>
+    // CPU the output is tuned for (src/target_desc.hpp). This lab build defaults to znver4: output may
+    // use Zen 4 instruction sets. --target=generic, -march=x86-64 or GPUCC_TARGET=generic for portable output.
+    // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
+    TargetDesc target = target_preset_znver4();
+    bool print_target = false;
+    std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
-    // GPUCC_INLINE_MAX_TOKS (largest callee body, tokens), GPUCC_INLINE_COLD_TOKS (largest body inlined outside
-    // loops), GPUCC_INLINE_BUDGET (callee tokens one function may absorb) override the built-in limits;
+    // The limits are fields of the target table (inline_max_toks, inline_cold_toks, inline_budget,
+    // inline_growth); GPUCC_INLINE_MAX_TOKS / _COLD_TOKS / _BUDGET / _GROWTH override them.
     // GPUCC_INLINE_LOOPS=1 also inlines larger bodies that contain loops.
     uint32_t compile_flags = ((getenv("GPUCC_INLINE_SMALL") && getenv("GPUCC_INLINE_SMALL")[0] == '0') ? (uint32_t)CF_NONE : (uint32_t)CF_INLINE_SMALL)
-        | ((getenv("GPUCC_INLINE_LOOPS") && getenv("GPUCC_INLINE_LOOPS")[0] == '1') ? (uint32_t)CF_INLINE_LOOPS : 0u)
-        | (inl_tune_bits("GPUCC_INLINE_GROWTH", 1u, 0u) > 7u ? 7u << CF_INL_GROWTH_SHIFT : inl_tune_bits("GPUCC_INLINE_GROWTH", 1u, CF_INL_GROWTH_SHIFT))
-        | inl_tune_bits("GPUCC_INLINE_COLD_TOKS", 8u, CF_INL_COLD_SHIFT)
-        | inl_tune_bits("GPUCC_INLINE_MAX_TOKS", 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits("GPUCC_INLINE_BUDGET", 256u, CF_INL_BUDGET_SHIFT);
+        | ((getenv("GPUCC_INLINE_LOOPS") && getenv("GPUCC_INLINE_LOOPS")[0] == '1') ? (uint32_t)CF_INLINE_LOOPS : 0u);
 };
 
 static inline std::string fast_stem(const std::string& p) {
@@ -185,6 +199,8 @@ static void print_usage(FILE* fp) {
         "  --profile              Print per-stage GPU pipeline timings\n"
         "  -fgpu-offload          Matrix-multiply loop nests try the GPU at run time (docs/gpu-offload.md);\n"
         "                         -fgpu-offload-report also lists the nests found\n"
+        "  -fgpu-kernels=<file>   Loop nests with a verified GPU kernel in this sidecar try it at run time\n"
+        "                         (docs/llm-gpu-kernels.md); implies the -fgpu-offload link step\n"
         "  -fvectorize            AVX2 versions of simple array loops behind a run-time guard (docs/vectorize.md);\n"
         "                         -fvectorize-report lists them, -fvectorize-fp-reassoc also reorders FP sums\n"
         "  -h, --help             Show this help message\n"
@@ -219,6 +235,26 @@ static std::string resolve_prof_rt() {
     return "src/rt/gpucc_prof_rt.c";
 }
 
+// Target table of one compile (src/target_desc.hpp). Order: preset default, GPUCC_TARGET, then the
+// options in command-line order (parse_cli_opts), then the single-field environment overrides.
+static bool cli_target_begin(CliOpts& opt) {
+    if (const char* te = getenv("GPUCC_TARGET")) {
+        if (!target_parse(opt.target, te, opt.target_err)) { fprintf(stderr, "gpucc: GPUCC_TARGET: %s\n", opt.target_err.c_str()); return false; }
+    }
+    return true;
+}
+// After the options: makes the table the one every stage reads, and derives what travels packed.
+static void cli_target_finish(CliOpts& opt) {
+    TargetDesc& t = opt.target;
+    target_apply_env(t);
+    opt.compile_flags &= ~((7u << CF_INL_GROWTH_SHIFT) | (255u << CF_INL_COLD_SHIFT) | (255u << CF_INL_MAXTOK_SHIFT) | (255u << CF_INL_BUDGET_SHIFT));
+    opt.compile_flags |= ((t.inline_growth < 1u ? 1u : t.inline_growth > 7u ? 7u : t.inline_growth) << CF_INL_GROWTH_SHIFT)
+        | inl_tune_bits(t.inline_cold_toks, 8u, CF_INL_COLD_SHIFT)
+        | inl_tune_bits(t.inline_max_toks, 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits(t.inline_budget, 256u, CF_INL_BUDGET_SHIFT);
+    gpucc_target() = t;
+    gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
+}
+
 static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -226,6 +262,27 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         if (a == "--print-prof-rt") { printf("%s\n", resolve_prof_rt().c_str()); exit(0); }
         if (a == "-fprofile") { opt.prof_instrument = true; continue; }
         if (a.rfind("-fprofile-use=", 0) == 0) { opt.prof_use = a.substr(14); continue; }
+        if (a == "--print-target") { opt.print_target = true; continue; }
+        if (a.rfind("--target=", 0) == 0) {   // our own syntax, strict: preset and/or field=value list
+            if (!target_parse(opt.target, a.substr(9), opt.target_err)) return false;
+            continue;
+        }
+        if (a.rfind("-march=", 0) == 0 || a.rfind("-mtune=", 0) == 0) {
+            // gcc spellings. -march=znver4|native: instruction sets and tuning. -mtune=: tuning only,
+            // the instruction sets stay as they were. CPU names we have no table for are ignored.
+            const std::string cpu = a.substr(7);
+            if (cpu == "znver4" || cpu == "native" || cpu == "x86-64" || cpu == "generic") {
+                const TargetDesc old = opt.target; std::string e;
+                target_parse(opt.target, cpu, e);
+                if (a[2] == 't') {
+#define X(n) opt.target.n = old.n;
+                    X(bmi1) X(bmi2) X(lzcnt) X(popcnt) X(movbe) X(adx) X(avx2) X(fma) X(avx512) X(sha) X(vaes) X(gfni)
+                    X(vec_regs) X(mask_regs) X(vector_bits)
+#undef X
+                }
+            }
+            continue;
+        }
         if (a == "--client" || a == "--daemon" || a == "--daemon-stop") continue;
         if (a == "--daemon-sock" && i + 1 < argc) { i++; continue; }
         if (a == "-c") { opt.compile_only = true; }
@@ -248,19 +305,23 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
+        else if (a == "-fcommon") { opt.fcommon = true; }
+        else if (a == "-fno-common") { opt.fcommon = false; }
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
         else if (a == "-fgpu-offload") { opt.gpu_offload = true; }
         else if (a == "-fgpu-offload-report") { opt.gpu_offload = true; opt.offload_report = true; }
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = false; }
+        else if (a.rfind("-fgpu-kernels=", 0) == 0) { opt.gpu_kernel_files.push_back(a.substr(14)); }
+        else if (a == "-fgpu-kernels-keys") { opt.gpu_kernel_keys = true; }
         else if (a == "-fvectorize" || a == "-ftree-vectorize") { opt.vectorize = true; }
         else if (a == "-fvectorize-report") { opt.vectorize = true; opt.vectorize_report = true; }
         else if (a == "-fno-vectorize" || a == "-fno-tree-vectorize") { opt.vectorize = false; }
         else if (a == "-fvectorize-fp-reassoc" || a == "-ffast-math" || a == "-fassociative-math") { opt.vector_fp_reassoc = true; }
         else if (a == "--print-vec-insns") {   // the numbers `__builtin_gpucc_vec` takes, as #defines (for tests)
             for (uint32_t k = 0; k < VI_COUNT; k++) printf("#define VI_%s %u\n", vec_insn_name(k), k);
-            printf("#define VI_BCAST %u\n#define VI_OUT %u\n", (unsigned)VI_BCAST, (unsigned)VI_OUT);
+            printf("#define VI_BCAST %u\n#define VI_OUT %u\n#define VI_ISREG %u\n", (unsigned)VI_BCAST, (unsigned)VI_OUT, (unsigned)VI_ISREG);
             static const char* const vk[] = {"F32", "F64", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"};
             for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
             exit(0);
@@ -321,7 +382,7 @@ struct DaemonState {
     }
 
     void init_once() {
-        cudaFree(0);
+        { GpuccRtStart rt_start; cudaFree(0); }
         gpucc_warp_dbg_init();
         CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
         (void)gpu_dev_info();
@@ -467,6 +528,79 @@ static void write_all_parallel(const WriteJob& j, bool& err) {
 // ============================================================
 // Core Compilation Driver (works identically in Cold-Start AND Daemon Mode!)
 // ============================================================
+// Start-up guard for a defect of the ROCm run-time (docs/amd-toolchain.md, "The run-time can fail
+// while it starts"): about once in several hundred processes the run-time's event thread goes wrong
+// when it starts. The process then dies with SIGSEGV, or dies in abort() on an exception thrown in
+// that thread, or the thread spins for ever and GPU work never completes. Nothing has been written
+// at that point, so the process starts itself again, once, and says so on stderr.
+//  - Signals: SIGSEGV and SIGABRT are guarded while the run-time starts (until the first calls into
+//    it and a small canary operation have returned).
+//  - Time: the start and the first front-end pass over the input (the first GPU work that has to
+//    complete; no output exists before it has) must finish within GPUCC_RT_START_MAX_S.
+// After that, and in the second start, crashes and hangs are left alone.
+//   GPUCC_RT_RESTART=0         guard off
+//   GPUCC_RT_START_MAX_S=<s>   the time limit (default 20; 0 = none)
+//   GPUCC_TEST_RT_CRASH=<ms>   test: SIGSEGV in another thread that many ms into the start
+//   GPUCC_TEST_RT_HANG=1       test: the start never finishes
+static char** g_rt_argv = nullptr;
+static char** g_rt_envp = nullptr;
+static std::atomic<int> g_rt_starting{0};
+static std::atomic<int> g_rt_timed{0};           // the time limit runs: until the first front-end pass has returned
+static struct sigaction g_rt_old_segv, g_rt_old_abrt;
+static void gpucc_rt_restart(const char* msg, size_t len) {
+    if (write(2, msg, len)) {}
+    alarm(0);                                    // a watchdog set for this start must not hit the next one early
+    execve("/proc/self/exe", g_rt_argv, g_rt_envp);
+}
+static void gpucc_rt_start_crash(int sig) {
+    if (g_rt_starting.exchange(0)) {
+        static const char msg[] = "gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once\n";
+        gpucc_rt_restart(msg, sizeof msg - 1);
+    }
+    // back to what it was: the fault repeats (or abort() raises again) and ends the process as usual
+    sigaction(SIGSEGV, &g_rt_old_segv, nullptr);
+    sigaction(SIGABRT, &g_rt_old_abrt, nullptr);
+}
+static void gpucc_rt_start_guard() {
+    const char* e = getenv("GPUCC_RT_RESTART");
+    if (!g_rt_argv || (e && e[0] == '0')) return;            // off, or this is the second start
+    size_t n = 0;
+    while (environ[n]) n++;
+    static std::vector<char*> envp;
+    static char marker[] = "GPUCC_RT_RESTART=0";
+    envp.clear();
+    for (size_t i = 0; i < n; i++)
+        if (strncmp(environ[i], "GPUCC_RT_RESTART=", 17) != 0 && strncmp(environ[i], "GPUCC_TEST_RT_", 14) != 0) envp.push_back(environ[i]);
+    envp.push_back(marker);
+    envp.push_back(nullptr);
+    g_rt_envp = envp.data();
+    struct sigaction sa{};
+    sa.sa_handler = gpucc_rt_start_crash;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGSEGV, &sa, &g_rt_old_segv) != 0) return;
+    if (sigaction(SIGABRT, &sa, &g_rt_old_abrt) != 0) { sigaction(SIGSEGV, &g_rt_old_segv, nullptr); return; }
+    g_rt_starting = 1;
+    const char* m = getenv("GPUCC_RT_START_MAX_S");
+    long max_ms = (m ? atol(m) : 20) * 1000;
+    if (max_ms <= 0) return;
+    g_rt_timed = 1;
+    std::thread([max_ms]() {                     // the hang: no answer within the limit
+        for (long t = 0; t < max_ms && g_rt_timed.load(); t += 20) usleep(20000);
+        if (g_rt_timed.exchange(0)) {
+            g_rt_starting = 0;
+            static const char msg[] = "gpucc: the GPU run-time did not come up in time (ROCm defect, see docs/amd-toolchain.md); starting again, once\n";
+            gpucc_rt_restart(msg, sizeof msg - 1);
+        }
+    }).detach();
+}
+static void gpucc_rt_start_done() {              // the run-time is up: the signal guard ends
+    if (g_rt_starting.exchange(0)) {
+        sigaction(SIGSEGV, &g_rt_old_segv, nullptr);
+        sigaction(SIGABRT, &g_rt_old_abrt, nullptr);
+    }
+}
+static void gpucc_rt_first_pass_done() { g_rt_timed = 0; }   // GPU work completes: the time limit ends
+
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     int out_dir_fd = -1;
     if (!opt.out_dir.empty() && opt.emit_archive.empty()) {
@@ -491,15 +625,32 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     // thread, which is only joined when run_compile returns: it finishes while the frontend runs.
     struct JoinOnExit { std::thread t; ~JoinOnExit() { if (t.joinable()) t.join(); } } be_preload;
     if (!daemon) {
+        gpucc_rt_start_guard();
         cuda_init_thr = std::thread([]() {
-            cudaFree(0);
+            if (const char* tc = getenv("GPUCC_TEST_RT_CRASH")) {    // SIGSEGV in another thread, <value> ms into the start
+                const int ms = atoi(tc);
+                std::thread([ms]() { usleep((useconds_t)ms * 1000u); if (g_rt_starting.load() || getenv("GPUCC_RT_RESTART")) raise(SIGSEGV); }).detach();
+            }
+            if (getenv("GPUCC_TEST_RT_HANG")) for (;;) pause();
+            { GpuccRtStart rt_start; cudaFree(0); }
             gpucc_warp_dbg_init();
             CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, gpucc_stack_bytes()));
             (void)gpu_dev_info();
+            if (g_rt_starting.load()) {
+                // the canary: one small GPU operation whose completion the run-time's event thread
+                // has to deliver; if that thread is stuck, this is where it shows
+                void* canary = nullptr;
+                if (cudaMalloc(&canary, 256) == cudaSuccess) {
+                    (void)cudaMemset(canary, 0, 256);
+                    (void)cudaDeviceSynchronize();
+                    (void)cudaFree(canary);
+                }
+            }
             if (!getenv("GPUCC_NO_PRELOAD")) gpu_frontend_preload();
+            gpucc_rt_start_done();
         });
         if (!getenv("GPUCC_NO_PRELOAD") && opt.arch == ARCH_D_IR_PIPELINE)
-            be_preload.t = std::thread([]() { cudaFree(0); gpu_backend_arch_d_preload(); });
+            be_preload.t = std::thread([]() { { GpuccRtStart rt_start; cudaFree(0); } gpu_backend_arch_d_preload(); });
     }
 
     auto wall_t0 = std::chrono::high_resolution_clock::now();
@@ -535,6 +686,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.reserve(1024);
         env_key.append(cwd); env_key.push_back('\0');
         env_key.append(std::to_string(opt.compile_flags)); env_key.push_back('\0');
+        env_key.append(std::to_string(target_hash(opt.target))); env_key.push_back('\0');
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
         env_key.push_back('\0');
@@ -893,10 +1045,25 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 for (uint32_t i = 0; i < w_count; i++) ph.wave_files.push_back(prof_basename(opt.inputs[wave_order[w_start + i]]));
         }
         gpu_frontend_set_offload(opt.gpu_offload ? (opt.offload_report ? 2 : 1) : 0);
-        gpu_frontend_set_vectorize((opt.vectorize && opt.vector_isa_avx2 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
+        gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
+        {
+            std::vector<gpucc_gk::Entry> gk;
+            for (const auto& f : opt.gpu_kernel_files)
+                if (!gpucc_gk::load(f, gk)) fprintf(stderr, "gpucc: warning: -fgpu-kernels: cannot read %s\n", f.c_str());
+            gpu_frontend_set_kernels(&gk, (gk.empty() ? 0 : (opt.offload_report ? 3 : 1)) | (opt.gpu_kernel_keys ? 4 : 0));
+        }
+        // -fvectorize with a target that has no 256-bit AVX2 (--target=generic, avx2=0, vector_bits=128), with
+        // -mno-sse or in kernel mode compiles the plain loops; the report says so, once.
+        if (opt.vectorize && opt.vectorize_report && w_start == 0 &&
+            (!opt.target.avx2 || opt.target.vector_bits < 256 || !cf_vectorize(opt.compile_flags)))
+            fprintf(stderr, "gpucc: vectorize: off for this compile: %s\n",
+                    !cf_vectorize(opt.compile_flags) ? "-mno-sse / kernel mode" : "the target has no 256-bit AVX2 (fields avx2, vector_bits)");
+        gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
-                                          ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0)) : 0);
+                                          ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
+                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256)) : 0);
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
+        gpucc_rt_first_pass_done();
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
         // arrays) for this wave, to compare runs when hunting nondeterminism.
         if (const char* dd = getenv("GPUCC_DUMP_DIR")) {
@@ -1232,6 +1399,24 @@ static int connect_daemon_sock(const std::string& sock_path) {
     return fd;
 }
 
+// Environment variables that travel from the client to the daemon with every request (the server
+// clears them all first, so a request never sees another request's or the server's own values):
+// the ones the driver reads per compile, plus everything that changes the target table.
+static const std::vector<const char*>& daemon_env_keys() {
+    static const std::vector<const char*> keys = []() {
+        std::vector<const char*> k = {
+            "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
+            "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS",
+            "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
+            "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
+        };
+        size_t n = 0; const char* const* t = target_env_names(n);
+        k.insert(k.end(), t, t + n);
+        return k;
+    }();
+    return keys;
+}
+
 static int run_daemon_client(int argc, char** argv, const std::string& sock_path, bool stop_cmd) {
     int fd = connect_daemon_sock(sock_path);
     if (fd < 0 && !stop_cmd) {
@@ -1279,12 +1464,8 @@ static int run_daemon_client(int argc, char** argv, const std::string& sock_path
         std::string cwd = ::getcwd(cwdbuf, sizeof(cwdbuf)) ? cwdbuf : ".";
         write_str(req, cwd);
 
-        static const char* ENV_KEYS[] = {
-            "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
-            "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS"
-        };
         std::vector<std::pair<std::string, std::string>> envs;
-        for (const char* k : ENV_KEYS) {
+        for (const char* k : daemon_env_keys()) {
             if (const char* v = getenv(k)) envs.emplace_back(k, v);
         }
         write_u32(req, (uint32_t)envs.size());
@@ -1347,11 +1528,6 @@ static int run_daemon_server(const std::string& sock_path) {
     int mf_out = (int)::syscall(SYS_memfd_create, "gpucc_out", 0);
     int mf_err = (int)::syscall(SYS_memfd_create, "gpucc_err", 0);
 
-    static const char* ENV_KEYS[] = {
-        "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
-        "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS"
-    };
-
     while (true) {
         int cfd = ::accept(srv, nullptr, nullptr);
         if (cfd < 0) {
@@ -1386,7 +1562,7 @@ static int run_daemon_server(const std::string& sock_path) {
         if (!ok) { ::close(cfd); continue; }
 
         // Apply client env & cwd
-        for (const char* k : ENV_KEYS) ::unsetenv(k);
+        for (const char* k : daemon_env_keys()) ::unsetenv(k);
         for (const auto& kv : envs) ::setenv(kv.first.c_str(), kv.second.c_str(), 1);
         if (!cwd.empty()) { int cr = ::chdir(cwd.c_str()); (void)cr; }
 
@@ -1403,11 +1579,16 @@ static int run_daemon_server(const std::string& sock_path) {
         for (uint32_t i = 0; i < rargc; i++) cargv[i] = &args[i][0];
         CliOpts opt;
         int rc = 1;
-        if (!parse_cli_opts((int)rargc, cargv.data(), opt)) {
-            print_usage(opt.show_help ? stdout : stderr);
+        if (!cli_target_begin(opt)) {
+            rc = 1;
+        } else if (!parse_cli_opts((int)rargc, cargv.data(), opt)) {
+            if (!opt.target_err.empty()) fprintf(stderr, "gpucc: --target: %s\n", opt.target_err.c_str());
+            else print_usage(opt.show_help ? stdout : stderr);
             rc = opt.show_help ? 0 : 1;
         } else {
-            rc = run_compile_and_link(opt, &daemon);
+            cli_target_finish(opt);
+            if (opt.print_target) { target_print(opt.target, stdout); rc = 0; }
+            else rc = run_compile_and_link(opt, &daemon);
         }
 
         fflush(stdout); fflush(stderr);
@@ -1481,7 +1662,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
         args.push_back("-o");
         args.push_back(exe_out);
         for (const auto& lf : opt.link_flags) args.push_back(lf);
-        if (opt.gpu_offload) {
+        if (opt.gpu_offload || !opt.gpu_kernel_files.empty()) {
             // The run-time library the rewritten loop nests call (runtime/build.sh puts it next to gpucc).
             std::string dir = offload_lib_dir();
             args.push_back("-L" + dir);
@@ -1539,12 +1720,18 @@ int main(int argc, char** argv) {
 
     // Enable lazy CUDA module loading BEFORE first CUDA runtime call!
     setenv("CUDA_MODULE_LOADING", "LAZY", 0);
+    g_rt_argv = argv;        // for the start-up guard (gpucc_rt_start_guard)
 
     CliOpts opt;
+    if (!cli_target_begin(opt)) return 1;
     if (!parse_cli_opts(argc, argv, opt)) {
+        if (!opt.target_err.empty()) { fprintf(stderr, "gpucc: --target: %s\n", opt.target_err.c_str()); return 1; }
+        if (opt.print_target) { cli_target_finish(opt); target_print(opt.target, stdout); return 0; }
         print_usage(opt.show_help ? stdout : stderr);
         return opt.show_help ? 0 : 1;
     }
+    cli_target_finish(opt);
+    if (opt.print_target) { target_print(opt.target, stdout); return 0; }
 
     return run_compile_and_link(opt, nullptr);
 }

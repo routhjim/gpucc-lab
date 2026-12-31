@@ -98,7 +98,20 @@ enum IrOpcode : uint8_t {
     // and no frame slot; the code generator plants it only where EFLAGS are dead.
     IR_PROF_INC,
     // ---- loop vectoriser (src/gpu_vec_ops.hpp) ----
-    IR_VEX           // one VEX-encoded vector instruction: r1 = d, r2 = memory base, imm = disp, aux = vec_mk_aux()
+    IR_VEX,          // one VEX-encoded vector instruction: r1 = d, r2 = memory base, imm = disp, aux = vec_mk_aux()
+    // ---- library math in line (try_gen_math_builtin) ----
+    IR_SQRTSD, IR_SQRTSS,  // r1 = dst xmm, r2 = src xmm (the upper bits of dst are kept, as for IR_ADDSD)
+    // ---- instruction-set extensions of the target (TargetCfg::isa) ----
+    // Created only by ir_target_select(), in the lowering kernel, after every optimizer pass: no pass
+    // ever meets one (o2_du describes them all the same). The three encoders share ir_emit_target_op().
+    IR_SHLX64, IR_SHRX64, IR_SARX64,   // BMI2: r1 = r1 shifted by register r2 (count taken modulo 64); EFLAGS untouched
+    IR_SHLX32, IR_SHRX32, IR_SARX32,   //       32-bit, count modulo 32, result zero-extended
+    IR_RORX32, IR_RORX64,              // BMI2: r1 = r2 rotated right by imm; EFLAGS untouched
+    IR_ANDN32, IR_ANDN64,              // BMI1: r1 = ~r1 & r2
+    IR_LZCNT32, IR_LZCNT64,            // r1 = leading zero bits of r2
+    IR_TZCNT32, IR_TZCNT64,            // BMI1: r1 = trailing zero bits of r2
+    IR_MOVBE_RM32, IR_MOVBE_RM64,      // r1 = byte-swapped load from [r2 + imm (+ index)]
+    IR_RORX_RM32, IR_RORX_RM64         // BMI2: r1 = load from [r2 + low half of imm (+ index)] rotated right by bits 32..39 of imm
 };
 #define IR_CC_JTAB 0x10u
 // Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
@@ -135,7 +148,7 @@ __host__ __device__ __forceinline__ bool ir_is_mem_op(uint8_t op) {
         case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
         case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
         case IR_MOVSD_XM: case IR_MOVSD_MX: case IR_MOVSS_XM: case IR_MOVSS_MX:
-        case IR_LEA_IDX:
+        case IR_LEA_IDX: case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
             return true;
         default: return false;
     }
@@ -147,6 +160,72 @@ __host__ __device__ __forceinline__ uint8_t  ir_idx_reg(const IrOp& o)   { retur
 __host__ __device__ __forceinline__ uint8_t  ir_idx_scale(const IrOp& o) { return (uint8_t)((o.aux >> 8) & 3u); }
 __host__ __device__ __forceinline__ uint32_t ir_mk_idx(uint8_t idx, uint8_t scale) {
     return IR_IDX_MAGIC | ((uint32_t)(scale & 3u) << 8) | (uint32_t)(idx & 15u);
+}
+
+// Machine code of the target-extension ops. E: an encoder with emit8, rex, modrm and emit_mem_disp
+// (X64Asm on the device, HostX64Enc on the host). Returns false for any other op.
+template <class E>
+__host__ __device__ inline void ir_emit_vex_gpr(E& e, uint8_t map, uint8_t pp, bool w, uint8_t opc, uint8_t reg, uint8_t vvvv, uint8_t rm) {
+    e.emit8(0xC4);
+    e.emit8((uint8_t)((((reg >> 3) & 1u) ? 0u : 0x80u) | 0x40u | (((rm >> 3) & 1u) ? 0u : 0x20u) | map));
+    e.emit8((uint8_t)((w ? 0x80u : 0u) | ((~(uint32_t)vvvv & 15u) << 3) | pp));
+    e.emit8(opc);
+    e.emit8((uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
+}
+template <class E>
+__host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
+    switch (o.op) {
+        case IR_SHLX64: case IR_SHLX32: ir_emit_vex_gpr(e, 2, 1, o.op == IR_SHLX64, 0xF7, o.r1, o.r2, o.r1); return true;
+        case IR_SARX64: case IR_SARX32: ir_emit_vex_gpr(e, 2, 2, o.op == IR_SARX64, 0xF7, o.r1, o.r2, o.r1); return true;
+        case IR_SHRX64: case IR_SHRX32: ir_emit_vex_gpr(e, 2, 3, o.op == IR_SHRX64, 0xF7, o.r1, o.r2, o.r1); return true;
+        case IR_RORX64: case IR_RORX32:
+            ir_emit_vex_gpr(e, 3, 3, o.op == IR_RORX64, 0xF0, o.r1, 0, o.r2); e.emit8((uint8_t)o.imm); return true;
+        case IR_ANDN64: case IR_ANDN32: ir_emit_vex_gpr(e, 2, 0, o.op == IR_ANDN64, 0xF2, o.r1, o.r1, o.r2); return true;
+        case IR_LZCNT64: case IR_LZCNT32:
+            e.emit8(0xF3); e.rex(o.op == IR_LZCNT64, o.r1, 0, o.r2); e.emit8(0x0F); e.emit8(0xBD); e.modrm(3, o.r1, o.r2); return true;
+        case IR_TZCNT64: case IR_TZCNT32:
+            e.emit8(0xF3); e.rex(o.op == IR_TZCNT64, o.r1, 0, o.r2); e.emit8(0x0F); e.emit8(0xBC); e.modrm(3, o.r1, o.r2); return true;
+        case IR_MOVBE_RM64: case IR_MOVBE_RM32:   // the caller has set the index register, if any
+            e.rex(o.op == IR_MOVBE_RM64, o.r1, 0, o.r2); e.emit8(0x0F); e.emit8(0x38); e.emit8(0xF0);
+            e.emit_mem_disp(o.r1, o.r2, (int32_t)(int64_t)o.imm); return true;
+        case IR_RORX_RM64: case IR_RORX_RM32: {   // VEX.LZ.F2.0F3A F0 /r ib with a memory operand
+            const uint8_t ix = (e.idx_reg != 0xFFu) ? e.idx_reg : (uint8_t)0;
+            e.emit8(0xC4);
+            e.emit8((uint8_t)((((o.r1 >> 3) & 1u) ? 0u : 0x80u) | (((ix >> 3) & 1u) ? 0u : 0x40u) | (((o.r2 >> 3) & 1u) ? 0u : 0x20u) | 3u));
+            e.emit8((uint8_t)(((o.op == IR_RORX_RM64) ? 0x80u : 0u) | 0x78u | 3u));
+            e.emit8(0xF0);
+            e.emit_mem_disp(o.r1, o.r2, (int32_t)(uint32_t)o.imm);
+            e.emit8((uint8_t)(o.imm >> 32)); return true;
+        }
+        default: return false;
+    }
+}
+// cgfix: unlikely code out of the fall-through path.
+// A forward IR_JMP or IR_JCC whose `aux` is IR_COLD_MAGIC | <its own target> says: the ops between me
+// and my target are an arm that __builtin_expect calls unlikely. Nothing about the IR changes: read in
+// order it means what it meant without the mark, and every pass and every emitter may ignore it. The
+// GPU lowering (lower_x86_warp) places such a region behind the rest of the function:
+//     jcc  E; <region>; E:        ->   j!cc R; E: ...  ret;   R: <region>; jmp E
+//     jmp  E; <region>; E:        ->   E: ...  ret;           R: <region>; jmp E      (the jmp is dropped)
+// This is a permutation of the layout, correct for any region whatever it contains: the only way in by
+// falling through is from the marked jump, the only way out by falling through is into E, and both
+// become jumps. A pass that retargets the jump changes `imm` and not `aux`, and the mark is void.
+#define IR_COLD_MAGIC 0xC0000000u
+__host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32_t i, uint32_t& e) {
+    const IrOp& o = ops[i];
+    if ((o.aux & 0xC0000000u) != IR_COLD_MAGIC) return false;
+    if (!(o.op == IR_JMP || (o.op == IR_JCC && o.r1 <= 15u)) || (o.flags & 0x30u)) return false;
+    e = (uint32_t)o.imm;
+    if ((o.aux & 0x3FFFFFFFu) != e || o.imm != (uint64_t)e || e <= i + 1u || e >= n) return false;
+    bool any = false;
+    for (uint32_t k = i + 1u; k < e; k++) {
+        const uint8_t op = ops[k].op;
+        if (op == IR_NOP || op == IR_FRAME_KILL) continue;
+        // (ops whose place in the function means something to someone else stay where they are)
+        if (op == IR_PROLOGUE_SUB_RSP || op == IR_INLINE_ASM || op == IR_ASM_BARRIER || op == IR_RAW_BYTES || op == IR_CLABEL) return false;
+        any = true;
+    }
+    return any;
 }
 
 // ============================================================
@@ -241,6 +320,24 @@ struct X64IrRec {
         disp = (int32_t)(int64_t)o.imm;
         return true;
     }
+    // cgfix: are the last three ops exactly `push rax; mov rax, imm; pop rcx`? Gives the constant.
+    __device__ __forceinline__ bool cg_tail_push_imm_pop(int64_t& c) const {
+        if (overflow || next_seg || pos < 3u || pos > cap) return false;
+        const IrOp& p0 = ops[pos - 3u]; const IrOp& p1 = ops[pos - 2u]; const IrOp& p2 = ops[pos - 1u];
+        if (p0.op != IR_PUSH || p0.r1 != RAX || p2.op != IR_POP || p2.r1 != RCX) return false;
+        if ((p1.op != IR_MOV_RI64 && p1.op != IR_MOV_RI32) || p1.r1 != RAX) return false;
+        if ((p0.flags | p1.flags | p2.flags) & 0x30u) return false;
+        c = (p1.op == IR_MOV_RI32) ? (int64_t)(uint64_t)(uint32_t)p1.imm : (int64_t)p1.imm;
+        return true;
+    }
+    // cgfix: is the last op the plain byte load `movzx eax, byte [rax]`? Drops it (the address stays in RAX).
+    __device__ __forceinline__ bool cg_pop_byte_load() {
+        if (overflow || next_seg || pos == 0u || pos > cap) return false;
+        const IrOp& o = ops[pos - 1u];
+        if (o.op != IR_MOVZX_RM8 || o.r1 != RAX || o.r2 != RAX || o.imm != 0ull || o.aux != 0u || (o.flags & 0x30u)) return false;
+        pos--;
+        return true;
+    }
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
@@ -264,6 +361,15 @@ struct X64IrRec {
     // if-conversion leaves it a branch (flag bit 6; on a backward jump the bit is part of the alignment code)
     __device__ __forceinline__ void mark_biased(uint32_t idx) {
         if (idx < cap && idx < pos && ops[idx].op == IR_JCC) ops[idx].flags |= 0x40u;
+    }
+    // cgfix: the ops between forward jump `idx` and its target (already patched in) are unlikely to run
+    // (__builtin_expect): see ir_cold_mark. The mark is the target itself, kept in `aux`.
+    __device__ __forceinline__ void mark_cold(uint32_t idx) {
+        if (idx >= cap || idx >= pos || overflow) return;
+        IrOp& o = ops[idx];
+        if (!(o.op == IR_JMP || (o.op == IR_JCC && o.r1 <= 15u)) || o.aux != 0u) return;
+        if (o.imm <= (uint64_t)idx + 1ull || o.imm >= 0x3FFFFFFFull) return;
+        o.aux = IR_COLD_MAGIC | (uint32_t)o.imm;
     }
     __device__ __forceinline__ void prof_inc(uint32_t data_off) {
         const uint8_t seg = next_seg; next_seg = 0;
@@ -389,6 +495,13 @@ struct X64IrRec {
     __device__ __forceinline__ void bsf64(uint8_t d, uint8_t s) { emit_ir(IR_BSF64, d, s); }
     __device__ __forceinline__ void popcnt32(uint8_t d, uint8_t s) { emit_ir(IR_POPCNT32, d, s); }
     __device__ __forceinline__ void popcnt64(uint8_t d, uint8_t s) { emit_ir(IR_POPCNT64, d, s); }
+    // __builtin_clz / __builtin_ctz: the result for a zero operand is undefined, so (unlike a bsr / bsf
+    // written in inline asm, which may rely on the destination staying as it was) the op may become
+    // lzcnt / tzcnt. aux = 1 says so to ir_target_select().
+    __device__ __forceinline__ void bsr32_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSR32, d, s, 0, 1u); }
+    __device__ __forceinline__ void bsr64_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSR64, d, s, 0, 1u); }
+    __device__ __forceinline__ void bsf32_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSF32, d, s, 0, 1u); }
+    __device__ __forceinline__ void bsf64_nz(uint8_t d, uint8_t s) { emit_ir(IR_BSF64, d, s, 0, 1u); }
 
     __device__ __forceinline__ void movsd_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVSD_RR, d, s); }
     __device__ __forceinline__ void movss_rr(uint8_t d, uint8_t s) { emit_ir(IR_MOVSS_RR, d, s); }
@@ -417,6 +530,8 @@ struct X64IrRec {
     __device__ __forceinline__ void cvtsi2ss64(uint8_t d, uint8_t s) { emit_ir(IR_CVTSI2SS64, d, s); }
     __device__ __forceinline__ void cvttsd2si64(uint8_t d, uint8_t s) { emit_ir(IR_CVTTSD2SI64, d, s); }
     __device__ __forceinline__ void cvttss2si64(uint8_t d, uint8_t s) { emit_ir(IR_CVTTSS2SI64, d, s); }
+    __device__ __forceinline__ void sqrtsd(uint8_t d, uint8_t s) { emit_ir(IR_SQRTSD, d, s); }
+    __device__ __forceinline__ void sqrtss(uint8_t d, uint8_t s) { emit_ir(IR_SQRTSS, d, s); }
     // ---- loop vectoriser: one IR_VEX op (operands as in src/gpu_vec_ops.hpp) ----
     __device__ __forceinline__ void vec_insn(uint32_t insn, uint32_t l, uint8_t d, uint8_t s1, uint8_t s2, uint8_t imm8,
                                              bool mem, uint8_t base, int32_t disp) {
@@ -1190,7 +1305,8 @@ __global__ void k_arch_d_opt_regalloc(
     uint32_t opt2_big_min = 0xFFFFFFFFu, uint32_t opt2_big_cap = 0u,
     uint32_t* __restrict__ d_opt2_slot = nullptr,          // O2S_W words per O2Pre record (frame-slot stage), or null
     uint32_t* __restrict__ d_opt2_work = nullptr,          // O2S_WORK words per warp of this kernel
-    int max_prom = 5)                                      // callee-saved registers for the old promotion (Step 2C)
+    int max_prom = 5,                                      // callee-saved registers for the old promotion (Step 2C)
+    uint32_t opt2_passes2 = 0x0FFFFFFFu)                   // GPUCC_OPT2B (see O2B_* in gpu_ir_opt2.cuh)
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1236,7 +1352,7 @@ __global__ void k_arch_d_opt_regalloc(
             } else {
                 opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
                           d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + jid,
-                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr);
+                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr, opt2_passes2);
             }
         }
         GPUCC_REJOIN();
@@ -1253,6 +1369,11 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_LEA_IDX:   a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
             case IR_MOVAPS_XX: a.movaps_xx(o.r1, o.r2); break;
             case IR_VEX:       vec_encode(a, o.r1, o.r2, (int32_t)(int64_t)o.imm, o.aux); break;   // loop vectoriser
+            case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
+            case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
+            case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
+            case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+                ir_emit_target_op(a, o); break;
             case IR_CMOV64:    a.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
             case IR_ROL32_I:   a.rol_i(false, o.r1, o.r2); break;
             case IR_ROL64_I:   a.rol_i(true, o.r1, o.r2); break;
@@ -1423,6 +1544,190 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_CVTSI2SS64: a.cvtsi2ss64(o.r1, o.r2); break;
             case IR_CVTTSD2SI64: a.cvttsd2si64(o.r1, o.r2); break;
             case IR_CVTTSS2SI64: a.cvttss2si64(o.r1, o.r2); break;
+            case IR_SQRTSD:   a.sqrtsd(o.r1, o.r2); break;
+            case IR_SQRTSS:   a.sqrtss(o.r1, o.r2); break;
+    }
+}
+
+// ---- Target instruction selection (TargetCfg::isa; nothing happens when it is 0) ----
+// Rewrites the final IR of one function in place, all lanes together, before it is encoded:
+//   BMI2   mov rcx, X ; shl/shr/sar T, cl   ->  shlx/shrx/sarx T, T, X     when RCX is dead afterwards
+//          mov D, S   ; rol D, k            ->  rorx D, S, width - k      (S a register or a memory operand;
+//                                                                           not a frame slot with TGT_MEM_RENAME)
+//   BMI1   not T      ; and T, S            ->  andn T, T, S
+//          bsf D, S (from __builtin_ctz)    ->  tzcnt D, S                  when EFLAGS are dead afterwards
+//   LZCNT  bsr D, S ; xor D, 31|63 (__builtin_clz) -> lzcnt D, S            when EFLAGS are dead afterwards
+//   MOVBE  mov D, [mem] ; bswap D           ->  movbe D, [mem]
+// A pair is two ops with nothing but NOPs between them and no jump into the second one or into the
+// NOPs. The first op becomes a NOP and the second the new instruction, so IR indices stay valid.
+// `mark` is one scratch word per op (the lowering's ir_pos, not yet in use): bit 0 = some jump lands
+// here, bits 4.. = the decision for the pair that starts here. Deciding and rewriting are separate
+// sweeps, so every decision is made on the unchanged function; no op is the first of one pair and
+// the second of another (the two kinds of op are disjoint), so the rewrites do not meet.
+// "Dead afterwards" is found by walking forward through straight-line code until the register is
+// overwritten (or the function returns); anything else - a use, a jump, a join, inline asm, more
+// than 32 ops - counts as alive.
+__device__ inline bool ir_tsel_dead_after(const IrOp* ops, const uint32_t* mark, uint32_t n, uint32_t j, uint32_t x) {
+    uint32_t steps = 0u;
+    for (uint32_t k = j + 1u; k < n && steps < 32u; k++) {
+        if (mark[k] & 1u) return false;
+        const IrOp& o = ops[k];
+        if (o.op == IR_NOP) continue;
+        if (o.op == IR_CLABEL) return false;
+        steps++;
+        const O2Du d = o2_du(o);
+        if ((d.prop & (O2P_BAIL | O2P_BRANCH)) || (d.use & x)) return false;
+        x &= ~d.def;
+        if (!x) return true;
+        if (d.prop & O2P_STOP) return o.op == IR_RET || o.op == IR_UD2;
+    }
+    return false;
+}
+#define IR_TSEL_SHLX  1u
+#define IR_TSEL_RORX  2u
+#define IR_TSEL_ANDN  3u
+#define IR_TSEL_LZCNT 4u
+#define IR_TSEL_TZCNT 5u
+#define IR_TSEL_MOVBE 6u    // also: any pair that starts with a load, until its second op is known
+#define IR_TSEL_RORXM 7u
+__device__ inline void ir_target_select(uint32_t lane, IrOp* ops, uint32_t* mark, uint32_t n, uint32_t isa) {
+    for (uint32_t i = lane; i < n; i += 32u) mark[i] = 0u;
+    __syncwarp();
+    for (uint32_t i = lane; i < n; i += 32u) {
+        const uint8_t op = ops[i].op;
+        if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm < n) atomicOr(&mark[(uint32_t)ops[i].imm], 1u);
+    }
+    __syncwarp();
+    for (uint32_t i = lane; i < n; i += 32u) {
+        const IrOp a = ops[i];
+        if (a.flags & 0x30u) continue;                      // segment prefix
+        uint32_t kind = 0u;
+        switch (a.op) {
+            case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSXD_RR:
+            case IR_MOVZX_RR8: case IR_MOVSX_RR8: case IR_MOVZX_RR16: case IR_MOVSX_RR16:
+                // every one of these leaves the low six bits of the source in the destination
+                if ((isa & TGT_BMI2) && a.r1 == RCX && a.r2 != RCX && a.r2 < 16u) kind = IR_TSEL_SHLX;
+                else if ((isa & TGT_BMI2) && (a.op == IR_MOV_RR64 || a.op == IR_MOV_RR32) && a.r1 != a.r2 && a.r1 < 16u && a.r2 < 16u) kind = IR_TSEL_RORX;
+                break;
+            case IR_NOT64: case IR_NOT32: if (isa & TGT_BMI1) kind = IR_TSEL_ANDN; break;
+            case IR_BSR32: case IR_BSR64: if ((isa & TGT_LZCNT) && a.aux == 1u) kind = IR_TSEL_LZCNT; break;
+            case IR_BSF32: case IR_BSF64: if ((isa & TGT_BMI1) && a.aux == 1u) kind = IR_TSEL_TZCNT; break;
+            case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM: if (isa & (TGT_MOVBE | TGT_BMI2)) kind = IR_TSEL_MOVBE; break;
+            default: break;
+        }
+        if (!kind) continue;
+        if (kind == IR_TSEL_TZCNT) {
+            if (ir_tsel_dead_after(ops, mark, n, i, O2_FLAGS)) atomicOr(&mark[i], kind << 4);
+            continue;
+        }
+        uint32_t j = i + 1u;
+        while (j < n && j < i + 8u && ops[j].op == IR_NOP && !(mark[j] & 1u)) j++;
+        if (j >= n || j >= i + 8u || (mark[j] & 1u)) continue;
+        const IrOp b = ops[j];
+        if (b.flags & 0x30u) continue;
+        bool ok = false;
+        if (kind == IR_TSEL_SHLX || kind == IR_TSEL_RORX) {
+            const bool sh = b.op == IR_SHL_CL64 || b.op == IR_SHR_CL64 || b.op == IR_SAR_CL64 ||
+                            b.op == IR_SHL_CL32 || b.op == IR_SHR_CL32 || b.op == IR_SAR_CL32;
+            if (kind == IR_TSEL_SHLX && sh && b.r1 != RCX && b.r1 < 16u) ok = ir_tsel_dead_after(ops, mark, n, j, O2_G(RCX));
+            else if (!sh && (a.op == IR_MOV_RR64 || a.op == IR_MOV_RR32) && a.r1 != a.r2 && b.r1 == a.r1 &&
+                     ((b.op == IR_ROL32_I && b.r2 >= 1u && b.r2 <= 31u) ||
+                      (b.op == IR_ROL64_I && a.op == IR_MOV_RR64 && b.r2 >= 1u && b.r2 <= 63u))) { kind = IR_TSEL_RORX; ok = true; }
+        } else if (kind == IR_TSEL_ANDN) {
+            ok = b.r1 == a.r1 && b.r2 != a.r1 && b.r2 < 16u &&
+                 (b.op == IR_AND_RR32 || (b.op == IR_AND_RR64 && a.op == IR_NOT64));
+        } else if (kind == IR_TSEL_LZCNT) {
+            const uint32_t want = (a.op == IR_BSR32) ? 31u : 63u;
+            ok = (b.op == IR_XOR_RI64 || b.op == IR_XOR_RI32) && b.r1 == a.r1 && (uint32_t)b.imm == want &&
+                 (b.op == IR_XOR_RI32 || b.imm == (uint64_t)want) && ir_tsel_dead_after(ops, mark, n, j, O2_FLAGS);
+        } else if (kind == IR_TSEL_MOVBE) {
+            if (b.r1 != a.r1 || a.r1 >= 16u) continue;
+            // A frame slot on a core that renames memory (TGT_MEM_RENAME): the plain load costs nothing when
+            // the slot was stored to shortly before, a load folded into another instruction waits for the store.
+            // (SHA-256, whose state lives in frame slots: 9% fewer instructions folded, but 1.7% more cycles.)
+            if ((isa & TGT_MEM_RENAME) && (a.r2 == RBP || a.r2 == RSP) && !ir_has_idx(a)) continue;
+            if ((isa & TGT_MOVBE) && ((a.op == IR_MOV_RM32 && b.op == IR_BSWAP32) || (a.op == IR_MOV_RM64 && b.op == IR_BSWAP64))) ok = true;
+            else if ((isa & TGT_BMI2) &&     // a 32-bit rotate reads only the low half, so a sign-extending load will do too
+                     ((b.op == IR_ROL32_I && a.op != IR_MOV_RM64 && b.r2 >= 1u && b.r2 <= 31u) ||
+                      (b.op == IR_ROL64_I && a.op == IR_MOV_RM64 && b.r2 >= 1u && b.r2 <= 63u))) { kind = IR_TSEL_RORXM; ok = true; }
+        }
+        if (ok) atomicOr(&mark[i], (kind << 4) | ((j - i) << 8));
+    }
+    __syncwarp();
+    for (uint32_t i = lane; i < n; i += 32u) {
+        const uint32_t m = mark[i], kind = (m >> 4) & 15u, j = i + (m >> 8);
+        if (!kind) continue;
+        const IrOp a = ops[i], b = ops[j];
+        IrOp r = b;
+        switch (kind) {
+            case IR_TSEL_SHLX:
+                r.op = (uint8_t)((b.op == IR_SHL_CL64) ? IR_SHLX64 : (b.op == IR_SHR_CL64) ? IR_SHRX64 : (b.op == IR_SAR_CL64) ? IR_SARX64 :
+                                 (b.op == IR_SHL_CL32) ? IR_SHLX32 : (b.op == IR_SHR_CL32) ? IR_SHRX32 : IR_SARX32);
+                r.r2 = a.r2; r.aux = 0u; r.imm = 0ull; break;
+            case IR_TSEL_RORX:
+                r.op = (uint8_t)((b.op == IR_ROL64_I) ? IR_RORX64 : IR_RORX32);
+                r.imm = (uint64_t)(((b.op == IR_ROL64_I) ? 64u : 32u) - (uint32_t)b.r2); r.r2 = a.r2; r.aux = 0u; break;
+            case IR_TSEL_ANDN:
+                r.op = (uint8_t)((b.op == IR_AND_RR64) ? IR_ANDN64 : IR_ANDN32); break;
+            case IR_TSEL_LZCNT:
+                r.op = (uint8_t)((a.op == IR_BSR64) ? IR_LZCNT64 : IR_LZCNT32); r.r2 = a.r2; r.aux = 0u; r.imm = 0ull; break;
+            case IR_TSEL_TZCNT:
+                r.op = (uint8_t)((a.op == IR_BSF64) ? IR_TZCNT64 : IR_TZCNT32); r.aux = 0u; break;
+            case IR_TSEL_MOVBE:
+                r = a; r.op = (uint8_t)((a.op == IR_MOV_RM64) ? IR_MOVBE_RM64 : IR_MOVBE_RM32);
+                r.flags = (uint8_t)((b.flags & 0xCFu) | (a.flags & 0x30u)); break;
+            case IR_TSEL_RORXM:
+                r = a; r.op = (uint8_t)((b.op == IR_ROL64_I) ? IR_RORX_RM64 : IR_RORX_RM32);
+                r.imm = (uint64_t)(uint32_t)a.imm | ((uint64_t)(((b.op == IR_ROL64_I) ? 64u : 32u) - (uint32_t)b.r2) << 32);
+                r.flags = (uint8_t)((b.flags & 0xCFu) | (a.flags & 0x30u)); break;
+            default: continue;
+        }
+        if (j != i) ops[i].op = IR_NOP;
+        ops[j] = r;
+    }
+    __syncwarp();
+}
+
+// cgfix: one function in layout order, the regions marked unlikely (ir_cold_mark) behind everything else.
+// nn = n on the lane that does the work and 0 on the others. `write`: record ir_pos and fill in the jumps
+// that end the regions. Out of line and with one call of emit_one_ir_op, so that the lowering of
+// functions without marks is the code it was.
+__device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t n, uint32_t nn, const IrFuncMeta& fm,
+                                          X64Asm& as, uint32_t* __restrict__ ir_pos, bool write) {
+    uint32_t i = 0u, phase = 0u, reg_e = 0u;
+    uint8_t last = IR_NOP;
+    while (true) {
+        IrOp q = ops[0];
+        bool have = false;
+        if (phase == 0u) {                                  // everything outside the regions
+            if (i >= nn) { phase = 1u; i = 0u; reg_e = 0u; if (nn == 0u) break; continue; }
+            uint32_t e = 0u;
+            if (write) ir_pos[i] = as.pos;
+            if (ir_cold_mark(ops, n, i, e)) {
+                if (ops[i].op == IR_JCC) { q = ops[i]; q.r1 ^= 1u; have = true; }   // inverted, to the region (an IR_JMP: nothing)
+                i = e;
+            } else { q = ops[i]; have = true; i++; }
+        } else if (reg_e == 0u) {                           // find the next region
+            if (i >= nn) break;
+            uint32_t e = 0u;
+            if (ir_cold_mark(ops, n, i, e)) { reg_e = e; last = IR_NOP; }
+            i++;
+            continue;
+        } else if (i < reg_e) {                             // inside a region
+            if (write) ir_pos[i] = as.pos;
+            q = ops[i]; have = true;
+            if (q.op != IR_NOP && q.op != IR_FRAME_KILL) last = q.op;
+            i++;
+        } else {                                            // its end: back to where the source goes on
+            if (last != IR_JMP && last != IR_RET && last != IR_UD2) {
+                const uint32_t at = as.pos;
+                as.jmp_rel32(0);
+                if (write) as.patch_branch(at + 1u, ir_pos[reg_e]);   // (reg_e is outside every region: its place is known)
+            }
+            reg_e = 0u;                                     // (i == the region's end: the search goes on from there)
+            continue;
+        }
+        if (have) emit_one_ir_op(q, fm, as);
     }
 }
 
@@ -1430,7 +1735,7 @@ __device__ inline void lower_x86_warp(
     uint32_t jid,
     uint32_t lane,
     FuncJob* __restrict__ d_jobs,
-    const IrOp* __restrict__ d_ir_arena,
+    IrOp* __restrict__ d_ir_arena,
     const IrFuncMeta* __restrict__ d_meta,
     uint32_t* __restrict__ d_ir_to_byte,
     uint8_t* __restrict__ d_code_arena,
@@ -1439,24 +1744,31 @@ __device__ inline void lower_x86_warp(
     RelocRec* __restrict__ d_reloc_arena,
     uint32_t* __restrict__ d_reloc_bump,
     uint32_t reloc_arena_cap,
-    uint32_t place)
+    TargetCfg tgt)
 {
     FuncJob& fj = d_jobs[jid];
     if (fj.func_flags & 512u) return; // FJ_ICF_DUP: receives code/reloc from canonical in k_icf_scatter_code!
-    if (((fj.func_flags & 16u) && !(fj.func_flags & 1024u)) || (fj.func_flags & 64u)) {
+    const bool no_code = (fj.func_flags & 16u) && !(fj.func_flags & 1024u);
+    const IrFuncMeta fm = d_meta[jid];
+    uint32_t n = fm.ir_len;
+    uint32_t* ir_pos = d_ir_to_byte + fm.ir_off;
+    // Instruction-set extensions of the target: also for a function the host will encode from this IR (flag 64).
+    if (!no_code && (tgt.isa & (TGT_BMI1 | TGT_BMI2 | TGT_LZCNT | TGT_MOVBE)))
+        ir_target_select(lane, d_ir_arena + fm.ir_off, ir_pos, n, tgt.isa);
+    if (no_code || (fj.func_flags & 64u)) {
         if (lane == 0u) { fj.code_len = 0; fj.reloc_count = 0; }
         return;
     }
-    const IrFuncMeta fm = d_meta[jid];
-    uint32_t n = fm.ir_len;
     const IrOp* ops = d_ir_arena + fm.ir_off;
-    uint32_t* ir_pos = d_ir_to_byte + fm.ir_off;
 
-    // GPUCC_LOOP_ALIGN (gpucc_place_knobs; off by default): pad every loop head, i.e. every target of a
-    // backward jump, to `la` bytes. The padding depends on the byte position, so lane 0 lowers the whole
-    // function. Until the emit pass overwrites it, ir_pos[i] != 0 marks op i as a loop head and is the
-    // number of ops up to and including the nearest backward jump to it.
-    const uint32_t la = (place >> 16) & 255u, la_bias = place & 255u;
+    // Target field loop_align (TargetCfg; GPUCC_LOOP_ALIGN overrides it): pad loop heads, i.e. targets of
+    // backward jumps, to `la` bytes. The padding depends on the byte position, so lane 0 lowers the whole
+    // function; a function without a backward jump, or of more than loop_align_max_ops ops, is lowered as
+    // if the field were 0. Until the emit pass overwrites it, ir_pos[i] != 0 marks op i as a loop head and
+    // is the number of ops up to and including the nearest backward jump to it.
+    const uint32_t la = (tgt.loop_align_max_ops == 0u || n <= tgt.loop_align_max_ops) ? tgt.loop_align : 0u;
+    const uint32_t la_bias = tgt.func_pad, la_max = tgt.loop_align_max_pad;
+    uint32_t la_on = 0u;
     if (la) {
         for (uint32_t i = lane; i < n; i += 32u) ir_pos[i] = 0xFFFFFFFFu;
         __syncwarp();
@@ -1465,10 +1777,11 @@ __device__ inline void lower_x86_warp(
             if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
         }
         __syncwarp();
-        for (uint32_t i = lane; i < n; i += 32u) if (ir_pos[i] == 0xFFFFFFFFu) ir_pos[i] = 0u;
-        __syncwarp();
+        uint32_t any = 0u;
+        for (uint32_t i = lane; i < n; i += 32u) { if (ir_pos[i] == 0xFFFFFFFFu) ir_pos[i] = 0u; else any = 1u; }
+        la_on = __ballot_sync(0xFFFFFFFFu, any != 0u);
     }
-    // -fprofile-use, hot loop heads (docs/profile.md), when GPUCC_LOOP_ALIGN is not set: a backward jump
+    // -fprofile-use, hot loop heads (docs/profile.md), when loop_align is 0: a backward jump
     // that carries an alignment code in flag bits 6-7 asks for its target to be padded with NOPs to
     // 16 / 32 / 64 bytes from the function start. Same mechanism: lane 0 lowers the whole function, and
     // ir_pos[i] != 0 marks op i as such a loop head; here it holds the alignment. Without a profile no op
@@ -1492,18 +1805,37 @@ __device__ inline void lower_x86_warp(
         }
     }
     // Bytes of padding in front of loop head i when the assembler stands at byte `pos`.
+    // A head that needs at most loop_align_max_pad bytes is aligned. Otherwise ("fit", and the whole rule
+    // when loop_align is 1): a loop of at most 64 bytes that would lie across a 64-byte boundary is moved,
+    // to the alignment if it then fits in one line, else to the boundary; that is only meaningful when
+    // functions start on 64-byte boundaries, and anything else stays where it is.
     auto loop_pad = [&](uint32_t i, uint32_t pos) -> uint32_t {
         if (!la) return (0u - pos) & (ir_pos[i] - 1u);      // -fprofile-use: ir_pos[i] is the alignment
-        uint32_t at = pos + la_bias;
-        if (la != 1u) return (0u - at) & (la - 1u);
-        X64Asm lz{nullptr, 0, 0, nullptr, 0, 0, false};   // "fit": size the loop body
+        const uint32_t at = pos + la_bias;
+        const uint32_t p = (la != 1u) ? ((0u - at) & (la - 1u)) : 0u;
+        if (la != 1u && p <= la_max) return p;
+        if (la != 1u && tgt.func_align < 64u) return 0u;
+        X64Asm lz{nullptr, 0, 0, nullptr, 0, 0, false};   // size the loop body
         for (uint32_t k = i; k < i + ir_pos[i] && lz.pos <= 64u; k++) emit_one_ir_op(ops[k], fm, lz);
-        return (lz.pos <= 64u && (at & 63u) + lz.pos > 64u) ? ((0u - at) & 63u) : 0u;
+        if (lz.pos > 64u || (at & 63u) + lz.pos <= 64u) return 0u;
+        return (la != 1u && ((at + p) & 63u) + lz.pos <= 64u) ? p : ((0u - at) & 63u);
     };
+
+    // cgfix: a function with regions marked unlikely (ir_cold_mark) is lowered by lane 0 in layout
+    // order: everything else first, the regions behind it (ir_cold_walk; loop heads are not padded in
+    // such a function). GPUCC_NO_COLD_LAYOUT=1 (TGT_NO_COLD_LAYOUT in the target word) switches the layout off.
+    uint32_t cg_cold = 0u;
+    if (!(tgt.isa & TGT_NO_COLD_LAYOUT)) {
+        for (uint32_t i = lane; i < n; i += 32u) {
+            const IrOp& o = ops[i];
+            if ((o.aux & 0xC0000000u) == IR_COLD_MAGIC && (o.op == IR_JMP || o.op == IR_JCC)) cg_cold = 1u;
+        }
+    }
+    cg_cold = __ballot_sync(0xFFFFFFFFu, cg_cold != 0u);
 
     // Unified 32-lane Warp-Cooperative Lowering (for n < 128 only lane 0 does work; eliminates 3rd switch copy!)
     uint32_t c_s = 0u, c_e = 0u;
-    if (n < 128u || la || pgo_al) {
+    if (n < 128u || la_on || pgo_al || cg_cold) {
         if (lane == 0u) { c_s = 0u; c_e = n; }
     } else {
         uint32_t chunk = (n + 31u) >> 5;
@@ -1513,8 +1845,13 @@ __device__ inline void lower_x86_warp(
 
     // Pass 1A: Zero-write exact sizing per chunk
     X64Asm sizer{nullptr, 0, 0, nullptr, 0, 0, false};
+    if (cg_cold) {   // cgfix (c_e is n on lane 0 and 0 on the others; an assembler of its own, so that `sizer` stays in registers)
+        X64Asm cg_sz{nullptr, 0, 0, nullptr, 0, 0, false};
+        ir_cold_walk(ops, n, c_e, fm, cg_sz, ir_pos, false);
+        sizer.pos = cg_sz.pos; sizer.num_relocs = cg_sz.num_relocs;
+    } else
     for (uint32_t i = c_s; i < c_e; i++) {
-        if ((la || pgo_al) && ir_pos[i]) sizer.pos += loop_pad(i, sizer.pos);
+        if ((la_on || pgo_al) && ir_pos[i]) sizer.pos += loop_pad(i, sizer.pos);
         emit_one_ir_op(ops[i], fm, sizer);
     }
     uint32_t my_cb = sizer.pos;
@@ -1546,8 +1883,12 @@ __device__ inline void lower_x86_warp(
 
     // Pass 1B: Parallel emit into exact disjoint slices!
     X64Asm a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
+    if (cg_cold) {   // cgfix
+        X64Asm cg_a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
+        ir_cold_walk(ops, n, c_e, fm, cg_a, ir_pos, true);
+    } else
     for (uint32_t i = c_s; i < c_e; i++) {
-        if ((la || pgo_al) && ir_pos[i]) {
+        if ((la_on || pgo_al) && ir_pos[i]) {
             // multi-byte NOPs, at most 8 bytes each
             for (uint32_t k = loop_pad(i, a.pos); k != 0u; ) {
                 uint32_t c = k > 8u ? 8u : k; k -= c;
@@ -1565,6 +1906,25 @@ __device__ inline void lower_x86_warp(
 
     // Pass 2: Parallel JMP / JCC patching!
     X64Asm pa{d_code_arena + code_off, tot_code, tot_code, nullptr, 0, 0, false};
+    // cgfix: with regions moved, lane 0 patches in IR order, so that it knows which marks the walk used
+    // (a mark inside a region was not one): their jumps go to the region, or are not there at all.
+    if (cg_cold) {
+        uint32_t in_e = 0u;
+        for (uint32_t i = 0; i < c_e; i++) {
+            const uint8_t op = ops[i].op;
+            if (op != IR_JMP && op != IR_JCC) continue;
+            uint32_t e = 0u;
+            if (i >= in_e && ir_cold_mark(ops, n, i, e)) {
+                in_e = e;
+                if (op == IR_JCC) pa.patch_branch(ir_pos[i] + 2u, ir_pos[i + 1u]);
+                continue;
+            }
+            const uint32_t tgt_ir = (uint32_t)ops[i].imm;
+            const uint32_t tgt_byte = (tgt_ir < n) ? ir_pos[tgt_ir] : tot_code;
+            if (op == IR_JCC && ops[i].r1 == IR_CC_JTAB) { pa.patch32(ir_pos[i], tgt_byte - (ir_pos[i] - 4u * ops[i].aux)); continue; }
+            pa.patch_branch(ir_pos[i] + ((op == IR_JMP) ? 1u : 2u), tgt_byte);
+        }
+    } else
     for (uint32_t i = lane; i < n; i += 32u) {
         uint8_t op = ops[i].op;
         if (op == IR_JMP || op == IR_JCC) {
@@ -1594,7 +1954,7 @@ __global__ void k_arch_d_lower_x86(
     const uint32_t* __restrict__ d_sorted_job_idx,
     uint32_t num_jobs,
     uint32_t* __restrict__ d_next_job,
-    const IrOp* __restrict__ d_ir_arena,
+    IrOp* __restrict__ d_ir_arena,
     const IrFuncMeta* __restrict__ d_meta,
     uint32_t* __restrict__ d_ir_to_byte,
     uint8_t* __restrict__ d_code_arena,
@@ -1603,7 +1963,7 @@ __global__ void k_arch_d_lower_x86(
     RelocRec* __restrict__ d_reloc_arena,
     uint32_t* __restrict__ d_reloc_bump,
     uint32_t reloc_arena_cap,
-    uint32_t place)
+    TargetCfg tgt)
 {
     uint32_t lane = threadIdx.x & 31u;
     while (true) {
@@ -1614,7 +1974,7 @@ __global__ void k_arch_d_lower_x86(
         uint32_t jid = d_sorted_job_idx ? d_sorted_job_idx[slot] : slot;
         lower_x86_warp(jid, lane, d_jobs, d_ir_arena, d_meta, d_ir_to_byte,
                        d_code_arena, d_code_bump, code_arena_cap,
-                       d_reloc_arena, d_reloc_bump, reloc_arena_cap, place);
+                       d_reloc_arena, d_reloc_bump, reloc_arena_cap, tgt);
         GPUCC_REJOIN();  // AMD: all lanes must re-join before the next pass reads lane 0's slot
     }
 }

@@ -9,28 +9,85 @@ namespace cub = hipcub;
 #define cudaError_t hipError_t
 #define cudaSuccess hipSuccess
 #define cudaGetErrorString hipGetErrorString
-#ifdef GPUCC_ZERO_MALLOC
-// Debug aid: hand out zeroed device memory, to expose code that relies on fresh allocations being zero.
-static inline hipError_t gpucc_hip_malloc_zero(void** p, size_t n) {
+#include <stdlib.h>
+// Device and pinned-host allocations go through these two functions so that a failed one can say how
+// much was asked for (see gpucc_hip_fail_note below). GPUCC_ZERO_MALLOC is a debug aid: zeroed memory,
+// to expose code that relies on fresh allocations being zero.
+inline size_t gpucc_hip_last_req = 0;        // size of the most recent allocation request
+inline size_t gpucc_hip_live_bytes = 0;      // device bytes handed out by this process so far (frees not subtracted)
+// Test switch: GPUCC_TEST_FAIL_ALLOC=<k> makes the k-th device allocation of the process (counted
+// from 1) report out of memory without asking the device. This is how the out-of-memory report is
+// tested; the GPU's memory is never exhausted for a test (an over-committed device takes system
+// memory with it).
+inline long gpucc_hip_alloc_seq = 0;
+inline long gpucc_hip_fail_at = -1;          // -1: environment not read yet
+static inline hipError_t gpucc_hip_malloc(void** p, size_t n) {
+    gpucc_hip_last_req = n;
+    if (gpucc_hip_fail_at < 0) { const char* f = getenv("GPUCC_TEST_FAIL_ALLOC"); gpucc_hip_fail_at = f ? atol(f) : 0; if (gpucc_hip_fail_at < 0) gpucc_hip_fail_at = 0; }
+    if (++gpucc_hip_alloc_seq == gpucc_hip_fail_at) { *p = nullptr; return hipErrorOutOfMemory; }
     hipError_t e = hipMalloc(p, n);
-    if (e == hipSuccess && n) e = hipMemset(*p, 0, n);
-    return e;
-}
-#define cudaMalloc(p, n) gpucc_hip_malloc_zero((void**)(p), (n))
-#else
-#define cudaMalloc hipMalloc
-#endif
-#define cudaFree hipFree
+    if (e == hipSuccess) gpucc_hip_live_bytes += n;
 #ifdef GPUCC_ZERO_MALLOC
-static inline hipError_t gpucc_hip_host_malloc_zero(void** p, size_t n) {
-    hipError_t e = hipHostMalloc(p, n);
-    if (e == hipSuccess && n) memset(*p, 0, n);
+    if (e == hipSuccess && n) e = hipMemset(*p, 0, n);
+#endif
     return e;
 }
-#define cudaMallocHost(p, n) gpucc_hip_host_malloc_zero((void**)(p), (n))
-#else
-#define cudaMallocHost hipHostMalloc
+static inline hipError_t gpucc_hip_host_malloc(void** p, size_t n) {
+    gpucc_hip_last_req = n;
+    hipError_t e = hipHostMalloc(p, n);
+#ifdef GPUCC_ZERO_MALLOC
+    if (e == hipSuccess && n) memset(*p, 0, n);
 #endif
+    return e;
+}
+#define cudaMalloc(p, n) gpucc_hip_malloc((void**)(p), (n))
+#define cudaFree hipFree
+#define cudaMallocHost(p, n) gpucc_hip_host_malloc((void**)(p), (n))
+// Called by CUDA_CHECK (src/common.cuh) before it exits. For an out-of-memory error: what was asked
+// for, what the device had free, and which other processes have the GPU open. gpucc runs are kept
+// apart by a lock (GPUCC_GPU_LOCK); a program that uses the GPU directly is not, and is the usual
+// reason for running out of memory.
+#include <stdio.h>
+#include <stdlib.h>
+#include <dirent.h>
+#include <unistd.h>
+static inline void gpucc_hip_fail_note(hipError_t err) {
+    if (err != hipErrorOutOfMemory) return;
+    size_t fr = 0, tot = 0;
+    const bool have = (hipMemGetInfo(&fr, &tot) == hipSuccess);
+    fprintf(stderr, "gpucc: GPU out of memory: the failed request was for %zu bytes (%.1f MB); this process had been given %.1f MB before it",
+            gpucc_hip_last_req, gpucc_hip_last_req / 1048576.0, gpucc_hip_live_bytes / 1048576.0);
+    if (have) fprintf(stderr, "; the device now has %.1f MB free of %.1f MB", fr / 1048576.0, tot / 1048576.0);
+    fprintf(stderr, "\n");
+    int shown = 0;
+    if (DIR* pd = opendir("/proc")) {
+        const long self = (long)getpid();
+        while (struct dirent* de = readdir(pd)) {
+            char* endp = nullptr;
+            const long pid = strtol(de->d_name, &endp, 10);
+            if (*endp || pid <= 0 || pid == self) continue;
+            char path[300], link[256], comm[64] = "?";
+            snprintf(path, sizeof path, "/proc/%ld/fd", pid);
+            DIR* fd = opendir(path);
+            if (!fd) continue;
+            bool gpu = false;
+            while (struct dirent* fe = readdir(fd)) {
+                snprintf(path, sizeof path, "/proc/%ld/fd/%.200s", pid, fe->d_name);
+                const ssize_t n = readlink(path, link, sizeof link - 1);
+                if (n > 0) { link[n] = 0; if (!strcmp(link, "/dev/kfd")) { gpu = true; break; } }
+            }
+            closedir(fd);
+            if (!gpu) continue;
+            snprintf(path, sizeof path, "/proc/%ld/comm", pid);
+            if (FILE* cf = fopen(path, "r")) { if (fgets(comm, sizeof comm, cf)) comm[strcspn(comm, "\n")] = 0; fclose(cf); }
+            if (shown++ < 8) fprintf(stderr, "gpucc: another process has the GPU open: pid %ld (%s)\n", pid, comm);
+        }
+        closedir(pd);
+    }
+    if (!shown) fprintf(stderr, "gpucc: no other process of this user has the GPU open\n");
+    else fprintf(stderr, "gpucc: gpucc processes take turns on the GPU (GPUCC_GPU_LOCK); programs that use the GPU directly do not, unless they are run under the same lock\n");
+}
+#define GPUCC_CUDA_FAIL_NOTE(err) gpucc_hip_fail_note(err)
 #define cudaFreeHost hipHostFree
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync

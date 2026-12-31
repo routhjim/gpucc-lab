@@ -1,0 +1,11 @@
+[
+ {
+  "unit": "polybench/nussinov",
+  "fn": "kernel_nussinov",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the k loop uses table[k+1][j] with the counter in the first subscript; interchanging the loops would change the dynamic-programming update order and dependencies, and no other accepted-form rewrite preserves the recurrence."
+ }
+]

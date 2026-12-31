@@ -1,0 +1,22 @@
+fn luaV_execute calls=1
+fn luaD_precall calls=29860716 conf=0.9
+fn luaD_poscall calls=29860716 conf=0.9
+fn luaF_close calls=29860716 conf=0.7
+fn luaT_adjustvarargs calls=1 conf=0.7
+fn luaF_findupval calls=1
+fn luaF_newLclosure calls=1
+fn pushclosure calls=1
+fn luaF_closeupval calls=1
+fn luaH_getshortstr calls=2 conf=0.7
+fn luaH_getstr calls=1 conf=0.7
+fn luaB_print calls=1
+fn luaB_tostring calls=1
+fn luaL_tolstring calls=1
+fn luaO_pushvfstring calls=1
+fn lua_newstate calls=1
+fn luaY_parser calls=1
+fn llex calls=40 conf=0.5
+fn luaD_reallocstack calls=3 conf=0.5
+fn correctstack calls=3 conf=0.5
+cold luaD_pretailcall luaV_concat luaV_finishset luaV_finishget copy2buff read_line str_pack byteoffset luaT_getvarargs partition luaF_newtbcupval poptbclist l_str2dloc findsetreg getbaseline luaG_getfuncline tryfuncTM getupvalname instack loadDebug loadConstants loadProtos loadUpvalues loadUnsigned dumpDebug dumpSize constructor read_string read_long_string readutf8esc readdecesc utf8esc skip_sep read_number read_all unpackint packint max_expand add_s utf8_decode forlist classend matchbracketclass matchbalance checkoption multiline funcname getnum l_randomizePivot findlabel solvegoto changedline luaO_utf8esc l_strcmp auxgetinfo collectvalidlines lastlevel findfield luaB_warn lua_getstack
+show luaV_execute luaD_precall luaD_poscall luaF_close

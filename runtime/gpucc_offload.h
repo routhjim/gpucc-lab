@@ -27,8 +27,9 @@ enum {
                                a result of one element, an unknown element type */
     GPUCC_RT_TOO_BIG   = 5, /* over the device-memory budget (GPUCC_OFFLOAD_MAX_MB) */
     GPUCC_RT_GPU_ERROR = 6, /* a device allocation, copy or the multiply itself failed */
-    GPUCC_RT_WARMUP    = 7  /* the GPU is not started yet and the work seen so far does not justify
+    GPUCC_RT_WARMUP    = 7, /* the GPU is not started yet and the work seen so far does not justify
                                starting it (GPUCC_OFFLOAD_MIN_FIRST) */
+    GPUCC_RT_NO_KERNEL = 8  /* gpucc_rt_kernel: the kernel library is missing or cannot be loaded */
 };
 
 int gpucc_rt_gemm_f64(int ta, int tb, long n, long m, long k, double alpha, const double* A, long lda,
@@ -42,6 +43,27 @@ int gpucc_rt_gemm(int tc, int ta, int tb, long n, long m, long k, double alpha, 
 /* Generated code calls gpucc_rt_gemm only when one of n, m, k is at least this (the cube root of
  * the threshold, rounded down), so that small multiplies do not pay for a call. */
 extern long gpucc_rt_gemm_min_dim;
+
+/* A loop nest whose GPU version is a kernel library built by scripts/llmrw/llmgk.py from a model's
+ * proposal (docs/llm-gpu-kernels.md). The library exports
+ *     int gpucc_kernel_run(void** buf, const long* iv, const double* fv);
+ * buf[i] is the device copy of array i. The arrays are described by three parallel lists:
+ * ptr[i], bytes[i] and dir[i], one character each:
+ *     'i'  read only: copied to the device
+ *     'o'  every byte written by the kernel: copied back
+ *     'b'  both: copied to the device, and the bytes the kernel changed are copied back
+ *     't'  scratch: a device buffer of bytes[i], nothing copied (ptr[i] is ignored)
+ *     'g'  guard only: an object the nest reads that must not overlap anything written
+ * work is the nest's amount of work in the unit the kernel's author chose (element updates) and
+ * min_work the smallest amount worth a GPU call. Return value as for gpucc_rt_gemm: 0 = the 'o'
+ * and 'b' arrays hold the result; anything else = no array was written. The call is refused when
+ * an 'o' or 'b' array shares a byte with any other array, when the buffers would not leave
+ * GPUCC_OFFLOAD_RESERVE_MB of device memory free, and for the reasons gpucc_rt_gemm has. */
+int gpucc_rt_kernel(const char* lib, double work, double min_work, int narr, void* const* ptr, const long* bytes,
+                    const char* dir, const long* iv, const double* fv);
+/* Generated code compares the work with the kernel's own minimum before it calls; nonzero here
+ * (GPUCC_OFFLOAD_KMIN is set) makes it call always. */
+extern long gpucc_rt_kernel_force;
 
 /* Counters since program start: calls that ran on the GPU, calls that were refused. */
 void gpucc_rt_stats(unsigned long* offloaded, unsigned long* refused);

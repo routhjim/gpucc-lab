@@ -108,3 +108,146 @@ build-hip/gpucc -c <SQLite flags of tests/hip/regress.sh> sqlite3.c -o bad.o
 
 and compare `.text` with the same tree built by plain `./build-hip.sh`. Without `EXEC_JOIN_CHECK=0`
 the first build stops at `arch_d.OPT` and prints where the write is.
+
+# A start-up race in the HSA runtime, and the guard against it
+
+This one is in the runtime library, not in the compiler: `libhsa-runtime64.so.1.18.0` of ROCm 7.10.
+
+## What was seen
+
+- About one compile in a few hundred never finished. It did not matter which file or which build of
+  gpucc. The process showed two busy threads and an idle GPU; `GPUCC_TRACE=1` ended at `PP start`.
+- About as often a compile died with SIGSEGV and left no object. The kernel log names the place:
+  `segfault at 0 ... in libhsa-runtime64.so.1[ee8d1,...]`, the same address every time.
+
+Both were taken for load-related flakiness of the test gate for a while, because a hung compile also
+holds the GPU lock and every other compile then runs into its timeout.
+
+## Cause
+
+The runtime keeps two "async events" control blocks, one for signals and one for GPU exceptions,
+each served by its own thread (`rocr::core::Runtime::AsyncEventsLoop`). The constructor of a block
+(`AsyncEventsInfo::AsyncEventsInfo(bool)`) first constructs its control member, which creates the
+wake-up signal and **starts the thread**, and only then constructs the list of signals the thread
+waits on and appends the wake-up signal to it. The thread and its creator race for that list:
+
+- The signal thread tests whether the list is empty, finds it empty, and enters its polling wait
+  with a signal count of zero. The count is kept in a register and the loop has no other exit, so it
+  spins for ever. Kernels still run without this thread until one needs something from it: each
+  hung compile examined stopped in the preprocessor, waiting in `hipFree` for the kernels launched
+  after the first read-back (`k_vfs_dir_emit` and its neighbours). The likely reason, not verified,
+  is that these are the first kernels with a stack and the handler that gives a queue its scratch
+  memory runs on this thread.
+- The exception thread takes the other path, reads the first element of a list whose data pointer
+  is still null, and the process dies.
+
+## Proof
+
+- Core dump of a hung compile: main thread in `pp_ensure_vfs_pass0` -> `hipFree` -> `sched_yield`;
+  one thread at `AsyncEventsLoop+1016` in the four instructions
+  `cmp 0xb8(%rsp),%rcx; ja; test %r12b,%r12b; je` with `rcx` = 0 and `r12b` = 0, while the list in
+  memory has length one by then.
+- The disassembly of `AsyncEventsInfo::AsyncEventsInfo(bool)` calls the control block's constructor
+  (`hsa_signal_create`, `os::CreateThread(AsyncEventsLoop, this)`) before `AsyncEvents::PushBack`.
+- Making the creator of a thread sleep right after `pthread_create` (`tests/hip/rtstart/slow_creator.c`)
+  turns "rarely" into "always": delayed after the first runtime thread, every compile hangs as
+  described; after the second, every compile dies at `libhsa-runtime64.so.1 + 0xee8d1`.
+
+## What gpucc does
+
+`hip-compat/rt_start_guard.hpp`: gpucc defines `pthread_create` (the link step exports it, so the
+runtime's calls reach it). A thread created by a thread that is inside the first HIP call of the
+process (`GpuccRtStart` around it in `src/main.cu`) begins by waiting for that call to return. All
+constructors have finished by then. Start-up time does not change, because the initialisation does
+not wait for these threads. `tests/hip/rtstart/run.sh` (in the gate) runs compiles with every
+creator delayed.
+
+## Limits
+
+- Any other program that uses this runtime has the same race: programs built with `-fgpu-offload`
+  (the run-time library initialises HIP inside the user's process), rocBLAS tools, and so on.
+- A new "first HIP call" added to gpucc outside a `GpuccRtStart` scope is unguarded; the gate test
+  fails in that case.
+- The guard holds every thread the initialisation creates. If a later runtime waits for one of them
+  during initialisation, start-up takes the two seconds after which a held thread runs anyway.
+
+## The second guard: start again, once
+
+The same defect was found independently from the core files of a day's test runs; that account
+follows. It adds the third outcome (an uncaught `hsa_exception`, SIGABRT) and a second guard that
+does not depend on the cause: if the run-time crashes or hangs while it starts in spite of the
+thread guard above, gpucc starts itself again. Both guards are in the build.
+
+### The run-time can fail while it starts
+
+About once in several hundred gpucc processes (more often on a loaded machine) a process failed in
+its first few tenths of a second, in one of three ways, with no object written:
+
+1. it died with SIGSEGV and nothing on stderr;
+2. it died with SIGABRT after `terminate called after throwing an instance of
+   'rocr::AMD::hsa_exception'`;
+3. it hung: no output, two threads busy, until something killed it.
+
+These were the "sporadic abort", the "compile that produced no object" and the "compile hang" seen
+all through the port; test scripts recorded them as failed checks or as "passed after a retry".
+
+None of the three is in gpucc. The core files (`coredumpctl info <pid>`; systemd keeps them, and
+the test scripts now make a hung process dump core) put all three in the same thread of the
+run-time, `rocr::core::Runtime::AsyncEventsLoop` in `libhsa-runtime64.so.1` (ROCm 7.10), which
+delivers completions of GPU work, at the time when the thread that called into HIP first is still
+inside `hsa_init` -> `Runtime::Load` and registers the first event handlers
+(`BindErrorHandlers` -> `SetAsyncSignalHandler`):
+
+- SIGSEGV (27 core files in one day, 24 of them with the first caller still in `hsa_init`): the
+  loop reads an element of a `std::vector` through a pointer to its storage that it loaded
+  earlier, while the bound is read from the vector again on every pass; the other thread has
+  reallocated the vector in between.
+- SIGABRT: the same loop throws `hsa_exception` while the other thread is in
+  `AsyncEventsPool::alloc`; nothing catches it.
+- Hang: the event thread sits in a two-instruction loop (`cmp; ja; test; je` back to the `cmp`, at
+  `AsyncEventsLoop+0x3f0`) that compares the vector's size with an index, both loaded before the
+  loop. It can only leave when the size was already larger on entry; entered while the vector is
+  still empty it never ends. The thread that waits for the first GPU operation
+  (`pp_ensure_vfs_pass0`, a `memset` on the device) then waits for ever.
+
+So it is one data race between the start of the event thread and the registration of the first
+handlers, independent of what the program does afterwards, of GPU memory and of the GPU stack size.
+
+What gpucc does about it (`gpucc_rt_start_guard` in `src/main.cu`): the process starts itself
+again, once (`execve` of its own executable with the same arguments), with a line on stderr, when
+
+- a SIGSEGV or SIGABRT arrives while the run-time starts (until the first calls into it and a
+  canary, one 256-byte `memset` on the device and a synchronise, have returned), or
+- the start and the first front-end pass over the input, which is the first GPU work that has to
+  complete, take longer than `GPUCC_RT_START_MAX_S` (default 20 s; a small file needs 0.15 s, and the
+  Linux build compiles 2,806 files in batches of 600 in under 3 s altogether).
+
+      gpucc: the GPU run-time crashed while it was starting (ROCm defect, see docs/amd-toolchain.md); starting again, once
+      gpucc: the GPU run-time did not come up in time (ROCm defect, see docs/amd-toolchain.md); starting again, once
+
+Nothing has been written at that point. After it, and in the second start, crashes and hangs are
+left alone. The guard has no measurable cost (0.194 s against 0.192 s per compile of a small file,
+mean of 12). `GPUCC_RT_RESTART=0` turns it off. `GPUCC_TEST_RT_CRASH=<ms>` (SIGSEGV in another
+thread that many milliseconds into the start) and `GPUCC_TEST_RT_HANG=1` (the start never finishes)
+provoke the two paths; the gate uses both. The test scripts count such runs separately (status
+`restarted`, `docs/testing-amd.md`).
+
+Not covered: the daemon (it starts the run-time once and stays up, so a failure there is visible
+at once). Not explained: with the signal guard and the canary in place, one batched compile of 75
+files (xz's liblzma, `scripts/suites/speclike.py`) still hung, for the 300 s that the local lock
+library allows; it could not be reproduced in 135 further runs of the same command and left no
+core file. That is why the time limit runs through the first front-end pass and not only to the
+canary: the event thread that hangs appears to be started by the first operation that needs it,
+which can be later than the canary.
+
+# A full temporary directory kills gpucc inside the run-time
+
+HIP's code-object manager (`libamd_comgr`, which contains LLVM) creates a directory
+`comgr-<pid>-...` under `/tmp` in every process. When `/tmp` is full it cannot write there, LLVM
+reports a fatal error from the destructor of the output stream and calls `exit()` inside the
+library, and the process then dies with SIGSEGV in another thread that is still inside HIP
+(`gpu_backend_arch_d_preload`). On a machine where `/tmp` is a RAM disk shared by many jobs this
+comes in bursts: 108 core files in four bursts on one day, each at a time when `/tmp` had reached
+its quota, and each burst left its empty `/tmp/comgr-*` directories behind. The remedy is space in
+`/tmp`; gpucc's own temporary files should not go there either (it does not honour `TMPDIR` for its
+link directory `gpucc_link_<pid>_<n>` yet).

@@ -1,0 +1,64 @@
+[
+ {
+  "unit": "polybench/correlation",
+  "fn": "kernel_correlation",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "hoist-call"
+  ],
+  "msg": "",
+  "info": {
+   "fp_reassoc": false,
+   "inputs": [
+    "mini: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "small: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "odd: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "tiny: identical (gcc -O1, gpucc -fvectorize, sanitizers clean)",
+    "large: identical (gcc -O1, gpucc -fvectorize)"
+   ],
+   "fuzz": "not run",
+   "before": [
+    4,
+    0,
+    0
+   ],
+   "after": [
+    4,
+    1,
+    1
+   ],
+   "loops_after": [
+    {
+     "fn": "kernel_correlation__llmrw_fast",
+     "key": "+7",
+     "header": "(i = 0; i < n; i++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    },
+    {
+     "fn": "kernel_correlation__llmrw_fast",
+     "key": "+14",
+     "header": "(i = 0; i < n; i++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    },
+    {
+     "fn": "kernel_correlation__llmrw_fast",
+     "key": "+22",
+     "header": "(j = 0; j < m; j++)",
+     "status": "vec",
+     "why": "loop over j: 4 elements per vector x2, 3 array reference(s), 0 reduction(s), 2 overlap test(s)"
+    },
+    {
+     "fn": "kernel_correlation__llmrw_fast",
+     "key": "+33",
+     "header": "(k = 0; k < n; k++)",
+     "status": "rejected",
+     "why": "subscript is not counter + invariant"
+    }
+   ]
+  }
+ }
+]

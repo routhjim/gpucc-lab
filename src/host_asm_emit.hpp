@@ -175,6 +175,37 @@ static inline void emit_ir_func_body(
         switch (o.op) {
             case IR_LEA_IDX: app_rm("leaq", d32, reg64(o.r2), reg64(o.r1)); break;
             case IR_MOVAPS_XX: out.append("\tmovaps ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
+            // instruction-set extensions of the target (ir_target_select): operands in AT&T order
+            case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32: {
+                const bool w = o.op == IR_SHLX64 || o.op == IR_SHRX64 || o.op == IR_SARX64;
+                const char* m = (o.op == IR_SHLX64 || o.op == IR_SHLX32) ? "shlx" : (o.op == IR_SHRX64 || o.op == IR_SHRX32) ? "shrx" : "sarx";
+                out.push_back('\t'); out.append(m); out.push_back(' '); out.append(w ? reg64(o.r2) : reg32(o.r2)); out.append(", ", 2);
+                out.append(w ? reg64(o.r1) : reg32(o.r1)); out.append(", ", 2); out.append(w ? reg64(o.r1) : reg32(o.r1)); out.push_back('\n');
+                break;
+            }
+            case IR_RORX32: case IR_RORX64: {
+                const bool w = o.op == IR_RORX64;
+                out.append("\trorx $", 7); app_i64(out, (int64_t)(o.imm & 63u)); out.append(", ", 2);
+                out.append(w ? reg64(o.r2) : reg32(o.r2)); out.append(", ", 2); out.append(w ? reg64(o.r1) : reg32(o.r1)); out.push_back('\n');
+                break;
+            }
+            case IR_ANDN32: case IR_ANDN64: {
+                const bool w = o.op == IR_ANDN64;   // andn src2, src1 (inverted), dst
+                out.append("\tandn ", 6); out.append(w ? reg64(o.r2) : reg32(o.r2)); out.append(", ", 2);
+                out.append(w ? reg64(o.r1) : reg32(o.r1)); out.append(", ", 2); out.append(w ? reg64(o.r1) : reg32(o.r1)); out.push_back('\n');
+                break;
+            }
+            case IR_LZCNT32: app_rr("lzcntl", reg32(o.r2), reg32(o.r1)); break;
+            case IR_LZCNT64: app_rr("lzcntq", reg64(o.r2), reg64(o.r1)); break;
+            case IR_TZCNT32: app_rr("tzcntl", reg32(o.r2), reg32(o.r1)); break;
+            case IR_TZCNT64: app_rr("tzcntq", reg64(o.r2), reg64(o.r1)); break;
+            case IR_MOVBE_RM32: app_rm("movbel", d32, reg64(o.r2), reg32(o.r1)); break;
+            case IR_MOVBE_RM64: app_rm("movbeq", d32, reg64(o.r2), reg64(o.r1)); break;
+            case IR_RORX_RM32: case IR_RORX_RM64: {   // the count is in bits 32..39 of imm, d32 is the displacement
+                std::string m("rorx $"); app_i64(m, (int64_t)((o.imm >> 32) & 63u)); m.push_back(',');
+                app_rm(m.c_str(), d32, reg64(o.r2), o.op == IR_RORX_RM64 ? reg64(o.r1) : reg32(o.r1));
+                break;
+            }
             case IR_ROL32_I: app_ri("roll", (int32_t)o.r2, reg32(o.r1)); break;
             case IR_ROL64_I: app_ri("rolq", (int32_t)o.r2, reg64(o.r1)); break;
             case IR_CMOV64: {
@@ -418,6 +449,8 @@ static inline void emit_ir_func_body(
             case IR_CVTSI2SS64: out.append("\tcvtsi2ssq ", 11); out.append(reg64(o.r2)); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_CVTTSD2SI64:out.append("\tcvttsd2siq ", 12); app_xmm(o.r2); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n'); break;
             case IR_CVTTSS2SI64:out.append("\tcvttss2siq ", 12); app_xmm(o.r2); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n'); break;
+            case IR_SQRTSD:     out.append("\tsqrtsd ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_SQRTSS:     out.append("\tsqrtss ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_CLABEL:
                 out.append(".Lclbl_", 7); app_u64(out, sym_id);
                 if (o.aux > 0) { out.append("_i", 2); app_u64(out, o.aux); }
@@ -948,6 +981,11 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_LEA_IDX:   enc.lea(o.r1, o.r2, d32); break;
                 case IR_MOVAPS_XX: enc.movaps_xx(o.r1, o.r2); break;
                 case IR_CMOV64:    enc.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
+                case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
+                case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
+                case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
+                case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+                    ir_emit_target_op(enc, o); break;   // instruction-set extensions of the target (ir_target_select)
                 case IR_ROL32_I:   enc.rol_i(false, o.r1, o.r2); break;
                 case IR_ROL64_I:   enc.rol_i(true, o.r1, o.r2); break;
                 case IR_NOP: case IR_ASM_BARRIER: case IR_FRAME_KILL: break;
@@ -1154,6 +1192,8 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_CVTSI2SS64:  enc.cvtsi2ss64(o.r1, o.r2); break;
                 case IR_CVTTSD2SI64: enc.cvttsd2si64(o.r1, o.r2); break;
                 case IR_CVTTSS2SI64: enc.cvttss2si64(o.r1, o.r2); break;
+                case IR_SQRTSD:      enc.sse_rr(0xF2, 0x51, o.r1, o.r2); break;
+                case IR_SQRTSS:      enc.sse_rr(0xF3, 0x51, o.r1, o.r2); break;
                 case IR_INLINE_ASM: {
                     uint32_t aoff = (uint32_t)(o.imm & 0xFFFFFFFFULL);
                     uint32_t alen = (uint32_t)(o.imm >> 32);

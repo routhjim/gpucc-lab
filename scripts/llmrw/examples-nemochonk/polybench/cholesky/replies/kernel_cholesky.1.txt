@@ -1,0 +1,36 @@
+function: kernel_cholesky
+verdict: rewrite
+kinds: local-accumulator
+note: both fixed-element updates use local accumulators in the same order; k < j and k < i keep each accumulator element distinct from every array element read
+code:
+static
+void kernel_cholesky(int n,
+		     DATA_TYPE POLYBENCH_2D(A,N,N,n,n))
+{
+  int i, j, k;
+
+
+#pragma scop
+  for (i = 0; i < _PB_N; i++) {
+     //j<i
+     for (j = 0; j < i; j++) {
+        DATA_TYPE acc = A[i][j];
+        for (k = 0; k < j; k++) {
+           acc -= A[i][k] * A[j][k];
+        }
+        A[i][j] = acc;
+        A[i][j] /= A[j][j];
+     }
+     // i==j case
+     {
+        DATA_TYPE acc = A[i][i];
+        for (k = 0; k < i; k++) {
+           acc -= A[i][k] * A[i][k];
+        }
+        A[i][i] = acc;
+     }
+     A[i][i] = SQRT_FUN(A[i][i]);
+  }
+#pragma endscop
+
+}

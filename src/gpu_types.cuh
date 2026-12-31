@@ -233,7 +233,7 @@ struct TuEnv {
     uint32_t      single_threaded;
     uint32_t      sym_hash_ro;    // 1 during parallel Phase 3B (sym_hash is immutable -> L1D-cached non-volatile reads!)
     uint32_t      compile_flags;
-    uint32_t      place;          // gpucc_place_knobs(): function alignment / pad (0 = defaults)
+    TargetCfg     tgt;            // target table fields for device code (common.cuh; filled by target_cfg())
     ProfEnv       prof;           // -fprofile / -fprofile-use (gpu_prof.cuh); all zero without them
 
     // Arbitrary ELF custom sections (__attribute__((section("..."))))
@@ -304,6 +304,7 @@ enum TuDiag : uint32_t {
     TUD_INTRINSIC     = 1u << 12,  // SSE/AVX intrinsic (_mm_*) or other compiler builtin without an implementation
     TUD_TENTATIVE_ARRAY = 1u << 13,
     TUD_BUILTIN       = 1u << 15,  // __builtin_* function without an implementation
+    TUD_ASM_LONG      = 1u << 16,  // an inline asm statement longer than the code generator's buffers
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 

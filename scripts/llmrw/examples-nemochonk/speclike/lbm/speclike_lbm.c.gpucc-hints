@@ -1,0 +1,88 @@
+gpucc-profile 1
+# rewrites proposed by nemochonk-nano-95b (a local model), verified by scripts/llmrw (docs/llm-rewrite.md)
+[rewrites]
+rewrite speclike_lbm.c step key=1dfdf53a63ac2839b964 kinds=hoist-global fp-reassoc=no attempts=1 guards=1 lines=81 src=predicted checks=recog,diff-gcc,diff-gpucc,asan-ubsan
+guard speclike_lbm.c step DISJOINT(dst, (size_t)NX * NY * NZ * Q, cx, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, cy, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, cz, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, wt, Q) && DISJOINT(dst, (size_t)NX * NY * NZ * Q, &OMEGA, 1)
+| static void step__llmrw_orig(const double *restrict src, double *restrict dst, const unsigned char *solid)
+| {
+|     for (int z = 0; z < NZ; z++)
+|         for (int y = 0; y < NY; y++)
+|             for (int x = 0; x < NX; x++) {
+|                 size_t cell = ((size_t)z * NY + y) * NX + x;
+|                 double *out = dst + cell * Q;
+|                 if (solid[cell]) {
+|                     memcpy(out, src + cell * Q, Q * sizeof(double));
+|                     continue;
+|                 }
+|                 double fl[Q], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+|                 for (int i = 0; i < Q; i++) {
+|                     int xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+|                     if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;      /* periodic in x; y and z never leave: walls */
+|                     size_t nb = ((size_t)zs * NY + ys) * NX + xs;
+|                     double v = solid[nb] ? src[cell * Q + opp[i]] : src[nb * Q + i];
+|                     fl[i] = v;
+|                     rho += v;
+|                     ux += v * cx[i];
+|                     uy += v * cy[i];
+|                     uz += v * cz[i];
+|                 }
+|                 ux = ux / rho + FORCE / OMEGA;
+|                 uy /= rho;
+|                 uz /= rho;
+|                 double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+|                 for (int i = 0; i < Q; i++) {
+|                     double cu = 3.0 * (cx[i] * ux + cy[i] * uy + cz[i] * uz);
+|                     double feq = wt[i] * rho * (1.0 + cu + 0.5 * cu * cu - usq);
+|                     out[i] = fl[i] + OMEGA * (feq - fl[i]);
+|                 }
+|             }
+| }
+| static void step__llmrw_fast(const double *restrict src, double *restrict dst, const unsigned char *solid)
+| {
+|     for (int z = 0; z < NZ; z++)
+|         for (int y = 0; y < NY; y++)
+|             for (int x = 0; x < NX; x++) {
+|                 size_t cell = ((size_t)z * NY + y) * NX + x;
+|                 double *out = dst + cell * Q;
+|                 if (solid[cell]) {
+|                     memcpy(out, src + cell * Q, Q * sizeof(double));
+|                     continue;
+|                 }
+|                 double fl[Q], rho = 0.0, ux = 0.0, uy = 0.0, uz = 0.0;
+|                 for (int i = 0; i < Q; i++) {
+|                     int xs = x - cx[i], ys = y - cy[i], zs = z - cz[i];
+|                     if (xs < 0) xs += NX; else if (xs >= NX) xs -= NX;      /* periodic in x; y and z never leave: walls */
+|                     size_t nb = ((size_t)zs * NY + ys) * NX + xs;
+|                     double v = solid[nb] ? src[cell * Q + opp[i]] : src[nb * Q + i];
+|                     fl[i] = v;
+|                     rho += v;
+|                     ux += v * cx[i];
+|                     uy += v * cy[i];
+|                     uz += v * cz[i];
+|                 }
+|                 ux = ux / rho + FORCE / OMEGA;
+|                 uy /= rho;
+|                 uz /= rho;
+|                 double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
+|                 int lcx[Q], lcy[Q], lcz[Q];
+|                 double lwt[Q];
+|                 double omega = OMEGA;
+|                 for (int i = 0; i < Q; i++)
+|                     lcx[i] = cx[i];
+|                 for (int i = 0; i < Q; i++)
+|                     lcy[i] = cy[i];
+|                 for (int i = 0; i < Q; i++)
+|                     lcz[i] = cz[i];
+|                 for (int i = 0; i < Q; i++)
+|                     lwt[i] = wt[i];
+|                 for (int i = 0; i < Q; i++) {
+|                     double cu = 3.0 * (lcx[i] * ux + lcy[i] * uy + lcz[i] * uz);
+|                     double feq = lwt[i] * rho * (1.0 + cu + 0.5 * cu * cu - usq);
+|                     out[i] = fl[i] + omega * (feq - fl[i]);
+|                 }
+|             }
+| }
+| static void step(const double *restrict src, double *restrict dst, const unsigned char *solid)
+| { if ((((unsigned long)(dst) + (unsigned long)((size_t)NX * NY * NZ * Q) * sizeof *(dst) <= (unsigned long)(cx) || (unsigned long)(cx) + (unsigned long)(Q) * sizeof *(cx) <= (unsigned long)(dst)) && ((unsigned long)(dst) + (unsigned long)((size_t)NX * NY * NZ * Q) * sizeof *(dst) <= (unsigned long)(cy) || (unsigned long)(cy) + (unsigned long)(Q) * sizeof *(cy) <= (unsigned long)(dst)) && ((unsigned long)(dst) + (unsigned long)((size_t)NX * NY * NZ * Q) * sizeof *(dst) <= (unsigned long)(cz) || (unsigned long)(cz) + (unsigned long)(Q) * sizeof *(cz) <= (unsigned long)(dst)) && ((unsigned long)(dst) + (unsigned long)((size_t)NX * NY * NZ * Q) * sizeof *(dst) <= (unsigned long)(wt) || (unsigned long)(wt) + (unsigned long)(Q) * sizeof *(wt) <= (unsigned long)(dst)) && ((unsigned long)(dst) + (unsigned long)((size_t)NX * NY * NZ * Q) * sizeof *(dst) <= (unsigned long)(&OMEGA) || (unsigned long)(&OMEGA) + (unsigned long)(1) * sizeof *(&OMEGA) <= (unsigned long)(dst)))) { step__llmrw_fast(src, dst, solid); return; } step__llmrw_orig(src, dst, solid); }
+[unverified]
+fact speclike_lbm.c step +0 needed=yes covered=guard src=predicted # dst does not overlap cx, cy, cz, wt or OMEGA, so the pre-copied globals retain the values read by the original loop

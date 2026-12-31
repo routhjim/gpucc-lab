@@ -1,0 +1,9 @@
+fn fillInCell calls=300000
+fn memcpy calls=300000
+fn memset calls=300000
+fn sqlite3PutVarint calls=300000
+cold allocateBtreePage ptrmapPageno ptrmapPut releasePage sqlite3Put4byte
+cold-rest
+if fillInCell +15 p=1
+if fillInCell +29 p=1
+if fillInCell +33 p=0

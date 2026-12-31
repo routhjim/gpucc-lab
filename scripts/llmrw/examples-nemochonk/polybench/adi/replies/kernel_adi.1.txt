@@ -1,0 +1,3 @@
+function: kernel_adi
+verdict: none
+note: Every innermost loop has a constant-distance recurrence: the forward loops read p/q at j-1 and the backward loops read v/u at j+1; the backward loops also count down, and the column forward loop reads u with the counter as its first subscript. None can become an accepted loop without changing the computation’s order.

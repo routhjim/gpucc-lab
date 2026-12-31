@@ -1,0 +1,2 @@
+rejected (as it must be)
+variant sweep: diff: the kernel's results differ from the original loop's (gcc -O1, no contraction): 4150 value(s) differ; first: case 0, data set random, array 0, element 65: expected 0.8761680722236633, got 0.8761681318283081

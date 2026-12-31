@@ -1,0 +1,17 @@
+fn fill_window calls=128 conf=0.8
+fn deflate_slow calls=1
+fn read_buf calls=127
+fn slide_hash calls=127
+loop fill_window +5 trip=1
+if fill_window +7 p=0
+if fill_window +14 p=0.99
+if fill_window +19 p=0
+if fill_window +24 p=0.008 conf=0.7
+if fill_window +28 p=1
+if fill_window +42 p=0
+if fill_window +43 p=0.008
+if fill_window +46 p=1
+if fill_window +48 p=0
+cold deflateSetDictionary deflate_fast deflate_huff deflate_rle
+show deflate_slow read_buf slide_hash
+noalias fill_window +15 a=s->window b=s->window+wsize

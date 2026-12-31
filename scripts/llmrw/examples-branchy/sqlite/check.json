@@ -1,0 +1,176 @@
+[
+ {
+  "fn": "quickscan",
+  "attempt": 1,
+  "result": "accepted",
+  "check": "",
+  "kinds": [
+   "hoist"
+  ],
+  "msg": "",
+  "info": {
+   "functions": [
+    "quickscan"
+   ],
+   "lines": [
+    78,
+    94
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "join: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     7856216652,
+     7783568185
+    ],
+    "mix": [
+     620113069,
+     615137225
+    ],
+    "join": [
+     2301343766,
+     2284146148
+    ],
+    "adversarial": [
+     31777596,
+     31752378
+    ]
+   },
+   "instr_gcc3": [
+    4528922931,
+    4528622873
+   ],
+   "gain": 0.009247258600169284,
+   "seconds": 158
+  },
+  "reply": "74da13918e2ceb7b"
+ },
+ {
+  "fn": "sqlite3BtreeTableMoveto",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the binary search reloads pPage->aDataOfst, maskPage, aCellIdx and intKeyLeaf in every step; the only store in the inner loop is sqlite3GetVarint writing the local nCellKey, so they could be read once per page. That saves four loads out of roughly forty instructions plus a varint call per step, in a function that holds 2.3% of the program: about a tenth of what the threshold needs. Nothing else is repeated; the page walk itself (moveToRoot, moveToChild) is in callees.",
+  "reply": "738392b07a9ead74"
+ },
+ {
+  "fn": "sqlite3GetVarint",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "already hand-optimised straight-line code on three locals: each input byte is loaded once, the one- and two-byte cases return after two or four operations, and nothing is read from memory twice. No loop, no call, no field. 1.1% of the program.",
+  "reply": "522424e1f9f2b4fb"
+ },
+ {
+  "fn": "sqlite3Insert",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "770 lines that generate the VDBE program for one INSERT statement: a long sequence of calls into the code generator with short loops over the table's columns. It is hot only because the benchmark prepares 300,000 different INSERT statements, each compiled once; there is no inner loop to restructure, every field read follows a call that may have changed it, and no argument is a constant at a call site. A rewrite of this size could not be covered by the checks either (most of its branches are not reached by any input here).",
+  "reply": "ebc8f30a5c7af94a"
+ },
+ {
+  "fn": "sqlite3Parser",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "a short driver loop around yy_find_shift_action, yy_reduce and yy_shift. Each trip reads yypParser->yytos once, after a call that moves it; yyact, yymajor and yyminor are locals. With tracing and error recovery compiled out there is no repeated load and no constant to fold; the cost is the three calls and the 16-byte token passed by value, which belong to the callees' interfaces.",
+  "reply": "2147f1c17eedb03b"
+ },
+ {
+  "fn": "sqlite3RunParser",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the loop body is two calls per token (sqlite3GetToken, sqlite3Parser) and a handful of compares. Every load of pParse->rc and db->u1.isInterrupted follows a call that may have written it, so none can be kept in a local; zSql, n, tokenType and lastTokenParsed are locals already (tokenType has its address taken by the tokenizer's interface, which this function cannot change). The time attributed to this function is call overhead around the two callees, whose bodies are where a change would have to be made.",
+  "reply": "4b8ffa262b295411"
+ },
+ {
+  "fn": "sqlite3VdbeAddOp3",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "about thirty instructions per call, all of them stores of the arguments into a fresh VdbeOp. The one repeated load is p->nOp (read into i, then incremented in memory): writing `p->nOp = i + 1` would save a single load out of thirty, far below what is needed for 0.5% of the program from a function that holds 1.7%. The stores cannot be merged at source level.",
+  "reply": "ef565bd414908745"
+ },
+ {
+  "fn": "sqlite3_complete",
+  "attempt": 1,
+  "result": "no-gain",
+  "check": "gain",
+  "kinds": [
+   "scalar-cache"
+  ],
+  "msg": "correct on every input, but no gain: executed instructions on the benchmark input +0.05% (7856216652 -> 7860416761); at least -0.5% is needed",
+  "info": {
+   "functions": [
+    "sqlite3_complete"
+   ],
+   "lines": [
+    158,
+    159
+   ],
+   "inputs": [
+    "bench: identical (gcc -O1, gpucc)",
+    "mix: identical (gcc -O1, gpucc, sanitizers clean)",
+    "join: identical (gcc -O1, gpucc, sanitizers clean)",
+    "adversarial: identical (gcc -O1, gpucc, sanitizers clean)"
+   ],
+   "fuzz": "not run (no fuzz line: the function cannot be called alone)",
+   "instr": {
+    "bench": [
+     7856216652,
+     7860416761
+    ],
+    "mix": [
+     620113069,
+     620401834
+    ],
+    "join": [
+     2301343766,
+     2302264211
+    ],
+    "adversarial": [
+     31777596,
+     31779325
+    ]
+   },
+   "instr_gcc3": [
+    4528922931,
+    4528922905
+   ],
+   "gain": -0.0005346223489051116,
+   "seconds": 68
+  },
+  "reply": "1e6662e2c43cdd72"
+ },
+ {
+  "fn": "vdbeSorterCompareInt",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the keys are read through two byte pointers that are already locals; the compare loop runs over at most eight bytes and stops at the first difference. Reading the value as one word and comparing would load bytes the original does not load when it stops early (rule 2), and the length differs per serial type. The chain pTask->pSorter->pKeyInfo is walked once per call on either exit. No field is read twice, there is no constant argument, and gcc -O3 spends the same share of its time here.",
+  "reply": "a2d81551b5d718b1"
+ },
+ {
+  "fn": "yy_find_shift_action",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "straight-line code over constant tables: one load from each of yy_shift_ofst, yy_lookahead and yy_action (or yyFallback / yy_default on a miss) per call, each index used once, no loop that iterates in the common case, no struct field or global scalar read twice, no call. There is nothing to cache, fold or hoist; what the compiler adds (the address of each table formed at its use, zero-extensions of the 16-bit values) is not visible in the source.",
+  "reply": "fea78ab99500b2c4"
+ }
+]

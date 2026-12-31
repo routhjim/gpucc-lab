@@ -1,0 +1,20 @@
+[
+ {
+  "unit": "rodinia/hotspot3D",
+  "fn": "computeTempCPU",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the innermost stencil has several related index temporaries and conditional neighbour subscripts; no accumulator, hoist, body-temporary, or simple split rewrite gives its store the accepted form"
+ },
+ {
+  "unit": "rodinia/hotspot3D",
+  "fn": "computeTempOMP",
+  "attempt": 1,
+  "result": "none",
+  "check": "",
+  "kinds": [],
+  "msg": "the innermost loop uses computed and conditional neighbour indices rather than counter-plus-invariant subscripts, and also reads global amb_temp while storing, so initialising its declarations alone cannot produce an accepted loop"
+ }
+]

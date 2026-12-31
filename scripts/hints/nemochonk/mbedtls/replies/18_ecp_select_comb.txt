@@ -1,0 +1,2 @@
+fn ecp_select_comb calls=0
+cold ecp_select_comb ecp_mul_comb_core ecp_safe_invert_jac mbedtls_mpi_safe_cond_assign
