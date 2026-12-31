@@ -378,3 +378,19 @@ pairs of divisions that gcc does in one `divpd`; `fabs` through a general regist
 
 Found on the way, older than this branch: decimal floating-point literals are not always rounded correctly (`1e300`, `1e23`, `1e50` are one unit off,
 `2.2250738585072014e-308` becomes 0).
+
+### 2026-12-31: the same command gave different code (branch unstable)
+
+A kernel batch (1,778 files, 18 waves) compiled `drivers/pci/remove.c` right once and wrong from then on, with the same binary: a
+call that `CONFIG_OF=n` makes dead stayed, and the kernel did not link. Two defects in `k_fx_vol`, the pass that collects the
+names of volatile objects ([facts.md](facts.md)), and one found on the way:
+
+| defect | effect | fix |
+|---|---|---|
+| its threads read the filter that other threads were filling | the set depended on timing; since volatile type names mark locals (branch sroa) that decides whether a local's value is known | rounds that read the previous round's filter, until nothing is added |
+| it took type names, parameters and initialisers for declared names | `bool`, `device`, `device_node` became volatile and fed the next `typeof`; more than half of the filter's bits were set in two waves | only declared names: about 200 to 300 bits per wave |
+| a typedef of a typedef of a typedef of a volatile type could be missed (fixed number of rounds) | accesses merged that must not be | the same rounds |
+| the code generator's `DeclScratch` header was never initialised | right only while fresh GPU memory is zero; crash or hang otherwise | `dscr.init()` per worker |
+
+The batch's code: 11,201 KB before, 11,086 KB now, the same functions in every run. Still open: the order of functions in `.text` differs in about 40 of the
+1,778 objects from run to run (their code does not), as does the order of literals.
