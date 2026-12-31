@@ -122,8 +122,10 @@ struct s { char *a, *b; int k; }; int main(void) { struct s *p = malloc(sizeof *
 # ---- off means off ----
 W=$T0
 printf '%s%s printf("%%ld\\n", sum(l)); return 0; }\n' "$H" "$M" > $W/a.c
-$R 60 $G $W/a.c -o $W/d >/dev/null 2>&1; $R 60 $G -fno-ptr32 $W/a.c -o $W/n >/dev/null 2>&1; $R 60 $G -fptr32 -c $W/a.c -o $W/c.o >/dev/null 2>&1; $R 60 $G -c $W/a.c -o $W/c0.o >/dev/null 2>&1
+$R 60 $G $W/a.c -o $W/d >/dev/null 2>&1; nm $W/d | grep -q gpucc_p32 && ok "on by default" || bad "on by default"
+$R 60 $G -O0 $W/a.c -o $W/d0 >/dev/null 2>&1; ! nm $W/d0 | grep -q gpucc_p32 && ok "-O0: off" || bad "-O0: off"
+$R 60 $G -fno-ptr32 $W/a.c -o $W/n >/dev/null 2>&1; $R 60 $G -c $W/a.c -o $W/c.o >/dev/null 2>&1; $R 60 $G -fno-ptr32 -c $W/a.c -o $W/c0.o >/dev/null 2>&1
 ! nm $W/n | grep -q gpucc_p32 && ok "-fno-ptr32: ordinary malloc" || bad "-fno-ptr32"
 cmp -s $W/c.o $W/c0.o && ok "-c: not the whole program, same object" || bad "-c"
-$R 60 $G -fptr32 $W/c0.o $W/a.c -o $W/o >/dev/null 2>&1; [ ! -x $W/o ] || ! nm $W/o | grep -q gpucc_p32 && ok "with an object file: nothing taken" || bad "with an object file"
+$R 60 $G $W/c0.o $W/a.c -o $W/o >/dev/null 2>&1; [ ! -x $W/o ] || ! nm $W/o | grep -q gpucc_p32 && ok "with an object file: nothing taken" || bad "with an object file"
 exit $fail

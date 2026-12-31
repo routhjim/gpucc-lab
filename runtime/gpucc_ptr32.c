@@ -162,7 +162,7 @@ static uint32_t *hash_new(uint64_t n) {
     if (h == MAP_FAILED) die("gpucc_ptr32: out of memory\n");
     return h;
 }
-__attribute__((used)) uint64_t gpucc_p32_number(uint64_t p) {      // called by gpucc_p32_enc, which saves the registers
+static uint64_t number(uint64_t p) {
     take(&tab_lk);
     uint64_t i = hash_at(p);
     for (; hash_tab[i]; i = (i + 1) & (hash_size - 1))
@@ -184,12 +184,20 @@ __attribute__((used)) uint64_t gpucc_p32_number(uint64_t p) {      // called by 
     drop(&tab_lk);
     return c;
 }
-// In: RAX. Out: RDX. Everything else is as before, whatever the stack's alignment (this file is compiled without vector registers).
+// The stub of a store calls this with the numbers of two registers: reg[code >> 4] = the stored form of reg[code & 15].
+__attribute__((used)) void gpucc_p32_store(uint64_t *reg, uint64_t code) {
+    const uint64_t p = reg[code & 15], v = p >> P32_SHIFT;
+    reg[code >> 4 & 15] = p < 0x80000000ull ? p : v >= 0x80000000ull && v < TAB && v << P32_SHIFT == p ? v : number(p);
+}
+// Above the return address lies `code`. All registers but the one asked for are as before, whatever the stack's alignment
+// (this file is compiled without vector registers); they are saved in the order of their numbers.
 extern const char gpucc_p32_enc[];
 __asm__(".text\n.globl gpucc_p32_enc\n.hidden gpucc_p32_enc\n.type gpucc_p32_enc,@function\ngpucc_p32_enc:\n"
-        "push %rbp\nmov %rsp,%rbp\npush %rax\npush %rcx\npush %rsi\npush %rdi\npush %r8\npush %r9\npush %r10\npush %r11\n"
-        "and $-16,%rsp\nmov %rax,%rdi\ncall gpucc_p32_number\nmov %rax,%rdx\n"
-        "lea -64(%rbp),%rsp\npop %r11\npop %r10\npop %r9\npop %r8\npop %rdi\npop %rsi\npop %rcx\npop %rax\npop %rbp\nret\n"
+        "push %r15\npush %r14\npush %r13\npush %r12\npush %r11\npush %r10\npush %r9\npush %r8\n"
+        "push %rdi\npush %rsi\npush %rbp\npush %rsp\npush %rbx\npush %rdx\npush %rcx\npush %rax\n"
+        "mov %rsp,%rdi\nmovzbl 136(%rsp),%esi\nmov %rsp,%rbx\nand $-16,%rsp\ncall gpucc_p32_store\nmov %rbx,%rsp\n"
+        "pop %rax\npop %rcx\npop %rdx\npop %rbx\nlea 8(%rsp),%rsp\npop %rbp\npop %rsi\npop %rdi\n"
+        "pop %r8\npop %r9\npop %r10\npop %r11\npop %r12\npop %r13\npop %r14\npop %r15\nret\n"
         ".size gpucc_p32_enc,.-gpucc_p32_enc\n");
 static void table_init(void) {
     const int f = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE;

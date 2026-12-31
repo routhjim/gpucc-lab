@@ -335,7 +335,7 @@ inline __host__ void gpucc_fx_strict(bool on) { gpucc_fx_strict_ref() = on; }
 //             table at address v * 8 (just below the 34G window).
 // runtime/gpucc_ptr32.c has the same numbers.
 #define GPUCC_P32_TAB 0xFC000000u
-#define GPUCC_P32_ENC 0x1FFF0000u   // here lies the address of the function that numbers a pointer (IR_P32_ENC)
+#define GPUCC_P32_ENC 0x1FFF0000u   // here lies the address of the function that stubs of IR_P32_ENC call
 enum GpuccP32Form : uint8_t { P32_OFF, P32_4G, P32_34G, P32_10G };
 inline __host__ GpuccP32Form& gpucc_p32_form_ref() { static GpuccP32Form f = P32_34G; return f; }
 inline __host__ bool& gpucc_p32_nocheck_ref() { static bool off = false; return off; }   // -fno-ptr32-check (docs/ptr32.md)

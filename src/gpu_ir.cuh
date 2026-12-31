@@ -102,9 +102,11 @@ enum IrOpcode : uint8_t {
     // Failed test of a 32-bit pointer (docs/ptr32.md): `ud2`, "P32" and the number of register r1, which holds the
     // pointer, for the message of runtime/gpucc_ptr32.c.
     IR_UD2_P32,
-    // RDX = the stored form of the pointer in RAX, by a call of the run-time library that changes nothing else but
-    // EFLAGS. To the optimizer it is a plain operation, as IR_CQO is; the code steps over the red zone.
-    IR_P32_ENC,
+    // Small pointers with an overflow window, imm = the window's shift. Plain operations to every pass, no control flow:
+    // the usual case (a value or an address below 2^31) is a test and a jump that is not taken; the rest stands in a
+    // stub behind the function (ir_p32_stub). Both overwrite EFLAGS.
+    IR_P32_DEC,      // r1: the stored form, zero-extended, becomes the pointer; afterwards ZF says whether it is null
+    IR_P32_ENC,      // r1 = the stored form (zero-extended) of the pointer in r2
     // ---- library math in line (try_gen_math_builtin) ----
     IR_SQRTSD, IR_SQRTSS,  // r1 = dst xmm, r2 = src xmm (the upper bits of dst are kept, as for IR_ADDSD)
     // ---- instruction-set extensions of the target (TargetCfg::isa) ----
@@ -168,14 +170,6 @@ __host__ __device__ inline void ir_emit_ud2_p32(E& e, uint8_t r) {
     e.emit8(0x0F); e.emit8(0x0B); e.emit8('P'); e.emit8('3'); e.emit8('2'); e.emit8(r);
 }
 
-template <class E>
-__host__ __device__ inline void ir_emit_p32_enc(E& e) {
-    e.emit8(0x48); e.emit8(0x8D); e.emit8(0x64); e.emit8(0x24); e.emit8(0x80);                    // lea rsp,[rsp-128]
-    e.emit8(0xFF); e.emit8(0x14); e.emit8(0x25);                                                  // call [GPUCC_P32_ENC]
-    for (int i = 0; i < 4; i++) e.emit8((uint8_t)(GPUCC_P32_ENC >> (8 * i)));
-    e.emit8(0x48); e.emit8(0x8D); e.emit8(0xA4); e.emit8(0x24); e.emit8(0x80); e.emit8(0); e.emit8(0); e.emit8(0);   // lea rsp,[rsp+128]
-}
-
 struct alignas(16) IrOp {
     uint8_t  op;
     uint8_t  r1;      // dst / base / cc / tkind
@@ -184,6 +178,73 @@ struct alignas(16) IrOp {
     uint32_t aux;     // addend or secondary field
     uint64_t imm;     // imm64, disp32, target IR idx, or sym_id
 };
+
+// ---- small pointers: machine code of IR_P32_DEC and IR_P32_ENC ----
+__host__ __device__ __forceinline__ bool ir_is_p32(uint8_t op) { return op == IR_P32_DEC || op == IR_P32_ENC; }
+// In the function: the jump's 4-byte distance is at offset ir_p32_jcc_at(o) and is filled in when the stub's place is known.
+__host__ __device__ __forceinline__ uint32_t ir_p32_jcc_at(const IrOp& o) { return o.op == IR_P32_DEC ? (o.r1 >= 8 ? 5u : 4u) : 9u; }
+template <class E>
+__host__ __device__ inline void ir_emit_p32(E& e, const IrOp& o) {
+    const uint8_t d = o.r1, s = o.r2;
+    if (o.op == IR_P32_DEC) {
+        if (d >= 8) e.emit8(0x45);
+        e.emit8(0x85); e.emit8((uint8_t)(0xC0u | ((d & 7u) << 3) | (d & 7u)));                       // test d32,d32
+        e.emit8(0x0F); e.emit8(0x88);                                                                // js stub
+        for (int k = 0; k < 4; k++) e.emit8(0);
+        return;
+    }
+    e.emit8((uint8_t)(0x48u | (s >> 3))); e.emit8(0x81); e.emit8((uint8_t)(0xF8u | (s & 7u)));       // cmp s,0x7fffffff
+    e.emit8(0xFF); e.emit8(0xFF); e.emit8(0xFF); e.emit8(0x7F);
+    e.emit8(0x0F); e.emit8(0x87);                                                                    // ja stub
+    for (int k = 0; k < 4; k++) e.emit8(0);
+    if (d != s) {
+        if ((d | s) >= 8) e.emit8((uint8_t)(0x40u | ((s >> 3) << 2) | (d >> 3)));
+        e.emit8(0x89); e.emit8((uint8_t)(0xC0u | ((s & 7u) << 3) | (d & 7u)));                       // mov d32,s32
+    }
+}
+// The stub: its bytes, and where the distances back to the op's end stand in it.
+struct P32Stub { uint8_t b[96]; uint32_t n = 0u, nb = 0u; uint8_t back[3];
+    __host__ __device__ void u8(uint32_t x) { b[n++] = (uint8_t)x; }
+    __host__ __device__ void u32(uint32_t x) { for (int k = 0; k < 4; k++) u8(x >> (8 * k)); }
+    __host__ __device__ void leave(int cc) { if (cc < 0) u8(0xE9); else { u8(0x0F); u8(0x80u | (uint32_t)cc); } back[nb++] = (uint8_t)n; u32(0u); }
+};
+__host__ __device__ inline void ir_p32_stub(const IrOp& o, P32Stub& t) {
+    const uint32_t d = o.r1, s = o.r2, sh = (uint32_t)o.imm & 31u, db = d >> 3, d7 = d & 7u, sb = s >> 3, s7 = s & 7u;
+    if (o.op == IR_P32_DEC) {
+        if (db) t.u8(0x41);
+        t.u8(0x81); t.u8(0xF8u | d7); t.u32(GPUCC_P32_TAB);                     // cmp d32,TAB
+        t.u8(0x73); t.u8(9);                                                    // jae table
+        t.u8(0x48u | db); t.u8(0xC1); t.u8(0xE0u | d7); t.u8(sh);               // shl d,sh
+        t.leave(-1);
+        t.u8(0x48u | db); t.u8(0xC1); t.u8(0xE0u | d7); t.u8(3);                // table: shl d,3 (ZF = 0 on both ways)
+        t.u8(0x48u | db | (db << 2)); t.u8(0x8B);                               // mov d,[d]
+        if (d7 == 4u) { t.u8((d7 << 3) | 4u); t.u8(0x24); } else if (d7 == 5u) { t.u8(0x40u | (d7 << 3) | d7); t.u8(0); } else t.u8((d7 << 3) | d7);
+        t.leave(-1);
+        return;
+    }
+    uint32_t j1 = 0u, j2 = 0u;
+    if (d != s) {                                                               // in the window, on a unit?
+        t.u8(0x48u | (sb << 2) | db); t.u8(0x89); t.u8(0xC0u | (s7 << 3) | d7); // mov d,s
+        t.u8(0x48u | db); t.u8(0xC1); t.u8(0xE8u | d7); t.u8(31u + sh);         // shr d,31+sh
+        if (db) t.u8(0x41);
+        t.u8(0x83); t.u8(0xF8u | d7); t.u8(1);                                  // cmp d32,1
+        t.u8(0x75); j1 = t.n; t.u8(0);                                          // jne other
+        if (sb) t.u8(0x41);
+        t.u8(0xF7); t.u8(0xC0u | s7); t.u32((1u << sh) - 1u);                   // test s32,unit-1
+        t.u8(0x75); j2 = t.n; t.u8(0);                                          // jne other
+        t.u8(0x48u | (sb << 2) | db); t.u8(0x89); t.u8(0xC0u | (s7 << 3) | d7); // mov d,s
+        t.u8(0x48u | db); t.u8(0xC1); t.u8(0xE8u | d7); t.u8(sh);               // shr d,sh
+        if (db) t.u8(0x41);
+        t.u8(0x81); t.u8(0xF8u | d7); t.u32(GPUCC_P32_TAB);                     // cmp d32,TAB
+        t.leave(2);                                                             // jb back
+        t.b[j1] = (uint8_t)(t.n - j1 - 1u); t.b[j2] = (uint8_t)(t.n - j2 - 1u);
+    }
+    t.u8(0x48); t.u8(0x8D); t.u8(0x64); t.u8(0x24); t.u8(0x80);                 // other: lea rsp,[rsp-128]   (the red zone)
+    t.u8(0x6A); t.u8(s | (d << 4));                                             // push the register numbers
+    t.u8(0xFF); t.u8(0x14); t.u8(0x25); t.u32(GPUCC_P32_ENC);                   // call [GPUCC_P32_ENC]
+    t.u8(0x48); t.u8(0x8D); t.u8(0xA4); t.u8(0x24); t.u32(136u);                // lea rsp,[rsp+136]
+    t.leave(-1);
+}
 
 // IrOp::flags bit 1, on a load or store through a pointer: an ordinary access of a non-volatile lvalue
 // (it had an access class in its fact word, docs/facts.md). It says less than the fact word and lives
@@ -533,7 +594,8 @@ struct X64IrRec {
     __device__ __forceinline__ void nop()   { emit_ir(IR_NOP); }
     __device__ __forceinline__ void ud2()   { emit_ir(IR_UD2); }
     __device__ __forceinline__ void ud2_p32(uint8_t r) { emit_ir(IR_UD2_P32, r); }
-    __device__ __forceinline__ void p32_enc() { emit_ir(IR_P32_ENC); }
+    __device__ __forceinline__ void p32_enc(uint8_t d, uint8_t s, uint8_t sh) { emit_ir(IR_P32_ENC, d, s, sh); }
+    __device__ __forceinline__ void p32_dec(uint8_t r, uint8_t sh) { emit_ir(IR_P32_DEC, r, 0, sh); }
     // Is the value generated from `from` on just the address of a local (1) or static object (2)?
     __device__ __forceinline__ uint32_t p32_addr_kind(uint32_t from) const {
         if (overflow || pos != from + 1u || pos > cap) return 0u;
@@ -694,12 +756,12 @@ struct X64IrRec {
     __device__ __forceinline__ void rep_stosb() { emit_ir(IR_REP_STOSB); }
 
     __device__ __forceinline__ void bswap32(uint8_t r) { emit_ir(IR_BSWAP32, r); }
-    // The ops from `at` on decode the 32-bit pointer that the op before them loaded into RAX (p32_decode):
-    // take them back, RAX then holds the stored form.
-    __device__ __forceinline__ bool pop_p32_dec(uint32_t from, uint32_t at) {
-        if (overflow || at <= from || at >= pos || pos > cap || ops[at - 1u].op != IR_MOV_RM32 || ops[at - 1u].r1 != RAX) return false;
-        if (ops[at].op != IR_TEST_RR32 || ops[pos - 1u].op != IR_MOV_RM64 || pos - at != 8u) return false;   // (not the ops p32_decode wrote)
-        pos = at;
+    // The last op decodes the small pointer that the op before it loaded into RAX: take it back, RAX then
+    // holds the stored form.
+    __device__ __forceinline__ bool pop_p32_dec(uint32_t from) {
+        if (overflow || pos < from + 2u || pos > cap || ops[pos - 1u].op != IR_P32_DEC || ops[pos - 1u].r1 != RAX) return false;
+        if (ops[pos - 2u].op != IR_MOV_RM32 || ops[pos - 2u].r1 != RAX) return false;
+        pos--;
         return true;
     }
     __device__ __forceinline__ void bswap64(uint8_t r) { emit_ir(IR_BSWAP64, r); }
@@ -1627,7 +1689,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
                 break;
             case IR_UD2: a.ud2(); break;
             case IR_UD2_P32: ir_emit_ud2_p32(a, o.r1); break;
-            case IR_P32_ENC: ir_emit_p32_enc(a); break;
+            case IR_P32_DEC: case IR_P32_ENC: ir_emit_p32(a, o); break;
             case IR_RET: a.ret(); break;
             case IR_LEAVE:
                 if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage): pops instead of `leave`
@@ -1973,6 +2035,26 @@ __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t
     }
 }
 
+// The stubs of the first nn ops (n on lane 0, 0 on the others): their size; with `code`, also written at the end of the function's
+// `tot` bytes, `len` of which are stubs.
+__device__ __noinline__ uint32_t p32_stubs(const IrOp* __restrict__ ops, uint32_t nn, uint8_t* code, uint32_t tot, uint32_t len, const uint32_t* ir_pos) {
+    uint32_t at = tot - len, sum = 0u;
+    for (uint32_t i = 0u; i < nn; i++) {
+        const IrOp o = ops[i];
+        if (!ir_is_p32(o.op)) continue;
+        P32Stub t; ir_p32_stub(o, t);
+        if (code) {
+            X64Asm z{nullptr, 0, 0, nullptr, 0, 0, false}; ir_emit_p32(z, o);
+            const uint32_t jcc = ir_pos[i] + ir_p32_jcc_at(o), end = ir_pos[i] + z.pos, d = at - (jcc + 4u);
+            for (uint32_t k = 0u; k < 4u; k++) code[jcc + k] = (uint8_t)(d >> (8u * k));
+            for (uint32_t b = 0u; b < t.nb; b++) { const uint32_t q = end - (at + t.back[b] + 4u); for (uint32_t k = 0u; k < 4u; k++) t.b[t.back[b] + k] = (uint8_t)(q >> (8u * k)); }
+            for (uint32_t k = 0u; k < t.n; k++) code[at + k] = t.b[k];
+        }
+        at += t.n; sum += t.n;
+    }
+    return sum;
+}
+
 __device__ inline void lower_x86_warp(
     uint32_t jid,
     uint32_t lane,
@@ -2074,10 +2156,14 @@ __device__ inline void lower_x86_warp(
         }
     }
     cg_cold = __ballot_sync(0xFFFFFFFFu, cg_cold != 0u);
+    // Small pointers: lane 0 lowers the function and puts the stubs behind it.
+    uint32_t p32 = 0u;
+    for (uint32_t i = lane; i < n; i += 32u) if (ir_is_p32(ops[i].op)) p32 = 1u;
+    p32 = __ballot_sync(0xFFFFFFFFu, p32 != 0u);
 
     // Unified 32-lane Warp-Cooperative Lowering (for n < 128 only lane 0 does work; eliminates 3rd switch copy!)
     uint32_t c_s = 0u, c_e = 0u;
-    if (n < 128u || la_on || pgo_al || cg_cold) {
+    if (n < 128u || la_on || pgo_al || cg_cold || p32) {
         if (lane == 0u) { c_s = 0u; c_e = n; }
     } else {
         uint32_t chunk = (n + 31u) >> 5;
@@ -2096,6 +2182,7 @@ __device__ inline void lower_x86_warp(
         if ((la_on || pgo_al) && ir_pos[i]) sizer.pos += loop_pad(i, sizer.pos);
         emit_one_ir_op(ops[i], fm, sizer);
     }
+    if (p32) sizer.pos += p32_stubs(ops, c_e, nullptr, 0u, 0u, nullptr);
     uint32_t my_cb = sizer.pos;
     uint32_t my_rc = sizer.num_relocs;
 
@@ -2144,6 +2231,9 @@ __device__ inline void lower_x86_warp(
         ir_pos[i] = a.pos;
         emit_one_ir_op(ops[i], fm, a);
     }
+    __syncwarp();
+
+    if (p32) p32_stubs(ops, c_e, d_code_arena + code_off, tot_code, p32_stubs(ops, c_e, nullptr, 0u, 0u, nullptr), ir_pos);
     __syncwarp();
 
     // Pass 2: Parallel JMP / JCC patching!

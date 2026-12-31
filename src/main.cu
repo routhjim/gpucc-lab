@@ -115,10 +115,9 @@ struct CliOpts {
     bool fcommon = false;   // -fcommon: tentative definitions are common symbols (the default is -fno-common, as in gcc 10+)
     bool vectorize_report = false;                                                               // -fvectorize-report
     bool ptr32_check = true;       // -fno-ptr32-check: no range test when a 32-bit pointer is stored (docs/ptr32.md)
-    // Small pointers chosen by the compiler when the inputs are the whole program: -fptr32 / GPUCC_PTR32=1 turn it on,
-    // -fno-ptr32 / GPUCC_PTR32=0 off. PTR32_DEFAULT: docs/ptr32.md.
-    static constexpr bool PTR32_DEFAULT = false;
-    bool ptr32_auto = getenv("GPUCC_PTR32") ? getenv("GPUCC_PTR32")[0] == '1' : PTR32_DEFAULT;
+    // Small pointers chosen by the compiler when the inputs are the whole program (docs/ptr32.md): on by default except at -O0;
+    // -fno-ptr32 / GPUCC_PTR32=0 turn it off, -fptr32 / GPUCC_PTR32=1 on. 1 = asked for, 0 = off, -1 = not said.
+    int  ptr32_auto = getenv("GPUCC_PTR32") ? (getenv("GPUCC_PTR32")[0] == '1' ? 1 : 0) : -1;
     bool ptr32_report = false;
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
@@ -270,8 +269,9 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
-        "  -fptr32                Store pointers in 4 bytes where that is proven safe and pays (docs/ptr32.md); needs all\n"
-        "                         files of the program in one invocation. -fptr32-report says what was taken and why not\n"
+        "  -fno-ptr32             Do not store pointers in 4 bytes where that is proven safe and pays (docs/ptr32.md; on by\n"
+        "                         default except at -O0 when all files of the program are in one invocation;\n"
+        "                         -fptr32-report says what was taken and why not)\n"
         "  -fno-gpu-offload       Do not let matrix multiplies and time-stepped loop nests use the GPU (docs/gpu-offload.md;\n"
         "                         on by default except at -O0 and in kernel mode; -fgpu-offload-report lists the nests)\n"
         "  -fidle-cores           Calls that write no memory may run at the same time on idle cores\n"
@@ -394,12 +394,12 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fsigned-char") { opt.compile_flags &= ~CF_UNSIGNED_CHAR; }
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
-        else if (a == "-fptr32") { opt.ptr32_auto = true; opt.ptr32_form = P32_34G; }
-        else if (a == "-fptr32-report") { opt.ptr32_auto = opt.ptr32_report = true; }
+        else if (a == "-fptr32") { opt.ptr32_auto = 1; opt.ptr32_form = P32_34G; }
+        else if (a == "-fptr32-report") { opt.ptr32_report = true; if (opt.ptr32_auto < 0) opt.ptr32_auto = 1; }
         else if (a == "-fptr32=34g") { opt.ptr32_form = P32_34G; }
         else if (a == "-fptr32=10g") { opt.ptr32_form = P32_10G; }
         else if (a == "-fptr32=4g") { opt.ptr32_form = P32_4G; }
-        else if (a == "-fno-ptr32") { opt.ptr32_form = P32_OFF; opt.ptr32_auto = false; }
+        else if (a == "-fno-ptr32") { opt.ptr32_form = P32_OFF; opt.ptr32_auto = 0; }
         else if (a == "-fno-ptr32-check") { opt.ptr32_check = false; }
         else if (a == "-fptr32-check") { opt.ptr32_check = true; }
         else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
@@ -1744,7 +1744,7 @@ static int run_daemon_server(const std::string& sock_path) {
 
 // Can small pointers be chosen for this command? Every byte of the program must be in the inputs.
 static bool ptr32_whole_program(const CliOpts& opt) {
-    if (!opt.ptr32_auto || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
+    if (opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
     if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload == 1 || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;

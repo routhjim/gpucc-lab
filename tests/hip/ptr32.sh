@@ -124,8 +124,8 @@ printf '%svoid f(struct node *p, struct node *q) { p->next = q; }' "$P" > $W/c.c
 printf '%svoid f(struct node *p, struct node *q) { p->next = q->next; q->next = 0; }' "$P" > $W/s.c
 for f in "" -fptr32=4g -fptr32=10g; do
   $R 60 $G -c $f $W/c.c -o $W/c.o; $R 60 $G -c $f -fno-ptr32-check $W/c.c -o $W/cn.o; $R 60 $G -c $f $W/s.c -o $W/s.o
-  [ "$(objdump -d $W/c.o | grep -c 'ud2\|call.*0x1fff0000')" = 1 ] && ok "one test for one store [$f]" || bad "one test for one store [$f]"
-  [ "$(objdump -d $W/cn.o | grep -c 'ud2\|call')" = 0 ] && ok "-fno-ptr32-check: no test [$f]" || bad "-fno-ptr32-check: no test [$f]"
+  [ "$(objdump -d $W/c.o | grep -c 'ud2\|call.*0x1fff0000\|ja  ')" = $([ "$f" = -fptr32=4g ] && echo 1 || echo 2) ] && ok "one test for one store [$f]" || bad "one test for one store [$f]"
+  [ "$(objdump -d $W/cn.o | grep -c ud2)" = 0 ] && ok "-fno-ptr32-check: no test [$f]" || bad "-fno-ptr32-check: no test [$f]"
   [ "$(objdump -d $W/s.o | grep -c 'ud2\|call')" = 0 ] && ok "no test for a marked pointer copied, or null [$f]" || bad "no test for a copy or null [$f]"
 done
 

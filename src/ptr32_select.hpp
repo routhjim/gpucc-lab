@@ -48,10 +48,12 @@ struct Field {
     std::string name; T t = nullptr; bool bit = false;
     uint32_t star = 0;                       // text offset behind the `*` that makes it a pointer (0: none)
     uint32_t sb = 0, se = 0;                 // the type name in front of it, when that is all there is
+    Node* node = nullptr; int iv = 0;        // what the program knows it by (from its name, once)
 };
 struct Info {                                // one structure of the program, whatever file it is seen in
     std::string name, text;
     std::set<std::string> no;                // reasons against it
+    const char* last = nullptr;              // the one given last
     std::set<std::string> keep;              // members that keep 8 bytes
     bool visible = false;                    // refused because code outside sees it: goes on to what it points to
     bool heap = false, arith = false, embedded = false, taken = false;
@@ -69,24 +71,33 @@ inline Node* root(Node* n) { while (n->up) { if (n->up->up) n->up = n->up->up; n
 
 struct Fail { std::string why; uint32_t at; };
 
-struct Tok { uint32_t o, n; uint8_t k; };    // k: 0 identifier, 1 number, 2 punctuator, 3 string, 4 character, 5 end
+struct Tok { uint32_t o, n; uint8_t k; int32_t id; };    // id: number of an identifier, the same in all files. k: 0 identifier, 1 number, 2 punctuator, 3 string, 4 character, 5 end
 
-struct Sym { enum { VAR, TYPEDEF, ECONST, FN } k = VAR; T t = nullptr; bool aut = false; Node* node = nullptr; std::string key; int iv = 0; };   // iv: its number among the integers that are followed
+struct Sym { enum { VAR, TYPEDEF, ECONST, FN } k = VAR; T t = nullptr; bool aut = false; Node* node = nullptr; std::string key; int iv = 0; struct Fn* fn = nullptr; };   // iv: its number among the integers that are followed
 
+// A set that is nearly always empty or has one or two members: no memory of its own up to four.
+template <class V> struct Few {
+    uint32_t n = 0; V a[4]; std::vector<V> more;
+    void add(V x) { for (uint32_t i = 0; i < n && i < 4; i++) if (a[i] == x) return; if (n < 4) a[n++] = x; else if (std::find(more.begin(), more.end(), x) == more.end()) { more.push_back(x); n++; } }
+    void add(const Few& o) { for (uint32_t i = 0; i < o.n && i < 4; i++) add(o.a[i]); for (V x : o.more) add(x); }
+    template <class F> void each(F f) const { for (uint32_t i = 0; i < n && i < 4; i++) f(a[i]); for (V x : more) f(x); }
+    void clear() { n = 0; more.clear(); }
+    bool empty() const { return n == 0; }
+};
 struct Ex {
     T t = nullptr; Node* node = nullptr;     // node: for values of a raw pointer type
     Info* fr = nullptr; const std::string* fn = nullptr;   // the member this lvalue is
     Sym* sym = nullptr;                      // the function or variable named
     bool null = false, addr_auto = false, fresh = false, lv = false;
-    std::vector<Info*> sz;                   // sizeof these is in it
-    std::vector<Info*> ad; std::vector<Node*> an;   // addresses of these, as an integer
-    std::vector<int> iv;                     // and the values of these integers
+    Few<Info*> sz;                           // sizeof these is in it
+    Few<Info*> ad; Few<Node*> an;            // addresses of these, as an integer
+    Few<int> iv;                             // and the values of these integers
     int own = 0;                             // the integer this lvalue is
     bool lit = false;                        // a constant
 };
 
 struct Fn {                                  // one function of the program
-    bool def = false, addr = false; std::string name; T t = nullptr; std::vector<Node*> par; Node* ret = nullptr; std::vector<int> ipar; int iret = 0;
+    int kind = -1; bool def = false, addr = false; std::string name; T t = nullptr; std::vector<Node*> par; Node* ret = nullptr; std::vector<int> ipar; int iret = 0;
     struct Call { std::vector<T> a; std::vector<Node*> n; std::vector<char> null; std::vector<Ex> e; };
     std::vector<Call> calls; std::vector<T> decls;
 };
@@ -96,6 +107,10 @@ public:
     // Text of all files; names for the messages.
     Result run(const std::vector<std::string_view>& text, const std::vector<std::string>& names) {
         Result R; R.edits.resize(text.size());
+        for (size_t i = 0; i < text.size(); i++) {      // words that end it wherever they stand in code: before anything is parsed
+            static const char* const W[] = {"_Generic", "vector_size"};
+            for (const char* w : W) if (text[i].find(w) != text[i].npos) { R.report.push_back("nothing taken: " + names[i] + " uses " + w); return R; }
+        }
         for (size_t i = 0; i < text.size(); i++) {
             tu = (int)i; s = text[i];
             try { file(); }
@@ -118,7 +133,10 @@ private:
     std::map<std::string, Info*> by_name; std::map<std::string, Fn> fns;
     std::map<std::string, Node*> gnodes; std::set<std::string> gdef; std::map<std::string, std::vector<T>> gdecl;
     std::vector<Rec*> defs; std::string stop;
-    std::vector<std::unordered_map<std::string, Sym*>> sc; std::vector<std::unordered_map<std::string, Rec*>> tags;
+    // Scopes: what each name means now, and what it meant before each inner scope changed it.
+    std::deque<std::string> own_names; std::vector<Sym*> now; std::vector<Sym*> glob;
+    std::vector<std::pair<int32_t, Sym*>> undo; std::vector<size_t> marks;
+    std::vector<std::unordered_map<std::string, Rec*>> tags;
     Fn* cur = nullptr; std::string curkey; int anon = 0;
     T t_void, t_int, t_flt, t_char, t_voidp, t_charp;
     Node *mem = nullptr, *ind = nullptr;     // raw values behind pointers to raw values; arguments of calls through pointers
@@ -146,7 +164,13 @@ private:
     static Info* inf(T t) { return t && t->k == REC ? t->r->i : nullptr; }
     static Info* pto(T t) { return t && t->k == PTR ? inf(strip(t->b)) : nullptr; }
     static Info* deep(T t) { while (t && (t->k == PTR || t->k == ARR)) t = t->b; return inf(t); }
-    void refuse(Info* i, const std::string& why, bool vis = false) { if (i) { i->no.insert(why); if (vis) i->visible = true; } }
+    // The reasons are for the report: a structure refused for eight already needs no ninth.
+    static bool enough(const Info* i, bool vis) { return !i || (i->no.size() >= 8 && (!vis || i->visible)); }
+    void refuse(Info* i, const char* why, bool vis = false) {
+        if (enough(i, vis) || (i->last == why && !vis)) return;
+        i->last = why; i->no.insert(why); if (vis) i->visible = true;
+    }
+    void refuse(Info* i, const std::string& why, bool vis = false) { if (!enough(i, vis)) { i->no.insert(why); if (vis) i->visible = true; } }
     void refuse_sig(T t, const std::string& why, bool vis, int d = 0) {
         if (!t || d > 6) return;
         if (t->k == REC) refuse(inf(t), why, vis);
@@ -191,45 +215,85 @@ private:
     }
 
     // ---- lexer ----
+    void quoted(size_t b, size_t& i) {       // a string or character constant from b on, its quote at i
+        const char c = s[i]; const size_t n = s.size(); i++;
+        while (i < n && s[i] != c) { if (s[i] == '\\') i++; i++; }
+        i = std::min(i + 1, n); tk.push_back({(uint32_t)b, (uint32_t)(i - b), (uint8_t)(c == '"' ? 3 : 4), -1});
+    }
     void lex() {
-        if (s.find("gpucc_ptr32") != s.npos) stop = "the program marks pointers itself";
-        tk.clear(); p = 0;
-        auto idc = [](unsigned char c) { return isalnum(c) || c == '_' || c == '$'; };
-        size_t n = s.size(), i = 0;
+        if (tu >= 0 && s.find("gpucc_ptr32") != s.npos) stop = "the program marks pointers itself";
+        tk.clear(); p = 0; tk.reserve(s.size() / 4);
+        static const std::vector<uint8_t> cc = [] {      // 1 = letter, _ or $; 2 = digit; 4 = white space
+            std::vector<uint8_t> t(256, 0);
+            for (int c = 0; c < 256; c++) t[(size_t)c] = isalpha(c) || c == '_' || c == '$' ? 1 : isdigit(c) ? 2 : c <= ' ' ? 4 : 0;
+            return t;
+        }();
+        const unsigned char* q = (const unsigned char*)s.data(); const size_t n = s.size(); size_t i = 0;
+        auto ch = [&](size_t k) -> unsigned char { return k < n ? q[k] : 0; };
         while (i < n) {
-            unsigned char c = (unsigned char)s[i];
-            if (c <= ' ') { i++; continue; }
-            size_t b = i; uint8_t k = 2;
-            if (c == '#') { while (i < n && s[i] != '\n') i++; continue; }
-            if (isdigit(c) || (c == '.' && i + 1 < n && isdigit((unsigned char)s[i + 1]))) {
-                k = 1; i++;
-                while (i < n && (idc((unsigned char)s[i]) || s[i] == '.' || ((s[i] == '+' || s[i] == '-') && strchr("eEpP", s[i - 1])))) i++;
-            } else if (idc(c)) {
-                k = 0; while (i < n && idc((unsigned char)s[i])) i++;
-                if (i < n && (s[i] == '"' || s[i] == '\'') && (i - b == 1 || (i - b == 2 && s[b] == 'u'))) { c = (unsigned char)s[i]; k = 9; }
+            const unsigned char c = q[i]; const uint8_t k = cc[c]; const size_t b = i;
+            if (k == 4) { i++; continue; }
+            if (k == 1) {
+                uint32_t h = 2166136261u;
+                while (i < n && (cc[q[i]] & 3)) { h = (h ^ q[i]) * 16777619u; i++; }
+                if (i < n && (q[i] == '"' || q[i] == '\'') && (i - b == 1 || (i - b == 2 && c == 'u'))) { quoted(b, i); continue; }
+                tk.push_back({(uint32_t)b, (uint32_t)(i - b), 0, id_of(s.substr(b, i - b), h)}); continue;
             }
-            if (c == '"' || c == '\'') {
-                if (k == 9 || k == 2) {
-                    i++; while (i < n && s[i] != (char)c) { if (s[i] == '\\') i++; i++; }
-                    i++; k = c == '"' ? 3 : 4;
-                }
-            } else if (k == 2) {
-                static const char* const three[] = {"<<=", ">>=", "..."};
-                static const char* const two[] = {"->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "##"};
-                i++;
-                for (const char* w : three) if (s.compare(b, 3, w) == 0) i = b + 3;
-                if (i == b + 1) for (const char* w : two) if (s.compare(b, 2, w) == 0) i = b + 2;
+            if (k == 2 || (c == '.' && (cc[ch(i + 1)] & 2))) {
+                i++; while (i < n && ((cc[q[i]] & 3) || q[i] == '.' || ((q[i] == '+' || q[i] == '-') && strchr("eEpP", q[i - 1])))) i++;
+                tk.push_back({(uint32_t)b, (uint32_t)(i - b), 1, -1}); continue;
             }
-            tk.push_back({(uint32_t)b, (uint32_t)(std::min(i, n) - b), k});
+            if (c == '"' || c == '\'') { quoted(b, i); continue; }
+            if (c == '#') { while (i < n && q[i] != '\n') i++; continue; }
+            const unsigned char d = ch(i + 1); size_t l = 1;
+            switch (c) {
+                case '<': case '>': l = d == c ? (ch(i + 2) == '=' ? 3 : 2) : d == '=' ? 2 : 1; break;
+                case '.': l = d == '.' && ch(i + 2) == '.' ? 3 : 1; break;
+                case '-': l = d == '>' || d == '-' || d == '=' ? 2 : 1; break;
+                case '+': case '&': case '|': l = d == c || d == '=' ? 2 : 1; break;
+                case '=': case '!': case '*': case '/': case '%': case '^': l = d == '=' ? 2 : 1; break;
+                default: break;
+            }
+            i += l; tk.push_back({(uint32_t)b, (uint32_t)l, 2, -1});
         }
-        tk.push_back({(uint32_t)n, 0, 5});
+        tk.push_back({(uint32_t)n, 0, 5, -1});
     }
 
     // ---- scopes ----
-    Sym* find(const std::string& n) { for (size_t i = sc.size(); i-- > 0;) { auto it = sc[i].find(n); if (it != sc[i].end()) return it->second; } return nullptr; }
-    Sym* put(const std::string& n, Sym y) { syms.push_back(std::move(y)); sc.back()[n] = &syms.back(); return &syms.back(); }
-    void open() { sc.emplace_back(); tags.emplace_back(); }
-    void close() { sc.pop_back(); tags.pop_back(); }
+    std::vector<int32_t> slot; std::vector<std::string_view> id_name; std::vector<uint32_t> id_hash;     // names to numbers: open addressing
+    int32_t id_of(std::string_view n, uint32_t h) {
+        if (id_name.size() * 2 >= slot.size()) {
+            slot.assign(slot.empty() ? 8192 : slot.size() * 2, -1);
+            for (size_t v = 0; v < id_name.size(); v++) { size_t k = id_hash[v] & (slot.size() - 1); while (slot[k] >= 0) k = (k + 1) & (slot.size() - 1); slot[k] = (int32_t)v; }
+        }
+        size_t k = h & (slot.size() - 1);
+        for (; slot[k] >= 0; k = (k + 1) & (slot.size() - 1)) if (id_hash[(size_t)slot[k]] == h && id_name[(size_t)slot[k]] == n) return slot[k];
+        const int32_t v = (int32_t)id_name.size(); slot[k] = v; id_name.push_back(n); id_hash.push_back(h); now.push_back(nullptr); glob.push_back(nullptr); return v;
+    }
+    int32_t id_new(const std::string& n) {
+        uint32_t h = 2166136261u; for (unsigned char c : n) h = (h ^ c) * 16777619u;
+        const size_t had = id_name.size(); const int32_t v = id_of(n, h);
+        if (id_name.size() != had) { own_names.push_back(n); id_name[(size_t)v] = own_names.back(); }
+        return v;
+    }
+    Sym* find(const std::string& n) { return now[(size_t)id_new(n)]; }
+    Sym* at(uint32_t q) const { return tk[q].k == 0 ? now[(size_t)tk[q].id] : nullptr; }      // what the name at token q means
+    Sym* put(const std::string& n, Sym y) {
+        syms.push_back(std::move(y)); const size_t i = (size_t)id_new(n);
+        undo.push_back({(int32_t)i, now[i]}); now[i] = &syms.back(); if (marks.size() <= 1) glob[i] = now[i];
+        return &syms.back();
+    }
+    void put_global(const std::string& n, Sym* y) {      // a function declared inside another: known from here on in the file
+        const size_t i = (size_t)id_new(n); if (now[i] == glob[i]) now[i] = y; glob[i] = y; file_names.push_back((int32_t)i);
+    }
+    std::vector<int32_t> file_names;
+    Sym* global_sym(const std::string& n) { return glob[(size_t)id_new(n)]; }
+    size_t depth() const { return marks.size(); }
+    void open() { marks.push_back(undo.size()); tags.emplace_back(); }
+    void close() {
+        for (size_t k = undo.size(); k-- > marks.back();) { const size_t i = (size_t)undo[k].first; now[i] = undo[k].second ? undo[k].second : marks.size() > 1 ? glob[i] : nullptr; }
+        undo.resize(marks.back()); marks.pop_back(); tags.pop_back();
+    }
 
     // ---- types ----
     void skip_parens() { need("("); int d = 1; while (d) { if (tk[p].k == 5) fail("unbalanced parentheses"); if (is("(")) d++; else if (is(")")) d--; p++; } }
@@ -251,16 +315,19 @@ private:
     }
     bool layout_attr = false;
 
+    std::vector<uint8_t> word;               // by identifier: 1 = no word of a type, 2 = one
     bool type_start(uint32_t q) {
         if (tk[q].k != 0) return false;
         static const std::set<std::string_view> W = {"void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "_Bool", "struct", "union", "enum", "const", "volatile",
             "restrict", "__restrict", "__restrict__", "static", "extern", "typedef", "register", "auto", "inline", "__inline", "__inline__", "_Noreturn", "__const", "__volatile__", "__signed__", "__signed",
             "__attribute__", "__extension__", "typeof", "__typeof__", "__typeof", "_Atomic", "_Thread_local", "__thread", "_Alignas", "_Complex", "__complex__", "_Float128", "__float128", "_Float64", "_Float32",
             "_Float64x", "_Float32x", "_Float16", "__int128", "__builtin_va_list", "__auto_type", "__int128_t", "__uint128_t"};
-        std::string_view w = txt(q);
-        if (W.count(w)) return !(w == "__extension__" && !type_start(q + 1));
-        Sym* y = find(std::string(w));
-        return y && y->k == Sym::TYPEDEF;
+        Sym* y = at(q);
+        if (y) return y->k == Sym::TYPEDEF;
+        const size_t id = (size_t)tk[q].id;
+        if (id >= word.size()) word.resize(id_name.size() + 1024, 0);
+        if (!word[id]) word[id] = W.count(txt(q)) ? 2 : 1;
+        return word[id] == 2 && !(txt(q) == "__extension__" && !type_start(q + 1));
     }
     struct Spec { T t = nullptr; bool td = false, st = false, ex = false, vol = false, inl = false, only_name = false; uint32_t b = 0, e = 0; Rec* fresh = nullptr; };
 
@@ -297,7 +364,7 @@ private:
             else if (w == "struct" || w == "union") { S.t = record(S); any = true; words++; continue; }
             else if (w == "enum") { enumeration(); S.t = t_int; any = true; words++; continue; }
             else {
-                Sym* y = any ? nullptr : find(std::string(w));
+                Sym* y = any ? nullptr : at(p);
                 if (!y || y->k != Sym::TYPEDEF) break;
                 S.t = y->t; any = true; names++;
             }
@@ -452,27 +519,29 @@ private:
     // clear or step over. Integers are followed (directed, no flow order); printing one, comparing it with a constant, using it as
     // a subscript, making it floating point or passing it out of the program shows the size.
     int newint() { flow.emplace_back(); holds.emplace_back(); holds_ad.emplace_back(); holds_an.emplace_back(); return (int)flow.size() - 1; }
+    int any_int = 0;
+    int anyint() { if (!any_int) any_int = newint(); return any_int; }      // through a pointer: one integer for all of memory
     int memint(const std::string& k) { int& x = giv[k]; if (!x) x = newint(); return x; }
     void into(int v, const Ex& e) {
-        for (Info* i : e.sz) holds[(size_t)v].insert(i);
-        for (Info* i : e.ad) holds_ad[(size_t)v].push_back(i);
-        for (Node* n : e.an) holds_an[(size_t)v].push_back(n);
-        for (int q : e.iv) if (q != v) flow[(size_t)q].push_back(v);
+        e.sz.each([&](Info* i) { holds[(size_t)v].insert(i); });
+        e.ad.each([&](Info* i) { holds_ad[(size_t)v].push_back(i); });
+        e.an.each([&](Node* n) { holds_an[(size_t)v].push_back(n); });
+        e.iv.each([&](int q) { if (q != v && (flow[(size_t)q].empty() || flow[(size_t)q].back() != v)) flow[(size_t)q].push_back(v); });
     }
     void pointed(const Ex& e) {              // an integer becomes a pointer: what it was the address of is read through that
-        for (Info* i : e.ad) refuse(i, "its address is computed with as an integer");
-        for (Node* n : e.an) root(n)->bytes = true;
-        for (int q : e.iv) to_ptr.insert(q);
+        e.ad.each([&](Info* i) { refuse(i, "its address is computed with as an integer"); });
+        e.an.each([&](Node* n) { root(n)->bytes = true; });
+        e.iv.each([&](int q) { to_ptr.insert(q); });
     }
-    void show(const Ex& e, const char* why) { for (Info* i : e.sz) refuse(i, why); for (int q : e.iv) shown.insert(q); }
-    static void mix(Ex& o, const Ex& a) { o.ad.insert(o.ad.end(), a.ad.begin(), a.ad.end()); o.an.insert(o.an.end(), a.an.begin(), a.an.end()); o.sz.insert(o.sz.end(), a.sz.begin(), a.sz.end()); o.iv.insert(o.iv.end(), a.iv.begin(), a.iv.end()); if (o.iv.size() > 24) { std::sort(o.iv.begin(), o.iv.end()); o.iv.erase(std::unique(o.iv.begin(), o.iv.end()), o.iv.end()); } }
+    void show(const Ex& e, const char* why) { e.sz.each([&](Info* i) { refuse(i, why); }); e.iv.each([&](int q) { shown.insert(q); }); }
+    static void mix(Ex& o, const Ex& a) { o.ad.add(a.ad); o.an.add(a.an); o.sz.add(a.sz); o.iv.add(a.iv); }
 
     // ---- values ----
     void keep(const Ex& e, const char* why) { if (e.fr && e.fn) { e.fr->keep.insert(*e.fn); (void)why; } }
     static bool has_ptr(T t) { t = strip(t); return t && t->k == PTR; }
     Ex val(Ex e) {                           // an lvalue used as a value: arrays and functions decay
         if (!e.t) fail("a value without a type");
-        if (e.own) { e.iv.assign(1, e.own); e.own = 0; }
+        if (e.own) { e.iv.clear(); e.iv.add(e.own); e.own = 0; }
         if (e.t->k == ARR) {
             if (has_ptr(e.t)) keep(e, "used as an array");
             T b = e.t->b; Node* n = e.node; e.t = ptr(b); e.lv = false; e.addr_auto = e.sym && e.sym->aut;
@@ -495,7 +564,7 @@ private:
         if (to->k != PTR) {
             (void)cast; r.ad = e.ad; r.an = e.an;
             if (e.t->k == PTR && to->k == INT && to->size == 8) {   // (in 4 bytes an address of the program does not survive)
-                if (raw(e.t)) r.an.push_back(node(e)); else if (Info* i = pto(e.t)) r.ad.push_back(i);
+                if (raw(e.t)) r.an.add(node(e)); else if (Info* i = pto(e.t)) r.ad.add(i);
             }
             return r;
         }
@@ -525,7 +594,7 @@ private:
             return r;
         }
         if (same(e.t, to)) return r;
-        if (A->k == REC && B->k == REC) { if (inf(A) != inf(B)) { refuse(inf(A), "cast to or from struct " + inf(B)->name); refuse(inf(B), "cast to or from struct " + inf(A)->name); } return r; }
+        if (A->k == REC && B->k == REC) { if (inf(A) != inf(B)) { if (!enough(inf(A), false)) refuse(inf(A), "cast to or from struct " + inf(B)->name); if (!enough(inf(B), false)) refuse(inf(B), "cast to or from struct " + inf(A)->name); } return r; }
         if (A->k == FUN && B->k == FUN) { refuse_sig(A, "a function pointer cast to another type", false); refuse_sig(B, "a function pointer cast to another type", false); return r; }
         if (Info* i = deep(e.t)) refuse(i, "cast to another pointer type");
         if (Info* i = deep(to)) refuse(i, "cast from another pointer type");
@@ -537,16 +606,16 @@ private:
         T to = l.t;
         if (to->k == ARR) return;
         Ex v = conv(e, to);
-        if (to->k == INT) { if (l.own) into(l.own, v); else if (l.t->size >= 1) into(memint("*"), v); }   // through a pointer: one integer for all of memory
+        if (to->k == INT) { if (l.own) into(l.own, v); else if (l.t->size >= 1) into(anyint(), v); }   // through a pointer: one integer for all of memory
         if (raw(to)) { Node* n = l.node ? l.node : (l.node = mem); join(n, v.node); }
         if (v.addr_auto && has_ptr(to)) keep(l, "address of a local");
     }
     void deref_raw(Ex& e) { if (raw(e.t)) node(e)->bytes = true; }
 
     Ex index(Ex a, Ex i) {
-        { Ex q = val(i); if (q.t->k != PTR) show(q, "its size is a subscript"); }
+        { Ex q = val(i); if (q.t->k != PTR && (!q.sz.empty() || !q.iv.empty())) show(q, "its size is a subscript"); }
         if (a.t->k == ARR) {                 // a member array indexed: still the member
-            Ex r = a; r.t = a.t->b; r.lv = true; if (r.t->k == INT && !r.t->chr) r.own = memint("*"); if (!raw(r.t) && r.t->k != ARR) r.node = nullptr; else if (raw(r.t) && !r.node) r.node = mem; r.addr_auto = false; return r;
+            Ex r = a; r.t = a.t->b; r.lv = true; if (r.t->k == INT && !r.t->chr) r.own = anyint(); if (!raw(r.t) && r.t->k != ARR) r.node = nullptr; else if (raw(r.t) && !r.node) r.node = mem; r.addr_auto = false; return r;
         }
         a = val(a); i = val(i); if (a.t->k != PTR && i.t->k == PTR) std::swap(a, i);
         if (a.t->k != PTR) fail("subscript of something that is no pointer");
@@ -560,7 +629,7 @@ private:
     Ex star(Ex a) {
         a = val(a); if (a.t->k != PTR) fail("`*` of something that is no pointer");
         if (raw(a.t)) deref_raw(a);
-        Ex r; r.t = a.t->b; r.lv = true; if (raw(strip(r.t))) r.node = mem; if (r.t->k == INT && !r.t->chr) r.own = memint("*"); return r;
+        Ex r; r.t = a.t->b; r.lv = true; if (raw(strip(r.t))) r.node = mem; if (r.t->k == INT && !r.t->chr) r.own = anyint(); return r;
     }
     Ex member(Ex a, bool arrow) {
         T t = a.t; bool aut = !arrow && a.sym && a.sym->aut;
@@ -575,8 +644,8 @@ private:
             if (f.name.empty() && f.t->k == REC) { if (member_in(f.t->r, n, e)) return true; continue; }
             if (f.name != n) continue;
             e.t = f.t; e.fr = r->i; e.fn = &f.name;
-            if (f.t->k == INT) e.own = memint("M:" + r->i->name + "." + n);
-            if (raw(strip(f.t))) { auto& g = gnodes["M:" + r->i->name + "." + n]; if (!g) g = nn(); e.node = g; }
+            if (f.t->k == INT) { if (!f.iv) f.iv = memint("M:" + r->i->name + "." + n); e.own = f.iv; }
+            if (raw(strip(f.t))) { if (!f.node) { auto& g = gnodes["M:" + r->i->name + "." + n]; if (!g) g = nn(); f.node = g; } e.node = f.node; }
             return true;
         }
         return false;
@@ -592,11 +661,12 @@ private:
         std::vector<Ex> a; if (!is(")")) do a.push_back(assign()); while (eat(","));
         need(")");
         Ex r; T ft = nullptr; Fn* F = nullptr;
-        if (f.sym && f.sym->k == Sym::FN) { F = &fns[f.sym->key]; ft = f.sym->t; }
+        if (f.sym && f.sym->k == Sym::FN) { if (!f.sym->fn) f.sym->fn = &fns[f.sym->key]; F = f.sym->fn; ft = f.sym->t; }
         else if (!f.t) {                     // not declared: int f()
-            Ty t; t.k = FUN; t.size = 8; t.b = t_int; ft = mk(t); Sym y; y.k = Sym::FN; y.t = ft; y.key = name; syms.push_back(y); sc.front()[name] = &syms.back(); F = &fns[name]; F->name = name;
+            Ty t; t.k = FUN; t.size = 8; t.b = t_int; ft = mk(t); Sym y; y.k = Sym::FN; y.t = ft; y.key = name; syms.push_back(y); put_global(name, &syms.back()); F = &fns[name]; F->name = name;
         } else { f = val(f); ft = f.t; while (ft && ft->k == PTR) ft = ft->b; if (!ft || ft->k != FUN) fail("a call of something that is no function"); }
-        const int ek = F ? ext_kind(F->name) : 0;
+        if (F && F->kind < 0) F->kind = ext_kind(F->name);
+        const int ek = F ? F->kind : 0;
         Fn::Call C;
         for (size_t i = 0; i < a.size(); i++) {
             Ex v = a[i]; T own = v.t;
@@ -627,7 +697,7 @@ private:
             C.n.push_back(n); C.e.push_back(v);
         }
         r.t = ft->b;
-        if (r.t->k == INT && F && !ek) { if (!F->iret) F->iret = newint(); r.iv.push_back(F->iret); }
+        if (r.t->k == INT && F && !ek) { if (!F->iret) F->iret = newint(); r.iv.add(F->iret); }
         if (raw(r.t)) {
             if (ek == 1) { r.node = nn(); r.node->fresh = true; r.fresh = true; if (F->name == "realloc" && !a.empty() && C.n[0]) join(r.node, C.n[0]); }
             else if (F) { if (!F->ret) F->ret = nn(); r.node = F->ret; r.fresh = true; }     // whether it is new memory is known when the function is
@@ -653,18 +723,21 @@ private:
             e = expr(); need(")"); return e;
         }
         if (k.k != 0) fail("an expression expected before `" + std::string(cs().substr(0, 24)) + "`");
+        if (Sym* y = at(p); y && y->k != Sym::TYPEDEF) {
+            p++; e.t = y->t; e.sym = y; e.lv = y->k == Sym::VAR; e.node = y->node;
+            if (y->k == Sym::ECONST) { e.sym = nullptr; e.lit = true; }
+            if (y->k == Sym::VAR && y->t->k == INT) { if (!y->iv) y->iv = y->key.empty() ? newint() : memint(y->key); e.own = y->iv; }
+            return e;
+        }
         std::string n(cs());
         if (n == "__extension__") { p++; return unary(); }
         if (n == "__func__" || n == "__FUNCTION__" || n == "__PRETTY_FUNCTION__") { p++; e.t = t_charp; e.node = nn(); e.node->other = true; return e; }
         if (n == "_Generic") fail("_Generic");
         if (n.compare(0, 10, "__builtin_") == 0) return builtin(n);
         if (n.compare(0, 7, "__sync_") == 0 || n.compare(0, 9, "__atomic_") == 0) fail("atomic built-in functions");
-        p++; Sym* y = find(n);
-        if (!y) { if (!is("(")) fail("`" + n + "` is not declared"); p++; return call(e, n); }
-        if (y->k == Sym::TYPEDEF) fail("a type name in an expression");
-        e.t = y->t; e.sym = y; e.lv = y->k == Sym::VAR; e.node = y->node; if (y->k == Sym::ECONST) { e.sym = nullptr; e.lit = true; }
-        if (y->k == Sym::VAR && y->t->k == INT) { if (!y->iv) y->iv = y->key.empty() ? newint() : memint(y->key); e.own = y->iv; }
-        return e;
+        if (at(p)) fail("a type name in an expression");
+        p++; if (!is("(")) fail("`" + n + "` is not declared");
+        p++; return call(e, n);
     }
     Ex builtin(const std::string& n) {
         p++; need("("); Ex r; r.t = t_int;
@@ -677,7 +750,7 @@ private:
         if (base.compare(0, 2, "__") == 0 && base.size() > 6 && base.compare(base.size() - 4, 4, "_chk") == 0) base = base.substr(2, base.size() - 6);
         if (ext_kind(base)) {                // memcpy and friends under their other name
             Sym* y = find("\1" + base);
-            if (!y) { Ty t; t.k = FUN; t.size = 8; t.b = ext_kind(base) == 4 ? t_int : t_voidp; Sym z; z.k = Sym::FN; z.t = mk(t); z.key = "\1" + base; fns[z.key].name = base; syms.push_back(z); y = &syms.back(); sc.front()["\1" + base] = y; }
+            if (!y) { Ty t; t.k = FUN; t.size = 8; t.b = ext_kind(base) == 4 ? t_int : t_voidp; Sym z; z.k = Sym::FN; z.t = mk(t); z.key = "\1" + base; fns[z.key].name = base; syms.push_back(z); y = &syms.back(); put_global("\1" + base, y); }
             Ex f; f.t = y->t; f.sym = y; return call(f, base);
         }
         if (!is(")")) do { Ex e = val(assign()); if (Info* i = deep(e.t)) refuse(i, "passed to " + n, true); if (raw(e.t)) { Node* q = node(e); q->bytes = true; } } while (eat(","));
@@ -689,7 +762,7 @@ private:
     Ex postfix() {
         Ex e;
         if (is("(") && type_start(p + 1)) {  // compound literal (casts are handled in unary)
-            p++; T t = type_name(); need(")"); e.t = t; e.lv = true; Sym y; y.t = t; y.aut = true; syms.push_back(y); e.sym = &syms.back(); init(t, sc.size() <= 1, nullptr);
+            p++; T t = type_name(); need(")"); e.t = t; e.lv = true; Sym y; y.t = t; y.aut = true; syms.push_back(y); e.sym = &syms.back(); init(t, depth() <= 1, nullptr);
         } else e = primary();
         for (;;) {
             if (eat("[")) { Ex i = expr(); need("]"); e = index(e, i); }
@@ -708,7 +781,7 @@ private:
             if (e.t && e.t->k == FUN) return val(e);
             if (has_ptr(e.t)) { keep(e, "address taken"); if (raw(strip(e.t)) && e.node) join(e.node, mem); }
             r.t = ptr(e.t); r.addr_auto = e.sym && e.sym->aut;
-            if (e.own) { flow[(size_t)e.own].push_back(memint("*")); flow[(size_t)memint("*")].push_back(e.own); }
+            if (e.own) { flow[(size_t)e.own].push_back(anyint()); flow[(size_t)anyint()].push_back(e.own); }
             if (raw(r.t)) { r.node = nn(); r.node->other = true; if (e.t->chr && !e.sym && !e.fr) {} }
             if (e.fr && e.t->k != REC && strip(e.t)->k != REC) {}   // the address of a plain member: a pointer to that member's type
             return r;
@@ -719,7 +792,7 @@ private:
             bool so = is("sizeof"); p++; T t;
             if (is("(") && type_start(p + 1)) { p++; t = type_name(); need(")"); if (is("{")) fail("sizeof of a compound literal"); }
             else { quiet++; t = unary().t; quiet--; }
-            Ex r; Ty u; u.size = 8; r.t = mk(u); if (Info* i = inf(strip(t))) { if (so) r.sz.push_back(i); else refuse(i, "its alignment is asked for"); }
+            Ex r; Ty u; u.size = 8; r.t = mk(u); if (Info* i = inf(strip(t))) { if (so) r.sz.add(i); else refuse(i, "its alignment is asked for"); }
             return r;
         }
         if (is("&&") && tk[p + 1].k == 0) fail("addresses of labels");
@@ -737,8 +810,18 @@ private:
         return unary();
     }
     static int prec(std::string_view w) {
-        static const std::map<std::string_view, int> M = {{"*", 10}, {"/", 10}, {"%", 10}, {"+", 9}, {"-", 9}, {"<<", 8}, {">>", 8}, {"<", 7}, {">", 7}, {"<=", 7}, {">=", 7}, {"==", 6}, {"!=", 6}, {"&", 5}, {"^", 4}, {"|", 3}, {"&&", 2}, {"||", 1}};
-        auto it = M.find(w); return it == M.end() ? 0 : it->second;
+        const char a = w[0], b = w.size() > 1 ? w[1] : 0;
+        if (w.size() > 2) return 0;
+        switch (a) {
+            case '*': case '/': case '%': return b ? 0 : 10;
+            case '+': case '-': return b ? 0 : 9;
+            case '<': case '>': return b == a ? 8 : 7;
+            case '=': case '!': return b == '=' ? 6 : 0;
+            case '&': return b == '&' ? 2 : b ? 0 : 5;
+            case '^': return b ? 0 : 4;
+            case '|': return b == '|' ? 1 : b ? 0 : 3;
+            default: return 0;
+        }
     }
     Ex binary(int min) {
         Ex l = unary_or_cast();
@@ -785,7 +868,7 @@ private:
         if (is("{")) {
             p++;
             if (t->k == ARR) {
-                while (!eat("}")) { if (is("[")) { p++; cond(); if (eat("...")) cond(); need("]"); if (is(".") || is("[")) fail("nested designators"); eat("="); } Ex e; if (into) { e = *into; e.t = t->b; e.own = t->b->k == INT ? memint("*") : 0; } init(t->b, st, into ? &e : nullptr); if (!eat(",")) { need("}"); break; } }
+                while (!eat("}")) { if (is("[")) { p++; cond(); if (eat("...")) cond(); need("]"); if (is(".") || is("[")) fail("nested designators"); eat("="); } Ex e; if (into) { e = *into; e.t = t->b; e.own = t->b->k == INT ? anyint() : 0; } init(t->b, st, into ? &e : nullptr); if (!eat(",")) { need("}"); break; } }
             } else if (t->k == REC) {
                 size_t k = 0; Rec* r = t->r;
                 while (!eat("}")) {
@@ -861,7 +944,7 @@ private:
                 return none;
             }
             if (w == "asm" || w == "__asm__" || w == "__asm") fail("inline assembly");
-            if (type_start(p) && !(isat(p + 1, "(") && find(std::string(w)) == nullptr && false)) { local_decl(); return none; }
+            if (type_start(p)) { local_decl(); return none; }
         }
         Ex e = expr(); need(";"); (void)value; return e;
     }
@@ -871,7 +954,7 @@ private:
     // ---- file scope ----
     void name_fresh(Spec&) {}
     void typedef_name(Spec& S, Decl& D) {    // typedef struct { .. } name: the name of the structure in all files
-        if (!S.fresh || D.t->k != REC || D.t->r != S.fresh || sc.size() > 1) return;
+        if (!S.fresh || D.t->k != REC || D.t->r != S.fresh || depth() > 1) return;
         Rec* r = S.fresh; Info* o = r->i; if (o->name[0] != '(') return;
         Info* n = info(D.name + " (typedef)");
         if (n->text.empty()) n->text = o->text; else if (n->text != o->text) refuse(n, "different definitions in different files");
@@ -882,11 +965,11 @@ private:
         if (raw(strip(y.t))) { auto& g = gnodes[y.key]; if (!g) g = nn(); y.node = g; }
     }
     Sym* declare_fn(Decl& D, Spec& S) {
-        Sym* o = sc.front().count(D.name) ? sc.front()[D.name] : nullptr;
+        Sym* o = global_sym(D.name);
         Sym y; y.k = Sym::FN; y.t = D.t; y.key = o && o->k == Sym::FN ? o->key : (S.st ? std::to_string(tu) + ":" + D.name : D.name);
         if (o && o->k == Sym::FN && !D.t->proto && o->t->proto) y.t = o->t;
         Fn& F = fns[y.key]; F.name = D.name; F.decls.push_back(D.t);
-        syms.push_back(y); sc.front()[D.name] = &syms.back(); return &syms.back();
+        syms.push_back(y); put_global(D.name, &syms.back()); return &syms.back();
     }
     void function(Decl& D, Spec& S) {
         T ft = D.t; std::vector<T> pt = ft->par;
@@ -912,7 +995,7 @@ private:
         close(); cur = nullptr; curkey.clear();
     }
     void file() {
-        lex(); encl.clear(); enclk = 0; sc.clear(); tags.clear(); open(); anon = 0; cur = nullptr;
+        lex(); encl.clear(); enclk = 0; marks.clear(); undo.clear(); tags.clear(); file_names.clear(); std::fill(now.begin(), now.end(), nullptr); std::fill(glob.begin(), glob.end(), nullptr); open(); anon = 0; cur = nullptr;
         if (!mem) {
             Ty v; v.k = VOID; v.size = 1; t_void = mk(v); Ty i; t_int = mk(i); Ty f; f.k = FLT; f.size = 8; t_flt = mk(f);
             Ty c; c.size = 1; c.chr = true; t_char = mk(c); t_voidp = ptr(t_void); t_charp = ptr(t_char); mem = nn(); ind = nn();
@@ -932,7 +1015,7 @@ private:
                     declare_fn(D, S); continue;
                 }
                 Sym y; y.t = D.t; y.key = (S.st ? std::to_string(tu) + ":" : "G:") + D.name;
-                Sym* o = sc.front().count(D.name) ? sc.front()[D.name] : nullptr;
+                Sym* o = global_sym(D.name);
                 if (o && o->k == Sym::VAR) y.key = o->key;
                 global(y, D.name, !S.ex || is("=")); Sym* z = put(D.name, y);
                 if (eat("=")) { Ex e; e.t = D.t; e.node = z->node; e.sym = z; if (D.t->k == INT) e.own = z->iv = memint(z->key); init(D.t, true, &e); }

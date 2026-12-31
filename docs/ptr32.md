@@ -4,10 +4,11 @@ A program made of many small linked nodes spends its time waiting for memory, an
 upper halves of pointers. gpucc can store the pointers inside such structures in 4 bytes. The program is not changed
 and nothing is marked in it:
 
-    gpucc -fptr32 *.c -o prog             # all files of the program in one invocation
+    gpucc *.c -o prog                     # all files of the program in one invocation
     gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
-**State: works, off by default, because a program whose nodes all sit in the L1 cache can get much slower (`lists` under "Other programs")** (`PTR32_DEFAULT` in `src/main.cu`; `GPUCC_PTR32=1` turns it on for a whole build, `-fno-ptr32` off).
+**On by default** for an invocation that compiles and links a whole program, except at `-O0`; `-fno-ptr32` or `GPUCC_PTR32=0` turn it off. Everything else (`-c`, object files among
+the inputs) is compiled as ever.
 
 A program in which nothing is taken compiles and links exactly as without the option.
 
@@ -54,8 +55,9 @@ program has linked data (a taken structure that leads to itself).
 | from 0xFC000000 on | entry number v of a table of full addresses, which stands at address v x 8 |
 
 - Each address has one stored form, so equal pointers have equal bits; NULL is 0. Nothing stored changes when more memory comes into use.
-- Reading costs a test of the sign bit and a branch that is not taken while data lies low; the rest stands out of line. Copying from member to
-  member copies the stored form.
+- Reading is a load, a test of the sign bit and a jump that is not taken while data lies low; storing is a comparison and such a jump. Both are single operations to the
+  optimizer (`IR_P32_DEC`, `IR_P32_ENC`), without control flow, so loops and addresses are optimized as with ordinary pointers; what the jumps lead to stands in stubs behind the
+  function (`ir_p32_stub`). Copying from member to member copies the stored form.
 - The units are 4 bytes when the program has pointers into the middle of blocks (arrays of nodes, a structure inside another), else 16.
 - A pointer with neither form (stack, `mmap`, memory past the window, the middle of a block that is no multiple of the unit) gets a number from the
   run-time library. An address has one number for good. **The limit is that table: 67 million different such addresses;
@@ -83,8 +85,9 @@ Memory of a size class stays with that size; large blocks are returned to the sy
 ## Limits
 
 - One invocation must see the whole program. Make-style builds get nothing yet.
-- A loop that only follows pointers in data that lies wholly in the L1 cache pays for the decoding and gains nothing: walking a list of 200 nodes +12% cycles,
-  reversing it +4%, tree search and recursion 0. (The loop is not rotated, because the out-of-line decoding joins it in the middle.)
+- A loop that does nothing but follow a list that lies wholly in the L1 cache takes 0.45 cycles more per node (+11%), for the jump that is not taken.
+- Compile time of an invocation that links: nothing measurable for a small program, Lua (32 files) 0.45 -> 0.50 s, SQLite with its shell 0.69 -> 0.79 s. Half of it for Lua is that
+  precompiled headers are not used, since the analysis has to see every declaration.
 - Arrays of pointers on the heap keep 8 bytes per element; only members shrink (`em3d` and `mst` would gain from it).
 
 ## Measurements
@@ -111,21 +114,18 @@ The selection was run over the C programs of the LLVM test-suite that could be p
 assembly). Of 31 where it takes something, 22 give gcc's output with their real inputs, with data low and all in the window; none is wrong because of it; 9 could not be judged (gcc or plain gpucc does not
 build or run them). Cycles of those that run long enough, billions, minimum of 3:
 
-| program | gpucc | gpucc -fptr32 | change |
+| program | -fno-ptr32 | default | change |
 |---|---:|---:|---:|
-| BitBench/five11 | 3.67 | 1.96 | -47% |
+| BitBench/five11 | 3.58 | 1.18 | -67% |
+| Shootout/hash | 6.89 | 4.63 | -33% |
 | McCat/01-qbsort | 0.113 | 0.081 | -28% |
-| Ptrdist/ft | 0.384 | 0.295 | -23% |
-| Shootout/hash | 6.54 | 5.16 | -21% |
-| Ptrdist/bc | 0.707 | 0.584 | -17% |
-| llubenchmark | 14.28 | 12.26 | -14% |
-| McGill/chomp | 2.00 | 1.75 | -12% |
-| Pathfinder, misr, richards, dijkstra, McCat/08-main | | | -8% to +1% |
-| Trimaran/netbench-url | 17.26 | 17.75 | +3% |
-| **Shootout/lists** | 13.32 | 19.11 | **+43%** |
-
-`lists` moves nodes between short lists that never leave the L1 cache: twice the instructions for coding and decoding and nothing in return. This is why the option is not
-on by default.
+| Ptrdist/ft | 0.377 | 0.288 | -24% |
+| Ptrdist/bc | 0.670 | 0.532 | -21% |
+| McGill/chomp | 1.98 | 1.70 | -14% |
+| llubenchmark | 13.11 | 12.30 | -6% |
+| McCat/08-main | 0.095 | 0.092 | -3% |
+| Shootout/lists | 11.88 | 11.50 | -3% |
+| Pathfinder, dijkstra, netbench-url, misr, richards | | | -2% to +1% |
 
 ### With the attribute put in by hand
 
