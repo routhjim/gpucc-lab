@@ -125,6 +125,8 @@ for f in tests/hip/correct/*.c; do
   gcc -O1 -w $f -o $W/$t.gcc -lm -pthread && timeout 60 $G -c $f -o $W/$t.o >/dev/null 2>&1 && gcc $W/$t.o -o $W/$t.gpu -lm -pthread 2>/dev/null
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc 2>&1; echo "exit $?")" = "$(timeout 20 $W/$t.gpu 2>&1; echo "exit $?")" ] && ok "$t" || bad "$t"
 done
+# Symbol tables and -fcommon (prints its own ok/FAIL lines).
+tests/hip/objchecks.sh $G $W || fail=1
 # What gpucc cannot compile correctly it must refuse (tests/hip/correct/errors/*.c): non-zero exit, a
 # message naming the file and the reason given on the test's first line, and no object left behind.
 for f in tests/hip/correct/errors/*.c; do

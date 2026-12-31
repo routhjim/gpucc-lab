@@ -13,6 +13,8 @@
 
 static constexpr uint32_t FC_MAX_LOCALS   = 2048;
 static constexpr uint32_t FC_MAX_SCOPES   = 64;
+static constexpr uint32_t FC_ASM_TPL_CAP  = 16384;   // longer inline-asm statements are refused (TUD_ASM_LONG)
+static constexpr uint32_t FC_ASM_INST_CAP = 32768;
 static constexpr uint32_t FC_MAX_BREAKS   = 1024;
 static constexpr uint32_t FC_MAX_CONTS    = 512;
 static constexpr uint32_t FC_MAX_CASES    = 1024;
@@ -145,8 +147,8 @@ struct FuncScratch {
     uint32_t          ret_patches[FC_MAX_RETS];
     uint32_t          if_end_jmps[512];
     ConstMemoEntry    const_memo[256];
-    char              asm_tpl[4096];
-    char              asm_inst[8192];
+    char              asm_tpl[FC_ASM_TPL_CAP];    // one inline-asm template, decoded
+    char              asm_inst[FC_ASM_INST_CAP];  // the same with its operands substituted
     DeclScratch       dscr;
     FuncProf          prof_buf;
 };
@@ -6508,8 +6510,10 @@ struct FuncCompilerT {
             } else if (t.kind == TY_STRUCT || t.kind == TY_UNION) {
                 uint32_t fidx = 0;
                 while (cur.pos < cur.end && cur.kind() != TK_RBRACE) {
-                    if (cur.kind() == TK_DOT) {
-                        cur.pos++;
+                    // `field: value` is the old GNU spelling of `.field = value`.
+                    const bool old_desig = (cur.kind() == TK_IDENT && cur.kind(1) == TK_COLON);
+                    if (cur.kind() == TK_DOT || old_desig) {
+                        if (!old_desig) cur.pos++;
                         FieldRec df{}; uint32_t dex = 0;
                         bool found_f = false, direct_f = false;
                         if (cur.kind() == TK_IDENT) {
@@ -6547,7 +6551,7 @@ struct FuncCompilerT {
                                     }
                                 }
                             }
-                            cur.match(TK_ASSIGN);
+                            if (!cur.match(TK_ASSIGN) && old_desig) cur.match(TK_COLON);
                             if (found_f) {
                                 if (bw > 0) {
                                     ExprVal ev = gen_assign(depth + 1);
@@ -6564,7 +6568,7 @@ struct FuncCompilerT {
                             if (!cur.match(TK_COMMA)) break;
                             continue;
                         }
-                        cur.match(TK_ASSIGN);
+                        if (!cur.match(TK_ASSIGN) && old_desig) cur.match(TK_COLON);
                     }
                     if (fidx < t.members_count) {
                         const FieldRec& f = env->fields[t.members_start + fidx];
@@ -7315,6 +7319,7 @@ struct FuncCompilerT {
                 while (i < e) {
                     int ch = (s[i] == '\\') ? (i++, decode_escape_char(s, i, e)) : (unsigned char)s[i++];
                     if (w + 1 < cap) dst[w++] = (char)ch;
+                    else if (cap >= FC_ASM_TPL_CAP - 1u) tu_diag(*env, TUD_ASM_LONG);   // never assemble a cut template
                 }
                 cur.pos++;
             }
@@ -7325,7 +7330,7 @@ struct FuncCompilerT {
         // 1. Decode template string (also record token span so Pass 7 re-decodes after nested-asm operands!)
         char* tpl = sc->asm_tpl;
         uint32_t tpl_tok_s = cur.pos;
-        uint32_t tpl_len = decode_strs(tpl, 4095);
+        uint32_t tpl_len = decode_strs(tpl, FC_ASM_TPL_CAP - 1u);
         uint32_t tpl_tok_e = cur.pos;
 
         // Fast path: empty barrier `asm volatile("" ::: "memory")` or `OPTIMIZER_HIDE_VAR`
@@ -7827,7 +7832,7 @@ struct FuncCompilerT {
         // 7. Re-decode template (Pass 4 nested `asm` operands may have reused sc->asm_tpl!) and instantiate -> env.asm_text!
         cur.pos = tpl_tok_s;
         cur.end = tpl_tok_e;
-        tpl_len = decode_strs(tpl, 4095);
+        tpl_len = decode_strs(tpl, FC_ASM_TPL_CAP - 1u);
         for (int i = 0; i < n_ops; i++) {
             if ((ops[i].kind == 2 || ops[i].kind == 4) && ops[i].sym_id < env->num_syms) {
                 env->syms[ops[i].sym_id].is_referenced = 2;
@@ -7835,7 +7840,7 @@ struct FuncCompilerT {
         }
         char* inst = sc->asm_inst;
         uint32_t ipos = 0;
-        const uint32_t icap = 8190;
+        const uint32_t icap = FC_ASM_INST_CAP - 2u;
         auto putc_i = [&](char c) { if (ipos < icap) inst[ipos++] = c; };
         auto puts_i = [&](const char* s, uint32_t l) { for (uint32_t k = 0; k < l && ipos < icap; k++) inst[ipos++] = s[k]; };
         auto put_cstr = [&](const char* s) { while (*s && ipos < icap) inst[ipos++] = *s++; };
@@ -8266,6 +8271,7 @@ struct FuncCompilerT {
             return false;
         };
 
+        if (ipos >= icap) tu_diag(*env, TUD_ASM_LONG);
         uint8_t raw_b[16]; uint8_t raw_len = 0;
         if (!is_goto && try_encode_simple_asm(inst, ipos, raw_b, raw_len)) {
             if (raw_len > 0) a.raw_bytes(raw_b, raw_len);
@@ -9343,6 +9349,8 @@ struct FuncCompilerT {
         last_inval_end = 0;
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         if (!sym_cache_ptr)   { sym_cache_ptr = sc->sym_cache; sym_cache_mask = 63u; }
         if (!field_cache_ptr) { field_cache_ptr = sc->field_cache; field_cache_mask = 63u; }
 #ifdef GPUCC_ARCH_D_ONLY
@@ -9609,6 +9617,8 @@ struct FuncCompilerT {
             const_memo_epoch = sc->memo_epoch = 1u;
         }
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         if (!sym_cache_ptr)   { sym_cache_ptr = sc->sym_cache; sym_cache_mask = 63u; }
         if (!field_cache_ptr) { field_cache_ptr = sc->field_cache; field_cache_mask = 63u; }
         cache_epoch           = ++sc->cache_epoch;
@@ -9808,7 +9818,7 @@ static __global__ void k_arch_c_func_codegen(
         fc.a   = {d_code_arena + code_off, 0, est_code, d_reloc_arena + rel_off, 0, est_rel, false};
         fc.sc  = my_sc;
         my_sc->dscr.field_sp = 0; my_sc->dscr.param_sp = 0; my_sc->if_jmp_sp = 0;
-        my_sc->dscr.func_tag_salt = fj.sym_id + 1u; my_sc->dscr.func_local_tags = 0;
+        my_sc->dscr.func_tag_salt = fj.sym_id + 1u; my_sc->dscr.func_local_tags = 0; my_sc->dscr.fn_num_locals = nullptr;
         fc.func_sym_id  = fj.sym_id;
         fc.func_type_id = fj.type_id;
 

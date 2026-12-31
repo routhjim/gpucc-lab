@@ -304,6 +304,7 @@ enum TuDiag : uint32_t {
     TUD_INTRINSIC     = 1u << 12,  // SSE/AVX intrinsic (_mm_*) or other compiler builtin without an implementation
     TUD_TENTATIVE_ARRAY = 1u << 13,
     TUD_BUILTIN       = 1u << 15,  // __builtin_* function without an implementation
+    TUD_ASM_LONG      = 1u << 16,  // an inline asm statement longer than the code generator's buffers
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 
