@@ -15,9 +15,9 @@ variant (a hash over all arrays after the last call) must agree with gcc -O3's o
 reported as failed. GPU variants run with the thresholds off (GPUCC_OFFLOAD_KMIN=1,
 GPUCC_OFFLOAD_MIN_FIRST=1), so that the table shows where the crossover is.
 
-A round runs every variant once, in turn, pinned (BENCH_CPU, default 3; the GPU variants get
-BENCH_CPU and the next one, for the HIP runtime's own thread), holding the machine's GPU lock and
-timing lock (GPUCC_GPU_LOCK, GPUCC_TIMING_LOCK). Reported: first call of a process (for the GPU
+A round runs every variant once, in turn, the CPU variants pinned (BENCH_CPU, default 3) and the
+GPU variants not (BENCH_GPU_PIN to pin them), holding the machine's GPU lock and timing lock (GPUCC_GPU_LOCK, GPUCC_TIMING_LOCK); no program may run longer than BENCH_LIMIT
+seconds (default 40; a variant that does is reported as failed for that size). Reported: first call of a process (for the GPU
 variants that includes starting HIP and loading the kernel), and the minimum over all rounds of
 the later calls; for the GPU variants also the split of that best call into copy to the device,
 kernel, copy back.
@@ -29,27 +29,29 @@ sys.path.insert(0, HERE)
 import llmgk as K  # noqa: E402
 
 CPU = int(os.environ.get("BENCH_CPU", "3"))
-LIMIT = int(os.environ.get("BENCH_LIMIT", "150"))   # seconds one program may run
+LIMIT = int(os.environ.get("BENCH_LIMIT", "40"))   # seconds one program may run
+HOLD = float(os.environ.get("BENCH_HOLD", "8"))    # seconds after which the locks are given up between two programs
+GPU_PIN = os.environ.get("BENCH_GPU_PIN", "")      # CPUs for the GPU variants (default: not pinned)
 TLOCK = os.environ.get("GPUCC_TIMING_LOCK", os.path.expanduser("~/.cache/gpucc-timing.lock"))
 
 BENCH_MAIN = r'''
 extern long syscall(long, ...); extern int atoi(const char*); extern int printf(const char*, ...);
 static double gk_now(void) { long t[2]; syscall(228L /* clock_gettime */, 1L /* CLOCK_MONOTONIC */, t); return t[0] * 1e3 + t[1] / 1e6; }
-int main(int argc, char** argv) {
-    int reps = argc > 1 ? atoi(argv[1]) : 3, r, ds = 0, ci = 0;
-    unsigned long h = 1469598103934665603ul;
+int main(int gk_argc, char** gk_argv) {
+    int gk_reps = gk_argc > 1 ? atoi(gk_argv[1]) : 3, gk_r, ds = 0, ci = 0;
+    unsigned long gk_h = 1469598103934665603ul;
     %(case)s
     %(alloc)s
-    for (r = 0; r < reps; r++) {
+    for (gk_r = 0; gk_r < gk_reps; gk_r++) {
         gk_s = 0x9e3779b97f4a7c15ul;
         %(fill)s
-        gk_mark(r, 0);
-        double t0 = gk_now();
+        gk_mark(gk_r, 0);
+        double gk_t0 = gk_now();
         %(call)s
-        printf("call %%d %%.4f\n", r, gk_now() - t0);
+        printf("call %%d %%.4f\n", gk_r, gk_now() - gk_t0);
     }
     %(hash)s
-    printf("hash %%016lx\n", h);
+    printf("hash %%016lx\n", gk_h);
     (void)ds; (void)ci;
     return 0;
 }
@@ -64,7 +66,7 @@ def bench_text(u, case):
         al.append("long gk_n_%s = (long)(%s) * (long)sizeof(%s); %s* %s = malloc((unsigned long)gk_n_%s + 64); if (!%s) return 9;"
                   % (a["name"], a["count"], a["type"], a["type"], a["name"], a["name"], a["name"]))
         fi.append("gk_fill(%s, gk_n_%s, %d, 0, %d, %d);" % (a["name"], a["name"], K.KIND_CODE[kind], lo, hi))
-        ha.append("{ long i; const unsigned char* p = (const unsigned char*)%s; for (i = 0; i < gk_n_%s; i++) { h ^= p[i]; h *= 1099511628211ul; } }" % (a["name"], a["name"]))
+        ha.append("{ long gk_i; const unsigned char* gk_p = (const unsigned char*)%s; for (gk_i = 0; gk_i < gk_n_%s; gk_i++) { gk_h ^= gk_p[gk_i]; gk_h *= 1099511628211ul; } }" % (a["name"], a["name"]))
     if u.d.get("post_fill"):
         fi.append(u.d["post_fill"])
     return K.HARNESS_HEAD + u.d.get("decls", "") + BENCH_MAIN % {"case": case, "alloc": "\n    ".join(al), "fill": "\n        ".join(fi),
@@ -157,19 +159,34 @@ def bench_unit(u, rounds, log):
         rec = {"label": label, "size": sz, "variants": {}, "notes": notes}
         data = {n: {"first": [], "steady": [], "best": None, "hash": None} for n in exes}
         for rnd in range(rounds):
-            for name, exe in exes.items():
-                # The GPU lock is held for every variant: a gpucc compile running beside a CPU timing
-                # would disturb it, and beside a GPU timing even more. One program at a time, so that
-                # nobody waits for more than one program.
-                g, t = lock(K.LOCK), lock(TLOCK)
-                try:
+            # Both locks for the whole round: a gpucc compile running beside a timing would disturb
+            # it, and waiting for the locks once per program made a round take minutes on a busy
+            # machine. Every program is bounded (BENCH_LIMIT), so the round is too.
+            g, t = lock(K.LOCK), lock(TLOCK)
+            held = time.time()
+            try:
+                for name, exe in exes.items():
                     gk = name.startswith("gk-")
-                    env = K.clean_env({"GPUCC_OFFLOAD_KMIN": "1", "GPUCC_OFFLOAD_MIN_FIRST": "1", "GPUCC_OFFLOAD_VERBOSE": "2"} if gk else None)
-                    pin = "%d,%d" % (CPU, CPU + 1) if gk else str(CPU)
-                    # (both locks are held here: no program may keep them long)
-                    rc, out, err = K.run(["timeout", "-k", "5", str(LIMIT), "taskset", "-c", pin, exe, str(reps)], env=env, timeout=LIMIT + 30)
-                    calls, h, per = parse(out.decode(errors="replace"), err.decode(errors="replace"))
                     d = data[name]
+                    if d.get("failed"):
+                        continue
+                    if time.time() - held > HOLD:      # let the others in between two programs
+                        t.close(); g.close()
+                        time.sleep(1.0)                # (flock is not a queue: without the pause this process wins again)
+                        g, t = lock(K.LOCK), lock(TLOCK)
+                        held = time.time()
+                    env = K.clean_env({"GPUCC_OFFLOAD_KMIN": "1", "GPUCC_OFFLOAD_MIN_FIRST": "1", "GPUCC_OFFLOAD_VERBOSE": "2"} if gk else None)
+                    # The GPU variants are not pinned: pinned to one or two CPUs, the HIP runtime of this
+                    # machine now and then aborts or hangs while it starts (docs/llm-gpu-kernels.md).
+                    cmd = ["timeout", "-k", "5", str(LIMIT)] + ([] if gk and not GPU_PIN else ["taskset", "-c", GPU_PIN if gk else str(CPU)]) + [exe, str(reps)]
+                    for attempt in range(3 if gk else 1):
+                        rc, out, err = K.run(cmd, env=env, timeout=LIMIT + 30)
+                        calls, h, per = parse(out.decode(errors="replace"), err.decode(errors="replace"))
+                        if rc == 0 and len(calls) == reps:
+                            break
+                        d["crashes"] = d.get("crashes", 0) + 1
+                        d.setdefault("crash_status", []).append(rc)
+                    d["runs"] = d.get("runs", 0) + 1
                     if rc or len(calls) != reps:
                         d["failed"] = "status %d" % rc
                         continue
@@ -182,15 +199,19 @@ def bench_unit(u, rounds, log):
                             d["best"] = dict(per[i], ms=calls[i]) if i < len(per) else None
                         if gk and per:
                             d["first_split"] = per[0]
-                finally:
-                    if t: t.close()
-                    if g: g.close()
+            finally:
+                if t: t.close()
+                if g: g.close()
+            time.sleep(1.0)
         ref = data.get("gcc-O3", {}).get("hash")
         for name, d in data.items():
             v = {"first_ms": min(d["first"]) if d["first"] else None, "steady_ms": min(d["steady"]) if d["steady"] else None,
                  "same_result": d["hash"] == ref and ref is not None}
             if d.get("failed"):
                 v["failed"] = d["failed"]
+            if d.get("crashes"):
+                v["crashes"] = d["crashes"]; v["crash_status"] = d["crash_status"]
+            v["runs"] = d.get("runs", 0)
             if d["best"]:
                 v.update(copy_in_ms=d["best"]["in"], kernel_ms=d["best"]["k"], copy_out_ms=d["best"]["out"], gpu_calls=d["best"]["ran"], refused=d["best"]["refused"])
             rec["variants"][name] = v

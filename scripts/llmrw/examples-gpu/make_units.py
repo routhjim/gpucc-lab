@@ -92,9 +92,9 @@ def sizes(keys, rows):
 
 BENCH = {
     "polybench/jacobi-1d": dict(flags=["-DN={n}", "-DTSTEPS={t}"], case="int n = {n}, tsteps = {t};", label="n={n} t={t}",
-                                sizes=sizes("n t", [(1000, 100), (10000, 100), (100000, 100), (1000000, 100), (10000000, 100)])),
+                                sizes=sizes("n t", [(1000, 100), (10000, 100), (100000, 100), (1000000, 100), (4000000, 100)])),
     "polybench/jacobi-2d": dict(flags=["-DN={n}", "-DTSTEPS={t}"], case="int n = {n}, tsteps = {t};", label="n={n} t={t}",
-                                sizes=sizes("n t", [(32, 50), (64, 50), (128, 50), (256, 50), (512, 50), (1024, 50), (2048, 50), (1300, 500)])),
+                                sizes=sizes("n t", [(32, 50), (64, 50), (128, 50), (256, 50), (512, 50), (1024, 50), (2048, 50)])),
     "polybench/heat-3d": dict(flags=["-DN={n}", "-DTSTEPS={t}"], case="int n = {n}, tsteps = {t};", label="n={n} t={t}",
                               sizes=sizes("n t", [(10, 20), (16, 20), (32, 20), (64, 20), (120, 20), (200, 20)])),
     "polybench/fdtd-2d": dict(flags=["-DNX={n}", "-DNY={m}", "-DTMAX={t}"], case="int tmax = {t}, nx = {n}, ny = {m};", label="{n}x{m} t={t}",
@@ -104,11 +104,11 @@ BENCH = {
     "loops/stencil": dict(case="int w = {n}, h = {n};", label="{n}x{n}", reps=6,
                           sizes=sizes("n", [(64,), (128,), (256,), (512,), (1024,), (2048,), (4096,), (8192,)])),
     "loops/saxpy": dict(case="int n = {n}; float a = 0.001f;", label="n={n}", reps=6,
-                        sizes=sizes("n", [(10000,), (100000,), (1000000,), (10000000,), (100000000,)])),
+                        sizes=sizes("n", [(10000,), (100000,), (1000000,), (10000000,), (50000000,)])),
     "loops/nbody": dict(case="int n = {n}; double dt = 0.01;", label="n={n}", reps=4,
-                        sizes=sizes("n", [(32,), (64,), (128,), (256,), (512,), (1024,), (4096,), (16384,)])),
+                        sizes=sizes("n", [(32,), (64,), (128,), (256,), (512,), (1024,), (4096,), (8192,)])),
     "rodinia/hotspot3D": dict(case="int nx = {n}, ny = {n}, nz = 8, numiter = {t}; float Cap = 0.5f, Rx = 1.2f, Ry = 0.9f, Rz = 3.3f, dt = 0.01f;",
-                              label="{n}x{n}x8 it={t}", sizes=sizes("n t", [(16, 20), (32, 20), (64, 20), (128, 20), (256, 20), (512, 20), (1024, 20), (512, 100)])),
+                              label="{n}x{n}x8 it={t}", sizes=sizes("n t", [(16, 20), (32, 20), (64, 20), (128, 20), (256, 20), (512, 20), (1024, 20)])),
     "speclike/lbm": dict(case="NX = {x}; NY = {y}; NZ = {z};", label="{x}x{y}x{z}", reps=4,
                          sizes=sizes("x y z", [(8, 8, 8), (16, 16, 16), (32, 32, 32), (64, 64, 64), (100, 96, 90), (160, 96, 90)])),
 }

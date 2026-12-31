@@ -21,7 +21,7 @@ def main():
     bench = json.load(open(a.bench))
     units = K.load_units(a.units, [])
     print("### Verification\n")
-    print("| unit | function | reply | variants accepted (attempt) | kernels | nest runs range-checked | GPU kernel runs compared | overlap refusals seen | fallback runs | result with FP contraction on |")
+    print("| unit | function | reply | variants accepted (attempt) | kernels | cases run instrumented | GPU kernel runs compared | overlap refusals seen | fallback runs | result with FP contraction on |")
     print("|---|---|---|---|---:|---:|---:|---:|---:|---|")
     tot = {}
     for u in units:
@@ -33,19 +33,20 @@ def main():
         for k, v in st.items():
             tot[k] = tot.get(k, 0) + v
         var = c.get("variants", {})
-        contr = sorted(set((k.get("contraction") or "identical") for v in var.values() for k in v["kernels"]))
-        contr = "; ".join("differs" if x != "identical" else x for x in contr) if var else ""
+        contr = "; ".join(sorted(set("differs in the last place" if k.get("contraction") else "identical" for v in var.values() for k in v["kernels"])))
         print("| %s | `%s` | %s | %s | %d | %d | %d | %d | %d | %s |" % (
             u.name, u.fn, c["status"] if c["status"] != "accepted" else "kernels", ", ".join("%s (%d)" % (v, var[v]["attempt"]) for v in var) or "-",
             st["accepted"], st["shadow_cases"], st["gpu_runs"], st["overlap_refusals"], st["fallback_runs"], contr))
     print("| **total** | | | | %d | %d | %d | %d | %d | |" % (tot.get("accepted", 0), tot.get("shadow_cases", 0), tot.get("gpu_runs", 0), tot.get("overlap_refusals", 0), tot.get("fallback_runs", 0)))
     cp = os.path.join(os.path.dirname(os.path.abspath(a.units)), "controls.json")
     if os.path.exists(cp):
-        print("\n### Planted wrong proposals\n\n| unit | control | caught | by check | message |\n|---|---|---|---|---|")
+        print("\n### Planted wrong proposals\n\n| unit | control | what was planted | rejected by |\n|---|---|---|---|")
         for c in json.load(open(cp)):
-            why = c["why"]
-            why = why[why.index(":", why.index(":") + 1) + 1:].strip() if why.count(":") >= 2 else why
-            print("| %s | %s | %s | %s | %s |" % (c["unit"], c["control"], "yes" if c["caught"] else "**NO**", c["by"], why[:150].replace("|", "/")))
+            what = ""
+            for line in open(os.path.join(os.path.dirname(cp), c["unit"], "controls", c["control"] + ".txt")):
+                if line.startswith("note: PLANTED CONTROL: "):
+                    what = line[len("note: PLANTED CONTROL: "):].strip()
+            print("| %s | %s | %s | %s |" % (c["unit"], c["control"], what, ("`%s`" % c["by"]) if c["caught"] else "**NOT CAUGHT**"))
     print("\n### Times (ms per call of the function, minimum over rounds)\n")
     cross = []
     for u in units:
@@ -60,8 +61,12 @@ def main():
         gks = [n for n in names if n.startswith("gk-")]
         print("**%s** (`%s`)\n" % (u.name, u.fn))
         hdr = ["size", "gcc -O3", "gcc -O3 znver4", "gpucc", "gpucc -fvectorize"]
+        cols = {}
         for g in gks:
-            hdr += [g + " first call", g + " steady", "copy in", "kernel", "copy out", "GPU calls"]
+            # the main variant in full; the per-sweep variant of a function that has a time-loop variant without its first call
+            cols[g] = ["first_ms", "steady_ms", "copy_in_ms", "kernel_ms", "copy_out_ms"] if g == gks[0] else ["steady_ms", "copy_in_ms", "kernel_ms", "copy_out_ms", "gpu_calls"]
+            nm = {"first_ms": g[3:] + ": first call", "steady_ms": g[3:] + ": steady", "copy_in_ms": "copy in", "kernel_ms": "kernel", "copy_out_ms": "copy out", "gpu_calls": "kernel calls"}
+            hdr += [nm[c] for c in cols[g]]
         hdr += ["best CPU / best GPU"]
         print("| " + " | ".join(hdr) + " |\n|" + "---|" + "---:|" * (len(hdr) - 1))
         first_win = {}
@@ -75,7 +80,7 @@ def main():
             for n in gks:
                 d = v.get(n, {})
                 ok = d.get("same_result") and not d.get("failed")
-                row += [ms(d.get("first_ms")), ms(d.get("steady_ms")) + ("" if ok else " (!)"), ms(d.get("copy_in_ms")), ms(d.get("kernel_ms")), ms(d.get("copy_out_ms")), str(d.get("gpu_calls", "-"))]
+                row += [(str(d.get(c, "-")) if c == "gpu_calls" else ms(d.get(c)) + ("" if ok or c != "steady_ms" else " (!)")) for c in cols[n]]
                 if ok and d.get("steady_ms"):
                     best_gpu = min(best_gpu or 1e30, d["steady_ms"])
                     for ref in ("gcc-O3", "gcc-znver4", "gpucc", "gpucc-vec"):
