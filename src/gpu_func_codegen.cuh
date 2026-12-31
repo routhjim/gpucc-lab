@@ -3392,6 +3392,15 @@ struct FuncCompilerT {
                     a.mov_rr64(RAX, rr);
                     return {sr.type_id, false, 0, 0};
                 }
+                // cgfix: a `const` integer with a constant initialiser: its value, not a load
+                {
+                    int64_t cg_gv = 0;
+                    const uint8_t cg_nk = cur.kind();
+                    if (!(cg_nk >= TK_ASSIGN && cg_nk <= TK_OR_ASSIGN) && cg_nk != TK_INC && cg_nk != TK_DEC && cg_const_global(sid, cg_gv)) {
+                        a.mov_ri64(RAX, (uint64_t)cg_gv);
+                        return {sr.type_id, false, 0, 0};
+                    }
+                }
                 // Global variable
                 emit_sym_addr(RAX, (uint32_t)sid);
                 if (env->types[sr.type_id].kind != TY_ARRAY && !ty_is_agg(env->types[sr.type_id]) && env->types[sr.type_id].kind != TY_VA_LIST) {
@@ -4877,6 +4886,26 @@ struct FuncCompilerT {
         return TID_I32;
     }
 
+    // cgfix: the value of a file-scope `const` integer with a constant initialiser (marked by the
+    // declaration pass, cg_mark_const_scalar), read from the initialised data and extended as its type says.
+    __device__ __noinline__ bool cg_const_global(int32_t sid, int64_t& v) const {
+#ifdef GPUCC_CG_NO_CONST_GLOBAL
+        return false;
+#endif
+        if (sid < 0) return false;
+        const SymRec& sr = env->syms[sid];
+        if (sr.kind != SYM_VAR || sr.is_inline_asm != 7 || sr.is_weak || sr.is_alias || !sr.is_defined || sr.section != SEC_DATA) return false;
+        if (sr.type_id >= env->max_types || !env->data) return false;
+        const TypeRec& t = env->types[sr.type_id];
+        if (!((t.kind >= TY_BOOL && t.kind <= TY_U64) || t.kind == TY_ENUM) || t.size == 0u || t.size > 8u) return false;
+        if (sr.val < 0 || (uint64_t)sr.val + t.size > (uint64_t)env->data_cap) return false;
+        uint64_t u = 0ull;
+        for (uint32_t b = 0; b < t.size; b++) u |= (uint64_t)env->data[(uint32_t)sr.val + b] << (8u * b);
+        if (!t.is_unsigned && t.size < 8u && ((u >> (8u * t.size - 1u)) & 1ull)) u |= ~0ull << (8u * t.size);
+        v = (int64_t)u;
+        return true;
+    }
+
     // Peek pure integer constant leaf (literal, char, local enum, or parenthesized `((14))`) WITHOUT emitting IR!
     __device__ __noinline__ bool try_peek_imm_leaf_slow(uint32_t& out_next, int64_t& out_val, uint32_t& out_tid) const {
         uint8_t k = cur.kind();
@@ -4933,6 +4962,18 @@ struct FuncCompilerT {
                     out_tid = sc->locals[li].type_id ? sc->locals[li].type_id : TID_I32;
                     out_next = cur.pos + 1u;
                     return true;
+                }
+                // cgfix: a file-scope `const` integer with a constant initialiser is its value (no local of that
+                // name in sight, and not the left side of an assignment, which a const object cannot be anyway)
+                if (li < 0 && !(k1 >= TK_ASSIGN && k1 <= TK_OR_ASSIGN)) {
+                    const int32_t gsid = find_global_sym_cached(cur.tok_val(), cur.tok_str(), cur.tok_len());
+                    int64_t gv = 0;
+                    if (gsid >= 0 && cg_const_global(gsid, gv)) {
+                        out_val = gv;
+                        out_tid = env->syms[gsid].type_id;
+                        out_next = cur.pos + 1u;
+                        return true;
+                    }
                 }
             }
         }
@@ -8839,6 +8880,51 @@ struct FuncCompilerT {
     }
 
     // Outlined `switch (expr) stmt` handler (keeps gen_stmt compact in L1I!)
+    // ---- cgfix: `while (n--)`, `while (n-- > 0)`, `do .. while (n--)` on a local integer ----
+    // The general path computes the old value, keeps a copy of it, decrements, stores, and then tests
+    // the copy: seven instructions of loop control. The decrement itself says what the old value was:
+    // after `sub n, 1` the borrow is set exactly when n was 0, and "less" (SF != OF) exactly when n was
+    // <= 0 as a signed number. So: load, sub 1, store (moves leave EFLAGS alone), one conditional jump.
+    // With n in a register that is `sub reg, 1; jb / jl`.
+    // The cursor is behind the `(` of the condition; the whole condition must be `n--`, `n-- != 0` or
+    // `n-- > 0`. Returns the index of the jump (taken when the condition is false if jump_if_false, else
+    // when it is true) with the cursor behind the `)`, or UINT32_MAX with nothing emitted or consumed.
+    // A `while` loop gets the test twice, as a guard in front and at the bottom (`sub; jb exit; top: body;
+    // sub; jae top`): no jump back to a test at the top, and still a loop that is entered at its first op.
+    __device__ __noinline__ uint32_t cg_cond_postdec(bool jump_if_false, int32_t* out_li = nullptr, uint32_t* out_form = nullptr) {
+#ifdef GPUCC_CG_NO_COND_POSTDEC
+        return UINT32_MAX;
+#endif
+        if (cur.kind() != TK_IDENT || cur.kind(1) != TK_DEC) return UINT32_MAX;
+        uint32_t form = 0u, adv = 0u;
+        if (cur.kind(2) == TK_RPAREN) adv = 3u;
+        else if ((cur.kind(2) == TK_NE || cur.kind(2) == TK_GT) && cur.kind(3) == TK_INT && cur.tok_val(3) == 0ULL && cur.kind(4) == TK_RPAREN) {
+            form = (cur.kind(2) == TK_GT) ? 1u : 0u; adv = 5u;
+        } else return UINT32_MAX;
+        const int32_t li = find_local(cur.tok_val(), cur.tok_str(), cur.tok_len());
+        if (li < 0 || sc->locals[li].kind != 0 || sc->locals[li].known_kind == 3 || sc->locals[li].known_kind == 4) return UINT32_MAX;
+        const TypeRec& lt = env->types[sc->locals[li].type_id];
+        if (!(lt.kind >= TY_I8 && lt.kind <= TY_U64) || (lt.size != 1u && lt.size != 2u && lt.size != 4u && lt.size != 8u)) return UINT32_MAX;
+        cur.pos += adv;
+        if (out_li) *out_li = li;
+        if (out_form) *out_form = form;
+        return cg_postdec_jcc(li, form, jump_if_false);
+    }
+    // The code of it: local `li` counted down by one, and the jump (form 1: the condition is `n-- > 0`).
+    __device__ __noinline__ uint32_t cg_postdec_jcc(int32_t li, uint32_t form, bool jump_if_false) {
+        const uint32_t ltid = sc->locals[li].type_id;
+        const TypeRec& lt = env->types[ltid];
+        if (sc->locals[li].known_kind == 1) { sc->locals[li].known_kind = 0; const_memo_epoch++; }
+        const int32_t slot = sc->locals[li].rbp_off;
+        emit_load(ltid, RBP, slot);
+        if (lt.size == 8u) a.sub_ri64(RAX, 1); else a.sub_ri32(RAX, 1);
+        emit_store(ltid, RBP, slot);
+        // false: the old value was 0 (borrow), or for a signed `> 0` it was <= 0 (less)
+        const bool sgn = (form == 1u) && !lt.is_unsigned;
+        const uint8_t cc_false = sgn ? CC_L : CC_B, cc_true = sgn ? CC_GE : CC_AE;
+        return a.jcc_rel32(jump_if_false ? cc_false : cc_true);
+    }
+
     // ---- cgfix: __builtin_expect on the condition of an `if` ----
     // The cursor is on the `(` of `if (...)`. 1: the whole condition is `__builtin_expect(X, c)` with a
     // constant c != 0 (what likely(X) expands to), 2: with c == 0 (unlikely(X)); a leading `!` swaps
@@ -9521,9 +9607,16 @@ struct FuncCompilerT {
             const uint8_t pgo_al = pgo_loop_align(cur.pos);            // -fprofile-use
             cur.pos++; cur.match(TK_LPAREN);
             uint32_t loop_top = a.pos;
+            // cgfix: `while (n--)` reads the flags of the decrement; the loop proper then starts behind this guard
+            int32_t cg_li = -1; uint32_t cg_form = 0u;
+            uint32_t j_exit = cg_cond_postdec(true, &cg_li, &cg_form);
+            const bool cg_rot = (j_exit != UINT32_MAX);
+            if (cg_rot) loop_top = a.pos;
+            else {
             ExprVal cv = gen_expr(depth + 1);
             cur.match(TK_RPAREN);
-            uint32_t j_exit = emit_branch_cond(ty_decay(*env, cv.type_id), true);
+            j_exit = emit_branch_cond(ty_decay(*env, cv.type_id), true);
+            }
 
             uint32_t b_start = num_breaks, c_start = num_conts;
             if (loop_depth < FC_MAX_LOOPS) sc->loops[loop_depth++] = {b_start, c_start, false, num_locals};
@@ -9533,12 +9626,13 @@ struct FuncCompilerT {
             branch_depth--;
             if (loop_depth > 0) loop_depth--;
 
-            uint32_t j_back = a.jmp_rel32();
+            const uint32_t cg_cont = cg_rot ? a.pos : loop_top;   // cgfix: `continue` goes to the test at the bottom
+            uint32_t j_back = cg_rot ? cg_postdec_jcc(cg_li, cg_form, false) : a.jmp_rel32();
             a.patch_branch(j_back, loop_top);
             if (pgo_al) a.mark_align(j_back, pgo_al);
             uint32_t exit_pos = a.pos;
             a.patch_branch(j_exit, exit_pos);
-            for (uint32_t i = c_start; i < num_conts; i++) a.patch_branch(sc->cont_patches[i], loop_top);
+            for (uint32_t i = c_start; i < num_conts; i++) a.patch_branch(sc->cont_patches[i], cg_cont);
             for (uint32_t i = b_start; i < num_breaks; i++) a.patch_branch(sc->break_patches[i], exit_pos);
             num_conts = c_start; num_breaks = b_start;
             stmt_terminated = false;
@@ -9565,9 +9659,13 @@ struct FuncCompilerT {
             num_conts = c_start;
 
             cur.match(TK_WHILE); cur.match(TK_LPAREN);
+            uint32_t j_back = cg_cond_postdec(false);   // cgfix: `do .. while (n--)`
+            if (j_back != UINT32_MAX) cur.match(TK_SEMI);
+            else {
             ExprVal cv = gen_expr(depth + 1);
             cur.match(TK_RPAREN); cur.match(TK_SEMI);
-            uint32_t j_back = emit_branch_cond(ty_decay(*env, cv.type_id), false);
+            j_back = emit_branch_cond(ty_decay(*env, cv.type_id), false);
+            }
             a.patch_branch(j_back, loop_top);
             if (pgo_al && j_back != UINT32_MAX) a.mark_align(j_back, pgo_al);
 

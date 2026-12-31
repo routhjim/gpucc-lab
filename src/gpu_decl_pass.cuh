@@ -343,6 +343,32 @@ static __device__ __noinline__ void emit_global_init(
     TokCursor& cur, TuEnv& env, uint32_t data_off, uint32_t tid, int depth,
     uint8_t target_sec = SEC_DATA, const LocalTypedefTable* ltabs = nullptr);
 __device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint32_t cg_elem_tid = UINT32_MAX);
+// cgfix: `[static] const <integer type> name = <literals and arithmetic>;` at file scope. The symbol is
+// marked (is_inline_asm = 7, a class no function has) and the code generator uses the value, which it
+// reads from the initialised data, instead of loading it (cg_const_global in gpu_func_codegen.cuh).
+// `const` must stand among the declaration specifiers and the declared type must be an integer, so the
+// object itself is const; not volatile, weak, an alias, or in a named section. The initialiser may hold
+// nothing but integer and character literals, operators and parentheses: no name, no address.
+template <class TS>
+__device__ inline void cg_mark_const_scalar(TuEnv& env, const TS& ts, int32_t sid, uint32_t decl_tid, uint32_t dflags,
+                                            bool plain, uint32_t gi_start, uint32_t gi_end) {
+    if (sid < 0 || !plain || !(dflags & SF_CONST) || (dflags & (SF_VOLATILE | SF_WEAK | SF_SEG_GS | SF_SEG_FS | SF_REGISTER))) return;
+    if (decl_tid >= env.max_types || gi_end <= gi_start || gi_end - gi_start > 48u) return;
+    const TypeRec& t = env.types[decl_tid];
+    if (!((t.kind >= TY_BOOL && t.kind <= TY_U64) || t.kind == TY_ENUM) || t.size == 0u || t.size > 8u) return;
+    for (uint32_t p = gi_start; p < gi_end; p++) {
+        switch (__ldg(ts.d_kind + p)) {
+            case TK_INT: case TK_CHAR: case TK_LPAREN: case TK_RPAREN:
+            case TK_PLUS: case TK_MINUS: case TK_STAR: case TK_SLASH: case TK_PERCENT: case TK_SHL: case TK_SHR:
+            case TK_AMP: case TK_PIPE: case TK_CARET: case TK_TILDE: case TK_BANG:
+                break;
+            default: return;
+        }
+    }
+    // (`&` can only be the binary operator here: there is no name it could take the address of)
+    env.syms[sid].is_inline_asm = 7;
+}
+
 
 __device__ __forceinline__ void tu_upsert_cdata_item(
     TuEnv& env, uint32_t sid, uint32_t doff, uint32_t sz, uint32_t al, uint8_t vsec, bool is_new = false)
@@ -5545,6 +5571,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         env.syms[sid].val = (int64_t)doff;
                         env.syms[sid].is_defined = 1;
                         tu_upsert_cdata_item(env, (uint32_t)sid, doff, sz, al, vsec);
+                        cg_mark_const_scalar(env, ts, sid, decl_tid, dflags, vsec == SEC_DATA && dattr.sec_len == 0 && !is_alias, gi_start, cur.pos);   // cgfix
                     } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined &&
                                // `int A[];` is only a declaration until a later `int A[32];` gives the size
                                !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {
@@ -11171,6 +11198,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 env.syms[sid].val = (int64_t)doff;
                                 env.syms[sid].is_defined = 1;
                                 tu_upsert_cdata_item(env, (uint32_t)sid, doff, sz, al, vsec, sym_is_new);
+                                cg_mark_const_scalar(env, ts, sid, decl_tid, dflags, vsec == SEC_DATA && dattr.sec_len == 0 && !is_alias, gi_start, cur.pos);   // cgfix
                             } else if (!is_extern && !is_alias && sid >= 0 && !env.syms[sid].is_defined &&
                                // `int A[];` is only a declaration until a later `int A[32];` gives the size
                                !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {
