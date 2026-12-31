@@ -169,6 +169,9 @@ strings; `TValue` and `Node` hold a double and cannot shrink). gpucc, cycles in 
 
 Today all of these are refused: they are cast to a common header type and live in a union.
 
+SQLite gains nothing: with Mem, VdbeOp, the page, cache and cursor structures and Vdbe made small by hand (100 members), an in-memory database of 97 MB with random lookups
+and joins takes 6.30 instead of 6.04 billion cycles, a small one 0.31 instead of 0.30. Its data is pages of bytes, not nodes.
+
 ## Why not one scaled form
 
 A scaled form (address divided by 8) reaches 32 GB. It was measured on the same programs, edited by hand, with
