@@ -4584,7 +4584,7 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
             const bool st_g = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8);
             const bool st_x = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
             const uint8_t base = (st_g || st_x) ? o.r1 : o.r2;
-            base_only = (base == RBP) && !(st_g && o.r2 == RBP) && !(ir_has_idx(o) && ir_idx_reg(o) == RBP);
+            base_only = (base == RBP) && !(st_g && o.r2 == RBP) && !(ir_k_r1_gpr(o.op) && o.r1 == RBP) && !(ir_has_idx(o) && ir_idx_reg(o) == RBP);
         }
         if (!base_only) { my |= 1u; break; }
         my |= 2u;

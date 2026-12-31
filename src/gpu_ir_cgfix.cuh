@@ -41,6 +41,7 @@ __device__ inline void cgf_bump_chunk(IrOp* __restrict__ ops, uint32_t c_s, uint
                              q.op == IR_MOVSD_MX || q.op == IR_MOVSS_MX);
             const bool ld = !st && (ir_is_mem_op(q.op) || q.op == IR_LEA);
             if (!st && !ld) break;
+            if (ir_k_r1_gpr(q.op) && q.r1 == R) break;     // combiner op that also reads R as its register operand
             if ((st ? q.r1 : q.r2) != R || (st && (q.op == IR_MOV_MR64 || q.op == IR_MOV_MR32 || q.op == IR_MOV_MR16 || q.op == IR_MOV_MR8) && q.r2 == R)) break;
             if (ir_has_idx(q) && ir_idx_reg(q) == R) break;
             if (!o2_fits32(K + (int64_t)(int32_t)(int64_t)q.imm)) break;
@@ -49,7 +50,10 @@ __device__ inline void cgf_bump_chunk(IrOp* __restrict__ ops, uint32_t c_s, uint
         if (second == UINT32_MAX) continue;
         const int64_t K2 = K + (int64_t)(int32_t)(int64_t)ops[second].imm;
         if (!o2_fits32(K2)) continue;
-        for (uint32_t u = 0; u < nu; u++) ops[use[u]].imm = (uint64_t)(K + (int64_t)(int32_t)(int64_t)ops[use[u]].imm);
+        for (uint32_t u = 0; u < nu; u++) {
+            IrOp& q = ops[use[u]];
+            q.imm = ir_set_disp(q, K + (int64_t)(int32_t)(int64_t)q.imm);   // (a memory-immediate op keeps its immediate)
+        }
         ops[second].imm = (uint64_t)K2;
         if (K2 == 0) ops[second].op = IR_NOP;
         ops[i].op = IR_NOP;

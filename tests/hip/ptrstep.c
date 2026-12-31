@@ -43,6 +43,12 @@ NOINL static unsigned calls(const unsigned char *s, unsigned char *d, unsigned c
     while (n-- > 0) { t += *s++; t += (unsigned)ident(*s++); *d++ = (unsigned char)t; *keep = d; t += *s++ / 3; *d++ = (unsigned char)(t >> 3); (*keep)++; }
     return t;
 }
+/* constants stored and compared through the stepped pointer (memory operands with an immediate), and the
+   pointer itself as the other operand of a compare with what it points to */
+NOINL static unsigned char *hdr(unsigned char *d, unsigned v, int n) { while (n-- > 0) { *d++ = 0x1f; *d++ = 0x8b; *d++ = (unsigned char)v; *d++ = 0; *d++ = 0xff; } return d; }
+NOINL static long wimm(long *d, unsigned short *s, int *w, int n) { long *d0 = d; while (n-- > 0) { *d++ = 7; *s++ = 9; *d++ = -3; *w++ = -100000; *s++ = 65535; *d++ = 1000000; *w++ = 5; } return d - d0; }
+NOINL static int magic(const unsigned char *s, int n) { int r = 0; while (n-- > 0) { r = r * 3 + (*s++ == 0x1f); r += (*s++ == 0x8b) * 2; r ^= *s++ > 200; r += *s++ == 0; s++; } return r; }
+NOINL static long selfcmp(long *p, int n) { long r = 0; while (n-- > 0) { p++; r = r * 2 + (*p == (long)p); p++; r = r * 2 + (*p == (long)p); p++; r += *p; } return r; }
 int main(void) {
     static unsigned char D[4200]; static uint16_t W[600], V[600]; static uint32_t X[900], Y[900]; static struct rec R[400];
     static long LV[64]; static long *LP[64]; static void *SP[40]; unsigned char *o1 = 0, *k = 0; const unsigned char *p; unsigned i, n; int j;
@@ -64,5 +70,8 @@ int main(void) {
     n = (unsigned)pp(LP, LV, 30); printf("pp %u %d\n", n, (int)(LP[59] - LV));
     self(SP, 20); for (i = 0, n = 0; i < 40; i++) n = n * 7 + (unsigned)((void **)SP[i] - SP); printf("self %u\n", n);
     memset(D, 0, 256); k = 0; n = calls(A, D, &k, 60); printf("calls %u %ld %08x\n", n, (long)(k - D), fnv(D, 256));
+    memset(D, 0xEE, 256); n = (unsigned)(hdr(D + 3, 77, 30) - D); printf("hdr %u %08x %d\n", n, fnv(D, 256), magic(D + 3, 30));
+    memset(LV, 1, sizeof LV); memset(W, 1, sizeof W); memset(Y, 1, sizeof Y); i = (unsigned)wimm(LV, W, (int *)Y, 15); printf("wimm %u %08x %08x %08x\n", i, fnv(LV, sizeof LV), fnv(W, 128), fnv(Y, 256));
+    for (i = 0; i < 64; i++) LV[i] = i % 3 == 0 ? (long)i : i % 5 == 0 ? 1 : (long)&LV[i]; printf("selfcmp %ld\n", selfcmp(LV, 20));
     return 0;
 }
