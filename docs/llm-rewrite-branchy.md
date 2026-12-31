@@ -230,7 +230,7 @@ there is nothing for outlining to gain, and the catalogue says so.
 
 | function | what changed | legal because | gcc -O3 on it |
 |---|---|---|---|
-| zlib `deflate_slow` | the loop that inserts the strings of a match kept `strstart`, `ins_h`, `prev_length`, the three table pointers and three masks in the struct: per string 14 loads and 3 stores of fields. Now in locals, written back after the loop | an **inline check** before the loop that `head[0..hash_mask]` and `prev[0..w_mask]`, the only memory the loop stores to, do not overlap `*s`; otherwise the original loop runs | **-13.0%**: gcc cannot prove it either (the stores are `unsigned short`, the fields `unsigned`, but the table pointers are loaded from the struct). The one rewrite here that goes past gcc |
+| zlib `deflate_slow` | the loop that inserts the strings of a match kept `strstart`, `ins_h`, `prev_length`, the three table pointers and three masks in the struct: per string about a dozen loads and three stores of fields. Now in locals, written back after the loop | an **inline check** before the loop that `head[0..hash_mask]` and `prev[0..w_mask]`, the only memory the loop stores to, do not overlap `*s`; otherwise the original loop runs | **-13.0%**: gcc cannot prove it either (the stores are `unsigned short`, the fields `unsigned`, but the table pointers are loaded from the struct). The one rewrite here that goes past gcc |
 | zlib `slide_hash` | four 16-bit entries per 64-bit word: lane-wise subtract and "less than" by the borrow trick, then mask (third attempt; see section 5) | elements are independent; inline check that an entry is 2 bytes and `w_size` fits 16 bits; `memcpy` loads | +0.8% (gcc vectorises the original) |
 | zlib `longest_match` | `*++scan == *++match` eight times became `scan[k] != match[k]` with one pointer update per eight bytes; `s->window` read once | same bytes in the same order; the only store in the loop is another field of `*s` | 0.0% |
 | zlib `inflate_fast` | `*out++ = *from++` three times became three indexed stores and one update | same byte order (source and destination may overlap) | 0.0% |
@@ -407,7 +407,7 @@ the model would not propose what cannot work:
 | min / max / select | `a < b ? a : b` and a one-armed `if` with simple operands: `cmov`. `v < 0 ? -v : v`, nested `?:`, `if/else`: branches. `abs()`: branch-free |
 | loop-invariant loads | `for (i = 0; i < q->n; i++) s += q->d[i]` loads `q->n` and `q->d` every iteration although the loop stores nothing |
 | globals | the address of a global or static table is formed at every use; a global scalar read in a loop is read every iteration |
-| byte loops | `*d++ = *s++`: 9 instructions per byte; `d[i] = s[i]`: 6; never a `memcpy` |
+| byte loops | `while (n--) *d++ = *s++`: 12 instructions per byte; `d[i] = s[i]`: 8; never a `memcpy` |
 | repeated `strlen(s)` | two calls |
 
 ## 9. Not done, and limits
