@@ -96,7 +96,7 @@ struct CliOpts {
     bool offload_report = false;   // -fgpu-offload-report
     // -fidle-cores: calls proven to write nothing outside their frame may run on idle cores (docs/idle-cores.md). A
     // host-side source rewrite too; links runtime/gpucc_idle.c. -fidle-cores-report says what was and was not taken.
-    bool idle_cores = false, idle_report = false;
+    bool idle_cores = false, idle_report = false, idle_linked = false;   // idle_linked: this command links what it compiles
     // -fgpu-kernels=<sidecar>: nests with a verified GPU kernel try it first (docs/llm-gpu-kernels.md).
     // Implies -fgpu-offload for the link step. -fgpu-kernels-keys lists every function with the hash
     // a sidecar entry must carry.
@@ -1070,7 +1070,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         {   // -fidle-cores: not for kernel code, and not with -fprofile, whose counters are writes
             const char* no = !cf_vectorize(opt.compile_flags) ? "-mno-sse / kernel mode" : opt.prof_instrument ? "-fprofile" : nullptr;
             if (opt.idle_cores && no && w_start == 0) fprintf(stderr, "gpucc: idle-cores: off for this compile: %s\n", no);
-            gpu_frontend_set_idle(opt.idle_cores && !no ? (opt.idle_report ? 2 : 1) : 0);
+            gpu_frontend_set_idle(opt.idle_cores && !no ? 1 | (opt.idle_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) | (opt.strict_aliasing ? 8 : 0) : 0);
         }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         gpucc_fx_strict(opt.strict_aliasing);
@@ -1662,6 +1662,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
                           std::to_string(link_seq.fetch_add(1, std::memory_order_relaxed));
     CliOpts comp_opt = opt;
     comp_opt.compile_only = true;
+    comp_opt.idle_linked = std::find(opt.link_flags.begin(), opt.link_flags.end(), "-shared") == opt.link_flags.end();
     comp_opt.out_file.clear();
     comp_opt.out_dir = tmp_dir;
 

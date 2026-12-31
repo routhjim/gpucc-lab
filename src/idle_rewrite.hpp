@@ -81,19 +81,27 @@ struct Stmt { SK k; int b = 0, e = 0; std::vector<Stmt> sub; int expr = -1; std:
 struct Specs { int b = 0, e = 0; bool td = false, stat = false, ext = false, inl = false, vol = false, thr = false, body = false, any = false; std::string text; TypeInfo t; std::string attrs; };
 struct Declarator { int name = -1, e = 0, ptr = 0, dims = 0; bool func = false, complex = false, topconst = false; int pb = 0, pe = 0; std::string attrs; };
 
+struct Write { int par; int node; struct Func* f; };      // `par->member`, node: the N_ARROW in f
+class Unit;
 struct Func {
+    Unit* u = nullptr;
     std::string name, ret, params, args;       // return type; parameter list text; "a, b" to call with
     std::vector<std::pair<std::string, std::string>> par;   // type, name
     int b = 0, e = 0, open = 0;                // tokens [b, e), body from open
     bool stat = false, inl = false, retok = true;   // retok: `ret` is a type a variable can be declared with
-    std::string refuse;                        // why it can be neither proven nor called from another thread
+    std::string refuse;                        // why it is not proven to write nothing
+    std::string sig;                           // why it cannot be called from generated code; refuse is then the same
+    std::string wrefuse;                       // why it is not even proven to write only members of what its parameters point to
+    std::vector<Write> wr;                     // those members
+    std::vector<int> ro;                       // reads of memory: N_ARROW nodes; anything else makes wrefuse
     std::string effect;                        // something in the body that alone rules the proof out
     std::string parse_err;                     // why its body was not understood
     std::vector<Var> vars; std::vector<Node> n; Stmt body;
-    std::set<std::string> calls;
+    std::set<Func*> calls; std::vector<std::pair<int, Func*>> sites;   // sites: call nodes
     bool pure = false, heavy = false, loop = false, split = false;   // split: gets the three versions
-    std::vector<struct Run> runs;
+    std::vector<struct Run> runs; std::vector<struct Loop> loops;
 };
+struct Loop { const Stmt* s; const Stmt* call; int q; Func* g; int qarg; std::vector<std::string> guard; };   // walks a list, q the pointer
 struct Cand { int node; Func* g; };
 struct Item { const Stmt* s; int di; int lhs; int rhs; std::vector<Cand> c; bool defer; };   // one assignment, declaration or return
 struct Run { int b, e; std::vector<Item> it; int total = 0; int cond = -1, arm = 0; };   // cond: `x = cond ? a : b`, only when arm 1 (a) or 2 (b) is chosen
@@ -101,15 +109,29 @@ struct Run { int b, e; std::vector<Item> it; int total = 0; int cond = -1, arm =
 class Unit {
 public:
     Unit(sv s) : S(s) { lex(S, T); T.push_back({(uint32_t)S.size(), 0, T_END}); }
-    int go(std::string& out, std::vector<std::string>* rep);
+    void read(); void local_proof(); static void settle(std::vector<Unit*>& us); int go(std::string& out, bool report);
 
 private:
     sv S; std::vector<Tok> T;
     std::unordered_map<sv, TypeInfo> tds; std::unordered_set<sv> vol, hot_types; std::unordered_map<sv, int> first;   // first: where a file-scope name is first declared
-    std::vector<Func*> F; std::unordered_map<std::string, Func*> by; std::unordered_set<std::string> weak;
+    std::unordered_map<sv, bool> globals;      // file-scope variables; true: a plain scalar or pointer
+    std::unordered_map<std::string, Func*> by; const std::unordered_map<std::string, Func*>* ext = nullptr;   // ext: functions of the other files of this compilation
+    std::unordered_set<std::string> weak;
     std::vector<std::map<sv, int>> sc; Func* cur = nullptr;
-    std::vector<Func> store;
+    std::vector<Func> store; std::unordered_set<sv> statics; mutable std::unordered_map<std::string, std::string> defs; mutable std::unordered_map<const Unit*, bool> same;   // defs: the text of every structure and typedef
+    std::set<std::string> twice; bool strict = true; std::vector<std::string> said_;
+    friend int rewrite_all(const std::vector<sv>&, std::vector<std::string>&, std::vector<std::vector<std::string>>*, bool, bool);
 
+    Func* find(sv x) const {
+        std::string n(x); auto d = by.find(n); if (d != by.end()) return d->second;
+        if (!ext || statics.count(x)) return nullptr;
+        auto e = ext->find(n); return e != ext->end() && e->second && same_types(*e->second->u) ? e->second : nullptr;
+    }
+    bool same_types(const Unit& o) const {     // no structure or typedef means something else in the other file
+        auto c = same.find(&o); if (c != same.end()) return c->second;
+        bool ok = true; for (auto& d : defs) { auto e = o.defs.find(d.first); if (e != o.defs.end() && e->second != d.second) ok = false; }
+        return same[&o] = ok;
+    }
     sv tx(int i) const { return S.substr(T[i].off, T[i].len); }
     bool is(int i, const char* s) const { return (T[i].kind == T_PUNCT || T[i].kind == T_ID) && tx(i) == s; }
     [[noreturn]] void bad(int i, std::string w) const { throw Bad{std::move(w), i}; }
@@ -160,7 +182,7 @@ private:
                 int b = i++; attr(i, s.attrs);
                 if (T[i].kind == T_ID) i++;
                 std::string t = text(b, i);
-                if (is(i, "{")) { s.body = true; i = match(i); }
+                if (is(i, "{")) { s.body = true; if (i > b + 1 && T[i - 1].kind == T_ID && sc.empty()) defs[t] = joined(i, match(i)); if (S[T[b].off] != 'e') members(i, S[T[b].off] == 'u'); i = match(i); }
                 attr(i, s.attrs); s.text += t + " "; if (x != "enum") s.t.agg = true; named = s.any = true; continue;
             }
             else if (base(x)) { s.text += std::string(x) + " "; if (x == "void") s.t.isvoid = true; named = true; }
@@ -174,6 +196,27 @@ private:
         }
         s.e = i; return s;
     }
+    std::string joined(int b, int e) const { std::string x; for (int k = b; k < e; k++) { x += tx(k); x += ' '; } return x; }
+    // What is known of a member name, over all structures of the file: an array everywhere, a scalar (or pointer, or array of those)
+    // everywhere, a bit-field or member of a union somewhere.
+    struct Member { bool array = true, flat = true, scalar = true, lone = true, odd = false; };   // lone: never an array; flat: no pointer in its type
+    mutable std::unordered_map<sv, Member> mem;
+    void members(int i, bool uni) const {
+        int e = match(i) - 1; i++;
+        while (i < e) {
+            if (T[i].kind == T_HASH || is(i, ";")) { i++; continue; }
+            int at = i;
+            try {
+                Specs s = specs(i); if (!s.any) bad(i, "unknown");
+                while (!is(i, ";")) {
+                    Declarator d = declarator(i); bool bits = is(i, ":"); if (bits) while (!is(i, ",") && !is(i, ";")) i++;
+                    if (d.name >= 0) { Member& m = mem.try_emplace(tx(d.name)).first->second; int ptr = s.t.ptr + d.ptr, dims = s.t.dims + d.dims; m.array &= dims > 0 && !d.complex && !(d.ptr && s.t.dims); m.flat &= ptr == 0; m.lone &= dims == 0; m.scalar &= (ptr > 0 || !s.t.agg) && !s.body; m.odd |= bits || uni || d.complex; }
+                    if (is(i, ",")) i++; else if (!is(i, ";")) bad(i, "unknown");
+                }
+            } catch (const Bad&) { for (i = at; i < e && !is(i, ";"); i = is(i, "{") || is(i, "(") ? match(i) : i + 1) if (T[i].kind == T_ID) { Member& m = mem.try_emplace(tx(i)).first->second; m.array = m.scalar = m.lone = false; m.odd = true; } }
+        }
+    }
+    bool array_member(int name) const { auto m = mem.find(tx(name)); return m != mem.end() && m->second.array && !m->second.odd; }
     Declarator declarator(int& i) const {
         Declarator d; std::string at;
         for (;; i++) {
@@ -276,7 +319,7 @@ private:
         if (s.body) bad(st.b, "a type defined inside the function");
         while (!is(i, ";")) {
             Declarator d = declarator(i); if (d.name < 0) bad(i, "a declaration the parser does not know");
-            if (d.attrs.size()) bad(i, "an attribute on a local variable");
+            if (d.attrs.size()) eff("an attribute on a local variable");
             int v = new_var(s, d, false), init = -1; bool vla = false; cur->vars[v].stat = s.stat;
             for (int j = d.name + 1; j < d.e; j++) if (T[j].kind == T_ID && local(tx(j)) >= 0) vla = true;
             if (vla) bad(d.name, "an array of variable length");
@@ -314,7 +357,8 @@ private:
             i++; need(i, "("); st.exprs.push_back(expr(i)); need(i, ")"); st.sub.push_back(stmt(i));
             int j = i; while (T[j].kind == T_HASH) j++;
             if (x == "if" && is(j, "else")) { i = j + 1; st.sub.push_back(stmt(i)); }
-        } else if (x == "do") { cur->loop = true; i++; st.sub.push_back(stmt(i)); while (T[i].kind == T_HASH) i++; need(i, "while"); need(i, "("); st.exprs.push_back(expr(i)); need(i, ")"); need(i, ";"); }
+        } else if (x == "do") { i++; st.sub.push_back(stmt(i)); while (T[i].kind == T_HASH) i++; need(i, "while"); need(i, "("); if (!(is(i + 1, ")") && tx(i) == "0")) cur->loop = true;   // `do ... while (0)` of a macro is none
+            st.exprs.push_back(expr(i)); need(i, ")"); need(i, ";"); }
         else if (x == "for") {
             cur->loop = true; i++; need(i, "("); sc.emplace_back();
             if (type_start(i)) st.sub.push_back(decl(i)); else { if (!is(i, ";")) st.exprs.push_back(expr(i)); need(i, ";"); }
@@ -333,11 +377,13 @@ private:
         return in(x, {"sqrt", "sqrtf", "fabs", "fabsf", "abs", "labs", "llabs", "floor", "floorf", "ceil", "ceilf", "sin", "sinf", "cos", "cosf", "tan", "tanf", "atan", "atanf", "atan2", "atan2f",
             "exp", "expf", "log", "logf", "log10", "pow", "powf", "fmod", "fmodf", "fmin", "fmax", "__builtin_expect", "__builtin_fabs", "__builtin_sqrt", "__builtin_abs"});
     }
+    int local_array(const Func& f, int n) const { int v = f.n[n].sym; return v >= 0 && f.vars[v].t.dims && !f.vars[v].t.ptr && !f.vars[v].param ? v : -1; }   // indexed more than once: no pointers in between
     int root(const Func& f, int n) const {     // the local variable an lvalue lies in, -1 when it is not inside one
         const Node& x = f.n[n];
         if (x.k == N_ID) return x.sym;
         if (x.k == N_MEMBER) return root(f, x.ch[0]);
-        if (x.k == N_INDEX && f.n[x.ch[0]].k == N_ID && x.ch.size() == 2) { int v = f.n[x.ch[0]].sym; if (v >= 0 && f.vars[v].t.dims && !f.vars[v].param) return v; }
+        if (x.k == N_INDEX && (f.n[x.ch[0]].k == N_MEMBER || f.n[x.ch[0]].k == N_INDEX)) { int m = x.ch[0], deep = 0; while (f.n[m].k == N_INDEX) { m = f.n[m].ch[0]; deep++; } return f.n[m].k == N_MEMBER ? (array_member(f.n[m].op) && (!deep || mem.at(tx(f.n[m].op)).flat) ? root(f, m) : -1) : f.n[m].k == N_ID ? local_array(f, m) : -1; }
+        if (x.k == N_INDEX && f.n[x.ch[0]].k == N_ID) { int v = f.n[x.ch[0]].sym; if (v >= 0 && f.vars[v].t.dims && !f.vars[v].param) return v; }
         return -1;
     }
     int inside(const Func& f, int n) const {   // the local variable an object may lie in; errs towards naming one
@@ -350,7 +396,40 @@ private:
         return -1;
     }
     std::string q(int b, int e) const { std::string s; for (int i = b; i < e; i++) { if (i > b && T[i].off > T[i - 1].off + T[i - 1].len) s += ' '; s += tx(i); } return "`" + (s.size() > 50 ? s.substr(0, 47) + "..." : s) + "`"; }
-    void prove(Func& f) {                      // throws when f may write or do anything the caller can see; calls are checked later
+    // A member that is reached by one `->` from parameter p, which the function never changes: the N_ARROW node, else -1.
+    int param_member(const Func& f, int n, int& p) const {
+        int deep = 0; while (f.n[n].k == N_INDEX) { n = f.n[n].ch[0]; deep++; }
+        if (f.n[n].k != N_ARROW || (deep && !array_member(f.n[n].op)) || (deep > 1 && !mem.at(tx(f.n[n].op)).flat)) return -1;
+        int b = f.n[n].ch[0]; while (f.n[b].k == N_CAST) b = f.n[b].ch[0];
+        if (f.n[b].k != N_ID || f.n[b].sym < 0 || !f.vars[f.n[b].sym].param || f.vars[f.n[b].sym].stat || f.vars[f.n[b].sym].addr) return -1;
+        p = f.n[b].sym; for (const Node& x : f.n) if ((x.k == N_ASSIGN || x.k == N_INCDEC) && root(f, x.ch[0]) == p) return -1;
+        return n;
+    }
+    // The second, weaker proof, for the body of a loop over a list: f writes nothing but members of what its parameters
+    // point to, and every read of memory is of a named member, so that the two can be told apart. Throws like prove().
+    void prove_members(Func& f) {
+        prove(f, true); std::vector<char> ok(f.n.size(), 0), idx(f.n.size(), 0);
+        for (const Node& x : f.n) if (x.k == N_ASSIGN && is(x.op, "=")) { int p, m = param_member(f, x.ch[0], p); if (m >= 0) ok[m] = 1; }   // written, not read
+        for (const Node& x : f.n) if (x.k == N_INDEX) idx[x.ch[0]] = 1;
+        const std::string what = "reads memory other than named members: ";
+        for (size_t k = 0; k < f.n.size(); k++) {
+            const Node& x = f.n[k];
+            if (x.k == N_DEREF || x.k == N_ADDR) bad(x.b, what + q(x.b, x.e));
+            if (x.k == N_ARROW && !ok[k]) {
+                auto m = mem.find(tx(x.op)); if (m == mem.end() || m->second.odd || !m->second.scalar) bad(x.b, "reads a member this pass does not handle: " + q(x.b, x.e));
+                if (!idx[k] && !m->second.lone) bad(x.b, "uses the address of an array member: " + q(x.b, x.e));
+                f.ro.push_back((int)k);
+            }
+            if (x.k == N_INDEX) {
+                int b = x.ch[0], deep = 1; while (f.n[b].k == N_INDEX) { b = f.n[b].ch[0]; deep++; }
+                if (f.n[b].k == N_ARROW) { if (!array_member(f.n[b].op) || (deep > 1 && !mem.at(tx(f.n[b].op)).flat)) bad(x.b, what + q(x.b, x.e)); }
+                else if (root(f, (int)k) < 0) bad(x.b, what + q(x.b, x.e));
+            }
+            if (x.k == N_ID && x.sym < 0) { auto g = globals.find(tx(x.op)); if (g != globals.end() && !g->second) bad(x.b, "reads the global structure or array " + q(x.b, x.e)); }
+        }
+    }
+    void prove(Func& f, bool members_ok = false) {   // throws when f may write or do anything the caller can see; calls are checked later
+        f.calls.clear(); f.sites.clear(); f.wr.clear(); f.ro.clear();
         for (int i = f.b; i < f.e; i++) if (T[i].kind == T_ID && isvol(tx(i))) bad(i, "something declared " + std::string(tx(i)));
         for (int i = f.b; i < f.e; i++) if (T[i].kind == T_ID && !keyword(tx(i)) && vol.count(tx(i))) bad(i, "uses `" + std::string(tx(i)) + "`, which is declared volatile, atomic or thread-local somewhere");
         for (int i = f.b; i < f.e; i++) if (is(i, "__func__") || is(i, "__FUNCTION__") || is(i, "__PRETTY_FUNCTION__")) bad(i, "uses __func__");
@@ -358,14 +437,14 @@ private:
             const Node& x = f.n[k];
             if (x.k == N_ASSIGN || x.k == N_INCDEC) {
                 int v = root(f, x.ch[0]);
+                if (int p, m; v < 0 && members_ok && (m = param_member(f, x.ch[0], p)) >= 0 && !mem.at(tx(f.n[m].op)).odd && mem.at(tx(f.n[m].op)).scalar) { f.wr.push_back({p, m, &f}); continue; }
                 if (v < 0) bad(x.b, (f.n[x.ch[0]].k == N_ID ? "writes the global " : "writes through a pointer: ") + q(x.b, x.e));
             } else if (x.k == N_ADDR && inside(f, x.ch[0]) >= 0) bad(x.b, "takes the address of a local variable: " + q(x.b, x.e));
             else if (x.k == N_CALL) {
                 const Node& c = f.n[x.ch[0]];
                 if (c.k != N_ID || c.sym >= 0) bad(x.b, "calls through a pointer: " + q(x.b, x.e));
-                std::string g(tx(c.op)); auto d = by.find(g);
-                if (d == by.end()) { if (!libm(tx(c.op))) bad(x.b, "calls " + g + ", which is not defined in this file"); }
-                else f.calls.insert(g);
+                if (Func* g = find(tx(c.op))) { f.calls.insert(g); f.sites.push_back({(int)k, g}); }
+                else if (!libm(tx(c.op))) bad(x.b, "calls " + std::string(tx(c.op)) + ", which is not defined in this file" + (ext ? " or this compilation" : ""));
             } else if (x.k == N_ID && x.sym >= 0 && f.vars[x.sym].bad) bad(x.b, "a variable of a kind this pass does not handle: " + q(x.b, x.e));
         }
         for (const Var& v : f.vars) if (v.t.dims && !v.param) escape(f, (int)(&v - f.vars.data()));
@@ -382,7 +461,7 @@ private:
         if (x.k == N_ASSIGN || x.k == N_INCDEC) return false;
         if (x.k == N_ID && ((x.sym >= 0 && f.vars[x.sym].bad) || vol.count(tx(x.op)))) return false;
         if ((x.k == N_MEMBER || x.k == N_ARROW) && vol.count(tx(x.op))) return false;
-        if (x.k == N_CALL) { const Node& c = f.n[x.ch[0]]; if (c.k != N_ID || c.sym >= 0) return false; auto d = by.find(std::string(tx(c.op))); if (d == by.end() ? !libm(tx(c.op)) : !d->second->pure) return false; }
+        if (x.k == N_CALL) { const Node& c = f.n[x.ch[0]]; if (c.k != N_ID || c.sym >= 0) return false; Func* g = find(tx(c.op)); if (g ? !g->pure : !libm(tx(c.op))) return false; }
         for (int c : x.ch) if (!quiet(f, c)) return false;
         return true;
     }
@@ -465,6 +544,118 @@ private:
         f.runs.push_back(r); return best_end;
     }
 
+    // ---- loops over a list: `while (q) { f(q, ...); q = q->next; }` ----
+    std::map<std::pair<const Func*, int>, std::string> whynot;
+    // The place of a member as text the compiler can evaluate: `((T)0)->m`, T from the declarations in f.
+    std::string place(const Func& f, int n) const {
+        const Node& x = f.n[n];
+        if (x.k == N_ID && x.sym >= 0) return "((" + f.vars[x.sym].type + ")0)";
+        if (x.k == N_CAST) return "((" + text(x.op + 1, match(x.op) - 1) + ")0)";
+        if (x.k == N_ARROW) return "((__typeof__(" + place(f, x.ch[0]) + "))0)->" + std::string(tx(x.op));
+        if (x.k == N_INDEX) return "(" + place(f, x.ch[0]) + ")[0]";
+        if (x.k == N_MEMBER) return "(" + place(f, x.ch[0]) + ")." + std::string(tx(x.op));
+        bad(x.b, "reads through a pointer this pass cannot name: " + q(x.b, x.e));
+    }
+    std::string element(const Func& f, int n) const {              // the scalar inside, when the member is an array
+        std::string s = place(f, n);
+        for (bool more = true; more;) { more = false; for (size_t k = 0; k < f.n.size(); k++) if (f.n[k].k == N_INDEX && f.n[k].ch[0] == n) { n = (int)k; s = "(" + s + ")[0]"; more = true; break; } }
+        return s;
+    }
+    typedef std::vector<std::pair<const Func*, int>> Places;
+    // Members written and read by g and all it calls, when parameter `arg` of g is the list element (-1: none is). Throws
+    // when anything else may be written.
+    static void effects(const Func& g, int arg, std::set<std::pair<const Func*, int>>& seen, Places& w, Places& rd) {
+        if (!seen.insert({&g, arg}).second) return;
+        const Unit& u = *g.u;
+        for (const Write& x : g.wr) { if (x.par != arg) u.bad(0, g.name + " writes a member of something that is not the list element"); w.push_back({&g, x.node}); }
+        for (int n : g.ro) { int p; if (arg >= 0 && u.param_member(g, n, p) >= 0 && p == arg) continue; rd.push_back({&g, n}); }   // its own element: no other call writes that one
+        for (auto& c : g.sites) {
+            const Node& x = g.n[c.first]; int to = -1; bool kept = true;
+            for (const Node& y : g.n) if ((y.k == N_ASSIGN || y.k == N_INCDEC) && arg >= 0 && u.root(g, y.ch[0]) == arg) kept = false;
+            for (size_t k = 1; k < x.ch.size() && kept; k++) { int a = x.ch[k]; while (g.n[a].k == N_CAST) a = g.n[a].ch[0]; if (arg >= 0 && g.n[a].k == N_ID && g.n[a].sym == arg && to < 0) to = (int)k - 1; }
+            effects(*c.second, to, seen, w, rd);
+        }
+    }
+    bool null_test(const Func& f, int n, int& q) const {
+        const Node& x = f.n[n]; auto id = [&](int k) { return f.n[k].k == N_ID && f.n[k].sym >= 0 ? f.n[k].sym : -1; };
+        auto zero = [&](int k) { while (f.n[k].k == N_CAST) k = f.n[k].ch[0]; return f.n[k].k == N_CONST && tx(f.n[k].op) == "0"; };
+        if (x.k == N_ID) return (q = id(n)) >= 0;
+        if (x.k != N_BIN || !is(x.op, "!=")) return false;
+        q = zero(x.ch[1]) ? id(x.ch[0]) : zero(x.ch[0]) ? id(x.ch[1]) : -1; return q >= 0;
+    }
+    bool advance(const Func& f, int n, int q, int& next) const {   // q = q->next
+        const Node& x = f.n[n]; if (x.k != N_ASSIGN || !is(x.op, "=") || f.n[x.ch[0]].k != N_ID || f.n[x.ch[0]].sym != q) return false;
+        const Node& a = f.n[x.ch[1]]; if (a.k != N_ARROW) return false;
+        int b = a.ch[0]; while (f.n[b].k == N_CAST) b = f.n[b].ch[0];
+        next = x.ch[1]; auto m = mem.find(tx(a.op)); return f.n[b].k == N_ID && f.n[b].sym == q && m != mem.end() && !m->second.odd && m->second.scalar && m->second.lone;
+    }
+    void find_loops(Func& f, const Stmt& s) {
+        if (s.k == S_OTHER && (is(s.b, "while") || is(s.b, "for"))) try_loop(f, s);
+        for (const Stmt& c : s.sub) if (c.k == S_BLOCK || c.k == S_OTHER) find_loops(f, c);
+    }
+    void try_loop(Func& f, const Stmt& s) {
+        const Stmt& body = s.sub.back(); std::vector<const Stmt*> st;
+        if (body.k == S_BLOCK) { for (const Stmt& c : body.sub) if (c.k != S_EMPTY) st.push_back(&c); } else st.push_back(&body);
+        const Stmt* call = nullptr;
+        for (const Stmt* c : st) if (c->k == S_EXPR && f.n[c->expr].k == N_CALL && !is(c->b, "(")) { if (call) return; call = c; }
+        if (!call) return;
+        const Node& cn = f.n[call->expr]; if (f.n[cn.ch[0]].k != N_ID || f.n[cn.ch[0]].sym >= 0) return;
+        Func* g = find(tx(f.n[cn.ch[0]].op)); if (!g) return;
+        try {
+            if (!strict) bad(s.b, "-fno-strict-aliasing");
+            int q = -1, next = -1, cond = -1, upd = -1;
+            if (is(s.b, "while")) cond = s.exprs[0];
+            else {                                                 // the expression between the semicolons, and the one after them
+                int s1 = -1, s2 = -1, d = 0; for (int k = s.b + 2, e = match(s.b + 1) - 1; k < e; k++) { if (is(k, "(") || is(k, "[") || is(k, "{")) d++; else if (is(k, ")") || is(k, "]") || is(k, "}")) d--; else if (!d && is(k, ";")) (s1 < 0 ? s1 : s2) = k; }
+                if (s.sub.size() > 1) bad(s.b, "a declaration in the loop header");
+                for (int k : s.exprs) { if (f.n[k].b > s1 && f.n[k].e <= s2) cond = k; if (f.n[k].b > s2) upd = k; }
+            }
+            if (cond < 0 || !null_test(f, cond, q)) bad(s.b, "the loop does not end at a null pointer only");
+            if (!plain_var(f, q)) bad(s.b, "the list pointer is not a plain local variable");
+            bool past = false; std::set<int> set{q};
+            for (const Stmt* c : st) {
+                if (c == call) { if (past) bad(c->b, "the list pointer moves before the call"); continue; }
+                if (c->k == S_EXPR && !past && advance(f, c->expr, q, next)) { past = true; continue; }
+                const Node* x = c->k == S_EXPR ? &f.n[c->expr] : nullptr;      // a counter
+                if (!x || (x->k != N_INCDEC && !(x->k == N_ASSIGN && f.n[x->ch[1]].k == N_CONST)) || f.n[x->ch[0]].k != N_ID || f.n[x->ch[0]].sym < 0 || !plain_var(f, f.n[x->ch[0]].sym) || f.n[x->ch[0]].sym == q) bad(c->b, "another statement in the loop: " + this->q(c->b, c->e));
+                set.insert(f.n[x->ch[0]].sym);
+            }
+            if (upd >= 0 && (past || !advance(f, upd, q, next))) bad(s.b, "the loop does not step from one list element to the next");
+            if (next < 0) bad(s.b, "the loop does not step from one list element to the next");
+            if (g->u != this || !g->sig.empty() || !takes(f, *g, (int)cn.ch.size() - 1)) bad(s.b, g->name + " is not declared with these arguments in this file before " + f.name);
+            if (!g->wrefuse.empty()) bad(s.b, g->name + ": " + g->wrefuse);
+            int arg = -1;
+            for (size_t k = 1; k < cn.ch.size(); k++) {
+                const Node& a = f.n[cn.ch[k]];
+                if (a.k == N_ID && a.sym == q) { if (arg >= 0) bad(a.b, "passes the list element twice"); arg = (int)k - 1; }
+                else if (a.k != N_CONST && !(a.k == N_ID && a.sym >= 0 && !set.count(a.sym) && plain_var(f, a.sym))) bad(a.b, "an argument that is not a plain local variable or a constant: " + this->q(a.b, a.e));
+            }
+            if (arg < 0) bad(s.b, "does not pass the list element");
+            Places w, rd; std::set<std::pair<const Func*, int>> seen; effects(*g, arg, seen, w, rd);
+            if (w.empty()) bad(s.b, "the call does nothing that is seen");
+            rd.push_back({&f, next}); std::set<std::string> gd;
+            // Tests for the compiler: a written member and a read one lie at different places of their structures, or hold
+            // different scalar types of which the written one is floating point (then they cannot be the same object).
+            for (auto& a : w) {
+                const Unit& ua = *a.first->u; std::string pw = ua.place(*a.first, a.second), ew = ua.element(*a.first, a.second);
+                if (&ua != this && !known(pw)) bad(s.b, "a type of another file");
+                for (auto& b : rd) {
+                    const Unit& ub = *b.first->u; std::string pr = ub.place(*b.first, b.second), er = ub.element(*b.first, b.second);
+                    if (&ub != this && !known(pr)) bad(s.b, "a type of another file");
+                    std::string t = "((unsigned long)&" + pr + " + sizeof(" + pr + ") <= (unsigned long)&" + pw + " || (unsigned long)&" + pw + " + sizeof(" + pw + ") <= (unsigned long)&" + pr + " || (sizeof(" + er + ") > 1 && (";
+                    for (const char* ty : {"double", "float"}) t += std::string(ty[0] == 'd' ? "" : " || ") + "(__builtin_types_compatible_p(__typeof__(" + ew + "), " + ty + ") && !__builtin_types_compatible_p(__typeof__(" + er + "), " + ty + "))";
+                    gd.insert(t + ")))");
+                }
+            }
+            f.loops.push_back({&s, call, q, g, arg, std::vector<std::string>(gd.begin(), gd.end())});
+        } catch (const Bad& x) { whynot[{&f, call->expr}] = x.why; }
+    }
+    bool known(const std::string& t) const {   // every name in the text means something in this file too
+        std::vector<Tok> k; lex(t, k);
+        for (const Tok& i : k) if (i.kind == T_ID) { sv x = sv(t).substr(i.off, i.len); if (!keyword(x) && !tds.count(x) && !mem.count(x) && !defs.count("struct " + std::string(x))) return false; }
+        return true;
+    }
+
     // ---- output ----
     enum Mode { M_KEEP, M_PLAIN, M_DEPTH };
     std::unordered_set<std::string> made; int nsite = 0;
@@ -490,6 +681,7 @@ private:
     int trailing(const Func&, const Node& x) const { int k = 0, i = x.b; while (is(i, "(") && match(i) == x.e - k) { i++; k++; } return k; }    // parentheses around the whole call
     std::string body(Func& f, Mode m, std::string& before);
     std::string run(Func& f, const Run& r, Mode m, std::string& before);
+    std::string loop(Func& f, const Loop& l, std::string& before);
     void job(const Func& g, std::string& o) {  // what is needed to hand g over: argument block, prototypes, runner
         if (!made.insert("j" + g.name).second) return;
         if (g.split) protos(g, o);
@@ -564,6 +756,9 @@ inline void Unit::file_scope() {
                 sv nm = tx(d.name); first.emplace(nm, at);
                 std::string a = s.attrs + d.attrs; if (a.find("weak") != std::string::npos || a.find("alias") != std::string::npos || a.find("ifunc") != std::string::npos) weak.insert(std::string(nm));
                 if (s.td) { TypeInfo t = s.t; t.ptr += d.ptr; t.dims += d.dims; t.func |= d.func || d.complex; t.agg = s.t.agg && !d.ptr; t.cons = d.ptr ? d.topconst : s.t.cons; tds[nm] = t; }
+                if (!d.func && !s.td) { bool plain = !s.t.dims && !d.dims && !d.complex && !(s.t.agg && !s.t.ptr && !d.ptr); auto g = globals.emplace(nm, plain); g.first->second &= plain; }
+                if (d.func && s.stat) statics.insert(nm);
+                if (s.td) defs["typedef " + std::string(nm)] = joined(at, i);
                 bool old = d.func && !s.td && type_start(i);
                 if (d.func && !s.td && (is(i, "{") || old)) {
                     if (old) while (!is(i, "{") && T[i].kind != T_END) i++;
@@ -587,13 +782,14 @@ inline void Unit::function(const Specs& s, const Declarator& d, int open, bool o
     f.retok = !(d.complex || s.t.func || s.t.dims || s.vol || s.body);
     f.ret = vtype(s, d); f.params = text(d.pb, d.pe);
     std::string a = s.attrs + d.attrs;
+    f.u = this;
     if (old) f.refuse = "an old-style definition";
     else if (d.complex || s.t.func || s.t.dims) f.refuse = "a return type this pass does not handle";
-    else if (s.t.isvoid && !d.ptr) f.refuse = "returns nothing";
     else if (s.vol || s.body) f.refuse = "a return type this pass does not handle";
     else if (s.t.cons && !d.ptr) f.refuse = "a return type this pass does not handle";
     else if (s.inl && !s.stat) f.refuse = "inline without static";
     for (const char* w : {"weak", "alias", "ifunc", "noreturn", "constructor", "destructor", "section", "naked", "target", "regparm", "ms_abi", "interrupt", "cleanup", "alignas", "asm"}) if (a.find(w) != std::string::npos && f.refuse.empty()) f.refuse = std::string("attribute ") + w;
+    const bool nothing = s.t.isvoid && !d.ptr;
     cur = &f; sc.assign(1, {});
     try {
         int i = d.pb;
@@ -614,6 +810,7 @@ inline void Unit::function(const Specs& s, const Declarator& d, int open, bool o
         int j = open; f.body = stmt(j);
         for (const Node& x : f.n) if (x.k == N_ADDR) { int v = inside(f, x.ch[0]); if (v >= 0) f.vars[v].addr = true; }
     } catch (const Bad& x) { f.parse_err = x.why; }
+    f.sig = f.refuse; if (nothing && f.refuse.empty()) f.refuse = "returns nothing";
     sc.clear(); cur = nullptr;
 }
 
@@ -655,50 +852,85 @@ inline std::string Unit::run(Func& f, const Run& r, Mode m, std::string& before)
            (ret ? "" : "gpucc_ic_leave(&" + site + "); ") + "} }", M_KEEP);
 }
 
+// The loop collects 1024 elements at a time; __ic_l_N halves that array, offering the first half and doing the second.
+// A list that ends has no element twice, and the calls do not change the links.
+inline std::string Unit::loop(Func& f, const Loop& l, std::string& before) {
+    const Func& g = *l.g; const Node& cn = f.n[l.call->expr]; std::string id = std::to_string(nsite++), c = "struct __ic_c_" + id, b = "struct __ic_b_" + id, call = g.name + "(", set;
+    const std::string qt = g.par[l.qarg].first;
+    before += c + " { int none;"; for (size_t k = 0; k < g.par.size(); k++) if ((int)k != l.qarg) before += " " + g.par[k].first + " a" + std::to_string(k) + ";";
+    for (size_t k = 0; k < g.par.size(); k++) { bool e = (int)k == l.qarg; call += (k ? ", " : "") + (e ? std::string("q[i]") : "c->a" + std::to_string(k)); if (!e) set += " __ic_c.a" + std::to_string(k) + " = " + text(f.n[cn.ch[k + 1]].b, f.n[cn.ch[k + 1]].e) + ";"; }
+    before += " };\n" + b + " { struct gpucc_ic_job h; " + c + " *c; " + qt + " *q; long n; int d; };\nstatic void __ic_x_" + id + "(void *p);\n"
+        "static void __ic_l_" + id + "(" + c + " *c, " + qt + " *q, long n, int d) { if (d <= 0 || n < 2) { long i; for (i = 0; i < n; i++) " + call + "); return; } { " + b + " j; j.h.f = __ic_x_" + id +
+        "; j.c = c; j.q = q; j.n = n / 2; j.d = d - 1; gpucc_ic_push(&j.h); __ic_l_" + id + "(c, q + n / 2, n - n / 2, d - 1); gpucc_ic_join(&j.h); } }\n"
+        "static void __ic_x_" + id + "(void *p) { " + b + " *j = (" + b + " *)p; __ic_l_" + id + "(j->c, j->q, j->n, j->d); }\nstatic struct gpucc_ic_site __ic_s" + id + ";\n";
+    std::string gd; for (auto& t : l.guard) gd += " && " + t;
+    const std::string s = "__ic_s" + id, flush = "__ic_l_" + id + "(&__ic_c, __ic_q, __ic_m, __ic_n);";
+    std::string coll = render(f, l.s->b, l.s->e, M_KEEP, {{l.call->b, {l.call->e, "{ __ic_q[__ic_m] = " + std::string(f.vars[l.q].name) + "; if (++__ic_m == 1024) { " + flush + " __ic_m = 0; } }"}}}, "");
+    return "{ int __ic_n = 0; if (1" + gd + ") { if (" + s + ".skip > 0) " + s + ".skip--; else __ic_n = gpucc_ic_enter(&" + s + "); } if (__ic_n <= 0) { " + text(l.s->b, l.s->e) + " } else { " + c + " __ic_c; " + qt +
+        " __ic_q[1024]; long __ic_m = 0; __ic_c.none = 0;" + set + " " + coll + " " + flush + " gpucc_ic_leave(&" + s + "); } }";
+}
+
 inline std::string Unit::body(Func& f, Mode m, std::string& before) {
     std::map<int, std::pair<int, std::string>> rep;
+    if (m == M_KEEP) for (const Loop& l : f.loops) rep[l.s->b] = {l.s->e, loop(f, l, before)};
     if (m != M_PLAIN) for (const Run& r : f.runs) {
         std::string t = run(f, r, m, before);
         if (m == M_DEPTH) { std::string h; for (const Item& x : r.it) if (x.di >= 0) h += f.vars[x.lhs].type + " " + std::string(f.vars[x.lhs].name) + "; "; if (!h.empty()) t = h + "{ " + t.substr(2 + h.size()); }   // declarations stay visible after the run
         rep[r.b] = {r.e, t};
     }
-    if (m != M_KEEP) for (const std::string& c : f.calls) if (by.at(c)->split) protos(*by.at(c), before);
+    if (m != M_KEEP) for (const Func* c : f.calls) if (c->split && c->u == this) protos(*c, before);
     return render(f, f.open, f.e, m, rep, "__ic_n - 1");
 }
 
-inline int Unit::go(std::string& out, std::vector<std::string>* rep) {
+inline void Unit::read() {
     store.reserve(T.size() / 4 + 16);          // Func* stay valid
     file_scope(); taint();
-    std::set<std::string> twice;
     for (Func& f : store) { if (by.count(f.name)) twice.insert(f.name); by[f.name] = &f; }
-    // Proven until shown otherwise: a function that calls an unproven one is unproven, until nothing changes.
+}
+inline void Unit::local_proof() {
     for (Func& f : store) {
-        std::string& w = f.refuse;
+        std::string w = f.sig;
         if (w.empty() && !f.parse_err.empty()) w = f.parse_err;
         if (w.empty() && twice.count(f.name)) w = "defined twice";
         if (w.empty() && weak.count(f.name)) w = "weak or aliased";
         if (w.empty()) w = f.effect;
-        if (w.empty()) try { prove(f); } catch (const Bad& x) { w = x.why; }
-        f.pure = w.empty();
+        f.wrefuse = w; if (!w.empty()) f.refuse = w;
+        if (w.empty()) {
+            try { prove_members(f); } catch (const Bad& x) { f.wrefuse = x.why; }
+            auto wr = f.wr; auto ro = f.ro;
+            try { prove(f); } catch (const Bad& x) { f.refuse = x.why; }
+            f.wr = wr; f.ro = ro;
+        }
+        f.pure = f.refuse.empty();
     }
-    for (bool more = true; more;) {
-        more = false;
-        for (Func& f : store) if (f.pure) for (const std::string& c : f.calls) if (!by[c]->pure) { f.pure = false; f.refuse = "calls " + c + ", which is not proven"; more = true; break; }
-    }
-    for (Func& f : store) f.heavy = f.pure && (f.loop || f.calls.count(f.name));
-    for (bool more = true; more;) { more = false; for (Func& f : store) if (f.pure && !f.heavy) for (const std::string& c : f.calls) if (by[c]->heavy) { f.heavy = more = true; break; } }
+}
+// Proven until shown otherwise: a function that calls an unproven one is unproven, until nothing changes.
+inline void Unit::settle(std::vector<Unit*>& us) {
+    auto each = [&](auto fn) { bool m = false; for (Unit* u : us) for (Func& f : u->store) m |= fn(f); return m; };
+    while (each([](Func& f) { if (f.pure) for (Func* c : f.calls) if (!c->pure) { f.pure = false; f.refuse = "calls " + c->name + ", which is not proven"; return true; } return false; })) {}
+    while (each([](Func& f) { if (f.wrefuse.empty()) for (Func* c : f.calls) if (!c->wrefuse.empty()) { f.wrefuse = "calls " + c->name + ": " + c->wrefuse; return true; } return false; })) {}
+    each([](Func& f) { f.heavy = f.pure && (f.loop || f.calls.count(&f)); return false; });
+    while (each([](Func& f) { if (f.pure && !f.heavy) for (Func* c : f.calls) if (c->heavy) return f.heavy = true; return false; })) {}
+}
+
+inline int Unit::go(std::string& out, bool report) {
+    std::vector<std::string>* rep = report ? &said_ : nullptr;
     int found = 0;
-    for (Func& f : store) if (f.parse_err.empty()) { find_runs(f, f.body); if (!f.runs.empty()) { found++; f.split = f.pure; } }
+    for (Func& f : store) if (f.parse_err.empty()) { find_runs(f, f.body); f.split = f.pure && !f.runs.empty(); if (!f.split) find_loops(f, f.body); found += !f.runs.empty() || !f.loops.empty(); }
     if (rep) for (Func& f : store) {
         std::set<int> taken; std::set<std::string> said;
         for (const Run& r : f.runs) { std::string l = "in " + f.name + ": at the same time:"; for (const Item& x : r.it) for (const Cand& c : x.c) { l += " " + q(f.n[c.node].b, f.n[c.node].e); taken.insert(c.node); } rep->push_back(l); }
+        for (const Loop& l : f.loops) rep->push_back("in " + f.name + ": iterations at the same time: " + q(l.call->b, l.call->e - 1));
         if (!f.parse_err.empty()) rep->push_back("in " + f.name + ": nothing looked at: " + f.parse_err);
         for (size_t k = 0; k < f.n.size(); k++) {
             const Node& x = f.n[k]; if (x.k != N_CALL || taken.count((int)k) || f.n[x.ch[0]].k != N_ID || f.n[x.ch[0]].sym >= 0) continue;
-            auto d = by.find(std::string(tx(f.n[x.ch[0]].op))); if (d == by.end()) continue;
-            const Func& g = *d->second; std::string l = "in " + f.name + ": " + g.name + " not taken: ";
+            Func* d = find(tx(f.n[x.ch[0]].op)); if (!d) continue;
+            bool inloop = false; for (const Loop& l : f.loops) inloop |= l.call->expr == (int)k;
+            if (inloop) continue;
+            const Func& g = *d; std::string l = "in " + f.name + ": " + g.name + " not taken: ";
             if (!g.pure) l += g.name + ": " + g.refuse; else if (!g.heavy) l += "too small (no loop, no recursion)";
             else if (!takes(f, g, (int)x.ch.size() - 1)) l += "not declared with these arguments before " + f.name; else l += "no second independent call beside it";
+            auto w = whynot.find({&f, (int)k}); if (w != whynot.end()) l += "; the loop around it: " + w->second;
             if (said.insert(l).second) rep->push_back(l);
         }
     }
@@ -708,7 +940,7 @@ inline int Unit::go(std::string& out, std::vector<std::string>* rep) {
           "extern void gpucc_ic_push(struct gpucc_ic_job *); extern void gpucc_ic_join(struct gpucc_ic_job *);\n";
     size_t at = 0;
     for (Func& f : store) {
-        if (f.runs.empty()) continue;
+        if (f.runs.empty() && f.loops.empty()) continue;
         out += S.substr(at, T[f.b].off - at); std::string before, t;
         if (!f.split) t = std::string(S.substr(T[f.b].off, T[f.open].off - T[f.b].off)) + body(f, M_KEEP, before);
         else {
@@ -722,6 +954,19 @@ inline int Unit::go(std::string& out, std::vector<std::string>* rep) {
     out += S.substr(at); return found;
 }
 
-inline int rewrite(sv src, std::string& out, std::vector<std::string>* report = nullptr) { Unit u(src); return u.go(out, report); }
+// All files of one compilation. linked: they are linked into one program by this same command, so a function that is
+// not found in its own file is the one of that name in another. strict: accesses through different types do not overlap.
+// An empty output text: that file stays as it is.
+inline int rewrite_all(const std::vector<sv>& src, std::vector<std::string>& out, std::vector<std::vector<std::string>>* report, bool linked, bool strict) {
+    std::vector<Unit> u; std::vector<Unit*> p; std::unordered_map<std::string, Func*> ext; int n = 0; u.reserve(src.size());
+    for (sv s : src) { u.emplace_back(s); u.back().strict = strict; }
+    for (Unit& x : u) { x.read(); p.push_back(&x); }
+    if (linked && u.size() > 1) for (Unit& x : u) for (Func& f : x.store) if (!f.stat) { auto e = ext.emplace(f.name, &f); if (!e.second) e.first->second = nullptr; }
+    if (!ext.empty()) for (Unit& x : u) x.ext = &ext;
+    for (Unit& x : u) x.local_proof();
+    Unit::settle(p); out.assign(src.size(), std::string()); if (report) report->assign(src.size(), {});
+    for (size_t i = 0; i < u.size(); i++) { n += u[i].go(out[i], report != nullptr); if (report) (*report)[i] = u[i].said_; }
+    return n;
+}
 
 }  // namespace gpucc_ic

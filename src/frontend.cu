@@ -161,22 +161,28 @@ static void idle_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus)
     std::vector<uint32_t> order(num_tus);
     for (uint32_t i = 0; i < num_tus; i++) order[i] = i;
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return tus[a].pp_off < tus[b].pp_off; });
-    std::string out, piece;
-    uint32_t at = 0, changed = 0;
+    std::vector<std::string_view> src(num_tus);
+    uint32_t at = 0;
+    for (uint32_t oi = 0; oi < num_tus; oi++) {
+        const TuDesc& t = tus[order[oi]];
+        if (t.pp_off < at || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return;   // not the layout this code expects: leave everything alone
+        if (t.error_code == 0) src[oi] = std::string_view(h.data() + t.pp_off, t.pp_len);
+        at = t.pp_off + t.pp_len;
+    }
+    std::vector<std::string> piece; std::vector<std::vector<std::string>> rep;
+    const int n = gpucc_ic::rewrite_all(src, piece, (g_idle_mode & 2) ? &rep : nullptr, (g_idle_mode & 4) != 0, (g_idle_mode & 8) != 0);
+    for (uint32_t oi = 0; oi < rep.size(); oi++) for (auto& r : rep[oi]) fprintf(stderr, "gpucc: idle-cores: input %u: %s\n", tus[order[oi]].tu_id, r.c_str());
+    if (n == 0) return;
+    std::string out;
+    at = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {
         TuDesc& t = tus[order[oi]];
-        if (t.pp_off < at || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return;   // not the layout this code expects: leave everything alone
         out.append(h.data() + at, t.pp_off - at);
-        std::string_view src(h.data() + t.pp_off, t.pp_len);
-        std::vector<std::string> rep;
-        int n = (t.error_code == 0 && t.pp_len > 0) ? gpucc_ic::rewrite(src, piece, g_idle_mode == 2 ? &rep : nullptr) : 0;
-        for (auto& r : rep) fprintf(stderr, "gpucc: idle-cores: input %u: %s\n", t.tu_id, r.c_str());
         at = t.pp_off + t.pp_len;
-        t.pp_off = (uint32_t)out.size();
-        if (n > 0) { out += piece; changed++; } else out.append(src);
-        t.pp_len = (uint32_t)out.size() - t.pp_off;
+        const uint32_t b = (uint32_t)out.size();
+        if (!piece[oi].empty()) out += piece[oi]; else out.append(h.data() + t.pp_off, t.pp_len);
+        t.pp_off = b; t.pp_len = (uint32_t)out.size() - b;
     }
-    if (!changed) return;
     out.append(h.data() + at, ts.src_size - at);
     if (out.size() + 64u > ts.src_cap) {
         if (ts.d_src) cudaFree(ts.d_src);

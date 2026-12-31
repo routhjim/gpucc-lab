@@ -1,11 +1,135 @@
 # Using idle cores to speed up a single-threaded program
 
-An experiment, not a compiler feature. Question: can a program with one thread run faster if the compiler lets
+Part A describes `-fidle-cores`, the compiler option. Part B is the experiment it came from, written before it: what
+pays, what does not, and the measurements.
+
+# Part A: `-fidle-cores`
+
+Off by default. With it gpucc looks for work inside a program that is provably independent and lets idle cores do some of it at
+the same time. The programmer marks nothing. Without the option the compiler's output is what it was before.
+
+    runtime/build.sh                          # once: libgpucc_idle.a next to the gpucc binary
+    gpucc -fidle-cores prog.c -o prog         # links the library
+    gpucc -fidle-cores-report prog.c -o prog  # and says what was taken, and why every other call was not
+    gpucc -c -fidle-cores a.c; gcc a.o -L<dir> -lgpucc_idle -lpthread -o prog
+
+| environment of the compiled program | meaning | default |
+|---|---|---|
+| `GPUCC_IDLE=0` | switch it off | on |
+| `GPUCC_IDLE_HELPERS=n` | most helpers, 0 to 7 (0 = off) | 3 |
+| `GPUCC_IDLE_MIN_US=n` | a part is given away only after its owner has been busy with its sibling for this long | 2 |
+| `GPUCC_IDLE_VERBOSE=1` | a line at exit: calls offered, taken, withdrawals, why it ran plain | off |
+| `GPUCC_IDLE_ANYCORE=1` | tests only: helpers do not look for idle cores | off |
+
+`GPUCC_IDLE_LIBDIR` tells gpucc where the library is, if not next to it.
+
+## A.1 What is taken
+
+**Calls that write nothing.** Two or more calls in neighbouring statements, or in one expression, to functions that are proven to write
+nothing outside their own frame, that are recursive or contain a loop (or call one that does), and of which none needs the result of
+another:
+
+    child = tree->sw; retval += perimeter(child, size/2);  child = tree->se; retval += perimeter(child, size/2);  ...
+
+The calls overlap; the statements that use the results run after all of them, in the original order, so floating-point results are bit
+for bit those of the plain program. Also taken: both calls in one arm of `?:`, results returned directly, declarations, structures as
+arguments and results. A recursive function is compiled three times (plain, cutting down to a given depth, and the entry that
+chooses), so its other callers, in this file or another, need no change.
+
+**Loops over a list** (`while (q) { f(q, a, b); q = q->next; }`, also as `for`, counters allowed) whose call writes only members of the
+element it is given. A list that ends in a null pointer has no element twice, as long as the calls do not change the links. That no
+call reads what another one writes is shown by member: the program contains a test, evaluated by the compiler from the real
+structure layouts, that each written member lies elsewhere than each member read, or has a floating-point type the read one does
+not have. If the test fails the plain loop runs. It uses the aliasing rule of C, so `-fno-strict-aliasing` switches loops off.
+
+A proof may use functions of the other files when one gpucc command compiles and links them all, as bh needs, and the types those files share
+have the same text. Up to 96 files (one wave) are looked at together.
+
+**The proof refuses** a function that stores through a pointer or to a global (or, for loops, to anything but its element), takes the
+address of a local, uses anything declared volatile, `_Atomic` or thread-local, has static locals, inline assembly, a
+statement expression, a variable-length array or a local type, is variadic, old-style, weak, aliased, or defined twice, or calls
+anything not itself proven: so no I/O, `malloc`, `exit`, `longjmp`, `errno`, `assert`, calls through pointers. Of the C library only the
+common math functions are allowed. A construct the parser does not know refuses the function. Volatile names are matched by name
+over the whole file, which errs towards refusing. `tests/hip/idle/refuse.c` and `loops.c` hold one case per reason.
+
+## A.2 At run time (`runtime/gpucc_idle.c`)
+
+The thread offers calls by putting them on a small queue and does the last of each group itself. Helpers take the oldest call that
+has waited 2 us. That is the size test: the owner has then worked on the sibling call for that long. It is an estimate; in a very
+lopsided tree a small part can still be given away. What nobody took the owner takes back and does itself. A place whose
+regions take under 8 us goes plain for the next 32 to 262,144 calls, then is tried again.
+
+Helpers start only after a region has run for 20 us. Each looks for a physical core with both SMT threads idle for 10 ms, first
+on the program's own chiplet, within the affinity mask and the CPU quota, and pins itself there. Every 10 ms it checks that nobody
+else uses the core or its sibling, otherwise it withdraws and looks again. After 2 s without work the threads end.
+
+| situation | what happens |
+|---|---|
+| signal handler installed (any, by any thread) | plain from then on: it could jump out of a region, or run on a helper. `signal` and `sigaction` are wrapped to see it; handlers set by raw system calls or `sigset` before the first region are found in `/proc/self/status`, later ones are not |
+| signal without a handler | helpers block all signals; a crash kills the process as before |
+| `fork` | the child starts without helpers and gets its own when it needs them |
+| `exit`, `pthread_exit` from main | helpers never hold up `exit`; after `pthread_exit` the process ends at most 2 s later than before |
+| deep recursion | a helper's stack is as large as the program's limit plus 1 MB; with no limit: plain |
+| `errno`, floating-point flags | carried back, the call that is last in the program wins; helpers run under the program's rounding mode |
+| `setjmp` | functions that call it or `longjmp` are not proven |
+| a program with threads | one thread at a time can have a region; the others run plain meanwhile |
+| `-fprofile`, kernel code | the option is ignored with a message |
+
+Visible differences that remain: CPU time (`clock()`, `getrusage`) includes the helpers; glibc takes its multi-threaded paths once a helper
+has been started; asynchronous `pthread_cancel` of a thread inside a region is not handled.
+
+## A.3 Results
+
+Unmodified sources, whole program, wall seconds, best of 3; helpers at most 3. The machine was shared; the load is given.
+
+| program | gcc -O3 | gpucc | gpucc -fidle-cores | gain | CPU time |
+|---|---:|---:|---:|---:|---:|
+| bh (40000 30) | 0.925 | 1.791 | 0.518 | 3.5 | 1.02 |
+| treeadd, nodes scattered (part B, section 3; 21) | 0.859 | 1.527 | 0.441 | 3.5 | 0.97 |
+| perimeter (11) | 0.439 | 0.521 | 0.333 | 1.6 | 1.06 |
+
+Load average 5.5. All three are then faster than the one-threaded gcc -O3 build, by 1.8, 1.9 and 1.3. On a crowded machine (load 13 to 23, best of 3) bh gained
+1.5 to 1.75, the scattered tree 2.1 to 2.3, perimeter 1.2 to 1.5: helpers withdrew, and nothing ran slower than plain. treeadd as shipped was not timed with
+the option; by hand it gained nothing (one core already uses the memory bandwidth). 3 million calls on trees of 7 nodes, which are never worth
+giving away, took 79 ms instead of 75. Compiling sqlite3.c showed no clear difference (about 1.1 s either way on the loaded machine).
+
+The other Olden programs, zlib, lua, zstd, mbedtls, sqlite, xz, x264 were not timed with the option: nothing of weight is expected there (part B, section 1).
+
+## A.4 What a run-time test could add
+
+Four more programs gained in part B but are not provable: whether two subtrees share a node is a property of the data. The compiler could
+test it instead: walk both structures first, mark every node, and run the parallel version only if none is met twice. This is sound when the
+compiler can show that (1) the calls store only pointers they found inside their own structure, so each stays in what the walk
+marked, and (2) the walk follows every link the calls follow. Cost of such a walk with a bitmap, measured by hand (the nodes lie in allocation order;
+scattered nodes would cost a cache miss each, an estimated ten times more):
+
+| program | nodes | walk | the part it guards | reach |
+|---|---:|---:|---:|---|
+| power | 18,249 | 0.1 ms | 360 ms | **yes.** Links are never written, so one walk serves the whole run. Also needs the two scratch globals `P`, `Q` made private, which is provable: every call writes them before reading. 3.4 by hand |
+| tsp | 2,097,151 | 6 ms | 840 ms | **yes.** `left` and `right` are never written, so one walk at the top covers all levels; `next` and `prev` only get nodes of the own subtree. 2.2 by hand |
+| bisort | 2,097,151 | 4 ms | 1,050 ms | **partly.** One walk covers `Bisort` of the two halves; `Bimerge` swaps subtrees, so its own two calls would need a new walk at every level. Less than the 2.8 by hand |
+| health | grows | - | - | **no.** The work is itself a walk over the same lists, so the test costs about as much as it guards, and lists change every step |
+| voronoi | - | - | - | **no.** The halves allocate edges from one global free list and reach them by address arithmetic; there is nothing to walk before the work |
+
+This is an analysis with measured walk costs, not an implementation. power and tsp are the case for building it.
+
+## A.5 Where it is, and tests
+
+`src/idle_rewrite.hpp`: parser, proof and rewrite, on the host, on the preprocessed text (as `-fgpu-offload` does it). `runtime/gpucc_idle.c`: the library.
+The hook is `idle_rewrite_pp` in `src/frontend.cu`. The shared header cache for 16 files and more is off with the option, because the proof must see every declaration.
+
+`tests/hip/idle/run.sh` (part of `tests/hip/regress.sh`): all forms, with helpers that take everything they can get; one look-alike per reason, whose
+object must equal that of a plain compile; loops; run-time situations (handlers, a handler that jumps out, `fork`, threads, 40,000-deep recursion, `pthread_exit`,
+crash, one CPU, no stack limit, no threads); random programs. With `HOSTCXX` more random programs through the rewriter alone, with `TSAN_LIB` ThreadSanitizer.
+
+# Part B: the experiment
+
+Question: can a program with one thread run faster if the compiler lets
 other, idle cores do part of its work? Three forms were tried by hand in C, built with gcc -O3 and in part with
 gpucc: running a side of a branch early, a helper that only reads ahead, and independent calls at the same time.
 Everything is in `scripts/idle/`. Measured 2026-12-31, Ryzen 9 8945HX (two chiplets of 8 cores, 32 MB L3 each, SMT).
 
-## Answer
+## B Answer
 
 - **Running branch sides early does not pay on any program we have.** It breaks even when the condition *and* the
   side each take about 100 to 200 ns, and gives 20% or more from about 400 ns on both. In 28 programs no branch
@@ -18,7 +142,7 @@ Everything is in `scripts/idle/`. Measured 2026-12-31, Ryzen 9 8945HX (two chipl
 - **On one core, looking up 16 hash chains in turn made mst's main part 1.8 times faster (2.0 with gpucc)** while using
   *less* CPU time. Three threads of read-ahead gave 1.6. This should come before any threads.
 
-## 1. Running a side of a branch before the condition is known
+## B 1. Running a side of a branch before the condition is known
 
 Hand-over round trip (`hop.c`): SMT sibling 30 ns, same chiplet 44 to 60 ns, other chiplet 260 ns, helper asleep in a futex
 4.4 to 5.5 us. Time over the plain program (`branch.c`); condition of C ns, side of P ns, helper awake on the same chiplet:
@@ -54,7 +178,7 @@ The marked sites were read by hand:
 Limits of this search: it sees slow *calls*, not a slow condition written out in line, and only above 1 us. A
 condition that waits for one cache miss (about 95 ns here) is below break-even anyway.
 
-## 2. A helper that only reads ahead
+## B 2. A helper that only reads ahead
 
 **Plain list** (`list.c`, 64 MB of shuffled nodes, same-chiplet helper, ns per node):
 
@@ -78,7 +202,7 @@ Three runs of 20,000 rounds: about 4,700 faults caught in each, the main thread'
 the helper to the start of its region and passes faults of the program itself on. One fault costs 1.3 us, entering a region 2.4 ns.
 What remains: a stale list may be a ring (needs a step limit), and a read of device memory or of a `userfaultfd` range has effects.
 
-## 3. The Olden programs
+## B 3. The Olden programs
 
 gcc -O3. `region` = the part worked on, gain over the plain program (minimum of 5 runs; 3 for treeadd-sc), `whole` = whole program, `CPU` =
 total CPU time over the plain program. `pf` = prefetching or grouped look-ups on one core. h = helpers.
@@ -115,12 +239,12 @@ Reading:
 | bh | iterations write only `new_acc` and `phi` of their own body and nobody reads those; the bodies of a list that ends are all different, because the walk does not change `next` | yes, with field-wise alias facts across two files |
 | mst | as bh, plus a minimum that keeps the first; but the look-up can `printf` and `exit` | only if such paths make the helper give up |
 | em3d | the values written are never read in the same walk, all are `double *` | no |
-| power | two file-scope variables are scratch (provable, one copy per thread); the feeders share no node | no: needs "this is a tree" |
-| bisort, tsp, health, voronoi | the two subtrees are disjoint and stay so while links are rewritten; voronoi also needs its free list per thread | no: shape of the data; the programmer can state it |
+| power | two file-scope variables are scratch (provable, one copy per thread); the feeders share no node | no: a property of the data; see A.4 |
+| bisort, tsp, health, voronoi | the two subtrees are disjoint and stay so while links are rewritten; voronoi also needs its free list per thread | no: a property of the data; see A.4 |
 
 The read-ahead helper needs none of this: only that its loads are harmless (above) and that it writes nothing.
 
-## 4. Choosing cores, and what a busy machine costs
+## B 4. Choosing cores, and what a busy machine costs
 
 `rt.c` is the run-time used for all of this, about 200 lines. The main thread posts a call in a slot; if no helper has
 started it by the time the result is needed, the main thread takes it back and does it itself. So a helper that is late costs
@@ -148,14 +272,14 @@ One helper, speed-up of the region (3 runs):
   thousands of short parallel parts. Choosing the cores at the start excludes that case.
 - For parts of 100 us and longer the other chiplet is as good as the same one.
 
-## 5. Correctness
+## B 5. Correctness
 
 Every variant printed the plain program's output (with a checksum of the results where the program prints none) in 6 runs per helper count
 (0 to 3) on small inputs with changing spin times, and in every timed run; the gpucc builds in 4. ThreadSanitizer: no report for any parallel
 variant or read-ahead variant (4 runs each, 1 to 3 helpers), except health's read-ahead, which reads lists while they change, by design.
 The run-time's watch was added after that; mst and bisort were checked again with it (3 runs each, no report).
 
-## 6. Risks
+## B 6. Risks
 
 - Results: a sum of floating-point halves must be joined in the original order (done here); helpers do not inherit rounding mode or `errno`.
 - The program's own `fork`, signal handlers, `exit` inside a parallel part, deep recursion on a helper's stack.
@@ -163,25 +287,25 @@ The run-time's watch was added after that; mst and bisort were checked again wit
 - gpucc refuses `__thread` today, so the run-time has to stay a library compiled by another compiler, as here.
 - Energy was not measured: the counters are readable by root only.
 
-## 7. What to build, in this order
+## B 7. What to build, in this order
 
 1. **Grouped look-ups on one core** (mst: 1.8 to 2.0 on the part, less CPU time). For a loop whose body starts with a read-only pointer chase
    that does not depend on the previous iteration: run 16 chases in turn, then the rest of the body in order. No threads, no flag. Medium.
-2. **`-fidle-cores`: read-only recursion and independent loops** through a library like `rt.c`. First the functions that write nothing
+2. **`-fidle-cores`: read-only recursion and independent loops** (since built: part A). First the functions that write nothing
    (perimeter 3.5 on the part, scattered trees 2.8), then loops like bh's (3.5). Small for the first, medium to large for the second (alias facts by field, across files).
    Needs a size test in front: parts under about 1 us must not be handed over.
-3. **An annotation** ("these calls are independent") for what cannot be proved: power 3.4, health 2.4, bisort 2.8, voronoi 2.3, tsp 2.2. Small once 2 exists.
+3. **A run-time test** in front of the parallel version for what cannot be proved, with the plain code as the fallback (A.4): power 3.4, tsp 2.2, part of bisort. Nothing is ever marked by the programmer.
 4. **Read-ahead helper**, only where 2 is not provable and the structure can be cut into pieces (perimeter 1.8, health and bisort 1.2). It costs up to
    half a core more CPU time for 20%. Not now.
 5. **Branch sides on other cores: do not build.** The break-even is reachable, the programs are not there.
 
-## Not measured
+## B Not measured
 
 Whole machine busy with many processes (only one competing process per case), more than 4 threads, energy, SPEC-size inputs, `par` and `pf` combined.
 Load average was 3 to 7 during the runs, from other jobs; the chosen cores' siblings were 0 to 15% busy. Shared L3 and memory bandwidth may have been disturbed,
 so differences under about 10% mean nothing here.
 
-## Running it
+## B Running it
 
     export IH_WORK=/some/dir
     scripts/idle/synth.sh build && scripts/idle/synth.sh           # hop, branch, list, coreprobe, faults

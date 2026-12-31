@@ -182,8 +182,9 @@ void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int m
 // Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_vectorize(int mode);
 
-// -fidle-cores (src/idle_rewrite.hpp): 0 = off, 1 = let proven calls overlap on idle cores, 2 = and report on stderr
-// what was taken and why other calls were not. Applies to the gpu_run_frontend calls that follow.
+// -fidle-cores (src/idle_rewrite.hpp): 0 = off, else bit 0 = let proven calls overlap on idle cores, bit 1 = report on
+// stderr what was taken and why other calls were not, bit 2 = the files of this compilation are linked into one program by the same
+// command (proofs may cross files), bit 3 = strict aliasing. Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_idle(int mode);
 
 // Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become

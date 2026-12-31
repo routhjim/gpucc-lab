@@ -28,6 +28,18 @@ same=0; for i in 1 2 3 4; do $R 60 $G -c $T/refuse.c -o $W/r0.$i.o 2>/dev/null; 
 for i in 1 2 3 4; do for j in 1 2 3 4; do cmp -s $W/r0.$i.o $W/r1.$j.o && same=1; done; done
 [ $same = 1 ] && ok "look-alikes: same object as without the flag" || bad "look-alikes: same object as without the flag"
 
+# loops over a list: which are taken, why the others are not, and the results; two of them are refused by the test compiled into the program
+$HOSTCC -O1 -w -ffp-contract=off $T/loops.c -lm -o $W/loops.gcc && $W/loops.gcc > $W/loops.want; $R 120 $G -fidle-cores-report $T/loops.c -lm -o $W/loops 2> $W/loops.rep
+[ "$(grep -c 'iterations at the same time' $W/loops.rep)" = "$(grep -c TAKEN, $T/loops.c | awk '{ print $1 + 3 }')" ] && ok "loops reported" || bad "loops reported"
+miss=0; while read -r w; do grep -qF -- "$w" $W/loops.rep || { echo "      no reason: $w"; miss=1; }; done < <(grep -o 'WANT .*\*/' $T/loops.c | sed 's/^WANT //; s/ *\*\/$//'); [ $miss = 0 ] && ok "loops: reasons" || bad "loops: reasons"
+$W/loops | cmp -s - $W/loops.want && ok "loops" || bad "loops"
+n=0; for i in 1 2 3 4 5 6; do env $HARD $W/loops 2> $W/loops.err | cmp -s - $W/loops.want || bad "loops, helpers taking everything (run $i)"; n=$((n + $(taken $W/loops.err))); done; [ $n -gt 0 ] && ok "loops, helpers taking everything ($n calls)" || bad "loops: no helper took anything"
+$R 60 $G -fidle-cores-report -fno-strict-aliasing $T/loops.c -lm -o $W/loops.ns 2>&1 | grep -q "iterations at" && bad "loops: -fno-strict-aliasing" || ok "loops: none with -fno-strict-aliasing"
+# a proof that needs a function of another file: only when one command compiles and links both
+sed 's/^static acc_t walk(const tree \*t, acc_t a) {.*/acc_t walk(const tree *t, acc_t a);/' $T/loops.c > $W/two_a.c; (sed -n '/^typedef/p' $T/loops.c; echo '#include <math.h>'; sed -n 's/^static \(acc_t walk(.*\)/\1/p' $T/loops.c) > $W/two_b.c
+$R 60 $G -fidle-cores-report $W/two_a.c $W/two_b.c -lm -o $W/two 2>&1 | grep -q "iterations at the same time: \`pull" && $W/two | cmp -s - $W/loops.want && ok "loops: two files, linked" || bad "loops: two files, linked"
+$R 60 $G -fidle-cores-report -c $W/two_a.c -o $W/two_a.o 2>&1 | grep -q "iterations at the same time: \`pull" && bad "loops: the other file is not known" || ok "loops: the other file is not known"
+
 # situations at run time, against the build without the flag
 $R 120 $G -fidle-cores $T/runtime.c -lpthread -o $W/rt 2>/dev/null; $R 120 $G $T/runtime.c -lpthread -o $W/rt0 2>/dev/null
 for m in plain small ignored fork threads deep exit crash mainexit handler; do
