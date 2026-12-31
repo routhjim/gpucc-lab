@@ -62,6 +62,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | `GPUCC_OPT2_ROUNDS=<n>` | Stop the optimizer's driver after `n` rounds (1–15; default no limit), to look at the code in between |
 | `GPUCC_OLD_PROM=<0..5>` | Callee-saved registers the older use-count promotion may pin to locals. Default `0` while the frame-slot stage is on, else `5` |
 | `GPUCC_DU_SELFCHECK=1` | Compare the optimizer's table of what each IR op reads and writes (`o2_du`) with the function it is derived from (`o2_du_ref` in `src/gpu_ir_opt2.cuh`), print the number of differences and exit. Run it after adding an IR op |
+| `GPUCC_FACTS=0` | The code generator records no front-end facts per IR op (see [facts.md](facts.md)); the optimizer then has none to read |
 | `GPUCC_OPT2_BIG=<n>` | Separate kernel for long functions in the dataflow optimizer: `0` never, `1` when it pays off (default), `n > 1` whenever the longest function has at least `n` IR ops. Does not change the output |
 
 ### Pass bits of the dataflow optimizer
@@ -103,7 +104,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 30 | `0x40000000` | tidy: a branch, setcc or cmov on a materialised boolean reads the original flags (the same code serves bit 17's tests of arithmetic results) |
 | 31 | `0x80000000` | tidy: a constant on the left of a commutative operation, compares of a copy |
 
-`GPUCC_OPT2B` (default: all of them):
+`GPUCC_OPT2B` (default `0x05DFFFFF`: all of them but bits 21, 25 and 27; bits 7 and 15 are free; `-0x40` = the default without bit 6, `+0x40` = the default with it):
 
 | Bit | Value | Pass |
 |---|---|---|
@@ -121,6 +122,17 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | 12 | `0x1000` | combiner: address arithmetic that only one memory operand (or `lea`) reads goes into that operand (`add`, `lea`, `shl` of the index, copies) |
 | 13 | `0x2000` | combiner: branch-free conditions beyond the one-op arms of pass 9: `if (c) r = <up to three pure ops>` computes on a scratch register and ends in one cmov; the second half of `if (a && b) r = x` runs unconditionally (arms of at most `cmov_max_ops` ops, a field of the target table, four by default) |
 | 14 | `0x4000` | combiner: extensions: one whose result is only stored narrower goes; a sign extension of a value that is sign-extended already goes; an extension of a freshly loaded byte / word / dword becomes the load; an extension of an extension reads the original |
+| 16 | `0x10000` | the passes read the front-end facts (see [facts.md](facts.md)); off = as if no fact were known |
+| 17 | `0x20000` | remembered memory: a second load of a location through a pointer, or a load after a store, takes the value from a register |
+| 18 | `0x40000` | … a value no register holds any more is parked in a free one |
+| 19 | `0x80000` | … a store through a pointer that is overwritten before anything can read it is removed |
+| 20 | `0x100000` | … remembered locations live across the join of an `if` / `else` |
+| 21 | `0x200000` | … alias rule R3: members of different struct types do not overlap. **Off by default** |
+| 22 | `0x400000` | … frame slots whose address is not taken are remembered the same way |
+| 23 | `0x800000` | … a second pass with the chunk boundaries shifted by half a chunk |
 | 24 | `0x1000000` | several steps of one pointer in a straight run become one (`cgf_bump_chunk`, [cgfix.md](cgfix.md)); last in the optimizer |
+| 25 | `0x2000000` | frame-slot priorities: loop depth from the facts (the source's loops) instead of from backward jumps. **Off by default** |
+| 26 | `0x4000000` | frame-slot priorities: an access on a path the source marks cold counts nothing |
+| 27 | `0x8000000` | remembered memory only for code inside loops (by the facts). **Off by default**: the stage looks at all code |
 
-Bits 8-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`, [combiner.md](combiner.md)), which runs once behind the loop stage. `GPUCC_OPT2B=-0x40` means the default without bit 6 and `+0x40` the default with it, so a script that switches one pass off stays right when passes are added. Bits 7, 15 to 23 and 25 to 27 are free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.
+Bits 8-14 are the combiner stage (`src/gpu_ir_opt2k.cuh`, [combiner.md](combiner.md)), which runs once behind the loop stage. A script that switches one pass off should say `GPUCC_OPT2B=-<bit>`: it stays right when passes are added. Bits 16 to 23 and 25 to 27 belong to [facts.md](facts.md). Bits 7 and 15 are free; the top four bits carry `GPUCC_OPT2_ROUNDS`. The target field `cmov_max_ops=0` clears bit 9 of `GPUCC_OPT2` for the compile (no if-conversion, which also leaves `GPUCC_OPT2B` bit 1 without effect); kernel builds (`-mcmodel=kernel`) clear bit 26.

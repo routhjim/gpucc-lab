@@ -259,6 +259,7 @@ struct TuEnv {
     uint8_t         pack_sp;        // #pragma pack(push/pop) stack depth
     uint8_t         pack_stk[8];
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
+    uint32_t        fx;             // F: what the code generator records per IR op (FXE_*, gpucc_fx_knobs())
 };
 
 // -fprofile-use: the profile's entry for function symbol `sid`, and the extra IR room a hot or warm

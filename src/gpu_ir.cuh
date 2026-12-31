@@ -330,8 +330,24 @@ struct X64IrRec {
     uint32_t num_relocs; // unused in IR stage (relocs emitted in Kernel D3!)
     bool     overflow;
     uint8_t  next_seg;   // 0=none, 1=%gs:, 2=%fs: (applied to next emitted IrOp!)
+    // F (front-end facts, see IRF_*): the word of op i goes to facts[i]; f_amb is the place part
+    // (loop depth, cold) of everything emitted from now on, f_next the access part of the next op only.
+    uint32_t* facts;     // nullptr: not recorded
+    uint32_t  f_amb;
+    uint32_t  f_next;
 
     __device__ __forceinline__ void set_next_seg(uint8_t seg) { next_seg = seg; }
+    __device__ __forceinline__ void f_acc(uint32_t f) { f_next = f; }
+    __device__ __forceinline__ void f_depth(int d) { f_amb = (f_amb & ~IRF_DEPTH_MASK) | (uint32_t)(d < 0 ? 0 : (d > 7 ? 7 : d)); }
+    __device__ __forceinline__ void f_cold(bool c) { f_amb = c ? (f_amb | IRF_COLD) : (f_amb & ~IRF_COLD); }
+    __device__ __forceinline__ bool f_is_cold() const { return (f_amb & IRF_COLD) != 0u; }
+    // every op in [from, to) lies on a path the source marks cold
+    __device__ __forceinline__ void f_mark_cold(uint32_t from, uint32_t to) {
+        if (facts == nullptr) return;
+        if (to > pos) to = pos;
+        if (to > cap) to = cap;
+        for (uint32_t i = from; i < to; i++) facts[i] |= IRF_COLD;
+    }
 
     __device__ __forceinline__ uint32_t emit_ir(uint8_t op, uint8_t r1 = 0, uint8_t r2 = 0, uint64_t imm = 0, uint32_t aux = 0) {
         uint32_t idx = pos;
@@ -341,9 +357,16 @@ struct X64IrRec {
             uint64_t lo = (uint64_t)op | ((uint64_t)r1 << 8) | ((uint64_t)r2 << 16) |
                           ((uint64_t)fl << 24) | ((uint64_t)aux << 32);
             reinterpret_cast<ulonglong2*>(ops)[pos] = make_ulonglong2(lo, imm);
+            if (facts != nullptr) {
+                uint32_t fa = f_next;
+                // (the access part only ever sits on the load, store or call it was made for)
+                if (fa != 0u && !(op == IR_CALL_SYM || (ir_is_mem_op(op) && op != IR_LEA_IDX))) fa = 0u;
+                facts[pos] = f_amb | fa;
+            }
         } else {
             overflow = true;
         }
+        f_next = 0u;
         pos++;
         return idx;
     }
@@ -1398,8 +1421,9 @@ __global__ void k_arch_d_opt_regalloc(
     uint32_t* __restrict__ d_opt2_slot = nullptr,          // O2S_W words per O2Pre record (frame-slot stage), or null
     uint32_t* __restrict__ d_opt2_work = nullptr,          // O2S_WORK words per warp of this kernel
     int max_prom = 5,                                      // callee-saved registers for the old promotion (Step 2C)
-    uint32_t opt2_passes2 = 0x0FFFFFFFu,                   // GPUCC_OPT2B (see O2B_* in gpu_ir_opt2.cuh)
-    uint32_t opt2_cmov_max = 4u)                           // TargetCfg::cmov_max_ops
+    uint32_t opt2_passes2 = O2B_DEFAULT,                   // GPUCC_OPT2B (see O2B_* in gpu_ir_opt2.cuh)
+    uint32_t opt2_cmov_max = 4u,                            // TargetCfg::cmov_max_ops
+    uint32_t* __restrict__ d_ir_facts = nullptr)           // F: one word per op of the IR arena (IRF_*), or null
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1445,7 +1469,8 @@ __global__ void k_arch_d_opt_regalloc(
             } else {
                 opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
                           d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + jid,
-                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr, opt2_passes2, opt2_cmov_max);
+                          d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr, opt2_passes2, opt2_cmov_max,
+                          d_ir_facts ? d_ir_facts + o2_off : nullptr);
             }
         }
         GPUCC_REJOIN();
