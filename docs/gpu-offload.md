@@ -1,10 +1,11 @@
 # GPU offload
 
-When a program contains a matrix-multiply loop nest, gpucc compiles it so that the program can hand
-the multiply to an AMD GPU at run time. **On by default** for hosted builds. The program's own loop is
+When a program contains a matrix multiply or a time-stepped loop over arrays (a stencil, say), gpucc
+compiles it so that the program can hand that work to an AMD GPU at run time. **On by default** for hosted builds. The program's own loop is
 always still there and runs whenever the GPU is absent, busy, short of memory or not worth it. The
-result is the same **bit for bit** either way. Matrix multiply (float, double, 32- and 64-bit integers)
-is the only class so far; the survey below says what comes next. docs/gpu-offload-research.md is the
+result is the same **bit for bit** either way. Two classes so far: matrix multiply, with kernels in the
+library, and time loops over affine nests, with kernels generated from the source (section "Time-stepped
+stencils"); the survey below says what comes next. docs/gpu-offload-research.md is the
 reading behind the design.
 
 Numbers: RX 7900 XTX, Ryzen 9 8945HX, gcc 16.2.1, ROCm 7.10, 2026-12-31, on a machine that other jobs
@@ -42,7 +43,7 @@ Environment of the compiled program:
 |---|---|---|
 | `GPUCC_OFFLOAD=0` | never use the GPU | on |
 | `GPUCC_OFFLOAD_VERBOSE` | 1: one line on stderr per call and why; 2: adds timings | 0 |
-| `GPUCC_OFFLOAD_MIN` | send every multiply of at least this many steps (n·m·k) to the GPU | cost model |
+| `GPUCC_OFFLOAD_MIN` | send every multiply of at least this many steps (n·m·k), and every time loop of this many operations, to the GPU | cost model |
 | `GPUCC_OFFLOAD_MIN_FIRST` | with `_MIN`: start the GPU once the multiplies that qualified add up to this | 1e8 |
 | `GPUCC_OFFLOAD_WARM=1` | start the GPU from a background thread at program start | off |
 | `GPUCC_OFFLOAD_MAX_MB` | largest total size of the three matrices | 4096 |
@@ -115,6 +116,70 @@ At LARGE these programs need 0.11 to 0.22 s on the CPU, about what a GPU start c
 **Compile time**: the search for candidates takes 0.7 ms on SQLite (2.7 MB preprocessed); the text is
 copied to the host for the vectoriser anyway.
 
+## Time-stepped stencils
+
+    for (t = 0; t < steps; t++) {
+        for (i = 1; i < n - 1; i++) for (j = 1; j < m - 1; j++) B[i][j] = 0.2 * (A[i][j] + A[i][j-1] + ...);
+        for (i = 1; i < n - 1; i++) for (j = 1; j < m - 1; j++) A[i][j] = B[i][j];
+    }
+
+`src/gpu_nest_rewrite.hpp`, a pass of its own over the preprocessed text, takes the whole time loop. The
+arrays are copied to the GPU once, all steps run there, and the results come back once: that is what
+makes it pay (docs/llm-gpu-kernels.md: one kernel call per sweep never did). PolyBench LARGE, seconds,
+start-up included, single runs of the CPU columns, three of ours:
+
+| | gcc -O3 | gpucc without | gpucc |
+|---|---:|---:|---|
+| jacobi-2d | 0.855 | 0.731 | 0.105 0.104 0.106 |
+| heat-3d | 1.172 | 0.912 | 0.138 0.145 0.146 |
+| fdtd-2d | 0.680 | 0.590 | 0.121 0.119 0.119 |
+| adi | 7.06 | 7.77 | 1.30 1.30 1.30 |
+| jacobi-1d (0.4 ms) | 0.0004 | 0.0003 | 0.0003 (not worth it) |
+
+Whole processes around the break-even (jacobi-2d n = 500, 650, 800; heat-3d 60, 80; adi 250, 400): no size at
+which the default was slower beyond the noise; heat-3d gains from n = 80 on (0.23 to 0.13 s).
+
+**What is taken.** A `for` that counts up by 1, whose body is one or more loop nests, and optionally, at the
+end, `tmp = a; a = b; b = tmp;` for two pointers. In the nests: `for` loops that count up or down by 1 between
+bounds made of integer scalars; assignments (`=`, `+=`, `-=`, `*=`, `/=`) to array elements; temporaries declared
+there; `+ - * /`, casts, `fabs`. Elements are float, double, or 32- or 64-bit integers; arrays have constant
+dimensions, are pointers to rows, or are flat (`a[(i-1)*n + j]`, `a[z*n*n + y*n + x]`), with subscripts that are
+sums of counters and scalars. `#pragma` lines are skipped, as gpucc ignores them.
+
+**What is not** (the report says which, `-fgpu-offload-report`): conditions, calls, stores to scalars outside the
+nest (sums), subscripts through other arrays, bounds that change with the step or with another counter,
+32-bit unsigned counters or bounds (their arithmetic wraps), conversion to integer, integer division,
+`volatile`, variable-length and typedef'd arrays, a time loop in another function than the nests, `while`
+loops. Also a loop that walks an array afresh at every step (`y[j] += A[t][j] * x[t]`): that is a single pass
+over the data and never pays. A program with only such loops gets neither kernels nor library.
+
+**The proof.** A loop over x may run in parallel when any two accesses to one array, at least one a store, are
+apart whenever x differs: some subscript position holds x + c in both with the same c, or holds constants that
+differ. The pass takes up to three loops from the outside in; what is inside them runs in order within one
+GPU thread, so that recurrences along a row are fine (adi). seidel-2d fails the test, rightly. Checked at run
+time by the generated code: every loop runs at least once, and every subscript stays inside its dimension
+(rows shorter than the stride). By the library: no stored array overlaps another.
+
+**The kernels** contain the statements word for word, one thread per iteration, compiled by the ROCm clang when
+gpucc compiles the file, with contraction off, and stored in the object as a constant (about 10 KB for two
+nests). A file with such a loop takes about 0.1 s longer to compile (0.20 against 0.10 s for jacobi-2d), half of it
+the ROCm compiler; others pay for the search only (0.7 ms on SQLite). gpucc finds that compiler beside the HIP library it runs on, or at
+`GPUCC_OFFLOAD_CLANG`; the architecture is that of the compiling machine's GPU, or `GPUCC_OFFLOAD_ARCH` (a list).
+**Without a ROCm compiler gpucc works as before: the loops stay on the CPU and the report says so.** On a GPU of
+another architecture the program runs its own loops.
+
+**Same results.** The element is computed by the source's own expression; division is correctly rounded on
+this GPU (12,600 pairs of random bit patterns in the tests). The other rules are those above: any stored
+NaN, or an unusual floating-point mode, and the program's own loop does the work. Only the elements the nests store
+are written back; `nest.c` has the others on read-only pages.
+
+What the declarations say is read from the text as a guess, and the generated test makes the compiler verify
+it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
+declaration in scope and refuses.
+
+Tests: `nest.c` (11 loops taken, 18 look-alikes not, all fallbacks) and `fuzz_nest.py`, random time loops of which many are
+not parallel (6 programs in the gate; 80 more, with 630 loops on the GPU, were run by hand). With the dependence test broken on purpose, in two ways, the fuzzer reported 5 of 5 programs.
+
 ## Survey: where else could it pay?
 
 PolyBench LARGE, seconds with gpucc's own code (one run), against at least 0.1 s for a start plus copies.
@@ -124,7 +189,7 @@ whatever the GPU does.
 
 | nests | CPU time | could it pay? |
 |---|---|---|
-| **time-stepped stencils**: jacobi-2d 0.82, heat-3d 1.07, fdtd-2d 0.69, adi 6.7; Rodinia hotspot3D, hotspot, srad | high | **yes, first**: with the data kept on the GPU over the time loop 3 to 9 times faster than the best CPU code (measured in docs/llm-gpu-kernels.md); per sweep never |
+| time-stepped stencils: jacobi-2d 0.82, heat-3d 1.07, fdtd-2d 0.69, adi 6.7 | high | **done**, see above. Still open: Rodinia's hotspot, hotspot3D and srad (conditions, `do` loops, sums) and loops.c, whose time loop is in the caller |
 | seidel-2d 13.2 | highest | yes, but only as wavefronts (diagonals in time and space); results stay exact. Largest single gain, hardest |
 | floyd-warshall 2.7 (integers) | high | **yes**: n sweeps over one array |
 | lu 1.05, ludcmp 1.14, cholesky 0.79, gramschmidt 0.19 | high | yes at these sizes: an outer loop that stays on the GPU, triangular inner loops |
@@ -328,16 +393,6 @@ object" is tested as "of four compiles each way, some object is common to both".
   bounds that depend on outer counters. A text matcher will not scale to that; a small loop-nest
   IR built by the same parser (affine bounds, affine subscripts, a statement list) with patterns
   matched on the IR would.
-- **Stencils and other loops with no library equivalent**: the GPU code has to be generated from
-  the loop body. That needs (1) a dependence test that proves the iterations independent (or
-  finds the usual Jacobi shape: read one array, write another), (2) a generator from the loop body
-  to a GPU kernel, for which the practical route is emitting HIP/OpenCL C text for the body and
-  compiling it at program start or at build time with the ROCm compiler, since gpucc's own back end
-  emits x86 only, (3) the same guard idea (no overlap between written and read arrays, trip count
-  over a threshold, GPU present) and (4) a cost model, because a stencil sweep does far less work
-  per byte copied than a matrix multiply. A time-stepped stencil only pays if the arrays stay on
-  the device across steps, which needs the recogniser to see the time loop and to prove that
-  nothing else reads the arrays in between.
 - **Keeping data on the device** is the general next step for matmul chains too (3mm copies E and F
   back and then up again): a small cache keyed by host address with invalidation is unsafe without
   knowing who writes the host copy, so it needs compiler help (the nests are adjacent in the same

@@ -9,11 +9,11 @@ are second-hand. Card here: RX 7900 XTX (gfx1100), discrete, PCIe, Linux.
 
 1. **Keep data on the device over the outer loop, with explicit copies.** Every source that measured
    copies agrees they decide the outcome, and this card has no page migration to do it for us (below).
-   *Take*: next class, time-stepped stencils.
+   *Taken*: time-stepped stencils.
 2. **Two versions behind a run-time overlap test** when aliasing is unknown. Cheap, proven, already our
-   scheme; extend it from three matrices to the access ranges of any affine nest. *Take.*
+   scheme; extended from three matrices to the access ranges of affine nests. *Taken.*
 3. **A small affine loop-nest representation, dependence test, then parallel loops mapped to a kernel**
-   (the PPCG / MLIR route), restricted to what we can prove, without a polyhedral library. *Take, reduced.*
+   (the PPCG / MLIR route), restricted to what we can prove, without a polyhedral library. *Taken, reduced.*
 4. **Decide per call from sizes, and learn from the process itself.** Fixed size limits are the common
    practice; a start-up charge that is paid off by missed savings is what a one-shot program needs.
    *Taken* (cost model in `runtime/gpucc_offload.c`).
@@ -21,7 +21,7 @@ are second-hand. Card here: RX 7900 XTX (gfx1100), discrete, PCIe, Linux.
    but not equal to a sequential CPU sum. *Taken*: parallel over elements, source order inside each;
    a floating-point sum over a whole array stays on the CPU.
 6. **Compile kernels at build time and embed them.** The kernels of the library take 0.7 s to compile and
-   the program needs no compiler. *Taken* for the library; to be done for generated kernels.
+   the program needs no compiler. *Taken*, for the library and for generated kernels (50 ms a file).
 
 ## Avoiding copies: what this card can do
 
