@@ -4183,6 +4183,34 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     }
     if (sy.any(my_bail != 0u)) return;
 
+    // ---- Order of the stages that lay out the frame (tests/hip/stages.c has all of them in one function) ----
+    // The frame, from rbp downwards: the code generator's locals | expression temporaries (an integer
+    // row, then a floating-point row) | the save area of the callee-saved registers | hoisted values.
+    //   round 0    push / pop pairs (a second time with shifted chunk boundaries), value pass, branch
+    //              threading, if-conversion, value pass.
+    //   round 1    o2_addrslot_stage (it needs the `lea`s the value pass of round 0 made; it only
+    //              deletes stores and turns loads into `lea`s, the frame keeps its shape);
+    //              push / pop pairs again; o2_tmpslot_stage for the temporaries the pair pass left: the
+    //              one stage that moves the save area (it grows the frame between the locals and the
+    //              save area and sets callee_save_base); o2_align_stage (rsp no longer moves between
+    //              the prologue and the calls once the temporaries are off the stack); value pass.
+    //   round 2..  dead code in front of the frame-slot stage, then o2_slot_stage (up to three
+    //              batches): registers for the locals and for the temporaries' slots alike. It may
+    //              claim callee-saved registers; the save area then grows downwards at the bottom of
+    //              the frame, which is where the temporaries stage left it. Value pass after each
+    //              batch, and once more when if-conversion or narrowing changed something later.
+    //   afterwards loop inversion, then o2_loop_stage. It must stay the LAST stage that touches the
+    //              frame layout: its slots lie below the frame size the prologue has at that moment
+    //              (-(size + 8), -(size + 16), ...), that is below the save area wherever the stages
+    //              above put it, and it only grows the size. A stage that computes the save area from
+    //              the prologue size (o2_slot_stage, o2_tmpslot_stage) run after it would put the save
+    //              area over its slots, and one that honours IR_FRAME_KILL would take its slots for
+    //              dead: every marker covers them.
+    //   at the end the jump clean-up (L is scratch from there on: no liveness after it), jump-to-next
+    //              and the callee-saved trim. The trim only clears bits of used_callee_mask: the save
+    //              area keeps its size and its place, the saves that remain move up inside it. A
+    //              callee-saved register the loop stage took for a hoisted value is named by an op and
+    //              stays.
     bool slots_done = (S == nullptr) || (W == nullptr) || !(passes & 4096u);
     bool vals_again = false, vals_rerun = false;
     uint32_t slot_batch = 0u;
@@ -4190,8 +4218,10 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     // Debug aid (GPUCC_OPT2_ROUNDS=N, carried in the top four bits of passes2): stop the driver after
     // N rounds, to look at the code in between. 0 = no limit.
     const int round_lim = (int)(passes2 >> 28);
+    int rounds_used = 0;
     for (int round = 0; round < max_round; round++) {
         if (round_lim && round >= round_lim) break;
+        rounds_used++;
         // 1. liveness: Jacobi over chunks. L only grows, so racy reads of other chunks are safe;
         //    the result is exact once a whole sweep changes nothing.
         if (round > 0) {
@@ -4471,6 +4501,16 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         }
         sy.sync();
     }
+    // Debug aid (-DGPUCC_O2_ROUNDS_DIAG): the number of rounds the driver took for this function is
+    // added to its frame size, shifted left by 20. The code is not meant to run; read the counts off
+    // the `sub $...,%rsp` of each function with objdump.
+#ifdef GPUCC_O2_ROUNDS_DIAG
+    if (lane == 0u) for (uint32_t q_ = 0; q_ < 8u && q_ < c_e; q_++)
+        if (ops[q_].op == IR_PROLOGUE_SUB_RSP) { ops[q_].imm += (uint64_t)rounds_used << 20; break; }
+    sy.sync();
+#else
+    (void)rounds_used;
+#endif
 }
 
 __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,

@@ -15,7 +15,7 @@ suite() { # name, flags..., source
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline fold2 temps narrow addrslot ptrfold sret asmpad mayflags; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && timeout 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | awk '{print $1, $2}')" = "$($W/$t.gpu | awk '{print $1, $2}')" ] && ok "$t" || bad "$t"
@@ -24,6 +24,16 @@ done
 for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0"; do
   rm -f $W/inline.v; env $v timeout 120 $G tests/hip/inline.c -o $W/inline.v >/dev/null 2>&1
   [ -x $W/inline.v ] && [ "$($W/inline.gcc)" = "$($W/inline.v)" ] && ok "inline [$v]" || bad "inline [$v]"
+done
+# The stages that lay out the frame (tests/hip/stages.c: temporaries, address slots, hoisted values), with
+# each of them and then the frame-slot stage switched off, with the second mask cleared and with the
+# driver stopped after two rounds; the flag tests (tests/hip/mayflags.c) with either source of
+# "flags still in place" switched off.
+for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2=0xFDFFFFFF" "stages:GPUCC_OPT2=0xFFEFFFFF" "stages:GPUCC_OPT2=0xFF9FFFFF" \
+         "stages:GPUCC_OPT2=0xFFFFEFFF" "stages:GPUCC_OPT2B=0" "stages:GPUCC_OPT2_ROUNDS=2" \
+         "mayflags:GPUCC_OPT2=0xBFFFFFFF" "mayflags:GPUCC_OPT2=0xFFFDFFFF"; do
+  t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} timeout 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
+  [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
