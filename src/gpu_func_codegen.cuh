@@ -2669,6 +2669,23 @@ struct FuncCompilerT {
         else if (nl >= 11 && dev_streq_cstr(nm, 10, "__builtin_")) tu_diag(*env, TUD_BUILTIN);
     }
 
+    // `__builtin_<name>` where <name> is a C library function that gpucc has no special code for is a
+    // call of that function (gcc does the same when it does not expand the builtin). `nm` is the part
+    // after `__builtin_`. Returns the type of the result (a TID_*), or UINT32_MAX if the name is not one of these.
+    __device__ __noinline__ uint32_t builtin_lib_result(const char* nm, uint32_t nl) const {
+        auto is = [&](const char* s) -> bool { return dev_streq_cstr(nm, nl, s); };
+        if (is("abort") || is("exit") || is("_exit") || is("_Exit") || is("free")) return TID_VOID;
+        if (is("printf") || is("fprintf") || is("sprintf") || is("snprintf") || is("vprintf") || is("vfprintf") ||
+            is("vsprintf") || is("vsnprintf") || is("puts") || is("putchar") || is("fputs") || is("fputc") ||
+            is("memcmp") || is("strcmp") || is("strncmp") || is("abs") || is("scanf") || is("sscanf")) return TID_I32;
+        if (is("memcpy") || is("memmove") || is("memset") || is("memchr") || is("strcpy") || is("strncpy") ||
+            is("strcat") || is("strncat") || is("strchr") || is("strrchr") || is("strstr") || is("stpcpy") ||
+            is("malloc") || is("calloc") || is("realloc")) return TID_VOIDPTR;
+        if (is("strlen") || is("fwrite") || is("strspn") || is("strcspn")) return TID_U64;
+        if (is("labs") || is("llabs")) return TID_I64;
+        return UINT32_MAX;
+    }
+
     __device__ __noinline__ ExprVal gen_call(uint32_t fn_tid, int32_t direct_sym, int depth) {
         // Skip calls to empty `[static inline] void foo(...) {}` (`is_inline_asm == 3`) when args have no side effects!
         // Prevents references to undefined linker symbols like `__retpoline_sites` / `__cfi_sites` passed to disabled stubs!
@@ -2700,6 +2717,20 @@ struct FuncCompilerT {
                     return {TID_VOID, false, 0, 0};
                 }
             }
+        }
+        // alloca() under its plain name (<alloca.h> maps it to the builtin only when __GNUC__ is defined).
+        if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms && cur.kind() == TK_LPAREN &&
+            !env->syms[direct_sym].is_defined && env->syms[direct_sym].name_len == 6u &&
+            env->syms[direct_sym].name_hash == fc_cexpr_hash("alloca")) {
+            cur.pos++;
+            ExprVal szv = gen_assign(depth + 1);
+            cur.match(TK_RPAREN);
+            emit_cast(ty_decay(*env, szv.type_id), TID_U64);
+            a.add_ri64(RAX, 15);
+            a.and_ri64(RAX, -16);
+            a.sub_rr64(RSP, RAX);
+            a.mov_rr64(RAX, RSP);
+            return {TID_VOIDPTR, false, 0, 0};
         }
         // Hosted builds: the library memcpy / memmove / memset with a small constant size become plain moves.
         if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms && !(env->compile_flags & CF_KERNEL_MODEL) &&
@@ -3412,6 +3443,25 @@ struct FuncCompilerT {
 
             // Implicit external function call (C89/legacy compatibility)
             if (cur.kind() == TK_LPAREN) {
+                // `__builtin_abort()` and the like: the library function of that name (hosted or kernel alike).
+                if (nl > 10u && dev_streq_cstr(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], 10, "__builtin_")) {
+                    const char* ln = cur.ts->d_src + cur.ts->d_off[cur.pos - 1] + 10u;
+                    const uint32_t ll = nl - 10u;
+                    const uint32_t rt = builtin_lib_result(ln, ll);
+                    if (rt != UINT32_MAX) {
+                        const uint64_t lh = fnv1a_hash(ln, ll);
+                        int32_t lsid = tu_find_sym(*env, cur.ts->d_src, env->sym_hash, lh, ln, ll);
+                        if (lsid < 0 || env->syms[lsid].kind != SYM_FUNC) {
+                            SymRec lr{};
+                            lr.name_hash = lh; lr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1] + 10u); lr.name_len = ll;
+                            TypeRec lt{}; lt.kind = TY_FUNC; lt.base = rt; lt.is_complete = 1; lt.size = 8; lt.align = 8;
+                            lr.type_id = tu_alloc_type(*env, lt);
+                            lr.kind = SYM_FUNC; lr.linkage = LINK_EXTERN; lr.section = SEC_UNDEF;
+                            lsid = tu_add_sym(*env, env->sym_hash, lr);
+                        }
+                        return gen_call(env->syms[lsid].type_id, lsid, depth + 1);
+                    }
+                }
                 diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;
