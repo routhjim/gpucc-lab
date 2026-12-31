@@ -10100,7 +10100,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
                     uint64_t h = 14695981039346656037ULL;
                     h ^= ch; h *= 1099511628211ULL;
                     uint32_t j = p + 1;
-                    while (j < e_t && is_ident_cont_ch((unsigned char)data[j])) {
+                    while (j < ge && is_ident_cont_ch((unsigned char)data[j])) {
                         h ^= (unsigned char)data[j++]; h *= 1099511628211ULL;
                     }
                     if (my_raw && (pp_is_special_builtin(data + p, j - p) ||
@@ -10112,7 +10112,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
                 }
                 p++; continue;
             }
-            if (ch == '\\' && p + 1 < e_t && data[p + 1] == '\n') my_raw = false;
+            if (ch == '\\' && p + 1 < ge && data[p + 1] == '\n') my_raw = false;
             st = dfa_apply(dfa_char_trans(ch), st);
             p++;
         }
@@ -10525,7 +10525,9 @@ __global__ void k_vfs_giant_tile_scan(
                 uint64_t h = 14695981039346656037ULL;
                 h ^= ch; h *= 1099511628211ULL;
                 uint32_t j = p + 1u;
-                while (j < e_t && is_ident_cont_ch((unsigned char)data[j])) {
+                // up to the end of the gap, not of this thread's slice: a macro name cut in two at the edge would be
+                // looked up as two unknown names, and a gap without other macros copied unexpanded (tests/hip/ppslice.sh)
+                while (j < gm.ge && is_ident_cont_ch((unsigned char)data[j])) {
                     h ^= (unsigned char)data[j++]; h *= 1099511628211ULL;
                 }
                 if (my_raw && (pp_is_special_builtin(data + p, j - p) ||
@@ -10537,7 +10539,7 @@ __global__ void k_vfs_giant_tile_scan(
             }
             p++; continue;
         }
-        if (ch == '\\' && p + 1u < e_t && data[p + 1u] == '\n') my_raw = false;
+        if (ch == '\\' && p + 1u < gm.ge && data[p + 1u] == '\n') my_raw = false;
         st = dfa_apply(dfa_char_trans(ch), st);
         p++;
     }

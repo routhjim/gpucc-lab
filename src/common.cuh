@@ -224,6 +224,9 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 //   bits 19-31 byte offset of that member in the struct
 //   for a call:
 //   bit  4     the callee writes no memory the program can read back (IRF_CALL_NOWRITE)
+//   for a jump (IR_JMP, IR_JCC):
+//   bit  8     part of the dispatch of a `switch` (IRF_SWITCH). The dispatch stands behind the cases, so its jumps
+//              go backward and are no loops
 // ============================================================
 #define IRF_DEPTH_MASK   7u
 #define IRF_COLD         8u
@@ -247,6 +250,7 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 #define IRF_OFF_MAX      0x1FFFu
 #define IRF_ACC_MASK     0xFFFFFFF0u      // everything that describes the access (not the place)
 #define IRF_CALL_NOWRITE (1u << 4)
+#define IRF_SWITCH       (1u << 8)
 #define IRF_PLACE_MASK   (IRF_DEPTH_MASK | IRF_COLD)
 __host__ __device__ __forceinline__ uint32_t irf_cls(uint32_t f) { return (f & IRF_CLS_MASK) >> IRF_CLS_SHIFT; }
 // certainly no volatile access?
@@ -297,12 +301,14 @@ __host__ __device__ __forceinline__ bool irf_may_alias(uint32_t fa, uint32_t fb,
 //                                was: as a variable or function (FXV_VAR), as a member (FXV_MEMBER) or
 //                                as a type name (FXV_TYPE). The kind is mixed into the hash.
 //   word  FXV_COUNT              number of places found
+//   word  FXV_CHANGED            the round added something to the filter
 //   from  FXV_MAPS               one bit per 8 tokens of the wave's token stream, then of the PCH's:
 //                                code compiled from this block may contain a volatile access that no
 //                                name gives away (the keyword in a body or a parameter list, a
 //                                volatile type name used there, __auto_type)
 #define FXV_BLOOM_WORDS 2048u
 #define FXV_COUNT       2048u
+#define FXV_CHANGED     2049u
 #define FXV_MAPS        2050u
 #define FXV_BLK_SHIFT   3u                                    // tokens per map bit: 2^3
 #define FXV_MAP_WORDS(ntok) (((ntok) >> (FXV_BLK_SHIFT + 5u)) + 1u)
@@ -321,6 +327,18 @@ __host__ __device__ __forceinline__ bool fxv_has(const uint32_t* b, uint64_t h, 
 // (gpucc_fx_strict(false)) and, in the back end, for -mcmodel=kernel.
 inline __host__ bool& gpucc_fx_strict_ref() { static bool s = true; return s; }
 inline __host__ void gpucc_fx_strict(bool on) { gpucc_fx_strict_ref() = on; }
+// 32-bit pointers, `T * __attribute__((gpucc_ptr32))` (docs/ptr32.md): the forms of the stored value v.
+//   4G        the address
+//   34G, 10G  below 2^31 the address; from there on the address is v << 4 (34G) or v << 2 (10G), which makes an
+//             overflow window [2^35, 2^36) or [2^33, 2^34) in units of 16 or 4 bytes. The codes from GPUCC_P32_TAB
+//             on are no window: they number the pointers that fit neither form, and the pointer stands in a
+//             table at address v * 8 (just below the 34G window).
+// runtime/gpucc_ptr32.c has the same numbers.
+#define GPUCC_P32_TAB 0xFC000000u
+#define GPUCC_P32_ENC 0x1FFF0000u   // here lies the address of the function that stubs of IR_P32_ENC call
+enum GpuccP32Form : uint8_t { P32_OFF, P32_4G, P32_34G, P32_10G };
+inline __host__ GpuccP32Form& gpucc_p32_form_ref() { static GpuccP32Form f = P32_34G; return f; }
+inline __host__ bool& gpucc_p32_nocheck_ref() { static bool off = false; return off; }   // -fno-ptr32-check (docs/ptr32.md)
 inline __host__ uint32_t gpucc_fx_knobs() {
     static const bool rec = []() { const char* e = getenv("GPUCC_FACTS"); return !(e && e[0] == '0'); }();
     return rec ? (1u | (gpucc_fx_strict_ref() ? 2u : 0u)) : 0u;

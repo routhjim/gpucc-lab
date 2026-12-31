@@ -4,10 +4,20 @@
 #include "gpu_lexer.cuh"
 #include "gpu_struct_index.cuh"
 #include "gpu_offload_rewrite.hpp"
+#include "gpu_nest_rewrite.hpp"
 #include "gpu_vec_rewrite.hpp"
 #include "idle_rewrite.hpp"
+#include "ptr32_select.hpp"
 #include "gpu_kernel_rewrite.hpp"
 #include <algorithm>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <fstream>
+#include <iterator>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int g_offload_mode = 0;   // 1: rewrite, 2: also report, 4: sums may be reordered (-ffast-math)
 void gpu_frontend_set_offload(int mode) { g_offload_mode = mode; }
@@ -19,6 +29,60 @@ void gpu_frontend_set_offload(int mode) { g_offload_mode = mode; }
 static std::vector<char> g_pp_host;
 static std::vector<TuDesc> g_pp_tus;
 static bool g_pp_host_valid = false;
+
+// The kernels of a file's time loops (gpu_nest_rewrite.hpp), compiled by the ROCm compiler that belongs to
+// the HIP library this process runs on, or by GPUCC_OFFLOAD_CLANG. For the architectures in
+// GPUCC_OFFLOAD_ARCH, by default that of the GPU gpucc is using. No compiler, or an error: "" and the
+// reason, and the loops stay as they are.
+static std::string compile_nest_kernels(const std::string& text, std::string& why) {
+    std::string cxx;
+    if (const char* e = getenv("GPUCC_OFFLOAD_CLANG")) cxx = e;
+    else {
+        Dl_info di;
+        if (dladdr((void*)&hipInit, &di) && di.dli_fname) { cxx = di.dli_fname; cxx = cxx.substr(0, cxx.rfind('/') + 1) + "llvm/bin/clang++"; }
+    }
+    if (cxx.empty() || access(cxx.c_str(), X_OK) != 0) { why = "no ROCm compiler found to build their kernels"; return ""; }
+    static const std::string arch = [] {
+        if (const char* e = getenv("GPUCC_OFFLOAD_ARCH")) return std::string(e);
+        hipDeviceProp_t dp; std::string a;
+        if (hipGetDeviceProperties(&dp, 0) == hipSuccess) a = dp.gcnArchName;
+        return a.substr(0, a.find(':'));
+    }();
+    if (arch.empty()) { why = "the GPU architecture is not known"; return ""; }
+    const char* td = getenv("TMPDIR");
+    std::string dir = std::string(td && *td ? td : "/tmp") + "/gpucc_nest_XXXXXX";
+    if (!mkdtemp(&dir[0])) { why = "no temporary directory"; return ""; }
+    const std::string in = dir + "/k.cpp", obj = dir + "/k.co", err = dir + "/err";
+    std::string code;
+    { std::ofstream f(in, std::ios::binary); f << text; }
+    // no contraction and no other licence with floating point; the register allocator as in build-hip.sh
+    std::vector<std::string> a = {cxx, "-x", "hip", "--cuda-device-only", "--gpu-bundle-output", "-nogpuinc", "-nogpulib", "-fuse-cuid=none", "-std=c++17", "-O3", "-w", "-ffp-contract=off",
+                                  "-fno-fast-math", "-fwrapv", "-fno-strict-aliasing", "-mllvm", "-sgpr-regalloc=basic"};
+    for (size_t i = 0; i < arch.size();) { size_t e = arch.find_first_of(" ,", i); if (e == std::string::npos) e = arch.size(); if (e > i) a.push_back("--offload-arch=" + arch.substr(i, e - i)); i = e + 1; }
+    a.insert(a.end(), {"-c", in, "-o", obj});
+    std::vector<char*> av; for (auto& x : a) av.push_back(&x[0]);
+    av.push_back(nullptr);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, err.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_adddup2(&fa, 1, 2);
+    pid_t pid = 0; int st = -1;
+    if (posix_spawn(&pid, cxx.c_str(), &fa, nullptr, av.data(), environ) == 0) {
+        int waited = 0;                                       // at most 30 s
+        while (waitpid(pid, &st, WNOHANG) == 0) { if (++waited > 15000) { kill(pid, SIGKILL); waitpid(pid, &st, 0); st = -1; break; } usleep(2000); }
+    }
+    posix_spawn_file_actions_destroy(&fa);
+    if (st == 0) { std::ifstream f(obj, std::ios::binary); code.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
+    if (code.empty()) {
+        std::ifstream f(err); std::string l; std::getline(f, l);
+        why = "the ROCm compiler refused their kernels" + (l.empty() ? "" : " (" + l + ")");
+    }
+    if (getenv("GPUCC_OFFLOAD_KEEP")) fprintf(stderr, "gpucc: gpu-offload: kernels kept in %s\n", dir.c_str());
+    else { unlink(in.c_str()); unlink(obj.c_str()); unlink(err.c_str()); rmdir(dir.c_str()); }
+    return code;
+}
+
 static void offload_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
     if (ts.src_size == 0 || num_tus == 0) return;
     std::vector<char>& h = g_pp_host;
@@ -40,7 +104,15 @@ static void offload_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_t
         out.append(h.data() + at, t.pp_off - at);
         std::string_view src(h.data() + t.pp_off, t.pp_len);
         std::vector<std::string> rep;
-        int n = (t.error_code == 0 && t.pp_len > 0) ? gpucc_offload::rewrite(src, piece, (g_offload_mode & 2) ? &rep : nullptr, oo) : 0;
+        int n = 0;
+        if (t.error_code == 0 && t.pp_len > 0) {
+            // time loops first: a multiply inside one that is taken stays in the program's own loop
+            std::string nest;
+            const int k = gpucc_nest::rewrite(src, nest, compile_nest_kernels, (g_offload_mode & 2) ? &rep : nullptr, oo);
+            n = gpucc_offload::rewrite(k ? std::string_view(nest) : src, piece, (g_offload_mode & 2) ? &rep : nullptr, oo);
+            if (k && !n) piece.swap(nest);
+            n += k;
+        }
         for (auto& r : rep) fprintf(stderr, "gpucc: gpu-offload: input %u: %s\n", t.tu_id, r.c_str());
         at = t.pp_off + t.pp_len;
         t.pp_off = (uint32_t)out.size();
@@ -109,6 +181,7 @@ static void kernel_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tu
 // ---- loop vectoriser ----
 static int g_vectorize_mode = 0;
 void gpu_frontend_set_vectorize(int mode) { g_vectorize_mode = mode; }
+void gpu_frontend_set_unsigned_char(bool on) { g_lex_unsigned_char = on; }
 
 // Same scheme as offload_rewrite_pp: the preprocessed text comes to the host, every translation unit
 // goes through the loop rewriter (gpu_vec_rewrite.hpp), and the text goes back for the lexer.
@@ -208,6 +281,56 @@ static void idle_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus)
     CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
 }
 
+// ---- small pointers ----
+Ptr32Request& gpu_frontend_ptr32() { static Ptr32Request r; return r; }
+
+// All files of the program at once: gpucc_p32::select() decides, its edits go into the text for the lexer.
+static void ptr32_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
+    Ptr32Request& rq = gpu_frontend_ptr32();
+    if (ts.src_size == 0 || num_tus == 0) return;
+    std::vector<char> h(ts.src_size);
+    std::vector<TuDesc> tus(num_tus);
+    CUDA_CHECK(cudaMemcpy(h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    std::vector<uint32_t> order(num_tus);
+    for (uint32_t i = 0; i < num_tus; i++) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return tus[a].pp_off < tus[b].pp_off; });
+    std::vector<std::string_view> text(num_tus);
+    std::vector<std::string> names(num_tus);
+    uint64_t end = 0;
+    for (uint32_t oi = 0; oi < num_tus; oi++) {
+        const TuDesc& t = tus[order[oi]];
+        if (t.error_code != 0 || t.pp_off < end || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return;
+        end = (uint64_t)t.pp_off + t.pp_len;
+        text[oi] = std::string_view(h.data() + t.pp_off, t.pp_len);
+        names[oi] = t.tu_id < rq.names.size() ? rq.names[t.tu_id] : "input " + std::to_string(t.tu_id);
+    }
+    const gpucc_p32::Result R = gpucc_p32::select(text, names);
+    if (rq.report) for (const auto& l : R.report) fprintf(stderr, "gpucc: ptr32: %s\n", l.c_str());
+    if (!R.taken) return;
+    rq.taken = true; rq.unit4 = R.unit4;
+    std::string out;
+    uint32_t at = 0;
+    for (uint32_t oi = 0; oi < num_tus; oi++) {
+        TuDesc& t = tus[order[oi]];
+        out.append(h.data() + at, t.pp_off - at);
+        const uint32_t b = t.pp_off, off = (uint32_t)out.size();
+        at = b;
+        for (const auto& e : R.edits[oi]) { out.append(h.data() + at, b + e.at - at); out += e.ins; at = b + e.at + e.del; }
+        out.append(h.data() + at, b + t.pp_len - at); at = b + t.pp_len;
+        t.pp_off = off; t.pp_len = (uint32_t)out.size() - off;
+    }
+    out.append(h.data() + at, ts.src_size - at);
+    if (out.size() + 64u > ts.src_cap) {
+        if (ts.d_src) cudaFree(ts.d_src);
+        ts.src_cap = (uint32_t)out.size() + (uint32_t)(out.size() >> 3) + 65536u;
+        CUDA_CHECK(cudaMalloc(&ts.d_src, ts.src_cap));
+    }
+    ts.src_size = (uint32_t)out.size();
+    CUDA_CHECK(cudaMemcpy(ts.d_src, out.data(), out.size(), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
+}
+
 void gpu_run_frontend(
     const GpuVfs& vfs,
     TuDesc* d_tus, uint32_t num_tus,
@@ -218,6 +341,7 @@ void gpu_run_frontend(
     bool tr = (getenv("GPUCC_TRACE") != nullptr);
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
+    if (gpu_frontend_ptr32().on) ptr32_rewrite_pp(ts, d_tus, num_tus);
     if (g_gk_mode) kernel_rewrite_pp(ts, d_tus, num_tus);
     g_pp_host_valid = false;
     if (g_offload_mode) offload_rewrite_pp(ts, d_tus, num_tus);

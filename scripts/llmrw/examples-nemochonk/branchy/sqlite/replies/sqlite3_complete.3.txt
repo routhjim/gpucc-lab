@@ -1,0 +1,227 @@
+function: sqlite3_complete
+verdict: rewrite
+kinds: shorten-chain, idiom
+note: The marked identifier scan and the comment/quote scans use bounded 8-byte loads and ctz instead of dependent byte-at-a-time loops.
+patch:
+<<<<
+====
+static int sqlite3CompleteIdLen(const char *z, const char *end){
+  const char *p = z + 1;
+  int n = 1;
+  while( p<end ){
+    if( (size_t)(end-p)>=8 ){
+      u64 w;
+      unsigned ok = 0;
+      __builtin_memcpy(&w, p, 8);
+#define SQLITE_COMPLETE_IDBIT(N) \
+        ok |= (unsigned)(IdChar((u8)((w>>(8*(N)))&0xff)))<<(N)
+      SQLITE_COMPLETE_IDBIT(0);
+      SQLITE_COMPLETE_IDBIT(1);
+      SQLITE_COMPLETE_IDBIT(2);
+      SQLITE_COMPLETE_IDBIT(3);
+      SQLITE_COMPLETE_IDBIT(4);
+      SQLITE_COMPLETE_IDBIT(5);
+      SQLITE_COMPLETE_IDBIT(6);
+      SQLITE_COMPLETE_IDBIT(7);
+#undef SQLITE_COMPLETE_IDBIT
+      if( ok==0xff ){ p += 8; n += 8; continue; }
+      return n + __builtin_ctz((~ok)&0xff);
+    }
+    if( !IdChar((u8)*p) ) break;
+    p++;
+    n++;
+  }
+  return n;
+}
+
+static const char *sqlite3CompleteFindByte(
+  const char *p, const char *end, int c
+){
+  const unsigned char uc = (unsigned char)c;
+  while( p<end ){
+    if( (size_t)(end-p)>=8 ){
+      u64 w, x, m;
+      __builtin_memcpy(&w, p, 8);
+      x = w ^ ((u64)uc * 0x0101010101010101ULL);
+      m = (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL;
+      while( m ){
+        unsigned idx = __builtin_ctzll(m) >> 3;
+        if( (unsigned)((w>>(8*idx))&0xff)==uc ) return p+idx;
+        m &= ~(1ULL << (8*idx+7));
+      }
+      p += 8;
+    }else{
+      if( (unsigned char)*p==uc ) return p;
+      p++;
+    }
+  }
+  return 0;
+}
+
+static const char *sqlite3CompleteFindCommentEnd(
+  const char *p, const char *end
+){
+  while( p<end ){
+    if( (size_t)(end-p)>=8 ){
+      u64 w, x, m;
+      __builtin_memcpy(&w, p, 8);
+      x = w ^ ((u64)'*' * 0x0101010101010101ULL);
+      m = (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL;
+      while( m ){
+        unsigned idx = __builtin_ctzll(m) >> 3;
+        if( (unsigned)((w>>(8*idx))&0xff)=='*' ){
+          unsigned char next = idx==7 ? (unsigned char)p[8]
+                             : (unsigned char)((w>>(8*(idx+1)))&0xff);
+          if( next=='/' ) return p+idx;
+        }
+        m &= ~(1ULL << (8*idx+7));
+      }
+      p += 8;
+    }else{
+      if( (unsigned char)*p=='*' && (unsigned char)p[1]=='/' ) return p;
+      p++;
+    }
+  }
+  return 0;
+}
+>>>>
+@@ sqlite3_complete
+<<<<
+  u8 token;       /* Value of the next token */
+====
+  u8 token;       /* Value of the next token */
+  const char *zEnd = 0;
+>>>> 
+<<<<
+  while( *zSql ){
+    switch( *zSql ){
+====
+  while( *zSql ){
+    if( zEnd==0 ) zEnd = zSql + __builtin_strlen(zSql);
+    switch( *zSql ){
+>>>> 
+<<<<
+      case '/': {   /* C-style comments */
+        if( zSql[1]!='*' ){
+          token = tkOTHER;
+          break;
+        }
+        zSql += 2;
+        while( zSql[0] && (zSql[0]!='*' || zSql[1]!='/') ){ zSql++; }
+        if( zSql[0]==0 ) return 0;
+        zSql++;
+        token = tkWS;
+        break;
+      }
+====
+      case '/': {   /* C-style comments */
+        if( zSql[1]!='*' ){
+          token = tkOTHER;
+          break;
+        }
+        zSql += 2;
+        zSql = sqlite3CompleteFindCommentEnd(zSql, zEnd);
+        if( zSql==0 ) return 0;
+        zSql++;
+        token = tkWS;
+        break;
+      }
+>>>> 
+<<<<
+      case '-': {   /* SQL-style comments from "--" to end of line */
+        if( zSql[1]!='-' ){
+          token = tkOTHER;
+          break;
+        }
+        while( *zSql && *zSql!='\n' ){ zSql++; }
+        if( *zSql==0 ) return state==1;
+        token = tkWS;
+        break;
+      }
+====
+      case '-': {   /* SQL-style comments from "--" to end of line */
+        if( zSql[1]!='-' ){
+          token = tkOTHER;
+          break;
+        }
+        zSql = sqlite3CompleteFindByte(zSql, zEnd, '\n');
+        if( zSql==0 ) return state==1;
+        token = tkWS;
+        break;
+      }
+>>>> 
+<<<<
+      case '[': {   /* Microsoft-style identifiers in [...] */
+        zSql++;
+        while( *zSql && *zSql!=']' ){ zSql++; }
+        if( *zSql==0 ) return 0;
+        token = tkOTHER;
+        break;
+      }
+====
+      case '[': {   /* Microsoft-style identifiers in [...] */
+        zSql++;
+        zSql = sqlite3CompleteFindByte(zSql, zEnd, ']');
+        if( zSql==0 ) return 0;
+        token = tkOTHER;
+        break;
+      }
+>>>> 
+<<<<
+      case '`':     /* Grave-accent quoted symbols used by MySQL */
+      case '"':     /* single- and double-quoted strings */
+      case '\'': {
+        int c = *zSql;
+        zSql++;
+        while( *zSql && *zSql!=c ){ zSql++; }
+        if( *zSql==0 ) return 0;
+        token = tkOTHER;
+        break;
+      }
+====
+      case '`':     /* Grave-accent quoted symbols used by MySQL */
+      case '"':     /* single- and double-quoted strings */
+      case '\'': {
+        int c = *zSql;
+        zSql++;
+        zSql = sqlite3CompleteFindByte(zSql, zEnd, c);
+        if( zSql==0 ) return 0;
+        token = tkOTHER;
+        break;
+      }
+>>>> 
+<<<<
+          for(nId=1; IdChar(zSql[nId]); nId++){}
+====
+          nId = sqlite3CompleteIdLen(zSql, zEnd);
+>>>> 
+<<<<
+              if( nId==6 && sqlite3StrNICmp(zSql, "create", 6)==0 ){
+====
+              if( nId==6 && (zEnd=0, sqlite3StrNICmp(zSql, "create", 6))==0 ){
+>>>> 
+<<<<
+              if( nId==7 && sqlite3StrNICmp(zSql, "trigger", 7)==0 ){
+====
+              if( nId==7 && (zEnd=0, sqlite3StrNICmp(zSql, "trigger", 7))==0 ){
+>>>> 
+<<<<
+              }else if( nId==4 && sqlite3StrNICmp(zSql, "temp", 4)==0 ){
+====
+              }else if( nId==4 && (zEnd=0, sqlite3StrNICmp(zSql, "temp", 4))==0 ){
+>>>> 
+<<<<
+              }else if( nId==9 && sqlite3StrNICmp(zSql, "temporary", 9)==0 ){
+====
+              }else if( nId==9 && (zEnd=0, sqlite3StrNICmp(zSql, "temporary", 9))==0 ){
+>>>> 
+<<<<
+              if( nId==3 && sqlite3StrNICmp(zSql, "end", 3)==0 ){
+====
+              if( nId==3 && (zEnd=0, sqlite3StrNICmp(zSql, "end", 3))==0 ){
+>>>> 
+<<<<
+              if( nId==7 && sqlite3StrNICmp(zSql, "explain", 7)==0 ){
+====
+              if( nId==7 && (zEnd=0, sqlite3StrNICmp(zSql, "explain", 7))==0 ){
+>>>>

@@ -1,0 +1,28 @@
+function: lzma_mf_bt4_find
+verdict: rewrite
+kinds: shorten-chain, hoist
+note: The cur_match hash load no longer waits for the independent mask load or the delta2/delta3 load chain.
+patch:
+@@ lzma_mf_bt4_find
+<<<<
+	hash_4_calc();
+====
+	const uint32_t hash_mask = mf->hash_mask;
+	const uint32_t hash_table_3 = hash_table[cur[3]];
+	const uint32_t temp = hash_table[cur[0]] ^ cur[1];
+	const uint32_t hash_2_value = temp & HASH_2_MASK;
+	const uint32_t temp2 = temp ^ ((uint32_t)(cur[2]) << 8);
+	const uint32_t hash_3_value = temp2 & HASH_3_MASK;
+	const uint32_t hash_value = (temp2 ^ (hash_table_3 << 5)) & hash_mask;
+>>>>>
+<<<<
+	uint32_t delta2 = pos - mf->hash[hash_2_value];
+	const uint32_t delta3
+			= pos - mf->hash[FIX_3_HASH_SIZE + hash_3_value];
+	const uint32_t cur_match = mf->hash[FIX_4_HASH_SIZE + hash_value];
+====
+	const uint32_t cur_match = mf->hash[FIX_4_HASH_SIZE + hash_value];
+	uint32_t delta2 = pos - mf->hash[hash_2_value];
+	const uint32_t delta3
+			= pos - mf->hash[FIX_3_HASH_SIZE + hash_3_value];
+>>>>>

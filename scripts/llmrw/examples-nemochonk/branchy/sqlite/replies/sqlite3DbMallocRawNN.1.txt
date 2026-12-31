@@ -1,0 +1,3 @@
+function: sqlite3DbMallocRawNN
+verdict: none
+note: The lookaside pops wait on the pBuf->pNext load and dependent db-field store, while the fallback waits on allocator/OOM calls; wrong guesses total only 0.01M, and even eliminating all 39M cycles here cannot meet the required 74M-cycle saving.

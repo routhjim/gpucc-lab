@@ -1,0 +1,2 @@
+rejected by check: parse
+patch for `sqlite3Parser`: the old text of a hunk occurs 0 times in the function (must be exactly once): Parse *pParse=yypParser->pParse;

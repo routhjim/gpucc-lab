@@ -21,6 +21,12 @@ inline size_t gpucc_hip_live_bytes = 0;      // device bytes handed out by this 
 // memory with it).
 inline long gpucc_hip_alloc_seq = 0;
 inline long gpucc_hip_fail_at = -1;          // -1: environment not read yet
+// Test switch: GPUCC_TEST_FILL=<byte> fills every allocation, device and pinned host, with that byte: the code
+// gpucc writes must not depend on it (tests/hip/batch/run.sh).
+static inline int gpucc_hip_fill() {
+    static const int v = []() { const char* f = getenv("GPUCC_TEST_FILL"); return f && *f ? (int)(strtoul(f, nullptr, 0) & 255u) : -1; }();
+    return v;
+}
 static inline hipError_t gpucc_hip_malloc(void** p, size_t n) {
     gpucc_hip_last_req = n;
     if (gpucc_hip_fail_at < 0) { const char* f = getenv("GPUCC_TEST_FAIL_ALLOC"); gpucc_hip_fail_at = f ? atol(f) : 0; if (gpucc_hip_fail_at < 0) gpucc_hip_fail_at = 0; }
@@ -30,6 +36,7 @@ static inline hipError_t gpucc_hip_malloc(void** p, size_t n) {
 #ifdef GPUCC_ZERO_MALLOC
     if (e == hipSuccess && n) e = hipMemset(*p, 0, n);
 #endif
+    if (e == hipSuccess && n && gpucc_hip_fill() >= 0) e = hipMemset(*p, gpucc_hip_fill(), n);
     return e;
 }
 static inline hipError_t gpucc_hip_host_malloc(void** p, size_t n) {
@@ -38,6 +45,7 @@ static inline hipError_t gpucc_hip_host_malloc(void** p, size_t n) {
 #ifdef GPUCC_ZERO_MALLOC
     if (e == hipSuccess && n) memset(*p, 0, n);
 #endif
+    if (e == hipSuccess && n && gpucc_hip_fill() >= 0) memset(*p, gpucc_hip_fill(), n);
     return e;
 }
 #define cudaMalloc(p, n) gpucc_hip_malloc((void**)(p), (n))

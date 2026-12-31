@@ -1,0 +1,8 @@
+accepted
+functions: ['deflate_slow']
+lines: [121, 125]
+inputs: ['bench: identical (gcc -O1, gpucc)', 'mixed: identical (gcc -O1, gpucc, sanitizers clean)', 'adversarial: identical (gcc -O1, gpucc, sanitizers clean)']
+fuzz: not run (no fuzz line: the function cannot be called alone)
+measured: the program takes -7.3% cycles (1902 -> 1763 million), -2.7% instructions, wrong branch guesses 0.59 -> 0.59 million; gcc -O3 on the same rewrite: -1.0% cycles, -4.9% instructions, wrong guesses 0.41 -> 0.42 million
+gain: 0.07317539153404207
+gain3: 0.010284659959036269

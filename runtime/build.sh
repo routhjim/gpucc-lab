@@ -3,6 +3,7 @@
 # have a candidate loop nest) and libgpucc_offload.so (the same for other link lines). No archive: the
 # programs' weak definitions would keep the linker from taking anything out of it.
 # -fidle-cores: libgpucc_idle.a.
+# Small pointers: libgpucc_ptr32_{34g,10g,4g}.a (docs/ptr32.md). build-hip.sh runs this script after linking gpucc.
 #   runtime/build.sh [output directory]     (default: build-hip, next to the gpucc binary)
 # ROCM (optional): root of a ROCm SDK. Its compiler builds the library's kernels for the
 # architectures in GPU_ARCH (default gfx1100; without ROCM the library has no kernels and exact
@@ -38,4 +39,9 @@ $CC -shared "$B/libgpucc_offload.o" -o "$B/libgpucc_offload.so" -ldl -lpthread
 rm -f "$B/libgpucc_offload.a"
 $CC -O2 -Wall -fPIC -c runtime/gpucc_idle.c -o "$B/gpucc_idle.o"
 rm -f "$B/libgpucc_idle.a"; ar rcs "$B/libgpucc_idle.a" "$B/gpucc_idle.o"
-echo "built $B/libgpucc_idle.a $B/libgpucc_offload.o .so ($([ -s "$CO" ] && echo "kernels: ${GPU_ARCH:-gfx1100}" || echo "no kernels: ROCM not set"))"
+# The allocator and message library for 32-bit pointers (docs/ptr32.md), one per form.
+for f in 34 10 4; do
+  $CC -O2 -Wall -fPIC -fno-builtin -mgeneral-regs-only -ftls-model=initial-exec -DP32_FORM=$f -c runtime/gpucc_ptr32.c -o "$B/gpucc_ptr32_${f}g.o"
+  rm -f "$B/libgpucc_ptr32_${f}g.a"; ar rcs "$B/libgpucc_ptr32_${f}g.a" "$B/gpucc_ptr32_${f}g.o"
+done
+echo "built $B/libgpucc_ptr32_{34g,10g,4g}.a $B/libgpucc_idle.a $B/libgpucc_offload.o .so ($([ -s "$CO" ] && echo "kernels: ${GPU_ARCH:-gfx1100}" || echo "no kernels: ROCM not set"))"

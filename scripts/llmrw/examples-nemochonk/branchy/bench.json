@@ -1,0 +1,74 @@
+{
+ "zlib": {
+  "applied": [
+   "deflate_slow",
+   "longest_match",
+   "slide_hash"
+  ],
+  "m": {
+   "old": {
+    "cycles": 1898487072,
+    "instr": 6182092545,
+    "misses": 616530
+   },
+   "new": {
+    "cycles": 1549293140,
+    "instr": 6142884850,
+    "misses": 435716,
+    "ratios": [
+     0.8102,
+     0.827
+    ]
+   },
+   "old3": {
+    "cycles": 1323797077,
+    "instr": 5065797466,
+    "misses": 424717
+   },
+   "new3": {
+    "cycles": 1195029358,
+    "instr": 4397499727,
+    "misses": 434994,
+    "ratios": [
+     0.8852,
+     0.9404
+    ]
+   }
+  }
+ },
+ "zstd": {
+  "applied": [
+   "ZSTD_encodeSequences_body"
+  ],
+  "m": {
+   "old": {
+    "cycles": 804531016,
+    "instr": 3058078505,
+    "misses": 31633
+   },
+   "new": {
+    "cycles": 751015071,
+    "instr": 2900833838,
+    "misses": 32149,
+    "ratios": [
+     0.9212,
+     0.9369
+    ]
+   },
+   "old3": {
+    "cycles": 373296652,
+    "instr": 1700112385,
+    "misses": 26759
+   },
+   "new3": {
+    "cycles": 380249494,
+    "instr": 1704042679,
+    "misses": 26270,
+    "ratios": [
+     0.9551,
+     1.0261
+    ]
+   }
+  }
+ }
+}

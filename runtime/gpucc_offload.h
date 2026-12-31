@@ -53,6 +53,14 @@ int gpucc_rt_mm(int tc, int ta, int tb, int mode, long n, long m, long k, double
                 const void* B, long ldb, double fb, long ib, void* C, long ldc);
 extern int (*gpucc_rt_mm_p)(int, int, int, int, long, long, long, double, long, const void*, long, const void*, long,
                             double, long, void*, long);
+/* A time loop over nests for which gpucc generated kernels (src/gpu_nest_rewrite.hpp): code is the code
+ * object stored in the program, the rest is described at region_impl in gpucc_offload.c. 0 = the arrays
+ * hold what the loop would have left in them; anything else = nothing was written. Reached like
+ * gpucc_rt_mm, through weakly defined variables. */
+int gpucc_rt_region(const void* code, long len, void* const* P, const long* D, const double* F);
+extern int (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*);
+extern double gpucc_rt_region_min;
+
 /* The same with the freedom of GPUCC_MM_RELAXED (a GPU BLAS, results equal to rounding). */
 int gpucc_rt_gemm(int tc, int ta, int tb, long n, long m, long k, double alpha, const void* A, long lda,
                   const void* B, long ldb, double beta, void* C, long ldc);

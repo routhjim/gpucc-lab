@@ -1,0 +1,4 @@
+rejected by check: parse
+patch for `ZSTD_execSequence`: the old text of a hunk occurs 0 times in the function (must be exactly once): static inline
+__attribute__((no_sanitize("signed-integer-overflow")))
+size_t ZSTD_execSequence(BYTE* op,

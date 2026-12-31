@@ -1,0 +1,2 @@
+rejected by check: unguarded-fact
+fact needed for correctness is not covered by a guard or by a check in the code: The shell runs in the initial C locale, so isspace is exactly space, tab, newline, vertical tab, form feed, and carriage return.

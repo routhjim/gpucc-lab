@@ -97,6 +97,9 @@ produced a result, unless `--allow-retry` is given; otherwise the script's own v
   between runs.
 - Run the gate repeatedly with a log directory per run:
   `GPUCC_RUN_LOG=<dir>/run$i tests/hip/regress.sh > <dir>/gate$i.log`.
+- `GPUCC_TEST_FILL=<byte>` fills every GPU and pinned host allocation with that byte, which turns a read of memory
+  that nothing wrote from chance into certainty. `tests/hip/batch/run.sh` (in the gate) compiles one batch with 0xFF, with 0xA5
+  and without; the functions must be the same.
 - `GPUCC_TEST_RT_CRASH=<ms>`, `GPUCC_TEST_RT_HANG=1` and `GPUCC_TEST_FAIL_ALLOC=<k>` provoke the
   failures that cannot be had on demand otherwise (run-time start-up crash and hang, device
   allocation failure).

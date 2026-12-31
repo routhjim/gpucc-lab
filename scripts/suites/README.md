@@ -9,6 +9,7 @@ All paths are relative to the repository; `benchmarks/` is the data root.
 | `polybench.py` | PolyBench/C 4.2.1, 30 kernels | `benchmarks/PolyBenchC-4.2.1` |
 | `rodinia.py` | Rodinia 3.1, the C programs under `openmp/` | `benchmarks/gpu-rodinia` and the data set (below) |
 | `llvm_ts.py` | llvm-test-suite, single-file C programs | `benchmarks/llvm-test-suite` |
+| `multisource.py` | llvm-test-suite, the C programs of MultiSource, built and run once against gcc (no cmake needed) | same |
 | `nondet_scan.py` | same files as `llvm_ts.py`, each compiled N times | same |
 | `speclike.py` | xz, x264, the ten Olden programs, our own lattice-Boltzmann kernel | downloads xz and x264 into `benchmarks/speclike/`; Olden comes with `benchmarks/llvm-test-suite` |
 

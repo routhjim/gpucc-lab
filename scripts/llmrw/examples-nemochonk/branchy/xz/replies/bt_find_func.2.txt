@@ -1,0 +1,11 @@
+function: bt_find_func
+verdict: rewrite
+kinds: branch-free
+note: The `delta > cyclic_pos` select is guessed wrong 30% of the time; an arithmetic mask removes that branch without adding pointer selects.
+patch:
+@@ bt_find_func
+<<<<
+				+ (delta > cyclic_pos ? cyclic_size : 0)
+====
+				+ (cyclic_size & (0u - (uint32_t)(delta > cyclic_pos)))
+>>>>
