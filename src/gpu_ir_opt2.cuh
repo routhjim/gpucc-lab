@@ -5426,11 +5426,9 @@ __host__ __device__ __forceinline__ uint8_t o2m_regno(uint32_t bit) { return (ui
 // Finds a dead slot behind the first access of an entry and a register that is free from there to op i,
 // and parks the (general register) value there. `lo` < slot < `hi` (indices), `src_bit` holds the value in that range.
 // `want` (a register bit, or 0): the register the load at i writes, the best home if it is free.
-// `pat`: the liveness array knows the holders of the value as live up to here. That can be long before `lo`, the
-// last time a register joined them: src_bit has held the value since some op behind pat, and is read at the slot now.
 // Returns the register bit number, or 0xFF.
 __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict__ L, const uint32_t* __restrict__ S,
-                                    uint32_t* __restrict__ F, uint32_t n, uint32_t pat, uint32_t lo, uint32_t hi, uint32_t i,
+                                    uint32_t* __restrict__ F, uint32_t n, uint32_t lo, uint32_t hi, uint32_t i,
                                     uint32_t src_bit, uint32_t allowed, uint32_t want) {
     if (hi > i) hi = i;
     if (i - lo > 96u || hi <= lo + 1u) return 0xFFu;
@@ -5462,7 +5460,7 @@ __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict
         ops[h] = IrOp{IR_MOV_RR64, (uint8_t)r, (uint8_t)src_bit, 0, 0u, 0ull};
         if (F != nullptr) F[h] &= IRF_PLACE_MASK;
         // the liveness array learns the two ranges this lengthens: the source up to the slot, the register from there to op i
-        for (uint32_t k = pat + 1u; k <= h; k++) L[k] |= 1u << src_bit;
+        for (uint32_t k = lo + 1u; k <= h; k++) L[k] |= 1u << src_bit;
         for (uint32_t k = h + 1u; k <= i; k++) L[k] |= 1u << r;
         return r;
     }
@@ -5598,7 +5596,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                         // place, so every further use needs a copy of its own, and the load would have
                         // become the operand of its one reader.
                         const uint32_t r = xmm ? 0xFFu
-                                               : o2m_park(ops, L, S, F, n, c_s + O2M_TB(hit, O2M_PAT), (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, park_g, 1u << dbit);
+                                               : o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, park_g, 1u << dbit);
                         if (r != 0xFFu) {
                             touched |= (1u << r) | (1u << (lost & 31u));
                             // (the register has a new value from the slot on: it is no copy of anything, and nothing of it)
