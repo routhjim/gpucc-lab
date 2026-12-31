@@ -397,6 +397,12 @@ struct X64IrRec {
         for (uint32_t i = from; i < to; i++) facts[i] |= IRF_COLD;
     }
 
+    // the jumps in [from, here) dispatch a `switch`
+    __device__ __forceinline__ void f_mark_switch(uint32_t from) {
+        if (facts == nullptr) return;
+        for (uint32_t i = from; i < pos && i < cap; i++) if (ops[i].op == IR_JCC || ops[i].op == IR_JMP) facts[i] |= IRF_SWITCH;
+    }
+
     __device__ __forceinline__ uint32_t emit_ir(uint8_t op, uint8_t r1 = 0, uint8_t r2 = 0, uint64_t imm = 0, uint32_t aux = 0) {
         uint32_t idx = pos;
         const uint8_t next_seg0 = next_seg;

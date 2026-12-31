@@ -224,6 +224,9 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 //   bits 19-31 byte offset of that member in the struct
 //   for a call:
 //   bit  4     the callee writes no memory the program can read back (IRF_CALL_NOWRITE)
+//   for a jump (IR_JMP, IR_JCC):
+//   bit  8     part of the dispatch of a `switch` (IRF_SWITCH). The dispatch stands behind the cases, so its jumps
+//              go backward and are no loops
 // ============================================================
 #define IRF_DEPTH_MASK   7u
 #define IRF_COLD         8u
@@ -247,6 +250,7 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 #define IRF_OFF_MAX      0x1FFFu
 #define IRF_ACC_MASK     0xFFFFFFF0u      // everything that describes the access (not the place)
 #define IRF_CALL_NOWRITE (1u << 4)
+#define IRF_SWITCH       (1u << 8)
 #define IRF_PLACE_MASK   (IRF_DEPTH_MASK | IRF_COLD)
 __host__ __device__ __forceinline__ uint32_t irf_cls(uint32_t f) { return (f & IRF_CLS_MASK) >> IRF_CLS_SHIFT; }
 // certainly no volatile access?

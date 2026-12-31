@@ -845,6 +845,7 @@ gpucc: **(a) in part**, by the frame-slot allocator and stack2. What GCC's does 
 at loop borders and around calls; (iv) copy-driven register preference, which is what removes register moves;
 (v) every temporary is a candidate, not only the 32 most-used frame slots. (ii) needs F, (iii) needs I, (iv) and
 (v) need V or the temporary-renaming pass of roadmap step 3.
+(2026-12-31: (iii) and most of the 32-slot limit are done, see [ranges.md](ranges.md); (i) is open.)
 Effort: medium for (i), (ii), (iv) on the current allocator; large for the full thing. Risk: medium (an
 allocation unit count above 64 changes the bit-per-slot dataflow into something wider).
 

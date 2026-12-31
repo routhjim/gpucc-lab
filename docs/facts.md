@@ -223,6 +223,9 @@ readers.
   `-fprofile-use` sets from measurements): if-conversion leaves it a branch instead of running the
   rare arm's code every time.
 
+- A jump of the dispatch of a `switch` carries `IRF_SWITCH` (bit 8 of a jump's word). The dispatch stands behind the cases, so these jumps go
+  backward; the loop depths of the frame-slot stages leave them out.
+
 ## Rules for other passes
 
 - An op that is rewritten in place keeps its word. An op that becomes a NOP keeps its word.

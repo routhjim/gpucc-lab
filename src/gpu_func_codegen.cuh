@@ -9922,6 +9922,7 @@ struct FuncCompilerT {
         a.patch_branch(j_disp, a.pos);
         if (switch_depth > 0) {
             SwitchFrame sf = sc->switches[--switch_depth];
+            [[maybe_unused]] const uint32_t sw_disp = a.pos;
             a.mov_rm64(RAX, RBP, sf.expr_slot);
             // Larger switches: binary search over the sorted case values instead of a linear chain.
             const uint32_t sw_nc = sf.case_count;
@@ -10017,6 +10018,9 @@ struct FuncCompilerT {
                 a.patch_branch(jd, (uint32_t)sf.default_pos);
             }
             }
+#ifdef GPUCC_ARCH_D_ONLY
+            a.f_mark_switch(sw_disp);
+#endif
             num_cases = sf.case_start;
         }
 
