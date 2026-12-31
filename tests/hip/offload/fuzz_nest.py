@@ -7,7 +7,8 @@ where a loop ends in NaNs, what gpucc's own loops print.
 
 One program holds 12 time loops over 1- to 3-dimensional arrays (declared dimensions, pointers to rows, flat
 subscripts a[i*n + j]), with stencils, in-place updates, recurrences, loops that run down, temporaries,
-pointer swaps, integers and mixed types. About a third of the loops have a dependence that forbids running
+pointer swaps, integers and mixed types, conditions, neighbours that may not exist, calls, sums, minima and
+maxima, do loops, and sums that have to run in order. About a third of the loops have a dependence that forbids running
 them in parallel: the pass must see that. Every subscript stays inside its array. Prints how many loops ran
 on the GPU; exit status 1 on any difference."""
 import os, random, subprocess, sys, tempfile
@@ -22,7 +23,7 @@ def loop(r, k):
     nd = r.choice([1, 2, 2, 2, 3]); style = r.choice(["dim", "row", "flat", "flat", "const"]) if nd > 1 else r.choice(["dim", "flat"])
     ty = r.choice(["double", "double", "float", "int", "unsigned", "long"]); fp = ty in ("double", "float")
     na = r.randint(2, 3); arr = [f"a{x}" for x in range(na)]
-    dims = SZ[:nd]; names = ["n0", "n1", "n2"][:nd]; ct = r.choice(["int", "int", "long"]); decl = r.random() < 0.5
+    dims = SZ[:nd]; names = ["n0", "n1", "n2"][:nd]; ct = r.choice(["int", "int", "long", "unsigned", "size_t"]); decl = r.random() < 0.5
     def ref(a, ix):
         if style in ("dim", "row"): return a + "".join(f"[{x}]" for x in ix)
         st = [str(d) for d in dims] if style == "const" else names
@@ -42,6 +43,9 @@ def loop(r, k):
             elif c < 0.6 and fp: q = f"fabs({q})"
             elif c < 0.7: q = f"-{q}" if not t else q
             t.append(q)
+        if r.random() < 0.15: t.append(edge(r.choice(srcs)))
+        if r.random() < 0.08 and fp: t.append(f"sqrt{'f' if ty == 'float' else ''}(fabs{'f' if ty == 'float' else ''}({ref(r.choice(srcs), vars_)}))")
+        if r.random() < 0.08 and not fp and ty != "unsigned": t.append(f"{ref(r.choice(srcs), vars_)} % 7 / 2")
         t += [e for e in extra if r.random() < 0.6]
         if r.random() < 0.3: t.append("t")
         if r.random() < 0.3 and fp: t.append("s1")
@@ -49,19 +53,35 @@ def loop(r, k):
         for x in t[1:]: e += r.choice([" + ", " + ", " - "]) + x
         if r.random() < 0.3 and len(t) > 1: e = f"{'0.25' if fp else '3'} * ({e})"
         return e
+    def cond(srcs):
+        v = r.choice(V); n = names[V.index(v)]; x = ref(r.choice(srcs), V)
+        q = r.choice([f"{v} == 2", f"{v} < {n} - 5", f"{v} % 3 != 1", f"{x} > {lit()}", f"{v} > 7 && {x} < {lit()}", f"!({v} & 1) || {x} >= 0"])
+        return q
+    def edge(a):                                         # a neighbour that may not exist
+        v = r.choice(V); k = V.index(v); n = names[k]; lo = r.random() < 0.5; q = list(V); q[k] = f"{v} {'-' if lo else '+'} 1"
+        return f"({v} {'>' if lo else '<'} {'0' if lo else n + ' - 1'} ? {ref(a, q)} : {ref(a, V)})"
     def nest(dst, srcs):
         depth = nd; order = list(range(nd))
         if r.random() < 0.2: r.shuffle(order)
         down = [r.random() < 0.15 for _ in range(nd)]; head = []
         for d in order:
             v, n = V[d], names[d] if style != "const" or r.random() < 0.5 else str(dims[d]); q = f"{ct} " if decl else ""
-            if down[d]: head.append(f"for ({q}{v} = {n} - 3; {v} {r.choice(['>= 2', '> 1'])}; {r.choice([v + '--', '--' + v, v + ' -= 1'])})")
+            if down[d] and ct not in ("unsigned", "size_t"): head.append(f"for ({q}{v} = {n} - 3; {v} {r.choice(['>= 2', '> 1'])}; {r.choice([v + '--', '--' + v, v + ' -= 1'])})")
             else: head.append(f"for ({q}{v} = 2; {v} {r.choice(['< ' + n + ' - 2', '<= ' + n + ' - 3'])}; {r.choice([v + '++', '++' + v, v + ' += 1'])})")
         body = []; at = [off(v) if r.random() < 0.15 else v for v in V]
         c = r.random()
         if c < 0.25: body.append(f"{ty} q = {expr(srcs, V)};"); body.append(f"{ref(dst, at)} = q{' * q' if fp and r.random() < .3 else ''};")
         elif c < 0.45: body.append(f"{ref(dst, at)} {r.choice(['+=', '-=', '*=' if not fp else '+='])} {expr(srcs, V)};")
         else: body.append(f"{ref(dst, at)} = {expr(srcs, V)};")
+        c = r.random()
+        if c < 0.12:                                     # two sides
+            alt = f"{ref(dst, at)} = {expr(srcs, V)};"
+            body[-1:] = [f"if ({cond(srcs)}) {{ {' '.join(body)} }} else {{ {alt} }}"] if len(body) == 1 else body[-1:]
+        elif c < 0.24 and len(body) == 1: body = [f"if ({cond(srcs)}) {body[0]}"]                  # stored sometimes
+        elif c < 0.34 and len(body) == 1: body = [f"if ({cond(srcs)}) continue;", body[0]]
+        if r.random() < 0.2:                             # results of the whole nest
+            q = r.choice(["cnt += {i};", "cnt -= {i} * 3;", "if ({e} > top) top = {e};", "if (low > {e}) low = {e};", "{{ {ty} z = {e}; if (z > top) top = z; }}"])
+            e = ref(dst, at); body.append(q.format(i="1" if fp else e, e=e, ty=ty))
         if r.random() < 0.2 and len(srcs) > 1: body.append(f"{ref(srcs[-1], V)} = {expr([dst], V)};")
         if r.random() < 0.5 or len(body) > 1: return " ".join(head) + " { " + " ".join(body) + " }"
         return "\n      ".join(head) + " " + body[0]
@@ -82,11 +102,28 @@ def loop(r, k):
         if style == "dim": return f"{ty} {a}" + "".join(f"[{d}]" for d in dims)
         if style == "row": return f"{ty} (*{a})" + "".join(f"[{d}]" for d in dims[1:])
         return f"{ty} *{r.choice(['', 'restrict '])}{a}"
+    # a sum in the source's order, which stays on the host, and what is made of it
+    pre = ""
+    if r.random() < 0.15 and fp and not tail:
+        a = r.choice(arr); q = f"{ct} " if decl else ""
+        heads = " ".join(f"for ({q}{V[d]} = 0; {V[d]} < {names[d]}; {V[d]}++)" for d in range(nd))
+        pre = f"sum = 0; {heads} sum += {ref(a, V)}; mean = sum / 1000;"
+        nests.append(nest(arr[0], arr[1:]).replace("s1", "mean"))
+    # some nests move into functions
+    helpers = ""
+    if not decl and r.random() < 0.35 and not pre:
+        k2 = r.randrange(len(nests))
+        if all(w not in nests[k2] for w in ("cnt", "top", "low")):
+            ps = ", ".join(par(a) for a in arr) + "".join(f", {ct} n{d}" for d in range(3)) + ", double s0, float s1, int t"
+            helpers = f"static void h{k}({ps}) {{ {ct} i, j, k; {nests[k2]} }}\n"
+            nests[k2] = f"h{k}({', '.join(arr)}, n0, n1, n2, s0, s1, t);"
     tdecl = r.random() < 0.5; steps = r.choice(["for (%st = 0; t < steps; t++)", "for (%st = 1; t <= steps; ++t)"]) % ("int " if tdecl else "")
     vars_ = "" if decl else f"{ct} i = -7, j = -7, k = -7;"
-    src = f"static void f{k}(int steps, " + ", ".join(par(a) for a in arr) + "".join(f", {ct} n{d}" for d in range(3)) + f", double s0, float s1, long* out) {{\n  {vars_} {'' if tdecl else 'int t = -7;'} {ty}* w = 0;\n"
-    src += ("#pragma omp parallel\n" if r.random() < 0.1 else "") + f"  {steps} {{\n    " + "\n    ".join(nests) + (f"\n    {tail}" if tail else "") + "\n  }\n"
+    loop_ = r.random() < 0.25 and not tdecl
+    src = helpers + f"static void f{k}(int steps, " + ", ".join(par(a) for a in arr) + "".join(f", {ct} n{d}" for d in range(3)) + f", double s0, float s1, long* out) {{\n  {vars_} {'' if tdecl else 'int t = -7;'} {ty}* w = 0; {ty} top = 0, low = 0; long cnt = 0; {ty} sum = 0, mean = 0;\n"
+    src += ("#pragma omp parallel\n" if r.random() < 0.1 else "") + ("  t = 0; do {\n    " if loop_ else f"  {steps} {{\n    ") + (pre + "\n    " if pre else "") + "\n    ".join(nests) + (f"\n    {tail}" if tail else "") + ("\n    t++;\n  } while (t < steps);\n" if loop_ else "\n  }\n")
     if not decl: src += "  out[0] = i; out[1] = j; out[2] = k;\n"
+    src += "  out[7] = cnt; buf[219990] = top; buf[219991] = low; buf[219992] = sum; buf[219993] = mean;\n"
     if not tdecl: src += "  out[3] = t;\n"
     src += f"  out[4] = (long)((char*)a0 - (char*)buf); out[5] = (long)((char*)a1 - (char*)buf); out[6] = w ? (long)((char*)w - (char*)buf) : -1;\n  (void)w; (void)n0; (void)n1; (void)n2;\n}}\n"
     cells = 1
@@ -106,7 +143,7 @@ def program(seed):
             "static int rnd(void) { sd = sd * 1103515245u + 12345u; return (int)(sd >> 8) % 1000000; }\n" + fills +
             "static void show(int k, long n, int fp) { unsigned long h = 1469598103934665603ul; for (long q = 0; q < n; q++) { h ^= ((unsigned char*)buf)[q]; h *= 1099511628211ul; }\n"
             "  long bad = 0; if (fp == 2) for (long q = 0; q < n / 8; q++) bad += buf[q] != buf[q]; if (fp == 1) for (long q = 0; q < n / 4; q++) bad += ((float*)buf)[q] != ((float*)buf)[q];\n"
-            "  printf(\"%d %016lx nan %ld\", k, h, bad); for (int q = 0; q < 8; q++) printf(\" %ld\", out[q]); printf(\"\\n\"); }\n" + "".join(fs) + "int main(void) {\n" + "".join(cs) + "  return 0;\n}\n")
+            "  printf(\"%d %016lx nan %ld\", k, h, bad); for (int q = 0; q < 8; q++) printf(\" %ld\", out[q]); printf(\" %.17g %.17g %.17g %.17g\\n\", buf[219990], buf[219991], buf[219992], buf[219993]); buf[219990] = buf[219991] = buf[219992] = buf[219993] = 0; }\n" + "".join(fs) + "int main(void) {\n" + "".join(cs) + "  return 0;\n}\n")
 
 bad = ran = taken = nans = 0
 with tempfile.TemporaryDirectory(prefix="gpucc-nest-") as W:

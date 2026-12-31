@@ -2,6 +2,7 @@
 # Build the run-time libraries. GPU offload: libgpucc_offload.o (what gpucc links into programs that
 # have a candidate loop nest) and libgpucc_offload.so (the same for other link lines). No archive: the
 # programs' weak definitions would keep the linker from taking anything out of it.
+# libgpucc_offload_kernel.o: the opt-in route of -fgpu-kernels.
 # -fidle-cores: libgpucc_idle.a.
 # Small pointers: libgpucc_ptr32_{34g,10g,4g}.a (docs/ptr32.md). build-hip.sh runs this script after linking gpucc.
 #   runtime/build.sh [output directory]     (default: build-hip, next to the gpucc binary)
@@ -30,12 +31,18 @@ if [ -n "$ROCM" ] && [ -x "$ROCM/lib/llvm/bin/clang++" ]; then
     -ffp-contract=off -fno-fast-math -mllvm -sgpr-regalloc=basic -c runtime/gpucc_offload_kernels.hip -o "$CO"
 fi
 [ -f "$CO" ] || : > "$CO"
-$CC -O2 -Wall -fPIC $DEF -c runtime/gpucc_offload.c -o "$B/gpucc_offload.o"
-printf '%s\n' '.section .rodata.gpucc_mm_co,"a",@progbits' '.balign 4096' '.globl gpucc_mm_co' '.hidden gpucc_mm_co' 'gpucc_mm_co:' \
-  ".incbin \"$CO\"" '.globl gpucc_mm_co_end' '.hidden gpucc_mm_co_end' 'gpucc_mm_co_end:' '.byte 0' '.section .note.GNU-stack,"",@progbits' \
-  | $CC -x assembler -c - -o "$B/gpucc_offload_co.o"
-$CC -r -nostdlib "$B/gpucc_offload.o" "$B/gpucc_offload_co.o" -o "$B/libgpucc_offload.o"
-$CC -shared "$B/libgpucc_offload.o" -o "$B/libgpucc_offload.so" -ldl -lpthread
+# The helper that holds the GPU: an executable of its own, which the library carries inside itself.
+blob() { # <symbol> <file> <object>: the file as constant data
+  printf '%s\n' ".section .rodata.$1,\"a\",@progbits" '.balign 4096' ".globl $1" ".hidden $1" "$1:" ".incbin \"$2\"" \
+    ".globl $1_end" ".hidden $1_end" "$1_end:" '.byte 0' '.section .note.GNU-stack,"",@progbits' | $CC -x assembler -c - -o "$3"
+}
+blob gpucc_mm_co "$CO" "$B/gpucc_offload_co.o"
+$CC -O2 -Wall $DEF runtime/gpucc_offload_helper.c "$B/gpucc_offload_co.o" -o "$B/gpucc-offload-helper" -s -Wl,--export-dynamic-symbol=pthread_create -ldl -lpthread
+blob gpucc_helper_exe "$B/gpucc-offload-helper" "$B/gpucc_offload_exe.o"
+$CC -O2 -Wall -fPIC -c runtime/gpucc_offload.c -o "$B/gpucc_offload.o"
+$CC -r -nostdlib "$B/gpucc_offload.o" "$B/gpucc_offload_exe.o" -o "$B/libgpucc_offload.o"
+$CC -O2 -Wall -fPIC $DEF -c runtime/gpucc_offload_kernel.c -o "$B/libgpucc_offload_kernel.o"
+$CC -shared "$B/libgpucc_offload.o" "$B/libgpucc_offload_kernel.o" -o "$B/libgpucc_offload.so" -ldl -lpthread
 rm -f "$B/libgpucc_offload.a"
 $CC -O2 -Wall -fPIC -c runtime/gpucc_idle.c -o "$B/gpucc_idle.o"
 rm -f "$B/libgpucc_idle.a"; ar rcs "$B/libgpucc_idle.a" "$B/gpucc_idle.o"

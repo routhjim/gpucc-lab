@@ -1833,6 +1833,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
             const std::string lib = offload_lib_dir() + "/libgpucc_offload.o";
             if (want && ::access(lib.c_str(), R_OK) == 0) {
                 args.push_back(lib);
+                if (!opt.gpu_kernel_files.empty()) args.push_back(offload_lib_dir() + "/libgpucc_offload_kernel.o");   // their route is a file of its own
                 args.push_back("-ldl");
                 args.push_back("-lpthread");
             } else if (want && opt.gpu_offload == 1) {
