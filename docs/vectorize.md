@@ -307,8 +307,11 @@ The mirrored case is exchanged too, for a nest without `P` and `Q`: every assign
 by the **inner** counter alone (`for (k) for (j <= i) C[i][j] += alpha * A[i][k] * A[j][k]`, syrk
 and syr2k). The new inner loop is then an accumulation into one element along two rows (see
 "Promoted elements": a vector loop with `-fvectorize-fp-reassoc`, a scalar loop with the element
-in a register otherwise). Not exchanged at all: a nest that assigns elements of one array in two
-spellings (`cov[i][j]` and `cov[j][i]`): the ranges overlap and the test would always refuse.
+in a register otherwise). A nest that assigns elements of one array in two spellings is exchanged
+when their ranges are apart at run time (correlation: `corr[i][j]` and `corr[j][i]` for `j > i`)
+and left alone when they name the same element in the first pass (covariance: the same with
+`j >= i`, where both name `cov[i][i]`; recognised from the text when the start is a single name
+or literal, otherwise the test at run time refuses).
 
 Why that is enough: call "instance j" the statements `P(j), S(j, k0), S(j, k0 + 1), ..., Q(j)`.
 With the conditions above the only memory any instance writes is what its own `W`s select, no other
@@ -526,6 +529,78 @@ in the GPU stages are the two rewritten loops. A first version cost 92 ms in all
 every punctuator against a list of strings. Not measured: a kernel-sized batch (the switch is off in
 kernel mode), and many small files, where the fixed cost of the copy per invocation matters more.
 
+### After the recogniser extensions (2026-12-30/31)
+
+The 23 programs of the LLM rewrite experiment (docs/llm-rewrite.md), original source. "before": the
+vectoriser as merged (a0534ec); "after": with promoted elements, memory scalars, spilled
+invariants, `abs`/`sqrt`/SAD, constant trip counts, old-style definitions and the exchange of loop
+nests; "LLM rewrite": the experiment's rewritten source compiled by the "before" compiler, the
+target. gpucc runs with `-fvectorize`, plus `-fvectorize-fp-reassoc` for the units the experiment
+ran that way (atax, bicg, gesummv, syrk, syr2k, cholesky, trisolv, leukocyte). Mi: millions of
+instructions executed by the whole program (for PolyBench that includes initialising the arrays,
+which dominates cholesky, lu and ludcmp); s: the kernel time PolyBench prints, or the unit's own
+timer, minimum of 5 pinned runs. The "after" session ran next to five other agents' jobs: the
+twelve kernels of `loops` took 30 to 70% longer than in the "before" session with the same
+instruction count (9,546M against 9,506M), so compare times within a session (last column: gpucc
+over gcc -O3 from the same session) and trust the instruction counts.
+
+| program | before Mi | after Mi | LLM rewrite Mi | gcc -O3 Mi | gcc znver4 Mi | before s | after s | rewrite s | gcc -O3 s | znver4 s | after/gcc-O3 time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| loops | 9506 | 9546 | 8182 | 8948 | 5823 | 0.4906 | 0.6564 | 0.4940 | 0.6900 | 0.4044 | 0.95 |
+| speclike/lbm | 60533 | 44747 | 45758 | 18630 | 13893 | 3.3419 | 2.7181 | 2.5620 | 1.4678 | 1.4468 | 1.85 |
+| polybench/correlation | 17318 | 1392 | 1370 | 7109 | 7090 | 2.4879 | 0.1257 | 0.1212 | 0.8988 | 0.9057 | 0.14 |
+| polybench/covariance | 16240 | 16224 | 1362 | 7101 | 7089 | 2.4760 | 2.2872 | 0.1242 | 0.8435 | 0.8433 | 2.71 |
+| polybench/atax | 166 | 117 | 118 | 101 | 42 | 0.0097 | 0.0020 | 0.0017 | 0.0041 | 0.0039 | 0.49 |
+| polybench/bicg | 213 | 124 | 124 | 107 | 55 | 0.0098 | 0.0021 | 0.0018 | 0.0104 | 0.0114 | 0.20 |
+| polybench/doitgen | 7131 | 942 | 921 | 4387 | 4350 | 1.0600 | 0.0393 | 0.0384 | 0.2906 | 0.2872 | 0.14 |
+| polybench/mvt | 226 | 154 | 154 | 121 | 71 | 0.0193 | 0.0197 | 0.0101 | 0.0140 | 0.0131 | 1.41 |
+| polybench/gemver | 229 | 167 | 179 | 151 | 74 | 0.0213 | 0.0133 | 0.0125 | 0.0099 | 0.0089 | 1.35 |
+| polybench/gesummv | 124 | 94 | 94 | 69 | 28 | 0.0039 | 0.0008 | 0.0006 | 0.0042 | 0.0045 | 0.19 |
+| polybench/symm | 17523 | 17523 | 3321 | 5800 | 4371 | 0.8024 | 0.8986 | 0.2682 | 0.6426 | 0.6309 | 1.40 |
+| polybench/syr2k | 21740 | 1659 | 1512 | 5888 | 3079 | 1.0164 | 0.2309 | 0.1251 | 1.2851 | 0.9678 | 0.18 |
+| polybench/syrk | 13064 | 645 | 625 | 3684 | 1599 | 0.4580 | 0.0530 | 0.0468 | 0.3405 | 0.3381 | 0.16 |
+| polybench/trmm | 10879 | 777 | 770 | 4841 | 4818 | 1.4326 | 0.0484 | 0.0464 | 0.4859 | 0.4789 | 0.10 |
+| polybench/cholesky | 125568 | 113359 | 113384 | 49497 | 26457 | 2.9124 | 0.1478 | 0.1286 | 0.8485 | 0.8119 | 0.17 |
+| polybench/gramschmidt | 31058 | 31058 | 2215 | 9408 | 8663 | 2.3978 | 2.4583 | 0.1782 | 1.2487 | 1.2773 | 1.97 |
+| polybench/lu | 146904 | 131556 | 116048 | 61497 | 38467 | 6.2508 | 3.3121 | 0.3382 | 1.6594 | 1.6584 | 2.00 |
+| polybench/ludcmp | 146948 | 146948 | 116092 | 54883 | 27562 | 1.7823 | 1.8494 | 0.3421 | 1.7252 | 1.7030 | 1.07 |
+| polybench/trisolv | 100 | 81 | 81 | 33 | 22 | 0.0050 | 0.0009 | 0.0008 | 0.0016 | 0.0017 | 0.56 |
+| polybench/floyd-warshall | 2572 | 2572 | 253 | 1146 | 1137 | 0.2823 | 0.1408 | 0.0121 | 0.0558 | 0.0424 | 2.52 |
+| rodinia/hotspot3D | 60989 | 60989 | 16303 | 34811 | 28043 | 0.7540 | 0.7640 | 0.0730 | 0.3980 | 0.2940 | 1.92 |
+| rodinia/kmeans | 68481 | 69724 | 61974 | 23710 | 19085 | 2.4770 | 2.4142 | 2.2809 | 0.9880 | 0.9169 | 2.44 |
+| rodinia/leukocyte | 119935 | 118144 | 118159 | 71523 | 70116 | 2.3139 | 2.1187 | 2.0717 | 1.3767 | 1.3603 | 1.54 |
+
+Geometric mean of gpucc time over gcc -O3 time: 2.07 before, 0.67 after, 0.32 for the LLM
+rewrites; after, over `gcc -O3 -march=znver4`: 0.71. 11 of the 23 are now faster than gcc -O3
+(with the rewrites: 17).
+
+- At the rewrite's level without a rewrite (instructions within 3.5% of the rewritten source's, or
+  fewer): correlation, atax, bicg, doitgen, mvt, gemver, gesummv, syrk, trmm, cholesky, trisolv,
+  lbm, leukocyte: 13 of the experiment's 24 rewrites are no longer needed. Close: syr2k (1,659M
+  against 1,512M; the exchanged inner loop is a sum into one element, where the rewrite keeps two
+  rows in registers). Partly: lu (its second nest only: 6.25 s to 3.31 s; the rewrite 0.34 s).
+- Untouched: covariance (its `cov[i][j]` / `cov[j][i]` nest starts on the diagonal), symm,
+  gramschmidt, ludcmp, floyd-warshall, hotspot3D (two rewrites), kmeans, and the hash loop of
+  `loops`. See "Next steps".
+- Checked like the rewrites were (`scripts/llmrw/selfcheck.py`): for every unit, the program's
+  output on each of its inputs is identical to gcc -O1's with `-fvectorize` and within 1e-9 with
+  the reassociation switch, and for every function the experiment had a fuzz specification for,
+  1000 random argument sets with pointers overlapping on purpose give bit-identical memory and
+  return values, gpucc's copy of the arrays lying against inaccessible pages.
+
+x264 (`scripts/suites/speclike.py --only x264 --no-time`, 75 of 76 files by gpucc, output identical
+to gcc's in all three): 136.5 G instructions with the switch off (4.71x of gcc -O3), 130.7 G with
+the vectoriser as merged (4.51x), **97.5 G** now (3.36x); cycles 3.34x, 3.01x, 2.42x. The gain is
+the SAD / SSD pixel loops with constant trip counts and `abs`.
+
+LLVM SingleSource (228 programs): 199 match gcc with the switch off, and the same 199 with it on
+(27 do not compile, 2 give wrong output, the same files either way). PolyBench SMALL with the
+switch on: 30/30 correct.
+
+Compile time, SQLite two files, median of 7, inside gpucc: switch off 322 ms before and 324 ms
+after; switch on 355 ms before and 360 ms after (the extra scan for nests and the second scan of
+files that have one).
+
 ### The scalar path
 
 | case | base | -fvectorize |
@@ -568,8 +643,9 @@ compiler's) and belongs in the gate.
 ## Next steps
 
 1. **Nests the exchange does not reach** (section "Loop nests"): assigned elements in two
-   spellings of one array (covariance's `cov[i][j]` / `cov[j][i]`: needs "distinct subscript pairs
-   are distinct elements", i.e. a run-time test that every last subscript stays inside its row),
+   spellings of one array whose bounding ranges touch (covariance's `cov[i][j]` / `cov[j][i]` from
+   `j = i`: needs "distinct subscript pairs are distinct elements", i.e. a run-time test that
+   every last subscript stays inside its row),
    triangular nests (lu's first nest, cholesky), a scalar temporary around the inner loop (ludcmp,
    symm, gramschmidt: the temporary would have to become a row of temporaries), rows reached
    through `float **` (Rodinia backprop, kmeans), boundary peeling for `?:` neighbour indices
@@ -608,7 +684,7 @@ compiler's) and belongs in the gate.
 | `forms.c` through the host back ends | the same file with a top-level `asm` and with an `asm` statement, so that the vector code goes through the host assembly emitter and the host encoder |
 | `forms.c` | 179 vector loops, 5 scalar loops with promoted elements, 8 exchanged nests: every form x element type; trip counts 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 1000; three alignments; destination ahead of, behind and exactly on a source; invariant elements inside and at the end of the destination; counters of four types, non-zero starts, `<=`, the counter's value after the loop; unsigned wrap and values at the `int` limits. Hash of all results and of the bytes around every destination: equal to gcc's, with the vectoriser off, on, and with 1, 2, 4 vectors per pass. Promoted elements, memory scalars and exchanged nests are each called with the assigned element apart from, inside, at the first and last element of, and just past the other ranges; `sqrt` with and without negative arguments (`errno`); constant trip counts 2 to 64 with overlapping arguments; old-style definitions |
 | `builtin.c` (second half) | `VI_ISREG`: parameters, globals, statics, arrays, structs, `&x` behind and in front, `(char*)&y`, binary `&`, a shadowing block, an argument of an inlined call, an old-style definition |
-| `nearmiss.c` | 85 functions whose loops and nests must not be vectorised, promoted or exchanged (the report is checked) and 15 that are but whose guard must refuse at run time (a dependence at distance 20, overlapping arguments, short trip counts, an unsigned counter near 2^32); output equal to gcc's |
+| `nearmiss.c` | 85 functions whose loops and nests must not be vectorised, promoted or exchanged (the report is checked) and 16 that are but whose guard must refuse at run time (a dependence at distance 20, overlapping arguments, short trip counts, an unsigned counter near 2^32); output equal to gcc's |
 | `fpred.c` | floating-point reductions: untouched without the switch, within tolerance with it |
 | `copy.c` | `GPUCC_VECTOR_COPY=1`: constant-size `memcpy`/`memmove` of 16..64 bytes, overlapping `memmove`, sizes that must be left alone; nothing without the variable |
 | `tests/hip/loops.c` | the twelve kernels with `-fvectorize`: checksums equal to gcc's |
@@ -618,6 +694,12 @@ Gate (`tests/hip/regress.sh`): ALL PASSED on this branch with the switch off and
 `GPUCC_VECTORIZE=1` in the environment (55 checks each), and on this branch merged with upstream
 244c1b5, again both ways (61 checks each, with upstream's zstd round trip and instruction-count
 guard).
+
+With the recogniser extensions, merged with upstream 3143246: 103 checks with the switch off,
+ALL PASSED; with `GPUCC_VECTORIZE=1` every one of the 103 passed, though not in a single run: the
+GPU was shared with five other jobs, a compile that waits for it longer than the gate's 60 or 120
+second limits counts as a failure, and each run lost one check that way (`tidy_enc`, `vectorize`,
+`gpu-offload` in turn; each passes when run by itself).
 
 `rewrite_filter.cpp` is the rewrite as a stand-alone filter (preprocessed C in, rewritten C out,
 report on stderr), for looking at what it does to a file.

@@ -1468,11 +1468,11 @@ private:
         return true;
     }
     // the tokens [t0, t1) with the two counters replaced
-    std::string nest_subst(uint32_t t0, uint32_t t1, const std::string& j, const std::string& k) const {
+    std::string nest_subst(uint32_t t0, uint32_t t1, const std::string& j, const std::string& k, bool paren = true) const {
         std::string o;
         for (uint32_t t = t0; t < t1; t++) {
-            if (T[t].kind == T_ID && tx(t) == var) o += "(" + j + ")";
-            else if (T[t].kind == T_ID && tx(t) == var2) o += "(" + k + ")";
+            if (T[t].kind == T_ID && tx(t) == var) o += paren ? "(" + j + ")" : j;
+            else if (T[t].kind == T_ID && tx(t) == var2) o += paren ? "(" + k + ")" : k;
             else o += std::string(tx(t));
             o += " ";
         }
@@ -1520,8 +1520,6 @@ private:
                 if ((r.use & 3) != 1 && (r.use & 3) != 2) return false;   // assigned elements: selected by one counter alone,
                 if (sel && sel != (r.use & 3)) return false;              // the same one for all of them
                 sel = r.use & 3;
-                // (two spellings of elements of one array, both assigned: their ranges overlap in practice, the test would refuse)
-                for (auto& o : nrefs) if (o.stored && o.name == r.name && o.text != r.text) return false;
             }
             if (!r.in_s && (r.use & 2)) return false;               // P and Q know nothing of the inner counter
             if (r.in_s && (r.use & 8)) column = true;               // the inner loop walks down a column here
@@ -1529,6 +1527,13 @@ private:
         }
         if (!column || !sel) return false;
         if (sel == 2 && (fi != b0 || fie != b1)) return false;
+        // Two assigned spellings that name the same element in the first pass (`cov[i][j]` and
+        // `cov[j][i]` from `j = i`): their ranges touch, the test at run time would refuse every time.
+        if (ho.s1 == ho.start0 + 1 && hi.s1 == hi.start0 + 1) {
+            const std::string j0(tx(ho.start0)), k0(tx(hi.start0));
+            for (auto& a : nrefs) for (auto& b : nrefs)
+                if (a.stored && b.stored && a.text != b.text && nest_subst(a.t0, a.t1, j0, k0, false) == nest_subst(b.t0, b.t1, j0, k0, false)) return false;
+        }
         // every name read: a local whose address is never taken (the nest writes memory)
         std::set<std::string> names = scal_names; names.insert(idx_names.begin(), idx_names.end());
         for (auto& r : nrefs) if (r.sym.ptr == 1 || (r.sym.dims > 0 && r.sym.param)) names.insert(r.name);
