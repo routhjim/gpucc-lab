@@ -104,6 +104,7 @@ struct CliOpts {
     bool vectorize_report = false;                                                               // -fvectorize-report
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
+    bool vector_interchange = !(getenv("GPUCC_VECTOR_INTERCHANGE") && getenv("GPUCC_VECTOR_INTERCHANGE")[0] == '0');   // exchange loop nests whose inner loop walks down a column
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
     bool profile = false;
     bool compile_only = false;
@@ -310,7 +311,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fvectorize-fp-reassoc" || a == "-ffast-math" || a == "-fassociative-math") { opt.vector_fp_reassoc = true; }
         else if (a == "--print-vec-insns") {   // the numbers `__builtin_gpucc_vec` takes, as #defines (for tests)
             for (uint32_t k = 0; k < VI_COUNT; k++) printf("#define VI_%s %u\n", vec_insn_name(k), k);
-            printf("#define VI_BCAST %u\n#define VI_OUT %u\n", (unsigned)VI_BCAST, (unsigned)VI_OUT);
+            printf("#define VI_BCAST %u\n#define VI_OUT %u\n#define VI_ISREG %u\n", (unsigned)VI_BCAST, (unsigned)VI_OUT, (unsigned)VI_ISREG);
             static const char* const vk[] = {"F32", "F64", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"};
             for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
             exit(0);
@@ -1038,7 +1039,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && !(opt.compile_flags & (CF_NO_SSE | CF_KERNEL_MODEL)))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
-                                          (opt.target.fma ? 0 : 128)) : 0);
+                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256)) : 0);
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
         gpucc_rt_first_pass_done();
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
