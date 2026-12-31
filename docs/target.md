@@ -28,7 +28,8 @@ environment variables listed under "Environment overrides"; they are applied las
 With `-mcmodel=kernel` no instruction-set extension is used and nothing is padded beyond the
 16-byte function alignment, whatever the table says: kernel builds state their own placement
 (`-falign-loops=1`) and must not depend on the build machine's CPU. `-mno-sse` keeps the
-vectoriser off, as before.
+vectoriser off, as before. Both rules are part of the one list of what kernel mode switches off
+(`cf_target_ext`, `cf_vectorize` in `src/common.cuh`; table in [linux-kernel.md](linux-kernel.md)).
 
 ## How a field reaches a decision
 
@@ -123,6 +124,26 @@ decided by walking forward through straight-line code until the register is over
 else (a use, a jump, a join, inline assembly, 32 instructions) counts as a read. A `bsf` / `bsr`
 written in inline assembly is never replaced: it may rely on the destination staying unchanged for
 a zero operand, which `tzcnt` / `lzcnt` do not do.
+
+What the pass meets from the optimizer, and why it is safe there (checked when the branches were
+merged; tests `tests/hip/target_isa.c`, `tests/hip/cgoto.c` and `tests/hip/tidy.c` under several
+field combinations in the gate):
+
+* Jump tables (`IR_JTAB`, used by dense switches and by computed goto) keep their entries as IR ops
+  in `.text`. An entry is a branch op: it is never the first op of a pair, and its target is a
+  branch target, so no pair is formed across it and no entry is rewritten or moved.
+* Functions without a frame address their slots through RSP; the two pairs with a memory operand
+  treat RSP like RBP (`mem_renaming`), and the encoders take any base register.
+* A shift by CL may or may not write EFLAGS (count 0). The optimizer models that as "neither a use
+  nor a definition", so the forward walk does not take such a shift as the end of the flags' life:
+  it goes on to the next certain writer. `shlx` never writes the flags, which only removes a
+  possible writer; no pass relies on a CL shift writing them.
+* Loop alignment pads in front of a loop head, which is a branch target and therefore never inside
+  a table or between the two halves of a pair; the padding is NOPs, which leave EFLAGS alone.
+* Vector instructions (`IR_VEX`), profile counters and the in-line `sqrtsd` are not pair members.
+
+`GPUCC_OPT2B` bit 5 switches the pass off for a compile whatever the table says
+([daemon.md](daemon.md)); the code generator's `popcnt` and the placement fields are not affected.
 
 Because the pass runs after the optimizer, no optimizer pass has to know the new instructions; they
 have rows in the optimizer's operand tables (`o2_du`, `o2l_roles`) all the same. The three
