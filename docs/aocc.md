@@ -183,7 +183,7 @@ The pass works on the preprocessed text, with the parser and the proof of `-fidl
 **The call is not moved.** The loop gets a flag and a variable, and the first call that is reached fills them. So it does not matter whether the call would have been reached, or whether it ends; the price is a test per turn.
 Functions of other files are seen when one command compiles and links the program. Off at `-O0`, with `-fPIC`, `-fprofile`, `-ffreestanding` and in kernel mode.
 
-**How often.** Programs with at least one such call, by the pass on gcc's preprocessor output: of zlib, zstd, Lua, SQLite, mbedTLS, ten Olden and eleven Rodinia programs, treeadd (1) and particlefilter (2, in code that hardly runs); x264 and xz were not counted.
+**How often.** Programs with at least one such call, by the pass on gcc's preprocessor output: of zlib, zstd, Lua, SQLite, mbedTLS, x264, xz, ten Olden and eleven Rodinia programs, treeadd (1) and particlefilter (2, in code that hardly runs).
 LLVM test-suite: 3 of its single-file programs and 10 of the others (some 2700 were run through the pass, many of which the preprocessor could not do without their build flags), mostly `strlen(name)` in a hash function.
 Linux: one function in 2010 files of the small configuration (`parse_option_str`), and the pass is off for kernels.
 
