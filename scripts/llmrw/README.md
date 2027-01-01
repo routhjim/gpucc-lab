@@ -227,3 +227,7 @@ Environment in addition to the above: `JOBS` (parallel gcc compiles, default 8),
 (one gpucc process per file for the baseline instead of one per flag group: needed for xz, see
 `examples-branchy/found/`), `LLMRW_ALIAS_LINT=0` (to see what the dynamic checks alone accept),
 `BENCH_CPU`, `ROUNDS`.
+
+Third round (docs/llm-rewrite-3.md): `examples-3/` has the programs (the eight of that round, four of them Rodinia's), and three helpers work on them:
+`byfunction.py [program ..]` (gcc -O3 cycles per source function, inlined code resolved), `recomputed.py [program ..]` (values a block computes twice),
+`switchcmp.py ENV=VALUE program ..` (cycles with and without a switch of gpucc).

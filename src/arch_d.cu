@@ -1409,6 +1409,15 @@ __device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, 
     return false;
 }
 
+// Variables defined with a type gpucc does not have (ty_is_unsup). One block per TU.
+__global__ void k_unsup_vars(TuEnv* __restrict__ d_envs) {
+    TuEnv& env = d_envs[blockIdx.x];
+    const uint32_t n = env.num_syms < env.max_syms ? env.num_syms : env.max_syms;
+    for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
+        const SymRec& s = env.syms[i];
+        if (s.kind == SYM_VAR && (s.is_defined || s.section != SEC_UNDEF)) tu_need_type(env, s.type_id, s.name_off, s.name_len);
+    }
+}
 // __attribute__((constructor)), destructor, with a priority or without, on any declaration of a function: the function goes into the
 // TU's list. One thread per token, as in k_mark_noinline; k_emit_ctors makes the sections from the list.
 __global__ void k_mark_ctor(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs, bool over_all) {
@@ -5942,9 +5951,24 @@ void gpu_build_multi_pch(
     k_arch_d_decl_deferred_structs<<<p_struct_w, 1>>>(
         out_pch.pch_ts, d_pch_dstr, d_next + 10, max_pch_dstr, d_next + 16,
         (TuEnv*)out_pch.d_pch_envs, d_dscr);
-    for (uint32_t lp = 0; lp < 10u; lp++) {
-        k_arch_d_layout_deferred_structs<<<sm_cnt_p * 2u, 128>>>(
-            d_pch_dstr, d_next + 10, max_pch_dstr, (TuEnv*)out_pch.d_pch_envs, lp + 2u, (lp == 9u) ? 1u : 0u);
+    {   // A structure is laid out in the round after the ones it contains: as many rounds as they are nested, as long as each brings
+        // some on. What is left then contains a type that never becomes complete.
+        static DevBuf s_pend;
+        uint32_t* const d_left = s_pend.ensure<uint32_t>((size_t)max_pch_dstr + 1u);
+        uint32_t left = UINT32_MAX;
+        for (uint32_t lp = 0; lp < 240u && left > 0u; lp++) {
+            const bool count = lp >= 5u;      // (most are done after a few: no look at the number before)
+            if (count) CUDA_CHECK(cudaMemsetAsync(d_left, 0, sizeof(uint32_t)));
+            k_arch_d_layout_deferred_structs<<<sm_cnt_p * 2u, 128>>>(
+                d_pch_dstr, d_next + 10, max_pch_dstr, (TuEnv*)out_pch.d_pch_envs, lp + 2u, 0u, count ? d_left + 1 : nullptr, count ? d_left : nullptr);
+            if (!count) continue;
+            uint32_t now = 0u;
+            CUDA_CHECK(cudaMemcpy(&now, d_left, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+            if (now >= left) break;
+            left = now;
+        }
+        if (left > 0u) k_arch_d_layout_deferred_structs<<<sm_cnt_p * 2u, 128>>>(
+            d_pch_dstr, d_next + 10, max_pch_dstr, (TuEnv*)out_pch.d_pch_envs, 250u, 1u);
     }
     if (tr_p) CUDA_CHECK(cudaEventRecord(pe2));
     k_arch_d_decl_deferred_funcs<<<sm_cnt_p * 16u, 32>>>(
@@ -6043,7 +6067,6 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
     static const struct { uint32_t bit; const char* msg; } T[] = {
         { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer, or a table of the code generator is full)" },
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
-        { TUD_VECTOR,        "unsupported: GNU vector types (__attribute__((vector_size))), or a mode attribute for a type gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
         { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
         { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
@@ -6346,6 +6369,7 @@ static bool arch_d_backend_pass(
     auto check_tu_limits = [&](bool final_check) -> int {
         uint32_t h_fl[2] = {0, 0};
         CUDA_CHECK(cudaMemsetAsync(d_bumps + 40, 0, sizeof(uint32_t) * 2));
+        if (final_check) k_unsup_vars<<<num_tus, 256>>>(d_envs);
         k_check_tu_limits<<<(num_tus + 63u) / 64u, 64>>>(d_envs, num_tus, d_bumps + 40);
         CUDA_CHECK(cudaMemcpy(h_fl, d_bumps + 40, sizeof(uint32_t) * 2, cudaMemcpyDeviceToHost));
         if (force_retry && rt.pass == 0 && final_check) { rt.data_cap.assign(num_tus, MAX_DATA_TU + 4096u); return 1; }
@@ -6402,6 +6426,13 @@ static bool arch_d_backend_pass(
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
         for (uint32_t t = 0; t < num_tus; t++) {
             tu_diag_text(t, he[t].diag, out.errors);
+            if (he[t].diag & TUD_VECTOR) {
+                const uint32_t off = he[t].unsup[0], len = std::min(he[t].unsup[1], 200u); std::string name(len, '?');
+                const char* const src = (off & 0x80000000u) ? he[t].synth_names : (off & 0x40000000u) ? he[t].pch_src : (he[t].wave_src ? he[t].wave_src : ts.d_src);
+                if (src && len) CUDA_CHECK(cudaMemcpy(&name[0], src + (off & 0x3FFFFFFFu), len, cudaMemcpyDeviceToHost));
+                for (char c : name) if (!isalnum((unsigned char)c) && c != '_' && c != '$') { name.clear(); break; }
+                out.errors.push_back({t, "unsupported" + (name.empty() ? std::string() : " ('" + name + "')") + ": a type with __attribute__((vector_size)), or with a mode gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration"});
+            }
             for (uint32_t k = 0; k < 2u; k++) {   // undeclared names
                 const bool nested = (he[t].diag & TUD_UNDECLARED) && he[t].undecl[3] == UNDECL_NESTED_FN;
                 if (nested) { if (k) out.errors.push_back({t, "unsupported: nested function"}); continue; }   // (and not what it makes undeclared)
@@ -6495,17 +6526,20 @@ static bool arch_d_backend_pass(
         uint32_t* d_pin = d_pend_a;
         uint32_t* d_pout = d_pend_b;
         uint32_t* d_pcnt = d_bumps + 21;
-        for (uint32_t lp = 1u; lp < 10u && h_pend > 0u; lp++) {
+        bool last = false;   // (rounds as long as each brings some structures on, see the precompiled headers; then the rest is forced)
+        for (uint32_t lp = 1u; h_pend > 0u; lp++) {
             layout_passes++;
             CUDA_CHECK(cudaMemsetAsync(d_pcnt, 0, sizeof(uint32_t)));
             uint32_t lg = (h_pend + 127u) / 128u;
             if (lg > sm_cnt * 4u) lg = sm_cnt * 4u;
             k_arch_d_layout_deferred_structs_list<<<lg, 128>>>(
-                d_def_structs, d_pin, h_pend, max_def_structs, d_envs, lp + 2u, (lp == 9u) ? 1u : 0u,
-                (lp == 9u) ? nullptr : d_pout, (lp == 9u) ? nullptr : d_pcnt);
-            if (lp == 9u) break;
+                d_def_structs, d_pin, h_pend, max_def_structs, d_envs, last ? 250u : lp + 2u, last ? 1u : 0u,
+                last ? nullptr : d_pout, last ? nullptr : d_pcnt);
+            if (last) break;
+            const uint32_t before = h_pend;
             CUDA_CHECK(cudaMemcpy(&h_pend, d_pcnt, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             if (h_pend > max_def_structs) h_pend = max_def_structs;
+            last = h_pend >= before || lp >= 240u;
             std::swap(d_pin, d_pout);
             d_pcnt = (d_pcnt == d_bumps + 21) ? (d_bumps + 20) : (d_bumps + 21);
         }
@@ -7462,7 +7496,13 @@ static bool arch_d_backend_pass(
         static const uint32_t s_home = []() { const char* e = getenv("GPUCC_ARGHOME"); return (e && atoi(e) == 0) ? 0u : O2_SW_HOME; }();
         // GPUCC_FMIN=0: `if (x < best) { best = x; place = p; }` on double / float keeps its branch (gpu_ir_fminmax.cuh)
         static const uint32_t s_fmin = []() { const char* e = getenv("GPUCC_FMIN"); return (e && atoi(e) == 0) ? 0u : O2_SW_FMIN; }();
-        const uint32_t o2_sw2 = (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf);      // the second word of switches (O2_SW_*)
+        // GPUCC_XCALL=0: a floating-point value that lives across a call stays in the frame all its life (gpu_ir_xslot.cuh)
+        static const uint32_t s_xcall = []() { const char* e = getenv("GPUCC_XCALL"); return (e && atoi(e) == 0) ? 0u : O2_SW_XCALL; }();
+        // GPUCC_P32CMP=0: small pointers are decoded before they are compared (gpu_ir_p32cmp.cuh)
+        static const uint32_t s_p32cmp = []() { const char* e = getenv("GPUCC_P32CMP"); return (e && atoi(e) == 0) ? 0u : O2_SW_P32CMP; }();
+        // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
+        static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
+        const uint32_t o2_sw2 = s_fpconst | (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall;      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of

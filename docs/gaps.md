@@ -10,14 +10,14 @@ Built so far: numbers 1, 3 and a part of 2, see the sections below.
 
 | | what gcc does and we do not | program | now / gcc | by hand | mean |
 |---|---|---|---|---|---:|
-| 1 | a pointer that a loop loads again and again is loaded (and decoded, if small) once in front of it | em3d | 1.74 | 1.37 (-21%) | |
+| 1 | a pointer that a loop loads again and again is loaded (and decoded, if small) once in front of it | em3d | 1.74 | 1.37 (-21%); 0.99 with `GPUCC_P32CMP` | |
 | | | leukocyte | 1.24 | 1.07 (-14%); its main loop 7.0 -> 2.8 G | 1.4% |
 | 2 | a struct passed by value is used where the caller put it, not copied into the frame first | bh | 1.60 | 1.19 (-27%) | 1.2% |
 | 3 | `if (x < min) { min = x; best = p; }` on doubles without a branch | tsp | 1.36 | 1.12 (-18%) | 0.7% |
 | 4 | floating-point arithmetic on constants, with `sqrt`, done by the compiler | power | 1.43 | 1.18 (-18%) | 0.7% |
 | 5 | `(a-b)*(a-b)` computes `a-b` once; **done**, but the gain came from computing the terms of the sum in vectors (docs/vectorize.md): 1.23 | kmeans | 1.64 | 1.44 (-12%) | 0.5% |
 | | | tsp | | nothing measurable | |
-| 6 | loops over 8 bytes or words with a vector of 8 | x264 | 1.38 | 1.31 (-5%) for `pixel_avg` alone | 0.2% |
+| 6 | loops over 8 bytes or words with a vector of 8; **done** for averages (`vpavgb`): 1.31 | x264 | 1.38 | 1.31 (-5%) for `pixel_avg` alone | 0.2% |
 
 (By hand for bh: both callees take a pointer, which also saves the caller's copies. gcc keeps the copies in the caller and gets 1.00, so leaving out only the callee's copy should give most of it. That was not measured by itself.)
 
@@ -60,8 +60,22 @@ Marked are ordinary loads (no volatile or atomic access in the loop) that no sto
 No other program moved beyond the noise of a busy machine (five programs, Olden, Rodinia's kmeans, particlefilter, lavaMD, heartwall, lud, b+tree); outputs of all of them equal gcc's.
 
 **Small pointers, Olden and Lua, `-fptr32` against `-fno-ptr32`:** em3d is the only one that is slower, 1.37 times with this stage (1.72 before). bh and power are level, the others gain: mst and treeadd 0.95, tsp 0.93, bisort 0.90, perimeter 0.88,
-voronoi 0.82, health 0.42, Lua 0.81 (`fib`) and 0.85 (second program). What is left in em3d is a test per element of `to_nodes[]`, loaded only to be compared. A rule for the selection could look at that: an array of pointers that an
-innermost loop walks with no other work per element costs two or three instructions in about ten, and saves memory only if the walk misses the cache.
+voronoi 0.82, health 0.42, Lua 0.81 (`fib`) and 0.85 (second program). What was left in em3d was a test per element
+of `to_nodes[]`, loaded only to be compared: see the next part. With it em3d is at 0.99 of gcc, like the build with wide pointers.
+
+## Small pointers compared as they are stored (`GPUCC_P32CMP`, on)
+
+`src/gpu_ir_p32cmp.cuh`, in front of the loop stage. `if (x == a[k])` in a loop decoded every element. An address has one stored form (docs/ptr32.md), so the stored form of `x` is compared instead. It does not change in the loop
+and moves in front of it. What is left is `cmp r32,[mem]; je; add; cmp; jl`, as with wide pointers, and the array is half as large.
+
+em3d (2048 1000 125), seconds of CPU time, best of five:
+
+| gcc -O3 | wide pointers | small, before | small, now |
+|---:|---:|---:|---:|
+| 0.688 | 0.680 | 0.942 | 0.678 |
+
+Only for `==` and `!=`, in loops without calls, for an `x` the loop does not change: encoding an address of the stack or from `mmap` gives it a number in the table, which should happen once and not per element.
+Of the Olden programs only em3d and voronoi change.
 
 ## The smallest and its place (`GPUCC_FMIN`, on)
 

@@ -88,6 +88,7 @@ struct DeclScratchHdr {
     uint32_t           max_deferred_structs;
     uint32_t           cur_tu_id;
     uint32_t           is_hdr_only;
+    uint32_t           body_pack;        // #pragma pack where the structure body being parsed stands, plus 1; 0: the current one (TuEnv::pack_align)
     // Function bodies only (0 at file scope): struct/union/enum tags declared inside a function are
     // local to it. They live in the TU's tag table under a hash salted with the function, so that
     // two functions that each define `struct rec { ... }` never share (and overwrite) one type.
@@ -126,6 +127,7 @@ struct DeclScratch {
     uint32_t           max_deferred_structs;
     uint32_t           cur_tu_id;
     uint32_t           is_hdr_only;
+    uint32_t           body_pack;        // #pragma pack where the structure body being parsed stands, plus 1; 0: the current one (TuEnv::pack_align)
     uint32_t           func_tag_salt;
     uint32_t           func_local_tags;
     struct LocalVar*   fn_locals;
@@ -161,6 +163,7 @@ struct DeclScratch {
         max_deferred_structs = max_dstr;
         cur_tu_id            = tu_id;
         is_hdr_only          = 0;
+        body_pack            = 0;
         func_tag_salt        = 0;
         func_local_tags      = 0;
         fn_locals            = nullptr;
@@ -380,7 +383,7 @@ static __device__ __noinline__ uint32_t tag_declare(TokCursor& cur, TuEnv& env, 
     return tu_add_tag(env, sr);
 }
 
-// The type of a declaration with a mode: a scalar of the same kind and that size. What cannot be done is an error, never the type as written.
+// The type of a declaration with a mode: a scalar of the same kind and that size. What cannot be done is never the type as written.
 __device__ __noinline__ uint32_t ty_apply_mode(TuEnv& env, uint32_t tid, uint8_t mode) {
     if (!mode || tid >= env.max_types) return tid;
     const TypeRec& t = env.types[tid];
@@ -391,8 +394,7 @@ __device__ __noinline__ uint32_t ty_apply_mode(TuEnv& env, uint32_t tid, uint8_t
     }
     if (ty_is_float(t) && mode == 0x44) return TID_F32;
     if (ty_is_float(t) && mode == 0x48) return TID_F64;
-    tu_diag(env, TUD_VECTOR);
-    return tid;
+    return ty_make_unsup(env);      // (an error where it is used: ty_is_unsup)
 }
 
 // A typedef name from the cursor's scope: in a function its own names first (a typedef made in a block is a local of kind 2, a variable or
@@ -591,7 +593,7 @@ __device__ inline void skip_gnu_attrs(
                         if (h == H_PACKED || h == H_PPACKED) {
                             flags |= SF_PACKED;
                         } else if (h == H_VECSZ || h == H_PVECSZ) {
-                            tu_diag(env, TUD_VECTOR);      // not implemented: the type would be a plain scalar
+                            if (attr) attr->mode = 0xFF; else tu_diag(env, TUD_VECTOR);      // not implemented: the type would be a plain scalar
                         } else if (h == H_P32) {
                             // (only parse_declarator acts on the flag, and only behind a `*`)
                             if (scan >= 2u && cur.ts->d_kind[scan - 2u] == TK_STAR) flags |= SF_PTR32;
@@ -666,6 +668,8 @@ __device__ inline void skip_gnu_attrs(
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN && cur.ts->d_kind[i+2] == TK_IDENT) {
                             uint64_t mh = cur.ts->d_val[i+2];
                             attr->mode = attr_mode(mh);
+                        } else if ((h == H_ALIGNED || h == H_PALIGNED) && cur.ts->d_kind[i+1] != TK_LPAREN) {
+                            set_align(16);   // (no number: the largest alignment of any type)
                         } else if ((h == H_ALIGNED || h == H_PALIGNED) &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN) {
                             if (cur.ts->d_kind[i+2] == TK_INT && i + 3 < cur.pos && cur.ts->d_kind[i+3] == TK_RPAREN) {
@@ -918,6 +922,7 @@ static __device__ __noinline__ uint32_t stmt_expr_name(TokCursor tc, uint32_t at
     return UINT32_MAX;
 }
 
+static __device__ __noinline__ uint32_t expr_align(TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, uint32_t tid, int depth);
 static __device__ __noinline__ uint32_t resolve_expr_type_id(
     TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, int depth)
 {
@@ -1334,6 +1339,7 @@ struct ConstEval {
     bool       failed = false;
     uint8_t    last_ct = 0; // 0=I32, 1=U32, 2=I64, 3=U64
     uint32_t   undecl = UINT32_MAX;   // a name nobody declared, as its token: an error where the value is really used (undecl_report)
+    bool       saw_ptr = false;       // a cast to a pointer type: this evaluator counts in bytes
     uint32_t   object_tok = UINT32_MAX;   // the first one, as its token
     bool       saw_object = false;    // a variable or function was read, which has no value here
     bool       saw128 = false;     // a cast to a 128-bit integer: its value does not fit here (FConstEval has it)
@@ -1660,6 +1666,8 @@ struct ConstEval {
 
     __device__ static __forceinline__ bool is_postfix(uint8_t k) { return k == TK_LBRACK || k == TK_DOT || k == TK_ARROW || k == TK_LPAREN || k == TK_INC || k == TK_DEC; }
     // sizeof / alignof of the unary expression at cur, which is not evaluated
+    // __alignof__ of the expression in tc, whose type is tid: a member has its own alignment
+    __device__ __noinline__ uint32_t align_of(TokCursor tc, uint32_t tid) { return expr_align(tc, env, ltabs, tid, depth + 1); }
     __device__ __noinline__ int64_t sizeof_expr(bool is_al) {
         const uint32_t from = cur.pos;
         for (;;) {   // prefix operators and casts
@@ -1688,7 +1696,7 @@ struct ConstEval {
         last_ct = 3;
         if (tid >= env.max_types) { failed = true; return 4; }
         ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
-        return is_al ? env.types[tid].align : env.types[tid].size;
+        return is_al ? align_of(tc, tid) : env.types[tid].size;
     }
 
     __device__ int64_t eval_primary() {
@@ -1775,6 +1783,7 @@ struct ConstEval {
                 if (t.kind == TY_I32)       { last_ct = 0; return (int32_t)v; }
                 if (t.kind == TY_U32)       { last_ct = 1; return (uint32_t)v; }
                 if (t.kind == TY_I64)       { last_ct = 2; return v; }
+                if (t.kind == TY_PTR) saw_ptr = true;
                 if (t.kind == TY_U64 || t.kind == TY_PTR) { last_ct = 3; return v; }
                 if (t.kind == TY_ENUM)      { last_ct = (t.size >= 8) ? 2 : 0; return (t.size >= 8) ? v : (int32_t)v; }
                 if (ty_is_i128(t))          { failed = saw128 = true; }
@@ -1807,7 +1816,7 @@ struct ConstEval {
                 uint32_t tid = resolve_expr_type_id(tc, env, ltabs, depth + 1);
                 if (tid != UINT32_MAX) {
                     ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
-                    return is_al ? env.types[tid].align : env.types[tid].size;
+                    return is_al ? align_of(tc, tid) : env.types[tid].size;
                 }
                 saw_object = true;   // (a type that could not be found out)
                 return 8;
@@ -2782,10 +2791,11 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
     uint32_t pos = cur.pos + 1; // consume 'enum'
     uint32_t end = cur.end;
     uint16_t df = 0, da = 0;
+    DeclAttrInfo ea{};   // (mode: `enum { ... } __attribute__((mode(byte)))`)
     if (pos < end) {
         uint8_t ak = __ldg(kinds + pos);
         if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
-            cur.pos = pos; skip_gnu_attrs(cur, env, df, da); pos = cur.pos;
+            cur.pos = pos; skip_gnu_attrs(cur, env, df, da, nullptr, nullptr, &ea); pos = cur.pos;
         }
     }
 
@@ -2877,12 +2887,12 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
         if (pos < end) {
             uint8_t ak = __ldg(kinds + pos);
             if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
-                cur.pos = pos; skip_gnu_attrs(cur, env, df, da); pos = cur.pos;
+                cur.pos = pos; skip_gnu_attrs(cur, env, df, da, nullptr, nullptr, &ea); pos = cur.pos;
             }
         }
         bool is_packed = (df & SF_PACKED) != 0;
         bool need_64 = (max_pos > 0xFFFFFFFFULL) || (min_val < -2147483648LL);
-        if ((is_packed || need_64) && enum_tid < TID_FIRST_CUSTOM) {
+        if ((is_packed || need_64 || ea.mode) && enum_tid < TID_FIRST_CUSTOM) {
             TypeRec tr{};
             tr.kind = TY_ENUM; tr.is_complete = 1; tr.size = 4; tr.align = 4;
             enum_tid = tu_alloc_type(env, tr);
@@ -2907,6 +2917,8 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
                 if (need_64) { et.size = 8; et.align = 8; }
                 if (!has_neg && max_pos > 0x7FFFFFFFULL) et.is_unsigned = 1;
             }
+            if (ea.mode == 1u || ea.mode == 2u || ea.mode == 4u || ea.mode == 8u) { et.size = et.align = ea.mode; if (!has_neg) et.is_unsigned = 1; }
+            else if (ea.mode) tu_diag(env, TUD_VECTOR);
             if (da > et.align) et.align = da;
         }
     }
@@ -2949,6 +2961,91 @@ __device__ inline bool try_parse_pragma_pack(TokCursor& cur, TuEnv& env) {
         }
     }
     return true;
+}
+
+__device__ __forceinline__ uint8_t pack_here(const TokCursor& cur, const TuEnv& env) { const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr; return d && d->body_pack ? (uint8_t)(d->body_pack - 1u) : env.pack_align; }
+// The layout of a structure or union, a member at a time: the rules of the x86-64 ABI and of GNU C's attributes.
+//   - A member stands at a multiple of its alignment: that of its type (1 if it or the structure is packed), or what an attribute of
+//     the member asks for if that is more; #pragma pack(n) limits both.
+//   - A bit-field follows the one in front, bit by bit. Unless packed or under #pragma pack it must not cross more units of its type's
+//     alignment than the type has: then it starts at the next one. `: 0` ends the unit of its type.
+//   - A named member raises the structure's alignment to its own.
+// The alignment of the member with this record; 0: a bit-field
+__device__ __forceinline__ uint32_t field_align(const FieldRec& f) { return (f.pad >> 2) ? 1u << ((f.pad >> 2) - 1u) : 0u; }
+struct StructLayout {
+    bool is_union, packed; uint32_t pack;
+    uint64_t bit;              // where the next member may start
+    uint32_t align, usize;     // usize: size of the largest member of a union
+    __device__ __noinline__ void field(const TuEnv& env, FieldRec& f) {
+        const TypeRec& t = env.types[f.type_id];
+        const uint32_t ta = t.align ? t.align : 1u, own = f.offset;      // own: what an attribute or _Alignas asks for (kept there until now)
+        const bool fp = packed || (f.pad & 1u);
+        uint32_t al = fp ? 1u : ta;
+        if (own > al) al = own;
+        if (pack && al > pack) al = pack;
+        f.pad = 0; f.bit_offset = 0;
+        if (f.bit_width == 0u) {
+            if (al > align) align = al;
+            f.pad = (uint8_t)((32 - __clz((int)al)) << 2);   // (for __alignof__ of the member)
+            if (is_union) { f.offset = 0; if (t.size > usize) usize = t.size; return; }
+            const uint64_t at = ((bit + 7u) / 8u + al - 1u) / al * al;
+            f.offset = (uint32_t)at;
+            bit = (at + t.size) * 8u;
+            return;
+        }
+        if (f.bit_width == 255u) {   // `type : 0`
+            f.bit_width = 0;
+            if (!is_union) bit = (bit + ta * 8u - 1u) / (ta * 8u) * (ta * 8u);
+            f.offset = (uint32_t)(bit / 8u);
+            return;
+        }
+        const uint32_t w = f.bit_width, unit = (t.size ? t.size : 4u) * 8u, step = ta * 8u;
+        if (pack && fp) al = own > ta ? al : (ta < pack ? ta : pack);   // (#pragma pack says it all: its limit, not 1)
+        if (f.name_len != 0u && al > align) align = al;      // (an unnamed one does not count)
+        uint64_t at = is_union ? 0u : bit;
+        if (own) { const uint64_t m = (uint64_t)(pack && own > pack ? pack : own) * 8u; at = (at + m - 1u) / m * m; }
+        uint64_t base;
+        if (!fp && !pack) {
+            if (at % step + w > unit) at = (at + step - 1u) / step * step;
+            base = at / step * step;
+        } else {
+            base = at / unit * unit;
+            if (at + w > base + unit) {
+                base = at & ~7ull;                           // a unit starting at the field's first byte
+                // Spanning more bytes than the type has cannot be accessed as one unit: any use of the field is then reported
+                // (FieldRec::pad bit 1). A char-sized field across two bytes: a 16-bit unit of the same signedness (it promotes to
+                // int just the same).
+                if (at + w > base + unit) {
+                    if (unit == 8u && (t.kind == TY_I8 || t.kind == TY_U8)) f.type_id = (t.kind == TY_U8) ? TID_U16 : TID_I16;
+                    else f.pad = 2;
+                }
+            }
+        }
+        f.offset = (uint32_t)(base / 8u);
+        f.bit_offset = (uint8_t)(at - base);
+        if (is_union) { if ((w + 7u) / 8u > usize) usize = (w + 7u) / 8u; }
+        else bit = at + w;
+    }
+    __device__ __forceinline__ uint32_t size() const { const uint64_t n = is_union ? usize : (bit + 7u) / 8u; return (uint32_t)((n + align - 1u) / align * align); }
+};
+// The alignment of the expression tc (type tid): of `s.m` and `p->m` what the structure's layout gives the member
+static __device__ __noinline__ uint32_t expr_align(TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, uint32_t tid, int depth) {
+    while (tc.end > tc.pos + 2u && __ldg(tc.kinds + tc.pos) == TK_LPAREN && __ldg(tc.kinds + tc.end - 1u) == TK_RPAREN && tc.ts->d_match && tc.ts->d_match[tc.pos] == tc.end - 1u) { tc.pos++; tc.end--; }
+    if (tc.end > tc.pos + 2u && __ldg(tc.kinds + tc.end - 1u) == TK_IDENT) {
+        const uint8_t k = __ldg(tc.kinds + tc.end - 2u);
+        if (k == TK_DOT || k == TK_ARROW) {
+            TokCursor b{tc.ts, tc.pos, tc.end - 2u, tc.dscr};
+            uint32_t at = resolve_expr_type_id(b, env, ltabs, depth + 1);
+            if (at < env.max_types && k == TK_ARROW) at = env.types[at].kind == TY_PTR || env.types[at].kind == TY_ARRAY ? env.types[at].base : UINT32_MAX;
+            if (at < env.max_types) {
+                ensure_type_complete(env, tc.ts, at, tc.dscr, 0);
+                FieldRec f{}; uint32_t ex = 0;
+                const uint32_t n = tc.end - 1u;
+                if (tu_find_field(env, tc.ts->d_src, at, __ldg(tc.vals + n), tc.src + __ldg(tc.offs + n), __ldg(tc.lens + n), f, ex) && field_align(f)) return field_align(f);
+            }
+        }
+    }
+    return env.types[tid].align;
 }
 
 // Shared SysV AMD64 struct/union byte & bitfield layout helper (used by Phase 3A, on-demand, AND Phase 3B-Layout!)
@@ -3008,97 +3105,19 @@ __device__ inline bool layout_struct_fields_dev(
             for (int c = cn - 1; c >= 0; c--) {
                 TypeRec& at = env.types[chain[c]];
                 const TypeRec& bt = env.types[at.base];
-                at.align = bt.align ? bt.align : 1;
+                if (!(at.is_packed & TYF_ALIGNED)) at.align = bt.align ? bt.align : 1;
                 if (at.is_complete) at.size = bt.size * at.array_len;
             }
         }
     }
 
-    uint32_t cur_off = 0;
-    uint32_t cur_bit = 0;
-    uint32_t max_align = (salign > 0) ? salign : 1;
-    uint32_t max_size = 0;
-
-    for (uint32_t i = 0; i < nf && fstart + i < env.max_fields; i++) {
-        FieldRec& f = env.fields[fstart + i];
-        const TypeRec& ft = env.types[f.type_id];
-        uint32_t field_align_ov = f.offset;
-        bool field_packed = packed || ((f.pad & 1) != 0);
-        f.pad = 0;
-        uint32_t fal = field_packed ? 1 : (ft.align ? ft.align : 1);
-        if (field_align_ov > fal) fal = field_align_ov;
-        if (pack_align > 0 && fal > pack_align) fal = pack_align;
-        uint32_t fsz = ft.size;
-        // (an unnamed bit-field, `int : 3` or `int : 0`, does not raise the alignment of the struct)
-        if (fal > max_align && !(f.bit_width != 0 && f.name_len == 0)) max_align = fal;
-
-        if (is_union) {
-            f.offset = 0;
-            f.bit_offset = 0;
-            if (f.bit_width == 255) f.bit_width = 0;
-            if (fsz > max_size) max_size = fsz;
-        } else {
-            if (f.bit_width != 0) {
-                uint32_t unit_bits = (fsz > 0 ? fsz : 4) * 8;
-                if (f.bit_width == 255) {
-                    // `type : 0` ends the current unit: the next field starts at a multiple of the type's
-                    // natural alignment, also under #pragma pack / packed (as GCC does).
-                    uint32_t zal = ft.align ? ft.align : 1;
-                    if (cur_bit > 0) { cur_off += (cur_bit + 7) / 8; cur_bit = 0; }
-                    cur_off = (cur_off + zal - 1) & ~(zal - 1);
-                    f.offset = cur_off; f.bit_offset = 0; f.bit_width = 0;
-                } else {
-                    uint32_t bw = f.bit_width;
-                    uint32_t total_bit = cur_off * 8 + cur_bit;
-                    // A bit-field is read and written through one object of its declared type ("unit").
-                    // GCC's layout: normally the field must lie inside a naturally aligned unit and starts
-                    // at the next one if it does not fit after the previous field. While a #pragma pack
-                    // is in effect (any value), and with __attribute__((packed)), fields simply follow
-                    // each other bit by bit.
-                    bool contiguous = field_packed || pack_align > 0;
-                    uint32_t base_bit = (total_bit / unit_bits) * unit_bits;
-                    if (total_bit + bw > base_bit + unit_bits) {
-                        if (!contiguous) {
-                            total_bit = base_bit + unit_bits;
-                            base_bit = total_bit;
-                        } else {
-                            base_bit = total_bit & ~7u;      // a unit starting at the field's first byte
-                            // Spanning more bytes than the type has cannot be accessed as one unit:
-                            // any use of the field is then reported (FieldRec::pad bit 1).
-                            if (total_bit + bw > base_bit + unit_bits) {
-                                // A char-sized field across two bytes: use a 16-bit unit of the same
-                                // signedness (it promotes to int just the same).
-                                if (unit_bits == 8u && (ft.kind == TY_I8 || ft.kind == TY_U8)) f.type_id = (ft.kind == TY_U8) ? TID_U16 : TID_I16;
-                                else f.pad = 2;
-                            }
-                        }
-                    }
-                    uint32_t base_byte = base_bit / 8u;
-                    f.offset = base_byte;
-                    f.bit_offset = (uint8_t)(total_bit - base_byte * 8);
-                    total_bit += bw;
-                    cur_off = total_bit / 8;
-                    cur_bit = total_bit % 8;
-                }
-            } else {
-                if (cur_bit > 0) { cur_off += (cur_bit + 7) / 8; cur_bit = 0; }
-                cur_off = (cur_off + fal - 1) & ~(fal - 1);
-                f.offset = cur_off;
-                f.bit_offset = 0;
-                cur_off += fsz;
-            }
-        }
-    }
-
-    if (!is_union) {
-        if (cur_bit > 0) cur_off += (cur_bit + 7) / 8;
-        max_size = (cur_off + max_align - 1) & ~(max_align - 1);
-    } else {
-        max_size = (max_size + max_align - 1) & ~(max_align - 1);
-    }
+    StructLayout lay{is_union, packed, pack_align, 0ull, salign ? (uint32_t)salign : 1u, 0u};
+    for (uint32_t i = 0; i < nf && fstart + i < env.max_fields; i++) lay.field(env, env.fields[fstart + i]);
+    const uint32_t max_size = lay.size(), max_align = lay.align;
 
     st.kind        = is_union ? TY_UNION : TY_STRUCT;
     st.is_packed   = packed ? 1 : 0;
+    for (uint32_t i = 0; i < nf && fstart + i < env.max_fields; i++) tu_need_type(env, env.fields[fstart + i].type_id, env.fields[fstart + i].name_off, env.fields[fstart + i].name_len);
     st.align       = (uint16_t)max_align;
     st.size        = max_size;
     if (!d_def_structs) st.base = 0;
@@ -3507,6 +3526,9 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
     FieldRec* lfields = fbase_ptr ? (fbase_ptr + fmark) : nullptr;
     int nf = 0;
     if (ds) ds->field_sp = fmark + max_lf;
+    // The structures inside belong to the place of this one: the pragma may be another by now
+    struct Pack { DeclScratchHdr* d; uint32_t was; __device__ ~Pack() { if (d) d->body_pack = was; } } pack{ds, ds ? ds->body_pack : 0u};
+    if (ds) ds->body_pack = (uint32_t)def.pack_align + 1u;
 
     while (cur.pos < def.rbrace && cur.kind() != TK_RBRACE) {
         uint32_t f_before = cur.pos;
@@ -3720,7 +3742,7 @@ static __device__ __noinline__ void ensure_type_complete(
     if (t.kind == TY_ARRAY) {
         ensure_type_complete(env, ts, t.base, dscr, depth + 1);
         const TypeRec& et = env.types[t.base];
-        t.align = et.align ? et.align : 1;
+        if (!(t.is_packed & TYF_ALIGNED)) t.align = et.align ? et.align : 1;
         if (t.is_complete) t.size = et.size * t.array_len;
         return;
     }
@@ -3857,7 +3879,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                     }
                     ds->deferred_structs[ds_idx] = {
                         ds->cur_tu_id, tid, lb, rb, sflags, salign,
-                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 0, env.pack_align
+                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 0, pack_here(cur, env)
                     };
                     env.types[tid].base = ds_idx + 1u;
                     return tid;
@@ -4139,19 +4161,19 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
     st.members_start = (stored_nf > 0) ? fstart : 0;
     st.members_count = stored_nf;
     if (env.single_threaded) {
-        layout_struct_fields_dev(env, tid, is_union, packed, salign, true, env.pack_align);
+        layout_struct_fields_dev(env, tid, is_union, packed, salign, true, pack_here(cur, env));
     } else {
-        if (!layout_struct_fields_dev(env, tid, is_union, packed, salign, false, env.pack_align)) {
+        if (!layout_struct_fields_dev(env, tid, is_union, packed, salign, false, pack_here(cur, env))) {
             if (ds && ds->deferred_structs && ds->deferred_struct_cnt) {
                 uint32_t ds_idx = atomicAdd(ds->deferred_struct_cnt, 1u);
                 if (ds_idx < ds->max_deferred_structs) {
                     ds->deferred_structs[ds_idx] = {
                         ds->cur_tu_id, tid, 0, 0, sflags, salign,
-                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 1, env.pack_align
+                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 1, pack_here(cur, env)
                     };
                     st.base = ds_idx + 1u;
                 } else {
-                    layout_struct_fields_dev(env, tid, is_union, packed, salign, true, env.pack_align);
+                    layout_struct_fields_dev(env, tid, is_union, packed, salign, true, pack_here(cur, env));
                 }
             } else {
                 layout_struct_fields_dev(env, tid, is_union, packed, salign, true, env.pack_align);
@@ -4749,10 +4771,12 @@ static __device__ __noinline__ uint32_t parse_declarator(
 static __device__ __noinline__ uint32_t parse_type_name(TokCursor& cur, TuEnv& env, int depth,
     const LocalTypedefTable* ltabs) {
     uint16_t fl = 0, al = 0;
-    DeclAttrInfo attr{};
+    DeclAttrInfo attr{}; const uint32_t from = cur.pos;
     uint32_t base = parse_type_specifiers(cur, env, fl, al, depth + 1, ltabs, &attr);
     uint32_t dummy = UINT32_MAX;
-    return ty_apply_mode(env, parse_declarator(cur, env, base, dummy, true, depth + 1, ltabs, nullptr, nullptr, &attr), attr.mode);
+    const uint32_t tid = ty_apply_mode(env, parse_declarator(cur, env, base, dummy, true, depth + 1, ltabs, nullptr, nullptr, &attr), attr.mode);
+    if (from < cur.end) tu_need_type(env, tid, __ldg(cur.offs + from), __ldg(cur.lens + from));
+    return tid;
 }
 
 // The alignment a declaration of a variable asks for also holds for one without it (`extern _Alignas(64) int a; int a;`).
@@ -4822,6 +4846,9 @@ struct FConstVal {
     uint8_t ct;   // integer type class as in ConstEval::last_ct (0=I32, 1=U32, 2=I64, 3=U64), and 4=I128, 5=U128
     int64_t hi = 0;   // the upper 64 bits of a 128-bit integer
 };
+
+// The number a constant expression has, whatever stands in it (StaticExpr); false: none
+static __device__ __noinline__ bool static_number(TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, FConstVal& out);
 
 struct FConstEval {
     TokCursor& cur;
@@ -4993,8 +5020,7 @@ struct FConstEval {
         }
         if (args) {
             failed = false;
-            x = eval_cond(depth + 1);
-            if (!failed && args == 2u) { if (cur.match(TK_COMMA)) y = eval_cond(depth + 1); else failed = true; }
+            failed = !static_number(cur, env, ltabs, depth + 1, x) || (args == 2u && (!cur.match(TK_COMMA) || !static_number(cur, env, ltabs, depth + 1, y)));
             if (failed) return false;
         }
         failed = !cur.match(TK_RPAREN);
@@ -5042,6 +5068,74 @@ struct FConstEval {
         return true;
     }
 
+    // -v, or ~v
+    __device__ __noinline__ FConstVal sign(FConstVal v, bool inv) {
+        if (v.fk) { if (inv) failed = true; else v.f = -v.f; return v; }   // (-0.0 stays a negative zero)
+        if (v.ct >= 4) return mk_w(inv ? ~as_w(v) : (__int128)(0 - (unsigned __int128)as_w(v)), v.ct);
+        ConstEval::ce_apply_unary(inv ? 32 : 31, v.i, v.ct);
+        return v;
+    }
+    // r in the common type of r and o
+    __device__ __noinline__ FConstVal common(FConstVal r, const FConstVal& o) {
+        const uint8_t fk = r.fk > o.fk ? r.fk : o.fk, ct = r.ct > o.ct ? r.ct : o.ct;
+        if (fk) return r.fk == fk ? r : mk_f(as_f(r), fk);
+        return ct >= 4 ? mk_w(as_w(r), ct) : mk_int(ct == 1 ? (int64_t)(uint32_t)r.i : r.i, ct);
+    }
+    // v converted to type tid
+    __device__ __noinline__ FConstVal cast(FConstVal v, uint32_t tid) {
+        const TypeRec& t = env.types[tid];
+        if (t.kind == TY_F80) return mk_ld(as_ld(v));
+        if (v.fk == 3) { v = ld_to(ld_of(v), t.kind); if (v.fk) return v; }
+        if (t.kind == TY_F32) return mk_f(as_f(v), 1);
+        if (t.kind == TY_F64 || t.kind == TY_F128) return mk_f(as_f(v), 2);
+        int64_t iv = v.fk ? (int64_t)v.f : v.i;
+        if (ty_is_i128(t)) {
+            const uint8_t c = t.kind == TY_U128 ? 5 : 4;
+            return mk_w(v.fk ? f_to_w(v.f, c == 5) : as_w(v), c);
+        }
+        switch (t.kind) {
+            case TY_BOOL: return mk_int(truthy(v) ? 1 : 0, 0);
+            case TY_I8:   return mk_int((int8_t)iv, 0);
+            case TY_U8:   return mk_int((uint8_t)iv, 0);
+            case TY_I16:  return mk_int((int16_t)iv, 0);
+            case TY_U16:  return mk_int((uint16_t)iv, 0);
+            case TY_I32:  return mk_int((int32_t)iv, 0);
+            case TY_U32:  return mk_int((uint32_t)(v.fk ? (uint64_t)v.f : (uint64_t)v.i), 1);
+            case TY_I64:  return mk_int(iv, 2);
+            case TY_U64:  return mk_int(v.fk ? (int64_t)(uint64_t)v.f : v.i, 3);
+            case TY_ENUM: return mk_int((t.size >= 8) ? iv : (int64_t)(int32_t)iv, (t.size >= 8) ? 2 : 0);
+            default: break;
+        }
+        failed = true;
+        return mk_int(0, 0);
+    }
+    // an operator but && and || on two values
+    __device__ __noinline__ FConstVal binary(uint8_t bop, FConstVal lhs, FConstVal rhs) {
+        if (!lhs.fk && !rhs.fk) {
+            if ((bop == 3 || bop == 4) && !truthy(rhs)) { failed = true; return lhs; }
+            if (lhs.ct >= 4 || rhs.ct >= 4) lhs = wide_op(bop, lhs, rhs);
+            else ConstEval::ce_apply_binary(bop, lhs.i, lhs.ct, rhs.i, rhs.ct);
+            return lhs;
+        }
+        uint8_t fk = (lhs.fk > rhs.fk) ? lhs.fk : rhs.fk;
+        if (fk == 3) return ld_op(bop, lhs, rhs);
+        double a = as_f(lhs), b = as_f(rhs);
+        if (fk == 1) { a = (double)(float)a; b = (double)(float)b; }
+        switch (bop) {
+            case 2:  lhs = mk_arith(a * b, fk, a, b); break;
+            case 3:  lhs = mk_arith(a / b, fk, a, b); break;
+            case 5:  lhs = mk_arith(a + b, fk, a, b); break;
+            case 6:  lhs = mk_arith(a - b, fk, a, b); break;
+            case 9:  lhs = mk_int(a <  b, 0); break;
+            case 10: lhs = mk_int(a <= b, 0); break;
+            case 11: lhs = mk_int(a >  b, 0); break;
+            case 12: lhs = mk_int(a >= b, 0); break;
+            case 13: lhs = mk_int(a == b, 0); break;
+            case 14: lhs = mk_int(a != b, 0); break;
+            default: failed = true; break;   // % << >> & ^ | need integer operands
+        }
+        return lhs;
+    }
     __device__ FConstVal eval_primary(int depth) {
         uint8_t k = cur.kind();
         if (k == TK_FLOAT) {
@@ -5058,31 +5152,7 @@ struct FConstEval {
                 uint32_t tid = parse_type_name(cur, env, depth + 1, ltabs);
                 if (!cur.match(TK_RPAREN) || cur.kind() == TK_LBRACE || tid >= env.max_types) { failed = true; return mk_int(0, 0); }
                 FConstVal v = eval_unary(depth + 1);
-                const TypeRec& t = env.types[tid];
-                if (t.kind == TY_F80) return mk_ld(as_ld(v));
-                if (v.fk == 3) { v = ld_to(ld_of(v), t.kind); if (v.fk) return v; }
-                if (t.kind == TY_F32) return mk_f(as_f(v), 1);
-                if (t.kind == TY_F64 || t.kind == TY_F128) return mk_f(as_f(v), 2);
-                int64_t iv = v.fk ? (int64_t)v.f : v.i;
-                if (ty_is_i128(t)) {
-                    const uint8_t c = t.kind == TY_U128 ? 5 : 4;
-                    return mk_w(v.fk ? f_to_w(v.f, c == 5) : as_w(v), c);
-                }
-                switch (t.kind) {
-                    case TY_BOOL: return mk_int(truthy(v) ? 1 : 0, 0);
-                    case TY_I8:   return mk_int((int8_t)iv, 0);
-                    case TY_U8:   return mk_int((uint8_t)iv, 0);
-                    case TY_I16:  return mk_int((int16_t)iv, 0);
-                    case TY_U16:  return mk_int((uint16_t)iv, 0);
-                    case TY_I32:  return mk_int((int32_t)iv, 0);
-                    case TY_U32:  return mk_int((uint32_t)(v.fk ? (uint64_t)v.f : (uint64_t)v.i), 1);
-                    case TY_I64:  return mk_int(iv, 2);
-                    case TY_U64:  return mk_int(v.fk ? (int64_t)(uint64_t)v.f : v.i, 3);
-                    case TY_ENUM: return mk_int((t.size >= 8) ? iv : (int64_t)(int32_t)iv, (t.size >= 8) ? 2 : 0);
-                    default: break;
-                }
-                failed = true;
-                return mk_int(0, 0);
+                return cast(v, tid);
             }
             cur.pos++;
             FConstVal v = eval_cond(depth + 1);
@@ -5113,7 +5183,7 @@ struct FConstEval {
         uint32_t before = cur.pos;
         ConstEval ev{cur, env, depth + 1, ltabs};
         int64_t iv = ev.eval_primary();
-        if (ev.failed || cur.pos == before) { failed = true; return mk_int(0, 0); }
+        if (ev.failed || ev.saw_object || cur.pos == before) { failed = true; return mk_int(0, 0); }
         return mk_int(iv, ev.last_ct);
     }
 
@@ -5173,29 +5243,7 @@ struct FConstEval {
             if (failed) break;
             if (bop == 18) { lhs = mk_int((truthy(lhs) && truthy(rhs)) ? 1 : 0, 0); continue; }
             if (bop == 19) { lhs = mk_int((truthy(lhs) || truthy(rhs)) ? 1 : 0, 0); continue; }
-            if (!lhs.fk && !rhs.fk) {
-                if ((bop == 3 || bop == 4) && !truthy(rhs)) { failed = true; break; }
-                if (lhs.ct >= 4 || rhs.ct >= 4) lhs = wide_op(bop, lhs, rhs);
-                else ConstEval::ce_apply_binary(bop, lhs.i, lhs.ct, rhs.i, rhs.ct);
-                continue;
-            }
-            uint8_t fk = (lhs.fk > rhs.fk) ? lhs.fk : rhs.fk;
-            if (fk == 3) { lhs = ld_op(bop, lhs, rhs); continue; }
-            double a = as_f(lhs), b = as_f(rhs);
-            if (fk == 1) { a = (double)(float)a; b = (double)(float)b; }
-            switch (bop) {
-                case 2:  lhs = mk_arith(a * b, fk, a, b); break;
-                case 3:  lhs = mk_arith(a / b, fk, a, b); break;
-                case 5:  lhs = mk_arith(a + b, fk, a, b); break;
-                case 6:  lhs = mk_arith(a - b, fk, a, b); break;
-                case 9:  lhs = mk_int(a <  b, 0); break;
-                case 10: lhs = mk_int(a <= b, 0); break;
-                case 11: lhs = mk_int(a >  b, 0); break;
-                case 12: lhs = mk_int(a >= b, 0); break;
-                case 13: lhs = mk_int(a == b, 0); break;
-                case 14: lhs = mk_int(a != b, 0); break;
-                default: failed = true; break;   // % << >> & ^ | need integer operands
-            }
+            lhs = binary(bop, lhs, rhs);
         }
         return lhs;
     }
@@ -5544,7 +5592,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init_fast(TokCur
     {
         ConstEval ev{cur, env, depth + 1, ltabs};
         res.ival = ev.eval_cond(); ct = ev.last_ct;
-        res.saw_object = ev.saw_object || (ev.failed && !ev.saw128);
+        res.saw_object = ev.saw_object || (ev.failed && !ev.saw128) || (ev.saw_ptr && cur.pos - from > 8u);   // (`((void *)0)` is no more than that)
         ev.undecl_report();
         if (ev.saw128) {   // (fval: the whole value, for a floating-point object)
             cur.pos = from;
@@ -5556,202 +5604,315 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init_fast(TokCur
     return res;
 }
 
-// An address constant, or an integer with one in it, by the rules of C: casts, & and *, members, elements, + and -, `?:` with a
-// constant condition. eval_global_scalar_init_fast knows the usual forms; what it does not read to the end comes here.
-struct AddrConstEval {
+// ---- Constant expressions of static objects ----
+// C's conditional expression over values that are numbers (FConstVal) or addresses: a symbol and an offset in bytes, or an offset alone
+// where a pointer was made from a number. Every operator does what its operands' types ask for; what has no constant value fails, and
+// the caller refuses it. eval_global_scalar_init_fast knows the usual forms; what it does not read to the end comes here.
+struct StaticExpr {
     TokCursor& cur;
     TuEnv& env;
     const LocalTypedefTable* ltabs;
     bool failed = false;
     uint32_t steps = 4096;     // operands and operators it may still look at: used up means refused
-    struct Val { bool sym, lval; uint8_t tkind; uint32_t target; int64_t off; uint32_t tid; };   // sym: off counts from target; lval: the object there, not its address
-
-    __device__ Val fail() { failed = true; return Val{false, false, 0, 0u, 0, TID_I64}; }
-    __device__ uint32_t elem(uint32_t tid) const { const TypeRec& t = env.types[tid]; return (t.kind == TY_PTR || t.kind == TY_ARRAY) ? t.base : UINT32_MAX; }
-    __device__ Val decay(Val v) {   // the value of an lvalue: only arrays and functions have one here, their address
-        if (failed) return v;
-        if (!v.lval) return v;
-        const uint8_t k = env.types[v.tid].kind;
-        if (k == TY_VOID) { v.lval = false; v.tid = TID_VOIDPTR; return v; }   // (a function whose type is not known yet, see unary)
-        if (k != TY_ARRAY && k != TY_FUNC) return fail();
-        v.lval = false; v.tid = tu_make_ptr(env, k == TY_ARRAY ? env.types[v.tid].base : v.tid);
-        return v;
+    struct Val {
+        bool sym, lval;        // sym: off counts from target; lval: the object there, not its address
+        uint8_t tkind; uint32_t target; int64_t off;
+        uint32_t tid;          // UINT32_MAX: a number, in n. Else a pointer, the type of the object (lval), or the 8-byte integer an address was converted to
+        FConstVal n;
+        __device__ __forceinline__ bool is_num() const { return tid == UINT32_MAX; }
+    };
+    __device__ static __forceinline__ Val num(const FConstVal& n) { return Val{false, false, 0, 0u, 0, UINT32_MAX, n}; }
+    __device__ static __forceinline__ Val num_i(int64_t i, uint8_t ct) { return num(FConstEval::mk_int(i, ct)); }
+    __device__ static __forceinline__ Val addr(uint8_t tkind, uint32_t target, uint32_t tid) { return Val{true, true, tkind, target, 0, tid, FConstEval::mk_int(0, 0)}; }
+    __device__ void fail() { failed = true; }
+    __device__ __forceinline__ bool is_ptr(const Val& v) const { return !v.is_num() && env.types[v.tid].kind == TY_PTR; }
+    __device__ __forceinline__ bool weak(const Val& v) const { return v.sym && v.tkind == REL_SYM && env.syms[v.target].is_weak; }
+    __device__ __forceinline__ bool step() { if (steps == 0u) { failed = true; return false; } steps--; return !failed; }
+    __device__ __noinline__ int64_t elem_size(uint32_t ptid) {
+        const uint32_t b = env.types[ptid].base;
+        if (b >= env.max_types) return 1;
+        ensure_type_complete(env, cur.ts, b, cur.dscr, 0);
+        const TypeRec& t = env.types[b];
+        return (t.kind == TY_VOID || t.kind == TY_FUNC) ? 1 : (int64_t)t.size;
     }
-    __device__ Val integer(int prec) {
-        ConstEval ev{cur, env, 1, ltabs};
-        const uint32_t before = cur.pos;
-        const int64_t v = prec ? ev.eval_prec(prec) : ev.eval_unary();
-        ev.undecl_report();
-        if (ev.failed || ev.saw_object || cur.pos == before) return fail();
-        return Val{false, false, 0, 0u, v, ev.last_ct == 3 ? TID_U64 : ev.last_ct == 2 ? TID_I64 : ev.last_ct == 1 ? TID_U32 : TID_I32};
-    }
-    __device__ Val unary(int depth) {
-        if (depth > 20 || failed || steps == 0u || cur.pos >= cur.end) return fail();
-        steps--;
-        const uint8_t k = cur.kind();
-        Val v{};
-        if (k == TK_AMP) {
-            cur.pos++;
-            v = unary(depth + 1);
-            if (failed || !v.lval) return fail();
-            v.lval = false; v.tid = tu_make_ptr(env, v.tid);
-            return v;
-        }
-        if (k == TK_STAR) {
-            cur.pos++;
-            v = decay(unary(depth + 1));
-            if (failed || env.types[v.tid].kind != TY_PTR) return fail();
-            v.lval = true; v.tid = env.types[v.tid].base;
-            return v;
-        }
-        if (k == TK_LPAREN) {
-            TokCursor tp{cur.ts, cur.pos + 1, cur.end, cur.dscr};
-            if (is_type_start(tp, env, ltabs)) {
-                const uint32_t from = cur.pos;
-                cur.pos++;
-                const uint32_t tid = parse_type_name(cur, env, depth + 1, ltabs);
-                if (!cur.match(TK_RPAREN) || cur.kind() == TK_LBRACE || tid >= env.max_types) return fail();
-                v = decay(unary(depth + 1));
-                if (failed) return v;
-                if (!v.sym) { if (env.types[tid].kind != TY_PTR) { cur.pos = from; return integer(0); } v.tid = tid; return v; }   // (the operand is parsed once: twice per cast would be 2^n)
-                if (env.types[tid].kind != TY_PTR && env.types[tid].size != 8u) return fail();
-                v.tid = tid;
-                return v;
+    // The value of an lvalue: an array or a function has its address; a `const` number of this file that is set has that number
+    __device__ __noinline__ void decay(Val& v) {
+        if (failed || !v.lval) return;
+        const TypeRec& t = env.types[v.tid];
+        if (t.kind == TY_ARRAY || t.kind == TY_FUNC) { v.lval = false; v.tid = tu_make_ptr(env, t.kind == TY_ARRAY ? t.base : v.tid); return; }
+        if (t.kind == TY_VOID) { v.lval = false; v.tid = TID_VOIDPTR; return; }   // (a function whose type is not known yet, see unary)
+        if (v.sym && v.tkind == REL_SYM && v.off == 0) {
+            const SymRec& sr = env.syms[v.target];
+            if (sr.kind == SYM_VAR && sr.is_inline_asm == 7 && sr.is_defined && !sr.is_weak && sr.section == SEC_DATA && sr.type_id == v.tid && sr.val >= 0 && (uint64_t)sr.val + t.size <= env.data_cap && t.size <= 8u) {
+                uint64_t u = 0;
+                for (uint32_t b = 0; b < t.size; b++) u |= (uint64_t)env.data[sr.val + b] << (8u * b);
+                FConstEval fe{cur, env, ltabs};
+                const FConstVal c = fe.cast(FConstEval::mk_int((int64_t)u, 2), v.tid);
+                if (!fe.failed) { v = num(c); return; }
             }
-            cur.pos++;
-            v = cond(depth + 1);
-            if (!cur.match(TK_RPAREN)) return fail();
-        } else if (k == TK_IDENT) {
-            int32_t sid = -1;
-            const int32_t li = ltabs ? ltabs->find_local_var(cur.ts->d_src, cur.tok_val(), cur.tok_str(), cur.tok_len()) : -1;
-            if (li >= 0) { if (ltabs->locals[li].kind != 1) return integer(0); sid = ltabs->locals[li].rbp_off; }
-            else sid = tu_find_sym(env, cur.ts->d_src, env.sym_hash, cur.tok_val(), cur.tok_str(), cur.tok_len());
-            if (sid >= 0 && (uint32_t)sid >= env.num_syms) return fail();
-            if (sid < 0 || (env.syms[sid].kind != SYM_VAR && env.syms[sid].kind != SYM_FUNC)) return integer(0);
-            cur.pos++;
-            // The declaration pass leaves the types of functions to a later stage: until then type_id is no index.
-            uint32_t st = env.syms[sid].type_id;
-            if (st >= env.num_types || st >= env.max_types) { if (env.syms[sid].kind != SYM_FUNC) return fail(); st = TID_VOID; }
-            v = Val{true, true, REL_SYM, (uint32_t)sid, 0, st};
-        } else if (k == TK_STR) {
+        }
+        fail();
+    }
+    __device__ __noinline__ void cast(Val& v, uint32_t tid) {
+        decay(v);
+        if (failed || tid >= env.max_types) return fail();
+        const TypeRec& t = env.types[tid];
+        if (v.sym) {
+            if (t.kind == TY_PTR || (ty_is_int(t) && t.size == 8u && t.kind != TY_BOOL)) v.tid = tid;
+            else if (t.kind == TY_BOOL && !weak(v)) v = num_i(1, 0);
+            else fail();
+            return;
+        }
+        if (t.kind == TY_PTR) { if (v.is_num()) { if (v.n.fk) return fail(); v.off = v.n.i; } v.tid = tid; return; }
+        FConstEval fe{cur, env, ltabs};
+        const FConstVal c = fe.cast(v.is_num() ? v.n : FConstEval::mk_int(v.off, 3), tid);
+        if (fe.failed) fail(); else v = num(c);
+    }
+    __device__ bool truth(const Val& v) { if (v.is_num()) return FConstEval::truthy(v.n); if (!v.sym) return v.off != 0; if (weak(v)) failed = true; return true; }
+    // a = a op b
+    __device__ __noinline__ void binary(uint8_t op, Val& a, Val& b) {
+        decay(a); decay(b);
+        if (failed) return;
+        if (a.is_num() && b.is_num()) { FConstEval fe{cur, env, ltabs}; const FConstVal c = fe.binary(op, a.n, b.n); if (fe.failed) fail(); else a = num(c); return; }
+        if ((a.is_num() && a.n.fk) || (b.is_num() && b.n.fk)) return fail();
+        const bool pa = is_ptr(a), pb = is_ptr(b), same = a.sym == b.sym && (!a.sym || (a.tkind == b.tkind && a.target == b.target));
+        if (op == 5) {
+            if (a.is_num()) { const int64_t n = a.n.i; a = b; if (!a.is_num()) a.off += n * (is_ptr(a) ? elem_size(a.tid) : 1); return; }
+            if (!b.is_num()) return fail();
+            a.off += b.n.i * (is_ptr(a) ? elem_size(a.tid) : 1);
+            return;
+        }
+        if (op == 6) {
+            if (b.is_num()) { a.off -= b.n.i * (pa ? elem_size(a.tid) : 1); return; }
+            if (a.is_num() || pa != pb || !same) return fail();
+            const int64_t e = pa ? elem_size(a.tid) : 1;
+            if (e) a = num_i((a.off - b.off) / e, 2); else fail();
+            return;
+        }
+        if (op < 9 || op > 14) return fail();
+        if (a.is_num()) a.off = a.n.i;
+        if (b.is_num()) b.off = b.n.i;
+        const uint64_t x = (uint64_t)a.off, y = (uint64_t)b.off;
+        if (!same) {   // equal or not is known of an object and null, and of the beginnings of two objects (one may end where the other starts)
+            if ((op != 13 && op != 14) || weak(a) || weak(b) || (a.sym && !b.sym && b.off != 0) || (b.sym && !a.sym && a.off != 0) || (a.sym && b.sym && (a.off != 0 || b.off != 0))) return fail();
+            a = num_i(op == 14, 0);
+            return;
+        }
+        a = num_i(op == 9 ? x < y : op == 10 ? x <= y : op == 11 ? x > y : op == 12 ? x >= y : op == 13 ? x == y : x != y, 0);
+    }
+    // Behind an operand that is not evaluated: to the next || ? : , or closing bracket outside of brackets (`?` `:` pairs are stepped over with pairs)
+    __device__ __noinline__ void skip_dead(bool pairs) {
+        int d = 0, q = 0;
+        for (; cur.pos < cur.end; cur.pos++) {
+            const uint8_t k = cur.kind();
+            if (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE) { d++; continue; }
+            if (k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE) { if (d-- == 0) return; continue; }
+            if (d) continue;
+            if (k == TK_COMMA || k == TK_SEMI || k == TK_EOF || (k == TK_LOR && !pairs)) return;
+            if (k == TK_QUEST) { if (!pairs) return; q++; }
+            if (k == TK_COLON && q-- == 0) return;
+        }
+    }
+    // (Out of line, so that the recursive functions stay small on the stack:)
+    // a string, a name, a literal, sizeof and its like, a builtin
+    __device__ __noinline__ void leaf(Val& v, int depth) {
+        const uint8_t k = cur.kind();
+        if (k == TK_STR) {
             uint32_t len = 0, tid = 0;
             const uint32_t ro = emit_string_to_rodata(cur, env, len, &tid);
-            v = Val{true, true, REL_RODATA, ro, 0, tid};
-        } else if (k == TK_INT && cur.kind(1) == TK_LBRACK) {   // 2[arr]
-            v = Val{false, false, 0, 0u, (int64_t)cur.tok_val(), TID_I64};
+            v = addr(REL_RODATA, ro, tid);
+        } else {
+            int32_t sid = -1;
+            if (k == TK_IDENT) {
+                const int32_t li = ltabs ? ltabs->find_local_var(cur.ts->d_src, cur.tok_val(), cur.tok_str(), cur.tok_len()) : -1;
+                if (li >= 0) { if (ltabs->locals[li].kind == 1) sid = ltabs->locals[li].rbp_off; }
+                else sid = tu_find_sym(env, cur.ts->d_src, env.sym_hash, cur.tok_val(), cur.tok_str(), cur.tok_len());
+                if (sid >= 0 && ((uint32_t)sid >= env.num_syms || (env.syms[sid].kind != SYM_VAR && (env.syms[sid].kind != SYM_FUNC || cur.kind(1) == TK_LPAREN)))) sid = -1;
+            }
+            if (sid >= 0) {
+                cur.pos++;
+                // The declaration pass leaves the types of functions to a later stage: until then type_id is no index.
+                uint32_t st = env.syms[sid].type_id;
+                if (st >= env.num_types || st >= env.max_types) { if (env.syms[sid].kind != SYM_FUNC) return fail(); st = TID_VOID; }
+                v = addr(REL_SYM, (uint32_t)sid, st);
+            } else {   // literals, enumerators, sizeof and its like, builtins
+                FConstEval fe{cur, env, ltabs};
+                const uint32_t before = cur.pos;
+                const FConstVal c = fe.eval_primary(depth + 1);
+                if (fe.failed || cur.pos == before) return fail();
+                v = num(c);
+            }
+        }
+    }
+    // `.name` or `->name` behind v
+    __device__ __noinline__ void member(Val& v) {
+        if (!step()) return fail();
+        if (cur.kind() == TK_ARROW) { decay(v); if (failed || !is_ptr(v)) return fail(); v.tid = env.types[v.tid].base; v.lval = true; }
+        cur.pos++;
+        if (!v.lval || v.is_num()) return fail();
+        ensure_type_complete(env, cur.ts, v.tid, cur.dscr, 0);
+        FieldRec f{}; uint32_t ex = 0;
+        if (!tu_find_field(env, cur.ts->d_src, v.tid, cur.tok_val(), cur.tok_str(), cur.tok_len(), f, ex) || f.bit_width) return fail();
+        v.off += (int64_t)(f.offset + ex); v.tid = f.type_id;
+        cur.pos++;
+    }
+    // `(type)` at cur: 1 and the type, 0: none, 2: one that cannot be computed (a compound literal)
+    __device__ __noinline__ int cast_type(uint32_t& tid) {
+        TokCursor tp{cur.ts, cur.pos + 1, cur.end, cur.dscr};
+        if (!is_type_start(tp, env, ltabs)) return 0;
+        cur.pos++;
+        tid = parse_type_name(cur, env, 1, ltabs);
+        return (cur.match(TK_RPAREN) && cur.kind() != TK_LBRACE) ? 1 : 2;
+    }
+    __device__ __noinline__ void apply_sign(Val& v, bool inv) {
+        FConstEval fe{cur, env, ltabs};
+        v.n = fe.sign(v.n, inv);
+        if (fe.failed) failed = true;
+    }
+    __device__ void unary(Val& v, int depth) {
+        if (depth > 24 || cur.pos >= cur.end || !step()) return fail();   // (depth: operands inside operands)
+        const uint8_t k = cur.kind();
+        if (k == TK_AMP || k == TK_STAR || k == TK_PLUS || k == TK_MINUS || k == TK_TILDE || k == TK_BANG || k == TK_EXTENSION) {
             cur.pos++;
-        } else return integer(0);
+            unary(v, depth + 1);
+            if (k != TK_AMP && k != TK_EXTENSION) decay(v);
+            if (failed) return;
+            if (k == TK_AMP) { if (!v.lval) return fail(); v.lval = false; v.tid = tu_make_ptr(env, v.tid); }
+            else if (k == TK_STAR) { if (!is_ptr(v)) return fail(); v.lval = true; v.tid = env.types[v.tid].base; }
+            else if (k == TK_BANG) { const bool b = !truth(v); v = num_i(b, 0); }
+            else if (k == TK_MINUS || k == TK_TILDE) { if (!v.is_num()) return fail(); apply_sign(v, k == TK_TILDE); }
+            return;
+        }
+        if (k == TK_LPAREN) {
+            uint32_t tid = 0;
+            const int c = cast_type(tid);
+            if (c == 2) return fail();
+            if (c == 1) { unary(v, depth + 1); cast(v, tid); return; }
+            cur.pos++;
+            cond(v, depth + 1);
+            if (!cur.match(TK_RPAREN)) return fail();
+        } else leaf(v, depth);
         while (!failed) {   // postfix
-            if (steps == 0u) return fail();
-            steps--;
             const uint8_t pk = cur.kind();
-            if (pk == TK_LBRACK) {
-                cur.pos++;
-                Val b = decay(v), ix = decay(cond(depth + 1));
-                if (!failed && !b.sym && ix.sym) { const Val x = b; b = ix; ix = x; }
-                if (failed || !cur.match(TK_RBRACK) || ix.sym || env.types[b.tid].kind != TY_PTR) return fail();
-                const uint32_t et = env.types[b.tid].base;
-                ensure_type_complete(env, cur.ts, et, cur.dscr, 0);
-                b.off += ix.off * (int64_t)env.types[et].size; b.lval = true; b.tid = et;
-                v = b;
-            } else if ((pk == TK_DOT || pk == TK_ARROW) && cur.kind(1) == TK_IDENT) {
-                if (pk == TK_ARROW) { v = decay(v); if (failed || env.types[v.tid].kind != TY_PTR) return fail(); v.tid = env.types[v.tid].base; v.lval = true; }
-                cur.pos++;
-                ensure_type_complete(env, cur.ts, v.tid, cur.dscr, 0);
-                FieldRec f{}; uint32_t ex = 0;
-                if (!v.lval || !tu_find_field(env, cur.ts->d_src, v.tid, cur.tok_val(), cur.tok_str(), cur.tok_len(), f, ex) || f.bit_width) return fail();
-                v.off += (int64_t)(f.offset + ex); v.tid = f.type_id;
-                cur.pos++;
-            } else break;
+            if (pk == TK_LBRACK) index(v, depth + 1);
+            else if ((pk == TK_DOT || pk == TK_ARROW) && cur.kind(1) == TK_IDENT) member(v);
+            else break;
         }
-        return v;
     }
-    __device__ Val sum(int depth) {
-        Val a;
-        {   // a product has no address in it
-            const uint32_t from = cur.pos;
-            a = unary(depth + 1);
-            const uint8_t k = cur.kind();
-            if (!failed && !a.sym && (k == TK_STAR || k == TK_SLASH || k == TK_PERCENT)) { cur.pos = from; a = integer(10); }
+    __device__ __noinline__ void index(Val& v, int depth) {
+        if (!step()) return fail();
+        cur.pos++;
+        Val i;
+        cond(i, depth);
+        binary(5, v, i);
+        if (failed || !cur.match(TK_RBRACK) || !is_ptr(v)) return fail();
+        v.lval = true; v.tid = env.types[v.tid].base;
+    }
+    __device__ static __noinline__ int op_at(uint8_t k, uint8_t& op) {   // precedence of a binary operator, 0: none
+        switch (k) {
+            case TK_STAR:    op = 2;  return 10;
+            case TK_SLASH:   op = 3;  return 10;
+            case TK_PERCENT: op = 4;  return 10;
+            case TK_PLUS:    op = 5;  return 9;
+            case TK_MINUS:   op = 6;  return 9;
+            case TK_SHL:     op = 7;  return 8;
+            case TK_SHR:     op = 8;  return 8;
+            case TK_LT:      op = 9;  return 7;
+            case TK_LE:      op = 10; return 7;
+            case TK_GT:      op = 11; return 7;
+            case TK_GE:      op = 12; return 7;
+            case TK_EQ:      op = 13; return 6;
+            case TK_NE:      op = 14; return 6;
+            case TK_AMP:     op = 15; return 5;
+            case TK_CARET:   op = 16; return 4;
+            case TK_PIPE:    op = 17; return 3;
+            case TK_LAND:    op = 18; return 2;
+            case TK_LOR:     op = 19; return 1;
+            default:         return 0;
         }
-        while (!failed && (cur.kind() == TK_PLUS || cur.kind() == TK_MINUS)) {
-            if (steps == 0u) return fail();
-            steps--;
-            const bool minus = cur.kind() == TK_MINUS;
+    }
+    __device__ void level(Val& a, int min_prec, int depth) {
+        unary(a, depth);
+        while (!failed && cur.pos < cur.end) {
+            uint8_t op = 0;
+            const int prec = op_at(cur.kind(), op);
+            if (prec == 0 || prec < min_prec) break;
             cur.pos++;
-            a = decay(a);
-            const uint32_t from = cur.pos;
-            Val b = decay(unary(depth + 1));
-            const uint8_t k = cur.kind();
-            if (!failed && !b.sym && (k == TK_STAR || k == TK_SLASH || k == TK_PERCENT)) { cur.pos = from; b = integer(10); }
-            if (failed) break;
-            const bool pa = env.types[a.tid].kind == TY_PTR, pb = env.types[b.tid].kind == TY_PTR;
-            auto size = [&](uint32_t t) -> int64_t { const uint32_t bt = env.types[t].base; ensure_type_complete(env, cur.ts, bt, cur.dscr, 0); return env.types[bt].size ? (int64_t)env.types[bt].size : 1; };
-            if (minus && pa && pb) {
-                if (a.sym != b.sym || (a.sym && (a.target != b.target || a.tkind != b.tkind))) return fail();
-                a.off = (a.off - b.off) / size(a.tid); a.sym = false; a.tid = TID_I64;
-            } else if (pb) {
-                if (pa || minus || a.sym) return fail();
-                b.off += a.off * size(b.tid); a = b;
-            } else if (b.sym) {
-                if (minus || pa || a.sym) return fail();
-                b.off += a.off; a = b;
-            } else a.off += (minus ? -b.off : b.off) * (pa ? size(a.tid) : 1);
+            if (!step()) break;
+            if (prec <= 2) {
+                decay(a);
+                const bool l = truth(a);
+                if (failed) break;
+                if (l == (prec == 1)) { skip_dead(false); a = num_i(l, 0); continue; }
+                level(a, prec + 1, depth);
+                decay(a);
+                const bool r = !failed && truth(a);
+                a = num_i(r, 0);
+                continue;
+            }
+            Val b;
+            level(b, prec + 1, depth);
+            binary(op, a, b);
         }
-        return a;
     }
-    __device__ Val cond(int depth) {
-        if (depth > 20 || failed) return fail();
-        // `c ? a : b`: the condition is an integer constant expression
-        uint32_t q = UINT32_MAX; int d = 0;
-        for (uint32_t p = cur.pos; p < cur.end; p++) {
-            if (p - cur.pos > 65536u) return fail();
-            const uint8_t k = __ldg(cur.kinds + p);
-            if (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE) d++;
-            else if (k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE) { if (--d < 0) break; }
-            else if (d == 0 && (k == TK_COMMA || k == TK_SEMI || k == TK_COLON || k == TK_EOF)) break;
-            else if (d == 0 && k == TK_QUEST) { q = p; break; }
+    // An arm of ?: that is not taken: its type counts, if it can be found out
+    __device__ __noinline__ bool dead_arm(Val& v, int depth) {
+        const uint32_t from = cur.pos;
+        cond(v, depth);
+        decay(v);
+        if (!failed) return true;
+        failed = steps == 0u;
+        cur.pos = from;
+        skip_dead(true);
+        return false;
+    }
+    // live, in the type that it and the arm not taken have together
+    __device__ __noinline__ void common(Val& live, const Val& dead) {
+        if (live.is_num() && dead.is_num()) { FConstEval fe{cur, env, ltabs}; live.n = fe.common(live.n, dead.n); }
+        else if (is_ptr(dead) && live.is_num() && !live.n.fk) { live.off = live.n.i; live.tid = dead.tid; }
+        else if (is_ptr(dead) && is_ptr(live)) {   // (void *)0 takes the other's type, any other void * gives its own
+            const bool vl = env.types[env.types[live.tid].base].kind == TY_VOID, vd = env.types[env.types[dead.tid].base].kind == TY_VOID;
+            if ((vl && !live.sym && live.off == 0) || (vd && (dead.sym || dead.off != 0))) live.tid = dead.tid;
         }
-        if (q == UINT32_MAX) return sum(depth + 1);
-        TokCursor cc{cur.ts, cur.pos, q, cur.dscr};
-        ConstEval ev{cc, env, 1, ltabs};
-        int64_t c = ev.eval_cond();
-        if (ev.failed || cc.pos != q) {   // ... or compares addresses
-            TokCursor ac{cur.ts, cur.pos, q, cur.dscr};
-            AddrConstEval ae{ac, env, ltabs};
-            ae.steps = steps;
-            const Val x = ae.decay(ae.sum(depth + 1));
-            const uint8_t ok = ac.kind();
-            Val y{};
-            if (!ae.failed && ac.pos != q && (ok == TK_EQ || ok == TK_NE)) { ac.pos++; y = ae.decay(ae.sum(depth + 1)); }
-            auto weak = [&](const Val& w) { return w.sym && w.tkind == REL_SYM && env.syms[w.target].is_weak; };
-            steps = ae.steps;
-            if (ae.failed || ac.pos != q || weak(x) || weak(y)) return fail();
-            // two different objects: unequal only if the addresses are of their beginnings (one may end where the other starts)
-            if (x.sym && y.sym && (x.tkind != y.tkind || x.target != y.target) && (x.off != 0 || y.off != 0)) return fail();
-            if ((x.sym && !y.sym && y.off != 0) || (y.sym && !x.sym && x.off != 0)) return fail();
-            const bool eq = x.sym == y.sym && (!x.sym || (x.tkind == y.tkind && x.target == y.target)) && x.off == y.off;
-            c = ok == TK_EQ ? eq : !eq;
-        }
-        cur.pos = q + 1u;
-        const Val a = decay(cond(depth + 1));
+    }
+    __device__ __noinline__ void arms(Val& v, int depth) {   // behind the `?`; v: the condition
+        decay(v);
+        const bool t = truth(v);
+        if (failed) return;
+        Val dead; bool known = false;
+        if (cur.kind() == TK_COLON) { if (!t) { dead = v; known = true; } }   // `a ?: b`
+        else if (t) { cond(v, depth); decay(v); }
+        else known = dead_arm(dead, depth);
         if (failed || !cur.match(TK_COLON)) return fail();
-        const Val b = decay(cond(depth + 1));
-        if (failed) return a;
-        Val r = c ? a : b;
-        if (env.types[a.tid].kind == TY_PTR || env.types[b.tid].kind == TY_PTR) { if (env.types[r.tid].kind != TY_PTR) r.tid = c ? b.tid : a.tid; }
-        return r;
+        if (t) known = dead_arm(dead, depth);
+        else { cond(v, depth); decay(v); }
+        if (!failed && known) common(v, dead);
+    }
+    __device__ __noinline__ void cond(Val& v, int depth) {
+        if (failed) return;
+        level(v, 1, depth);
+        if (!failed && cur.match(TK_QUEST)) arms(v, depth);
     }
 };
-
+static __device__ __noinline__ bool static_number(TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, FConstVal& out) {
+    StaticExpr e{cur, env, ltabs};
+    StaticExpr::Val v;
+    e.cond(v, depth);
+    e.decay(v);
+    if (e.failed || !v.is_num()) return false;
+    out = v.n;
+    return true;
+}
 static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& cur, TuEnv& env, int depth, const LocalTypedefTable* ltabs = nullptr) {
     const uint32_t from = cur.pos;
     GlobalInitVal res = eval_global_scalar_init_fast(cur, env, depth, ltabs);
     const auto at_end = [&]() { const uint8_t k = cur.kind(); return cur.pos >= cur.end || k == TK_COMMA || k == TK_RBRACE || k == TK_SEMI || k == TK_EOF; };
     if (at_end() && !res.saw_object) return res;
     cur.pos = from;
-    AddrConstEval ae{cur, env, ltabs};
-    const AddrConstEval::Val v = ae.decay(ae.cond(0));
+    StaticExpr ae{cur, env, ltabs};
+    StaticExpr::Val v;
+    ae.cond(v, 0);
+    ae.decay(v);
     if (ae.failed || !at_end()) {   // refused: go on behind it
         tu_diag(env, TUD_CONST_INIT);
         cur.pos = from;
@@ -5764,6 +5925,12 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
         return res;
     }
     GlobalInitVal r{};
+    if (v.is_num()) {   // (as eval_global_float_init)
+        if (v.n.fk == 3) { const F80 x = FConstEval::ld_of(v.n); r.is_float = true; r.fval = f80_to_double(x); r.ival = f80_neg(x) ? f80_to_i64(x) : (int64_t)f80_to_u64(x); }
+        else if (v.n.fk) { r.is_float = true; r.fval = v.n.f; r.ival = (v.n.f >= 9223372036854775808.0) ? (int64_t)(uint64_t)v.n.f : (int64_t)v.n.f; }
+        else { r.ival = v.n.i; r.fval = FConstEval::as_f(v.n); r.is_unsigned_int = (v.n.ct & 1) != 0; }
+        return r;
+    }
     r.ival = v.off;
     if (v.sym) { r.has_reloc = true; r.reloc_target = v.target; r.reloc_tkind = v.tkind; if (v.tkind == REL_RODATA) { r.reloc_target = v.target + (uint32_t)v.off; r.ival = 0; } else if (env.types[v.tid].kind == TY_PTR) r.addr_tid = env.types[v.tid].base; }
     return r;
@@ -6943,13 +7110,7 @@ __device__ inline void run_tu_decl_pass_dev(
                             (env.types[decl_tid].kind == TY_STRUCT || env.types[decl_tid].kind == TY_UNION)) {
                             ensure_type_complete(env, &ts, decl_tid, cur.dscr, 0);
                         }
-                        if (dalign > env.types[decl_tid].align) {
-                            TypeRec tr = env.types[decl_tid];
-                            tr.align = dalign;
-                            tr.size = (tr.size + dalign - 1) & ~(dalign - 1);
-                            tr.ptr_tid = UINT32_MAX;
-                            decl_tid = tu_alloc_type(env, tr);
-                        }
+                        decl_tid = tu_typedef_aligned(env, decl_tid, dalign);
                     }
                     int32_t ex = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
                     if (ex < 0) {
@@ -10675,26 +10836,9 @@ __device__ inline bool run_deferred_struct_parse_fast_dev(
     if (can_layout) {
         bool is_union = (def.is_union != 0);
         bool packed   = ((def.sflags & SF_PACKED) != 0);
-        uint32_t cur_off   = 0u;
-        uint32_t max_align = (def.salign > 0u) ? def.salign : 1u;
-        uint32_t max_size  = 0u;
-        for (uint32_t i = 0; i < nf; i++) {
-            const TypeRec& ft = env.types[fbuf[i].type_id];
-            uint32_t fal = packed ? 1u : (ft.align ? ft.align : 1u);
-            if (def.pack_align > 0u && fal > def.pack_align) fal = def.pack_align;
-            uint32_t fsz = ft.size;
-            if (fal > max_align) max_align = fal;
-            if (is_union) {
-                fbuf[i].offset = 0u;
-                if (fsz > max_size) max_size = fsz;
-            } else {
-                cur_off = (cur_off + fal - 1u) & ~(fal - 1u);
-                fbuf[i].offset = cur_off;
-                cur_off += fsz;
-            }
-        }
-        max_size = is_union ? ((max_size + max_align - 1u) & ~(max_align - 1u))
-                            : ((cur_off + max_align - 1u) & ~(max_align - 1u));
+        StructLayout lay{is_union, packed, def.pack_align, 0ull, def.salign ? (uint32_t)def.salign : 1u, 0u};
+        for (uint32_t i = 0; i < nf; i++) lay.field(env, fbuf[i]);
+        const uint32_t max_size = lay.size(), max_align = lay.align;
         uint32_t fstart = (nf > 0u) ? atomicAdd(&env.num_fields, nf) : 0u;
         for (uint32_t i = 0; i < nf; i++) {
             if (fstart + i < env.max_fields) env.fields[fstart + i] = fbuf[i];
@@ -10706,6 +10850,7 @@ __device__ inline bool run_deferred_struct_parse_fast_dev(
         st.members_count = stored_nf;
         st.kind          = is_union ? TY_UNION : TY_STRUCT;
         st.is_packed     = packed ? 1 : 0;
+        for (uint32_t i = 0; i < stored_nf; i++) tu_need_type(env, env.fields[fstart + i].type_id, env.fields[fstart + i].name_off, env.fields[fstart + i].name_len);
         st.align         = (uint16_t)max_align;
         st.size          = max_size;
         st.is_complete   = 1;
@@ -12384,13 +12529,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                     (env.types[decl_tid].kind == TY_STRUCT || env.types[decl_tid].kind == TY_UNION)) {
                                     ensure_type_complete(env, &ts, decl_tid, cur.dscr, 0);
                                 }
-                                if (dalign > env.types[decl_tid].align) {
-                                    TypeRec tr = env.types[decl_tid];
-                                    tr.align = dalign;
-                                    tr.size = (tr.size + dalign - 1) & ~(dalign - 1);
-                                    tr.ptr_tid = UINT32_MAX;
-                                    decl_tid = tu_alloc_type(env, tr);
-                                }
+                                decl_tid = tu_typedef_aligned(env, decl_tid, dalign);
                             }
                             int32_t ex = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
                             if (ex < 0) {
