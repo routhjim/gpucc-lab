@@ -11,7 +11,7 @@ int main(int argc, char** argv) {
     Options o; std::vector<std::string> names; std::string base; bool verbose = false; size_t batch = 64;
     for (int a = 1; a < argc; a++) {
         const std::string s = argv[a];
-        if (s == "-s") o.steps = atoi(argv[++a]); else if (s == "-j") o.threads = atoi(argv[++a]); else if (s == "-v") verbose = true; else if (s == "-old") o.old_c = true; else if (s == "-base") base = argv[++a];
+        if (s == "-s") o.steps = atoi(argv[++a]); else if (s == "-j") o.threads = atoi(argv[++a]); else if (s == "-v") verbose = true; else if (s == "-old") o.relax = RELAX_ALL; else if (s == "-base") base = argv[++a];
         else if (s[0] == '@') { std::ifstream f(s.substr(1)); for (std::string l; std::getline(f, l);) if (!l.empty()) names.push_back(l); } else names.push_back(s);
     }
     auto read = [](const std::string& n) { std::ifstream f(n, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); };

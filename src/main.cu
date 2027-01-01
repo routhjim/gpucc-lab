@@ -122,7 +122,8 @@ struct CliOpts {
     bool ptr32_report = false;
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
-    bool old_c = false;            // -std=gnu89, -ansi, -fpermissive ...: what C89 allowed is no error
+    bool std_c23 = false;          // -std=gnu23 ...
+    uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
@@ -429,7 +430,12 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
             exit(0);
         }
-        else if (a == "-std=gnu89" || a == "-std=c89" || a == "-std=gnu90" || a == "-std=c90" || a == "-std=iso9899:1990" || a == "-std=iso9899:199409" || a == "-ansi" || a == "-fpermissive") { opt.old_c = true; }
+        else if (a == "-std=gnu89" || a == "-std=c89" || a == "-std=gnu90" || a == "-std=c90" || a == "-std=iso9899:1990" || a == "-std=iso9899:199409" || a == "-ansi" || a == "-fpermissive") { opt.check_relax = 15; }
+        else if (a == "-std=gnu23" || a == "-std=c23" || a == "-std=gnu2x" || a == "-std=c2x") opt.std_c23 = true;
+        else if (a == "-Wno-implicit-int" || a == "-Wno-error=implicit-int") opt.check_relax |= 1;
+        else if (a == "-Wno-int-conversion" || a == "-Wno-error=int-conversion") opt.check_relax |= 2;
+        else if (a == "-Wno-incompatible-pointer-types" || a == "-Wno-error=incompatible-pointer-types") opt.check_relax |= 4;
+        else if (a == "-Wno-return-mismatch" || a == "-Wno-error=return-mismatch") opt.check_relax |= 8;
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -1166,7 +1172,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         {   // GPUCC_CHECK=0: take invalid source as it is, warn: say what is wrong and go on, <n>: only the first n steps (docs/diagnostics.md)
-            CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.old_c = opt.old_c;
+            CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.relax = opt.check_relax; rq.c23 = opt.std_c23;
             if (const char* e = getenv("GPUCC_CHECK")) { if (strcmp(e, "warn") == 0) rq.warn = true; else rq.steps = atoi(e); }
         }
         gpucc_fx_strict(opt.strict_aliasing);
