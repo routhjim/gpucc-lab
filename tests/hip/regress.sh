@@ -179,6 +179,13 @@ for v in "GPUCC_BITSEL=0:0 0 0 0" "A=1:1 1 0 0"; do
 done
 for s in 1 2 3; do python3 tests/hip/fuzz_bitsel.py $s > $W/fbs$s.c; gcc -O1 -w $W/fbs$s.c -o $W/fbs.g; rm -f $W/fbs.x; $R 60 $G -w $W/fbs$s.c -o $W/fbs.x >/dev/null 2>&1
   [ -x $W/fbs.x ] && [ "$($W/fbs.g)" = "$($W/fbs.x)" ] && ok "fuzz_bitsel $s" || bad "fuzz_bitsel $s"; done
+# The sign extension of an `int` where it is made instead of at every use (tests/hip/sxdef.c): the same answers, and fewer of them in `decode` and `args`.
+gcc -O1 -w tests/hip/sxdef.c -o $W/sxdef.gcc; $W/sxdef.gcc > $W/sxdef.ref
+for v in 0 1; do rm -f $W/sxdef.$v; GPUCC_SXDEF=$v GPUCC_O2_CHECK=1 $R 60 $G -w tests/hip/sxdef.c -o $W/sxdef.$v >/dev/null 2>&1; $W/sxdef.$v 2>/dev/null | cmp -s - $W/sxdef.ref && ok "sxdef [$v]" || bad "sxdef [$v]"; done
+k=""; for v in 0 1; do k="$k $(objdump -d $W/sxdef.$v 2>/dev/null | awk '/<(decode|args)>:/,/^$/' | grep -c 'movslq %')"; done; set -- $k
+[ "${2:-99}" -lt "${1:-0}" ] && ok "sxdef:$k extensions" || bad "sxdef:$k extensions"
+for s in 1 2 3; do python3 tests/hip/fuzz_sxdef.py $s > $W/fsx$s.c; gcc -O1 -w -fwrapv $W/fsx$s.c -o $W/fsx.g; rm -f $W/fsx.x; $R 60 $G -w $W/fsx$s.c -o $W/fsx.x >/dev/null 2>&1
+  [ -x $W/fsx.x ] && [ "$($W/fsx.g)" = "$($W/fsx.x)" ] && ok "fuzz_sxdef $s" || bad "fuzz_sxdef $s"; done
 gcc -O1 -w tests/hip/icount.c -o $W/icount; python3 -c 'print("#include <stdlib.h>\ntypedef struct { int a; double **me; } M;\n__attribute__((noinline)) double f(M *a, M *b, int n) { double s = 0; for (int j = 0; j < n; j++) { b->me[1][j] = a->me[0][j]; s += b->me[1][j]; } return s; }\nint main(void) { double x[999] = {0}, y[999], *r[2] = {x, y}; M m = {0, r}; double s = 0; for (int k = 0; k < 2000; k++) s += f(&m, &m, 999); return s != 0; }")' > $W/il2.c
 for v in 0 1; do GPUCC_INVLOAD=$v $R 60 $G $W/il2.c -o $W/il2.$v >/dev/null 2>&1; done; a=$($W/icount $W/il2.0 2>&1 | tail -1); b=$($W/icount $W/il2.1 2>&1 | tail -1)
 [ "${b:-0}" -gt 0 ] && [ $((b * 10)) -lt $((a * 8)) ] && ok "invload: $a -> $b instructions" || bad "invload: $a -> $b instructions"
