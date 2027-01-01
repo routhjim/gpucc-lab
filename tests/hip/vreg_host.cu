@@ -68,7 +68,7 @@ static void vr_why_note(const VrS& s) {
     }
 }
 #endif
-static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + (n >= 2048u ? 64u : 40u) * n; }
+static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + 64u * n; }
 
 template <class T> static std::vector<T> rd(const std::string& p) {
     std::vector<T> v; FILE* f = fopen(p.c_str(), "rb"); if (!f) return v;
@@ -106,7 +106,7 @@ struct Exec {
     void escape(uint64_t a) { if (!fr(a)) return; auto* o = find(objs, a); if (o && std::find(gone.begin(), gone.end(), *o) == gone.end()) gone.push_back(*o); }
     void kill(int32_t imm) {        // the end of a scope
         for (int32_t d = imm - 1; d >= -(int32_t)frame0; d--) s[0].mem.erase(BP + (int64_t)d);
-        auto dead = [&](const std::pair<int32_t, int32_t>& o) { return o.second <= imm; };
+        auto dead = [&](const std::pair<int32_t, int32_t>& o) { return o.first < imm; };      // (an object is over as a whole)
         gone.erase(std::remove_if(gone.begin(), gone.end(), dead), gone.end());
         objs.erase(std::remove_if(objs.begin(), objs.end(), dead), objs.end());      // (another scope has other objects in these bytes)
     }
@@ -142,6 +142,23 @@ struct Exec {
             switch (o.op) { case IR_MOVSXD_RM: v.v = (uint64_t)(int64_t)(int32_t)v.v; break; case IR_MOVSX_RM16: v.v = (uint64_t)(int64_t)(int16_t)v.v; break; case IR_MOVSX_RM8: v.v = (uint64_t)(int64_t)(int8_t)v.v; break; default: break; }
             W(o.r1, v.v, v.u); return;
         }
+        if (o.op == IR_VEX) {
+            const VecDu v = vec_du(o.r1, o.r2, o.aux);
+            Val h{mix(o.aux & 0xFFFFFFu & ~0xF00u, 77), false};
+            for (uint32_t x = 0; x < 16u; x++) if ((v.xuse >> x) & 1u) { h.v = mix(h.v, t.x[x].v); h.u |= t.x[x].u; }
+            if (o.aux & VX_MEM) {
+                Val a = o.r2 == RBP ? Val{BP, false} : o.r2 == RSP ? Val{BP - 0x800000u, false} : R(o.r2);
+                a.v += (uint64_t)(int64_t)(int32_t)(int64_t)o.imm;
+                if (o.aux & VX_IDX) { const Val i = R((uint8_t)VX_AUX_S2(o.aux)); a.v += i.v << VX_AUX_SCALE(o.aux); a.u |= i.u; }
+                if (k == 0 && !a.u && fr(a.v) && (o.r2 != RBP || (o.aux & VX_IDX))) { const auto* q = find(objs, a.v); if (!q || !find(objs, a.v + (VX_AUX_L(o.aux) ? 31u : 15u))) out = true; }
+                if (v.store) { if (a.u && k == 0) { ev(2, {0, true}); return; } if (!fr(a.v)) { ev(2, a); ev(3, h); } for (uint32_t i = 0; i < (VX_AUX_L(o.aux) ? 4u : 2u); i++) store(k, a.v + 8u * i, {mix(h.v, i), h.u}, 8u); return; }
+                if (!fr(a.v)) ev(4, a);
+                for (uint32_t i = 0; i < (VX_AUX_L(o.aux) ? 4u : 2u); i++) { const Val m = load(k, a.v + 8u * i, 8u); h.v = mix(h.v, m.v); h.u |= m.u | a.u; }
+            } else if (v.guse) { const Val g = R((uint8_t)VX_AUX_S2(o.aux)); h.v = mix(h.v, (uint32_t)g.v); h.u |= g.u; }
+            if (v.gdef) W(o.r1, (uint32_t)h.v, h.u);
+            for (uint32_t x = 0; x < 16u; x++) if ((v.xdef >> x) & 1u) t.x[x] = h;
+            return;
+        }
         const Val a = R(o.r1), b = R(o.r2);
         switch (o.op) {
             case IR_MOV_RR64: if (o.r2 == RSP) { W(o.r1, BP - 0x800000u, false); return; } W(o.r1, b.v, b.u); return;
@@ -168,7 +185,9 @@ struct Exec {
         Val h{mix(o.op, mix(o.imm, o.aux)), false};
         const O2Dsc d = O2_DSC.e[o.op]; const bool same = (d.w & O2D_EQZ) && o.r1 == o.r2;
         auto in = [&](Val v) { h.v = mix(h.v, v.v); h.u |= v.u; };
-        if (!same) { if (d.w & O2D_UG1) in(a); if (d.w & O2D_UG2) in(b); if (d.w & O2D_UX1) in(t.x[o.r1 & 15u]); if (d.w & O2D_UX2) in(t.x[o.r2 & 15u]); }
+        const uint32_t up = o2_upper_any(o);      // (a register whose upper half the op does not read counts with its lower half)
+        auto low = [&](uint8_t r, Val v) { if (!((up >> (r & 15u)) & 1u)) v.v = (uint32_t)v.v; return v; };
+        if (!same) { if (d.w & O2D_UG1) in(low(o.r1, a)); if (d.w & O2D_UG2) in(low(o.r2, b)); if (d.w & O2D_UX1) in(t.x[o.r1 & 15u]); if (d.w & O2D_UX2) in(t.x[o.r2 & 15u]); }
         if (!(d.w & (O2D_UG2 | O2D_DG2 | O2D_UX2))) in({o.r2, false});
         if (o.op == IR_SETCC) in({o.r1, false});
         for (uint32_t f = d.fuse & 0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)); f; f &= f - 1u) in(t.r[vr_low(f)]);
@@ -274,7 +293,7 @@ int main(int argc, char** argv) {
         cnt[r]++; ops_by[r] += n;
         { uint32_t k = 0u; for (auto& x : ops) if (x.op == IR_RESTORE64) k |= 1u << x.r1; if (k) { vr_lazy_n[0]++; vr_lazy_n[1] += vr_popc(k); } }
         if (r == VR_OK) {
-            static const int ways = getenv("VR_WAYS") ? atoi(getenv("VR_WAYS")) : 24;
+            static const int ways = getenv("VR_WAYS") ? atoi(getenv("VR_WAYS")) : 100;
             Exec x{ex_q, ops, ex_at, (uint32_t)ex_q.size(), ex_f0}; x.kills = ex_kills;
             for (int w = 1; w <= ways; w++) { const int p = x.run(Exec::mix(w, n), 6000u); if (p >= 0) { printf("%s: old and new code part at op %d (way %d)\n", f.c_str(), p, w); diffs++;
                 if (getenv("VR_SHOW")) { for (int k = 0; k < 2; k++) for (auto& e : x.s[k].ev) printf("   %s event %u %llx%s\n", k ? "new" : "old", e.kind, (unsigned long long)e.v, e.u ? " undefined" : "");

@@ -236,7 +236,7 @@ only), steps 4 to 6.
   by op. Built with `EXTRA=-DVR_WHY` it also says why each access is still in the frame.
 - The check inside the stage runs always. What it cannot see is a wrong idea of which memory a pointer reaches, or of an op's operands.
 - Therefore `vreg_host` also executes the old and the new code side by side, on made-up registers and memory, along random ways through the function
-  (`VR_WAYS`, 24 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
+  (`VR_WAYS`, 100 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
   put into the new code on purpose (`VR_MUTATE=<k>` per function) it notices 83 to 92%; a fault that `fuzz_frame.py` had found once, put back into the host's
   copy of the stage, parts the two in 51 functions of 12 random programs. It assumes what the stage assumes about the ends of scopes. A way ends where the old code leaves the local
   it has an address of: made-up indices do that, real programs do not. With 200 ways it executes 68% (zlib), 71% (SQLite), 85% (mbedTLS), 87% (Lua) and 92% (zstd) of the ops, without a difference.
@@ -245,28 +245,40 @@ only), steps 4 to 6.
 - `fuzz_frame.py` has shapes for the faults found so far: addresses taken anew in every iteration, small structs moved as a whole, interpreters with a scope per case.
 - `GPUCC_VREGS_LO` / `GPUCC_VREGS_HI` limit the stage to a range of functions. `GPUCC_VREGS=0x101` runs the two halves of the optimizer without it.
 
-## 11. What is lost without the old slot stage
+## 11. In the place of the old slot stage (`GPUCC_VREG_EARLY`, off)
 
-Measured before building step 5: the frame-slot stage off (`GPUCC_OPT2=0xFFFFEFFF GPUCC_OLD_PROM=0`), this stage on. Executed instructions over gcc:
+`GPUCC_VREG_EARLY=1`: the optimizer stops where the frame-slot stage would run, this stage gives the slots their registers, and the optimizer goes on behind it (`k_vreg_rest`)
+with remembered memory, loop memory and the loop stage, which find registers as they always did. Frame-slot and ranges stages do not run. `=2` runs this stage a second time behind
+the loop stage; that was not better.
 
-| | with it | without |
-|---|---:|---:|
-| zlib | 1.22 | 1.39 |
-| zstd | 1.51 | 1.70 |
-| SQLite | 1.36 | 1.49 |
-| SHA-256 | 0.84 | 1.09 |
-| Lua | 1.32 | 1.30 |
+Simply leaving the old stage out cost 7% (zlib) to 30% (SHA-256) of instructions. What this stage had to learn:
 
-Where it goes (millions of instructions):
+- **Memory in some blocks only** (`vr_split`). One read by a variable index kept an array element in memory wherever its web went. Now an edge between a block that needs memory and one that does not
+  joins nothing, and the value is loaded or stored there: at the entry of a block if all edges into it are alike, else at the end of the block before.
+- **Accesses touch the object of their pointer** (`VR_TOBJ`), if the address was made by one `lea` of the block. Before, every address in reach counted.
+- **Addresses in slots** (`VT`). An address stored into another private slot, usually the parameter of an inlined function, is no way out; loading it gives the address back.
+- **One register for a parameter and its slot** (`vr_share`), as long as the two are equal wherever both live.
+- **Stores move behind the last read of their register** (`vr_sink`), so that the old and the new value of a stepped pointer do not overlap.
+- **Two spare callee-saved registers in functions with loops**, for the loop stages; what they leave is trimmed.
+- **Words loaded through a pointer stay longer**: the register that is written again last. For all values this made SHA-256 and zstd worse.
+- **Functions with vector code** were refused. That did not show as long as the old stage had been there before; it helps the default as well.
 
-- zlib, 870 in all: `inflate_fast` 490, because that function no longer fits its share of the scratch memory and falls back; `deflate_slow` 200, loads through pointers
-  that are repeated (1030 -> 1740): remembered memory and loop memory keep a location by its base *register*, and the base is a slot now; `adler32_z` 110, moves.
-- zstd, 330: `ZSTD_decompressSequences` 280 and `ZSTD_encodeSequences` 100, the same repeated loads and values that no longer fit; `ZSTD_count` 130, compares and moves; `ZSTD_execSequence` gains 140.
-- Not looked at: SQLite, SHA-256.
+Cycles over gcc -O3, medians of 5 on a busy machine, and instructions, on batch2 at 52c2a83; "default" is this stage behind the old ones:
 
-So the allocation itself does not need the old stage. What needs it are the stages behind it that look for values in registers: remembered memory (`o2m_stage`), loop memory
-(`o2p_stage`), the loop stage, and the value pass that cleans up after them. Step 5 is to run those on the result of the lift. Two ways: move them behind this stage
-(then they need free registers, and the assignment has to leave some or run again), or let them take a slot for a register name, which the webs already do.
+| | cycles, default -> early | instructions, default -> early |
+|---|---|---|
+| zlib | 0.924 -> 0.942 | 0.950 -> 0.960 |
+| zstd | 1.566 -> 1.608 | 1.484 -> 1.503 |
+| SHA-256 | 0.988 -> 0.979 | 0.841 -> 0.855 |
+| Lua (`fib(32)` for cycles) | 1.043 -> 1.031 | 1.292 -> 1.232 |
+| SQLite | 1.390 -> 1.372 | 1.349 -> 1.343 |
+
+Compile time of sqlite3.c, medians on the second machine with the GPU lock held: 0.84 -> 0.72 s. What is left there is two long functions of 21000 and 37000 ops, each about 75 ms in this stage.
+Tried without gain: both steps for the long functions back to back on a stream of their own; making that stream (14 ms) in a thread during the parse.
+
+The gate runs the host's copy of the stage against the GPU's in this mode too. That found that the addresses in slots depended on which lane came first; random programs had not noticed.
+
+Open: zstd (+3% cycles) and zlib (+2%), and the time of the two long functions.
 
 ## 12. Code placement in Lua (not allocation)
 
