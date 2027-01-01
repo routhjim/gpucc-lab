@@ -91,8 +91,10 @@ for c in "v4 x;" "struct T { int a; v4 x; };" "int g(v4 x) { return 0; }" "int g
 for c in "int g(void) { return sizeof(v4); }" "void g(v4 *p) { *p = *p; }" "void g(v4 *p) { pf(*p); }" "int g(void) { return ((int *)&ev)[0] + (int)ev; }"; do printf '%s\n%s\n' "$m0" "$c" > $W/vt.c; $R 60 $G -c $W/vt.c -o $W/vt.o 2>&1 | grep -q "unsupported" && k=$((k+1)); done
 [ $k = 16 ] && ok "types gpucc does not have: an error only where they are used" || bad "types gpucc does not have: an error only where they are used ($k of 16)"
 [ $n = 6 ] && ok "modes without a type here: refused" || bad "modes without a type here: refused ($n of 6)"
-echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
-[ "$($R 60 $G -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 1 ] && [ "$($R 60 $G -w -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && [ "$($R 60 $G -c $W/ld0.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && ok "long double: a warning" || bad "long double: a warning"
+# _Float128 is computed in double precision and says so; long double is exact (docs/longdouble.md) and says nothing
+echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; echo '_Float128 f(_Float128 a) { return a * 1.5; }' > $W/fq.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
+dp() { $R 60 $G "$@" -o $W/ld.o 2>&1 | grep -c 'double precision'; }
+[ "$(dp -c $W/fq.c)" = 1 ] && [ "$(dp -w -c $W/fq.c)" = 0 ] && [ "$(dp -c $W/ld.c)" = 0 ] && [ "$(dp -c $W/ld0.c)" = 0 ] && ok "_Float128: a warning, long double: none" || bad "_Float128: a warning, long double: none"
 # Shared libraries (docs/shared-libraries.md)
 tests/hip/pic.sh $G > $W/pic.log 2>&1 && ok "shared libraries: $(grep -c '^ok' $W/pic.log) checks" || { bad "shared libraries"; grep -A4 FAIL $W/pic.log | head -20; }
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
