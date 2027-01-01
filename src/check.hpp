@@ -28,7 +28,7 @@ namespace gpucc_chk {
 
 enum Relax : uint32_t { RELAX_INT = 1, RELAX_CONV = 2, RELAX_PTR = 4, RELAX_RET = 8, RELAX_ALL = 15 };       // implicit int; pointer and integer; pointers of other types; return with and without a value
 struct Options {
-    int steps = 5;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
+    int steps = 2;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
     uint32_t relax = 0;             // what is only a warning: RELAX_*; -std=gnu89 and its like, -fpermissive: all of them
     bool c23 = false;               // -std=gnu23 is given: () means (void)
     int threads = 0;                // 0: as many as useful

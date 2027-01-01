@@ -572,6 +572,19 @@ struct HostVfsBuilder {
                     bool is_pr_fmt = (m + 6 <= le && memcmp(m, "pr_fmt", 6) == 0 &&
                                       (m + 6 == le || m[6] == '(' || m[6] == ' ' || m[6] == '\t' || m[6] == '\r'));
                     if (!is_pr_fmt) seen_def = true;
+                    // `#define CONFIG_FILE "config.h"`, for an `#include CONFIG_FILE` somewhere: the file is read as if it were
+                    // included here (the preprocessor on the GPU only sees files that were read)
+                    while (m < le && (isalnum((unsigned char)*m) || *m == '_')) m++;
+                    if (m < le && (*m == ' ' || *m == '\t')) {
+                        while (m < le && (*m == ' ' || *m == '\t')) m++;
+                        const char cl = (m < le && *m == '"') ? '"' : (m < le && *m == '<') ? '>' : 0;
+                        const char *ns = m + 1, *ne = ns, *dot = nullptr;
+                        if (cl) while (ne < le && (isalnum((unsigned char)*ne) || strchr("_./+-", *ne))) { if (*ne == '.') dot = ne; ne++; }
+                        if (cl && ne < le && *ne == cl && dot) {
+                            const std::string ext(dot + 1, (size_t)(ne - dot - 1));
+                            if (ext == "h" || ext == "inc" || ext == "def" || ext == "c" || ext == "inl" || ext == "tbl" || ext == "x") reqs.push_back({cl == '"', false, false, std::string(ns, (size_t)(ne - ns))});
+                        }
+                    }
                 } else if (p + 5 <= le && memcmp(p, "undef", 5) == 0 && (p + 5 == le || p[5] == ' ' || p[5] == '\t' || p[5] == '\r')) {
                     seen_def = true;
                 } else if ((p + 2 <= le && memcmp(p, "if", 2) == 0 && (p + 2 == le || p[2] == ' ' || p[2] == '\t' || p[2] == '\r' || p[2] == '(')) ||
@@ -602,9 +615,46 @@ struct HostVfsBuilder {
             base[pos] = ' ';
             if (pos > 0 && base[pos - 1] == '\\' && pos + 1 < rd && base[pos + 1] == '\n') { base[pos - 1] = ' '; base[pos] = '\\'; }
         };
+        // A backslash at the end of a `//` comment makes the next line part of the comment: blank that line here (the
+        // preprocessor takes line by line). Blanks between the backslash and the line end do not count, as in gcc:
+        // the backslash moves behind them. What the state machine knows is the state at `st_at`.
+        enum { S_CODE, S_LINE, S_BLOCK, S_STR, S_CHR } st = S_CODE;
+        size_t st_at = 0;
+        auto fix_bs = [&](size_t pos) {
+            if (base[pos] != '\\') return;
+            size_t q = pos + 1;
+            while (q < rd && (base[q] == ' ' || base[q] == '\t' || base[q] == '\r')) q++;
+            if (q >= rd || base[q] != '\n') return;
+            if (q > pos + 1) { base[pos] = ' '; base[q - 1] = '\\'; }
+            bool slashes = false;
+            for (size_t k = pos; k > 1 && base[k - 1] != '\n' && !slashes; k--) slashes = base[k - 1] == '/' && base[k - 2] == '/';
+            if (!slashes) return;
+            for (; st_at < pos; st_at++) {
+                const char c = base[st_at], n = base[st_at + 1];
+                if (c == '\n') { if (st != S_BLOCK && !(st_at > 0 && base[st_at - 1] == '\\')) st = S_CODE; }
+                else if (st == S_BLOCK) { if (c == '*' && n == '/') { st = S_CODE; st_at++; } }
+                else if (st == S_STR || st == S_CHR) { if (c == '\\' && n != '\n') st_at++; else if (c == (st == S_STR ? '"' : '\'')) st = S_CODE; }
+                else if (st == S_CODE) {
+                    if (c == '/' && n == '/') st = S_LINE;
+                    else if (c == '/' && n == '*') { st = S_BLOCK; st_at++; }
+                    else if (c == '"') st = S_STR;
+                    else if (c == '\'') st = S_CHR;
+                }
+            }
+            if (st != S_LINE) return;
+            for (bool more = true; more && q < rd; ) {
+                base[q - 1] = ' ';
+                size_t e = q + 1, last = 0;
+                for (; e < rd && base[e] != '\n'; e++) { if (base[e] != ' ' && base[e] != '\t' && base[e] != '\r') last = e; }
+                more = last && base[last] == '\\' && e < rd;
+                for (size_t k = q + 1; k < e; k++) base[k] = ' ';
+                q = e;
+            }
+        };
         size_t i = 0;
 #if defined(__AVX2__)
         const __m256i v_cr   = _mm256_set1_epi8('\r');
+        const __m256i v_bs   = _mm256_set1_epi8('\\');
         const __m256i v_hash = _mm256_set1_epi8('#');
         for (; i + 32 <= rd; i += 32) {
             __m256i v = _mm256_loadu_si256((const __m256i*)(base + i));
@@ -613,6 +663,11 @@ struct HostVfsBuilder {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
                 fix_cr(i + bit);
                 m_cr &= m_cr - 1;
+            }
+            uint32_t m_b = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(base + i)), v_bs));
+            while (__builtin_expect(m_b != 0, 0)) {
+                fix_bs(i + (uint32_t)__builtin_ctz(m_b));
+                m_b &= m_b - 1;
             }
             uint32_t m_h = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v_hash));
             while (__builtin_expect(m_h != 0, 0)) {
@@ -623,6 +678,7 @@ struct HostVfsBuilder {
         }
 #elif defined(__SSE2__)
         const __m128i v_cr   = _mm_set1_epi8('\r');
+        const __m128i v_bs   = _mm_set1_epi8('\\');
         const __m128i v_hash = _mm_set1_epi8('#');
         for (; i + 16 <= rd; i += 16) {
             __m128i v = _mm_loadu_si128((const __m128i*)(base + i));
@@ -631,6 +687,11 @@ struct HostVfsBuilder {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
                 fix_cr(i + bit);
                 m_cr &= m_cr - 1;
+            }
+            uint32_t m_b = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(base + i)), v_bs));
+            while (__builtin_expect(m_b != 0, 0)) {
+                fix_bs(i + (uint32_t)__builtin_ctz(m_b));
+                m_b &= m_b - 1;
             }
             uint32_t m_h = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_hash));
             while (__builtin_expect(m_h != 0, 0)) {
@@ -643,6 +704,7 @@ struct HostVfsBuilder {
         for (; i < rd; i++) {
             if (base[i] == '\r') fix_cr(i);
             else if (base[i] == '#') handle_hash(base + i);
+            else if (base[i] == '\\') fix_bs(i);
         }
     }
 
@@ -1094,7 +1156,7 @@ struct HostVfsBuilder {
                     auto ait = angle_inc_cache.find(rq.rel);
                     if (ait != angle_inc_cache.end()) { req_ref[i][r] = ait->second; continue; }
                 } else if (rq.is_quoted && !rq.is_next) {
-                    std::string qcand = norm_path(cur_dir + "/" + rq.rel);
+                    std::string qcand = norm_path(!rq.rel.empty() && rq.rel[0] == '/' ? rq.rel : cur_dir + "/" + rq.rel);
                     auto pit = path_to_id.find(qcand);
                     if (pit != path_to_id.end()) { req_ref[i][r] = pit->second; continue; }
                     if (missing_paths.count(qcand)) {
@@ -1144,6 +1206,14 @@ struct HostVfsBuilder {
         auto run_job = [&](size_t j) {
             const auto& jb = jobs[j];
             auto& out = jres[j];
+            if (!jb.rel.empty() && jb.rel[0] == '/') {   // an absolute path is looked for nowhere else
+                std::string np = norm_path(jb.rel);
+                auto pit = path_to_id.find(np);
+                if (pit != path_to_id.end()) { out.existing_fid = pit->second; return; }
+                RawFileBuf rf = read_and_guard_file(np, -1, true);
+                if (rf.ok) out.rf = std::move(rf);
+                return;
+            }
             if (jb.is_quoted && !jb.is_next) {
                 std::string qnp = norm_path(jb.cur_dir + "/" + jb.rel);
                 auto pit = path_to_id.find(qnp);
@@ -1880,7 +1950,24 @@ struct HostVfsBuilder {
                     if (fid >= 0) break;
                 }
             }
-            if (fid >= 0) built_force_fids.push_back(fid);
+            if (fid < 0) {
+                fprintf(stderr, "gpucc: error: no such file: -include %s\n", fi.c_str());
+                return {};
+            }
+            built_force_fids.push_back(fid);
+        }
+        if (!predefs.empty()) {   // -DCONFIG_FILE='"config.h"'
+            std::string text = predefs;
+            std::vector<VfsIncReq> reqs;
+            scan_cr_and_includes_avx2(&text[0], text.size(), reqs);
+            for (const auto& rq : reqs) {
+                int32_t fid = rq.rel[0] == '/' ? load_file(rq.rel, -1, bfs) : -1;
+                if (rq.is_quoted && rq.rel[0] != '/') {
+                    std::unordered_set<std::string> dirs;
+                    for (const auto& tp : tu_paths) if (dirs.insert(dirname_of(make_abs(tp))).second && load_file(dirname_of(make_abs(tp)) + "/" + rq.rel, -1, bfs) >= 0) fid = 0;
+                }
+                for (int k = 0; k < (int)inc_dirs.size() && fid < 0; k++) fid = load_file(inc_dirs[k] + "/" + rq.rel, k, bfs);
+            }
         }
 
         std::vector<std::string> preload_list;

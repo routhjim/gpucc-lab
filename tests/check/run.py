@@ -14,7 +14,7 @@ tool = os.path.abspath(args[0])
 steps = int(args[args.index("--steps") + 1]) if "--steps" in args else 9
 work = args[args.index("--work") + 1] if "--work" in args else tempfile.mkdtemp(prefix="check-")
 os.makedirs(work, exist_ok=True)
-env = dict(os.environ)
+env = dict(os.environ, GPUCC_CHECK=str(steps))
 bare = os.path.basename(tool) != "gpucc"
 cases = []
 for f in sorted(glob.glob(here + "/cases*.txt")):

@@ -124,6 +124,7 @@ struct CliOpts {
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
     bool std_c23 = false;          // -std=gnu23 ...
     uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
+    bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
@@ -410,7 +411,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
         else if (a == "-ffreestanding" || a == "-nostdlib" || a == "-nodefaultlibs") { opt.freestanding = true; }
         else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
-        else if (a == "-fgpu-offload-report") { opt.gpu_offload = 1; opt.offload_report = true; }
+        else if (a == "-fgpu-offload-report") { opt.offload_report = true; }      // (changes nothing in the program)
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = 0; }
         else if (a == "-fidle-cores") { opt.idle_cores = true; }
         else if (a == "-fidle-cores-report") { opt.idle_cores = true; opt.idle_report = true; }
@@ -430,7 +431,10 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
             exit(0);
         }
-        else if (a == "-std=gnu89" || a == "-std=c89" || a == "-std=gnu90" || a == "-std=c90" || a == "-std=iso9899:1990" || a == "-std=iso9899:199409" || a == "-ansi" || a == "-fpermissive") { opt.check_relax = 15; }
+        else if (a == "-std=gnu89" || a == "-std=c89" || a == "-std=gnu90" || a == "-std=c90" || a == "-std=iso9899:1990" || a == "-std=iso9899:199409" || a == "-ansi" ||
+                 a == "-fpermissive" || a == "-Wno-error=implicit-function-declaration" || a == "-Wno-implicit-function-declaration") {
+            opt.implicit_functions = true; if (a[1] != 'W') opt.check_relax = 15;
+        }
         else if (a == "-std=gnu23" || a == "-std=c23" || a == "-std=gnu2x" || a == "-std=c2x") opt.std_c23 = true;
         else if (a == "-Wno-implicit-int" || a == "-Wno-error=implicit-int") opt.check_relax |= 1;
         else if (a == "-Wno-int-conversion" || a == "-Wno-error=int-conversion") opt.check_relax |= 2;
@@ -1175,6 +1179,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.relax = opt.check_relax; rq.c23 = opt.std_c23;
             if (const char* e = getenv("GPUCC_CHECK")) { if (strcmp(e, "warn") == 0) rq.warn = true; else rq.steps = atoi(e); }
         }
+        gpu_backend_set_implicit_functions(opt.implicit_functions);
         gpucc_fx_strict(opt.strict_aliasing);
         gpucc_p32_nocheck_ref() = !opt.ptr32_check;
         gpucc_p32_form_ref() = opt.ptr32_form;
@@ -1264,11 +1269,20 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         // removed once they have been written, and the exit status is non-zero.
         for (const auto& w : obj_out.warnings)
             fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
-        {   // what the checker found; such a file went through the back end empty
+        {   // an error of the preprocessor explains what the checker and the back end say about the same file
+            const auto fe = gpu_frontend_errors();
+            bool all = false; for (const auto& e : fe) all |= e.first >= w_count;
+            auto explained = [&](const std::pair<uint32_t, std::string>& x) { for (const auto& e : fe) if (all || e.first == x.first) return true; return false; };
             const auto& ce = gpu_frontend_check_errors(&vfs, d_tu_pch_id); const bool warn = gpu_frontend_check().warn;
-            for (const auto& x : ce) {
+            for (const auto& x : ce) {       // what the checker found; such a file went through the back end empty
+                if (explained(x)) continue;
                 fprintf(stderr, "gpucc: %s: %s\n", warn ? "warning" : "error", x.second.c_str());
                 if (!warn) { compile_err = true; if (failed_outputs.empty() || failed_outputs.back() != w_start + x.first) failed_outputs.push_back(w_start + x.first); }
+            }
+            if (!fe.empty()) {
+                auto& b = obj_out.errors;
+                b.erase(std::remove_if(b.begin(), b.end(), explained), b.end());
+                b.insert(b.begin(), fe.begin(), fe.end());
             }
         }
         for (const auto& er : obj_out.errors) {
@@ -1773,7 +1787,7 @@ static int run_daemon_server(const std::string& sock_path) {
 // Can small pointers be chosen for this command? Every byte of the program must be in the inputs.
 static bool ptr32_whole_program(const CliOpts& opt) {
     if (opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
-    if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload == 1 || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
+    if (!opt.link_inputs.empty() || opt.prof_instrument || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
     for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return false;

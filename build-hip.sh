@@ -36,7 +36,7 @@ UNITS="frontend arch_abc arch_d main"
 # NONE: the unit has no device code.
 PARTS_frontend="HOST PP_VFS PP_SKEL PP_EXP"
 PARTS_arch_abc="ALL"
-PARTS_arch_d="HOST MISC DECL DECL2 CG_ASM CG OPT"
+PARTS_arch_d="HOST MISC DECL DECL2 CG_ASM CG OPT VREG"
 PARTS_main="NONE"
 # ROCm clang 22 crashes in code generation for k_pp_expand_misses (src/gpu_preprocess.cuh) at -O2 and
 # -O3: "Post-RA pseudo instruction expansion pass" hits a copy it cannot lower. The AMDGPU load/store

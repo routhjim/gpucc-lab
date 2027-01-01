@@ -267,6 +267,7 @@ __global__ void k_clone_pch_envs(
         dst.rodata_size     = rsz;
         dst.data_size       = dsz;
         dst.bss_size        = src.bss_size;
+        for (int k = 0; k < 3; k++) dst.sec_align[k] = src.sec_align[k];
         dst.num_data_relocs = ndr;
         dst.synth_used      = ssz;
         dst.num_custom_secs = ncs;
@@ -4261,9 +4262,11 @@ __global__ void k_par_stitch(
             return UINT32_MAX;
         };
 
+        bool lost = false;   // a label that is not there, or one of a block (`__label__`) around the parts: compile it in one piece
         for (uint32_t g = 0; g < pd.skel_num_gotos; g++) {
             uint32_t tgt = find_lbl(pd.skel_gotos[g]);
             if (tgt != UINT32_MAX) dst[shift_skel(pd.skel_gotos[g].jmp_disp_at)].imm = tgt;
+            else lost = true;
         }
         for (uint32_t c = 0; c < pd.num_chunks; c++) {
             if (s_chunk_drop[c]) continue;
@@ -4272,9 +4275,14 @@ __global__ void k_par_stitch(
             for (uint32_t g = 0; g < cr.num_gotos; g++) {
                 uint32_t tgt = find_lbl(cr.gotos[g]);
                 if (tgt != UINT32_MAX) dst[cbase + cr.gotos[g].jmp_disp_at].imm = tgt;
+                else lost = true;
             }
         }
 
+        if (lost) {
+            uint32_t fi = atomicAdd(d_fallback_cnt, 1u);
+            if (fi < PAR_MAX_FUNCS) { d_fallback_jids[fi] = jid; return; }
+        }
         d_meta[jid] = {s_final_ir_off, s_final_len, 0, 0};
         d_jobs[jid].error_code = 0;
     }
@@ -5607,6 +5615,7 @@ struct ArchDPool {
     DevBuf ir_to_byte, code_arena, reloc_arena, opt2_pre, opt2_ctl, opt2_slot, opt2_work, opt2_keep;
     DevBuf elf_out, elf_szs, elf_offs, sym_map, elf_buf, cub_tmp;
     DevBuf mini_cnts, mini_offs, mini_funcs, mini_aliases, mini_ops, mini_strs, mini_asms;
+    DevBuf vr_arena, vr_ctl;   // GPUCC_VREGS
     DevBuf parse_trace, opt_trace, sm_heavy, pch_memo;
     DevBuf par_funcs, par_chunks, job_par_id, par_ctrl, par_fallback, par_sched;
     DevBuf icf_ht, icf_keys, icf_canon, icf_has_dup, icf_ok, icf_fb, icf_stats;
@@ -5651,7 +5660,7 @@ struct ArchDPool {
         sym_map.release(); elf_buf.release(); cub_tmp.release();
         mini_cnts.release(); mini_offs.release(); mini_funcs.release();
         mini_aliases.release(); mini_ops.release(); mini_strs.release(); mini_asms.release();
-        parse_trace.release(); opt_trace.release(); sm_heavy.release(); pch_memo.release();
+        vr_arena.release(); vr_ctl.release(); parse_trace.release(); opt_trace.release(); sm_heavy.release(); pch_memo.release();
         par_funcs.release(); par_chunks.release(); job_par_id.release();
         par_ctrl.release(); par_fallback.release(); par_sched.release();
         icf_ht.release(); icf_keys.release(); icf_canon.release();
@@ -5940,12 +5949,17 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_P32_PLACE,     "__attribute__((gpucc_ptr32)) must stand directly after the `*` it applies to" },
         { TUD_P32_INIT,      "a 32-bit pointer (gpucc_ptr32) in a static initializer can only be null: set it when the program runs" },
         { TUD_P32_PTR,       "the address of a 32-bit pointer (gpucc_ptr32) is used as the address of an ordinary pointer, or the other way round" },
+        { TUD_INT128,        "unsupported: this use of __int128 (switch, bit-field, inline asm operand, overflow builtin, or an initializer that is no plain constant expression)" },
+        { TUD_ALIGN,         "unsupported: an alignment of more than 32768 bytes" },
+        { TUD_MS_ABI,        "unsupported: a call or a definition of a function with __attribute__((ms_abi))" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
     for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
 }
 
 static int g_obj_opts = 0;
+static bool g_implicit_functions = false;   // -std=gnu89 and its like: a call of an undeclared name declares `int name()`
+void gpu_backend_set_implicit_functions(bool on) { g_implicit_functions = on; }
 void gpu_backend_set_obj_opts(int mode) { g_obj_opts = mode; }
 
 static bool arch_d_backend_pass(
@@ -6274,6 +6288,16 @@ static bool arch_d_backend_pass(
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
         for (uint32_t t = 0; t < num_tus; t++) {
             tu_diag_text(t, he[t].diag, out.errors);
+            for (uint32_t k = 0; k < 2u; k++) {   // undeclared names
+                if (!(he[t].diag & (k ? TUD_UNDECLARED : TUD_UNDECL_FUNC))) continue;
+                const uint32_t off = he[t].undecl[2u * k], len = he[t].undecl[2u * k + 1u] < 200u ? he[t].undecl[2u * k + 1u] : 200u;
+                const char* const src = (off & 0x80000000u) ? he[t].synth_names : (off & 0x40000000u) ? he[t].pch_src : (he[t].wave_src ? he[t].wave_src : ts.d_src);
+                std::string name(len, '?');
+                if (src && len) CUDA_CHECK(cudaMemcpy(&name[0], src + (off & 0x3FFFFFFFu), len, cudaMemcpyDeviceToHost));
+                if (k == 0u && g_implicit_functions) { out.warnings.push_back({t, "implicit declaration of function '" + name + "'"}); continue; }
+                out.errors.push_back({t, k ? "'" + name + "' undeclared" : "implicit declaration of function '" + name + "' (allowed before C99: -std=gnu89)"});
+            }
+            if (he[t].diag & TUW_MS_ABI) out.warnings.push_back({t, "a call or a definition of a function with __attribute__((ms_abi)): gpucc uses the System V convention, the call will go wrong"});
             if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
             if (he[t].diag & TUW_P32_STATIC) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a static object, string or function: it fits only in a program linked with -no-pie"});
         }
@@ -7294,9 +7318,8 @@ static bool arch_d_backend_pass(
         static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
         // GPUCC_LOOPMEM=0: a loop loads from memory every time (o2p_stage off; gpu_ir_loopmem.cuh)
         static const uint32_t s_lmem = []() { const char* e = getenv("GPUCC_LOOPMEM"); return (e && atoi(e) == 0) ? 0u : O2_TGT_LMEM; }();
-        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh). Default 0: 2 loses the load in
-        // `l->next = q->next; free(q);` (docs/ranges.md).
-        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 0; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
+        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
+        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 2; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
         if (s_o2_check && total_funcs) {
             std::vector<IrFuncMeta> hm(total_funcs);
             CUDA_CHECK(cudaMemcpy(hm.data(), d_meta, sizeof(IrFuncMeta) * total_funcs, cudaMemcpyDeviceToHost));
@@ -7307,7 +7330,12 @@ static bool arch_d_backend_pass(
             for (IrFuncMeta& m : hm) { m.chk = m.chk_op = m.chk_regs = m.chk_len = 0; m.chk_ops = nullptr; if (m.ir_len < (1u << 24)) { m.chk_ops = d_keep + sum; m.chk_cap = m.ir_len; sum += 3u * (size_t)m.ir_len; } }
             CUDA_CHECK(cudaMemcpy(d_meta, hm.data(), sizeof(IrFuncMeta) * total_funcs, cudaMemcpyHostToDevice));
         }
+        // GPUCC_VREGS: registers for whole functions (docs/vregs.md). Default 1; 0: off, the older stages alone. The value is 1 + the mode bits VR_* << 1.
+        static const uint32_t s_vregs = []() { const char* e = getenv("GPUCC_VREGS"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 1u; }();
+        const bool vregs = (s_vregs & 1u) && s_opt2 && !(compile_flags & CF_KERNEL_MODEL);
         const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
+        const uint32_t o2_sw2 = vregs ? O2_SW_VREG : 0u;      // the second word of switches (O2_SW_*)
+        if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).
@@ -7316,14 +7344,59 @@ static bool arch_d_backend_pass(
         k_arch_d_opt_regalloc<<<warp_blocks, 128>>>(
             d_jobs, d_vals_out, d_envs, ts.d_src, total_funcs, d_bumps + 4, d_ir_arena, d_meta, d_otr,
             d_o2_L, o2_passes, s_opt2_lo, s_opt2_hi, d_o2_pre, d_o2_ctl, big_min, O2_BIG_CAP, d_o2_slot, d_o2_work, s_old_prom, s_opt2b, o2_tgt_w,
-            d_ir_facts);
+            d_ir_facts, o2_sw2);
         if (big_min != 0xFFFFFFFFu) {
             uint32_t n_big = 0;   // this copy waits for the kernel above
             CUDA_CHECK(cudaMemcpy(&n_big, d_o2_ctl + O2C_BIG_CNT, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;   // the rest were optimised in the kernel above
             if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, o2_passes, d_o2_slot, d_meta,
                                                   d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr, s_opt2b, o2_tgt_w,
-                                                  d_ir_facts);
+                                                  d_ir_facts, o2_sw2);
+        }
+        if (vregs) {
+            be_dump("4head", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
+            uint32_t h_sum = 0u;
+            CUDA_CHECK(cudaMemcpy(&h_sum, d_o2_ctl + O2C_SUM_LEN, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+            uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
+            VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
+                      P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, o2_passes, s_opt2b, o2_tgt_w, s_vregs >> 1, big_min, total_funcs,
+                      getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu};
+            uint32_t h_st[VRC_LIST];
+            const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
+            auto vt = std::chrono::high_resolution_clock::now();
+            auto lap = [&](const char* what) {
+                if (!vst) return;
+                CUDA_CHECK(cudaDeviceSynchronize());
+                const auto t = std::chrono::high_resolution_clock::now();
+                fprintf(stderr, "[vregs] %s %.1f ms\n", what, std::chrono::duration<double, std::milli>(t - vt).count()); vt = t;
+            };
+            lap("before");
+            for (int step = 0; step < 2; step++) {
+                CUDA_CHECK(cudaMemsetAsync(d_vc, 0, VRC_LIST * sizeof(uint32_t)));
+                if (step == 0 && (s_vregs & 0x100u)) { continue; }   // testing: the two halves of opt2 without the stage
+                // The long functions run beside the short ones, on a stream of their own.
+                static cudaStream_t s_vr = nullptr;
+                if (!s_vr) CUDA_CHECK(cudaStreamCreateWithFlags(&s_vr, cudaStreamNonBlocking));
+                uint32_t n_big = 0u;
+                if (big_min != 0xFFFFFFFFu) {
+                    k_vreg_list<<<(total_funcs + 255u) / 256u, 256>>>(va, (uint32_t)step);
+                    CUDA_CHECK(cudaMemcpy(&n_big, d_vc + VRC_BIG, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+                    if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;
+                }
+                if (n_big) { if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); }
+                if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
+                if (n_big) CUDA_CHECK(cudaStreamSynchronize(s_vr));
+                lap(step ? "rest" : "stage");
+                if (step == 0 && vst) {
+                    CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
+                    static const char* const nm[VR_NREASON] = {"done", "nothing", "too long", "ops", "jumps", "room", "liveness", "walk", "CHECK"};
+                    fprintf(stderr, "[vregs]");
+                    for (int r = 0; r < VR_NREASON; r++) if (h_st[VRC_STAT + r]) fprintf(stderr, " %s %u (%u ops)", nm[r], h_st[VRC_STAT + r], h_st[VRC_STAT + VR_NREASON + r]);
+                    fprintf(stderr, "\n");
+                    if (h_st[VRC_CLK + 10u]) for (int r = 0; r < 10; r++) fprintf(stderr, "%s%.2f%s", r ? " " : "[vregs] phases of the longest (ms): ", (double)(h_st[VRC_CLK + r + 1] - h_st[VRC_CLK + r]) / 1e5, r == 9 ? "\n" : "");
+                }
+                if (step == 0) be_dump("4vreg", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
+            }
         }
     }
     CUDA_CHECK(cudaEventRecord(P.ev1));

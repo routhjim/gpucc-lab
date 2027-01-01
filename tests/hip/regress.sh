@@ -41,11 +41,11 @@ suite() { # name, flags..., source
 # every operand combination that matters).
 GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 && grep -q "selfcheck\] 0 differences in" $W/du.log && ok "o2_du table: $(tail -1 $W/du.log | sed 's/.*\] //')" || bad "o2_du table"
 # Invalid programs are refused with their line, each one's valid twin is taken (docs/diagnostics.md).
-GPUCC_RUN_LOG= python3 tests/check/run.py $G --work $W/check >$W/check.log 2>&1 && ok "check: $(tail -1 $W/check.log)" || { bad "check"; head -5 $W/check.log; }
+GPUCC_RUN_LOG= python3 tests/check/run.py $G --steps 2 --work $W/check >$W/check.log 2>&1 && ok "check: $(tail -1 $W/check.log)" || { bad "check"; head -5 $W/check.log; }
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery exitret; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery int128 condarg locallabel exitret linecomment floatreload alignvar; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -58,6 +58,17 @@ python3 tests/hip/gen_divconst.py > $W/divconst.c 2>/dev/null && gcc -O1 -w $W/d
 for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
   rm -f $W/divconst.gpu; env $v $R 120 $G $W/divconst.c -o $W/divconst.gpu >/dev/null 2>&1
   [ -s $W/divconst.ref ] && [ -x $W/divconst.gpu ] && timeout 60 $W/divconst.gpu | cmp -s - $W/divconst.ref && ok "divconst [$v]" || bad "divconst [$v]"
+done
+# The code in front of jump tables inside one 64-byte line (docs/placement.md): same output, and no such piece across a line in the finished object,
+# also where it has moved to the jump that leads to it (2), and with other lengths in front of it (loop alignment off, no optimizer, other targets, small pointers off).
+gcc -O1 -w tests/hip/jtabline.c -o $W/jtabline.gcc
+for v in "jtabline:A=1" "jtabline:GPUCC_LOOP_ALIGN=0" "jtabline:GPUCC_LOOP_ALIGN=64" "jtabline:GPUCC_OPT2=0" "jtabline:GPUCC_RANGES=2" "jtabline:GPUCC_NO_COLD_LAYOUT=1" \
+         "jtabline:GPUCC_TARGET=generic,func_align=64" "jtabline:GPUCC_FUNC_PAD=5" "jtabline:F=-fno-ptr32" "switch:A=1" "cgoto:A=1" "expect:A=1" "coldmix:A=1" "constswitch:A=1" "loopopt:A=1" "switch:GPUCC_OPT2=0" \
+         "jtabline:GPUCC_JTAB_LINE=2" "jtabline:GPUCC_JTAB_LINE=2 GPUCC_LOOP_ALIGN=0" "jtabline:GPUCC_JTAB_LINE=2 GPUCC_RANGES=2" "jtabline:GPUCC_JTAB_LINE=2 GPUCC_FUNC_PAD=5" "switch:GPUCC_JTAB_LINE=2" "cgoto:GPUCC_JTAB_LINE=2" \
+         "coldmix:GPUCC_JTAB_LINE=2" "loopopt:GPUCC_JTAB_LINE=2"; do
+  t=${v%%:*}; e=${v#*:}; fl=; [ "${e%%=*}" = F ] && fl=${e#F=}
+  rm -f $W/$t.jl; env GPUCC_JTAB_LINE=1 $e $R 60 $G $fl tests/hip/$t.c -lm -o $W/$t.jl >/dev/null 2>&1
+  [ -x $W/$t.jl ] && [ "$($W/$t.gcc)" = "$($W/$t.jl)" ] && python3 scripts/placement/check_lines.py $W/$t.jl > $W/jl.log && ok "jump tables in one line: $t [$e], $(sed 's/.*tables, //' $W/jl.log)" || { bad "jump tables in one line: $t [$e]"; cat $W/jl.log; }
 done
 # __builtin_expect and the inlining attributes, looked at in the object: in f1 of tests/hip/expect.c the
 # unlikely arm (the call) lies behind the ret; `use` of tests/hip/attrs.c calls the noinline and cold
@@ -105,7 +116,7 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "latefold:GPUCC_OPT2C=-0x20" "latefold:GPUCC_OPT2C=-0x240" "latefold:GPUCC_OPT2C=-0x800" "latefold:GPUCC_OPT2C=-0x2000" "latefold:GPUCC_OPT2B=-0x7F00" \
          "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0" \
          "splitslot:GPUCC_OPT2B=-0x8000" "splitslot:GPUCC_OPT2B=-0x8" "splitslot:GPUCC_OPT2B=-0x10000" "splitslot:GPUCC_OPT2=0" "splitslot:GPUCC_INLINE_SMALL=0" "stages:GPUCC_OPT2B=-0x8000" "slots:GPUCC_OPT2B=-0x8000" \
-         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "widestr:GPUCC_OPT2=0" "overflow:GPUCC_OPT2=0" "overflow:GPUCC_INLINE_SMALL=0" "sizeofexpr:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_MAX_TOKS=2048" "constcall:GPUCC_FE_OFF=8" "constcall:GPUCC_OPT2=0" "constcall:GPUCC_INLINE_SMALL=0" "loopmem:GPUCC_LOOPMEM=0" "loopmem:GPUCC_OPT2=0" "loopmem:GPUCC_OPT2B=-0x10000" "loopmem:GPUCC_OPT2_BIG=100" "loopmem:GPUCC_INLINE_SMALL=0" "loopmem:GPUCC_RANGES=2" "unroll:GPUCC_FE_OFF=4" "unroll:GPUCC_OPT2=0" "unroll:GPUCC_INLINE_SMALL=0" "wideidx:GPUCC_FE_OFF=16" "wideidx:GPUCC_OPT2=0" "wideidx:GPUCC_INLINE_SMALL=0" "litinit:GPUCC_OPT2=0"; do
+         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "widestr:GPUCC_OPT2=0" "overflow:GPUCC_OPT2=0" "overflow:GPUCC_INLINE_SMALL=0" "sizeofexpr:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_MAX_TOKS=2048" "constcall:GPUCC_FE_OFF=8" "constcall:GPUCC_OPT2=0" "constcall:GPUCC_INLINE_SMALL=0" "loopmem:GPUCC_LOOPMEM=0" "loopmem:GPUCC_OPT2=0" "loopmem:GPUCC_OPT2B=-0x10000" "loopmem:GPUCC_OPT2_BIG=100" "loopmem:GPUCC_INLINE_SMALL=0" "loopmem:GPUCC_RANGES=2" "unroll:GPUCC_FE_OFF=4" "unroll:GPUCC_OPT2=0" "unroll:GPUCC_INLINE_SMALL=0" "wideidx:GPUCC_FE_OFF=16" "wideidx:GPUCC_OPT2=0" "wideidx:GPUCC_INLINE_SMALL=0" "litinit:GPUCC_OPT2=0" "int128:GPUCC_OPT2=0" "int128:GPUCC_INLINE_SMALL=0"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
@@ -161,6 +172,30 @@ for v in "A=1" "GPUCC_OPT2B=-0x8000"; do
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random frame programs [$v]" || bad "random frame programs [$v]"
 done
+# Registers for whole functions (GPUCC_VREGS, docs/vregs.md; on by default): C tests and random programs with the stage on and off, no function
+# that fails its check, and the same stage on the host (one thread) with the same result op by op.
+: > $W/vreg.stat
+for vr in 1 0; do n=0; c=0
+for t in vregs switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
+  c=$((c+1)); rm -f $W/$t.vr; gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 60 $G tests/hip/$t.c -lm -o $W/$t.vr >/dev/null 2>>$W/vreg.stat
+  [ -x $W/$t.vr ] && [ "$($W/$t.gcc)" = "$($W/$t.vr)" ] && n=$((n+1)) || echo "      $t differs"
+done
+[ $n = $c ] && ok "GPUCC_VREGS=$vr: $c C tests" || bad "GPUCC_VREGS=$vr: C tests"
+for z in frame ranges mem front; do
+  rm -rf $W/fz; mkdir -p $W/fz/o; for i in $(seq 1 24); do python3 tests/hip/fuzz_$z.py $i > $W/fz/s$i.c; done
+  seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
+  GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 240 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>>$W/vreg.stat; n=0
+  for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g -lm 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
+  [ $n = 24 ] && ok "GPUCC_VREGS=$vr: random programs ($z)" || bad "GPUCC_VREGS=$vr: random programs ($z)"
+done
+done
+# (the store of a small pointer tests for the window in line only with two different registers; these programs have no run-time library to call)
+GPUCC_VREGS=1 GPUCC_VREGS_STAT=1 python3 tests/hip/fuzz_ptr32.py --form 34g --seeds 5 $G > $W/vreg_p32.log 2>&1 && ok "GPUCC_VREGS: $(tail -1 $W/vreg_p32.log)" || { bad "GPUCC_VREGS: small pointers"; head -5 $W/vreg_p32.log; }
+grep -q "done" $W/vreg.stat && ! grep -q "CHECK\|walk" $W/vreg.stat && ok "GPUCC_VREGS: every assignment passed its check" || bad "GPUCC_VREGS: an assignment failed its check"
+if [ -n "$ROCM" ] && tests/hip/vreg_host.sh $W/vreg_host >/dev/null 2>&1; then
+  rm -rf $W/vd; mkdir -p $W/vd; GPUCC_VREGS=1 GPUCC_DUMP_DIR=$W/vd GPUCC_DUMP_STAGES=4head,4vreg $R 120 $G -c -I$B/lua-5.4.7/src $B/lua-5.4.7/src/lvm.c -o $W/vd/o.o >/dev/null 2>&1
+  $W/vreg_host $W/vd > $W/vreg_host.log && ok "GPUCC_VREGS: host and GPU agree: $(tail -1 $W/vreg_host.log)" || bad "GPUCC_VREGS: host and GPU agree"
+fi
 # Floating-point literals: the converter on the host against strtod, about 140,000 values (needs a C++ compiler)
 FPC=${HOSTCXX:-$(ls ${TOOLCHAIN:-/nonexistent}/bin/*-g++ 2>/dev/null | head -1)}
 if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o $W/fplit 2>/dev/null && timeout 60 $W/fplit 5 > $W/fplit.log && ok "fp literals: $(tail -1 $W/fplit.log)" || bad "fp literals"; fi
@@ -175,7 +210,7 @@ for v in "A=1" "GPUCC_RANGES=1 GPUCC_O2_CHECK=1" "GPUCC_RANGES=2 GPUCC_O2_CHECK=
 done
 # What the optimiser's stages promise each other (GPUCC_O2_CHECK=1: every register that is read was written, and the
 # liveness array knows it), on code with large functions. tests/hip/park.c has the fault that made this necessary.
-for f in tests/hip/park.c tests/hip/listsurgery.c tests/hip/ranges.c tests/hip/stages.c benchmarks/sqlite-amalgamation-3470200/sqlite3.c benchmarks/zlib-1.3.1/inflate.c; do
+for f in tests/hip/park.c tests/hip/floatreload.c tests/hip/listsurgery.c tests/hip/ranges.c tests/hip/stages.c benchmarks/sqlite-amalgamation-3470200/sqlite3.c benchmarks/zlib-1.3.1/inflate.c; do
   [ -f $f ] || { echo "      $f is not here: left out"; continue; }
   for v in 0 2; do GPUCC_O2_CHECK=1 GPUCC_RANGES=$v $R 90 $G -c -O2 -w $f -o $W/o2c.o >/dev/null 2>$W/o2c.err && ok "optimiser check: $(basename $f) [ranges $v]" || { bad "optimiser check: $(basename $f) [ranges $v]"; head -3 $W/o2c.err; }; done
 done
@@ -219,6 +254,22 @@ for v in "A=1" "GPUCC_OPT2=0" "GPUCC_INLINE_SMALL=0" "GPUCC_RANGES=2"; do
   for i in $(seq 1 36); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 60 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 36 ] && ok "random loops [$v]" || bad "random loops [$v]"
 done
+# Names and files that are not there are errors, and nothing else is
+tests/hip/undeclared.sh "$R 60 $G" $W > $W/und.log 2>&1 && ok "undeclared names" || { bad "undeclared names"; cat $W/und.log; }
+tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { bad "include files"; cat $W/inc.log; }
+tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
+tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
+timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
+python3 tests/hip/gen_localgoto.py > $W/lgo.c; gcc -O1 -w $W/lgo.c -o $W/lgo.gcc && $R 60 $G $W/lgo.c -o $W/lgo.gpu >/dev/null 2>&1; [ -x $W/lgo.gpu ] && cmp -s <($W/lgo.gcc) <($W/lgo.gpu) && ok "gotos between the parts of a function" || bad "gotos between the parts of a function"
+# __int128: random programs against gcc -fwrapv, what is not done is refused
+rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 16); do python3 tests/hip/fuzz_int128.py $i 30 > $W/fz/s$i.c; done
+seq 1 16 | xargs -P 6 -I{} sh -c "gcc -O1 -fwrapv -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
+for v in "GPUCC_O2_CHECK=1" "GPUCC_OPT2=0"; do
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 120 $v; n=0
+  for i in $(seq 1 16); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
+  [ $n = 16 ] && ok "random __int128 programs [$v]" || bad "random __int128 programs [$v]"
+done
+tests/hip/refuse128.sh "$R 60 $G" $W > $W/r128.log 2>&1 && ok "__int128: the rest is refused" || { bad "__int128: the rest is refused"; cat $W/r128.log; }
 # Long parameter and argument lists: right, or refused with an error, never cut
 python3 tests/hip/gen_params.py > $W/par.c; gcc -O1 -w -std=gnu17 $W/par.c -o $W/par.gcc && $W/par.gcc > $W/par.ref
 for v in "A=1" "GPUCC_OPT2=0" "GPUCC_INLINE_SMALL=0"; do rm -f $W/par; env $v $R 60 $G $W/par.c -o $W/par >/dev/null 2>&1; [ -x $W/par ] && $W/par | cmp -s - $W/par.ref && ok "long parameter lists [$v]" || bad "long parameter lists [$v]"; done
@@ -479,7 +530,12 @@ tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c 
 # 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.
 tests/hip/ptr32.sh $G > $W/ptr32.log 2>&1 && ok "ptr32: $(grep -c '^ok' $W/ptr32.log) checks" || { bad ptr32; grep FAIL $W/ptr32.log; }
 tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: $(grep -c '^ok' $W/ptr32_select.log) programs" || { bad "ptr32 selection"; grep FAIL $W/ptr32_select.log; }
+# the same with every file read in three shares that are then joined, as large files are
+GPUCC_PTR32_SPLIT=3 tests/hip/ptr32_select.sh $G > $W/ptr32_split.log 2>&1 && ok "ptr32 selection, in shares: $(grep -c '^ok' $W/ptr32_split.log) programs" || { bad "ptr32 selection, in shares"; grep FAIL $W/ptr32_split.log; }
 python3 tests/hip/fuzz_ptr32_select.py --seeds 30 $G > $W/fuzz_ptr32_select.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32_select.log)" || { bad fuzz_ptr32_select; head -5 $W/fuzz_ptr32_select.log; }
+GPUCC_PTR32_SPLIT=3 python3 tests/hip/fuzz_ptr32_select.py --start 7000 --seeds 20 $G > $W/fuzz_ptr32_split.log 2>&1 && ok "in shares: $(tail -1 $W/fuzz_ptr32_split.log)" || { bad "fuzz_ptr32_select, in shares"; head -5 $W/fuzz_ptr32_split.log; }
+# compile time: fails when the analysis has become much slower, prints what whole programs cost
+python3 tests/hip/compile_time.py $G > $W/compile_time.log 2>&1 || bad "compile time of small pointers"; cat $W/compile_time.log
 for f in 34 10 4; do   # their allocator, with threads
   gcc -O2 -w tests/hip/ptr32_malloc.c $(dirname $G)/libgpucc_ptr32_${f}g.a -o $W/p32m$f -lpthread 2>/dev/null
   low=2; [ $f = 4 ] && low=   # (4g has one area: when that is full, malloc gives NULL, which this test does not expect)

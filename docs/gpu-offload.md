@@ -209,7 +209,7 @@ Blocks computed at the same time would give other numbers. (It is also C++, whic
 apart whenever x differs: some subscript position holds x + c in both with the same c, or holds constants that
 differ. Scalars set in the nest must be set before they are used, on every path of an iteration, and must not be needed
 after the loop. The pass takes up to three loops from the outside in; what is inside them runs in order within
-one GPU thread, so that recurrences along a row are fine (adi). seidel-2d fails the test, rightly.
+one GPU thread, so that recurrences along a row are fine (adi). seidel-2d fails this test and runs as wavefronts (below).
 
 **Accesses.** Those that surely happen (no condition, subscript known) define the memory that is copied, and the
 generated code checks beforehand that they stay inside their dimension. All others are checked by the kernel at the
@@ -233,6 +233,7 @@ NaN, or an unusual floating-point mode, and the program's own loop does the work
 are written back (stores under a condition: only what changed); `nest.c` has the others on read-only pages.
 
 **Cost when the GPU is not used.** The test is a function of its own, so that it takes no registers from the loop;
+it gets its values as plain arguments (arrays of them, as in an earlier version, made gpucc keep the function's floating-point variables in memory: seidel-2d's own loop took 21 s instead of 13);
 the loop itself is untouched. Vectorised stencils run at the same speed as without the feature; hotspot3D, whose loop
 is not vectorised, was 4% slower (0.570 against 0.550 s; 9% with the test in place).
 
@@ -240,7 +241,7 @@ What the declarations say is read from the text as a guess, and the generated te
 it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
 declaration in scope and refuses.
 
-Tests: `nest.c` (44 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
+Tests: `nest.c` (49 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
 above and, for half of them, triangles, factorisation steps and nests by themselves; many are not parallel. An earlier version of the pass was run with its dependence test broken on
 purpose, in two ways: the fuzzer reported 5 of 5 programs.
 
@@ -263,6 +264,10 @@ The same pass (`src/gpu_nest_rewrite.hpp`) also takes:
   that goes step by step over k. Every element gets the same operations on the same operands in the same order, so
   every bit is the same.
 - **Single stores between nests** (`b[0] = 0;`).
+
+Loop bounds and dimensions may be constants of an `enum`. Arrays that hang on a structure are taken when the pointer is in
+a variable or parameter (`double *b = g->b;`); written out in the loop (`g->b[i]`) they are not yet. Small pointers
+(`docs/ptr32.md`) in the structure make no difference: the loop sees the full address. `small.c` tests both in one program.
 
 PolyBench LARGE, seconds, the program's own figure, one run each, start-up included:
 
@@ -288,11 +293,32 @@ against 0.26 (the programs' own figures). The other programs do not gain; their 
 16, stays on the CPU: of its loops only the 16x16 diagonal is a candidate. myocyte crashes either way; it reads an
 uninitialised variable (`docs/suites-amd.md`, 9.3).
 
-**Every access is checked.** Since this class each access of a generated kernel is compared with the memory that was
-copied, also those that the proof says are inside; that costs 10 to 26% of the time of the steps. The reason is a mistake that was made
+**Every access is checked** against the memory that was copied, also those that the proof says are inside. In a sequential
+inner loop one check does for all iterations of an access that surely happens and is linear in the loop's counter: the kernel works out the
+first and the last place in front of the loop, from the same subscripts and variables as the loop's body, and both have to be inside
+and as far apart as the stride says (so that nothing wrapped around in between). Otherwise the loop does not run. Everything else is
+checked at the access. In adi the steps take 1173 ms this way, 1181 without any check and 1391 with a check at every access (one
+run each). For kernels with one thread a point the check at the access stays; what it costs there is not clearly above the noise of single runs (jacobi-2d 47 ms without, 52 to 54 with). `ends.cpp` tests the
+checks on the CPU. The reason is a mistake that was made
 here: a counter declared twice in a generated kernel, so that an uninitialised value became an index. The test saw a wrong
 number. On this hardware it might as well have been a page fault, which can end in a reset of the card. The kernels are
 also compiled with use of uninitialised variables as an error.
+
+## Wavefronts
+
+In a Gauss-Seidel sweep or a table of dynamic programming every element depends on neighbours that were stored a moment ago;
+no loop is parallel. When nothing else works, the pass looks for small factors such that the points with the same sum, say
+`4*t + 2*i + j` for seidel-2d and `j - i` for nussinov, do not touch each other's elements, and that of two points which do
+touch the same element the one that comes first in the program has the smaller sum. The sums then run one after the
+other, the points of one in parallel. Conditions: each store is to the element of its own point (counter plus constant in each
+dimension), at most one loop around that is in no subscript, and every other access is at a known distance or on a known side. A mirrored
+or looked-up neighbour, or a sum in order, is refused. The operations of each element and their operands are the same,
+and so is every bit.
+
+Two things came with it and help other kernels as well. An element that an inner loop stores to again and again stays in a register
+for the loop, and the loop is unrolled, so that several loads are under way at once (steps of nussinov 1062 -> 196 ms, correlation 476 -> 112,
+trmm 146 -> 113; one run each). And conditions on counters alone (`if (i + 1 < n && i < j - 1)`) count as bounds when the
+pass works out which memory to copy. Plain `char` is accepted, if it is signed as in the kernels.
 
 ## What comes back
 
@@ -313,10 +339,10 @@ whatever the GPU does.
 | nests | CPU time | could it pay? |
 |---|---|---|
 | time-stepped stencils: jacobi-2d 0.82, heat-3d 1.07, fdtd-2d 0.69, adi 6.7 | high | **done**, see above. Rodinia's hotspot3D and srad_v1 and the stencil of loops.c too; hotspot cannot (above) |
-| seidel-2d 13.2 | highest | yes, but only as wavefronts (diagonals in time and space); results stay exact. Largest single gain, hardest |
+| seidel-2d 13.0 | highest | **done**, as wavefronts: 13.0 -> 0.34 |
 | floyd-warshall 2.7; lu 1.05, ludcmp 1.14, cholesky 0.79; syr2k 0.74, syrk 0.31 | high | **done**, section above |
 | gramschmidt 0.19, symm 0.15, covariance and correlation 0.12, trmm 0.04 | medium | taken where the size makes it pay, not at LARGE |
-| nussinov 1.18 (integers) | high | yes as anti-diagonals |
+| nussinov 1.18 (integers) | high | **done**, as wavefronts: 1.2 -> 0.30 |
 | nbody (loops.c), lattice-Boltzmann step | high | **yes**: much work per byte, 8 and 3 times (docs/llm-gpu-kernels.md) |
 | lavaMD | high | not by default: `exp` differs in the last bit |
 | kmeans, streamcluster, backprop | medium | distances yes, floating-point sums over points no (order) |

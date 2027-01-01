@@ -14,8 +14,8 @@ random programs. Random programs must be compiled a few at a time: a run with ve
 off, `1` leaves only part A, `2` (default) has both. The algorithm is described at the top of the file.
 
 
-**Off by default (12-31, evening).** With `GPUCC_RANGES=2` the load of `q->next` in `l->next = q->next; free(q);` can disappear, so a list keeps
-a freed node. A random two-file program found it; `GPUCC_O2_CHECK` did not. `GPUCC_RANGES=2` is for work on the stage only.
+**On by default again (12-31, night).** The load that got lost in `l->next = q->next; free(q);` was a fault of the remembered loads, fixed in cac384e. 1997
+random programs with `GPUCC_O2_CHECK=1` are clean since. On Lua the stage pays only together with `jtab_line` (docs/placement.md).
 
 ## What kept values in memory
 
