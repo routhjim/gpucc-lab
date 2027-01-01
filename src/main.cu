@@ -405,7 +405,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
         else if (a == "-ffreestanding" || a == "-nostdlib" || a == "-nodefaultlibs") { opt.freestanding = true; }
         else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
-        else if (a == "-fgpu-offload-report") { opt.gpu_offload = 1; opt.offload_report = true; }
+        else if (a == "-fgpu-offload-report") { opt.offload_report = true; }      // (changes nothing in the program)
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = 0; }
         else if (a == "-fidle-cores") { opt.idle_cores = true; }
         else if (a == "-fidle-cores-report") { opt.idle_cores = true; opt.idle_report = true; }
@@ -1751,7 +1751,7 @@ static int run_daemon_server(const std::string& sock_path) {
 // Can small pointers be chosen for this command? Every byte of the program must be in the inputs.
 static bool ptr32_whole_program(const CliOpts& opt) {
     if (opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
-    if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload == 1 || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
+    if (!opt.link_inputs.empty() || opt.prof_instrument || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
     for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return false;

@@ -145,10 +145,28 @@ gcc -O1 -ffp-contract=off $W/both.c -o $W/both.gcc && cc_gpucc -fidle-cores -fgp
 gpu $ON $W/both.on > $W/both.out 2> $W/both.log; [ "$(cat $W/both.out)" = "$($W/both.gcc)" ] && [ "$(ran $W/both.log)" = 1 ] && nm $W/both.on | grep -q __ic_p_sum \
   && ok "together with -fidle-cores: both rewrites in one file" || bad "together with -fidle-cores"
 
+# 3b. small pointers (docs/ptr32.md) in the same program: the arrays hang on nodes whose pointers have 4 bytes
+gcc -O1 -ffp-contract=off -w $T/small.c -o $W/small.gcc && $W/small.gcc > $W/small.ref
+for o in -fptr32 -fno-ptr32 "-fptr32 -fgpu-offload"; do
+  cc_gpucc $o -fptr32-report -fgpu-offload-report $T/small.c -o $W/small.on -lm > $W/small.rep; p=$(nm $W/small.on | grep -c gpucc_ptr32); [ "$o" = -fno-ptr32 ] && w=0 || w=2
+  gpu $ON $W/small.on 2> $W/small.log | cmp -s - $W/small.ref && [ $p = $w ] && [ "$(ran $W/small.log)" = 26 ] && grep -q "arrays overlap" $W/small.log && ok "arrays on nodes, $o: $(ran $W/small.log) loops on the GPU, bit-identical to gcc" || bad "arrays on nodes, $o: $p ptr32 symbols, $(ran $W/small.log) loops on the GPU"
+done
+for e in GPUCC_PTR32_LOW_MB=0 GPUCC_OFFLOAD_TEST=abort:3 "GPUCC_PTR32_LOW_MB=0 GPUCC_OFFLOAD_TEST=abort:40"; do gpu $ON $e $W/small.on 2> $W/small.log | cmp -s - $W/small.ref && { [ "$e" != GPUCC_PTR32_LOW_MB=0 ] || [ "$(ran $W/small.log)" = 26 ]; } && ok "arrays on nodes, $e" || bad "arrays on nodes, $e"; done
+
 # 3c. every store comes back: under conditions, next to inner loops that run for some, all or no elements
 gcc -O1 -ffp-contract=off -w $T/stores.c -o $W/stores.gcc && $W/stores.gcc > $W/stores.ref
 cc_gpucc $T/stores.c -o $W/stores.on > /dev/null; gpu $ON $W/stores.on 2> $W/stores.log > $W/stores.out
 cmp -s $W/stores.out $W/stores.ref && [ "$(ran $W/stores.log)" = 10 ] && ok "conditional stores next to inner loops that may be empty: $(ran $W/stores.log) loops on the GPU, bit-identical to gcc" || bad "conditional stores: $(diff $W/stores.out $W/stores.ref | grep -c '^<') lines differ, $(ran $W/stores.log) loops on the GPU"
+
+# 3d. the program's own loop keeps its floating-point values in registers behind the test
+cat > $W/regs.c <<'E'
+static double A[2000][2000];
+__attribute__((noinline)) void sweep(int T, int n) { int t, i, j; for (t = 0; t < T; t++) for (i = 1; i <= n - 2; i++) for (j = 1; j <= n - 2; j++)
+  A[i][j] = (A[i-1][j-1] + A[i-1][j] + A[i-1][j+1] + A[i][j-1] + A[i][j] + A[i][j+1] + A[i+1][j-1] + A[i+1][j] + A[i+1][j+1]) / 9.0; }
+int main(void) { sweep(1, 2000); return 0; }
+E
+cc_gpucc $W/regs.c -o $W/regs > /dev/null; n=$(objdump -d --no-show-raw-insn $W/regs | awk '/<sweep>:/{p=1} /^$/{p=0} p' | grep -c 'movsd.*(%rbp)')
+has $W/regs && [ "$n" = 0 ] && ok "the own loop behind the test: no floating-point value goes through the stack" || bad "the own loop behind the test: $n moves of floating-point values to or from the stack"
 
 # 4. near misses: nothing recognised, same object as without the flag, same output as gcc
 gcc -O1 -ffp-contract=off -w $T/nearmiss.c -o $W/nearmiss.gcc && $W/nearmiss.gcc > $W/nearmiss.ref
@@ -218,6 +236,7 @@ fi
 
 # 8. the rewrite as a filter, its output compiled by gcc
 if [ -n "$HOSTCXX" ]; then
+  $HOSTCXX -O1 -std=c++17 -w $T/ends.cpp -o $W/ends.p && $W/ends.p > $W/ends.h && $HOSTCXX -O1 -std=c++17 -w "-DCHECKS=\"$W/ends.h\"" $T/ends.cpp -o $W/ends && $W/ends > $W/ends.out && ok "bounds checks of the kernels, on the CPU: $(tail -1 $W/ends.out)" || bad "bounds checks of the kernels: $(head -3 $W/ends.out)"
   $HOSTCXX -O1 $T/rewrite_filter.cpp -o $W/rwf 2>/dev/null && gcc -E -P $T/forms.c | $W/rwf > $W/forms.rw.c 2>/dev/null \
     && gcc -O1 -ffp-contract=off -Wall -Werror $W/forms.rw.c -o $W/forms.rw $LINK -lm 2> $W/forms.rw.err && GPUCC_OFFLOAD_MIN=1 GPUCC_OFFLOAD_MIN_FIRST=1 GPUCC_OFFLOAD_VERBOSE=1 gpu $W/forms.rw > $W/forms.rw.out 2> $W/forms.rw.log \
     && [ "$(grep -c 'ran on the GPU' $W/forms.rw.log)" = "$((NF + 1))" ] && cmp -s $W/forms.rw.out $W/forms.ref \
@@ -230,7 +249,7 @@ fi
 want=$({ grep -oE '^static [a-z]+ (g|c)_[a-z0-9]+' $T/nest.c | awk '{print $3}'; echo main; } | sort -u | tr '\n' ' '); NL=$(grep -c 'parallel over' $W/nest.rep)
 got=$(sed -n 's/.*in `\([a-z0-9_]*\)`, \(time loop\|loop nest\).*parallel over.*/\1/p' $W/nest.rep | sort -u | tr '\n' ' ')
 [ "$got" = "$want" ] && ok "time loops: $NL recognised, the look-alikes not" || bad "time loops recognised: $(comm -3 <(echo $want | tr ' ' '\n') <(echo $got | tr ' ' '\n') | tr '\n' ' ')"
-gpu $ON $W/nest.on > $W/nest.out 2> $W/nest.log; cmp -s $W/nest.out $W/nest.ref && [ "$(ran $W/nest.log)" = 45 ] && grep -q "an access outside" $W/nest.log && [ "$(grep -c 'arrays overlap' $W/nest.log)" = 1 ] \
+gpu $ON $W/nest.on > $W/nest.out 2> $W/nest.log; cmp -s $W/nest.out $W/nest.ref && [ "$(ran $W/nest.log)" = 50 ] && grep -q "an access outside" $W/nest.log && [ "$(grep -c 'arrays overlap' $W/nest.log)" = 1 ] \
   && ok "time loops on the GPU: bit-identical to gcc; every kind of division operand; elements not stored lie on read-only pages" || bad "time loops on the GPU ($(ran $W/nest.log) ran): $(diff $W/nest.out $W/nest.ref | grep '<' | head -3)"
 $W/nest.off nan > $W/nest.nref; gpu $ON $W/nest.on nan > $W/nest.nout 2> $W/nest.nlog; cmp -s $W/nest.nout $W/nest.nref && [ "$(grep -c 'has a NaN' $W/nest.nlog)" -ge 2 ] && ok "time loops with NaNs or numbers that do not fit: left to the program's own loop" || bad "time loops, NaN"
 nfall() { local n=$1 t=$2; shift 2; gpu "$@" $W/nest.on > $W/nf.out 2> $W/nf.log; cmp -s $W/nf.out $W/nest.ref && ! grep -q "ran on the GPU" $W/nf.log && { [ -z "$t" ] || grep -q "$t" $W/nf.log; } && ok "time loops: $n" || bad "time loops: $n"; }
@@ -239,9 +258,9 @@ nfall "GPUCC_OFFLOAD=0" "" $ON env GPUCC_OFFLOAD=0
 nfall "no GPU device" "no GPU" $ON env HIP_VISIBLE_DEVICES=63
 nfall "no GPU libraries" "no GPU" $ON env GPUCC_OFFLOAD_ROCM_LIB=/nonexistent
 nfall "too little free GPU memory" "not enough free memory" $ON env GPUCC_OFFLOAD_RESERVE_MB=9999999
-gpu $ON taskset -c 3 $W/nest.on 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 45 ] && ok "time loops: the same on one CPU" || bad "time loops on one CPU"
+gpu $ON taskset -c 3 $W/nest.on 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 50 ] && ok "time loops: the same on one CPU" || bad "time loops on one CPU"
 cc_gpucc -c $T/nest.c -o $W/nest.o > /dev/null; gcc $W/nest.o -o $W/nest.nolib -lm 2>/dev/null && $W/nest.nolib | cmp -s - $W/nest.ref && ok "time loops: linked by gcc without the library" || bad "time loops without the library"
-cc_gpucc $W/nest.o -o $W/nest.sep -lm > /dev/null; gpu $ON $W/nest.sep 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 45 ] && ok "time loops: compiled with -c, linked by gpucc from objects alone" || bad "time loops: objects linked by gpucc"
+cc_gpucc $W/nest.o -o $W/nest.sep -lm > /dev/null; gpu $ON $W/nest.sep 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 50 ] && ok "time loops: compiled with -c, linked by gpucc from objects alone" || bad "time loops: objects linked by gpucc"
 # no ROCm compiler: the loops stay, the report says why, and nothing of the feature is in the object
 GPUCC_OFFLOAD_CLANG=/nonexistent cc_gpucc -c -fgpu-offload-report $T/nest.c -o $W/nest.nocc.o > $W/nest.norep; grep -q "$NL time loop(s) stay on the CPU: no ROCm compiler" $W/nest.norep && ! has $W/nest.nocc.o && ok "time loops: without a ROCm compiler they stay on the CPU, and the report says so" || bad "no ROCm compiler"
 GPUCC_OFFLOAD_ARCH=gfx1030 cc_gpucc $T/nest.c -lm -o $W/nest.arch; gpu $ON $W/nest.arch 2> $W/nf.log | cmp -s - $W/nest.ref && ! grep -q "ran on the GPU" $W/nf.log && ok "time loops: kernels for another GPU: own loops" || bad "kernels for another GPU"

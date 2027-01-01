@@ -146,7 +146,7 @@ def triangle(r, k):
         d = f"{ct} " if decl else ""
         if r.random() < 0.15: return f"for ({d}{v} = {hi} - 1; {v} >= {lo}; {v}--)"
         return f"for ({d}{v} = {lo}; {v} < {hi}; {v}++)"
-    decl = r.random() < 0.6; kind = r.choice(["step", "step", "dense", "dense", "slice", "lu", "min", "holes", "holes", "holes"]); S = f"for (t = 0; t < {'n' if kind in ('step', 'lu', 'min') else '1'}; t++)"
+    decl = r.random() < 0.6; kind = r.choice(["step", "step", "dense", "dense", "slice", "lu", "min", "holes", "holes", "holes", "wave", "wave", "wave"]); S = f"for (t = 0; t < {'n' if kind in ('step', 'lu', 'min') else '1'}; t++)"
     ix = lambda vs: r.choice(vs)
     if kind == "step":                                   # nests at every step t, over parts of the arrays that depend on it
         body = []
@@ -175,6 +175,25 @@ def triangle(r, k):
         parts = [inner() if r.random() < 0.5 else cond() for _ in range(r.randint(1, 3))]; parts.insert(r.randint(0, len(parts)), cond()); parts.insert(r.randint(0, len(parts)), inner())
         # (all of both arrays is read for certain, so that all of it is copied and a lost store cannot hide behind a fallback)
         nest = f"{hi} {hj} {{ const {ty} old = {el('a1', 'i', 'j')} {'-' if fp else '^'} {el('a2', 'i', 'j')}; {' '.join(parts)} (void)old; }}"
+    elif kind == "wave":                                 # elements that depend on neighbours stored a moment ago, in any direction; sweeps or one pass
+        d = f"{ct} " if decl else ""; form = r.choice(["sweep", "sweep", "table", "line"]); nest = ""
+        def go(v, lo, hi, down): return f"for ({d}{v} = {hi} - 1; {v} >= {lo}; {v}--)" if down else f"for ({d}{v} = {lo}; {v} < {hi}; {v}++)"
+        if form == "table":                              # a triangle filled from the diagonal, with a loop over what lies between
+            lo = r.choice(["i + 1", "i + 2", "i"]); x = el("a0", "i", "j"); up = r.random() < 0.85
+            t = f"{el('a0', 'i', 'k')} {r.choice(['+', '-'])} {el('a0', r.choice(['k', 'k + 1']), 'j')}"
+            inner = f"for ({d}k = i + 1; k < j; k++) " + r.choice([f"{x} = {x} > {t} ? {x} : {t};", f"if ({t} < {x}) {x} = {t};", f"{x} = {x} * {'0.25' + ('f' if ty == 'float' else '') if fp else '3'} + ({t});"])
+            extra = r.choice(["", f"if (i + 1 < n && j > 0) {x} = {el('a0', 'i + 1', 'j - 1')} + {el('a1', 'i', 'j')};", f"if (j - 1 >= 0) {x} = {x} + {el('a0', 'i', 'j - 1')};", f"{x} = {lit()};"])
+            nest = f"{go('i', 0, 'n', up)} {go('j', lo, 'n', False)} {{ {extra} {inner} }}"
+        elif form == "line":
+            o = lambda: r.randint(-3, 3); q = lambda k: f"a0[2][i{f' + {k}' if k >= 0 else f' - {-k}'}]" if style != "flat" else f"a0[2*n + i{f' + {k}' if k >= 0 else f' - {-k}'}]"
+            nest = f"{go('i', 3, 'n - 3', r.random() < .4)} {q(0)} = {' + '.join(f'{lit()} * {q(o())}' for _ in range(r.randint(1, 3)))};"
+        else:
+            o = lambda m: (lambda k: f"{m} + {k}" if k >= 0 else f"{m} - {-k}")(r.choice([-2, -1, -1, 0, 0, 1, 1, 2])); two = r.random() < 0.3
+            body = " ".join(f"{el(w, 'i', 'j')} = {' + '.join(f'{lit()} * {el(r.choice([w, w, other]), o(chr(105)), o(chr(106)))}' for _ in range(r.randint(1, 4)))};" for w, other in ([("a0", "a1"), ("a1", "a0")] if two else [("a0", "a1")]))
+            if r.random() < 0.25: body = f"if ({el('a2', 'i', 'j')} > {lit()}) {{ {body} }}"
+            nest = f"{go('i', 2, 'n - 2', r.random() < .4)} {go('j', r.choice([2, 2, 'i']) if r.random() < .8 else 3, 'n - 2', r.random() < .3)} {{ {body} }}"
+            nest = nest.replace("= i; j < n - 2", "= i; j < n - 2")
+        if form != "table": S = "for (t = 0; t < 9; t++)"
     elif kind == "dense":
         hi, hj, hk = rng("i", []), rng("j", ["i"]), rng("k", ["i", "j"])
         t = f"{el('a0', *r.choice([('i', 'k'), ('k', 'i')]))} * {el('a1', *r.choice([('j', 'k'), ('k', 'j')]))}"
@@ -183,7 +202,7 @@ def triangle(r, k):
     else:
         hi = rng("i", []); hj = rng("j", ["i"]); d = f"{ct} " if decl else ""
         nest = f"{hi} {{ {hj} {el('a2', 'i', 'j')} *= {lit()}; for ({d}k = 0; k < n; k++) {{ {ty} q = {lit()} * {el('a0', 'i', 'k')}; {hj} {el('a2', 'i', 'j')} += q * {el('a1', 'j', 'k')}; }} }}"
-    if S.endswith("1; t++)"): S = ""
+    if S.endswith(" 1; t++)"): S = ""
     par = lambda a: f"{ty} *{a}" if style == "flat" else f"{ty} (*{a})[{n}]" if style == "row" else f"{ty} {a}[{n}][{n}]"
     src = f"static void f{k}({ct} n, {', '.join(par(a) for a in A)}) {{ {ct} t = 0{'' if decl else ', i = 0, j = 0, k = 0'}; (void)t; {S} {{ {nest} }} {'' if decl else '(void)i; (void)j; (void)k; '}}}\n"
     cells = n * n; cast = f"({ty}*)" if style == "flat" else f"({ty} (*)[{n}])"
