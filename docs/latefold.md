@@ -76,8 +76,8 @@ patterns that straddled a chunk boundary of the optimizer.
 Left, in the order of what the profile shows:
 
 - Frame slots: about a quarter of the instructions of zstd, SHA-256, SQLite and Lua.
-- `lea table(%rip),%rcx` in front of each access to a global table: 2.4% of SQLite, 1.4% of SHA-256, 0.8% of zstd. gcc puts the
-  address into the operand, which needs a non-PIE link; gpucc's objects can be linked either way.
+- `lea table(%rip),%rcx` in front of each access to a global table **with an index**: gcc puts the address into the operand, which needs a non-PIE
+  link; gpucc's objects can be linked either way. Without an index it is done: `GPUCC_RIPMEM`, below.
 - A `switch` on a parameter that is constant at every call of a function too large to inline (`ZSTD_hashPtr` in
   `ZSTD_compressBlock_doubleFast`): needs a copy of the function per constant.
 - `movslq` of an `int` index that lives in a register: 1.8% of zlib, part of SQLite's 2.9%.
@@ -86,3 +86,12 @@ Left, in the order of what the profile shows:
 `kernel.perf_event_max_sample_rate`. At 4 to 5 instructions per cycle a period of 250,000 is already past a limit of 63,000 per second:
 the profile then covers part of the run, a different part for each compiler. Compare the total it prints with
 `tests/hip/icount.c`; periods of 400,000 and more, several runs with different ones, agree to 1%.
+
+## The address of a global in the operand (`GPUCC_RIPMEM`, on; `src/gpu_ir_ripmem.cuh`)
+
+`lea g(%rip),%rcx ; movzwl (%rcx),%edx` becomes `movzwl g(%rip),%edx`, for loads, stores and the combiner's operations with a memory operand, immediates
+included. It is the optimizer's very last step, on liveness computed there: all readers of the address (at most 4) must be such accesses in the same
+straight run. The `lea` stays in the list of ops and makes no code, so whoever collects a function's symbols still finds it; the host's assemblers (inline
+assembly, `-S`) emit the `lea` and the access as before. Counted in the programs of the hunt before it: 147 programs, 65,312 of 1,382,218 instructions in
+the objects, more than 3% in 58 of them. Left: addresses from the GOT (`extern`), vector code, constants in `.rodata` reached by an address, an address in front of a loop
+that only serves accesses in the loop. Tests: `tests/hip/globmem.c`, `tests/hip/fuzz_globmem.py`.

@@ -162,7 +162,7 @@ static inline void emit_ir_func_body(
     auto app_xmm = [&](uint8_t r) { out.append("%xmm", 4); app_u64(out, r); };
 
     for (uint32_t i = 0; i < n; i++) {
-        const IrOp& o = ops[i];
+        const IrOp o = ir_ripmem_plain(ops[i]);
         if (o.flags & 1) {
             out.append(".Lir_", 5); app_u64(out, sym_id); out.push_back('_'); app_u64(out, i); out.append(":\n", 2);
         }
@@ -1028,7 +1028,7 @@ static inline bool assemble_mini_funcs_inproc(
 
         for (uint32_t i = 0; i < n; i++) {
             ir_pos[i] = enc.pos();
-            const IrOp& o = ops[i];
+            const IrOp o = ir_ripmem_plain(ops[i]);
             int32_t d32 = (int32_t)(int64_t)o.imm;
             if (ir_has_idx(o)) enc.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
             switch (o.op) {
