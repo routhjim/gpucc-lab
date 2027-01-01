@@ -2164,10 +2164,18 @@ struct FuncCompilerT {
     }
 
     // Find or synthesize an extern function symbol by C-string name (for __builtin_memcpy etc.)
+    // Declarations in headers are parsed only if a function names them (k_arch_d_decl_deferred_funcs_lazy). One that is reached in another way
+    // still has the type UINT32_MAX, which must never be an index: it is then a function without a prototype.
+    __device__ __noinline__ void ensure_fn_type(uint32_t sid, uint32_t ret_t) {
+        if (sid >= env->num_syms || env->syms[sid].kind != SYM_FUNC || env->syms[sid].type_id < env->max_types) return;
+        TypeRec ft{};
+        ft.kind = TY_FUNC; ft.is_complete = 1; ft.size = 8; ft.align = 8; ft.base = ret_t;
+        env->syms[sid].type_id = tu_alloc_type(*env, ft);
+    }
     __device__ __noinline__ int32_t find_or_add_extern_func(const char* cname, uint32_t clen, uint32_t ret_t) {
         uint64_t h = fnv1a_hash(cname, clen);
         int32_t sid = tu_find_sym(*env, cur.src, env->sym_hash, h, cname, clen);
-        if (sid >= 0) return sid;
+        if (sid >= 0) { ensure_fn_type((uint32_t)sid, ret_t); return sid; }
         uint32_t soff = atomicAdd(&env->synth_used, clen + 1);
         if (soff + clen < env->synth_cap) {
             for (uint32_t i = 0; i < clen; i++) env->synth_names[soff + i] = cname[i];
@@ -3567,6 +3575,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ ExprVal gen_call(uint32_t fn_tid, int32_t direct_sym, int depth) {
+        if (fn_tid >= env->max_types && direct_sym >= 0) { ensure_fn_type((uint32_t)direct_sym, TID_I32); fn_tid = env->syms[direct_sym].type_id; }
         chk_ms_abi(fn_tid);
         // Skip calls to empty `[static inline] void foo(...) {}` (`is_inline_asm == 3`) when args have no side effects!
         // Prevents references to undefined linker symbols like `__retpoline_sites` / `__cfi_sites` passed to disabled stubs!
@@ -3699,7 +3708,7 @@ struct FuncCompilerT {
                     cur.pos++; arg_fast = true;
                 } else if (ak0 == TK_CHAR) {
                     a.mov_ri64(RAX, cur.tok_val());
-                    av = {TID_I32, false, 0, 0};
+                    av = {char_lit_type(cur.tok_flags()), false, 0, 0};
                     cur.pos++; arg_fast = true;
                 } else if (ak0 == TK_STR) {
                     uint32_t slen = 0, stid = 0;
@@ -4252,9 +4261,10 @@ struct FuncCompilerT {
         }
         if (k == TK_CHAR) {
             uint64_t val = cur.tok_val();
+            const uint32_t ctid = char_lit_type(cur.tok_flags());
             cur.pos++;
             a.mov_ri64(RAX, val);
-            return {TID_I32, false, 0, 0};
+            return {ctid, false, 0, 0};
         }
         if (k == TK_FLOAT) {
             uint64_t bits = cur.tok_val();
@@ -4331,6 +4341,7 @@ struct FuncCompilerT {
                     return {TID_I32, false, 0, 0};
                 }
                 if (sr.kind == SYM_FUNC) {
+                    if (sr.type_id >= env->max_types) ensure_fn_type((uint32_t)sid, TID_I32);
                     // Direct call fast-path if followed immediately by '('!
                     if (cur.kind() == TK_LPAREN) {
                         return gen_call(sr.type_id, sid, depth + 1);
@@ -4392,7 +4403,7 @@ struct FuncCompilerT {
                             lr.type_id = tu_alloc_type(*env, lt);
                             lr.kind = SYM_FUNC; lr.linkage = LINK_EXTERN; lr.section = SEC_UNDEF;
                             lsid = tu_add_sym(*env, env->sym_hash, lr);
-                        }
+                        } else ensure_fn_type((uint32_t)lsid, rt);
                         return gen_call(env->syms[lsid].type_id, lsid, depth + 1);
                     }
                 }
@@ -5672,6 +5683,14 @@ struct FuncCompilerT {
                     uint32_t save = cur.pos;
                     cur.pos++;
                     tid = parse_type_name(cur, *env, 0, &lt_s);
+                    if (cur.kind() == TK_RPAREN && cur.kind(1) == TK_LBRACE) {      // `sizeof (int[]){ 1, 2, 3 }`, `sizeof (struct s){ 0 }.c`: a compound literal
+                        cur.pos = save;
+                        ConstEval ce{cur, *env, 0}; ce.ltabs = &lt_s;
+                        const int64_t sz = ce.sizeof_expr(is_al);
+                        if (!ce.failed) { a.mov_ri64(RAX, (uint64_t)sz); return {TID_U64, false, 0, 0}; }
+                        cur.pos = save + 1u;
+                        tid = parse_type_name(cur, *env, 0, &lt_s);
+                    }
                     if (cur.kind() == TK_RPAREN) {
                         cur.pos++;
                         a.mov_ri64(RAX, is_al ? env->types[tid].align : env->types[tid].size);
@@ -5697,6 +5716,23 @@ struct FuncCompilerT {
                             return {TID_U64, false, 0, 0};
                         }
                     }
+                }
+            }
+            // `sizeof(0, w)`: what comes out of a comma operator is a value, so an array counts as a pointer
+            if (!is_al && cur.kind() == TK_LPAREN && cur.ts->d_match) {
+                const uint32_t m = __ldg(cur.ts->d_match + cur.pos); bool comma = false;
+                uint32_t im = m, iq = cur.pos + 1u;                       // (behind any more parentheses around all of it)
+                while (im != UINT32_MAX && __ldg(cur.kinds + iq) == TK_LPAREN && __ldg(cur.ts->d_match + iq) == im - 1u) { iq++; im--; }
+                for (uint32_t q = iq; im != UINT32_MAX && q < im && !comma; q++) {
+                    const uint8_t qk = __ldg(cur.kinds + q);
+                    if (qk == TK_LPAREN || qk == TK_LBRACK || qk == TK_LBRACE) { const uint32_t o = __ldg(cur.ts->d_match + q); if (o == UINT32_MAX || o >= im) break; q = o; }
+                    else comma = qk == TK_COMMA;
+                }
+                if (comma && cur.kinds[m + 1u] != TK_DOT && cur.kinds[m + 1u] != TK_ARROW && cur.kinds[m + 1u] != TK_LBRACK) {
+                    LocalTypedefTable lt_c = get_ltabs();
+                    TokCursor in{cur.ts, cur.pos + 1u, m, cur.dscr};
+                    const uint32_t ct = resolve_expr_type_id(in, *env, &lt_c, 0);
+                    if (ct < env->max_types) { cur.pos = m + 1u; a.mov_ri64(RAX, env->types[ct].size); return {TID_U64, false, 0, 0}; }
                 }
             }
             // sizeof(expr): parse expression for its type WITHOUT emitting code!
@@ -6165,7 +6201,7 @@ struct FuncCompilerT {
         if (k == TK_CHAR) {
             if (cur.kind(1) == TK_LBRACK) return false;
             out_val = (int64_t)cur.tok_val();
-            out_tid = TID_I32;
+            out_tid = char_lit_type(cur.tok_flags());
             out_next = cur.pos + 1u;
             return true;
         }
@@ -6191,7 +6227,7 @@ struct FuncCompilerT {
             }
             if (ik == TK_CHAR) {
                 out_val = (int64_t)__ldg(cur.vals + in_s);
-                out_tid = TID_I32;
+                out_tid = char_lit_type(__ldg(cur.ts->d_flags + in_s));
                 out_next = outer_rp + 1u;
                 return true;
             }
@@ -9737,6 +9773,7 @@ struct FuncCompilerT {
                     uint32_t sa = a.pos, sr = a.num_relocs; bool sov = a.overflow;
                     ExprVal v = gen_addr(depth + 1);
                     a.pos = sa; a.num_relocs = sr; a.overflow = sov;
+                    if (env->syms[op.sym_id].type_id >= env->max_types) ensure_fn_type(op.sym_id, TID_I32);
                     op.expr_tid = env->syms[op.sym_id].type_id;
                     op.addr_space = v.addr_space;
                     uint32_t sz = env->types[op.expr_tid].size;

@@ -2704,6 +2704,11 @@ __global__ void k_reach_expand_block(
             }
             h   = __ldg(f_val + p);
             len = __ldg(f_len + p);
+            // `__builtin_fputs(...)` becomes a call of fputs (builtin_lib_result): a use of that name, which stands nowhere else
+            if (len > 10u) {
+                const char* const t = f_src + __ldg(f_off + p);
+                if (t[0] == '_' && t[2] == 'b' && dev_streq_cstr(t, 10u, "__builtin_")) { tname = t + 10; len -= 10u; h = fnv1a_hash(tname, len); is_builtin_fn = true; }
+            }
         } else if (tk == TK_BUILTIN_MEMCPY || tk == TK_BUILTIN_MEMSET ||
                    tk == TK_BUILTIN_MEMMOVE || tk == TK_BUILTIN_MEMCMP || tk == TK_BUILTIN_STRLEN) {
             // ParseIR lowers __builtin_mem*/str* via tu_find_sym("memcpy"/etc.) -> claim its deferred signature!
