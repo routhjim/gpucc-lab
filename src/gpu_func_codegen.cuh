@@ -755,6 +755,7 @@ struct FuncCompilerT {
             lv.name_off     = tag_cur_off(no);
             lv.name_len     = nl;
             lv.type_id      = tid;
+            if (kind <= 1) tu_need_type(*env, tid, lv.name_off, nl);
             lv.rbp_off      = rbp_off;
             lv.kind         = kind;
             lv.known_kind   = known_kind;
@@ -2269,7 +2270,7 @@ struct FuncCompilerT {
                 else { if (t.is_unsigned) a.mov_rm32(RAX, base_reg, disp); else a.movsxd_rm(RAX, base_reg, disp); }
                 break;
             case TY_F32:  a.movss_xm(XMM0, base_reg, disp); break;
-            case TY_F80:  tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
+            case TY_F80:  if (ty_is_unsup(t)) tu_unsupported(*env, 0u, 0u); else tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
             case TY_F64:  a.movsd_xm(XMM0, base_reg, disp); break;
             default:
                 // Aggregate / array: leave address in RAX!
@@ -2385,7 +2386,7 @@ struct FuncCompilerT {
                 else a.mov_mr32(base_reg, disp, RAX);
                 break;
             case TY_F32: a.movss_mx(base_reg, disp, XMM0); break;
-            case TY_F80: tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
+            case TY_F80: if (ty_is_unsup(t)) tu_unsupported(*env, 0u, 0u); else tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
             case TY_F64: a.movsd_mx(base_reg, disp, XMM0); break;
             case TY_STRUCT: case TY_UNION: case TY_I128: case TY_U128:
                 if ((env->compile_flags & CF_INLINE_SMALL) &&
@@ -2688,6 +2689,7 @@ struct FuncCompilerT {
         if (from_tid == to_tid) return;
         const TypeRec& f = env->types[from_tid];
         const TypeRec& t = env->types[to_tid];
+        if (ty_is_unsup(f) || ty_is_unsup(t)) { tu_unsupported(*env, 0u, 0u); return; }
         if (t.kind == TY_VOID) return;
         bool f128 = (f.kind == TY_I128 || f.kind == TY_U128);
         bool t128 = (t.kind == TY_I128 || t.kind == TY_U128);
@@ -3731,7 +3733,8 @@ struct FuncCompilerT {
         uint32_t nparams = (ft.kind == TY_FUNC) ? ft.members_count : 0;
 
         bool ret_mem = (ty_is_agg(env->types[rtid]) && classify_sysv_agg(*env, rtid).n_eightbytes == 0 && env->types[rtid].size > 0);
-        if (env->types[rtid].kind == TY_F80) diag_long_double_call(direct_sym, false);
+        if (ty_is_unsup(env->types[rtid])) tu_unsupported(*env, 0u, 0u);
+        else if (env->types[rtid].kind == TY_F80) diag_long_double_call(direct_sym, false);
         int32_t ret_slot = 0;
         const bool ret_over = ret_mem && over_aligned(rtid, env->types[rtid].align, false);   // (the callee may rely on it)
         if (ty_is_agg(env->types[rtid]) && env->types[rtid].size > 0) {
@@ -3797,7 +3800,8 @@ struct FuncCompilerT {
             if (!arg_fast) av = gen_assign(depth + 1);
             if (frame_used != f_pre_arg) any_arg_expr_alloc = true;
             uint32_t atid = ty_decay(*env, av.type_id);
-            if (env->types[atid].kind == TY_F80) diag_long_double_call(direct_sym, nargs >= (int)nparams);
+            if (ty_is_unsup(env->types[atid])) tu_unsupported(*env, 0u, 0u);
+            else if (env->types[atid].kind == TY_F80) diag_long_double_call(direct_sym, nargs >= (int)nparams);
 
             // Convert argument to parameter type (or default argument promotions for variadics!)
             if (nargs < (int)nparams) {
@@ -11804,6 +11808,7 @@ struct FuncCompilerT {
         const TypeRec& ft = env->types[func_type_id];
         chk_ms_abi(func_type_id);
         ret_tid = ft.base;
+        tu_need_type(*env, ret_tid, 0u, 0u);
         frame_used = 0;
         max_frame_used = 0;
         se_depth = 0;

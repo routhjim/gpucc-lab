@@ -266,6 +266,7 @@ struct TuEnv {
     uint32_t        num_ctors;
     uint32_t        ctors[2 * 32];  // functions with such an attribute, and where it stands (k_mark_ctor)
     uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
+    uint32_t        unsup[2];       // the name that goes with TUD_VECTOR: offset (tagged like SymRec::name_off) and length
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
     uint32_t        fx;             // F: what the code generator records per IR op (FXE_*, gpucc_fx_knobs())
 };
@@ -337,6 +338,19 @@ __device__ __forceinline__ void tu_diag(TuEnv& env, uint32_t bit) {
     else if (!(env.diag & bit)) atomicOr(&env.diag, bit);
 }
 
+// A type gpucc does not have (vector_size, a mode like TF or V4SI) is a record of its own, of kind TY_F80 with is_packed = 2: declaring a name
+// for it is no error, for glibc's headers do that and nobody uses the name. What needs the type is one: an object, a member, a function
+// that is compiled, a cast, sizeof. Whatever gets past those checks ends in the slow paths for TY_F80, which look for the mark.
+__device__ __forceinline__ bool ty_is_unsup(const TypeRec& t) { return t.kind == TY_F80 && t.is_packed == 2u; }
+__device__ __noinline__ void tu_unsupported(TuEnv& env, uint32_t off, uint32_t len) {
+    if (len && atomicCAS(env.unsup + 1, 0u, len) == 0u) env.unsup[0] = off;
+    tu_diag(env, TUD_VECTOR);
+}
+// An object of type tid: does it need one of those?
+__device__ __forceinline__ void tu_need_type(TuEnv& env, uint32_t tid, uint32_t off, uint32_t len) {
+    while (tid < env.max_types && env.types[tid].kind == TY_ARRAY) tid = env.types[tid].base;
+    if (tid < env.max_types && ty_is_unsup(env.types[tid])) tu_unsupported(env, off, len);
+}
 // A use of the undeclared name at `off` (tagged like SymRec::name_off)
 __device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t len, bool func) {
     uint32_t* const u = env.undecl + (func ? 0 : 2);
@@ -389,6 +403,10 @@ __device__ __forceinline__ uint32_t tu_alloc_type(TuEnv& env, TypeRec tr) {
         return id;
     }
     return TID_I32;
+}
+__device__ __forceinline__ uint32_t ty_make_unsup(TuEnv& env) {
+    TypeRec t{}; t.kind = TY_F80; t.is_complete = 1; t.size = 16; t.align = 16; t.is_packed = 2; t.ptr_tid = UINT32_MAX;
+    return tu_alloc_type(env, t);
 }
 
 __device__ __forceinline__ uint32_t tu_make_ptr(TuEnv& env, uint32_t base) {

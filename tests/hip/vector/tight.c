@@ -52,6 +52,11 @@ __attribute__((noinline)) static double rows(double *a) {
     for (int r = 0; r < 4; r++) for (int j = 0; j < 8; j++) s = s * 0.75 + acc[r][j];
     return s;
 }
+#define BEST(name, T, a0) __attribute__((noinline)) static T name(T *a, int w, int h, T m) { T lo = a0; \
+    for (int y = 0; y < h; y++) { for (int x = 0; x < 16; x++) { if (a[x] > m) m = a[x]; lo = a[x] < lo ? a[x] : lo; } a += w; } return m * 3 + lo; }
+BEST(best_i, int, 50) BEST(best_u, unsigned, 7u) BEST(best_l, long, 1L << 40) BEST(best_f, float, 1.5f) BEST(best_d, double, -0.0)
+/* an exact maximum falls back to the scalar loop, which has to be there although the count is a multiple of the vector */
+__attribute__((noinline)) static float max16(float *a, float m) { for (int x = 0; x < 16; x++) if (a[x] > m) m = a[x]; return m; }
 /* look-alikes: these must not be kept in registers */
 __attribute__((noinline)) static void moves(int *a) {          /* another row in every pass */
     int b[8 * 10]; memset(b, 1, sizeof b);
@@ -135,6 +140,12 @@ int main(void) {
         printf("%d ", d_sum(v + n + 1, n)); for (int j = 0; j < 100; j++) h = h * 31 + u[j] + w[j] * 3 + v[j]; 
         printf("%d ", d_fill(v + n + 4, n, 9)); for (int j = 0; j < 100; j++) h = h * 31 + v[j];
         printf("%u\n", h);
+    }
+    for (int k = 0; k < 30; k++) {
+        int a[200]; unsigned u[200]; long l[200]; float f[200]; double d[200];
+        for (int j = 0; j < 200; j++) { a[j] = rnd() - 16000; u[j] = rnd() * 262147u; l[j] = (long)rnd() * a[j] << 20; f[j] = a[j] % 5; d[j] = a[j] * 0.5; if (k % 3 == 1 && rnd() % 20 == 0) f[j] = d[j] = 0.0 / 0.0; if (k % 3 == 2) f[j] = -(f[j] * f[j]) * 0.0f; }
+        float m = max16(f, -1), g = best_f(f, 11, k % 9, -4); double e = best_d(d, 11, k % 9, -4);
+        printf("%d %u %ld %g %g %g %d\n", best_i(a, 11, k % 9, -4), best_u(u, 11, k % 9, 4), best_l(l, 11, k % 9, -4), m == m ? m : 99, g == g ? g : 99, e == e ? e : 99, m == 0 ? 1 / m > 0 : 2);
     }
     return 0;
 }

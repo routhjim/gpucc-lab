@@ -17,11 +17,12 @@ def nest(n):
         b.append('s %s %s;' % (R.choice(['+=', '-=']), 'abs(p[x] - q[x])' if t == 'u8' else src.replace('y0', 'k')))
     if R.random() < .6 or not b:
         b.append('%s[%sx] %s %s;' % (R.choice(['acc', 'acc', 'acc', 'o']), R.choice(['', '', '4 + ', 'w0 + ', 'y + ']), op, src.replace('y0', 'k')))
+    if t in ('i32', 'u32', 'i64', 'f32', 'f64') and R.random() < .25: b.append(R.choice(['if (p[x] > m) m = p[x];', 'm = p[x] < m ? p[x] : m;']))
     if R.random() < .15: b.append('o[x] = acc[x];')
     tail = R.choice(['', 'p += sp; q += sq;', 'p += sp;', 'p += sp; k++;', 'p += k & 3; k += 2;', 's += k;', 'w0 ^= 1;'])
     yh = 'for (int y = 0; y < %s; y++)' % h
-    return ('NI long f%d(%s *p, %s *q, %s *o, int sp, int sq, int h, int k, int w0) { %s acc[128]; %s s = 1; for (int j = 0; j < 128; j++) acc[j] = (%s)(j %% 7);\n  %s { for (int x = 0; x < %d; x++) { %s } %s }\n'
-            '  double r = 0; for (int j = 0; j < 128; j++) r = r * 0.9 + (double)acc[j]; return (long)s * 31 + (long)r; }' % (n, T, T, T, at if not fp else T, 'int' if t in ('u8', 'i16') else 'long' if fp else T, at if not fp else T, yh, w, ' '.join(b), tail), t,
+    return ('NI long f%d(%s *p, %s *q, %s *o, int sp, int sq, int h, int k, int w0) { %s acc[128]; %s s = 1; %s m = 3; for (int j = 0; j < 128; j++) acc[j] = (%s)(j %% 7);\n  %s { for (int x = 0; x < %d; x++) { %s } %s }\n'
+            '  double r = 0; for (int j = 0; j < 128; j++) r = r * 0.9 + (double)acc[j]; return (long)s * 31 + (long)r + (long)m; }' % (n, T, T, T, at if not fp else T, 'int' if t in ('u8', 'i16') else 'long' if fp else T, T, at if not fp else T, yh, w, ' '.join(b), tail), t,
             'f%d(A_%s + o1, B_%s + o2, C_%s, 5, 9, n %% 9, 3, 2)' % (n, t, t, t))
 
 

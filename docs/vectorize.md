@@ -188,6 +188,11 @@ value is the same). Because that moves the write of `errno`, a loop with `sqrt` 
 when it touches `int` or character elements through a pointer (such an lvalue could be `errno`
 itself). `sqrt` under a condition is not recognised.
 
+**Largest and smallest value**, in any spelling (`if (a[i] > m) m = a[i];`, `m = m >= e ? m : e;`): 32-bit integers, `long`, `float` and `double`, and accumulators
+of 8 or 16 bits if the elements are of that type. Floating point needs no switch, every bit is as the source leaves it: `vmaxpd` is the comparison of the source, false for a
+NaN. Two cases cannot be told from the lanes: a result of zero has the sign of the zero met first, and in `m = m > e ? m : e` a NaN takes the place of `m`, so that the order counts. Then
+nothing is taken over and the scalar loop runs from the start. 0.45 -> 0.06 ns an element; gcc -O3 leaves these loops scalar. Not in loops that store, and not for `unsigned long`. Test: `tests/hip/minmax.c`.
+
 **Averages of bytes** `d[i] = (a[i] + b[i] + 1) >> 1` over `unsigned char`, also nested (`(((a+b+1)>>1) + ((c+d+1)>>1) + 1) >> 1`), use
 `vpavgb`, 8 elements at a time from a count of 8 on: blocks in video code are 8 or 16 wide (x264 1.40 -> 1.31 times gcc's cycles). Test: `tests/hip/byteavg.c`.
 
@@ -449,7 +454,8 @@ Found by comparing function by function with gcc -O3 ([llm-rewrite-3.md](llm-rew
 turns all of them off.
 
 **No rest loop.** When a constant trip count is a multiple of the vector, nothing is left behind the vectors: the second
-copy of the loop, its test and the `T` variable are not written. A sum of absolute differences over one vector no longer
+copy of the loop, its test and the `T` variable are not written. (An exact floating-point maximum or minimum keeps it: that
+loop does the work again when a NaN or a zero was met.) A sum of absolute differences over one vector no longer
 starts from a register of zeros, and for 8 bytes or fewer the empty upper sum is not added.
 
 **Registers kept over the enclosing loop.** The loop around such a loop often does nothing but step integers and pointers:
@@ -463,6 +469,10 @@ waited for the store of the one before. Conditions: the outer body holds nothing
 of local integers and pointers, whose names are neither accumulators nor part of a kept element; no overlap test is
 needed; for kept elements the outer loop runs at least once (both ends are literals), no other reference goes through the same pointer, and
 they need at most 6 registers. The additions per element happen in the source's order, so floating point is bit-identical.
+
+**Broadcast from memory.** An array element that every lane needs (`a[16 * i + k]` above) is broadcast straight from memory. Loaded with `movss` first,
+it kept the upper half of `ymm0`, the result of the pass before, and every pass waited for the last one: 8.5 cycles a pass in
+lud's inner loop instead of 3.
 
 **Countdowns.** `do { m = *--p; *p = e(m); } while (--n);` and `do { *--p = e; } while (--n);`, where `e` uses only local numbers, become a
 counted loop over `p[-n .. -1]`, which is then scanned like any other. Each step touches its own element only, so the order is free; `m`, `p` and `n` get
