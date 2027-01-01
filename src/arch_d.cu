@@ -5822,6 +5822,7 @@ __global__ void k_mini_gas_pack(
 
         host_asm::MiniFuncDesc fd{};
         fd.sym_id           = fj.sym_id;
+        fd.job              = gidx;
         fd.name_off         = nm_off;
         fd.name_len         = fn_l;
         fd.sec_off          = sc_off;
@@ -5892,7 +5893,7 @@ static void fill_unwritten(void* p, size_t bytes) {
 #include "gpu_seclayout.cuh"
 #if GPUCC_PARTS & GPUCC_PART_HOST
 struct ArchDPool {
-    DevBuf pieces, piece_cnt, lay_refs, lay_tu, lay_dr, lay_sy, lay_cd, lay_mv, lay_tmp, lay_ord;
+    DevBuf pieces, piece_cnt, lay_refs, lay_tu, lay_dr, lay_sy, lay_cd, lay_mv, lay_tmp, lay_ord, lay_aat, lay_aref;
     DevBuf types, fields, params, syms, shash, thash;
     DevBuf rodata, data, drelocs, synth, envs;
     DevBuf csecs, cdata, asm_text;
@@ -5934,7 +5935,7 @@ struct ArchDPool {
 
     void release_all() {
         types.release(); fields.release(); params.release(); syms.release();
-        pieces.release(); piece_cnt.release(); lay_refs.release(); lay_tu.release(); lay_dr.release(); lay_sy.release(); lay_cd.release(); lay_mv.release(); lay_tmp.release(); lay_ord.release();
+        pieces.release(); piece_cnt.release(); lay_refs.release(); lay_tu.release(); lay_dr.release(); lay_sy.release(); lay_cd.release(); lay_mv.release(); lay_tmp.release(); lay_ord.release(); lay_aat.release(); lay_aref.release();
         shash.release(); thash.release(); rodata.release(); data.release();
         drelocs.release(); synth.release(); envs.release();
         csecs.release(); cdata.release(); asm_text.release();
@@ -6053,6 +6054,7 @@ void gpu_build_multi_pch(
 
     CUDA_CHECK(cudaMemsetAsync(d_slab + off_shash, 0xFF, end_ff - off_shash));
     CUDA_CHECK(cudaMemsetAsync(d_slab + off_data,  0x00, total_slab - off_data));
+    CUDA_CHECK(cudaMemsetAsync(d_slab + off_csecs, 0x00, off_cdata - off_csecs));      // an entry whose hash is 0 is free
 
     std::vector<TuEnv> hp(K);
     for (uint32_t k = 0; k < K; k++) {
@@ -6361,6 +6363,7 @@ static bool arch_d_backend_pass(
     CustomDataItem* d_all_cdata = P.cdata.ensure<CustomDataItem>(tu_cd_off[num_tus]);
     char*         d_all_asm_txt = P.asm_text.ensure<char>(tu_as_off[num_tus]);
     TuEnv*        d_envs        = P.envs.ensure<TuEnv>(num_tus);
+    CUDA_CHECK(cudaMemsetAsync(d_all_csecs, 0, sizeof(CustomSecRec) * (size_t)num_tus * MAX_CUSTOM_SECS_TU));   // an entry whose hash is 0 is free
     fill_unwritten(d_all_rodata, tu_ro_off[num_tus]);
     fill_unwritten(d_all_synth, (size_t)num_tus * MAX_SYNTH_TU);
     fill_unwritten(d_all_asm_txt, tu_as_off[num_tus]);
@@ -7847,8 +7850,8 @@ static bool arch_d_backend_pass(
         auto l0 = std::chrono::high_resolution_clock::now();
         uint32_t n_rel = 0;
         CUDA_CHECK(cudaMemcpy(&n_rel, d_bumps + 3, sizeof(uint32_t), cudaMemcpyDeviceToHost));
-        SecLayout sl{P.lay_refs, P.lay_tu, P.lay_dr, P.lay_sy, P.lay_cd, P.lay_mv, P.lay_tmp, P.lay_ord};
-        const bool done = sl.run(d_envs, num_tus, d_jobs, total_funcs, d_reloc_arena, std::min<uint32_t>(n_rel, RELOC_ARENA_CAP), d_pieces, d_piece_cnt, piece_cap);
+        SecLayout sl{P.lay_refs, P.lay_tu, P.lay_dr, P.lay_sy, P.lay_cd, P.lay_mv, P.lay_tmp, P.lay_ord, P.lay_aat, P.lay_aref};
+        const bool done = sl.run(d_envs, num_tus, d_jobs, total_funcs, d_reloc_arena, std::min<uint32_t>(n_rel, RELOC_ARENA_CAP), d_meta, d_ir_arena, d_pieces, d_piece_cnt, piece_cap);
         if (tr) fprintf(stderr, "[TRACE] same object: %s%s %.2f ms\n", done ? "placed" : "nothing placed", *sl.why ? (std::string(" (") + sl.why + ")").c_str() : "",
                         std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - l0).count());
     }
@@ -7925,6 +7928,13 @@ static bool arch_d_backend_pass(
             if (tot.n_str_bytes) CUDA_CHECK(cudaMemcpyAsync(mini_pack.strs.data(), d_ms, tot.n_str_bytes, cudaMemcpyDeviceToHost));
             if (tot.n_asm_bytes) CUDA_CHECK(cudaMemcpyAsync(mini_pack.asms.data(), d_mm, tot.n_asm_bytes, cudaMemcpyDeviceToHost));
             CUDA_CHECK(cudaStreamSynchronize(0));
+            // the threads took their places in any order: functions in the order of the source, aliases by name
+            for (const auto& sl : mini_pack.tus) {
+                std::sort(mini_pack.funcs.begin() + sl.func_off, mini_pack.funcs.begin() + sl.func_off + sl.func_cnt, [](const auto& a, const auto& b) { return a.job < b.job; });
+                const char* sp = mini_pack.strs.data();
+                std::sort(mini_pack.aliases.begin() + sl.alias_off, mini_pack.aliases.begin() + sl.alias_off + sl.alias_cnt, [sp](const auto& a, const auto& b) {
+                    return std::string_view(sp + a.name_off, a.name_len) < std::string_view(sp + b.name_off, b.name_len); });
+            }
         }
     }
     if (tr && (!mini_tus.empty() || !full_asm_tus.empty())) {

@@ -132,8 +132,8 @@ struct CustomSecRec {
     uint32_t name_len;
     uint8_t  is_exec;    // SHF_ALLOC | SHF_EXECINSTR
     uint8_t  is_write;   // SHF_WRITE (0 => read-only SHF_ALLOC)
-    uint8_t  is_nobits;  // SHT_NOBITS (.bss*)
-    uint8_t  pad;
+    uint8_t  has_bytes;  // 0: SHT_NOBITS (.bss*)
+    uint8_t  late;       // first named inside a function body: the index depends on timing until the layout stage has sorted these
     uint32_t align;      // max alignment of items in this section
     uint32_t size;       // computed in k_elf_layout_tus
     uint32_t reloc_cnt;  // computed in k_elf_layout_tus
@@ -1166,32 +1166,33 @@ __device__ inline uint8_t tu_get_or_add_custom_sec(
     bool force_nobits = is_nobits && (name_len >= 4 && dev_streq_cstr(nm, 4, ".bss"));
     bool want_write = !is_exec && (force_write || !is_const);
 
-    uint32_t cur_n = env.single_threaded ? env.num_custom_secs : GPUCC_VLOAD_ACQ(&env.num_custom_secs);
-    for (uint32_t i = 0; i < cur_n && i < env.max_custom_secs; i++) {
+    // Several threads may name a section for the first time at once, and nobody may wait for another thread here. So the name's hash alone claims an
+    // entry, and every caller contributes to all the other fields, in any order, with the same result. Entries start as zeros (custom_secs is cleared).
+    if (h == 0u) h = 1u;
+    for (uint32_t i = 0; i < env.max_custom_secs; i++) {
         CustomSecRec& cs = env.custom_secs[i];
-        const char* cnm = tu_str_ptr(env, src, cs.name_off);
-        if (cs.name_hash == h && cs.name_len == name_len && dev_streq(cnm, cs.name_len, nm, name_len)) {
-            if (is_exec) cs.is_exec = 1;
-            if (want_write) cs.is_write = 1;
-            if (!force_nobits) cs.is_nobits = 0;
-            if (align > cs.align) cs.align = align;
-            return (uint8_t)(SEC_FIRST_CUSTOM + i);
+        uint64_t was = GPUCC_VLOAD(&cs.name_hash);
+        if (was == 0u) {
+            was = atomicCAS((unsigned long long*)&cs.name_hash, 0ull, (unsigned long long)h);
+            if (was == 0u) { if (!env.single_threaded) cs.late = 1; was = h; }
         }
+        if (was != h) continue;
+        cs.name_len = name_len;
+        for (uint32_t at = GPUCC_VLOAD(&cs.name_off); at == 0u || name_off < at; ) {       // the first place in the source
+            const uint32_t seen = atomicCAS(&cs.name_off, at, name_off);
+            if (seen == at) break;
+            at = seen;
+        }
+        if (is_exec) cs.is_exec = 1;
+        if (want_write) cs.is_write = 1;
+        if (!force_nobits) cs.has_bytes = 1;
+        const uint32_t al = align ? align : 1u;
+        if (GPUCC_VLOAD(&cs.align) < al) atomicMax(&cs.align, al);
+        if (GPUCC_VLOAD(&env.num_custom_secs) < i + 1u) atomicMax(&env.num_custom_secs, i + 1u);
+        return (uint8_t)(SEC_FIRST_CUSTOM + i);
     }
-    uint32_t idx = env.single_threaded ? (env.num_custom_secs++) : atomicAdd(&env.num_custom_secs, 1u);
-    if (idx >= env.max_custom_secs) return is_exec ? SEC_TEXT : SEC_DATA;
-    CustomSecRec& cs = env.custom_secs[idx];
-    cs.name_hash = h;
-    cs.name_off  = name_off;
-    cs.name_len  = name_len;
-    cs.is_exec   = is_exec ? 1 : 0;
-    cs.is_write  = want_write ? 1 : 0;
-    cs.is_nobits = force_nobits ? 1 : 0;
-    cs.pad       = 0;
-    cs.align     = align ? align : 1;
-    cs.size      = 0;
-    cs.reloc_cnt = 0;
-    return (uint8_t)(SEC_FIRST_CUSTOM + idx);
+    atomicMax(&env.num_custom_secs, env.max_custom_secs + 1u);      // (reported as a limit)
+    return is_exec ? SEC_TEXT : SEC_DATA;
 }
 
 // Structural type compatibility check (for C11 _Generic and __builtin_types_compatible_p)
