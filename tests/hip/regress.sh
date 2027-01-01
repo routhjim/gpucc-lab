@@ -233,6 +233,7 @@ tests/hip/undeclared.sh "$R 60 $G" $W > $W/und.log 2>&1 && ok "undeclared names"
 tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { bad "include files"; cat $W/inc.log; }
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
 python3 tests/hip/fuzz_desig.py --seeds 16 "$R 120 $G" > $W/fdes.log 2>&1 && ok "$(tail -1 $W/fdes.log)" || { bad fuzz_desig; head -6 $W/fdes.log; }
+tests/hip/staticbuiltin.sh "$R 120 $G" $W > $W/sbi.log 2>&1 && ok "builtins in static initialisers" || { bad "builtins in static initialisers"; head -20 $W/sbi.log; }
 tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }

@@ -4308,6 +4308,15 @@ struct FuncCompilerT {
             a.mov_ri64(RAX, 0);
             return {TID_I32, false, 0, 0};
         }
+        // `(0.0f / 0.0f)`, the NAN of <math.h>: the positive one, as gcc folds it (the processor's has the sign bit set)
+        if (k == TK_LPAREN && cur.kind(1) == TK_FLOAT && cur.kind(2) == TK_SLASH && cur.kind(3) == TK_FLOAT && cur.kind(4) == TK_RPAREN &&
+            (cur.tok_val(1) << 1) == 0ull && (cur.tok_val(3) << 1) == 0ull) {
+            const bool f32 = (cur.tok_flags(1) & TF_FLOAT32) && (cur.tok_flags(3) & TF_FLOAT32);
+            cur.pos += 5;
+            a.mov_ri64(RAX, f32 ? 0x7FC00000ull : 0x7FF8000000000000ull);
+            if (f32) a.movd_xr(XMM0, RAX); else a.movq_xr(XMM0, RAX);
+            return {f32 ? (uint32_t)TID_F32 : (uint32_t)TID_F64, false, 0, 0};
+        }
         if (k == TK_LPAREN) {
             // GNU statement expression `({ ... })` (cold -> __noinline__!)
             if (cur.kind(1) == TK_LBRACE) return gen_primary_stmt_expr(depth);

@@ -1546,7 +1546,7 @@ struct ConstEval {
                 return (int64_t)((uint64_t)env.syms[sid].body_start | ((uint64_t)env.syms[sid].body_end << 32));
             }
             if (sid < 0) undecl_note(cur.pos - 1u);
-            else if (env.syms[sid].kind == SYM_VAR || env.syms[sid].kind == SYM_FUNC) saw_object = true;
+            saw_object = true;   // a variable, a function or a builtin that is not computed here
             // Consume call args on dead-branch calls (e.g. `__builtin_constant_p(1) ? ... : __fswab16(1)`)!
             if (cur.kind() == TK_LPAREN) {
                 cur.skip_balanced(TK_LPAREN, TK_RPAREN);
@@ -1603,6 +1603,7 @@ struct ConstEval {
                     ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
                     return is_al ? env.types[tid].align : env.types[tid].size;
                 }
+                saw_object = true;   // (a type that could not be found out)
                 return 8;
             }
             // any other operand than one name: `sizeof *p`, `sizeof a[0]`, `sizeof s.f`, `sizeof -x`
@@ -4681,6 +4682,90 @@ struct FConstEval {
         return true;
     }
 
+    __device__ static __forceinline__ FConstVal mk_bits(uint64_t bits, uint8_t fk) { FConstVal r; memcpy(&r.f, &bits, 8); r.i = 0; r.fk = fk; r.ct = 0; return r; }
+    // A NaN that comes out of numbers (0.0 / 0.0, inf - inf) is the positive one, as gcc folds it; the processor's own has the sign bit set.
+    __device__ static __forceinline__ FConstVal mk_arith(double f, uint8_t fk, double a, double b) { return (f != f && a == a && b == b) ? mk_bits(0x7FF8000000000000ull, fk) : mk_f(f, fk); }
+    // Functions of the library that gcc computes in a static initialiser, as __builtin_NAME or, where the file declares and does not
+    // define them, as NAME. false with !failed: another name; with failed: one of them, but not computable.
+    __device__ __noinline__ bool library_call(FConstVal& out, int depth) {
+        const char* s = cur.tok_str(); uint32_t n = cur.tok_len();
+        bool b = n > 10u;
+        if (b) { const char* w = "__builtin_"; for (int i = 0; i < 10; i++) if (s[i] != w[i]) { b = false; break; } }
+        if (b) { s += 10; n -= 10u; }
+        else {
+            const int32_t sid = tu_find_sym(env, cur.ts->d_src, env.sym_hash, cur.tok_val(), cur.tok_str(), cur.tok_len());
+            if (sid >= 0 && (env.syms[sid].kind != SYM_FUNC || env.syms[sid].is_defined)) return false;
+        }
+        out = mk_int(0, 0);
+        enum { F_INF, F_NAN, F_ABS, F_LABS, F_STRLEN, F_FABS, F_COPYSIGN, F_SQRT, F_FLOOR, F_CEIL, F_TRUNC, F_FMIN, F_FMAX, F_ISNAN, F_ISINF, F_ISFIN, F_SIGN, F_PARITY, F_NONE };
+        // name without the `f` or `l` of the float and long double forms; fl: it has such forms
+        static constexpr struct { char nm[11]; uint8_t len, op, fl, args; } T[] = {
+            {"inf", 3, F_INF, 1, 0}, {"huge_val", 8, F_INF, 1, 0}, {"nan", 3, F_NAN, 1, 1}, {"abs", 3, F_ABS, 0, 1}, {"labs", 4, F_LABS, 0, 1}, {"llabs", 5, F_LABS, 0, 1},
+            {"strlen", 6, F_STRLEN, 0, 1}, {"fabs", 4, F_FABS, 1, 1}, {"copysign", 8, F_COPYSIGN, 1, 2}, {"sqrt", 4, F_SQRT, 1, 1}, {"floor", 5, F_FLOOR, 1, 1}, {"ceil", 4, F_CEIL, 1, 1},
+            {"trunc", 5, F_TRUNC, 1, 1}, {"fmin", 4, F_FMIN, 1, 2}, {"fmax", 4, F_FMAX, 1, 2}, {"isnan", 5, F_ISNAN, 0, 1}, {"isinf", 5, F_ISINF, 0, 1}, {"isfinite", 8, F_ISFIN, 0, 1},
+            {"signbit", 7, F_SIGN, 1, 1}, {"parity", 6, F_PARITY, 0, 1}, {"parityl", 7, F_PARITY, 0, 1}, {"parityll", 8, F_PARITY, 0, 1} };
+        int op = F_NONE; uint8_t fk = 2, args = 0; bool wide = true;
+        for (const auto& t : T) {
+            if (n != t.len && !(t.fl && n == t.len + 1u && (s[t.len] == 'f' || s[t.len] == 'l'))) continue;
+            bool eq = true;
+            for (uint32_t i = 0; i < t.len; i++) if (s[i] != t.nm[i]) { eq = false; break; }
+            if (!eq) continue;
+            op = t.op; args = t.args; if (n > t.len && s[t.len] == 'f') fk = 1;
+            wide = n > 6u;
+            break;
+        }
+        if (op == F_NONE || (!b && op != F_ABS && op != F_LABS && op != F_STRLEN && op != F_FABS && op != F_COPYSIGN && op != F_SQRT && op != F_FLOOR && op != F_CEIL && op != F_TRUNC && op != F_FMIN && op != F_FMAX)) return false;
+        cur.pos++;
+        failed = true;   // until it is computed
+        if (!cur.match(TK_LPAREN)) return false;
+        FConstVal x = mk_int(0, 0), y = x;
+        if (op == F_NAN || op == F_STRLEN) {
+            int par = 0;
+            while (cur.match(TK_LPAREN)) par++;
+            if (cur.kind() != TK_STR || str_is_wide(cur)) return false;
+            uint32_t len = 0; bool ended = false;
+            for (; cur.kind() == TK_STR; cur.pos++) {
+                const uint32_t l = cur.tok_len(), end = l ? l - 1u : 0u; const char* t = cur.tok_str();
+                for (uint32_t i = 1; i < end && !ended;) { if (str_next(t, i, end, false) == 0u) ended = true; else len++; }
+            }
+            while (par > 0 && cur.match(TK_RPAREN)) par--;
+            if (par || !cur.match(TK_RPAREN) || (op == F_NAN && len)) return false;   // (a NaN with a payload is not computed)
+            failed = false;
+            out = op == F_STRLEN ? mk_int((int64_t)len, 3) : mk_bits(0x7FF8000000000000ull, fk);
+            return true;
+        }
+        if (args) {
+            failed = false;
+            x = eval_cond(depth + 1);
+            if (!failed && args == 2u) { if (cur.match(TK_COMMA)) y = eval_cond(depth + 1); else failed = true; }
+            if (failed) return false;
+        }
+        failed = !cur.match(TK_RPAREN);
+        if (failed) return false;
+        const double a = fk == 1 ? (double)(float)as_f(x) : as_f(x), c = fk == 1 ? (double)(float)as_f(y) : as_f(y);
+        uint64_t ba, bc; memcpy(&ba, &a, 8); memcpy(&bc, &c, 8);
+        const uint64_t S = 1ull << 63;
+        switch (op) {
+            case F_INF:      out = mk_bits(0x7FF0000000000000ull, fk); break;
+            case F_ABS:      { const int32_t v = (int32_t)(x.fk ? (int64_t)x.f : x.i); out = mk_int(v < 0 ? (int64_t)(int32_t)(0u - (uint32_t)v) : v, 0); break; }
+            case F_LABS:     { const int64_t v = x.fk ? (int64_t)x.f : x.i; out = mk_int(v < 0 ? (int64_t)(0ull - (uint64_t)v) : v, 2); break; }
+            case F_FABS:     out = mk_bits(ba & ~S, fk); break;
+            case F_COPYSIGN: out = mk_bits((ba & ~S) | (bc & S), fk); break;
+            case F_SQRT:     if (a < 0) { failed = true; return false; } out = mk_f(fk == 1 ? (double)sqrtf((float)a) : sqrt(a), fk); break;
+            case F_FLOOR:    out = mk_f(floor(a), fk); break;
+            case F_CEIL:     out = mk_f(ceil(a), fk); break;
+            case F_TRUNC:    out = mk_f(trunc(a), fk); break;
+            case F_FMIN:     out = mk_f(a != a ? c : c != c ? a : (a < c || (a == c && (ba & S))) ? a : c, fk); break;
+            case F_FMAX:     out = mk_f(a != a ? c : c != c ? a : (a > c || (a == c && !(ba & S))) ? a : c, fk); break;
+            case F_ISNAN:    out = mk_int(a != a, 0); break;
+            case F_ISINF:    out = mk_int((ba & ~S) == 0x7FF0000000000000ull ? ((ba & S) ? -1 : 1) : 0, 0); break;
+            case F_ISFIN:    out = mk_int((ba & 0x7FF0000000000000ull) != 0x7FF0000000000000ull, 0); break;
+            case F_SIGN:     if (ba & S) { out = mk_int(1, 0); } break;
+            case F_PARITY:   out = mk_int((wide ? __popcll((unsigned long long)x.i) : __popc((unsigned)x.i)) & 1, 0); break;
+        }
+        return true;
+    }
+
     __device__ FConstVal eval_primary(int depth) {
         uint8_t k = cur.kind();
         if (k == TK_FLOAT) {
@@ -4725,22 +4810,10 @@ struct FConstEval {
             if (!cur.match(TK_RPAREN)) failed = true;
             return v;
         }
-        if (k == TK_IDENT && cur.kind(1) == TK_LPAREN) {
-            // The spellings <math.h> and <float.h> use for INFINITY, NAN, HUGE_VAL.
-            int which = 0; uint8_t fk = 2;
-            if (name_is("__builtin_inf", 13) || name_is("__builtin_huge_val", 18)) which = 1;
-            else if (name_is("__builtin_inff", 14) || name_is("__builtin_huge_valf", 19)) { which = 1; fk = 1; }
-            else if (name_is("__builtin_infl", 14) || name_is("__builtin_huge_vall", 19)) which = 1;
-            else if (name_is("__builtin_nan", 13) || name_is("__builtin_nanl", 14)) which = 2;
-            else if (name_is("__builtin_nanf", 14)) { which = 2; fk = 1; }
-            if (which) {
-                cur.pos++;
-                cur.skip_balanced(TK_LPAREN, TK_RPAREN);
-                uint64_t bits = (which == 1) ? 0x7FF0000000000000ULL : 0x7FF8000000000000ULL;
-                double dv; memcpy(&dv, &bits, 8);
-                FConstVal r; r.f = dv; r.i = 0; r.fk = fk; r.ct = 0;
-                return r;
-            }
+        if (k == TK_BUILTIN_INF || k == TK_BUILTIN_NAN || k == TK_BUILTIN_STRLEN || (k == TK_IDENT && cur.kind(1) == TK_LPAREN)) {
+            FConstVal v;
+            if (library_call(v, depth)) return v;
+            if (failed) return v;
         }
         if (k == TK_STR || k == TK_AMP || k == TK_LBRACE || k == TK_EOF) { failed = true; return mk_int(0, 0); }
         if (k == TK_IDENT) {
@@ -4830,10 +4903,10 @@ struct FConstEval {
             double a = as_f(lhs), b = as_f(rhs);
             if (fk == 1) { a = (double)(float)a; b = (double)(float)b; }
             switch (bop) {
-                case 2:  lhs = mk_f(a * b, fk); break;
-                case 3:  lhs = mk_f(a / b, fk); break;
-                case 5:  lhs = mk_f(a + b, fk); break;
-                case 6:  lhs = mk_f(a - b, fk); break;
+                case 2:  lhs = mk_arith(a * b, fk, a, b); break;
+                case 3:  lhs = mk_arith(a / b, fk, a, b); break;
+                case 5:  lhs = mk_arith(a + b, fk, a, b); break;
+                case 6:  lhs = mk_arith(a - b, fk, a, b); break;
                 case 9:  lhs = mk_int(a <  b, 0); break;
                 case 10: lhs = mk_int(a <= b, 0); break;
                 case 11: lhs = mk_int(a >  b, 0); break;
@@ -4889,8 +4962,7 @@ static __device__ __noinline__ void emit_global_i128(TokCursor& cur, TuEnv& env,
 }
 
 // True if the initializer expression starting at `cur` (up to the next `,` `;` `}` at nesting depth 0)
-// mentions floating point: a floating literal, a `float` / `double` keyword (a cast), or one of the
-// __builtin_inf / __builtin_nan / __builtin_huge_val family.
+// mentions floating point (a floating literal, a `float` / `double` keyword of a cast) or calls a function, which only FConstEval computes.
 static __device__ __noinline__ bool init_expr_mentions_float(const TokCursor& cur) {
     int pd = 0;
     for (uint32_t p = cur.pos; p < cur.end; p++) {
@@ -4900,14 +4972,7 @@ static __device__ __noinline__ bool init_expr_mentions_float(const TokCursor& cu
         else if (k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE) { if (pd == 0) return false; pd--; }
         else if (pd == 0 && (k == TK_COMMA || k == TK_SEMI)) return false;
         else if (k == TK_EOF) return false;
-        else if (k == TK_IDENT && __ldg(cur.lens + p) >= 13u && __ldg(cur.lens + p) <= 19u) {
-            const char* s = cur.src + __ldg(cur.offs + p);
-            const char* w = "__builtin_";
-            bool m = true;
-            for (int i = 0; i < 10; i++) if (s[i] != w[i]) { m = false; break; }
-            if (m && ((s[10] == 'i' && s[11] == 'n' && s[12] == 'f') || (s[10] == 'n' && s[11] == 'a' && s[12] == 'n') ||
-                      (s[10] == 'h' && s[11] == 'u' && s[12] == 'g'))) return true;
-        }
+        else if (k == TK_BUILTIN_INF || k == TK_BUILTIN_NAN || k == TK_BUILTIN_STRLEN || (k == TK_IDENT && p + 1u < cur.end && __ldg(cur.kinds + p + 1u) == TK_LPAREN)) return true;
     }
     return false;
 }
@@ -5081,7 +5146,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init_fast(TokCur
             }
             if (sid < 0) sid = tu_find_sym(env, cur.ts->d_src, env.sym_hash, cur.tok_val(), cur.tok_str(), cur.tok_len());
             if (sid < 0 && had_amp && !(ltabs && ltabs->find_local_var(cur.ts->d_src, cur.tok_val(), cur.tok_str(), cur.tok_len()) >= 0)) tu_undeclared(env, cur.tok_off(), cur.tok_len(), false);
-            if (sid >= 0 && (env.syms[sid].kind == SYM_VAR || env.syms[sid].kind == SYM_FUNC)) {
+            if (sid >= 0 && (env.syms[sid].kind == SYM_VAR || (env.syms[sid].kind == SYM_FUNC && cur.kind(1) != TK_LPAREN))) {
                 cur.pos++;
                 res.has_reloc = true;
                 res.reloc_target = (uint32_t)sid;
@@ -5182,7 +5247,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init_fast(TokCur
     {
         ConstEval ev{cur, env, depth + 1, ltabs};
         res.ival = ev.eval_cond(); ct = ev.last_ct;
-        res.saw_object = ev.saw_object;
+        res.saw_object = ev.saw_object || (ev.failed && !ev.saw128);
         ev.undecl_report();
         if (ev.saw128) {   // (fval: the whole value, for a floating-point object)
             cur.pos = from;
