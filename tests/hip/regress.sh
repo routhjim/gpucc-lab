@@ -260,6 +260,10 @@ grep -q "done" $W/vreg.stat && ! grep -q "CHECK\|walk" $W/vreg.stat && ok "GPUCC
 if [ -n "$ROCM" ] && tests/hip/vreg_host.sh $W/vreg_host >/dev/null 2>&1; then
   rm -rf $W/vd; mkdir -p $W/vd; GPUCC_VREGS=1 GPUCC_DUMP_DIR=$W/vd GPUCC_DUMP_STAGES=4head,4vreg $R 120 $G -c -I$B/lua-5.4.7/src $B/lua-5.4.7/src/lvm.c -o $W/vd/o.o >/dev/null 2>&1
   $W/vreg_host $W/vd > $W/vreg_host.log && ok "GPUCC_VREGS: host and GPU agree: $(tail -1 $W/vreg_host.log)" || bad "GPUCC_VREGS: host and GPU agree"
+  # (the same in the place of the frame-slot stage, on random programs: the result may not depend on the number of lanes or on who comes first)
+  rm -rf $W/vd; mkdir -p $W/vd/o; for i in $(seq 1 12); do python3 tests/hip/fuzz_frame.py 9$i > $W/vd/f$i.c; python3 tests/hip/fuzz_front.py 9$i > $W/vd/g$i.c; done
+  GPUCC_VREGS=1 GPUCC_VREG_EARLY=1 GPUCC_DUMP_DIR=$W/vd GPUCC_DUMP_STAGES=4head,4vreg $R 240 $G --outdir $W/vd/o $W/vd/*.c $B/lua-5.4.7/src/lvm.c -I$B/lua-5.4.7/src >/dev/null 2>&1
+  $W/vreg_host $W/vd $(grep -o 'VR_EARLY_MODE .*0x[0-9A-Fa-f]*' src/gpu_ir_vreg.cuh | grep -o '0x.*') > $W/vreg_host.log && ok "GPUCC_VREG_EARLY: host and GPU agree: $(tail -1 $W/vreg_host.log)" || bad "GPUCC_VREG_EARLY: host and GPU agree"
 fi
 # Floating-point literals: the converter on the host against strtod, about 140,000 values (needs a C++ compiler)
 FPC=${HOSTCXX:-$(ls ${TOOLCHAIN:-/nonexistent}/bin/*-g++ 2>/dev/null | head -1)}

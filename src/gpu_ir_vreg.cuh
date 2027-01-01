@@ -107,6 +107,8 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_SINK      0x4000000u  // stores into slots go behind the last read of their register (vr_sink)
 #define VR_LATE      0x8000000u  // a value loaded through a pointer and used inside one block takes, of equally good registers, the one that is written again last: what it leaves can be used again
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
+#define VR_EARLY_MODE 0xF000C00     // what GPUCC_VREG_EARLY turns on (the gate reads the number for the host tool)
+static_assert(VR_EARLY_MODE == (VR_FACTS | VR_SPLIT | VR_SHARE | VR_SPARE | VR_SINK | VR_LATE), "VR_EARLY_MODE");
 
 // -DVR_TIME: clock at the ends of the phases of the longest function (printed with GPUCC_VREGS_STAT)
 #if defined(VR_TIME) && (defined(__HIP_DEVICE_COMPILE__) || defined(__CUDA_ARCH__))
@@ -550,7 +552,9 @@ __host__ __device__ inline uint32_t vr_prov(const IrOp& o, const VrOp& x, uint32
         const int64_t lo = -(int64_t)(vs->SD[x.slot - 1u] >> 3) * 4 - 4; uint32_t q = 0u; const bool w8 = (vs->SD[x.slot - 1u] & 7u) == 3u;
         vr_overlap(*vs, lo, lo + (1 << (vs->SD[x.slot - 1u] & 7u)), [&](uint32_t v, bool) {
             const uint32_t t1 = ((T[v >> 5] >> (v & 31u)) & 1u) && (w8 || v == 15u + x.slot) ? vs->VT[v - 16u] : 0u;
-            if (t1 && t1 != VR_VMANY) q = q ? vr_vmeet(*vs, q, t1) : t1;
+            // (While the sets still grow, ch, a slot with addresses of several objects hands on an address as well: otherwise the end would depend on
+            //  the order in which the lanes come by.)
+            if (t1 && (ch || t1 != VR_VMANY)) q = q ? vr_vmeet(*vs, q, t1) : t1;
         });
         if (q) {
             R |= df;
