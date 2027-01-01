@@ -101,6 +101,27 @@ for v in "-fno-ptr32" "-DSMALL" "-DSMALL -fptr32" "-fno-strict-aliasing" "GPUCC_
   rm -f $W/invload.x; env $e $R 60 $G $fl -w tests/hip/invload.c -lm -o $W/invload.x >/dev/null 2>&1
   [ -x $W/invload.x ] && [ "$($W/invload.gcc)" = "$($W/invload.x)" ] && ok "invload [$v]" || bad "invload [$v]"
 done
+# Floating-point arithmetic on constants (tests/hip/fpfold.c compares it with the same arithmetic on volatile objects), and in the object: a function of constants
+# has no arithmetic left, a division by a power of two is a multiplication, and -frounding-math leaves both.
+for v in "A=1" "GPUCC_FPFOLD=0" "GPUCC_VREGS=0" "GPUCC_TARGET=generic" "F=-frounding-math"; do
+  fl=; [ "${v%%=*}" = F ] && fl=${v#F=}
+  rm -f $W/fpfold.x; env $v $R 60 $G $fl -w tests/hip/fpfold.c -lm -o $W/fpfold.x >/dev/null 2>&1; m=$([ -x $W/fpfold.x ] && $W/fpfold.x | tail -1); [[ "$m" == *", 0 different" ]] && ok "fpfold [$v]: $m" || bad "fpfold [$v]: $m"
+done
+echo 'double f(void) { return (1.0 + 2.0) * 0.1 - 3.0 / 7.0; } double g(double x) { return x / 4.0; }' > $W/fpo.c; for v in "" -frounding-math; do rm -f $W/fpo$v.o; $R 60 $G $v -c $W/fpo.c -o $W/fpo$v.o >/dev/null 2>&1; done
+n() { objdump -d --no-show-raw-insn $1 2>/dev/null | grep -cE "$2"; }
+[ "$(n $W/fpo.o '(add|sub|div)sd ')" = 0 ] && [ "$(n $W/fpo.o 'mulsd ')" = 1 ] && [ "$(n $W/fpo-frounding-math.o 'divsd ')" = 2 ] && ok "fpfold: in the object" || bad "fpfold: in the object"
+# Arguments passed in memory used where the caller put them (tests/hip/structarg.c, tests/hip/fuzz_args.py), also with one half of the program by gcc; and
+# in the object: a function that reads three members of a 64-byte argument stores nothing into its frame.
+gcc -O1 -w tests/hip/structarg.c -o $W/structarg.gcc; $W/structarg.gcc > $W/structarg.ref
+for v in A=1 GPUCC_ARGHOME=0 GPUCC_VREGS=0 GPUCC_VREGS=1 GPUCC_OPT2=0 GPUCC_RANGES=0; do
+  rm -f $W/structarg.x; env $v $R 60 $G -w tests/hip/structarg.c -o $W/structarg.x >/dev/null 2>&1; $W/structarg.x 2>/dev/null | cmp -s - $W/structarg.ref && ok "structarg [$v]" || bad "structarg [$v]"
+done
+for h in 1 2; do gcc -O2 -w -DHALF=$h -c tests/hip/structarg.c -o $W/sag$h.o; rm -f $W/sax$h.o; $R 60 $G -w -DHALF=$h -c tests/hip/structarg.c -o $W/sax$h.o >/dev/null 2>&1; done
+gcc $W/sag1.o $W/sax2.o -o $W/sam1 2>/dev/null && gcc $W/sax1.o $W/sag2.o -o $W/sam2 2>/dev/null && $W/sam1 | cmp -s - $W/structarg.ref && $W/sam2 | cmp -s - $W/structarg.ref && ok "structarg, half by gcc" || bad "structarg, half by gcc"
+echo 'typedef struct { long k; double p[3], a, v[3]; } H; double f(const double *q, H h) { double x = q[0] - h.p[0], y = q[1] - h.p[1], z = q[2] - h.p[2]; return x * x + y * y + z * z; }' > $W/sah.c
+rm -f $W/sah.o; $R 60 $G -c $W/sah.c -o $W/sah.o >/dev/null 2>&1; [ -s $W/sah.o ] && ! objdump -d --no-show-raw-insn $W/sah.o | grep -qE ',-0x[0-9a-f]+\(%r[bs]p\)' && ok "structarg: no copy in the frame" || bad "structarg: no copy in the frame"
+for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -ffp-contract=off $W/fargs$s.c -o $W/fargs.g -lm; rm -f $W/fargs.x; $R 60 $G $W/fargs$s.c -lm -o $W/fargs.x >/dev/null 2>&1
+  [ -x $W/fargs.x ] && [ "$($W/fargs.g)" = "$($W/fargs.x)" ] && ok "fuzz_args $s" || bad "fuzz_args $s"; done
 # Smallest / largest floating-point value with its place, without a branch (tests/hip/fmin.c): the source's answer for NaNs, both zeros and ties, and in
 # the object the twelve searches that may lose their branch, and no other.
 gcc -O1 -w tests/hip/fmin.c -o $W/fmin.gcc -lm
