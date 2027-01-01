@@ -201,7 +201,7 @@ __host__ __device__ inline void vr_bytes(const IrOp& o, int64_t& lo, int64_t& hi
     if (o.op == IR_VEX) {
         const int32_t d = (int32_t)(int64_t)o.imm;
         if (!(o.aux & VX_MEM) || o.r2 != RBP || d >= 0) return;
-        st = (o.aux & VX_STORE) != 0u; lo = d; hi = (int64_t)d + 32;       // (at most)
+        st = (o.aux & VX_STORE) != 0u; lo = d; hi = (int64_t)d + vec_mem_bytes(o.aux);
         return;
     }
     if (!ir_is_mem_op(o.op) || o.op == IR_LEA_IDX) return;

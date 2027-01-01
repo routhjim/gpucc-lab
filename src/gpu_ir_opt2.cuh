@@ -508,7 +508,8 @@ __host__ __device__ inline uint32_t o2_call_arg_regs(const IrOp* ops, uint32_t i
         if (ops[j].op == IR_NOP) continue;
         const O2Du p = o2_du(ops[j]);
         const uint32_t pd = p.def & ~O2_FLAGS;
-        if (!(p.prop & O2P_PURE) || pd == 0u || (pd & ~ARGSET) != 0u) break;
+        const bool vec = ops[j].op == IR_VEX && (ops[j].aux & VX_MEM) && !(ops[j].aux & VX_STORE);      // (an argument of 16 or 32 bytes)
+        if (!((p.prop & O2P_PURE) || vec) || pd == 0u || (pd & ~ARGSET) != 0u) break;
         use |= pd;
         seen++;
     }

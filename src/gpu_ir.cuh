@@ -693,6 +693,26 @@ struct X64IrRec {
     __device__ __forceinline__ void patch32(uint32_t at, uint32_t v) {
         if (at < cap) ops[at].imm = v;
     }
+    // Vectors (gpu_cg_mm.cuh). `lea rax,[rbp + k]` as the last op, taken back; the store of XMM0 to [rbp + k] in front of it; `pop rcx`
+    __device__ __noinline__ bool take_frame_lea(int32_t& k) {
+        if (overflow || pos > cap || pos < 1u || last_target == pos) return false;
+        const IrOp& o = ops[pos - 1u];
+        if (o.op != IR_LEA || o.r1 != RAX || o.r2 != RBP || (o.flags & 0x30u)) return false;
+        k = (int32_t)(int64_t)o.imm; pos--;
+        return true;
+    }
+    __device__ __noinline__ bool drop_vec_store(int32_t k) {
+        if (overflow || pos > cap || pos < 1u || last_target == pos) return false;
+        const IrOp& o = ops[pos - 1u];
+        if (o.op != IR_VEX || o.r2 != RBP || (int32_t)(int64_t)o.imm != k || VX_AUX_INSN(o.aux) != VI_VMOVUPS_ST || VX_AUX_S1(o.aux) != 0u || !(o.aux & VX_MEM)) return false;
+        pos--;
+        return true;
+    }
+    __device__ __noinline__ bool drop_pop_rcx() {
+        if (overflow || pos > cap || pos < 1u || last_target == pos || ops[pos - 1u].op != IR_POP || ops[pos - 1u].r1 != RCX) return false;
+        pos--;
+        return true;
+    }
     // The last ops store st(0) in a temporary and give its address, `lea rdx,[t]; fstpt [rdx]; lea rax,[t]` (end: behind them): take them back,
     // the value stays in st(0). pop_rcx: one `pop rcx` came behind them; it stays.
     __device__ __noinline__ bool x87_unstore(uint32_t end, bool pop_rcx) {
@@ -1061,6 +1081,7 @@ struct X64IrRec {
                                              bool mem, uint8_t base, int32_t disp) {
         emit_ir(IR_VEX, d, mem ? base : 0, (uint64_t)(int64_t)disp, vec_mk_aux(insn, l, s1, s2, imm8, mem));
     }
+    __device__ __forceinline__ void vec_legacy() { if (pos && pos <= cap) ops[pos - 1u].aux |= VX_LEGACY; }
     __device__ __forceinline__ void raw_bytes(const uint8_t* b, uint8_t n) {
         uint8_t p = 0;
         while (p < n) {

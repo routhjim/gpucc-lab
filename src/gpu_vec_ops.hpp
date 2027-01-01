@@ -14,7 +14,7 @@
 //   r1    = d   (register operand "d" of the builtin)
 //   r2    = base GPR of the memory operand (when VX_MEM is set), else 0
 //   imm   = displacement of the memory operand
-//   aux   = insn | s1 << 8 | L << 12 | mem << 13 | store << 14 | imm8 << 16 | s2 << 24
+//   aux   = insn (its bit 8 is bit 15) | s1 << 8 | L << 12 | mem << 13 | store << 14 | imm8 << 16 | s2 << 24
 //           with a memory operand s2 is free; the optimizer may then put an index register there:
 //           aux |= VX_IDX | index << 24 | scale << 29, for [base + index * 2^scale + disp]
 // Operand roles by form (reg / vvvv / rm are the fields of the VEX encoding):
@@ -26,6 +26,7 @@
 //   VF_XG    GPR d = xmm s1                        reg = s1,            rm = GPR d
 //   VF_NONE  no operands (vzeroupper)
 //   VF_GR    GPR d = xmm s2                        reg = GPR d,         rm = s2
+//   VF_RVG   d = op(s1, GPR s2)                    reg = d,  vvvv = s1, rm = GPR s2
 // Flags: VXF_IMM  an imm8 follows;  VXF_FMA  d is read as well as written;
 //        VXF_IS4  a fourth register operand, number imm8 >> 4, is read (vblendv*).
 // No instruction in the table reads or writes EFLAGS, and none touches memory other than through
@@ -38,7 +39,7 @@
 #define GPUCC_VEC_HD
 #endif
 
-enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE, VF_GR };
+enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE, VF_GR, VF_RVG };
 #define VXF_IMM 1u
 #define VXF_FMA 2u
 #define VXF_IS4 4u
@@ -219,9 +220,144 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     X(VPSRLW_X,     1, 1, 0, 0xD1, VF_RVM, 0, 0) \
     X(VPSRAW_X,     1, 1, 0, 0xE1, VF_RVM, 0, 0) \
     /* fused multiply-add, in the order vec_fma() counts on */ \
-    GPUCC_VEC_FMA3(X, 132, 0x98) GPUCC_VEC_FMA3(X, 213, 0xA8) GPUCC_VEC_FMA3(X, 231, 0xB8)
+    GPUCC_VEC_FMA3(X, 132, 0x98) GPUCC_VEC_FMA3(X, 213, 0xA8) GPUCC_VEC_FMA3(X, 231, 0xB8) \
+    /* ---- for the intrinsics (include/?mmintrin.h hold these numbers: new rows go to the end, then scripts/gen_mmintrin.py) ---- */ \
+    X(VSQRTSS,      2, 1, 0, 0x51, VF_RVM, 0, 0) \
+    X(VSQRTSD,      3, 1, 0, 0x51, VF_RVM, 0, 0) \
+    X(VRCPPS,       0, 1, 0, 0x53, VF_RM, 0, 0) \
+    X(VRCPSS,       2, 1, 0, 0x53, VF_RVM, 0, 0) \
+    X(VRSQRTPS,     0, 1, 0, 0x52, VF_RM, 0, 0) \
+    X(VRSQRTSS,     2, 1, 0, 0x52, VF_RVM, 0, 0) \
+    X(VMULSS,       2, 1, 0, 0x59, VF_RVM, 0, 0) \
+    X(VMULSD,       3, 1, 0, 0x59, VF_RVM, 0, 0) \
+    X(VDIVSS,       2, 1, 0, 0x5E, VF_RVM, 0, 0) \
+    X(VDIVSD,       3, 1, 0, 0x5E, VF_RVM, 0, 0) \
+    X(VCMPSS,       2, 1, 0, 0xC2, VF_RVM, 0, VXF_IMM) \
+    X(VCMPSD,       3, 1, 0, 0xC2, VF_RVM, 0, VXF_IMM) \
+    X(VMOVSS_RR,    2, 1, 0, 0x10, VF_RVM, 0, 0) \
+    X(VMOVSD_RR,    3, 1, 0, 0x10, VF_RVM, 0, 0) \
+    X(VMOVSS_LD,    2, 1, 0, 0x10, VF_RM, 0, 0) \
+    X(VMOVSD_LD,    3, 1, 0, 0x10, VF_RM, 0, 0) \
+    X(VMOVSS_ST,    2, 1, 0, 0x11, VF_MR, 0, 0) \
+    X(VMOVSD_ST,    3, 1, 0, 0x11, VF_MR, 0, 0) \
+    X(VMOVLPD_LD,   1, 1, 0, 0x12, VF_RVM, 0, 0) \
+    X(VMOVLPS_ST,   0, 1, 0, 0x13, VF_MR, 0, 0) \
+    X(VMOVHPS_ST,   0, 1, 0, 0x17, VF_MR, 0, 0) \
+    X(VMOVLHPS,     0, 1, 0, 0x16, VF_RVM, 0, 0) \
+    X(VUNPCKLPS,    0, 1, 0, 0x14, VF_RVM, 0, 0) \
+    X(VUNPCKHPS,    0, 1, 0, 0x15, VF_RVM, 0, 0) \
+    X(VUNPCKLPD,    1, 1, 0, 0x14, VF_RVM, 0, 0) \
+    X(VSHUFPD,      1, 1, 0, 0xC6, VF_RVM, 0, VXF_IMM) \
+    X(VMOVMSKPS,    0, 1, 0, 0x50, VF_GR, 0, 0) \
+    X(VMOVMSKPD,    1, 1, 0, 0x50, VF_GR, 0, 0) \
+    X(VCVTPS2DQ,    1, 1, 0, 0x5B, VF_RM, 0, 0) \
+    X(VCVTTPD2DQ,   1, 1, 0, 0xE6, VF_RM, 0, 0) \
+    X(VCVTPD2DQ,    3, 1, 0, 0xE6, VF_RM, 0, 0) \
+    X(VCVTSS2SI,    2, 1, 0, 0x2D, VF_GR, 0, 0) \
+    X(VCVTSS2SIQ,   2, 1, 1, 0x2D, VF_GR, 0, 0) \
+    X(VCVTTSS2SI,   2, 1, 0, 0x2C, VF_GR, 0, 0) \
+    X(VCVTTSS2SIQ,  2, 1, 1, 0x2C, VF_GR, 0, 0) \
+    X(VCVTSD2SI,    3, 1, 0, 0x2D, VF_GR, 0, 0) \
+    X(VCVTSD2SIQ,   3, 1, 1, 0x2D, VF_GR, 0, 0) \
+    X(VCVTTSD2SI,   3, 1, 0, 0x2C, VF_GR, 0, 0) \
+    X(VCVTTSD2SIQ,  3, 1, 1, 0x2C, VF_GR, 0, 0) \
+    X(VCVTSI2SS,    2, 1, 0, 0x2A, VF_RVG, 0, 0) \
+    X(VCVTSI2SSQ,   2, 1, 1, 0x2A, VF_RVG, 0, 0) \
+    X(VCVTSI2SD,    3, 1, 0, 0x2A, VF_RVG, 0, 0) \
+    X(VCVTSI2SDQ,   3, 1, 1, 0x2A, VF_RVG, 0, 0) \
+    X(VCVTSD2SS,    3, 1, 0, 0x5A, VF_RVM, 0, 0) \
+    X(VCVTSS2SD,    2, 1, 0, 0x5A, VF_RVM, 0, 0) \
+    X(VPSHUFLW,     3, 1, 0, 0x70, VF_RM, 0, VXF_IMM) \
+    X(VPSHUFHW,     2, 1, 0, 0x70, VF_RM, 0, VXF_IMM) \
+    X(VPUNPCKLBW,   1, 1, 0, 0x60, VF_RVM, 0, 0) \
+    X(VPUNPCKLWD,   1, 1, 0, 0x61, VF_RVM, 0, 0) \
+    X(VPUNPCKLDQ,   1, 1, 0, 0x62, VF_RVM, 0, 0) \
+    X(VPUNPCKLQDQ,  1, 1, 0, 0x6C, VF_RVM, 0, 0) \
+    X(VPUNPCKHBW,   1, 1, 0, 0x68, VF_RVM, 0, 0) \
+    X(VPUNPCKHWD,   1, 1, 0, 0x69, VF_RVM, 0, 0) \
+    X(VPUNPCKHDQ,   1, 1, 0, 0x6A, VF_RVM, 0, 0) \
+    X(VPUNPCKHQDQ,  1, 1, 0, 0x6D, VF_RVM, 0, 0) \
+    X(VPADDSB,      1, 1, 0, 0xEC, VF_RVM, 0, 0) \
+    X(VPADDSW,      1, 1, 0, 0xED, VF_RVM, 0, 0) \
+    X(VPADDUSB,     1, 1, 0, 0xDC, VF_RVM, 0, 0) \
+    X(VPADDUSW,     1, 1, 0, 0xDD, VF_RVM, 0, 0) \
+    X(VPSUBSB,      1, 1, 0, 0xE8, VF_RVM, 0, 0) \
+    X(VPSUBSW,      1, 1, 0, 0xE9, VF_RVM, 0, 0) \
+    X(VPSUBUSB,     1, 1, 0, 0xD8, VF_RVM, 0, 0) \
+    X(VPSUBUSW,     1, 1, 0, 0xD9, VF_RVM, 0, 0) \
+    X(VPMULHW,      1, 1, 0, 0xE5, VF_RVM, 0, 0) \
+    X(VPMULHUW,     1, 1, 0, 0xE4, VF_RVM, 0, 0) \
+    X(VPMINSW,      1, 1, 0, 0xEA, VF_RVM, 0, 0) \
+    X(VPMAXSW,      1, 1, 0, 0xEE, VF_RVM, 0, 0) \
+    X(VPAVGW,       1, 1, 0, 0xE3, VF_RVM, 0, 0) \
+    X(VPSLLDQ,      1, 1, 0, 0x73, VF_VMI, 7, VXF_IMM) \
+    X(VPSRLDQ,      1, 1, 0, 0x73, VF_VMI, 3, VXF_IMM) \
+    X(VPEXTRW,      1, 1, 0, 0xC5, VF_GR, 0, VXF_IMM) \
+    X(VPINSRW,      1, 1, 0, 0xC4, VF_RVG, 0, VXF_IMM) \
+    X(VMOVNTDQ,     1, 1, 0, 0xE7, VF_MR, 0, 0) \
+    X(VMOVNTPS,     0, 1, 0, 0x2B, VF_MR, 0, 0) \
+    X(VMOVNTPD,     1, 1, 0, 0x2B, VF_MR, 0, 0) \
+    X(VHADDPS,      3, 1, 0, 0x7C, VF_RVM, 0, 0) \
+    X(VHADDPD,      1, 1, 0, 0x7C, VF_RVM, 0, 0) \
+    X(VHSUBPS,      3, 1, 0, 0x7D, VF_RVM, 0, 0) \
+    X(VHSUBPD,      1, 1, 0, 0x7D, VF_RVM, 0, 0) \
+    X(VADDSUBPS,    3, 1, 0, 0xD0, VF_RVM, 0, 0) \
+    X(VADDSUBPD,    1, 1, 0, 0xD0, VF_RVM, 0, 0) \
+    X(VMOVSLDUP,    2, 1, 0, 0x12, VF_RM, 0, 0) \
+    X(VLDDQU,       3, 1, 0, 0xF0, VF_RM, 0, 0) \
+    X(VPHADDW,      1, 2, 0, 0x01, VF_RVM, 0, 0) \
+    X(VPHADDD,      1, 2, 0, 0x02, VF_RVM, 0, 0) \
+    X(VPHADDSW,     1, 2, 0, 0x03, VF_RVM, 0, 0) \
+    X(VPMADDUBSW,   1, 2, 0, 0x04, VF_RVM, 0, 0) \
+    X(VPHSUBW,      1, 2, 0, 0x05, VF_RVM, 0, 0) \
+    X(VPHSUBD,      1, 2, 0, 0x06, VF_RVM, 0, 0) \
+    X(VPHSUBSW,     1, 2, 0, 0x07, VF_RVM, 0, 0) \
+    X(VPSIGNB,      1, 2, 0, 0x08, VF_RVM, 0, 0) \
+    X(VPSIGNW,      1, 2, 0, 0x09, VF_RVM, 0, 0) \
+    X(VPSIGND,      1, 2, 0, 0x0A, VF_RVM, 0, 0) \
+    X(VPMULHRSW,    1, 2, 0, 0x0B, VF_RVM, 0, 0) \
+    X(VPABSB,       1, 2, 0, 0x1C, VF_RM, 0, 0) \
+    X(VPABSW,       1, 2, 0, 0x1D, VF_RM, 0, 0) \
+    X(VPALIGNR,     1, 3, 0, 0x0F, VF_RVM, 0, VXF_IMM) \
+    X(VPBLENDW,     1, 3, 0, 0x0E, VF_RVM, 0, VXF_IMM) \
+    X(VBLENDPS,     1, 3, 0, 0x0C, VF_RVM, 0, VXF_IMM) \
+    X(VBLENDPD,     1, 3, 0, 0x0D, VF_RVM, 0, VXF_IMM) \
+    X(VDPPS,        1, 3, 0, 0x40, VF_RVM, 0, VXF_IMM) \
+    X(VDPPD,        1, 3, 0, 0x41, VF_RVM, 0, VXF_IMM) \
+    X(VMPSADBW,     1, 3, 0, 0x42, VF_RVM, 0, VXF_IMM) \
+    X(VPHMINPOSUW,  1, 2, 0, 0x41, VF_RM, 0, 0) \
+    X(VPMAXUW,      1, 2, 0, 0x3E, VF_RVM, 0, 0) \
+    X(VPMINUW,      1, 2, 0, 0x3A, VF_RVM, 0, 0) \
+    X(VPINSRB,      1, 3, 0, 0x20, VF_RVG, 0, VXF_IMM) \
+    X(VPINSRD,      1, 3, 0, 0x22, VF_RVG, 0, VXF_IMM) \
+    X(VPINSRQ,      1, 3, 1, 0x22, VF_RVG, 0, VXF_IMM) \
+    X(VPEXTRB,      1, 3, 0, 0x14, VF_XG, 0, VXF_IMM) \
+    X(VPEXTRD,      1, 3, 0, 0x16, VF_XG, 0, VXF_IMM) \
+    X(VPEXTRQ,      1, 3, 1, 0x16, VF_XG, 0, VXF_IMM) \
+    X(VEXTRACTPS,   1, 3, 0, 0x17, VF_XG, 0, VXF_IMM) \
+    X(VROUNDPS,     1, 3, 0, 0x08, VF_RM, 0, VXF_IMM) \
+    X(VROUNDPD,     1, 3, 0, 0x09, VF_RM, 0, VXF_IMM) \
+    X(VROUNDSS,     1, 3, 0, 0x0A, VF_RVM, 0, VXF_IMM) \
+    X(VROUNDSD,     1, 3, 0, 0x0B, VF_RVM, 0, VXF_IMM) \
+    X(VMOVNTDQA,    1, 2, 0, 0x2A, VF_RM, 0, 0) \
+    X(VAESIMC,      1, 2, 0, 0xDB, VF_RM, 0, 0) \
+    X(VAESENC,      1, 2, 0, 0xDC, VF_RVM, 0, 0) \
+    X(VAESENCLAST,  1, 2, 0, 0xDD, VF_RVM, 0, 0) \
+    X(VAESDEC,      1, 2, 0, 0xDE, VF_RVM, 0, 0) \
+    X(VAESDECLAST,  1, 2, 0, 0xDF, VF_RVM, 0, 0) \
+    X(VAESKEYGEN,   1, 3, 0, 0xDF, VF_RM, 0, VXF_IMM) \
+    X(VPCLMULQDQ,   1, 3, 0, 0x44, VF_RVM, 0, VXF_IMM) \
+    X(VPERMILPS_I,  1, 3, 0, 0x04, VF_RM, 0, VXF_IMM) \
+    X(VPERMILPD_I,  1, 3, 0, 0x05, VF_RM, 0, VXF_IMM) \
+    X(VPERMILPS,    1, 2, 0, 0x0C, VF_RVM, 0, 0) \
+    X(VPERMILPD,    1, 2, 0, 0x0D, VF_RVM, 0, 0) \
+    X(VPERM2F128,   1, 3, 0, 0x06, VF_RVM, 0, VXF_IMM) \
+    X(VPERM2I128,   1, 3, 0, 0x46, VF_RVM, 0, VXF_IMM) \
+    X(VINSERTI128,  1, 3, 0, 0x38, VF_RVM, 0, VXF_IMM) \
+    X(VPERMPS,      1, 2, 0, 0x16, VF_RVM, 0, 0) \
+    X(VPERMPD_I,    1, 3, 1, 0x01, VF_RM, 0, VXF_IMM)
 
-enum VecInsn : uint8_t {
+enum VecInsn : uint16_t {
 #define X(name, pp, map, w, opc, form, digit, fl) VI_##name,
     GPUCC_VEC_INSNS(X)
 #undef X
@@ -236,28 +372,31 @@ enum VecInsn : uint8_t {
     //             of them is, at this point of the function, an automatic scalar variable or parameter
     //             whose address the function never takes (so no store through a pointer can change
     //             it), else 0. See gen_gpucc_vec.
-    VI_BCAST = 250,
-    VI_OUT   = 251,
-    VI_COPY  = 252,
-    VI_ISREG = 253
+    //   VI_SET    of __builtin_gpucc_mm: a vector of scalars;  VI_LOW: the low part of a vector as a scalar
+    VI_BCAST = 506,
+    VI_OUT   = 507,
+    VI_COPY  = 508,
+    VI_ISREG = 509,
+    VI_SET   = 510,
+    VI_LOW   = 511
 };
 // One fused multiply-add: order 0 = 132, 1 = 213, 2 = 231; neg: the product is negated; sub: the addend is.
 GPUCC_VEC_HD constexpr uint32_t vec_fma(uint32_t order, bool neg, bool sub, bool scalar, bool dbl) {
     return (uint32_t)VI_VFMADD132PS + order * 16u + (neg ? 8u : 0u) + (sub ? 4u : 0u) + (scalar ? 2u : 0u) + (dbl ? 1u : 0u);
 }
 static_assert(vec_fma(0, false, true, true, false) == VI_VFMSUB132SS && vec_fma(1, true, false, false, true) == VI_VFNMADD213PD &&
-              vec_fma(2, true, true, true, true) == VI_VFNMSUB231SD && VI_COUNT < 250, "vec_fma");
+              vec_fma(2, true, true, true, true) == VI_VFNMSUB231SD && VI_COUNT < 506, "vec_fma");
 GPUCC_VEC_HD constexpr bool vec_is_fma(uint32_t insn) { return insn >= VI_VFMADD132PS && insn <= VI_VFNMSUB231SD; }
 GPUCC_VEC_HD constexpr bool vec_is_fma_scalar(uint32_t insn) { return vec_is_fma(insn) && ((insn - VI_VFMADD132PS) & 2u); }
 // element kinds of VI_BCAST / VI_OUT
 enum VecKind : uint8_t { VK_F32 = 0, VK_F64, VK_I8, VK_U8, VK_I16, VK_U16, VK_I32, VK_U32, VK_I64, VK_U64 };
 
-// pp | map << 2 | W << 4 | form << 5 | digit << 8 | flags << 11 | opcode << 16;  0 for an unknown instruction
+// pp | map << 2 | W << 4 | form << 5 | digit << 9 | flags << 12 | opcode << 16;  0 for an unknown instruction
 GPUCC_VEC_HD inline uint32_t vec_insn_info(uint32_t k) {
     switch (k) {
 #define X(name, pp, map, w, opc, form, digit, fl) \
         case VI_##name: return (uint32_t)(pp) | ((uint32_t)(map) << 2) | ((uint32_t)(w) << 4) | ((uint32_t)(form) << 5) | \
-                               ((uint32_t)(digit) << 8) | ((uint32_t)(fl) << 11) | ((uint32_t)(opc) << 16) | 0x80000000u;
+                               ((uint32_t)(digit) << 9) | ((uint32_t)(fl) << 12) | ((uint32_t)(opc) << 16) | 0x80000000u;
         GPUCC_VEC_INSNS(X)
 #undef X
         default: return 0u;
@@ -266,21 +405,22 @@ GPUCC_VEC_HD inline uint32_t vec_insn_info(uint32_t k) {
 #define VX_PP(i)    ((i) & 3u)
 #define VX_MAP(i)   (((i) >> 2) & 3u)
 #define VX_W(i)     (((i) >> 4) & 1u)
-#define VX_FORM(i)  (((i) >> 5) & 7u)
-#define VX_DIGIT(i) (((i) >> 8) & 7u)
-#define VX_FLAGS(i) (((i) >> 11) & 7u)
+#define VX_FORM(i)  (((i) >> 5) & 15u)
+#define VX_DIGIT(i) (((i) >> 9) & 7u)
+#define VX_FLAGS(i) (((i) >> 12) & 7u)
 #define VX_OPC(i)   (((i) >> 16) & 0xFFu)
 
 #define VX_MEM 0x2000u
 #define VX_STORE 0x4000u   // set with VX_MEM when the instruction writes its memory operand (form VF_MR)
 #define VX_IDX 0x10000000u
+#define VX_LEGACY 0x80000000u   // for a processor without AVX: the encoding of SSE (vec_encode_sse)
 #define VX_AUX_SCALE(a) (((a) >> 29) & 3u)
 GPUCC_VEC_HD inline uint32_t vec_mk_aux(uint32_t insn, uint32_t l, uint32_t s1, uint32_t s2, uint32_t imm8, bool mem) {
     const bool store = mem && VX_FORM(vec_insn_info(insn)) == VF_MR;
-    return (insn & 0xFFu) | ((s1 & 15u) << 8) | ((l & 1u) << 12) | (mem ? VX_MEM : 0u) | (store ? VX_STORE : 0u) |
+    return (insn & 0xFFu) | ((insn & 0x100u) << 7) | ((s1 & 15u) << 8) | ((l & 1u) << 12) | (mem ? VX_MEM : 0u) | (store ? VX_STORE : 0u) |
            ((imm8 & 0xFFu) << 16) | ((s2 & 15u) << 24);
 }
-#define VX_AUX_INSN(a) ((a) & 0xFFu)
+#define VX_AUX_INSN(a) (((a) & 0xFFu) | (((a) >> 7) & 0x100u))
 #define VX_AUX_S1(a)   (((a) >> 8) & 15u)
 #define VX_AUX_L(a)    (((a) >> 12) & 1u)
 #define VX_AUX_IMM(a)  (((a) >> 16) & 0xFFu)
@@ -304,6 +444,7 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
         case VF_GX:  r.xdef = 1u << d; r.guse |= 1u << s2; break;
         case VF_XG:  r.gdef = 1u << d; r.xuse = 1u << s1; break;
         case VF_GR:  r.gdef = 1u << d; r.xuse = 1u << s2; break;
+        case VF_RVG: r.xdef = 1u << d; r.xuse = 1u << s1; r.guse |= 1u << s2; break;
         default: break;
     }
     if (fl & VXF_FMA) r.xuse |= 1u << d;
@@ -311,11 +452,92 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
     return r;
 }
 
+// Bytes of memory an op with a memory operand reads or writes: exact for the moves, 32 (at most) for the rest
+GPUCC_VEC_HD inline uint32_t vec_mem_bytes(uint32_t aux) {
+    const uint32_t full = 16u << VX_AUX_L(aux);
+    switch (VX_AUX_INSN(aux)) {
+        case VI_VMOVUPS_LD: case VI_VMOVUPS_ST: case VI_VMOVUPD_LD: case VI_VMOVUPD_ST: case VI_VMOVDQU_LD: case VI_VMOVDQU_ST: case VI_VMOVAPS:
+        case VI_VMOVNTDQ: case VI_VMOVNTPS: case VI_VMOVNTPD: case VI_VMOVNTDQA: case VI_VLDDQU: return full;
+        case VI_VMOVQ_LD: case VI_VMOVQ_ST: case VI_VMOVSD_LD: case VI_VMOVSD_ST: case VI_VMOVLPD_LD: case VI_VMOVHPD_LD: case VI_VMOVLPS_ST: case VI_VMOVHPS_ST: return 8u;
+        case VI_VMOVD_LD: case VI_VMOVD_ST: case VI_VMOVSS_LD: case VI_VMOVSS_ST: return 4u;
+        default: return 32u;
+    }
+}
+
+// ModRM, SIB and displacement of an operand in register rm or at [rm (+ index) + disp]
+template <class A>
+GPUCC_VEC_HD inline void vec_modrm(A& a, uint32_t reg, uint32_t rm, bool mem, bool idx, int32_t disp, uint32_t aux) {
+    const uint32_t s2 = VX_AUX_S2(aux);
+    if (!mem) {
+        a.emit8((uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
+    } else {
+        const uint32_t b3 = rm & 7u;
+        const uint32_t mod = (disp == 0 && b3 != 5u) ? 0u : (disp >= -128 && disp <= 127) ? 1u : 2u;
+        if (idx) {   // [base + index * 2^scale + disp]: always a SIB byte (the index is never RSP)
+            a.emit8((uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u));
+            a.emit8((uint8_t)((VX_AUX_SCALE(aux) << 6) | ((s2 & 7u) << 3) | b3));
+        } else {
+            a.emit8((uint8_t)((mod << 6) | ((reg & 7u) << 3) | b3));
+            if (b3 == 4u) a.emit8(0x24);
+        }
+        if (mod == 1u) a.emit8((uint8_t)(int8_t)disp);
+        else if (mod == 2u) {
+            a.emit8((uint8_t)disp); a.emit8((uint8_t)(disp >> 8)); a.emit8((uint8_t)(disp >> 16)); a.emit8((uint8_t)(disp >> 24));
+        }
+    }
+}
+// One instruction in the encoding of SSE: [prefix] [REX] 0F [38 / 3A] opcode, reg, rm or memory, [immediate]
+template <class A>
+GPUCC_VEC_HD inline void vec_sse1(A& a, uint32_t pp, uint32_t map, uint32_t W, uint32_t opc, uint32_t reg, uint32_t rm, bool mem, int32_t disp, uint32_t aux, bool has_imm) {
+    const bool idx = mem && (aux & VX_IDX) != 0u;
+    const uint32_t s2 = VX_AUX_S2(aux), X = idx ? (s2 >> 3) & 1u : 0u;
+    if (pp) a.emit8(pp == 1u ? 0x66 : pp == 2u ? 0xF3 : 0xF2);
+    const uint32_t rex = (W << 3) | (((reg >> 3) & 1u) << 2) | (X << 1) | ((rm >> 3) & 1u);
+    if (rex) a.emit8((uint8_t)(0x40u | rex));
+    a.emit8(0x0F);
+    if (map == 2u) a.emit8(0x38); else if (map == 3u) a.emit8(0x3A);
+    a.emit8((uint8_t)opc);
+    vec_modrm(a, reg, rm, mem, idx, disp, aux);
+    if (has_imm) a.emit8((uint8_t)VX_AUX_IMM(aux));
+}
+// The same op for a processor without AVX. The result is one of the operands there, and packed operands in memory must be aligned: XMM15, which
+// nothing else uses, helps out.
+template <class A>
+GPUCC_VEC_HD inline void vec_encode_sse(A& a, uint32_t d, uint32_t base, int32_t disp, uint32_t aux, uint32_t in) {
+    const uint32_t k = VX_AUX_INSN(aux), form = VX_FORM(in), pp = VX_PP(in), map = VX_MAP(in), W = VX_W(in), opc = VX_OPC(in);
+    const bool imm = (VX_FLAGS(in) & VXF_IMM) != 0u;
+    uint32_t s1 = VX_AUX_S1(aux), s2 = VX_AUX_S2(aux);
+    bool mem = (aux & VX_MEM) != 0u;
+    if ((VX_FLAGS(in) & VXF_IS4) && !VX_AUX_L(aux) && !mem && VX_AUX_IMM(aux) == 0u) {      // blendv*: the mask is always XMM0
+        vec_sse1(a, 0u, 1u, 0u, 0x28u, 15u, s1, false, 0, 0u, false);
+        vec_sse1(a, 1u, 2u, 0u, opc == 0x4Cu ? 0x10u : opc == 0x4Au ? 0x14u : 0x15u, 15u, s2, false, 0, 0u, false);
+        vec_sse1(a, 0u, 1u, 0u, 0x28u, d, 15u, false, 0, 0u, false);
+        return;
+    }
+    if (VX_AUX_L(aux) || (VX_FLAGS(in) & (VXF_FMA | VXF_IS4))) { a.emit8(0x0F); a.emit8(0x0B); return; }
+    auto mov = [&](uint32_t to, uint32_t from) { if (to != from) vec_sse1(a, 0u, 1u, 0u, 0x28u, to, from, false, 0, 0u, false); };
+    if (mem && (form == VF_RVM || form == VF_RM) && vec_mem_bytes(aux) == 32u) {          // (the moves say how much they read)
+        const bool scalar = pp >= 2u && map == 1u && (opc == 0xC2u || (opc >= 0x51u && opc <= 0x5Fu));
+        if (!scalar) { vec_sse1(a, 0u, 1u, 0u, 0x10u, 15u, base, true, disp, aux, false); mem = false; s2 = 15u; }
+    }
+    switch (form) {
+        case VF_RVM: case VF_RVG:
+            if (form == VF_RVM && !mem && s2 == d && s1 != d) { mov(15u, s2); s2 = 15u; }
+            mov(d, s1);
+            vec_sse1(a, pp, map, W, opc, d, mem ? base : s2, mem, disp, aux, imm); break;
+        case VF_RM: case VF_GX: case VF_GR: vec_sse1(a, pp, map, W, opc, d, mem ? base : s2, mem, disp, aux, imm); break;
+        case VF_MR: case VF_XG: vec_sse1(a, pp, map, W, opc, s1, mem ? base : d, mem, disp, aux, imm); break;
+        case VF_VMI: mov(d, s1); vec_sse1(a, pp, map, W, opc, VX_DIGIT(in), d, false, 0, aux, imm); break;
+        default: if (map == 0u) vec_sse1(a, 0u, 1u, 0u, opc, VX_DIGIT(in), base, mem, disp, aux, false); break;       // (vzeroupper: nothing)
+    }
+}
+
 // Encodes one IR_VEX op. A: anything with emit8(uint8_t).
 template <class A>
 GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t disp, uint32_t aux) {
     const uint32_t in = vec_insn_info(VX_AUX_INSN(aux));
     if (!in) { a.emit8(0x0F); a.emit8(0x0B); return; }   // ud2: not an instruction of this table
+    if (aux & VX_LEGACY) { vec_encode_sse(a, d, base, disp, aux, in); return; }
     const uint32_t s1 = VX_AUX_S1(aux), s2 = VX_AUX_S2(aux), form = VX_FORM(in);
     const bool mem = (aux & VX_MEM) != 0u;
     uint32_t reg = 0u, vvvv = 0u, rm = 0u;
@@ -327,6 +549,7 @@ GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t dis
         case VF_GX:  reg = d; rm = s2; break;
         case VF_XG:  reg = s1; rm = d; break;
         case VF_GR:  reg = d; rm = s2; break;
+        case VF_RVG: reg = d; vvvv = s1; rm = s2; break;
         default: reg = VX_DIGIT(in); rm = base; break;
     }
     const bool idx = mem && (aux & VX_IDX) != 0u;
@@ -345,23 +568,7 @@ GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t dis
     }
     a.emit8((uint8_t)VX_OPC(in));
     if (form == VF_NONE && map) return;
-    if (!mem) {
-        a.emit8((uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
-    } else {
-        const uint32_t b3 = rm & 7u;
-        const uint32_t mod = (disp == 0 && b3 != 5u) ? 0u : (disp >= -128 && disp <= 127) ? 1u : 2u;
-        if (idx) {   // [base + index * 2^scale + disp]: always a SIB byte (the index is never RSP)
-            a.emit8((uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u));
-            a.emit8((uint8_t)((VX_AUX_SCALE(aux) << 6) | ((s2 & 7u) << 3) | b3));
-        } else {
-            a.emit8((uint8_t)((mod << 6) | ((reg & 7u) << 3) | b3));
-            if (b3 == 4u) a.emit8(0x24);
-        }
-        if (mod == 1u) a.emit8((uint8_t)(int8_t)disp);
-        else if (mod == 2u) {
-            a.emit8((uint8_t)disp); a.emit8((uint8_t)(disp >> 8)); a.emit8((uint8_t)(disp >> 16)); a.emit8((uint8_t)(disp >> 24));
-        }
-    }
+    vec_modrm(a, reg, rm, mem, idx, disp, aux);
     if (VX_FLAGS(in) & VXF_IMM) a.emit8((uint8_t)VX_AUX_IMM(aux));
 }
 

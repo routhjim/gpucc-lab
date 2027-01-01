@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Random programs of SSE intrinsics: nested expressions, locals kept over loops and calls, arrays, structures, unaligned memory; output against gcc.
+fuzz_mm.py <gpucc> <work directory> <first seed> <count> [options]"""
+import os, random, subprocess, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+import gen_mmintrin as g
+import mm_all
+OPS = {}
+for h in ("emmintrin", "xmmintrin", "tmmintrin", "smmintrin"):
+    for r in g.HDR[h][2]:
+        f = r.split()
+        if f[2] in "sdinq" and "p" not in f[3] and not any(x in f[0] for x in ("rcp", "rsqrt")): OPS.setdefault(f[2], []).append((f[0], f[3]))
+T = {"s": "__m128", "d": "__m128d", "i": "__m128i"}
+LD = {"s": "_mm_loadu_ps((float *)(%s))", "d": "_mm_loadu_pd((double *)(%s))", "i": "_mm_loadu_si128((__m128i *)(%s))"}
+ST = {"s": "_mm_storeu_ps((float *)(%s), %s)", "d": "_mm_storeu_pd((double *)(%s), %s)", "i": "_mm_storeu_si128((__m128i *)(%s), %s)"}
+def prog(seed):
+    R = random.Random(seed); o = ["#include <smmintrin.h>\n#include <stdio.h>\n#include <string.h>\nstatic unsigned char m[512]; static __m128i gv[4];\nstruct S { int k; __m128i a; __m128 b; __m128d c; };"]
+    def ex(t, d, env):
+        if t == "n": return R.choice(["%d" % R.randint(-300, 70000), "n", "(n * 3)", "(int)m[n & 63]"]) if d <= 0 or R.random() < .5 else call("n", d, env)
+        if t == "q": return R.choice(["%dll" % R.getrandbits(40), "(long long)n"]) if d <= 0 or R.random() < .5 else call("q", d, env)
+        if t == "f": return "%d.5f" % R.randint(-99, 99)
+        if t == "g": return "%d.25" % R.randint(-99, 99)
+        c = R.random()
+        if d <= 0 or c < .2:
+            v = [n for n, k in env if k == t]
+            if v and R.random() < .7: return R.choice(v)
+            return R.choice([LD[t] % ("m + n + %d" % R.randint(0, 300)), {"s": "_mm_set1_ps(%d)" % R.randint(-9, 9), "d": "_mm_set1_pd(0.5)", "i": "_mm_set1_epi16(%d)" % R.randint(-999, 999)}[t],
+                             {"s": "_mm_setr_ps(1, n, 3, -4)", "d": "_mm_set_pd(n, 7)", "i": "_mm_set_epi32(n, 5, n * 7, -1)"}[t]])
+        if c < .3: k = R.choice([x for x in "sdi" if x != t]); return "_mm_cast%s_%s(%s)" % ({"s": "ps", "d": "pd", "i": "si128"}[k], {"s": "ps", "d": "pd", "i": "si128"}[t], ex(k, d - 1, env))
+        if c < .36: return "(n & %d ? %s : %s)" % (R.choice([1, 2, 4]), ex(t, d - 1, env), ex(t, d - 1, env))
+        if c < .42 and t == "i" and env[0][0] != "p0": return "h%d(%s, %s, n)" % (R.randint(0, 2), ex("i", d - 1, env), ex("i", d - 2, env))
+        return call(t, d, env)
+    def call(t, d, env):
+        n, a = R.choice(OPS[t]); lim = mm_all.IMM.get(n[4:], 256)
+        return "%s(%s)" % (n, ", ".join(str(R.randrange(lim)) if x == "c" else R.choice([str(R.randint(0, 20)), "(n & 15)"]) if x == "C" else ex(x, d - 1, env) for x in a))
+    def stmts(env, depth, k):
+        out = []
+        for _ in range(k):
+            c = R.random(); n, t = R.choice(env)
+            if c < .55 or depth > 1: out.append("%s = %s;" % (n, ex(t, 3, env)))
+            elif c < .7: out.append("if (n %% %d) { %s } else { %s }" % (R.randint(2, 4), stmts(env, depth + 1, 2), stmts(env, depth + 1, 1)))
+            elif c < .85: v = "l%d" % depth; out.append("for (int %s = 0; %s < %d; %s++) { n += %s; %s }" % (v, v, R.randint(2, 9), v, v, stmts(env, depth + 1, 3)))
+            elif c < .93: out.append(ST[t] % ("m + n + %d" % R.randint(0, 300), ex(t, 2, env)) + ";")
+            else: out.append("gv[n & 3] = %s;" % ex("i", 2, env))
+        return " ".join(out)
+    for h in range(3):
+        kw = ["static __attribute__((noinline)) ", "static inline ", "__attribute__((noinline)) "][h]
+        o.append("%s__m128i h%d(__m128i p0, __m128i p1, int n) { n &= 127; %s return %s; }" % (kw, h, stmts([("p0", "i"), ("p1", "i")], 1, 2), ex("i", 2, [("p0", "i"), ("p1", "i")])))
+    env = [("%s%d" % (t, i), t) for i in range(R.randint(2, 7)) for t in "ids"] + [("s.a", "i"), ("s.b", "s"), ("s.c", "d"), ("v[1]", "i")]
+    o.append("static void f(int n) { struct S s; __m128i v[3]; " + " ".join("%s %s = %s;" % (T[t], x, LD[t] % ("m + %d" % (8 * i))) for i, (x, t) in enumerate(env[:-4])) +
+             " s.k = n; s.a = i0; s.b = s0; s.c = d0; v[0] = v[1] = v[2] = i1;")
+    o.append(stmts(env, 0, 9))
+    o.append(" ".join("{ unsigned char b[16]; %s; printf(\"%s \"); for (int k = 0; k < 16; k++) printf(\"%%02x\", b[k]); printf(\"\\n\"); }" % (ST[t] % ("b", x), x) for x, t in env) + " }")
+    o.append("int main(void) { unsigned x = %d; for (int i = 0; i < 512; i++) { x = x * 1103515245 + 12345; m[i] = i & 64 ? x >> 16 & 1 : x >> 16; }\n for (int i = 0; i < 6; i++) f(i * 5); { unsigned h = 0; for (int i = 0; i < 512; i++) h = h * 31 + m[i]; for (int i = 0; i < 64; i++) h = h * 31 + ((unsigned char *)gv)[i]; printf(\"%%u\\n\", h); } return 0; }" % (seed * 7 + 1))
+    return "\n".join(o)
+def main():
+    cc, w, s0, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]); opts = sys.argv[5:] or ["-O2"]; bad = 0
+    os.makedirs(w, exist_ok=True)
+    for s in range(s0, s0 + n):
+        c = os.path.join(w, "f%d.c" % s); open(c, "w").write(prog(s))
+        # (-O0: with -O1 gcc may change the order of the operands, and with it which NaN comes out)
+        subprocess.run(["gcc", "-O0", "-msse4.2", "-w", c, "-o", c + ".g"], check=True)
+        p = subprocess.run([cc] + opts + [c, "-o", c + ".e"], capture_output=True, text=True)
+        if p.returncode: print(s, "does not compile", (p.stdout + p.stderr)[:300]); bad += 1; continue
+        a = subprocess.run([c + ".g"], capture_output=True, text=True, timeout=60); b = subprocess.run([c + ".e"], capture_output=True, text=True, timeout=60)
+        if a.stdout != b.stdout or a.returncode != b.returncode: print(s, "DIFFERENT", b.returncode); bad += 1
+    print("fuzz_mm: %d programs, %d bad" % (n, bad)); sys.exit(bad != 0)
+if __name__ == "__main__": main()

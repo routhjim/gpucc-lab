@@ -451,6 +451,38 @@ three levels to permute.
   without `-fvectorize-fp-reassoc`): the scalar sum waits for its own last addition each step.
   syrk 1.58 s exchanged, 0.39 s as written.
 
+## Loop order at run time (`GPUCC_VECTOR_ORDER`, on; `src/gpu_loop_order.hpp`)
+
+    for (x = 0; x < s->w; x++) for (y = 0; y < s->h; y++) d->p[y * d->w + x] = 255 - s->p[y * s->w + x];
+
+The nests of the section above with the matrix as programs usually hold it. The switch is a sum of bits: 1 flat matrices whose width is known only at run time, 2 rows through pointers
+(`a[i][j]` with `double **a`), 4 members of structures (bounds, widths, pointers, arrays), 8 integer sums over the whole nest (`s += a[i * w + j]`; `+ -`, `|`, `&`, `^`),
+16 nests without a vector loop, when large, 32 `T (*const m)[n]` and `T (*restrict m)[n]` as matrices. gcc -O3 does none of the first three.
+
+- **Legal when** every stored row (the bytes of one inner count) and every other row of the nest are apart, or start at the same byte with elements of one size: then equal bytes mean the
+  same outer count, and each outer count keeps its own order. So `a[i*w+j] += a[(i-1)*w+j]` (down a column) and the update of an LU decomposition are exchanged, `a[i*w+j] += a[(i-1)*w+j-1]` is not.
+- **Tested in front**, before anything is stored: a width of at least the extent (a negative one too); bounding ranges apart, else equal strides and the distance of the starts modulo the stride; for rows
+  through pointers a walk along both lists, upwards or downwards in memory (`malloc` gives large blocks downwards), equal neighbours allowed. A list in no order is refused (the walk costs one step a row, not one a pair).
+  The row pointers, bounds, factors and members must be out of reach of every stored row. `unsigned` subscripts: the four corners must fit 32 bits; 64 bits wrap as addresses do.
+- **Then** the nest runs over plain pointers `P[t]`, one per reference and row; what holds still is read once in front. The scanner makes the vector loop of it. With scalars that belong to one outer count
+  (`s = 0; for (i) s += ..; c[j] = s`) in strips of 1024.
+- **Refused**: floating-point sums over the whole nest (their order would change), stores selected by the inner counter alone, a reference that the exchange would turn into a column (transposing), `if`, calls, exits.
+- At least 32 outer and 4 inner counts. Without a vector loop only from 1 MB on, where the original misses the second-level cache.
+
+Nanoseconds per element, off / on:
+
+| inner x outer | flat `double`, `+= b * s` | rows `double` | picture, bytes | sum of `int` | down a column, `int` |
+|---|---|---|---|---|---|
+| 4 x 32 | 0.48 / 0.14 | 0.46 / 0.21 | 0.80 / 0.12 | 0.46 / 0.09 | 0.90 / 0.90 |
+| 32 x 32 | 0.44 / 0.12 | 0.45 / 0.23 | 0.75 / 0.08 | 0.46 / 0.07 | 0.56 / 0.09 |
+| 200 x 200 | 0.60 / 0.15 | 0.64 / 0.16 | 0.91 / 0.03 | 0.45 / 0.04 | 0.45 / 0.07 |
+| 1500 x 1500 | 2.11 / 0.21 | 3.34 / 0.46 | 1.31 / 0.03 | 0.83 / 0.03 | 0.92 / 0.05 |
+
+- Over the 174 programs (on against off): 17 change, mean -2.8% cycles, -1.6% instructions, all outputs equal. 16 of them are TSVC (LoopRestructuring -77%), through the pointers to rows; no other program has such a nest except lud.
+- **The same array in two spellings** (`a[i][j] += a[i - 1][j]`, subscripts of their own): `exchange()` leaves it to this rule first, because its bounding ranges always meet.
+
+Tests: `tests/hip/vector/fuzz_order.py <seed>` (random nests) and `tests/hip/vector/order.c` (flat, sums, rows, members, each with look-alikes: dependences, overlap, a width below the extent, rows that repeat, run into each other or are the list itself, stores that change the bounds).
+
 ## Splitting a loop at one step
 
     for (j = 0; j < n; j++) path[i][j] = f(path[i][j], path[i][k], path[k][j]);     /* floyd-warshall */

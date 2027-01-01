@@ -54,7 +54,7 @@ __host__ __device__ inline void o2x_frame_ref(const IrOp& o, uint32_t i, int32_t
         if ((o.aux & VX_IDX) && VX_AUX_S2(o.aux) == RBP) { w = -1; return; }
         if (o.r2 != RBP) return;
         if (o.aux & VX_IDX) { w = -1; return; }
-        d = (int32_t)(int64_t)o.imm; w = 32; return;
+        d = (int32_t)(int64_t)o.imm; w = (int32_t)vec_mem_bytes(o.aux); return;
     }
     if (o.op == IR_LEA && o.r2 == RBP) {
         int32_t cd; uint32_t cs;

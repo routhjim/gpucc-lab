@@ -6254,7 +6254,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_VA_ARG_AGG,    "unsupported: va_arg of this struct or union type" },
         { TUD_VLA,           "unsupported: this use of a variable-length array" },
         { TUD_PACKED_BITFIELD, "unsupported: a packed bit-field that spans more bytes than its type has" },
-        { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
+        { TUD_INTRINSIC,     "unsupported: an SSE/AVX intrinsic (_mm_*) whose header is not included or that gpucc does not have, or one with an immediate operand that is no constant" },
         { TUD_PARAMS,        "a function with more parameters, or a call with more arguments, than gpucc can handle (about 250 and 1000)" },
         { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
         { TUD_P32_PLACE,     "__attribute__((gpucc_ptr32)) must stand directly after the `*` it applies to" },
