@@ -3,6 +3,7 @@
 #include "gpu_prof.cuh"
 #include "fp80.hpp"
 #include "x87_ops.hpp"
+#include "gpu_builtins.cuh"
 
 // ============================================================
 // C99 Type System, Struct/Union/Bitfield & SysV AMD64 ABI Layout
@@ -270,6 +271,7 @@ struct TuEnv {
     uint32_t        num_ctors;
     uint32_t        ctors[2 * 32];  // functions with such an attribute, and where it stands (k_mark_ctor)
     uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
+    uint32_t        nobi[2];        // the name that goes with TUD_BUILTIN, the same way
     uint32_t        unsup[2];       // the name that goes with TUD_VECTOR: offset (tagged like SymRec::name_off) and length
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
     uint32_t        fx;             // F: what the code generator records per IR op (FXE_*, gpucc_fx_knobs())
@@ -346,6 +348,10 @@ __device__ __forceinline__ void tu_diag(TuEnv& env, uint32_t bit) {
 // for it is no error, for glibc's headers do that and nobody uses the name. What needs the type is one: an object, a member, a function
 // that is compiled, a cast, sizeof. Whatever gets past those checks ends in the slow paths for TY_F128, which look for the mark.
 __device__ __forceinline__ bool ty_is_unsup(const TypeRec& t) { return t.kind == TY_F128 && t.is_packed == 2u; }
+__device__ __noinline__ void tu_no_builtin(TuEnv& env, uint32_t off, uint32_t len) {
+    if (len && atomicCAS(env.nobi + 1, 0u, len) == 0u) env.nobi[0] = off;
+    tu_diag(env, TUD_BUILTIN);
+}
 __device__ __noinline__ void tu_unsupported(TuEnv& env, uint32_t off, uint32_t len) {
     if (len && atomicCAS(env.unsup + 1, 0u, len) == 0u) env.unsup[0] = off;
     tu_diag(env, TUD_VECTOR);

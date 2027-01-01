@@ -6077,7 +6077,6 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_VLA,           "unsupported: this use of a variable-length array" },
         { TUD_PACKED_BITFIELD, "unsupported: a packed bit-field that spans more bytes than its type has" },
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
-        { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_PARAMS,        "a function with more parameters, or a call with more arguments, than gpucc can handle (about 250 and 1000)" },
         { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
         { TUD_P32_PLACE,     "__attribute__((gpucc_ptr32)) must stand directly after the `*` it applies to" },
@@ -6426,13 +6425,15 @@ static bool arch_d_backend_pass(
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
         for (uint32_t t = 0; t < num_tus; t++) {
             tu_diag_text(t, he[t].diag, out.errors);
-            if (he[t].diag & TUD_VECTOR) {
-                const uint32_t off = he[t].unsup[0], len = std::min(he[t].unsup[1], 200u); std::string name(len, '?');
+            auto name_at = [&](const uint32_t* u) {
+                const uint32_t off = u[0], len = std::min(u[1], 200u); std::string name(len, '?');
                 const char* const src = (off & 0x80000000u) ? he[t].synth_names : (off & 0x40000000u) ? he[t].pch_src : (he[t].wave_src ? he[t].wave_src : ts.d_src);
                 if (src && len) CUDA_CHECK(cudaMemcpy(&name[0], src + (off & 0x3FFFFFFFu), len, cudaMemcpyDeviceToHost));
                 for (char c : name) if (!isalnum((unsigned char)c) && c != '_' && c != '$') { name.clear(); break; }
-                out.errors.push_back({t, "unsupported" + (name.empty() ? std::string() : " ('" + name + "')") + ": a type with __attribute__((vector_size)), or with a mode gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration"});
-            }
+                return name.empty() ? std::string() : " ('" + name + "')";
+            };
+            if (he[t].diag & TUD_BUILTIN) out.errors.push_back({t, "unsupported" + name_at(he[t].nobi) + ": a __builtin_* function that gpucc does not implement"});
+            if (he[t].diag & TUD_VECTOR) out.errors.push_back({t, "unsupported" + name_at(he[t].unsup) + ": a type with __attribute__((vector_size)), or with a mode gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration"});
             for (uint32_t k = 0; k < 2u; k++) {   // undeclared names
                 const bool nested = (he[t].diag & TUD_UNDECLARED) && he[t].undecl[3] == UNDECL_NESTED_FN;
                 if (nested) { if (k) out.errors.push_back({t, "unsupported: nested function"}); continue; }   // (and not what it makes undeclared)
