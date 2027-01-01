@@ -6911,15 +6911,15 @@ struct FuncCompilerT {
         return true;
     }
 
-    // The last three ops are exactly `push rax; mov rax, imm; pop rcx`: the right operand of a division
-    // is a constant. (The push directly in front of the mov makes the mov unreachable by any jump of
+    // The last ops are `push rax; mov rax, imm; pop rcx`, with arithmetic on the constant in between at most: the right operand of a
+    // division is a constant. (The push directly in front of the mov makes the mov unreachable by any jump of
     // the expression, so the constant is the value on every path.) Rewinds over the three and emits
     // the multiplication form with the dividend back in RAX.
     __device__ __noinline__ bool cg_try_divmod_tail(uint8_t op, uint32_t ltid, uint32_t rtid, uint32_t& out_tid) {
-        int64_t c = 0;
-        if (!a.cg_tail_push_imm_pop(c)) return false;
+        int64_t c = 0; uint32_t n = 0;
+        if (!a.cg_tail_push_imm_pop(c, n)) return false;
         const uint32_t save_p = a.pos;
-        a.pos -= 3u;
+        a.pos -= n;
         if (cg_emit_divmod_const(op, ltid, c, rtid, out_tid)) return true;
         a.pos = save_p;
         return false;
@@ -8054,6 +8054,14 @@ struct FuncCompilerT {
                 if (try_peek_local_scalar_leaf(loc_next, loc_slot, loc_tid)) {
                     uint8_t nk = (loc_next < cur.end) ? __ldg(cur.kinds + loc_next) : TK_EOF;
                     if (binop_prec_of(nk) <= prec) {
+                        int64_t kv = 0; uint32_t ktid = 0;
+                        if ((op == TK_SLASH || op == TK_PERCENT) && loc_next == cur.pos + 1u && is_range_const_bool(cur.pos, loc_next, kv) &&
+                            try_emit_binary_op_imm_ni(op, ltid, kv, ty_decay(*env, loc_tid), ktid)) {      // (`const int k = 12; x / k`: no div instruction)
+                            cur.pos = loc_next;
+                            lhs = {ktid, false, 0, 0};
+                            cur_is_imm = false; has_runtime_lhs = true;
+                            continue;
+                        }
                         a.mov_rr64(RCX, RAX);
                         emit_load(loc_tid, RBP, loc_slot);
                         cur.pos = loc_next;

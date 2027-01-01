@@ -747,14 +747,34 @@ struct X64IrRec {
         disp = (int32_t)(int64_t)o.imm;
         return true;
     }
-    // cgfix: are the last three ops exactly `push rax; mov rax, imm; pop rcx`? Gives the constant.
-    __device__ __forceinline__ bool cg_tail_push_imm_pop(int64_t& c) const {
+    // cgfix: do the last ops push RAX, make a constant in RAX and pop RCX? Gives the constant and the number of ops. The constant may
+    // be computed: `x / (sizeof(unsigned) * 8)` is `push rax; mov rax, 4; shl rax, 3; pop rcx`.
+    __device__ __noinline__ bool cg_tail_push_imm_pop(int64_t& c, uint32_t& n) const {
         if (overflow || next_seg || pos < 3u || pos > cap) return false;
-        const IrOp& p0 = ops[pos - 3u]; const IrOp& p1 = ops[pos - 2u]; const IrOp& p2 = ops[pos - 1u];
-        if (p0.op != IR_PUSH || p0.r1 != RAX || p2.op != IR_POP || p2.r1 != RCX) return false;
-        if ((p1.op != IR_MOV_RI64 && p1.op != IR_MOV_RI32) || p1.r1 != RAX) return false;
-        if ((p0.flags | p1.flags | p2.flags) & 0x30u) return false;
-        c = (p1.op == IR_MOV_RI32) ? (int64_t)(uint64_t)(uint32_t)p1.imm : (int64_t)p1.imm;
+        const IrOp& last = ops[pos - 1u];
+        if (last.op != IR_POP || last.r1 != RCX || (last.flags & 0x30u)) return false;
+        uint32_t b = pos - 2u;                      // the `mov rax, imm`: behind it only ops on RAX and constants
+        for (uint32_t k = 0; ; k++, b--) {
+            const IrOp& o = ops[b];
+            if (o.r1 != RAX || (o.flags & 0x30u) || b == 0u || k > 6u) return false;
+            if (o.op == IR_MOV_RI64 || o.op == IR_MOV_RI32) break;
+            if (!(o.op == IR_SHL_I64 || o.op == IR_ADD_RI64 || o.op == IR_SUB_RI64 || o.op == IR_NEG64 || (o.op == IR_NEG32) || ((o.op == IR_IMUL_RRI64 || o.op == IR_MOVSXD_RR || o.op == IR_MOV_RR32) && o.r2 == RAX))) return false;
+        }
+        const IrOp& p0 = ops[b - 1u];
+        if (p0.op != IR_PUSH || p0.r1 != RAX || (p0.flags & 0x30u)) return false;
+        uint64_t v = (ops[b].op == IR_MOV_RI32) ? (uint64_t)(uint32_t)ops[b].imm : (uint64_t)ops[b].imm;
+        for (uint32_t k = b + 1u; k < pos - 1u; k++) {
+            const IrOp& o = ops[k];
+            if (o.op == IR_SHL_I64) v <<= (o.r2 & 63u);
+            else if (o.op == IR_ADD_RI64) v += (uint64_t)o.imm;
+            else if (o.op == IR_IMUL_RRI64) v *= (uint64_t)o.imm;
+            else if (o.op == IR_NEG64) v = 0ull - v;
+            else if (o.op == IR_NEG32) v = (uint32_t)(0u - (uint32_t)v);
+            else if (o.op == IR_SUB_RI64) v -= (uint64_t)o.imm;
+            else if (o.op == IR_MOVSXD_RR) v = (uint64_t)(int64_t)(int32_t)(uint32_t)v;
+            else v = (uint32_t)v;
+        }
+        c = (int64_t)v; n = pos - (b - 1u);
         return true;
     }
     // cgfix: is the last op the plain byte load `movzx eax, byte [rax]`? Drops it (the address stays in RAX).
