@@ -636,6 +636,8 @@ __device__ __noinline__ int32_t pp_find_macro_epoch(
 {
     uint16_t cur = st.hash_head[(uint32_t)(h & (st.hash_cap - 1u))];
     if (cur == PP_HASH_EMPTY) return -1;
+    // the prefix of a literal (`L'1'`, `L"s"`) is no name, whatever L is defined as
+    if (len == 1u && (name[0] == 'L' || name[0] == 'u' || name[0] == 'U') && (name[1] == '\'' || name[1] == '"')) return -1;
     uint16_t tag = (uint16_t)(h >> 32);
     while (cur != PP_HASH_EMPTY) {
         const PpMacroVer& mv = st.macros[cur];
