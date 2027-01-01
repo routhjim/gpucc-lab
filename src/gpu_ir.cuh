@@ -2114,12 +2114,283 @@ __device__ inline void ir_target_select(uint32_t lane, IrOp* ops, uint32_t* mark
     __syncwarp();
 }
 
+// ---- Jump tables and the 64-byte line (TGT_JTAB_LINE; docs/placement.md) ----
+// An interpreter runs every operation through the code in front of its jump table. Zen predicts a jump and the one
+// that follows at its target together only if the second ends in the line where its piece begins. A "piece" is straight code
+// from a jump target to the jump that leaves it, without a call (behind one, fetching starts anew): the one that ends in the table, the one that jumps to that, and so on up to
+// the join where several jumps arrive. Pieces of at most 64 bytes are kept inside one line, by NOPs at a place nothing
+// falls into, at a loop head (the NOPs run when the loop is entered) or behind a call.
+// Sizes are final here: target selection has run, every jump has a 32-bit displacement, and nothing behind the lowering changes a length.
+//
+// One word per op (ir_pos). First: bits 0-23 the first jump to the op (all ones: none), then the op's position; above them flags.
+// At the end: bits 0-23 the final position, 24-29 the bytes of NOPs in front of it.
+#define JT_POS    0xFFFFFFu
+#define JT_MULTI  (1u << 24)   // more than one jump arrives            (first phase only)
+#define JT_COLD   (1u << 24)   // laid out behind the function's other code (from the sizing on)
+#define JT_LOOP   (1u << 25)   // target of a backward jump
+#define JT_HEAD   (1u << 26)   // first op of a piece
+#define JT_END    (1u << 27)   // the jump that ends a piece
+#define JT_PLACE  (1u << 28)   // NOPs may go in front of this op, and a piece follows before the next op that nothing falls into
+#define JT_MOVE   (1u << 29)   // this jump alone leads to a dispatch block: the block takes its place (TGT_JTAB_MOVE)
+#define JT_MOVED  (1u << 31)   // first op of such a block
+#define JT_DONE   (1u << 30)   // the word is final
+#define JT_FLAGS  (JT_LOOP | JT_HEAD | JT_END | JT_PLACE | JT_MOVE | JT_MOVED)
+__host__ __device__ __forceinline__ bool jt_entry(const IrOp& o) { return o.op == IR_JCC && o.r1 == IR_CC_JTAB; }
+__host__ __device__ __forceinline__ bool jt_empty(const IrOp& o) { return o.op == IR_NOP || o.op == IR_FRAME_KILL || o.op == IR_CLABEL; }
+// Control cannot come from the op in front of op i.
+__host__ __device__ __forceinline__ bool jt_nofall(const IrOp* ops, uint32_t i) {
+    uint32_t k = i, lim = 8192u;                                // (dead code leaves long runs of empty ops)
+    while (k > 0u && lim-- && jt_empty(ops[k - 1u])) k--;
+    if (k == 0u || jt_empty(ops[k - 1u])) return false;
+    const IrOp& o = ops[k - 1u];
+    if (jt_entry(o)) return !jt_entry(ops[i]);
+    return o.op == IR_JMP || o.op == IR_RET || o.op == IR_UD2 || o.op == IR_UD2_P32;
+}
+// What falls into op i has just come back from a call: a few NOPs are nothing there.
+__host__ __device__ __forceinline__ bool jt_aftercall(const IrOp* ops, uint32_t i) {
+    for (uint32_t k = i, c = 0u, lim = 1024u; k > 0u && c < 8u && lim; k--, lim--) {
+        if (jt_empty(ops[k - 1u])) continue;
+        const uint32_t pr = o2_du(ops[k - 1u]).prop;
+        if (pr & O2P_CALL) return true;
+        if ((pr & O2P_STOP) || ((pr & O2P_BRANCH) && ops[k - 1u].op != IR_JCC)) return false;
+        c++;
+    }
+    return false;
+}
+// All lanes: jump targets, loop heads and pieces of the function.
+__device__ __noinline__ void jt_marks(uint32_t lane, const IrOp* __restrict__ ops, uint32_t* __restrict__ w, uint32_t n, bool move) {
+    for (uint32_t i = lane; i < n; i += 32u) w[i] = JT_POS;
+    __syncwarp();
+    for (uint32_t i = lane; i < n; i += 32u)
+        if ((ops[i].op == IR_JMP || ops[i].op == IR_JCC) && (uint32_t)ops[i].imm < n) atomicMin(&w[(uint32_t)ops[i].imm], i);
+    __syncwarp();
+    for (uint32_t i = lane; i < n; i += 32u) {
+        if ((ops[i].op != IR_JMP && ops[i].op != IR_JCC) || (uint32_t)ops[i].imm >= n) continue;
+        uint32_t* t = &w[(uint32_t)ops[i].imm];
+        const uint32_t f = ((GPUCC_VLOAD(t) & JT_POS) != i ? JT_MULTI : 0u) | ((uint32_t)ops[i].imm <= i ? JT_LOOP : 0u);
+        if (f) atomicOr(t, f);
+    }
+    __syncwarp();
+    for (uint32_t i = lane; i < n; i += 32u) {
+        if (ops[i].op != IR_JTAB) continue;
+        uint32_t e = i;
+        for (uint32_t c = 0u; c < 4u; c++) {
+            uint32_t s = e, lim = 8192u;
+            while (s > 0u && lim && (GPUCC_VLOAD(&w[s]) & JT_POS) == JT_POS && !(o2_du(ops[s - 1u]).prop & O2P_CALL) &&
+                   (jt_empty(ops[s - 1u]) || !jt_nofall(ops, s))) { s--; lim--; }   // (the jump may go to an empty op in front)
+            const uint32_t m = GPUCC_VLOAD(&w[s]);
+            if (s == 0u || lim == 0u || (m & JT_POS) == JT_POS) break;
+            atomicOr(&w[s], JT_HEAD); atomicOr(&w[e], JT_END);
+            if (m & JT_MULTI) break;
+            e = m & JT_POS;
+            if (e >= n || jt_entry(ops[e])) break;
+            if (move && c == 0u && ops[e].op == IR_JMP && jt_nofall(ops, s)) { atomicOr(&w[e], JT_MOVE); atomicOr(&w[s], JT_MOVED); }
+        }
+    }
+    __syncwarp();
+    for (uint32_t i = lane; i < n; i += 32u) {
+        if (!(GPUCC_VLOAD(&w[i]) & JT_HEAD)) continue;
+        if (jt_aftercall(ops, i)) atomicOr(&w[i], JT_PLACE);
+        for (uint32_t k = i, lim = 256u; k > 0u && lim; k--) {
+            if (k != i && jt_empty(ops[k])) { if (GPUCC_VLOAD(&w[k]) & JT_LOOP) atomicOr(&w[k], JT_PLACE); continue; }
+            lim--;
+            const bool nf = jt_nofall(ops, k);
+            if (nf || (GPUCC_VLOAD(&w[k]) & JT_LOOP)) atomicOr(&w[k], JT_PLACE);
+            if (nf) break;
+        }
+    }
+    __syncwarp();
+}
+struct JtPlace {
+    const IrOp* ops; uint32_t* w; uint32_t n, end, bias, la, la_max;
+    __host__ __device__ __forceinline__ uint32_t pos(uint32_t i) const { return i < n ? (w[i] & JT_POS) : end; }
+    // Size of the piece that starts at s, with the block that takes the place of its last jump. Several pieces may share a start, as a
+    // conditional jump can end one and run on in another: the longest that fits in a line; 65 if none does. whole: only the last one counts.
+    __host__ __device__ uint32_t len(uint32_t s, bool whole = false) const {
+        uint32_t f = 0u, best = 65u;
+        for (uint32_t k = s, lim = 8192u; k < n && lim; k++, lim--) {
+            if ((w[k] & JT_DONE) || ((w[k] ^ w[s]) & JT_COLD)) continue;   // laid out elsewhere
+            const uint32_t l = f + (w[k] & JT_POS) - (w[s] & JT_POS);
+            if (l > 64u) break;
+            if (w[k] & JT_MOVE) { f = l; s = (uint32_t)ops[k].imm; k = s - 1u; continue; }
+            const bool last = ops[k].op == IR_JMP || ops[k].op == IR_JTAB;
+            if ((w[k] & JT_END) && (last || !whole)) {
+                const uint32_t t = l + (ops[k].op == IR_JMP ? 5u : ops[k].op == IR_JCC ? 6u : 16u + (ops[k].r1 >= 8u));
+                if (t <= 64u) best = t;
+            }
+            if (last) break;
+        }
+        return best;
+    }
+    __host__ __device__ __forceinline__ bool crosses(uint32_t s, uint32_t at) const { const uint32_t l = len(s); return l <= 64u && ((at + bias) & 63u) + l > 64u; }
+    // the rule of loop_pad() in the lowering, from positions
+    __host__ __device__ uint32_t loop(uint32_t i, uint32_t p0) const {
+        if (!la) return 0u;
+        const uint32_t at = p0 + bias, p = (la != 1u) ? ((0u - at) & (la - 1u)) : 0u;
+        if (la != 1u && p <= la_max) return p;
+        uint32_t b = 65u;
+        for (uint32_t k = i; k < n && k < i + 8192u; k++) {
+            const uint32_t l = (w[k] & JT_POS) - (w[i] & JT_POS);
+            if (l > 64u || ((w[k] ^ w[i]) & JT_COLD)) break;
+            if ((ops[k].op == IR_JMP || ops[k].op == IR_JCC) && (uint32_t)ops[k].imm == i) { b = l + (ops[k].op == IR_JMP ? 5u : jt_entry(ops[k]) ? 4u : 6u); break; }
+        }
+        if (b > 64u || (at & 63u) + b <= 64u) return 0u;
+        return (la != 1u && ((at + p) & 63u) + b <= 64u) ? p : ((0u - at) & 63u);
+    }
+    // pieces in [i, e) that lie across a line if op i moves to byte `at`
+    __host__ __device__ uint32_t bad(uint32_t i, uint32_t e, uint32_t at) const {
+        uint32_t d = at - (w[i] & JT_POS), c = 0u;
+        for (uint32_t k = i; k < e; k++) {
+            if (!(w[k] & (JT_LOOP | JT_HEAD))) continue;
+            if (k > i && (w[k] & JT_LOOP)) d += loop(k, (w[k] & JT_POS) + d);
+            if ((w[k] & JT_HEAD) && crosses(k, (w[k] & JT_POS) + d)) c++;
+        }
+        return c;
+    }
+    // The NOPs in front of op i when everything in front of it has moved by d. Looks at words from i on only.
+    __host__ __device__ uint32_t pad(uint32_t i, uint32_t d) const {
+        const uint32_t x = w[i], p0 = (x & JT_POS) + d;
+        uint32_t r = (x & JT_LOOP) ? loop(i, p0) : 0u;
+        if (!(x & JT_PLACE)) return r;
+        // All pieces up to the next op that nothing falls into count, so the first place, the one outside the most loops, gets the NOPs.
+        uint32_t e = i + 1u, lim = 256u;
+        while (e < n && lim && (jt_empty(ops[e]) || (lim-- && !jt_nofall(ops, e))) && !(w[e] & JT_DONE) && !((w[e] ^ x) & JT_COLD)) e++;
+        uint32_t best = bad(i, e, p0 + r);
+        for (uint32_t k = 0u; k < 64u && best; k++) { const uint32_t b = bad(i, e, p0 + k); if (b < best) { best = b; r = k; } }
+        return r;
+    }
+    // One lane, functions with regions laid out elsewhere: positions without padding become final words. Returns the new end of the code.
+    __host__ __device__ uint32_t run_cold() {
+        uint32_t d = 0u;                                        // how far everything from here on has moved
+        for (uint32_t ph = 0u; ph < 2u; ph++)
+            for (uint32_t i = 0u; i < n; i++) {
+                const uint32_t x = w[i];
+                if ((x & JT_DONE) || (ph == 0u && (x & JT_COLD))) continue;
+                // behind a region the source's place is none: the code in front of the region falls in
+                const uint32_t k = ((x & JT_PLACE) && i > 0u && (ph != 0u || (w[i - 1u] & JT_DONE))) ? pad(i, d) : 0u;
+                d += k;
+                w[i] = ((x & JT_POS) + d) | (k << 24) | JT_DONE;
+            }
+        return end + d;
+    }
+};
+// The dispatch blocks that take the place of a jump: at most JT_NMOVE per function.
+#define JT_NMOVE 8u
+struct JtMoves {
+    uint32_t m, at[JT_NMOVE], t[JT_NMOVE], te[JT_NMOVE], tpos[JT_NMOVE], size[JT_NMOVE];
+    // how far the moves alone shift op i, which is in none of the blocks
+    __device__ __forceinline__ uint32_t shift(uint32_t i) const {
+        uint32_t d = 0u;
+        for (uint32_t k = 0u; k < m; k++) { if (i > at[k]) d += size[k] - 5u; if (i >= te[k]) d -= size[k]; }
+        return d;
+    }
+    __device__ __forceinline__ bool inside(uint32_t i) const {
+        for (uint32_t k = 0u; k < m; k++) if (i >= t[k] && i < te[k]) return true;
+        return false;
+    }
+};
+__device__ __noinline__ void jt_moves(uint32_t lane, const JtPlace& p, uint32_t lo, uint32_t hi, JtMoves& mv) {
+    uint32_t i = lo;
+    mv.m = 0u;
+    while (true) {
+        while (i < hi && !(GPUCC_VLOAD(&p.w[i]) & JT_MOVE)) i++;
+        GPUCC_REJOIN();
+        const uint32_t some = __ballot_sync(0xFFFFFFFFu, i < hi);
+        if (!some) break;
+        const uint32_t l = (uint32_t)__ffs((int)some) - 1u;
+        uint32_t t = 0u, te = 0u, tp = 0u, sz = 0u, ok = 0u;
+        if (lane == l) {
+            // only if the joined piece fits in a line; else everything stays as it is
+            t = (uint32_t)p.ops[i].imm;
+            uint32_t h = i, lim = 8192u;
+            while (h > 0u && lim && !(p.w[h] & JT_HEAD)) { h--; lim--; }
+            te = t;
+            while (te < p.n && p.ops[te].op != IR_JTAB) te++;
+            do te++; while (te < p.n && jt_entry(p.ops[te]));
+            tp = p.pos(t); sz = p.pos(te) - tp;
+            ok = mv.m < JT_NMOVE && lim != 0u && (p.w[h] & JT_HEAD) && !(i >= t && i < te) && p.len(h, true) <= 64u;
+            atomicAnd(&p.w[t], ok ? ~(JT_HEAD | JT_PLACE | JT_LOOP) : ~JT_MOVED);
+            if (!ok) atomicAnd(&p.w[i], ~JT_MOVE);
+        }
+        GPUCC_REJOIN();
+        if (__shfl_sync(0xFFFFFFFFu, ok, l)) {
+            const uint32_t k = mv.m++;
+            mv.at[k] = __shfl_sync(0xFFFFFFFFu, i, l);  mv.t[k] = __shfl_sync(0xFFFFFFFFu, t, l); mv.te[k] = __shfl_sync(0xFFFFFFFFu, te, l);
+            mv.tpos[k] = __shfl_sync(0xFFFFFFFFu, tp, l); mv.size[k] = __shfl_sync(0xFFFFFFFFu, sz, l);
+        }
+        if (lane == l) i++;
+        GPUCC_REJOIN();
+    }
+}
+// All lanes. The decisions depend on each other and are made one lane after the other, but only at the few ops that can get NOPs.
+__device__ __noinline__ uint32_t jt_place(uint32_t lane, IrOp* __restrict__ ops, uint32_t* __restrict__ w, uint32_t n, uint32_t end, const TargetCfg& tgt, uint32_t la, bool cold) {
+    JtPlace p; p.ops = ops; p.w = w; p.n = n; p.end = end; p.bias = tgt.func_pad; p.la = la; p.la_max = tgt.loop_align_max_pad;
+    uint32_t d = 0u;
+    if (cold) {
+        if (lane == 0u) d = p.run_cold();
+        GPUCC_REJOIN();
+        return __shfl_sync(0xFFFFFFFFu, d, 0);
+    }
+    const uint32_t want = JT_PLACE | (la ? JT_LOOP : 0u), c = (n + 31u) >> 5, g = (c + 31u) >> 5;
+    const uint32_t lo = lane * c < n ? lane * c : n, hi = lo + c < n ? lo + c : n;
+    JtMoves mv; mv.m = 0u;
+    if (tgt.isa & TGT_JTAB_MOVE) jt_moves(lane, p, lo, hi, mv);
+    uint32_t m = 0u, d0 = 0u;                                   // bit k: something to decide in the k-th group of g ops
+    for (uint32_t i = lo; i < hi; i++) if (w[i] & want) m |= 1u << ((i - lo) / g);
+    GPUCC_REJOIN();
+    const uint32_t some = __ballot_sync(0xFFFFFFFFu, m != 0u);
+    for (uint32_t l = 0u; l < 32u; l++) {
+        if (lane == l) d0 = d;
+        if (!((some >> l) & 1u)) continue;
+        if (lane == l)
+            for (uint32_t k = 0u; k < 32u; k++) {
+                if (!((m >> k) & 1u)) continue;
+                for (uint32_t i = lo + k * g; i < hi && i < lo + (k + 1u) * g; i++) {
+                    const uint32_t x = w[i];
+                    if (!(x & want)) continue;
+                    const uint32_t sh = mv.shift(i), q = p.pad(i, d + sh);
+                    d += q;
+                    w[i] = ((x & JT_POS) + d + sh) | (q << 24) | JT_DONE;
+                }
+            }
+        GPUCC_REJOIN();
+        d = __shfl_sync(0xFFFFFFFFu, d, l);
+    }
+    for (uint32_t i = lo; i < hi; i++) {
+        if (w[i] & JT_DONE) d0 += (w[i] >> 24) & 63u;
+        else if (!mv.inside(i)) w[i] = (((w[i] & JT_POS) + d0 + mv.shift(i)) & JT_POS) | JT_DONE;
+    }
+    GPUCC_REJOIN();
+    __syncwarp();
+    for (uint32_t k = 0u; k < mv.m; k++) {                      // the blocks follow the jumps they replace, whose places are final now
+        const uint32_t to = GPUCC_VLOAD(&w[mv.at[k]]) & JT_POS;
+        for (uint32_t i = mv.t[k] + lane; i < mv.te[k]; i += 32u) w[i] = ((w[i] & JT_POS) - mv.tpos[k] + to) | JT_DONE;
+        if (lane == 0u) ops[mv.at[k]].op = IR_NOP;
+    }
+    __syncwarp();
+    return end + d - 5u * mv.m;
+}
+// k bytes of NOPs, at most 11 bytes each
+template <class E>
+__host__ __device__ inline void jt_nops(E& a, uint32_t k) {
+    while (k != 0u) {
+        uint32_t c = k > 11u ? 11u : k; k -= c;
+        if (c <= 2u) { if (c == 2u) a.emit8(0x66); a.emit8(0x90); continue; }
+        if (c == 6u) { a.emit8(0x66); c = 5u; }
+        for (; c > 8u; c--) a.emit8(0x66);
+        a.emit8(0x0F); a.emit8(0x1F);
+        a.emit8(c == 3u ? 0x00 : c == 4u ? 0x40 : c == 5u ? 0x44 : c == 7u ? 0x80 : 0x84);
+        for (uint32_t z = 3u; z < c; z++) a.emit8(0x00);
+    }
+}
+
 // cgfix: one function in layout order, the regions marked unlikely (ir_cold_mark) behind everything else.
 // nn = n on the lane that does the work and 0 on the others. `write`: record ir_pos and fill in the jumps
 // that end the regions. Out of line and with one call of emit_one_ir_op, so that the lowering of
 // functions without marks is the code it was.
 __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t n, uint32_t nn, const IrFuncMeta& fm,
-                                          X64Asm& as, uint32_t* __restrict__ ir_pos, bool write) {
+                                          X64Asm& as, uint32_t* __restrict__ ir_pos, uint32_t write, bool pads = false) {
+    // write: 0 = sizes only, 1 = code, 2 = sizes, and the positions into the low bits of the words (jt_place). pads: the words hold padding (code only)
     uint32_t i = 0u, phase = 0u, reg_e = 0u;
     uint8_t last = IR_NOP;
     while (true) {
@@ -2128,7 +2399,8 @@ __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t
         if (phase == 0u) {                                  // everything outside the regions
             if (i >= nn) { phase = 1u; i = 0u; reg_e = 0u; if (nn == 0u) break; continue; }
             uint32_t e = 0u;
-            if (write) ir_pos[i] = as.pos;
+            if (pads) jt_nops(as, (ir_pos[i] >> 24) & 63u);
+            if (write) ir_pos[i] = write == 2u ? ((ir_pos[i] & JT_FLAGS) | as.pos) : as.pos;
             if (ir_cold_mark(ops, n, i, e)) {
                 if (ops[i].op == IR_JCC) { q = ops[i]; q.r1 ^= 1u; have = true; }   // inverted, to the region (an IR_JMP: nothing)
                 i = e;
@@ -2140,7 +2412,8 @@ __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t
             i++;
             continue;
         } else if (i < reg_e) {                             // inside a region
-            if (write) ir_pos[i] = as.pos;
+            if (pads) jt_nops(as, (ir_pos[i] >> 24) & 63u);
+            if (write) ir_pos[i] = write == 2u ? ((ir_pos[i] & JT_FLAGS) | JT_COLD | as.pos) : as.pos;
             q = ops[i]; have = true;
             if (q.op != IR_NOP && q.op != IR_FRAME_KILL) last = q.op;
             i++;
@@ -2148,7 +2421,7 @@ __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t
             if (last != IR_JMP && last != IR_RET && last != IR_UD2 && last != IR_UD2_P32) {
                 const uint32_t at = as.pos;
                 as.jmp_rel32(0);
-                if (write) as.patch_branch(at + 1u, ir_pos[reg_e]);   // (reg_e is outside every region: its place is known)
+                if (write == 1u) as.patch_branch(at + 1u, ir_pos[reg_e]);   // (reg_e is outside every region: its place is known)
             }
             reg_e = 0u;                                     // (i == the region's end: the search goes on from there)
             continue;
@@ -2212,7 +2485,14 @@ __device__ inline void lower_x86_warp(
     // function; a function without a backward jump, or of more than loop_align_max_ops ops, is lowered as
     // if the field were 0. Until the emit pass overwrites it, ir_pos[i] != 0 marks op i as a loop head and
     // is the number of ops up to and including the nearest backward jump to it.
-    const uint32_t la = (tgt.loop_align_max_ops == 0u || n <= tgt.loop_align_max_ops) ? tgt.loop_align : 0u;
+    const uint32_t la_cfg = (tgt.loop_align_max_ops == 0u || n <= tgt.loop_align_max_ops) ? tgt.loop_align : 0u;
+    // A function with jump tables under TGT_JTAB_LINE is placed by jt_place() instead, loop heads included, and keeps its 32 lanes.
+    uint32_t jt = 0u;
+    if ((tgt.isa & TGT_JTAB_LINE) && tgt.func_align >= 64u && n < 0x100000u) {
+        for (uint32_t i = lane; i < n; i += 32u) if (ops[i].op == IR_JTAB) jt = 1u;
+        jt = __ballot_sync(0xFFFFFFFFu, jt != 0u);
+    }
+    const uint32_t la = jt ? 0u : la_cfg;
     const uint32_t la_bias = tgt.func_pad, la_max = tgt.loop_align_max_pad;
     uint32_t la_on = 0u;
     if (la) {
@@ -2233,7 +2513,7 @@ __device__ inline void lower_x86_warp(
     // ir_pos[i] != 0 marks op i as such a loop head; here it holds the alignment. Without a profile no op
     // carries the code and nothing changes.
     uint32_t pgo_al = 0u;
-    if (!la) {
+    if (!la && !jt) {
         for (uint32_t i = lane; i < n; i += 32u) {
             const IrOp& o = ops[i];
             if ((o.flags & 0xC0u) && (o.op == IR_JMP || (o.op == IR_JCC && o.r1 <= 15u)) && (uint32_t)o.imm <= i) pgo_al = 1u;
@@ -2293,15 +2573,17 @@ __device__ inline void lower_x86_warp(
         c_e = (c_s + chunk < n) ? (c_s + chunk) : n;
     }
 
+    if (jt) { jt_marks(lane, ops, ir_pos, n, (tgt.isa & TGT_JTAB_MOVE) && !cg_cold); __syncwarp(); }
     // Pass 1A: Zero-write exact sizing per chunk
     X64Asm sizer{nullptr, 0, 0, nullptr, 0, 0, false};
     if (cg_cold) {   // cgfix (c_e is n on lane 0 and 0 on the others; an assembler of its own, so that `sizer` stays in registers)
         X64Asm cg_sz{nullptr, 0, 0, nullptr, 0, 0, false};
-        ir_cold_walk(ops, n, c_e, fm, cg_sz, ir_pos, false);
+        ir_cold_walk(ops, n, c_e, fm, cg_sz, ir_pos, jt ? 2u : 0u);
         sizer.pos = cg_sz.pos; sizer.num_relocs = cg_sz.num_relocs;
     } else
     for (uint32_t i = c_s; i < c_e; i++) {
         if ((la_on || pgo_al) && ir_pos[i]) sizer.pos += loop_pad(i, sizer.pos);
+        if (jt) ir_pos[i] = (ir_pos[i] & JT_FLAGS) | sizer.pos;
         emit_one_ir_op(ops[i], fm, sizer);
     }
     if (p32) sizer.pos += p32_stubs(ops, c_e, nullptr, 0u, 0u, nullptr);
@@ -2319,6 +2601,12 @@ __device__ inline void lower_x86_warp(
     uint32_t my_rel_off  = inc_rc - my_rc;
     uint32_t tot_code    = __shfl_sync(0xFFFFFFFFu, inc_cb, 31);
     uint32_t tot_rel     = __shfl_sync(0xFFFFFFFFu, inc_rc, 31);
+    if (jt) {
+        if (!cg_cold && my_code_off) for (uint32_t i = c_s; i < c_e; i++) ir_pos[i] += my_code_off;
+        __syncwarp();
+        tot_code = jt_place(lane, d_ir_arena + fm.ir_off, ir_pos, n, tot_code, tgt, cg_cold ? 0u : la_cfg, cg_cold != 0u);
+        __syncwarp();
+    }
 
     uint32_t code_off = 0u, rel_off = 0u;
     if (lane == 0u) {
@@ -2336,7 +2624,7 @@ __device__ inline void lower_x86_warp(
     X64Asm a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
     if (cg_cold) {   // cgfix
         X64Asm cg_a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
-        ir_cold_walk(ops, n, c_e, fm, cg_a, ir_pos, true);
+        ir_cold_walk(ops, n, c_e, fm, cg_a, ir_pos, 1u, jt != 0u);
     } else
     for (uint32_t i = c_s; i < c_e; i++) {
         if ((la_on || pgo_al) && ir_pos[i]) {
@@ -2350,6 +2638,7 @@ __device__ inline void lower_x86_warp(
                 for (uint32_t z = 3u; z < c; z++) a.emit8(0x00);
             }
         }
+        if (jt) { const uint32_t k = (ir_pos[i] >> 24) & 63u; a.pos = (ir_pos[i] & JT_POS) - k; jt_nops(a, k); }
         ir_pos[i] = a.pos;
         emit_one_ir_op(ops[i], fm, a);
     }

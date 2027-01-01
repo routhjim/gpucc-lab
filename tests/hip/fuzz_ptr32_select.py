@@ -231,14 +231,38 @@ class Gen:
             return [a, h2 + "".join(f"long sum{i}(R{i});\n" for i in range(g.n)) + "\n".join(g.far) + "\n"]
         return [a] + ([head + "\n".join(g.far) + "\n"] if g.far else [])
 
+def pad(seed, text, kb, k):
+    """The same program inside a large file: about kb KB of other code before, between and behind its functions (which are on lines of their own)."""
+    r = random.Random(seed * 7 + k); o = []; n = 0
+    def piece():
+        nonlocal n; n += 1; i = f"{k}_{n}"; c = r.randrange(6)
+        if c == 0: return f"typedef struct Pad{i} *PP{i}; struct Pad{i} {{ PP{i} next; PP{i} v[{r.randint(1, 4)}]; const char *s; int k; }}; static int pad{i}(PP{i} p, int n) {{ int s = 0; for (; p; p = p->next) {{ s += p->k * n; if (p->v[0]) s ^= p->v[0]->k; if (p->s && p->s[0] == '{{') s--; }} return s; }}"
+        if c == 1: return f"static const char *const padt{i}[] = {{ \"{{ {{\", \"}}\", \"/* \\\" {{ */\", \"n{i}\", \"'\" }}; static int pad{i}(int n) {{ const char *p = padt{i}[n & 3]; int d = 0; while (*p) {{ if (*p == '{{') d++; else if (*p == '}}' || *p == '\\'' || *p == '\"') d--; p++; }} return d; }}"
+        if c == 2: return f"struct Pq{i} {{ struct Pq{i} *l, *r; long k; }}; struct Pq{i} *padi{i}(struct Pq{i} *t, long k) {{ if (!t) {{ t = calloc(1, sizeof *t); t->k = k; }} else if (k < t->k) t->l = padi{i}(t->l, k); else t->r = padi{i}(t->r, k); return t; }} long pad{i}(struct Pq{i} *t) {{ return t ? t->k + pad{i}(t->l) * 3 + pad{i}(t->r) : 0; }}"
+        if c == 3: return f"static int pad{i}(int a, int b) {{ int i, s = {r.randint(1, 99)}; for (i = 0; i < a; i++) switch ((s + i) % {r.randint(3, 9)}) {{ case 0: s += b; break; case 1: s ^= i; /* fall */ case 2: s *= 3; break; default: if (s > 1000) {{ s -= 999; }} else {{ s++; }} }} return s; }}"
+        if c == 4: return f"enum PadE{i} {{ PA{i}, PB{i} = {r.randint(2, 50)} }}; static struct {{ int k; const char *n; int (*f)(int, int); }} padx{i}[] = {{ {{ PA{i}, \"a\", 0 }}, {{ .k = PB{i}, .n = \"{{\" }} }}; static int pad{i}(int n) {{ unsigned q; for (q = 0; q < sizeof padx{i} / sizeof padx{i}[0]; q++) if (padx{i}[q].k == n) return (int)q; return -1; }}"
+        return f"extern int padq{i}(int, char **); static unsigned pad{i}(const unsigned char *p, unsigned n) {{ unsigned h = {r.randint(1, 9999)}; while (n--) h = h * 31 + *p++; return h; }}"
+    L = text.split("\n"); at = [q for q, l in enumerate(L) if l == "int main(void) {"]; end = at[0] if at else len(L); body = [q for q in range(end) if L[q].startswith(("struct ", "long ", "void ", "int ", "static ")) and L[q].endswith("}")]
+    first = 1 + max([q for q in range(end) if L[q].startswith("#")] + [-1]); places = [first] + [q + 1 for q in body if q >= first]; per = max(1, kb * 1024 // len(places)); extra = {}
+    for q in places:
+        t = ""
+        while len(t) < per: t += piece() + "\n"
+        extra[q] = t
+    for q, l in enumerate(L):
+        if q in extra: o.append(extra[q].rstrip("\n"))
+        o.append(l)
+    return "\n".join(o) + (extra.get(len(L), "") if len(L) in extra else "")
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("gpucc", nargs="?", default=os.path.join(ROOT, "build-hip/gpucc"))
-    ap.add_argument("--seeds", type=int, default=40); ap.add_argument("--start", type=int, default=1); ap.add_argument("--keep")
+    ap.add_argument("--seeds", type=int, default=40); ap.add_argument("--start", type=int, default=1); ap.add_argument("--keep"); ap.add_argument("--pad", type=int, default=0, help="KB of other code around each file's functions: above 400 a file is read in shares")
     o = ap.parse_args(); bad = took = trapped = skipped = 0
     with tempfile.TemporaryDirectory() as W:
         for s in range(o.start, o.start + o.seeds):
             g = Gen(s); fs = []
-            for k, t in enumerate(g.program()): fs.append(f"{W}/s{s}_{k}.c"); open(fs[-1], "w").write(t)
+            for k, t in enumerate(g.program()):
+                if o.pad: t = pad(s, t, o.pad, k)
+                fs.append(f"{W}/s{s}_{k}.c"); open(fs[-1], "w").write(t)
             c = subprocess.run(["gcc", "-w", "-O1", *fs, "-o", f"{W}/r{s}"], capture_output=True, text=True)
             if c.returncode: print(f"seed {s}: gcc: {c.stderr[:300]}"); bad += 1; continue
             run = lambda exe, env={}: (lambda p: (p.returncode, p.stdout))(subprocess.run([exe], capture_output=True, text=True, errors="replace", timeout=60, env={**os.environ, **env}))

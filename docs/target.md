@@ -73,6 +73,7 @@ To add a field: one line in `GPUCC_TARGET_FIELDS` (name, generic value, znver4 v
 | `loop_align` | 0 | 32 | lowering: NOP padding in front of loop heads |
 | `loop_align_max_pad` | 255 | 15 | lowering: skip a head that needs more padding, unless a short loop would cross a line |
 | `loop_align_max_ops` | 0 | 16384 | lowering: no loop alignment in larger functions (0: no limit) |
+| `jtab_line` | 0 | 0 | lowering: 1: NOPs keep the code in front of a jump table inside one 64-byte line; 2: also move a dispatch block to the only jump that leads to it ([placement.md](placement.md)); needs `func_align` 64 |
 | `memcpy_inline_max` | 64 | 64 | code generator: largest constant-size `memcpy` / `memset` expanded in line |
 | `jtab_min_cases`, `jtab_density`, `jtab_max_entries` | 5, 4, 1024 | same | switch lowering (both sites): when a jump table is used |
 | `cmov_max_ops` | 4 | 4 | optimizer: 0 switches if-conversion off, 1 allows one-op arms, 2 to 4 also the combiner's longer arms and `&&` chains ([combiner.md](combiner.md)) |
@@ -94,6 +95,7 @@ working. Each sets one field.
 | `GPUCC_FUNC_ALIGN`, `GPUCC_FUNC_PAD` | `func_align`, `func_pad` |
 | `GPUCC_LOOP_ALIGN` | `loop_align`; as before it means every loop head: it also lifts `loop_align_max_pad` and `loop_align_max_ops` unless their variables are set |
 | `GPUCC_LOOP_ALIGN_MAX_PAD`, `GPUCC_LOOP_ALIGN_MAX_OPS` | `loop_align_max_pad`, `loop_align_max_ops` |
+| `GPUCC_JTAB_LINE` | `jtab_line` |
 | `GPUCC_MEMCPY_INLINE_MAX` | `memcpy_inline_max` |
 | `GPUCC_INLINE_MAX_TOKS`, `GPUCC_INLINE_COLD_TOKS`, `GPUCC_INLINE_BUDGET`, `GPUCC_INLINE_GROWTH` | the four inliner limits |
 | `GPUCC_PGO_INLINE_TOKS`, `GPUCC_PGO_INLINE_BUDGET`, `GPUCC_PGO_INLINE_WORK`, `GPUCC_PGO_HEAVY`, `GPUCC_PGO_COLD_TOKS`, `GPUCC_PGO_LOOP_ALIGN`, `GPUCC_PGO_ALIGN_MIN_TRIP`, `GPUCC_PGO_BIAS` | the eight profile thresholds, in the order of the table above |

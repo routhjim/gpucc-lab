@@ -3,9 +3,9 @@
 Step 6 of [gcc-gap-plan.md](gcc-gap-plan.md). Today the code generator picks a physical register or a frame slot for every
 value while it parses; the later stages repair that choice, each for the 32 most used slots, one register bank at a time
 ([ranges.md](ranges.md), Limits). This page describes the replacement: the whole function is turned into *values*, and registers are
-assigned to all of them together. Switch: `GPUCC_VREGS` (off; the output without it stays byte-identical).
+assigned to all of them together. On by default; `GPUCC_VREGS=0` turns it off (the output is then byte for byte that of the compiler without it).
 
-**State (2026-12-31):** steps 1 and 2 of section 6 are built and off by default. `GPUCC_VREGS=1` turns the stage on, `GPUCC_VREGS_STAT=1` says how each
+**State (2026-12-31):** steps 1 and 2 of section 6 are built and on by default. `GPUCC_VREGS_STAT=1` says how each
 function left it. "Results" and "What came out differently" (sections 8 and 9) are measurements; sections 1 to 7 are the plan as it was written before.
 
 ## 1. What is worth gaining

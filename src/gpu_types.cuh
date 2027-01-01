@@ -59,7 +59,7 @@ struct TypeRec {
     uint8_t  is_unsigned;
     uint8_t  is_variadic;    // for TY_FUNC
     uint8_t  is_complete;    // for TY_STRUCT / TY_UNION / TY_ARRAY
-    uint8_t  is_packed;      // __attribute__((packed))
+    uint8_t  is_packed;      // __attribute__((packed)); for TY_FUNC: __attribute__((ms_abi))
     uint8_t  is_vla : 4;     // C99 VLA
     uint8_t  addr_space : 4; // 0=normal, 1=__seg_gs, 2=__seg_fs
     uint16_t align;
@@ -156,6 +156,7 @@ struct SymRec {
     uint8_t  is_alias;      // __attribute__((alias("...")))
     uint8_t  is_inline_asm; // small `static inline` function containing `asm` (inlined at call sites!)
     uint8_t  no_inline;     // some declaration has an attribute that keeps it out of line (k_mark_noinline)
+    uint8_t  decl_align;    // a variable: log2 of the largest alignment a declaration asked for
     int64_t  val;           // enum value, or byte offset in section, or stack offset
     int32_t  next_hash;     // hash chain link (-1 if end)
     uint32_t asm_name_off;  // optional __asm__("...") override in d_src (0 if none)
@@ -220,6 +221,7 @@ struct TuEnv {
     uint32_t      data_cap;
 
     uint32_t      bss_size;
+    uint32_t      sec_align[3];   // largest alignment of an object in .rodata, .data, .bss (sections have 16 at least)
 
     RelocRec*     data_relocs;
     uint32_t      num_data_relocs;
@@ -259,6 +261,7 @@ struct TuEnv {
     uint8_t         pack_align;     // active #pragma pack(N) alignment cap (0 = natural)
     uint8_t         pack_sp;        // #pragma pack(push/pop) stack depth
     uint8_t         pack_stk[8];
+    uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
     uint32_t        fx;             // F: what the code generator records per IR op (FXE_*, gpucc_fx_knobs())
 };
@@ -313,12 +316,25 @@ enum TuDiag : uint32_t {
     TUD_P32_PTR       = 1u << 19,  // pointer to a 32-bit pointer converted to a pointer to an ordinary one, or back
     TUW_P32_LOCAL     = 1u << 24,  // warning: a 32-bit pointer is given the address of an automatic object
     TUW_P32_STATIC    = 1u << 25,  // warning: ... of a static object, string or function
+    TUD_INT128        = 1u << 21,  // a use of __int128 that is not supported
+    TUD_MS_ABI        = 1u << 28,  // a call or a definition of a function with __attribute__((ms_abi))
+    TUD_ALIGN         = 1u << 30,  // an alignment of more than 32768 bytes
+    TUW_MS_ABI        = 1u << 29,  // ... in kernel code: a warning
+    TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (TuEnv::undecl)
+    TUD_UNDECL_FUNC   = 1u << 23,  // ... used as a function: an error since C99, int f() before
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 
 __device__ __forceinline__ void tu_diag(TuEnv& env, uint32_t bit) {
     if (env.single_threaded) env.diag |= bit;
     else if (!(env.diag & bit)) atomicOr(&env.diag, bit);
+}
+
+// A use of the undeclared name at `off` (tagged like SymRec::name_off)
+__device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t len, bool func) {
+    uint32_t* const u = env.undecl + (func ? 0 : 2);
+    if (atomicCAS(u + 1, 0u, len) == 0u) u[0] = off;
+    tu_diag(env, func ? TUD_UNDECL_FUNC : TUD_UNDECLARED);
 }
 
 // ============================================================
@@ -460,6 +476,10 @@ __device__ __forceinline__ bool ty_is_agg(const TypeRec& t) {
     return t.kind == TY_STRUCT || t.kind == TY_UNION || t.kind == TY_I128 || t.kind == TY_U128;
 }
 
+__device__ __forceinline__ bool ty_is_i128(const TypeRec& t) { return t.kind == TY_I128 || t.kind == TY_U128; }
+// Arithmetic types with the 128-bit integers (ty_is_arith leaves them out: their values are kept in memory)
+__device__ __forceinline__ bool ty_is_arith_w(const TypeRec& t) { return ty_is_arith(t) || ty_is_i128(t); }
+
 // C99 Integer Promotion
 __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t tid) {
     uint8_t k = env.types[tid].kind;
@@ -474,6 +494,8 @@ __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1
     if (k1 == TY_F80 || k2 == TY_F80) return TID_F80;
     if (k1 == TY_F64 || k2 == TY_F64) return TID_F64;
     if (k1 == TY_F32 || k2 == TY_F32) return TID_F32;
+    if (k1 == TY_U128 || k2 == TY_U128) return TID_U128;
+    if (k1 == TY_I128 || k2 == TY_I128) return TID_I128;
     t1 = ty_int_promote(env, t1);
     t2 = ty_int_promote(env, t2);
     k1 = env.types[t1].kind; k2 = env.types[t2].kind;
@@ -868,15 +890,23 @@ __device__ inline uint32_t tu_alloc_aligned(uint32_t* size_ptr, uint32_t cap, ui
     }
 }
 
+__device__ __forceinline__ void tu_sec_align(TuEnv& env, uint32_t sec, uint32_t align) {
+    if (align <= 16u || env.sec_align[sec] >= align) return;
+    if (env.single_threaded) env.sec_align[sec] = align; else atomicMax(&env.sec_align[sec], align);
+}
+
 __device__ inline uint32_t tu_alloc_rodata(TuEnv& env, uint32_t bytes, uint32_t align) {
+    tu_sec_align(env, 0u, align);
     return tu_alloc_aligned(&env.rodata_size, env.rodata_cap, bytes, align, env.single_threaded != 0);
 }
 
 __device__ inline uint32_t tu_alloc_data(TuEnv& env, uint32_t bytes, uint32_t align) {
+    tu_sec_align(env, 1u, align);
     return tu_alloc_aligned(&env.data_size, env.data_cap, bytes, align, env.single_threaded != 0);
 }
 
 __device__ inline uint32_t tu_alloc_bss(TuEnv& env, uint32_t bytes, uint32_t align) {
+    tu_sec_align(env, 2u, align);
     return tu_alloc_aligned(&env.bss_size, 0x7FFFFFFFu, bytes, align, env.single_threaded != 0);
 }
 

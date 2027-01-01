@@ -71,6 +71,12 @@ something, or whose bytes are used (a file header) refuses, and so does a size i
 
 If the compiler refuses the edited text after all, the program is compiled again without small pointers.
 
+**How it is read.** The files are read side by side on CPU threads, each into a graph of its own (structures, values, sizes, calls); a file over 400 KB of preprocessed text is read in up to
+eight shares, each with all declarations and a part of the function bodies. The graphs are then joined by name, always in the same order, so the choice does not depend on the number of
+processors or on timing. `GPUCC_PTR32_SPLIT=<n>` reads every file in n shares (for tests).
+It runs beside the other passes over the preprocessed text (GPU offload, loop vectoriser), which are text in, text out: where nothing is taken, what they made of the original text stands; else
+they run again on the edited text. The result is the same as one after the other.
+
 **It must pay.** The structure is allocated on the heap, more than a quarter of it is pointers that can shrink, it gets smaller, and the
 program has linked data (a taken structure that leads to itself). A structure that is safe but does not pay is still laid out anew when it holds pointers of a class that a taken one needs.
 
@@ -117,8 +123,9 @@ Memory of a size class stays with that size; large blocks are returned to the sy
 - A program that calls `dlopen` is left alone, so a Lua built with loadable modules is.
 - One invocation must see the whole program. Make-style builds get nothing yet.
 - A loop that does nothing but follow a list that lies wholly in the L1 cache takes 0.45 cycles more per node (+11%), for the jump that is not taken.
-- Compile time of an invocation that links: nothing measurable for a small program, Lua (32 files) 0.45 -> 0.50 s, SQLite with its shell 0.69 -> 0.79 s. Half of it for Lua is that
-  precompiled headers are not used, since the analysis has to see every declaration.
+- Compile time: SQLite with its shell 0.673 -> 0.680 s, Lua (33 files) 0.432 -> 0.453 s (fastest of 7, on a busy machine, without the wait for the GPU). `tests/hip/compile_time.py` is part of `regress.sh` and fails when the
+  analysis needs more than 110 ms of CPU time per MB of preprocessed text (76 now).
+- More than 96 files in one invocation are compiled in several waves: nothing is taken then (mbedTLS has 97).
 
 ## Measurements
 
