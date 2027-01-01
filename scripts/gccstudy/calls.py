@@ -83,4 +83,4 @@ def main():
             print("%-28s" % f[:28] + "|".join("".join("%7.0f" % R.get(f, z)[c] for c in C) for R in (A, B)))
 
 
-main()
+if __name__ == "__main__": main()

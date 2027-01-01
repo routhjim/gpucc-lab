@@ -177,6 +177,58 @@ By hand in the source (all four link positions, median; before 1 and 2 were buil
 
 So what is left here is worth about 1% of SQLite and nothing elsewhere; the order would be unbounded `int` counters, then 1c, then 3 (only by peeling the first round, or the load might fault). The larger pieces are register saves on entry (the parser) and the frame.
 
+## SQLite: what gcc inlines, and the frame of short functions (`GPUCC_SHRINK`, on)
+
+SQLite executed 1.33 times gcc's instructions. Counted exactly (every instruction of a small run, `scripts/gccstudy/step.c`, `exact.py`; the samples of `calls.py` put too much on the first instructions of a function), millions, gcc -O3 / gpucc:
+entry and exit 292 / 570, call and ret 127 / 221, across calls 209 / 338, other frame accesses 94 / 135, all 4029 / 5423. So functions gcc takes in cost 372, not 510. They are (`whocalls.py`; calls in millions, from a build with `-finstrument-functions`):
+
+| function | calls | tokens | entry, exit, call | why gcc takes it, we not |
+|---|---:|---:|---:|---|
+| `sqlite3Parser` | 3.6 | 247 | 72 | one call place; size, a loop |
+| `sqlite3DbMallocRawNN` | 5.4 | 289 | 40 | 21 call places: gcc keeps a call for the slow end and copies the rest; size |
+| `sqlite3DbNNFreeNN` | 5.4 | 214 | 27 | the same, 17 callers; size |
+| `yy_shift` | 3.6 | 98 | 26 | one call place; size (limit 96) |
+| `sqlite3VdbeAddOp3` | 4.5 | 140 | 23 | 33 call places, slow part apart already; size |
+| `yy_find_shift_action` | 9.0 | 216 | 9 | one call place; a loop |
+| `codeInteger`, `sqlite3_aggregate_context` | 0.6, 1.0 | 259, 59 | 9, 7 | one call place, size; external and not in a loop |
+
+By hand, in the source (`always_inline`), instructions and cycles of the whole benchmark (relinking alone moves cycles by 1 to 2%; rows marked * are the mean of four link positions):
+
+| inlined | instructions | cycles |
+|---|---:|---:|
+| `yy_find_shift_action` | -1.6% | -0.7% |
+| and `yy_shift` | -2.3% | -0.2%* |
+| and `sqlite3Parser` | -2.1% | -2.0% |
+| `sqlite3DbNNFreeNN` / `sqlite3DbMallocRawNN` / `sqlite3VdbeAddOp3` | +0.1 / -0.1 / 0.0% | -1.5 / +0.1 / -0.6% |
+| `codeInteger` / `sqlite3_aggregate_context` / twelve more with one caller | -0.2 / 0.0 / -0.2% | -1.8 / -0.3 / -1.1% |
+| all but the twelve | -1.7% | +1.0% |
+| by rule: one call place, up to 256 tokens without loops / with loops | 0.0 / -1.5% | +1.7 / +0.8%* |
+| by rule: one call place, and that in a loop, up to 256 tokens, without / with loops | +0.1 / -1.3% | +2.8 / 0.0%* |
+
+The best sum is under 3%, and no rule gives more than the two functions of the parser do. **Not built.** What the calls save, the larger function loses in registers.
+
+But a look at the same functions showed something else: their short way needs no frame. `sqlite3DbMallocRawNN` takes a block off a list, 15 instructions, and around them `push; mov; sub; mov rbx` and `mov rbx; leave; ret`. 38 of the 82 million entries
+with a frame went through without a call, a frame slot or a saved register: 177 million instructions, and 41 million jumps to a `ret`. Three functions changed by hand in the finished program: -1.3% and -2.4%.
+
+`src/gpu_ir_shrink.cuh` does it for every function up to 6000 operations, as the last step of the optimizer: from the entry it follows the code up to the first operations that need the frame. If a `ret` is among what it has seen, this part runs without a frame, and prologue,
+parameter moves and the rest stand where it is left. An exit that both parts share is written twice (at most 16 operations). A parameter the short part reads from its saved register gets a free one there. Jumps to `ret`, or to `leave; ret` with at most one register to restore, become that.
+
+| | instructions | cycles |
+|---|---:|---:|
+| SQLite | 6015 -> 5882 (-2.2%) | -3.3%* |
+| recursive | 4337 -> 4065 (-6.3%) | -5 to -7% |
+| richards | 5809 -> 5576 (-4.0%) | 0 |
+| perimeter | -0.7% | -2 to -4% |
+| Lua, bh, zlib, zstd, ackermann | 0 | within noise |
+| treesort, health | +2.4%, +0.5% | +1%, -1% |
+
+SQLite's code grows by 0.5%; its compile time does not change measurably (0.86 to 0.89 s both ways). treesort: a loop became short enough to be aligned, and the padding is executed at every entry. Off: `GPUCC_SHRINK=0`. Tests: `tests/hip/shrink.c`, `tests/hip/fuzz_shrink.py`.
+
+With `yy_shift` and `yy_find_shift_action` inlined by hand on top: -4.3% instructions, -2% to -3.7% cycles.
+
+**Left**: (1) `luaD_precall` (2% of Lua) and `tak`-like functions put values of the short way into saved registers although no call is near: the register stage would have to know which way is short. (2) `Ack` (4.6% of ackermann's instructions) is not taken; not looked into, probably more than
+six places that need the frame. (3) The rest of SQLite's gap by class, millions: frame 276, branches 206 (101 of them unconditional jumps, before this change), moves 150, arithmetic 121, addresses 85, extensions 75. (4) McGill queens `find`, 3100 million frame accesses: not started.
+
 ## Measured and left out
 
 - **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
