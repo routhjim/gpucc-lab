@@ -1,6 +1,5 @@
-/* OPEN (found 2026-12-30): an expression nested 64 macro levels deep (128 parentheses) compiles without a
- * message and gives 0 0; gcc gives 5 0. At 32 levels it is right. Not from real code: found while writing
- * tests/hip/kernel/known_local_far_assign.c. Expected: correct code or a refusal. */
+/* 64 macros one in the other: the text was cut off where the expander's stack ended (0 0 in place of 5 0). The same happened in module_init of the
+ * kernel, where part of a name was lost. Now such a call is expanded a second time with a large stack (k_pp_expand_big). */
 #include <stdio.h>
 #define A(x) ((x) + 0 * (1 + 2 + 3 + 4))
 #define B(x) A(A(A(A(x))))
