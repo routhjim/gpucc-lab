@@ -71,6 +71,8 @@ struct Options {
     bool word = true;          // values that fit 16 bits in lanes of 16 bits, sums of products with vpmaddwd (gpu_vec_word.hpp; GPUCC_VECTOR_WORD=0: off)
     bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
                                // kept over the enclosing loop, see `Row` (GPUCC_VECTOR_TIGHT=0: off)
+    int  order = 63;           // the same for matrices that are flat (1), lists of rows (2), members (4), integer sums over them (8); 16: large nests also without a vector loop; 32: `T (*const m)[n]` is a matrix. See gpu_loop_order.hpp (GPUCC_VECTOR_ORDER=0: off)
+    std::vector<size_t> order_big;   // source offsets of those nests of `order` whose exchange gave no vector loop
     bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the
                                // counted form get a line too (scripts/llmrw maps report lines to loops with it)
 };
@@ -293,6 +295,15 @@ class Rewriter {
     bool word_loop(bool keep_last, std::string& vec, int& unroll);
     void word_store(const Stmt& st, const Word& w);
     void word_sum(const Word& w, int acc);
+    // ---- loops in the order of memory: gpu_loop_order.hpp ----
+    bool ord_first = false, ord_skip = false;
+    bool ord = false;           // the nest is read for order_nest(): members, sums, casts and unsigned arithmetic in subscripts
+    struct NRed { std::string name; Kind k; int cls; };         // `s += e` with s from outside the nest; cls: 1 + and -, 2 |, 3 &, 4 ^
+    std::vector<NRed> nreds;
+    static constexpr long order_strip = 1024;
+    Kind idx_kind(int e) const;
+    int idx_wraps(int e, bool top) const;
+    bool int_tree(int n) const { return n < 0 || ((N[n].op == Node::LOOPVAR || N[n].k == K_NONE || kint(N[n].k)) && int_tree(N[n].a) && int_tree(N[n].b) && int_tree(N[n].c)); }
     std::string word_test;                                      // word_guard as one condition
     std::string row_loop(const std::string& flag, uint32_t o, uint32_t rp, const std::string& steps, const std::string& init, const std::string& types, const std::string& decls, const std::string& rest);
 public:
@@ -303,7 +314,7 @@ public:
     std::vector<std::pair<size_t, std::string>> adds;       // text that goes in at a place: in front of and behind the loop over the rows (row_pre)
     std::string row_pre; uint32_t row_t0 = 0, row_t1 = 0;
     // An interchanged nest: what replaces it, and where in that text the new inner loop begins.
-    struct NestRep { uint32_t t0, t1; std::string text; size_t inner_rel; uint32_t inner_for_off; std::string fn, outer, inner, what; bool split = false, walk = false, direct = false; size_t orig_rel = 0; };
+    struct NestRep { uint32_t t0, t1; std::string text; size_t inner_rel; uint32_t inner_for_off; std::string fn, outer, inner, what; bool split = false, walk = false, direct = false, order = false, big = false; size_t orig_rel = 0; };
     std::vector<NestRep> nest_reps;
     uint32_t tok_off(uint32_t i) const { return T[i].off; }
     uint32_t tok_end(uint32_t i) const { return T[i].off + T[i].len; }
@@ -855,8 +866,10 @@ private:
         if (is(p, "(")) {   // (*name)(...), (*name)[n], (name): not a shape this file handles
             const uint32_t e = match_close(p);
             if (e >= T.size()) return false;
-            if (opt.members && is(p + 1, "*") && is_name(p + 2) && p + 3 == e && is(e + 1, "[") && !sy.ptr && !sy.dims) {      // `T (*m)[n]`: a pointer to rows, like a parameter `T m[][n]`
-                name = tx(p + 2); sy.dims = 1; sy.param = true; p = e + 1;
+            uint32_t nm = p + 2;                                 // (`T (*const m)[n]`, `T (*restrict m)[n]`)
+            if (opt.order & 32) while (is(nm, "const") || is(nm, "__const") || is(nm, "restrict") || is(nm, "__restrict") || is(nm, "__restrict__")) nm++;
+            if (opt.members && is(p + 1, "*") && is_name(nm) && nm + 1 == e && is(e + 1, "[") && !sy.ptr && !sy.dims) {      // `T (*m)[n]`: a pointer to rows, like a parameter `T m[][n]`
+                name = tx(nm); sy.dims = 1; sy.param = true; p = e + 1;
                 while (is(p, "[")) { sy.dims++; p = skip_group(p); }
                 skip_attrs(p);
                 return true;
@@ -1050,7 +1063,7 @@ private:
         const uint32_t t0 = pos;
         { Kind ck; std::string tt;
           if (cast_at(ck, tt)) {
-              if (ck == K_NONE || in_idx) return bad("cast");
+              if (ck == K_NONE || (in_idx && !(ord && kint(ck)))) return bad("cast");
               int e = unary(); if (e < 0) return -1;
               int n = mk(Node::CAST, e, -1, t0); N[n].k = ck; N[n].name = tt;
               cast_checks.insert(kcheck(tt, ck, true));
@@ -1133,11 +1146,11 @@ private:
             int n = mk(which >= 5 ? Node::SQRT : Node::ABS, e, -1, t0); N[n].k = fk[which]; N[n].name = name;
             return n;
         }
-        if (opt.members && !nest_mode && (is(pos, ".") || is(pos, "->"))) {
+        if (opt.members && (!nest_mode || ord) && (is(pos, ".") || is(pos, "->"))) {
             const Sym* b = name == var || temp_of(name) >= 0 ? nullptr : find(name);
             Sym y; std::string text; std::vector<std::pair<std::string, Sym>> via;
             if (!b || !path_at(*b, name, pos, y, text, via)) return bad("member access or increment");
-            if (in_cond && !is(pos, "[")) return bad("member read only under a condition");       // (it is read in front of the loop)
+            if (in_cond && (ord || !is(pos, "["))) return bad("member read only under a condition");       // (it is read in front of the loop)
             for (auto& v : via) { path_via.insert(v.first); if (v.second.path) paths[v.first] = v.second; }
             paths[text] = y; name = text;
         }
@@ -1167,8 +1180,8 @@ private:
         if (is(pos, "[")) {
             if (in_idx) return bad("indirect subscript");
             int k = 0;
-            bool varies = false, strided = false;
-            int nuse = 0;
+            bool varies = false, strided = false, first_inner = false;
+            int nuse = 0; std::vector<std::pair<uint32_t, uint32_t>> wrap;
             uint32_t ls0 = 0, ls1 = 0;
             while (is(pos, "[")) {
                 pos++;
@@ -1191,7 +1204,8 @@ private:
                     // or any linear mix of them (`b[k * w + j]`), see NRef::use
                     const int c0 = step_of(e, 0), c1 = step_of(e, 1);
                     if (c0 < 0 || c1 < 0) return bad("subscript is not linear in the counters");
-                    if ((c0 == 2 || c1 == 2) && !signed_only(e)) return bad("subscript is not counter + invariant");
+                    if (ord) { const int w = idx_wraps(e, true); if (w < 0) return bad("subscript may wrap"); if (w) wrap.push_back({ls0, ls1}); if (k == 1 && c1) first_inner = true; }
+                    else if ((c0 == 2 || c1 == 2) && !signed_only(e)) return bad("subscript is not counter + invariant");
                     if (c0) { nuse |= 1; if (!last || c0 == 2) nuse |= 4; }
                     if (c1) { nuse |= 2; if (!last || c1 == 2) nuse |= 8; }
                     if (c0 == 2 || c1 == 2) nuse |= 16;
@@ -1217,7 +1231,7 @@ private:
             if (nest_mode) {
                 NRef nr; nr.t0 = t0; nr.t1 = pos; nr.use = nuse;
                 for (uint32_t t = t0; t < pos; t++) { nr.text += std::string(tx(t)); nr.text += ' '; }   // (spelling without regard to white space)
-                nr.name = name; nr.sym = *sy; nr.row = rowp;
+                nr.name = name; nr.sym = *sy; nr.row = rowp; nr.cond = in_cond; nr.first_inner = first_inner; nr.wrap.swap(wrap);
                 nrefs.push_back(nr);
                 int n = mk(Node::REF, -1, -1, t0); N[n].ref = (int)nrefs.size() - 1; N[n].k = sy->k;
                 return n;
@@ -1317,6 +1331,7 @@ private:
             case Node::MUL: { const int a = lin(n.a, ok, which), b = lin(n.b, ok, which); if (a || b) ok = false; return 0; }
             case Node::NEG: { if (lin(n.a, ok, which)) ok = false; return 0; }
             case Node::DIV: { if (!opt.members || lin(n.a, ok, which) || lin(n.b, ok, which)) ok = false; return 0; }       // (of invariants)
+            case Node::CAST: if (!ord) ok = false; return ord ? lin(n.a, ok, which) : 0;
             default: ok = false; return 0;
         }
     }
@@ -1341,6 +1356,7 @@ private:
             }
             case Node::NEG: { const int a = step_of(n.a, which); return a > 0 ? 2 : a; }
             case Node::DIV: return opt.members && step_of(n.a, which) == 0 && step_of(n.b, which) == 0 ? 0 : -1;
+            case Node::CAST: return ord ? step_of(n.a, which) : -1;
             default: return -1;
         }
     }
@@ -2218,7 +2234,7 @@ private:
     bool nest_mode = false, nest_counter = false;      // (nest_counter: a statement of the nest uses a counter as a value)
     static constexpr long nest_strip = 256;
     std::string var2;           // the inner counter (var: the outer one)
-    struct NRef { uint32_t t0 = 0, t1 = 0; int use = 0; bool stored = false, in_s = false; std::string text, name; Sym sym; bool row = false; };   // (64: unsigned arithmetic in a subscript) use: 1 outer, 2 inner, 4 / 8: not in the last subscript or with a factor, 16: some factor (addresses need not grow with the counters), 32: not usable for a stored element (different outer counts might give one element)
+    struct NRef { uint32_t t0 = 0, t1 = 0; int use = 0; bool stored = false, in_s = false; std::string text, name; Sym sym; bool row = false, cond = false, first_inner = false; std::vector<std::pair<uint32_t, uint32_t>> wrap; };   // (64: unsigned arithmetic in a subscript) use: 1 outer, 2 inner, 4 / 8: not in the last subscript or with a factor, 16: some factor (addresses need not grow with the counters), 32: not usable for a stored element (different outer counts might give one element)
     std::vector<NRef> nrefs;
     struct Part { uint32_t a, b; bool loop; };   // loop: [a, b) is the body of an inner loop, else plain statements
     std::vector<Part> parts;
@@ -2288,7 +2304,7 @@ private:
     int nest_scalar() {
         uint32_t q = pos; Sym b; bool td = false, ex = false, decl = false;
         const Sym* t = is_id(pos) ? find(tx(pos)) : nullptr;
-        if (is_name(pos) && !(t && t->is_typedef)) { if (is(pos + 1, "[")) return 0; }
+        if (is_name(pos) && !(t && t->is_typedef)) { if (is(pos + 1, "[") || (ord && (is(pos + 1, ".") || is(pos + 1, "->")))) return 0; }
         else {
             if (!specs(q, b, td, ex) || td || ex || last_static || b.vol || b.ptr || b.dims || !is_name(q) || !is(q + 1, "=")) return -1;
             for (uint32_t j = pos; j < q; j++) if (is(j, "const")) return -1;
@@ -2303,6 +2319,20 @@ private:
             b = *sy;
         }
         if (x < 0 && (b.k == K_NONE || ksize(b.k) < 4)) return -1;
+        if (ord && x < 0 && !decl && kint(b.k)) {                // `s += e;`, `s = s + e;`: the order of such a sum is free
+            const std::string_view o = tx(q + 1);
+            const bool lng = o == "=" && tx(q + 2) == name && (is(q + 3, "+") || is(q + 3, "-"));
+            const int cls = lng || o == "+=" || o == "-=" ? 1 : o == "|=" ? 2 : o == "&=" ? 3 : o == "^=" ? 4 : 0;
+            if (cls) {
+                for (auto& rd : nreds) if (rd.name == name && rd.cls != cls) return -1;
+                pos = q + (lng ? 4 : 2);
+                const int e = lng ? binary(8) : ternary();
+                if (e < 0 || !eat(";") || !int_tree(e)) return -1;
+                nreds.push_back({name, b.k, cls});
+                nstmts.push_back({-1, -1, '?', e, false, q});
+                return 1;
+            }
+        }
         const std::string_view o = tx(q + 1);
         const bool set = o == "=";
         if (!(set || o == "+=" || o == "-=" || o == "*=" || o == "/=" || o == "&=" || o == "|=" || o == "^=") || (x < 0 && !set)) return -1;
@@ -2327,7 +2357,7 @@ private:
             if (r < 0) return (bad("statement"), false);
             if (r > 0) { for (size_t x = n1; x < nrefs.size(); x++) nrefs[x].in_s = in_s; nstmts.back().in_s = in_s; return true; }
         }
-        if (fail || !is_name(pos) || !is(pos + 1, "[")) return (bad("statement"), false);
+        if (fail || !is_name(pos) || !(is(pos + 1, "[") || (ord && (is(pos + 1, ".") || is(pos + 1, "->"))))) return (bad("statement"), false);
         const size_t n0 = nrefs.size();
         const int lv = primary();
         if (lv < 0 || N[lv].op != Node::REF || nrefs.size() != n0 + 1) return (bad("statement"), false);
@@ -3577,6 +3607,17 @@ private:
         return true;
     }
     bool nest(uint32_t i, uint32_t fe, NestRep& out) {
+        ord = false; ord_first = opt.order != 0; ord_skip = false;
+        if (nest_as(i, fe, out)) return true;
+        if (!opt.order || !opt.interchange || kept(i)) return false;
+        ord = true;
+        const bool r = nest_as(i, fe, out);
+        ord = false; ord_first = false;
+        if (r || !ord_skip) return r;
+        ord_skip = false;
+        return nest_as(i, fe, out);
+    }
+    bool nest_as(uint32_t i, uint32_t fe, NestRep& out) {
         Hdr ho, hi;
         if (!header(i, fe, ho) || ho.down) return false;   // (only the inner loop may run downwards)
         // the outer body: [P] for (...) S [Q], in braces or the inner loop alone
@@ -3603,7 +3644,7 @@ private:
         }
         if (!fi || hi.var == ho.var) return false;
         N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); nrefs.clear(); path_via.clear(); nstmts.clear();
-        ntemps.clear(); ntypes.clear();
+        ntemps.clear(); ntypes.clear(); nreds.clear();
         fail = false; in_idx = false; in_cond = false; why.clear(); nest_counter = false;
         scopes.emplace_back();
         if (ho.declared) define(tx(ho.var_tok), ho.vs);
@@ -3619,6 +3660,7 @@ private:
             while (pos < lim) if (!nest_statement(pt.loop)) return false;
         }
         if (fail) return false;
+        if (ord) return order_nest(i, fe, ho, hi, kj0, kjb, kk0, kkb, fi, n_loops, out);
         for (auto& n : N) if (n.op == Node::SQRT) return false;   // (a call that writes errno)
         // Where both are possible, outer_sum() is the faster one as long as the matrices fit into the first-level cache (40 x 40 float: 134 against 230 million
         // cycles); larger ones are read faster row by row, by the exchanged nest (2mm, 200 x 200 double: 1.28 times the time the other way).
@@ -3633,9 +3675,13 @@ private:
         fail = false;
         return lanes && !small && outer_sum(i, fe, ho, hi, kj0, kjb, kk0, kkb, out);
     }
+    bool order_nest(uint32_t i, uint32_t fe, const Hdr& ho, const Hdr& hi, Kind kj0, Kind kjb, Kind kk0, Kind kkb, uint32_t fi, int n_loops, NestRep& out);      // gpu_loop_order.hpp
     bool exchange(uint32_t i, uint32_t fe, const Hdr& ho, const Hdr& hi, Kind kj0, Kind kjb, Kind kk0, Kind kkb, uint32_t fi, int n_loops, uint32_t b0, uint32_t b1, NestRep& out) {
         if (nest_counter) return false;
         for (auto& r : nrefs) if (r.row) return false;
+        // (the same array in two spellings, `a[i][j] += a[i - 1][j]`: the ranges below always meet, order_nest() looks at the distance)
+        if (ord_first) for (auto& a : nrefs) if (a.stored) for (auto& b : nrefs) if (!b.stored && a.name == b.name && a.text != b.text) ord_skip = true;
+        if (ord_skip) return false;
         bool column = false;
         int sel = 0;   // which counter selects the assigned elements: 1 the outer, 2 the inner one (a perfect nest only)
         for (auto& r : nrefs) {
@@ -5218,6 +5264,7 @@ private:
             case Node::LIT: case Node::SCAL: return kpromote(nd.k);
             case Node::NEG: return bound_kind(nd.a);
             case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: return kcommon(bound_kind(nd.a), bound_kind(nd.b));
+            case Node::CAST: return ord ? kpromote(nd.k) : K_NONE;
             default: return K_NONE;
         }
     }
@@ -5259,7 +5306,7 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
         Rewriter r2(mid, o2);
         n2 = r2.run(out2, &rep2);
     }
-    if (std::vector<size_t> drop = opt.keep_from; true) {
+    if (std::vector<size_t> drop = opt.keep_from, big = opt.order_big; true) {
         const size_t before = drop.size();
         for (size_t x = 0; x < spans.size(); x++) {
             const auto& nr = r.nest_reps[x];
@@ -5267,9 +5314,11 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
             const std::string tag = " @" + std::to_string(spans[x].mid_b + nr.inner_rel);
             bool vec = false;
             for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos && line.find(IN_ORDER) == std::string::npos;      // (a sum in order is not worth an exchange)
+            if (!vec && nr.order && nr.big) continue;            // (worth it for the cache alone: it only runs when the matrix is large)
+            if (!vec && nr.order && (opt.order & 16)) { big.push_back(spans[x].orig_b); continue; }
             if (!vec) drop.push_back(spans[x].orig_b);
         }
-        if (drop.size() > before) { Options o = opt; o.keep_from = drop; return rewrite(src, out, o, report); }   // (each round drops at least one)
+        if (drop.size() > before || big.size() > opt.order_big.size()) { Options o = opt; o.order_big = big; o.keep_from = drop; return rewrite(src, out, o, report); }   // (each round drops at least one)
     }
     if (n2 > 0) out.swap(out2); else out = mid;
     if (report) {
@@ -5313,3 +5362,4 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
 
 #include "gpu_block_vec.hpp"
 #include "gpu_vec_word.hpp"
+#include "gpu_loop_order.hpp"
