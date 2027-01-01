@@ -21,11 +21,13 @@ while True:
                     except Exception: continue
                 tg = dict(file=src or "", fn=fn); p.targets = [tg]; res, chk, msg = B.check_reply(p, tg, r, base[prog], info)
         except ValueError as x: res, chk, msg = "rejected", "parse", str(x)
-        except Exception as x: res, chk, msg = "error", type(x).__name__, str(x)
+        except (Exception, SystemExit) as x: res, chk, msg = "error", type(x).__name__, str(x)
         m = info.get("m"); d = lambda s: round(100.0 * (m["new" + s]["cycles"] / m["old" + s]["cycles"] - 1), 1) if m else None
         rec = dict(name=f, program=prog, fn=fn, result=res, check=chk, gpucc=d(""), gcc3=d("3"), instr=round(100.0 * (m["new"]["instr"] / m["old"]["instr"] - 1), 1) if m else None, kinds=getattr(r, "kinds", []) if "r" in dir() else [],
                    note=note[:300], msg=B.scrub(msg)[:400], seconds=round(time.time() - t0), at=time.strftime("%m-%d %H:%M"))
         open(Q + "/results.jsonl", "a").write(json.dumps(rec) + "\n"); open(Q + "/checked/" + f, "w").write(res + "\n")
+        if res == "accepted" and os.environ.get("NEMO_ACCEPTED"):
+            open(os.environ["NEMO_ACCEPTED"], "a").write("- %s `%s` `%s`: gpucc %+.1f%% cycles, %+.1f%% instructions; gcc -O3 %+.1f%% on the same rewrite. %s (%s)\n" % (rec["at"], prog, fn, rec["gpucc"], rec["instr"], rec["gcc3"], " ".join(note.split())[:260], f))
         print(rec["at"], prog, fn, res, chk, "gpucc %s%% gcc %s%%" % (rec["gpucc"], rec["gcc3"]), rec["msg"][:120].replace("\n", " "), flush=True)
-    if "--once" in sys.argv: break
+    if "--once" in sys.argv or os.path.exists(Q + "/stop"): break
     time.sleep(10)

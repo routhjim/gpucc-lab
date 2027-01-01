@@ -100,7 +100,8 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_NOSAVE    0x10u   // no register that has to be saved around calls
 #define VR_NODISP    0x20u   // no web goes to memory to make room for another
 #define VR_NOHALF    0x40u   // arms of an `if` run as often as the code around them   (0x80: see s_vregs in arch_d.cu)
-#define VR_LAZY      0x200u  // callee-saved registers are saved where they are needed instead of at the entry (no gain measured: docs/vregs.md)
+#define VR_LAZY      0x200u  // callee-saved registers are saved where they are needed instead of at the entry (on: VR_BASE_MODE; docs/vregs.md)
+#define VR_PAID      0x10000u // the callee-saved registers that the stages in front gave away count as saved already (testing; GPUCC_VREGS=0x20001)
 #define VR_FACTS     0x400u  // the front-end facts go along with the ops (stages that read them come behind this one)
 #define VR_SPLIT     0x800u  // a slot is in memory only in the blocks that need it there, not wherever its web goes (vr_split)
 #define VR_SHARE     0x1000000u  // a slot may have the register of the parameter or result it is a copy of, while both are in use (vr_share)
@@ -112,6 +113,7 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_REPACK_MAX 8000u
 #define VR_NEAR      0x40000000u // loads of a slot that stayed in memory read a register that still has the value (vr_near)
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
+#define VR_BASE_MODE 0x200          // on by default; GPUCC_VREGS=0x401 turns it off (the gate reads the number for the host tool)
 #define VR_EARLY_MODE 0x7F000C00    // what GPUCC_VREG_EARLY turns on (the gate reads the number for the host tool)
 static_assert(VR_EARLY_MODE == (VR_FACTS | VR_SPLIT | VR_SHARE | VR_SPARE | VR_SINK | VR_LATE | VR_FAINT | VR_REPACK | VR_NEAR), "VR_EARLY_MODE");
 
@@ -1577,6 +1579,10 @@ __host__ __device__ inline uint32_t vr_choose(const VrS& s, uint32_t avail, cons
     return best;
 }
 
+// The callee-saved registers an attempt may take without paying for them. None: what the older slot stage gave away is not in use any more when everything
+// is assigned anew, and its saves go if nobody takes the register. Only the attempt that starts from the code as it is has them.
+__host__ __device__ __forceinline__ uint32_t vr_paid(const VrS& s) { return (s.mode & (VR_KEEP | VR_NOCLAIM | VR_PAID)) ? s.saved0 : 0u; }
+
 // Web w goes into register c, which costs saves if it is overwritten along the way.
 template <class SY>
 __host__ __device__ inline void vr_settle(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t c, uint32_t saves) {
@@ -2261,7 +2267,7 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
         if (!pro || fm == nullptr) s.mode |= VR_NOCLAIM;
         if (fm) for (int r = 0; r < 5; r++) if ((fm->used_callee_mask >> r) & 1u) my_sv |= O2_G(CSR[r]);
     }
-    s.saved = s.saved0 = sy.or_all(my_sv);
+    s.saved0 = sy.or_all(my_sv); s.saved = vr_paid(s);
     s.frame0 = fm ? fm->frame0 : 0u;
     if (!vr_slots(sy, s, lane, ops, c_s, c_e)) return VR_ROOM;
     uint32_t r = vr_compact(sy, s, lane, ops, F, POS, c_s, c_e);
@@ -2294,7 +2300,7 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
             for (uint32_t k = lane; k < s.nweb; k += N) if (s.WF[k] & VR_SHARED) s.WF[k] = (s.WF[k] | 0xFFu) & ~(VR_PIN | VR_SHARED);
             sy.sync();
         }
-        s.saved = s.saved0;
+        s.saved = vr_paid(s);
         for (uint32_t k = lane; k < s.nweb; k += N)
             if (!(s.WF[k] & VR_PIN)) { const uint32_t v = s.WF[k] >> 16; s.WF[k] = (v << 16) | (s.WF[k] & (VR_EDGE | VR_FIRST)) | (v < 16u ? v : VR_MEM); s.HM[k] = 0u; }
         sy.sync();
@@ -2313,7 +2319,7 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
     r = vr_lazy(sy, s, lane, fm != nullptr && (s.mode & VR_LAZY) && !(s.mode & VR_NOCLAIM));
     if (r == VR_OK) r = vr_places(sy, s, lane, nsave, m2);
     if (r == VR_NOTHING && !(s.mode & VR_NOSAVE)) {      // no room for the saves: once more without
-        s.mode |= VR_NOSAVE; s.saved = s.saved0;
+        s.mode |= VR_NOSAVE; s.saved = vr_paid(s);
         for (uint32_t k = lane; k < s.nweb; k += N)
             if (!(s.WF[k] & VR_PIN)) { const uint32_t v = s.WF[k] >> 16; s.WF[k] = (v << 16) | (s.WF[k] & VR_EDGE) | (v < 16u ? v : VR_MEM); s.HM[k] = 0u; }
         sy.sync();

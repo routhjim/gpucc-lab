@@ -4893,7 +4893,7 @@ __global__ void k_par_local_static_init(
     }
 }
 
-#define GPUCC_KERNELS_IN GPUCC_PART_CG_ASM | GPUCC_PART_CG
+#define GPUCC_KERNELS_IN GPUCC_PART_CG_ASM
 #include "build_parts.cuh"
 template <bool ENABLE_ASM, bool KERNEL_MODEL>
 __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
@@ -5287,13 +5287,10 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
     }
 }
 
-// Each of the two code generator variants is compiled in its own device piece (see build_parts.cuh).
+// The code generator is one template in one variant (with inline assembly and the kernel model), compiled in a device piece of its own (build_parts.cuh).
 #if GPUCC_PARTS != 0xFFFFFFFFu
 #if GPUCC_PARTS & GPUCC_PART_CG_ASM
 static inline const void* arch_d_part_cg_asm() { return (const void*)k_arch_d_parse_to_ir<true, true>; }
-#endif
-#if GPUCC_PARTS & GPUCC_PART_CG
-static inline const void* arch_d_part_cg() { return (const void*)k_arch_d_parse_to_ir<false, false>; }
 #endif
 #endif
 #define GPUCC_KERNELS_IN GPUCC_PART_MISC
@@ -5926,7 +5923,6 @@ struct ArchDPool {
             gpu_prefer_max_l1(k_classify_const_eval);
             gpu_prefer_max_l1(k_reach_expand_block);
             gpu_prefer_max_l1(k_arch_d_parse_lean);
-            gpu_prefer_max_l1(k_arch_d_parse_to_ir<false, false>);
             gpu_prefer_max_l1(k_arch_d_parse_to_ir<true, true>);
             gpu_prefer_max_l1(k_arch_d_opt_regalloc);
             gpu_prefer_max_l1(k_arch_d_lower_x86);
@@ -7155,8 +7151,6 @@ static bool arch_d_backend_pass(
         int v = atoi(cv_env);
         if (v >= 0 && v <= 100) parse_carveout = v;
     }
-    cudaFuncSetAttribute((const void*)k_arch_d_parse_to_ir<false, false>,
-                         cudaFuncAttributePreferredSharedMemoryCarveout, parse_carveout);
     cudaFuncSetAttribute((const void*)k_arch_d_parse_to_ir<true, true>,
                          cudaFuncAttributePreferredSharedMemoryCarveout, parse_carveout);
     uint32_t parse_wps = 20u;
@@ -7318,12 +7312,9 @@ static bool arch_d_backend_pass(
         }
         if (tr) CUDA_CHECK(cudaEventRecord(pe_plan));
         CUDA_CHECK(cudaMemcpy(h_par_ctrl, d_par_ctrl, sizeof(uint32_t) * 8, cudaMemcpyDeviceToHost));
-        // Small-helper inlining lives in the inline-capable parser variant (same one inline asm selects).
-        if (cf_hosted_opt(compile_flags)) h_par_ctrl[5] = 1u;
         uint32_t n_par_funcs  = (h_par_ctrl[0] < PAR_MAX_FUNCS) ? h_par_ctrl[0] : PAR_MAX_FUNCS;
         uint32_t n_par_chunks = (h_par_ctrl[1] < max_par_chunks) ? h_par_ctrl[1] : max_par_chunks;
         uint32_t n_solo_total = (h_par_ctrl[7] < SOLO_MAX_ITEMS) ? h_par_ctrl[7] : SOLO_MAX_ITEMS;
-        bool use_kern_parse   = ((compile_flags & CF_KERNEL_MODEL) != 0) || (h_par_ctrl[5] != 0);
 
         // Sort skeleton dispatch order DESCENDING by token length so heaviest skeletons ALWAYS get solo SMs first!
         if (n_par_funcs > 0u) {
@@ -7380,23 +7371,13 @@ static bool arch_d_backend_pass(
             if (grid_n == 0) return;
             uint32_t p_lpw = (phase == 1u) ? parse_lpw : 1u;
             uint32_t cas_cl = (phase == 1u && enable_dual_lean) ? 1u : 0u;
-            if (use_kern_parse) {
-                k_arch_d_parse_to_ir<true, true><<<grid_n, bdim>>>(
-                    ts, pch_ts, d_envs, d_jobs, d_vals_out, total_funcs,
-                    d_bumps, d_scratches, d_ir_arena, d_bumps + 1, IR_ARENA_CAP, d_meta,
-                    sm_cnt, d_sm_heavy, d_heavy_armed, phase,
-                    d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
-                    d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
-                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
-            } else {
-                k_arch_d_parse_to_ir<false, false><<<grid_n, bdim>>>(
-                    ts, pch_ts, d_envs, d_jobs, d_vals_out, total_funcs,
-                    d_bumps, d_scratches, d_ir_arena, d_bumps + 1, IR_ARENA_CAP, d_meta,
-                    sm_cnt, d_sm_heavy, d_heavy_armed, phase,
-                    d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
-                    d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
-                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
-            }
+            k_arch_d_parse_to_ir<true, true><<<grid_n, bdim>>>(
+                ts, pch_ts, d_envs, d_jobs, d_vals_out, total_funcs,
+                d_bumps, d_scratches, d_ir_arena, d_bumps + 1, IR_ARENA_CAP, d_meta,
+                sm_cnt, d_sm_heavy, d_heavy_armed, phase,
+                d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
+                d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
+                d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
         };
 
         // 4. FUSED Phase 1: Solo-SM Top-16 + Skeletons + Dynamic Parallel Chunks + Bulk!
@@ -7521,14 +7502,10 @@ static bool arch_d_backend_pass(
             }
         }
         int occ_blks = 0;
-        if (((compile_flags & CF_KERNEL_MODEL) == 0 && h_par_ctrl[5] == 0)) {
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ_blks, k_arch_d_parse_to_ir<false, false>, 64, 0);
-        } else {
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ_blks, k_arch_d_parse_to_ir<true, true>, 64, 0);
-        }
-        fprintf(stderr, "[TRACE] ParseIR done (%.2fms [plan=%.2f skel=%.2f main=%.2f st=%.2f pr=%.2f] par=%u(sw=%u,if=%u,seq=%u) ch=%u fb=%u c99=%u occ=%d slow_fn=%uKclk@tu=%u:%s(%u toks -> %u ir))\n",
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ_blks, k_arch_d_parse_to_ir<true, true>, 64, 0);
+        fprintf(stderr, "[TRACE] ParseIR done (%.2fms [plan=%.2f skel=%.2f main=%.2f st=%.2f pr=%.2f] par=%u(sw=%u,if=%u,seq=%u) ch=%u fb=%u occ=%d slow_fn=%uKclk@tu=%u:%s(%u toks -> %u ir))\n",
                 fms, mp, ms, mm, mst, mpr, h_par_ctrl[0], h_par_ctrl[2], h_par_ctrl[3], h_par_ctrl[4],
-                h_par_ctrl[1], h_par_ctrl[6], (((compile_flags & CF_KERNEL_MODEL) == 0 && h_par_ctrl[5] == 0) ? 1u : 0u),
+                h_par_ctrl[1], h_par_ctrl[6],
                 occ_blks, pt.max_kclk, pt.tu_id, fnm, pt.tok_len, pt.ir_len);
         fprintf(stderr, "  [PROF-PARSE] const=%lluK(%u) inval=%lluK(%u,%utoks) inl=%lluK(i1=%u,i4=%u,%utoks) asm=%lluK(%u) rw=%lluK(%u) sym=%lluK(%u) typep=%lluK(%u)\n",
                 (unsigned long long)(pt.prof.clk_const >> 10), pt.prof.cnt_const,
@@ -7727,7 +7704,7 @@ static bool arch_d_backend_pass(
             uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
             VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
                       P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, d_o2_work, warp_blocks * 4u, (o2_sw2 & ~(O2_SW_EARLY | O2_SW_VREG)) | O2_SW_RESUME | (vr_early == 2u ? O2_SW_VREG : 0u),
-                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) ^ (vr_early ? VR_EARLY_MODE : 0u), big_min, total_funcs,
+                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) ^ VR_BASE_MODE ^ (vr_early ? VR_EARLY_MODE : 0u), big_min, total_funcs,
                       getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu, o2_sw2};
             uint32_t h_st[VRC_LIST];
             const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
