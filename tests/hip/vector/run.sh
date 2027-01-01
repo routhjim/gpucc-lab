@@ -131,11 +131,13 @@ GPUCC_VECTOR_INDEX=0 GPUCC_VECTOR_DOWN=0 cc -fvectorize-report $T/index.c -o $W/
 for k in 1 2 3; do python3 $T/fuzz_index.py $k 60 > $W/fi$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fi$k.c -o $W/fi.gcc && $W/fi.gcc > $W/fi.ref
   rm -f $W/fi.vec; cc $W/fi$k.c -o $W/fi.vec && timeout 60 $W/fi.vec | cmp -s - $W/fi.ref && ok "60 random loops with index temporaries or counting down, seed $k" || bad "60 random loops with index temporaries, seed $k"; done
 # 7c. stepped pointers, structure members, plain char (signed and unsigned)
-for t in walk member char counter lap masknum; do
+for t in walk member char counter lap masknum bytes; do
   gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep
   [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: equal to gcc" || bad "$t"; rm -f $W/wm.vec
   GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 GPUCC_VECTOR_COUNTER=0 GPUCC_VECTOR_LAP=0 cc $T/$t.c -lm -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with the switches off" || bad "$t, off"; rm -f $W/wm.vec
 done
+for s in 1 2 3; do python3 $T/fuzz_bytes.py $s 60 > $W/fby.c; gcc -O1 -fwrapv -w $W/fby.c -o $W/fby.gcc && $W/fby.gcc > $W/fby.ref; GPUCC_VECTOR_SCAN=1 cc $W/fby.c -o $W/fby.vec; [ -x $W/fby.vec ] && timeout 60 $W/fby.vec | cmp -s - $W/fby.ref && ok "fuzz_bytes $s" || bad "fuzz_bytes $s"; rm -f $W/fby.vec; done
+[ "$(grep -c "elements per vector (in lanes of\|looks ahead" $W/bytes.rep)" -ge 8 ] && ! grep -E ": (either|two|stores|crossed|vol|sparse): " $W/bytes.rep | grep -q "per vector\|looks ahead" && ok "byte loops: the right loops" || bad "byte loops: which loops"
 [ "$(grep -c "stepped pointer.*elements per vector" $W/walk.rep)" -ge 17 ] && ! grep -E ": n_(twice|cond|self|bound|cnt|down|str|brk): " $W/walk.rep | grep -q "elements per vector" && ok "stepped pointers: the right loops" || bad "stepped pointers: which loops"
 [ "$(grep -E ": [mhk]_[a-z]*: .*elements per vector" $W/member.rep | wc -l)" -ge 11 ] && ! grep ": n_" $W/member.rep | grep -q "elements per vector" && [ "$(grep -c ": n_rounds.*a short loop over an array whose elements are used one by one" $W/member.rep)" = 4 ] && ok "members: the right loops" || bad "members: which loops"
 [ "$(grep -v ": main:" $W/counter.rep | grep -c "elements per vector")" -ge 24 ] && ok "counter as a value: the right loops" || bad "counter as a value: which loops"

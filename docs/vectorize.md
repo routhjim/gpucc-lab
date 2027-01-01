@@ -632,6 +632,51 @@ Not done: `vpmaddubsw` saturates at 16 bits and needs its bytes interleaved, and
 
 Tests: `tests/hip/words.c` (`-DTRACE` prints every step), `tests/hip/vector/fuzz_words.py`.
 
+## Byte loops (`GPUCC_VECTOR_BYTES`, on)
+
+    for (..) if (p[i] == '\n') c++;        for (..) bad |= a[i] != b[i];        for (..) if (p[i] < 32 || p[i] > 126) ok = 0;
+    for (..) { char c = s[i]; d[i] = c >= 'A' && c <= 'Z' ? c + 32 : c; }          for (..) sum += p[i];
+
+`src/gpu_vec_bytes.hpp`. Why gcc -O3 had these and gpucc not: a count in `long` over bytes ("condition and accumulator of different width"), `r |= x == t` ("comparison result used as
+a number"), temporaries of 8 or 16 bits, character constants (`'\n'` was not understood at all, in any loop).
+
+- **Lanes of the element's size**, 32 bytes a vector. A comparison gives C's answer in 8 bits if both sides fit them (interval arithmetic); `(unsigned)(c - 'a') < 26` is known; a side known only at
+  run time (`int t`) is asked in front of the vectors.
+- **Counts** of any width: masks are added up as bytes, `vpsadbw` makes 64-bit sums of them, once for four vectors. Sums of bytes likewise. A flag set under a condition needs one OR.
+- **Short loops**: four vectors, then one each of 32, 16 and 8 bytes; the vectors start at 8 bytes.
+- Wider elements, where everything else refused the loop: counts in `long` and flags over `int`, `long`, `float`, `double`.
+- **A comparison as a number**, `(long)(a[i] == t)`, `-(x > y)`, `(x > y) * z`: the mask and 1 (or a count). Until 2027-01-01 a cast, a sign or a shift took the mask itself, -1 for 1: wrong code.
+
+Nanosecond-sized loops, cycles per call, lowest of 9 (about 19 is the clock itself):
+
+| elements | 32 | 64 | 300 | 1000 |
+|---|---:|---:|---:|---:|
+| count: gcc -O3 / gcc znver4 / before / now | 18 / 20 / 24 / 19 | 18 / 20 / 56 / 19 | 71 / 34 / 251 / 20 | 252 / 82 / 836 / 20 |
+| any, `int` | 18 / 20 / 27 / 19 | 18 / 20 / 62 / 19 | 58 / 20 / 263 / 20 | 128 / 53 / 860 / 66 |
+| lower case | 18 / 20 / 48 / 19 | 18 / 20 / 85 / 19 | 27 / 21 / 354 / 20 | 93 / 22 / 1111 / 48 |
+| match length | 18 / 21 / 24 / 19 | 36 / 40 / 43 / 19 | 133 / 145 / 147 / 40 | 408 / 447 / 454 / 100 |
+| string length | 18 / 20 / 19 / 19 | 18 / 20 / 36 / 20 | 18 / 19 / 140 / 20 | 18 / 19 / 437 / 50 |
+
+(gcc calls `strlen`.) Whole programs, 174 of them, rule off against on: 14 change, mean cycles -0.08%, instructions -0.02%; zlib -3.1% instructions. These loops are written often and are hardly ever hot.
+
+## Loops that end at an element (`GPUCC_VECTOR_SCAN`, @STATE@)
+
+    while (i < n && a[i] == b[i]) i++;        while (*p && *p != '"') p++;        while (ip > anchor && match > low && ip[-1] == match[-1]) { ip--; match--; len++; }
+
+`src/gpu_vec_scan.hpp`: in front of the loop, which stays as written, code runs ahead 32 bytes at a time to the element that ends it. Upwards and downwards, up to four elements a step, any condition
+the byte lanes can do, with bounds or without one. One element, one comparison and a bound stay with `GPUCC_SEARCH` ([gaps.md](gaps.md)).
+
+- The loop itself takes the first six steps; only then are bounds, pointers and vectors set up, because most such loops end at once.
+- A vector is read only where it stays inside the page of the element in front of it, which the source has read; across the end of a page it goes element by element.
+- Refused: `a[i] == x || b[i] == y` (`b[i]` may never have been read), stores, calls, another step than one, elements that move in different directions.
+
+@SCANRESULT@
+
+Tests of both: `tests/hip/vector/bytes.c` (every length 0 to 70, a hit at every place, unmapped pages right behind it, overlap, look-alikes), `fuzz_bytes.py`, `masknum.c`.
+
+**Not done** (samples: the ten loops of the task): bit mask of matches into a word (`m |= 1u << i`: `vpmovmskb` is a value of the builtin now), 16-entry table (`vpshufb`), byte order (`vpshufb`),
+largest value with its place. Judging by the two kinds above, expect nothing from them in whole programs: build one only for a program that needs it. `while (*s)` loops that count or change something.
+
 ## The remainder (`GPUCC_VECTOR_LAP`, on)
 
 143 bytes are four vectors of 32 and 15 single bytes. What is left behind the last whole vector is done by one more vector that overlaps the one before and ends with the last

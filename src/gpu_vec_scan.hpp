@@ -6,7 +6,8 @@
 // In front of the loop goes code that runs ahead to the first element that ends it, 32 bytes at a time; the loop stays as it was written and finds itself there.
 // So nothing has to be understood but: which variables step by one, what bounds them, and which elements the condition reads.
 //
-// Most such loops end after a few elements: the first ones are looked at one by one, and the vectors start only behind them.
+// Most such loops end after a few elements. So the loop itself takes the first steps, with nothing added but a count, and only if it is still
+// running then are bounds, pointers and vectors set up.
 //
 // Reading ahead: the source reads an element only if all before it let the loop go on. A vector is read only where it stays inside the page of the element in front of it,
 // which was read; across the end of a page it goes element by element.
@@ -286,7 +287,8 @@ inline bool Rewriter::scan(uint32_t i, uint32_t fend, std::string& out, uint32_t
     for (auto& s1 : sc.steps) if (!s1.ptr) g += " && " + kcheck(s1.name, s1.k);
     for (auto& x : sc.guards) g += " && " + x;
     const std::string z = std::to_string(byte_lane);
-    static constexpr int FIRST = 4;
+    bool pre = false; for (auto& s1 : sc.steps) pre |= s1.pre;
+    const int FIRST = 6, ahead = pre ? FIRST : 0;             // (`while (++v != n)`: the condition steps itself, the first elements are looked at by number)
     decls = "long " + J + " = 0, " + C + " = " + (sc.counts.empty() ? "0x7fffffffffffL" : sc.counts[0]) + "; ";
     for (size_t x = 1; x < sc.counts.size(); x++) decls += "if (" + sc.counts[x] + " < " + C + ") " + C + " = " + sc.counts[x] + "; ";
     std::string ptrs, room;
@@ -301,7 +303,7 @@ inline bool Rewriter::scan(uint32_t i, uint32_t fend, std::string& out, uint32_t
     for (auto& x : byte_guard) ask += " && " + x;
     const std::string vs = std::to_string(V);
     std::string mm; ins(mm, VI_VPMOVMSKB, 1, 0, 0, acc, 0); mm = mm.substr(0, mm.find(';'));
-    std::string t = decls + "if (" + C + " >= " + std::to_string(V + FIRST) + ask + ") { " + ptrs + "while (" + J + " < " + std::to_string(FIRST) + " && " + go + ") " + J + "++; if (" + J + " == " + std::to_string(FIRST) + ") { " + spill_decls + pre +
+    std::string t = decls + "if (" + C + " >= " + std::to_string(V + ahead) + ask + ") { " + ptrs + (ahead ? "while (" + J + " < " + std::to_string(ahead) + " && " + go + ") " + J + "++; " : std::string()) + "if (" + J + " == " + std::to_string(ahead) + ") { " + spill_decls + this->pre +
         "unsigned " + W + " = 0; " + C + " -= " + vs + "; for (;;) { " + room + L + " += " + J + " - " + vs + "; if (" + L + " > " + C + ") " + L + " = " + C + "; while (" + J + " <= " + L + ") { " + body + W + " = " + mm + (leave ? "" : " ^ 0xffffffffu") + "; if (" + W + ") break; " + J + " += " + vs + "; } " +
         "if (" + W + ") { " + J + " += " + (up ? "__builtin_ctz(" : "__builtin_clz(") + W + ")" + (byte_lane > 1 ? " / " + z : std::string()) + "; break; } if (" + J + " > " + C + ") break; " +
         "long " + Q + " = " + J + " + " + vs + "; while (" + J + " < " + Q + " && " + go + ") " + J + "++; if (" + J + " < " + Q + ") break; } ";
@@ -311,8 +313,18 @@ inline bool Rewriter::scan(uint32_t i, uint32_t fend, std::string& out, uint32_t
     t += "} ";
     T.swap(st); s = s_all;                                      // (the source's own tokens again, for the loop as it was)
     const std::string rest = isfor ? "for (; " + text(c0, c1) + "; " + text(s2 + 1, rp) + ") " + text(rp + 1, end) : text(i, end);
+    std::string first;
+    const std::string F = "__gvK" + id;
+    if (!pre) {
+        first = "int " + F + " = " + std::to_string(FIRST) + "; while (" + F + (c1 > c0 ? " && (" + text(c0, c1) + ")" : std::string()) + (e0 ? " && !(" + text(e0, e1) + ")" : std::string()) + ") { " + F + "--; ";
+        for (auto& x : steps) first += text(x.first, x.second) + "; ";
+        first += "} ";
+    }
     T.swap(st); s = small;
-    out = "{ " + (init.empty() ? std::string() : init + "; ") + "if (" + g + ") { " + t + "} " + rest + " }";
+    out = "{ " + (init.empty() ? std::string() : init + "; ") + first;
+    if (pre) out += "if (" + g + ") { " + t + "} " + rest + " }";
+    else if (e0) out += "if (!" + F + " && " + g + ") { " + t + "} " + rest + " }";
+    else out += "if (!" + F + ") { if (" + g + ") { " + t + "} " + rest + " } }";       // (ended already: nothing is left to do)
     what = "loop that ends at an element: looks ahead " + vs + " elements at a time, " + std::to_string(sc.elems.size()) + " element(s) per step";
     loop_id++;
     return true;

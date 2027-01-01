@@ -1507,8 +1507,8 @@ private:
             case Node::LOOPVAR: if (N[n].k == K_NONE) { bad("counter used as a value"); return -1; } return n;
             case Node::CAST: {
                 int a = ty(N[n].a); if (a < 0) return -1;
-                if (is_mask(N[a].op)) { bad("comparison result used as a number"); return -1; }       // (a mask is -1, the number 1)
                 const Kind to = N[n].k;
+                if ((a = number(a, to)) < 0) return -1;
                 // (a value that the type holds: nothing changes)
                 if (opt.word && ksize(to) < 4 && kint(to) && !N[a].inv && (ksize(N[a].k) < 4 || N[a].k == K_I32) &&
                     range(a).in(kunsigned(to) ? 0 : -(1L << (8 * ksize(to) - 1)), (1L << (8 * ksize(to) - !kunsigned(to))) - 1)) return a;
@@ -1519,7 +1519,7 @@ private:
             }
             case Node::NEG: case Node::BNOT: {
                 int a = ty(N[n].a); if (a < 0) return -1;
-                if (is_mask(N[a].op)) { bad("comparison result used as a number"); return -1; }
+                if ((a = number(a)) < 0) return -1;
                 const Kind k = kpromote(N[a].k);
                 if (op == Node::BNOT && !kint(k)) { bad("~ on a floating-point value"); return -1; }
                 a = conv(a, k); if (a < 0) return -1;
@@ -1529,7 +1529,7 @@ private:
             case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::AND: case Node::OR: case Node::XOR:
             case Node::LT: case Node::GT: case Node::LE: case Node::GE: case Node::EQ: case Node::NE: {
                 int a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0) return -1;
-                if (is_mask(N[a].op) || is_mask(N[b].op)) { bad("comparison result used as a number"); return -1; }
+                if ((a = number(a, N[b].k)) < 0 || (b = number(b, N[a].k)) < 0) return -1;
                 const Kind k = kcommon(N[a].k, N[b].k);
                 if (k == K_NONE) { bad("type"); return -1; }
                 if ((op == Node::AND || op == Node::OR || op == Node::XOR) && !kint(k)) { bad("bit operation on floating point"); return -1; }
@@ -1557,7 +1557,7 @@ private:
                 int e[3] = {N[n].a, N[n].b, N[n].c};
                 for (int& x : e) {
                     if ((x = ty(x)) < 0) return -1;
-                    if (is_mask(N[x].op)) { bad("comparison result used as a number"); return -1; }
+                    if ((x = number(x, N[n].k)) < 0) return -1;
                     if ((x = conv(x, N[n].k)) < 0) return -1;
                 }
                 N[n].a = e[0]; N[n].b = e[1]; N[n].c = e[2]; N[n].inv = false;
@@ -1566,7 +1566,7 @@ private:
             case Node::ABS: case Node::SQRT: {
                 // the argument is converted to the parameter's type
                 int a = ty(N[n].a); if (a < 0) return -1;
-                if (is_mask(N[a].op)) { bad("comparison result used as a number"); return -1; }
+                if ((a = number(a)) < 0) return -1;
                 const Kind k = N[n].k;
                 if (kint(k) && (!kint(N[a].k) || ksize(N[a].k) > ksize(k))) { bad("argument of abs is not an integer of its parameter's width or less"); return -1; }
                 if (kint(k) && ksize(k) == 4) a = conv(a, kpromote(N[a].k)); else a = conv(a, k);
@@ -1576,7 +1576,7 @@ private:
             }
             case Node::SHL: case Node::SHR: {
                 int a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0) return -1;
-                if (is_mask(N[a].op) || is_mask(N[b].op)) { bad("comparison result used as a number"); return -1; }
+                if ((a = number(a)) < 0 || (b = number(b)) < 0) return -1;
                 const Kind k = kpromote(N[a].k);
                 if (!kint(k) || !kint(N[b].k)) { bad("shift of a floating-point value"); return -1; }
                 if (!N[b].inv) { bad("shift count varies"); return -1; }
@@ -1602,7 +1602,7 @@ private:
                 if (mode == 1 && ksize(to) < 4) for (int* x : {&N[n].a, &N[n].b})   // `(uint8_t)(...)` is the store's own truncation
                     if (N[*x].op == Node::CAST && ksize(N[*x].k) == ksize(to)) { const int in = N[*x].a; N[*x].k = K_NONE; *x = in; }
                 int c = tymask(N[n].c), a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0 || c < 0) return -1;
-                if (is_mask(N[a].op) || is_mask(N[b].op)) { bad("comparison result used as a number"); return -1; }
+                if ((a = number(a, N[b].k)) < 0 || (b = number(b, N[a].k)) < 0) return -1;
                 Kind k = kcommon(N[a].k, N[b].k);
                 if (mode == 1) k = ksize(to) < 4 ? K_I32 : to;
                 else if (mode == 2) k = kcommon(kcommon(to, N[a].k), N[b].k);
@@ -1619,6 +1619,29 @@ private:
             }
             default: bad("expression"); return -1;
         }
+    }
+    // The result of a comparison as a number: the lanes hold a mask, -1 where C says 1. `to`: what it meets or becomes. In lanes of 64 bits it can only be a number
+    // of 64 bits (or a double), in lanes of 32 an int (or a float).
+    int number(int a, Kind to = K_NONE) {
+        if (a < 0 || !is_mask(N[a].op)) return a;
+        const int w = ksize(N[a].k);
+        const Kind k = kfloat(to) && ksize(to) == w ? to : w == 4 ? K_I32 : w == 8 && kint(to) && ksize(to) == 8 ? K_I64 : K_NONE;
+        if (!opt.bytes || k == K_NONE) { bad("comparison result used as a number"); return -1; }
+        Node one; one.op = Node::LIT; one.k = k; one.ival = 1; one.inv = true;
+        Node m; m.k = k; m.t0 = N[a].t0; m.t1 = N[a].t1;
+        if (kfloat(k)) { Node zero = one; zero.ival = 0; m.op = Node::COND; m.c = a; m.a = node(one); m.b = node(zero); }
+        else { m.op = Node::AND; m.a = a; m.b = node(one); }
+        return node(m);
+    }
+    // `r += (T)(a[i] == t)`, `r -= -(x > y)`: a count, whatever the width of the sum
+    void counts(Stmt& st) {
+        if (st.k != Stmt::REDUCE || st.cond >= 0 || (st.op != '+' && st.op != '-') || !kint(acc_kind(st.acc))) return;
+        int v = st.val; char op = st.op;
+        while (v >= 0 && ((N[v].op == Node::CAST && kint(N[v].k)) || N[v].op == Node::NEG)) { if (N[v].op == Node::NEG) { op = op == '+' ? '-' : '+'; } v = N[v].a; }
+        if (v < 0 || !is_mask(N[v].op)) return;
+        // (a sign and then a cast to something narrower than the sum, or unsigned, is another number)
+        if (op != st.op || N[st.val].op == Node::NEG) for (int x = st.val; x != v; x = N[x].a) if (N[x].op == Node::CAST && (kunsigned(N[x].k) || ksize(N[x].k) < 4)) return;
+        st.cond = v; st.val = lit_one(); st.op = op;
     }
     int against_zero(Node::Op op, int n) {
         Node z; z.op = Node::LIT; z.k = K_I32; z.inv = true; N.push_back(z);
@@ -4402,7 +4425,7 @@ private:
                     continue;
                 }
                 int v = ty(st.val); if (v < 0) return false;
-                if (is_mask(N[v].op)) { bad("comparison result used as a number"); return false; }
+                if ((v = number(v, st.k == Stmt::STORE ? refs[st.ref].sym.k : st.k == Stmt::TEMPSET ? temps[st.temp].k : acc_kind(st.acc))) < 0) return false;
                 if (st.cond >= 0) { st.cond = tymask(st.cond); if (st.cond < 0) return false; }
                 roots.push_back(v);
                 if (st.k == Stmt::STORE) {
@@ -4581,6 +4604,7 @@ private:
             }
             return true;
         };
+        if (opt.bytes) for (auto& st : stmts) counts(st);
         const auto stmts_p = stmts; const auto N_p = N; const auto refs_p = refs;
         bool vec_ok = try_vector();
         if (!vec_ok && !down && all_pure && opt.bytes && !narrow_temp) {
@@ -5315,7 +5339,7 @@ private:
 // Rewrites the recognised loops of one preprocessed translation unit. Returns their number; `out` is
 // only written when it is not zero. report: one line per loop.
 inline int rewrite(std::string_view src, std::string& out, const Options& opt, std::vector<std::string>* report = nullptr, std::vector<Tok>* toks = nullptr) {
-    if (src.find("for") == std::string_view::npos && src.find("mem") == std::string_view::npos) return 0;
+    if (src.find("for") == std::string_view::npos && src.find("mem") == std::string_view::npos && !(opt.scan && src.find("while") != std::string_view::npos)) return 0;
     Rewriter r(src, opt, toks);
     std::vector<std::string> rep1;
     const int n = r.run(out, report ? &rep1 : nullptr);

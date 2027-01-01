@@ -32,13 +32,23 @@ def cond(t, tmp, d=0):
     a = side(t, tmp); b = R.choice([lit(t), lit(t), lit(t), "v", "w", side(t, tmp)])
     if R.random() < .15: a, b = b, a
     return "%s %s %s" % (a, R.choice(["==", "==", "!=", "<", ">", "<=", ">="]), b)
+def num(t, tmp):
+    """a comparison, && || or ! whose result is used as a number"""
+    c = "(%s)" % cond(t, tmp); ty = R.choice(["int", "long", "unsigned", "unsigned long", "unsigned char", "signed char", "short", "double", "float", "char", "unsigned short"]); x = R.choice(["a[i]", "b[i]", "3", "w"])
+    if t in ("float", "double") and x == "w": x = "2"
+    o = "^" if t not in ("float", "double") else "+"
+    return R.choice(["(%s)%s" % (ty, c), "(%s)%s" % (ty, c), "-%s" % c, "~%s" % c, "%s << %d" % (c, R.randrange(1, 6)), "%s >> 1" % c, "%s * %s" % (c, x), "%s * 5" % c, "%s + %s" % (c, cond(t, tmp) if R.random() < .3 else x), "%s - %s" % (x, c),
+                     "%s %s %s" % (c, o, x), "%s & 3" % c, "%s | 4" % c, "(%s ? %s : 7)" % (cond(t, tmp), c), "(%s ? %s : %s)" % (cond(t, tmp), c, x), "!%s" % c, "!%s" % elem(t), "(%s)-%s" % (ty, c), "-(%s)%s" % (ty, c), "(%s)(%s)%s" % (R.choice(["long", "int", "unsigned"]), ty, c),
+                     "%s > %s" % (c, cond(t, tmp, 2)) if R.random() < .5 else "%s == 1" % c, "(%s)%s * %s" % (ty, c, x)])
 def func(k):
     t = R.choice(NARROW * 2 + list(T)); ta = R.choice(ACC); tb = R.choice(ACC); body, tmp = [], []
     if R.random() < .35 and t not in ("float", "double"):
         tt = R.choice([t, t, "int"]); body.append("%s c = %s;" % (tt, R.choice(["a[i]", "a[i]", "a[i] + 1", "a[i] ^ b[i]"]))); tmp = ["c"]
         if R.random() < .4: body.append("if (%s) c %s;" % (cond(t, tmp), R.choice(["+= 32", "= 7", "^= 32", "= b[i]", "-= 1"])))
-    form = R.randrange(13)
-    if form <= 2: body.append("if (%s) r%s;" % (cond(t, tmp), R.choice(["++", "--", " += 3", " -= w", " += 1"])))
+    form = R.randrange(17)
+    if form >= 13:
+        v = num(t, tmp); body.append(R.choice(["r += %s;", "r += %s;", "r -= %s;", "r |= (long)(%s);", "d[i] = %s;", "d[i] = %s;", "if (a[i] != b[i]) r += %s;"]) % v)
+    elif form <= 2: body.append("if (%s) r%s;" % (cond(t, tmp), R.choice(["++", "--", " += 3", " -= w", " += 1"])))
     elif form == 3: body.append("r += %s;" % cond(t, tmp))
     elif form == 4: body.append("r |= %s;" % cond(t, tmp))
     elif form == 5: body.append("r &= %s;" % cond(t, tmp))
