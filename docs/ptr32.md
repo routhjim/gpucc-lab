@@ -8,7 +8,7 @@ and nothing is marked in it:
     gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
 **On by default** for an invocation that sees the whole program. `-fno-ptr32` or `GPUCC_PTR32=0` turn it off, and so does `-fno-strict-aliasing`.
-Nothing is chosen at `-O0`, with `-c`, or with object files among the inputs. The analysis costs compile time where it runs (SQLite with its shell
+Nothing is chosen at `-O0` (unless `-fptr32` is given), with `-c`, or with object files among the inputs. The analysis costs compile time where it runs (SQLite with its shell
 0.65 -> 1.16 s, Lua 0.41 -> 0.55 s); a faster one is in work.
 
 A program in which nothing is taken compiles and links exactly as without the option.
