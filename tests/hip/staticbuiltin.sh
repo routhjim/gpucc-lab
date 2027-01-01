@@ -61,7 +61,7 @@ for f in $fs; do b=$(basename $f .c)
 done
 # not computed, or no constant: an error, whatever follows
 n=0; rm -f $W/e*.c; mkdir -p $W/bad
-for e in '__builtin_nans("")' '__builtin_nan("0x12")' 'atoi("3")' 'getpid()' '__builtin_strlen(buf)' 'strlen("abc" + 1)' 'abs(v)' 'v' '__builtin_strcmp("a", "b")'; do
+for e in '__builtin_nans("")' 'atoi("3")' 'getpid()' '__builtin_strlen(buf)' 'strlen("abc" + 1)' 'abs(v)' 'v' '__builtin_strcmp("a", "b")'; do
   for d in "double x = $e, y = 3.5;" "int f(void) { static long x = $e, y = 2; return x + y; }"; do n=$((n + 1))
     printf '#include <string.h>\n#include <stdlib.h>\nextern int v; extern char buf[]; int getpid(void);\n%s\n' "$d" > $W/bad/b$n.c
   done
@@ -72,4 +72,12 @@ grep -q undeclared $W/e.log && { echo "a declarator behind a refused initialiser
 # ordinary code: NAN is the positive one there too
 printf '#include <math.h>\n#include <stdio.h>\nint main(void) { double d = NAN; float f = NAN; printf("%%g %%g %%g %%d\\n", d, f, -NAN, signbit(d) != 0); return 0; }\n' > $W/n.c
 gcc -w $W/n.c -o $W/n.g -lm; $G $W/n.c -o $W/n.p -lm > /dev/null 2>&1; [ "$($W/n.p)" = "$($W/n.g)" ] || { echo "NAN in code: $($W/n.p) instead of $($W/n.g)"; bad=1; }
+# a NaN with a payload, by its bits
+cat > $W/pay.c <<'EOF'
+#include <stdio.h>
+#include <string.h>
+double x = __builtin_nan("0x12"), y = 3.5; float f = __builtin_nanf("0x34"), g = -__builtin_nanf("7"); struct { int k; double v; } u = { 1, __builtin_nan("0xABCDEF0123") };
+int main(void) { static double z = __builtin_nan("18"); unsigned long a, b, c; unsigned d, e; memcpy(&a, &x, 8); memcpy(&b, &u.v, 8); memcpy(&c, &z, 8); memcpy(&d, &f, 4); memcpy(&e, &g, 4); printf("%lx %lx %lx %x %x %g\n", a, b, c, d, e, y); return 0; }
+EOF
+gcc -w $W/pay.c -o $W/pay.g; $G $W/pay.c -o $W/pay.p > /dev/null 2>&1; [ "$($W/pay.p)" = "$($W/pay.g)" ] || { echo "NaN with a payload: $($W/pay.p) instead of $($W/pay.g)"; bad=1; }
 exit $bad

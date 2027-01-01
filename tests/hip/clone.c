@@ -26,6 +26,10 @@ static int viaptr(const int *a, int n) { int s = 5; for (int i = 0; i < n; i++) 
 static int wide(const int *a, long n) { int s = 0; for (int i = 0; i < n; i++) s += a[i] + sizeof n; return s; }        /* a long stays a long */
 static int hides(const int *a, int (*inner)(const int *, int)) { return inner(a, 6); }
 static int other(const int *a, int n) { return a[0] - n; }
+// the constant parameter in the length of another one: a[n], a[static n + 1], names of a function pointer's own parameters
+static int vla1(int n, int a[n]) { int r = 0; for (int i = 0; i < n; i++) r += a[i] * i; return r; }
+static int vla3(int n, const int a[static n + 1], int (*cb)(int n, int a[n])) { int r = 0; for (int i = 0; i < n; i++) r += a[i + 1]; return r + cb(2, (int *)a); }
+static int vlacb(int n, int a[n]) { return a[n - 1] + n; }
 int main(void) {
     static u8 P[2000], Q[2000]; static int A[64]; static long L[64]; int16_t D[64]; unsigned long h = 7;
     for (int i = 0; i < 2000; i++) { P[i] = i * 37; Q[i] = i * 91 + 3; } for (int i = 0; i < 64; i++) { A[i] = i * i - 70; L[i] = i * 1000003L; }
@@ -36,4 +40,5 @@ int main(void) {
     H(early(A)); H(proto(A, 5, -2)); H(proto(A, 9, proto(A, 4, 1))); H(all(8, 3)); H(all(20, 3)); H(all(A[9] & 15, 1)); H(neg(L, 6, -3)); H(neg(L, 6, 2)); H(outer(A, 5, 3)); H(outer(A, 5, 4));
     H(changes(A, 9)); H(addr(A, 9)); H(addr2(A, 9)); H(shadow(A, 9)); { struct S q = {3, 4}; H(member(&q, A, 9)); } H(counter(A, 9)); H(counter(A, 4)); H(label(A, 9)); H(rec(A, 9)); H(strlen(name(A, 9)));
     int (*volatile f)(const int *, int) = viaptr; H(f(A, 7)); H(viaptr(A, 7)); H(wide(A, 9)); H(hides(A, other)); H(inner(A, 1)); H(inner(A, 0));
+    { int w[12]; for (int i = 0; i < 12; i++) w[i] = i * 7 % 5 + 1; H(vla1(9, w)); H(vla3(6, w, vlacb)); H(vla1(w[3], w)); }
     return 0; }
