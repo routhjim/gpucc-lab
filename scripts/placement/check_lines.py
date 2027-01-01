@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check_lines.py [-v] <object or program>...: the pieces of straight code in front of every jump table, and those that lie across a 64-byte line.
 A piece goes from a jump target to the jump that leaves it: the one that ends in `jmp *table`, the one that alone jumps to that, and so on up to the join
-where several jumps arrive (docs/placement.md). Counts: in one line / across a line / longer than a line; exit status 1 if any lies across one.
+where several jumps arrive, without a call (docs/placement.md). Counts: in one line / across a line / longer than a line; exit status 1 if any lies across one.
 -v lists those across a line; "falls in" means that the code in front runs into the piece."""
 import sys, re, subprocess, struct, bisect, collections
 def out(*c): return subprocess.run(c, stdout=-1, text=True).stdout
@@ -56,7 +56,7 @@ def pieces(f, a, e):
         for c in range(4):
             s, last = i, i
             # NOPs in front of a target are padding, not part of it: a target is found before them
-            while s > 0 and ins[s][0] not in src and not stop(s - 1): s -= 1
+            while s > 0 and ins[s][0] not in src and not stop(s - 1) and not ins[s - 1][2].startswith('call'): s -= 1
             if ins[s][0] not in src or ins[s][0] == a: break
             A, E = ins[s][0], ins[i][0] + len(ins[i][1])
             seen[(A, E)] = s > 0 and not stop(s - 1)
