@@ -200,11 +200,16 @@ std::string gpu_frontend_place_of(uint32_t tu, const std::string& name);      //
 // stderr what was taken and why other calls were not, bit 2 = the files of this compilation are linked into one program by the same
 // command (proofs may cross files), bit 3 = strict aliasing. Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_idle(int mode);
+// Calls that only read memory, once per loop (src/onecall_rewrite.hpp): 0 = off, bit 0 = on, bit 1 = report, bit 2 = as above, one program.
+void gpu_frontend_set_onecall(int mode);
 
 // Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become
 // common symbols). Applies to the gpu_run_backend_arch_d calls that follow.
 void gpu_backend_set_obj_opts(int mode);
 void gpu_backend_set_implicit_functions(bool on);
+// -E: gpu_run_frontend stops behind the preprocessor and leaves the text of each file of the wave here (markers: `# 12 "x.h"` where the file changes)
+struct PpOnly { bool on = false, markers = true; std::vector<std::string> text; };
+PpOnly& gpu_frontend_pp_only();
 void gpu_backend_set_visibility(uint32_t v);      // -fvisibility=: 0 default, 2 hidden, 3 protected, 4 internal
 
 std::vector<std::pair<uint32_t, std::string>> gpu_frontend_errors();   // of the last gpu_run_frontend: missing include files, #error, limits

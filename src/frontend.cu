@@ -8,6 +8,8 @@
 #include "gpu_vec_rewrite.hpp"
 #include "clone_rewrite.hpp"
 #include "idle_rewrite.hpp"
+#include "onecall_rewrite.hpp"
+#include <chrono>
 #include "ptr32_select.hpp"
 #include <map>
 #include <memory>
@@ -221,6 +223,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.tight = (g_vectorize_mode & 512) == 0;
     vo.walk = (g_vectorize_mode & 2048) == 0;
     vo.members = (g_vectorize_mode & 4096) == 0;
+    vo.counter = (g_vectorize_mode & 8192) == 0;
     std::string out, piece, copies;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {
@@ -379,6 +382,58 @@ static bool ptr32_finish(Ptr32Job& j, TokenStreamSoA& ts, TuDesc* d_tus) {
     return true;
 }
 
+// ---- calls that only read, once per loop (onecall_rewrite.hpp, docs/aocc.md) ----
+static int g_once_mode = 0;
+void gpu_frontend_set_onecall(int mode) { g_once_mode = mode; }
+struct OnceJob {
+    std::vector<char> h; std::vector<TuDesc> tus; std::vector<uint32_t> order; std::vector<std::string_view> text;
+    std::vector<std::string> out; std::vector<std::vector<std::string>> rep; int n = 0; std::thread thr;
+    void run() {
+        const auto t0 = std::chrono::steady_clock::now();
+        n = gpucc_ic::once_all(text, out, (g_once_mode & 2) ? &rep : nullptr, (g_once_mode & 4) != 0);
+        if (getenv("GPUCC_TRACE")) fprintf(stderr, "[TRACE] onecall: %d calls, %.1f ms\n", n, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    ~OnceJob() { if (thr.joinable()) thr.join(); }
+};
+static std::unique_ptr<OnceJob> once_start(const TokenStreamSoA& ts, const TuDesc* d_tus, uint32_t num_tus, bool beside) {
+    if (ts.src_size == 0 || num_tus == 0) return nullptr;
+    auto j = std::make_unique<OnceJob>(); j->h.resize(ts.src_size); j->tus.resize(num_tus);
+    CUDA_CHECK(cudaMemcpy(j->h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(j->tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    for (uint32_t i = 0; i < num_tus; i++) j->order.push_back(i);
+    std::sort(j->order.begin(), j->order.end(), [&](uint32_t a, uint32_t b) { return j->tus[a].pp_off < j->tus[b].pp_off; });
+    uint64_t end = 0;
+    for (uint32_t oi : j->order) {
+        const TuDesc& t = j->tus[oi];
+        if (t.error_code != 0 || t.pp_off < end || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return nullptr;
+        end = (uint64_t)t.pp_off + t.pp_len; j->text.push_back(std::string_view(j->h.data() + t.pp_off, t.pp_len));
+    }
+    if (beside) { OnceJob* q = j.get(); j->thr = std::thread([q] { q->run(); }); } else j->run();
+    return j;
+}
+// Waits for it; true: the text on the device is now the original one with the calls rewritten.
+static bool once_finish(OnceJob& j, TokenStreamSoA& ts, TuDesc* d_tus) {
+    if (j.thr.joinable()) j.thr.join();
+    for (size_t oi = 0; oi < j.rep.size(); oi++) for (auto& r : j.rep[oi]) fprintf(stderr, "gpucc: onecall: input %u: %s\n", j.tus[j.order[oi]].tu_id, r.c_str());
+    if (j.n == 0) return false;
+    std::string out; size_t at = 0;
+    for (size_t oi = 0; oi < j.order.size(); oi++) {
+        TuDesc& t = j.tus[j.order[oi]]; out.append(j.h.data() + at, t.pp_off - at); at = (size_t)t.pp_off + t.pp_len;
+        const uint32_t b = (uint32_t)out.size(); if (j.out[oi].empty()) out.append(j.text[oi]); else out += j.out[oi];
+        t.pp_off = b; t.pp_len = (uint32_t)out.size() - b;
+    }
+    out.append(j.h.data() + at, j.h.size() - at);
+    if (out.size() + 64u > ts.src_cap) {
+        if (ts.d_src) cudaFree(ts.d_src);
+        ts.src_cap = (uint32_t)out.size() + (uint32_t)(out.size() >> 3) + 65536u;
+        CUDA_CHECK(cudaMalloc(&ts.d_src, ts.src_cap));
+    }
+    ts.src_size = (uint32_t)out.size();
+    CUDA_CHECK(cudaMemcpy(ts.d_src, out.data(), out.size(), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_tus, j.tus.data(), sizeof(TuDesc) * j.tus.size(), cudaMemcpyHostToDevice));
+    return true;
+}
+
 // The passes over the preprocessed text in front of the lexer, each text in, text out.
 static void rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
     if (g_gk_mode) kernel_rewrite_pp(ts, d_tus, num_tus);
@@ -397,6 +452,33 @@ std::vector<std::pair<uint32_t, std::string>> gpu_frontend_errors() {
 
 #include "check_run.hpp"
 
+PpOnly& gpu_frontend_pp_only() { static PpOnly p; return p; }
+static void pp_only_text(const GpuVfs& vfs, const TokenStreamSoA& ts, const TuDesc* d_tus, uint32_t n) {
+    PpOnly& P = gpu_frontend_pp_only(); P.text.assign(n, "");
+    std::vector<TuDesc> tus(n); std::string h(ts.src_size, '\0');
+    if (n) CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * n, cudaMemcpyDeviceToHost));
+    if (ts.src_size) CUDA_CHECK(cudaMemcpy(&h[0], ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    // the pieces the text was put together from: file and line of each
+    GpuPpCache& C = g_pp_cache; const uint32_t nc = P.markers ? C.last_chunks : 0u; std::vector<uint32_t> off(nc + 1); std::vector<PpChunk> ch(nc); std::vector<VfsFileEntry> fe(nc ? vfs.num_files : 0); std::string paths;
+    if (nc) {
+        CUDA_CHECK(cudaMemcpy(off.data(), C.cout_off.ptr, sizeof(uint32_t) * (nc + 1), cudaMemcpyDeviceToHost)); CUDA_CHECK(cudaMemcpy(ch.data(), C.flat_chunks.ptr, sizeof(PpChunk) * nc, cudaMemcpyDeviceToHost));
+        if (!fe.empty()) CUDA_CHECK(cudaMemcpy(fe.data(), vfs.d_files, sizeof(VfsFileEntry) * fe.size(), cudaMemcpyDeviceToHost));
+        size_t pn = 0; for (const auto& f : fe) pn = std::max(pn, (size_t)f.shown_off + f.shown_len); paths.resize(pn); if (pn) CUDA_CHECK(cudaMemcpy(&paths[0], vfs.d_paths, pn, cudaMemcpyDeviceToHost));
+    }
+    for (uint32_t t = 0; t < n; t++) {
+        const size_t b = tus[t].pp_off, e = std::min(b + tus[t].pp_len, h.size()); if (b >= e) continue;
+        std::string& o = P.text[t]; size_t at = b; int32_t file = -2;
+        for (size_t c = (size_t)(std::lower_bound(off.begin(), off.end(), (uint32_t)b) - off.begin()); nc && c < nc && off[c] < e; c++) {
+            const PpChunk& k = ch[c]; if (k.file_id < 0 || (size_t)k.file_id >= fe.size() || k.file_id == file || off[c] < at || (k.flags & (CHK_TMPL_BLOB | CHK_TU_END)) || off[c + 1] == off[c]) continue;
+            if (off[c] > b && h[off[c] - 1] != '\n') continue;      // (in the middle of a line)
+            o.append(h, at, off[c] - at); at = off[c]; file = k.file_id;
+            o += "# " + std::to_string(k.line_start) + " \"" + paths.substr(fe[file].shown_off, fe[file].shown_len) + "\"\n";
+        }
+        o.append(h, at, e - at); while (!o.empty() && o.back() == '\0') o.pop_back();
+        if (!o.empty() && o.back() != '\n') o.push_back('\n');
+    }
+}
+
 void gpu_run_frontend(
     const GpuVfs& vfs,
     TuDesc* d_tus, uint32_t num_tus,
@@ -408,6 +490,7 @@ void gpu_run_frontend(
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
     g_check_errors.clear(); g_check_unknown.clear(); check_free(std::move(g_check_late));
+    if (gpu_frontend_pp_only().on) { pp_only_text(vfs, ts, d_tus, num_tus); return; }
     const bool late = ts.src_size > (16u << 20) && !getenv("GPUCC_CHECK_EARLY") && !g_gk_mode && !g_offload_mode && !g_idle_mode && !(g_vectorize_mode & 1) && !gpu_frontend_ptr32().on;
     auto chk = check_start(ts, d_tus, num_tus, d_tu_pch_id, false, late);
     if (chk && !late) check_generic(*chk, ts);
@@ -415,6 +498,13 @@ void gpu_run_frontend(
     // is taken, and what those made of the original text stands. Else they run again, on the edited text, which takes no longer than
     // if they had waited. (One after the other when one of them reports, so that nothing is reported twice.)
     std::unique_ptr<Ptr32Job> p32; g_nest_done.clear();
+    // Calls made once per loop: the same way, and before small pointers. Hardly any program has one: where there is one, the others start again.
+    std::unique_ptr<OnceJob> once;
+    if (g_once_mode && !d_tu_pch_id) {       // the proof has to see every declaration
+        const bool beside = !gpu_frontend_ptr32().none && !gpu_frontend_ptr32().report && !g_gk_mode && !g_idle_mode && !(g_offload_mode & 2) && !(g_vectorize_mode & 2) && (g_offload_mode || (g_vectorize_mode & 1));
+        once = once_start(ts, d_tus, num_tus, beside);
+        if (once && !beside) { once_finish(*once, ts, d_tus); once.reset(); }
+    }
     if (gpu_frontend_ptr32().on) {
         const bool beside = !gpu_frontend_ptr32().none && !g_gk_mode && !g_idle_mode && !(g_offload_mode & 2) && !(g_vectorize_mode & 2) && (g_offload_mode || (g_vectorize_mode & 1));
         p32 = ptr32_start(ts, d_tus, num_tus, beside);
@@ -422,6 +512,10 @@ void gpu_run_frontend(
         if (gpu_frontend_ptr32().none && !gpu_frontend_ptr32().taken) gpu_frontend_ptr32().none();
     }
     rewrite_pp(ts, d_tus, num_tus);
+    if (once && once_finish(*once, ts, d_tus)) {
+        if (p32) { p32.reset(); p32 = ptr32_start(ts, d_tus, num_tus, true); }      // (waits for the one on the old text)
+        g_nest_done.clear(); rewrite_pp(ts, d_tus, num_tus);
+    }
     if (p32 && ptr32_finish(*p32, ts, d_tus)) rewrite_pp(ts, d_tus, num_tus);
     if (late) g_check_late = std::move(chk); else if (chk) check_finish(std::move(chk), vfs, &ts, d_tus, d_tu_pch_id);
     prof.total_pp_bytes = ts.src_size;

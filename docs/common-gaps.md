@@ -192,7 +192,86 @@ The ten hottest places, in % of their program:
 
 What follows: pressure is a small part. Saves on entry (3, and 6.2% of SQLite) need shrink-wrapping or registers chosen by it. Places 4 and 5 are inlining, not allocation: with `FSE_initCState2` and `BIT_reloadDStream` in line no address is left. Place 8 needs halves of a struct copy.
 
+## Rounds: the same functions, ours and gcc's
+
+A standing job. `scripts/gccstudy/funcdiff.py all` ranks the functions in which we execute most more than gcc -O3; `funcdiff.py <program>` shows their blocks side by side. Each round: the table, the
+cheapest general fix by hand, then built. Cycles come from samples on a shared machine: differences under 5 points say little.
+
+### 2027-01-01, batch3 1ce9909 with the rule for tables below
+
+Cycles were taken in the timing slot; for the five programs with empty cells other work was running beside it.
+
+| program | instr. ours / gcc | cycles ours / gcc |
+|---|---:|---:|
+| particlefilter | 1.11 | 1.60 |
+| kmeans | 1.13 | 1.09 |
+| bh | 1.52 | 1.31 |
+| zstd | 1.47 | 1.66 |
+| em3d | 1.04 | 0.93 |
+| power | 1.94 | 1.24 |
+| sqlite | 1.35 | 1.36 |
+| x264 | 1.57 | 1.26 |
+| lud | 1.09 | 1.06 |
+| zlib | 0.95 | 0.95 |
+| lavaMD | 1.40 | |
+| leukocyte | 1.21 | |
+| tsp | 1.66 | |
+| bisort | 1.56 | |
+| lua | 1.29 | |
+
+| program | function | instr. ours | gcc | cycles ours | gcc | gap, % of the program's cycles | extra instructions by class, % of the program's |
+|---|---|---:|---:|---:|---:|---:|---|
+| power | `optimize_node` | 2835 | 1143 | 1497 | 1120 | +22.7 | frame +38.3, fp +24.8, repeat +13.9, load +6.3, addr +5.4, move +5.1, cond +2.4, branch +2.4, store +1.6 |
+| tsp | `tsp` +conquer +merge +reverse | 1218 | 622 |  |  |  | move +30.2, load +16.5, cond +11.3, repeat +8.6, branch +7.3, fp -4.6, store -1.6 |
+| bisort | `Bimerge` | 1304 | 718 |  |  |  | call +12.0, branch +11.9, load +7.6, cond +6.3, move +6.1, const -4.3, extend +4.3, arith +1.9, store -0.7 |
+| zstd | `ZSTD_decompressSequences` +ZSTD_execSequence +BIT_reloadDStream +ZSTD_wildcopy | 1030 | 637 | 253 | 131 | +32.8 | frame +10.4, simd -4.6, store +4.1, call +4.1, load +3.2, move +1.9, cond +1.8, branch +1.5, invar +1.1, const +0.7 |
+| bh | `walksub` | 1157 | 775 | 732 | 352 | +38.5 | frame +16.7, store +4.2, cond +2.1, simd -1.9, addr -1.2, extend +1.1, move -0.9, call +0.7 |
+| lua | `luaD_precall` | 821 | 500 |  |  |  | frame +6.6, move +4.5, call +2.4, store +2.3, branch +1.4, nop +1.3, addr +1.1, repeat +0.8, arith -0.6 |
+| particlefilter | `particleFilter` +findIndex | 3910 | 3006 | 1250 | 546 | +67.0 | arith +8.0, frame +7.3, load -4.1, fp +2.5, extend +2.2, repeat +1.2, simd -1.0, move +0.8 |
+| bh | `gravsub` | 1085 | 790 | 428 | 540 | -11.4 | frame +9.9, simd -8.9, fp +8.7, store +2.8, branch +2.3, cond +2.3, load +1.2, move -0.7, call +0.6 |
+| zstd | `ZSTD_compressBlock_doubleFast` +ZSTD_compressBlock_doubleFast_noDict_generic +ZSTD_count +ZSTD_storeSeq | 686 | 454 | 160 | 101 | +15.7 | frame +3.2, move +2.5, addr +2.0, load -1.9, call +1.9, branch +1.7, arith +1.5, store +0.9, repeat +0.7, extend +0.7, invar +0.7 |
+| leukocyte | `ellipsetrack` +MGVF +heaviside | 21466 | 11750 |  |  |  | frame +6.1, load +3.7, fp +1.6, move +0.8 |
+| x264 | `get_ref` +pixel_avg | 1075 | 307 | 236 | 86 | +8.5 | frame +2.4, addr +2.1, branch +1.9, arith +1.4, cond +1.2, move +1.2, fp +0.8, extend +0.6 |
+| kmeans | `kmeans_clustering` +euclid_dist_2 +find_nearest_point | 19584 | 16799 | 5659 | 5130 | +7.8 | fp +20.1, simd -13.7, move -6.2, addr +4.9, frame +3.7, arith -2.4, repeat +1.8, branch -1.7, const +1.7, store +1.5, load +1.2, cond -1.2, call +1.1, extend +0.9 |
+| bisort | `RandTree` +skiprand +mult | 590 | 450 |  |  |  | repeat +6.0, addr -3.3, invar +2.2, arith +1.5, extend +1.5, move +1.3, frame +0.9, call +0.6 |
+| lua | `luaV_execute` | 1314 | 1153 |  |  |  | arith +8.3, move +3.3, frame +2.4, extend -2.4, load -0.7, branch +0.6 |
+| bh | `subdivp` | 181 | 22 | 52 | 17 | +3.5 | fp +2.4, move +2.1, frame +1.5, call +1.0, cond +0.9, load +0.8 |
+| x264 | `sub4x4_dct` +pixel_sub_wxh | 709 | 198 | 154 | 64 | +5.1 | frame +3.1, arith +2.7, simd -1.5, addr +1.4, branch +1.0, cond +0.9 |
+| lud | `lud_omp` | 4993 | 3987 | 1173 | 1022 | +5.6 | simd -6.7, addr +6.2, arith +5.4, extend +4.9, load -1.8, invar +1.2, repeat +0.6 |
+| sqlite | `sqlite3RunParser` +yy_find_shift_action +sqlite3Parser +yy_shift | 1088 | 715 | 387 | 243 | +8.6 | repeat +2.2, addr +1.3, load -1.2, arith +1.2, cond +1.1, call +1.1, extend +1.0, move +0.7, store -0.7 |
+| zlib | `longest_match` | 1189 | 834 | 440 | 348 | +7.0 | addr +4.0, extend +1.7, invar -1.6, load +0.7, cond +0.7 |
+| x264 | `pixel_hadamard_ac` | 633 | 237 | 128 | 55 | +4.1 | arith +3.7, move +1.0, simd -0.9, repeat +0.7 |
+
+What the pairs of blocks show:
+
+- **A table's numbers counted as code.** `ZSTD_LLcode` (a table of 64 numbers and one `return`) was called twice per sequence. Their tokens do not count any more ([inlining.md](inlining.md)). By hand, in the timing slot,
+  four rounds, all the same way: zstd 577 -> 543 M cycles (-6%), 2539 -> 2499 M instructions. Built: 585 -> 554.
+- **zstd's other helpers.** `BIT_reloadDStream` is refused because it takes the address of a `static const` object, `FSE_initCState2` for 102 tokens at a call outside a loop. In line, `ZSTD_encodeSequences_body` is left without
+  any address of a slot, and nothing is gained: no register is free for the slots all their life. Lowest of four rounds against 577: decompressor with the address moved out and a larger budget 566, `ZSTD_count` in the
+  match loop 559, `ZSTD_storeSeq` as well 575. The symbol table's two halves read one by one: 7% slower, one register more each.
+- **`GPUCC_INLINE_MAX_TOKS=384`, `COLD_TOKS=384`, `LOOPS=1` for everything: zstd 595, 3% slower.** An earlier -4.7% for the same settings did not hold up.
+- A shift count `64 - a - b`: gcc adds and negates, since the count is taken modulo 64; we load 64 and subtract twice. Three times per sequence in zstd's decompressor. Not built.
+- **bh's `walksub` copied into itself**: 1312 -> 1160 M cycles (-12%), four rounds. It had 129 tokens and a loop, and the limit for recursive functions was that for all others. Built.
+- Dropped after measuring: inlining a static function with a single caller whatever its size (SQLite between +2% and -1.5%, kmeans +0.5%); functions that call and use slots without `rbp` (two instructions per call are 1.9% of
+  SQLite's and under 1% of the others', and gcc itself is as fast with a frame pointer, 1639 against 1644 M cycles on SQLite).
+- `ZSTD_execSequence`: nine stores into the frame in front of its first compare (five saved registers, parameters).
+
+### 2027-01-01, second round: zstd and SQLite (6cf7c67)
+
+Nothing was built in this round. What was tried, in the timing slot unless noted, so that nobody tries it again:
+
+- **We execute two to three times as many calls as gcc**: SQLite 138 M against 68 M, x264 47 M against 16 M, zstd 23 M against almost none. Putting more in line does not pay, though: see the limits above, and small bodies with loops
+  ([inlining.md](inlining.md)).
+- **zstd's bit reader in registers.** `BIT_DStream_t` stays in the frame because calls of `BIT_reloadDStream` get its address, and every read loads and stores it. By hand, with its fast path written out at every place and the
+  rare path working on a copy, so that no address leaves: 565 to 577 M cycles against 552 to 622 (one of three rounds disturbed), no gain. The registers are missing elsewhere then.
+- **SQLite does not wait for instructions.** Cycles in which the front end delivered nothing (event 0xA9): 530 M, gcc 419 M, of 2206 and 1630. Our code is smaller than gcc's (1.61 against 1.72 MB), and function alignment 16 or 32, no
+  loop alignment or a smaller inlining budget are 1 to 7% slower. Cycles follow instructions (1.35 both). The 1.11 without such cycles in [vregs.md](vregs.md), section 8, no longer holds.
+- **Saving callee-saved registers**, with `push` and `pop`, million instructions: SQLite 501 against gcc's 168 (a fifth of its gap), x264 269 against 68, zstd 80 against 4. Twice as many entries, and more registers per entry
+  (`x264_pixel_satd_8x4` 6 against 1). Open; it belongs to the register stage.
+
 ## Tools
 
 - `scripts/gccstudy/gapclass.py`: builds the 15 programs, samples them, prints the tables above (`table`, `funcs`, `hist`, `idioms`, `ablate`, `list`).
 - `scripts/gccstudy/handasm.py`: the rewriting by hand.
+- `scripts/gccstudy/funcdiff.py`: function by function against gcc, blocks side by side.
+- `scripts/gccstudy/evcnt.c`: counts of raw Zen events for one run.

@@ -357,6 +357,8 @@ struct FuncCompilerT {
     uint32_t     cg_shared_head;   // newest `goto *` that jumps to the function's one shared dispatcher (they are
                                    // chained through their target fields until it exists), UINT32_MAX: none
     uint32_t     fn_tok_start, fn_tok_end;   // tokens of the whole function body (also in a part compiled on its own)
+    const TokenStreamSoA* fn_ts;             // ... and where they are
+    uint32_t     realign_at, realign_al, realign_sub;   // a frame with more alignment (realign_frame): the free ops (0: none), the alignment (0: no), the op that makes the frame
     uint32_t     num_rets;
     uint32_t     static_seq;
     uint32_t     asm_seq;
@@ -773,8 +775,85 @@ struct FuncCompilerT {
     // Their place in the frame has room to spare, and the aligned address inside it is worked out wherever the object is used (LocalVar::kind 5,
     // the alignment in the upper half of enum_val): nothing has to have run before, so a jump past the declaration does no harm, and the
     // frame, parameters on the stack, alloca and variable arrays are as in any other function.
-    __device__ __forceinline__ bool over_aligned(uint32_t tid, uint32_t al, bool asked) const {
-        return al > (is_kernel_model() ? 8u : 16u) && (asked || !ty_is_i128(env->types[tid])) && env->types[tid].kind != TY_VA_LIST;
+    // Two cases do without that: an object whose address nobody can see (seen_address) is placed like any other, and a function of a kernel
+    // with inline assembly, which is not optimised, aligns its frame (realign_frame), after which alignments in the frame hold by themselves.
+    __device__ __forceinline__ bool over_aligned(uint32_t tid, uint32_t al) {
+        return al > (is_kernel_model() ? 8u : 16u) && env->types[tid].kind != TY_VA_LIST && !realign_frame(al);
+    }
+    __device__ __noinline__ bool ty_has_array(uint32_t tid, int depth) const {
+        const TypeRec& t = env->types[tid];
+        if (t.kind == TY_ARRAY || depth > 15) return true;
+        if (t.kind != TY_STRUCT && t.kind != TY_UNION) return false;
+        for (uint32_t i = 0; i < t.members_count; i++) if (ty_has_array(env->fields[t.members_start + i].type_id, depth + 1)) return true;
+        return false;
+    }
+    // Can the code from cur on see where the local named h of type tid lies? Judged by the tokens, and yes in case of doubt: `&` in front of
+    // the name, an array (in it), inline assembly.
+    __device__ __noinline__ bool seen_address(uint64_t h, uint32_t tid) const {
+        if (ty_has_array(tid, 0)) return true;
+        for (uint32_t p = cur.pos; p < cur.end; p++) {
+            const uint8_t k = __ldg(cur.kinds + p);
+            if (k == TK_ASM) return true;
+            if (k != TK_GENERIC && k != TK_BUILTIN_CHOOSE_EXPR && (k != TK_IDENT || __ldg(cur.vals + p) != h)) continue;   // (`&_Generic(..)` may be of it)
+            uint32_t q = p;
+            while (q > 0u && (__ldg(cur.kinds + q - 1u) == TK_LPAREN || __ldg(cur.kinds + q - 1u) == TK_EXTENSION)) q--;
+            if (q > 0u && __ldg(cur.kinds + q - 1u) == TK_AMP) return true;
+        }
+        return false;
+    }
+    // The frame of a function with inline assembly in a kernel gets the alignment al (the ops kept free at its start, see finish_realign).
+    // false: not in this function. The barrier keeps the optimiser away for certain, also if the assembly is not reached after all.
+    __device__ __noinline__ bool realign_frame(uint32_t al) {
+#ifdef GPUCC_ARCH_D_ONLY
+        if (realign_at == 0u || !is_kernel_model() || par_in_chunk || par_desc != nullptr || va_overflow_off != 16 || rsa_rbp_off != 0 || al > 4096u) return false;
+        if (realign_al == 0u) a.asm_barrier();
+        if (al > realign_al) realign_al = al;
+        return true;
+#else
+        return false;
+#endif
+    }
+    // Inline assembly in the function, its own or that of a helper (which is inlined then)
+    __device__ __noinline__ bool body_has_asm() const {
+        for (uint32_t p = fn_tok_start; p < fn_tok_end; p++) {
+            const uint8_t k = __ldg(fn_ts->d_kind + p);
+            if (k == TK_ASM) return true;
+            if (k != TK_IDENT || __ldg(fn_ts->d_kind + p + 1u) != TK_LPAREN) continue;
+            const int32_t f = tu_find_sym(*env, fn_ts->d_src, env->sym_hash, fn_ts->d_val[p], fn_ts->d_src + fn_ts->d_off[p], fn_ts->d_len[p]);
+            if (f >= 0 && env->syms[f].is_inline_asm == 1) return true;
+        }
+        return false;
+    }
+    static constexpr uint32_t REALIGN_OPS = 9u;
+    // Start of such a function, from its `push rbp; mov rbp, rsp` on: below the aligned place the return address and the caller's rbp once
+    // more, so that a walk along the frame pointers sees what it expects, then the frame. Its last word keeps the first rbp for the end.
+    __device__ __noinline__ void finish_realign() {
+#ifdef GPUCC_ARCH_D_ONLY
+        if (realign_al == 0u || realign_at + REALIGN_OPS > a.cap) return;
+        max_frame_used = ((max_frame_used + 7) & ~7) + 8;
+        const int32_t keep = -max_frame_used;
+        a.mov_rm64(RBP, RBP, keep);
+        const uint32_t end = a.pos, sub = realign_at - 1u;
+        const auto frame = a.ops[sub];
+        a.pos = sub;
+        a.and_ri64(RSP, -(int32_t)realign_al);
+        if (realign_al > 16u) a.sub_ri64(RSP, (int32_t)realign_al - 16); else a.nop();
+        a.mov_rm64(R11, RBP, 8); a.push(R11);
+        a.mov_rm64(R11, RBP, 0); a.push(R11);
+        a.mov_rr64(R11, RBP);
+        a.mov_rr64(RBP, RSP);
+        a.ops[a.pos] = frame; realign_sub = a.pos; a.pos++;
+        a.mov_mr64(RBP, keep, R11);
+        a.pos = end;
+#endif
+    }
+    // rsp is a multiple of 16 here already: a call needs no alignment of its own
+    __device__ __forceinline__ bool call_aligned() const {
+#ifdef GPUCC_ARCH_D_ONLY
+        return realign_al != 0u && a.pending_pushes() == 0u;
+#else
+        return false;
+#endif
     }
     __device__ __forceinline__ int32_t over_slot(uint32_t size, uint32_t al) { return alloc_stack(size + al, 16); }
     __device__ __noinline__ void over_addr(int32_t slot, uint32_t size, int64_t ev) {   // to RAX; ev: alignment << 32
@@ -784,9 +863,9 @@ struct FuncCompilerT {
         a.and_ri64(RAX, -(int32_t)al);
     }
     // A local whose value is in the ordinary place `slot` already (parameters, __auto_type); false: no such alignment
-    __device__ __noinline__ bool over_local(uint64_t nh, uint32_t no, uint32_t nl, uint32_t tid, int32_t slot) {
+    __device__ __noinline__ bool over_local(uint64_t nh, uint32_t no, uint32_t nl, uint32_t tid, int32_t slot, bool here = true) {   // here: its scope begins at cur
         const uint32_t al = env->types[tid].align, size = env->types[tid].size ? env->types[tid].size : 8u;
-        if (!over_aligned(tid, al, false)) return false;
+        if (al <= 8u || (here && !seen_address(nh, tid)) || !over_aligned(tid, al)) return false;
         const int32_t to = over_slot(size, al);
         over_copy(to, size, al, slot);
         add_local(nh, no, nl, tid, to, 5, (int64_t)((uint64_t)al << 32), 0, -1);
@@ -2731,6 +2810,7 @@ struct FuncCompilerT {
         if (ro < env->rodata_cap && env->rodata_cap - ro >= 16u) { uint64_t w[2] = {v.m, v.se}; memcpy(env->rodata + ro, w, 16); }
         a.lea_rip_reloc(RAX, ro, 0, REL_RODATA);
     }
+    __device__ __noinline__ void f80_token() { f80_const(f80_of_token(cur)); }      // the literal at cur
     // A function of a library with one long double, the one at [RAX], as its argument. The result stays where it is returned.
     __device__ __noinline__ void f80_call1(const char* name, uint32_t rtid) {
         uint32_t n = 0; while (name[n]) n++;
@@ -3457,11 +3537,13 @@ struct FuncCompilerT {
                 // so that leaf accessors still inline after a large body was taken. A callee that is already
                 // being inlined further up (mutual recursion) is called instead.
                 if (!do_inline && hs.is_inline_asm == 5) {
+                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32);   // (tables are no code; need_ir above counts them)
+                    callee_toks -= tab_n;
                     const uint32_t budget = inl5_cap;
                     const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
                     int rej = -1;
                     const uint32_t pgo_rule = pgo_inline_rule(direct_sym, callee_toks);   // 0 without -fprofile-use
-                    const uint32_t self_n = (uint32_t)hs.val;   // calls of itself in the callee's body
+                    const uint32_t self_n = (uint32_t)((uint64_t)hs.val & 0xFFFFFFFFull);   // calls of itself in the callee's body
                     if (nargs != (int)nparams || nparams > 8u) rej = 2;
                     else if (a.pos + need_ir + 256u >= a.cap) rej = 3;
                     else if (self_n != 0u || direct_sym == (int32_t)func_sym_id) {
@@ -3476,6 +3558,7 @@ struct FuncCompilerT {
                     }
                     else if (inl5_toks + callee_toks > lim) rej = 4;
                     else if (pgo_rule == 1u) rej = 7;
+                    else if (tab_n && !inl5_in_loop()) rej = 7;            // every copy brings its own table: only where it pays
                     else if (pgo_rule != 2u && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
                     else {
@@ -3549,7 +3632,7 @@ struct FuncCompilerT {
                 push_scope();
                 for (uint32_t i = 0; i < nparams && i < 16 && (hft.members_start + i) < env->max_params; i++) {
                     const FuncParamRec& pr = env->params[hft.members_start + i];
-                    if (pr.name_len > 0 && !over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i])) {
+                    if (pr.name_len > 0 && !over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], false)) {
                         add_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], 0, pcval[i], pknown[i], pksym[i]);
                     }
                 }
@@ -3578,7 +3661,7 @@ struct FuncCompilerT {
                 SysvClass inl_rc{};
                 if (inl_is_agg) {
                     inl_rc = classify_sysv_agg(*env, hft.base);
-                    inl_over = inl_rc.n_eightbytes == 0 && over_aligned(hft.base, inl_rt.align, false);
+                    inl_over = inl_rc.n_eightbytes == 0 && over_aligned(hft.base, inl_rt.align);
                     inl_ret_slot = inl_over ? over_slot(inl_rt.size, inl_rt.align) : alloc_stack(inl_rt.size, inl_rt.align);
                     if (inl_rc.n_eightbytes == 0) {
                         int32_t sret_ptr_slot = alloc_stack(8, 8);
@@ -4045,7 +4128,7 @@ struct FuncCompilerT {
         if (ty_is_unsup(env->types[rtid])) tu_unsupported(*env, 0u, 0u);
         else if (env->types[rtid].kind == TY_F128) diag_long_double_call(direct_sym, false);
         int32_t ret_slot = 0;
-        const bool ret_over = ret_mem && over_aligned(rtid, env->types[rtid].align, false);   // (the callee may rely on it)
+        const bool ret_over = ret_mem && over_aligned(rtid, env->types[rtid].align);   // (the callee may rely on it)
         if (ty_is_agg(env->types[rtid]) && env->types[rtid].size > 0) {
             ret_slot = ret_over ? over_slot(env->types[rtid].size, env->types[rtid].align) : alloc_stack(env->types[rtid].size, env->types[rtid].align);
         }
@@ -4208,10 +4291,13 @@ struct FuncCompilerT {
         int32_t call_al = 16;
         for (int i = 0; i < nargs; i++) if (args[i].on_stack && ty_is_agg(env->types[args[i].tid])) { const int al = stack_arg_align(env->types[args[i].tid]); if (al > call_al) call_al = al; }
         int32_t stack_bytes = ((stack_qwords * 8 + call_al - 1) & ~(call_al - 1));
-        a.mov_rr64(R11, RSP);
-        a.sub_ri64(RSP, 16);
-        a.and_ri64(RSP, -call_al);
-        a.mov_mr64(RSP, 0, R11); // saved original RSP at [rsp + stack_bytes]!
+        const bool in_line = stack_bytes == 0 && call_aligned();
+        if (!in_line) {
+            a.mov_rr64(R11, RSP);
+            a.sub_ri64(RSP, 16);
+            a.and_ri64(RSP, -call_al);
+            a.mov_mr64(RSP, 0, R11); // saved original RSP at [rsp + stack_bytes]!
+        }
         if (stack_bytes > 0) a.sub_ri64(RSP, stack_bytes);
 
         // Populate stack arguments at [rsp + off]
@@ -4278,7 +4364,7 @@ struct FuncCompilerT {
 
         // Restore original RSP!
         if (stack_bytes > 0) a.add_ri64(RSP, stack_bytes);
-        a.mov_rm64(RSP, RSP, 0);
+        if (!in_line) a.mov_rm64(RSP, RSP, 0);
         // Reclaim dead call-argument & fn-ptr temp slots (cuts kernel stack frame sizes ~2-3x!)
         if (!any_arg_expr_alloc && frame_used > f_before_args) frame_used = f_before_args;
 
@@ -4363,6 +4449,23 @@ struct FuncCompilerT {
         return gen_postfix_addr(base, depth + 1);
     }
 
+    // `__builtin_choose_expr(c, a, b)` is the chosen one, also as an object: `&__builtin_choose_expr(1, x, y)`, `... = 5`
+    __device__ __noinline__ ExprVal gen_choose_addr(int depth) {
+        cur.pos++; cur.match(TK_LPAREN);
+        LocalTypedefTable lt = get_ltabs();
+        const int64_t cond = eval_const_expr_lt(cur, *env, &lt, 0, true);
+        cur.match(TK_COMMA);
+        if (!cond) { skip_dead_expr(TK_COMMA, TK_RPAREN); cur.match(TK_COMMA); }
+        const uint32_t from = cur.pos, save_c = a.pos, save_r = a.num_relocs;
+        ExprVal v = gen_addr(depth + 1);
+        if (cur.kind() != (cond ? TK_COMMA : TK_RPAREN)) {      // no object: a value
+            cur.pos = from; a.pos = save_c; a.num_relocs = save_r;
+            v = gen_assign(depth + 1); v.is_lval = false;
+        }
+        if (cond) { cur.match(TK_COMMA); skip_dead_expr(TK_RPAREN); }
+        cur.match(TK_RPAREN);
+        return v;
+    }
     __device__ __noinline__ ExprVal gen_primary_addr(int depth) {
         if (cur.kind() == TK_IDENT) {
             uint64_t h = cur.tok_val();
@@ -4428,7 +4531,7 @@ struct FuncCompilerT {
                         uint32_t cnt = init_len(tid, true);
                         tid = tu_make_array(*env, env->types[tid].base, cnt, true);
                     }
-                    if (over_aligned(tid, env->types[tid].align, false)) { gen_over_complit(tid, depth, true); return {tid, true, 0, 0}; }
+                    if (over_aligned(tid, env->types[tid].align)) { gen_over_complit(tid, depth, true); return {tid, true, 0, 0}; }
                     int32_t slot = alloc_stack(env->types[tid].size, env->types[tid].align);
                     gen_local_init(tid, slot, false, depth + 1);
                     a.lea(RAX, RBP, slot, env->types[tid].size ? env->types[tid].size : 8);
@@ -4442,6 +4545,7 @@ struct FuncCompilerT {
                 return {tid, false, 0, 0};
             }
         }
+        if (cur.kind() == TK_BUILTIN_CHOOSE_EXPR) return gen_choose_addr(depth);
         // Fallback: evaluate as value (RAX holds value, NOT address-of-pointer!)
         ExprVal fv = gen_primary(depth + 1);
         fv.is_lval = false;
@@ -4673,7 +4777,7 @@ struct FuncCompilerT {
         if (k == TK_FLOAT) {
             uint64_t bits = cur.tok_val();
             uint16_t fl   = cur.tok_flags();
-            if (fl & TF_LDOUBLE) { f80_const(f80_literal(cur.tok_str(), cur.tok_len())); cur.pos++; return {TID_F80, false, 0, 0}; }
+            if (fl & TF_LDOUBLE) { f80_token(); cur.pos++; return {TID_F80, false, 0, 0}; }
             cur.pos++;
             bool is_f32 = (fl & TF_FLOAT32) != 0;
             emit_float_imm(bits, is_f32);
@@ -4964,7 +5068,7 @@ struct FuncCompilerT {
                 uint32_t cnt = init_len(tid, true);
                 tid = tu_make_array(*env, env->types[tid].base, cnt, true);
             }
-            if (over_aligned(tid, env->types[tid].align, false)) { gen_over_complit(tid, depth); out = {tid, true, 0, 0}; return true; }
+            if (over_aligned(tid, env->types[tid].align)) { gen_over_complit(tid, depth); out = {tid, true, 0, 0}; return true; }
             int32_t slot = alloc_stack(env->types[tid].size, env->types[tid].align);
             gen_local_init(tid, slot, false, depth + 1);
             if (ty_is_agg(env->types[tid]) || env->types[tid].kind == TY_ARRAY) a.lea(RAX, RBP, slot, env->types[tid].size ? env->types[tid].size : 8);
@@ -9417,7 +9521,7 @@ struct FuncCompilerT {
                     }
                     const TypeRec& vt = env->types[decl_tid];
                     uint32_t al = (dalign > vt.align) ? dalign : (vt.align ? vt.align : 8);
-                    const bool over = over_aligned(decl_tid, al, dalign > 0) && !((dflags & SF_REGISTER) && dattr.asm_len > 0);
+                    const bool over = al > 8u && (dattr.cleanup_len > 0 || seen_address(nh, decl_tid)) && over_aligned(decl_tid, al) && !((dflags & SF_REGISTER) && dattr.asm_len > 0);
                     const uint32_t room = (vt.size ? vt.size : 8) + (over ? al : 0u);
                     int32_t slot = over ? over_slot(vt.size ? vt.size : 8, al) : alloc_stack(vt.size ? vt.size : 8, al);
                     if (dflags & SF_VOLATILE) {
@@ -12232,6 +12336,10 @@ struct FuncCompilerT {
         a.rex(true, 0, 0, RSP); a.emit8(0x81); a.modrm(3, 5, RSP); // sub rsp, imm32
         uint32_t frame_imm_at = a.pos;
         a.emit32(0);
+        realign_at = 0u; realign_al = 0u; va_overflow_off = 0; rsa_rbp_off = 0; fn_ts = cur.ts;
+#ifdef GPUCC_ARCH_D_ONLY
+        if (is_kernel_model() && par_desc == nullptr && !par_in_chunk && body_has_asm()) { realign_at = a.pos; for (uint32_t i = 0; i < REALIGN_OPS; i++) a.nop(); }   // (see finish_realign)
+#endif
         sc->fn_mark = loop_mark();
 
         // Save Register Save Area (176 bytes) for variadic functions
@@ -12371,6 +12479,7 @@ struct FuncCompilerT {
         // Epilogue (all return statements jump here!)
         uint32_t epi_pos = a.pos;
         for (uint32_t r = 0; r < num_rets; r++) a.patch_branch(sc->ret_patches[r], epi_pos);
+        finish_realign();
         a.leave();
         a.ret();
 
@@ -12378,7 +12487,7 @@ struct FuncCompilerT {
         if (par_vla_conflict()) err_code = -96;
         vla_patch();
         uint32_t aligned_frame = ((uint32_t)max_frame_used + 15u) & ~15u;
-        a.patch32(frame_imm_at, aligned_frame);
+        a.patch32(realign_al ? realign_sub : frame_imm_at, aligned_frame);
 
 #ifdef GPUCC_ARCH_D_ONLY
         // Persist const_memo_epoch back to scratch (may have incremented during function!)
@@ -12511,6 +12620,7 @@ struct FuncCompilerT {
         sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
+        realign_at = 0u; realign_al = 0u; fn_ts = cur.ts;
         scan_addr_labels(fn_tok_start, fn_tok_end);
         if (!sym_cache_ptr)   { sym_cache_ptr = sc->sym_cache; sym_cache_mask = 63u; }
         if (!field_cache_ptr) { field_cache_ptr = sc->field_cache; field_cache_mask = 63u; }

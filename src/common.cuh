@@ -180,6 +180,7 @@ enum FeOff : uint8_t {
     FE_NO_CONST_CALL    = 1u << 3,   // __ctype_b_loc() and the like are called in the loop, every time (gpu_cg_constcall.cuh)
     FE_NO_FP_FOLD       = 1u << 5,   // floating-point arithmetic on constants happens when the program runs (also set by -frounding-math)
     FE_PIC              = 1u << 6,   // (no transform) -fPIC, -fpic: code for a shared library, see sym_via_got()
+    FE_NO_WIDER_INLINE  = 1u << 7,   // the limits for inlining without their two exceptions: tables count as code, and recursive functions have the same limit as others
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
@@ -355,6 +356,7 @@ inline __host__ uint32_t gpucc_fx_knobs() {
 // Inlining limits (class 5). A callee body of at most INL5_SMALL_TOKS tokens is "small".
 static constexpr uint32_t INL5_SMALL_TOKS    = 96u;
 static constexpr uint32_t INL5_DEF_MAX_TOKS  = 96u;
+static constexpr uint32_t INL5_TABLE_TOKS    = 2048u;   // longest body looked through for tables, whose tokens do not count
 static constexpr uint32_t INL5_DEF_BUDGET    = 4096u;
 static constexpr uint32_t INL5_DEF_COLD_TOKS = 96u;    // = INL5_SMALL_TOKS: no extra limit outside loops by default
 static constexpr uint32_t INL5_EXT_COLD_TOKS = 32u;    // the same for a callee with external linkage: its own copy stays in the object, so size only grows
@@ -383,6 +385,7 @@ inline __host__ __device__ uint32_t inl5_fn_budget(uint32_t cf, uint32_t toks) {
 }
 // Self-inlining (docs/inlining.md): the callee tokens a recursive function of `toks` body tokens may absorb as copies
 // of itself. (k_generate's IR arena is sized for a growth factor of 7.)
+static constexpr uint32_t INL5_SELF1_TOKS = 256u;   // longest body of a function that calls itself from one place
 static constexpr uint32_t INL5_SELF_DEPTH = 4u;     // most levels of copies
 inline __host__ __device__ uint32_t inl5_self_budget(uint32_t cf, uint32_t toks) {
     const uint32_t b = inl5_budget(cf), t = toks * 7u + INL5_REL_BASE;
@@ -721,6 +724,8 @@ enum TokFlags : uint16_t {
 struct VfsFileEntry {
     uint32_t path_off;      // offset in vfs_paths
     uint32_t path_len;
+    uint32_t shown_off;     // the name as gcc has it in __FILE__: as the program's or the -I directory's name was given (HostVfsBuilder::shown_name)
+    uint32_t shown_len;
     uint32_t dir_off;       // parent directory offset in vfs_paths
     uint32_t dir_len;
     uint32_t data_off;      // offset in vfs_data (NUL-terminated)

@@ -35,7 +35,7 @@ def walk(n):
 def member(n):
     t = R.choice(list(ALL)); T = ALL[t]; fp = t[0] == 'f'
     lhs = R.choice(['s->x[i]', 's->a[i]', 's->in.y[i]', 'p[i]', 'p[i + s->o / 2]', 's->q->a[i]']); b = R.choice(['s->n', 's->q->n', 's->n / 2', 'n'])
-    st = '%s %s %s;' % (lhs, R.choice(['=', '=', '+=', '-=']), expr(['s->x[i]', 'p[i]', 's->k', 's->a[i]', 's->a[i + 1]', 's->in.y[i]', 's->q->k'], fp))
+    st = '%s %s %s;' % (lhs, R.choice(['=', '=', '+=', '-=']), expr(['i', 's->x[i]', 'p[i]', 's->k', 's->a[i]', 's->a[i + 1]', 's->in.y[i]', 's->q->k'], fp))
     if R.random() < .3 and not fp: st += ' r += %s;' % R.choice(['p[i]', 's->a[i]', 's->n'])
     return 'struct S%d { int n; %s k; %s *x; int o; %s a[130]; struct { int z; %s *y; } in; struct S%d *q; };\nNI long f%d(struct S%d *s, %s *p, int n) { long r = 0; %s for (i = 0; i < %s; i++) { %s } return r * 3 + i; }' % (n, T, T, T, T, n, n, n, T, 'int i;' if R.random() < .7 else 'long i;', b, st), t, t, n, 1
 

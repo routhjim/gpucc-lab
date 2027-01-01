@@ -204,6 +204,9 @@ struct DeclHotCache {
     uint8_t  ce_vct[64];
 };
 
+// One place in .rodata, .data or .bss as handed out (gpu_seclayout.cuh). tag: unit << 3 | (section - SEC_RODATA) << 1 | from a serial phase
+struct SecPiece { uint32_t tag, off, full, align; };
+
 struct TuEnv {
     TypeRec*      types;
     uint32_t      num_types;
@@ -233,6 +236,12 @@ struct TuEnv {
     uint32_t      data_cap;
 
     uint32_t      bss_size;
+    SecPiece*     pieces;         // log of the places handed out, one for the whole wave; null: none kept
+    uint32_t*     piece_cnt;
+    uint32_t      piece_cap, tu_index;
+    uint32_t      base[3];        // .rodata, .data, .bss up to here came with a precompiled header
+    uint32_t      base_syms;      // symbols from here on were added by parallel phases
+    const uint32_t *sym_order, *drel_order, *cdata_order;   // the order in which the ELF stage writes them; null: as they are
     uint32_t      sec_align[3];   // largest alignment of an object in .rodata, .data, .bss (sections have 16 at least)
 
     RelocRec*     data_relocs;
@@ -1000,6 +1009,13 @@ __device__ inline uint32_t tu_alloc_aligned(uint32_t* size_ptr, uint32_t cap, ui
     }
 }
 
+__device__ __forceinline__ void tu_log_piece(TuEnv& env, uint32_t sec, uint32_t off, uint32_t bytes, uint32_t align) {
+    if (!env.pieces) return;
+    const uint32_t al = align ? align : 1u, pad = (bytes + al - 1u) & ~(al - 1u);
+    const uint32_t i = atomicAdd(env.piece_cnt, 1u);
+    if (i < env.piece_cap) env.pieces[i] = {env.tu_index << 3 | sec << 1 | (env.single_threaded ? 1u : 0u), off, pad ? pad : al, al};
+}
+
 __device__ __forceinline__ void tu_sec_align(TuEnv& env, uint32_t sec, uint32_t align) {
     if (align <= 16u || env.sec_align[sec] >= align) return;
     if (env.single_threaded) env.sec_align[sec] = align; else atomicMax(&env.sec_align[sec], align);
@@ -1010,7 +1026,7 @@ __device__ __forceinline__ void tu_sec_align(TuEnv& env, uint32_t sec, uint32_t 
 __device__ inline uint32_t tu_alloc_rodata(TuEnv& env, uint32_t bytes, uint32_t align, bool zero = false) {
     tu_sec_align(env, 0u, align);
     const uint32_t al = align ? align : 1u, pad = (bytes + al - 1u) & ~(al - 1u), full = pad ? pad : al;
-    if (al == 1u && !zero) return tu_alloc_aligned(&env.rodata_size, env.rodata_cap, bytes, 1u, env.single_threaded != 0);
+    if (al == 1u && !zero) { const uint32_t o = tu_alloc_aligned(&env.rodata_size, env.rodata_cap, bytes, 1u, env.single_threaded != 0); tu_log_piece(env, 0u, o, bytes, 1u); return o; }
     // (the gap [old, off) belongs to this request: the exchange takes it together with the place)
     uint32_t old = env.rodata_size, off = 0u;
     while (true) {
@@ -1023,17 +1039,22 @@ __device__ inline uint32_t tu_alloc_rodata(TuEnv& env, uint32_t bytes, uint32_t 
     }
     for (uint32_t i = old; i < off; i++) env.rodata[i] = 0;
     for (uint32_t i = zero ? off : off + bytes; i < off + full; i++) env.rodata[i] = 0;
+    tu_log_piece(env, 0u, off, bytes, al);
     return off;
 }
 
 __device__ inline uint32_t tu_alloc_data(TuEnv& env, uint32_t bytes, uint32_t align) {
     tu_sec_align(env, 1u, align);
-    return tu_alloc_aligned(&env.data_size, env.data_cap, bytes, align, env.single_threaded != 0);
+    const uint32_t off = tu_alloc_aligned(&env.data_size, env.data_cap, bytes, align, env.single_threaded != 0);
+    tu_log_piece(env, 1u, off, bytes, align);
+    return off;
 }
 
 __device__ inline uint32_t tu_alloc_bss(TuEnv& env, uint32_t bytes, uint32_t align) {
     tu_sec_align(env, 2u, align);
-    return tu_alloc_aligned(&env.bss_size, 0x7FFFFFFFu, bytes, align, env.single_threaded != 0);
+    const uint32_t off = tu_alloc_aligned(&env.bss_size, 0x7FFFFFFFu, bytes, align, env.single_threaded != 0);
+    tu_log_piece(env, 2u, off, bytes, align);
+    return off;
 }
 
 __device__ inline uint32_t tu_alloc_asm_text(TuEnv& env, uint32_t bytes) {

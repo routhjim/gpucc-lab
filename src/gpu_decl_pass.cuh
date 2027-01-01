@@ -756,7 +756,7 @@ __device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, con
             return true;
         case TK_IDENT: {
             uint64_t ih = cur.tok_val();
-            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) return true;
+            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return true;
             if (ltabs && ltabs->find(cur.ts->d_src, ih, cur.tok_str(), cur.tok_len()) >= 0) return true;
             uint32_t td_tid = 0;
             return typedef_lookup_scoped(cur, env, ih, cur.tok_str(), cur.tok_len(), td_tid);
@@ -3490,7 +3490,7 @@ static __device__ __noinline__ bool try_parse_fast_fnptr_field_dev(
                 }
                 if (pk == TK_IDENT) {
                     uint64_t ih = __ldg(tvals + p);
-                    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) return false;
+                    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return false;
                     if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                         uint32_t td_tid = 0;
                         if (tu_lookup_typedef_tid(env, src, ih, src + __ldg(ts.d_off + p), __ldg(ts.d_len + p), td_tid)) {
@@ -3672,7 +3672,7 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                 }
                 if (pk == TK_IDENT) {
                     uint64_t ih = __ldg(cur.vals + p);
-                    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) { ok = false; break; }
+                    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) { ok = false; break; }
                     if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                         uint32_t td_tid = 0;
                         if (typedef_lookup_scoped(cur, env, ih, cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
@@ -4045,7 +4045,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 }
                 if (pk == TK_IDENT) {
                     uint64_t ih = __ldg(cur.vals + p);
-                    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) { ok = false; break; }
+                    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) { ok = false; break; }
                     if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                         uint32_t td_tid = 0;
                         if (typedef_lookup_scoped(cur, env, ih, cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
@@ -4400,6 +4400,7 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                 uint64_t h = __ldg(cur.vals + pos);
                 if (h == decl_fnv1a_cstr("__seg_gs")) { fl |= SF_SEG_GS; pos++; continue; }
                 if (h == decl_fnv1a_cstr("__seg_fs")) { fl |= SF_SEG_FS; pos++; continue; }
+                if (h == decl_fnv1a_cstr("_Atomic")) { tu_diag(env, TUD_SYNC_BUILTIN); pos++; continue; }      // (taken for T it would not be atomic)
                 // Only treat as typedef name if we haven't already seen a type specifier!
                 if (custom_tid == UINT32_MAX && !has_void && !has_bool && !has_char &&
                     !has_short && !has_int && !has_float && !has_double && !has_signed &&
@@ -4942,6 +4943,8 @@ struct FConstVal {
 // The number a constant expression has, whatever stands in it (StaticExpr); false: none
 static __device__ __noinline__ bool static_number(TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, FConstVal& out);
 
+// The literal at cur as a long double. Out of line: the 400 bytes f80_literal works in must not stand in the frame of a recursive function.
+static __device__ __noinline__ F80 f80_of_token(const TokCursor& cur) { return f80_literal(cur.tok_str(), cur.tok_len()); }
 // The string of __builtin_nan("0x12"), at cur: its number (cur behind it). false: no number, where gcc calls the function
 static __device__ __noinline__ bool nan_payload(TokCursor& cur, uint64_t& v) {
     if (cur.kind() != TK_STR || cur.kind(1) != TK_RPAREN || str_is_wide(cur)) return false;
@@ -5353,7 +5356,7 @@ struct FConstEval {
         uint8_t k = cur.kind();
         if (k == TK_FLOAT) {
             uint64_t bits = cur.tok_val(); uint16_t fl = cur.tok_flags();
-            if (fl & TF_LDOUBLE) { const F80 x = f80_literal(cur.tok_str(), cur.tok_len()); cur.pos++; return mk_ld(x); }
+            if (fl & TF_LDOUBLE) { const F80 x = f80_of_token(cur); cur.pos++; return mk_ld(x); }
             double dv = 0; memcpy(&dv, &bits, 8);
             cur.pos++;
             return mk_f(dv, (fl & TF_FLOAT32) ? 1 : 2);
@@ -6157,7 +6160,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
         return r;
     }
     r.ival = v.off;
-    if (v.sym) { r.has_reloc = true; r.reloc_target = v.target; r.reloc_tkind = v.tkind; if (v.tkind == REL_RODATA) { r.reloc_target = v.target + (uint32_t)v.off; r.ival = 0; } else if (env.types[v.tid].kind == TY_PTR) r.addr_tid = env.types[v.tid].base; }
+    if (v.sym) { r.has_reloc = true; r.reloc_target = v.target; r.reloc_tkind = v.tkind; /* the offset stays apart: one past a string is the start of the next */ if (v.tkind != REL_RODATA && env.types[v.tid].kind == TY_PTR) r.addr_tid = env.types[v.tid].base; }
     return r;
 }
 
@@ -7548,6 +7551,7 @@ __device__ inline void run_tu_decl_pass_dev(
     }
 
     env.single_threaded = 0; // re-enable atomics for parallel function compilation!
+    env.base_syms = env.num_syms;
     out_num_jobs = n_jobs;
 }
 
@@ -9928,7 +9932,7 @@ __device__ inline bool try_exec_fast_typedef_dev(
         }
         if (pk == TK_IDENT) {
             uint64_t ih = __ldg(tvals + p);
-            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) return false;
+            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return false;
             if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && !h128 && lc == 0) {
                 uint32_t td_tid = 0;
                 if (tu_lookup_typedef_tid(env, ts.d_src, ih, ts.d_src + __ldg(ts.d_off + p), __ldg(ts.d_len + p), td_tid)) {
@@ -10077,7 +10081,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
         }
         if (pk == TK_IDENT) {
             uint64_t ih = __ldg(tvals + p);
-            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) return false;
+            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return false;
             if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                 uint32_t td_tid = 0;
                 if (tu_lookup_typedef_tid(env, ts.d_src, ih, ts.d_src + __ldg(ts.d_off + p), __ldg(ts.d_len + p), td_tid)) {
@@ -10961,7 +10965,7 @@ __device__ inline bool run_deferred_struct_parse_fast_dev(
             }
             if (pk == TK_IDENT) {
                 uint64_t ih = __ldg(tvals + p);
-                if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) return false;
+                if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return false;
                 if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                     uint32_t td_tid = 0;
                     if (tu_lookup_typedef_tid(env, src, ih, src + __ldg(ts.d_off + p), __ldg(ts.d_len + p), td_tid)) {
@@ -11280,7 +11284,7 @@ __device__ inline void run_deferred_func_decl_dev(
             }
             if (pk == TK_IDENT) {
                 uint64_t ih = __ldg(tvals + pos);
-                if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) return false;
+                if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return false;
                 if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                     uint32_t td_tid = 0;
                     if (tu_lookup_typedef_tid(env, src, ih, src + __ldg(ts.d_off + pos), __ldg(ts.d_len + pos), td_tid)) {
@@ -13320,6 +13324,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
 
     if (lane == 0) {
         env.single_threaded = 0;
+        env.base_syms       = env.num_syms;
         env.sym_hash_ro     = 1; // sym_hash is immutable during parallel Phase 3B -> L1D-cached reads!
         out_num_jobs = n_jobs;
         if (out_3a_stats) {
