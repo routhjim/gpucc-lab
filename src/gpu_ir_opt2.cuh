@@ -6498,6 +6498,10 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         }
     }
 
+    if ((tgt & O2_TGT_VREG) && fm != nullptr && lane == 0u) {
+        fm->frame0 = 0u;
+        for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
+    }
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
     if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e);
     if ((tgt & O2_TGT_VREG) && fm != nullptr) { if (lane == 0u) fm->vr = 1u; sy.sync(); return; }   // k_vreg goes on from here

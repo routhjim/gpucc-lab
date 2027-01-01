@@ -13,8 +13,41 @@
 #define GPUCC_PARTS 0x0010u   // (GPUCC_PART_CG: the IR without the kernels)
 #include "../../src/gpu_ir.cuh"
 #include "../../src/gpu_ir_opt2.cuh"
+#ifdef VR_WHY
+static uint32_t vr_peak; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s);
+#endif
 #include "../../src/gpu_ir_vreg.cuh"
-static uint32_t vr_budget(uint32_t n) { return 4096u + (n > 4096u ? 56u : 24u) * n; }
+#ifdef VR_WHY   // what is still in the frame, and why (weights: 4^frequency; the last column over all ops)
+static const char* const vr_why_nm[8] = {"in a register now", "address taken / odd access", "unknown address", "crosses a call", "no register free", "above rbp", "floating point", "odd offset"};
+static uint64_t vr_why[8]; static double vr_whyw[8], vr_whyt;
+static void vr_dump(const VrS& s) {
+    for (uint32_t i = 0; i < s.m; i++) { const IrOp o = s.Q[i]; if (!i || s.BI[i] != s.BI[i - 1]) printf("B%u: -> %u %u\n", s.BI[i], s.S1[s.BI[i]], s.S2[s.BI[i]]);
+        printf("  %3u op %3u r1 %2u r2 %2u aux %08x imm %lld  |", i, o.op, o.r1, o.r2, o.aux, (long long)o.imm); for (int h = 0; h < 4; h++) { const uint32_t q = s.REC[4u * i + h]; if (q) printf(" %d:w%u=%u%s", h, q - 1u, s.WF[q - 1u] & 0xFFu, (s.WF[q - 1u] & VR_PIN) ? "!" : ""); } printf("\n"); }
+    for (uint32_t k = 0; k < s.NN; k++) printf("node %u var %u web %u gaps %u..%u\n", k, s.NV[k] & 0xFFFFu, s.WEB[k], s.NP[k] & 0xFFFFu, s.NP[k] >> 16);
+}
+static void vr_why_note(const VrS& s) {
+    vr_peak = s.top; if (getenv("VR_SIZES")) printf("m %u B %u NS %u NN %u adj %u\n", s.m, s.B, s.NS, s.NN, s.nadj);
+    for (uint32_t i = 0; i < s.m; i++) {
+        const IrOp o = s.Q[i]; const double w = (double)VR_W(s.FQ[i]); vr_whyt += w;
+        bool st; const uint32_t a = vr_acc(o.op, st); int k = -1;
+        const int32_t d = (int32_t)(int64_t)o.imm;
+        if (a && (st ? o.r1 : o.r2) == RBP && !ir_has_idx(o)) {
+            const uint32_t q = s.REC[4u * i + 3u];
+            if (d >= 0) k = 5;
+            else if (q) {
+                const uint32_t web = q - 1u;
+                if ((s.WF[web] & 0xFFu) < 16u) k = 0; else if (s.WF[web] & VR_PIN) k = 1;
+                else { uint32_t t = 0u; for (uint32_t x = s.LSB[web]; x < s.LSB[web + 1u]; x++) { const uint32_t p = s.NP[s.LST[x]]; for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) t |= s.BZ[g] >> 16; }
+                       k = ((t & 0xFFC) == 0xFC4 || (t & O2_G(R8))) ? 3 : 4; }
+            } else { const uint32_t c = (uint32_t)(-(d & ~3) - 4) >> 2; k = s.ncell == 0u ? 2 : 7; }
+        } else if ((o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) && o.r2 == RBP) k = 6;
+        else if ((o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX) && o.r1 == RBP) k = 6;
+        if (k >= 0) { vr_why[k]++; vr_whyw[k] += w; }
+    }
+}
+#endif
+static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 4096u + (n > 2000u ? 48u : 24u) * n; }
+
 template <class T> static std::vector<T> rd(const std::string& p) {
     std::vector<T> v; FILE* f = fopen(p.c_str(), "rb"); if (!f) return v;
     fseek(f, 0, SEEK_END); v.resize((size_t)ftell(f) / sizeof(T)); rewind(f);
@@ -36,7 +69,8 @@ int main(int argc, char** argv) {
         IrFuncMeta fm = meta[j];
         if (fm.vr != 1u) continue;
         const uint32_t n = (uint32_t)ops.size(), cap = vr_budget(n);
-        std::vector<uint32_t> L(n + 1, 0xA5A5A5A5u), A(cap + 8u, 0xA5A5A5A5u);
+        std::vector<uint32_t> L(n + 1, 0xA5A5A5A5u);
+        static std::vector<uint32_t> A; if (A.size() < cap + 8u) A.resize(cap + 8u, 0xA5A5A5A5u);
         uint32_t* a = (uint32_t*)(((uintptr_t)A.data() + 15) & ~(uintptr_t)15);
         uint32_t m = n; VrHostSync sy;
         auto before = ops; 
@@ -47,7 +81,11 @@ int main(int argc, char** argv) {
             for (auto& x : o) { bool st; if (vr_acc(x.op, st) && (st ? x.r1 : x.r2) == RBP) { mem[0]++; }
                 if (x.op == IR_MOV_RR64 || x.op == IR_MOV_RR32 || x.op == IR_MOVSXD_RR) mv[0]++; } };
         tally(before, mem0, mv0); tally(ops, mem1, mv1);
-        if (verb) printf("%s outcome %u n %u m %u\n", f.c_str(), r, n, m);
+        if (verb) {
+#ifdef VR_WHY
+            printf("peak %.1f words per op, %u ", (double)vr_peak / n, vr_peak);
+#endif
+            printf("%s outcome %u n %u m %u\n", f.c_str(), r, n, m); }
         std::string h = f; h.replace(0, 9, "be_4vreg_"); auto G = rd<IrOp>(d + "/" + h);
         if (!G.empty()) {
             uint32_t bad = (meta2[j].ir_len != m || meta2[j].used_callee_mask != fm.used_callee_mask || meta2[j].callee_save_base != fm.callee_save_base) ? 1u : 0u, at = 0u;
@@ -55,6 +93,9 @@ int main(int argc, char** argv) {
             if (bad) { printf("%s: differs from the GPU (%u) at op %u, m %u / %u\n", f.c_str(), bad, at, m, meta2[j].ir_len); diffs++; }
         }
     }
+#ifdef VR_WHY
+    for (int k = 0; k < 8; k++) printf("why %-28s %8llu accesses, weight %6.3f%%\n", vr_why_nm[k], (unsigned long long)vr_why[k], 100.0 * vr_whyw[k] / vr_whyt);
+#endif
     printf("outcomes:"); for (int r = 0; r < VR_NREASON; r++) if (cnt[r]) printf(" %d: %llu (%llu ops)", r, (unsigned long long)cnt[r], (unsigned long long)ops_by[r]);
     printf("\nstatic frame accesses %llu -> %llu, register moves %llu -> %llu, differences %d\n", (unsigned long long)mem0[0], (unsigned long long)mem1[0], (unsigned long long)mv0[0], (unsigned long long)mv1[0], diffs);
     return diffs != 0;

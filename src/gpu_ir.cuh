@@ -848,6 +848,7 @@ struct IrFuncMeta {
     uint8_t  used_callee_mask; // bit 0=RBX, 1=R12, 2=R13, 3=R14, 4=R15
     uint8_t  vr;               // GPUCC_VREGS: 1 = opt2 stopped behind the loop stage, 2 = k_vreg is through (0 otherwise, set by k_vreg_clear)
     int32_t  callee_save_base; // negative rbp offset where callee-saved regs are stored
+    uint32_t frame0;           // GPUCC_VREGS: size of the frame in front of the loop stage; the slots of hoisted values lie below
 };
 
 #if GPUCC_PARTS & (GPUCC_PART_OPT | GPUCC_PART_VREG | GPUCC_PART_HOST)  // optimizer and lowering, to the end of the file

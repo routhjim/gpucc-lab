@@ -17,7 +17,7 @@
 static_assert(VRC_STAT + 2u * VR_NREASON <= VRC_LIST, "VRC_STAT");
 
 // Scratch words of a function with n IR ops: depends on n alone, so that what does not fit never depends on timing.
-__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 4096u + (n > 4096u ? 56u : 24u) * n; }
+__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 4096u + (n > 2000u ? 48u : 24u) * n; }
 
 __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs) {
     for (uint32_t j = blockIdx.x * blockDim.x + threadIdx.x; j < num_jobs; j += gridDim.x * blockDim.x) d_meta[j].vr = 0u;
