@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>An experimental C99 / GNU-C compiler that runs its entire pipeline on an NVIDIA GPU.</strong>
+  <strong>An experimental C compiler that runs on the GPU, ported to AMD and taught to optimise.</strong>
 </p>
 
 <p align="center">
@@ -11,59 +11,127 @@
 </p>
 
 <p align="center">
-  <a href="docs/architecture.md">Architecture</a> &middot;
-  <a href="docs/benchmarks.md">Benchmarks</a> &middot;
-  <a href="docs/linux-kernel.md">Linux Kernel Boot</a> &middot;
-  <a href="docs/daemon.md">Daemon Mode</a>
+  <a href="#build">Build</a> &middot;
+  <a href="#use">Use</a> &middot;
+  <a href="#how-fast-is-the-generated-code">Speed</a> &middot;
+  <a href="#what-is-tested">Tests</a> &middot;
+  <a href="#limits-and-known-faults">Limits</a> &middot;
+  <a href="docs/architecture.md">Architecture</a>
 </p>
 
 ---
 
-**`gpucc`** is an end-to-end C compiler written in CUDA where **preprocessing, lexing, structural indexing, type/declaration analysis, parsing, IR optimization, register allocation, x86-64 code generation, and ELF64 `.o` emission** all execute directly on the GPU.
+**gpucc-lab** is a fork of [kklemon/gpucc](https://github.com/kklemon/gpucc), the C compiler whose preprocessor, lexer, declaration pass, parser, optimiser, register allocator, x86-64 code generator and ELF writer are GPU kernels. The original targets NVIDIA cards and compiles for speed of compilation. This fork adds:
 
-The host CPU does zero C parsing or codegen: it copies deduplicated source bytes to VRAM once, launches the CUDA compiler kernels, and writes the resulting ELF64 objects to disk.
+- **AMD support.** The CUDA sources build with ROCm/HIP. Developed on a Radeon RX 7900 XTX (`gfx1100`).
+- **An optimiser.** The goal is code as fast as `gcc -O3`. All optimisations are automatic: nothing has to be marked in the source.
+- **Work for the GPU at run time.** Programs with a matrix multiply or a time-stepped stencil can hand it to an AMD GPU, with the same result bit for bit.
+- **Correctness work.** Wrong-code fixes, error messages for invalid source, random-program tests, and real makefile support (`-MMD`, `-fPIC`, `-shared`, `-E` and others).
 
-### What It Compiles
-
-Measured on an **NVIDIA RTX 3090** (warm daemon via `gpucc-client`) vs. **31-vCPU AMD EPYC 7H12** (`-j32`):
-
-| Codebase | Files | LOC | `gpucc` (RTX 3090) | `gcc -j32` (EPYC) | Speedup | Verification |
-|---|---:|---:|---:|---:|---:|---|
-| **SQLite 3.47** (amalgamation) | 2 | 294K | **~0.06 s** | ~3.8 s (`-O0`) | **~61×** | Bit-identical SQL output |
-| **FFmpeg 7.1** (pure C99) | 1,891 | 905K | **~0.21 s** | ~7.5 s (`-O0`) | **~35×** | Bit-exact `libavutil` / `swscale` |
-| **Linux 6.12.6 UP** (`x86_64`) | 695 | 614K | **~0.24 s** | ~11.6 s (`-O2`) | **~47×** | Boots live in QEMU |
-| **Linux 6.12.6 SMP** (`x86_64`) | 1,648 | 1.46M | **~0.56 s** | ~27.6 s (`-O2`) | **~49×** | Boots live in QEMU (`-smp 2`) |
-
-Also verified bit-identical against `gcc -O2` on **zlib**, **Lua 5.4**, **zstd**, and **mbedTLS**. See [docs/benchmarks.md](docs/benchmarks.md) for cold-start numbers, per-stage timings, and generated binary performance.
+The optimisations are our own work. No code is taken from GCC or LLVM.
 
 > [!WARNING]
-> **`gpucc` is an experimental, very early-stage implementation.** It was built as a proof of concept to explore compiling real-world C codebases on a GPU. Expect rough edges, incomplete language coverage, and breaking changes. Do not use it for production builds (unless you're in a hurry and need to compile a bootable Linux kernel within a second for whatever reason; who am I to judge).
+> **Experimental.** Random testing still finds programs that compile to wrong code; see [Limits and known faults](#limits-and-known-faults). Do not use it for anything that matters.
 
----
+| branch | |
+|---|---|
+| `hip-port` | releases: the full test round has run, and every difference is explained |
+| `dev` | newest work, short tests only |
+| `master` | the original project, unchanged |
 
-## Quickstart
+## Build
 
-**Requirements**: Linux (`x86_64`), NVIDIA GPU, CUDA Toolkit (`nvcc`), and a host C compiler (`cc`/`gcc`) for linking.
+**Needs:** x86-64 Linux, an AMD GPU, a ROCm SDK with HIP (developed with ROCm 7.10), and `gcc` for headers and linking. Only `gfx1100` is tested.
 
 ```bash
-# Build gpucc (auto-detects your GPU architecture via nvidia-smi)
-make -j$(nproc)
+git clone -b hip-port https://github.com/routhjim/gpucc-lab.git && cd gpucc-lab
 
-# Run the C99, kernel-features, and inline-asm torture suites
-make test
+export ROCM=/opt/rocm        # the SDK root: contains lib/llvm/bin/clang++ and include/hip
+./build-hip.sh               # builds build-hip/gpucc and the run-time library
+                             # GPU_ARCH=gfx1100 by default
 
-# Compile and link a C program directly
-./build/gpucc hello.c -o hello && ./hello
-
-# Compile a multi-file project into .o files with per-stage GPU profiling
-./build/gpucc --profile --outdir /tmp/objs -Iinclude src/*.c
+./build-hip/gpucc hello.c -o hello && ./hello
 ```
 
-For sub-second repeat builds (avoiding ~150 ms CUDA startup), see [Daemon Mode](docs/daemon.md).
+Some versions of ROCm's clang miscompile large kernels. The build checks its own device code for the known fault and stops if it finds it; see [docs/amd-toolchain.md](docs/amd-toolchain.md). The original CUDA build (`make`) is still in the tree, but this fork does not test it.
 
----
+## Use
 
-## How It Works
+```bash
+gpucc *.c -o prog                 # the whole program in one command: the compiler sees the most
+gpucc -c a.c -o a.o               # ordinary objects, link with gcc or ld
+make CC=/path/to/gpucc            # makefiles and configure scripts
+```
+
+Output is for AMD Zen 4 by default. Use `-march=x86-64` for code that runs on any x86-64 processor ([docs/target.md](docs/target.md)).
+
+| on by default | switch off | |
+|---|---|---|
+| AVX2 versions of array loops | `-fno-vectorize` | [docs/vectorize.md](docs/vectorize.md) |
+| Small pointers: 4 bytes instead of 8 inside linked structures, when one command sees the whole program | `-fno-ptr32` | [docs/ptr32.md](docs/ptr32.md) |
+| GPU offload of matrix multiplies and time-stepped loops | `-fno-gpu-offload` | [docs/gpu-offload.md](docs/gpu-offload.md) |
+
+| only when asked for | |
+|---|---|
+| `-ffast-math` | sums of floating-point values in vector code, fused multiply-add; results differ in rounding |
+| `-fidle-cores` | independent calls run on idle cores ([docs/idle-cores.md](docs/idle-cores.md)) |
+| `-fllm-rewrite` | applies saved source rewrites that were checked; contacts no model ([docs/llm-flags.md](docs/llm-flags.md)) |
+
+`-fvectorize-report`, `-fptr32-report`, `-fgpu-offload-report` and `-fidle-cores-report` say what was done, and why not.
+
+## How fast is the generated code
+
+Cycles against `gcc -O3` (gcc 16.2, its default x86-64 target; gpucc's default is Zen 4) on one core of a Ryzen 9 8945HX. 1.00 is level, lower is better. Measured on 2027-01-01 on the `dev` branch.
+
+| program | original gpucc (2026-12-30, run time) | now |
+|---|---:|---:|
+| zlib | 3.3 | **0.98** |
+| SHA-256 (mbedTLS) | – | **1.00** |
+| Lua | 4.9 | **1.04** |
+| zstd | 16.5 | **1.34** |
+| SQLite | 3.6 | **1.35** |
+| PolyBench/C, 30 numerical kernels, without the GPU | – | **0.44** |
+
+On a wider set of 174 programs (LLVM test-suite, Rodinia, PolyBench and others) the average was **1.32** in the morning of 2027-01-01, so most programs are still slower than with gcc. What is missing is listed in [docs/gaps.md](docs/gaps.md) and [docs/hunt.md](docs/hunt.md); the history is in [docs/progress-amd.md](docs/progress-amd.md).
+
+**Compile time.** SQLite with its shell takes about 0.65 s, or 1.2 s when the whole program is given in one command, because small pointers need a look at all of it. The first AMD port, before the optimiser, compiled the 2,806 C files of a Linux 6.12.6 `defconfig` in 2.7 s. The original project's figures for an RTX 3090 are in [docs/benchmarks.md](docs/benchmarks.md).
+
+## What is tested
+
+The release of 2027-01-01, each against the same source built with gcc:
+
+| | result |
+|---|---|
+| Linux 6.12.6 | 1,977 of 1,980 C files of a reduced `defconfig` are built by gpucc; boots in QEMU with the same log as the gcc kernel (full check 2026-12-30, shorter boot check every release) |
+| PolyBench/C | 30 of 30 |
+| GCC C torture programs (execute) | 1,479 of 1,589 the same; 99 do not compile, 10 crash, 1 has another exit code |
+| LLVM test-suite, single file | 205 of 228 the same; 22 do not compile, 1 prints measured times |
+| LLVM test-suite, several files | 157 of 166 the same; 7 do not compile with gpucc, 2 not with gcc |
+| zlib, Lua, zstd, mbedTLS, SQLite | same output |
+| random programs | 26 generators (`tests/hip/fuzz_*.py`), new programs every release |
+
+```bash
+scripts/fetch_benchmarks.sh       # once
+tests/hip/regress.sh              # the whole round, about 30 minutes
+```
+
+## Limits and known faults
+
+**Wrong code in the release of 2027-01-01 (`hip-port`), fixed on `dev`:**
+
+- `long r = 1; if (c) r = w;` with a negative `int w` loses the sign.
+- `long n = 0; for (..) n += (long)(a[i] == t);`: a comparison behind a cast, a sign or a shift counts as -1 in a vector loop. Without the cast it is right.
+
+**Not there yet:**
+
+- SSE and AVX intrinsics (`<emmintrin.h>` and the others) are in work. gpucc does not define `__SSE2__`, so programs use their plain C code.
+- `-flto` has no effect. Optimisation across files needs all sources in one command.
+- `_Complex` is refused, and so is `long double` in x87 inline assembly.
+- No debug information (`-g`).
+- In kernel mode, stack protector and retpoline options are accepted but have no effect.
+- C only. AMD GPUs other than `gfx1100` are untested.
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -80,60 +148,23 @@ flowchart LR
 - **Automatic Multi-PCH in VRAM**: Common header closures (like Linux kernel headers) are preprocessed and declaration-parsed once and cloned across translation units on GPU.
 - **Function- & Intra-Function Parallelism**: Live functions are work-stolen across SMs, and giant functions (such as SQLite's `sqlite3VdbeExec`) split `switch` arms across parallel GPU workers.
 
-For the full pipeline breakdown and the four explored GPU architectures (`--arch=A|B|C|D`), see [docs/architecture.md](docs/architecture.md).
+The optimiser stages, all on the GPU unless noted:
 
----
+- **Before parsing (host):** the loop vectoriser, GPU offload and specialised copies of functions are rewrites of the source text, each with the plain loop kept as the way out.
+- **On the intermediate code:** value numbering, loop-invariant code, induction variables, if-conversion, late folding, known ranges, and values of the stack frame kept in registers.
+- **Last:** register allocation by live range, block layout and alignment for Zen 4.
 
-## Booting Linux 6.12.6 in QEMU
-
-All **1,648 C files** of an expanded `x86_64` SMP Linux 6.12.6 kernel (SMP, PCI, ACPI, VirtIO, TCP/IP, ext4, overlayfs, cgroups, io_uring, 40 crypto drivers) compile on GPU and boot cleanly in QEMU (`-smp 2`):
-
-```text
-Linux (none) 6.12.6 #2 SMP x86_64 GNU/Linux
-nproc: 2 | online: 0-1
-PCI devices: 8 | VirtIO devices: 2
-PING 127.0.0.1: 2 packets transmitted, 2 received, 0% packet loss
-crypto drivers: 40
-cgroups: cpu cpuacct blkio devices freezer pids
-GPUCC_VM_BOOT_OK
-```
-
-Full kernel ABI details, inline-assembly handling, and object accounting are in [docs/linux-kernel.md](docs/linux-kernel.md).
-
----
-
-## Current Limitations
-
-- **Experimental research compiler**: Built to test how far full-GPU compilation can go, not a drop-in production replacement for GCC or Clang.
-- **`-O0` / `-O1` codegen tier**: Optimizes for compile speed (peepholes + loop-weighted register allocation), not `-O2`/`-O3` runtime throughput. Generated code is competitive with `gcc -O0` (and up to 50% smaller on `zstd`), but trails `gcc -O2` by ~2–7× on compute-heavy loops.
-- **Minimal diagnostics**: Targets valid C99 / GNU-C codebases and does not yet produce rich human-readable syntax error messages.
-- **Inline assembly**: ~92% of kernel functions emit x86-64 machine code and ELF64 directly on the GPU; the ~8% with complex directive/label GNU inline `asm` are lowered to compact slices, assembled in-process on the host CPU (`host_mini_x86_asm.hpp`), and merged in memory with zero `/usr/bin/as` forks.
-- **CUDA-only**: Requires an NVIDIA GPU (`sm_75`+ tested; auto-detected by `Makefile`).
-
----
-
-## Roadmap
-
-- [ ] **Full C99 compliance**. Close remaining edge cases in preprocessor, types, and ABI lowering
-- [ ] **Broader C standards**. Fuller C11, C17, and C23 support
-- [ ] **Optimization levels**. `-O1` / `-O2` GPU IR passes, broader inlining, and improved register allocation
-- [ ] **GPU-native linking**. Move symbol resolution and ELF linking onto the GPU alongside compilation
-- [ ] **Debug symbols**. DWARF (`-g`) emission for `gdb` / profiling
-- [ ] **Better diagnostics**. Source-mapped error messages, warnings, and recovery
-- [ ] **Wider GPU support & tuning**. Optimize across more NVIDIA architectures, and explore AMD GPU support (HIP / ROCm)
-- [ ] **Expanded test suite**. Broader C conformance tests, fuzzing, and automated regression checks
-- [ ] **C++ support**. Exploratory frontend/IR work for a practical C++ subset
-
----
+The pipeline and the four GPU architectures of the original (`--arch=A|B|C|D`; this fork works on `D`) are in [docs/architecture.md](docs/architecture.md).
 
 ## Documentation
 
-- [docs/architecture.md](docs/architecture.md) — GPU frontend/backend pipeline, Multi-PCH, and repository layout
-- [docs/benchmarks.md](docs/benchmarks.md) — Detailed compile-time, per-stage, and generated-binary benchmarks
-- [docs/linux-kernel.md](docs/linux-kernel.md) — Compiling and booting Linux 6.12.6 in QEMU
-- [docs/daemon.md](docs/daemon.md) — Resident GPU daemon & zero-CUDA `gpucc-client`
-- [docs/ptr32.md](docs/ptr32.md) — Small pointers chosen by the compiler (`-fptr32`)
+| | |
+|---|---|
+| Compiler | [architecture](docs/architecture.md) &middot; [facts about values](docs/facts.md) &middot; [inlining](docs/inlining.md) &middot; [late folding](docs/latefold.md) &middot; [live ranges](docs/ranges.md) &middot; [placement](docs/placement.md) &middot; [target table](docs/target.md) |
+| Features | [vectoriser](docs/vectorize.md) &middot; [small pointers](docs/ptr32.md) &middot; [GPU offload](docs/gpu-offload.md) &middot; [idle cores](docs/idle-cores.md) &middot; [shared libraries](docs/shared-libraries.md) &middot; [error messages](docs/diagnostics.md) &middot; [makefiles](docs/real-projects.md) &middot; [daemon](docs/daemon.md) |
+| Results | [progress on AMD](docs/progress-amd.md) &middot; [suites](docs/suites-amd.md) &middot; [gaps to gcc](docs/gaps.md) &middot; [Linux kernel](docs/linux-kernel.md) &middot; [original benchmarks](docs/benchmarks.md) |
+| Working on it | [tests](docs/testing-amd.md) &middot; [ROCm clang defects](docs/amd-toolchain.md) |
 
-## License
+## Credits and license
 
-[MIT](LICENSE)
+gpucc was created by [kklemon](https://github.com/kklemon/gpucc); the GPU pipeline is that project's design. [MIT](LICENSE).
