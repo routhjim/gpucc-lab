@@ -7371,7 +7371,6 @@ static bool arch_d_backend_pass(
         static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
         static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
         // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
-        // OFF by default since 2026-12-31 17:45: wrong code in a random program (a store of a slot is lost while a load of it reads the register).
         static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 2; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
         if (s_o2_check && total_funcs) {
             std::vector<IrFuncMeta> hm(total_funcs);
