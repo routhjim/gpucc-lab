@@ -407,6 +407,8 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
 // falling through is from the marked jump, the only way out by falling through is into E, and both
 // become jumps. A pass that retargets the jump changes `imm` and not `aux`, and the mark is void.
 #define IR_COLD_MAGIC 0xC0000000u
+// `aux` of a jump that goes backward only because its block has moved (gpu_ir_blockorder.cuh): its target is no loop head.
+#define IR_NO_HEAD 0x4E480000u
 __host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32_t i, uint32_t& e) {
     const IrOp& o = ops[i];
     if ((o.aux & 0xC0000000u) != IR_COLD_MAGIC) return false;
@@ -2345,7 +2347,7 @@ __device__ __noinline__ void jt_marks(uint32_t lane, const IrOp* __restrict__ op
     for (uint32_t i = lane; i < n; i += 32u) {
         if ((ops[i].op != IR_JMP && ops[i].op != IR_JCC) || (uint32_t)ops[i].imm >= n) continue;
         uint32_t* t = &w[(uint32_t)ops[i].imm];
-        const uint32_t f = ((GPUCC_VLOAD(t) & JT_POS) != i ? JT_MULTI : 0u) | ((uint32_t)ops[i].imm <= i ? JT_LOOP : 0u);
+        const uint32_t f = ((GPUCC_VLOAD(t) & JT_POS) != i ? JT_MULTI : 0u) | ((uint32_t)ops[i].imm <= i && (jt_entry(ops[i]) || ops[i].aux != IR_NO_HEAD) ? JT_LOOP : 0u);
         if (f) atomicOr(t, f);
     }
     __syncwarp();
@@ -2696,7 +2698,7 @@ __device__ inline void lower_x86_warp(
         __syncwarp();
         for (uint32_t i = lane; i < n; i += 32u) {
             uint8_t op = ops[i].op;
-            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
+            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i && ops[i].aux != IR_NO_HEAD) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
         }
         __syncwarp();
         uint32_t any = 0u;
