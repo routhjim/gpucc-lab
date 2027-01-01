@@ -1958,7 +1958,7 @@ __global__ void k_classify_trivial(
         const bool big = tlen - tab_n > pgo_max, maybe_self = big && tlen <= INL5_SELF1_TOKS && !(env.tgt.fe_off & (FE_NO_SELF_INLINE | FE_NO_WIDER_INLINE));
         if (big && !maybe_self) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
-              env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
+              env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= (cg_always ? 16u : 8u))) facts |= INLF_SIG;
         if (!(facts & (INLF_BIG | INLF_SIG | INLF_SHAPE))) {
             constexpr uint64_t H_FUNC = decl_fnv1a_cstr("__func__");
             constexpr uint64_t H_FN   = decl_fnv1a_cstr("__FUNCTION__");
@@ -2050,7 +2050,7 @@ __global__ void k_classify_trivial(
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
-            env.syms[sid].val = (int64_t)((uint64_t)self_n | ((uint64_t)tab_n << 32));     // (read by try_gen_call_inline)
+            env.syms[sid].val = (int64_t)((uint64_t)self_n | ((uint64_t)tab_n << 32) | (cg_always ? 1ull << 63 : 0ull));     // (read by try_gen_call_inline)
             env.syms[sid].body_start = body_s | pch_body_bit;
             env.syms[sid].body_end   = body_e;
             if (tlen > 16u) return;
