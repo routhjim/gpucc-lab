@@ -380,7 +380,7 @@ static __device__ __noinline__ uint32_t tag_declare(TokCursor& cur, TuEnv& env, 
     return tu_add_tag(env, sr);
 }
 
-// The type of a declaration with a mode: a scalar of the same kind and that size. What cannot be done is an error, never the type as written.
+// The type of a declaration with a mode: a scalar of the same kind and that size. What cannot be done is never the type as written.
 __device__ __noinline__ uint32_t ty_apply_mode(TuEnv& env, uint32_t tid, uint8_t mode) {
     if (!mode || tid >= env.max_types) return tid;
     const TypeRec& t = env.types[tid];
@@ -391,8 +391,7 @@ __device__ __noinline__ uint32_t ty_apply_mode(TuEnv& env, uint32_t tid, uint8_t
     }
     if (ty_is_float(t) && mode == 0x44) return TID_F32;
     if (ty_is_float(t) && mode == 0x48) return TID_F64;
-    tu_diag(env, TUD_VECTOR);
-    return tid;
+    return ty_make_unsup(env);      // (an error where it is used: ty_is_unsup)
 }
 
 // A typedef name from the cursor's scope: in a function its own names first (a typedef made in a block is a local of kind 2, a variable or
@@ -591,7 +590,7 @@ __device__ inline void skip_gnu_attrs(
                         if (h == H_PACKED || h == H_PPACKED) {
                             flags |= SF_PACKED;
                         } else if (h == H_VECSZ || h == H_PVECSZ) {
-                            tu_diag(env, TUD_VECTOR);      // not implemented: the type would be a plain scalar
+                            if (attr) attr->mode = 0xFF; else tu_diag(env, TUD_VECTOR);      // not implemented: the type would be a plain scalar
                         } else if (h == H_P32) {
                             // (only parse_declarator acts on the flag, and only behind a `*`)
                             if (scan >= 2u && cur.ts->d_kind[scan - 2u] == TK_STAR) flags |= SF_PTR32;
@@ -3099,6 +3098,7 @@ __device__ inline bool layout_struct_fields_dev(
 
     st.kind        = is_union ? TY_UNION : TY_STRUCT;
     st.is_packed   = packed ? 1 : 0;
+    for (uint32_t i = 0; i < nf && fstart + i < env.max_fields; i++) tu_need_type(env, env.fields[fstart + i].type_id, env.fields[fstart + i].name_off, env.fields[fstart + i].name_len);
     st.align       = (uint16_t)max_align;
     st.size        = max_size;
     if (!d_def_structs) st.base = 0;
@@ -4747,10 +4747,12 @@ static __device__ __noinline__ uint32_t parse_declarator(
 static __device__ __noinline__ uint32_t parse_type_name(TokCursor& cur, TuEnv& env, int depth,
     const LocalTypedefTable* ltabs) {
     uint16_t fl = 0, al = 0;
-    DeclAttrInfo attr{};
+    DeclAttrInfo attr{}; const uint32_t from = cur.pos;
     uint32_t base = parse_type_specifiers(cur, env, fl, al, depth + 1, ltabs, &attr);
     uint32_t dummy = UINT32_MAX;
-    return ty_apply_mode(env, parse_declarator(cur, env, base, dummy, true, depth + 1, ltabs, nullptr, nullptr, &attr), attr.mode);
+    const uint32_t tid = ty_apply_mode(env, parse_declarator(cur, env, base, dummy, true, depth + 1, ltabs, nullptr, nullptr, &attr), attr.mode);
+    if (from < cur.end) tu_need_type(env, tid, __ldg(cur.offs + from), __ldg(cur.lens + from));
+    return tid;
 }
 
 // The alignment a declaration of a variable asks for also holds for one without it (`extern _Alignas(64) int a; int a;`).
@@ -10627,6 +10629,7 @@ __device__ inline bool run_deferred_struct_parse_fast_dev(
         st.members_count = stored_nf;
         st.kind          = is_union ? TY_UNION : TY_STRUCT;
         st.is_packed     = packed ? 1 : 0;
+        for (uint32_t i = 0; i < stored_nf; i++) tu_need_type(env, env.fields[fstart + i].type_id, env.fields[fstart + i].name_off, env.fields[fstart + i].name_len);
         st.align         = (uint16_t)max_align;
         st.size          = max_size;
         st.is_complete   = 1;
