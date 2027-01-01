@@ -196,7 +196,7 @@ struct X64Asm {
     __device__ __forceinline__ void clabel(uint32_t, uint32_t, uint32_t = 0) {}
     __device__ __forceinline__ void frame_kill(int32_t, uint8_t = 0) {}
     __device__ __forceinline__ void frame_volatile(int32_t, uint32_t) {}
-    __device__ __forceinline__ void ret() { emit8(0xC3); }
+    __device__ __forceinline__ void ret(bool = false) { emit8(0xC3); }
     __device__ __forceinline__ void leave() { emit8(0xC9); }
     __device__ __forceinline__ void push(uint8_t r) { if (r >= 8) emit8(0x41); emit8(0x50 + (r & 7)); }
     __device__ __forceinline__ void pop(uint8_t r)  { if (r >= 8) emit8(0x41); emit8(0x58 + (r & 7)); }

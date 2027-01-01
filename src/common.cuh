@@ -181,6 +181,7 @@ enum FeOff : uint8_t {
     FE_NO_CONST_CALL    = 1u << 3,   // __ctype_b_loc() and the like are called in the loop, every time (gpu_cg_constcall.cuh)
     FE_NO_FP_FOLD       = 1u << 5,   // floating-point arithmetic on constants happens when the program runs (also set by -frounding-math)
     FE_PIC              = 1u << 6,   // (no transform) -fPIC, -fpic: code for a shared library, see sym_via_got()
+    FE_NO_TAIL_LOOP     = 1u << 8,   // a function that ends in a call of itself calls itself (also set by -fno-optimize-sibling-calls)
     FE_NO_WIDER_INLINE  = 1u << 7,   // the limits for inlining without their two exceptions: tables count as code, and recursive functions have the same limit as others
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
@@ -195,7 +196,7 @@ struct TargetCfg {
     uint8_t  jtab_min_cases;      //   cases whose values span at most jtab_density * cases + 8 and at
     uint8_t  jtab_density;        //   most jtab_max_entries table entries
     uint8_t  cmov_max_ops;        // if-conversion: 0 = none, 1 = one-op arms, more = arms of up to that many ops (the optimizer does at most 4)
-    uint8_t  fe_off;              // FeOff bits: front-end transforms switched off (0 = all on)
+    uint16_t fe_off;              // FeOff bits: front-end transforms switched off (0 = all on)
     uint32_t loop_align_max_ops;  // functions of more IR ops than this get no loop alignment (0 = no limit)
 };
 // The values every field had before the table existed (also what a zero-filled TuEnv must not be used with).

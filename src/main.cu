@@ -171,7 +171,7 @@ struct CliOpts {
     bool fast_math = false, cpu_named = false, std_iso = false;   // -ffast-math; -march=znver4, -march=native or -mfma; -std=c11, -ansi and the like (not gnu11)
     // May a*b+c become one fused operation? gcc's rules; without any of these options no, so that results are those of plain x86-64.
     bool contract() const { return target.fma && !opt_level0 && (fp_contract >= 0 ? fp_contract == 1 : fast_math || (cpu_named && !std_iso)); }
-    uint8_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
+    uint16_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
     std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
@@ -367,7 +367,7 @@ static void cli_target_finish(CliOpts& opt) {
         | inl_tune_bits(t.inline_max_toks, 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits(t.inline_budget, 256u, CF_INL_BUDGET_SHIFT);
     gpucc_target() = t;
     gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
-    if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint8_t)strtoul(e, nullptr, 0);
+    if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint16_t)strtoul(e, nullptr, 0);
     gpucc_target_cfg_ref().fe_off = opt.fe_off;
     if (opt.contract() && cf_target_ext(opt.compile_flags)) gpucc_target_cfg_ref().isa |= TGT_FP_CONTRACT;
 }
@@ -437,17 +437,19 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-mcmodel=kernel") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
         else if (a == "-fPIE" || a == "-fpie" || a == "-fno-PIE" || a == "-fno-pie") {   // (the code is the same: it fits both kinds of program)
-            opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+            opt.fe_off &= (uint16_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a.rfind("-fvisibility=", 0) == 0) {
             const std::string v = a.substr(13);
             if (v != "default" && v != "hidden" && v != "protected" && v != "internal") { fprintf(stderr, "gpucc: error: unknown visibility '%s'\n", v.c_str()); return false; }
             opt.visibility = v == "hidden" ? 2u : v == "protected" ? 3u : v == "internal" ? 4u : 0u;
         }
         else if (a == "-fwrapv" || a == "-fno-strict-overflow") { opt.fe_off |= FE_NO_WIDE_INDEX; }
-        else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint8_t)~FE_NO_WIDE_INDEX; }
+        else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint16_t)~FE_NO_WIDE_INDEX; }
+        else if (a == "-fno-optimize-sibling-calls") { opt.fe_off |= FE_NO_TAIL_LOOP; }
+        else if (a == "-foptimize-sibling-calls") { opt.fe_off &= (uint16_t)~FE_NO_TAIL_LOOP; }
         else if (a == "-frounding-math") { opt.fe_off |= FE_NO_FP_FOLD; }
-        else if (a == "-fno-rounding-math") { opt.fe_off &= (uint8_t)~FE_NO_FP_FOLD; }
-        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+        else if (a == "-fno-rounding-math") { opt.fe_off &= (uint16_t)~FE_NO_FP_FOLD; }
+        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint16_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
         else if (a == "-fcommon") { opt.fcommon = true; }
