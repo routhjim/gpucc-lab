@@ -3338,7 +3338,7 @@ struct FuncCompilerT {
             if (for_access && s.kind == SYM_VAR && kernel_rip_access) {
                 // Reads and writes of a global go through RIP like gcc's: the kernel's early boot code runs
                 // at another address than it was linked for and reaches its variables only that way.
-                a.lea_rip_reloc(dst_reg, sid, 0, REL_SYM);
+                a.lea_rip_reloc(dst_reg, sid, 0, REL_SYM); a.mark_shared();
                 return;
             }
             // -mcmodel=kernel: sign-extended 32-bit absolute virtual address (`movq $sym, %dst`, R_X86_64_32S)!
@@ -3352,6 +3352,7 @@ struct FuncCompilerT {
             // External symbol (e.g., stdout, errno, malloc, external globals) -> PIE-safe GOT load!
             a.mov_rip_got(dst_reg, sid);
         }
+        if (is_kernel_model() || sym_shared(s)) a.mark_shared();
     }
 
     // Emit double/float constant into XMM0 via immediate register transfer (zero .rodata bloat!)

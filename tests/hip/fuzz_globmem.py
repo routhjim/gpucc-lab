@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""fuzz_globmem.py <seed> [functions]: a random C program whose functions load and store named objects of all types, members, elements of named arrays,
+aliases and pointers to them, in straight code, conditions and loops (GPUCC_GLOBMEM; tests/hip/globmem.c). Defined C: any two compilers print the same."""
+import random, sys
+R = random.Random(int(sys.argv[1])); NF = int(sys.argv[2]) if len(sys.argv) > 2 else 24
+T = ["unsigned", "unsigned short", "short", "unsigned char", "signed char", "unsigned long", "double", "float"]
+G = [("g%d" % i, R.choice(T), R.random() < 0.4) for i in range(12)]; A = [("a%d" % i, R.choice(T[:6])) for i in range(4)]
+print("#include <stdio.h>\n#define NI __attribute__((noinline))")
+for n, t, s in G: print("%s%s %s = %d;" % ("static " if s else "", t, n, R.randrange(100)))
+for n, t in A: print("%s %s[16] = {%s};" % (t, n, ", ".join(str(R.randrange(100)) for _ in range(16))))
+ND = [g for g in G if not g[2]] or G[:1]
+AL = [("l%d" % i,) + g[1:] + (g[0],) for i, g in enumerate(R.sample(ND, min(2, len(ND)))) if not g[2]]
+for n, t, _, o in AL: print('extern %s %s __attribute__((alias("%s")));' % (t, n, o))
+print("struct S { unsigned x; short y; double z; unsigned v[4]; } s0 = {1, 2, 3, {4, 5, 6, 7}}, s1;")
+PT = [(g[0], g[1]) for g in R.sample(G, 4)]
+for i, (n, t) in enumerate(PT): print("%s *p%d = &%s;" % (t, i, n))
+print("unsigned char *pb = (unsigned char *)&%s;\nvolatile unsigned vv;" % G[0][0])
+def lv(ix):
+    k = R.random()
+    if k < 0.5: return R.choice(G)[:2]
+    if k < 0.58 and AL: return R.choice(AL)[:2]
+    if k < 0.68: i = R.randrange(4); return ("(*p%d)" % i, PT[i][1])
+    if k < 0.83: n, t = R.choice(A); return ("%s[%s]" % (n, R.choice([str(R.randrange(16)), ix + " & 15", "(%s + 1) & 15" % ix])), t)
+    if k < 0.95: m, t = R.choice([("x", "unsigned"), ("y", "short"), ("z", "double"), ("v[%d]" % R.randrange(4), "unsigned"), ("v[%s & 3]" % ix, "unsigned")]); return (R.choice(["s0.", "s1."]) + m, t)
+    return ("vv", "unsigned")
+fp = lambda t: t in ("double", "float")
+def rd(ix):      # a value as unsigned; floating-point ones stay below 2^20
+    n, t = lv(ix); return "(unsigned)(int)%s" % n if fp(t) else "(unsigned)%s" % n
+def ex(ix, d=2):
+    if d == 0 or R.random() < 0.3: return R.choice([rd(ix), rd(ix), ix, str(R.randrange(300))])
+    return "(%s %s %s)" % (ex(ix, d - 1), R.choice("+-*^&|"), ex(ix, d - 1))
+def st(ix, d, ind, loop):
+    k = R.random(); p = "    " * ind
+    if k < 0.6 or d == 0:
+        n, t = lv(ix); e = ex(ix)
+        if fp(t): return p + R.choice(["%s = (int)(%s & 1023) * 0.5;" % (n, e), "%s = %s * 0.5 + (int)(%s & 255);" % (n, n, e)])
+        return p + R.choice(["%s = %s;" % (n, e), "%s += %s;" % (n, e), "%s++;" % n, "%s ^= %s;" % (n, e)])
+    if k < 0.66: return p + R.choice(["ext(%s);" % ix, "pb[0] = %s;" % ix, '__asm__ volatile("" : : : "memory");', "s1 = s0;"])
+    if k < 0.84: return p + "if (%s & %d) {\n%s\n%s}" % (rd(ix), R.choice([1, 2, 4]), body(ix, d - 1, ind + 1, loop), p) + (" else {\n%s\n%s}" % (body(ix, d - 1, ind + 1, loop), p) if R.random() < 0.5 else "")
+    if k < 0.88 and loop: return p + "if (%s %% 7 == 3) %s;" % (ix, R.choice(["break", "continue"]))
+    v = "jk"[d & 1] + str(ind); return p + "for (unsigned %s = 0; %s < %s; %s++) {\n%s\n%s}" % (v, v, R.choice(["n & 31", "9", "20"]), v, body(v, d - 1, ind + 1, True), p)
+def body(ix, d, ind, loop): return "\n".join(st(ix, d, ind, loop) for _ in range(R.randrange(2, 7)))
+print("NI void ext(unsigned n) { g1 += n & 3; a0[n & 15]++; }")
+for f in range(NF): print("NI unsigned f%d(unsigned n) {\n%s\n    return %s;\n}" % (f, body("n", 2, 1, False), ex("n")))
+print("static void show(int f, unsigned r) {\n    printf(\"%d %u:\", f, r);")
+for n, t, _ in G: print("    printf(\" %%g\", (double)%s);" % n)
+print("    unsigned long h = 0; for (int i = 0; i < 16; i++) h = h * 31 + %s;" % " + ".join("%s[i]" % a for a, _ in A))
+print("    printf(\" %lu %u %d %g %u %u | %u %d %g %u\\n\", h, s0.x, s0.y, s0.z, s0.v[1], s0.v[3], s1.x, s1.y, s1.z, s1.v[2]);\n}\nint main(void) {\n    for (unsigned n = 1; n < 60; n += 13) {")
+for f in range(NF): print("        show(%d, f%d(n));" % (f, f))
+print("    }\n    return 0;\n}")

@@ -53,12 +53,11 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 | program | ratio | function | what is different |
 |---|---:|---|---|
-| BenchmarkGame spectral-norm | 4.0 | `eval_A_times_u` | a small function of the two counters called in the loop ("call" above); `/ 2` of an `int` |
-| Misc flops-2 | 3.1 | `main` | a sum kept in memory: stored in every pass, gcc has it in a register |
-| Trimaran enc-pc1 | 3.3 | `code` | globals as loop counter and index: loaded, and stored, in every pass; gcc turns the 32-byte loop into two vectors |
+| BenchmarkGame spectral-norm | 4.0 | `eval_A_times_u` | inlined now; `Au[i] += ...` is loaded and stored in every pass (`Au` and `u` may overlap), gcc computes the terms, division included, two at a time and adds them in order |
+| Trimaran enc-pc1 | 2.5 | `code` | (3.3 before `GPUCC_GLOBMEM`) `lea g(%rip),r` in front of every access, 40% of the instructions: gcc has the address in the operand; a store that both arms of an `if` overwrite; 32-byte loop as two vectors |
 | BenchmarkGame recursive | 2.8 | `ack`, `tak`, `fibFP` | recursion inlined, the last call as a jump |
-| CoyoteBench huffbench | 2.5 | `compdecomp` | not looked at |
-| BitBench drop3 | 2.5 | `drop_0xx` | not looked at |
+| CoyoteBench huffbench | 2.5 | `compdecomp` | 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
+| BitBench drop3 | 2.5 | `drop_0xx` | 1.5 times the instructions: `unsigned short` values extended after every step, `(x >> 13) >= 4` not seen as the sign of 16 bits |
 | McCat 18-imp | 2.4 | `dfilter` | conditions on the counter, one element in memory per pass |
 | Ptrdist yacr2 | 2.3 | `SegmentFree` | search over a global step |
 | MiBench adpcm | 2.2 | `adpcm_decoder` | not looked at |
