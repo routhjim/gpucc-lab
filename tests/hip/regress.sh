@@ -43,12 +43,14 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery int128 condarg locallabel exitret linecomment floatreload alignvar; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | $f)" = "$($W/$t.gpu | $f)" ] && ok "$t" || bad "$t"
 done
+# The preprocessor against gcc -E on random macros that name themselves and each other
+python3 tests/hip/pp_tokens.py $G $W/ppt 200 >$W/ppt.log 2>&1 && ok "macros: $(tail -1 $W/ppt.log)" || { bad "macros"; head -6 $W/ppt.log; }
 # Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
 # 1..1000, 2^k, 2^k-1, 2^k+1, the extremes, negative and random ones, 32 and 64 bit, signed and unsigned,
 # must give what gcc gives, with the optimizer and without it.
