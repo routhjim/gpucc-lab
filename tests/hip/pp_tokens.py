@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """The preprocessor against gcc -E, token by token: pp_tokens.py <gpucc> <work directory> [programs [first seed]]
-Input: tests/hip/gen_selfmacro.py. Left out: programs that gcc refuses (## that makes no token), and those where one line grows beyond 20 KB, for the
-expander has room for about 45 KB per call. Blanks inside strings made by # are not compared: gpucc puts more of them there than gcc."""
+Input: tests/hip/gen_selfmacro.py. Left out: programs that gcc refuses (## that makes no token), and those where one line grows beyond 2 MB."""
 import os, re, shutil, struct, subprocess, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -18,7 +17,7 @@ while len(files) < count:
     open(f, "w").write(text)
     seed += 1
     g = subprocess.run(["gcc", "-E", "-P", "-w", f], capture_output=True, text=True)
-    if g.returncode or max(map(len, re.split(r"\bt\d+:", g.stdout))) > 20000:
+    if g.returncode or max(map(len, re.split(r"\bt\d+:", g.stdout))) > 2000000:
         continue
     files.append(f)
     want.append(g.stdout)
@@ -35,8 +34,7 @@ for b in range(0, count, 100):
     size = len(tus) // len(files[b:b + 100])
     t = sorted(struct.unpack_from("<iII", tus, size * i + 4) for i in range(len(files[b:b + 100])))       # by the number of the file
     for (_, off, n), f, w in zip(t, files[b:], want[b:]):
-        norm = lambda s: [re.sub(r"\s", "", x) if x[0] == '"' else x for x in TOK.findall(s)]
-        x, y = norm(w), norm(text[off:off + n].replace(b"\0", b"").decode(errors="replace"))
+        x, y = TOK.findall(w), TOK.findall(text[off:off + n].replace(b"\0", b"").decode(errors="replace"))
         if x != y:
             bad += 1
             i = next((i for i in range(min(len(x), len(y))) if x[i] != y[i]), min(len(x), len(y)))
