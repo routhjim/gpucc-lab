@@ -232,6 +232,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.down = (g_vectorize_mode & 262144) == 0;
     vo.outer = (g_vectorize_mode & 524288) == 0;
     vo.word = (g_vectorize_mode & (1 << 22)) == 0;
+    vo.bytes = (g_vectorize_mode & (1 << 29)) == 0;
+    vo.scan = (g_vectorize_mode & (1 << 30)) == 0;
     vo.order = 63 - ((g_vectorize_mode >> 23) & 63);
     std::string out, piece, copies;
     uint32_t at = 0, changed = 0;
