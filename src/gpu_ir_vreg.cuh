@@ -104,6 +104,7 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_SPLIT     0x800u  // a slot is in memory only in the blocks that need it there, not wherever its web goes (vr_split)
 #define VR_SHARE     0x1000000u  // a slot may have the register of the parameter or result it is a copy of, while both are in use (vr_share)
 #define VR_SPARE     0x2000000u  // a function with loops saves two registers more, for the loop stages behind this one; what they leave is trimmed (O2B_CSR_TRIM)
+#define VR_SINK      0x4000000u  // stores into slots go behind the last read of their register (vr_sink)
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
 
 // -DVR_TIME: clock at the ends of the phases of the longest function (printed with GPUCC_VREGS_STAT)
@@ -897,6 +898,82 @@ __host__ __device__ __noinline__ uint32_t vr_walk(VrS& s, uint32_t lane, uint32_
 }
 
 __host__ __device__ inline uint32_t vr_find(const uint32_t* P, uint32_t x) { uint32_t g = 0u; while (P[x] != x && g++ < 100000u) x = P[x]; return x; }
+
+// ---- a store into a slot goes behind the last read of its register ----
+// `mov [s],r; use r` has two names for one value between the two, and so two registers; `use r; mov [s],r` has one. Only past plain ops of the same block that
+// leave r and the slot alone, where nothing but direct loads and stores reaches the slot, and only if r is dead then.
+#define VR_SINKS 12u
+#define VR_RENAME 48u
+// Op x of the block that ends at e reads register `a` and writes it anew: the new value gets another name, one that is free as long as it lives. Names mean nothing
+// before the assignment. Only where ops name it in a field of theirs.
+__host__ __device__ __noinline__ bool vr_rename(VrS& s, uint32_t x, uint32_t e, uint32_t lout, uint8_t a) {
+    const uint32_t ab = O2_G(a);
+    uint32_t seen = 0u, end = x; bool over = false;       // registers named while it lives; its last read
+    { VrOp d; vr_decode(s, s.Q[x], d); if (((d.f & VR_D1) != 0u) != (s.Q[x].r1 == a) || (d.f & (VR_D2 | VR_U1)) || (d.fd & ab) || s.Q[x].r1 != a) return false; seen = d.fd; }
+    uint32_t y = x + 1u;
+    for (; y < e && y < x + VR_RENAME; y++) {
+        const IrOp o = s.Q[y]; VrOp d; vr_decode(s, o, d); const O2Du du = o2_du(o);
+        const bool u = ((du.use | d.fu) & ab) != 0u;
+        if (((d.fu | d.fd) & ab) != 0u && u) return false;
+        if (u) end = y;
+        if ((((du.def & 0xFFFFu) | d.fd) & ab) && !(u && (d.f & VR_U1) && (d.f & VR_D1) && o.r1 == a)) { over = true; break; }      // (its last read may be the op that writes the next value)
+    }
+    if (!over && (y < e || (lout & ab))) return false;
+    for (uint32_t k = x; k <= end; k++) { const O2Du du = o2_du(s.Q[k]); VrOp d; vr_decode(s, s.Q[k], d); seen |= ((k > x ? du.use : 0u) | du.def | d.fu | d.fd) & 0xFFFFu; }
+    uint32_t can = VR_GP & ~seen & ~ab, good = 0u;
+    for (uint32_t k = x; k < e && k < x + 2u * VR_RENAME && can; k++) {       // free: written before it is read, or not live out
+        const O2Du du = o2_du(s.Q[k]); VrOp d; vr_decode(s, s.Q[k], d);
+        can &= ~(du.use | d.fu);
+        good |= can & ((du.def & 0xFFFFu) | d.fd); can &= ~good;
+        if (k + 1u == e) good |= can & ~lout;
+    }
+    if (!good) return false;
+    const uint8_t z = (uint8_t)vr_low(good);
+    s.Q[x].r1 = z;
+    for (uint32_t k = x + 1u; k <= end; k++) {
+        IrOp& o = s.Q[k]; VrOp d; vr_decode(s, o, d);
+        if ((d.f & VR_U1) && o.r1 == a) o.r1 = z;
+        if ((d.f & VR_U2) && o.r2 == a) o.r2 = z;
+        if ((d.f & VR_UI) && ir_idx_reg(o) == a) o.aux = (o.aux & ~15u) | z;
+    }
+    return true;
+}
+template <class SY>
+__host__ __device__ __noinline__ void vr_sink(SY& sy, VrS& s) {
+    for (uint32_t b = s.b0; b < s.b1; b++) {
+        const uint32_t e = s.BS[b + 1u], lout = vr_liveout(s, b, 0u);
+        for (uint32_t i = s.BS[b]; i + 1u < e; i++) {
+            const IrOp o = s.Q[i];
+            bool st; if (!vr_acc(o.op, st) || !st || o.r1 != RBP) continue;
+            VrOp d; vr_decode(s, o, d);
+            if (!d.slot || !d.st || o.r2 == RSP || !vr_private(s, d.slot)) continue;
+            const int64_t lo = (int64_t)(int32_t)(int64_t)o.imm, hi = lo + (1 << (s.SD[d.slot - 1u] & 7u));
+            const uint32_t rb = O2_G(o.r2);
+            uint32_t last = i, x = i + 1u; bool dead = false, go = true;
+            for (; x < e && x <= i + VR_SINKS; x++) {
+                const IrOp q = s.Q[x]; const O2Du du = o2_du(q);
+                VrOp dq; vr_decode(s, q, dq);
+                const uint32_t us = du.use & 0xFFFFu, df = (du.def & 0xFFFFu) | dq.fd;
+                if (us & rb) {
+                    if (!go) break;
+                    last = x;
+                }
+                if (df & rb) { dead = !(us & rb) || (go && vr_rename(s, x, e, lout, o.r2)); break; }
+                // what the store may not pass: (reads behind it only show that r is not dead)
+                if ((du.prop & (O2P_CALL | O2P_BRANCH | O2P_STOP)) || q.op == IR_FRAME_KILL || (q.op == IR_LEA && q.r2 == RBP)) go = false;
+                int64_t l, h; bool s2; vr_bytes(q, l, h, s2);
+                if (l && l < hi && h > lo) go = false;
+                if (!go && last == x) break;
+            }
+            if (x == e) dead = !(lout & rb);
+            if (!dead || last == i || (x < e && x > i + VR_SINKS)) continue;
+            const uint32_t fw = s.FW ? s.FW[i] : 0u, tc = s.TC[i];
+            for (uint32_t k = i; k < last; k++) { s.Q[k] = s.Q[k + 1u]; s.TC[k] = s.TC[k + 1u]; if (s.FW) s.FW[k] = s.FW[k + 1u]; }
+            s.Q[last] = o; s.TC[last] = tc; if (s.FW) s.FW[last] = fw;
+        }
+    }
+    sy.sync();
+}
 
 // Two nodes into one web. (The pointers are read while other lanes hook: a parent that is out of date is still an ancestor or
 // gives a failed exchange, which returns the present one.)
@@ -1993,6 +2070,7 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
     if (!vr_freq(sy, s, lane)) return VR_ROOM;
     VR_LAP(2);
     if ((r = vr_live(sy, s, lane)) != VR_OK) return r;
+    if ((s.mode & VR_SINK) && s.NS) vr_sink(sy, s);
     VR_LAP(3);
     if ((r = vr_webs(sy, s, lane)) != VR_OK) return r;
     VR_LAP(4);
