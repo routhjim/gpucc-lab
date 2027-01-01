@@ -1225,21 +1225,26 @@ __host__ __device__ __noinline__ uint32_t vr_webs(SY& sy, VrS& s, uint32_t lane)
 
 // ---- occupation: BZ[g] = registers taken at gap g (low half by webs, high half by ops that destroy them); OWN = by which web ----
 __host__ __device__ __forceinline__ uint32_t& vr_own(const VrS& s, uint32_t r, uint32_t g) { return s.OWN[r * (s.m + 1u) + g]; }
+// The points of web w, shared out over the lanes: with fewer nodes than lanes several lanes take turns in each node.
+template <class SY, class FN>
+__host__ __device__ __forceinline__ void vr_points(const VrS& s, uint32_t lane, uint32_t w, FN fn) {
+    const uint32_t N = VrLanes<SY>::N, a = s.LSB[w], nn = s.LSB[w + 1u] - a;
+    uint32_t x = a + lane, g0 = 0u, st = 1u, sx = N;
+    if (nn < N && nn) { st = N / nn; x = a + lane % nn; g0 = lane / nn; sx = nn; if (g0 >= st) return; }
+    for (; x < a + nn; x += sx) {
+        const uint32_t p = s.NP[s.LST[x]];
+        for (uint32_t g = (p & 0xFFFFu) + g0; g <= (p >> 16); g += st) fn(g);
+    }
+}
 template <class SY>
 __host__ __device__ inline void vr_put(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t c) {
-    for (uint32_t x = s.LSB[w] + lane; x < s.LSB[w + 1u]; x += VrLanes<SY>::N) {
-        const uint32_t p = s.NP[s.LST[x]];
-        for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) { vr_or(&s.BZ[g], 1u << c); vr_own(s, c, g) = w + 1u; }
-    }
+    vr_points<SY>(s, lane, w, [&](uint32_t g) { vr_or(&s.BZ[g], 1u << c); vr_own(s, c, g) = w + 1u; });
     if (lane == 0u) s.WF[w] = (s.WF[w] & ~0xFFu) | c;
     sy.sync();
 }
 template <class SY>
 __host__ __device__ inline void vr_take(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t c) {
-    for (uint32_t x = s.LSB[w] + lane; x < s.LSB[w + 1u]; x += VrLanes<SY>::N) {
-        const uint32_t p = s.NP[s.LST[x]];
-        for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) { vr_and(&s.BZ[g], ~(1u << c)); vr_own(s, c, g) = 0u; }
-    }
+    vr_points<SY>(s, lane, w, [&](uint32_t g) { vr_and(&s.BZ[g], ~(1u << c)); vr_own(s, c, g) = 0u; });
     if (lane == 0u) s.WF[w] = (s.WF[w] | 0xFFu) & ~(VR_SAVE | VR_SAVEDEF);
     sy.sync();
 }
@@ -1247,10 +1252,7 @@ __host__ __device__ inline void vr_take(SY& sy, VrS& s, uint32_t lane, uint32_t 
 template <class SY>
 __host__ __device__ inline uint32_t vr_taken(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t own) {
     uint32_t t = 0u;
-    for (uint32_t x = s.LSB[w] + lane; x < s.LSB[w + 1u]; x += VrLanes<SY>::N) {
-        const uint32_t p = s.NP[s.LST[x]];
-        for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) { const uint32_t z = s.BZ[g]; t |= (z & ~own) | (z >> 16); }
-    }
+    vr_points<SY>(s, lane, w, [&](uint32_t g) { const uint32_t z = s.BZ[g]; t |= (z & ~own) | (z >> 16); });
     return sy.or_all(t & 0xFFFFu) | ~VR_GP;
 }
 
@@ -1269,18 +1271,15 @@ __host__ __device__ __noinline__ uint32_t vr_cost(SY& sy, VrS& s, uint32_t lane,
     const uint32_t N = VrLanes<SY>::N;
     uint32_t t = 0u, hi = 0u;
     for (uint32_t r = 0; r < 16u; r++) c[r] = 0u;
-    for (uint32_t x = s.LSB[w] + lane; x < s.LSB[w + 1u]; x += N) {
-        const uint32_t p = s.NP[s.LST[x]];
-        for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) {
+    vr_points<SY>(s, lane, w, [&](uint32_t g) {
             const uint32_t z = s.BZ[g];
             t |= z & ~own;
             uint32_t h = z >> 16;
-            if (!h) continue;
+            if (!h) return;
             hi |= h;
             const uint32_t f = VR_W(s.FQ[g - 1u]);
             while (h) { const uint32_t r = vr_low(h); h &= h - 1u; c[r] += f; }
-        }
-    }
+    });
     uint32_t* const R = vr_area(s, lane);
     t = (t & 0xFFFFu) | (hi << 16);
     if (t) vr_or(&R[16], t);
@@ -1618,15 +1617,12 @@ __host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane
     uint32_t lo[16], hi[16], hard = 0u;
     for (uint32_t r = 0; r < 16u; r++) { lo[r] = 0xFFFFFFFFu; hi[r] = 0u; }
     const uint32_t all = (O2_CALLER_SAVED | s.saved) & VR_GP;
-    for (uint32_t x = s.LSB[w] + lane; x < s.LSB[w + 1u]; x += N) {
-        const uint32_t p = s.NP[s.LST[x]];
-        for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) {
+    vr_points<SY>(s, lane, w, [&](uint32_t g) {
             const uint32_t z = s.BZ[g];
             hard |= z >> 16;
             uint32_t t = z & cand;
             while (t) { const uint32_t r = vr_low(t); t &= t - 1u; const uint32_t o = vr_own(s, r, g); if (o < lo[r]) lo[r] = o; if (o > hi[r]) hi[r] = o; }
-        }
-    }
+    });
     uint32_t* R = vr_area(s, lane);           // (the smallest owner as the largest complement)
     for (uint32_t r = 0; r < 16u; r++) if (hi[r]) { vr_max(&R[r], ~lo[r]); vr_max(&R[16u + r], hi[r]); }
     if (hard) vr_or(&R[32], hard);
@@ -1634,13 +1630,10 @@ __host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane
     for (uint32_t r = 0; r < 16u; r++) { lo[r] = ~R[r]; hi[r] = R[16u + r]; }
     hard = R[32];
     uint32_t more = 0u;     // registers with a third owner
-    for (uint32_t x = s.LSB[w] + lane; x < s.LSB[w + 1u]; x += N) {
-        const uint32_t p = s.NP[s.LST[x]];
-        for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) {
+    vr_points<SY>(s, lane, w, [&](uint32_t g) {
             uint32_t t = s.BZ[g] & cand & ~more;
             while (t) { const uint32_t r = vr_low(t); t &= t - 1u; const uint32_t o = vr_own(s, r, g); if (o != lo[r] && o != hi[r]) more |= 1u << r; }
-        }
-    }
+    });
     more = sy.or_all(more);
     const uint32_t ok = cand & ~hard & ~more;
     // Where each of these owners could go, all at once: the lanes share them out.
