@@ -113,7 +113,7 @@ all instructions that SQLite executes more than with gcc (6094 against 4508).
 | `Token` by value: `n` is stored as 4 bytes and loaded as 8 with its padding, which the store buffer cannot serve. 6 to 9% of all samples sit behind this load, with gcc too. Loaded as 4 bytes instead | **nothing**: 2315 against 2315 (21 paired runs of two binaries that differ in this one byte). The samples move to other functions. Not kept |
 | `yy_find_shift_action` inlined (called once, has a loop, so our inliner refuses it) | -1.7% (by address -0.3, -2.1, -0.9%); one address alone had shown -3.5% |
 | all static functions called once, up to 120 / 250 / 600 tokens (112, 170, 219 of them) | +0.1%, -3.0%, -2.8%; single addresses between -5.4% and +2.5%; file up to 3.8% larger |
-| `GPUCC_INLINE_MAX_TOKS=384`, `COLD_TOKS=384`, `INLINE_LOOPS=1` | SQLite -0.1%, zlib -0.5%, **zstd -4.7%** |
+| `GPUCC_INLINE_MAX_TOKS=384`, `COLD_TOKS=384`, `INLINE_LOOPS=1` | SQLite -0.1%, zlib -0.5%; zstd -4.7% in one comparison on a busy machine. **Not confirmed:** four rounds with a newer compiler gave +3% |
 | absolute addresses for tables instead of `lea table(%rip)` | not tried: 1.3% of the instructions |
 
 So there is no one cause. Of SQLite's instructions 14% touch the frame, 8% are register copies, 7% calls, returns and pushes, 5% sign

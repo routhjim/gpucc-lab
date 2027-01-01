@@ -14,6 +14,8 @@ plain pipeline (section "Off means off"). It works by itself: nothing has to be 
                                                 # GPUCC_VECTOR_FP_REASSOC=1): results then differ in rounding
     GPUCC_VECTOR_UNROLL=1|2|4                   # vectors per pass (default: 4 for pure reductions, 2 with stores)
     GPUCC_VECTOR_COPY=1                         # also 16-byte moves for memcpy(d, s, 16|32|48|64); no gain measured
+    GPUCC_VECTOR_WALK=0                         # section "Stepped pointers" off
+    GPUCC_VECTOR_MEMBERS=0                      # section "Structure members" off
     GPUCC_VECTOR_TIGHT=0                        # section "Constant trip counts, countdowns" off
     GPUCC_VECTOR_INTERCHANGE=0                  # no exchange of loop nests (section "Loop nests")
 
@@ -492,6 +494,34 @@ the values they had behind the loop.
 assigns are left out: the caller cannot have passed the address of an array that did not exist yet.
 
 Tests: `tests/hip/vector/tight.c` (with look-alikes), `fuzz_tight.py` (random loops of these kinds).
+
+## Stepped pointers (`GPUCC_VECTOR_WALK`, on)
+
+Older C steps its pointers instead of writing subscripts:
+
+    for (i = k + 1, a = .., m = ..; i < n; i++, a++, m++) *a += t * *m;
+    while (n--) *d++ = *s++;            do { *d = *s; d++; s++; } while (--n);            while (d < end) *d++ = 0;
+
+`walk()` turns such a loop into one with subscripts, which the second scan may make a vector loop; if it does not, the loop stays as it
+was written. Every pointer must move by one element exactly once in each pass and on every way through it, and be used for nothing but
+`*p`, `p[e]`, `*(p + 1)`; what is read behind the step counts from the next element. The number of passes comes from the counter (`i < n`, `n--`, `n-- > 0`,
+`--n >= 0`, `n > 0` with `n--`, and the `do` forms) or from `p < end`, `p != end`. Pointers and counter get the values they had behind the loop.
+
+Plain `char` is taken as `signed char` (or `unsigned char`); the guard asks the compiler whether that is so.
+
+sgefa (LLVM's MultiSource): 3.17 -> 0.84 of gcc -O3.
+
+## Structure members (`GPUCC_VECTOR_MEMBERS`, on)
+
+`s->n`, `s->in.row[i]`, `g.tab[i]` are read like variables and arrays. The rewriter keeps a table of the structures a file defines; the types
+it takes from there are tested by the compiler in the guard, as all others. A member, and every pointer on the way to it, is a variable in memory: no stored range may touch it, a test
+at run time. Not taken: bit-fields, `volatile` members, members that a loop assigns itself (`s->n += ..`), members read only under a condition (`s` may be null there), a
+structure name defined twice. Divisions of invariants are allowed in subscripts and bounds (`d[i + s->n / 2]`), and functions with parameters declared in
+the old way (`int f(a) int *a; {`) are read.
+
+viterbi (MultiSource): 6.28 -> 2.62 of gcc -O3.
+
+Tests of both: `tests/hip/vector/walk.c`, `member.c`, `char.c`, `fuzz_walk.py`.
 
 ## Constant-size copies (`GPUCC_VECTOR_COPY=1`, off by default)
 
