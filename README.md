@@ -11,6 +11,7 @@
 </p>
 
 <p align="center">
+  <a href="#what-has-been-done-so-far">Done so far</a> &middot;
   <a href="#build">Build</a> &middot;
   <a href="#use">Use</a> &middot;
   <a href="#how-fast-is-the-generated-code">Speed</a> &middot;
@@ -23,7 +24,7 @@
 
 **gpucc-lab** is a fork of [kklemon/gpucc](https://github.com/kklemon/gpucc), the C compiler whose preprocessor, lexer, declaration pass, parser, optimiser, register allocator, x86-64 code generator and ELF writer are GPU kernels. The original targets NVIDIA cards and compiles for speed of compilation. This fork adds:
 
-- **AMD support.** The CUDA sources build with ROCm/HIP. Developed on a Radeon RX 7900 XTX (`gfx1100`).
+- **AMD support.** It builds with ROCm/HIP and runs on a Radeon RX 7900 XTX (`gfx1100`). This is the only way of building that is worked on and tested here.
 - **An optimiser.** The goal is code as fast as `gcc -O3`. All optimisations are automatic: nothing has to be marked in the source.
 - **Work for the GPU at run time.** Programs with a matrix multiply or a time-stepped stencil can hand it to an AMD GPU, with the same result bit for bit.
 - **Correctness work.** Wrong-code fixes, error messages for invalid source, random-program tests, and real makefile support (`-MMD`, `-fPIC`, `-shared`, `-E` and others).
@@ -41,6 +42,50 @@ The optimisations are our own work. No code is taken from GCC or LLVM.
 | `dev` | newest work, short tests only |
 | `master` | the original project, unchanged |
 
+## What has been done so far
+
+The fork started on 2026-12-30 and has more than 800 commits. In that time the average of five ordinary programs (zlib, Lua, zstd, SHA-256, SQLite) went from **6.2 times** the run time of `gcc -O3` to about **1.13 times** its cycles. Items marked *dev* came after the last release.
+
+**The port**
+- All compiler stages run on AMD through HIP, and the same input gives the same code every time. That took the removal of several races that the original could not show.
+- Found and proved a code-generation fault in ROCm's clang; the build now checks for it.
+- Linux 6.12.6 compiles and boots again, this time built on a Radeon.
+
+**The optimiser**
+
+| work | what it gave |
+|---|---|
+| Dataflow optimiser, inlining, frame slots in registers | the five programs: from 3.3–16.5 times gcc to 1.6–3.2 |
+| A register for each live range | Lua 1.37 → 1.20 |
+| AVX2 loop vectoriser, with sums, conditions, strided access, several sums side by side | PolyBench: from 2.86 times gcc to 0.44 |
+| Small pointers, chosen by the compiler | linked structures: 9 to 43% fewer cycles on seven Olden programs |
+| Straight-line code as vectors, 16-bit lanes | x264: first 1.11 → 0.91, then another 11% fewer cycles (*dev*) |
+| Choices on random data without branches | huffbench 2.2 times as fast |
+| Divisions by known values without `div` | nsieve-bits 4.98 → 1.09 |
+| Globals kept in registers, their address in the operand | flops-2 3.15 → 1.0 |
+| Recursion as a loop (*dev*) | recursive: 31% fewer cycles |
+| Sums through small functions (*dev*) | spectral-norm: a quarter of the instructions |
+| Constants followed through locals and parameters (*dev*) | zstd on real text: 30% fewer cycles |
+| Nested loops run in the order of memory, also through row pointers and structures (*dev*) | 4 to 17 times as fast on samples |
+
+"1.37 → 1.20" means times `gcc -O3`; lower is better.
+
+**The GPU as a helper for the compiled program**
+- Matrix multiplies and time-stepped loops move to the GPU by themselves, and only when the compiler can prove the result is the same bit for bit. hotspot3D: 0.63 s → 0.13 s, `gcc -O3` 0.37 s.
+- A survey of 207 programs shows what could move next ([docs/gpu-offload.md](docs/gpu-offload.md)).
+
+**The language and its environment**
+- Atomics, bit-fields of every width, enums, computed `goto`, `long double`, library functions in static initialisers, constructors, named sections.
+- Dependency files, `-fPIC`, `-shared`, visibility, preprocessing and assembler input, so that ordinary makefiles work.
+- Invalid source is refused with `file:line: error:`. The original compiled it without a word.
+- Our own headers for SSE to SSE4.1, AES and PCLMUL, each function equal to gcc's bit for bit (*dev*; not fast yet).
+
+**Correctness**
+- Twelve front-end defects of the original repaired, and many more since; each has a test.
+- 26 generators of random programs, which still find faults now and then. The last two are under [Limits and known faults](#limits-and-known-faults).
+
+**Being worked on now:** fast SSE/AVX intrinsics, byte and text loops as vector code, SQLite's stack accesses and branches, rules for what else to run on the GPU. After that: optimisation across files at link time.
+
 ## Build
 
 **Needs:** x86-64 Linux, an AMD GPU, a ROCm SDK with HIP (developed with ROCm 7.10), and `gcc` for headers and linking. Only `gfx1100` is tested.
@@ -55,7 +100,7 @@ export ROCM=/opt/rocm        # the SDK root: contains lib/llvm/bin/clang++ and i
 ./build-hip/gpucc hello.c -o hello && ./hello
 ```
 
-Some versions of ROCm's clang miscompile large kernels. The build checks its own device code for the known fault and stops if it finds it; see [docs/amd-toolchain.md](docs/amd-toolchain.md). The original CUDA build (`make`) is still in the tree, but this fork does not test it.
+Some versions of ROCm's clang miscompile large kernels. The build checks its own device code for the known fault and stops if it finds it; see [docs/amd-toolchain.md](docs/amd-toolchain.md).
 
 ## Use
 
@@ -96,7 +141,15 @@ Cycles against `gcc -O3` (gcc 16.2, its default x86-64 target; gpucc's default i
 
 On a wider set of 174 programs (LLVM test-suite, Rodinia, PolyBench and others) the average was **1.32** in the morning of 2027-01-01, so most programs are still slower than with gcc. What is missing is listed in [docs/gaps.md](docs/gaps.md) and [docs/hunt.md](docs/hunt.md); the history is in [docs/progress-amd.md](docs/progress-amd.md).
 
-**Compile time.** SQLite with its shell takes about 0.65 s, or 1.2 s when the whole program is given in one command, because small pointers need a look at all of it. The first AMD port, before the optimiser, compiled the 2,806 C files of a Linux 6.12.6 `defconfig` in 2.7 s. The original project's figures for an RTX 3090 are in [docs/benchmarks.md](docs/benchmarks.md).
+**Compile time**, on the same machine, measured 2026-12-31 and 2027-01-01:
+
+| | gpucc | `gcc -O3` |
+|---|---:|---:|
+| SQLite, one large file | 0.84 s | 18.5 s |
+| mbedTLS, 96 files | 0.45 s | 9.5 s, one file at a time |
+| Lua, 33 files | 0.42 s | 4.9 s, one file at a time |
+
+gcc can compile separate files in parallel, which narrows the last two. The optimiser costs compile time: the original, which does not optimise, is several times faster still. Its figures for an RTX 3090 are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## What is tested
 
@@ -126,7 +179,7 @@ tests/hip/regress.sh              # the whole round, about 30 minutes
 
 **Not there yet:**
 
-- SSE and AVX intrinsics (`<emmintrin.h>` and the others) are in work. gpucc does not define `__SSE2__`, so programs use their plain C code.
+- SSE and AVX intrinsics (`<emmintrin.h>` and the others): SSE to SSE4.1 on `dev`, AVX not yet. gpucc does not define `__SSE2__`, so programs use their plain C code.
 - `-flto` has no effect. Optimisation across files needs all sources in one command.
 - `_Complex` is refused, and so is `long double` in x87 inline assembly.
 - No debug information (`-g`).

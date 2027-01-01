@@ -1,6 +1,6 @@
 # Resident Daemon Mode & `gpucc-client`
 
-Cold-starting a CUDA process incurs ~150–300 ms of driver/context initialization and VRAM pool allocation. For fast edit-compile-test loops, `gpucc` includes a persistent daemon mode and a zero-CUDA pure-C thin client (`build/gpucc-client`, ~18 KB) with `< 0.5 ms` Unix-socket IPC overhead.
+Cold-starting a GPU process incurs ~150–300 ms of driver/context initialization and VRAM pool allocation. For fast edit-compile-test loops, `gpucc` includes a persistent daemon mode and a GPU-free pure-C thin client (`build/gpucc-client`, ~18 KB) with `< 0.5 ms` Unix-socket IPC overhead.
 
 ---
 
@@ -40,7 +40,7 @@ GPUCC_DAEMON=1 ./build/gpucc -c foo.c -o foo.o
 ## What Stays Cached in VRAM
 
 The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated snapshot of:
-- **CUDA context & VRAM memory pools** (eliminates cold driver init and `cudaMalloc` overhead)
+- **GPU context & VRAM memory pools** (eliminates cold driver init and allocation overhead)
 - **Host/GPU VFS & Pass-0 directive index**
 - **Multi-PCH header snapshots** (unchanged header closures are served in ~0 ms; editing a `.c` file reuses cached headers automatically)
 
