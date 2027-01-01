@@ -7294,9 +7294,8 @@ static bool arch_d_backend_pass(
         static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
         // GPUCC_LOOPMEM=0: a loop loads from memory every time (o2p_stage off; gpu_ir_loopmem.cuh)
         static const uint32_t s_lmem = []() { const char* e = getenv("GPUCC_LOOPMEM"); return (e && atoi(e) == 0) ? 0u : O2_TGT_LMEM; }();
-        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh). Default 0: 2 loses the load in
-        // `l->next = q->next; free(q);` (docs/ranges.md).
-        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 0; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
+        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
+        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 2; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
         if (s_o2_check && total_funcs) {
             std::vector<IrFuncMeta> hm(total_funcs);
             CUDA_CHECK(cudaMemcpy(hm.data(), d_meta, sizeof(IrFuncMeta) * total_funcs, cudaMemcpyDeviceToHost));

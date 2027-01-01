@@ -71,7 +71,7 @@
     X(loop_align,      0,   32, "loop head alignment: 16, 32, 64; 1: only loops that would cross a line; 0: none") \
     X(loop_align_max_pad, 255, 15, "leave a loop head that needs more padding than this (line-crossing loops excepted)") \
     X(loop_align_max_ops, 0, 16384, "no loop alignment in functions of more IR ops than this (they compile slower; 0: no limit)") \
-    X(jtab_line,       0,    0, "1: keep the code in front of a jump table inside one 64-byte line; 2: and move it to the jump that leads to it (docs/placement.md)") \
+    X(jtab_line,       0,    2, "1: keep the code in front of a jump table inside one 64-byte line; 2: and move it to the jump that leads to it (docs/placement.md)") \
     X(fuse_cmp_jcc,    1,    1, "compare/test + branch fuse into one op")                              \
     /* back end */                                                                                     \
     X(int_alus,        3,    4, "integer ALUs")                                                        \
