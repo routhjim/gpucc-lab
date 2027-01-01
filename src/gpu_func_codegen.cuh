@@ -8912,15 +8912,23 @@ struct FuncCompilerT {
                 cur.match(TK_RBRACK);
                 // Only `T a[n]` is implemented: a second dimension (`T a[n][m]`) is not.
                 if (cur.kind() == TK_LBRACK) tu_diag(*env, TUD_VLA);
+                DeclAttrInfo vattr = base_attr;
+                uint16_t vflags = flags, val = align_ov;
+                skip_gnu_attrs(cur, *env, vflags, val, &vattr.asm_off, &vattr.asm_len, &vattr);
+                if (vattr.cleanup_len || vattr.mode) tu_diag(*env, TUD_VLA);
+                if (env->types[base_tid].align > val) val = env->types[base_tid].align;
                 uint32_t esz = env->types[base_tid].size ? env->types[base_tid].size : 1;
                 if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
                 int32_t ptr_slot = alloc_stack(16, 8);       // [slot] = address, [slot + 8] = size in bytes (for sizeof)
                 a.mov_mr64(RBP, ptr_slot + 8, RAX);
                 vla_in_loop();
+                const bool over = val > (is_kernel_model() ? 8u : 16u);
+                if (over) a.add_ri64(RAX, (int32_t)val);
                 gen_stack_block();
+                if (over) { a.add_ri64(RAX, (int32_t)val - 1); a.and_ri64(RAX, -(int32_t)val); }
                 a.mov_mr64(RBP, ptr_slot, RAX);
                 add_local(cur.ts->d_val[name_tok], cur.ts->d_off[name_tok], cur.ts->d_len[name_tok],
-                          tu_make_ptr(*env, base_tid), ptr_slot, 4);
+                          tu_make_ptr(*env, base_tid), ptr_slot, 4, 0, 0, -(int32_t)val);
                 if (!cur.match(TK_COMMA)) break;
                 continue;
             }
@@ -9020,6 +9028,7 @@ struct FuncCompilerT {
                             uint32_t ci = atomicAdd(&env->num_cdata_items, 1u);
                             if (ci < env->max_cdata_items) env->cdata_items[ci] = {sym_idx, doff, sz, al, 0, (uint8_t)(ssec - SEC_FIRST_CUSTOM), {0,0,0}};
                         }
+                        note_decl_align(*env, (int32_t)sym_idx, dalign);
                         add_local(nh, no, nl, decl_tid, (int32_t)sym_idx, 1);
                         bool deferred_init = false;
 #ifdef GPUCC_ARCH_D_ONLY
@@ -9066,6 +9075,7 @@ struct FuncCompilerT {
                             uint32_t ci = atomicAdd(&env->num_cdata_items, 1u);
                             if (ci < env->max_cdata_items) env->cdata_items[ci] = {sym_idx, UINT32_MAX, sz, al, 0, (uint8_t)(ssec - SEC_FIRST_CUSTOM), {0,0,0}};
                         }
+                        note_decl_align(*env, (int32_t)sym_idx, dalign);
                         add_local(nh, no, nl, decl_tid, (int32_t)sym_idx, 1);
                     }
                 } else {
@@ -9133,7 +9143,7 @@ struct FuncCompilerT {
                             env->syms[csid].is_referenced |= 1u;
                         }
                     }
-                    if (over) l_kval = (int64_t)(((uint64_t)al << 32) | (l_kk == 4 ? (uint32_t)l_kval : 0u));
+                    if (over || l_kk == 4) l_kval = (int64_t)(((uint64_t)al << 32) | (l_kk == 4 ? (uint32_t)l_kval : 0u));
                     else if (l_kk == 0 && has_init && !ty_is_agg(vt) && vt.kind != TY_ARRAY && cur.kind() != TK_LBRACE) {
                         if (!is_kernel_model()) {
                             uint8_t ik0 = cur.kind();
@@ -9180,6 +9190,7 @@ struct FuncCompilerT {
                         }
                         }
                     }
+                    if (!over && dalign > vt.align && l_ksym < 0) l_ksym = -(int32_t)al;      // (see var_align)
                     add_local(nh, no, nl, decl_tid, slot, over ? 5 : 0, l_kval, l_kk, l_ksym);
                     if (has_init && over) over_init(decl_tid, slot, al, depth + 1);
                     else if (has_init) {

@@ -20,7 +20,13 @@ REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 BENCH = os.path.join(REPO, "benchmarks")
 GPUCC = os.path.abspath(os.environ.get("GPUCC", os.path.join(REPO, "build-hip", "gpucc")))
 GCC = os.environ.get("GCC", "gcc")
+if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:       # for every script that imports this module: help, and nothing is built
+    print((sys.modules["__main__"].__doc__ or "no help").strip())
+    sys.exit(0)
 JOBS = int(os.environ.get("JOBS", "8"))
+# Held around every process that uses the GPU when GPUCC_GPU_LOCK is not set: sixteen of them at once, without a lock, have
+# brought a GPU driver down. GPUCC_GPU_LOCK=none: no lock.
+GPU_LOCK_DEFAULT = os.path.join(os.path.expanduser("~"), ".cache", "gpucc-gpu.lock")
 RETRIES = 3
 COMPILE_TIMEOUT = 120
 OUT = os.path.abspath(os.environ.get("SUITES_OUT", os.path.join(REPO, "results", "suites")))
@@ -153,7 +159,7 @@ def gpu_run(cmd, cwd=None, timeout=COMPILE_TIMEOUT, what="gpucc", expect=None, e
     (signal, abort, HSA or CUDA error text) / timeout. `expect`, if given, is a file that must exist
     after a clean exit (else `fail`)."""
     e = dict(env) if env is not None else None
-    lock = (e if e is not None else os.environ).get("GPUCC_GPU_LOCK")
+    lock = (e if e is not None else os.environ).get("GPUCC_GPU_LOCK") or GPU_LOCK_DEFAULT
     if lock == "none":
         lock = None
     own = bool(lock) and _takes_lock_itself(cmd, e)

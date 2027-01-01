@@ -67,7 +67,7 @@ class Prog:
             for pat in d["files"]:
                 for f in sorted(glob.glob(os.path.join(self.root, pat), recursive=True)):
                     if os.path.basename(f) not in ex and not any(x in f for x in d.get("exclude_dirs", [])):
-                        self.tus.append(dict(src=f, cwd=self.root, flags=[x.replace("@root", self.root) for x in self.flags]))
+                        self.tus.append(dict(src=f, cwd=self.root, flags=[x.replace("@root", self.root).replace("@repo", L.ROOT) for x in self.flags]))
         self.res = os.path.normpath(os.path.join(base, d.get("base", ".")))     # where harness/, inputs/ and inputs_gen.py are
         self.harness = os.path.join(self.res, d["harness"]) if d.get("harness") else None
 
@@ -127,7 +127,7 @@ class Prog:
         o = self.scratch(kind, "harness.o")
         if not os.path.exists(o) or os.path.getmtime(o) < os.path.getmtime(self.harness):
             cmd = [L.SAN_CC if kind == "san" else L.GCC, "-O2", "-w", "-c"] + (L.SAN + ["-fPIE"] if kind == "san" else []) \
-                + [x.replace("@root", self.root) for x in self.flags] + [self.harness, "-o", o]
+                + [x.replace("@root", self.root).replace("@repo", L.ROOT) for x in self.flags] + [self.harness, "-o", o]
             rc, _, err = L.run(cmd, 600, cwd=self.root, env=L.clean_env())
             if rc != 0:
                 raise RuntimeError("harness does not compile: " + err.decode(errors="replace")[-600:])

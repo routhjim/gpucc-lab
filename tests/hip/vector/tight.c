@@ -107,6 +107,7 @@ __attribute__((noinline)) static int ends(int *a) {             /* the counter's
 #define DOWN(name, T, N, M, e) __attribute__((noinline)) static long name(T *p, N n, unsigned w) { M m; T *q = p; \
     do { m = *--p; *p = (T)(e); } while (--n); return (long)m * 64 + (q - p) + (long)n; }
 DOWN(d_hash, unsigned short, unsigned, unsigned, m >= w ? m - w : 0) DOWN(d_int, int, long, int, m * 3 + (int)w) DOWN(d_short, short, int, int, m > 5 ? m : -m)
+__attribute__((noinline)) static void d_last(int *p, int n) { int m; do { m = *--p; *p = m ^ 9; } while (--n); }   /* nothing behind it */
 __attribute__((noinline)) static int d_fill(int *p, int n, int v) { do { *--p = v; } while (--n); return *p + n; }
 __attribute__((noinline)) static int d_sum(int *p, int n) { int m = 0; do { m = *--p; *p = m + p[1]; } while (--n); return m; }
 int main(void) {
@@ -137,7 +138,7 @@ int main(void) {
         unsigned short u[100]; short w[100]; int v[100]; unsigned h = 0;
         for (int j = 0; j < 100; j++) { u[j] = rnd() * 3; w[j] = rnd() - 9000; v[j] = rnd() - 5000; }
         printf("%ld %ld %ld ", d_hash(u + n + 3, n, 32768), d_int(v + n + 2, n, 5), d_short(w + n + 5, n, 0));
-        printf("%d ", d_sum(v + n + 1, n)); for (int j = 0; j < 100; j++) h = h * 31 + u[j] + w[j] * 3 + v[j]; 
+        d_last(v + n + 1, n); printf("%d ", d_sum(v + n + 1, n)); for (int j = 0; j < 100; j++) h = h * 31 + u[j] + w[j] * 3 + v[j]; 
         printf("%d ", d_fill(v + n + 4, n, 9)); for (int j = 0; j < 100; j++) h = h * 31 + v[j];
         printf("%u\n", h);
     }

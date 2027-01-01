@@ -302,8 +302,8 @@ struct LocalVar {
     uint8_t  known_kind;  // 0=runtime, 1=known compile-time int (enum_val), 2=known global sym+off (known_sym_id, enum_val),
                           // 3=fixed register (asm), 4=cleanup, 5=runtime for good: its address was taken
     int16_t  prev_local;  // previous local index in local_hash bucket (-1 = none)
-    int32_t  known_sym_id;
-    int64_t  enum_val;
+    int32_t  known_sym_id;  // a symbol; below -1: no symbol, and minus the alignment its declaration asked for (see var_align)
+    int64_t  enum_val;      // (kinds 0 and 5 with a cleanup, kind 5: the alignment in the upper half)
 };
 
 struct LocalTypedefEntry {
@@ -1822,7 +1822,7 @@ struct ConstEval {
                 return 8;
             }
             // any other operand than one name: `sizeof *p`, `sizeof a[0]`, `sizeof s.f`, `sizeof -x`
-            if (cur.kind() != TK_STR && !(cur.kind() == TK_IDENT && !is_postfix(cur.kind(1)))) return sizeof_expr(is_al);
+            if (is_al || (cur.kind() != TK_STR && !(cur.kind() == TK_IDENT && !is_postfix(cur.kind(1))))) return sizeof_expr(is_al);
             if (cur.kind() == TK_IDENT) {
                 if (ltabs) {
                     int32_t li = ltabs->find_local_var(cur.src, cur.tok_val(), cur.tok_str(), cur.tok_len());
@@ -3029,6 +3029,25 @@ struct StructLayout {
     __device__ __forceinline__ uint32_t size() const { const uint64_t n = is_union ? usize : (bit + 7u) / 8u; return (uint32_t)((n + align - 1u) / align * align); }
 };
 // The alignment of the expression tc (type tid): of `s.m` and `p->m` what the structure's layout gives the member
+static __device__ __forceinline__ uint32_t decl_align_of(const TuEnv& env, int32_t sid, const TypeRec& vt);
+// __alignof__ of the variable at tc, whose type is tid: what its declaration asked for, or the alignment of the type
+static __device__ __noinline__ uint32_t var_align(const TokCursor& tc, TuEnv& env, uint32_t tid) {
+    const uint64_t h = tc.tok_val(); const uint32_t len = tc.tok_len();
+    const DeclScratchHdr* d = (const DeclScratchHdr*)tc.dscr;
+    if (d && d->func_tag_salt && d->fn_num_locals && d->fn_locals && d->fn_local_hash) {
+        const int32_t base = d->fn_vis_base ? (int32_t)*d->fn_vis_base : 0;
+        for (int32_t i = (int32_t)d->fn_local_hash[(uint32_t)(h & 255u)]; i >= base; i = (int32_t)d->fn_locals[i].prev_local) {
+            const LocalVar& lv = d->fn_locals[i];
+            if (lv.name_hash != h || lv.name_len != len) continue;
+            if (lv.kind == 1) return decl_align_of(env, lv.rbp_off, env.types[lv.type_id]);
+            if (lv.kind == 5 || (lv.kind == 0 && lv.known_kind == 4)) return (uint32_t)((uint64_t)lv.enum_val >> 32);
+            if ((lv.kind == 0 || lv.kind == 4) && lv.known_sym_id < -1) return (uint32_t)-lv.known_sym_id;
+            return env.types[tid].align;
+        }
+    }
+    const int32_t sid = tu_find_sym(env, tc.src, env.sym_hash, h, tc.tok_str(), len);
+    return sid >= 0 && env.syms[sid].kind == SYM_VAR ? decl_align_of(env, sid, env.types[tid]) : env.types[tid].align;
+}
 static __device__ __noinline__ uint32_t expr_align(TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, uint32_t tid, int depth) {
     while (tc.end > tc.pos + 2u && __ldg(tc.kinds + tc.pos) == TK_LPAREN && __ldg(tc.kinds + tc.end - 1u) == TK_RPAREN && tc.ts->d_match && tc.ts->d_match[tc.pos] == tc.end - 1u) { tc.pos++; tc.end--; }
     if (tc.end > tc.pos + 2u && __ldg(tc.kinds + tc.end - 1u) == TK_IDENT) {
@@ -3045,6 +3064,7 @@ static __device__ __noinline__ uint32_t expr_align(TokCursor tc, TuEnv& env, con
             }
         }
     }
+    if (tc.end == tc.pos + 1u && tc.kind() == TK_IDENT && !(ltabs && ltabs->scope_from)) return var_align(tc, env, tid);
     return env.types[tid].align;
 }
 

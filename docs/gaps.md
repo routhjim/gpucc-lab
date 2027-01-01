@@ -31,9 +31,13 @@ Built so far: numbers 1, 3 and a part of 2, see the sections below.
 - **tsp.** 4.4 million mispredicted branches against 0.8. gcc without if-conversion takes 872 instead of 625.
 - **power.** `find_gradient_h` is a function of constants only: gcc turns it into three numbers. What is left after that is values in the frame (23% of the instructions) and constants built in general registers (17%): XMM registers in the redesign, not measured by hand.
 - **kmeans.** One dependent addition per element in both; the second subtraction and the call per row are ours.
-- **particlefilter** 1.68: `findIndex`, a search loop that gcc turns into vector code with an early exit. Unrolled four times by hand: 1764 -> 1634 only. Needs the vectoriser.
+- **particlefilter** 1.68: `findIndex`, a search loop that gcc turns into vector code with an early exit. Done, 0.87: see `GPUCC_SEARCH`.
 - **lud** 1.38, half of it in libc: the inner loop is vector code already, its addresses are computed anew for every row of 16 elements. Not tried by hand.
-- **lavaMD** 1.23, **heartwall** 1.09 (2.7 times the instructions, limited by the same additions).
+- **lavaMD** 1.24: `rA[i].v`, `.x`, `.y`, `.z`, the same of `rB[j]` and `fA[i]`, 32-byte structs: the address, `mov; shl $5`, is computed 12 times in front of the call of `exp` and 6 times behind it, and hoisted once per member for `fA`.
+  By hand, with one pointer per struct in the source: 8118 -> 7014 million cycles; without the sign flip of the argument through a general register 6877; gcc 6712. `kernel_cpu` is then faster than gcc's (2162 against 2700). `exp` seems slower in
+  our build (4450 against 3750), but it is the same function with the same arguments: much of that is waiting for what the caller computed. No AVX code runs in the program, so no upper halves are involved. Not built: a value
+  computed again in the same block needs a register of its own, in front of the loop stage, which hoists the copies apart.
+- **heartwall** 1.09 (2.7 times the instructions, limited by the same additions).
 - **perimeter** 1.13, **bisort** 1.11. **voronoi** 0.98, **mst** 0.78, **health** 0.76: nothing to do.
 - **treeadd** is not a gap of its own: 0.90 with 20 levels, 1.64 with 21, 1.47 with 22. We inline the recursion three deep, and whether the last call is one for an empty subtree depends on the depth. A test for an empty subtree in front of each
   call, by hand, helped with 21 levels and hurt with 22.
@@ -103,6 +107,33 @@ bh: 1471 -> 1341 million cycles (-9%; gcc 913), 2900 -> 2763 million instruction
 - gcc copies 16 bytes at a time. With 8 bytes at a time it loses about 10% as well (1673 -> 1840 in one run on a loaded machine).
 
 Neither is built: only bh passes structs of this size in a hot place.
+
+## Loops that look for an element (`GPUCC_SEARCH`, on)
+
+`for (i = 0; i < n; i++) if (v[i] >= x) break;`, `while (i < n && key > k[i]) i++;`, `while (p != e && *p != c) p++;`: in front of such a loop goes code that runs ahead 32 bytes at a time, and the loop starts at the element that ends it
+(`src/gpu_ir_search.cuh`, on the finished registers, so the form of the source does not matter). Elements of 1, 2, 4, 8 bytes, float and double; bytes and shorts for equality, integers signed or for equality, floating point for the orders
+(not `==`, which is two branches). The loop may do nothing else that carries over: no store, no call, no second counter. It needs a bound, so `while (*p) p++` stays. Needs AVX2, BMI1 and BMI2.
+
+Nothing is read that could fault: the first vector is the aligned 32 bytes that contain the first element, which the loop reads in any case; what lies in front of it is shifted out. From a multiple of 256 bytes on, four vectors share a branch.
+
+Million cycles, second machine, lowest of 2:
+
+| | gcc -O3 | before | now |
+|---|---:|---:|---:|
+| particlefilter | 1050 | 1722 | 920 |
+| b+tree | 2085 | 2080 | 790 |
+
+SQLite, Lua, zlib, zstd, mbedtls: the same instructions to 0.2% and the same cycles within 0.4%; they have 12, 0, 0, 1 and 4 functions with such a loop, none of them hot. Short searches, cycles per call, length random between n/2 and n:
+
+| n | 2 | 4 | 8 | 16 | 32 | 64 | 300 | 1000 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `char ==`, before | 10 | 13 | 25 | 27 | 36 | 69 | 196 | 622 |
+| now | 15 | 14 | 14 | 16 | 21 | 20 | 29 | 33 |
+| gcc -O3 | 4 | 7 | 18 | 21 | 29 | 42 | 144 | 449 |
+| `double >=`, before | 12 | 13 | 27 | 33 | 44 | 71 | 269 | 449 |
+| now | 17 | 17 | 18 | 21 | 23 | 26 | 38 | 93 |
+
+A first version walked to an aligned address one element at a time and left the hit to the loop: 25% slower than the plain loop for 48 to 64 bytes.
 
 ## Floating-point arithmetic on constants (`GPUCC_FPFOLD`, on; off with `-frounding-math`)
 
