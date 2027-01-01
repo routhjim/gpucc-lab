@@ -3,9 +3,10 @@
 nested scopes that reuse each other's frame slots with other types, loops, switches in loops (dense and sparse),
 calls in unlikely arms and in likely ones, early exits, gotos back and forth, a few locals whose address is taken.
 Every third function works on pointers to structures instead: more pointers than registers, handed through several levels of
-small functions (so that one value is in many registers at once) in front of calls that take all of them, and read again.
+small functions (so that one value is in many registers at once) in front of calls that take all of them, and read again. And there are functions on linked lists (list_gen.py).
 Every operation is defined C, so any two compilers must print the same. (src/gpu_ir_ranges.cuh, GPUCC_RANGES.)"""
 import random, sys
+import list_gen
 R = random.Random(int(sys.argv[1])); NF = int(sys.argv[2]) if len(sys.argv) > 2 else 30
 P = print
 P("""#include <stdio.h>
@@ -28,6 +29,7 @@ static u64 vi2(const void *w) { struct Bx b, *c = &b; b.d = w; return vi1(c->d);
 static u64 vi3(struct N *w) { struct N *t = via(w); return t ? vi2(t) + t->k : 1; }
 static void sw(struct N **a, struct N **b) { struct N *t = *a; *a = *b; *b = t; }
 static u64 upd(struct N *p, u64 x) { p->v += x; p->k = (u32)(p->k * 3 + x); p->h++; return p->v + p->k; }""")
+P(list_gen.HEAD)
 TY = [("u64", 6), ("u32", 5), ("int", 2), ("long", 2), ("u16", 2), ("u8", 2), ("short", 1), ("double", 1)]
 TS = [t for t, w in TY for _ in range(w)]
 class S: pass
@@ -150,6 +152,9 @@ for f in range(NF):
     P(f"NI static u64 f{f}(u64 a, u32 b, u64 c) {{\n    int again = 2;"); decl("    ", R.choice([2, 6, 10, 16])); P("L0:;")
     while S.left > 0: st(1)
     P("    return " + " ^ ".join(f"((u64){n} * {2 * i + 1}ul)" if t != "double" else f"(u64)(long){n}" for i, (n, t) in enumerate(S.sc)) + ";\n}")
+NL = max(1, NF // 4)
+for f in range(NL): P(list_gen.func(R, f"ls{f}"))
 P("int main(void) {\n    for (int i = 0; i < 64; i++) mem[i] = i * 0x9E3779B97F4A7C15ul;\n    fp = peek; for (int i = 0; i < 32; i++) pool[i] = (struct N){ &pool[(i * 7 + 1) & 31], &pool[(i * 11 + 5) & 31], i * 0x9E3779B97F4A7C15ul, i * 77u, i - 9, (u16)(i * 31), (u8)i };\n    u64 h = 0;")
 for f in range(NF): P(f"    h = 0; for (int i = 0; i < 12; i++) h = h * 31 + f{f}(i * 77 + g, (u32)(h >> 9), h); printf(\"f{f} %016lx %016lx\\n\", h, g);")
+for f in range(NL): P(list_gen.call(f"ls{f}"))
 P("    return 0;\n}")
