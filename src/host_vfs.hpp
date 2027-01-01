@@ -1772,6 +1772,7 @@ struct HostVfsBuilder {
         pd += (is_c11 || is_kernel) ? "#define __STDC_VERSION__ 201112L\n" : "#define __STDC_VERSION__ 199901L\n";
         pd +=
             "#define __GPUCC__ 1\n"
+            "#define __VERSION__ \"gpucc\"\n"
             "#define __x86_64__ 1\n"
             "#define __x86_64 1\n"
             "#define __amd64__ 1\n"

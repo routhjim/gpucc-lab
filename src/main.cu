@@ -1,3 +1,5 @@
+#include "link_step.hpp"
+#include <set>
 #include "compiler_api.hpp"
 #include "host_vfs.hpp"
 #include "prof.hpp"
@@ -79,6 +81,7 @@ static inline uint32_t inl_tune_bits(uint32_t v, uint32_t unit, uint32_t shift) 
 struct CliOpts {
     std::vector<std::string> inputs;
     std::vector<std::string> link_inputs;
+    bool only_if_taken = false;    // --gpucc-only-if-taken, from the link step (docs/link-step.md): exit status 77, and no program, when small pointers take nothing
     std::vector<std::string> link_flags;
     std::vector<std::string> inc_dirs;
     std::vector<std::string> defines;
@@ -398,6 +401,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-finline-small") { opt.compile_flags |= CF_INLINE_SMALL; }
         else if (a == "-fno-inline-small") { opt.compile_flags &= ~CF_INLINE_SMALL; }
         else if (a == "-fptr32") { opt.ptr32_auto = 1; opt.ptr32_form = P32_34G; }
+        else if (a == "--gpucc-only-if-taken") { opt.only_if_taken = true; opt.ptr32_auto = 1; }
         else if (a == "-fptr32-report") { opt.ptr32_report = true; if (opt.ptr32_auto < 0) opt.ptr32_auto = 1; }
         else if (a == "-fptr32=34g") { opt.ptr32_form = P32_34G; }
         else if (a == "-fptr32=10g") { opt.ptr32_form = P32_10G; }
@@ -706,6 +710,10 @@ static void gpucc_rt_start_done() {              // the run-time is up: the sign
 }
 static void gpucc_rt_first_pass_done() { g_rt_timed = 0; }   // GPU work completes: the time limit ends
 
+// ---- the link step (docs/link-step.md; GPUCC_LINK_STEP=1) ----
+static bool g_link_step = false; static std::vector<std::string> g_read_files; static std::string g_step_dir;
+static void nothing_taken() { std::error_code ec; if (!g_step_dir.empty()) std::filesystem::remove_all(g_step_dir, ec); fflush(stderr); _exit(77); }
+
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     int out_dir_fd = -1;
     if (!opt.out_dir.empty() && opt.emit_archive.empty()) {
@@ -845,6 +853,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11,
             enable_pch ? &pch_plan : nullptr, max_pchs,
             daemon ? &daemon->vfs_cache : nullptr);
+        if (g_link_step) for (const auto& f : vfs_b.files) g_read_files.push_back(vfs_b.paths_buf.substr(f.path_off, f.path_len));
         if (all_tu_fids.empty() && !opt.inputs.empty()) {
             if (cuda_init_thr.joinable()) cuda_init_thr.join();
             if (out_dir_fd >= 0) ::close(out_dir_fd);
@@ -1184,9 +1193,10 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                                           (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256)) : 0);
         {   // small pointers: only with every file of the program in this wave
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
+            if (opt.only_if_taken) rq.none = nothing_taken;
             rq.on = opt.ptr32_whole && num_waves == 1; rq.report = opt.ptr32_report;
             if (rq.on) for (uint32_t i = 0; i < w_count; i++) rq.names.push_back(opt.inputs[wave_order[w_start + i]]);
-            else if (opt.ptr32_report && w_start == 0) fprintf(stderr, "gpucc: ptr32: nothing taken: the inputs are not the whole program (one invocation that links, no object files or archives, no option it does not go with)\n");
+            else if (opt.ptr32_report && w_start == 0) fprintf(stderr, "gpucc: ptr32: nothing taken: the inputs are not the whole program (one invocation that links, no object files or archives, at most --batch-size files (96), no option it does not go with)\n");
         }
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
         if (gpu_frontend_ptr32().taken) gpucc_p32_form_ref() = gpu_frontend_ptr32().unit4 ? P32_10G : P32_34G;
@@ -1781,6 +1791,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     bool had_clean_exit = (getenv("GPUCC_CLEAN_EXIT") != nullptr);
     if (!daemon && !had_clean_exit) setenv("GPUCC_CLEAN_EXIT", "1", 1);
     comp_opt.ptr32_whole = ptr32_whole_program(opt);
+    if (opt.only_if_taken) { if (!comp_opt.ptr32_whole) _exit(77); g_step_dir = tmp_dir; }
     int rc = opt.inputs.empty() ? 0 : run_compile(comp_opt, daemon);
     if (rc != 0 && gpu_frontend_ptr32().taken) {
         // The selection hands the compiler text it can refuse (a use of a member the selection misjudged): then without it.
@@ -1904,6 +1915,102 @@ static int run_llm_driver(int argc, char** argv) {
     return 1;
 }
 
+extern "C" unsigned long getauxval(unsigned long);
+// Which gpucc: another one may preprocess or compile differently. Its build id, which a copy keeps; without one there are no recipes.
+static std::string step_version(std::string& exe) {
+    char p[4096]; const ssize_t n = readlink("/proc/self/exe", p, sizeof p - 1); if (n > 0) exe.assign(p, (size_t)n);
+    std::string id;
+    struct Phdr { uint32_t type, flags; uint64_t off, vaddr, paddr, filesz, memsz, align; };       // (<elf.h> clashes with names in gpucc)
+    const Phdr* ph = (const Phdr*)getauxval(3); const size_t np = (size_t)getauxval(5);          // AT_PHDR, AT_PHNUM: of this program
+    uint64_t base = 0; for (size_t i = 0; ph && i < np; i++) if (ph[i].type == 6) base = (uint64_t)ph - ph[i].vaddr;
+    for (size_t i = 0; ph && i < np; i++) if (ph[i].type == 4) {                                   // PT_NOTE
+        const char *q = (const char*)(base + ph[i].vaddr), *e = q + ph[i].memsz;
+        while (q + 12 <= e && id.empty()) {
+            uint32_t h[3]; memcpy(h, q, 12); const char *name = q + 12, *data = name + ((h[0] + 3) & ~3u); if (data + h[1] > e) break;
+            if (h[2] == 3 && h[0] == 4 && memcmp(name, "GNU", 4) == 0) { char x[3]; for (uint32_t k = 0; k < h[1]; k++) { snprintf(x, sizeof x, "%02x", (unsigned char)data[k]); id += x; } }
+            q = data + ((h[1] + 3) & ~3u);
+        }
+    }
+    return exe.empty() ? "" : id;
+}
+static int link_step_main(int argc, char** argv, const CliOpts& opt) {
+    setenv("GPUCC_CLEAN_EXIT", "1", 1);      // (run_compile* come back)
+    const bool rep = getenv("GPUCC_LINK_STEP_REPORT") != nullptr;
+    auto no = [&](const std::string& why) { if (rep) fprintf(stderr, "gpucc: link step: the plain program stays: %s\n", why.c_str()); return 0; };
+    std::string exe; const std::string version = step_version(exe); std::error_code ec;
+    const std::string cwd = std::filesystem::current_path(ec).string();
+    if (opt.compile_only && opt.inputs.size() == 1 && opt.out_dir.empty() && opt.emit_archive.empty()) {
+        // A build that wants the same objects from any directory gets plain ones: the recipe names the directory.
+        bool any_dir = getenv("SOURCE_DATE_EPOCH") != nullptr; for (int i = 1; i < argc; i++) any_dir |= strstr(argv[i], "-prefix-map=") != nullptr;
+        if (any_dir) return run_compile(opt, nullptr);
+        g_link_step = true;
+        const int rc = run_compile(opt, nullptr); if (rc != 0) return rc;
+        gpucc_link::Recipe r; r.version = version; r.dir = cwd; r.src = opt.inputs[0];
+        for (int i = 1; i < argc; i++) {
+            const std::string a = argv[i];
+            if (a == "-o" || a == "-MF" || a == "-MT" || a == "-MQ") { i++; continue; }
+            if (a == "-c" || a == r.src || a.compare(0, 2, "-M") == 0 || a.compare(0, 2, "-W") == 0) continue;
+            r.opts.push_back(a);
+        }
+        for (const auto& f : g_read_files) if (!f.empty() && std::filesystem::is_regular_file(f, ec)) r.files.push_back(f);      // (gpucc's own built-in text is no file)
+        std::sort(r.files.begin(), r.files.end()); r.files.erase(std::unique(r.files.begin(), r.files.end()), r.files.end());      // (found by several threads)
+        std::map<std::string, uint64_t> seen; std::string bad; const bool all = !version.empty() && r.measure(seen, r.sum, bad);
+        const std::string out = opt.out_file.empty() ? fast_stem(r.src) + ".o" : opt.out_file; std::string o;
+        if (all && r.sound() && gpucc_link::read_file(out, o) && gpucc_link::add_section(o, gpucc_link::SECTION, r.text())) {
+            const std::string t = out + ".step" + std::to_string(getpid());      // whole or not at all
+            std::ofstream f(t, std::ios::binary); f << o; f.close();
+            if (!f || rename(t.c_str(), out.c_str()) != 0) unlink(t.c_str());
+        } else no("no recipe for " + out);
+        return 0;
+    }
+    const int rc = run_compile_and_link(opt, nullptr);
+    if (rc != 0 || opt.compile_only || !opt.inputs.empty() || opt.link_inputs.empty()) return rc;
+    // The plain program is there. From here on every way out leaves it as it is.
+    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return no("the option " + f);
+    std::vector<gpucc_link::Recipe> rs; std::string why; bool archive = false;
+    for (const auto& p : opt.link_inputs) {
+        std::string o; if (!gpucc_link::read_file(p, o)) return no(p + " cannot be read");
+        gpucc_link::Recipe r;
+        if (has_suffix(p, ".a")) { archive = true; continue; }
+        if (!gpucc_link::recipe_of(o, r)) return no(p + " has no recipe"); rs.push_back(r);
+    }
+    if (archive) {                           // which members went in: the linker says so
+        std::string cmd = "cc"; auto q = [&](const std::string& s) { cmd += " '"; for (char c : s) if (c == '\'') cmd += "'\\''"; else cmd += c; cmd += "'"; };
+        for (const auto& p : opt.link_inputs) q(p); for (const auto& f : opt.link_flags) q(f);
+        cmd += " -o /dev/null -Wl,-t,-t 2>/dev/null"; std::string t; char b[4096];
+        FILE* f = popen(cmd.c_str(), "r"); if (!f) return no("the linker cannot be asked"); while (size_t n = fread(b, 1, sizeof b, f)) t.append(b, n); if (pclose(f) != 0) return no("the linker cannot be asked");
+        for (const auto& p : opt.link_inputs) if (has_suffix(p, ".a")) {
+            std::string o; gpucc_link::read_file(p, o); std::vector<std::pair<std::string, std::string_view>> M; if (!gpucc_link::members(o, M)) return no(p + " is not understood");
+            for (const auto& m : M) if (("\n" + t).find("\n(" + p + ")" + m.first + "\n") != std::string::npos || ("\n" + t).find("\n" + p + "(" + m.first + ")\n") != std::string::npos) {
+                gpucc_link::Recipe r; if (!gpucc_link::recipe_of(m.second, r)) return no(m.first + " in " + p + " has no recipe"); rs.push_back(r);
+            }
+        }
+    }
+    std::map<std::string, uint64_t> seen;
+    for (const auto& r : rs) {
+        if (r.version != version) return no(r.src + " was compiled by another gpucc");
+        if (r.opts != rs[0].opts) return no(r.src + " was compiled with other options than " + rs[0].src);
+        if (r.dir != rs[0].dir) return no(r.src + " was compiled in another directory than " + rs[0].src);
+        if (!r.current(seen, why)) return no(why);
+    }
+    std::string prog = opt.out_file.empty() ? "a.out" : opt.out_file; if (prog[0] != '/') prog = cwd + "/" + prog;
+    const std::string tmp = prog + ".step" + std::to_string(getpid());
+    std::vector<std::string> args = {exe, "--gpucc-only-if-taken"}; args.insert(args.end(), rs[0].opts.begin(), rs[0].opts.end());
+    for (auto& r : rs) args.push_back(r.src); for (const auto& f : opt.link_flags) args.push_back(f); args.push_back("-o"); args.push_back(tmp);
+    std::vector<char*> av; for (auto& s : args) av.push_back(&s[0]); av.push_back(nullptr);
+    fflush(stderr); const pid_t pid = fork();
+    if (pid == 0) {
+        unsetenv("GPUCC_LINK_STEP"); unsetenv("GPUCC_CLEAN_EXIT"); unsetenv("GPUCC_GPU_LOCK");      // (the GPU is ours already: this process waits for the child)
+        if (chdir(rs[0].dir.c_str()) != 0) _exit(1);
+        if (!rep) { const int z = open("/dev/null", O_WRONLY); if (z >= 0) { dup2(z, 1); dup2(z, 2); } }
+        execv(exe.c_str(), av.data()); _exit(127);
+    }
+    int st = -1; if (pid < 0 || waitpid(pid, &st, 0) != pid) st = -1;
+    const int s = st >= 0 && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    if (s == 0 && rename(tmp.c_str(), prog.c_str()) == 0) { if (rep) fprintf(stderr, "gpucc: link step: %s compiled again as a whole, %zu files\n", prog.c_str(), rs.size()); return 0; }
+    unlink(tmp.c_str()); return no(s == 77 ? "nothing to gain in it" : "the compile of the whole did not succeed");
+}
+
 int main(int argc, char** argv) {
     if (const int lr = run_llm_driver(argc, argv); lr >= 0) return lr;
     // Check daemon / client / stop mode BEFORE any CUDA initialization (client takes <0.5ms!)
@@ -1940,5 +2047,6 @@ int main(int argc, char** argv) {
     cli_target_finish(opt);
     if (opt.print_target) { target_print(opt.target, stdout); return 0; }
 
+    if (getenv("GPUCC_LINK_STEP") && getenv("GPUCC_LINK_STEP")[0] == '1' && !opt.only_if_taken) return link_step_main(argc, argv, opt);
     return run_compile_and_link(opt, nullptr);
 }

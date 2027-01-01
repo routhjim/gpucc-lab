@@ -391,9 +391,10 @@ void gpu_run_frontend(
     // if they had waited. (One after the other when one of them reports, so that nothing is reported twice.)
     std::unique_ptr<Ptr32Job> p32; g_nest_done.clear();
     if (gpu_frontend_ptr32().on) {
-        const bool beside = !g_gk_mode && !g_idle_mode && !(g_offload_mode & 2) && !(g_vectorize_mode & 2) && (g_offload_mode || (g_vectorize_mode & 1));
+        const bool beside = !gpu_frontend_ptr32().none && !g_gk_mode && !g_idle_mode && !(g_offload_mode & 2) && !(g_vectorize_mode & 2) && (g_offload_mode || (g_vectorize_mode & 1));
         p32 = ptr32_start(ts, d_tus, num_tus, beside);
         if (p32 && !beside) { ptr32_finish(*p32, ts, d_tus); p32.reset(); }
+        if (gpu_frontend_ptr32().none && !gpu_frontend_ptr32().taken) gpu_frontend_ptr32().none();
     }
     rewrite_pp(ts, d_tus, num_tus);
     if (p32 && ptr32_finish(*p32, ts, d_tus)) rewrite_pp(ts, d_tus, num_tus);

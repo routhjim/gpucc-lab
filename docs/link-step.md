@@ -1,6 +1,6 @@
 # The link step: whole-program work in make-style builds (design)
 
-Status: design, nothing of it is built. Small pointers (docs/ptr32.md) need to see the whole program. `gpucc *.c -o prog` shows it; `make` with
+Status: design, with a prototype (`GPUCC_LINK_STEP=1`, off by default). Small pointers (docs/ptr32.md) need to see the whole program. `gpucc *.c -o prog` shows it; `make` with
 `CC=gpucc` compiles file by file and links at the end, and gets nothing. This is how it could, without marks in the source and without changes to makefiles.
 
 ## What must hold
@@ -13,9 +13,9 @@ Status: design, nothing of it is built. Small pointers (docs/ptr32.md) need to s
 ## What the object carries: a recipe, not the text
 
 `gpucc -c` adds one section, `.gpucc.recipe`, flagged `SHF_EXCLUDE`: `ar` and `strip` keep it, `ld` leaves it out of the program (tried with binutils: a program linked by gcc from such objects
-has no trace of it). It holds the version of gpucc, the directory, the options that matter, the source file, and the list of files the compile read, each with its size and a 64-bit hash.
+has no trace of it). It holds the version of gpucc, the directory, the options that matter, the source file, the list of files the compile found, and one 64-bit check sum over their names and contents.
 
-At the link gpucc reads those files again and compares the hashes. If all agree, preprocessing gives the same text as before, and the link step is the single invocation that gpucc already handles well.
+At the link gpucc reads those files again and compares. If the sums agree, preprocessing gives the same text as before, and the link step is the single invocation that gpucc already handles well.
 
 The alternative is to store the preprocessed text, as link-time optimisation stores its intermediate code:
 
@@ -28,7 +28,7 @@ The alternative is to store the preprocessed text, as link-time optimisation sto
 
 | | recipe | text |
 |---|---|---|
-| size | about 50 bytes per file read: 1-10 KB per object | see above |
+| size | 2-4 KB per object | see above |
 | time at `-c` | hashing what was read anyway | compressing, 4 ms per MB |
 | source deleted or edited between compile and link | plain program | still works |
 | a library given to somebody else | plain program for them | **contains its source code** |
@@ -77,15 +77,31 @@ assume: that all files are compiled again (only those with edits are), and that 
 
 ## Prototype
 
-Off by default, switched on by `GPUCC_LINK_STEP=1` in the environment, so that makefiles stay untouched.
+Off by default, switched on by `GPUCC_LINK_STEP=1` in the environment, so that makefiles stay untouched; `GPUCC_LINK_STEP_REPORT=1` says what it did or why not. `src/link_step.hpp` (recipe, section, archives), `link_step_main`
+in `src/main.cu`, tests in `tests/hip/link_step.sh`.
 
-1. The section at `-c`; reading it back from objects and archives.
-2. Steps 1 to 5 with two simplifications: all files must have equal options, and if something is taken, all files are compiled again. That is the existing single invocation, with the recipe's files as its inputs.
-3. Tests: Lua and two small programs with make -j, against gcc; and for each way out (other compiler's object, changed source, missing source, gcc as linker, `strip`, archive, `ld -r`, another version) that the plain program results.
+- All objects must come from the same directory with equal options, and if something is taken, all files are compiled again. That is the existing single invocation: gpucc starts itself on the sources of the recipes with an
+  internal option that ends it, before anything is compiled, when nothing is taken. Whatever happens to that process, the plain program is already there.
+- Archives: the linker is asked which members went in (`-t -t`).
+- **Parallel make.** Objects are independent of each other. A link waits for its child only; the child runs in the turn on the GPU that its parent has and does not queue for one (it did at first: parent and child then waited for
+  each other). Tested with `make -j16`: eight links with their children and eight compiles at once, beside other work.
+- **Reproducible objects.** The recipe names the compiler by its build id (not by date), and the files in sorted order: the same input in the same directory gives the same object. It does name the directory; with
+  `SOURCE_DATE_EPOCH` set or a `-f...-prefix-map=` option there is no recipe and the object is the plain one. Apart from the section, an object with a recipe is the plain object, byte for byte.
+- Lua 5.4.7 with its own makefile (static library, `make -j2 lua`) gets the same small structures as `gpucc *.c` and passes its test suite.
 
-Then measure on Lua, zlib, xz and decide about groups of options, partial recompiles and a default.
+Measured (fastest of 3 links, median compile, busy machine, without waiting for the GPU):
+
+| | objects | with recipes | per object | `-c` | link, plain | link with the step |
+|---|---:|---:|---:|---|---:|---:|
+| Lua, 33 files | 897 KB | 977 KB (+9%) | 2.4 KB | 0.29 -> 0.28 s | 0.04 s | 0.50 s, taken |
+| zlib and minigzip, 16 files | 347 KB | 402 KB (+16%) | 3.4 KB | 0.31 -> 0.32 s | 0.04 s | 0.24 s, nothing taken |
+
+If gpucc never does the link, these KB in the objects and libraries are the whole price; the program does not contain them. The 0.2 s of a link where nothing is taken are mostly the start of a second gpucc; they have to go before
+this can be a default (do the work in the same process, remember the answer).
+
+Then: groups of options, recompiling only the files with edits, and a default.
 
 ## Open questions
 
 - Is the price of step 4 on every link acceptable as a default, or only from an optimisation level on?
-- The directory in the object breaks bit-identical builds in different directories. Paths relative to the object would avoid that, but fail when objects are moved.
+- Builds that compare objects from different directories without saying so see a difference. Paths relative to the object would avoid that, but fail when objects are moved.
