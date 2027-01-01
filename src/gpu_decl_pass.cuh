@@ -268,7 +268,7 @@ struct DeclAttrInfo {
     uint64_t cleanup_hash;
     uint32_t cleanup_off;
     uint32_t cleanup_len;
-    uint8_t  mode_bytes; // 0 = none, 1=QI, 2=HI, 4=SI, 8=DI, 16=TI
+    uint8_t  mode;       // __attribute__((mode(..))): 0 = none, 1, 2, 4, 8, 16 = integer of that size, 0x44 = SF, 0x48 = DF, 0xFF = one we do not have
 };
 
 struct ParsedDecl {
@@ -369,6 +369,21 @@ static __device__ __noinline__ uint32_t tag_declare(TokCursor& cur, TuEnv& env, 
     d->func_local_tags++;
     if (again) { tu_add_sym(env, env.tag_hash, sr); return sr.type_id; }
     return tu_add_tag(env, sr);
+}
+
+// The type of a declaration with a mode: a scalar of the same kind and that size. What cannot be done is an error, never the type as written.
+__device__ __noinline__ uint32_t ty_apply_mode(TuEnv& env, uint32_t tid, uint8_t mode) {
+    if (!mode || tid >= env.max_types) return tid;
+    const TypeRec& t = env.types[tid];
+    if (t.kind == TY_PTR && mode == 8) return tid;
+    if (mode < 0x40 && (ty_is_int(t) || t.kind == TY_ENUM) && t.kind != TY_BOOL) {
+        const bool u = t.is_unsigned != 0;
+        return mode == 1 ? (u ? TID_U8 : TID_I8) : mode == 2 ? (u ? TID_U16 : TID_I16) : mode == 4 ? (u ? TID_U32 : TID_I32) : mode == 8 ? (u ? TID_U64 : TID_I64) : (u ? TID_U128 : TID_I128);
+    }
+    if (ty_is_float(t) && mode == 0x44) return TID_F32;
+    if (ty_is_float(t) && mode == 0x48) return TID_F64;
+    tu_diag(env, TUD_VECTOR);
+    return tid;
 }
 
 // A typedef name from the cursor's scope: in a function its own names first (a typedef made in a block is a local of kind 2, a variable or
@@ -496,6 +511,19 @@ __host__ __device__ constexpr uint64_t decl_fnv1a_cstr(const char* s) {
     uint64_t h = 14695981039346656037ULL;
     while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; }
     return h;
+}
+
+__device__ __noinline__ uint8_t attr_mode(uint64_t h) {
+    #define MODE_IS(x) (h == decl_fnv1a_cstr(x) || h == decl_fnv1a_cstr("__" x "__"))
+    if (MODE_IS("QI") || MODE_IS("byte")) return 1;
+    if (MODE_IS("HI")) return 2;
+    if (MODE_IS("SI")) return 4;
+    if (MODE_IS("DI") || MODE_IS("word") || MODE_IS("pointer") || MODE_IS("unwind_word") || MODE_IS("libgcc_cmp_return") || MODE_IS("libgcc_shift_count")) return 8;
+    if (MODE_IS("TI")) return 16;
+    if (MODE_IS("SF")) return 0x44;
+    if (MODE_IS("DF")) return 0x48;
+    return 0xFF;
+    #undef MODE_IS
 }
 
 // Skip GNU __attribute__((...)), __extension__, __asm__(...), _Alignas(...)
@@ -628,10 +656,7 @@ __device__ inline void skip_gnu_attrs(
                         } else if ((h == H_MODE || h == H_PMODE) && attr &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN && cur.ts->d_kind[i+2] == TK_IDENT) {
                             uint64_t mh = cur.ts->d_val[i+2];
-                            if (mh == decl_fnv1a_cstr("QI") || mh == decl_fnv1a_cstr("__QI__")) attr->mode_bytes = 1;
-                            else if (mh == decl_fnv1a_cstr("HI") || mh == decl_fnv1a_cstr("__HI__")) attr->mode_bytes = 2;
-                            else if (mh == decl_fnv1a_cstr("SI") || mh == decl_fnv1a_cstr("__SI__")) attr->mode_bytes = 4;
-                            else if (mh == decl_fnv1a_cstr("DI") || mh == decl_fnv1a_cstr("__DI__") || mh == decl_fnv1a_cstr("word") || mh == decl_fnv1a_cstr("__word__")) attr->mode_bytes = 8;
+                            attr->mode = attr_mode(mh);
                         } else if ((h == H_ALIGNED || h == H_PALIGNED) &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN) {
                             if (cur.ts->d_kind[i+2] == TK_INT && i + 3 < cur.pos && cur.ts->d_kind[i+3] == TK_RPAREN) {
@@ -3600,7 +3625,8 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
             }
         }
         uint16_t ff = 0, fa = 0;
-        uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, 2);
+        DeclAttrInfo battr{};
+        uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, 2, nullptr, &battr);
         if (cur.match(TK_SEMI)) {
             if ((env.types[base_tid].kind == TY_STRUCT || env.types[base_tid].kind == TY_UNION) && (uint32_t)nf < max_lf && lfields) {
                 FieldRec f{}; f.type_id = base_tid; f.is_anon = 1;
@@ -3614,8 +3640,9 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
             uint32_t name_tok = UINT32_MAX;
             uint16_t dff = ff, dfa = fa;
             uint32_t ftid = base_tid;
+            DeclAttrInfo mattr = battr;
             if (cur.kind() != TK_COLON) {
-                ftid = parse_declarator(cur, env, base_tid, name_tok, true, 2, nullptr, &dff, &dfa);
+                ftid = parse_declarator(cur, env, base_tid, name_tok, true, 2, nullptr, &dff, &dfa, &mattr);
             }
             uint8_t bw = 0;
             bool is_bf = false;
@@ -3628,8 +3655,9 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
             }
             uint8_t ak = cur.kind();
             if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
-                skip_gnu_attrs(cur, env, dff, dfa);
+                skip_gnu_attrs(cur, env, dff, dfa, nullptr, nullptr, &mattr);
             }
+            ftid = ty_apply_mode(env, ftid, mattr.mode);
             if ((uint32_t)nf < max_lf && lfields) {
                 FieldRec f{};
                 f.type_id = ftid;
@@ -3970,7 +3998,8 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
             }
         }
         uint16_t ff = 0, fa = 0;
-        uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, depth + 1, ltabs);
+        DeclAttrInfo battr{};
+        uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, depth + 1, ltabs, &battr);
         if (cur.match(TK_SEMI)) {
             // Anonymous struct/union member!
             if ((env.types[base_tid].kind == TY_STRUCT || env.types[base_tid].kind == TY_UNION) && (uint32_t)nf < max_lf && lfields) {
@@ -3986,6 +4015,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
             uint32_t name_tok = UINT32_MAX;
             uint16_t dff = ff, dfa = fa;
             uint32_t ftid = base_tid;
+            DeclAttrInfo mattr = battr;
             // Inline fast-path for simple struct fields (`[*] IDENT ;` or `[*] IDENT ,`) — skips __noinline__ parse_declarator!
             {
                 uint32_t p = cur.pos, end_p = cur.end;
@@ -4004,7 +4034,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 if (p < end_p && __ldg(kinds + p) == TK_IDENT) {
                     uint8_t nk = (p + 1 < end_p) ? __ldg(kinds + p + 1) : TK_EOF;
                     if (nk == TK_SEMI || nk == TK_COMMA) {
-                        ftid = qtid;
+                        ftid = ty_apply_mode(env, qtid, mattr.mode);
                         name_tok = p;
                         cur.pos = p + 1;
                         fast_ok = true;
@@ -4024,7 +4054,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 if (fast_ok) break;
             }
             if (cur.kind() != TK_COLON) {
-                ftid = parse_declarator(cur, env, base_tid, name_tok, true, depth + 1, ltabs, &dff, &dfa);
+                ftid = parse_declarator(cur, env, base_tid, name_tok, true, depth + 1, ltabs, &dff, &dfa, &mattr);
             }
             uint8_t bw = 0;
             bool is_bf = false;
@@ -4035,7 +4065,8 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 if (w > 64 || (w > 0 && ty_is_i128(env.types[ftid]))) { tu_diag(env, TUD_INT128); w = 64; }   // a bit-field of __int128
                 bw = (uint8_t)w;
             }
-            skip_gnu_attrs(cur, env, dff, dfa);
+            skip_gnu_attrs(cur, env, dff, dfa, nullptr, nullptr, &mattr);
+            ftid = ty_apply_mode(env, ftid, mattr.mode);
             if ((uint32_t)nf < max_lf && lfields) {
                 FieldRec f{};
                 f.type_id = ftid;
@@ -4266,12 +4297,7 @@ done_specs:
     out_flags = fl;
     out_align = al;
     uint32_t res_tid = TID_I32;
-    if (attr && attr->mode_bytes > 0) {
-        if (attr->mode_bytes == 1) res_tid = has_unsigned ? TID_U8 : TID_I8;
-        else if (attr->mode_bytes == 2) res_tid = has_unsigned ? TID_U16 : TID_I16;
-        else if (attr->mode_bytes == 4) res_tid = has_unsigned ? TID_U32 : TID_I32;
-        else if (attr->mode_bytes == 8) res_tid = has_unsigned ? TID_U64 : TID_I64;
-    } else if (custom_tid != UINT32_MAX) {
+    if (custom_tid != UINT32_MAX) {
         res_tid = custom_tid;
     } else if (has_void)   res_tid = TID_VOID;
     else if (has_bool)   res_tid = TID_BOOL;
@@ -4613,13 +4639,15 @@ static __device__ __noinline__ uint32_t parse_declarator(
                     }
                     if (!fast_param) {
                         uint16_t pf = 0, pa = 0;
-                        uint32_t pbase = parse_type_specifiers(cur, env, pf, pa, depth + 1);
+                        DeclAttrInfo pattr{};
+                        uint32_t pbase = parse_type_specifiers(cur, env, pf, pa, depth + 1, nullptr, &pattr);
                         pntok = UINT32_MAX;
-                        ptid = parse_declarator(cur, env, pbase, pntok, true, depth + 1);
+                        ptid = parse_declarator(cur, env, pbase, pntok, true, depth + 1, nullptr, nullptr, nullptr, &pattr);
                         uint8_t ak = cur.kind();
                         if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
-                            skip_gnu_attrs(cur, env, pf, pa);
+                            skip_gnu_attrs(cur, env, pf, pa, nullptr, nullptr, &pattr);
                         }
+                        ptid = ty_apply_mode(env, ptid, pattr.mode);
                     }
                     // Parameter array/function decay (C99 §6.7.5.3)
                     uint8_t pk = env.types[ptid].kind;
@@ -4698,9 +4726,10 @@ static __device__ __noinline__ uint32_t parse_declarator(
 static __device__ __noinline__ uint32_t parse_type_name(TokCursor& cur, TuEnv& env, int depth,
     const LocalTypedefTable* ltabs) {
     uint16_t fl = 0, al = 0;
-    uint32_t base = parse_type_specifiers(cur, env, fl, al, depth + 1, ltabs);
+    DeclAttrInfo attr{};
+    uint32_t base = parse_type_specifiers(cur, env, fl, al, depth + 1, ltabs, &attr);
     uint32_t dummy = UINT32_MAX;
-    return parse_declarator(cur, env, base, dummy, true, depth + 1, ltabs);
+    return ty_apply_mode(env, parse_declarator(cur, env, base, dummy, true, depth + 1, ltabs, nullptr, nullptr, &attr), attr.mode);
 }
 
 // The alignment a declaration of a variable asks for also holds for one without it (`extern _Alignas(64) int a; int a;`).
@@ -6772,6 +6801,7 @@ __device__ inline void run_tu_decl_pass_dev(
             uint16_t dalign = align_ov;
             uint32_t decl_tid = parse_declarator(cur, env, base_tid, name_tok, false, 0, nullptr, &dflags, &dalign, &dattr);
             skip_gnu_attrs(cur, env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
+            decl_tid = ty_apply_mode(env, decl_tid, dattr.mode);
             uint32_t asm_off = dattr.asm_off, asm_len = dattr.asm_len;
 
             // Handle K&R old-style function parameter declarations before '{' (rare, used in zlib!)
@@ -12212,6 +12242,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                     uint16_t dalign = ws.st_align_ov;
                     uint32_t decl_tid = parse_declarator(cur, env, ws.st_base_tid, name_tok, false, 0, nullptr, &dflags, &dalign, &dattr);
                     skip_gnu_attrs(cur, env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
+                    decl_tid = ty_apply_mode(env, decl_tid, dattr.mode);
                     uint32_t asm_off = dattr.asm_off, asm_len = dattr.asm_len;
 
                     // K&R old-style function parameter declarations before '{'

@@ -2159,8 +2159,8 @@ struct FuncCompilerT {
                 else { if (t.is_unsigned) a.mov_rm32(RAX, base_reg, disp); else a.movsxd_rm(RAX, base_reg, disp); }
                 break;
             case TY_F32:  a.movss_xm(XMM0, base_reg, disp); break;
-            case TY_F64:
-            case TY_F80:  a.movsd_xm(XMM0, base_reg, disp); break;
+            case TY_F80:  tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
+            case TY_F64:  a.movsd_xm(XMM0, base_reg, disp); break;
             default:
                 // Aggregate / array: leave address in RAX!
                 if (base_reg != RAX || disp != 0) a.lea(RAX, base_reg, disp, t.size ? t.size : 8);
@@ -2275,7 +2275,8 @@ struct FuncCompilerT {
                 else a.mov_mr32(base_reg, disp, RAX);
                 break;
             case TY_F32: a.movss_mx(base_reg, disp, XMM0); break;
-            case TY_F64: case TY_F80: a.movsd_mx(base_reg, disp, XMM0); break;
+            case TY_F80: tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
+            case TY_F64: a.movsd_mx(base_reg, disp, XMM0); break;
             case TY_STRUCT: case TY_UNION: case TY_I128: case TY_U128:
                 if ((env->compile_flags & CF_INLINE_SMALL) &&
                     t.size > 0 && t.size <= 64u && base_reg != RSP && base_reg != R11 && base_reg != RAX &&
@@ -8741,6 +8742,7 @@ struct FuncCompilerT {
             DeclAttrInfo dattr = base_attr;
             uint16_t dflags = flags, dalign = align_ov;
             skip_gnu_attrs(cur, *env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
+            decl_tid = ty_apply_mode(*env, decl_tid, dattr.mode);
 
             if (name_tok != UINT32_MAX) {
                 uint64_t nh = cur.ts->d_val[name_tok];
