@@ -8,6 +8,9 @@
 // The walk goes through the function once, in the order of the ops. Code that only jumps reach goes on with the state of the
 // first jump to it (an unknown one if all of them come from further down), a loop is also entered with an unknown state, and
 // every forward jump is followed for a while.
+// An op with a float result leaves the upper bytes of its XMM register as they were, and nothing should read them; a 4-byte
+// load clears them. Here both make them 0 and `junk` remembers where they mean nothing: a load replaced by the register is
+// right as long as only the float is read, and an error where an op reads 8 bytes.
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -23,6 +26,7 @@ struct O2ValueCheck {
     // both states at once: [0] the old code's, [1] the new code's
     struct State {
         uint64_t r[2][32]; uint64_t epoch;
+        uint32_t junk[2] = {0, 0};                            // XMM registers (bits as in live) whose upper bytes mean nothing
         typedef std::unordered_map<uint64_t, uint16_t> Map;   // written bytes: low half old code, upper half new code
         Map frame, heap;
         const State* base = nullptr; bool cut = false;        // a branch looks up what it has not written in the state it started from; cut: heap bytes no more
@@ -45,7 +49,7 @@ struct O2ValueCheck {
             }
         }
         void new_heap(uint64_t h) { epoch = mix(epoch, h); heap.clear(); cut = true; }
-        explicit State(const State* b) : epoch(b->epoch), base(b), diff(b->diff) { memcpy(r, b->r, sizeof r); }
+        explicit State(const State* b) : epoch(b->epoch), base(b), diff(b->diff) { memcpy(r, b->r, sizeof r); memcpy(junk, b->junk, sizeof junk); }
         explicit State(uint64_t seed) : epoch(mix(seed, 77)) {
             for (uint32_t i = 0; i < 32; i++) r[0][i] = mix(seed, i) & 0x0000FFFFFFFFFFF8ull;
             r[0][RBP] = 0x7FFD80000000ull; r[0][RSP] = 0x7FFD70000000ull;
@@ -67,6 +71,31 @@ struct O2ValueCheck {
         }
     }
     static uint32_t xr(uint8_t x) { const uint32_t b = 17u + (x & 15u); return b > 31u ? 31u : b; }
+    static bool float_result(uint8_t op) {
+        switch (op) {
+            case IR_ADDSS: case IR_SUBSS: case IR_MULSS: case IR_DIVSS: case IR_ADDSS_XM: case IR_SUBSS_XM: case IR_MULSS_XM: case IR_DIVSS_XM:
+            case IR_SQRTSS: case IR_CVTSD2SS: case IR_CVTSI2SS64: return true;
+            default: return false;
+        }
+    }
+    // Does this op read the upper bytes of XMM register r2 (and r1, if that is an operand)? Not known of calls, returns and
+    // vector code, whose operands may be floats: they count as not reading them.
+    static uint32_t reads_upper(const IrOp& o, const O2Du& d) {
+        switch (o.op) {
+            case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD: case IR_ADDSD_XM: case IR_SUBSD_XM: case IR_MULSD_XM: case IR_DIVSD_XM:
+            case IR_UCOMISD: case IR_UCOMISD_XM: return d.use & 0x7FFE0000u;
+            case IR_SQRTSD: case IR_CVTSD2SS: case IR_CVTTSD2SI64: case IR_MOVQ_RX: case IR_MOVSD_MX: return d.use & (1u << xr(o.r2)) & 0x7FFE0000u;
+            default: return 0u;
+        }
+    }
+    static void step_junk(State& st, int s, const IrOp& o, const O2Du& d) {
+        uint32_t& j = st.junk[s];
+        const uint32_t def = d.def & 0x7FFE0000u;
+        if (float_result(o.op)) j |= def;
+        else if (o.op == IR_MOVAPS_XX || o.op == IR_MOVSS_RR || o.op == IR_MOVSD_RR) { if ((j >> xr(o.r2)) & 1u) j |= def; else j &= ~def; }
+        else if (o.op == IR_PXOR_XX && o.r1 != o.r2) { if ((j >> xr(o.r2)) & 1u) j |= def; }
+        else j &= ~def;
+    }
     static uint64_t ext(uint8_t op, uint64_t v) {
         switch (op) {
             case IR_MOV_RM32: case IR_MOV_RR32: return (uint32_t)v;
@@ -111,7 +140,7 @@ struct O2ValueCheck {
         const O2Du d = o2_du(o);
         uint64_t h = mix(mix(o.op, o.imm), ((uint64_t)o.aux << 32) | ((uint32_t)o.r1 << 16) | ((uint32_t)o.r2 << 8) | o.flags);
         for (uint32_t x = 0; x < 31; x++) if ((d.use >> x) & 1u && x != RSP && x != RBP) h = mix(h, r[x]);
-        for (uint32_t x = 0; x < 32; x++) if ((d.def >> x) & 1u && x != RSP && x != RBP) r[x] = mix(h, x + 100u);
+        for (uint32_t x = 0; x < 32; x++) if ((d.def >> x) & 1u && x != RSP && x != RBP) r[x] = (x >= 17u && float_result(o.op)) ? (uint32_t)mix(h, x + 100u) : mix(h, x + 100u);
         // what may write memory: everything outside the frame is new (the frame is only written by plain stores here)
         const bool call = (d.prop & O2P_CALL) != 0u;
         if (call && o.op == IR_CALL_SYM && F != nullptr && (F[i] & IRF_CALL_NOWRITE)) return 0;
@@ -130,6 +159,9 @@ struct O2ValueCheck {
         falls = !(nx & O2_NX_STOP) || A[i].op == IR_JTAB;      // (the entries of a jump table stand behind it, as jumps)
         go = (t && t != O2_NX_OUT) ? t - 1u : n;
         if ((nx || (d.prop & O2P_CALL)) && s.diff != 0) { bad_op = i; bad_regs = 0; return false; }
+        const O2Du db = o2_du(B[i]);
+        if (const uint32_t up = reads_upper(B[i], db) & s.junk[1] & ~s.junk[0]) { bad_op = i; bad_regs = up; return false; }
+        step_junk(s, 0, A[i], d); step_junk(s, 1, B[i], db);
         const uint64_t h = step(s, 0, A[i], i); step(s, 1, B[i], i);
         if (h) s.new_heap(h);
         if (go < n && !same(s, live[go], i)) return false;
