@@ -3031,7 +3031,7 @@ struct FuncCompilerT {
                             cur.pos = arg_s[i]; cur.end = arg_e[i];
                             ExprVal av = gen_assign(depth + 1);
                             uint32_t dt = ty_decay(*env, av.type_id);
-                            if (!ty_is_agg(pt)) emit_cast(dt, pr.type_id);
+                            if (!ty_is_agg(pt) || ty_is_i128(pt)) emit_cast(dt, pr.type_id);
                             emit_store(pr.type_id, RBP, pslot[i]);
                         }
                     }
@@ -4746,42 +4746,10 @@ struct FuncCompilerT {
             cur.skip_balanced(TK_LPAREN, TK_RPAREN);
             return {rt, false, 0, 0};
         }
-        if (k == TK_BUILTIN_ADD_OVF || k == TK_BUILTIN_SUB_OVF || k == TK_BUILTIN_MUL_OVF) {
-            cur.pos++; cur.match(TK_LPAREN);
-            ExprVal va = gen_assign(depth + 1);
-            a.push(RAX);
-            cur.match(TK_COMMA);
-            ExprVal vb = gen_assign(depth + 1);
-            a.push(RAX);
-            cur.match(TK_COMMA);
-            ExprVal vp = gen_assign(depth + 1);
-            cur.match(TK_RPAREN);
-            uint32_t dt = ty_decay(*env, vp.type_id);
-            uint32_t res_tid = (env->types[dt].kind == TY_PTR) ? env->types[dt].base : TID_U64;
-            const TypeRec& rt = env->types[res_tid];
-            a.mov_rr64(R10, RAX); // res_ptr
-            a.pop(R11);           // b
-            a.pop(RAX);           // a
-            bool is64 = (rt.size == 8);
-            bool is_u = (rt.is_unsigned != 0);
-            if (k == TK_BUILTIN_ADD_OVF) {
-                if (is64) a.add_rr64(RAX, R11); else a.add_rr32(RAX, R11);
-                a.setcc(is_u ? CC_B : CC_O, RCX);
-            } else if (k == TK_BUILTIN_SUB_OVF) {
-                if (is64) a.sub_rr64(RAX, R11); else a.sub_rr32(RAX, R11);
-                a.setcc(is_u ? CC_B : CC_O, RCX);
-            } else {
-                // mul overflow: compute product (for 32/64-bit)
-                if (is64) a.imul_rr64(RAX, R11); else a.imul_rr32(RAX, R11);
-                a.setcc(CC_O, RCX);
-            }
-            emit_store(res_tid, R10, 0);
-            a.mov_rr64(RAX, RCX);
-            return {TID_BOOL, false, 0, 0};
-        }
+        if (k == TK_BUILTIN_ADD_OVF || k == TK_BUILTIN_SUB_OVF || k == TK_BUILTIN_MUL_OVF) return gen_overflow(k, depth);
         if (k == TK_BUILTIN_BSWAP16 || k == TK_BUILTIN_BSWAP32 || k == TK_BUILTIN_BSWAP64) {
             cur.pos++; cur.match(TK_LPAREN);
-            gen_assign(depth + 1);
+            gen_assign_as(k == TK_BUILTIN_BSWAP64 ? TID_U64 : TID_U32, depth);
             cur.match(TK_RPAREN);
             if (k == TK_BUILTIN_BSWAP16) {
                 a.mov_rr32(RCX, RAX); a.shr_i64(RAX, 8); a.and_ri64(RAX, 0xFF);
@@ -4794,18 +4762,18 @@ struct FuncCompilerT {
             }
         }
         if (k == TK_BUILTIN_CLZ || k == TK_BUILTIN_CLZLL) {
-            cur.pos++; cur.match(TK_LPAREN); gen_assign(depth + 1); cur.match(TK_RPAREN);
+            cur.pos++; cur.match(TK_LPAREN); gen_assign_as(k == TK_BUILTIN_CLZLL ? TID_U64 : TID_U32, depth); cur.match(TK_RPAREN);
             if (k == TK_BUILTIN_CLZ) { a.bsr32_nz(RAX, RAX); a.xor_ri64(RAX, 31); }   // lzcnt on a target that has it (ir_target_select)
             else { a.bsr64_nz(RAX, RAX); a.xor_ri64(RAX, 63); }
             return {TID_I32, false, 0, 0};
         }
         if (k == TK_BUILTIN_CTZ || k == TK_BUILTIN_CTZLL) {
-            cur.pos++; cur.match(TK_LPAREN); gen_assign(depth + 1); cur.match(TK_RPAREN);
+            cur.pos++; cur.match(TK_LPAREN); gen_assign_as(k == TK_BUILTIN_CTZLL ? TID_U64 : TID_U32, depth); cur.match(TK_RPAREN);
             if (k == TK_BUILTIN_CTZ) a.bsf32_nz(RAX, RAX); else a.bsf64_nz(RAX, RAX);   // tzcnt on a target that has it
             return {TID_I32, false, 0, 0};
         }
         if (k == TK_BUILTIN_POPCOUNT || k == TK_BUILTIN_POPCOUNTLL) {
-            cur.pos++; cur.match(TK_LPAREN); gen_assign(depth + 1); cur.match(TK_RPAREN);
+            cur.pos++; cur.match(TK_LPAREN); gen_assign_as(k == TK_BUILTIN_POPCOUNTLL ? TID_U64 : TID_U32, depth); cur.match(TK_RPAREN);
             if (env->tgt.isa & TGT_POPCNT) {
                 if (k == TK_BUILTIN_POPCOUNT) a.popcnt32(RAX, RAX); else a.popcnt64(RAX, RAX);
             } else {
@@ -4840,6 +4808,78 @@ struct FuncCompilerT {
         if (k == TK_BUILTIN_GPUCC_VEC) return gen_gpucc_vec(depth);   // loop vectoriser
 
         return {TID_I32, false, 0, 0};
+    }
+
+    // An argument expression, converted to an integer type
+    __device__ __noinline__ void gen_assign_as(uint32_t tid, int depth) {
+        const ExprVal v = gen_assign(depth + 1);
+        emit_cast(ty_decay(*env, v.type_id), tid);
+    }
+
+    // __builtin_{add,sub,mul}_overflow(a, b, res): the exact result, cut to the type *res has; true if that changed it.
+    __device__ __noinline__ ExprVal gen_overflow(uint8_t k, int depth) {
+        cur.pos++; cur.match(TK_LPAREN);
+        const uint32_t ta = ty_decay(*env, gen_assign(depth + 1).type_id);
+        a.push(RAX);
+        cur.match(TK_COMMA);
+        const uint32_t tb = ty_decay(*env, gen_assign(depth + 1).type_id);
+        a.push(RAX);
+        cur.match(TK_COMMA);
+        const uint32_t dt = ty_decay(*env, gen_assign(depth + 1).type_id);
+        cur.match(TK_RPAREN);
+        const uint32_t res_tid = (env->types[dt].kind == TY_PTR) ? env->types[dt].base : (uint32_t)TID_U64;
+        const TypeRec& rt = env->types[res_tid];
+        const int32_t ps = alloc_stack(8, 8);
+        a.mov_mr64(RBP, ps, RAX);
+        a.pop(RAX);           // b
+        a.pop(RCX);           // a
+        if (!ty_is_int(rt) || !ty_is_int(env->types[ta]) || !ty_is_int(env->types[tb])) { tu_diag(*env, TUD_INT128); return {TID_BOOL, false, 0, 0}; }
+        const bool mul = k == TK_BUILTIN_MUL_OVF, sub = k == TK_BUILTIN_SUB_OVF, is64 = rt.size == 8u, is_u = rt.is_unsigned != 0;
+        // does every value of type t fit in the result's type?
+        auto fits = [&](uint32_t t) { const TypeRec& x = env->types[t]; return x.is_unsigned ? (is_u ? x.size <= rt.size : x.size < rt.size) : (!is_u && x.size <= rt.size); };
+        if (rt.size >= 4u && rt.kind != TY_BOOL && fits(ta) && fits(tb)) {
+            const int32_t bs = alloc_stack(8, 8);
+            emit_cast(tb, res_tid);          // (leaves the other registers alone)
+            a.mov_mr64(RBP, bs, RAX);
+            a.mov_rr64(RAX, RCX);
+            emit_cast(ta, res_tid);
+            a.mov_rm64(R11, RBP, bs);
+            if (mul && is_u) {
+                if (is64) { a.mul64(R11); }
+                else { a.mov_rr32(RAX, RAX); a.mov_rr32(R11, R11); a.imul_rr64(RAX, R11); a.mov_rr64(RDX, RAX); a.shr_i64(RDX, 32); }
+                a.test_rr64(RDX, RDX);
+                a.setcc(CC_NE, RCX);
+            } else {
+                if (mul) { if (is64) a.imul_rr64(RAX, R11); else a.imul_rr32(RAX, R11); }
+                else if (sub) { if (is64) a.sub_rr64(RAX, R11); else a.sub_rr32(RAX, R11); }
+                else { if (is64) a.add_rr64(RAX, R11); else a.add_rr32(RAX, R11); }
+                a.setcc(is_u ? CC_B : CC_O, RCX);
+            }
+            a.mov_rm64(R10, RBP, ps);
+            emit_store(res_tid, R10, 0);
+            a.movzx_rr8(RAX, RCX);
+            return {TID_BOOL, false, 0, 0};
+        }
+        // In 128 bits nothing overflows (the product of two unsigned 64-bit numbers can look negative, but then its
+        // upper half is not that of any number of 64 bits, which is what the comparison asks).
+        const int32_t bs = alloc_stack(8, 8), rs = alloc_stack(16, 16);
+        a.mov_mr64(RBP, bs, RAX);
+        a.mov_rr64(RAX, RCX);
+        emit_cast(ta, TID_I128);
+        a.mov_rr64(RCX, RAX);
+        a.mov_rm64(RAX, RBP, bs);
+        emit_i128_op(mul ? TK_STAR : sub ? TK_MINUS : TK_PLUS, TID_I128, tb);
+        i128_operand(RAX, TID_I128, rs);
+        a.mov_rm64(RAX, RBP, rs);
+        emit_cast(TID_U64, res_tid);
+        a.mov_rm64(R10, RBP, ps);
+        emit_store(res_tid, R10, 0);
+        a.mov_rm64(RAX, RBP, rs);
+        emit_cast(TID_U64, res_tid);
+        emit_cast(res_tid, TID_I128);
+        a.lea(RCX, RBP, rs, 16);
+        emit_i128_op(TK_NE, TID_I128, TID_I128);
+        return {TID_BOOL, false, 0, 0};
     }
 
     // ---- loop vectoriser ----
@@ -9460,6 +9500,7 @@ struct FuncCompilerT {
                     op.addr_space = lv.addr_space;
                     uint32_t sz = env->types[lv.type_id].size;
                     op.size_bytes = (sz == 1 || sz == 2 || sz == 4 || sz == 8) ? (uint8_t)sz : 8;
+                    if (op.kind == 0 && ty_is_i128(env->types[lv.type_id])) tu_diag(*env, TUD_INT128);   // (a register pair)
                     op.addr_slot = alloc_stack(8, 8);
                     a.mov_mr64(RBP, op.addr_slot, RAX);
                     op.val_slot = alloc_stack(8, 8);
@@ -9477,6 +9518,7 @@ struct FuncCompilerT {
                     ExprVal iv = gen_assign(depth + 1);
                     uint32_t dt = ty_decay(*env, iv.type_id);
                     op.expr_tid = dt;
+                    if (ty_is_i128(env->types[dt])) tu_diag(*env, TUD_INT128);
                     uint32_t sz = env->types[dt].size;
                     op.size_bytes = (sz == 1 || sz == 2 || sz == 4 || sz == 8) ? (uint8_t)sz : 8;
                     if (op.tied_to >= 0) {
@@ -10287,6 +10329,7 @@ struct FuncCompilerT {
         ExprVal ev = gen_expr(depth + 1);
         cur.match(TK_RPAREN);
         uint32_t etid = ty_int_promote(*env, ty_decay(*env, ev.type_id));
+        if (ty_is_i128(env->types[etid])) tu_diag(*env, TUD_INT128);   // (its cases are compared in 64 bits)
         emit_cast(ev.type_id, etid);
         int32_t slot = alloc_stack(8, 8);
         a.mov_mr64(RBP, slot, RAX);

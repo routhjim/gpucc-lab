@@ -3262,7 +3262,7 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                 is_bf = true;
                 int64_t w = parse_const_expr(cur, env, 2);
                 if (w < 0) w = 0;
-                if (w > 64) w = 64;
+                if (w > 64 || (w > 0 && ty_is_i128(env.types[ftid]))) { tu_diag(env, TUD_INT128); w = 64; }   // a bit-field of __int128
                 bw = (uint8_t)w;
             }
             uint8_t ak = cur.kind();
@@ -3670,7 +3670,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 is_bf = true;
                 int64_t w = parse_const_expr(cur, env, depth + 1);
                 if (w < 0) w = 0;
-                if (w > 64) w = 64;
+                if (w > 64 || (w > 0 && ty_is_i128(env.types[ftid]))) { tu_diag(env, TUD_INT128); w = 64; }   // a bit-field of __int128
                 bw = (uint8_t)w;
             }
             skip_gnu_attrs(cur, env, dff, dfa);
