@@ -1,5 +1,7 @@
 #ifndef _GPUCC_LIMITS_H
 #define _GPUCC_LIMITS_H
+// The name by which the C library's <limits.h> knows that the compiler's own has been read.
+#define _GCC_LIMITS_H_
 
 #define CHAR_BIT    8
 #define MB_LEN_MAX  16

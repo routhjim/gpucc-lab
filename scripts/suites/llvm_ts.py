@@ -39,7 +39,7 @@ SKIP_DIRS = {
     "SingleSource/Regression/C/gcc-c-torture/execute/builtins": "multi-file tests (lib/ helpers)",
 }
 MAIN_RE = re.compile(rb"\bmain\s*\(")
-EXTRA = []
+EXTRA = ["-fpermissive"]   # as the reference: some of the old tests call functions they do not declare
 
 
 def collect(tops):

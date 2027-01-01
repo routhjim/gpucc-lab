@@ -197,7 +197,9 @@ void gpu_frontend_set_idle(int mode);
 // Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become
 // common symbols). Applies to the gpu_run_backend_arch_d calls that follow.
 void gpu_backend_set_obj_opts(int mode);
+void gpu_backend_set_implicit_functions(bool on);
 
+std::vector<std::pair<uint32_t, std::string>> gpu_frontend_errors();   // of the last gpu_run_frontend: missing include files, #error, limits
 void gpu_run_frontend_pchs(
     const GpuVfs& vfs,
     TuDesc* d_pch_tus, uint32_t num_pchs,

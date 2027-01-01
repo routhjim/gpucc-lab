@@ -233,7 +233,7 @@ def simple_build(name, srcs, flags, gcc_flags, W, libs=("-lm",), gpu_link=()):
     info["gpucc_s"] = 0.0
     for s in srcs:
         o = os.path.join(od, os.path.basename(s)[:-2] + ".o")
-        st, msg = C.gpucc_compile(s, o, list(flags))
+        st, msg = C.gpucc_compile(s, o, [f for f in gcc_flags if f.startswith("-std=")] + list(flags))
         if st == "ok":
             info["gpucc"] += 1
             info["gpucc_s"] += C.last_gpucc_seconds
