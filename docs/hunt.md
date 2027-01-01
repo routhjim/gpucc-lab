@@ -77,6 +77,24 @@ Looked at and left:
   (flops, adpcm, crc32, susan, hash walks, searches).
 - A proposal that fails costs another scan of the whole file (SQLite: +0.07 s for ten downward loops), so both are only tried where `loop()` refused for that very reason.
 
+## TSVC, loop by loop (2027-01-01)
+
+36 programs, 151 loops in `float` and `double`; 1.60 times gcc -O3 when the 174 programs were measured. Every loop was timed alone: `scripts/tsvc_loops.py` builds the one source file with `-DUSE_CLOCK` and a `clock()` that reads the
+counters, and prints a table with the vectoriser's reason. Of the excess (millions of cycles, whole set 113700):
+
+| cause | loops | excess | elsewhere |
+|---|---|---:|---|
+| a `float` / `double` sum stayed in memory because its place in the frame had been used for a saved argument: done, below | s312, s317, s319, s311x, s4115, s4116, s352 .. | 36000 | any local not set on every path, unions |
+| `T *const a = table;` at file scope is read from memory as a pointer: rows are not seen as an array, every pair of pointers needs an overlap test | s231, s233, s2233, s235, s2111, s115, s132, s126, s232, s118 | 33000 | see below |
+| reads run ahead of the store in the same array, distance known only at run time (`a[i] = a[i + m] + b[i]`): the guard sends it to the scalar loop | s131, s151, s121, s42x | 7000 | buffers moved down in place |
+| a step that is a variable (gcc asks whether it is 1) | s171, s172, s175, s122 | 3500 | BLAS-like code |
+| two statements that must change places, or a loop that must be split | s241, s243, s244, s1244, s2244, s116 | 9000 | rare |
+| steps of two, a second counter, a stored running position | s127, s128, s1111, s123, s124, s341 | 9000 | |
+
+**Places shared with other values** (`src/gpu_ir_xslot.cuh`, `O2X_ESC`; part of `GPUCC_XCALL`). Values whose scopes do not overlap share bytes of the frame. `float s; for (..) { s = 0; for (..) s += a[i]; } use(s);`: if the outer loop
+may run zero times, `s` is read without having been set, so its live range reaches back to whatever wrote those bytes before, here the 8 bytes of a saved argument, and one such access kept the whole range in memory: 12 cycles an addition instead of 3.
+Now the value is in memory in front of that access alone, as at a call, and a store that covers the slot ends the value before it. Mean of the 36 programs (loops alone) 1.65 -> 1.51. Test: `tests/hip/slotshare.c`.
+
 ## Gaps found and not worked on
 
 Ratio to gcc -O3, one run each, before the last changes; cause as far as the machine code shows it.

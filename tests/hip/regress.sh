@@ -465,6 +465,8 @@ done
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
 # long functions' path and without vector code; stores to a volatile double / float all stay; and random
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.
+gcc -O1 -w -ffp-contract=off tests/hip/slotshare.c -lm -o $W/slotshare.gcc; rm -f $W/slotshare.gpu; $R 60 $G tests/hip/slotshare.c -lm -o $W/slotshare.gpu >/dev/null 2>&1
+[ -x $W/slotshare.gpu ] && cmp -s <($R 20 $W/slotshare.gcc) <($R 20 $W/slotshare.gpu) && ok "slots shared with other values (slotshare.c)" || no "slotshare.c"
 gcc -O1 -w -ffp-contract=off tests/hip/xslot.c -lm -o $W/xslot.gcc
 for v in "A=1" "GPUCC_XSLOT=0" "GPUCC_VECTORIZE=0" "GPUCC_OPT2=0" "GPUCC_OPT2_BIG=50" "GPUCC_INLINE_SMALL=0" "GPUCC_OPT2=0xFFFFEFFF"; do
   rm -f $W/xslot.v; env $v $R 60 $G tests/hip/xslot.c -lm -o $W/xslot.v >/dev/null 2>&1
