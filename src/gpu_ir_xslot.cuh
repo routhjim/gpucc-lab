@@ -86,6 +86,22 @@ __host__ __device__ inline void o2x_frame_ref(const IrOp& o, uint32_t i, int32_t
     if ((du.use | du.def) & O2_G(RBP)) w = -1;
 }
 
+// `f(&x, &y)` of a function that is compiled in line: its parameters hold the addresses, and the stages in front of this one have put them into the
+// accesses. IR_FL_NOREG still says that there was an `lea` of the slot. It was for volatile objects, and those have a marker of their own now (IR_FRAME_KILL with
+// r1 = 2) or, where a type name hides the keyword, accesses without facts. So the mark goes in a function without such a marker, from every access known to name
+// nothing volatile. An address that is still somewhere is an `lea` this stage sees (o2x_frame_ref), and the slot stays in memory.
+template <class SY>
+__device__ __noinline__ void o2x_unmark(SY& sy, IrOp* __restrict__ ops, const uint32_t* __restrict__ F, uint32_t c_s, uint32_t c_e) {
+    uint32_t my_vol = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_FRAME_KILL && ops[i].r1 == 2u) my_vol = 1u;
+    if (sy.any(my_vol != 0u)) return;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const uint8_t p = ops[i].op;
+        if ((p == IR_MOVSD_XM || p == IR_MOVSS_XM || p == IR_MOVSD_MX || p == IR_MOVSS_MX) && irf_nonvol(F[i])) ops[i].flags &= (uint8_t)~IR_FL_NOREG;
+    }
+    sy.sync();
+}
+
 // 0: not a renamable access; 8 / 4: a double / float load or store of one frame slot
 __host__ __device__ __forceinline__ int32_t o2x_access(const IrOp& o, bool& st) {
     st = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);

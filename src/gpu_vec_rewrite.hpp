@@ -4575,7 +4575,7 @@ private:
             fixed = 0;
             // (up to 3 iterations: the code generator writes them out, and an array of that size can live in registers)
             if (const_trip >= 0 && const_trip <= 3 && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL)) { bad("constant trip count of at most 3"); return false; }
-            if (const_trip >= 0 && const_trip <= (long)UNR_MAX_TRIP && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL))
+            if (const_trip >= 0 && (const_trip <= (long)UNR_MAX_TRIP || (const_trip <= (long)UNR_ARR_TRIP && const_trip * (long)(fe - i) <= (long)UNR_ARR_TOKS)) && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL))
                 for (auto& r : refs) if (split_array(r, const_trip, i, fe)) { bad("a short loop over an array whose elements are used one by one"); return false; }
             if (const_trip >= 0) {
                 bool halvable = vf >= 4 && !avg_mode && !slim_mode;
