@@ -118,7 +118,8 @@ struct ParsedElf {
                 break;
             }
         }
-        return (symtab_idx >= 0 && strtab != nullptr);
+        if (symtab_idx < 0) { strtab = ""; return true; }       // (the assembler writes none for a text without any symbol)
+        return strtab != nullptr;
     }
 
     const char* sec_name(uint32_t i) const {
@@ -212,6 +213,51 @@ struct FlatSvU32Map {
 static inline uint64_t align_up64(uint64_t v, uint64_t al) {
     if (al <= 1) return v;
     return (v + al - 1) & ~(al - 1);
+}
+
+// `.symver f, f@@VERS_1`: the assembler wants f in its own text, where only the file's asm statements are. So these lines are taken out of it and done
+// here, on the finished object, as the assembler does: a defined f gets a second name, an undefined one is renamed.
+struct SymVer { std::string name, as; };
+static inline std::vector<SymVer> take_symvers(std::string& gas) {
+    std::vector<SymVer> v; size_t at = 0;
+    while ((at = gas.find(".symver", at)) != std::string::npos) {
+        size_t b = at; while (b > 0 && (gas[b - 1] == ' ' || gas[b - 1] == '\t')) b--;
+        const bool starts = b == 0 || gas[b - 1] == '\n' || gas[b - 1] == ';';
+        size_t e = gas.find_first_of("\n;#", at); if (e == std::string::npos) e = gas.size();
+        if (!starts || at + 7 >= gas.size() || (gas[at + 7] != ' ' && gas[at + 7] != '\t')) { at = e; continue; }
+        std::string f[3]; int n = 0; for (size_t k = at + 7; k < e && n < 3; k++) { const char c = gas[k]; if (c == ',') n++; else if (c != ' ' && c != '\t' && c != '\r') f[n].push_back(c); }
+        if (f[0].empty() || f[1].find('@') == std::string::npos || n > 1) { at = e; continue; }      // (with a third operand: left to the assembler)
+        v.push_back({f[0], f[1]}); for (size_t k = at; k < e; k++) gas[k] = ' ';
+        at = e;
+    }
+    return v;
+}
+static inline bool add_symvers(std::vector<uint8_t>& o, const std::vector<SymVer>& v) {
+    if (v.empty()) return true;
+    ParsedElf E; if (!E.parse(o.data(), o.size())) return false;
+    uint32_t st = 0; for (uint32_t i = 1; i < E.nsh; i++) if (E.sh[i].sh_type == M_SHT_SYMTAB) st = i;
+    if (!st || E.sh[st].sh_link >= E.nsh) return false;
+    const Elf64_Shdr sy = E.sh[st], sr = E.sh[sy.sh_link];
+    std::vector<Elf64_Sym> S(E.syms, E.syms + E.nsyms); std::string T((const char*)o.data() + sr.sh_offset, sr.sh_size);
+    for (const SymVer& w : v) {
+        const size_t a = w.as.find('@'); const bool three = w.as.compare(a, 3, "@@@") == 0;
+        for (size_t i = 1; i < S.size(); i++) {
+            if (w.name != T.c_str() + S[i].st_name || (S[i].st_info >> 4) == M_STB_LOCAL) continue;
+            const bool def = S[i].st_shndx != M_SHN_UNDEF; std::string as = w.as; if (three) as.erase(a, def ? 1 : 2);
+            if (!def && as.compare(a, 2, "@@") == 0) { fprintf(stderr, "gpucc: error: .symver %s, %s: a default version of something that is not defined here\n", w.name.c_str(), w.as.c_str()); return false; }
+            Elf64_Sym n = S[i]; n.st_name = (uint32_t)T.size(); T += as; T.push_back('\0');
+            if (def && !three) S.push_back(n); else S[i] = n;
+            break;
+        }
+    }
+    auto put = [&](uint32_t sec, const void* p, size_t n) {
+        while (o.size() & 7) o.push_back(0);
+        Elf64_Ehdr h; memcpy(&h, o.data(), sizeof h); Elf64_Shdr x; memcpy(&x, o.data() + h.e_shoff + sec * sizeof x, sizeof x);
+        x.sh_offset = o.size(); x.sh_size = n; memcpy(o.data() + h.e_shoff + sec * sizeof x, &x, sizeof x);
+        o.insert(o.end(), (const uint8_t*)p, (const uint8_t*)p + n);
+    };
+    const uint32_t str = sy.sh_link; put(st, S.data(), S.size() * sizeof(Elf64_Sym)); put(str, T.data(), T.size());
+    return true;
 }
 
 static inline bool merge_elf64_objs(
@@ -408,7 +454,7 @@ static inline bool merge_elf64_objs(
                     uint8_t bstt  = bs.st_info & 0xf;
                     uint16_t msh = (bs.st_shndx >= M_SHN_LORESERVE) ? bs.st_shndx : (uint16_t)map_sec_B[bs.st_shndx];
                     uint64_t val = bs.st_value + ((bs.st_shndx < B.nsh) ? b_delta[bs.st_shndx] : 0ULL);
-                    OutSym os{nsv, bbind, bstt, bs.st_other, msh, val, bs.st_size};
+                    OutSym os{nsv, bbind, bstt, bs.st_other ? bs.st_other : s.st_other, msh, val, bs.st_size};      // (the visibility is known in A)
                     uint32_t tag;
                     if (bbind == M_STB_LOCAL) { tag = enc_loc((uint32_t)locals.size()); locals.push_back(os); }
                     else                      { tag = enc_glb((uint32_t)globals.size()); globals.push_back(os); }

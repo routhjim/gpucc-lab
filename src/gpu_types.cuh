@@ -1,6 +1,8 @@
 #pragma once
 #include "common.cuh"
 #include "gpu_prof.cuh"
+#include "fp80.hpp"
+#include "x87_ops.hpp"
 
 // ============================================================
 // C99 Type System, Struct/Union/Bitfield & SysV AMD64 ABI Layout
@@ -19,7 +21,7 @@ enum TypeKind : uint8_t {
     TY_U64,
     TY_F32,
     TY_F64,
-    TY_F80,     // long double (16-byte LP64 storage, computed via double)
+    TY_F128,    // _Float128 (16 bytes of storage, computed as a double)
     TY_PTR,
     TY_ARRAY,
     TY_FUNC,
@@ -28,10 +30,11 @@ enum TypeKind : uint8_t {
     TY_ENUM,
     TY_VA_LIST, // __builtin_va_list (24-byte SysV struct[1] array!)
     TY_I128,    // __int128 (16-byte SysV SYSV_INT+SYSV_INT)
-    TY_U128     // unsigned __int128 / __uint128_t (16-byte SysV SYSV_INT+SYSV_INT)
+    TY_U128,    // unsigned __int128 / __uint128_t (16-byte SysV SYSV_INT+SYSV_INT)
+    TY_F80      // long double, _Float64x: the 80-bit format of the x87 in 16 bytes; values are kept in memory (docs/longdouble.md)
 };
 
-// Builtin fixed type IDs (always present at indices 0..17 of every TU's type pool!)
+// Builtin fixed type IDs (always present at indices 0..18 of every TU's type pool!)
 enum BuiltinTypeId : uint32_t {
     TID_VOID    = 0,
     TID_BOOL    = 1,
@@ -45,13 +48,14 @@ enum BuiltinTypeId : uint32_t {
     TID_U64     = 9,
     TID_F32     = 10,
     TID_F64     = 11,
-    TID_F80     = 12,
+    TID_F128    = 12,
     TID_VOIDPTR = 13,
     TID_CHARPTR = 14,
     TID_VA_LIST = 15,
     TID_I128    = 16,
     TID_U128    = 17,
-    TID_FIRST_CUSTOM = 18
+    TID_F80     = 18,
+    TID_FIRST_CUSTOM = 19
 };
 
 struct TypeRec {
@@ -142,6 +146,8 @@ struct CustomDataItem {
     uint8_t  pad[3];
 };
 
+enum SymVis : uint8_t { VIS_DEFAULT = 1, VIS_HIDDEN = 2, VIS_PROTECTED = 3, VIS_INTERNAL = 4 };
+#define VIS_MAX_EVENTS 128u
 struct SymRec {
     uint64_t name_hash;
     uint32_t name_off;      // byte offset in d_src (or sym_name_buf if synthetic)
@@ -155,7 +161,8 @@ struct SymRec {
     uint8_t  is_weak;       // __attribute__((weak)) -> STB_WEAK
     uint8_t  is_alias;      // __attribute__((alias("...")))
     uint8_t  is_inline_asm; // small `static inline` function containing `asm` (inlined at call sites!)
-    uint8_t  no_inline;     // some declaration has an attribute that keeps it out of line (k_mark_noinline)
+    uint8_t  no_inline : 1; // some declaration has an attribute that keeps it out of line (k_mark_noinline)
+    uint8_t  vis : 3;       // visibility (k_mark_vis, k_apply_vis): 0 not said, or VIS_*
     uint8_t  ctor : 4;      // __attribute__((constructor)) 1, destructor 2 (k_mark_ctor)
     uint8_t  decl_align : 4; // a variable: log2 of the largest alignment a declaration asked for
     uint16_t ctor_prio;     // its priority, 0: none
@@ -274,6 +281,8 @@ struct TuEnv {
     uint8_t         pack_stk[8];
     uint32_t        num_ctors;
     uint32_t        ctors[2 * 32];  // functions with such an attribute, and where it stands (k_mark_ctor)
+    uint32_t        num_vis;        // #pragma GCC visibility: where (offset, tagged like SymRec::name_off), and what (VIS_* for push, 0 for pop)
+    uint32_t        vis_ev[2u * VIS_MAX_EVENTS];
     uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
     uint32_t        unsup[2];       // the name that goes with TUD_VECTOR: offset (tagged like SymRec::name_off) and length
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
@@ -312,7 +321,7 @@ enum TuDiag : uint32_t {
     TUD_FLOAT_INIT    = 1u << 1,   // static initializer: floating expression that could not be evaluated
     TUD_VECTOR        = 1u << 2,   // __attribute__((vector_size)) types, machine modes without a type here
     TUD_COMPLEX       = 1u << 3,   // _Complex
-    TUD_LONG_DOUBLE   = 1u << 4,   // long double arithmetic
+    TUD_LONG_DOUBLE   = 1u << 4,   // a _Float128 that another file or the library would see, a long double in an asm statement
     TUD_THREAD_LOCAL  = 1u << 5,   // __thread / _Thread_local
     TUD_COMPUTED_GOTO = 1u << 6,   // &&label, goto *expr
     TUD_SYNC_BUILTIN  = 1u << 7,   // __sync_* / __atomic_* builtins
@@ -321,7 +330,7 @@ enum TuDiag : uint32_t {
     TUD_VLA           = 1u << 10,  // variable-length array use that is not supported
     TUD_PACKED_BITFIELD = 1u << 11,
     TUD_INTRINSIC     = 1u << 12,  // SSE/AVX intrinsic (_mm_*) or other compiler builtin without an implementation
-    TUW_LONG_DOUBLE   = 1u << 13,  // warning: a long double, _Float64x or _Float128 value is used: computed as a double
+    TUW_LONG_DOUBLE   = 1u << 13,  // warning: a _Float128 value is used: computed as a double
     TUD_BUILTIN       = 1u << 15,  // __builtin_* function without an implementation
     TUD_PARAMS        = 1u << 20,  // a parameter list longer than the declaration parser's buffer
     TUD_ASM_LONG      = 1u << 16,  // an inline asm statement longer than the code generator's buffers
@@ -347,10 +356,10 @@ __device__ __forceinline__ void tu_diag(TuEnv& env, uint32_t bit) {
     else if (!(env.diag & bit)) atomicOr(&env.diag, bit);
 }
 
-// A type gpucc does not have (vector_size, a mode like TF or V4SI) is a record of its own, of kind TY_F80 with is_packed = 2: declaring a name
+// A type gpucc does not have (vector_size, a mode like TF or V4SI) is a record of its own, of kind TY_F128 with is_packed = 2: declaring a name
 // for it is no error, for glibc's headers do that and nobody uses the name. What needs the type is one: an object, a member, a function
-// that is compiled, a cast, sizeof. Whatever gets past those checks ends in the slow paths for TY_F80, which look for the mark.
-__device__ __forceinline__ bool ty_is_unsup(const TypeRec& t) { return t.kind == TY_F80 && t.is_packed == 2u; }
+// that is compiled, a cast, sizeof. Whatever gets past those checks ends in the slow paths for TY_F128, which look for the mark.
+__device__ __forceinline__ bool ty_is_unsup(const TypeRec& t) { return t.kind == TY_F128 && t.is_packed == 2u; }
 __device__ __noinline__ void tu_unsupported(TuEnv& env, uint32_t off, uint32_t len) {
     if (len && atomicCAS(env.unsup + 1, 0u, len) == 0u) env.unsup[0] = off;
     tu_diag(env, TUD_VECTOR);
@@ -359,6 +368,13 @@ __device__ __noinline__ void tu_unsupported(TuEnv& env, uint32_t off, uint32_t l
 __device__ __forceinline__ void tu_need_type(TuEnv& env, uint32_t tid, uint32_t off, uint32_t len) {
     while (tid < env.max_types && env.types[tid].kind == TY_ARRAY) tid = env.types[tid].base;
     if (tid < env.max_types && ty_is_unsup(env.types[tid])) tu_unsupported(env, off, len);
+}
+// Is the address of this symbol loaded from the global offset table? What other files define always. With -fPIC also what this file defines and other
+// parts of the program can see: the definition that counts may be another one, and so may the place of a variable (copy relocations). Hidden and static
+// names are reached directly.
+__device__ __forceinline__ bool sym_via_got(const TuEnv& env, const SymRec& s) {
+    if (s.linkage == LINK_STATIC || s.vis == VIS_HIDDEN || s.vis == VIS_INTERNAL) return false;
+    return !(s.is_defined && s.section != SEC_UNDEF) || (env.tgt.fe_off & FE_PIC);
 }
 // A use of the undeclared name at `off` (tagged like SymRec::name_off)
 __device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t len, bool func) {
@@ -393,12 +409,13 @@ __device__ inline void tu_init_builtin_types(TuEnv& env) {
     set(TID_U64,     TY_U64,   1, 8,  8);
     set(TID_F32,     TY_F32,   0, 4,  4);
     set(TID_F64,     TY_F64,   0, 8,  8);
-    set(TID_F80,     TY_F80,   0, 16, 16);
+    set(TID_F128,    TY_F128,  0, 16, 16);
     set(TID_VOIDPTR, TY_PTR,   1, 8,  8, TID_VOID);
     set(TID_CHARPTR, TY_PTR,   1, 8,  8, TID_I8);
     set(TID_VA_LIST, TY_VA_LIST, 0, 24, 8); // SysV __va_list_tag[1] = 24 bytes!
     set(TID_I128,    TY_I128,    0, 16, 16);
     set(TID_U128,    TY_U128,    1, 16, 16);
+    set(TID_F80,     TY_F80,     0, 16, 16);
     env.types[TID_VOID].ptr_tid = TID_VOIDPTR;
     env.types[TID_I8].ptr_tid   = TID_CHARPTR;
     env.num_types = TID_FIRST_CUSTOM;
@@ -414,7 +431,7 @@ __device__ __forceinline__ uint32_t tu_alloc_type(TuEnv& env, TypeRec tr) {
     return TID_I32;
 }
 __device__ __forceinline__ uint32_t ty_make_unsup(TuEnv& env) {
-    TypeRec t{}; t.kind = TY_F80; t.is_complete = 1; t.size = 16; t.align = 16; t.is_packed = 2; t.ptr_tid = UINT32_MAX;
+    TypeRec t{}; t.kind = TY_F128; t.is_complete = 1; t.size = 16; t.align = 16; t.is_packed = 2; t.ptr_tid = UINT32_MAX;
     return tu_alloc_type(env, t);
 }
 
@@ -490,8 +507,13 @@ __device__ __noinline__ uint32_t tu_typedef_aligned(TuEnv& env, uint32_t tid, ui
     if (align == 0u || tid >= env.max_types || env.types[tid].kind == TY_FUNC || env.types[tid].kind == TY_VOID) return tid;
     TypeRec t = env.types[tid];
     if (t.align == align) return tid;
+    if ((t.kind == TY_STRUCT || t.kind == TY_UNION) && !(t.is_packed & TYF_ALIGNED)) t.array_len = t.align;   // (see ty_abi_align)
     t.align = (uint16_t)align; t.is_packed |= TYF_ALIGNED; t.ptr_tid = UINT32_MAX;
     return tu_alloc_type(env, t);
+}
+// The alignment for passing an object of the type: that of the structure, whatever a typedef of it says
+__device__ __forceinline__ uint32_t ty_abi_align(const TypeRec& t) {
+    return ((t.kind == TY_STRUCT || t.kind == TY_UNION) && (t.is_packed & TYF_ALIGNED)) ? t.array_len : t.align;
 }
 
 __device__ __forceinline__ uint32_t tu_make_array(TuEnv& env, uint32_t elem, uint32_t len, bool complete) {
@@ -509,7 +531,7 @@ __device__ __forceinline__ bool ty_is_int(const TypeRec& t) {
     return (t.kind >= TY_BOOL && t.kind <= TY_U64) || t.kind == TY_ENUM;
 }
 __device__ __forceinline__ bool ty_is_float(const TypeRec& t) {
-    return t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F80;
+    return t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F128;
 }
 __device__ __forceinline__ bool ty_is_arith(const TypeRec& t) {
     return ty_is_int(t) || ty_is_float(t);
@@ -521,12 +543,16 @@ __device__ __forceinline__ bool ty_is_scalar(const TypeRec& t) {
     return ty_is_arith(t) || t.kind == TY_PTR;
 }
 __device__ __forceinline__ bool ty_is_agg(const TypeRec& t) {
-    return t.kind == TY_STRUCT || t.kind == TY_UNION || t.kind == TY_I128 || t.kind == TY_U128;
+    return t.kind == TY_STRUCT || t.kind == TY_UNION || t.kind == TY_I128 || t.kind == TY_U128 || t.kind == TY_F80;
 }
 
 __device__ __forceinline__ bool ty_is_i128(const TypeRec& t) { return t.kind == TY_I128 || t.kind == TY_U128; }
-// Arithmetic types with the 128-bit integers (ty_is_arith leaves them out: their values are kept in memory)
-__device__ __forceinline__ bool ty_is_arith_w(const TypeRec& t) { return ty_is_arith(t) || ty_is_i128(t); }
+// Arithmetic types with the 128-bit integers and long double (ty_is_arith leaves them out: their values are kept in memory)
+__device__ __forceinline__ bool ty_is_arith_w(const TypeRec& t) { return ty_is_arith(t) || ty_is_i128(t) || t.kind == TY_F80; }
+__device__ __forceinline__ bool ty_is_wide(const TypeRec& t) { return ty_is_i128(t) || t.kind == TY_F80; }   // a number whose value is the address of 16 bytes
+// The type of `double` with n times `long`, or with one of the marks of the other names
+#define TY_LC_F128 64   // _Float128, __float128
+__device__ __forceinline__ uint32_t ty_double_of(int n) { return n >= TY_LC_F128 ? TID_F128 : n > 0 ? TID_F80 : TID_F64; }
 
 // C99 Integer Promotion
 __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t tid) {
@@ -539,6 +565,7 @@ __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t ti
 // C99 Usual Arithmetic Conversions
 __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1, uint32_t t2) {
     uint8_t k1 = env.types[t1].kind, k2 = env.types[t2].kind;
+    if (k1 == TY_F128 || k2 == TY_F128) return TID_F128;
     if (k1 == TY_F80 || k2 == TY_F80) return TID_F80;
     if (k1 == TY_F64 || k2 == TY_F64) return TID_F64;
     if (k1 == TY_F32 || k2 == TY_F32) return TID_F32;
@@ -573,6 +600,24 @@ enum SysvEightbyte : uint8_t {
     SYSV_MEM      = 3
 };
 
+// Returned in st(0): a long double, and a structure or union of 16 bytes with nothing else in it
+__device__ inline bool ty_in_st0(const TuEnv& env, uint32_t tid, int depth = 0) {
+    if (depth > 8 || tid >= env.max_types) return false;
+    const TypeRec& t = env.types[tid];
+    if (t.size != 16u) return false;
+    if (t.kind == TY_F80) return true;
+    if (t.kind == TY_ARRAY) return t.array_len == 1u && ty_in_st0(env, t.base, depth + 1);
+    if (t.kind != TY_STRUCT && t.kind != TY_UNION) return false;
+    bool any = false;
+    for (uint32_t i = 0; i < t.members_count && t.members_start + i < env.max_fields; i++) {
+        const FieldRec& f = env.fields[t.members_start + i];
+        if (env.types[f.type_id].size == 0u) continue;
+        if (!ty_in_st0(env, f.type_id, depth + 1)) return false;
+        any = true;
+    }
+    return any;
+}
+
 struct SysvClass {
     uint8_t lo; // bytes [0..7]
     uint8_t hi; // bytes [8..15]
@@ -597,7 +642,7 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
         return;
     }
     uint8_t c = (t.kind == TY_F32 || t.kind == TY_F64) ? SYSV_SSE : SYSV_INT;
-    if (t.kind == TY_F80) c = SYSV_MEM;
+    if (t.kind == TY_F128 || t.kind == TY_F80) c = SYSV_MEM;
     uint32_t eb = base_off / 8;
     if (eb < 2) {
         if (cls[eb] == SYSV_NO_CLASS) cls[eb] = c;

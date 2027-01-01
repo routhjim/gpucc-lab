@@ -29,7 +29,7 @@ stand, they come from two runs.
 | | `pixel_hadamard_ac` | 617 | 264-301 | 5% | |
 | | `pixel_sub_wxh` | 411 | 68 | 3% | overlap tests and set-up in every row |
 | | `satd_8x4` | 2355 | 2717-2821 | 19% | no gap |
-| SQLite 1.37 | `RunParser`, `Parser`, `yy_reduce`, `yy_find_shift_action` | 469 | 229-253 | 21% | four calls per token, inlined by gcc |
+| SQLite 1.37 | `RunParser`, `Parser`, `yy_reduce`, `yy_find_shift_action` | 469-514 | about 317 | 21% | more instructions, no single cause: see "SQLite's parser" |
 | | `sqlite3_complete` | 85 | 49-55 | 4% | |
 | | `quickscan` | 80 | 50 | 4% | |
 | zstd 1.56 | decoding a sequence, with its helpers | 235 | 164 | 39% | frame traffic |
@@ -74,7 +74,7 @@ Worth is the change of the whole program, switch off against on, outputs equal. 
 | 5 | Compare bytes in words | `a[0] == b[0] && a[1] == b[1] ..` | all bytes are known to be readable | not counted | zlib -5.0% by hand | does not (-2.2%) | medium: the proof that the bytes are readable |
 | 6 | Values computed again in one block | `movslq %esi` six times, `index << 5` per member | always | 1221 places | upper bound: 5% of lavaMD, 4 to 5% of x264 | does it | medium: registers for the shared values |
 | 7 | Set-up of a vector loop once, not per row | overlap tests and lane constants inside the outer loop | bounds and strides do not change | not counted | `pixel_sub_wxh`: 411 against 68 | does it | medium; with the gpuoff agent |
-| 8 | Inline a chain of calls with one caller each | the parser of SQLite | size limits | not counted | not measured | does it | not looked at |
+| 8 | Inline static functions that are called once, loops included | `yy_find_shift_action` | no state of their own, no `goto` | 237 in SQLite | SQLite -3% by hand, within the noise | does it | not built |
 
 Places of number 6 are blocks with samples in them, counted by `scripts/llmrw/recomputed.py`; its time shares are spread evenly over a block's instructions.
 
@@ -101,3 +101,23 @@ All in [vectorize.md](vectorize.md), section "Constant trip counts, countdowns";
 
 To run it again: `LLMRW_TMP=<scratch> python3 scripts/llmrw/llmrw.py bhot scripts/llmrw/examples-3/programs.json`, then `bprompts`, `bask`, `bcheck`. `scripts/llmrw/switchcmp.py
 GPUCC_VECTOR_TIGHT=0 zlib lud x264` measures a switch. The two accepted answers are in `examples-3/`; x264's are not stored (GPL).
+
+## SQLite's parser
+
+Looked at afterwards, because the first version of the table gave gcc 229 to 253 million cycles: its `yy_reduce` is called `yy_reduce.isra.0` there and was left out. The
+four functions take 514 against 317 million cycles (samples), 1490 against 940 million instructions with the tokeniser; that is a third of
+all instructions that SQLite executes more than with gcc (6094 against 4508).
+
+| tried | result |
+|---|---|
+| `Token` by value: `n` is stored as 4 bytes and loaded as 8 with its padding, which the store buffer cannot serve. 6 to 9% of all samples sit behind this load, with gcc too. Loaded as 4 bytes instead | **nothing**: 2315 against 2315 (21 paired runs of two binaries that differ in this one byte). The samples move to other functions. Not kept |
+| `yy_find_shift_action` inlined (called once, has a loop, so our inliner refuses it) | -1.7% (by address -0.3, -2.1, -0.9%); one address alone had shown -3.5% |
+| all static functions called once, up to 120 / 250 / 600 tokens (112, 170, 219 of them) | +0.1%, -3.0%, -2.8%; single addresses between -5.4% and +2.5%; file up to 3.8% larger |
+| `GPUCC_INLINE_MAX_TOKS=384`, `COLD_TOKS=384`, `INLINE_LOOPS=1` | SQLite -0.1%, zlib -0.5%; zstd -4.7% in one comparison on a busy machine. **Not confirmed:** four rounds with a newer compiler gave +3% |
+| absolute addresses for tables instead of `lea table(%rip)` | not tried: 1.3% of the instructions |
+
+So there is no one cause. Of SQLite's instructions 14% touch the frame, 8% are register copies, 7% calls, returns and pushes, 5% sign
+or zero extensions: the work of the slot stage. gcc's wrong guesses and table look-ups are the same as ours.
+
+**For the next one who samples:** a place with many cycle samples may cost nothing. The processor waits there while it does other work, and without the wait
+it would wait elsewhere. Change the one instruction in the binary and compare runs before building anything.

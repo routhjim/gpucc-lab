@@ -1,4 +1,5 @@
 #pragma once
+#include "x87_ops.hpp"
 #include "common.cuh"
 #include "gpu_x86_enc.cuh"
 #include "gpu_vec_ops.hpp"
@@ -109,6 +110,9 @@ enum IrOpcode : uint8_t {
     IR_P32_ENC,      // r1 = the stored form (zero-extended) of the pointer in r2
     // ---- library math in line (try_gen_math_builtin) ----
     IR_SQRTSD, IR_SQRTSS,  // r1 = dst xmm, r2 = src xmm (the upper bits of dst are kept, as for IR_ADDSD)
+    // ---- long double (docs/longdouble.md) ----
+    IR_X87,          // r1 = X87_*: one operation of the x87 on st(0) and [rcx], [rax], [rdx]. To every pass what `rep movsb` is: it reads and
+                     // writes memory anywhere, and is neither moved nor removed nor doubled. Between two of them st(0) may hold a value.
     // ---- instruction-set extensions of the target (TargetCfg::isa) ----
     // Created only by ir_target_select(), in the lowering kernel, after every optimizer pass: no pass
     // ever meets one (o2_du describes them all the same). The three encoders share ir_emit_target_op().
@@ -150,20 +154,26 @@ enum IrOpcode : uint8_t {
                                          // although nothing in the function reads it (IR_LEAVE counts as writing these registers)
     // ---- smallest / largest without a branch (src/gpu_ir_fminmax.cuh), created behind the loop stage ----
     IR_MINSD, IR_MAXSD, IR_MINSS, IR_MAXSS   // r1 = r1 < r2 (> for MAX) ? r1 : r2, so r2 when they are equal or one is a NaN
+    ,
+    // ---- floating-point constants (src/gpu_ir_fpconst.cuh), created behind late folding ----
+    IR_FPC                               // xmm r1 = xmm r1 <r2: an operation FPC_*> the constant imm, which stands behind the function's code
 };
+// The operations of IR_FPC. Up to FPC_UCOMISD the constant is 8 bytes; FPC_ANDPS and FPC_XORPS take 16, the upper 8 of them zero.
+enum : uint8_t { FPC_MOVSD = 0, FPC_ADDSD, FPC_SUBSD, FPC_MULSD, FPC_DIVSD, FPC_UCOMISD, FPC_MOVSS, FPC_ADDSS, FPC_SUBSS, FPC_MULSS, FPC_DIVSS, FPC_UCOMISS, FPC_ANDPS, FPC_XORPS, FPC_N };
 #define IR_K_FIRST    IR_ADD_RM64
 #define IR_K_LAST     IR_RMW_MI
 #define IR_K_MI_FIRST IR_CMP_MI64
 #define IR_CC_JTAB 0x10u
-// Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
-// RBP / R13 (no displacement-free base encoding) and the index register not RSP.
+// Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The index register must not be RSP. RBP and R13 as the scratch
+// register need a displacement (an 8-bit 0): without one the same bits mean "no base, 32-bit displacement".
 template <class E>
 __host__ __device__ inline void ir_emit_jtab(E& e, uint8_t ix, uint8_t sc) {
-    const uint32_t jl = 2u + (ix >= 8 ? 1u : 0u);
+    const uint32_t jl = 2u + (ix >= 8 ? 1u : 0u), d8 = (sc & 7u) == 5u ? 1u : 0u;
     e.emit8((uint8_t)(0x48u | ((sc >> 3) << 2))); e.emit8(0x8D); e.emit8((uint8_t)(((sc & 7u) << 3) | 5u));
-    e.emit32(4u + 3u + jl);                                                   // lea sc,[rip + table]
+    e.emit32(4u + d8 + 3u + jl);                                                   // lea sc,[rip + table]
     e.emit8((uint8_t)(0x48u | ((ix >> 3) << 2) | ((ix >> 3) << 1) | (sc >> 3))); e.emit8(0x63);
-    e.emit8((uint8_t)(((ix & 7u) << 3) | 4u)); e.emit8((uint8_t)(0x80u | ((ix & 7u) << 3) | (sc & 7u)));   // movsxd ix,[sc+ix*4]
+    e.emit8((uint8_t)((d8 << 6) | ((ix & 7u) << 3) | 4u)); e.emit8((uint8_t)(0x80u | ((ix & 7u) << 3) | (sc & 7u)));   // movsxd ix,[sc+ix*4]
+    if (d8) e.emit8(0);
     e.emit8((uint8_t)(0x48u | ((sc >> 3) << 2) | (ix >> 3))); e.emit8(0x01);
     e.emit8((uint8_t)(0xC0u | ((sc & 7u) << 3) | (ix & 7u)));                 // add ix,sc
     if (ix >= 8) e.emit8(0x41);
@@ -182,6 +192,39 @@ struct alignas(16) IrOp {
     uint8_t  flags;   // bit 0 = is_branch_target, bit 1 = IR_FL_PLAIN
     uint32_t aux;     // addend or secondary field
     uint64_t imm;     // imm64, disp32, target IR idx, or sym_id
+};
+
+// ---- floating-point constants: machine code of IR_FPC ----
+__host__ __device__ __forceinline__ uint32_t ir_fpc_size(uint8_t k) { return k <= FPC_UCOMISD ? 8u : k <= FPC_UCOMISS ? 4u : 16u; }
+// The distance to the constant is the last 4 bytes of the instruction; it is filled in when the constant has its place.
+template <class E>
+__host__ __device__ inline void ir_emit_fpc(E& e, const IrOp& o) {
+    const uint8_t k = o.r2, a = k >= FPC_ANDPS ? k : (uint8_t)(k % 6u);
+    if (k == FPC_UCOMISD) e.emit8(0x66); else if (k < FPC_UCOMISD) e.emit8(0xF2); else if (k < FPC_UCOMISS) e.emit8(0xF3);
+    if (o.r1 >= 8) e.emit8(0x44);
+    e.emit8(0x0F);
+    e.emit8(a == FPC_ANDPS ? 0x54 : a == FPC_XORPS ? 0x57 : a == 0u ? 0x10 : a == 1u ? 0x58 : a == 2u ? 0x5C : a == 3u ? 0x59 : a == 4u ? 0x5E : 0x2E);
+    e.emit8((uint8_t)(((o.r1 & 7u) << 3) | 5u));
+    for (int i = 0; i < 4; i++) e.emit8(0);
+}
+__host__ __device__ __forceinline__ uint32_t ir_fpc_len(const IrOp& o) { return 7u + (o.r1 >= 8 ? 1u : 0u) + (o.r2 < FPC_UCOMISS ? 1u : 0u); }
+// The constants of a function: equal ones once, the 16-byte ones first. One lane (or the host) makes the list, in the order of the ops; what does not
+// fit into the list any more gets a place of its own behind it.
+#define FPC_POOL 32u
+struct FpcPool {   // (sizes 16, 8 and 4 are asked for in three rounds, so that nothing is lost between them)
+    uint64_t v[FPC_POOL]; uint8_t sz[FPC_POOL]; uint32_t at[FPC_POOL]; uint32_t n = 0u, bytes = 0u;
+    __host__ __device__ uint32_t find(uint64_t x, uint32_t s) const { for (uint32_t k = 0u; k < n; k++) if (v[k] == x && sz[k] == s) return k; return FPC_POOL; }
+    // place of a constant from the start of the pool
+    __host__ __device__ uint32_t place(const IrOp& o) {
+        const uint32_t s = ir_fpc_size(o.r2);
+        const uint32_t k = find(o.imm, s);
+        if (k != FPC_POOL) return at[k];
+        bytes = (bytes + s - 1u) & ~(s - 1u);
+        const uint32_t r = bytes;
+        if (n < FPC_POOL) { v[n] = o.imm; sz[n] = (uint8_t)s; at[n] = r; n++; }
+        bytes += s;
+        return r;
+    }
 };
 
 // ---- small pointers: machine code of IR_P32_DEC and IR_P32_ENC ----
@@ -616,6 +659,38 @@ struct X64IrRec {
     __device__ __forceinline__ void patch32(uint32_t at, uint32_t v) {
         if (at < cap) ops[at].imm = v;
     }
+    // The last ops store st(0) in a temporary and give its address, `lea rdx,[t]; fstpt [rdx]; lea rax,[t]` (end: behind them): take them back,
+    // the value stays in st(0). pop_rcx: one `pop rcx` came behind them; it stays.
+    __device__ __noinline__ bool x87_unstore(uint32_t end, bool pop_rcx) {
+        if (overflow || pos > cap || end < 3u || end > pos || last_target == end || pos != end + (pop_rcx ? 1u : 0u) || !x87_is_store(end)) return false;
+        if (pop_rcx && !(ops[end].op == IR_POP && ops[end].r1 == RCX)) return false;
+        pos = end - 3u;
+        if (pop_rcx) emit_ir(IR_POP, RCX);
+        return true;
+    }
+    __device__ __forceinline__ bool x87_is_store(uint32_t end) const {
+        const IrOp &x = ops[end - 3u], &y = ops[end - 2u], &z = ops[end - 1u];
+        return x.op == IR_LEA && x.r1 == RDX && x.r2 == RBP && y.op == IR_X87 && (y.r1 == X87_STORE || y.r1 == X87_TAKE) && z.op == IR_LEA && z.r1 == RAX && z.r2 == RBP && z.imm == x.imm;
+    }
+    // The same for a left operand, `...; push rax; <the right one>; pop rcx`, if the code of the right one is simple: moves and address arithmetic
+    __device__ __noinline__ bool x87_unstore_left(uint32_t end) {
+        if (overflow || pos > cap || end < 3u || end > pos || last_target == end || pos < end + 3u || pos > end + 16u || !x87_is_store(end)) return false;
+        if (ops[end].op != IR_PUSH || ops[end].r1 != RAX || ops[pos - 1u].op != IR_POP || ops[pos - 1u].r1 != RCX) return false;
+        int d = 0;
+        for (uint32_t i = end + 1u; i < pos - 1u; i++) {
+            switch (ops[i].op) {
+                case IR_PUSH: d++; break;
+                case IR_POP: if (--d < 0) return false; break;
+                case IR_LEA: case IR_MOV_RR64: case IR_MOV_RI64: case IR_MOV_RI32: case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM: case IR_MOVSXD_RR: case IR_MOV_RR32:
+                case IR_ADD_RR64: case IR_ADD_RI64: case IR_IMUL_RRI64: case IR_SHL_I64: case IR_LEA_RIP_RELOC: case IR_MOV_RIP_GOT: case IR_NOP: break;
+                default: return false;
+            }
+        }
+        if (d) return false;
+        for (uint32_t i = end - 3u; i <= end; i++) ops[i] = IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
+        pos--;
+        return true;
+    }
     __device__ __forceinline__ bool try_get_single_imm(uint32_t start_pos, int64_t& out_val) const {
         if (!overflow && pos == start_pos + 1u && start_pos < cap) {
             const IrOp& o = ops[start_pos];
@@ -860,13 +935,16 @@ struct X64IrRec {
     // jump table (see IR_JTAB): the dispatch, then one entry per index value, each patched like a branch
     __device__ __forceinline__ void jtab(uint8_t ix, uint8_t sc) { emit_ir(IR_JTAB, ix, sc); }
     __device__ __forceinline__ uint32_t jtab_ent(uint32_t k) { return emit_ir(IR_JCC, IR_CC_JTAB, 0, UINT32_MAX, k); }
+    uint32_t last_target = UINT32_MAX;       // of a branch that was patched: no peephole may take back ops in front of it
     __device__ __forceinline__ void patch_branch(uint32_t br_idx, uint32_t target_ir_idx) {
+        last_target = target_ir_idx;
         if (br_idx < cap) ops[br_idx].imm = target_ir_idx;
     }
     __device__ __forceinline__ void call_sym(uint32_t sym_id) { emit_ir(IR_CALL_SYM, 0, 0, sym_id); }
     __device__ __forceinline__ void call_r64(uint8_t r) { emit_ir(IR_CALL_R64, r); }
     __device__ __forceinline__ void rep_movsb() { emit_ir(IR_REP_MOVSB); }
     __device__ __forceinline__ void rep_stosb() { emit_ir(IR_REP_STOSB); }
+    __device__ __forceinline__ void x87(uint8_t k) { emit_ir(IR_X87, k); }
 
     __device__ __forceinline__ void bswap32(uint8_t r) { emit_ir(IR_BSWAP32, r); }
     // The last op decodes the small pointer that the op before it loaded into RAX: take it back, RAX then
@@ -941,12 +1019,16 @@ struct X64IrRec {
 // ============================================================
 // Kernel D2: GPU Peephole Optimizer + Compare-Branch Fusion + Hot-Local Register Allocation!
 // ============================================================
+// Places for code the optimizer adds (gpu_ir_search.cuh, o2v_pad)
+#define O2V_ROOM 256u   // free places behind every function in the IR arena
+#define O2V_PAD  72u    // ... and in the optimizer's own arrays, on top of the function's first length
 struct IrFuncMeta {
     uint32_t ir_off;
     uint32_t ir_len;
     uint8_t  used_callee_mask; // bit 0=RBX, 1=R12, 2=R13, 3=R14, 4=R15
     uint8_t  vr;               // GPUCC_VREGS: 1 = opt2 stopped behind the loop stage, 2 = k_vreg is through (0 otherwise, set by k_vreg_clear)
     int32_t  callee_save_base; // negative rbp offset where callee-saved regs are stored
+    uint32_t len0;             // GPUCC_VREGS: ir_len in front of the optimizer
     uint32_t frame0;           // GPUCC_VREGS: size of the frame in front of the loop stage; the slots of hoisted values lie below
     // GPUCC_O2_CHECK=1: the first promise the optimiser broke in this function (O2CHK_*, 0: none), where, which registers
     uint32_t chk = 0, chk_op = 0, chk_regs = 0;
@@ -1934,10 +2016,12 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_JMP:      a.jmp_rel32(0); break;
             case IR_JCC:      if (o.r1 == IR_CC_JTAB) a.emit32(0u); else a.jcc_rel32(o.r1, 0); break;
             case IR_JTAB:     ir_emit_jtab(a, o.r1, o.r2); break;
+            case IR_FPC:      ir_emit_fpc(a, o); break;
             case IR_CALL_SYM: a.call_sym((uint32_t)o.imm); break;
             case IR_CALL_R64: a.call_r64(o.r1); break;
             case IR_REP_MOVSB: a.rep_movsb(); break;
             case IR_REP_STOSB: a.rep_stosb(); break;
+            case IR_X87: ir_emit_x87(a, o.r1); break;
             case IR_BSWAP32:  a.bswap32(o.r1); break;
             case IR_BSWAP64:  a.bswap64(o.r1); break;
             case IR_BSR32:    a.bsr32(o.r1, o.r2); break;
@@ -2454,6 +2538,23 @@ __device__ __noinline__ uint32_t p32_stubs(const IrOp* __restrict__ ops, uint32_
     return sum;
 }
 
+// The floating-point constants of the first nn ops (n on lane 0, 0 on the others): the size of the pool; with `code`, also the constants at
+// byte `at` of the function's code and the distances to them in the instructions.
+__device__ __noinline__ uint32_t fpc_pool(const IrOp* __restrict__ ops, uint32_t nn, uint8_t* code, uint32_t at, const uint32_t* ir_pos) {
+    FpcPool p;
+    for (uint32_t s = 16u; s >= 4u; s >>= 1)
+        for (uint32_t i = 0u; i < nn; i++) {
+            const IrOp o = ops[i];
+            if (o.op != IR_FPC || ir_fpc_size(o.r2) != s) continue;
+            const uint32_t q = p.place(o);
+            if (!code) continue;
+            const uint32_t end = ir_pos[i] + ir_fpc_len(o), d = at + q - end;
+            for (uint32_t k = 0u; k < 4u; k++) code[end - 4u + k] = (uint8_t)(d >> (8u * k));
+            for (uint32_t k = 0u; k < s; k++) code[at + q + k] = k < 8u ? (uint8_t)(o.imm >> (8u * k)) : (uint8_t)0;
+        }
+    return p.bytes;
+}
+
 __device__ inline void lower_x86_warp(
     uint32_t jid,
     uint32_t lane,
@@ -2566,6 +2667,9 @@ __device__ inline void lower_x86_warp(
     uint32_t p32 = 0u;
     for (uint32_t i = lane; i < n; i += 32u) if (ir_is_p32(ops[i].op)) p32 = 1u;
     p32 = __ballot_sync(0xFFFFFFFFu, p32 != 0u);
+    uint32_t fpc = 0u;                                          // floating-point constants: a pool behind all code
+    for (uint32_t i = lane; i < n; i += 32u) if (ops[i].op == IR_FPC) fpc = 1u;
+    fpc = __ballot_sync(0xFFFFFFFFu, fpc != 0u);
 
     // Unified 32-lane Warp-Cooperative Lowering (for n < 128 only lane 0 does work; eliminates 3rd switch copy!)
     uint32_t c_s = 0u, c_e = 0u;
@@ -2612,14 +2716,24 @@ __device__ inline void lower_x86_warp(
         __syncwarp();
     }
 
+    // `full`: with the pool. tot_code stays the end of the code (jumps to the end go there).
+    uint32_t full = tot_code, pool_at = 0u;
+    if (fpc) {
+        uint32_t pb = (lane == 0u) ? fpc_pool(ops, n, nullptr, 0u, nullptr) : 0u;
+        GPUCC_REJOIN();
+        pb = __shfl_sync(0xFFFFFFFFu, pb, 0);
+        pool_at = ((tot_code + tgt.func_pad + 15u) & ~15u) - tgt.func_pad;      // (functions start func_pad bytes behind a multiple of 16)
+        full = pool_at + pb;
+    }
+
     uint32_t code_off = 0u, rel_off = 0u;
     if (lane == 0u) {
-        code_off = atomicAdd(d_code_bump, (tot_code + 15u) & ~15u);
+        code_off = atomicAdd(d_code_bump, (full + 15u) & ~15u);
         rel_off  = atomicAdd(d_reloc_bump, tot_rel);
     }
     code_off = __shfl_sync(0xFFFFFFFFu, code_off, 0);
     rel_off  = __shfl_sync(0xFFFFFFFFu, rel_off, 0);
-    if (code_off + tot_code > code_arena_cap || rel_off + tot_rel > reloc_arena_cap) {
+    if (code_off + full > code_arena_cap || rel_off + tot_rel > reloc_arena_cap) {
         if (lane == 0u) fj.error_code = -99;
         return;
     }
@@ -2650,6 +2764,14 @@ __device__ inline void lower_x86_warp(
 
     if (p32) p32_stubs(ops, c_e, d_code_arena + code_off, tot_code, p32_stubs(ops, c_e, nullptr, 0u, 0u, nullptr), ir_pos);
     __syncwarp();
+    if (fpc) {
+        if (lane == 0u) {
+            for (uint32_t k = tot_code; k < pool_at; k++) d_code_arena[code_off + k] = 0xCCu;
+            fpc_pool(ops, n, d_code_arena + code_off, pool_at, ir_pos);
+        }
+        GPUCC_REJOIN();
+        __syncwarp();
+    }
 
     // Pass 2: Parallel JMP / JCC patching!
     X64Asm pa{d_code_arena + code_off, tot_code, tot_code, nullptr, 0, 0, false};
@@ -2689,7 +2811,7 @@ __device__ inline void lower_x86_warp(
 
     if (lane == 0u) {
         fj.code_off    = code_off;
-        fj.code_len    = tot_code;
+        fj.code_len    = full;
         fj.reloc_off   = rel_off;
         fj.reloc_count = tot_rel;
         fj.error_code  = 0;

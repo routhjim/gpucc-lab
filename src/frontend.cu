@@ -219,6 +219,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.fma = (g_vectorize_mode & 128) == 0;          // target table field `fma`
     vo.interchange = (g_vectorize_mode & 256) == 0;
     vo.tight = (g_vectorize_mode & 512) == 0;
+    vo.walk = (g_vectorize_mode & 2048) == 0;
+    vo.members = (g_vectorize_mode & 4096) == 0;
     std::string out, piece, copies;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {

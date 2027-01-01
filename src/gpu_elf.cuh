@@ -878,7 +878,8 @@ static __global__ void k_elf_emit_tus(
                 uint64_t st_sz  = (is_def && kind == SYM_VAR && s.type_id < env.num_types)
                                   ? (uint64_t)__ldg(&env.types[s.type_id].size) : 0ULL;
 
-                elf_write_sym_64(esyms, eidx, name_idx, (uint8_t)((bind << 4) | stt), 0u, shndx, st_val, st_sz);
+                const uint8_t vis = is_local ? 0u : s.vis;        // STV_DEFAULT 0, INTERNAL 1, HIDDEN 2, PROTECTED 3
+                elf_write_sym_64(esyms, eidx, name_idx, (uint8_t)((bind << 4) | stt), vis == VIS_INTERNAL ? 1u : vis >= VIS_HIDDEN ? vis : 0u, shndx, st_val, st_sz);
             }
         }
         loc_cur += (packed_tot >> 16);
