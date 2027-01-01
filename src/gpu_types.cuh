@@ -934,9 +934,25 @@ __device__ __forceinline__ void tu_sec_align(TuEnv& env, uint32_t sec, uint32_t 
     if (env.single_threaded) env.sec_align[sec] = align; else atomicMax(&env.sec_align[sec], align);
 }
 
-__device__ inline uint32_t tu_alloc_rodata(TuEnv& env, uint32_t bytes, uint32_t align) {
+// The .rodata buffer is not cleared beforehand. zero: the caller writes nothing (an object without initialiser). Otherwise the caller writes `bytes`
+// bytes, and only what the alignment adds in front and behind is cleared here (at most 2 * (align - 1) bytes; the place in front is at most that far).
+__device__ inline uint32_t tu_alloc_rodata(TuEnv& env, uint32_t bytes, uint32_t align, bool zero = false) {
     tu_sec_align(env, 0u, align);
-    return tu_alloc_aligned(&env.rodata_size, env.rodata_cap, bytes, align, env.single_threaded != 0);
+    const uint32_t al = align ? align : 1u, pad = (bytes + al - 1u) & ~(al - 1u), full = pad ? pad : al;
+    if (al == 1u && !zero) return tu_alloc_aligned(&env.rodata_size, env.rodata_cap, bytes, 1u, env.single_threaded != 0);
+    // (the gap [old, off) belongs to this request: the exchange takes it together with the place)
+    uint32_t old = env.rodata_size, off = 0u;
+    while (true) {
+        const uint64_t o = ((uint64_t)old + al - 1u) & ~(uint64_t)(al - 1u), e = o + full;
+        const uint32_t nxt = e > TU_ARENA_SAT ? TU_ARENA_SAT : (uint32_t)e;
+        uint32_t prev = old;
+        if (env.single_threaded) env.rodata_size = nxt; else prev = atomicCAS(&env.rodata_size, old, nxt);
+        if (prev == old) { if (e > env.rodata_cap) return 0u; off = (uint32_t)o; break; }
+        old = prev;
+    }
+    for (uint32_t i = old; i < off; i++) env.rodata[i] = 0;
+    for (uint32_t i = zero ? off : off + bytes; i < off + full; i++) env.rodata[i] = 0;
+    return off;
 }
 
 __device__ inline uint32_t tu_alloc_data(TuEnv& env, uint32_t bytes, uint32_t align) {
