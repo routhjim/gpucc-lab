@@ -52,9 +52,9 @@
  * Times in ns, measured on an RX 7900 XTX and one core of a Ryzen 9 8945HX (docs/gpu-offload.md).
  * The program's own loop is taken at its best (vectorised, data in cache), so the estimate errs
  * towards the CPU. Index: element type 1 float, 2 double, 3 32-bit integer, 4 64-bit integer. */
-static const double CPU_NS_STEP[5] = { 0, 0.047, 0.10, 0.054, 1.5 };
+static const double CPU_NS_STEP[5] = { 0, 0.045, 0.085, 0.054, 1.5 };
 static const double GPU_NS_STEP[5] = { 0, 0.001, 0.004, 0.001, 0.002 };
-static const double GPU_NS_BYTE = 0.12, GPU_NS_CALL = 250e3, GPU_NS_START = 110e6, GPU_NS_LAUNCH = 6e3, GPU_NS_SYNC = 40e3;
+static const double GPU_NS_BYTE = 0.12, GPU_NS_CALL = 250e3, GPU_NS_START = 130e6, GPU_NS_LAUNCH = 6e3, GPU_NS_SYNC = 40e3;
 
 static double g_min_work = -1;           /* GPUCC_OFFLOAD_MIN; negative: the cost model decides */
 static double g_min_first = 1e8, g_pending_work;
@@ -483,7 +483,8 @@ static void store_changed(unsigned char* dst, const unsigned char* now, const un
  *    that change places (or -1, -1), the host operation that evaluates the loop's condition (or -1),
  *    whether that comes before a step; then
  *    per array: first byte used, relative to P, and bytes used;
- *    per kernel: dimensions, start and count for each of three, and up to four results (1 sum, 2 largest, 3 smallest);
+ *    per kernel: dimensions; for each of three start and count, and what one step adds to them; and up to four
+ *    results (1 sum, 2 largest, 3 smallest);
  *    per item of a step: 0 a kernel, 1 a host operation, 2 the swap, 3 a host operation that takes the
  *    results of the kernel before it; its number; the arrays a host operation reads (bits);
  *    per box of stored elements: array, first byte, bytes of a run, count and distance for each of three
@@ -516,7 +517,10 @@ static int region_impl(const void* code, long len, void* const* P, const long* D
         if (q[0] == 3) syncs++;
         if (q[0] == 1 && q[2]) { syncs++; for (int a = 0; a < na; a++) if (q[2] >> a & 1) hostbytes += (double)arr[2 * a + 1]; }
     }
-    for (int k = 0; k < nk; k++) for (int d = 0; d < 3; d++) if (ker[R_KER * k + 2 + 2 * d] < 1 || ker[R_KER * k + 2 + 2 * d] > INT_MAX) return GPUCC_RT_BAD_ARGS;
+    for (int k = 0; k < nk; k++) for (int d = 0; d < 3; d++) {
+        const long* q = ker + R_KER * k + 1 + 4 * d;
+        if (labs(q[0]) > (1L << 40) || q[1] > INT_MAX || (q[3] == 0 && q[1] < 1) || labs(q[2]) > 1 || labs(q[3]) > 2) return GPUCC_RT_BAD_ARGS;
+    }
     if (total > g_max_bytes) return GPUCC_RT_TOO_BIG;
     for (int i = 0; i < na; i++) if (written[i]) for (int j = 0; j < na; j++) {
         const uintptr_t a = (uintptr_t)P[i] + (uintptr_t)arr[2 * i], b = (uintptr_t)P[j] + (uintptr_t)arr[2 * j];

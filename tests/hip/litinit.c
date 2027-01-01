@@ -1,27 +1,59 @@
-// Integer constants in static initialisers of wider or floating-point objects: a literal has the value of its own type
-// (`-1u` is 4294967295, 0xffffffffffffffff is no negative number), in short and in long lists. Compared with gcc.
+// Constants in initialisers: an integer literal has the value of its own type (`-1u` is 4294967295, 0xffffffffffffffff is no
+// negative number), 1/2 is 0 and 1.1f * 1.1f is rounded to float, whatever the object is. Tables of every arithmetic type, short
+// and long (the long ones are read by many threads), in structures and nested arrays, designated, static in a function, automatic,
+// and single objects. Compared with gcc.
 #include <stdio.h>
-#define L -1, -1u, 0xffffffffffffffff, 0x80000000, -0x80000000, -2147483648, -4294967295u, 4294967295u, -9223372036854775807, 0x8a17aa7b9d7ba71eul, -1ul, 1u - 2, ~0u, ~0ul, 7 - 8, (1 ? -1 : 0u), 5
-#define L4 L, L, L, L
-#define TYPES(X) X(double, d, "%.17g") X(float, f, "%.9g") X(long, l, "%ld") X(unsigned long, ul, "%lu") X(int, i, "%d") X(short, s, "%d") X(unsigned char, uc, "%d")
-#define D(T, n, f) static T n##1[] = { L }; static const T n##4[] = { L4, L4, L4 }; static struct { T a, b; } n##s[] = { { -1, -1u }, { 0xffffffffffffffff, -0x80000000 }, { 1, 2 } }; \
-    static T n##d[40] = { [3] = -1u, [7] = 0xffffffffffffffff, [9] = -1, [11] = 1u - 2 }; static T n##x = -1u, n##y = 0xffffffffffffffff, n##z = 1u - 2;
-TYPES(D)
-static double e1[] = { 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 0xffffffffffffffff * 1.0, 5 % 3 + .0, -1u + .5, (1 << 3) / 3 * 1.0 },
-    e4[] = { 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 0xffffffffffffffff * 1.0, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, -1u + .5 },
-    e6[] = { 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1, 1.0f / 3 * 3.0, (double)0.1f, (double)(1/2), (int)2.9 / 2.0, (int)2.9 / 2, 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1, 1.0f / 3 * 3.0, (double)0.1f, 1.0, 2.0, 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1, 1.0f / 3 * 3.0, (double)0.1f, 1.0, 2.0, 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1 },
-    e5[] = { 0xffffffffffffffff * 1.0, 1.0 * 2, 1.5 + 2, 2.0 * 0x80000000, 1/2., 1.0 + 1, 2.0 * 3, 0.5, 4., 5., 1.0 + 1, 2.0 * 3, 0.5, 4., 5., 1.0 + 1, 2.0 * 3, 0.5, 4., 5., 1.0 + 1, 2.0 * 3, 0.5, 4., 5., 1.0 + 1, 2.0 * 3, 0.5, 4., 5., 1.0 + 1, 2.0 * 3, 0.5, 4., 5. };
+typedef unsigned char uc; typedef unsigned short us; typedef unsigned ui; typedef unsigned long ul; typedef signed char sc;
+// integers of every type and sign
+#define I -1, -1u, 0xffffffffffffffff, 0x80000000, -0x80000000, -2147483648, -4294967295u, 4294967295u, -9223372036854775807, 0x8a17aa7b9d7ba71eul, -1ul, 1u - 2, ~0u, ~0ul, 7 - 8, (1 ? -1 : 0u), 5
+// the same kinds as plain literals only, which have paths of their own
+#define J -1, -1u, 0xffffffffffffffff, 0x80000000, -0x80000000, -2147483648, 4294967295u, 0x8a17aa7b9d7ba71eul, -1ul, 5, 077, 'a'
+// expressions with floating point (values that fit every signed type)
+#define F 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1, 1.0f / 3 * 3.0, (double)0.1f, (double)(1/2), (int)2.9 / 2.0, (int)2.9 / 2, 1.1f * 10, 5 % 3 + .0, (1 << 3) / 3 * 1.0, 100 * 1.1f
+// floating-point literals and integers mixed, no operators but the sign
+#define G 0.5, -1, 1.1f, -2.5f, 3, +4, 0.1, -.25, 16777217, 16777217.0f
+#define X4(...) __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__
+#define TYPES(X) X(double, d) X(float, f) X(long, l) X(ul, ul) X(int, i) X(ui, ui) X(short, s) X(us, us) X(sc, sc) X(uc, uc) X(_Bool, b)
+static void show(const char *n, const void *p, unsigned size) {   // the bytes, in short
+    unsigned long h = 14695981039346656037ul;
+    for (unsigned i = 0; i < size; i++) h = (h ^ ((const uc *)p)[i]) * 1099511628211ul;
+    printf("%s %u %016lx", n, size, h);
+    for (unsigned i = 0; i < size && i < 24; i++) printf(" %02x", ((const uc *)p)[i]);
+    puts("");
+}
+#define OBJ(C, T, n, v) \
+    C T n##i1[] = { I }; C T n##i4[] = { X4(I) }; C T n##j1[] = { J }; C T n##j4[] = { X4(X4(J)) }; \
+    C T n##r1[] = { -1, 1/2, 7/2*1.0, 3.5 }; C T n##x = -1u, n##y = 0xffffffffffffffff, n##z = 1u - 2, n##w = 7/2*1.0; \
+    C struct n##S { char c; T a, b[3]; struct { T q; int k; } in; } n##s1 = { 1, -1u, { 1u - 2, 0x80000000, -0x80000000 }, { -1ul, -1 } }, \
+        n##s4[] = { X4(X4(X4({ 1, -1u, { 1u - 2, 0x80000000, -0x80000000 }, { -1ul, -1 } }))) }, n##s5[2] = { [1].b[2] = -1u, [1].in.q = 1u - 2, [0] = { .a = 7/2*1.0 } }; \
+    C struct { T a, b; } n##p[] = { X4(X4(X4({ -1, -1u }))), X4(X4({ 0xffffffffffffffff, -0x80000000 })), { 1, 2 } }; \
+    C T n##m[][3] = { { -1u, 2, 3 }, { 1/2, -1, 0x80000000 }, X4(X4({ 0xffffffffffffffff, 1u - 2, 7 })) }; \
+    C T n##d[80] = { [3] = -1u, [7] = 0xffffffffffffffff, [9] = -1, [11] = 1u - 2, [20] = 1/2, [21 ... 24] = -1u, [30] = 5 };
+// only for types that hold the values (anything else is undefined): signed ones and floating point
+#define SIGNED(X) X(double, d) X(float, f) X(long, l) X(int, i) X(short, s) X(sc, sc) X(_Bool, b)
+#define OBF(C, T, n, v) C T n##f1[] = { F }; C T n##f4[] = { X4(X4(F)) }; C T n##g1[] = { G0(T) }; C T n##g4[] = { X4(X4(G0(T))) }; C struct { T a; double e; T b; } n##t[] = { { 7/2*1.0, 1/2, 1.1f * 10 }, X4(X4({ 1/2, 1.1f * 1.1f, 7/2*1.0 })) };
+#define G0(T) 0.5, -1, 1.1f, -2.5f, 3, +4, 0.1, -.25
+#define GOB(T, n) OBJ(static, T, g##n, )
+#define GOF(T, n) OBF(static const, T, h##n, )
+TYPES(GOB) SIGNED(GOF)
+static double gbig[] = { G, X4(X4(G)) }; static float fbig[] = { G, X4(X4(G)) };
+static long lbig[] = { 1e18, -1e18, (long)1e15 / 7, (int)2.5 * 3000000000, X4(X4(1e15)) }; static ul ubig[] = { 1e19, 18446744073709549568.0, X4(X4(1e19)) };
+#define SH(x) show(#x, x, sizeof x);
+#define S1(x) show(#x, &x, sizeof x);
+#define SHOW(n) SH(n##i1) SH(n##i4) SH(n##j1) SH(n##j4) SH(n##r1) S1(n##x) S1(n##y) S1(n##z) S1(n##w) SH(n##p) SH(n##m) SH(n##d) \
+    printf("%g %g %g %g %g %g\n", (double)n##s1.a, (double)n##s1.b[0], (double)n##s1.b[1], (double)n##s1.b[2], (double)n##s1.in.q, (double)n##s5[1].b[2]); \
+    for (int i = 0; i < 64; i++) if (n##s4[i].a != n##s1.a || n##s4[i].b[0] != n##s1.b[0] || n##s4[i].b[2] != n##s1.b[2] || n##s4[i].in.q != n##s1.in.q || n##s4[i].in.k != -1) printf("entry %d of " #n " is wrong\n", i); \
+    printf("%g %g\n", (double)n##s5[1].in.q, (double)n##s5[0].a);
+#define SHOF(n) SH(n##f1) SH(n##f4) SH(n##g1) SH(n##g4) for (int i = 0; i < 17; i++) printf("%.17g %.17g %.17g ", (double)n##t[i].a, n##t[i].e, (double)n##t[i].b); puts("");
+#define LOCAL(T, n) static void a##n(void) { OBJ(, T, q##n, ) SHOW(q##n) } static void s##n(void) { OBJ(static, T, r##n, ) SHOW(r##n) }
+#define LOCALF(T, n) static void af##n(void) { OBF(, T, q##n, ) SHOF(q##n) } static void sf##n(void) { OBF(static, T, r##n, ) SHOF(r##n) }
+TYPES(LOCAL) SIGNED(LOCALF)
 int main(void) {
-#define S(T, n, f) for (int i = 0; i < sizeof n##1 / sizeof *n##1; i++) printf(f " ", n##1[i]); puts(""); \
-    for (int i = 0; i < sizeof n##4 / sizeof *n##4; i++) if (n##4[i] != n##1[i % 17]) printf("%d:" f " ", i, n##4[i]); \
-    for (int i = 0; i < 3; i++) printf(f " " f " ", n##s[i].a, n##s[i].b); for (int i = 0; i < 12; i++) printf(f " ", n##d[i]); printf(f " " f " " f "\n", n##x, n##y, n##z);
-    TYPES(S)
-#define E(a) for (int i = 0; i < sizeof a / sizeof *a; i++) printf("%.17g ", a[i]); puts("");
-    E(e1) E(e4) E(e5) E(e6)
-    static double l7[] = { 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 0xffffffffffffffff * 1.0, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, 1/2, 7/2*1.0, 1/2.0, -7/2 + .5, 1.5 * (3/2), 2.5, 3.5, -1u + .5 }, l8[] = { 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1, 1.0f / 3 * 3.0, (double)0.1f, (double)(1/2), (int)2.9 / 2.0, (int)2.9 / 2, 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1, 1.0f / 3 * 3.0, (double)0.1f, 1.0, 2.0, 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1, 1.0f / 3 * 3.0, (double)0.1f, 1.0, 2.0, 0.1f * 0.1f, 1.1f + 2.2f, (float)1 / 3, (double)1 / 3, (float)0.1 * 3, -(float)0.1 };
-    static int l9[] = { (int)(1/2 * 3.0), (int)(2.5 * 3), (int)(7/2 * 2.0), (int)(-2.5 * 3), 1/2, (int)(1.1f * 10), (int)(1/2 * 3.0), (int)(2.5 * 3), (int)(7/2 * 2.0), (int)(-2.5 * 3), 1/2, (int)(1.1f * 10), (int)(1/2 * 3.0), (int)(2.5 * 3), (int)(7/2 * 2.0), (int)(-2.5 * 3), 1/2, (int)(1.1f * 10), (int)(1/2 * 3.0), (int)(2.5 * 3), (int)(7/2 * 2.0), (int)(-2.5 * 3), 1/2, (int)(1.1f * 10) };
-    E(l7) E(l8) for (int i = 0; i < sizeof l9 / 4; i++) printf("%d ", l9[i]); puts("");
-    static double l1[] = { 1/2, 7/2*1.0, 1.1f * 1.1f, (int)2.9 / 2, 0xffffffffffffffff, -1u, (float)1 / 3, 1.0f / 3 * 3.0 }, l2 = 1/2, l3 = 1.1f * 1.1f, l4 = (int)2.9 / 2, l5 = (float)0.1 * 3, l6 = (int)2.9 / 2.0;
-    double a1[] = { 1/2, 7/2*1.0, 1.1f * 1.1f, (int)2.9 / 2, 0xffffffffffffffff, -1u, (float)1 / 3, 1.0f / 3 * 3.0 }; E(l1) E(a1) printf("%.17g %.17g %.17g %.17g %.17g\n", l2, l3, l4, l5, l6);
+#define G1(T, n) SHOW(g##n)
+#define G2(T, n) SHOF(h##n)
+#define L1(T, n) a##n(); s##n();
+#define L2(T, n) af##n(); sf##n();
+    TYPES(G1) SIGNED(G2) TYPES(L1) SIGNED(L2)
+    SH(gbig) SH(fbig) SH(lbig) SH(ubig)
     return 0;
 }

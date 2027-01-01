@@ -17,6 +17,9 @@
 #endif
 #include "host_asm_emit.hpp"
 #include "host_elf_merge.hpp"
+#if GPUCC_PARTS & GPUCC_PART_HOST
+#include "opt_value_check.hpp"
+#endif
 #include <cub/cub.cuh>
 #include <chrono>
 #include <memory>
@@ -4563,13 +4566,13 @@ __global__ void k_par_local_static_init(
                         }
                         if (colpos == UINT32_MAX) break;
                         int64_t cv = 0;
-                        if (!par_static_eval_int(cts, env, ts.d_src, es, qpos, cv)) break;
+                        if (!par_static_eval_int(cts, env, ts.d_src, es, qpos, cv) || !static_arms_are_int(cts, qpos + 1u, ee)) break;
                         if (cv != 0) { es = qpos + 1u; ee = colpos; }
                         else         { es = colpos + 1u; }
                     }
                     if (!ok) {
                         double dv = 0.0;
-                        if (par_static_eval_fp(cts, val_s, val_e, dv)) { ev = (int64_t)dv; ok = true; }
+                        if (par_static_eval_fp(cts, val_s, val_e, dv)) { ev = const_fp_to_int(dv, is_bool); ok = true; }
                     }
                     if (ok) {
                         if (is_bool) ev = (ev != 0) ? 1 : 0;
@@ -5601,7 +5604,7 @@ struct ArchDPool {
     DevBuf ir_arena, meta, bumps, scratches;
     DevBuf ir_facts;   // F: one fact word per op of ir_arena
     DevBuf fx_vol;     // F: what k_fx_vol found
-    DevBuf ir_to_byte, code_arena, reloc_arena, opt2_pre, opt2_ctl, opt2_slot, opt2_work;
+    DevBuf ir_to_byte, code_arena, reloc_arena, opt2_pre, opt2_ctl, opt2_slot, opt2_work, opt2_keep;
     DevBuf elf_out, elf_szs, elf_offs, sym_map, elf_buf, cub_tmp;
     DevBuf mini_cnts, mini_offs, mini_funcs, mini_aliases, mini_ops, mini_strs, mini_asms;
     DevBuf parse_trace, opt_trace, sm_heavy, pch_memo;
@@ -5643,7 +5646,7 @@ struct ArchDPool {
         keys_in.release(); keys_out.release(); vals_in.release(); vals_out.release();
         ir_arena.release(); meta.release(); bumps.release(); scratches.release(); ir_facts.release(); fx_vol.release();
         ir_to_byte.release(); code_arena.release(); reloc_arena.release();
-        opt2_pre.release(); opt2_ctl.release(); opt2_slot.release(); opt2_work.release();
+        opt2_pre.release(); opt2_ctl.release(); opt2_slot.release(); opt2_work.release(); opt2_keep.release();
         elf_out.release(); elf_szs.release(); elf_offs.release();
         sym_map.release(); elf_buf.release(); cub_tmp.release();
         mini_cnts.release(); mini_offs.release(); mini_funcs.release();
@@ -7218,7 +7221,7 @@ static bool arch_d_backend_pass(
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
     static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0xFFFFFFFFu; }();
     // GPUCC_O2_CHECK=1: the optimiser checks what its stages promise each other (o2_check_live, o2r_check); a broken promise is an error.
-    static const bool s_o2_check = []() { const char* e = getenv("GPUCC_O2_CHECK"); return e && atoi(e) != 0; }();
+    static const int s_o2_check = []() { const char* e = getenv("GPUCC_O2_CHECK"); return e ? atoi(e) : 0; }();
     // GPUCC_DU_SELFCHECK=1: the table behind o2_du() against the function it is derived from, then exit.
     static const int s_du_chk = []() {
         if (!getenv("GPUCC_DU_SELFCHECK")) return 0;
@@ -7301,15 +7304,22 @@ static bool arch_d_backend_pass(
         // GPUCC_XSLOT=0: floating-point locals stay in the frame (o2_xslot_stage off, the older whole-function promotion on)
         static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
         static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
-        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
-        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 2; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
+        // GPUCC_LOOPMEM=0: a loop loads from memory every time (o2p_stage off; gpu_ir_loopmem.cuh)
+        static const uint32_t s_lmem = []() { const char* e = getenv("GPUCC_LOOPMEM"); return (e && atoi(e) == 0) ? 0u : O2_TGT_LMEM; }();
+        // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh). Default 0: 2 loses the load in
+        // `l->next = q->next; free(q);` (docs/ranges.md).
+        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 0; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
         if (s_o2_check && total_funcs) {
             std::vector<IrFuncMeta> hm(total_funcs);
             CUDA_CHECK(cudaMemcpy(hm.data(), d_meta, sizeof(IrFuncMeta) * total_funcs, cudaMemcpyDeviceToHost));
-            for (IrFuncMeta& m : hm) m.chk = m.chk_op = m.chk_regs = 0;
+            size_t sum = 0;
+            for (const IrFuncMeta& m : hm) if (m.ir_len < (1u << 24)) sum += 3u * (size_t)m.ir_len;
+            IrOp* d_keep = P.opt2_keep.ensure<IrOp>(sum + 16);
+            sum = 0;
+            for (IrFuncMeta& m : hm) { m.chk = m.chk_op = m.chk_regs = m.chk_len = 0; m.chk_ops = nullptr; if (m.ir_len < (1u << 24)) { m.chk_ops = d_keep + sum; m.chk_cap = m.ir_len; sum += 3u * (size_t)m.ir_len; } }
             CUDA_CHECK(cudaMemcpy(d_meta, hm.data(), sizeof(IrFuncMeta) * total_funcs, cudaMemcpyHostToDevice));
         }
-        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).
@@ -7339,6 +7349,22 @@ static bool arch_d_backend_pass(
         std::vector<IrFuncMeta> hm(total_funcs);
         CUDA_CHECK(cudaMemcpy(hm.data(), d_meta, sizeof(IrFuncMeta) * total_funcs, cudaMemcpyDeviceToHost));
         if (d_ir_facts == nullptr) out.errors.push_back({UINT32_MAX, "optimiser check: too much in one run for the front-end facts, so the stages that need them (remembered memory, ranges) did not run"});
+        for (uint32_t j = 0; j < total_funcs; j++) if (hm[j].chk_len && hm[j].chk_ops) {
+            const uint32_t n = hm[j].chk_len;
+            std::vector<IrOp> keep(3u * (size_t)n);
+            CUDA_CHECK(cudaMemcpy(keep.data(), hm[j].chk_ops, keep.size() * sizeof(IrOp), cudaMemcpyDeviceToHost));
+            O2ValueCheck vc{keep.data(), keep.data() + n, (const uint32_t*)(keep.data() + 2u * (size_t)n), n};
+            if (vc.ok()) continue;
+            if (s_o2_check > 1) for (uint32_t i = vc.bad_op > 250u ? vc.bad_op - 250u : 0u; i <= vc.bad_op; i++) {   // (=2: both codes around the place)
+                const IrOp &a = keep[i], &b2 = keep[n + i];
+                if (a.op == IR_NOP && b2.op == IR_NOP) continue;
+                fprintf(stderr, "%5u  op%-3u %u,%u %lld aux %x fl %x%s", i, a.op, a.r1, a.r2, (long long)a.imm, a.aux, a.flags, memcmp(&a, &b2, sizeof a) ? "   ==> " : "\n");
+                if (memcmp(&a, &b2, sizeof a)) fprintf(stderr, "op%u %u,%u %lld aux %x fl %x\n", b2.op, b2.r1, b2.r2, (long long)b2.imm, b2.aux, b2.flags);
+            }
+            char b[256];
+            snprintf(b, sizeof b, "optimiser check: the memory stage changed a value (function %u, op %u of %u, registers %x%s)", j, vc.bad_op, n, vc.bad_regs, vc.bad_regs ? "" : ": memory");
+            out.errors.push_back({UINT32_MAX, b});
+        }
         for (uint32_t j = 0; j < total_funcs; j++) if (hm[j].chk) {
             char b[256];
             snprintf(b, sizeof b, "optimiser check: %s (code %u, function %u, op %u of %u, registers or slots %x)", what[hm[j].chk < 8u ? hm[j].chk : 0u], hm[j].chk, j, hm[j].chk_op, hm[j].ir_len, hm[j].chk_regs);

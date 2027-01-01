@@ -2356,6 +2356,24 @@ struct ConstEval {
     }
 };
 
+// A floating-point constant for an integer object
+__host__ __device__ __forceinline__ int64_t const_fp_to_int(double d, bool is_bool) {
+    return is_bool ? (d != 0.0 ? 1 : 0) : (d >= 9223372036854775808.0) ? (int64_t)(uint64_t)d : (int64_t)d;
+}
+// The arms of a `?:` in [s, e) are plain `int` arithmetic, so the value of the one that is taken is the value of the whole
+// (`1 ? -1 : 0u` is 4294967295)
+static __device__ __noinline__ bool static_arms_are_int(const TokenStreamSoA& cts, uint32_t s, uint32_t e) {
+    for (uint32_t p = s; p < e; p++) {
+        switch (__ldg(cts.d_kind + p)) {
+            case TK_INT: if (ConstEval::ce_int_lit_ct(__ldg(cts.d_val + p), __ldg(cts.d_flags + p)) != 0) return false; break;
+            case TK_CHAR: case TK_LPAREN: case TK_RPAREN: case TK_QUEST: case TK_COLON: case TK_PLUS: case TK_MINUS: case TK_STAR: case TK_SLASH: case TK_PERCENT:
+            case TK_SHL: case TK_SHR: case TK_AMP: case TK_PIPE: case TK_CARET: case TK_TILDE: case TK_BANG: case TK_LT: case TK_LE: case TK_GT: case TK_GE:
+            case TK_EQ: case TK_NE: case TK_LAND: case TK_LOR: break;
+            default: return false;
+        }
+    }
+    return true;
+}
 // A floating-point constant expression of literals, + - * / and simple casts (static tables). False: not one of these, or not
 // plain arithmetic in double: 1/2 is 0, and 1.1f * 1.1f is rounded to float. Then the general evaluator has to do it.
 static __device__ __noinline__ bool par_static_eval_fp(
@@ -6015,6 +6033,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         uint32_t knt = UINT32_MAX;
                         uint32_t ktid = parse_declarator(cur, env, kbase, knt, false, 0);
                         if (env.types[ktid].kind == TY_ARRAY) ktid = tu_make_ptr(env, env.types[ktid].base);
+                        else ktid = ty_unmark(env, ktid);
                         if (knt != UINT32_MAX) {
                             const TypeRec& ft = env.types[decl_tid];
                             for (uint32_t p = 0; p < ft.members_count; p++) {
@@ -6324,7 +6343,7 @@ __device__ __forceinline__ void warp_store_numeric_val(
         if (is_float_tok) {
             double dv; memcpy(&dv, &raw_val, 8);
             if (neg) dv = -dv;
-            u = (uint64_t)(int64_t)dv;
+            u = (uint64_t)const_fp_to_int(dv, kind == TY_BOOL);
         } else {
             u = neg ? (uint64_t)(-(int64_t)raw_val) : raw_val;
         }
@@ -6676,7 +6695,7 @@ static __device__ __noinline__ void warp_exec_int_expr_array(
                 FConstEval fe{ec, env, nullptr};
                 FConstVal fv = fe.eval_cond(1);
                 lane_ok = !fe.failed && ec.pos == ee;
-                val = fv.fk ? ((fv.f >= 9223372036854775808.0) ? (int64_t)(uint64_t)fv.f : (int64_t)fv.f) : fv.i;
+                val = fv.fk ? const_fp_to_int(fv.f, ekind == TY_BOOL) : fv.i;
             } else {
                 ConstEval cev{ec, env, 1, nullptr};
                 if (!cev.try_fast_eval_int_const(val, false) || ec.pos != ee) {
@@ -11449,6 +11468,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 uint32_t knt = UINT32_MAX;
                                 uint32_t ktid = parse_declarator(cur, env, kbase, knt, false, 0);
                                 if (env.types[ktid].kind == TY_ARRAY) ktid = tu_make_ptr(env, env.types[ktid].base);
+                                else ktid = ty_unmark(env, ktid);
                                 if (knt != UINT32_MAX) {
                                     const TypeRec& ft = env.types[decl_tid];
                                     for (uint32_t p = 0; p < ft.members_count; p++) {

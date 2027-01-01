@@ -175,6 +175,8 @@ enum FeOff : uint8_t {
     FE_NO_EXTERN_INLINE = 1u << 0,   // keep calls of functions with external linkage (also set by -fPIC: they may be replaced at load time)
     FE_NO_SELF_INLINE   = 1u << 1,   // no copies of a recursive function inside itself
     FE_NO_UNROLL        = 1u << 2,   // short loops with a constant trip count stay loops
+    FE_NO_CONST_CALL    = 1u << 3,   // __ctype_b_loc() and the like are called in the loop, every time (gpu_cg_constcall.cuh)
+    FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
     uint32_t isa;                 // TgtIsa bits: instruction sets the generated code may use (none in kernel builds), core properties
@@ -224,6 +226,7 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 //   bits 19-31 byte offset of that member in the struct
 //   for a call:
 //   bit  4     the callee writes no memory the program can read back (IRF_CALL_NOWRITE)
+//   bit  5     the callee takes nothing and returns the same pointer every time (IRF_CALL_CONST)
 //   for a jump (IR_JMP, IR_JCC):
 //   bit  8     part of the dispatch of a `switch` (IRF_SWITCH). The dispatch stands behind the cases, so its jumps
 //              go backward and are no loops
@@ -250,6 +253,7 @@ __host__ __device__ __forceinline__ bool sw_jtab_dense(const TargetCfg& t, uint3
 #define IRF_OFF_MAX      0x1FFFu
 #define IRF_ACC_MASK     0xFFFFFFF0u      // everything that describes the access (not the place)
 #define IRF_CALL_NOWRITE (1u << 4)
+#define IRF_CALL_CONST   (1u << 5)
 #define IRF_SWITCH       (1u << 8)
 #define IRF_PLACE_MASK   (IRF_DEPTH_MASK | IRF_COLD)
 __host__ __device__ __forceinline__ uint32_t irf_cls(uint32_t f) { return (f & IRF_CLS_MASK) >> IRF_CLS_SHIFT; }
@@ -400,6 +404,7 @@ inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks, bo
 }
 // Short loops with a constant trip count (try_unroll_for): limits.
 static constexpr uint32_t UNR_MAX_TRIP = 8u;        // iterations
+static constexpr uint32_t UNR_ARR_TOKS = 1280u;     // ... when the body subscripts a local array by the counter
 static constexpr uint32_t UNR_MAX_TOKS = 288u;      // body tokens times iterations, inner loops multiplied out
 // Why a called function is not an inlining candidate (GPUCC_INLINE_TRACE=1 prints these per function).
 enum InlFact : uint32_t {
