@@ -402,6 +402,14 @@ for v in "A=1" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
   for i in $(seq 1 24); do gcc $W/ff/o/s$i.o -o $W/ff/g 2>/dev/null && timeout 30 $W/ff/g 2>/dev/null | cmp -s - $W/ff/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/ff/g; done
   [ $n = 24 ] && ok "random floating-point programs [$v]" || bad "random floating-point programs [$v]"
 done
+# The same for values that live across calls (GPUCC_XCALL): tests/hip/fuzz_xcall.py.
+mkdir -p $W/fx; for i in $(seq 1 24); do python3 tests/hip/fuzz_xcall.py $i > $W/fx/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w -ffp-contract=off $W/fx/s{}.c -lm -o $W/fx/r{} && timeout 30 $W/fx/r{} > $W/fx/r{}.out"
+for v in "A=1" "GPUCC_XCALL=0" "GPUCC_OPT2_BIG=100"; do
+  rm -rf $W/fx/o; mkdir -p $W/fx/o; env $v $R 120 $G --outdir $W/fx/o $W/fx/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/fx/o/s$i.o -lm -o $W/fx/g 2>/dev/null && timeout 30 $W/fx/g 2>/dev/null | cmp -s - $W/fx/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fx/g; done
+  [ $n = 24 ] && ok "floating-point values across calls [$v]" || bad "floating-point values across calls [$v]"
+done
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
