@@ -195,6 +195,16 @@ nothing is taken over and the scalar loop runs from the start. 0.45 -> 0.06 ns a
 **Averages of bytes** `d[i] = (a[i] + b[i] + 1) >> 1` over `unsigned char`, also nested (`(((a+b+1)>>1) + ((c+d+1)>>1) + 1) >> 1`), use
 `vpavgb`, 8 elements at a time from a count of 8 on: blocks in video code are 8 or 16 wide (x264 1.40 -> 1.31 times gcc's cycles). Test: `tests/hip/byteavg.c`.
 
+**Results of 8 or 16 bits** that come from `+ - * & | ^` alone (no product for bytes) are computed in lanes of that size, since their low
+bits depend on the operands' low bits only: `short d = unsigned char a - unsigned char b` is one widening load each, `vpsubw` and a store.
+Shifts, divisions, comparisons and casts to a smaller type inside keep the 32-bit lanes. Both this and the averages take 16 elements per
+pass, then 8, from a count of 8 on.
+
+**Blocks of rows** `for (y..) { for (x..) d[x] = ..; d += ds; a += as; }`: whether the ranges of all rows together touch is tested once, in
+front of the outer loop. Each row looks at that answer and makes its own overlap test only when it was no. The gain is small: on x264 the
+two changes together are within the noise (1.31 before and after). Tests: `tests/hip/rows.c`, and `samestart.c` for a
+store wider than what is read from the same address, which must stay scalar.
+
 **Sums of absolute differences** `s += abs(a[i] - b[i])` over `unsigned char` elements use
 `vpsadbw`, 32 elements per vector (x264's SAD).
 
