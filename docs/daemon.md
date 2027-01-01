@@ -62,6 +62,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | `GPUCC_OPT2C=<mask>` | Switches of the late folds (default `0x3BFF`; `-0x40` and `+0x400` as for `GPUCC_OPT2B`; `0` turns them off): see [latefold.md](latefold.md) |
 | `GPUCC_OPT2_ROUNDS=<n>` | Stop the optimizer's driver after `n` rounds (1–15; default no limit), to look at the code in between |
 | `GPUCC_OLD_PROM=<0..5>` | Callee-saved registers the older use-count promotion may pin to locals. Default `0` while the frame-slot stage is on, else `5` |
+| `GPUCC_VREG_EARLY=1` | That stage in the place of the frame-slot and ranges stages (default 0, [vregs.md](vregs.md) section 11) |
 | `GPUCC_VREGS=0`, `GPUCC_VREGS_STAT=1` | Registers for whole functions off (default 1, [vregs.md](vregs.md)); how each function left the stage, and its time |
 | `GPUCC_O2_CHECK=1` | The optimiser checks what its stages promise each other about live registers and frame slots (docs/ranges.md); a broken promise is a compile error that names the function and the op |
 | `GPUCC_DU_SELFCHECK=1` | Compare the optimizer's table of what each IR op reads and writes (`o2_du`) with the function it is derived from (`o2_du_ref` in `src/gpu_ir_opt2.cuh`), print the number of differences and exit. Run it after adding an IR op |

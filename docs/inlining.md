@@ -29,6 +29,9 @@ A `static const` table is allowed; each inlined copy then has its own read-only 
 `noinline`, `noclone`, `noipa` and `cold` keep a function out of line, on whichever of its declarations they stand; `always_inline` on the
 definition lifts the size limit. (The condition of `__builtin_choose_expr` does not see values that inlining makes known.)
 
+The tokens of a `static const` table's initialiser do not count: `ZSTD_LLcode` of zstd is a table of 64 numbers and one `return`. Since every copy has its own
+table, such a function is inlined inside loops only. `GPUCC_FE_OFF=128` counts them again.
+
 ## The call site
 
 A call is inlined when the argument count matches, the IR buffer of the function has room, fewer than 8
@@ -42,6 +45,11 @@ A recursive function is inlined into itself and nowhere else: its calls of itsel
 number of levels at every call, at most 4, as long as all copies together stay within 7 x its own tokens + 256
 (`inl5_self_levels`). `TreeAdd` of Olden treeadd gets two levels: seven nodes per call instead of one. The number of calls of itself
 is counted by `k_classify_trivial` and kept in `SymRec::val`.
+
+A function that calls itself from exactly one place may have 256 tokens and a loop around the call: a walk over a tree with a loop over the children. Its code grows with the
+number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens): 1312 -> 1160 million cycles, four rounds all the same way. `GPUCC_FE_OFF=128` switches this off, and the rule for tables with it.
+Measured and left out, in the same way: inlining a static function with a single caller whatever its size (SQLite's parser: 2% slower with `yy_shift` and `yy_find_shift_action`, 1.5% faster with `sqlite3Parser` as well; kmeans 0.5%
+slower), and a limit of 160 or 256 tokens with loops for everybody (power 3.5% slower, Lua 43% slower with 160, SQLite's code 37 to 65% larger).
 
 ## Loops with a constant trip count
 
@@ -124,7 +132,7 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
-| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below) |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below), 128 the limits without their exceptions for tables and recursive functions |
 | `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 
