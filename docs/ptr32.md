@@ -123,7 +123,7 @@ Memory of a size class stays with that size; large blocks are returned to the sy
 - A program that calls `dlopen` is left alone, so a Lua built with loadable modules is.
 - One invocation must see the whole program. Make-style builds get nothing yet.
 - A loop that does nothing but follow a list that lies wholly in the L1 cache takes 0.45 cycles more per node (+11%), for the jump that is not taken.
-- Compile time: SQLite with its shell 0.66 -> 0.69 s, Lua (33 files) 0.42 -> 0.46 s (fastest of 9 on a busy machine). `tests/hip/compile_time.py` is part of `regress.sh` and fails when the
+- Compile time: SQLite with its shell 0.673 -> 0.680 s, Lua (33 files) 0.432 -> 0.453 s (fastest of 7, on a busy machine, without the wait for the GPU). `tests/hip/compile_time.py` is part of `regress.sh` and fails when the
   analysis needs more than 110 ms of CPU time per MB of preprocessed text (76 now).
 - More than 96 files in one invocation are compiled in several waves: nothing is taken then (mbedTLS has 97).
 

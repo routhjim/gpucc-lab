@@ -4,10 +4,18 @@
    functions. CPU time hardly depends on what else the machine does, so this one has a limit: LIMIT ms per MB.
 2. If the benchmark sources are there: Lua and SQLite with its shell, compiled and linked with and without, taking turns; the fastest of
    each. The goal is at most 0.05 s more; on a busy machine single figures jump, so only twice that fails."""
-import glob, os, re, subprocess, sys, tempfile, time
+import contextlib, fcntl, glob, os, re, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 G = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build-hip/gpucc"); N = int(sys.argv[2]) if len(sys.argv) > 2 else 7
 LIMIT = float(os.environ.get("PTR32_MS_PER_MB", "110")); bad = 0
+
+@contextlib.contextmanager
+def gpu():
+    """The turn on the GPU (tests/hip/grun.sh) is taken here for a whole pair, so that no compile is timed while it waits for others."""
+    L = os.environ.get("GPUCC_GPU_LOCK") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "gpucc-gpu.lock")
+    if L == "none": yield dict(os.environ); return
+    os.makedirs(os.path.dirname(L), exist_ok=True)
+    with open(L, "a") as f: fcntl.flock(f, fcntl.LOCK_EX); yield {k: v for k, v in os.environ.items() if k != "GPUCC_GPU_LOCK"}
 
 def program():
     o = ["#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nstatic long used; void *get(size_t n) { void *p = malloc(n); if (!p) exit(1); used += n; return p; }\n"
@@ -39,9 +47,10 @@ with tempfile.TemporaryDirectory() as W:
     for n, a in P.items():
         t = {"-fno-ptr32": [], "-fptr32": []}
         for _ in range(N):
-            for o in t:
-                b = time.time(); r = subprocess.run([G, o, *a, "-lm", "-o", W + "/x"], capture_output=True); t[o].append(time.time() - b)
-                if r.returncode: print("FAIL ", n, "does not compile with", o); bad = 1
+            with gpu() as env:
+                for o in t:
+                    b = time.time(); r = subprocess.run([G, o, *a, "-lm", "-o", W + "/x"], capture_output=True, env=env, timeout=120); t[o].append(time.time() - b)
+                    if r.returncode: print("FAIL ", n, "does not compile with", o); bad = 1
         x, y = min(t["-fno-ptr32"]), min(t["-fptr32"]); late = y - x > .1
         print(f"{'FAIL' if late else 'ok  '}  small pointers: {n} compiled and linked in {y:.3f} s, {y - x:+.3f} against -fno-ptr32 (goal +0.050{'' if y - x <= .05 else ', MISSED'})"); bad |= late
 sys.exit(bad)
