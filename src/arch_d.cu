@@ -7829,6 +7829,9 @@ static bool arch_d_backend_pass(
     // and the code generator's own use of the table (popcnt, memcpy, jump tables) are not affected.
     TargetCfg low_tgt = gpucc_target_cfg_ref();
     if (!(s_opt2b & O2B_TSEL)) low_tgt.isa &= ~(uint32_t)(TGT_BMI1 | TGT_BMI2 | TGT_LZCNT | TGT_MOVBE);
+    // The lowering would put a dispatch block in the place of the one jump that leads to it and turn that jump into an IR_NOP (jt_place). The text
+    // is written from the same ops in their old order and would lose the jump.
+    if (g_obj_opts & 16) low_tgt.isa &= ~(uint32_t)TGT_JTAB_MOVE;
     // GPUCC_NO_COLD_LAYOUT=1: unlikely arms stay where the source has them (docs/cgfix.md)
     if (const char* ncl = getenv("GPUCC_NO_COLD_LAYOUT")) { if (atoi(ncl) == 1) low_tgt.isa |= TGT_NO_COLD_LAYOUT; }
     CUDA_CHECK(cudaEventRecord(P.ev0));
