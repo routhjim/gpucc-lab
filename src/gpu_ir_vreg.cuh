@@ -70,6 +70,7 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_SCRATCH   0x1u    // mode bits: assignment from nothing instead of from the registers the code has
 #define VR_NOCLAIM   0x2u    // no callee-saved register the function does not save yet
 #define VR_NOCOAL    0x4u    // no recolouring for copies
+#define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
 
 struct VrS {
     uint32_t* A; uint32_t cap, top;

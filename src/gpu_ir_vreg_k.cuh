@@ -25,7 +25,7 @@ __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs)
 
 struct VrArgs {
     IrOp* ir; IrFuncMeta* meta; uint32_t* L; O2Pre* pre; uint32_t* slot; uint32_t* facts; uint32_t* arena; uint32_t* ctl;
-    uint32_t passes, passes2, tgt, mode, big_min, num_jobs;
+    uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
 };
 
 // One function, the stage.
@@ -47,8 +47,8 @@ __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uin
     IrOp* const ops = a.ir + off; uint32_t* const L = a.L + off; O2Pre* const P = a.pre + pre;
     const uint32_t chunk = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5);
     const uint32_t c_s = (lane * chunk < n) ? lane * chunk : n, c_e = (c_s + chunk < n) ? (c_s + chunk) : n;
-    if (fresh) {
-        o2_remark(sy, ops, n, c_s, c_e);
+    if (fresh) o2_remark(sy, ops, n, c_s, c_e);      // (marks stood on NOPs as well)
+    if (fresh && !(a.mode & VR_NOPOST)) {
         if (o2l_liveness(sy, ops, n, L, P, c_s, c_e)) {
             o2_values_chunk(ops, L, n, c_s, c_e, a.passes);
             sy.sync();
@@ -72,7 +72,7 @@ __device__ __forceinline__ void vr_short(const VrArgs& a) {
         if (lane == 0u) j = atomicAdd(a.ctl + VRC_NEXT, 1u);
         j = __shfl_sync(0xFFFFFFFFu, j, 0);
         if (j >= a.num_jobs) break;
-        if (a.meta[j].vr != 0u) {
+        if (a.meta[j].vr != 0u && (TAIL || (j >= a.lo && j < a.hi))) {
             const uint32_t off = a.meta[j].ir_off, len = a.meta[j].ir_len;
             const bool fresh = a.meta[j].vr == 3u;
             uint32_t pre = 0u, ar = 0u;

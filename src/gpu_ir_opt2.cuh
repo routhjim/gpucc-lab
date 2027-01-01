@@ -4522,6 +4522,7 @@ __host__ __device__ inline uint32_t o2l_slice(IrOp* ops, uint32_t blk, uint32_t 
         if (o.op != IR_NOP && o.op != IR_FRAME_KILL) {
             const O2Du du = o2_du(o);
             if (du.def & need) {
+                if (o.op == IR_LEA && (o.flags & 0x10u)) return 0u;     // (marked by opt2_run)
                 // (what the copy writes where it is put: a shift by CL counts as writing EFLAGS)
                 if (k == 0u) clob_first = o2_wr(du); else clob_rest |= o2_wr(du);
                 if (o.op == IR_IMUL_RR64 || o.op == IR_IMUL_RR32 || o.op == IR_IMUL_RRI64 || (ir_is_mem_op(o.op) && o.op != IR_LEA_IDX)) heavy = true;
@@ -6498,13 +6499,24 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         }
     }
 
-    if ((tgt & O2_TGT_VREG) && fm != nullptr && lane == 0u) {
-        fm->frame0 = 0u;
-        for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
+    // (Not frame addresses, if k_vreg comes next: it takes a local for out of reach once its scope has ended, and an
+    //  address moved out of a loop outlives the scopes inside. The mark, a segment prefix, keeps the stage off.)
+    if ((tgt & O2_TGT_VREG) && fm != nullptr) {
+        if (lane == 0u) {
+            fm->frame0 = 0u;
+            for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
+        }
+        for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags |= 0x10u;
+        sy.sync();
     }
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
     if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e);
-    if ((tgt & O2_TGT_VREG) && fm != nullptr) { if (lane == 0u) fm->vr = 1u; sy.sync(); return; }   // k_vreg goes on from here
+    if ((tgt & O2_TGT_VREG) && fm != nullptr) {
+        for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags &= (uint8_t)~0x10u;
+        if (lane == 0u) fm->vr = 1u;
+        sy.sync();
+        return;
+    }   // k_vreg goes on from here
     opt2_tail(sy, lane, ops, n, L, P, passes, S, fm, passes2, tgt, c_s, c_e, rounds_used);
 }
 

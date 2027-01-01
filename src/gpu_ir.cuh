@@ -2326,5 +2326,7 @@ __global__ void k_arch_d_lower_x86(
         GPUCC_REJOIN();  // AMD: all lanes must re-join before the next pass reads lane 0's slot
     }
 }
+#if GPUCC_PARTS & (GPUCC_PART_VREG | GPUCC_PART_HOST)
 #include "gpu_ir_vreg_k.cuh"
+#endif
 #endif // GPUCC_PART_OPT | GPUCC_PART_VREG | GPUCC_PART_HOST
