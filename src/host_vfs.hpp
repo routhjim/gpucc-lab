@@ -615,9 +615,46 @@ struct HostVfsBuilder {
             base[pos] = ' ';
             if (pos > 0 && base[pos - 1] == '\\' && pos + 1 < rd && base[pos + 1] == '\n') { base[pos - 1] = ' '; base[pos] = '\\'; }
         };
+        // A backslash at the end of a `//` comment makes the next line part of the comment: blank that line here (the
+        // preprocessor takes line by line). Blanks between the backslash and the line end do not count, as in gcc:
+        // the backslash moves behind them. What the state machine knows is the state at `st_at`.
+        enum { S_CODE, S_LINE, S_BLOCK, S_STR, S_CHR } st = S_CODE;
+        size_t st_at = 0;
+        auto fix_bs = [&](size_t pos) {
+            if (base[pos] != '\\') return;
+            size_t q = pos + 1;
+            while (q < rd && (base[q] == ' ' || base[q] == '\t' || base[q] == '\r')) q++;
+            if (q >= rd || base[q] != '\n') return;
+            if (q > pos + 1) { base[pos] = ' '; base[q - 1] = '\\'; }
+            bool slashes = false;
+            for (size_t k = pos; k > 1 && base[k - 1] != '\n' && !slashes; k--) slashes = base[k - 1] == '/' && base[k - 2] == '/';
+            if (!slashes) return;
+            for (; st_at < pos; st_at++) {
+                const char c = base[st_at], n = base[st_at + 1];
+                if (c == '\n') { if (st != S_BLOCK && !(st_at > 0 && base[st_at - 1] == '\\')) st = S_CODE; }
+                else if (st == S_BLOCK) { if (c == '*' && n == '/') { st = S_CODE; st_at++; } }
+                else if (st == S_STR || st == S_CHR) { if (c == '\\' && n != '\n') st_at++; else if (c == (st == S_STR ? '"' : '\'')) st = S_CODE; }
+                else if (st == S_CODE) {
+                    if (c == '/' && n == '/') st = S_LINE;
+                    else if (c == '/' && n == '*') { st = S_BLOCK; st_at++; }
+                    else if (c == '"') st = S_STR;
+                    else if (c == '\'') st = S_CHR;
+                }
+            }
+            if (st != S_LINE) return;
+            for (bool more = true; more && q < rd; ) {
+                base[q - 1] = ' ';
+                size_t e = q + 1, last = 0;
+                for (; e < rd && base[e] != '\n'; e++) { if (base[e] != ' ' && base[e] != '\t' && base[e] != '\r') last = e; }
+                more = last && base[last] == '\\' && e < rd;
+                for (size_t k = q + 1; k < e; k++) base[k] = ' ';
+                q = e;
+            }
+        };
         size_t i = 0;
 #if defined(__AVX2__)
         const __m256i v_cr   = _mm256_set1_epi8('\r');
+        const __m256i v_bs   = _mm256_set1_epi8('\\');
         const __m256i v_hash = _mm256_set1_epi8('#');
         for (; i + 32 <= rd; i += 32) {
             __m256i v = _mm256_loadu_si256((const __m256i*)(base + i));
@@ -626,6 +663,11 @@ struct HostVfsBuilder {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
                 fix_cr(i + bit);
                 m_cr &= m_cr - 1;
+            }
+            uint32_t m_b = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(base + i)), v_bs));
+            while (__builtin_expect(m_b != 0, 0)) {
+                fix_bs(i + (uint32_t)__builtin_ctz(m_b));
+                m_b &= m_b - 1;
             }
             uint32_t m_h = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v_hash));
             while (__builtin_expect(m_h != 0, 0)) {
@@ -636,6 +678,7 @@ struct HostVfsBuilder {
         }
 #elif defined(__SSE2__)
         const __m128i v_cr   = _mm_set1_epi8('\r');
+        const __m128i v_bs   = _mm_set1_epi8('\\');
         const __m128i v_hash = _mm_set1_epi8('#');
         for (; i + 16 <= rd; i += 16) {
             __m128i v = _mm_loadu_si128((const __m128i*)(base + i));
@@ -644,6 +687,11 @@ struct HostVfsBuilder {
                 uint32_t bit = (uint32_t)__builtin_ctz(m_cr);
                 fix_cr(i + bit);
                 m_cr &= m_cr - 1;
+            }
+            uint32_t m_b = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(base + i)), v_bs));
+            while (__builtin_expect(m_b != 0, 0)) {
+                fix_bs(i + (uint32_t)__builtin_ctz(m_b));
+                m_b &= m_b - 1;
             }
             uint32_t m_h = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_hash));
             while (__builtin_expect(m_h != 0, 0)) {
@@ -656,6 +704,7 @@ struct HostVfsBuilder {
         for (; i < rd; i++) {
             if (base[i] == '\r') fix_cr(i);
             else if (base[i] == '#') handle_hash(base + i);
+            else if (base[i] == '\\') fix_bs(i);
         }
     }
 

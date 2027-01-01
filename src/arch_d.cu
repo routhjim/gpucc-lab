@@ -5948,6 +5948,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_P32_INIT,      "a 32-bit pointer (gpucc_ptr32) in a static initializer can only be null: set it when the program runs" },
         { TUD_P32_PTR,       "the address of a 32-bit pointer (gpucc_ptr32) is used as the address of an ordinary pointer, or the other way round" },
         { TUD_INT128,        "unsupported: this use of __int128 (switch, bit-field, inline asm operand, overflow builtin, or an initializer that is no plain constant expression)" },
+        { TUD_MS_ABI,        "unsupported: a call or a definition of a function with __attribute__((ms_abi))" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
     for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
@@ -6293,6 +6294,7 @@ static bool arch_d_backend_pass(
                 if (k == 0u && g_implicit_functions) { out.warnings.push_back({t, "implicit declaration of function '" + name + "'"}); continue; }
                 out.errors.push_back({t, k ? "'" + name + "' undeclared" : "implicit declaration of function '" + name + "' (allowed before C99: -std=gnu89)"});
             }
+            if (he[t].diag & TUW_MS_ABI) out.warnings.push_back({t, "a call or a definition of a function with __attribute__((ms_abi)): gpucc uses the System V convention, the call will go wrong"});
             if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
             if (he[t].diag & TUW_P32_STATIC) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a static object, string or function: it fits only in a program linked with -no-pie"});
         }

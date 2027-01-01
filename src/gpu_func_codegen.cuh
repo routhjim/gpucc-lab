@@ -3451,7 +3451,15 @@ struct FuncCompilerT {
         return UINT32_MAX;
     }
 
+    // The calling convention of Microsoft is not implemented: an error where such a function is called or defined, not
+    // where it is only declared. In kernel code a warning.
+    __device__ __forceinline__ void chk_ms_abi(uint32_t fn_tid) {
+        if (fn_tid < env->max_types && env->types[fn_tid].kind == TY_FUNC && env->types[fn_tid].is_packed)
+            tu_diag(*env, cf_hosted(env->compile_flags) ? TUD_MS_ABI : TUW_MS_ABI);
+    }
+
     __device__ __noinline__ ExprVal gen_call(uint32_t fn_tid, int32_t direct_sym, int depth) {
+        chk_ms_abi(fn_tid);
         // Skip calls to empty `[static inline] void foo(...) {}` (`is_inline_asm == 3`) when args have no side effects!
         // Prevents references to undefined linker symbols like `__retpoline_sites` / `__cfi_sites` passed to disabled stubs!
         if (direct_sym >= 0 && (uint32_t)direct_sym < env->num_syms &&
@@ -11429,6 +11437,7 @@ struct FuncCompilerT {
     // ---- Top-Level Function Compilation Entry ----
     __device__ __noinline__ void compile_function() {
         const TypeRec& ft = env->types[func_type_id];
+        chk_ms_abi(func_type_id);
         ret_tid = ft.base;
         frame_used = 0;
         max_frame_used = 0;

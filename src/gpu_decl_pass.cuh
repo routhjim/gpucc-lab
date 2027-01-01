@@ -3017,6 +3017,42 @@ __device__ inline bool try_eval_simple_int_expr_dev(
     return true;
 }
 
+// Does the function declared by these tokens have __attribute__((ms_abi))? `core` is the name or the `(` of the
+// declarator, `group` the first token inside that `(` (0 = none), `after` the first token behind the parameter list.
+// The attribute may stand anywhere among the specifiers and in front of the declarator, first inside the
+// parentheses, or behind the parameters. A declaration `T ms_abi a(int), b(int)` marks both.
+static __device__ __noinline__ bool fn_attr_ms_abi(const uint8_t* kinds, const uint64_t* vals, uint32_t core, uint32_t group, uint32_t after, uint32_t end) {
+    auto ms = [&](uint32_t t) { const uint64_t h = __ldg(vals + t); return __ldg(kinds + t) == TK_IDENT && (h == decl_fnv1a_cstr("ms_abi") || h == decl_fnv1a_cstr("__ms_abi__")); };
+    auto forward = [&](uint32_t t) {
+        while (t + 1u < end && __ldg(kinds + t) == TK_ATTRIBUTE && __ldg(kinds + t + 1u) == TK_LPAREN) {
+            int d = 0;
+            for (t++; t < end; t++) {
+                const uint8_t k = __ldg(kinds + t);
+                if (k == TK_LPAREN) d++;
+                else if (k == TK_RPAREN) { if (--d == 0) { t++; break; } }
+                else if (ms(t)) return true;
+            }
+        }
+        return false;
+    };
+    if (forward(after) || (group && forward(group))) return true;
+    bool behind_comma = false, found = false;
+    for (uint32_t t = core, steps = 0u; t > 0u && steps < 4096u; steps++) {
+        const uint8_t k = __ldg(kinds + --t);
+        if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF) break;
+        if (k == TK_LPAREN) return found && !behind_comma;   // a parameter of its own, a cast, typeof
+        if (k == TK_COMMA) { if (found) return true; behind_comma = true; continue; }
+        if (k != TK_RPAREN) continue;
+        bool m = false; int d = 1;
+        while (t > 0u && d > 0) {
+            const uint8_t q = __ldg(kinds + --t);
+            if (q == TK_RPAREN) d++; else if (q == TK_LPAREN) d--; else if (ms(t)) m = true;
+        }
+        if (m && t > 0u && __ldg(kinds + t - 1u) == TK_ATTRIBUTE) found = true;
+    }
+    return found;
+}
+
 // Out-of-line zero-recursion function-pointer struct field / typedef parser:
 // Matches `(* [const|volatile|restrict] IDENT [ '[' expr ']' ]) ( [void | simple_params [, ...]] )`
 // starting at `p` (`kinds[p] == TK_LPAREN`). Kept __noinline__ so `FuncParamRec fp[8]` NEVER inflates caller stack!
@@ -3216,6 +3252,7 @@ static __device__ __noinline__ bool try_parse_fast_fnptr_field_dev(
     ftr.members_start = (stored_np > 0u) ? pstart : 0u;
     ftr.members_count = stored_np;
     ftr.is_variadic = variadic ? 1 : 0;
+    ftr.is_packed = fn_attr_ms_abi(kinds, tvals, io_p, 0u, p, end_p) ? 1 : 0;
     uint32_t fn_tid = tu_alloc_type(env, ftr);
     uint32_t ptr_tid = tu_make_ptr(env, fn_tid);
     for (int d = (int)ndims - 1; d >= 0; d--) {
@@ -4151,6 +4188,26 @@ static __device__ __noinline__ bool declarator_dim_is_runtime(const TokCursor& c
     return false;
 }
 
+// Does the array dimension at cur (just behind `[`) name a parameter that stands in front of it in the same list?
+static __device__ __noinline__ bool dim_names_param(const TokCursor& cur) {
+    int bd = 0;
+    for (uint32_t p = cur.pos; p < cur.end; p++) {
+        const uint8_t k = __ldg(cur.kinds + p);
+        if (k == TK_LBRACK) bd++;
+        else if (k == TK_RBRACK) { if (bd-- == 0) break; }
+        if (k != TK_IDENT) continue;
+        int pd = 0;
+        for (uint32_t t = cur.pos; t > 0u; ) {
+            const uint8_t q = __ldg(cur.kinds + --t);
+            if (q == TK_SEMI || q == TK_LBRACE || q == TK_RBRACE) break;
+            if (q == TK_RPAREN) pd++;
+            else if (q == TK_LPAREN) { if (pd-- == 0) break; }
+            else if (q == TK_IDENT && __ldg(cur.vals + t) == __ldg(cur.vals + p)) return true;
+        }
+    }
+    return false;
+}
+
 static __device__ __noinline__ uint32_t parse_declarator(
     TokCursor& cur, TuEnv& env, uint32_t base_tid, uint32_t& out_name_tok, bool allow_abstract, int depth,
     const LocalTypedefTable* ltabs,
@@ -4180,6 +4237,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
         }
     }
 
+    const uint32_t core_pos = cur.pos;
     // 2. Direct declarator core: either `( nested_declarator )` or `IDENT` or empty (abstract)
     bool has_grouped = false;
     uint32_t group_start = 0, group_end = 0;
@@ -4233,7 +4291,10 @@ static __device__ __noinline__ uint32_t parse_declarator(
                 cur.pos += 2;
             } else {
                 bool vla_dim = declarator_dim_is_runtime(cur, env, ltabs);
-                int64_t len = ltabs ? eval_const_expr_lt(cur, env, ltabs, depth + 1)
+                // (`T a[n]` as a parameter is a pointer: n, a parameter in front of it, is not looked up)
+                const bool skip_dim = vla_dim && !ltabs && allow_abstract && dim_names_param(cur);
+                if (skip_dim) { int bd = 0; while (cur.pos < cur.end) { const uint8_t k = cur.kind(); if (k == TK_LBRACK) bd++; else if (k == TK_RBRACK && bd-- == 0) break; cur.pos++; } }
+                int64_t len = skip_dim ? 0 : ltabs ? eval_const_expr_lt(cur, env, ltabs, depth + 1)
                                     : parse_const_expr(cur, env, depth + 1);
                 if (len < 0) len = 0;
                 sf.flags = vla_dim ? 3 : 1;
@@ -4436,6 +4497,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
             ft.members_start = sufs[i].data;
             ft.members_count = sufs[i].pcnt;
             ft.is_variadic = (sufs[i].flags & 1) ? 1 : 0;
+            ft.is_packed = fn_attr_ms_abi(cur.kinds, cur.vals, core_pos, has_grouped ? group_start : 0u, cur.pos, cur.end) ? 1 : 0;
             wrapped = tu_alloc_type(env, ft);
         }
     }
@@ -10070,6 +10132,7 @@ __device__ inline void run_deferred_func_decl_dev(
 
     uint32_t ret_tid = TID_I32;
     if (parse_simple_type(p, ret_tid) && p + 2u < end && __ldg(kinds + p) == TK_IDENT && __ldg(kinds + p + 1u) == TK_LPAREN) {
+        const uint32_t name_at = p;
         p += 2u; // consume fn_name and '('
         uint32_t np = 0;
         bool variadic = false;
@@ -10131,6 +10194,7 @@ __device__ inline void run_deferred_func_decl_dev(
             ft.members_start = (stored_np > 0u) ? pstart : 0u;
             ft.members_count = stored_np;
             ft.is_variadic = variadic ? 1 : 0;
+            ft.is_packed = fn_attr_ms_abi(kinds, tvals, name_at, 0u, p, end) ? 1 : 0;
             uint32_t decl_tid = tu_alloc_type(env, ft);
             env.syms[df.sym_id].type_id = decl_tid;
             env.syms[df.sym_id].val = 0;

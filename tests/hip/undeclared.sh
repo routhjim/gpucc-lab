@@ -26,6 +26,10 @@ e "a static table" nope 'int a[] = { 1, nope, 3 };'
 e "an array length" nope 'int a[nope];'
 e "an enumerator" nope 'enum { A = nope };'
 e "a case label" nope 'int f(int x) { switch (x) { case nope: return 1; } return 0; }'
+e "a length in a parameter" nope 'int f(int n, int a[nope]) { return a[0]; }'
+e "a length in a structure" nope 'struct S { int n; int a[nope]; };'
+e "a length in sizeof" nope 'int a = sizeof(int[nope]);'
+o "a parameter as a length" 'int f(int n, int a[n], int b[static n], int c[restrict n * 2]) { return a[0] + b[0] + c[0]; } int g(int n, int m, double x[n][m]);'
 o "a call in C89" 'int f(int x) { return nope(x) + 1; }' -std=gnu89
 o "a call, -ansi" 'int f(int x) { return nope(x) + 1; }' -ansi
 o "a call, -fpermissive" 'int f(int x) { return nope(x) + 1; }' -fpermissive

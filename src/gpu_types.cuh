@@ -59,7 +59,7 @@ struct TypeRec {
     uint8_t  is_unsigned;
     uint8_t  is_variadic;    // for TY_FUNC
     uint8_t  is_complete;    // for TY_STRUCT / TY_UNION / TY_ARRAY
-    uint8_t  is_packed;      // __attribute__((packed))
+    uint8_t  is_packed;      // __attribute__((packed)); for TY_FUNC: __attribute__((ms_abi))
     uint8_t  is_vla : 4;     // C99 VLA
     uint8_t  addr_space : 4; // 0=normal, 1=__seg_gs, 2=__seg_fs
     uint16_t align;
@@ -315,6 +315,8 @@ enum TuDiag : uint32_t {
     TUW_P32_LOCAL     = 1u << 24,  // warning: a 32-bit pointer is given the address of an automatic object
     TUW_P32_STATIC    = 1u << 25,  // warning: ... of a static object, string or function
     TUD_INT128        = 1u << 21,  // a use of __int128 that is not supported
+    TUD_MS_ABI        = 1u << 28,  // a call or a definition of a function with __attribute__((ms_abi))
+    TUW_MS_ABI        = 1u << 29,  // ... in kernel code: a warning
     TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (TuEnv::undecl)
     TUD_UNDECL_FUNC   = 1u << 23,  // ... used as a function: an error since C99, int f() before
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
