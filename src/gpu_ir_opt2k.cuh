@@ -73,6 +73,14 @@ __host__ __device__ __forceinline__ uint32_t o2k_bit(bool xm, uint8_t r) { retur
 __host__ __device__ inline bool o2k_ren(const IrOp& q, const O2Du& dq, uint8_t A, uint8_t B, bool xm, IrOp& out) {
     const uint32_t bA = o2k_bit(xm, A), bB = o2k_bit(xm, B);
     const bool idx = !xm && ir_has_idx(q);
+    if (q.op == IR_VEX) {
+        IrOp t = q;
+        vec_rename(t.r1, t.r2, t.aux, A, B, xm, false);
+        const O2Du dt = o2_du(t);
+        if (dt.use != ((dq.use & bA) ? ((dq.use & ~bA) | bB) : dq.use) || dt.def != ((dq.def & bA) ? ((dq.def & ~bA) | bB) : dq.def)) return false;
+        out = t;
+        return true;
+    }
     const bool f1 = (q.r1 == A), f2 = (q.r2 == A), fi = idx && ir_idx_reg(q) == A;
     const uint32_t wu = (dq.use & bA) ? ((dq.use & ~bA) | bB) : dq.use;
     const uint32_t wd = (dq.def & bA) ? ((dq.def & ~bA) | bB) : dq.def;
@@ -105,6 +113,7 @@ __host__ __device__ __forceinline__ bool o2k_commut_x(uint8_t op) {
 }
 // The op leaves a zero-extended 32-bit value in the general register it writes.
 __host__ __device__ __forceinline__ bool o2k_zx32_def(const IrOp& q) {
+    if (q.op == IR_VEX) return vec_zx32(q.aux);
     if (o2_is_op32(q.op)) return true;
     switch (q.op) {
         case IR_MOV_RM32: case IR_MOVZX_RM8: case IR_MOVZX_RM16: case IR_MOVZX_RR8: case IR_MOVZX_RR16:
@@ -140,7 +149,17 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uin
             if (q.op == IR_NOP || q.op == IR_FRAME_KILL) continue;
             const O2Du dq = o2_du(q);
             if (dq.prop & O2P_BAIL) return false;
-            if (dq.use & bA) {
+            if ((dq.use & bA) && q.op == IR_VEX && xm) {
+                // (what it writes is another field than what it reads: it may write A or B)
+                IrOp t = q;
+                if (b_gone || (q.flags & 0x30u)) return false;
+                vec_rename(t.r1, t.r2, t.aux, A, B, true, true);
+                if (vec_du(t.r1, t.r2, t.aux).xuse & (1u << A)) return false;
+                if (apply) ops[k] = t;
+                lastu = k;
+                if (dq.def & bA) { dead = true; break; }
+                if (dq.def & bB) b_gone = true;
+            } else if (dq.use & bA) {
                 IrOp t;
                 if (b_gone || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
                 if (apply) ops[k] = t;
@@ -176,6 +195,11 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uin
         if (q.flags & 0x30u) return false;
         const bool defA = (dq.def & bA) != 0u, useA = (dq.use & bA) != 0u;
         if (defA && !zchk) { if (!o2k_zx32_def(q)) return false; zchk = true; }
+        if (defA && xm && q.op == IR_VEX && !busy && !(VX_FLAGS(vec_insn_info(VX_AUX_INSN(q.aux))) & VXF_FMA)) {
+            // the head, which may read A and B: the register it writes is a field of its own
+            if (apply) { ops[k].r1 = B; ops[i].op = IR_NOP; }
+            return true;
+        }
         if (defA && !useA) {
             // the head: writes A without reading it (it may read B)
             if (dq.def & bB) return false;
@@ -284,6 +308,11 @@ __host__ __device__ __forceinline__ int o2k_mem_write(const IrOp& q, const O2Du&
         case IR_MOV_MI16: sz = 2; break;
         case IR_MOV_MI8:  sz = 1; break;
         case IR_RMW_MR: case IR_RMW_MI: return 1;
+        case IR_VEX:
+            if (!(q.aux & VX_STORE)) return 0;
+            if (q.r2 != RBP || (q.aux & VX_IDX) || (q.flags & 0x30u)) return 1;
+            d = (int32_t)(int64_t)q.imm; sz = (int32_t)vec_mem_bytes(q.aux);
+            return 2;
         // known not to write memory although not "pure": loads (a load through a pointer is never
         // removable), the memory-operand ops other than the stores above, divisions (they may trap)
         case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM: case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:

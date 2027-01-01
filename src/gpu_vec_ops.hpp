@@ -452,15 +452,64 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
     return r;
 }
 
-// Bytes of memory an op with a memory operand reads or writes: exact for the moves, 32 (at most) for the rest
-GPUCC_VEC_HD inline uint32_t vec_mem_bytes(uint32_t aux) {
+// The op writes a general register, as 32 bits with the upper half zero
+GPUCC_VEC_HD inline bool vec_zx32(uint32_t aux) { const uint32_t in = vec_insn_info(VX_AUX_INSN(aux)); return (VX_FORM(in) == VF_XG || VX_FORM(in) == VF_GR) && !VX_W(in); }
+
+// A move of a whole vector between a register and memory, without alignment
+GPUCC_VEC_HD inline bool vec_is_plain_move(uint32_t aux) { const uint32_t k = VX_AUX_INSN(aux); return k >= VI_VMOVUPS_LD && k <= VI_VMOVDQU_ST; }
+// A load of a constant the compiler has put into .rodata: the immediate byte, which such a move does not have, is 1 (gpu_cg_mm.cuh)
+GPUCC_VEC_HD inline bool vec_is_const_load(uint32_t aux) { return (aux & (VX_MEM | VX_STORE | 0x10000u)) == (VX_MEM | 0x10000u) && vec_is_plain_move(aux); }
+
+// Bytes of memory a move reads or writes, 0 for other ops with a memory operand
+GPUCC_VEC_HD inline uint32_t vec_move_bytes(uint32_t aux) {
     const uint32_t full = 16u << VX_AUX_L(aux);
     switch (VX_AUX_INSN(aux)) {
         case VI_VMOVUPS_LD: case VI_VMOVUPS_ST: case VI_VMOVUPD_LD: case VI_VMOVUPD_ST: case VI_VMOVDQU_LD: case VI_VMOVDQU_ST: case VI_VMOVAPS:
         case VI_VMOVNTDQ: case VI_VMOVNTPS: case VI_VMOVNTPD: case VI_VMOVNTDQA: case VI_VLDDQU: return full;
         case VI_VMOVQ_LD: case VI_VMOVQ_ST: case VI_VMOVSD_LD: case VI_VMOVSD_ST: case VI_VMOVLPD_LD: case VI_VMOVHPD_LD: case VI_VMOVLPS_ST: case VI_VMOVHPS_ST: return 8u;
         case VI_VMOVD_LD: case VI_VMOVD_ST: case VI_VMOVSS_LD: case VI_VMOVSS_ST: return 4u;
-        default: return 32u;
+        default: return 0u;
+    }
+}
+// The same for all ops with a memory operand, at most the width of the vector
+GPUCC_VEC_HD inline uint32_t vec_mem_bytes(uint32_t aux) { const uint32_t w = vec_move_bytes(aux); return w ? w : 16u << VX_AUX_L(aux); }
+
+// Every operand of the op (r1 = d, r2 = base) that is general register (xm: XMM register) a becomes b; uses: only those that are read and not written
+GPUCC_VEC_HD inline void vec_rename(uint8_t& d, uint8_t& base, uint32_t& aux, uint32_t a, uint32_t b, bool xm, bool uses) {
+    const uint32_t in = vec_insn_info(VX_AUX_INSN(aux)), form = VX_FORM(in);
+    const bool mem = (aux & VX_MEM) != 0u;
+    auto s1 = [&]() { if (VX_AUX_S1(aux) == a) aux = (aux & ~(15u << 8)) | (b << 8); };
+    auto s2 = [&]() { if (VX_AUX_S2(aux) == a) aux = (aux & ~(15u << 24)) | (b << 24); };
+    if (xm) {
+        const bool dx = form == VF_RVM || form == VF_RM || form == VF_VMI || form == VF_GX || form == VF_RVG || (form == VF_MR && !mem);
+        if (!uses && dx && d == a) d = (uint8_t)b;
+        if (form == VF_RVM || form == VF_MR || form == VF_XG || form == VF_RVG || (form == VF_VMI && !mem)) s1();
+        if (((form == VF_RVM || form == VF_RM) && !mem) || form == VF_GR) s2();
+        // (without AVX the mask of a blend is always XMM0: vec_encode_sse)
+        if ((VX_FLAGS(in) & VXF_IS4) && !(aux & VX_LEGACY) && ((VX_AUX_IMM(aux) >> 4) & 15u) == a) aux = (aux & ~(15u << 20)) | (b << 20);
+    } else {
+        if (!uses && (form == VF_XG || form == VF_GR) && d == a) d = (uint8_t)b;
+        if (mem && base == a) base = (uint8_t)b;
+        if ((mem && (aux & VX_IDX)) || (!mem && (form == VF_GX || form == VF_RVG))) s2();
+    }
+}
+GPUCC_VEC_HD inline bool vec_is_fp_arith(uint32_t k) { return k == VI_VADDPS || k == VI_VMULPS || k == VI_VADDPD || k == VI_VMULPD; }
+// Can the second source of the op, a register, be 16 bytes of memory (or the part of them it reads)? comm: may the two sources change places?
+GPUCC_VEC_HD inline bool vec_takes_mem(uint32_t aux, bool& comm) {
+    const uint32_t k = VX_AUX_INSN(aux), in = vec_insn_info(k), form = VX_FORM(in);
+    comm = false;
+    if ((aux & VX_MEM) || (form != VF_RVM && form != VF_RM) || ((aux & VX_LEGACY) && (VX_FLAGS(in) & VXF_IS4))) return false;
+    switch (k) {
+        case VI_VMOVHLPS: case VI_VMOVLHPS: case VI_VMOVSS_RR: case VI_VMOVSD_RR: case VI_VINSERTPS:        // (other instructions with an operand in memory)
+        case VI_VMOVUPS_LD: case VI_VMOVUPD_LD: case VI_VMOVDQU_LD: case VI_VMOVAPS: case VI_VMOVD_LD: case VI_VMOVQ_LD: case VI_VMOVSS_LD: case VI_VMOVSD_LD:
+        case VI_VMOVHPD_LD: case VI_VMOVLPD_LD: case VI_VLDDQU: case VI_VMOVNTDQA: return false;
+        case VI_VPADDB: case VI_VPADDW: case VI_VPADDD: case VI_VPADDQ: case VI_VPMULLW: case VI_VPMULLD: case VI_VPMULDQ: case VI_VPMULUDQ: case VI_VPMULHW: case VI_VPMULHUW:
+        case VI_VPMULHRSW: case VI_VPMADDWD: case VI_VPAND: case VI_VPOR: case VI_VPXOR: case VI_VPCMPEQB: case VI_VPCMPEQW: case VI_VPCMPEQD: case VI_VPCMPEQQ:
+        case VI_VPMINSB: case VI_VPMINSW: case VI_VPMINSD: case VI_VPMINUB: case VI_VPMINUW: case VI_VPMINUD: case VI_VPMAXSB: case VI_VPMAXSW: case VI_VPMAXSD:
+        case VI_VPMAXUB: case VI_VPMAXUW: case VI_VPMAXUD: case VI_VPADDSB: case VI_VPADDSW: case VI_VPADDUSB: case VI_VPADDUSW: case VI_VPAVGB: case VI_VPAVGW: case VI_VPSADBW:
+        case VI_VANDPS: case VI_VORPS: case VI_VXORPS: case VI_VANDPD: case VI_VORPD: case VI_VXORPD: comm = true; return true;
+        case VI_VADDPS: case VI_VMULPS: case VI_VADDPD: case VI_VMULPD: comm = true; return true;     // (which NaN comes out of two may differ: as for addsd)
+        default: return true;
     }
 }
 
@@ -516,8 +565,8 @@ GPUCC_VEC_HD inline void vec_encode_sse(A& a, uint32_t d, uint32_t base, int32_t
     }
     if (VX_AUX_L(aux) || (VX_FLAGS(in) & (VXF_FMA | VXF_IS4))) { a.emit8(0x0F); a.emit8(0x0B); return; }
     auto mov = [&](uint32_t to, uint32_t from) { if (to != from) vec_sse1(a, 0u, 1u, 0u, 0x28u, to, from, false, 0, 0u, false); };
-    if (mem && (form == VF_RVM || form == VF_RM) && vec_mem_bytes(aux) == 32u) {          // (the moves say how much they read)
-        const bool scalar = pp >= 2u && map == 1u && (opc == 0xC2u || (opc >= 0x51u && opc <= 0x5Fu));
+    if (mem && (form == VF_RVM || form == VF_RM) && vec_move_bytes(aux) == 0u) {          // (the moves say how much they read)
+        const bool scalar = pp >= 2u && map == 1u && opc != 0x5Bu && (opc == 0xC2u || (opc >= 0x51u && opc <= 0x5Fu));     // (0x5B: cvttps2dq)
         if (!scalar) { vec_sse1(a, 0u, 1u, 0u, 0x10u, 15u, base, true, disp, aux, false); mem = false; s2 = 15u; }
     }
     switch (form) {

@@ -336,6 +336,7 @@ struct FuncCompilerT {
     uint32_t     func_type_id;
     uint32_t     ret_tid;
     uint32_t     vec_end = UINT32_MAX;   // see mm_result
+    uint32_t     vec_const = UINT32_MAX; // the last op gives the address of a vector constant in .rodata (mm_ld_rax)
     int32_t      vec_up = 0;             // gen_mm_set
     uint32_t     f80_end = UINT32_MAX;   // see f80_result
     int32_t      sret_rbp_off;   // non-zero if returning >16B struct via hidden RDI ptr
@@ -4925,7 +4926,7 @@ struct FuncCompilerT {
             if (k == TK_LBRACK) {
                 cur.pos++;
                 bool was_ptr = (env->types[v.type_id].kind == TY_PTR);
-                const uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
+                const uint32_t fx_naf = was_ptr ? FXA_TYPED : ty_is_vec(env->types[v.type_id]) ? 0u : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 // If v is a pointer lvalue (not array), load pointer value first!
                 if (was_ptr && v.is_lval) {
                     emit_load(v.type_id, RAX, 0, v.addr_space, fxl(v));
@@ -6173,7 +6174,7 @@ struct FuncCompilerT {
                             if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
                             a.pop(RCX);
                             a.add_rr64(RAX, RCX);
-                            const uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;
+                            const uint32_t fx_naf = was_ptr ? FXA_TYPED : ty_is_vec(env->types[v.type_id]) ? 0u : v.af;
                             if (env->types[elem_tid].kind != TY_ARRAY && !ty_is_agg(env->types[elem_tid])) emit_load(elem_tid, RAX, 0, new_as, new_as ? 0u : fx_acc(elem_tid, fx_naf));
                             v = {elem_tid, true, 0, 0, new_as, fx_naf};
                         } else if (k2 == TK_ARROW) {
@@ -6219,7 +6220,7 @@ struct FuncCompilerT {
                 uint32_t ptid = ty_decay(*env, v.type_id);
                 uint32_t elem_tid = (env->types[ptid].kind == TY_PTR || ty_is_vec(env->types[ptid])) ? env->types[ptid].base : TID_I8;
                 uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
-                uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
+                uint32_t fx_naf = was_ptr ? FXA_TYPED : ty_is_vec(env->types[v.type_id]) ? 0u : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 {   // core1: `base[constant]` and `base[local ± constants]`
                     uint32_t c1_rb = 0, c1_tid = 0; int32_t c1_slot = 0; int64_t c1_c = 0;
                     const uint8_t c1_bk = env->types[v.type_id].kind;
