@@ -298,6 +298,23 @@ So for Lua compare instructions, or compare cycles only between builds in which 
 
 ## Design, not built: floating-point values in this stage
 
+**Checked again on 6067d1a, with `GPUCC_XCALL` and `GPUCC_FPCONST`: not worth building.** By hand, million cycles of two runs, lowest first (`handasm.py`; its new steps `frame` and `own`):
+
+| | power | bh |
+|---|---:|---:|
+| as compiled | 2065 - 2135 | 1105 - 1141 |
+| `frame`: every floating-point frame value kept inside its block | 1943 - 1945 (-6%) | 1100 - 1102 |
+| `own`: the same, without slots whose address is taken | 2056 - 2061 (-0.4%) | 1098 - 1103 |
+| `own`, and four loop-wide values of `optimize_node` in registers over all its calls (against the ABI, a bound only) | 2060 - 2063 | |
+| `copy,fold` alone | 2044 - 2046 (-1%) | 1119 - 1121 |
+
+What is left in power is in three arrays of two doubles in `optimize_node` (-0x30, -0x40, -0x50), whose addresses go to `make_orthogonal` inside the loop. They are really escaped: this stage counts them as read and written from there to
+the end of their scope, so ignoring `IR_FL_NOREG` would not free them, and the open question below does not matter for power. The values the stage could own are mostly written once and read in a loop with calls, which lose every XMM register;
+even without that loss they are worth nothing measurable. **The 6% belong to the remembered-memory stage:** a stored or loaded `double` stays known until the next call or store that may reach it, and a load of it becomes `movaps`. It
+leaves XMM values out today. Across blocks nothing was measured beyond the bound above; lavaMD was not repeated.
+
+The design as it was, should a program turn up that needs it:
+
 **Worth, by hand** (finished machine code rewritten by `scripts/gccstudy/handasm.py`, steps keep, copy, fold): power -12% cycles, bh -6%, lavaMD -2%; particlefilter, leukocyte and kmeans 0 to 3%. Those numbers are from before
 `GPUCC_XCALL` and `GPUCC_FPCONST`, which have taken part of it. SQLite, zstd, Lua, zlib: nothing to expect.
 

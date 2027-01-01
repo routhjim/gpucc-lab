@@ -5,10 +5,18 @@
 
 The functions are taken from the objects gapclass.py built (`build ... -- -c` style objects in <program>.<label>.o), turned back into assembly,
 rewritten block by block, and linked in front of the old ones. Steps: const (floating-point constants, signs and zero from memory or pxor),
-vex (three-operand forms in place of copies), keep (a value stored to the frame or computed before stays in a free register), fold (loads become operands), copy."""
+vex (three-operand forms in place of copies), keep (a value stored to the frame or computed before stays in a free register), frame (keep, floating-point frame slots only), own (frame, without slots whose address is taken), fold (loads become operands), copy."""
 import collections, os, re, subprocess, sys
 import gapclass as G
 W = G.W
+
+
+KON = {}    # constants behind the code of a function: label -> 16 bytes as two .quad
+
+
+def text_bytes(obj, a):
+    out = subprocess.run(["objdump", "-s", "-j", ".text", "--start-address=%d" % a, "--stop-address=%d" % (a + 16), obj], stdout=-1, text=True).stdout
+    h = "".join("".join(l[l.index(" ", 1):][:37].split()) for l in out.split("\n") if re.match(r" [0-9a-f]+ ", l)); return bytes.fromhex(h.ljust(32, "0")[:32])
 
 
 def lift(obj, fn):
@@ -21,9 +29,12 @@ def lift(obj, fn):
         m = re.match(r"\s+([0-9a-f]+):\s+(R_\S+)\s+(\S+)", l)
         if m: L[-1][3].append((m[2], m[3])); continue
         m = re.match(r"\s+([0-9a-f]+):\t(\S+)\s*(.*)", l)
-        if m and base is not None: L.append([int(m[1], 16), m[2], re.sub(r"\s*(<[^>]*>|#.*)", "", m[3]).strip(), []])
+        if m and base is not None:
+            L.append([int(m[1], 16), m[2], re.sub(r"\s*(<[^>]*>|#.*)", "", m[3]).strip(), []]); k = re.search(r"# ([0-9a-f]+) <", m[3])
+            L[-1].append(int(k[1], 16) if k else None)
+    e = next((i for i in range(2, len(L)) if L[i][1] == "int3" and L[i - 1][1] in ("ret", "jmp", "int3")), len(L)); L = L[:e]    # behind it: constants
     at = {x[0] for x in L}; R = []; tg = set(); rbpf = any(x[1] == "mov" and x[2] == "rbp,rsp" for x in L[:12])
-    for a, mn, o, rel in L:
+    for a, mn, o, rel, kon in L:
         x = G.Ins(a, mn, o, None, rbpf)
         if rel:
             k, s = rel[0]; m = re.match(r"(.*?)([+-]0x[0-9a-f]+)?$", s); name = m[1]; add = int(m[2] or "0", 16)
@@ -37,6 +48,8 @@ def lift(obj, fn):
         elif x.tgt is not None:
             if x.tgt not in at: sys.exit("jump out of %s: %s %s" % (fn, mn, o))
             tg.add(x.tgt); o = ".L_%s_%x" % (fn, x.tgt)
+        elif kon is not None and "[rip" in o:
+            t = ".LK_%s_%x" % (fn, kon); b = text_bytes(obj, kon); KON[t] = (fn, int.from_bytes(b[:8], "little"), int.from_bytes(b[8:], "little")); o = re.sub(r"\[rip\+0x[0-9a-f]+\]", t + "[rip]", o); x.sym = t
         R.append([a, mn, o, x])
     return R, tg
 
@@ -178,7 +191,7 @@ def rewrite(F, steps, wt=None):
                             if a_ == 1 and j >= 0 and blk[j].cls == "const" and blk[j].sym == 1 << 63 and dead(r, i):
                                 blk[i] = mk("xorpd", x.ops[0], "XMMWORD PTR [rip+0x0]", t="%s, XMMWORD PTR %s[rip]" % (x.ops[0], F.const(1 << 63, 16))); del blk[j]; st["sign"] += 1; break
                     i += 1
-            if "keep" in steps: keepreg(F, blk, lo, st, mk)
+            if "keep" in steps or "frame" in steps or "own" in steps: keepreg(F, blk, lo, st, mk, "keep" not in steps, {z.mem.disp + d for z in F.orig if z.mn == "lea" and slot(z) for d in range(0, 16, 8)} if "own" in steps else ())
             if "copy" in steps: copies(F, blk, lo, st, mk, dead)
             if "fold" in steps: fold(F, blk, st, mk, dead)
         if "vex" in steps:
@@ -200,7 +213,7 @@ keep = []
 def slot(x): return (x.mem.base, x.mem.disp) if x.mem and x.mem.stack and not x.mem.idx else None
 
 
-def keepreg(F, blk, lo, st, mk):
+def keepreg(F, blk, lo, st, mk, fponly=False, esc=()):
     """a frame load or a repeated computation whose value was in a register: kept in a free one"""
     val = {}; n = [0]; slots = {}; ex = {}; mem = {}; where = {}
     def new(): n[0] += 1; return n[0]
@@ -227,6 +240,7 @@ def keepreg(F, blk, lo, st, mk):
             vs = tuple(v(r) for r in x.rd) if x.mn != "lea" else (v(G.REG[x.mem.base][0]) if x.mem.base in G.REG else 0, v(G.REG[x.mem.idx][0]) if x.mem.idx else 0, x.mem.scale, x.mem.disp, F.text(x).split(",", 1)[1] if x.mem.base == "rip" else "")
             key = (x.mn, vs, tuple(o for o in x.ops if o not in G.REG and "[" not in o)); cand = ex.get(key)
         elif x.mn in ("mov", "movaps", "movapd") and not x.mem and x.ops[1] in G.REG and G.REG[x.ops[1]][1] >= 8: val[x.wr[0]] = v(x.rd[0]); i += 1; continue
+        if fponly and not (fp and slot(x) and slot(x)[1] not in esc): cand = None
         if cand is not None:
             d = x.wr[0]; have = [r for r, a in val.items() if a == cand and (r[0] == "x") == (d[0] == "x") and r not in ("rsp", "rbp")]
             mvn = "movaps" if d[0] == "x" else "mov"; nm = (lambda r: X(r)) if d[0] == "x" else (lambda r: r)
@@ -309,6 +323,7 @@ def main():
                 for x in blk: s.append("  %s %s" % (x.mn, F.text(x)))
             s.append(".section .rodata"); s.append(".p2align 4")
             for (v, z), l in sorted(F.pool.items(), key=lambda t: -t[0][1]): s.append("%s: .quad 0x%x%s" % (l, v, ", 0" if z == 16 else ""))
+            s += [".p2align 4"] + ["%s: .quad 0x%x, 0x%x" % (l, a, b) for l, (g, a, b) in sorted(KON.items()) if g == f]
             s.append(".text")
         t = "\n".join(s) + "\n"; cmd = ["objcopy"]
         for z in secs:
