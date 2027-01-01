@@ -812,6 +812,9 @@ __host__ __device__ inline bool o2k_read_before(const IrOp* ops, uint32_t c_s, u
     return false;
 }
 
+// A load from the frame with an index: nothing keeps it inside the frame where the source would not run it (`if (i < 8) x = a[i];`).
+__host__ __device__ __forceinline__ bool o2k_far_load(const IrOp& q) { return q.r2 == RBP && q.op != IR_LEA_IDX && q.op != IR_LEA32 && ir_has_idx(q); }
+
 // ---- O2K_IFC at op i, a conditional jump forward over a short arm ----
 // Returns the index of the last op of the rewritten region, or 0 when nothing was done.
 __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t kmax) {
@@ -858,12 +861,13 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
             if (dq.def & O2_G(R)) return 0u;
             if (dq.use & O2_FLAGS) return 0u;
             if (dq.def & O2_G(T)) {
-                if (bt != 0xFFFFFFFFu || dq.def != O2_G(T) || !(dq.prop & O2P_PURE) || (dq.use & (before | O2_G(T)))) return 0u;
+                if (bt != 0xFFFFFFFFu || dq.def != O2_G(T) || !(dq.prop & O2P_PURE) || o2k_far_load(q) || (dq.use & (before | O2_G(T)))) return 0u;
                 bt = a;
             } else {
                 if (bt != 0xFFFFFFFFu && (dq.use & O2_G(T))) return 0u;
                 if (bt == 0xFFFFFFFFu && (dq.use & O2_G(T))) { /* reads the old T: fine, T is only rewritten behind it if bt comes later */ }
                 // must be safe to run when the jump would have skipped it
+                if (o2k_far_load(q) && !o2k_read_before(ops, c_s, i, q)) return 0u;
                 if (!(dq.prop & O2P_PURE) && !(o2k_is_cmp(q.op) || q.op == IR_MOV_RM64 || q.op == IR_MOV_RM32 || q.op == IR_MOVSXD_RM ||
                                                q.op == IR_MOVZX_RM8 || q.op == IR_MOVSX_RM8 || q.op == IR_MOVZX_RM16 || q.op == IR_MOVSX_RM16)) return 0u;
                 if (!(dq.prop & O2P_PURE)) {
@@ -921,7 +925,7 @@ __host__ __device__ inline uint32_t o2k_ifc(IrOp* ops, const uint32_t* L, uint32
         for (uint32_t a = 0; a < k; a++) {
             const IrOp q = ops[ai[a]];
             const O2Du dq = o2_du(q);
-            if (!(dq.prop & O2P_PURE)) return 0u;
+            if (!(dq.prop & O2P_PURE) || o2k_far_load(q)) return 0u;
             IrOp t = q;
             if ((dq.use | dq.def) & O2_G(R)) {
                 if (!started && ((dq.use & O2_G(R)) || !(dq.def & O2_G(R)))) return 0u;   // R's old value is read
