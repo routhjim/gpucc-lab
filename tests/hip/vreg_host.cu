@@ -81,7 +81,7 @@ template <class T> static std::vector<T> rd(const std::string& p) {
 // ops in the new one (vr_places). Both are run along the same random way, each with its own registers and frame, and what the outside sees must be
 // equal: stores through pointers, the operands of calls and jumps, the return value, and the content of every local whose address has gone
 // out, which every call reads and overwrites as a whole. Moves and address arithmetic are computed, any other op gives a value made from
-// its inputs. Contents nobody has written (and those of a scope that has ended) are "undefined" in the old code, and what depends on them is not compared.
+// its inputs. A way ends where the old code leaves the local it has an address of. Contents nobody has written (and those of a scope that has ended) are "undefined" in the old code, and what depends on them is not compared.
 struct Exec {
     const std::vector<IrOp>& A; const std::vector<IrOp>& B; const std::vector<uint32_t>& at; uint32_t n; uint32_t frame0;
     struct Val { uint64_t v; bool u; };
@@ -128,6 +128,8 @@ struct Exec {
                 W(o.r1, a.v, a.u); return;
             }
             const uint32_t w = wl ? 1u << (wl - 1u) : (o.op == IR_MOVSS_XM || o.op == IR_MOVSS_MX) ? 4u : 8u;
+            // a made-up index or pointer that runs past the local it belongs to: the program never does that, and it would hit a neighbour in the old frame only
+            if (k == 0 && !a.u && fr(a.v) && base != RSP && (base != RBP || ir_has_idx(o))) { const auto* q = find(objs, a.v); if (!q || !find(objs, a.v + w - 1u)) out = true; }
             if (st || sx) {
                 const Val v = sx ? t.x[o.r2 & 15u] : R(o.r2); const uint64_t m = w == 8u ? ~0ull : (1ull << (8 * w)) - 1;
                 if (a.u && k == 0) { ev(2, {0, true}); return; }
@@ -185,7 +187,7 @@ struct Exec {
     }
     // One way through the function; the op at which the two part, or -1.
     int run(uint64_t sd, uint32_t len) {
-        seed = sd; way.clear(); heap = mix(sd, 5); objs.clear(); gone.clear();
+        seed = sd; out = false; way.clear(); heap = mix(sd, 5); objs.clear(); gone.clear();
         for (int k = 0; k < 2; k++) { s[k] = St{}; for (uint32_t r = 0; r < 16u; r++) { s[k].r[r] = {mix(sd, r) & 0x0000FFFFFFFFFFF8ull, false}; s[k].x[r] = {mix(sd, 50 + r), false}; } s[k].fl = {0, false}; }
         uint32_t i = 0; uint64_t rnd = sd;
         for (uint32_t c = 0; c < len && i < n; c++) {
@@ -196,6 +198,7 @@ struct Exec {
             uint32_t q = at[i];
             if (call) while (q < at[i + 1] && B[q].op != o.op) step(1, B[q++], 0u);
             step(0, o, mask);
+            if (out) { oob++; return -1; }
             if (o.op == IR_FRAME_KILL && o.r1 == 0u) kill((int32_t)(int64_t)o.imm);
             if (call) {
                 step(1, B[q++], mask);
@@ -208,6 +211,7 @@ struct Exec {
                 for (int k = 0; k < 2; k++) for (auto it = s[k].mem.begin(); it != s[k].mem.end();) if (!fr(it->first)) it = s[k].mem.erase(it); else ++it;
             }
             for (; q < at[i + 1]; q++) step(1, B[q], mask);
+            for (const Ev& e : s[0].ev) if (e.u && (e.kind == 2u || e.kind == 4u)) return -1;      // an access through an undefined address: nothing behind it means anything
             if (s[0].ev.size() != s[1].ev.size()) return (int)i;
             for (size_t e = 0; e < s[0].ev.size(); e++) { cmps++; if (s[0].ev[e].u) { undef++; if (s[0].ev[e].kind == 2 || s[0].ev[e].kind == 4) return -1; continue; } if (s[0].ev[e].kind != s[1].ev[e].kind || s[0].ev[e].v != s[1].ev[e].v) return (int)i; }
             const O2Du d = o2_du(o);
@@ -222,7 +226,7 @@ struct Exec {
         }
         return -1;
     }
-    bool kills = true; uint64_t cmps = 0, undef = 0; std::vector<uint8_t> seen; std::vector<uint32_t> way;
+    bool out = false, kills = true; uint64_t cmps = 0, undef = 0, oob = 0; std::vector<uint8_t> seen; std::vector<uint32_t> way;
 };
 static uint64_t ex_cmps, ex_undef, ex_ops, ex_seen, mut_n, mut_hit; static std::vector<IrOp> ex_q; static std::vector<uint32_t> ex_at; static uint32_t ex_f0; static bool ex_kills;
 static void vr_hook(const VrS& s) { ex_q.assign(s.Q, s.Q + s.m); ex_at.assign(s.BI, s.BI + s.m + 1); ex_f0 = s.frame0; ex_kills = s.kills; }
