@@ -3176,7 +3176,7 @@ struct FuncCompilerT {
         return emit_branch_cond_slow(tid, jump_if_zero);
     }
 
-    // Emit symbol address into `dst_reg` (PIE-safe GOTPCREL for userspace, direct PC32 under -mcmodel=kernel/-fno-PIE!)
+    // Emit symbol address into `dst_reg` (PIE-safe GOTPCREL for userspace, direct PC32 under -mcmodel=kernel!)
     // `for_access`: the address is only the base of a load or store of the object (`x`, `x.f`, `x = v`), not a
     // value the program computes with (`&x`, an array name).
     __device__ __noinline__ void emit_sym_addr(uint8_t dst_reg, uint32_t sid, bool for_access = false) {

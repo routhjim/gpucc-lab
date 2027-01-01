@@ -91,7 +91,7 @@ enum GpuArchMode : int {
 // Codegen / ABI compile flags (passed via CLI -> TuEnv::compile_flags)
 enum CompileFlags : uint32_t {
     CF_NONE          = 0,
-    CF_KERNEL_MODEL  = 1u << 0, // -mcmodel=kernel / -fno-PIE: direct RIP-rel PC32 (no GOTPCREL)
+    CF_KERNEL_MODEL  = 1u << 0, // -mcmodel=kernel: direct RIP-rel PC32 (no GOTPCREL)
     CF_NO_SSE        = 1u << 1, // -mno-sse / -mno-sse2: never save XMM regs in variadic prologues!
     CF_UNSIGNED_CHAR = 1u << 2, // -funsigned-char: plain `char` is unsigned
     CF_INLINE_SMALL  = 1u << 3, // inline plain static helpers at their call sites (is_inline_asm == 5)
@@ -104,7 +104,7 @@ enum CompileFlags : uint32_t {
 };
 
 // ---- Kernel mode: the one list of what it switches off ----
-// Kernel code is built with -mcmodel=kernel (the driver also takes -fno-pie for it) and -mno-sse. What
+// Kernel code is built with -mcmodel=kernel and -mno-sse. What
 // those two flags mean for code generation is decided by the functions below and nowhere else: a stage
 // asks one of them instead of testing CF_KERNEL_MODEL / CF_NO_SSE itself, so a new consumer cannot
 // forget a rule and the rules can be read in one place.

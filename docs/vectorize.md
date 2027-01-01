@@ -20,8 +20,7 @@ plain pipeline (section "Off means off"). It works by itself: nothing has to be 
     GPUCC_VECTOR_TIGHT=0                        # section "Constant trip counts, countdowns" off
     GPUCC_VECTOR_INTERCHANGE=0                  # no exchange of loop nests (section "Loop nests")
 
-The vectoriser is never applied with `-mno-sse`, with `-mcmodel=kernel` (or `-fno-pie`, which selects
-the same code model in gpucc), or when `GPUCC_VECTOR_ISA` is set to anything but `avx2`.
+The vectoriser is never applied with `-mno-sse`, with `-mcmodel=kernel`, or when `GPUCC_VECTOR_ISA` is set to anything but `avx2`.
 
 On by default for hosted builds (`VECTORIZE_DEFAULT` in `src/main.cu`); `-fno-vectorize` or `GPUCC_VECTORIZE=0` turn it off.
 
