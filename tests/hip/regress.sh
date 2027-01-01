@@ -70,6 +70,19 @@ for v in "jtabline:A=1" "jtabline:GPUCC_LOOP_ALIGN=0" "jtabline:GPUCC_LOOP_ALIGN
   rm -f $W/$t.jl; env GPUCC_JTAB_LINE=1 $e $R 60 $G $fl tests/hip/$t.c -lm -o $W/$t.jl >/dev/null 2>&1
   [ -x $W/$t.jl ] && [ "$($W/$t.gcc)" = "$($W/$t.jl)" ] && python3 scripts/placement/check_lines.py $W/$t.jl > $W/jl.log && ok "jump tables in one line: $t [$e], $(sed 's/.*tables, //' $W/jl.log)" || { bad "jump tables in one line: $t [$e]"; cat $W/jl.log; }
 done
+# Loads that do not change in a loop (tests/hip/invload.c: what moves, and the look-alikes that stay), with small pointers and without; and that they do
+# move: fewer instructions than with the stage off.
+gcc -O1 -w tests/hip/invload.c -o $W/invload.gcc -lm
+for v in "-fno-ptr32" "-DSMALL" "-DSMALL -fptr32" "-fno-strict-aliasing" "GPUCC_INVLOAD=0 -fno-ptr32" "GPUCC_VREGS=1 -fno-ptr32" "GPUCC_VREGS=1 -DSMALL -fptr32" "GPUCC_OPT2B=-0x10000 -fno-ptr32"; do
+  e=A=1; fl=$v; case $v in GPUCC*) e=${v%% *}; fl=${v#* };; esac
+  rm -f $W/invload.x; env $e $R 60 $G $fl -w tests/hip/invload.c -lm -o $W/invload.x >/dev/null 2>&1
+  [ -x $W/invload.x ] && [ "$($W/invload.gcc)" = "$($W/invload.x)" ] && ok "invload [$v]" || bad "invload [$v]"
+done
+gcc -O1 -w tests/hip/icount.c -o $W/icount; python3 -c 'print("#include <stdlib.h>\ntypedef struct { int a; double **me; } M;\n__attribute__((noinline)) double f(M *a, M *b, int n) { double s = 0; for (int j = 0; j < n; j++) { b->me[1][j] = a->me[0][j]; s += b->me[1][j]; } return s; }\nint main(void) { double x[999] = {0}, y[999], *r[2] = {x, y}; M m = {0, r}; double s = 0; for (int k = 0; k < 2000; k++) s += f(&m, &m, 999); return s != 0; }")' > $W/il2.c
+for v in 0 1; do GPUCC_INVLOAD=$v $R 60 $G $W/il2.c -o $W/il2.$v >/dev/null 2>&1; done; a=$($W/icount $W/il2.0 2>&1 | tail -1); b=$($W/icount $W/il2.1 2>&1 | tail -1)
+[ "${b:-0}" -gt 0 ] && [ $((b * 10)) -lt $((a * 8)) ] && ok "invload: $a -> $b instructions" || bad "invload: $a -> $b instructions"
+for s in 1 2 3; do python3 tests/hip/fuzz_loops.py $s > $W/floops$s.c; gcc -O1 -w -ffp-contract=off $W/floops$s.c -o $W/floops.g -lm; rm -f $W/floops.x; $R 60 $G $W/floops$s.c -lm -o $W/floops.x >/dev/null 2>&1
+  [ -x $W/floops.x ] && [ "$($W/floops.g)" = "$($W/floops.x)" ] && ok "fuzz_loops $s" || bad "fuzz_loops $s"; done
 # __builtin_expect and the inlining attributes, looked at in the object: in f1 of tests/hip/expect.c the
 # unlikely arm (the call) lies behind the ret; `use` of tests/hip/attrs.c calls the noinline and cold
 # functions and does not call the plain one.
