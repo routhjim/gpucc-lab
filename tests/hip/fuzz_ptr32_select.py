@@ -54,7 +54,7 @@ class Gen:
             g.main.append(f"struct {N} *l{i} = 0, *q{i}, *t{i}; for (i = 0; i < {r.randint(3, 40)}; i++) l{i} = mk{i}(i * {r.randint(1, 9)}, l{i});")
     def op(g):
         r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; l = f"l{i}"; q = f"q{i}"; t = f"t{i}"; f = r.choice(s.f); j = r.randrange(g.n)
-        c = r.randrange(29)
+        c = r.randrange(40)
         if c == 0: return f"for ({t} = 0; {l}; {l} = {q}) {{ {q} = {l}->next; {l}->next = {t}; {t} = {l}; }} {l} = {t};"
         if c == 1:
             for n, k, T, cnt in s.f:
@@ -92,6 +92,41 @@ class Gen:
             if c == 21:                                                  # tagged values
                 g.fn.append(f"struct {nm} {{ int tag; union {{ struct {N} *p; void *q; long v; double x; }} u; }}; long rd{nm}(struct {nm} *a) {{ return a->tag == 0 ? a->u.v : a->tag == 1 ? a->u.p->key : a->tag == 2 ? ((struct {N} *)a->u.q)->key : (long)a->u.x; }}")
                 return f"{{ struct {nm} *d = calloc(4, sizeof *d); d[0].u.v = 5; d[1].tag = 1; d[1].u.p = {l}; d[2].tag = 2; d[2].u.q = {l}; d[3].tag = 3; d[3].u.x = 2.5; for (i = 0; i < 4; i++) printf(\"%ld \", rd{nm}(d + i)); }}"
+            if c >= 29:                                                  # what real programs write beside plain pointers
+                A = lambda z="*d": r.choice([f"malloc(sizeof {z})", f"xget(sizeof {z})", f"calloc(1, sizeof {z})"]); X = f"struct {nm}"
+                if c == 29:                                              # bit-fields between pointers
+                    g.fn.append(f"{X} {{ unsigned a : 3, b : 13; struct {N} *p; int c : 5; {X} *next; unsigned char d : 7; }};")
+                    return f"{{ {X} *h = 0, *d; for (i = 0; i < 6; i++) {{ d = {A()}; memset(d, 0, sizeof *d); d->a = i; d->b = i * 999; d->c = i - 3; d->d = i * 20; d->p = {l}; d->next = h; h = d; }} for (d = h; d; d = d->next) {{ d->b += 5; printf(\"%d \", d->a + d->b * 3 + d->c * 7 + d->d + d->p->key); }} }}"
+                if c == 30:                                              # an array without a size at the end
+                    z = r.choice([f"sizeof(struct {N} *)", "sizeof *d->v", "sizeof d->v[0]"]); B = r.choice(["sizeof *d", f"sizeof({X})", f"offsetof({X}, v)"])
+                    g.fn.append(f"{X} {{ int n; {X} *next; struct {N} *v[]; }};")
+                    return f"{{ {X} *h = 0, *d; int j; for (i = 1; i < 5; i++) {{ d = {r.choice(['malloc', 'xget'])}({B} + i * {z}); d->n = i; d->next = h; h = d; for (j = 0; j < i; j++) d->v[j] = {r.choice([l, f'mk{i}(j, {l})'])}; }} for (d = h; d; d = d->next) for (j = 0; j < d->n; j++) printf(\"%d \", d->v[j]->key + j); }}"
+                if c == 31:                                              # members without a name, structures in structures
+                    g.fn.append(f"{X} {{ int tag; union {{ struct {N} *p; int num; }}; struct {{ struct {N} *r; short w; }}; struct {{ struct {N} *z; int y; }} in; {X} *next; }};")
+                    return f"{{ {X} *h = 0, *d; for (i = 0; i < 5; i++) {{ d = {A()}; d->tag = i % 2; if (i % 2) d->p = {l}; else d->num = i; d->r = {l}; d->w = i; d->in.z = {l}->next; d->in.y = 4; d->next = h; h = d; }} for (d = h; d; d = d->next) printf(\"%d %d \", d->tag ? d->p->key : d->num, d->r->key + d->w + d->in.y + (d->in.z ? d->in.z->key : 1)); }}"
+                if c == 32:                                              # an array of structures in a structure, copied whole
+                    g.fn.append(f"struct I{nm} {{ struct {N} *a; int k; }}; {X} {{ struct I{nm} in[3]; {X} *next; }};")
+                    return f"{{ {X} *d = {A()}, *e; for (i = 0; i < 3; i++) {{ d->in[i].a = {l}; d->in[i].k = i; }} d->next = d; e = {A('*e')}; *e = *d; e->in[1] = d->in[2]; e->next = d; printf(\"%d %d \", e->in[1].k + e->in[1].a->key, e->next->in[1].k); }}"
+                if c == 33:                                              # static tables: names, functions, addresses of statics
+                    g.fn.append(f"int a{nm}(struct {N} *p) {{ return p->key + 1; }} int b{nm}(struct {N} *p) {{ return p->key * 2; }} static struct {N} s{nm}[2]; typedef int (*F{nm})(struct {N} *); {X} {{ const char *name; F{nm} f; struct {N} *dflt; }}; static {r.choice(['const ', ''])}{X} t{nm}[] = {{ {{ \"one\", a{nm}, &s{nm}[1] }}, {{ \"two\", b{nm}, 0 }}, {{ 0, 0, 0 }} }};")
+                    return f"{{ s{nm}[1].key = 77; s{nm}[1].next = {l}; for (i = 0; t{nm}[i].name; i++) printf(\"%s %d \", t{nm}[i].name, t{nm}[i].f(t{nm}[i].dflt ? t{nm}[i].dflt : {l})); }}"
+                if c == 34:                                              # function pointers with a type name, kept on the heap
+                    g.fn.append(f"typedef int (*F{nm})(struct {N} *, int); int a{nm}(struct {N} *p, int k) {{ return p->key + k; }} int b{nm}(struct {N} *p, int k) {{ return p->next ? p->next->key - k : k; }} {X} {{ F{nm} f; struct {N} *arg; {X} *next; }}; F{nm} pick{nm}(int i) {{ return i ? a{nm} : b{nm}; }}")
+                    return f"{{ {X} *h = 0, *d; for (i = 0; i < 6; i++) {{ d = {A()}; d->f = pick{nm}(i % 2); d->arg = {l}; d->next = h; h = d; }} for (d = h; d; d = d->next) printf(\"%d \", d->f(d->arg, 4) + (d->f == a{nm})); }}"
+                if c == 35:                                              # macros that hide casts
+                    g.fn.append(f"#define AS{nm}(T, p) ((T *)(void *)(p))\n#define NEW{nm}(T) ((T *)malloc(sizeof(T)))\n#define OF{nm}(p, T, m) ((T *)((char *)(p) - offsetof(T, m)))\n{X} {{ int h; struct {N} *p; struct {{ struct {N} *q; }} k; {X} *next; }};")
+                    return f"{{ {X} *d = NEW{nm}({X}); void *v; d->p = {l}; d->k.q = {l}; d->h = 3; d->next = 0; v = d; printf(\"%d %d \", AS{nm}({X}, v)->p->key, OF{nm}(&d->next, {X}, next)->h); }}"
+                if c == 36:                                              # variable arguments of its own type, ended by null
+                    g.fn.append(f"int v{nm}(int n, ...) {{ va_list a; struct {N} *p; int s = n; va_start(a, n); while ((p = va_arg(a, struct {N} *))) s = s * 3 + p->key; va_end(a); return s; }}")
+                    return f"printf(\"%d \", v{nm}(2, {l}, {l}->next ? {l}->next : {l}, (struct {N} *)0));"
+                if c == 38:                                              # a general table: the size of an element is an argument
+                    g.fn.append(f"{X} {{ char *base; unsigned long es; int n; }}; void *at{nm}({X} *t, int i) {{ return t->base + i * t->es; }} void *up{nm}({X} *t) {{ t->base = realloc(t->base, ++t->n * t->es); return memset(at{nm}(t, t->n - 1), 0, t->es); }}")
+                    return f"{{ {X} t = {{ 0, sizeof(struct {N}), 0 }}; struct {N} *z; for (i = 0; i < 7; i++) {{ z = up{nm}(&t); z->key = i * 3; z->next = {l}; }} for (i = 0; i < t.n; i++) {{ z = at{nm}(&t, i); printf(\"%d \", z->key + z->next->key); }} }}"
+                if c == 37:                                              # pointers to members, two levels, swapped and compared
+                    g.fn.append(f"{X} {{ struct {N} *lo, *hi; {X} *next; }}; struct {N} **w{nm}({X} *d, int k) {{ return k ? &d->hi : &d->lo; }}")
+                    return f"{{ {X} *d = {A()}; *w{nm}(d, 0) = {l}; *w{nm}(d, 1) = {l}->next; d->next = d; {{ struct {N} *t = *w{nm}(d, 0); *w{nm}(d, 0) = *w{nm}(d->next, 1); *w{nm}(d, 1) = t; }} printf(\"%d %d \", d->hi->key, d->lo == {l}->next); }}"
+                g.fn.append(f"enum E{nm} {{ U{nm}, W{nm} = 5 }}; {X} {{ enum E{nm} e; const struct {N} *const *tab; struct {N} *volatile vp; {X} *next; float f; }};")      # const, volatile, enum
+                return f"{{ static struct {N} *two[2]; {X} *d = {A()}; two[0] = two[1] = {l}; d->e = W{nm}; d->tab = (const struct {N} *const *)two; d->vp = {l}; d->next = d; d->f = 1.5f; printf(\"%d %d %d \", d->tab[1]->key, d->vp->key, d->e + (int)(d->next->f * 2)); }}"
             if c >= 26:                                                  # the pointer type has a name; functions of the old style
                 g.fn.append(f"typedef struct {N} *{nm}; struct H{nm} {{ {nm} *v; int n; }}; int o{nm}(a, k) {nm} a; int k; {{ int z = a->key + k; return a->next ? z + a->next->key : z; }} {nm} i{nm}(k, a) int k; register {nm} a; {{ {nm} b = a; if (k) b = {r.choice(["a", "a", f"({nm})((unsigned long)a ^ 0)"])}; return b; }}")
                 al2 = r.choice([f"malloc(6 * sizeof({nm}))", f"xget(6 * sizeof({nm}))", f"calloc(6, sizeof *d.v)"])
@@ -133,7 +168,7 @@ class Gen:
             nm = n2
         return f"printf(\"%ld \", (long){nm}({a}));"
     def trap(g):
-        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(35); g.traps.append(c)
+        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(43); g.traps.append(c)
         if c == 0: return g.hide(i, f"return *(const int *)((const char *)v + {o});")
         if c == 1: return g.hide(i, f"const unsigned char *c = v; return c[{o}] + 256 * c[{o + 1}];")
         if c == 2: return g.hide(i, f"long b[40]; memcpy(b, v, {s.off()}); return ((int *)b)[{o // 4}];")
@@ -161,6 +196,14 @@ class Gen:
         if c == 32: v = g.new("cb"); g.fn.append(f"typedef int (*T{v})(void *, int); int {v}(void *p, int at) {{ return *(int *)((char *)p + at); }} int do{v}(T{v} f, void *p) {{ return f(p, {o}); }}"); return f"printf(\"%d \", do{v}({v}, l{i}));"
         if c == 33: return f"{{ struct {N} *a = malloc(3 * {s.off()}); memset(a, 0, 3 * {s.off()}); *(int *)((char *)a + {2 * s.off() + o}) = 17; printf(\"%d \", a[2].key); }}"
         if c == 34: v = g.new("hd"); g.fn.append(f"struct {v} {{ {'; '.join('struct S%d *%s' % (t, n) if k == 'p' else 'void *%s' % n if k == 'v' else 'const char *%s' % n if k == 's' else 'struct S%d *%s[%d]' % (t, n, cn) if k == 'a' else '%s %s' % (k, n) for n, k, t, cn in s.f)}; int more; }};"); return f"{{ struct {v} *h = calloc(1, sizeof *h); struct {N} *b = (struct {N} *)h; h->key = 23; h->more = 5; b->next = l{i}; printf(\"%d %d %d \", b->key, h->next == l{i}, h->more); }}"
+        if c == 35: q = g.new("B"); g.fn.append(f"struct {q} {{ unsigned a : 4; struct {N} *p; unsigned b : 9; struct {q} *next; }};"); return f"{{ struct {q} *d = calloc(1, sizeof *d); d->p = l{i}; d->next = d; d->b = 300; printf(\"%d \", ((unsigned char *)d)[16] | ((unsigned char *)d)[17] << 8); }}"
+        if c == 36: q = g.new("B"); g.fn.append(f"struct {q} {{ int n; struct {N} *v[]; }};"); return f"{{ struct {q} *d = calloc(1, 64); d->v[2] = l{i}; printf(\"%d %d \", *(struct {N} **)((char *)d + 24) == l{i}, (int)sizeof(struct {q})); }}"
+        if c == 37: q = g.new("FLD"); g.fn.append(f"#define {q}(p, o, T) (*(T *)((char *)(p) + (o)))"); return f"printf(\"%d \", {q}(l{i}, {o}, int));"
+        if c == 38: q = g.new("B"); g.fn.append(f"struct I{q} {{ struct {N} *a, *b; }}; struct {q} {{ struct I{q} in; struct {q} *next; }};"); return f"{{ struct {q} *d = calloc(1, sizeof *d); long *w = (long *)&d->in; d->next = d; d->in.b = l{i}; printf(\"%d \", w[1] == (long)l{i}); }}"
+        if c == 39: q = g.new("B"); g.fn.append(f"struct {q} {{ struct {N} *p; struct {q} *next; int k; }};"); return f"{{ struct {q} *d = calloc(3, sizeof *d); char *e = (char *)d; for (i = 0; i < 3; i++) {{ d[i].p = l{i}; d[i].next = d; d[i].k = i * 5; }} for (i = 0; i < 3; i++) printf(\"%d \", ((struct {q} *)(e + 24 * i))->k); }}"
+        if c == 40: v = g.new("cs"); g.fn.append(f"unsigned {v}(const void *p, int n) {{ const unsigned *w = p; unsigned h = 7; while (n-- > 0) h = h * 31 + (*w++ != 0); return h; }}"); return f"{{ struct {N} z; memset(&z, 0, sizeof z); z.key = 1; printf(\"%u \", {v}(&z, sizeof z / 4)); }}"
+        if c == 42: return f"{{ struct {N} *a = calloc(4, sizeof *a); char *e = (char *)a; int es = {s.off()}; a[3].key = 55; for (i = 0; i < 3; i++) e += es; printf(\"%d \", ((struct {N} *)e)->key); }}"
+        if c == 41: v = g.new("ar"); return f"{{ struct {N} {v}[4]; printf(\"%d \", (int)(sizeof {v} / sizeof {v}[0]) * 100 + (int)((char *)&{v}[1] - (char *){v}) % 97); }}"
         if c == 18: v = g.new("pos"); g.fn.append(f"static long {v};"); return f"{{ static char b[4000]; for (i = 0; i < 3; i++) {{ b[{v}] = 1; {v} += sizeof(struct {N}); }} for (i = 0; i < 4000; i++) if (b[i]) printf(\"%d \", i); }}"
         if c == 19: v = g.new("hv"); g.fn.append(f"static unsigned long {v};"); return f"for (i = 0; i < 3; i++) {v} = {v} * 31 + sizeof(struct {N}); printf(\"%lu \", {v});"
         if c == 20: v = g.new("H"); g.fn.append(f"struct {v} {{ long total; int n; }}; static struct {v} h{v};"); return f"{{ unsigned char *c = (unsigned char *)&h{v}; int z = 0; h{v}.total += sizeof(struct {N}); for (i = 0; i < 16; i++) z = z * 7 + c[i]; printf(\"%d \", z); }}"
@@ -182,6 +225,10 @@ class Gen:
         get += "void *re(void *p, unsigned long o, unsigned long n) { void *q = alp(0, p, n); if (!q && n > 0) { q = alp(0, p, n); if (!q) return 0; } inuse = (inuse + n) - o; return q; }\n"
         get += "void *grow(void *p, unsigned long n) { void *q; if (n < 2) return p; q = realloc(p, n); return q; } void *last(void *p) { void *q = p; return q; }\n"
         a = head + get + "\n" + "\n".join(g.fn) + "\nint main(void) {\n int i;\n " + "\n ".join(g.main) + "\n puts(\"\"); return 0;\n}\n"
+        if g.far and r.random() < .6:                                        # the other file writes the same types differently
+            h2 = head.split("struct S0 {")[0] + "".join(f"typedef struct S{i} T{i}; typedef struct S{i} *R{i}; " for i in range(g.n)) + "typedef const char *Str; typedef int Int;\n"
+            for s in g.S: h2 += f"struct {s.name} {{ " + " ".join((f"T{t} *{n};" if (t + len(n)) % 2 else f"R{t} {n};") if k == "p" else f"void *{n};" if k == "v" else f"Str {n};" if k == "s" else f"R{t} {n}[{c}];" if k == "a" else f"{'Int' if k == 'int' else k} {n};" for n, k, t, c in s.f) + " };\n"
+            return [a, h2 + "".join(f"long sum{i}(R{i});\n" for i in range(g.n)) + "\n".join(g.far) + "\n"]
         return [a] + ([head + "\n".join(g.far) + "\n"] if g.far else [])
 
 def main():

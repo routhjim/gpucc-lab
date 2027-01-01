@@ -30,6 +30,7 @@ certain is that nobody else sees the layout. A structure is refused when
 - its address is computed with as an integer that becomes a pointer again (followed the same way), its alignment is asked for, or an offset in it is written by hand or shown. `offsetof`
   as a size of memory, to get from a member to its structure, or to the bytes behind the last member is fine;
 - it is made from memory that is also used as another type;
+- a `char *` or `void *` to it is stepped by a number of bytes that is not made of `sizeof` (an element size in a variable or argument is followed back to where it comes from);
 - the address of one plain member is stepped to its neighbours (`int *k = &p->key; k[4]`). Outside of C, and followed through the variables of one function only;
 - two files define it differently, or declare a function or variable with it differently;
 - a structure it is part of is refused.

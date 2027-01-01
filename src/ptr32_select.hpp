@@ -755,6 +755,10 @@ private:
         if (a.t->k != PTR) fail("subscript of something that is no pointer");
         step(a); return star(a);
     }
+    // `(char *)p + n`: fine if n is made of sizes, which are computed anew; a number written out is a layout.
+    struct Step { Node* n; Few<int> iv; };
+    std::vector<Step> steps;
+    void by(Ex& p, const Ex& n) { if (raw(p.t) && n.t->k != PTR && !n.null && n.sz.empty()) steps.push_back({node(p), n.iv}); }
     void step(Ex& a) {                       // pointer arithmetic
         if (a.t->k != PTR) return;
         if (raw(a.t)) { node(a)->arith = true; wleak(a); a.src = Src(); }
@@ -1070,7 +1074,7 @@ private:
                     bool behind = false; b.tail.each([&](Info* i) { if (i == a.from) behind = true; });
                     if (op == "+" && behind) { b.tail.each([&](Info* i) { auto it = last_of.find(i); if (i == a.from && it != last_of.end()) this->behind.push_back(it->second); }); Ex c; c.t = a.t; c.node = new_site(); l = c; continue; }      // the bytes behind the structure: where it ends is computed anew
                 }
-                if (a.t->k == PTR && b.t->k != PTR) offset(b); else if (b.t->k == PTR && a.t->k != PTR) offset(a);
+                if (a.t->k == PTR && b.t->k != PTR) { offset(b); by(a, b); } else if (b.t->k == PTR && a.t->k != PTR) { offset(a); by(b, a); }
                 if (a.t->k == PTR && b.t->k != PTR) { step(a); a.from = nullptr; a.lv = false; a.null = false; a.fr = nullptr; a.sz.clear(); a.iv.clear(); l = a; continue; }
                 if (b.t->k == PTR && a.t->k != PTR) { step(b); b.lv = false; b.null = false; b.fr = nullptr; b.sz.clear(); b.iv.clear(); l = b; continue; }
                 if (a.t->k == PTR && raw(a.t)) { node(a)->arith = true; if (b.t->k == PTR && op == "-") { node(a)->diff = true; if (raw(b.t)) node(b)->diff = true; } }
@@ -1096,7 +1100,7 @@ private:
         Ex l = cond(); if (tk[p].k != 2) return l;
         if (is("=")) { p++; Ex r = assign(); if (!l.t) fail("assignment"); if (l.t->k == REC) { conv(r, l.t); Ex o; o.t = l.t; return o; } store(l, r); Ex o = l; o.lv = false; o.fr = nullptr; o.null = false; o.sym = nullptr; return o; }
         static const std::set<std::string_view> A = {"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
-        if (A.count(cs())) { const bool add = cs() == "+=", sub = cs() == "-="; const bool mod = cs() == "%=" || cs() == "^="; p++; Ex r = val(assign()); if (mod || (l.t && l.t->k == PTR)) offset(r); if (mod) offset(val(l)); if (l.own) { if ((add || sub) && kept(l) && !r.nonlin && sized(l, r)) tots.push_back({l.own, l.fr, r}); else into(l.own, r); } else if (l.t->k == FLT) show(r, "its size becomes a floating-point number"); Ex v = val(l); if (v.t->k == PTR) step(v); v.lv = false; v.fr = nullptr; return v; }
+        if (A.count(cs())) { const bool add = cs() == "+=", sub = cs() == "-="; const bool mod = cs() == "%=" || cs() == "^="; p++; Ex r = val(assign()); if (mod || (l.t && l.t->k == PTR)) offset(r); if (l.t && l.t->k == PTR) by(l, r); if (mod) offset(val(l)); if (l.own) { if ((add || sub) && kept(l) && !r.nonlin && sized(l, r)) tots.push_back({l.own, l.fr, r}); else into(l.own, r); } else if (l.t->k == FLT) show(r, "its size becomes a floating-point number"); Ex v = val(l); if (v.t->k == PTR) step(v); v.lv = false; v.fr = nullptr; return v; }
         return l;
     }
     Ex expr() { Ex e = assign(); while (eat(",")) { if (e.t && e.t->k != REC && e.t->k != VOID) val(e); e = assign(); } return e; }
@@ -1480,6 +1484,12 @@ private:
             for (Tot& t : kept_in) if (B.count(ri(t.fr))) { t.v.sz.each([&](Info* i) { refuse(i, "its size is in a total whose bytes are used"); }); t.v.iv.each([&](int q) { if (shown.insert(q).second) todo.push_back(q); }); }
             sizes_shown();
         }
+        {
+            std::vector<char> size(iflow.size(), 0); std::vector<int> w;
+            for (size_t v = 0; v < iflow.size(); v++) if (!holds[v].empty()) { size[v] = 1; w.push_back((int)v); }
+            while (!w.empty()) { int v = w.back(); w.pop_back(); for (int q : iflow[(size_t)v]) if (!size[(size_t)q]) { size[(size_t)q] = 1; w.push_back(q); } }
+            for (Step& t : steps) { bool ok = false; t.iv.each([&](int q) { ok |= size[(size_t)q]; }); if (!ok) for (Info* i : t.n->recs) refuse(i, "stepped by a number of bytes"); }
+        }
         for (Info* i : behind) refuse(i, "ends a structure whose end is addressed in bytes");
         for (Info* a : all_fams()) { bool h = false; for (Info* b : fams[a]) h |= b->heap; if (h) for (Info* b : fams[a]) b->heap = true; }
         for (auto& [m, h] : links) if (ri(m)->heap) h->heap = true;
@@ -1581,6 +1591,10 @@ private:
         for (Info* c : small) units(c->ty);
         for (Rec* r : defs) if (r->i->no.empty()) for (Field& f : r->f) if (markable(r, f) && small.count(cell(strip(f.t)))) {
             if (strip(f.t)->own && !type_is_small(r->tu, f, stars)) { std::string n(text_of(r->tu, f.sb, f.se)); R.edits[r->tu].push_back({f.sb, f.se - f.sb, "__typeof__(*(" + n + ")0) * __attribute__((gpucc_ptr32)) "}); }
+        }
+        // And the other way round: the type name's own `*` is written small (for an array), this member stays wide.
+        for (Rec* r : defs) for (Field& f : r->f) if (T q = strip(f.t); q->k == PTR && q->own && !small.count(cell(q)) && type_is_small(r->tu, f, stars)) {
+            std::string n(text_of(r->tu, f.sb, f.se)); R.edits[r->tu].push_back({f.sb, f.se - f.sb, "__typeof__(*(" + n + ")0) * "});
         }
         for (auto& e : R.edits) std::sort(e.begin(), e.end(), [](const Edit& a, const Edit& b) { return a.at < b.at; });
         R.report.push_back(std::string("form: ") + (R.unit4 ? "4-byte units (pointers into the middle of blocks)" : "16-byte units"));
