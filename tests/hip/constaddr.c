@@ -16,6 +16,8 @@ int v = 3;
 static int scope(void) { int v = 4; { extern int v; if (v != 3) return 1; v = 7; } return v; }
 static int scope2(int arr) { { extern int arr[]; arr[0] += 100; } return arr; }
 static int pre(int *p, int i) { int *q, j; __builtin_prefetch(p++); __builtin_prefetch((q = p), 0, 0); __builtin_prefetch(&p[j = i], 1, 3); __builtin_prefetch(p); return *q * 100 + j; }
+struct S2 { int a, b; } ss[4]; int *q1 = &arr[1] + 2, *q2 = &mat[1][0] + 2, *q3 = &arr[5] - 2; struct S2 *q4 = &ss[0] + 2, *q5 = &ss[3] - 1; char *q6 = (char *)&arr[1] + 2; int *q7 = (int *)ss + 3;
+long q8 = (long)arr - 4 + 8; int *q9 = arr + 5 - 2, *q10 = arr - 1 + 3; char *q11 = (char *)arr + 3;
 int main(void) {
     static int *l1 = &(t + 1)->in[1].v[3], *l2 = arr + 2 + 3; static struct S ls[2] = { { 9 }, { 8, "l", { { 0 } }, ls + 1 } }, *l3 = (ls + 1)->in[0].v == 0 ? 0 : &(*(ls + 1));
     printf("%d %d %d %d %d %d %d\n", *p1, *p2, *p3, *p4, *p5, *p6, *p7);
@@ -26,7 +28,8 @@ int main(void) {
     printf("%d %d %d %d %d\n", f1(1), f2(2), f3(3), ft[1](4), ft[2] == 0);
     printf("%d %s %d %s\n", *nest[0].q, nest[0].s, *nest[1].q, nest[1].s);
     printf("%d %d %d %d\n", *l1, *l2, l3->id, ls[1].self->id);
-    printf("%d %d %d %d\n", scope(), v, scope2(5), arr[0]);
+    { int a = scope(), b = v, c = scope2(5); printf("%d %d %d %d\n", a, b, c, arr[0]); }
+    printf("%d %d %d %d %d %d %d %d %d %d %d\n", q1 == arr + 3, q2 == &mat[1][2], q3 == arr + 3, q4 == ss + 2, q5 == ss + 2, q6 == (char *)arr + 6, q7 == &ss[1].b, q8 == (long)arr + 4, q9 == arr + 3, q10 == arr + 2, q11 == (char *)arr + 3);
     printf("%d %d %s\n", pre(arr + 1, 3), t[1].self->id, (t + 1)->self->name);
     return 0;
 }

@@ -221,6 +221,7 @@ done
 tests/hip/undeclared.sh "$R 60 $G" $W > $W/und.log 2>&1 && ok "undeclared names" || { bad "undeclared names"; cat $W/und.log; }
 tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { bad "include files"; cat $W/inc.log; }
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
+tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
 python3 tests/hip/gen_localgoto.py > $W/lgo.c; gcc -O1 -w $W/lgo.c -o $W/lgo.gcc && $R 60 $G $W/lgo.c -o $W/lgo.gpu >/dev/null 2>&1; [ -x $W/lgo.gpu ] && cmp -s <($W/lgo.gcc) <($W/lgo.gpu) && ok "gotos between the parts of a function" || bad "gotos between the parts of a function"

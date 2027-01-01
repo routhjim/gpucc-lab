@@ -5117,17 +5117,10 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init_fast(TokCur
                 }
                 while (inner_parens > 0 && cur.match(TK_RPAREN)) inner_parens--;
                 while (outer_parens > 0 && cur.match(TK_RPAREN)) outer_parens--;
-                if (cur.match(TK_PLUS)) {
-                    int64_t n = eval_const_expr_lt(cur, env, ltabs, depth + 1);
-                    uint32_t scale = (!had_amp && env.types[ctid].kind == TY_ARRAY) ? env.types[env.types[ctid].base].size : 1;
-                    add += n * (int64_t)scale;
-                } else if (cur.match(TK_MINUS)) {
-                    int64_t n = eval_const_expr_lt(cur, env, ltabs, depth + 1);
-                    uint32_t scale = (!had_amp && env.types[ctid].kind == TY_ARRAY) ? env.types[env.types[ctid].base].size : 1;
-                    add -= n * (int64_t)scale;
-                }
+                // (what is added or subtracted counts in elements of the pointer it meets, from left to right: eval_global_scalar_init)
+                const bool more = cur.kind() == TK_PLUS || cur.kind() == TK_MINUS;
                 res.ival = add;
-                res.saw_object = bad_index || (!had_amp && env.syms[sid].kind == SYM_VAR && env.types[ctid].kind != TY_ARRAY && env.types[ctid].kind != TY_FUNC);
+                res.saw_object = more || bad_index || (!had_amp && env.syms[sid].kind == SYM_VAR && env.types[ctid].kind != TY_ARRAY && env.types[ctid].kind != TY_FUNC);
                 res.addr_tid = had_amp ? ctid : (env.types[ctid].kind == TY_ARRAY ? env.types[ctid].base : 0u);
                 return res;
             }
