@@ -55,3 +55,6 @@ To do, in this order:
 2. `hadamard_ac`: evaluated completely, but 489 against 736 operations just misses the cost rule once moves are added. Look for repeated rows in `across()` first, not at the rule.
 3. Reads and stores through different pointers are refused when a store stands in between; `sub8x8_dct8` and `add4x4_idct` stop there or for want of a group (`GPUCC_BLOCK_TRACE=1` says where).
 4. `double` in pairs for power: the evaluation knows only 32-bit integers today. Floating-point sums must keep their order.
+
+Profile of x264 after the lanes of 16 bits ([vectorize.md](vectorize.md)), share of samples: `satd_8x4` 18%, `hadamard_ac` 7.5% (gcc needs half the time for it: item 2), `pixel_avg` 7.5%, `mc_chroma` 6%, `sub8x8_dct8` 3%
+(gcc half: item 3). Items 2 and 3 are next, at most 3.5% and 1.5% of x264.
