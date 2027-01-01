@@ -480,6 +480,7 @@ __device__ __forceinline__ uint32_t tu_make_ptr(TuEnv& env, uint32_t base) {
 #define FXE_P32OVF     8u  // TuEnv::fx: the stored value has an overflow window (GpuccP32Form), units of 16 bytes
 #define FXE_P32UNIT4  16u  // TuEnv::fx: units of 4 bytes in the window (-fptr32=10g)
 #define FXE_P32OFF    32u  // TuEnv::fx, -fno-ptr32: the mark means nothing
+#define FXE_SHORT_ENUM 64u // TuEnv::fx, -fshort-enums: every enumeration is as if packed
 __device__ __forceinline__ bool ty_is_p32(const TypeRec& t) { return t.kind == TY_PTR && t.size == 4u; }
 __device__ __noinline__ uint32_t tu_make_p32(TuEnv& env, uint32_t ptr_tid) {
     if (ptr_tid >= env.max_types || env.types[ptr_tid].kind != TY_PTR || (env.fx & FXE_P32OFF)) return ptr_tid;
@@ -580,11 +581,28 @@ __device__ __forceinline__ bool ty_is_wide(const TypeRec& t) { return ty_is_i128
 #define TY_LC_F16 96    // _Float16
 __device__ __forceinline__ uint32_t ty_double_of(int n) { return n >= TY_LC_F16 ? TID_F16 : n >= TY_LC_F128 ? TID_F128 : n > 0 ? TID_F80 : TID_F64; }
 
+// Values of an enumeration: the type they are promoted to, its number in constant expressions (0 int, 1 unsigned, 2 long, 3 unsigned long), and v
+// as an object of the type holds it
+__device__ __forceinline__ uint32_t ty_enum_ct(const TypeRec& t) { return (t.size >= 8u ? 2u : 0u) + (t.is_unsigned && t.size >= 4u ? 1u : 0u); }
+__device__ __forceinline__ uint32_t ty_enum_int(const TypeRec& t) { return t.size >= 8u ? (t.is_unsigned ? TID_U64 : TID_I64) : (t.is_unsigned && t.size >= 4u) ? TID_U32 : TID_I32; }
+// The same number for the enumerator with value v whose symbol has type tid: `int`, or the type of its enumeration (see enum_retype)
+__device__ __forceinline__ uint8_t enumval_ct(const TuEnv& env, uint32_t tid, int64_t v) {
+    if (tid == TID_I32 || tid >= env.max_types) return v >= -2147483648LL && v <= 2147483647LL ? 0 : v > 0 && v <= 0xFFFFFFFFLL ? 1 : 2;
+    const TypeRec& t = env.types[tid];
+    return t.kind == TY_ENUM ? (uint8_t)ty_enum_ct(t) : (uint8_t)((t.size >= 8u ? 2u : 0u) + (t.is_unsigned && t.size >= 4u ? 1u : 0u));
+}
+__device__ __forceinline__ int64_t ty_enum_fit(const TypeRec& t, int64_t v) {
+    if (t.size >= 8u) return v;
+    const uint32_t sh = 64u - 8u * t.size;
+    return t.is_unsigned ? (int64_t)(((uint64_t)v << sh) >> sh) : (int64_t)((uint64_t)v << sh) >> sh;
+}
+// An operand that is a bit-field of 33 to 63 bits has in GNU C a type of this width: a TY_I64 or TY_U64 whose array_len is the width (else 0)
+__device__ __forceinline__ uint32_t ty_bf_prec(const TypeRec& t) { return t.kind == TY_I64 || t.kind == TY_U64 ? t.array_len : 0u; }
 // C99 Integer Promotion
 __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t tid) {
     uint8_t k = env.types[tid].kind;
     if (k == TY_BOOL || k == TY_I8 || k == TY_U8 || k == TY_I16 || k == TY_U16) return TID_I32;
-    if (k == TY_ENUM) return env.types[tid].is_unsigned ? TID_U32 : TID_I32;
+    if (k == TY_ENUM) return ty_enum_int(env.types[tid]);
     return tid;
 }
 
@@ -601,6 +619,11 @@ __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1
     t1 = ty_int_promote(env, t1);
     t2 = ty_int_promote(env, t2);
     k1 = env.types[t1].kind; k2 = env.types[t2].kind;
+    if (ty_bf_prec(env.types[t1]) | ty_bf_prec(env.types[t2])) {      // the wider one; of the same width the one without a sign
+        const TypeRec &a = env.types[t1], &b = env.types[t2];
+        const uint32_t wa = ty_bf_prec(a) ? ty_bf_prec(a) : 8u * a.size, wb = ty_bf_prec(b) ? ty_bf_prec(b) : 8u * b.size;
+        return wa != wb ? (wa > wb ? t1 : t2) : a.is_unsigned ? t1 : t2;
+    }
     if (k1 == TY_U64 || k2 == TY_U64) return TID_U64;
     if (k1 == TY_I64 || k2 == TY_I64) return TID_I64;
     if (k1 == TY_U32 || k2 == TY_U32) return TID_U32;
@@ -1177,9 +1200,11 @@ __device__ inline bool ty_are_compatible(const TuEnv& env, uint32_t t1, uint32_t
     if (depth > 8 || t1 >= env.max_types || t2 >= env.max_types) return false;
     const TypeRec& a = env.types[t1];
     const TypeRec& b = env.types[t2];
-    if (a.kind == TY_ENUM && b.kind == (a.is_unsigned ? TY_U32 : TY_I32)) return true;
-    if (b.kind == TY_ENUM && a.kind == (b.is_unsigned ? TY_U32 : TY_I32)) return true;
-    if (a.kind != b.kind) return false;
+    if ((a.kind == TY_ENUM) != (b.kind == TY_ENUM)) {      // with the integer type of its size
+        const TypeRec& e = a.kind == TY_ENUM ? a : b; const uint8_t k = a.kind == TY_ENUM ? b.kind : a.kind;
+        if (k == (e.size == 1u ? (e.is_unsigned ? TY_U8 : TY_I8) : e.size == 2u ? (e.is_unsigned ? TY_U16 : TY_I16) : e.size == 4u ? (e.is_unsigned ? TY_U32 : TY_I32) : (e.is_unsigned ? TY_U64 : TY_I64))) return true;
+    }
+    if (a.kind != b.kind || ty_bf_prec(a) != ty_bf_prec(b)) return false;
     if (a.kind == TY_PTR && a.size != b.size && depth > 0) return false;   // (at the top the mark is like a qualifier)
     if (a.kind == TY_PTR) return ty_are_compatible(env, a.base, b.base, depth + 1);
     if (a.kind == TY_ARRAY) {

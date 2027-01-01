@@ -348,6 +348,7 @@ inline __host__ void gpucc_fx_strict(bool on) { gpucc_fx_strict_ref() = on; }
 enum GpuccP32Form : uint8_t { P32_OFF, P32_4G, P32_34G, P32_10G };
 inline __host__ GpuccP32Form& gpucc_p32_form_ref() { static GpuccP32Form f = P32_34G; return f; }
 inline __host__ bool& gpucc_p32_nocheck_ref() { static bool off = false; return off; }   // -fno-ptr32-check (docs/ptr32.md)
+inline __host__ bool& gpucc_short_enums() { static bool b = false; return b; }   // -fshort-enums (FXE_SHORT_ENUM)
 inline __host__ uint32_t gpucc_fx_knobs() {
     static const bool rec = []() { const char* e = getenv("GPUCC_FACTS"); return !(e && e[0] == '0'); }();
     return rec ? (1u | (gpucc_fx_strict_ref() ? 2u : 0u)) : 0u;

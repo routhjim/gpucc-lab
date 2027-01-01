@@ -49,7 +49,7 @@ suite asm tests/asm_torture.c
 if [ -n "$ROCM" ]; then tests/hip/enc_check.sh $W > $W/enc.log 2>&1 && ok "encoder: $(tail -1 $W/enc.log)" || { bad "encoder: registers"; tail -12 $W/enc.log | cut -c1-300; }; fi
 # A jump table whose scratch register is R13 (no base without a displacement): a random program that crashed
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
-for t in globmem switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs vregsplit sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar clone pairs rodatazero inltable selfinl chooseobj sameobj blockcse smallarr builtins2 float16 divexpr setjmp2; do
+for t in switch globmem structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar chooseobj enumtype enumbits vregsplit clone pairs rodatazero inltable selfinl sameobj blockcse smallarr builtins2 float16 divexpr setjmp2 blockvec; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -148,6 +148,9 @@ for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -f
 # Values computed again in the same run of code (tests/hip/blockcse.c; the program itself is in the list above): the shifts of `force` are gone
 for v in "A=1:3" "GPUCC_BLOCKCSE=0:21"; do rm -f $W/bcse.x; env ${v%:*} $R 60 $G -w tests/hip/blockcse.c -o $W/bcse.x >/dev/null 2>&1; k=$(objdump -d $W/bcse.x 2>/dev/null | awk '/<force>:/,/^$/' | grep -c 'shl ')
   [ "$k" = "${v##*:}" ] && ok "blockcse: in the object [${v%:*}]" || bad "blockcse: in the object [${v%:*}] $k"; done
+# Loaded values tested where they lie, extensions of extensions (tests/hip/memtest.c)
+gcc -O1 -w tests/hip/memtest.c -o $W/memtest.gcc; for v in A=1 GPUCC_OPT2C=0 GPUCC_VREGS=0; do rm -f $W/memtest.x; env $v $R 60 $G -w tests/hip/memtest.c -o $W/memtest.x >/dev/null 2>&1
+  [ -x $W/memtest.x ] && [ "$($W/memtest.gcc)" = "$($W/memtest.x)" ] && [ "$(objdump -d $W/memtest.x | grep -cE 'testb .*\(')" -ge 25 ] && ok "memtest [$v]" || bad "memtest [$v]"; done
 # Loops that look for an element, 32 bytes at a time (tests/hip/search.c, tests/hip/fuzz_search.py): every element type and compare, no memory behind the
 # element or the bound; and in the object vector code with the switch on, none without it, for a target without AVX2, or without the register redesign (no places for new code).
 gcc -O1 -w tests/hip/search.c -o $W/search.gcc; $W/search.gcc > $W/search.ref
@@ -366,6 +369,8 @@ done
 tests/hip/undeclared.sh "$R 60 $G" $W > $W/und.log 2>&1 && ok "undeclared names" || { bad "undeclared names"; cat $W/und.log; }
 tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { bad "include files"; cat $W/inc.log; }
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
+python3 tests/hip/fuzz_widebits.py --seeds 8 "$R 120 $G" > $W/fwb.log 2>&1 && ok "$(tail -1 $W/fwb.log)" || { bad fuzz_widebits; head -12 $W/fwb.log; }
+python3 tests/hip/fuzz_enum.py --seeds 12 "$R 120 $G" > $W/fenum.log 2>&1 && ok "$(tail -1 $W/fenum.log)" || { bad fuzz_enum; head -12 $W/fenum.log; }
 python3 tests/hip/fuzz_layout.py --seeds 16 "$R 120 $G" > $W/flay.log 2>&1 && ok "$(tail -1 $W/flay.log)" || { bad fuzz_layout; grep -v "note:" $W/flay.log | head -12; }
 python3 tests/hip/fuzz_initptr.py --seeds 16 "$R 120 $G" > $W/fip.log 2>&1 && ok "$(tail -1 $W/fip.log)" || { bad fuzz_initptr; head -12 $W/fip.log; }
 python3 tests/hip/fuzz_desig.py --seeds 16 "$R 120 $G" > $W/fdes.log 2>&1 && ok "$(tail -1 $W/fdes.log)" || { bad fuzz_desig; head -6 $W/fdes.log; }

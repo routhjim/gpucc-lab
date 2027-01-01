@@ -194,7 +194,7 @@ struct LeanCompiler {
     __device__ __forceinline__ LeanType int_promote(LeanType t) const {
         if (t.ptr > 0u) return t;
         const TypeRec& tr = env->types[t.tid];
-        return (tr.kind == TY_ENUM || tr.size < 4u) ? LeanType{TID_I32, 0} : t;
+        return tr.kind == TY_ENUM ? LeanType{ty_enum_int(tr), 0} : tr.size < 4u ? LeanType{TID_I32, 0} : t;
     }
 
     __device__ __forceinline__ LeanType usual_arith(LeanType a_t, LeanType b_t) const {
@@ -736,7 +736,7 @@ struct LeanCompiler {
             const SymRec& sr = env->syms[sid];
             if (sr.kind == SYM_ENUMVAL) {
                 a.mov_ri64(RAX, (uint64_t)sr.val);
-                return {{TID_I32, 0}, false, 0};
+                return {{sr.type_id, 0}, false, 0};
             }
             if (sr.kind == SYM_VAR) {
                 rt_ops++;

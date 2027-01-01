@@ -42,7 +42,7 @@ static std::unique_ptr<CheckJob> check_start(const TokenStreamSoA& ts, const TuD
             if (j->base[t]) f << j->base[t]->s << "\n"; f << j->text[t];
         }
     }
-    gpucc_chk::Options o; o.steps = rq.steps; o.relax = rq.relax; o.c23 = rq.c23; o.limits = true;
+    gpucc_chk::Options o; o.steps = rq.steps; o.relax = rq.relax; o.c23 = rq.c23; o.short_enums = gpucc_short_enums(); o.limits = true;
     CheckJob* q = j.get(); const char* src = late ? ts.d_src : nullptr;
     j->thr = std::thread([q, o, keep, src] {
         if (src) {       // on a queue of its own: not behind the work of the back end

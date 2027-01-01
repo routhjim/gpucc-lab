@@ -10,6 +10,7 @@ fail=0
 ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
 R=$PWD/tests/hip/grun.sh
+python3 $T/fuzz_block.py $G 1 6 > $W/fblk.log 2>&1 && ok "straight-line code: $(tail -1 $W/fblk.log)" || { bad "fuzz_block"; tail -5 $W/fblk.log; }
 cc() { $R 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
 
 # 1. the instruction table: every row, several operand combinations, against objdump

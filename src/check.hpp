@@ -32,6 +32,7 @@ struct Options {
     uint32_t relax = 0;             // what is only a warning: RELAX_*; -std=gnu89 and its like, -fpermissive: all of them
     bool limits = false;            // also say what is valid C and not done in gpucc
     bool c23 = false;               // -std=gnu23 is given: () means (void)
+    bool short_enums = false;       // -fshort-enums
     int threads = 0;                // 0: as many as useful
     uint32_t max_errors = 10;       // per file
 };
@@ -138,7 +139,7 @@ inline const Ty T_UNK = mk(UNK), T_VOID = mk(VOID), T_BOOL = mk(INT, 1, 0, true)
 
 struct Ex {
     T t = &T_UNK; bool lv = false, bit = false, known = false, notc = false, str = false, obj = false; int64_t v = 0; uint32_t at = 0;      // known: a constant, v; notc: certainly no constant; obj: names an object that is not const; at: first token
-    Sym* s = nullptr;
+    Sym* s = nullptr; int16_t bw = -1;      // bw: bits of a bit-field, -1 not known
 };
 
 struct Syn {};                     // a syntax error, already reported: on to the next declaration
@@ -599,8 +600,8 @@ private:
             Sym* y = find_tag(id);
             if (y && k == SEMI && y->depth < depth && !s.any) y = nullptr;       // `struct s;` in a block: a new one
             if (on(3) && y && y->r->kind != kd && y->depth == depth) error(t[idt].off, nm(id) + " is already the name of another kind of structure or enumeration");
-            if (!y) { Sym n; n.k = Sym::TAG; n.id = id; n.r = mem.make<Rec>(); n.r->tag = id; n.r->kind = kd; n.r->at = t[idt].off; if (under) n.r->def = true; y = declare(n, true); }
-            return y->r->kind == 2 && (!y->r->def || under) ? &T_UNK : rec(y->r);
+            if (!y) { Sym n; n.k = Sym::TAG; n.id = id; n.r = mem.make<Rec>(); n.r->tag = id; n.r->kind = kd; n.r->at = t[idt].off; if (under) n.r->def = n.r->packed = true; y = declare(n, true); }
+            return y->r->kind == 2 && (!y->r->def || under || real(y->r)->vague || real(y->r)->packed) ? &T_UNK : rec(y->r);
         }
         // a definition
         s.tagdef = true;
@@ -618,7 +619,7 @@ private:
         recs.push_back(r); r->at = t[idt].off;
         adv();
         if (kd == 2) {
-            int64_t next = 0; bool known = true;
+            int64_t next = 0; bool known = true; std::vector<Sym*> all;
             while (k != RC) {
                 if (!name_at(i)) missing("a name of the enumeration");
                 const uint32_t q = i; Sym n; n.k = Sym::ECONST; n.id = t[i].v; adv(); Attr x; attrs(x);
@@ -626,9 +627,10 @@ private:
                 n.t = known && next >= INT32_MIN && next <= INT32_MAX ? &T_INT : known && next >= 0 && next <= (int64_t)UINT32_MAX && !under ? &T_UNK : &T_UNK; n.v = next; n.vknown = known;
                 if (!known || next < INT32_MIN || next > INT32_MAX) r->vague = true; else if (next < 0) r->neg = true;
                 if (on(3)) { const Sym* y = depth ? loc[n.id] : u.find_ord(n.id); if (y && (!depth || y->depth == depth) && !(y->k == Sym::ECONST && id != NONE && (!y->vknown || !known || y->v == n.v))) error(t[q].off, y->k == Sym::ECONST ? "a second value " + nm(n.id) + " of an enumeration" : nm(n.id) + " is already " + word(y) + " here"); }
-                declare(n); next++;
+                all.push_back(declare(n)); next++;
                 if (!eat(COMMA)) { if (k != RC) missing("',' or '}'"); }
             }
+            if (r->vague || under) for (Sym* y : all) if (y) y->t = &T_UNK;      // (then all of them have the type of the enumeration)
         } else {
             std::vector<Field> f; const bool hb = hidden_bits; hidden_bits = false;
             while (k != RC) member(f);
@@ -640,7 +642,8 @@ private:
             bool other = old->f.size() != r->f.size(); for (size_t x = 0; !other && x < r->f.size(); x++) other = old->f[x].id != r->f[x].id || differ(old->f[x].t, r->f[x].t);
             if (other) error(t[idt].off, "a second, different definition of " + qn(rec(r)));
         }
-        return kd == 2 && (a.packed || a.mode || under) ? (under ? under : &T_UNK) : rec(r);
+        if (kd == 2 && (o.short_enums || under || a.mode)) r->packed = true;      // (of an enum: not the usual `int` or `unsigned`)
+        return kd == 2 && (r->packed || a.mode || under || r->vague) ? (under ? under : &T_UNK) : rec(r);
     }
     std::deque<Rec*> recs; bool hidden_bits = false, hidden = false;       // bit-fields without a name (they are not in the list)
     void same_members(Rec* r) {       // at the end of a structure: two members of one name
@@ -1173,7 +1176,7 @@ private:
         if (k < ASSIGN || k > AOR) return a;
         const uint8_t op = k; adv(); Ex b = assign();
         written(a, "an assignment"); if (op == ASSIGN) { if (a.t->k != ARR && a.t->k != FUN) gives(a.t, b, "the assignment"); } else { fits(op == ASHL ? SHL : op == ASHR ? SHR : op == AMUL ? STAR : op == ADIV ? SLASH : op == AMOD ? PCT : op == AADD ? PLUS : op == ASUB ? MINUS : op == AAND ? AMP : op == AXOR ? CARET : PIPE, a, b, t[a.at].off, true); value(a, "an operand"); value(b, "an operand"); }
-        Ex r; r.at = a.at; r.t = raw_type(a); r.notc = true; return r;
+        Ex r; r.at = a.at; r.t = a.bit ? decay(a) : raw_type(a); r.notc = true; return r;
     }
     Ex cond() {
         Ex c = binary(1); if (k != QUEST) return c;
@@ -1209,7 +1212,8 @@ private:
         const int b = x->sz * 8; const uint64_t m = (1ull << b) - 1; uint64_t w = (uint64_t)v & m; if (!x->uns && (w >> (b - 1))) w |= ~m; return (int64_t)w;
     }
     T raw_type(const Ex& e) const { return e.t; }
-    T decay(const Ex& e) { if (e.t->k == ARR) return ptr(e.t->b); if (e.t->k == FUN) return ptr(e.t); return e.t; }
+    // (a bit-field that `int` holds is an operand of type int; the types gcc gives to wide ones have no name)
+    T decay(const Ex& e) { if (e.bit && e.t->k == INT && e.t->rank >= 3) return e.t->rank > 3 || e.bw < 0 ? &T_UNK : e.bw < 32 ? &T_INT : e.t; if (e.t->k == ARR) return ptr(e.t->b); if (e.t->k == FUN) return ptr(e.t); return e.t; }
     Ex binary(int p) {
         Ex a = cast();
         for (;;) {
@@ -1279,7 +1283,7 @@ private:
     Ex unary() {
         const uint32_t at = i; Ex r; r.at = at;
         switch (k) {
-            case INC: case DEC: { adv(); Ex e = unary(); value(e, "an operand of ++ or --"); if (e.t->k != REC && e.t->k != VOID) written(e, "++ or --"); r.t = e.t; r.notc = true; return r; }
+            case INC: case DEC: { adv(); Ex e = unary(); value(e, "an operand of ++ or --"); if (e.t->k != REC && e.t->k != VOID) written(e, "++ or --"); r.t = e.bit ? decay(e) : e.t; r.notc = true; return r; }
             case AMP: {
                 adv(); Ex e = cast();
                 if (on(4) && e.t->k != UNK && e.t->k != VEC) {
@@ -1289,7 +1293,7 @@ private:
                 r.t = e.t->k == UNK ? &T_UNK : ptr(e.t); return r; }
             case ANDAND: { adv(); if (!name_at(i)) missing("a label"); label_use(t[i].v, i); adv(); r.t = ptr(&T_VOID); return r; }
             case STAR: { adv(); Ex e = cast(); const T x = decay(e); if (on(2) && x->k != PTR && x->k != UNK && x->k != VEC) error(t[at].off, "'*' needs a pointer, not " + qn(x)); r.t = x->k == PTR ? x->b : &T_UNK; r.lv = true; if (r.t->k == FUN) r.lv = false; return r; }
-            case PLUS: case MINUS: case TILDE: { const uint8_t op = k; adv(); Ex e = cast(); value(e, "an operand"); if (on(4) && ((decay(e)->k == PTR) || (op == TILDE && e.t->k == FLT))) error(t[at].off, std::string("'") + (op == PLUS ? "+" : op == MINUS ? "-" : "~") + "' cannot be used on " + qn(e.t)); r.notc = varies(e); r.t = e.t->k == INT || e.t->k == FLT || e.t->k == CPX ? promote(e.t) : &T_UNK; if (e.known && r.t->k == INT) { r.known = true; r.v = fit(op == PLUS ? e.v : op == MINUS ? (int64_t)(0 - (uint64_t)e.v) : ~e.v, r.t); } return r; }
+            case PLUS: case MINUS: case TILDE: { const uint8_t op = k; adv(); Ex e = cast(); value(e, "an operand"); if (on(4) && ((decay(e)->k == PTR) || (op == TILDE && e.t->k == FLT))) error(t[at].off, std::string("'") + (op == PLUS ? "+" : op == MINUS ? "-" : "~") + "' cannot be used on " + qn(e.t)); r.notc = varies(e); r.t = decay(e)->k == INT || e.t->k == FLT || e.t->k == CPX ? promote(decay(e)) : &T_UNK; if (e.known && r.t->k == INT) { r.known = true; r.v = fit(op == PLUS ? e.v : op == MINUS ? (int64_t)(0 - (uint64_t)e.v) : ~e.v, r.t); } return r; }
             case BANG: { adv(); Ex e = cast(); value(e, "an operand"); r.notc = varies(e); r.t = e.t->k == VEC || e.t->k == UNK ? &T_UNK : &T_INT; if (e.known) { r.known = true; r.v = !e.v; } return r; }
             case K_EXT: adv(); return cast();
             case K_REAL: adv(); cast(); return r;
@@ -1349,7 +1353,7 @@ private:
                     T s = e.t; if (arrow) { s = decay(e); if (s->k == PTR) s = s->b; else if (s->k != UNK) { if (on(2)) error(t[op].off, s->k == REC ? "'->' on a structure: '.' belongs here" : "'->' needs a pointer to a structure, not " + qn(e.t)); s = &T_UNK; }
                         if (on(2) && s->k != REC && s->k != UNK) error(t[op].off, "'->' needs a pointer to a structure, not " + qn(e.t)); }
                     else if (on(2) && s->k != REC && s->k != UNK && s->k != VEC) error(t[op].off, s->k == PTR && s->b->k == REC ? "'.' on a pointer: '->' belongs here" : "'.' needs a structure, not " + qn(e.t));
-                    Ex r; r.at = e.at; r.lv = arrow || e.lv; r.obj = !arrow && e.obj && e.lv; if (s->k == REC) { if (const Field* f = member_or_error(s, id, i - 1)) { r.t = qual(f->t, s->q); r.bit = f->bit; } } e = r; break;
+                    Ex r; r.at = e.at; r.lv = arrow || e.lv; r.obj = !arrow && e.obj && e.lv; if (s->k == REC) { if (const Field* f = member_or_error(s, id, i - 1)) { r.t = qual(f->t, s->q); r.bit = f->bit; r.bw = f->w; } } e = r; break;
                 }
                 case INC: case DEC: { value(e, "an operand of ++ or --"); if (e.t->k != REC && e.t->k != VOID) written(e, "++ or --"); adv(); e.lv = false; e.s = nullptr; e.notc = true; e.known = false; break; }
                 default: return e;
