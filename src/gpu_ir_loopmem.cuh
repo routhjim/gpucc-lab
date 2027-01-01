@@ -23,6 +23,11 @@
 // the loop in the same straight line) and that cover the place or enclose it within a page, through the same register;
 // or one of them is a later member of the same object (the object is there up to that member).
 //
+// Named objects: the loop makes the address of a global anew at every access (`lea r,[rip + sym]`), often in one register. o2p_syms puts the
+// addresses of the objects that the loop stores into in front of the loop, each into a register of its own, and the accesses use that;
+// then they are places like any other. Two objects with different names do not overlap (IR_SYM_SHARED excepted), and a load of
+// one is safe in front of the loop.
+//
 // Scratch: S words 0 and 1 as in o2m_stage (lowest and highest jump to each op), word 2: a loop to work on starts here; the
 // candidates are private.
 // ============================================================
@@ -32,7 +37,8 @@
 #define O2P_GO(i) S[O2S_W * (i) + 2u]
 
 struct O2PCand { uint32_t key, fact, lop, nld, nst, wt; int32_t d; };   // key: base | width << 8 | xmm << 12; lop: first load's opcode
-struct O2PCtx { uint32_t esc_lo, esc_hi; bool esc_all; uint32_t regs; };
+struct O2PCtx { uint32_t esc_lo, esc_hi; bool esc_all; uint32_t regs; bool syms; };
+#define O2P_SYMS 6u     // named objects per loop
 
 // The access part of the fact word of load / store o. 0 unless it fits the op: a pass that moved the op without its word shows here.
 __device__ __forceinline__ uint32_t o2p_fact(const IrOp& o, uint32_t f) {
@@ -188,6 +194,55 @@ __device__ __noinline__ bool o2p_ok(const IrOp* ops, const uint32_t* F, const ui
     return !((o2_du(ops[p]).prop & O2P_STOP) || ops[p].op == IR_JTAB || (ops[p].op == IR_JCC && ops[p].r1 > 15u));
 }
 
+// See "Named objects" above. Returns the registers that now hold the address of an object in the whole loop, `apart`: those of them whose object no other
+// symbol names. May move the loop's top, t. `avail`: registers that are free in the loop.
+__device__ __noinline__ uint32_t o2p_syms(IrOp* __restrict__ ops, uint32_t* __restrict__ S, uint32_t* __restrict__ F, uint32_t& t, uint32_t e, uint32_t& avail, uint32_t& apart) {
+    IrOp sy[O2P_SYMS]; uint32_t use[O2P_SYMS], ns = 0u, got = 0u; uint8_t reg[O2P_SYMS];
+    apart = 0u;
+    for (uint32_t step = 0; step < 2u; step++) {
+        uint32_t known = 0u; uint8_t of[16];        // registers that hold the address of sy[of[r]]
+        for (uint32_t i = t; i <= e; i++) {
+            const IrOp o = ops[i];
+            if (O2M_JMIN(i) != 0xFFFFFFFFu) known = 0u;
+            if (o.op == IR_NOP || o.op == IR_FRAME_KILL) continue;
+            const uint32_t mk = o2m_kind(o.op);
+            if (mk != 0u && !(o.flags & 0x30u)) {
+                const uint8_t b = (mk >= 3u) ? o.r1 : o.r2;
+                if (b < 16u && ((known >> b) & 1u) && o2p_fact(o, F[i]) != 0u) {
+                    const uint32_t k = of[b];
+                    if (step == 0u) use[k] |= (mk >= 3u) ? (ir_has_idx(o) ? 4u : 2u) : ir_has_idx(o) ? 0u : 1u;
+                    else if (reg[k] != 0xFFu) { if (mk >= 3u) ops[i].r1 = reg[k]; else ops[i].r2 = reg[k]; }
+                }
+            }
+            known &= ~o2_du(o).def;
+            if (o.r1 < 16u && !(o.flags & 0x30u) && ((o.op == IR_LEA_RIP_RELOC && o.r2 == REL_SYM) || (o.op == IR_MOV_RIP_GOT && o.r2 == 0u))) {
+                uint32_t k = 0u;
+                while (k < ns && !(sy[k].op == o.op && sy[k].imm == o.imm && sy[k].aux == o.aux)) k++;
+                if (k == ns) { if (ns == O2P_SYMS) continue; sy[k] = o; use[k] = 0u; reg[k] = 0xFFu; ns++; }
+                known |= 1u << o.r1; of[o.r1] = (uint8_t)k;
+            }
+        }
+        if (step == 1u) break;
+        bool any = false;
+        for (uint32_t k = 0; k < ns; k++) any = any || (use[k] & 3u) == 3u;      // (a place loaded and stored)
+        if (!any) return 0u;
+        for (uint32_t w = 3u; w != 0u; w = (w == 3u) ? 4u : 0u)
+            for (uint32_t k = 0; k < ns; k++) {
+                const uint32_t m = avail & 0xFFFFu;
+                if (reg[k] != 0xFFu || (use[k] & w) != w || (m & (m - 1u)) == 0u) continue;
+                const uint32_t at = o2p_front(ops, F, S, t, e);
+                if (at == 0u) continue;
+                const uint32_t hb = m & (0u - m);
+                IrOp q = sy[k]; q.flags = 0u; q.r1 = reg[k] = (uint8_t)__popc(hb - 1u);
+                o2p_set(ops, F, at, q, F[t] & IRF_PLACE_MASK);
+                avail &= ~hb; got |= hb;
+                if (!(q.imm & IR_SYM_SHARED)) apart |= hb;
+            }
+        if (got == 0u) return 0u;
+    }
+    return got;
+}
+
 __device__ __noinline__ uint32_t o2p_loop(IrOp* __restrict__ ops, uint32_t* __restrict__ L, uint32_t* __restrict__ S, uint32_t* __restrict__ F,
                                           uint32_t t, uint32_t e, const O2PCtx& cx) {
     uint32_t named = 0u, def = 0u;
@@ -196,6 +251,8 @@ __device__ __noinline__ uint32_t o2p_loop(IrOp* __restrict__ ops, uint32_t* __re
         const O2Du du = o2_du(ops[i]);
         named |= du.use | du.def; def |= du.def;
     }
+    uint32_t avail = cx.regs & ~named & ~L[t], apart = 0u;
+    uint32_t chg = (cx.syms && o2p_syms(ops, S, F, t, e, avail, apart) != 0u) ? 1u : 0u;
     // ---- the places ----
     O2PCand C[O2P_K]; uint32_t nc = 0u;
     for (uint32_t i = t, skip = t; i <= e; i++) {
@@ -214,7 +271,7 @@ __device__ __noinline__ uint32_t o2p_loop(IrOp* __restrict__ ops, uint32_t* __re
         if (mk <= 2u) { if (C[c].nld++ == 0u) C[c].lop = o.op; } else C[c].nst++;
         if (!(C[c].wt & 0x80000000u) && !(F[i] & IRF_COLD)) C[c].wt += (i >= skip) ? 4u : 1u;
     }
-    if (nc == 0u) return 0u;
+    if (nc == 0u) return chg;
     // ---- stores that may overlap them ----
     for (uint32_t i = t; i <= e; i++) {
         const IrOp o = ops[i];
@@ -225,19 +282,19 @@ __device__ __noinline__ uint32_t o2p_loop(IrOp* __restrict__ ops, uint32_t* __re
         if (o.r1 == RBP || o.r1 == RSP) {
             const uint32_t a = (uint32_t)d + 0x80000000u;
             if (o.r1 == RBP && !idx && !cx.esc_all && !(a < cx.esc_hi && cx.esc_lo < a + (uint32_t)w)) continue;
-            return 0u;
+            return chg;
         }
         for (uint32_t c = 0; c < nc; c++) {
             if (!idx && o.r1 == (C[c].key & 15u)) {
                 const int32_t cw = (int32_t)((C[c].key >> 8) & 15u);
                 if (d >= C[c].d + cw || C[c].d >= d + w) continue;
                 if (d == C[c].d && w == cw && ((mk == 4u) == ((C[c].key & 0x1000u) != 0u)) && o2p_fact(o, F[i]) != 0u) continue;   // its own
-            } else if (!irf_may_alias(C[c].fact, F[i] & IRF_ACC_MASK, false)) continue;
+            } else if (((apart >> o.r1) & 1u) && ((apart >> (C[c].key & 15u)) & 1u) && o.r1 != (C[c].key & 15u) && o2p_fact(o, F[i]) != 0u) continue;    // (two objects)
+            else if (!irf_may_alias(C[c].fact, F[i] & IRF_ACC_MASK, false)) continue;
             C[c].wt = 0x80000000u;
         }
     }
     // ---- registers, best place first ----
-    uint32_t avail = cx.regs & ~named & ~L[t], chg = 0u;
     for (uint32_t pass = 0; pass < 2u; pass++) {
         // (first what the loop stores as well: there a load waits for the store of the iteration before)
         for (;;) {
@@ -254,7 +311,7 @@ __device__ __noinline__ uint32_t o2p_loop(IrOp* __restrict__ ops, uint32_t* __re
             uint32_t m = avail & (xmm ? 0x7FFE0000u : 0xFFFFu);
             // (registers are left for the loop stage behind this one: addresses of tables, constants)
             if (m == 0u || (pass == 1u && (m & (m - 1u)) == 0u)) continue;
-            if (!o2p_safe(ops, F, S, t, e, c)) continue;
+            if (!(((apart >> (c.key & 15u)) & 1u) && c.d >= 0 && c.d < 64) && !o2p_safe(ops, F, S, t, e, c)) continue;
             const uint32_t hb = m & (0u - m);
             const uint8_t H = (uint8_t)((uint32_t)__popc(hb - 1u) - (xmm ? 17u : 0u));
             // Room for a copy at every store. Each copy is put in place at once: H is free, so until the loads
@@ -296,7 +353,7 @@ __device__ __noinline__ uint32_t o2p_loop(IrOp* __restrict__ ops, uint32_t* __re
 template <class SY>
 __device__ __noinline__ bool o2p_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                        O2Pre* __restrict__ P, uint32_t* __restrict__ S, uint32_t* __restrict__ F, const IrFuncMeta* fm,
-                                       uint32_t c_s, uint32_t c_e) {
+                                       uint32_t c_s, uint32_t c_e, bool syms) {
     uint32_t my_any = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         O2M_JMIN(i) = 0xFFFFFFFFu; O2M_JMAX(i) = 0u;
@@ -307,7 +364,7 @@ __device__ __noinline__ bool o2p_stage(SY& sy, uint32_t lane, IrOp* __restrict__
     o2m_escapes(sy, ops, n, S, c_s, c_e, mx, fm);
     if (!o2l_liveness(sy, ops, n, L, P, c_s, c_e)) return false;
     sy.sync();
-    O2PCtx cx{mx.esc_lo, mx.esc_hi, mx.esc_all, (mx.park_g & ~(O2_G(RSP) | O2_G(RBP))) | 0x7FFE0000u};
+    O2PCtx cx{mx.esc_lo, mx.esc_hi, mx.esc_all, (mx.park_g & ~(O2_G(RSP) | O2_G(RBP))) | 0x7FFE0000u, syms};
     uint32_t my_chg = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         O2P_GO(i) = 0u;

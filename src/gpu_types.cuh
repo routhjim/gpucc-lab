@@ -385,6 +385,8 @@ __device__ __forceinline__ bool sym_via_got(const TuEnv& env, const SymRec& s) {
     if (s.linkage == LINK_STATIC || s.vis == VIS_HIDDEN || s.vis == VIS_INTERNAL) return false;
     return !(s.is_defined && s.section != SEC_UNDEF) || (env.tgt.fe_off & FE_PIC);
 }
+// May another symbol name the same storage? (An alias does, and a name given in assembler or a weak one may; of a pair one is marked.)
+__device__ __forceinline__ bool sym_shared(const SymRec& s) { return s.is_alias != 0 || s.asm_name_len != 0u || s.is_weak != 0; }
 // A use of the undeclared name at `off` (tagged like SymRec::name_off)
 __device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t len, bool func) {
     uint32_t* const u = env.undecl + (func ? 0 : 2);

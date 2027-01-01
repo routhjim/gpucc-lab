@@ -69,9 +69,10 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_SEARCH  0x80u         // GPUCC_SEARCH: loops that look for an element, 32 bytes at a time (gpu_ir_search.cuh); needs AVX2, BMI1, BMI2
 #define O2_SW_FPCONST 0x200u        // GPUCC_FPCONST: floating-point constants, signs and zero without general registers (gpu_ir_fpconst.cuh)
 #define O2_SW_BCSE    0x100u        // GPUCC_BLOCKCSE: a value computed again in the same straight run of code is kept (gpu_ir_blockcse.cuh)
+#define O2_SW_GLOBMEM 0x400u        // GPUCC_GLOBMEM: what is known of the memory of named objects (o2m_stage, o2p_stage)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -5408,6 +5409,10 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
 // first access (O2B_MEM_JOIN; without the bit every jump target ends everything). Registers that took
 // the value after the first of those jumps are forgotten at the label.
 //
+// A location in a named object (`lea r,[rip + sym]` or its address from the GOT, and what is a known distance from it) is filed under
+// the symbol, not under the register: every access makes the address anew, often in the same register. Two different symbols are
+// different objects unless one of them may share its storage (IR_SYM_SHARED: an alias, an assembler name, a weak symbol).
+//
 // One table of O2M_K entries per chunk, kept in the stage scratch S (words 2..6 of the chunk's
 // first ops; words 0 and 1 of every op hold the lowest and highest index of the jumps to it).
 // The stage enters every live range it lengthens in the liveness array L, which therefore still covers
@@ -5536,7 +5541,11 @@ __device__ inline uint32_t o2m_victim(const uint32_t* __restrict__ S, uint32_t c
 struct O2MCtx {
     uint32_t esc_lo, esc_hi; bool esc_all;
     uint32_t passes2, park_g, dirty;
+    bool syms;
 };
+#define O2M_SYMS 12u         // named objects told apart at a time
+#define O2M_SYMB 0x20u       // entry base: O2M_SYMB + place in the table of symbols
+#define O2M_KG(key) (((key) & O2M_SYMB) ? 0u : O2_G((key) & 0xFFu))   // the register an entry depends on
 // Not inlined: it is called twice, needs no sync, and with its body in opt2_run ROCm's register allocator
 // produces the stale-register defect of docs/amd-toolchain.md there (the build check reports it).
 __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __restrict__ L, uint32_t* __restrict__ S,
@@ -5564,6 +5573,12 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
     // the value pass that would fold such addresses. root_al: the registers that have another as root.
     uint64_t roots = 0xFEDCBA9876543210ull; uint32_t root_al = 0u;
     #define O2M_ROOT(r) ((uint8_t)((roots >> (4u * ((r) & 15u))) & 15u))
+    // symr: the registers that hold the address of symbol sy_id[sy_of[r]] + sy_at[r]
+    uint32_t symr = 0u, nsym = 0u; uint64_t sy_id[O2M_SYMS]; uint8_t sy_of[16]; int32_t sy_at[16];
+    #define O2M_BASE(r, sg) ((r) >= 16u ? (uint8_t)(r) : ((symr >> (r)) & 1u) && !(sg) ? (uint8_t)(O2M_SYMB + sy_of[r]) : O2M_ROOT(r))
+    #define O2M_DIST(r, sg) ((r) < 16u && ((symr >> (r)) & 1u) && !(sg) ? sy_at[r] : (((root_al >> ((r) & 15u)) & 1u) ? (int32_t)O2M_OFF(r) : 0))
+    // two accesses with different bases, both in named objects: different objects?
+    #define O2M_APART(x, y) (((x) & O2M_SYMB) && ((y) & O2M_SYMB) && ((sy_id[(x) & 15u] | sy_id[(y) & 15u]) & IR_SYM_SHARED) == 0ull)
     #define O2M_SETROOT(r, v) (roots = (roots & ~(15ull << (4u * ((r) & 15u)))) | ((uint64_t)((v) & 15u) << (4u * ((r) & 15u))))
 
     for (uint32_t i = c_s; i < c_e; i++) {
@@ -5571,10 +5586,12 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
         if (loops_only && (F[i] & IRF_DEPTH_MASK) == 0u) {
             if (nval != 0u) { for (uint32_t e = 0; e < kk; e++) O2M_TB(e, O2M_KEY) = 0u; nval = 0u; any_dse = false; sum = 0u; }
             if (root_al != 0u) { roots = 0xFEDCBA9876543210ull; root_al = 0u; }
+            symr = 0u;
             continue;
         }
         IrOp o = ops[i];
         // ---- a jump target ----
+        if (O2M_JMIN(i) != 0xFFFFFFFFu || o.op == IR_CLABEL) symr = 0u;
         if (root_al != 0u && (O2M_JMIN(i) != 0xFFFFFFFFu || o.op == IR_CLABEL)) { roots = 0xFEDCBA9876543210ull; root_al = 0u; }
         if (nval != 0u && (O2M_JMIN(i) != 0xFFFFFFFFu || o.op == IR_CLABEL)) {
             const uint32_t jmin = O2M_JMIN(i), jmax = O2M_JMAX(i);
@@ -5603,8 +5620,8 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
 
         if (mk == 1u || mk == 2u) {
             // ---- a load ----
-            const uint8_t base = (o.r2 < 16u) ? O2M_ROOT(o.r2) : o.r2;
-            const int32_t d = d0 + (((root_al >> (o.r2 & 15u)) & 1u) ? (int32_t)O2M_OFF(o.r2) : 0);
+            const uint8_t base = O2M_BASE(o.r2, seg);
+            const int32_t d = d0 + O2M_DIST(o.r2, seg);
             const bool xmm = (mk == 2u);
             const uint32_t dbit = xmm ? ((o.r1 < 14u) ? 17u + o.r1 : 31u) : (uint32_t)o.r1;
             bool look = false;
@@ -5616,6 +5633,12 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                 const uint32_t a = (uint32_t)d + 0x80000000u;
                 if (idx || esc_all || (a < esc_hi && esc_lo < a + w)) read_all = true;
                 else look = frame_on && dbit != 31u && (xmm || (o.r1 != RSP && o.r1 != RBP));
+            } else if (idx && !seg && (base & O2M_SYMB) && irf_cls(fo) != IRF_C_NONE) {
+                // (an element of a named array: no other named object is read)
+                for (uint32_t e = 0; e < kk && any_dse; e++) {
+                    const uint32_t key = O2M_TB(e, O2M_KEY);
+                    if (!((key & 0xFFu) != base && O2M_APART(key & 0xFFu, base))) O2M_TB(e, O2M_KEY) = key & ~O2M_F_DSE;
+                }
             } else if (seg || idx || irf_cls(fo) == IRF_C_NONE || dbit == 31u || (!xmm && (o.r1 == RSP || o.r1 == RBP))) {
                 read_all = true;
             } else look = true;
@@ -5629,7 +5652,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                         const int32_t ed = (int32_t)O2M_TB(e, O2M_DISP); const uint32_t ew = (key >> 8) & 15u;
                         if (ed == d && ew == w && ((key & O2M_F_XMM) != 0u) == xmm) { hit = e; continue; }
                         if (d < ed + (int32_t)ew && ed < d + (int32_t)w) O2M_TB(e, O2M_KEY) = key & ~O2M_F_DSE;   // overlapping read
-                    } else if ((key & O2M_F_DSE) && base != RBP && irf_may_alias(O2M_TB(e, O2M_FACT), fo, r3)) {
+                    } else if ((key & O2M_F_DSE) && base != RBP && !O2M_APART(key & 0xFFu, base) && irf_may_alias(O2M_TB(e, O2M_FACT), fo, r3)) {
                         O2M_TB(e, O2M_KEY) = key & ~O2M_F_DSE;
                     }
                 }
@@ -5719,8 +5742,8 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
             }
         } else if (mk == 3u || mk == 4u) {
             // ---- a store ----
-            const uint8_t base = (o.r1 < 16u) ? O2M_ROOT(o.r1) : o.r1;
-            const int32_t d = d0 + (((root_al >> (o.r1 & 15u)) & 1u) ? (int32_t)O2M_OFF(o.r1) : 0);
+            const uint8_t base = O2M_BASE(o.r1, seg);
+            const int32_t d = d0 + O2M_DIST(o.r1, seg);
             const bool xmm = (mk == 4u);
             const bool fr = (base == RBP);
             bool fr_esc = false;   // a frame store into the part of the frame a pointer may reach
@@ -5747,7 +5770,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                     }
                     else if (fr) gone = !ef && fr_esc;   // (the entries for frame slots are outside the escaped part)
                     else if (ef) gone = false;           // (a pointer does not reach a slot whose address is not taken)
-                    else gone = irf_may_alias(O2M_TB(e, O2M_FACT), fo, r3);
+                    else gone = !((key & 0xFFu) != base && irf_cls(fo) != IRF_C_NONE && O2M_APART(key & 0xFFu, base)) && irf_may_alias(O2M_TB(e, O2M_FACT), fo, r3);
                     if (gone) { O2M_TB(e, O2M_KEY) = 0u; nval--; }
                 }
                 const uint32_t sbit = xmm ? ((o.r2 < 14u) ? 17u + o.r2 : 31u) : (uint32_t)o.r2;
@@ -5785,6 +5808,25 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
         {
             const uint32_t dg = du.def & 0xFFFFu;
             if (dg != 0u) {
+                const uint32_t sy0 = symr;
+                symr &= ~dg;
+                if (cx.syms && o.r1 < 16u && ((o.op == IR_LEA_RIP_RELOC && o.r2 == REL_SYM) || (o.op == IR_MOV_RIP_GOT && o.r2 == 0u)) && (o.flags & 0x30u) == 0u) {
+                    uint32_t k = 0u;
+                    while (k < nsym && sy_id[k] != o.imm) k++;
+                    if (k == nsym) {
+                        if (nsym < O2M_SYMS) nsym++;
+                        else {
+                            // full: start again, without the entries that name a symbol
+                            for (uint32_t e = 0; e < kk; e++) {
+                                const uint32_t key = O2M_TB(e, O2M_KEY);
+                                if ((key & O2M_F_VALID) && (key & O2M_SYMB)) { O2M_TB(e, O2M_KEY) = 0u; nval--; }
+                            }
+                            k = 0u; nsym = 1u; symr = 0u;
+                        }
+                        sy_id[k] = o.imm;
+                    }
+                    symr |= 1u << o.r1; sy_of[o.r1] = (uint8_t)k; sy_at[o.r1] = (o.op == IR_LEA_RIP_RELOC) ? (int32_t)o.aux : 0;
+                }
                 // x = y + c in 64 bits (a copy, an add / sub of a constant, an lea)?
                 bool arith = false; uint8_t ax = 0, ay = 0; int64_t ac = 0;
                 if ((o.flags & 0x30u) == 0u && o.r1 < 16u && o.r1 != RSP && o.r1 != RBP) {
@@ -5792,6 +5834,10 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                     else if (o.op == IR_SUB_RI64) { arith = true; ax = ay = o.r1; ac = -(int64_t)o.imm; }
                     else if (o.op == IR_LEA && o.r2 < 16u && o.r2 != RSP) { arith = true; ax = o.r1; ay = o.r2; ac = (int64_t)(int32_t)(int64_t)o.imm; }
                     else if (o.op == IR_MOV_RR64 && o.r2 < 16u && o.r2 != RSP && o.r1 != o.r2) { arith = true; ax = o.r1; ay = o.r2; }
+                }
+                if (arith && ((sy0 >> ay) & 1u)) {
+                    const int64_t so = (int64_t)sy_at[ay] + ac;
+                    if (so > -0x20000000LL && so < 0x20000000LL) { symr |= 1u << ax; sy_of[ax] = sy_of[ay]; sy_at[ax] = (int32_t)so; }
                 }
                 // (from the state in front of the op)
                 const uint8_t nr = arith ? O2M_ROOT(ay) : 0;
@@ -5849,7 +5895,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
             for (uint32_t e = 0; e < kk; e++) {
                 const uint32_t key = O2M_TB(e, O2M_KEY);
                 if (!(key & O2M_F_VALID)) continue;
-                if (dm & O2_G(key & 0xFFu)) {
+                if (dm & O2M_KG(key)) {
                     const int64_t nd = (int64_t)(int32_t)O2M_TB(e, O2M_DISP) - bump_c;
                     if (bump && o.r1 == (uint8_t)(key & 0xFFu) && nd > -2147483647LL && nd < 2147483647LL) O2M_TB(e, O2M_DISP) = (uint32_t)(int32_t)nd;
                     else { O2M_TB(e, O2M_KEY) = 0u; nval--; continue; }
@@ -5882,12 +5928,15 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                     if (h0 == 0u || (h0 & dm) == h0) O2M_TB(e, O2M_LOST) = 0xFFFFFFFFu;
                 }
                 if (hold != h0 || joined || cp_in) { O2M_TB(e, O2M_HOLD) = hold; O2M_TB(e, O2M_STRG) = strg; }
-                nsum |= O2_G(key & 0xFFu) | hold;
+                nsum |= O2M_KG(key) | hold;
             }
             sum = nsum;
         }
     }
     #undef O2M_ROOT
+    #undef O2M_BASE
+    #undef O2M_DIST
+    #undef O2M_APART
     #undef O2M_SETROOT
     return my_chg;
 }
@@ -5950,7 +5999,7 @@ __device__ inline void o2m_escapes(SY& sy, const IrOp* __restrict__ ops, uint32_
 template <class SY>
 __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                  uint32_t* __restrict__ S, uint32_t* __restrict__ F, const IrFuncMeta* fm,
-                                 uint32_t c_s, uint32_t c_e, uint32_t passes2) {
+                                 uint32_t c_s, uint32_t c_e, uint32_t passes2, bool syms) {
     // ---- jump sources of every op, and the part of the frame whose address is taken ----
     // (with O2B_MEM_LOOPS the stage only looks at code inside loops: that is where the executed
     //  instructions are, and most functions have none - they cost one look at their fact words)
@@ -5963,7 +6012,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (!sy.any(my_hot != 0u)) return false;
     O2MCtx cx;
     o2m_escapes(sy, ops, n, S, c_s, c_e, cx, fm);
-    cx.passes2 = passes2;
+    cx.passes2 = passes2; cx.syms = syms;
     uint32_t touched = 0u;
     uint32_t my_chg = o2m_scan(ops, L, S, F, n, c_s, c_e, cx, touched);
     // Once more with the boundaries half a chunk further up (as the push / pop pass does): a table
@@ -6433,7 +6482,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             mem_done = true;
             O2_CHECK_LIVE(O2CHK_BEFORE_MEM);
             O2_CHECK_KEEP(0u);
-            if (o2m_stage(sy, lane, ops, n, L, S, F, fm, c_s, c_e, passes2)) vals_again = true;
+            if (o2m_stage(sy, lane, ops, n, L, S, F, fm, c_s, c_e, passes2, (sw2 & O2_SW_GLOBMEM) != 0u)) vals_again = true;
             O2_CHECK_KEEP(1u);
             O2_CHECK_LIVE(O2CHK_MEM);
         }
@@ -6643,7 +6692,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     // Memory a loop reads again and again, in a register (gpu_ir_loopmem.cuh): behind loop inversion, which carries the fact words
     // along, because then the body is certain to run once its first op is reached. The copies it leaves go the usual way.
     if (F != nullptr && S != nullptr && (tgt & O2_TGT_LMEM) && (passes & 6u) == 6u) {
-        if (o2p_stage(sy, lane, ops, n, L, P, S, F, fm, c_s, c_e) && o2l_liveness(sy, ops, n, L, P, c_s, c_e)) {
+        if (o2p_stage(sy, lane, ops, n, L, P, S, F, fm, c_s, c_e, (sw2 & O2_SW_GLOBMEM) != 0u) && o2l_liveness(sy, ops, n, L, P, c_s, c_e)) {
             o2_values_chunk(ops, L, n, c_s, c_e, passes);
             sy.sync();
             if (o2l_liveness(sy, ops, n, L, P, c_s, c_e)) {

@@ -286,6 +286,7 @@ struct LeanCompiler {
         } else {
             a.mov_rip_got(reg, sid);
         }
+        if (is_kern || sym_shared(s)) a.mark_shared();
     }
 
     __device__ __forceinline__ void emit_load(LeanType t, uint8_t base, int32_t disp) {
