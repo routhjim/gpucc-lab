@@ -4261,9 +4261,11 @@ __global__ void k_par_stitch(
             return UINT32_MAX;
         };
 
+        bool lost = false;   // a label that is not there, or one of a block (`__label__`) around the parts: compile it in one piece
         for (uint32_t g = 0; g < pd.skel_num_gotos; g++) {
             uint32_t tgt = find_lbl(pd.skel_gotos[g]);
             if (tgt != UINT32_MAX) dst[shift_skel(pd.skel_gotos[g].jmp_disp_at)].imm = tgt;
+            else lost = true;
         }
         for (uint32_t c = 0; c < pd.num_chunks; c++) {
             if (s_chunk_drop[c]) continue;
@@ -4272,9 +4274,14 @@ __global__ void k_par_stitch(
             for (uint32_t g = 0; g < cr.num_gotos; g++) {
                 uint32_t tgt = find_lbl(cr.gotos[g]);
                 if (tgt != UINT32_MAX) dst[cbase + cr.gotos[g].jmp_disp_at].imm = tgt;
+                else lost = true;
             }
         }
 
+        if (lost) {
+            uint32_t fi = atomicAdd(d_fallback_cnt, 1u);
+            if (fi < PAR_MAX_FUNCS) { d_fallback_jids[fi] = jid; return; }
+        }
         d_meta[jid] = {s_final_ir_off, s_final_len, 0, 0};
         d_jobs[jid].error_code = 0;
     }
