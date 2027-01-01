@@ -144,6 +144,39 @@ A first version walked to an aligned address one element at a time and left the 
 
 lavaMD: 35535 -> 28456 million instructions, 7827 -> 6843 million cycles (gcc 6482; one pointer per struct in the source gave 6882). Floating-point values are not covered, nor anything across a label.
 
+## SQLite's small loops (paused 2027-01-01)
+
+SQLite runs 1.35 times gcc's instructions (6122 against 4528 million). Per 100 of gcc's: call 7, frame 7, arithmetic 6, extensions 3, branches 3, repeats 3. The parser alone (`sqlite3RunParser`, `sqlite3Parser`, `yy_reduce`, `yy_find_shift_action`, `yy_shift`)
+is 1377 against 880. Three patterns were counted in what runs, in % of each program's instructions:
+
+| pattern | SQLite | zstd | zlib | Lua | where |
+|---|---:|---:|---:|---:|---|
+| 1. an extension of something extended already, or whose upper half nobody reads | 0.6 | 0.13 | 0.01 | 0 | `quickscan`; zstd's `ZSTD_decompressSequences_body`. **Done** within a run of code (`o2f_ext2`): 0.2 left |
+| 1c. the same extension again | 0.6 | 0 | 0.03 | 0 | `yy_find_shift_action` (`movzx ecx,di` and `movzx ecx,si`, twice each), `sqlite3VdbeAddOp3`, `sqlite3BtreeTableMoveto`. `GPUCC_BLOCKCSE` keeps only what saves two operations |
+| 2. a loaded value only tested | 0.7 | 0.03 | 0 | 0 | `quickscan` (`and $0x2000` of a word), `vdbeSorterCompareInt`. **Done** (`testb $imm,1(m)`; 64-bit tests of zero-extended loads): 0.06 left |
+| 3. the same load every time round, behind the first exit | 0.5 | 0 | 0 | 0 | `quickscan`'s `*__ctype_b_loc()`, `vdbeSorterCompareInt` |
+
+1 and 2 together: SQLite 6122 -> 6046 million instructions (-1.24%), Lua -0.3%, zstd -0.1%, zlib 0. Test: `tests/hip/memtest.c`. Counted with `scripts/gccstudy/patterns.py`.
+
+Most of SQLite's extensions are of another kind: 5.4% of its instructions are register extensions, 2.0% of gcc's. They are needed as the code stands: an `int` used as an index or added to a pointer. `sqlite3RunParser` (`zSql += n`, 1.1%), `local_getline`
+(`while (zLine[n]) n++`, 0.4%), `sqlite3_complete` (`for (nId = 1; IdChar(zSql[nId]); nId++)`, 0.2%). The loop stage drops the extension only for counters with a bound. For one without, it would have to know that the addition is of a signed `int`, which
+must not overflow; the IR does not say so (`FE_NO_WIDE_INDEX` is the front end's rule inside one subscript).
+
+By hand in the source (all four link positions, median; before 1 and 2 were built):
+
+| change | instructions | cycles |
+|---|---:|---:|
+| `quickscan`: table pointer read once per scan (pattern 3) | -0.2% | 0 |
+| ... and the character as an unsigned byte, tested in memory (1, 2) | -0.9% | -0.6% |
+| `sqlite3_complete`: `long nId` | -0.2% | +0.3% |
+| `local_getline`: a `long` counter | -0.4% | -0.7% |
+| `yy_find_shift_action`: state, token and index as 64-bit values | -0.3% | -0.7% |
+| all | -1.8% | -0.9% |
+
+1 and 2 as built: -1.3% and -0.5%.
+
+So what is left here is worth about 1% of SQLite and nothing elsewhere; the order would be unbounded `int` counters, then 1c, then 3 (only by peeling the first round, or the load might fault). The larger pieces are register saves on entry (the parser) and the frame.
+
 ## Floating-point arithmetic on constants (`GPUCC_FPFOLD`, on; off with `-frounding-math`)
 
 `src/gpu_ir_fpfold.cuh`. Only the cheap part: both operands are constants built in the same piece of straight code, as in `0.05 * 0.05`, `(float)0.1`, `-5.0`. Results are those of the processor, rounded to nearest, and nothing is folded that would raise a flag other than
