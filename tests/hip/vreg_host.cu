@@ -2,7 +2,8 @@
 //   vreg_host <dump directory> [mode] [-v] [function file part]
 // The directory holds the dumps of GPUCC_DUMP_DIR with GPUCC_DUMP_STAGES=4head,4vreg and GPUCC_VREGS: the stage runs on every function of 4head
 // and must produce what the GPU produced (4vreg), op by op: every decision is independent of the lanes. Without a 4vreg
-// dump it only prints what the assignment did. Exit status 1 on a difference or a failed check.
+// dump it only prints what the assignment did. Every function is also executed, old code and new code side by side, on made-up registers and memory along
+// random ways through it (class Exec): what leaves the function must be the same. Exit status 1 on a difference or a failed check.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,9 @@
 #include <vector>
 #include <algorithm>
 #include <dirent.h>
+#include <unordered_map>
+struct VrS; static void vr_hook(const VrS& s);
+#define VR_HOOK(s) vr_hook(s)
 #define GPUCC_PARTS 0x0010u   // (GPUCC_PART_CG: the IR without the kernels)
 #include "../../src/gpu_ir.cuh"
 #include "../../src/gpu_ir_opt2.cuh"
@@ -72,6 +76,157 @@ template <class T> static std::vector<T> rd(const std::string& p) {
     if (fread(v.data(), sizeof(T), v.size(), f) != v.size()) v.clear();
     fclose(f); return v;
 }
+// ---- old code against new code, executed ----
+// The stage renames registers, turns frame slots into registers and puts stores and loads between the ops; every op of the old code has its group of
+// ops in the new one (vr_places). Both are run along the same random way, each with its own registers and frame, and what the outside sees must be
+// equal: stores through pointers, the operands of calls and jumps, the return value, and the content of every local whose address has gone
+// out, which every call reads and overwrites as a whole. Moves and address arithmetic are computed, any other op gives a value made from
+// its inputs. Contents nobody has written (and those of a scope that has ended) are "undefined" in the old code, and what depends on them is not compared.
+struct Exec {
+    const std::vector<IrOp>& A; const std::vector<IrOp>& B; const std::vector<uint32_t>& at; uint32_t n; uint32_t frame0;
+    struct Val { uint64_t v; bool u; };
+    struct Ev { uint32_t kind; uint64_t v; bool u; };
+    struct St { Val r[16], x[16]; Val fl; std::unordered_map<uint64_t, std::pair<uint8_t, bool>> mem; std::vector<Ev> ev; };
+    St s[2]; uint64_t seed = 1, heap = 0; std::vector<std::pair<int32_t, int32_t>> objs, gone;      // locals an address was taken of / of which it went out
+    static constexpr uint64_t BP = 0x7FFD80000000ull;
+    static uint64_t mix(uint64_t a, uint64_t b) { a ^= b + 0x9E3779B97F4A7C15ull + (a << 12) + (a >> 4); a *= 0xFF51AFD7ED558CCDull; return a ^ (a >> 32); }
+    static bool fr(uint64_t a) { return a - (BP - 0x1000000u) < 0x1000000ull; }
+    Val load(int k, uint64_t a, uint32_t w) {
+        Val o{0, false};
+        for (uint32_t i = 0; i < w; i++) {
+            uint8_t b; auto it = s[k].mem.find(a + i);
+            if (it != s[k].mem.end()) { b = it->second.first; o.u |= it->second.second; }
+            else { b = (uint8_t)mix(a + i, fr(a + i) ? 5 + k : heap); if (fr(a + i)) o.u = true; }
+            o.v |= (uint64_t)b << (8 * i);
+        }
+        return o;
+    }
+    void store(int k, uint64_t a, Val v, uint32_t w) { for (uint32_t i = 0; i < w; i++) s[k].mem[a + i] = {(uint8_t)(v.v >> (8 * i)), v.u}; }
+    static std::pair<int32_t, int32_t>* find(std::vector<std::pair<int32_t, int32_t>>& o, uint64_t a) { const int64_t d = (int64_t)(a - BP); for (auto& x : o) if (d >= x.first && d < x.second) return &x; return nullptr; }
+    void escape(uint64_t a) { if (!fr(a)) return; auto* o = find(objs, a); if (o && std::find(gone.begin(), gone.end(), *o) == gone.end()) gone.push_back(*o); }
+    void kill(int32_t imm) {        // the end of a scope
+        for (int32_t d = imm - 1; d >= -(int32_t)frame0; d--) s[0].mem.erase(BP + (int64_t)d);
+        auto dead = [&](const std::pair<int32_t, int32_t>& o) { return o.second <= imm; };
+        gone.erase(std::remove_if(gone.begin(), gone.end(), dead), gone.end());
+        objs.erase(std::remove_if(objs.begin(), objs.end(), dead), objs.end());      // (another scope has other objects in these bytes)
+    }
+    void step(int k, const IrOp& o, uint32_t callmask) {
+        St& t = s[k]; const O2Du du = o2_du(o);
+        auto R = [&](uint8_t r) { return t.r[r & 15u]; };
+        auto W = [&](uint8_t r, uint64_t v, bool u) { t.r[r & 15u] = {v, u}; };
+        auto ev = [&](uint32_t kind, Val v) { t.ev.push_back({kind, v.v, v.u}); };
+        if (o.op == IR_NOP || o.op == IR_FRAME_KILL || o.op == IR_CLABEL || o.op == IR_JMP) return;
+        if (o.op == IR_PUSH || o.op == IR_POP || o.op == IR_PROLOGUE_SUB_RSP || o.op == IR_LEAVE) { if (o.op == IR_PUSH && o.r1 != RBP) ev(1, R(o.r1)); if (o.op == IR_POP) W(o.r1, mix(heap, 99), false); return; }
+        if (ir_is_mem_op(o.op) || o.op == IR_LEA) {
+            bool st; const uint32_t wl = vr_acc(o.op, st); const bool sx = o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX;
+            const uint8_t base = (st || sx) ? o.r1 : o.r2;
+            Val a = base == RBP ? Val{BP, false} : base == RSP ? Val{BP - 0x800000u, false} : R(base);
+            a.v += (uint64_t)(int64_t)(int32_t)(int64_t)o.imm;
+            if (ir_has_idx(o)) { const Val i = R(ir_idx_reg(o)); a.v += i.v << ir_idx_scale(o); a.u |= i.u; }
+            if (o.op == IR_LEA || o.op == IR_LEA_IDX) {
+                if (o.op == IR_LEA && o.r2 == RBP && k == 0) { int32_t cd; uint32_t cs; o2_lea_cover(o, cd, cs); if (cs && cd < 0) { const std::pair<int32_t, int32_t> q{cd, std::min<int32_t>(0, cd + (int32_t)cs)}; if (std::find(objs.begin(), objs.end(), q) == objs.end()) objs.insert(objs.begin(), q); } }
+                W(o.r1, a.v, a.u); return;
+            }
+            const uint32_t w = wl ? 1u << (wl - 1u) : (o.op == IR_MOVSS_XM || o.op == IR_MOVSS_MX) ? 4u : 8u;
+            if (st || sx) {
+                const Val v = sx ? t.x[o.r2 & 15u] : R(o.r2); const uint64_t m = w == 8u ? ~0ull : (1ull << (8 * w)) - 1;
+                if (a.u && k == 0) { ev(2, {0, true}); return; }
+                if (!fr(a.v)) { ev(2, {a.v, a.u}); ev(3, {v.v & m, v.u}); if (k == 0 && !v.u && !sx) escape(v.v); }
+                store(k, a.v, v, w); return;
+            }
+            Val v = load(k, a.v, w); v.u |= a.u;
+            if (!fr(a.v)) ev(4, a);
+            if (!wl) { t.x[o.r1 & 15u] = v; return; }
+            switch (o.op) { case IR_MOVSXD_RM: v.v = (uint64_t)(int64_t)(int32_t)v.v; break; case IR_MOVSX_RM16: v.v = (uint64_t)(int64_t)(int16_t)v.v; break; case IR_MOVSX_RM8: v.v = (uint64_t)(int64_t)(int8_t)v.v; break; default: break; }
+            W(o.r1, v.v, v.u); return;
+        }
+        const Val a = R(o.r1), b = R(o.r2);
+        switch (o.op) {
+            case IR_MOV_RR64: if (o.r2 == RSP) { W(o.r1, BP - 0x800000u, false); return; } W(o.r1, b.v, b.u); return;
+            case IR_MOV_RR32: W(o.r1, (uint32_t)b.v, b.u); return;
+            case IR_MOVSXD_RR: W(o.r1, (uint64_t)(int64_t)(int32_t)b.v, b.u); return;
+            case IR_MOVZX_RR16: W(o.r1, (uint16_t)b.v, b.u); return; case IR_MOVZX_RR8: W(o.r1, (uint8_t)b.v, b.u); return;
+            case IR_MOVSX_RR16: W(o.r1, (uint64_t)(int64_t)(int16_t)b.v, b.u); return; case IR_MOVSX_RR8: W(o.r1, (uint64_t)(int64_t)(int8_t)b.v, b.u); return;
+            case IR_MOV_RI64: W(o.r1, o.imm, false); if (!o.imm) t.fl = {1, false}; return;
+            case IR_MOV_RI32: W(o.r1, (uint32_t)o.imm, false); if (!(uint32_t)o.imm) t.fl = {1, false}; return;
+            case IR_CALL_SYM: case IR_CALL_R64: {
+                if (o.op == IR_CALL_R64) ev(5, a);
+                for (uint32_t r = 0; r < 16u; r++) if ((callmask >> r) & 1u && r != RSP && r != RBP) { ev(6, t.r[r]); if (k == 0 && !t.r[r].u) escape(t.r[r].v); }
+                for (uint32_t r = 0; r < 16u; r++) if (O2_CALLER_SAVED >> r & 1u) W((uint8_t)r, mix(mix(seed, r), 1000 + k), true);
+                W(RAX, mix(mix(seed, heap), 7), false); W(RDX, mix(mix(seed, heap), 8), false);
+                for (uint32_t r = 0; r < 16u; r++) t.x[r] = {mix(mix(seed, r), 2000 + k), true};
+                t.x[0] = {mix(mix(seed, heap), 9), false}; t.x[1] = {mix(mix(seed, heap), 10), false}; t.fl = {mix(seed, 11 + k), true};
+                return;       // (the locals that went out: see run)
+            }
+            case IR_RET: { const uint32_t u = du.use; if (u & O2_G(RAX)) ev(7, t.r[RAX]); if (u & O2_G(RDX)) ev(7, t.r[RDX]); return; }
+            case IR_JCC: if (o.r1 != IR_CC_JTAB) ev(8, t.fl); return;
+            default: break;
+        }
+        // the general case: a value made from everything the op reads
+        Val h{mix(o.op, mix(o.imm, o.aux)), false};
+        const O2Dsc d = O2_DSC.e[o.op]; const bool same = (d.w & O2D_EQZ) && o.r1 == o.r2;
+        auto in = [&](Val v) { h.v = mix(h.v, v.v); h.u |= v.u; };
+        if (!same) { if (d.w & O2D_UG1) in(a); if (d.w & O2D_UG2) in(b); if (d.w & O2D_UX1) in(t.x[o.r1 & 15u]); if (d.w & O2D_UX2) in(t.x[o.r2 & 15u]); }
+        if (!(d.w & (O2D_UG2 | O2D_DG2 | O2D_UX2))) in({o.r2, false});
+        if (o.op == IR_SETCC) in({o.r1, false});
+        for (uint32_t f = d.fuse & 0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)); f; f &= f - 1u) in(t.r[vr_low(f)]);
+        if (d.fuse & O2_FLAGS) in(t.fl);
+        uint64_t v = h.v; const uint64_t i = o.imm;
+        switch (o.op) {
+            case IR_ADD_RR64: v = a.v + b.v; break; case IR_ADD_RR32: v = (uint32_t)(a.v + b.v); break; case IR_ADD_RI64: v = a.v + (uint64_t)(int64_t)(int32_t)i; break; case IR_ADD_RI32: v = (uint32_t)(a.v + i); break;
+            case IR_SUB_RR64: v = same ? 0 : a.v - b.v; break; case IR_SUB_RR32: v = same ? 0 : (uint32_t)(a.v - b.v); break; case IR_SUB_RI64: v = a.v - (uint64_t)(int64_t)(int32_t)i; break; case IR_SUB_RI32: v = (uint32_t)(a.v - i); break;
+            case IR_AND_RI64: v = a.v & (uint64_t)(int64_t)(int32_t)i; break; case IR_AND_RI32: v = (uint32_t)(a.v & i); break; case IR_SHL_I64: v = a.v << (o.r2 & 63u); break; case IR_XOR_RR32: case IR_XOR_RR64: v = same ? 0 : h.v; break;
+            default: break;
+        }
+        if (d.w & O2D_DG1) W(o.r1, v, h.u); if (d.w & O2D_DG2) W(o.r2, v, h.u);
+        if (d.w & O2D_DX1) t.x[o.r1 & 15u] = {v, h.u}; if (d.w & O2D_DX2) t.x[o.r2 & 15u] = {v, h.u};
+        for (uint32_t f = d.fdef & 0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)); f; f &= f - 1u) W((uint8_t)vr_low(f), mix(h.v, vr_low(f)), h.u);
+        if (du.def & O2_FLAGS) t.fl = {mix(h.v, 3), h.u}; else if (du.prop & O2P_MAYFLAGS) t.fl = {mix(h.v, t.fl.v), h.u || t.fl.u};
+    }
+    // One way through the function; the op at which the two part, or -1.
+    int run(uint64_t sd, uint32_t len) {
+        seed = sd; way.clear(); heap = mix(sd, 5); objs.clear(); gone.clear();
+        for (int k = 0; k < 2; k++) { s[k] = St{}; for (uint32_t r = 0; r < 16u; r++) { s[k].r[r] = {mix(sd, r) & 0x0000FFFFFFFFFFF8ull, false}; s[k].x[r] = {mix(sd, 50 + r), false}; } s[k].fl = {0, false}; }
+        uint32_t i = 0; uint64_t rnd = sd;
+        for (uint32_t c = 0; c < len && i < n; c++) {
+            if (seen.empty()) seen.assign(n, 0); seen[i] = 1;
+            const IrOp& o = A[i]; const uint32_t mask = (o.aux & O2_FLAGS) ? o.aux & 0xFFFFu : O2_ARG_REGS | O2_G(RAX);
+            s[0].ev.clear(); s[1].ev.clear();
+            const bool call = o.op == IR_CALL_SYM || o.op == IR_CALL_R64;
+            uint32_t q = at[i];
+            if (call) while (q < at[i + 1] && B[q].op != o.op) step(1, B[q++], 0u);
+            step(0, o, mask);
+            if (o.op == IR_FRAME_KILL && o.r1 == 0u) kill((int32_t)(int64_t)o.imm);
+            if (call) {
+                step(1, B[q++], mask);
+                for (auto& g : gone) for (int32_t d = g.first; d < g.second; d++) {
+                    const Val x = load(0, BP + (int64_t)d, 1), y = load(1, BP + (int64_t)d, 1);
+                    if (!x.u && x.v != y.v) { if (getenv("VR_SHOW")) { printf("   local [%d, %d): byte %d is %llx, was %llx\n", g.first, g.second, d, (unsigned long long)y.v, (unsigned long long)x.v); for (auto& h : gone) printf("   out: [%d, %d)\n", h.first, h.second); } return (int)i; }
+                    const Val z{mix(heap, (uint64_t)(int64_t)d) & 0xFF, false}; store(0, BP + (int64_t)d, z, 1); store(1, BP + (int64_t)d, z, 1);
+                }
+                heap = mix(heap, 21);
+                for (int k = 0; k < 2; k++) for (auto it = s[k].mem.begin(); it != s[k].mem.end();) if (!fr(it->first)) it = s[k].mem.erase(it); else ++it;
+            }
+            for (; q < at[i + 1]; q++) step(1, B[q], mask);
+            if (s[0].ev.size() != s[1].ev.size()) return (int)i;
+            for (size_t e = 0; e < s[0].ev.size(); e++) { cmps++; if (s[0].ev[e].u) { undef++; if (s[0].ev[e].kind == 2 || s[0].ev[e].kind == 4) return -1; continue; } if (s[0].ev[e].kind != s[1].ev[e].kind || s[0].ev[e].v != s[1].ev[e].v) return (int)i; }
+            const O2Du d = o2_du(o);
+            uint32_t to = i + 1u; if (d.prop & O2P_BRANCH) way.push_back(i);
+            rnd = mix(rnd, 31);
+            if (o.op == IR_JMP || (o.op == IR_JCC && (rnd & 1u))) {
+                to = (uint32_t)o.imm;
+                const uint32_t lo = to > i ? i + 1u : to, hi = to > i ? to : i;      // leaving and entering scopes
+                if (kills) for (uint32_t x = lo; x < hi; x++) if (A[x].op == IR_FRAME_KILL && A[x].r1 == 0u) kill((int32_t)(int64_t)A[x].imm);
+            } else if (d.prop & O2P_STOP) return -1;
+            i = to;
+        }
+        return -1;
+    }
+    bool kills = true; uint64_t cmps = 0, undef = 0; std::vector<uint8_t> seen; std::vector<uint32_t> way;
+};
+static uint64_t ex_cmps, ex_undef, ex_ops, ex_seen, mut_n, mut_hit; static std::vector<IrOp> ex_q; static std::vector<uint32_t> ex_at; static uint32_t ex_f0; static bool ex_kills;
+static void vr_hook(const VrS& s) { ex_q.assign(s.Q, s.Q + s.m); ex_at.assign(s.BI, s.BI + s.m + 1); ex_f0 = s.frame0; ex_kills = s.kills; }
+
 // The caller's values of the callee-saved registers the prologue does not save: on every way through the new code, a register is written only after it was
 // stored, and holds the caller's value again at every return. Returns the op where that is broken, or -1.
 static int saves_ok(const std::vector<IrOp>& q, uint32_t m, uint32_t mask) {
@@ -114,6 +269,24 @@ int main(int argc, char** argv) {
         const uint32_t r = vr_run(sy, 0u, ops.data(), n, F.empty() ? nullptr : F.data(), L.data(), a, cap, &fm, mode, m);
         cnt[r]++; ops_by[r] += n;
         { uint32_t k = 0u; for (auto& x : ops) if (x.op == IR_RESTORE64) k |= 1u << x.r1; if (k) { vr_lazy_n[0]++; vr_lazy_n[1] += vr_popc(k); } }
+        if (r == VR_OK) {
+            static const int ways = getenv("VR_WAYS") ? atoi(getenv("VR_WAYS")) : 24;
+            Exec x{ex_q, ops, ex_at, (uint32_t)ex_q.size(), ex_f0}; x.kills = ex_kills;
+            for (int w = 1; w <= ways; w++) { const int p = x.run(Exec::mix(w, n), 6000u); if (p >= 0) { printf("%s: old and new code part at op %d (way %d)\n", f.c_str(), p, w); diffs++;
+                if (getenv("VR_SHOW")) { for (int k = 0; k < 2; k++) for (auto& e : x.s[k].ev) printf("   %s event %u %llx%s\n", k ? "new" : "old", e.kind, (unsigned long long)e.v, e.u ? " undefined" : "");
+                    printf("   way:"); for (size_t i = x.way.size() > 60 ? x.way.size() - 60 : 0; i < x.way.size(); i++) printf(" %u", x.way[i]); printf("\n"); }
+                break; } }
+            ex_cmps += x.cmps; ex_undef += x.undef; ex_ops += ex_q.size(); for (uint8_t b : x.seen) ex_seen += b;
+            // VR_MUTATE=<k>: how many of k wrong registers put into the new code would be noticed
+            static const int mut = getenv("VR_MUTATE") ? atoi(getenv("VR_MUTATE")) : 0;
+            for (int w = 0; w < mut; w++) {
+                std::vector<IrOp> bad = ops; const uint64_t z = Exec::mix(w + 1, n); const uint32_t i = (uint32_t)(z % m); IrOp& o = bad[i]; const uint32_t d = O2_DSC.e[o.op].w;
+                uint8_t& f = (d & (O2D_UG2 | O2D_DG2)) ? o.r2 : o.r1; if (o.op == IR_NOP || (d & O2D_SLOW) || !(d & (O2D_UG1 | O2D_UG2 | O2D_DG1 | O2D_DG2)) || f == RSP || f == RBP) continue;
+                do f = (f + 1u + (z >> 40) % 3u) & 15u; while (f == RSP || f == RBP);
+                Exec y{ex_q, bad, ex_at, (uint32_t)ex_q.size(), ex_f0}; y.kills = ex_kills; mut_n++;
+                for (int v = 1; v <= ways; v++) if (y.run(Exec::mix(v, n), 6000u) >= 0) { mut_hit++; break; }
+            }
+        }
         if (r == VR_OK) { const int at = saves_ok(ops, m, fm.used_callee_mask); if (at >= 0) { printf("%s: a callee-saved register is lost at op %d\n", f.c_str(), at); diffs++; } }
         if (getenv("VR_OUT")) { FILE* o = fopen("vr_out.bin", "wb"); fwrite(ops.data(), 16, m, o); fclose(o); printf("mask %x\n", fm.used_callee_mask); }
         if (r == VR_CHECK || r == VR_WALK) { printf("%s: outcome %u\n", f.c_str(), r); diffs++; }
@@ -137,6 +310,7 @@ int main(int argc, char** argv) {
     if (vr_tot) printf("pinned by: escape alone %.2f%%, overlap alone %.2f%%, odd alone %.2f%%, escape and more %.2f%%, rest %.2f%%\n", 100 * vr_tot[0] / *vr_tt, 100 * vr_tot[1] / *vr_tt, 100 * vr_tot[2] / *vr_tt, 100 * vr_tot[3] / *vr_tt, 100 * vr_tot[4] / *vr_tt);
     for (int k = 0; k < 8; k++) printf("why %-28s %8llu accesses, weight %6.3f%%\n", vr_why_nm[k], (unsigned long long)vr_why[k], 100.0 * vr_whyw[k] / vr_whyt);
 #endif
+    printf("executed: %.0f%% of the ops, %llu comparisons, %.1f%% undefined", 100.0 * ex_seen / (ex_ops ? ex_ops : 1), (unsigned long long)ex_cmps, 100.0 * ex_undef / (ex_cmps ? ex_cmps : 1)); if (mut_n) printf("; %llu of %llu wrong registers noticed", (unsigned long long)mut_hit, (unsigned long long)mut_n); printf("\n");
     printf("saved where needed: %u functions, %u registers\n", vr_lazy_n[0], vr_lazy_n[1]);
     printf("outcomes:"); for (int r = 0; r < VR_NREASON; r++) if (cnt[r]) printf(" %d: %llu (%llu ops)", r, (unsigned long long)cnt[r], (unsigned long long)ops_by[r]);
     printf("\nstatic frame accesses %llu -> %llu, register moves %llu -> %llu, differences %d\n", (unsigned long long)mem0[0], (unsigned long long)mem1[0], (unsigned long long)mv0[0], (unsigned long long)mv1[0], diffs);

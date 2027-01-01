@@ -1653,6 +1653,9 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
 #ifdef VR_WHY
     vr_why_note(s);
 #endif
+#ifdef VR_HOOK
+    VR_HOOK(s);                                 // (the host tool: old ops and where they go)
+#endif
     vr_write(sy, s, lane, ops, F, c_s, c_e, fm, m2);
     VR_LAP(10);
     m = m2;
