@@ -451,6 +451,38 @@ three levels to permute.
   without `-fvectorize-fp-reassoc`): the scalar sum waits for its own last addition each step.
   syrk 1.58 s exchanged, 0.39 s as written.
 
+## Loop order at run time (`GPUCC_VECTOR_ORDER`, on; `src/gpu_loop_order.hpp`)
+
+    for (x = 0; x < s->w; x++) for (y = 0; y < s->h; y++) d->p[y * d->w + x] = 255 - s->p[y * s->w + x];
+
+The nests of the section above with the matrix as programs usually hold it. The switch is a sum of bits: 1 flat matrices whose width is known only at run time, 2 rows through pointers
+(`a[i][j]` with `double **a`), 4 members of structures (bounds, widths, pointers, arrays), 8 integer sums over the whole nest (`s += a[i * w + j]`; `+ -`, `|`, `&`, `^`),
+16 nests without a vector loop, when large, 32 `T (*const m)[n]` and `T (*restrict m)[n]` as matrices. gcc -O3 does none of the first three.
+
+- **Legal when** every stored row (the bytes of one inner count) and every other row of the nest are apart, or start at the same byte with elements of one size: then equal bytes mean the
+  same outer count, and each outer count keeps its own order. So `a[i*w+j] += a[(i-1)*w+j]` (down a column) and the update of an LU decomposition are exchanged, `a[i*w+j] += a[(i-1)*w+j-1]` is not.
+- **Tested in front**, before anything is stored: a width of at least the extent (a negative one too); bounding ranges apart, else equal strides and the distance of the starts modulo the stride; for rows
+  through pointers a walk along both lists, upwards or downwards in memory (`malloc` gives large blocks downwards), equal neighbours allowed. A list in no order is refused (the walk costs one step a row, not one a pair).
+  The row pointers, bounds, factors and members must be out of reach of every stored row. `unsigned` subscripts: the four corners must fit 32 bits; 64 bits wrap as addresses do.
+- **Then** the nest runs over plain pointers `P[t]`, one per reference and row; what holds still is read once in front. The scanner makes the vector loop of it. With scalars that belong to one outer count
+  (`s = 0; for (i) s += ..; c[j] = s`) in strips of 1024.
+- **Refused**: floating-point sums over the whole nest (their order would change), stores selected by the inner counter alone, a reference that the exchange would turn into a column (transposing), `if`, calls, exits.
+- At least 32 outer and 4 inner counts. Without a vector loop only from 1 MB on, where the original misses the second-level cache.
+
+Nanoseconds per element, off / on:
+
+| inner x outer | flat `double`, `+= b * s` | rows `double` | picture, bytes | sum of `int` | down a column, `int` |
+|---|---|---|---|---|---|
+| 4 x 32 | 0.48 / 0.14 | 0.46 / 0.21 | 0.80 / 0.12 | 0.46 / 0.09 | 0.90 / 0.90 |
+| 32 x 32 | 0.44 / 0.12 | 0.45 / 0.23 | 0.75 / 0.08 | 0.46 / 0.07 | 0.56 / 0.09 |
+| 200 x 200 | 0.60 / 0.15 | 0.64 / 0.16 | 0.91 / 0.03 | 0.45 / 0.04 | 0.45 / 0.07 |
+| 1500 x 1500 | 2.11 / 0.21 | 3.34 / 0.46 | 1.31 / 0.03 | 0.83 / 0.03 | 0.92 / 0.05 |
+
+- Over the 174 programs (on against off): 17 change, mean -2.8% cycles, -1.6% instructions, all outputs equal. 16 of them are TSVC (LoopRestructuring -77%), through the pointers to rows; no other program has such a nest except lud.
+- **The same array in two spellings** (`a[i][j] += a[i - 1][j]`, subscripts of their own): `exchange()` leaves it to this rule first, because its bounding ranges always meet.
+
+Tests: `tests/hip/vector/fuzz_order.py <seed>` (random nests) and `tests/hip/vector/order.c` (flat, sums, rows, members, each with look-alikes: dependences, overlap, a width below the extent, rows that repeat, run into each other or are the list itself, stores that change the bounds).
+
 ## Splitting a loop at one step
 
     for (j = 0; j < n; j++) path[i][j] = f(path[i][j], path[i][k], path[k][j]);     /* floyd-warshall */
@@ -631,6 +663,54 @@ Not done: `vpmaddubsw` saturates at 16 bits and needs its bytes interleaved, and
 `vpmaddwd` and the addition in one: three instructions instead of four for 16 elements, on paper a quarter of the instructions of such a sum; no EVEX encoder yet.
 
 Tests: `tests/hip/words.c` (`-DTRACE` prints every step), `tests/hip/vector/fuzz_words.py`.
+
+## Byte loops (`GPUCC_VECTOR_BYTES`, on)
+
+    for (..) if (p[i] == '\n') c++;        for (..) bad |= a[i] != b[i];        for (..) if (p[i] < 32 || p[i] > 126) ok = 0;
+    for (..) { char c = s[i]; d[i] = c >= 'A' && c <= 'Z' ? c + 32 : c; }          for (..) sum += p[i];
+
+`src/gpu_vec_bytes.hpp`. Why gcc -O3 had these and gpucc not: a count in `long` over bytes ("condition and accumulator of different width"), `r |= x == t` ("comparison result used as
+a number"), temporaries of 8 or 16 bits, character constants (`'\n'` was not understood at all, in any loop).
+
+- **Lanes of the element's size**, 32 bytes a vector. A comparison gives C's answer in 8 bits if both sides fit them (interval arithmetic); `(unsigned)(c - 'a') < 26` is known; a side known only at
+  run time (`int t`) is asked in front of the vectors.
+- **Counts** of any width: masks are added up as bytes, `vpsadbw` makes 64-bit sums of them, once for four vectors. Sums of bytes likewise. A flag set under a condition needs one OR.
+- **Short loops**: four vectors, then one each of 32, 16 and 8 bytes; the vectors start at 8 bytes.
+- Wider elements, where everything else refused the loop: counts in `long` and flags over `int`, `long`, `float`, `double`.
+- **A comparison as a number**, `(long)(a[i] == t)`, `-(x > y)`, `(x > y) * z`: the mask and 1 (or a count). Until 2027-01-01 a cast, a sign or a shift took the mask itself, -1 for 1: wrong code.
+
+Nanosecond-sized loops, cycles per call, lowest of 9 (about 19 is the clock itself):
+
+| elements | 32 | 64 | 300 | 1000 |
+|---|---:|---:|---:|---:|
+| count: gcc -O3 / gcc znver4 / before / now | 18 / 20 / 24 / 19 | 18 / 20 / 56 / 19 | 71 / 34 / 251 / 20 | 252 / 82 / 836 / 20 |
+| any, `int` | 18 / 20 / 27 / 19 | 18 / 20 / 62 / 19 | 58 / 20 / 263 / 20 | 128 / 53 / 860 / 66 |
+| lower case | 18 / 20 / 48 / 19 | 18 / 20 / 85 / 19 | 27 / 21 / 354 / 20 | 93 / 22 / 1111 / 48 |
+| match length | 18 / 21 / 24 / 19 | 36 / 40 / 43 / 19 | 133 / 145 / 147 / 40 | 408 / 447 / 454 / 100 |
+| string length | 18 / 20 / 19 / 19 | 18 / 20 / 36 / 20 | 18 / 19 / 140 / 20 | 18 / 19 / 437 / 50 |
+
+(gcc calls `strlen`.) Whole programs, 174 of them, rule off against on: 14 change, mean cycles -0.08%, instructions -0.02%; zlib -3.1% instructions. These loops are written often and are hardly ever hot.
+
+## Loops that end at an element (`GPUCC_VECTOR_SCAN=1`, off by default)
+
+    while (i < n && a[i] == b[i]) i++;        while (*p && *p != '"') p++;        while (ip > anchor && match > low && ip[-1] == match[-1]) { ip--; match--; len++; }
+
+`src/gpu_vec_scan.hpp`: in front of the loop, which stays as written, code runs ahead 32 bytes at a time to the element that ends it. Upwards and downwards, up to four elements a step, any condition
+the byte lanes can do, with bounds or without one. One element, one comparison and a bound stay with `GPUCC_SEARCH` ([gaps.md](gaps.md)).
+
+- The loop itself takes the first six steps; only then are bounds, pointers and vectors set up, because most such loops end at once.
+- A vector is read only where it stays inside the page of the element in front of it, which the source has read; across the end of a page it goes element by element.
+- Refused: `a[i] == x || b[i] == y` (`b[i]` may never have been read), stores, calls, another step than one, elements that move in different directions.
+
+**Off, because it does not pay.** 174 programs, rule off against on: 21 change, mean cycles +0.05%, instructions +0.10%. The best are FreeBench neural, bc and spiff (-1.1 to -1.2% cycles, within the noise of
+one run), the worst is SIBsim4 (+6.3%), whose match loops end after a few elements: the count over the first six steps alone costs that much. A first version, with bounds and pointers set up before the
+first step, was no better (+0.10%, SIBsim4 +3.6%). In long runs it is 4 to 9 times as fast (table above, match and string length, measured with the rule on), so a program that has them
+can ask for it. To have it on by default somebody must know the length of the runs, from `-fprofile-use` for instance.
+
+Tests of both: `tests/hip/vector/bytes.c` (every length 0 to 70, a hit at every place, unmapped pages right behind it, overlap, look-alikes), `fuzz_bytes.py`, `masknum.c`.
+
+**Not done** (samples: the ten loops of the task): bit mask of matches into a word (`m |= 1u << i`: `vpmovmskb` is a value of the builtin now), 16-entry table (`vpshufb`), byte order (`vpshufb`),
+largest value with its place. Judging by the two kinds above, expect nothing from them in whole programs: build one only for a program that needs it. `while (*s)` loops that count or change something.
 
 ## The remainder (`GPUCC_VECTOR_LAP`, on)
 

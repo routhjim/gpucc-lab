@@ -12,6 +12,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "reassoc")) o.fp_reassoc = o.sum_fma = true;
         if (!strncmp(argv[i], "unroll=", 7)) o.unroll = atoi(argv[i] + 7);
         if (!strcmp(argv[i], "copy")) o.wide_copy = true;
+        if (!strncmp(argv[i], "order=", 6)) o.order = atoi(argv[i] + 6);
     }
     std::string in((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>()), out;
     std::vector<std::string> rep;

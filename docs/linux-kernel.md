@@ -1,5 +1,7 @@
 # Booting Linux 6.12.6 Compiled on GPU
 
+> The first part is the original project's text. What this fork builds and boots on AMD is in the section [gpucc-lab on AMD](#gpucc-lab-on-amd-rx-7900-xtx-hip-boot-with-per-file-flags-2026-12-30).
+
 `gpucc` compiles **100% of the C translation units** in both a minimal uniprocessor (695 C files) and an expanded SMP (1,648 C files, 1.46M LOC) Linux 6.12.6 `x86_64` kernel, links `vmlinux`, and boots cleanly in QEMU.
 
 ---

@@ -6137,7 +6137,7 @@ struct FuncCompilerT {
         if (has_expr) gen_assign(depth + 1);   // the address, in RAX
         cur.match(TK_RPAREN);
         a.vec_insn(insn, l, (uint8_t)d, (uint8_t)s1, (uint8_t)s2, (uint8_t)imm, has_expr, RAX, 0);
-        return {TID_VOID, false, 0, 0};
+        return {insn == VI_VPMOVMSKB && d == RAX ? TID_U32 : TID_VOID, false, 0, 0};       // (one bit per byte is a value)
     }
 
     __device__ __noinline__ ExprVal gen_postfix(int depth) {

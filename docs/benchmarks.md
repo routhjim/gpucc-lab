@@ -1,5 +1,7 @@
 # Benchmarks
 
+> These are the measurements of the original project ([kklemon/gpucc](https://github.com/kklemon/gpucc)) on an NVIDIA card. For this fork on AMD see [progress-amd.md](progress-amd.md), [suites-amd.md](suites-amd.md) and the README.
+
 All measurements below were collected on the same machine:
 - **GPU**: NVIDIA GeForce RTX 3090 (`sm_86`, 82 SMs, 24 GiB GDDR6X, CUDA 13.2)
 - **CPU**: AMD EPYC 7H12 (31.125 vCPUs via cgroup quota), Ubuntu 24.04
