@@ -56,6 +56,7 @@ struct Options {
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
     std::vector<size_t> keep_from;   // source offsets of nests that stay as written (their exchange gave no vector loop)
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
+    bool counter = true;       // the loop counter as a value: a[i] = i * k (GPUCC_VECTOR_COUNTER=0: off)
     bool members = true;       // `s->n`, `s->x[i]`, `g.tab[i]` like variables and arrays (GPUCC_VECTOR_MEMBERS=0: off)
     bool walk = true;          // loops that step pointers become loops with subscripts, see walk() (GPUCC_VECTOR_WALK=0: off)
     bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
@@ -687,6 +688,7 @@ private:
                     if (!declarator(r, y, name, fn)) { ok = false; break; }
                     if (fn) { y.k = K_NONE; y.st = -1; }
                     if (is(r, ":")) { y.k = K_NONE; y.st = -1; while (r < e && !is(r, ",") && !is(r, ";")) r = skip_group(r); }      // a bit-field has no address
+                    if (y.param) { y.k = K_NONE; y.param = false; }                           // (a pointer to rows)
                     if (!name.empty()) m[name] = y;
                 }
                 if (is(r, ",")) r++;
@@ -732,6 +734,12 @@ private:
         if (is(p, "(")) {   // (*name)(...), (*name)[n], (name): not a shape this file handles
             const uint32_t e = match_close(p);
             if (e >= T.size()) return false;
+            if (opt.members && is(p + 1, "*") && is_name(p + 2) && p + 3 == e && is(e + 1, "[") && !sy.ptr && !sy.dims) {      // `T (*m)[n]`: a pointer to rows, like a parameter `T m[][n]`
+                name = tx(p + 2); sy.dims = 1; sy.param = true; p = e + 1;
+                while (is(p, "[")) { sy.dims++; p = skip_group(p); }
+                skip_attrs(p);
+                return true;
+            }
             for (uint32_t j = p + 1; j < e; j++) if (is_name(j)) { name = tx(j); break; }
             sy.k = K_NONE;
             p = e + 1;
@@ -990,7 +998,8 @@ private:
         }
         if (is(pos, ".") || is(pos, "->") || is(pos, "++") || is(pos, "--")) return bad("member access or increment");
         if (name == var || (nest_mode && name == var2)) {
-            if (!in_idx) return bad("counter used as a value");
+            if (!in_idx && (nest_mode || !opt.counter || is(pos, "["))) return bad("counter used as a value");
+            if (!in_idx) { int n = mk(Node::LOOPVAR, -1, -1, t0); N[n].k = var_k; uses_counter = true; return n; }     // (a vector of its next values)
             if (is(pos, "[")) return bad("counter subscripted");
             int n = mk(Node::LOOPVAR, -1, -1, t0);
             if (nest_mode) N[n].ref = name == var ? 0 : 1;   // which of the nest's two counters
@@ -1193,6 +1202,10 @@ private:
         if (eat("-")) { int e = unary(); if (e < 0) return -1; return mk(Node::NEG, e, -1, t0); }
         if (eat("+")) { int e = unary(); if (e < 0) return -1; N[e].t0 = t0; return e; }
         if (eat("~")) { int e = unary(); if (e < 0) return -1; return mk(Node::BNOT, e, -1, t0); }
+        if (opt.counter && !in_idx && !nest_mode && is(pos, "!")) {
+            pos++; const int e = unary(); if (e < 0) return -1;
+            return is_mask(N[e].op) ? mk(Node::LNOT, e, -1, t0) : against_zero(Node::EQ, e);
+        }
         if (is(pos, "!") || is(pos, "*") || is(pos, "&") || is(pos, "++") || is(pos, "--") || is(pos, "sizeof")) return bad("unary operator");
         return primary();
     }
@@ -1268,7 +1281,7 @@ private:
             case Node::LIT: case Node::SCAL: N[n].inv = true; return n;
             case Node::TEMP: return n;
             case Node::REF: refs[N[n].ref].loaded = true; return n;
-            case Node::LOOPVAR: bad("counter used as a value"); return -1;
+            case Node::LOOPVAR: if (N[n].k == K_NONE) { bad("counter used as a value"); return -1; } return n;
             case Node::CAST: {
                 int a = ty(N[n].a); if (a < 0) return -1;
                 const Kind to = N[n].k;
@@ -1367,9 +1380,18 @@ private:
             default: bad("expression"); return -1;
         }
     }
+    int against_zero(Node::Op op, int n) {
+        Node z; z.op = Node::LIT; z.k = K_I32; z.inv = true; N.push_back(z);
+        Node m; m.op = op; m.a = n; m.b = (int)N.size() - 1; m.t0 = N[n].t0; m.t1 = N[n].t1;
+        N.push_back(m);
+        return (int)N.size() - 1;
+    }
     int tymask(int n) {
         if (n < 0 || fail) return -1;
-        if (!is_mask(N[n].op)) { bad("condition is not a comparison"); return -1; }
+        if (!is_mask(N[n].op)) {                            // `if (x & 1)`: is it different from zero?
+            if (!opt.counter) { bad("condition is not a comparison"); return -1; }
+            n = against_zero(Node::NE, n);
+        }
         return ty(n);
     }
 
@@ -1549,6 +1571,24 @@ private:
         release(t, true);
     }
     // `Q += vf steps` for every such reference, behind the code of one vector
+    // The counter as a value: register counter_reg holds its next values, one per lane, and moves on by a whole vector behind each one.
+    bool uses_counter = false;
+    int counter_reg = -1, counter_by = -1;
+    bool start_counter() {
+        counter_reg = counter_by = -1;
+        if (!uses_counter) return true;
+        counter_reg = alloc(true); counter_by = alloc(true); const int t = alloc(true);
+        if (fail) return false;
+        const bool q = ksize(var_k) == 8;
+        ins(pre, VI_BCAST, 0, t, 0, 0, VK_I64, "(0x0706050403020100L)");
+        ins(pre, q ? VI_VPMOVZXBQ : VI_VPMOVZXBD, L(var_k), t, 0, t, 0);
+        ins(pre, VI_BCAST, L(var_k), counter_reg, 0, 0, kvk(var_k), "(" + var + ")");
+        ins(pre, q ? VI_VPADDQ : VI_VPADDD, L(var_k), counter_reg, counter_reg, t, 0);
+        ins(pre, VI_BCAST, L(var_k), counter_by, 0, 0, kvk(var_k), "(" + std::to_string(vf) + ")");
+        release(t, true);
+        return true;
+    }
+    void step_counter() { if (counter_reg >= 0) ins(body, ksize(var_k) == 8 ? VI_VPADDQ : VI_VPADDD, L(var_k), counter_reg, counter_reg, counter_by, 0); }
     void step_cols() {
         for (auto& r : refs) if (r.col) { const std::string g = pname + std::to_string(r.group); body += g + "Q += " + g + "DV; "; }
     }
@@ -1631,6 +1671,7 @@ private:
         if (nd.inv && nd.op != Node::CONV)
             return invariant(ntext(n), k, opt.tight && nd.op == Node::SCAL && nd.ref >= 0 && !irefs[nd.ref].stored && kfloat(k) && nd.k == k && irefs[nd.ref].sym.k == k && ntext(n) == irefs[nd.ref].text);
         switch (nd.op) {
+            case Node::LOOPVAR: return {counter_reg, false};
             case Node::AVG: {
                 const int nb = nd.b;
                 R a = gen(nd.a), b = gen(nb);
@@ -2960,7 +3001,7 @@ private:
 
     // The loop at token i (`for`), ending before token fe. True: `out` replaces it.
     bool loop(uint32_t i, uint32_t fe, std::string& out, std::string& what) {
-        N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); path_via.clear();
+        N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); path_via.clear(); uses_counter = false;
         inv_reg.clear(); load_reg.clear(); ref_uses.clear(); pre.clear(); body.clear(); post.clear();
         fail = false; in_idx = false; in_cond = false; why.clear(); ones_reg = -1; cur_copy = 0; past_header = false;
         const uint32_t lp = i + 1, rp = match_close(lp);
@@ -3876,6 +3917,7 @@ private:
                 else ins(pre, VI_VPXOR, wide ? 1 : 0, r, r, r, 0);
             }
         }
+        if (!start_counter()) return false;
         if (outer_mode) for (auto& h : held) {
             h.second.clear();
             const Kind k = refs[h.first].sym.k;
@@ -3890,7 +3932,7 @@ private:
             for (auto& t : temps) t.reg = -1;
             for (auto& st : stmts) if (!gen_stmt(st, acc_reg)) return false;
             for (auto& t : temps) if (t.reg >= 0) { release(t.reg, true); t.reg = -1; }
-            step_cols();
+            step_cols(); step_counter();
         }
         // what is left after the unrolled passes, one vector at a time
         std::string tail;
@@ -3901,7 +3943,7 @@ private:
             const int vf0 = vf; const bool wide0 = wide;
             if (halve) { vf = vf1; wide = false; }
             for (auto& st : stmts) if (!gen_stmt(st, acc_reg)) return false;
-            step_cols();
+            step_cols(); step_counter();
             tail.swap(body); body.swap(main_body);
             vf = vf0; wide = wide0;
         }
