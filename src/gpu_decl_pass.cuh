@@ -382,6 +382,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
     TokCursor& cur, TuEnv& env, uint32_t base_tid, uint32_t& out_name_tok, bool allow_abstract, int depth,
     const LocalTypedefTable* ltabs = nullptr,
     uint16_t* io_flags = nullptr, uint16_t* io_align = nullptr, DeclAttrInfo* io_attr = nullptr);
+__device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs = nullptr);
 static __device__ __noinline__ uint32_t parse_type_name(TokCursor& cur, TuEnv& env, int depth,
     const LocalTypedefTable* ltabs = nullptr);
 static __device__ __noinline__ int64_t  parse_const_expr(TokCursor& cur, TuEnv& env, int depth, uint8_t* out_ct = nullptr, const LocalTypedefTable* ltabs = nullptr);
@@ -472,6 +473,10 @@ __device__ inline void skip_gnu_attrs(
     static constexpr uint64_t H_PMSSTRUCT    = decl_fnv1a_cstr("__ms_struct__");
     static constexpr uint64_t H_P32          = decl_fnv1a_cstr("gpucc_ptr32");
 
+    auto set_align = [&](int64_t av) {
+        if (av > 32768) tu_diag(env, TUD_ALIGN);
+        else if (av > (int64_t)align_ov) align_ov = (uint16_t)av;
+    };
     while (cur.pos < cur.end) {
         uint8_t k = cur.kind();
         if (k == TK_EXTENSION || k == TK_NORETURN || k == TK_THREAD) {
@@ -573,12 +578,11 @@ __device__ inline void skip_gnu_attrs(
                         } else if ((h == H_ALIGNED || h == H_PALIGNED) &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN) {
                             if (cur.ts->d_kind[i+2] == TK_INT && i + 3 < cur.pos && cur.ts->d_kind[i+3] == TK_RPAREN) {
-                                uint16_t al = (uint16_t)cur.ts->d_val[i+2];
-                                if (al > align_ov) align_ov = al;
+                                set_align((int64_t)cur.ts->d_val[i+2]);
                             } else {
                                 TokCursor ac{cur.ts, i + 2, cur.pos, cur.dscr};
                                 int64_t av = parse_const_expr(ac, env, 0);
-                                if (av > 0 && av <= 4096 && (uint16_t)av > align_ov) align_ov = (uint16_t)av;
+                                set_align(av);
                             }
                         }
                     }
@@ -590,8 +594,10 @@ __device__ inline void skip_gnu_attrs(
             cur.pos++;
             if (cur.kind() == TK_LPAREN) {
                 cur.pos++;
-                uint16_t al = (uint16_t)parse_const_expr(cur, env, 0);
-                if (al > align_ov) align_ov = al;
+                if (is_type_start(cur, env)) {   // _Alignas(type)
+                    const uint32_t at = parse_type_name(cur, env, 1);
+                    if (at < env.max_types) set_align(env.types[at].align);
+                } else set_align(parse_const_expr(cur, env, 0));
                 cur.match(TK_RPAREN);
             }
             continue;
@@ -641,7 +647,7 @@ __device__ inline void skip_gnu_attrs(
 }
 
 // Check if current token starts a type specifier / qualifier / storage class
-__device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs = nullptr) {
+__device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs) {
     uint8_t k = cur.kind();
     switch (k) {
         case TK_VOID: case TK_BOOL: case TK_CHAR_KW: case TK_SHORT: case TK_INT_KW:
@@ -4517,6 +4523,17 @@ static __device__ __noinline__ uint32_t parse_type_name(TokCursor& cur, TuEnv& e
     return parse_declarator(cur, env, base, dummy, true, depth + 1, ltabs);
 }
 
+// The alignment a declaration of a variable asks for also holds for one without it (`extern _Alignas(64) int a; int a;`).
+static __device__ __forceinline__ void note_decl_align(TuEnv& env, int32_t sid, uint32_t dalign) {
+    if (sid < 0 || dalign < 2u) return;
+    const uint8_t l = (uint8_t)(31 - __clz((int)dalign));
+    if (l > env.syms[sid].decl_align) env.syms[sid].decl_align = l;
+}
+static __device__ __forceinline__ uint32_t decl_align_of(const TuEnv& env, int32_t sid, const TypeRec& vt) {
+    const uint32_t a = 1u << env.syms[sid].decl_align;
+    return a > vt.align ? a : (vt.align ? vt.align : 1u);
+}
+
 // ============================================================
 // Global Constant / Aggregate / Designated Initializer Emitter (.data / .rela.data)
 // ============================================================
@@ -6293,9 +6310,10 @@ __device__ inline void run_tu_decl_pass_dev(
                         if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                     }
 
+                    note_decl_align(env, sid, dalign);
                     if (has_init && sid >= 0) {
                         const TypeRec& vt = env.types[decl_tid];
-                        uint32_t al = (dalign > vt.align) ? dalign : (vt.align ? vt.align : 1);
+                        const uint32_t al = decl_align_of(env, sid, vt);
                         uint32_t sz = vt.size ? vt.size : 8;
                         if (vt.kind == TY_STRUCT) sz += struct_flex_extra_bytes(cur, env, decl_tid);
                         uint8_t vsec = (dattr.sec_len > 0)
@@ -6329,7 +6347,7 @@ __device__ inline void run_tu_decl_pass_dev(
                                // `int A[];` is only a declaration until a later `int A[32];` gives the size
                                !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {
                         const TypeRec& vt = env.types[decl_tid];
-                        uint32_t al = (dalign > vt.align) ? dalign : (vt.align ? vt.align : 1);
+                        const uint32_t al = decl_align_of(env, sid, vt);
                         uint32_t sz = vt.size ? vt.size : 8;
                         uint8_t vsec = (dattr.sec_len > 0)
                             ? tu_get_or_add_custom_sec(env, ts.d_src, dattr.sec_off, dattr.sec_len, false, (dflags & SF_CONST) != 0, true, al)
@@ -8830,6 +8848,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
                         uint64_t h = __ldg(tvals + i);
                         if (h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS ||
                             h == H_MODE || h == H_PMODE || h == H_CLEANUP || h == H_PCLEANUP ||
+                            h == decl_fnv1a_cstr("aligned") || h == decl_fnv1a_cstr("__aligned__") ||
                             h == decl_fnv1a_cstr("gpucc_ptr32")) return false;
                     }
                 }
@@ -11729,10 +11748,11 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                             }
 
+                            note_decl_align(env, sid, dalign);
                             if (has_init && sid >= 0) {
                                 ensure_type_complete(env, &ts, decl_tid, (DeclScratchHdr*)dscr, 0);
                                 const TypeRec& vt = env.types[decl_tid];
-                                uint32_t al = (dalign > vt.align) ? dalign : (vt.align ? vt.align : 1);
+                                const uint32_t al = decl_align_of(env, sid, vt);
                                 uint8_t vsec = (dattr.sec_len > 0)
                                     ? tu_get_or_add_custom_sec(env, ts.d_src, dattr.sec_off, dattr.sec_len, false, (dflags & SF_CONST) != 0, false, al)
                                     : ((env.syms[sid].is_defined && env.syms[sid].section >= SEC_FIRST_CUSTOM) ? env.syms[sid].section : SEC_DATA);
@@ -12057,7 +12077,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                !(env.types[decl_tid].kind == TY_ARRAY && !env.types[decl_tid].is_complete)) {
                                 ensure_type_complete(env, &ts, decl_tid, (DeclScratchHdr*)dscr, 0);
                                 const TypeRec& vt = env.types[decl_tid];
-                                uint32_t al = (dalign > vt.align) ? dalign : (vt.align ? vt.align : 1);
+                                const uint32_t al = decl_align_of(env, sid, vt);
                                 uint32_t sz = vt.size ? vt.size : 8;
                                 uint8_t vsec = (dattr.sec_len > 0)
                                     ? tu_get_or_add_custom_sec(env, ts.d_src, dattr.sec_off, dattr.sec_len, false, (dflags & SF_CONST) != 0, true, al)
