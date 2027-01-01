@@ -167,6 +167,10 @@ struct CliOpts {
     // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
     TargetDesc target = target_preset_znver4();
     bool print_target = false;
+    int fp_contract = -1;           // -ffp-contract=: 1 fast, 0 off (and on: see docs/target.md), -1 not given
+    bool fast_math = false, cpu_named = false, std_iso = false;   // -ffast-math; -march=znver4, -march=native or -mfma; -std=c11, -ansi and the like (not gnu11)
+    // May a*b+c become one fused operation? gcc's rules; without any of these options no, so that results are those of plain x86-64.
+    bool contract() const { return target.fma && !opt_level0 && (fp_contract >= 0 ? fp_contract == 1 : fast_math || (cpu_named && !std_iso)); }
     uint8_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
     std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
@@ -365,6 +369,7 @@ static void cli_target_finish(CliOpts& opt) {
     gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
     if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint8_t)strtoul(e, nullptr, 0);
     gpucc_target_cfg_ref().fe_off = opt.fe_off;
+    if (opt.contract() && cf_target_ext(opt.compile_flags)) gpucc_target_cfg_ref().isa |= TGT_FP_CONTRACT;
 }
 
 static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
@@ -390,6 +395,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             if (cpu == "znver4" || cpu == "native" || cpu == "x86-64" || cpu == "generic") {
                 const TargetDesc old = opt.target; std::string e;
                 target_parse(opt.target, cpu, e);
+                if (a[2] == 'a') opt.cpu_named = true;
                 if (a[2] == 't') {
 #define X(n) opt.target.n = old.n;
                     X(bmi1) X(bmi2) X(lzcnt) X(popcnt) X(movbe) X(adx) X(avx2) X(fma) X(avx512) X(sha) X(vaes) X(gfni)
@@ -399,6 +405,13 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             }
             continue;
         }
+        if (a == "-mfma") { opt.target.fma = 1; opt.cpu_named = true; continue; }
+        if (a == "-mno-fma") { opt.target.fma = 0; continue; }
+        if (a.rfind("-ffp-contract=", 0) == 0) { opt.fp_contract = a == "-ffp-contract=fast"; continue; }
+        if (a == "-ffast-math") opt.fast_math = true;       // (and more below)
+        if (a == "-fno-fast-math" || a == "-fno-associative-math") { opt.vector_fp_reassoc = false; if (a[5] == 'f') opt.fast_math = false; continue; }
+        if (a.rfind("-std=", 0) == 0) opt.std_iso = a[5] != 'g';
+        if (a == "-ansi") opt.std_iso = true;
         if (a == "--client" || a == "--daemon" || a == "--daemon-stop") continue;
         if (a == "--daemon-sock" && i + 1 < argc) { i++; continue; }
         if (a == "-c") { opt.compile_only = true; }
@@ -1335,7 +1348,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
-                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024) | (opt.vector_walk ? 0 : 2048) | (opt.vector_members ? 0 : 4096) | (opt.vector_counter ? 0 : 8192) | (opt.vector_lap ? 0 : 16384) | (opt.vector_block ? 0 : 65536) | (opt.vector_index ? 0 : 131072) | (opt.vector_down ? 0 : 262144) | (opt.vector_outer ? 0 : 524288)) : 0);
+                                          (opt.target.fma ? 0 : 128) | (opt.contract() ? 1 << 20 : 0) | (opt.fp_contract == 0 ? 1 << 21 : 0) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024) | (opt.vector_walk ? 0 : 2048) | (opt.vector_members ? 0 : 4096) | (opt.vector_counter ? 0 : 8192) | (opt.vector_lap ? 0 : 16384) | (opt.vector_block ? 0 : 65536) | (opt.vector_index ? 0 : 131072) | (opt.vector_down ? 0 : 262144) | (opt.vector_outer ? 0 : 524288)) : 0);
         {   // small pointers: only with every file of the program in this wave
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
             if (opt.only_if_taken) rq.none = nothing_taken;

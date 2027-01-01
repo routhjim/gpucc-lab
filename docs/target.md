@@ -66,7 +66,7 @@ To add a field: one line in `GPUCC_TARGET_FIELDS` (name, generic value, znver4 v
 | `movbe` | 0 | 1 | instruction selection: `movbe` |
 | `popcnt` | 0 | 1 | code generator: `popcnt` for `__builtin_popcount*`, else an in-line bit count |
 | `avx2`, `vector_bits` | 0, 128 | 1, 256 | the loop vectoriser runs only with `avx2` and at least 256 bits |
-| `fma` | 0 | 1 | the vectoriser's FMA contraction (under `-fvectorize-fp-reassoc`) |
+| `fma` | 0 | 1 | `fma()` as one instruction, and the contraction of `a*b+c` where it is allowed ([below](#fused-multiply-add)) |
 | `mem_renaming` | 0 | 1 | instruction selection and the combiner: a load from a frame slot is not folded into `rorx` / `movbe` or an arithmetic op (see below) |
 | `func_align` | 16 | 64 | ELF layout: alignment of function starts and of `.text` |
 | `func_pad` | 0 | 0 | ELF layout and lowering: start functions this far after an aligned address (measurement only) |
@@ -103,6 +103,61 @@ working. Each sets one field.
 
 Switches that are not properties of a processor stay what they were: `GPUCC_OPT2`,
 `GPUCC_INLINE_SMALL`, `GPUCC_INLINE_LOOPS`, `GPUCC_VECTORIZE`, `GPUCC_VECTOR_UNROLL`, `GPUCC_PGO`.
+
+## Fused multiply-add
+
+With `fma` in the table, two things happen.
+
+**`fma()` is one instruction, always.** `fma`, `fmaf`, `__builtin_fma` and `__builtin_fmaf` become `vfmadd`; a negated operand
+goes into the instruction (`vfmsub`, `vfnmadd`, `vfnmsub`), and so do a load and a constant. In a vectorised loop it is the packed
+form. The result is that of the C library to the last bit. The library's `fma` sets no `errno`, so there is no condition (gcc 16
+does the same, also without `-fno-math-errno`). The call stays when the target has no FMA (`--target=generic`, `-mno-fma`), when the
+program defines or hides the name, and through a function pointer. `-fma(a, b, c)` keeps its negation: folding it, as gcc does,
+gives the other zero when the sum is exactly zero.
+
+**`a * b + c` is contracted when the options allow it**: the product is then not rounded, and the last digits differ from separate
+operations. The rules are gcc's:
+
+| options | contracted |
+|---|---|
+| none of the following (the default) | no: the results are those of plain x86-64, which is what they are compared with |
+| `-ffp-contract=fast`, `-ffast-math` | yes, also with `-std=c11` |
+| `-march=znver4`, `-march=native`, `-mfma` | yes, unless the last `-std=` is an ISO one (`-std=c11`, `-ansi`; `-std=gnu11` is not) |
+| `-ffp-contract=off` | never, whatever else is given, in whatever order |
+| `-ffp-contract=on` | no (gcc 16 fuses within one expression; not fusing is always allowed) |
+| `-O0`, or no FMA in the target | no |
+
+Differences: gcc contracts under `-ffast-math` only if `-mfma` or an `-march` came with it, because its default target has no FMA; the
+default target here has. `-fvectorize-fp-reassoc` and `-fassociative-math` alone fuse only inside the sums they reorder.
+
+Where: in vectorised loops when the expression is translated (`fused()` in `src/gpu_vec_rewrite.hpp`), everywhere else on the finished
+IR (`src/gpu_ir_fma.cuh`), which also folds the operands. A product that is used a second time is not fused. Of `a*b + c*d` one
+product is, which one is not specified.
+
+Zen 4, measured with loops of a few instructions (cycles of latency): add 3, fused 4, multiply and then add 6. Both ways do two
+a cycle. So fusing saves an instruction, makes a chain through the *product* a third faster (`s = s * x + c`), and makes a chain through
+the *sum* a third slower (`s += a * b`). Hence a scalar sum that comes round from the iteration before stays apart when its loop has fewer than 20 other
+instructions for each such addition, or 60 when it goes through memory (`x[i] += a * b` in a loop over j) (`o2y_chain`). Vectorised sums have several partial sums and are fused.
+
+Tests: `tests/hip/fma.c` (against the C library: NaN, infinities, signed zeros, denormals, overflow, every operand shape),
+`tests/hip/fma_own.c`, `tests/hip/fuzz_fma.py` (random programs on small whole numbers, where fusing must change nothing).
+
+Gain of contraction under `-ffast-math`, against `-ffast-math -ffp-contract=off`, no GPU offload, PolyBench LARGE, one run each. Instructions
+fall by 5 to 25% where products are added; cycles mostly do not, because Zen 4 is limited there by latency or memory, and single
+cycle numbers scatter by 5% or more:
+
+| | instructions | cycles |
+|---|---:|---:|
+| fdtd-2d | 0.75 | 1.01 |
+| heat-3d | 0.80 | 1.00 |
+| deriche | 0.87 | 0.93 |
+| syr2k, adi | 0.87, 0.88 | 1.00, 1.01 |
+| symm | 0.91 | 0.93 to 0.96 |
+| gramschmidt | 0.90 | 0.99 |
+| n-body | 0.94 | 0.99 |
+| oourafft | 0.94 | 0.96 |
+| FloatMM, spectral-norm, gemm, 2mm | 1.00 | 1.00 (gemm 0.98) |
+| syrk (as before: its sums were fused already) | 0.77 | 1.07 |
 
 ## Instruction selection
 

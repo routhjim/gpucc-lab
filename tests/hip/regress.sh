@@ -468,6 +468,23 @@ for v in "A=1" "GPUCC_XCALL=0" "GPUCC_OPT2_BIG=100"; do
   for i in $(seq 1 24); do gcc $W/fx/o/s$i.o -lm -o $W/fx/g 2>/dev/null && timeout 30 $W/fx/g 2>/dev/null | cmp -s - $W/fx/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fx/g; done
   [ $n = 24 ] && ok "floating-point values across calls [$v]" || bad "floating-point values across calls [$v]"
 done
+# Fused multiply-add: fma() to the last bit, with and without the instruction; a*b+c fused where fusing changes nothing (docs/target.md).
+gcc -O1 -w tests/hip/fma.c -lm -o $W/fma.g && $W/fma.g > $W/fma.ref; gcc -O1 -w -fno-builtin tests/hip/fma_own.c -o $W/fmao.g && $W/fmao.g > $W/fmao.ref
+for v in "-w:1" "--target=generic:0" "-fno-vectorize:1" "-ffast-math -ffp-contract=off:1"; do
+  rm -f $W/fma.x $W/fmao.x; $R 60 $G -w ${v%:*} tests/hip/fma.c -lm -o $W/fma.x >/dev/null 2>&1; $R 60 $G -w ${v%:*} tests/hip/fma_own.c -o $W/fmao.x >/dev/null 2>&1; k=$(objdump -d $W/fma.x 2>/dev/null | grep -c 'vf[n]*m[as]'); [ "$k" -gt 0 ] && k=1
+  $W/fma.x 2>/dev/null | cmp -s - $W/fma.ref && $W/fmao.x 2>/dev/null | cmp -s - $W/fmao.ref && [ "$k" = ${v#*:} ] && ok "fma() [${v%:*}]" || bad "fma() [${v%:*}]"
+done
+printf 'double f(double a, double b, double c) { return a * b + c; }\n' > $W/fc.c
+for v in "-w:0" "-ffp-contract=fast:1" "-ffast-math -std=c11:1" "-march=znver4:1" "-march=znver4 -std=c11:0" "-mfma -std=c11 -std=gnu11:1" "-ffp-contract=off -ffast-math -march=znver4:0" "-fassociative-math:0" "-mno-fma -ffast-math:0"; do
+  rm -f $W/fc.o; $R 60 $G ${v%:*} -c $W/fc.c -o $W/fc.o >/dev/null 2>&1; [ -f $W/fc.o ] && [ "$(objdump -d $W/fc.o | grep -c vfmadd)" = ${v#*:} ] && ok "contraction [${v%:*}]" || bad "contraction [${v%:*}]"
+done
+mkdir -p $W/fu; for i in $(seq 1 24); do python3 tests/hip/fuzz_fma.py $i > $W/fu/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w -ffp-contract=off $W/fu/s{}.c -lm -o $W/fu/r{} && timeout 30 $W/fu/r{} > $W/fu/r{}.out"
+for v in "-w" "-ffp-contract=fast" "-ffast-math" "-ffp-contract=fast -fno-vectorize"; do
+  rm -rf $W/fu/o; mkdir -p $W/fu/o; $R 120 $G -w $v --outdir $W/fu/o $W/fu/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/fu/o/s$i.o -lm -o $W/fu/g 2>/dev/null && timeout 30 $W/fu/g 2>/dev/null | cmp -s - $W/fu/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fu/g; done
+  [ $n = 24 ] && ok "random programs around a*b+c [$v]" || bad "random programs around a*b+c [$v]"
+done
 # Floating-point values in a part of the frame that pointers reach (GPUCC_XMEM): tests/hip/xmem.c and fuzz_xmem.py.
 gcc -O1 -w -ffp-contract=off tests/hip/xmem.c -o $W/xmem.g && $W/xmem.g > $W/xmem.out
 gcc -O1 -w tests/hip/symrpark.c -o $W/symrpark.g; $R 60 $G -w tests/hip/symrpark.c -o $W/symrpark.n >/dev/null 2>&1; cmp -s <($W/symrpark.g) <($W/symrpark.n 2>/dev/null) && ok "a value parked where the address of an object was" || bad "a value parked where the address of an object was"

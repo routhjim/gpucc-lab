@@ -133,7 +133,7 @@ The vectoriser reads the target table ([target.md](target.md)):
 |---|---|---|
 | `GPUCC_VECTOR_ISA=avx2` (anything else: off) | `avx2` (0: off; an SSE2 body is not implemented) | read; the variable overrides the field |
 | 32-byte vectors | `vector_bits` (256 on znver4, which runs 512-bit operations as two halves) | read: below 256 the vectoriser is off |
-| FMA under `-fvectorize-fp-reassoc` (`Options::fma`) | `fma` | read |
+| FMA (`Options::fma`): `fma()` in a loop, contraction where allowed ([target.md](target.md#fused-multiply-add)) | `fma` | read |
 | YMM0..15 | `vec_regs` | not read |
 | (none yet) | `avx512`: masked remainders, see "Next steps" | not read |
 | guard threshold: 2 vectors; unroll 2 or 4 | candidates for new fields | not fields |
@@ -658,7 +658,9 @@ reassigned; accumulators and temporaries are the only variables the body assigns
   of the common type.
 - Element-wise floating-point loops (saxpy, scaling, stencils, matrix rows) are bit-identical: the
   expression tree is evaluated in the source's order, one IEEE operation per source operation, and
-  `a * x + y` is **not** contracted into an FMA.
+  `a * x + y` is **not** contracted into an FMA, unless the options ask for it (`-ffast-math`, `-ffp-contract=fast`, an explicit
+  `-march`; the rules are in [target.md](target.md#fused-multiply-add)). Then every loop contracts, not only sums. `fma()` itself is
+  an operator like the others, bit-identical to the library's.
 - Sums over floating point without `-fvectorize-fp-reassoc` keep the order of the source: the terms are computed in vectors, and their
   lanes are added to the one accumulator one after the other (`vaddss`, a shuffle, `vaddss`, ...). Bit-identical. Only `+` and `-`, one
   term an iteration, no condition, something to compute besides the sum, elements next to each other, and the accumulator of the

@@ -219,6 +219,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.unroll = (g_vectorize_mode >> 4) & 7;
     vo.wide_copy = (g_vectorize_mode & 8) != 0;
     vo.fma = (g_vectorize_mode & 128) == 0;          // target table field `fma`
+    vo.contract = (g_vectorize_mode & (1 << 20)) != 0;
+    vo.sum_fma = vo.contract || (vo.fp_reassoc && !(g_vectorize_mode & (1 << 21)));
     vo.interchange = (g_vectorize_mode & 256) == 0;
     vo.tight = (g_vectorize_mode & 512) == 0;
     vo.block = (g_vectorize_mode & 65536) == 0;

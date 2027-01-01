@@ -9,7 +9,7 @@
 int main(int argc, char** argv) {
     gpucc_vec::Options o;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "reassoc")) o.fp_reassoc = true;
+        if (!strcmp(argv[i], "reassoc")) o.fp_reassoc = o.sum_fma = true;
         if (!strncmp(argv[i], "unroll=", 7)) o.unroll = atoi(argv[i] + 7);
         if (!strcmp(argv[i], "copy")) o.wide_copy = true;
     }
