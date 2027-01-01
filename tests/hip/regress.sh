@@ -598,6 +598,11 @@ tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -
 tests/hip/idle/run.sh $G $W/idle > $W/idle.log 2>&1 && ok "idle-cores: $(grep -c '^ok' $W/idle.log) checks" || { bad idle-cores; grep FAIL $W/idle.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
+# Small pointers compared in loops (gpu_ir_p32cmp.cuh): right with data low and in the window, with the stage and without; fewer decodings with it.
+gcc -O1 -w tests/hip/p32cmp.c -o $W/p32cmp.gcc && $W/p32cmp.gcc > $W/p32cmp.ref; n=0
+for v in 1 0; do rm -f $W/p32cmp$v; GPUCC_P32CMP=$v $R 60 $G -w tests/hip/p32cmp.c -o $W/p32cmp$v >/dev/null 2>&1; for m in - 0; do GPUCC_PTR32_LOW_MB=${m#-} $W/p32cmp$v 2>/dev/null | cmp -s - $W/p32cmp.ref && [ -s $W/p32cmp.ref ] && n=$((n+1)); done; done
+js() { objdump -d --no-show-raw-insn $W/p32cmp$1 | awk "/<$2>:/,/^\$/" | grep -cw js; }
+[ $n = 4 ] && [ "$(for f in in_array not_in last two nested member; do echo $(js 1 $f):$(js 0 $f); done | xargs)" = "1:2 1:2 0:1 0:2 0:1 3:3" ] && ok "small pointers compared as they are stored" || bad "small pointers compared as they are stored ($n of 4; $(for f in in_array not_in last two nested member; do echo $(js 1 $f):$(js 0 $f); done | xargs))"
 # 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.
 tests/hip/ptr32.sh $G > $W/ptr32.log 2>&1 && ok "ptr32: $(grep -c '^ok' $W/ptr32.log) checks" || { bad ptr32; grep FAIL $W/ptr32.log; }
 tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: $(grep -c '^ok' $W/ptr32_select.log) programs" || { bad "ptr32 selection"; grep FAIL $W/ptr32_select.log; }
