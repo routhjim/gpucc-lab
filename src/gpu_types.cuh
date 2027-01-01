@@ -343,6 +343,10 @@ __device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t
     if (atomicCAS(u + 1, 0u, len) == 0u) u[0] = off;
     tu_diag(env, func ? TUD_UNDECL_FUNC : TUD_UNDECLARED);
 }
+// An unsupported construct that is reported in the place of the undeclared names it would lead to
+static constexpr uint32_t UNDECL_NESTED_FN = 0xFFFFFF01u;   // TuEnv::undecl[3]: a nested function
+static constexpr uint32_t UNDECL_MEMBER = 0x40000000u;      // flag of undecl[3]: a variable of the function in the length of a structure's member
+__device__ __forceinline__ void tu_nested_function(TuEnv& env) { atomicCAS(env.undecl + 3, 0u, UNDECL_NESTED_FN); tu_diag(env, TUD_UNDECLARED); }
 
 // ============================================================
 // Type Pool & C99 Type Rule Helpers (__device__)

@@ -4168,6 +4168,20 @@ struct FuncCompilerT {
         return gen_expr(depth);
 #endif
     }
+    // `2[arr]`, `i[p]` with the cursor behind the `[` and the number in v: the address of the element
+    __device__ __noinline__ ExprVal gen_index_first(const ExprVal& v, int depth) {
+        if (v.is_lval) emit_load(v.type_id, RAX, 0, v.addr_space, fxl(v));
+        if (v.is_lval && v.bit_width > 0) emit_bitfield_extract(v.type_id, v.bit_off, v.bit_width);
+        emit_cast(v.type_id, TID_I64);
+        a.push(RAX);
+        const ExprVal p = gen_expr(depth + 1);
+        cur.match(TK_RBRACK);
+        const uint32_t pt = ty_decay(*env, p.type_id), et = env->types[pt].kind == TY_PTR ? env->types[pt].base : (uint32_t)TID_I8, esz = env->types[et].size;
+        a.pop(RCX);
+        if (esz > 1) a.imul_rri64(RCX, RCX, (int32_t)esz);
+        a.add_rr64(RAX, RCX);
+        return {et, true, 0, 0, env->types[et].addr_space, FXA_TYPED};
+    }
     __device__ __noinline__ ExprVal gen_postfix_addr(ExprVal v, int depth) {
         while (cur.pos < cur.end) {
             uint8_t k = cur.kind();
@@ -4196,6 +4210,7 @@ struct FuncCompilerT {
                         }
                     }
                 }
+                if (ty_is_int(env->types[ptid]) || env->types[ptid].kind == TY_ENUM) { v = gen_index_first(v, depth); continue; }
                 a.push(RAX);
                 ExprVal iv = gen_subscript(depth + 1);
                 cur.match(TK_RBRACK);
@@ -7750,6 +7765,34 @@ struct FuncCompilerT {
         return lhs;
     }
 
+    // Are the tokens [s, e) a null pointer constant: `0`, `(void *)0`, with parentheses?
+    __device__ __noinline__ bool null_const(uint32_t s, uint32_t e) const {
+        bool cast = false;
+        for (uint32_t g = 0; g < 16u && s < e; g++) {
+            if (cur.kinds[s] == TK_INT) return e == s + 1u && cur.vals[s] == 0ull;
+            if (cur.kinds[s] != TK_LPAREN) return false;
+            if (!cast && s + 4u < e && cur.kinds[s + 1u] == TK_VOID && cur.kinds[s + 2u] == TK_STAR && cur.kinds[s + 3u] == TK_RPAREN) { cast = true; s += 4u; continue; }
+            if (cur.kinds[e - 1u] != TK_RPAREN) return false;
+            s++; e--;
+        }
+        return false;
+    }
+    // Few tokens and no statements in them: finding out the type of an expression takes much stack, and this stands deep in the generator
+    __device__ __noinline__ bool plain_short(uint32_t s, uint32_t e) const {
+        if (e - s > 24u) return false;
+        for (; s < e; s++) { const uint8_t k = cur.kinds[s]; if (k == TK_LBRACE || k == TK_TYPEOF) return false; }
+        return true;
+    }
+    // The type of `c ? x : y` where x (type t, tokens [ts, te)) or y (type o, [os, oe)) is a pointer: a null pointer constant takes the
+    // type of the other, any other void * gives its own
+    __device__ __noinline__ uint32_t cond_ptr_type(uint32_t t, uint32_t ts, uint32_t te, uint32_t o, uint32_t os, uint32_t oe) const {
+        if (o >= env->max_types) return t;
+        const bool tp = env->types[t].kind == TY_PTR, op = env->types[o].kind == TY_PTR;
+        if (!tp && !op) return t;
+        if (!tp || null_const(ts, te)) return op ? o : t;
+        if (!op || null_const(os, oe)) return t;
+        return env->types[env->types[o].base].kind == TY_VOID ? o : t;
+    }
     __device__ __noinline__ ExprVal gen_cond_tail(ExprVal c, uint32_t cond_s, uint32_t ir_s, uint32_t rel_s, bool ovf_s, int depth) {
         uint32_t qpos = cur.pos;
         cur.pos++; // consume '?'
@@ -7762,9 +7805,12 @@ struct FuncCompilerT {
                 // The value is that of one arm, the type is the common type of both (`1 ? -1 : 0u` is 4294967295u).
                 ExprVal tv;
                 TokCursor other = cur;
+                const uint32_t arm = cur.pos;
+                uint32_t live_s = arm, live_e = arm;
                 if (cv != 0) {
                     if (cur.kind() == TK_COLON) { a.mov_ri64(RAX, (uint64_t)cv); tv = c; }
                     else tv = gen_expr(depth + 1);
+                    live_e = cur.pos;
                     cur.match(TK_COLON);
                     other.pos = cur.pos;
                     skip_dead_expr(TK_COMMA, TK_RPAREN);
@@ -7774,15 +7820,18 @@ struct FuncCompilerT {
                     skip_dead_expr(TK_COLON, TK_EOF);
                     other.end = cur.pos;
                     cur.match(TK_COLON);
+                    live_s = cur.pos;
                     tv = gen_cond(depth + 1);
+                    live_e = cur.pos;
                 }
                 bf_promote(tv);
                 const uint32_t ttid = ty_decay(*env, tv.type_id);
-                if (other.end > other.pos && ty_is_arith_w(env->types[ttid])) {
+                if (other.end > other.pos && (ty_is_arith_w(env->types[ttid]) || (env->types[ttid].kind == TY_PTR && plain_short(other.pos, other.end)))) {
                     LocalTypedefTable lt_o = get_ltabs();
                     uint32_t otid = resolve_expr_type_id(other, *env, &lt_o, 0);
                     if (otid != UINT32_MAX && otid < env->max_types) {
                         otid = ty_decay(*env, otid);
+                        if (env->types[ttid].kind == TY_PTR || env->types[otid].kind == TY_PTR) return {cond_ptr_type(ttid, live_s, live_e, otid, other.pos, other.end), false, 0, 0};
                         const uint32_t r = ty_is_arith_w(env->types[otid]) ? ty_usual_arith(*env, ttid, otid) : ttid;
                         if (r != ttid) {
                             int64_t iv = 0;
@@ -7800,6 +7849,7 @@ struct FuncCompilerT {
 
         uint32_t j_false = emit_branch_cond(ty_decay(*env, c.type_id), true);
         ExprVal tv;
+        const uint32_t ts = cur.pos;
         if (cur.kind() == TK_COLON) {
             tv = c;
         } else {
@@ -7809,7 +7859,9 @@ struct FuncCompilerT {
         }
         bf_promote(tv);
         uint32_t ttid = ty_decay(*env, tv.type_id);
+        const uint32_t te = cur.pos;
         cur.match(TK_COLON);
+        const uint32_t fs = cur.pos;
 
         uint32_t j_end = a.jmp_rel32();
         a.patch_branch(j_false, a.pos);
@@ -7832,11 +7884,7 @@ struct FuncCompilerT {
                 a.patch_branch(j_skip_fix, a.pos);
                 return {res_tid, false, 0, 0};
             }
-        } else if (env->types[ttid].kind == TY_PTR && env->types[ftid].kind != TY_PTR) {
-            res_tid = ttid;
-        } else if (env->types[ftid].kind == TY_PTR && env->types[ttid].kind != TY_PTR) {
-            res_tid = ftid;
-        }
+        } else if (env->types[ttid].kind == TY_PTR || env->types[ftid].kind == TY_PTR) res_tid = cond_ptr_type(ttid, ts, te, ftid, fs, cur.pos);
         a.patch_branch(j_end, a.pos);
         return {res_tid, false, 0, 0};
     }
@@ -8797,6 +8845,7 @@ struct FuncCompilerT {
             }
 
             decl_tid = parse_declarator(cur, *env, base_tid, name_tok, false, 0, &lt);
+            if (env->types[decl_tid].kind == TY_FUNC && cur.kind() == TK_LBRACE) { tu_nested_function(*env); cur.skip_balanced(TK_LBRACE, TK_RBRACE); return; }
             // A variably modified type other than the plain `T a[n]` above (`T *a[n]`, `T (*p)[n]`, ...).
             if (ty_has_vla(*env, decl_tid) && !(flags & SF_EXTERN)) tu_diag(*env, TUD_VLA);
             DeclAttrInfo dattr = base_attr;
@@ -11712,6 +11761,7 @@ struct FuncCompilerT {
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = cur.pos; fn_tok_end = cur.end;
         scan_addr_labels(fn_tok_start, fn_tok_end);
@@ -12018,6 +12068,7 @@ struct FuncCompilerT {
         }
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
         scan_addr_labels(fn_tok_start, fn_tok_end);
