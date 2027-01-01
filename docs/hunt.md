@@ -90,3 +90,14 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 | MiBench adpcm | 2.2 | `adpcm_decoder` | not looked at |
 | FreeBench mason | 2.0 | `md`, `m2d` | structures by value |
 | VersaBench 8b10b, FreeBench fourinarow | 1.7, 1.6 | `calc`, `value` | `value`: `i * 6 + k` computed anew for each of the 24 masks, although `i * 6` is the same |
+
+### Left from the worst programs (2027-01-01)
+
+- **huffbench**: 4.6 times gcc's wrong guesses (1.70e9 to 0.37e9). By hand first: both arms of `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` computed, then `cmov`. Every search down a tree by bits has this form.
+- **spectral-norm**: vectorise the terms of an in-order floating-point sum (`int` arithmetic, conversion, division), add them one by one. 74 refused loops have a
+  floating-point reduction.
+- **recursive**: 1.9 times the instructions: values saved around every call in the frame, `movslq` of `int` arguments, the last call not a jump.
+- **Wrong code, open, older than this work**: `__asm__ volatile("addl $5, %0" : "+m"(*pi) : : "memory")` with a global `int *pi` uses `pi(%rip)`, the pointer itself, as the operand
+  (not with `-fPIC`; a parameter `p` is right).
+- **Measuring**: `sweep.py` keeps the objects of an earlier run and does not see `GPUCC_*`: remove `<scratch>/b_*` before comparing two settings. MiBench typeset belongs into every round: it
+  found the miscompile of the first version of `GPUCC_GLOBMEM` that 50 random programs did not.

@@ -75,6 +75,8 @@ struct X64Asm {
     bool      overflow;
     uint8_t   idx_reg = 0xFFu;   // pending index register for the next memory operand (0xFF = none)
     uint8_t   idx_scale = 0;
+    bool      rip_on = false;    // the next memory operand is [rip + rip_sym + disp] (IR_RIPMEM)
+    uint32_t  rip_sym = 0;
 
     __device__ __forceinline__ void emit8(uint8_t b) {
         if (pos < cap) buf[pos] = b;
@@ -158,6 +160,7 @@ struct X64Asm {
     // Emit ModR/M (+ SIB if RSP/R12) + disp for [base + disp]
     __device__ __forceinline__ void emit_mem_disp(uint8_t reg_field, uint8_t base, int32_t disp) {
         uint8_t b3 = base & 7;
+        if (rip_on) { rip_on = false; modrm(0, reg_field, 5); add_reloc(pos, rip_sym, disp - 4, R_X86_64_PC32, REL_SYM); emit32(0); return; }
         if (idx_reg != 0xFFu) {   // [base + index * 2^scale + disp]: always a SIB byte
             const uint8_t ix = idx_reg, sc = idx_scale;
             idx_reg = 0xFFu;
