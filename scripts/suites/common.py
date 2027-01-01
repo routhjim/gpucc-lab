@@ -1,7 +1,7 @@
 """Shared helpers for the benchmark-suite scripts (PolyBench/C, Rodinia, LLVM test-suite).
 
 Rules the scripts follow because of the open nondeterminism bug (docs/suites-amd.md):
-every source file gets its own gpucc invocation (-c), gcc links, and a program whose
+every source file gets its own gpucc invocation (-c), gcc links (gpucc, where an object has GPU offload in it), and a program whose
 output differs from the gcc reference is recompiled and rerun up to RETRIES times.
 
 Environment: GPUCC (compiler, default build-hip/gpucc), GCC (default gcc),
@@ -309,7 +309,10 @@ def gpucc_build(srcs, exe, flags, objdir, libs=("-lm",), cwd=None):
         if st != "ok":
             return st, "%s: %s" % (s, msg)
         objs.append(o)
-    rc, _, err, _ = run([GCC] + objs + ["-o", exe] + list(libs), 300)
+    # Objects with GPU offload in them are linked by gpucc, as a user would: linked by gcc they have no offload library
+    # and only ever run the program's own loops.
+    offload = any(b"gpucc_rt_" in open(o, "rb").read() for o in objs)
+    rc, _, err, _ = run([GPUCC if offload else GCC] + objs + ["-o", exe] + list(libs), 300)
     if rc != 0:
         return "link", "\n".join(l for l in err.decode("utf-8", "replace").split("\n") if "warning:" not in l)
     return "ok", ""
