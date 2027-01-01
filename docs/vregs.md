@@ -175,6 +175,18 @@ core's op queue was empty (Zen 4, event 0xA9), see section 9.
 | SHA-256 | 1.03 -> 0.99 | | 0.87 -> 0.84 |
 | zlib | 1.29 -> 1.29 | 1.21 -> 1.28 | 1.22 -> 1.22 |
 
+Again after the merge of hip-port ffaa796, off -> on, minimum of 3, over gcc -O3 (these programs are linked from separate objects, so without small pointers):
+
+| | cycles | instructions |
+|---|---|---|
+| Lua | 1.38 -> 1.24 | 1.47 -> 1.32 |
+| zstd | 1.91 -> 1.54 | 1.71 -> 1.51 |
+| SQLite | 1.53 -> 1.39 | 1.45 -> 1.36 |
+| mbedtls (SHA-256) | 1.03 -> 1.00 | 0.87 -> 0.84 |
+| zlib | 1.29 -> 1.29 | 1.22 -> 1.21 |
+
+Both Lua builds have a piece of the dispatch across a 64-byte line (section 12), so both contain that loss. Compile time of sqlite3.c just before this merge, in the timing slot: 0.45 -> 0.55 s.
+
 Executed accesses to the stack, millions (loads, stores, operations on it, and saves of callee-saved registers), and register moves with extensions:
 
 | | accesses off -> on | gcc | moves off -> on | gcc |
