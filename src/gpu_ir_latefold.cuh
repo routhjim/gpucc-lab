@@ -34,7 +34,8 @@
 #define O2F_FWD       (1u << 11)   // mov S,W with W living on          ->  the readers of S read W
 #define O2F_EXACT     (1u << 12)   // the second sweep on exact liveness (see o2k_liveness)
 #define O2F_FIRST     (1u << 13)   // o2f_op in the first sweep too, not only in the second
-#define O2F_DEFAULT   0x3BFFu
+#define O2F_FPAGAIN   (1u << 14)   // a floating-point value computed a moment ago: a copy
+#define O2F_DEFAULT   0x7BFFu
 #define O2_TGT_BMI2   0x200u
 #define O2_TGT_FOLD(t) ((t) >> 16)
 
@@ -665,6 +666,8 @@ __host__ __device__ inline bool o2f_cnt(IrOp* ops, const uint32_t* L, uint32_t n
 
 #include "gpu_ir_shiftimm.cuh"   // 32-bit shifts by a known count (o2f_shift_imm)
 
+#include "gpu_ir_fpagain.cuh"
+
 __host__ __device__ inline void o2f_op(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t tgt) {
     const uint32_t sw = O2_TGT_FOLD(tgt);
     const uint8_t op = ops[i].op;
@@ -692,6 +695,10 @@ __host__ __device__ inline void o2f_op(IrOp* ops, uint32_t* L, uint32_t n, uint3
         case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
             if ((sw & O2F_IMM) && o2f_shift_imm(ops, L, n, c_s, i)) break;
             if (sw & O2F_CNT) o2f_cnt(ops, L, n, c_s, i, 31u); break;
+        case IR_ADDSS_XM: case IR_SUBSS_XM: case IR_MULSS_XM: case IR_DIVSS_XM: case IR_ADDSD_XM: case IR_SUBSD_XM: case IR_MULSD_XM: case IR_DIVSD_XM:
+        case IR_ADDSS: case IR_SUBSS: case IR_MULSS: case IR_DIVSS: case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD:
+            if (sw & O2F_FPAGAIN) o2f_fp_again(ops, L, n, c_s, i);
+            break;
         case IR_JCC: if (sw & O2F_SETJ) o2f_setj(ops, L, n, c_s, i); break;
         default: break;
     }

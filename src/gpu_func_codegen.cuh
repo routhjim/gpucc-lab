@@ -1699,6 +1699,15 @@ struct FuncCompilerT {
         }
         // O(1) peel wrapping parentheses `( ... )` using d_match!
         peel_outer_parens(s, e);
+        // `sizeof v`, `sizeof *p` without parentheses, v and p locals (`memcpy(&v, q, sizeof v)` is then a load, not a call)
+        if ((e - s == 2u || (e - s == 3u && __ldg(cur.kinds + s + 1u) == TK_STAR)) && __ldg(cur.kinds + s) == TK_SIZEOF && __ldg(cur.kinds + e - 1u) == TK_IDENT) {
+            const int32_t li = find_local(__ldg(cur.vals + e - 1u), cur.src + __ldg(cur.offs + e - 1u), __ldg(cur.lens + e - 1u));
+            if (li >= 0 && sc->locals[li].kind == 0) {
+                uint32_t t = sc->locals[li].type_id;
+                if (e - s == 3u) t = env->types[t].kind == TY_PTR ? env->types[t].base : UINT32_MAX;
+                if (t < env->max_types && env->types[t].size > 0 && env->types[t].kind != TY_VOID && env->types[t].kind != TY_FUNC) { out_val = (int64_t)env->types[t].size; return true; }
+            }
+        }
         if (e - s == 1) {
             uint8_t k0 = __ldg(cur.kinds + s);
             if (k0 == TK_INT || k0 == TK_CHAR) { out_val = (int64_t)__ldg(cur.vals + s); return true; }
@@ -8797,6 +8806,7 @@ struct FuncCompilerT {
             }
 
             decl_tid = parse_declarator(cur, *env, base_tid, name_tok, false, 0, &lt);
+            if (env->types[decl_tid].kind == TY_FUNC && cur.kind() == TK_LBRACE) { tu_nested_function(*env); cur.skip_balanced(TK_LBRACE, TK_RBRACE); return; }
             // A variably modified type other than the plain `T a[n]` above (`T *a[n]`, `T (*p)[n]`, ...).
             if (ty_has_vla(*env, decl_tid) && !(flags & SF_EXTERN)) tu_diag(*env, TUD_VLA);
             DeclAttrInfo dattr = base_attr;
@@ -11712,6 +11722,7 @@ struct FuncCompilerT {
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = cur.pos; fn_tok_end = cur.end;
         scan_addr_labels(fn_tok_start, fn_tok_end);
@@ -12018,6 +12029,7 @@ struct FuncCompilerT {
         }
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
         scan_addr_labels(fn_tok_start, fn_tok_end);

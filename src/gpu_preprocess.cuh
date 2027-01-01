@@ -375,7 +375,7 @@ struct PpVfsShared {
 
 // Errors of the preprocessor: { kind, file of the command (UINT32_MAX: all), file, line, directive in vfs.d_data: start, end, 0, 0 }.
 // A walk may be done twice (k_pp_skeleton_fast gives up, k_pp_skeleton starts again): the host leaves out repetitions.
-enum PpErrKind : uint32_t { PPE_MISSING = 1, PPE_DEPTH, PPE_COUNT, PPE_ERROR, PPE_CHUNKS, PPE_IFS, PPE_MACROS, PPE_BIG, PPE_PUSH };
+enum PpErrKind : uint32_t { PPE_MISSING = 1, PPE_DEPTH, PPE_COUNT, PPE_ERROR, PPE_CHUNKS, PPE_IFS, PPE_MACROS, PPE_BIG, PPE_PUSH, PPE_BIG_IF };
 static constexpr uint32_t PP_MAX_BIG = 1023;   // pieces expanded a second time with more memory
 static constexpr uint32_t PPE_WORDS = 8, PPE_MAX = 255;
 __device__ __noinline__ void pp_error(const PpVfsShared& sh, uint32_t kind, uint32_t tu, int32_t fid, uint32_t line, uint32_t s = 0, uint32_t e = 0) {
@@ -1407,7 +1407,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
     if (want > 196608u) want = 196608u;
     if (avail > 8192u && want > (avail * 3u) / 4u) want = (avail * 3u) / 4u;
     char* sub_buf = scr.alloc(want, sub_cap);
-    if (sub_cap < 16) { scr.restore(smark); return; }
+    if (sub_cap < 16) { ctx.too_big = true; scr.restore(smark); return; }
     PpOutBuf sub{sub_buf, sub_cap - 1, 0, false};
 
     bool has_hash = (m.flags & VMD_HAS_HASH) != 0;
@@ -1589,6 +1589,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
     }
 
     uint32_t sub_actual = (sub.len < sub_cap) ? sub.len : (sub_cap - 1);
+    if (sub.len > sub.cap) ctx.too_big = true;
     if (!skips) scr.pos = smark + ((sub_actual + 7u) & ~7u);
 
     if (sub_actual <= 64u && !pp_slice_needs_expand<TRACK_MUT>(sub_buf, sub_actual, ctx.bloom, ctx.gbloom, ctx.for_if_expr, ctx.mut_bloom, ctx.hit_mut, ctx.deps)) {
@@ -1800,7 +1801,7 @@ __device__ __noinline__ void pp_expand_buffer(
         if (ctx.hit_mut && *ctx.hit_mut) return;
         if (depth > 18) { if (ctx.hit_mut) *ctx.hit_mut = true; return; }
     }
-    if (depth > 20) { out.puts(in, in_len); return; }
+    if (depth > 20) { ctx.too_big = true; out.puts(in, in_len); return; }
 
     uint32_t cur_line = line_no;
     // 1-entry identical-call memoization (turns binary-tree RPT_1024 -> RPT_512 -> ... -> RPT_2 from O(N) into O(log N)!)
@@ -5553,7 +5554,7 @@ __device__ __noinline__ bool pp_eval_if_bc(
 __device__ __noinline__ int64_t pp_eval_if_expr(
     const PpTuState& st, const PpVfsShared& sh, const GpuVfs& vfs,
     int32_t file_id, uint32_t line_no,
-    const char* expr, uint32_t expr_len, PpScratch& scr,
+    const char* expr, uint32_t expr_len, PpScratch& scr, uint32_t tu,
     uint32_t* p_dir_cnt = nullptr, uint32_t* p_fb_cnt = nullptr, uint64_t* p_fb_clk = nullptr)
 {
     // Zero-stack 0-alloc ultra-fast path for `#if IDENT` / `#if !IDENT` (~35% of #ifs in SQLite/FFmpeg/zlib!)
@@ -5604,12 +5605,14 @@ __device__ __noinline__ int64_t pp_eval_if_expr(
     if (p_fb_cnt) (*p_fb_cnt)++;
     uint32_t smark = scr.mark();
     uint32_t cap = 0;
-    char* exp_buf = scr.alloc(4096, cap);
+    const uint32_t room = scr.cap > scr.pos ? (scr.cap - scr.pos) / 3u : 0u;       // (the rest is for the steps in between)
+    char* exp_buf = scr.alloc(room > 4096u ? room : 4096u, cap);
     PpOutBuf out{exp_buf, (cap > 0) ? (cap - 1) : 0, 0, false};
     PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, false};
     pp_expand_buffer<false>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
     uint32_t actual = (out.len < cap) ? out.len : ((cap > 0) ? (cap - 1) : 0);
     pp_marks_to_blanks(exp_buf, actual);
+    if (out.overflow || ectx.too_big) pp_error(sh, PPE_BIG_IF, tu, file_id, line_no);      // never a condition of which a part is missing
     int64_t res = 0;
     if (!pp_eval_if_iterative(nullptr, nullptr, exp_buf, actual, res)) {
         PpIfParser p{exp_buf, actual, 0, nullptr, nullptr, false};
@@ -5633,7 +5636,7 @@ __device__ __noinline__ int64_t pp_eval_if_expr_track_mut(
     PpOutBuf out{exp_buf, (cap > 0) ? (cap - 1) : 0, 0, false};
     PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, gbloom, mut_bloom, &hit_mut, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, false};
     pp_expand_buffer<true>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
-    if (out.overflow) hit_mut = true;
+    if (out.overflow || ectx.too_big) hit_mut = true;      // (not decided here)
     int64_t res = 0;
     if (!hit_mut) {
         uint32_t actual = (out.len < cap) ? out.len : ((cap > 0) ? (cap - 1) : 0);
@@ -7083,7 +7086,7 @@ __device__ __noinline__ void pp_eval_and_record_if_fb(
     PpOutBuf out{exp_buf, ecap - 1u, 0, false};
     PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, dlog, iffb.global_bloom, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, false};
     pp_expand_buffer<false>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
-    bool ok = (!out.overflow && !dlog->overflow && !ectx.used_dynamic_builtin && dlog->cnt <= PP_MAX_CACHE_DEPS);
+    bool ok = (!out.overflow && !ectx.too_big && !dlog->overflow && !ectx.used_dynamic_builtin && dlog->cnt <= PP_MAX_CACHE_DEPS);
     if (ok) {
         uint32_t doff = (dlog->cnt > 0) ? atomicAdd(iffb.dep_bump, dlog->cnt) : 0u;
         if (doff + dlog->cnt <= iffb.deps_cap) {
@@ -7774,7 +7777,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
                         if (rec_this_if) rec_ok = false;
                         // Clean single-line #if/#elif (no comments, no \\\n): ZERO scr.alloc, ZERO pp_strip_comments_and_splice!
                         int64_t ev = pp_eval_if_expr(st, sh, vfs, fr.file_id, (bd.global_nl - fr.base_nl) + 1,
-                                                     vfs.d_data + bd.arg_off, bd.arg_len, scr, p_dc, p_fc, p_fk);
+                                                     vfs.d_data + bd.arg_off, bd.arg_len, scr, tu, p_dc, p_fc, p_fk);
                         cond = (ev != 0);
                         if (!is_template_build && iffb.state) {
                             bool already = false;
@@ -7805,7 +7808,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
                         char* cl = scr.alloc(rlen + 32, cap);
                         uint32_t cln = 0;
                         pp_strip_comments_and_splice(s + dp, rlen, cl, cap, cln);
-                        int64_t ev = pp_eval_if_expr(st, sh, vfs, fr.file_id, (bd.global_nl - fr.base_nl) + 1, cl, cln, scr, p_dc, p_fc, p_fk);
+                        int64_t ev = pp_eval_if_expr(st, sh, vfs, fr.file_id, (bd.global_nl - fr.base_nl) + 1, cl, cln, scr, tu, p_dc, p_fc, p_fk);
                         cond = (ev != 0);
                         if (!is_template_build && iffb.state) {
                             bool already = false;
@@ -11876,9 +11879,10 @@ inline void pp_collect_errors(const GpuVfs& vfs, const uint32_t* d_errs, const P
         const size_t h = dir.find_first_not_of(" \t");
         if (h != std::string::npos) dir = dir.substr(h);
         static const char* const what[] = { "", "no such file: ", "include files nested more than 32 deep", "more than 8192 include files in one file", "", "too many directives in one file (compile fewer files at a time: --batch-size)",
-                                            "#if nested more than 128 deep", "", "a macro call in the text from this line on grows too large or is nested too deeply for gpucc (a limit of gpucc, no error of the program)", "#pragma push_macro more than 16 deep" };
+                                            "#if nested more than 128 deep", "", "a macro call in the text from this line on grows too large or is nested too deeply for gpucc (a limit of gpucc, no error of the program)", "#pragma push_macro more than 16 deep",
+                                            "the macros of this condition grow too large for gpucc (a limit of gpucc, no error of the program)" };
         const bool intrin = w[0] == PPE_MISSING && dir.find("intrin.h") != std::string::npos;   // (of the compiler, in gcc)
-        out.push_back({all ? UINT32_MAX : w[1], at + (w[0] < 10u ? what[w[0]] : "") + ((w[0] == PPE_MISSING || w[0] == PPE_ERROR) ? dir : std::string()) + (intrin ? " (unsupported: SSE/AVX intrinsics)" : "")});
+        out.push_back({all ? UINT32_MAX : w[1], at + (w[0] < 11u ? what[w[0]] : "") + ((w[0] == PPE_MISSING || w[0] == PPE_ERROR) ? dir : std::string()) + (intrin ? " (unsupported: SSE/AVX intrinsics)" : "")});
     }
 }
 inline std::vector<std::pair<uint32_t, std::string>>& pp_errors() { static std::vector<std::pair<uint32_t, std::string>> e; return e; }   // of the last wave

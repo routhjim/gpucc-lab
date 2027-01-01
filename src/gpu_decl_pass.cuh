@@ -104,6 +104,9 @@ struct DeclScratchHdr {
     const uint32_t*    fn_scope_depth;
     const void*        fn_pch_ts;        // name offsets read through this token stream (a precompiled header) get the 0x40000000 tag
     uint32_t           fn_max_locals;
+    const struct LocalTypedefEntry* fn_ltypedefs;   // its local typedefs, their number, the first that is visible
+    const uint32_t*    fn_num_ltypedefs;
+    const uint32_t*    fn_vis_ltd;
     // Labels of the function whose address is taken (`&&label`), in order of first mention. The value of
     // `&&label` is its 1-based position in this list (see FuncCompiler::gen_computed_goto).
     uint32_t           fn_num_alabels;
@@ -133,6 +136,9 @@ struct DeclScratch {
     const uint32_t*    fn_scope_depth;
     const void*        fn_pch_ts;
     uint32_t           fn_max_locals;
+    const struct LocalTypedefEntry* fn_ltypedefs;   // its local typedefs, their number, the first that is visible
+    const uint32_t*    fn_num_ltypedefs;
+    const uint32_t*    fn_vis_ltd;
     uint32_t           fn_num_alabels;
     const struct FnALabel* fn_alabels;
     FieldRec           field_stack[2048];
@@ -165,6 +171,9 @@ struct DeclScratch {
         fn_scope_depth       = nullptr;
         fn_pch_ts            = nullptr;
         fn_max_locals        = 0;
+        fn_ltypedefs         = nullptr;
+        fn_num_ltypedefs     = nullptr;
+        fn_vis_ltd           = nullptr;
         fn_num_alabels       = 0;
         fn_alabels           = nullptr;
     }
@@ -1325,6 +1334,7 @@ struct ConstEval {
     bool       failed = false;
     uint8_t    last_ct = 0; // 0=I32, 1=U32, 2=I64, 3=U64
     uint32_t   undecl = UINT32_MAX;   // a name nobody declared, as its token: an error where the value is really used (undecl_report)
+    uint32_t   object_tok = UINT32_MAX;   // the first one, as its token
     bool       saw_object = false;    // a variable or function was read, which has no value here
     bool       saw128 = false;     // a cast to a 128-bit integer: its value does not fit here (FConstEval has it)
     bool       at_parse = false;   // the condition of __builtin_choose_expr: no variable is constant there, known value or not
@@ -1644,7 +1654,8 @@ struct ConstEval {
         undecl = p;
     }
     __device__ __forceinline__ void undecl_report() const {
-        if (undecl != UINT32_MAX) tu_undeclared(env, __ldg(cur.offs + undecl), __ldg(cur.lens + undecl), false);
+        if (undecl == UINT32_MAX) return;
+        tu_undeclared(env, __ldg(cur.offs + undecl), __ldg(cur.lens + undecl), false);
     }
 
     __device__ static __forceinline__ bool is_postfix(uint8_t k) { return k == TK_LBRACK || k == TK_DOT || k == TK_ARROW || k == TK_LPAREN || k == TK_INC || k == TK_DEC; }
@@ -1740,6 +1751,7 @@ struct ConstEval {
                 return (int64_t)((uint64_t)env.syms[sid].body_start | ((uint64_t)env.syms[sid].body_end << 32));
             }
             if (sid < 0) undecl_note(cur.pos - 1u);
+            if (!saw_object) object_tok = cur.pos - 1u;
             saw_object = true;   // a variable, a function or a builtin that is not computed here
             // Consume call args on dead-branch calls (e.g. `__builtin_constant_p(1) ? ... : __fswab16(1)`)!
             if (cur.kind() == TK_LPAREN) {
@@ -2704,9 +2716,17 @@ static __device__ __noinline__ int64_t eval_const_expr_lt(
 
 static __device__ __noinline__ int64_t parse_const_expr(TokCursor& cur, TuEnv& env, int depth, uint8_t* out_ct, const LocalTypedefTable* ltabs) {
     const uint32_t from = cur.pos;
+    // Inside a function the callers that have no table of its locals (attributes, _Alignas, widths and lengths of members) get it here:
+    // `sizeof x` is a constant. The value of x is none: the length of a structure's member cannot be variable.
+    LocalTypedefTable here{};
+    const DeclScratchHdr* const d = (const DeclScratchHdr*)cur.dscr;
+    const bool member = !ltabs && d && d->func_tag_salt && d->fn_locals && d->fn_local_hash && d->fn_num_ltypedefs;
+    if (member) { here = {d->fn_ltypedefs, *d->fn_num_ltypedefs, d->fn_locals, d->fn_local_hash, &env, *d->fn_vis_ltd, d->fn_vis_base ? (int32_t)*d->fn_vis_base : 0}; ltabs = &here; }
     ConstEval ev{cur, env, depth + 1, ltabs};
     int64_t v = ev.eval_cond();
     if (ev.saw128) v = eval_const_expr_128(cur, env, ltabs, from, ev.last_ct);
+    if (member && ev.undecl == UINT32_MAX && ev.saw_object && ev.object_tok != UINT32_MAX)
+        tu_undeclared(env, __ldg(cur.offs + ev.object_tok), __ldg(cur.lens + ev.object_tok) | UNDECL_MEMBER, false);
     ev.undecl_report();
     if (out_ct) *out_ct = ev.last_ct;
     return v;

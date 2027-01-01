@@ -41,16 +41,17 @@ suite() { # name, flags..., source
 # every operand combination that matters).
 GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 && grep -q "selfcheck\] 0 differences in" $W/du.log && ok "o2_du table: $(tail -1 $W/du.log | sed 's/.*\] //')" || bad "o2_du table"
 # Invalid programs are refused with their line, each one's valid twin is taken (docs/diagnostics.md).
-GPUCC_RUN_LOG= python3 tests/check/run.py $G --steps 2 --work $W/check >$W/check.log 2>&1 && ok "check: $(tail -1 $W/check.log)" || { bad "check"; head -5 $W/check.log; }
+GPUCC_RUN_LOG= python3 tests/check/run.py $G --work $W/check >$W/check.log 2>&1 && ok "check: $(tail -1 $W/check.log)" || { bad "check"; head -5 $W/check.log; }
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | $f)" = "$($W/$t.gpu | $f)" ] && ok "$t" || bad "$t"
 done
+bif=$(tests/hip/bigif.sh "$R 60 $G" $W 2>&1) && ok "long #if conditions" || bad "long #if conditions: $(echo "$bif" | head -3)"
 # The preprocessor against gcc -E on random macros that name themselves and each other
 python3 tests/hip/pp_tokens.py $G $W/ppt 200 >$W/ppt.log 2>&1 && ok "macros: $(tail -1 $W/ppt.log)" || { bad "macros"; head -6 $W/ppt.log; }
 # Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
@@ -324,6 +325,7 @@ tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { 
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
 python3 tests/hip/fuzz_desig.py --seeds 16 "$R 120 $G" > $W/fdes.log 2>&1 && ok "$(tail -1 $W/fdes.log)" || { bad fuzz_desig; head -6 $W/fdes.log; }
 tests/hip/staticbuiltin.sh "$R 120 $G" $W > $W/sbi.log 2>&1 && ok "builtins in static initialisers" || { bad "builtins in static initialisers"; head -20 $W/sbi.log; }
+tests/hip/refusefn.sh "$R 60 $G" $W > $W/rfn.log 2>&1 && ok "nested functions and members of variable length refused" || { bad "nested functions and members of variable length refused"; cat $W/rfn.log; }
 tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
@@ -604,6 +606,11 @@ tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -
 tests/hip/idle/run.sh $G $W/idle > $W/idle.log 2>&1 && ok "idle-cores: $(grep -c '^ok' $W/idle.log) checks" || { bad idle-cores; grep FAIL $W/idle.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
+# Small pointers compared in loops (gpu_ir_p32cmp.cuh): right with data low and in the window, with the stage and without; fewer decodings with it.
+gcc -O1 -w tests/hip/p32cmp.c -o $W/p32cmp.gcc && $W/p32cmp.gcc > $W/p32cmp.ref; n=0
+for v in 1 0; do rm -f $W/p32cmp$v; GPUCC_P32CMP=$v $R 60 $G -w tests/hip/p32cmp.c -o $W/p32cmp$v >/dev/null 2>&1; for m in - 0; do GPUCC_PTR32_LOW_MB=${m#-} $W/p32cmp$v 2>/dev/null | cmp -s - $W/p32cmp.ref && [ -s $W/p32cmp.ref ] && n=$((n+1)); done; done
+js() { objdump -d --no-show-raw-insn $W/p32cmp$1 | awk "/<$2>:/,/^\$/" | grep -cw js; }
+[ $n = 4 ] && [ "$(for f in in_array not_in last two nested member; do echo $(js 1 $f):$(js 0 $f); done | xargs)" = "1:2 1:2 0:1 0:2 0:1 3:3" ] && ok "small pointers compared as they are stored" || bad "small pointers compared as they are stored ($n of 4; $(for f in in_array not_in last two nested member; do echo $(js 1 $f):$(js 0 $f); done | xargs))"
 # 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.
 tests/hip/ptr32.sh $G > $W/ptr32.log 2>&1 && ok "ptr32: $(grep -c '^ok' $W/ptr32.log) checks" || { bad ptr32; grep FAIL $W/ptr32.log; }
 tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: $(grep -c '^ok' $W/ptr32_select.log) programs" || { bad "ptr32 selection"; grep FAIL $W/ptr32_select.log; }
@@ -611,6 +618,7 @@ tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: 
 GPUCC_PTR32_SPLIT=3 tests/hip/ptr32_select.sh $G > $W/ptr32_split.log 2>&1 && ok "ptr32 selection, in shares: $(grep -c '^ok' $W/ptr32_split.log) programs" || { bad "ptr32 selection, in shares"; grep FAIL $W/ptr32_split.log; }
 python3 tests/hip/fuzz_ptr32_select.py --seeds 30 $G > $W/fuzz_ptr32_select.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32_select.log)" || { bad fuzz_ptr32_select; head -5 $W/fuzz_ptr32_select.log; }
 GPUCC_PTR32_SPLIT=3 python3 tests/hip/fuzz_ptr32_select.py --start 7000 --seeds 20 $G > $W/fuzz_ptr32_split.log 2>&1 && ok "in shares: $(tail -1 $W/fuzz_ptr32_split.log)" || { bad "fuzz_ptr32_select, in shares"; head -5 $W/fuzz_ptr32_split.log; }
+GPUCC_PTR32_SPLIT=5 python3 tests/hip/fuzz_ptr32_select.py --trap 43 --start 91000 --seeds 10 $G > $W/fuzz_ptr32_43.log 2>&1 && ok "arrays through retyped memory, in shares: $(tail -1 $W/fuzz_ptr32_43.log)" || { bad "fuzz_ptr32_select --trap 43, in shares"; head -5 $W/fuzz_ptr32_43.log; }
 tests/hip/link_step.sh $G > $W/link_step.log 2>&1 && ok "link step: $(grep -c '^ok' $W/link_step.log) checks" || { bad "link step"; grep FAIL $W/link_step.log; }
 # compile time: fails when the analysis has become much slower, prints what whole programs cost
 python3 tests/hip/compile_time.py $G > $W/compile_time.log 2>&1 || bad "compile time of small pointers"; cat $W/compile_time.log

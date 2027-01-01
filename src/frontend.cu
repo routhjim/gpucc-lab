@@ -217,6 +217,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.wide_copy = (g_vectorize_mode & 8) != 0;
     vo.fma = (g_vectorize_mode & 128) == 0;          // target table field `fma`
     vo.interchange = (g_vectorize_mode & 256) == 0;
+    vo.tight = (g_vectorize_mode & 512) == 0;
     std::string out, piece;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {
@@ -396,7 +397,7 @@ void gpu_run_frontend(
     bool tr = (getenv("GPUCC_TRACE") != nullptr);
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
-    g_check_errors.clear(); check_free(std::move(g_check_late));
+    g_check_errors.clear(); g_check_unknown.clear(); check_free(std::move(g_check_late));
     const bool late = ts.src_size > (16u << 20) && !getenv("GPUCC_CHECK_EARLY") && !g_gk_mode && !g_offload_mode && !g_idle_mode && !(g_vectorize_mode & 1) && !gpu_frontend_ptr32().on;
     auto chk = check_start(ts, d_tus, num_tus, d_tu_pch_id, false, late);
     if (chk && !late) check_generic(*chk, ts);

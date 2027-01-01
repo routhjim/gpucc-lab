@@ -133,6 +133,7 @@ struct CliOpts {
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
     bool vector_interchange = !(getenv("GPUCC_VECTOR_INTERCHANGE") && getenv("GPUCC_VECTOR_INTERCHANGE")[0] == '0');   // exchange loop nests whose inner loop walks down a column
+    bool vector_tight = !(getenv("GPUCC_VECTOR_TIGHT") && getenv("GPUCC_VECTOR_TIGHT")[0] == '0');   // constant trip counts: no rest loop, registers kept over the enclosing loop
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
     bool profile = false;
     bool compile_only = false;
@@ -1211,7 +1212,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
-                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256)) : 0);
+                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512)) : 0);
         {   // small pointers: only with every file of the program in this wave
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
             if (opt.only_if_taken) rq.none = nothing_taken;
@@ -1282,8 +1283,6 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         auto tw_s3 = std::chrono::high_resolution_clock::now();
         // Compile errors from the back end: report them by input file; the objects of those TUs are
         // removed once they have been written, and the exit status is non-zero.
-        if (!opt.no_warnings) for (const auto& w : obj_out.warnings)
-            fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
         {   // an error of the preprocessor explains what the checker and the back end say about the same file
             const auto fe = gpu_frontend_errors();
             bool all = false; for (const auto& e : fe) all |= e.first >= w_count;
@@ -1300,10 +1299,19 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 b.insert(b.begin(), fe.begin(), fe.end());
             }
         }
+        // Where: the line for a name that is not declared (the checker saw its first use), else the file
+        auto place = [&](const std::pair<uint32_t, std::string>& x) -> std::string {
+            if (x.first >= w_count) return "?: ";
+            const size_t q = x.second.find('\''), e = q == std::string::npos ? q : x.second.find('\'', q + 1);
+            std::string at;
+            if (e != std::string::npos && (x.second.find("undeclared") != std::string::npos || x.second.find("implicit declaration") != std::string::npos)) at = gpu_frontend_place_of(x.first, x.second.substr(q + 1, e - q - 1));
+            return at.empty() ? opt.inputs[wave_order[w_start + x.first]] + ": " : at;
+        };
+        if (!opt.no_warnings) for (const auto& w : obj_out.warnings) fprintf(stderr, "gpucc: warning: %s%s\n", place(w).c_str(), w.second.c_str());
         for (const auto& er : obj_out.errors) {
             compile_err = true;
             if (er.first < w_count) {
-                fprintf(stderr, "gpucc: error: %s: %s\n", opt.inputs[wave_order[w_start + er.first]].c_str(), er.second.c_str());
+                fprintf(stderr, "gpucc: error: %s%s\n", place(er).c_str(), er.second.c_str());
                 failed_outputs.push_back(w_start + er.first);
             } else {
                 fprintf(stderr, "gpucc: error: %s\n", er.second.c_str());

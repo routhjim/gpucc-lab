@@ -56,6 +56,8 @@ struct Options {
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
     std::vector<size_t> keep_from;   // source offsets of nests that stay as written (their exchange gave no vector loop)
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
+    bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
+                               // kept over the enclosing loop, see `Row` (GPUCC_VECTOR_TIGHT=0: off)
     bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the
                                // counted form get a line too (scripts/llmrw maps report lines to loops with it)
 };
@@ -78,6 +80,10 @@ inline Kind kcommon(Kind a, Kind b) {
 }
 inline const char* kname(Kind k) {
     static const char* const n[] = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"};
+    return k < 0 ? "?" : n[k];
+}
+inline const char* cname(Kind k) {     // as C writes it
+    static const char* const n[] = {"signed char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "float", "double"};
     return k < 0 ? "?" : n[k];
 }
 // the compile-time test "expression or type name X has kind k"
@@ -169,6 +175,7 @@ struct Node {
     enum Op { REF, SCAL, LIT, TEMP, LOOPVAR, CAST, NEG, BNOT, ADD, SUB, MUL, DIV, AND, OR, XOR, SHL, SHR,
               LT, GT, LE, GE, EQ, NE, LAND, LOR, COND, CONV, INV,
               LNOT, MASK,         // made up for if / else: the opposite of a mask, a mask kept in temps[ref]
+              AVG,                // (a + b + 1) >> 1 of two unsigned bytes
               ABS, SQRT } op;   // abs / labs / llabs / fabs / fabsf and sqrt / sqrtf of the C library (name: which)
     int a = -1, b = -1, c = -1;
     Kind k = K_NONE;          // C type of the value (comparisons and && ||: the kind of the lanes of the mask)
@@ -213,6 +220,8 @@ struct Temp { std::string name; Kind k; int reg = -1; std::string type_text; boo
     bool assigned = true;     // while parsing: on every path of the iteration up to here
     bool mask = false;        // the condition of an `if`
 };
+static constexpr const char* IN_ORDER = "added up in the order of the source";     // (report: a floating-point sum without leave to reorder)
+
 struct Stmt {
     enum K { STORE, REDUCE, TEMPSET, ISTORE } k;
     int iref = -1;            // ISTORE: the invariant element assigned; REDUCE: the promoted element it accumulates into, or -1
@@ -225,6 +234,7 @@ struct Stmt {
     Kind lane = K_NONE;       // REDUCE: kind of the accumulator's lanes
     int temp = -1;            // TEMPSET
     bool count = false;       // REDUCE of the constant 1 under a condition
+    bool ordered = false;     // REDUCE: a floating-point sum added up in the order of the source, lane by lane
     bool sad = false;         // REDUCE: acc += abs(a[i] - b[i]) over unsigned bytes: vpsadbw on the refs sad_a, sad_b
     int sad_a = -1, sad_b = -1;
     bool cond_store = false;  // STORE made from an assignment under a condition (one source statement or two)
@@ -313,9 +323,20 @@ public:
             cur_fn = fname;
             std::vector<uint32_t> for_end;   // ends of `for` statements whose header scope is open
             std::vector<size_t> for_depth;
+            std::vector<uint32_t> for_beg;
+            assigned.clear();
+            if (opt.tight) for (uint32_t j = q; j < fend; j++) {     // parameters that are not assigned keep the caller's value
+                if (T[j].kind != T_ID) continue;
+                static const char* const as[] = {"=", "+=", "-=", "++", "--", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
+                uint32_t a = j, b = j + 1;      // (`(p) = ..` and `*&p`: the parentheses are skipped, `&p` is in addr_taken)
+                while (a > q && is(a - 1, "(") && is(b, ")")) { a--; b++; }
+                bool w = a > q && (is(a - 1, "++") || is(a - 1, "--"));
+                for (auto* x : as) w |= is(b, x);
+                if (w) assigned.insert(tx(j));
+            }
             uint32_t i = q;
             while (i <= fend) {
-                while (!for_end.empty() && i >= for_end.back()) { scopes.resize(for_depth.back()); for_end.pop_back(); for_depth.pop_back(); }
+                while (!for_end.empty() && i >= for_end.back()) { scopes.resize(for_depth.back()); for_end.pop_back(); for_depth.pop_back(); for_beg.pop_back(); }
                 if (i == fend) break;
                 if (is(i, "{")) { scopes.emplace_back(); i++; continue; }
                 if (is(i, "}")) { if (scopes.size() > 2) scopes.pop_back(); i++; continue; }
@@ -338,6 +359,10 @@ public:
                         }
                     }
                 }
+                if (opt.tight && opt.interchange && !fn_asm && is(i, "do") && is(i + 1, "{")) {
+                    NestRep nr;
+                    if (countdown(i, fend, nr)) { nr.fn = fname; i = nr.t1; nest_reps.push_back(nr); continue; }
+                }
                 if (is(i, "for") && is(i + 1, "(")) {
                     const uint32_t fe = skip_stmt(i);
                     std::string text, what;
@@ -346,7 +371,15 @@ public:
                         if (split(i, fe, nr)) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
                     }
                     if (fn_asm) { past_header = true; var = "?"; why = "the function contains an asm statement"; }
+                    row = Row();
+                    if (opt.tight && !fn_asm && fe <= fend && !for_beg.empty()) enclosing(for_beg.back(), for_end.back(), i, fe);
                     if (fe <= fend && !fn_asm && loop(i, fe, text, what)) {
+                        if (row.done) {
+                            const uint32_t o = for_beg.back(), oe = for_end.back();
+                            reps.push_back({o, oe, text});
+                            if (report) report->push_back(fname + ": " + what + pos_tag(i));
+                            i = oe; continue;
+                        }
                         reps.push_back({i, fe, text});
                         if (report) report->push_back(fname + ": " + what + pos_tag(i));
                         i = fe; continue;
@@ -362,7 +395,7 @@ public:
                     if (report && past_header) report->push_back(fname + ": loop over " + var + " not vectorised: " + (why.empty() ? "shape" : why) + pos_tag(i));
                     else if (report && opt.report_pos) report->push_back(fname + ": loop not vectorised: header is not `for (i = start; i < bound; i++)` over a local int/long counter" + pos_tag(i));
                     // not recognised: its header may declare a counter, visible to the end of the statement
-                    for_end.push_back(fe); for_depth.push_back(scopes.size());
+                    for_end.push_back(fe); for_depth.push_back(scopes.size()); for_beg.push_back(i);
                     scopes.emplace_back();
                     uint32_t d = i + 2;
                     if (!decl(d, true)) d = i + 2;
@@ -394,6 +427,68 @@ private:
     // (keys are views into the source text, which outlives the tables)
     std::vector<std::unordered_map<std::string_view, Sym>> scopes;   // [0] file scope, [1] parameters, [2..] blocks
     std::unordered_set<std::string_view> addr_taken;
+    std::unordered_set<std::string_view> assigned;     // names the function assigns to
+    // The loop around a loop with a constant trip count, when it does nothing else but step integers and pointers:
+    //     for (y = 0; y < h; y++) { for (x = 0; x < 16; x++) sum += abs(p[x] - q[x]);  p += sp; q += sq; }
+    //     for (k = 0; k < 16; k++) for (j = 0; j < 16; j++) sum[j] += a[16 * i + k] * b[16 * k + j];
+    // The accumulators, and elements that every pass loads and stores again, then stay in vector registers for all
+    // passes: one value is not stored and loaded again per pass (the next pass waits for that), nor are the lanes added up.
+    struct Row {
+        bool on = false, done = false;
+        bool runs = false;                  // at least one pass for certain
+        std::set<std::string> names;        // every name in the header of the outer loop and behind the inner one
+        std::string init, head, tail;       // `y = 0`, `; y < h; y++`, `p += sp; q += sq;`
+        std::string decl;                   // `int y = 0` or `y = 0`
+        std::string orig;                   // the whole statement as written
+    } row;
+    // only integers and pointers held in variables, constants and simple operators: no vector register is used by [a, b)
+    bool plain_ints(uint32_t a, uint32_t b, std::set<std::string>& names) const {
+        static const char* const ok[] = {"=", "+=", "-=", "++", "--", "+", "-", ";", "<", "<=", ">", ">=", "!=", "<<", "*", "&"};
+        for (uint32_t j = a; j < b; j++) {
+            if (T[j].kind == T_ID) {
+                const Sym* y = find(tx(j));
+                if (keyword(tx(j)) || !y || !y->local || y->vol || y->is_typedef || y->dims > (y->param ? 1 : 0)) return false;
+                if (y->ptr == 0 && y->dims == 0 && !kint(y->k)) return false;
+                names.insert(std::string(tx(j)));
+            } else if (T[j].kind == T_NUM) {
+                for (char ch : tx(j)) if (ch < '0' || ch > '9') return false;
+            } else if (T[j].kind == T_PUNCT) {
+                bool k = false;
+                for (auto* x : ok) k |= is(j, x);
+                if (!k) return false;
+                // (`*` and `&` between two operands only: no load, no address)
+                if ((is(j, "*") || is(j, "&")) && !(j > a && (T[j - 1].kind == T_ID || T[j - 1].kind == T_NUM))) return false;
+            } else return false;
+        }
+        return true;
+    }
+    void enclosing(uint32_t o, uint32_t oe, uint32_t i, uint32_t fe) {
+        const uint32_t lp = o + 1, rp = match_close(lp);
+        if (rp >= i) return;
+        uint32_t b = rp + 1;
+        const bool block = is(b, "{");
+        if (block) { b++; if (match_close(b - 1) != oe - 1) return; }
+        while (b < i && T[b].c0 == '#') b++;
+        if (b != i || (block ? fe > oe - 1 : fe != oe)) return;
+        uint32_t s1 = lp + 1;
+        while (s1 < rp && !is(s1, ";")) s1 = skip_group(s1);
+        if (s1 >= rp) return;
+        // `int y = 0` or `y = 0`
+        uint32_t v = s1 >= lp + 4 ? s1 - 3 : 0;
+        if (!v || T[v].kind != T_ID || keyword(tx(v)) || !is(v + 1, "=") || T[v + 2].kind != T_NUM) return;
+        if (v != lp + 1 && !(v == lp + 2 && (is(lp + 1, "int") || is(lp + 1, "long") || is(lp + 1, "unsigned")))) return;
+        Row r;
+        if (!plain_ints(v, rp, r.names) || (block && !plain_ints(fe, oe - 1, r.names))) return;
+        r.init = text(v, s1); r.decl = text(lp + 1, s1); r.head = text(s1, rp); r.tail = block ? text(fe, oe - 1) : std::string();
+        // `y = 0; y < 16`
+        if (is(s1 + 1, std::string(tx(v)).c_str()) && is(s1 + 2, "<") && T[s1 + 3].kind == T_NUM && is(s1 + 4, ";") && tx(s1 + 3).size() < 8 && tx(v + 2).size() < 8)
+            r.runs = strtol(std::string(tx(s1 + 3)).c_str(), nullptr, 0) > strtol(std::string(tx(v + 2)).c_str(), nullptr, 0);
+        r.orig = "\n" + std::string(s.substr(T[o].off, T[oe - 1].off + T[oe - 1].len - T[o].off)) + "\n";
+        r.on = true;
+        row = r;
+    }
+    std::map<int, std::vector<int>> held;      // stored element -> its registers, one per vector, when kept over the outer loop
+    std::string outer_pre;                     // what comes in front of the outer loop
     bool fn_asm = false;        // the function contains an asm statement: nothing in it is touched
     mutable bool last_static = false;   // specs(): `static` or a thread-local specifier was among them
     std::string cur_fn;
@@ -1235,7 +1330,7 @@ private:
     }
     // Is n an array element that can be the memory operand of an instruction on lanes of kind k?
     bool foldable(int n, Kind k) const {
-        if (N[n].op != Node::REF || bytes(k) < 16 || refs[N[n].ref].col) return false;
+        if (N[n].op != Node::REF || bytes(k) < 16 || refs[N[n].ref].col || held.count(N[n].ref)) return false;
         if (N[n].k != k && !(kint(N[n].k) && kint(k) && ksize(N[n].k) == ksize(k))) return false;
         auto it = ref_uses.find(N[n].ref);
         return it == ref_uses.end() || it->second <= 1;
@@ -1309,12 +1404,61 @@ private:
     void step_cols() {
         for (auto& r : refs) if (r.col) { const std::string g = pname + std::to_string(r.group); body += g + "Q += " + g + "DV; "; }
     }
+    // `(x + y + 1) >> 1` over unsigned bytes, x and y elements or such averages themselves: its AVG node (made if `make`), -1: something else.
+    // The arithmetic is that of int and cannot overflow, and the result fits a byte: vpavgb is exactly this.
+    int avg_tree(int n, bool make, bool top = true) {
+        while (n >= 0 && N[n].op == Node::CONV && kint(N[n].k) && ksize(N[n].k) >= 4) n = N[n].a;
+        if (n < 0) return -1;
+        if (!top && N[n].op == Node::REF) return N[n].k == K_U8 && !refs[N[n].ref].col ? n : -1;
+        auto lit1 = [&](int x) { while (x >= 0 && N[x].op == Node::CONV) x = N[x].a; return x >= 0 && N[x].op == Node::LIT && N[x].ival == 1; };
+        if (N[n].op != Node::SHR || !kint(N[n].k) || ksize(N[n].k) < 4 || !lit1(N[n].b)) return -1;
+        std::vector<int> terms, todo{N[n].a}; int ones = 0;
+        while (!todo.empty()) {
+            int x = todo.back(); todo.pop_back();
+            while (x >= 0 && N[x].op == Node::CONV && kint(N[x].k) && ksize(N[x].k) >= 4) x = N[x].a;
+            if (x < 0) return -1;
+            if (N[x].op == Node::ADD) { todo.push_back(N[x].b); todo.push_back(N[x].a); }
+            else if (lit1(x)) ones++;
+            else terms.push_back(x);
+            if (terms.size() > 2) return -1;
+        }
+        if (ones != 1 || terms.size() != 2) return -1;
+        const int a = avg_tree(terms[0], make, false), b = avg_tree(terms[1], make, false);
+        if (a < 0 || b < 0) return -1;
+        if (!make) return n;
+        Node m = N[n]; m.op = Node::AVG; m.a = a; m.b = b; m.c = -1; m.k = K_U8; m.inv = false;
+        N.push_back(m);
+        return (int)N.size() - 1;
+    }
+    bool avg_mode = false;    // every statement of the loop stores such an average
+    // The same expression over the same elements (nothing is stored while an expression is evaluated).
+    bool same_value(int a, int b) const {
+        if (a == b) return true;
+        if (a < 0 || b < 0) return false;
+        const Node &x = N[a], &y = N[b];
+        if (x.op != y.op || x.k != y.k || x.inv != y.inv || x.ref != y.ref || x.ival != y.ival || x.name != y.name || x.assign != y.assign || x.negated != y.negated) return false;
+        if (x.inv) return ntext(a) == ntext(b);
+        switch (x.op) {
+            case Node::REF: case Node::TEMP: return true;
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::NEG: case Node::CONV: case Node::ABS: return same_value(x.a, y.a) && same_value(x.b, y.b) && same_value(x.c, y.c);
+            default: return false;
+        }
+    }
     R gen(int n) {
         if (fail) return {0, false};
         const Node& nd = N[n];
         const Kind k = nd.k;
         if (nd.inv && nd.op != Node::CONV) return invariant(ntext(n), k);
         switch (nd.op) {
+            case Node::AVG: {
+                const int nb = nd.b;
+                R a = gen(nd.a), b = gen(nb);
+                if (fail) return {0, false};
+                const int r = a.owned ? a.r : b.owned ? b.r : alloc(false);
+                ins(body, VI_VPAVGB, L(K_U8), r, a.r, b.r, 0);
+                if (a.owned && b.owned) release(b.r, true);
+                return {r, true};
+            }
             case Node::TEMP: case Node::MASK:
                 if (temps[nd.ref].reg < 0) { bad("a variable is read where it may not have been assigned in this iteration"); return {0, false}; }
                 return {temps[nd.ref].reg, false};
@@ -1325,6 +1469,7 @@ private:
                 return {r, true};
             }
             case Node::REF: {
+                if (auto h = held.find(nd.ref); h != held.end()) return {h->second[cur_copy], false};
                 auto it = load_reg.find(nd.ref);
                 if (it != load_reg.end()) return {it->second, false};
                 const bool multi = ref_uses[nd.ref] > 1;
@@ -1435,6 +1580,13 @@ private:
                     in = sk == K_U32 ? VI_VPMULUDQ : VI_VPMULDQ;
                 }
                 if (in < 0) { bad("operation not available for this element type"); return {0, false}; }
+                if (kfloat(k) && N[na].op != Node::REF && !N[na].inv && same_value(na, nb)) {      // (x - y) * (x - y): one difference
+                    R a = gen(na);
+                    if (fail) return {0, false};
+                    const int r = a.owned ? a.r : alloc(false);
+                    ins(body, in, L(k), r, a.r, a.r, 0);
+                    return {r, true};
+                }
                 const bool comm = nd.op != Node::SUB && nd.op != Node::DIV;
                 if (comm && foldable(na, k) && !foldable(nb, k)) std::swap(na, nb);
                 R a = gen(na);
@@ -1538,6 +1690,15 @@ private:
         if (nd.inv && nd.op != Node::CONV) return;
         if (nd.op == Node::REF) { ref_uses[nd.ref]++; return; }
         count_refs(nd.a); count_refs(nd.b); count_refs(nd.c);
+    }
+    // Is there something to compute for this value besides loading and converting it?
+    bool computes(int n) const {
+        if (n < 0 || N[n].inv) return false;
+        switch (N[n].op) {
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::SQRT: case Node::COND: return true;
+            case Node::CONV: case Node::CAST: case Node::NEG: case Node::ABS: return computes(N[n].a);
+            default: return false;
+        }
     }
     void max_size(int n, int& mx, bool under_conv) const {
         if (n < 0) return;
@@ -1722,6 +1883,57 @@ private:
     // Only the step j == K can change it. The loop is written as three pieces, j < K, j == K, j > K, in
     // which the body is unchanged: the same steps in the same order, whatever the body does, as long as
     // it changes none of S, B, K and j. The fixed element lies outside what the two loops store.
+    //     do { m = *--p; *p = e(m); } while (--n);      or      do { *--p = e; } while (--n);
+    // becomes a counted loop over p[-n .. -1], which the second scan can make a vector loop. Every step reads and writes its
+    // own element only, so the order does not matter; m ends with the value of the last step, the lowest element.
+    bool countdown(uint32_t i, uint32_t fend, NestRep& out) {
+        const uint32_t be = match_close(i + 1);
+        if (be + 7 >= fend || !is(be + 1, "while") || !is(be + 2, "(") || !is(be + 3, "--") || !is_name(be + 4) || !is(be + 5, ")") || !is(be + 6, ";")) return false;
+        auto scalar = [&](uint32_t t) -> const Sym* {
+            const Sym* y = is_name(t) ? find(tx(t)) : nullptr;
+            return y && y->local && !y->vol && !y->is_typedef && !y->dims && !addr_taken.count(tx(t)) ? y : nullptr;
+        };
+        const std::string_view n = tx(be + 4);
+        const Sym* ns = scalar(be + 4);
+        if (!ns || ns->ptr || (ns->k != K_I32 && ns->k != K_U32 && ns->k != K_I64 && ns->k != K_U64)) return false;
+        uint32_t t = i + 2;
+        std::string_view m, p;
+        const Sym *ms = nullptr;
+        if (is_name(t) && is(t + 1, "=") && is(t + 2, "*") && is(t + 3, "--") && is_name(t + 4) && is(t + 5, ";") && is(t + 6, "*") && tx(t + 7) == tx(t + 4) && is(t + 8, "=")) {
+            m = tx(t); p = tx(t + 4); ms = scalar(t); t += 9;
+            if (!ms || ms->ptr || ms->k == K_NONE) return false;
+        } else if (is(t, "*") && is(t + 1, "--") && is_name(t + 2) && is(t + 3, "=")) { p = tx(t + 2); t += 4; }
+        else return false;
+        const Sym* ps = nullptr;
+        for (uint32_t j = i + 2; j < t; j++) if (tx(j) == p) ps = scalar(j);
+        if (!ps || ps->ptr != 1 || ps->k == K_NONE || m == n || p == n || p == m) return false;
+        // e: local numbers and constants, no memory, no call, no side effect
+        const uint32_t e0 = t;
+        for (; t < be && !is(t, ";"); t++) {
+            if (T[t].kind == T_STR || is(t, "++") || is(t, "--") || is(t, "[") || is(t, "->") || is(t, ".") || is(t, "&") || is(t, ",") || is(t, "{")) return false;
+            if (T[t].kind == T_PUNCT && tx(t).back() == '=' && !is(t, "==") && !is(t, "!=") && !is(t, "<=") && !is(t, ">=")) return false;
+            if (is(t, "*") && !(t > e0 && (T[t - 1].kind == T_NUM || (T[t - 1].kind == T_ID && !keyword(tx(t - 1)))))) return false;
+            if (T[t].kind != T_ID || keyword(tx(t))) continue;
+            const Sym* y = find(tx(t));
+            if (!y || tx(t) == p || tx(t) == n) return false;
+            if (!y->is_typedef && (!y->local || y->vol || y->ptr || y->dims || is(t + 1, "("))) return false;
+        }
+        if (t <= e0 || t != be - 1) return false;
+        const std::string N_(n), P(p), M(m), id = std::to_string(T[i].off), q = "__gvq" + id, k = "__gvk" + id;
+        std::string g = "__builtin_gpucc_vec(" + std::to_string((int)VI_ISREG) + ",0,0,0,0,0," + N_ + "," + P + (ms ? "," + M : std::string()) + ") && " + kcheck("*" + P, ps->k) + " && " + kcheck(N_, ns->k);
+        if (ms) g += " && " + kcheck(M, ms->k);
+        std::string b = "{ if (" + g + " && (long)" + N_ + " > 0) { long __gvn" + id + " = (long)" + N_ + "; " + cname(ps->k) + " *" + q + " = " + P + " - __gvn" + id + "; ";
+        if (ms) b += M + " = " + q + "[0]; ";
+        out.inner_rel = b.size();
+        std::string e;
+        for (uint32_t j = e0; j < t; j++) e += (ms && T[j].kind == T_ID && tx(j) == m ? "__gvm" + id : std::string(tx(j))) + " ";
+        b += "for (long " + k + " = 0; " + k + " < __gvn" + id + "; " + k + "++) { ";
+        if (ms) b += std::string(cname(ms->k)) + " __gvm" + id + " = " + q + "[" + k + "]; ";
+        b += q + "[" + k + "] = " + e + "; } " + P + " = " + q + "; " + N_ + " = 0; } else " + std::string(text(i, be + 7)) + " }";
+        out.t0 = i; out.t1 = be + 7; out.text = b; out.inner_for_off = T[i].off; out.inner = P; out.outer = N_; out.split = true;
+        out.what = "counted instead of run down to zero";
+        return true;
+    }
     bool split(uint32_t i, uint32_t fe, NestRep& out) {
         Hdr h;
         if (!header(i, fe, h) || h.incl || h.down) return false;
@@ -2514,6 +2726,8 @@ private:
             if (!all_pure) { bad("an element with invariant subscripts is assigned in a way that is not an accumulation"); return false; }
             for (auto& st : stmts) if (st.k == Stmt::REDUCE) accs.insert(st.acc);
             // typing
+            std::vector<int> roots;                   // the values before they are converted to what they are stored as
+            avg_mode = false;
             for (auto& st : stmts) {
                 // `(uint8_t)(...)` at the top of a value stored to a same-sized element is the store's own truncation
                 if (st.k == Stmt::STORE && N[st.val].op == Node::CAST && ksize(N[st.val].k) < 4 && ksize(N[st.val].k) == ksize(refs[st.ref].sym.k))
@@ -2526,6 +2740,7 @@ private:
                 int v = ty(st.val); if (v < 0) return false;
                 if (is_mask(N[v].op)) { bad("comparison result used as a number"); return false; }
                 if (st.cond >= 0) { st.cond = tymask(st.cond); if (st.cond < 0) return false; }
+                roots.push_back(v);
                 if (st.k == Stmt::STORE) {
                     const Kind ek = refs[st.ref].sym.k;
                     Kind vk = N[v].k;
@@ -2538,7 +2753,15 @@ private:
                     const Kind c = kcommon(ak, N[v].k);
                     if ((st.op == 'M' || st.op == 'm') && kint(c) && ksize(c) != 4) { bad("64-bit minimum or maximum"); return false; }
                     if ((st.op == 'M' || st.op == 'm') && ksize(ak) < 4) { bad("minimum or maximum kept in 8 or 16 bits"); return false; }   // (every step would cut the value)
-                    if (kfloat(c)) { if (!opt.fp_reassoc || ak != c) { bad("floating-point reduction (needs -fvectorize-fp-reassoc)"); return false; } }
+                    if (kfloat(c)) {
+                        if (ak != c) { bad("floating-point reduction that is rounded to a narrower type"); return false; }
+                        // Without leave to reorder: the terms in vectors, their sum one lane after the other, in the order of the source.
+                        // That pays when there is something to compute besides the sum.
+                        if (!opt.fp_reassoc) {
+                            if ((st.op != '+' && st.op != '-') || st.cond >= 0 || !computes(v)) { bad("floating-point reduction (needs -fvectorize-fp-reassoc)"); return false; }
+                            st.ordered = true;
+                        }
+                    }
                     else if (!kint(ak)) { bad("accumulator type"); return false; }
                     if (c == K_F32 || c == K_F64) { if (st.op != '+' && st.op != '-' && st.op != 'M' && st.op != 'm') { bad("accumulator operation"); return false; } }
                     st.count = st.cond >= 0 && N[v].op == Node::LIT && N[v].ival == 1 && (st.op == '+' || st.op == '-') && kint(c);
@@ -2552,8 +2775,18 @@ private:
                 }
                 st.val = v;
             }
+            if (roots.size() == stmts.size() && !stmts.empty()) {
+                avg_mode = true;
+                for (size_t x = 0; x < stmts.size(); x++) avg_mode &= stmts[x].k == Stmt::STORE && stmts[x].cond < 0 && !stmts[x].cond_store && refs[stmts[x].ref].sym.k == K_U8 && !refs[stmts[x].ref].col && avg_tree(roots[x], false) >= 0;
+                if (avg_mode) for (size_t x = 0; x < stmts.size(); x++) { stmts[x].val = avg_tree(roots[x], true); stmts[x].lane = K_U8; }
+            }
             // one operation and one lane kind per accumulator; the accumulator appears nowhere else
             for (auto& a : accs) {
+                int terms = 0; bool inorder = false;
+                for (auto& st : stmts) if (st.k == Stmt::REDUCE && st.acc == a) { terms++; inorder |= st.ordered; }
+                // Elements that are not next to each other have to be put together one by one: that costs what the vector saves (durbin, gramschmidt).
+                if (inorder && std::any_of(refs.begin(), refs.end(), [](const auto& r) { return r.col; })) { bad("floating-point sum in order over elements that are not consecutive"); return false; }
+                if (inorder && terms > 1) { bad("floating-point sum of several terms an iteration"); return false; }
                 char op = 0; Kind lk = K_NONE;
                 for (auto& st : stmts) if (st.k == Stmt::REDUCE && st.acc == a) {
                     const char o = st.op == '-' ? '+' : st.op;
@@ -2573,7 +2806,7 @@ private:
                 if (st.k == Stmt::STORE && st.lane == refs[st.ref].sym.k) mx = std::max(mx, ksize(st.lane));
                 if (st.k == Stmt::TEMPSET) mx = std::max(mx, ksize(temps[st.temp].k));
             }
-            vf = 32 / mx;
+            vf = avg_mode ? 8 : 32 / mx;             // (averages of bytes are taken over blocks 8 or 16 wide)
             for (auto& st : stmts) if (st.k == Stmt::STORE && st.lane != refs[st.ref].sym.k && !(vf == 8 && ksize(st.lane) == 4)) { bad("narrowing store next to 64-bit values"); return false; }
             // sums of absolute differences of unsigned bytes: vpsadbw, 32 bytes per vector
             sad_mode = true;
@@ -2586,7 +2819,7 @@ private:
             // (up to 3 iterations: the code generator writes them out, and an array of that size can live in registers)
             if (const_trip >= 0 && const_trip <= 3 && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL)) { bad("constant trip count of at most 3"); return false; }
             if (const_trip >= 0) {
-                bool halvable = vf >= 4;
+                bool halvable = vf >= 4 && !avg_mode;
                 if (vf == 4) {
                     // two lanes: there is no 2-byte load, and an accumulator of two 32-bit lanes is not folded
                     for (auto& r : refs) if (ksize(r.sym.k) == 1) halvable = false;
@@ -2632,7 +2865,7 @@ private:
                 return true;
             }
             // ---- generate: most vectors per pass first, fewer when the registers run out ----
-            const int want = !temps.empty() ? 1 : opt.unroll > 0 ? opt.unroll : (has_store ? 2 : 4);
+            const int want = !temps.empty() ? 1 : opt.unroll > 0 ? opt.unroll : std::any_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.ordered; }) ? 1 : (has_store ? 2 : 4);      // (the additions of a sum in order wait for each other whatever the number of vectors)
             for (unroll = want;; unroll >>= 1) {
                 if (generate(unroll, keep_last, vec)) break;
                 if (unroll <= 1) { bad("out of vector registers"); return false; }
@@ -2673,7 +2906,7 @@ private:
         const std::string id = lid;
         const std::string cv = "__gvC" + id;
         const bool trip_known = const_trip >= 1;                   // (a vector loop then exists only if the count is enough for it)
-        const long vt = vec_ok && !trip_known ? (long)opt.min_vectors * vf : 1;   // iterations the vector loop needs
+        const long vt = vec_ok && !trip_known ? (long)(avg_mode ? 1 : opt.min_vectors) * vf : 1;   // iterations the vector loop needs
 
         // ---- the guard ----
         std::string g;
@@ -2731,8 +2964,11 @@ private:
         auto elen = [](const IRef& r) { return std::to_string(ksize(r.sym.k)); };
         // two different arrays (not pointers, not parameters), one of them declared in a block: they
         // cannot overlap, whatever the subscripts
-        auto distinct = [](const std::string& a, const Sym& sa, const std::string& b, const Sym& sb) {
+        // (nor can a pointer the caller passed, never changed here, lead to an array that this call made)
+        auto distinct = [&](const std::string& a, const Sym& sa, const std::string& b, const Sym& sb) {
             auto arr = [](const Sym& y) { return y.dims > 0 && !y.param && y.ptr == 0; };
+            auto given = [&](const std::string& n, const Sym& y) { return opt.tight && y.param && y.ptr + y.dims == 1 && !assigned.count(n) && !addr_taken.count(n); };
+            if ((arr(sa) && sa.local && given(b, sb)) || (arr(sb) && sb.local && given(a, sa))) return true;
             return a != b && arr(sa) && arr(sb) && (sa.local || sb.local);
         };
         std::string ov;
@@ -2787,6 +3023,42 @@ private:
             for (char ch : lit) if (ch < '0' || ch > '9') lit.clear();
         }
         const std::string tmp = "__gvT" + id;
+        const bool exact = opt.tight && vec_ok && fixed && const_trip == (long)fixed * vf && !lit.empty();     // nothing is left behind the vectors
+        // ---- registers kept over the enclosing loop ----
+        if (exact && row.on && (row.runs || declared) && ov.empty() && !in_regs && temps.empty() && mem.empty() && !row.names.count(var)) {
+            held.clear();
+            bool ok = true, any = false;
+            for (auto& st : stmts) {
+                if (st.k == Stmt::REDUCE) { if (!local_accs.count(st.acc) || !kint(st.lane) || row.names.count(st.acc)) ok = false; any = true; }
+            }
+            for (size_t d = 0; d < refs.size() && ok; d++) {
+                const Ref& r = refs[d];
+                if (!r.stored || !r.loaded || !row.runs || r.col) continue;
+                bool same = true;       // the same elements in every pass, reached by this reference only, whole registers
+                for (auto& o : r.occ) for (uint32_t j = o.t0; j < o.t1; j++) if (T[j].kind == T_ID && row.names.count(std::string(tx(j)))) same = false;
+                for (size_t x = 0; x < refs.size(); x++) if (x != d && refs[x].group == r.group) same = false;
+                for (auto& st : stmts) if (st.k == Stmt::STORE && st.ref == (int)d && st.lane != r.sym.k) same = false;
+                // (the address must not come from memory that a pass writes)
+                if (!(r.sym.local && ((r.sym.dims > 0 && !r.sym.param && r.sym.ptr == 0) || r.sym.ptr + r.sym.dims == 1))) same = false;
+                if (same && (held.size() + 1) * fixed <= 6) { held[(int)d]; any = true; }
+            }
+            if (ok && any) {
+                std::string inner;
+                outer_mode = true; loop_id--;
+                const bool good = generate(1, false, inner);
+                outer_mode = false; held.clear();
+                if (!good) { fail = false; why.clear(); loop_id++; }
+                else {
+                    out = "{ " + row.decl + "; " + init + "; if (" + g + ") { " + decls + outer_pre + "for (" + row.init + row.head + ") { " + var + " = " + lit + "; " + decls + inner + row.tail + " } " + post +
+                          "} else { " + row.orig + " } }";
+                    row.done = true;
+                    what = "loop over " + var + ": " + std::to_string(vf) + " elements per vector, constant trip count " + std::to_string(const_trip) + ": " + std::to_string(fixed) +
+                           " vector(s) in line, registers kept over the enclosing loop" + (sad_mode ? " (vpsadbw)" : "");
+                    return true;
+                }
+            }
+            held.clear();
+        }
         if (in_regs) {
             // The loop with every promoted element replaced by its variable: after the vector loop
             // (or instead of it), then the elements are written back. The original loop runs only
@@ -2829,6 +3101,9 @@ private:
             else loops = vec + head + sub + " ";
             out = "{ " + init + "; int " + tmp + " = 0; if (" + g + ") { " + decls + (ov.empty() ? "{ " : "if (" + ov + ") { ") + tmp + " = 1; " + load + loops +
                   store + "} } if (!" + tmp + ") { " + again + rest + " } }";
+        } else if (exact) {
+            const std::string orig = " else { " + var + " = " + lit + "; " + rest + " }";
+            out = "{ " + init + "; if (" + g + ") { " + decls + (ov.empty() ? vec + "}" : "if (" + ov + ") { " + vec + "}" + orig + " }") + orig + " }";
         } else if (lit.empty() || (trip_known && ov.empty())) {
             // (also when the whole guard is decided at compile time: one of the two paths is dropped)
             out = "{ " + init + "; if (" + g + ") { " + decls + (ov.empty() ? "{ " : "if (" + ov + ") { ") + vec + "} } " + rest + " }";
@@ -2843,8 +3118,9 @@ private:
             what = "loop over " + var + ": " + std::to_string(vf) + " elements per vector";
             if (fixed) what += ", constant trip count " + std::to_string(const_trip) + ": " + std::to_string(fixed) + " vector(s) in line";
             else if (unroll > 1) what += " x" + std::to_string(unroll);
-            if (sad_mode) what += " (vpsadbw)";
+            if (sad_mode) what += " (vpsadbw)"; else if (avg_mode) what += " (vpavgb)";
             what += ", " + std::to_string(refs.size()) + " array reference(s), " + std::to_string(accs.size()) + " reduction(s), ";
+            if (std::any_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.ordered; })) what += std::string(IN_ORDER) + ", ";
         } else {
             what = "loop over " + var + ": scalar loop (no vector loop: " + vec_why + "), ";
         }
@@ -2889,9 +3165,12 @@ private:
         if (n < 0) return true;
         const Node& nd = N[n];
         if (nd.inv && nd.op != Node::CONV) return true;
-        if (nd.op != Node::REF && nd.op != Node::CONV && nd.k != K_NONE && ksize(nd.k) < 4) return false;
+        if (nd.op != Node::REF && nd.op != Node::CONV && nd.op != Node::AVG && nd.k != K_NONE && ksize(nd.k) < 4) return false;
         return lanes_ok(nd.a) && lanes_ok(nd.b) && lanes_ok(nd.c);
     }
+
+    bool sad_first(const Stmt& st) const { return opt.tight && fixed && st.sad && stmts.size() == 1 && !outer_mode; }
+    bool outer_mode = false;    // generate() writes the body of an outer loop, see Row
 
     // One statement of the body for the unrolled copy `cur_copy`, appended to `body`.
     bool gen_stmt(Stmt& st, std::map<std::string, std::vector<int>>& acc_reg) {
@@ -2901,7 +3180,9 @@ private:
             R v = gen(st.val);
             if (fail) return false;
             const Kind ek = refs[st.ref].sym.k;
-            if (st.lane == ek) {
+            if (auto h = held.find(st.ref); h != held.end()) {
+                if (v.r != h->second[cur_copy]) ins(body, VI_VMOVAPS, wide ? 1 : 0, h->second[cur_copy], 0, v.r, 0);
+            } else if (st.lane == ek) {
                 const int nb = bytes(ek);
                 const int in = nb == 8 ? VI_VMOVQ_ST : nb == 4 ? VI_VMOVD_ST : ek == K_F32 ? VI_VMOVUPS_ST : ek == K_F64 ? VI_VMOVUPD_ST : VI_VMOVDQU_ST;
                 ins(body, in, L(ek), 0, v.r, 0, 0, addr(st.ref));
@@ -2937,7 +3218,8 @@ private:
             const bool f = kfloat(lk);
             if (st.sad) {
                 // vf bytes of each operand; vpsadbw leaves one sum per 8 bytes in 64-bit lanes
-                const int a = alloc(false);
+                const bool first = sad_first(st) && cur_copy < (int)acc_reg[st.acc].size();     // (nothing to add to yet)
+                const int a = first ? ar : alloc(false);
                 ins(body, load_insn(K_U8, vf), L(K_U8), a, 0, 0, 0, addr(st.sad_a));
                 if (vf >= 16) ins(body, VI_VPSADBW, L(K_U8), a, a, 0, 0, addr(st.sad_b));
                 else {
@@ -2946,8 +3228,30 @@ private:
                     ins(body, VI_VPSADBW, 0, a, a, b, 0);
                     release(b, true);
                 }
-                ins(body, VI_VPADDQ, wide ? 1 : 0, ar, ar, a, 0);
-                release(a, true);
+                if (!first) { ins(body, VI_VPADDQ, wide ? 1 : 0, ar, ar, a, 0); release(a, true); }
+            } else if (st.ordered) {
+                R v = gen(st.val);
+                if (fail) return false;
+                const bool d = lk == K_F64;
+                const int add = st.op == '-' ? (d ? VI_VSUBSD : VI_VSUBSS) : (d ? VI_VADDSD : VI_VADDSS), nb = bytes(lk);
+                if (nb < 16) { bad("vector width"); return false; }
+                const int u = alloc(false);
+                auto half = [&](int x) {                              // the lanes of 16 bytes, lowest first
+                    ins(body, add, 0, ar, ar, x, 0);
+                    if (d) { ins(body, VI_VUNPCKHPD, 0, u, x, x, 0); ins(body, add, 0, ar, ar, u, 0); return; }
+                    ins(body, VI_VMOVSHDUP, 0, u, 0, x, 0); ins(body, add, 0, ar, ar, u, 0);
+                    ins(body, VI_VMOVHLPS, 0, u, x, x, 0); ins(body, add, 0, ar, ar, u, 0);
+                    ins(body, VI_VMOVSHDUP, 0, u, 0, u, 0); ins(body, add, 0, ar, ar, u, 0);
+                };
+                half(v.r);
+                if (nb == 32) {
+                    const int t = v.owned ? v.r : alloc(false);
+                    ins(body, VI_VEXTRACTF128, 1, t, v.r, 0, 1);
+                    half(t);
+                    if (!v.owned) release(t, true);
+                }
+                release(u, true); release(v.r, v.owned);
+                if (fail) return false;
             } else if (st.count) {
                 R m = gen(st.cond);
                 if (fail) return false;
@@ -3002,6 +3306,7 @@ private:
         inv_slot.clear(); spill_decls.clear(); neg_reg = -1; neg_fn.clear();
         inv_reg.clear(); load_reg.clear(); ref_uses.clear(); pre.clear(); body.clear(); post.clear(); ones_reg = -1;
         free_regs = 0xFFFFu; temp_regs = 0;
+        outer_pre.clear();
         const std::string id = std::to_string(loop_id);
         jname = "__gvJ" + id; pname = "__gvP" + id + "_";
         no_j = fixed > 0;
@@ -3011,15 +3316,29 @@ private:
         std::map<std::string, std::vector<int>> acc_reg;
         std::map<std::string, Kind> acc_lane;
         std::map<std::string, char> acc_op;
+        std::set<std::string> in_order;                  // floating-point sums that keep the order of the source
         for (auto& st : stmts) if (st.k == Stmt::REDUCE && !acc_reg.count(st.acc)) {
             acc_lane[st.acc] = st.lane; acc_op[st.acc] = st.op == '-' ? '+' : st.op;
-            for (int c = 0; c < nacc; c++) {
+            for (int c = 0; c < (st.ordered ? 1 : nacc); c++) {
                 const int r = alloc(true);
                 if (fail) return false;
                 acc_reg[st.acc].push_back(r);
+                std::string& pre = outer_mode ? outer_pre : this->pre;
+                if (sad_first(st)) continue;
+                if (st.ordered) { in_order.insert(st.acc); ins(pre, VI_BCAST, L(st.lane), r, 0, 0, kvk(st.lane), "(" + st.acc + ")"); continue; }      // goes on with the sum so far
                 if (st.op == '&') ins(pre, VI_VPCMPEQD, wide ? 1 : 0, r, r, r, 0);
                 else if (st.op == 'M' || st.op == 'm') ins(pre, VI_BCAST, L(st.lane), r, 0, 0, kvk(st.lane), "(" + st.acc + ")");   // every lane starts at the current value
                 else ins(pre, VI_VPXOR, wide ? 1 : 0, r, r, r, 0);
+            }
+        }
+        if (outer_mode) for (auto& h : held) {
+            h.second.clear();
+            const Kind k = refs[h.first].sym.k;
+            for (cur_copy = 0; cur_copy < ncopy; cur_copy++) {
+                const int r = alloc(true);
+                if (fail) return false;
+                h.second.push_back(r);
+                ins(outer_pre, load_insn(k, bytes(k)), L(k), r, 0, 0, 0, addr(h.first));
             }
         }
         for (cur_copy = 0; cur_copy < ncopy; cur_copy++) {
@@ -3043,6 +3362,11 @@ private:
         for (auto& ir : inv_reg) release(ir.second, true);   // the invariants are dead after the loop
         if (ones_reg >= 0) release(ones_reg, true);
         for (auto& ar : acc_reg) {
+            if (in_order.count(ar.first)) {                            // the sum is complete, in the lowest lane
+                post += ar.first + " = __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(ar.second[0]) + ",0," + std::to_string((int)kvk(acc_lane[ar.first])) + "); ";
+                release(ar.second[0], true);
+                continue;
+            }
             const Kind lk = acc_lane[ar.first];
             const char op = acc_op[ar.first];
             const bool f = kfloat(lk), q = ksize(lk) == 8;
@@ -3050,7 +3374,7 @@ private:
             const int r = ar.second[0];
             // (the sums of vpsadbw are four or two 64-bit lanes whatever the element count says)
             const int acc_l = sad_mode ? (wide ? 1 : 0) : L(lk);
-            const bool acc_16 = sad_mode || bytes(lk) >= 16;
+            const bool acc_16 = sad_mode ? vf >= 16 || !opt.tight : bytes(lk) >= 16;      // (8 bytes or less: the upper sum is zero)
             for (int c = nacc; c > 1; c >>= 1)   // pairwise: (0 + 2) + (1 + 3)
                 for (int k = 0; k < c / 2; k++) { ins(post, in, acc_l, ar.second[k], ar.second[k], ar.second[k + c / 2], 0); }
             for (int c = 1; c < nacc; c++) release(ar.second[c], true);
@@ -3090,6 +3414,19 @@ private:
         for (auto& r : refs) if (r.col) {
             const std::string g = pname + std::to_string(r.group);
             spill_decls += "char* " + g + "Q = (char*)" + g + "; long " + g + "D3 = " + g + "D * 3, " + g + "D4 = " + g + "D * 4, " + g + "DV = " + g + "D * " + std::to_string(vf) + "; ";
+        }
+        if (outer_mode) {
+            if (neg_reg >= 0) return false;
+            for (auto& h : held) {
+                const Kind k = refs[h.first].sym.k;
+                const int in = bytes(k) == 8 ? VI_VMOVQ_ST : k == K_F32 ? VI_VMOVUPS_ST : k == K_F64 ? VI_VMOVUPD_ST : VI_VMOVDQU_ST;
+                for (cur_copy = 0; cur_copy < ncopy; cur_copy++) ins(post, in, L(k), 0, h.second[cur_copy], 0, 0, addr(h.first));
+            }
+            cur_copy = 0;
+            if (wide) ins(post, VI_VZEROUPPER, 0, 0, 0, 0, 0);
+            out = spill_decls + pre + body + var + " += " + std::to_string(fixed * vf) + "; ";
+            loop_id++;
+            return true;
         }
         if (fixed) {
             out = spill_decls + pre + body + var + " += " + std::to_string(fixed * vf) + "; " + post;
@@ -3167,7 +3504,7 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
             if (nr.split) continue;
             const std::string tag = " @" + std::to_string(spans[x].mid_b + nr.inner_rel);
             bool vec = false;
-            for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos;
+            for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos && line.find(IN_ORDER) == std::string::npos;      // (a sum in order is not worth an exchange)
             if (!vec) drop.push_back(spans[x].orig_b);
         }
         if (drop.size() > before) { Options o = opt; o.keep_from = drop; return rewrite(src, out, o, report); }   // (each round drops at least one)
