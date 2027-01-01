@@ -14,12 +14,18 @@
 #include "../../src/gpu_ir.cuh"
 #include "../../src/gpu_ir_opt2.cuh"
 #ifdef VR_WHY
-static uint32_t vr_reason[1 << 20]; static double vr_rw[8]; static uint32_t vr_peak; static double *vr_tot, *vr_tt; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s);
+static uint32_t vr_reason[1 << 20]; static double vr_rw[8]; static uint32_t vr_peak; static double *vr_tot, *vr_tt; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s); static void vr_stuck(const VrS& s, uint32_t w);
 #endif
 #include "../../src/gpu_ir_vreg.cuh"
 #ifdef VR_WHY   // what is still in the frame, and why (weights: 4^frequency; the last column over all ops)
 static const char* const vr_why_nm[8] = {"in a register now", "address taken / odd access", "unknown address", "crosses a call", "no register free", "above rbp", "floating point", "odd offset"};
 static uint64_t vr_why[8]; static double vr_whyw[8], vr_whyt;
+static void vr_stuck(const VrS& s, uint32_t w) {
+    printf("stuck: web %u var %u nodes %u weight %u\n", w, s.WF[w] >> 16, s.LSB[w + 1u] - s.LSB[w], s.WT[w]);
+    for (uint32_t r = 0; r < 16u; r++) { uint32_t pin = 0, loc = 0, reg = 0, slot = 0, hard = 0, last = 0;
+        for (uint32_t x = s.LSB[w]; x < s.LSB[w + 1u]; x++) { const uint32_t p = s.NP[s.LST[x]]; for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) { if (s.BZ[g] >> 16 >> r & 1u) hard++; const uint32_t o = vr_own(s, r, g); if (o && o != last) { last = o; const uint32_t f = s.WF[o - 1u]; if (f & VR_PIN) pin++; else if ((f >> 16) >= 16u) slot++; else if (vr_is_local(s, o - 1u)) loc++; else reg++; } } }
+        printf("  r%u clobbered %u pinned %u local %u reg %u slot %u\n", r, hard, pin, loc, reg, slot); }
+}
 static void vr_dump(const VrS& s) {
     for (uint32_t i = 0; i < s.m; i++) { const IrOp o = s.Q[i]; if (!i || s.BI[i] != s.BI[i - 1]) printf("B%u: -> %u %u\n", s.BI[i], s.S1[s.BI[i]], s.S2[s.BI[i]]);
         printf("  %3u op %3u r1 %2u r2 %2u aux %08x imm %lld  |", i, o.op, o.r1, o.r2, o.aux, (long long)o.imm); for (int h = 0; h < 4; h++) { const uint32_t q = s.REC[4u * i + h]; if (q) printf(" %d:w%u=%u%s", h, q - 1u, s.WF[q - 1u] & 0xFFu, (s.WF[q - 1u] & VR_PIN) ? "!" : ""); } printf("\n"); }
@@ -36,6 +42,7 @@ static void vr_why_note(const VrS& s) {
             uint32_t g = 0; for (uint32_t x = s.LSB[w]; x < s.LSB[w + 1u]; x++) { const uint32_t p = s.NP[s.LST[x]]; g += (p >> 16) - (p & 0xFFFFu) + 1u; }
             if (s.LSB[w + 1u] - s.LSB[w] == 1u) { loc++; lg += g; } else { glo++; gaps += g; if ((s.WF[w] >> 16) >= 16u) glos++; } }
         printf("webs %u local %u (gaps %u) global %u slots %u (gaps %u) ", s.nweb, loc, lg, glo, glos, gaps); }
+    if (getenv("VR_SIZES")) { printf("assign %u evict %u (must %u) displace %u coalesce %u mode %x ", vr_steps[0], vr_steps[1], vr_steps[2], vr_steps[3], vr_steps[4], s.mode); memset(vr_steps, 0, sizeof vr_steps); }
     if (getenv("VR_SIZES")) printf("m %u B %u NS %u NN %u adj %u\n", s.m, s.B, s.NS, s.NN, s.nadj);
     for (uint32_t i = 0; i < s.m; i++) {
         const IrOp o = s.Q[i]; const double w = (double)VR_W(s.FQ[i]); vr_whyt += w;

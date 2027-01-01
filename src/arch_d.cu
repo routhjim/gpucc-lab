@@ -7381,7 +7381,7 @@ static bool arch_d_backend_pass(
         }
         // GPUCC_VREGS=1: registers for whole functions (docs/vregs.md). Off by default. The value is 1 + the mode bits VR_* << 1.
         static const uint32_t s_vregs = []() { const char* e = getenv("GPUCC_VREGS"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0u; }();
-        const bool vregs = (s_vregs & 1u) && (s_opt2 & 4096u) && !(compile_flags & CF_KERNEL_MODEL);
+        const bool vregs = (s_vregs & 1u) && s_opt2 && !(compile_flags & CF_KERNEL_MODEL);
         const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (vregs ? O2_TGT_VREG : 0u) | (s_opt2c << 16);
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
