@@ -7,8 +7,9 @@ and nothing is marked in it:
     gpucc *.c -o prog                     # all files of the program in one invocation
     gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
-**On by default** for an invocation that sees the whole program. `-fno-ptr32` or `GPUCC_PTR32=0` turn it off, and so does `-fno-strict-aliasing`. Nothing is chosen at `-O0`,
-with `-c`, or with object files among the inputs.
+**Off by default for now**; `-fptr32` or `GPUCC_PTR32=1` turn it on, for an invocation that sees the whole program. The choices have passed 2000 random
+programs and every whole program here; what is missing is compile time (SQLite with its shell 0.65 -> 1.16 s). Nothing is chosen at `-O0`, with `-c`, with object
+files among the inputs, or with `-fno-strict-aliasing`.
 
 A program in which nothing is taken compiles and links exactly as without the option.
 
