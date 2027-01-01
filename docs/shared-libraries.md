@@ -11,7 +11,10 @@ may be replaced are not folded, functions that may be replaced are not inlined. 
 
 **`.symver`** in file-scope `asm` is done on the finished object (`add_symvers` in `src/host_elf_merge.hpp`), since the assembler sees only the asm statements.
 
-**Not done:** thread-local variables are refused, in programs too. `-fPIC` does not change code for an executable that uses variables of a library: that was always position-independent.
+**Thread-local variables** (`__thread`, `_Thread_local`) lie in `.tdata` and `.tbss`. Their address is the distance from the thread pointer, loaded from the offset table (`initial-exec`), plus `fs:0` (`emit_sym_addr`). That is right in programs
+and in libraries, and the linker makes a constant of the load in a program. A library loaded with `dlopen` can have little of it: the C library keeps about 1.6 KB for that (`DF_STATIC_TLS`); `-ftls-model=` is not looked at.
+
+**`#pragma weak`**, with a target or without, and `__attribute__((ifunc("resolver")))` are done in `k_mark_vis` and as a kind of alias.
 
 **Real projects** (own makefiles, `CC=gpucc`): zlib's default build with its shared library, bzip2's `Makefile-libbz2_so`, xz with libtool (19 of 19 tests). xz needs `CC="gpucc -D__GNUC__=4 -D__GNUC_MINOR__=8"`: autoconf and libtool
 ask for `__GNUC__`, which gpucc does not define by itself, and without it libtool passes no `-fPIC`. `-v`, `--version`, `-dumpversion` and `-dumpmachine` answer configure scripts.

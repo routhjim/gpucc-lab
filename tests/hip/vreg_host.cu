@@ -14,7 +14,7 @@
 #include <unordered_map>
 struct VrS; static void vr_hook(const VrS& s);
 #define VR_HOOK(s) vr_hook(s)
-#define GPUCC_PARTS 0x0010u   // (GPUCC_PART_CG: the IR without the kernels)
+#define GPUCC_PARTS 0x0010u   // (no part has this bit: the IR without the kernels)
 #include "../../src/gpu_ir.cuh"
 #include "../../src/gpu_ir_opt2.cuh"
 static uint32_t vr_lazy_n[2];

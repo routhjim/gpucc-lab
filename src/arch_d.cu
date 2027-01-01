@@ -1428,13 +1428,19 @@ __device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, 
     return false;
 }
 
-// Variables defined with a type gpucc does not have (ty_is_unsup). One block per TU.
+// Variables defined with a type gpucc does not have (ty_is_unsup), static initialisers with the address of a thread-local one. One block per TU.
 __global__ void k_unsup_vars(TuEnv* __restrict__ d_envs) {
     TuEnv& env = d_envs[blockIdx.x];
     const uint32_t n = env.num_syms < env.max_syms ? env.num_syms : env.max_syms;
     for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
         const SymRec& s = env.syms[i];
         if (s.kind == SYM_VAR && (s.is_defined || s.section != SEC_UNDEF)) tu_need_type(env, s.type_id, s.name_off, s.name_len);
+    }
+    // The address of a thread-local variable is no constant
+    const uint32_t nr = env.num_data_relocs < env.max_data_relocs ? env.num_data_relocs : env.max_data_relocs;
+    for (uint32_t i = threadIdx.x; i < nr; i += blockDim.x) {
+        const RelocRec& r = env.data_relocs[i];
+        if (r.target_kind == REL_SYM && r.target_id < n && env.syms[r.target_id].tls) tu_diag(env, TUD_THREAD_LOCAL);
     }
 }
 // __attribute__((visibility("hidden"))) on any declaration of a name, and #pragma GCC visibility. One thread per token, as in k_mark_noinline. An
@@ -1443,12 +1449,32 @@ __global__ void k_mark_vis(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __re
     const uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= n_tok || __ldg(ts.d_kind + t) != TK_IDENT) return;
     const uint64_t h = __ldg(ts.d_val + t);
-    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__")) return;
+    const bool weak = h == decl_fnv1a_cstr("weak") && t >= 2u && __ldg(ts.d_kind + t - 2u) == TK_HASH;      // #pragma weak
+    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__") && !weak) return;
     uint32_t tu0 = 0u, tu1 = num_tus;
     if (!over_all) {
         uint32_t lo = 0u, hi = num_tus;
         while (lo + 1u < hi) { const uint32_t m = (lo + hi) >> 1; if (d_tus[m].tok_start <= t) lo = m; else hi = m; }
         tu0 = lo; tu1 = lo + 1u;
+    }
+    if (weak) {
+        if (t + 1u >= n_tok || __ldg(ts.d_kind + t + 1u) != TK_IDENT) return;
+        const uint32_t tag = over_all ? 0x40000000u : 0u; const bool to = t + 3u < n_tok && __ldg(ts.d_kind + t + 2u) == TK_ASSIGN && __ldg(ts.d_kind + t + 3u) == TK_IDENT;
+        for (uint32_t u = tu0; u < tu1; u++) {
+            TuEnv& env = d_envs[u];
+            auto find = [&](uint32_t q) { return tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + q), ts.d_src + __ldg(ts.d_off + q), __ldg(ts.d_len + q)); };
+            int32_t sid = find(t + 1u);
+            if (sid >= 0 && (env.syms[sid].kind == SYM_FUNC || env.syms[sid].kind == SYM_VAR)) env.syms[sid].is_weak = 1;
+            if (!to || (sid >= 0 && env.syms[sid].is_defined)) continue;
+            const int32_t tg = find(t + 3u);
+            if (tg < 0 || !env.syms[tg].is_defined) continue;       // (a target of another file: gcc says nothing either)
+            if (sid < 0) {
+                SymRec sr{}; sr.name_hash = __ldg(ts.d_val + t + 1u); sr.name_off = __ldg(ts.d_off + t + 1u) | tag; sr.name_len = __ldg(ts.d_len + t + 1u); sr.type_id = env.syms[tg].type_id; sr.kind = env.syms[tg].kind; sr.section = SEC_UNDEF; sr.is_weak = 1;
+                sid = tu_add_sym(env, env.sym_hash, sr); if (sid < 0) continue;
+            }
+            SymRec& s = env.syms[sid]; s.alias_off = __ldg(ts.d_off + t + 3u) | tag; s.alias_len = __ldg(ts.d_len + t + 3u); s.is_alias = 1; s.linkage = LINK_GLOBAL; s.is_defined = 1;
+        }
+        return;
     }
     auto what = [&](uint32_t at, uint32_t skip) -> uint8_t {       // the word at token `at`, inside quotes (skip = 1) or not
         const char* p = ts.d_src + __ldg(ts.d_off + at) + skip; const uint32_t n = __ldg(ts.d_len + at) - 2u * skip;
@@ -2002,7 +2028,7 @@ __global__ void k_classify_trivial(
                     // alloca() by its plain name is expanded like the builtin (gen_call): the memory lives until
                     // the function returns, so a body that calls it must keep its own frame. Inlined into a
                     // loop it would take new stack on every pass.
-                    else if (ah == H_ALLOCA && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
+                    else if ((ah == H_ALLOCA || ah == decl_fnv1a_cstr("__builtin_alloca_with_align")) && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
                     else if (ah == H_SJ1 || ah == H_SJ2 || ah == H_SJ3 || ah == H_SJ4 || ah == H_SJ5 || ah == H_VF || ah == H_GC) facts |= INLF_ALLOCA;
                 }
             }
@@ -4867,7 +4893,7 @@ __global__ void k_par_local_static_init(
     }
 }
 
-#define GPUCC_KERNELS_IN GPUCC_PART_CG_ASM | GPUCC_PART_CG
+#define GPUCC_KERNELS_IN GPUCC_PART_CG_ASM
 #include "build_parts.cuh"
 template <bool ENABLE_ASM, bool KERNEL_MODEL>
 __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
@@ -5261,13 +5287,10 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
     }
 }
 
-// Each of the two code generator variants is compiled in its own device piece (see build_parts.cuh).
+// The code generator is one template in one variant (with inline assembly and the kernel model), compiled in a device piece of its own (build_parts.cuh).
 #if GPUCC_PARTS != 0xFFFFFFFFu
 #if GPUCC_PARTS & GPUCC_PART_CG_ASM
 static inline const void* arch_d_part_cg_asm() { return (const void*)k_arch_d_parse_to_ir<true, true>; }
-#endif
-#if GPUCC_PARTS & GPUCC_PART_CG
-static inline const void* arch_d_part_cg() { return (const void*)k_arch_d_parse_to_ir<false, false>; }
 #endif
 #endif
 #define GPUCC_KERNELS_IN GPUCC_PART_MISC
@@ -5508,8 +5531,7 @@ __global__ void k_scan_unsupported_tokens(
     uint32_t bits = 0;
     for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
         uint8_t k = __ldg(d_kind + s + i);
-        if (k == TK_THREAD) bits |= TUD_THREAD_LOCAL;
-        else if (k == TK_COMPLEX) {
+        if (k == TK_COMPLEX) {
             // A typedef or an extern declaration that merely mentions _Complex (glibc's <bits/floatn.h>
             // has `typedef _Complex float __cfloat128 ...` for GNU C) generates no code: only a
             // definition or a use in a function body is refused.
@@ -5901,7 +5923,6 @@ struct ArchDPool {
             gpu_prefer_max_l1(k_classify_const_eval);
             gpu_prefer_max_l1(k_reach_expand_block);
             gpu_prefer_max_l1(k_arch_d_parse_lean);
-            gpu_prefer_max_l1(k_arch_d_parse_to_ir<false, false>);
             gpu_prefer_max_l1(k_arch_d_parse_to_ir<true, true>);
             gpu_prefer_max_l1(k_arch_d_opt_regalloc);
             gpu_prefer_max_l1(k_arch_d_lower_x86);
@@ -6217,15 +6238,14 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
         { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
-        { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
+        { TUD_THREAD_LOCAL,  "unsupported: __thread / _Thread_local in this place" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
-        { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins" },
+        { TUD_SYNC_BUILTIN,  "unsupported: a __sync_* or __atomic_* builtin gpucc does not have, or an atomic object that is no integer, pointer or floating type of 1, 2, 4 or 8 bytes" },
         { TUD_MS_STRUCT,     "unsupported: __attribute__((ms_struct)) layout" },
         { TUD_VA_ARG_AGG,    "unsupported: va_arg of this struct or union type" },
         { TUD_VLA,           "unsupported: this use of a variable-length array" },
         { TUD_PACKED_BITFIELD, "unsupported: a packed bit-field that spans more bytes than its type has" },
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
-        { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_PARAMS,        "a function with more parameters, or a call with more arguments, than gpucc can handle (about 250 and 1000)" },
         { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
         { TUD_P32_PLACE,     "__attribute__((gpucc_ptr32)) must stand directly after the `*` it applies to" },
@@ -6587,13 +6607,15 @@ static bool arch_d_backend_pass(
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
         for (uint32_t t = 0; t < num_tus; t++) {
             tu_diag_text(t, he[t].diag, out.errors);
-            if (he[t].diag & TUD_VECTOR) {
-                const uint32_t off = he[t].unsup[0], len = std::min(he[t].unsup[1], 200u); std::string name(len, '?');
+            auto name_at = [&](const uint32_t* u) {
+                const uint32_t off = u[0], len = std::min(u[1], 200u); std::string name(len, '?');
                 const char* const src = (off & 0x80000000u) ? he[t].synth_names : (off & 0x40000000u) ? he[t].pch_src : (he[t].wave_src ? he[t].wave_src : ts.d_src);
                 if (src && len) CUDA_CHECK(cudaMemcpy(&name[0], src + (off & 0x3FFFFFFFu), len, cudaMemcpyDeviceToHost));
                 for (char c : name) if (!isalnum((unsigned char)c) && c != '_' && c != '$') { name.clear(); break; }
-                out.errors.push_back({t, "unsupported" + (name.empty() ? std::string() : " ('" + name + "')") + ": a type with __attribute__((vector_size)), or with a mode gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration"});
-            }
+                return name.empty() ? std::string() : " ('" + name + "')";
+            };
+            if (he[t].diag & TUD_BUILTIN) out.errors.push_back({t, "unsupported" + name_at(he[t].nobi) + ": a __builtin_* function that gpucc does not implement"});
+            if (he[t].diag & TUD_VECTOR) out.errors.push_back({t, "unsupported" + name_at(he[t].unsup) + ": a type with __attribute__((vector_size)), or with a mode gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration"});
             for (uint32_t k = 0; k < 2u; k++) {   // undeclared names
                 const bool nested = (he[t].diag & TUD_UNDECLARED) && he[t].undecl[3] == UNDECL_NESTED_FN;
                 if (nested) { if (k) out.errors.push_back({t, "unsupported: nested function"}); continue; }   // (and not what it makes undeclared)
@@ -7129,8 +7151,6 @@ static bool arch_d_backend_pass(
         int v = atoi(cv_env);
         if (v >= 0 && v <= 100) parse_carveout = v;
     }
-    cudaFuncSetAttribute((const void*)k_arch_d_parse_to_ir<false, false>,
-                         cudaFuncAttributePreferredSharedMemoryCarveout, parse_carveout);
     cudaFuncSetAttribute((const void*)k_arch_d_parse_to_ir<true, true>,
                          cudaFuncAttributePreferredSharedMemoryCarveout, parse_carveout);
     uint32_t parse_wps = 20u;
@@ -7292,12 +7312,9 @@ static bool arch_d_backend_pass(
         }
         if (tr) CUDA_CHECK(cudaEventRecord(pe_plan));
         CUDA_CHECK(cudaMemcpy(h_par_ctrl, d_par_ctrl, sizeof(uint32_t) * 8, cudaMemcpyDeviceToHost));
-        // Small-helper inlining lives in the inline-capable parser variant (same one inline asm selects).
-        if (cf_hosted_opt(compile_flags)) h_par_ctrl[5] = 1u;
         uint32_t n_par_funcs  = (h_par_ctrl[0] < PAR_MAX_FUNCS) ? h_par_ctrl[0] : PAR_MAX_FUNCS;
         uint32_t n_par_chunks = (h_par_ctrl[1] < max_par_chunks) ? h_par_ctrl[1] : max_par_chunks;
         uint32_t n_solo_total = (h_par_ctrl[7] < SOLO_MAX_ITEMS) ? h_par_ctrl[7] : SOLO_MAX_ITEMS;
-        bool use_kern_parse   = ((compile_flags & CF_KERNEL_MODEL) != 0) || (h_par_ctrl[5] != 0);
 
         // Sort skeleton dispatch order DESCENDING by token length so heaviest skeletons ALWAYS get solo SMs first!
         if (n_par_funcs > 0u) {
@@ -7354,23 +7371,13 @@ static bool arch_d_backend_pass(
             if (grid_n == 0) return;
             uint32_t p_lpw = (phase == 1u) ? parse_lpw : 1u;
             uint32_t cas_cl = (phase == 1u && enable_dual_lean) ? 1u : 0u;
-            if (use_kern_parse) {
-                k_arch_d_parse_to_ir<true, true><<<grid_n, bdim>>>(
-                    ts, pch_ts, d_envs, d_jobs, d_vals_out, total_funcs,
-                    d_bumps, d_scratches, d_ir_arena, d_bumps + 1, IR_ARENA_CAP, d_meta,
-                    sm_cnt, d_sm_heavy, d_heavy_armed, phase,
-                    d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
-                    d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
-                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
-            } else {
-                k_arch_d_parse_to_ir<false, false><<<grid_n, bdim>>>(
-                    ts, pch_ts, d_envs, d_jobs, d_vals_out, total_funcs,
-                    d_bumps, d_scratches, d_ir_arena, d_bumps + 1, IR_ARENA_CAP, d_meta,
-                    sm_cnt, d_sm_heavy, d_heavy_armed, phase,
-                    d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
-                    d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
-                    d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
-            }
+            k_arch_d_parse_to_ir<true, true><<<grid_n, bdim>>>(
+                ts, pch_ts, d_envs, d_jobs, d_vals_out, total_funcs,
+                d_bumps, d_scratches, d_ir_arena, d_bumps + 1, IR_ARENA_CAP, d_meta,
+                sm_cnt, d_sm_heavy, d_heavy_armed, phase,
+                d_par_funcs, n_par_funcs, d_par_chunks, n_par_chunks,
+                d_job_par_id, d_solo_ids, n_solo_total, n_solo_cap, drain_lim, fb_ptr, n_fb, d_par_sched,
+                d_def_static, d_par_ctrl + 9, p_lpw, cas_cl, d_ptr, d_ir_facts, d_fxv);
         };
 
         // 4. FUSED Phase 1: Solo-SM Top-16 + Skeletons + Dynamic Parallel Chunks + Bulk!
@@ -7495,14 +7502,10 @@ static bool arch_d_backend_pass(
             }
         }
         int occ_blks = 0;
-        if (((compile_flags & CF_KERNEL_MODEL) == 0 && h_par_ctrl[5] == 0)) {
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ_blks, k_arch_d_parse_to_ir<false, false>, 64, 0);
-        } else {
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ_blks, k_arch_d_parse_to_ir<true, true>, 64, 0);
-        }
-        fprintf(stderr, "[TRACE] ParseIR done (%.2fms [plan=%.2f skel=%.2f main=%.2f st=%.2f pr=%.2f] par=%u(sw=%u,if=%u,seq=%u) ch=%u fb=%u c99=%u occ=%d slow_fn=%uKclk@tu=%u:%s(%u toks -> %u ir))\n",
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ_blks, k_arch_d_parse_to_ir<true, true>, 64, 0);
+        fprintf(stderr, "[TRACE] ParseIR done (%.2fms [plan=%.2f skel=%.2f main=%.2f st=%.2f pr=%.2f] par=%u(sw=%u,if=%u,seq=%u) ch=%u fb=%u occ=%d slow_fn=%uKclk@tu=%u:%s(%u toks -> %u ir))\n",
                 fms, mp, ms, mm, mst, mpr, h_par_ctrl[0], h_par_ctrl[2], h_par_ctrl[3], h_par_ctrl[4],
-                h_par_ctrl[1], h_par_ctrl[6], (((compile_flags & CF_KERNEL_MODEL) == 0 && h_par_ctrl[5] == 0) ? 1u : 0u),
+                h_par_ctrl[1], h_par_ctrl[6],
                 occ_blks, pt.max_kclk, pt.tu_id, fnm, pt.tok_len, pt.ir_len);
         fprintf(stderr, "  [PROF-PARSE] const=%lluK(%u) inval=%lluK(%u,%utoks) inl=%lluK(i1=%u,i4=%u,%utoks) asm=%lluK(%u) rw=%lluK(%u) sym=%lluK(%u) typep=%lluK(%u)\n",
                 (unsigned long long)(pt.prof.clk_const >> 10), pt.prof.cnt_const,
@@ -7832,7 +7835,7 @@ static bool arch_d_backend_pass(
     // also where unsupported constructs are noticed.
     if (check_tu_limits(true) == 1) return false;
 
-    if (same_object) {
+    if (same_object && !(g_obj_opts & 16)) {      // (-S prints the places the code was made with)
         auto l0 = std::chrono::high_resolution_clock::now();
         uint32_t n_rel = 0;
         CUDA_CHECK(cudaMemcpy(&n_rel, d_bumps + 3, sizeof(uint32_t), cudaMemcpyDeviceToHost));
@@ -7852,11 +7855,13 @@ static bool arch_d_backend_pass(
     std::vector<TuEnv> h_envs_post;
     std::vector<uint32_t> mini_tus;
     std::vector<uint32_t> full_asm_tus;
-    if (h_asm_cnts[0] > 0u || h_asm_cnts[1] > 0u) {
+    const bool asm_text = (g_obj_opts & 16) != 0;      // -S: every unit takes the way through assembly text, which is written as it is
+    if (h_asm_cnts[0] > 0u || h_asm_cnts[1] > 0u || asm_text) {
         h_envs_post.resize(num_tus);
         CUDA_CHECK(cudaMemcpy(h_envs_post.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
         for (uint32_t t = 0; t < num_tus; t++) {
-            if (h_envs_post[t].has_real_asm == 1u) mini_tus.push_back(t);
+            if (asm_text) full_asm_tus.push_back(t);
+            else if (h_envs_post[t].has_real_asm == 1u) mini_tus.push_back(t);
             else if (h_envs_post[t].has_real_asm == 2u) full_asm_tus.push_back(t);
         }
     }
@@ -8091,6 +8096,7 @@ static bool arch_d_backend_pass(
     if (!mini_pack.tus.empty() || !full_asm_inputs.empty()) {
         struct WaveFinalizeState {
             uint32_t num_tus;
+            bool asm_text = false;
             const uint8_t* pinned_ptr = nullptr;
             std::vector<uint8_t> owned_elf_buf;
             std::vector<uint32_t> tu_off;
@@ -8102,6 +8108,7 @@ static bool arch_d_backend_pass(
         };
         auto st = std::make_shared<WaveFinalizeState>();
         st->num_tus = num_tus;
+        st->asm_text = asm_text;
         if (used_pinned) st->pinned_ptr = out.pinned_buf;
         else st->owned_elf_buf = std::move(out.elf_buf);
         st->tu_off  = out.tu_off;
@@ -8203,6 +8210,7 @@ static bool arch_d_backend_pass(
                                 const char* fake_src_base = fi.src_slice.data() - fi.pp_off;
                                 std::string gas = host_asm::serialize_tu_to_gas(fi, fake_src_base);
                                 gas_obj.clear();
+                                if (st->asm_text) { if (!emit_tu_bytes(fi.tu_id, (const uint8_t*)gas.data(), gas.size())) ok = false; continue; }
                                 if (!host_asm::assemble_gas_to_obj(gas, fi.tu_id, gas_obj)) { ok = false; continue; }
                                 if (!emit_tu_bytes(fi.tu_id, gas_obj.data(), gas_obj.size(), &gas_obj)) ok = false;
                             } else if (idx < n_full + n_mini) {

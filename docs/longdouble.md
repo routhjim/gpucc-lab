@@ -45,6 +45,13 @@ instructions, a value that is a double is loaded as one, the others lie in `.rod
 
 `_Complex long double`; the builtins that gpucc has for no type (`__builtin_copysignl`, `__builtin_isgreater`); `sqrtl`, `floorl` and the like in a static initialiser (an error); `long double` operands of inline asm (`t`, `u` constraints); `_Float128` arithmetic.
 
+## _Float16
+
+A value of type `_Float16` is a float while it is in a register: as with gcc (excess precision, the default on processors without AVX512-FP16) `x * y + z` is computed in float and rounded once, where it is
+stored, passed, returned or cast. Conversions use F16C (`vcvtph2ps`, `vcvtps2ph`) on targets with AVX2 and a few integer instructions elsewhere; double and long double are rounded directly, by `__truncdfhf2` and
+`__truncxfhf2` of libgcc. Passed and returned in the low 16 bits of an XMM register, also through `...` (there is no promotion to double). `__bf16` is not supported. `tests/hip/float16.c` compares all 65536 values,
+400000 conversions, constants, calls between objects of both compilers.
+
 ## Tests
 
 `tests/hip/fp80_check.cpp` (host: software arithmetic and literals against the x87), `tests/hip/longdouble.c`, `tests/hip/fuzz_longdouble.py`: random expressions, conversions, comparisons with NaN and infinities, calls in both directions between gcc's and gpucc's objects,

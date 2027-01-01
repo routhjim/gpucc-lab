@@ -91,7 +91,7 @@ enum GpuArchMode : int {
 // Codegen / ABI compile flags (passed via CLI -> TuEnv::compile_flags)
 enum CompileFlags : uint32_t {
     CF_NONE          = 0,
-    CF_KERNEL_MODEL  = 1u << 0, // -mcmodel=kernel / -fno-PIE: direct RIP-rel PC32 (no GOTPCREL)
+    CF_KERNEL_MODEL  = 1u << 0, // -mcmodel=kernel: direct RIP-rel PC32 (no GOTPCREL)
     CF_NO_SSE        = 1u << 1, // -mno-sse / -mno-sse2: never save XMM regs in variadic prologues!
     CF_UNSIGNED_CHAR = 1u << 2, // -funsigned-char: plain `char` is unsigned
     CF_INLINE_SMALL  = 1u << 3, // inline plain static helpers at their call sites (is_inline_asm == 5)
@@ -104,7 +104,7 @@ enum CompileFlags : uint32_t {
 };
 
 // ---- Kernel mode: the one list of what it switches off ----
-// Kernel code is built with -mcmodel=kernel (the driver also takes -fno-pie for it) and -mno-sse. What
+// Kernel code is built with -mcmodel=kernel and -mno-sse. What
 // those two flags mean for code generation is decided by the functions below and nowhere else: a stage
 // asks one of them instead of testing CF_KERNEL_MODEL / CF_NO_SSE itself, so a new consumer cannot
 // forget a rule and the rules can be read in one place.
@@ -649,6 +649,7 @@ enum TokKind : uint8_t {
     TK_FLOAT32X,       // _Float32x
     TK_FLOAT64X,       // _Float64x
     TK_FLOAT128,       // _Float128, __float128
+    TK_FLOAT16,        // _Float16
 
     // Punctuators & Operators
     TK_LPAREN,      // (
@@ -713,7 +714,7 @@ enum TokFlags : uint16_t {
     TF_LDOUBLE  = 1 << 4,
     TF_WIDE     = 1 << 5,
     TF_HEX      = 1 << 6,
-    TF_CHAR16   = 1 << 7,   // with TF_WIDE: u"...", u'...'
+    TF_CHAR16   = 1 << 7,   // with TF_WIDE: u"...", u'...'; with TF_FLOAT32: the type of the literal is _Float16
     TF_CHAR32   = TF_UNSIGNED,   // with TF_WIDE: U"...", U'...' (char32_t is unsigned). The lexer keeps 8 bits of flags: there is no bit left.
 };
 

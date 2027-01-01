@@ -3,6 +3,14 @@
 FACTS.json next to QUEUE/log.jsonl, {function: text}, is added to the prompts."""
 import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); import llmrw as L, branchy as B; B.L = L
+# one difference per prompt; ANGLE chooses what to look for, and is the attempt's number in the file name
+ASK = {"1": "Find ONE step that this compiler's code does in the hot loop and gcc's does not: a load or store that is repeated, a value computed twice, an address, a call, one element at a time instead of several. "
+            "Write the function so that this step disappears from the source itself, and begin the `note:` with `left out: ` and its name. If gcc's code does the same steps, answer `verdict: none`.",
+       "2": "Look only at what each pass of the hot loop has to WAIT for: a value of the pass before, a load whose address comes from another load, a store that is read back. Find the longest such chain that the source "
+            "does not need, and write the loop so that it is shorter or split in independent parts. Begin the `note:` with `chain: ` and name its links. If the source needs all of it, answer `verdict: none`.",
+       "3": "Look only at the branches of the hot loop. Which of them is decided the same way in every pass, or asks something that an earlier one has answered, or chooses between two values that could both be computed? "
+            "Write the function without that ONE branch, and begin the `note:` with `branch: ` and its condition. If none of them is like that, answer `verdict: none`."}
+angle = os.environ.get("ANGLE", "1")
 units, Q, order = sys.argv[1:4]; facts = json.load(open(Q + "/facts.json")) if os.path.exists(Q + "/facts.json") else {}
 os.makedirs(Q + "/todo", exist_ok=True); n = int(order)
 for a in sys.argv[4:]:
@@ -26,9 +34,7 @@ for a in sys.argv[4:]:
         except Exception as x: print(name, f, "tool:", str(x)[:100]); continue
         if parts is None or parts[0].count("\n") > 400: print(name, f, "not found as written, or too long"); continue
         g = g3.get(f); k = B.hot_windows(p3, g["lo"], g["hi"], n=2) if g and g["hi"] else ""
-        if k: parts = parts[:3] + (parts[3] + "\n\n## The question\n\nBelow is the hottest machine code that gcc -O3 makes of the same function (%.0f million cycles; this compiler's takes %.0f). "
-            "Find ONE step that this compiler's code does in the hot loop and gcc's does not: a load or store that is repeated, a value computed twice, a branch, an address, a call, one element at a time instead of several. "
-            "Write the function so that this step disappears from the source itself, and begin the `note:` with `left out: ` and its name. If gcc's code does the same steps, answer `verdict: none`.\n\n```\n%s\n```" % (
-            p3["cnt"][0] / 1e6 * g["samples"] / p3["total"], next(r["mcyc"] for r in top if r["fn"] == f), k),)
+        if k: parts = parts[:3] + (parts[3] + "\n\n## The question\n\nBelow is the hottest machine code that gcc -O3 makes of the same function (%.0f million cycles; this compiler's takes %.0f). %s\n\n```\n%s\n```" % (
+            p3["cnt"][0] / 1e6 * g["samples"] / p3["total"], next(r["mcyc"] for r in top if r["fn"] == f), ASK[angle], k),)
         tg["file"] = os.path.basename(src); t = B.scrub(B.prompt_text(p, tg, *parts[:3], parts[3] + ("\n\n" + facts[f] if f in facts else "")))
-        open("%s/todo/%03d.%s.%s.1.txt" % (Q, n, name, f), "w").write(t); print("%03d %s %s %d bytes, %.0f M cycles" % (n, name, f, len(t), next(r["mcyc"] for r in top if r["fn"] == f)), flush=True); n += 1
+        open("%s/todo/%04d.%s.%s.%s.txt" % (Q, n, name, f, angle), "w").write(t); print("%03d %s %s %d bytes, %.0f M cycles" % (n, name, f, len(t), next(r["mcyc"] for r in top if r["fn"] == f)), flush=True); n += 1

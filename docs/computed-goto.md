@@ -14,7 +14,7 @@ the labels of the function whose address is taken anywhere in it, in order of fi
 
 - hosted builds: bounds check, then a jump table in the code, the same `IR_JTAB` construct a dense
   `switch` uses (`cmp; ja trap; lea; movsxd; add; jmp *reg`, table of 32-bit offsets behind it);
-- kernel builds (`-mcmodel=kernel`, `-fno-pie`), which have no jump tables: a chain of compares.
+- kernel builds (`-mcmodel=kernel`), which have no jump tables: a chain of compares.
 
 A number that is no label of the function (0, garbage) executes `ud2`.
 
