@@ -2887,7 +2887,10 @@ private:
     // selected by j alone) is a vector register for the whole instance, called a slot below; the elements are stored at its end. The premise is that of nest():
     // instances are independent, by the same conditions and the same test at run time. What is read through row pointers (`b[k]` with `float **b`)
     // is tested row by row, and the row pointers themselves must be out of reach of the stores too. Nothing is stored before all tests are done.
-    // Passes of two vectors, one and a half; what is left, and everything when a test fails, is the nest as written, which goes on at the j reached.
+    // Passes of two vectors, one and a half; everything when a test fails is the nest as written. So is what is left, which goes on at the j reached, when an
+    // assigned element is read before it is set (`c[i][j] += ..`). Otherwise an instance done twice stores the same again: nothing it reads is stored by any. Then
+    // the last pass starts so far back that it ends with the last j (GPUCC_VECTOR_LAP, as for single loops): the widest one that fits into all passes
+    // and is more than half full.
     int outer_class = 0;        // 32, 64: integers of that size; -32, -64: floating point
     static int kclass(Kind k) { return k == K_F32 ? -32 : k == K_F64 ? -64 : k == K_I32 || k == K_U32 ? 32 : k == K_I64 || k == K_U64 ? 64 : 0; }
     // Can the value be computed in lanes of outer_class, every operation in the type C gives it?
@@ -3036,7 +3039,7 @@ private:
         for (auto& nt : ntemps) if (!nt.declared) { names.insert(nt.name); g += " && " + kcheck(nt.name, nt.k); }
         for (auto& ty_ : ntypes) for (auto& nt : ntemps) if (nt.declared && tx(ty_.second) == nt.name) g += " && " + kcheck(text(ty_.first, ty_.second), nt.k, true);
         const std::string J0 = var, JB = text(ho.c0 + 2, ho.s2), K0 = text(hi.start0, hi.s1), KB = text(hi.c0 + 2, hi.s2);
-        const std::string id = std::to_string(loop_id++), JL = "__gvOj" + id, KL = hi.incl ? "(" + KB + ")" : "((" + KB + (hi.down ? ") + 1)" : ") - 1)");
+        const std::string id = std::to_string(loop_id++), JL = "__gvOj" + id, JS = "__gvOs" + id, KL = hi.incl ? "(" + KB + ")" : "((" + KB + (hi.down ? ") + 1)" : ") - 1)");
         const std::string Klo = hi.down ? KL : K0, Khi = hi.down ? K0 : KL;
         g += " && __builtin_gpucc_vec(" + std::to_string((int)VI_ISREG) + ",0,0,0,0,0";
         for (auto& nm : names) g += "," + nm;
@@ -3102,18 +3105,28 @@ private:
             u.slot.assign(u.sname.size(), {});
             for (auto& sl : u.slot) for (int c = 0; c < copies; c++) sl.push_back(alloc(true));
             long rest = left;
+            bool lap = opt.lap;
+            auto starts_old = [&](size_t x) {                    // is the stored element of slot x read before it is assigned?
+                for (auto& st : nstmts) { if ((st.op && slot_of(st) == (int)x) || reads(reads, st.val, (int)x)) return true; if (slot_of(st) == (int)x) return false; }
+                return true;
+            };
+            for (size_t x = 0; x < u.sname.size(); x++) if (slot_ref[x] >= 0 && starts_old(x)) lap = false;
             for (int pass = copies == 2 ? 0 : 1; pass < 3 && !fail; pass++) {
                 const int w = pass == 2 ? vf0 / 2 : vf0, nc = pass == 0 ? 2 : 1, step = w * nc;
-                if (rest >= 0) { if (rest < step) continue; rest %= step; }
+                const int over = pass == 2 ? 0 : step / 2;       // (more than that many left: worth a pass that overlaps the one before)
+                bool back = lap;                                 // may this pass have to start further back?
+                if (rest >= 0) {
+                    const bool tail = lap && left >= step && rest % step > over;
+                    if (rest < step && !tail) continue;
+                    back = tail; rest = tail ? 0 : rest % step;
+                }
                 u.w = w; u.l = pass == 2 ? 0 : 1;
                 body.clear();
                 std::vector<bool> set(u.sname.size(), false);
                 // elements read before they are assigned start from memory
                 std::string first;
                 for (size_t x = 0; x < u.sname.size(); x++) if (slot_ref[x] >= 0) {
-                    bool rd = false;
-                    for (auto& st : nstmts) { if (st.op && slot_of(st) == (int)x) rd = true; if (reads(reads, st.val, (int)x)) rd = true; if (rd || slot_of(st) == (int)x) break; }
-                    if (rd) for (int c = 0; c < nc; c++) ins(first, load_insn(k, w * ksize(k)), u.l, u.slot[x][c], 0, 0, 0, outer_addr(nrefs[slot_ref[x]], c * w));
+                    if (starts_old(x)) for (int c = 0; c < nc; c++) ins(first, load_insn(k, w * ksize(k)), u.l, u.slot[x][c], 0, 0, 0, outer_addr(nrefs[slot_ref[x]], c * w));
                 }
                 size_t si = 0;
                 for (auto& pt : parts) {
@@ -3148,8 +3161,10 @@ private:
                         body += ntemps[x].name + " = __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0,1,0," + std::to_string((int)kvk(ntemps[x].k)) + "); ";
                     }
                 }
-                const bool once = left >= 0 && (pass == 2 || (pass == 1 && copies == 2));
-                t += once ? "{ " : "while (" + JL + " - (long)" + var + " >= " + std::to_string(step - 1) + ") { ";
+                const bool once = left >= 0 && !back && (pass == 2 || (pass == 1 && copies == 2));
+                const std::string at = JL + " - (long)" + var, last = std::to_string(step - 1);
+                if (back) t += "while (" + at + " >= " + std::to_string(over) + (left >= 0 || pass == 2 ? "" : " && " + JL + " - " + JS + " >= " + last) + ") { if (" + at + " < " + last + ") " + var + " = " + JL + " - " + last + "; ";
+                else t += once ? "{ " : "while (" + at + " >= " + last + ") { ";
                 t += first + body + var + " += " + std::to_string(step) + "; } ";
             }
             t = pre + t;
@@ -3160,7 +3175,7 @@ private:
         if (!passes(2, code) && !passes(1, code)) { fail = false; why = why0; return false; }
         fail = false; why = why0;
         ins(code, VI_VZEROUPPER, 0, 0, 0, 0, 0);
-        std::string t = "{ " + text(ho.lp + 1, ho.s1) + "; if (" + g + ") { long " + JL + " = (long)(" + JB + ")" + (ho.incl ? "" : " - 1") + "; " + decls + "int " + ok + " = " + (ov.empty() ? "1" : ov) + "; ";
+        std::string t = "{ " + text(ho.lp + 1, ho.s1) + "; if (" + g + ") { long " + JL + " = (long)(" + JB + ")" + (ho.incl ? "" : " - 1") + ", " + JS + " = (long)" + var + "; " + decls + "int " + ok + " = " + (ov.empty() ? "1" : ov) + "; ";
         if (!rows.empty()) t += "if (" + ok + ") for (long " + kk + " = (long)" + Klo + "; " + kk + " <= (long)" + Khi + "; " + kk + "++) { " + rows + "} ";
         t += "if (" + ok + ") { " + code + "} } for (; " + text(ho.c0, ho.rp) + ") " + text(ho.rp + 1, fe) + " }";
         out.t0 = i; out.t1 = fe; out.text = t; out.direct = true;

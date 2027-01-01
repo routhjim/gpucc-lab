@@ -550,9 +550,11 @@ Conditions as for the exchange of loops (independent instances, a rectangular ne
   both trip counts are literals with a product of at most 4096.
 - **The sum in a function** (Stanford FloatMM: `f(&c[i][j], a, b, i, j)` with `*result = *result + a[row][k] * b[k][col]`): the body of a small function of the same file
   takes the place of the call when it is one such nest and the types of the arguments fit (tested at compile time); dropped again when no vector loop results.
-- Not done: an overlapping last vector instead of scalar code for the remainder (19% fewer instructions than scalar code on 10 x 10 by hand).
+- **The last columns** (`GPUCC_VECTOR_LAP`, as for single loops): what is left behind the passes is done by one more pass that starts so far back that it ends with the last `j`, in the widest form
+  that fits into all passes and is more than half full. It does some `j` twice, which is exact when they store the same again: no range that is read meets a stored one (the tests have said so), and every
+  assigned element is set before it is read. With `c[i][j] += ..` or `s = c[i][j]` the remainder stays scalar. Shootout matrix (10 x 10): instructions 15609M -> 13644M (-12.6%), cycles -11.7%.
 
-Test: `tests/hip/vector/outer.c`, look-alikes included.
+Tests: `tests/hip/vector/outer.c`, look-alikes included; `outerlap.c`: every remainder, known counts, elements that are read first.
 
 ## Index temporaries (`GPUCC_VECTOR_INDEX`, on)
 
