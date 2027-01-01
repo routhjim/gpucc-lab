@@ -2194,6 +2194,10 @@ struct FuncCompilerT {
     // Where an argument of type t goes that is passed on the stack, from offset `off` on (SysV: 8 or, for __int128 and structures with one, 16 bytes)
     __device__ static __forceinline__ int stack_arg_at(int off, const TypeRec& t) { return t.align > 8u ? (off + 15) & ~15 : off; }
     // An integer constant expression inside a function: it may take the size of a local, or name a local enumerator
+    __device__ __noinline__ uint32_t expr_align_here(uint32_t s, uint32_t e, uint32_t tid) {
+        LocalTypedefTable lt = get_ltabs();
+        return expr_align(TokCursor{cur.ts, s, e, cur.dscr}, *env, &lt, tid, 0);
+    }
     __device__ __noinline__ int64_t const_expr_here(TokCursor& c) {
         LocalTypedefTable lt = get_ltabs();
         return eval_const_expr_lt(c, *env, &lt, 0);
@@ -5739,11 +5743,12 @@ struct FuncCompilerT {
             // sizeof(expr): parse expression for its type WITHOUT emitting code!
             uint32_t save_code = a.pos;
             uint32_t save_rel  = a.num_relocs;
+            const uint32_t from = cur.pos;
             ExprVal v = gen_unary(depth + 1);
             a.pos = save_code;
             a.num_relocs = save_rel;
             tid = v.type_id;
-            a.mov_ri64(RAX, is_al ? env->types[tid].align : env->types[tid].size);
+            a.mov_ri64(RAX, is_al ? expr_align_here(from, cur.pos, tid) : env->types[tid].size);
             return {TID_U64, false, 0, 0};
         }
 
@@ -8811,6 +8816,7 @@ struct FuncCompilerT {
                 uint32_t nl = cur.ts->d_len[name_tok];
 
                 if (flags & SF_TYPEDEF) {
+                    decl_tid = tu_typedef_aligned(*env, decl_tid, dalign);
                     add_local(nh, no, nl, decl_tid, 0, 2);
                     if (num_ltypedefs < 128) {
                         sc->ltypedefs[num_ltypedefs++] = {nh, tag_cur_off(no), nl, decl_tid};

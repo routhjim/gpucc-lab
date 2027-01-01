@@ -88,6 +88,7 @@ struct DeclScratchHdr {
     uint32_t           max_deferred_structs;
     uint32_t           cur_tu_id;
     uint32_t           is_hdr_only;
+    uint32_t           body_pack;        // #pragma pack where the structure body being parsed stands, plus 1; 0: the current one (TuEnv::pack_align)
     // Function bodies only (0 at file scope): struct/union/enum tags declared inside a function are
     // local to it. They live in the TU's tag table under a hash salted with the function, so that
     // two functions that each define `struct rec { ... }` never share (and overwrite) one type.
@@ -126,6 +127,7 @@ struct DeclScratch {
     uint32_t           max_deferred_structs;
     uint32_t           cur_tu_id;
     uint32_t           is_hdr_only;
+    uint32_t           body_pack;        // #pragma pack where the structure body being parsed stands, plus 1; 0: the current one (TuEnv::pack_align)
     uint32_t           func_tag_salt;
     uint32_t           func_local_tags;
     struct LocalVar*   fn_locals;
@@ -161,6 +163,7 @@ struct DeclScratch {
         max_deferred_structs = max_dstr;
         cur_tu_id            = tu_id;
         is_hdr_only          = 0;
+        body_pack            = 0;
         func_tag_salt        = 0;
         func_local_tags      = 0;
         fn_locals            = nullptr;
@@ -666,6 +669,8 @@ __device__ inline void skip_gnu_attrs(
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN && cur.ts->d_kind[i+2] == TK_IDENT) {
                             uint64_t mh = cur.ts->d_val[i+2];
                             attr->mode = attr_mode(mh);
+                        } else if ((h == H_ALIGNED || h == H_PALIGNED) && cur.ts->d_kind[i+1] != TK_LPAREN) {
+                            set_align(16);   // (no number: the largest alignment of any type)
                         } else if ((h == H_ALIGNED || h == H_PALIGNED) &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN) {
                             if (cur.ts->d_kind[i+2] == TK_INT && i + 3 < cur.pos && cur.ts->d_kind[i+3] == TK_RPAREN) {
@@ -918,6 +923,7 @@ static __device__ __noinline__ uint32_t stmt_expr_name(TokCursor tc, uint32_t at
     return UINT32_MAX;
 }
 
+static __device__ __noinline__ uint32_t expr_align(TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, uint32_t tid, int depth);
 static __device__ __noinline__ uint32_t resolve_expr_type_id(
     TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, int depth)
 {
@@ -1660,6 +1666,8 @@ struct ConstEval {
 
     __device__ static __forceinline__ bool is_postfix(uint8_t k) { return k == TK_LBRACK || k == TK_DOT || k == TK_ARROW || k == TK_LPAREN || k == TK_INC || k == TK_DEC; }
     // sizeof / alignof of the unary expression at cur, which is not evaluated
+    // __alignof__ of the expression in tc, whose type is tid: a member has its own alignment
+    __device__ __noinline__ uint32_t align_of(TokCursor tc, uint32_t tid) { return expr_align(tc, env, ltabs, tid, depth + 1); }
     __device__ __noinline__ int64_t sizeof_expr(bool is_al) {
         const uint32_t from = cur.pos;
         for (;;) {   // prefix operators and casts
@@ -1688,7 +1696,7 @@ struct ConstEval {
         last_ct = 3;
         if (tid >= env.max_types) { failed = true; return 4; }
         ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
-        return is_al ? env.types[tid].align : env.types[tid].size;
+        return is_al ? align_of(tc, tid) : env.types[tid].size;
     }
 
     __device__ int64_t eval_primary() {
@@ -1807,7 +1815,7 @@ struct ConstEval {
                 uint32_t tid = resolve_expr_type_id(tc, env, ltabs, depth + 1);
                 if (tid != UINT32_MAX) {
                     ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
-                    return is_al ? env.types[tid].align : env.types[tid].size;
+                    return is_al ? align_of(tc, tid) : env.types[tid].size;
                 }
                 saw_object = true;   // (a type that could not be found out)
                 return 8;
@@ -2951,6 +2959,91 @@ __device__ inline bool try_parse_pragma_pack(TokCursor& cur, TuEnv& env) {
     return true;
 }
 
+__device__ __forceinline__ uint8_t pack_here(const TokCursor& cur, const TuEnv& env) { const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr; return d && d->body_pack ? (uint8_t)(d->body_pack - 1u) : env.pack_align; }
+// The layout of a structure or union, a member at a time: the rules of the x86-64 ABI and of GNU C's attributes.
+//   - A member stands at a multiple of its alignment: that of its type (1 if it or the structure is packed), or what an attribute of
+//     the member asks for if that is more; #pragma pack(n) limits both.
+//   - A bit-field follows the one in front, bit by bit. Unless packed or under #pragma pack it must not cross more units of its type's
+//     alignment than the type has: then it starts at the next one. `: 0` ends the unit of its type.
+//   - A named member raises the structure's alignment to its own.
+// The alignment of the member with this record; 0: a bit-field
+__device__ __forceinline__ uint32_t field_align(const FieldRec& f) { return (f.pad >> 2) ? 1u << ((f.pad >> 2) - 1u) : 0u; }
+struct StructLayout {
+    bool is_union, packed; uint32_t pack;
+    uint64_t bit;              // where the next member may start
+    uint32_t align, usize;     // usize: size of the largest member of a union
+    __device__ __noinline__ void field(const TuEnv& env, FieldRec& f) {
+        const TypeRec& t = env.types[f.type_id];
+        const uint32_t ta = t.align ? t.align : 1u, own = f.offset;      // own: what an attribute or _Alignas asks for (kept there until now)
+        const bool fp = packed || (f.pad & 1u);
+        uint32_t al = fp ? 1u : ta;
+        if (own > al) al = own;
+        if (pack && al > pack) al = pack;
+        f.pad = 0; f.bit_offset = 0;
+        if (f.bit_width == 0u) {
+            if (al > align) align = al;
+            f.pad = (uint8_t)((32 - __clz((int)al)) << 2);   // (for __alignof__ of the member)
+            if (is_union) { f.offset = 0; if (t.size > usize) usize = t.size; return; }
+            const uint64_t at = ((bit + 7u) / 8u + al - 1u) / al * al;
+            f.offset = (uint32_t)at;
+            bit = (at + t.size) * 8u;
+            return;
+        }
+        if (f.bit_width == 255u) {   // `type : 0`
+            f.bit_width = 0;
+            if (!is_union) bit = (bit + ta * 8u - 1u) / (ta * 8u) * (ta * 8u);
+            f.offset = (uint32_t)(bit / 8u);
+            return;
+        }
+        const uint32_t w = f.bit_width, unit = (t.size ? t.size : 4u) * 8u, step = ta * 8u;
+        if (pack && fp) al = own > ta ? al : (ta < pack ? ta : pack);   // (#pragma pack says it all: its limit, not 1)
+        if (f.name_len != 0u && al > align) align = al;      // (an unnamed one does not count)
+        uint64_t at = is_union ? 0u : bit;
+        if (own) { const uint64_t m = (uint64_t)(pack && own > pack ? pack : own) * 8u; at = (at + m - 1u) / m * m; }
+        uint64_t base;
+        if (!fp && !pack) {
+            if (at % step + w > unit) at = (at + step - 1u) / step * step;
+            base = at / step * step;
+        } else {
+            base = at / unit * unit;
+            if (at + w > base + unit) {
+                base = at & ~7ull;                           // a unit starting at the field's first byte
+                // Spanning more bytes than the type has cannot be accessed as one unit: any use of the field is then reported
+                // (FieldRec::pad bit 1). A char-sized field across two bytes: a 16-bit unit of the same signedness (it promotes to
+                // int just the same).
+                if (at + w > base + unit) {
+                    if (unit == 8u && (t.kind == TY_I8 || t.kind == TY_U8)) f.type_id = (t.kind == TY_U8) ? TID_U16 : TID_I16;
+                    else f.pad = 2;
+                }
+            }
+        }
+        f.offset = (uint32_t)(base / 8u);
+        f.bit_offset = (uint8_t)(at - base);
+        if (is_union) { if ((w + 7u) / 8u > usize) usize = (w + 7u) / 8u; }
+        else bit = at + w;
+    }
+    __device__ __forceinline__ uint32_t size() const { const uint64_t n = is_union ? usize : (bit + 7u) / 8u; return (uint32_t)((n + align - 1u) / align * align); }
+};
+// The alignment of the expression tc (type tid): of `s.m` and `p->m` what the structure's layout gives the member
+static __device__ __noinline__ uint32_t expr_align(TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, uint32_t tid, int depth) {
+    while (tc.end > tc.pos + 2u && __ldg(tc.kinds + tc.pos) == TK_LPAREN && __ldg(tc.kinds + tc.end - 1u) == TK_RPAREN && tc.ts->d_match && tc.ts->d_match[tc.pos] == tc.end - 1u) { tc.pos++; tc.end--; }
+    if (tc.end > tc.pos + 2u && __ldg(tc.kinds + tc.end - 1u) == TK_IDENT) {
+        const uint8_t k = __ldg(tc.kinds + tc.end - 2u);
+        if (k == TK_DOT || k == TK_ARROW) {
+            TokCursor b{tc.ts, tc.pos, tc.end - 2u, tc.dscr};
+            uint32_t at = resolve_expr_type_id(b, env, ltabs, depth + 1);
+            if (at < env.max_types && k == TK_ARROW) at = env.types[at].kind == TY_PTR || env.types[at].kind == TY_ARRAY ? env.types[at].base : UINT32_MAX;
+            if (at < env.max_types) {
+                ensure_type_complete(env, tc.ts, at, tc.dscr, 0);
+                FieldRec f{}; uint32_t ex = 0;
+                const uint32_t n = tc.end - 1u;
+                if (tu_find_field(env, tc.ts->d_src, at, __ldg(tc.vals + n), tc.src + __ldg(tc.offs + n), __ldg(tc.lens + n), f, ex) && field_align(f)) return field_align(f);
+            }
+        }
+    }
+    return env.types[tid].align;
+}
+
 // Shared SysV AMD64 struct/union byte & bitfield layout helper (used by Phase 3A, on-demand, AND Phase 3B-Layout!)
 __device__ inline bool layout_struct_fields_dev(
     TuEnv& env, uint32_t tid, bool is_union, bool packed, uint16_t salign, bool force_complete,
@@ -3008,94 +3101,15 @@ __device__ inline bool layout_struct_fields_dev(
             for (int c = cn - 1; c >= 0; c--) {
                 TypeRec& at = env.types[chain[c]];
                 const TypeRec& bt = env.types[at.base];
-                at.align = bt.align ? bt.align : 1;
+                if (!(at.is_packed & TYF_ALIGNED)) at.align = bt.align ? bt.align : 1;
                 if (at.is_complete) at.size = bt.size * at.array_len;
             }
         }
     }
 
-    uint32_t cur_off = 0;
-    uint32_t cur_bit = 0;
-    uint32_t max_align = (salign > 0) ? salign : 1;
-    uint32_t max_size = 0;
-
-    for (uint32_t i = 0; i < nf && fstart + i < env.max_fields; i++) {
-        FieldRec& f = env.fields[fstart + i];
-        const TypeRec& ft = env.types[f.type_id];
-        uint32_t field_align_ov = f.offset;
-        bool field_packed = packed || ((f.pad & 1) != 0);
-        f.pad = 0;
-        uint32_t fal = field_packed ? 1 : (ft.align ? ft.align : 1);
-        if (field_align_ov > fal) fal = field_align_ov;
-        if (pack_align > 0 && fal > pack_align) fal = pack_align;
-        uint32_t fsz = ft.size;
-        // (an unnamed bit-field, `int : 3` or `int : 0`, does not raise the alignment of the struct)
-        if (fal > max_align && !(f.bit_width != 0 && f.name_len == 0)) max_align = fal;
-
-        if (is_union) {
-            f.offset = 0;
-            f.bit_offset = 0;
-            if (f.bit_width == 255) f.bit_width = 0;
-            if (fsz > max_size) max_size = fsz;
-        } else {
-            if (f.bit_width != 0) {
-                uint32_t unit_bits = (fsz > 0 ? fsz : 4) * 8;
-                if (f.bit_width == 255) {
-                    // `type : 0` ends the current unit: the next field starts at a multiple of the type's
-                    // natural alignment, also under #pragma pack / packed (as GCC does).
-                    uint32_t zal = ft.align ? ft.align : 1;
-                    if (cur_bit > 0) { cur_off += (cur_bit + 7) / 8; cur_bit = 0; }
-                    cur_off = (cur_off + zal - 1) & ~(zal - 1);
-                    f.offset = cur_off; f.bit_offset = 0; f.bit_width = 0;
-                } else {
-                    uint32_t bw = f.bit_width;
-                    uint32_t total_bit = cur_off * 8 + cur_bit;
-                    // A bit-field is read and written through one object of its declared type ("unit").
-                    // GCC's layout: normally the field must lie inside a naturally aligned unit and starts
-                    // at the next one if it does not fit after the previous field. While a #pragma pack
-                    // is in effect (any value), and with __attribute__((packed)), fields simply follow
-                    // each other bit by bit.
-                    bool contiguous = field_packed || pack_align > 0;
-                    uint32_t base_bit = (total_bit / unit_bits) * unit_bits;
-                    if (total_bit + bw > base_bit + unit_bits) {
-                        if (!contiguous) {
-                            total_bit = base_bit + unit_bits;
-                            base_bit = total_bit;
-                        } else {
-                            base_bit = total_bit & ~7u;      // a unit starting at the field's first byte
-                            // Spanning more bytes than the type has cannot be accessed as one unit:
-                            // any use of the field is then reported (FieldRec::pad bit 1).
-                            if (total_bit + bw > base_bit + unit_bits) {
-                                // A char-sized field across two bytes: use a 16-bit unit of the same
-                                // signedness (it promotes to int just the same).
-                                if (unit_bits == 8u && (ft.kind == TY_I8 || ft.kind == TY_U8)) f.type_id = (ft.kind == TY_U8) ? TID_U16 : TID_I16;
-                                else f.pad = 2;
-                            }
-                        }
-                    }
-                    uint32_t base_byte = base_bit / 8u;
-                    f.offset = base_byte;
-                    f.bit_offset = (uint8_t)(total_bit - base_byte * 8);
-                    total_bit += bw;
-                    cur_off = total_bit / 8;
-                    cur_bit = total_bit % 8;
-                }
-            } else {
-                if (cur_bit > 0) { cur_off += (cur_bit + 7) / 8; cur_bit = 0; }
-                cur_off = (cur_off + fal - 1) & ~(fal - 1);
-                f.offset = cur_off;
-                f.bit_offset = 0;
-                cur_off += fsz;
-            }
-        }
-    }
-
-    if (!is_union) {
-        if (cur_bit > 0) cur_off += (cur_bit + 7) / 8;
-        max_size = (cur_off + max_align - 1) & ~(max_align - 1);
-    } else {
-        max_size = (max_size + max_align - 1) & ~(max_align - 1);
-    }
+    StructLayout lay{is_union, packed, pack_align, 0ull, salign ? (uint32_t)salign : 1u, 0u};
+    for (uint32_t i = 0; i < nf && fstart + i < env.max_fields; i++) lay.field(env, env.fields[fstart + i]);
+    const uint32_t max_size = lay.size(), max_align = lay.align;
 
     st.kind        = is_union ? TY_UNION : TY_STRUCT;
     st.is_packed   = packed ? 1 : 0;
@@ -3507,6 +3521,9 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
     FieldRec* lfields = fbase_ptr ? (fbase_ptr + fmark) : nullptr;
     int nf = 0;
     if (ds) ds->field_sp = fmark + max_lf;
+    // The structures inside belong to the place of this one: the pragma may be another by now
+    struct Pack { DeclScratchHdr* d; uint32_t was; __device__ ~Pack() { if (d) d->body_pack = was; } } pack{ds, ds ? ds->body_pack : 0u};
+    if (ds) ds->body_pack = (uint32_t)def.pack_align + 1u;
 
     while (cur.pos < def.rbrace && cur.kind() != TK_RBRACE) {
         uint32_t f_before = cur.pos;
@@ -3720,7 +3737,7 @@ static __device__ __noinline__ void ensure_type_complete(
     if (t.kind == TY_ARRAY) {
         ensure_type_complete(env, ts, t.base, dscr, depth + 1);
         const TypeRec& et = env.types[t.base];
-        t.align = et.align ? et.align : 1;
+        if (!(t.is_packed & TYF_ALIGNED)) t.align = et.align ? et.align : 1;
         if (t.is_complete) t.size = et.size * t.array_len;
         return;
     }
@@ -3857,7 +3874,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                     }
                     ds->deferred_structs[ds_idx] = {
                         ds->cur_tu_id, tid, lb, rb, sflags, salign,
-                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 0, env.pack_align
+                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 0, pack_here(cur, env)
                     };
                     env.types[tid].base = ds_idx + 1u;
                     return tid;
@@ -4139,19 +4156,19 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
     st.members_start = (stored_nf > 0) ? fstart : 0;
     st.members_count = stored_nf;
     if (env.single_threaded) {
-        layout_struct_fields_dev(env, tid, is_union, packed, salign, true, env.pack_align);
+        layout_struct_fields_dev(env, tid, is_union, packed, salign, true, pack_here(cur, env));
     } else {
-        if (!layout_struct_fields_dev(env, tid, is_union, packed, salign, false, env.pack_align)) {
+        if (!layout_struct_fields_dev(env, tid, is_union, packed, salign, false, pack_here(cur, env))) {
             if (ds && ds->deferred_structs && ds->deferred_struct_cnt) {
                 uint32_t ds_idx = atomicAdd(ds->deferred_struct_cnt, 1u);
                 if (ds_idx < ds->max_deferred_structs) {
                     ds->deferred_structs[ds_idx] = {
                         ds->cur_tu_id, tid, 0, 0, sflags, salign,
-                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 1, env.pack_align
+                        is_union ? (uint8_t)1 : (uint8_t)0, 0, 1, pack_here(cur, env)
                     };
                     st.base = ds_idx + 1u;
                 } else {
-                    layout_struct_fields_dev(env, tid, is_union, packed, salign, true, env.pack_align);
+                    layout_struct_fields_dev(env, tid, is_union, packed, salign, true, pack_here(cur, env));
                 }
             } else {
                 layout_struct_fields_dev(env, tid, is_union, packed, salign, true, env.pack_align);
@@ -6866,13 +6883,7 @@ __device__ inline void run_tu_decl_pass_dev(
                             (env.types[decl_tid].kind == TY_STRUCT || env.types[decl_tid].kind == TY_UNION)) {
                             ensure_type_complete(env, &ts, decl_tid, cur.dscr, 0);
                         }
-                        if (dalign > env.types[decl_tid].align) {
-                            TypeRec tr = env.types[decl_tid];
-                            tr.align = dalign;
-                            tr.size = (tr.size + dalign - 1) & ~(dalign - 1);
-                            tr.ptr_tid = UINT32_MAX;
-                            decl_tid = tu_alloc_type(env, tr);
-                        }
+                        decl_tid = tu_typedef_aligned(env, decl_tid, dalign);
                     }
                     int32_t ex = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
                     if (ex < 0) {
@@ -10596,26 +10607,9 @@ __device__ inline bool run_deferred_struct_parse_fast_dev(
     if (can_layout) {
         bool is_union = (def.is_union != 0);
         bool packed   = ((def.sflags & SF_PACKED) != 0);
-        uint32_t cur_off   = 0u;
-        uint32_t max_align = (def.salign > 0u) ? def.salign : 1u;
-        uint32_t max_size  = 0u;
-        for (uint32_t i = 0; i < nf; i++) {
-            const TypeRec& ft = env.types[fbuf[i].type_id];
-            uint32_t fal = packed ? 1u : (ft.align ? ft.align : 1u);
-            if (def.pack_align > 0u && fal > def.pack_align) fal = def.pack_align;
-            uint32_t fsz = ft.size;
-            if (fal > max_align) max_align = fal;
-            if (is_union) {
-                fbuf[i].offset = 0u;
-                if (fsz > max_size) max_size = fsz;
-            } else {
-                cur_off = (cur_off + fal - 1u) & ~(fal - 1u);
-                fbuf[i].offset = cur_off;
-                cur_off += fsz;
-            }
-        }
-        max_size = is_union ? ((max_size + max_align - 1u) & ~(max_align - 1u))
-                            : ((cur_off + max_align - 1u) & ~(max_align - 1u));
+        StructLayout lay{is_union, packed, def.pack_align, 0ull, def.salign ? (uint32_t)def.salign : 1u, 0u};
+        for (uint32_t i = 0; i < nf; i++) lay.field(env, fbuf[i]);
+        const uint32_t max_size = lay.size(), max_align = lay.align;
         uint32_t fstart = (nf > 0u) ? atomicAdd(&env.num_fields, nf) : 0u;
         for (uint32_t i = 0; i < nf; i++) {
             if (fstart + i < env.max_fields) env.fields[fstart + i] = fbuf[i];
@@ -12304,13 +12298,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                     (env.types[decl_tid].kind == TY_STRUCT || env.types[decl_tid].kind == TY_UNION)) {
                                     ensure_type_complete(env, &ts, decl_tid, cur.dscr, 0);
                                 }
-                                if (dalign > env.types[decl_tid].align) {
-                                    TypeRec tr = env.types[decl_tid];
-                                    tr.align = dalign;
-                                    tr.size = (tr.size + dalign - 1) & ~(dalign - 1);
-                                    tr.ptr_tid = UINT32_MAX;
-                                    decl_tid = tu_alloc_type(env, tr);
-                                }
+                                decl_tid = tu_typedef_aligned(env, decl_tid, dalign);
                             }
                             int32_t ex = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
                             if (ex < 0) {
