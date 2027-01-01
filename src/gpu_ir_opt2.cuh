@@ -64,6 +64,7 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_FMIN    0x4u          // GPUCC_FMIN: smallest / largest value with its place without a branch (gpu_ir_fminmax.cuh)
 #define O2_SW_HOME    0x8u          // GPUCC_ARGHOME: arguments passed in memory stay where the caller put them (gpu_ir_arghome.cuh)
 #define O2_SW_FPFOLD  0x10u         // GPUCC_FPFOLD: floating-point arithmetic on constants (gpu_ir_fpfold.cuh)
+#define O2_SW_XCALL   0x20u          // GPUCC_XCALL: a floating-point value stays in its register around a call it lives across, stored and loaded there (gpu_ir_xslot.cuh)
 static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
@@ -2916,7 +2917,7 @@ __device__ inline O2Prov o2s_prov(const IrOp& o, const O2Pre& p, uint32_t kd, ui
 template <class SY>
 __device__ __noinline__ void o2s_lay_moves(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P,
                                            uint32_t* __restrict__ S, uint32_t* __restrict__ F, const uint32_t* __restrict__ W,
-                                           uint32_t l_s, uint32_t l_e, uint32_t stay, uint32_t w8, uint32_t w2, uint32_t w1) {
+                                           uint32_t l_s, uint32_t l_e, uint32_t stay, uint32_t w8, uint32_t w2, uint32_t w1, bool fp = false) {   // fp: XMM registers
     #define O2S_E(i)  S[O2S_W * (i)]
     #define O2S_LO(i) S[O2S_W * (i) + 1u]
     #define O2S_HI(i) S[O2S_W * (i) + 2u]
@@ -3007,7 +3008,8 @@ __device__ __noinline__ void o2s_lay_moves(SY& sy, IrOp* __restrict__ ops, uint3
                 const uint8_t r = (uint8_t)O2S_UR(x, j);
                 const uint64_t d = (uint64_t)(int64_t)disp[j];
                 const uint32_t sz = ((w8 >> j) & 1u) ? 0u : ((w2 >> j) & 1u) ? 2u : ((w1 >> j) & 1u) ? 3u : 1u;
-                if (k & 1u) ops[w] = IrOp{(uint8_t)(sz == 0u ? IR_MOV_RM64 : sz == 1u ? IR_MOV_RM32 : sz == 2u ? IR_MOVZX_RM16 : IR_MOVZX_RM8), r, RBP, 0, 0u, d};
+                if (fp) ops[w] = (k & 1u) ? IrOp{(uint8_t)(sz == 0u ? IR_MOVSD_XM : IR_MOVSS_XM), r, RBP, 0, 0u, d} : IrOp{(uint8_t)(sz == 0u ? IR_MOVSD_MX : IR_MOVSS_MX), RBP, r, 0, 0u, d};
+                else if (k & 1u) ops[w] = IrOp{(uint8_t)(sz == 0u ? IR_MOV_RM64 : sz == 1u ? IR_MOV_RM32 : sz == 2u ? IR_MOVZX_RM16 : IR_MOVZX_RM8), r, RBP, 0, 0u, d};
                 else        ops[w] = IrOp{(uint8_t)(sz == 0u ? IR_MOV_MR64 : sz == 1u ? IR_MOV_MR32 : sz == 2u ? IR_MOV_MR16 : IR_MOV_MR8), RBP, r, 0, 0u, d};
                 F[w] = place | (IRF_C_ANY << IRF_CLS_SHIFT);
                 w++;
@@ -6384,7 +6386,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         // below, which would otherwise remember the slots this one renames.
         if (round >= 2 && slots_done && !xslots_done) {
             xslots_done = true;
-            if (o2_xslot_stage(sy, lane, ops, n, L, P, S, c_s, c_e, W)) { vals_again = true; max_round = round + 3; continue; }
+            if (o2_xslot_stage(sy, lane, ops, n, L, P, S, c_s, c_e, W, (sw2 & O2_SW_XCALL) ? F : nullptr)) { vals_again = true; max_round = round + 3; continue; }
         }
         // ---- step 3 (docs/facts.md): remembered memory, once, on the code the frame-slot stage left. ----
         //      In the first round that starts with the frame slots done: its liveness is exact, and its

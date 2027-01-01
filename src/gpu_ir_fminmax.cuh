@@ -55,6 +55,17 @@ __device__ __noinline__ bool o2n_from_slot(const IrOp* ops, uint32_t c_s, uint32
     }
     return false;
 }
+// Is op x one of the loads directly behind a call that bring back what was stored in front of it (gpu_ir_xslot.cuh)? That makes no new value.
+__device__ __noinline__ bool o2n_reload(const IrOp* ops, uint32_t lo, uint32_t x) {
+    for (uint32_t k = x + 1u, c = 0u; k-- > lo && c < 40u; c++) {
+        const IrOp o = ops[k];
+        if (k != x && o.op == IR_NOP) continue;
+        const bool fp = o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM;
+        if ((fp || (k != x && (o.op == IR_MOV_RM64 || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM))) && o.r2 == RBP && !ir_has_idx(o)) continue;   // (general registers come back there too)
+        return k != x && (o.op == IR_CALL_SYM || o.op == IR_CALL_R64);
+    }
+    return false;
+}
 __device__ __noinline__ bool o2n_match(const IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, O2NFix& fx) {
     const IrOp jc = ops[i];
     const uint32_t ta = (uint32_t)jc.imm;
@@ -103,7 +114,7 @@ __device__ __noinline__ bool o2n_match(const IrOp* ops, const uint32_t* L, uint3
         const O2Du dx = o2_du(ops[x]);
         if (dx.use & gdef) return false;
         // the best so far is made anew in the loop: no search, but a limit put on one value
-        if (f.op == IR_MOVAPS_XX ? (dx.def & o2_x(f.r1)) != 0u && x != ci && !(dx.prop & O2P_CALL)
+        if (f.op == IR_MOVAPS_XX ? (dx.def & o2_x(f.r1)) != 0u && x != ci && !(dx.prop & O2P_CALL) && !o2n_reload(ops, h, x)
                                  : o2l_is_store(ops[x].op) && ops[x].r1 == RBP && !ir_has_idx(ops[x]) && (uint32_t)ops[x].imm == (uint32_t)f.imm) return false;
     }
     // ---- the new code ----
