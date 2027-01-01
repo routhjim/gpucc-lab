@@ -157,6 +157,7 @@ enum IrOpcode : uint8_t {
     IR_MINSD, IR_MAXSD, IR_MINSS, IR_MAXSS   // r1 = r1 < r2 (> for MAX) ? r1 : r2, so r2 when they are equal or one is a NaN
     ,
     // ---- floating-point constants (src/gpu_ir_fpconst.cuh), created behind late folding ----
+    IR_RIPMEM,                           // a load, store or operation with a memory operand at [rip + symbol + disp]: see ir_ripmem_plain
     IR_FPC                               // xmm r1 = xmm r1 <r2: an operation FPC_*> the constant imm, which stands behind the function's code
 };
 // The operations of IR_FPC. Up to FPC_UCOMISD the constant is 8 bytes; FPC_ANDPS and FPC_XORPS take 16, the upper 8 of them zero.
@@ -303,6 +304,8 @@ __host__ __device__ inline void ir_p32_stub(const IrOp& o, P32Stub& t) {
 #define IR_FL_PLAIN 0x02u
 // Bit 32 of `imm` in IR_LEA_RIP_RELOC / IR_MOV_RIP_GOT (the symbol is in the lower half): another symbol may name the same storage.
 #define IR_SYM_SHARED (1ull << 32)
+// Bit 33 of it in IR_LEA_RIP_RELOC: every reader has become an IR_RIPMEM, the op makes no code (gpu_ir_ripmem.cuh).
+#define IR_SYM_FOLDED (1ull << 33)
 #define IR_FL_INV   0x40u   // on a load, between o2i_stage and the end of the loop stage only (gpu_ir_invload.cuh)
 // IrOp::flags bit 2, on a floating-point load or store of a frame slot: the slot stays in memory (some
 // `lea` covered it before the optimizer ran: a volatile local, or one whose address is taken). Set by
@@ -430,8 +433,20 @@ __host__ __device__ __forceinline__ uint64_t ir_set_disp(const IrOp& o, int64_t 
 }
 // Machine code of one of them. E: anything with emit8(uint8_t); the index operand is read from the op
 // itself (an encoder with a pending index for the "next memory operand" must drop it).
+// IR_RIPMEM (gpu_ir_ripmem.cuh): r2 = the op it was, r1 = its register operand (or what stands in r1 of an op with an immediate), low half of imm = the symbol,
+// high half = the immediate, aux = displacement (28 bits, signed) | the register that holds the symbol's address if its lea is emitted << 28.
+// This gives the op back as it was, with that register as base.
+__host__ __device__ __forceinline__ int32_t ir_ripmem_disp(const IrOp& o) { return (int32_t)(o.aux << 4) >> 4; }
+__host__ __device__ __forceinline__ IrOp ir_ripmem_plain(const IrOp& o) {
+    if (o.op != IR_RIPMEM) return o;
+    const uint8_t op = o.r2, b = (uint8_t)(o.aux >> 28);
+    const bool st = op == IR_MOV_MR64 || op == IR_MOV_MR32 || op == IR_MOV_MR16 || op == IR_MOV_MR8 || op == IR_MOVSD_MX || op == IR_MOVSS_MX;
+    const uint64_t d = (uint64_t)(int64_t)ir_ripmem_disp(o);
+    return IrOp{op, st ? b : o.r1, st ? o.r1 : b, o.flags, 0u, ir_is_k(op) ? ((o.imm & 0xFFFFFFFF00000000ull) | (uint32_t)d) : d};
+}
+// rip: [rip + 0] in place of the base; returns the number of bytes behind the displacement
 template <class E>
-__host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
+__host__ __device__ inline uint32_t ir_k_encode(E& e, const IrOp& o, bool rip = false) {
     const uint8_t op = o.op, base = o.r2;
     const bool idx = (o.aux & 0xFFFF0000u) == IR_IDX_MAGIC;
     const uint8_t ix = (uint8_t)(o.aux & 15u), sc = (uint8_t)((o.aux >> 8) & 3u);
@@ -488,6 +503,12 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
     if (rex != 0x40u || (r8 && reg >= 4u)) e.emit8(rex);   // (spl .. dil need the prefix)
     if (b0) e.emit8(b0);
     e.emit8(b1);
+    if (rip) {
+        e.emit8((uint8_t)(((reg & 7u) << 3) | 5u));
+        for (int k = 0; k < 4; k++) e.emit8(0u);
+        for (uint8_t k = 0; k < immw; k++) e.emit8((uint8_t)((uint32_t)imm >> (8u * k)));
+        return immw;
+    }
     const uint8_t b3 = base & 7u;
     const uint8_t mod = (disp == 0 && b3 != 5u) ? 0u : ((disp >= -128 && disp <= 127) ? 1u : 2u);
     const bool sib = idx || b3 == 4u;
@@ -496,6 +517,7 @@ __host__ __device__ inline void ir_k_encode(E& e, const IrOp& o) {
     if (mod == 1u) e.emit8((uint8_t)(int8_t)disp);
     else if (mod == 2u) { for (int k = 0; k < 4; k++) e.emit8((uint8_t)((uint32_t)disp >> (8 * k))); }
     for (uint8_t k = 0; k < immw; k++) e.emit8((uint8_t)((uint32_t)imm >> (8u * k)));
+    return immw;
 }
 
 // ============================================================
@@ -1892,8 +1914,20 @@ __global__ void k_arch_d_opt_regalloc(
 // ============================================================
 // Kernel D3: 32-Lane Warp-Cooperative x86-64 Machine Code Lowering!
 // ============================================================
-__device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& fm, X64Asm& a) {
+__device__ __forceinline__ void emit_one_ir_op(const IrOp& o_in, const IrFuncMeta& fm, X64Asm& a) {
     static const uint8_t CALLEE_REGS[5] = {RBX, R12, R13, R14, R15};
+    IrOp o = o_in;
+    if (o.op == IR_RIPMEM) {
+        o.aux &= 0x0FFFFFFFu;                       // (base register 0: no REX bit)
+        o = ir_ripmem_plain(o);
+        const int32_t d = ir_ripmem_disp(o_in);
+        if (ir_is_k(o.op)) {
+            const uint32_t iw = ir_k_encode(a, o, true);
+            a.add_reloc(a.pos - 4u - iw, (uint32_t)o_in.imm, d - 4 - (int32_t)iw, R_X86_64_PC32, REL_SYM);
+            return;
+        }
+        a.rip_sym = (uint32_t)o_in.imm; a.rip_on = true;
+    }
     if (ir_has_idx(o)) a.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
     switch (o.op) {
             case IR_LEA_IDX:   a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
@@ -1985,7 +2019,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_MOVZX_RR16: a.movzx_rr16(o.r1, o.r2); break;
             case IR_MOVSXD_RR:  a.movsxd_rr(o.r1, o.r2); break;
             case IR_LEA:        a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
-            case IR_LEA_RIP_RELOC: a.lea_rip_reloc(o.r1, (uint32_t)o.imm, (int32_t)o.aux, o.r2); break;
+            case IR_LEA_RIP_RELOC: if (!(o.imm & IR_SYM_FOLDED)) a.lea_rip_reloc(o.r1, (uint32_t)o.imm, (int32_t)o.aux, o.r2); break;
             case IR_PROF_INC:      a.prof_inc((uint32_t)o.imm); break;
             case IR_MOV_RIP_GOT:   a.mov_rip_got(o.r1, (uint32_t)o.imm, o.r2); break;
             case IR_MOV_SYM_32S:   a.mov_sym_32s(o.r1, (uint32_t)o.imm); break;
