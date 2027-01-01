@@ -466,7 +466,7 @@ them; that is only safe if every other access is known, so the first is preferre
   lanes, and no item touches what another one of the step writes (every load and store is looked up). Evidence, not proof. *Worth it*: function with gcc -O3 against copies and kernels, sizes doubled up to 0.6 s or 192 MB, same bits.
   Before the GPU every size runs on the CPU with index, address and overflow checks; there it runs with index checks and a step limit before it is timed.
 
-The units come from a local language model (`gen.py`): half around real functions, which go in as they stand, a tenth from an idea in two or three sentences of ours (`ideas.txt`, for code without a usable
+The units come from a local language model (`gen.py`): half around real functions, which go in as they stand (none of the held-out part), a tenth from an idea in two or three sentences of ours (`ideas.txt`, for code without a usable
 licence; counted as generated), the rest from a plan of 40 kinds and 20 look-alikes. What the plan hopes for is never a label. `units.sh start|stop|status` runs both halves as user units; a GPU fault in the kernel log stops them.
 
 State of 2027-01-01, functions without duplicates:
@@ -480,8 +480,49 @@ What is wrong with PORTED: 469 of the 1764 are small conformance tests and cours
 collection. 4300 of 6300 kernels have no CPU version beside them.
 
 A first look (`probe.py`, permissive part, families never split): chance is an average precision of 0.11 over unseen families. The number of loops gives 0.17, boosted trees on 30 counts 0.42, a linear model on pairs of syntax-tree nodes 0.54.
-On the test part (chance 0.13) the trees go 0.42, 0.46, 0.47, 0.54, 0.56 with 74, 147, 430, 786 and 1579 moved functions: **there is a signal, and it still grows with the data**. A braces-only remainder of the removed
-directives had raised the linear model to 0.60; such traces are now skipped. This is the PORTED label only; whether it agrees with MEASURED is the next question.
+On the test part (chance 0.13) the trees went 0.42, 0.46, 0.47, 0.54, 0.56 with 74, 147, 430, 786 and 1579 moved functions: there is a signal, and it still grew with the data. That one look at the held-out part was taken
+before it was decided to keep it closed until the rules are fixed; only these totals were seen, nothing was tuned on them. A braces-only remainder of the removed directives had raised the linear model to 0.60; such traces are now skipped.
+
+**First use: compile-time rules.** `facts.py` puts every moved training function back among its program's macros, types and helpers, derives what a compiler could check, and asks the recogniser itself (`tests/hip/offload/survey_filter.cpp`), once as
+the code stands and once with rounds put around the loop, which shows whether the *proof* would go through. `rules.py` counts. 1730 functions in 463 programs (34 were not found again); 742 in 130 without HeCBench and OpenMP_VV, which are in brackets:
+
+| kind | functions | programs | taken today | proof goes through | main reason against it |
+|---|---:|---:|---:|---:|---|
+| light map | 1013 (381) | 303 (88) | 9 (4) | 243 (80) | calls: effects of a function in the same file |
+| work grows faster than the data | 254 (106) | 147 (37) | 14 (10) | 23 (18) | the same (C library's last bit) |
+| only a sum, minimum or maximum | 165 (66) | 85 (35) | 0 | 1 (0) | floats added in order |
+| stencil | 158 (105) | 59 (20) | 4 (4) | 26 (24) | other places of the same array (structures and templates) |
+| sparse or gather | 53 (27) | 27 (8) | 0 | 0 | members of structures |
+| scatter | 52 (34) | 23 (11) | 0 | 0 | writes at looked-up places |
+| heavy items | 23 (14) | 15 (7) | 0 | 0 | calls (types lost) |
+| histogram | 12 (9) | 9 (6) | 0 | 0 | adds at looked-up places |
+| **all** | **1730 (742)** | **463 (130)** | **27 (18), 13 (7) programs** | **293 (122), 63 (23) programs** | |
+
+*Allowed* (has to be proved). Programs with at least one provable function, each ability added to those above it:
+
+| ability | programs | needs |
+|---|---:|---|
+| today | 63 | |
+| calls of functions of the same file with more than one expression | 155 | effects of each function: what it reads and writes through which parameter |
+| structures, vectors and templates as element types | 201 | types from the compiler proper, not from the text |
+| `exp`, `sin`, `pow` .. with the C library's last bit | 236 | functions of our own that give the same bits on both sides |
+| sums of floats in order | 265 | terms computed on the GPU, added up on the CPU |
+| loops refused without a reason (conditions, private arrays, inner bounds) | 289 | read case by case |
+| calls into other files | 310 | the same effects, written into the object and joined by the link step |
+
+Without the two large collections the order changes: 23, then structures and templates 53, sums in order 67, calls in the same file 78, calls without a visible body 83, looked-up writes 88. The first places are few programs apart, and a
+function of 85 (50) could not be judged because a type was lost when it was lifted out of its file.
+
+*Worth it* (depends on the size, tested at run time: work, bytes moved, start-up). What is known before: 532 of the 1730 have rounds around the loop or work that grows faster than the data. 460 in 167 programs have rounds only through a caller that
+loops over the call; for them the arrays must stay on the GPU across calls. The rest are single passes, mostly light maps, which never pay alone: people moved them because the data were there already.
+
+*Model against rules*, moved or stayed, families never split, a fifth of those that stayed: the six abilities propose 1662 functions, 969 of them moved (310 programs); boosted trees on the same facts, as many proposals, 1110 (346). Without the
+two collections 385 (89) against 474 (87). The model proves nothing: of the 394 that only it finds, most are refused for a good reason or could not be judged. What it knows better is which *allowed* loops are not worth a try, and that can be said as rules:
+
+- a light map or sum, one loop deep, one pass, no caller that loops: leave it. Drops 329 of 693 stayed functions, and 254 of 969 moved ones.
+- two loops deep or more, something stored, more than four operations: try it first. 247 moved against 29 stayed (of a fifth, so about 145).
+
+"Moved" is somebody's decision, no measurement; the timed units have to confirm both.
 
 ### Start-up, measured
 

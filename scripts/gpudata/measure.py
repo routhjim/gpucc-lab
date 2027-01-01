@@ -102,15 +102,15 @@ void gd_finish(long n, void** p) { %s %s {
 #ifdef __cplusplus
 extern "C" {
 #endif
-unsigned long gd_hash(long n, void** p, int gd_k) { %s %s unsigned long h = 1469598103934665603ul; const unsigned char* b = 0; long m = 0; switch (gd_k) { %s }
-  long i = 0; for (; i + 8 <= m; i += 8) { unsigned long x; memcpy(&x, b + i, 8); h = (h ^ x) * 0x9e3779b97f4a7c15ul; h ^= h >> 29; } for (; i < m; i++) h = (h ^ b[i]) * 1099511628211ul; return h; }
+unsigned long gd_hash(long n, void** p, int gd_k) { %s %s unsigned long gd_h = 1469598103934665603ul; const unsigned char* gd_b = 0; long gd_m = 0; switch (gd_k) { %s }
+  long gd_i = 0; for (; gd_i + 8 <= gd_m; gd_i += 8) { unsigned long gd_x; memcpy(&gd_x, gd_b + gd_i, 8); gd_h = (gd_h ^ gd_x) * 0x9e3779b97f4a7c15ul; gd_h ^= gd_h >> 29; } for (; gd_i < gd_m; gd_i++) gd_h = (gd_h ^ gd_b[gd_i]) * 1099511628211ul; return gd_h; }
 #ifdef __cplusplus
 }
 #endif
 """ % (sc, ptr,
        # not a number is one value here (its sign differs between the processors), and the holes of a structure are cleared
-       " ".join("case %d: m = (long)(%s); %s m *= sizeof(%s); b = (const unsigned char*)%s; break;" % (i, a["count"],
-           "for (long k = 0; k < m; k++) if (%s[k] != %s[k]) %s[k] = (%s)NAN;" % (a["name"], a["name"], a["name"], a["type"]) if a["type"] in ("float", "double") else "" if BASIC.match(a["type"]) or a["kind"] == 2 else "for (long k = 0; k < m; k++) __builtin_clear_padding(&%s[k]);" % a["name"], a["type"], a["name"]) for i, a in enumerate(A)))
+       " ".join("case %d: gd_m = (long)(%s); %s gd_m *= sizeof(%s); gd_b = (const unsigned char*)%s; break;" % (i, a["count"],
+           "for (long k = 0; k < gd_m; k++) if (%s[k] != %s[k]) %s[k] = (%s)NAN;" % (a["name"], a["name"], a["name"], a["type"]) if a["type"] in ("float", "double") else "" if BASIC.match(a["type"]) or a["kind"] == 2 else "for (long k = 0; k < gd_m; k++) __builtin_clear_padding(&%s[k]);" % a["name"], a["type"], a["name"]) for i, a in enumerate(A)))
     open(w + "/unit.c", "w").write("#ifdef __cplusplus\n#define _Alignof alignof\n#define restrict __restrict\n#endif\n" + c)
     open(w + "/hash.c", "w").write("#ifdef __cplusplus\n#define _Alignof alignof\n#define restrict __restrict\n#endif\n" + h)
     def steps(checked, dev):
@@ -162,7 +162,7 @@ def measure(text, gpu=True, w=None):
     """A record: why (not usable) or legal, order, sizes [...]."""
     rec = {}; own = w is None; w = w or tempfile.mkdtemp(prefix="gd-", dir=os.environ.get("TMPDIR"))
     try:
-        u = parse(text); rec["scalars"] = len(u["scalars"]); body = "\n".join(b for _, b in u["steps"]); al = u["types"] + u["function"] + u["data"] + u["call"] + u["finish"] + body + " ".join(c for c, _ in u["steps"])
+        u = parse(text); rec["scalars"] = len(u["scalars"]); body = "\n".join(b for _, b in u["steps"]); al = "\n".join([u["types"], u["function"], u["data"], u["call"], u["finish"], body]) + "\n" + " ".join(c for c, _ in u["steps"])
         r = N.refuse(al)
         if r or re.search(r"^\s*#\s*(pragma|undef)|__attribute__|\bgd_|\bGD_|\bstatic\s+(?!const|inline)[^(){};]*;", u["types"] + "\n" + body, re.M): raise Bad("refused: " + (r or "attribute, pragma or static variable in types or steps"))
         write(u, w)
@@ -182,8 +182,8 @@ def measure(text, gpu=True, w=None):
         cc(cl + ["-DGD_SAN", "-O1", "-fno-vectorize", "-fno-slp-vectorize", "-fsanitize=thread", "-mllvm", "-tsan-instrument-func-entry-exit=0", "-fsanitize=undefined", "-fno-sanitize=alignment,vptr,function", "-fsanitize-trap=undefined"] + (X + TCF if cpp else []) + ["-c", w + "/unit.c", "-o", w + "/san.o"], "function")
         cc([CXX[:-2], "-w", "-O2", "-fPIE", "-DGD_SAN", "-c", HERE + "/natural.c", "-o", w + "/san1.o"], "natural"); cc([CXX[:-2], "-w", "-O2", "-fPIE", "-c", HERE + "/natcheck.c", "-o", w + "/san2.o"], "natural")
         cc([ld, w + "/san.o", w + "/san1.o", w + "/san2.o", w + "/hash.o", "-o", w + "/san", "-lm"] + st, "function")
-        F = ["-std=c++17", "-fPIE", "-w", "-ffp-contract=off", "-ftrivial-auto-var-init=zero", "-I" + w, "-I" + HERE]
-        check = F + ["-DGD_CHECK", "-O1", "-fno-vectorize", "-fno-slp-vectorize", "-fsanitize=thread", "-mllvm", "-tsan-compound-read-before-write=1", "-fsanitize=undefined", "-fno-sanitize=alignment,vptr,function", "-fsanitize-trap=undefined"]
+        F = ["-std=c++17", "-fno-threadsafe-statics", "-fPIE", "-w", "-ffp-contract=off", "-ftrivial-auto-var-init=zero", "-I" + w, "-I" + HERE]
+        check = F + ["-DGD_CHECK", "-O1", "-fno-vectorize", "-fno-slp-vectorize", "-fno-threadsafe-statics", "-fsanitize=thread", "-mllvm", "-tsan-compound-read-before-write=1", "-fsanitize=undefined", "-fno-sanitize=alignment,vptr,function", "-fsanitize-trap=undefined"]
         def both(flags, name, plain):
             cc([CXX] + flags + ["-c", w + "/steps.cpp", "-o", w + "/%s1.o" % name], "steps"); cc([CXX] + plain + ["-c", HERE + "/check.cpp", "-o", w + "/%s2.o" % name], "check")
             cc([ld, w + "/%s1.o" % name, w + "/%s2.o" % name, w + "/unit.o", w + "/hash.o", "-o", w + "/" + name, "-lm"] + st, "steps")

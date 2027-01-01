@@ -32,8 +32,9 @@ def real(corpus):
         o, fs = [], list(fam.values()); rnd.shuffle(fs)
         while fs: o += [f.pop() for f in fs]; fs = [f for f in fs if f]
         q[k] = o[::-1]
+    q.pop("test", None)
     while any(q.values()):
-        for k in ("moved", "stayed", "test", "moved", "ordinary"):
+        for k in ("moved", "stayed", "moved", "ordinary"):                            # (the held-out part stays untouched until the rules are fixed)
             if q[k]: out.append(q[k].pop())
     return out
 
@@ -65,12 +66,12 @@ def put_in(text, src):
 
 
 class Turn:
-    """Requests in turns with the others that ask the same server: the lock is held for at most 40 s, which is a few short requests or what one of the others takes."""
+    """Requests in turns with the others that ask the same server: the lock is held for about 60 s, which is a few short requests or what one of the others takes."""
     def __init__(self): self.S, self.f, self.since, self.rates, self.failed = N.Server(), None, 0, [], 0
     def leave(self):
         if self.f: self.f.close(); self.f = None
     def ask(self, prompt, system):
-        if self.f and time.time() - self.since > 40: self.leave(); time.sleep(2)
+        if self.f and time.time() - self.since > 60: self.leave(); time.sleep(2)
         t0 = time.time()
         if not self.f: self.f = open(os.environ.get("GPUCC_LLM_LOCK", os.path.expanduser("~/.cache/gpucc-llm.lock")), "a"); fcntl.flock(self.f, fcntl.LOCK_EX); self.since = time.time()
         waited = round(time.time() - t0, 1); c = self.S

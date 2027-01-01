@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Is there a signal in the PORTED label, and do more examples help? A first look, not the study: counts from the syntax tree and boosted trees, families kept whole.
-    probe.py examples.jsonl       (needs tree-sitter, scikit-learn)"""
+    probe.py examples.jsonl [--test]       (needs tree-sitter, scikit-learn)"""
 import collections, json, re, sys, time
 import numpy as np, tree_sitter, tree_sitter_cpp
 from sklearn.ensemble import HistGradientBoostingClassifier as HGB
@@ -59,6 +59,7 @@ def main():
     for nm, sc in (("only the number of loops", size), ("boosted trees on 30 counts", s), ("linear on pairs of tree nodes", s2), ("both", s + s2)):
         report(nm + ", unseen families", y[tr], sc[tr]); m = tr[hec[tr]]; report(nm + ", HeCBench only", y[m], sc[m]); m = tr[~toy[tr]]; report(nm + ", without toy tests", y[m], sc[m])
     fam = np.array(sorted(set(g[tr]))); te = np.where(test)[0]
+    if "--test" not in sys.argv: return                                          # the held-out part: only once the rules are fixed
     for share in (.06, .12, .25, .5, 1):
         r = []
         for k in range(5 if share < 1 else 1):
