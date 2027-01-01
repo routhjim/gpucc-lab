@@ -239,7 +239,7 @@ only), steps 4 to 6.
   (`VR_WAYS`, 24 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
   put into the new code on purpose (`VR_MUTATE=<k>` per function) it notices 83 to 92%; a fault that `fuzz_frame.py` had found once, put back into the host's
   copy of the stage, parts the two in 51 functions of 12 random programs. It assumes what the stage assumes about the ends of scopes. A way ends where the old code leaves the local
-  it has an address of: made-up indices do that, real programs do not. With 200 ways it executes 68% (zlib), 71% (SQLite), 85% (mbedTLS), 87% (Lua) and 90% (zstd) of the ops, without a difference.
+  it has an address of: made-up indices do that, real programs do not. With 200 ways it executes 68% (zlib), 71% (SQLite), 85% (mbedTLS), 87% (Lua) and 92% (zstd) of the ops, without a difference.
 - The gate with the stage on found one more: `IR_P32_ENC` got the same register for the pointer and its stored form. That is correct code, but its stub then has no register left to test
   for the window in line and calls the run-time library every time, which a program without the library does not survive. The source now lives past the op, so the two differ.
 - `fuzz_frame.py` has shapes for the faults found so far: addresses taken anew in every iteration, small structs moved as a whole, interpreters with a scope per case.
