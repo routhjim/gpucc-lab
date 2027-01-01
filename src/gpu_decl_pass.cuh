@@ -398,9 +398,21 @@ __device__ __noinline__ void tls_decl(TuEnv& env, DeclAttrInfo& a, uint16_t& fla
     env.synth_names[o + l] = '\0'; a.sec_off = o | 0x80000000u; a.sec_len = l;
 }
 // The type of a declaration with a mode: a scalar of the same kind and that size. What cannot be done is never the type as written.
+// 0x84, 0x85: vector_size(16), vector_size(32)
+__device__ __noinline__ uint32_t ty_make_vec(TuEnv& env, uint32_t tid, uint32_t bytes) {
+    const TypeRec& e = env.types[tid];
+    if ((!ty_is_int(e) && e.kind != TY_F32 && e.kind != TY_F64) || e.kind == TY_BOOL || e.kind == TY_ENUM || e.size == 0u || ty_is_atomic(e) || ty_bf_prec(e)) return ty_make_unsup(env);
+    const uint32_t k = bytes == 32u ? 3u : 0u;
+    if (e.kind == TY_F32) return TID_M128 + k;
+    if (e.kind == TY_F64) return TID_M128D + k;
+    if (e.kind == TY_I64) return TID_M128I + k;
+    TypeRec t{}; t.kind = TY_VEC; t.is_complete = 1; t.size = bytes; t.align = (uint16_t)bytes; t.base = tid; t.array_len = bytes / e.size; t.ptr_tid = UINT32_MAX;
+    return tu_alloc_type(env, t);
+}
 __device__ __noinline__ uint32_t ty_apply_mode(TuEnv& env, uint32_t tid, uint8_t mode) {
     if (!mode || tid >= env.max_types) return tid;
     const TypeRec& t = env.types[tid];
+    if (mode == 0x84 || mode == 0x85) return ty_make_vec(env, tid, 1u << (mode - 0x80));
     if (t.kind == TY_PTR && mode == 8) return tid;
     if (mode < 0x40 && (ty_is_int(t) || t.kind == TY_ENUM) && t.kind != TY_BOOL) {
         const bool u = t.is_unsigned != 0;
@@ -607,7 +619,10 @@ __device__ inline void skip_gnu_attrs(
                         if (h == H_PACKED || h == H_PPACKED) {
                             flags |= SF_PACKED;
                         } else if (h == H_VECSZ || h == H_PVECSZ) {
-                            if (attr) attr->mode = 0xFF; else tu_diag(env, TUD_VECTOR);      // not implemented: the type would be a plain scalar
+                            // 16 and 32 bytes; others are not implemented (the type would be a plain scalar)
+                            const bool lit = i + 3u < cur.pos && cur.ts->d_kind[i + 1u] == TK_LPAREN && cur.ts->d_kind[i + 2u] == TK_INT && cur.ts->d_kind[i + 3u] == TK_RPAREN;
+                            const uint64_t vb = lit ? cur.ts->d_val[i + 2u] : 0u;
+                            if (attr) attr->mode = vb == 16u ? 0x84 : vb == 32u ? 0x85 : 0xFF; else tu_diag(env, TUD_VECTOR);
                         } else if (h == H_P32) {
                             // (only parse_declarator acts on the flag, and only behind a `*`)
                             if (scan >= 2u && cur.ts->d_kind[scan - 2u] == TK_STAR) flags |= SF_PTR32;
@@ -1293,6 +1308,11 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
             break;
         }
         switch (tc.kind()) {       // the builtins that are tokens
+            case TK_BUILTIN_GPUCC_MM: {                // (insn, spec, ..: see gpu_cg_mm.cuh)
+                const uint32_t q = tc.pos + 4u, rk = q < tc.end && __ldg(tc.kinds + q) == TK_INT ? (uint32_t)__ldg(tc.vals + q) & 15u : 0u;
+                res_tid = rk == 0u ? TID_VOID : rk <= 6u ? TID_M128 + rk - 1u : rk == 7u ? TID_I32 : rk == 8u ? TID_I64 : rk == 9u ? TID_F32 : TID_F64;
+                break;
+            }
             case TK_BUILTIN_BSWAP16: res_tid = TID_U16; break;
             case TK_BUILTIN_BSWAP32: res_tid = TID_U32; break;
             case TK_BUILTIN_BSWAP64: case TK_BUILTIN_OFFSETOF: case TK_BUILTIN_STRLEN: case TK_BUILTIN_OBJ_SIZE: res_tid = TID_U64; break;
@@ -6502,6 +6522,7 @@ static __device__ __noinline__ uint32_t emit_global_path(TokCursor& cur, TuEnv& 
 }
 
 static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env, uint32_t data_off, uint32_t tid, int depth, uint8_t target_sec, const LocalTypedefTable* ltabs) {
+    if (tid < env.max_types && ty_is_vec(env.types[tid]) && cur.kind() == TK_LBRACE) tid = tu_make_array(env, env.types[tid].base, env.types[tid].array_len, true);
     if (depth > 16) return;
     ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
     // Strip C99 compound literal prefix `(raw_spinlock_t){...}` AND parenthesized `((kernel_cap_t){...})`!

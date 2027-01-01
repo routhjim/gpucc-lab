@@ -410,6 +410,9 @@ tests/hip/overalign_abi.sh "$R 60 $G" $W > $W/oab.log 2>&1 && ok "alignments ove
 tests/hip/overalign_kernel.sh "$R 60 $G" $W > $W/oak.log 2>&1 && ok "alignments of locals with a kernel's flags" || { bad "alignments of locals with a kernel's flags"; tail -5 $W/oak.log; }
 tests/hip/refusefn.sh "$R 60 $G" $W > $W/rfn.log 2>&1 && ok "nested functions and members of variable length refused" || { bad "nested functions and members of variable length refused"; cat $W/rfn.log; }
 tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
+python3 tests/hip/mm_all.py "$G" $W/mm > $W/mm.log 2>&1 && ok "intrinsics" || { bad "intrinsics"; cut -c1-300 $W/mm.log | head -5; }
+tests/hip/mm_abi.sh "$G" $W/mma > $W/mma.log 2>&1 && ok "vectors across files" || { bad "vectors across files"; head -5 $W/mma.log; }
+tests/hip/mm_err.sh "$G" $W/mme > $W/mme.log 2>&1 && ok "vectors refused" || { bad "vectors refused"; head -5 $W/mme.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
 python3 tests/hip/gen_localgoto.py > $W/lgo.c; gcc -O1 -w $W/lgo.c -o $W/lgo.gcc && $R 60 $G $W/lgo.c -o $W/lgo.gpu >/dev/null 2>&1; [ -x $W/lgo.gpu ] && cmp -s <($W/lgo.gcc) <($W/lgo.gpu) && ok "gotos between the parts of a function" || bad "gotos between the parts of a function"

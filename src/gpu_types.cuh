@@ -33,6 +33,7 @@ enum TypeKind : uint8_t {
     TY_I128,    // __int128 (16-byte SysV SYSV_INT+SYSV_INT)
     TY_U128,    // unsigned __int128 / __uint128_t (16-byte SysV SYSV_INT+SYSV_INT)
     TY_F16,     // _Float16: in registers a value is a float (as gcc's with excess precision), 16 bits where it is stored, passed or returned
+    TY_VEC,     // __attribute__((vector_size(16 or 32))): `array_len` elements of type `base`; a value is the address of its bytes
     TY_F80      // long double, _Float64x: the 80-bit format of the x87 in 16 bytes; values are kept in memory (docs/longdouble.md)
 };
 
@@ -58,7 +59,13 @@ enum BuiltinTypeId : uint32_t {
     TID_U128    = 17,
     TID_F80     = 18,
     TID_F16     = 19,
-    TID_FIRST_CUSTOM = 20
+    TID_M128    = 20,   // the vectors of the intrinsics: float, double, long long in 16 and in 32 bytes
+    TID_M128D   = 21,
+    TID_M128I   = 22,
+    TID_M256    = 23,
+    TID_M256D   = 24,
+    TID_M256I   = 25,
+    TID_FIRST_CUSTOM = 26
 };
 
 struct TypeRec {
@@ -428,6 +435,10 @@ __device__ inline void tu_init_builtin_types(TuEnv& env) {
     set(TID_U128,    TY_U128,    1, 16, 16);
     set(TID_F80,     TY_F80,     0, 16, 16);
     set(TID_F16,     TY_F16,     0, 2, 2);
+    for (uint32_t i = 0; i < 6u; i++) {
+        const uint32_t el = i % 3u == 0u ? TID_F32 : i % 3u == 1u ? TID_F64 : TID_I64, sz = i < 3u ? 16u : 32u;
+        set(TID_M128 + i, TY_VEC, 0, sz, (uint16_t)sz, el); env.types[TID_M128 + i].array_len = sz / (i % 3u ? 8u : 4u);
+    }
     env.types[TID_VOID].ptr_tid = TID_VOIDPTR;
     env.types[TID_I8].ptr_tid   = TID_CHARPTR;
     env.num_types = TID_FIRST_CUSTOM;
@@ -569,13 +580,14 @@ __device__ __forceinline__ bool ty_is_scalar(const TypeRec& t) {
     return ty_is_arith(t) || t.kind == TY_PTR;
 }
 __device__ __forceinline__ bool ty_is_agg(const TypeRec& t) {
-    return t.kind == TY_STRUCT || t.kind == TY_UNION || t.kind == TY_I128 || t.kind == TY_U128 || t.kind == TY_F80;
+    return t.kind == TY_STRUCT || t.kind == TY_UNION || t.kind == TY_I128 || t.kind == TY_U128 || t.kind == TY_F80 || t.kind == TY_VEC;
 }
+__device__ __forceinline__ bool ty_is_vec(const TypeRec& t) { return t.kind == TY_VEC; }
 
 __device__ __forceinline__ bool ty_is_i128(const TypeRec& t) { return t.kind == TY_I128 || t.kind == TY_U128; }
 // Arithmetic types with the 128-bit integers and long double (ty_is_arith leaves them out: their values are kept in memory)
 __device__ __forceinline__ bool ty_is_arith_w(const TypeRec& t) { return ty_is_arith(t) || ty_is_i128(t) || t.kind == TY_F80; }
-__device__ __forceinline__ bool ty_is_wide(const TypeRec& t) { return ty_is_i128(t) || t.kind == TY_F80; }   // a number whose value is the address of 16 bytes
+__device__ __forceinline__ bool ty_is_wide(const TypeRec& t) { return ty_is_i128(t) || t.kind == TY_F80 || t.kind == TY_VEC; }   // a value of a basic type that is the address of its bytes
 // The type of `double` with n times `long`, or with one of the marks of the other names
 #define TY_LC_F128 64   // _Float128, __float128
 #define TY_LC_F16 96    // _Float16
@@ -609,6 +621,8 @@ __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t ti
 // C99 Usual Arithmetic Conversions
 __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1, uint32_t t2) {
     uint8_t k1 = env.types[t1].kind, k2 = env.types[t2].kind;
+    if (k1 == TY_VEC) return t1;
+    if (k2 == TY_VEC) return t2;
     if (k1 == TY_F128 || k2 == TY_F128) return TID_F128;
     if (k1 == TY_F80 || k2 == TY_F80) return TID_F80;
     if (k1 == TY_F64 || k2 == TY_F64) return TID_F64;
@@ -672,7 +686,8 @@ enum SysvEightbyte : uint8_t {
     SYSV_NO_CLASS = 0,
     SYSV_INT      = 1,
     SYSV_SSE      = 2,
-    SYSV_MEM      = 3
+    SYSV_MEM      = 3,
+    SYSV_SSEUP    = 4      // the rest of the vector register the eightbyte in front of it is in
 };
 
 // Returned in st(0): a long double, and a structure or union of 16 bytes with nothing else in it
@@ -696,7 +711,7 @@ __device__ inline bool ty_in_st0(const TuEnv& env, uint32_t tid, int depth = 0) 
 struct SysvClass {
     uint8_t lo; // bytes [0..7]
     uint8_t hi; // bytes [8..15]
-    uint8_t n_eightbytes; // 0 if MEM, 1 if <=8B, 2 if 9..16B
+    uint8_t n_eightbytes; // 0 if MEM, 1 if <=8B, 2 if 9..16B. hi == SYSV_SSEUP: all of it is in one vector register
 };
 
 __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t base_off, uint8_t cls[2], int depth = 0) {
@@ -716,6 +731,15 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
         }
         return;
     }
+    if (t.kind == TY_VEC) {                     // (one of 32 bytes: see classify_sysv_agg)
+        if (base_off >= 16u) return;
+        for (uint32_t eb = base_off / 8u, k = 0; eb < 2u && k < 2u; eb++, k++) {
+            const uint8_t c = k ? SYSV_SSEUP : SYSV_SSE;
+            if (cls[eb] == SYSV_NO_CLASS) cls[eb] = c;
+            else if (cls[eb] != c) cls[eb] = (cls[eb] == SYSV_MEM || cls[eb] == SYSV_INT) ? cls[eb] : SYSV_SSE;
+        }
+        return;
+    }
     uint8_t c = (t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F16) ? SYSV_SSE : SYSV_INT;
     if (t.kind == TY_F128 || t.kind == TY_F80) c = SYSV_MEM;
     uint32_t eb = base_off / 8;
@@ -723,6 +747,7 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
         if (cls[eb] == SYSV_NO_CLASS) cls[eb] = c;
         else if (cls[eb] != c) {
             if (cls[eb] == SYSV_MEM || c == SYSV_MEM) cls[eb] = SYSV_MEM;
+            else if (cls[eb] == SYSV_SSEUP && c == SYSV_SSE) cls[eb] = SYSV_SSE;
             else cls[eb] = SYSV_INT;
         }
     }
@@ -737,6 +762,7 @@ __device__ inline SysvClass classify_sysv_agg(const TuEnv& env, uint32_t tid) {
     if (cls[0] == SYSV_MEM || cls[1] == SYSV_MEM) return {SYSV_MEM, SYSV_MEM, 0};
     if (cls[0] == SYSV_NO_CLASS) cls[0] = SYSV_INT;
     uint8_t n = (t.size > 8) ? 2 : 1;
+    if (cls[1] == SYSV_SSEUP && cls[0] != SYSV_SSE) cls[1] = SYSV_SSE;
     if (n == 2 && cls[1] == SYSV_NO_CLASS) cls[1] = SYSV_INT;
     return {cls[0], cls[1], n};
 }

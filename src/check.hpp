@@ -1486,7 +1486,7 @@ private:
             arms.push_back({a0, end}); arms.push_back({a0, c ? YES : NO}); r.known = true; r.v = c; return r;
         }
         std::vector<Ex> a; const bool choose = w == "choose_expr", va = w == "va_arg";
-        const bool types = w == "va_arg" || w == "types_compatible_p" || w == "has_attribute" || w == "convertvector" || w == "bit_cast" || w == "tgmath" || w == "object_size" || w == "gpucc_vec" || w == "classify_type";
+        const bool types = w == "va_arg" || w == "types_compatible_p" || w == "has_attribute" || w == "convertvector" || w == "bit_cast" || w == "tgmath" || w == "object_size" || w == "gpucc_mm" || w == "gpucc_vec" || w == "classify_type";
         while (k != RP) {
             if (types && type_at(i)) { T x = type_name(); if (va) r.t = x; a.emplace_back(); } else a.push_back(assign());
             if (!eat(COMMA)) break;
