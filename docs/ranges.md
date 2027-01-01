@@ -13,6 +13,10 @@ random programs. Random programs must be compiled a few at a time: a run with ve
 `src/gpu_ir_ranges.cuh`, called by `opt2_run` once the frame-slot stage is through. `GPUCC_RANGES=0` switches it
 off, `1` leaves only part A, `2` (default) has both. The algorithm is described at the top of the file.
 
+
+**Off by default (12-31, evening).** With `GPUCC_RANGES=2` the load of `q->next` in `l->next = q->next; free(q);` can disappear, so a list keeps
+a freed node. A random two-file program found it; `GPUCC_O2_CHECK` did not. `GPUCC_RANGES=2` is for work on the stage only.
+
 ## What kept values in memory
 
 Executed stack accesses of the compiled programs before the stage (instruction samples, each access put down to the
