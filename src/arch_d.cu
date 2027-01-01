@@ -7364,7 +7364,7 @@ static bool arch_d_backend_pass(
             uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
             VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
                       P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, d_o2_work, warp_blocks * 4u, O2_SW_RESUME | (vr_early == 2u ? O2_SW_VREG : 0u),
-                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) | (vr_early ? (VR_FACTS | VR_SPLIT | VR_SHARE) : 0u), big_min, total_funcs,
+                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) | (vr_early ? (VR_FACTS | VR_SPLIT | VR_SHARE | VR_SPARE) : 0u), big_min, total_funcs,
                       getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu};
             uint32_t h_st[VRC_LIST];
             const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
@@ -7379,7 +7379,7 @@ static bool arch_d_backend_pass(
             // stage | rest of opt2 from the loop stage on; or stage | opt2 from the frame-slot stage on (| stage | from the loop stage on)
             for (int pass = 0; pass < (vr_early == 2u ? 4 : 2); pass++) {
                 const int step = (pass & 1) ? ((vr_early && pass == 1) ? 2 : 1) : 0;
-                if (pass == 2) va.mode &= ~VR_FACTS;
+                if (pass == 2) va.mode &= ~(VR_FACTS | VR_SPARE);
                 CUDA_CHECK(cudaMemsetAsync(d_vc, 0, VRC_LIST * sizeof(uint32_t)));
                 if (step == 0 && (s_vregs & 0x100u)) { continue; }   // testing: the two halves of opt2 without the stage
                 // The long functions run beside the short ones, on a stream of their own.

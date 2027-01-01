@@ -103,6 +103,7 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_FACTS     0x400u  // the front-end facts go along with the ops (stages that read them come behind this one)
 #define VR_SPLIT     0x800u  // a slot is in memory only in the blocks that need it there, not wherever its web goes (vr_split)
 #define VR_SHARE     0x1000000u  // a slot may have the register of the parameter or result it is a copy of, while both are in use (vr_share)
+#define VR_SPARE     0x2000000u  // a function with loops saves two registers more, for the loop stages behind this one; what they leave is trimmed (O2B_CSR_TRIM)
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
 
 // -DVR_TIME: clock at the ends of the phases of the longest function (printed with GPUCC_VREGS_STAT)
@@ -119,6 +120,7 @@ struct VrS {
     uint32_t *R0, *EB, *AB, *TC, *KM, *K1, *K2; uint32_t nmark; bool anyaddr; uint32_t frame0; bool kills;
     uint32_t *DW, *HM, *MK; uint32_t id0, turn;
     uint32_t *TL, *TN, *TX; uint32_t ntr;      // VR_SPLIT: loads and stores where a slot changes between memory and register (vr_split)
+    uint32_t *VT, *TI, *TO;    // VR_SPLIT: address in a slot nothing else reaches: the `lea` it came from + 1, VR_VMANY, 0 none; slots that hold one at a block's start / end
     uint32_t *FW;              // VR_FACTS: fact word of each op
     uint32_t *LZ; uint32_t lazy, lhome;     // callee-saved registers saved where they are needed (bits as in used_callee_mask), what to insert, their first home
     uint32_t nhome, frame;
@@ -478,7 +480,23 @@ __host__ __device__ __noinline__ bool vr_freq(SY& sy, VrS& s, uint32_t lane) {
 // ob: for the registers of R the number + 1 of the `lea` in this block that made the address, 0 if it is not known or not one alone. Then it is known
 // for op i as well, and returned above the flags (VR_TOBJ): a pointer stays inside the object it was made for.
 #define VR_TOBJ(t) ((t) >> 8)
-__host__ __device__ inline uint32_t vr_prov(const IrOp& o, const VrOp& x, uint32_t& R, uint32_t* ob = nullptr, uint32_t i = 0u) {
+// Such an address may also lie in a slot for a while (the parameter of a function that was inlined). If only plain loads and stores reach its bytes,
+// this is no way out: a load of any of these bytes gives the address back (VT, for all stores into the slot together). Where addresses of
+// different objects meet in a slot, they have got out as before.
+#define VR_VMANY 0xFFFFFFu
+__host__ __device__ inline bool vr_private(const VrS& s, uint32_t slot) {
+    const uint32_t k = s.SD[slot - 1u] >> 3, n = (s.SD[slot - 1u] & 7u) == 3u ? 2u : 1u;      // cells k, k - 1
+    for (uint32_t c = 0; c < n; c++) { if (k < c) return false; if ((s.R0[(k - c) >> 5] >> ((k - c) & 31u)) & 1u) return false; }
+    return true;
+}
+__host__ __device__ inline uint32_t vr_vmeet(const VrS& s, uint32_t a, uint32_t b) {
+    if (a == 0u || a == b) return b;
+    if (b == 0u) return a;
+    if (a == VR_VMANY || b == VR_VMANY) return VR_VMANY;
+    int64_t l, h, m, k; vr_addr(s.Q[a - 1u], l, h); vr_addr(s.Q[b - 1u], m, k);
+    return (l == m && h == k) ? (a < b ? a : b) : VR_VMANY;
+}
+__host__ __device__ inline uint32_t vr_prov(const IrOp& o, const VrOp& x, uint32_t& R, uint32_t* ob = nullptr, uint32_t i = 0u, const VrS* vs = nullptr, uint32_t* T = nullptr, uint32_t* ch = nullptr) {      // T: TO of the block
     uint32_t us = x.fu, df = x.fd, t = 0u;
     if (x.f & VR_U1) us |= O2_G(o.r1);
     if (x.f & VR_U2) us |= O2_G(o.r2);
@@ -487,6 +505,32 @@ __host__ __device__ inline uint32_t vr_prov(const IrOp& o, const VrOp& x, uint32
     if (x.f & VR_D2) df |= O2_G(o.r2);
     us &= R;
     uint32_t add = 0u, one = 0u;
+    if (vs && x.slot && x.st && us && vr_private(*vs, x.slot)) {
+        uint32_t* const a = &vs->VT[x.slot - 1u];
+        const uint32_t q = ob[o.r2 & 15u] ? ob[o.r2 & 15u] : VR_VMANY;
+        uint32_t was = *a;
+        for (;;) { const uint32_t to = vr_vmeet(*vs, was, q); if (to == was) break; const uint32_t old = vr_cas(a, was, to); if (old == was) { if (ch) *ch = 1u; was = to; break; } was = old; }
+        T[(x.slot + 15u) >> 5] |= 1u << ((x.slot + 15u) & 31u);
+        if (was != VR_VMANY) return 0u;
+        return VR_TLEAK | (ob[o.r2 & 15u] << 8);
+    }
+    if (vs && x.slot && x.st) {      // (something else now)
+        const int64_t lo = -(int64_t)(vs->SD[x.slot - 1u] >> 3) * 4 - 4;
+        vr_overlap(*vs, lo, lo + (1 << (vs->SD[x.slot - 1u] & 7u)), [&](uint32_t v, bool whole) { if (whole) T[v >> 5] &= ~(1u << (v & 31u)); });
+    }
+    if (vs && x.slot && !x.st) {
+        // (half an address, loaded as a variable of its own that shares the place, is a number)
+        const int64_t lo = -(int64_t)(vs->SD[x.slot - 1u] >> 3) * 4 - 4; uint32_t q = 0u; const bool w8 = (vs->SD[x.slot - 1u] & 7u) == 3u;
+        vr_overlap(*vs, lo, lo + (1 << (vs->SD[x.slot - 1u] & 7u)), [&](uint32_t v, bool) {
+            const uint32_t t1 = ((T[v >> 5] >> (v & 31u)) & 1u) && (w8 || v == 15u + x.slot) ? vs->VT[v - 16u] : 0u;
+            if (t1 && t1 != VR_VMANY) q = q ? vr_vmeet(*vs, q, t1) : t1;
+        });
+        if (q) {
+            R |= df;
+            for (uint32_t z = df; z; z &= z - 1u) ob[vr_low(z)] = q == VR_VMANY ? 0u : q;
+            return 0u;
+        }
+    }
     if (ob) {
         bool first = true;
         for (uint32_t z = us; z; z &= z - 1u) { const uint32_t v = ob[vr_low(z)]; if (first) one = v; else if (one != v) one = 0u; first = false; }
@@ -580,7 +624,11 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
     s.WV = (16u + s.NS + 31u) >> 5;
     const uint32_t W = s.WV;
     s.USE = s.get(s.B * W); s.DEF = s.get(s.B * W); s.LIN = s.get((s.B + 1u) * W); s.EB = s.get((s.B + 1u) * W); s.AB = s.get((s.B + 1u) * W); s.TC = s.get(s.m);
+    s.VT = s.TI = s.TO = nullptr;
+    if ((s.mode & VR_SPLIT) && s.NS) { s.VT = s.get(s.NS); s.TI = s.get((s.B + 1u) * W); s.TO = s.get((s.B + 1u) * W); }
     if (s.full() || !vr_marks(sy, s, lane)) return VR_ROOM;
+    if (s.VT) for (uint32_t v = lane; v < s.NS; v += VrLanes<SY>::N) s.VT[v] = 0u;
+    if (s.VT) for (uint32_t x = lane; x < (s.B + 1u) * W; x += VrLanes<SY>::N) { s.TI[x] = 0u; s.TO[x] = 0u; }
     // (scratch: USE = variables whose scope ends at the block's first op, DEF[b * W] = RB)
     uint32_t my = 0u;
     for (uint32_t b = s.b0; b < s.b1; b++) {
@@ -598,16 +646,19 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
     if (lane == 0u) for (uint32_t w = 0; w < W; w++) { s.EB[s.B * W + w] = 0u; s.AB[s.B * W + w] = 0u; }
     s.anyaddr = sy.any(my != 0u);
     if (s.anyaddr) {
+        bool anew = false;                            // (an address has come into a slot: look at every block again)
         for (uint32_t it = 0; ; it++) {               // addresses: registers and what they may point to
             if (it >= 400u) return VR_LIVE;
-            uint32_t ch = 0u;
+            uint32_t ch = 0u, cv = 0u;
             for (uint32_t b = s.b0; b < s.b1; b++) {
                 // (LIN is free until the liveness: what came in and out the time before; bit 4, RSP, says that there was one)
                 uint32_t R = s.DEF[b * W];
                 uint32_t& seen = s.LIN[b * W];
-                if (it == 0u || (seen & 0xFFFFu) != (R | 16u)) {
-                    const uint32_t in = R;
-                    for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) { const IrOp o = s.Q[i]; VrOp x; vr_decode(s, o, x); vr_prov(o, x, R); }
+                if (it == 0u || anew || (seen & 0xFFFFu) != (R | 16u)) {
+                    const uint32_t in = R; uint32_t ob[16];
+                    for (uint32_t k = 0; k < 16u; k++) ob[k] = 0u;
+                    if (s.VT) for (uint32_t w = 0; w < W; w++) s.TO[b * W + w] = s.TI[b * W + w];
+                    for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) { const IrOp o = s.Q[i]; VrOp x; vr_decode(s, o, x); if (s.VT) vr_prov(o, x, R, ob, i, &s, s.TO + b * W, &cv); else vr_prov(o, x, R); }
                     seen = in | 16u | (R << 16);
                 } else R = seen >> 16;
                 for (uint32_t h = 0; h < 2u; h++) {
@@ -617,16 +668,22 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
                     for (uint32_t w = 0; w < W; w++) {
                         const uint32_t x = s.AB[b * W + w] & ~s.USE[t * W + w] & ~vr_dies(s, b, h, w);
                         if (x & ~s.AB[t * W + w]) { vr_or(&s.AB[t * W + w], x); ch = 1u; }
+                        if (!s.VT) continue;
+                        const uint32_t y = s.TO[b * W + w] & ~s.USE[t * W + w] & ~vr_dies(s, b, h, w);
+                        if (y & ~s.TI[t * W + w]) { vr_or(&s.TI[t * W + w], y); cv = 1u; }
                     }
                 }
             }
-            if (!sy.any(ch != 0u)) break;
+            cv = sy.or_all(ch | (cv << 1));
+            anew = (cv & 2u) != 0u;
+            if (!cv) break;
         }
         for (uint32_t b = s.b0; b < s.b1; b++) {
             uint32_t R = s.DEF[b * W], leak = 0u, ob[16];
             for (uint32_t k = 0; k < 16u; k++) ob[k] = 0u;
+            if (s.VT) for (uint32_t w = 0; w < W; w++) s.TO[b * W + w] = s.TI[b * W + w];
             for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) {
-                const IrOp o = s.Q[i]; VrOp x; vr_decode(s, o, x); s.TC[i] = vr_prov(o, x, R, (s.mode & VR_SPLIT) ? ob : nullptr, i);
+                const IrOp o = s.Q[i]; VrOp x; vr_decode(s, o, x); s.TC[i] = vr_prov(o, x, R, (s.mode & VR_SPLIT) ? ob : nullptr, i, s.VT ? &s : nullptr, s.VT ? s.TO + b * W : nullptr);
                 if ((s.TC[i] & VR_TLEAK) && VR_TOBJ(s.TC[i])) vr_object(s, s.TC[i], [&](uint32_t v) { vr_or(&s.EB[b * W + (v >> 5)], 1u << (v & 31u)); });
                 else leak |= s.TC[i];
 #ifdef VR_WHY
@@ -1886,6 +1943,11 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
         static const uint8_t CSR[5] = {RBX, R12, R13, R14, R15};
         uint32_t mask = 0u;
         for (int r = 0; r < 5; r++) if ((used & O2_G(CSR[r])) && !((s.lazy >> r) & 1u)) mask |= 1u << r;
+        if ((s.mode & VR_SPARE) && !(s.mode & VR_NOCLAIM)) {
+            uint32_t back = 0u;
+            for (uint32_t i = s.c0; i < s.c1; i++) if ((s.Q[i].op == IR_JMP || s.Q[i].op == IR_JCC) && (uint32_t)s.Q[i].imm <= i) back = 1u;
+            if (sy.any(back != 0u)) for (int r = 0, k = 0; r < 5 && k < 2; r++) if (!((mask >> r) & 1u)) { mask |= 1u << r; k++; }
+        }
         const bool area = (mask & ~(uint32_t)fm->used_callee_mask) != 0u;
         sy.sync();
         if (lane == 0u) {
