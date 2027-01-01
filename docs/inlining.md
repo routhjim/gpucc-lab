@@ -84,7 +84,7 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
-| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)) |
 | `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 

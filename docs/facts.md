@@ -20,6 +20,7 @@ as if every word were 0.
 | 8-18 | struct id: the struct type whose direct member the lvalue is (0 = none) |
 | 19-31 | byte offset of that member in its struct |
 | 4 | on a call: the callee writes no memory the program can read back |
+| 5 | on a call: the callee takes nothing and returns the same pointer every time |
 
 Type classes: 1 `short`, 2 `int`, 3 `long` / `long long`, 4 any pointer, 5 `float`, 6 `double`,
 7 "ordinary access that may alias every type" (character types, `_Bool`, `long double`, a member
@@ -111,6 +112,23 @@ Also by name, hosted code only, and only when the file does not define the funct
 `strstr`, `memchr`, `strcasecmp`, `strncasecmp`, `strspn`, `strcspn`, `strpbrk`, `strnlen`, `abs`,
 `labs`, `llabs`, the `<ctype.h>` functions and their table accessors, `__errno_location`, `fabs`,
 `floor`, `ceil`, `trunc` and their `float` variants. Functions that set `errno` are not on the list.
+
+### Calls that return the same pointer
+
+`__ctype_b_loc`, `__ctype_tolower_loc`, `__ctype_toupper_loc` (behind `isspace()` and its relatives) and `__errno_location`
+(behind `errno`), hosted code only and not when the file defines the name itself: one call in front of a loop serves the
+loop (`src/gpu_cg_constcall.cuh`). The code generator does it itself when the loop ends, before the optimizer sees the code, so a
+loop without another call then has every register. In files whose live code names one of these functions every loop
+gets eight dead ops and a frame slot in front of it; at the end of the loop the function of the first such call that is not on a cold
+path moves there, and its calls in the loop become loads of the slot. The call in front of an inner loop moves on in front of the
+outer one the same way. What the pointer points to is loaded as before.
+
+- Not when control can enter the loop past its top (a label in it, a `case` of a switch around it).
+- One function per loop: a second one stays, or moves out of an inner loop only.
+- The call is now made when the loop would not have reached it. It has no effect, and costs about a nanosecond per loop entry.
+
+SQLite's shell (`quickscan`, one call per character of the input): -2.8% cycles, -0.9% instructions over the whole program.
+`GPUCC_FE_OFF=8` switches it off. Tests: `tests/hip/constcall.c`, `tests/hip/fuzz_tricks.py`.
 
 ## Aliasing rules
 

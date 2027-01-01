@@ -2119,15 +2119,16 @@ struct FuncCompilerT {
         if (base & FXA_UNION) return base;
         return FXA_TYPED | irf_mk_field(agg_tid, f.offset);
     }
-    __device__ __forceinline__ void fx_loop_in()  { fx_depth++; a.f_depth(fx_depth); }
-    __device__ __forceinline__ void fx_loop_out() { if (fx_depth > 0) fx_depth--; a.f_depth(fx_depth); }
+#include "gpu_cg_constcall.cuh"
+    __device__ __forceinline__ void fx_loop_in()  { fx_depth++; if (cc_on) cc_loop_in(); a.f_depth(fx_depth); }
+    __device__ __forceinline__ void fx_loop_out() { if (cc_on) cc_loop_out(); if (fx_depth > 0) fx_depth--; a.f_depth(fx_depth); }
     // What is known about a directly called function from its name alone (the front end does not see
     // attributes): 1 = it writes no memory the program can read back, errno included (hosted code only);
-    // 2 = it does not return.
+    // 2 = it does not return; 3 = as 1, and it takes nothing and returns the same pointer every time.
     __device__ __noinline__ uint32_t fx_callee_kind(uint32_t sid) const {
         if (sid >= env->num_syms) return 0u;
         const SymRec& sr = env->syms[sid];
-        if (sr.kind != SYM_FUNC || sr.name_len < 3u || sr.name_len > 18u) return 0u;
+        if (sr.kind != SYM_FUNC || sr.name_len < 3u || sr.name_len > 19u) return 0u;
         const char* nm = tu_str_ptr(*env, cur.src, sr.name_off);
         const uint32_t nl = sr.name_len;
 #define FX_N(x) dev_streq_cstr(nm, nl, x)
@@ -2140,9 +2141,9 @@ struct FuncCompilerT {
             FX_N("strstr") || FX_N("memchr") || FX_N("strcasecmp") || FX_N("strncasecmp") || FX_N("strspn") || FX_N("strcspn") ||
             FX_N("strpbrk") || FX_N("strnlen") || FX_N("abs") || FX_N("labs") || FX_N("llabs") || FX_N("toupper") ||
             FX_N("tolower") || FX_N("isdigit") || FX_N("isalpha") || FX_N("isalnum") || FX_N("isspace") || FX_N("isupper") ||
-            FX_N("islower") || FX_N("isxdigit") || FX_N("ispunct") || FX_N("isprint") || FX_N("__ctype_b_loc") ||
-            FX_N("__ctype_tolower_loc") || FX_N("__ctype_toupper_loc") || FX_N("__errno_location") || FX_N("fabs") ||
+            FX_N("islower") || FX_N("isxdigit") || FX_N("ispunct") || FX_N("isprint") || FX_N("fabs") ||
             FX_N("fabsf") || FX_N("floor") || FX_N("floorf") || FX_N("ceil") || FX_N("ceilf") || FX_N("trunc") || FX_N("truncf")) return 1u;
+        if (FX_N("__ctype_b_loc") || FX_N("__ctype_tolower_loc") || FX_N("__ctype_toupper_loc") || FX_N("__errno_location")) return 3u;
 #undef FX_N
         return 0u;
     }
@@ -3555,6 +3556,7 @@ struct FuncCompilerT {
         if (direct_sym >= 0) {
             const uint32_t fx_ck = (env->fx & FXE_RECORD) ? fx_callee_kind((uint32_t)direct_sym) : 0u;   // F
             if (fx_ck == 1u) a.f_acc(IRF_CALL_NOWRITE);
+            if (fx_ck == 3u) { a.f_acc(nargs == 0 && !ret_mem ? (IRF_CALL_NOWRITE | IRF_CALL_CONST) : IRF_CALL_NOWRITE); cc_last = a.pos + 1u; }
             a.call_sym((uint32_t)direct_sym);
             if (fx_ck == 2u) fx_noret_at = a.pos;
         } else {
@@ -11240,6 +11242,7 @@ struct FuncCompilerT {
         num_locals = num_ltypedefs = scope_depth = num_breaks = num_conts = num_cases = 0;
         switch_depth = loop_depth = num_labels = num_gotos = num_rets = 0;
         fx_depth = 0; fx_noret_at = 0u; p32_safe = 0; a.f_depth(0);   // F
+        cc_setup();
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok;
         a.f_nonvol(fx_plain);
         fx_enter_toks(cur.ts, cur.pos, cur.end);
@@ -11547,6 +11550,7 @@ struct FuncCompilerT {
         fn_local_base         = 0;
         branch_depth          = pd.snap_branch_depth;
         fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; p32_safe = 0; a.f_depth(fx_depth);   // F
+        cc_setup();
         fx_plain_fn = fx_plain = (env->fx & FXE_RECORD) != 0u && fx_vmap_ok && pd.snap_fx_plain != 0u;
         a.f_nonvol(fx_plain);
         fx_enter_toks(cur.ts, cur.pos, cur.end);

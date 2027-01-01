@@ -477,6 +477,34 @@ struct X64IrRec {
         for (uint32_t i = from; i < to; i++) facts[i] |= IRF_COLD;
     }
 
+    // A call marked IRF_CALL_CONST out of the loop that stands behind the dead ops [at, at + 8) (gpu_cg_constcall.cuh):
+    // into those ops, with its result in the frame slot, which every such call of the same function in the loop now loads.
+    __device__ __forceinline__ bool cc_shape(uint32_t i) const {
+        if (ops[i].op != IR_CALL_SYM || !(facts[i] & IRF_CALL_CONST)) return false;
+        const IrOp& m = ops[i - 5u]; const IrOp& s = ops[i - 4u]; const IrOp& n = ops[i - 3u]; const IrOp& p = ops[i - 2u]; const IrOp& r = ops[i + 1u];
+        return m.op == IR_MOV_RR64 && m.r1 == R11 && m.r2 == RSP && s.op == IR_SUB_RI64 && s.r1 == RSP && n.op == IR_AND_RI64 && n.r1 == RSP &&
+               p.op == IR_MOV_MR64 && p.r1 == RSP && p.r2 == R11 && ops[i - 1u].op == IR_MOV_RI32 && ops[i - 1u].r1 == RAX &&
+               r.op == IR_MOV_RM64 && r.r1 == RSP && r.r2 == RSP && r.imm == 0ull;
+    }
+    __device__ __noinline__ bool cc_move(uint32_t at, int32_t slot) {
+        if (facts == nullptr || pos + 1u >= cap || at + 8u >= pos) return false;
+        for (uint32_t k = at; k < at + 8u; k++) if (ops[k].op != IR_NOP) return false;
+        uint32_t i = at + 13u;
+        while (i + 1u < pos && ((facts[i] & IRF_COLD) || !cc_shape(i))) i++;
+        if (i + 1u >= pos) return false;
+        const uint64_t sym = ops[i].imm;
+        for (uint32_t k = 0; k < 7u; k++) { ops[at + k] = ops[i - 5u + k]; facts[at + k] = (facts[at + k] & IRF_PLACE_MASK) | (facts[i - 5u + k] & ~IRF_PLACE_MASK); }
+        ops[at + 7u] = IrOp{IR_MOV_MR64, RBP, RAX, 0, 0u, (uint64_t)(int64_t)slot};
+        facts[at + 7u] = (facts[at + 7u] & IRF_PLACE_MASK) | IRF_NONVOL;
+        for (i = at + 13u; i + 1u < pos; i++) {
+            if (!cc_shape(i) || ops[i].imm != sym) continue;
+            for (uint32_t k = i - 5u; k <= i + 1u; k++) { ops[k] = IrOp{IR_NOP, 0, 0, 0, 0u, 0ull}; facts[k] &= IRF_PLACE_MASK; }
+            ops[i] = IrOp{IR_MOV_RM64, RAX, RBP, 0, 0u, (uint64_t)(int64_t)slot};
+            facts[i] |= IRF_NONVOL;
+        }
+        return true;
+    }
+
     // the jumps in [from, here) dispatch a `switch`
     __device__ __forceinline__ void f_mark_switch(uint32_t from) {
         if (facts == nullptr) return;
