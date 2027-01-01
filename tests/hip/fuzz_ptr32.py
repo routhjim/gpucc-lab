@@ -20,7 +20,7 @@ def struct(r, tag, prev, wide):
             t = r.choice(targets); m = r.choice([A + " ", A, " " + A + " ", "\n" + A + "\n"])
             q = r.choice(["", "const ", "volatile "])
             sp = r.choice(["", " "])
-            out.append(f"unsigned {nm};" if wide else f"{t} *{sp}{m}{q or ' '}{nm};"); names.append((nm, "p"))
+            out.append(f"unsigned {nm};" if wide else f"{t} *{sp}{m}{q or ' '}{nm};"); names.append((nm, "c" if q == "const " else "p"))      # c: a const member, written through a cast
         elif k < 0.70:
             t = r.choice(targets)
             out.append(f"unsigned {nm}, {nm}b; long *{nm}c;" if wide else f"{t} *{A} {nm}, *{A} {nm}b; long *{nm}c;")
@@ -59,15 +59,16 @@ def program(seed, per, wide, ovf):
             else:
                 v &= 0x7fffffff
                 if ovf and r2.random() < 0.6: v |= 0x80000000          # a value of the overflow window: address = v << sh
-                body.append(f"a{i}.{n} = {v}UL;" if wide else f"a{i}.{n} = (void *){v << ovf if v >> 31 else v}UL;")
-        body.append(f"b{i} = a{i}; pb{i} = &b{i};")
+                to = f"*(void *{A} *)&a{i}.{n}" if k == "c" else f"a{i}.{n}"
+                body.append(f"a{i}.{n} = {v}UL;" if wide else f"{to} = (void *){v << ovf if v >> 31 else v}UL;")
+        body.append((f"memcpy(&b{i}, &a{i}, sizeof b{i});" if any(k == "c" for _, k in plain) else f"b{i} = a{i};") + f" pb{i} = &b{i};")      # (no assignment to a structure with a const member)
         for n, k in plain:
             if k == "s": body.append(f'printf(" %d", (int)pb{i}->{n});')
             elif k == "w": body.append(f'printf(" %lx", (unsigned long)pb{i}->{n});')
             else: body.append(f'printf(" %lx", {"DEC" if wide and ovf else ""}((unsigned long)pb{i}->{n}));')
         body.append('printf("\\n");')
     g = [f"static struct S{i} a{i}, b{i}, *pb{i};" if i % 2 else f"struct S{i} a{i}, b{i}; struct S{i} *pb{i};" for i in range(per)]
-    return "#include <stdio.h>\n#define DEC(x) ((x) >> 31 ? (x) << " + str(ovf) + " : (x))\n" + "\n".join(decl) + "\n" + "\n".join(g) + "\nint main(void) {\n" + "\n".join(body) + "\nreturn 0; }\n"
+    return "#include <stdio.h>\n#include <string.h>\n#define DEC(x) ((x) >> 31 ? (x) << " + str(ovf) + " : (x))\n" + "\n".join(decl) + "\n" + "\n".join(g) + "\nint main(void) {\n" + "\n".join(body) + "\nreturn 0; }\n"
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("gpucc", nargs="?", default=os.path.join(ROOT, "build-hip/gpucc"))
