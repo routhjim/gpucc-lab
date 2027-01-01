@@ -1409,6 +1409,113 @@ __device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, 
     return false;
 }
 
+// __attribute__((constructor)), destructor, with a priority or without, on any declaration of a function: the function goes into the
+// TU's list. One thread per token, as in k_mark_noinline; k_emit_ctors makes the sections from the list.
+__global__ void k_mark_ctor(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs, bool over_all) {
+    const uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= n_tok || __ldg(ts.d_kind + t) != TK_IDENT) return;
+    const uint64_t h = __ldg(ts.d_val + t);
+    constexpr uint64_t C1 = decl_fnv1a_cstr("constructor"), C2 = decl_fnv1a_cstr("__constructor__"), D1 = decl_fnv1a_cstr("destructor"), D2 = decl_fnv1a_cstr("__destructor__");
+    if (h != C1 && h != C2 && h != D1 && h != D2) return;
+    const uint8_t what = (h == C1 || h == C2) ? 1u : 2u;
+    uint32_t prio = 0u;
+    if (t + 2u < n_tok && __ldg(ts.d_kind + t + 1u) == TK_LPAREN && __ldg(ts.d_kind + t + 2u) == TK_INT) prio = (uint32_t)__ldg(ts.d_val + t + 2u) & 0xFFFFu;
+    int d = 0; uint32_t p = t; bool in_attr = false;
+    for (uint32_t n = 0; p > 0u && n < 512u; n++) {
+        p--;
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (k == TK_RPAREN) d++; else if (k == TK_LPAREN) d--;
+        else if (k == TK_ATTRIBUTE && d == -2 && !in_attr) { in_attr = true; d = 0; }
+        else if (d == 0 && in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) { p++; break; }
+        else if (!in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) return;
+    }
+    if (!in_attr) return;
+    uint32_t tu0 = 0u, tu1 = num_tus;
+    if (!over_all) {
+        uint32_t lo = 0u, hi = num_tus;
+        while (lo + 1u < hi) { const uint32_t m = (lo + hi) >> 1; if (d_tus[m].tok_start <= t) lo = m; else hi = m; }
+        tu0 = lo; tu1 = lo + 1u;
+    }
+    for (uint32_t n = 0; p < n_tok && n < 1024u; p++, n++) {
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (k == TK_ATTRIBUTE || k == TK_ASM || k == TK_TYPEOF) {
+            while (p + 1u < n_tok && __ldg(ts.d_kind + p) != TK_LPAREN) p++;
+            int e = 0;
+            for (; p < n_tok; p++) { const uint8_t q = __ldg(ts.d_kind + p); if (q == TK_LPAREN) e++; else if (q == TK_RPAREN && --e == 0) break; else if (q == TK_EOF) return; }
+            continue;
+        }
+        if (k == TK_SEMI || k == TK_LBRACE || k == TK_ASSIGN || k == TK_EOF) break;
+        if (k != TK_IDENT || p + 1u >= n_tok || (__ldg(ts.d_kind + p + 1u) != TK_LPAREN && __ldg(ts.d_kind + p + 1u) != TK_RPAREN)) continue;
+        bool any = false;
+        for (uint32_t u = tu0; u < tu1; u++) {
+            TuEnv& env = d_envs[u];
+            const int32_t sid = tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + p), ts.d_src + __ldg(ts.d_off + p), __ldg(ts.d_len + p));
+            if (sid < 0 || env.syms[sid].kind != SYM_FUNC) continue;
+            any = true;
+            const uint32_t i = atomicAdd(&env.num_ctors, 1u);
+            if (i >= 32u) { tu_diag(env, TUD_CTORS); continue; }
+            env.ctors[2u * i] = (uint32_t)sid | ((uint32_t)what << 30); env.ctors[2u * i + 1u] = t | (over_all ? 0u : 0x80000000u);
+            if (prio) env.syms[sid].ctor_prio = (uint16_t)prio;
+        }
+        if (any) break;   // (the declarator; what follows are its parameters)
+    }
+}
+// One entry of .init_array or .fini_array (with .NNNNN for a priority) for every function of the list that is defined here, in the
+// order of the file; the linker and the C library do the rest.
+__global__ void k_emit_ctors(TokenStreamSoA ts, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs) {
+    const uint32_t u = blockIdx.x * blockDim.x + threadIdx.x;
+    if (u >= num_tus) return;
+    TuEnv& env = d_envs[u];
+    const uint32_t n = env.num_ctors < 32u ? env.num_ctors : 32u;
+    if (n > 1u) {   // the order is that of the definitions: where each of them stands
+        int d = 0; uint32_t cand = UINT32_MAX, at = 0u;
+        for (uint32_t p = d_tus[u].tok_start, e = p + d_tus[u].tok_count; p < e; p++) {
+            const uint8_t k = __ldg(ts.d_kind + p);
+            if (k == TK_LBRACE) { if (d++ == 0 && cand != UINT32_MAX) env.ctors[2u * cand + 1u] = 0x80000000u | at; cand = UINT32_MAX; }
+            else if (k == TK_RBRACE) { if (d > 0) d--; }
+            else if (d == 0 && k == TK_SEMI) cand = UINT32_MAX;
+            else if (d == 0 && k == TK_IDENT && p + 1u < e && __ldg(ts.d_kind + p + 1u) == TK_LPAREN)
+                for (uint32_t i = 0; i < n; i++) if (env.syms[env.ctors[2u * i] & 0x3FFFFFFFu].name_hash == __ldg(ts.d_val + p)) { cand = i; at = p; break; }
+        }
+        for (uint32_t i = 0; i < n; i++) for (uint32_t j = 0; j < i; j++)   // the same function twice: one place
+            if (((env.ctors[2u * i] ^ env.ctors[2u * j]) & 0x3FFFFFFFu) == 0u) env.ctors[2u * i + 1u] = env.ctors[2u * j + 1u];
+    }
+    for (uint32_t done = 0; done < n; done++) {
+        uint32_t b = UINT32_MAX;
+        for (uint32_t i = 0; i < n; i++) if (env.ctors[2u * i] != UINT32_MAX && (b == UINT32_MAX || env.ctors[2u * i + 1u] < env.ctors[2u * b + 1u])) b = i;
+        if (b == UINT32_MAX) return;
+        const uint32_t sid = env.ctors[2u * b] & 0x3FFFFFFFu, what = env.ctors[2u * b] >> 30;
+        env.ctors[2u * b] = UINT32_MAX;
+        SymRec& sr = env.syms[sid];
+        if (!sr.is_defined || (sr.ctor & what)) continue;      // (declared only, or on two declarations)
+        sr.ctor |= (uint8_t)what;
+        char nm[20]; uint32_t l = 0;
+        for (const char* q = (what == 1u) ? ".init_array" : ".fini_array"; *q; q++) nm[l++] = *q;
+        if (sr.ctor_prio) { nm[l++] = '.'; for (uint32_t dv = 10000u; dv; dv /= 10u) nm[l++] = (char)('0' + (sr.ctor_prio / dv) % 10u); }
+        const uint32_t so = tu_alloc_synth(env, l + 1u), doff = tu_alloc_data(env, 8u, 8u);
+        const uint32_t ridx = atomicAdd(&env.num_data_relocs, 1u), cd = atomicAdd(&env.num_cdata_items, 1u);
+        if (so == UINT32_MAX || doff == UINT32_MAX || ridx >= env.max_data_relocs || !env.cdata_items || cd >= env.max_cdata_items) { tu_diag(env, TUD_CTORS); return; }
+        for (uint32_t i = 0; i <= l; i++) env.synth_names[so + i] = i < l ? nm[i] : '\0';
+        const uint8_t sec = tu_get_or_add_custom_sec(env, ts.d_src, 0x80000000u | so, l, false, false, false, 8u);
+        if (sec < SEC_FIRST_CUSTOM) { tu_diag(env, TUD_CTORS); return; }
+        for (uint32_t i = 0; i < 8u; i++) env.data[doff + i] = 0;
+        env.data_relocs[ridx] = RelocRec{doff, sid, 0, R_X86_64_64, REL_SYM, sec, 0};
+        sr.is_referenced |= 4u;
+        const uint32_t vn = tu_alloc_synth(env, 24u);          // the object the section holds
+        if (vn == UINT32_MAX) { tu_diag(env, TUD_CTORS); return; }
+        uint32_t vl = 0;
+        for (const char* q = (what == 1u) ? ".Lctor" : ".Ldtor"; *q; q++) env.synth_names[vn + vl++] = *q;
+        for (uint32_t dv = 1000000000u; dv; dv /= 10u) env.synth_names[vn + vl++] = (char)('0' + (sid / dv) % 10u);
+        env.synth_names[vn + vl] = '\0';
+        SymRec es{};
+        es.name_hash = fnv1a_hash(env.synth_names + vn, vl); es.name_off = 0x80000000u | vn; es.name_len = vl;
+        es.kind = SYM_VAR; es.linkage = LINK_STATIC; es.section = sec; es.is_defined = 1; es.type_id = TID_U64; es.val = (int64_t)doff;
+        const int32_t esid = tu_add_sym(env, env.sym_hash, es);
+        if (esid < 0) { tu_diag(env, TUD_CTORS); return; }
+        env.cdata_items[cd] = CustomDataItem{(uint32_t)esid, doff, 8u, 8u, 0u, (uint8_t)(sec - SEC_FIRST_CUSTOM), {0, 0, 0}};
+    }
+}
+
 // noinline, noclone, noipa and cold count on whichever declaration of a function they stand (`void f(int) __attribute__((noinline));`
 // in front of a plain definition). One thread per token: at such a name inside `__attribute__((...))` every function declared by
 // the declaration around it is marked, in all TUs for the shared header tokens (over_all; marking too many does no harm).
@@ -5950,6 +6057,9 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_P32_INIT,      "a 32-bit pointer (gpucc_ptr32) in a static initializer can only be null: set it when the program runs" },
         { TUD_P32_PTR,       "the address of a 32-bit pointer (gpucc_ptr32) is used as the address of an ordinary pointer, or the other way round" },
         { TUD_INT128,        "unsupported: this use of __int128 (switch, bit-field, inline asm operand, overflow builtin, or an initializer that is no plain constant expression)" },
+        { TUD_DESIG,         "a designator in an initializer that names no element or member of the object, or (unsupported) ranges that select more than 256 separate places of an automatic object" },
+        { TUD_CONST_INIT,    "unsupported: this expression in a static initializer" },
+        { TUD_CTORS,         "too many functions with __attribute__((constructor)) or destructor in one file (32)" },
         { TUD_ALIGN,         "unsupported: an alignment of more than 32768 bytes" },
         { TUD_MS_ABI,        "unsupported: a call or a definition of a function with __attribute__((ms_abi))" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
@@ -6521,6 +6631,9 @@ static bool arch_d_backend_pass(
         CUDA_CHECK(cudaMemsetAsync(d_bumps + 6, 0, sizeof(uint32_t) * 5));
         CUDA_CHECK(cudaMemsetAsync(d_live_cnt, 0, sizeof(uint32_t) * (num_tus + 1)));
 
+        k_mark_ctor<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_tus, num_tus, d_envs, false);
+        if (pch_ts.d_src && pch_ts.total_tokens) k_mark_ctor<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_tus, num_tus, d_envs, true);
+        k_emit_ctors<<<(num_tus + 63u) / 64u, 64>>>(ts, d_tus, num_tus, d_envs);
         // Fused raw-job compaction + exact-range d_sym_map clear + BFS root seed!
         k_compact_and_seed_d<<<num_tus, 256>>>(
             d_raw_jobs, d_fcnt, d_foff, num_tus, MAX_JOBS_TU, MAX_SYMS_TU,
@@ -7334,7 +7447,11 @@ static bool arch_d_backend_pass(
         static const uint32_t s_vregs = []() { const char* e = getenv("GPUCC_VREGS"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 1u; }();
         const bool vregs = (s_vregs & 1u) && s_opt2 && !(compile_flags & CF_KERNEL_MODEL);
         const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
-        const uint32_t o2_sw2 = vregs ? O2_SW_VREG : 0u;      // the second word of switches (O2_SW_*)
+        // GPUCC_INVLOAD=0: loads that give the same value in every iteration stay in the loop (gpu_ir_invload.cuh)
+        static const uint32_t s_invld = []() { const char* e = getenv("GPUCC_INVLOAD"); return (e && atoi(e) == 0) ? 0u : O2_SW_INVLD; }();
+        // GPUCC_FMIN=0: `if (x < best) { best = x; place = p; }` on double / float keeps its branch (gpu_ir_fminmax.cuh)
+        static const uint32_t s_fmin = []() { const char* e = getenv("GPUCC_FMIN"); return (e && atoi(e) == 0) ? 0u : O2_SW_FMIN; }();
+        const uint32_t o2_sw2 = (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin;      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
@@ -7360,7 +7477,7 @@ static bool arch_d_backend_pass(
             uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
             VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
                       P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, o2_passes, s_opt2b, o2_tgt_w, s_vregs >> 1, big_min, total_funcs,
-                      getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu};
+                      getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu, o2_sw2};
             uint32_t h_st[VRC_LIST];
             const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
             auto vt = std::chrono::high_resolution_clock::now();

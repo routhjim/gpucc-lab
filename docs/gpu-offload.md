@@ -241,7 +241,7 @@ What the declarations say is read from the text as a guess, and the generated te
 it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
 declaration in scope and refuses.
 
-Tests: `nest.c` (49 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
+Tests: `nest.c` (51 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
 above and, for half of them, triangles, factorisation steps and nests by themselves; many are not parallel. An earlier version of the pass was run with its dependence test broken on
 purpose, in two ways: the fuzzer reported 5 of 5 programs.
 
@@ -265,9 +265,8 @@ The same pass (`src/gpu_nest_rewrite.hpp`) also takes:
   every bit is the same.
 - **Single stores between nests** (`b[0] = 0;`).
 
-Loop bounds and dimensions may be constants of an `enum`. Arrays that hang on a structure are taken when the pointer is in
-a variable or parameter (`double *b = g->b;`); written out in the loop (`g->b[i]`) they are not yet. Small pointers
-(`docs/ptr32.md`) in the structure make no difference: the loop sees the full address. `small.c` tests both in one program.
+Loop bounds and dimensions may be constants of an `enum`. Arrays that hang on a structure may be written out in the loop
+(next section). Small pointers (`docs/ptr32.md`) in the structure make no difference: the loop sees the full address. `small.c` tests both in one program.
 
 PolyBench LARGE, seconds, the program's own figure, one run each, start-up included:
 
@@ -303,6 +302,37 @@ checks on the CPU. The reason is a mistake that was made
 here: a counter declared twice in a generated kernel, so that an uninitialised value became an index. The test saw a wrong
 number. On this hardware it might as well have been a page fault, which can end in a reset of the card. The kernels are
 also compiled with use of uninitialised variables as an error.
+
+## Members of structures
+
+`g->b[i * g->w + j]`, `s.in->d[i]`, `G.x[i][j]`, and bounds like `i < g->n`. The structure's definition has to be in the file, and the
+loop may do nothing else with `g`. Each path gets a name of its own before the loop is parsed; the rest of the pass does not know about it.
+The generated test checks types with the real path (`_Generic`, `sizeof`), and two more things:
+
+- **Nobody changes the pointer.** The nest sees one value of `g->b` and `g->n` from start to end. The address and size of every pointer and
+  value on the paths go to the test, and no range that is stored to may touch them. That is a test of addresses, not an argument about types, so
+  it also holds for stores of bytes, with `-fno-strict-aliasing`, and for small pointers.
+- **No pointer is followed that the program would not follow.** `g->b` is read in front of the loop only if the loop's own
+  header looks at `g` first, or after the test has found that the loops around some certain access run at least once. Otherwise
+  the loop is not taken.
+
+Fields of array elements (`p[i].x`), pointers to rows (`double **`) and members the loop changes are refused.
+
+What it brings in real programs: next to nothing so far. In Rodinia, MultiSource, x264 and zstd (1810 files that could be preprocessed) the pass took 10 loops before and takes 11 now; the
+new one is small (`floor1_look` in oggenc). What keeps the hot loops of these programs on the CPU is something else: rows
+reached through a pointer each (kmeans, leukocyte), functions of several statements (kmeans), fields of array elements and `exp`, whose last bit
+has to be the C library's (lavaMD).
+
+The pre-check that looks at every loop without parsing knows what the pass always refuses; SQLite costs 10 ms (7 before), 33 files of x264 117 ms (101).
+
+## Rows through pointers: looked at, not built
+
+kmeans (Rodinia) reaches its points through `float **` and searches the nearest centre in functions of several statements. Before writing
+that class its best case was measured, with flat arrays that the pass takes already: 15 to 20 ms a round (copying the 67 MB of points 10 to
+12, the search 1.5, results 3.5), plus about 10 ms that have to run in order on the CPU. Now a round takes 53 ms with gpucc and 27 ms with
+gcc -O3. The points would go to the GPU in every round, because the loop calls functions of another file. So the GPU would end about where gcc is without it. A count
+of such nests in the other programs found one more that runs for long, mafft: 4950 alignments of 1 ms each, whose waves
+would cost more to launch than to compute. The class would serve one program, so it was not built.
 
 ## Wavefronts
 

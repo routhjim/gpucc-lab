@@ -187,6 +187,19 @@ Again after the merge of hip-port ffaa796, off -> on, minimum of 3, over gcc -O3
 
 Both Lua builds have a piece of the dispatch across a 64-byte line (section 12), so both contain that loss. Compile time of sqlite3.c just before this merge, in the timing slot: 0.45 -> 0.55 s.
 
+After the merge of next16 (c21f565: jump tables within a line, ranges on by default), cycles / instructions over gcc -O3, minimum of 3. Both pieces of Lua's dispatch lie within a line in all three builds:
+
+| | ranges only | this stage only | both (default) |
+|---|---|---|---|
+| Lua | 1.17 / 1.38 | 1.04 / 1.31 | 1.02 to 1.03 / 1.29 |
+| zstd | 1.77 / 1.63 | 1.54 / 1.50 | 1.55 / 1.50 |
+| SQLite | 1.48 / 1.43 | 1.41 to 1.42 / 1.35 | 1.38 to 1.39 / 1.35 |
+| mbedtls (SHA-256) | 1.02 / 0.86 | 0.99 / 0.84 | 0.99 / 0.84 |
+| zlib | 1.29 / 1.22 | 1.30 / 1.21 | 1.29 / 1.21 |
+| compile time of sqlite3.c, s (two sessions, medians) | 0.68, 0.71 | 0.74, 0.78 | 0.79, 0.81 |
+
+Ranges stay on beside the stage for the 1 to 3% on Lua and SQLite; they cost 30 to 45 ms there.
+
 Executed accesses to the stack, millions (loads, stores, operations on it, and saves of callee-saved registers), and register moves with extensions:
 
 | | accesses off -> on | gcc | moves off -> on | gcc |
@@ -225,7 +238,8 @@ only), steps 4 to 6.
 - Therefore `vreg_host` also executes the old and the new code side by side, on made-up registers and memory, along random ways through the function
   (`VR_WAYS`, 24 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
   put into the new code on purpose (`VR_MUTATE=<k>` per function) it notices 83 to 92%; a fault that `fuzz_frame.py` had found once, put back into the host's
-  copy of the stage, parts the two in 51 functions of 12 random programs. It assumes what the stage assumes about the ends of scopes.
+  copy of the stage, parts the two in 51 functions of 12 random programs. It assumes what the stage assumes about the ends of scopes. A way ends where the old code leaves the local
+  it has an address of: made-up indices do that, real programs do not. With 200 ways it executes 68% (zlib), 71% (SQLite), 85% (mbedTLS), 87% (Lua) and 92% (zstd) of the ops, without a difference.
 - The gate with the stage on found one more: `IR_P32_ENC` got the same register for the pointer and its stored form. That is correct code, but its stub then has no register left to test
   for the window in line and calls the run-time library every time, which a program without the library does not survive. The source now lives past the op, so the two differ.
 - `fuzz_frame.py` has shapes for the faults found so far: addresses taken anew in every iteration, small structs moved as a whole, interpreters with a scope per case.

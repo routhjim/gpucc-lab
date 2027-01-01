@@ -167,8 +167,16 @@ class Gen:
             else: g.fn.append(f"const void *id{n2}(const void *w) {{ return w; }} {ret} {n2}(const void *w) {{ return {nm}(id{n2}(w)); }}")
             nm = n2
         return f"printf(\"%ld \", (long){nm}({a}));"
+    force = None
     def trap(g):
-        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(43); g.traps.append(c)
+        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(44) if g.force is None else g.force; g.traps.append(c)
+        if c == 43:                                                      # an array of pointers on the stack gets into a place that has heap arrays elsewhere, past the types
+            q, v = g.new("Mt"), g.new("put"); k = r.randrange(9); P = f"struct {N} **"
+            g.fn.append(f"struct {q} {{ int n; {P}v; struct {q} *next; }}; struct {q} *mk{q}(struct {N} *l, int n) {{ struct {q} *m = malloc(sizeof *m); int i; m->n = n; m->next = 0; m->v = malloc(n * sizeof *m->v); for (i = 0; i < n; i++) m->v[i] = l; return m; }} long sum{q}(struct {q} *m) {{ long t = 0; int i; for (; m; m = m->next) for (i = 0; i < m->n; i++) t = t * 3 + m->v[i]->key; return t; }}")
+            how = ["{ char *w = (char *)&m->v, *x = (char *)&sp; for (i = 0; i < (int)sizeof sp; i++) w[i] = x[i]; }", "memcpy(&m->v, &sp, sizeof sp);", f"{v}(&m->v, &sp, sizeof sp);", f"{{ union {{ {P}p; char b[8]; }} x, y; x.p = sp; for (i = 0; i < 8; i++) y.b[i] = x.b[i]; m->v = y.p; }}",
+                   f"{{ union {{ {P}p; {P}q; }} x; x.p = sp; m->v = x.q; }}", "{ char b[8]; memcpy(b, &sp, 8); memcpy(&m->v, b, 8); }", f"{{ struct {q} x = *m; x.v = sp; memcpy(m, &x, sizeof x); }}", f"{{ struct {q} x = *m; char *w = (char *)m, *y = (char *)&x; x.v = sp; for (i = 0; i < (int)sizeof x; i++) w[i] = y[i]; }}", "{ long z = (long)sp; " + f"m->v = ({P})z; }}"][k]
+            if k == 2: g.fn.append(f"void {v}(void *to, const void *from, unsigned long n) {{ {r.choice(['memcpy(to, from, n);', 'char *a = to; const char *b = from; while (n--) *a++ = *b++;'])} }}")
+            return f"{{ struct {N} *st[3], *l = l{i}; {P}sp = st; struct {q} *m = mk{q}(l, 4), *o = mk{q}(l, 3); m->next = o; o->v[1] = l->next ? l->next : l; printf(\"%ld \", sum{q}(m)); st[0] = st[2] = l; st[1] = o->v[1]; m->n = 3; {how} printf(\"%ld %d \", sum{q}(m), m->v[1] == o->v[1]); }}"
         if c == 0: return g.hide(i, f"return *(const int *)((const char *)v + {o});")
         if c == 1: return g.hide(i, f"const unsigned char *c = v; return c[{o}] + 256 * c[{o + 1}];")
         if c == 2: return g.hide(i, f"long b[40]; memcpy(b, v, {s.off()}); return ((int *)b)[{o // 4}];")
@@ -215,7 +223,7 @@ class Gen:
     def program(g):
         r = g.r; g.base()
         for _ in range(r.randint(3, 12)): x = g.op(); g.main.append(x)
-        if r.random() < .5:
+        if r.random() < .5 or g.force is not None:
             for _ in range(r.randint(1, 2)): g.main.insert(r.randint(g.n, len(g.main)), g.trap())
         g.main += [f"printf(\"%ld \", sum{i}(l{i}));" for i in range(g.n)]
         head = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdarg.h>\n#include <stddef.h>\n" + "".join(f"struct S{i};\n" for i in range(g.n)) + "\n".join(s.text() for s in g.S) + "\n" + "".join(f"long sum{i}(struct S{i} *p);\n" for i in range(g.n)) + "void *get(unsigned long n);\n"
@@ -255,11 +263,12 @@ def pad(seed, text, kb, k):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("gpucc", nargs="?", default=os.path.join(ROOT, "build-hip/gpucc"))
+    ap.add_argument("--trap", type=int, help="only this trap, in every program")
     ap.add_argument("--seeds", type=int, default=40); ap.add_argument("--start", type=int, default=1); ap.add_argument("--keep"); ap.add_argument("--pad", type=int, default=0, help="KB of other code around each file's functions: above 400 a file is read in shares")
     o = ap.parse_args(); bad = took = trapped = skipped = 0
     with tempfile.TemporaryDirectory() as W:
         for s in range(o.start, o.start + o.seeds):
-            g = Gen(s); fs = []
+            g = Gen(s); g.force = o.trap; fs = []
             for k, t in enumerate(g.program()):
                 if o.pad: t = pad(s, t, o.pad, k)
                 fs.append(f"{W}/s{s}_{k}.c"); open(fs[-1], "w").write(t)

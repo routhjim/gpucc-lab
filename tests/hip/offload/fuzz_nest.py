@@ -12,7 +12,7 @@ maxima, do loops, and sums that have to run in order; the other
 half has bounds that depend on the step or on each other, factorisation steps, and nests by themselves. About a third of the loops have a dependence that forbids running
 them in parallel: the pass must see that. Every subscript stays inside its array. Prints how many loops ran
 on the GPU; exit status 1 on any difference."""
-import os, random, subprocess, sys, tempfile
+import os, random, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(HERE + "/../../..")
 G = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else ROOT + "/build-hip/gpucc"
 FIRST = int(sys.argv[2]) if len(sys.argv) > 2 else 1
@@ -205,9 +205,18 @@ def triangle(r, k):
     if S.endswith(" 1; t++)"): S = ""
     par = lambda a: f"{ty} *{a}" if style == "flat" else f"{ty} (*{a})[{n}]" if style == "row" else f"{ty} {a}[{n}][{n}]"
     src = f"static void f{k}({ct} n, {', '.join(par(a) for a in A)}) {{ {ct} t = 0{'' if decl else ', i = 0, j = 0, k = 0'}; (void)t; {S} {{ {nest} }} {'' if decl else '(void)i; (void)j; (void)k; '}}}\n"
+    member = r.random() < 0.35                           # the arrays, and often the bound, are members of a structure, written out in the loop
+    if member:
+        word = lambda t, k, v: re.sub(rf"\b{k}\b", v, t); own = r.random() < 0.3; op = "." if own else "->"; body = nest
+        for a in A: body = word(body, a, f"st{op}{a}")
+        head, far = S, r.random() < 0.6
+        if far: body, head = word(body, "n", f"st{op}n"), word(head, "n", f"st{op}n")
+        fields = [f"{ct} n;"] + [(par(a) if style == "flat" else f"{ty} (*{a})[{n}]") + ";" for a in A]; r.shuffle(fields)
+        src = f"struct S{k} {{ char tag; {' '.join(fields)} }}; static void f{k}({f'struct S{k} st' if own else f'struct S{k} *st'}{'' if far else f', {ct} n'}) {{ {ct} t = 0{'' if decl else ', i = 0, j = 0, k = 0'}; (void)t; {head} {{ {body} }} {'' if decl else '(void)i; (void)j; (void)k; '}}}\n"
     cells = n * n; cast = f"({ty}*)" if style == "flat" else f"({ty} (*)[{n}])"
     call = f"  fill_{ty}(({ty}*)buf, {3 * cells});{f' for (int q = 0; q < {3 * cells}; q++) if ((({ty}*)buf)[q] < 0) (({ty}*)buf)[q] = -(({ty}*)buf)[q];' if kind == 'min' and r.random() < .6 else ''} memset(out, 0, sizeof out);\n  f{k}({n}, " + ", ".join(f"{cast}(({ty}*)buf + {x * cells})" for x in range(3))
-    call += f");\n  show({k}, sizeof({ty}) * {3 * cells}, {2 if ty == 'double' else 1 if ty == 'float' else 0});\n"
+    if member: call = call[:call.rindex(f"  f{k}(") if f"  f{k}(" in call else call.index(f"f{k}(")] + f"{{ struct S{k} s = {{0}}; s.n = {n}; " + " ".join(f"s.a{x} = {cast}(({ty}*)buf + {x * cells});" for x in range(3)) + f" f{k}({'s' if own else '&s'}{'' if far else f', {n}'}"
+    call += f"){'; }' if member else ''};\n  show({k}, sizeof({ty}) * {3 * cells}, {2 if ty == 'double' else 1 if ty == 'float' else 0});\n"
     return src, call
 
 def program(seed):

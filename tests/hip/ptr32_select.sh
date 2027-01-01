@@ -209,6 +209,21 @@ case_ "volatile number in it" "struct v: taken" "$H struct v { struct v *next, *
 case_ "a slot for anything: kept, compared, not read" "$T" "$H struct slot { int tag; void *p; }; struct file { long h; int k; }; struct slot *S; void push(int t, void *p) { S->tag = t; S->p = p; } int fk(void) { return S->tag == 2 ? ((struct file *)S->p)->k : -1; }
 $M { struct file f; S = malloc(sizeof *S); f.k = 8; push(1, l); printf(\"%d %d\\n\", fk(), S->p == (void *)l); push(2, &f); printf(\"%d %ld\\n\", fk(), sum(l)); } return 0; }"
 
+# ---- an 8-byte array of pointers (on the stack) gets past the types into a place whose arrays are on the heap elsewhere ----
+MT='struct mat { int n; struct node **v; struct mat *next; }; struct other3 { int n; struct node **w; long z; };
+struct mat *mk(struct node *l, int n) { struct mat *m = malloc(sizeof *m); int i; m->n = n; m->next = m; m->v = malloc(n * sizeof *m->v); for (i = 0; i < n; i++) m->v[i] = l; return m; }
+long all(struct mat *m) { long s = 0; int i; for (i = 0; i < m->n; i++) s = s * 5 + m->v[i]->key; return s; }'
+arr() { case_ "a stack array into a member: $1" "struct mat: $2" "$H$MT $3 $M { struct mat *m = mk(l, 5), *k = mk(l, 3); struct node *st[3] = {l, l, l}, **sp = st; int j; printf(\"%ld \", all(m)); m->n = 3; $4 printf(\"%ld %ld\\n\", all(m), all(k)); } return 0; }"; }
+arr "byte by byte" "" "" 'char *w = (char *)&m->v, *r = (char *)&sp; for (j = 0; j < (int)sizeof sp; j++) w[j] = r[j];'
+arr "memcpy of the pointer" "" "" 'memcpy(&m->v, &sp, sizeof sp);'
+arr "memcpy in a function" "" 'void put(void *to, const void *from, unsigned long n) { memcpy(to, from, n); }' 'put(&m->v, &sp, sizeof sp);'
+arr "through a char buffer" "" "" '{ char b[8]; memcpy(b, &sp, 8); memcpy(&m->v, b, 8); }'
+arr "two members of a union" "taken" 'union u2 { struct node **p, **q; };' '{ union u2 x; x.p = sp; m->v = x.q; }'
+arr "structures in a union" "taken" 'union u3 { struct { struct node **a; } x; struct { struct node **b; } y; };' '{ union u3 x; x.x.a = sp; m->v = x.y.b; }'
+arr "written as another structure" "" 'void set(void *p, struct node **v) { struct other3 *t = p; t->n = 3; t->w = v; }' 'set(m, sp);'
+# (and the array itself, copied as what it is, stays small)
+case_ "arrays copied by memcpy" "struct mat: taken" "$H$MT $M { struct mat *m = mk(l, 5); struct node **z = malloc(3 * sizeof *z); memcpy(z, m->v, 3 * sizeof *z); m->v = z; m->n = 3; printf(\"%ld\\n\", all(m)); } return 0; }"
+
 # ---- off means off ----
 W=$T0
 printf '%s%s printf("%%ld\\n", sum(l)); return 0; }\n' "$H" "$M" > $W/a.c

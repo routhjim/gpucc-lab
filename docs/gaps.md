@@ -1,0 +1,86 @@
+# The widest gaps outside the five programs, and what closing each would be worth
+
+Measured 2026-12-31 (branch vregs 6756005, `GPUCC_VREGS=1 GPUCC_RANGES=2`), Ryzen 9 8945HX, one pinned core on a busy machine, user-mode cycles, lowest of 3 unless noted.
+"By hand" means: the source (or, for `tsp`, the machine code) was changed to what the compiler would have to produce, and compiled with the same gpucc; outputs compared for tsp, power, bh, x264.
+Built so far: numbers 1 and 3, see "Loads that do not change" and "The smallest and its place" below.
+
+## Ranked by worth over all programs
+
+27 programs: the five, x264, xz, ten Olden, ten Rodinia. "Mean" is the gain spread over the geometric mean of all 27, if no other program moved.
+
+| | what gcc does and we do not | program | now / gcc | by hand | mean |
+|---|---|---|---|---|---:|
+| 1 | a pointer that a loop loads again and again is loaded (and decoded, if small) once in front of it | em3d | 1.74 | 1.37 (-21%) | |
+| | | leukocyte | 1.24 | 1.07 (-14%); its main loop 7.0 -> 2.8 G | 1.4% |
+| 2 | a struct passed by value is used where the caller put it, not copied into the frame first | bh | 1.60 | 1.19 (-27%) | 1.2% |
+| 3 | `if (x < min) { min = x; best = p; }` on doubles without a branch | tsp | 1.36 | 1.12 (-18%) | 0.7% |
+| 4 | floating-point arithmetic on constants, with `sqrt`, done by the compiler | power | 1.43 | 1.18 (-18%) | 0.7% |
+| 5 | `(a-b)*(a-b)` computes `a-b` once | kmeans | 1.64 | 1.44 (-12%) | 0.5% |
+| | | tsp | | nothing measurable | |
+| 6 | loops over 8 bytes or words with a vector of 8 | x264 | 1.38 | 1.31 (-5%) for `pixel_avg` alone | 0.2% |
+
+(By hand for bh: both callees take a pointer, which also saves the caller's copies. gcc keeps the copies in the caller and gets 1.00, so leaving out only the callee's copy should give most of it. That was not measured by itself.)
+
+## Program by program
+
+- **em3d.** All of it is small pointers: with `-fno-ptr32` it is 1.01. `for (k = 0; k < j; k++) if (other == cur->to_nodes[k]) break;` loads and decodes `cur->to_nodes` in every iteration, 11 instructions and 4 branches instead of 5 and 2.
+  The loop stage hoists the load when pointers are wide and does not when a decode follows. The rest of the gap (1.37) is the decode of each element.
+- **leukocyte.** `M->me[i][j]` for 8 matrices in one loop: 3 loads each, every iteration. gcc loads the row pointers once (they cannot overlap the doubles stored). We run out of registers, and have to keep such pointers in the frame: one load instead of three.
+  In `heaviside` the loop calls `atan`, which ends our loop stage; there the hand version gained little (2.7 -> 2.5 G).
+- **bh.** `hgstruct` is 64 bytes and passed and returned by value through `walksub`, `gravsub`, `subdivp`. 39% of all instructions move it. Inlining is not the point: gcc with `-fno-inline` is as fast.
+- **tsp.** 4.4 million mispredicted branches against 0.8. gcc without if-conversion takes 872 instead of 625.
+- **power.** `find_gradient_h` is a function of constants only: gcc turns it into three numbers. What is left after that is values in the frame (23% of the instructions) and constants built in general registers (17%): XMM registers in the redesign, not measured by hand.
+- **kmeans.** One dependent addition per element in both; the second subtraction and the call per row are ours.
+- **particlefilter** 1.68: `findIndex`, a search loop that gcc turns into vector code with an early exit. Unrolled four times by hand: 1764 -> 1634 only. Needs the vectoriser.
+- **lud** 1.38, half of it in libc: the inner loop is vector code already, its addresses are computed anew for every row of 16 elements. Not tried by hand.
+- **lavaMD** 1.23, **heartwall** 1.09 (2.7 times the instructions, limited by the same additions).
+- **perimeter** 1.13, **bisort** 1.11. **voronoi** 0.98, **mst** 0.78, **health** 0.76: nothing to do.
+- **treeadd** is not a gap of its own: 0.90 with 20 levels, 1.64 with 21, 1.47 with 22. We inline the recursion three deep, and whether the last call is one for an empty subtree depends on the depth. A test for an empty subtree in front of each
+  call, by hand, helped with 21 levels and hurt with 22.
+- **xz**: mispredictions are equal; its gap is frame traffic and is the redesign's.
+
+The first table of these programs (one run each) overstated some: bisort 1.31 is 1.11.
+
+## Loads that do not change (`GPUCC_INVLOAD`, on)
+
+`src/gpu_ir_invload.cuh`. The loop stage always moved computations of invariant values in front of a loop, in a register or a frame slot, but no loads through pointers: behind the passes that read the front end's facts, nothing says what a
+pointer may reach. A new stage marks such loads while the facts are there, and the loop stage takes them like any other operation. So a chain moves as one: the pointer, its decoding if it is small, the row it leads to. A loop
+may now keep 16 values in the frame per nesting depth instead of 2. Needs neither `GPUCC_VREGS` nor `GPUCC_RANGES`.
+
+Marked are ordinary loads (no volatile or atomic access in the loop) that no store of the loop may overlap by type, and that are certain to run once the loop is entered. Loops with calls are left alone, except calls known not to write memory.
+
+| million cycles | gcc -O3 | before | now |
+|---|---:|---:|---:|
+| em3d, with the redesign | 4580 | 7990 | 6270 to 6420 |
+| em3d, without it | 4580 | 7930 | 6270 |
+| em3d, without it, `-fno-ptr32` | 4580 | 4607 | |
+| leukocyte, main loop (`MGVF`) | | 7030 | 3520 |
+| leukocyte, whole | 27900 | 34500 | 31600 |
+
+No other program moved beyond the noise of a busy machine (five programs, Olden, Rodinia's kmeans, particlefilter, lavaMD, heartwall, lud, b+tree); outputs of all of them equal gcc's.
+
+**Small pointers, Olden and Lua, `-fptr32` against `-fno-ptr32`:** em3d is the only one that is slower, 1.37 times with this stage (1.72 before). bh and power are level, the others gain: mst and treeadd 0.95, tsp 0.93, bisort 0.90, perimeter 0.88,
+voronoi 0.82, health 0.42, Lua 0.81 (`fib`) and 0.85 (second program). What is left in em3d is a test per element of `to_nodes[]`, loaded only to be compared. A rule for the selection could look at that: an array of pointers that an
+innermost loop walks with no other work per element costs two or three instructions in about ten, and saves memory only if the walk misses the cache.
+
+## The smallest and its place (`GPUCC_FMIN`, on)
+
+`src/gpu_ir_fminmax.cuh`, behind the loop stage and again behind the late folding. `if (x < best) { best = x; place = p; }` on `double` or `float` becomes `ucomisd; cmova; minsd`. `minsd x,best` is `x < best ? x : best`: the best so far stays when
+the two are equal (0.0 and -0.0 are) or one is a NaN, which is what the source says. `<=` and `>=` keep their branch, since no instruction gives their answer for a NaN. So does a search whose place is read again in the loop:
+a conditional move would make the next load wait for the compare.
+
+tsp: 1112 -> 903 million cycles in one run on a busy machine (mispredictions 4.4 -> 0.9 million). A plain search over random numbers, million cycles for 200 million elements, off / on / gcc -O3:
+
+| elements per search | 8 | 32 | 128 | 1000 | 20000 |
+|---|---|---|---|---|---|
+| `x = v[i]` | 2159 / 650 / 384 | 1741 / 791 / 522 | 1292 / 756 / 530 | 1107 / 785 / 549 | 1013 / 691 / 546 |
+| `x` a sum of two squares | 2979 / 1247 / 904 | 2017 / 1057 / 817 | 1454 / 940 / 835 | 1206 / 844 / 864 | 1142 / 963 / 810 |
+
+## Tools
+
+`scripts/gccstudy/survey.py` (with `esamp.c`): instruction shares by pattern and where the mispredictions are.
+
+## Found on the way
+
+- A second definition of the same function in one file is accepted without a message.
+- Inline assembly: an operand with constraint `x` is given a general register, which the assembler refuses.

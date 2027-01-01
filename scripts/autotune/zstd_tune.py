@@ -24,7 +24,7 @@ from autotune import KNOBS, OPT2_BITS, OPT2_ALL, Timer, ekey, TimingLock, pinned
 
 Z = os.path.join(ROOT, "benchmarks", "zstd-1.5.6", "lib")
 ZFLAGS = ["-I" + Z, "-I" + Z + "/common", "-DZSTD_DISABLE_ASM", "-DXXH_NAMESPACE=ZSTD_"]
-GNUC = ["-D__GNUC__=4", "-D__GNUC_MINOR__=8", "-D__float128=long double", "-D_Float128=long double"]  # as scripts/bench_runtime_hip.py
+GNUC = ["-D__GNUC__=4", "-D__GNUC_MINOR__=8"]  # as scripts/bench_runtime_hip.py
 
 # knob -> values to try (the default is listed first and is what an unset variable means)
 SPACE = {

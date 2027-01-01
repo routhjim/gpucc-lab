@@ -24,7 +24,7 @@ one() { # name, flags..., source
 Q=$B/sqlite-amalgamation-3470200; ZS=$B/zstd-1.5.6/lib; L=$B/lua-5.4.7/src
 one sqlite3 -I$Q -D_GNU_SOURCE -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION $Q/sqlite3.c
 one zstd_compress -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 \
-    "-D__float128=long double" "-D_Float128=long double" $ZS/compress/zstd_compress.c
+    $ZS/compress/zstd_compress.c
 one lvm -I$L -DLUA_USE_POSIX $L/lvm.c
 [ $any = 1 ] || { echo "FAIL  no input found under benchmarks/"; fail=1; }
 exit $fail

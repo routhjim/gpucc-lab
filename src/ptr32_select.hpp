@@ -38,6 +38,7 @@ struct Result {
     bool unit4 = false;                      // pointers into the middle of blocks: the form with 4-byte units
     std::vector<std::vector<Edit>> edits;    // per file, by position
     std::vector<std::string> report;
+    std::vector<std::string> may, never;     // one file of a program (`partial`): structures that could be taken as far as it shows (`+`: this file may allocate it), and those that cannot
     std::shared_ptr<void> rest;              // memory of the run: to be let go when there is time
 };
 
@@ -208,7 +209,7 @@ public:
     // Text of all files; names for the messages. The files are read by several programs side by side, which are then joined in a fixed order: what
     // comes out does not depend on the number of processors or on which one is done first. A large file is read by several, each of
     // which reads all declarations but only its share of the function bodies.
-    static Result run(const std::vector<std::string_view>& text, const std::vector<std::string>& names, int split = 0) {     // split: every file by so many, for tests
+    static Result run(const std::vector<std::string_view>& text, const std::vector<std::string>& names, int split = 0, bool partial = false) {     // split: every file by so many, for tests
         Result R; R.edits.resize(text.size());
         struct Rest { std::unique_ptr<Heap> heap; std::vector<std::unique_ptr<Program>> P; ~Rest() { P.clear(); } };      // (the programs go first)
         auto rest = std::make_shared<Rest>(); rest->heap = std::make_unique<Heap>(); Heap::now = rest->heap.get(); Heap::runs++; R.rest = rest;
@@ -250,12 +251,16 @@ public:
         for (size_t d = 1; d < U.size(); d *= 2) side_by_side((U.size() + d - 1) / (2 * d), [&](size_t k) { if (2 * k * d + d < U.size()) U[2 * k * d].P->absorb(std::move(U[2 * k * d + d].P)); });
         if (!P.stop.empty()) { R.report.push_back("nothing taken: " + P.stop); return R; }
         P.known_calls();
+        P.partial = partial;
         P.solve();
-        P.choose(R);
+        if (partial) P.hints(R); else P.choose(R);
         return R;
     }
 
 private:
+    // Only some files of the program: a function, a variable or a caller that is not here is unknown, not foreign. What is refused even so would be refused
+    // with all files too; what is not may still be.
+    bool partial = false;
     int part = 0, parts = 1; size_t bodies = 0;      // which function bodies to read
     static bool has(std::string_view t, const char* w) { return memmem(t.data(), t.size(), w, strlen(w)) != nullptr; }
     Vec<std::unique_ptr<Program>> taken_in;      // owners of what was absorbed
@@ -423,6 +428,19 @@ private:
         if (!x || !y || x == y || d > 8 || x->k != y->k) return;
         if (x->k == PTR) same_place(x->b, y->b, d + 1);
         else if (x->k == FUN) { same_value(x->b, y->b, d + 1); if (x->proto && y->proto) for (size_t i = 0; i < x->par.size() && i < y->par.size(); i++) same_value(x->par[i], y->par[i], d + 1); }
+    }
+    // Places whose content is also written or read as something else (bytes, another type, another structure): a pointer in them may come from
+    // anywhere, and so may the array of pointers it leads to. That array keeps 8 bytes too, not only the place itself.
+    Set<Info*> opaque;
+    void unknown(Info* i, const char* why) { refuse(i, why); opaque.insert(ri(i)); }
+    void pin_opaque() {
+        Map<Info*, Vec<Rec*>> of; for (Rec* r : defs) of[ri(r->i)].push_back(r);
+        Set<Rec*> seen; Vec<Rec*> w; const char* why = "pointers to it come out of memory that is used as something else";
+        for (Info* i : opaque) { i = ri(i); if (i->cell) pin(i->ty, why); else for (Rec* r : of[i]) w.push_back(r); }
+        while (!w.empty()) {
+            Rec* r = w.back(); w.pop_back(); if (!seen.insert(r).second) continue;
+            for (Field& q : r->f) { T t = strip(q.t); while (t && t->k == ARR) t = strip(t->b); if (!t) continue; if (t->k == REC) { for (Rec* e : of[inf(t)]) w.push_back(e); } else pin(t, why); }
+        }
     }
     // Everything a value of this type leads to holds its pointers in 8 bytes.
     void pin(T t, const char* why, int d = 0) {
@@ -925,7 +943,7 @@ private:
             while (!todo.empty()) { int v = todo.back(); todo.pop_back(); for (int w : iflow[(size_t)v]) if (!der[(size_t)w]) { der[(size_t)w] = 1; todo.push_back(w); } }
             for (Tot& t : firsts) if (!bad[(size_t)t.own] && !is.count(t.own)) { bool d = false; t.v.iv.each([&](int q) { d |= der[(size_t)q]; }); if (d) { is.insert(t.own); ch = true; } }
         }
-        for (auto* L : {&tots, &firsts}) for (Tot& t : *L) if (!is.count(t.own)) into(t.own, t.v);
+        for (auto* L : {&tots, &firsts}) for (Tot& t : *L) if (!is.count(t.own) && !(partial && L == &firsts)) into(t.own, t.v);      // (the adding may be in another file)
         for (auto* L : {&tots, &firsts}) for (Tot& t : *L) if (is.count(t.own) && t.fr) kept_in.push_back(t);
     }
     Vec<Tot> kept_in;                // totals that are members
@@ -1093,10 +1111,16 @@ private:
             { Ex q = v.t && v.t->k == REC ? v : val(v); if (q.t->k == INT && ek == 4) show(q, "its size is printed"); }
             if (ek == 3 && i < 2) {          // memcpy: both sides must be the same structure
                 Ex o = a[1 - i]; Info *x = pto(val(v).t), *y = pto(val(o).t);
-                if (x && x != y) refuse(x, "copied to or from memory of another type");
+                if (x && x != y) unknown(x, "copied to or from memory of another type");
                 Ex q = val(v), w = val(o);
                 if (raw(q.t) && raw(w.t)) both(node(q), node(w));
                 else if (raw(q.t) && !w.null) node(q)->bytes = true;      // to or from a typed object
+                if (i == 0 && q.t->k == PTR && w.t->k == PTR) {           // pointers are copied: both places lead to the same, or to something unknown
+                    auto elem = [](T t) { t = strip(t->b); while (t && t->k == ARR) t = strip(t->b); return t; };
+                    T s = elem(q.t), t = elem(w.t); const bool sp = s && s->k == PTR, tp = t && t->k == PTR;
+                    if (sp && tp && same(s, t)) same_place(s, t);
+                    else { if (sp) unknown(cell(s), "copied to or from memory of another type"); if (tp) unknown(cell(t), "copied to or from memory of another type"); }
+                }
             }
             if (ft->proto && i < ft->par.size()) v = conv(v, ft->par[i]);
             else { v = val(v); if (i >= ft->par.size() && ft->proto && ek != 4) { pin(v.t, "passed in a variable argument list"); if (Info* q = deep(v.t)) refuse(q, "passed in a variable argument list"); } }
@@ -1547,7 +1571,7 @@ private:
         }
         for (auto& [i, u] : one) if (u->uni && !uf.count(i)) {      // inside a family's union, or an ordinary one
             bool in = false; for (Info* q : uf) { Vec<Rec*> v; Vec<Rec*> w{one[q]}; while (!w.empty()) { Rec* x = w.back(); w.pop_back(); for (Rec* m : x->members) if (m->uni) { if (m->i == i) in = true; w.push_back(m); } } }
-            if (!in || i->byval) for (Rec* m : u->members) refuse(m->i, "in a union");
+            if (!in || i->byval) for (Rec* m : u->members) unknown(m->i, "in a union");
         }
         for (auto& [a0, b0] : casts) {
             Info *a = a0->i, *b = b0->i; if (a == b || (a->fam && b->fam && fr(a) == fr(b))) continue;
@@ -1576,7 +1600,7 @@ private:
             for (T d : F.decls) {
                 if (F.def && !same(d, F.t)) { refuse_sig(d, "a function declared differently in different files", false); refuse_sig(F.t, "a function declared differently in different files", false); }
                 else if (F.def) same_value(d, F.t); else if (d != F.decls[0]) same_value(d, F.decls[0]);
-                if (!F.def && !ek && (F.addr || !F.calls.empty())) refuse_sig(d, "used by " + F.name + "(), which is not in the program", true);
+                if (!F.def && !ek && !partial && (F.addr || !F.calls.empty())) refuse_sig(d, "used by " + F.name + "(), which is not in the program", true);
             }
             if (F.def) {
                 const Wrap* W = nullptr; { auto it = wrap.find(key); if (it != wrap.end()) W = &it->second; }
@@ -1597,6 +1621,7 @@ private:
                 }
                 continue;
             }
+            if (partial && !ek) continue;
             if (F.addr) {
                 T d = F.decls.empty() ? nullptr : F.decls[0]; refuse_sig(d, "used by " + F.name + "(), which is not in the program", true);
                 Ind& I = ind(d, d ? d->par.size() : 0); for (Node* n : I.par) n->bytes = true; for (int v : I.ipar) shown.insert(v); I.ret->other = true;
@@ -1610,7 +1635,7 @@ private:
             }
         }
         for (auto& [key, v] : gdecl) {
-            if (!gdef.count(key)) for (T t : v) { keep(t, "an external variable that is not in the program"); refuse_sig(t, "an external variable that is not in the program", true); if (raw(strip(t))) root(gnodes[key])->other = true; }
+            if (!gdef.count(key) && !partial) for (T t : v) { keep(t, "an external variable that is not in the program"); refuse_sig(t, "an external variable that is not in the program", true); if (raw(strip(t))) root(gnodes[key])->other = true; }
             for (T t : v) if (!same(t, v[0])) { refuse_sig(t, "a variable declared differently in different files", false); refuse_sig(v[0], "a variable declared differently in different files", false); keep(t, "declared differently"); keep(v[0], "declared differently"); } else same_place(t, v[0]);
         }
         if (loose) {                         // a type of function that says nothing about its parameters: calls may reach any of them
@@ -1618,7 +1643,13 @@ private:
             for (auto& [k, I] : inds) { if (!a) { a = &I; continue; } while (a->par.size() < I.par.size()) { a->par.push_back(nn()); a->ipar.push_back(newint()); }
                 for (size_t i = 0; i < I.par.size(); i++) { both(a->par[i], I.par[i]); flow_int(a->ipar[i], I.ipar[i]); flow_int(I.ipar[i], a->ipar[i]); } both(a->ret, I.ret); flow_int(a->iret, I.iret); flow_int(I.iret, a->iret); }
         }
-        for (auto& [k, I] : inds) if (I.fns.empty()) { for (Node* n : I.par) n->bytes = true; for (int v : I.ipar) shown.insert(v); I.ret->other = true; }     // none of the program's functions: one of somebody else's
+        for (auto& [k, I] : inds) if (I.fns.empty() && !partial) { for (Node* n : I.par) n->bytes = true; for (int v : I.ipar) shown.insert(v); I.ret->other = true; }     // none of the program's functions: one of somebody else's
+        // Members of a union share their place: pointers of one type lead to the same, and beside anything else what they lead to is unknown.
+        for (Rec* u : defs) if (u->uni) {
+            bool mixed = false; T first = nullptr;
+            for (Field& q : u->f) { T t = strip(q.t); if (t->k != PTR) { mixed = true; continue; } if (!first) first = t; else if (same(first, t)) same_place(first, t); else mixed = true; }
+            if (mixed) for (Field& q : u->f) if (T t = strip(q.t); t->k == PTR) pin(t, "in a union beside something else");
+        }
         // A pointer and a number in one union: writing one and reading the other is a cast.
         for (Rec* u : defs) if (u->uni) for (Field& q : u->f) if (T pt = strip(q.t); pt->k == PTR) for (Field& f : u->f) if (T it = strip(f.t); it->k == INT && it->size == 8 && !f.bit) {
             if (!f.iv) f.iv = memint("M:" + u->i->name + "." + f.name);
@@ -1721,7 +1752,7 @@ private:
             Info* c0 = nullptr; bool one = true;
             for (Info* c : C) if (ri(c)->cell) { if (!c0) c0 = ri(c); else one &= same(ri(c)->ty, c0->ty); }
             if (!c0) return;
-            for (Info* c : C) if (ri(c)->cell && ri(c) != c0) { if (one) join_cells(c0, c); else if (must) { refuse(c, "memory used for several kinds of pointers"); refuse(c0, "memory used for several kinds of pointers"); } }
+            for (Info* c : C) if (ri(c)->cell && ri(c) != c0) { if (one) { same_place(c0->ty, ri(c)->ty); join_cells(c0, c); c0 = ri(c0); } else if (must) { unknown(c, "memory used for several kinds of pointers"); unknown(c0, "memory used for several kinds of pointers"); } }
         };
         // Reasons that hold for everything in a node: collected first, given once.
         Vec<uint64_t> byt(wr, 0), oth(wr, 0), dif(wr, 0), uns(wr, 0), R(wr);
@@ -1748,24 +1779,24 @@ private:
                     }
                     if (also) continue;
                     bool hit = false;
-                    each(p, wr, [&](size_t k) { if (!(N[k / 64] >> (k % 64) & 1) && apart.count({who[k], o})) return; refuse(who[k], "goes through a void * to another structure"); hit = true; });
-                    if (hit) refuse(o, "comes from a void * that held another structure");
+                    each(p, wr, [&](size_t k) { if (!(N[k / 64] >> (k % 64) & 1) && (partial || apart.count({who[k], o}))) return; unknown(who[k], "goes through a void * to another structure"); hit = true; });
+                    if (hit) unknown(o, "comes from a void * that held another structure");
                 }
             }
             const bool site = !O.empty() && any(sites_of(n), ws);
-            for (Info* o : O) { o = ri(o); if (n.ext) refuse(o, "made from memory of unknown origin"); if (site) o->heap = true; if (n.arith) o->arith = true; }
+            for (Info* o : O) { o = ri(o); if (n.ext) unknown(o, "made from memory of unknown origin"); if (site) o->heap = true; if (n.arith) o->arith = true; }
         }
-        each(byt.data(), wr, [&](size_t k) { refuse(who[k], "its bytes are read through a void * or char *"); });
-        each(oth.data(), wr, [&](size_t k) { refuse(who[k], "goes through a void * to another type"); });
+        each(byt.data(), wr, [&](size_t k) { unknown(who[k], "its bytes are read through a void * or char *"); });
+        each(oth.data(), wr, [&](size_t k) { unknown(who[k], "goes through a void * to another type"); });
         each(dif.data(), wr, [&](size_t k) { refuse(who[k], "distances in it are taken in bytes"); });
         each(uns.data(), wr, [&](size_t k) { refuse(who[k], "filled, copied or sorted by a size that does not name the pointer"); });
         for (Site& t : S) {
             if (t.var_cell) cells_agree(t.out, true); else cells_agree(t.out, false);
             for (Info* o : t.out) {
                 o = ri(o);
-                if (t.bytes) refuse(o, "made from memory whose bytes are used");
-                if (t.var_other) refuse(o, "made from memory that is also used as another type");
-                if (t.var_cell && t.rec) refuse(o, "made from memory that is also used as another type");
+                if (t.bytes) unknown(o, "made from memory whose bytes are used");
+                if (t.var_other) unknown(o, "made from memory that is also used as another type");
+                if (t.var_cell && t.rec) unknown(o, "made from memory that is also used as another type");
                 if (t.unsized && o->cell) refuse(o, "filled, copied or sorted by a size that does not name the pointer");
             }
         }
@@ -1781,11 +1812,12 @@ private:
             Vec<char> size(iflow.size(), 0); Vec<int> w;
             for (size_t v = 0; v < iflow.size(); v++) if (!holds[v].empty()) { size[v] = 1; w.push_back((int)v); }
             while (!w.empty()) { int v = w.back(); w.pop_back(); for (int q : iflow[(size_t)v]) if (!size[(size_t)q]) { size[(size_t)q] = 1; w.push_back(q); } }
-            for (Step& t : steps) { bool ok = false; t.iv.each([&](int q) { ok |= size[(size_t)q]; }); if (!ok) each(recs_of(*t.n), wr, [&](size_t k) { refuse(who[k], "stepped by a number of bytes"); }); }
+            for (Step& t : steps) { bool ok = false; t.iv.each([&](int q) { ok |= size[(size_t)q] || partial; }); if (!ok) each(recs_of(*t.n), wr, [&](size_t k) { refuse(who[k], "stepped by a number of bytes"); }); }
         }
         for (Info* i : behind) refuse(i, "ends a structure whose end is addressed in bytes");
         for (Info* a : all_fams()) { bool h = false; for (Info* b : fams[a]) h |= b->heap; if (h) for (Info* b : fams[a]) b->heap = true; }
         for (auto& [m, h] : links) if (ri(m)->heap) ri(h)->heap = true;
+        pin_opaque();
         // What a refused structure drags along.
         for (bool ch = true; ch;) {
             ch = false;
@@ -1817,6 +1849,33 @@ private:
         o = std::max(o, mx); return {(o + al - 1) / al * al, al};
     }
     bool markable(Rec* r, const Field& f) { (void)r; return !f.name.empty() && !f.bit && has_ptr(f.t) && cell(strip(f.t))->no.empty(); }
+
+    // `partial`: names of structures of a shape that pays (mostly pointers, part of something linked, or perhaps so), refused or not.
+    void hints(Result& R) {
+        Map<Info*, Rec*> one; for (Rec* r : defs) if (!one.count(r->i)) one[r->i] = r;
+        for (Rec* r : defs) if (r->uni || !r->i->no.empty()) for (Field& f : r->f) if (has_ptr(f.t)) cell(strip(f.t))->no.insert("a member of something refused");
+        // Where can one come from? Out of a raw pointer, by a cast, or inside another one. If that is so in no file, none is on the heap.
+        Set<Info*> born; for (Node& n : nodes) for (Info* o : n.out) born.insert(ri(o));
+        for (auto& [a, b] : casts) { born.insert(a->i); born.insert(b->i); }
+        for (auto& [i, r] : one) if (i->heap) born.insert(i);
+        for (bool ch = true; ch;) { ch = false; for (auto& [i, r] : one) if (born.count(i)) for (Field& f : r->f) if (Info* e = inf(strip(f.t))) ch |= born.insert(e).second; }
+        for (auto& [i, r] : one) {
+            if (r->uni || i->name[0] == '(' || i->name.compare(0, 2, "__") == 0 || i->name.compare(0, 2, "_I") == 0) continue;
+            int64_t all = 0, np = 0; for (Field& f : r->f) if (has_ptr(f.t)) { all += size(f.t, false).s; if (markable(r, f)) np += size(f.t, false).s; }
+            const int64_t old = size(r, false).s; if (all * 4 <= old) continue;
+            bool linked = false; Set<Info*> seen; Vec<Info*> w{i};
+            while (!w.empty() && !linked) {
+                Info* x = w.back(); w.pop_back(); auto d = one.find(x); if (d == one.end()) { linked = true; break; }      // not defined here: unknown
+                for (Field& f : d->second->f) {
+                    if (raw(strip(f.t)) && strip(f.t)->b->k == VOID) linked = true;
+                    Info* q = deep(f.t); if (!q) continue; if (q == i) linked = true; if (seen.insert(q).second) w.push_back(q);
+                }
+            }
+            if (linked) { if (i->no.empty() && np * 4 > old) R.may.push_back((born.count(i) ? "+" : "") + i->name); else R.never.push_back(i->name); }
+            else R.never.push_back(i->name);           // all it leads to is known here, and not itself: nothing starts with it
+        }
+        std::sort(R.may.begin(), R.may.end()); std::sort(R.never.begin(), R.never.end());
+    }
 
     void choose(Result& R) {
         Map<Info*, Rec*> one; for (Rec* r : defs) if (!one.count(r->i)) one[r->i] = r;
@@ -1902,8 +1961,8 @@ public:
     const std::vector<std::string_view>* all = nullptr;
 };
 
-inline Result select(const std::vector<std::string_view>& text, const std::vector<std::string>& names, int split = 0) {
-    return Program::run(text, names, split);
+inline Result select(const std::vector<std::string_view>& text, const std::vector<std::string>& names, int split = 0, bool partial = false) {
+    return Program::run(text, names, split, partial);
 }
 
 } // namespace gpucc_p32

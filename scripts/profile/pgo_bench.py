@@ -162,7 +162,7 @@ def progs():
                     flags=[f"-I{l}", "-DLUA_USE_POSIX"], main=None, libs=["-lm"]),
         "zstd": dict(files=sorted(f for f in glob.glob(f"{zs}/**/*.c", recursive=True) if "/legacy/" not in f),
                      flags=[f"-I{zs}", f"-I{zs}/common", "-DZSTD_DISABLE_ASM", "-DXXH_NAMESPACE=ZSTD_", "-D__GNUC__=4",
-                            "-D__GNUC_MINOR__=8", "-D__float128=long double", "-D_Float128=long double"],
+                            "-D__GNUC_MINOR__=8"],
                      main=ZSTD_MAIN, main_inc=[f"-I{zs}"], libs=["-lpthread"]),
         "mbedtls": dict(files=sorted(glob.glob(f"{m}/library/*.c")),
                         flags=[f"-I{m}/include", f"-I{m}/library", "-D_POSIX_C_SOURCE=200112L"],
