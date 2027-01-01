@@ -387,6 +387,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
         else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE; }
+        else if (a == "-fwrapv" || a == "-fno-strict-overflow") { opt.fe_off |= FE_NO_WIDE_INDEX; }
+        else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint8_t)~FE_NO_WIDE_INDEX; }
         else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~FE_NO_EXTERN_INLINE; }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
@@ -450,7 +452,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
     }
     if (opt.ptr32_form != P32_34G)      // include/gpucc_ptr32.h asks for these
         opt.defines.push_back(opt.ptr32_form == P32_OFF ? "__GPUCC_NO_PTR32__=1" : opt.ptr32_form == P32_4G ? "__GPUCC_PTR32_4G__=1" : "__GPUCC_PTR32_10G__=1");
-    return !opt.inputs.empty();
+    // Objects alone are linked (the last step of most makefiles); nothing is compiled then.
+    return !opt.inputs.empty() || (!opt.link_inputs.empty() && !opt.show_help && !opt.print_target && !opt.compile_only && opt.out_dir.empty() && opt.emit_archive.empty() && !has_suffix(opt.out_file, ".o"));
 }
 
 // ============================================================
@@ -1750,7 +1753,7 @@ static int run_daemon_server(const std::string& sock_path) {
 
 // Can small pointers be chosen for this command? Every byte of the program must be in the inputs.
 static bool ptr32_whole_program(const CliOpts& opt) {
-    if (opt.ptr32_auto <= 0 || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
+    if (opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
     if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload == 1 || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
@@ -1778,7 +1781,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     bool had_clean_exit = (getenv("GPUCC_CLEAN_EXIT") != nullptr);
     if (!daemon && !had_clean_exit) setenv("GPUCC_CLEAN_EXIT", "1", 1);
     comp_opt.ptr32_whole = ptr32_whole_program(opt);
-    int rc = run_compile(comp_opt, daemon);
+    int rc = opt.inputs.empty() ? 0 : run_compile(comp_opt, daemon);
     if (rc != 0 && gpu_frontend_ptr32().taken) {
         // The selection hands the compiler text it can refuse (a use of a member the selection misjudged): then without it.
         fprintf(stderr, "gpucc: ptr32: compiling again without small pointers\n");
