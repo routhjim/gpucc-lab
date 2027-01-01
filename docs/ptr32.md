@@ -42,6 +42,7 @@ whole or not at all; so arrays of pointers on the heap shrink too, and a member 
 
 - the address of a local pointer variable is in it (`T *l; T **q = &l;`), since variables are always 8 bytes;
 - a static initializer gives one of its places an address, or the address of a local variable is stored in one directly;
+- a pointer to such an array comes out of memory that is also used as something else (copied byte by byte, by `memcpy` to another type, through a union or another structure): what it leads to is unknown;
 - it is reached by code that is not in the program, `main`'s arguments included, or read as another type, or in a union or a structure that is not taken;
 - it is sorted, filled or copied (`qsort`, `memset`, `memcpy`) by a size that is not written with `sizeof` of such a pointer, or `sizeof(void *)` may stand for it: a number like 8 would run
   over an array of half the size.

@@ -345,6 +345,8 @@ struct LocalTypedefTable {
     // these indices) are out of scope: the body's names resolve to its own locals or to file scope.
     uint32_t        first_entry = 0;
     int32_t         first_local = 0;
+    // The type of `({ ... })` is being worked out without generating it: names may be declared behind this token (0: no).
+    uint32_t        scope_from = 0;
 
     __device__ inline int32_t find(const char* src, uint64_t h, const char* nm, uint32_t len) const {
         if (!entries) return -1;
@@ -733,11 +735,95 @@ __device__ __forceinline__ bool str_fits_elem(const TuEnv& env, uint32_t base, c
     return str_is_wide(c) && env.types[base].size == env.types[wide_elem_tid(env)].size;
 }
 
+static __device__ __noinline__ uint32_t resolve_expr_type_id(TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, int depth);
+
+// ---- statement expressions: __typeof__(({ double v = x; v; })) ----
+// The last statement of the braces [open, close]: [s, e) without its semicolon.
+static __device__ __noinline__ void stmt_expr_last(const TokCursor& tc, uint32_t open, uint32_t close, uint32_t& s, uint32_t& e) {
+    s = open + 1u; e = s;
+    uint32_t at = s;                                                  // where the current statement begins
+    for (uint32_t p = at; p < close; p++) {
+        const uint8_t k = __ldg(tc.kinds + p), k0 = __ldg(tc.kinds + at);
+        if (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE) {
+            const uint32_t m = tc.ts->d_match ? __ldg(tc.ts->d_match + p) : UINT32_MAX;
+            if (m == UINT32_MAX || m >= close) return;
+            p = m;
+            // a block ends the statement it belongs to (not that of a struct, an initialiser or `do`)
+            if (k == TK_LBRACE && (k0 == TK_LBRACE || k0 == TK_IF || k0 == TK_ELSE || k0 == TK_FOR || k0 == TK_WHILE || k0 == TK_SWITCH)) { at = p + 1u; s = e = at; }
+            continue;
+        }
+        if (k == TK_SEMI) { if (p > at) { s = at; e = p; } at = p + 1u; }
+    }
+    while (e > s + 1u && __ldg(tc.kinds + s) == TK_IDENT && __ldg(tc.kinds + s + 1u) == TK_COLON) s += 2u;      // a label
+}
+// The type that the name at token `at` has by a declaration in one of the `({` around it, innermost first; UINT32_MAX: none.
+static __device__ __noinline__ uint32_t stmt_expr_name(TokCursor tc, uint32_t at, TuEnv& env, const LocalTypedefTable* ltabs, int depth) {
+    if (!tc.ts->d_match || depth > 22) return UINT32_MAX;
+    const uint64_t h = __ldg(tc.vals + at); const uint32_t nl = __ldg(tc.lens + at);
+    for (uint32_t p = at; p > ltabs->scope_from; ) {
+        p--;
+        const uint8_t k = __ldg(tc.kinds + p);
+        if (k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE) { const uint32_t o = __ldg(tc.ts->d_match + p); if (o == UINT32_MAX || o >= p) return UINT32_MAX; p = o; continue; }
+        if (k != TK_LBRACE) continue;
+        // a block around the name: its declarations in front of it, the last one counts
+        uint32_t found = UINT32_MAX;
+        for (uint32_t s = p + 1u; s < at; ) {
+            uint32_t e = s; bool block = false;
+            for (; e < tc.ts->total_tokens; e++) {
+                const uint8_t q = __ldg(tc.kinds + e);
+                if (q == TK_SEMI || q == TK_RBRACE) break;
+                if (q == TK_LPAREN || q == TK_LBRACK || q == TK_LBRACE) {
+                    const uint32_t m = __ldg(tc.ts->d_match + e); if (m == UINT32_MAX) return UINT32_MAX;
+                    const uint8_t k0 = __ldg(tc.kinds + s);
+                    e = m;
+                    if (q == TK_LBRACE && (k0 == TK_LBRACE || k0 == TK_IF || k0 == TK_ELSE || k0 == TK_FOR || k0 == TK_WHILE || k0 == TK_SWITCH)) { block = true; break; }
+                }
+            }
+            TokCursor c{tc.ts, s, e, tc.dscr};
+            while (c.kind() == TK_EXTENSION) c.pos++;
+            const bool autot = c.kind() == TK_AUTO_TYPE;
+            if (!block && (autot || is_type_start(c, env, ltabs))) {
+                bool named = false;                                   // does the name occur in it at all?
+                for (uint32_t q = c.pos; q < e && q < at && !named; q++) named = __ldg(tc.kinds + q) == TK_IDENT && __ldg(tc.vals + q) == h && __ldg(tc.lens + q) == nl;
+                if (named) {
+                    uint32_t base = UINT32_MAX; uint16_t fl = 0, al = 0;
+                    if (autot) c.pos++; else base = parse_type_specifiers(c, env, fl, al, depth + 1, ltabs);
+                    while (c.pos < e && c.pos < at) {
+                        uint32_t nt = UINT32_MAX, t;
+                        if (autot) { nt = c.pos; t = UINT32_MAX; if (c.kind() == TK_IDENT && c.kind(1) == TK_ASSIGN) { TokCursor in{tc.ts, c.pos + 2u, e, tc.dscr}; t = resolve_expr_type_id(in, env, ltabs, depth + 1); if (t != UINT32_MAX) t = ty_decay(env, t); } }
+                        else t = parse_declarator(c, env, base, nt, false, depth + 1, ltabs);
+                        if (nt != UINT32_MAX && nt < at && __ldg(tc.vals + nt) == h && __ldg(tc.lens + nt) == nl) found = t;
+                        if (autot) break;
+                        while (c.pos < e && __ldg(tc.kinds + c.pos) != TK_COMMA) {
+                            const uint8_t q = __ldg(tc.kinds + c.pos);
+                            if (q == TK_LPAREN || q == TK_LBRACK || q == TK_LBRACE) { const uint32_t m = __ldg(tc.ts->d_match + c.pos); if (m == UINT32_MAX) return UINT32_MAX; c.pos = m; }
+                            c.pos++;
+                        }
+                        c.pos++;
+                    }
+                }
+            }
+            s = e + 1u;
+        }
+        if (found != UINT32_MAX) return found;
+    }
+    return UINT32_MAX;
+}
+
 static __device__ __noinline__ uint32_t resolve_expr_type_id(
     TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, int depth)
 {
     if (depth > 24) return UINT32_MAX;
     uint32_t end_p = tc.end;
+    if (tc.pos < end_p && tc.kind() == TK_LBRACE && tc.ts->d_match && __ldg(tc.ts->d_match + tc.pos) == end_p - 1u) {      // the inside of `({ ... })`
+        LocalTypedefTable lt{};
+        if (ltabs) lt = *ltabs;
+        if (!lt.scope_from) lt.scope_from = tc.pos;
+        uint32_t s, e; stmt_expr_last(tc, tc.pos, end_p - 1u, s, e);
+        if (s >= e) return TID_VOID;
+        TokCursor last{tc.ts, s, e, tc.dscr};
+        return resolve_expr_type_id(last, env, &lt, depth + 1);
+    }
     if (is_type_start(tc, env, ltabs)) {
         uint32_t save_p = tc.pos;
         uint32_t ptid = parse_type_name(tc, env, depth + 1, ltabs);
@@ -1002,8 +1088,9 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
             uint64_t h = tc.tok_val();
             const char* nm = tc.tok_str();
             uint32_t nl = tc.tok_len();
+            if (ltabs && ltabs->scope_from) res_tid = stmt_expr_name(tc, tc.pos, env, ltabs, depth + 1);
             tc.pos++;
-            if (ltabs) {
+            if (ltabs && res_tid == UINT32_MAX) {
                 int32_t li = ltabs->find_local_var(tc.src, h, nm, nl);
                 if (li >= 0) res_tid = ltabs->locals[li].type_id;
             }
