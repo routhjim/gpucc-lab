@@ -78,6 +78,8 @@ static inline uint32_t inl_tune_bits(uint32_t v, uint32_t unit, uint32_t shift) 
     return ((q > 255u) ? 255u : q) << shift;
 }
 
+// A name in a makefile
+static std::string dep_quote(const std::string& s) { std::string r; for (char c : s) { if (c == ' ' || c == '#') r += '\\'; else if (c == '$') r += '$'; r += c; } return r; }
 struct CliOpts {
     std::vector<std::string> inputs;
     std::vector<std::string> link_inputs;
@@ -127,6 +129,10 @@ struct CliOpts {
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
     bool std_c23 = false;          // -std=gnu23 ...
     bool no_warnings = false;      // -w
+    std::vector<std::pair<std::string, std::string>> prefix_map;      // -ffile-prefix-map=old=new, -fmacro-prefix-map=
+    bool pp_only = false, pp_markers = true;      // -E, without -P
+    bool deps = false, deps_only = false, dep_no_sys = false, dep_phony = false;      // -MD; -M; -MM and -MMD; -MP
+    std::string dep_file, dep_link; std::vector<std::string> dep_targets, sys_dirs, as_flags;      // -MF; the program, if the same command links it; -MT and -MQ, as they go into the file; -isystem
     uint32_t visibility = 0;       // -fvisibility=: 0 default, 2 hidden, 3 protected, 4 internal
     uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
     bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
@@ -397,9 +403,11 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "--arch=D" || a == "--arch=d") { opt.arch = ARCH_D_IR_PIPELINE; }
         else if (a == "-I" && i + 1 < argc) { opt.inc_dirs.push_back(argv[++i]); }
         else if (a.rfind("-I", 0) == 0) { opt.inc_dirs.push_back(a.substr(2)); }
-        else if (a == "-isystem" && i + 1 < argc) { opt.inc_dirs.push_back(argv[++i]); }
+        else if (a == "-isystem" && i + 1 < argc) { opt.sys_dirs.push_back(argv[i + 1]); opt.inc_dirs.push_back(argv[++i]); }
         else if (a == "-D" && i + 1 < argc) { opt.defines.push_back(argv[++i]); }
         else if (a.rfind("-D", 0) == 0) { opt.defines.push_back(a.substr(2)); }
+        else if (a == "-U" && i + 1 < argc) { opt.defines.push_back(std::string("#undef ") + argv[++i]); }
+        else if (a.rfind("-U", 0) == 0 && a.size() > 2) { opt.defines.push_back("#undef " + a.substr(2)); }
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
         else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
@@ -470,7 +478,28 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
                  a == "-pthread" || a == "-static" || a == "-shared" || a == "-rdynamic") {
             opt.link_flags.push_back(a);
         }
-        else if ((a == "-MF" || a == "-MT" || a == "-MQ" || a == "-x") && i + 1 < argc) { i++; }
+        else if (a.rfind("-ffile-prefix-map=", 0) == 0 || a.rfind("-fmacro-prefix-map=", 0) == 0) { const size_t e = a.find('='), q = a.find('=', e + 1); if (q != std::string::npos) opt.prefix_map.push_back({a.substr(e + 1, q - e - 1), a.substr(q + 1)}); }
+        else if (a == "-E") { opt.pp_only = true; }
+        else if (a == "-P") { opt.pp_markers = false; }
+        else if (a == "-") { opt.inputs.push_back("-"); }
+        else if (a == "-M" || a == "-MM") { opt.deps_only = true; opt.dep_no_sys = a == "-MM"; }
+        else if (a == "-MD" || a == "-MMD") { opt.deps = true; opt.dep_no_sys = a == "-MMD"; }
+        else if (a == "-MP") { opt.dep_phony = true; }
+        else if (a == "-MG") { }
+        else if (a.rfind("-MF", 0) == 0 && (a.size() > 3 || i + 1 < argc)) { opt.dep_file = a.size() > 3 ? a.substr(3) : argv[++i]; }
+        else if ((a.rfind("-MT", 0) == 0 || a.rfind("-MQ", 0) == 0) && (a.size() > 3 || i + 1 < argc)) { const std::string t = a.size() > 3 ? a.substr(3) : argv[++i]; opt.dep_targets.push_back(a[2] == 'Q' ? dep_quote(t) : t); }
+        else if (a.rfind("-Wp,", 0) == 0) {        // to the preprocessor: -Wp,-MMD,file -Wp,-MT,target -Wp,-DX=1
+            std::vector<std::string> w; std::stringstream ss(a.substr(4)); for (std::string x; std::getline(ss, x, ',');) w.push_back(x);
+            for (size_t k = 0; k < w.size(); k++) {
+                if (w[k] == "-MD" || w[k] == "-MMD") { opt.deps = true; opt.dep_no_sys = w[k] == "-MMD"; if (k + 1 < w.size()) opt.dep_file = w[++k]; }
+                else if (w[k] == "-MP") opt.dep_phony = true;
+                else if ((w[k] == "-MT" || w[k] == "-MQ") && k + 1 < w.size()) { opt.dep_targets.push_back(w[k] == "-MQ" ? dep_quote(w[k + 1]) : w[k + 1]); k++; }
+                else if (w[k].rfind("-D", 0) == 0 && w[k].size() > 2) opt.defines.push_back(w[k].substr(2));
+                else if (w[k].rfind("-I", 0) == 0 && w[k].size() > 2) opt.inc_dirs.push_back(w[k].substr(2));
+            }
+        }
+        else if (a.rfind("-Wa,", 0) == 0) { std::stringstream ss(a.substr(4)); for (std::string x; std::getline(ss, x, ',');) opt.as_flags.push_back(x); }
+        else if (a == "-x" && i + 1 < argc) { i++; }
         else if (a.size() > 1 && a[0] == '@') {
             std::ifstream ifs(a.substr(1));
             std::string line;
@@ -489,6 +518,18 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
     }
     if (opt.ptr32_form != P32_34G)      // include/gpucc_ptr32.h asks for these
         opt.defines.push_back(opt.ptr32_form == P32_OFF ? "__GPUCC_NO_PTR32__=1" : opt.ptr32_form == P32_4G ? "__GPUCC_PTR32_4G__=1" : "__GPUCC_PTR32_10G__=1");
+    if (opt.pp_only || opt.deps_only) {      // any text can be preprocessed
+        for (const auto& x : opt.link_inputs) if (!has_suffix(x, ".o") && !has_suffix(x, ".a") && x.find(".so") == std::string::npos) opt.inputs.push_back(x);
+        opt.link_inputs.clear();
+    }
+    for (auto& x : opt.inputs) if (x == "-" && !opt.show_help) {       // standard input: a file of its own, its #include "x" looked for from here
+        static std::string tmp; if (tmp.empty()) {
+            char n[] = "/tmp/gpucc_stdin_XXXXXX.c"; const int fd = mkstemps(n, 2); if (fd < 0) return false;
+            char b[65536]; for (ssize_t k; (k = read(0, b, sizeof b)) > 0;) if (write(fd, b, (size_t)k) != k) break;
+            close(fd); tmp = n; opt.inc_dirs.insert(opt.inc_dirs.begin(), "."); static const pid_t own = getpid(); atexit([] { if (getpid() == own) unlink(tmp.c_str()); });
+        }
+        x = tmp;
+    }
     // Objects alone are linked (the last step of most makefiles); nothing is compiled then.
     return !opt.inputs.empty() || (!opt.link_inputs.empty() && !opt.show_help && !opt.print_target && !opt.compile_only && opt.out_dir.empty() && opt.emit_archive.empty() && !has_suffix(opt.out_file, ".o"));
 }
@@ -747,7 +788,50 @@ static void gpucc_rt_first_pass_done() { g_rt_timed = 0; }   // GPU work complet
 static bool g_link_step = false; static std::vector<std::string> g_read_files; static std::string g_step_dir;
 static void nothing_taken() { std::error_code ec; if (!g_step_dir.empty()) std::filesystem::remove_all(g_step_dir, ec); fflush(stderr); _exit(77); }
 
+// ---- -M, -MM, -MD, -MMD, -MF, -MT, -MQ, -MP: what a file depends on, for make ----
+// Every header that could be read through the #include lines, whatever the #if around them says (HostVfsBuilder reads exactly those): at worst make builds once too
+// often, never too seldom. In the order in which they come up.
+static bool write_deps(const CliOpts& opt, const HostVfsBuilder& v, const std::vector<int32_t>& fids) {
+    std::string all;
+    for (size_t i = 0; i < opt.inputs.size() && i < fids.size(); i++) {
+        const std::string& in = opt.inputs[i]; const std::string base = in.substr(in.rfind('/') == std::string::npos ? 0 : in.rfind('/') + 1), stem = base.substr(0, base.rfind('.'));
+        std::vector<std::string> list{in}; std::vector<char> seen(v.files.size(), 0); std::vector<int32_t> w;
+        auto sys = [&](const std::string& p) { if (p.compare(0, 13, "/usr/include/") == 0 || p.compare(0, 9, "/usr/lib/") == 0 || (!opt.builtin_inc.empty() && p.compare(0, opt.builtin_inc.size(), opt.builtin_inc) == 0)) return true; for (const auto& d0 : opt.sys_dirs) if (const std::string d = v.norm_path(v.make_abs(d0)); p.size() > d.size() && p.compare(0, d.size(), d) == 0 && (d.back() == '/' || p[d.size()] == '/')) return true; return false; };
+        if (fids[i] >= 0 && (size_t)fids[i] < seen.size()) { seen[fids[i]] = 1; w.push_back(fids[i]); }
+        while (!w.empty()) {
+            const int32_t f = w.back(); w.pop_back();
+            if (f != fids[i]) {
+                const std::string p = v.paths_buf.substr(v.files[f].path_off, v.files[f].path_len); struct stat st;
+                if (p.empty() || ::stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || (opt.dep_no_sys && sys(p))) continue;       // (gpucc's own built-in text is no file; what a system header reads is the system's)
+                std::string n = (size_t)f < v.shown.size() ? v.shown[f] : p; if (::stat(n.c_str(), &st) != 0) n = p;
+                while (n.compare(0, 2, "./") == 0) n.erase(0, 2);
+                list.push_back(n);
+            }
+            const auto& d = v.file_direct_incs[f]; for (size_t k = d.size(); k-- > 0;) if (d[k] >= 0 && (size_t)d[k] < seen.size() && !seen[d[k]]) { seen[d[k]] = 1; w.push_back(d[k]); }
+        }
+        std::string t; for (const auto& x : opt.dep_targets) t += (t.empty() ? "" : " ") + x;
+        if (t.empty()) t = dep_quote(!opt.dep_link.empty() ? opt.dep_link : !opt.out_file.empty() && opt.compile_only ? opt.out_file : stem + ".o");
+        std::string o = t + ":"; size_t col = o.size();
+        for (const auto& x : list) { const std::string q = dep_quote(x); if (col + q.size() > 76) { o += " \\\n"; col = 0; } o += " " + q; col += q.size() + 1; }
+        o += "\n"; if (opt.dep_phony) for (size_t k = 1; k < list.size(); k++) o += dep_quote(list[k]) + ":\n";
+        if (!opt.dep_file.empty() || (opt.deps_only && opt.inputs.size() > 1) || opt.deps_only) { all += o; continue; }
+        std::string to = stem + ".d";
+        auto cut = [](const std::string& p) { const size_t sl = p.rfind('/'), dt = p.rfind('.'); return dt != std::string::npos && (sl == std::string::npos || dt > sl) ? p.substr(0, dt) : p; };
+        if (!opt.dep_link.empty()) to = cut(opt.dep_link) + (opt.inputs.size() > 1 ? "-" + stem : "") + ".d";
+        else if (!opt.out_file.empty()) to = cut(opt.out_file) + ".d";
+        std::ofstream f(to); f << o; if (!f) { fprintf(stderr, "gpucc: error: cannot write %s\n", to.c_str()); return false; }
+    }
+    if (all.empty()) return true;
+    const std::string to = !opt.dep_file.empty() ? opt.dep_file : opt.deps_only ? opt.out_file : std::string();
+    if (to.empty() || to == "-") { fwrite(all.data(), 1, all.size(), stdout); fflush(stdout); return true; }
+    std::ofstream f(to); f << all; if (!f) { fprintf(stderr, "gpucc: error: cannot write %s\n", to.c_str()); return false; } return true;
+}
+
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
+    if (opt.deps_only) {                     // -M, -MM: no GPU for that
+        HostVfsBuilder v; v.prefix_map = opt.prefix_map; const auto f = v.build_host(opt.inputs, opt.inc_dirs, opt.builtin_inc, opt.defines, opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11, nullptr, 0u, nullptr);
+        return !f.empty() && write_deps(opt, v, f) ? 0 : 1;
+    }
     int out_dir_fd = -1;
     if (!opt.out_dir.empty() && opt.emit_archive.empty()) {
         out_dir_fd = ::open(opt.out_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -795,7 +879,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             if (!getenv("GPUCC_NO_PRELOAD")) gpu_frontend_preload();
             gpucc_rt_start_done();
         });
-        if (!getenv("GPUCC_NO_PRELOAD") && opt.arch == ARCH_D_IR_PIPELINE)
+        if (!getenv("GPUCC_NO_PRELOAD") && opt.arch == ARCH_D_IR_PIPELINE && !opt.pp_only)
             be_preload.t = std::thread([]() { { GpuccRtStart rt_start; cudaFree(0); } gpu_backend_arch_d_preload(); });
     }
 
@@ -808,7 +892,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     // In --daemon mode: 100%-sound Tier-1 VRAM Snapshot (mtime+size+ino+dir validated!) reuses
     // GpuVfs + Pass0 + Template + HeaderCache + Multi-PCH in VRAM in ~2ms (ZERO H2D, ZERO Pass0, ZERO PCH!)
     auto t0 = std::chrono::high_resolution_clock::now();
-    HostVfsBuilder vfs_b;
+    HostVfsBuilder vfs_b; vfs_b.prefix_map = opt.prefix_map; vfs_b.asm_text = opt.pp_only && std::find(opt.defines.begin(), opt.defines.end(), "__ASSEMBLER__=1") != opt.defines.end();
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
     bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
@@ -843,7 +927,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
         env_key.push_back('\0');
-        env_key.append(opt.builtin_inc); env_key.push_back('\0');
+        env_key.append(opt.builtin_inc); env_key.push_back('\0'); for (const auto& m : opt.prefix_map) { env_key.append(m.first + "=" + m.second); env_key.push_back('\0'); }
         for (const auto& s : opt.inc_dirs) { env_key.append("I:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.defines) { env_key.append("D:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.force_includes) { env_key.append("F:"); env_key.append(s); env_key.push_back('\0'); }
@@ -864,7 +948,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     std::vector<VfsTrackedFile> tracked_files;
     std::vector<VfsTrackedDir>  tracked_dirs;
 
-    if (daemon && daemon->vfs_snap.valid && daemon->vfs_snap.req_key == req_key &&
+    if (daemon && !opt.deps && daemon->vfs_snap.valid && daemon->vfs_snap.req_key == req_key &&
         daemon->vfs_snap.validate_disk_unchanged())
     {
         vfs_tier1_hit   = true;
@@ -892,6 +976,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             if (out_dir_fd >= 0) ::close(out_dir_fd);
             return 1;
         }
+        if (opt.deps && !write_deps(opt, vfs_b, all_tu_fids)) { if (cuda_init_thr.joinable()) cuda_init_thr.join(); if (out_dir_fd >= 0) ::close(out_dir_fd); return 1; }
         if (all_tu_fids.size() > opt.batch_size) {
             vfs_b.compute_tu_tail_weights(all_tu_fids, tu_tail_weights);
         }
@@ -1237,7 +1322,19 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             if (rq.on) for (uint32_t i = 0; i < w_count; i++) rq.names.push_back(opt.inputs[wave_order[w_start + i]]);
             else if (opt.ptr32_report && w_start == 0) fprintf(stderr, "gpucc: ptr32: nothing taken: the inputs are not the whole program (one invocation that links, no object files or archives, at most --batch-size files (96), no option it does not go with)\n");
         }
+        gpu_frontend_pp_only().on = opt.pp_only; gpu_frontend_pp_only().markers = opt.pp_markers;
         gpu_run_frontend(vfs, d_tus, w_count, ts, wp, d_tu_pch_id);
+        if (opt.pp_only) {                   // -E: to -o or standard output, and that is all
+            static std::vector<std::string> out; static bool bad = false; out.resize(total_tus);
+            for (const auto& x : gpu_frontend_errors()) { bad = true; fprintf(stderr, "gpucc: error: %s: %s\n", x.first < w_count ? opt.inputs[wave_order[w_start + x.first]].c_str() : "?", x.second.c_str()); }
+            for (uint32_t i = 0; i < w_count; i++) out[wave_order[w_start + i]] = std::move(gpu_frontend_pp_only().text[i]);
+            if (w + 1 < num_waves) continue;
+            if (vfs_b.asm_text) for (auto& x : out) std::replace(x.begin(), x.end(), HostVfsBuilder::ASM_DOLLAR, '$');
+            FILE* f = opt.out_file.empty() || opt.out_file == "-" ? stdout : fopen(opt.out_file.c_str(), "wb"); if (!f) { fprintf(stderr, "gpucc: error: cannot write %s\n", opt.out_file.c_str()); bad = true; }
+            else { for (const auto& x : out) fwrite(x.data(), 1, x.size(), f); if (fflush(f) != 0) bad = true; if (f != stdout) fclose(f); }
+            if (!daemon) { for (const auto& x : opt.inputs) if (x.compare(0, 17, "/tmp/gpucc_stdin_") == 0) unlink(x.c_str()); fflush(stderr); _exit(bad ? 1 : 0); }
+            const int rc = bad ? 1 : 0; out.clear(); bad = false; return rc;
+        }
         if (gpu_frontend_ptr32().taken) gpucc_p32_form_ref() = gpu_frontend_ptr32().unit4 ? P32_10G : P32_34G;
         gpucc_rt_first_pass_done();
         // Debug: GPUCC_DUMP_DIR=<dir> writes the front end's output (preprocessed text and token
@@ -1834,6 +1931,7 @@ static bool ptr32_whole_program(const CliOpts& opt) {
 }
 
 static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
+    if (opt.pp_only || opt.deps_only) return run_compile(opt, daemon);
     bool auto_link = !opt.compile_only && opt.out_dir.empty() && opt.emit_archive.empty() &&
                      !has_suffix(opt.out_file, ".o");
     if (!auto_link) {
@@ -1846,7 +1944,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     CliOpts comp_opt = opt;
     comp_opt.compile_only = true;
     comp_opt.idle_linked = std::find(opt.link_flags.begin(), opt.link_flags.end(), "-shared") == opt.link_flags.end();
-    comp_opt.out_file.clear();
+    comp_opt.out_file.clear(); if (opt.deps) comp_opt.dep_link = opt.out_file.empty() ? "a.out" : opt.out_file;
     comp_opt.out_dir = tmp_dir;
 
     // Prevent run_compile from calling _exit(0) before we invoke the linker
@@ -2092,6 +2190,41 @@ static int link_step_main(int argc, char** argv, const CliOpts& opt) {
     unlink(tmp.c_str()); return no(s == 77 ? "nothing to gain in it" : "the compile of the whole did not succeed");
 }
 
+// Assembler sources: x.S through the preprocessor (this program with -E), then both to `as`. -1: there is something left to compile or link; else the exit status.
+static int run_cmd(const std::vector<std::string>& args) {
+    std::vector<char*> av; for (const auto& s : args) av.push_back(const_cast<char*>(s.c_str())); av.push_back(nullptr);
+    fflush(stdout); fflush(stderr); const pid_t pid = fork();
+    if (pid == 0) { unsetenv("GPUCC_GPU_LOCK"); unsetenv("GPUCC_LINK_STEP"); execvp(av[0], av.data()); _exit(127); }      // (the GPU is ours already: this process waits)
+    int st = -1; if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st)) return 1;
+    return WEXITSTATUS(st);
+}
+static std::vector<std::string> g_asm_objs;      // of this command, for the linker: gone with the process
+static int assemble_inputs(CliOpts& opt) {
+    std::vector<std::string> rest, src; for (const auto& x : opt.inputs) (has_suffix(x, ".s") || has_suffix(x, ".S") ? src : rest).push_back(x);
+    if (src.empty() || opt.pp_only || opt.deps_only) return -1;
+    char self[4096]; const ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1); if (n <= 0) return 1; self[n] = 0;
+    static const pid_t own = getpid(); atexit([] { if (getpid() == own) for (const auto& x : g_asm_objs) unlink(x.c_str()); });
+    for (const auto& x : src) {
+        const std::string tmp = "/tmp/gpucc_as_" + std::to_string(getpid()) + "_" + std::to_string(g_asm_objs.size());
+        const std::string obj = !opt.compile_only ? tmp + ".o" : !opt.out_file.empty() && opt.inputs.size() == 1 ? opt.out_file : (opt.out_dir.empty() ? "" : opt.out_dir + "/") + fast_stem(x) + ".o";
+        std::string text = x; g_asm_objs.push_back(tmp + ".s"); if (!opt.compile_only) g_asm_objs.push_back(obj);
+        if (has_suffix(x, ".S")) {
+            std::vector<std::string> a = {self, "-E", "-D__ASSEMBLER__=1", "-o", tmp + ".s"}; text = tmp + ".s";
+            for (const auto& d : opt.defines) a.push_back(d.compare(0, 7, "#undef ") == 0 ? "-U" + d.substr(7) : "-D" + d); for (const auto& d : opt.inc_dirs) { a.push_back("-I"); a.push_back(d); } for (const auto& f : opt.force_includes) { a.push_back("-include"); a.push_back(f); }
+            if (opt.deps) {
+                a.push_back(opt.dep_no_sys ? "-MMD" : "-MD"); a.push_back("-MF"); a.push_back(!opt.dep_file.empty() ? opt.dep_file : obj.substr(0, obj.rfind('.')) + ".d"); if (opt.dep_phony) a.push_back("-MP");
+                if (opt.dep_targets.empty()) { a.push_back("-MQ"); a.push_back(obj); } for (const auto& t : opt.dep_targets) { a.push_back("-MT"); a.push_back(t); }
+            }
+            a.push_back(x); if (const int r = run_cmd(a)) return r;
+        }
+        std::vector<std::string> a = {"as", "-o", obj}; for (const auto& d : opt.inc_dirs) { a.push_back("-I"); a.push_back(d); } for (const auto& w : opt.as_flags) a.push_back(w); a.push_back(text);
+        if (const int r = run_cmd(a)) { fprintf(stderr, "gpucc: error: %s: the assembler refuses it\n", x.c_str()); return r; }
+        if (!opt.compile_only) opt.link_inputs.push_back(obj);
+    }
+    opt.inputs = rest; if (rest.empty() && opt.compile_only) { for (const auto& x : g_asm_objs) unlink(x.c_str()); return 0; }
+    return -1;
+}
+
 int main(int argc, char** argv) {
     if (const int lr = run_llm_driver(argc, argv); lr >= 0) return lr;
     // Check daemon / client / stop mode BEFORE any CUDA initialization (client takes <0.5ms!)
@@ -2128,6 +2261,8 @@ int main(int argc, char** argv) {
     cli_target_finish(opt);
     if (opt.print_target) { target_print(opt.target, stdout); return 0; }
 
+    if (const int r = assemble_inputs(opt); r >= 0) return r;
+    if (!g_asm_objs.empty()) { setenv("GPUCC_CLEAN_EXIT", "1", 1); return run_compile_and_link(opt, nullptr); }      // (so that the objects made for the linker go away)
     if (getenv("GPUCC_LINK_STEP") && getenv("GPUCC_LINK_STEP")[0] == '1' && !opt.only_if_taken) return link_step_main(argc, argv, opt);
     return run_compile_and_link(opt, nullptr);
 }
