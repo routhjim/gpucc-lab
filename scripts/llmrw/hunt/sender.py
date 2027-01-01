@@ -2,12 +2,12 @@
 """Keeps the model busy: sends the prompts of a queue one after another; checking the answers is somebody else's job.
     sender.py QUEUE      QUEUE/todo/<order>.<program>.<function>.<attempt>.txt, in the order of their names
 Answers go to QUEUE/replies/ under the same name. One request at a time and only under ~/.cache/gpucc-llm.lock, which is given back
-between requests. Waits while 20 answers are unchecked (a file QUEUE/checked/<name> marks a checked one), and for five minutes
+between requests. Waits while MAX_OPEN answers are unchecked (a file QUEUE/checked/<name> marks a checked one), and for five minutes
 when a request fails or is written at under MIN_RATE tokens a second: the server has other work then. QUEUE/stop ends it.
 One line per request in QUEUE/log.jsonl. The settings come from the same file as for bask; the key is only read through llm_client."""
 import fcntl, json, os, sys, time, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(HERE, "..", "..", "llmq")); import llm_client
-MIN_RATE, MAX_OPEN = 150.0, 20        # (undisturbed: 175 to 190 tokens a second)
+MIN_RATE, MAX_OPEN = 150.0, 300        # (undisturbed: 175 to 190 tokens a second)
 Q = os.path.abspath(sys.argv[1]); D = lambda *a: os.path.join(Q, *a)
 for d in ("todo", "sent", "replies", "checked"): os.makedirs(D(d), exist_ok=True)
 conf = {}
