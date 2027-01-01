@@ -1676,6 +1676,14 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                 break;
             }
             case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
+                // (`(1u << k) + 1` with a k the parser did not see as a constant)
+                if ((passes & 131072u) && flags_dead && o.r1 != RCX && V.is_const(RCX) && V.is_const(o.r1)) {
+                    const uint32_t a = (uint32_t)V.cval[o.r1], k = (uint32_t)V.cval[RCX] & 31u;
+                    res = 1; res_c = (uint64_t)((o.op == IR_SHL_CL32) ? (a << k) : (o.op == IR_SHR_CL32) ? (a >> k) : (uint32_t)((int32_t)a >> k));
+                    o = o2_mk_movi(o.r1, res_c, fl); changed = true;
+                    break;
+                }
+                res_zx = true; break;
             case IR_BSWAP32: case IR_POPCNT32:
                 res_zx = true; break;
             case IR_CALL_SYM: case IR_REP_MOVSB: case IR_REP_STOSB:

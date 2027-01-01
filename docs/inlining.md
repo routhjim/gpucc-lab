@@ -48,10 +48,30 @@ is counted by `k_classify_trivial` and kept in `SymRec::val`.
 `for (i = C; i < D; i++)` with an `int` counter, at most 8 iterations and at most 288 body tokens over all of them (inner
 loops multiplied out) is written out by the code generator (`try_unroll_for`), one copy of the body per iteration, in each of which `i` is a
 constant. `d[i]` of a local array is then a frame slot that can live in a register: this matters more than the branches saved.
+
+- **Larger bodies over a local array.** When the body subscripts a local array by `i`, up to 1280 tokens may come out (`UNR_ARR_TOKS`).
+- **The third clause may go on** behind the step (`i++, p += n, q += m`): that part runs behind each copy, also after
+  `continue`, and must not mention `i`.
+- **`do { ... } while (0)`** from a macro is no loop.
+
+x264 has all three in `satd_8x4` and its relatives: -5.6% cycles, -4.3% instructions, with the constant fold of `1u << k` in the value pass that
+the written-out code needs (`GPUCC_FE_OFF=4`, all loops of this kind left alone: -0.4%). sqlite3.c grows by 0.1%. Test: `tests/hip/unroll.c`.
+
 The loop stays a loop when the body can change `i` or the bound, has a label, `goto`, `switch`, `while`, `asm` or a `static`
 local, or contains a loop that is not of this form; when the address of `i` was taken; when `i` is declared outside the loop in a body that mentions `volatile`; and when the function has used up its budget
 of absorbed tokens. The vectoriser leaves loops of up to 3 iterations to this. A body whose only loops are of this form counts as loop-free
 above.
+
+## `int` arithmetic in subscripts
+
+`b[i * 2 + 3]` with an `int` i used to be a sum in 32 bits and a `movslq`. Signed arithmetic does not overflow in C, so the sums,
+differences and products of a subscript are done in 64 bits (`widen_index` in `src/gpu_ir.cuh`, called by `gen_subscript`), and the address takes them:
+`12(b,i,8)`. Only the arithmetic that makes up the subscript itself changes, when its type is `int` and every operand is known to be sign-extended;
+unsigned arithmetic wraps and stays; a subscript with a jump or call in it is left alone. At most one variable: with two in registers each
+needs an extension in place of the one of the sum (tried: no gain). Off under `-fwrapv`, `-fno-strict-overflow` and in kernel code.
+
+x264: -6.0% and -7.9% cycles in two measurements, -7.5% instructions. Pointer arithmetic (`*(p + i * 2)`) is not covered.
+Tests: `tests/hip/wideidx.c`, `tests/hip/fuzz_tricks.py`.
 
 ## Early exits
 
@@ -84,7 +104,7 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
-| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)) |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below) |
 | `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 

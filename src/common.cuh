@@ -176,6 +176,7 @@ enum FeOff : uint8_t {
     FE_NO_SELF_INLINE   = 1u << 1,   // no copies of a recursive function inside itself
     FE_NO_UNROLL        = 1u << 2,   // short loops with a constant trip count stay loops
     FE_NO_CONST_CALL    = 1u << 3,   // __ctype_b_loc() and the like are called in the loop, every time (gpu_cg_constcall.cuh)
+    FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
     uint32_t isa;                 // TgtIsa bits: instruction sets the generated code may use (none in kernel builds), core properties
@@ -403,6 +404,7 @@ inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks, bo
 }
 // Short loops with a constant trip count (try_unroll_for): limits.
 static constexpr uint32_t UNR_MAX_TRIP = 8u;        // iterations
+static constexpr uint32_t UNR_ARR_TOKS = 1280u;     // ... when the body subscripts a local array by the counter
 static constexpr uint32_t UNR_MAX_TOKS = 288u;      // body tokens times iterations, inner loops multiplied out
 // Why a called function is not an inlining candidate (GPUCC_INLINE_TRACE=1 prints these per function).
 enum InlFact : uint32_t {

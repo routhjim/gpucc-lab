@@ -4,6 +4,9 @@ language model's accepted rewrites did (docs/llm-rewrite-branchy2.md), and of lo
   1  __ctype_b_loc() and its relatives in loops of every form, nested, entered by goto / case, with the tables changed
   2  fields that a loop reads and updates, through pointers that may be equal, overlap in type only, or be null where
      the loop never gets to (--wrong 2: a store through another pointer is not seen; --wrong 3: a null pointer is read early)
+  4  short loops with a constant trip count over local arrays, with more than the step in the third clause, macros with
+     do { } while (0), break and continue (--wrong 4: `continue` skips the rest of the third clause)
+  5  `int` arithmetic in subscripts, next to unsigned arithmetic that wraps (--wrong 5: the unsigned one does not wrap)
 Every operation is defined C, so any two compilers must print the same. --wrong N prints the program with trick N done
 by hand without its safety condition: built with gcc it must print something else for most seeds, which shows that the
 programs would notice a compiler that does it."""
@@ -106,7 +109,7 @@ class C2:
     def st(s, ind, nest):
         T = "    " * ind; k = R.randrange(20)
         if k < 7: s.store(T, *s.hot, R.choice("+-^+*"), s.val())
-        elif k < 9: s.store(T, R.choice("pq"), R.choice(list(s.FT)), R.choice("+-^"), s.val())
+        elif k < 9: s.store(T, R.choice("pqq"), s.hot[1] if R.random() < .5 else R.choice(list(s.FT)), R.choice("+-^"), s.val())
         elif k < 11: P(f"{T}x = x * {R.choice([3, 5, 33])} + {s.val()};")
         elif k == 11: P(f"{T}{R.choice(['a[x & 7]', 'b[i & 7]', 'h16[x & 7]', 'a[i & 3]', '*w', '*w'])} {R.choice(['=', '+=', '^='])} {s.val()};")
         elif k == 12: P(f"{T}p->x = p->x * 0.5 + (double)(x & 63); q->y += (float)(y & 7);")
@@ -138,9 +141,81 @@ class C2:
         P(f"NI static u32 f{f}(const char *s, u32 h, u32 n) {{\n    for (int i = 0; i < 3; i++) {{ memset(&gs[i], 0, sizeof gs[i]); gs[i].a = (u8)(h >> i); gs[i].c = (u16)(h * 3); gs[i].e = h ^ i; gs[i].f = n; gs[i].h = -(s64)h; gs[i].v = 3; gs[i].un.w = h * 7; }} for (int i = 0; i < 8; i++) {{ g32[i] = h * (u32)(i + 3); g16[i] = (u16)(h >> i); }}")
         P(f"    u32 r = f{f}_(&gs[n & 1], &gs[n >> 1 & 1], 0, n & 4 ? g32 : gs[2].arr, n & 8 ? g32 + 1 - 1 : (n & 4 ? &gs[1].arr[0] : g32), g16, n & 1 ? &gs[0].e : n & 2 ? &gs[1].f : &gs[0].z, (n & 7) + 1, h + (u32)*s, n); u64 t = sh(&gs[0]) * 3 + sh(&gs[1]); for (int i = 0; i < 8; i++) t = t * 31 + g32[i] + g16[i]; return r + (u32)t + (u32)(t >> 32);\n}}")
 
+# ---- 4: short loops that are written out ----
+P("#define DO2(a, b, v) do { u32 t_ = (v); if (t_ & 64) break; a += t_; b ^= t_ >> 2; } while (0)")
+class C4:
+    def val(s, iv, d=0):
+        k = R.randrange(12); i = R.choice(iv) if iv else "1"
+        if k < 3: return f"t[{i} & 3][{R.choice(iv + ['2', '0'])} & 3]" if R.random() < .3 else f"t[{R.choice(s.small + ['1', '3'])}][{R.choice(s.small + ['0', '2'])}]"
+        if k < 5: return f"v[{R.choice(s.small + ['1', 'x & 3'])}]"
+        if k == 5: return f"(u32)p[{i}]"
+        if k < 8: return R.choice(["x", "y", f"(u32){i}"])
+        if k == 8: return R.choice(["3u", "0x10001u", "((u32)1 << 16) + 1"])
+        if d > 1: return "y"
+        return f"(({s.val(iv, d + 1)}) {R.choice(['+', '-', '*', '^', '&', '|'])} ({s.val(iv, d + 1)}))"
+    def st(s, ind, iv, lab):
+        T = "    " * ind; k = R.randrange(12)
+        if k < 3: P(f"{T}t[{R.choice(s.small + ['2'])}][{R.choice(s.small + ['1', 'x & 3'])}] = {s.val(iv)};")
+        elif k < 5: P(f"{T}v[{R.choice(s.small + ['3'])}] {R.choice(['+=', '^=', '='])} {s.val(iv)};")
+        elif k < 7: P(f"{T}x = x * {R.choice([3, 5, 9])} + {s.val(iv)};")
+        elif k == 7: P(f"{T}DO2(x, y, {s.val(iv)});")
+        elif k == 8: P(f"{T}if (({s.val(iv)}) & {R.choice([1, 8, 24])}) {'goto ' + lab if WRONG == 4 else 'continue'};"); s.used = True
+        elif k == 9: P(f"{T}if (({s.val(iv)}) % 11 == 3) break;")
+        elif k == 10 and len(iv) < 2: s.loop(ind, iv)
+        else: P(f"{T}y ^= {s.val(iv)};")
+    def loop(s, ind, iv):
+        T = "    " * ind; s.n += 1; i = f"i{s.n}"; n = R.choice([2, 3, 4, 4, 4, 6, 8]); dn = R.random() < .2; dec = R.random() < .8
+        more = R.choice([[], [], ["p++"], ["p += x & 1", "x += 7"], ["y = y * 3 + x"]]); hd = (f"{i} = {n - 1}; {i} >= 0; {i}--" if dn else f"{i} = 0; {i} < {n}; {i}++")
+        if not dec: P(f"{T}{{ int {i};")
+        lab = f"N{s.n}"; keep = s.used, list(s.small); s.used = False
+        P(f"{T}for ({'int ' if dec else ''}{hd}{'' if WRONG == 4 else ''.join(', ' + m for m in more)}) {{")
+        if n <= 4: s.small.append(i)
+        for _ in range(R.randrange(1, 5)): s.st(ind + 1, iv + [i], lab)
+        if WRONG == 4: P(f"{T}    {' '.join(m + ';' for m in more)}{lab}:;")
+        P(f"{T}}}"); s.used, s.small = keep
+        if not dec: P(f"{T}x += (u32){i}; }}")
+    def fn(s, f):
+        s.n = 0; s.small = []; s.used = False
+        P(f"NI static u32 f{f}_(const u8 *p, u32 x, u32 y) {{\n    u32 t[4][4] = {{{{x, y, 3, 4}}, {{5, 6, x ^ y}}, {{9}}}}, v[4] = {{x, 2, y, 8}};")
+        for _ in range(R.randrange(1, 4)): s.loop(1, [])
+        P("    for (int i = 0; i < 4; i++) { x = x * 31 + v[i]; for (int j = 0; j < 4; j++) y = y * 33 + t[i][j]; }\n    return x ^ y;\n}")
+        P(f"NI static u32 f{f}(const char *s, u32 h, u32 n) {{ static u8 b[4000]; for (int i = 0; i < 4000; i++) b[i] = (u8)(h * (u32)i >> 7) ^ (u8)i; return f{f}_(b, h + (u32)*s, n); }}")
+
+# ---- 5: arithmetic in subscripts ----
+P("static int big_[4096]; struct X5 { int a; short b; signed char c; unsigned char d; };")
+class C5:
+    def sub(s, d=0):
+        """(text, lowest, highest) of an int expression in i (0..15), j (-9..9) and memory; small, so nothing overflows"""
+        k = R.randrange(11)
+        if d > 3 or k < 3: return R.choice([("i", 0, 15), ("j", -9, 9), ("i", 0, 15), ("x->a", -20, 20), ("x->b", -20, 20), ("x->c", -20, 20), ("x->d", 0, 20), ("q[i & 3]", -8, 8), ("q[i - 2 * (i / 2) + 1]", -8, 8), ("(j > 0 ? i : j)", -9, 15), ("(s8)(j * 3)", -27, 27), ("i++", -99, 99), ("(int)(n & 7)", 0, 7), ("c3(j)", -9, 12)][:11 if d else 12] + [("(int)(n & 7)", 0, 7), ("c3(j)", -9, 12)])
+        if k < 5: a = s.sub(d + 1); c = R.randrange(0, 9); return f"({a[0]} + {c})", a[1] + c, a[2] + c
+        if k == 5: a = s.sub(d + 1); c = R.randrange(1, 9); return f"({a[0]} - {c})", a[1] - c, a[2] - c
+        if k == 6: a = s.sub(d + 1); c = R.randrange(0, 9); return f"({c} - {a[0]})", c - a[2], c - a[1]
+        if k < 9 and d < 3: a = s.sub(d + 1); c = R.choice([2, 2, 3, 4, -1, -2, 5]); return (f"({a[0]} * {c})" if R.random() < .5 else f"({c} * {a[0]})"), min(a[1] * c, a[2] * c), max(a[1] * c, a[2] * c)
+        a, b = s.sub(d + 1), s.sub(d + 1); return (f"({a[0]} + {b[0]})", a[1] + b[1], a[2] + b[2]) if k == 9 else (f"({a[0]} - {b[0]})", a[1] - b[2], a[2] - b[1])
+    def ix(s):
+        while True:
+            e, lo, hi = s.sub()
+            if "i++" in e and (e.count("i") > 1 or e.count("j") or "q" in e): continue
+            if lo > -2000 and hi < 2000: return e
+    def uix(s):
+        k, c = R.randrange(0, 90), R.choice([2, 3, 5]); w = R.randrange(1, 9)     # n + w wraps to something small when n is just below 2^32
+        return f"(u32)(({'(u64)' if WRONG == 5 else ''}un + {w}u + 2000u) % {'(1ul << 33)' if WRONG == 5 else '0x80000000u'} & 4095)" if R.random() < .5 else f"{'(u64)' if WRONG == 5 else ''}un + {w + 8}u < 4000u ? un + {w + 8}u : {k}"
+    def fn(s, f):
+        P(f"NI static u32 f{f}_(int *b, const struct X5 *x, const int *q, int j, u32 n, u32 un) {{\n    u32 r = n; for (int i = 0; i < 12; i++) {{ int i0 = i;")
+        for _ in range(R.randrange(2, 7)):
+            k = R.randrange(8)
+            if k < 4: P(f"        r = r * 31 + (u32)b[{s.ix()}]; i = i0;")
+            elif k < 6: P(f"        b[{s.ix()}] {R.choice(['=', '+=', '^='])} (int)(r & 0xffff); i = i0;")
+            else: P(f"        r ^= (u32)big_[{s.uix()}];")
+        P(f"    }} return r;\n}}")
+        P(f"NI static u32 f{f}(const char *s, u32 h, u32 n) {{ for (int i = 0; i < 4096; i++) big_[i] = (int)((u32)i * 2654435761u >> 12); struct X5 x = {{(int)(h % 41) - 20, (short)(n * 3 % 41) - 20, (signed char)((h >> 5) % 41) - 20, (unsigned char)(h % 21)}}; int q[4] = {{-8, 3, 8, (int)n % 9}};")
+        P(f"    u32 r = f{f}_(big_ + 2048, &x, q, (int)(h % 19) - 9, n, 0u - n * 2u - 1u + (*s ? 0 : 3000)); for (int i = 0; i < 4096; i++) r = r * 33 + (u32)big_[i]; return r; }}")
+P("static int c3(int j) { return j < -5 ? 12 : j; }")
+
 P("static u32 helper0(int c) { return ((*__ctype_b_loc())[(u8)c] & 0x0c00) || c == '_'; }")
 P("static u32 helper1(int c) { u32 r = 0; while (c > 90 && !((*__ctype_b_loc())[(u8)c] & 0x100)) { c -= 7; r++; } return r; }")
-KINDS = [C1, C2, C2]
+KINDS = [C1, C2, C4, C5, C2]
 for f in range(NF): KINDS[f % len(KINDS)]().fn(f)
 P('static const char *const T[] = { "hello World 42", "  a1_b2  c3; x-9 # q", "Zz\\t\\n09 end of it", "q", "", "12 34 -5 zz ZZ (x)" };')
 P("int main(void) {\n    oldtab = *__ctype_b_loc(); oldlow = *__ctype_tolower_loc(); for (int i = 0; i < 384; i++) { mytab[i] = (u16)(i * 2654435761u >> 9); mylow[i] = i * 3; }")

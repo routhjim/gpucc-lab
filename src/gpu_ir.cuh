@@ -505,6 +505,71 @@ struct X64IrRec {
         return true;
     }
 
+    // The ops from `from` on compute a subscript of type `int` into RAX. Its sums, differences and products with at most one
+    // variable in them are done in 64 bits: signed arithmetic does not overflow, so the sign extension behind each of them
+    // changes nothing and goes, and the address can take the rest. (With two variables in registers each would need an
+    // extension of its own in place of the one of the sum.) Nothing is done where the subscript has a jump or a call in it.
+    // What RAX, RCX and the pushed values hold: IXW_NO = not known to be sign-extended, IXW_LEAF = it is, IXW_CST = a constant, k >= 0 = result of pair k.
+    #define IXW_NO   (-3)
+    #define IXW_CST  (-2)
+    #define IXW_LEAF (-1)
+    __device__ __noinline__ void widen_index(uint32_t from) {
+        if (overflow || pos > cap || pos < from + 3u || pos - from > 64u) return;
+        int8_t st[12], pa[12], pb[12]; uint8_t at[12];
+        int sp = 0, np = 0, ax = IXW_NO, cx = IXW_NO;
+        for (uint32_t i = from; i < pos; i++) {
+            const IrOp o = ops[i];
+            if (o.op == IR_NOP) continue;
+            if (o.flags & 0x30u) return;
+            const bool ext = i + 1u < pos && ops[i + 1u].op == IR_MOVSXD_RR && ops[i + 1u].r1 == RAX && ops[i + 1u].r2 == RAX;
+            int v = IXW_NO;
+            switch (o.op) {
+                case IR_PUSH: if (o.r1 != RAX || sp >= 12) return; st[sp++] = (int8_t)ax; continue;
+                case IR_POP: if (sp == 0 || o.r1 != RCX) return; cx = st[--sp]; continue;
+                case IR_MOV_RI64: case IR_MOV_RI32:
+                    if ((int64_t)o.imm == (int64_t)(int32_t)(int64_t)o.imm && (o.op == IR_MOV_RI64 || (int64_t)o.imm >= 0)) v = IXW_CST;
+                    break;
+                case IR_MOV_RR64: v = (o.r2 == RAX) ? ax : (o.r2 == RCX) ? cx : IXW_NO; break;
+                case IR_MOVSXD_RM: case IR_MOVSXD_RR: case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16: v = IXW_LEAF; break;
+                case IR_ADD_RR32: case IR_IMUL_RR32:
+                    if (o.r1 != RAX || o.r2 != RCX || !ext) return;
+                    if (ax >= IXW_CST && cx >= IXW_CST && np < 12) { pa[np] = (int8_t)ax; pb[np] = (int8_t)cx; at[np] = (uint8_t)(i - from); v = np++; }
+                    else v = IXW_LEAF;
+                    i++; break;
+                case IR_SUB_RR32:   // `sub ecx,eax; mov eax,ecx; movsxd rax,eax`
+                    if (o.r1 != RCX || o.r2 != RAX || i + 2u >= pos || ops[i + 1u].op != IR_MOV_RR32 || ops[i + 1u].r1 != RAX || ops[i + 1u].r2 != RCX ||
+                        ops[i + 2u].op != IR_MOVSXD_RR || ops[i + 2u].r1 != RAX || ops[i + 2u].r2 != RAX) return;
+                    if (ax >= IXW_CST && cx >= IXW_CST && np < 12) { pa[np] = (int8_t)ax; pb[np] = (int8_t)cx; at[np] = (uint8_t)(i - from); v = np++; }
+                    else v = IXW_LEAF;
+                    cx = IXW_NO; ax = v; i += 2u; continue;
+                case IR_ADD_RI32: case IR_SUB_RI32: case IR_IMUL_RRI64:
+                    if (o.r1 != RAX || !ext || (o.op == IR_IMUL_RRI64 && o.r2 != RAX)) return;
+                    if (ax >= IXW_CST && np < 12) { pa[np] = (int8_t)ax; pb[np] = IXW_CST; at[np] = (uint8_t)(i - from); v = np++; }
+                    else v = IXW_LEAF;
+                    i++; break;
+                default: return;
+            }
+            if (o.r1 == RAX) ax = v; else if (o.r1 == RCX) cx = v;
+        }
+        if (ax < 0 || sp != 0) return;
+        // the pairs the result is made of, and the variables in them
+        uint32_t take = 1u << ax, leaves = 0u;
+        for (int k = ax; k >= 0; k--) {
+            if (!((take >> k) & 1u)) continue;
+            if (pa[k] >= 0) take |= 1u << pa[k]; else if (pa[k] == IXW_LEAF) leaves++;
+            if (pb[k] >= 0) take |= 1u << pb[k]; else if (pb[k] == IXW_LEAF) leaves++;
+        }
+        if (leaves > 1u) return;
+        for (int k = 0; k <= ax; k++) {
+            if (!((take >> k) & 1u)) continue;
+            uint32_t i = from + at[k];
+            IrOp& o = ops[i];
+            if (o.op == IR_SUB_RR32) { o.op = IR_SUB_RR64; ops[++i].op = IR_MOV_RR64; }
+            else if (o.op != IR_IMUL_RRI64) o.op = (uint8_t)(o.op == IR_ADD_RR32 ? IR_ADD_RR64 : o.op == IR_IMUL_RR32 ? IR_IMUL_RR64 : o.op == IR_ADD_RI32 ? IR_ADD_RI64 : IR_SUB_RI64);
+            ops[i + 1u].op = IR_NOP;
+        }
+    }
+
     // the jumps in [from, here) dispatch a `switch`
     __device__ __forceinline__ void f_mark_switch(uint32_t from) {
         if (facts == nullptr) return;
