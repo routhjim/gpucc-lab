@@ -7454,9 +7454,11 @@ static bool arch_d_backend_pass(
         const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
         // GPUCC_INVLOAD=0: loads that give the same value in every iteration stay in the loop (gpu_ir_invload.cuh)
         static const uint32_t s_invld = []() { const char* e = getenv("GPUCC_INVLOAD"); return (e && atoi(e) == 0) ? 0u : O2_SW_INVLD; }();
+        // GPUCC_ARGHOME=0: an argument passed in memory is used from the function's own frame (gpu_ir_arghome.cuh)
+        static const uint32_t s_home = []() { const char* e = getenv("GPUCC_ARGHOME"); return (e && atoi(e) == 0) ? 0u : O2_SW_HOME; }();
         // GPUCC_FMIN=0: `if (x < best) { best = x; place = p; }` on double / float keeps its branch (gpu_ir_fminmax.cuh)
         static const uint32_t s_fmin = []() { const char* e = getenv("GPUCC_FMIN"); return (e && atoi(e) == 0) ? 0u : O2_SW_FMIN; }();
-        const uint32_t o2_sw2 = (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin;      // the second word of switches (O2_SW_*)
+        const uint32_t o2_sw2 = (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home;      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of

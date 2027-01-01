@@ -2,7 +2,7 @@
 
 Measured 2026-12-31 (branch vregs 6756005, `GPUCC_VREGS=1 GPUCC_RANGES=2`), Ryzen 9 8945HX, one pinned core on a busy machine, user-mode cycles, lowest of 3 unless noted.
 "By hand" means: the source (or, for `tsp`, the machine code) was changed to what the compiler would have to produce, and compiled with the same gpucc; outputs compared for tsp, power, bh, x264.
-Built so far: numbers 1 and 3, see "Loads that do not change" and "The smallest and its place" below.
+Built so far: numbers 1, 3 and a part of 2, see the sections below.
 
 ## Ranked by worth over all programs
 
@@ -75,6 +75,18 @@ tsp: 1112 -> 903 million cycles in one run on a busy machine (mispredictions 4.4
 |---|---|---|---|---|---|
 | `x = v[i]` | 2159 / 650 / 384 | 1741 / 791 / 522 | 1292 / 756 / 530 | 1107 / 785 / 549 | 1013 / 691 / 546 |
 | `x` a sum of two squares | 2979 / 1247 / 904 | 2017 / 1057 / 817 | 1454 / 940 / 835 | 1206 / 844 / 864 | 1142 / 963 / 810 |
+
+## Arguments passed in memory (`GPUCC_ARGHOME`, on)
+
+`src/gpu_ir_arghome.cuh`. The code generator copies an argument that is passed in memory into the frame, so that its parts can get registers. Behind the register stages, what still lives in such a slot is renamed to the place where the caller put it, and
+the copy goes. Using that place from the start was tried as well: as fast on bh, but members that a loop uses then lose their registers (13% more instructions in a small loop).
+
+bh: 1471 -> 1341 million cycles (-9%; gcc 913), 2900 -> 2763 million instructions. The hand version gave -27%, but it also left out every copy the *callers* make: 1087. What is left of that:
+
+- `hg = walksub(..., hg, ...)` returns into a temporary that is then copied into `hg`; gcc returns into `hg`.
+- gcc copies 16 bytes at a time. With 8 bytes at a time it loses about 10% as well (1673 -> 1840 in one run on a loaded machine).
+
+Neither is built: only bh passes structs of this size in a hot place.
 
 ## Tools
 
