@@ -298,13 +298,14 @@ __device__ __noinline__ bool o2v_match(const IrOp* ops, const uint32_t* L, const
     pl.t = t; pl.k = m;
     return true;
 }
-// A function that has a short loop gets dead ops behind its end: places for the new code. Returns its new length.
+// A function that has a short loop, or may be given its frame later (shr: gpu_ir_shrink.cuh), gets dead ops behind its end: places for the new code. Returns its new length.
 template <class SY>
-__device__ __noinline__ uint32_t o2v_pad(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t room, IrFuncMeta* fm) {
+__device__ __noinline__ uint32_t o2v_pad(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t room, IrFuncMeta* fm, bool shr) {
     if (room == 0u || n == 0u) return n;
     const uint32_t chunk = (n + 31u) >> 5, c_s = lane * chunk < n ? lane * chunk : n, c_e = c_s + chunk < n ? c_s + chunk : n;
     uint32_t my_any = 0u;
     for (uint32_t i = c_s; i < c_e; i++) if ((ops[i].op == IR_JMP || (ops[i].op == IR_JCC && ops[i].r1 <= 15u)) && (uint32_t)ops[i].imm < i && i - (uint32_t)ops[i].imm <= O2V_SPAN) my_any = 1u;
+    if (shr && n <= 6000u) for (uint32_t i = c_s; i < c_e && i < 64u; i++) if (ops[i].op == IR_JCC) my_any = 1u;
     if (!sy.any(my_any != 0u)) return n;
     if (lane == 0u) { for (uint32_t i = 0u; i < room; i++) ops[n + i] = IrOp{IR_NOP, 0, 0, 0, 0u, 0ull}; fm->ir_len = n + room; }
     sy.sync();

@@ -77,9 +77,10 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_BITSEL  0x8000u       // GPUCC_BITSEL: a choice by one bit of data without a branch (gpu_ir_bitsel.cuh)
 #define O2_SW_SPLIT   0x10000u      // GPUCC_SPLITCOPY: copies of 8 bytes into locals that are read in parts, in two halves (gpu_ir_splitcopy.cuh)
 #define O2_SW_SXDEF   0x20000u      // GPUCC_SXDEF: an `int` is sign-extended where it is made instead of at every use (gpu_ir_sxdef.cuh)
+#define O2_SW_SHRINK  0x40000u      // GPUCC_SHRINK: the frame is made where it is needed (gpu_ir_shrink.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -6069,6 +6070,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_arghome.cuh" // arguments passed in memory (o2h_stage)
 #include "gpu_ir_exit.cuh"   // early exits in front of the prologue (o2e_stage)
+#include "gpu_ir_shrink.cuh" // the frame is made where it is needed (shr_stage)
 #include "gpu_ir_latefold.cuh"   // late folding, around it (o2f_facts_stage, o2f_stage)
 
 // The branch-target marks from scratch (bit 0 = target, bit 3 = reached from behind or from more than 8
@@ -6339,7 +6341,10 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #else
     (void)rounds_used;
     if (passes & O2C_FRAME) o2c_frame_stage(sy, lane, ops, n, fm, passes, c_s, c_e);
-    if ((passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
+    const bool shr = (passes & O2C_HOSTED) && (sw2 & O2_SW_SHRINK);
+    const bool shrunk = shr && shr_stage(sy, lane, ops, n, L, P, S, fm, c_s, c_e);
+    if (!shrunk && (passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
+    if (shr) shr_exits(sy, ops, n, L, fm, c_s, c_e);
     if ((sw2 & O2_SW_RIPMEM) && (passes & 6u) == 6u) { sy.sync(); o2n_stage(sy, ops, n, L, P, c_s, c_e); }
 #endif
 }
@@ -6599,7 +6604,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             uint32_t my_up = 0u;
             for (uint32_t i = c_s; i < c_e; i++) my_up |= o2_upper_any(ops[i]);
             my_up = sy.or_all(my_up);
-            const uint32_t nup = O2_NUP_REGS & ~my_up;
+            uint32_t nup = O2_NUP_REGS & ~my_up;
             if (passes & 256u) {
                 // Marks left behind by deleted jumps would hide most patterns: rebuild them first.
                 for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~9u;
@@ -6611,7 +6616,15 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                     }
                 }
                 sy.sync();
-                rem_late += o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes, passes2);
+                const uint32_t nsel = o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes, passes2);
+                rem_late += nsel;
+                // A select reads all 64 bits of a register that nobody read so far (the arm's value in a fresh one): what was found above no longer
+                // holds, and narrowing would make the sign extension in front of it a 32-bit move (`long r = 1; if (c) r = w;` with w < 0).
+                if (sy.any(nsel != 0u)) {
+                    my_up = 0u;
+                    for (uint32_t i = c_s; i < c_e; i++) my_up |= o2_upper_any(ops[i]);
+                    nup = O2_NUP_REGS & ~sy.or_all(my_up);
+                }
             }
             // (loop vectoriser: addresses into vector operands. Not counted as "late": the value pass has
             //  nothing to gain from it, so it does not ask for the extra value pass.)
