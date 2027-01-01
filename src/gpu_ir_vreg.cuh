@@ -1132,9 +1132,9 @@ __host__ __device__ __forceinline__ bool vr_change(const VrS& s, uint32_t k) {
 // The ops of these changes for op i, those in front of it or those behind it.
 __host__ __device__ inline IrOp vr_home(const VrS& s, uint32_t w, bool store);
 template <class FN>
-__host__ __device__ __forceinline__ void vr_each_change(const VrS& s, uint32_t i, bool behind, FN fn) {
+__host__ __device__ __forceinline__ void vr_each_change(const VrS& s, uint32_t i, uint32_t from, uint32_t to, FN fn) {      // from, to: kinds of place
     if (!s.ntr || !s.TN[i]) return;
-    for (uint32_t p = behind ? VR_T_END_ST : VR_T_IN_ST; p <= (behind ? VR_T_END_LD : VR_T_JMP_ST); p++)
+    for (uint32_t p = from; p <= to; p++)
         for (uint32_t last = 0u;;) {           // (by their numbers: the order in the chain is a matter of timing)
             uint32_t k1 = 0xFFFFFFFFu;
             for (uint32_t k = s.TN[i]; k; k = s.TX[k - 1u]) if (k > last && k < k1 && (s.TL[2u * (k - 1u)] >> 28) == p) k1 = k;
@@ -2013,11 +2013,19 @@ __host__ __device__ __noinline__ uint32_t vr_lazy(SY& sy, VrS& s, uint32_t lane,
         for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) {
             m |= s.BZ[i];
             for (uint32_t h = 0; h < 4u; h++) { const uint32_t q = s.REC[4u * i + h], c = q ? s.WF[q - 1u] & 0xFFu : VR_MEM; if (c < 16u) m |= 1u << c; }
+            if (s.NR != nullptr && s.NR[i]) m |= 1u << (s.NR[i] - 1u);      // (vr_near)
         }
         RS[b] = vr_five(m & O2_CALLEE_SAVED); PR[b] = 0u; FW[b] = 0u; BW[b] = 0u;
     }
     sy.sync();
     if (!may) return VR_OK;
+    // (vr_split: what goes between a slot and a register at an edge reads or writes the register there; a load at the end of a block is for the next one)
+    if (s.ntr) for (uint32_t b = s.b0; b < s.b1; b++) for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) for (uint32_t k = s.TN[i]; k; k = s.TX[k - 1u]) {
+        if (!vr_change(s, k - 1u)) continue;
+        const uint32_t t = (s.TL[2u * (k - 1u)] >> 28) == VR_T_END_LD ? s.S1[b] : b, c = vr_five((1u << (s.WF[s.TL[2u * (k - 1u)] & 0xFFFFFFFu] & 0xFFu)) & O2_CALLEE_SAVED);
+        if (c && t < s.B) vr_or(&RS[t], c);
+    }
+    sy.sync();
     for (uint32_t b = s.b0; b < s.b1; b++) { if (s.S1[b] < s.B) vr_add(&PR[s.S1[b]], 1u); if (s.S2[b] < s.B) vr_add(&PR[s.S2[b]], 1u); }
     sy.sync();
     for (uint32_t it = 0; ; it++) {
@@ -2103,7 +2111,7 @@ __host__ __device__ __noinline__ uint32_t vr_places(SY& sy, VrS& s, uint32_t lan
         uint32_t k = 1u, t = l;
         while (t) { const uint32_t r = vr_low(t); t &= t - 1u; k += (s.WF[vr_own(s, r, i + 1u) - 1u] & VR_SAVEDEF) ? 1u : 2u; seen++; }
         if (vr_wrsave(s, i, q, d)) k++;
-        vr_each_change(s, i, false, [&](uint32_t, bool) { k++; }); vr_each_change(s, i, true, [&](uint32_t, bool) { k++; });
+        vr_each_change(s, i, VR_T_IN_ST, VR_T_END_LD, [&](uint32_t, bool) { k++; });
         k += vr_popc(s.LZ[i]);
         s.BI[i] = k; cnt += k;
     }
@@ -2126,12 +2134,20 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
         const uint32_t* q = s.REC + 4u * i;
         VrOp d; vr_decode(s, o, d);
         uint32_t at = s.BI[i], lost = vr_lost(s, i, d);
-        vr_each_change(s, i, false, [&](uint32_t w, bool st) { ops[at++] = vr_home(s, w, st); });
+        // (a callee-saved register is put away in front of a load into it, and comes back behind a store from it)
         const uint32_t lz = s.LZ[i];
+        const auto change = [&](uint32_t w, bool st) { ops[at++] = vr_home(s, w, st); };
+        const auto behind = [&]() {
+            vr_each_change(s, i, VR_T_END_ST, VR_T_END_ST, change);
+            VR_EACH5((lz >> 10) & 1023u, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u))
+            vr_each_change(s, i, VR_T_END_LD, VR_T_END_LD, change);
+        };
+        vr_each_change(s, i, VR_T_IN_ST, VR_T_IN_ST, change);
         VR_EACH5(lz & 1023u, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u))
+        vr_each_change(s, i, VR_T_IN_LD, VR_T_JMP_ST, change);
         VR_EACH5(lz >> 20, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u))
         for (uint32_t t = lost; t; t &= t - 1u) { const uint32_t w = vr_own(s, vr_low(t), i + 1u) - 1u; if (!(s.WF[w] & VR_SAVEDEF)) ops[at++] = vr_home(s, w, true); }
-        if (o.op == IR_FRAME_KILL) { ops[at++] = IrOp{IR_NOP, 0, 0, o.flags, 0u, 0ull}; vr_each_change(s, i, true, [&](uint32_t w, bool st) { ops[at++] = vr_home(s, w, st); }); VR_EACH5((lz >> 10) & 1023u, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u)) continue; }
+        if (o.op == IR_FRAME_KILL) { ops[at++] = IrOp{IR_NOP, 0, 0, o.flags, 0u, 0ull}; behind(); continue; }
         if (o.op == IR_JMP || o.op == IR_JCC) {
             const uint32_t t = s.BI[(uint32_t)o.imm];
             if (!(o.op == IR_JCC && o.r1 == IR_CC_JTAB) && o.aux) o.aux = IR_COLD_MAGIC | t;
@@ -2166,8 +2182,7 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
         const uint32_t ws = vr_wrsave(s, i, q, d);
         if (ws) ops[at++] = vr_home(s, ws - 1u, true);
         for (uint32_t t = lost; t; t &= t - 1u) ops[at++] = vr_home(s, vr_own(s, vr_low(t), i + 1u) - 1u, false);
-        vr_each_change(s, i, true, [&](uint32_t w, bool st) { ops[at++] = vr_home(s, w, st); });
-        VR_EACH5((lz >> 10) & 1023u, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u))
+        behind();
     }
     #undef VR_COL
     used = sy.or_all(used) & O2_CALLEE_SAVED;
@@ -2179,7 +2194,7 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
         if ((s.mode & VR_SPARE) && !(s.mode & VR_NOCLAIM)) {
             uint32_t back = 0u;
             for (uint32_t i = s.c0; i < s.c1; i++) if ((s.Q[i].op == IR_JMP || s.Q[i].op == IR_JCC) && (uint32_t)s.Q[i].imm <= i) back = 1u;
-            if (sy.any(back != 0u)) for (int r = 0, k = 0; r < 5 && k < 2; r++) if (!((mask >> r) & 1u)) { mask |= 1u << r; k++; }
+            if (sy.any(back != 0u)) for (int r = 0, k = 0; r < 5 && k < 2; r++) if (!(((mask | s.lazy) >> r) & 1u)) { mask |= 1u << r; k++; }
         }
         const bool area = (mask & ~(uint32_t)fm->used_callee_mask) != 0u;
         sy.sync();

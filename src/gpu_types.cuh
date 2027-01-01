@@ -146,7 +146,7 @@ struct CustomDataItem {
     uint32_t align;
     uint32_t sec_off;    // packed offset inside custom section (computed in k_elf_layout_tus)
     uint8_t  sec_idx;    // custom section index (0..MAX_CUSTOM_SECS_TU-1)
-    uint8_t  pad[3];
+    uint8_t  pad[3];     // pad[0] = 1: constructors and destructors, which stay in the order they were made in (k_emit_ctors)
 };
 
 enum SymVis : uint8_t { VIS_DEFAULT = 1, VIS_HIDDEN = 2, VIS_PROTECTED = 3, VIS_INTERNAL = 4 };
