@@ -30,6 +30,7 @@ enum Relax : uint32_t { RELAX_INT = 1, RELAX_CONV = 2, RELAX_PTR = 4, RELAX_RET 
 struct Options {
     int steps = 2;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
     uint32_t relax = 0;             // what is only a warning: RELAX_*; -std=gnu89 and its like, -fpermissive: all of them
+    bool limits = false;            // also say what is valid C and not done in gpucc
     bool c23 = false;               // -std=gnu23 is given: () means (void)
     int threads = 0;                // 0: as many as useful
     uint32_t max_errors = 10;       // per file
@@ -163,8 +164,8 @@ inline const CharTab CT;
 inline std::string quoted(std::string_view s) { std::string r = "'"; for (char c : s.substr(0, 60)) r += (unsigned char)c < 32 ? ' ' : c; if (s.size() > 60) r += "..."; return r + "'"; }
 
 struct Lexer {
-    Unit& u; const char* s; uint32_t n;
-    explicit Lexer(Unit& x) : u(x), s(x.s.data()), n((uint32_t)x.s.size()) {}
+    Unit& u; const char* s; uint32_t n; bool limits;
+    explicit Lexer(Unit& x, bool lim = false) : u(x), s(x.s.data()), n((uint32_t)x.s.size()), limits(lim) {}
     void error(uint32_t at, std::string m) { if (u.err.size() < 50) u.err.push_back({at, std::move(m)}); u.broken = true; }
     void run() {
         u.names.init(u.base ? &u.base->names : nullptr, n); if (u.base) u.pack = u.base->pack;
@@ -173,7 +174,7 @@ struct Lexer {
         std::vector<Tok>& t = u.tok; t.reserve(n / 4 + 16);
         t.push_back({0, 0, 0, BAD});       // number 0 is no token: `v` of a bracket without a partner
         std::vector<uint32_t> st; uint32_t i = 0;
-        bool bol = true;
+        bool bol = true, said = false;
         while (i < n) {
             const unsigned char c = (unsigned char)s[i]; const uint8_t cl = CT.c[c];
             if (cl == 4) { if (c == '\n') bol = true; i++; continue; }
@@ -183,7 +184,9 @@ struct Lexer {
                 do i++; while (i < n && (CT.c[(unsigned char)s[i]] & 3));
                 if (i < n && (s[i] == '"' || s[i] == '\'') && i - b <= 2) {       // L"..." u"..." U'...' u8"..."
                     const std::string_view p(s + b, i - b);
-                    if (p == "L" || p == "u" || p == "U" || p == "u8") { literal(b, i, bol); bol = false; continue; }
+                    if (p == "L" || p == "u" || p == "U" || p == "u8") {
+                        if (limits && p != "L" && !said) { said = true; u.err.push_back({b, "gpucc does not know literals like " + std::string(p) + s[i] + "..." + s[i] + " (a limit of gpucc, no error of the program)"}); }
+                        literal(b, i, bol); bol = false; continue; }
                 }
                 const uint32_t id = u.names.get(s + b, i - b);
                 if (i - b == 7 && s[b] == '_' && memcmp(s + b, "_Pragma", 7) == 0) { pragma_op(i); continue; }
@@ -250,6 +253,7 @@ struct Lexer {
         const char q = s[i]; const uint32_t o = i; i++;
         while (i < n && s[i] != q && s[i] != '\n') i += s[i] == '\\' && i + 1 < n ? 2 : 1;
         if (i > n) i = n;
+        if (limits && i + 1 < n && s[i] == '\n' && i > o + 2 && s[i - 1] == '\\' && s[i - 2] == '\\') { error(b, "gpucc does not join lines where two backslashes stand at the end of a line in a string (a limit of gpucc, no error of the program)"); u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)}); return; }
         if (i >= n || s[i] != q) { error(b, std::string("the closing ") + q + " of this " + (q == '"' ? "string" : "character constant") + " is missing"); u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)}); return; }
         i++;
         if (q == '\'' && i - o == 2) error(b, "a character constant without a character");
@@ -1437,7 +1441,7 @@ inline Result check(const std::vector<std::string_view>& text, const std::vector
     Result R; const size_t n = text.size(); R.files.resize(n); units.clear(); for (size_t f = 0; f < n; f++) { units.push_back(std::make_unique<Unit>()); units[f]->s = text[f]; units[f]->base = f < base.size() ? base[f] : nullptr; }
     int nt = o.threads; if (nt <= 0) { nt = (int)std::thread::hardware_concurrency() / 2; nt = nt < 1 ? 1 : nt > 16 ? 16 : nt; }
     auto read = [&](size_t f) {
-        Unit& x = *units[f]; Lexer(x).run(); std::vector<Diag> e; Parser p(x, o, x.mem, e); p.file();
+        Unit& x = *units[f]; Lexer(x, o.limits).run(); std::vector<Diag> e; Parser p(x, o, x.mem, e); p.file();
         for (auto& d : x.err) e.push_back(d); x.err = std::move(e); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second;
     };
     auto sum = [&](size_t f) {       // (positions are only good inside one text: names of a header set are in front of everything)
