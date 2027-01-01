@@ -93,6 +93,8 @@ for c in "int g(void) { return sizeof(v4); }" "void g(v4 *p) { *p = *p; }" "void
 [ $n = 6 ] && ok "modes without a type here: refused" || bad "modes without a type here: refused ($n of 6)"
 echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
 [ "$($R 60 $G -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 1 ] && [ "$($R 60 $G -w -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && [ "$($R 60 $G -c $W/ld0.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && ok "long double: a warning" || bad "long double: a warning"
+# Shared libraries (docs/shared-libraries.md)
+tests/hip/pic.sh $G > $W/pic.log 2>&1 && ok "shared libraries: $(grep -c '^ok' $W/pic.log) checks" || { bad "shared libraries"; grep -A4 FAIL $W/pic.log | head -20; }
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
 gcc -O1 -w tests/hip/deaddecl.c -o $W/deaddecl.gcc
 for fl in "" -O0; do rm -f $W/deaddecl.x; $R 60 $G $fl -w tests/hip/deaddecl.c -o $W/deaddecl.x >/dev/null 2>&1; $W/deaddecl.x 2>/dev/null | cmp -s - <($W/deaddecl.gcc) && ok "declarations in unreachable code [$fl]" || bad "declarations in unreachable code [$fl]"; done

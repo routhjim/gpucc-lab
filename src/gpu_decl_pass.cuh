@@ -2931,6 +2931,11 @@ __device__ inline bool try_parse_pragma_pack(TokCursor& cur, TuEnv& env) {
     if (cur.kind() != TK_HASH || cur.kind(1) != TK_IDENT || cur.tok_len(1) != 6 ||
         cur.tok_val(1) != decl_fnv1a_cstr("pragma")) return false;
     cur.pos += 2;
+    if (cur.kind() == TK_IDENT && cur.tok_len() == 3 && cur.tok_val() == decl_fnv1a_cstr("GCC")) {      // visibility push(..) / pop: k_mark_vis has it
+        cur.pos += 3;
+        if (cur.kind() == TK_LPAREN) cur.skip_balanced(TK_LPAREN, TK_RPAREN);
+        return true;
+    }
     if (cur.kind() == TK_IDENT && cur.tok_len() == 4 && cur.tok_val() == decl_fnv1a_cstr("pack")) {
         cur.pos++;
         if (cur.match(TK_LPAREN)) {
@@ -11643,6 +11648,9 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
             if (fk == TK_HASH) {
                 // `#pragma pack(...)`: skip `#`, `pragma`, `pack`, `(...)`!
                 uint32_t p = cur_pos + 1u;
+                if (p + 1u < chunk_e && __ldg(tvals + p + 1u) == decl_fnv1a_cstr("GCC")) {      // `# pragma GCC visibility push(hidden)`
+                    p += 2u; span_end = p + 2u < chunk_e ? p + 2u : chunk_e;
+                }
                 if (p + 2u < chunk_e && __ldg(kinds + p) == TK_IDENT &&
                     __ldg(kinds + p + 1u) == TK_IDENT && __ldg(kinds + p + 2u) == TK_LPAREN) {
                     p += 3u;

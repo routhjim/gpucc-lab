@@ -280,7 +280,7 @@ struct LeanCompiler {
         const SymRec& s = env->syms[sid];
         if (is_kern) {
             a.mov_sym_32s(reg, sid);
-        } else if (s.linkage == LINK_STATIC || (s.is_defined && s.section != SEC_UNDEF)) {
+        } else if (!sym_via_got(*env, s)) {
             a.lea_rip_reloc(reg, sid, 0, REL_SYM);
         } else {
             a.mov_rip_got(reg, sid);
