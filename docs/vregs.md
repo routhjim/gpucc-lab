@@ -1,0 +1,160 @@
+# Values instead of registers: the design of step 6
+
+Step 6 of [gcc-gap-plan.md](gcc-gap-plan.md). Today the code generator picks a physical register or a frame slot for every
+value while it parses; the later stages repair that choice, each for the 32 most used slots, one register bank at a time
+([ranges.md](ranges.md), Limits). This page describes the replacement: the whole function is turned into *values*, and registers are
+assigned to all of them together. Switch: `GPUCC_VREGS` (off; the output without it stays byte-identical).
+
+## 1. What is worth gaining
+
+Executed instructions, millions, sampled on 2026-12-31 (compiler: commit 4244f91; `scripts/gccstudy/mix.py`):
+
+| | zlib | zstd | SHA-256 | Lua | SQLite |
+|---|---:|---:|---:|---:|---:|
+| gpucc / gcc -O3, all instructions | 6126 / 5036 | 2912 / 1700 | 3560 / 4118 | 10302 / 7003 | 6629 / 4529 |
+| ... moves to and from the stack, and operations on it | 35 / 77 | 924 / 257 | 631 / 1250 | 3211 / 711 | 1737 / 726 |
+| ... register to register moves and extensions | 574 / 335 | 223 / 104 | 192 / 679 | 838 / 940 | 659 / 479 |
+| gpucc / gcc -O3 in cycles | 1.41 | 1.92 | 1.02 | 1.27 | 1.49 |
+
+Where the stack traffic is: `luaD_precall` 1361 (gcc 102), `luaV_execute` 1771 (620), `ZSTD_decompressSequences` 363 (137),
+`ZSTD_encodeSequences` 346 (91), `sqlite3VdbeExec` 350 (85), `sqlite3Insert` 146 (52). Looked at one by one, the values are in
+memory because (a) the slot is one of too many, (b) a call in an arm that never runs lies in the live range, (c) the value is a
+copy of a copy, each in a slot of its own, (d) the function is too long for the stages that could help.
+
+**Two places by hand.** One `FSE_encodeSymbol` in the main loop of `ZSTD_encodeSequences` (three per iteration):
+
+| | instructions | of them stack |
+|---|---:|---:|
+| today (`movzbl -0x148(%rbp)` ... `mov %rax,-0xa0(%rbp)`) | 28 | 15 |
+| this design: `mov tt,%rcx; mov (%rcx,ml,8),%r11; mov %r11,%rax; shr $32,%rax; add st,%rax; sar $16,%rax; mov %eax,%r14d; lea mask,%rcx; mov (%rcx,%r14,4),%eax; and st,%rax; mov bp,%ecx; shl %cl,%rax; or %rax,bc; lea (%r14,bp),bp; sarx %r14,st,st; movslq %r11d,%rcx; add %rcx,st; mov tab,%rcx; movzwl (%rcx,st,2),st` | 19 | 2 |
+| gcc -O3 | 17 | 2 |
+
+About 22 values are live in that loop, so gcc too keeps the six table pointers in memory. The line with `shr $32` needs the two halves
+of an 8-byte struct copy as one value; until the lift does that, they stay in memory and the count is 20 with 4 on the stack.
+
+One opcode dispatch of `sqlite3VdbeExec` (`lea 0x18(%rbx),%rbx` to `jmp *%rax`) and the header loop's exit in `OP_Column`:
+
+| | dispatch | of them stack | `OP_Column` piece | of them stack |
+|---|---:|---:|---:|---:|
+| today | 15 | 4 | 19 | 9 |
+| this design | 11 | 0 | 13 | 0 |
+| gcc -O3 | 6 | 1 | not matched | |
+
+The other 5 in the dispatch are not allocation: gcc indexes the jump table with an absolute address and duplicates nothing else.
+
+**What that adds up to.** If stack traffic falls to 1.3x gcc's (gcc has the stronger selection and 15 registers) and the excess of moves and
+extensions halves, the five programs execute 1.17, 1.35, 0.86, 1.15 and 1.25 times gcc's instructions: 1.14 in the mean instead of 1.31. In
+**cycles** the gain is smaller: a reload that hits the store buffer is often free, zlib's gap is a loop gcc
+vectorises (`slide_hash`) and a loop it unrolls, and `quickscan` loses on compare chains, not on registers. Counting half of the
+instruction gain, the mean goes from 1.39 to **about 1.25**. The plan's 1.15 is supported for instructions, not for cycles.
+
+## 2. Where the values come from
+
+The plan says "the code generator emits virtual registers". I propose to get them by **lifting**: the code generator keeps
+emitting what it emits, and a stage recovers the values from that IR. A value is a *web*: definitions and uses connected by the flow
+of control. Two unrelated uses of RAX, or of one frame slot, are two webs, as if the code generator had numbered them. Reasons:
+
+- Nothing is lost. What the generator knows beyond the ops (object extents, volatility, access class, loop depth, cold paths) is in the
+  operands, markers and facts already.
+- 12,000 lines of generator stay as they are, and byte-identical output without the switch is free.
+- It works on the output of any stage. So it can start behind all the scalar passes, where it is easiest to test, and move forward
+  stage by stage until the slot stages have nothing left to do (section 6). Emitting numbered temporaries directly stays possible; it
+  would save compile time (the pair pass), not change the code.
+
+Input is the IR behind the loop stage, 772,000 ops for sqlite3.c, of which about 300,000 are not NOPs; the largest function has 37,000 and 17,000.
+
+### The form
+
+The `IrOp` stays 16 bytes. Next to it stands a record of four words per op: the webs of `r1`, `r2`, the index and the frame slot
+it accesses. `r1`/`r2` keep the register number the value has now, until the assignment is written back.
+
+- **Not SSA.** A web may have several definitions. Two-operand instructions tie `r1` as source and destination, so it is one web by
+  construction; phi functions would have to be taken out again with copies and another coalescing pass. What SSA would give (sparse value
+  numbering, constant propagation) the chunk passes do locally, and GCC's ablation puts the global rest under 3%.
+- **Fixed registers.** An operand the op does not name (shift count, division, `rep movs`, call arguments and results, return value, incoming
+  parameters) makes its web *pinned*: it stays where it is. The generator surrounds those places with copies, and coalescing removes the copy
+  when it can. A call marks the caller-saved registers as taken at the point behind it.
+- **Widths.** A web is a 64-bit register; the op says what it reads and writes (32-bit writes clear the upper half, as in the machine). A slot web
+  is 1, 2, 4 or 8 bytes wide, always written in full, read at its width or narrower. Byte registers need no class: the encoder adds the
+  REX prefix.
+- **XMM.** The same form with a second bank of 16, no callee-saved ones. Second in the order of work.
+- **Memory.** Slots whose address is taken, that are volatile, accessed with an index or in overlapping ways stay in memory, by the rules
+  the frame-slot stage has now (`o2_lea_cover`, `IR_FRAME_KILL`). Aggregates stay there except fields that behave like scalars.
+- **Inline asm, `setjmp`, computed stack pointers:** the function keeps the present path.
+
+## 3. The allocator
+
+One wave (or, for long functions, one workgroup of 32 waves, as now) per function, `SY` abstracting the difference. All tables are
+arrays sized from counts made beforehand, all loops have bounds, and a function that exceeds one keeps the present path.
+
+1. **Compaction.** The live ops move together (prefix sum over 32 chunks). Everything below costs by live ops. The result is written
+   with the moves between ops in place, so "inserting" needs no holes.
+2. **Liveness** per basic block, one bit per variable (16 registers and up to 992 slots), iterated to the fixed point.
+3. **Webs.** Every definition and every live-in variable of a block is a node; an edge of the control flow joins the node a variable has at the end of
+   the block with the one at the start of the next. Lock-free union-find, hooking the larger number under the smaller: the representative is the
+   smallest node, whatever the order in which lanes arrive. That is what makes the result deterministic.
+4. **Occupation.** One word per program point: which registers are taken. A web is a list of stretches. Whether a register is free for a web is the
+   OR of the words over its stretches, 32 stretches at a time, for all registers at once.
+5. **Assignment.** It starts from the registers the code has: that is a valid assignment, and every step leaves a valid one. Webs that are in memory
+   ask for a register in the order of weight (accesses times frequency, ties by number). A web takes, in this order:
+   a free register, preferring one that makes a copy disappear; a register whose present owners can all move to another one (owners of one register
+   never overlap each other, so they can all go to the same one); a register free but for calls, if saving it around them costs less than it gains; a register
+   whose owners weigh less than it does, which go to memory. Each step is a scan by all lanes and one decision; no step
+   undoes an earlier one, so the number of steps is the number of webs that ask.
+6. **Coalescing.** For each copy, heaviest first: give one side the register of the other if it is free there.
+7. **Writing back**: new op list, moves, home slots, save area.
+
+Colouring by simplification (Chaitin, Briggs) needs the interference graph and a stack order; linear scan needs one sorted sweep and is poor at exactly the
+holes that matter here. Asking the occupation by priority is the approach of LLVM's greedy allocator as its documentation describes it, and it is the one whose
+inner loop is a wide OR.
+
+- **Calls and loops.** Saving around a call is a store in front (left out if memory already has the value) and a load behind. Splitting at a loop border is the
+  same with the loop's entry and exits as places. Both use the home slot of the web.
+- **Rematerialisation.** A web whose only definition is a constant, `lea sym(%rip)` or `lea d(%rbp)` has no home; its reload is the definition again.
+- **Callee-saved registers** cost a store and a load at the frequency of the entry, and are claimed only if the web is worth more. Saving them only in the region that
+  needs them (gcc does this in `luaD_precall` and `vdbeSorterCompareInt`) comes later: it is the same split, with the register's incoming value as the web.
+- **RBP** becomes a register once frames are addressed from RSP; 14 registers until then.
+- **Frequencies**: loop depth, cold marks, arms with calls (`o2r_freq`), and the counters of `-fprofile-use` where there are any.
+- **`sqlite3VdbeExec`**: 17,000 live ops, about 4,000 blocks, a few hundred slot variables: 16 words of liveness per block, a word per point, 4 per op: about 1 MB.
+  Steps are in proportion to the webs in memory, in the low thousands, each a scan of the web's stretches. Estimated 20 to 40 ms as a workgroup; that kernel
+  runs beside nothing else, so it is the risk for the compile time. The cap on asking webs is the brake.
+
+## 4. What happens to the present stages
+
+| stage | fate |
+|---|---|
+| pairs, value pass, branch threading, if-conversion, loop inversion and hoisting, remembered memory | stay in front, unchanged |
+| frame-slot stage, address slots, ranges, xslot, `GPUCC_OLD_PROM` | run in front at first; go one by one as the lift moves forward. Ranges is off already |
+| combiner, late folding | behind the allocation, unchanged: they work on registers, and the copies and reloads the allocation leaves are their input. On webs they would be simpler (single use is a count) but that is not needed to win |
+| jump clean-up, callee-saved trim, frame removal, early exit | behind, unchanged |
+| vectoriser (`IR_VEX`) | functions with it fall back until XMM webs exist |
+| small pointers (`IR_P32_*`), profile counters | ordinary ops with known operands |
+| kernel mode | same stage, no red zone; off there until the boot test has run with it |
+
+## 5. Proving an assignment
+
+- **In the stage, always.** Before the result replaces the old code, a check that shares nothing with the assignment but the webs: at the start of every block each live-in web is
+  in its place; walk the block, ops, moves and clobbers included; every read must find the web it names in the register or slot it reads, and at the end
+  every web the next block expects must be in its place there. Linear, block-parallel. A function that fails keeps the present path and is counted;
+  the gate demands a count of zero.
+- **The webs themselves.** `GPUCC_VREGS_CHECK=1` runs a plain single-threaded implementation on the host over the same input (dumped by the kernel) and compares liveness and
+  webs. The fuzzers run with it.
+- **The programs.** All generators of `tests/hip/fuzz_*.py` with the switch on, against gcc.
+
+## 6. Steps
+
+Each is merged switched off, and measured on its own.
+
+1. **End to end**: integer registers and slots, free register or owners that move, coalescing, check, fallback per function. Runs behind the loop stage.
+2. Saving around calls; new callee-saved registers; displacing lighter webs; rematerialisation.
+3. XMM bank. Fields of structs (two halves of a copy).
+4. Widen by share of executed instructions in the five programs; then on by default if it wins.
+5. Move the lift in front of the slot stages, and remove them: this pays back the compile time.
+6. RBP as a register, saves per region.
+
+## 7. Risks
+
+- **Compile time.** sqlite3.c takes about 0.65 s; the limit is 0.8 s. Steps 1 to 4 only add work, estimated 40 to 80 ms; step 5 takes the slot stages away.
+- **Cycles move less than instructions.** Section 1. To be seen after step 2; if Lua, zstd and SQLite together gain under 5% then, the rest is not worth building.
+- **Wrong liveness is silent.** An op that reads something `o2_du` does not say breaks the check's premise too. `o2_du` has carried the present stages for weeks, which is the best evidence there is.
+- **The compiler for the device.** New code goes into a kernel and a build part of its own (`GPUCC_PART_VREG`), stages as separate functions, so that the code of the existing kernels does not change.
