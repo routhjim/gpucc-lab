@@ -30,6 +30,11 @@ e "a length in a parameter" nope 'int f(int n, int a[nope]) { return a[0]; }'
 e "a length in a structure" nope 'struct S { int n; int a[nope]; };'
 e "a length in sizeof" nope 'int a = sizeof(int[nope]);'
 o "a parameter as a length" 'int f(int n, int a[n], int b[static n], int c[restrict n * 2]) { return a[0] + b[0] + c[0]; } int g(int n, int m, double x[n][m]);'
+big=$(for i in $(seq 400); do echo "if (x > $i) { s += x * $i; for (int k = 0; k < x; k++) { s ^= k + $i; } }"; done)   # compiled in parts
+e "a call in a large function" nope "int f(int x) { int s = 0; if (nope(x) == 3) { s++; } $big return s; }"
+e "a call at the end of a large function" nope "int f(int x) { int s = 0; $big if (nope(x) == 3) { s++; } return s; }"
+e "a variable in a large function" nope "int f(int x) { int s = 0; $big if (nope == 3) { s++; } $big return s; }"
+o "a large function" "int g(int); int f(int x) { int s = 0; $big if (g(x) == 3) { s++; } $big return s; }"
 o "a call in C89" 'int f(int x) { return nope(x) + 1; }' -std=gnu89
 o "a call, -ansi" 'int f(int x) { return nope(x) + 1; }' -ansi
 o "a call, -fpermissive" 'int f(int x) { return nope(x) + 1; }' -fpermissive

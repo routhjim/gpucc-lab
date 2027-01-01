@@ -4289,7 +4289,12 @@ struct FuncCompilerT {
                     }
                 }
                 if (diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl)) {}
-                else if (in_part()) table_full();   // (the other part may have it)
+                else if (in_part()) {   // (the other part may have it: the function is compiled again in one piece, which must not find a symbol made here)
+                    table_full();
+                    cur.skip_balanced(TK_LPAREN, TK_RPAREN);
+                    a.mov_ri64(RAX, 0);
+                    return {TID_I32, false, 0, 0};
+                }
                 else tu_undeclared(*env, tag_cur_off(cur.ts->d_off[cur.pos - 1]), nl, true);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;
