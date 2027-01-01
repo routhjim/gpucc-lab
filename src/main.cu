@@ -129,6 +129,7 @@ struct CliOpts {
     bool no_warnings = false;      // -w
     uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
     bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
+    bool short_enums = false;      // -fshort-enums
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
@@ -424,6 +425,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fidle-cores") { opt.idle_cores = true; }
         else if (a == "-fidle-cores-report") { opt.idle_cores = true; opt.idle_report = true; }
         else if (a == "-fno-idle-cores") { opt.idle_cores = opt.idle_report = false; }
+        else if (a == "-fshort-enums" || a == "-fno-short-enums") { opt.short_enums = a == "-fshort-enums"; }
         else if (a == "-fno-strict-aliasing") { opt.strict_aliasing = false; }
         else if (a == "-fstrict-aliasing") { opt.strict_aliasing = true; }
         else if (a.rfind("-fgpu-kernels=", 0) == 0) { opt.gpu_kernel_files.push_back(a.substr(14)); }
@@ -1190,6 +1192,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         {   // GPUCC_CHECK=0: take invalid source as it is, warn: say what is wrong and go on, <n>: only the first n steps (docs/diagnostics.md)
+            gpucc_short_enums() = opt.short_enums;
             CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.relax = opt.check_relax; rq.c23 = opt.std_c23;
             if (const char* e = getenv("GPUCC_CHECK")) { if (strcmp(e, "warn") == 0) rq.warn = true; else rq.steps = atoi(e); }
         }
