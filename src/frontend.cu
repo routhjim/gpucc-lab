@@ -331,6 +331,13 @@ static void ptr32_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus
     CUDA_CHECK(cudaMemcpy(d_tus, tus.data(), sizeof(TuDesc) * num_tus, cudaMemcpyHostToDevice));
 }
 
+// What the preprocessor found wrong in the last wave: { file of the wave or UINT32_MAX for all of them, text }
+std::vector<std::pair<uint32_t, std::string>> gpu_frontend_errors() {
+    std::vector<std::pair<uint32_t, std::string>> e = pp_errors();
+    for (const auto* more : { &pp_errors_shared(), &pp_errors_pch() }) e.insert(e.end(), more->begin(), more->end());
+    return e;
+}
+
 void gpu_run_frontend(
     const GpuVfs& vfs,
     TuDesc* d_tus, uint32_t num_tus,

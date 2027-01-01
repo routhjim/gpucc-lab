@@ -1124,6 +1124,7 @@ struct ConstEval {
     const LocalTypedefTable* ltabs = nullptr;
     bool       failed = false;
     uint8_t    last_ct = 0; // 0=I32, 1=U32, 2=I64, 3=U64
+    uint32_t   undecl = UINT32_MAX;   // a name nobody declared, as its token: an error where the value is really used (undecl_report)
     bool       saw128 = false;     // a cast to a 128-bit integer: its value does not fit here (FConstEval has it)
     bool       at_parse = false;   // the condition of __builtin_choose_expr: no variable is constant there, known value or not
 
@@ -1432,6 +1433,19 @@ struct ConstEval {
         return true;
     }
 
+    // The name at token p was looked up in vain as a global; is it a local either?
+    __device__ __noinline__ void undecl_note(uint32_t p) {
+        if (undecl != UINT32_MAX) return;
+        const uint32_t nl = __ldg(cur.lens + p);
+        const char* const nm = cur.src + __ldg(cur.offs + p);
+        if (ltabs && ltabs->find_local_var(cur.src, __ldg(cur.vals + p), nm, nl) >= 0) return;
+        if (nl > 2u && nm[0] == '_' && nm[1] == '_') return;   // (the compiler's own names)
+        undecl = p;
+    }
+    __device__ __forceinline__ void undecl_report() const {
+        if (undecl != UINT32_MAX) tu_undeclared(env, __ldg(cur.offs + undecl), __ldg(cur.lens + undecl), false);
+    }
+
     __device__ static __forceinline__ bool is_postfix(uint8_t k) { return k == TK_LBRACK || k == TK_DOT || k == TK_ARROW || k == TK_LPAREN || k == TK_INC || k == TK_DEC; }
     // sizeof / alignof of the unary expression at cur, which is not evaluated
     __device__ __noinline__ int64_t sizeof_expr(bool is_al) {
@@ -1524,6 +1538,7 @@ struct ConstEval {
                 last_ct = 2;
                 return (int64_t)((uint64_t)env.syms[sid].body_start | ((uint64_t)env.syms[sid].body_end << 32));
             }
+            if (sid < 0) undecl_note(cur.pos - 1u);
             // Consume call args on dead-branch calls (e.g. `__builtin_constant_p(1) ? ... : __fswab16(1)`)!
             if (cur.kind() == TK_LPAREN) {
                 cur.skip_balanced(TK_LPAREN, TK_RPAREN);
@@ -1601,6 +1616,7 @@ struct ConstEval {
                     ensure_type_complete(env, cur.ts, stid, cur.dscr, 0);
                     return is_al ? env.types[stid].align : env.types[stid].size;
                 }
+                undecl_note(cur.pos - 1u);
             } else if (cur.kind() == TK_STR) {
                 // String literal sizeof = (decoded length + 1) elements
                 uint32_t sz = 1;
@@ -2472,6 +2488,7 @@ static __device__ __noinline__ int64_t eval_const_expr_lt(
     ConstEval ev{cur, env, depth + 1, ltabs};
     ev.at_parse = at_parse;
     const int64_t v = ev.eval_cond();
+    ev.undecl_report();
     return ev.saw128 ? eval_const_expr_128(cur, env, ltabs, from, ev.last_ct) : v;
 }
 
@@ -2480,6 +2497,7 @@ static __device__ __noinline__ int64_t parse_const_expr(TokCursor& cur, TuEnv& e
     ConstEval ev{cur, env, depth + 1, ltabs};
     int64_t v = ev.eval_cond();
     if (ev.saw128) v = eval_const_expr_128(cur, env, ltabs, from, ev.last_ct);
+    ev.undecl_report();
     if (out_ct) *out_ct = ev.last_ct;
     return v;
 }
@@ -4972,6 +4990,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
                 if (li >= 0 && ltabs->locals[li].kind == 1) sid = ltabs->locals[li].rbp_off;
             }
             if (sid < 0) sid = tu_find_sym(env, cur.ts->d_src, env.sym_hash, cur.tok_val(), cur.tok_str(), cur.tok_len());
+            if (sid < 0 && had_amp && !(ltabs && ltabs->find_local_var(cur.ts->d_src, cur.tok_val(), cur.tok_str(), cur.tok_len()) >= 0)) tu_undeclared(env, cur.tok_off(), cur.tok_len(), false);
             if (sid >= 0 && (env.syms[sid].kind == SYM_VAR || env.syms[sid].kind == SYM_FUNC)) {
                 cur.pos++;
                 res.has_reloc = true;
@@ -5075,6 +5094,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
     {
         ConstEval ev{cur, env, depth + 1, ltabs};
         res.ival = ev.eval_cond(); ct = ev.last_ct;
+        ev.undecl_report();
         if (ev.saw128) {   // (fval: the whole value, for a floating-point object)
             cur.pos = from;
             if (eval_global_float_init(cur, env, depth, ltabs, res)) { if (!res.is_float) { res.is_float = true; } return res; }
@@ -6701,7 +6721,7 @@ static __device__ __noinline__ void warp_exec_int_expr_array(
                 if (!cev.try_fast_eval_int_const(val, false) || ec.pos != ee) {
                     ec.pos = es;
                     val = cev.eval_cond();
-                    lane_ok = (ec.pos == ee) && !cev.saw128;
+                    lane_ok = (ec.pos == ee) && !cev.saw128 && cev.undecl == UINT32_MAX;
                 }
                 if (cev.last_ct == 3 && val < 0 && (ekind == TY_F32 || ekind == TY_F64 || ekind == TY_F80)) lane_ok = false;   // (only the sign-extended value is handed on)
             }
@@ -7294,7 +7314,7 @@ static __device__ __noinline__ void warp_exec_designated_flat_array(
                     if (!icev.try_fast_eval_int_const(iv, false) || ic.pos != q) {
                         ic.pos = es + 1u;
                         iv = icev.eval_cond();
-                        if (ic.pos != q || icev.saw128) lane_ok = false;
+                        if (ic.pos != q || icev.saw128 || icev.undecl != UINT32_MAX) lane_ok = false;
                     }
                     if (lane_ok && (iv < 0 || iv >= 1000000LL)) lane_ok = false;
                     if (lane_ok) {
@@ -7306,7 +7326,7 @@ static __device__ __noinline__ void warp_exec_designated_flat_array(
                             if (!vcev.try_fast_eval_int_const(my_val, false) || vc.pos != ee) {
                                 vc.pos = my_vs;
                                 my_val = vcev.eval_cond();
-                                if (vc.pos != ee || vcev.saw128) lane_ok = false;
+                                if (vc.pos != ee || vcev.saw128 || vcev.undecl != UINT32_MAX) lane_ok = false;
                             }
                         } else {
                             // Verify every token in [my_vs, ee) is TK_STR (or single 0 for char* NULL)!

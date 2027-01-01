@@ -3392,11 +3392,13 @@ struct FuncCompilerT {
 
     // A call to a compiler builtin or intrinsic that gpucc has no implementation for would be left as
     // an undefined function: name the reason at compile time.
-    __device__ __noinline__ void diag_unknown_builtin(const char* nm, uint32_t nl) {
+    __device__ __noinline__ bool diag_unknown_builtin(const char* nm, uint32_t nl) {
         if (nl >= 8 && dev_streq_cstr(nm, 7, "__sync_")) tu_diag(*env, TUD_SYNC_BUILTIN);
         else if (nl >= 10 && dev_streq_cstr(nm, 9, "__atomic_")) tu_diag(*env, TUD_SYNC_BUILTIN);
         else if (nl >= 5 && (dev_streq_cstr(nm, 4, "_mm_") || (nl >= 8 && (dev_streq_cstr(nm, 7, "_mm256_") || dev_streq_cstr(nm, 7, "_mm512_"))))) tu_diag(*env, TUD_INTRINSIC);
         else if (nl >= 11 && dev_streq_cstr(nm, 10, "__builtin_")) tu_diag(*env, TUD_BUILTIN);
+        else return false;
+        return true;
     }
 
     // `__builtin_<name>` where <name> is a C library function that gpucc has no special code for is a
@@ -3858,6 +3860,7 @@ struct FuncCompilerT {
                 return {env->syms[sid].type_id, true, 0, 0, 0, FXA_TYPED};
             }
             a.mov_ri64(RAX, 0);
+            if (in_part()) table_full(); else tu_undeclared(*env, tag_cur_off((uint32_t)(nm - cur.ts->d_src)), nl, false);
             return {TID_I32, true, 0, 0};
         }
         if (cur.kind() == TK_STR) {
@@ -4244,8 +4247,8 @@ struct FuncCompilerT {
                         return gen_call(env->syms[lsid].type_id, lsid, depth + 1);
                     }
                 }
-                diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl);
-                if (in_part()) table_full();   // (the other part may have it)
+                if (diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl)) {}
+                else if (in_part()) table_full();   // (the other part may have it)
                 else tu_undeclared(*env, tag_cur_off(cur.ts->d_off[cur.pos - 1]), nl, true);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;
@@ -4597,6 +4600,10 @@ struct FuncCompilerT {
         if (k == TK_BUILTIN_EXPECT) {
             cur.pos++; cur.match(TK_LPAREN);
             ExprVal v = gen_assign(depth + 1);
+            {   // it takes and returns a long (an int needs no conversion to behave like one)
+                const TypeRec& et = env->types[ty_decay(*env, v.type_id)];
+                if (ty_is_float(et) || ty_is_i128(et) || et.kind == TY_U32 || et.kind == TY_U64) { emit_cast(ty_decay(*env, v.type_id), TID_I64); v = {TID_I64, false, 0, 0}; }
+            }
             if (cur.match(TK_COMMA)) {
                 a.push(RAX);
                 gen_assign(depth + 1);
@@ -8539,7 +8546,7 @@ struct FuncCompilerT {
             if (is_vla) {
                 name_tok = cur.pos++;
                 cur.match(TK_LBRACK);
-                gen_expr(depth + 1); // count in RAX
+                { const ExprVal nv = gen_expr(depth + 1); emit_cast(ty_decay(*env, nv.type_id), TID_I64); }   // count in RAX
                 cur.match(TK_RBRACK);
                 // Only `T a[n]` is implemented: a second dimension (`T a[n][m]`) is not.
                 if (cur.kind() == TK_LBRACK) tu_diag(*env, TUD_VLA);

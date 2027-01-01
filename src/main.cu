@@ -1256,6 +1256,15 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         // removed once they have been written, and the exit status is non-zero.
         for (const auto& w : obj_out.warnings)
             fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
+        {   // an error of the preprocessor explains what the back end says about the same file
+            const auto fe = gpu_frontend_errors();
+            bool all = false; for (const auto& e : fe) all |= e.first >= w_count;
+            if (!fe.empty()) {
+                auto& b = obj_out.errors;
+                b.erase(std::remove_if(b.begin(), b.end(), [&](const std::pair<uint32_t, std::string>& x) { for (const auto& e : fe) if (all || e.first == x.first) return true; return false; }), b.end());
+                b.insert(b.begin(), fe.begin(), fe.end());
+            }
+        }
         for (const auto& er : obj_out.errors) {
             compile_err = true;
             if (er.first < w_count) {

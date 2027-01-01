@@ -29,6 +29,7 @@
 static constexpr uint32_t PP_MAX_PARAMS     = 64;
 static constexpr uint32_t PP_MAX_HIDESET    = 16;
 static constexpr uint32_t PP_MAX_INC_DEPTH  = 32;
+static constexpr int      PP_MAX_INCLUDES   = 8192; // in one file of the command
 static constexpr uint32_t PP_MAX_IF_DEPTH   = 128;
 static constexpr uint32_t PP_CHUNK_TARGET   = 4096;
 static constexpr uint32_t PP_BLOOM_WORDS    = 4096;  // 16 KB = 131,072 bits per TU
@@ -58,7 +59,8 @@ enum DirKind : uint8_t {
     DIR_PRAGMA_ONCE  = 13,
     DIR_ELIF_0       = 14,
     DIR_ELIF_1       = 15,
-    DIR_PRAGMA_PACK  = 16
+    DIR_PRAGMA_PACK  = 16,
+    DIR_ERROR        = 17
 };
 
 enum GapFlags : uint8_t {
@@ -366,7 +368,21 @@ struct PpVfsShared {
     uint32_t             tmpl_pp_len;
     const IfBcInst*      if_bc;
     const VfsNrSeg*      nr_segs;
+    uint32_t*            errs = nullptr;   // what the walk through the files found wrong: a count, then PPE_WORDS words each (pp_error)
 };
+
+// Errors of the preprocessor: { kind, file of the command (UINT32_MAX: all), file, line, directive in vfs.d_data: start, end, 0, 0 }.
+// A walk may be done twice (k_pp_skeleton_fast gives up, k_pp_skeleton starts again): the host leaves out repetitions.
+enum PpErrKind : uint32_t { PPE_MISSING = 1, PPE_DEPTH, PPE_COUNT, PPE_ERROR, PPE_CHUNKS, PPE_IFS, PPE_MACROS };
+static constexpr uint32_t PPE_WORDS = 8, PPE_MAX = 255;
+__device__ __noinline__ void pp_error(const PpVfsShared& sh, uint32_t kind, uint32_t tu, int32_t fid, uint32_t line, uint32_t s = 0, uint32_t e = 0) {
+    if (!sh.errs) return;
+    const uint32_t i = atomicAdd(sh.errs, 1u);
+    if (i >= PPE_MAX) return;
+    uint32_t* const w = sh.errs + PPE_WORDS * (i + 1u);
+    w[0] = kind; w[1] = tu; w[2] = (uint32_t)fid; w[3] = line; w[4] = s; w[5] = e; w[6] = w[7] = 0u;
+}
+
 
 // Enriched VFS Directive Entry (built ONCE in Pass 0!)
 struct VfsDirEntry {
@@ -505,6 +521,10 @@ __device__ __noinline__ int32_t vfs_resolve_include(
     char cand[384];
     int32_t cur_inc_dir = (cur_file_id >= 0) ? vfs.d_files[cur_file_id].include_dir_id : -1;
 
+    if (rel_len > 0 && rel[0] == '/') {   // an absolute path is looked for nowhere else
+        const uint32_t clen = dev_norm_join_path(rel, 0, rel, rel_len, cand, 384);
+        return vfs_lookup_path(vfs, cand, clen);
+    }
     if (is_quoted && !is_next && cur_file_id >= 0) {
         const VfsFileEntry& cf = vfs.d_files[cur_file_id];
         uint32_t clen = dev_norm_join_path(vfs.d_paths + cf.dir_off, cf.dir_len, rel, rel_len, cand, 384);
@@ -6150,6 +6170,8 @@ __global__ void k_vfs_predecode_dirs(
         } else {
             d.resolved_fid = -2; // computed `#include MACRO`
         }
+    } else if (kw_l == 5 && dev_streq_cstr(data + kw_s, 5, "error")) {
+        d.kind = DIR_ERROR;
     } else if (kw_l == 6 && dev_streq_cstr(data + kw_s, 6, "pragma")) {
         char cl[128]; uint32_t cln = 0;
         pp_strip_comments_and_splice(data + rest_s, rlen, cl, sizeof(cl), cln);
@@ -6854,7 +6876,7 @@ __global__ void k_vfs_link_if_and_guards(
 
     for (uint32_t i = ds; i < de; i++) {
         uint8_t k = d_dirs[i].kind;
-        if (k < DIR_IFDEF || k == DIR_PRAGMA_ONCE || k == DIR_PRAGMA_PACK) continue; // Skip #define/#undef/#include/#pragma (~80% of dirs!)
+        if (k < DIR_IFDEF || k == DIR_PRAGMA_ONCE || k == DIR_PRAGMA_PACK || k == DIR_ERROR) continue; // Skip #define/#undef/#include/#pragma (~80% of dirs!)
         d_dirs[i].alt_dir_idx   = de;
         d_dirs[i].endif_dir_idx = de;
         if (k == DIR_IF || k == DIR_IF_0 || k == DIR_IF_1 || k == DIR_IFDEF || k == DIR_IFNDEF) {
@@ -7091,6 +7113,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
     auto emit_chunk = [&](int32_t fid, uint32_t global_off, uint32_t len, uint32_t lstart, uint32_t cflags, uint32_t cache_did = UINT32_MAX) {
         if (!(cflags & (CHK_TU_END | CHK_TMPL_BLOB)) && len == 0) return;
         uint32_t limit = (cflags & CHK_TU_END) ? max_chunks_per_tu : (max_chunks_per_tu > 0 ? max_chunks_per_tu - 1 : 0);
+        if (nchunks >= limit) pp_error(sh, PPE_CHUNKS, tu, fid, lstart);
         if (nchunks < limit) {
             PpChunk& c = my_chunks[nchunks++];
             c.tu_id      = tu;
@@ -7266,10 +7289,9 @@ __device__ __noinline__ void run_pp_skeleton_one(
     };
 
     auto push_file = [&](int32_t fid) {
-        if (inc_sp < (int)PP_MAX_INC_DEPTH && total_includes < 8192) {
-            int same_cnt = 0;
-            for (int k = 0; k < inc_sp; k++) if (inc_stk[k].file_id == fid) same_cnt++;
-            if (same_cnt >= 2) return;
+        if (inc_sp >= (int)PP_MAX_INC_DEPTH || total_includes >= PP_MAX_INCLUDES) {
+            pp_error(sh, inc_sp >= (int)PP_MAX_INC_DEPTH ? PPE_DEPTH : PPE_COUNT, tu, inc_sp > 0 ? inc_stk[inc_sp - 1].file_id : fid, inc_sp > 0 && inc_stk[inc_sp - 1].act_end == 0u ? inc_stk[inc_sp - 1].line - 1u : 0u);
+        } else {
             total_includes++;
             if (d_tmpl_fids && fid >= 0) d_tmpl_fids[(uint32_t)fid >> 5] |= (1u << ((uint32_t)fid & 31));
             const VfsFileEntry& f = vfs.d_files[fid];
@@ -7495,6 +7517,10 @@ __device__ __noinline__ void run_pp_skeleton_one(
                 }
                 scr.restore(sm);
             }
+            if (target < 0) {
+                if (rec_ok && inc_sp - 1 == rec_sp) rec_ok = false;
+                pp_error(sh, PPE_MISSING, tu, fr.file_id, line_start_no, dir.global_start, dir.global_end);
+            }
             if (target >= 0) {
                 if (rec_ok && inc_sp - 1 == rec_sp) {
                     rec_push_act((uint64_t)(uint32_t)target, 0u, ((uint32_t)P1ACT_INC << 28));
@@ -7518,6 +7544,11 @@ __device__ __noinline__ void run_pp_skeleton_one(
                 push_file(target);
             }
             if (d_p1_prof) t_inc += clock64() - ti0;
+            continue;
+        }
+        if (dk == DIR_ERROR) {
+            if (rec_ok && inc_sp - 1 == rec_sp) rec_ok = false;
+            pp_error(sh, PPE_ERROR, tu, fr.file_id, line_start_no, dir.global_start, dir.global_end);
             continue;
         }
         if (dk == DIR_PRAGMA_ONCE) {
@@ -7713,6 +7744,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
                     fr.line = (bd.end_global_nl - fr.base_nl) + 1;
                     fr.dir_idx = b_idx + 1;
                     if (if_sp < (int)PP_MAX_IF_DEPTH) if_endif_stk[if_sp++] = end_i;
+                    else pp_error(sh, PPE_IFS, tu, fr.file_id, line_start_no);
                     taken = true;
                     break;
                 }
@@ -8866,6 +8898,7 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
         auto emit_chunk = [&](int32_t fid, uint32_t global_off, uint32_t len, uint32_t lstart, uint32_t cflags, uint32_t cache_did = UINT32_MAX) {
             if (!(cflags & (CHK_TU_END | CHK_TMPL_BLOB)) && len == 0) return;
             uint32_t limit = (cflags & CHK_TU_END) ? max_chunks_per_tu : chunk_lim;
+            if (nchunks >= limit) pp_error(sh, PPE_CHUNKS, tu, fid, lstart);
             if (nchunks < limit) {
                 PpChunk& c = my_chunks[nchunks++];
                 c.tu_id = tu; c.file_id = fid; c.src_off = global_off; c.src_len = len;
@@ -8941,10 +8974,9 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
             }
         };
         auto push_file_scalar = [&](int32_t fid, bool warp_checked_hit = false) {
-            if (inc_sp < (int)PP_MAX_INC_DEPTH && total_includes < 8192) {
-                int same_cnt = 0;
-                for (int k = 0; k < inc_sp; k++) if (inc_stk[k].file_id == fid) same_cnt++;
-                if (same_cnt >= 2) return;
+            if (inc_sp >= (int)PP_MAX_INC_DEPTH || total_includes >= PP_MAX_INCLUDES) {
+                pp_error(sh, inc_sp >= (int)PP_MAX_INC_DEPTH ? PPE_DEPTH : PPE_COUNT, tu, inc_sp > 0 ? inc_stk[inc_sp - 1].file_id : fid, inc_sp > 0 && inc_stk[inc_sp - 1].act_end == 0u ? inc_stk[inc_sp - 1].line - 1u : 0u);
+            } else {
                 total_includes++;
                 const VfsFileEntry& f = vfs.d_files[fid];
                 uint32_t ds = d_fdir_start[fid], de = d_fdir_end[fid];
@@ -9393,6 +9425,10 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
                                 break;
                             }
                         }
+                        if (target < 0) {
+                            if (rec_ok && inc_sp - 1 == rec_sp) rec_ok = false;
+                            pp_error(sh, PPE_MISSING, tu, fr.file_id, line_start_no, dir.global_start, dir.global_end);
+                        }
                         if (target >= 0) {
                             bool rec_here = (rec_ok && inc_sp - 1 == rec_sp);
                             uint32_t word = (uint32_t)target >> 5;
@@ -9468,6 +9504,11 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
                             push_file_scalar(target, pre_p1_hit);
                         }
                         if (d_p1_prof) t_inc += clock64() - ti0;
+                        continue;
+                    }
+                    if (dk == DIR_ERROR) {
+                        if (rec_ok && inc_sp - 1 == rec_sp) rec_ok = false;
+                        pp_error(sh, PPE_ERROR, tu, fr.file_id, line_start_no, dir.global_start, dir.global_end);
                         continue;
                     }
                     if (dk == DIR_PRAGMA_ONCE) {
@@ -9563,6 +9604,7 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
                                 fr.line = (bd.end_global_nl - fr.base_nl) + 1;
                                 fr.dir_idx = b_idx + 1;
                                 if (if_sp < (int)PP_MAX_IF_DEPTH) if_endif_stk[if_sp++] = end_i;
+                                else pp_error(sh, PPE_IFS, tu, fr.file_id, line_start_no);
                                 taken = true;
                                 break;
                             }
@@ -11594,6 +11636,7 @@ struct GpuPpCache {
     PpDevBuf fb_tus;
     // Persistent Multi-PCH PpTuState snapshots (K <= 4, cloned in ~0.5ms per wave!)
     uint32_t num_pch_states = 0;
+    PpDevBuf errs;   // pp_error
     PpDevBuf pch_hash, pch_macros, pch_bloom, pch_once, pch_states;
     // Persistent cross-wave content-keyed 2-way header expansion cache
     PpDevBuf hcache_state, hcache_meta, hcache_deps, hcache_buf, hcache_bumps;
@@ -11663,6 +11706,46 @@ inline void pp_invalidate_cache() {
 inline void pp_release_cache() {
     g_pp_cache.release_all();
 }
+
+// The errors recorded in d_errs (and macro tables that were too small, from d_states) as text, for the files [0, n) of the wave;
+// tu: UINT32_MAX for what concerns all of them (the forced headers, a shared header set)
+inline void pp_collect_errors(const GpuVfs& vfs, const uint32_t* d_errs, const PpTuState* d_states, uint32_t n, bool all, std::vector<std::pair<uint32_t, std::string>>& out) {
+    std::vector<uint32_t> e(PPE_WORDS * (PPE_MAX + 1u));
+    CUDA_CHECK(cudaMemcpy(e.data(), d_errs, PPE_WORDS * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    const uint32_t cnt = e[0] < PPE_MAX ? e[0] : PPE_MAX;
+    if (d_states && n) {
+        std::vector<PpTuState> st(n);
+        CUDA_CHECK(cudaMemcpy(st.data(), d_states, sizeof(PpTuState) * n, cudaMemcpyDeviceToHost));
+        for (uint32_t t = 0; t < n; t++) if (st[t].err_code != 0) out.push_back({all ? UINT32_MAX : t, "more macros than gpucc can handle in one file (" + std::to_string(st[t].max_macros) + ")"});
+    }
+    if (!cnt) return;
+    CUDA_CHECK(cudaMemcpy(e.data(), d_errs, e.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    for (uint32_t k = 1; k <= cnt; k++) {
+        const uint32_t* w = e.data() + PPE_WORDS * k;
+        bool seen = false;
+        for (uint32_t q = 1; q < k && !seen; q++) seen = memcmp(w, e.data() + PPE_WORDS * q, 6 * sizeof(uint32_t)) == 0;
+        if (seen) continue;
+        auto text = [&](const char* d, uint32_t len) { std::string t(len, ' '); if (len) CUDA_CHECK(cudaMemcpy(&t[0], d, len, cudaMemcpyDeviceToHost)); return t; };
+        std::string at;
+        if ((int32_t)w[2] >= 0 && w[2] < vfs.num_files) {
+            VfsFileEntry f;
+            CUDA_CHECK(cudaMemcpy(&f, vfs.d_files + w[2], sizeof f, cudaMemcpyDeviceToHost));
+            at = text(vfs.d_paths + f.path_off, f.path_len);
+            if (w[3]) at += ":" + std::to_string(w[3]);
+            at += ": ";
+        }
+        std::string dir = w[5] > w[4] ? text(vfs.d_data + w[4], w[5] - w[4] < 300u ? w[5] - w[4] : 300u) : std::string();
+        while (!dir.empty() && (dir.back() == '\n' || dir.back() == '\r' || dir.back() == ' ')) dir.pop_back();
+        const size_t h = dir.find_first_not_of(" \t");
+        if (h != std::string::npos) dir = dir.substr(h);
+        static const char* const what[] = { "", "no such file: ", "include files nested more than 32 deep", "more than 8192 include files in one file", "", "too many directives in one file (compile fewer files at a time: --batch-size)",
+                                            "#if nested more than 128 deep", "" };
+        out.push_back({all ? UINT32_MAX : w[1], at + (w[0] < 8u ? what[w[0]] : "") + ((w[0] == PPE_MISSING || w[0] == PPE_ERROR) ? dir : std::string())});
+    }
+}
+inline std::vector<std::pair<uint32_t, std::string>>& pp_errors() { static std::vector<std::pair<uint32_t, std::string>> e; return e; }   // of the last wave
+inline std::vector<std::pair<uint32_t, std::string>>& pp_errors_shared() { static std::vector<std::pair<uint32_t, std::string>> e; return e; }   // forced headers: until they are read again
+inline std::vector<std::pair<uint32_t, std::string>>& pp_errors_pch() { static std::vector<std::pair<uint32_t, std::string>> e; return e; }
 
 inline void pp_ensure_vfs_pass0(const GpuVfs& vfs, bool heavy_hdrs, bool linux_hdrs) {
     GpuPpCache& C = g_pp_cache;
@@ -11937,12 +12020,16 @@ inline void pp_ensure_vfs_pass0(const GpuVfs& vfs, bool heavy_hdrs, bool linux_h
     CUDA_CHECK(cudaMemset(d_reinc_tmpl, 0, once_words * sizeof(uint32_t)));
 
     PpVfsShared sh{d_defs, d_params, d_text, nullptr, 0, nullptr, (const VfsNrSeg*)C.vmd_nr_segs.ptr};
+    sh.errs = C.errs.ensure<uint32_t>(PPE_WORDS * (PPE_MAX + 1u));
+    CUDA_CHECK(cudaMemset(sh.errs, 0, PPE_WORDS * sizeof(uint32_t)));
     char* d_tscr = C.skel_scr.ensure<char>(65536);
     PpChunk* d_tchunks = C.raw_chunks.ensure<PpChunk>(4096);
     k_pp_build_template<<<1, 1>>>(
         vfs, sh, d_tstate, d_tscr, 65536,
         d_dirs, total_dirs, d_fdir_s, d_fdir_e, d_fbase_nl, d_pure_g,
         d_pids, num_predefs, d_tchunks, 4096, d_cnts + 4, d_tmpl_fids);
+    pp_errors_shared().clear();
+    pp_collect_errors(vfs, sh.errs, d_tstate, 1, true, pp_errors_shared());
     if (tr0) cudaEventRecord(p0e[5]);
 
     // Pass 0.5: Fold ALL template-constant #ifdef/#ifndef/#if/#elif (e.g. Linux IS_ENABLED(CONFIG_*)) ONCE in parallel!
@@ -12165,6 +12252,8 @@ inline void run_gpu_preprocessor(
         (const IfBcInst*)C.if_bc.ptr,
         (const VfsNrSeg*)C.vmd_nr_segs.ptr
     };
+    sh.errs = C.errs.ensure<uint32_t>(PPE_WORDS * (PPE_MAX + 1u));
+    CUDA_CHECK(cudaMemset(sh.errs, 0, PPE_WORDS * sizeof(uint32_t)));
 
     PpP1HdrCache p1h{
         (uint32_t*)C.p1_hdr_state.ptr,
@@ -12239,6 +12328,11 @@ inline void run_gpu_preprocessor(
             (const uint8_t*)C.file_pure_guard.ptr,
             d_raw_chunks, d_tu_ccnt, max_chunks_per_tu, d_pch_st ? d_tu_pch_id : nullptr,
             d_p1_prof, p1h, once_words, iffb, d_fb_tus);
+    }
+    {
+        auto& errs = save_as_pchs ? pp_errors_pch() : pp_errors();
+        errs.clear();
+        pp_collect_errors(vfs, sh.errs, d_states, num_tus, save_as_pchs, errs);
     }
     if (save_as_pchs && num_tus > 0) {
         // Persist post-skeleton PCH macro & pragma_once states in VRAM for all subsequent waves!
@@ -12620,6 +12714,8 @@ inline void run_gpu_pp_refresh_pch_states(
         (const IfBcInst*)C.if_bc.ptr,
         (const VfsNrSeg*)C.vmd_nr_segs.ptr
     };
+    sh.errs = C.errs.ensure<uint32_t>(PPE_WORDS * (PPE_MAX + 1u));
+    CUDA_CHECK(cudaMemset(sh.errs, 0, PPE_WORDS * sizeof(uint32_t)));
 
     PpP1HdrCache p1h{
         (uint32_t*)C.p1_hdr_state.ptr,
@@ -12645,6 +12741,8 @@ inline void run_gpu_pp_refresh_pch_states(
         (const uint32_t*)C.fdir_e.ptr, (const uint32_t*)C.fbase_nl.ptr,
         (const uint8_t*)C.file_pure_guard.ptr,
         d_raw_chunks, d_tu_ccnt, max_chunks_per_tu, nullptr, nullptr, p1h, once_words, iffb);
+    pp_errors_pch().clear();
+    pp_collect_errors(vfs, sh.errs, d_states, num_pchs, true, pp_errors_pch());
 
     uint16_t*   dp_hash   = C.pch_hash.ensure<uint16_t>((size_t)num_pchs * hash_cap_per_tu);
     PpMacroVer* dp_macros = C.pch_macros.ensure<PpMacroVer>((size_t)num_pchs * max_macros_per_tu);
