@@ -121,7 +121,7 @@ struct VrS {
     uint32_t *R0, *EB, *AB, *TC, *KM, *K1, *K2; uint32_t nmark; bool anyaddr; uint32_t frame0; bool kills;
     uint32_t *DW, *HM, *MK; uint32_t id0, turn;
     uint32_t *TL, *TN, *TX; uint32_t ntr;      // VR_SPLIT: loads and stores where a slot changes between memory and register (vr_split)
-    uint32_t *VT, *TI, *TO;    // VR_SPLIT: address in a slot nothing else reaches: the `lea` it came from + 1, VR_VMANY, 0 none; slots that hold one at a block's start / end
+    uint32_t *VT, *TI, *TO, *TD;    // VR_SPLIT: address in a slot nothing else reaches: the `lea` it came from + 1, VR_VMANY, 0 none; slots that hold one at a block's start / end
     uint32_t *FW;              // VR_FACTS: fact word of each op
     uint32_t *LZ; uint32_t lazy, lhome;     // callee-saved registers saved where they are needed (bits as in used_callee_mask), what to insert, their first home
     uint32_t nhome, frame;
@@ -626,10 +626,10 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
     const uint32_t W = s.WV;
     s.USE = s.get(s.B * W); s.DEF = s.get(s.B * W); s.LIN = s.get((s.B + 1u) * W); s.EB = s.get((s.B + 1u) * W); s.AB = s.get((s.B + 1u) * W); s.TC = s.get(s.m);
     s.VT = s.TI = s.TO = nullptr;
-    if ((s.mode & VR_SPLIT) && s.NS) { s.VT = s.get(s.NS); s.TI = s.get((s.B + 1u) * W); s.TO = s.get((s.B + 1u) * W); }
+    if ((s.mode & VR_SPLIT) && s.NS) { s.VT = s.get(s.NS); s.TI = s.get((s.B + 1u) * W); s.TO = s.get((s.B + 1u) * W); s.TD = s.get(s.B + 1u); }
     if (s.full() || !vr_marks(sy, s, lane)) return VR_ROOM;
     if (s.VT) for (uint32_t v = lane; v < s.NS; v += VrLanes<SY>::N) s.VT[v] = 0u;
-    if (s.VT) for (uint32_t x = lane; x < (s.B + 1u) * W; x += VrLanes<SY>::N) { s.TI[x] = 0u; s.TO[x] = 0u; }
+    if (s.VT) for (uint32_t x = lane; x < (s.B + 1u) * W; x += VrLanes<SY>::N) { s.TI[x] = 0u; s.TO[x] = 0u; if (x <= s.B) s.TD[x] = 0u; }
     // (scratch: USE = variables whose scope ends at the block's first op, DEF[b * W] = RB)
     uint32_t my = 0u;
     for (uint32_t b = s.b0; b < s.b1; b++) {
@@ -655,7 +655,7 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
                 // (LIN is free until the liveness: what came in and out the time before; bit 4, RSP, says that there was one)
                 uint32_t R = s.DEF[b * W];
                 uint32_t& seen = s.LIN[b * W];
-                if (it == 0u || anew || (seen & 0xFFFFu) != (R | 16u)) {
+                if (it == 0u || anew || (seen & 0xFFFFu) != (R | 16u) || (s.VT && s.TD[b] >= it)) {       // (TD: the round in which something new came in, + 1)
                     const uint32_t in = R; uint32_t ob[16];
                     for (uint32_t k = 0; k < 16u; k++) ob[k] = 0u;
                     if (s.VT) for (uint32_t w = 0; w < W; w++) s.TO[b * W + w] = s.TI[b * W + w];
@@ -671,7 +671,7 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
                         if (x & ~s.AB[t * W + w]) { vr_or(&s.AB[t * W + w], x); ch = 1u; }
                         if (!s.VT) continue;
                         const uint32_t y = s.TO[b * W + w] & ~s.USE[t * W + w] & ~vr_dies(s, b, h, w);
-                        if (y & ~s.TI[t * W + w]) { vr_or(&s.TI[t * W + w], y); cv = 1u; }
+                        if (y & ~s.TI[t * W + w]) { vr_or(&s.TI[t * W + w], y); vr_max(&s.TD[t], it + 1u); ch = 1u; }
                     }
                 }
             }
@@ -988,8 +988,9 @@ __host__ __device__ __forceinline__ void vr_join(uint32_t* P, uint32_t x, uint32
     }
 }
 // fn(b, t, out node, place of the in node in INT, variable) for each variable that goes along an edge b -> t out of this lane's blocks.
+// PM: only these variables (inv: only the others)
 template <class FN>
-__host__ __device__ __forceinline__ void vr_edges(const VrS& s, FN fn) {
+__host__ __device__ __forceinline__ void vr_edges(const VrS& s, const uint32_t* PM, bool inv, FN fn) {
     const uint32_t W = s.WV;
     for (uint32_t b = s.b0; b < s.b1; b++) for (uint32_t h = 0; h < 2u; h++) {
         const uint32_t t = h ? s.S2[b] : s.S1[b];
@@ -998,6 +999,7 @@ __host__ __device__ __forceinline__ void vr_edges(const VrS& s, FN fn) {
         for (uint32_t w = 0; w < W; w++) {
             const uint32_t in = s.LIN[t * W + w], out = vr_liveout(s, b, w);
             uint32_t z = in & ~vr_dies(s, b, h, w);
+            if (PM) z &= inv ? ~PM[w] : PM[w];
             while (z) {
                 const uint32_t below = (z & (0u - z)) - 1u, v = 32u * w + vr_low(z); z &= z - 1u;
                 fn(b, t, ko + vr_popc(out & below), ki + vr_popc(in & below), v);
@@ -1035,18 +1037,18 @@ __host__ __device__ __forceinline__ uint32_t vr_end_ok(const VrS& s, uint32_t b,
 }
 // Pins at the edges. FL[place in INT]: bit 0 a node in memory comes in, bit 1 another one; 4: both kinds or no room at the entry.
 template <class SY>
-__host__ __device__ __noinline__ bool vr_split(SY& sy, VrS& s, uint32_t lane, uint32_t nin, uint32_t* FL) {
+__host__ __device__ __noinline__ bool vr_split(SY& sy, VrS& s, uint32_t lane, uint32_t nin, uint32_t* FL, const uint32_t* PM) {
     const uint32_t N = VrLanes<SY>::N;
     for (uint32_t it = 0; it < 24u; it++) {
         for (uint32_t k = lane; k < nin; k += N) FL[k] = 0u;
         sy.sync();
-        vr_edges(s, [&](uint32_t, uint32_t, uint32_t o, uint32_t i, uint32_t) { const uint32_t f = (s.NV[o] & 0x10000u) ? 1u : 2u; vr_or(&FL[i], f); });
+        vr_edges(s, PM, false, [&](uint32_t, uint32_t, uint32_t o, uint32_t i, uint32_t) { const uint32_t f = (s.NV[o] & 0x10000u) ? 1u : 2u; vr_or(&FL[i], f); });
         sy.sync();
         uint32_t ch = 0u;
-        vr_edges(s, [&](uint32_t b, uint32_t t, uint32_t o, uint32_t i, uint32_t v) {
+        vr_edges(s, PM, false, [&](uint32_t b, uint32_t t, uint32_t o, uint32_t i, uint32_t) {
             const uint32_t x = s.INT[i]; const bool po = (s.NV[o] & 0x10000u) != 0u, pi = (s.NV[x] & 0x10000u) != 0u;
             if (po == pi) return;
-            if (v >= 16u && ((FL[i] != 3u && vr_entry_ok(s, t, po)) || vr_end_ok(s, b, po))) return;
+            if ((FL[i] != 3u && vr_entry_ok(s, t, po)) || vr_end_ok(s, b, po)) return;
             vr_or(&s.NV[po ? x : o], 0x20000u); ch = 1u;
         });
         if (!sy.any(ch != 0u)) return true;
@@ -1057,11 +1059,11 @@ __host__ __device__ __noinline__ bool vr_split(SY& sy, VrS& s, uint32_t lane, ui
 }
 // The list, once the webs are known. (Of an entry only the first edge into it is asked: RP.)
 template <class SY>
-__host__ __device__ __noinline__ uint32_t vr_changes(SY& sy, VrS& s, uint32_t lane, const uint32_t* FL, const uint32_t* RP) {
+__host__ __device__ __noinline__ uint32_t vr_changes(SY& sy, VrS& s, uint32_t lane, const uint32_t* FL, const uint32_t* RP, const uint32_t* PM) {
     uint32_t cnt = 0u, at = 0u;
     for (int fill = 0; fill < 2; fill++) {
         if (fill) { at = vr_scan(sy, s, lane, cnt, s.ntr); if (s.ntr == 0u) return VR_OK; s.TL = s.get(2u * s.ntr); s.TX = s.get(s.ntr); s.TN = s.get(s.m); if (s.full()) return VR_ROOM; }
-        vr_edges(s, [&](uint32_t b, uint32_t t, uint32_t o, uint32_t i, uint32_t) {
+        vr_edges(s, PM, false, [&](uint32_t b, uint32_t t, uint32_t o, uint32_t i, uint32_t) {
             const uint32_t x = s.INT[i]; const bool po = (s.NV[o] & 0x10000u) != 0u, pi = (s.NV[x] & 0x10000u) != 0u;
             if (po == pi) return;
             const bool in = FL[i] != 3u && vr_entry_ok(s, t, po);
@@ -1127,20 +1129,25 @@ __host__ __device__ __noinline__ uint32_t vr_webs(SY& sy, VrS& s, uint32_t lane)
     for (uint32_t k = lane; k < NN; k += N) P[k] = k;
     if (sy.any(bad != 0u)) return VR_WALK;
     sy.sync();
-    uint32_t *FL = nullptr, *RP = nullptr;
+    uint32_t *FL = nullptr, *RP = nullptr, *PM = nullptr;      // PM: slots with a node that has to be in memory
     s.ntr = 0u;
     if ((s.mode & VR_SPLIT) && s.NS) {
-        FL = s.get(nin); RP = s.get(nin);
+        FL = s.get(nin); RP = s.get(nin); PM = s.get(W);
         if (s.full()) return VR_ROOM;
-        if (!vr_split(sy, s, lane, nin, FL)) FL = nullptr;
+        for (uint32_t w = lane; w < W; w += N) PM[w] = 0u;
+        sy.sync();
+        for (uint32_t k = lane; k < NN; k += N) { const uint32_t v = s.NV[k]; if ((v & 0x10000u) && (v & 0xFFFFu) >= 16u) { const uint32_t x = v & 0xFFFFu; vr_or(&PM[x >> 5], 1u << (x & 31u)); } }
+        sy.sync();
+        if (!vr_split(sy, s, lane, nin, FL, PM)) FL = nullptr;
     }
-    if (!FL) vr_edges(s, [&](uint32_t, uint32_t, uint32_t o, uint32_t i, uint32_t) { vr_join(P, o, s.INT[i]); });
+    if (!FL) vr_edges(s, nullptr, false, [&](uint32_t, uint32_t, uint32_t o, uint32_t i, uint32_t) { vr_join(P, o, s.INT[i]); });
     else {
         for (uint32_t k = lane; k < nin; k += N) RP[k] = 0xFFFFFFFFu;
         sy.sync();
-        vr_edges(s, [&](uint32_t, uint32_t, uint32_t o, uint32_t i, uint32_t) { vr_min(&RP[i], o); });
+        vr_edges(s, PM, true, [&](uint32_t, uint32_t, uint32_t o, uint32_t i, uint32_t) { vr_join(P, o, s.INT[i]); });
+        vr_edges(s, PM, false, [&](uint32_t, uint32_t, uint32_t o, uint32_t i, uint32_t) { vr_min(&RP[i], o); });
         sy.sync();
-        vr_edges(s, [&](uint32_t, uint32_t t, uint32_t o, uint32_t i, uint32_t) {
+        vr_edges(s, PM, false, [&](uint32_t, uint32_t t, uint32_t o, uint32_t i, uint32_t) {
             const uint32_t x = s.INT[i]; const bool po = (s.NV[o] & 0x10000u) != 0u;
             if (po == ((s.NV[x] & 0x10000u) != 0u)) vr_join(P, o, x);
             else if (FL[i] != 3u && vr_entry_ok(s, t, po)) vr_join(P, o, RP[i]);      // (one load or store for all edges into the block: one register)
@@ -1158,7 +1165,7 @@ __host__ __device__ __noinline__ uint32_t vr_webs(SY& sy, VrS& s, uint32_t lane)
     sy.sync();
     for (uint32_t k = lane; k < NN; k += N) s.WEB[k] = P[s.WEB[k]];
     sy.sync();
-    if (FL) { const uint32_t e = vr_changes(sy, s, lane, FL, RP); if (e != VR_OK) return e; }
+    if (FL) { const uint32_t e = vr_changes(sy, s, lane, FL, RP, PM); if (e != VR_OK) return e; }
     if (!s.ntr) s.top = top1;
     else if (top1 + 3u * s.ntr + s.m + 12u <= (uint32_t)(s.TL - s.A)) {     // (down over what was only needed until here)
         s.top = top1;

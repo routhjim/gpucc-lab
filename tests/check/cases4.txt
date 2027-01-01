@@ -1,0 +1,150 @@
+= assignment to a number | no object | 1
+void f(int x) { 5 = x; }
+-
+void f(int x) { int y; y = x = 5; (y) = 3; }
+= assignment to a sum | no object | 1
+void f(int x, int y) { x + y = 3; }
+-
+void f(int *x, int y) { *(x + y) = 3; y[x] = 2; }
+= assignment to a call | no object | 2
+int g(void);
+void f(void) { g() = 3; }
+-
+int *g(void);
+void f(void) { *g() = 3; g()[1] = 4; }
+= assignment to a cast | no object | 1
+void f(int x) { (long)x = 3; }
+-
+void f(int x) { *(long *)&x = 3; (int){ 1 } = 2; }
+= assignment to ?: | no object | 1
+void f(int c, int x, int y) { (c ? x : y) = 3; }
+-
+void f(int c, int x, int y) { *(c ? &x : &y) = 3; }
+= assignment to an array | cannot be changed as a whole | 1
+void f(void) { int a[2], b[2]; a = b; }
+-
+void f(int a[2]) { int b[2]; a = b; struct { int c[2]; } x, y; x = y; }
+= assignment to a const variable | 'x' is const | 1
+void f(void) { const int x = 1; x = 2; }
+-
+void f(const int *y, int *const z) { const int x = 1; int v = x; v = 2; y = &v; *z = 3; const int *w; w = y; }
+= a const variable is counted up | is const | 1
+void f(const int *p) { (*p)++; }
+-
+void f(const int *p) { p++; }
+= a const element | is const | 1
+const int a[3]; void f(void) { a[1] += 3; }
+-
+const int a[3]; void f(void) { int b[3]; b[1] += a[1]; }
+= a const member | is const | 2
+struct s { int a; };
+void f(const struct s *p) { p->a = 1; }
+-
+struct s { int a; int *b; };
+void f(const struct s *p) { *p->b = 1; }
+= a structure with a const member | member that is const | 2
+struct s { const int a; };
+void f(struct s *p, struct s *q) { *p = *q; }
+-
+struct s { const int *a; };
+void f(struct s *p, struct s *q) { *p = *q; struct { const int a; } x = { 1 }; }
+= ++ on a number | no object | 1
+int f(int x) { return ++3; }
+-
+int f(int x) { return + +3 + x++ + ++x; }
+= ++ on a call | no object | 2
+int g(void);
+int f(void) { return g()++; }
+-
+int *g(void);
+int f(void) { return (*g())++; }
+= the address of a number | needs an object | 1
+int *f(void) { return &7; }
+-
+int *f(void) { static int x[2]; return &(int){ 7 } ? &x[1] : &*x; }
+= the address of a bit-field | bit-field has no address | 2
+struct s { int a : 3; };
+void *f(struct s *x) { return &x->a; }
+-
+struct s { int a : 3; int b; };
+void *f(struct s *x) { return &x->b; }
+= the address of a register variable | register variable | 1
+void g(int *); void f(void) { register int x; g(&x); }
+-
+void g(int *); void f(void) { register int *x = 0; g(&*x); g(x); }
+= a product with a pointer | '*' cannot be used | 1
+long f(int *p) { return p * 2; }
+-
+long f(int *p) { return *p * 2; }
+= a sum of pointers | '+' cannot be used | 1
+int *f(int *p) { return p + p; }
+-
+int *f(int *p) { return p + (p - p) + 1; }
+= the difference of other pointers | '-' cannot be used | 1
+long f(int *p, long *q) { return p - q; }
+-
+long f(int *p, const int *q) { return p - q; }
+= a remainder of a double | '%' cannot be used | 1
+int f(double d) { return d % 2; }
+-
+int f(double d) { return (int)d % 2 + (d > 2) + !d; }
+= a shift of a double | '<<' cannot be used | 1
+int f(double d) { return d << 2; }
+-
+int f(double d) { return d * (1 << 2); }
+= minus a pointer | '-' cannot be used | 1
+long f(int *p) { return -p; }
+-
+long f(int *p) { return -*p - -(long)p; }
+= ~ on a double | '~' cannot be used | 1
+int f(double d) { return ~d; }
+-
+int f(double d) { return ~(int)d + -d; }
+= a pointer is added to | '+' cannot be used | 1
+void f(int *p, int *q) { p += q; }
+-
+void f(int *p, int *q) { p += *q; p -= 2; }
+= a pointer as a double | cannot be cast | 1
+double f(int *p) { return (double)p; }
+-
+double f(int *p) { return (double)(long)p; }
+= a cast to a structure | cannot be cast | 2
+struct s { int a; };
+struct s f(int x) { return (struct s)x; }
+-
+struct s { int a; }; union u { int a; };
+struct s f(int x) { union u y = (union u)x; return (struct s){ x }; }
+= a call in a static initial value | has to be a constant | 2
+int g(void);
+int x = g();
+-
+int g(void);
+int (*x)(void) = g, *y = (int *)&x, z = sizeof(g()), a[3], *b = a + 1, c = (1 ? 2 : 3) + (int)2.5; void f(void) { int w = g(); }
+= a variable in a static initial value | has to be a constant | 2
+int a = 1;
+int x[] = { 1, a + 2 };
+-
+static const int a = 1; enum { B = 2 }; struct { int c, d[2]; } e;
+int x[] = { 1, B + 2 }, *y = &e.d[1], *z = e.d; void f(int p) { int q[] = { p }; static int *r = &e.c; }
+= a variable in a static local | has to be a constant | 1
+int f(int x) { static int y = x; return y; }
+-
+int f(int x) { static int y = 3; int z = x; return y + z; }
+= a designator outside | outside of the array | 1
+int a[2] = { [5] = 1 };
+-
+int a[] = { [5] = 1, 2, [0 ... 3] = 4 }, b[7] = { [6] = sizeof a == 28 ? 1 : 2 };
+= an array set from an array | cannot be set from | 1
+void f(void) { int a[2]; int b[2] = a; }
+-
+void f(void) { char a[2] = "a", b[] = { "abc" }, c[2][3] = { "ab", { "c" } }; int *d = (int[]){ 1, 2 }; }
+= a variable length outside | cannot be variable | 2
+int n;
+int a[n];
+-
+enum { n = 3 };
+int a[n]; void f(int m) { int b[m]; }
+= a variable length with initial values | variable length | 1
+void f(int n) { int a[n] = { 1 }; }
+-
+void f(int n) { int a[n]; int b[] = { n, n }; }

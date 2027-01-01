@@ -153,7 +153,7 @@ for o in $objs; do [ -f $o ] || { echo "not linked: $o missing (see $B/*.log)" >
 relink=
 for o in $objs; do [ $o -nt $B/gpucc ] && relink=1; done
 if [ -n "$relink" ] || [ "$force" = " link " ]; then
-  $CXX $COMMON --hip-link $objs -o $B/gpucc -L$R/lib -lamdhip64 -lpthread -ldl -Wl,-rpath,$R/lib -Wl,--export-dynamic-symbol=pthread_create && echo LINKED
+  $CXX $COMMON --hip-link $objs -o $B/gpucc -L$R/lib -lamdhip64 -lpthread -ldl -Wl,-rpath,$R/lib -Wl,--export-dynamic-symbol=pthread_create -Wl,--build-id=sha1 && echo LINKED
 else
   echo "up to date"
 fi

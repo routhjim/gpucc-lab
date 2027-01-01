@@ -5,7 +5,7 @@ and scripts/suites/speclike.py (xz, x264); targets.json holds the functions chos
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 T = json.load(open(os.path.join(HERE, "targets.json"))) if os.path.exists(os.path.join(HERE, "targets.json")) else {}
-GNUC4 = ["-D__GNUC__=4", "-D__GNUC_MINOR__=8", "-D__float128=long double", "-D_Float128=long double"]
+GNUC4 = ["-D__GNUC__=4", "-D__GNUC_MINOR__=8"]
 GNUC7 = ["-D__GNUC__=7", "-D__GNUC_MINOR__=5", "-D__USER_LABEL_PREFIX__=", "-D_Float128=long double", "-D__builtin_isfinite(x)=((x)-(x)==0)"]
 X264 = ["--threads", "1", "--fps", "25", "--no-progress", "--quiet"]
 

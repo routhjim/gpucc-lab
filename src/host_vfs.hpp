@@ -858,7 +858,40 @@ struct HostVfsBuilder {
         }
     }
 
+    // `__has_include(<x.h>)` and `__has_include("x.h")` in #if and #elif: whether the file is there depends on nothing but this file's place,
+    // so the answer is written into the text here (1 or 0 and blanks) and the preprocessor on the GPU needs no file that is only asked for.
+    // Returns whether there was such a question; not_there: paths that were looked for in vain.
+    bool answer_has_include(char* s, size_t n, const std::string& np, int32_t inc_dir_id, std::vector<std::string>& not_there) const {
+        bool any = false; char* const end = s + n;
+        for (char* p = s; (p = (char*)memmem(p, (size_t)(end - p), "__has_include", 13)) != nullptr; ) {
+            char* const at = p; p += 13; const bool next = end - p >= 5 && memcmp(p, "_next", 5) == 0; if (next) p += 5;
+            while (p < end && (*p == ' ' || *p == '\t')) p++;
+            if (p >= end || *p != '(') continue;       // (`#ifdef __has_include`, `defined(__has_include)`)
+            char* b = at; while (b > s && !(b[-1] == '\n' && !(b - 1 > s && b[-2] == '\\'))) b--;      // the start of the logical line
+            while (b < at && (*b == ' ' || *b == '\t')) b++;
+            if (*b != '#') continue;
+            for (b++; b < at && (*b == ' ' || *b == '\t'); b++) {}
+            if (!(memcmp(b, "if", 2) == 0 && b[2] != 'd' && b[2] != 'n') && memcmp(b, "elif", 4) != 0) continue;
+            for (p++; p < end && (*p == ' ' || *p == '\t'); p++) {}
+            const char cl = p < end && *p == '"' ? '"' : p < end && *p == '<' ? '>' : 0; if (!cl) continue;      // (a name by a macro: not done)
+            char* const ns = p + 1; char* ne = ns; while (ne < end && *ne != cl && *ne != '\n') ne++;
+            if (ne >= end || *ne != cl) continue;
+            char* e = ne + 1; while (e < end && (*e == ' ' || *e == '\t')) e++;
+            if (e >= end || *e != ')') continue;
+            const std::string rel(ns, (size_t)(ne - ns)); bool there = false;
+            auto look = [&](const std::string& f) { struct stat st; const std::string q = norm_path(f); if (::stat(q.c_str(), &st) == 0 && S_ISREG(st.st_mode)) there = true; else not_there.push_back(q); };
+            if (!rel.empty() && rel[0] == '/') look(rel);
+            else {
+                if (cl == '"' && !next) look(dirname_of(np) + "/" + rel);
+                for (size_t k = next && inc_dir_id >= 0 ? (size_t)inc_dir_id + 1 : 0; k < inc_dirs.size() && !there; k++) look(inc_dirs[k] + "/" + rel);
+            }
+            memset(at, ' ', (size_t)(e + 1 - at)); *at = there ? '1' : '0'; any = true; p = e + 1;
+        }
+        return any;
+    }
+
     struct RawFileBuf {
+        std::vector<std::string> not_there;      // asked for by __has_include
         std::string np;
         std::shared_ptr<DaemonCachedFile> cached;
         RawByteVec  data;
@@ -944,6 +977,7 @@ struct HostVfsBuilder {
 
         std::vector<VfsIncReq> incs;
         scan_cr_and_includes_avx2(buf.data(), rd, incs);
+        const bool asks = answer_has_include(buf.data(), rd, np, inc_dir_id, rf.not_there);
 
         uint64_t g_hash = 0;
         std::string g_name;
@@ -951,7 +985,7 @@ struct HostVfsBuilder {
             detect_include_guard(buf.data(), rd, g_hash, g_name);
         }
 
-        if (daemon_cache) {
+        if (daemon_cache && !asks) {       // (the answer may be another one next time)
             auto cf = std::make_shared<DaemonCachedFile>();
             cf->st_dev = st.st_dev;
             cf->st_ino = st.st_ino;
@@ -981,6 +1015,7 @@ struct HostVfsBuilder {
         auto it = path_to_id.find(rf.np);
         if (it != path_to_id.end()) return it->second;
         if (!rf.ok) { missing_paths.insert(rf.np); return -1; }
+        for (auto& q : rf.not_there) if (!path_to_id.count(q)) missing_paths.insert(q);
 
         uint32_t data_off = cur_data_off;
         size_t blen = rf.bytes_len();
@@ -1842,6 +1877,7 @@ struct HostVfsBuilder {
         pd += (is_c11 || is_kernel) ? "#define __STDC_VERSION__ 201112L\n" : "#define __STDC_VERSION__ 199901L\n";
         pd +=
             "#define __GPUCC__ 1\n"
+            "#define __VERSION__ \"gpucc\"\n"
             "#define __x86_64__ 1\n"
             "#define __x86_64 1\n"
             "#define __amd64__ 1\n"
@@ -1898,7 +1934,30 @@ struct HostVfsBuilder {
             "#define __DATE__ \"Dec 26 2026\"\n"
             "#define __TIME__ \"00:00:00\"\n"
             "#define _Pragma(x)\n"
+            "#define __has_include __has_include\n"      // (answered in answer_has_include; here for #ifdef)
+            "#define __has_include_next __has_include_next\n"
+            "#define __FILE__ __FILE__\n"
+            "#define __LINE__ __LINE__\n"
             "#define static_assert _Static_assert\n";
+        {   // the integer types of <stdint.h> and their limits on x86-64 (SysV)
+            auto def = [&](const std::string& n, const char* v) { pd += "#define __" + n + "__ " + v + "\n"; };
+            static const struct { const char *bits, *st, *ut, *sm, *um; } I[] = {
+                {"8", "signed char", "unsigned char", "127", "255"}, {"16", "short", "unsigned short", "32767", "65535"},
+                {"32", "int", "unsigned int", "2147483647", "4294967295U"}, {"64", "long", "unsigned long", "9223372036854775807L", "18446744073709551615UL"}};
+            for (int k = 0; k < 4; k++) {
+                const std::string b = I[k].bits;
+                def("INT" + b + "_MAX", I[k].sm); def("UINT" + b + "_MAX", I[k].um);
+                for (const char* kind : {"LEAST", "FAST"}) {       // the fast ones have 64 bits from 16 on
+                    const auto& t = kind[0] == 'F' && k > 0 ? I[3] : I[k]; const std::string n = std::string("INT_") + kind + b;
+                    def(n + "_TYPE", t.st); def("U" + n + "_TYPE", t.ut); def(n + "_MAX", t.sm); def("U" + n + "_MAX", t.um); def(n + "_WIDTH", t.bits);
+                }
+            }
+            for (const char* n : {"INTMAX", "INTPTR", "PTRDIFF"}) { def(std::string(n) + "_MAX", I[3].sm); def(std::string(n) + "_WIDTH", "64"); }
+            for (const char* n : {"UINTMAX", "UINTPTR", "SIZE"}) def(std::string(n) + "_MAX", I[3].um);
+            for (const char* n : {"WCHAR", "SIG_ATOMIC"}) { def(std::string(n) + "_MAX", I[2].sm); def(std::string(n) + "_MIN", "(-2147483647 - 1)"); def(std::string(n) + "_WIDTH", "32"); }
+            def("SIZE_WIDTH", "64"); def("INT_WIDTH", "32"); def("SIG_ATOMIC_TYPE", "int"); def("WINT_MAX", I[2].um); def("WINT_MIN", "0U"); def("WINT_WIDTH", "32");
+            def("CHAR16_TYPE", I[1].ut); def("CHAR32_TYPE", I[2].ut);
+        }
         if (compile_flags & CF_UNSIGNED_CHAR) {
             pd += "#define __CHAR_UNSIGNED__ 1\n";
         }

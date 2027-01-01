@@ -1,0 +1,64 @@
+= old:a number for a pointer | a cast is missing | 1
+void f(int x) { int *p = x; }
+-
+void f(int x) { int *p = 0, *q = (int *)(long)x; p = (void *)0; p = 1 - 1; }
+= old:a pointer for a number | a cast is missing | 1
+int f(int *p) { int x; x = p; return x; }
+-
+int f(int *p) { int x; _Bool b = p; x = *p; return x + b; }
+= old:another pointer | needs 'int *' | 1
+void f(long *p) { int *q = p; }
+-
+void f(unsigned *p, void *v) { int *q = p; q = v; v = q; const int *r = q; unsigned char *c = (char *)p; }
+= old:another structure behind a pointer | needs | 2
+struct s { int a; }; struct t { int a; };
+void f(struct s *p) { struct t *q = p; }
+-
+struct s { int a; }; typedef struct s t;
+void f(struct s *p) { t *q = p; const struct s *r = p; }
+= old:a pointer to a pointer for a pointer | argument 1 | 2
+void g(int *);
+void f(int *p) { g(&p); }
+-
+void g(int **); void h(int (*)[3]);
+void f(int *p) { int a[2][3]; g(&p); h(a); h(&a[1]); }
+= old:a number as an argument | argument 1 | 2
+unsigned long strlen(const char *);
+int f(void) { return strlen('a'); }
+-
+unsigned long strlen(const char *);
+int f(void) { return strlen("a") + strlen(0); }
+= old:another function | needs | 2
+void g(int);
+void (*p)(long) = g;
+-
+void g(int); void h();
+void (*p)(int) = g, (*q)(int) = &g, (*r)(int) = h;
+= old:a pointer is returned for a number | value of return | 1
+int f(char *p) { return p; }
+-
+int f(char *p) { return *p; } int *g(void) { return 0; }
+= old:a value from a void function | without a result | 1
+void f(void) { return 1; }
+-
+void g(void); void f(void) { return; } void h(void) { return g(); }
+= old:return without a value | return without a value | 1
+int f(int x) { if (x) return; return 1; }
+-
+int f(int x) { if (x) return 2; }
+= old:function without a type | no type | 1
+f(void) { return 1; }
+-
+int f(void) { return 1; }
+= old:variable without a type | no type | 1
+static x;
+-
+static int x;
+= old:two pointers in ?: | do not go together | 1
+void *f(int c, int *a, long *b) { return c ? a : b; }
+-
+void *f(int c, int *a, void *b) { return c ? a : c ? b : c ? 0 : a; }
+= old:a pointer and a number in ?: | do not go together | 1
+void *f(int c, int *a, int b) { return c ? a : b; }
+-
+void *f(int c, int *a, int b) { return c ? a : (void *)0; }

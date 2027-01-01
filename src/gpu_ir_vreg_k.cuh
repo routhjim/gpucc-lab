@@ -29,7 +29,7 @@ struct VrArgs {
     IrOp* ir; IrFuncMeta* meta; uint32_t* L; O2Pre* pre; uint32_t* slot; uint32_t* facts; uint32_t* arena; uint32_t* ctl;
     uint32_t* work; uint32_t warp_works;   // O2S_WORK words per warp (4 * blocks of them), then per block
     uint32_t sw;                          // O2_SW_* for k_vreg_rest
-    uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
+    uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi, sw2;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
 };
 
 // One function, the stage.
@@ -64,7 +64,7 @@ __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uin
             }
         }
     }
-    opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0);
+    opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0, a.sw2);
 }
 
 // One function, the optimizer from behind the frame-slot stage on, whose place k_vreg has taken (GPUCC_VREG_EARLY).
