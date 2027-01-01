@@ -1377,7 +1377,7 @@ struct FuncCompilerT {
                             vsp++; expect_val = false;
                         } else if (lv.kind == 3) {
                             if (vsp >= 24) return -1;
-                            vst[vsp] = lv.enum_val; ust[vsp] = ConstEval::ce_enum_ct(lv.enum_val);
+                            vst[vsp] = lv.enum_val; ust[vsp] = enumval_ct(*env, lv.type_id, lv.enum_val);
                             vsp++; expect_val = false;
                         } else if (lv.kind == 2) {
                             return -1; // local typedef (possible cast)
@@ -1388,7 +1388,7 @@ struct FuncCompilerT {
                         int32_t sid = tu_find_sym(*env, cur.src, env->sym_hash, h, nm, nl);
                         if (sid >= 0 && env->syms[sid].kind == SYM_ENUMVAL) {
                             if (vsp >= 24) return -1;
-                            vst[vsp] = env->syms[sid].val; ust[vsp] = ConstEval::ce_enum_ct(env->syms[sid].val);
+                            vst[vsp] = env->syms[sid].val; ust[vsp] = enumval_ct(*env, env->syms[sid].type_id, env->syms[sid].val);
                             vsp++; expect_val = false;
                         } else if (sid >= 0 && (env->syms[sid].kind == SYM_TYPEDEF ||
                                                 (env->syms[sid].kind == SYM_FUNC && env->syms[sid].is_inline_asm == 2))) {
@@ -3177,7 +3177,7 @@ struct FuncCompilerT {
 
         if (!ff && tf) {
             // Integer -> Float/Double
-            if (f.kind == TY_U64) {
+            if (f.kind == TY_U64 || (f.kind == TY_ENUM && f.size == 8u && f.is_unsigned)) {
                 // Unsigned 64-bit -> double/float (handle high bit >= 2^63!)
                 a.test_rr64(RAX, RAX);
                 uint32_t j_neg = a.jcc_rel32(CC_S);
@@ -3201,7 +3201,7 @@ struct FuncCompilerT {
 
         if (ff && !tf) {
             // Float/Double -> Integer
-            if (t.kind == TY_U64) {
+            if (t.kind == TY_U64 || (t.kind == TY_ENUM && t.size == 8u && t.is_unsigned)) {
                 // Handle values >= 2^63 cleanly
                 if (ty_is_f32r(f)) { a.cvtss2sd(XMM0, XMM0); }
                 // 2^63 as double = 0x43E0000000000000ULL
@@ -4886,7 +4886,7 @@ struct FuncCompilerT {
                 const SymRec& sr = env->syms[sid];
                 if (sr.kind == SYM_ENUMVAL) {
                     a.mov_ri64(RAX, (uint64_t)sr.val);
-                    return {TID_I32, false, 0, 0};
+                    return {sr.type_id, false, 0, 0};
                 }
                 if (sr.kind == SYM_FUNC) {
                     if (sr.type_id >= env->max_types) ensure_fn_type((uint32_t)sid, TID_I32);
@@ -5318,7 +5318,7 @@ struct FuncCompilerT {
             ExprVal v = gen_assign(depth + 1);
             {   // it takes and returns a long (an int needs no conversion to behave like one)
                 const TypeRec& et = env->types[ty_decay(*env, v.type_id)];
-                if (ty_is_float(et) || ty_is_wide(et) || et.kind == TY_U32 || et.kind == TY_U64) { emit_cast(ty_decay(*env, v.type_id), TID_I64); v = {TID_I64, false, 0, 0}; }
+                if (ty_is_float(et) || ty_is_wide(et) || et.kind == TY_U32 || et.kind == TY_U64 || et.kind == TY_ENUM) { emit_cast(ty_decay(*env, v.type_id), TID_I64); v = {TID_I64, false, 0, 0}; }
             }
             if (cur.match(TK_COMMA)) {
                 a.push(RAX);
@@ -12479,7 +12479,7 @@ struct FuncCompilerT {
                     caller_stk_off += 8;
                 }
             } else {
-                bool is32 = (pt.kind == TY_I32 || pt.kind == TY_U32 || pt.kind == TY_ENUM);
+                bool is32 = (pt.kind == TY_I32 || pt.kind == TY_U32 || (pt.kind == TY_ENUM && pt.size <= 4u));
                 if (gp_idx < 6) {
                     if (is32) a.mov_mr32(RBP, slot, GP_REGS[gp_idx++]);
                     else a.mov_mr64(RBP, slot, GP_REGS[gp_idx++]);
