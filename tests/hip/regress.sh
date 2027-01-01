@@ -45,7 +45,7 @@ GPUCC_RUN_LOG= python3 tests/check/run.py $G --work $W/check >$W/check.log 2>&1 
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg minmax samestart rows; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart rows alignedtype condtype deepstruct; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -79,6 +79,15 @@ n=0; rm -rf $W/gen; mkdir -p $W/gen/o; for i in $(seq 1 20); do python3 tests/hi
 for i in $(seq 1 20); do gcc -w -O1 $W/gen/s$i.c -o $W/gen/r && gcc $W/gen/o/s$i.o -o $W/gen/g 2>/dev/null && $W/gen/r > $W/gen/r.out && timeout 60 $W/gen/g 2>/dev/null | cmp -s - $W/gen/r.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/gen/g; done
 [ $n = 20 ] && ok "random _Generic selections" || bad "random _Generic selections"
 n=0; for m in "float a M(TF);" "float a M(XF);" "int a M(V4SI);" "int a M(SF);" "struct s { float a M(__HF__); } x;" "int f(void) { int a M(XX) = 1; return a; }"; do printf '#define M(x) __attribute__((mode(x)))\n%s\n' "$m" > $W/mode.c; $R 60 $G -c $W/mode.c -o $W/mode.o >/dev/null 2>&1 || n=$((n+1)); done
+# ... where something needs the type; only naming it is no error (glibc's headers do that for a compiler that says it is gcc 4)
+m0='#define V __attribute__((vector_size(16)))
+typedef int v4 V; typedef _Complex float cf __attribute__((mode(TC))); extern v4 ev; v4 pf(v4); typedef v4 va[4]; static inline v4 un(v4 a) { return a; } int ptr(v4 *p) { return p != 0; }'
+{ printf '#define _GNU_SOURCE\n'; for h in math stdlib complex stdio pthread sys/types netdb wchar fenv; do echo "#include <$h.h>"; done; echo 'int g(int a) { return a; }'; } > $W/hd.c; k=0
+for d in "" "-D__GNUC__=4 -D__GNUC_MINOR__=8" "-D__GNUC__=5" "-D__GNUC__=6" "-D__GNUC__=7" "-D__GNUC__=13" "-D__clang__"; do $R 60 $G $d -c $W/hd.c -o $W/hd.o >/dev/null 2>&1 && k=$((k+1)); done
+echo "$m0" > $W/vt.c; $R 60 $G -c $W/vt.c -o $W/vt.o >/dev/null 2>&1 && k=$((k+1))
+for c in "v4 x;" "struct T { int a; v4 x; };" "int g(v4 x) { return 0; }" "int g(void) { v4 x; return 0; }"; do printf '%s\n%s\n' "$m0" "$c" > $W/vt.c; $R 60 $G -c $W/vt.c -o $W/vt.o 2>&1 | grep -q "unsupported ('x')" && k=$((k+1)); done
+for c in "int g(void) { return sizeof(v4); }" "void g(v4 *p) { *p = *p; }" "void g(v4 *p) { pf(*p); }" "int g(void) { return ((int *)&ev)[0] + (int)ev; }"; do printf '%s\n%s\n' "$m0" "$c" > $W/vt.c; $R 60 $G -c $W/vt.c -o $W/vt.o 2>&1 | grep -q "unsupported" && k=$((k+1)); done
+[ $k = 16 ] && ok "types gpucc does not have: an error only where they are used" || bad "types gpucc does not have: an error only where they are used ($k of 16)"
 [ $n = 6 ] && ok "modes without a type here: refused" || bad "modes without a type here: refused ($n of 6)"
 echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
 [ "$($R 60 $G -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 1 ] && [ "$($R 60 $G -w -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && [ "$($R 60 $G -c $W/ld0.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && ok "long double: a warning" || bad "long double: a warning"
@@ -323,6 +332,8 @@ done
 tests/hip/undeclared.sh "$R 60 $G" $W > $W/und.log 2>&1 && ok "undeclared names" || { bad "undeclared names"; cat $W/und.log; }
 tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { bad "include files"; cat $W/inc.log; }
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
+python3 tests/hip/fuzz_layout.py --seeds 16 "$R 120 $G" > $W/flay.log 2>&1 && ok "$(tail -1 $W/flay.log)" || { bad fuzz_layout; grep -v "note:" $W/flay.log | head -12; }
+python3 tests/hip/fuzz_initptr.py --seeds 16 "$R 120 $G" > $W/fip.log 2>&1 && ok "$(tail -1 $W/fip.log)" || { bad fuzz_initptr; head -12 $W/fip.log; }
 python3 tests/hip/fuzz_desig.py --seeds 16 "$R 120 $G" > $W/fdes.log 2>&1 && ok "$(tail -1 $W/fdes.log)" || { bad fuzz_desig; head -6 $W/fdes.log; }
 tests/hip/staticbuiltin.sh "$R 120 $G" $W > $W/sbi.log 2>&1 && ok "builtins in static initialisers" || { bad "builtins in static initialisers"; head -20 $W/sbi.log; }
 tests/hip/refusefn.sh "$R 60 $G" $W > $W/rfn.log 2>&1 && ok "nested functions and members of variable length refused" || { bad "nested functions and members of variable length refused"; cat $W/rfn.log; }
@@ -390,6 +401,14 @@ for v in "A=1" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
   rm -rf $W/ff/o; mkdir -p $W/ff/o; env $v $R 120 $G --outdir $W/ff/o $W/ff/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 1 24); do gcc $W/ff/o/s$i.o -o $W/ff/g 2>/dev/null && timeout 30 $W/ff/g 2>/dev/null | cmp -s - $W/ff/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/ff/g; done
   [ $n = 24 ] && ok "random floating-point programs [$v]" || bad "random floating-point programs [$v]"
+done
+# The same for values that live across calls (GPUCC_XCALL): tests/hip/fuzz_xcall.py.
+mkdir -p $W/fx; for i in $(seq 1 24); do python3 tests/hip/fuzz_xcall.py $i > $W/fx/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w -ffp-contract=off $W/fx/s{}.c -lm -o $W/fx/r{} && timeout 30 $W/fx/r{} > $W/fx/r{}.out"
+for v in "A=1" "GPUCC_XCALL=0" "GPUCC_OPT2_BIG=100"; do
+  rm -rf $W/fx/o; mkdir -p $W/fx/o; env $v $R 120 $G --outdir $W/fx/o $W/fx/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/fx/o/s$i.o -lm -o $W/fx/g 2>/dev/null && timeout 30 $W/fx/g 2>/dev/null | cmp -s - $W/fx/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fx/g; done
+  [ $n = 24 ] && ok "floating-point values across calls [$v]" || bad "floating-point values across calls [$v]"
 done
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
@@ -598,6 +617,11 @@ tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -
 tests/hip/idle/run.sh $G $W/idle > $W/idle.log 2>&1 && ok "idle-cores: $(grep -c '^ok' $W/idle.log) checks" || { bad idle-cores; grep FAIL $W/idle.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
 tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c '^ok' $W/offload.log) checks" || { bad gpu-offload; grep FAIL $W/offload.log; }
+# Small pointers compared in loops (gpu_ir_p32cmp.cuh): right with data low and in the window, with the stage and without; fewer decodings with it.
+gcc -O1 -w tests/hip/p32cmp.c -o $W/p32cmp.gcc && $W/p32cmp.gcc > $W/p32cmp.ref; n=0
+for v in 1 0; do rm -f $W/p32cmp$v; GPUCC_P32CMP=$v $R 60 $G -w tests/hip/p32cmp.c -o $W/p32cmp$v >/dev/null 2>&1; for m in - 0; do GPUCC_PTR32_LOW_MB=${m#-} $W/p32cmp$v 2>/dev/null | cmp -s - $W/p32cmp.ref && [ -s $W/p32cmp.ref ] && n=$((n+1)); done; done
+js() { objdump -d --no-show-raw-insn $W/p32cmp$1 | awk "/<$2>:/,/^\$/" | grep -cw js; }
+[ $n = 4 ] && [ "$(for f in in_array not_in last two nested member; do echo $(js 1 $f):$(js 0 $f); done | xargs)" = "1:2 1:2 0:1 0:2 0:1 3:3" ] && ok "small pointers compared as they are stored" || bad "small pointers compared as they are stored ($n of 4; $(for f in in_array not_in last two nested member; do echo $(js 1 $f):$(js 0 $f); done | xargs))"
 # 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.
 tests/hip/ptr32.sh $G > $W/ptr32.log 2>&1 && ok "ptr32: $(grep -c '^ok' $W/ptr32.log) checks" || { bad ptr32; grep FAIL $W/ptr32.log; }
 tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: $(grep -c '^ok' $W/ptr32_select.log) programs" || { bad "ptr32 selection"; grep FAIL $W/ptr32_select.log; }
