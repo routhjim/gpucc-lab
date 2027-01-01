@@ -63,8 +63,12 @@ conversions (11%, table lookups) and two FFT loops (5%, steps of 2 and a table i
 
 Looked at and left:
 
-- **FreeBench neural** (83%, `Tmatrix[row][i] * v[i]` with a `float **`: "array shape"): with the row pointer taken out by hand 850M -> 441M instructions but only 248M -> 234M cycles (-5.5%):
-  the sum stays in the source's order and waits for each addition. gcc: 206M. The next candidate for a small job.
+- **FreeBench neural** (`runcont`, 87% of the samples; `thesum += Tmatrix[row][neuron] * source[neuron]` with a `float **`): open, and worth far more than thought. Taking the row pointer out
+  gives 5.5%, because the additions wait for each other. By hand (2027-01-01, `ref.in`): eight rows at a time, 8 x 8 elements transposed in registers, one lane per row, every sum in its own
+  order, output identical: 30.2G -> 7.2G cycles, 91G -> 14.8G instructions; gcc -O3 27.7G and 40.6G. What it takes: (1) in `outer_sum()` elements that are consecutive in the *inner* counter and have the
+  lane's number in the row (`a[i][k]` of every matrix times vector, not only `float **`): load, transpose, add in order; (2) the loop split: the sums of eight rows first, then the rest of the body row
+  by row, here `tempvecA[row] = (1.0 - myexp(-thesum)) / ..`. That needs a rest that writes nothing the sums read: the stored ranges tested at run time as now, and calls only to functions of the file
+  that store to no memory (`myexp` calls `exp`, which writes `errno`). The second nest of `runcont` cannot take it: a row reads what the row before stored.
 - **Shootout matrix, Stanford FloatMM** (were 3.6x and 2.6x behind): done, see [vectorize.md](vectorize.md), "A sum inside". Instructions in millions, before, now, gcc -O3: matrix 30858, 15669 (13644 with an overlapping last vector), 7893; FloatMM 3742, 733, 1013.
 - **spectral-norm** ("call", 1.56x for gcc): done, see the end of this page.
 - **oourafft, pifft** (steps of 2 or 4, "header"): complex groups of elements; gcc gets 1.18x and 1.05x from its vectoriser.
