@@ -43,7 +43,7 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr sizeofexpr overflow; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -103,7 +103,7 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "latefold:GPUCC_OPT2C=-0x20" "latefold:GPUCC_OPT2C=-0x240" "latefold:GPUCC_OPT2C=-0x800" "latefold:GPUCC_OPT2C=-0x2000" "latefold:GPUCC_OPT2B=-0x7F00" \
          "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0" \
          "splitslot:GPUCC_OPT2B=-0x8000" "splitslot:GPUCC_OPT2B=-0x8" "splitslot:GPUCC_OPT2B=-0x10000" "splitslot:GPUCC_OPT2=0" "splitslot:GPUCC_INLINE_SMALL=0" "stages:GPUCC_OPT2B=-0x8000" "slots:GPUCC_OPT2B=-0x8000" \
-         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "widestr:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_MAX_TOKS=2048"; do
+         "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "widestr:GPUCC_OPT2=0" "overflow:GPUCC_OPT2=0" "overflow:GPUCC_INLINE_SMALL=0" "sizeofexpr:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_MAX_TOKS=2048"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
@@ -139,12 +139,15 @@ for v in "A=1" "GPUCC_OPT2B=-0x10000"; do
   rm -f $W/vollocal.o; env $v $R 60 $G -c tests/hip/vollocal.c -o $W/vollocal.o >/dev/null 2>&1
   [ -s $W/vollocal.o ] && python3 tests/hip/vollocal.py $W/vollocal.o && ok "volatile locals [$v]" || bad "volatile locals [$v]"
 done
+# Four files in a run, not all of them: with too many the front-end facts are left out (FX_MAX_ARENA_OPS in arch_d.cu) and
+# the stages that need them, remembered memory and ranges, do not run.
+fz4() { local t=$1; shift; ls $W/fz/s*.c | xargs -n 4 env "$@" $R $t $G --outdir $W/fz/o >/dev/null 2>&1; }
 # Random programs (tests/hip/fuzz_mem.py: aliasing pointers, struct members, steps, short arms, volatile
 # objects) against gcc -O0, 24 seeds per setting, compiled in one process per setting.
 mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_mem.py $i > $W/fz/s$i.c; done
 seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
 for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_OPT2C=+0x400" "GPUCC_TARGET=generic" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 120 $v; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"
 done
@@ -152,7 +155,7 @@ done
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_frame.py $i > $W/fz/s$i.c; done
 seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
 for v in "A=1" "GPUCC_OPT2B=-0x8000"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 120 $v; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random frame programs [$v]" || bad "random frame programs [$v]"
 done
@@ -163,10 +166,16 @@ if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o 
 # a register in front of the move that saved it), the same way.
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 21 44); do python3 tests/hip/fuzz_ranges.py $i 40 > $W/fz/s$i.c; done
 seq 21 44 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-for v in "A=1" "GPUCC_RANGES=1" "GPUCC_RANGES=2"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+for v in "A=1" "GPUCC_RANGES=1 GPUCC_O2_CHECK=1" "GPUCC_RANGES=2 GPUCC_O2_CHECK=1"; do
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 120 $v; n=0
   for i in $(seq 21 44); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs, many locals [$v]" || bad "random programs, many locals [$v]"
+done
+# What the optimiser's stages promise each other (GPUCC_O2_CHECK=1: every register that is read was written, and the
+# liveness array knows it), on code with large functions. tests/hip/park.c has the fault that made this necessary.
+for f in tests/hip/park.c tests/hip/ranges.c tests/hip/stages.c benchmarks/sqlite-amalgamation-3470200/sqlite3.c benchmarks/zlib-1.3.1/inflate.c; do
+  [ -f $f ] || { echo "      $f is not here: left out"; continue; }
+  for v in 0 2; do GPUCC_O2_CHECK=1 GPUCC_RANGES=$v $R 90 $G -c -O2 -w $f -o $W/o2c.o >/dev/null 2>$W/o2c.err && ok "optimiser check: $(basename $f) [ranges $v]" || { bad "optimiser check: $(basename $f) [ranges $v]"; head -3 $W/o2c.err; }; done
 done
 # Random programs for the front end and the code generator (tests/hip/fuzz_front.py), and functions that hold more cases,
 # breaks, continues and returns than the code generator's tables (gen_limits.py; with too many labels: an error, never wrong code).
@@ -174,7 +183,7 @@ rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 36); do python3 tests/hip/fuzz_fr
 python3 tests/hip/gen_limits.py > $W/fz/s37.c; python3 tests/hip/fuzz_front.py 1168 40 > $W/fz/s38.c; python3 tests/hip/fuzz_front.py 1356 40 > $W/fz/s39.c
 seq 1 39 | xargs -P 6 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 60 $W/fz/r{} > $W/fz/r{}.out"
 for v in "A=1" "GPUCC_OPT2=0"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 200 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 200 $v; n=0
   for i in $(seq 1 39); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 60 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 39 ] && ok "random front-end programs [$v]" || bad "random front-end programs [$v]"
 done

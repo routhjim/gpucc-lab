@@ -849,7 +849,13 @@ struct IrFuncMeta {
     uint8_t  vr;               // GPUCC_VREGS: 1 = opt2 stopped behind the loop stage, 2 = k_vreg is through (0 otherwise, set by k_vreg_clear)
     int32_t  callee_save_base; // negative rbp offset where callee-saved regs are stored
     uint32_t frame0;           // GPUCC_VREGS: size of the frame in front of the loop stage; the slots of hoisted values lie below
+    // GPUCC_O2_CHECK=1: the first promise the optimiser broke in this function (O2CHK_*, 0: none), where, which registers
+    uint32_t chk = 0, chk_op = 0, chk_regs = 0;
 };
+enum : uint32_t { O2CHK_BEFORE_MEM = 1, O2CHK_MEM, O2CHK_VALUES, O2CHK_RANGES, O2CHK_RANGE_EDGE, O2CHK_RANGE_TWICE, O2CHK_NOT_DONE };
+__device__ __forceinline__ void o2_check_fail(IrFuncMeta* fm, uint32_t what, uint32_t op, uint32_t regs) {
+    if (atomicCAS(&fm->chk, 0u, what) == 0u) { fm->chk_op = op; fm->chk_regs = regs; }
+}
 
 #if GPUCC_PARTS & (GPUCC_PART_OPT | GPUCC_PART_VREG | GPUCC_PART_HOST)  // optimizer and lowering, to the end of the file
 #define GPUCC_KERNELS_IN GPUCC_PART_OPT
