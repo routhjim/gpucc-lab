@@ -8033,6 +8033,14 @@ struct FuncCompilerT {
         out = {f32 ? (uint32_t)TID_F32 : (uint32_t)TID_F64, false, 0, 0};
         return true;
     }
+    // The value of a bit-field of type ft in an initialiser, `3`, `{ 3 }` or `{ }`, to RAX
+    __device__ __noinline__ void gen_bf_value(uint32_t ft, int depth) {
+        const bool br = cur.match(TK_LBRACE);
+        if (br && cur.match(TK_RBRACE)) { a.mov_ri64(RAX, 0); return; }
+        const ExprVal ev = gen_assign(depth + 1);
+        emit_cast(ty_decay(*env, ev.type_id), ft);
+        if (br) { cur.match(TK_COMMA); cur.match(TK_RBRACE); }
+    }
     __device__ __noinline__ uint32_t init_len(uint32_t tid, bool automatic) { LocalTypedefTable lt = get_ltabs(); return count_init_array_len(cur, *env, env->types[tid].base, &lt, automatic); }
     __device__ __noinline__ bool whole_auto(uint32_t tid) { LocalTypedefTable lt = get_ltabs(); return ip_whole_auto(cur, *env, tid, &lt); }
     // `n` bytes at [rbp + from] go to [rbp + to], upwards (an overlap repeats them)
@@ -8074,14 +8082,8 @@ struct FuncCompilerT {
                 p.n = pn;
             }
             if (p.bw) {
-                uint32_t ft = p.leaf;
-                if (cur.kind() == TK_LBRACE && cur.kind(1) == TK_RBRACE) { cur.pos += 2; a.mov_ri64(RAX, 0); }
-                else {
-                    const bool br = cur.match(TK_LBRACE);
-                    ExprVal ev = gen_assign(depth + 1);
-                    emit_cast(ty_decay(*env, ev.type_id), ft);
-                    if (br) { cur.match(TK_COMMA); cur.match(TK_RBRACE); }
-                }
+                const uint32_t ft = p.leaf;
+                gen_bf_value(ft, depth);
                 for (uint64_t m = 0; m < n; m++) {
                     if (n > 1u) a.push(RAX);
                     a.lea(RCX, RBP, base + (int32_t)ip_target(*env, p, m), size ? size : 8);
@@ -8243,8 +8245,7 @@ struct FuncCompilerT {
                         }
                         if (fidx < 64u) seen |= 1ull << fidx;
                         if (f.bit_width > 0) {
-                            ExprVal ev = gen_assign(depth + 1);
-                            emit_cast(ty_decay(*env, ev.type_id), f.type_id);
+                            gen_bf_value(f.type_id, depth);
                             a.lea(RCX, RBP, base_rbp_off + (int32_t)f.offset, env->types[f.type_id].size ? env->types[f.type_id].size : 8);
                             emit_bitfield_store(f.type_id, RCX, f.bit_offset, f.bit_width);
                         } else {
@@ -8265,6 +8266,7 @@ struct FuncCompilerT {
                     p32_rhs(tid, ev, p32_s);
                     emit_cast(ty_decay(*env, ev.type_id), tid);
                     emit_store(tid, RBP, base_rbp_off);
+                    cur.match(TK_COMMA);   // `{ 3, }`
                 }
             }
             cur.match(TK_RBRACE);
@@ -8301,8 +8303,7 @@ struct FuncCompilerT {
                         first = false;
                         const uint32_t before = cur.pos;
                         if (f.bit_width > 0) {
-                            ExprVal bv = gen_assign(depth + 1);
-                            emit_cast(ty_decay(*env, bv.type_id), f.type_id);
+                            gen_bf_value(f.type_id, depth);
                             a.lea(RCX, RBP, base_rbp_off + (int32_t)f.offset, env->types[f.type_id].size ? env->types[f.type_id].size : 8);
                             emit_bitfield_store(f.type_id, RCX, f.bit_offset, f.bit_width);
                         } else {

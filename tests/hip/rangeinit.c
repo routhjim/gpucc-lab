@@ -37,6 +37,8 @@ static int rest(void) {
     sum = 0; for (int i = 0; i < 9000; i++) sum += big[i]; printf("%d\n", sum);
     { int x = 7; struct S w[3] = { x, 2, HI }, y = { x, { x + 1, x } }; struct P q = { x, LO, x, x }; SHOW(w); SHOW(y); printf("%d %d %d %d\n", q.a, q.b, q.c, q.e); }
     { int v = 2; struct Z z2 = { 1, v, 3 }; printf("%d %d %d %d %d %zu %d %d %d\n", z0.a, z0.c, z0.d, z1[1].c, z1[2].a, sizeof z1 / sizeof *z1, z2.a, z2.c, z2.d); }
+    { int x = 4, c1[3] = { 1, { 2, }, { x, } }, c2 = { 3, }; printf("%d %d %d %d\n", c1[0], c1[1], c1[2], c2); }
+    { struct B e[3] = { 1, { 4 }, 3, { }, 5, [1].x = { 7 }, { } }; struct B h = { { 2 }, { }, 9 }; for (int i = 0; i < 3; i++) printf("%d.%d.%d ", e[i].x, e[i].y, e[i].z); printf("%d.%d.%d\n", h.x, h.y, h.z); }
     show("literal", (int [4][2]){ [0 ... 2][1] = 5, 6 }, 8); return 0;
 }
 int main(void) {
