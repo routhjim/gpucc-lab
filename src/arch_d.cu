@@ -7286,6 +7286,8 @@ static bool arch_d_backend_pass(
     uint32_t* d_ir_to_byte  = P.ir_to_byte.ensure<uint32_t>(ir_used + 16);
     // GPUCC_OPT2 = pass mask (0 disables); GPUCC_OPT2_LO/HI limit it to a range of functions (debugging).
     static const uint32_t s_opt2 = []() { const char* e = getenv("GPUCC_OPT2"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0xFFFFFFFFu; }();
+    // GPUCC_O2_CHECK=1: the optimiser checks what its stages promise each other (o2_check_live, o2r_check); a broken promise is an error.
+    static const bool s_o2_check = []() { const char* e = getenv("GPUCC_O2_CHECK"); return e && atoi(e) != 0; }();
     // GPUCC_DU_SELFCHECK=1: the table behind o2_du() against the function it is derived from, then exit.
     static const int s_du_chk = []() {
         if (!getenv("GPUCC_DU_SELFCHECK")) return 0;
@@ -7369,9 +7371,14 @@ static bool arch_d_backend_pass(
         static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
         static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
         // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
-        // OFF by default since 2026-12-31 17:45: wrong code in a random program (a store of a slot is lost while a load of it reads the register).
-        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 0; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
-        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (s_opt2c << 16);
+        static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 2; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
+        if (s_o2_check && total_funcs) {
+            std::vector<IrFuncMeta> hm(total_funcs);
+            CUDA_CHECK(cudaMemcpy(hm.data(), d_meta, sizeof(IrFuncMeta) * total_funcs, cudaMemcpyDeviceToHost));
+            for (IrFuncMeta& m : hm) m.chk = m.chk_op = m.chk_regs = 0;
+            CUDA_CHECK(cudaMemcpy(d_meta, hm.data(), sizeof(IrFuncMeta) * total_funcs, cudaMemcpyHostToDevice));
+        }
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).
@@ -7394,6 +7401,19 @@ static bool arch_d_backend_pass(
     CUDA_CHECK(cudaEventSynchronize(P.ev1));
     CUDA_CHECK(cudaEventElapsedTime(&fms, P.ev0, P.ev1));
     prof.gpu_ir_opt_regalloc_ms = fms;
+    if (s_o2_check && total_funcs) {
+        static const char* const what[] = { "", "liveness in front of the memory stage", "liveness behind the memory stage", "liveness behind the value pass",
+            "liveness behind the ranges stage", "ranges stage: a slot is read from a register nothing wrote", "ranges stage: a register with two values",
+            "the check did not come to an end" };
+        std::vector<IrFuncMeta> hm(total_funcs);
+        CUDA_CHECK(cudaMemcpy(hm.data(), d_meta, sizeof(IrFuncMeta) * total_funcs, cudaMemcpyDeviceToHost));
+        if (d_ir_facts == nullptr) out.errors.push_back({UINT32_MAX, "optimiser check: too much in one run for the front-end facts, so the stages that need them (remembered memory, ranges) did not run"});
+        for (uint32_t j = 0; j < total_funcs; j++) if (hm[j].chk) {
+            char b[256];
+            snprintf(b, sizeof b, "optimiser check: %s (code %u, function %u, op %u of %u, registers or slots %x)", what[hm[j].chk < 8u ? hm[j].chk : 0u], hm[j].chk, j, hm[j].chk_op, hm[j].ir_len, hm[j].chk_regs);
+            out.errors.push_back({UINT32_MAX, b});
+        }
+    }
     be_dump("4opt", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
     if (tr) {
         OptTraceRec ot{};

@@ -552,12 +552,40 @@ __device__ __noinline__ bool o2r_rename(SY& sy, IrOp* __restrict__ ops, uint32_t
     return sy.any(my_chg != 0u);
 }
 
+// Debug aid (GPUCC_O2_CHECK=1), behind o2r_rename's choice and in front of its work: where a slot of `on` is in its
+// register, that register got the slot's value on every way there. So for every edge into such a place: the op
+// in front stores the slot, or starts its scope (then the value is undefined on this way: `int x; if (a) x = 1; if (a) f(x);`
+// reads it only behind the store, which no stage here can see), or the slot is in its register there too and the op leaves the register alone; an edge
+// that carries a move (kept: phase B) may also come from memory.
+template <class SY>
+__device__ __noinline__ void o2r_check(SY& sy, uint32_t n, const uint32_t* __restrict__ L, const O2Pre* __restrict__ P, const uint32_t* __restrict__ S,
+                                       const uint32_t* __restrict__ W, uint32_t on, bool moves, IrFuncMeta* fm, uint32_t c_s, uint32_t c_e) {
+    sy.sync();
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const uint32_t sb = (O2R_IS_ST(O2R_K(i)) || O2R_K(i) == O2S_KILL) ? O2R_M(i) : 0u, here = O2R_LV(i) & ~O2R_T(i) & on;
+        for (uint32_t k = 0; k < 2u; k++) {
+            const uint32_t s = k ? O2R_S2(i) : O2R_S1(i);
+            if (s == 0xFFFFFFFFu) continue;
+            uint32_t in = O2R_LV(s) & ~O2R_T(s) & on & ~sb;
+            if (moves && (O2R_KW(i) & (k ? 0x200u : 0x100u))) in &= ~(O2R_LV(i) & O2R_T(i));
+            uint32_t bad = in & ~here;
+            for (uint32_t q = in & here; q; q &= q - 1u) if ((P[i].def >> W[O2S_REG + O2R_LOW(q)]) & 1u) bad |= q & (0u - q);
+            if (bad) o2_check_fail(fm, O2CHK_RANGE_EDGE, i, bad);
+        }
+        // and two slots never share a register, nor a slot one that is in use
+        uint32_t u = 0u;
+        for (uint32_t q = here; q; q &= q - 1u) { const uint32_t r = 1u << W[O2S_REG + O2R_LOW(q)]; if ((u | (moves ? 0u : L[i])) & r) o2_check_fail(fm, O2CHK_RANGE_TWICE, i, r); u |= r; }
+    }
+    sy.sync();
+}
+#define O2R_CHECK(on, moves) do { if (check && fm != nullptr) o2r_check(sy, n, L, P, S, W, on, moves, fm, c_s, c_e); } while (0)
+
 // Bit 0: the function changed (L, P and the scratch still describe it); bit 1: moves were put between the ops (they do
 // not: the caller starts a new round).
 template <class SY>
 __device__ __noinline__ uint32_t o2_range_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P,
-                                                uint32_t* __restrict__ S, const IrFuncMeta* fm, uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W,
-                                                uint32_t* __restrict__ F, uint32_t batch, uint32_t whole, uint32_t part) {
+                                                uint32_t* __restrict__ S, IrFuncMeta* fm, uint32_t c_s, uint32_t c_e, uint32_t* __restrict__ W,
+                                                uint32_t* __restrict__ F, uint32_t batch, uint32_t whole, uint32_t part, bool check) {
     sy.sync();
     bool use_kill = false;
     o2r_freq(sy, lane, ops, n, P, S, F, W, c_s, c_e);
@@ -595,8 +623,13 @@ __device__ __noinline__ uint32_t o2_range_stage(SY& sy, uint32_t lane, IrOp* __r
         sy.sync();
         if (!o2r_spread(sy, n, P, S, 3u, on, false, c_s, c_e)) return res;
         if (o2r_settle(sy, n, S, W, on, c_s, c_e) && !o2r_spread(sy, n, P, S, 3u, on, false, c_s, c_e)) return res;
+        O2R_CHECK(on, false);
         if (!o2r_rename(sy, ops, n, P, S, W, on, false, c_s, c_e)) continue;
         res |= 1u;
+        // (for o2_check_live: registers that hold a slot's undefined value from the start of its scope on are written there)
+        if (check) for (uint32_t i = c_s; i + 1u < n && i < c_e; i++) if (O2R_K(i) == O2S_KILL && ops[i].r1 == 0u)
+            for (uint32_t m = O2R_M(i) & on & O2R_LV(i + 1u) & ~O2R_T(i + 1u); m; m &= m - 1u) ops[i].aux |= 1u << W[O2S_REG + O2R_LOW(m)];
+        sy.sync();
         for (uint32_t i = c_s; i < c_e; i++) {
             const uint32_t g = O2R_LV(i) & ~O2R_T(i) & on;
             if (g == 0u) continue;
@@ -720,6 +753,7 @@ __device__ __noinline__ uint32_t o2_range_stage(SY& sy, uint32_t lane, IrOp* __r
         done &= ~mv; moves = false;   // no room: the slots that need moves stay in the frame
         break;
     }
+    O2R_CHECK(done, true);
     if (!o2r_rename(sy, ops, n, P, S, W, done, true, c_s, c_e) && !moves) return res;
     if (moves) o2s_lay_moves(sy, ops, n, L, P, S, F, W, l_s, l_e, ~done, W[O2S_W8], W[O2S_W2], W[O2S_W1]);
     return 3u;
