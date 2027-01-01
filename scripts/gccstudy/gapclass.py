@@ -516,11 +516,11 @@ def slots(q, w):
         for k in range(len(bl) - 1, -1, -1):
             o = set().union(*(use[j] | (live[j] - df[j]) for j in succ[k])) if succ[k] else set()
             if o != live[k]: live[k] = o; ch = True
-    G = {r for r in ALL if r[0] == "r"} - {"rsp", "rbp"}; busy = {}
+    G = {r for r in ALL if r[0] == "r"} - {"rsp", "rbp"}; busy = {}; bset = {}
     for k, (b, e) in enumerate(bl):
         if not w[b] : continue
         l = set(live[k])
-        for i in range(e - 1, b - 1, -1): l = (l - set(q[i].wr)) | set(q[i].rd); busy[i] = len(l & G)
+        for i in range(e - 1, b - 1, -1): aft = set(l); l = (l - set(q[i].wr)) | set(q[i].rd); busy[i] = len(l & G); bset[i] = (l | aft | set(q[i].wr)) & G
     res = []
     for (base, d), L in acc.items():
         t = sum(w[i] for i in L)
@@ -536,10 +536,13 @@ def slots(q, w):
             for k in range(len(bl) - 1, -1, -1):
                 o = any(IN[j] for j in succ[k]); v = U[k] if U[k] is not None else o
                 if v != IN[k]: IN[k] = v; ch = True
-        calls = 0.0; ncall = 0
+        calls = 0.0; ncall = 0; ub = set(); uh = set(); th = t / len(L) / 8
         for k, (b, e) in enumerate(bl):
             lv = any(IN[j] for j in succ[k])
             for i in range(e - 1, b - 1, -1):
+                if lv and i in bset:
+                    ub |= bset[i]
+                    if w[i] > th: uh |= bset[i]
                 if i in S: lv = i not in st
                 elif q[i].mn == "call" and lv: calls += w[i]; ncall += 1
         if d > 0 and base == "rbp": why.append("argument in memory")
@@ -552,7 +555,8 @@ def slots(q, w):
             if d in fp: why.append("also floating-point accesses")
             if ncall: why.append("lives across %d calls, %.0f M times" % (ncall, calls))
             hot = [busy.get(i, 0) for i in L if w[i] > t / len(L) / 4]
-            why.append("%d of 14 registers live there" % (sorted(hot)[len(hot) // 2] if hot else 0))
+            if any(x.mn == "jmp" and x.tgt is None for x in q): why.append("(jump tables are not followed: what lies across them is not known)")
+            else: why.append("free all its life: %s; on the hot part of it: %s" % (" ".join(sorted(G - ub)) or "none", " ".join(sorted(G - uh)) or "none"))
         res.append((t, "%s%+#x: %d loads, %d stores; %s" % (base, d, len(ld), len(st), "; ".join(why))))
     return sorted(res, reverse=True)
 
@@ -628,6 +632,10 @@ def main():
             fs, wt = sample(n, a[0]); T = get(n, a[0])["total"]; R = []
             for k in wt: R += [(t, fs[k][0], x) for t, x in slots(fs[k][1], wt[k])]
             print("%s: %.0f M, integer frame accesses %.1f%%" % (n, T, 100 * sum(r[0] for r in R) / T))
+            C = collections.Counter()
+            for t, f, x in R:
+                C[next((k for k in ("argument in memory", "save of", "address taken", "widths", "overlaps", "also floating", "lives across", "jump tables", "free all its life: none") if k in x), "none of these")] += t
+            print("   by the first reason that holds: " + ", ".join("%s %.1f%%" % (k, 100 * v / T) for k, v in C.most_common()))
             for t, f, x in sorted(R, reverse=True)[:int(a[1]) if len(a) > 1 else 6]: print("   %5.2f%% %6.0f M  %s  %s" % (100 * t / T, t, f, x))
     elif c == "ablate": ablate()
     elif c == "count":

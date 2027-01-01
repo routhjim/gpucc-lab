@@ -139,6 +139,39 @@ Million cycles and instructions, batch2 ebb8598, off and on, lowest of 3 in the 
 kmeans, em3d, lud, lavaMD and bisort get the same code. In particlefilter and x264 code changes that hardly runs (same number of instructions). Less than by hand in power, because there ten slots got a register and here the
 stage shares XMM0 to 13 with what the code already uses. Not measured: compile time.
 
+## Integer values still in the frame
+
+`gapclass.py frame`. Default options (`GPUCC_VREG_EARLY` off), batch2 ebb8598; zstd from the older build of 5404239, because batch2 does not compile it with the benchmark's flags at the moment. Share of each program's own executed
+instructions that access an integer slot of the frame, each slot under the first reason that holds:
+
+| | all, ours | all, gcc | saves of callee-saved registers | address taken | lives across a call | no register free all its life | two widths or overlapping | other |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| zstd | 24.0 | 13.6 | 2.3 | 8.3 (gcc 0.8) | 8.9 (gcc 5.0) | 0.9 (gcc 4.6) | 1.6 (gcc 2.2) | 2.1 |
+| SQLite | 14.9 | 13.5 | 6.2 | 4.9 (gcc 3.7) | 3.1 (gcc 3.8) | 0 | 0 (gcc 2.7) | 0.6 |
+| Lua | 9.4 | 6.6 | 4.2 | 0 | 2.9 (gcc 0.8) | | 0 (gcc 4.7) | 2.3, one function with a jump table |
+| x264 | 8.6 | 7.0 | 2.3 | 1.3 | 1.6 | 2.1 | 0.1 | 1.2 |
+| bh | 41.1 | 2.2 | 7.5 | 5.2 | 3.7 | 0 | 0.3 | 24.4, struct arguments |
+| bisort | 1.8 | | 1.2 | 0 | 0.6 | 0 | 0 | 0 |
+
+Saves are not comparable with gcc here: gcc mostly uses `push` and `pop`, which are not counted (nor are ours). "Address taken" means a `lea` of a place up to 64 bytes below the slot, so a neighbour's address counts too; the places below were checked by hand.
+
+The ten hottest places, in % of their program:
+
+| | place | share | why in memory |
+|---|---|---:|---|
+| 1 | bh `walksub`, `gravsub`, `subdivp`: 64-byte structs by value | about 24 | aggregate: copied 8 bytes at a time into argument places |
+| 2 | Lua `luaV_execute`, four slots: -8, -0x10 (100 calls in their life, run 2 M times), -0x18, -0x20 | 5.5 | -8 and -0x10: rarely run calls; -0x18 and -0x20 cross no call as far as the tool sees, but it does not follow the jump table |
+| 3 | Lua `luaD_precall`: five saves and restores | 2.4 or more | callee-saved registers saved on every entry |
+| 4 | zstd `ZSTD_encodeSequences_body`, three `FSE_CState_t` (-0xa0, -0xc0, -0xe0) | 1.6 | address passed to `FSE_initCState2` in front of the loop; no call in the loop |
+| 5 | zstd `ZSTD_decompressSequences_body`, `BIT_DStream_t` (-0x108, -0x100) | 1.4 | address passed to `BIT_reloadDStream`, called in the loop (8 M times); gcc has it inlined |
+| 6 | SQLite `sqlite3RunParser` -0x30 | 1.3 | address passed to `sqlite3GetToken`, 33 M calls |
+| 7 | zstd `ZSTD_compressBlock_doubleFast` -0xc0, -0xb8, -0xa8 | 1.2 | life contains `ZSTD_count` and `ZSTD_storeSeq`, 5 to 9 M calls; jump tables |
+| 8 | zstd `ZSTD_encodeSequences_body` -0x1b8, -0x198, -0x180 | 1.1 | two halves: stored as 8 bytes, loaded as 4 (a struct of two `int` copied whole) |
+| 9 | zstd `ZSTD_encodeSequences_body` -0x150, -0x138 | 0.9 | pressure: no register free all their life |
+| 10 | SQLite `sqlite3RunParser` -0x9e8 and -0x38 | 1.0 | -0x9e8: part of an object whose address is passed to `getToken`; -0x38: one call, 2 M times, and no register free |
+
+What follows: pressure is a small part. Saves on entry (3, and 6.2% of SQLite) need shrink-wrapping or registers chosen by it. Places 4 and 5 are inlining, not allocation: with `FSE_initCState2` and `BIT_reloadDStream` in line no address is left. Place 8 needs halves of a struct copy.
+
 ## Tools
 
 - `scripts/gccstudy/gapclass.py`: builds the 15 programs, samples them, prints the tables above (`table`, `funcs`, `hist`, `idioms`, `ablate`, `list`).
