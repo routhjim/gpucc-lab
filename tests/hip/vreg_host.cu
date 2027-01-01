@@ -47,7 +47,7 @@ static void vr_why_note(const VrS& s) {
             uint32_t g = 0; for (uint32_t x = s.LSB[w]; x < s.LSB[w + 1u]; x++) { const uint32_t p = s.NP[s.LST[x]]; g += (p >> 16) - (p & 0xFFFFu) + 1u; }
             if (s.LSB[w + 1u] - s.LSB[w] == 1u) { loc++; lg += g; } else { glo++; gaps += g; if ((s.WF[w] >> 16) >= 16u) glos++; } }
         printf("webs %u local %u (gaps %u) global %u slots %u (gaps %u) ", s.nweb, loc, lg, glo, glos, gaps); }
-    if (getenv("VR_SIZES")) { printf("assign %u evict %u (must %u) displace %u coalesce %u mode %x ", vr_steps[0], vr_steps[1], vr_steps[2], vr_steps[3], vr_steps[4], s.mode); memset(vr_steps, 0, sizeof vr_steps); }
+    if (getenv("VR_SIZES")) { printf("assign %u evict %u (must %u) displace %u coalesce %u clear %u (owners %u) mode %x ", vr_steps[0], vr_steps[1], vr_steps[2], vr_steps[3], vr_steps[4], vr_steps[5], vr_steps[6], s.mode); memset(vr_steps, 0, sizeof vr_steps); }
     if (getenv("VR_SIZES")) printf("m %u B %u NS %u NN %u adj %u\n", s.m, s.B, s.NS, s.NN, s.nadj);
     for (uint32_t i = 0; i < s.m; i++) {
         const IrOp o = s.Q[i]; const double w = (double)VR_W(s.FQ[i]); vr_whyt += w;
@@ -68,7 +68,7 @@ static void vr_why_note(const VrS& s) {
     }
 }
 #endif
-static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + (n >= 2048u ? 64u : 26u) * n; }
+static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + (n >= 2048u ? 64u : 40u) * n; }
 
 template <class T> static std::vector<T> rd(const std::string& p) {
     std::vector<T> v; FILE* f = fopen(p.c_str(), "rb"); if (!f) return v;

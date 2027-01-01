@@ -19,7 +19,7 @@ static_assert(O2_BIG_MIN >= VR_LONG && O2_BIG_THREADS == 1024, "a block runs onl
 static_assert(VRC_STAT + 2u * VR_NREASON <= VRC_CLK, "VRC_STAT");
 
 // Scratch words of a function with n IR ops: depends on n alone, so that what does not fit never depends on timing.
-__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 5120u + (n >= 2048u ? 64u : 26u) * n; }
+__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 5120u + (n >= 2048u ? 64u : 40u) * n; }
 
 __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs) {
     for (uint32_t j = blockIdx.x * blockDim.x + threadIdx.x; j < num_jobs; j += gridDim.x * blockDim.x) d_meta[j].vr = 0u;
@@ -65,6 +65,20 @@ __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uin
     opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0);
 }
 
+// The long functions get their list first (VR_LISTED in `vr`), so that they can run beside the short ones.
+#define VR_LISTED 0x80u
+__global__ void k_vreg_list(VrArgs a, uint32_t tail) {
+    for (uint32_t j = blockIdx.x * blockDim.x + threadIdx.x; j < a.num_jobs; j += gridDim.x * blockDim.x) {
+        const uint32_t len = a.meta[j].ir_len, vr = a.meta[j].vr;
+        if (!vr || len < a.big_min || (!tail && (j < a.lo || j >= a.hi))) continue;
+        const uint32_t k = atomicAdd(a.ctl + VRC_BIG, 1u);
+        if (k >= O2_BIG_CAP) continue;            // (one of the short ones, then)
+        uint32_t* e = a.ctl + VRC_LIST + VRC_ENT * k;
+        e[0] = a.meta[j].ir_off; e[1] = len; e[2] = tail ? atomicAdd(a.ctl + VRC_PRE, len) : 0u;
+        e[3] = tail ? (vr == 3u ? 1u : 0u) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len)); e[4] = j;
+        a.meta[j].vr = (uint8_t)(vr | VR_LISTED);
+    }
+}
 template <int TAIL>
 __device__ __forceinline__ void vr_short(const VrArgs& a) {
     const uint32_t lane = threadIdx.x & 31u;
@@ -74,23 +88,17 @@ __device__ __forceinline__ void vr_short(const VrArgs& a) {
         if (lane == 0u) j = atomicAdd(a.ctl + VRC_NEXT, 1u);
         j = __shfl_sync(0xFFFFFFFFu, j, 0);
         if (j >= a.num_jobs) break;
-        if (a.meta[j].vr != 0u && (TAIL || (j >= a.lo && j < a.hi))) {
+        // (lane 0 reads the state for all: a long function's may change while this kernel runs)
+        uint32_t vr = lane == 0u ? a.meta[j].vr : 0u;
+        vr = __shfl_sync(0xFFFFFFFFu, vr, 0);
+        // (k_vreg_big sets 2 or 3 when it is through, which must not look like a function still to do)
+        if (vr != 0u && !(vr & VR_LISTED) && (TAIL ? true : (vr == 1u && j >= a.lo && j < a.hi))) {
             const uint32_t off = a.meta[j].ir_off, len = a.meta[j].ir_len;
-            const bool fresh = a.meta[j].vr == 3u;
-            uint32_t pre = 0u, ar = 0u;
-            if (lane == 0u) {
-                if (TAIL) pre = atomicAdd(a.ctl + VRC_PRE, len); else ar = atomicAdd(a.ctl + VRC_ARENA, vr_budget(len));
-                if (len >= a.big_min) {
-                    const uint32_t k = atomicAdd(a.ctl + VRC_BIG, 1u);
-                    if (k < O2_BIG_CAP) { uint32_t* e = a.ctl + VRC_LIST + VRC_ENT * k; e[0] = off; e[1] = len; e[2] = pre; e[3] = TAIL ? (fresh ? 1u : 0u) : ar; e[4] = j; pre = 0xFFFFFFFFu; }
-                }
-            }
-            pre = __shfl_sync(0xFFFFFFFFu, pre, 0);
-            ar = __shfl_sync(0xFFFFFFFFu, ar, 0);
+            uint32_t at = 0u;
+            if (lane == 0u) at = TAIL ? atomicAdd(a.ctl + VRC_PRE, len) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len));
+            at = __shfl_sync(0xFFFFFFFFu, at, 0);
             __syncwarp();
-            if (pre != 0xFFFFFFFFu) {
-                if (TAIL) vr_tail(sy, lane, a, off, len, pre, j, fresh); else vr_do(sy, lane, a, off, len, ar, j);
-            }
+            if (TAIL) vr_tail(sy, lane, a, off, len, at, j, vr == 3u); else vr_do(sy, lane, a, off, len, at, j);
         }
         GPUCC_REJOIN();
     }

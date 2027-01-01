@@ -7426,12 +7426,19 @@ static bool arch_d_backend_pass(
             for (int step = 0; step < 2; step++) {
                 CUDA_CHECK(cudaMemsetAsync(d_vc, 0, VRC_LIST * sizeof(uint32_t)));
                 if (step == 0 && (s_vregs & 0x100u)) { continue; }   // testing: the two halves of opt2 without the stage
+                // The long functions run beside the short ones, on a stream of their own.
+                static cudaStream_t s_vr = nullptr;
+                if (!s_vr) CUDA_CHECK(cudaStreamCreateWithFlags(&s_vr, cudaStreamNonBlocking));
+                uint32_t n_big = 0u;
+                if (big_min != 0xFFFFFFFFu) {
+                    k_vreg_list<<<(total_funcs + 255u) / 256u, 256>>>(va, (uint32_t)step);
+                    CUDA_CHECK(cudaMemcpy(&n_big, d_vc + VRC_BIG, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+                    if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;
+                }
+                if (n_big) { if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); }
                 if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
-                CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
-                const uint32_t n_big = h_st[VRC_BIG] < O2_BIG_CAP ? h_st[VRC_BIG] : O2_BIG_CAP;
-                lap(step ? "rest, short functions" : "stage, short functions");
-                if (n_big) { if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS>>>(va); }
-                lap(step ? "rest, long functions" : "stage, long functions");
+                if (n_big) CUDA_CHECK(cudaStreamSynchronize(s_vr));
+                lap(step ? "rest" : "stage");
                 if (step == 0 && vst) {
                     CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
                     static const char* const nm[VR_NREASON] = {"done", "nothing", "too long", "ops", "jumps", "room", "liveness", "walk", "CHECK"};

@@ -244,7 +244,7 @@ So the allocation itself does not need the old stage. What needs it are the stag
 
 For whoever takes it up. Measured 2026-12-31 on a Ryzen 9 8945HX (Zen 4), `fib(32)`.
 
-- Two builds of the same source by the same compiler (`GPUCC_VREGS=1` and `0x81`, commit 9ad20d7 and the one before it): 2,192.87 million instructions each, 550 and 486 million cycles. In `luaD_precall` the code is the same op for op; in
+- Two builds of the same source by the same compiler (`GPUCC_VREGS=1` and `0x81`, the commit behind 9ad20d7): 2,192.87 million instructions each, 550 and 486 million cycles. In `luaD_precall` the code is the same op for op; in
   `luaV_execute` the sequences that were compared (entry, fetch, `OP_CALL`, `OP_RETURN`) differ in r14 for r15. The functions start at 0x418fc0 / 0x440440 in one and 0x418f80 / 0x440080 in the other, and the indirect jump's block
   lies 0x40b0 / 0x4090 bytes into `luaV_execute`.
 - The difference stays for all 8 shifts of the whole program by 16 bytes (1.27 to 1.32 against 1.08 to 1.16 of gcc's cycles) and for 8 random link orders (1.20 to 1.38 against 1.04 to 1.14), and does not depend on the frame size. So it is
