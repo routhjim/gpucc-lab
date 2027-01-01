@@ -48,9 +48,9 @@ done
 gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
 cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
-[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 4 ] && ok "near misses + reassoc: only the three floating-point reductions and the 64-bit maximum change" || bad "near misses + reassoc"
+[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 5 ] && ok "near misses + reassoc: only the three floating-point reductions, the 64-bit maximum and the downward loop change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 21 ] && ok "near misses: none vectorised, promoted or exchanged, 21 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
@@ -115,6 +115,12 @@ cc -fvectorize-report $T/tight.c -o $W/ti.vec; cp $W/cc.err $W/ti.rep
 GPUCC_VECTOR_TIGHT=0 cc -fvectorize-report $T/tight.c -o $W/ti.off; [ -x $W/ti.off ] && timeout 60 $W/ti.off | cmp -s - $W/ti.ref && ! grep -qE "kept over|counted instead" $W/cc.err && ok "the same with GPUCC_VECTOR_TIGHT=0" || bad "the same with GPUCC_VECTOR_TIGHT=0"
 for k in 1 2 3; do python3 $T/fuzz_tight.py $k 60 > $W/ft$k.c; gcc -O1 -fwrapv -ffp-contract=off -w $W/ft$k.c -o $W/ft.gcc && $W/ft.gcc > $W/ft.ref
   cc $W/ft$k.c -o $W/ft.vec && timeout 60 $W/ft.vec | cmp -s - $W/ft.ref && ok "60 random loops of these kinds, seed $k" || bad "60 random loops of these kinds, seed $k"; done
+# 7b2. index temporaries, loops that count down; look-alikes stay as they are
+gcc -O1 -fwrapv -fno-strict-aliasing -w $T/index.c -o $W/ix.gcc && $W/ix.gcc > $W/ix.ref; cc -fvectorize-report $T/index.c -o $W/ix.vec; cp $W/cc.err $W/ix.rep
+[ -x $W/ix.vec ] && timeout 60 $W/ix.vec | cmp -s - $W/ix.ref && [ "$(grep -cE ": v_.*(index temporar|from the lowest element up).*elements per vector" $W/ix.rep)" = 16 ] && ! grep ": n_" $W/ix.rep | grep -q "elements per vector" && ok "index temporaries, counting down" || bad "index temporaries, counting down"
+GPUCC_VECTOR_INDEX=0 GPUCC_VECTOR_DOWN=0 cc -fvectorize-report $T/index.c -o $W/ix.off; [ -x $W/ix.off ] && timeout 60 $W/ix.off | cmp -s - $W/ix.ref && ! grep -qE "index temporar|from the lowest" $W/cc.err && ok "the same with the switches off" || bad "index temporaries, off"
+for k in 1 2 3; do python3 $T/fuzz_index.py $k 60 > $W/fi$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fi$k.c -o $W/fi.gcc && $W/fi.gcc > $W/fi.ref
+  rm -f $W/fi.vec; cc $W/fi$k.c -o $W/fi.vec && timeout 60 $W/fi.vec | cmp -s - $W/fi.ref && ok "60 random loops with index temporaries or counting down, seed $k" || bad "60 random loops with index temporaries, seed $k"; done
 # 7c. stepped pointers, structure members, plain char (signed and unsigned)
 for t in walk member char counter lap; do
   gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep

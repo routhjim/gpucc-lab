@@ -174,8 +174,9 @@ displacement]` per chunk whose content is known to equal a register:
   value is parked in it: a `mov` goes into a dead slot (a NOP) behind the first access, as close to
   it as possible so that the copy coalesces with the load. The register is a call-clobbered one, or
   a call-preserved one that the function saves anyway (so a value can also be kept across a call).
-  Not for XMM values: scalar floating-point code changes its operands in place, so each further use
-  needs a copy of its own, while the load can become the operand of its reader (combiner.md);
+  An XMM value is parked only if the first access is a store: scalar floating-point code changes its
+  operands in place, so each further use needs a copy of its own, and a load can become the operand
+  of its reader (combiner.md);
 - a store through a pointer that is overwritten by a store to the same place, at least as wide,
   before anything can have read it is removed.
 
@@ -186,6 +187,18 @@ Which loads and stores take part:
   the function (the union of the objects of all `lea r,[rbp+d]`; everything if RBP is used as a
   value in any other way). Such a slot needs no facts: nothing but its own loads and stores can
   reach it, and calls cannot change it.
+
+- floating-point values also in the other part of the frame, which a pointer may reach
+  (`GPUCC_XMEM=0` switches this and their parking off): accesses with an access class, in functions
+  without a volatile object. Such an entry (`O2M_F_ESC`) ends like one behind a pointer: at a call
+  that may write, and at a store its fact word does not rule out. Two places in the frame are
+  compared by their bytes.
+
+Worth of the last point (instructions, cycles; two builds): power -0.3% and -1.7%, -5% and more; whetstone -15%, -6%; oourafft -0.2%, 0;
+bh, almabench 0. Before it was built, samples of 45 floating-point programs were searched for reloads of a
+value known in the same run of code: none worth naming in PolyBench (deriche 0.9% of the instructions),
+lavaMD, nbody, spectral-norm, himeno. almabench shows 16%, but its values live across calls. Tests:
+`tests/hip/xmem.c`, `tests/hip/fuzz_xmem.py`.
 
 A location is filed under the register its base register is a known distance from (`mov t,p;
 add t,8; load [t]` and `load [p+8]` are the same location): the stage keeps that relation itself for

@@ -22,7 +22,7 @@ The reason given for each loop in about 160 programs; outer loops count as "stat
 | indirect subscript | 445 | 42 |
 | name is not an arithmetic scalar | 325 | 26 |
 | unary operator | 238 | 42 |
-| temporary in a subscript | 193 | 29 |
+| temporary in a subscript (since then: done for linear ones) | 193 | 29 |
 | unknown or volatile name | 144 | 7 |
 | declaration in the body | 133 | 24 |
 | a variable assigned in the loop is read before the assignment (its val | 131 | 37 |
@@ -38,7 +38,7 @@ The reason given for each loop in about 160 programs; outer loops count as "stat
 | expression | 58 | 13 |
 | constant trip count of at most 3 | 54 | 16 |
 | assignment target | 38 | 15 |
-| the counter runs downwards | 37 | 15 |
+| the counter runs downwards (since then: done) | 37 | 15 |
 | conditional store | 33 | 14 |
 | subscript is not linear in the counter | 29 | 7 |
 | element stored only under a condition | 26 | 12 |
@@ -46,6 +46,33 @@ The reason given for each loop in about 160 programs; outer loops count as "stat
 | an iteration reads or writes an element another iteration stores (cons | 18 | 14 |
 | 64-bit multiply | 17 | 5 |
 | accumulator is not an arithmetic variable | 17 | 3 |
+
+### Which of them cost time (2027-01-01)
+
+A count says little. The list was ranked by time instead: every program built with gcc -O3 without its vectoriser, profiled by source line, the samples laid over the loops gpucc refuses,
+and marked where gcc vectorises the same loop. Of 236 programs fewer than ten have a refused innermost loop that gcc vectorises and that takes more than 5% of the time. Cycles in millions:
+
+| loop | reason | before | now | gcc -O3 |
+|---|---|---:|---:|---:|
+| IRSmk `rmatmult3` (all of its time) | temporary in a subscript | 25627 | 9507 | 18111 |
+| miniGMG `smooth`, `residual`, grid operations (65%) | temporary in a subscript | 1562 | 1058 | 852 |
+| Shootout ary3 (95%) | the counter runs downwards | 3868 | 526 | 413 |
+
+Both are done: [vectorize.md](vectorize.md), "Index temporaries" and "Counting down". "temporary in a subscript" is first in 193 loops of 29 programs, but besides these only one of jpeg's colour
+conversions (11%, table lookups) and two FFT loops (5%, steps of 2 and a table in the subscript) were hot, and they stay as they are.
+
+Looked at and left:
+
+- **FreeBench neural** (83%, `Tmatrix[row][i] * v[i]` with a `float **`: "array shape"): with the row pointer taken out by hand 850M -> 441M instructions but only 248M -> 234M cycles (-5.5%):
+  the sum stays in the source's order and waits for each addition. gcc: 206M. The next candidate for a small job.
+- **Shootout matrix, Stanford FloatMM** (3.6x and 2.6x behind): gcc vectorises the loop *around* the sum (`for j { s = 0; for k s += a[i][k] * b[k][j]; c[i][j] = s; }`: several j at once, each sum
+  in its own order). Without its vectoriser gcc is 1.8x and 2.5x slower. That is a new ability, not a refusal to lift; the largest gain left in this list.
+- **spectral-norm** ("call", 1.56x for gcc): belongs to the table below.
+- **oourafft, pifft** (steps of 2 or 4, "header"): complex groups of elements; gcc gets 1.18x and 1.05x from its vectoriser.
+- **Crystal_Cholesky, ludcmp** (floating-point sums over columns): 5% of the time, at most 1.1x for gcc.
+- **Counts that mean nothing for speed**: "statement" (mostly outer loops), "indirect subscript", "unary operator", "name is not an arithmetic scalar": hot only in loops that gcc does not vectorise either
+  (flops, adpcm, crc32, susan, hash walks, searches).
+- A proposal that fails costs another scan of the whole file (SQLite: +0.07 s for ten downward loops), so both are only tried where `loop()` refused for that very reason.
 
 ## Gaps found and not worked on
 

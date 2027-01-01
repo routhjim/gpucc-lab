@@ -1,0 +1,10 @@
+0000000000001000 <callee_keeps_lanes>:
+	s_or_saveexec_b32 s1, -1                                   // 000000001000: BE8122C1
+	scratch_store_b32 off, v106, s33 offset:4                  // 000000001004: DC690004 00216A00
+	s_mov_b32 exec_lo, s1                                      // 00000000100C: BEFE0001
+	scratch_store_b32 off, v72, s33                            // 000000001010: DC690000 00214800
+	s_or_saveexec_b32 s105, -1                                 // 000000001018: BEE922C1
+	v_mov_b32_e32 v106, v107                                   // 000000001024: 7ED4036B
+	s_mov_b32 exec_lo, s105                                    // 000000001028: BEFE0069
+	v_mov_b32_e32 v72, v59                                     // 00000000102A: 7E90033B
+	s_setpc_b64 s[30:31]                                       // 00000000102C: BE80481E

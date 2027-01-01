@@ -18,6 +18,7 @@ plain pipeline (section "Off means off"). It works by itself: nothing has to be 
     GPUCC_VECTOR_LAP=0                          # section "The remainder" off
     GPUCC_VECTOR_COUNTER=0                      # section "The counter as a value" off
     GPUCC_VECTOR_MEMBERS=0                      # section "Structure members" off
+    GPUCC_VECTOR_INDEX=0, GPUCC_VECTOR_DOWN=0   # sections "Index temporaries", "Counting down" off
     GPUCC_VECTOR_TIGHT=0                        # section "Constant trip counts, countdowns" off
     GPUCC_VECTOR_INTERCHANGE=0                  # no exchange of loop nests (section "Loop nests")
 
@@ -532,6 +533,25 @@ half as many of its elements one by one, with literal subscripts. Written out, s
 memory for all the other uses. The rounds of Mbed TLS's SHA-256 are the case: 0.84 of gcc's instructions, 1.01 with their two loops as vectors.
 
 Tests of both: `tests/hip/vector/walk.c`, `member.c`, `char.c`, `fuzz_walk.py`.
+
+## Index temporaries (`GPUCC_VECTOR_INDEX`, on)
+
+    for (i = a; i < b; i++) { int k = i + j * w + l * p;  x[k] = y[k + 1] * z[k - w]; }
+
+`k` is another name for a linear function of the counter. In front of the loop `B = (long)k - c * i` is computed once (c: the literal factor of the counter), every `k`
+in a subscript becomes `i + B`, and the second scan sees subscripts that are linear in the counter. A `k` declared outside the loop gets its last value behind it.
+Conditions: `k` and everything in its expression are signed local integers whose address is never taken, nothing in the expression is assigned in the loop, `k` has no other
+assignment and is not used before this one, no cut (`int k` from a `long`), no product of the counter with a variable. Several temporaries may build on each other.
+The source's own loop stays behind a compile-time test of the types. A proposal from which no vector loop results is dropped.
+
+## Counting down (`GPUCC_VECTOR_DOWN`, on)
+
+    for (i = n - 1; i >= 0; i--) y[i] += x[i];
+
+Behind the guard (each pair of ranges is the same range or does not touch) the steps are independent, so their order is free. `upwards()` writes an upward loop over the same
+elements, and `loop()` writes only its vectors, for a whole number of them at the upper end of the range; then the source's own loop goes on below, or does everything when the guard
+fails. Not done: floating-point sums (their order is fixed), a variable that lives on, sums kept in memory, unsigned counters, and `a[i] = a[i - k]`
+(the ranges always overlap when it runs). Tests of both: `tests/hip/vector/index.c` (with look-alikes), `fuzz_index.py` (random loops, overlapping ranges).
 
 ## The counter as a value (`GPUCC_VECTOR_COUNTER`, on)
 
