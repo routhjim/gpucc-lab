@@ -42,6 +42,15 @@ N void lown(int n) { for (int i = 0; i < n; i++) { arr[5] += i; arr[i & 7] += 2;
 N int over(int n) { int r = 0; for (int i = 0; i < n; i++) { gu.i += 259; gu.c[2]++; r += gu.s[0]; } return r + gu.i; }
 N long many(void) { ia = 1; ib = 2; ic = 3; id = 4; sa = 5; sb = 6; la = 7; lb = 8; arr[0] = 9; arr2[0] = 10; gs.x = 11; gt.x = 12; gu.i = 13; plain = 14; wk = 15; real = 16;
     return ia + ib * 2 + ic * 3 + id * 4 + sa * 5 + sb * 6 + la * 7 + lb * 8 + arr[0] * 9 + arr2[0] * 10 + gs.x * 11 + gt.x * 12 + gu.i * 13 + plain * 14 + wk * 15 + real * 16; }
+// A pointer loaded from a global and kept in the register that held the address of another one is not the address of that one.
+unsigned char buf[64], *c0 = buf + 8, *c1 = buf + 20, *cs; signed char sc; float ff = 91; static double fd = 13;
+N void swapped(unsigned n) { sc = ((unsigned)(int)ff ^ (unsigned)sc) & (83u + n); cs = c0; c0 = c1; c1 = cs; *c0 += c1[1] + (unsigned)(int)fd; c1[2] = *cs; }
+N unsigned swaps(void) {
+    for (int i = 0; i < 64; i++) buf[i] = i * 7;
+    for (unsigned n = 1; n < 60; n += 13) swapped(n);
+    unsigned h = (c0 - buf) * 13 + (c1 - buf) * 17 + sc; for (int i = 0; i < 64; i++) h = h * 31 + buf[i];
+    return h;
+}
 static void show(const char *w, long r) {
     unsigned h = 0; for (int i = 0; i < 64; i++) h = h * 31 + arr[i] * 7 + arr2[i];
     printf("%s %ld: %d %d %d %d | %d %d %d %d | %g %g %g %ld %ld | %d %d | %d %d %g %d %d %g | %d %d %d %d %d | %u\n", w, r, a, b, c, d, ia, ib, ic, id, da, db, dc, la, lb, sa, sb, gs.x, gs.y, gs.z,
@@ -53,6 +62,6 @@ int main(void) {
     pc = (char *)&ia; for (int i = 0; i < 16; i++) ux[i] = i * 4097;
     V(fwd16()); V(fwd32()); V(fwdf()); T(trunc16(70000)); T(trunc16(-3)); T(ptr(4)); T(ptr2(8)); T(ptrc(3)); T(ali(2)); T(ali2(9)); T(asmn(4)); T(blk(7)); T(weak1(3)); T(call(2)); T(barrier(1, pi)); T(barrier2(1));
     T(un(123456)); T(unf(0x40490fdb)); T(st(6)); T(idx(2, 5)); T(idx(3, 5)); T(idxd(3, 1)); T(idxd(4, 1)); T(join(3)); T(join(4)); T(join2(5)); T(join2(6)); T(voll(9)); T(atom(5));
-    V(sum(40)); V(sumd(30)); V(count()); T(lptr(20)); T(lali(20)); T(lcond(90)); V(lown(30)); T(over(50)); T(many());
+    V(sum(40)); V(sumd(30)); V(count()); T(lptr(20)); T(lali(20)); T(lcond(90)); V(lown(30)); T(over(50)); T(many()); T(swaps());
     return 0;
 }
