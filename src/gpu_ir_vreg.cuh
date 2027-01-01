@@ -58,7 +58,7 @@ __host__ __device__ __forceinline__ uint32_t vr_low(uint32_t x) { return vr_popc
 #define VR_RAREA    64u        // and three areas that take turns (vr_area)
 #define VR_RWORDS   (VR_RSORT + 3u * VR_RAREA)
 #define VR_LONG     2048u      // functions from this length on may run in a block: room for VR_BLANES lanes, wherever they run
-#define VR_BLANES   256u       // lanes of a block: 8 of each of its 32 warps (they mostly wait for memory)
+#define VR_BLANES   512u       // lanes of a block: 16 of each of its 32 warps (they mostly wait for memory)
 template <class SY> struct VrLanes { static constexpr uint32_t N = 32u; };
 // One lane: the same code on the host.
 struct VrHostSync {
@@ -126,7 +126,7 @@ struct VrS {
     uint32_t *LZ; uint32_t lazy, lhome;     // callee-saved registers saved where they are needed (bits as in used_callee_mask), what to insert, their first home
     uint32_t nhome, frame;
     uint32_t *NP, *NV, *WEB, *LST, *LSB, *WT, *WF, *REC, *BZ, *OWN, *ADJ, *ADB, *ORD;
-    uint32_t nweb, nw, saved, saved0, nadj, mode;
+    uint32_t cl, nweb, nw, saved, saved0, nadj, mode;
     uint32_t c0, c1, b0, b1;      // this lane's ops and blocks
     __host__ __device__ __forceinline__ uint32_t* get(uint32_t w) { uint32_t* p = A + top; top += (w + 3u) & ~3u; return p; }
     __host__ __device__ __forceinline__ bool full() const { return top > cap; }
@@ -349,7 +349,10 @@ __host__ __device__ __noinline__ uint32_t vr_compact(SY& sy, VrS& s, uint32_t la
         POS[i] = r;
         if (VR_LIVE_OP(ops[i])) { s.Q[r] = ops[i]; s.FQ[r] = F ? F[i] : 0u; if (s.FW) s.FW[r] = F[i]; r++; }
     }
-    const uint32_t ch = ((s.m + N - 1u) / N < 16u && N > 1u) ? 16u : (s.m + N - 1u) / N;
+    // (each lane that has ops needs a word per slot for the walk: with very many slots fewer lanes have any)
+    s.cl = s.n >= VR_LONG ? VR_BLANES : 32u;
+    if (s.NS && s.cl * s.NS > s.cap / 6u) { s.cl = s.cap / 6u / s.NS; if (s.cl < 32u) s.cl = 32u; }
+    const uint32_t K = N < s.cl ? N : s.cl, ch = ((s.m + K - 1u) / K < 16u && N > 1u) ? 16u : (s.m + K - 1u) / K;
     s.c0 = (lane * ch < s.m) ? lane * ch : s.m; s.c1 = (s.c0 + ch < s.m) ? s.c0 + ch : s.m;
     for (uint32_t i = s.c0; i < s.c1; i++) s.BI[i] = (i == 0u) ? 1u : 0u;
     sy.sync();
@@ -803,10 +806,10 @@ struct VrWalk {
 };
 template <int MODE>
 __host__ __device__ __noinline__ uint32_t vr_walk(VrS& s, uint32_t lane, uint32_t id0, uint32_t& bad) {
-    VrWalk<MODE> w{s, id0, s.CS + lane * s.NS, 0u, {}, {}, {}, 0u};
+    VrWalk<MODE> w{s, id0, s.CS + (lane < s.cl ? lane : 0u) * s.NS, 0u, {}, {}, {}, 0u};
     const uint32_t W = s.WV;
     for (uint32_t k = 0; k < 16u; k++) { w.cr[k] = 0u; w.occ[k] = 0u; w.sh[k] = 0u; }
-    for (uint32_t k = 0; k < s.NS; k++) w.cs[k] = 0u;
+    if (s.b0 < s.b1) for (uint32_t k = 0; k < s.NS; k++) w.cs[k] = 0u;
     for (uint32_t b = s.b0; b < s.b1; b++) {
         const uint32_t a = s.BS[b], e = s.BS[b + 1u];
         if (MODE == VR_BUILD) s.OB[b] = w.id;
@@ -1107,7 +1110,7 @@ __host__ __device__ __forceinline__ void vr_each_change(const VrS& s, uint32_t i
 template <class SY>
 __host__ __device__ __noinline__ uint32_t vr_webs(SY& sy, VrS& s, uint32_t lane) {
     const uint32_t N = VrLanes<SY>::N, W = s.WV;
-    s.CS = s.get((s.n >= VR_LONG ? VR_BLANES : 32u) * s.NS + 1u); s.INB = s.get(s.B + 1u); s.OB = s.get(s.B + 1u); s.REC = s.get(4u * s.m);
+    s.CS = s.get(s.cl * s.NS + 1u); s.INB = s.get(s.B + 1u); s.OB = s.get(s.B + 1u); s.REC = s.get(4u * s.m);
     if (s.full()) return VR_ROOM;
     uint32_t cnt = 0u, all, bad = 0u;
     for (uint32_t b = s.b0; b < s.b1; b++) for (uint32_t w = 0; w < W; w++) cnt += vr_popc(s.LIN[b * W + w]);
