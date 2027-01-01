@@ -51,3 +51,24 @@ Known differences from gcc that stay:
   calls `alloca` as well.
 - Refused with an error or at link time: `T a[n][m]`, `_Complex`, `long double` arguments, a definition without a return type in the old style
   (`f(d) T d; { }`), functions that outgrow the IR buffer (rdopt.c of lencod).
+
+## Open: C that still goes wrong (2027-01-01)
+
+Files of gcc's torture suite (`gcc-c-torture/execute`) that compile and then fail; without a cause: not looked into.
+
+| File | Cause |
+|---|---|
+| 970217-1 | `int a[i++]` as a parameter: the size is not evaluated |
+| 990130-1 | `asm("" : "+r"(*f()))` calls `f` twice |
+| 991014-1 | types of more than 4 GB: the size is kept in 32 bits; should be refused |
+| align-3 | `__alignof__` of a function ignores its `aligned` |
+| 20021127-1 | a function `llabs` of the program's own; gcc uses its built-in one |
+| 20010122-1 | `__builtin_return_address(1)` among others |
+| bcp-1 | `__builtin_constant_p` |
+| pr58943 | |
+
+Also open:
+- Inline assembly with the constraint `x` gets a general register; the assembler then refuses the code.
+- `enum E : bool` is refused.
+- `constant ? x : s.f` with a bit-field `f` of 33 to 63 bits has the type of the field's declaration if `x` is chosen. Everywhere else such an operand
+  has the width of the field, as in GNU C (`ty_bf_prec`, `tests/hip/fuzz_widebits.py`).

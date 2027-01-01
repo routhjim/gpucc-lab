@@ -2166,6 +2166,7 @@ struct FuncCompilerT {
     }
     // A case value, converted to the (promoted) type of the controlling expression, as the switch value is held in RAX
     __device__ __forceinline__ int64_t sw_case_conv(uint32_t tid, int64_t v) const {
+        if (const uint32_t w = ty_bf_prec(env->types[tid])) { const uint32_t sh = 64u - w; return env->types[tid].is_unsigned ? (int64_t)(((uint64_t)v << sh) >> sh) : (int64_t)((uint64_t)v << sh) >> sh; }
         const TypeRec& t = env->types[tid];
         if (t.size == 4u) return t.is_unsigned ? (int64_t)(uint32_t)v : (int64_t)(int32_t)v;
         return v;
@@ -2591,11 +2592,53 @@ struct FuncCompilerT {
     // Extract bitfield after loading storage unit into RAX
     // The type a bit-field takes part in an expression with: `int` when that holds all its values (C11 6.3.1.1p2; for a
     // field declared `long` as well, as gcc has it).
-    __device__ __forceinline__ uint32_t bf_type(uint32_t tid, uint32_t width) const {
-        if (width == 0u || width > 32u || !ty_is_int(env->types[tid])) return tid;
+    // (all of this out of line: the callers recurse, and their frames are what the stack of a lane is used up by)
+    __device__ __noinline__ uint32_t bf_wide(uint32_t tid, uint32_t width) const {
+        TypeRec t = env->types[env->types[tid].is_unsigned ? TID_U64 : TID_I64];
+        t.array_len = width; t.ptr_tid = UINT32_MAX;
+        return tu_alloc_type(*env, t);
+    }
+    __device__ __noinline__ uint32_t bf_type(uint32_t tid, uint32_t width) const {
+        if (width == 0u || width >= 64u || !ty_is_int(env->types[tid])) return tid;
+        if (width > 32u) return bf_wide(tid, width);
         return (width < 32u || !env->types[tid].is_unsigned) ? (uint32_t)TID_I32 : (uint32_t)TID_U32;
     }
-    __device__ __forceinline__ void bf_promote(ExprVal& v) const { if (v.bit_width) v = {bf_type(v.type_id, v.bit_width), false, 0, 0}; }
+    // Operations in such a type (ty_bf_prec): on 64 bits, with operands and result cut to its width
+    __device__ __noinline__ void bf_fit(uint8_t reg, uint32_t tid) {
+        const uint8_t sh = (uint8_t)(64u - ty_bf_prec(env->types[tid]));
+        a.shl_i64(reg, sh);
+        if (env->types[tid].is_unsigned) a.shr_i64(reg, sh); else a.sar_i64(reg, sh);
+    }
+    __device__ __forceinline__ uint32_t bf_base(uint32_t tid) const { return !ty_bf_prec(env->types[tid]) ? tid : env->types[tid].is_unsigned ? (uint32_t)TID_U64 : (uint32_t)TID_I64; }
+    __device__ __noinline__ void emit_cast_bf(uint32_t from, uint32_t to) { emit_cast_slow(from, bf_base(to)); bf_fit(RAX, to); }
+    __device__ __forceinline__ bool bf_op(uint32_t l, uint32_t r) const {
+        return (ty_bf_prec(env->types[l]) | ty_bf_prec(env->types[r])) != 0u && ty_is_int(env->types[l]) && ty_is_int(env->types[r]);
+    }
+    __device__ __noinline__ uint32_t emit_bf_op(uint8_t op, uint32_t l, uint32_t r) {   // RCX op RAX
+        const bool shift = op == TK_SHL || op == TK_SHR;
+        const uint32_t c = shift ? ty_int_promote(*env, l) : ty_usual_arith(*env, l, r);
+        const bool cut = ty_bf_prec(env->types[c]) != 0u;
+        if (shift) emit_binary_op(op, bf_base(c), bf_base(r));
+        else {
+            if (!env->types[l].is_unsigned && env->types[l].size < 8u) a.movsxd_rr(RCX, RCX);
+            if (!env->types[r].is_unsigned && env->types[r].size < 8u) a.movsxd_rr(RAX, RAX);
+            if (cut) { bf_fit(RCX, c); bf_fit(RAX, c); }
+            const uint32_t t = emit_binary_op(op, bf_base(c), bf_base(c));
+            if (op >= TK_LT && op <= TK_NE) return t;
+        }
+        if (cut) bf_fit(RAX, c);
+        return c;
+    }
+    __device__ __forceinline__ ExprVal bf_value(const ExprVal& lv) const {   // the value just stored in lv
+        uint32_t t = lv.type_id;
+        if (lv.bit_width) t = bf_type(t, lv.bit_width);
+        return {t, false, 0, 0};
+    }
+    __device__ __forceinline__ void bf_promote(ExprVal& v) const {
+        if (!v.bit_width) return;
+        v.type_id = bf_type(v.type_id, v.bit_width);
+        v.is_lval = false; v.bit_width = 0; v.bit_off = 0; v.addr_space = 0; v.af = 0;
+    }
     __device__ __noinline__ void emit_bitfield_extract(uint32_t tid, uint8_t bit_off, uint8_t bit_width) {
         if (bit_width == 0 || bit_width >= 64) return;
         const TypeRec& t = env->types[tid];
@@ -2647,7 +2690,7 @@ struct FuncCompilerT {
         if (from_tid == to_tid) return;
         uint8_t tk = env->types[to_tid].kind;
         if (tk == TY_VOID) return;
-        if (tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) {
+        if ((tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) && !env->types[to_tid].array_len) {   // (array_len: ty_bf_prec)
             uint8_t fk = env->types[from_tid].kind;
             if (fk == TY_PTR && tk == TY_PTR && ty_p32_conflict(*env, from_tid, to_tid)) tu_diag(*env, TUD_P32_PTR);
             if ((fk >= TY_BOOL && fk <= TY_U64) || fk == TY_PTR || fk == TY_ENUM) return;
@@ -3074,6 +3117,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ void emit_cast_slow(uint32_t from_tid, uint32_t to_tid) {
+        if (ty_bf_prec(env->types[to_tid])) { emit_cast_bf(from_tid, to_tid); return; }
         if (from_tid == to_tid) return;
         const TypeRec& f = env->types[from_tid];
         const TypeRec& t = env->types[to_tid];
@@ -6147,7 +6191,7 @@ struct FuncCompilerT {
                     else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
                     a.pop(RAX); // return OLD value!
                 }
-                v = {lv.type_id, false, 0, 0};
+                v = bf_value(lv);
                 break;
             } else {
                 break;
@@ -6372,7 +6416,7 @@ struct FuncCompilerT {
                 emit_cast(dt, pt);
                 dt = pt;
                 if (env->types[dt].size <= 4) { a.neg32(RAX); if (!env->types[dt].is_unsigned) a.movsxd_rr(RAX, RAX); }
-                else a.neg64(RAX);
+                else { a.neg64(RAX); if (ty_bf_prec(env->types[dt])) bf_fit(RAX, dt); }
             }
             return {dt, false, 0, 0};
         }
@@ -6384,7 +6428,7 @@ struct FuncCompilerT {
             uint32_t dt = ty_int_promote(*env, ty_decay(*env, v.type_id));
             emit_cast(v.type_id, dt);
             if (env->types[dt].size <= 4) { a.not32(RAX); if (!env->types[dt].is_unsigned) a.movsxd_rr(RAX, RAX); }
-            else a.not64(RAX);
+            else { a.not64(RAX); if (ty_bf_prec(env->types[dt])) bf_fit(RAX, dt); }
             return {dt, false, 0, 0};
         }
         if (k == TK_BANG) {
@@ -6480,7 +6524,7 @@ struct FuncCompilerT {
                 if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
                 else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
             }
-            return {lv.type_id, false, 0, 0};
+            return bf_value(lv);
         }
         return gen_postfix(depth + 1);
     }
@@ -6504,6 +6548,7 @@ struct FuncCompilerT {
 
     // Binary operator helper (LHS in RCX/XMM1, RHS in RAX/XMM0 -> result in RAX/XMM0)
     __device__ __noinline__ uint32_t emit_binary_op(uint8_t op, uint32_t ltid, uint32_t rtid) {
+        if (bf_op(ltid, rtid)) return emit_bf_op(op, ltid, rtid);
         const TypeRec& lt = env->types[ltid];
         const TypeRec& rt = env->types[rtid];
 
@@ -6899,6 +6944,7 @@ struct FuncCompilerT {
     // Compile-time pure integer binary constant folder (e.g., `64 - (14)` -> `50`!)
     __device__ __noinline__ bool try_fold_int_const(uint8_t op, uint32_t ltid, int64_t lv, uint32_t rtid, int64_t rv,
                                                     int64_t& out_v, uint32_t& out_tid) const {
+        if (bf_op(ltid, rtid)) return false;
         const TypeRec& lt = env->types[ltid];
         const TypeRec& rt = env->types[rtid];
         if (!ty_is_int(lt) || !ty_is_int(rt) || lt.size < 4 || rt.size < 4) return false;
@@ -7317,9 +7363,11 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ bool try_emit_binary_op_imm_ni(uint8_t op, uint32_t ltid, int64_t rval, uint32_t rtid, uint32_t& out_tid) {
+        if (bf_op(ltid, rtid)) return false;
         return try_emit_binary_op_imm(op, ltid, rval, rtid, out_tid);
     }
     __device__ __noinline__ uint32_t emit_binary_op_fast_ni(uint8_t op, uint32_t ltid, uint32_t rtid) {
+        if (bf_op(ltid, rtid)) return emit_bf_op(op, ltid, rtid);
         return emit_binary_op_fast(op, ltid, rtid);
     }
 
@@ -8725,7 +8773,7 @@ struct FuncCompilerT {
             if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
             else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
             if (ty_is_agg(env->types[lv.type_id])) a.mov_rr64(RAX, RCX);
-            return {lv.type_id, false, 0, 0};
+            return bf_value(lv);
         }
 
         // Compound assignment: += -= *= /= %= <<= >>= &= ^= |=
@@ -8763,7 +8811,7 @@ struct FuncCompilerT {
         a.pop(RCX); // lvalue addr
         if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
         else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
-        return {lv.type_id, false, 0, 0};
+        return bf_value(lv);
     }
 
     __device__ __forceinline__ ExprVal gen_expr(int depth) {
@@ -11206,6 +11254,7 @@ struct FuncCompilerT {
         cur.match(TK_LPAREN);
         ExprVal ev = gen_expr(depth + 1);
         cur.match(TK_RPAREN);
+        bf_promote(ev);
         uint32_t etid = ty_int_promote(*env, ty_decay(*env, ev.type_id));
         if (ty_is_i128(env->types[etid])) tu_diag(*env, TUD_INT128);   // (its cases are compared in 64 bits)
         emit_cast(ev.type_id, etid);

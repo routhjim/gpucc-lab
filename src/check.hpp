@@ -1176,7 +1176,7 @@ private:
         if (k < ASSIGN || k > AOR) return a;
         const uint8_t op = k; adv(); Ex b = assign();
         written(a, "an assignment"); if (op == ASSIGN) { if (a.t->k != ARR && a.t->k != FUN) gives(a.t, b, "the assignment"); } else { fits(op == ASHL ? SHL : op == ASHR ? SHR : op == AMUL ? STAR : op == ADIV ? SLASH : op == AMOD ? PCT : op == AADD ? PLUS : op == ASUB ? MINUS : op == AAND ? AMP : op == AXOR ? CARET : PIPE, a, b, t[a.at].off, true); value(a, "an operand"); value(b, "an operand"); }
-        Ex r; r.at = a.at; r.t = raw_type(a); r.notc = true; return r;
+        Ex r; r.at = a.at; r.t = a.bit ? decay(a) : raw_type(a); r.notc = true; return r;
     }
     Ex cond() {
         Ex c = binary(1); if (k != QUEST) return c;
@@ -1283,7 +1283,7 @@ private:
     Ex unary() {
         const uint32_t at = i; Ex r; r.at = at;
         switch (k) {
-            case INC: case DEC: { adv(); Ex e = unary(); value(e, "an operand of ++ or --"); if (e.t->k != REC && e.t->k != VOID) written(e, "++ or --"); r.t = e.t; r.notc = true; return r; }
+            case INC: case DEC: { adv(); Ex e = unary(); value(e, "an operand of ++ or --"); if (e.t->k != REC && e.t->k != VOID) written(e, "++ or --"); r.t = e.bit ? decay(e) : e.t; r.notc = true; return r; }
             case AMP: {
                 adv(); Ex e = cast();
                 if (on(4) && e.t->k != UNK && e.t->k != VEC) {
