@@ -150,6 +150,7 @@ struct CliOpts {
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
     bool profile = false;
     bool compile_only = false;
+    bool asm_out = false;          // -S: assembly text in place of objects
     bool nostdinc = false;
     bool is_c11 = false;
     bool show_help = false;
@@ -181,6 +182,7 @@ static inline std::string fast_stem(const std::string& p) {
     return p.substr(start);
 }
 
+static const char* g_obj_ext = ".o";      // .s with -S
 static inline void make_obj_names(
     const std::string& src, const std::string& out_dir,
     uint32_t idx, bool has_dup_stem,
@@ -190,9 +192,9 @@ static inline void make_obj_names(
     if (has_dup_stem) {
         char buf[32];
         snprintf(buf, sizeof(buf), "%04u_", idx);
-        out_rel = std::string(buf) + stem + ".o";
+        out_rel = std::string(buf) + stem + g_obj_ext;
     } else {
-        out_rel = stem + ".o";
+        out_rel = stem + g_obj_ext;
     }
     if (!out_dir.empty()) {
         out_full.reserve(out_dir.size() + 1 + out_rel.size());
@@ -203,9 +205,9 @@ static inline void make_obj_names(
         size_t slash = src.find_last_of('/');
         size_t dot = src.find_last_of('.');
         if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
-            out_full = src.substr(0, dot) + ".o";
+            out_full = src.substr(0, dot) + g_obj_ext;
         } else {
-            out_full = src + ".o";
+            out_full = src + g_obj_ext;
         }
     }
 }
@@ -394,6 +396,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         if (a == "--client" || a == "--daemon" || a == "--daemon-stop") continue;
         if (a == "--daemon-sock" && i + 1 < argc) { i++; continue; }
         if (a == "-c") { opt.compile_only = true; }
+        else if (a == "-S") { opt.compile_only = opt.asm_out = true; }
         else if (a == "-nostdinc") { opt.nostdinc = true; }
         else if (a == "-o" && i + 1 < argc) { opt.out_file = argv[++i]; }
         else if (a == "--outdir" && i + 1 < argc) { opt.out_dir = argv[++i]; }
@@ -1298,7 +1301,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         }
         gpu_frontend_set_onecall(opt.onecall && !opt.opt_level0 && cf_vectorize(opt.compile_flags) && !opt.freestanding && !opt.prof_instrument && !(opt.fe_off & FE_NO_EXTERN_INLINE)
                                      ? 1 | (opt.onecall_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) : 0);
-        gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
+        gpu_backend_set_obj_opts((opt.fcommon ? 1 : 0) | (opt.asm_out ? 16 : 0));
+        g_obj_ext = opt.asm_out ? ".s" : ".o";
         {   // GPUCC_CHECK=0: take invalid source as it is, warn: say what is wrong and go on, <n>: only the first n steps (docs/diagnostics.md)
             CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.relax = opt.check_relax; rq.c23 = opt.std_c23;
             if (const char* e = getenv("GPUCC_CHECK")) { if (strcmp(e, "warn") == 0) rq.warn = true; else rq.steps = atoi(e); }
@@ -2110,7 +2114,7 @@ static int link_step_main(int argc, char** argv, const CliOpts& opt) {
     const std::string cwd = std::filesystem::current_path(ec).string();
     if (opt.compile_only && opt.inputs.size() == 1 && opt.out_dir.empty() && opt.emit_archive.empty()) {
         // (the same conditions as in ptr32_whole_program)
-        const bool off = opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form != P32_34G || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE || opt.prof_instrument || opt.gpu_offload == 1 ||
+        const bool off = opt.asm_out || opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form != P32_34G || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE || opt.prof_instrument || opt.gpu_offload == 1 ||
                          !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding;
         if (off) return run_compile(opt, nullptr);      // nothing for the link step
         g_link_step = true;

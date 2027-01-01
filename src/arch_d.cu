@@ -2002,7 +2002,7 @@ __global__ void k_classify_trivial(
                     // alloca() by its plain name is expanded like the builtin (gen_call): the memory lives until
                     // the function returns, so a body that calls it must keep its own frame. Inlined into a
                     // loop it would take new stack on every pass.
-                    else if (ah == H_ALLOCA && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
+                    else if ((ah == H_ALLOCA || ah == decl_fnv1a_cstr("__builtin_alloca_with_align")) && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
                     else if (ah == H_SJ1 || ah == H_SJ2 || ah == H_SJ3 || ah == H_SJ4 || ah == H_SJ5 || ah == H_VF || ah == H_GC) facts |= INLF_ALLOCA;
                 }
             }
@@ -6219,13 +6219,12 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
         { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
-        { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins" },
+        { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins, _Atomic" },
         { TUD_MS_STRUCT,     "unsupported: __attribute__((ms_struct)) layout" },
         { TUD_VA_ARG_AGG,    "unsupported: va_arg of this struct or union type" },
         { TUD_VLA,           "unsupported: this use of a variable-length array" },
         { TUD_PACKED_BITFIELD, "unsupported: a packed bit-field that spans more bytes than its type has" },
         { TUD_INTRINSIC,     "unsupported: SSE/AVX intrinsics (_mm_*)" },
-        { TUD_BUILTIN,       "unsupported: a __builtin_* function that gpucc does not implement" },
         { TUD_PARAMS,        "a function with more parameters, or a call with more arguments, than gpucc can handle (about 250 and 1000)" },
         { TUD_ASM_LONG,      "unsupported: an inline asm statement longer than 16 KB" },
         { TUD_P32_PLACE,     "__attribute__((gpucc_ptr32)) must stand directly after the `*` it applies to" },
@@ -6587,13 +6586,15 @@ static bool arch_d_backend_pass(
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
         for (uint32_t t = 0; t < num_tus; t++) {
             tu_diag_text(t, he[t].diag, out.errors);
-            if (he[t].diag & TUD_VECTOR) {
-                const uint32_t off = he[t].unsup[0], len = std::min(he[t].unsup[1], 200u); std::string name(len, '?');
+            auto name_at = [&](const uint32_t* u) {
+                const uint32_t off = u[0], len = std::min(u[1], 200u); std::string name(len, '?');
                 const char* const src = (off & 0x80000000u) ? he[t].synth_names : (off & 0x40000000u) ? he[t].pch_src : (he[t].wave_src ? he[t].wave_src : ts.d_src);
                 if (src && len) CUDA_CHECK(cudaMemcpy(&name[0], src + (off & 0x3FFFFFFFu), len, cudaMemcpyDeviceToHost));
                 for (char c : name) if (!isalnum((unsigned char)c) && c != '_' && c != '$') { name.clear(); break; }
-                out.errors.push_back({t, "unsupported" + (name.empty() ? std::string() : " ('" + name + "')") + ": a type with __attribute__((vector_size)), or with a mode gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration"});
-            }
+                return name.empty() ? std::string() : " ('" + name + "')";
+            };
+            if (he[t].diag & TUD_BUILTIN) out.errors.push_back({t, "unsupported" + name_at(he[t].nobi) + ": a __builtin_* function that gpucc does not implement"});
+            if (he[t].diag & TUD_VECTOR) out.errors.push_back({t, "unsupported" + name_at(he[t].unsup) + ": a type with __attribute__((vector_size)), or with a mode gpucc does not have (vectors, XF, TF, HF, complex) or that does not fit the declaration"});
             for (uint32_t k = 0; k < 2u; k++) {   // undeclared names
                 const bool nested = (he[t].diag & TUD_UNDECLARED) && he[t].undecl[3] == UNDECL_NESTED_FN;
                 if (nested) { if (k) out.errors.push_back({t, "unsupported: nested function"}); continue; }   // (and not what it makes undeclared)
@@ -7832,7 +7833,7 @@ static bool arch_d_backend_pass(
     // also where unsupported constructs are noticed.
     if (check_tu_limits(true) == 1) return false;
 
-    if (same_object) {
+    if (same_object && !(g_obj_opts & 16)) {      // (-S prints the places the code was made with)
         auto l0 = std::chrono::high_resolution_clock::now();
         uint32_t n_rel = 0;
         CUDA_CHECK(cudaMemcpy(&n_rel, d_bumps + 3, sizeof(uint32_t), cudaMemcpyDeviceToHost));
@@ -7852,11 +7853,13 @@ static bool arch_d_backend_pass(
     std::vector<TuEnv> h_envs_post;
     std::vector<uint32_t> mini_tus;
     std::vector<uint32_t> full_asm_tus;
-    if (h_asm_cnts[0] > 0u || h_asm_cnts[1] > 0u) {
+    const bool asm_text = (g_obj_opts & 16) != 0;      // -S: every unit takes the way through assembly text, which is written as it is
+    if (h_asm_cnts[0] > 0u || h_asm_cnts[1] > 0u || asm_text) {
         h_envs_post.resize(num_tus);
         CUDA_CHECK(cudaMemcpy(h_envs_post.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
         for (uint32_t t = 0; t < num_tus; t++) {
-            if (h_envs_post[t].has_real_asm == 1u) mini_tus.push_back(t);
+            if (asm_text) full_asm_tus.push_back(t);
+            else if (h_envs_post[t].has_real_asm == 1u) mini_tus.push_back(t);
             else if (h_envs_post[t].has_real_asm == 2u) full_asm_tus.push_back(t);
         }
     }
@@ -8091,6 +8094,7 @@ static bool arch_d_backend_pass(
     if (!mini_pack.tus.empty() || !full_asm_inputs.empty()) {
         struct WaveFinalizeState {
             uint32_t num_tus;
+            bool asm_text = false;
             const uint8_t* pinned_ptr = nullptr;
             std::vector<uint8_t> owned_elf_buf;
             std::vector<uint32_t> tu_off;
@@ -8102,6 +8106,7 @@ static bool arch_d_backend_pass(
         };
         auto st = std::make_shared<WaveFinalizeState>();
         st->num_tus = num_tus;
+        st->asm_text = asm_text;
         if (used_pinned) st->pinned_ptr = out.pinned_buf;
         else st->owned_elf_buf = std::move(out.elf_buf);
         st->tu_off  = out.tu_off;
@@ -8203,6 +8208,7 @@ static bool arch_d_backend_pass(
                                 const char* fake_src_base = fi.src_slice.data() - fi.pp_off;
                                 std::string gas = host_asm::serialize_tu_to_gas(fi, fake_src_base);
                                 gas_obj.clear();
+                                if (st->asm_text) { if (!emit_tu_bytes(fi.tu_id, (const uint8_t*)gas.data(), gas.size())) ok = false; continue; }
                                 if (!host_asm::assemble_gas_to_obj(gas, fi.tu_id, gas_obj)) { ok = false; continue; }
                                 if (!emit_tu_bytes(fi.tu_id, gas_obj.data(), gas_obj.size(), &gas_obj)) ok = false;
                             } else if (idx < n_full + n_mini) {

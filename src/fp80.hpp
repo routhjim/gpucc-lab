@@ -53,9 +53,9 @@ FP80_FN inline F80 f80_from_bits64(uint64_t b) {                         // of a
     if (!e && !f) return f80_make(0, 0, neg);
     return f80_round(e ? f | (1ull << 52) : f, (e ? e : 1) - 1075, false, neg);
 }
-// To a smaller format with p bits of mantissa: its bits (p = 53: double, 24: float)
+// To a smaller format with p bits of mantissa: its bits (p = 53: double, 24: float, 11: _Float16)
 FP80_FN inline uint64_t f80_to_bits(const F80& a, int p) {
-    const int ebits = p == 53 ? 11 : 8, bias = (1 << (ebits - 1)) - 1, top = (1 << ebits) - 1; const uint64_t sign = f80_neg(a) ? 1ull << (p - 1 + ebits) : 0;
+    const int ebits = p == 53 ? 11 : p == 24 ? 8 : 5, bias = (1 << (ebits - 1)) - 1, top = (1 << ebits) - 1; const uint64_t sign = f80_neg(a) ? 1ull << (p - 1 + ebits) : 0;
     const uint64_t inf = (uint64_t)top << (p - 1);
     if (f80_isnan(a)) return sign | inf | (1ull << (p - 2)) | ((a.m << 1) >> (65 - p));
     if (f80_isinf(a)) return sign | inf;
@@ -69,6 +69,12 @@ FP80_FN inline uint64_t f80_to_bits(const F80& a, int p) {
     uint64_t r = kept + ((rest >> 63) && ((rest << 1) || (kept & 1u)) ? 1u : 0u);
     r += (uint64_t)(be ? be - 1 : 0) << (p - 1);                         // (the leading one adds the last unit of the exponent)
     return sign | (r >= inf ? inf : r);
+}
+FP80_FN inline double half_value(uint32_t h) {                          // of the 16 bits of a _Float16
+    const uint32_t e = (h >> 10) & 31u, m = h & 1023u; union { uint64_t u; double d; } x;
+    if (e == 31u) x.u = 0x7FF0000000000000ull | ((uint64_t)m << 42); else x.d = e ? (double)(1024u + m) / (double)(1ull << 25) * (double)(1ull << e) : (double)m / 16777216.0;
+    if (h >> 15) x.u |= 1ull << 63;
+    return x.d;
 }
 FP80_FN inline double f80_to_double(const F80& a) { union { uint64_t u; double d; } x; x.u = f80_to_bits(a, 53); return x.d; }
 FP80_FN inline F80 f80_from_double(double d) { union { uint64_t u; double d; } x; x.d = d; return f80_from_bits64(x.u); }
@@ -127,6 +133,33 @@ FP80_FN inline int f80_cmp(const F80& a, const F80& b) {                 // -1, 
     if (f80_neg(a) != f80_neg(b)) return f80_neg(a) ? -1 : 1;
     const int c = f80_exp(a) != f80_exp(b) ? (f80_exp(a) < f80_exp(b) ? -1 : 1) : a.m != b.m ? (a.m < b.m ? -1 : 1) : 0;
     return f80_neg(a) ? -c : c;
+}
+
+FP80_FN inline F80 f80_sqrt(const F80& a) {
+    if (f80_isnan(a) || f80_iszero(a) || (f80_isinf(a) && !f80_neg(a))) return a;
+    if (f80_neg(a)) return f80_nan();
+    uint64_t m = a.m; int e = f80_lsb(a); { const int n = f80_clz(m); m <<= n; e -= n; }
+    const int s = (e & 1) ? 67 : 68;                                     // of m * 2^s the root has 66 bits; e - s is even
+    fp80_u128 r = 0, q = 0;
+    for (int i = 65; i >= 0; i--) {                                      // two bits of it at a time
+        uint32_t two = 0; for (int b = 2 * i + 1; b >= 2 * i; b--) two = (two << 1) | (b >= s && b - s < 64 ? (uint32_t)(m >> (b - s)) & 1u : 0u);
+        r = (r << 2) | two; const fp80_u128 t = (q << 2) | 1;
+        q <<= 1; if (r >= t) { r -= t; q |= 1; }
+    }
+    return f80_round(q, (e - s) / 2, r != 0, false);
+}
+// To an integer: 0 towards zero, 1 down, 2 up, 3 to nearest, halves away from zero, 4 to nearest, halves to even
+FP80_FN inline F80 f80_rint(const F80& a, int how) {
+    const int e = f80_lsb(a); const bool neg = f80_neg(a);
+    if (f80_exp(a) == 0x7FFFu || e >= 0 || !a.m) return a;
+    const int d = -e; const uint64_t whole = d < 64 ? a.m >> d : 0, rest = d < 64 ? a.m << (64 - d) : d == 64 ? a.m : 1, half = 1ull << 63;
+    const bool up = how == 1 ? neg && rest : how == 2 ? !neg && rest : how == 3 ? rest >= half : how == 4 ? rest > half || (rest == half && (whole & 1)) : false;
+    F80 r = f80_from_u64(whole + up, false); if (neg) r.se |= 0x8000u;
+    return r;
+}
+FP80_FN inline F80 f80_scale(const F80& a, int64_t n) {                  // a * 2^n
+    if (f80_exp(a) == 0x7FFFu || !a.m) return a;
+    return f80_round(a.m, f80_lsb(a) + (int)(n > 40000 ? 40000 : n < -40000 ? -40000 : n), false, f80_neg(a));
 }
 
 // ---- literals ----
