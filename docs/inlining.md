@@ -126,7 +126,7 @@ address of one of these functions still gives the library's.
 | `abs`, `labs`, `llabs` | compare and negate |
 | `fabs`, `fabsf`, `__builtin_fabs[f]` | the sign bit cleared |
 | `sqrt`, `sqrtf`, `__builtin_sqrt[f]` | `sqrtsd` / `sqrtss`, then the library call only if the result is a NaN |
-| `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`; `long double` is double precision in gpucc) |
+| `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`, `long double` is tested on its 80 bits) |
 | `__builtin_assume_aligned(p, n[, offset])` | `p` |
 | `memcpy`, `memmove`, `memset` with a small constant size | plain moves |
 

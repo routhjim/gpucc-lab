@@ -1,5 +1,6 @@
 #pragma once
 #include "fp_literal.hpp"
+#include "fp80.hpp"
 #include "common.cuh"
 #include <cub/cub.cuh>
 
@@ -101,8 +102,8 @@ __device__ __noinline__ TokKind classify_underscore_kw(uint64_t h, uint32_t len)
         case lex_kw_hash("_Float64x"):             return (len == 9)  ? TK_FLOAT64X : TK_IDENT;
         // _Float128 / __float128: treated as long double (same size and alignment; gpucc computes it in
         // double precision and refuses to pass it to another file, as for long double).
-        case lex_kw_hash("_Float128"):             return (len == 9)  ? TK_FLOAT64X : TK_IDENT;
-        case lex_kw_hash("__float128"):            return (len == 10) ? TK_FLOAT64X : TK_IDENT;
+        case lex_kw_hash("_Float128"):             return (len == 9)  ? TK_FLOAT128 : TK_IDENT;
+        case lex_kw_hash("__float128"):            return (len == 10) ? TK_FLOAT128 : TK_IDENT;
         case lex_kw_hash("_Static_assert"):        return (len == 14) ? TK_STATIC_ASSERT : TK_IDENT;
         case lex_kw_hash("_Thread_local"):         return (len == 13) ? TK_THREAD : TK_IDENT;
         case lex_kw_hash("__attribute__"):         return (len == 13) ? TK_ATTRIBUTE : TK_IDENT;
@@ -151,6 +152,9 @@ __device__ __noinline__ TokKind classify_underscore_kw(uint64_t h, uint32_t len)
         case lex_kw_hash("__builtin_inf"):         return (len == 13) ? TK_BUILTIN_INF : TK_IDENT;
         case lex_kw_hash("__builtin_inff"):        return (len == 14) ? TK_BUILTIN_INF : TK_IDENT;
         case lex_kw_hash("__builtin_huge_val"):    return (len == 18) ? TK_BUILTIN_INF : TK_IDENT;
+        case lex_kw_hash("__builtin_infl"):        return (len == 14) ? TK_BUILTIN_INF : TK_IDENT;
+        case lex_kw_hash("__builtin_huge_vall"):   return (len == 19) ? TK_BUILTIN_INF : TK_IDENT;
+        case lex_kw_hash("__builtin_nanl"):        return (len == 14) ? TK_BUILTIN_NAN : TK_IDENT;
         case lex_kw_hash("__builtin_nan"):         return (len == 13) ? TK_BUILTIN_NAN : TK_IDENT;
         case lex_kw_hash("__builtin_nanf"):        return (len == 14) ? TK_BUILTIN_NAN : TK_IDENT;
         case lex_kw_hash("__builtin_choose_expr"): return (len == 21) ? TK_BUILTIN_CHOOSE_EXPR : TK_IDENT;
@@ -266,10 +270,10 @@ __device__ __noinline__ void parse_float_token(
     else if (end > 0 && (s[end-1] == 'l' || s[end-1] == 'L')) { fl |= TF_LDOUBLE; end--; }
 
     // Correctly rounded (fp_literal.hpp). out_val is always a double; a literal with suffix f is rounded once, to
-    // float, and that float is what the double holds.
+    // float, and that float is what the double holds; one with suffix l first to long double (whose own value is read from the text again).
     const bool f32 = (fl & TF_FLOAT32) != 0;
     double dv = 0.0;
-    uint64_t v = is_hex ? fpl_hex(s, end, f32) : fpl_decimal(s, end, f32);
+    uint64_t v = (fl & TF_LDOUBLE) ? f80_to_bits(f80_literal(s, end), 53) : is_hex ? fpl_hex(s, end, f32) : fpl_decimal(s, end, f32);
     if (f32) { const uint32_t v32 = (uint32_t)v; float fv; memcpy(&fv, &v32, 4); dv = (double)fv; }
     else memcpy(&dv, &v, 8);
     uint64_t bits = 0;

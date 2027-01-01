@@ -284,6 +284,7 @@ fi
 # Floating-point literals: the converter on the host against strtod, about 140,000 values (needs a C++ compiler)
 FPC=${HOSTCXX:-$(ls ${TOOLCHAIN:-/nonexistent}/bin/*-g++ 2>/dev/null | head -1)}
 if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o $W/fplit 2>/dev/null && timeout 60 $W/fplit 5 > $W/fplit.log && ok "fp literals: $(tail -1 $W/fplit.log)" || bad "fp literals"; fi
+if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp80_check.cpp -o $W/fp80 2>/dev/null && timeout 60 $W/fp80 1000000 > $W/fp80.log && ok "80-bit constants: $(tail -1 $W/fp80.log)" || bad "80-bit constants"; fi
 # Random programs with more locals than registers (tests/hip/fuzz_ranges.py; seeds 21, 33, 34, 35, 40 failed when a store wrote
 # a register in front of the move that saved it), the same way.
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 21 44); do python3 tests/hip/fuzz_ranges.py $i 40 > $W/fz/s$i.c; done
@@ -362,6 +363,11 @@ for v in "GPUCC_O2_CHECK=1" "GPUCC_OPT2=0"; do
   for i in $(seq 1 16); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 16 ] && ok "random __int128 programs [$v]" || bad "random __int128 programs [$v]"
 done
+# long double: every result bit for bit as from gcc, also with the two halves of the program from different compilers; random programs
+gcc -O1 -w tests/hip/longdouble.c -o $W/ld.g -lm 2>/dev/null && $W/ld.g > $W/ld.want
+for v in "" "-O0"; do $R 60 $G $v tests/hip/longdouble.c -o $W/ld.n -lm > $W/ld.log 2>&1 && timeout 20 $W/ld.n | cmp -s - $W/ld.want && ok "long double $v" || { bad "long double $v"; head -3 $W/ld.log; }; done
+for h in 1 2; do gcc -O1 -w -DPART=$h -c tests/hip/longdouble.c -o $W/ld1.o 2>/dev/null; $R 60 $G -DPART=$((3-h)) -c tests/hip/longdouble.c -o $W/ld2.o > $W/ld.log 2>&1; gcc $W/ld1.o $W/ld2.o -o $W/ld.x -lm && timeout 20 $W/ld.x | cmp -s - $W/ld.want && ok "long double, half $h by gcc" || bad "long double, half $h by gcc"; done
+python3 tests/hip/fuzz_longdouble.py $G 8 1 > $W/fld.log 2>&1 && ok "long double: $(tail -1 $W/fld.log)" || { bad "fuzz_longdouble"; head -6 $W/fld.log | cut -c1-300; }
 tests/hip/refuse128.sh "$R 60 $G" $W > $W/r128.log 2>&1 && ok "__int128: the rest is refused" || { bad "__int128: the rest is refused"; cat $W/r128.log; }
 # Long parameter and argument lists: right, or refused with an error, never cut
 python3 tests/hip/gen_params.py > $W/par.c; gcc -O1 -w -std=gnu17 $W/par.c -o $W/par.gcc && $W/par.gcc > $W/par.ref

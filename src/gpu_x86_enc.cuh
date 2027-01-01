@@ -1,4 +1,5 @@
 #pragma once
+#include "x87_ops.hpp"
 #include "common.cuh"
 #include "gpu_vec_ops.hpp"
 
@@ -106,6 +107,8 @@ struct X64Asm {
         }
     }
     __device__ __forceinline__ bool try_get_single_imm(uint32_t, int64_t&) const { return false; }
+    __device__ __forceinline__ bool x87_unstore(uint32_t, bool) { return false; }
+    __device__ __forceinline__ bool x87_unstore_left(uint32_t) { return false; }
     __device__ __forceinline__ bool try_pop_rax_load(uint32_t) { return false; }
     __device__ __forceinline__ bool c1_frame_addr(uint32_t, int32_t&, uint32_t&) const { return false; }   // (IR recorder only)
     __device__ __forceinline__ bool cg_tail_push_imm_pop(int64_t&) const { return false; }                  // (IR recorder only)
@@ -425,6 +428,7 @@ struct X64Asm {
     // Block memory copy / fill (uses RDI, RSI, RCX)
     __device__ __forceinline__ void rep_movsb() { emit8(0xF3); emit8(0xA4); }
     __device__ __forceinline__ void rep_stosb() { emit8(0xF3); emit8(0xAA); }
+    __device__ void x87(uint8_t k) { ir_emit_x87(*this, k); }
 
     // Bit builtins
     __device__ __forceinline__ void bswap32(uint8_t r) { rex(false, 0, 0, r); emit8(0x0F); emit8(0xC8 + (r & 7)); }

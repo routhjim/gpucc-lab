@@ -1,4 +1,4 @@
-// ERROR: unsupported: long double passed to or returned from the C library
+// Was refused while long double was a double; now as from gcc
 #include <stdio.h>
 long double g = 1.25L;
 long double f(long double a, long double b) { return a * b + 0.5L; }

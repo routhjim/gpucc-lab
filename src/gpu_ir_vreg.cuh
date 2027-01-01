@@ -204,6 +204,7 @@ __host__ __device__ inline bool vr_decode(const VrS& s, const IrOp& o, VrOp& d) 
             case IR_CALL_SYM:
                 d.fu = ((o.aux & O2_FLAGS) ? o.aux : (O2_ARG_REGS | O2_G(RAX))) & VR_GP;
                 d.fd = O2_CALLER_SAVED & VR_GP; return true;
+            case IR_X87: { const O2Du u = o2_du_ref(o); d.fu = u.use & VR_GP; d.fd = u.def & VR_GP; return true; }
             default: return false;
         }
     }
@@ -483,7 +484,7 @@ __host__ __device__ inline uint32_t vr_prov(const IrOp& o, const VrOp& x, uint32
             const bool sx = o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX;
             if (w || sx || o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) t = (st || sx) ? VR_TST : VR_TLD; else t = VR_TLD | VR_TST;
             if (st && (us & O2_G(o.r2))) t |= VR_TLEAK;
-        } else if (o.op == IR_REP_MOVSB || o.op == IR_REP_STOSB) {
+        } else if (o.op == IR_REP_MOVSB || o.op == IR_REP_STOSB || o.op == IR_X87) {
             t = VR_TLD | VR_TST; add = df;
             if (o.op == IR_REP_STOSB && (us & O2_G(RAX))) t |= VR_TLEAK;
         } else if (o.op == IR_RET) {
