@@ -1898,6 +1898,7 @@ __host__ __device__ inline uint32_t o2_upper_use(const IrOp& o, uint32_t up_out,
             return low_only ? 0u : g1;
         case IR_IMUL_RRI64: return low_only ? 0u : g2;
         case IR_SHL_I64:    return low_only ? 0u : g1;
+        case IR_RET:      return o2_du(o).use & 0xFFFFu & ~(o.r1 ? O2_G(RAX) : 0u);      // (r1: the function returns 32 bits or less)
         default: return o2_du(o).use & 0xFFFFu;
     }
 }
@@ -1909,7 +1910,7 @@ __host__ __device__ inline uint32_t o2_upper_use(const IrOp& o, uint32_t up_out,
 #define O2_NUP_REGS (0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)))
 __host__ __device__ __forceinline__ uint32_t o2_upper_any(const IrOp& o) {
     if (o.op == IR_NOP || o.op == IR_LEAVE || o.op == IR_PROLOGUE_SUB_RSP) return 0u;
-    if (o.op == IR_RET) return o2_du(o).use & 0xFFFFu & ~O2_CALLEE_SAVED;
+    if (o.op == IR_RET) return o2_du(o).use & 0xFFFFu & ~(O2_CALLEE_SAVED | (o.r1 ? O2_G(RAX) : 0u));
     return o2_upper_use(o, 0xFFFFu, true);
 }
 

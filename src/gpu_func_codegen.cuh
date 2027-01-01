@@ -134,7 +134,9 @@ struct CallArg {
     uint8_t  cls_lo, cls_hi, n_eb; // for structs <= 16B
     bool     is_agg_mem;
     bool     on_stack;
+    bool     half;      // only the lower 32 bits mean anything: a prototype says `int` or shorter
 };
+#include "gpu_cg_tailloop.cuh"
 #define CALL_ARGS_MAX 1024u   // arguments of all calls that are open at one point (calls inside arguments)
 
 struct FuncScratch {
@@ -370,6 +372,8 @@ struct FuncCompilerT {
     bool         inl5_chunk;     // generating one chunk of a split function
     uint32_t     inl5_cap;       // most callee body tokens this function may absorb
     uint32_t     inl5_toks;      // callee body tokens this function has absorbed (class 5 budget)
+    struct TailLoop { uint32_t top, sym, n, loops, se, end; const int32_t* slot; const uint32_t* tid; };
+    TailLoop     tl;             // the body being compiled can be jumped back to (gpu_cg_tailloop.cuh); top UINT32_MAX: it cannot
     int32_t      inl_active[INL5_MAX_DEPTH]; // callee symbols of the inlined bodies being generated
     uint32_t     se_depth;           // nesting of statement expressions
     bool         par_hole_emitted;   // skeleton pass: a part compiled elsewhere lies behind us
@@ -2432,6 +2436,7 @@ struct FuncCompilerT {
         return FXA_TYPED | irf_mk_field(agg_tid, f.offset);
     }
 #include "gpu_cg_constcall.cuh"
+#include "gpu_cg_tailloop_fn.cuh"
 #include "gpu_cg_builtins.cuh"
 #include "gpu_cg_atomic.cuh"
     __device__ __forceinline__ void fx_loop_in()  { fx_depth++; if (cc_on) cc_loop_in(); a.f_depth(fx_depth); }
@@ -3693,6 +3698,8 @@ struct FuncCompilerT {
                 int32_t  pslot[16];
                 uint32_t ptids[16];
                 TokCursor saved_caller = cur;
+                const TailLoop saved_tl = tl;
+                const bool tl_on = hs.is_inline_asm == 5 && tl_wanted((uint32_t)direct_sym, hft, hts, bs_raw, hs.body_end);
                 for (uint32_t i = 0; i < nparams && i < 16 && (hft.members_start + i) < env->max_params; i++) {
                     const FuncParamRec& pr = env->params[hft.members_start + i];
                     ptids[i] = pr.type_id;
@@ -3740,7 +3747,7 @@ struct FuncCompilerT {
                 for (uint32_t i = 0; i < nparams && i < 16 && (hft.members_start + i) < env->max_params; i++) {
                     const FuncParamRec& pr = env->params[hft.members_start + i];
                     if (pr.name_len > 0 && !over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], false)) {
-                        add_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], 0, pcval[i], pknown[i], pksym[i]);
+                        add_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], 0, tl_on ? 0 : pcval[i], tl_on ? (uint8_t)0 : pknown[i], tl_on ? -1 : pksym[i]);   // (a jump back brings other values)
                     }
                 }
                 uint32_t saved_ret_tid = ret_tid;
@@ -3794,7 +3801,11 @@ struct FuncCompilerT {
                 const_memo_epoch++;
                 const_local_gen++;
                 if (env->prof.mode & 1u) pgo_count(pgo_site(PROF_K_FN, cur.pos));   // -fprofile: an entry of the callee
+                tl.top = UINT32_MAX;
+                if (tl_on) tl_open((uint32_t)direct_sym, pslot, ptids, nparams);
                 gen_stmt(depth + 1);
+                if (tl_on) fx_loop_out();
+                tl = saved_tl;
                 fx_plain_fn = fx_save_fn; fx_plain = fx_save_st; a.f_nonvol(fx_plain);   // F
                 const_memo_epoch++;
                 const_local_gen++;
@@ -4356,6 +4367,7 @@ struct FuncCompilerT {
                 as.tid = atid;
                 as.cls_lo = as.cls_hi = as.n_eb = 0;
                 as.is_agg_mem = false;
+                as.half = nargs <= (int)nparams && cf_hosted_opt(env->compile_flags) && ty_is_int(env->types[atid]) && env->types[atid].size <= 4u;
                 if (ty_is_agg(env->types[atid])) {
                     uint32_t sz = env->types[atid].size;
                     as.rbp_off = alloc_stack(sz ? sz : 8, 8);
@@ -4369,9 +4381,8 @@ struct FuncCompilerT {
                         if (env->types[atid].kind == TY_F16) { f16_to_half(); a.mov_mr64(RBP, as.rbp_off, RAX); }
                         else if (env->types[atid].kind == TY_F32) a.movss_mx(RBP, as.rbp_off, XMM0);
                         else a.movsd_mx(RBP, as.rbp_off, XMM0);
-                    } else {
-                        a.mov_mr64(RBP, as.rbp_off, RAX);
-                    }
+                    } else if (as.half) a.mov_mr32(RBP, as.rbp_off, RAX);
+                    else a.mov_mr64(RBP, as.rbp_off, RAX);
                 }
             }
             if (!cur.match(TK_COMMA)) break;
@@ -4450,7 +4461,7 @@ struct FuncCompilerT {
                 }
                 stk_off += nq * 8;
             } else {
-                a.mov_rm64(RAX, RBP, args[i].rbp_off);
+                if (args[i].half) a.mov_rm32(RAX, RBP, args[i].rbp_off); else a.mov_rm64(RAX, RBP, args[i].rbp_off);
                 a.mov_mr64(RSP, stk_off, RAX);
                 stk_off += 8;
             }
@@ -4476,9 +4487,9 @@ struct FuncCompilerT {
             } else if (ty_is_float(at)) {
                 if (ty_is_f32r(at)) a.movss_xm((uint8_t)fp_idx++, RBP, args[i].rbp_off);
                 else a.movsd_xm((uint8_t)fp_idx++, RBP, args[i].rbp_off);
-            } else {
-                a.mov_rm64(GP_REGS[gp_idx++], RBP, args[i].rbp_off);
             }
+            else if (args[i].half) a.mov_rm32(GP_REGS[gp_idx++], RBP, args[i].rbp_off);
+            else a.mov_rm64(GP_REGS[gp_idx++], RBP, args[i].rbp_off);
         }
 
         // SysV AMD64 variadic rule: AL = number of XMM registers passed (0..8)
@@ -11728,6 +11739,7 @@ struct FuncCompilerT {
         uint8_t k = cur.kind();
 
         if (k == TK_SEMI) { cur.pos++; return; }
+        if (tl.top != UINT32_MAX && (k == TK_RETURN || k == TK_IDENT) && try_tail_loop(depth)) return;
         if (k == TK_IDENT && at_local_labels()) { gen_local_labels(); return; }
         if (k == TK_STATIC_ASSERT) {
             cur.pos++; cur.skip_balanced(TK_LPAREN, TK_RPAREN); cur.match(TK_SEMI); return;
@@ -12559,6 +12571,8 @@ struct FuncCompilerT {
             a.mov_mr64(RBP, sret_rbp_off, GP_REGS[gp_idx++]);
         }
 
+        int32_t tl_slot[8]; uint32_t tl_tid[8];
+        const bool tl_on = tl_wanted(func_sym_id, ft, cur.ts, cur.pos, cur.end - 1u);
         // Bind named function parameters to local stack slots!
         for (uint32_t i = 0; i < ft.members_count; i++) {
             const FuncParamRec& pr = env->params[ft.members_start + i];
@@ -12566,6 +12580,7 @@ struct FuncCompilerT {
             // A parameter of variably modified type (`double a[n][m]`): element sizes would be wrong.
             if (ty_has_vla(*env, pr.type_id)) tu_diag(*env, TUD_VLA);
             int32_t slot = alloc_stack(pt.size ? pt.size : 8, pt.align ? pt.align : 8);
+            if (tl_on) { tl_slot[i] = slot; tl_tid[i] = pr.type_id; }
 
             if (ty_is_agg(pt)) {
                 SysvClass pc = classify_sysv_agg(*env, pr.type_id);
@@ -12623,7 +12638,11 @@ struct FuncCompilerT {
 
         if (env->prof.mode & 1u) pgo_fn_top();   // -fprofile
         // Parse and compile function body `{ ... }`!
+        tl.top = UINT32_MAX;
+        if (tl_on) tl_open(func_sym_id, tl_slot, tl_tid, ft.members_count);
         gen_stmt(0);
+        if (tl_on) fx_loop_out();
+        tl.top = UINT32_MAX;
 
         // The shared dispatcher of the function's `goto *` statements that have no table of their own.
 #ifdef GPUCC_ARCH_D_ONLY
@@ -12673,7 +12692,7 @@ struct FuncCompilerT {
         for (uint32_t r = 0; r < num_rets; r++) a.patch_branch(sc->ret_patches[r], epi_pos);
         finish_realign();
         a.leave();
-        a.ret();
+        a.ret(cf_hosted_opt(env->compile_flags) && ty_is_int(env->types[ret_tid]) && env->types[ret_tid].size <= 4u);
 
         // Patch stack frame allocation (16-byte aligned!)
         if (par_vla_conflict()) err_code = -96;
@@ -12784,6 +12803,7 @@ struct FuncCompilerT {
         inl5_cap              = inl5_fn_budget(env->compile_flags, (cur.end > cur.pos) ? (cur.end - cur.pos) : 0u);
         pgo_fn_setup();
         inl5_chunk            = true;
+        tl.top                = UINT32_MAX;
         vis_local_base = vis_ltd_base = 0;
         cur_inline_id         = 0;
         fn_local_base         = 0;
