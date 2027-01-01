@@ -76,7 +76,7 @@ template <> struct VrLanes<VrBlockSync> { static constexpr uint32_t N = VR_BLANE
 // How a function left the stage (statistics, GPUCC_VREGS_STAT)
 enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WALK, VR_CHECK, VR_NREASON };
 
-#define VR_SCRATCH   0x1u    // mode bits: assignment from nothing instead of from the registers the code has
+#define VR_KEEP      0x1u    // mode bits (testing): start from the registers the code has; 0 = from nothing, which is better (docs/vregs.md)
 #define VR_NOCLAIM   0x2u    // no callee-saved register the function does not save yet
 #define VR_NOCOAL    0x4u    // no recolouring for copies
 #define VR_NOSAVE    0x10u   // no register that has to be saved around calls
@@ -328,15 +328,27 @@ __host__ __device__ __noinline__ uint32_t vr_compact(SY& sy, VrS& s, uint32_t la
     return VR_OK;
 }
 
-// ---- how often every op runs, 0..8, a factor of 4 per step (the rules of o2r_freq, gpu_ir_ranges.cuh) ----
+// Does the function return right behind op t?
+__host__ __device__ inline bool vr_exits(const VrS& s, uint32_t t) {
+    for (uint32_t k = 0; k < 8u && t < s.m; k++, t++) {
+        const IrOp o = s.Q[t];
+        if (o.op == IR_RET || o.op == IR_LEAVE) return true;
+        if (o.op == IR_JMP) { if ((uint32_t)o.imm <= t) return false; t = (uint32_t)o.imm - 1u; continue; }
+        if (o.op == IR_JCC || o.op == IR_JTAB || o.op == IR_CALL_SYM || o.op == IR_CALL_R64) return false;
+    }
+    return false;
+}
+// ---- how often every op runs, as a number: VR_ENTRY_W where the function begins ----
+// A factor of 4 per loop, arms of jump tables and arms with calls as in o2r_freq (gpu_ir_ranges.cuh); and half in every arm of an `if`,
+// counted from the forward jumps. A jump to where the function returns is taken for the rare case and halves nothing.
 template <class SY>
 __host__ __device__ __noinline__ bool vr_freq(SY& sy, VrS& s, uint32_t lane) {
     const uint32_t top0 = s.top;
-    uint32_t *LV = s.get(s.m + 1u), *D = s.get(s.m + 1u), *U = s.get(s.m + 1u), *H = s.get(s.m + 1u);
+    uint32_t *HV = s.get(s.m + 1u), *LV = s.get(s.m + 1u), *D = s.get(s.m + 1u), *U = s.get(s.m + 1u), *H = s.get(s.m + 1u);
     if (s.full()) return false;
     const uint32_t m = s.m;
-    for (uint32_t i = s.c0; i < s.c1; i++) { LV[i] = 0u; D[i] = 0u; U[i] = 0u; H[i] = 0u; }
-    if (lane == 0u) { LV[m] = 0u; D[m] = 0u; U[m] = 0u; H[m] = 0u; }
+    for (uint32_t i = s.c0; i < s.c1; i++) { HV[i] = 0u; LV[i] = 0u; D[i] = 0u; U[i] = 0u; H[i] = 0u; }
+    if (lane == 0u) { HV[m] = 0u; LV[m] = 0u; D[m] = 0u; U[m] = 0u; H[m] = 0u; }
     sy.sync();
     for (uint32_t i = s.c0; i < s.c1; i++) {
         const IrOp o = s.Q[i];
@@ -353,6 +365,10 @@ __host__ __device__ __noinline__ bool vr_freq(SY& sy, VrS& s, uint32_t lane) {
         if (t <= i) { vr_max(&LV[t], i + 1u); continue; }
         if (o.op != IR_JCC || t - i > O2R_ARM_MAX || t < i + 3u) continue;
         const uint32_t e2 = (s.Q[t - 1u].op == IR_JMP) ? (uint32_t)s.Q[t - 1u].imm : 0u;
+        if (!vr_exits(s, t)) {
+            vr_add(&HV[i + 1u], 1u); vr_add(&HV[t], 0u - 1u);
+            if (e2 > t && e2 <= m && e2 - t <= O2R_ARM_MAX && !vr_exits(s, e2)) { vr_add(&HV[t], 1u); vr_add(&HV[e2], 0u - 1u); }
+        }
         uint32_t c[2];
         for (uint32_t h = 0; h < 2u; h++) {                   // 1: a call on every way through the arm
             const uint32_t a = h ? t : i + 1u, b = h ? ((e2 > t && e2 <= m && e2 - t <= O2R_ARM_MAX) ? e2 : t) : t;
@@ -373,22 +389,24 @@ __host__ __device__ __noinline__ bool vr_freq(SY& sy, VrS& s, uint32_t lane) {
     sy.sync();
     for (uint32_t i = s.c0; i < s.c1; i++) if (LV[i]) { vr_add(&D[i], 1u); vr_add(&D[LV[i]], 0u - 1u); }
     sy.sync();
-    uint32_t d = 0u, u = 0u, x;
-    for (uint32_t i = s.c0; i < s.c1; i++) { d += D[i]; u += U[i]; }
-    d = vr_scan(sy, s, lane, d, x); u = vr_scan(sy, s, lane, u, x);
+    uint32_t d = 0u, u = 0u, h = 0u, x;
+    for (uint32_t i = s.c0; i < s.c1; i++) { d += D[i]; u += U[i]; h += HV[i]; }
+    d = vr_scan(sy, s, lane, d, x); u = vr_scan(sy, s, lane, u, x); h = vr_scan(sy, s, lane, h, x);
     for (uint32_t i = s.c0; i < s.c1; i++) {
-        d += D[i]; u += U[i];
+        d += D[i]; u += U[i]; h += HV[i];
         int32_t un = (int32_t)u; un = un < 0 ? 0 : un > 5 ? 5 : un;
-        int32_t f = 4 + (int32_t)(d > 4u ? 4u : d) - un;
+        int32_t f = 4 + (int32_t)(d > 3u ? 3u : d) - un;
         if (f < 1) f = 1;
         if (s.FQ[i] & IRF_COLD) f = 0;
-        s.FQ[i] = (uint32_t)f;
+        const int32_t hh = (int32_t)h < 0 ? 0 : (int32_t)h > 4 ? 4 : (int32_t)h;
+        s.FQ[i] = ((4u << (2 * f)) >> hh) | 1u;
     }
     sy.sync();
     s.top = top0;
     return true;
 }
-#define VR_W(f) (1u << (2u * (f)))
+#define VR_W(f) (f)
+#define VR_ENTRY_W 1024u
 
 // What op o does with frame addresses, R = registers that may hold one (updated): VR_T* bits.
 #define VR_TLD 1u      // reads through one
@@ -853,7 +871,7 @@ __host__ __device__ __noinline__ uint32_t vr_tables(SY& sy, VrS& s, uint32_t lan
         VrOp d; vr_decode(s, o, d);
         if (d.fd) vr_or(&s.BZ[i + 1u], d.fd << 16);
     }
-    const bool scratch = (s.mode & VR_SCRATCH) != 0u;
+    const bool scratch = !(s.mode & VR_KEEP);
     for (uint32_t k = lane; k < s.NN; k += N) {
         const uint32_t w = s.WEB[k], f = s.WF[w], c = f & 0xFFu, p = s.NP[k];
         if (c >= 16u || (scratch && !(f & VR_PIN))) continue;
@@ -983,7 +1001,7 @@ __host__ __device__ inline void vr_score(SY& sy, VrS& s, uint32_t lane, uint32_t
 }
 
 // The register in `avail` that costs least (c: saving, or null), copies that disappear (sc) counted against it. Costs must stay below `gain`.
-#define VR_ENTRY (2u * VR_W(4))     // a store and a load at the ends of the function
+#define VR_ENTRY (2u * VR_ENTRY_W)     // a store and a load at the ends of the function
 __host__ __device__ inline uint32_t vr_choose(const VrS& s, uint32_t avail, const uint32_t* sc, const uint32_t* c, uint32_t gain, uint32_t& cost) {
     static const uint8_t pref[14] = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11, RBX, R12, R13, R14, R15};
     uint32_t best = VR_MEM; int64_t bv = 0;
@@ -1299,11 +1317,11 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
         VR_LAP(5);
         vr_local(sy, s, lane, false);
         VR_LAP(6);
-        vr_order(sy, s, lane, !(s.mode & VR_SCRATCH));
+        vr_order(sy, s, lane, (s.mode & VR_KEEP) != 0u);
         VR_LAP(7);
         if (vr_assign(sy, s, lane)) break;
         // from nothing did not work out: start from the registers the code has
-        s.mode &= ~VR_SCRATCH; s.saved = s.saved0;
+        s.mode |= VR_KEEP; s.saved = s.saved0;
         for (uint32_t k = lane; k < s.nweb; k += N)
             if (!(s.WF[k] & VR_PIN)) { const uint32_t v = s.WF[k] >> 16; s.WF[k] = (v << 16) | (s.WF[k] & VR_EDGE) | (v < 16u ? v : VR_MEM); s.HM[k] = 0u; }
         sy.sync();
