@@ -141,7 +141,7 @@ struct CliOpts {
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
     bool vector_interchange = !(getenv("GPUCC_VECTOR_INTERCHANGE") && getenv("GPUCC_VECTOR_INTERCHANGE")[0] == '0');   // exchange loop nests whose inner loop walks down a column
     bool clone = !(getenv("GPUCC_CLONE") && getenv("GPUCC_CLONE")[0] == '0');   // one copy of a static function per set of constant arguments (clone_rewrite.hpp)
-    bool vector_members = getenv("GPUCC_VECTOR_MEMBERS") && getenv("GPUCC_VECTOR_MEMBERS")[0] == '1';      // structure members in loops: off until short loops are left alone (SHA-256 +20% instructions)
+    bool vector_members = !(getenv("GPUCC_VECTOR_MEMBERS") && getenv("GPUCC_VECTOR_MEMBERS")[0] == '0');      // structure members in loops
     bool vector_walk = !(getenv("GPUCC_VECTOR_WALK") && getenv("GPUCC_VECTOR_WALK")[0] == '0');      // loops that step pointers as loops with subscripts
     bool vector_tight = !(getenv("GPUCC_VECTOR_TIGHT") && getenv("GPUCC_VECTOR_TIGHT")[0] == '0');   // constant trip counts: no rest loop, registers kept over the enclosing loop
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
