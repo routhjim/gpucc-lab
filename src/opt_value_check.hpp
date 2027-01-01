@@ -3,7 +3,7 @@
 // executed with the same made-up register and memory contents. The stage keeps every op at its index, so after every op each
 // register the old code still needs must hold the same value in both, and at every way out memory must be the same.
 //
-// What the stage reasons about is computed: moves, extensions, addresses, loads and stores. Every other op gives a value made
+// What the stage reasons about is computed: moves, extensions, addresses (also those of named objects), loads and stores. Every other op gives a value made
 // from its inputs, which is enough: it is the same op in both. A byte of memory nobody has written is made from its address.
 // The walk goes through the function once, in the order of the ops. Code that only jumps reach goes on with the state of the
 // first jump to it (an unknown one if all of them come from further down), a loop is also entered with an unknown state, and
@@ -136,6 +136,12 @@ struct O2ValueCheck {
             case IR_PXOR_XX: r[xr(o.r1)] = o.r1 == o.r2 ? 0u : r[xr(o.r1)] ^ r[xr(o.r2)]; return 0;
             case IR_PROLOGUE_SUB_RSP: r[RSP] -= o.imm; return 0;
             case IR_MOV_RI64: r[o.r1 & 15u] = o.imm; return 0;
+            // the address of a named object is the same in whatever register and however often it is made (bit 32 of imm: IR_SYM_SHARED)
+            case IR_LEA_RIP_RELOC: case IR_MOV_RIP_GOT: {
+                const uint32_t kind = o.op == IR_LEA_RIP_RELOC ? o.r2 : o.r2 ? 255u : REL_SYM;
+                r[o.r1 & 15u] = (mix(mix(0x5359u, kind), (uint32_t)o.imm) & 0x00003FFFFFFFFFC0ull) + (uint64_t)(int64_t)(int32_t)o.aux;
+                return 0;
+            }
             case IR_MOV_RI32: r[o.r1 & 15u] = (uint32_t)o.imm; return 0;
             case IR_ADD_RI64: case IR_SUB_RI64: {
                 const uint64_t a = r[o.r1 & 15u];
