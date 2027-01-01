@@ -830,8 +830,9 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         if (tc.pos == end_p) return ptid;
         tc.pos = save_p;
     }
-    // `a, b`: the type of the last one
+    // `a, b`: the type of the last one, an array or function as a pointer
     {
+        const uint32_t first = tc.pos;
         int nd = 0;
         for (uint32_t p = tc.pos; p < end_p; p++) {
             const uint8_t k = __ldg(tc.kinds + p);
@@ -839,6 +840,11 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
             else if (k == TK_RPAREN || k == TK_RBRACE || k == TK_RBRACK) { if (nd == 0) { end_p = p; break; } nd--; }
             else if (k == TK_SEMI && nd == 0) { end_p = p; break; }
             else if (k == TK_COMMA && nd == 0) tc.pos = p + 1u;
+        }
+        if (tc.pos != first) {
+            TokCursor last{tc.ts, tc.pos, end_p, tc.dscr};
+            const uint32_t t = resolve_expr_type_id(last, env, ltabs, depth + 1);
+            return t < env.max_types ? ty_decay(env, t) : t;
         }
     }
     // Handle top-level ternary `cond ? e1 : e2` (e.g. `COMPAT_FLAGS(msg)` in Linux `net/socket.c` `__put_user`!)
@@ -1064,6 +1070,8 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
                 tc.match(TK_RPAREN);
                 // Handle compound literal `(T){ ... }` or cast `(T)expr`
                 if (tc.pos < end_p && tc.kind() == TK_LBRACE) {
+                    if (res_tid < env.max_types && env.types[res_tid].kind == TY_ARRAY && !env.types[res_tid].is_complete)      // `(int[]){ 1, 2, 3 }`
+                        res_tid = tu_make_array(env, env.types[res_tid].base, count_init_array_len(tc, env, env.types[res_tid].base), true);
                     tc.skip_balanced(TK_LBRACE, TK_RBRACE);
                 } else {
                     break;

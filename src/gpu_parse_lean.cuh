@@ -618,6 +618,7 @@ struct LeanCompiler {
                 pos++;
                 if (is_type_start()) {
                     LeanType st = parse_base_type(true);
+                    if (!bail && kind() == TK_RPAREN && kind(1) == TK_LBRACE) { fail(9u); return {{TID_U64, 0}, false, 0}; }      // (a compound literal)
                     if (!bail && kind() == TK_RPAREN) {
                         pos++;
                         uint32_t sz = type_size(st);

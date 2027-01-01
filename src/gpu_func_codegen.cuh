@@ -5555,6 +5555,14 @@ struct FuncCompilerT {
                     uint32_t save = cur.pos;
                     cur.pos++;
                     tid = parse_type_name(cur, *env, 0, &lt_s);
+                    if (cur.kind() == TK_RPAREN && cur.kind(1) == TK_LBRACE) {      // `sizeof (int[]){ 1, 2, 3 }`, `sizeof (struct s){ 0 }.c`: a compound literal
+                        cur.pos = save;
+                        ConstEval ce{cur, *env, 0}; ce.ltabs = &lt_s;
+                        const int64_t sz = ce.sizeof_expr(is_al);
+                        if (!ce.failed) { a.mov_ri64(RAX, (uint64_t)sz); return {TID_U64, false, 0, 0}; }
+                        cur.pos = save + 1u;
+                        tid = parse_type_name(cur, *env, 0, &lt_s);
+                    }
                     if (cur.kind() == TK_RPAREN) {
                         cur.pos++;
                         a.mov_ri64(RAX, is_al ? env->types[tid].align : env->types[tid].size);
@@ -5580,6 +5588,23 @@ struct FuncCompilerT {
                             return {TID_U64, false, 0, 0};
                         }
                     }
+                }
+            }
+            // `sizeof(0, w)`: what comes out of a comma operator is a value, so an array counts as a pointer
+            if (!is_al && cur.kind() == TK_LPAREN && cur.ts->d_match) {
+                const uint32_t m = __ldg(cur.ts->d_match + cur.pos); bool comma = false;
+                uint32_t im = m, iq = cur.pos + 1u;                       // (behind any more parentheses around all of it)
+                while (im != UINT32_MAX && __ldg(cur.kinds + iq) == TK_LPAREN && __ldg(cur.ts->d_match + iq) == im - 1u) { iq++; im--; }
+                for (uint32_t q = iq; im != UINT32_MAX && q < im && !comma; q++) {
+                    const uint8_t qk = __ldg(cur.kinds + q);
+                    if (qk == TK_LPAREN || qk == TK_LBRACK || qk == TK_LBRACE) { const uint32_t o = __ldg(cur.ts->d_match + q); if (o == UINT32_MAX || o >= im) break; q = o; }
+                    else comma = qk == TK_COMMA;
+                }
+                if (comma && cur.kinds[m + 1u] != TK_DOT && cur.kinds[m + 1u] != TK_ARROW && cur.kinds[m + 1u] != TK_LBRACK) {
+                    LocalTypedefTable lt_c = get_ltabs();
+                    TokCursor in{cur.ts, cur.pos + 1u, m, cur.dscr};
+                    const uint32_t ct = resolve_expr_type_id(in, *env, &lt_c, 0);
+                    if (ct < env->max_types) { cur.pos = m + 1u; a.mov_ri64(RAX, env->types[ct].size); return {TID_U64, false, 0, 0}; }
                 }
             }
             // sizeof(expr): parse expression for its type WITHOUT emitting code!
