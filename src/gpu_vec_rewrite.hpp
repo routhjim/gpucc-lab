@@ -68,6 +68,7 @@ struct Options {
     bool index = true;         // `k = i + n * j; x[k] = ..`: the temporary becomes the counter plus a constant (GPUCC_VECTOR_INDEX=0: off)
     bool down = true;          // `for (i = n - 1; i >= 0; i--)` from the lowest element up where the order is free (GPUCC_VECTOR_DOWN=0: off)
     bool outer = true;         // `for (j) { s = 0; for (k) s += a[i][k] * b[k][j]; c[i][j] = s; }`: one lane per j, see outer_sum() (GPUCC_VECTOR_OUTER=0: off)
+    bool word = true;          // values that fit 16 bits in lanes of 16 bits, sums of products with vpmaddwd (gpu_vec_word.hpp; GPUCC_VECTOR_WORD=0: off)
     bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
                                // kept over the enclosing loop, see `Row` (GPUCC_VECTOR_TIGHT=0: off)
     bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the
@@ -190,6 +191,7 @@ struct Node {
               LT, GT, LE, GE, EQ, NE, LAND, LOR, COND, CONV, INV,
               LNOT, MASK,         // made up for if / else: the opposite of a mask, a mask kept in temps[ref]
               AVG,                // (a + b + 1) >> 1 of two unsigned bytes
+              CLIP,               // max(0, min(a, 255)) of an int, see clip_of()
               FMA,                // a * b + c, rounded once: fma / fmaf
               ABS, SQRT } op;   // abs / labs / llabs / fabs / fabsf and sqrt / sqrtf of the C library (name: which)
     int a = -1, b = -1, c = -1;
@@ -265,6 +267,34 @@ class Rewriter {
     friend class BlockVec;
     bool block(uint32_t q, uint32_t fend, std::string& out, std::string& what);     // gpu_block_vec.hpp
     std::unordered_map<std::string_view, BlockFn> block_fn, sum_fn, expr_fn;
+    // ---- lanes of 16 bits and calls of one-line functions: gpu_vec_word.hpp ----
+    std::unordered_map<std::string_view, BlockFn> line_fn;      // static functions that are one `return`
+    std::vector<std::pair<std::string, int>> line_par;          // the parameters of the one being read in place of its call, and their values
+    // The values an integer expression can take: lo <= value <= hi + sum(sym[c] * c) over factors c >= 0 known at run time.
+    struct Range {
+        bool ok = false; long lo = 0, hi = 0;
+        std::map<std::string, long> sym;
+        bool in(long a, long b) const { return ok && sym.empty() && lo >= a && hi <= b; }
+    };
+    struct Word { struct Term { int a = -1, b = -1; bool neg = false; }; std::vector<Term> terms; bool byte = false; };     // byte: the value is 0 to 255
+    std::vector<Word> words;                                    // one per statement
+    std::map<int, Range> temp_range;
+    std::set<std::string> word_guard;                           // tests at run time
+    bool word_mode = false, word_wide = false, word_both = false, word_on = false;
+    Range range(int n) const;
+    bool twin(int a, int b) const;
+    int clip_of(int n) const;
+    bool computes_const(int n) const;
+    int copy_tree(int n);
+    int inline_call(const std::string& name, uint32_t t0);
+    int fits16(int n);
+    int word_tree(int n);
+    bool word_stmts();
+    bool word_loop(bool keep_last, std::string& vec, int& unroll);
+    void word_store(const Stmt& st, const Word& w);
+    void word_sum(const Word& w, int acc);
+    std::string word_test;                                      // word_guard as one condition
+    std::string row_loop(const std::string& flag, uint32_t o, uint32_t rp, const std::string& steps, const std::string& init, const std::string& types, const std::string& decls, const std::string& rest);
 public:
     // (toks: the tokens of src, when somebody has them already)
     Rewriter(std::string_view src, const Options& o, std::vector<Tok>* toks = nullptr) : s(src), opt(o) { if (toks && !toks->empty()) { T.swap(*toks); return; } T.reserve(src.size() / 3 + 16); lex(s, T); }
@@ -374,6 +404,13 @@ public:
                     p = fend + 1; continue;
                 }
                 if (fend - q < 200) for (uint32_t j = p; j < lp; j++) if (is(j, "static")) { block_fn[tx(lp - 1)] = {p, lp, q - 1, q, fend}; break; }
+            }
+            if (opt.word && fend - q < 80 && fend - q > 3 && q > 2 && is(q - 1, ")") && is(q + 1, "return") && is(fend - 1, ";")) {
+                uint32_t lp = q - 1; int d = 0; bool st = false, one = true;
+                for (; lp > p; lp--) { if (is(lp, ")")) d++; else if (is(lp, "(") && --d == 0) break; }
+                for (uint32_t j = p; j < lp; j++) { st |= is(j, "static"); one &= !is(j, "noinline") && !is(j, "__noinline__"); }
+                for (uint32_t j = q + 1; j < fend - 1; j++) one &= !is(j, ";");
+                if (lp > p && st && one && is_name(lp - 1)) line_fn[tx(lp - 1)] = {p, lp, q - 1, q, fend};
             }
             if (opt.outer && fend - q < 150 && q > 2 && is(q - 1, ")")) {       // (for sum_call())
                 uint32_t lp = q - 1; int d = 0, fors = 0;
@@ -1019,7 +1056,14 @@ private:
               cast_checks.insert(kcheck(tt, ck, true));
               return n;
           } }
-        if (eat("(")) {
+        // `(p)[i]` and `(p + 2)[i]`, as macros write them
+        uint32_t base = 0;
+        if (opt.word && !nest_mode && !in_idx && line_par.empty() && is(pos, "(") && is_name(pos + 1)) {
+            if (is(pos + 2, ")") && is(pos + 3, "[")) base = pos + 3;
+            else if ((is(pos + 2, "+") || is(pos + 2, "-")) && T[pos + 3].kind == T_NUM && is(pos + 4, ")") && is(pos + 5, "[")) base = pos + 5;
+            if (base) { const Sym* b = find(tx(pos + 1)); if (!b || b->ptr != 1 || b->dims || temp_of(tx(pos + 1)) >= 0) base = 0; }
+        }
+        if (!base && eat("(")) {
             int e = ternary(); if (e < 0) return -1;
             if (!eat(")")) return bad("parenthesis");
             N[e].t0 = t0; N[e].t1 = pos;   // the parentheses belong to the node's text
@@ -1054,8 +1098,14 @@ private:
             N[n].inv = true;
             return n;
         }
-        if (!is_name(pos)) return bad("expression");
-        std::string name(tx(pos)); pos++;
+        if (!base && !is_name(pos)) return bad("expression");
+        std::string name(tx(base ? pos + 1 : pos));
+        if (base) pos = base; else pos++;
+        if (!line_par.empty()) {
+            for (size_t x = 0; x < line_par.size(); x++) if (line_par[x].first == name && !is(pos, "(") && !is(pos, "[")) return copy_tree(line_par[x].second);
+            return bad("call");
+        }
+        if (is(pos, "(") && opt.word && line_fn.count(name)) return inline_call(name, t0);
         if (is(pos, "(") && (name == "fma" || name == "fmaf" || name == "__builtin_fma" || name == "__builtin_fmaf")) {
             const bool lib = name[0] == 'f';
             const Sym* fs = lib ? find(name) : nullptr;
@@ -1212,6 +1262,8 @@ private:
                     r.group_text = text(t0, ls0 + 3) + "]";
                 }
             }
+            // (`&(p + 2)[i]` would count as the address of p being taken)
+            if (base && !is(t0 + 2, ")")) { r.text = r.group_text = name + "[" + text(t0 + 2, t0 + 4) + " + (" + text(ls0, ls1) + ")]"; r.off = 0; if (r.col || r.two) return bad("array shape or element type"); }
             int ri = -1;
             for (size_t i = 0; i < refs.size(); i++) if (refs[i].text == r.text) ri = (int)i;
             if (ri < 0) { shape_of(r); refs.push_back(r); ri = (int)refs.size() - 1; }
@@ -1388,6 +1440,9 @@ private:
             case Node::CAST: {
                 int a = ty(N[n].a); if (a < 0) return -1;
                 const Kind to = N[n].k;
+                // (a value that the type holds: nothing changes)
+                if (opt.word && ksize(to) < 4 && kint(to) && !N[a].inv && (ksize(N[a].k) < 4 || N[a].k == K_I32) &&
+                    range(a).in(kunsigned(to) ? 0 : -(1L << (8 * ksize(to) - 1)), (1L << (8 * ksize(to) - !kunsigned(to))) - 1)) return a;
                 if (ksize(to) < 4) { bad("cast to a type narrower than int"); return -1; }
                 a = conv(a, to); if (a < 0) return -1;
                 N[n].a = a; N[n].inv = N[a].inv;
@@ -1488,6 +1543,7 @@ private:
                 }
                 if (ksize(N[c].k) != ksize(k)) { bad("condition and selected values of different width"); return -1; }
                 N[n].a = a; N[n].b = b; N[n].c = c; N[n].k = k;
+                if (const int x = opt.word ? clip_of(n) : -1; x >= 0) { Node m; m.op = Node::CLIP; m.a = x; m.k = K_I32; m.t0 = N[n].t0; m.t1 = N[n].t1; N.push_back(m); return (int)N.size() - 1; }
                 return n;
             }
             default: bad("expression"); return -1;
@@ -1557,6 +1613,7 @@ private:
     // some elements twice changes nothing: every statement stores, no stored element is read, and the loop does not work in place (`d == s`,
     // which the overlap tests let pass: LAP_TEST in the text stands for that question until they are known).
     bool lap = false;
+    std::string part_pre, part_core;    // generate(): the last loop it made, in two parts (see rows_once)
     long lap_off = -1;                  // a constant trip count: where that vector starts
     static constexpr const char* LAP_TEST = "@LAP@";
     std::string addr(int ref) const {
@@ -1742,6 +1799,7 @@ private:
     // and of `& | ^` depend on the low bits of the operands alone. Returns the tree in lanes of k (made if `make`), -1: not of that kind.
     bool slim_mode = false;   // every statement of the loop stores such a value
     bool two_mode = false;    // it reads every second byte (interleaved pictures: rows of 8 are common)
+    bool quarter = false;     // (and behind that one comes a vector of 4)
     bool halve = false;       // generate(): the loop behind the main one takes vectors of half the size
     int slim_tree(int n, Kind k, bool make, int& nops) {
         if (n < 0 || !kint(N[n].k)) return -1;
@@ -1854,6 +1912,12 @@ private:
                 const Node& ch = N[nd.a];
                 const Kind from = ch.k;
                 if (nd.inv) return invariant(ntext(nd.a), k);   // the scalar is converted before the broadcast
+                if (ch.op == Node::REF && refs[ch.ref].two && kint(k) && ksize(k) == 2) {      // the pairs are the lanes
+                    const int r = alloc(false);
+                    if (pair_of(ch.ref) == refs[ch.ref].off) { const R m = invariant("255", K_I16); ins(body, load_insn(k, bytes(k)), L(k), r, 0, 0, 0, addr_two(ch.ref)); ins(body, VI_VPAND, L(k), r, r, m.r, 0); release(m.r, m.owned); }
+                    else { ins(body, load_insn(k, bytes(k)), L(k), r, 0, 0, 0, addr_two(ch.ref)); ins(body, VI_VPSRLW_I, L(k), r, r, 0, 8); }
+                    return {r, true};
+                }
                 if (ch.op == Node::REF && refs[ch.ref].two && kint(k) && ksize(k) == 4) {
                     const bool low = pair_of(ch.ref) == refs[ch.ref].off;
                     R m = low ? invariant("255", K_I32) : R{0, false};
@@ -1868,12 +1932,13 @@ private:
                     static const int sx[4][4] = {{0, VI_VPMOVSXBW, VI_VPMOVSXBD, VI_VPMOVSXBQ}, {0, 0, VI_VPMOVSXWD, VI_VPMOVSXWQ}, {0, 0, 0, VI_VPMOVSXDQ}, {0, 0, 0, 0}};
                     auto lg = [](int sz) { return sz == 1 ? 0 : sz == 2 ? 1 : sz == 4 ? 2 : 3; };
                     const int in = (kunsigned(from) ? zx : sx)[lg(ksize(from))][lg(ksize(k))];
-                    if (ch.op == Node::REF && !refs[ch.ref].col && load_reg.find(ch.ref) == load_reg.end() && ref_uses[ch.ref] <= 1) {
+                    const bool half = bytes(k) < 16;        // (vpmovzxbw reads 8 bytes, also for 4 elements)
+                    if (ch.op == Node::REF && !half && !refs[ch.ref].col && load_reg.find(ch.ref) == load_reg.end() && ref_uses[ch.ref] <= 1) {
                         const int r = alloc(false);
                         ins(body, in, L(k), r, 0, 0, 0, addr(ch.ref));
                         return {r, true};
                     }
-                    if (ch.op == Node::REF && !refs[ch.ref].col) {   // used more than once in the statement: widened once
+                    if (ch.op == Node::REF && !half && !refs[ch.ref].col) {   // used more than once in the statement: widened once
                         const std::pair<int, int> key(ch.ref, ksize(k));
                         auto it = wide_reg.find(key);
                         if (it != wide_reg.end()) return {it->second, false};
@@ -1936,6 +2001,17 @@ private:
                 }
                 return {r, true};
             }
+            case Node::CLIP: {
+                if (k != K_I32) { bad("expression"); return {0, false}; }
+                const R a = gen(nd.a), top = invariant("255", K_I32);
+                if (fail) return {0, false};
+                const int z = alloc(false), r = a.owned ? a.r : alloc(false);
+                ins(body, VI_VPXOR, L(k), z, z, z, 0);
+                ins(body, VI_VPMAXSD, L(k), r, a.r, z, 0);
+                ins(body, VI_VPMINSD, L(k), r, r, top.r, 0);
+                release(z, true); release(top.r, top.owned);
+                return {r, true};
+            }
             case Node::SQRT: {
                 R a = gen(nd.a);
                 // The library's sqrt sets errno for a negative argument. The lanes that were negative
@@ -1993,10 +2069,10 @@ private:
                 R a = gen(nd.a);
                 const int r = a.owned ? a.r : alloc(false);
                 const Node& c = N[nd.b];
-                const bool q = ksize(k) == 8, left = nd.op == Node::SHL, arith = !left && !kunsigned(k);
+                const bool w = ksize(k) == 2, q = ksize(k) == 8, left = nd.op == Node::SHL, arith = !left && !kunsigned(k);
                 if (c.op == Node::LIT) {
                     if (c.ival >= (uint64_t)ksize(k) * 8) { bad("shift count out of range"); return {0, false}; }
-                    const int in = q ? (left ? VI_VPSLLQ_I : VI_VPSRLQ_I) : (left ? VI_VPSLLD_I : arith ? VI_VPSRAD_I : VI_VPSRLD_I);
+                    const int in = w ? (left ? VI_VPSLLW_I : arith ? VI_VPSRAW_I : VI_VPSRLW_I) : q ? (left ? VI_VPSLLQ_I : VI_VPSRLQ_I) : (left ? VI_VPSLLD_I : arith ? VI_VPSRAD_I : VI_VPSRLD_I);
                     ins(body, in, L(k), r, a.r, 0, (int)c.ival);
                 } else {
                     // the count is one scalar: in the low 64 bits of an XMM register
@@ -2005,7 +2081,7 @@ private:
                     auto it = inv_reg.find(key);
                     if (it != inv_reg.end()) cr = it->second;
                     else { cr = alloc(true); ins(pre, VI_BCAST, 0, cr, 0, 0, VK_I64, "(unsigned)(" + text(c.t0, c.t1) + ")"); inv_reg[key] = cr; }
-                    const int in = q ? (left ? VI_VPSLLQ_X : VI_VPSRLQ_X) : (left ? VI_VPSLLD_X : arith ? VI_VPSRAD_X : VI_VPSRLD_X);
+                    const int in = w ? (left ? VI_VPSLLW_X : arith ? VI_VPSRAW_X : VI_VPSRLW_X) : q ? (left ? VI_VPSLLQ_X : VI_VPSRLQ_X) : (left ? VI_VPSLLD_X : arith ? VI_VPSRAD_X : VI_VPSRLD_X);
                     ins(body, in, L(k), r, a.r, cr, 0);
                 }
                 return {r, true};
@@ -2084,6 +2160,7 @@ private:
         if (n < 0 || N[n].inv) return false;
         switch (N[n].op) {
             case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::SQRT: case Node::FMA: case Node::COND: return true;
+            case Node::CLIP: return true;
             case Node::CONV: case Node::CAST: case Node::NEG: case Node::ABS: return computes(N[n].a);
             default: return false;
         }
@@ -2148,7 +2225,8 @@ private:
     struct Hdr { uint32_t lp = 0, rp = 0, s1 = 0, s2 = 0, c0 = 0, start0 = 0, var_tok = 0; std::string var; Sym vs; bool declared = false, incl = false, down = false; };
     // `for (` [type] v = start `;` v < bound | v <= bound `;` v++ `)` at token i, or (Hdr::down)
     // `v > bound | v >= bound; v--` with a signed counter
-    bool header(uint32_t i, uint32_t fe, Hdr& h) const {
+    // steps: `v++, p += e, ..` is accepted too, and where the part behind the first comma begins is put there (h.rp: nothing)
+    bool header(uint32_t i, uint32_t fe, Hdr& h, uint32_t* steps = nullptr) const {
         if (!is(i, "for") || !is(i + 1, "(")) return false;
         h.lp = i + 1; h.rp = match_close(h.lp);
         if (h.rp >= fe) return false;
@@ -2178,7 +2256,9 @@ private:
         h.incl = is(h.c0 + 1, "<=") || is(h.c0 + 1, ">=");
         if (h.down && kunsigned(h.vs.k)) return false;
         if (h.vs.ptr || h.vs.dims || h.vs.vol || !h.vs.local || !(h.vs.k == K_I32 || h.vs.k == K_U32 || h.vs.k == K_I64 || h.vs.k == K_U64)) return false;
-        const uint32_t a = s2 + 1, n = h.rp - a;
+        uint32_t e3 = h.rp;
+        if (steps) { for (uint32_t j = s2 + 1; j < h.rp; j = skip_group(j)) if (is(j, ",")) { e3 = j; break; } *steps = e3 < h.rp ? e3 + 1 : h.rp; }
+        const uint32_t a = s2 + 1, n = e3 - a;
         const char* const pp = h.down ? "--" : "++"; const char* const pe = h.down ? "-=" : "+="; const char* const p1 = h.down ? "-" : "+";
         return (n == 2 && is(a, v) && is(a + 1, pp)) || (n == 2 && is(a, pp) && is(a + 1, v)) || (n == 3 && is(a, v) && is(a + 1, pe) && is(a + 2, "1")) ||
                (n == 5 && is(a, v) && is(a + 1, "=") && is(a + 2, v) && is(a + 3, p1) && is(a + 4, "1"));
@@ -2273,30 +2353,40 @@ private:
         return o;
     }
     // The loop at i (to fe) is the body of a loop over rows that otherwise only moves pointers on. Sets row_pre and puts its flag in front of the tests `ov`.
-    void rows_once(uint32_t i, uint32_t fe, const std::string& id, std::string& ov) {
-        if (!irefs.empty() || !temps.empty() || i < 4 || !is(i - 1, "{") || !is(i - 2, ")")) return;
+    // core: the vector loop of one row without what is the same for every row (part_pre) -- then a second loop over the rows is written in front, for the case
+    // that no ranges touch: constants in registers and every question answered once (gpu_vec_word.hpp, row_loop()).
+    void rows_once(uint32_t i, uint32_t fe, const std::string& id, std::string& ov, const std::string& init, const std::string& types, const std::string& decls, const std::string& rest, long vt) {
+        if (!irefs.empty() || !temps.empty() || i < 4) return;
+        const bool braces = is(i - 1, "{") && is(i - 2, ")");
+        if (!braces && !(opt.word && is(i - 1, ")"))) return;
         for (auto& st : stmts) if (st.k != Stmt::STORE) return;
-        for (auto& r : refs) if (r.col) return;
+        for (auto& r : refs) if (r.col || (is(r.t0, "(") && !is(r.t0 + 2, ")"))) return;
         // tests inside one group compare the trip count with a distance: they stay as they are
         for (size_t d = 0; d < refs.size(); d++) if (refs[d].stored) for (size_t r = 0; r < refs.size(); r++) if (r != d && refs[r].group == refs[d].group) return;
-        uint32_t o = i - 2; int depth = 0;
+        uint32_t o = braces ? i - 2 : i - 1; int depth = 0;
         for (;; o--) { if (is(o, ")")) depth++; else if (is(o, "(") && --depth == 0) break; if (o == 0) return; }
         if (o == 0 || !is(o - 1, "for")) return;
         o--;
-        const uint32_t be = match_close(i - 1), oe = be + 1;
-        Hdr ho, hi;
-        if (!header(o, oe + 1, ho) || ho.down || !header(i, fe + 1, hi) || hi.down || ho.var == hi.var) return;
-        // the rest of the body: `p += e;`, `p -= e;`, each pointer once
-        std::map<std::string, std::string> adv; std::vector<std::pair<uint32_t, uint32_t>> exprs;
-        for (uint32_t t = fe; t < be;) {
-            if (!is_name(t)) return;
-            const std::string p(tx(t)); const Sym* sy = find(p);
-            uint32_t e = t; while (e < be && !is(e, ";")) e++;
-            if (e >= be || !sy || sy->ptr != 1 || sy->dims || !(sy->local || sy->param) || sy->vol || addr_taken.count(p) || adv.count(p)) return;
-            if (is(t + 1, "+=") || is(t + 1, "-=")) { adv[p] = std::string(is(t + 1, "-=") ? "-" : "") + "(long)(" + text(t + 2, e) + ")"; exprs.push_back({t + 2, e}); }
-            else return;
-            t = e + 1;
-        }
+        const uint32_t be = braces ? match_close(i - 1) : fe, oe = braces ? be + 1 : fe;
+        Hdr ho, hi; uint32_t st0 = 0;
+        if (!header(o, oe + 1, ho, opt.word ? &st0 : nullptr) || ho.down || !header(i, fe + 1, hi) || hi.down || ho.var == hi.var) return;
+        // the rest of the body and of the header: `p += e;`, `p -= e;`, `p = q;` with q such a pointer, each pointer once
+        std::map<std::string, std::string> adv, from; std::vector<std::pair<uint32_t, uint32_t>> exprs;
+        auto steps = [&](uint32_t t, uint32_t end, const char* sep) {
+            while (t < end) {
+                if (!is_name(t)) return false;
+                const std::string p(tx(t)); const Sym* sy = find(p);
+                uint32_t e = t; while (e < end && !is(e, sep)) e = skip_group(e);
+                if ((e >= end && *sep == ';') || e > end || !sy || sy->ptr != 1 || sy->dims || !(sy->local || sy->param) || sy->vol || addr_taken.count(p) || adv.count(p) || from.count(p)) return false;
+                if (is(t + 1, "+=") || is(t + 1, "-=")) { adv[p] = std::string(is(t + 1, "-=") ? "-" : "") + "(long)(" + text(t + 2, e) + ")"; exprs.push_back({t + 2, e}); }
+                else if (opt.word && is(t + 1, "=") && is_name(t + 2) && e == t + 3 && tx(t + 2) != p) from[p] = std::string(tx(t + 2));
+                else return false;
+                t = e + 1;
+            }
+            return true;
+        };
+        if ((st0 && !steps(st0, ho.rp, ",")) || (braces && !steps(fe, be, ";"))) return;
+        for (auto& f : from) { const Sym *a = find(f.first), *b = find(f.second); if (!adv.count(f.second) || !b || a->k != b->k) return; }
         // names that keep their value through all rows, and plain arithmetic
         auto steady = [&](uint32_t a, uint32_t b, bool elem) {
             int rows = 0;
@@ -2305,7 +2395,7 @@ private:
                 if (!is_name(t)) return false;
                 const std::string nm(tx(t));
                 if (nm == ho.var) { if (!elem || ++rows > 1) return false; continue; }
-                if (nm == hi.var || adv.count(nm)) { if (!elem) return false; continue; }
+                if (nm == hi.var || adv.count(nm) || from.count(nm)) { if (!elem) return false; continue; }
                 const Sym* sy = find(nm);
                 if (!sy || sy->is_typedef || sy->vol) return false;
                 if (sy->dims && !sy->param) continue;                      // an array: its place is fixed
@@ -2318,33 +2408,52 @@ private:
         for (auto& r : refs) if (!steady(r.t0, r.t1, true)) return;
         const std::string R = "__gvY" + id + "r", W = "__gvY" + id + "w", flag = "__gvY" + id;
         const std::string y0 = "(" + text(ho.start0, ho.s1) + ")", x0 = "(" + text(hi.start0, hi.s1) + ")";
-        auto place = [&](const Ref& r, bool last) {                        // the element of the first step of the first or last row
+        auto place = [&](const Ref& r, bool last, const std::string& base = std::string()) {                        // the element of the first step of the first or last row
             std::string t;
             for (uint32_t q = r.t0; q < r.t1; q++) {
                 const std::string nm(tx(q));
                 if (T[q].kind != T_ID) t += nm;
                 else if (nm == hi.var) t += x0;
                 else if (nm == ho.var) t += last ? "(" + y0 + " + " + R + ")" : y0;
-                else t += nm;
+                else t += q == r.t0 && !base.empty() ? base : nm;
                 t += " ";
             }
+            const std::string& moves = base.empty() ? r.name : base;
             // (a step of the pointer is added behind the address: `&(p + n)[0]` would count as the address of p being taken)
-            return "(char*)&" + t + (last && adv.count(r.name) ? " + " + R + " * " + adv[r.name] + " * " + std::to_string(ksize(r.sym.k)) : std::string());
+            return "(char*)&" + t + (last && adv.count(moves) ? " + " + R + " * " + adv[moves] + " * " + std::to_string(ksize(r.sym.k)) : std::string());
         };
-        for (auto& r : refs) for (uint32_t q = r.t0 + 1; q < r.t1; q++) if (T[q].kind == T_ID && adv.count(std::string(tx(q)))) return;      // (a pointer that moves only as the base)
+        for (auto& r : refs) for (uint32_t q = r.t0 + 1; q < r.t1; q++) if (T[q].kind == T_ID && (adv.count(std::string(tx(q))) || from.count(std::string(tx(q))))) return;      // (a pointer that moves only as the base)
         std::string t = "{ int " + flag + " = 0; { const long " + R + " = (long)(" + text(ho.c0 + 2, ho.s2) + ") - (long)" + y0 + (ho.incl ? "" : " - 1") + ", " + W + " = (long)(" + text(hi.c0 + 2, hi.s2) + ") - (long)" + x0 + (hi.incl ? " + 1" : "") +
                         "; if (" + R + " > 0 && " + W + " > 0) { ";
+        // elements read at constant distances from each other, `s[x - 2]` to `s[x + 3]`, are one range; so are those of q when p = q follows it
+        std::vector<char> in_other(refs.size(), 0); std::vector<long> lo(refs.size()), hi_(refs.size());
+        for (size_t x = 0; x < refs.size(); x++) lo[x] = hi_[x] = refs[x].off;
+        for (int linked = 0; linked < 2 && opt.word; linked++) for (size_t x = 0; x < refs.size(); x++) for (size_t z = 0; z < refs.size(); z++) {
+            if (x == z || in_other[x] || in_other[z] || refs[x].stored || refs[z].stored || refs[x].two != refs[z].two || refs[x].sym.k != refs[z].sym.k) continue;
+            auto f = from.find(refs[x].name);
+            if (linked ? !(f != from.end() && f->second == refs[z].name && T[refs[x].t0].kind == T_ID && T[refs[z].t0].kind == T_ID && refs[x].group_text.substr(refs[x].name.size()) == refs[z].group_text.substr(refs[z].name.size()))
+                       : !(x < z && refs[x].group == refs[z].group)) continue;
+            in_other[z] = 1; lo[x] = std::min(lo[x], lo[z]); hi_[x] = std::max(hi_[x], hi_[z]);
+        }
         for (size_t x = 0; x < refs.size(); x++) {
+            if (in_other[x]) continue;
             const std::string a = "__gvY" + id + "a" + std::to_string(x), b = "__gvY" + id + "b" + std::to_string(x);
-            t += "char *" + a + " = " + place(refs[x], false) + ", *" + b + " = " + place(refs[x], true) + "; if (" + b + " < " + a + ") { char* __gvq = " + a + "; " + a + " = " + b + "; " + b + " = __gvq; } " + b + " += " + W + " * " + std::to_string(ksize(refs[x].sym.k) * (refs[x].two ? 2 : 1)) + "; ";
+            t += "char *" + a + " = " + place(refs[x], false) + ", *" + b + " = " + place(refs[x], true) + "; if (" + b + " < " + a + ") { char* __gvq = " + a + "; " + a + " = " + b + "; " + b + " = __gvq; } ";
+            // `p = q; q += e;`: p starts where it is and is then where q was
+            if (auto f = from.find(refs[x].name); f != from.end()) for (bool last : {false, true})
+                t += "{ char* __gvq = " + place(refs[x], last, f->second) + "; if (__gvq < " + a + ") " + a + " = __gvq; if (__gvq > " + b + ") " + b + " = __gvq; } ";
+            t += b + " += " + W + " * " + std::to_string(ksize(refs[x].sym.k) * (refs[x].two ? 2 : 1)) + (hi_[x] > refs[x].off ? " + " + std::to_string((hi_[x] - refs[x].off) * ksize(refs[x].sym.k)) : std::string()) + "; ";
+            if (lo[x] < refs[x].off) t += a + " -= " + std::to_string((refs[x].off - lo[x]) * ksize(refs[x].sym.k)) + "; ";
         }
         std::string all;
-        for (size_t d = 0; d < refs.size(); d++) if (refs[d].stored) for (size_t x = 0; x < refs.size(); x++) if (x != d && !(refs[x].stored && x < d)) {
+        for (size_t d = 0; d < refs.size(); d++) if (refs[d].stored) for (size_t x = 0; x < refs.size(); x++) if (x != d && !in_other[x] && !(refs[x].stored && x < d)) {
             auto n = [&](char c, size_t k) { return "__gvY" + id + std::string(1, c) + std::to_string(k); };
             all += (all.empty() ? "" : " && ") + std::string("(") + n('b', d) + " <= " + n('a', x) + " || " + n('b', x) + " <= " + n('a', d) + ")";
         }
         if (all.empty()) return;
-        row_pre = t + flag + " = " + all + "; } } "; row_t0 = o; row_t1 = oe;
+        row_pre = t; row_t0 = o; row_t1 = oe;
+        const std::string fast = row_loop(flag, o, ho.rp, braces ? text(fe, be) : std::string(), init, types, decls, rest);
+        row_pre += fast.empty() ? flag + " = " + all + "; } } " : flag + " = (" + all + ") ? " + W + " >= " + std::to_string(vt) + " ? 3 : 1 : 0; } } " + fast;
         ov = "(" + flag + " || (" + ov + "))";
     }
     // ---------- splitting a loop at one step ----------
@@ -4202,7 +4311,7 @@ private:
             for (auto& st : stmts) if (st.k == Stmt::REDUCE) accs.insert(st.acc);
             // typing
             std::vector<int> roots;                   // the values before they are converted to what they are stored as
-            avg_mode = slim_mode = false;
+            avg_mode = slim_mode = word_mode = word_both = quarter = false; temp_range.clear();
             for (auto& st : stmts) {
                 // `(uint8_t)(...)` at the top of a value stored to a same-sized element is the store's own truncation
                 if (st.k == Stmt::STORE && N[st.val].op == Node::CAST && ksize(N[st.val].k) < 4 && ksize(N[st.val].k) == ksize(refs[st.ref].sym.k))
@@ -4370,6 +4479,7 @@ private:
             for (auto& r : refs) if (r.col) lap = false;
             for (auto& t : temps) if (t.outer) lap = false;
             for (auto& n : N) if (n.op == Node::SQRT) lap = false;            // (it may call the library)
+            if (word_loop(keep_last, vec, unroll)) return true;
             if (fixed) {
                 if (!generate(1, keep_last, vec)) { if (why.empty()) bad("out of vector registers"); return false; }
                 return true;
@@ -4426,7 +4536,9 @@ private:
         const std::string id = lid;
         const std::string cv = "__gvC" + id;
         const bool trip_known = const_trip >= 1;                   // (a vector loop then exists only if the count is enough for it)
-        const long vt = vec_ok && !trip_known ? (long)(avg_mode || slim_mode || two_mode ? 1 : opt.min_vectors) * vf : 1;   // iterations the vector loop needs
+        bool narrow = opt.word && vec_ok && has_store && vf == 8;      // blocks 8 wide are common over bytes and words
+        for (auto& st : stmts) narrow &= st.k != Stmt::REDUCE && (st.k != Stmt::STORE || ksize(refs[st.ref].sym.k) < 4);
+        const long vt = vec_ok && !trip_known ? (long)(avg_mode || slim_mode || two_mode || (word_mode && has_store) || narrow ? 1 : opt.min_vectors) * (quarter ? 4 : vf) : 1;   // iterations the vector loop needs
 
         // ---- the guard ----
         std::string g;
@@ -4448,6 +4560,7 @@ private:
         for (auto& r : refs) add(kcheck(r.text, r.sym.k));
         for (auto& r : irefs) add(kcheck(r.text, r.sym.k));
         for (auto& c : cast_checks) add(c);
+        const std::string g_types = g;
         // An unsigned comparison in the source equals the signed 64-bit one used here only for
         // non-negative operands.
         if (!trip_known) {
@@ -4548,10 +4661,11 @@ private:
         // `for (y..) { for (x..) d[x] = a[x] + b[x]; d += ds; a += as; }`: the tests above would be made again for every row. If the ranges of all rows together
         // do not touch, no row's do: that is found out once, in front of the outer loop, and every row only looks at the answer.
         row_pre.clear();
-        if (vec_ok && !ov.empty() && !rev) rows_once(i, fe, id, ov);
         // ---- assemble ----
         const std::string head = "for (; " + text(s1 + 1, s2) + "; " + text(s2 + 1, rp) + ") ";
         const std::string rest = head + text(rp + 1, fe);
+        // (not with variables in memory: a row may write them, and that is asked row by row)
+        if (vec_ok && !ov.empty() && !rev && mem.empty()) rows_once(i, fe, id, ov, init, trip_known || !kunsigned(kcommon(var_k, bound_k)) ? g_types : std::string(), decls, rest, vt);
         // When the counter starts at a literal, the fallback copy sets it again right in front of its
         // loop (the same value): that is the shape in which the optimizer's loop stage recognises a
         // counter. Otherwise one copy serves both paths.
@@ -4569,7 +4683,7 @@ private:
         }
         const bool exact = opt.tight && vec_ok && fixed && (const_trip == (long)fixed * vf || (lap && in_place.empty())) && !lit.empty() && !exact_mm;     // nothing is left behind the vectors (an exact maximum may have to run again there)
         // ---- registers kept over the enclosing loop ----
-        if (!rev && exact && const_trip == (long)fixed * vf && row.on && (row.runs || declared) && ov.empty() && !in_regs && temps.empty() && mem.empty() && !row.names.count(var)) {
+        if (!rev && exact && const_trip == (long)fixed * vf && row.on && (row.runs || declared) && ov.empty() && !in_regs && (temps.empty() || (word_mode && !keep_last)) && mem.empty() && !row.names.count(var)) {
             held.clear();
             bool ok = true, any = false;
             for (auto& st : stmts) {
@@ -4663,6 +4777,7 @@ private:
             what = "loop over " + var + ": " + std::to_string(vf) + " elements per vector";
             if (fixed) what += ", constant trip count " + std::to_string(const_trip) + ": " + std::to_string(fixed) + " vector(s) in line";
             else if (unroll > 1) what += " x" + std::to_string(unroll);
+            if (word_mode || word_both) what += std::string(" (in lanes of 16 bits") + (std::any_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.k == Stmt::REDUCE; }) ? ", vpmaddwd)" : word_both ? " if the factors allow it)" : ")");
             if (sad_mode) what += " (vpsadbw)"; else if (avg_mode) what += " (vpavgb)"; else if (slim_mode) what += std::string(" (in lanes of ") + (ksize(stmts[0].lane) == 1 ? "8" : "16") + " bits)";
             what += ", " + std::to_string(refs.size()) + " array reference(s), " + std::to_string(accs.size()) + " reduction(s), ";
             if (std::any_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.ordered; })) what += std::string(IN_ORDER) + ", ";
@@ -4729,12 +4844,25 @@ private:
     // One statement of the body for the unrolled copy `cur_copy`, appended to `body`.
     bool gen_stmt(Stmt& st, std::map<std::string, std::vector<int>>& acc_reg) {
         load_reg.clear(); wide_reg.clear(); ref_uses.clear();
-        count_refs(st.val); count_refs(st.cond);
-        if (st.k == Stmt::STORE) {
-            R v = gen(st.val);
-            if (fail) return false;
+        const Word* word = word_mode ? &words[&st - stmts.data()] : nullptr;
+        if (word && st.k == Stmt::REDUCE) {
+            for (auto& t : word->terms) { count_refs(t.a); if (t.b != t.a) count_refs(t.b); }
+            word_sum(*word, acc_reg[st.acc][cur_copy % acc_reg[st.acc].size()]);
+        } else count_refs(st.val), count_refs(st.cond);
+        if (word && (st.k == Stmt::REDUCE || (st.k == Stmt::STORE && ksize(refs[st.ref].sym.k) == 1))) {
+            if (st.k == Stmt::STORE) word_store(st, *word);
+        } else if (st.k == Stmt::STORE) {
             const Kind ek = refs[st.ref].sym.k;
-            if (auto h = held.find(st.ref); h != held.end()) {
+            const bool clip = N[st.val].op == Node::CLIP && ksize(ek) == 1 && N[st.val].k == K_I32 && vf == 8;      // the packs saturate: to a signed word, then to 0 .. 255
+            R v = gen(clip ? N[st.val].a : st.val);
+            if (fail) return false;
+            if (clip) {
+                const int t = alloc(false);
+                ins(body, VI_VEXTRACTI128, 1, t, v.r, 0, 1);
+                ins(body, VI_VPACKSSDW, 0, t, v.r, t, 0); ins(body, VI_VPACKUSWB, 0, t, t, t, 0);
+                ins(body, VI_VMOVQ_ST, 0, 0, t, 0, 0, addr(st.ref));
+                release(t, true);
+            } else if (auto h = held.find(st.ref); h != held.end()) {
                 if (v.r != h->second[cur_copy]) ins(body, VI_VMOVAPS, wide ? 1 : 0, h->second[cur_copy], 0, v.r, 0);
             } else if (st.lane == ek) {
                 const int nb = bytes(ek);
@@ -4937,6 +5065,16 @@ private:
             tail.swap(body); body.swap(main_body);
             vf = vf0; wide = wide0;
         }
+        std::string last4;                                // lanes of 16 bits: four more elements, in half a register
+        if (!fixed && halve && quarter) {
+            std::string main_body; main_body.swap(body);
+            cur_copy = 0;
+            const int vf0 = vf; const bool wide0 = wide;
+            vf = 4; wide = false;
+            for (auto& st : stmts) if (!gen_stmt(st, acc_reg)) return false;
+            last4.swap(body); body.swap(main_body);
+            vf = vf0; wide = wide0;
+        }
         std::string lapped;
         if (lap && fixed && !outer_mode && const_trip > (long)fixed * vf) {
             std::string main_body; main_body.swap(body);
@@ -4978,8 +5116,8 @@ private:
             auto join = [&](int l, int d, int a, int b) { if (op == 'M' || op == 'm') extreme(post, op, lk, l, d, a, b); else ins(post, in, l, d, a, b, 0); };
             const int r = ar.second[0];
             // (the sums of vpsadbw are four or two 64-bit lanes whatever the element count says)
-            const int acc_l = sad_mode ? (wide ? 1 : 0) : L(lk);
-            const bool acc_16 = sad_mode ? vf >= 16 || !opt.tight : bytes(lk) >= 16;      // (8 bytes or less: the upper sum is zero)
+            const int acc_l = sad_mode ? (wide ? 1 : 0) : word_mode ? (word_wide ? 1 : 0) : L(lk);
+            const bool acc_16 = sad_mode ? vf >= 16 || !opt.tight : word_mode || bytes(lk) >= 16;      // (8 bytes or less: the upper sum is zero)
             for (int c = nacc; c > 1; c >>= 1)   // pairwise: (0 + 2) + (1 + 3)
                 for (int k = 0; k < c / 2; k++) { join(acc_l, ar.second[k], ar.second[k], ar.second[k + c / 2]); }
             for (int c = 1; c < nacc; c++) release(ar.second[c], true);
@@ -5034,18 +5172,23 @@ private:
             return true;
         }
         if (fixed) {
-            out = spill_decls + pre + body;
+            out = body;
             if (lapped.empty()) out += var + " += " + std::to_string(fixed * vf) + "; ";
             else out += std::string("if (") + LAP_TEST + ") { " + lapped + var + " += " + std::to_string(const_trip) + "; } else { " + var + " += " + std::to_string(fixed * vf) + "; } ";
             out += post;
+            part_pre = spill_decls + pre; part_core = out;
+            out = part_pre + out;
         } else {
-            out = spill_decls + "long " + jname + " = 0, __gvM" + id + " = __gvC" + id + " - " + std::to_string(step + (keep_last ? 1 : 0)) + "; ";
-            out += pre;
+            out = "long " + jname + " = 0, __gvM" + id + " = __gvC" + id + " - " + std::to_string(step + (keep_last ? 1 : 0)) + "; ";
             out += "while (" + jname + " <= __gvM" + id + ") { " + body + jname + " += " + std::to_string(step) + "; } ";
             if (unroll > 1 || halve) out += "__gvM" + id + " += " + std::to_string(step - vf1) + "; while (" + jname + " <= __gvM" + id + ") { " + tail + jname + " += " + std::to_string(vf1) + "; } ";
-            if (lap) out += "if (" + jname + " < __gvC" + id + " && (" + LAP_TEST + ")) { " + jname + " = __gvC" + id + " - " + std::to_string(vf1) + "; " + (unroll > 1 || halve ? tail : body) + jname + " = __gvC" + id + "; } ";
+            if (lap) out += "if (" + jname + " < __gvC" + id + (!quarter ? std::string() : " && __gvC" + id + " >= " + std::to_string(vf1)) + " && (" + LAP_TEST + ")) { " + jname + " = __gvC" + id + " - " + std::to_string(vf1) + "; " + (unroll > 1 || halve ? tail : body) + jname + " = __gvC" + id + "; } ";
+            if (!last4.empty()) out += "if (" + jname + " <= __gvC" + id + " - 4) { " + last4 + jname + " += 4; } ";
             out += var + " += " + jname + "; " + post;
+            part_pre = spill_decls + pre; part_core = out;
+            out = part_pre + out;
         }
+        if (neg_reg >= 0 || nan_reg >= 0 || counter_reg >= 0) part_core.clear();
         if (neg_reg >= 0) {
             // sqrt saw a negative value in some lane: the library function sets errno (the low half of
             // XMM0 survives vzeroupper; the call comes last because it preserves no vector register)
@@ -5169,3 +5312,4 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
 }  // namespace gpucc_vec
 
 #include "gpu_block_vec.hpp"
+#include "gpu_vec_word.hpp"

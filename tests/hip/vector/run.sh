@@ -11,6 +11,7 @@ ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
 R=$PWD/tests/hip/grun.sh
 python3 $T/fuzz_block.py $G 1 6 > $W/fblk.log 2>&1 && ok "straight-line code: $(tail -1 $W/fblk.log)" || { bad "fuzz_block"; tail -5 $W/fblk.log; }
+python3 $T/fuzz_words.py $G 1 6 > $W/fwd.log 2>&1 && ok "lanes of 16 bits: $(tail -1 $W/fwd.log)" || { bad "fuzz_words"; tail -5 $W/fwd.log; }
 cc() { $R 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
 
 # 1. the instruction table: every row, several operand combinations, against objdump
