@@ -6279,6 +6279,10 @@ __global__ void k_vfs_predecode_dirs(
         if (cln - k >= 4 && dev_streq_cstr(cl + k, 4, "once")) d.kind = DIR_PRAGMA_ONCE;
         else if (cln - k >= 4 && dev_streq_cstr(cl + k, 4, "pack") &&
                  (cln - k == 4 || !is_ident_cont_ch((unsigned char)cl[k + 4]))) d.kind = DIR_PRAGMA_PACK;
+        else if (cln - k > 14 && dev_streq_cstr(cl + k, 3, "GCC")) {      // `#pragma GCC visibility push(hidden)`: into the text too
+            uint32_t q = k + 3; while (q < cln && (cl[q] == ' ' || cl[q] == '\t')) q++;
+            if (q > k + 3 && cln - q > 10 && dev_streq_cstr(cl + q, 10, "visibility")) d.kind = DIR_PRAGMA_PACK;
+        }
         else if ((cln - k > 10 && dev_streq_cstr(cl + k, 10, "push_macro")) || (cln - k > 9 && dev_streq_cstr(cl + k, 9, "pop_macro"))) {
             uint32_t q = rest_s;
             while (q < rest_e && data[q] != '"') q++;

@@ -146,6 +146,8 @@ struct CustomDataItem {
     uint8_t  pad[3];
 };
 
+enum SymVis : uint8_t { VIS_DEFAULT = 1, VIS_HIDDEN = 2, VIS_PROTECTED = 3, VIS_INTERNAL = 4 };
+#define VIS_MAX_EVENTS 128u
 struct SymRec {
     uint64_t name_hash;
     uint32_t name_off;      // byte offset in d_src (or sym_name_buf if synthetic)
@@ -159,7 +161,8 @@ struct SymRec {
     uint8_t  is_weak;       // __attribute__((weak)) -> STB_WEAK
     uint8_t  is_alias;      // __attribute__((alias("...")))
     uint8_t  is_inline_asm; // small `static inline` function containing `asm` (inlined at call sites!)
-    uint8_t  no_inline;     // some declaration has an attribute that keeps it out of line (k_mark_noinline)
+    uint8_t  no_inline : 1; // some declaration has an attribute that keeps it out of line (k_mark_noinline)
+    uint8_t  vis : 3;       // visibility (k_mark_vis, k_apply_vis): 0 not said, or VIS_*
     uint8_t  ctor : 4;      // __attribute__((constructor)) 1, destructor 2 (k_mark_ctor)
     uint8_t  decl_align : 4; // a variable: log2 of the largest alignment a declaration asked for
     uint16_t ctor_prio;     // its priority, 0: none
@@ -269,6 +272,8 @@ struct TuEnv {
     uint8_t         pack_stk[8];
     uint32_t        num_ctors;
     uint32_t        ctors[2 * 32];  // functions with such an attribute, and where it stands (k_mark_ctor)
+    uint32_t        num_vis;        // #pragma GCC visibility: where (offset, tagged like SymRec::name_off), and what (VIS_* for push, 0 for pop)
+    uint32_t        vis_ev[2u * VIS_MAX_EVENTS];
     uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
     uint32_t        unsup[2];       // the name that goes with TUD_VECTOR: offset (tagged like SymRec::name_off) and length
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
@@ -354,6 +359,13 @@ __device__ __noinline__ void tu_unsupported(TuEnv& env, uint32_t off, uint32_t l
 __device__ __forceinline__ void tu_need_type(TuEnv& env, uint32_t tid, uint32_t off, uint32_t len) {
     while (tid < env.max_types && env.types[tid].kind == TY_ARRAY) tid = env.types[tid].base;
     if (tid < env.max_types && ty_is_unsup(env.types[tid])) tu_unsupported(env, off, len);
+}
+// Is the address of this symbol loaded from the global offset table? What other files define always. With -fPIC also what this file defines and other
+// parts of the program can see: the definition that counts may be another one, and so may the place of a variable (copy relocations). Hidden and static
+// names are reached directly.
+__device__ __forceinline__ bool sym_via_got(const TuEnv& env, const SymRec& s) {
+    if (s.linkage == LINK_STATIC || s.vis == VIS_HIDDEN || s.vis == VIS_INTERNAL) return false;
+    return !(s.is_defined && s.section != SEC_UNDEF) || (env.tgt.fe_off & FE_PIC);
 }
 // A use of the undeclared name at `off` (tagged like SymRec::name_off)
 __device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t len, bool func) {
