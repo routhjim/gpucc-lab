@@ -62,6 +62,8 @@ struct Options {
     bool loops = true;         // (false: only the straight-line code, for a test of that text with another compiler)
     bool block = true;         // straight-line code in vectors of 4 (gpu_block_vec.hpp; GPUCC_VECTOR_BLOCK=0: off)
     bool walk = true;          // loops that step pointers become loops with subscripts, see walk() (GPUCC_VECTOR_WALK=0: off)
+    bool index = true;         // `k = i + n * j; x[k] = ..`: the temporary becomes the counter plus a constant (GPUCC_VECTOR_INDEX=0: off)
+    bool down = true;          // `for (i = n - 1; i >= 0; i--)` from the lowest element up where the order is free (GPUCC_VECTOR_DOWN=0: off)
     bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
                                // kept over the enclosing loop, see `Row` (GPUCC_VECTOR_TIGHT=0: off)
     bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the
@@ -428,6 +430,13 @@ public:
                         const std::string sv_var = var, sv_why = why; const bool sv_ph = past_header;
                         NestRep nr;
                         if (walk(i, fend, nr)) { nr.fn = fname; i = nr.t1; nest_reps.push_back(nr); continue; }
+                        var = sv_var; why = sv_why; past_header = sv_ph;
+                    }
+                    if (opt.interchange && !fn_asm && fe <= fend && !kept(i)) {
+                        const std::string sv_var = var, sv_why = why; const bool sv_ph = past_header;
+                        NestRep nr;
+                        // (only where that was the first thing loop() refused: a proposal that gives no vector loop costs another scan of the file)
+                        if ((opt.index && sv_why == "temporary in a subscript" && index_temps(i, fe, nr)) || (opt.down && sv_why == "the counter runs downwards" && upwards(i, fe, nr))) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
                         var = sv_var; why = sv_why; past_header = sv_ph;
                     }
                     if (opt.interchange && !fn_asm && fe <= fend) {
@@ -2496,6 +2505,185 @@ private:
         out.what = "counted instead of run down to zero";
         return true;
     }
+    // A local number whose address is never taken.
+    const Sym* plain_local(uint32_t t) const {
+        const Sym* y = is_name(t) ? find(tx(t)) : nullptr;
+        return y && y->local && !y->vol && !y->is_typedef && !y->ptr && !y->dims && !y->path && y->st < 0 && y->k != K_NONE && !addr_taken.count(tx(t)) ? y : nullptr;
+    }
+    // Is the name at token t written, stepped or declared there? (every doubt: yes)
+    bool written_at(uint32_t t) const {
+        if (is(t + 1, "++") || is(t + 1, "--") || is(t - 1, "++") || is(t - 1, "--") || is(t - 1, ".") || is(t - 1, "->")) return true;
+        if (T[t + 1].kind == T_PUNCT && tx(t + 1).back() == '=' && !is(t + 1, "==") && !is(t + 1, "!=") && !is(t + 1, "<=") && !is(t + 1, ">=")) return true;
+        if (T[t - 1].kind == T_ID || is(t + 1, "(") || (is(t + 1, ":") && (is(t - 1, ";") || is(t - 1, "{") || is(t - 1, "}")))) return true;     // `int x`, a call, a label
+        if (is(t - 1, ",") && (is(t + 1, ",") || is(t + 1, ";") || is(t + 1, "["))) return true;                     // `int a, x;`
+        if (is(t - 1, "*") && T[t - 2].kind == T_ID) { const Sym* y = find(tx(t - 2)); if (!y || y->is_typedef || keyword(tx(t - 2))) return true; }   // `int *x`
+        return is(t - 1, "*") && (is(t - 2, "*") || is(t - 2, ","));
+    }
+    bool written_in(uint32_t a, uint32_t b, std::string_view nm) const {
+        for (uint32_t t = a; t < b; t++) if (T[t].kind == T_ID && tx(t) == nm && written_at(t)) return true;
+        return false;
+    }
+    // A sum over `counter * c`, other local integers and literals, at tokens [p, e): value = c * counter + something the loop does not change.
+    struct Lin { bool ok = false, lit = false; long c = 0, v = 0; };
+    Lin lin_expr(uint32_t& p, uint32_t e, const std::string& ctr, const std::map<std::string, std::pair<long, bool>>& known, bool wide, std::set<std::string>& names, int depth = 0) const {
+        Lin s; bool first = true;
+        while (depth < 20) {
+            int sign = 1;
+            if (!first) { if (p < e && (is(p, "+") || is(p, "-"))) sign = is(p++, "-") ? -1 : 1; else { s.ok = true; return s; } }
+            else if (p < e && is(p, "-")) { sign = -1; p++; }
+            Lin t; bool f1 = true;
+            while (true) {
+                Lin x;
+                if (p >= e) return Lin();
+                if (is(p, "(")) { p++; x = lin_expr(p, e, ctr, known, wide, names, depth + 1); if (!x.ok || p >= e || !is(p, ")")) return Lin(); p++; }
+                else if (T[p].kind == T_NUM) {
+                    const std::string n(tx(p));
+                    if (n.size() > 9 || (n.size() > 1 && n[0] == '0')) return Lin();
+                    for (char ch : n) if (ch < '0' || ch > '9') return Lin();
+                    x.lit = true; x.v = strtol(n.c_str(), nullptr, 10); p++;
+                } else if (is(p, ctr.c_str())) { x.c = 1; p++; }          // (its type is the caller's business)
+                else if (auto k = T[p].kind == T_ID ? known.find(std::string(tx(p))) : known.end(); k != known.end()) {
+                    if (k->second.second && !wide) return Lin();
+                    x.c = k->second.first; p++;
+                } else if (const Sym* y = plain_local(p)) {
+                    if (!kint(y->k) || y->k == K_U32 || y->k == K_U64 || (ksize(y->k) == 8 && !wide)) return Lin();
+                    names.insert(std::string(tx(p++)));
+                } else return Lin();
+                if (f1) t = x;
+                else if (t.lit && x.lit) { t.v *= x.v; if (t.v > 0x7fffffffL) return Lin(); }
+                else if (t.c == 0 && x.c == 0) t.lit = false;
+                else if (t.lit) { t.c = x.c * t.v; t.lit = false; }
+                else if (x.lit) t.c = t.c * x.v;
+                else return Lin();                                        // the counter times a variable
+                if (t.c > 4096 || t.c < -4096) return Lin();
+                f1 = false;
+                if (p < e && is(p, "*")) { p++; continue; }
+                break;
+            }
+            s.c += sign * t.c; s.v += sign * t.v; s.lit = (first || s.lit) && t.lit;
+            if (s.v > 0x7fffffffL || s.v < -0x7fffffffL) return Lin();
+            first = false;
+        }
+        return Lin();
+    }
+    //     for (i = a; i < b; i++) { k = i + n * j; x[k] = y[k + 1] * z[k - n]; }
+    // k is a name for a linear function of the counter: every use becomes `i + B`, where B = k - i is computed once in front of the loop. The
+    // second scan then sees subscripts that are linear in the counter. A k that lives on gets its last value behind the loop.
+    bool index_temps(uint32_t i, uint32_t fe, NestRep& out) {
+        Hdr h;
+        if (!header(i, fe, h) || h.down || kunsigned(h.vs.k) || !is(h.rp + 1, "{") || fe - h.rp > 3000) return false;
+        const uint32_t b0 = h.rp + 2, b1 = fe - 1;
+        const std::string id = std::to_string(T[i].off), I = h.var;
+        if (addr_taken.count(h.var)) return false;
+        struct D { std::string name, base; Kind k; bool outer; long c; uint32_t a, e, e0; };
+        std::vector<D> ds; std::map<std::string, std::pair<long, bool>> known;   // (.second: 64 bits)
+        std::set<std::string> names;
+        for (uint32_t a = b0; a < b1; a = skip_stmt(a)) {
+            uint32_t q = a; Sym b; bool td = false, ex = false, decl_here = false;
+            if (specs(q, b, td, ex)) { if (td || ex || last_static || b.vol || b.ptr || b.dims) continue; decl_here = true; } else q = a;
+            if (!is_name(q) || !is(q + 1, "=")) continue;
+            const uint32_t e = skip_stmt(a) - 1;
+            if (e <= q + 2 || !is(e, ";")) continue;
+            const std::string nm(tx(q));
+            const Sym* y = decl_here ? &b : plain_local(q);
+            if (!y || (y->k != K_I32 && y->k != K_I64) || nm == I || known.count(nm) || addr_taken.count(tx(q))) continue;
+            if (y->k == K_I32 && h.vs.k != K_I32) continue;
+            uint32_t p = q + 2; std::set<std::string> nn;
+            const Lin l = lin_expr(p, e, I, known, y->k == K_I64, nn);
+            if (!l.ok || p != e || l.c == 0 || nn.count(nm)) continue;
+            // written nowhere else in the loop, and not used before this statement
+            bool ok = true, used = false; int depth = 0;
+            for (uint32_t t = b0; t < b1 && ok; t++) if (is(t, "[")) depth++; else if (is(t, "]")) depth--; else if (t != q && T[t].kind == T_ID && tx(t) == nm) { if (t < a || written_at(t)) ok = false; else used |= depth > 0; }
+            if (!ok || !used) continue;
+            names.insert(nn.begin(), nn.end());
+            known[nm] = {l.c, y->k == K_I64};
+            ds.push_back({nm, "__gvb" + id + "_" + std::to_string(ds.size()), y->k, !decl_here, l.c, a, e + 1, q + 2});
+        }
+        if (ds.empty()) return false;
+        for (uint32_t t = b0; t < b1; t++) {
+            if (T[t].c0 == '#' || is(t, "for") || is(t, "while") || is(t, "do") || is(t, "goto") || is(t, "return") || is(t, "asm") || is(t, "__asm__")) return false;
+            if (T[t].kind == T_ID && (tx(t) == h.var || names.count(std::string(tx(t)))) && written_at(t)) return false;
+        }
+        for (uint32_t t = h.c0 + 2; t < h.s2; t++) {                      // the bound is evaluated once more
+            if (is(t, "++") || is(t, "--") || (is(t, "(") && T[t - 1].kind == T_ID) || (T[t].kind == T_ID && (tx(t) == h.var || known.count(std::string(tx(t)))))) return false;
+            if (T[t].kind == T_PUNCT && tx(t).back() == '=') return false;
+        }
+        for (uint32_t t = h.start0; t < h.s1; t++) if (T[t].kind == T_ID && tx(t) == h.var) return false;
+        auto use = [&](const D& d) { return "(" + (d.c == 1 ? I : I + " * " + (d.c < 0 ? "(" + std::to_string(d.c) + ")" : std::to_string(d.c))) + " + " + d.base + ")"; };
+        auto find_d = [&](uint32_t t) -> const D* { if (T[t].kind == T_ID) for (auto& d : ds) if (tx(t) == d.name) return &d; return nullptr; };
+        // (as a number it keeps its type)
+        auto sub = [&](uint32_t a, uint32_t e, int depth) {
+            std::string o;
+            for (uint32_t t = a; t < e; t++) {
+                if (is(t, "[")) depth++; else if (is(t, "]")) depth--;
+                const D* d = find_d(t);
+                o += !d ? std::string(tx(t)) : depth > 0 ? use(*d) : std::string("((") + cname(d->k) + ")" + use(*d) + ")";
+                o += s.substr(tok_end(t), tok_off(t + 1) - tok_end(t));         // (spaces as in the source: loop() compares addresses as text)
+            }
+            return o;
+        };
+        const std::string type = cname(h.vs.k), cond = text(h.c0, h.s2), step = text(h.s2 + 1, h.rp);
+        const bool lit0 = h.s1 == h.start0 + 1 && T[h.start0].kind == T_NUM;
+        const std::string again = I + " = " + (lit0 ? std::string(tx(h.start0)) : "__gvs" + id);
+        std::string g = "__builtin_gpucc_vec(" + std::to_string((int)VI_ISREG) + ",0,0,0,0,0," + I, kinds = kcheck(I, h.vs.k), base, last;
+        for (auto& n : names) { g += "," + n; kinds += " && " + kcheck(n, find(n)->k); }
+        for (auto& d : ds) {
+            if (d.outer) { g += "," + d.name; kinds += " && " + kcheck(d.name, d.k); last += d.name + " = (" + cname(d.k) + ")(" + std::to_string(d.c) + " * ((long)" + I + " - 1) + " + d.base + "); "; }
+            base += "long " + d.base + " = (long)(" + sub(d.e0, d.e - 1, 0) + ") - " + std::to_string(d.c) + " * (long)" + I + "; ";
+        }
+        std::string b = "{ " + (h.declared ? std::string(text(h.lp + 1, h.var_tok)) + " " : std::string()) + I + " = " + text(h.start0, h.s1) + "; ";
+        if (!lit0) b += type + " __gvs" + id + " = " + I + "; ";
+        b += "if (" + g + ") && " + kinds + " && " + cond + ") { " + base;
+        out.inner_rel = b.size();
+        b += "for (" + again + "; " + cond + "; " + step + ") { ";
+        uint32_t at = b0;
+        for (auto& d : ds) { b += sub(at, d.a, 0); at = d.e; }
+        b += sub(at, b1, 0) + "} " + last + "} else for (; " + cond + "; " + step + ") " + text(h.rp + 1, fe) + " }";
+        out.t0 = i; out.t1 = fe; out.text = b; out.inner_for_off = T[i].off; out.inner = I; out.outer = ds[0].name; out.walk = true;
+        out.what = std::to_string(ds.size()) + " index temporar" + (ds.size() == 1 ? "y" : "ies") + " as subscripts";
+        return true;
+    }
+    //     for (i = n - 1; i >= 0; i--) y[i] += x[i];
+    // When the steps do not depend on each other their order is free. The new loop runs upwards over the same elements; loop() writes only its vectors, for a
+    // whole number of them at the upper end, and only behind its guard (`rev` there). The source's own loop does the elements below, or all of them.
+    bool upwards(uint32_t i, uint32_t fe, NestRep& out) {
+        Hdr h;
+        if (!header(i, fe, h) || !h.down || (h.vs.k != K_I32 && h.vs.k != K_I64) || addr_taken.count(h.var) || fe - h.rp > 3000) return false;
+        const uint32_t b0 = h.rp + 1;
+        uint32_t p = h.c0 + 2; std::set<std::string> names;
+        const Lin l = lin_expr(p, h.s2, h.var, {}, h.vs.k == K_I64, names);
+        if (!l.ok || p != h.s2 || l.c != 0) return false;
+        bool sub = false; int depth = 0;
+        for (uint32_t t = b0; t < fe; t++) {
+            if (T[t].c0 == '#' || is(t, "for") || is(t, "while") || is(t, "do") || is(t, "goto") || is(t, "return") || is(t, "break") || is(t, "asm") || is(t, "__asm__")) return false;
+            if (is(t, "[")) depth++; else if (is(t, "]")) depth--;
+            if (T[t].kind != T_ID) continue;
+            if (tx(t) == h.var) sub |= depth > 0;
+            if ((tx(t) == h.var || names.count(std::string(tx(t)))) && written_at(t)) return false;
+        }
+        if (!sub) return false;
+        // `a[i] = a[i - k]` moves a row up inside one array: the ranges overlap whenever it runs, no vector loop would ever be entered
+        for (uint32_t t = b0; t < fe; t++) {
+            if (!is_name(t) || !is(t + 1, "[")) continue;
+            const uint32_t e = skip_group(t + 1);
+            if (e >= fe || T[e].kind != T_PUNCT || (tx(e).back() != '=' && !is(e, "++") && !is(e, "--")) || is(e, "==") || is(e, "!=") || is(e, "<=") || is(e, ">=")) continue;
+            for (uint32_t u = b0; u < fe; u++) if (u != t && T[u].kind == T_ID && tx(u) == tx(t) && is(u + 1, "[") && text(u + 1, skip_group(u + 1)) != text(t + 1, e)) return false;
+        }
+        for (uint32_t t = h.start0; t < h.s1; t++) if (T[t].kind == T_ID && tx(t) == h.var) return false;
+        const std::string id = std::to_string(T[i].off), I = h.var, r = "__gvr" + id, type = cname(h.vs.k);
+        std::string g = "__builtin_gpucc_vec(" + std::to_string((int)VI_ISREG) + ",0,0,0,0,0," + I, kinds = kcheck(I, h.vs.k);
+        for (auto& n : names) { g += "," + n; kinds += " && " + kcheck(n, find(n)->k); }
+        const std::string cond = text(h.c0, h.s2);
+        std::string b = "{ " + (h.declared ? std::string(text(h.lp + 1, h.var_tok)) + " " : std::string()) + I + " = " + text(h.start0, h.s1) + "; if (" + g + ") && " + kinds + " && " + cond + ") { long __gvl" + id +
+                        " = (long)" + I + " + 1; " + type + " __gvh" + id + " = " + I + "; ";
+        out.inner_rel = b.size();
+        b += "for (" + type + " " + r + " = (" + text(h.c0 + 2, h.s2) + ")" + (h.incl ? "" : " + 1") + "; " + r + " <= __gvh" + id + "; " + r + "++) ";
+        for (uint32_t t = b0; t < fe; t++) { b += T[t].kind == T_ID && tx(t) == h.var ? r : std::string(tx(t)); b += s.substr(tok_end(t), tok_off(t + 1) - tok_end(t)); }
+        b += " " + I + " = (" + type + ")(__gvl" + id + " - 1); } for (; " + cond + "; " + text(h.s2 + 1, h.rp) + ") " + text(b0, fe) + " }";
+        out.t0 = i; out.t1 = fe; out.text = b; out.inner_for_off = T[i].off; out.inner = I; out.outer = I; out.walk = true;
+        out.what = "from the lowest element up";
+        return true;
+    }
     bool split(uint32_t i, uint32_t fe, NestRep& out) {
         Hdr h;
         if (!header(i, fe, h) || h.incl || h.down) return false;
@@ -3114,6 +3302,7 @@ private:
         // (`for (j = n - 1; j >= b; j--)`: no vector loop, but elements can be kept in registers)
         const bool down = is(c0, var.c_str()) && (is(c0 + 1, ">") || is(c0 + 1, ">="));
         loop_down = down;
+        const bool rev = var.compare(0, 5, "__gvr") == 0;          // the upward copy of a downward loop, see upwards()
         if (!(is(c0, var.c_str()) && (down || is(c0 + 1, "<") || is(c0 + 1, "<=")))) return false;
         const bool incl = is(c0 + 1, "<=") || is(c0 + 1, ">=");   // `i <= b`: one more iteration (counted in 64 bits, so b + 1 cannot wrap)
         if (vs.ptr || vs.dims || vs.vol || !vs.local || !(vs.k == K_I32 || vs.k == K_U32 || vs.k == K_I64 || vs.k == K_U64)) return false;
@@ -3475,7 +3664,12 @@ private:
                     if (dist < (const_trip >= 0 ? const_trip : (long)opt.min_vectors * vf)) { bad("an iteration reads or writes an element another iteration stores (constant distance)"); return false; }
                 }
             }
-            lap = opt.lap && !keep_last && !uses_counter && has_store;
+            if (rev) {      // (see upwards(): any order of the steps must give the same)
+                if (keep_last) { bad("the counter runs downwards, and a variable lives on"); return false; }
+                for (auto& ir : irefs) if (ir.stored) { bad("the counter runs downwards, and a sum is kept in memory"); return false; }
+                for (auto& st : stmts) if (st.k == Stmt::REDUCE && !kint(st.lane)) { bad("the counter runs downwards in a floating-point reduction"); return false; }
+            }
+            lap = opt.lap && !rev && !keep_last && !uses_counter && has_store;
             for (auto& st : stmts) if (st.k != Stmt::TEMPSET && (st.k != Stmt::STORE || refs[st.ref].loaded)) lap = false;
             for (auto& r : refs) if (r.col) lap = false;
             for (auto& t : temps) if (t.outer) lap = false;
@@ -3502,6 +3696,7 @@ private:
             return true;
         };
         const bool vec_ok = try_vector();
+        if (rev && !vec_ok) return false;
         std::string vec_why;
         // ---- carried elements ----
         // `p[i][j] = f(p[i][j - 1], ..)`: what one step stores, the next one reads. The value stays in a
@@ -3657,7 +3852,7 @@ private:
         // `for (y..) { for (x..) d[x] = a[x] + b[x]; d += ds; a += as; }`: the tests above would be made again for every row. If the ranges of all rows together
         // do not touch, no row's do: that is found out once, in front of the outer loop, and every row only looks at the answer.
         row_pre.clear();
-        if (vec_ok && !ov.empty()) rows_once(i, fe, id, ov);
+        if (vec_ok && !ov.empty() && !rev) rows_once(i, fe, id, ov);
         // ---- assemble ----
         const std::string head = "for (; " + text(s1 + 1, s2) + "; " + text(s2 + 1, rp) + ") ";
         const std::string rest = head + text(rp + 1, fe);
@@ -3670,9 +3865,15 @@ private:
             for (char ch : lit) if (ch < '0' || ch > '9') lit.clear();
         }
         const std::string tmp = "__gvT" + id;
+        if (rev) {
+            // a whole number of vectors at the upper end; __gvl says how far down they reach (there is at least one step: upwards() asked)
+            const std::string low = "__gvl" + var.substr(5), up = "((long)(" + bound + ") + 1)";
+            out = "{ " + init + "; " + var + " = " + up + " - ((" + up + " - " + var + ") & -" + std::to_string(vf) + "L); if (" + g + ") { " + decls + (ov.empty() ? "{ " : "if (" + ov + ") { ") +
+                  "long __gvz" + id + " = " + var + "; " + vec + low + " = __gvz" + id + "; } } }";
+        }
         const bool exact = opt.tight && vec_ok && fixed && (const_trip == (long)fixed * vf || (lap && in_place.empty())) && !lit.empty() && !exact_mm;     // nothing is left behind the vectors (an exact maximum may have to run again there)
         // ---- registers kept over the enclosing loop ----
-        if (exact && const_trip == (long)fixed * vf && row.on && (row.runs || declared) && ov.empty() && !in_regs && temps.empty() && mem.empty() && !row.names.count(var)) {
+        if (!rev && exact && const_trip == (long)fixed * vf && row.on && (row.runs || declared) && ov.empty() && !in_regs && temps.empty() && mem.empty() && !row.names.count(var)) {
             held.clear();
             bool ok = true, any = false;
             for (auto& st : stmts) {
@@ -3706,7 +3907,8 @@ private:
             }
             held.clear();
         }
-        if (in_regs) {
+        if (rev) {
+        } else if (in_regs) {
             // The loop with every promoted element replaced by its variable: after the vector loop
             // (or instead of it), then the elements are written back. The original loop runs only
             // when the guard fails.
