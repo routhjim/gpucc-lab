@@ -63,7 +63,8 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_INVLD   0x2u          // GPUCC_INVLOAD: loads that do not change in a loop move in front of it (gpu_ir_invload.cuh)
 #define O2_SW_FMIN    0x4u          // GPUCC_FMIN: smallest / largest value with its place without a branch (gpu_ir_fminmax.cuh)
 #define O2_SW_HOME    0x8u          // GPUCC_ARGHOME: arguments passed in memory stay where the caller put them (gpu_ir_arghome.cuh)
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME};      // all of them: add yours
+#define O2_SW_FPFOLD  0x10u         // GPUCC_FPFOLD: floating-point arithmetic on constants (gpu_ir_fpfold.cuh)
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -5963,6 +5964,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_ranges.cuh"  // general-purpose slots again, a register per live range (o2_range_stage)
 #include "gpu_ir_loopmem.cuh" // memory a loop reads again and again, in a register (o2p_stage)
 #include "gpu_ir_invload.cuh" // loads that do not change in a loop (o2i_stage)
+#include "gpu_ir_fpfold.cuh" // floating-point arithmetic on constants (o2q_stage)
 #include "gpu_ir_fminmax.cuh" // smallest / largest without a branch (o2n_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_arghome.cuh" // arguments passed in memory (o2h_stage)
@@ -6597,6 +6599,8 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             sy.sync();
         }
     }
+
+    if ((sw2 & O2_SW_FPFOLD) && (passes & 6u) == 6u) o2q_stage(sy, ops, n, L, P, c_s, c_e);
 
     // Memory a loop reads again and again, in a register (gpu_ir_loopmem.cuh): behind loop inversion, which carries the fact words
     // along, because then the body is certain to run once its first op is reached. The copies it leaves go the usual way.

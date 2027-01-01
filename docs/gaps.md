@@ -69,6 +69,8 @@ innermost loop walks with no other work per element costs two or three instructi
 the two are equal (0.0 and -0.0 are) or one is a NaN, which is what the source says. `<=` and `>=` keep their branch, since no instruction gives their answer for a NaN. So does a search whose place is read again in the loop:
 a conditional move would make the next load wait for the compare.
 
+Only searches: the best value must not be made anew in the loop. `if (t > limit) t = limit;` is a branch that is mostly guessed right; without it power was 6% slower.
+
 tsp: 1112 -> 903 million cycles in one run on a busy machine (mispredictions 4.4 -> 0.9 million). A plain search over random numbers, million cycles for 200 million elements, off / on / gcc -O3:
 
 | elements per search | 8 | 32 | 128 | 1000 | 20000 |
@@ -87,6 +89,14 @@ bh: 1471 -> 1341 million cycles (-9%; gcc 913), 2900 -> 2763 million instruction
 - gcc copies 16 bytes at a time. With 8 bytes at a time it loses about 10% as well (1673 -> 1840 in one run on a loaded machine).
 
 Neither is built: only bh passes structs of this size in a hot place.
+
+## Floating-point arithmetic on constants (`GPUCC_FPFOLD`, on; off with `-frounding-math`)
+
+`src/gpu_ir_fpfold.cuh`. Only the cheap part: both operands are constants built in the same piece of straight code, as in `0.05 * 0.05`, `(float)0.1`, `-5.0`. Results are those of the processor, rounded to nearest, and nothing is folded that would raise a flag other than
+inexact. `x / 4.0` becomes `x * 0.25`. bh executes 1.8% fewer instructions, with no difference in cycles that could be told from noise; power does not change.
+
+**power needs more.** Its constants go into an array in the frame (`gradient[0] = 1.0`), come back out of it, pass a square root with the check behind it, and leave through a pointer. Folding that takes a memory of frame cells, the branch behind `sqrt` decided at compile
+time, and the square root itself. It would be worth 18% on power and nothing measured elsewhere.
 
 ## Tools
 
