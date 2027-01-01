@@ -510,10 +510,10 @@ the code stands and once with rounds put around the loop, which shows whether th
 | loops refused without a reason (conditions, private arrays, inner bounds) | 289 | read case by case |
 | calls into other files | 310 | the same effects, written into the object and joined by the link step |
 
-Without the two large collections the order changes: 23, then structures and templates 53, sums in order 67, calls in the same file 78, calls without a visible body 83, looked-up writes 88. The first places are few programs apart, and a
-function of 85 (50) could not be judged because a type was lost when it was lifted out of its file.
+Without the two large collections the order changes: 23, then structures and templates 53, sums in order 67, calls in the same file 78, calls without a visible body 83, looked-up writes 88. The first places are few programs apart, and
+85 (50) functions could not be judged because a type was lost when they were lifted out of their files.
 
-*Worth it* (depends on the size, tested at run time: work, bytes moved, start-up). What is known before: 532 of the 1730 have rounds around the loop or work that grows faster than the data. 460 in 167 programs have rounds only through a caller that
+*Worth it* (depends on the size, tested at run time: work, bytes moved, start-up). What is known before: 553 of the 1730 have rounds around the loop or work that grows faster than the data. 460 in 167 programs have rounds only through a caller that
 loops over the call; for them the arrays must stay on the GPU across calls. The rest are single passes, mostly light maps, which never pay alone: people moved them because the data were there already.
 
 *Model against rules*, moved or stayed, families never split, a fifth of those that stayed: the six abilities propose 1662 functions, 969 of them moved (310 programs); boosted trees on the same facts, as many proposals, 1110 (346). Without the
@@ -569,7 +569,7 @@ becomes
 Why there, and not in the code generator or the optimizer:
 
 - The code generator (`src/gpu_func_codegen.cuh`) is single-pass code running in a GPU kernel. It
-  could spot the pattern, but would then have to emit a 14-argument call with stack arguments and a
+  could spot the pattern, but would then have to emit a 14-argument call with stack arguments and
   dozen type tests from inside that pass. As source text, the test is compiled by the same compiler
   like any other C.
 - The recogniser needs no type information. It matches the shape of the nest only; every question
@@ -587,7 +587,7 @@ Why there, and not in the code generator or the optimizer:
 The cost of the choice: recognition is limited to what can be seen in the text of the nest itself.
 
 `gpucc_rt_mm_p` is a pointer to the library's function, and "not tiny" compares the sizes with the
-variable `gpucc_rt_gemm_min_dim`. Every rewritten file carries *weak definitions* of the two (null, and a
+variable `gpucc_rt_gemm_min_dim`. Every rewritten file carries *weak definitions* of the two (null, and
 limit no size reaches). Without the library the test is false after three comparisons and nothing is
 left undefined for any linker; the library's object holds the real definitions, which win. gpucc
 decides whether to link it by looking for the name in the objects and archives on its command line
