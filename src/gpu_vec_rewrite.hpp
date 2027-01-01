@@ -2848,7 +2848,8 @@ private:
                         test(cv + " <= " + std::to_string(dist));
                     } else {
                         const std::string pd = at(refs[d]), pr = at(refs[r]);
-                        test("(" + (refs[r].col ? std::string() : pd + " == " + pr + " || ") + pd + " + " + rlen(refs[d]) + " <= " + pr + " || " + pr + " + " + rlen(refs[r]) + " <= " + pd + ")");
+                        // (the same start is harmless for elements of one size only: `short d[]` over `char a[]` runs ahead of what is read)
+                        test("(" + (refs[r].col || ksize(refs[r].sym.k) != ksize(refs[d].sym.k) ? std::string() : pd + " == " + pr + " || ") + pd + " + " + rlen(refs[d]) + " <= " + pr + " || " + pr + " + " + rlen(refs[r]) + " <= " + pd + ")");
                     }
                 }
             }
