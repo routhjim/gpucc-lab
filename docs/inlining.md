@@ -29,6 +29,9 @@ A `static const` table is allowed; each inlined copy then has its own read-only 
 `noinline`, `noclone`, `noipa` and `cold` keep a function out of line, on whichever of its declarations they stand; `always_inline` on the
 definition lifts the size limit. (The condition of `__builtin_choose_expr` does not see values that inlining makes known.)
 
+The tokens of a `static const` table's initialiser do not count: `ZSTD_LLcode` of zstd is a table of 64 numbers and one `return`. Since every copy has its own
+table, such a function is inlined inside loops only. `GPUCC_FE_OFF=64` counts them again.
+
 ## The call site
 
 A call is inlined when the argument count matches, the IR buffer of the function has room, fewer than 8
@@ -104,7 +107,7 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
-| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below) |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below), 64 tokens of tables count |
 | `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 

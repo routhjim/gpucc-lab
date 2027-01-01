@@ -179,6 +179,7 @@ enum FeOff : uint8_t {
     FE_NO_UNROLL        = 1u << 2,   // short loops with a constant trip count stay loops
     FE_NO_CONST_CALL    = 1u << 3,   // __ctype_b_loc() and the like are called in the loop, every time (gpu_cg_constcall.cuh)
     FE_NO_FP_FOLD       = 1u << 5,   // floating-point arithmetic on constants happens when the program runs (also set by -frounding-math)
+    FE_TABLE_TOKS       = 1u << 6,   // the tokens of a `static const` table count against the limits for inlining
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
@@ -354,6 +355,7 @@ inline __host__ uint32_t gpucc_fx_knobs() {
 // Inlining limits (class 5). A callee body of at most INL5_SMALL_TOKS tokens is "small".
 static constexpr uint32_t INL5_SMALL_TOKS    = 96u;
 static constexpr uint32_t INL5_DEF_MAX_TOKS  = 96u;
+static constexpr uint32_t INL5_TABLE_TOKS    = 2048u;   // longest body looked through for tables, whose tokens do not count
 static constexpr uint32_t INL5_DEF_BUDGET    = 4096u;
 static constexpr uint32_t INL5_DEF_COLD_TOKS = 96u;    // = INL5_SMALL_TOKS: no extra limit outside loops by default
 static constexpr uint32_t INL5_EXT_COLD_TOKS = 32u;    // the same for a callee with external linkage: its own copy stays in the object, so size only grows
