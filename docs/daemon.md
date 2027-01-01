@@ -59,7 +59,7 @@ The daemon maintains a sound `mtime` + `size` + `inode` + directory-validated sn
 | `GPUCC_INLINE_SMALL=0`, `GPUCC_INLINE_MAX_TOKS`, `GPUCC_INLINE_BUDGET`, ... | Inlining of plain static helpers: see [inlining.md](inlining.md) |
 | `GPUCC_PGO=<mask>`, `GPUCC_PGO_*`, `GPUCC_PROFILE_FILE`, `GPUCC_PROF_RT` | `-fprofile` / `-fprofile-use`: see [profile.md](profile.md) |
 | `GPUCC_OPT2=<mask>`, `GPUCC_OPT2B=<mask>` | Passes of the dataflow optimizer, one bit each (decimal or `0x…`; default all, `GPUCC_OPT2=0` turns the optimizer off): see the table below. For bisecting a miscompile |
-| `GPUCC_OPT2C=<mask>` | Switches of the late folds (default `0x3BFF`; `-0x40` and `+0x400` as for `GPUCC_OPT2B`; `0` turns them off): see [latefold.md](latefold.md) |
+| `GPUCC_OPT2C=<mask>` | Switches of the late folds (default `0xFBFF`; `-0x40` and `+0x400` as for `GPUCC_OPT2B`; `0` turns them off): see [latefold.md](latefold.md) |
 | `GPUCC_OPT2_ROUNDS=<n>` | Stop the optimizer's driver after `n` rounds (1–15; default no limit), to look at the code in between |
 | `GPUCC_OLD_PROM=<0..5>` | Callee-saved registers the older use-count promotion may pin to locals. Default `0` while the frame-slot stage is on, else `5` |
 | `GPUCC_VREG_EARLY=1` | That stage in the place of the frame-slot and ranges stages (default 0, [vregs.md](vregs.md) section 11) |
