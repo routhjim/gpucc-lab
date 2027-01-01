@@ -847,7 +847,13 @@ struct IrFuncMeta {
     uint32_t ir_len;
     uint8_t  used_callee_mask; // bit 0=RBX, 1=R12, 2=R13, 3=R14, 4=R15
     int32_t  callee_save_base; // negative rbp offset where callee-saved regs are stored
+    // GPUCC_O2_CHECK=1: the first promise the optimiser broke in this function (O2CHK_*, 0: none), where, which registers
+    uint32_t chk = 0, chk_op = 0, chk_regs = 0;
 };
+enum : uint32_t { O2CHK_BEFORE_MEM = 1, O2CHK_MEM, O2CHK_VALUES, O2CHK_RANGES, O2CHK_RANGE_EDGE, O2CHK_RANGE_TWICE, O2CHK_NOT_DONE };
+__device__ __forceinline__ void o2_check_fail(IrFuncMeta* fm, uint32_t what, uint32_t op, uint32_t regs) {
+    if (atomicCAS(&fm->chk, 0u, what) == 0u) { fm->chk_op = op; fm->chk_regs = regs; }
+}
 
 #if GPUCC_PARTS & (GPUCC_PART_OPT | GPUCC_PART_HOST)  // optimizer and lowering, to the end of the file
 #define GPUCC_KERNELS_IN GPUCC_PART_OPT

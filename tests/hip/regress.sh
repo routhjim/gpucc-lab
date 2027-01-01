@@ -139,12 +139,15 @@ for v in "A=1" "GPUCC_OPT2B=-0x10000"; do
   rm -f $W/vollocal.o; env $v $R 60 $G -c tests/hip/vollocal.c -o $W/vollocal.o >/dev/null 2>&1
   [ -s $W/vollocal.o ] && python3 tests/hip/vollocal.py $W/vollocal.o && ok "volatile locals [$v]" || bad "volatile locals [$v]"
 done
+# Four files in a run, not all of them: with too many the front-end facts are left out (FX_MAX_ARENA_OPS in arch_d.cu) and
+# the stages that need them, remembered memory and ranges, do not run.
+fz4() { local t=$1; shift; ls $W/fz/s*.c | xargs -n 4 env "$@" $R $t $G --outdir $W/fz/o >/dev/null 2>&1; }
 # Random programs (tests/hip/fuzz_mem.py: aliasing pointers, struct members, steps, short arms, volatile
 # objects) against gcc -O0, 24 seeds per setting, compiled in one process per setting.
 mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_mem.py $i > $W/fz/s$i.c; done
 seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
 for v in "A=1" "GPUCC_OPT2B=+0xA200000" "GPUCC_OPT2B=-0x7F80" "GPUCC_OPT2C=+0x400" "GPUCC_TARGET=generic" "GPUCC_VECTORIZE=0" "GPUCC_OPT2_BIG=100"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 120 $v; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs [$v]" || bad "random programs [$v]"
 done
@@ -152,7 +155,7 @@ done
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 24); do python3 tests/hip/fuzz_frame.py $i > $W/fz/s$i.c; done
 seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O0 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
 for v in "A=1" "GPUCC_OPT2B=-0x8000"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 120 $v; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random frame programs [$v]" || bad "random frame programs [$v]"
 done
@@ -163,10 +166,16 @@ if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o 
 # a register in front of the move that saved it), the same way.
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 21 44); do python3 tests/hip/fuzz_ranges.py $i 40 > $W/fz/s$i.c; done
 seq 21 44 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-for v in "A=1" "GPUCC_RANGES=1" "GPUCC_RANGES=0"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 120 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+for v in "A=1" "GPUCC_RANGES=1 GPUCC_O2_CHECK=1" "GPUCC_RANGES=2 GPUCC_O2_CHECK=1"; do
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 120 $v; n=0
   for i in $(seq 21 44); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "random programs, many locals [$v]" || bad "random programs, many locals [$v]"
+done
+# What the optimiser's stages promise each other (GPUCC_O2_CHECK=1: every register that is read was written, and the
+# liveness array knows it), on code with large functions. tests/hip/park.c has the fault that made this necessary.
+for f in tests/hip/park.c tests/hip/ranges.c tests/hip/stages.c benchmarks/sqlite-amalgamation-3470200/sqlite3.c benchmarks/zlib-1.3.1/inflate.c; do
+  [ -f $f ] || { echo "      $f is not here: left out"; continue; }
+  for v in 0 2; do GPUCC_O2_CHECK=1 GPUCC_RANGES=$v $R 90 $G -c -O2 -w $f -o $W/o2c.o >/dev/null 2>$W/o2c.err && ok "optimiser check: $(basename $f) [ranges $v]" || { bad "optimiser check: $(basename $f) [ranges $v]"; head -3 $W/o2c.err; }; done
 done
 # Random programs for the front end and the code generator (tests/hip/fuzz_front.py), and functions that hold more cases,
 # breaks, continues and returns than the code generator's tables (gen_limits.py; with too many labels: an error, never wrong code).
@@ -174,7 +183,7 @@ rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 36); do python3 tests/hip/fuzz_fr
 python3 tests/hip/gen_limits.py > $W/fz/s37.c; python3 tests/hip/fuzz_front.py 1168 40 > $W/fz/s38.c; python3 tests/hip/fuzz_front.py 1356 40 > $W/fz/s39.c
 seq 1 39 | xargs -P 6 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 60 $W/fz/r{} > $W/fz/r{}.out"
 for v in "A=1" "GPUCC_OPT2=0"; do
-  rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 200 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
+  rm -rf $W/fz/o; mkdir -p $W/fz/o; fz4 200 $v; n=0
   for i in $(seq 1 39); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 60 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 39 ] && ok "random front-end programs [$v]" || bad "random front-end programs [$v]"
 done
@@ -209,6 +218,11 @@ ce_back() { ce_fn $W/ce.o $1 | awk '$2 ~ /^j/ { split($1, a, ":"); if (("0000000
 for f in ex_null ex_void ex_param ex_fp ex_mem ex_flags2 sum walk; do ce_fn $W/ce.o $f | sed -n '2,7p' | grep -n -m1 -oE 'ret|push' | sed 's/.*://'; done | xargs | grep -qx 'ret ret ret ret ret ret ret ret' && ok "early exits in front of the prologue" || bad "early exits in front of the prologue"
 [ "$(for f in norm with_break with_cont with_ret idx2 unit; do ce_back $f; done | xargs)" = "0 0 0 0 0 0" ] && [ "$(for f in body_changes by_ptr is_vol nine; do [ $(ce_back $f) -gt 0 ] && echo y; done | xargs)" = "y y y y" ] && ok "short loops written out" || bad "short loops written out"
 [ "$(ce_fn $W/ce.o callee_loop | grep -c 'ext_add-')" = 0 ] && [ "$(ce_fn $W/cep.o callee_loop | grep -c 'ext_add-')" -gt 0 ] && ce_fn $W/ce.o main | grep -q 'weak_f-' && ok "external functions: inlined, not with -fPIC, not weak" || bad "external functions: inlined, not with -fPIC, not weak"
+# A remembered value parked in a free register (o2m_park): with and without the ranges stage, with and without small pointers.
+for v in "park GPUCC_RANGES=2 -fno-ptr32" "park GPUCC_RANGES=0 -fno-ptr32" "park_p32 GPUCC_RANGES=0 -fptr32" "park_p32 GPUCC_RANGES=2 -fptr32" "park_p32 GPUCC_RANGES=2 -fno-ptr32"; do
+  set -- $v; gcc -O1 -w tests/hip/$1.c -o $W/$1.gcc; rm -f $W/$1.v; env $2 $R 60 $G $3 tests/hip/$1.c -o $W/$1.v >/dev/null 2>&1
+  [ "$($W/$1.v 2>&1)" = "$($W/$1.gcc)" ] && ok "parked value: $v" || bad "parked value: $v"
+done
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
 # long functions' path and without vector code; stores to a volatile double / float all stay; and random
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.

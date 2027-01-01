@@ -1,5 +1,15 @@
 # Registers per live range (`o2_range_stage`)
 
+(Off for a few hours on 2026-12-31, when a random program crashed with it on. The fault was in the next stage: `o2m_park`, which copies a remembered
+value into another register, read a register whose live range it had not reported, and dead code removal at a chunk boundary took the op that wrote
+it. This stage leaves more copies of one value in registers, which makes that likelier, but sqlite, zstd, zlib and Lua have such places without it.)
+
+`GPUCC_O2_CHECK=1` makes the optimiser check itself, and a fault an error: behind this stage, the memory stage and the value pass the registers that
+really are live are computed again and compared with the liveness array (`o2_check_live`), and in this stage every edge into a place where a slot is in
+its register must come from a store of the slot, from the start of its scope, or from such a place (`o2r_check`). The gate runs it on sqlite3.c and on
+random programs. Random programs must be compiled a few at a time: a run with very many functions has no front-end facts (`FX_MAX_ARENA_OPS` in
+`arch_d.cu`), and without them neither this stage nor the memory stage runs at all. The gate's batches of 24 programs had tested nothing of either.
+
 `src/gpu_ir_ranges.cuh`, called by `opt2_run` once the frame-slot stage is through. `GPUCC_RANGES=0` switches it
 off, `1` leaves only part A, `2` (default) has both. The algorithm is described at the top of the file.
 

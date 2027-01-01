@@ -7,7 +7,8 @@ and nothing is marked in it:
     gpucc *.c -o prog                     # all files of the program in one invocation
     gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
-**On by default** for an invocation that compiles and links a whole program, except at `-O0`; `-fno-ptr32` or `GPUCC_PTR32=0` turn it off. Everything else (`-c`, object files among
+**Off by default since 2026-12-31**; `-fptr32` or `GPUCC_PTR32=1` turn it on. Random programs that look at the layout of a structure
+still find wrong choices (7 of 250), so the switch is experimental. It works for an invocation that compiles and links a whole program, except at `-O0`. Everything else (`-c`, object files among
 the inputs) is compiled as ever.
 
 A program in which nothing is taken compiles and links exactly as without the option.

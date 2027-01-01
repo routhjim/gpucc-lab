@@ -122,7 +122,8 @@ struct s { char *a, *b; int k; }; int main(void) { struct s *p = malloc(sizeof *
 # ---- off means off ----
 W=$T0
 printf '%s%s printf("%%ld\\n", sum(l)); return 0; }\n' "$H" "$M" > $W/a.c
-$R 60 $G $W/a.c -o $W/d >/dev/null 2>&1; nm $W/d | grep -q gpucc_p32 && ok "on by default" || bad "on by default"
+$R 60 $G $W/a.c -o $W/d >/dev/null 2>&1; [ -x $W/d ] && ! nm $W/d | grep -q gpucc_p32 && ok "off by default" || bad "off by default"
+$R 60 $G -fptr32 $W/a.c -o $W/d >/dev/null 2>&1; nm $W/d | grep -q gpucc_p32 && ok "-fptr32: on" || bad "-fptr32: on"
 $R 60 $G -O0 $W/a.c -o $W/d0 >/dev/null 2>&1; ! nm $W/d0 | grep -q gpucc_p32 && ok "-O0: off" || bad "-O0: off"
 $R 60 $G -fno-ptr32 $W/a.c -o $W/n >/dev/null 2>&1; $R 60 $G -c $W/a.c -o $W/c.o >/dev/null 2>&1; $R 60 $G -fno-ptr32 -c $W/a.c -o $W/c0.o >/dev/null 2>&1
 ! nm $W/n | grep -q gpucc_p32 && ok "-fno-ptr32: ordinary malloc" || bad "-fno-ptr32"
