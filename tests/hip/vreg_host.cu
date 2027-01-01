@@ -13,6 +13,7 @@
 #define GPUCC_PARTS 0x0010u   // (GPUCC_PART_CG: the IR without the kernels)
 #include "../../src/gpu_ir.cuh"
 #include "../../src/gpu_ir_opt2.cuh"
+static uint32_t vr_lazy_n[2];
 #ifdef VR_WHY
 static uint32_t vr_reason[1 << 20]; static double vr_rw[8]; static uint32_t vr_peak; static double *vr_tot, *vr_tt; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s); static void vr_stuck(const VrS& s, uint32_t w);
 #endif
@@ -63,13 +64,32 @@ static void vr_why_note(const VrS& s) {
     }
 }
 #endif
-static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + (n >= 2048u ? 60u : 24u) * n; }
+static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + (n >= 2048u ? 64u : 26u) * n; }
 
 template <class T> static std::vector<T> rd(const std::string& p) {
     std::vector<T> v; FILE* f = fopen(p.c_str(), "rb"); if (!f) return v;
     fseek(f, 0, SEEK_END); v.resize((size_t)ftell(f) / sizeof(T)); rewind(f);
     if (fread(v.data(), sizeof(T), v.size(), f) != v.size()) v.clear();
     fclose(f); return v;
+}
+// The caller's values of the callee-saved registers the prologue does not save: on every way through the new code, a register is written only after it was
+// stored, and holds the caller's value again at every return. Returns the op where that is broken, or -1.
+static int saves_ok(const std::vector<IrOp>& q, uint32_t m, uint32_t mask) {
+    static const uint8_t CSR[5] = {RBX, R12, R13, R14, R15};
+    uint32_t cs = 0u; for (int r = 0; r < 5; r++) if (!((mask >> r) & 1u)) cs |= 1u << CSR[r];
+    std::vector<uint32_t> in(m + 1, ~0u); std::vector<uint32_t> todo{0u}; std::vector<int64_t> home(16, 0); in[0] = 0u;       // in: registers that are the function's own here
+    for (auto& o : q) if (o.op == IR_RESTORE64) home[o.r1] = (int64_t)o.imm;
+    while (!todo.empty()) {
+        const uint32_t i = todo.back(); todo.pop_back(); uint32_t own = in[i]; const IrOp& o = q[i]; const O2Du d = o2_du(o);
+        if (o.op == IR_RET) { if (own & cs) return (int)i; continue; }
+        if (o.op == IR_RESTORE64) { if (!(own >> o.r1 & 1u)) return (int)i; own &= ~(1u << o.r1); }
+        else if (o.op == IR_MOV_MR64 && o.r1 == RBP && o.r2 < 16u && (cs >> o.r2 & 1u) && home[o.r2] && (int64_t)o.imm == home[o.r2]) { if (own >> o.r2 & 1u) return (int)i; own |= 1u << o.r2; }
+        else if (o.op != IR_LEAVE && o.op != IR_PROLOGUE_SUB_RSP && (d.def & cs & ~own & 0xFFFFu)) return (int)i;
+        auto go = [&](uint32_t t) { if (t >= m) return true; if (in[t] == ~0u) { in[t] = own; todo.push_back(t); return true; } return in[t] == own; };
+        if (!(d.prop & O2P_STOP) && !go(i + 1u)) return (int)i;
+        if ((d.prop & O2P_BRANCH) && !go((uint32_t)o.imm)) return (int)i;
+    }
+    return -1;
 }
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
@@ -93,6 +113,9 @@ int main(int argc, char** argv) {
         auto before = ops; 
         const uint32_t r = vr_run(sy, 0u, ops.data(), n, F.empty() ? nullptr : F.data(), L.data(), a, cap, &fm, mode, m);
         cnt[r]++; ops_by[r] += n;
+        { uint32_t k = 0u; for (auto& x : ops) if (x.op == IR_RESTORE64) k |= 1u << x.r1; if (k) { vr_lazy_n[0]++; vr_lazy_n[1] += vr_popc(k); } }
+        if (r == VR_OK) { const int at = saves_ok(ops, m, fm.used_callee_mask); if (at >= 0) { printf("%s: a callee-saved register is lost at op %d\n", f.c_str(), at); diffs++; } }
+        if (getenv("VR_OUT")) { FILE* o = fopen("vr_out.bin", "wb"); fwrite(ops.data(), 16, m, o); fclose(o); printf("mask %x\n", fm.used_callee_mask); }
         if (r == VR_CHECK || r == VR_WALK) { printf("%s: outcome %u\n", f.c_str(), r); diffs++; }
         auto tally = [&](const std::vector<IrOp>& o, uint64_t* mem, uint64_t* mv) {
             for (auto& x : o) { bool st; if (vr_acc(x.op, st) && (st ? x.r1 : x.r2) == RBP) { mem[0]++; }
@@ -114,6 +137,7 @@ int main(int argc, char** argv) {
     if (vr_tot) printf("pinned by: escape alone %.2f%%, overlap alone %.2f%%, odd alone %.2f%%, escape and more %.2f%%, rest %.2f%%\n", 100 * vr_tot[0] / *vr_tt, 100 * vr_tot[1] / *vr_tt, 100 * vr_tot[2] / *vr_tt, 100 * vr_tot[3] / *vr_tt, 100 * vr_tot[4] / *vr_tt);
     for (int k = 0; k < 8; k++) printf("why %-28s %8llu accesses, weight %6.3f%%\n", vr_why_nm[k], (unsigned long long)vr_why[k], 100.0 * vr_whyw[k] / vr_whyt);
 #endif
+    printf("saved where needed: %u functions, %u registers\n", vr_lazy_n[0], vr_lazy_n[1]);
     printf("outcomes:"); for (int r = 0; r < VR_NREASON; r++) if (cnt[r]) printf(" %d: %llu (%llu ops)", r, (unsigned long long)cnt[r], (unsigned long long)ops_by[r]);
     printf("\nstatic frame accesses %llu -> %llu, register moves %llu -> %llu, differences %d\n", (unsigned long long)mem0[0], (unsigned long long)mem1[0], (unsigned long long)mv0[0], (unsigned long long)mv1[0], diffs);
     return diffs != 0;

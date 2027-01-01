@@ -94,7 +94,8 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_NOCOAL    0x4u    // no recolouring for copies
 #define VR_NOSAVE    0x10u   // no register that has to be saved around calls
 #define VR_NODISP    0x20u   // no web goes to memory to make room for another
-#define VR_NOHALF    0x40u   // arms of an `if` run as often as the code around them
+#define VR_NOHALF    0x40u   // arms of an `if` run as often as the code around them   (0x80: see s_vregs in arch_d.cu)
+#define VR_LAZY      0x200u  // callee-saved registers are saved where they are needed instead of at the entry (no gain measured: docs/vregs.md)
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
 
 // -DVR_TIME: clock at the ends of the phases of the longest function (printed with GPUCC_VREGS_STAT)
@@ -109,7 +110,9 @@ struct VrS {
     IrOp* Q; uint32_t m, n, B, NS, WV, NN, ncell;
     uint32_t *FQ, *BI, *BS, *S1, *S2, *CT, *SD, *USE, *DEF, *LIN, *INB, *INT, *OB, *CS, *R;
     uint32_t *R0, *EB, *AB, *TC, *KM, *K1, *K2; uint32_t nmark; bool anyaddr; uint32_t frame0; bool kills;
-    uint32_t *DW, *HM, *MK; uint32_t id0; uint32_t nhome, frame;
+    uint32_t *DW, *HM, *MK; uint32_t id0;
+    uint32_t *LZ; uint32_t lazy, lhome;     // callee-saved registers saved where they are needed (bits as in used_callee_mask), what to insert, their first home
+    uint32_t nhome, frame;
     uint32_t *NP, *NV, *WEB, *LST, *LSB, *WT, *WF, *REC, *BZ, *OWN, *ADJ, *ADB, *ORD;
     uint32_t nweb, nw, saved, saved0, nadj, mode;
     uint32_t c0, c1, b0, b1;      // this lane's ops and blocks
@@ -1382,6 +1385,109 @@ __host__ __device__ inline IrOp vr_home(const VrS& s, uint32_t w, bool store) {
     static const uint8_t LD[4] = {IR_MOVZX_RM8, IR_MOVZX_RM16, IR_MOV_RM32, IR_MOV_RM64}, ST[4] = {IR_MOV_MR8, IR_MOV_MR16, IR_MOV_MR32, IR_MOV_MR64};
     return store ? IrOp{ST[wl], RBP, c, 0u, 0u, (uint64_t)(int64_t)d} : IrOp{LD[wl], c, RBP, 0u, 0u, (uint64_t)(int64_t)d};
 }
+// ---- callee-saved registers, saved only where they are needed ----
+// RS[b]: the registers (five bits) that are saved while control is in block b. It begins as the registers the block uses and grows: an edge into such
+// a block from outside must take a store, one out of it a load, and where no op can stand on the edge (the taken side of a conditional jump to a
+// label others reach, a jump table), or the edge runs more often than the function is entered, the block at the other end joins. What comes
+// out is unique, whatever the order. A register whose region reaches the entry, or that needs too many places, is saved at the entry as ever.
+// LZ[i], five bits each: store and load at the label in front of op i, then store and load behind op i, then store and load between the label and op i
+// (a block may be a single jump, with something to do on the edge that enters it and on the one that leaves it).
+__host__ __device__ __forceinline__ uint32_t vr_five(uint32_t m) { return ((m >> RBX) & 1u) | ((m >> (R12 - 1u)) & 0x1Eu); }
+__host__ __device__ inline bool vr_edge_ok(const VrS& s, const uint32_t* PR, uint32_t b, uint32_t h) {
+    const IrOp o = s.Q[s.BS[b + 1u] - 1u];
+    const bool table = o.op == IR_JTAB || (o.op == IR_JCC && o.r1 == IR_CC_JTAB);
+    if (!h) return !table;
+    return o.op == IR_JMP || PR[s.S2[b]] == 1u;
+}
+template <class SY>
+__host__ __device__ __noinline__ uint32_t vr_lazy(SY& sy, VrS& s, uint32_t lane, bool may) {
+    const uint32_t N = VrLanes<SY>::N;
+    s.lazy = 0u; s.LZ = s.get(s.m);
+    uint32_t *RS = s.get(s.B), *PR = s.get(s.B), *FW = s.get(s.B), *BW = s.get(s.B);
+    if (s.full()) return VR_ROOM;
+    for (uint32_t i = s.c0; i < s.c1; i++) s.LZ[i] = 0u;
+    for (uint32_t b = s.b0; b < s.b1; b++) {
+        uint32_t m = 0u;
+        for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) {
+            m |= s.BZ[i];
+            for (uint32_t h = 0; h < 4u; h++) { const uint32_t q = s.REC[4u * i + h], c = q ? s.WF[q - 1u] & 0xFFu : VR_MEM; if (c < 16u) m |= 1u << c; }
+        }
+        RS[b] = vr_five(m & O2_CALLEE_SAVED); PR[b] = 0u; FW[b] = 0u; BW[b] = 0u;
+    }
+    sy.sync();
+    if (!may) return VR_OK;
+    for (uint32_t b = s.b0; b < s.b1; b++) { if (s.S1[b] < s.B) vr_add(&PR[s.S1[b]], 1u); if (s.S2[b] < s.B) vr_add(&PR[s.S2[b]], 1u); }
+    sy.sync();
+    for (uint32_t it = 0; ; it++) {
+        if (it >= 400u) return VR_OK;
+        uint32_t ch = 0u;
+        for (uint32_t b = s.b0; b < s.b1; b++) for (uint32_t h = 0; h < 2u; h++) {
+            const uint32_t t = h ? s.S2[b] : s.S1[b];
+            if (t >= s.B) continue;
+            const uint32_t x = RS[b], y = RS[t];
+            if (x == y) continue;
+            const uint32_t fb = s.FQ[s.BS[b + 1u] - 1u], ft = s.FQ[s.BS[t]];
+            if (vr_edge_ok(s, PR, b, h) && (fb < ft ? fb : ft) <= VR_ENTRY_W) continue;
+            if (y & ~x) vr_or(&RS[b], y & ~x);
+            if (x & ~y) vr_or(&RS[t], x & ~y);
+            ch = 1u;
+        }
+        // (FW: a block control can come to after it was in the region, BW: one it can still get to the region from; a block that is both would
+        //  have the register stored twice on one way through the function, so it joins as well)
+        for (uint32_t b = s.b0; b < s.b1; b++) for (uint32_t h = 0; h < 2u; h++) {
+            const uint32_t t = h ? s.S2[b] : s.S1[b];
+            if (t >= s.B) continue;
+            const uint32_t f = (RS[b] | FW[b]) & ~FW[t], g = (RS[t] | BW[t]) & ~BW[b];
+            if (f) { vr_or(&FW[t], f); ch = 1u; }
+            if (g) { vr_or(&BW[b], g); ch = 1u; }
+        }
+        for (uint32_t b = s.b0; b < s.b1; b++) { const uint32_t x = FW[b] & BW[b] & ~RS[b]; if (x) { vr_or(&RS[b], x); ch = 1u; } }
+        if (!sy.any(ch != 0u)) break;
+    }
+    // (now every way through the function stores and loads it at most once: never more than at the entry, if some way goes round it)
+    // R[0..4]: is there something to insert at all, R[5..9]: at how many places
+    if (lane == 0u) for (uint32_t r = 0; r < 10u; r++) s.R[r] = 0u;
+    sy.sync();
+    #define VR_EACH5(mask, ...) for (uint32_t z = (mask); z; z &= z - 1u) { const uint32_t r = vr_low(z); __VA_ARGS__; }
+    for (uint32_t b = s.b0; b < s.b1; b++) {
+        const uint32_t e = s.BS[b + 1u] - 1u;
+        if (s.Q[e].op == IR_RET) { const uint32_t f = s.FQ[e]; VR_EACH5(RS[b], vr_add(&s.R[r], f); vr_add(&s.R[5u + r], 1u)) }
+        for (uint32_t h = 0; h < 2u; h++) {
+            const uint32_t t = h ? s.S2[b] : s.S1[b];
+            if (t >= s.B) continue;
+            const uint32_t fb = s.FQ[e], ft = s.FQ[s.BS[t]], f = fb < ft ? fb : ft;
+            VR_EACH5(RS[b] ^ RS[t], vr_add(&s.R[r], f); vr_add(&s.R[5u + r], 1u))
+        }
+    }
+    sy.sync();
+    const uint32_t entry = RS[0], all = vr_five(s.saved);
+    for (uint32_t r = 0; r < 5u; r++) if (((all & ~entry) >> r) & 1u && s.R[r] > 0u && s.R[5u + r] <= 12u) s.lazy |= 1u << r;
+    sy.sync();
+    if (!s.lazy) return VR_OK;
+    s.lhome = s.nhome + 1u;
+    s.nhome += vr_popc(s.lazy);
+    for (uint32_t b = s.b0; b < s.b1; b++) {
+        const uint32_t e = s.BS[b + 1u] - 1u, x = RS[b] & s.lazy;
+        if (s.Q[e].op == IR_RET) { const uint32_t i = (e > s.BS[b] && s.Q[e - 1u].op == IR_LEAVE) ? e - 1u : e; if (x) vr_or(&s.LZ[i], x << 25); }
+        for (uint32_t h = 0; h < 2u; h++) {
+            const uint32_t t = h ? s.S2[b] : s.S1[b];
+            if (t >= s.B) continue;
+            const uint32_t y = RS[t] & s.lazy, mv = (y & ~x) | ((x & ~y) << 5);
+            if (!mv) continue;
+            if (!h) vr_or(&s.LZ[e], mv << 10); else if (s.Q[e].op == IR_JMP) vr_or(&s.LZ[e], mv << 20); else vr_or(&s.LZ[s.BS[t]], mv);
+        }
+    }
+    sy.sync();
+    (void)N;
+    return VR_OK;
+}
+// The store or load of callee-saved register number r (0..4).
+__host__ __device__ inline IrOp vr_lazy_op(const VrS& s, uint32_t r, bool store) {
+    static const uint8_t CSR[5] = {RBX, R12, R13, R14, R15};
+    const int32_t d = -(int32_t)(s.frame + 8u * (s.lhome + vr_popc(s.lazy & ((1u << r) - 1u))));
+    return store ? IrOp{IR_MOV_MR64, RBP, CSR[r], 0u, 0u, (uint64_t)(int64_t)d} : IrOp{IR_RESTORE64, CSR[r], RBP, 0u, 0u, (uint64_t)(int64_t)d};
+}
+
 // Places: PO[i] = where op i's stores begin. Returns false if the function has no room for them.
 template <class SY>
 __host__ __device__ __noinline__ uint32_t vr_places(SY& sy, VrS& s, uint32_t lane, uint32_t nsave, uint32_t& m2) {
@@ -1395,6 +1501,7 @@ __host__ __device__ __noinline__ uint32_t vr_places(SY& sy, VrS& s, uint32_t lan
         uint32_t k = 1u, t = l;
         while (t) { const uint32_t r = vr_low(t); t &= t - 1u; k += (s.WF[vr_own(s, r, i + 1u) - 1u] & VR_SAVEDEF) ? 1u : 2u; seen++; }
         if (vr_wrsave(s, i, q, d)) k++;
+        k += vr_popc(s.LZ[i]);
         s.BI[i] = k; cnt += k;
     }
     uint32_t r = vr_scan(sy, s, lane, cnt, m2), a;
@@ -1415,8 +1522,11 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
         const uint32_t* q = s.REC + 4u * i;
         VrOp d; vr_decode(s, o, d);
         uint32_t at = s.BI[i], lost = vr_lost(s, i, d);
+        const uint32_t lz = s.LZ[i];
+        VR_EACH5(lz & 1023u, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u))
+        VR_EACH5(lz >> 20, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u))
         for (uint32_t t = lost; t; t &= t - 1u) { const uint32_t w = vr_own(s, vr_low(t), i + 1u) - 1u; if (!(s.WF[w] & VR_SAVEDEF)) ops[at++] = vr_home(s, w, true); }
-        if (o.op == IR_FRAME_KILL) { ops[at] = IrOp{IR_NOP, 0, 0, o.flags, 0u, 0ull}; continue; }
+        if (o.op == IR_FRAME_KILL) { ops[at++] = IrOp{IR_NOP, 0, 0, o.flags, 0u, 0ull}; VR_EACH5((lz >> 10) & 1023u, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u)) continue; }
         if (o.op == IR_JMP || o.op == IR_JCC) {
             const uint32_t t = s.BI[(uint32_t)o.imm];
             if (!(o.op == IR_JCC && o.r1 == IR_CC_JTAB) && o.aux) o.aux = IR_COLD_MAGIC | t;
@@ -1445,6 +1555,7 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
         const uint32_t ws = vr_wrsave(s, i, q, d);
         if (ws) ops[at++] = vr_home(s, ws - 1u, true);
         for (uint32_t t = lost; t; t &= t - 1u) ops[at++] = vr_home(s, vr_own(s, vr_low(t), i + 1u) - 1u, false);
+        VR_EACH5((lz >> 10) & 1023u, ops[at++] = vr_lazy_op(s, r % 5u, r < 5u))
     }
     #undef VR_COL
     used = sy.or_all(used) & O2_CALLEE_SAVED;
@@ -1452,7 +1563,7 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
     if (fm != nullptr) {
         static const uint8_t CSR[5] = {RBX, R12, R13, R14, R15};
         uint32_t mask = 0u;
-        for (int r = 0; r < 5; r++) if (used & O2_G(CSR[r])) mask |= 1u << r;
+        for (int r = 0; r < 5; r++) if ((used & O2_G(CSR[r])) && !((s.lazy >> r) & 1u)) mask |= 1u << r;
         const bool area = (mask & ~(uint32_t)fm->used_callee_mask) != 0u;
         sy.sync();
         if (lane == 0u) {
@@ -1529,7 +1640,8 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
     if (getenv("VR_DUMP")) vr_dump(s);
 #endif
     if (sy.any(bad != 0u)) return VR_CHECK;
-    r = vr_places(sy, s, lane, nsave, m2);
+    r = vr_lazy(sy, s, lane, fm != nullptr && (s.mode & VR_LAZY) && !(s.mode & VR_NOCLAIM));
+    if (r == VR_OK) r = vr_places(sy, s, lane, nsave, m2);
     if (r == VR_NOTHING && !(s.mode & VR_NOSAVE)) {      // no room for the saves: once more without
         s.mode |= VR_NOSAVE; s.saved = s.saved0;
         for (uint32_t k = lane; k < s.nweb; k += N)

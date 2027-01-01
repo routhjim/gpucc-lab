@@ -261,6 +261,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_LEA32: d.def = g1; d.use = g2; d.prop = O2P_PURE; break;   // + index, added below
         case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: d.def = g1 | ((o.r2 & 63u) ? O2_FLAGS : 0u); d.use = g1; d.prop = O2P_PURE; break;
         case IR_IMUL_RRI32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
+        case IR_RESTORE64: d.def = g1; d.use = g2; break;       // (nothing may remove it)
         case IR_BZHI64: case IR_BZHI32: d.def = g1 | O2_FLAGS; d.use = g2 | O2_G((uint8_t)(o.aux & 15u)); d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
         // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
@@ -428,7 +429,7 @@ constexpr uint32_t o2_dsc_nslow(uint32_t last) {
 }
 // Slow today: the calls and the return (they read `aux`), IR_VEX, the three ops that have no arm in
 // o2_du_ref (they stop the optimizer anyway). More than a dozen means a probe no longer fits.
-static_assert(o2_dsc_nslow(IR_BZHI32) <= 14u, "o2_du: too many ops off the table");
+static_assert(o2_dsc_nslow(IR_RESTORE64) <= 14u, "o2_du: too many ops off the table");
 static_assert(!(O2_DSC.e[IR_MOV_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RM64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RI64].w & O2D_SLOW) &&
               !(O2_DSC.e[IR_SUB_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_SHL_I64].w & O2D_SLOW) && !(O2_DSC.e[IR_JCC].w & O2D_SLOW), "o2_du table");
 
@@ -4421,7 +4422,7 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
         case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
         case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64: case IR_MOVBE_RM32: case IR_MOVBE_RM64:
-        case IR_RORX_RM32: case IR_RORX_RM64:
+        case IR_RORX_RM32: case IR_RORX_RM64: case IR_RESTORE64:
             return 5u;
         case IR_MOVSD_RR: case IR_MOVSS_RR:
         case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD:

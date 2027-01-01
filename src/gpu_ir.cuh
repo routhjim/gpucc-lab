@@ -144,7 +144,10 @@ enum IrOpcode : uint8_t {
     IR_LEA32,                            // r1 = low 32 bits of r2 + imm (+ index), zero-extended; operands as for IR_LEA_IDX, index optional
     IR_SHL_I32, IR_SHR_I32, IR_SAR_I32,  // r1 shifted by the constant r2 (1..31), 32-bit
     IR_IMUL_RRI32,                       // r1 = r2 * imm, 32-bit
-    IR_BZHI64, IR_BZHI32                 // BMI2: r1 = the low (aux & 15 = register) bits of r2
+    IR_BZHI64, IR_BZHI32,                // BMI2: r1 = the low (aux & 15 = register) bits of r2
+    // ---- whole-function registers (src/gpu_ir_vreg.cuh) ----
+    IR_RESTORE64                         // r1 = load from [r2 + imm]: the caller's value back into a callee-saved register. Never removable,
+                                         // although nothing in the function reads it (IR_LEAVE counts as writing these registers)
 };
 #define IR_K_FIRST    IR_ADD_RM64
 #define IR_K_LAST     IR_RMW_MI
@@ -267,7 +270,7 @@ __host__ __device__ constexpr __forceinline__ bool ir_is_mem_op(uint8_t op) {
         case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
         case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
         case IR_MOVSD_XM: case IR_MOVSD_MX: case IR_MOVSS_XM: case IR_MOVSS_MX:
-        case IR_LEA_IDX: case IR_LEA32: case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+        case IR_RESTORE64: case IR_LEA_IDX: case IR_LEA32: case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
             return true;
         default: return op >= IR_K_FIRST && op <= IR_K_LAST;   // the combiner's memory-operand ops
     }
@@ -1851,6 +1854,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_MOV_RR32: a.mov_rr32(o.r1, o.r2); break;
             case IR_MOV_RI64: a.mov_ri64(o.r1, o.imm); break;
             case IR_MOV_RI32: a.mov_ri32(o.r1, (uint32_t)o.imm); break;
+            case IR_RESTORE64: a.mov_rm64(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
             case IR_MOV_RM64:   { uint8_t sg = (o.flags >> 4) & 3u; if (sg) a.set_next_seg(sg); a.mov_rm64(o.r1, o.r2, (int32_t)(int64_t)o.imm); break; }
             case IR_MOV_RM32:   { uint8_t sg = (o.flags >> 4) & 3u; if (sg) a.set_next_seg(sg); a.mov_rm32(o.r1, o.r2, (int32_t)(int64_t)o.imm); break; }
             case IR_MOVSXD_RM:  { uint8_t sg = (o.flags >> 4) & 3u; if (sg) a.set_next_seg(sg); a.movsxd_rm(o.r1, o.r2, (int32_t)(int64_t)o.imm); break; }

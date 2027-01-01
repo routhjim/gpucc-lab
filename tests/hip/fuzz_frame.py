@@ -10,7 +10,7 @@ P = print
 P("""#include <stdio.h>
 #include <string.h>
 typedef unsigned u32; typedef unsigned long u64; typedef unsigned char u8; typedef unsigned short u16;
-struct S { u32 a, b; u64 c; u16 d; u8 e; u32 *p; };
+struct S { u32 a, b; u64 c; u16 d; u8 e; u32 *p; }; struct N { u16 a; u8 b, c; u32 d; };
 static u32 *keep; static u32 g;
 __attribute__((noinline)) static u32 rd(const u32 *p, int n) { u32 r = 7; for (int i = 0; i < n; i++) r = r * 31 + p[i]; return r; }
 __attribute__((noinline)) static void wr(u32 *p, u32 v) { p[0] ^= v; p[1] += v; }
@@ -32,7 +32,7 @@ class C: n = 0; loops = 0
 def body(ind, k):
     for _ in range(k): st(ind)
 def st(ind):
-    T = "    " * ind; k = R.randrange(34)
+    T = "    " * ind; k = R.randrange(37)
     if k < 11: P(f"{T}{lv()} {R.choice(['=', '+=', '^=', '='])} {ex()};")
     elif k < 13: P(f"{T}{vlv()} {R.choice(['=', '+=', '^='])} {ex(1)};")
     elif k == 13: P(f"{T}p = {R.choice(['a', '&a[2]', '&a[x % 5]', 'b', '&b[1]', '(y & 1) ? a : b'])};")
@@ -58,6 +58,24 @@ def st(ind):
         P(f"{T}switch (x % {R.choice([3, 7])}) {{")
         for c in range(R.randrange(2, 7)): P(f"{T}case {c}:"); body(ind + 1, R.randrange(1, 3)); P(f"{T}    {R.choice(['break;', 'break;', ';'])}")
         P(f"{T}}}")
+    elif k == 34 and C.loops < 3 and ind < 4:     # locals of sibling scopes in the same bytes, an address in one of them, left by jumps
+        n = C.n; C.n += 1; C.loops += 1
+        P(f"{T}for (int j{n} = 0; j{n} < {R.randrange(2, 9)}; j{n}++) {{ i = j{n};")
+        arms = [f"{{ u32 l[2] = {{{ex(2)}, y}}; wr(l, {ex(2)}); if (l[0] & {R.choice([4, 64])}) {R.choice(['continue', 'break'])}; y ^= l[1]; }}",
+                f"{{ u64 m = {ex(2)}; u32 o = {ex(2)}; m = m * 5 + o; if (m & 8) {R.choice(['continue', 'break'])}; z += (u32)(m >> 3) ^ o; }}",
+                f"{{ u8 c = (u8)({ex(2)}); u16 h = (u16)({ex(2)}); c += (u8)h; x += c * 3u + h; }}",
+                f"{{ u32 o = {ex(2)}, *w = &o; *w += {ex(2)}; x ^= o; }}"]
+        R.shuffle(arms); P(f"{T}    if ({ex(2)} & {R.choice([1, 2, 16])}) {arms[0]} else {arms[1]}"); P(f"{T}    {arms[2]}"); P(f"{T}}}"); C.loops -= 1
+    elif k == 35:                                  # a small struct moved as a whole, read and written in bytes
+        n = C.n; C.n += 1; f1, f2 = R.choice("bc"), R.choice("abcd")
+        P(f"{T}{{ struct N v = {{(u16)x, (u8)({ex(2)}), 7, y}}, w = {{1, 2, 3, 4}}; if ({ex(2)} & 1) w = v; w.{f1} ^= (u8)({ex(2)}); v = w; {lv()} += v.b + w.c * 3u + v.{f2} + v.d; }}")
+    elif k == 36 and C.loops < 3 and ind < 3:      # an interpreter: every case its own scope
+        n = C.n; C.n += 1; C.loops += 1; c = R.randrange(3, 9)
+        P(f"{T}for (u32 j{n} = {ex(2)}, e{n} = 0; e{n} < {R.randrange(3, 20)}; e{n}++) {{ i = e{n}; switch (j{n} % {c}) {{")
+        for q in range(c - R.randrange(2)):
+            P(f"{T}case {q}: " + R.choice([f"{{ u32 l = {ex(2)}; u64 m = l * 3ul; j{n} = j{n} * 7 + (u32)m; {lv()} ^= l; break; }}", f"{{ u32 l[2] = {{x, {ex(2)}}}; wr(l, j{n}); j{n} += l[1]; if (l[0] & 1) continue; break; }}",
+                f"{{ u16 h = (u16)j{n}; u8 c = (u8)(h >> 3); r = poke(h); y += r ^ c; j{n} += h + 1; break; }}", f"j{n} += 3; /* falls */", f"{{ struct S o = s; fin(&o); j{n} ^= o.a; {lv()} += (u32)o.c; }} break;"]))
+        P(f"{T}default: j{n} += 11; }} }}"); C.loops -= 1
     elif k == 32 and ind == 1:
         P(f"{T}n{C.n} = 0; L{C.n}:;"); c = C.n; C.n += 1; body(ind, R.randrange(1, 4)); P(f"{T}if (n{c}++ < {R.randrange(1, 5)}) goto L{c};")
     else: P(f"{T}{R.choice('xyz')} += {ex()};")
