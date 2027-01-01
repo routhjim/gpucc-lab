@@ -615,6 +615,95 @@ struct FuncCompilerT {
         else num_const_locals = 65u; // overflow sentinel -> scan locals[]
     }
 
+    // ---- Locals with one value (hosted code) ----
+    // `const unsigned mask = entries - 1;` with an initialiser whose value is known, and a parameter of a function put in line that gets a number
+    // and is never changed in the body, are numbers wherever they are read, in loops too, like a local enumerator (kind 3; the slot is written all
+    // the same, for an address that is taken). known_kind 1 is weaker: it ends at the next loop or branch.
+    __device__ __forceinline__ bool fixed_type(uint32_t tid) const {
+        const TypeRec& t = env->types[tid];
+        return !is_kernel_model() && (ty_is_int(t) || t.kind == TY_BOOL) && t.size <= 8u && !ty_is_atomic(t) && !ty_is_wide(t);
+    }
+    __device__ __noinline__ void fixed_local(uint32_t li, int64_t v) {
+        LocalVar& lv = sc->locals[li];
+        lv.kind = 3; lv.known_kind = 0; lv.enum_val = v;
+        const_memo_epoch++;
+    }
+    // Is nothing but read what the name stands for in these tokens? (Another object of that name counts as the same one: safe.)
+    __device__ __noinline__ bool never_changed(uint64_t nh, uint32_t nl, const TokenStreamSoA* ts, uint32_t s, uint32_t e) const {
+        for (uint32_t p = s; p < e; p++) {
+            const uint8_t k = __ldg(ts->d_kind + p);
+            if (k == TK_ASM) return false;
+            if (k != TK_IDENT || __ldg(ts->d_val + p) != nh || __ldg(ts->d_len + p) != nl) continue;
+            uint32_t l = p, r = p + 1u;
+            while (l > s && r < e && __ldg(ts->d_kind + l - 1u) == TK_LPAREN && __ldg(ts->d_kind + r) == TK_RPAREN) { l--; r++; }
+            const uint8_t pk = l > s ? __ldg(ts->d_kind + l - 1u) : (uint8_t)0, nk = r < e ? __ldg(ts->d_kind + r) : (uint8_t)0;
+            if (pk == TK_INC || pk == TK_DEC || nk == TK_INC || nk == TK_DEC || (nk >= TK_ASSIGN && nk <= TK_OR_ASSIGN)) return false;
+            if (pk == TK_AMP) {        // `a & x` reads, `&x` does not
+                const uint8_t qk = l >= s + 2u ? __ldg(ts->d_kind + l - 2u) : (uint8_t)0;
+                if (qk != TK_IDENT && qk != TK_INT && qk != TK_RBRACK) return false;
+            }
+        }
+        return true;
+    }
+    // The value of the initialiser at the cursor.
+    __device__ __noinline__ bool fixed_init(int64_t& v) {
+        const uint32_t is = cur.pos;
+        uint32_t ie = is;
+        for (int d = 0; ie < cur.end; ie++) {
+            const uint8_t tk = __ldg(cur.kinds + ie);
+            if (tk == TK_LPAREN) d++;
+            else if (tk == TK_RPAREN) { if (--d < 0) return false; }
+            else if (tk == TK_LBRACE || tk == TK_STR || tk == TK_FLOAT || tk == TK_LBRACK || tk == TK_ARROW || tk == TK_DOT) return false;
+            else if ((tk == TK_COMMA || tk == TK_SEMI) && d == 0) break;
+            if (ie - is > 64u) return false;
+        }
+        if (ie == is) return false;
+        if (call_value(is, ie, v)) return true;
+        for (uint32_t p = is; p < ie; p++) {        // names of numbers and types only
+            if (__ldg(cur.kinds + p) != TK_IDENT) continue;
+            const char* nm = cur.src + __ldg(cur.offs + p);
+            const int32_t li = find_local(__ldg(cur.vals + p), nm, __ldg(cur.lens + p));
+            if (li >= 0) {
+                if (sc->locals[li].kind != 2 && sc->locals[li].kind != 3) return false;
+                continue;
+            }
+            const int32_t sid = find_global_sym_cached(__ldg(cur.vals + p), nm, __ldg(cur.lens + p));
+            if (sid >= 0 && env->syms[sid].kind != SYM_ENUMVAL && env->syms[sid].kind != SYM_TYPEDEF) return false;
+        }
+        return is_range_pure_const(is, ie, v);
+    }
+    // `f(x, 3)` with a static function whose body is `{ (void)x; return 1; }`: 1. The arguments are names and numbers only.
+    __device__ __noinline__ bool call_value(uint32_t s, uint32_t e, int64_t& v) {
+        if (e - s < 3u || __ldg(cur.kinds + s) != TK_IDENT || __ldg(cur.kinds + s + 1u) != TK_LPAREN || __ldg(cur.kinds + e - 1u) != TK_RPAREN) return false;
+        for (uint32_t p = s + 2u; p + 1u < e; p++) { const uint8_t k = __ldg(cur.kinds + p); if (k != TK_IDENT && k != TK_INT && k != TK_COMMA) return false; }
+        const char* nm = cur.src + __ldg(cur.offs + s);
+        const uint64_t h = __ldg(cur.vals + s);
+        const uint32_t nl = __ldg(cur.lens + s);
+        if (find_local(h, nm, nl) >= 0) return false;
+        const int32_t sid = find_global_sym_cached(h, nm, nl);
+        if (sid < 0) return false;
+        const SymRec& fs = env->syms[sid];
+        if (fs.kind != SYM_FUNC || fs.linkage != LINK_STATIC || (fs.body_start & 0x80000000u) || fs.body_end <= fs.body_start) return false;
+        const TypeRec& ft = env->types[fs.type_id];
+        if (ft.kind != TY_FUNC || !fixed_type(ft.base)) return false;
+        uint32_t p = fs.body_start, q = fs.body_end;
+        auto K = [&](uint32_t i) { return i < q ? __ldg(cur.kinds + i) : (uint8_t)0; };
+        if (K(p) == TK_LBRACE) p++;
+        for (;;) {                 // `(void)x;`, `((void)0);` and empty statements
+            if (K(p) == TK_SEMI) { p++; continue; }
+            uint32_t n = 0, t = p;
+            while (K(t) == TK_LPAREN) { t++; n++; }
+            if (n == 0u || n > 3u || K(t) != TK_VOID || K(t + 1u) != TK_RPAREN || (K(t + 2u) != TK_IDENT && K(t + 2u) != TK_INT)) break;
+            t += 3u; n--;
+            while (n && K(t) == TK_RPAREN) { t++; n--; }
+            if (n || K(t) != TK_SEMI) break;
+            p = t + 1u;
+        }
+        if (K(p) != TK_RETURN || K(p + 1u) != TK_INT || K(p + 2u) != TK_SEMI) return false;
+        v = (int64_t)__ldg(cur.vals + p + 1u);
+        return known_fit(ft.base, v);
+    }
+
     __device__ __noinline__ void invalidate_mutated_locals(uint32_t s, uint32_t e) {
         if (!has_any_const_local || num_locals == 0 || s >= e) return;
         uint64_t pt0 = prof ? clock64() : 0ULL;
@@ -3645,14 +3734,15 @@ struct FuncCompilerT {
                 // so that leaf accessors still inline after a large body was taken. A callee that is already
                 // being inlined further up (mutual recursion) is called instead.
                 if (!do_inline && hs.is_inline_asm == 5) {
-                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32);   // (tables are no code; need_ir above counts them)
+                    const bool always = ((uint64_t)hs.val >> 63) != 0ull;
+                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32) & 0x7FFFFFFFu;   // (tables are no code; need_ir above counts them)
                     callee_toks -= tab_n;
                     const uint32_t budget = inl5_cap;
                     const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
                     int rej = -1;
                     const uint32_t pgo_rule = pgo_inline_rule(direct_sym, callee_toks);   // 0 without -fprofile-use
                     const uint32_t self_n = (uint32_t)((uint64_t)hs.val & 0xFFFFFFFFull);   // calls of itself in the callee's body
-                    if (nargs != (int)nparams || nparams > 8u) rej = 2;
+                    if (nargs != (int)nparams || nparams > 16u) rej = 2;      // (more than 8: always_inline only, see the classification)
                     else if (a.pos + need_ir + 256u >= a.cap) rej = 3;
                     else if (self_n != 0u || direct_sym == (int32_t)func_sym_id) {
                         // Copies of a recursive function inside itself, the same number of levels everywhere. Not
@@ -3667,7 +3757,7 @@ struct FuncCompilerT {
                     else if (inl5_toks + callee_toks > lim) rej = 4;
                     else if (pgo_rule == 1u) rej = 7;
                     else if (tab_n && !inl5_in_loop()) rej = 7;            // every copy brings its own table: only where it pays
-                    else if (pgo_rule != 2u && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
+                    else if (pgo_rule != 2u && !always && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
                     else {
                         for (uint32_t i = 0; i < inline_depth && i < INL5_MAX_DEPTH; i++) {
@@ -3747,7 +3837,9 @@ struct FuncCompilerT {
                 for (uint32_t i = 0; i < nparams && i < 16 && (hft.members_start + i) < env->max_params; i++) {
                     const FuncParamRec& pr = env->params[hft.members_start + i];
                     if (pr.name_len > 0 && !over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], false)) {
-                        add_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], 0, tl_on ? 0 : pcval[i], tl_on ? (uint8_t)0 : pknown[i], tl_on ? -1 : pksym[i]);   // (a jump back brings other values)
+                        const bool fixed = !tl_on && pknown[i] == 1 && !is_kernel_model() && fixed_type(ptids[i]) && never_changed(pr.name_hash, pr.name_len, hts, bs_raw, hs.body_end);
+                        add_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], 0, tl_on ? 0 : pcval[i], (tl_on || fixed) ? (uint8_t)0 : pknown[i], tl_on ? -1 : pksym[i]);   // (a jump back brings other values)
+                        if (fixed) fixed_local(num_locals - 1u, pcval[i]);
                     }
                 }
                 uint32_t saved_ret_tid = ret_tid;
@@ -4621,7 +4713,7 @@ struct FuncCompilerT {
             int32_t li = find_local(h, nm, nl);
             if (li >= 0) {
                 LocalVar& lv = sc->locals[li];
-                if (lv.kind == 0) {
+                if (lv.kind == 0 || (lv.kind == 3 && lv.rbp_off != 0)) {   // (3 with a slot: fixed_local)
                     if (lv.known_kind == 1) { lv.known_kind = 0; const_memo_epoch++; } // address taken / mutated via pointer!
                     uint32_t lsz = env->types[lv.type_id].size ? env->types[lv.type_id].size : 8;
                     a.lea(RAX, RBP, lv.rbp_off, lsz);
@@ -5527,7 +5619,20 @@ struct FuncCompilerT {
             cur.pos++;
             const uint32_t lp = cur.pos;
             cur.skip_balanced(TK_LPAREN, TK_RPAREN);
-            if (cur.pos > lp + 2u && range_may_have_se(lp + 1u, cur.pos - 1u)) {   // no code for the prefetch itself, but `prefetch(p++)` steps p
+            if (!is_kernel_model() && cur.pos > lp + 2u) {
+                const uint32_t end = cur.pos;
+                cur.pos = lp + 1u;
+                const ExprVal v = gen_assign(depth + 1);
+                int64_t rw = 0, loc = 3;
+                if (cur.match(TK_COMMA)) { rw = const_expr_here(cur); if (cur.match(TK_COMMA)) loc = const_expr_here(cur); }
+                const TypeRec& vt = env->types[v.type_id];
+                if (!ty_is_float(vt) && !ty_is_wide(vt))
+                    a.vec_insn(loc == 0 ? VI_PREFETCHNTA : loc == 1 ? VI_PREFETCHT2 : loc == 2 ? VI_PREFETCHT1 : VI_PREFETCHT0, 0u, 0, 0, 0, 0, true, RAX, 0);
+                (void)rw;
+                cur.pos = end;
+                return {TID_VOID, false, 0, 0};
+            }
+            if (cur.pos > lp + 2u && range_may_have_se(lp + 1u, cur.pos - 1u)) {   // kernel: no code for the prefetch itself, but `prefetch(p++)` steps p
                 const uint32_t end = cur.pos;
                 cur.pos = lp + 1u;
                 gen_assign(depth + 1);
@@ -9815,7 +9920,11 @@ struct FuncCompilerT {
                         }
                     }
                     if (!over && dalign > vt.align && l_ksym < 0) l_ksym = -(int32_t)al;      // (see var_align)
+                    int64_t fixed_v = 0;
+                    const bool fixed = has_init && !over && dalign <= vt.align && l_kk <= 1 && (dflags & (SF_CONST | SF_VOLATILE | SF_REGISTER)) == SF_CONST && fixed_type(decl_tid) && fixed_init(fixed_v) && known_fit(decl_tid, fixed_v);
+                    if (fixed) { l_kk = 0; l_kval = 0; }
                     add_local(nh, no, nl, decl_tid, slot, over ? 5 : 0, l_kval, l_kk, l_ksym);
+                    const uint32_t fixed_li = num_locals - 1u;
                     if (has_init && over) over_init(decl_tid, slot, al, depth + 1);
                     else if (has_init) {
                         bool fast_init_done = false;
@@ -9843,6 +9952,7 @@ struct FuncCompilerT {
                         }
                         if (!fast_init_done) gen_local_init(decl_tid, slot, false, depth + 1);
                     }
+                    if (fixed) fixed_local(fixed_li, fixed_v);
                 }
             }
             if (!cur.match(TK_COMMA)) break;

@@ -20,6 +20,11 @@
 // that call kept every value around a square root in the frame. In terms of the dataflow: the slot is in memory mode in front of the
 // call op alone, so the edge into the call stores and the edge out of it loads. o2s_lay_moves puts the moves between the ops.
 //
+// The same for other ops that touch the bytes of a slot directly (O2X_ESC). The code generator lets values whose scopes do not overlap share a
+// place, so the 8 bytes of a saved argument may lie where a `float` local lies later; and if that local is not set on every path (a sum set
+// inside a loop that may run zero times), its live range reaches back to the store of the argument, which kept the whole sum in memory.
+// Now the slot is in memory mode in front of that op alone. A store that covers the slot ends the value in front of it (word 5).
+//
 // Vector code of the loop vectoriser is no obstacle: IR_VEX says which registers it reads and writes,
 // so its YMM registers clash like any others; vzeroupper leaves the scalar in the low half alone.
 // XMM14 and XMM15 share one bit of the register sets and are not used.
@@ -29,7 +34,7 @@
 // still exist; dead code removal deletes them before this stage runs.
 //
 // Scratch: S (O2S_W words per op): word 0 V (slot live in front of the op), 1 T (memory mode),
-// 2 mask, 3 kind, 4 T of the slots that are split at calls, 6 how often the op runs (bits 16-19); in phase 0 words 0, 2 and 3 are a hash table of frame cells, so that a slot behind a
+// 2 mask, 3 kind, 4 T of the slots that are split, 5 the slots a store by other means covers, 6 how often the op runs (bits 16-19); in phase 0 words 0, 2 and 3 are a hash table of frame cells, so that a slot behind a
 // large local array is found in a short function too. W: the layout of o2_slot_stage.
 // ============================================================
 
@@ -122,10 +127,16 @@ __device__ __noinline__ bool o2x_spread(SY& sy, uint32_t n, const O2Pre* __restr
     return !again;
 }
 
-// A call in front of which and behind which a move can stand: entered from the op above only, and left to the op below.
-__host__ __device__ __forceinline__ bool o2x_split_at(const IrOp* ops, const O2Pre* P, uint32_t n, uint32_t i) {
-    return (ops[i].op == IR_CALL_SYM || ops[i].op == IR_CALL_R64) && (P[i].def & O2_XMM_ALL) == O2_XMM_ALL && !(ops[i].flags & 1u) &&
-           i >= 8u && i + 1u < n && !(P[i - 1u].nx & O2_NX_STOP) && P[i].nx == 0u;
+// Is op i behind the prologue (whose ops must stay where they are)?
+__host__ __device__ __forceinline__ bool o2x_body(const IrOp* ops, uint32_t i) {
+    for (uint32_t k = 2u; k < i && k < 8u; k++) if (ops[k].op == IR_PROLOGUE_SUB_RSP) return true;
+    return i >= 8u;
+}
+
+// A call, or an op of kind O2X_ESC (kd), in front of which and behind which a move can stand: entered from the op above only, and left to the op below.
+__host__ __device__ __forceinline__ bool o2x_split_at(const IrOp* ops, const O2Pre* P, uint32_t n, uint32_t i, uint32_t kd) {
+    return (kd == O2X_ESC || ((ops[i].op == IR_CALL_SYM || ops[i].op == IR_CALL_R64) && (P[i].def & O2_XMM_ALL) == O2_XMM_ALL)) && !(ops[i].flags & 1u) &&
+           o2x_body(ops, i) && i + 1u < n && !(P[i - 1u].nx & O2_NX_STOP) && P[i].nx == 0u;
 }
 
 // Returns true (in every chunk alike) when it changed the function. L and P describe the ops exactly.
@@ -139,6 +150,9 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
     #define O2X_M(i) S[O2S_W * (i) + 2u]
     #define O2X_K(i) S[O2S_W * (i) + 3u]
     #define O2X_T0(i) S[O2S_W * (i) + 4u]
+    #define O2X_C(i) S[O2S_W * (i) + 5u]
+    #define O2X_AT(i) o2x_split_at(ops, P, n, i, O2X_K(i))
+    #define O2X_SM(i) ((O2X_K(i) == O2X_ESC) ? (O2X_M(i) & (O2X_V(i) | O2X_C(i))) : O2X_V(i))   // the slots split at op i, if O2X_AT(i)
     uint32_t my_any = 0u;
     for (uint32_t i = c_s; i < c_e; i++) { bool st; if (o2x_access(ops[i], st) && !st) { my_any = 1u; break; } }
     if (!sy.any(my_any != 0u)) return false;
@@ -218,7 +232,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
     // ---- phase 1: what every op does to the slots ----
     uint32_t my_rej = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
-        O2X_V(i) = 0u; O2X_T(i) = 0u; O2X_M(i) = 0u; O2X_K(i) = O2X_NONE;
+        O2X_V(i) = 0u; O2X_T(i) = 0u; O2X_M(i) = 0u; O2X_K(i) = O2X_NONE; O2X_C(i) = 0u;
         const IrOp o = ops[i];
         if (o.op == IR_NOP) continue;
         int32_t d, w; bool addr;
@@ -237,7 +251,14 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
         if (!m) continue;
         if (addr || (o.flags & IR_FL_NOREG) || o.op == IR_VEX) { my_rej |= m; continue; }
         if (exact && m == exact) { O2X_M(i) = m; O2X_K(i) = st ? O2X_ST : O2X_LD; }
-        else { O2X_M(i) = m; O2X_K(i) = O2X_ESC; }
+        else {
+            O2X_M(i) = m; O2X_K(i) = O2X_ESC;
+            if (F && (st || o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32) && o2x_split_at(ops, P, n, i, O2X_ESC)) {
+                uint32_t cv = 0u;
+                for (uint32_t j = 0; j < nc; j++) if (((m >> j) & 1u) && d <= disp[j] && disp[j] + (((w8 >> j) & 1u) ? 8 : 4) <= d + w) cv |= 1u << j;
+                O2X_C(i) = cv;
+            }
+        }
     }
     const uint32_t rej = sy.or_all(my_rej);
     if ((rej & all) == all) return false;
@@ -253,7 +274,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
                 uint32_t out = (nx & O2_NX_STOP) ? 0u : nv;
                 const uint32_t bt = nx & O2_NX_OUT;
                 if (bt && bt != O2_NX_OUT) out |= O2X_V(bt - 1u);
-                nv = (kd == O2X_ST) ? (out & ~m) : (kd == O2X_NONE) ? out : (out | m);
+                nv = (kd == O2X_ST) ? (out & ~m) : (kd == O2X_NONE) ? out : ((out | m) & ~O2X_C(i));
                 if (nv != O2X_V(i)) { O2X_V(i) = nv; my_ch = 1u; }
             }
             again = sy.any(my_ch != 0u);
@@ -268,11 +289,14 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
         uint32_t my_t = 0u, my_c = 0u;
         for (uint32_t i = c_s; i < c_e; i++) {
             const uint32_t t = (O2X_K(i) == O2X_ESC) ? O2X_M(i) : 0u, c = ((P[i].def & O2_XMM_ALL) == O2_XMM_ALL) ? O2X_V(i) : 0u;   // (a call)
-            const bool at = F && c && o2x_split_at(ops, P, n, i);
+            const bool at = F && (t | c) && O2X_AT(i);
             O2X_T(i) = t | c; my_t |= t | c;
-            O2X_T0(i) = t | (at ? 0u : c);
-            if (at) my_c |= c;
+            O2X_T0(i) = at ? 0u : (t | c);
+            if (at) my_c |= t | c;
         }
+        sy.sync();
+        for (uint32_t i = c_s; i < c_e; i++) { const uint32_t v = O2X_C(i); if (v) atomicOr(&O2X_T(i + 1u), v); }   // (not live in front of the op: the spreading would stop there)
+        sy.sync();
         if (sy.any(my_t != 0u) && !o2x_spread(sy, n, P, S, 1u, c_s, c_e)) return false;
         const uint32_t cand = sy.or_all(my_c) & ~rej;
         if (cand) {
@@ -287,7 +311,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
                 else if (kd == O2X_ST && i + 1u < n) g = O2X_M(i) & O2X_V(i + 1u) & O2X_T(i + 1u) & ~O2X_T0(i + 1u);
                 g &= cand;
                 if (g) atomicAdd(&W[O2S_BEN + O2R_LOW(g)], 2u * w);
-                if (O2X_V(i) && o2x_split_at(ops, P, n, i)) c = O2X_V(i) & ~O2X_T0(i) & cand;
+                if (O2X_SM(i) && O2X_AT(i)) c = O2X_SM(i) & (O2X_V(i) | O2X_V(i + 1u)) & ~O2X_T0(i) & cand;
                 for (; c; c &= c - 1u) atomicAdd(&W[O2S_BEN + O2R_LOW(c)], 0u - 6u * w);
             }
             sy.sync();
@@ -295,7 +319,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
             sy.sync();
             if (sp) {
                 for (uint32_t i = c_s; i < c_e; i++) {
-                    const uint32_t v = O2X_V(i), t0 = O2X_T0(i), c = (v && o2x_split_at(ops, P, n, i)) ? v : 0u;
+                    const uint32_t t0 = O2X_T0(i), sm = O2X_SM(i), c = (sm && O2X_AT(i)) ? sm : 0u;
                     O2X_T(i) = (O2X_T(i) & ~sp) | ((t0 | c) & sp);
                 }
                 sy.sync();
@@ -308,14 +332,13 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
     uint32_t my_has = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         const uint32_t D = (P[i].def >> 17) & O2X_REGS, kd = O2X_K(i);
-        if (D == 0u && kd != O2X_ST && kd != O2X_LD) continue;
-        const bool call = (P[i].def & O2_XMM_ALL) == O2_XMM_ALL;
+        if (D == 0u && kd != O2X_ST && kd != O2X_LD && !(sp && kd == O2X_ESC)) continue;
         const uint32_t nx = P[i].nx, bt = nx & O2_NX_OUT;
         uint32_t so = 0u;   // slots live behind this op, in register mode
         if (!(nx & O2_NX_STOP) && i + 1u < n) so |= O2X_V(i + 1u) & ~O2X_T(i + 1u);
         if (bt && bt != O2_NX_OUT) so |= O2X_V(bt - 1u) & ~O2X_T(bt - 1u);
-        // in front of a call at which slots are split they are stored behind this op: it must leave their registers alone too
-        if (sp && i + 1u < n && o2x_split_at(ops, P, n, i + 1u)) so |= O2X_V(i + 1u) & O2X_T(i + 1u) & ~O2X_T(i) & sp & ~(kd == O2X_ST ? O2X_M(i) : 0u);
+        // in front of an op at which slots are split they are stored behind this op: it must leave their registers alone too
+        if (sp && i + 1u < n && O2X_AT(i + 1u)) so |= O2X_V(i + 1u) & O2X_T(i + 1u) & ~O2X_T(i) & sp & ~(kd == O2X_ST ? O2X_M(i) : 0u);
         so &= ~rej;
         uint32_t excl = 0u;
         const uint32_t b = O2X_M(i) & ~rej;
@@ -332,9 +355,9 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
             O2X_OR(O2S_CL + j, (src << 16) | (rout & ~src));
             O2X_OR(O2S_SSA + j, so & ~b);
         }
-        // behind a call at which slots are split each of them is loaded: that writes its register, where the call's result may be live
-        if (call && (so & O2X_T(i))) {
-            const uint32_t back = so & O2X_T(i), rout = (L[i + 1u] >> 17) & O2X_REGS;   // (such a call goes on to the next op)
+        // behind an op at which slots are split each of them is loaded: that writes its register, where a call's result may be live
+        if ((so & O2X_T(i) & (O2X_V(i) | O2X_C(i))) && O2X_AT(i)) {
+            const uint32_t back = so & O2X_T(i) & (O2X_V(i) | O2X_C(i)), rout = (L[i + 1u] >> 17) & O2X_REGS;   // (such an op goes on to the next op)
             for (uint32_t m = back; m; m &= m - 1u) { const uint32_t j = O2R_LOW(m); O2X_OR(O2S_CL + j, rout); O2X_OR(O2S_SSA + j, so & ~(1u << j)); }
             excl |= back;
         }
@@ -384,7 +407,9 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
     if (sp) {
         for (uint32_t j = 0; j < nc; j++) if (W[O2S_REG + j] != 0xFFu) in_reg |= 1u << j;
         in_reg &= sp;
-        #define O2X_BACK(i) (o2x_split_at(ops, P, n, i) ? (O2X_V(i) & O2X_T(i) & O2X_V((i) + 1u) & ~O2X_T((i) + 1u) & in_reg) : 0u)
+        // (as o2s_moves finds them: the edge from op i - 1 to op i, and the one from i to i + 1)
+        #define O2X_FRONT(i) (O2X_AT(i) ? (O2X_V((i) - 1u) & ~O2X_T((i) - 1u) & (O2X_V(i) | O2X_C(i)) & O2X_T(i) & in_reg) : 0u)
+        #define O2X_BACK(i) (O2X_AT(i) ? ((O2X_V(i) | O2X_C(i)) & O2X_T(i) & O2X_V((i) + 1u) & ~O2X_T((i) + 1u) & in_reg) : 0u)
         for (uint32_t len = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5); in_reg; len *= 4u) {
             const uint32_t nl = (n / len) ? (n / len) : 1u;
             l_s = (lane < nl) ? lane * len : n;
@@ -392,7 +417,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
             uint32_t my_mv = 0u, cnt = (l_e == n && l_s < n && ops[n - 1u].op == IR_NOP) ? 1u : 0u;
             for (uint32_t i = l_s; i < l_e; i++) {
                 if (ops[i].op != IR_NOP) cnt++;
-                const uint32_t a = O2X_BACK(i), b = i ? O2X_BACK(i - 1u) : 0u;
+                const uint32_t a = O2X_FRONT(i), b = i ? O2X_BACK(i - 1u) : 0u;
                 cnt += (uint32_t)(__popc(a) + __popc(b)); my_mv |= a | b;
             }
             moves = sy.any(my_mv != 0u);
@@ -404,6 +429,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
             break;
         }
         #undef O2X_BACK
+        #undef O2X_FRONT
     }
 
     // ---- phase 6: rewrite ----
@@ -431,7 +457,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
         sy.sync();
         for (uint32_t i = c_s; i < c_e; i++) {
             uint32_t* const q = S + O2S_W * i;
-            const uint32_t v = q[0], t = q[1], m = (q[3] == O2X_ST) ? q[2] : 0u;
+            const uint32_t v = q[0] | q[5], t = q[1], m = (q[3] == O2X_ST) ? q[2] : 0u;
             q[1] = v; q[2] = 0u; q[3] = t; q[4] = 0u; q[5] = m; q[6] = (q[6] & 0xF0000u) | (m ? O2S_S64 : O2S_NONE);
         }
         sy.sync();
@@ -439,6 +465,9 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
         my_chg = 1u;
     }
     #undef O2X_T0
+    #undef O2X_C
+    #undef O2X_AT
+    #undef O2X_SM
     #undef O2X_V
     #undef O2X_T
     #undef O2X_M

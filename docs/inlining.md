@@ -99,10 +99,49 @@ Left alone: a parameter that is assigned, has its address taken or shares its na
 `typeof` or a type definition; recursive functions; functions with an attribute other than `unused` and `nothrow`; names that are declared again elsewhere in the file.
 
 What there is to gain was counted first, with inlining off (share of time of functions whose constant arguments control a loop or a branch): x264 27%, of which 14% is
-`x264_pixel_satd_8x4`, where the constant is a stride, and about 6% the four helpers this rule takes; zstd 15%, nearly all of it forced inline in the source and so specialised already;
+`x264_pixel_satd_8x4`, where the constant is a stride, and about 6% the four helpers this rule takes; zstd 15%, forced inline in the source (but functions of 1000 tokens are not put in line, so their constants are still tested, see [gaps.md](gaps.md));
 SQLite 3.6%, branches only; xz 0.0%. `pixel_avg` of x264, 16%, gets its width at run time and is out of reach.
 
+**Functions that are `always_inline`** are templates more often than not: zstd calls `ZSTD_RowFindBestMatch(.., mls, dictMode, rowLog)` with numbers and enumeration constants only, and tests them in its loops. gcc puts all of it in line; the code
+generator here does not, above its size limits, so one general body tested them at run time. Such a function gets its copies if it is `static`, has 100 to 8000 tokens and a loop, and one of its constant arguments decides an `if`, `switch`, loop or `?:`, in the
+function or in one it hands the parameter on to. The parameter may have any type (the number is written as `((type)5)`), and the argument may be an enumeration constant. At most 64 copies per function and 200,000 tokens per file, apart from the budget above.
+Million instructions / cycles per run; compression and decompression of sqlite3.c's first 4 MB (the benchmark's own data does not reach these functions):
+
+| level | before | with copies | gcc -O3 |
+|---:|---:|---:|---:|
+| 1 | 1444 / 418 | 1315 / 404 | 921 / 317 |
+| 3 | 1550 / 517 | 1499 / 508 to 520 | 992 / 427 |
+| 5 | 5110 / 1524 | 4845 / 1481 | 2383 / 716 |
+| 7 | 7127 / 2414 | 6698 / 2292 | 3593 / 1103 |
+| 12 | 5092 / 2254 | 4808 / 2256 | 2910 / 1066 |
+
+(Cycles of levels 3 to 12 are from the same copies made by a script, on a quieter machine.) `zstd_lazy.c` becomes 168 KB of code instead of 37; gcc's is larger.
+
 `GPUCC_CLONE=0` switches it off; `-fvectorize-report` names the copies. Test: `tests/hip/clone.c`.
+
+## Constants in locals
+
+`const unsigned mask = entries - 1;` used to be a variable: a test on it in the same run of code was decided at compile time, but behind the next loop or branch it was read from the
+stack, and `x / width`, with `width` always 1, was a division. Now these are numbers wherever they are read, in loops too (`fixed_local`, `src/gpu_func_codegen.cuh`; hosted code):
+
+- a local `const` integer whose initialiser has a known value: literals, enumerators, other such locals, casts, `sizeof`; or one call of a static function whose
+  body is nothing but `return <number>;` (statements like `(void)x;` in front are skipped), with names and numbers as arguments;
+- a parameter of a function put in line that gets a number, if the body only reads it (no assignment, `++`, `--`, address, `asm`).
+
+The variable's place on the stack is still written, for code that takes its address; the store goes if nobody reads it. Not: `volatile`, `register`, a stricter alignment than the type's.
+
+Two more things the same templates needed: an `always_inline` function may have 16 parameters (other functions 8) and is put in line outside loops too, whatever its length up to the limit
+of 1024 tokens; and `__builtin_prefetch` is an instruction (`prefetcht0`, `t1`, `t2`, `nta` by its third argument; still nothing in kernel code). Before, its argument was dropped.
+
+zstd on real text, million instructions / cycles for two compressions of sqlite3.c's first 4 MB and one decompression:
+
+| level | before | constants | + parameters | + prefetch | gcc -O3 |
+|---:|---:|---:|---:|---:|---:|
+| 5 | 1440 / 454 | 1386 / 452 | 1002 / 358 | 1094 / 306 | 721 / 224 |
+| 7 | 2037 / 684 | 1835 / - | 1493 / 551 | 1599 / 473 | 1119 / 351 |
+| 12 | 4487 / 1753 | 4026 / - | 3369 / 1727 | 3815 / 1443 | 2828 / 1020 |
+
+Test: `tests/hip/fixedconst.c`.
 
 ## `int` arithmetic in subscripts
 

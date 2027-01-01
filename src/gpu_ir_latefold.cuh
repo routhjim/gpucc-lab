@@ -35,7 +35,8 @@
 #define O2F_EXACT     (1u << 12)   // the second sweep on exact liveness (see o2k_liveness)
 #define O2F_FIRST     (1u << 13)   // o2f_op in the first sweep too, not only in the second
 #define O2F_FPAGAIN   (1u << 14)   // a floating-point value computed a moment ago: a copy
-#define O2F_DEFAULT   0x7BFFu
+#define O2F_STFWD     (1u << 15)   // a value read from where it was stored a moment ago: the register
+#define O2F_DEFAULT   0xFBFFu
 #define O2_TGT_BMI2   0x200u
 #define O2_TGT_FOLD(t) ((t) >> 16)
 
@@ -160,11 +161,9 @@ __device__ __forceinline__ bool o2f_push(uint32_t* S, uint32_t t, uint32_t lo, u
     if (*(volatile uint32_t*)&O2F_HI(t) & ~hi) ch |= (atomicAnd(&O2F_HI(t), hi) & ~hi) != 0u;
     return ch;
 }
+// The fixed point: the state in front of every op in O2F_LO, O2F_HI. false: none within 64 rounds.
 template <class SY>
-__device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
-    bool cand = false;
-    for (uint32_t i = c_s; i < c_e; i++) if (o2f_is_ext(ops[i].op)) { cand = true; break; }
-    if (!sy.any(cand)) return;
+__device__ __noinline__ bool o2f_flow(SY& sy, const IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
         const O2Du d = o2_du(o);
@@ -177,7 +176,7 @@ __device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uin
     sy.sync();
     bool again = true;
     for (uint32_t it = 0u; again; it++) {
-        if (it >= 64u) return;
+        if (it >= 64u) return false;
         bool ch = false;
         uint32_t lo = 0xFFFFFFFFu, hi = 0xFFFFFFFFu;
         for (uint32_t i = c_s; i < c_e; i++) {
@@ -195,6 +194,14 @@ __device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uin
         if (c_s < c_e && c_e < n) ch |= o2f_push(S, c_e, lo, hi);
         again = sy.any(ch);
     }
+    return true;
+}
+template <class SY>
+__device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
+    bool cand = false;
+    for (uint32_t i = c_s; i < c_e; i++) if (o2f_is_ext(ops[i].op)) { cand = true; break; }
+    if (!sy.any(cand)) return;
+    if (!o2f_flow(sy, ops, n, S, c_s, c_e)) return;
     uint32_t lo = 0xFFFFFFFFu, hi = 0xFFFFFFFFu;
     for (uint32_t i = c_s; i < c_e; i++) {
         lo &= *(volatile uint32_t*)&O2F_LO(i); hi &= *(volatile uint32_t*)&O2F_HI(i);
@@ -671,6 +678,7 @@ __host__ __device__ inline bool o2f_cnt(IrOp* ops, const uint32_t* L, uint32_t n
 #include "gpu_ir_shiftimm.cuh"   // 32-bit shifts by a known count (o2f_shift_imm)
 
 #include "gpu_ir_fpagain.cuh"
+#include "gpu_ir_stfwd.cuh"   // a value read from where it was just stored (O2F_STFWD)
 
 // An extension of an extension, or of an extending load: `movsx R,cl; movzx D,R8` reads the same low bits as `movzx D,cl`. The first one goes when nobody
 // else reads what it made: it worked in place, or its source is still as it was and alive; an extending load takes the form that is wanted.
@@ -713,6 +721,7 @@ __host__ __device__ inline bool o2f_ext2(IrOp* ops, const uint32_t* L, uint32_t 
 __host__ __device__ inline void o2f_op(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t tgt) {
     const uint32_t sw = O2_TGT_FOLD(tgt);
     if (sw & O2F_FACTS) o2f_ext2(ops, L, n, c_s, i);
+    if (sw & O2F_STFWD) o2f_stfwd(ops, L, c_s, i);
     const uint8_t op = ops[i].op;
     switch (op) {
         case IR_MOV_RR64: case IR_MOV_RR32:

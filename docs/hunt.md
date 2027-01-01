@@ -63,15 +63,48 @@ conversions (11%, table lookups) and two FFT loops (5%, steps of 2 and a table i
 
 Looked at and left:
 
-- **FreeBench neural** (83%, `Tmatrix[row][i] * v[i]` with a `float **`: "array shape"): with the row pointer taken out by hand 850M -> 441M instructions but only 248M -> 234M cycles (-5.5%):
-  the sum stays in the source's order and waits for each addition. gcc: 206M. The next candidate for a small job.
+- **FreeBench neural** (`runcont`, 87% of the samples; `thesum += Tmatrix[row][neuron] * source[neuron]` with a `float **`): open, and worth far more than thought. Taking the row pointer out
+  gives 5.5%, because the additions wait for each other. By hand (2027-01-01, `ref.in`): eight rows at a time, 8 x 8 elements transposed in registers, one lane per row, every sum in its own
+  order, output identical: 30.2G -> 7.2G cycles, 91G -> 14.8G instructions; gcc -O3 27.7G and 40.6G. What it takes: (1) in `outer_sum()` elements that are consecutive in the *inner* counter and have the
+  lane's number in the row (`a[i][k]` of every matrix times vector, not only `float **`): load, transpose, add in order; (2) the loop split: the sums of eight rows first, then the rest of the body row
+  by row, here `tempvecA[row] = (1.0 - myexp(-thesum)) / ..`. That needs a rest that writes nothing the sums read: the stored ranges tested at run time as now, and calls only to functions of the file
+  that store to no memory (`myexp` calls `exp`, which writes `errno`). The second nest of `runcont` cannot take it: a row reads what the row before stored.
 - **Shootout matrix, Stanford FloatMM** (were 3.6x and 2.6x behind): done, see [vectorize.md](vectorize.md), "A sum inside". Instructions in millions, before, now, gcc -O3: matrix 30858, 15669 (13644 with an overlapping last vector), 7893; FloatMM 3742, 733, 1013.
-- **spectral-norm** ("call", 1.56x for gcc): belongs to the table below.
+- **spectral-norm** ("call", 1.56x for gcc): done, see the end of this page.
 - **oourafft, pifft** (steps of 2 or 4, "header"): complex groups of elements; gcc gets 1.18x and 1.05x from its vectoriser.
 - **Crystal_Cholesky, ludcmp** (floating-point sums over columns): 5% of the time, at most 1.1x for gcc.
 - **Counts that mean nothing for speed**: "statement" (mostly outer loops), "indirect subscript", "unary operator", "name is not an arithmetic scalar": hot only in loops that gcc does not vectorise either
   (flops, adpcm, crc32, susan, hash walks, searches).
 - A proposal that fails costs another scan of the whole file (SQLite: +0.07 s for ten downward loops), so both are only tried where `loop()` refused for that very reason.
+
+## TSVC, loop by loop (2027-01-01)
+
+36 programs, 151 loops in `float` and `double`; 1.60 times gcc -O3 when the 174 programs were measured. Every loop was timed alone: `scripts/tsvc_loops.py` builds the one source file with `-DUSE_CLOCK` and a `clock()` that reads the
+counters, and prints a table with the vectoriser's reason. Of the excess (millions of cycles, whole set 108700):
+
+| cause | loops | excess | elsewhere |
+|---|---|---:|---|
+| a `float` / `double` sum stayed in memory because its place in the frame had been used for a saved argument: done, below | s312, s317, s319, s311x, s4115, s4116, s352 .. | 33000 | any local not set on every path, unions |
+| an element stored and read again in the same step went through memory: done, below | s323, s319, part of s243, s244 | 10000 | everywhere (`a[i] = x; .. a[i] ..`) |
+| `T (*const aa)[N] = table;` at file scope is read from memory as a pointer: rows are not seen as an array, every pair of pointers needs an overlap test | s231, s233, s2233, s235, s2111, s115, s132, s126, s232, s118 | 31000 | a search for constant pointers at file scope in Linux, SQLite, Lua, mbedTLS, zstd and LLVM's suites found strings, callbacks and single structures, no array of numbers. Not built for that reason, although it is the largest item left |
+| reads run ahead of the store in the same array, distance known only at run time (`a[i] = a[i + m] + b[i]`): the guard sends it to the scalar loop | s131, s151, s121, s42x | 7000 | buffers moved down in place |
+| a step that is a variable (gcc asks whether it is 1) | s171, s172, s175, s122 | 3500 | BLAS-like code |
+| two statements that must change places, or a loop that must be split | s241, s243, s244, s1244, s2244, s116 | 9000 | rare |
+| steps of two, a second counter, a stored running position | s127, s128, s1111, s123, s124, s341 | 8600 | |
+
+**Places shared with other values** (`src/gpu_ir_xslot.cuh`, `O2X_ESC`; part of `GPUCC_XCALL`). Values whose scopes do not overlap share bytes of the frame. `float s; for (..) { s = 0; for (..) s += a[i]; } use(s);`: if the outer loop
+may run zero times, `s` is read without having been set, so its live range reaches back to whatever wrote those bytes before, here the 8 bytes of a saved argument, and one such access kept the whole range in memory: 12 cycles an addition instead of 3.
+Now the value is in memory in front of that access alone, as at a call, and a store that covers the slot ends the value before it. Mean of the 36 programs (loops alone) 1.65 -> 1.51. Test: `tests/hip/slotshare.c`.
+
+**An element just stored** (`src/gpu_ir_stfwd.cuh`, bit 15 of `GPUCC_OPT2C`, [latefold.md](latefold.md)). `a[i] = b[i - 1] + c[i] * d[i]; b[i] = a[i] + c[i] * e[i];` loaded `a[i]` again from where the op before had put it: the value pass
+looks at no operand with an index. In a recurrence that is 5 cycles more in every step; integers had the same (`a[i] = v; if (a[i] > s) ..`). 1.51 -> 1.46; s323 and s319 2.5 -> 1.0.
+
+Left, most useful elsewhere first (none started):
+- **Arrays at file scope in a scalar loop**: `float a[N], b[N], c[N], d[N], e[N]; for (..) { a[i] = c[i] + d[i]; s += a[i]; b[i] = c[i] + e[i]; s += b[i]; }` keeps every `lea a(%rip),r` in the loop (8 of 24 instructions; the function
+  is a leaf with registers to spare), and the addresses then differ in form, so that `stfwd` does not see `a[i]` either. Two arrays are enough, one that is stored and one that is read (3 `lea` in 14 instructions). Seen by reading, not timed. TSVC does not show it (its arrays are pointers).
+- `stfwd` compares operands as they are: a store to `[rax]` behind `lea rax,[rdi+rcx*4]` and a read of `[rdi+rcx*4]` are not recognised as the same; nor are vector loads (`IR_VEX`) behind a vector store.
+- The overlap test of the vectoriser refuses any overlap; a read at or above the store (`a[i] = a[i + m] + b[i]`, m >= 0) is safe as well, since every vector is loaded before it is stored (s131 6.5, s151, s121, s42x).
+- Loops unrolled by hand (s351, 3.5; BLAS) and steps that are a variable, usually 1 (s171, s172, s175, s122; 6 to 7).
 
 ## Gaps found and not worked on
 
@@ -79,7 +112,6 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 | program | ratio | function | what is different |
 |---|---:|---|---|
-| BenchmarkGame spectral-norm | 4.0 | `eval_A_times_u` | inlined now; `Au[i] += ...` is loaded and stored in every pass (`Au` and `u` may overlap), gcc computes the terms, division included, two at a time and adds them in order |
 | Trimaran enc-pc1 | 2.5 | `code` | (3.3 before `GPUCC_GLOBMEM`) `lea g(%rip),r` in front of every access, 40% of the instructions: gcc has the address in the operand; a store that both arms of an `if` overwrite; 32-byte loop as two vectors |
 | BenchmarkGame recursive | 2.8, now 1.8 | `ack`, `tak`, `fibFP` | recursion inlined, the last call as a jump |
 | CoyoteBench huffbench | 2.5, now 1.15 | `compdecomp` | (before `GPUCC_BITSEL`) 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
@@ -94,8 +126,7 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 - **huffbench**: done (2027-01-01), 65.9e9 to 30.1e9 cycles, gcc 26.2e9; wrong guesses 1.68e9 to 0.36e9, as gcc. A choice by one bit of data is a `cmov` now: `GPUCC_BITSEL`,
   [combiner.md](combiner.md), "Choices by a bit". Left: 1.3 times gcc's instructions (`bout`, a `char`, is extended after every step; `k = k * 2 + 1` in two instructions).
-- **spectral-norm**: vectorise the terms of an in-order floating-point sum (`int` arithmetic, conversion, division), add them one by one. 74 refused loops have a
-  floating-point reduction.
+- **spectral-norm**: done, one lane per `i` ([vectorize.md](vectorize.md), "A sum inside"): 2718M -> 634M instructions, gcc 1461M.
 - **recursive**: a last call of itself is a jump now ([inlining.md](inlining.md), "The last call is the function itself"), and `int` arguments are not extended any more: 1733 -> 1191 million cycles,
   4742 -> 4337 million instructions; gcc 646 and 2555. SQLite -0.3%, Lua 0. ackermann -4% instructions (cycles the same), treesort -7% instructions, -6% cycles, towers -4% instructions (cycles the same).
 - **What calls cost** (`scripts/gccstudy/calls.py`; millions of executed instructions, sampled, gcc -O3 / gpucc before this change). Entry: saving and restoring callee-saved registers, making the frame. Across: loads and
@@ -121,3 +152,47 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
   (not with `-fPIC`; a parameter `p` is right).
 - **Measuring**: `sweep.py` keeps the objects of an earlier run and does not see `GPUCC_*`: remove `<scratch>/b_*` before comparing two settings. MiBench typeset belongs into every round: it
   found the miscompile of the first version of `GPUCC_GLOBMEM` that 50 random programs did not.
+
+## What the accepted rewrites show (2027-01-01)
+
+The first 20 rewrites that the scout accepted, built again with c13bc9a (several causes were fixed after they were found). Million instructions, original -> rewrite; "gcc" is gcc -O3 on both.
+All give the same output; "general" says whether the rewrite is right for every input.
+
+| program, function | gpucc | gcc -O3 | cause | gcc does it itself | general |
+|---|---:|---:|---|---|---|
+| uudecode `decode` | 1028 -> 927 | 609 -> 611 | an `int` index extended at every use | yes | yes. **Done: `GPUCC_SXDEF`, 934** |
+| yacr2 `SegmentFree` | 9788 -> 7272 | 4550 -> 5121 | `i <= max(a, b)`: the choice stays a branch, is made anew in every pass and keeps the test at the top of the loop | yes | yes. With only the bound taken out: 6907 |
+| mason `m2d` | 1272 -> 1228 | 947 -> 922 | `int m[] = {...}` that nobody writes is built in the frame by every call, `rep stosb` first | no | yes. All four functions: 1272 -> 1138, gcc 947 -> 810 |
+| mason `md` | 1272 -> 1020 | 947 -> 956 | the same, and structures returned by value copied member by member | partly | yes |
+| enc-pc1 `code` | 8072 -> 5832 | 3172 -> 2167 | globals: a store in one arm of an `if` keeps the earlier store and the load behind it alive | yes | yes |
+| enc-pc1 `main` | 8072 -> 7727 | 3172 -> 3172 | a global loop counter is stored in every pass | yes | yes |
+| flops-2 `main` | 4063 -> 3281 | 2344 -> 2344 | a sum in a global is stored in every pass (the load is gone); copies around the addition | yes | yes |
+| flops-1 `main` | 8438 -> 7188 | 5938 -> 5938 | copies of `xmm` registers that come up after the last pass that removes them; a constant spilled | yes | yes |
+| pi `main` | 1871 -> 1671 | 1200 -> 1200 | `f(&a, &b)` inlined, but `a` and `b` stay in the frame | yes | yes |
+| McCat imp `dfilter` | 797 -> 717 | 351 -> 351 | `*d = x + *d` in the inner loop, `d` from `calloc`: nothing else can point there | yes | yes |
+| spectral-norm `eval_A_times_u` | 3841 -> 3681 | 1461 -> 1471 | `Au[i] += ...` (another job has it) | yes | yes, it tests for overlap |
+| salsa20 | 63105 -> 52649 | 42328 -> 44681 | an array with constant subscripts is not a set of variables while two loops of 16 passes use it | yes | yes |
+| recursive `ack` | 4742 -> 3997 | 2555 -> 2216 | recursion as a loop (another job has it) | partly | for arguments >= 0; others never return |
+| bisort `skiprand` | 1713 -> 1622 | 1288 -> 1188 | signed division of values that cannot be negative | no | yes, guarded by `seed >= 0` |
+| 8b10b `calc` | 23774 -> 31200 | 18550 -> 24800 | branches on random data (cycles 20335 -> 6807) | no | yes, but it knows that the branches are random |
+| nbench `ShiftMantLeft1` | 10575 -> 10969 | 7846 -> 7877 | the same, and a value kept over a store | no | no: wrong if `carry` points into `mantissa` |
+| huffbench | 88982 -> 89470 | 67103 -> 66559 | fixed since (`GPUCC_BITSEL`) | | yes |
+| Shootout ary3 | 845 -> 2 | 1143 -> 8 | the same sum added n times becomes a multiplication | no | yes, but only a benchmark does that: worthless |
+| dijkstra `enqueue` | 226 -> 199 | 180 -> 144 | remembers the end of the list | no | no: knows how the rest of the program uses the queue: worthless |
+| perimeter `gtequal_adj_neighbor` | 1016 -> 902 | 693 -> 562 | `switch` that only returns constants | yes, as a table | no: relies on `ct` in 0..3 and on the order of the members; the original has no value for others |
+
+How often, counted by script in the sources (237 programs, 26111 loops) and by samples in the innermost loops of 98 programs (share of the loops' instructions, gpucc / gcc -O3):
+
+| cause | found | share |
+|---|---|---|
+| extensions of registers | `movslq` 29 programs over 1% | 3.6% / 0.9%, the largest: done |
+| copies of registers | 117 programs over 1% | 5.5% / 4.4%; `xmm` 2.5% / 2.2% |
+| the test at the top of the loop | 83 conditions with `?:` in 9 programs, 168 with `\|\|` in 43 | 0.4% / 0.3%; only yacr2 and AMGmk above 3% |
+| a load whose only reader could take it as its operand | | 0.2% / 0.0%: CoMD 7%, power 4%, flops-3 4%, salsa20 10% |
+| `cmp $0` behind an op that set the flags | | 0.4% / 0.0%: ks 12%, netbench-url 8%, adpcm 3% |
+| stores to one place in every pass | | 0.1% / 0.4% |
+| local arrays with constant initialisers that nobody writes | 70 arrays in 13 programs | hot in mason only (RSBench would be, with `_Complex`) |
+| `switch` with nothing but constants | 20 in 9 programs | hot in perimeter only |
+
+Next, in this order: an addition marked as signed by the front end (`out[o++]`, see [latefold.md](latefold.md)); bounds that are a choice between two values that do not change
+(a conditional move, in front of the loop); local arrays nobody writes as `static const` (token level: every use is a full subscript that is read, one of them not constant).

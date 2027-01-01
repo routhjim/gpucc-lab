@@ -51,7 +51,7 @@ if [ -n "$ROCM" ]; then tests/hip/enc_check.sh $W > $W/enc.log 2>&1 && ok "encod
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
   gcc -O$([ $t = globmem ] && echo 0 || echo 1) -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
-for t in switch shrink globmem structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar chooseobj enumtype enumbits vregsplit clone pairs rodatazero asmglob inltable selfinl sameobj sameobjasm sameobjsec blockcse smallarr builtins2 float16 divexpr setjmp2 blockvec words; do
+for t in switch shrink globmem structcopy splitcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar chooseobj enumtype enumbits vregsplit clone pairs rodatazero asmglob inltable selfinl sameobj sameobjasm sameobjsec blockcse smallarr builtins2 float16 divexpr setjmp2 blockvec words stfwd; do
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | $f)" = "$($W/$t.gpu | $f)" ] && ok "$t" || bad "$t"
@@ -145,6 +145,9 @@ echo 'typedef struct { long k; double p[3], a, v[3]; } H; double f(const double 
 rm -f $W/sah.o; $R 60 $G -c $W/sah.c -o $W/sah.o >/dev/null 2>&1; [ -s $W/sah.o ] && ! objdump -d --no-show-raw-insn $W/sah.o | grep -qE ',-0x[0-9a-f]+\(%r[bs]p\)' && ok "structarg: no copy in the frame" || bad "structarg: no copy in the frame"
 for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -ffp-contract=off $W/fargs$s.c -o $W/fargs.g -lm; rm -f $W/fargs.x; $R 60 $G $W/fargs$s.c -lm -o $W/fargs.x >/dev/null 2>&1
   [ -x $W/fargs.x ] && [ "$($W/fargs.g)" = "$($W/fargs.x)" ] && ok "fuzz_args $s" || bad "fuzz_args $s"; done
+# A copy of 8 bytes read in parts is made in halves (tests/hip/splitcopy.c; the program itself is in the list above): nothing of it is left in the frame
+for v in "A=1:0" "GPUCC_SPLITCOPY=0:1"; do rm -f $W/splc.x; env ${v%:*} $R 60 $G -w tests/hip/splitcopy.c -o $W/splc.x >/dev/null 2>&1; k=$(objdump -d $W/splc.x 2>/dev/null | awk '/<half>:/,/^$/' | grep -c '(%rsp)\|(%rbp)')
+  [ "$k" = 0 ] && k=0 || k=1; [ "$k" = "${v##*:}" ] && ok "splitcopy: in the object [${v%:*}]" || bad "splitcopy: in the object [${v%:*}] $k"; done
 # Values computed again in the same run of code (tests/hip/blockcse.c; the program itself is in the list above): the shifts of `force` are gone
 for v in "A=1:3" "GPUCC_BLOCKCSE=0:21"; do rm -f $W/bcse.x; env ${v%:*} $R 60 $G -w tests/hip/blockcse.c -o $W/bcse.x >/dev/null 2>&1; k=$(objdump -d $W/bcse.x 2>/dev/null | awk '/<force>:/,/^$/' | grep -c 'shl ')
   [ "$k" = "${v##*:}" ] && ok "blockcse: in the object [${v%:*}]" || bad "blockcse: in the object [${v%:*}] $k"; done
@@ -176,6 +179,13 @@ for v in "GPUCC_BITSEL=0:0 0 0 0" "A=1:1 1 0 0"; do
 done
 for s in 1 2 3; do python3 tests/hip/fuzz_bitsel.py $s > $W/fbs$s.c; gcc -O1 -w $W/fbs$s.c -o $W/fbs.g; rm -f $W/fbs.x; $R 60 $G -w $W/fbs$s.c -o $W/fbs.x >/dev/null 2>&1
   [ -x $W/fbs.x ] && [ "$($W/fbs.g)" = "$($W/fbs.x)" ] && ok "fuzz_bitsel $s" || bad "fuzz_bitsel $s"; done
+# The sign extension of an `int` where it is made instead of at every use (tests/hip/sxdef.c): the same answers, and fewer of them in `decode` and `args`.
+gcc -O1 -w tests/hip/sxdef.c -o $W/sxdef.gcc; $W/sxdef.gcc > $W/sxdef.ref
+for v in 0 1; do rm -f $W/sxdef.$v; GPUCC_SXDEF=$v GPUCC_O2_CHECK=1 $R 60 $G -w tests/hip/sxdef.c -o $W/sxdef.$v >/dev/null 2>&1; $W/sxdef.$v 2>/dev/null | cmp -s - $W/sxdef.ref && ok "sxdef [$v]" || bad "sxdef [$v]"; done
+k=""; for v in 0 1; do k="$k $(objdump -d $W/sxdef.$v 2>/dev/null | awk '/<(decode|args)>:/,/^$/' | grep -c 'movslq %')"; done; set -- $k
+[ "${2:-99}" -lt "${1:-0}" ] && ok "sxdef:$k extensions" || bad "sxdef:$k extensions"
+for s in 1 2 3; do python3 tests/hip/fuzz_sxdef.py $s > $W/fsx$s.c; gcc -O1 -w -fwrapv $W/fsx$s.c -o $W/fsx.g; rm -f $W/fsx.x; $R 60 $G -w $W/fsx$s.c -o $W/fsx.x >/dev/null 2>&1
+  [ -x $W/fsx.x ] && [ "$($W/fsx.g)" = "$($W/fsx.x)" ] && ok "fuzz_sxdef $s" || bad "fuzz_sxdef $s"; done
 gcc -O1 -w tests/hip/icount.c -o $W/icount; python3 -c 'print("#include <stdlib.h>\ntypedef struct { int a; double **me; } M;\n__attribute__((noinline)) double f(M *a, M *b, int n) { double s = 0; for (int j = 0; j < n; j++) { b->me[1][j] = a->me[0][j]; s += b->me[1][j]; } return s; }\nint main(void) { double x[999] = {0}, y[999], *r[2] = {x, y}; M m = {0, r}; double s = 0; for (int k = 0; k < 2000; k++) s += f(&m, &m, 999); return s != 0; }")' > $W/il2.c
 for v in 0 1; do GPUCC_INVLOAD=$v $R 60 $G $W/il2.c -o $W/il2.$v >/dev/null 2>&1; done; a=$($W/icount $W/il2.0 2>&1 | tail -1); b=$($W/icount $W/il2.1 2>&1 | tail -1)
 [ "${b:-0}" -gt 0 ] && [ $((b * 10)) -lt $((a * 8)) ] && ok "invload: $a -> $b instructions" || bad "invload: $a -> $b instructions"
@@ -320,7 +330,7 @@ if [ -n "$ROCM" ] && tests/hip/vreg_host.sh $W/vreg_host >/dev/null 2>&1; then
   # (the same in the place of the frame-slot stage, on random programs: the result may not depend on the number of lanes or on who comes first)
   rm -rf $W/vd; mkdir -p $W/vd/o; for i in $(seq 1 12); do python3 tests/hip/fuzz_frame.py 9$i > $W/vd/f$i.c; python3 tests/hip/fuzz_front.py 9$i > $W/vd/g$i.c; done
   GPUCC_VREGS=1 GPUCC_VREG_EARLY=1 GPUCC_DUMP_DIR=$W/vd GPUCC_DUMP_STAGES=4head,4vreg $R 240 $G --outdir $W/vd/o $W/vd/*.c $B/lua-5.4.7/src/lvm.c -I$B/lua-5.4.7/src >/dev/null 2>&1
-  $W/vreg_host $W/vd $(printf '0x%x' $(( $(grep -o 'VR_EARLY_MODE 0x[0-9A-Fa-f]*' src/gpu_ir_vreg.cuh | head -1 | grep -o '0x.*') ^ vrb ))) > $W/vreg_host.log && ok "GPUCC_VREG_EARLY: host and GPU agree: $(tail -1 $W/vreg_host.log)" || bad "GPUCC_VREG_EARLY: host and GPU agree"
+  $W/vreg_host $W/vd $(printf '0x%x' $(( $(grep -o 'VR_EARLY_MODE 0x[0-9A-Fa-f]*' src/gpu_ir_vreg.cuh | head -1 | grep -o '0x.*') | vrb ))) > $W/vreg_host.log && ok "GPUCC_VREG_EARLY: host and GPU agree: $(tail -1 $W/vreg_host.log)" || bad "GPUCC_VREG_EARLY: host and GPU agree"
 fi
 # Callee-saved registers hold the caller's values after every return (functions by gpucc, the harness by gcc)
 gcc -O1 -w tests/hip/lazysave.c -o $W/lzs.ref && $W/lzs.ref > $W/lzs.out; gcc -O1 -w -DHALF=2 -c tests/hip/lazysave.c -o $W/lzs2.o
@@ -464,6 +474,10 @@ done
 # Floating-point locals in XMM registers (o2_xslot_stage): tests/hip/xslot.c with the stage on and off, on
 # long functions' path and without vector code; stores to a volatile double / float all stay; and random
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.
+gcc -O1 -w -ffp-contract=off tests/hip/slotshare.c -lm -o $W/slotshare.gcc; rm -f $W/slotshare.gpu; $R 60 $G tests/hip/slotshare.c -lm -o $W/slotshare.gpu >/dev/null 2>&1
+[ -x $W/slotshare.gpu ] && cmp -s <($R 20 $W/slotshare.gcc) <($R 20 $W/slotshare.gpu) && ok "slots shared with other values (slotshare.c)" || no "slotshare.c"
+gcc -O1 -w -ffp-contract=off tests/hip/fixedconst.c -lm -o $W/fixedconst.gcc; rm -f $W/fixedconst.gpu; $R 60 $G tests/hip/fixedconst.c -lm -o $W/fixedconst.gpu >/dev/null 2>&1
+[ -x $W/fixedconst.gpu ] && cmp -s <($R 20 $W/fixedconst.gcc) <($R 20 $W/fixedconst.gpu) && ok "constants in locals and parameters (fixedconst.c)" || no "fixedconst.c"
 gcc -O1 -w -ffp-contract=off tests/hip/xslot.c -lm -o $W/xslot.gcc
 for v in "A=1" "GPUCC_XSLOT=0" "GPUCC_VECTORIZE=0" "GPUCC_OPT2=0" "GPUCC_OPT2_BIG=50" "GPUCC_INLINE_SMALL=0" "GPUCC_OPT2=0xFFFFEFFF"; do
   rm -f $W/xslot.v; env $v $R 60 $G tests/hip/xslot.c -lm -o $W/xslot.v >/dev/null 2>&1

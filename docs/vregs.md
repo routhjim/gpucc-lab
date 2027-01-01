@@ -263,6 +263,7 @@ Simply leaving the old stage out cost 7% (zlib) to 30% (SHA-256) of instructions
 - **Addresses in slots** (`VT`). An address stored into another private slot, usually the parameter of an inlined function, is no way out; loading it gives the address back.
 - **One register for a parameter and its slot** (`vr_share`), as long as the two are equal wherever both live.
 - **Stores move behind the last read of their register** (`vr_sink`), so that the old and the new value of a stepped pointer do not overlap.
+- (`VR_NEAR` and `VR_LATE` are on without this mode too since 2027-01-01, see [gaps.md](gaps.md).)
 - **Two spare callee-saved registers in functions with loops**, for the loop stages; what they leave is trimmed.
 - **Words loaded through a pointer stay longer**: the register that is written again last. For all values this made SHA-256 and zstd worse.
 - **Functions with vector code** were refused. That did not show as long as the old stage had been there before; it helps the default as well.

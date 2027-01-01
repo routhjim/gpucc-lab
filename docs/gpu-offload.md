@@ -359,7 +359,108 @@ where that loop had nothing to do, the conditional store was lost. `stores.c` ha
 them at random (it finds the old fault in 2 of 8 programs). Of a box whose stores may not all happen, only elements that changed on the GPU
 are written, and a store outside the copied memory ends the attempt.
 
-## Survey: where else could it pay?
+## Survey: which computations are worth it
+
+State of 2027-01-01. The unit is a **computation** and the **phase** it lives in: consecutive computations on the same arrays, copied in once and
+out once. `scripts/suites/gpu_survey.py` measures, `scripts/gpushape/` holds the rest: the catalogue (`kinds.*`), the labels, the features, the recognisers.
+
+### A. Kinds, and what makes them win
+
+One core (gcc -O3 -march=znver4) against the GPU, 4 million `double` unless noted, one run on the core, best of three on the GPU, results identical in all 14:
+
+| kind | items x rounds | core ms | kernels ms | with copies and a start: does it pay? |
+|---|---|---:|---:|---|
+| map, light (`a*x+y`) | 4M x 1 | 3.7 | 0.15 | never: copying takes longer than computing |
+| map, heavy (100 operations) | 4M x 1 | 16.6 | 1.8 | hardly |
+| stencil, one round | 4M x 1 | 2.6 | 0.14 | never |
+| stencil, 100 rounds | 4M x 100 | 253 | 5.0 | yes |
+| matrix times vector | 4096 x 1024 | 2.6 | 0.09 | never alone, yes in rounds |
+| all pairs | 16384 x 16384 | 67 | 10.6 | from about twice this size |
+| gather, one round; 50 rounds | 4M | 14; 760 | 0.25; 9.1 | no; yes |
+| sparse rows, 100 rounds | 262144 x 16 | 1601 | 21 | yes, strongly |
+| search in a large table | 4M x 22 steps | 1040 | 4.2 | yes, strongly |
+| independent trials (integer generator) | 4M x 200 | 258 | 10.8 | yes: nothing to copy in |
+| escape time (uneven items) | 4M x up to 1000 | 2380 | 59 | yes |
+| wavefronts | 2048 x 4096 | 60 | 13.7 | 3.3 microseconds a front: only fronts of thousands |
+| one chain of additions in order | 262144 | 0.17 | 7.8 | never: one GPU thread is 46 times slower |
+
+The rule behind the table: with W the core's time for the phase and B the bytes that go in or out, it pays when W > 0.085 s (start, once) + 0.12 ns x B + 3 to 10
+microseconds a kernel. So a phase needs rounds on the same data, or items with much work of their own. Irregular *reading* is no obstacle, it is where
+the GPU is furthest ahead. What kills it: results that depend on the order of floating-point additions across items, `exp`, `atan`, `sin` (the C library's last bit), and small data.
+
+### Where the time is
+
+207 real programs (LLVM MultiSource and SingleSource, Rodinia's C programs, the lattice-Boltzmann kernel; without PolyBench and TSVC), gcc -O3, one run each: 142.7 s together, 98 of them over 0.2 s.
+The phases that could move, and the seconds that would save. **Measured**: IRSmk, hotspot3D. The others are estimates from table A, for an ideal implementation; bmm, lbm, dt and IRSmk
+are counted against gpucc's own code, the rest against gcc -O3 (so lbm can save more than gcc needs: gpucc takes 2.1 s).
+
+| program | s | phase | what is in the way | saves, s |
+|---|---:|---|---|---:|
+| heartwall | 11.3 | 51 tracked points a frame, each a chain of 2-D convolutions and sums in order | 40 loops in one function, structure of pointers, frame reading between | 9.5 |
+| mafft | 9.1 | 4950 alignments of independent pairs, each a dynamic program | needs effects of ten functions, static buffers made private, 1 MB an item | 6.8 |
+| IRSmk | 3.9 | 27-point stencil, 5000 rounds | rounds are in the caller, in another file; 29 arrays (12 allowed) | 1.9 |
+| lbm | 1.4 | collision and streaming, rounds | rounds in the caller, pointer swap, `memcpy` | 1.9 |
+| perlin | 1.3 | heavy map, then one sum in order | the sum must run on the CPU over the map's results | 1.0 |
+| hotspot3D | 1.7 | stencil, 100 rounds | nothing, done | 0.85 |
+| AMGmk | 2.8 | sparse rows, rounds | rounds in the caller, in another file (its Gauss-Seidel part stays) | 0.5 |
+| NPB is | 3.2 | histogram, 10 rounds | integer counters at looked-up places | 0.4 |
+| ffbench | 0.6 | FFT | butterflies with a stride that changes | 0.4 |
+| lud | 0.6 | blocked LU | calls a block | 0.35 |
+| dt, mandel-2 | 1.1 | map in rounds; escape time | 2048 items only; `complex` and printing | 0.4 |
+| srad, srad_v1, leukocyte's first part | | stencils, items | small | 0.3 |
+| SciMark, oourafft, himeno, matrix | | SOR, sparse, LU, FFT, stencil | data of a few KB; SciMark runs for a fixed time anyway | 0 |
+| **together** | **142.7** | | | **24.3 (17%)** |
+
+- Two programs hold two thirds of it (16.3 s), and they are the hardest. Without them 8 s in 13 programs remain, 6% of the time.
+- **Another 9 s are shut off by the C library's last bit**: leukocyte (`atan`, 5.9 s), almabench (`sin`, `cos`, 2), lavaMD (`exp`, 1.4).
+- **Start-up is not the lever here**: if it cost nothing, the programs above would gain 0.085 s each, 1.3 s together (programs that only then become worth it are not counted).
+- PolyBench at LARGE, 73 s, is another matter: the 12 programs gpucc already moves save about 26 s by the tables above. But that is the suite this was built on.
+
+### One phase by hand: IRSmk, end to end
+
+The program unchanged but for the phase (27 coefficient arrays, x and b copied in, 5000 rounds, b copied back), HIP inside the process, whole process, three runs, every bit of b equal:
+
+| gcc -O3 | gpucc | phase on the GPU | of this |
+|---|---|---|---|
+| 3.81 3.82 3.67 s | 2.03 2.01 2.03 s | 0.144 0.142 0.143 s | HIP 27 ms, copies 33, all 5000 rounds 41 |
+
+14 times faster than gpucc's best CPU code, on a grid of only 25 x 25 x 25. Nothing in it is new to the offload but where the rounds are: in `main`, around a call into another file.
+
+### B, C. The shape of a function, and a first recogniser
+
+`features.py` computes 26 numbers for a function from clang's syntax tree, names and text left out: loops, depth, rounds around and loops inside the best loop to spread over threads; values
+one iteration hands to the next; arrays written, subscripts through arrays, neighbours; sums and their type; operations (loops count ten times), divisions, branches, memory; calls by effect
+(unknown, writes memory, C library function without exact counterpart, recursion); exits. gpucc would take the same facts from its own tree.
+
+The 150 functions with the most time were labelled by reading (`labels.py`): 26 exportable, 5 more but for the C library, 108 not, 11 parts of a caller's phase (left out). One reader, mostly from
+shortened sources. The tree is asked only about programs it was not trained on. **The rules were written after the labels were known, on the same functions: their figures are what they
+can express, not what they would find elsewhere.** "Seconds" counts the savings above.
+
+| | found of 26 | missed | proposed wrongly | seconds of 24.3 |
+|---|---:|---:|---:|---:|
+| today's matcher | 5 | 21 | 0 | 1.1 |
+| static rules | 19 | 7 | 18 | 15.0 |
+| trained tree, depth 3 | 18 | 8 | 35 | 19.5 |
+
+- Of today's five, two (bmm, dt) are refused at run time, rightly. What it really saves here is hotspot3D and srad.
+- **The model finds nothing that no rule expresses.** It alone proposes G__align11 (mafft), lbm and SciMark's LU. The last two are missing facts: what `memcpy` writes, and a `return` in the outer loop of a pivot
+  search. G__align11 it hits for the wrong reason (its best loop is a trivial one). 26 positives are too few for a model, and it proposes twice as much that is wrong.
+- A wrong proposal costs compile time only: 18 functions, for instance Gauss-Seidel over sparse rows and Reed-Solomon tables of 255 entries; the proof or the run-time estimate has to turn them down.
+
+### What follows
+
+The recogniser is not what is missing; proving and moving whole phases is. The smallest form that covers most of what is not out of reach: **for every function its effects (which parameter's memory it reads and writes, which
+ranges, as functions of its arguments), and a phase as a list of such computations with the loop around it, also across calls and files of one program.** It opens IRSmk, lbm, AMGmk and lud, about 4.7 s here, and is the
+first step to heartwall (9.5) and mafft (6.8). Across files it needs a decision when linking, or a run-time form: the callee reports its computation to the library, which keeps the arrays on the GPU until somebody else needs
+them; that is only safe if every other access is known, so the first is preferred.
+
+### Start-up, measured
+
+85 ms from the start of HIP to the first usable state: loading the library 12, `hipInit` 29, two 8 MB transfer buffers 6.5, the first stream 26, the second 12. Limiting the hardware queues changes nothing. The
+layer below (HSA) gets to a queue, 64 MB on the card and 16 MB of pinned memory in 48. Cheapest step: answer after the first stream and make the second behind it (about 12 ms). The 8 GB limit on a process's data
+(`ulimit -d`) does not stop the GPU from being used: jacobi-2d ran there under it, 0.16 s.
+
+### PolyBench and single loops (2026-12-31)
 
 PolyBench LARGE, seconds with gpucc's own code (one run), against at least 0.1 s for a start plus copies.
 The cost model counts copies at 8 GB/s, while one core runs saxpy over memory at 45 GB/s
