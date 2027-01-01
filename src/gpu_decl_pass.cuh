@@ -2790,10 +2790,11 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
     uint32_t pos = cur.pos + 1; // consume 'enum'
     uint32_t end = cur.end;
     uint16_t df = 0, da = 0;
+    DeclAttrInfo ea{};   // (mode: `enum { ... } __attribute__((mode(byte)))`)
     if (pos < end) {
         uint8_t ak = __ldg(kinds + pos);
         if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
-            cur.pos = pos; skip_gnu_attrs(cur, env, df, da); pos = cur.pos;
+            cur.pos = pos; skip_gnu_attrs(cur, env, df, da, nullptr, nullptr, &ea); pos = cur.pos;
         }
     }
 
@@ -2885,12 +2886,12 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
         if (pos < end) {
             uint8_t ak = __ldg(kinds + pos);
             if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
-                cur.pos = pos; skip_gnu_attrs(cur, env, df, da); pos = cur.pos;
+                cur.pos = pos; skip_gnu_attrs(cur, env, df, da, nullptr, nullptr, &ea); pos = cur.pos;
             }
         }
         bool is_packed = (df & SF_PACKED) != 0;
         bool need_64 = (max_pos > 0xFFFFFFFFULL) || (min_val < -2147483648LL);
-        if ((is_packed || need_64) && enum_tid < TID_FIRST_CUSTOM) {
+        if ((is_packed || need_64 || ea.mode) && enum_tid < TID_FIRST_CUSTOM) {
             TypeRec tr{};
             tr.kind = TY_ENUM; tr.is_complete = 1; tr.size = 4; tr.align = 4;
             enum_tid = tu_alloc_type(env, tr);
@@ -2915,6 +2916,8 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
                 if (need_64) { et.size = 8; et.align = 8; }
                 if (!has_neg && max_pos > 0x7FFFFFFFULL) et.is_unsigned = 1;
             }
+            if (ea.mode == 1u || ea.mode == 2u || ea.mode == 4u || ea.mode == 8u) { et.size = et.align = ea.mode; if (!has_neg) et.is_unsigned = 1; }
+            else if (ea.mode) tu_diag(env, TUD_VECTOR);
             if (da > et.align) et.align = da;
         }
     }
