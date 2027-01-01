@@ -295,3 +295,41 @@ so these tests never moved the code within its line. The means "over 8 placement
 
 So for Lua compare instructions, or compare cycles only between builds in which both pieces lie within one line each (`scripts/placement/runs.py -rule` on that branch tells). Subtracting the cycles with an empty op queue
 (event 0xA9) is not enough: some bad builds look nearly good by it. SQLite's `sqlite3VdbeExec` does not react to this.
+
+## Design, not built: floating-point values in this stage
+
+**Checked again on 6067d1a, with `GPUCC_XCALL` and `GPUCC_FPCONST`: not worth building.** By hand, million cycles of two runs, lowest first (`handasm.py`; its new steps `frame` and `own`):
+
+| | power | bh |
+|---|---:|---:|
+| as compiled | 2065 - 2135 | 1105 - 1141 |
+| `frame`: every floating-point frame value kept inside its block | 1943 - 1945 (-6%) | 1100 - 1102 |
+| `own`: the same, without slots whose address is taken | 2056 - 2061 (-0.4%) | 1098 - 1103 |
+| `own`, and four loop-wide values of `optimize_node` in registers over all its calls (against the ABI, a bound only) | 2060 - 2063 | |
+| `copy,fold` alone | 2044 - 2046 (-1%) | 1119 - 1121 |
+
+What is left in power is in three arrays of two doubles in `optimize_node` (-0x30, -0x40, -0x50), whose addresses go to `make_orthogonal` inside the loop. They are really escaped: this stage counts them as read and written from there to
+the end of their scope, so ignoring `IR_FL_NOREG` would not free them, and the open question below does not matter for power. The values the stage could own are mostly written once and read in a loop with calls, which lose every XMM register;
+even without that loss they are worth nothing measurable. **The 6% belong to the remembered-memory stage:** a stored or loaded `double` stays known until the next call or store that may reach it, and a load of it becomes `movaps`. It
+leaves XMM values out today. Across blocks nothing was measured beyond the bound above; lavaMD was not repeated.
+
+The design as it was, should a program turn up that needs it:
+
+**Worth, by hand** (finished machine code rewritten by `scripts/gccstudy/handasm.py`, steps keep, copy, fold): power -12% cycles, bh -6%, lavaMD -2%; particlefilter, leukocyte and kmeans 0 to 3%. Those numbers are from before
+`GPUCC_XCALL` and `GPUCC_FPCONST`, which have taken part of it. SQLite, zstd, Lua, zlib: nothing to expect.
+
+**A second run of the whole stage with another view, not a second bank in every table.** The stage colours webs of abstract variables; what a variable is, is decided in few places. With a flag `s.fp`, variables 0..15 are XMM0..15 (give out
+0..13 only: 14 and 15 share a bit in the register sets) and slots are the places of `movsd` / `movss`. `vr_do` calls `vr_run` once more behind the run for general registers, on all `len` ops. What changes with the flag:
+
+- `vr_decode`: fields from the `O2D_UX1` ... bits of `O2_DSC`; calls, returns, x87 and vector ops (`vec_du`) as registers they use or write without naming them, which pins them. `vr_prov` follows addresses and must go on decoding
+  general registers.
+- `vr_slot_of`, `vr_acc`, `vr_slots`: `movsd` is 8 bytes wide, `movss` 4. The accesses of general registers are the odd ones here, as floating-point accesses are in the other view.
+- `VR_GP` and `O2_CALLER_SAVED | s.saved` (about ten places): all registers are caller-saved; `vr_choose` has no entry cost and its own order.
+- `vr_is_copy`: `IR_MOVAPS_XX`. `vr_home`: `movsd` / `movss`. `vr_write`: an access that got a register becomes `IR_MOVAPS_XX`; do not touch `used_callee_mask`, do let the frame grow by `nhome`.
+- Off in this view: `VR_LAZY`, `VR_SPLIT`, `VR_SHARE`, `VR_SINK`, `VR_LATE`, `VR_FAINT`, `VR_NEAR`.
+
+**Open before starting.** `IR_FL_NOREG` marks every floating-point slot whose address was ever taken, which would keep the arrays of power in memory; it can be ignored only if volatile locals have a marker of their own
+(`IR_FRAME_KILL` with r1 = 2, see `vr_addr`): not checked for `double` and `float`. A free mode bit for the switch: 0x20000.
+
+**Tests.** `tests/hip/vreg_host.cu` has to run the second view as well (its `Exec` already carries 16 XMM registers, roughly modelled); then `fuzz_xcall.py`, `fuzz_fp.py`, `fuzz_frame.py`, `xslot.c`, `lazysave.c`. Look at bh while at it:
+with `GPUCC_FPCONST` alone it was 3% slower, taken for placement and not proven. Once this stands, `o2_xslot_stage` can go.
