@@ -169,6 +169,7 @@ enum TgtIsa : uint32_t {
     // not an instruction set either: GPUCC_NO_COLD_LAYOUT=1, the lowering leaves arms that __builtin_expect
     // calls unlikely where the source has them (ir_cold_mark; set by the host for the lowering kernel only)
     TGT_NO_COLD_LAYOUT = 1u << 17,
+    TGT_JTAB_LINE = 1u << 18,     // nor this: the code in front of a jump table is kept inside one 64-byte line (field jtab_line)
 };
 // Transforms of the code generator that can be switched off (TargetCfg::fe_off; GPUCC_FE_OFF=<number>).
 enum FeOff : uint8_t {
