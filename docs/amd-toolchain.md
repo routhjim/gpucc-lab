@@ -100,6 +100,28 @@ Comparing the machine code of the same source at -O2 and -O3 (`OPT=-O2 BUILD=bui
 files) stays a cheap check after a change to a large kernel. Compare the functions, not the files: the order of data in an
 object varies from run to run.
 
+## A third defect: a copy inside an all-lanes region (2027-01-01)
+
+Seen as a page fault on an instruction fetch at a wild address in `k_arch_d_parse_to_ir`, or a hang, in some builds and not in
+others with almost the same source. Scalars that do not fit in scalar registers, return addresses among them, are kept in lanes
+of vector registers. Those registers are copied between `s_or_saveexec_b32 sN, -1` and `s_mov_b32 exec_lo, sN`, with all
+lanes on. Where such a pair stands at the top of a block, the vector allocator of clang 22 can put a copy of an ordinary register between
+the two instructions, and the copy then writes all 32 lanes. In `gen_stmt` of one build:
+
+    s_or_saveexec_b32 s105, -1
+    v_dual_mov_b32 v73, v60 :: v_dual_mov_b32 v72, v59      <- split copy, belongs behind the next-but-one line
+    v_mov_b32_e32 v107, v106
+    s_mov_b32 exec_lo, s105
+
+v72 and v73 are callee-saved, but the prologue of `gen_stmt` saves only their active lanes, as it does for every ordinary
+register. `gen_primary_stmt_expr` keeps its return address in lanes 8 and 9 of v73 while it calls `gen_stmt`: a statement
+expression `({ ... })` whose statements took that path returned to an arbitrary address. A target that is not callee-saved, or a copy in a
+kernel, does no harm: nobody keeps anything in those lanes.
+
+All four builds that are known to fault or hang this way have such copies into callee-saved registers, and the build just before
+the one above, which passed the same files, has none: 2 in the one above, 6 or 7 in `gen_local_decl` of `<false, false>` in the other three. What
+the allocator does depends on the whole function, so any edit can bring it in or take it away.
+
 ## What the build does
 
 - `build-hip.sh` compiles device code with `-mllvm -sgpr-regalloc=basic`. The basic allocator spills
@@ -114,7 +136,11 @@ object varies from run to run.
   vector writes in front of its `s_or_b32 exec_lo, exec_lo, ...`. `EXEC_JOIN_CHECK=0` skips it.
   Until 2026-12-31 the checker took the distance of a backward branch for a forward one (`llvm-objdump` prints it as an
   unsigned 16-bit number), and so missed blocks entered from below and could report correct ones.
-- `tests/hip/execjoin/run.sh` (in the gate) tests the checker on five listings and runs it over the
+- The same script reports writes with all lanes on to callee-saved registers that the function did not save with all lanes
+  on (the third defect). A piece with either finding is compiled again with `-mllvm -vgpr-regalloc=basic`, which splits no live ranges and
+  so makes no such copies, and checked again; only if that fails too does the build fail. The build prints both findings and the
+  second attempt.
+- `tests/hip/execjoin/run.sh` (in the gate) tests the checker on small listings and runs it over the
   device objects of the build under test.
 
 ## Limits

@@ -72,11 +72,15 @@ stale() {
   return 1
 }
 
-# exec_join_ok <name> <device object>: true unless scripts/check_exec_join.py finds the defect in it.
+# The same script finds a third defect: a copy by the vector allocator between the two instructions that switch
+# all lanes on and off, which destroys scalars (return addresses too) that a caller keeps in the other lanes.
+# Such a piece is compiled again with the basic vector allocator, which makes no copies; slower code, but right.
+
+# exec_join_ok <name> <device object>: true unless scripts/check_exec_join.py finds a defect in it.
 exec_join_ok() {
   [ "${EXEC_JOIN_CHECK:-1}" != 0 ] && [ -x $LLVM/llvm-objdump ] && command -v python3 >/dev/null || return 0
   $LLVM/llvm-objdump -d --no-show-raw-insn $2 | python3 scripts/check_exec_join.py > $B/$1.xj 2>&1 && return 0
-  { echo "$1: device code that reads a stale register (docs/amd-toolchain.md):"; grep -v '^exec-join check' $B/$1.xj; } >&2
+  { echo "$1: device code that reads a stale register or changes its caller's lanes (docs/amd-toolchain.md):"; grep -v ' check: ' $B/$1.xj; } >&2
   return 1
 }
 
@@ -99,7 +103,9 @@ piece() {
   rm -f $out $out.cmd $B/$u.o
   $pp 2>/dev/null | md5sum > $out.pp.tmp
   if /usr/bin/time -f "$name: %es %MKB" $cmd -o $out.tmp 2> $B/$name.log &&
-     { case $out in *.dev.o) exec_join_ok $name $out.tmp ;; esac; }; then
+     { case $out in *.dev.o) exec_join_ok $name $out.tmp || {
+         echo "$name: again with -vgpr-regalloc=basic" >&2
+         /usr/bin/time -f "$name: %es %MKB (basic vector allocator)" $cmd -mllvm -vgpr-regalloc=basic -o $out.tmp 2> $B/$name.log && exec_join_ok $name $out.tmp; } ;; esac; }; then
     # Dated from before the compiler started, so that an edit made while it ran counts as newer.
     touch -r $out.pp.tmp $out.tmp
     echo "$cmd" > $out.cmd; mv $out.pp.tmp $out.pp; mv $out.tmp $out
