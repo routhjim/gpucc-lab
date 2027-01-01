@@ -5685,6 +5685,7 @@ struct ArchDPool {
     DevBuf ir_to_byte, code_arena, reloc_arena, opt2_pre, opt2_ctl, opt2_slot, opt2_work;
     DevBuf elf_out, elf_szs, elf_offs, sym_map, elf_buf, cub_tmp;
     DevBuf mini_cnts, mini_offs, mini_funcs, mini_aliases, mini_ops, mini_strs, mini_asms;
+    DevBuf vr_arena, vr_ctl;   // GPUCC_VREGS
     DevBuf parse_trace, opt_trace, sm_heavy, pch_memo;
     DevBuf par_funcs, par_chunks, job_par_id, par_ctrl, par_fallback, par_sched;
     DevBuf icf_ht, icf_keys, icf_canon, icf_has_dup, icf_ok, icf_fb, icf_stats;
@@ -5729,7 +5730,7 @@ struct ArchDPool {
         sym_map.release(); elf_buf.release(); cub_tmp.release();
         mini_cnts.release(); mini_offs.release(); mini_funcs.release();
         mini_aliases.release(); mini_ops.release(); mini_strs.release(); mini_asms.release();
-        parse_trace.release(); opt_trace.release(); sm_heavy.release(); pch_memo.release();
+        vr_arena.release(); vr_ctl.release(); parse_trace.release(); opt_trace.release(); sm_heavy.release(); pch_memo.release();
         par_funcs.release(); par_chunks.release(); job_par_id.release();
         par_ctrl.release(); par_fallback.release(); par_sched.release();
         icf_ht.release(); icf_keys.release(); icf_canon.release();
@@ -7371,7 +7372,11 @@ static bool arch_d_backend_pass(
         // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
         // OFF by default since 2026-12-31 17:45: wrong code in a random program (a store of a slot is lost while a load of it reads the register).
         static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 0; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
-        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (s_opt2c << 16);
+        // GPUCC_VREGS=1: registers for whole functions (docs/vregs.md). Off by default. The value is 1 + the mode bits VR_* << 1.
+        static const uint32_t s_vregs = []() { const char* e = getenv("GPUCC_VREGS"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0u; }();
+        const bool vregs = (s_vregs & 1u) && (s_opt2 & 4096u) && !(compile_flags & CF_KERNEL_MODEL);
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (vregs ? O2_TGT_VREG : 0u) | (s_opt2c << 16);
+        if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).
@@ -7388,6 +7393,31 @@ static bool arch_d_backend_pass(
             if (n_big) k_opt2_big<<<n_big, O2_BIG_THREADS>>>(d_o2_ctl + O2C_LIST, d_ir_arena, d_o2_L, d_o2_pre, o2_passes, d_o2_slot, d_meta,
                                                   d_o2_work ? d_o2_work + O2S_WORK * (size_t)warp_blocks * 4u : nullptr, s_opt2b, o2_tgt_w,
                                                   d_ir_facts);
+        }
+        if (vregs) {
+            be_dump("4head", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
+            uint32_t h_sum = 0u;
+            CUDA_CHECK(cudaMemcpy(&h_sum, d_o2_ctl + O2C_SUM_LEN, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+            uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
+            VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
+                      P.vr_arena.ensure<uint32_t>(56ull * h_sum + 4096ull * total_funcs + 16ull), d_vc, o2_passes, s_opt2b, o2_tgt_w, s_vregs >> 1, big_min, total_funcs};
+            uint32_t h_st[VRC_LIST];
+            for (int step = 0; step < 2; step++) {
+                CUDA_CHECK(cudaMemsetAsync(d_vc, 0, VRC_LIST * sizeof(uint32_t)));
+                if (step == 0 && (s_vregs & 0x100u)) { continue; }   // testing: the two halves of opt2 without the stage
+                if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
+                CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
+                const uint32_t n_big = h_st[VRC_BIG] < O2_BIG_CAP ? h_st[VRC_BIG] : O2_BIG_CAP;
+                if (n_big) { if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS>>>(va); }
+                if (step == 0 && getenv("GPUCC_VREGS_STAT")) {
+                    CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
+                    static const char* const nm[VR_NREASON] = {"done", "nothing", "too long", "ops", "jumps", "room", "liveness", "walk", "CHECK"};
+                    fprintf(stderr, "[vregs]");
+                    for (int r = 0; r < VR_NREASON; r++) if (h_st[VRC_STAT + r]) fprintf(stderr, " %s %u (%u ops)", nm[r], h_st[VRC_STAT + r], h_st[VRC_STAT + VR_NREASON + r]);
+                    fprintf(stderr, "\n");
+                }
+                if (step == 0) be_dump("4vreg", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
+            }
         }
     }
     CUDA_CHECK(cudaEventRecord(P.ev1));

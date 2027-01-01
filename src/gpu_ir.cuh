@@ -846,10 +846,11 @@ struct IrFuncMeta {
     uint32_t ir_off;
     uint32_t ir_len;
     uint8_t  used_callee_mask; // bit 0=RBX, 1=R12, 2=R13, 3=R14, 4=R15
+    uint8_t  vr;               // GPUCC_VREGS: 1 = opt2 stopped behind the loop stage, 2 = k_vreg is through (0 otherwise, set by k_vreg_clear)
     int32_t  callee_save_base; // negative rbp offset where callee-saved regs are stored
 };
 
-#if GPUCC_PARTS & (GPUCC_PART_OPT | GPUCC_PART_HOST)  // optimizer and lowering, to the end of the file
+#if GPUCC_PARTS & (GPUCC_PART_OPT | GPUCC_PART_VREG | GPUCC_PART_HOST)  // optimizer and lowering, to the end of the file
 #define GPUCC_KERNELS_IN GPUCC_PART_OPT
 #include "build_parts.cuh"
 #include "gpu_ir_opt2.cuh"
@@ -2324,4 +2325,5 @@ __global__ void k_arch_d_lower_x86(
         GPUCC_REJOIN();  // AMD: all lanes must re-join before the next pass reads lane 0's slot
     }
 }
-#endif // GPUCC_PART_OPT | GPUCC_PART_HOST
+#include "gpu_ir_vreg_k.cuh"
+#endif // GPUCC_PART_OPT | GPUCC_PART_VREG | GPUCC_PART_HOST
