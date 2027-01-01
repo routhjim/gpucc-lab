@@ -493,6 +493,14 @@ static inline void emit_ir_func_body(
             case IR_CVTTSS2SI64:out.append("\tcvttss2siq ", 12); app_xmm(o.r2); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n'); break;
             case IR_MINSD: case IR_MAXSD: case IR_MINSS: case IR_MAXSS:
                 out.append(o.op == IR_MINSD ? "\tminsd " : o.op == IR_MAXSD ? "\tmaxsd " : o.op == IR_MINSS ? "\tminss " : "\tmaxss ", 7); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_FPC: {       // (the constant goes into a section of its own)
+                static const char* const nm[FPC_N] = {"movsd", "addsd", "subsd", "mulsd", "divsd", "ucomisd", "movss", "addss", "subss", "mulss", "divss", "ucomiss", "andps", "xorps"};
+                const uint32_t z = ir_fpc_size(o.r2);
+                char b[160];
+                const int l = z == 4u ? snprintf(b, sizeof b, "\t.pushsection .rodata\n\t.p2align 2\n9:\t.long 0x%x\n\t.popsection\n\t%s 9b(%%rip), ", (unsigned)(uint32_t)o.imm, nm[o.r2])
+                            : snprintf(b, sizeof b, "\t.pushsection .rodata\n\t.p2align %d\n9:\t.quad 0x%llx%s\n\t.popsection\n\t%s 9b(%%rip), ", z == 16u ? 4 : 3, (unsigned long long)o.imm, z == 16u ? ", 0" : "", nm[o.r2]);
+                out.append(b, (size_t)l); app_xmm(o.r1); out.push_back('\n'); break;
+            }
             case IR_SQRTSD:     out.append("\tsqrtsd ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_SQRTSS:     out.append("\tsqrtss ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_CLABEL:
@@ -1014,7 +1022,7 @@ static inline bool assemble_mini_funcs_inproc(
         const IrOp* ops = pack.ops.data() + fd.op_off;
         uint32_t n = fd.op_len;
         ir_pos.resize(n);
-        std::vector<std::pair<uint32_t, uint32_t>> p32_at;
+        std::vector<std::pair<uint32_t, uint32_t>> p32_at, fpc_at;
         MiniFuncAsmCtx fctx;
 
         for (uint32_t i = 0; i < n; i++) {
@@ -1062,6 +1070,7 @@ static inline bool assemble_mini_funcs_inproc(
                     break;
                 case IR_UD2: enc.ud2(); break;
                 case IR_UD2_P32: ir_emit_ud2_p32(enc, o.r1); break;
+                case IR_FPC: ir_emit_fpc(enc, o); fpc_at.push_back({i, enc.pos()}); break;
                 case IR_P32_DEC: case IR_P32_ENC: ir_emit_p32(enc, o); p32_at.push_back({i, enc.pos()}); break;
                 case IR_RET: enc.ret(); break;
                 case IR_LEAVE:
@@ -1275,13 +1284,26 @@ static inline bool assemble_mini_funcs_inproc(
             for (uint32_t b = 0; b < t.nb; b++) { const uint32_t q = end - (at + t.back[b] + 4u); for (uint32_t k = 0; k < 4u; k++) t.b[t.back[b] + k] = (uint8_t)(q >> (8u * k)); }
             for (uint32_t k = 0; k < t.n; k++) enc.emit8(t.b[k]);
         }
+        const uint32_t code_end = enc.pos();
+        if (!fpc_at.empty()) {                     // floating-point constants
+            while (enc.pos() & 15u) enc.emit8(0xCC);
+            const uint32_t at = enc.pos(); FpcPool pool;
+            for (uint32_t s = 16u; s >= 4u; s >>= 1)
+                for (const auto& [i, end] : fpc_at) {
+                    if (ir_fpc_size(ops[i].r2) != s) continue;
+                    const uint32_t q = at + pool.place(ops[i]);
+                    enc.patch32(end - 4u, q - end);
+                    while (enc.pos() < q) enc.emit8(0);
+                    if (enc.pos() == q) for (uint32_t k = 0; k < s; k++) enc.emit8(k < 8u ? (uint8_t)(ops[i].imm >> (8u * k)) : (uint8_t)0);
+                }
+        }
         uint32_t fn_end = enc.pos();
         // Pass 2: Patch all JMP / JCC displacements & inline-asm C-label fixups
         for (uint32_t i = 0; i < n; i++) {
             uint8_t op = ops[i].op;
             if (op == IR_JMP || op == IR_JCC) {
                 uint32_t tgt_ir = (uint32_t)ops[i].imm;
-                uint32_t tgt_byte = (tgt_ir < n) ? ir_pos[tgt_ir] : fn_end;
+                uint32_t tgt_byte = (tgt_ir < n) ? ir_pos[tgt_ir] : code_end;
                 if (op == IR_JCC && ops[i].r1 == IR_CC_JTAB) {   // table entry: offset from the start of the table
                     enc.patch32(ir_pos[i], tgt_byte - (ir_pos[i] - 4u * ops[i].aux));
                     continue;
