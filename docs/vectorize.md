@@ -526,6 +526,10 @@ the old way (`int f(a) int *a; {`) are read.
 
 viterbi (MultiSource): 6.28 -> 2.62 of gcc -O3.
 
+**Short loops that stay scalar.** A loop of at most 8 steps over an array in the frame (or in a structure there, `local.A`) is left alone when the function also uses at least
+half as many of its elements one by one, with literal subscripts. Written out, such a loop leaves every element in a register of its own; a vector loop keeps the whole array in
+memory for all the other uses. The rounds of Mbed TLS's SHA-256 are the case: 0.84 of gcc's instructions, 1.01 with their two loops as vectors.
+
 Tests of both: `tests/hip/vector/walk.c`, `member.c`, `char.c`, `fuzz_walk.py`.
 
 ## Constant-size copies (`GPUCC_VECTOR_COPY=1`, off by default)

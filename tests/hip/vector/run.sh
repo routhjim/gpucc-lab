@@ -10,7 +10,6 @@ fail=0
 ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
 R=$PWD/tests/hip/grun.sh
-export GPUCC_VECTOR_MEMBERS=1   # structure members in loops: still off by default, tested here
 cc() { $R 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
 
 # 1. the instruction table: every row, several operand combinations, against objdump
@@ -122,7 +121,7 @@ for t in walk member char; do
   GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 cc $T/$t.c -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with both switches off" || bad "$t, off"; rm -f $W/wm.vec
 done
 [ "$(grep -c "stepped pointer.*elements per vector" $W/walk.rep)" -ge 17 ] && ! grep -E ": n_(twice|cond|self|bound|cnt|down|str|brk): " $W/walk.rep | grep -q "elements per vector" && ok "stepped pointers: the right loops" || bad "stepped pointers: which loops"
-[ "$(grep -E ": [mhk]_[a-z]*: .*elements per vector" $W/member.rep | wc -l)" -ge 11 ] && ! grep ": n_" $W/member.rep | grep -q "elements per vector" && ok "members: the right loops" || bad "members: which loops"
+[ "$(grep -E ": [mhk]_[a-z]*: .*elements per vector" $W/member.rep | wc -l)" -ge 11 ] && ! grep ": n_" $W/member.rep | grep -q "elements per vector" && [ "$(grep -c ": n_rounds.*a short loop over an array whose elements are used one by one" $W/member.rep)" = 4 ] && ok "members: the right loops" || bad "members: which loops"
 gcc -O1 -fwrapv -funsigned-char -w $T/char.c -o $W/wm.gcc && $W/wm.gcc > $W/wm.ref; cc -funsigned-char $T/char.c -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "char, -funsigned-char" || bad "char, -funsigned-char"
 for k in 1 2 3; do python3 $T/fuzz_walk.py $k 40 > $W/fw$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fw$k.c -o $W/fw.gcc && $W/fw.gcc > $W/fw.ref
   rm -f $W/fw.vec; cc $W/fw$k.c -o $W/fw.vec && timeout 60 $W/fw.vec | cmp -s - $W/fw.ref && ok "40 random loops of these kinds, seed $k" || bad "40 random loops of these kinds, seed $k"; done
