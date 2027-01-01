@@ -180,6 +180,7 @@ enum FeOff : uint8_t {
     FE_NO_CONST_CALL    = 1u << 3,   // __ctype_b_loc() and the like are called in the loop, every time (gpu_cg_constcall.cuh)
     FE_NO_FP_FOLD       = 1u << 5,   // floating-point arithmetic on constants happens when the program runs (also set by -frounding-math)
     FE_TABLE_TOKS       = 1u << 6,   // the tokens of a `static const` table count against the limits for inlining
+    FE_NO_SELF_LARGE    = 1u << 7,   // a recursive function of more than inline_max_toks tokens, or with a loop, is not copied into itself
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
@@ -384,6 +385,7 @@ inline __host__ __device__ uint32_t inl5_fn_budget(uint32_t cf, uint32_t toks) {
 }
 // Self-inlining (docs/inlining.md): the callee tokens a recursive function of `toks` body tokens may absorb as copies
 // of itself. (k_generate's IR arena is sized for a growth factor of 7.)
+static constexpr uint32_t INL5_SELF1_TOKS = 256u;   // longest body of a function that calls itself from one place
 static constexpr uint32_t INL5_SELF_DEPTH = 4u;     // most levels of copies
 inline __host__ __device__ uint32_t inl5_self_budget(uint32_t cf, uint32_t toks) {
     const uint32_t b = inl5_budget(cf), t = toks * 7u + INL5_REL_BASE;

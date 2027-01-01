@@ -1813,7 +1813,9 @@ __global__ void k_classify_trivial(
         if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
         uint32_t self_n = 0u;
         const uint32_t tab_n = (tlen > pgo_max && tlen <= INL5_TABLE_TOKS && !(env.tgt.fe_off & FE_TABLE_TOKS)) ? cls_table_toks(f_kind, body_s, body_e) : 0u;
-        if (tlen - tab_n > pgo_max) facts |= INLF_BIG;
+        // A function that calls itself from one place is only ever copied into itself (below), so it may be larger and contain a loop.
+        const bool big = tlen - tab_n > pgo_max, maybe_self = big && tlen <= INL5_SELF1_TOKS && !(env.tgt.fe_off & (FE_NO_SELF_INLINE | FE_NO_SELF_LARGE));
+        if (big && !maybe_self) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
         if (!(facts & (INLF_BIG | INLF_SIG | INLF_SHAPE))) {
@@ -1895,8 +1897,10 @@ __global__ void k_classify_trivial(
             if (self_other || (self_calls && ((env.tgt.fe_off & FE_NO_SELF_INLINE) ||
                                               inl5_self_levels(env.compile_flags, tlen, self_calls) == 0u))) facts |= INLF_RECURSIVE;
             else self_n = self_calls;
+            if (maybe_self && self_n != 1u) facts |= INLF_BIG;
         }
-        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
+        const bool self_loop = self_n == 1u && !(env.tgt.fe_off & FE_NO_SELF_LARGE);
+        if ((facts & INLF_LOOP) && !self_loop && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;

@@ -16,7 +16,7 @@ import gapclass as G
 W = G.W; CYC = 400003
 
 
-def base(f): return re.sub(r"(\.(constprop|isra|part|cold|lto_priv)(\.\d+)?)+$", "", f)
+def base(f): return re.sub(r"_(body|bmi2|default)$", "", re.sub(r"(\.(constprop|isra|part|cold|lto_priv)(\.\d+)?)+$", "", f))   # (the second: zstd's names for copies of one function)
 
 
 def measure(n, l):

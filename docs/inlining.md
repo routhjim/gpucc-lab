@@ -46,6 +46,11 @@ number of levels at every call, at most 4, as long as all copies together stay w
 (`inl5_self_levels`). `TreeAdd` of Olden treeadd gets two levels: seven nodes per call instead of one. The number of calls of itself
 is counted by `k_classify_trivial` and kept in `SymRec::val`.
 
+A function that calls itself from exactly one place may have 256 tokens and a loop around the call: a walk over a tree with a loop over the children. Its code grows with the
+number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens): 1312 -> 1160 million cycles, four rounds all the same way. `GPUCC_FE_OFF=128` switches this off.
+Measured and left out, in the same way: inlining a static function with a single caller whatever its size (SQLite's parser: 2% slower with `yy_shift` and `yy_find_shift_action`, 1.5% faster with `sqlite3Parser` as well; kmeans 0.5%
+slower), and a limit of 160 or 256 tokens with loops for everybody (power 3.5% slower, Lua 43% slower with 160, SQLite's code 37 to 65% larger).
+
 ## Loops with a constant trip count
 
 `for (i = C; i < D; i++)` with an `int` counter, at most 8 iterations and at most 288 body tokens over all of them (inner
@@ -107,7 +112,7 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
-| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below), 64 tokens of tables count |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below), 64 tokens of tables count, 128 larger recursive functions are not copied |
 | `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 
