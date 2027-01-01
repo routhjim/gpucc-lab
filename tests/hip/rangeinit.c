@@ -27,6 +27,7 @@ static void show(const char *n, const void *p, int w) { const int *q = p; printf
     for (int i = 0; i < 3; i++) printf("%d %d %d %d %s %d | ", X##10[i].a, X##10[i].b, X##10[i].c, X##10[i].e, X##10[i].s ? X##10[i].s : "-", X##10[i].p ? X##10[i].p == &g1 ? 1 : 2 : 0); \
     for (int i = 0; i < 6; i++) printf("%d ", X##11[i] ? X##11[i]() : 0); printf("%zu\n", sizeof X##9);
 OBJECTS(static, file)
+struct Z { int a : 3; int : 0; int c : 4; int : 7; int d : 5; } z0 = { 1, 2, 3 }, z1[] = { 1, 2, 3, 3, 2, 1, 1 };
 static int big[9000] = { [0 ... 8999] = 3, [4500 ... 4600] = 4 };
 static int rest(void) {
     int a[1000] = { [0 ... 999] = f() }; struct S s[3] = { [0 ... 2].v[1 ... 2] = f(), f() }; int m[4][3] = { [0 ... 3][1] = f(), [2] = { f(), [1] = f() } };
@@ -35,6 +36,7 @@ static int rest(void) {
     struct S one = { 5, { 6 }, "q" }, t[3] = { [0 ... 1] = one, one }, u[] = { one, 1, 2, 3, 4, "r", one }; SHOW(t); printf("%zu %d %d %s\n", sizeof u / sizeof *u, u[1].v[2], u[2].k, u[1].n);
     sum = 0; for (int i = 0; i < 9000; i++) sum += big[i]; printf("%d\n", sum);
     { int x = 7; struct S w[3] = { x, 2, HI }, y = { x, { x + 1, x } }; struct P q = { x, LO, x, x }; SHOW(w); SHOW(y); printf("%d %d %d %d\n", q.a, q.b, q.c, q.e); }
+    { int v = 2; struct Z z2 = { 1, v, 3 }; printf("%d %d %d %d %d %zu %d %d %d\n", z0.a, z0.c, z0.d, z1[1].c, z1[2].a, sizeof z1 / sizeof *z1, z2.a, z2.c, z2.d); }
     show("literal", (int [4][2]){ [0 ... 2][1] = 5, 6 }, 8); return 0;
 }
 int main(void) {

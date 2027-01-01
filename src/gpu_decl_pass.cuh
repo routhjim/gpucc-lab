@@ -5511,6 +5511,8 @@ __device__ inline void write_data_scalar(TuEnv& env, uint32_t data_off, uint32_t
 // ---- Designators: the way from the aggregate of a braced list to the object a value initialises ----
 // One level per aggregate on the way. `[lo ... hi]` selects several elements at once: the value goes to all of them, and what
 // follows without a designator goes on behind the last one (GNU C). Used for static and for automatic objects.
+// `int : 3;`, `int : 0;`: no value of a list is for them
+__device__ __forceinline__ bool ip_unnamed(const FieldRec& f) { return f.name_len == 0u && !f.is_anon; }
 struct InitLev { uint32_t tid, len, lo, hi; bool arr; };   // arr: elements of type tid, len of them (UINT32_MAX: open); else a struct or union
 struct InitPath {
     InitLev l[12]; uint32_t n; uint32_t leaf; uint8_t bw, bo; bool bad;
@@ -5578,7 +5580,7 @@ template <class CE> __device__ __forceinline__ void ip_parse(TuEnv& env, TokCurs
 static __device__ __noinline__ bool ip_down(TuEnv& env, const TokenStreamSoA* ts, void* dscr, InitPath& p) {
     const TypeRec t = env.types[p.leaf];
     uint32_t k = 0;
-    if (t.kind != TY_ARRAY) while (k < t.members_count && env.fields[t.members_start + k].name_len == 0u && env.fields[t.members_start + k].bit_width) k++;
+    if (t.kind != TY_ARRAY) while (k < t.members_count && ip_unnamed(env.fields[t.members_start + k])) k++;
     ip_push(env, ts, dscr, p, k, k);
     return !p.bad;
 }
@@ -5588,7 +5590,7 @@ static __device__ __noinline__ bool ip_next(TuEnv& env, InitPath& p) {
     for (uint32_t k = p.n; k-- > 1u;) {
         InitLev& v = p.l[k];
         uint32_t i = v.hi + 1u;
-        if (!v.arr) { const TypeRec& t = env.types[v.tid]; while (i < v.len && env.fields[t.members_start + i].name_len == 0u && env.fields[t.members_start + i].bit_width) i++; }
+        if (!v.arr) { const TypeRec& t = env.types[v.tid]; while (i < v.len && ip_unnamed(env.fields[t.members_start + i])) i++; }
         if (i >= v.len) continue;
         v.lo = v.hi = i; p.n = k + 1u;
         if (v.arr) { p.leaf = v.tid; p.bw = p.bo = 0; }
@@ -5645,17 +5647,19 @@ static __device__ __noinline__ bool ip_whole_auto(const TokCursor& cur, TuEnv& e
     if (k == TK_INT || k == TK_FLOAT || k == TK_CHAR || k == TK_STR || ((k == TK_MINUS || k == TK_PLUS) && (k1 == TK_INT || k1 == TK_FLOAT))) return false;
     TokCursor q{cur.ts, cur.pos, cur.end, cur.dscr};
     ip_skip_value(q);
+    // Only short plain expressions are looked at: finding out a type takes much stack, and this stands deep in the code generator. The
+    // others (calls of macros with statements in them, ...) are taken for a structure, as an initialiser that long usually is one.
+    if (q.pos - cur.pos > 24u) return true;
+    for (uint32_t i = cur.pos; i < q.pos; i++) { const uint8_t x = __ldg(cur.kinds + i); if (x == TK_LBRACE || x == TK_TYPEOF || x == TK_ASM || x == TK_EXTENSION || x == TK_QUEST) return true; }
     TokCursor v{cur.ts, cur.pos, q.pos, cur.dscr};
-    const uint32_t e = resolve_expr_type_id(v, env, ltabs, 1);
+    const uint32_t e = resolve_expr_type_id(v, env, ltabs, 14);
     return e >= env.max_types || env.types[e].kind == TY_STRUCT || env.types[e].kind == TY_UNION;   // (not known: as before)
 }
-// Is there one more value without a designator? (the comma is taken only then)
-__device__ inline bool ip_more(TokCursor& cur) {
+// Is there one more value without a designator, behind the comma at cur?
+__device__ inline bool ip_is_more(const TokCursor& cur) {
     if (cur.kind() != TK_COMMA) return false;
     const uint8_t k = cur.kind(1);
-    if (k == TK_RBRACE || k == TK_DOT || k == TK_LBRACK || k == TK_EOF || (k == TK_IDENT && cur.kind(2) == TK_COLON)) return false;
-    cur.pos++;
-    return true;
+    return !(k == TK_RBRACE || k == TK_DOT || k == TK_LBRACK || k == TK_EOF || (k == TK_IDENT && cur.kind(2) == TK_COLON));
 }
 // A static object's bytes [off, off + size) are initialised again: nothing of the value before stays, its relocations become void.
 // rel0: the first relocation that can belong to the object.
@@ -5697,9 +5701,10 @@ static __device__ __noinline__ uint32_t emit_global_path(TokCursor& cur, TuEnv& 
             for (uint32_t k = 0, last = 0; k < p.n; k++) {   // another member of a union: what the one before had beyond this one goes
                 last = ip_rel(env, p.l[k], p.l[k].lo);
                 if (p.l[k].arr || env.types[p.l[k].tid].kind != TY_UNION) continue;
-                InitPath u = p; u.n = k;
+                const uint32_t pn = p.n; p.n = k;   // (the path down to the union)
                 const uint32_t un = env.types[p.l[k].tid].size, me = env.types[env.fields[env.types[p.l[k].tid].members_start + p.l[k].lo].type_id].size;
-                for (uint64_t m = 0, c = ip_targets(u); m < c && me < un; m++) { const uint32_t o = data_off + ip_target(env, u, m) + last; for (uint32_t b = o + me; b < o + un && b < env.data_cap; b++) env.data[b] = 0; }
+                for (uint64_t m = 0, c = ip_targets(p); m < c && me < un; m++) { const uint32_t o = data_off + ip_target(env, p, m) + last; for (uint32_t b = o + me; b < o + un && b < env.data_cap; b++) env.data[b] = 0; }
+                p.n = pn;
             }
             if (again) {
                 for (uint64_t m = 0; m < n; m++) { const uint32_t o = data_off + ip_target(env, p, m); if (o >= env.data_cap) break; for (uint32_t b = o; b < o + size && b < env.data_cap; b++) env.data[b] = 0; }
@@ -5723,10 +5728,8 @@ static __device__ __noinline__ uint32_t emit_global_path(TokCursor& cur, TuEnv& 
                 }
             }
         }
-        if (cur.pos == before || !(cur.kind() == TK_COMMA)) break;
-        InitPath nx = p;
-        if (!ip_next(env, nx) || !ip_more(cur)) break;
-        p = nx;
+        if (cur.pos == before || !ip_is_more(cur) || !ip_next(env, p)) break;
+        cur.pos++;
     } while (true);
     return hi0 + 1u;
 }
@@ -6025,8 +6028,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
                     if (!cur.match(TK_ASSIGN) && old_desig) cur.match(TK_COLON);
                 }
                 // an unnamed bit-field (`int : 4;`) takes no initialiser
-                while (fidx < t.members_count && env.fields[t.members_start + fidx].name_len == 0u &&
-                       env.fields[t.members_start + fidx].bit_width > 0) fidx++;
+                while (fidx < t.members_count && ip_unnamed(env.fields[t.members_start + fidx])) fidx++;
                 if (fidx < t.members_count) {
                     const FieldRec& f = env.fields[t.members_start + fidx];
                     if (t.kind == TY_UNION ? seen != 0ull : (!f.bit_width && (fidx >= 64u || ((seen >> fidx) & 1ull)))) {   // once more
@@ -6099,7 +6101,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
             bool first = true;
             for (uint32_t k = 0; k < t.members_count; k++) {
                 const FieldRec f = env.fields[t.members_start + k];
-                if (f.name_len == 0u && f.bit_width > 0) continue;
+                if (ip_unnamed(f)) continue;
                 if (!first && !next_elem()) return;
                 first = false;
                 const uint32_t before = cur.pos;
@@ -6165,7 +6167,8 @@ __device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint3
             for (bool more = !p.bad; more;) {
                 while (!p.bw && !(automatic ? ip_whole_auto(cur, env, p.leaf, ltabs) : ip_whole(cur, env, p.leaf, ltabs))) if (!ip_down(env, cur.ts, cur.dscr, p)) break;
                 ip_skip_value(cur);
-                more = !p.bad && ip_next(env, p) && ip_more(cur);
+                more = !p.bad && ip_is_more(cur) && ip_next(env, p);
+                if (more) cur.pos++;
             }
             if (p.bad) ip_skip_value(cur);
             idx = hi + 1u;

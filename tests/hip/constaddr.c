@@ -18,7 +18,11 @@ static int scope2(int arr) { { extern int arr[]; arr[0] += 100; } return arr; }
 static int pre(int *p, int i) { int *q, j; __builtin_prefetch(p++); __builtin_prefetch((q = p), 0, 0); __builtin_prefetch(&p[j = i], 1, 3); __builtin_prefetch(p); return *q * 100 + j; }
 struct S2 { int a, b; } ss[4]; int *q1 = &arr[1] + 2, *q2 = &mat[1][0] + 2, *q3 = &arr[5] - 2; struct S2 *q4 = &ss[0] + 2, *q5 = &ss[3] - 1; char *q6 = (char *)&arr[1] + 2; int *q7 = (int *)ss + 3;
 long q8 = (long)arr - 4 + 8; int *q9 = arr + 5 - 2, *q10 = arr - 1 + 3; char *q11 = (char *)arr + 3;
+// ?: between addresses, NULL in it (the kernel's PTR_IF), tables
+const char *c11 = 1 ? "yes" : "no", *c12[] = { sizeof(long) == 8 ? "64" : "32", "x" }; int *c13 = 0 ? &v : arr + 1, *c14 = (1) ? (arr) : ((void *)0), *c15 = (0) ? (arr) : ((void *)0), (*c16)(int) = 1 ? fn : 0;
+struct ops { int (*a)(int), (*b)(int); } c17 = { .a = ((1) ? (fn) : ((void *)0)), .b = ((0) ? (fn) : ((void *)0)) };
 int main(void) {
+    printf("%s %s %s %d %d %d %d %d %d\n", c11, c12[0], c12[1], *c13, c14 == arr, c15 == 0, c16 == fn, c17.a == fn, c17.b == 0);
     static int *l1 = &(t + 1)->in[1].v[3], *l2 = arr + 2 + 3; static struct S ls[2] = { { 9 }, { 8, "l", { { 0 } }, ls + 1 } }, *l3 = (ls + 1)->in[0].v == 0 ? 0 : &(*(ls + 1));
     printf("%d %d %d %d %d %d %d\n", *p1, *p2, *p3, *p4, *p5, *p6, *p7);
     printf("%d %d %d %d %d %d %d\n", *p8, *p9, *p10, *p11, *p12, *p13, *p14);
