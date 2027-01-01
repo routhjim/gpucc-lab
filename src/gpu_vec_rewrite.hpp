@@ -54,6 +54,7 @@ struct Options {
     int  min_vectors = 2;      // the guard wants at least this many full vectors
     bool wide_copy = false;    // memcpy / memmove of a literal 16, 32, 48 or 64 bytes become 16-byte moves
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
+    std::vector<size_t> no_outer;    // the same for outer_sum(): the copies as written behind exchanged nests
     std::vector<size_t> keep_from;   // source offsets of nests that stay as written (their exchange gave no vector loop)
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
     bool lap = true;           // the remainder as one vector that overlaps the last one (GPUCC_VECTOR_LAP=0: off)
@@ -64,6 +65,7 @@ struct Options {
     bool walk = true;          // loops that step pointers become loops with subscripts, see walk() (GPUCC_VECTOR_WALK=0: off)
     bool index = true;         // `k = i + n * j; x[k] = ..`: the temporary becomes the counter plus a constant (GPUCC_VECTOR_INDEX=0: off)
     bool down = true;          // `for (i = n - 1; i >= 0; i--)` from the lowest element up where the order is free (GPUCC_VECTOR_DOWN=0: off)
+    bool outer = true;         // `for (j) { s = 0; for (k) s += a[i][k] * b[k][j]; c[i][j] = s; }`: one lane per j, see outer_sum() (GPUCC_VECTOR_OUTER=0: off)
     bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
                                // kept over the enclosing loop, see `Row` (GPUCC_VECTOR_TIGHT=0: off)
     bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the
@@ -259,7 +261,7 @@ struct BlockFn { uint32_t s, lp, rp, lb, rb; };      // a static function: its d
 class Rewriter {
     friend class BlockVec;
     bool block(uint32_t q, uint32_t fend, std::string& out, std::string& what);     // gpu_block_vec.hpp
-    std::unordered_map<std::string_view, BlockFn> block_fn;
+    std::unordered_map<std::string_view, BlockFn> block_fn, sum_fn;
 public:
     // (toks: the tokens of src, when somebody has them already)
     Rewriter(std::string_view src, const Options& o, std::vector<Tok>* toks = nullptr) : s(src), opt(o) { if (toks && !toks->empty()) { T.swap(*toks); return; } T.reserve(src.size() / 3 + 16); lex(s, T); }
@@ -268,7 +270,7 @@ public:
     std::vector<std::pair<size_t, std::string>> adds;       // text that goes in at a place: in front of and behind the loop over the rows (row_pre)
     std::string row_pre; uint32_t row_t0 = 0, row_t1 = 0;
     // An interchanged nest: what replaces it, and where in that text the new inner loop begins.
-    struct NestRep { uint32_t t0, t1; std::string text; size_t inner_rel; uint32_t inner_for_off; std::string fn, outer, inner, what; bool split = false, walk = false; };
+    struct NestRep { uint32_t t0, t1; std::string text; size_t inner_rel; uint32_t inner_for_off; std::string fn, outer, inner, what; bool split = false, walk = false, direct = false; size_t orig_rel = 0; };
     std::vector<NestRep> nest_reps;
     uint32_t tok_off(uint32_t i) const { return T[i].off; }
     uint32_t tok_end(uint32_t i) const { return T[i].off + T[i].len; }
@@ -370,6 +372,12 @@ public:
                 }
                 if (fend - q < 200) for (uint32_t j = p; j < lp; j++) if (is(j, "static")) { block_fn[tx(lp - 1)] = {p, lp, q - 1, q, fend}; break; }
             }
+            if (opt.outer && fend - q < 150 && q > 2 && is(q - 1, ")")) {       // (for sum_call())
+                uint32_t lp = q - 1; int d = 0, fors = 0;
+                for (; lp > p; lp--) { if (is(lp, ")")) d++; else if (is(lp, "(") && --d == 0) break; }
+                for (uint32_t j = q; j < fend; j++) fors += T[j].c0 == 'f' && is(j, "for");
+                if (lp > p && fors == 1 && is_name(lp - 1)) sum_fn[tx(lp - 1)] = {p, lp, q - 1, q, fend};
+            }
             if (!opt.loops) { while (scopes.size() > 1) scopes.pop_back(); p = fend + 1; continue; }
             uint32_t i = q;
             while (i <= fend) {
@@ -439,12 +447,20 @@ public:
                         if ((opt.index && sv_why == "temporary in a subscript" && index_temps(i, fe, nr)) || (opt.down && sv_why == "the counter runs downwards" && upwards(i, fe, nr))) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
                         var = sv_var; why = sv_why; past_header = sv_ph;
                     }
-                    if (opt.interchange && !fn_asm && fe <= fend) {
+                    if (opt.outer && opt.interchange && !fn_asm && fe <= fend && !kept(i)) {
+                        const std::string sv_var = var, sv_why = why; const bool sv_ph = past_header;
+                        NestRep nr;
+                        if (sum_call(i, fe, nr)) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
+                        var = sv_var; why = sv_why; past_header = sv_ph;
+                    }
+                    if ((opt.interchange || opt.outer) && !fn_asm && fe <= fend) {
                         // a nest whose inner loop walks down the rows: the loops change places (the
                         // new text is scanned again by rewrite(), which then sees a loop along a row)
                         const std::string sv_var = var, sv_why = why; const bool sv_ph = past_header;
                         NestRep nr;
-                        if (std::find(opt.keep_from.begin(), opt.keep_from.end(), (size_t)tok_off(i)) == opt.keep_from.end() && nest(i, fe, nr)) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
+                        if (nest(i, fe, nr)) {
+                            if (nr.direct) { reps.push_back({i, fe, nr.text}); if (report) report->push_back(fname + ": " + nr.what + pos_tag(i)); i = fe; continue; }
+                            nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
                         var = sv_var; why = sv_why; past_header = sv_ph;
                     }
                     if (report && past_header) report->push_back(fname + ": loop over " + var + " not vectorised: " + (why.empty() ? "shape" : why) + pos_tag(i));
@@ -1106,6 +1122,7 @@ private:
                     if (c1) { nuse |= 2; if (!last || c1 == 2) nuse |= 8; }
                     if (c0 == 2 || c1 == 2) nuse |= 16;
                     if (c0 == 2 || (c0 && c1)) nuse |= 32;
+                    if (N[e].op != Node::LOOPVAR && !signed_only(e)) nuse |= 64;
                     continue;
                 }
                 const int st = step_of(e);
@@ -1120,11 +1137,13 @@ private:
             }
             const bool arr = sy->ptr == 0 && sy->dims == k;
             const bool ptr = sy->ptr == 1 && sy->dims == 0 && k == 1;
-            if ((!arr && !ptr) || sy->k == K_NONE) return bad("array shape or element type");
+            // rows through pointers, `int **m` or `int *m[N]`: for outer_sum() only
+            const bool rowp = nest_mode && opt.outer && k == 2 && sy->k != K_NONE && ((sy->ptr == 2 && sy->dims == 0) || (sy->ptr == 1 && sy->dims == 1));
+            if ((!arr && !ptr && !rowp) || sy->k == K_NONE) return bad("array shape or element type");
             if (nest_mode) {
                 NRef nr; nr.t0 = t0; nr.t1 = pos; nr.use = nuse;
                 for (uint32_t t = t0; t < pos; t++) { nr.text += std::string(tx(t)); nr.text += ' '; }   // (spelling without regard to white space)
-                nr.name = name; nr.sym = *sy;
+                nr.name = name; nr.sym = *sy; nr.row = rowp;
                 nrefs.push_back(nr);
                 int n = mk(Node::REF, -1, -1, t0); N[n].ref = (int)nrefs.size() - 1; N[n].k = sy->k;
                 return n;
@@ -2051,8 +2070,10 @@ private:
     bool nest_mode = false;
     static constexpr long nest_strip = 256;
     std::string var2;           // the inner counter (var: the outer one)
-    struct NRef { uint32_t t0 = 0, t1 = 0; int use = 0; bool stored = false, in_s = false; std::string text, name; Sym sym; };   // use: 1 outer, 2 inner, 4 / 8: not in the last subscript or with a factor, 16: some factor (addresses need not grow with the counters), 32: not usable for a stored element (different outer counts might give one element)
+    struct NRef { uint32_t t0 = 0, t1 = 0; int use = 0; bool stored = false, in_s = false; std::string text, name; Sym sym; bool row = false; };   // (64: unsigned arithmetic in a subscript) use: 1 outer, 2 inner, 4 / 8: not in the last subscript or with a factor, 16: some factor (addresses need not grow with the counters), 32: not usable for a stored element (different outer counts might give one element)
     std::vector<NRef> nrefs;
+    struct Part { uint32_t a, b; bool loop; };   // loop: [a, b) is the body of an inner loop, else plain statements
+    std::vector<Part> parts;
     struct Hdr { uint32_t lp = 0, rp = 0, s1 = 0, s2 = 0, c0 = 0, start0 = 0, var_tok = 0; std::string var; Sym vs; bool declared = false, incl = false, down = false; };
     // `for (` [type] v = start `;` v < bound | v <= bound `;` v++ `)` at token i, or (Hdr::down)
     // `v > bound | v >= bound; v--` with a signed counter
@@ -2108,6 +2129,8 @@ private:
     // a row, one element per instance (see nest()).
     struct NTemp { std::string name; Kind k; bool declared; };
     std::vector<NTemp> ntemps;
+    struct NStmt { int temp, ref; char op; int val; bool in_s; uint32_t at; };   // ntemps[temp] or nrefs[ref] `op=` N[val]; op 0: a plain assignment
+    std::vector<NStmt> nstmts;
     std::vector<std::pair<uint32_t, uint32_t>> ntypes;   // tokens of the types of those declared in the nest
     int ntemp_of(std::string_view v) const { for (size_t x = 0; x < ntemps.size(); x++) if (ntemps[x].name == v) return (int)x; return -1; }
     // `t = e;`, `t op= e;`, `type t = e;`; 0: not of this kind, 1: done, -1: refused
@@ -2140,7 +2163,9 @@ private:
             if (scal_names.count(name)) return -1;   // read before the first assignment: a value from the instance before
             if (decl) { Sym d; d.k = b.k; d.local = true; define(tx(q), d); }
             ntemps.push_back({name, b.k, decl});
+            x = (int)ntemps.size() - 1;
         }
+        nstmts.push_back({x, -1, set ? '\0' : o[0], e, false, q});
         return 1;
     }
     // `X[..] = e;` or `X[..] op= e;`
@@ -2149,7 +2174,7 @@ private:
             const size_t n1 = nrefs.size();
             const int r = nest_scalar();
             if (r < 0) return (bad("statement"), false);
-            if (r > 0) { for (size_t x = n1; x < nrefs.size(); x++) nrefs[x].in_s = in_s; return true; }
+            if (r > 0) { for (size_t x = n1; x < nrefs.size(); x++) nrefs[x].in_s = in_s; nstmts.back().in_s = in_s; return true; }
         }
         if (fail || !is_name(pos) || !is(pos + 1, "[")) return (bad("statement"), false);
         const size_t n0 = nrefs.size();
@@ -2161,6 +2186,7 @@ private:
         const int e = ternary();
         if (e < 0 || !eat(";")) return (bad("statement"), false);
         nrefs[n0].stored = true;
+        nstmts.push_back({-1, (int)n0, o == "=" ? '\0' : o == "<<=" || o == ">>=" ? '?' : o[0], e, in_s, nrefs[n0].t0});
         for (size_t x = n0; x < nrefs.size(); x++) nrefs[x].in_s = in_s;
         return true;
     }
@@ -2752,6 +2778,436 @@ private:
         out.what = "split at " + v + " == " + K;
         return true;
     }
+    // One byte range per distinct reference of the nest (`decls`), and the test that no assigned one meets another (`ov`); in_mem: names in memory that the
+    // nest reads. (J0, JL: first and last outer count; Klo, Khi: smallest and largest inner count)
+    void nest_ranges(const std::string& id, const std::string& J0, const std::string& JL, const std::string& Klo, const std::string& Khi, const std::vector<std::string>& in_mem,
+                     std::string& decls, std::string& ov, int& n_tests) const {
+        std::vector<std::string> texts; std::vector<bool> stored;
+        for (auto& r : nrefs) {
+            if (r.row && (r.use & 2) && (r.use & 8)) continue;   // (one range per row, see outer_sum())
+            size_t x = 0;
+            while (x < texts.size() && texts[x] != r.text) x++;
+            if (x == texts.size()) {
+                texts.push_back(r.text); stored.push_back(false);
+                decls += "char* __gvL" + id + "_" + std::to_string(x) + " = (char*)&" + nest_subst(r.t0, r.t1, J0, Klo) + "; " +
+                         "char* __gvH" + id + "_" + std::to_string(x) + " = (char*)(&" + nest_subst(r.t0, r.t1, JL, Khi) + " + 1); ";
+                if (r.use & 16) {
+                    // a factor may be negative: the lowest and the highest of the four corners
+                    const std::string L = "__gvL" + id + "_" + std::to_string(x), H = "__gvH" + id + "_" + std::to_string(x), C = "__gvK" + id + "_" + std::to_string(x);
+                    const std::string sz = std::to_string(ksize(r.sym.k));
+                    decls += "if (" + L + " > " + H + " - " + sz + ") { char* " + C + " = " + L + "; " + L + " = " + H + " - " + sz + "; " + H + " = " + C + " + " + sz + "; } ";
+                    for (int q = 0; q < 2; q++)
+                        decls += "{ char* " + C + " = (char*)&" + nest_subst(r.t0, r.t1, q ? JL : J0, q ? Klo : Khi) + "; if (" + C + " < " + L + ") " + L + " = " + C + "; if (" + C + " + " + sz + " > " + H + ") " + H + " = " + C + " + " + sz + "; } ";
+                }
+            }
+            if (r.stored) stored[x] = true;
+        }
+        for (size_t w = 0; w < texts.size(); w++) {
+            if (!stored[w]) continue;
+            for (size_t r = 0; r < texts.size(); r++) {
+                if (r == w || (stored[r] && r < w)) continue;
+                const std::string a = "__gvL" + id + "_" + std::to_string(w), ah = "__gvH" + id + "_" + std::to_string(w);
+                const std::string b = "__gvL" + id + "_" + std::to_string(r), bh = "__gvH" + id + "_" + std::to_string(r);
+                if (!ov.empty()) ov += " && ";
+                ov += "(" + ah + " <= " + b + " || " + bh + " <= " + a + ")";
+                n_tests++;
+            }
+            for (auto& nm : in_mem) {
+                if (!ov.empty()) ov += " && ";
+                ov += "(__gvH" + id + "_" + std::to_string(w) + " <= (char*)&" + nm + " || (char*)(&" + nm + " + 1) <= __gvL" + id + "_" + std::to_string(w) + ")";
+                n_tests++;
+            }
+        }
+    }
+    // ---------- a sum inside, vectors over the loop around it ----------
+    //     for (j ...) { s = 0;  for (k ...) s += a[i][k] * b[k][j];  c[i][j] = s; }
+    // A floating-point sum may not be reordered, so the inner loop cannot be a vector loop. The loop around it can: one lane per j, and in every
+    // lane the additions happen in the order of the source. Everything an instance j assigns (the scalars it sets before it reads them, and array elements
+    // selected by j alone) is a vector register for the whole instance, called a slot below; the elements are stored at its end. The premise is that of nest():
+    // instances are independent, by the same conditions and the same test at run time. What is read through row pointers (`b[k]` with `float **b`)
+    // is tested row by row, and the row pointers themselves must be out of reach of the stores too. Nothing is stored before all tests are done.
+    // Passes of two vectors, one and a half; what is left, and everything when a test fails, is the nest as written, which goes on at the j reached.
+    int outer_class = 0;        // 32, 64: integers of that size; -32, -64: floating point
+    static int kclass(Kind k) { return k == K_F32 ? -32 : k == K_F64 ? -64 : k == K_I32 || k == K_U32 ? 32 : k == K_I64 || k == K_U64 ? 64 : 0; }
+    // Can the value be computed in lanes of outer_class, every operation in the type C gives it?
+    bool outer_ok(int n) const {
+        const Node& nd = N[n];
+        switch (nd.op) {
+            case Node::LIT: return kclass(nd.k) == outer_class || (nd.k == K_I32 && nd.ival < (1u << 24));
+            case Node::SCAL: return kclass(nd.k) == outer_class || (outer_class == 32 && ksize(nd.k) < 4);
+            case Node::REF: {
+                const NRef& r = nrefs[nd.ref];
+                if ((r.use & 4) || (r.use & 64)) return false;             // (not consecutive elements; unsigned subscripts may wrap)
+                return kclass(nd.k) == outer_class || (outer_class == 32 && ksize(nd.k) < 4);
+            }
+            case Node::CAST: return kclass(nd.k) == outer_class && N[nd.a].op != Node::LIT && outer_ok(nd.a) && (outer_class > 0 || kclass(N[nd.a].k) == outer_class || N[nd.a].op != Node::SCAL);
+            case Node::NEG: return !(N[nd.a].op == Node::LIT && outer_class < 0 && kint(N[nd.a].k)) && outer_ok(nd.a);
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV:
+                if (nd.op == Node::MUL && outer_class == 64) return false;
+                if (nd.op == Node::DIV && outer_class > 0) return false;
+                if (N[nd.a].op == Node::LIT && N[nd.b].op == Node::LIT) return false;      // (`1 / 2` is an integer, `1u - 2` unsigned)
+                return outer_ok(nd.a) && outer_ok(nd.b);
+            default: return false;
+        }
+    }
+    struct Outer { int w, l, c; std::map<std::string, int> inv, once; std::vector<std::vector<int>> slot; std::vector<std::string> sname; };
+    int outer_slot(const Outer& u, int n) const {
+        const std::string nm = N[n].op == Node::REF ? nrefs[N[n].ref].text : N[n].op == Node::SCAL ? N[n].name : std::string();
+        for (size_t x = 0; x < u.sname.size(); x++) if (!nm.empty() && u.sname[x] == nm) return (int)x;
+        return -1;
+    }
+    std::string outer_addr(const NRef& r, int off) const { return "(&" + nest_subst(r.t0, r.t1, off ? var + " + " + std::to_string(off) : var, var2, off != 0) + ")"; }
+    R outer_gen(Outer& u, int n) {
+        if (fail) return {0, false};
+        const Node& nd = N[n];
+        const Kind k = outer_class == -32 ? K_F32 : outer_class == -64 ? K_F64 : outer_class == 32 ? K_I32 : K_I64;
+        if (const int x = outer_slot(u, n); x >= 0) return {u.slot[x][u.c], false};
+        switch (nd.op) {
+            case Node::CAST: return outer_gen(u, nd.a);
+            case Node::LIT: case Node::SCAL: {
+                const std::string key = ntext(n);
+                auto it = u.inv.find(key);
+                if (it == u.inv.end()) {
+                    const int r = alloc(true);
+                    ins(pre, VI_BCAST, 1, r, 0, 0, kvk(k), "(" + key + ")");
+                    it = u.inv.emplace(key, r).first;
+                }
+                return {it->second, false};
+            }
+            case Node::REF: {
+                const NRef& r = nrefs[nd.ref];
+                static const int sx[2][2] = {{VI_VPMOVSXBD, VI_VPMOVSXWD}, {VI_VPMOVZXBD, VI_VPMOVZXWD}};
+                const int ext = ksize(nd.k) < 4 ? sx[kunsigned(nd.k)][ksize(nd.k) - 1] : 0;
+                if (r.use & 1) {
+                    const int d = alloc(false);
+                    if (ext) ins(body, ext, u.l, d, 0, 0, 0, outer_addr(r, u.c * u.w));
+                    else ins(body, load_insn(k, u.w * ksize(k)), u.l, d, 0, 0, 0, outer_addr(r, u.c * u.w));
+                    return {d, true};
+                }
+                auto it = u.once.find(r.text);          // the same for every lane: once per statement and pass
+                if (it != u.once.end()) return {it->second, false};
+                const int d = alloc(false);
+                const int b = ksize(nd.k) == 1 ? VI_VPBROADCASTB : ksize(nd.k) == 2 ? VI_VPBROADCASTW : k == K_F32 ? VI_VBROADCASTSS : k == K_F64 ? (u.l ? VI_VBROADCASTSD : VI_VMOVDDUP) : k == K_I32 ? VI_VPBROADCASTD : VI_VPBROADCASTQ;
+                ins(body, b, ext ? 0 : u.l, d, 0, 0, 0, outer_addr(r, 0));
+                if (ext) ins(body, ext, u.l, d, 0, d, 0);
+                u.once[r.text] = d;
+                return {d, false};
+            }
+            case Node::NEG: {
+                R a = outer_gen(u, nd.a);
+                if (fail) return a;
+                const int r = a.owned ? a.r : alloc(false);
+                if (k == K_F32 || k == K_F64) {
+                    const std::string key = k == K_F32 ? "-0.0f" : "-0.0";
+                    if (!u.inv.count(key)) { const int z = alloc(true); ins(pre, VI_BCAST, 1, z, 0, 0, kvk(k), "(" + key + ")"); u.inv[key] = z; }
+                    ins(body, k == K_F32 ? VI_VXORPS : VI_VXORPD, u.l, r, a.r, u.inv[key], 0);
+                } else {
+                    const int z = alloc(false);
+                    ins(body, VI_VPXOR, u.l, z, z, z, 0);
+                    ins(body, bin_insn(Node::SUB, k), u.l, r, z, a.r, 0);
+                    release(z, true);
+                }
+                return {r, true};
+            }
+            default: return outer_bin(u, nd.op, outer_gen(u, nd.op == Node::MUL && outer_folds(u, nd.a) && !outer_folds(u, nd.b) ? nd.b : nd.a), nd.op == Node::MUL && outer_folds(u, nd.a) && !outer_folds(u, nd.b) ? nd.a : nd.b, -1);
+        }
+    }
+    bool outer_folds(const Outer& u, int n) const { return N[n].op == Node::REF && (nrefs[N[n].ref].use & 1) && ksize(N[n].k) >= 4 && u.w * ksize(N[n].k) >= 16 && outer_slot(u, n) < 0; }
+    // a `op` N[n], into register `to` (-1: a's own or a new one)
+    R outer_bin(Outer& u, Node::Op op, R a, int n, int to) {
+        const Kind k = outer_class == -32 ? K_F32 : outer_class == -64 ? K_F64 : outer_class == 32 ? K_I32 : K_I64;
+        const int in = bin_insn(op, k);
+        if (in < 0) bad("operation not available for this element type");
+        if (fail) return a;
+        if (outer_folds(u, n)) {
+            const int r = to >= 0 ? to : a.owned ? a.r : alloc(false);
+            ins(body, in, u.l, r, a.r, 0, 0, outer_addr(nrefs[N[n].ref], u.c * u.w));
+            return {r, true};
+        }
+        R b = outer_gen(u, n);
+        if (fail) return b;
+        const int r = to >= 0 ? to : a.owned ? a.r : b.owned ? b.r : alloc(false);
+        ins(body, in, u.l, r, a.r, b.r, 0);
+        if (b.owned && b.r != r) release(b.r, true);
+        if (a.owned && a.r != r) release(a.r, true);
+        return {r, true};
+    }
+    bool outer_sum(uint32_t i, uint32_t fe, const Hdr& ho, const Hdr& hi, Kind kj0, Kind kjb, Kind kk0, Kind kkb, NestRep& out) {
+        // ---- what the slots are ----
+        Outer u; std::set<int> cls; std::vector<int> slot_ref;       // (slot -> a stored reference or -1)
+        for (auto& nt : ntemps) { if (idx_names.count(nt.name)) return false; cls.insert(kclass(nt.k)); u.sname.push_back(nt.name); slot_ref.push_back(-1); }
+        for (auto& st : nstmts) if (st.ref >= 0) {
+            const NRef& r = nrefs[st.ref];
+            if (!(r.use & 1) || (r.use & (2 | 4 | 16 | 32 | 64))) return false;
+            cls.insert(kclass(r.sym.k));
+            if (std::find(u.sname.begin(), u.sname.end(), r.text) == u.sname.end()) { u.sname.push_back(r.text); slot_ref.push_back(st.ref); }
+        }
+        if (cls.size() != 1 || !*cls.begin() || u.sname.size() > 4) return false;
+        outer_class = *cls.begin();
+        bool sum = false, lane = false, column = false;
+        auto slot_of = [&](const NStmt& st) { const std::string& nm = st.ref >= 0 ? nrefs[st.ref].text : ntemps[st.temp].name; return (int)(std::find(u.sname.begin(), u.sname.end(), nm) - u.sname.begin()); };
+        auto reads = [&](auto&& self, int n, int sl) -> bool { return n >= 0 && (outer_slot(u, n) == sl || self(self, N[n].a, sl) || self(self, N[n].b, sl)); };
+        for (auto& st : nstmts) {
+            if (!(st.op == 0 || st.op == '+' || st.op == '-' || (st.op == '*' && outer_class != 64) || (st.op == '/' && outer_class < 0)) || !outer_ok(st.val)) return false;
+            if (st.in_s && (st.op || reads(reads, st.val, slot_of(st)))) sum = true;
+        }
+        for (auto& r : nrefs) {
+            if (r.sym.vol || (!r.in_s && (r.use & 2))) return false;
+            if (r.in_s && !r.stored && (r.use & 1) && std::find(u.sname.begin(), u.sname.end(), r.text) == u.sname.end()) lane = true;
+            if (r.in_s && (r.use & 8)) column = true;
+        }
+        if (!sum || !lane || (!column && outer_class > 0)) return false;     // (integers along rows: the inner loop is a better vector loop)
+        // ---- the names, as in nest() ----
+        std::set<std::string> names = scal_names; names.insert(idx_names.begin(), idx_names.end());
+        for (auto& nt : ntemps) names.erase(nt.name);
+        std::string g = "1";
+        for (auto& nm : names) { const Sym* sy = find(nm); if (!sy || sy->k == K_NONE) return false; g += " && " + kcheck(nm, sy->k); }
+        for (auto& r : nrefs) if (r.sym.ptr == 2 || (r.sym.ptr == 1 && !r.row) || (r.sym.dims > 0 && r.sym.param)) names.insert(r.name);
+        std::vector<std::string> in_mem;
+        for (auto& nm : names) {
+            const Sym* sy = find(nm);
+            if (!sy || sy->vol || sy->is_typedef) return false;
+            if (!sy->local || addr_taken.count(nm)) in_mem.push_back(nm);
+        }
+        for (auto& nm : in_mem) names.erase(nm);
+        names.insert(ho.var);
+        if (!hi.declared) names.insert(hi.var);
+        for (auto& nt : ntemps) if (!nt.declared) { names.insert(nt.name); g += " && " + kcheck(nt.name, nt.k); }
+        for (auto& ty_ : ntypes) for (auto& nt : ntemps) if (nt.declared && tx(ty_.second) == nt.name) g += " && " + kcheck(text(ty_.first, ty_.second), nt.k, true);
+        const std::string J0 = var, JB = text(ho.c0 + 2, ho.s2), K0 = text(hi.start0, hi.s1), KB = text(hi.c0 + 2, hi.s2);
+        const std::string id = std::to_string(loop_id++), JL = "__gvOj" + id, KL = hi.incl ? "(" + KB + ")" : "((" + KB + (hi.down ? ") + 1)" : ") - 1)");
+        const std::string Klo = hi.down ? KL : K0, Khi = hi.down ? K0 : KL;
+        g += " && __builtin_gpucc_vec(" + std::to_string((int)VI_ISREG) + ",0,0,0,0,0";
+        for (auto& nm : names) g += "," + nm;
+        g += ")";
+        if (kunsigned(kcommon(ho.vs.k, kcommon(kj0, kjb)))) g += " && (long)" + J0 + " >= 0 && (long)(" + JB + ") >= 0";
+        if (kunsigned(kcommon(hi.vs.k, kcommon(kk0, kkb)))) g += " && (long)(" + K0 + ") >= 0 && (long)(" + KB + ") >= 0";
+        g += " && (long)(" + JB + ") - (long)" + J0 + " >= " + (ho.incl ? "3" : "4") + (hi.down ? " && (long)(" + K0 + ") - (long)(" + KB + ") >= " : " && (long)(" + KB + ") - (long)(" + K0 + ") >= ") + (hi.incl ? "0" : "1");
+        std::set<std::string> seen;
+        for (auto& r : nrefs) if (seen.insert(r.text).second) {
+            g += " && " + kcheck(nest_subst(r.t0, r.t1, J0, Klo), r.sym.k);
+            if (r.row) g += " && sizeof(" + nest_subst(r.t0, row_cell(r), J0, Klo) + ") == 8";
+        }
+        // ---- the tests ----
+        std::string decls, ov; int n_tests = 0;
+        nest_ranges(id, J0, JL, Klo, Khi, in_mem, decls, ov, n_tests);
+        std::string rows; seen.clear(); std::vector<int> wr;
+        {   // (the numbers nest_ranges() gave to the assigned ones)
+            std::vector<std::string> texts; std::vector<bool> st_;
+            for (auto& r : nrefs) {
+                if (r.row && (r.use & 2) && (r.use & 8)) continue;
+                size_t x = std::find(texts.begin(), texts.end(), r.text) - texts.begin();
+                if (x == texts.size()) { texts.push_back(r.text); st_.push_back(false); }
+                if (r.stored) st_[x] = true;
+            }
+            for (size_t x = 0; x < st_.size(); x++) if (st_[x]) wr.push_back((int)x);
+        }
+        if (wr.empty()) return false;
+        const std::string ok = "__gvOk" + id, kk = "__gvOi" + id;
+        int cells = 0;
+        for (auto& r : nrefs) if (r.row) {
+            const uint32_t ce = row_cell(r);
+            const std::string cell = text(r.t0, ce);
+            const bool by_k = r.use & 8;
+            if (r.use & 16) return false;                        // (a factor in a subscript: the corners are not those below)
+            if (seen.insert("&" + cell).second) {
+                const std::string a = "__gvOa" + id + "_" + std::to_string(cells), b = "__gvOb" + id + "_" + std::to_string(cells); cells++;
+                decls += "char* " + a + " = (char*)&" + nest_subst(r.t0, ce, J0, Klo) + "; char* " + b + " = (char*)(&" + nest_subst(r.t0, ce, J0, Khi) + " + 1); ";
+                for (int w : wr) { const std::string n = id + "_" + std::to_string(w); ov += (ov.empty() ? "" : " && ") + std::string("(__gvH") + n + " <= " + a + " || " + b + " <= __gvL" + n + ")"; }
+            }
+            if (by_k && seen.insert(r.text).second) {
+                // the row [q, q + len) and a stored range [L, H) meet when L - len < q < H
+                const std::string q = "__gvOq" + id + "_" + std::to_string(cells++), len = "__gvOn" + q;
+                const std::string first = nest_subst(r.t0, r.t1, J0, kk);
+                if (r.use & 32) return false;
+                decls += "long " + len + " = ((long)" + ((r.use & 1) ? JL + " - (long)" + J0 : "0") + " + 1) * " + std::to_string(ksize(r.sym.k)) + "; ";
+                rows += "char* " + q + " = (char*)&" + first + "; if (";
+                for (size_t x = 0; x < wr.size(); x++) {
+                    const std::string n = id + "_" + std::to_string(wr[x]);
+                    decls += "unsigned long " + q + "L" + std::to_string(x) + " = (unsigned long)__gvL" + n + " - " + len + " + 1, " + q + "W" + std::to_string(x) + " = (unsigned long)(__gvH" + n + " - __gvL" + n + ") + " + len + " - 1; ";
+                    rows += (x ? " || " : "") + std::string("(unsigned long)") + q + " - " + q + "L" + std::to_string(x) + " < " + q + "W" + std::to_string(x);
+                }
+                rows += ") { " + ok + " = 0; break; } ";
+            }
+        }
+        // ---- the passes ----
+        const Kind k = outer_class == -32 ? K_F32 : outer_class == -64 ? K_F64 : outer_class == 32 ? K_I32 : K_I64;
+        const int vf0 = 32 / ksize(k);
+        long left = -1;                                          // the trip count, when start and bound are literals
+        if (ho.s1 == ho.start0 + 1 && ho.s2 == ho.c0 + 3 && T[ho.start0].kind == T_NUM && T[ho.c0 + 2].kind == T_NUM) left = strtol(std::string(tx(ho.c0 + 2)).c_str(), nullptr, 0) - strtol(std::string(tx(ho.start0)).c_str(), nullptr, 0) + (ho.incl ? 1 : 0);
+        const std::string kfor = "for (" + text(hi.lp + 1, hi.rp) + ") { ";
+        auto passes = [&](int copies, std::string& t) {
+            fail = false; free_regs = 0xFFFFu; temp_regs = 0; pre.clear(); u.inv.clear(); t.clear();
+            u.slot.assign(u.sname.size(), {});
+            for (auto& sl : u.slot) for (int c = 0; c < copies; c++) sl.push_back(alloc(true));
+            long rest = left;
+            for (int pass = copies == 2 ? 0 : 1; pass < 3 && !fail; pass++) {
+                const int w = pass == 2 ? vf0 / 2 : vf0, nc = pass == 0 ? 2 : 1, step = w * nc;
+                if (rest >= 0) { if (rest < step) continue; rest %= step; }
+                u.w = w; u.l = pass == 2 ? 0 : 1;
+                body.clear();
+                std::vector<bool> set(u.sname.size(), false);
+                // elements read before they are assigned start from memory
+                std::string first;
+                for (size_t x = 0; x < u.sname.size(); x++) if (slot_ref[x] >= 0) {
+                    bool rd = false;
+                    for (auto& st : nstmts) { if (st.op && slot_of(st) == (int)x) rd = true; if (reads(reads, st.val, (int)x)) rd = true; if (rd || slot_of(st) == (int)x) break; }
+                    if (rd) for (int c = 0; c < nc; c++) ins(first, load_insn(k, w * ksize(k)), u.l, u.slot[x][c], 0, 0, 0, outer_addr(nrefs[slot_ref[x]], c * w));
+                }
+                size_t si = 0;
+                for (auto& pt : parts) {
+                    if (pt.loop) body += kfor;
+                    for (; si < nstmts.size() && nstmts[si].in_s == pt.loop && !fail; si++) {
+                        const NStmt& st = nstmts[si];
+                        if (parts.size() > 1 && stmt_part(si) != &pt - &parts[0]) break;
+                        const int sl = slot_of(st);
+                        u.once.clear();
+                        for (u.c = 0; u.c < nc && !fail; u.c++) {
+                            const int d = u.slot[sl][u.c];
+                            if (st.op) { outer_bin(u, st.op == '+' ? Node::ADD : st.op == '-' ? Node::SUB : st.op == '*' ? Node::MUL : Node::DIV, {d, false}, st.val, d); continue; }
+                            if (N[st.val].op == Node::LIT && N[st.val].ival == 0 && (kint(N[st.val].k) || strtod(ntext(st.val).c_str(), nullptr) == 0) && ntext(st.val)[0] != '(') { ins(body, VI_VPXOR, u.l, d, d, d, 0); continue; }
+                            // (the last operation goes straight into the slot, unless its right side still reads it)
+                            const Node& v = N[st.val];
+                            if ((v.op == Node::ADD || v.op == Node::SUB || v.op == Node::MUL || v.op == Node::DIV) && outer_slot(u, v.a) == sl) { outer_bin(u, v.op, {d, false}, v.b, d); continue; }
+                            R r = outer_gen(u, st.val);
+                            if (!fail && r.r != d) ins(body, VI_VMOVAPS, u.l, d, 0, r.r, 0);
+                            release(r.r, r.owned);
+                        }
+                        for (auto& o : u.once) release(o.second, true);
+                        u.once.clear();
+                    }
+                    if (pt.loop) body += "} ";
+                }
+                for (size_t x = 0; x < u.sname.size(); x++) {
+                    if (slot_ref[x] >= 0) for (int c = 0; c < nc; c++) ins(body, store_insn(k, w * ksize(k)), u.l, 0, u.slot[x][c], 0, 0, outer_addr(nrefs[slot_ref[x]], c * w));
+                    else if (!ntemps[x].declared) {              // the value the last instance leaves
+                        int r = u.slot[x][nc - 1];
+                        if (u.l) { ins(body, VI_VEXTRACTI128, 1, 1, r, 0, 1); r = 1; }
+                        ins(body, VI_VPSHUFD, 0, 1, 0, r, ksize(k) == 8 ? 0xEE : 0xFF);
+                        body += ntemps[x].name + " = __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0,1,0," + std::to_string((int)kvk(ntemps[x].k)) + "); ";
+                    }
+                }
+                const bool once = left >= 0 && (pass == 2 || (pass == 1 && copies == 2));
+                t += once ? "{ " : "while (" + JL + " - (long)" + var + " >= " + std::to_string(step - 1) + ") { ";
+                t += first + body + var + " += " + std::to_string(step) + "; } ";
+            }
+            t = pre + t;
+            return !fail;
+        };
+        std::string code;
+        const std::string why0 = why;
+        if (!passes(2, code) && !passes(1, code)) { fail = false; why = why0; return false; }
+        fail = false; why = why0;
+        ins(code, VI_VZEROUPPER, 0, 0, 0, 0, 0);
+        std::string t = "{ " + text(ho.lp + 1, ho.s1) + "; if (" + g + ") { long " + JL + " = (long)(" + JB + ")" + (ho.incl ? "" : " - 1") + "; " + decls + "int " + ok + " = " + (ov.empty() ? "1" : ov) + "; ";
+        if (!rows.empty()) t += "if (" + ok + ") for (long " + kk + " = (long)" + Klo + "; " + kk + " <= (long)" + Khi + "; " + kk + "++) { " + rows + "} ";
+        t += "if (" + ok + ") { " + code + "} } for (; " + text(ho.c0, ho.rp) + ") " + text(ho.rp + 1, fe) + " }";
+        out.t0 = i; out.t1 = fe; out.text = t; out.direct = true;
+        out.what = "loop over " + ho.var + ": " + std::to_string(vf0) + " elements per vector, one lane per " + ho.var + ", each sum over " + hi.var + " in its own order, " + std::to_string(n_tests) + " range test(s)" + (rows.empty() ? "" : ", rows tested one by one");
+        return true;
+    }
+    uint32_t row_cell(const NRef& r) const { return skip_group(r.t0 + 1); }      // (the end of `m[k]` in `m[k][j]`)
+    long stmt_part(size_t si) const { for (size_t x = 0; x < parts.size(); x++) if (nstmts[si].at >= parts[x].a && nstmts[si].at < parts[x].b) return (long)x; return -1; }
+
+    // `for (j ...) f(&c[i][j], a, b, i, j);` where f is a small function of this file that is one such sum into `*result`: a proposal with the body of f in
+    // place of the call, for outer_sum(). The types the arguments must have are checked by the compiler proper; otherwise the loop stays as it is.
+    bool sum_call(uint32_t i, uint32_t fe, NestRep& out) {
+        uint32_t c = i + 1;
+        if (sum_fn.empty() || !is(c, "(")) return false;
+        c = match_close(c) + 1;
+        uint32_t ce = fe;
+        if (is(c, "{")) { if (match_close(c) != fe - 1) return false; c++; ce--; }
+        if (c >= ce || !is_name(c) || !is(c + 1, "(") || match_close(c + 1) + 2 != ce || !is(ce - 1, ";")) return false;
+        auto fi = sum_fn.find(tx(c));
+        const Sym* fs = find(tx(c));
+        Hdr h;
+        if (fi == sum_fn.end() || (fs && fs->local) || !header(i, fe, h) || h.down) return false;
+        const BlockFn& f = fi->second;
+        for (uint32_t t = f.s; t < f.lb; t++) if (is(t, "__attribute__") || is(t, "...")) return false;
+        struct Par { std::string name, arg; bool deref; };
+        std::vector<Par> ps; std::string g = "1";
+        uint32_t a = c + 2, p = f.lp + 1;
+        while (p < f.rp) {
+            Sym b; bool td = false, ex = false; std::string_view nm; uint32_t fl = 0, q = p;
+            if (!specs(q, b, td, ex) || !declarator(q, b, nm, fl) || nm.empty() || fl || b.vol || b.k == K_NONE || !(is(q, ",") || q == f.rp)) return false;
+            uint32_t ae = a;
+            while (ae < ce - 2 && !is(ae, ",")) ae = skip_group(ae);
+            if (ae == a) return false;
+            // the parameter's type, an array as the pointer it is; without the name, const and restrict
+            std::string ty_; bool dim = false;
+            for (uint32_t t = p; t < q; t++) {
+                if (is(t, "const") || is(t, "restrict") || is(t, "__restrict") || is(t, "__restrict__") || is(t, "register")) continue;
+                if (tx(t) == nm) { if (is(t + 1, "[")) { ty_ += "(*)"; t = skip_group(t + 1) - 1; dim = true; } continue; }
+                ty_ += std::string(tx(t)) + " ";
+            }
+            Par pr{std::string(nm), text(a, ae), false};
+            if (is(a, "&")) {
+                uint32_t e = a + 2;
+                if (!is_name(a + 1) || b.ptr != 1 || b.dims) return false;
+                while (e < ae && is(e, "[")) e = skip_group(e);
+                if (e != ae) return false;
+                for (uint32_t t = a + 2; t < ae; t++) if (T[t].kind == T_ID) { const Sym* sy = find(tx(t)); if (tx(t) != h.var && (!sy || !sy->local || addr_taken.count(tx(t)))) return false; }
+                const Sym* sy = find(tx(a + 1));
+                if (!sy || !(sy->local || (sy->dims && !sy->ptr)) || addr_taken.count(tx(a + 1))) return false;
+                pr.deref = true; pr.arg = text(a + 1, ae);
+                g += " && __builtin_types_compatible_p(__typeof__(" + text(a, ae) + "), " + ty_ + ")";
+            } else {
+                if (ae != a + 1 || !is_name(a)) return false;
+                const Sym* sy = find(tx(a));
+                if (tx(a) != h.var && (!sy || !(sy->local || sy->dims) || addr_taken.count(tx(a)))) return false;
+                const bool points = b.ptr || dim;
+                g += " && __builtin_types_compatible_p(__typeof__(" + (points ? "&" + pr.arg + "[0]" : pr.arg) + "), " + ty_ + ")";
+            }
+            ps.push_back(pr);
+            p = is(q, ",") ? q + 1 : q; a = is(ae, ",") ? ae + 1 : ae;
+        }
+        if (a != ce - 2 || ps.empty()) return false;
+        // the body: plain declarations, then statements without calls or jumps
+        uint32_t b = f.lb + 1; std::set<std::string> own; std::string decls, text_;
+        const std::string tag = "__gvF" + std::to_string(loop_id++) + "_";
+        for (;;) {
+            Sym y; bool td = false, ex = false; uint32_t q = b;
+            if (!is_id(b) || !specs(q, y, td, ex)) break;
+            if (td || ex || last_static || y.ptr || y.dims || y.k == K_NONE) return false;
+            decls += text(b, q) + " ";
+            for (;;) {
+                if (!is_name(q)) return false;
+                for (auto& pr : ps) if (pr.name == tx(q)) return false;
+                own.insert(std::string(tx(q))); decls += tag + std::string(tx(q)); q++;
+                if (is(q, ",")) { decls += ", "; q++; continue; }
+                if (!is(q, ";")) return false;
+                decls += "; "; q++; break;
+            }
+            b = q;
+        }
+        uint32_t head = 0;                                       // (the `)` of the loop's header: a `*` behind it is no multiplication)
+        for (uint32_t t = b; t < f.rb; t++) {
+            if (T[t].kind != T_ID || keyword(tx(t))) {
+                if (is(t, "for") && is(t + 1, "(")) head = match_close(t + 1);
+                if (T[t].kind == T_STR || (T[t].kind == T_ID && !is(t, "for"))) return false;
+                if (is(t, "*") && is_name(t + 1)) { bool hit = false; for (auto& pr : ps) if (pr.deref && pr.name == tx(t + 1) && T[t - 1].kind == T_PUNCT && (t - 1 == head || (!is(t - 1, ")") && !is(t - 1, "]")))) { text_ += pr.arg + " "; hit = true; } if (hit) { t++; continue; } }
+                text_ += std::string(tx(t)) + " "; continue;
+            }
+            const std::string nm(tx(t));
+            if (is(t + 1, "(") || is(t - 1, ".") || is(t - 1, "->") || is(t - 1, "&") || is(t + 1, ":")) return false;
+            const Par* pr = nullptr;
+            for (auto& x : ps) if (x.name == nm) pr = &x;
+            if (pr) {
+                static const char* const as[] = {"=", "+=", "-=", "++", "--", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
+                if (pr->deref || is(t - 1, "++") || is(t - 1, "--")) return false;
+                for (auto* x : as) if (is(t + 1, x)) return false;
+                text_ += pr->arg + " ";
+            } else if (own.count(nm)) text_ += tag + nm + " ";
+            else { const Sym* sy = find(nm); if (!sy || sy->local || !scopes[0].count(tx(t))) return false; text_ += nm + " "; }
+        }
+        const std::string hd = text(i, h.rp + 1);
+        std::string t = "{ if (" + g + ") { " + decls;
+        out.inner_rel = t.size();
+        t += hd + " { " + text_ + " } } else " + text(i, fe) + " }";
+        out.t0 = i; out.t1 = fe; out.text = t; out.inner_for_off = T[i].off; out.inner = h.var; out.outer = h.var; out.walk = true;
+        out.what = "the body of " + std::string(tx(c)) + " in place of the call";
+        return true;
+    }
     bool nest(uint32_t i, uint32_t fe, NestRep& out) {
         Hdr ho, hi;
         if (!header(i, fe, ho) || ho.down) return false;   // (only the inner loop may run downwards)
@@ -2759,8 +3215,7 @@ private:
         uint32_t b0 = ho.rp + 1, b1 = fe;
         if (is(b0, "{")) { if (match_close(b0) != fe - 1) return false; b0++; b1 = fe - 1; }
         // (several inner loops: all with the same header, so that one range per reference serves them)
-        struct Part { uint32_t a, b; bool loop; };   // loop: [a, b) is the body of an inner loop, else plain statements
-        std::vector<Part> parts;
+        parts.clear();
         uint32_t fi = 0, fie = 0; int n_loops = 0;
         for (uint32_t t = b0; t < b1;) {
             const uint32_t e = skip_stmt(t);
@@ -2779,7 +3234,7 @@ private:
             t = e;
         }
         if (!fi || hi.var == ho.var) return false;
-        N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); nrefs.clear(); path_via.clear();
+        N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); nrefs.clear(); path_via.clear(); nstmts.clear();
         ntemps.clear(); ntypes.clear();
         fail = false; in_idx = false; in_cond = false; why.clear();
         scopes.emplace_back();
@@ -2797,6 +3252,21 @@ private:
         }
         if (fail) return false;
         for (auto& n : N) if (n.op == Node::SQRT) return false;   // (a call that writes errno)
+        // Where both are possible, outer_sum() is the faster one as long as the matrices fit into the first-level cache (40 x 40 float: 134 against 230 million
+        // cycles); larger ones are read faster row by row, by the exchanged nest (2mm, 200 x 200 double: 1.28 times the time the other way).
+        const bool lanes = opt.outer && !(hi.incl && kunsigned(hi.vs.k)) && std::find(opt.no_outer.begin(), opt.no_outer.end(), (size_t)tok_off(i)) == opt.no_outer.end();
+        auto count = [&](const Hdr& h) {
+            if (h.down || h.s1 != h.start0 + 1 || h.s2 != h.c0 + 3 || T[h.start0].kind != T_NUM || T[h.c0 + 2].kind != T_NUM) return 1L << 20;
+            return strtol(std::string(tx(h.c0 + 2)).c_str(), nullptr, 0) - strtol(std::string(tx(h.start0)).c_str(), nullptr, 0) + (h.incl ? 1 : 0);
+        };
+        const bool small = count(ho) * count(hi) <= 4096;
+        if (lanes && small && outer_sum(i, fe, ho, hi, kj0, kjb, kk0, kkb, out)) return true;
+        if (opt.interchange && !kept(i) && exchange(i, fe, ho, hi, kj0, kjb, kk0, kkb, fi, n_loops, b0, b1, out)) return true;
+        fail = false;
+        return lanes && !small && outer_sum(i, fe, ho, hi, kj0, kjb, kk0, kkb, out);
+    }
+    bool exchange(uint32_t i, uint32_t fe, const Hdr& ho, const Hdr& hi, Kind kj0, Kind kjb, Kind kk0, Kind kkb, uint32_t fi, int n_loops, uint32_t b0, uint32_t b1, NestRep& out) {
+        for (auto& r : nrefs) if (r.row) return false;
         bool column = false;
         int sel = 0;   // which counter selects the assigned elements: 1 the outer, 2 the inner one (a perfect nest only)
         for (auto& r : nrefs) {
@@ -2859,43 +3329,8 @@ private:
         for (auto& nt : ntemps) if (!nt.declared) g += " && " + kcheck(nt.name, nt.k);
         // one byte range per distinct reference
         const std::string id = std::to_string(loop_id++);
-        std::vector<std::string> texts; std::vector<bool> stored;
-        std::string decls;
-        for (auto& r : nrefs) {
-            size_t x = 0;
-            while (x < texts.size() && texts[x] != r.text) x++;
-            if (x == texts.size()) {
-                texts.push_back(r.text); stored.push_back(false);
-                decls += "char* __gvL" + id + "_" + std::to_string(x) + " = (char*)&" + nest_subst(r.t0, r.t1, J0, Klo) + "; " +
-                         "char* __gvH" + id + "_" + std::to_string(x) + " = (char*)(&" + nest_subst(r.t0, r.t1, JL, Khi) + " + 1); ";
-                if (r.use & 16) {
-                    // a factor may be negative: the lowest and the highest of the four corners
-                    const std::string L = "__gvL" + id + "_" + std::to_string(x), H = "__gvH" + id + "_" + std::to_string(x), C = "__gvK" + id + "_" + std::to_string(x);
-                    const std::string sz = std::to_string(ksize(r.sym.k));
-                    decls += "if (" + L + " > " + H + " - " + sz + ") { char* " + C + " = " + L + "; " + L + " = " + H + " - " + sz + "; " + H + " = " + C + " + " + sz + "; } ";
-                    for (int q = 0; q < 2; q++)
-                        decls += "{ char* " + C + " = (char*)&" + nest_subst(r.t0, r.t1, q ? JL : J0, q ? Klo : Khi) + "; if (" + C + " < " + L + ") " + L + " = " + C + "; if (" + C + " + " + sz + " > " + H + ") " + H + " = " + C + " + " + sz + "; } ";
-                }
-            }
-            if (r.stored) stored[x] = true;
-        }
-        std::string ov; int n_tests = 0;
-        for (size_t w = 0; w < texts.size(); w++) {
-            if (!stored[w]) continue;
-            for (size_t r = 0; r < texts.size(); r++) {
-                if (r == w || (stored[r] && r < w)) continue;
-                const std::string a = "__gvL" + id + "_" + std::to_string(w), ah = "__gvH" + id + "_" + std::to_string(w);
-                const std::string b = "__gvL" + id + "_" + std::to_string(r), bh = "__gvH" + id + "_" + std::to_string(r);
-                if (!ov.empty()) ov += " && ";
-                ov += "(" + ah + " <= " + b + " || " + bh + " <= " + a + ")";
-                n_tests++;
-            }
-            for (auto& nm : in_mem) {
-                if (!ov.empty()) ov += " && ";
-                ov += "(__gvH" + id + "_" + std::to_string(w) + " <= (char*)&" + nm + " || (char*)(&" + nm + " + 1) <= __gvL" + id + "_" + std::to_string(w) + ")";
-                n_tests++;
-            }
-        }
+        std::string decls, ov; int n_tests = 0;
+        nest_ranges(id, J0, JL, Klo, Khi, in_mem, decls, ov, n_tests);
         const std::string ohd = text(ho.lp + 1, ho.start0) + " " + J0 + " " + text(ho.s1, ho.rp);
         const std::string oh = "for (" + ohd + ") ", ih = "for (" + text(hi.lp + 1, hi.rp) + ") ";
         const std::string flag = "__gvX" + id;
@@ -2934,6 +3369,7 @@ private:
             for (size_t x = 0; x < ntemps.size(); x++) if (!ntemps[x].declared) t += ntemps[x].name + " = __gvE" + id + "_" + std::to_string(x) + "[" + z + " - " + b + "]; ";
             t += "} ";
         }
+        out.orig_rel = t.size() + strlen("} } if (!") + flag.size() + strlen(") { ");
         t += "} } if (!" + flag + ") { " + oh + text(ho.rp + 1, fe) + " } }";
         if (peel) t += " } }";
         out.t0 = i; out.t1 = fe; out.text = t; out.inner_for_off = T[fi].off; out.outer = ho.var; out.inner = hi.var;
@@ -4412,6 +4848,7 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
     }
     mid.append(src.substr(at));
     Options o2 = opt; o2.interchange = false; o2.report_pos = true;
+    for (size_t x = 0; x < spans.size(); x++) if (r.nest_reps[x].orig_rel) o2.no_outer.push_back(spans[x].mid_b + r.nest_reps[x].orig_rel);
     std::vector<std::string> rep2;
     std::string out2;
     int n2 = 0;
