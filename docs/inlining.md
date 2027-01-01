@@ -115,8 +115,8 @@ frame. A helper compiled on its own gets five registers for its own variables; i
 its variables mostly live in the frame. Measured on zstd, inlining the loop-free bodies up to 96 tokens cut
 the run time by a third, while also inlining the 180 to 860 token bodies (ZSTD_count, ZSTD_wildcopy,
 ZSTD_decodeSequence, ZSTD_execSequence) made it slower again and doubled `.text`. For the same reason a body
-over 96 tokens that contains a loop is refused even when the size limit is raised. Both limits should be
-measured again once more locals get registers.
+that contains a loop is refused, whatever its size (only `GPUCC_INLINE_LOOPS=1`, `always_inline` and the recursive functions above are exempt). Measured again on 2027-01-01,
+with the register stage: bodies of up to 96 tokens with a loop change nothing on zstd, SQLite, x264, Lua, bh, power, tsp, em3d and zlib (within 2%), and make particlefilter twice as slow (its search loop loses its vector form).
 
 ## Knobs (environment)
 

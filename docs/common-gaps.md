@@ -256,8 +256,22 @@ What the pairs of blocks show:
   SQLite's and under 1% of the others', and gcc itself is as fast with a frame pointer, 1639 against 1644 M cycles on SQLite).
 - `ZSTD_execSequence`: nine stores into the frame in front of its first compare (five saved registers, parameters).
 
+### 2027-01-01, second round: zstd and SQLite (6cf7c67)
+
+Nothing was built in this round. What was tried, in the timing slot unless noted, so that nobody tries it again:
+
+- **We execute two to three times as many calls as gcc**: SQLite 138 M against 68 M, x264 47 M against 16 M, zstd 23 M against almost none. Putting more in line does not pay, though: see the limits above, and small bodies with loops
+  ([inlining.md](inlining.md)).
+- **zstd's bit reader in registers.** `BIT_DStream_t` stays in the frame because calls of `BIT_reloadDStream` get its address, and every read loads and stores it. By hand, with its fast path written out at every place and the
+  rare path working on a copy, so that no address leaves: 565 to 577 M cycles against 552 to 622 (one of three rounds disturbed), no gain. The registers are missing elsewhere then.
+- **SQLite does not wait for instructions.** Cycles in which the front end delivered nothing (event 0xA9): 530 M, gcc 419 M, of 2206 and 1630. Our code is smaller than gcc's (1.61 against 1.72 MB), and function alignment 16 or 32, no
+  loop alignment or a smaller inlining budget are 1 to 7% slower. Cycles follow instructions (1.35 both). The 1.11 without such cycles in [vregs.md](vregs.md), section 8, no longer holds.
+- **Saving callee-saved registers**, with `push` and `pop`, million instructions: SQLite 501 against gcc's 168 (a fifth of its gap), x264 269 against 68, zstd 80 against 4. Twice as many entries, and more registers per entry
+  (`x264_pixel_satd_8x4` 6 against 1). Open; it belongs to the register stage.
+
 ## Tools
 
 - `scripts/gccstudy/gapclass.py`: builds the 15 programs, samples them, prints the tables above (`table`, `funcs`, `hist`, `idioms`, `ablate`, `list`).
 - `scripts/gccstudy/handasm.py`: the rewriting by hand.
 - `scripts/gccstudy/funcdiff.py`: function by function against gcc, blocks side by side.
+- `scripts/gccstudy/evcnt.c`: counts of raw Zen events for one run.
