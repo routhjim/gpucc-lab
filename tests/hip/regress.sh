@@ -49,7 +49,7 @@ suite asm tests/asm_torture.c
 if [ -n "$ROCM" ]; then tests/hip/enc_check.sh $W > $W/enc.log 2>&1 && ok "encoder: $(tail -1 $W/enc.log)" || { bad "encoder: registers"; tail -12 $W/enc.log | cut -c1-300; }; fi
 # A jump table whose scratch register is R13 (no base without a displacement): a random program that crashed
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs vregsplit sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar clone pairs rodatazero smallarr inltable selfinl chooseobj sameobj; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs vregsplit sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery blockvec condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar clone pairs rodatazero inltable selfinl chooseobj sameobj blockcse smallarr builtins2 float16; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -102,6 +102,7 @@ echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; echo '_Float
 dp() { $R 60 $G "$@" -o $W/ld.o 2>&1 | grep -c 'double precision'; }
 [ "$(dp -c $W/fq.c)" = 1 ] && [ "$(dp -w -c $W/fq.c)" = 0 ] && [ "$(dp -c $W/ld.c)" = 0 ] && [ "$(dp -c $W/ld0.c)" = 0 ] && ok "_Float128: a warning, long double: none" || bad "_Float128: a warning, long double: none"
 # Shared libraries (docs/shared-libraries.md)
+GPUCC=$G tests/hip/pielink.sh $W > $W/pielink.log 2>&1 && ok "$(tail -1 $W/pielink.log)" || { bad "pielink"; head -6 $W/pielink.log; }
 tests/hip/pic.sh $G > $W/pic.log 2>&1 && ok "shared libraries: $(grep -c '^ok' $W/pic.log) checks" || { bad "shared libraries"; grep -A4 FAIL $W/pic.log | head -20; }
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
 gcc -O1 -w tests/hip/deaddecl.c -o $W/deaddecl.gcc
@@ -144,6 +145,9 @@ echo 'typedef struct { long k; double p[3], a, v[3]; } H; double f(const double 
 rm -f $W/sah.o; $R 60 $G -c $W/sah.c -o $W/sah.o >/dev/null 2>&1; [ -s $W/sah.o ] && ! objdump -d --no-show-raw-insn $W/sah.o | grep -qE ',-0x[0-9a-f]+\(%r[bs]p\)' && ok "structarg: no copy in the frame" || bad "structarg: no copy in the frame"
 for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -ffp-contract=off $W/fargs$s.c -o $W/fargs.g -lm; rm -f $W/fargs.x; $R 60 $G $W/fargs$s.c -lm -o $W/fargs.x >/dev/null 2>&1
   [ -x $W/fargs.x ] && [ "$($W/fargs.g)" = "$($W/fargs.x)" ] && ok "fuzz_args $s" || bad "fuzz_args $s"; done
+# Values computed again in the same run of code (tests/hip/blockcse.c; the program itself is in the list above): the shifts of `force` are gone
+for v in "A=1:3" "GPUCC_BLOCKCSE=0:21"; do rm -f $W/bcse.x; env ${v%:*} $R 60 $G -w tests/hip/blockcse.c -o $W/bcse.x >/dev/null 2>&1; k=$(objdump -d $W/bcse.x 2>/dev/null | awk '/<force>:/,/^$/' | grep -c 'shl ')
+  [ "$k" = "${v##*:}" ] && ok "blockcse: in the object [${v%:*}]" || bad "blockcse: in the object [${v%:*}] $k"; done
 # Loops that look for an element, 32 bytes at a time (tests/hip/search.c, tests/hip/fuzz_search.py): every element type and compare, no memory behind the
 # element or the bound; and in the object vector code with the switch on, none without it, for a target without AVX2, or without the register redesign (no places for new code).
 gcc -O1 -w tests/hip/search.c -o $W/search.gcc; $W/search.gcc > $W/search.ref
@@ -271,7 +275,7 @@ done
 # that fails its check, and the same stage on the host (one thread) with the same result op by op.
 : > $W/vreg.stat
 for vr in 1 0 "1 GPUCC_VREG_EARLY=1"; do n=0; c=0      # (the third: the stage in the place of the frame-slot stage)
-for t in vregs vregsplit switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
+for t in vregs vregsplit blockcse switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
   c=$((c+1)); rm -f $W/$t.vr; gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && env GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 60 $G tests/hip/$t.c -lm -o $W/$t.vr >/dev/null 2>>$W/vreg.stat
   [ -x $W/$t.vr ] && [ "$($W/$t.gcc)" = "$($W/$t.vr)" ] && n=$((n+1)) || echo "      $t differs"
 done
@@ -379,6 +383,12 @@ for v in "GPUCC_O2_CHECK=1" "GPUCC_OPT2=0"; do
   for i in $(seq 1 16); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 16 ] && ok "random __int128 programs [$v]" || bad "random __int128 programs [$v]"
 done
+# _Float16 between objects of gcc and gpucc, and without F16C
+gcc -O1 -w -std=gnu17 tests/hip/float16.c -o $W/h16.g && $W/h16.g > $W/h16.want
+for h in 1 2; do gcc -O1 -w -std=gnu17 -DPART=$h -c tests/hip/float16.c -o $W/h1.o; $R 60 $G -DPART=$((3-h)) -c tests/hip/float16.c -o $W/h2.o > $W/h16.log 2>&1; gcc $W/h1.o $W/h2.o -o $W/h16.x && timeout 20 $W/h16.x | cmp -s - $W/h16.want && ok "_Float16, half $h by gcc" || bad "_Float16, half $h by gcc"; done
+GPUCC_TARGET=generic $R 60 $G tests/hip/float16.c -o $W/h16.n > $W/h16.log 2>&1 && timeout 20 $W/h16.n | cmp -s - $W/h16.want && ok "_Float16, generic target" || bad "_Float16, generic target"
+# -S: assembly text that assembles to the same program
+for t in builtins2 switch int128; do $R 60 $G -S tests/hip/$t.c -o $W/$t.S.s > $W/S.log 2>&1 && gcc $W/$t.S.s -o $W/$t.S -lm && gcc -O1 -w tests/hip/$t.c -o $W/$t.Sg -lm && [ "$($W/$t.S)" = "$($W/$t.Sg)" ] && ok "-S $t" || { bad "-S $t"; head -3 $W/S.log; }; done
 # long double: every result bit for bit as from gcc, also with the two halves of the program from different compilers; random programs
 gcc -O1 -w tests/hip/longdouble.c -o $W/ld.g -lm 2>/dev/null && $W/ld.g > $W/ld.want
 for v in "" "-O0"; do $R 60 $G $v tests/hip/longdouble.c -o $W/ld.n -lm > $W/ld.log 2>&1 && timeout 20 $W/ld.n | cmp -s - $W/ld.want && ok "long double $v" || { bad "long double $v"; head -3 $W/ld.log; }; done
@@ -513,11 +523,11 @@ for t in tidy_as tidy_enc; do
 done
 # Computed goto (tests/hip/cgoto.c: labels inside loops, `if` arms and blocks, a switch beside the dispatch)
 # with the optimizer off, with the frame kept, without the loop stage, with the compare-chain dispatch of
-# -fno-pie, with the vectoriser, and through the two host back ends.
+# -mcmodel=kernel, with the vectoriser, and through the two host back ends.
 (echo '__asm__(".globl gpucc_asm_marker3\n.set gpucc_asm_marker3, 1");'; cat tests/hip/cgoto.c) > $W/cgoto_as.c
 (cat tests/hip/cgoto.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/cgoto_enc.c
 for v in "GPUCC_OPT2=0:tests/hip/cgoto.c" "GPUCC_OPT2=0xFDFFFFFF:tests/hip/cgoto.c" "GPUCC_OPT2=0xFF0FFFFF:tests/hip/cgoto.c" \
-         "X=1:-fno-pie tests/hip/cgoto.c" "X=1:-fvectorize tests/hip/cgoto.c" "X=1:$W/cgoto_as.c" "X=1:$W/cgoto_enc.c"; do
+         "X=1:-mcmodel=kernel tests/hip/cgoto.c" "X=1:-fvectorize tests/hip/cgoto.c" "X=1:$W/cgoto_as.c" "X=1:$W/cgoto_enc.c"; do
   rm -f $W/cgoto.v; env ${v%%:*} $R 60 $G ${v#*:} -o $W/cgoto.v >/dev/null 2>&1
   n="cgoto [$(echo "$v" | sed "s|X=1:||; s|$W/||; s|:tests/hip/cgoto.c||; s| tests/hip/cgoto.c||")]"
   [ -x $W/cgoto.v ] && [ "$($W/cgoto.gcc)" = "$($W/cgoto.v)" ] && ok "$n" || bad "$n"
@@ -646,6 +656,7 @@ tests/hip/batch/run.sh $G > $W/batch.log 2>&1 && ok "batch: $(sed 's/^ok *//' $W
 tests/hip/execjoin/run.sh $G > $W/execjoin.log 2>&1 && ok "exec-join: $(grep -c '^ok' $W/execjoin.log) checks" || { bad exec-join; grep FAIL $W/execjoin.log; }
 # The HSA runtime's event threads start after its initialisation, whatever the scheduler does (docs/amd-toolchain.md).
 tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -c '^ok' $W/rtstart.log) compiles" || { bad "runtime start"; grep FAIL $W/rtstart.log; }
+GPUCC=$G tests/hip/onecall.sh 10 > $W/onecall.log 2>&1 && ok "onecall: calls that only read, once per loop" || { bad onecall; grep FAIL $W/onecall.log; }
 # -fidle-cores (its own report: tests/hip/idle/run.sh)
 tests/hip/idle/run.sh $G $W/idle > $W/idle.log 2>&1 && ok "idle-cores: $(grep -c '^ok' $W/idle.log) checks" || { bad idle-cores; grep FAIL $W/idle.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)

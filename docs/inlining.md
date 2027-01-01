@@ -117,8 +117,8 @@ frame. A helper compiled on its own gets five registers for its own variables; i
 its variables mostly live in the frame. Measured on zstd, inlining the loop-free bodies up to 96 tokens cut
 the run time by a third, while also inlining the 180 to 860 token bodies (ZSTD_count, ZSTD_wildcopy,
 ZSTD_decodeSequence, ZSTD_execSequence) made it slower again and doubled `.text`. For the same reason a body
-over 96 tokens that contains a loop is refused even when the size limit is raised. Both limits should be
-measured again once more locals get registers.
+that contains a loop is refused, whatever its size (only `GPUCC_INLINE_LOOPS=1`, `always_inline` and the recursive functions above are exempt). Measured again on 2027-01-01,
+with the register stage: bodies of up to 96 tokens with a loop change nothing on zstd, SQLite, x264, Lua, bh, power, tsp, em3d and zlib (within 2%), and make particlefilter twice as slow (its search loop loses its vector form).
 
 ## Knobs (environment)
 
@@ -157,6 +157,8 @@ address of one of these functions still gives the library's.
 | `fabs`, `fabsf`, `__builtin_fabs[f]` | the sign bit cleared |
 | `sqrt`, `sqrtf`, `__builtin_sqrt[f]` | `sqrtsd` / `sqrtss`, then the library call only if the result is a NaN |
 | `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`, `long double` is tested on its 80 bits) |
+| `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater`, `isunordered`, `isnormal`, `issubnormal`, `iszero`, `issignaling`, `fpclassify`, `copysign`, `parity`, `clrsb`, `rotateleft`, `bitreverse`, `classify_type`, `[su](add|sub|mul)[l|ll]_overflow`, `_overflow_p` ... | in line, and computed in static initialisers (`src/gpu_builtins.cuh` has the whole list) |
+| `__builtin_` and the name of a library function (`<math.h>`, `<string.h>`, `<stdio.h>`, `<ctype.h>`, the `__..._chk` forms) | a call of that function, the arguments converted to the types of its parameters |
 | `__builtin_assume_aligned(p, n[, offset])` | `p` |
 | `memcpy`, `memmove`, `memset` with a small constant size | plain moves |
 

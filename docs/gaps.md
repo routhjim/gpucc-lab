@@ -33,10 +33,8 @@ Built so far: numbers 1, 3 and a part of 2, see the sections below.
 - **kmeans.** One dependent addition per element in both; the second subtraction and the call per row are ours.
 - **particlefilter** 1.68: `findIndex`, a search loop that gcc turns into vector code with an early exit. Done, 0.87: see `GPUCC_SEARCH`.
 - **lud** 1.38, half of it in libc: the inner loop is vector code already, its addresses are computed anew for every row of 16 elements. Not tried by hand.
-- **lavaMD** 1.24: `rA[i].v`, `.x`, `.y`, `.z`, the same of `rB[j]` and `fA[i]`, 32-byte structs: the address, `mov; shl $5`, is computed 12 times in front of the call of `exp` and 6 times behind it, and hoisted once per member for `fA`.
-  By hand, with one pointer per struct in the source: 8118 -> 7014 million cycles; without the sign flip of the argument through a general register 6877; gcc 6712. `kernel_cpu` is then faster than gcc's (2162 against 2700). `exp` seems slower in
-  our build (4450 against 3750), but it is the same function with the same arguments: much of that is waiting for what the caller computed. No AVX code runs in the program, so no upper halves are involved. Not built: a value
-  computed again in the same block needs a register of its own, in front of the loop stage, which hoists the copies apart.
+- **lavaMD** 1.20: the addresses of `rA[i]`, `rB[j]`, `fA[i]` computed for every member. Done, 1.06: see `GPUCC_BLOCKCSE`. The rest is registers saved around the call of `exp`, which looks slower in our build only because it waits for
+  what the caller computed (same function, same arguments; no AVX code runs in the program, so no upper halves are involved).
 - **heartwall** 1.09 (2.7 times the instructions, limited by the same additions).
 - **perimeter** 1.13, **bisort** 1.11. **voronoi** 0.98, **mst** 0.78, **health** 0.76: nothing to do.
 - **treeadd** is not a gap of its own: 0.90 with 20 levels, 1.64 with 21, 1.47 with 22. We inline the recursion three deep, and whether the last call is one for an empty subtree depends on the depth. A test for an empty subtree in front of each
@@ -134,6 +132,24 @@ SQLite, Lua, zlib, zstd, mbedtls: the same instructions to 0.2% and the same cyc
 | now | 17 | 17 | 18 | 21 | 23 | 26 | 38 | 93 |
 
 A first version walked to an aligned address one element at a time and left the hit to the loop: 25% slower than the plain loop for 48 to 64 bytes.
+
+## Values computed again in the same run of code (`GPUCC_BLOCKCSE`, on)
+
+`a[i].x`, `a[i].y`, `a[i].z` with structs of 32 bytes: `i << 5` every time. The value pass finds a repeated value only while a register still holds it, and the code generator makes every address in the same register. A stage behind the loop stage
+(`src/gpu_ir_blockcse.cuh`) gives such a value a frame slot, and the register redesign, which comes next, gives the slot a register, also across a call. Two parts:
+
+- Within a straight run of code, up to the next label, values of plain operations on general registers are numbered. One that is computed again is kept when that saves two operations or more in all. What counts is what is repeated at the
+  second place, not the length of the whole computation: a first version kept `i + 1`, which is one `lea`, and the index of a round of SHA-256 cost mbedtls 3%. Copies count nothing.
+- The loop stage hoists `&a[i].x`, `&a[i].y`, ... one by one. Of slots written once, in the same run, with values that differ by a constant, one stays, and the constant goes into the accesses.
+
+lavaMD: 35535 -> 28456 million instructions, 7827 -> 6843 million cycles (gcc 6482; one pointer per struct in the source gave 6882). Floating-point values are not covered, nor anything across a label.
+
+## Measured and left out
+
+- **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
+  1.4% of zstd's. With it folded into the accesses in finished machine code (92 of them in 33 functions of SQLite, 5 in 3 of zstd; functions with jump tables could not be lifted): instructions -0.6% and -0.3%, cycles -0.4% and +1.6%, both inside the 1 to 2% that
+  relinking alone moves. gcc itself loses 1.2% and 2.4% with `-fPIE`, but it also changes its jump tables then.
+- **Moving the elements of an array up by one** (`for (i = n; i > k; i--) a[i] = a[i - 1];`) as vectors: in none of the programs is such a loop hot. In b+tree, where it stands behind the search, the keys arrive in order; gcc leaves it scalar.
 
 ## Floating-point arithmetic on constants (`GPUCC_FPFOLD`, on; off with `-frounding-math`)
 

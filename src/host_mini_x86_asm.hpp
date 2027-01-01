@@ -427,9 +427,9 @@ struct HostX64Enc {
         add_reloc(pos(), sym_idx, R_X86_64_PC32, addend - 4);
         emit32(0);
     }
-    inline void mov_rip_got(uint8_t d, int32_t sym_idx) {
+    inline void mov_rip_got(uint8_t d, int32_t sym_idx, bool tls = false) {
         rex(true, d, 0, 0); emit8(0x8B); modrm(0, d, 5);
-        add_reloc(pos(), sym_idx, R_X86_64_GOTPCREL, -4);
+        add_reloc(pos(), sym_idx, tls ? R_X86_64_GOTTPOFF : R_X86_64_GOTPCREL, -4);
         emit32(0);
     }
     inline void mov_sym_32s(uint8_t d, int32_t sym_idx) {
