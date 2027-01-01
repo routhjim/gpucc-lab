@@ -1391,6 +1391,24 @@ static __device__ __noinline__ bool cls_body_has_asm(const TokenStreamSoA& t, ui
 
 // Is the `for` at token p of the form `for ([type] i = INT; i < INT; ...)` with at most UNR_MAX_TRIP iterations (step 1)? The code
 // generator writes such a loop out (try_unroll_for), so a body that has no other loop counts as loop-free.
+// Tokens of the body [b, e] that are the initialiser of a `static const` object: a table is data, and the limits for inlining are about code.
+__device__ __noinline__ static uint32_t cls_table_toks(const uint8_t* k, uint32_t b, uint32_t e) {
+    uint32_t sum = 0u;
+    for (uint32_t p = b; p + 1u <= e; p++) {
+        if (k[p] != TK_STATIC || k[p + 1u] != TK_CONST) continue;
+        uint32_t q = p + 2u;
+        while (q <= e && k[q] != TK_ASSIGN && k[q] != TK_SEMI && k[q] != TK_LBRACE) q++;
+        if (q + 1u > e || k[q] != TK_ASSIGN || k[q + 1u] != TK_LBRACE) { p = q; continue; }
+        uint32_t d = 0u;
+        for (p = q + 1u; p <= e; p++) {
+            if (k[p] == TK_LBRACE) d++;
+            else if (k[p] == TK_RBRACE && --d == 0u) break;
+            sum++;
+        }
+    }
+    return sum;
+}
+
 __device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, uint32_t p, uint32_t e) {
     uint32_t q = p + 2u;
     if (q + 8u > e || __ldg(k + p + 1u) != TK_LPAREN) return false;
@@ -1906,7 +1924,10 @@ __global__ void k_classify_trivial(
         }
         if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
         uint32_t self_n = 0u;
-        if (tlen > pgo_max) facts |= INLF_BIG;
+        const uint32_t tab_n = (tlen > pgo_max && tlen <= INL5_TABLE_TOKS && !(env.tgt.fe_off & FE_NO_WIDER_INLINE)) ? cls_table_toks(f_kind, body_s, body_e) : 0u;
+        // A function that calls itself from one place is only ever copied into itself (below), so it may be larger and contain a loop.
+        const bool big = tlen - tab_n > pgo_max, maybe_self = big && tlen <= INL5_SELF1_TOKS && !(env.tgt.fe_off & (FE_NO_SELF_INLINE | FE_NO_WIDER_INLINE));
+        if (big && !maybe_self) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
         if (!(facts & (INLF_BIG | INLF_SIG | INLF_SHAPE))) {
@@ -1988,12 +2009,14 @@ __global__ void k_classify_trivial(
             if (self_other || (self_calls && ((env.tgt.fe_off & FE_NO_SELF_INLINE) ||
                                               inl5_self_levels(env.compile_flags, tlen, self_calls) == 0u))) facts |= INLF_RECURSIVE;
             else self_n = self_calls;
+            if (maybe_self && self_n != 1u) facts |= INLF_BIG;
         }
-        if ((facts & INLF_LOOP) && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
+        const bool self_loop = self_n == 1u && !(env.tgt.fe_off & FE_NO_WIDER_INLINE);
+        if ((facts & INLF_LOOP) && !self_loop && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
-            env.syms[sid].val = (int64_t)self_n;
+            env.syms[sid].val = (int64_t)((uint64_t)self_n | ((uint64_t)tab_n << 32));     // (read by try_gen_call_inline)
             env.syms[sid].body_start = body_s | pch_body_bit;
             env.syms[sid].body_end   = body_e;
             if (tlen > 16u) return;
@@ -4919,7 +4942,7 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         if (d_trace) local_prof = {};
         FuncJob& fj = d_jobs[jid];
 
-        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len, d_envs[fj.tu_id].syms[fj.sym_id].is_inline_asm == 5 && d_envs[fj.tu_id].syms[fj.sym_id].val != 0)
+        uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len, d_envs[fj.tu_id].syms[fj.sym_id].is_inline_asm == 5 && (uint32_t)((uint64_t)d_envs[fj.tu_id].syms[fj.sym_id].val & 0xFFFFFFFFull) != 0u)
                         + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, fj.tok_len);
         if (est_ir > 512 * 1024u) est_ir = 512 * 1024u;
         uint32_t ir_off = atomicAdd(d_ir_bump, est_ir + O2V_ROOM);   // (the room: gpu_ir_search.cuh)

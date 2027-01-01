@@ -3380,11 +3380,13 @@ struct FuncCompilerT {
                 // so that leaf accessors still inline after a large body was taken. A callee that is already
                 // being inlined further up (mutual recursion) is called instead.
                 if (!do_inline && hs.is_inline_asm == 5) {
+                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32);   // (tables are no code; need_ir above counts them)
+                    callee_toks -= tab_n;
                     const uint32_t budget = inl5_cap;
                     const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
                     int rej = -1;
                     const uint32_t pgo_rule = pgo_inline_rule(direct_sym, callee_toks);   // 0 without -fprofile-use
-                    const uint32_t self_n = (uint32_t)hs.val;   // calls of itself in the callee's body
+                    const uint32_t self_n = (uint32_t)((uint64_t)hs.val & 0xFFFFFFFFull);   // calls of itself in the callee's body
                     if (nargs != (int)nparams || nparams > 8u) rej = 2;
                     else if (a.pos + need_ir + 256u >= a.cap) rej = 3;
                     else if (self_n != 0u || direct_sym == (int32_t)func_sym_id) {
@@ -3399,6 +3401,7 @@ struct FuncCompilerT {
                     }
                     else if (inl5_toks + callee_toks > lim) rej = 4;
                     else if (pgo_rule == 1u) rej = 7;
+                    else if (tab_n && !inl5_in_loop()) rej = 7;            // every copy brings its own table: only where it pays
                     else if (pgo_rule != 2u && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
                     else {
