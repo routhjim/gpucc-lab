@@ -1778,7 +1778,7 @@ private:
         o += "extern \"C\" __attribute__((global, amdgpu_flat_work_group_size(256, 256))) void gk" + std::to_string(id) + "_" + std::to_string(k) + "(__gk_args __gka) {\n";
         for (size_t d = 0; d < nd; d++) {
             const str q = std::to_string(d), a = ax[nd - 1][d];
-            o += "const long __gk" + q + " = (long)__builtin_amdgcn_workgroup_id_" + a + "() * " + wg[nd - 1][d] + " + __builtin_amdgcn_workitem_id_" + a + "(); if (__gk" + q + " >= __gka.n[" + q + "]) return;\n";
+            o += "const long __gk" + q + " = __gka.first[" + q + "] + (long)__builtin_amdgcn_workgroup_id_" + a + "() * " + wg[nd - 1][d] + " + __builtin_amdgcn_workitem_id_" + a + "(); if (__gk" + q + " >= __gka.n[" + q + "]) return;\n";
         }
         o += "bool __gknan = false, __gkbad = false;\n";
         for (size_t i = 0; i < x.red.size(); i++) o += "long __gkr" + std::to_string(i) + " = " + (x.red[i].op == '+' ? "0" : x.red[i].op == '>' ? "__gk_lowest" : "__gk_highest") + ";\n";
@@ -2136,7 +2136,7 @@ inline const char* kernel_prologue() {
 #define __gk_fn __attribute__((device, always_inline)) static inline
 #define __gk_lowest (-9223372036854775807L - 1L)
 #define __gk_highest 9223372036854775807L
-struct __gk_args { __gk_global void* buf[12]; long off[12], len[12], iv[40]; double fv[24]; long t, lo[3], n[3]; __gk_global unsigned* flag; __gk_global long* cell; };
+struct __gk_args { __gk_global void* buf[12]; long off[12], len[12], iv[40]; double fv[24]; long t, lo[3], n[3]; __gk_global unsigned* flag; __gk_global long* cell; long first[3]; };
 // an access that is not certain to happen: inside the memory that was copied, or not at all
 template <class T> __gk_fn __gk_global T* __gk_in(__gk_global T* p, const __gk_args& a, int k, bool& bad) {
     __gk_global char* b = (__gk_global char*)a.buf[k] + a.off[k]; __gk_global char* q = (__gk_global char*)p;

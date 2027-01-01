@@ -241,7 +241,7 @@ What the declarations say is read from the text as a guess, and the generated te
 it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
 declaration in scope and refuses.
 
-Tests: `nest.c` (49 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
+Tests: `nest.c` (51 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
 above and, for half of them, triangles, factorisation steps and nests by themselves; many are not parallel. An earlier version of the pass was run with its dependence test broken on
 purpose, in two ways: the fuzzer reported 5 of 5 programs.
 
@@ -324,6 +324,15 @@ reached through a pointer each (kmeans, leukocyte), functions of several stateme
 has to be the C library's (lavaMD).
 
 The pre-check that looks at every loop without parsing knows what the pass always refuses; SQLite costs 10 ms (7 before), 33 files of x264 117 ms (101).
+
+## Rows through pointers: looked at, not built
+
+kmeans (Rodinia) reaches its points through `float **` and searches the nearest centre in functions of several statements. Before writing
+that class its best case was measured, with flat arrays that the pass takes already: 15 to 20 ms a round (copying the 67 MB of points 10 to
+12, the search 1.5, results 3.5), plus about 10 ms that have to run in order on the CPU. Now a round takes 53 ms with gpucc and 27 ms with
+gcc -O3. The points would go to the GPU in every round, because the loop calls functions of another file. So the GPU would end about where gcc is without it. A count
+of such nests in the other programs found one more that runs for long, mafft: 4950 alignments of 1 ms each, whose waves
+would cost more to launch than to compute. The class would serve one program, so it was not built.
 
 ## Wavefronts
 
