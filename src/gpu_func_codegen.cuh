@@ -7369,7 +7369,9 @@ struct FuncCompilerT {
                             bool is_and = (cur.kind() == TK_LAND);
                             cur.pos++;
                             uint32_t j_sc = emit_branch_cond(ty_decay(*env, lhs.type_id), is_and);
+                            branch_depth++;   // (may not run: nothing assigned in it becomes a known constant)
                             ExprVal rv = gen_binop(is_and ? 3 : 2, depth + 1);
+                            branch_depth--;
                             uint32_t j_sc2 = emit_branch_cond(ty_decay(*env, rv.type_id), is_and);
                             a.mov_ri32(RAX, is_and ? 1 : 0);
                             uint32_t j_end = a.jmp_rel32();
@@ -7432,7 +7434,9 @@ struct FuncCompilerT {
                     need_bool_norm = false;
                     uint32_t j_false = emit_branch_cond(ltid, true);
                     clause_tok_s = cur.pos;
+                    branch_depth++;   // (may not run: nothing assigned in it becomes a known constant)
                     ExprVal rhs = gen_binop(prec + 1, depth + 1);
+                    branch_depth--;
                     uint32_t j_false2 = emit_branch_cond(ty_decay(*env, rhs.type_id), true);
                     a.mov_ri32(RAX, 1);
                     uint32_t j_end = a.jmp_rel32();
@@ -7485,7 +7489,9 @@ struct FuncCompilerT {
                     need_bool_norm = false;
                     uint32_t j_true = emit_branch_cond(ltid, false);
                     clause_tok_s = cur.pos;
+                    branch_depth++;   // (may not run: nothing assigned in it becomes a known constant)
                     ExprVal rhs = gen_binop(prec + 1, depth + 1);
+                    branch_depth--;
                     uint32_t j_true2 = emit_branch_cond(ty_decay(*env, rhs.type_id), false);
                     a.mov_ri32(RAX, 0);
                     uint32_t j_end = a.jmp_rel32();
@@ -7643,7 +7649,9 @@ struct FuncCompilerT {
         if (cur.kind() == TK_COLON) {
             tv = c;
         } else {
+            branch_depth++;   // (only one arm runs: nothing assigned in them becomes a known constant)
             tv = gen_expr(depth + 1);
+            branch_depth--;
         }
         bf_promote(tv);
         uint32_t ttid = ty_decay(*env, tv.type_id);
@@ -7651,7 +7659,9 @@ struct FuncCompilerT {
 
         uint32_t j_end = a.jmp_rel32();
         a.patch_branch(j_false, a.pos);
+        branch_depth++;
         ExprVal fv = gen_cond(depth + 1);
+        branch_depth--;
         bf_promote(fv);
         uint32_t ftid = ty_decay(*env, fv.type_id);
 
