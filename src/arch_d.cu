@@ -4177,8 +4177,8 @@ __global__ void k_par_stitch(
                 s_max_frame         = max_fr;
                 s_final_default_pos = def_pos;
 
-                uint32_t foff = atomicAdd(d_ir_bump, s_final_len);
-                if (foff + s_final_len <= ir_arena_cap) {
+                uint32_t foff = atomicAdd(d_ir_bump, s_final_len + O2V_ROOM);
+                if (foff + s_final_len + O2V_ROOM <= ir_arena_cap) {
                     s_final_ir_off = foff;
                     s_ok = 1u;
                 } else {
@@ -4810,8 +4810,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len, d_envs[fj.tu_id].syms[fj.sym_id].is_inline_asm == 5 && d_envs[fj.tu_id].syms[fj.sym_id].val != 0)
                         + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, fj.tok_len);
         if (est_ir > 512 * 1024u) est_ir = 512 * 1024u;
-        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
-        if (ir_off + est_ir > ir_arena_cap) {
+        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir + O2V_ROOM);   // (the room: gpu_ir_search.cuh)
+        if (ir_off + est_ir + O2V_ROOM > ir_arena_cap) {
             fj.error_code = -99;
             d_meta[jid] = {0, 0, 0, 0};
             if (pdesc) pdesc->skel_ok = 0;
@@ -4887,8 +4887,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         uint32_t est_ir = c_tlen * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, c_tlen)
                         + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, c_tlen);
         if (est_ir > 256 * 1024u) est_ir = 256 * 1024u;
-        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
-        if (ir_off + est_ir > ir_arena_cap) {
+        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir + O2V_ROOM);   // (the room: gpu_ir_search.cuh)
+        if (ir_off + est_ir + O2V_ROOM > ir_arena_cap) {
             cr.abort_flag = 1u;
             cr.err_code   = -99;
             return;
@@ -6909,7 +6909,7 @@ static bool arch_d_backend_pass(
         CUDA_CHECK(cub::DeviceReduce::Sum(d_tmp, tb_r, d_keys_in, d_sum_toks, total_funcs));
         uint32_t sum_toks = 0;
         CUDA_CHECK(cudaMemcpy(&sum_toks, d_sum_toks, sizeof(uint32_t), cudaMemcpyDeviceToHost));
-        exact_ir_need  = (uint64_t)sum_toks * 6ULL + (uint64_t)total_funcs * 1536ULL + 8ULL * 1024 * 1024;
+        exact_ir_need  = (uint64_t)sum_toks * 6ULL + (uint64_t)total_funcs * (1536ULL + O2V_ROOM) + 8ULL * 1024 * 1024;
         // room for inlined callee bodies: the sum of inl5_ir_allow() over all functions, bounded from above
         if (inl5_ir_allow(compile_flags, 1u) != 0u)
             exact_ir_need += (uint64_t)sum_toks * (9ULL * 7ULL) + (uint64_t)total_funcs * (9ULL * INL5_REL_BASE + 384ULL);   // growth factor <= 7
@@ -7453,12 +7453,12 @@ static bool arch_d_backend_pass(
             k_opt2_measure<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, d_vals_out, total_funcs, d_o2_ctl);
             CUDA_CHECK(cudaMemcpy(h_ctl, d_o2_ctl, sizeof(h_ctl), cudaMemcpyDeviceToHost));
             const uint32_t n_max = h_ctl[O2C_MAX_LEN];
-            d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + 16);
+            d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + (size_t)total_funcs * O2V_PAD + 16);
             // (work areas: one per warp of the main kernel, then one per block of k_opt2_big)
             // (the frame-slot and address-slot stages need the work area; those two, call alignment, the
             //  temporaries stage and the loop stage need the per-op scratch)
             if ((s_opt2 & 4096u) || (s_opt2b & O2B_ADDRSLOT)) d_o2_work = P.opt2_work.ensure<uint32_t>(O2S_WORK * ((size_t)warp_blocks * 4u + O2_BIG_CAP));
-            if ((s_opt2 & (4096u | 65536u | 262144u | (1u << 20))) || (s_opt2b & O2B_ADDRSLOT)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
+            if ((s_opt2 & (4096u | 65536u | 262144u | (1u << 20))) || (s_opt2b & O2B_ADDRSLOT)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + (size_t)total_funcs * O2V_PAD + 16));
             // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
             // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
             // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
@@ -7492,6 +7492,8 @@ static bool arch_d_backend_pass(
         // GPUCC_INVLOAD=0: loads that give the same value in every iteration stay in the loop (gpu_ir_invload.cuh)
         static const uint32_t s_invld = []() { const char* e = getenv("GPUCC_INVLOAD"); return (e && atoi(e) == 0) ? 0u : O2_SW_INVLD; }();
         // GPUCC_FPFOLD=0 (or -frounding-math): floating-point arithmetic on constants is left to the program (gpu_ir_fpfold.cuh)
+        // GPUCC_SEARCH=0: loops that look for an element go one element at a time (gpu_ir_search.cuh)
+        static const uint32_t s_srch = []() { const char* e = getenv("GPUCC_SEARCH"); return (!(e && atoi(e) == 0) && !getenv("GPUCC_ENABLE_LEAN") && !getenv("GPUCC_DUAL_LEAN")) ? O2_SW_SEARCH : 0u; }();
         static const uint32_t s_fpf = []() { const char* e = getenv("GPUCC_FPFOLD"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPFOLD; }();
         // GPUCC_ARGHOME=0: an argument passed in memory is used from the function's own frame (gpu_ir_arghome.cuh)
         static const uint32_t s_home = []() { const char* e = getenv("GPUCC_ARGHOME"); return (e && atoi(e) == 0) ? 0u : O2_SW_HOME; }();
@@ -7503,7 +7505,8 @@ static bool arch_d_backend_pass(
         static const uint32_t s_p32cmp = []() { const char* e = getenv("GPUCC_P32CMP"); return (e && atoi(e) == 0) ? 0u : O2_SW_P32CMP; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
-        const uint32_t o2_sw2 = s_fpconst | (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall;      // the second word of switches (O2_SW_*)
+        const uint32_t o2_sw2 = s_fpconst | (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall |
+            ((gpucc_target_cfg_ref().isa & (TGT_AVX2 | TGT_BMI1 | TGT_BMI2)) == (TGT_AVX2 | TGT_BMI1 | TGT_BMI2) ? s_srch : 0u);      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
