@@ -146,7 +146,7 @@ def triangle(r, k):
         d = f"{ct} " if decl else ""
         if r.random() < 0.15: return f"for ({d}{v} = {hi} - 1; {v} >= {lo}; {v}--)"
         return f"for ({d}{v} = {lo}; {v} < {hi}; {v}++)"
-    decl = r.random() < 0.6; kind = r.choice(["step", "step", "dense", "dense", "slice", "lu", "min"]); S = f"for (t = 0; t < {'n' if kind in ('step', 'lu', 'min') else '1'}; t++)"
+    decl = r.random() < 0.6; kind = r.choice(["step", "step", "dense", "dense", "slice", "lu", "min", "holes", "holes", "holes"]); S = f"for (t = 0; t < {'n' if kind in ('step', 'lu', 'min') else '1'}; t++)"
     ix = lambda vs: r.choice(vs)
     if kind == "step":                                   # nests at every step t, over parts of the arrays that depend on it
         body = []
@@ -163,6 +163,18 @@ def triangle(r, k):
     elif kind == "min":                                  # shortest paths; negative numbers make it depend on the order
         x = f"{el('a0', 'i', 't')} + {el('a0', 't', 'j')}"; y = el('a0', 'i', 'j'); d = f"{ct} " if decl else ""
         nest = f"for ({d}i = 0; i < n; i++) for ({d}j = 0; j < n; j++) " + r.choice([f"{y} = {y} < {x} ? {y} : {x};", f"if ({x} < {y}) {y} = {x};"])
+    elif kind == "holes":                                # stores under conditions around loops that run for some, all or no elements
+        hi, hj = rng("i", []), r.choice([f"for ({f'{ct} ' if decl else ''}j = {lo}; j < n; j++)" for lo in ("0", "1")])
+        def inner():
+            lo, hi_ = r.choice([("i + 1", "j"), ("j", "i"), ("j + 2", "n"), ("i", "n - 20"), ("0", "i - j"), ("30", "j"), ("0", "n"), ("i + j", "n")]); d = f"{ct} " if decl else ""
+            w = r.choice(["a1", "a1", "a2"]); x = el(w, "i", "j"); y = el("a0", *r.choice([("i", "k"), ("k", "j")]))
+            return f"for ({d}k = {lo}; k < {hi_}; k++) {x} = {x} {'* 0.5' + ('f' if ty == 'float' else '') if fp else '* 3'} + {y};"
+        def cond():
+            w = r.choice(["a1", "a1", "a2"]); c = r.choice([f"{el('a0', 'i', 'j')} < {lit()}", f"{el(w, 'i', 'j')} > {el('a0', 'i', 'j')}", "(i + j) % 3 == 0", "j <= i + 1", "i == j", "j > 0"]); x = el(w, "i", "j"); v = r.choice([f"old + {lit()}", f"{el('a0', 'i', 'j')} * {lit()}"])
+            return f"if ({c}) {x} = {v};" + (r.choice([f" else {el(r.choice(['a1', 'a2']), 'i', 'j')} = {lit()};", ""]))
+        parts = [inner() if r.random() < 0.5 else cond() for _ in range(r.randint(1, 3))]; parts.insert(r.randint(0, len(parts)), cond()); parts.insert(r.randint(0, len(parts)), inner())
+        # (all of both arrays is read for certain, so that all of it is copied and a lost store cannot hide behind a fallback)
+        nest = f"{hi} {hj} {{ const {ty} old = {el('a1', 'i', 'j')} {'-' if fp else '^'} {el('a2', 'i', 'j')}; {' '.join(parts)} (void)old; }}"
     elif kind == "dense":
         hi, hj, hk = rng("i", []), rng("j", ["i"]), rng("k", ["i", "j"])
         t = f"{el('a0', *r.choice([('i', 'k'), ('k', 'i')]))} * {el('a1', *r.choice([('j', 'k'), ('k', 'j')]))}"

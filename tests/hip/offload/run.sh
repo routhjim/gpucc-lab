@@ -145,6 +145,11 @@ gcc -O1 -ffp-contract=off $W/both.c -o $W/both.gcc && cc_gpucc -fidle-cores -fgp
 gpu $ON $W/both.on > $W/both.out 2> $W/both.log; [ "$(cat $W/both.out)" = "$($W/both.gcc)" ] && [ "$(ran $W/both.log)" = 1 ] && nm $W/both.on | grep -q __ic_p_sum \
   && ok "together with -fidle-cores: both rewrites in one file" || bad "together with -fidle-cores"
 
+# 3c. every store comes back: under conditions, next to inner loops that run for some, all or no elements
+gcc -O1 -ffp-contract=off -w $T/stores.c -o $W/stores.gcc && $W/stores.gcc > $W/stores.ref
+cc_gpucc $T/stores.c -o $W/stores.on > /dev/null; gpu $ON $W/stores.on 2> $W/stores.log > $W/stores.out
+cmp -s $W/stores.out $W/stores.ref && [ "$(ran $W/stores.log)" = 10 ] && ok "conditional stores next to inner loops that may be empty: $(ran $W/stores.log) loops on the GPU, bit-identical to gcc" || bad "conditional stores: $(diff $W/stores.out $W/stores.ref | grep -c '^<') lines differ, $(ran $W/stores.log) loops on the GPU"
+
 # 4. near misses: nothing recognised, same object as without the flag, same output as gcc
 gcc -O1 -ffp-contract=off -w $T/nearmiss.c -o $W/nearmiss.gcc && $W/nearmiss.gcc > $W/nearmiss.ref
 cc_gpucc -c -fgpu-offload-report $T/nearmiss.c -o $W/nearmiss.on.o > $W/nearmiss.rep
