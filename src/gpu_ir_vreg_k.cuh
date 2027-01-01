@@ -19,7 +19,7 @@ static_assert(O2_BIG_MIN >= VR_LONG && O2_BIG_THREADS == 1024, "a block runs onl
 static_assert(VRC_STAT + 2u * VR_NREASON <= VRC_CLK, "VRC_STAT");
 
 // Scratch words of a function with n IR ops: depends on n alone, so that what does not fit never depends on timing.
-__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 5120u + (n >= 2048u ? 64u : 40u) * n; }
+__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 5120u + 64u * n; }
 
 __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs) {
     for (uint32_t j = blockIdx.x * blockDim.x + threadIdx.x; j < num_jobs; j += gridDim.x * blockDim.x) d_meta[j].vr = 0u;
@@ -27,6 +27,8 @@ __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs)
 
 struct VrArgs {
     IrOp* ir; IrFuncMeta* meta; uint32_t* L; O2Pre* pre; uint32_t* slot; uint32_t* facts; uint32_t* arena; uint32_t* ctl;
+    uint32_t* work; uint32_t warp_works;   // O2S_WORK words per warp (4 * blocks of them), then per block
+    uint32_t sw;                          // O2_SW_* for k_vreg_rest
     uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
 };
 
@@ -65,6 +67,16 @@ __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uin
     opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0);
 }
 
+// One function, the optimizer from behind the frame-slot stage on, whose place k_vreg has taken (GPUCC_VREG_EARLY).
+template <class SY>
+__device__ __noinline__ void vr_rest(SY& sy, uint32_t lane, const VrArgs& a, uint32_t off, uint32_t n, uint32_t pre, uint32_t jid, bool fresh, uint32_t* W) {
+    IrOp* const ops = a.ir + off;
+    const uint32_t chunk = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5);
+    const uint32_t c_s = (lane * chunk < n) ? lane * chunk : n, c_e = (c_s + chunk < n) ? (c_s + chunk) : n;
+    if (fresh) o2_remark(sy, ops, n, c_s, c_e);
+    opt2_run(sy, lane, ops, n, a.L + off, a.pre + pre, a.passes, 0u, a.slot + O2S_W * (size_t)pre, a.meta + jid, W, a.passes2, a.tgt, a.facts ? a.facts + off : nullptr, a.sw);
+}
+
 // The long functions get their list first (VR_LISTED in `vr`), so that they can run beside the short ones.
 #define VR_LISTED 0x80u
 __global__ void k_vreg_list(VrArgs a, uint32_t tail) {
@@ -98,7 +110,8 @@ __device__ __forceinline__ void vr_short(const VrArgs& a) {
             if (lane == 0u) at = TAIL ? atomicAdd(a.ctl + VRC_PRE, len) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len));
             at = __shfl_sync(0xFFFFFFFFu, at, 0);
             __syncwarp();
-            if (TAIL) vr_tail(sy, lane, a, off, len, at, j, vr == 3u); else vr_do(sy, lane, a, off, len, at, j);
+            if (TAIL == 2) vr_rest(sy, lane, a, off, len, at, j, vr == 3u, a.work + O2S_WORK * (size_t)(blockIdx.x * 4u + (threadIdx.x >> 5)));
+            else if (TAIL) vr_tail(sy, lane, a, off, len, at, j, vr == 3u); else vr_do(sy, lane, a, off, len, at, j);
         }
         GPUCC_REJOIN();
     }
@@ -112,10 +125,13 @@ __device__ __forceinline__ void vr_long(const VrArgs& a, uint32_t* s_f) {
     const uint32_t off = e[0], len = e[1], pre = e[2], x = e[3], j = e[4];
     if (lane == 0u) { for (int i = 0; i < 9; i++) s_f[i] = 0u; }
     __syncthreads();
-    if (TAIL) { O2SyncBlock sy{s_f, 0u, lane == 0u, 0u, 0u}; vr_tail(sy, lane, a, off, len, pre, j, x != 0u); }
+    if (TAIL == 2) { O2SyncBlock sy{s_f, 0u, lane == 0u, 0u, 0u}; vr_rest(sy, lane, a, off, len, pre, j, x != 0u, a.work + O2S_WORK * (size_t)(a.warp_works + blockIdx.x)); }
+    else if (TAIL) { O2SyncBlock sy{s_f, 0u, lane == 0u, 0u, 0u}; vr_tail(sy, lane, a, off, len, pre, j, x != 0u); }
     else { VrBlockSync sy; sy.f = s_f; sy.k = 0u; sy.first = lane == 0u; sy.kg = 0u; sy.km = 0u; vr_do(sy, lane, a, off, len, x, j); }
 }
 __global__ void k_vreg(VrArgs a)          { vr_short<0>(a); }
 __global__ void k_vreg_tail(VrArgs a)     { vr_short<1>(a); }
+__global__ void k_vreg_rest(VrArgs a)     { vr_short<2>(a); }
+__global__ void k_vreg_rest_big(VrArgs a) { __shared__ uint32_t s_f[9]; vr_long<2>(a, s_f); }
 __global__ void k_vreg_big(VrArgs a)      { __shared__ uint32_t s_f[9]; vr_long<0>(a, s_f); }
 __global__ void k_vreg_tail_big(VrArgs a) { __shared__ uint32_t s_f[9]; vr_long<1>(a, s_f); }

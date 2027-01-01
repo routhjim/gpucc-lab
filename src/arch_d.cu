@@ -7334,7 +7334,11 @@ static bool arch_d_backend_pass(
         static const uint32_t s_vregs = []() { const char* e = getenv("GPUCC_VREGS"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 1u; }();
         const bool vregs = (s_vregs & 1u) && s_opt2 && !(compile_flags & CF_KERNEL_MODEL);
         const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
-        const uint32_t o2_sw2 = vregs ? O2_SW_VREG : 0u;      // the second word of switches (O2_SW_*)
+        // GPUCC_VREG_EARLY=1: the stage stands in the place of the frame-slot and ranges stages, the rest of opt2 goes on behind it (k_vreg_rest);
+        // 2: and once more behind the loop stage. Default 0: behind the loop stage only.
+        static const uint32_t s_vr_early = []() { const char* e = getenv("GPUCC_VREG_EARLY"); return e ? (uint32_t)atoi(e) : 0u; }();
+        const uint32_t vr_early = (vregs && d_o2_work && d_o2_slot && (s_opt2 & 4096u)) ? s_vr_early : 0u;
+        const uint32_t o2_sw2 = vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u;      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
@@ -7359,7 +7363,8 @@ static bool arch_d_backend_pass(
             CUDA_CHECK(cudaMemcpy(&h_sum, d_o2_ctl + O2C_SUM_LEN, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
             VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
-                      P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, o2_passes, s_opt2b, o2_tgt_w, s_vregs >> 1, big_min, total_funcs,
+                      P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, d_o2_work, warp_blocks * 4u, O2_SW_RESUME | (vr_early == 2u ? O2_SW_VREG : 0u),
+                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) | (vr_early ? (VR_FACTS | VR_SPLIT | VR_SHARE) : 0u), big_min, total_funcs,
                       getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu};
             uint32_t h_st[VRC_LIST];
             const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
@@ -7371,7 +7376,10 @@ static bool arch_d_backend_pass(
                 fprintf(stderr, "[vregs] %s %.1f ms\n", what, std::chrono::duration<double, std::milli>(t - vt).count()); vt = t;
             };
             lap("before");
-            for (int step = 0; step < 2; step++) {
+            // stage | rest of opt2 from the loop stage on; or stage | opt2 from the frame-slot stage on (| stage | from the loop stage on)
+            for (int pass = 0; pass < (vr_early == 2u ? 4 : 2); pass++) {
+                const int step = (pass & 1) ? ((vr_early && pass == 1) ? 2 : 1) : 0;
+                if (pass == 2) va.mode &= ~VR_FACTS;
                 CUDA_CHECK(cudaMemsetAsync(d_vc, 0, VRC_LIST * sizeof(uint32_t)));
                 if (step == 0 && (s_vregs & 0x100u)) { continue; }   // testing: the two halves of opt2 without the stage
                 // The long functions run beside the short ones, on a stream of their own.
@@ -7379,14 +7387,14 @@ static bool arch_d_backend_pass(
                 if (!s_vr) CUDA_CHECK(cudaStreamCreateWithFlags(&s_vr, cudaStreamNonBlocking));
                 uint32_t n_big = 0u;
                 if (big_min != 0xFFFFFFFFu) {
-                    k_vreg_list<<<(total_funcs + 255u) / 256u, 256>>>(va, (uint32_t)step);
+                    k_vreg_list<<<(total_funcs + 255u) / 256u, 256>>>(va, step ? 1u : 0u);
                     CUDA_CHECK(cudaMemcpy(&n_big, d_vc + VRC_BIG, sizeof(uint32_t), cudaMemcpyDeviceToHost));
                     if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;
                 }
-                if (n_big) { if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); }
-                if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
+                if (n_big) { if (step == 2) k_vreg_rest_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); }
+                if (step == 2) k_vreg_rest<<<warp_blocks, 128>>>(va); else if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
                 if (n_big) CUDA_CHECK(cudaStreamSynchronize(s_vr));
-                lap(step ? "rest" : "stage");
+                lap(step == 2 ? "opt2 behind it" : step ? "rest" : "stage");
                 if (step == 0 && vst) {
                     CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
                     static const char* const nm[VR_NREASON] = {"done", "nothing", "too long", "ops", "jumps", "room", "liveness", "walk", "CHECK"};

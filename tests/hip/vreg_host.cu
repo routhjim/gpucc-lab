@@ -68,7 +68,7 @@ static void vr_why_note(const VrS& s) {
     }
 }
 #endif
-static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + (n >= 2048u ? 64u : 40u) * n; }
+static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + 64u * n; }
 
 template <class T> static std::vector<T> rd(const std::string& p) {
     std::vector<T> v; FILE* f = fopen(p.c_str(), "rb"); if (!f) return v;
@@ -106,7 +106,7 @@ struct Exec {
     void escape(uint64_t a) { if (!fr(a)) return; auto* o = find(objs, a); if (o && std::find(gone.begin(), gone.end(), *o) == gone.end()) gone.push_back(*o); }
     void kill(int32_t imm) {        // the end of a scope
         for (int32_t d = imm - 1; d >= -(int32_t)frame0; d--) s[0].mem.erase(BP + (int64_t)d);
-        auto dead = [&](const std::pair<int32_t, int32_t>& o) { return o.second <= imm; };
+        auto dead = [&](const std::pair<int32_t, int32_t>& o) { return o.first < imm; };      // (an object is over as a whole)
         gone.erase(std::remove_if(gone.begin(), gone.end(), dead), gone.end());
         objs.erase(std::remove_if(objs.begin(), objs.end(), dead), objs.end());      // (another scope has other objects in these bytes)
     }
@@ -168,7 +168,9 @@ struct Exec {
         Val h{mix(o.op, mix(o.imm, o.aux)), false};
         const O2Dsc d = O2_DSC.e[o.op]; const bool same = (d.w & O2D_EQZ) && o.r1 == o.r2;
         auto in = [&](Val v) { h.v = mix(h.v, v.v); h.u |= v.u; };
-        if (!same) { if (d.w & O2D_UG1) in(a); if (d.w & O2D_UG2) in(b); if (d.w & O2D_UX1) in(t.x[o.r1 & 15u]); if (d.w & O2D_UX2) in(t.x[o.r2 & 15u]); }
+        const uint32_t up = o2_upper_any(o);      // (a register whose upper half the op does not read counts with its lower half)
+        auto low = [&](uint8_t r, Val v) { if (!((up >> (r & 15u)) & 1u)) v.v = (uint32_t)v.v; return v; };
+        if (!same) { if (d.w & O2D_UG1) in(low(o.r1, a)); if (d.w & O2D_UG2) in(low(o.r2, b)); if (d.w & O2D_UX1) in(t.x[o.r1 & 15u]); if (d.w & O2D_UX2) in(t.x[o.r2 & 15u]); }
         if (!(d.w & (O2D_UG2 | O2D_DG2 | O2D_UX2))) in({o.r2, false});
         if (o.op == IR_SETCC) in({o.r1, false});
         for (uint32_t f = d.fuse & 0xFFFFu & ~(O2_G(RSP) | O2_G(RBP)); f; f &= f - 1u) in(t.r[vr_low(f)]);

@@ -60,7 +60,9 @@ static_assert((0xFFu + O2_TGT_MEM_RENAME + 0x200u /* O2_TGT_BMI2 */ + O2_TGT_XSL
 static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES | O2_TGT_CHECK | O2_TGT_LMEM) >> 16) == 0u, "bits 16 and up belong to GPUCC_OPT2C");
 // The first word is full. Switches from here on go into the second one (kernel argument opt2_sw, `sw2` in opt2_run), each with a bit of its own.
 #define O2_SW_VREG    0x1u          // GPUCC_VREGS: opt2_run stops behind the loop stage, k_vreg and k_vreg_tail go on
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG};      // all of them: add yours
+#define O2_SW_EARLY   0x2u          // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
+#define O2_SW_RESUME  0x4u          // ... and goes on behind it
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -6238,10 +6240,10 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     // 0. eligibility + clear
     uint32_t my_bail = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
-        if (ops[i].op == IR_RET && (ret_use & O2_FLAGS) && (passes & 1024u)) ops[i].aux = ret_use;
+        if (ops[i].op == IR_RET && (ret_use & O2_FLAGS) && (passes & 1024u) && !(sw2 & O2_SW_RESUME)) ops[i].aux = ret_use;
         O2Du du = o2_du(ops[i]);
         if (du.prop & O2P_BAIL) my_bail = 1u;
-        if (du.prop & O2P_CALL) { ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS; du = o2_du(ops[i]); }
+        if ((du.prop & O2P_CALL) && !(sw2 & O2_SW_RESUME)) { ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS; du = o2_du(ops[i]); }
         // (after aux is final: the cached transfer function of a CALL / RET depends on it)
         P[i] = o2_pre(ops[i], du, n);
         L[i] = 0u;
@@ -6282,19 +6284,20 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     //              slots are plain [rbp + d] operands that move into the red zone together - and it must
     //              come behind the trim: it decides from the number of saved registers whether a
     //              function that makes calls needs one more push to keep rsp aligned.
-    bool slots_done = (S == nullptr) || (W == nullptr) || !(passes & 4096u);
+    const bool resume = (sw2 & O2_SW_RESUME) != 0u;     // k_vreg has given the slots their registers
+    bool slots_done = resume || (S == nullptr) || (W == nullptr) || !(passes & 4096u);
     bool xslots_done = (S == nullptr) || (W == nullptr) || !(tgt & O2_TGT_XSLOT);
     bool ranges_done = slots_done || F == nullptr || n > O2R_MAX_N || !(tgt & O2_TGT_RANGES);
     uint32_t range_batch = 0u;
-    bool vals_again = false, vals_rerun = false, addr_done = false;
+    bool vals_again = resume, vals_rerun = false, addr_done = false;
     bool mem_done = (F == nullptr) || (S == nullptr) || !(passes2 & O2B_MEM);   // step 3: o2m_stage has run
     uint32_t slot_batch = 0u;
-    int max_round = 4;
+    int max_round = resume ? 5 : 4;
     // Debug aid (GPUCC_OPT2_ROUNDS=N, carried in the top four bits of passes2): stop the driver after
     // N rounds, to look at the code in between. 0 = no limit.
     const int round_lim = (int)(passes2 >> 28);
     int rounds_used = 0;
-    for (int round = 0; round < max_round; round++) {
+    for (int round = resume ? 2 : 0; round < max_round; round++) {
         if (round_lim && round >= round_lim) break;
         rounds_used++;
         // 1. liveness: Jacobi over chunks. L only grows, so racy reads of other chunks are safe;
@@ -6345,6 +6348,15 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 o2_addrflow_run(sy, lane, ops, n, P, S, c_s, c_e, W);
             }
             if (passes2 & O2B_SPLIT) o2_leafold_stage(sy, ops, P, S, n, c_s, c_e);
+            if ((sw2 & O2_SW_EARLY) && fm != nullptr) {       // k_vreg goes on from here
+                if (lane == 0u) {
+                    fm->frame0 = 0u;
+                    for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
+                    fm->vr = 1u;
+                }
+                sy.sync();
+                return;
+            }
             while (!slots_done && !chg) {
                 chg = o2_slot_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e, W, slot_batch, passes2, F);
                 slot_batch++;
