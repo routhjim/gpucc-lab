@@ -10,6 +10,8 @@
 struct LayRef { uint32_t sec, off; };                      // a place: SEC_RODATA, SEC_DATA or SEC_BSS, 0: none of interest
 struct LayDRel { uint32_t place_sec, place, tsec, toff; }; // a data relocation: where it stands (env.data offset), what it reaches
 struct LaySym { uint64_t name; uint32_t sec, off; uint32_t var; uint32_t pad; };
+struct LayAsmRef { uint32_t at, how; LayRef r; };           // a place in the intermediate code of a function with inline assembler; how: LAY_IR, LAY_TEXT or LAY_NAME
+enum { LAY_IR = 0, LAY_TEXT = 1, LAY_NAME = 2 };           // at: the operation, or where the eight digits stand in env.asm_text; LAY_NAME: by symbol, nothing to change
 struct LayMove { uint32_t off, full, noff; };              // sorted by off
 struct LayTu {                                             // what the kernels need for one translation unit; positions in the flat arrays
     uint32_t drel, n_drel, sym, n_sym, cdata, n_cdata;
@@ -38,6 +40,40 @@ __global__ void k_lay_text_refs(const TuEnv* __restrict__ d_envs, const FuncJob*
         if (fj.func_flags & (16u | 64u)) continue;
         for (uint32_t k = threadIdx.x; k < fj.reloc_count; k += blockDim.x) d_out[fj.reloc_off + k] = lay_place(d_envs[fj.tu_id], d_rel[fj.reloc_off + k]);
     }
+}
+// Functions with inline assembler are assembled by the host, from their intermediate code: f(at, how, place) for every place in it.
+// In the text of an asm statement a place is LAY_MARK and eight digits (gen_asm_stmt writes it so).
+#define LAY_MARK "__gpucc_rodata+0x"
+template <typename F> __device__ __forceinline__ void lay_asm_walk(const TuEnv& env, const FuncJob& fj, const IrFuncMeta& fm, const IrOp* d_ir, F f) {
+    if ((fj.func_flags & (16u | 64u)) != 64u || env.has_real_asm != 1u) return;
+    for (uint32_t k = 0u; k < fm.ir_len; k++) {
+        const IrOp& o = d_ir[fm.ir_off + k];
+        if (o.op == IR_LEA_RIP_RELOC || o.op == IR_PROF_INC || o.op == IR_MOV_RIP_GOT || o.op == IR_MOV_SYM_32S) {
+            RelocRec rr{};
+            rr.target_kind = (o.op == IR_LEA_RIP_RELOC || o.op == IR_PROF_INC) ? o.r2 : (uint8_t)REL_SYM; rr.target_id = (uint32_t)o.imm;
+            const LayRef t = lay_place(env, rr);
+            if (t.sec) f(fm.ir_off + k, rr.target_kind == REL_SYM ? (uint32_t)LAY_NAME : (uint32_t)LAY_IR, t);
+        } else if (o.op == IR_INLINE_ASM) {
+            const uint32_t a = (uint32_t)o.imm, n = (uint32_t)(o.imm >> 32), m = sizeof(LAY_MARK) - 1u;
+            if ((uint64_t)a + n > env.asm_text_cap) continue;
+            const char* s = env.asm_text + a; const char* mark = LAY_MARK;
+            for (uint32_t i = 0u; i + m + 8u <= n; i++) {
+                uint32_t q = 0u; while (q < m && s[i + q] == mark[q]) q++;
+                if (q < m) continue;
+                uint32_t v = 0u;
+                for (q = 0u; q < 8u; q++) { const char c = s[i + m + q]; v = v << 4 | (uint32_t)(c <= '9' ? c - '0' : c - 'a' + 10); }
+                f(a + i + m, (uint32_t)LAY_TEXT, LayRef{SEC_RODATA, v}); i += m + 7u;
+            }
+        }
+    }
+}
+// d_at[j]: first entry of function j; d_out null: count only
+__global__ void k_lay_asm_refs(const TuEnv* __restrict__ d_envs, const FuncJob* __restrict__ d_jobs, const IrFuncMeta* __restrict__ d_meta, const IrOp* __restrict__ d_ir, uint32_t n_jobs, uint32_t* d_at, LayAsmRef* d_out) {
+    const uint32_t j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n_jobs) return;
+    uint32_t n = d_out ? d_at[j] : 0u;
+    lay_asm_walk(d_envs[d_jobs[j].tu_id], d_jobs[j], d_meta[j], d_ir, [&](uint32_t at, uint32_t how, LayRef t) { if (d_out) d_out[n] = {at, how, t}; n++; });
+    if (!d_out) d_at[j] = n;
 }
 __global__ void k_lay_gather(const TuEnv* __restrict__ d_envs, uint32_t num_tus, const LayTu* __restrict__ d_lay, LayDRel* __restrict__ d_dr, LaySym* __restrict__ d_sy, LayDRel* __restrict__ d_cd) {
     const uint32_t tu = blockIdx.x;
@@ -74,6 +110,18 @@ __global__ void k_lay_text_apply(const FuncJob* __restrict__ d_jobs, uint32_t n_
             const LayRef t = d_refs[fj.reloc_off + k];       // (the old place: two functions that are the same share their relocations)
             if (t.sec) rr.target_id = lay_new(d_lay[fj.tu_id], d_mv, t.sec, t.off);
         }
+    }
+}
+__global__ void k_lay_asm_apply(const TuEnv* __restrict__ d_envs, const FuncJob* __restrict__ d_jobs, uint32_t n_jobs, IrOp* __restrict__ d_ir, const uint32_t* __restrict__ d_at, const LayAsmRef* __restrict__ d_refs, const LayTu* __restrict__ d_lay, const LayMove* __restrict__ d_mv) {
+    const uint32_t j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n_jobs || !d_lay[d_jobs[j].tu_id].apply) return;
+    const uint32_t tu = d_jobs[j].tu_id;
+    for (uint32_t i = d_at[j]; i < d_at[j + 1u]; i++) {
+        const LayAsmRef& a = d_refs[i];
+        if (a.how == LAY_NAME) continue;
+        const uint32_t v = lay_new(d_lay[tu], d_mv, a.r.sec, a.r.off);
+        if (a.how == LAY_IR) { IrOp& o = d_ir[a.at]; o.imm = (o.imm & ~0xFFFFFFFFull) | v; }
+        else for (uint32_t q = 0u; q < 8u; q++) { const uint32_t h = v >> (28u - 4u * q) & 15u; d_envs[tu].asm_text[a.at + q] = (char)(h < 10u ? '0' + h : 'a' + h - 10u); }
     }
 }
 // references in the data, symbols, and the bytes: first into d_tmp (zeroed) at their new places ...
@@ -121,13 +169,13 @@ __global__ void k_lay_copy_back(TuEnv* __restrict__ d_envs, uint32_t num_tus, co
 #if GPUCC_PARTS & GPUCC_PART_HOST
 // The order of the pieces. Returns false when nothing was done.
 struct SecLayout {
-    DevBuf &refs, &lay, &dr, &sy, &cd, &mv, &tmp, &ord;
+    DevBuf &refs, &lay, &dr, &sy, &cd, &mv, &tmp, &ord, &aat, &aref;
     const char* why = "";
     template <typename T> static std::vector<T> down(const T* d, size_t n) { std::vector<T> h(n); if (n) CUDA_CHECK(cudaMemcpy(h.data(), d, sizeof(T) * n, cudaMemcpyDeviceToHost)); return h; }
     template <typename T> static T* up(DevBuf& b, const std::vector<T>& h) { T* d = b.ensure<T>(h.size() + 1); if (!h.empty()) CUDA_CHECK(cudaMemcpy(d, h.data(), sizeof(T) * h.size(), cudaMemcpyHostToDevice)); return d; }
 
     struct Pc { uint32_t off, full, align, serial, noff; bool seen; uint64_t name; };
-    bool run(TuEnv* d_envs, uint32_t num_tus, const FuncJob* d_jobs, uint32_t n_jobs, RelocRec* d_rel, uint32_t n_rel, const SecPiece* d_pieces, const uint32_t* d_cnt, uint32_t cap) {
+    bool run(TuEnv* d_envs, uint32_t num_tus, const FuncJob* d_jobs, uint32_t n_jobs, RelocRec* d_rel, uint32_t n_rel, const IrFuncMeta* d_meta, IrOp* d_ir, const SecPiece* d_pieces, const uint32_t* d_cnt, uint32_t cap) {
         uint32_t n_pc = 0;
         CUDA_CHECK(cudaMemcpy(&n_pc, d_cnt, 4, cudaMemcpyDeviceToHost));
         if (n_pc > cap) { why = "log full"; return false; }
@@ -135,7 +183,7 @@ struct SecLayout {
         std::vector<SecPiece> raw = down(d_pieces, n_pc);
         std::vector<FuncJob> jobs = down(d_jobs, n_jobs);
         std::vector<LayTu> L(num_tus); memset(L.data(), 0, sizeof(LayTu) * num_tus);
-        uint32_t n_dr = 0, n_sy = 0, n_cd = 0;
+        uint32_t n_dr = 0, n_sy = 0, n_cd = 0; bool any_asm = false;
         for (uint32_t t = 0; t < num_tus; t++) {
             const TuEnv& e = env[t];
             L[t].drel = n_dr; L[t].n_drel = std::min(e.num_data_relocs, e.max_data_relocs); n_dr += L[t].n_drel;
@@ -143,8 +191,8 @@ struct SecLayout {
             L[t].sym = n_sy; L[t].n_sym = ns > e.base_syms ? ns - e.base_syms : 0u; n_sy += L[t].n_sym;
             L[t].cdata = n_cd; L[t].n_cdata = std::min(e.num_cdata_items, e.max_cdata_items); n_cd += L[t].n_cdata;
             for (int k = 0; k < 3; k++) L[t].base[k] = e.base[k];
-            // (units with inline assembler also go through the host's assembler, which reads the places in the intermediate code)
-            L[t].apply = e.has_real_asm == 0u;
+            L[t].apply = e.has_real_asm <= 1u;
+            any_asm |= e.has_real_asm == 1u;
         }
         LayTu* d_lay = up(lay, L);
         LayRef* d_refs = refs.ensure<LayRef>(n_rel + 1u);
@@ -154,10 +202,23 @@ struct SecLayout {
         k_lay_gather<<<num_tus, 256>>>(d_envs, num_tus, d_lay, d_dr, d_sy, d_cd);
         const std::vector<LayRef> R = down(d_refs, n_rel); const std::vector<LayDRel> D = down(d_dr, n_dr), C = down(d_cd, n_cd); const std::vector<LaySym> S = down(d_sy, n_sy);
 
+        std::vector<uint32_t> at(n_jobs + 1u, 0u); std::vector<LayAsmRef> A;      // places in functions with inline assembler: A[at[j]] to A[at[j + 1]]
+        uint32_t* d_at = nullptr; LayAsmRef* d_aref = nullptr;
+        if (any_asm && n_jobs) {
+            d_at = aat.ensure<uint32_t>(n_jobs + 1u);
+            k_lay_asm_refs<<<(n_jobs + 255u) / 256u, 256>>>(d_envs, d_jobs, d_meta, d_ir, n_jobs, d_at, nullptr);
+            at = down(d_at, n_jobs); at.push_back(0u);
+            uint32_t n = 0; for (auto& x : at) { const uint32_t c = x; x = n; n += c; }
+            CUDA_CHECK(cudaMemcpy(d_at, at.data(), sizeof(uint32_t) * (n_jobs + 1u), cudaMemcpyHostToDevice));
+            d_aref = aref.ensure<LayAsmRef>(n + 1u);
+            if (n) k_lay_asm_refs<<<(n_jobs + 255u) / 256u, 256>>>(d_envs, d_jobs, d_meta, d_ir, n_jobs, d_at, d_aref);
+            A = down(d_aref, n);
+        }
+
         std::vector<std::vector<Pc>> P((size_t)num_tus * 3);
         for (auto& r : raw) { const uint32_t t = r.tag >> 3, s = r.tag >> 1 & 3u; if (t >= num_tus || s > 2u) { why = "log entry"; return false; } P[t * 3 + s].push_back({r.off, r.full, r.align, r.tag & 1u, 0u, false, ~0ull}); }
         std::vector<std::vector<uint32_t>> J(num_tus);
-        for (uint32_t j = 0; j < n_jobs; j++) if (!(jobs[j].func_flags & (16u | 64u)) && jobs[j].tu_id < num_tus && jobs[j].reloc_count) J[jobs[j].tu_id].push_back(j);
+        for (uint32_t j = 0; j < n_jobs; j++) if (jobs[j].tu_id < num_tus && ((!(jobs[j].func_flags & (16u | 64u)) && jobs[j].reloc_count) || at[j + 1] > at[j])) J[jobs[j].tu_id].push_back(j);
         std::vector<uint32_t> used(n_rel, 0);       // by which unit
         std::vector<LayMove> M; std::vector<uint32_t> so(n_sy), dord(n_dr), co(n_cd);
         uint32_t tmp_bytes = 0; bool any = false;
@@ -201,7 +262,7 @@ struct SecLayout {
                 }
             };
             for (int s = 0; s < 3; s++) for (auto& p : P[t * 3 + s]) if (p.serial) visit(SEC_RODATA + s, p.off);
-            for (uint32_t j : J[t]) for (uint32_t k = 0; k < jobs[j].reloc_count; k++) {
+            for (uint32_t j : J[t]) if (jobs[j].func_flags & 64u) { for (uint32_t i = at[j]; i < at[j + 1]; i++) visit(A[i].r.sec, A[i].r.off); } else for (uint32_t k = 0; k < jobs[j].reloc_count; k++) {
                 const uint32_t x = jobs[j].reloc_off + k;
                 if (x >= n_rel || (used[x] && used[x] != t + 1u)) { ok = false; break; }
                 used[x] = t + 1u; visit(R[x].sec, R[x].off);
@@ -259,6 +320,7 @@ struct SecLayout {
         uint8_t* d_tmp = tmp.ensure<uint8_t>(tmp_bytes + 16u);
         CUDA_CHECK(cudaMemsetAsync(d_tmp, 0, tmp_bytes + 16u));
         if (n_jobs) k_lay_text_apply<<<jg, 128>>>(d_jobs, n_jobs, d_rel, d_refs, d_lay, d_mv);
+        if (!A.empty()) k_lay_asm_apply<<<(n_jobs + 255u) / 256u, 256>>>(d_envs, d_jobs, n_jobs, d_ir, d_at, d_aref, d_lay, d_mv);
         k_lay_apply<<<num_tus, 256>>>(d_envs, num_tus, d_lay, d_mv, d_tmp);
         k_lay_copy_back<<<num_tus, 256>>>(d_envs, num_tus, d_lay, d_tmp, d_ord, d_ord + n_sy, d_ord + n_sy + n_dr);
         return true;

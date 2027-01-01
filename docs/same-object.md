@@ -16,11 +16,13 @@ it the padding, depended on which function came first. Every reference was right
 
 A reference to a string is the start of the string, and an offset is kept apart from it: `"abc" + 4` would otherwise be the place of whatever string comes next.
 When something does not add up in a unit (a hole in the log, a reference outside every piece), that unit keeps its layout; `GPUCC_TRACE=1` says so.
+Functions with an asm statement are assembled by the host from their intermediate code, so the places in it count as references too, in the order of the code, and move
+along. In the text of a statement (`"i"("literal")`) a place is always written with eight hexadecimal digits, which are replaced where they stand. These functions reach
+the host's assembler in the order of the source, their aliases by name; before, it was the order in which the threads got there. Test: `tests/hip/sameobjasm.c`.
 sqlite3.c: about 1.3 ms. `GPUCC_SAME_OBJECT=0` switches it off.
 
 ## Not covered
 
-- Units with inline assembler keep the layout that timing gave: the host's assembler reads places from the intermediate code. That is most of the Linux kernel.
 - Precompiled headers: what they bring along keeps the order it was built in.
 - The order of custom sections, when several functions are the first to name one.
 

@@ -90,6 +90,7 @@ struct MiniFuncDesc {
     uint8_t  used_callee_mask;
     uint8_t  pad;
     int32_t  callee_save_base;
+    uint32_t job;              // position among all functions: the order in the object
 };
 
 struct MiniAliasDesc {

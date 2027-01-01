@@ -10643,8 +10643,8 @@ struct FuncCompilerT {
                 else if (op.imm_val < 0) { put_i64(op.imm_val); }
             } else if (op.kind == 7) {
                 if (mod != 'c' && mod != 'P' && mod != 'a') putc_i('$');
-                put_cstr("__gpucc_rodata");
-                if (op.imm_val > 0) { putc_i('+'); put_i64(op.imm_val); }
+                put_cstr("__gpucc_rodata+0x");   // (LAY_MARK: the place may change, so the digits are always eight)
+                for (int sh = 28; sh >= 0; sh -= 4) { const uint32_t h = (uint32_t)op.imm_val >> sh & 15u; putc_i((char)(h < 10u ? '0' + h : 'a' + h - 10u)); }
             }
         }
         putc_i('\n');
