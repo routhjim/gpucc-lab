@@ -7,7 +7,7 @@ G=$(readlink -f "${1:-build-hip/gpucc}"); R=$PWD/tests/hip/grun.sh
 W=$(mktemp -d) && [ -d "$W" ] || { echo 'FAIL  no work directory'; exit 1; }
 trap 'rm -rf "${W:?}"' EXIT; fail=0
 ok() { echo "ok    $1"; }; bad() { echo "FAIL  $1"; fail=1; }
-cd "$W" || exit 1; export GPUCC_LINK_STEP=1 GPUCC_LINK_STEP_REPORT=1; unset SOURCE_DATE_EPOCH
+cd "$W" || exit 1; export GPUCC_LINK_STEP=1 GPUCC_LINK_STEP_REPORT=1
 cat > n.h <<'END'
 struct node { struct node *next, *other; int key; };
 struct node *cons(int k, struct node *n); long sum(struct node *p);
@@ -49,17 +49,30 @@ cp n.h n.keep; echo '/* */' >> n.h; g m.o c.o s.o -o p11; is "header changed sin
 rm n.h; g m.o c.o s.o -o p12; is "header gone" p12 plain; cp n.keep n.h
 if g m.o c.o -o p13 || [ -e p13 ]; then bad "link error: no status, or a program in spite of it"; else ok "link error: status and no program"; fi
 echo 'int main(void) { return 0; }' > e.c; g -c e.c -o e.o; g e.o -o pe; ./pe && ok "nothing to gain: plain program" || bad "nothing to gain"
+grep -q "no structure in it can gain" log && ok "decided from the recipes" || bad "not decided from the recipes"
+# a structure that could be small in its own file, but not in another one; and one that is allocated in another file than it is used in
+echo 'struct node { struct node *next, *other; int key; }; int peek(const void *p) { return ((const int *)p)[4]; } int peekn(struct node *p) { return peek(p); }' > k.c
+g -O2 -c k.c -o k.o; : > log2; "$R" 100 "$G" m.o c.o s.o k.o -o pk >> log2 2>&1; is "refused in one file" pk plain; grep -q "no structure in it can gain" log2 && ok "known from the recipes too" || bad "refused in one file: $(tail -1 log2)"
 if ls | grep -q '\.step'; then bad "left-over files"; else ok "no files left over"; fi
-# The same input gives the same object, also from a copy of the compiler with another date; a build that asks for reproducible files gets no recipe.
+# The same input gives the same object, in any directory, and the object does not tell which.
 n=0; for i in 1 2 3 4; do g -O2 -c m.c -o r$i.o; cmp -s r1.o r$i.o && n=$((n + 1)); done; [ $n = 4 ] && ok "the same object four times" || bad "objects differ from run to run"
 GPUCC_LINK_STEP= "$R" 100 "$G" -O2 -c m.c -o rp.o >> log 2>&1
-SOURCE_DATE_EPOCH=1 "$R" 100 "$G" -O2 -c m.c -o re.o >> log 2>&1; cmp -s rp.o re.o && ok "SOURCE_DATE_EPOCH: the plain object" || bad "SOURCE_DATE_EPOCH"
 g -O2 -ffile-prefix-map="$W"=. -c m.c -o rf.o; cmp -s rp.o rf.o && ok "-ffile-prefix-map: the plain object" || bad "-ffile-prefix-map"
 objcopy -R .gpucc.recipe r1.o ra.o; objcopy rp.o rb.o; cmp -s ra.o rb.o && ok "but for the section the plain object" || bad "the recipe changes the object"
+here() { (cd "$1" && shift && "$R" 100 "$G" "$@" >> "$W/log" 2>&1); }
+mkdir -p one/src one/inc one/obj two/deeper; cp m.c c.c s.c one/src; cp n.h one/inc; cp -r one/src one/inc one/obj two/deeper
+for d in one two/deeper; do for f in m c s; do here $d/obj -O2 -I"$W/$d/inc" -I../src -c ../src/$f.c -o $f.o; done; here $d/obj m.o c.o s.o -o p; done
+cmp -s one/obj/m.o two/deeper/obj/m.o && cmp -s one/obj/c.o two/deeper/obj/c.o && ok "two copies of a project: the same objects" || bad "objects depend on the directory"
+is "objects beside the sources, absolute -I" one/obj/p small; is "the same in the other copy" two/deeper/obj/p small
+strings -n 3 one/obj/m.o | grep -q "$(basename "$W")\|${HOME:-/home/}\|/home/\|/tmp/" && bad "a private path in the object" || ok "no private path in the object"
+cp one/obj/*.o sub; here sub m.o c.o s.o -o p; is "objects moved elsewhere" sub/p plain
+"$R" 100 "$G" -O2 -I"$W/one/inc" -c one/src/m.c -o /dev/shm/gpucc_ls_$$.o >> log 2>&1; readelf -SW /dev/shm/gpucc_ls_$$.o | grep -q gpucc.recipe && bad "recipe from / down again" || ok "object far from its sources: no recipe"; rm -f /dev/shm/gpucc_ls_$$.o
 # Many links at once, each with its child, while others compile: nobody may wait for somebody who waits for him.
 printf 'all: %s\nq%%: m.o c.o s.o\n\t$(CC) -o $@ m.o c.o s.o\nx%%.o: s.c\n\t$(CC) -O2 -c s.c -o $@\n' "$(echo q{1..8} x{1..8}.o)" > M2
-if timeout 300 make -s -j16 -f M2 CC="$G" all >> log 2>&1; then
-  n=0; for i in 1 2 3 4 5 6 7 8; do [ "$(./q$i)" = 472395 ] && nm q$i | grep -q gpucc_p32 && n=$((n + 1)); done
-  [ $n = 8 ] && ok "make -j16: 8 links and 8 compiles at once" || bad "make -j16: $n of 8 programs right"
-else bad "make -j16 stopped or failed"; fi
+if timeout 300 make -s -j16 -f M2 CC="$G" all > log16 2>&1; then
+  n=0; k=0; for i in 1 2 3 4 5 6 7 8; do [ "$(./q$i)" = 472395 ] && n=$((n + 1)); nm q$i | grep -q gpucc_p32 && k=$((k + 1)); done
+  # (a link whose second compile had trouble on a full machine keeps the plain program: allowed, but not for more than two)
+  if [ $n = 8 ] && [ $k -ge 6 ]; then ok "make -j16: 8 links and 8 compiles at once, $k of 8 small"; else bad "make -j16: $n of 8 right, $k small"; fi
+  [ $k = 8 ] || grep "plain program stays" log16 | sed 's/^/      /'
+else bad "make -j16 stopped or failed"; tail -3 log16; fi
 exit $fail

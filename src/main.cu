@@ -1195,6 +1195,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
             if (opt.only_if_taken) rq.none = nothing_taken;
             rq.on = opt.ptr32_whole && num_waves == 1; rq.report = opt.ptr32_report;
+            if (g_link_step && num_waves == 1 && w_count == 1) rq.on = rq.partial = true;
             if (rq.on) for (uint32_t i = 0; i < w_count; i++) rq.names.push_back(opt.inputs[wave_order[w_start + i]]);
             else if (opt.ptr32_report && w_start == 0) fprintf(stderr, "gpucc: ptr32: nothing taken: the inputs are not the whole program (one invocation that links, no object files or archives, at most --batch-size files (96), no option it does not go with)\n");
         }
@@ -1940,22 +1941,25 @@ static int link_step_main(int argc, char** argv, const CliOpts& opt) {
     std::string exe; const std::string version = step_version(exe); std::error_code ec;
     const std::string cwd = std::filesystem::current_path(ec).string();
     if (opt.compile_only && opt.inputs.size() == 1 && opt.out_dir.empty() && opt.emit_archive.empty()) {
-        // A build that wants the same objects from any directory gets plain ones: the recipe names the directory.
-        bool any_dir = getenv("SOURCE_DATE_EPOCH") != nullptr; for (int i = 1; i < argc; i++) any_dir |= strstr(argv[i], "-prefix-map=") != nullptr;
-        if (any_dir) return run_compile(opt, nullptr);
+        // (the same conditions as in ptr32_whole_program)
+        const bool off = opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form != P32_34G || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE || opt.prof_instrument || opt.gpu_offload == 1 ||
+                         !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding;
+        if (off) return run_compile(opt, nullptr);      // nothing for the link step
         g_link_step = true;
         const int rc = run_compile(opt, nullptr); if (rc != 0) return rc;
-        gpucc_link::Recipe r; r.version = version; r.dir = cwd; r.src = opt.inputs[0];
+        const std::string out = opt.out_file.empty() ? fast_stem(opt.inputs[0]) + ".o" : opt.out_file; std::string o, t;
+        gpucc_link::Place at; at.dir = at.norm(std::filesystem::absolute(out, ec).parent_path().string()); at.own = at.norm(std::filesystem::absolute(opt.builtin_inc, ec).string());
+        const char* h = getenv("HOME"); const std::string home = h ? h : "";
+        gpucc_link::Recipe r; r.version = version; r.may = gpu_frontend_ptr32().may; r.never = gpu_frontend_ptr32().never; r.stop = gpu_frontend_ptr32().stop.empty() ? "" : "a file is not understood"; bool all = !version.empty() && at.out(cwd, r.dir) && at.arg_out(opt.inputs[0], true, home, r.src), path = false;
         for (int i = 1; i < argc; i++) {
             const std::string a = argv[i];
             if (a == "-o" || a == "-MF" || a == "-MT" || a == "-MQ") { i++; continue; }
-            if (a == "-c" || a == r.src || a.compare(0, 2, "-M") == 0 || a.compare(0, 2, "-W") == 0) continue;
-            r.opts.push_back(a);
+            if (a == "-c" || a == opt.inputs[0] || a.compare(0, 2, "-M") == 0 || a.compare(0, 2, "-W") == 0) continue;
+            all = all && at.arg_out(a, path, home, t); r.opts.push_back(t); path = a == "-I" || a == "-isystem" || a == "-iquote" || a == "-include" || a == "-idirafter";
         }
-        for (const auto& f : g_read_files) if (!f.empty() && std::filesystem::is_regular_file(f, ec)) r.files.push_back(f);      // (gpucc's own built-in text is no file)
+        for (const auto& f : g_read_files) if (!f.empty() && std::filesystem::is_regular_file(f, ec)) { all = all && at.out(std::filesystem::absolute(f, ec).string(), t); r.files.push_back(t); }      // (gpucc's own built-in text is no file)
         std::sort(r.files.begin(), r.files.end()); r.files.erase(std::unique(r.files.begin(), r.files.end()), r.files.end());      // (found by several threads)
-        std::map<std::string, uint64_t> seen; std::string bad; const bool all = !version.empty() && r.measure(seen, r.sum, bad);
-        const std::string out = opt.out_file.empty() ? fast_stem(r.src) + ".o" : opt.out_file; std::string o;
+        std::map<std::string, uint64_t> seen; std::string bad; all = all && r.measure(at, seen, r.sum, bad);
         if (all && r.sound() && gpucc_link::read_file(out, o) && gpucc_link::add_section(o, gpucc_link::SECTION, r.text())) {
             const std::string t = out + ".step" + std::to_string(getpid());      // whole or not at all
             std::ofstream f(t, std::ios::binary); f << o; f.close();
@@ -1967,12 +1971,24 @@ static int link_step_main(int argc, char** argv, const CliOpts& opt) {
     if (rc != 0 || opt.compile_only || !opt.inputs.empty() || opt.link_inputs.empty()) return rc;
     // The plain program is there. From here on every way out leaves it as it is.
     for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return no("the option " + f);
-    std::vector<gpucc_link::Recipe> rs; std::string why; bool archive = false;
+    std::vector<gpucc_link::Recipe> rs; std::vector<gpucc_link::Place> at; std::string why; bool archive = false;
+    auto add = [&](const gpucc_link::Recipe& r, const std::string& p) {
+        gpucc_link::Place a; a.dir = a.norm(std::filesystem::absolute(p, ec).parent_path().string()); a.own = a.norm(std::filesystem::absolute(opt.builtin_inc, ec).string()); rs.push_back(r); at.push_back(a);
+    };
     for (const auto& p : opt.link_inputs) {
         std::string o; if (!gpucc_link::read_file(p, o)) return no(p + " cannot be read");
         gpucc_link::Recipe r;
         if (has_suffix(p, ".a")) { archive = true; continue; }
-        if (!gpucc_link::recipe_of(o, r)) return no(p + " has no recipe"); rs.push_back(r);
+        if (!gpucc_link::recipe_of(o, r)) return no(p + " has no recipe"); add(r, p);
+    }
+    if (archive) {                           // does any member have something to gain with? If not, it does not matter which went in.
+        bool gain = gpucc_link::born(rs);
+        for (const auto& p : opt.link_inputs) if (!gain && has_suffix(p, ".a")) {
+            std::string o; gpucc_link::read_file(p, o); std::vector<std::pair<std::string, std::string_view>> M; if (!gpucc_link::members(o, M)) return no(p + " is not understood");
+            std::vector<gpucc_link::Recipe> all; for (const auto& m : M) { gpucc_link::Recipe r; if (gpucc_link::recipe_of(m.second, r)) all.push_back(r); }
+            gain = gpucc_link::born(all);
+        }
+        if (!gain) return no("no structure in it can gain");
     }
     if (archive) {                           // which members went in: the linker says so
         std::string cmd = "cc"; auto q = [&](const std::string& s) { cmd += " '"; for (char c : s) if (c == '\'') cmd += "'\\''"; else cmd += c; cmd += "'"; };
@@ -1982,16 +1998,20 @@ static int link_step_main(int argc, char** argv, const CliOpts& opt) {
         for (const auto& p : opt.link_inputs) if (has_suffix(p, ".a")) {
             std::string o; gpucc_link::read_file(p, o); std::vector<std::pair<std::string, std::string_view>> M; if (!gpucc_link::members(o, M)) return no(p + " is not understood");
             for (const auto& m : M) if (("\n" + t).find("\n(" + p + ")" + m.first + "\n") != std::string::npos || ("\n" + t).find("\n" + p + "(" + m.first + ")\n") != std::string::npos) {
-                gpucc_link::Recipe r; if (!gpucc_link::recipe_of(m.second, r)) return no(m.first + " in " + p + " has no recipe"); rs.push_back(r);
+                gpucc_link::Recipe r; if (!gpucc_link::recipe_of(m.second, r)) return no(m.first + " in " + p + " has no recipe"); add(r, p);      // (the objects lay where the archive is, or their paths lead nowhere)
             }
         }
     }
+    for (const auto& r : rs) if (!r.stop.empty()) return no(r.stop);
+    if (!gpucc_link::can_gain(rs)) return no("no structure in it can gain");      // (from the recipes alone: most programs end here)
     std::map<std::string, uint64_t> seen;
-    for (const auto& r : rs) {
-        if (r.version != version) return no(r.src + " was compiled by another gpucc");
-        if (r.opts != rs[0].opts) return no(r.src + " was compiled with other options than " + rs[0].src);
-        if (r.dir != rs[0].dir) return no(r.src + " was compiled in another directory than " + rs[0].src);
-        if (!r.current(seen, why)) return no(why);
+    for (size_t i = 0; i < rs.size(); i++) {
+        gpucc_link::Recipe& r = rs[i]; const std::string name = r.src.substr(r.src.rfind('/') + 1);
+        if (r.version != version) return no(name + " was compiled by another gpucc");
+        if (!r.current(at[i], seen, why)) return no(why);
+        r.dir = at[i].in(r.dir); r.src = at[i].arg_in(r.src); for (auto& o : r.opts) o = at[i].arg_in(o);      // from here on as they were given
+        if (r.opts != rs[0].opts) return no(name + " was compiled with other options than " + rs[0].src);
+        if (r.dir != rs[0].dir) return no(name + " was compiled in another directory than " + rs[0].src);
     }
     std::string prog = opt.out_file.empty() ? "a.out" : opt.out_file; if (prog[0] != '/') prog = cwd + "/" + prog;
     const std::string tmp = prog + ".step" + std::to_string(getpid());
