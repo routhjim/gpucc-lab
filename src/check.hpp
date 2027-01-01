@@ -185,7 +185,6 @@ struct Lexer {
                 if (i < n && (s[i] == '"' || s[i] == '\'') && i - b <= 2) {       // L"..." u"..." U'...' u8"..."
                     const std::string_view p(s + b, i - b);
                     if (p == "L" || p == "u" || p == "U" || p == "u8") {
-                        if (limits && p != "L" && !said) { said = true; u.err.push_back({b, "gpucc does not know literals like " + std::string(p) + s[i] + "..." + s[i] + " (a limit of gpucc, no error of the program)"}); }
                         literal(b, i, bol); bol = false; continue; }
                 }
                 const uint32_t id = u.names.get(s + b, i - b);
