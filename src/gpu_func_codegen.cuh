@@ -2288,6 +2288,7 @@ struct FuncCompilerT {
         return FXA_TYPED | irf_mk_field(agg_tid, f.offset);
     }
 #include "gpu_cg_constcall.cuh"
+#include "gpu_cg_builtins.cuh"
     __device__ __forceinline__ void fx_loop_in()  { fx_depth++; if (cc_on) cc_loop_in(); a.f_depth(fx_depth); }
     __device__ __forceinline__ void fx_loop_out() { if (cc_on) cc_loop_out(); if (fx_depth > 0) fx_depth--; a.f_depth(fx_depth); }
     // What is known about a directly called function from its name alone (the front end does not see
@@ -3812,23 +3813,6 @@ struct FuncCompilerT {
         return true;
     }
 
-    // `__builtin_<name>` where <name> is a C library function that gpucc has no special code for is a
-    // call of that function (gcc does the same when it does not expand the builtin). `nm` is the part
-    // after `__builtin_`. Returns the type of the result (a TID_*), or UINT32_MAX if the name is not one of these.
-    __device__ __noinline__ uint32_t builtin_lib_result(const char* nm, uint32_t nl) const {
-        auto is = [&](const char* s) -> bool { return dev_streq_cstr(nm, nl, s); };
-        if (is("abort") || is("exit") || is("_exit") || is("_Exit") || is("free")) return TID_VOID;
-        if (is("printf") || is("fprintf") || is("sprintf") || is("snprintf") || is("vprintf") || is("vfprintf") ||
-            is("vsprintf") || is("vsnprintf") || is("puts") || is("putchar") || is("fputs") || is("fputc") ||
-            is("memcmp") || is("strcmp") || is("strncmp") || is("abs") || is("scanf") || is("sscanf")) return TID_I32;
-        if (is("memcpy") || is("memmove") || is("memset") || is("memchr") || is("strcpy") || is("strncpy") ||
-            is("strcat") || is("strncat") || is("strchr") || is("strrchr") || is("strstr") || is("stpcpy") ||
-            is("malloc") || is("calloc") || is("realloc")) return TID_VOIDPTR;
-        if (is("strlen") || is("fwrite") || is("strspn") || is("strcspn")) return TID_U64;
-        if (is("labs") || is("llabs")) return TID_I64;
-        return UINT32_MAX;
-    }
-
     // The calling convention of Microsoft is not implemented: an error where such a function is called or defined, not
     // where it is only declared. In kernel code a warning.
     __device__ __forceinline__ void chk_ms_abi(uint32_t fn_tid) {
@@ -3953,6 +3937,8 @@ struct FuncCompilerT {
         const uint32_t arg_base = call_arg_sp;
         struct ArgGuard { uint32_t& sp; uint32_t v; __device__ ~ArgGuard() { sp = v; } } arg_guard{call_arg_sp, arg_base};
         CallArg* const args = sc->call_args + arg_base;
+        const char* sig = nparams == 0 && !is_var ? bi_args : nullptr; const uint8_t sig_fp = bi_fp;
+        bi_args = nullptr;
         int nargs = 0;
         int32_t f_before_args = frame_used;
         bool any_arg_expr_alloc = false;
@@ -4015,6 +4001,9 @@ struct FuncCompilerT {
                     emit_cast(atid, ptid);
                     atid = ptid;
                 }
+            } else if (sig && *sig && *sig != '.') {
+                const uint32_t ptid = bi_tid(*sig++, sig_fp, 0);
+                if (!ty_is_agg(env->types[atid]) || ty_is_wide(env->types[atid])) { emit_cast(atid, ptid); atid = ptid; }
             } else {
                 // Default argument promotions (C99 §6.5.2.2): float -> double, small ints -> int
                 if (env->types[atid].kind == TY_F32) { emit_cast(atid, TID_F64); atid = TID_F64; }
@@ -4673,24 +4662,10 @@ struct FuncCompilerT {
                     // the floating-point ones need SSE registers: not with -mno-sse (kernel code)
                     if (mb >= 0 && (mb == MB_ALIGNED || cf_inline_math(env->compile_flags)) && try_gen_math_builtin(mb, depth + 1, mr)) return mr;
                 }
-                // `__builtin_abort()` and the like: the library function of that name (hosted or kernel alike).
                 if (nl > 10u && dev_streq_cstr(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], 10, "__builtin_")) {
-                    const char* ln = cur.ts->d_src + cur.ts->d_off[cur.pos - 1] + 10u;
-                    const uint32_t ll = nl - 10u;
-                    const uint32_t rt = builtin_lib_result(ln, ll);
-                    if (rt != UINT32_MAX) {
-                        const uint64_t lh = fnv1a_hash(ln, ll);
-                        int32_t lsid = tu_find_sym(*env, cur.ts->d_src, env->sym_hash, lh, ln, ll);
-                        if (lsid < 0 || env->syms[lsid].kind != SYM_FUNC) {
-                            SymRec lr{};
-                            lr.name_hash = lh; lr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1] + 10u); lr.name_len = ll;
-                            TypeRec lt{}; lt.kind = TY_FUNC; lt.base = rt; lt.is_complete = 1; lt.size = 8; lt.align = 8;
-                            lr.type_id = tu_alloc_type(*env, lt);
-                            lr.kind = SYM_FUNC; lr.linkage = LINK_EXTERN; lr.section = SEC_UNDEF;
-                            lsid = tu_add_sym(*env, env->sym_hash, lr);
-                        } else ensure_fn_type((uint32_t)lsid, rt);
-                        return gen_call(env->syms[lsid].type_id, lsid, depth + 1);
-                    }
+                    ExprVal br{};
+                    if (gen_builtin(cur.ts->d_off[cur.pos - 1] + 10u, nl - 10u, depth, br)) return br;
+                    tu_no_builtin(*env, tag_cur_off(cur.ts->d_off[cur.pos - 1]), nl);
                 }
                 if (diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl)) {}
                 else if (in_part()) {   // (the other part may have it: the function is compiled again in one piece, which must not find a symbol made here)
@@ -5193,13 +5168,19 @@ struct FuncCompilerT {
             return {TID_U64, false, 0, 0};
         }
         if (k == TK_BUILTIN_RET_ADDR) {
-            cur.pos++; cur.skip_balanced(TK_LPAREN, TK_RPAREN);
-            a.mov_rm64(RAX, RBP, 8);
+            cur.pos++; cur.match(TK_LPAREN);
+            int64_t up = const_expr_here(cur);       // through the frames of the callers, if they have any
+            cur.match(TK_RPAREN);
+            if (up <= 0 || up > 64) a.mov_rm64(RAX, RBP, 8);
+            else { a.mov_rm64(RAX, RBP, 0); while (--up > 0) a.mov_rm64(RAX, RAX, 0); a.mov_rm64(RAX, RAX, 8); }
             return {TID_VOIDPTR, false, 0, 0};
         }
         if (k == TK_BUILTIN_FRAME_ADDR) {
-            cur.pos++; cur.skip_balanced(TK_LPAREN, TK_RPAREN);
-            a.mov_rr64(RAX, RBP);
+            cur.pos++; cur.match(TK_LPAREN);
+            int64_t up = const_expr_here(cur);       // through the frames of the callers, if they have any
+            cur.match(TK_RPAREN);
+            if (up <= 0 || up > 64) a.mov_rr64(RAX, RBP);
+            else { a.mov_rm64(RAX, RBP, 0); while (--up > 0) a.mov_rm64(RAX, RAX, 0); }
             return {TID_VOIDPTR, false, 0, 0};
         }
         if (k == TK_BUILTIN_ALLOCA) {
@@ -5288,11 +5269,11 @@ struct FuncCompilerT {
             return {TID_F64, false, 0, 0};
         }
         if (k == TK_BUILTIN_NAN) {
-            const bool ld = cur.tok_str()[cur.tok_len() - 1u] == 'l';
-            cur.pos++; cur.skip_balanced(TK_LPAREN, TK_RPAREN);
-            if (ld) { f80_const(f80_nan()); return {TID_F80, false, 0, 0}; }
-            emit_float_imm(0x7FF8000000000000ULL, false);
-            return {TID_F64, false, 0, 0};
+            const uint32_t nl = cur.tok_len(); const char e = cur.tok_str()[nl - 1u];
+            const uint8_t fp = e == 'l' ? 3 : e == 'f' ? 1 : 2;
+            cur.pos++; cur.match(TK_LPAREN);
+            gen_nan(fp, false);
+            return {bi_ftid(fp), false, 0, 0};
         }
         if (k == TK_BUILTIN_GPUCC_VEC) return gen_gpucc_vec(depth);   // loop vectoriser
 
@@ -5306,23 +5287,30 @@ struct FuncCompilerT {
     }
 
     // __builtin_{add,sub,mul}_overflow(a, b, res): the exact result, cut to the type *res has; true if that changed it.
-    __device__ __noinline__ ExprVal gen_overflow(uint8_t k, int depth) {
-        cur.pos++; cur.match(TK_LPAREN);
-        const uint32_t ta = ty_decay(*env, gen_assign(depth + 1).type_id);
+    // how (bi_find): 4 = the operands have the type of the name (8 unsigned, 16 long); 32 = the third argument only gives the type
+    __device__ __noinline__ ExprVal gen_overflow(uint8_t k, int depth, uint32_t how = 0u) {
+        const uint32_t name_at = how ? 0u : tag_cur_off(cur.ts->d_off[cur.pos]), name_len = how ? 0u : cur.tok_len();
+        if (!how) cur.pos++;
+        cur.match(TK_LPAREN);
+        const uint32_t ot = (how & 16u) ? ((how & 8u) ? TID_U64 : TID_I64) : ((how & 8u) ? TID_U32 : TID_I32);
+        uint32_t ta = ty_decay(*env, gen_assign(depth + 1).type_id);
+        if (how & 4u) { emit_cast(ta, ot); ta = ot; }
         a.push(RAX);
         cur.match(TK_COMMA);
-        const uint32_t tb = ty_decay(*env, gen_assign(depth + 1).type_id);
+        uint32_t tb = ty_decay(*env, gen_assign(depth + 1).type_id);
+        if (how & 4u) { emit_cast(tb, ot); tb = ot; }
         a.push(RAX);
         cur.match(TK_COMMA);
         const uint32_t dt = ty_decay(*env, gen_assign(depth + 1).type_id);
         cur.match(TK_RPAREN);
-        const uint32_t res_tid = (env->types[dt].kind == TY_PTR) ? env->types[dt].base : (uint32_t)TID_U64;
+        const uint32_t res_tid = (how & 32u) ? dt : (env->types[dt].kind == TY_PTR) ? env->types[dt].base : (uint32_t)TID_U64;
+        if (how & 32u) { const int32_t none = alloc_stack(8, 8); a.lea(RAX, RBP, none, 8); }
         const TypeRec& rt = env->types[res_tid];
         const int32_t ps = alloc_stack(8, 8);
         a.mov_mr64(RBP, ps, RAX);
         a.pop(RAX);           // b
         a.pop(RCX);           // a
-        if (!ty_is_int(rt) || !ty_is_int(env->types[ta]) || !ty_is_int(env->types[tb])) { tu_diag(*env, TUD_BUILTIN); return {TID_BOOL, false, 0, 0}; }
+        if (!ty_is_int(rt) || !ty_is_int(env->types[ta]) || !ty_is_int(env->types[tb])) { tu_no_builtin(*env, name_at, name_len); return {TID_BOOL, false, 0, 0}; }
         const bool mul = k == TK_BUILTIN_MUL_OVF, sub = k == TK_BUILTIN_SUB_OVF, is64 = rt.size == 8u, is_u = rt.is_unsigned != 0;
         // does every value of type t fit in the result's type?
         auto fits = [&](uint32_t t) { const TypeRec& x = env->types[t]; return x.is_unsigned ? (is_u ? x.size <= rt.size : x.size < rt.size) : (!is_u && x.size <= rt.size); };

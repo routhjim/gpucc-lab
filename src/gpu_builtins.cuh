@@ -68,7 +68,7 @@ __host__ __device__ inline const BiRec* bi_table(uint32_t& n) {
 }
 // What `__builtin_<s[0 .. n)>` is. w: for bit operations the width (0: int for the first two, the argument's own for rotations); for BI_OVF bits
 // 0..1 = + - *, 4 = typed, 8 = unsigned, 16 = long, 32 = the _p form
-__host__ __device__ __noinline__ BiUse bi_find(const char* s, uint32_t n) {
+static __host__ __device__ __noinline__ BiUse bi_find(const char* s, uint32_t n) {
     BiUse u;
     uint32_t cnt = 0; const BiRec* const T = bi_table(cnt);
     for (uint32_t i = 0; i < cnt; i++) {

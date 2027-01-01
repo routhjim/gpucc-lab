@@ -570,6 +570,20 @@ __device__ __forceinline__ uint32_t ty_decay(TuEnv& env, uint32_t tid) {
     return tid;
 }
 
+// What __builtin_classify_type gives for a type (gcc's numbers)
+__device__ inline int bi_type_class(const TypeRec& t) {
+    switch (t.kind) {
+        case TY_VOID: return 0;
+        case TY_PTR: case TY_VA_LIST: return 5;
+        case TY_ARRAY: return 14;
+        case TY_FUNC: return 10;
+        case TY_F32: case TY_F64: case TY_F128: case TY_F80: return 8;
+        case TY_STRUCT: return 12;
+        case TY_UNION: return 13;
+        default: return 1;
+    }
+}
+
 // ============================================================
 // SysV AMD64 ABI Struct Passing/Return Classifier
 // ============================================================

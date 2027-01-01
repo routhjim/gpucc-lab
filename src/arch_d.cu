@@ -1868,7 +1868,7 @@ __global__ void k_classify_trivial(
                     // alloca() by its plain name is expanded like the builtin (gen_call): the memory lives until
                     // the function returns, so a body that calls it must keep its own frame. Inlined into a
                     // loop it would take new stack on every pass.
-                    else if (ah == H_ALLOCA && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
+                    else if ((ah == H_ALLOCA || ah == decl_fnv1a_cstr("__builtin_alloca_with_align")) && ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) facts |= INLF_ALLOCA;
                     else if (ah == H_SJ1 || ah == H_SJ2 || ah == H_SJ3 || ah == H_SJ4 || ah == H_SJ5 || ah == H_VF || ah == H_GC) facts |= INLF_ALLOCA;
                 }
             }
@@ -7668,11 +7668,13 @@ static bool arch_d_backend_pass(
     std::vector<TuEnv> h_envs_post;
     std::vector<uint32_t> mini_tus;
     std::vector<uint32_t> full_asm_tus;
-    if (h_asm_cnts[0] > 0u || h_asm_cnts[1] > 0u) {
+    const bool asm_text = (g_obj_opts & 16) != 0;      // -S: every unit takes the way through assembly text, which is written as it is
+    if (h_asm_cnts[0] > 0u || h_asm_cnts[1] > 0u || asm_text) {
         h_envs_post.resize(num_tus);
         CUDA_CHECK(cudaMemcpy(h_envs_post.data(), d_envs, sizeof(TuEnv) * num_tus, cudaMemcpyDeviceToHost));
         for (uint32_t t = 0; t < num_tus; t++) {
-            if (h_envs_post[t].has_real_asm == 1u) mini_tus.push_back(t);
+            if (asm_text) full_asm_tus.push_back(t);
+            else if (h_envs_post[t].has_real_asm == 1u) mini_tus.push_back(t);
             else if (h_envs_post[t].has_real_asm == 2u) full_asm_tus.push_back(t);
         }
     }
@@ -7907,6 +7909,7 @@ static bool arch_d_backend_pass(
     if (!mini_pack.tus.empty() || !full_asm_inputs.empty()) {
         struct WaveFinalizeState {
             uint32_t num_tus;
+            bool asm_text = false;
             const uint8_t* pinned_ptr = nullptr;
             std::vector<uint8_t> owned_elf_buf;
             std::vector<uint32_t> tu_off;
@@ -7918,6 +7921,7 @@ static bool arch_d_backend_pass(
         };
         auto st = std::make_shared<WaveFinalizeState>();
         st->num_tus = num_tus;
+        st->asm_text = asm_text;
         if (used_pinned) st->pinned_ptr = out.pinned_buf;
         else st->owned_elf_buf = std::move(out.elf_buf);
         st->tu_off  = out.tu_off;
@@ -8019,6 +8023,7 @@ static bool arch_d_backend_pass(
                                 const char* fake_src_base = fi.src_slice.data() - fi.pp_off;
                                 std::string gas = host_asm::serialize_tu_to_gas(fi, fake_src_base);
                                 gas_obj.clear();
+                                if (st->asm_text) { if (!emit_tu_bytes(fi.tu_id, (const uint8_t*)gas.data(), gas.size())) ok = false; continue; }
                                 if (!host_asm::assemble_gas_to_obj(gas, fi.tu_id, gas_obj)) { ok = false; continue; }
                                 if (!emit_tu_bytes(fi.tu_id, gas_obj.data(), gas_obj.size(), &gas_obj)) ok = false;
                             } else if (idx < n_full + n_mini) {

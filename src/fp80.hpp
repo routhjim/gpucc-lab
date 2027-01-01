@@ -129,6 +129,33 @@ FP80_FN inline int f80_cmp(const F80& a, const F80& b) {                 // -1, 
     return f80_neg(a) ? -c : c;
 }
 
+FP80_FN inline F80 f80_sqrt(const F80& a) {
+    if (f80_isnan(a) || f80_iszero(a) || (f80_isinf(a) && !f80_neg(a))) return a;
+    if (f80_neg(a)) return f80_nan();
+    uint64_t m = a.m; int e = f80_lsb(a); { const int n = f80_clz(m); m <<= n; e -= n; }
+    const int s = (e & 1) ? 67 : 68;                                     // of m * 2^s the root has 66 bits; e - s is even
+    fp80_u128 r = 0, q = 0;
+    for (int i = 65; i >= 0; i--) {                                      // two bits of it at a time
+        uint32_t two = 0; for (int b = 2 * i + 1; b >= 2 * i; b--) two = (two << 1) | (b >= s && b - s < 64 ? (uint32_t)(m >> (b - s)) & 1u : 0u);
+        r = (r << 2) | two; const fp80_u128 t = (q << 2) | 1;
+        q <<= 1; if (r >= t) { r -= t; q |= 1; }
+    }
+    return f80_round(q, (e - s) / 2, r != 0, false);
+}
+// To an integer: 0 towards zero, 1 down, 2 up, 3 to nearest, halves away from zero, 4 to nearest, halves to even
+FP80_FN inline F80 f80_rint(const F80& a, int how) {
+    const int e = f80_lsb(a); const bool neg = f80_neg(a);
+    if (f80_exp(a) == 0x7FFFu || e >= 0 || !a.m) return a;
+    const int d = -e; const uint64_t whole = d < 64 ? a.m >> d : 0, rest = d < 64 ? a.m << (64 - d) : d == 64 ? a.m : 1, half = 1ull << 63;
+    const bool up = how == 1 ? neg && rest : how == 2 ? !neg && rest : how == 3 ? rest >= half : how == 4 ? rest > half || (rest == half && (whole & 1)) : false;
+    F80 r = f80_from_u64(whole + up, false); if (neg) r.se |= 0x8000u;
+    return r;
+}
+FP80_FN inline F80 f80_scale(const F80& a, int64_t n) {                  // a * 2^n
+    if (f80_exp(a) == 0x7FFFu || !a.m) return a;
+    return f80_round(a.m, f80_lsb(a) + (int)(n > 40000 ? 40000 : n < -40000 ? -40000 : n), false, f80_neg(a));
+}
+
 // ---- literals ----
 // 32-bit words: 3072 bits. Small, for the stack of a GPU thread. The first 500 digits count exactly, what follows them only as "a little more"; words
 // that do not fit are cut off below, far under the last place. Halfway between two numbers, where that would matter, such a value cannot lie: there
