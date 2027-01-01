@@ -63,6 +63,13 @@ for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
 done
 # The code in front of jump tables inside one 64-byte line (docs/placement.md): same output, and no such piece across a line in the finished object,
 # also where it has moved to the jump that leads to it (2), and with other lengths in front of it (loop alignment off, no optimizer, other targets, small pointers off).
+# Typedefs, tags and enumerators made in blocks: the cases by hand, and random nested blocks.
+gcc -O1 -w tests/hip/localtypes.c -o $W/localtypes.gcc
+for fl in "" -O0; do rm -f $W/localtypes.x; $R 60 $G $fl -w tests/hip/localtypes.c -o $W/localtypes.x >/dev/null 2>&1; $W/localtypes.x 2>/dev/null | cmp -s - <($W/localtypes.gcc) && ok "types made in blocks [$fl]" || bad "types made in blocks [$fl]"; done
+rm -rf $W/sco; mkdir -p $W/sco/o; for i in $(seq 1 24); do python3 tests/hip/fuzz_scopes.py $i > $W/sco/s$i.c; done; n=0
+ls $W/sco/s*.c | xargs -n 8 $R 120 $G -w --outdir $W/sco/o >/dev/null 2>&1
+for i in $(seq 1 24); do gcc -w -O1 $W/sco/s$i.c -o $W/sco/r && gcc $W/sco/o/s$i.o -o $W/sco/g 2>/dev/null && $W/sco/r > $W/sco/r.out && timeout 60 $W/sco/g 2>/dev/null | cmp -s - $W/sco/r.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/sco/g; done
+[ $n = 24 ] && ok "random types in blocks" || bad "random types in blocks"
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
 gcc -O1 -w tests/hip/deaddecl.c -o $W/deaddecl.gcc
 for fl in "" -O0; do rm -f $W/deaddecl.x; $R 60 $G $fl -w tests/hip/deaddecl.c -o $W/deaddecl.x >/dev/null 2>&1; $W/deaddecl.x 2>/dev/null | cmp -s - <($W/deaddecl.gcc) && ok "declarations in unreachable code [$fl]" || bad "declarations in unreachable code [$fl]"; done

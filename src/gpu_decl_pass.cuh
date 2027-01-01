@@ -100,6 +100,8 @@ struct DeclScratchHdr {
     int16_t*           fn_local_hash;
     uint32_t*          fn_num_locals;
     const uint32_t*    fn_vis_base;      // first local that name lookup may see (an inlined body hides its caller's)
+    const uint32_t*    fn_scope_base;    // for each open block its first local, and how many blocks are open
+    const uint32_t*    fn_scope_depth;
     const void*        fn_pch_ts;        // name offsets read through this token stream (a precompiled header) get the 0x40000000 tag
     uint32_t           fn_max_locals;
     // Labels of the function whose address is taken (`&&label`), in order of first mention. The value of
@@ -127,6 +129,8 @@ struct DeclScratch {
     int16_t*           fn_local_hash;
     uint32_t*          fn_num_locals;
     const uint32_t*    fn_vis_base;
+    const uint32_t*    fn_scope_base;
+    const uint32_t*    fn_scope_depth;
     const void*        fn_pch_ts;
     uint32_t           fn_max_locals;
     uint32_t           fn_num_alabels;
@@ -157,6 +161,8 @@ struct DeclScratch {
         fn_local_hash        = nullptr;
         fn_num_locals        = nullptr;
         fn_vis_base          = nullptr;
+        fn_scope_base        = nullptr;
+        fn_scope_depth       = nullptr;
         fn_pch_ts            = nullptr;
         fn_max_locals        = 0;
         fn_num_alabels       = 0;
@@ -229,32 +235,9 @@ struct TokCursor {
 __device__ __forceinline__ uint64_t tag_local_hash(uint64_t h, uint32_t salt) {
     return h ^ ((uint64_t)salt * 0x9E3779B97F4A7C15ull) ^ 0x6C6F63616C746167ull;
 }
-// Look a tag up from the cursor's scope: the enclosing function's own tags first, then the file's.
-__device__ __forceinline__ bool tag_lookup_scoped(
-    const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid)
-{
-    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
-    if (d && d->func_tag_salt && d->func_local_tags &&
-        tu_lookup_tag_tid(env, cur.src, tag_local_hash(h, d->func_tag_salt), name, len, out_tid)) return true;
-    return tu_lookup_tag_tid(env, cur.src, h, name, len, out_tid);
-}
-// Only the enclosing function's own tags (false at file scope).
-__device__ __forceinline__ bool tag_lookup_local(
-    const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid)
-{
-    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
-    return d && d->func_tag_salt && d->func_local_tags &&
-           tu_lookup_tag_tid(env, cur.src, tag_local_hash(h, d->func_tag_salt), name, len, out_tid);
-}
 __device__ __forceinline__ bool tag_in_function(const TokCursor& cur) {
     const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
     return d && d->func_tag_salt;
-}
-// The hash to register a tag under that is declared at the cursor: salted inside a function.
-__device__ __forceinline__ uint64_t tag_decl_hash(TokCursor& cur, uint64_t h) {
-    DeclScratchHdr* d = (DeclScratchHdr*)cur.dscr;
-    if (d && d->func_tag_salt) { d->func_local_tags++; return tag_local_hash(h, d->func_tag_salt); }
-    return h;
 }
 
 // Parsed storage class & specifiers flags
@@ -303,7 +286,7 @@ struct LocalVar {
     uint32_t name_len;
     uint32_t type_id;
     int32_t  rbp_off;     // negative offset from rbp (or sym_id if is_static/is_enum/is_typedef)
-    uint8_t  kind;        // 0=stack local, 1=static local (sym_id in rbp_off), 2=local typedef, 3=local enumval, 4=VLA ptr at [rbp+rbp_off]
+    uint8_t  kind;        // 0=stack local, 1=static local (sym_id in rbp_off), 2=local typedef, 3=local enumval, 4=VLA ptr at [rbp+rbp_off], 6=tag (struct, union, enum; salted hash)
     uint8_t  known_kind;  // 0=runtime, 1=known compile-time int (enum_val), 2=known global sym+off (known_sym_id, enum_val),
                           // 3=fixed register (asm), 4=cleanup, 5=runtime for good: its address was taken
     int16_t  prev_local;  // previous local index in local_hash bucket (-1 = none)
@@ -334,6 +317,78 @@ __device__ inline uint32_t dscr_label_index(const TokCursor& cur, uint64_t h, ui
 // has that name, -1 = no such local (or not inside a function).
 struct LocalVar;
 __device__ int dscr_local_enum(const TokCursor& cur, uint64_t h, uint32_t len, int64_t& val);
+
+// Tags of a function are locals of kind 6 under a salted hash: they end with their block and hide an outer tag like any other name. If that
+// table is full they go to the file's tag table, under the same hash, and last to the end of the function.
+__device__ __forceinline__ bool dscr_has_locals(const DeclScratchHdr* d) { return d && d->func_tag_salt && d->fn_num_locals && d->fn_locals && d->fn_local_hash; }
+// this_block: only a tag that the innermost open block declares.
+__device__ __noinline__ inline bool tag_lookup_fn(const DeclScratchHdr* d, const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid, bool this_block) {
+    const uint64_t sh = tag_local_hash(h, d->func_tag_salt);
+    if (dscr_has_locals(d)) {
+        int32_t base = d->fn_vis_base ? (int32_t)*d->fn_vis_base : 0;
+        if (this_block && d->fn_scope_depth && *d->fn_scope_depth > 0u && (int32_t)d->fn_scope_base[*d->fn_scope_depth - 1u] > base) base = (int32_t)d->fn_scope_base[*d->fn_scope_depth - 1u];
+        for (int32_t i = (int32_t)d->fn_local_hash[(uint32_t)(sh & 255u)]; i >= base; i = (int32_t)d->fn_locals[i].prev_local) {
+            const LocalVar& lv = d->fn_locals[i];
+            if (lv.kind == 6 && lv.name_hash == sh && lv.name_len == len) { out_tid = lv.type_id; return true; }
+        }
+    }
+    return d->func_local_tags && tu_lookup_tag_tid(env, cur.src, sh, name, len, out_tid);
+}
+// Look a tag up from the cursor's scope: the enclosing function's own tags first, then the file's.
+__device__ __forceinline__ bool tag_lookup_scoped(
+    const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid)
+{
+    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
+    if (d && d->func_tag_salt && tag_lookup_fn(d, cur, env, h, name, len, out_tid, false)) return true;
+    return tu_lookup_tag_tid(env, cur.src, h, name, len, out_tid);
+}
+// Only the tags that the block at the cursor declares itself (false at file scope).
+__device__ __forceinline__ bool tag_lookup_block(
+    const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid)
+{
+    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
+    return d && d->func_tag_salt && tag_lookup_fn(d, cur, env, h, name, len, out_tid, true);
+}
+// Declare the tag `sr` (its plain hash in name_hash) at the cursor. Returns the type it now names: at file scope another thread may have been first.
+// again: in place of one of the same name in the same scope.
+static __device__ __noinline__ uint32_t tag_declare(TokCursor& cur, TuEnv& env, SymRec sr, bool again = false) {
+    DeclScratchHdr* d = (DeclScratchHdr*)cur.dscr;
+    if (!d || !d->func_tag_salt) return tu_add_tag(env, sr);
+    sr.name_hash = tag_local_hash(sr.name_hash, d->func_tag_salt);
+    if (dscr_has_locals(d) && *d->fn_num_locals < d->fn_max_locals) {
+        const uint32_t idx = *d->fn_num_locals, b = (uint32_t)(sr.name_hash & 255u), off = sr.name_off;
+        LocalVar& lv = d->fn_locals[idx];
+        lv.name_hash = sr.name_hash; lv.name_len = sr.name_len; lv.type_id = sr.type_id;
+        lv.name_off  = (d->fn_pch_ts && (const void*)cur.ts == d->fn_pch_ts && !(off & 0xC0000000u)) ? (off | 0x40000000u) : off;
+        lv.rbp_off = 0; lv.kind = 6; lv.known_kind = 0; lv.known_sym_id = -1; lv.enum_val = 0;
+        lv.prev_local = d->fn_local_hash[b];
+        d->fn_local_hash[b] = (int16_t)idx;
+        *d->fn_num_locals = idx + 1u;
+        return sr.type_id;
+    }
+    d->func_local_tags++;
+    if (again) { tu_add_sym(env, env.tag_hash, sr); return sr.type_id; }
+    return tu_add_tag(env, sr);
+}
+
+// A typedef name from the cursor's scope: in a function its own names first (a typedef made in a block is a local of kind 2, a variable or
+// an enumerator hides the file's typedef), then the file's.
+__device__ __forceinline__ bool typedef_lookup_scoped(
+    const TokCursor& cur, const TuEnv& env, uint64_t h, const char* name, uint32_t len, uint32_t& out_tid)
+{
+    const DeclScratchHdr* d = (const DeclScratchHdr*)cur.dscr;
+    if (d && d->func_tag_salt && d->fn_num_locals && d->fn_locals && d->fn_local_hash) {
+        const int32_t base = d->fn_vis_base ? (int32_t)*d->fn_vis_base : 0;
+        for (int32_t i = (int32_t)d->fn_local_hash[(uint32_t)(h & 255u)]; i >= base; i = (int32_t)d->fn_locals[i].prev_local) {
+            const LocalVar& lv = d->fn_locals[i];
+            if (lv.name_hash != h || lv.name_len != len) continue;
+            if (lv.kind != 2) return false;
+            out_tid = lv.type_id;
+            return true;
+        }
+    }
+    return tu_lookup_typedef_tid(env, cur.src, h, name, len, out_tid);
+}
 
 struct LocalTypedefTable {
     const LocalTypedefEntry* entries;
@@ -666,7 +721,7 @@ __device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, con
             if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) return true;
             if (ltabs && ltabs->find(cur.ts->d_src, ih, cur.tok_str(), cur.tok_len()) >= 0) return true;
             uint32_t td_tid = 0;
-            return tu_lookup_typedef_tid(env, cur.ts->d_src, ih, cur.tok_str(), cur.tok_len(), td_tid);
+            return typedef_lookup_scoped(cur, env, ih, cur.tok_str(), cur.tok_len(), td_tid);
         }
         default:
             return false;
@@ -1737,7 +1792,7 @@ struct ConstEval {
             // Inline fast-path for `__builtin_offsetof(TYPEDEF_IDENT, FIELD_IDENT [ [INT] ])` (avoids parse_type_name!)
             uint32_t tid = 0;
             if (cur.kind() == TK_IDENT && cur.kind(1) == TK_COMMA &&
-                tu_lookup_typedef_tid(env, cur.src, cur.tok_val(), cur.tok_str(), cur.tok_len(), tid)) {
+                typedef_lookup_scoped(cur, env, cur.tok_val(), cur.tok_str(), cur.tok_len(), tid)) {
                 cur.pos += 2u;
             } else if ((cur.kind() == TK_STRUCT || cur.kind() == TK_UNION) &&
                        cur.kind(1) == TK_IDENT && cur.kind(2) == TK_COMMA &&
@@ -2213,7 +2268,7 @@ struct ConstEval {
                             continue;
                         }
                         uint32_t td_tid = 0;
-                        if (tu_lookup_typedef_tid(env, cur.src, th, cur.src + __ldg(cur.offs + pos + 1), __ldg(cur.lens + pos + 1), td_tid)) {
+                        if (typedef_lookup_scoped(cur, env, th, cur.src + __ldg(cur.offs + pos + 1), __ldg(cur.lens + pos + 1), td_tid)) {
                             const TypeRec& ct = env.types[td_tid];
                             if (ty_is_int(ct)) {
                                 uint8_t cop = (ct.kind == TY_BOOL) ? 34 :
@@ -2667,14 +2722,15 @@ static __device__ __noinline__ uint32_t parse_enum_spec(TokCursor& cur, TuEnv& e
         uint32_t off = __ldg(cur.offs + pos);
         uint32_t len = __ldg(cur.lens + pos);
         pos++;
-        if (!tag_lookup_scoped(cur, env, h, cur.src + off, len, enum_tid)) {
+        const bool block_def = pos < end && __ldg(kinds + pos) == TK_LBRACE && tag_in_function(cur);
+        if (!(block_def ? tag_lookup_block(cur, env, h, cur.src + off, len, enum_tid) : tag_lookup_scoped(cur, env, h, cur.src + off, len, enum_tid))) {
             TypeRec tr{};
             tr.kind = TY_ENUM; tr.is_complete = 1; tr.size = 4; tr.align = 4;
             enum_tid = tu_alloc_type(env, tr);
             SymRec sr{};
-            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
+            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
             sr.type_id = enum_tid; sr.kind = SYM_TAG; sr.is_defined = 1;
-            enum_tid = tu_add_tag(env, sr);
+            enum_tid = tag_declare(cur, env, sr);
         }
     }
 
@@ -3422,9 +3478,9 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                             tr.size  = (pk == TK_ENUM) ? 4 : 0;
                             ttid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = tag_decl_hash(cur, th); sr.name_off = to; sr.name_len = tl;
+                            sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                             sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                            ttid = tu_add_tag(env, sr);
+                            ttid = tag_declare(cur, env, sr);
                         }
                         ctid = ttid;
                         p += 2;
@@ -3437,7 +3493,7 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                     if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) { ok = false; break; }
                     if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                         uint32_t td_tid = 0;
-                        if (tu_lookup_typedef_tid(env, cur.src, ih, cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
+                        if (typedef_lookup_scoped(cur, env, ih, cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
                             ctid = td_tid;
                             p++;
                             continue;
@@ -3637,7 +3693,8 @@ __device__ __forceinline__ bool is_builtin_sizeof_at(const uint8_t* kinds, uint3
     return false;
 }
 
-static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, TuEnv& env, bool is_union, uint16_t outer_flags, int depth) {
+static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, TuEnv& env, bool is_union, uint16_t outer_flags, int depth,
+    const LocalTypedefTable* ltabs = nullptr) {
     cur.pos++; // consume 'struct' or 'union'
     uint16_t sflags = outer_flags, salign = 0;
     {
@@ -3654,11 +3711,11 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
         cur.pos++;
         // A definition inside a function body declares a tag of that function: it never completes
         // or redefines the file's tag of the same name, nor another function's (which the thread
-        // compiling that function may be using right now). It only completes the function's own
-        // forward declaration.
+        // compiling that function may be using right now), nor that of an outer block. It only completes
+        // a forward declaration in the same block.
         bool found, shadow = false;
         if (tag_in_function(cur) && cur.kind() == TK_LBRACE) {
-            found = tag_lookup_local(cur, env, h, cur.src + off, len, tid);
+            found = tag_lookup_block(cur, env, h, cur.src + off, len, tid);
             if (found && (env.types[tid].is_complete || env.types[tid].members_count != 0)) {
                 found = false; shadow = true;   // a second definition in this function: a new type
             }
@@ -3671,9 +3728,9 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
             tr.is_complete = 0; tr.align = 1; tr.size = 0;
             tid = tu_alloc_type(env, tr);
             SymRec sr{};
-            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
+            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 0;
-            if (shadow) tu_add_sym(env, env.tag_hash, sr); else tid = tu_add_tag(env, sr);
+            tid = tag_declare(cur, env, sr, shadow);
         }
     } else {
         TypeRec tr{};
@@ -3791,9 +3848,9 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                             tr.size  = (pk == TK_ENUM) ? 4 : 0;
                             ttid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = tag_decl_hash(cur, th); sr.name_off = to; sr.name_len = tl;
+                            sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                             sr.type_id = ttid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                            ttid = tu_add_tag(env, sr);
+                            ttid = tag_declare(cur, env, sr);
                         }
                         ctid = ttid;
                         p += 2;
@@ -3806,7 +3863,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                     if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs")) { ok = false; break; }
                     if (ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                         uint32_t td_tid = 0;
-                        if (tu_lookup_typedef_tid(env, cur.src, ih, cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
+                        if (typedef_lookup_scoped(cur, env, ih, cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
                             ctid = td_tid;
                             p++;
                             continue;
@@ -3869,7 +3926,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 } else if (p < end_p && __ldg(kinds + p) == TK_LPAREN) {
                     uint32_t fp_p = p;
                     uint32_t fntid = 0, fnnt = UINT32_MAX;
-                    if (try_parse_fast_fnptr_field_dev(*cur.ts, env, qtid, fp_p, end_p, false, fntid, fnnt) &&
+                    if (!tag_in_function(cur) && try_parse_fast_fnptr_field_dev(*cur.ts, env, qtid, fp_p, end_p, false, fntid, fnnt) &&
                         fp_p < end_p && __ldg(kinds + fp_p) == TK_SEMI) {
                         if ((uint32_t)nf < max_lf && lfields) {
                             FieldRec f{};
@@ -3886,7 +3943,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
             }
         }
         uint16_t ff = 0, fa = 0;
-        uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, depth + 1);
+        uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, depth + 1, ltabs);
         if (cur.match(TK_SEMI)) {
             // Anonymous struct/union member!
             if ((env.types[base_tid].kind == TY_STRUCT || env.types[base_tid].kind == TY_UNION) && (uint32_t)nf < max_lf && lfields) {
@@ -3940,13 +3997,13 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 if (fast_ok) break;
             }
             if (cur.kind() != TK_COLON) {
-                ftid = parse_declarator(cur, env, base_tid, name_tok, true, depth + 1, nullptr, &dff, &dfa);
+                ftid = parse_declarator(cur, env, base_tid, name_tok, true, depth + 1, ltabs, &dff, &dfa);
             }
             uint8_t bw = 0;
             bool is_bf = false;
             if (cur.match(TK_COLON)) {
                 is_bf = true;
-                int64_t w = parse_const_expr(cur, env, depth + 1);
+                int64_t w = parse_const_expr(cur, env, depth + 1, nullptr, ltabs);
                 if (w < 0) w = 0;
                 if (w > 64 || (w > 0 && ty_is_i128(env.types[ftid]))) { tu_diag(env, TUD_INT128); w = 64; }   // a bit-field of __int128
                 bw = (uint8_t)w;
@@ -4086,15 +4143,15 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                         uint32_t off = __ldg(cur.offs + pos + 1);
                         uint32_t len = __ldg(cur.lens + pos + 1);
                         uint32_t tid = 0;
-                        if (!tag_lookup_scoped(cur, env, h, cur.src + off, len, tid)) {
+                        if (!(k2 == TK_SEMI && tag_in_function(cur) ? tag_lookup_block(cur, env, h, cur.src + off, len, tid) : tag_lookup_scoped(cur, env, h, cur.src + off, len, tid))) {
                             TypeRec tr{};
                             tr.kind = (k == TK_UNION) ? TY_UNION : TY_STRUCT;
                             tr.is_complete = 0; tr.align = 1; tr.size = 0;
                             tid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
+                            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
                             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 0;
-                            tid = tu_add_tag(env, sr);
+                            tid = tag_declare(cur, env, sr);
                         }
                         custom_tid = tid;
                         pos += 2;
@@ -4102,7 +4159,7 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                     }
                 }
                 cur.pos = pos;
-                custom_tid = parse_struct_or_union(cur, env, k == TK_UNION, fl, depth + 1);
+                custom_tid = parse_struct_or_union(cur, env, k == TK_UNION, fl, depth + 1, ltabs);
                 pos = cur.pos;
                 continue;
             }
@@ -4119,9 +4176,9 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                             tr.kind = TY_ENUM; tr.is_complete = 1; tr.size = 4; tr.align = 4;
                             tid = tu_alloc_type(env, tr);
                             SymRec sr{};
-                            sr.name_hash = tag_decl_hash(cur, h); sr.name_off = off; sr.name_len = len;
+                            sr.name_hash = h; sr.name_off = off; sr.name_len = len;
                             sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = 1;
-                            tid = tu_add_tag(env, sr);
+                            tid = tag_declare(cur, env, sr);
                         }
                         custom_tid = tid;
                         pos += 2;
@@ -4165,7 +4222,7 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                         }
                     }
                     uint32_t td_tid = 0;
-                    if (tu_lookup_typedef_tid(env, cur.src, h, cur.src + off, len, td_tid)) {
+                    if (typedef_lookup_scoped(cur, env, h, cur.src + off, len, td_tid)) {
                         custom_tid = td_tid;
                         pos++;
                         continue;
@@ -4358,7 +4415,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
             if (next_pos < cur.end && cur.kinds[next_pos] == TK_RPAREN) {
                 is_func_params = true;
             } else {
-                TokCursor probe{cur.ts, next_pos, cur.end};
+                TokCursor probe{cur.ts, next_pos, cur.end, cur.dscr};
                 // `(__attribute__((ms_abi)) *handler)(...)`: the attribute says nothing, what follows it does
                 while (probe.kind() == TK_ATTRIBUTE && probe.kind(1) == TK_LPAREN) { probe.pos++; probe.skip_balanced(TK_LPAREN, TK_RPAREN); }
                 if (probe.kind() != TK_STAR && (is_type_start(probe, env) || probe.kind() == TK_ELLIPSIS)) is_func_params = true;
@@ -4477,9 +4534,9 @@ static __device__ __noinline__ uint32_t parse_declarator(
                                         tr.size  = (pk == TK_ENUM) ? 4 : 0;
                                         tid = tu_alloc_type(env, tr);
                                         SymRec sr{};
-                                        sr.name_hash = tag_decl_hash(cur, th); sr.name_off = to; sr.name_len = tl;
+                                        sr.name_hash = th; sr.name_off = to; sr.name_len = tl;
                                         sr.type_id = tid; sr.kind = SYM_TAG; sr.is_defined = (pk == TK_ENUM) ? 1 : 0;
-                                        tid = tu_add_tag(env, sr);
+                                        tid = tag_declare(cur, env, sr);
                                     }
                                     ctid = tid;
                                     p += 2;
@@ -4489,7 +4546,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
                             }
                             if (pk == TK_IDENT && ctid == UINT32_MAX && !hv && !hb && !hc && !hs && !hi && !hf && !hd && !hsg && !hu && lc == 0) {
                                 uint32_t td_tid = 0;
-                                if (tu_lookup_typedef_tid(env, cur.src, __ldg(cur.vals + p), cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
+                                if (typedef_lookup_scoped(cur, env, __ldg(cur.vals + p), cur.src + __ldg(cur.offs + p), __ldg(cur.lens + p), td_tid)) {
                                     ctid = td_tid;
                                     p++;
                                     continue;

@@ -11548,7 +11548,7 @@ struct FuncCompilerT {
         last_inval_end = 0;
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
-        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = cur.pos; fn_tok_end = cur.end;
         scan_addr_labels(fn_tok_start, fn_tok_end);
@@ -11853,7 +11853,7 @@ struct FuncCompilerT {
             const_memo_epoch = sc->memo_epoch = 1u;
         }
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
-        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
         scan_addr_labels(fn_tok_start, fn_tok_end);
