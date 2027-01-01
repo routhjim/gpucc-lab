@@ -60,13 +60,15 @@ for f in $fs; do b=$(basename $f .c)
   gcc $W/o/$b.o -o $W/$b.p -lm 2>/dev/null && [ "$($W/$b.p)" = "$($W/$b.g)" ] || { echo "$b: $([ -x $W/$b.p ] && $W/$b.p) instead of $($W/$b.g)"; bad=1; }
 done
 # not computed, or no constant: an error, whatever follows
-n=0
-for e in '__builtin_nans("")' '__builtin_nan("0x12")' 'atoi("3")' 'getpid()' '__builtin_strlen(buf)' 'strlen("abc" + 1)' 'abs(v)' 'v' '__builtin_strcmp("a", "b")'; do n=$((n + 1))
-  for d in "double x = $e, y = 3.5;" "int f(void) { static long x = $e, y = 2; return x + y; }"; do
-    printf '#include <string.h>\n#include <stdlib.h>\nextern int v; extern char buf[]; int getpid(void);\n%s\n' "$d" > $W/e.c
-    $G -c $W/e.c -o $W/e.o > $W/e.log 2>&1 && { echo "no error for: $d"; bad=1; }; grep -q error $W/e.log || { echo "no message for: $d"; bad=1; }
+n=0; rm -f $W/e*.c; mkdir -p $W/bad
+for e in '__builtin_nans("")' '__builtin_nan("0x12")' 'atoi("3")' 'getpid()' '__builtin_strlen(buf)' 'strlen("abc" + 1)' 'abs(v)' 'v' '__builtin_strcmp("a", "b")'; do
+  for d in "double x = $e, y = 3.5;" "int f(void) { static long x = $e, y = 2; return x + y; }"; do n=$((n + 1))
+    printf '#include <string.h>\n#include <stdlib.h>\nextern int v; extern char buf[]; int getpid(void);\n%s\n' "$d" > $W/bad/b$n.c
   done
 done
+$G --outdir $W/o $W/bad/*.c > /dev/null 2> $W/e.log && { echo "no error at all"; bad=1; }
+for i in $(seq $n); do grep -q "error.*/b$i\.c" $W/e.log || { echo "no error for: $(tail -1 $W/bad/b$i.c)"; bad=1; }; done
+grep -q undeclared $W/e.log && { echo "a declarator behind a refused initialiser is lost:"; grep undeclared $W/e.log; bad=1; }
 # ordinary code: NAN is the positive one there too
 printf '#include <math.h>\n#include <stdio.h>\nint main(void) { double d = NAN; float f = NAN; printf("%%g %%g %%g %%d\\n", d, f, -NAN, signbit(d) != 0); return 0; }\n' > $W/n.c
 gcc -w $W/n.c -o $W/n.g -lm; $G $W/n.c -o $W/n.p -lm > /dev/null 2>&1; [ "$($W/n.p)" = "$($W/n.g)" ] || { echo "NAN in code: $($W/n.p) instead of $($W/n.g)"; bad=1; }
