@@ -495,12 +495,15 @@ static inline void emit_ir_func_body(
             case IR_MINSD: case IR_MAXSD: case IR_MINSS: case IR_MAXSS:
                 out.append(o.op == IR_MINSD ? "\tminsd " : o.op == IR_MAXSD ? "\tmaxsd " : o.op == IR_MINSS ? "\tminss " : "\tmaxss ", 7); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_FPC: {       // (the constant goes into a section of its own)
-                static const char* const nm[FPC_N] = {"movsd", "addsd", "subsd", "mulsd", "divsd", "ucomisd", "movss", "addss", "subss", "mulss", "divss", "ucomiss", "andps", "xorps"};
+                static const char* const nm[FPC_N] = {"movsd", "addsd", "subsd", "mulsd", "divsd", "ucomisd", "movss", "addss", "subss", "mulss", "divss", "ucomiss", "andps", "xorps", "", ""};
                 const uint32_t z = ir_fpc_size(o.r2);
-                char b[160];
-                const int l = z == 4u ? snprintf(b, sizeof b, "\t.pushsection .rodata\n\t.p2align 2\n9:\t.long 0x%x\n\t.popsection\n\t%s 9b(%%rip), ", (unsigned)(uint32_t)o.imm, nm[o.r2])
-                            : snprintf(b, sizeof b, "\t.pushsection .rodata\n\t.p2align %d\n9:\t.quad 0x%llx%s\n\t.popsection\n\t%s 9b(%%rip), ", z == 16u ? 4 : 3, (unsigned long long)o.imm, z == 16u ? ", 0" : "", nm[o.r2]);
-                out.append(b, (size_t)l); app_xmm(o.r1); out.push_back('\n'); break;
+                char b[160], fn[24]; const char* name = nm[o.r2];
+#if !defined(__HIP_DEVICE_COMPILE__)
+                if (o.r2 >= FPC_FMASD) { snprintf(fn, sizeof fn, "%s", vec_insn_name(VX_AUX_INSN(o.aux))); for (char* c = fn; *c; c++) *c = (char)tolower(*c); name = fn; }
+#endif
+                const int l = z == 4u ? snprintf(b, sizeof b, "\t.pushsection .rodata\n\t.p2align 2\n9:\t.long 0x%x\n\t.popsection\n\t%s 9b(%%rip), ", (unsigned)(uint32_t)o.imm, name)
+                            : snprintf(b, sizeof b, "\t.pushsection .rodata\n\t.p2align %d\n9:\t.quad 0x%llx%s\n\t.popsection\n\t%s 9b(%%rip), ", z == 16u ? 4 : 3, (unsigned long long)o.imm, z == 16u ? ", 0" : "", name);
+                out.append(b, (size_t)l); if (o.r2 >= FPC_FMASD) { app_xmm((uint8_t)VX_AUX_S1(o.aux)); out.append(", ", 2); } app_xmm(o.r1); out.push_back('\n'); break;
             }
             case IR_SQRTSD:     out.append("\tsqrtsd ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             case IR_SQRTSS:     out.append("\tsqrtss ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;

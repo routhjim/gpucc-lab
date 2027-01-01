@@ -49,8 +49,10 @@
 namespace gpucc_vec {
 
 struct Options {
-    bool fp_reassoc = false;   // floating-point reductions (reorders the additions) and FMA contraction
-    bool fma = true;           // target has FMA (only used with fp_reassoc)
+    bool fp_reassoc = false;   // floating-point reductions (reorders the additions)
+    bool fma = true;           // target has FMA: fma() in a loop is an operator
+    bool contract = false;     // a * b + c becomes one fused operation (with fma)
+    bool sum_fma = false;      // ... in `s += a * b`, where the sum is reordered anyway
     int  min_vectors = 2;      // the guard wants at least this many full vectors
     bool wide_copy = false;    // memcpy / memmove of a literal 16, 32, 48 or 64 bytes become 16-byte moves
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
@@ -186,6 +188,7 @@ struct Node {
               LT, GT, LE, GE, EQ, NE, LAND, LOR, COND, CONV, INV,
               LNOT, MASK,         // made up for if / else: the opposite of a mask, a mask kept in temps[ref]
               AVG,                // (a + b + 1) >> 1 of two unsigned bytes
+              FMA,                // a * b + c, rounded once: fma / fmaf
               ABS, SQRT } op;   // abs / labs / llabs / fabs / fabsf and sqrt / sqrtf of the C library (name: which)
     int a = -1, b = -1, c = -1;
     Kind k = K_NONE;          // C type of the value (comparisons and && ||: the kind of the lanes of the mask)
@@ -281,13 +284,13 @@ public:
         const uint32_t n = (uint32_t)T.size();
         // library functions the rewriter knows as operators: not when this file defines them itself
         user_fns.clear();
-        if (s.find("abs") != std::string_view::npos || s.find("sqrt") != std::string_view::npos) {
+        if (s.find("abs") != std::string_view::npos || s.find("sqrt") != std::string_view::npos || s.find("fma") != std::string_view::npos) {
             int depth = 0;
             for (uint32_t i = 0; i + 1 < n; i++) {
                 if (T[i].kind == T_PUNCT) { if (is(i, "{")) depth++; else if (is(i, "}")) depth--; continue; }
                 if (depth != 0 || T[i].kind != T_ID || !is(i + 1, "(")) continue;
                 const std::string_view v = tx(i);
-                if (!(v == "abs" || v == "labs" || v == "llabs" || v == "fabs" || v == "fabsf" || v == "sqrt" || v == "sqrtf")) continue;
+                if (!(v == "abs" || v == "labs" || v == "llabs" || v == "fabs" || v == "fabsf" || v == "sqrt" || v == "sqrtf" || v == "fma" || v == "fmaf")) continue;
                 const uint32_t e = match_close(i + 1);
                 if (e + 1 < n && !(is(e + 1, ";") || is(e + 1, ",") || is(e + 1, "__attribute__") || is(e + 1, "__asm__") || is(e + 1, "asm") || is(e + 1, ")"))) user_fns.insert(v);
             }
@@ -1032,6 +1035,17 @@ private:
         }
         if (!is_name(pos)) return bad("expression");
         std::string name(tx(pos)); pos++;
+        if (is(pos, "(") && (name == "fma" || name == "fmaf" || name == "__builtin_fma" || name == "__builtin_fmaf")) {
+            const bool lib = name[0] == 'f';
+            const Sym* fs = lib ? find(name) : nullptr;
+            if (!opt.fma || in_idx || (lib && (!fs || fs->local || fs->is_typedef || fs->ptr || fs->dims || user_fns.count(name)))) return bad("call");
+            pos++;
+            int e[3];
+            for (int j = 0; j < 3; j++) { if ((j && !eat(",")) || (e[j] = ternary()) < 0) return bad("call"); }
+            if (!eat(")")) return bad("call");
+            const int n = mk(Node::FMA, e[0], e[1], t0); N[n].c = e[2]; N[n].k = name.back() == 'f' ? K_F32 : K_F64;
+            return n;
+        }
         if (is(pos, "(")) {
             // abs, labs, llabs, fabs, fabsf, sqrt, sqrtf: the C library's (declared, not defined in this
             // file, not hidden by a local name), as vector operators
@@ -1385,6 +1399,16 @@ private:
                 if (is_cmp(op) && k == K_U64) { bad("unsigned 64-bit comparison"); return -1; }
                 return n;
             }
+            case Node::FMA: {
+                int e[3] = {N[n].a, N[n].b, N[n].c};
+                for (int& x : e) {
+                    if ((x = ty(x)) < 0) return -1;
+                    if (is_mask(N[x].op)) { bad("comparison result used as a number"); return -1; }
+                    if ((x = conv(x, N[n].k)) < 0) return -1;
+                }
+                N[n].a = e[0]; N[n].b = e[1]; N[n].c = e[2]; N[n].inv = false;
+                return n;
+            }
             case Node::ABS: case Node::SQRT: {
                 // the argument is converted to the parameter's type
                 int a = ty(N[n].a); if (a < 0) return -1;
@@ -1726,9 +1750,38 @@ private:
         if (x.inv) return ntext(a) == ntext(b);
         switch (x.op) {
             case Node::REF: case Node::TEMP: return true;
-            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::NEG: case Node::CONV: case Node::ABS: return same_value(x.a, y.a) && same_value(x.b, y.b) && same_value(x.c, y.c);
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::NEG: case Node::CONV: case Node::ABS: case Node::FMA: return same_value(x.a, y.a) && same_value(x.b, y.b) && same_value(x.c, y.c);
             default: return false;
         }
+    }
+    // The multiplication under node n and its signs (-1: none, or one that is computed once in front of the loop).
+    int product(int n, bool& neg) const {
+        while (N[n].op == Node::NEG && !N[n].inv) { n = N[n].a; neg = !neg; }
+        return N[n].op == Node::MUL && !N[n].inv ? n : -1;
+    }
+    // a * b + c with one rounding; neg: the product is subtracted, sub: c is.
+    R fused(int a, int b, int c, bool neg, bool sub, Kind k) {
+        auto sign = [&](int& n, bool& s) { while (N[n].op == Node::NEG && !N[n].inv) { n = N[n].a; s = !s; } };
+        sign(a, neg); sign(b, neg); sign(c, sub);
+        if (foldable(a, k) && !foldable(b, k)) std::swap(a, b);
+        auto insn = [&](int order) { return (int)vec_fma((uint32_t)order, neg, sub, false, k == K_F64); };
+        const bool bm = foldable(b, k), cm = !bm && foldable(c, k);
+        R z{0, false}, y{0, false};
+        if (!cm) z = gen(c);
+        R x = gen(a);
+        if (!bm) { if (N[a].op != Node::REF && !N[a].inv && same_value(a, b)) y = R{x.r, false}; else y = gen(b); }
+        if (fail) return {0, false};
+        if (!x.owned && y.owned) std::swap(x, y);
+        auto own = [&](const R& v) { if (v.owned) return v.r; const int r = alloc(false); ins(body, VI_VMOVAPS, L(k), r, 0, v.r, 0); return r; };
+        int r;
+        if (cm) { r = own(x); ins(body, insn(1), L(k), r, y.r, 0, 0, addr(N[c].ref)); release(y.r, y.owned); }
+        else if (bm) {
+            if (!z.owned && x.owned) { r = x.r; ins(body, insn(0), L(k), r, z.r, 0, 0, addr(N[b].ref)); }
+            else { r = own(z); ins(body, insn(2), L(k), r, x.r, 0, 0, addr(N[b].ref)); release(x.r, x.owned); }
+        }
+        else if (!z.owned && x.owned) { r = x.r; ins(body, insn(1), L(k), r, y.r, z.r, 0); release(y.r, y.owned); }
+        else { r = own(z); ins(body, insn(2), L(k), r, x.r, y.r, 0); release(x.r, x.owned); release(y.r, y.owned); }
+        return {r, true};
     }
     R gen(int n) {
         if (fail) return {0, false};
@@ -1868,7 +1921,15 @@ private:
                 ins(body, k == K_F32 ? VI_VSQRTPS : VI_VSQRTPD, L(k), r, 0, a.r, 0);
                 return {r, true};
             }
+            case Node::FMA: return fused(nd.a, nd.b, nd.c, false, false, k);
             case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::AND: case Node::OR: case Node::XOR: {
+                if (opt.contract && opt.fma && kfloat(k) && (nd.op == Node::ADD || nd.op == Node::SUB) && __builtin_popcount(free_regs) >= 4) {
+                    bool na = false, nb = false;
+                    const int a = product(nd.a, na), b = a < 0 ? product(nd.b, nb) : -1;
+                    const bool minus = nd.op == Node::SUB;
+                    if (a >= 0) { const int x = N[a].a, y = N[a].b; return fused(x, y, nd.b, na, minus, k); }
+                    if (b >= 0) { const int x = N[b].a, y = N[b].b; return fused(x, y, nd.a, nb != minus, false, k); }
+                }
                 int in = bin_insn(nd.op, k);
                 int na = nd.a, nb = nd.b;
                 if (nd.wide_mul) {
@@ -1993,7 +2054,7 @@ private:
     bool computes(int n) const {
         if (n < 0 || N[n].inv) return false;
         switch (N[n].op) {
-            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::SQRT: case Node::COND: return true;
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::SQRT: case Node::FMA: case Node::COND: return true;
             case Node::CONV: case Node::CAST: case Node::NEG: case Node::ABS: return computes(N[n].a);
             default: return false;
         }
@@ -4117,7 +4178,7 @@ private:
                 release(m.r, m.owned);
             } else {
                 const Node& vn = N[st.val];
-                const bool fma = f && opt.fp_reassoc && opt.fma && st.cond < 0 && vn.op == Node::MUL && !vn.inv && (st.op == '+' || st.op == '-');
+                const bool fma = f && opt.sum_fma && opt.fma && st.cond < 0 && vn.op == Node::MUL && !vn.inv && (st.op == '+' || st.op == '-');
                 if (fma) {
                     int na = vn.a, nb = vn.b;
                     if (foldable(na, lk) && !foldable(nb, lk)) std::swap(na, nb);

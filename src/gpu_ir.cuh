@@ -160,8 +160,9 @@ enum IrOpcode : uint8_t {
     IR_RIPMEM,                           // a load, store or operation with a memory operand at [rip + symbol + disp]: see ir_ripmem_plain
     IR_FPC                               // xmm r1 = xmm r1 <r2: an operation FPC_*> the constant imm, which stands behind the function's code
 };
+// FPC_FMASD / FPC_FMASS: a fused multiply-add whose operand in memory is the constant; aux = vec_mk_aux(instruction, 0, s1, 0, 0, false).
 // The operations of IR_FPC. Up to FPC_UCOMISD the constant is 8 bytes; FPC_ANDPS and FPC_XORPS take 16, the upper 8 of them zero.
-enum : uint8_t { FPC_MOVSD = 0, FPC_ADDSD, FPC_SUBSD, FPC_MULSD, FPC_DIVSD, FPC_UCOMISD, FPC_MOVSS, FPC_ADDSS, FPC_SUBSS, FPC_MULSS, FPC_DIVSS, FPC_UCOMISS, FPC_ANDPS, FPC_XORPS, FPC_N };
+enum : uint8_t { FPC_MOVSD = 0, FPC_ADDSD, FPC_SUBSD, FPC_MULSD, FPC_DIVSD, FPC_UCOMISD, FPC_MOVSS, FPC_ADDSS, FPC_SUBSS, FPC_MULSS, FPC_DIVSS, FPC_UCOMISS, FPC_ANDPS, FPC_XORPS, FPC_FMASD, FPC_FMASS, FPC_N };
 #define IR_K_FIRST    IR_ADD_RM64
 #define IR_K_LAST     IR_RMW_MI
 #define IR_K_MI_FIRST IR_CMP_MI64
@@ -197,10 +198,18 @@ struct alignas(16) IrOp {
 };
 
 // ---- floating-point constants: machine code of IR_FPC ----
-__host__ __device__ __forceinline__ uint32_t ir_fpc_size(uint8_t k) { return k <= FPC_UCOMISD ? 8u : k <= FPC_UCOMISS ? 4u : 16u; }
+__host__ __device__ __forceinline__ uint32_t ir_fpc_size(uint8_t k) { return k <= FPC_UCOMISD || k == FPC_FMASD ? 8u : k <= FPC_UCOMISS || k == FPC_FMASS ? 4u : 16u; }
 // The distance to the constant is the last 4 bytes of the instruction; it is filled in when the constant has its place.
 template <class E>
 __host__ __device__ inline void ir_emit_fpc(E& e, const IrOp& o) {
+    if (o.r2 >= FPC_FMASD) {                                   // VEX, 0F38, [rip + 0]
+        const uint32_t in = vec_insn_info(VX_AUX_INSN(o.aux));
+        e.emit8(0xC4); e.emit8((uint8_t)((o.r1 >= 8 ? 0u : 0x80u) | 0x60u | VX_MAP(in)));
+        e.emit8((uint8_t)((VX_W(in) << 7) | ((~VX_AUX_S1(o.aux) & 15u) << 3) | VX_PP(in)));
+        e.emit8((uint8_t)VX_OPC(in)); e.emit8((uint8_t)(((o.r1 & 7u) << 3) | 5u));
+        for (int i = 0; i < 4; i++) e.emit8(0);
+        return;
+    }
     const uint8_t k = o.r2, a = k >= FPC_ANDPS ? k : (uint8_t)(k % 6u);
     if (k == FPC_UCOMISD) e.emit8(0x66); else if (k < FPC_UCOMISD) e.emit8(0xF2); else if (k < FPC_UCOMISS) e.emit8(0xF3);
     if (o.r1 >= 8) e.emit8(0x44);
@@ -209,7 +218,7 @@ __host__ __device__ inline void ir_emit_fpc(E& e, const IrOp& o) {
     e.emit8((uint8_t)(((o.r1 & 7u) << 3) | 5u));
     for (int i = 0; i < 4; i++) e.emit8(0);
 }
-__host__ __device__ __forceinline__ uint32_t ir_fpc_len(const IrOp& o) { return 7u + (o.r1 >= 8 ? 1u : 0u) + (o.r2 < FPC_UCOMISS ? 1u : 0u); }
+__host__ __device__ __forceinline__ uint32_t ir_fpc_len(const IrOp& o) { return o.r2 >= FPC_FMASD ? 9u : 7u + (o.r1 >= 8 ? 1u : 0u) + (o.r2 < FPC_UCOMISS ? 1u : 0u); }
 // The constants of a function: equal ones once, the 16-byte ones first. One lane (or the host) makes the list, in the order of the ops; what does not
 // fit into the list any more gets a place of its own behind it.
 #define FPC_POOL 32u

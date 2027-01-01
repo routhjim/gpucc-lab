@@ -176,7 +176,7 @@ void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int m
 
 // Loop vectoriser (src/gpu_vec_rewrite.hpp, docs/vectorize.md): bit 0 = rewrite simple array loops in
 // the preprocessed text into a guarded AVX2 loop plus the original, bit 1 = report each loop on
-// stderr, bit 2 = floating-point reductions and FMA contraction allowed, bit 3 = constant-size
+// stderr, bit 2 = floating-point reductions allowed, bit 19 = FMA contraction allowed, bit 20 = not even in those reductions, bit 3 = constant-size
 // memcpy / memmove calls of 16..64 bytes become 16-byte moves, bits 4..6 = vectors per
 // loop pass (1, 2 or 4; 0 = the rewriter chooses), bit 7 = the target has no FMA, bit 8 = no exchange
 // of loop nests.

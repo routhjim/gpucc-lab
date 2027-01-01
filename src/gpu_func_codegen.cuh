@@ -3850,6 +3850,26 @@ struct FuncCompilerT {
         return true;
     }
 
+    // fma(a, b, c): arguments s[i]..e[i], rp: the closing parenthesis.
+    __device__ __noinline__ bool gen_fma(bool f32, const uint32_t* s, const uint32_t* e, uint32_t rp, int depth, ExprVal& out_val) {
+        if (!(env->tgt.isa & TGT_FMA)) return false;
+        for (int i = 0; i < 3; i++) if (s[i] >= e[i]) return false;
+        const uint32_t ft = f32 ? (uint32_t)TID_F32 : (uint32_t)TID_F64;
+        const int32_t k0 = alloc_stack(8, 8), k1 = alloc_stack(8, 8);
+        const TokCursor saved = cur;
+        for (int i = 0; i < 3; i++) {
+            cur.pos = s[i]; cur.end = e[i];
+            const ExprVal v = gen_assign(depth + 1);
+            emit_cast(ty_decay(*env, v.type_id), ft);
+            if (i < 2) { if (f32) a.movss_mx(RBP, i ? k1 : k0, XMM0); else a.movsd_mx(RBP, i ? k1 : k0, XMM0); }
+        }
+        cur = saved; cur.pos = rp + 1u;
+        if (f32) { a.movss_xm(XMM1, RBP, k0); a.movss_xm(XMM2, RBP, k1); } else { a.movsd_xm(XMM1, RBP, k0); a.movsd_xm(XMM2, RBP, k1); }
+        a.vec_insn(vec_fma(2u, false, false, true, !f32), 0, XMM0, XMM1, XMM2, 0, false, 0, 0);      // XMM0 += XMM1 * XMM2
+        out_val = {ft, false, 0, 0};
+        return true;
+    }
+
     // Library math in line: fabs, sqrt, the classification builtins and __builtin_assume_aligned.
     // On entry cur is at the `(` of the call; false = not handled, nothing emitted, cursor untouched.
     //   MB_FABS / MB_FABSF    clear the sign bit
@@ -3858,8 +3878,9 @@ struct FuncCompilerT {
     //                         program sees exactly what the library call would have given it
     //   MB_FABSL / MB_SQRTL   the same for long double
     //   MB_ISNAN .. MB_SIGNBIT  type-generic: tested on the bits of a float, a double or a long double
+    //   MB_FMA / MB_FMAF      one vfmadd231sd / ss, when the target has FMA (the library's fma sets no errno, gcc does the same)
     //   MB_ALIGNED            __builtin_assume_aligned(p, n [, off]): its first argument
-    enum { MB_FABS = 0, MB_FABSF, MB_SQRT, MB_SQRTF, MB_ISNAN, MB_ISFINITE, MB_ISINF, MB_ISINF_SIGN, MB_SIGNBIT, MB_ALIGNED, MB_FABSL, MB_SQRTL };
+    enum { MB_FABS = 0, MB_FABSF, MB_SQRT, MB_SQRTF, MB_ISNAN, MB_ISFINITE, MB_ISINF, MB_ISINF_SIGN, MB_SIGNBIT, MB_ALIGNED, MB_FABSL, MB_SQRTL, MB_FMA, MB_FMAF };
     __device__ __noinline__ bool try_gen_math_builtin(int which, int depth, ExprVal& out_val) {
         if (cur.kind() != TK_LPAREN) return false;
         uint32_t arg_s[3], arg_e[3];
@@ -3885,7 +3906,8 @@ struct FuncCompilerT {
                 int64_t cv = 0;
                 if (arg_s[i] >= arg_e[i] || !is_range_const_bool(arg_s[i], arg_e[i], cv)) return false;
             }
-        } else if (nargs != 1) return false;
+        } else if (which >= MB_FMA) return nargs == 3 && gen_fma(which == MB_FMAF, arg_s, arg_e, rp, depth, out_val);
+        else if (nargs != 1) return false;
         if (arg_s[0] >= arg_e[0]) return false;
         // An aggregate argument is an error in the program; leave it to the ordinary call.
         TokCursor saved = cur;
@@ -3997,6 +4019,8 @@ struct FuncCompilerT {
         if (nl == 18u && (h == fc_cexpr_hash("__builtin_signbitf") || h == fc_cexpr_hash("__builtin_signbitl"))) return MB_SIGNBIT;
         if (nl == 15u && h == fc_cexpr_hash("__builtin_fabsl")) return MB_FABSL;
         if (nl == 15u && h == fc_cexpr_hash("__builtin_sqrtl")) return MB_SQRTL;
+        if (nl == 13u && h == fc_cexpr_hash("__builtin_fma")) return MB_FMA;
+        if (nl == 14u && h == fc_cexpr_hash("__builtin_fmaf")) return MB_FMAF;
         if (nl == 24u && h == fc_cexpr_hash("__builtin_assume_aligned")) return MB_ALIGNED;
         return -1;
     }
@@ -4177,13 +4201,15 @@ struct FuncCompilerT {
                 else if (nl == 5u && nh == fc_cexpr_hash("sqrtf")) mb = MB_SQRTF;
                 else if (nl == 5u && nh == fc_cexpr_hash("fabsl")) mb = MB_FABSL;
                 else if (nl == 5u && nh == fc_cexpr_hash("sqrtl")) mb = MB_SQRTL;
+                else if (nl == 3u && nh == fc_cexpr_hash("fma")) mb = MB_FMA;
+                else if (nl == 4u && nh == fc_cexpr_hash("fmaf")) mb = MB_FMAF;
                 if (mb >= 0 && cf_inline_math(env->compile_flags)) {
                     // only for the library's declaration: one parameter (or an old-style declaration), returning double (float for the f forms)
                     const TypeRec& mft = env->types[fn_tid];
                     const uint32_t mrt = (mft.kind == TY_FUNC) ? mft.base : (uint32_t)TID_I32;
-                    const bool mf32 = (mb == MB_FABSF || mb == MB_SQRTF);
+                    const bool mf32 = (mb == MB_FABSF || mb == MB_SQRTF || mb == MB_FMAF);
                     ExprVal mr2{};
-                    if (mft.kind == TY_FUNC && mft.members_count <= 1u && !mft.is_variadic && mrt < env->max_types &&
+                    if (mft.kind == TY_FUNC && (mft.members_count == 0u || mft.members_count == (mb >= MB_FMA ? 3u : 1u)) && !mft.is_variadic && mrt < env->max_types &&
                         env->types[mrt].kind == (mb == MB_FABSL || mb == MB_SQRTL ? TY_F80 : mf32 ? TY_F32 : TY_F64) && try_gen_math_builtin(mb, depth + 1, mr2)) return mr2;
                 }
             }
@@ -4975,7 +5001,7 @@ struct FuncCompilerT {
 
             // Implicit external function call (C89/legacy compatibility)
             if (cur.kind() == TK_LPAREN) {
-                if (nl >= 14u && nl <= 24u && nm[0] == '_' && nm[2] == 'b') {
+                if (nl >= 13u && nl <= 24u && nm[0] == '_' && nm[2] == 'b') {
                     const int mb = math_builtin_by_name(h, nl);
                     ExprVal mr{};
                     // the floating-point ones need SSE registers: not with -mno-sse (kernel code)
