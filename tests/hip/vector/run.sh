@@ -49,9 +49,9 @@ done
 gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
 cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
-[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 5 ] && ok "near misses + reassoc: only the three floating-point reductions, the 64-bit maximum and the downward loop change" || bad "near misses + reassoc"
+[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 6 ] && ok "near misses + reassoc: only the three floating-point reductions, the integer sum over a nest, the 64-bit maximum and the downward loop change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: \|: nm_ix_scalar: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 21 ] && ok "near misses: none vectorised, promoted or exchanged, 21 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows

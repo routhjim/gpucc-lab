@@ -30,6 +30,7 @@ NI void f15(int* a, const int* c, const int* b, int n, int m, int w) { for (int 
 
 NI void f16(int* a, unsigned n, unsigned j0, unsigned m, unsigned w) { for (unsigned j = j0; j < m; j++) for (unsigned i = 0; i < n; i++) a[i * w + j] = a[i * w + j] * 3 + 1; }
 NI void f17(int* a, int n, int m, int w) { for (int j = 0; j < m; j++) for (int i = 1; i < n; i++) a[j] += a[i * w + j]; }          /* w < m: rows into each other */
+NI int f18(int* a, int* c, int n, int m, int w) { int i = 2, j; for (j = 0; j < m; j++) { c[j] = i; for (i = 0; i < n; i++) a[i * w + j] += 5; c[j] += i * 3; } return i; }          /* the inner counter outside its loop */
 
 /* ---- sums ---- */
 NI long s1(const int* a, int n, int m, int w) { long s = 5; for (int j = 0; j < m; j++) for (int i = 0; i < n; i++) s += a[i * w + j]; return s; }
@@ -97,7 +98,7 @@ int main(void) {
         cnt = 0; if (w > 0) { c1(I, n, m, w); ALL; I[17 * 3] = 77; c2(I, n, m, w); ALL; init(); c3(I, n, m, w); c4(I, n, m, w); c5(I, n, m, w); GW = w; m7(I, n, m); GW = 60; } ALL; h(&r, 4); show("calls, exits");
     }
     /* unsigned arithmetic that wraps: y * w passes 2^32 and comes back to the array; and a stride of 0 by wrapping */
-    init(); f16(I, 20, 2000, 2050, -60u); f16(I, 20, 2000, 2070, -60u); f16(I, 20, 9, 100, 60); f17(I, 20, 50, 1); f17(I, 20, 50, 49); f17(I, 20, 50, 50); f17(I, 20, 50, 0); f17(I + 9000, 20, 50, -7); f17(I + 9000, 20, 50, -70); ALL; show("wraps");
+    init(); f16(I, 20, 2000, 2050, -60u); f16(I, 20, 2000, 2070, -60u); f16(I, 20, 9, 100, 60); f18(I, J, 20, 50, 60); h(J, 400); f17(I, 20, 50, 1); f17(I, 20, 50, 49); f17(I, 20, 50, 50); f17(I, 20, 50, 0); f17(I + 9000, 20, 50, -7); f17(I + 9000, 20, 50, -70); ALL; show("wraps");
     {   /* large: also where no vector loop comes out of it */
         enum { n = 1100, m = 1000 }; int* a = malloc(n * m * 4), *b = malloc(n * m * 4), *c = malloc(n * 4); unsigned char* p = (unsigned char*)b; int** q = malloc(n * sizeof *q), **q2 = malloc(n * sizeof *q); long l = 0;
         for (int i = 0; i < n * m; i++) a[i] = i * 7919, b[i] = i * 31 % 1000; for (int i = 0; i < n; i++) c[i] = i % 5 - 1, q[i] = a + (n - 1 - i) * m, q2[i] = b + i * m;

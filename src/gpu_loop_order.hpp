@@ -52,8 +52,10 @@ inline bool Rewriter::order_nest(uint32_t i, uint32_t fe, const Hdr& ho, const H
         if (r.in_s && (r.use & 8)) column = true;
         if (r.row) { rows = true; if (r.cond) return false; }
         if ((r.use & 3) == 3 && (r.use & 32)) flat = true;
-        if (r.stored) { stores = true; if (!(r.use & 1)) return false; }
+        if (r.stored) { stores = true; if (!(r.use & 1) || ((r.use & 2) && !(r.use & 8))) return false; }      // (`x[i + j]`: one element apart, never a row)
     }
+    // (the inner counter in front of or behind the inner loop: what the pass before, or this one, left in it)
+    for (auto& pt : parts) if (!pt.loop) for (uint32_t q = pt.a; q < pt.b; q++) if (T[q].kind == T_ID && tx(q) == var2) return false;
     if (!column || (!stores && nreds.empty())) return false;
     if ((rows && !(opt.order & 2)) || (flat && !(opt.order & 1)) || (!path_via.empty() && !(opt.order & 4)) || (!nreds.empty() && !(opt.order & 8))) return false;
     for (auto& nt : ntemps) { if (idx_names.count(nt.name)) return false; scal_names.erase(nt.name); }

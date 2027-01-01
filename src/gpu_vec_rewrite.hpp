@@ -3676,6 +3676,7 @@ private:
         if (lanes && small && outer_sum(i, fe, ho, hi, kj0, kjb, kk0, kkb, out)) return true;
         if (opt.interchange && !kept(i) && exchange(i, fe, ho, hi, kj0, kjb, kk0, kkb, fi, n_loops, b0, b1, out)) return true;
         fail = false;
+        if (ord_skip) return false;                              // (order_nest() first)
         return lanes && !small && outer_sum(i, fe, ho, hi, kj0, kjb, kk0, kkb, out);
     }
     bool order_nest(uint32_t i, uint32_t fe, const Hdr& ho, const Hdr& hi, Kind kj0, Kind kjb, Kind kk0, Kind kkb, uint32_t fi, int n_loops, NestRep& out);      // gpu_loop_order.hpp
