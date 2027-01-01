@@ -438,7 +438,7 @@ static __global__ void k_elf_layout_tus(
                    ? env.num_cdata_items : (env.cdata_items ? env.max_cdata_items : 0u);
     if (ncd > 0u && tid == 0u) {
         for (uint32_t i = 0u; i < ncd; i++) {
-            CustomDataItem& it = env.cdata_items[i];
+            CustomDataItem& it = env.cdata_items[env.cdata_order ? env.cdata_order[i] : i];
             if (it.sec_idx >= nc) continue;
             uint32_t cidx = it.sec_idx;
             uint32_t al = it.align ? it.align : 1u;
@@ -815,6 +815,7 @@ static __global__ void k_elf_emit_tus(
 
     for (uint32_t base = 0u; base < nsyms; base += 256u) {
         uint32_t i = base + tid;
+        if (env.sym_order && i >= env.base_syms && i < nsyms) i = env.sym_order[i - env.base_syms];
         bool keep = false;
         bool is_local = false;
         uint32_t nlen = 0u;
@@ -928,7 +929,7 @@ static __global__ void k_elf_emit_tus(
     if (nc == 0u) {
         // Direct O(1) index parallel path (100% of zlib/SQLite/FFmpeg!)
         for (uint32_t k = tid; k < ndr; k += 256u) {
-            const RelocRec rr = env.data_relocs[k];
+            const RelocRec rr = env.data_relocs[env.drel_order ? env.drel_order[k] : k];
             uint32_t esym = 0u; int64_t add = 0;
             elf_resolve_reloc(rr, sym_map, esym, add);
             elf_write_rela_64(rdata, k, (uint64_t)rr.offset,
@@ -942,7 +943,7 @@ static __global__ void k_elf_emit_tus(
             bool is_std = false;
             RelocRec rr{};
             if (k < ndr) {
-                rr = env.data_relocs[k];
+                rr = env.data_relocs[env.drel_order ? env.drel_order[k] : k];
                 if (rr.src_sec >= SEC_FIRST_CUSTOM && (uint32_t)(rr.src_sec - SEC_FIRST_CUSTOM) < nc) {
                     cidx = rr.src_sec - SEC_FIRST_CUSTOM;
                 } else {

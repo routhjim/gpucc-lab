@@ -5855,7 +5855,7 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
         return r;
     }
     r.ival = v.off;
-    if (v.sym) { r.has_reloc = true; r.reloc_target = v.target; r.reloc_tkind = v.tkind; if (v.tkind == REL_RODATA) { r.reloc_target = v.target + (uint32_t)v.off; r.ival = 0; } else if (env.types[v.tid].kind == TY_PTR) r.addr_tid = env.types[v.tid].base; }
+    if (v.sym) { r.has_reloc = true; r.reloc_target = v.target; r.reloc_tkind = v.tkind; /* the offset stays apart: one past a string is the start of the next */ if (v.tkind != REL_RODATA && env.types[v.tid].kind == TY_PTR) r.addr_tid = env.types[v.tid].base; }
     return r;
 }
 
@@ -7242,6 +7242,7 @@ __device__ inline void run_tu_decl_pass_dev(
     }
 
     env.single_threaded = 0; // re-enable atomics for parallel function compilation!
+    env.base_syms = env.num_syms;
     out_num_jobs = n_jobs;
 }
 
@@ -13003,6 +13004,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
 
     if (lane == 0) {
         env.single_threaded = 0;
+        env.base_syms       = env.num_syms;
         env.sym_hash_ro     = 1; // sym_hash is immutable during parallel Phase 3B -> L1D-cached reads!
         out_num_jobs = n_jobs;
         if (out_3a_stats) {
