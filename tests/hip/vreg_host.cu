@@ -14,7 +14,7 @@
 #include "../../src/gpu_ir.cuh"
 #include "../../src/gpu_ir_opt2.cuh"
 #ifdef VR_WHY
-static uint32_t vr_peak; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s);
+static uint32_t vr_reason[1 << 20]; static double vr_rw[8]; static uint32_t vr_peak; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s);
 #endif
 #include "../../src/gpu_ir_vreg.cuh"
 #ifdef VR_WHY   // what is still in the frame, and why (weights: 4^frequency; the last column over all ops)
@@ -26,6 +26,10 @@ static void vr_dump(const VrS& s) {
     for (uint32_t k = 0; k < s.NN; k++) printf("node %u var %u web %u gaps %u..%u\n", k, s.NV[k] & 0xFFFFu, s.WEB[k], s.NP[k] & 0xFFFFu, s.NP[k] >> 16);
 }
 static void vr_why_note(const VrS& s) {
+    std::vector<uint32_t> rs(s.nweb, 0u); for (uint32_t k = 0; k < s.NN; k++) { rs[s.WEB[k]] |= vr_reason[k]; vr_reason[k] = 0u; }
+    static const char* const rn[6] = {"?", "escaped", "overlap", "odd access", "read through pointer", "written through pointer"};
+    double tot = 0, pw[6] = {}; for (uint32_t i = 0; i < s.m; i++) { const double w = VR_W(s.FQ[i]); tot += w; const uint32_t q = s.REC[4u * i + 3u]; if (q) for (int b = 0; b < 6; b++) if (rs[q - 1u] >> b & 1u) pw[b] += w; }
+    if (getenv("VR_PINS")) { double x = 0; for (int b = 0; b < 6; b++) x += pw[b]; if (x > 0.03 * tot && s.m > 300u) { printf("pins m %u:", s.m); for (int b = 0; b < 6; b++) if (pw[b] > 0) printf(" %s %.1f%%", rn[b], 100 * pw[b] / tot); printf("\n"); } }
     vr_peak = s.top; if (getenv("VR_SIZES")) printf("m %u B %u NS %u NN %u adj %u\n", s.m, s.B, s.NS, s.NN, s.nadj);
     for (uint32_t i = 0; i < s.m; i++) {
         const IrOp o = s.Q[i]; const double w = (double)VR_W(s.FQ[i]); vr_whyt += w;
