@@ -43,12 +43,14 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery int128 condarg locallabel exitret linecomment floatreload alignvar; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | $f)" = "$($W/$t.gpu | $f)" ] && ok "$t" || bad "$t"
 done
+# The preprocessor against gcc -E on random macros that name themselves and each other
+python3 tests/hip/pp_tokens.py $G $W/ppt 200 >$W/ppt.log 2>&1 && ok "macros: $(tail -1 $W/ppt.log)" || { bad "macros"; head -6 $W/ppt.log; }
 # Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
 # 1..1000, 2^k, 2^k-1, 2^k+1, the extremes, negative and random ones, 32 and 64 bit, signed and unsigned,
 # must give what gcc gives, with the optimizer and without it.
@@ -259,6 +261,8 @@ tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
 python3 tests/hip/gen_localgoto.py > $W/lgo.c; gcc -O1 -w $W/lgo.c -o $W/lgo.gcc && $R 60 $G $W/lgo.c -o $W/lgo.gpu >/dev/null 2>&1; [ -x $W/lgo.gpu ] && cmp -s <($W/lgo.gcc) <($W/lgo.gpu) && ok "gotos between the parts of a function" || bad "gotos between the parts of a function"
+# Parentheses behind a division sign, where the preprocessor cuts long stretches of text
+python3 tests/hip/gen_slashparen.py > $W/slp.c; gcc -O1 -w $W/slp.c -o $W/slp.gcc && $R 60 $G $W/slp.c -o $W/slp.gpu >/dev/null 2>&1; [ -x $W/slp.gpu ] && cmp -s <($W/slp.gcc) <($W/slp.gpu) && ok "division in front of a parenthesis" || bad "division in front of a parenthesis"
 # __int128: random programs against gcc -fwrapv, what is not done is refused
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 16); do python3 tests/hip/fuzz_int128.py $i 30 > $W/fz/s$i.c; done
 seq 1 16 | xargs -P 6 -I{} sh -c "gcc -O1 -fwrapv -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
