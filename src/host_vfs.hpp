@@ -1938,6 +1938,25 @@ struct HostVfsBuilder {
             "#define __FILE__ __FILE__\n"
             "#define __LINE__ __LINE__\n"
             "#define static_assert _Static_assert\n";
+        {   // the integer types of <stdint.h> and their limits on x86-64 (SysV)
+            auto def = [&](const std::string& n, const char* v) { pd += "#define __" + n + "__ " + v + "\n"; };
+            static const struct { const char *bits, *st, *ut, *sm, *um; } I[] = {
+                {"8", "signed char", "unsigned char", "127", "255"}, {"16", "short", "unsigned short", "32767", "65535"},
+                {"32", "int", "unsigned int", "2147483647", "4294967295U"}, {"64", "long", "unsigned long", "9223372036854775807L", "18446744073709551615UL"}};
+            for (int k = 0; k < 4; k++) {
+                const std::string b = I[k].bits;
+                def("INT" + b + "_MAX", I[k].sm); def("UINT" + b + "_MAX", I[k].um);
+                for (const char* kind : {"LEAST", "FAST"}) {       // the fast ones have 64 bits from 16 on
+                    const auto& t = kind[0] == 'F' && k > 0 ? I[3] : I[k]; const std::string n = std::string("INT_") + kind + b;
+                    def(n + "_TYPE", t.st); def("U" + n + "_TYPE", t.ut); def(n + "_MAX", t.sm); def("U" + n + "_MAX", t.um); def(n + "_WIDTH", t.bits);
+                }
+            }
+            for (const char* n : {"INTMAX", "INTPTR", "PTRDIFF"}) { def(std::string(n) + "_MAX", I[3].sm); def(std::string(n) + "_WIDTH", "64"); }
+            for (const char* n : {"UINTMAX", "UINTPTR", "SIZE"}) def(std::string(n) + "_MAX", I[3].um);
+            for (const char* n : {"WCHAR", "SIG_ATOMIC"}) { def(std::string(n) + "_MAX", I[2].sm); def(std::string(n) + "_MIN", "(-2147483647 - 1)"); def(std::string(n) + "_WIDTH", "32"); }
+            def("SIZE_WIDTH", "64"); def("INT_WIDTH", "32"); def("SIG_ATOMIC_TYPE", "int"); def("WINT_MAX", I[2].um); def("WINT_MIN", "0U"); def("WINT_WIDTH", "32");
+            def("CHAR16_TYPE", I[1].ut); def("CHAR32_TYPE", I[2].ut);
+        }
         if (compile_flags & CF_UNSIGNED_CHAR) {
             pd += "#define __CHAR_UNSIGNED__ 1\n";
         }
