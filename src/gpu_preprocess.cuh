@@ -11604,6 +11604,7 @@ struct GpuPpCache {
     // Reusable per-wave buffers (0 per-wave cudaMalloc/cudaFree!)
     PpDevBuf all_hash, all_macros, all_bloom, all_once, states;
     PpDevBuf skel_scr, raw_chunks, tu_ccnt, tu_coff, raw_flat_chunks, split_cnt, split_off, giant_rids, tu_ccnt_final, tu_coff_final, flat_chunks;
+    uint32_t last_chunks = 0;   // pieces in flat_chunks and cout_off of the last run: places for error messages (check_run.hpp)
     PpDevBuf tiles, miss_cids, dedup_ht, heavy_cids, uniq_cids, dup_cids, rem_cids, cout_len, cout_off, stage_off, stage_buf, exp_scr, worker_out, exp_ccache, exp_cc_text;
     PpDevBuf tu_mcnt, tu_hcnt, tu_moff, tu_hoff, tu_hpos, tu_upos, sorted_cids;
     PpDevBuf cub_tmp, counters;
@@ -12487,6 +12488,7 @@ inline void run_gpu_preprocessor(
     }
     ts.src_size = total_pp_bytes;
 
+    C.last_chunks = total_chunks;
     // Coalesced warp-per-chunk gather into contiguous ts.d_src!
     if (total_chunks > 0) {
         k_pp_gather_chunks<<<sm_cnt * 4u, 128>>>(

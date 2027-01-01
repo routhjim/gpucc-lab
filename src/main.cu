@@ -122,6 +122,7 @@ struct CliOpts {
     bool ptr32_report = false;
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
+    bool old_c = false;            // -std=gnu89, -ansi, -fpermissive ...: what C89 allowed is no error
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
@@ -428,6 +429,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
             exit(0);
         }
+        else if (a == "-std=gnu89" || a == "-std=c89" || a == "-std=gnu90" || a == "-std=c90" || a == "-std=iso9899:1990" || a == "-std=iso9899:199409" || a == "-ansi" || a == "-fpermissive") { opt.old_c = true; }
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -1163,6 +1165,10 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             gpu_frontend_set_idle(opt.idle_cores && !no ? 1 | (opt.idle_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) | (opt.strict_aliasing ? 8 : 0) : 0);
         }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
+        {   // GPUCC_CHECK=0: take invalid source as it is, warn: say what is wrong and go on, <n>: only the first n steps (docs/diagnostics.md)
+            CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.old_c = opt.old_c;
+            if (const char* e = getenv("GPUCC_CHECK")) { if (strcmp(e, "warn") == 0) rq.warn = true; else rq.steps = atoi(e); }
+        }
         gpucc_fx_strict(opt.strict_aliasing);
         gpucc_p32_nocheck_ref() = !opt.ptr32_check;
         gpucc_p32_form_ref() = opt.ptr32_form;
@@ -1252,6 +1258,13 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         // removed once they have been written, and the exit status is non-zero.
         for (const auto& w : obj_out.warnings)
             fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
+        {   // what the checker found; such a file went through the back end empty
+            const auto& ce = gpu_frontend_check_errors(&vfs, d_tu_pch_id); const bool warn = gpu_frontend_check().warn;
+            for (const auto& x : ce) {
+                fprintf(stderr, "gpucc: %s: %s\n", warn ? "warning" : "error", x.second.c_str());
+                if (!warn) { compile_err = true; if (failed_outputs.empty() || failed_outputs.back() != w_start + x.first) failed_outputs.push_back(w_start + x.first); }
+            }
+        }
         for (const auto& er : obj_out.errors) {
             compile_err = true;
             if (er.first < w_count) {
@@ -1782,7 +1795,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     if (!daemon && !had_clean_exit) setenv("GPUCC_CLEAN_EXIT", "1", 1);
     comp_opt.ptr32_whole = ptr32_whole_program(opt);
     int rc = opt.inputs.empty() ? 0 : run_compile(comp_opt, daemon);
-    if (rc != 0 && gpu_frontend_ptr32().taken) {
+    if (rc != 0 && gpu_frontend_ptr32().taken && gpu_frontend_check_errors().empty()) {
         // The selection hands the compiler text it can refuse (a use of a member the selection misjudged): then without it.
         fprintf(stderr, "gpucc: ptr32: compiling again without small pointers\n");
         comp_opt.ptr32_whole = false;

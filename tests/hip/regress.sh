@@ -40,6 +40,8 @@ suite() { # name, flags..., source
 # The table behind the optimizer's o2_du() against the function it is derived from (every opcode with
 # every operand combination that matters).
 GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 && grep -q "selfcheck\] 0 differences in" $W/du.log && ok "o2_du table: $(tail -1 $W/du.log | sed 's/.*\] //')" || bad "o2_du table"
+# Invalid programs are refused with their line, each one's valid twin is taken (docs/diagnostics.md).
+GPUCC_RUN_LOG= python3 tests/check/run.py $G --work $W/check >$W/check.log 2>&1 && ok "check: $(tail -1 $W/check.log)" || { bad "check"; head -5 $W/check.log; }
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
