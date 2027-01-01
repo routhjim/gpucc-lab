@@ -251,14 +251,25 @@ private:
                 std::vector<bool> gone(f.ps.size(), false);
                 for (auto& c : st.first) gone[c.first] = true;
                 auto list = [&](std::string& o, auto&& piece) { bool first = true; for (size_t p = 0; p < f.ps.size(); p++) if (!gone[p]) { if (!first) o += ", "; first = false; piece(p); } return !first; };
-                copies += ' '; copy(copies, f.s, f.name); copies += nm + "( ";
-                if (!list(copies, [&](size_t p) { copy(copies, f.ps[p].a, f.ps[p].b); })) copies += "void ";
-                copies += ") ";
-                for (uint32_t i = f.lb; i <= f.rb; i++) {
+                auto number = [&](uint32_t i) {                       // token i, if it is a parameter that is gone: its number
                     bool put = false;
                     if (T[i].kind == T_ID && !is(i - 1, ".") && !is(i - 1, "->"))
                         for (auto& c : st.first) if (f.ps[c.first].name == tx(i)) { copies += c.second < 0 ? "(" + std::to_string(c.second) + ")" : std::to_string(c.second); if (f.ps[c.first].uns) copies += "u"; put = true; }
-                    if (!put) copies += tx(i);
+                    return put;
+                };
+                copies += ' '; copy(copies, f.s, f.name); copies += nm + "( ";
+                // (in the lengths of the other parameters as well, `int a[n]`; not in the parameter list of a function pointer, whose names are its own)
+                if (!list(copies, [&](size_t p) {
+                    int in = 0, call = 0;
+                    for (uint32_t i = f.ps[p].a; i < f.ps[p].b; i++) {
+                        if (is(i, "(")) call++; else if (is(i, ")")) call--; else if (is(i, "[")) in++; else if (is(i, "]")) in--;
+                        if (!(in > 0 && call == 0 && number(i))) copies += tx(i);
+                        copies += ' ';
+                    }
+                })) copies += "void ";
+                copies += ") ";
+                for (uint32_t i = f.lb; i <= f.rb; i++) {
+                    if (!number(i)) copies += tx(i);
                     if (T[i].kind == T_ID && is(i + 1, "(") && by_name.count(tx(i))) more = true;
                     copies += ' ';
                 }
