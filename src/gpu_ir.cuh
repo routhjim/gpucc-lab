@@ -155,15 +155,16 @@ enum IrOpcode : uint8_t {
 #define IR_K_LAST     IR_RMW_MI
 #define IR_K_MI_FIRST IR_CMP_MI64
 #define IR_CC_JTAB 0x10u
-// Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The scratch register must not be
-// RBP / R13 (no displacement-free base encoding) and the index register not RSP.
+// Machine code of IR_JTAB (E: any encoder with emit8 / emit32). The index register must not be RSP. RBP and R13 as the scratch
+// register need a displacement (an 8-bit 0): without one the same bits mean "no base, 32-bit displacement".
 template <class E>
 __host__ __device__ inline void ir_emit_jtab(E& e, uint8_t ix, uint8_t sc) {
-    const uint32_t jl = 2u + (ix >= 8 ? 1u : 0u);
+    const uint32_t jl = 2u + (ix >= 8 ? 1u : 0u), d8 = (sc & 7u) == 5u ? 1u : 0u;
     e.emit8((uint8_t)(0x48u | ((sc >> 3) << 2))); e.emit8(0x8D); e.emit8((uint8_t)(((sc & 7u) << 3) | 5u));
-    e.emit32(4u + 3u + jl);                                                   // lea sc,[rip + table]
+    e.emit32(4u + d8 + 3u + jl);                                                   // lea sc,[rip + table]
     e.emit8((uint8_t)(0x48u | ((ix >> 3) << 2) | ((ix >> 3) << 1) | (sc >> 3))); e.emit8(0x63);
-    e.emit8((uint8_t)(((ix & 7u) << 3) | 4u)); e.emit8((uint8_t)(0x80u | ((ix & 7u) << 3) | (sc & 7u)));   // movsxd ix,[sc+ix*4]
+    e.emit8((uint8_t)((d8 << 6) | ((ix & 7u) << 3) | 4u)); e.emit8((uint8_t)(0x80u | ((ix & 7u) << 3) | (sc & 7u)));   // movsxd ix,[sc+ix*4]
+    if (d8) e.emit8(0);
     e.emit8((uint8_t)(0x48u | ((sc >> 3) << 2) | (ix >> 3))); e.emit8(0x01);
     e.emit8((uint8_t)(0xC0u | ((sc & 7u) << 3) | (ix & 7u)));                 // add ix,sc
     if (ix >= 8) e.emit8(0x41);
