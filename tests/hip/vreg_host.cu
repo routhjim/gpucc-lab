@@ -14,7 +14,7 @@
 #include "../../src/gpu_ir.cuh"
 #include "../../src/gpu_ir_opt2.cuh"
 #ifdef VR_WHY
-static uint32_t vr_reason[1 << 20]; static double vr_rw[8]; static uint32_t vr_peak; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s);
+static uint32_t vr_reason[1 << 20]; static double vr_rw[8]; static uint32_t vr_peak; static double *vr_tot, *vr_tt; struct VrS; static void vr_why_note(const VrS& s); static void vr_dump(const VrS& s);
 #endif
 #include "../../src/gpu_ir_vreg.cuh"
 #ifdef VR_WHY   // what is still in the frame, and why (weights: 4^frequency; the last column over all ops)
@@ -29,6 +29,8 @@ static void vr_why_note(const VrS& s) {
     std::vector<uint32_t> rs(s.nweb, 0u); for (uint32_t k = 0; k < s.NN; k++) { rs[s.WEB[k]] |= vr_reason[k]; vr_reason[k] = 0u; }
     static const char* const rn[6] = {"?", "escaped", "overlap", "odd access", "read through pointer", "written through pointer"};
     double tot = 0, pw[6] = {}; for (uint32_t i = 0; i < s.m; i++) { const double w = VR_W(s.FQ[i]); tot += w; const uint32_t q = s.REC[4u * i + 3u]; if (q) for (int b = 0; b < 6; b++) if (rs[q - 1u] >> b & 1u) pw[b] += w; }
+    { static double T[16]; static double tt; std::vector<uint32_t> none; for (uint32_t i = 0; i < s.m; i++) { const double w = VR_W(s.FQ[i]); tt += w; const uint32_t q = s.REC[4u * i + 3u]; if (q && (s.WF[q - 1u] & VR_PIN)) { const uint32_t r = rs[q - 1u]; T[r == 2u ? 0 : r == 4u ? 1 : r == 8u ? 2 : (r & 2u) ? 3 : 4] += w; } }
+      vr_tot = T; vr_tt = &tt; }
     if (getenv("VR_PINS")) { double x = 0; for (int b = 0; b < 6; b++) x += pw[b]; if (x > 0.03 * tot && s.m > 300u) { printf("pins m %u:", s.m); for (int b = 0; b < 6; b++) if (pw[b] > 0) printf(" %s %.1f%%", rn[b], 100 * pw[b] / tot); printf("\n"); } }
     vr_peak = s.top; if (getenv("VR_SIZES")) { uint32_t loc = 0, glo = 0, glos = 0, gaps = 0, lg = 0; for (uint32_t w = 0; w < s.nweb; w++) { if (s.WF[w] & VR_PIN) continue;
             uint32_t g = 0; for (uint32_t x = s.LSB[w]; x < s.LSB[w + 1u]; x++) { const uint32_t p = s.NP[s.LST[x]]; g += (p >> 16) - (p & 0xFFFFu) + 1u; }
@@ -102,6 +104,7 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef VR_WHY
+    if (vr_tot) printf("pinned by: escape alone %.2f%%, overlap alone %.2f%%, odd alone %.2f%%, escape and more %.2f%%, rest %.2f%%\n", 100 * vr_tot[0] / *vr_tt, 100 * vr_tot[1] / *vr_tt, 100 * vr_tot[2] / *vr_tt, 100 * vr_tot[3] / *vr_tt, 100 * vr_tot[4] / *vr_tt);
     for (int k = 0; k < 8; k++) printf("why %-28s %8llu accesses, weight %6.3f%%\n", vr_why_nm[k], (unsigned long long)vr_why[k], 100.0 * vr_whyw[k] / vr_whyt);
 #endif
     printf("outcomes:"); for (int r = 0; r < VR_NREASON; r++) if (cnt[r]) printf(" %d: %llu (%llu ops)", r, (unsigned long long)cnt[r], (unsigned long long)ops_by[r]);
