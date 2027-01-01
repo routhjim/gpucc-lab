@@ -142,6 +142,23 @@ struct Exec {
             switch (o.op) { case IR_MOVSXD_RM: v.v = (uint64_t)(int64_t)(int32_t)v.v; break; case IR_MOVSX_RM16: v.v = (uint64_t)(int64_t)(int16_t)v.v; break; case IR_MOVSX_RM8: v.v = (uint64_t)(int64_t)(int8_t)v.v; break; default: break; }
             W(o.r1, v.v, v.u); return;
         }
+        if (o.op == IR_VEX) {
+            const VecDu v = vec_du(o.r1, o.r2, o.aux);
+            Val h{mix(o.aux & 0xFFFFFFu & ~0xF00u, 77), false};
+            for (uint32_t x = 0; x < 16u; x++) if ((v.xuse >> x) & 1u) { h.v = mix(h.v, t.x[x].v); h.u |= t.x[x].u; }
+            if (o.aux & VX_MEM) {
+                Val a = o.r2 == RBP ? Val{BP, false} : o.r2 == RSP ? Val{BP - 0x800000u, false} : R(o.r2);
+                a.v += (uint64_t)(int64_t)(int32_t)(int64_t)o.imm;
+                if (o.aux & VX_IDX) { const Val i = R((uint8_t)VX_AUX_S2(o.aux)); a.v += i.v << VX_AUX_SCALE(o.aux); a.u |= i.u; }
+                if (k == 0 && !a.u && fr(a.v) && (o.r2 != RBP || (o.aux & VX_IDX))) { const auto* q = find(objs, a.v); if (!q || !find(objs, a.v + (VX_AUX_L(o.aux) ? 31u : 15u))) out = true; }
+                if (v.store) { if (a.u && k == 0) { ev(2, {0, true}); return; } if (!fr(a.v)) { ev(2, a); ev(3, h); } for (uint32_t i = 0; i < (VX_AUX_L(o.aux) ? 4u : 2u); i++) store(k, a.v + 8u * i, {mix(h.v, i), h.u}, 8u); return; }
+                if (!fr(a.v)) ev(4, a);
+                for (uint32_t i = 0; i < (VX_AUX_L(o.aux) ? 4u : 2u); i++) { const Val m = load(k, a.v + 8u * i, 8u); h.v = mix(h.v, m.v); h.u |= m.u | a.u; }
+            } else if (v.guse) { const Val g = R((uint8_t)VX_AUX_S2(o.aux)); h.v = mix(h.v, (uint32_t)g.v); h.u |= g.u; }
+            if (v.gdef) W(o.r1, (uint32_t)h.v, h.u);
+            for (uint32_t x = 0; x < 16u; x++) if ((v.xdef >> x) & 1u) t.x[x] = h;
+            return;
+        }
         const Val a = R(o.r1), b = R(o.r2);
         switch (o.op) {
             case IR_MOV_RR64: if (o.r2 == RSP) { W(o.r1, BP - 0x800000u, false); return; } W(o.r1, b.v, b.u); return;

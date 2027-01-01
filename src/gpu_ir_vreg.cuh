@@ -105,6 +105,7 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_SHARE     0x1000000u  // a slot may have the register of the parameter or result it is a copy of, while both are in use (vr_share)
 #define VR_SPARE     0x2000000u  // a function with loops saves two registers more, for the loop stages behind this one; what they leave is trimmed (O2B_CSR_TRIM)
 #define VR_SINK      0x4000000u  // stores into slots go behind the last read of their register (vr_sink)
+#define VR_LATE      0x8000000u  // a value loaded through a pointer and used inside one block takes, of equally good registers, the one that is written again last: what it leaves can be used again
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
 
 // -DVR_TIME: clock at the ends of the phases of the longest function (printed with GPUCC_VREGS_STAT)
@@ -141,6 +142,9 @@ struct VrS {
 #define VR_SAME 32u      // `xor r,r`: both fields name the register that is written
 struct VrOp { uint32_t f, fu, fd, slot, st; };   // slot: number + 1, st: it is written
 
+// The third register of an op: the index of its address, or in vector code the index or the register a vector is made from.
+__host__ __device__ __forceinline__ uint8_t vr_idx(const IrOp& o) { return o.op == IR_VEX ? (uint8_t)VX_AUX_S2(o.aux) : (uint8_t)(o.aux & 15u); }
+__host__ __device__ __forceinline__ void vr_set_idx(IrOp& o, uint8_t x) { o.aux = o.op == IR_VEX ? ((o.aux & ~(15u << 24)) | ((uint32_t)x << 24)) : ((o.aux & ~15u) | x); }
 __host__ __device__ inline uint32_t vr_acc(uint8_t op, bool& st) {   // log2 of the width of a plain load / store + 1, 0 = not one
     st = false;
     switch (op) {
@@ -183,6 +187,12 @@ __host__ __device__ __forceinline__ void vr_overlap(const VrS& s, int64_t lo, in
 // The bytes of the frame op o reads or writes directly (lo = 0: none). st: it is a store.
 __host__ __device__ inline void vr_bytes(const IrOp& o, int64_t& lo, int64_t& hi, bool& st) {
     lo = hi = 0; st = false;
+    if (o.op == IR_VEX) {
+        const int32_t d = (int32_t)(int64_t)o.imm;
+        if (!(o.aux & VX_MEM) || o.r2 != RBP || d >= 0) return;
+        st = (o.aux & VX_STORE) != 0u; lo = d; hi = (int64_t)d + 32;       // (at most)
+        return;
+    }
     if (!ir_is_mem_op(o.op) || o.op == IR_LEA_IDX) return;
     const uint32_t w = vr_acc(o.op, st);
     if (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX) st = true;
@@ -214,6 +224,13 @@ __host__ __device__ inline bool vr_decode(const VrS& s, const IrOp& o, VrOp& d) 
             case IR_CALL_SYM:
                 d.fu = ((o.aux & O2_FLAGS) ? o.aux : (O2_ARG_REGS | O2_G(RAX))) & VR_GP;
                 d.fd = O2_CALLER_SAVED & VR_GP; return true;
+            case IR_VEX: {
+                const VecDu v = vec_du(o.r1, o.r2, o.aux);
+                if (v.gdef) { if (!(v.gdef & VR_GP)) return false; d.f |= VR_D1; }
+                if (o.aux & VX_MEM) { if (o.r2 != RSP && o.r2 != RBP) d.f |= VR_U2; if (o.aux & VX_IDX) { if (!((VR_GP >> vr_idx(o)) & 1u)) return false; d.f |= VR_UI; } }
+                else if (v.guse) { if (!(v.guse & VR_GP)) return false; d.f |= VR_UI; }
+                return true;
+            }
             default: return false;
         }
     }
@@ -224,7 +241,7 @@ __host__ __device__ inline bool vr_decode(const VrS& s, const IrOp& o, VrOp& d) 
     else d.f = ((w & O2D_UG1) ? VR_U1 : 0u) | ((w & O2D_UG2) ? VR_U2 : 0u) | ((w & O2D_DG1) ? VR_D1 : 0u) | ((w & O2D_DG2) ? VR_D2 : 0u);
     if (o.r1 == RSP || o.r1 == RBP) d.f &= ~(VR_U1 | VR_D1 | VR_SAME);
     if (o.r2 == RSP || o.r2 == RBP) d.f &= ~(VR_U2 | VR_D2);
-    if (ir_has_idx(o)) { const uint8_t x = ir_idx_reg(o); if (x != RSP && x != RBP) d.f |= VR_UI; }
+    if (ir_has_idx(o)) { const uint8_t x = vr_idx(o); if (x != RSP && x != RBP) d.f |= VR_UI; }
     d.fu = t.fuse & VR_GP; d.fd = t.fdef & VR_GP;
     bool st;
     d.slot = vr_slot_of(s, o, st); d.st = st ? 1u : 0u;
@@ -270,7 +287,7 @@ __host__ __device__ __noinline__ bool vr_slots(SY& sy, VrS& s, uint32_t lane, co
         if (ir_is_mem_op(o.op)) {
             bool st; const uint32_t w = vr_acc(o.op, st);
             const bool sx = (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX);
-            if ((ir_has_idx(o) && ir_idx_reg(o) == RBP) || (st && o.r2 == RBP)) { bad |= 1u; continue; }
+            if ((ir_has_idx(o) && vr_idx(o) == RBP) || (st && o.r2 == RBP)) { bad |= 1u; continue; }
             if (((st || sx) ? o.r1 : o.r2) != RBP) continue;
             if (ir_has_idx(o) || (o.flags & 0x30u) || o.op == IR_LEA_IDX) { bad |= 1u; continue; }
             const int32_t d = (int32_t)(int64_t)o.imm;
@@ -279,6 +296,12 @@ __host__ __device__ __noinline__ bool vr_slots(SY& sy, VrS& s, uint32_t lane, co
             const uint32_t k = (uint32_t)(-d - 4) >> 2;
             if (w == 4u && k == 0u) { bad |= 1u; continue; }       // reaches into the saved RBP
             if (k < s.ncell) vr_or(&s.CT[4u * k + w - 1u], st ? 2u : 1u);
+        } else if (o.op == IR_VEX) {
+            const uint32_t us = vec_du(o.r1, o.r2, o.aux).guse | vec_du(o.r1, o.r2, o.aux).gdef;
+            if (!(us & O2_G(RBP))) continue;
+            if (!(o.aux & VX_MEM) || (o.aux & VX_IDX) || o.r2 != RBP) { bad |= 1u; continue; }
+            int64_t l, h; bool t2; vr_bytes(o, l, h, t2);
+            if (l) odd(l, h);
         } else if (o.op == IR_LEA && o.r2 == RBP) {
             int32_t cd; uint32_t cs; o2_lea_cover(o, cd, cs);
             if (cs == 0u && (int32_t)(int64_t)o.imm < 0) bad |= 1u;
@@ -504,7 +527,7 @@ __host__ __device__ inline uint32_t vr_prov(const IrOp& o, const VrOp& x, uint32
     uint32_t us = x.fu, df = x.fd, t = 0u;
     if (x.f & VR_U1) us |= O2_G(o.r1);
     if (x.f & VR_U2) us |= O2_G(o.r2);
-    if (x.f & VR_UI) us |= O2_G(ir_idx_reg(o));
+    if (x.f & VR_UI) us |= O2_G(vr_idx(o));
     if (x.f & VR_D1) df |= O2_G(o.r1);
     if (x.f & VR_D2) df |= O2_G(o.r2);
     us &= R;
@@ -546,6 +569,8 @@ __host__ __device__ inline uint32_t vr_prov(const IrOp& o, const VrOp& x, uint32
             const bool sx = o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX;
             if (w || sx || o.op == IR_MOVSD_XM || o.op == IR_MOVSS_XM) t = (st || sx) ? VR_TST : VR_TLD; else t = VR_TLD | VR_TST;
             if (st && (us & O2_G(o.r2))) t |= VR_TLEAK;
+        } else if (o.op == IR_VEX) {          // (a vector made from an address: as good as gone)
+            t = (o.aux & VX_MEM) ? ((o.aux & VX_STORE) ? VR_TST : VR_TLD) : VR_TLEAK;
         } else if (o.op == IR_REP_MOVSB || o.op == IR_REP_STOSB) {
             t = VR_TLD | VR_TST; add = df;
             if (o.op == IR_REP_STOSB && (us & O2_G(RAX))) t |= VR_TLEAK;
@@ -720,7 +745,7 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
             uint32_t us = x.fu, df = x.fd;
             if (x.f & VR_U1) us |= O2_G(o.r1);
             if (x.f & VR_U2) us |= O2_G(o.r2);
-            if (x.f & VR_UI) us |= O2_G(ir_idx_reg(o));
+            if (x.f & VR_UI) us |= O2_G(vr_idx(o));
             if (x.f & VR_D1) df |= O2_G(o.r1);
             if (x.f & VR_D2) df |= O2_G(o.r2);
             u[0] |= us & ~d[0]; d[0] |= df;
@@ -869,7 +894,7 @@ __host__ __device__ __noinline__ uint32_t vr_walk(VrS& s, uint32_t lane, uint32_
             if (d.f & VR_U1) r0 = w.use(o.r1, i);      // (read and written: still the node it was behind the op)
             if (d.f & VR_U2) r1 = w.use(o.r2, i);
             if (d.f & VR_SAME) r1 = r0;
-            if (d.f & VR_UI) r2 = w.use(ir_idx_reg(o), i);
+            if (d.f & VR_UI) r2 = w.use(vr_idx(o), i);
             if (d.slot && !d.st) r3 = w.use(sv, i);
             uint32_t fu = d.fu;
             while (fu) { const uint32_t r = vr_low(fu); fu &= fu - 1u; w.pin(w.use(r, i)); }
@@ -937,7 +962,7 @@ __host__ __device__ __noinline__ bool vr_rename(VrS& s, uint32_t x, uint32_t e, 
         IrOp& o = s.Q[k]; VrOp d; vr_decode(s, o, d);
         if ((d.f & VR_U1) && o.r1 == a) o.r1 = z;
         if ((d.f & VR_U2) && o.r2 == a) o.r2 = z;
-        if ((d.f & VR_UI) && ir_idx_reg(o) == a) o.aux = (o.aux & ~15u) | z;
+        if ((d.f & VR_UI) && vr_idx(o) == a) vr_set_idx(o, z);
     }
     return true;
 }
@@ -1683,10 +1708,18 @@ __host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane
 // The webs inside one block, every block by itself: most webs of a function, all at once. Nobody else touches the block's gaps, the
 // colours of webs that span blocks do not change meanwhile, and a copy's two webs are in the same block or span blocks.
 // again: they have registers, and move where more copies disappear.
+// Is what is written in front of point g a word loaded through a pointer? (With all loads, or all values, programs got worse: fewer registers stay free.)
+__host__ __device__ inline bool vr_loaded(const VrS& s, uint32_t g) {
+    if (g == 0u) return false;
+    const IrOp& o = s.Q[g - 1u]; bool st; const uint32_t w = vr_acc(o.op, st);
+    return w != 0u && !st && o.r2 != RBP && o.r2 != RSP && !ir_has_idx(o) && w == 4u;
+}
 template <class SY>
 __host__ __device__ __noinline__ void vr_local(SY& sy, VrS& s, uint32_t lane, bool again) {
     for (uint32_t b = s.b0; b < s.b1; b++) {
         const uint32_t k1 = (b + 1u < s.B) ? s.OB[b + 1u] : s.NN;
+        uint32_t nx[16];      // the next place behind where each register is written
+        for (uint32_t r = 0; r < 16u; r++) nx[r] = 0xFFFFu;
         for (uint32_t k = s.OB[b]; k < k1; k++) {          // (from the block's end backward: what the walk numbered)
             const uint32_t w = s.WEB[k], f = s.WF[w], c = f & 0xFFu;
             if ((f & VR_PIN) || !vr_is_local(s, w) || (c < 16u) != again) continue;
@@ -1698,7 +1731,13 @@ __host__ __device__ __noinline__ void vr_local(SY& sy, VrS& s, uint32_t lane, bo
             if (again) { for (uint32_t r = 0; r < 16u; r++) if (sc[r] <= sc[c]) t |= 1u << r; if ((t & 0xFFFFu) == 0xFFFFu) continue; }
             for (uint32_t g = g0; g <= g1; g++) { const uint32_t z = s.BZ[g]; t |= (z & ~own) | (z >> 16); }
             uint32_t cost;
-            const uint32_t to = vr_choose(s, ~t & VR_GP & (O2_CALLER_SAVED | s.saved), sc, nullptr, 0u, cost);
+            uint32_t to = vr_choose(s, ~t & VR_GP & (O2_CALLER_SAVED | s.saved), sc, nullptr, 0u, cost);
+            if ((s.mode & VR_LATE) && !again && to < 16u && ((O2_CALLER_SAVED >> to) & 1u) && vr_loaded(s, g0)) {
+                static const uint16_t TIER[2] = {(1u << RAX) | (1u << RCX) | (1u << RDX) | (1u << RSI) | (1u << RDI), (1u << R8) | (1u << R9) | (1u << R10) | (1u << R11)};
+                const uint32_t tier = (TIER[0] >> to) & 1u ? TIER[0] : TIER[1];       // (the others are left for the loop stages)
+                for (uint32_t m = ~t & VR_GP & tier; m; m &= m - 1u) { const uint32_t r = vr_low(m); if (sc[r] == sc[to] && nx[r] > nx[to]) to = r; }
+            }
+            if (to < 16u) nx[to] = g0;
             if (to == VR_MEM) continue;
             for (uint32_t g = g0; g <= g1; g++) {
                 if (again) { s.BZ[g] &= ~own; vr_own(s, c, g) = 0u; }
@@ -1987,7 +2026,7 @@ __host__ __device__ __noinline__ void vr_write(SY& sy, VrS& s, uint32_t lane, Ir
         }
         if (q[0]) { o.r1 = VR_COL(0); used |= 1u << o.r1; }
         if (q[1]) { o.r2 = VR_COL(1); used |= 1u << o.r2; }
-        if (q[2]) { const uint8_t x = VR_COL(2); used |= 1u << x; o.aux = (o.aux & ~15u) | x; }
+        if (q[2]) { const uint8_t x = VR_COL(2); used |= 1u << x; vr_set_idx(o, x); }
         if (q[3] && VR_COL(3) < 16u) {
             const uint8_t c = VR_COL(3); used |= 1u << c;
             const uint8_t op = o.op;
