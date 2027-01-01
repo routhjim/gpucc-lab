@@ -74,7 +74,7 @@ static void c_flat(int steps, int n, int m, int ld, double* a, double* b) {     
     for (int t = 0; t < steps; t++) { for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) b[i * ld + j] = a[i * ld + j] * 1.5 + 0.1; for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) a[i * ld + j] = b[i * ld + j]; }
 }
 
-static void n_seidel(int steps) { for (int t = 0; t < steps; t++) for (int i = 1; i < N - 1; i++) for (int j = 1; j < M - 1; j++) A[i][j] = (A[i-1][j] + A[i][j-1] + A[i][j] + A[i+1][j]) / 4.0; }
+static void g_seidel(int steps) { for (int t = 0; t < steps; t++) for (int i = 1; i < N - 1; i++) for (int j = 1; j < M - 1; j++) A[i][j] = (A[i-1][j] + A[i][j-1] + A[i][j] + A[i+1][j]) / 4.0; }
 static void n_sum(int steps) { double s = 0; for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) s += A[i][j]; B[0][0] = s; }
 static void g_if(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) if (A[i][j] > 0.5) A[i][j] = A[i][j] * 0.5; }
 static void n_call(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) A[i][j] = sin(A[i][j]); }
@@ -84,6 +84,14 @@ static void n_volatile2(int steps, vd (*a)[M]) { { double (*a)[M] = B; (void)a; 
 static void n_volatile3(int steps) { volatile double k = 0.5; for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) A[i][j] = A[i][j] * k; }
 static void n_rows(int steps, double** a) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) a[i][j] = a[i][j] * 0.5 + t; }
 static void n_index(int steps, int* ix) { for (int t = 0; t < steps; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) A[ix[i]][j] = A[ix[i]][j] * 0.5 + 1.0; }
+/* wavefronts: no loop is parallel, diagonals are */
+static void g_sor(int steps, int n, int m) { for (int t = 0; t < steps; t++) for (int i = n - 2; i >= 1; i--) for (int j = 1; j < m - 1; j++) P[i][j] = 0.2 * (P[i-1][j] + P[i+1][j] + P[i][j-1] + P[i][j+1] + B[i][j]); }      /* rows downwards */
+static void g_line(int steps, int n, double* restrict y) { for (int t = 0; t < steps; t++) for (int i = 2; i < n - 1; i++) y[i] = 0.25 * (y[i-2] + y[i-1] + y[i] + y[i+1]); }                                                  /* one dimension */
+static void g_chain(int n, int (*restrict c)[M]) { for (int i = n - 1; i >= 0; i--) for (int j = i + 2; j < n; j++) { c[i][j] = 1000000; for (int k = i + 1; k < j; k++) { int q = c[i][k] + c[k][j] + i * k % 7; if (q < c[i][j]) c[i][j] = q; } } }     /* best bracketing */
+static void g_twoarr(int steps, int n, int m) { for (int t = 0; t < steps; t++) for (int i = 1; i < n; i++) for (int j = 1; j < m; j++) { P[i][j] = 0.5 * P[i-1][j] + 0.25 * Q[i][j-1]; Q[i][j] = 0.5 * Q[i][j] + P[i-1][j-1] * 0.125; } }
+static void n_far(int steps, int n, int m) { for (int t = 0; t < steps; t++) for (int i = 1; i < n; i++) for (int j = 0; j < m; j++) P[i][j] = 0.5 * P[i-1][m - 1 - j] + 0.25 * P[i][j]; }                                   /* mirrored: no such diagonals */
+static void n_wind(int steps, int n, int m, const int* ix) { for (int t = 0; t < steps; t++) for (int i = 1; i < n; i++) for (int j = 1; j < m; j++) P[i][j] = 0.5 * P[i-1][ix[j]] + 0.25 * P[i][j-1]; }              /* places only known at run time */
+static double n_wsum(int steps, int n, int m) { double s = 0; for (int t = 0; t < steps; t++) for (int i = 1; i < n; i++) for (int j = 1; j < m; j++) { P[i][j] = 0.5 * P[i-1][j] + 0.25 * P[i][j-1]; s += P[i][j]; } return s; }      /* and a sum in order */
 static void g_gap(int steps) { for (int t = 0; t < steps; t++) for (int i = 0; i < N / 2; i++) for (int j = 0; j < M; j++) A[2 * i][j] = A[2 * i][j] * 0.5; }
 static void g_step(int steps) { for (int t = 0; t < steps; t++) for (int i = t; i < N; i++) for (int j = 0; j < M; j++) A[i][j] = A[i][j] * 0.5; }
 static void g_unsigned(int steps, unsigned n, unsigned m) { for (int t = 0; t < steps; t++) for (unsigned i = 0; i < n; i++) for (unsigned j = 0; j < m; j++) fa[i * m + j] = fa[i * m + j] * 0.5f; }
@@ -275,8 +283,11 @@ int main(int argc, char** argv) {
     n_delta(S, big, big + 9000, 5000); show("n_delta"); printf("%g\n", n_last(S)); show("n_last"); { static int ix[N]; for (int i = 0; i < N; i++) ix[i] = i * 7 % 50; n_scatter(S, ix); show("n_scatter"); } n_return(S); show("n_return"); n_static(S); show("n_static");
     c_flat(S, 40, M, M, big, big + 40 * M); show("c_flat fits"); c_flat(S, 40, M, M, big, big + 7 * M + 3); show("c_flat overlap"); c_flat(S, 40, M, M - 5, big, big + 60 * M); show("c_flat short rows");
     c_flat(0, 40, M, M, big, big + 40 * M); show("c_flat no steps"); c_flat(S, 0, M, M, big, big + 40 * M); show("c_flat no rows"); g_jacobi(0, N, M, A, B); show("no steps");
-    n_seidel(S); show("n_seidel"); n_sum(S); show("n_sum"); g_if(S); show("g_if"); n_call(S); show("n_call"); n_volatile(S, A); show("n_volatile"); n_volatile2(S, A); show("n_volatile2"); n_volatile3(S); show("n_volatile3");
+    g_seidel(S); show("g_seidel"); n_sum(S); show("n_sum"); g_if(S); show("g_if"); n_call(S); show("n_call"); n_volatile(S, A); show("n_volatile"); n_volatile2(S, A); show("n_volatile2"); n_volatile3(S); show("n_volatile3");
     { static double* r[N]; for (int i = 0; i < N; i++) r[i] = A[i]; n_rows(S, r); show("n_rows"); } { static int ix[N]; for (int i = 0; i < N; i++) ix[i] = i / 2; n_index(S, ix); show("n_index"); }
+    g_sor(S, N, M); show("g_sor"); { static double y[9000]; for (int i = 0; i < 9000; i++) y[i] = (i * 37) % 101; g_line(60 * S, 9000, y); for (int i = 0; i < N * M; i++) A[i / M][i % M] = y[i]; show("g_line"); }
+    { static int c[M][M]; for (int i = 0; i < M; i++) for (int j = 0; j < M; j++) c[i][j] = (i * 5 + j * 3) % 17; g_chain(M, c); for (int i = 0; i < M; i++) for (int j = 0; j < M; j++) A[i][j] = c[i][j]; show("g_chain"); }
+    g_twoarr(S, N, M); show("g_twoarr"); n_far(S, N, M); show("n_far"); { static int ix[M]; for (int i = 0; i < M; i++) ix[i] = (i * 3) % M; n_wind(S, N, M, ix); show("n_wind"); } printf("%a\n", n_wsum(S, N, M)); show("n_wsum");
     g_gap(S); show("g_gap"); g_step(S); show("g_step"); g_unsigned(S, N, M); show("g_unsigned"); g_toint(S); show("g_toint"); n_single(); show("n_single"); n_matvec(P[0], Q[0]); show("n_matvec"); n_small(); show("n_small"); n_extern(3); show("n_extern"); printf("%d\n", g_count(S)); show("g_count");
     return 0;
 }

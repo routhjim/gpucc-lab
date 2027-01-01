@@ -45,10 +45,10 @@ typedef std::string_view sv;
 // Source text of the kernels of one file -> code object bytes ("" and a reason in `why` when it cannot be had).
 typedef std::function<str(const str& source, str& why)> KernelCompiler;
 
-enum Ty { BAD = -1, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64 };
+enum Ty { BAD = -1, C8, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64 };
 inline bool is_fp(int t) { return t >= F32; }
-inline const char* cname(int t) { static const char* const n[] = {"signed char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "float", "double"}; return n[t]; }
-inline int size_of(int t) { static const int n[] = {1, 1, 2, 2, 4, 4, 8, 8, 4, 8}; return n[t]; }
+inline const char* cname(int t) { static const char* const n[] = {"char", "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "float", "double"}; return n[t]; }
+inline int size_of(int t) { static const int n[] = {1, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8}; return n[t]; }
 inline int promote(int t) { return t == BAD || t >= I32 ? t : (int)I32; }
 inline int join(int a, int b) { return a < 0 || b < 0 ? (int)BAD : std::max(promote(a), promote(b)); }   // usual arithmetic conversions
 inline bool is_unsigned(int t) { return t == U32 || t == U64; }
@@ -148,7 +148,7 @@ struct Text {
         }
         if (fl) return !db && !lng ? F32 : BAD;
         if (db) return lng ? BAD : F64;
-        if (ch) return uns ? (int)U8 : sgn ? (int)I8 : (int)BAD;             // plain char: its sign depends on an option
+        if (ch) return uns ? (int)U8 : sgn ? (int)I8 : (int)C8;             // (plain char: its sign depends on an option, which the generated test looks at)
         if (sh) return uns ? U16 : I16;
         if (any) return lng ? (uns ? U64 : I64) : (uns ? U32 : I32);
         if (!name(p) || deep > 4) return BAD;
@@ -169,6 +169,30 @@ struct Text {
         p++; cst |= c; while (is(p, "const")) { cst = true; p++; }
         return t;
     }
+    // A constant of an `enum` of the file: known by that one definition, which has to be the only one of its name.
+    bool enumerator(sv n, long& v, int deep = 0) const {
+        auto all = X->at.find(n); uint32_t open = 0, def = 0;
+        if (all == X->at.end() || deep > 8) return false;
+        for (uint32_t i : all->second) {
+            if (i < 2 || !(file->is(i - 1, "{") || file->is(i - 1, ",")) || !(file->is(i + 1, ",") || file->is(i + 1, "=") || file->is(i + 1, "}"))) continue;
+            uint32_t b = i; int k = 0;
+            for (; b > 0; b--) { if (file->is(b - 1, ")")) k++; else if (file->is(b - 1, "(") && k-- == 0) break; else if (file->is(b - 1, "{") || file->is(b - 1, "}") || file->is(b - 1, ";")) break; }
+            if (b < 2 || !file->is(b - 1, "{") || !(file->is(b - 2, "enum") || (b > 2 && file->is(b - 3, "enum")))) continue;
+            if (def) return false;
+            def = i; open = b;
+        }
+        if (!def) return false;
+        long next = 0;
+        for (uint32_t i = open; i <= def;) {
+            uint32_t e = i + 1; int k = 0;
+            while (e < file->T.size() && !(k == 0 && (file->is(e, ",") || file->is(e, "}")))) { if (file->is(e, "(")) k++; if (file->is(e, ")")) k--; e++; }
+            if (file->is(i + 1, "=")) { if (e - i > 24) return false; Poly c = file->poly(i + 2, e); if (!c.constant()) return false; next = c.value(); }
+            if (next < 0 || next > 2000000000L) return false;
+            if (i == def) { v = next; return true; }
+            next++; i = e + 1;
+        }
+        return false;
+    }
     // Constant expressions: dimensions.
     Poly poly(uint32_t a, uint32_t b) const { uint32_t p = a; Poly r = padd(p, b); return p == b ? r : Poly::none(); }
     Poly padd(uint32_t& p, uint32_t b) const { Poly l = pmul(p, b); while (p < b && (is(p, "+") || is(p, "-"))) { long f = is(p, "+") ? 1 : -1; p++; l = l.plus(pmul(p, b), f); } return l; }
@@ -176,6 +200,7 @@ struct Text {
     Poly pprim(uint32_t& p, uint32_t b) const {
         if (p >= b) return Poly::none();
         if (is(p, "(")) { p++; Poly r = padd(p, b); if (p >= b || !is(p, ")")) return Poly::none(); p++; return r; }
+        if (long c; T[p].kind == T_ID && file->enumerator(tx(p), c)) { p++; return Poly::num(c); }
         if (T[p].kind != T_NUM) return Poly::none();
         str v(tx(p)); char* e; long x = strtol(v.c_str(), &e, 0);
         if (*e || x < 0 || x > 2000000000L) return Poly::none();
@@ -263,21 +288,24 @@ public:
         return b < i && T[b].kind == T_ID && i > b + 0 && (T[i - 1].kind == T_ID ? !is(i - 1, "return") && !is(i - 1, "else") && !is(i - 1, "do") && !is(i - 1, "sizeof") && !is(i - 1, "case") && !is(i - 1, "goto") : false);
     }
     // `n` at token t0, inside the function whose body starts at fn. local: only what the function itself declares.
-    bool resolve(const str& n, Var& v, uint32_t t0, uint32_t fn, bool* local = nullptr) const {
+    bool resolve(const str& n, Var& v, uint32_t t0, uint32_t fn, bool* local = nullptr, bool* other = nullptr) const {      // other: it is declared, as something else
         if (local) *local = true;
+        auto member = [&](uint32_t i) { return i > 0 && (is(i - 1, ".") || is(i - 1, "->")); };     // `double *b = g->b;` declares the first
+        if (other) *other = false;
         uint32_t p0 = fn; int nest = 0;                                                   // the parameter list in front of the body
         while (p0 > 0) { p0--; if (is(p0, ")")) nest++; if (is(p0, "(") && --nest == 0) break; if (is(p0, ";") || (is(p0, "}") && !nest)) break; }
         int low = D[t0];                                                                  // shallowest block between the candidate and the loop
         for (uint32_t i = t0; i-- > p0;) {
             low = std::min(low, D[i]);
+            if (member(i)) continue;
             if (T[i].kind == T_ID && tx(i) == n && D[i] <= low && declarator(i, p0, v) && in_scope(i, p0, t0)) return true;
             // the nearest declaration decides, also when it is one this parser refuses (volatile, for one)
-            if (T[i].kind == T_ID && tx(i) == n && D[i] <= low && i > p0 && i < t0 && refused(i, p0) && in_scope(i, p0, t0)) return false;
+            if (T[i].kind == T_ID && tx(i) == n && D[i] <= low && i > p0 && i < t0 && refused(i, p0) && in_scope(i, p0, t0)) { if (other) *other = true; return false; }
         }
         if (local) *local = false;
         auto all = X->at.find(n);
         if (all == X->at.end()) return false;
-        for (size_t k = all->second.size(); k-- > 0;) if (const uint32_t i = all->second[k]; i < p0 && D[i] == 0) { if (declarator(i, 0, v)) return true; if (refused(i, 0)) return false; }
+        for (size_t k = all->second.size(); k-- > 0;) if (const uint32_t i = all->second[k]; i < p0 && D[i] == 0) { if (declarator(i, 0, v)) return true; if (refused(i, 0)) { if (other) *other = true; return false; } }
         return false;
     }
 
@@ -418,11 +446,12 @@ struct Loop { int sym = -1; int e0 = -1, e1 = -1; str rel; long step = 1; int bo
               Poly first, last, bound; double w = 0; int btype = I32;
               Poly count() const { return step > 0 ? last.plus(first, -1).plus(Poly::num(1)) : first.plus(last, -1).plus(Poly::num(1)); }
               const Poly& lo() const { return step > 0 ? first : last; } const Poly& hi() const { return step > 0 ? last : first; } };
-struct Access { int arr; std::vector<Poly> orig, subs; bool valid = true, write = false, cond = false, wrap = false, narrow = false; std::vector<int> loops; int nest, ex; bool exact = true; bool sure() const { return valid && !cond; } };
+struct Access { int arr; std::vector<Poly> orig, subs; bool valid = true, write = false, cond = false, wrap = false, narrow = false; std::vector<int> loops; int nest, ex; bool exact = true; bool guarded = false; std::vector<Poly> guards; bool sure() const { return valid && !cond; } };
 struct Red { int sym; char op; };           // '+', '>' (largest), '<' (smallest)
 struct Check { int ex; size_t d; Poly at; };    // a store by ex must change nothing where its position d is `at`
 struct Nest { int st; std::vector<int> band; std::vector<Red> red; std::vector<int> priv; bool host = false; double w = 0;
-              std::vector<int> slice; int root = -1; std::vector<Check> checks; };   // slice: loops that are one parallel loop together; root: what a thread runs
+              std::vector<int> slice; int root = -1; std::vector<Check> checks;   // slice: loops that are one parallel loop together; root: what a thread runs
+              std::vector<int> wave; std::vector<long> by; };   // loops run as wavefronts, and the factors of their counters in the number of the wave
 struct Item { enum K { NEST, HOST, SWAP } k; int nest = -1; std::vector<int> st; std::set<int> arr; int op = -1; bool red = false; };
 
 class Region {
@@ -458,6 +487,7 @@ public:
     }
 
     bool parsed = false;
+    bool waves = false;      // try wavefronts (only when nothing else works)
     // The loop as an equivalent one that goes column by column, or "" (see by_steps).
     str by_steps_text() { return parsed ? by_steps() : str(); }
 
@@ -484,6 +514,7 @@ private:
 
     // ---- names ----
     int find(const str& n) const { for (size_t i = scope.size(); i-- > 0;) { auto f = scope[i].find(n); if (f != scope[i].end()) return f->second; } return -1; }
+    std::map<str, long> enums;                          // constants used, with their values
     int lookup(const str& n) {
         int s = find(n);
         if (s >= 0) return s;
@@ -568,6 +599,10 @@ private:
             return mk({Ex::CALL, n, -1, t, {cast_to(e, t)}});
         }
         pos++;
+        if (long c; find(n) < 0 && F.enumerator(n, c)) {
+            Var v; bool other = false;
+            if (!F.resolve(n, v, t0, fn, nullptr, &other) && !other) { enums[n] = c; return mk({Ex::NUM, std::to_string(c), -1, I32, {}}); }
+        }
         const int s = lookup(n);
         if (s < 0) return s;
         Ex x{Ex::NAME, n, s, S[s].ty, {}};
@@ -800,7 +835,7 @@ private:
     }
 
     // ---- walking a nest ----
-    struct Walk { int nest; bool host; std::set<int> set; bool cond; double w; };   // set: scalars that surely have a value of this iteration
+    struct Walk { int nest; bool host; std::set<int> set; bool cond; double w; bool hard = false; std::vector<Poly> guards; };   // set: scalars that surely have a value of this iteration; guards: conditions around, as sums >= 0; hard: there are others
     bool reads(int e, int sym) const { if (e < 0) return false; if (E[e].sym == sym) return true; for (int a : E[e].a) if (reads(a, sym)) return true; return false; }
     int count_reads(int st, int sym) const {
         const St& s = B[st]; int n = 0;
@@ -870,14 +905,15 @@ private:
                     w.w = w0;
                 }
                 Access a; a.arr = x.sym; a.cond = w.cond; a.loops = open_; a.nest = w.nest; a.ex = e;
-                for (int l : open_) if (!L[l].sure) a.cond = true;
+                a.guarded = w.cond && !w.hard && !w.guards.empty(); a.guards = w.guards;
+                for (int l : open_) if (!L[l].sure) { a.cond = true; a.guarded = false; }
                 for (int k : E[e].a) { Poly p = poly(k); a.valid &= p.ok; if (!p.ok) w.w += 2; a.wrap |= E[k].ty == U32; a.narrow |= E[k].ty == I32; a.orig.push_back(p); }
                 E[e].acc = (int)A.size(); A.push_back(a);
                 return true;
             }
-            case Ex::BIN: if (x.op == "&&" || x.op == "||") { const int l = x.a[0], r = x.a[1]; if (!visit(l, w)) return false; const bool c = w.cond; w.cond = true; const bool ok = visit(r, w); w.cond = c; w.w += 1; return ok; }
+            case Ex::BIN: if (x.op == "&&" || x.op == "||") { const int l = x.a[0], r = x.a[1]; if (!visit(l, w)) return false; const bool c = w.cond, h = w.hard; w.cond = w.hard = true; const bool ok = visit(r, w); w.cond = c; w.hard = h; w.w += 1; return ok; }
                 w.w += x.op == "/" || x.op == "%" ? 12 : 1; break;
-            case Ex::CND: { const auto a = x.a; if (!visit(a[0], w)) return false; const bool c = w.cond; w.cond = true; const bool ok = visit(a[1], w) && visit(a[2], w); w.cond = c; w.w += 1; return ok; }
+            case Ex::CND: { const auto a = x.a; if (!visit(a[0], w)) return false; const bool c = w.cond, h = w.hard; w.cond = w.hard = true; const bool ok = visit(a[1], w) && visit(a[2], w); w.cond = c; w.hard = h; w.w += 1; return ok; }
             case Ex::CALL: w.w += x.op[0] == 's' ? 16 : 1; break;
             default: break;
         }
@@ -894,7 +930,7 @@ private:
             case St::CONT: case St::BREAK: {
                 // what follows in the loop may not happen
                 if (s.k == St::BREAK) for (int l : open_) if (l == open_.back() && has(bandset, l)) return fail("a `break` out of a parallel loop");
-                jumped = true; w.cond = true; return true;
+                jumped = true; w.cond = w.hard = true; return true;
             }
             case St::DECL: {
                 if (s.e < 0) return true;
@@ -914,12 +950,16 @@ private:
                 char op;
                 if (!w.host) for (auto& r : N[w.nest].red) if (extreme_term(st, r.sym, op) >= 0) { w.w += 1; return visit(extreme_term(st, r.sym, op), w); }
                 if (!visit(s.e, w)) return false;
-                const bool c = w.cond; w.cond = true; w.w += 1; const auto before_ = w.set; const double w0 = w.w;
+                const bool c = w.cond, h = w.hard; w.cond = true; w.w += 1; const auto before_ = w.set; const double w0 = w.w;
+                const auto around = w.guards; std::vector<Poly> g; const bool plain = guard(s.e, g);
+                if (plain) w.guards.insert(w.guards.end(), g.begin(), g.end()); else w.hard = true;
                 if (!walk(s.s[0], w)) return false;
+                w.guards = around; w.hard = h || jumped || !plain || g.size() != 1;
+                if (!w.hard) w.guards.push_back(Poly::num(-1).plus(g[0], -1));          // not (g >= 0)
                 auto after = w.set; w.set = before_;
                 if (s.s.size() > 1 && !walk(s.s[1], w)) return false;
                 std::set<int> both; for (int x : w.set) if (after.count(x)) both.insert(x);
-                w.set = both; w.w = w0 + (w.w - w0) / 2; w.cond = c || jumped; return true;
+                w.set = both; w.w = w0 + (w.w - w0) / 2; w.guards = around; w.hard = h || jumped; w.cond = c || jumped; return true;
             }
             case St::FOR: {
                 Loop& l = L[s.loop];
@@ -935,10 +975,10 @@ private:
                     for (int x : v) if (count_sets(l.body, x)) return fail("a loop that changes its own bound");
                     if (loads(l.e1)) return fail("a loop bound taken from an array");
                 }
-                const auto keep = w.set; const double w0 = w.w; w.w = 0; const bool c = w.cond, j = jumped;
+                const auto keep = w.set; const double w0 = w.w; w.w = 0; const bool c = w.cond, h = w.hard, j = jumped;
                 open_.push_back(s.loop); jumped = false;
                 const bool ok = walk(l.body, w);
-                open_.pop_back(); jumped = j; w.cond = c;
+                open_.pop_back(); jumped = j; w.cond = c; w.hard = h;
                 l.w = w.w; w.w = w0 + 0.5; w.set = keep;
                 if (!w.host && S[l.sym].k != Sym::LOC) priv(w.nest, l.sym);
                 return ok;
@@ -948,6 +988,19 @@ private:
         return false;
     }
     bool breaks(int st) const { if (B[st].k == St::BREAK) return true; if (B[st].k == St::FOR) return false; for (int k : B[st].s) if (breaks(k)) return true; return false; }
+    // A condition on the counters alone, as sums that have to be >= 0: `i < j - 1 && i + 1 < n`.
+    bool guard(int e, std::vector<Poly>& g) {
+        const Ex& x = E[e = strip(e)];
+        if (x.k != Ex::BIN) return false;
+        const str op = x.op; const int a = x.a[0], b = x.a[1];
+        if (op == "&&") return guard(a, g) && guard(b, g);
+        if (op != "<" && op != "<=" && op != ">" && op != ">=") return false;
+        for (int q : {a, b}) if (E[q].ty != I32 && E[q].ty != I64) return false;
+        const Poly l = poly(a), r = poly(b); if (!affine(l) || !affine(r)) return false;
+        Poly d = op[0] == '<' ? r.plus(l, -1) : l.plus(r, -1); if (op.size() == 1) d = d.plus(Poly::num(1), -1);
+        if (!unit(d)) return false;
+        g.push_back(d); return true;
+    }
     // Over what never changes, the step, and counters of the loops around that are known themselves.
     bool affine(const Poly& p) const {
         if (!p.ok) return false;
@@ -1011,9 +1064,16 @@ private:
     // that the loops inside it run at least once. need: what has to be >= 0 for there to be any iteration.
     struct Lims { std::vector<Poly> lo, hi; };
     static str cn(int l) { return "#" + std::to_string(l); }
-    bool limits(const std::vector<int>& loops, std::map<str, Lims>& m, std::vector<Poly>& need) const {
+    bool limits(const std::vector<int>& loops, std::map<str, Lims>& m, std::vector<Poly>& need, const std::vector<Poly>* guards = nullptr) const {
         for (int l : loops) { if (!L[l].aff) return false; m[cn(l)] = {{L[l].lo()}, {L[l].hi()}}; }
         m["#t"] = {{tfirst}, {tlast}};
+        if (guards) for (auto& d : *guards) {                                 // conditions around the place: bounds like those of the loops
+            str o; for (size_t i = loops.size(); i-- > 0 && o.empty();) if (d.coef(cn(loops[i]))) o = cn(loops[i]);
+            if (o.empty() && d.coef("#t")) o = "#t";
+            if (o.empty()) { if (!(d.constant() && d.value() >= 0)) need.push_back(d); continue; }
+            const long k = d.coef(o); Poly rest = d; rest.add({o}, -k); if (labs(k) != 1) return false;
+            if (k > 0) m[o].lo.push_back(Poly().plus(rest, -1)); else m[o].hi.push_back(rest);
+        }
         auto settle = [&](const str& c) {
             const Lims x = m[c];
             for (auto& a : x.lo) for (auto& b : x.hi) {
@@ -1145,7 +1205,7 @@ private:
         return other ? -1 : r;
     }
     bool gpu_nest(int n) {
-        Nest& x = N[n]; x.red.clear(); x.priv.clear(); x.band.clear(); x.checks.clear(); x.slice.clear();
+        Nest& x = N[n]; x.red.clear(); x.priv.clear(); x.band.clear(); x.checks.clear(); x.slice.clear(); x.wave.clear(); x.by.clear();
         const size_t a0 = A.size();
         // reductions first: they are exempt from "set before used"
         for (size_t s = 0; s < S.size(); s++) if (S[s].k != Sym::LOC && S[s].in.count(n) && !S[s].counter) {
@@ -1202,16 +1262,96 @@ private:
         x.slice = J; x.band.push_back(J[0]); x.root = root;
         return true;
     }
+    // ---- wavefronts ----
+    // Gauss-Seidel sweeps, dynamic programming: every element depends on neighbours that were stored a moment ago, so no loop is
+    // parallel. But with the right factors the points with the same sum w = f1*t + f2*i + j do not touch each other, and
+    // the sums can be run one after the other. Right means: whatever two points do with the same element, the one that
+    // comes first in the program has the smaller w.
+    //
+    // Every store has to be to the element that belongs to its point (counter plus constant in each dimension), so
+    // that it is known which point stores an element: one in every sweep of a loop t around, which is in no subscript. An
+    // access to an element d away (in the order of the loops; d a range where it depends on further loops) then asks:
+    //     d before the point:  stored already in this sweep: f*d <= -1; stored again in the next one: f*d + ft >= 1
+    //     d behind the point:  stored in the last sweep:     f*d - ft <= -1; not yet in this one:      f*d >= 1
+    Poly norm(int l) const { return L[l].step > 0 ? Poly::name(cn(l)) : Poly().plus(Poly::name(cn(l)), -1); }
+    bool wavefront(int n) {
+        Nest& x = N[n]; std::vector<int> c;
+        for (int l = B[x.st].loop; l >= 0 && c.size() < 3; l = single_inner(l)) { if (!L[l].aff || labs(L[l].step) != 1) break; c.push_back(l); }
+        if (!x.red.empty() || c.empty()) return false;
+        // the loops whose counters place the stores
+        std::set<int> at; bool some = false;
+        for (auto& a : A) if (a.nest == n && a.write) {
+            std::set<int> mine; some = true;
+            if (!a.valid) return fail("stores to `" + S[a.arr].n + "` at places that are not sums of counters");
+            for (auto& p : a.subs) { int k = 0; for (auto& t : p.t) if (!t.first.empty()) { int l = -1; for (int q : c) if (t.first.size() == 1 && t.first[0] == cn(q)) l = q; if (l < 0 || t.second != 1 || ++k > 1 || !mine.insert(l).second) return false; } if (!k) return false; }
+            if (!at.empty() && at != mine) return false;
+            at = mine;
+        }
+        if (!some) return false;
+        while (!c.empty() && !at.count(c.back())) c.pop_back();
+        const bool sweep = c.size() == at.size() + 1 && !at.count(c[0]);
+        if (c.size() < 2 || (!sweep && c.size() != at.size())) return false;
+        struct D { std::vector<long> lo, hi; bool lo_ok[3], hi_ok[3]; bool first; };            // distances, outermost loop first
+        std::vector<D> ds;
+        for (auto& w : A) if (w.nest == n && w.write) for (auto& q : A) if (q.nest == n && q.arr == w.arr) {
+            if (!q.valid || q.subs.size() != w.subs.size()) return fail("a subscript of `" + S[w.arr].n + "`, which the nest also stores to, that is not a sum of counters");
+            std::map<str, Lims> m; std::vector<Poly> need; if (!limits(q.loops, m, need)) return false;
+            D d; d.first = false; const size_t k0 = sweep ? 1 : 0; bool zero = true;
+            for (size_t k = k0; k < c.size(); k++) {
+                Poly p; for (size_t i = 0; i < w.subs.size(); i++) if (w.subs[i].has(cn(c[k]))) p = q.subs[i].plus(w.subs[i], -1);
+                if (L[c[k]].step < 0) p = Poly().plus(p, -1);
+                std::vector<Poly> lo, hi; extremes(p, q.loops, m, false, false, lo); extremes(p, q.loops, m, true, false, hi);
+                long a = 0, b = 0; bool ka = false, kb = false;
+                for (auto& v : lo) if (v.constant()) { a = ka ? std::max(a, v.value()) : v.value(); ka = true; }
+                for (auto& v : hi) if (v.constant()) { b = kb ? std::min(b, v.value()) : v.value(); kb = true; }
+                if (labs(a) > 1000 || labs(b) > 1000) return false;
+                d.lo_ok[k - k0] = ka; d.hi_ok[k - k0] = kb; d.lo.push_back(a); d.hi.push_back(b); zero &= ka && kb && !a && !b;
+            }
+            if (zero) continue;                            // its own element: the same thread, and sweeps come in order
+            int side = 0;                                  // before or behind, in the order of the loops
+            for (int s_ : {-1, 1}) for (size_t k = 0; k < d.lo.size(); k++) {
+                const bool never = s_ < 0 ? d.hi_ok[k] && d.hi[k] <= 0 : d.lo_ok[k] && d.lo[k] >= 0, surely = s_ < 0 ? d.hi_ok[k] && d.hi[k] <= -1 : d.lo_ok[k] && d.lo[k] >= 1;
+                if (surely) { side = s_; break; }
+                if (!never) break;
+            }
+            if (!side) return false;
+            d.first = side < 0; ds.push_back(d);
+        }
+        // the smallest factors that do; the innermost counter has 1, so that it follows from the others
+        std::vector<long> best; long cost = 1000;
+        for (long ft = sweep ? 1 : 0; ft <= (sweep ? 12 : 0); ft++) for (long f1 = 0; f1 <= 6; f1++) {
+            std::vector<long> f; if (c.size() - sweep >= 2) f.push_back(f1); else if (f1) break;
+            f.push_back(1);
+            if (f.size() != at.size()) { if (at.size() != 3) return false; f.insert(f.begin(), f1); }          // (three dimensions: one factor for both outer ones)
+            long sum = ft; for (long v : f) sum += v;
+            if (sum >= cost) continue;
+            bool ok = true;
+            for (auto& d : ds) {
+                long lo = 0, hi = 0; bool lk = true, hk = true;
+                for (size_t k = 0; k < f.size(); k++) if (f[k]) { lk &= d.lo_ok[k]; hk &= d.hi_ok[k]; lo += f[k] * d.lo[k]; hi += f[k] * d.hi[k]; }
+                ok &= d.first ? hk && hi <= -1 && (!sweep || (lk && lo + ft >= 1)) : lk && lo >= 1 && (!sweep || (hk && hi - ft <= -1));
+            }
+            if (!ok) continue;
+            cost = sum; best = f; if (sweep) best.insert(best.begin(), ft);
+        }
+        if (best.empty()) return false;
+        x.wave = c; x.by = best; x.band.assign(c.begin(), c.end() - 1); x.root = L[c.back()].body; x.checks.clear();
+        return true;
+    }
+    // The part of the wave's number that the loops from the d'th on add.
+    Poly wave_sum(const Nest& x, size_t d) const { Poly p; for (; d < x.wave.size(); d++) p = p.plus(norm(x.wave[d]), x.by[d]); return p; }
+    bool spread(const Nest& x, int l) const { return has(x.band, l) || has(x.slice, l) || (!x.wave.empty() && x.wave.back() == l); }       // not run by one thread
     bool band(int n) {
         Nest& x = N[n]; int stop = B[x.st].k == St::FOR ? B[x.st].loop : -1; x.root = x.st;
-        for (int l = stop; l >= 0 && x.band.size() < 3; l = single_inner(l)) {
+        const str was = why; const bool wave_ = waves && wavefront(n); if (!wave_) why = was;
+        for (int l = stop; !wave_ && l >= 0 && x.band.size() < 3; l = single_inner(l)) {
             stop = l;
             if (!L[l].sure) { if (x.band.empty() && (dense || !slice(n, x.st))) return fail("bounds of the outer loop that are not known"); break; }
             const str keep = why; const auto ck = x.checks;
             if (!parallel(n, l)) { x.checks = ck; const str because = why; why = keep; if (x.band.empty() && (dense || !slice(n, x.st))) { why = because; return false; } break; }
             x.band.push_back(l); x.root = L[l].body;
         }
-        if (x.slice.empty() && !x.band.empty() && x.band.size() < 3) slice(n, x.root);
+        if (!wave_ && x.slice.empty() && !x.band.empty() && x.band.size() < 3) slice(n, x.root);
         // scalars set between the parallel loops, or outside the innermost of them, would need a value per thread there: they get it,
         // because the statements are inside the innermost parallel loop's thread; loops of the band hold nothing else
         for (auto& a : A) if (a.nest == n && a.write) {
@@ -1269,6 +1409,7 @@ private:
         // a conditional access to what the same place reads anyway is as certain as that one
         for (auto& a : A) if (a.valid && a.cond) for (auto& b : A) if (b.sure() && b.nest == a.nest && b.arr == a.arr && b.orig == a.orig && b.loops == a.loops && !a.write) { a.cond = false; break; }
         for (auto& a : A) if (a.sure()) { std::map<str, Lims> m; std::vector<Poly> need; if (!limits(a.loops, m, need)) a.cond = true; }
+        for (auto& a : A) if (a.guarded) { std::map<str, Lims> m; std::vector<Poly> need; a.guarded = a.valid && limits(a.loops, m, need, &a.guards); }
         for (auto& i : I) if (i.k == Item::NEST && !band(i.nest)) return false;
         // scalars that a nest sets for itself must not be what another part reads (checked in visit), nor live in two worlds
         for (auto& i : I) if (i.k == Item::NEST) for (int s : N[i.nest].priv) if (S[s].in.count(-1) && !dead(s)) return fail("`" + S[s].n + "`, set both in a nest and outside");
@@ -1288,7 +1429,7 @@ private:
         for (auto& a : A) if (S[a.arr].v.isconst && a.write) return fail("a store to a constant");
         // memory that is safe to copy is memory that is surely accessed
         std::set<int> arrs; for (auto& a : A) arrs.insert(a.arr);
-        for (int x : arrs) { bool ok = false; for (auto& a : A) ok |= a.arr == x && a.sure(); if (!ok) return fail("`" + S[x].n + "`, of which no element is accessed for certain"); }
+        for (int x : arrs) { bool ok = false; for (auto& a : A) ok |= a.arr == x && (a.sure() || a.guarded); if (!ok) return fail("`" + S[x].n + "`, of which no element is accessed for certain"); }
         if (arrs.size() > 12) return fail("too many arrays");
         arrays.assign(arrs.begin(), arrs.end());
         if (sw_a >= 0 && (!arrs.count(sw_a) || !arrs.count(sw_b))) return fail("a swap of pointers that no nest uses");
@@ -1379,6 +1520,63 @@ private:
     std::vector<int> slots_i, slots_f;                      // scalars that travel, integers and floating point
     int gen_nest = -1;                                      // the nest being printed; -1: a host part
 
+    // ---- one check for a whole inner loop ----
+    // An access that every iteration of a sequential innermost loop makes, at a place linear in the loop's counter, is inside
+    // the copied memory when its first and its last place are, and lie as far apart as the stride says (so nothing wrapped
+    // around in between). The kernel works both places out in front of the loop, from the subscripts as they are
+    // printed in the loop and the variables that are in scope there: a mistake in a bound or a counter shows here as
+    // it would at each access. If a place is outside, the loop does not run.
+    std::set<int> ended;                                    // accesses that are covered by such a check
+    // An element that an innermost loop stores to again and again (x[i][j] = x[i][j] - ... over k) stays in a register for the
+    // length of the loop, if the loop's other accesses to the array are to that element as well or, in a wavefront, to elements
+    // of other waves. Without the stores in between, several iterations can have their loads under way at once.
+    std::set<int> piped;                                    // loops that are unrolled for that
+    std::map<int, str> kept; int nkept = 0;
+    void keep(int loop, str& before_, str& after_) {
+        const Nest& x = N[gen_nest]; if (!x.checks.empty()) return;
+        for (auto& w : A) {
+            if (w.nest != gen_nest || !w.write || !w.sure() || w.loops.back() != loop || !ended.count(w.ex) || kept.count(w.ex)) continue;
+            bool ok = true; for (auto& p : w.orig) ok &= !p.has(cn(loop));
+            std::vector<int> same;
+            for (auto& q : A) if (ok && q.nest == gen_nest && q.arr == w.arr && has(q.loops, loop)) { if (q.valid && q.orig == w.orig) same.push_back(q.ex); else ok = !x.wave.empty() && q.valid && !(q.subs == w.subs); }
+            if (!ok) continue;
+            const str at = px(w.ex), v = "__gko" + std::to_string(nkept++), t = cname(E[w.ex].ty);
+            before_ += t + " " + v + " = 0; if (__gkr) " + v + " = " + at + ";\n"; after_ += "if (__gkr) " + at + " = " + v + ";\n";
+            for (int e : same) kept[e] = v;
+        }
+    }
+    bool quiet(int st) const { const St& s = B[st]; if (s.k == St::SET && s.sym < 0 && !kept.count(s.l)) return false; for (int k : s.s) if (!quiet(k)) return false; return true; }      // no store to memory
+    bool counters_only(int e, const std::vector<int>& loops) const {       // no variable that the loop's body could set
+        const Ex& x = E[e];
+        if (x.k == Ex::IDX || x.k == Ex::CALL) return false;
+        if (x.k == Ex::NAME) { for (int l : loops) if (L[l].sym == x.sym) return true; return x.sym == tsym || (S[x.sym].k == Sym::OUT && S[x.sym].sets == 0); }
+        for (int a : x.a) if (!counters_only(a, loops)) return false;
+        return true;
+    }
+    str ends(int loop) {
+        const Loop& l = L[loop]; const str c = cn(loop), v = S[l.sym].n, ty = cname(S[l.sym].ty); str o;
+        for (auto& m : L) if (m.up == loop && m.body >= 0) return "";
+        if (S[l.sym].ty == U32 || S[l.sym].ty == U64) return "";
+        for (auto& a : A) {
+            if (a.nest != gen_nest || !a.sure() || a.wrap || a.loops.empty() || a.loops.back() != loop || ended.count(a.ex)) continue;
+            const Ex& x = E[a.ex]; const Var& w = S[x.sym].v; bool ok = a.orig.size() == x.a.size(); Poly stride; long size = size_of(w.ty);
+            for (int q : x.a) ok = ok && counters_only(q, a.loops);
+            for (size_t d = a.orig.size(); ok && d-- > 0;) {
+                Poly by;                                    // the factor of the counter in this subscript
+                for (auto& t : a.orig[d].t) if (const long n = std::count(t.first.begin(), t.first.end(), c)) { ok = ok && n == 1; auto r = t.first; r.erase(std::find(r.begin(), r.end(), c)); by.add(r, t.second); }
+                stride = stride.plus(by, size);
+                if (d) size *= w.dims[d - (w.ptr ? 1 : 0)];
+            }
+            if (!ok || !stride.ok) continue;
+            str at = S[x.sym].n; for (int q : x.a) at += "[" + px(q) + "]";
+            o += "__gke &= __gk_ends([&](const " + ty + " " + v + ") { (void)" + v + "; return &" + at + "; }, (" + ty + ")__gk1, (" + ty + ")__gk2, (__gk2 - __gk1) * " + ptext(stride, true) + ", __gka, " + std::to_string(aidx(x.sym)) + ");\n";
+            ended.insert(a.ex);
+        }
+        if (o.empty()) return "";
+        const str a = "(long)(" + px(l.e0) + ")", b = "(long)(" + px(l.e1) + ")", st = std::to_string(labs(l.step)) + "L", eq = l.rel.size() > 1 ? " + 1" : "";
+        return "bool __gke = true, __gkr = false; { const long __gk1 = " + a + ", __gkn = " + (l.step > 0 ? b + " - __gk1" : "__gk1 - " + b) + eq + ";\nif (__gkn > 0) { const long __gk2 = __gk1 " + (l.step > 0 ? "+" : "-") + " (__gkn - 1) / " + st + " * " + st + ";\n__gkr = true;\n" + o + "} }\nif (!__gke) __gkbad = true; else ";
+    }
+
     str args(const Ex& x, const char* sep) { str o; for (size_t i = 0; i < x.a.size(); i++) o += (i ? sep : "") + px(x.a[i]); return o; }
     str px(int e) {                                         // an expression, for a kernel or for the host
         const Ex& x = E[e]; const bool k = gen_nest >= 0; const str bad_ = "__gkbad";
@@ -1386,8 +1584,9 @@ private:
             case Ex::NUM: return x.op;
             case Ex::NAME: return S[x.sym].n;
             case Ex::IDX: {
+                if (k && kept.count(e)) return kept[e];
                 str o = S[x.sym].n; for (int a : x.a) o += "[" + px(a) + "]";
-                if (!k) return o;
+                if (!k || ended.count(e)) return o;
                 const Access* a = nullptr; bool stored = false;
                 for (auto& y : A) { if (y.nest == gen_nest && y.ex == e) a = &y; stored |= y.nest == gen_nest && y.arr == x.sym && y.write; }
                 // Every access is checked, also those the proof says are inside: a mistake here must not become a page fault
@@ -1420,7 +1619,7 @@ private:
             case St::BLOCK: { str o; for (int k : s.s) o += ps(k); return s.op == "," ? o : "{ " + o + "}\n"; }
             case St::CONT: return "continue; ";
             case St::BREAK: return "break; ";
-            case St::DECL: if (gen_nest >= 0) for (int l : N[gen_nest].band) if (L[l].sym == s.sym) return ""; if (gen_nest >= 0) for (int l : N[gen_nest].slice) if (L[l].sym == s.sym) return "";      // the thread's own, defined at the top
+            case St::DECL: if (gen_nest >= 0) for (int l : N[gen_nest].band) if (L[l].sym == s.sym) return ""; if (gen_nest >= 0) for (int l : N[gen_nest].slice) if (L[l].sym == s.sym) return ""; if (gen_nest >= 0) for (int l : N[gen_nest].wave) if (L[l].sym == s.sym) return "";      // the thread's own, defined at the top
                 return S[s.sym].k == Sym::LOC || gen_nest >= 0 ? str(cname(S[s.sym].ty)) + " " + S[s.sym].n + (s.e >= 0 ? " = " + px(s.e) : "") + ";\n" : s.e >= 0 ? S[s.sym].n + " = " + px(s.e) + ";\n" : str();
             case St::SET: {
                 if (s.sym >= 0) {
@@ -1446,7 +1645,12 @@ private:
             case St::FOR: {
                 const Loop& l = L[s.loop]; const str v = S[l.sym].n;
                 if (gen_nest >= 0 && has(N[gen_nest].slice, s.loop)) return "do { " + ps(l.body) + "} while (0);\n";
-                return "for (" + (l.decl ? str(cname(S[l.sym].ty)) + " " : str()) + v + " = " + px(l.e0) + "; " + v + " " + l.rel + " " + px(l.e1) + "; " + v + (l.step > 0 ? " += " : " -= ") + std::to_string(labs(l.step)) + ") { " + ps(l.body) + "}\n";
+                const str first = gen_nest >= 0 ? ends(s.loop) : str();
+                str pre, post; if (!first.empty()) keep(s.loop, pre, post);
+                const str many = !first.empty() && quiet(l.body) ? "\n#pragma clang loop unroll_count(8)\n" : "";
+                if (!many.empty()) piped.insert(s.loop);
+                const str run_ = many + "for (" + (l.decl ? str(cname(S[l.sym].ty)) + " " : str()) + v + " = " + px(l.e0) + "; " + v + " " + l.rel + " " + px(l.e1) + "; " + v + (l.step > 0 ? " += " : " -= ") + std::to_string(labs(l.step)) + ") { " + ps(l.body) + "}\n";
+                return first.empty() ? run_ : "{ " + first + "{ " + pre + run_ + post + "} }\n";
             }
             case St::SWAP: return "";
         }
@@ -1458,7 +1662,7 @@ private:
         return (dims.empty() ? el + "* " + S[sym].n : el + " (*" + S[sym].n + ")" + dims) + " = (" + (dims.empty() ? el + "*" : el + " (*)" + dims) + ")" + from + "; (void)" + S[sym].n + ";\n";
     }
     void kernel(int id, int k, int n) {
-        const Nest& x = N[n]; str o; gen_nest = n;
+        const Nest& x = N[n]; str o; gen_nest = n; ended.clear(); kept.clear(); nkept = 0;
         const size_t nd = std::max<size_t>(1, x.band.size()); static const char* const ax[3][3] = {{"x"}, {"y", "x"}, {"z", "y", "x"}}; static const char* const wg[3][3] = {{"256"}, {"4", "64"}, {"2", "2", "64"}};
         o += "extern \"C\" __attribute__((global, amdgpu_flat_work_group_size(256, 256))) void gk" + std::to_string(id) + "_" + std::to_string(k) + "(__gk_args __gka) {\n";
         for (size_t d = 0; d < nd; d++) {
@@ -1467,7 +1671,7 @@ private:
         }
         o += "bool __gknan = false, __gkbad = false;\n";
         for (size_t i = 0; i < x.red.size(); i++) o += "long __gkr" + std::to_string(i) + " = " + (x.red[i].op == '+' ? "0" : x.red[i].op == '>' ? "__gk_lowest" : "__gk_highest") + ";\n";
-        std::set<int> bandv; for (int l : x.band) bandv.insert(L[l].sym); for (int l : x.slice) bandv.insert(L[l].sym);
+        std::set<int> bandv; for (int l : x.band) bandv.insert(L[l].sym); for (int l : x.slice) bandv.insert(L[l].sym); for (int l : x.wave) bandv.insert(L[l].sym);
         for (size_t i = 0; i < arrays.size(); i++) { bool use = false; for (auto& a : A) use |= a.nest == n && a.arr == arrays[i]; if (use) o += adecl(arrays[i], "__gk_global ", "__gka.buf[" + std::to_string(i) + "]"); }
         auto load = [&](const std::vector<int>& v, const char* f) {
             for (size_t i = 0; i < v.size(); i++) if (!has(x.priv, v[i]) && !bandv.count(v[i]) && red_index(v[i]) < 0) { const Sym& s = S[v[i]]; o += str("const ") + cname(s.ty) + " " + s.n + " = (" + cname(s.ty) + ")__gka." + f + "[" + std::to_string(i) + "]; (void)" + s.n + ";\n"; }
@@ -1475,8 +1679,22 @@ private:
         load(slots_i, "iv"); load(slots_f, "fv");
         if (tsym >= 0) o += str("const ") + cname(S[tsym].ty) + " " + S[tsym].n + " = (" + cname(S[tsym].ty) + ")__gka.t; (void)" + S[tsym].n + ";\n";
         for (int s : x.priv) if (!bandv.count(s)) o += str(cname(S[s].ty)) + " " + S[s].n + ";\n";
+        if (!x.wave.empty()) {                               // the thread's point of wave __gka.t
+            o += "long __gkl = __gka.t;\n";
+            for (size_t d = 0; d < x.wave.size(); d++) {
+                const Loop& l = L[x.wave[d]]; const str v = S[l.sym].n, t = cname(S[l.sym].ty), q = std::to_string(d), f = num(x.by[d]);
+                if (d + 1 < x.wave.size()) {
+                    const Poly own = norm(x.wave[d]), rest = wave_sum(x, d + 1);
+                    str a = range(own, x.wave, false), b = range(own, x.wave, true);
+                    if (x.by[d]) { a = "__gpucc_max(" + a + ", __gk_up(__gkl - " + range(rest, x.wave, true) + ", " + f + "))"; b = "__gpucc_min(" + b + ", __gk_down(__gkl - " + range(rest, x.wave, false) + ", " + f + "))"; }
+                    o += "const long __gkm" + q + " = " + a + " + __gk" + q + "; if (__gkm" + q + " > " + b + ") return;\n__gkl -= " + f + " * __gkm" + q + ";\n";
+                } else o += "const long __gkm" + q + " = __gkl;\n";
+                o += "const long __gkv" + q + " = " + (l.step > 0 ? "" : "-") + "__gkm" + q + "; const " + t + " " + v + " = (" + t + ")__gkv" + q + "; (void)" + v + ";\n";
+                o += "if (__gkv" + q + " < " + ptext(l.lo(), true) + " || __gkv" + q + " > " + ptext(l.hi(), true) + ") return;\n";
+            }
+        }
         std::set<str> given;
-        for (size_t d = 0; d < x.band.size(); d++) {
+        for (size_t d = 0; d < (x.wave.empty() ? x.band.size() : 0); d++) {
             const Loop& l = L[x.band[d]]; const str q = std::to_string(d), t = cname(S[l.sym].ty);
             std::vector<int> vs{l.sym}; if (d + 1 == x.band.size()) for (int j : x.slice) vs.push_back(L[j].sym);
             for (int v : vs) if (given.insert(S[v].n).second) o += "const " + t + " " + S[v].n + " = (" + t + ")(__gka.lo[" + q + "] " + (l.step > 0 ? "+" : "-") + " __gk" + q + "); (void)" + S[v].n + ";\n";
@@ -1506,9 +1724,9 @@ private:
         return o;
     }
 
-    str range(const Poly& p, const std::vector<int>& loops, bool top_) const {
+    str range(const Poly& p, const std::vector<int>& loops, bool top_, const std::vector<Poly>* guards = nullptr) const {
         std::map<str, Lims> m; std::vector<Poly> need, out; std::vector<str> v;
-        limits(loops, m, need); extremes(p, loops, m, top_, false, out);
+        limits(loops, m, need, guards); extremes(p, loops, m, top_, false, out);
         for (auto& x : out) v.push_back(ptext(x));
         return fold(top_ ? "__gpucc_min" : "__gpucc_max", v);
     }
@@ -1579,66 +1797,72 @@ private:
             for (long w : want) { row = "(" + row + ")[0]"; g += " && sizeof(" + row + ") == " + std::to_string(w); }
             g += " && _Generic(" + at + ", " + typtr(v.ty) + ", default: 0)";
         }
+        for (auto& s : S) if (s.ty == C8) { g += " && (char)-1 < 0"; break; }               // as in the kernels
+        for (auto& c : enums) g += " && (" + c.first + ") == " + std::to_string(c.second);
         for (auto& s : S) if (s.k == Sym::OUT && !s.v.array()) g += " && _Generic((" + s.n + "), " + tyname(s.ty) + ", default: 0)";
-        const str steps_ = counted ? ptext(steps) : have_steps ? steps_text : str("50L");
+        const Nest* wv = nullptr; for (int n : ks) if (!N[n].wave.empty()) wv = &N[n];
+        const str wfirst = wv ? range(wave_sum(*wv, 0), wv->wave, false) : str();
+        const str steps_ = wv ? "(" + range(wave_sum(*wv, 0), wv->wave, true) + " - " + wfirst + " + 1L)" : counted ? ptext(steps) : have_steps ? steps_text : str("50L");
         // The rest of the test is a function of its own: inside the program's function it would take registers
         // from the loop it guards. It returns what the loop leaves in scalars, or null.
-        // It gets its values in three arrays: a function with a parameter for each could have dozens.
-        const str tname = "__gk_try" + std::to_string(id); str ap, ai = "0", af = "0", get;
+        // It gets its values as arguments, however many: an array of them in the program's function would have its address
+        // taken, and then the code generator keeps that function's floating-point variables in memory (seidel-2d: 13 -> 21 s).
+        const str tname = "__gk_try" + std::to_string(id); str have, pass;
         for (size_t i = 0; i < arrays.size(); i++) {
             const Var& v = S[arrays[i]].v; str at = "&(" + S[arrays[i]].n + ")"; for (size_t k = 0; k < v.rank(); k++) at += "[0]";
-            ap += (i ? ", " : "") + str("(void*)") + at; get += "void* const __gk_p" + std::to_string(i) + " = __gk_ap[" + std::to_string(i) + "]; ";
+            have += (i ? ", " : "") + str("void* const __gk_p") + std::to_string(i); pass += (i ? ", " : "") + str("(void*)") + at;
         }
-        size_t ni = 1, nf = 1;                               // (element 0 is a filler: there may be no scalar)
-        for (auto& x : S) if (x.k == Sym::OUT && !x.v.array()) {
-            const bool f = is_fp(x.ty); str& a = f ? af : ai; size_t& n = f ? nf : ni;
-            a += str(", ") + (f ? "(double)(" : "(long)(") + x.n + ")";
-            get += "const " + str(cname(x.ty)) + " " + x.n + " = (" + cname(x.ty) + ")" + (f ? "__gk_af[" : "__gk_ai[") + std::to_string(n++) + "]; (void)" + x.n + "; ";
-        }
-        str o = "static __attribute__((noinline)) const long* " + tname + "(void* const* __gk_ap, const long* __gk_ai, const double* __gk_af) {\n" + get + "\nlong __gk_V[" + std::to_string(slots_i.size() + 1) + "]; double __gk_W[" + std::to_string(slots_f.size() + 1) + "]; const long __gk_s = " + steps_ + ";\n";
+        for (auto& x : S) if (x.k == Sym::OUT && !x.v.array()) { have += ", const " + str(cname(x.ty)) + " " + x.n; pass += ", " + x.n; }
+        str o = "static __attribute__((noinline)) const long* " + tname + "(" + have + ") {\nlong __gk_V[" + std::to_string(slots_i.size() + 1) + "]; double __gk_W[" + std::to_string(slots_f.size() + 1) + "]; const long __gk_s = " + steps_ + ";\n";
         // ---- counts: what follows relies on every loop with fixed bounds running at least once ----
         str some, work, cpu, hostw_, lat = "0.0";
         for (size_t l = 0; l < L.size(); l++) if (L[l].rect) { o += "const long __gk_n" + std::to_string(l) + " = " + ptext(L[l].count()) + "; "; some += " && __gk_n" + std::to_string(l) + " > 0"; }
         for (size_t l = 0; l < L.size(); l++) if (L[l].body >= 0) {
             str x = fnum(L[l].w); for (int c : chain((int)l)) x += " * " + howmany(c);
-            const Nest& n = N[L[l].nest]; bool seq = !n.host && !has(n.band, (int)l) && !has(n.slice, (int)l);
+            const Nest& n = N[L[l].nest]; bool seq = !n.host && (!n.wave.empty() ? n.wave.back() == (int)l || !spread(n, (int)l) : !spread(n, (int)l));
             bool across = false;                                          // elements of a column, one in every row
             if (!n.host) {
                 bool moves = false, deeper = false; const auto ck = n.checks; const str keep = why;
                 const int l1 = has(n.slice, (int)l) ? n.slice[0] : (int)l;
                 for (auto& a : A) if (a.nest == L[l].nest && has(a.loops, l1)) for (size_t d = 0; d < a.subs.size(); d++) if (a.subs[d].has(cn(l1))) {
                     moves |= a.write;
-                    bool swap_ = false; for (int b : n.band) swap_ |= b != l1 && a.subs.back().has(cn(b));           // the loops could change places
+                    bool swap_ = false; if (n.wave.empty()) for (int b : n.band) swap_ |= b != l1 && a.subs.back().has(cn(b));           // the loops could change places
                     across |= d + 1 < a.subs.size() && !swap_;
                 }
                 for (auto& m : L) deeper |= m.up == (int)l && m.body >= 0;
                 const bool par = parallel(L[l].nest, l1, true); why = keep; N[L[l].nest].checks = ck;
                 seq = seq && !par && moves;                                // a recurrence (a sum over l is not one: the loops change places)
-                across = across && par && !deeper;
+                across = across && (par || !n.wave.empty()) && !deeper;
             }
             bool ind = false; for (auto& a : A) ind |= !n.host && a.nest == L[l].nest && !a.valid;     // indices the CPU has to look up one by one
             if (!n.host) cpu += (cpu.empty() ? "" : " + ") + x + (seq ? " * 3.0" : ind || across ? " * 2.5" : "");
             (n.host ? hostw_ : work) += " + " + x;
             // what one thread does one after the other
-            if (!n.host && !has(n.band, (int)l) && !has(n.slice, (int)l)) { str y = fnum(190 + 25 * L[l].w); for (int c : chain((int)l)) if (!has(n.band, c) && !has(n.slice, c)) y += " * " + howmany(c, true); lat += " + " + y; }
+            if (!n.host && !spread(n, (int)l)) { str y = fnum(piped.count((int)l) ? 30 + 5 * L[l].w : 190 + 25 * L[l].w); for (int c : chain((int)l)) if (!spread(n, c)) y += " * " + howmany(c, true); lat += " + " + y; }
         }
-        o += "const double __gk_w = 0.0" + work + ";\nif (__gk_s >= 1" + some + " && __gk_w * (double)__gk_s >= gpucc_rt_region_min) {\n";
+        o += str("const double __gk_q = ") + (wv ? "1.0 / (double)__gk_s" : "1.0") + "; const double __gk_w = (0.0" + work + ") * __gk_q;\nif (__gk_s >= 1" + some + " && __gk_w * (double)__gk_s >= gpucc_rt_region_min) {\n";
         // ---- the memory ----
         str inside = "1";
         auto unsig = [&](const Poly& first, const Poly& bound, int bt, int ct) { if (is_unsigned(bt) || is_unsigned(ct)) { for (auto* p : {&first, &bound}) { inside += " && " + ptext(*p) + " >= 0"; if (bt == U32 || ct == U32) inside += " && " + ptext(*p) + " <= 4294967295L"; } } };
         for (auto& l : L) if (l.rect) unsig(l.first, l.bound, l.btype, S[l.sym].ty);
-        if (counted) unsig(tfirst, tlast.plus(Poly::num(1)), tbound, S[tsym].ty);
+        if (counted && tsym >= 0) unsig(tfirst, tlast.plus(Poly::num(1)), tbound, S[tsym].ty);
         std::vector<str> lo(arrays.size()), hi(arrays.size());
         for (size_t i = 0; i < arrays.size(); i++) {
             const Shape& sh = shape[arrays[i]]; std::vector<str> los, his; std::vector<std::vector<str>> mn(sh.limit.size()), mx(sh.limit.size());
-            for (auto& a : A) if (a.arr == arrays[i] && a.sure()) {
+            bool certain = false; for (auto& a : A) certain |= a.arr == arrays[i] && a.sure();
+            for (auto& a : A) if (a.arr == arrays[i] && (a.sure() || a.guarded)) {      // (under conditions on counters: where those hold)
+                const auto* gs = a.sure() ? nullptr : &a.guards;
+                std::map<str, Lims> m; std::vector<Poly> need; limits(a.loops, m, need, gs);
+                str holds; if (certain && gs) for (auto& q : need) holds += (holds.empty() ? "" : " && ") + ptext(q) + " >= 0";      // (if they never do, it adds nothing)
+                auto where = [&](const str& v, bool top_) { return holds.empty() ? v : "((" + holds + ") ? " + v + " : " + (top_ ? "-4611686018427387904L" : "4611686018427387904L") + ")"; };
                 str l = "0L", h = "0L";
-                for (size_t d = 0; d < a.subs.size(); d++) { const str x = range(a.subs[d], a.loops, false), y = range(a.subs[d], a.loops, true); mn[d].push_back(x); mx[d].push_back(y); l += " + " + x + " * " + ptext(sh.stride[d]); h += " + " + y + " * " + ptext(sh.stride[d]); }
-                los.push_back(l); his.push_back(h);
-                { std::map<str, Lims> m; std::vector<Poly> need; limits(a.loops, m, need); for (auto& q : need) { const str c = " && " + ptext(q) + " >= 0"; if (inside.find(c) == str::npos) inside += c; } }
-                if (a.wrap) for (auto& p : a.orig) inside += " && " + range(p, a.loops, false) + " >= 0 && " + range(p, a.loops, true) + " <= 4294967295L";
+                for (size_t d = 0; d < a.subs.size(); d++) { const str x = range(a.subs[d], a.loops, false, gs), y = range(a.subs[d], a.loops, true, gs); mn[d].push_back(where(x, false)); mx[d].push_back(where(y, true)); l += " + " + x + " * " + ptext(sh.stride[d]); h += " + " + y + " * " + ptext(sh.stride[d]); }
+                los.push_back(where(l, false)); his.push_back(where(h, true));
+                if (holds.empty()) { for (auto& q : need) { const str c = " && " + ptext(q) + " >= 0"; if (inside.find(c) == str::npos) inside += c; } }
+                if (!holds.empty()) {}              // (the kernel checks what it reads under conditions)
+                else if (a.wrap) for (auto& p : a.orig) inside += " && " + range(p, a.loops, false, gs) + " >= 0 && " + range(p, a.loops, true, gs) + " <= 4294967295L";
                 // an int subscript that overflows is the program's error, but the GPU must not follow it to a wild address
-                else if (a.narrow) for (auto& p : a.orig) if (!p.constant()) inside += " && " + range(p, a.loops, false) + " >= -2147483647L && " + range(p, a.loops, true) + " <= 2147483647L";
+                else if (a.narrow) for (auto& p : a.orig) if (!p.constant()) inside += " && " + range(p, a.loops, false, gs) + " >= -2147483647L && " + range(p, a.loops, true, gs) + " <= 2147483647L";
             }
             for (size_t d = 0; d < sh.limit.size(); d++) if (d || !sh.limit[0].t.empty()) inside += " && " + fold("__gpucc_min", mn[d]) + " >= 0 && " + fold("__gpucc_max", mx[d]) + " < " + ptext(sh.limit[d]);
             lo[i] = fold("__gpucc_min", los); hi[i] = fold("__gpucc_max", his);
@@ -1662,6 +1886,11 @@ private:
             const Nest& x = N[n]; K += ", " + num((long)std::max<size_t>(1, x.band.size()));
             for (size_t d = 0; d < 3; d++) {
                 if (d >= x.band.size()) { K += ", 0L, 1L, 0L, 0L"; continue; }
+                if (!x.wave.empty()) {                       // as many as the widest wave can have
+                    const Poly own = norm(x.wave[d]), rest = wave_sum(x, d + 1); str c = "(" + range(own, x.wave, true) + " - " + range(own, x.wave, false) + " + 1L)";
+                    if (x.by[d]) c = "__gpucc_min(" + c + ", (" + range(rest, x.wave, true) + " - " + range(rest, x.wave, false) + ") / " + num(x.by[d]) + " + 1L)";
+                    K += ", 0L, " + c + ", 0L, 0L"; continue;
+                }
                 const Loop& l = L[x.band[d]]; Poly lo_ = box(x.band[d], false, x.band), hi_ = box(x.band[d], true, x.band), st = l.step > 0 ? lo_ : hi_, cnt = hi_.plus(lo_, -1).plus(Poly::num(1));
                 const long a = st.coef("#t"), b = cnt.coef("#t"); st.add({"#t"}, -a); cnt.add({"#t"}, -b);
                 for (auto* q : {&st, &cnt}) for (auto& t : q->t) for (auto& v : t.first) if (is_counter(v)) return fail("bounds of a parallel loop");
@@ -1697,14 +1926,14 @@ private:
         o += "const double __gk_m = " + mem + ";\n";
         o += "const double __gk_lat = " + lat + ";\n";
         inside += " && __gk_lat < 1.5e9";             // one launch must not keep the card from drawing the desktop
-        o += "if (" + inside + ") {\nvoid* const __gk_P[] = {" + P + "};\nconst double __gk_F[] = {(" + cpu + ") * " + cw + " + 0.01 * __gk_m + (0.0" + hostw_ + ") * 0.3, __gk_w * " + (dbl ? "0.007" : "0.0035") + " + __gk_lat, (0.0" + hostw_ + ") * 0.3};\n";
-        o += "const long __gk_D[] = {" + num((long)arrays.size()) + ", " + num((long)ks.size()) + ", " + num(nbox) + ", " + num((long)slots_i.size()) + ", " + num((long)slots_f.size()) + ", " + (counted ? ptext(tfirst) : str("0L")) + ", " + (counted || have_steps ? "__gk_s" : "-1L") + ", " +
+        o += "if (" + inside + ") {\nvoid* const __gk_P[] = {" + P + "};\nconst double __gk_F[] = {((" + cpu + ") * " + cw + " + 0.01 * __gk_m) * __gk_q + (0.0" + hostw_ + ") * 0.3, __gk_w * " + (dbl ? "0.007" : "0.0035") + " + __gk_lat, (0.0" + hostw_ + ") * 0.3};\n";
+        o += "const long __gk_D[] = {" + num((long)arrays.size()) + ", " + num((long)ks.size()) + ", " + num(nbox) + ", " + num((long)slots_i.size()) + ", " + num((long)slots_f.size()) + ", " + (wv ? wfirst : counted ? ptext(tfirst) : str("0L")) + ", " + (counted || have_steps ? "__gk_s" : "-1L") + ", " +
              num(nitems) + ", " + num(id) + ", " + num(ia) + ", " + num(ib) + ", " + num(cond >= 0 ? cop : -1) + ", " + num(before) + D_ + K + items + boxes + "};\n";
         for (size_t i = 0; i < slots_i.size(); i++) o += "__gk_V[" + std::to_string(i) + "] = " + (S[slots_i[i]].k == Sym::OUT ? "(long)(" + S[slots_i[i]].n + ")" : str("0")) + "; ";
         for (size_t i = 0; i < slots_f.size(); i++) o += "__gk_W[" + std::to_string(i) + "] = " + (S[slots_f[i]].k == Sym::OUT ? "(double)(" + S[slots_f[i]].n + ")" : str("0")) + "; ";
         o += "\nreturn gpucc_rt_region_p(__gpucc_gk_code, sizeof __gpucc_gk_code, __gk_P, __gk_D, __gk_F, __gk_V, __gk_W, " + (ops ? hname : str("0")) + ");\n} }\nreturn 0;\n}\n";
         host += o;
-        o = "{ const long* __gk_r = 0; if (" + g + ") { void* const __gk_ap[] = {" + ap + "}; const long __gk_ai[] = {" + ai + "}; const double __gk_af[] = {" + af + "}; __gk_r = " + tname + "(__gk_ap, __gk_ai, __gk_af); } if (__gk_r) {";
+        o = "{ const long* __gk_r = 0; if (" + g + ") __gk_r = " + tname + "(" + pass + "); if (__gk_r) {";
         // ---- what the loop leaves in scalars: the last part of the step that sets each decides ----
         std::map<int, str> fin;
         auto slot = [&](int s) { const auto& v = is_fp(S[s].ty) ? slots_f : slots_i; return str("(") + cname(S[s].ty) + (is_fp(S[s].ty) ? ")((const double*)(__gk_r + 64))[" : ")__gk_r[") + std::to_string(std::find(v.begin(), v.end(), s) - v.begin()) + "]"; };
@@ -1725,7 +1954,7 @@ private:
         open = o; close = " }";
         uint32_t fnm = fn; { int n = 0; while (fnm > 0) { fnm--; if (F.is(fnm, ")")) n++; if (F.is(fnm, "(") && --n == 0) break; } }
         what = "in `" + str(fnm ? F.tx(fnm - 1) : sv()) + "`, " + (dense ? str("loop nest: ") : counted ? "time loop over `" + S[tsym].n + "`: " : str("time loop: ")) + std::to_string(ks.size()) + (ks.size() == 1 ? " nest, " : " nests, ") + std::to_string(arrays.size()) + (arrays.size() == 1 ? " array" : " arrays") + (ops ? ", a part on the host" : "");
-        for (int n : ks) { what += n == ks[0] ? "; parallel over " : " | "; if (N[n].band.empty()) what += "(one store)"; for (size_t i = 0; i < N[n].band.size(); i++) what += (i ? "," : "") + S[L[N[n].band[i]].sym].n; }
+        for (int n : ks) { what += n == ks[0] ? "; parallel over " : " | "; if (!N[n].wave.empty()) { what += "wavefronts "; for (size_t i = 0; i < N[n].wave.size(); i++) what += (i ? " + " : "") + (N[n].by[i] == 1 ? str() : std::to_string(N[n].by[i]) + "*") + (L[N[n].wave[i]].step > 0 ? "" : "-") + S[L[N[n].wave[i]].sym].n; continue; } if (N[n].band.empty()) what += "(one store)"; for (size_t i = 0; i < N[n].band.size(); i++) what += (i ? "," : "") + S[L[N[n].band[i]].sym].n; }
         return true;
     }
 };
@@ -1742,6 +1971,15 @@ template <class T> __gk_fn __gk_global T* __gk_in(__gk_global T* p, const __gk_a
     if (q < b || q + sizeof(T) > b + a.len[k]) { bad = true; return (__gk_global T*)b; }
     return p;
 }
+// the first and the last place of an access in a loop: both inside, and as far apart as they should be
+template <class F, class I> __gk_fn bool __gk_ends(F at, I first, I last, long apart, const __gk_args& a, int k) {
+    const auto p = at(first), q = at(last); const long b = (long)a.buf[k] + a.off[k], e = b + a.len[k] - (long)sizeof(*p);
+    return (long)p >= b && (long)p <= e && (long)q >= b && (long)q <= e && (long)q - (long)p == apart;
+}
+__gk_fn long __gpucc_min(long a, long b) { return a < b ? a : b; }
+__gk_fn long __gpucc_max(long a, long b) { return a > b ? a : b; }
+__gk_fn long __gk_down(long a, long b) { const long q = a / b; return q * b > a ? q - 1 : q; }      // a / b, rounded down and up; b > 0
+__gk_fn long __gk_up(long a, long b) { return -__gk_down(-a, b); }
 __gk_fn void __gk_pos(long v, long limit, bool& bad) { if (v < 0 || v >= limit) bad = true; }
 // not the same bits
 template <int N> struct __gk_bits; template <> struct __gk_bits<1> { typedef unsigned char t; }; template <> struct __gk_bits<2> { typedef unsigned short t; };
@@ -1894,11 +2132,16 @@ inline int rewrite(sv src, str& out, const KernelCompiler& cc, std::vector<str>*
         std::unique_ptr<Region> rp(new Region(file));
         rp->dense = true;
         bool got = w == "for" && rp->match(i, fn, found);
+        const bool tangled = !got && rp->why.find("depend on each other") != str::npos;
         if (!got) {
             rp.reset(new Region(file));
             got = rp->match(i, fn, found);
             const str other = got ? str() : rp->by_steps_text();
             if (!other.empty()) { std::unique_ptr<Region> q(new Region(file)); q->instead = other; if (q->match(i, fn, found)) { q->what += " (its rows as steps)"; rp.swap(q); got = true; } }
+            if (!got && tangled) {        // wavefronts, when nothing else works
+                std::unique_ptr<Region> q(new Region(file)); q->dense = q->waves = true;
+                if (q->match(i, fn, found)) { rp.swap(q); got = true; }
+            }
         }
         Region& r = *rp;
         if (!got) {
