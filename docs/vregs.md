@@ -263,22 +263,22 @@ Simply leaving the old stage out cost 7% (zlib) to 30% (SHA-256) of instructions
 - **Words loaded through a pointer stay longer**: the register that is written again last. For all values this made SHA-256 and zstd worse.
 - **Functions with vector code** were refused. That did not show as long as the old stage had been there before; it helps the default as well.
 
-Cycles over gcc -O3, medians of 5 on a busy machine, and instructions; "default" is this stage behind the old ones:
+Cycles over gcc -O3, medians of 5 on a busy machine, and instructions, on batch2 at 52c2a83; "default" is this stage behind the old ones:
 
 | | cycles, default -> early | instructions, default -> early |
 |---|---|---|
-| zlib | 1.289 -> 1.295 | 1.214 -> 1.224 |
-| zstd | 1.508 -> 1.559 | 1.493 -> 1.501 |
-| SHA-256 | 1.014 -> 0.978 | 0.841 -> 0.855 |
-| Lua (`fib(32)` for cycles) | 1.245 -> 1.217 | 1.292 -> 1.232 |
-| SQLite | 1.344 -> 1.362 | 1.349 -> 1.343 |
+| zlib | 0.924 -> 0.942 | 0.950 -> 0.960 |
+| zstd | 1.566 -> 1.608 | 1.484 -> 1.503 |
+| SHA-256 | 0.988 -> 0.979 | 0.841 -> 0.855 |
+| Lua (`fib(32)` for cycles) | 1.043 -> 1.031 | 1.292 -> 1.232 |
+| SQLite | 1.390 -> 1.372 | 1.349 -> 1.343 |
 
-Compile time of sqlite3.c, medians on the second machine with the GPU lock held: 0.82 -> 0.70 s. What is left there is two long functions of 21000 and 37000 ops, each about 75 ms in this stage.
+Compile time of sqlite3.c, medians on the second machine with the GPU lock held: 0.84 -> 0.72 s. What is left there is two long functions of 21000 and 37000 ops, each about 75 ms in this stage.
 Tried without gain: both steps for the long functions back to back on a stream of their own; making that stream (14 ms) in a thread during the parse.
 
 The gate runs the host's copy of the stage against the GPU's in this mode too. That found that the addresses in slots depended on which lane came first; random programs had not noticed.
 
-Open: zstd's cycles at equal instructions, and the time of the two long functions.
+Open: zstd (+3% cycles) and zlib (+2%), and the time of the two long functions.
 
 ## 12. Code placement in Lua (not allocation)
 

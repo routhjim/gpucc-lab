@@ -1,0 +1,620 @@
+[
+ {
+  "name": "zlib",
+  "root": "zlib-1.3.1",
+  "files": [
+   "*.c"
+  ],
+  "exclude": [
+   "example.c",
+   "minigzip.c"
+  ],
+  "licence": "zlib licence",
+  "flags": [
+   "-I@root",
+   "-DHAVE_UNISTD_H",
+   "-D_LARGEFILE64_SOURCE=1"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "harness": "harness/zlib_rt.c",
+  "libs": [],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "deflate.c",
+    "fn": "slide_hash"
+   },
+   {
+    "file": "deflate.c",
+    "fn": "longest_match"
+   },
+   {
+    "file": "inffast.c",
+    "fn": "inflate_fast"
+   }
+  ],
+  "base": "../examples-branchy",
+  "gpucc_flags": [],
+  "local": true
+ },
+ {
+  "name": "zstd",
+  "root": "zstd-1.5.6",
+  "files": [
+   "lib/**/*.c"
+  ],
+  "exclude_dirs": [
+   "/legacy/"
+  ],
+  "licence": "BSD (zstd)",
+  "flags": [
+   "-I@root/lib",
+   "-I@root/lib/common",
+   "-DZSTD_DISABLE_ASM",
+   "-DXXH_NAMESPACE=ZSTD_"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "gpucc_flags": [
+   "-D__GNUC__=4",
+   "-D__GNUC_MINOR__=8"
+  ],
+  "harness": "harness/zstd_rt.c",
+  "libs": [
+   "-lpthread"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "bench"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "mixed",
+    "args": [
+     "mixed"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     "adversarial"
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "lib/compress/zstd_compress_sequences.c",
+    "fn": "ZSTD_encodeSequences_body"
+   },
+   {
+    "file": "lib/decompress/zstd_decompress_block.c",
+    "fn": "ZSTD_execSequence"
+   },
+   {
+    "file": "lib/compress/zstd_compress.c",
+    "fn": "ZSTD_seqToCodes"
+   }
+  ],
+  "base": "../examples-branchy",
+  "local": true
+ },
+ {
+  "name": "sqlite",
+  "root": "sqlite-amalgamation-3470200",
+  "files": [
+   "sqlite3.c",
+   "shell.c"
+  ],
+  "licence": "public domain (SQLite)",
+  "gen": "sqlite",
+  "flags": [
+   "-I@root",
+   "-D_GNU_SOURCE",
+   "-DSQLITE_THREADSAFE=1",
+   "-DSQLITE_OMIT_LOAD_EXTENSION"
+  ],
+  "gcc_flags": [
+   "-std=c99"
+  ],
+  "libs": [
+   "-lm",
+   "-lpthread",
+   "-ldl"
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "bench": true,
+    "sanitize": false,
+    "args": [
+     ":memory:"
+    ],
+    "stdin": "@in/sqlite_bench.sql"
+   },
+   {
+    "name": "mix",
+    "args": [
+     ":memory:"
+    ],
+    "stdin": "@repo/tests/hip/sqlite_mix.sql"
+   },
+   {
+    "name": "join",
+    "args": [
+     ":memory:"
+    ],
+    "stdin": "@in/sqlite_join.sql"
+   },
+   {
+    "name": "adversarial",
+    "args": [
+     ":memory:"
+    ],
+    "stdin": "@inputs/sqlite_adversarial.sql"
+   }
+  ],
+  "targets": [
+   {
+    "file": "sqlite3.c",
+    "fn": "sqlite3_complete"
+   },
+   {
+    "file": "shell.c",
+    "fn": "quickscan"
+   }
+  ],
+  "base": "../examples-branchy",
+  "gpucc_flags": [],
+  "local": true
+ },
+ {
+  "name": "x264",
+  "local": true,
+  "db": "db/x264.json",
+  "licence": "GPL-2.0-or-later (x264): described only, nothing of it is stored",
+  "gen": "x264",
+  "gpucc_flags": [
+   "-D__GNUC__=7",
+   "-D__GNUC_MINOR__=5",
+   "-D__USER_LABEL_PREFIX__=",
+   "-D__builtin_isfinite(x)=((x)-(x)==0)"
+  ],
+  "libs": [
+   "-lm"
+  ],
+  "force_gcc": [
+   "tables.c"
+  ],
+  "ignore": "encoded \\d+ frames|kb/s|x264 \\[info\\]: (using cpu|profile)",
+  "inputs": [
+   {
+    "name": "bench",
+    "bench": true,
+    "sanitize": false,
+    "args": [
+     "--preset",
+     "medium",
+     "--crf",
+     "23",
+     "--input-res",
+     "640x360",
+     "-o",
+     "@run/out.264",
+     "@in/clip-640x360.yuv",
+     "--threads",
+     "1",
+     "--fps",
+     "25",
+     "--no-progress",
+     "--quiet"
+    ]
+   },
+   {
+    "name": "small-slow",
+    "sanitize": false,
+    "args": [
+     "--preset",
+     "slow",
+     "--crf",
+     "20",
+     "--input-res",
+     "320x176",
+     "-o",
+     "@run/out.264",
+     "@in/clip-320x176.yuv",
+     "--threads",
+     "1",
+     "--fps",
+     "25",
+     "--no-progress",
+     "--quiet"
+    ]
+   },
+   {
+    "name": "small-fast",
+    "args": [
+     "--preset",
+     "veryfast",
+     "--qp",
+     "30",
+     "--input-res",
+     "320x176",
+     "--frames",
+     "6",
+     "-o",
+     "@run/out.264",
+     "@in/clip-320x176.yuv",
+     "--threads",
+     "1",
+     "--fps",
+     "25",
+     "--no-progress",
+     "--quiet"
+    ]
+   },
+   {
+    "name": "adversarial",
+    "steps": [
+     {
+      "args": [
+       "--preset",
+       "medium",
+       "--input-res",
+       "176x144",
+       "-o",
+       "@run/n.264",
+       "@in/noise-176x144.yuv",
+       "--threads",
+       "1",
+       "--fps",
+       "25",
+       "--no-progress",
+       "--quiet"
+      ]
+     },
+     {
+      "args": [
+       "--preset",
+       "medium",
+       "--input-res",
+       "160x96",
+       "-o",
+       "@run/s.264",
+       "@in/still-160x96.yuv",
+       "--threads",
+       "1",
+       "--fps",
+       "25",
+       "--no-progress",
+       "--quiet"
+      ]
+     },
+     {
+      "args": [
+       "--preset",
+       "ultrafast",
+       "--input-res",
+       "32x32",
+       "-o",
+       "@run/t.264",
+       "@in/tiny-32x32.yuv",
+       "--threads",
+       "1",
+       "--fps",
+       "25",
+       "--no-progress",
+       "--quiet"
+      ]
+     },
+     {
+      "args": [
+       "--preset",
+       "medium",
+       "--bframes",
+       "0",
+       "--ref",
+       "1",
+       "--input-res",
+       "32x32",
+       "--frames",
+       "1",
+       "-o",
+       "@run/u.264",
+       "@in/tiny-32x32.yuv",
+       "--threads",
+       "1",
+       "--fps",
+       "25",
+       "--no-progress",
+       "--quiet"
+      ]
+     }
+    ]
+   }
+  ],
+  "targets": [
+   {
+    "file": "common/mc.c",
+    "fn": "mc_chroma"
+   },
+   {
+    "file": "common/pixel.c",
+    "fn": "pixel_hadamard_ac"
+   },
+   {
+    "file": "common/dct.c",
+    "fn": "pixel_sub_wxh"
+   }
+  ],
+  "base": "../examples-branchy"
+ },
+ {
+  "name": "particlefilter",
+  "root": "gpu-rodinia/openmp",
+  "files": [
+   "particlefilter/ex_particle_OPENMP_seq.c"
+  ],
+  "licence": "Rodinia (BSD style)",
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "harness": "harness/stub.c",
+  "flags": [
+   "-I@repo/scripts/suites/rodinia_stub"
+  ],
+  "gcc_flags": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "gpucc_flags": [
+   "-fpermissive"
+  ],
+  "libs": [
+   "-lm"
+  ],
+  "targets": [
+   {
+    "file": "particlefilter/ex_particle_OPENMP_seq.c",
+    "fn": "findIndex"
+   }
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "-x",
+     "128",
+     "-y",
+     "128",
+     "-z",
+     "10",
+     "-np",
+     "10000"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "in0",
+    "args": [
+     "-x",
+     "32",
+     "-y",
+     "48",
+     "-z",
+     "5",
+     "-np",
+     "1000"
+    ]
+   },
+   {
+    "name": "in1",
+    "args": [
+     "-x",
+     "16",
+     "-y",
+     "16",
+     "-z",
+     "3",
+     "-np",
+     "7"
+    ]
+   }
+  ],
+  "local": true
+ },
+ {
+  "name": "kmeans",
+  "root": "gpu-rodinia/openmp",
+  "files": [
+   "kmeans/kmeans_openmp/*.c"
+  ],
+  "licence": "Rodinia (BSD style)",
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "harness": "harness/stub.c",
+  "flags": [
+   "-I@repo/scripts/suites/rodinia_stub"
+  ],
+  "gcc_flags": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "gpucc_flags": [
+   "-fpermissive"
+  ],
+  "libs": [
+   "-lm"
+  ],
+  "targets": [
+   {
+    "file": "kmeans/kmeans_openmp/kmeans_clustering.c",
+    "fn": "find_nearest_point"
+   }
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "-n",
+     "4",
+     "-i",
+     "@repo/benchmarks/rodinia-data/kmeans/kdd_cup"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "in0",
+    "args": [
+     "-n",
+     "1",
+     "-i",
+     "@repo/benchmarks/rodinia-data/kmeans/100"
+    ]
+   }
+  ],
+  "local": true
+ },
+ {
+  "name": "lavaMD",
+  "root": "gpu-rodinia/openmp",
+  "files": [
+   "lavaMD/main.c",
+   "lavaMD/kernel/kernel_cpu.c",
+   "lavaMD/util/num/num.c",
+   "lavaMD/util/timer/timer.c"
+  ],
+  "licence": "Rodinia (BSD style)",
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "harness": "harness/stub.c",
+  "flags": [
+   "-I@repo/scripts/suites/rodinia_stub",
+   "-DOUTPUT"
+  ],
+  "gcc_flags": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "gpucc_flags": [
+   "-fpermissive"
+  ],
+  "libs": [
+   "-lm"
+  ],
+  "targets": [
+   {
+    "file": "lavaMD/kernel/kernel_cpu.c",
+    "fn": "kernel_cpu"
+   }
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "-cores",
+     "4",
+     "-boxes1d",
+     "10"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "in0",
+    "args": [
+     "-cores",
+     "1",
+     "-boxes1d",
+     "2"
+    ]
+   }
+  ],
+  "local": true
+ },
+ {
+  "name": "lud",
+  "root": "gpu-rodinia/openmp",
+  "files": [
+   "lud/omp/lud.c",
+   "lud/omp/lud_omp.c",
+   "lud/common/common.c"
+  ],
+  "licence": "Rodinia (BSD style)",
+  "ignore": "(?i)time|took|seconds| s,|^\\s*[0-9.]+ s\\s*$",
+  "harness": "harness/stub.c",
+  "flags": [
+   "-I@repo/scripts/suites/rodinia_stub",
+   "-I@root/lud/common"
+  ],
+  "gcc_flags": [
+   "-std=gnu17",
+   "-fpermissive"
+  ],
+  "gpucc_flags": [
+   "-fpermissive"
+  ],
+  "libs": [
+   "-lm"
+  ],
+  "targets": [
+   {
+    "file": "lud/omp/lud_omp.c",
+    "fn": "lud_omp"
+   }
+  ],
+  "inputs": [
+   {
+    "name": "bench",
+    "args": [
+     "-i",
+     "@repo/benchmarks/rodinia-data/lud/2048.dat"
+    ],
+    "bench": true,
+    "sanitize": false
+   },
+   {
+    "name": "in0",
+    "args": [
+     "-s",
+     "64",
+     "-v"
+    ]
+   },
+   {
+    "name": "in1",
+    "args": [
+     "-s",
+     "208",
+     "-v"
+    ]
+   }
+  ],
+  "local": true
+ }
+]

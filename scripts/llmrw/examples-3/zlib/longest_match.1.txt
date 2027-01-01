@@ -1,0 +1,126 @@
+function: longest_match
+verdict: rewrite
+kinds: merge-tests, shorten-chain, idiom
+note: The marked byte-check chains now use parallel word loads, with ctz locating the first mismatch exactly.
+code:
+static ush lm_load16(const Bytef *p) {
+    ush v;
+    __builtin_memcpy(&v, p, sizeof v);
+    return v;
+}
+
+static unsigned long long lm_load64(const Bytef *p) {
+    unsigned long long v;
+    __builtin_memcpy(&v, p, sizeof v);
+    return v;
+}
+
+local uInt longest_match(deflate_state *s, IPos cur_match) {
+    unsigned chain_length = s->max_chain_length;
+    register Bytef *scan = s->window + s->strstart;
+    register Bytef *match;
+    register int len;
+    int best_len = (int)s->prev_length;
+    int nice_match = s->nice_match;
+    IPos limit = s->strstart > (IPos)MAX_DIST(s) ?
+        s->strstart - (IPos)MAX_DIST(s) : NIL;
+    Posf *prev = s->prev;
+    uInt wmask = s->w_mask;
+
+#ifdef UNALIGNED_OK
+    register Bytef *strend = s->window + s->strstart + MAX_MATCH - 1;
+    register ush scan_start = *(ushf*)scan;
+    register ush scan_end   = *(ushf*)(scan + best_len - 1);
+#else
+    register Bytef *strend = s->window + s->strstart + MAX_MATCH;
+    register ush scan_end_pair = lm_load16(scan + best_len - 1);
+    ush match_end, match_start, scan_start;
+#endif
+
+    Assert(s->hash_bits >= 8 && MAX_MATCH == 258, "Code too clever");
+
+    if (s->prev_length >= s->good_match) {
+        chain_length >>= 2;
+    }
+    if ((uInt)nice_match > s->lookahead) nice_match = (int)s->lookahead;
+
+    Assert((ulg)s->strstart <= s->window_size - MIN_LOOKAHEAD,
+           "need lookahead");
+
+    do {
+        Assert(cur_match < s->strstart, "no future");
+        match = s->window + cur_match;
+
+#if (defined(UNALIGNED_OK) && MAX_MATCH == 258)
+        if (*(ushf*)(match + best_len - 1) != scan_end ||
+            *(ushf*)match != scan_start) continue;
+
+        Assert(scan[2] == match[2], "scan[2]?");
+        scan++, match++;
+        do {
+        } while (*(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 *(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 *(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 *(ushf*)(scan += 2) == *(ushf*)(match += 2) &&
+                 scan < strend);
+
+        Assert(scan <= s->window + (unsigned)(s->window_size - 1),
+               "wild scan");
+        if (*scan == *match) scan++;
+
+        len = (MAX_MATCH - 1) - (int)(strend - scan);
+        scan = strend - (MAX_MATCH-1);
+
+#else
+
+        match_end = lm_load16(match + best_len - 1);
+        match_start = lm_load16(match);
+        scan_start = lm_load16(scan);
+        if ((match_end != scan_end_pair) |
+            (match_start != scan_start)) continue;
+
+        scan += 2, match += 2;
+        Assert(*scan == *match, "match[2]?");
+
+        for (;;) {
+            unsigned long long x =
+                lm_load64(scan + 1) ^ lm_load64(match + 1);
+            if (x) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                unsigned k = (unsigned)(__builtin_ctzll(x) >> 3);
+#else
+                unsigned k = (unsigned)(__builtin_clzll(x) >> 3);
+#endif
+                scan += 1 + k;
+                match += 1 + k;
+                break;
+            }
+            scan += 8;
+            match += 8;
+            if (scan >= strend) break;
+        }
+
+        Assert(scan <= s->window + (unsigned)(s->window_size - 1),
+               "wild scan");
+
+        len = MAX_MATCH - (int)(strend - scan);
+        scan = strend - MAX_MATCH;
+
+#endif
+
+        if (len > best_len) {
+            s->match_start = cur_match;
+            best_len = len;
+            if (len >= nice_match) break;
+#ifdef UNALIGNED_OK
+            scan_end = *(ushf*)(scan + best_len - 1);
+#else
+            scan_end_pair = lm_load16(scan + best_len - 1);
+#endif
+        }
+    } while ((cur_match = prev[cur_match & wmask]) > limit
+             && --chain_length != 0);
+
+    if ((uInt)best_len <= s->lookahead) return (uInt)best_len;
+    return s->lookahead;
+}

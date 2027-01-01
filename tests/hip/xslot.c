@@ -85,6 +85,17 @@ NI static void nest(int n) {
   for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) { double s = 0; for (int k = 0; k < n; k++) s += a[i][k] * b[k][j]; a[i][j] = s * 1e-3 + 1; }
 }
 NI static double rec(int d, double v) { double l = v * .5, r = v * .25; if (d == 0) return l - r; double t = rec(d - 1, l); return t + rec(d - 1, r) + l * r; }
+// values kept in registers around calls (GPUCC_XCALL): sqrt and its rare call for a negative operand, a call that always runs between many uses,
+// one whose argument is made right in front of it, one whose result is used right behind it, two in a row, a float next to doubles
+NI static double nearest(int n, double px, double py, int *at) {
+  double best = 1e30; *at = -1;
+  for (int i = 0; i < n; i++) { double dx = x[i] - px, dy = y[i] - py, d = sqrt(dx * dx + dy * dy); if (d < best) { best = d; *at = i; } }
+  return best;
+}
+NI static double neg(int n) { double s = 0, k = 1.5, m = 0.25; for (int i = 0; i < n; i++) { double r = sqrt(x[i]); if (r != r) { m += k; continue; } s += r * k - m; k *= 0.99; } return s + k + m; }
+NI static double hotcall(int n) { double p = 1, q = 2, r = 3, s = 0; for (int i = 0; i < n; i++) { s += p * q + r * p - q * r; p += s * 1e-3; double e = ext(p * q); s += e * p - q + r * p; q = r - s * 1e-3; r = p * 0.5 + q * 0.25; } return s + p + q + r; }
+NI static float ext2(float p, double q) { calls += 2; return p - (float)q * 0.5f; }
+NI static double tworow(int n) { float f = 1; double d = 2, e = 3; for (int i = 0; i < n; i++) { if (i % 7 == 3) { f = ext2(f, d); e = ext(ext(e)); } d = d * 0.5 + f * e; e -= f * 0.125 + d * d * 1e-6; f = f * 0.75f + (float)(d * 1e-3) * f; } return f + d * 10 + e * 100; }
 static jmp_buf jb;
 NI static double jumpy(int n) { volatile double k = 1; double s = 0; if (setjmp(jb)) return k; for (int i = 0; i < n; i++) { s += x[i]; k += 1; if (i == 9) longjmp(jb, 1); } return s; }
 // volatile: every store of the source happens (5 per function, counted in the object code by regress.sh)
@@ -106,6 +117,7 @@ int main(void) {
   printf("paths %.17g %.17g %.17g %.17g\n", paths(N), gotos(N), maybe(N, 1), maybe(N, 0));
   printf("conv %.17g %.9g\n", conv(N), args(1, 2, 3, 4, 10));
   nest(N); nest(N); { double s = 0; for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) s = s * .9 + a[i][j]; printf("nest %.17g\n", s); }
+  { int at; double d = nearest(N, 0.3, 2.2, &at); printf("around %.17g %d %.17g %.17g %.17g\n", d, at, neg(N), hotcall(N), tworow(N)); }
   printf("rec %.17g jump %.17g vol %.17g %.9g\n", rec(7, 3.0), jumpy(N), vol_d(1.5), vol_f(2.5f));
   return 0;
 }

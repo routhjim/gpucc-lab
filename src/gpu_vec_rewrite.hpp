@@ -1893,7 +1893,7 @@ private:
     // own element only, so the order does not matter; m ends with the value of the last step, the lowest element.
     bool countdown(uint32_t i, uint32_t fend, NestRep& out) {
         const uint32_t be = match_close(i + 1);
-        if (be + 7 >= fend || !is(be + 1, "while") || !is(be + 2, "(") || !is(be + 3, "--") || !is_name(be + 4) || !is(be + 5, ")") || !is(be + 6, ";")) return false;
+        if (be + 6 >= fend || !is(be + 1, "while") || !is(be + 2, "(") || !is(be + 3, "--") || !is_name(be + 4) || !is(be + 5, ")") || !is(be + 6, ";")) return false;
         auto scalar = [&](uint32_t t) -> const Sym* {
             const Sym* y = is_name(t) ? find(tx(t)) : nullptr;
             return y && y->local && !y->vol && !y->is_typedef && !y->dims && !addr_taken.count(tx(t)) ? y : nullptr;
