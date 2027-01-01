@@ -355,6 +355,7 @@ __device__ __noinline__ bool ogs_stage(SY& sy, uint32_t lane, IrOp* __restrict__
         OGS_V(i) = OGS_H(i) = 0u;
     }
     sy.sync();
+    const bool consts = havec != 0u || sy.any(my_any != 0u);
     // ---- loads in front of loops: asked for here, kept where they give something ----
     for (uint32_t i = c_s; i < c_e; i++) OGS_V(i) = OGS_H(i) = 0u;
     sy.sync();
@@ -484,13 +485,15 @@ __device__ __noinline__ bool ogs_stage(SY& sy, uint32_t lane, IrOp* __restrict__
         for (uint32_t i = 2u; i < n && i < 64u; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) { ops[i].imm = (uint64_t)frame + (uint64_t)((8u * (uint32_t)__popc(used) + 15u) & ~15u); break; }
     }
     o2l_marks(sy, ops, n, c_s, c_e);
-    // the constants go into their readers, and what made the addresses goes away
-    if (o2l_liveness(sy, ops, n, L, P, c_s, c_e)) {
+    // what made the addresses goes away. Constants go into their readers first (only then: one more value pass rewrites copies in a way that hides sign extensions)
+    bool lv = o2l_liveness(sy, ops, n, L, P, c_s, c_e);
+    if (lv && consts) {
         o2_values_chunk(ops, L, n, c_s, c_e, passes);
         sy.sync();
-        if (o2l_liveness(sy, ops, n, L, P, c_s, c_e)) { o2_dce_chunk(ops, L, n, c_s, c_e); sy.sync(); if (passes & O2T_COAL) o2t_coalesce_chunk(ops, L, n, c_s, c_e); }
-        sy.sync();
+        lv = o2l_liveness(sy, ops, n, L, P, c_s, c_e);
     }
+    if (lv) { o2_dce_chunk(ops, L, n, c_s, c_e); sy.sync(); if ((passes & O2T_COAL) && consts) o2t_coalesce_chunk(ops, L, n, c_s, c_e); }
+    sy.sync();
     o2l_liveness(sy, ops, n, L, P, c_s, c_e);
     sy.sync();
     return true;

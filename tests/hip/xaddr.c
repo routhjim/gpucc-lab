@@ -1,4 +1,4 @@
-// Floating-point locals whose address was taken and has gone into the accesses (GPUCC_XADDR), and short loops of up to 16 passes over a local array whose elements
+// Floating-point locals whose address was taken and has gone into the accesses (GPUCC_XADDR=1), and short loops of up to 16 passes over a local array whose elements
 // are also used one by one; with look-alikes that stay in memory: addresses that go out, volatile objects, type names that hide `volatile`, setjmp.
 #include <setjmp.h>
 #include <stdio.h>

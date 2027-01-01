@@ -205,12 +205,17 @@ Million instructions / cycles, one run each, before -> after; gcc -O3 behind it.
 |---|---|---|---|---|---|
 | enc-pc1 | a cipher of 1991 that keeps every variable in a global | 8072 / 3915 | 6627 / 2258 | 3172 / 1935 | `GPUCC_GLOBSLOT`, [facts.md](facts.md) |
 | salsa20 | stream cipher, 16 words mixed in 20 rounds | 60079 / 16964 | 56582 / 14039 | 42327 / 13814 | loops of up to 16 passes written out, [inlining.md](inlining.md) |
-| pi | pi from random points | 1871 / 2035 | 1671 / 1912 | 1200 / 1367 | `GPUCC_XADDR`, [vregs.md](vregs.md) |
+| pi | pi from random points | 1871 / 2035 | the same; 1671 / 1912 with `GPUCC_XADDR=1` | 1200 / 1367 | [vregs.md](vregs.md) |
 | McCat imp | edge filter for images | 796 / 204 | the same | 350 / 86 | |
 | flops-1, flops-2 | floating-point loops | 8437, 4062 | the same | 5937, 2343 | |
 | BitBench drop3 | drops some of the 3-bit groups of a file | 3156 / 706 | the same | 2074 / 355 | |
 
+All of it over the 174 programs: see the end of this section.
+
 What is left, in this order:
+
+0. **`GPUCC_XADDR=1`** (built, off): of the 174 programs it was seen to change pi (-10.7% instructions) and whetstone (+10.6%, cycles +8%). The text of whetstone's `main` has fewer accesses to memory with it; where the 540 M instructions come from is not known.
+   Find that (samples per loop), then switch it on.
 
 1. **The store in every pass of a loop** (enc-pc1 `main`: 14 instructions per pass of a loop of 32, about 2200 of the 3450 M it is behind gcc; flops-2; imp). `o2p_loop` already has the place in a register H and the copy of H at every store. The stores in the loop can go if the
    loop has one exit, the code right behind it, and on every way from the top to it the place is stored (or was stored before the loop with no call, unknown op or class-0 access since: then the store behind the loop writes nothing another thread may not
