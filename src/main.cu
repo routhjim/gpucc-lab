@@ -147,7 +147,7 @@ struct CliOpts {
     bool vector_lap = !(getenv("GPUCC_VECTOR_LAP") && getenv("GPUCC_VECTOR_LAP")[0] == '0');      // the remainder of a loop as one overlapping vector
     bool vector_index = !(getenv("GPUCC_VECTOR_INDEX") && getenv("GPUCC_VECTOR_INDEX")[0] == '0');  // `k = i + n * j; x[k]`
     bool vector_bytes = !(getenv("GPUCC_VECTOR_BYTES") && getenv("GPUCC_VECTOR_BYTES")[0] == '0');  // counts, flags and conditions over bytes in lanes of their own size
-    bool vector_scan = !(getenv("GPUCC_VECTOR_SCAN") && getenv("GPUCC_VECTOR_SCAN")[0] == '0');    // loops that end at an element run ahead in vectors
+    bool vector_scan = getenv("GPUCC_VECTOR_SCAN") && getenv("GPUCC_VECTOR_SCAN")[0] == '1';       // loops that end at an element run ahead in vectors (no gain in whole programs: off)
     bool vector_word = !(getenv("GPUCC_VECTOR_WORD") && getenv("GPUCC_VECTOR_WORD")[0] == '0');  // lanes of 16 bits where the values fit
     bool vector_outer = !(getenv("GPUCC_VECTOR_OUTER") && getenv("GPUCC_VECTOR_OUTER")[0] == '0');  // vectors over the loop around a sum
     bool vector_down = !(getenv("GPUCC_VECTOR_DOWN") && getenv("GPUCC_VECTOR_DOWN")[0] == '0');     // loops that count down

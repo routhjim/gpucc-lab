@@ -70,7 +70,7 @@ struct Options {
     bool outer = true;         // `for (j) { s = 0; for (k) s += a[i][k] * b[k][j]; c[i][j] = s; }`: one lane per j, see outer_sum() (GPUCC_VECTOR_OUTER=0: off)
     bool word = true;          // values that fit 16 bits in lanes of 16 bits, sums of products with vpmaddwd (gpu_vec_word.hpp; GPUCC_VECTOR_WORD=0: off)
     bool bytes = true;         // counts, flags, conditions and sums over bytes in lanes of their own size (gpu_vec_bytes.hpp; GPUCC_VECTOR_BYTES=0: off)
-    bool scan = true;          // loops that end at an element run ahead 32 bytes at a time (gpu_vec_scan.hpp; GPUCC_VECTOR_SCAN=0: off)
+    bool scan = true;          // loops that end at an element run ahead 32 bytes at a time (gpu_vec_scan.hpp; the compiler sets it only with GPUCC_VECTOR_SCAN=1)
     bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
                                // kept over the enclosing loop, see `Row` (GPUCC_VECTOR_TIGHT=0: off)
     bool report_pos = false;   // report lines end in " @<byte offset of the `for`>", and loops whose header is not the

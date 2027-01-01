@@ -659,7 +659,7 @@ Nanosecond-sized loops, cycles per call, lowest of 9 (about 19 is the clock itse
 
 (gcc calls `strlen`.) Whole programs, 174 of them, rule off against on: 14 change, mean cycles -0.08%, instructions -0.02%; zlib -3.1% instructions. These loops are written often and are hardly ever hot.
 
-## Loops that end at an element (`GPUCC_VECTOR_SCAN`, @STATE@)
+## Loops that end at an element (`GPUCC_VECTOR_SCAN=1`, off by default)
 
     while (i < n && a[i] == b[i]) i++;        while (*p && *p != '"') p++;        while (ip > anchor && match > low && ip[-1] == match[-1]) { ip--; match--; len++; }
 
@@ -670,7 +670,10 @@ the byte lanes can do, with bounds or without one. One element, one comparison a
 - A vector is read only where it stays inside the page of the element in front of it, which the source has read; across the end of a page it goes element by element.
 - Refused: `a[i] == x || b[i] == y` (`b[i]` may never have been read), stores, calls, another step than one, elements that move in different directions.
 
-@SCANRESULT@
+**Off, because it does not pay.** 174 programs, rule off against on: 21 change, mean cycles +0.05%, instructions +0.10%. The best are FreeBench neural, bc and spiff (-1.1 to -1.2% cycles, within the noise of
+one run), the worst is SIBsim4 (+6.3%), whose match loops end after a few elements: the count over the first six steps alone costs that much. A first version, with bounds and pointers set up before the
+first step, was no better (+0.10%, SIBsim4 +3.6%). In long runs it is 4 to 9 times as fast (table above, match and string length, measured with the rule on), so a program that has them
+can ask for it. To have it on by default somebody must know the length of the runs, from `-fprofile-use` for instance.
 
 Tests of both: `tests/hip/vector/bytes.c` (every length 0 to 70, a hit at every place, unmapped pages right behind it, overlap, look-alikes), `fuzz_bytes.py`, `masknum.c`.
 

@@ -46,12 +46,13 @@ for t in forms_as forms_enc; do
 done
 
 # 4. near misses must not be vectorised; guarded loops must take the scalar path
+# (nm_not, nm_cmp_value and no_cmpval of ifelse.c, a comparison as a number, are vector loops since the mask is made 0 or 1: masknum.c)
 gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
 cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
-[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 5 ] && ok "near misses + reassoc: only the three floating-point reductions, the 64-bit maximum and the downward loop change" || bad "near misses + reassoc"
+[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 7 ] && ok "near misses + reassoc: only the three floating-point reductions, the 64-bit maximum, the downward loop and two comparisons as numbers change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: \|: nm_not: \|: nm_cmp_value: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 21 ] && ok "near misses: none vectorised, promoted or exchanged, 21 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
@@ -76,7 +77,7 @@ gcc -O1 -ffp-contract=off -w $T/ifelse.c -o $W/ie.gcc && $W/ie.gcc > $W/ie.ref
 cc -fvectorize-report $T/ifelse.c -o $W/ie.vec; cp $W/cc.err $W/ie.rep
 [ -x $W/ie.vec ] && timeout 60 $W/ie.vec | cmp -s - $W/ie.ref && ok "if / else: $(wc -l < $W/ie.ref) results equal to gcc" || bad "if / else: results"
 miss=; for f in $(grep -o "^\(static I gs; \)\?NI [A-Za-z]* if_[a-z0-9_]*(" $T/ifelse.c | sed 's/.* //; s/(//'); do grep ": $f: " $W/ie.rep | grep -q "elements per vector" || miss="$miss $f"; done
-[ -z "$miss" ] && ! grep ": no_" $W/ie.rep | grep -q "elements per vector" && ok "if / else: the right loops changed" || bad "if / else: which loops changed$miss"
+[ -z "$miss" ] && ! grep ": no_" $W/ie.rep | grep -v ": no_cmpval: " | grep -q "elements per vector" && grep ": no_cmpval: " $W/ie.rep | grep -q "elements per vector" && ok "if / else: the right loops changed" || bad "if / else: which loops changed$miss"
 for v in GPUCC_VECTORIZE=0 GPUCC_VECTOR_UNROLL=1 GPUCC_VECTOR_UNROLL=4 GPUCC_VECTOR_FP_REASSOC=1; do
   rm -f $W/ie.v; env $v $R 120 $G $T/ifelse.c -o $W/ie.v 2>/dev/null; [ -x $W/ie.v ] && timeout 60 $W/ie.v | cmp -s - $W/ie.ref && ok "if / else [$v]" || bad "if / else [$v]"
 done
@@ -132,7 +133,7 @@ for k in 1 2 3; do python3 $T/fuzz_index.py $k 60 > $W/fi$k.c; gcc -O1 -fwrapv -
   rm -f $W/fi.vec; cc $W/fi$k.c -o $W/fi.vec && timeout 60 $W/fi.vec | cmp -s - $W/fi.ref && ok "60 random loops with index temporaries or counting down, seed $k" || bad "60 random loops with index temporaries, seed $k"; done
 # 7c. stepped pointers, structure members, plain char (signed and unsigned)
 for t in walk member char counter lap masknum bytes; do
-  gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep
+  gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; GPUCC_VECTOR_SCAN=1 cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep
   [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: equal to gcc" || bad "$t"; rm -f $W/wm.vec
   GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 GPUCC_VECTOR_COUNTER=0 GPUCC_VECTOR_LAP=0 cc $T/$t.c -lm -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with the switches off" || bad "$t, off"; rm -f $W/wm.vec
 done
