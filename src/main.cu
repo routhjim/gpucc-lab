@@ -131,6 +131,7 @@ struct CliOpts {
     bool std_c23 = false;          // -std=gnu23 ...
     bool no_warnings = false;      // -w
     std::vector<std::pair<std::string, std::string>> prefix_map;      // -ffile-prefix-map=old=new, -fmacro-prefix-map=
+    std::string gnuc = getenv("GPUCC_GNUC") ? getenv("GPUCC_GNUC") : "";      // -fgnuc-version=4.2.1: the gcc this compiler says it is; "0" or nothing: none
     bool pp_only = false, pp_markers = true;      // -E, without -P
     bool deps = false, deps_only = false, dep_no_sys = false, dep_phony = false;      // -MD; -M; -MM and -MMD; -MP
     std::string dep_file, dep_link; std::vector<std::string> dep_targets, sys_dirs, as_flags;      // -MF; the program, if the same command links it; -MT and -MQ, as they go into the file; -isystem
@@ -142,6 +143,7 @@ struct CliOpts {
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
     bool vector_interchange = !(getenv("GPUCC_VECTOR_INTERCHANGE") && getenv("GPUCC_VECTOR_INTERCHANGE")[0] == '0');   // exchange loop nests whose inner loop walks down a column
     bool clone = !(getenv("GPUCC_CLONE") && getenv("GPUCC_CLONE")[0] == '0');   // one copy of a static function per set of constant arguments (clone_rewrite.hpp)
+    bool vector_lap = !(getenv("GPUCC_VECTOR_LAP") && getenv("GPUCC_VECTOR_LAP")[0] == '0');      // the remainder of a loop as one overlapping vector
     bool vector_counter = !(getenv("GPUCC_VECTOR_COUNTER") && getenv("GPUCC_VECTOR_COUNTER")[0] == '0');      // the loop counter as a value, a plain number as a condition
     bool vector_members = !(getenv("GPUCC_VECTOR_MEMBERS") && getenv("GPUCC_VECTOR_MEMBERS")[0] == '0');      // structure members in loops
     bool vector_walk = !(getenv("GPUCC_VECTOR_WALK") && getenv("GPUCC_VECTOR_WALK")[0] == '0');      // loops that step pointers as loops with subscripts
@@ -414,9 +416,10 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-U" && i + 1 < argc) { opt.defines.push_back(std::string("#undef ") + argv[++i]); }
         else if (a.rfind("-U", 0) == 0 && a.size() > 2) { opt.defines.push_back("#undef " + a.substr(2)); }
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
-        else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
+        else if (a == "-mcmodel=kernel") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
-        else if (a == "-fPIE" || a == "-fpie") { opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+        else if (a == "-fPIE" || a == "-fpie" || a == "-fno-PIE" || a == "-fno-pie") {   // (the code is the same: it fits both kinds of program)
+            opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a.rfind("-fvisibility=", 0) == 0) {
             const std::string v = a.substr(13);
             if (v != "default" && v != "hidden" && v != "protected" && v != "internal") { fprintf(stderr, "gpucc: error: unknown visibility '%s'\n", v.c_str()); return false; }
@@ -483,10 +486,11 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if ((a == "-soname" || a == "-Wl,-soname") && i + 1 < argc) { const std::string n = argv[++i]; opt.link_flags.push_back("-Wl,-soname," + (n.rfind("-Wl,", 0) == 0 ? n.substr(4) : n)); }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
-                 a == "-pthread" || a == "-static" || a == "-shared" || a == "-rdynamic") {
+                 a == "-pthread" || a == "-static" || a == "-shared" || a == "-rdynamic" || a == "-pie" || a == "-no-pie" || a == "-static-pie") {
             opt.link_flags.push_back(a);
         }
         else if (a.rfind("-ffile-prefix-map=", 0) == 0 || a.rfind("-fmacro-prefix-map=", 0) == 0) { const size_t e = a.find('='), q = a.find('=', e + 1); if (q != std::string::npos) opt.prefix_map.push_back({a.substr(e + 1, q - e - 1), a.substr(q + 1)}); }
+        else if (a.rfind("-fgnuc-version=", 0) == 0) { opt.gnuc = a.substr(15); if (opt.gnuc == "0") opt.gnuc.clear(); }
         else if (a == "-E") { opt.pp_only = true; }
         else if (a == "-P") { opt.pp_markers = false; }
         else if (a == "-") { opt.inputs.push_back("-"); }
@@ -837,7 +841,7 @@ static bool write_deps(const CliOpts& opt, const HostVfsBuilder& v, const std::v
 
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     if (opt.deps_only) {                     // -M, -MM: no GPU for that
-        HostVfsBuilder v; v.prefix_map = opt.prefix_map; const auto f = v.build_host(opt.inputs, opt.inc_dirs, opt.builtin_inc, opt.defines, opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11, nullptr, 0u, nullptr);
+        HostVfsBuilder v; v.prefix_map = opt.prefix_map; v.gnuc = opt.gnuc; const auto f = v.build_host(opt.inputs, opt.inc_dirs, opt.builtin_inc, opt.defines, opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11, nullptr, 0u, nullptr);
         return !f.empty() && write_deps(opt, v, f) ? 0 : 1;
     }
     int out_dir_fd = -1;
@@ -900,7 +904,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     // In --daemon mode: 100%-sound Tier-1 VRAM Snapshot (mtime+size+ino+dir validated!) reuses
     // GpuVfs + Pass0 + Template + HeaderCache + Multi-PCH in VRAM in ~2ms (ZERO H2D, ZERO Pass0, ZERO PCH!)
     auto t0 = std::chrono::high_resolution_clock::now();
-    HostVfsBuilder vfs_b; vfs_b.prefix_map = opt.prefix_map; vfs_b.asm_text = opt.pp_only && std::find(opt.defines.begin(), opt.defines.end(), "__ASSEMBLER__=1") != opt.defines.end();
+    HostVfsBuilder vfs_b; vfs_b.prefix_map = opt.prefix_map; vfs_b.gnuc = opt.gnuc; vfs_b.asm_text = opt.pp_only && std::find(opt.defines.begin(), opt.defines.end(), "__ASSEMBLER__=1") != opt.defines.end();
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
     bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
@@ -935,7 +939,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
         env_key.push_back('\0');
-        env_key.append(opt.builtin_inc); env_key.push_back('\0'); for (const auto& m : opt.prefix_map) { env_key.append(m.first + "=" + m.second); env_key.push_back('\0'); }
+        env_key.append(opt.builtin_inc); env_key.push_back('\0'); env_key.append(opt.gnuc); env_key.push_back('\0'); for (const auto& m : opt.prefix_map) { env_key.append(m.first + "=" + m.second); env_key.push_back('\0'); }
         for (const auto& s : opt.inc_dirs) { env_key.append("I:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.defines) { env_key.append("D:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.force_includes) { env_key.append("F:"); env_key.append(s); env_key.push_back('\0'); }
@@ -1324,7 +1328,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
-                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024) | (opt.vector_walk ? 0 : 2048) | (opt.vector_members ? 0 : 4096) | (opt.vector_counter ? 0 : 8192)) : 0);
+                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024) | (opt.vector_walk ? 0 : 2048) | (opt.vector_members ? 0 : 4096) | (opt.vector_counter ? 0 : 8192) | (opt.vector_lap ? 0 : 16384)) : 0);
         {   // small pointers: only with every file of the program in this wave
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
             if (opt.only_if_taken) rq.none = nothing_taken;
@@ -1937,7 +1941,7 @@ static bool ptr32_whole_program(const CliOpts& opt) {
     if (!opt.link_inputs.empty() || opt.prof_instrument || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
-    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return false;
+    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f != "-no-pie" && f.compare(0, 2, "-L") != 0) return false;
     return true;
 }
 
@@ -2011,7 +2015,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
             // (a static program cannot load the GPU libraries); their nests run their own loops, or use
             // the library of the program that loads them.
             bool stat = false, shared = false, want = !opt.gpu_kernel_files.empty();
-            for (const auto& lf : opt.link_flags) { stat |= lf == "-static"; shared |= lf == "-shared"; }
+            for (const auto& lf : opt.link_flags) { stat |= lf == "-static" || lf == "-static-pie"; shared |= lf == "-shared"; }
             if (!want && offload_on(opt) && !stat && !shared) {
                 for (const auto& o : objs) want = want || has_offload_nest(o);
                 for (const auto& li : opt.link_inputs) want = want || (!has_suffix(li, ".so") && has_offload_nest(li));
@@ -2140,7 +2144,7 @@ static int link_step_main(int argc, char** argv, const CliOpts& opt) {
     const int rc = run_compile_and_link(opt, nullptr);
     if (rc != 0 || opt.compile_only || !opt.inputs.empty() || opt.link_inputs.empty()) return rc;
     // The plain program is there. From here on every way out leaves it as it is.
-    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return no("the option " + f);
+    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f != "-no-pie" && f.compare(0, 2, "-L") != 0) return no("the option " + f);
     std::vector<gpucc_link::Recipe> rs; std::vector<gpucc_link::Place> at; std::string why; bool archive = false;
     auto add = [&](const gpucc_link::Recipe& r, const std::string& p) {
         gpucc_link::Place a; a.dir = a.norm(std::filesystem::absolute(p, ec).parent_path().string()); a.own = a.norm(std::filesystem::absolute(opt.builtin_inc, ec).string()); rs.push_back(r); at.push_back(a);

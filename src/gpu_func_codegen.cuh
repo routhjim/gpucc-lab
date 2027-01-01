@@ -3264,11 +3264,21 @@ struct FuncCompilerT {
         return emit_branch_cond_slow(tid, jump_if_zero);
     }
 
-    // Emit symbol address into `dst_reg` (PIE-safe GOTPCREL for userspace, direct PC32 under -mcmodel=kernel/-fno-PIE!)
+    // Emit symbol address into `dst_reg` (PIE-safe GOTPCREL for userspace, direct PC32 under -mcmodel=kernel!)
     // `for_access`: the address is only the base of a load or store of the object (`x`, `x.f`, `x = v`), not a
     // value the program computes with (`&x`, an array name).
     __device__ __noinline__ void emit_sym_addr(uint8_t dst_reg, uint32_t sid, bool for_access = false) {
         const SymRec& s = env->syms[sid];
+        if (s.tls) {
+            // The variable's distance from the thread pointer (`initial-exec`: right in programs and libraries; the linker makes a constant of it
+            // where it can), plus the thread pointer, which stands at fs:0.
+            if (is_kernel_model()) tu_diag(*env, TUD_THREAD_LOCAL);
+            const uint8_t t = dst_reg == R11 ? R10 : R11;
+            a.mov_rip_got(dst_reg, sid, 1u);
+            a.mov_ri64(t, 0ull); a.set_next_seg(2u); a.mov_rm64(t, t, 0);
+            a.add_rr64(dst_reg, t);
+            return;
+        }
         if (is_kernel_model()) {
             if (for_access && s.kind == SYM_VAR && kernel_rip_access) {
                 // Reads and writes of a global go through RIP like gcc's: the kernel's early boot code runs
@@ -3627,6 +3637,11 @@ struct FuncCompilerT {
                             pcval[i] = gadd;
                         } else {
                             cur.pos = arg_s[i]; cur.end = arg_e[i];
+                            if (arg_e[i] == arg_s[i] + 1u && cur.kind() == TK_IDENT && pt.kind == TY_PTR) {      // a local array: see unr_local_array
+                                const int32_t al = find_local(cur.tok_val(), cur.tok_str(), cur.tok_len());
+                                if (al >= 0 && sc->locals[al].kind == 0 && (env->types[sc->locals[al].type_id].kind == TY_ARRAY ||
+                                                                            (sc->locals[al].known_kind == 0 && sc->locals[al].enum_val == LV_TO_ARRAY))) pcval[i] = LV_TO_ARRAY;
+                            }
                             ExprVal av = gen_assign(depth + 1);
                             uint32_t dt = ty_decay(*env, av.type_id);
                             if (!ty_is_agg(pt) || ty_is_wide(pt)) emit_cast(dt, pr.type_id);
@@ -9395,6 +9410,7 @@ struct FuncCompilerT {
             skip_gnu_attrs(cur, *env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
             decl_tid = ty_apply_mode(*env, decl_tid, dattr.mode);
 
+            if (dattr.tls && (!(flags & (SF_STATIC | SF_EXTERN)) || env->types[decl_tid].kind == TY_FUNC)) tu_diag(*env, TUD_THREAD_LOCAL);
             if (name_tok != UINT32_MAX) {
                 uint64_t nh = cur.ts->d_val[name_tok];
                 uint32_t no = cur.ts->d_off[name_tok];
@@ -9417,12 +9433,14 @@ struct FuncCompilerT {
                         sr.linkage = LINK_EXTERN; sr.section = SEC_UNDEF;
                         sid = tu_add_sym(*env, env->sym_hash, sr);
                     }
+                    if (sid >= 0 && dattr.tls) env->syms[sid].tls = 1;
                     // behind a local of the same name: in this block the name means the global
                     if (sid >= 0 && env->syms[sid].kind == SYM_VAR && find_local(nh, cur.ts->d_src + no, nl) >= 0)
                         add_local(nh, tag_cur_off(no), nl, env->types[env->syms[sid].type_id].is_complete ? env->syms[sid].type_id : decl_tid, sid, 1);
                 } else if (flags & SF_STATIC) {
                     // Static local variable -> emit into TU .data / .bss with unique synthetic name!
                     bool has_init = cur.match(TK_ASSIGN);
+                    if (dattr.tls) tls_decl(*env, dattr, dflags, has_init);
                     if (has_init && env->types[decl_tid].kind == TY_ARRAY && !env->types[decl_tid].is_complete) {
                         uint32_t cnt = 0;
                         const TypeRec& bt = env->types[env->types[decl_tid].base];
@@ -9463,6 +9481,7 @@ struct FuncCompilerT {
                     sr.kind      = SYM_VAR;
                     sr.linkage   = LINK_STATIC;
                     sr.is_defined = 1;
+                    sr.tls = dattr.tls;
 
                     if (has_init) {
                         uint32_t sec_off_t = tag_cur_off(dattr.sec_off);
@@ -10242,7 +10261,7 @@ struct FuncCompilerT {
                     op.kind = 3; op.imm_val = iv; continue;
                 }
                 uint32_t gsid = 0; int64_t gadd = 0;
-                if (try_extract_global_sym_expr(op.expr_s, op.expr_e, false, gsid, gadd)) {
+                if (try_extract_global_sym_expr(op.expr_s, op.expr_e, false, gsid, gadd) && !env->syms[gsid].tls) {
                     op.kind = 4; op.sym_id = gsid; op.imm_val = gadd; continue;
                 }
                 // String-literal immediate `"i"(__FILE__)` (e.g. Linux CONFIG_DEBUG_BUGVERBOSE `__bug_table`)!
@@ -10270,7 +10289,8 @@ struct FuncCompilerT {
             }
             if (op.allow_mem && !op.allow_reg) {
                 uint32_t gsid = 0; int64_t gadd = 0;
-                if (try_extract_global_sym_expr(op.expr_s, op.expr_e, true, gsid, gadd)) {
+                if (try_extract_global_sym_expr(op.expr_s, op.expr_e, true, gsid, gadd) &&
+                    !env->syms[gsid].tls && !((env->tgt.fe_off & FE_PIC) && sym_via_got(*env, env->syms[gsid]))) {      // (those have no address of their own in the code)
                     op.kind = 2; op.sym_id = gsid; op.imm_val = gadd; continue;
                 }
                 op.kind = 1; // mem_reg: will allocate addr reg below!
@@ -11474,15 +11494,25 @@ struct FuncCompilerT {
         if (u.cost > UNR_MAX_TOKS && !u.arr) u.arr = unr_local_array(u.body_s, u.body_e, h);
         return u.cost <= (u.arr ? UNR_ARR_TOKS : UNR_MAX_TOKS);
     }
-    // Do the tokens [s, e) subscript a local array by the variable with name hash h, as in `v[i]` or `v[k][i]`?
+    // Do the tokens [s, e) subscript a local array by the variable with name hash h: `v[i]`, `v[k][i]`, `v[i * 4 + 1]`, `v[x + i * 4]`?
     __device__ __noinline__ bool unr_local_array(uint32_t s, uint32_t e, uint64_t h) const {
         for (uint32_t p = s + 1u; p + 2u < e; p++) {
-            if (__ldg(cur.kinds + p) != TK_LBRACK || __ldg(cur.kinds + p + 1u) != TK_IDENT || __ldg(cur.vals + p + 1u) != h || __ldg(cur.kinds + p + 2u) != TK_RBRACK) continue;
+            if (__ldg(cur.kinds + p) != TK_LBRACK) continue;
+            // a short subscript of names, numbers, `+`, `-` and `*`, the variable among them
+            uint32_t q = p + 1u; bool has = false;
+            while (q < e && q < p + 12u) {
+                const uint8_t k = __ldg(cur.kinds + q);
+                if (k == TK_IDENT) has = has || __ldg(cur.vals + q) == h;
+                else if (k != TK_INT && k != TK_PLUS && k != TK_MINUS && k != TK_STAR && k != TK_LPAREN && k != TK_RPAREN) break;
+                q++;
+            }
+            if (!has || q >= e || __ldg(cur.kinds + q) != TK_RBRACK) continue;
             uint32_t b = p - 1u;
             for (int k = 0; k < 2 && b > s + 3u && __ldg(cur.kinds + b) == TK_RBRACK && __ldg(cur.kinds + b - 2u) == TK_LBRACK; k++) b -= 3u;
             if (__ldg(cur.kinds + b) != TK_IDENT || __ldg(cur.kinds + b - 1u) == TK_DOT || __ldg(cur.kinds + b - 1u) == TK_ARROW) continue;
             const int32_t l = find_local(__ldg(cur.vals + b), nullptr, __ldg(cur.lens + b));
-            if (l >= 0 && sc->locals[l].kind == 0 && env->types[sc->locals[l].type_id].kind == TY_ARRAY) return true;
+            if (l >= 0 && sc->locals[l].kind == 0 && (env->types[sc->locals[l].type_id].kind == TY_ARRAY ||
+                                                      (sc->locals[l].known_kind == 0 && sc->locals[l].enum_val == LV_TO_ARRAY))) return true;
         }
         return false;
     }

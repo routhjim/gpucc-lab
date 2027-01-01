@@ -869,7 +869,8 @@ struct X64IrRec {
     __device__ __forceinline__ void lea_rip_reloc(uint8_t d, uint32_t tid, int32_t addend, uint8_t tkind) {
         emit_ir(IR_LEA_RIP_RELOC, d, tkind, tid, (uint32_t)addend);
     }
-    __device__ __forceinline__ void mov_rip_got(uint8_t d, uint32_t sym_id) { emit_ir(IR_MOV_RIP_GOT, d, 0, sym_id); }
+    // tls: not the address but the distance from the thread pointer (r2 = 1)
+    __device__ __forceinline__ void mov_rip_got(uint8_t d, uint32_t sym_id, uint8_t tls = 0u) { emit_ir(IR_MOV_RIP_GOT, d, tls, sym_id); }
     __device__ __forceinline__ void mov_sym_32s(uint8_t d, uint32_t sym_id) { emit_ir(IR_MOV_SYM_32S, d, 0, sym_id); }
 
     __device__ __forceinline__ void add_rr64(uint8_t d, uint8_t s)  { emit_ir(IR_ADD_RR64, d, s); }
@@ -1962,7 +1963,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_LEA:        a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
             case IR_LEA_RIP_RELOC: a.lea_rip_reloc(o.r1, (uint32_t)o.imm, (int32_t)o.aux, o.r2); break;
             case IR_PROF_INC:      a.prof_inc((uint32_t)o.imm); break;
-            case IR_MOV_RIP_GOT:   a.mov_rip_got(o.r1, (uint32_t)o.imm); break;
+            case IR_MOV_RIP_GOT:   a.mov_rip_got(o.r1, (uint32_t)o.imm, o.r2); break;
             case IR_MOV_SYM_32S:   a.mov_sym_32s(o.r1, (uint32_t)o.imm); break;
             case IR_ADD_RR64: a.add_rr64(o.r1, o.r2); break;
             case IR_SUB_RR64: a.sub_rr64(o.r1, o.r2); break;

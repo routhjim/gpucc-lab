@@ -15,13 +15,13 @@ plain pipeline (section "Off means off"). It works by itself: nothing has to be 
     GPUCC_VECTOR_UNROLL=1|2|4                   # vectors per pass (default: 4 for pure reductions, 2 with stores)
     GPUCC_VECTOR_COPY=1                         # also 16-byte moves for memcpy(d, s, 16|32|48|64); no gain measured
     GPUCC_VECTOR_WALK=0                         # section "Stepped pointers" off
+    GPUCC_VECTOR_LAP=0                          # section "The remainder" off
     GPUCC_VECTOR_COUNTER=0                      # section "The counter as a value" off
     GPUCC_VECTOR_MEMBERS=0                      # section "Structure members" off
     GPUCC_VECTOR_TIGHT=0                        # section "Constant trip counts, countdowns" off
     GPUCC_VECTOR_INTERCHANGE=0                  # no exchange of loop nests (section "Loop nests")
 
-The vectoriser is never applied with `-mno-sse`, with `-mcmodel=kernel` (or `-fno-pie`, which selects
-the same code model in gpucc), or when `GPUCC_VECTOR_ISA` is set to anything but `avx2`.
+The vectoriser is never applied with `-mno-sse`, with `-mcmodel=kernel`, or when `GPUCC_VECTOR_ISA` is set to anything but `avx2`.
 
 On by default for hosted builds (`VECTORIZE_DEFAULT` in `src/main.cu`); `-fno-vectorize` or `GPUCC_VECTORIZE=0` turn it off.
 
@@ -544,6 +544,16 @@ A reduction may have several terms, `r = r ^ (i + 1) ^ a[i]`, if the accumulator
 global variable (`j < J + BLOCK`); no stored range may touch it, one more test at run time. bmm: 4.06 -> 0.12 of gcc -O3, which does not exchange them.
 
 Tests: `tests/hip/vector/counter.c`; `fuzz_ifelse.py` and `fuzz_walk.py` write such loops too.
+
+## The remainder (`GPUCC_VECTOR_LAP`, on)
+
+143 bytes are four vectors of 32 and 15 single bytes. What is left behind the last whole vector is done by one more vector that overlaps the one before and ends with the last
+element. That does some elements twice, so it is taken only when this changes nothing: every statement of the loop stores, no stored element is read, there is no
+sum and no value kept for after the loop, the counter is not used as a value, and the loop does not work in place. The last one is a question for run time where pointers are
+involved, because the overlap tests let `d == s` pass; then the scalar loop does the remainder as before. Seen in an answer of the language model, which
+turned viterbi's copy loops into `memcpy` of 143 bytes: 2.83 -> 1.98 of gcc -O3, instructions -49%.
+
+Tests: `tests/hip/vector/lap.c` (every length, in place, shifted by one), loops with constant counts in `fuzz_walk.py`.
 
 ## Constant-size copies (`GPUCC_VECTOR_COPY=1`, off by default)
 

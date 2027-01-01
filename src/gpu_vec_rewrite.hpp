@@ -56,6 +56,7 @@ struct Options {
     int  unroll = 0;           // vectors per loop pass: 1, 2 or 4; 0 = choose (4 for pure reductions, 2 with stores)
     std::vector<size_t> keep_from;   // source offsets of nests that stay as written (their exchange gave no vector loop)
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
+    bool lap = true;           // the remainder as one vector that overlaps the last one (GPUCC_VECTOR_LAP=0: off)
     bool counter = true;       // the loop counter as a value: a[i] = i * k (GPUCC_VECTOR_COUNTER=0: off)
     bool members = true;       // `s->n`, `s->x[i]`, `g.tab[i]` like variables and arrays (GPUCC_VECTOR_MEMBERS=0: off)
     bool walk = true;          // loops that step pointers become loops with subscripts, see walk() (GPUCC_VECTOR_WALK=0: off)
@@ -1467,8 +1468,14 @@ private:
     std::string jname, pname, bound_text;
     std::vector<std::string> groups;   // one pointer each: the element `name[...]` it points at on entry
     // address of the vector a reference touches in this pass
+    // What is left behind the last whole vector, in one more vector that overlaps the one before (`lap`): it ends with the last element. Only when doing
+    // some elements twice changes nothing: every statement stores, no stored element is read, and the loop does not work in place (`d == s`,
+    // which the overlap tests let pass: LAP_TEST in the text stands for that question until they are known).
+    bool lap = false;
+    long lap_off = -1;                  // a constant trip count: where that vector starts
+    static constexpr const char* LAP_TEST = "@LAP@";
     std::string addr(int ref) const {
-        const long off = refs[ref].off + (long)cur_copy * vf;
+        const long off = refs[ref].off + (lap_off >= 0 ? lap_off : (long)cur_copy * vf);
         std::string a = "(" + pname + std::to_string(refs[ref].group) + (no_j ? std::string() : " + " + jname);
         if (off > 0) a += " + " + std::to_string(off); else if (off < 0) a += " - " + std::to_string(-off);
         return a + ")";
@@ -1481,7 +1488,7 @@ private:
         return -1;
     }
     std::string addr_two(int ref) const {
-        return "(" + pname + std::to_string(refs[ref].group) + (no_j ? std::string() : " + " + jname + " * 2") + " + " + std::to_string(pair_of(ref) + 2L * cur_copy * vf) + ")";
+        return "(" + pname + std::to_string(refs[ref].group) + (no_j ? std::string() : " + " + jname + " * 2") + " + " + std::to_string(pair_of(ref) + 2L * (lap_off >= 0 ? lap_off : (long)cur_copy * vf)) + ")";
     }
     struct R { int r; bool owned; };
     // An invariant value in every lane: in a register that lives for the whole loop (YMM8..15), or,
@@ -3445,6 +3452,11 @@ private:
                     if (dist < (const_trip >= 0 ? const_trip : (long)opt.min_vectors * vf)) { bad("an iteration reads or writes an element another iteration stores (constant distance)"); return false; }
                 }
             }
+            lap = opt.lap && !keep_last && !uses_counter && has_store;
+            for (auto& st : stmts) if (st.k != Stmt::TEMPSET && (st.k != Stmt::STORE || refs[st.ref].loaded)) lap = false;
+            for (auto& r : refs) if (r.col) lap = false;
+            for (auto& t : temps) if (t.outer) lap = false;
+            for (auto& n : N) if (n.op == Node::SQRT) lap = false;            // (it may call the library)
             if (fixed) {
                 if (!generate(1, keep_last, vec)) { if (why.empty()) bad("out of vector registers"); return false; }
                 return true;
@@ -3591,6 +3603,14 @@ private:
                 }
             }
         }
+        std::string in_place;            // LAP_TEST: no stored range is also read from
+        if (vec_ok && lap) {
+            for (size_t d = 0; d < refs.size(); d++) for (size_t r = 0; r < refs.size(); r++)
+                if (r != d && refs[d].stored && refs[r].loaded && refs[r].group != refs[d].group && !distinct(refs[d].name, refs[d].sym, refs[r].name, refs[r].sym))
+                    in_place += (in_place.empty() ? "" : " && ") + at(refs[d]) + " != " + at(refs[r]);
+            const std::string with = in_place.empty() ? "1" : in_place;
+            for (size_t p = vec.find(LAP_TEST); p != std::string::npos; p = vec.find(LAP_TEST, p)) vec.replace(p, strlen(LAP_TEST), with);
+        }
         for (size_t d = 0; d < refs.size(); d++) {
             if (!refs[d].stored) continue;
             // an invariant element that is only read, and every variable in memory, lie outside every stored range
@@ -3627,9 +3647,9 @@ private:
             for (char ch : lit) if (ch < '0' || ch > '9') lit.clear();
         }
         const std::string tmp = "__gvT" + id;
-        const bool exact = opt.tight && vec_ok && fixed && const_trip == (long)fixed * vf && !lit.empty() && !exact_mm;     // nothing is left behind the vectors (an exact maximum may have to run again there)
+        const bool exact = opt.tight && vec_ok && fixed && (const_trip == (long)fixed * vf || (lap && in_place.empty())) && !lit.empty() && !exact_mm;     // nothing is left behind the vectors (an exact maximum may have to run again there)
         // ---- registers kept over the enclosing loop ----
-        if (exact && row.on && (row.runs || declared) && ov.empty() && !in_regs && temps.empty() && mem.empty() && !row.names.count(var)) {
+        if (exact && const_trip == (long)fixed * vf && row.on && (row.runs || declared) && ov.empty() && !in_regs && temps.empty() && mem.empty() && !row.names.count(var)) {
             held.clear();
             bool ok = true, any = false;
             for (auto& st : stmts) {
@@ -3996,6 +4016,18 @@ private:
             tail.swap(body); body.swap(main_body);
             vf = vf0; wide = wide0;
         }
+        std::string lapped;
+        if (lap && fixed && !outer_mode && const_trip > (long)fixed * vf) {
+            std::string main_body; main_body.swap(body);
+            cur_copy = 0; lap_off = const_trip - vf;
+            for (auto& t : temps) t.reg = -1;
+            bool ok = true;
+            for (auto& st : stmts) ok = ok && gen_stmt(st, acc_reg);
+            lap_off = -1;
+            if (!ok) return false;
+            for (auto& t : temps) if (t.reg >= 0) { release(t.reg, true); t.reg = -1; }
+            lapped.swap(body); body.swap(main_body);
+        }
         cur_copy = 0;
         temp_regs = 0;
         // ---- after the loop: fold each accumulator's copies and lanes into the scalar ----
@@ -4081,12 +4113,16 @@ private:
             return true;
         }
         if (fixed) {
-            out = spill_decls + pre + body + var + " += " + std::to_string(fixed * vf) + "; " + post;
+            out = spill_decls + pre + body;
+            if (lapped.empty()) out += var + " += " + std::to_string(fixed * vf) + "; ";
+            else out += std::string("if (") + LAP_TEST + ") { " + lapped + var + " += " + std::to_string(const_trip) + "; } else { " + var + " += " + std::to_string(fixed * vf) + "; } ";
+            out += post;
         } else {
             out = spill_decls + "long " + jname + " = 0, __gvM" + id + " = __gvC" + id + " - " + std::to_string(step + (keep_last ? 1 : 0)) + "; ";
             out += pre;
             out += "while (" + jname + " <= __gvM" + id + ") { " + body + jname + " += " + std::to_string(step) + "; } ";
             if (unroll > 1 || halve) out += "__gvM" + id + " += " + std::to_string(step - vf1) + "; while (" + jname + " <= __gvM" + id + ") { " + tail + jname + " += " + std::to_string(vf1) + "; } ";
+            if (lap) out += "if (" + jname + " < __gvC" + id + " && (" + LAP_TEST + ")) { " + jname + " = __gvC" + id + " - " + std::to_string(vf1) + "; " + (unroll > 1 || halve ? tail : body) + jname + " = __gvC" + id + "; } ";
             out += var + " += " + jname + "; " + post;
         }
         if (neg_reg >= 0) {

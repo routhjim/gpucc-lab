@@ -25,5 +25,10 @@ for a in sys.argv[4:]:
         try: parts = B.prompt_parts(p, tg, pg, prof)
         except Exception as x: print(name, f, "tool:", str(x)[:100]); continue
         if parts is None or parts[0].count("\n") > 400: print(name, f, "not found as written, or too long"); continue
+        g = g3.get(f); k = B.hot_windows(p3, g["lo"], g["hi"], n=2) if g and g["hi"] else ""
+        if k: parts = parts[:3] + (parts[3] + "\n\n## The question\n\nBelow is the hottest machine code that gcc -O3 makes of the same function (%.0f million cycles; this compiler's takes %.0f). "
+            "Find ONE step that this compiler's code does in the hot loop and gcc's does not: a load or store that is repeated, a value computed twice, a branch, an address, a call, one element at a time instead of several. "
+            "Write the function so that this step disappears from the source itself, and begin the `note:` with `left out: ` and its name. If gcc's code does the same steps, answer `verdict: none`.\n\n```\n%s\n```" % (
+            p3["cnt"][0] / 1e6 * g["samples"] / p3["total"], next(r["mcyc"] for r in top if r["fn"] == f), k),)
         tg["file"] = os.path.basename(src); t = B.scrub(B.prompt_text(p, tg, *parts[:3], parts[3] + ("\n\n" + facts[f] if f in facts else "")))
         open("%s/todo/%03d.%s.%s.1.txt" % (Q, n, name, f), "w").write(t); print("%03d %s %s %d bytes, %.0f M cycles" % (n, name, f, len(t), next(r["mcyc"] for r in top if r["fn"] == f)), flush=True); n += 1

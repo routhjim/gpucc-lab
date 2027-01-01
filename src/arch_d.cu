@@ -1428,13 +1428,19 @@ __device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, 
     return false;
 }
 
-// Variables defined with a type gpucc does not have (ty_is_unsup). One block per TU.
+// Variables defined with a type gpucc does not have (ty_is_unsup), static initialisers with the address of a thread-local one. One block per TU.
 __global__ void k_unsup_vars(TuEnv* __restrict__ d_envs) {
     TuEnv& env = d_envs[blockIdx.x];
     const uint32_t n = env.num_syms < env.max_syms ? env.num_syms : env.max_syms;
     for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
         const SymRec& s = env.syms[i];
         if (s.kind == SYM_VAR && (s.is_defined || s.section != SEC_UNDEF)) tu_need_type(env, s.type_id, s.name_off, s.name_len);
+    }
+    // The address of a thread-local variable is no constant
+    const uint32_t nr = env.num_data_relocs < env.max_data_relocs ? env.num_data_relocs : env.max_data_relocs;
+    for (uint32_t i = threadIdx.x; i < nr; i += blockDim.x) {
+        const RelocRec& r = env.data_relocs[i];
+        if (r.target_kind == REL_SYM && r.target_id < n && env.syms[r.target_id].tls) tu_diag(env, TUD_THREAD_LOCAL);
     }
 }
 // __attribute__((visibility("hidden"))) on any declaration of a name, and #pragma GCC visibility. One thread per token, as in k_mark_noinline. An
@@ -1443,12 +1449,32 @@ __global__ void k_mark_vis(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __re
     const uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= n_tok || __ldg(ts.d_kind + t) != TK_IDENT) return;
     const uint64_t h = __ldg(ts.d_val + t);
-    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__")) return;
+    const bool weak = h == decl_fnv1a_cstr("weak") && t >= 2u && __ldg(ts.d_kind + t - 2u) == TK_HASH;      // #pragma weak
+    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__") && !weak) return;
     uint32_t tu0 = 0u, tu1 = num_tus;
     if (!over_all) {
         uint32_t lo = 0u, hi = num_tus;
         while (lo + 1u < hi) { const uint32_t m = (lo + hi) >> 1; if (d_tus[m].tok_start <= t) lo = m; else hi = m; }
         tu0 = lo; tu1 = lo + 1u;
+    }
+    if (weak) {
+        if (t + 1u >= n_tok || __ldg(ts.d_kind + t + 1u) != TK_IDENT) return;
+        const uint32_t tag = over_all ? 0x40000000u : 0u; const bool to = t + 3u < n_tok && __ldg(ts.d_kind + t + 2u) == TK_ASSIGN && __ldg(ts.d_kind + t + 3u) == TK_IDENT;
+        for (uint32_t u = tu0; u < tu1; u++) {
+            TuEnv& env = d_envs[u];
+            auto find = [&](uint32_t q) { return tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + q), ts.d_src + __ldg(ts.d_off + q), __ldg(ts.d_len + q)); };
+            int32_t sid = find(t + 1u);
+            if (sid >= 0 && (env.syms[sid].kind == SYM_FUNC || env.syms[sid].kind == SYM_VAR)) env.syms[sid].is_weak = 1;
+            if (!to || (sid >= 0 && env.syms[sid].is_defined)) continue;
+            const int32_t tg = find(t + 3u);
+            if (tg < 0 || !env.syms[tg].is_defined) continue;       // (a target of another file: gcc says nothing either)
+            if (sid < 0) {
+                SymRec sr{}; sr.name_hash = __ldg(ts.d_val + t + 1u); sr.name_off = __ldg(ts.d_off + t + 1u) | tag; sr.name_len = __ldg(ts.d_len + t + 1u); sr.type_id = env.syms[tg].type_id; sr.kind = env.syms[tg].kind; sr.section = SEC_UNDEF; sr.is_weak = 1;
+                sid = tu_add_sym(env, env.sym_hash, sr); if (sid < 0) continue;
+            }
+            SymRec& s = env.syms[sid]; s.alias_off = __ldg(ts.d_off + t + 3u) | tag; s.alias_len = __ldg(ts.d_len + t + 3u); s.is_alias = 1; s.linkage = LINK_GLOBAL; s.is_defined = 1;
+        }
+        return;
     }
     auto what = [&](uint32_t at, uint32_t skip) -> uint8_t {       // the word at token `at`, inside quotes (skip = 1) or not
         const char* p = ts.d_src + __ldg(ts.d_off + at) + skip; const uint32_t n = __ldg(ts.d_len + at) - 2u * skip;
@@ -5508,8 +5534,7 @@ __global__ void k_scan_unsupported_tokens(
     uint32_t bits = 0;
     for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
         uint8_t k = __ldg(d_kind + s + i);
-        if (k == TK_THREAD) bits |= TUD_THREAD_LOCAL;
-        else if (k == TK_COMPLEX) {
+        if (k == TK_COMPLEX) {
             // A typedef or an extern declaration that merely mentions _Complex (glibc's <bits/floatn.h>
             // has `typedef _Complex float __cfloat128 ...` for GNU C) generates no code: only a
             // definition or a use in a function body is refused.
@@ -6217,7 +6242,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
         { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
-        { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
+        { TUD_THREAD_LOCAL,  "unsupported: __thread / _Thread_local in this place" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
         { TUD_SYNC_BUILTIN,  "unsupported: a __sync_* or __atomic_* builtin gpucc does not have, or an atomic object that is no integer, pointer or floating type of 1, 2, 4 or 8 bytes" },
         { TUD_MS_STRUCT,     "unsupported: __attribute__((ms_struct)) layout" },
