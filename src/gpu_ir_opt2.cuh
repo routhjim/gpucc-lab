@@ -64,9 +64,10 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_FMIN    0x4u          // GPUCC_FMIN: smallest / largest value with its place without a branch (gpu_ir_fminmax.cuh)
 #define O2_SW_HOME    0x8u          // GPUCC_ARGHOME: arguments passed in memory stay where the caller put them (gpu_ir_arghome.cuh)
 #define O2_SW_FPFOLD  0x10u         // GPUCC_FPFOLD: floating-point arithmetic on constants (gpu_ir_fpfold.cuh)
+#define O2_SW_P32CMP  0x20u         // GPUCC_P32CMP: small pointers compared in their stored form (gpu_ir_p32cmp.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -5967,6 +5968,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_loopmem.cuh" // memory a loop reads again and again, in a register (o2p_stage)
 #include "gpu_ir_invload.cuh" // loads that do not change in a loop (o2i_stage)
 #include "gpu_ir_fpfold.cuh" // floating-point arithmetic on constants (o2q_stage)
+#include "gpu_ir_p32cmp.cuh"  // small pointers compared in their stored form (o2j_stage)
 #include "gpu_ir_fminmax.cuh" // smallest / largest without a branch (o2n_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_arghome.cuh" // arguments passed in memory (o2h_stage)
@@ -6649,6 +6651,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags |= 0x10u;
         sy.sync();
     }
+    if ((sw2 & O2_SW_P32CMP) && (passes & (1u << 20)) && S != nullptr) o2j_stage(sy, ops, n, L, P, c_s, c_e);
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
     if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e, (sw2 & O2_SW_INVLD) ? 16u : 2u);
     if (sw2 & O2_SW_INVLD) {

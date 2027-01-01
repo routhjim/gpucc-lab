@@ -5942,9 +5942,24 @@ void gpu_build_multi_pch(
     k_arch_d_decl_deferred_structs<<<p_struct_w, 1>>>(
         out_pch.pch_ts, d_pch_dstr, d_next + 10, max_pch_dstr, d_next + 16,
         (TuEnv*)out_pch.d_pch_envs, d_dscr);
-    for (uint32_t lp = 0; lp < 10u; lp++) {
-        k_arch_d_layout_deferred_structs<<<sm_cnt_p * 2u, 128>>>(
-            d_pch_dstr, d_next + 10, max_pch_dstr, (TuEnv*)out_pch.d_pch_envs, lp + 2u, (lp == 9u) ? 1u : 0u);
+    {   // A structure is laid out in the round after the ones it contains: as many rounds as they are nested, as long as each brings
+        // some on. What is left then contains a type that never becomes complete.
+        static DevBuf s_pend;
+        uint32_t* const d_left = s_pend.ensure<uint32_t>((size_t)max_pch_dstr + 1u);
+        uint32_t left = UINT32_MAX;
+        for (uint32_t lp = 0; lp < 240u && left > 0u; lp++) {
+            const bool count = lp >= 5u;      // (most are done after a few: no look at the number before)
+            if (count) CUDA_CHECK(cudaMemsetAsync(d_left, 0, sizeof(uint32_t)));
+            k_arch_d_layout_deferred_structs<<<sm_cnt_p * 2u, 128>>>(
+                d_pch_dstr, d_next + 10, max_pch_dstr, (TuEnv*)out_pch.d_pch_envs, lp + 2u, 0u, count ? d_left + 1 : nullptr, count ? d_left : nullptr);
+            if (!count) continue;
+            uint32_t now = 0u;
+            CUDA_CHECK(cudaMemcpy(&now, d_left, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+            if (now >= left) break;
+            left = now;
+        }
+        if (left > 0u) k_arch_d_layout_deferred_structs<<<sm_cnt_p * 2u, 128>>>(
+            d_pch_dstr, d_next + 10, max_pch_dstr, (TuEnv*)out_pch.d_pch_envs, 250u, 1u);
     }
     if (tr_p) CUDA_CHECK(cudaEventRecord(pe2));
     k_arch_d_decl_deferred_funcs<<<sm_cnt_p * 16u, 32>>>(
@@ -6495,17 +6510,20 @@ static bool arch_d_backend_pass(
         uint32_t* d_pin = d_pend_a;
         uint32_t* d_pout = d_pend_b;
         uint32_t* d_pcnt = d_bumps + 21;
-        for (uint32_t lp = 1u; lp < 10u && h_pend > 0u; lp++) {
+        bool last = false;   // (rounds as long as each brings some structures on, see the precompiled headers; then the rest is forced)
+        for (uint32_t lp = 1u; h_pend > 0u; lp++) {
             layout_passes++;
             CUDA_CHECK(cudaMemsetAsync(d_pcnt, 0, sizeof(uint32_t)));
             uint32_t lg = (h_pend + 127u) / 128u;
             if (lg > sm_cnt * 4u) lg = sm_cnt * 4u;
             k_arch_d_layout_deferred_structs_list<<<lg, 128>>>(
-                d_def_structs, d_pin, h_pend, max_def_structs, d_envs, lp + 2u, (lp == 9u) ? 1u : 0u,
-                (lp == 9u) ? nullptr : d_pout, (lp == 9u) ? nullptr : d_pcnt);
-            if (lp == 9u) break;
+                d_def_structs, d_pin, h_pend, max_def_structs, d_envs, last ? 250u : lp + 2u, last ? 1u : 0u,
+                last ? nullptr : d_pout, last ? nullptr : d_pcnt);
+            if (last) break;
+            const uint32_t before = h_pend;
             CUDA_CHECK(cudaMemcpy(&h_pend, d_pcnt, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             if (h_pend > max_def_structs) h_pend = max_def_structs;
+            last = h_pend >= before || lp >= 240u;
             std::swap(d_pin, d_pout);
             d_pcnt = (d_pcnt == d_bumps + 21) ? (d_bumps + 20) : (d_bumps + 21);
         }
@@ -7466,7 +7484,9 @@ static bool arch_d_backend_pass(
         static const uint32_t s_home = []() { const char* e = getenv("GPUCC_ARGHOME"); return (e && atoi(e) == 0) ? 0u : O2_SW_HOME; }();
         // GPUCC_FMIN=0: `if (x < best) { best = x; place = p; }` on double / float keeps its branch (gpu_ir_fminmax.cuh)
         static const uint32_t s_fmin = []() { const char* e = getenv("GPUCC_FMIN"); return (e && atoi(e) == 0) ? 0u : O2_SW_FMIN; }();
-        const uint32_t o2_sw2 = (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf);      // the second word of switches (O2_SW_*)
+        // GPUCC_P32CMP=0: small pointers are decoded before they are compared (gpu_ir_p32cmp.cuh)
+        static const uint32_t s_p32cmp = []() { const char* e = getenv("GPUCC_P32CMP"); return (e && atoi(e) == 0) ? 0u : O2_SW_P32CMP; }();
+        const uint32_t o2_sw2 = (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp;      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of

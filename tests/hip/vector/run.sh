@@ -47,9 +47,9 @@ done
 gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
 cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
-[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 3 ] && ok "near misses + reassoc: only the three floating-point reductions change" || bad "near misses + reassoc"
+[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 4 ] && ok "near misses + reassoc: only the three floating-point reductions and the 64-bit maximum change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source" | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 16 ] && ok "near misses: none vectorised, promoted or exchanged, 16 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
@@ -57,7 +57,7 @@ gcc -O1 -ffp-contract=off -w $T/columns.c -o $W/col.gcc && $W/col.gcc > $W/col.r
 cc -fvectorize-report $T/columns.c -o $W/col.vec; cp $W/cc.err $W/col.rep
 want() { for f in $(grep -o "^NI [A-Za-z]* $1[a-z0-9]*(" $T/columns.c | sed 's/.* //; s/(//'); do grep ": $f: " $W/col.rep | grep -q "$2" || { echo "  $f: no '$2'"; return 1; }; done; }
 [ -x $W/col.vec ] && timeout 60 $W/col.vec | cmp -s - $W/col.ref && ok "columns: $(wc -l < $W/col.ref) results equal to gcc" || bad "columns: results"
-want col_ "elements per vector" && want row_ "scalar(s) as rows" && want al_ "elements per vector" && want mm_ "elements per vector" && ! grep ": no_" $W/col.rep | grep -v "in the order of the source" | grep -q "elements per vector\|exchanged" && ok "columns: the right loops changed" || bad "columns: which loops changed"
+want col_ "elements per vector" && want row_ "scalar(s) as rows" && want al_ "elements per vector" && want mm_ "elements per vector" && ! grep ": no_" $W/col.rep | grep -v "in the order of the source\|: no_mmlong: \|: no_mmflt: " | grep -q "elements per vector\|exchanged" && ok "columns: the right loops changed" || bad "columns: which loops changed"
 for v in GPUCC_VECTORIZE=0 GPUCC_VECTOR_UNROLL=1 GPUCC_VECTOR_UNROLL=4; do
   rm -f $W/col.v; env $v $R 120 $G $T/columns.c -o $W/col.v 2>/dev/null; [ -x $W/col.v ] && timeout 60 $W/col.v | cmp -s - $W/col.ref && ok "columns [$v]" || bad "columns [$v]"
 done
@@ -105,6 +105,15 @@ cc -fvectorize-report $T/tricks.c -o $W/tr.vec; cp $W/cc.err $W/tr.rep; NP=$(gre
 [ -x $W/tr.vec ] && timeout 60 $W/tr.vec | cmp -s - $W/tr.ref && [ "$NP" = 5 ] && [ "$NX" = 4 ] && ! grep -qE ": (n_[a-z]+|m_diffhdr): .*(split at|exchanged)" $W/tr.rep \
   && ok "tricks: $NP split loops, $NX nests, equal to gcc" || bad "tricks ($NP split, $NX nests)"
 GPUCC_VECTORIZE=0 cc $T/tricks.c -o $W/tr.off && timeout 60 $W/tr.off | cmp -s - $W/tr.ref && ok "tricks, vectoriser off" || bad "tricks, vectoriser off"
+
+# 7b. constant trip counts inside another loop, loops that count down to zero; look-alikes stay as they are
+gcc -O1 -w $T/tight.c -o $W/ti.gcc && $W/ti.gcc > $W/ti.ref
+cc -fvectorize-report $T/tight.c -o $W/ti.vec; cp $W/cc.err $W/ti.rep
+[ -x $W/ti.vec ] && timeout 60 $W/ti.vec | cmp -s - $W/ti.ref && [ "$(grep -c "kept over the enclosing loop" $W/ti.rep)" = 11 ] && [ "$(grep -c "counted instead.*elements per vector" $W/ti.rep)" = 4 ] \
+  && ! grep -qE ": (moves|reads_sum|reads_row|overlap|sad24|sad_h|best_f|best_d): .*kept over|: d_sum: .*counted" $W/ti.rep && grep -q ": given: .*1 overlap test" $W/ti.rep && grep -q ": st: .*1 overlap test" $W/ti.rep && ok "constant trip counts, countdowns" || bad "constant trip counts, countdowns"
+GPUCC_VECTOR_TIGHT=0 cc -fvectorize-report $T/tight.c -o $W/ti.off; [ -x $W/ti.off ] && timeout 60 $W/ti.off | cmp -s - $W/ti.ref && ! grep -qE "kept over|counted instead" $W/cc.err && ok "the same with GPUCC_VECTOR_TIGHT=0" || bad "the same with GPUCC_VECTOR_TIGHT=0"
+for k in 1 2 3; do python3 $T/fuzz_tight.py $k 60 > $W/ft$k.c; gcc -O1 -fwrapv -ffp-contract=off -w $W/ft$k.c -o $W/ft.gcc && $W/ft.gcc > $W/ft.ref
+  cc $W/ft$k.c -o $W/ft.vec && timeout 60 $W/ft.vec | cmp -s - $W/ft.ref && ok "60 random loops of these kinds, seed $k" || bad "60 random loops of these kinds, seed $k"; done
 # 6. the twelve loop kernels: checksums equal to gcc's
 gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loops.c -lm -o $W/loops.vec \
   && [ "$($W/loops.gcc | awk '{print $1, $2}')" = "$(timeout 120 $W/loops.vec | awk '{print $1, $2}')" ] && ok "loop kernels with -fvectorize" || bad "loop kernels with -fvectorize"

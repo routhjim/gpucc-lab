@@ -14,6 +14,7 @@ plain pipeline (section "Off means off"). It works by itself: nothing has to be 
                                                 # GPUCC_VECTOR_FP_REASSOC=1): results then differ in rounding
     GPUCC_VECTOR_UNROLL=1|2|4                   # vectors per pass (default: 4 for pure reductions, 2 with stores)
     GPUCC_VECTOR_COPY=1                         # also 16-byte moves for memcpy(d, s, 16|32|48|64); no gain measured
+    GPUCC_VECTOR_TIGHT=0                        # section "Constant trip counts, countdowns" off
     GPUCC_VECTOR_INTERCHANGE=0                  # no exchange of loop nests (section "Loop nests")
 
 The vectoriser is never applied with `-mno-sse`, with `-mcmodel=kernel` (or `-fno-pie`, which selects
@@ -186,6 +187,11 @@ calls the scalar function once after the loop if so (`errno` is the only observa
 value is the same). Because that moves the write of `errno`, a loop with `sqrt` is not rewritten
 when it touches `int` or character elements through a pointer (such an lvalue could be `errno`
 itself). `sqrt` under a condition is not recognised.
+
+**Largest and smallest value**, in any spelling (`if (a[i] > m) m = a[i];`, `m = m >= e ? m : e;`): 32-bit integers, `long`, `float` and `double`, and accumulators
+of 8 or 16 bits if the elements are of that type. Floating point needs no switch, every bit is as the source leaves it: `vmaxpd` is the comparison of the source, false for a
+NaN. Two cases cannot be told from the lanes: a result of zero has the sign of the zero met first, and in `m = m > e ? m : e` a NaN takes the place of `m`, so that the order counts. Then
+nothing is taken over and the scalar loop runs from the start. 0.45 -> 0.06 ns an element; gcc -O3 leaves these loops scalar. Not in loops that store, and not for `unsigned long`. Test: `tests/hip/minmax.c`.
 
 **Averages of bytes** `d[i] = (a[i] + b[i] + 1) >> 1` over `unsigned char`, also nested (`(((a+b+1)>>1) + ((c+d+1)>>1) + 1) >> 1`), use
 `vpavgb`, 8 elements at a time from a count of 8 on: blocks in video code are 8 or 16 wide (x264 1.40 -> 1.31 times gcc's cycles). Test: `tests/hip/byteavg.c`.
@@ -441,6 +447,41 @@ when the same element is also read unconditionally.
 
 Kernel seconds (minimum of 3): covariance 2.33 -> 0.126 (gcc -O3 0.87), gramschmidt 2.32 -> 0.174
 (1.21), floyd-warshall MEDIUM 0.110 -> 0.0088 (0.050). Tests: `tests/hip/vector/tricks.c`.
+
+## Constant trip counts, countdowns (`GPUCC_VECTOR_TIGHT`, on)
+
+Found by comparing function by function with gcc -O3 ([llm-rewrite-3.md](llm-rewrite-3.md)). `GPUCC_VECTOR_TIGHT=0`
+turns all of them off.
+
+**No rest loop.** When a constant trip count is a multiple of the vector, nothing is left behind the vectors: the second
+copy of the loop, its test and the `T` variable are not written. (An exact floating-point maximum or minimum keeps it: that
+loop does the work again when a NaN or a zero was met.) A sum of absolute differences over one vector no longer
+starts from a register of zeros, and for 8 bytes or fewer the empty upper sum is not added.
+
+**Registers kept over the enclosing loop.** The loop around such a loop often does nothing but step integers and pointers:
+
+    for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) sum += abs(p[x] - q[x]);  p += sp; q += sq; }
+    for (k = 0; k < 16; k++) for (j = 0; j < 16; j++) sum[j] += a[16 * i + k] * b[16 * k + j];
+
+Accumulators then stay in vector registers for all passes and the lanes are added once, behind the outer loop. Elements that
+every pass loads and stores again (`sum[0 .. 15]`) are loaded once in front and stored once behind; before, each pass
+waited for the store of the one before. Conditions: the outer body holds nothing but the inner loop and, behind it, `+ - * & << =` and steps
+of local integers and pointers, whose names are neither accumulators nor part of a kept element; no overlap test is
+needed; for kept elements the outer loop runs at least once (both ends are literals), no other reference goes through the same pointer, and
+they need at most 6 registers. The additions per element happen in the source's order, so floating point is bit-identical.
+
+**Broadcast from memory.** An array element that every lane needs (`a[16 * i + k]` above) is broadcast straight from memory. Loaded with `movss` first,
+it kept the upper half of `ymm0`, the result of the pass before, and every pass waited for the last one: 8.5 cycles a pass in
+lud's inner loop instead of 3.
+
+**Countdowns.** `do { m = *--p; *p = e(m); } while (--n);` and `do { *--p = e; } while (--n);`, where `e` uses only local numbers, become a
+counted loop over `p[-n .. -1]`, which is then scanned like any other. Each step touches its own element only, so the order is free; `m`, `p` and `n` get
+the values they had behind the loop.
+
+**Overlap tests** between an array declared in the function (not `static`) and a pointer parameter that the function never
+assigns are left out: the caller cannot have passed the address of an array that did not exist yet.
+
+Tests: `tests/hip/vector/tight.c` (with look-alikes), `fuzz_tight.py` (random loops of these kinds).
 
 ## Constant-size copies (`GPUCC_VECTOR_COPY=1`, off by default)
 

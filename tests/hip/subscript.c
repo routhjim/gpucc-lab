@@ -50,6 +50,12 @@ static int big_off(const char *p, long j) { return p[j + 1000000] + p[j - 4]; }
 static double fl(const double *d, int i) { return d[i + 1] - d[i - 1] + d[(i)]; }
 static uint64_t K[20];
 static uint64_t glob(unsigned i, int j) { return K[i + 3] ^ K[j + 3] ^ K[(i + 9) - 8] ^ K[j - 1]; }
+// the number in front: 2[a], in every place an address is taken
+struct Rev { int a, b; unsigned n : 3; }; static int ra[10]; static struct Rev rs[4]; static short rm[3][5];
+static void reversed(int i, unsigned char c, struct Rev *q) {
+    long l = 3; int *p = ra; printf("rev %d %d %d %d %d %d\n", (int)(&2[ra] - ra), (int)(&i[ra] - ra), (int)(&l[p] - ra), (int)(&c[rs] - rs), (int)(&i[rs].b - &rs[0].a), (int)((&(i + 1)[p] + 1) - ra));
+    2[ra] = 5; i[p] += 2; l[ra] = 9; c[rs].b = 4; 7[ra]++; --c[p]; q->n[ra] = 11; 2[1[rm]] = 6; int *r = &c[rs].b; short *t = &3[2[rm]]; *t = 8; printf("rev %d %d %d %d %d %d %d %d %d\n", ra[2], ra[3], rs[1].b, *r, *&2[p], ra[7], ra[1], ra[5], rm[1][2] * 10 + rm[2][3]);
+}
 int main(void) {
     printf("sched %u %u\n", sched(1u), sched(0xdeadbeefu));
     struct S s; unsigned char *raw = (unsigned char *)&s;
@@ -72,5 +78,6 @@ int main(void) {
     printf("fl %g\n", fl(d, 2));
     for (int i = 0; i < 20; i++) K[i] = 0x9e3779b97f4a7c15ull * (unsigned)(i + 1);
     printf("glob %llx %llx\n", (unsigned long long)glob(4u, 5), (unsigned long long)glob(0u, 1));
+    { struct Rev q = { 0, 0, 5 }; reversed(2, 1, &q); }
     return 0;
 }
