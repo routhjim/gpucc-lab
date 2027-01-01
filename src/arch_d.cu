@@ -267,6 +267,7 @@ __global__ void k_clone_pch_envs(
         dst.rodata_size     = rsz;
         dst.data_size       = dsz;
         dst.bss_size        = src.bss_size;
+        dst.base[0] = rsz; dst.base[1] = dsz; dst.base[2] = src.bss_size;
         for (int k = 0; k < 3; k++) dst.sec_align[k] = src.sec_align[k];
         dst.num_data_relocs = ndr;
         dst.synth_used      = ssz;
@@ -5863,7 +5864,11 @@ static void fill_unwritten(void* p, size_t bytes) {
     if (v >= 0 && bytes) CUDA_CHECK(cudaMemset(p, v, bytes));
 }
 
+#endif
+#include "gpu_seclayout.cuh"
+#if GPUCC_PARTS & GPUCC_PART_HOST
 struct ArchDPool {
+    DevBuf pieces, piece_cnt, lay_refs, lay_tu, lay_dr, lay_sy, lay_cd, lay_mv, lay_tmp, lay_ord;
     DevBuf types, fields, params, syms, shash, thash;
     DevBuf rodata, data, drelocs, synth, envs;
     DevBuf csecs, cdata, asm_text;
@@ -5906,6 +5911,7 @@ struct ArchDPool {
 
     void release_all() {
         types.release(); fields.release(); params.release(); syms.release();
+        pieces.release(); piece_cnt.release(); lay_refs.release(); lay_tu.release(); lay_dr.release(); lay_sy.release(); lay_cd.release(); lay_mv.release(); lay_tmp.release(); lay_ord.release();
         shash.release(); thash.release(); rodata.release(); data.release();
         drelocs.release(); synth.release(); envs.release();
         csecs.release(); cdata.release(); asm_text.release();
@@ -6337,6 +6343,13 @@ static bool arch_d_backend_pass(
     fill_unwritten(d_all_synth, (size_t)num_tus * MAX_SYNTH_TU);
     fill_unwritten(d_all_asm_txt, tu_as_off[num_tus]);
 
+    // places handed out in .rodata, .data and .bss (gpu_seclayout.cuh); GPUCC_SAME_OBJECT=0: no log, the layout depends on timing
+    static const bool same_object = !(getenv("GPUCC_SAME_OBJECT") && getenv("GPUCC_SAME_OBJECT")[0] == '0');
+    const uint32_t piece_cap = (uint32_t)std::min<size_t>((size_t)ts.total_tokens / 2u + (size_t)num_tus * 4096u + 65536u, 16u << 20);
+    SecPiece*     d_pieces      = same_object ? P.pieces.ensure<SecPiece>(piece_cap) : nullptr;
+    uint32_t*     d_piece_cnt   = P.piece_cnt.ensure<uint32_t>(4);
+    CUDA_CHECK(cudaMemsetAsync(d_piece_cnt, 0, sizeof(uint32_t) * 4));
+
     auto be_t0 = std::chrono::high_resolution_clock::now();
     // When use_pch is true, k_clone_pch_envs fills shash/thash AND zeroes ONLY unused tails [ns..max_syms) & [dsz..data_cap)!
     // Eliminates 1.91 GB of redundant synchronous cudaMemset per wave on Linux!
@@ -6361,6 +6374,7 @@ static bool arch_d_backend_pass(
         e.data            = d_all_data    + tu_da_off[t];  e.data_cap        = tu_da_cap[t];
         e.data_relocs     = d_all_drelocs + tu_dr_off[t];  e.max_data_relocs = tu_dr_cap[t];
         e.synth_names     = d_all_synth   + (size_t)t * MAX_SYNTH_TU;   e.synth_cap       = MAX_SYNTH_TU;
+        e.pieces = d_pieces; e.piece_cnt = d_piece_cnt; e.piece_cap = piece_cap; e.tu_index = t;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
         e.tgt             = gpucc_target_cfg_ref();
@@ -7638,11 +7652,17 @@ static bool arch_d_backend_pass(
         static const uint32_t s_vregs = []() { const char* e = getenv("GPUCC_VREGS"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 1u; }();
         const bool vregs = (s_vregs & 1u) && s_opt2 && !(compile_flags & CF_KERNEL_MODEL);
         const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
+        // GPUCC_VREG_EARLY=1: the stage stands in the place of the frame-slot and ranges stages, the rest of opt2 goes on behind it (k_vreg_rest);
+        // 2: and once more behind the loop stage. Default 0: behind the loop stage only.
+        static const uint32_t s_vr_early = []() { const char* e = getenv("GPUCC_VREG_EARLY"); return e ? (uint32_t)atoi(e) : 0u; }();
+        const uint32_t vr_early = (vregs && d_o2_work && d_o2_slot && (s_opt2 & 4096u)) ? s_vr_early : 0u;
         // GPUCC_INVLOAD=0: loads that give the same value in every iteration stay in the loop (gpu_ir_invload.cuh)
         static const uint32_t s_invld = []() { const char* e = getenv("GPUCC_INVLOAD"); return (e && atoi(e) == 0) ? 0u : O2_SW_INVLD; }();
         // GPUCC_FPFOLD=0 (or -frounding-math): floating-point arithmetic on constants is left to the program (gpu_ir_fpfold.cuh)
         // GPUCC_SEARCH=0: loops that look for an element go one element at a time (gpu_ir_search.cuh)
         static const uint32_t s_srch = []() { const char* e = getenv("GPUCC_SEARCH"); return (!(e && atoi(e) == 0) && !getenv("GPUCC_ENABLE_LEAN") && !getenv("GPUCC_DUAL_LEAN")) ? O2_SW_SEARCH : 0u; }();
+        // GPUCC_BLOCKCSE=0: a value computed again in the same straight run of code is computed again (gpu_ir_blockcse.cuh)
+        static const uint32_t s_bcse = []() { const char* e = getenv("GPUCC_BLOCKCSE"); return (e && atoi(e) == 0) ? 0u : O2_SW_BCSE; }();
         static const uint32_t s_fpf = []() { const char* e = getenv("GPUCC_FPFOLD"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPFOLD; }();
         // GPUCC_ARGHOME=0: an argument passed in memory is used from the function's own frame (gpu_ir_arghome.cuh)
         static const uint32_t s_home = []() { const char* e = getenv("GPUCC_ARGHOME"); return (e && atoi(e) == 0) ? 0u : O2_SW_HOME; }();
@@ -7654,7 +7674,7 @@ static bool arch_d_backend_pass(
         static const uint32_t s_p32cmp = []() { const char* e = getenv("GPUCC_P32CMP"); return (e && atoi(e) == 0) ? 0u : O2_SW_P32CMP; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
-        const uint32_t o2_sw2 = s_fpconst | (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall |
+        const uint32_t o2_sw2 = s_fpconst | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_bcse |
             ((gpucc_target_cfg_ref().isa & (TGT_AVX2 | TGT_BMI1 | TGT_BMI2)) == (TGT_AVX2 | TGT_BMI1 | TGT_BMI2) ? s_srch : 0u);      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
@@ -7680,7 +7700,8 @@ static bool arch_d_backend_pass(
             CUDA_CHECK(cudaMemcpy(&h_sum, d_o2_ctl + O2C_SUM_LEN, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
             VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
-                      P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, o2_passes, s_opt2b, o2_tgt_w, s_vregs >> 1, big_min, total_funcs,
+                      P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, d_o2_work, warp_blocks * 4u, (o2_sw2 & ~(O2_SW_EARLY | O2_SW_VREG)) | O2_SW_RESUME | (vr_early == 2u ? O2_SW_VREG : 0u),
+                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) ^ (vr_early ? VR_EARLY_MODE : 0u), big_min, total_funcs,
                       getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu, o2_sw2};
             uint32_t h_st[VRC_LIST];
             const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
@@ -7692,7 +7713,10 @@ static bool arch_d_backend_pass(
                 fprintf(stderr, "[vregs] %s %.1f ms\n", what, std::chrono::duration<double, std::milli>(t - vt).count()); vt = t;
             };
             lap("before");
-            for (int step = 0; step < 2; step++) {
+            // stage | rest of opt2 from the loop stage on; or stage | opt2 from the frame-slot stage on (| stage | from the loop stage on)
+            for (int pass = 0; pass < (vr_early == 2u ? 4 : 2); pass++) {
+                const int step = (pass & 1) ? ((vr_early && pass == 1) ? 2 : 1) : 0;
+                if (pass == 2) va.mode &= ~(VR_FACTS | VR_SPARE);
                 CUDA_CHECK(cudaMemsetAsync(d_vc, 0, VRC_LIST * sizeof(uint32_t)));
                 if (step == 0 && (s_vregs & 0x100u)) { continue; }   // testing: the two halves of opt2 without the stage
                 // The long functions run beside the short ones, on a stream of their own.
@@ -7700,14 +7724,15 @@ static bool arch_d_backend_pass(
                 if (!s_vr) CUDA_CHECK(cudaStreamCreateWithFlags(&s_vr, cudaStreamNonBlocking));
                 uint32_t n_big = 0u;
                 if (big_min != 0xFFFFFFFFu) {
-                    k_vreg_list<<<(total_funcs + 255u) / 256u, 256>>>(va, (uint32_t)step);
+                    k_vreg_list<<<(total_funcs + 255u) / 256u, 256>>>(va, step ? 1u : 0u);
                     CUDA_CHECK(cudaMemcpy(&n_big, d_vc + VRC_BIG, sizeof(uint32_t), cudaMemcpyDeviceToHost));
                     if (n_big > O2_BIG_CAP) n_big = O2_BIG_CAP;
                 }
-                if (n_big) { if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); }
-                if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
+                if (n_big) { if (step == 2) k_vreg_rest_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS, 0, s_vr>>>(va); }
+                if (step == 2) k_vreg_rest<<<warp_blocks, 128>>>(va); else if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
+                if (vst && getenv("GPUCC_VREGS_STAT")[0] == '2') { CUDA_CHECK(cudaStreamSynchronize(0)); const auto t = std::chrono::high_resolution_clock::now(); fprintf(stderr, "[vregs] (short functions %.1f ms)\n", std::chrono::duration<double, std::milli>(t - vt).count()); }
                 if (n_big) CUDA_CHECK(cudaStreamSynchronize(s_vr));
-                lap(step ? "rest" : "stage");
+                lap(step == 2 ? "opt2 behind it" : step ? "rest" : "stage");
                 if (step == 0 && vst) {
                     CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
                     static const char* const nm[VR_NREASON] = {"done", "nothing", "too long", "ops", "jumps", "room", "liveness", "walk", "CHECK"};
@@ -7806,6 +7831,16 @@ static bool arch_d_backend_pass(
     // Strings and static locals are added to the data arenas during code generation, and that is
     // also where unsupported constructs are noticed.
     if (check_tu_limits(true) == 1) return false;
+
+    if (same_object) {
+        auto l0 = std::chrono::high_resolution_clock::now();
+        uint32_t n_rel = 0;
+        CUDA_CHECK(cudaMemcpy(&n_rel, d_bumps + 3, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        SecLayout sl{P.lay_refs, P.lay_tu, P.lay_dr, P.lay_sy, P.lay_cd, P.lay_mv, P.lay_tmp, P.lay_ord};
+        const bool done = sl.run(d_envs, num_tus, d_jobs, total_funcs, d_reloc_arena, std::min<uint32_t>(n_rel, RELOC_ARENA_CAP), d_pieces, d_piece_cnt, piece_cap);
+        if (tr) fprintf(stderr, "[TRACE] same object: %s%s %.2f ms\n", done ? "placed" : "nothing placed", *sl.why ? (std::string(" (") + sl.why + ")").c_str() : "",
+                        std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - l0).count());
+    }
 
     // Fast 8-byte GPU check for Mini-GAS (1) / Full-GAS (2): skips 945KB h_envs_post D2H on non-kernel builds!
     auto tm_t0 = std::chrono::high_resolution_clock::now();

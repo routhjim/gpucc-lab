@@ -205,6 +205,9 @@ void gpu_frontend_set_idle(int mode);
 // common symbols). Applies to the gpu_run_backend_arch_d calls that follow.
 void gpu_backend_set_obj_opts(int mode);
 void gpu_backend_set_implicit_functions(bool on);
+// -E: gpu_run_frontend stops behind the preprocessor and leaves the text of each file of the wave here (markers: `# 12 "x.h"` where the file changes)
+struct PpOnly { bool on = false, markers = true; std::vector<std::string> text; };
+PpOnly& gpu_frontend_pp_only();
 void gpu_backend_set_visibility(uint32_t v);      // -fvisibility=: 0 default, 2 hidden, 3 protected, 4 internal
 
 std::vector<std::pair<uint32_t, std::string>> gpu_frontend_errors();   // of the last gpu_run_frontend: missing include files, #error, limits
