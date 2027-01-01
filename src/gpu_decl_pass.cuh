@@ -280,6 +280,8 @@ struct DeclAttrInfo {
     uint64_t cleanup_hash;
     uint32_t cleanup_off;
     uint32_t cleanup_len;
+    uint8_t  tls;        // __thread, _Thread_local
+    uint8_t  ifunc;      // alias_off is the name of a resolver (__attribute__((ifunc(".."))))
     uint8_t  mode;       // __attribute__((mode(..))): 0 = none, 1, 2, 4, 8, 16 = integer of that size, 0x44 = SF, 0x48 = DF, 0xFF = one we do not have
 };
 
@@ -385,6 +387,16 @@ static __device__ __noinline__ uint32_t tag_declare(TokCursor& cur, TuEnv& env, 
     return tu_add_tag(env, sr);
 }
 
+// A thread-local variable: the section it goes to, unless the program names one.
+__device__ __noinline__ void tls_decl(TuEnv& env, DeclAttrInfo& a, uint16_t& flags, bool init) {
+    flags &= (uint16_t)~SF_CONST;            // (.tdata is always writable: the copy for a new thread is made from it)
+    if (a.sec_len > 0) return;
+    const uint32_t o = tu_alloc_synth(env, 7u);
+    if (o == UINT32_MAX) { tu_diag(env, TUD_THREAD_LOCAL); return; }
+    const char* n = init ? ".tdata" : ".tbss"; const uint32_t l = init ? 6u : 5u;
+    for (uint32_t i = 0; i < l; i++) env.synth_names[o + i] = n[i];
+    env.synth_names[o + l] = '\0'; a.sec_off = o | 0x80000000u; a.sec_len = l;
+}
 // The type of a declaration with a mode: a scalar of the same kind and that size. What cannot be done is never the type as written.
 __device__ __noinline__ uint32_t ty_apply_mode(TuEnv& env, uint32_t tid, uint8_t mode) {
     if (!mode || tid >= env.max_types) return tid;
@@ -559,6 +571,7 @@ __device__ inline void skip_gnu_attrs(
     static constexpr uint64_t H_SECTION      = decl_fnv1a_cstr("section");
     static constexpr uint64_t H_PSECTION     = decl_fnv1a_cstr("__section__");
     static constexpr uint64_t H_ALIAS        = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS       = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE         = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE        = decl_fnv1a_cstr("__mode__");
@@ -578,8 +591,7 @@ __device__ inline void skip_gnu_attrs(
     while (cur.pos < cur.end) {
         uint8_t k = cur.kind();
         if (k == TK_EXTENSION || k == TK_NORETURN || k == TK_THREAD) {
-            // __thread / _Thread_local: there is no TLS support; the variable would be shared by all threads.
-            if (k == TK_THREAD) tu_diag(env, TUD_THREAD_LOCAL);
+            if (k == TK_THREAD) { if (attr) attr->tls = 1; else tu_diag(env, TUD_THREAD_LOCAL); }      // (only declarations of variables look at it)
             cur.pos++;
             continue;
         }
@@ -634,8 +646,9 @@ __device__ inline void skip_gnu_attrs(
                                 uint32_t so = cur.ts->d_off[i+2], sl = cur.ts->d_len[i+2];
                                 if (sl >= 2) { attr->sec_off = so + 1; attr->sec_len = sl - 2; }
                             }
-                        } else if ((h == H_ALIAS || h == H_PALIAS) && attr &&
+                        } else if ((h == H_ALIAS || h == H_PALIAS || h == H_IFUNC || h == H_PIFUNC) && attr &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN && cur.ts->d_kind[i+2] == TK_STR) {
+                            if (h == H_IFUNC || h == H_PIFUNC) attr->ifunc = 1;
                             if (i + 3 < cur.pos && cur.ts->d_kind[i+3] == TK_STR && env.synth_names) {
                                 uint32_t j = i + 2, tot = 0;
                                 while (j < cur.pos && cur.ts->d_kind[j] == TK_STR) {
@@ -3000,6 +3013,10 @@ __device__ inline bool try_parse_pragma_pack(TokCursor& cur, TuEnv& env) {
         if (cur.kind() == TK_LPAREN) cur.skip_balanced(TK_LPAREN, TK_RPAREN);
         return true;
     }
+    if (cur.kind() == TK_IDENT && cur.tok_len() == 4 && cur.tok_val() == decl_fnv1a_cstr("weak")) {     // weak name [= target]: k_mark_vis too
+        cur.pos += 2; if (cur.kind() == TK_ASSIGN) cur.pos += 2;
+        return true;
+    }
     if (cur.kind() == TK_IDENT && cur.tok_len() == 4 && cur.tok_val() == decl_fnv1a_cstr("pack")) {
         cur.pos++;
         if (cur.match(TK_LPAREN)) {
@@ -3789,7 +3806,7 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
             if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
                 skip_gnu_attrs(cur, env, dff, dfa, nullptr, nullptr, &mattr);
             }
-            ftid = ty_apply_mode(env, ftid, mattr.mode);
+            ftid = ty_apply_mode(env, ftid, mattr.mode); if (mattr.tls) tu_diag(env, TUD_THREAD_LOCAL);
             if ((uint32_t)nf < max_lf && lfields) {
                 FieldRec f{};
                 f.type_id = ftid;
@@ -4166,7 +4183,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 if (p < end_p && __ldg(kinds + p) == TK_IDENT) {
                     uint8_t nk = (p + 1 < end_p) ? __ldg(kinds + p + 1) : TK_EOF;
                     if (nk == TK_SEMI || nk == TK_COMMA) {
-                        ftid = ty_apply_mode(env, qtid, mattr.mode);
+                        ftid = ty_apply_mode(env, qtid, mattr.mode); if (mattr.tls) tu_diag(env, TUD_THREAD_LOCAL);
                         name_tok = p;
                         cur.pos = p + 1;
                         fast_ok = true;
@@ -4201,7 +4218,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 bw = (uint8_t)w;
             }
             skip_gnu_attrs(cur, env, dff, dfa, nullptr, nullptr, &mattr);
-            ftid = ty_apply_mode(env, ftid, mattr.mode);
+            ftid = ty_apply_mode(env, ftid, mattr.mode); if (mattr.tls) tu_diag(env, TUD_THREAD_LOCAL);
             if ((uint32_t)nf < max_lf && lfields) {
                 FieldRec f{};
                 f.type_id = ftid;
@@ -4297,7 +4314,9 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
     while (pos < end) {
         uint8_t k = __ldg(kinds + pos);
         switch (k) {
-            case TK_EXTENSION: case TK_NORETURN: case TK_THREAD:
+            case TK_THREAD: if (attr) attr->tls = 1; else tu_diag(env, TUD_THREAD_LOCAL);
+                pos++; continue;
+            case TK_EXTENSION: case TK_NORETURN:
                 pos++; continue;
             case TK_ATTRIBUTE: case TK_ALIGNAS: case TK_ASM:
                 cur.pos = pos;
@@ -4787,7 +4806,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
                         if (ak == TK_ATTRIBUTE || ak == TK_EXTENSION || ak == TK_NORETURN || ak == TK_THREAD || ak == TK_ALIGNAS || ak == TK_ASM) {
                             skip_gnu_attrs(cur, env, pf, pa, nullptr, nullptr, &pattr);
                         }
-                        ptid = ty_apply_mode(env, ptid, pattr.mode);
+                        ptid = ty_apply_mode(env, ptid, pattr.mode); if (pattr.tls) tu_diag(env, TUD_THREAD_LOCAL);
                     }
                     // Parameter array/function decay (C99 §6.7.5.3)
                     uint8_t pk = env.types[ptid].kind;
@@ -7300,6 +7319,7 @@ __device__ inline void run_tu_decl_pass_dev(
             uint32_t decl_tid = parse_declarator(cur, env, base_tid, name_tok, false, 0, nullptr, &dflags, &dalign, &dattr);
             skip_gnu_attrs(cur, env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
             decl_tid = ty_apply_mode(env, decl_tid, dattr.mode);
+            if (dattr.tls) { if (env.types[decl_tid].kind == TY_FUNC || (dflags & SF_TYPEDEF)) tu_diag(env, TUD_THREAD_LOCAL); else tls_decl(env, dattr, dflags, cur.kind() == TK_ASSIGN); }
             uint32_t asm_off = dattr.asm_off, asm_len = dattr.asm_len;
 
             // Handle K&R old-style function parameter declarations before '{' (rare, used in zlib!)
@@ -7427,14 +7447,14 @@ __device__ inline void run_tu_decl_pass_dev(
                         sr.linkage = (dflags & SF_STATIC) ? LINK_STATIC : ((dattr.alias_len > 0) ? LINK_GLOBAL : LINK_EXTERN);
                         sr.section = SEC_UNDEF; sr.is_defined = (dattr.alias_len > 0) ? 1 : 0;
                         sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
-                        sr.is_alias = (dattr.alias_len > 0) ? 1 : 0;
+                        sr.is_alias = (dattr.alias_len > 0) ? 1 + dattr.ifunc : 0;
                         sr.alias_off = dattr.alias_off; sr.alias_len = dattr.alias_len;
                         sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                         sid = tu_add_sym(env, env.sym_hash, sr);
                     } else {
                         if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
                         if (dattr.alias_len > 0) {
-                            env.syms[sid].is_alias = 1;
+                            env.syms[sid].is_alias = 1 + dattr.ifunc;
                             env.syms[sid].alias_off = dattr.alias_off;
                             env.syms[sid].alias_len = dattr.alias_len;
                             env.syms[sid].is_defined = 1;
@@ -7485,6 +7505,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                     }
 
+                    if (dattr.tls && sid >= 0) env.syms[sid].tls = 1;
                     note_decl_align(env, sid, dalign);
                     if (has_init && sid >= 0) {
                         const TypeRec& vt = env.types[decl_tid];
@@ -9996,6 +10017,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
     static constexpr uint64_t H_WEAK     = decl_fnv1a_cstr("weak");
     static constexpr uint64_t H_PWEAK    = decl_fnv1a_cstr("__weak__");
     static constexpr uint64_t H_ALIAS    = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS   = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE     = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE    = decl_fnv1a_cstr("__mode__");
@@ -10011,7 +10033,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
     auto skip_benign_attrs = [&](uint32_t& pos) -> bool {
         while (pos < semi_p) {
             uint8_t ak = __ldg(kinds + pos);
-            if (ak == TK_EXTENSION || ak == TK_THREAD || ak == TK_NORETURN) { pos++; continue; }
+            if (ak == TK_EXTENSION || ak == TK_NORETURN) { pos++; continue; }
             if (ak == TK_ATTRIBUTE) {
                 pos++;
                 if (pos >= semi_p || __ldg(kinds + pos) != TK_LPAREN) continue;
@@ -10026,7 +10048,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
                 for (uint32_t i = as; i < ae; i++) {
                     if (__ldg(kinds + i) == TK_IDENT) {
                         uint64_t h = __ldg(tvals + i);
-                        if (h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS ||
+                        if (h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS || h == H_IFUNC || h == H_PIFUNC ||
                             h == H_MODE || h == H_PMODE || h == H_CLEANUP || h == H_PCLEANUP ||
                             h == decl_fnv1a_cstr("aligned") || h == decl_fnv1a_cstr("__aligned__") ||
                             h == decl_fnv1a_cstr("gpucc_ptr32")) return false;
@@ -10045,7 +10067,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
     uint32_t ctid = UINT32_MAX;
     while (p < semi_p) {
         uint8_t pk = __ldg(kinds + p);
-        if (pk == TK_CONST || pk == TK_VOLATILE || pk == TK_RESTRICT || pk == TK_EXTENSION || pk == TK_THREAD) { p++; continue; }
+        if (pk == TK_CONST || pk == TK_VOLATILE || pk == TK_RESTRICT || pk == TK_EXTENSION) { p++; continue; }
         if (pk == TK_ATTRIBUTE) { if (!skip_benign_attrs(p)) return false; continue; }
         if (pk == TK_VOID) { hv = true; p++; continue; }
         if (pk == TK_BOOL) { hb = true; p++; continue; }
@@ -10369,6 +10391,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
     static constexpr uint64_t H_SECTION  = decl_fnv1a_cstr("section");
     static constexpr uint64_t H_PSECTION = decl_fnv1a_cstr("__section__");
     static constexpr uint64_t H_ALIAS    = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS   = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE     = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE    = decl_fnv1a_cstr("__mode__");
@@ -10794,7 +10817,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
                     if (k0 == TK_LBRACE || k0 == TK_RBRACE) reject = true;
                     else if (pd_before >= 2 && k0 == TK_IDENT) {
                         uint64_t ah = __ldg(tvals + pos);
-                        if (ah == H_ALIAS || ah == H_PALIAS ||
+                        if (ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
                             ah == H_MODE || ah == H_PMODE || ah == H_CLEANUP || ah == H_PCLEANUP) {
                             reject = true;
                         }
@@ -11441,6 +11464,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
     static constexpr uint64_t H_SECTION  = decl_fnv1a_cstr("section");
     static constexpr uint64_t H_PSECTION = decl_fnv1a_cstr("__section__");
     static constexpr uint64_t H_ALIAS    = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS   = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE     = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE    = decl_fnv1a_cstr("__mode__");
@@ -11870,7 +11894,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
                         if (k0 == TK_LBRACE || k0 == TK_RBRACE) reject = true;
                         else if (pd_before >= 2 && k0 == TK_IDENT) {
                             uint64_t ah = __ldg(tvals + pos);
-                            if (ah == H_ALIAS || ah == H_PALIAS ||
+                            if (ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
                                 ah == H_MODE || ah == H_PMODE || ah == H_CLEANUP || ah == H_PCLEANUP) {
                                 reject = true;
                             }
@@ -11966,6 +11990,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
                 if (p + 1u < chunk_e && __ldg(tvals + p + 1u) == decl_fnv1a_cstr("GCC")) {      // `# pragma GCC visibility push(hidden)`
                     p += 2u; span_end = p + 2u < chunk_e ? p + 2u : chunk_e;
                 }
+                else if (p + 2u < chunk_e && __ldg(tvals + p + 1u) == decl_fnv1a_cstr("weak")) { p += 3u; if (p + 1u < chunk_e && __ldg(kinds + p) == TK_ASSIGN) p += 2u; span_end = p; }
                 if (p + 2u < chunk_e && __ldg(kinds + p) == TK_IDENT &&
                     __ldg(kinds + p + 1u) == TK_IDENT && __ldg(kinds + p + 2u) == TK_LPAREN) {
                     p += 3u;
@@ -12731,6 +12756,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                     uint32_t decl_tid = parse_declarator(cur, env, ws.st_base_tid, name_tok, false, 0, nullptr, &dflags, &dalign, &dattr);
                     skip_gnu_attrs(cur, env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
                     decl_tid = ty_apply_mode(env, decl_tid, dattr.mode);
+                    if (dattr.tls) { if (env.types[decl_tid].kind == TY_FUNC || (dflags & SF_TYPEDEF)) tu_diag(env, TUD_THREAD_LOCAL); else tls_decl(env, dattr, dflags, cur.kind() == TK_ASSIGN); }
                     uint32_t asm_off = dattr.asm_off, asm_len = dattr.asm_len;
 
                     // K&R old-style function parameter declarations before '{'
@@ -12845,14 +12871,14 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 sr.linkage = (dflags & SF_STATIC) ? LINK_STATIC : ((dattr.alias_len > 0) ? LINK_GLOBAL : LINK_EXTERN);
                                 sr.section = SEC_UNDEF; sr.is_defined = (dattr.alias_len > 0) ? 1 : 0;
                                 sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
-                                sr.is_alias = (dattr.alias_len > 0) ? 1 : 0;
+                                sr.is_alias = (dattr.alias_len > 0) ? 1 + dattr.ifunc : 0;
                                 sr.alias_off = dattr.alias_off; sr.alias_len = dattr.alias_len;
                                 sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                                 tu_add_sym(env, env.sym_hash, sr);
                             } else {
                                 if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
                                 if (dattr.alias_len > 0) {
-                                    env.syms[sid].is_alias = 1;
+                                    env.syms[sid].is_alias = 1 + dattr.ifunc;
                                     env.syms[sid].alias_off = dattr.alias_off;
                                     env.syms[sid].alias_len = dattr.alias_len;
                                     env.syms[sid].is_defined = 1;
@@ -12914,7 +12940,8 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                             }
 
-                            note_decl_align(env, sid, dalign);
+                            if (dattr.tls && sid >= 0) env.syms[sid].tls = 1;
+                    note_decl_align(env, sid, dalign);
                             if (has_init && sid >= 0) {
                                 ensure_type_complete(env, &ts, decl_tid, (DeclScratchHdr*)dscr, 0);
                                 const TypeRec& vt = env.types[decl_tid];

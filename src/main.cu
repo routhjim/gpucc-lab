@@ -131,6 +131,7 @@ struct CliOpts {
     bool std_c23 = false;          // -std=gnu23 ...
     bool no_warnings = false;      // -w
     std::vector<std::pair<std::string, std::string>> prefix_map;      // -ffile-prefix-map=old=new, -fmacro-prefix-map=
+    std::string gnuc = getenv("GPUCC_GNUC") ? getenv("GPUCC_GNUC") : "";      // -fgnuc-version=4.2.1: the gcc this compiler says it is; "0" or nothing: none
     bool pp_only = false, pp_markers = true;      // -E, without -P
     bool deps = false, deps_only = false, dep_no_sys = false, dep_phony = false;      // -MD; -M; -MM and -MMD; -MP
     std::string dep_file, dep_link; std::vector<std::string> dep_targets, sys_dirs, as_flags;      // -MF; the program, if the same command links it; -MT and -MQ, as they go into the file; -isystem
@@ -489,6 +490,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             opt.link_flags.push_back(a);
         }
         else if (a.rfind("-ffile-prefix-map=", 0) == 0 || a.rfind("-fmacro-prefix-map=", 0) == 0) { const size_t e = a.find('='), q = a.find('=', e + 1); if (q != std::string::npos) opt.prefix_map.push_back({a.substr(e + 1, q - e - 1), a.substr(q + 1)}); }
+        else if (a.rfind("-fgnuc-version=", 0) == 0) { opt.gnuc = a.substr(15); if (opt.gnuc == "0") opt.gnuc.clear(); }
         else if (a == "-E") { opt.pp_only = true; }
         else if (a == "-P") { opt.pp_markers = false; }
         else if (a == "-") { opt.inputs.push_back("-"); }
@@ -839,7 +841,7 @@ static bool write_deps(const CliOpts& opt, const HostVfsBuilder& v, const std::v
 
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     if (opt.deps_only) {                     // -M, -MM: no GPU for that
-        HostVfsBuilder v; v.prefix_map = opt.prefix_map; const auto f = v.build_host(opt.inputs, opt.inc_dirs, opt.builtin_inc, opt.defines, opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11, nullptr, 0u, nullptr);
+        HostVfsBuilder v; v.prefix_map = opt.prefix_map; v.gnuc = opt.gnuc; const auto f = v.build_host(opt.inputs, opt.inc_dirs, opt.builtin_inc, opt.defines, opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11, nullptr, 0u, nullptr);
         return !f.empty() && write_deps(opt, v, f) ? 0 : 1;
     }
     int out_dir_fd = -1;
@@ -902,7 +904,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     // In --daemon mode: 100%-sound Tier-1 VRAM Snapshot (mtime+size+ino+dir validated!) reuses
     // GpuVfs + Pass0 + Template + HeaderCache + Multi-PCH in VRAM in ~2ms (ZERO H2D, ZERO Pass0, ZERO PCH!)
     auto t0 = std::chrono::high_resolution_clock::now();
-    HostVfsBuilder vfs_b; vfs_b.prefix_map = opt.prefix_map; vfs_b.asm_text = opt.pp_only && std::find(opt.defines.begin(), opt.defines.end(), "__ASSEMBLER__=1") != opt.defines.end();
+    HostVfsBuilder vfs_b; vfs_b.prefix_map = opt.prefix_map; vfs_b.gnuc = opt.gnuc; vfs_b.asm_text = opt.pp_only && std::find(opt.defines.begin(), opt.defines.end(), "__ASSEMBLER__=1") != opt.defines.end();
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
     bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
@@ -937,7 +939,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
         env_key.push_back('\0');
-        env_key.append(opt.builtin_inc); env_key.push_back('\0'); for (const auto& m : opt.prefix_map) { env_key.append(m.first + "=" + m.second); env_key.push_back('\0'); }
+        env_key.append(opt.builtin_inc); env_key.push_back('\0'); env_key.append(opt.gnuc); env_key.push_back('\0'); for (const auto& m : opt.prefix_map) { env_key.append(m.first + "=" + m.second); env_key.push_back('\0'); }
         for (const auto& s : opt.inc_dirs) { env_key.append("I:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.defines) { env_key.append("D:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.force_includes) { env_key.append("F:"); env_key.append(s); env_key.push_back('\0'); }
