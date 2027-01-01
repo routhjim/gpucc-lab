@@ -858,7 +858,7 @@ private:
         if (y->k != n.k) { error(t[at].off, w + " is already " + word(y) + " here"); return; }
         if (n.k == Sym::TYPEDEF) { if (differ(y->t, n.t) || (y->t->q ^ n.t->q) & (Q_CONST | Q_VOL)) error(t[at].off, "the type " + w + " was something else before: " + qn(y->t) + ", now " + qn(n.t)); return; }
         if (n.k == Sym::VAR && depth && n.sto != S_EXTERN) { error(t[at].off, w + " is declared twice in this block"); return; }
-        if (differ(y->t, n.t)) { if (d.kr || (n.k == Sym::FN && (!y->t->proto || !n.t->proto))) return; error(t[at].off, w + " was declared with another type before: " + (n.k == Sym::FN ? "the function differs in its result or parameters" : qn(y->t) + ", now " + qn(n.t))); return; }
+        if (differ(y->t, n.t)) { if ((d.kr || (n.k == Sym::FN && (!y->t->proto || !n.t->proto))) && !(n.k == Sym::FN && n.t->k == FUN && y->t->k == FUN && differ(y->t->b, n.t->b))) return; error(t[at].off, w + " was declared with another type before: " + (n.k == Sym::FN ? "the function differs in its result or parameters" : qn(y->t) + ", now " + qn(n.t))); return; }
         if (n.sto == S_STATIC && y->sto != S_STATIC && !y->inl && !n.inl) error(t[at].off, w + " is static here and was not before");
     }
     Sym* add(const Spec& s, const Decl& d) {
@@ -1454,6 +1454,7 @@ private:
         arms.push_back({a0, a1 - 1}); arms.push_back({a1, b0}); arms.push_back({b1, end});
         best.at = r.at; best.str = false; return best;
     }
+    static constexpr uint32_t NO = UINT32_MAX - 1, YES = UINT32_MAX;
     Ex builtin(std::string_view w, uint32_t at) {
         Ex r; r.at = at; if (k != LP) return r;
         adv();
@@ -1464,6 +1465,11 @@ private:
             step();
             while (k != RP) { if (eat(DOT) || eat(ARROW)) { if (!name_at(i)) missing("the name of a member"); step(); } else if (eat(LB)) { expr(); need(RB, "']'"); x = x->k == ARR ? x->b : &T_UNK; } else missing("')'"); }
             adv(); r.t = &T_ULONG; return r;
+        }
+        if (w == "types_compatible_p") {       // decided here for the same reason as _Generic; an answer stands in arms as { place, NO or YES }
+            const uint32_t a0 = t[at].off; const T x = type_name(); need(COMMA, "','"); const T y = type_name(); const uint32_t end = t[i].off + 1; need(RP, "')'");
+            r.t = &T_INT; const int c = exact(x) && exact(y) ? agree(unq(x), unq(y), false) : -1; if (c < 0) return r;
+            arms.push_back({a0, end}); arms.push_back({a0, c ? YES : NO}); r.known = true; r.v = c; return r;
         }
         std::vector<Ex> a; const bool choose = w == "choose_expr", va = w == "va_arg";
         const bool types = w == "va_arg" || w == "types_compatible_p" || w == "has_attribute" || w == "convertvector" || w == "bit_cast" || w == "tgmath" || w == "object_size" || w == "gpucc_vec" || w == "classify_type";
