@@ -95,7 +95,7 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
 // From the end of the run back. final: with the slots given out; else every value counts as kept, and what that saves is added up.
 // Sets what becomes of every op; returns how many ops the run has then.
 __device__ __noinline__ uint32_t o2u_back(const IrOp* ops, const uint32_t* __restrict__ L, uint32_t* __restrict__ S, uint32_t n, uint32_t t, uint32_t e, bool final) {
-    uint32_t live = (e < n && !o2u_end(ops[e - 1u])) ? L[e] : 0u, cnt = 0u;
+    uint32_t live = (e < n && !(o2_du(ops[e - 1u]).prop & O2P_STOP)) ? L[e] : 0u, cnt = 0u;      // (behind a jump table's IR_JTAB stand its entries, which lead on)
     for (uint32_t i = e; i-- > t;) {
         const IrOp o = ops[i];
         O2U_PREV(i) = O2U_A_DEAD;
