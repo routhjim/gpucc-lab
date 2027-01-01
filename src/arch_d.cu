@@ -990,6 +990,11 @@ __device__ __forceinline__ uint32_t fxv_skip(const TokenStreamSoA& ts, uint32_t 
     }
     return n;
 }
+// The name of the attribute vector_size at token q
+__device__ __forceinline__ bool fxv_is_vsize(const TokenStreamSoA& ts, uint32_t q) {
+    const uint32_t ln = ts.d_len[q];
+    return ln == 11u ? dev_streq_cstr(ts.d_src + ts.d_off[q], 11u, "vector_size") : ln == 15u && dev_streq_cstr(ts.d_src + ts.d_off[q], 15u, "__vector_size__");
+}
 __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d_fxv, uint32_t* __restrict__ d_map,
                          const uint32_t* __restrict__ d_prev, uint32_t mode) {
     const uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1004,6 +1009,21 @@ __global__ void k_fx_vol(TokenStreamSoA ts, uint32_t n, uint32_t* __restrict__ d
         if (ln == 9u) may_alias = dev_streq_cstr(ts.d_src + ts.d_off[p], 9u, "may_alias");
         else if (ln == 13u) may_alias = dev_streq_cstr(ts.d_src + ts.d_off[p], 13u, "__may_alias__");
         if (!may_alias) return;
+        // (Not a vector type: its loads and stores are IR_VEX ops, which have no facts and overlap everything, and an element of one gets none.)
+        for (uint32_t q = p, d = 0u; q-- > 0u && p - q < 64u;) {
+            const uint8_t k = ts.d_kind[q];
+            if (k == TK_RPAREN) d++;
+            else if (k == TK_LPAREN) { if (d == 0u) break; d--; }
+            else if (k == TK_ATTRIBUTE || k == TK_SEMI || k == TK_EOF) break;
+            else if (k == TK_IDENT && d == 0u && fxv_is_vsize(ts, q)) return;
+        }
+        for (uint32_t q = p + 1u, d = 0u; q < n && q < p + 64u; q++) {
+            const uint8_t k = ts.d_kind[q];
+            if (k == TK_LPAREN) d++;
+            else if (k == TK_RPAREN) { if (d == 0u) break; d--; }
+            else if (k == TK_SEMI || k == TK_EOF) break;
+            else if (k == TK_IDENT && d == 0u && fxv_is_vsize(ts, q)) return;
+        }
     } else if (mode == 0u) {
         if (k0 != TK_VOLATILE && k0 != TK_AUTO_TYPE) return;
     } else if (k0 == TK_IDENT) {
@@ -7685,6 +7705,8 @@ static bool arch_d_backend_pass(
         static const uint32_t s_fmin = []() { const char* e = getenv("GPUCC_FMIN"); return (e && atoi(e) == 0) ? 0u : O2_SW_FMIN; }();
         // GPUCC_XCALL=0: a floating-point value that lives across a call stays in the frame all its life (gpu_ir_xslot.cuh)
         static const uint32_t s_xcall = []() { const char* e = getenv("GPUCC_XCALL"); return (e && atoi(e) == 0) ? 0u : O2_SW_XCALL; }();
+        // GPUCC_XVEC=0: a vector goes through the frame from one statement to the next (gpu_ir_xvec.cuh)
+        static const uint32_t s_xvec = []() { const char* e = getenv("GPUCC_XVEC"); return (e && atoi(e) == 0) ? 0u : O2_SW_XVEC | (e && atoi(e) == 3 ? O2_SW_XNAN : 0u); }();
         // GPUCC_XMEM=0: a float / double in a part of the frame that a pointer may reach is loaded again at every use (o2m_stage)
         static const uint32_t s_xmem = []() { const char* e = getenv("GPUCC_XMEM"); return (e && atoi(e) == 0) ? 0u : O2_SW_XMEM; }();
         // GPUCC_P32CMP=0: small pointers are decoded before they are compared (gpu_ir_p32cmp.cuh)
@@ -7701,7 +7723,7 @@ static bool arch_d_backend_pass(
         static const uint32_t s_bsel = []() { const char* e = getenv("GPUCC_BITSEL"); return (e && atoi(e) == 0) ? 0u : O2_SW_BITSEL; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
-        const uint32_t o2_sw2 = s_shrk | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
+        const uint32_t o2_sw2 = s_xvec | s_shrk | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
             ((gpucc_target_cfg_ref().isa & TGT_FMA) ? O2_SW_FMA | ((gpucc_target_cfg_ref().isa & TGT_FP_CONTRACT) ? O2_SW_CONTRACT : 0u) : 0u) |
             ((gpucc_target_cfg_ref().isa & (TGT_AVX2 | TGT_BMI1 | TGT_BMI2)) == (TGT_AVX2 | TGT_BMI1 | TGT_BMI2) ? s_srch : 0u);      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
