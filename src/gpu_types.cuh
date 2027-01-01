@@ -32,10 +32,11 @@ enum TypeKind : uint8_t {
     TY_VA_LIST, // __builtin_va_list (24-byte SysV struct[1] array!)
     TY_I128,    // __int128 (16-byte SysV SYSV_INT+SYSV_INT)
     TY_U128,    // unsigned __int128 / __uint128_t (16-byte SysV SYSV_INT+SYSV_INT)
+    TY_F16,     // _Float16: in registers a value is a float (as gcc's with excess precision), 16 bits where it is stored, passed or returned
     TY_F80      // long double, _Float64x: the 80-bit format of the x87 in 16 bytes; values are kept in memory (docs/longdouble.md)
 };
 
-// Builtin fixed type IDs (always present at indices 0..18 of every TU's type pool!)
+// Builtin fixed type IDs (always present at indices 0..19 of every TU's type pool!)
 enum BuiltinTypeId : uint32_t {
     TID_VOID    = 0,
     TID_BOOL    = 1,
@@ -56,7 +57,8 @@ enum BuiltinTypeId : uint32_t {
     TID_I128    = 16,
     TID_U128    = 17,
     TID_F80     = 18,
-    TID_FIRST_CUSTOM = 19
+    TID_F16     = 19,
+    TID_FIRST_CUSTOM = 20
 };
 
 struct TypeRec {
@@ -401,6 +403,7 @@ __device__ inline void tu_init_builtin_types(TuEnv& env) {
     set(TID_I128,    TY_I128,    0, 16, 16);
     set(TID_U128,    TY_U128,    1, 16, 16);
     set(TID_F80,     TY_F80,     0, 16, 16);
+    set(TID_F16,     TY_F16,     0, 2, 2);
     env.types[TID_VOID].ptr_tid = TID_VOIDPTR;
     env.types[TID_I8].ptr_tid   = TID_CHARPTR;
     env.num_types = TID_FIRST_CUSTOM;
@@ -511,8 +514,9 @@ __device__ __forceinline__ bool ty_is_int(const TypeRec& t) {
     return (t.kind >= TY_BOOL && t.kind <= TY_U64) || t.kind == TY_ENUM;
 }
 __device__ __forceinline__ bool ty_is_float(const TypeRec& t) {
-    return t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F128;
+    return t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F128 || t.kind == TY_F16;
 }
+__device__ __forceinline__ bool ty_is_f32r(const TypeRec& t) { return t.kind == TY_F32 || t.kind == TY_F16; }   // a float in an XMM register
 __device__ __forceinline__ bool ty_is_arith(const TypeRec& t) {
     return ty_is_int(t) || ty_is_float(t);
 }
@@ -532,7 +536,8 @@ __device__ __forceinline__ bool ty_is_arith_w(const TypeRec& t) { return ty_is_a
 __device__ __forceinline__ bool ty_is_wide(const TypeRec& t) { return ty_is_i128(t) || t.kind == TY_F80; }   // a number whose value is the address of 16 bytes
 // The type of `double` with n times `long`, or with one of the marks of the other names
 #define TY_LC_F128 64   // _Float128, __float128
-__device__ __forceinline__ uint32_t ty_double_of(int n) { return n >= TY_LC_F128 ? TID_F128 : n > 0 ? TID_F80 : TID_F64; }
+#define TY_LC_F16 96    // _Float16
+__device__ __forceinline__ uint32_t ty_double_of(int n) { return n >= TY_LC_F16 ? TID_F16 : n >= TY_LC_F128 ? TID_F128 : n > 0 ? TID_F80 : TID_F64; }
 
 // C99 Integer Promotion
 __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t tid) {
@@ -549,6 +554,7 @@ __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1
     if (k1 == TY_F80 || k2 == TY_F80) return TID_F80;
     if (k1 == TY_F64 || k2 == TY_F64) return TID_F64;
     if (k1 == TY_F32 || k2 == TY_F32) return TID_F32;
+    if (k1 == TY_F16 || k2 == TY_F16) return TID_F16;
     if (k1 == TY_U128 || k2 == TY_U128) return TID_U128;
     if (k1 == TY_I128 || k2 == TY_I128) return TID_I128;
     t1 = ty_int_promote(env, t1);
@@ -577,7 +583,7 @@ __device__ inline int bi_type_class(const TypeRec& t) {
         case TY_PTR: case TY_VA_LIST: return 5;
         case TY_ARRAY: return 14;
         case TY_FUNC: return 10;
-        case TY_F32: case TY_F64: case TY_F128: case TY_F80: return 8;
+        case TY_F16: case TY_F32: case TY_F64: case TY_F128: case TY_F80: return 8;
         case TY_STRUCT: return 12;
         case TY_UNION: return 13;
         default: return 1;
@@ -635,7 +641,7 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
         }
         return;
     }
-    uint8_t c = (t.kind == TY_F32 || t.kind == TY_F64) ? SYSV_SSE : SYSV_INT;
+    uint8_t c = (t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F16) ? SYSV_SSE : SYSV_INT;
     if (t.kind == TY_F128 || t.kind == TY_F80) c = SYSV_MEM;
     uint32_t eb = base_off / 8;
     if (eb < 2) {

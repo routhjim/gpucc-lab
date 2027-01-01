@@ -31,7 +31,7 @@
     __device__ __noinline__ void bi_compare(uint32_t ct, int32_t sa, int32_t sb, bool swap) {
         if (swap) { const int32_t x = sa; sa = sb; sb = x; }
         if (env->types[ct].kind == TY_F80) { a.lea(RCX, RBP, sa, 16); a.lea(RAX, RBP, sb, 16); a.x87(X87_CMP_EQ); return; }
-        if (env->types[ct].kind == TY_F32) { a.movss_xm(XMM0, RBP, sa); a.movss_xm(XMM1, RBP, sb); a.ucomiss(XMM0, XMM1); }
+        if (ty_is_f32r(env->types[ct])) { a.movss_xm(XMM0, RBP, sa); a.movss_xm(XMM1, RBP, sb); a.ucomiss(XMM0, XMM1); }
         else { a.movsd_xm(XMM0, RBP, sa); a.movsd_xm(XMM1, RBP, sb); a.ucomisd(XMM0, XMM1); }
     }
     // RAX = 1 if the value of type ct in the slot is what op (BI_NORMAL ...) asks for, by its bits
@@ -52,7 +52,7 @@
             a.and_rr64(RAX, RCX);
             return;
         }
-        const bool f32 = env->types[ct].kind == TY_F32;
+        const bool f32 = ty_is_f32r(env->types[ct]);
         if (f32) { a.mov_rm32(RAX, RBP, slot); a.shl_i64(RAX, 32); } else a.mov_rm64(RAX, RBP, slot);
         if (op == BI_SIGN) { a.shr_i64(RAX, 63); return; }
         a.shl_i64(RAX, 1);                         // without the sign: finite values are below K, an infinity is K, a NaN is above

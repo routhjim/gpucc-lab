@@ -752,7 +752,7 @@ __device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, con
         case TK_REGISTER: case TK_INLINE: case TK_ATTRIBUTE: case TK_EXTENSION:
         case TK_TYPEOF: case TK_ALIGNAS: case TK_NORETURN: case TK_THREAD:
         case TK_BUILTIN_VA_LIST: case TK_INT128: case TK_FLOAT32: case TK_FLOAT64:
-        case TK_FLOAT32X: case TK_FLOAT64X: case TK_FLOAT128: case TK_COMPLEX:
+        case TK_FLOAT32X: case TK_FLOAT64X: case TK_FLOAT128: case TK_FLOAT16: case TK_COMPLEX:
             return true;
         case TK_IDENT: {
             uint64_t ih = cur.tok_val();
@@ -1305,7 +1305,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
             break;
         }
         if (tc.kind() == TK_CHAR) { res_tid = char_lit_type(tc.tok_flags()); tc.pos++; break; }
-        if (tc.kind() == TK_FLOAT) { res_tid = (tc.tok_flags() & TF_FLOAT32) ? TID_F32 : (tc.tok_flags() & TF_LDOUBLE) ? TID_F80 : TID_F64; tc.pos++; break; }
+        if (tc.kind() == TK_FLOAT) { res_tid = (tc.tok_flags() & TF_FLOAT32) ? ((tc.tok_flags() & TF_CHAR16) ? TID_F16 : TID_F32) : (tc.tok_flags() & TF_LDOUBLE) ? TID_F80 : TID_F64; tc.pos++; break; }
         if (tc.kind() == TK_STR) {
             uint32_t sz = 1;
             const bool is_w = str_is_wide(tc); const uint32_t etid = is_w ? wide_elem_tid(env, tc) : (uint32_t)TID_I8, esz = env.types[etid].size;
@@ -4296,6 +4296,7 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
             case TK_DOUBLE: case TK_FLOAT64: case TK_FLOAT32X: has_double = true; pos++; continue;
             case TK_FLOAT64X: has_double = true; long_cnt = 1; pos++; continue;
             case TK_FLOAT128: has_double = true; long_cnt = TY_LC_F128; pos++; continue;
+            case TK_FLOAT16: has_double = true; long_cnt = TY_LC_F16; pos++; continue;
             case TK_SIGNED:   has_signed = true; pos++; continue;
             case TK_UNSIGNED: has_unsigned = true; pos++; continue;
             case TK_INT128:   has_int128 = true; pos++; continue;
@@ -4680,6 +4681,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
                             if (pk == TK_DOUBLE || pk == TK_FLOAT64 || pk == TK_FLOAT32X) { hd = true; p++; continue; }
                             if (pk == TK_FLOAT64X) { hd = true; lc = 1; p++; continue; }
                             if (pk == TK_FLOAT128) { hd = true; lc = TY_LC_F128; p++; continue; }
+                            if (pk == TK_FLOAT16) { hd = true; lc = TY_LC_F16; p++; continue; }
                             if (pk == TK_SIGNED) { hsg = true; p++; continue; }
                             if (pk == TK_UNSIGNED) { hu = true; p++; continue; }
                             if ((pk == TK_STRUCT || pk == TK_UNION || pk == TK_ENUM) && p + 1 < end_p && __ldg(kinds + p + 1) == TK_IDENT) {
@@ -4953,6 +4955,7 @@ struct FConstEval {
     }
     // The long double as another type, towards zero for an integer
     __device__ static __noinline__ FConstVal ld_to(const F80& x, uint8_t kind) {
+        if (kind == TY_F16) return mk_f(half_value((uint32_t)f80_to_bits(x, 11)), 1);
         if (kind == TY_F32) { const uint32_t b = (uint32_t)f80_to_bits(x, 24); float f; memcpy(&f, &b, 4); return mk_f((double)f, 1); }
         if (kind == TY_F64 || kind == TY_F128) return mk_f(f80_to_double(x), 2);
         if (kind == TY_I128 || kind == TY_U128) { const unsigned __int128 w = f80_trunc(x); return mk_w((__int128)(f80_neg(x) ? 0 - w : w), kind == TY_U128 ? 5 : 4); }
@@ -5270,6 +5273,7 @@ struct FConstEval {
         const TypeRec& t = env.types[tid];
         if (t.kind == TY_F80) return mk_ld(as_ld(v));
         if (v.fk == 3) { v = ld_to(ld_of(v), t.kind); if (v.fk) return v; }
+        if (t.kind == TY_F16) return ld_to(as_ld(v), TY_F16);
         if (t.kind == TY_F32) return mk_f(as_f(v), 1);
         if (t.kind == TY_F64 || t.kind == TY_F128) return mk_f(as_f(v), 2);
         int64_t iv = v.fk ? (int64_t)v.f : v.i;
@@ -6153,7 +6157,10 @@ __device__ inline void write_data_scalar(TuEnv& env, uint32_t data_off, uint32_t
         for (uint32_t i = 0; i < t.size; i++) dst[i] = 0;
         return;
     }
-    if (t.kind == TY_F32) {
+    if (t.kind == TY_F16) {
+        const uint16_t h = (uint16_t)f80_to_bits(f80_from_double(v.is_float ? v.fval : v.is_unsigned_int ? (double)(uint64_t)v.ival : (double)v.ival), 11);
+        memcpy(dst, &h, 2);
+    } else if (t.kind == TY_F32) {
         float fv = v.is_float ? (float)v.fval : (v.is_unsigned_int ? (float)(uint64_t)v.ival : (float)v.ival);
         uint32_t bits; memcpy(&bits, &fv, 4);
         memcpy(dst, &bits, 4);
@@ -7563,11 +7570,12 @@ __device__ __forceinline__ void warp_store_numeric_val(
     bool is_float_tok, uint64_t raw_val, bool neg)
 {
     if (eoff + esz > dcap) return;
-    if (kind == TY_F32) {
+    if (kind == TY_F32 || kind == TY_F16) {
         double dv;
         if (is_float_tok) memcpy(&dv, &raw_val, 8);
         else dv = (double)(int64_t)raw_val;
         if (neg) dv = -dv;
+        if (kind == TY_F16) { const uint16_t h = (uint16_t)f80_to_bits(f80_from_double(dv), 11); memcpy(dbase + eoff, &h, 2); return; }
         float fv = (float)dv;
         uint32_t b32; memcpy(&b32, &fv, 4);
         memcpy(dbase + eoff, &b32, 4);
@@ -7606,7 +7614,7 @@ __device__ __forceinline__ void warp_store_literal(
     uint8_t* dbase, uint32_t dcap, uint32_t eoff, uint8_t kind, uint32_t esz, bool is_float_tok, uint64_t raw, uint16_t flags, bool neg)
 {
     if (!is_float_tok) {
-        if (kind == TY_F32 || kind == TY_F64 || kind == TY_F128) {
+        if (kind == TY_F32 || kind == TY_F64 || kind == TY_F128 || kind == TY_F16) {
             const double dv = ConstEval::ce_literal_f(raw, flags, neg);
             memcpy(&raw, &dv, 8);
             is_float_tok = true;
@@ -7931,7 +7939,8 @@ static __device__ __noinline__ void warp_exec_int_expr_array(
                 uint8_t fk = __ldg(kinds + fp);
                 if (fk == TK_FLOAT || fk == TK_DOUBLE || fk == TK_FLOAT_KW) { has_fp = true; break; }
             }
-            if (has_fp) {
+            if (has_fp && ekind == TY_F16) lane_ok = false;
+            else if (has_fp) {
                 FConstEval fe{ec, env, nullptr};
                 FConstVal fv = fe.eval_cond(1);
                 lane_ok = !fe.failed && ec.pos == ee;
@@ -7943,7 +7952,7 @@ static __device__ __noinline__ void warp_exec_int_expr_array(
                     val = cev.eval_cond();
                     lane_ok = (ec.pos == ee) && !cev.saw128 && cev.undecl == UINT32_MAX;
                 }
-                if (cev.last_ct == 3 && val < 0 && (ekind == TY_F32 || ekind == TY_F64 || ekind == TY_F128)) lane_ok = false;   // (only the sign-extended value is handed on)
+                if (cev.last_ct == 3 && val < 0 && (ekind == TY_F16 || ekind == TY_F32 || ekind == TY_F64 || ekind == TY_F128)) lane_ok = false;   // (only the sign-extended value is handed on)
             }
         }
         if (__ballot_sync(0xFFFFFFFFu, !lane_ok) != 0u) { ok = 0; break; }
@@ -9863,6 +9872,7 @@ __device__ inline bool try_exec_fast_typedef_dev(
         if (pk == TK_DOUBLE || pk == TK_FLOAT64 || pk == TK_FLOAT32X) { hd = true; p++; continue; }
         if (pk == TK_FLOAT64X) { hd = true; lc = 1; p++; continue; }
         if (pk == TK_FLOAT128) { hd = true; lc = TY_LC_F128; p++; continue; }
+        if (pk == TK_FLOAT16) { hd = true; lc = TY_LC_F16; p++; continue; }
         if (pk == TK_SIGNED) { hsg = true; p++; continue; }
         if (pk == TK_UNSIGNED) { hu = true; p++; continue; }
         if (pk == TK_BUILTIN_VA_LIST) { ctid = TID_VA_LIST; p++; continue; }
@@ -10016,6 +10026,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
         if (pk == TK_DOUBLE || pk == TK_FLOAT64 || pk == TK_FLOAT32X) { hd = true; p++; continue; }
         if (pk == TK_FLOAT64X) { hd = true; lc = 1; p++; continue; }
         if (pk == TK_FLOAT128) { hd = true; lc = TY_LC_F128; p++; continue; }
+        if (pk == TK_FLOAT16) { hd = true; lc = TY_LC_F16; p++; continue; }
         if (pk == TK_SIGNED) { hsg = true; p++; continue; }
         if (pk == TK_UNSIGNED) { hu = true; p++; continue; }
         if ((pk == TK_STRUCT || pk == TK_UNION || pk == TK_ENUM) && p + 1u < semi_p && __ldg(kinds + p + 1u) == TK_IDENT && ctid == UINT32_MAX) {
@@ -10777,7 +10788,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
                             (k0 == TK_STAR || k0 == TK_VOID || k0 == TK_BOOL || k0 == TK_CHAR_KW ||
                              k0 == TK_SHORT || k0 == TK_INT_KW || k0 == TK_LONG || k0 == TK_FLOAT_KW ||
                              k0 == TK_DOUBLE || k0 == TK_FLOAT32 || k0 == TK_FLOAT64 || k0 == TK_FLOAT32X ||
-                             k0 == TK_FLOAT64X || k0 == TK_FLOAT128 || k0 == TK_SIGNED || k0 == TK_UNSIGNED || k0 == TK_STRUCT ||
+                             k0 == TK_FLOAT64X || k0 == TK_FLOAT128 || k0 == TK_FLOAT16 || k0 == TK_SIGNED || k0 == TK_UNSIGNED || k0 == TK_STRUCT ||
                              k0 == TK_UNION || k0 == TK_ENUM || k0 == TK_TYPEOF || k0 == TK_INT128 ||
                              k0 == TK_BUILTIN_VA_LIST || (k0 == TK_IDENT && fn_name_tok != UINT32_MAX && pos < fn_name_tok));
                 if (__ballot_sync(0xFFFFFFFFu, is_t) != 0u) has_type_bn = true;
@@ -11215,6 +11226,7 @@ __device__ inline void run_deferred_func_decl_dev(
             if (pk == TK_DOUBLE || pk == TK_FLOAT64 || pk == TK_FLOAT32X) { hd = true; pos++; continue; }
             if (pk == TK_FLOAT64X) { hd = true; lc = 1; pos++; continue; }
             if (pk == TK_FLOAT128) { hd = true; lc = TY_LC_F128; pos++; continue; }
+            if (pk == TK_FLOAT16) { hd = true; lc = TY_LC_F16; pos++; continue; }
             if (pk == TK_SIGNED) { hsg = true; pos++; continue; }
             if (pk == TK_UNSIGNED) { hu = true; pos++; continue; }
             if (pk == TK_BUILTIN_VA_LIST) { ctid = TID_VA_LIST; pos++; continue; }
@@ -11851,7 +11863,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
                                 (k0 == TK_STAR || k0 == TK_VOID || k0 == TK_BOOL || k0 == TK_CHAR_KW ||
                                  k0 == TK_SHORT || k0 == TK_INT_KW || k0 == TK_LONG || k0 == TK_FLOAT_KW ||
                                  k0 == TK_DOUBLE || k0 == TK_FLOAT32 || k0 == TK_FLOAT64 || k0 == TK_FLOAT32X ||
-                                 k0 == TK_FLOAT64X || k0 == TK_FLOAT128 || k0 == TK_SIGNED || k0 == TK_UNSIGNED || k0 == TK_STRUCT ||
+                                 k0 == TK_FLOAT64X || k0 == TK_FLOAT128 || k0 == TK_FLOAT16 || k0 == TK_SIGNED || k0 == TK_UNSIGNED || k0 == TK_STRUCT ||
                                  k0 == TK_UNION || k0 == TK_ENUM || k0 == TK_TYPEOF || k0 == TK_INT128 ||
                                  k0 == TK_BUILTIN_VA_LIST || (k0 == TK_IDENT && fn_name_tok != UINT32_MAX && pos < fn_name_tok));
                     if (__ballot_sync(0xFFFFFFFFu, is_t) != 0u) has_type_bn = true;
