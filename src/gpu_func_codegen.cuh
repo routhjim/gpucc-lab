@@ -370,6 +370,7 @@ struct FuncCompilerT {
     bool         par_hole_emitted;   // skeleton pass: a part compiled elsewhere lies behind us
     uint32_t     inline_seq;     // monotonic unique ID per inlined helper call (disambiguates C labels in asm goto!)
     uint32_t     cur_inline_id;  // 0 = top-level function, >0 = active inlined helper instance
+    uint32_t     body_tok, body_end;   // tokens of the body of the function or inlined helper being compiled (cur.end may be that of a part)
     uint32_t     fn_local_base;  // local base of current function / inlined helper (for return cleanups)
     int32_t      branch_depth;
     bool         stmt_terminated;
@@ -774,6 +775,90 @@ struct FuncCompilerT {
         return false;
     }
 
+    // ---- goto out of blocks with cleanup functions ----
+    __device__ __noinline__ void emit_goto(uint32_t tok, uint32_t id) {
+        const uint32_t jp = a.jmp_rel32();
+        if (num_gotos < FC_MAX_GOTOS) sc->gotos[num_gotos++] = {__ldg(cur.vals + tok), tag_cur_off(__ldg(cur.offs + tok)), __ldg(cur.lens + tok), jp, id};
+        else table_full();
+    }
+    // The token behind the statement at p
+    __device__ __noinline__ uint32_t stmt_end_at(uint32_t p) const {
+        const uint8_t* const K = cur.kinds;
+        auto balanced = [&](uint32_t q) { int d = 0; for (; q < body_end; q++) { const uint8_t k = __ldg(K + q); if (k == TK_LPAREN || k == TK_LBRACE || k == TK_LBRACK) d++; else if (k == TK_RPAREN || k == TK_RBRACE || k == TK_RBRACK) { if (--d <= 0) return q + 1u; } } return body_end; };
+        uint32_t ifs = 0;   // `if`s that may still have an else; do: 32 nested ones are enough for a statement without braces
+        uint32_t dos = 0;
+        while (p < body_end) {
+            const uint8_t k = __ldg(K + p);
+            if (k == TK_IF) { ifs++; p = balanced(p + 1u); continue; }
+            if (k == TK_FOR || k == TK_WHILE || k == TK_SWITCH) { p = balanced(p + 1u); continue; }
+            if (k == TK_DO) { dos++; p++; continue; }
+            if (k == TK_ELSE) { p++; continue; }
+            if (k == TK_IDENT && p + 1u < body_end && __ldg(K + p + 1u) == TK_COLON) { p += 2u; continue; }
+            if (k == TK_CASE || k == TK_DEFAULT) { while (p < body_end && __ldg(K + p) != TK_COLON) p++; p++; continue; }
+            if (k == TK_LBRACE) p = balanced(p);
+            else { int d = 0; for (; p < body_end; p++) { const uint8_t q = __ldg(K + p); if (q == TK_LPAREN || q == TK_LBRACE || q == TK_LBRACK) d++; else if (q == TK_RPAREN || q == TK_RBRACE || q == TK_RBRACK) { if (d-- == 0) break; } else if (q == TK_SEMI && d == 0) { p++; break; } } }
+            if (dos && p < body_end && __ldg(K + p) == TK_WHILE) { dos--; p = balanced(p + 1u); if (p < body_end && __ldg(K + p) == TK_SEMI) p++; }
+            if (ifs && p < body_end && __ldg(K + p) == TK_ELSE) { ifs--; continue; }
+            break;
+        }
+        return p;
+    }
+    // The token where the region of a variable declared at p ends: the brace of its block, or the end of the `for` in whose head it stands
+    __device__ __noinline__ uint32_t region_end(uint32_t p) const {
+        int pd = 0, bd = 0;
+        for (; p < body_end; p++) {
+            const uint8_t k = __ldg(cur.kinds + p);
+            if (k == TK_LPAREN) pd++;
+            else if (k == TK_RPAREN) { if (pd == 0) return stmt_end_at(p + 1u); pd--; }
+            else if (k == TK_LBRACE) bd++;
+            else if (k == TK_RBRACE) { if (bd == 0) return p; bd--; }
+        }
+        return p;
+    }
+    // Does the block that opens at brace b declare the name with `__label__`?
+    __device__ __noinline__ bool block_has_llab(uint32_t b, uint64_t h, uint32_t len) const {
+        uint32_t p = b + 1u;
+        while (p < body_end && __ldg(cur.kinds + p) == TK_IDENT && __ldg(cur.lens + p) == 9u && __ldg(cur.vals + p) == fc_cexpr_hash("__label__"))
+            for (p++; p < body_end; p++) { if (__ldg(cur.kinds + p) == TK_IDENT && __ldg(cur.vals + p) == h && __ldg(cur.lens + p) == len) return true; if (__ldg(cur.kinds + p) == TK_SEMI) { p++; break; } }
+        return false;
+    }
+    // The token of the label a jump at `from` goes to: that of the nearest block around it that declares the name with `__label__`, else the
+    // one of the function. Blocks inside that have their own label of the name are passed over. UINT32_MAX: not here.
+    __device__ __noinline__ uint32_t label_token(uint32_t from, uint64_t h, uint32_t len) const {
+        uint32_t lo = from; int d = 0;
+        while (lo > 0u) {
+            const uint8_t k = __ldg(cur.kinds + --lo);
+            if (k == TK_RBRACE) d++;
+            else if (k == TK_LBRACE) { if (d > 0) d--; else if (block_has_llab(lo, h, len)) break; else if (lo <= body_tok) break; }
+            if (lo < body_tok) { lo = body_tok; break; }
+        }
+        d = __ldg(cur.kinds + lo) == TK_LBRACE ? 0 : 1;
+        for (uint32_t p = lo; p + 1u < body_end; p++) {
+            const uint8_t k = __ldg(cur.kinds + p);
+            if (k == TK_LBRACE) {
+                if (p != lo && block_has_llab(p, h, len) && !(p < from && from < region_end(p + 1u))) { p = region_end(p + 1u); continue; }
+                d++;
+            } else if (k == TK_RBRACE) { if (--d <= 0) break; }
+            else if (k == TK_IDENT && __ldg(cur.vals + p) == h && __ldg(cur.kinds + p + 1u) == TK_COLON && __ldg(cur.lens + p) == len && p > lo) {
+                const uint8_t b = __ldg(cur.kinds + p - 1u);
+                if (b == TK_SEMI || b == TK_LBRACE || b == TK_RBRACE || b == TK_COLON || b == TK_RPAREN || b == TK_ELSE || b == TK_DO) return p;
+            }
+        }
+        return UINT32_MAX;
+    }
+    // How many locals stay when control goes from here to that label: those behind them whose region - from the declaration to the end of
+    // the block - does not hold the label are left. (Regions nest: the first that holds it ends the search.)
+    __device__ __noinline__ uint32_t cleanups_to_label(uint64_t h, uint32_t len) {
+        const uint32_t to = label_token(cur.pos, h, len);
+        if (to == UINT32_MAX) { table_full(); return num_locals; }
+        for (uint32_t i = num_locals; i-- > fn_local_base;) {
+            const LocalVar& lv = sc->locals[i];
+            if (lv.kind != 0 || lv.known_kind != 4 || lv.known_sym_id < 0) continue;
+            const uint32_t p = (uint32_t)lv.enum_val;
+            if (to > p && to < region_end(p)) return i + 1u;
+        }
+        return fn_local_base;
+    }
     __device__ __noinline__ void emit_cleanups_down_to(uint32_t target) {
         for (int32_t i = (int32_t)num_locals - 1; i >= (int32_t)target; i--) {
             const LocalVar& lv = sc->locals[i];
@@ -2130,8 +2215,8 @@ struct FuncCompilerT {
                 else { if (t.is_unsigned) a.mov_rm32(RAX, base_reg, disp); else a.movsxd_rm(RAX, base_reg, disp); }
                 break;
             case TY_F32:  a.movss_xm(XMM0, base_reg, disp); break;
-            case TY_F64:
-            case TY_F80:  a.movsd_xm(XMM0, base_reg, disp); break;
+            case TY_F80:  tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
+            case TY_F64:  a.movsd_xm(XMM0, base_reg, disp); break;
             default:
                 // Aggregate / array: leave address in RAX!
                 if (base_reg != RAX || disp != 0) a.lea(RAX, base_reg, disp, t.size ? t.size : 8);
@@ -2246,7 +2331,8 @@ struct FuncCompilerT {
                 else a.mov_mr32(base_reg, disp, RAX);
                 break;
             case TY_F32: a.movss_mx(base_reg, disp, XMM0); break;
-            case TY_F64: case TY_F80: a.movsd_mx(base_reg, disp, XMM0); break;
+            case TY_F80: tu_diag(*env, TUW_LONG_DOUBLE);   // (falls through)
+            case TY_F64: a.movsd_mx(base_reg, disp, XMM0); break;
             case TY_STRUCT: case TY_UNION: case TY_I128: case TY_U128:
                 if ((env->compile_flags & CF_INLINE_SMALL) &&
                     t.size > 0 && t.size <= 64u && base_reg != RSP && base_reg != R11 && base_reg != RAX &&
@@ -3118,6 +3204,8 @@ struct FuncCompilerT {
                 bool     saved_term = stmt_terminated;
                 ret_tid = hft.base;
                 fn_local_base = num_locals;
+                const uint32_t saved_body_tok = body_tok, saved_body_end = body_end;
+                body_tok = bs_raw; body_end = hs.body_end + 1;
                 cur_inline_id = ++inline_seq;
                 // Struct tags declared in the inlined body are local to this inlined instance: without
                 // its own salt, `struct T` from one inlined helper would be visible in the next one.
@@ -3182,6 +3270,7 @@ struct FuncCompilerT {
                 num_rets = saved_ret_base;
                 ret_tid = saved_ret_tid;
                 fn_local_base = saved_fn_lbase;
+                body_tok = saved_body_tok; body_end = saved_body_end;
                 cur_inline_id = saved_inline_id;
                 if (inl_tag_d) inl_tag_d->func_tag_salt = saved_tag_salt;
                 sret_rbp_off = saved_sret;
@@ -4253,6 +4342,7 @@ struct FuncCompilerT {
                     return {TID_I32, false, 0, 0};
                 }
                 if (sr.kind == SYM_FUNC) {
+                    if (sr.type_id >= env->max_types) ensure_fn_type((uint32_t)sid, TID_I32);
                     // Direct call fast-path if followed immediately by '('!
                     if (cur.kind() == TK_LPAREN) {
                         return gen_call(sr.type_id, sid, depth + 1);
@@ -8707,11 +8797,13 @@ struct FuncCompilerT {
             }
 
             decl_tid = parse_declarator(cur, *env, base_tid, name_tok, false, 0, &lt);
+            if (env->types[decl_tid].kind == TY_FUNC && cur.kind() == TK_LBRACE) { tu_nested_function(*env); cur.skip_balanced(TK_LBRACE, TK_RBRACE); return; }
             // A variably modified type other than the plain `T a[n]` above (`T *a[n]`, `T (*p)[n]`, ...).
             if (ty_has_vla(*env, decl_tid) && !(flags & SF_EXTERN)) tu_diag(*env, TUD_VLA);
             DeclAttrInfo dattr = base_attr;
             uint16_t dflags = flags, dalign = align_ov;
             skip_gnu_attrs(cur, *env, dflags, dalign, &dattr.asm_off, &dattr.asm_len, &dattr);
+            decl_tid = ty_apply_mode(*env, decl_tid, dattr.mode);
 
             if (name_tok != UINT32_MAX) {
                 uint64_t nh = cur.ts->d_val[name_tok];
@@ -8905,6 +8997,7 @@ struct FuncCompilerT {
                         if (csid >= 0) {
                             l_kk = 4;
                             l_ksym = csid;
+                            l_kval = (int64_t)cur.pos;   // where its region starts (cleanups_to_label)
                             env->syms[csid].is_referenced |= 1u;
                         }
                     }
@@ -9103,7 +9196,42 @@ struct FuncCompilerT {
     }
 
     // ---- Full GNU Extended Inline Assembly (`asm` / `asm volatile` / `asm goto`) ----
-    __device__ __noinline__ void gen_inline_asm(int depth) {
+    // `asm goto` whose labels stand outside of blocks with cleanup functions: its jumps go to places of their own behind the statement,
+    // which run the cleanups and go on to the label. false: not such a statement, nothing was done.
+    __device__ __noinline__ bool gen_asm_goto_leaving(int depth) {
+        uint32_t p = cur.pos + 1u, n = 0, lab[16]; uint16_t keep[16]; bool go = false, leaves = false;
+        while (p < cur.end && (cur.kinds[p] == TK_VOLATILE || cur.kinds[p] == TK_CONST || cur.kinds[p] == TK_INLINE || cur.kinds[p] == TK_GOTO)) go |= cur.kinds[p++] == TK_GOTO;
+        if (go && has_cleanup_in(fn_local_base)) {
+            int d = 0, colons = 0;
+            for (; p < cur.end; p++) {
+                const uint8_t k = cur.kinds[p];
+                if (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE) d++;
+                else if (k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE) { if (--d == 0) break; }
+                else if (d == 1 && k == TK_COLON) colons++;
+                else if (d == 1 && k == TK_IDENT && colons == 4) {
+                    if (n >= 16u) { table_full(); break; }
+                    lab[n] = p; keep[n] = (uint16_t)cleanups_to_label(cur.vals[p], cur.lens[p]);
+                    leaves |= has_cleanup_in(keep[n]); n++;
+                }
+            }
+        }
+        if (!leaves) return false;
+        const uint32_t base = sc->num_llab; uint32_t id[16];
+        for (uint32_t i = 0; i < n; i++) id[i] = label_id(cur.vals[lab[i]], cur.lens[lab[i]]);
+        for (uint32_t i = 0; i < n; i++) { if (sc->num_llab < 32u) sc->llab[sc->num_llab++] = {cur.vals[lab[i]], cur.lens[lab[i]], ++inline_seq, cur_inline_id, scope_depth}; else table_full(); }
+        gen_inline_asm_stmt(depth);
+        const uint32_t over = a.jmp_rel32();
+        for (uint32_t i = 0; i < n && base + i < sc->num_llab; i++) {
+            a.clabel(tag_cur_off(cur.offs[lab[i]]), cur.lens[lab[i]], sc->llab[base + i].id);
+            emit_cleanups_down_to(keep[i]);
+            emit_goto(lab[i], id[i]);
+        }
+        sc->num_llab = base;
+        a.patch_branch(over, a.pos);
+        return true;
+    }
+    __device__ __forceinline__ void gen_inline_asm(int depth) { if (!has_any_cleanup || !gen_asm_goto_leaving(depth)) gen_inline_asm_stmt(depth); }
+    __device__ __noinline__ void gen_inline_asm_stmt(int depth) {
         if constexpr (!ENABLE_INLINE_ASM) {
             cur.pos++;
             while (cur.kind() == TK_VOLATILE || cur.kind() == TK_CONST || cur.kind() == TK_INLINE || cur.kind() == TK_GOTO) cur.pos++;
@@ -9648,6 +9776,7 @@ struct FuncCompilerT {
                     uint32_t sa = a.pos, sr = a.num_relocs; bool sov = a.overflow;
                     ExprVal v = gen_addr(depth + 1);
                     a.pos = sa; a.num_relocs = sr; a.overflow = sov;
+                    if (env->syms[op.sym_id].type_id >= env->max_types) ensure_fn_type(op.sym_id, TID_I32);
                     op.expr_tid = env->syms[op.sym_id].type_id;
                     op.addr_space = v.addr_space;
                     uint32_t sz = env->types[op.expr_tid].size;
@@ -11422,9 +11551,8 @@ struct FuncCompilerT {
                     if (unsafe) a.frame_kill(0, 1);
                     if (found) vla_goto_back(sc->labels[back]);
                 }
-                uint32_t jp = a.jmp_rel32();
-                if (num_gotos < FC_MAX_GOTOS) sc->gotos[num_gotos++] = {cur.tok_val(), tag_cur_off(cur.tok_off()), cur.tok_len(), jp, label_id(cur.tok_val(), cur.tok_len())};
-                else table_full();
+                if (has_cleanup_in(fn_local_base)) emit_cleanups_down_to(cleanups_to_label(cur.tok_val(), cur.tok_len()));
+                emit_goto(cur.pos, label_id(cur.tok_val(), cur.tok_len()));
                 cur.pos++;
             }
             cur.match(TK_SEMI);
@@ -11572,6 +11700,7 @@ struct FuncCompilerT {
         inline_seq = 0;
         cur_inline_id = 0;
         fn_local_base = 0;
+        body_tok = cur.pos; body_end = cur.end;
         branch_depth = 0;
         has_any_const_local = false;
         has_any_cleanup = false;
@@ -11583,7 +11712,8 @@ struct FuncCompilerT {
         last_inval_end = 0;
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
-        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = cur.pos; fn_tok_end = cur.end;
         scan_addr_labels(fn_tok_start, fn_tok_end);
@@ -11868,6 +11998,7 @@ struct FuncCompilerT {
         vis_local_base = vis_ltd_base = 0;
         cur_inline_id         = 0;
         fn_local_base         = 0;
+        body_tok = cur.pos; body_end = cur.end;
         branch_depth          = pd.snap_branch_depth;
         fx_depth = pd.snap_fx_depth; fx_noret_at = 0u; p32_safe = 0; a.f_depth(fx_depth);   // F
         cc_setup();
@@ -11888,7 +12019,8 @@ struct FuncCompilerT {
             const_memo_epoch = sc->memo_epoch = 1u;
         }
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
-        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
         scan_addr_labels(fn_tok_start, fn_tok_end);

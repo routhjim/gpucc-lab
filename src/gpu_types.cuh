@@ -300,7 +300,7 @@ __host__ __device__ inline uint32_t prof_ir_allow(const TuEnv& env, uint32_t sid
 enum TuDiag : uint32_t {
     TUD_FUNC_FAILED   = 1u << 0,   // a function was too large for its IR buffer or the IR arena
     TUD_FLOAT_INIT    = 1u << 1,   // static initializer: floating expression that could not be evaluated
-    TUD_VECTOR        = 1u << 2,   // __attribute__((vector_size)) types
+    TUD_VECTOR        = 1u << 2,   // __attribute__((vector_size)) types, machine modes without a type here
     TUD_COMPLEX       = 1u << 3,   // _Complex
     TUD_LONG_DOUBLE   = 1u << 4,   // long double arithmetic
     TUD_THREAD_LOCAL  = 1u << 5,   // __thread / _Thread_local
@@ -311,7 +311,7 @@ enum TuDiag : uint32_t {
     TUD_VLA           = 1u << 10,  // variable-length array use that is not supported
     TUD_PACKED_BITFIELD = 1u << 11,
     TUD_INTRINSIC     = 1u << 12,  // SSE/AVX intrinsic (_mm_*) or other compiler builtin without an implementation
-    TUD_TENTATIVE_ARRAY = 1u << 13,
+    TUW_LONG_DOUBLE   = 1u << 13,  // warning: a long double, _Float64x or _Float128 value is used: computed as a double
     TUD_BUILTIN       = 1u << 15,  // __builtin_* function without an implementation
     TUD_PARAMS        = 1u << 20,  // a parameter list longer than the declaration parser's buffer
     TUD_ASM_LONG      = 1u << 16,  // an inline asm statement longer than the code generator's buffers
@@ -343,6 +343,10 @@ __device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t
     if (atomicCAS(u + 1, 0u, len) == 0u) u[0] = off;
     tu_diag(env, func ? TUD_UNDECL_FUNC : TUD_UNDECLARED);
 }
+// An unsupported construct that is reported in the place of the undeclared names it would lead to
+static constexpr uint32_t UNDECL_NESTED_FN = 0xFFFFFF01u;   // TuEnv::undecl[3]: a nested function
+static constexpr uint32_t UNDECL_MEMBER = 0x40000000u;      // flag of undecl[3]: a variable of the function in the length of a structure's member
+__device__ __forceinline__ void tu_nested_function(TuEnv& env) { atomicCAS(env.undecl + 3, 0u, UNDECL_NESTED_FN); tu_diag(env, TUD_UNDECLARED); }
 
 // ============================================================
 // Type Pool & C99 Type Rule Helpers (__device__)

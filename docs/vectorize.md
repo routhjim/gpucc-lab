@@ -187,6 +187,9 @@ value is the same). Because that moves the write of `errno`, a loop with `sqrt` 
 when it touches `int` or character elements through a pointer (such an lvalue could be `errno`
 itself). `sqrt` under a condition is not recognised.
 
+**Averages of bytes** `d[i] = (a[i] + b[i] + 1) >> 1` over `unsigned char`, also nested (`(((a+b+1)>>1) + ((c+d+1)>>1) + 1) >> 1`), use
+`vpavgb`, 8 elements at a time from a count of 8 on: blocks in video code are 8 or 16 wide (x264 1.40 -> 1.31 times gcc's cycles). Test: `tests/hip/byteavg.c`.
+
 **Sums of absolute differences** `s += abs(a[i] - b[i])` over `unsigned char` elements use
 `vpsadbw`, 32 elements per vector (x264's SAD).
 
@@ -503,7 +506,13 @@ reassigned; accumulators and temporaries are the only variables the body assigns
 - Element-wise floating-point loops (saxpy, scaling, stencils, matrix rows) are bit-identical: the
   expression tree is evaluated in the source's order, one IEEE operation per source operation, and
   `a * x + y` is **not** contracted into an FMA.
-- Reductions over floating point exist only under `-fvectorize-fp-reassoc`. They add in a different
+- Sums over floating point without `-fvectorize-fp-reassoc` keep the order of the source: the terms are computed in vectors, and their
+  lanes are added to the one accumulator one after the other (`vaddss`, a shuffle, `vaddss`, ...). Bit-identical. Only `+` and `-`, one
+  term an iteration, no condition, something to compute besides the sum, elements next to each other, and the accumulator of the
+  term's type or wider. The additions wait for each other as before; the gain is in the fewer instructions, so that the processor reaches the next
+  short row sooner (kmeans, 34 elements a row: 1.60 -> 1.19 s, gcc 0.97), and in two sums side by side (gesummv 1.5x). On long single sums it changes nothing.
+  An exchange of loops is never made for such a sum. Tests: `tests/hip/fpsum.c`.
+- With `-fvectorize-fp-reassoc` reductions add in a different
   order (one partial sum per lane and unrolled copy: 16 for `double`, 32 for `float`) and contract
   `s += a[i] * b[i]` into `vfmadd231`. `tests/hip/vector/fpred.c` checks them to a relative
   tolerance of 1e-4 (`float`) and 1e-11 (`double`) on positive data; on data with cancellation the
@@ -558,7 +567,7 @@ those of the base column in all twelve.
   vectorised: `histogram` (indirect subscript), `prefix_sum` (each element depends on the one
   before), `xorshift_mix` (the hash is order-dependent), `nbody` (struct fields, and a reduction
   nest).
-- `dot_f64`: gcc sums in order with a vector multiply; gpucc needs the switch, and is then 1.7x
+- `dot_f64`: gcc sums in order with a vector multiply; so does gpucc now (this table is older); with the switch it is 1.7x
   behind gcc -O3 znver4 in time with fewer instructions (its four accumulators are fed with
   `vfmadd231pd` from memory; gcc's code was not examined).
 - The three rows where the last column's time is well above the others with identical instruction

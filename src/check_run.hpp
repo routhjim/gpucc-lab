@@ -6,6 +6,8 @@
 
 CheckRequest& gpu_frontend_check() { static CheckRequest r; return r; }
 static std::vector<std::pair<uint32_t, std::string>> g_check_errors;
+static std::map<std::pair<uint32_t, std::string>, std::string> g_check_unknown;      // where names that are not declared are used first: file of the wave, name -> place
+std::string gpu_frontend_place_of(uint32_t tu, const std::string& name) { auto it = g_check_unknown.find({tu, name}); return it == g_check_unknown.end() ? std::string() : it->second; }
 
 struct CheckJob {
     std::unique_ptr<char[]> h; size_t size = 0; std::vector<TuDesc> tus; std::vector<std::string_view> text; std::vector<const gpucc_chk::Unit*> base;
@@ -98,15 +100,30 @@ static std::vector<std::vector<std::string>> check_wait(CheckJob& j, const GpuVf
     check_trace(what, j.R, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     std::vector<std::vector<std::string>> out(j.tus.size()); std::vector<uint32_t> at;
     for (size_t t = 0; t < out.size(); t++) for (const auto& d : j.R.files[t]) at.push_back(j.tus[t].pp_off + d.at);
+    const bool names = strcmp(what, "files") == 0;
+    if (names) for (size_t t = 0; t < out.size(); t++) for (const auto& x : j.R.unknown[t]) at.push_back(j.tus[t].pp_off + x.second);
     if (at.empty()) return out;
     const auto place = check_places(vfs, j.h.get(), j.size, at); size_t k = 0;
     for (size_t t = 0; t < out.size(); t++) for (const auto& d : j.R.files[t]) out[t].push_back(place[k++] + d.msg);
+    if (names) for (size_t t = 0; t < out.size(); t++) for (const auto& x : j.R.unknown[t]) g_check_unknown[{j.tus[t].tu_id, x.first}] = place[k++];
     return out;
 }
 // The text of a file that is refused becomes blank: the later stages see an empty file. Its last byte, a NUL, stays: the lexer counts the files by it.
 static void check_blank(TokenStreamSoA& ts, const TuDesc* d_tus, uint32_t t) {
     TuDesc d; CUDA_CHECK(cudaMemcpy(&d, d_tus + t, sizeof d, cudaMemcpyDeviceToHost));
     if ((uint64_t)d.pp_off + d.pp_len <= ts.src_size && d.pp_len > 1) CUDA_CHECK(cudaMemset(ts.d_src + d.pp_off, ' ', d.pp_len - 1));
+}
+// Files with _Generic: the values that are not chosen become blank (Parser::generic in check.hpp), before any other stage reads the text.
+static void check_generic(CheckJob& j, TokenStreamSoA& ts) {
+    bool any = false; for (const auto& x : j.text) any |= memmem(x.data(), x.size(), "_Generic", 8) != nullptr;
+    if (!any) return;
+    if (j.thr.joinable()) j.thr.join();
+    for (size_t t = 0; t < j.text.size(); t++) {
+        const auto& A = j.R.arms[t]; if (A.empty()) continue;
+        char* h = j.h.get() + j.tus[t].pp_off; uint32_t lo = UINT32_MAX, hi = 0;
+        for (const auto& a : A) { for (uint32_t p = a.first; p < a.second && p < j.tus[t].pp_len; p++) if (h[p] != '\n') h[p] = ' '; lo = std::min(lo, a.first); hi = std::max(hi, std::min(a.second, j.tus[t].pp_len)); }
+        if (lo < hi) CUDA_CHECK(cudaMemcpy(ts.d_src + j.tus[t].pp_off + lo, h + lo, hi - lo, cudaMemcpyHostToDevice));
+    }
 }
 static void check_free(std::unique_ptr<CheckJob> j) {       // letting go of the memory takes as long as reading the text: not in the way of anybody
     if (!j) return; auto* p = j.release(); std::thread([p] { delete p; }).detach();

@@ -620,8 +620,45 @@ struct HostVfsBuilder {
         // the backslash moves behind them. What the state machine knows is the state at `st_at`.
         enum { S_CODE, S_LINE, S_BLOCK, S_STR, S_CHR } st = S_CODE;
         size_t st_at = 0;
+        // \u00e9 and \U0001f600 in strings and character constants: the character itself, in UTF-8. What follows on the line moves up, and
+        // blanks fill the gap in front of the line end (in front of a backslash there), so that no line begins elsewhere.
+        auto fix_ucn = [&](size_t pos) {
+            size_t b = pos, e = pos;
+            while (b > 0 && base[b - 1] != '\n') b--;
+            while (e < rd && base[e] != '\n') e++;
+            size_t tail = e;
+            while (tail > b && (base[tail - 1] == ' ' || base[tail - 1] == '\t' || base[tail - 1] == '\r')) tail--;
+            if (tail > b && e < rd && base[tail - 1] == '\\') tail--; else tail = e;
+            size_t r = b, w = b; char q = 0;
+            size_t l = b;       // a line that goes on from the one before may begin inside a string
+            while (l > 1 && base[l - 1] == '\n' && base[l - 2] == '\\') { l--; while (l > 0 && base[l - 1] != '\n') l--; }
+            for (; l < b; l++) { const char c = base[l]; if (c == '\\') l++; else if (!q && (c == '"' || c == '\'')) q = c; else if (q && c == q) q = 0; }
+            while (r < tail) {
+                const char c = base[r];
+                if (q && c == '\\' && r + 1 < tail) {
+                    const int n = base[r + 1] == 'u' ? 4 : base[r + 1] == 'U' ? 8 : 0; uint32_t v = 0; int k = 0;
+                    for (; k < n && r + 2 + k < tail && isxdigit((unsigned char)base[r + 2 + k]); k++) { const char d = base[r + 2 + k]; v = v << 4 | (uint32_t)(d <= '9' ? d - '0' : (d | 32) - 'a' + 10); }
+                    if (n && k == n && (v >= 0xA0u || v == '$' || v == '@' || v == '`') && v <= 0x10FFFFu && !(v >= 0xD800u && v < 0xE000u)) {
+                        r += 2 + n;
+                        if (v < 0x80u) base[w++] = (char)v;
+                        else if (v < 0x800u) { base[w++] = (char)(0xC0u | v >> 6); base[w++] = (char)(0x80u | (v & 63u)); }
+                        else if (v < 0x10000u) { base[w++] = (char)(0xE0u | v >> 12); base[w++] = (char)(0x80u | (v >> 6 & 63u)); base[w++] = (char)(0x80u | (v & 63u)); }
+                        else { base[w++] = (char)(0xF0u | v >> 18); base[w++] = (char)(0x80u | (v >> 12 & 63u)); base[w++] = (char)(0x80u | (v >> 6 & 63u)); base[w++] = (char)(0x80u | (v & 63u)); }
+                        continue;
+                    }
+                    base[w++] = base[r++]; base[w++] = base[r++]; continue;
+                }
+                if (!q && c == '/' && r + 1 < tail && base[r + 1] == '/') { while (r < tail) base[w++] = base[r++]; break; }
+                if (!q && (c == '"' || c == '\'')) q = c; else if (q && c == q) q = 0;
+                base[w++] = base[r++];
+            }
+            const size_t gap = w;
+            while (w < tail) base[w++] = ' ';
+            if (q && gap < tail) { base[gap] = q; base[tail - 1] = q; }      // (a string that goes on on the next line: two strings; the gap has at least two places)
+        };
         auto fix_bs = [&](size_t pos) {
             if (base[pos] != '\\') return;
+            if (pos + 1 < rd && (base[pos + 1] == 'u' || base[pos + 1] == 'U')) { fix_ucn(pos); return; }
             size_t q = pos + 1;
             while (q < rd && (base[q] == ' ' || base[q] == '\t' || base[q] == '\r')) q++;
             if (q >= rd || base[q] != '\n') return;
@@ -1955,8 +1992,37 @@ struct HostVfsBuilder {
             for (const char* n : {"INTMAX", "INTPTR", "PTRDIFF"}) { def(std::string(n) + "_MAX", I[3].sm); def(std::string(n) + "_WIDTH", "64"); }
             for (const char* n : {"UINTMAX", "UINTPTR", "SIZE"}) def(std::string(n) + "_MAX", I[3].um);
             for (const char* n : {"WCHAR", "SIG_ATOMIC"}) { def(std::string(n) + "_MAX", I[2].sm); def(std::string(n) + "_MIN", "(-2147483647 - 1)"); def(std::string(n) + "_WIDTH", "32"); }
+            // float, double, and long double in the 80-bit format
+            static const struct { const char *n, *mant, *dig, *dd, *mine, *maxe, *min10, *max10, *max, *min, *eps, *den; } F[] = {
+                {"FLT", "24", "6", "9", "(-125)", "128", "(-37)", "38", "0x1.fffffep+127F", "0x1p-126F", "0x1p-23F", "0x1p-149F"},
+                {"DBL", "53", "15", "17", "(-1021)", "1024", "(-307)", "308", "((double)0x1.fffffffffffffp+1023L)", "((double)0x1p-1022L)", "((double)0x1p-52L)", "((double)0x1p-1074L)"},
+                {"LDBL", "64", "18", "21", "(-16381)", "16384", "(-4931)", "4932", "1.18973149535723176502e+4932L", "3.36210314311209350626e-4932L", "1.08420217248550443401e-19L", "3.64519953188247460253e-4951L"}};
+            for (const auto& f : F) {
+                const std::string n = std::string(f.n) + "_";
+                def(n + "MANT_DIG", f.mant); def(n + "DIG", f.dig); def(n + "DECIMAL_DIG", f.dd); def(n + "MIN_EXP", f.mine); def(n + "MAX_EXP", f.maxe); def(n + "MIN_10_EXP", f.min10); def(n + "MAX_10_EXP", f.max10);
+                def(n + "MAX", f.max); def(n + "MIN", f.min); def(n + "EPSILON", f.eps); def(n + "DENORM_MIN", f.den);
+                for (const char* h : {"HAS_DENORM", "HAS_INFINITY", "HAS_QUIET_NAN"}) def(n + h, "1");
+            }
+            def("FLT_RADIX", "2"); def("FLT_EVAL_METHOD", "0"); def("DECIMAL_DIG", "21");
             def("SIZE_WIDTH", "64"); def("INT_WIDTH", "32"); def("SIG_ATOMIC_TYPE", "int"); def("WINT_MAX", I[2].um); def("WINT_MIN", "0U"); def("WINT_WIDTH", "32");
             def("CHAR16_TYPE", I[1].ut); def("CHAR32_TYPE", I[2].ut);
+            for (const char* n : {"LONG", "LONG_LONG"}) def(std::string(n) + "_WIDTH", "64");
+            def("SHRT_WIDTH", "16"); def("SCHAR_WIDTH", "8"); def("SIZEOF_WINT_T", "4"); def("BIGGEST_ALIGNMENT", "16"); def("ORDER_PDP_ENDIAN", "3412"); def("FINITE_MATH_ONLY", "0");
+            // the constants of <stdint.h>, and the numbers of <float.h> (long double is computed in double precision: see include/float.h)
+            pd += "#define __INT8_C(c) c\n#define __INT16_C(c) c\n#define __INT32_C(c) c\n#define __INT64_C(c) c ## L\n#define __INTMAX_C(c) c ## L\n"
+                  "#define __UINT8_C(c) c\n#define __UINT16_C(c) c\n#define __UINT32_C(c) c ## U\n#define __UINT64_C(c) c ## UL\n#define __UINTMAX_C(c) c ## UL\n";
+            def("FLT_RADIX", "2"); def("FLT_EVAL_METHOD", "0"); def("DECIMAL_DIG", "17");
+            static const struct { const char *n, *mant, *dig, *dec, *e[4], *max, *min, *eps, *den, *suf; } FP[] = {
+                {"FLT", "24", "6", "9", {"(-125)", "(-37)", "128", "38"}, "3.40282346638528859812e+38", "1.17549435082228750797e-38", "1.19209289550781250000e-7", "1.40129846432481707092e-45", "F"},
+                {"DBL", "53", "15", "17", {"(-1021)", "(-307)", "1024", "308"}, "1.79769313486231570815e+308", "2.22507385850720138309e-308", "2.22044604925031308085e-16", "4.94065645841246544177e-324", ""}};
+            for (int k = 0; k < 3; k++) {
+                const auto& f = FP[k ? 1 : 0]; const std::string n = std::string(k == 2 ? "LDBL" : f.n) + "_", suf = k == 2 ? "L" : f.suf;
+                def(n + "MANT_DIG", f.mant); def(n + "DIG", f.dig); def(n + "DECIMAL_DIG", f.dec);
+                def(n + "MIN_EXP", f.e[0]); def(n + "MIN_10_EXP", f.e[1]); def(n + "MAX_EXP", f.e[2]); def(n + "MAX_10_EXP", f.e[3]);
+                for (const char* m : {"MAX", "NORM_MAX"}) def(n + m, (f.max + suf).c_str());
+                def(n + "MIN", (f.min + suf).c_str()); def(n + "EPSILON", (f.eps + suf).c_str()); def(n + "DENORM_MIN", (f.den + suf).c_str());
+                for (const char* m : {"HAS_DENORM", "HAS_INFINITY", "HAS_QUIET_NAN"}) def(n + m, "1");
+            }
         }
         if (compile_flags & CF_UNSIGNED_CHAR) {
             pd += "#define __CHAR_UNSIGNED__ 1\n";

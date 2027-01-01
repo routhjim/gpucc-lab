@@ -25,6 +25,8 @@ NI static int descend(const node *t, int n, double k) { const node *p = t; doubl
 NI static int chase(const node *t, int n) { const node *p = t, *q = t; double best = 1e9; int s = 0; for (int i = 0; i < n; i++) { double x = t[i].x; q = &t[(i * 5 + 1) % n]; if (x < best) { best = x; p = q; } s = s * 3 + p->k; } return s; }
 /* three places, and the value wanted afterwards */
 NI static double three(const double *v, int n, int *o) { double b = 1e300, x = 0; int p = 0, q = 0, r = 0, j = 7; for (int i = 0; i < n; i++, j += 3) { x = v[i] + 1; if (x < b) { b = x; p = i; q = j; r = n; } } o[0] = p; o[1] = q; o[2] = r; return b + x; }
+/* a limit put on a value made in the same iteration: stays a branch */
+NI static double limit(const double *v, int n, double k) { double s = 0; for (int i = 0; i < n; i++) { double t = v[i] * 3, m = k / (v[i] + 7); if (t > m) t = m; s += t * 0.5; } return s; }
 NI static double once(double a, double b) { if (a < b) b = a; return b; }
 
 #define RUN(T, S, arr) { void (*fn[])(const T *, int, T *, int *) = { lt##S, gt##S, lt2##S, gt2##S, le##S, ge##S, nlt##S, eq##S, only##S, other##S, wrong##S, swap##S }; \
@@ -37,5 +39,6 @@ int main(void) {
   node t[11]; for (int i = 0; i < 11; i++) { t[i].x = (i * 7 % 11) * 0.5; t[i].y = (i * 5 % 11) * 0.25; t[i].f = (float)i; t[i].nx = &t[(i + 3) % 11]; t[i].k = i; }
   for (int i = 0; i < 11; i++) printf("%d %d ", near(&t[0], &t[i])->k, near2(t[i].nx, &t[i])->k);
   int o[3]; double r = three(d[0], 8, o); printf("\n%d %d %g %d %d %d %lx %lx\n", descend(t, 20, 0.5), chase(t, 11), r, o[0], o[1], o[2], bits(once(0.0, -0.0)), bits(once(nan, 2)));
+  printf("%.10g\n", limit(d[0], 8, 20));
   return 0;
 }

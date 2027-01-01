@@ -126,6 +126,7 @@ struct CliOpts {
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
     bool std_c23 = false;          // -std=gnu23 ...
+    bool no_warnings = false;      // -w
     uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
     bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
@@ -395,6 +396,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE; }
         else if (a == "-fwrapv" || a == "-fno-strict-overflow") { opt.fe_off |= FE_NO_WIDE_INDEX; }
         else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint8_t)~FE_NO_WIDE_INDEX; }
+        else if (a == "-frounding-math") { opt.fe_off |= FE_NO_FP_FOLD; }
+        else if (a == "-fno-rounding-math") { opt.fe_off &= (uint8_t)~FE_NO_FP_FOLD; }
         else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~FE_NO_EXTERN_INLINE; }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
@@ -440,6 +443,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             opt.implicit_functions = true; if (a[1] != 'W') opt.check_relax = 15;
         }
         else if (a == "-std=gnu23" || a == "-std=c23" || a == "-std=gnu2x" || a == "-std=c2x") opt.std_c23 = true;
+        else if (a == "-w") opt.no_warnings = true;
         else if (a == "-Wno-implicit-int" || a == "-Wno-error=implicit-int") opt.check_relax |= 1;
         else if (a == "-Wno-int-conversion" || a == "-Wno-error=int-conversion") opt.check_relax |= 2;
         else if (a == "-Wno-incompatible-pointer-types" || a == "-Wno-error=incompatible-pointer-types") opt.check_relax |= 4;
@@ -1278,8 +1282,6 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         auto tw_s3 = std::chrono::high_resolution_clock::now();
         // Compile errors from the back end: report them by input file; the objects of those TUs are
         // removed once they have been written, and the exit status is non-zero.
-        for (const auto& w : obj_out.warnings)
-            fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
         {   // an error of the preprocessor explains what the checker and the back end say about the same file
             const auto fe = gpu_frontend_errors();
             bool all = false; for (const auto& e : fe) all |= e.first >= w_count;
@@ -1296,10 +1298,19 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 b.insert(b.begin(), fe.begin(), fe.end());
             }
         }
+        // Where: the line for a name that is not declared (the checker saw its first use), else the file
+        auto place = [&](const std::pair<uint32_t, std::string>& x) -> std::string {
+            if (x.first >= w_count) return "?: ";
+            const size_t q = x.second.find('\''), e = q == std::string::npos ? q : x.second.find('\'', q + 1);
+            std::string at;
+            if (e != std::string::npos && (x.second.find("undeclared") != std::string::npos || x.second.find("implicit declaration") != std::string::npos)) at = gpu_frontend_place_of(x.first, x.second.substr(q + 1, e - q - 1));
+            return at.empty() ? opt.inputs[wave_order[w_start + x.first]] + ": " : at;
+        };
+        if (!opt.no_warnings) for (const auto& w : obj_out.warnings) fprintf(stderr, "gpucc: warning: %s%s\n", place(w).c_str(), w.second.c_str());
         for (const auto& er : obj_out.errors) {
             compile_err = true;
             if (er.first < w_count) {
-                fprintf(stderr, "gpucc: error: %s: %s\n", opt.inputs[wave_order[w_start + er.first]].c_str(), er.second.c_str());
+                fprintf(stderr, "gpucc: error: %s%s\n", place(er).c_str(), er.second.c_str());
                 failed_outputs.push_back(w_start + er.first);
             } else {
                 fprintf(stderr, "gpucc: error: %s\n", er.second.c_str());

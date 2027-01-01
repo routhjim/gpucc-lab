@@ -41,16 +41,17 @@ suite() { # name, flags..., source
 # every operand combination that matters).
 GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 && grep -q "selfcheck\] 0 differences in" $W/du.log && ok "o2_du table: $(tail -1 $W/du.log | sed 's/.*\] //')" || bad "o2_du table"
 # Invalid programs are refused with their line, each one's valid twin is taken (docs/diagnostics.md).
-GPUCC_RUN_LOG= python3 tests/check/run.py $G --steps 2 --work $W/check >$W/check.log 2>&1 && ok "check: $(tail -1 $W/check.log)" || { bad "check"; head -5 $W/check.log; }
+GPUCC_RUN_LOG= python3 tests/check/run.py $G --work $W/check >$W/check.log 2>&1 && ok "check: $(tail -1 $W/check.log)" || { bad "check"; head -5 $W/check.log; }
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef rangeinit prefix ctor constaddr sizeof_lit literals builtin_lib; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs vregsplit sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | $f)" = "$($W/$t.gpu | $f)" ] && ok "$t" || bad "$t"
 done
+bif=$(tests/hip/bigif.sh "$R 60 $G" $W 2>&1) && ok "long #if conditions" || bad "long #if conditions: $(echo "$bif" | head -3)"
 # The preprocessor against gcc -E on random macros that name themselves and each other
 python3 tests/hip/pp_tokens.py $G $W/ppt 200 >$W/ppt.log 2>&1 && ok "macros: $(tail -1 $W/ppt.log)" || { bad "macros"; head -6 $W/ppt.log; }
 # Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
@@ -63,6 +64,24 @@ for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
 done
 # The code in front of jump tables inside one 64-byte line (docs/placement.md): same output, and no such piece across a line in the finished object,
 # also where it has moved to the jump that leads to it (2), and with other lengths in front of it (loop alignment off, no optimizer, other targets, small pointers off).
+# Typedefs, tags and enumerators made in blocks: the cases by hand, and random nested blocks.
+gcc -O1 -w tests/hip/localtypes.c -o $W/localtypes.gcc
+for fl in "" -O0; do rm -f $W/localtypes.x; $R 60 $G $fl -w tests/hip/localtypes.c -o $W/localtypes.x >/dev/null 2>&1; $W/localtypes.x 2>/dev/null | cmp -s - <($W/localtypes.gcc) && ok "types made in blocks [$fl]" || bad "types made in blocks [$fl]"; done
+rm -rf $W/sco; mkdir -p $W/sco/o; for i in $(seq 1 24); do python3 tests/hip/fuzz_scopes.py $i > $W/sco/s$i.c; done; n=0
+ls $W/sco/s*.c | xargs -n 8 $R 120 $G -w --outdir $W/sco/o >/dev/null 2>&1
+for i in $(seq 1 24); do gcc -w -O1 $W/sco/s$i.c -o $W/sco/r && gcc $W/sco/o/s$i.o -o $W/sco/g 2>/dev/null && $W/sco/r > $W/sco/r.out && timeout 60 $W/sco/g 2>/dev/null | cmp -s - $W/sco/r.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/sco/g; done
+[ $n = 24 ] && ok "random types in blocks" || bad "random types in blocks"
+# goto and cleanup variables; arguments of inlined helpers behind assignments that may not have run.
+for t in gotoclean inlassign modes generic; do gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc
+  for fl in "" -O0; do rm -f $W/$t.x; $R 60 $G $fl -w tests/hip/$t.c -o $W/$t.x >/dev/null 2>&1; $W/$t.x 2>/dev/null | cmp -s - <($W/$t.gcc) && ok "$t [$fl]" || bad "$t [$fl]"; done; done
+# _Generic: random selections. Modes gpucc has no type for are refused; long double is announced, -w keeps quiet.
+n=0; rm -rf $W/gen; mkdir -p $W/gen/o; for i in $(seq 1 20); do python3 tests/hip/fuzz_generic.py $i > $W/gen/s$i.c; done; ls $W/gen/s*.c | xargs -n 10 $R 120 $G -w --outdir $W/gen/o >/dev/null 2>&1
+for i in $(seq 1 20); do gcc -w -O1 $W/gen/s$i.c -o $W/gen/r && gcc $W/gen/o/s$i.o -o $W/gen/g 2>/dev/null && $W/gen/r > $W/gen/r.out && timeout 60 $W/gen/g 2>/dev/null | cmp -s - $W/gen/r.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/gen/g; done
+[ $n = 20 ] && ok "random _Generic selections" || bad "random _Generic selections"
+n=0; for m in "float a M(TF);" "float a M(XF);" "int a M(V4SI);" "int a M(SF);" "struct s { float a M(__HF__); } x;" "int f(void) { int a M(XX) = 1; return a; }"; do printf '#define M(x) __attribute__((mode(x)))\n%s\n' "$m" > $W/mode.c; $R 60 $G -c $W/mode.c -o $W/mode.o >/dev/null 2>&1 || n=$((n+1)); done
+[ $n = 6 ] && ok "modes without a type here: refused" || bad "modes without a type here: refused ($n of 6)"
+echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
+[ "$($R 60 $G -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 1 ] && [ "$($R 60 $G -w -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && [ "$($R 60 $G -c $W/ld0.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && ok "long double: a warning" || bad "long double: a warning"
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
 gcc -O1 -w tests/hip/deaddecl.c -o $W/deaddecl.gcc
 for fl in "" -O0; do rm -f $W/deaddecl.x; $R 60 $G $fl -w tests/hip/deaddecl.c -o $W/deaddecl.x >/dev/null 2>&1; $W/deaddecl.x 2>/dev/null | cmp -s - <($W/deaddecl.gcc) && ok "declarations in unreachable code [$fl]" || bad "declarations in unreachable code [$fl]"; done
@@ -83,6 +102,27 @@ for v in "-fno-ptr32" "-DSMALL" "-DSMALL -fptr32" "-fno-strict-aliasing" "GPUCC_
   rm -f $W/invload.x; env $e $R 60 $G $fl -w tests/hip/invload.c -lm -o $W/invload.x >/dev/null 2>&1
   [ -x $W/invload.x ] && [ "$($W/invload.gcc)" = "$($W/invload.x)" ] && ok "invload [$v]" || bad "invload [$v]"
 done
+# Floating-point arithmetic on constants (tests/hip/fpfold.c compares it with the same arithmetic on volatile objects), and in the object: a function of constants
+# has no arithmetic left, a division by a power of two is a multiplication, and -frounding-math leaves both.
+for v in "A=1" "GPUCC_FPFOLD=0" "GPUCC_VREGS=0" "GPUCC_TARGET=generic" "F=-frounding-math"; do
+  fl=; [ "${v%%=*}" = F ] && fl=${v#F=}
+  rm -f $W/fpfold.x; env $v $R 60 $G $fl -w tests/hip/fpfold.c -lm -o $W/fpfold.x >/dev/null 2>&1; m=$([ -x $W/fpfold.x ] && $W/fpfold.x | tail -1); [[ "$m" == *", 0 different" ]] && ok "fpfold [$v]: $m" || bad "fpfold [$v]: $m"
+done
+echo 'double f(void) { return (1.0 + 2.0) * 0.1 - 3.0 / 7.0; } double g(double x) { return x / 4.0; }' > $W/fpo.c; for v in "" -frounding-math; do rm -f $W/fpo$v.o; $R 60 $G $v -c $W/fpo.c -o $W/fpo$v.o >/dev/null 2>&1; done
+n() { objdump -d --no-show-raw-insn $1 2>/dev/null | grep -cE "$2"; }
+[ "$(n $W/fpo.o '(add|sub|div)sd ')" = 0 ] && [ "$(n $W/fpo.o 'mulsd ')" = 1 ] && [ "$(n $W/fpo-frounding-math.o 'divsd ')" = 2 ] && ok "fpfold: in the object" || bad "fpfold: in the object"
+# Arguments passed in memory used where the caller put them (tests/hip/structarg.c, tests/hip/fuzz_args.py), also with one half of the program by gcc; and
+# in the object: a function that reads three members of a 64-byte argument stores nothing into its frame.
+gcc -O1 -w tests/hip/structarg.c -o $W/structarg.gcc; $W/structarg.gcc > $W/structarg.ref
+for v in A=1 GPUCC_ARGHOME=0 GPUCC_VREGS=0 GPUCC_VREGS=1 GPUCC_OPT2=0 GPUCC_RANGES=0; do
+  rm -f $W/structarg.x; env $v $R 60 $G -w tests/hip/structarg.c -o $W/structarg.x >/dev/null 2>&1; $W/structarg.x 2>/dev/null | cmp -s - $W/structarg.ref && ok "structarg [$v]" || bad "structarg [$v]"
+done
+for h in 1 2; do gcc -O2 -w -DHALF=$h -c tests/hip/structarg.c -o $W/sag$h.o; rm -f $W/sax$h.o; $R 60 $G -w -DHALF=$h -c tests/hip/structarg.c -o $W/sax$h.o >/dev/null 2>&1; done
+gcc $W/sag1.o $W/sax2.o -o $W/sam1 2>/dev/null && gcc $W/sax1.o $W/sag2.o -o $W/sam2 2>/dev/null && $W/sam1 | cmp -s - $W/structarg.ref && $W/sam2 | cmp -s - $W/structarg.ref && ok "structarg, half by gcc" || bad "structarg, half by gcc"
+echo 'typedef struct { long k; double p[3], a, v[3]; } H; double f(const double *q, H h) { double x = q[0] - h.p[0], y = q[1] - h.p[1], z = q[2] - h.p[2]; return x * x + y * y + z * z; }' > $W/sah.c
+rm -f $W/sah.o; $R 60 $G -c $W/sah.c -o $W/sah.o >/dev/null 2>&1; [ -s $W/sah.o ] && ! objdump -d --no-show-raw-insn $W/sah.o | grep -qE ',-0x[0-9a-f]+\(%r[bs]p\)' && ok "structarg: no copy in the frame" || bad "structarg: no copy in the frame"
+for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -ffp-contract=off $W/fargs$s.c -o $W/fargs.g -lm; rm -f $W/fargs.x; $R 60 $G $W/fargs$s.c -lm -o $W/fargs.x >/dev/null 2>&1
+  [ -x $W/fargs.x ] && [ "$($W/fargs.g)" = "$($W/fargs.x)" ] && ok "fuzz_args $s" || bad "fuzz_args $s"; done
 # Smallest / largest floating-point value with its place, without a branch (tests/hip/fmin.c): the source's answer for NaNs, both zeros and ties, and in
 # the object the twelve searches that may lose their branch, and no other.
 gcc -O1 -w tests/hip/fmin.c -o $W/fmin.gcc -lm
@@ -200,16 +240,16 @@ done
 # Registers for whole functions (GPUCC_VREGS, docs/vregs.md; on by default): C tests and random programs with the stage on and off, no function
 # that fails its check, and the same stage on the host (one thread) with the same result op by op.
 : > $W/vreg.stat
-for vr in 1 0; do n=0; c=0
-for t in vregs switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
-  c=$((c+1)); rm -f $W/$t.vr; gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 60 $G tests/hip/$t.c -lm -o $W/$t.vr >/dev/null 2>>$W/vreg.stat
+for vr in 1 0 "1 GPUCC_VREG_EARLY=1"; do n=0; c=0      # (the third: the stage in the place of the frame-slot stage)
+for t in vregs vregsplit switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
+  c=$((c+1)); rm -f $W/$t.vr; gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && env GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 60 $G tests/hip/$t.c -lm -o $W/$t.vr >/dev/null 2>>$W/vreg.stat
   [ -x $W/$t.vr ] && [ "$($W/$t.gcc)" = "$($W/$t.vr)" ] && n=$((n+1)) || echo "      $t differs"
 done
 [ $n = $c ] && ok "GPUCC_VREGS=$vr: $c C tests" || bad "GPUCC_VREGS=$vr: C tests"
 for z in frame ranges mem front; do
   rm -rf $W/fz; mkdir -p $W/fz/o; for i in $(seq 1 24); do python3 tests/hip/fuzz_$z.py $i > $W/fz/s$i.c; done
   seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-  GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 240 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>>$W/vreg.stat; n=0
+  env GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 240 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>>$W/vreg.stat; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g -lm 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "GPUCC_VREGS=$vr: random programs ($z)" || bad "GPUCC_VREGS=$vr: random programs ($z)"
 done
@@ -285,6 +325,7 @@ tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { 
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
 python3 tests/hip/fuzz_desig.py --seeds 16 "$R 120 $G" > $W/fdes.log 2>&1 && ok "$(tail -1 $W/fdes.log)" || { bad fuzz_desig; head -6 $W/fdes.log; }
 tests/hip/staticbuiltin.sh "$R 120 $G" $W > $W/sbi.log 2>&1 && ok "builtins in static initialisers" || { bad "builtins in static initialisers"; head -20 $W/sbi.log; }
+tests/hip/refusefn.sh "$R 60 $G" $W > $W/rfn.log 2>&1 && ok "nested functions and members of variable length refused" || { bad "nested functions and members of variable length refused"; cat $W/rfn.log; }
 tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
@@ -564,6 +605,7 @@ tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: 
 GPUCC_PTR32_SPLIT=3 tests/hip/ptr32_select.sh $G > $W/ptr32_split.log 2>&1 && ok "ptr32 selection, in shares: $(grep -c '^ok' $W/ptr32_split.log) programs" || { bad "ptr32 selection, in shares"; grep FAIL $W/ptr32_split.log; }
 python3 tests/hip/fuzz_ptr32_select.py --seeds 30 $G > $W/fuzz_ptr32_select.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32_select.log)" || { bad fuzz_ptr32_select; head -5 $W/fuzz_ptr32_select.log; }
 GPUCC_PTR32_SPLIT=3 python3 tests/hip/fuzz_ptr32_select.py --start 7000 --seeds 20 $G > $W/fuzz_ptr32_split.log 2>&1 && ok "in shares: $(tail -1 $W/fuzz_ptr32_split.log)" || { bad "fuzz_ptr32_select, in shares"; head -5 $W/fuzz_ptr32_split.log; }
+GPUCC_PTR32_SPLIT=5 python3 tests/hip/fuzz_ptr32_select.py --trap 43 --start 91000 --seeds 10 $G > $W/fuzz_ptr32_43.log 2>&1 && ok "arrays through retyped memory, in shares: $(tail -1 $W/fuzz_ptr32_43.log)" || { bad "fuzz_ptr32_select --trap 43, in shares"; head -5 $W/fuzz_ptr32_43.log; }
 tests/hip/link_step.sh $G > $W/link_step.log 2>&1 && ok "link step: $(grep -c '^ok' $W/link_step.log) checks" || { bad "link step"; grep FAIL $W/link_step.log; }
 # compile time: fails when the analysis has become much slower, prints what whole programs cost
 python3 tests/hip/compile_time.py $G > $W/compile_time.log 2>&1 || bad "compile time of small pointers"; cat $W/compile_time.log

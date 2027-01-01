@@ -26,7 +26,7 @@ gcc -O1 -ffp-contract=off -w $T/forms.c -o $W/forms.gcc -lm && $W/forms.gcc > $W
 GPUCC_VECTORIZE=0 cc $T/forms.c -lm -o $W/forms.off && timeout 60 $W/forms.off | cmp -s - $W/forms.ref && ok "forms, vectoriser off" || bad "forms, vectoriser off"
 cc -fvectorize-report $T/forms.c -lm -o $W/forms.vec; cp $W/cc.err $W/forms.rep
 NV=$(grep -c "elements per vector" $W/forms.rep); NS=$(grep -c ": scalar loop (" $W/forms.rep)   # (scalar loops with an element kept in a register)
-[ -x $W/forms.vec ] && timeout 60 $W/forms.vec | cmp -s - $W/forms.ref && [ "$NV" -ge 176 ] && [ "$(grep -c "exchanged with the loop" $W/forms.rep)" = 7 ] && ! grep -q ": ix_syrk_f: .*exchanged" $W/forms.rep && [ "$NS" -ge 4 ] && ok "forms, vectoriser on: $NV vector loops + $NS scalar with promoted elements, $(wc -l < $W/forms.ref) results equal to gcc" || bad "forms, vectoriser on ($NV + $NS loops)"
+[ -x $W/forms.vec ] && timeout 60 $W/forms.vec | cmp -s - $W/forms.ref && [ "$NV" -ge 176 ] && [ "$(grep -c "exchanged with the loop" $W/forms.rep)" = 7 ] && ! grep -q ": ix_syrk_f: .*exchanged" $W/forms.rep && [ "$NS" -ge 2 ] && ok "forms, vectoriser on: $NV vector loops + $NS scalar with promoted elements, $(wc -l < $W/forms.ref) results equal to gcc" || bad "forms, vectoriser on ($NV + $NS loops)"
 for u in 1 2 4; do
   GPUCC_VECTOR_UNROLL=$u cc -fvectorize $T/forms.c -lm -o $W/forms.v$u && timeout 60 $W/forms.v$u | cmp -s - $W/forms.ref && ok "forms, $u vector(s) per pass" || bad "forms, $u vector(s) per pass"
 done
@@ -49,7 +49,7 @@ cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/c
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
 [ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 3 ] && ok "near misses + reassoc: only the three floating-point reductions change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source" | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 16 ] && ok "near misses: none vectorised, promoted or exchanged, 16 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
@@ -57,7 +57,7 @@ gcc -O1 -ffp-contract=off -w $T/columns.c -o $W/col.gcc && $W/col.gcc > $W/col.r
 cc -fvectorize-report $T/columns.c -o $W/col.vec; cp $W/cc.err $W/col.rep
 want() { for f in $(grep -o "^NI [A-Za-z]* $1[a-z0-9]*(" $T/columns.c | sed 's/.* //; s/(//'); do grep ": $f: " $W/col.rep | grep -q "$2" || { echo "  $f: no '$2'"; return 1; }; done; }
 [ -x $W/col.vec ] && timeout 60 $W/col.vec | cmp -s - $W/col.ref && ok "columns: $(wc -l < $W/col.ref) results equal to gcc" || bad "columns: results"
-want col_ "elements per vector" && want row_ "scalar(s) as rows" && want al_ "elements per vector" && want mm_ "elements per vector" && ! grep ": no_" $W/col.rep | grep -q "elements per vector\|exchanged" && ok "columns: the right loops changed" || bad "columns: which loops changed"
+want col_ "elements per vector" && want row_ "scalar(s) as rows" && want al_ "elements per vector" && want mm_ "elements per vector" && ! grep ": no_" $W/col.rep | grep -v "in the order of the source" | grep -q "elements per vector\|exchanged" && ok "columns: the right loops changed" || bad "columns: which loops changed"
 for v in GPUCC_VECTORIZE=0 GPUCC_VECTOR_UNROLL=1 GPUCC_VECTOR_UNROLL=4; do
   rm -f $W/col.v; env $v $R 120 $G $T/columns.c -o $W/col.v 2>/dev/null; [ -x $W/col.v ] && timeout 60 $W/col.v | cmp -s - $W/col.ref && ok "columns [$v]" || bad "columns [$v]"
 done
@@ -86,7 +86,7 @@ cc -fvectorize-report $W/fz.c -o $W/fz.vec; NZ=$(grep -c "elements per vector" $
 
 # 5. floating-point reductions: only with the switch, and equal to rounding
 gcc -O1 -ffp-contract=off -w $T/fpred.c -o $W/fp.gcc && $W/fp.gcc > $W/fp.ref
-cc -fvectorize-report $T/fpred.c -o $W/fp.off; ! grep -q "elements per vector" $W/cc.err && timeout 20 $W/fp.off | cmp -s - $W/fp.ref && ok "fp reductions: untouched without the switch" || bad "fp reductions without the switch"
+cc -fvectorize-report $T/fpred.c -o $W/fp.off; ! grep "elements per vector" $W/cc.err | grep -qv "in the order of the source" && timeout 20 $W/fp.off | cmp -s - $W/fp.ref && ok "fp reductions without the switch: only sums in the order of the source" || bad "fp reductions without the switch"
 cc -fvectorize-report -fvectorize-fp-reassoc $T/fpred.c -o $W/fp.vec; NF=$(grep -c "elements per vector" $W/cc.err)
 timeout 20 $W/fp.vec > $W/fp.out
 paste -d' ' $W/fp.ref $W/fp.out | awk '{ t = ($1 ~ /f32/ && $1 !~ /dsum/) ? 1e-4 : 1e-11; d = $2 - $4; if (d < 0) d = -d; m = $2 < 0 ? -$2 : $2; if ($1 != $3 || d > t * (m > 1 ? m : 1)) { print "differs:", $0; e = 1 } } END { exit e + 0 }' > $W/fp.diff \

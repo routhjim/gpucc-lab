@@ -28,7 +28,7 @@ namespace gpucc_chk {
 
 enum Relax : uint32_t { RELAX_INT = 1, RELAX_CONV = 2, RELAX_PTR = 4, RELAX_RET = 8, RELAX_ALL = 15 };       // implicit int; pointer and integer; pointers of other types; return with and without a value
 struct Options {
-    int steps = 2;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
+    int steps = 5;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
     uint32_t relax = 0;             // what is only a warning: RELAX_*; -std=gnu89 and its like, -fpermissive: all of them
     bool limits = false;            // also say what is valid C and not done in gpucc
     bool c23 = false;               // -std=gnu23 is given: () means (void)
@@ -123,7 +123,7 @@ struct Ty {
 };
 struct Field { uint32_t id; T t; bool bit; int16_t w = -1; };        // w: width of a bit-field, -1 not known            // id NONE: no name; its members count as members of the structure around it
 static constexpr uint32_t NONE = UINT32_MAX;
-struct Rec { uint32_t tag = NONE; uint8_t kind = 0; bool def = false, odd = false, any = false, packed = false, lay = false; std::vector<Field> f; uint32_t at = 0; };     // kind: 0 struct, 1 union, 2 enum; odd: not all members are known; any: transparent_union, takes values of its members;
+struct Rec { uint32_t tag = NONE; uint8_t kind = 0; bool def = false, odd = false, any = false, packed = false, lay = false, neg = false, vague = false; std::vector<Field> f; uint32_t at = 0; };     // neg: an enum with a negative enumerator; vague: one whose values are not all known or do not fit int. kind: 0 struct, 1 union, 2 enum; odd: not all members are known; any: transparent_union, takes values of its members;
                                                           // lay: sizes can be computed (no alignment by request)
 struct Sym {
     enum Kind : uint8_t { VAR, TYPEDEF, ECONST, FN, TAG } k = VAR; uint8_t sto = 0; bool defd = false, global = false, reg = false, vknown = false, inl = false, cexpr = false;
@@ -153,7 +153,8 @@ struct Unit {
     std::vector<Tok> tok; Names names; std::vector<Sym*> ord, tag;        // what a name is at file scope (the last declaration)
     std::vector<Body> bodies; std::unordered_map<const Rec*, Rec*> done;  // structures of the base that are defined here
     Arena mem; std::vector<Diag> err; bool broken = false, pack = false;  // pack: there is a #pragma pack; broken: brackets do not match; bodies were read in place
-    std::map<std::string, uint32_t> gave_up; uint32_t ntok = 0;
+    std::map<std::string, uint32_t> gave_up; uint32_t ntok = 0; std::vector<std::pair<uint32_t, uint32_t>> arms;       // arms: see Parser::generic
+    std::map<std::string, uint32_t> unknown;                              // names that are not declared, and where each is used first: the back end reports them
     Sym* find_ord(uint32_t id) const { for (const Unit* u = this; u; u = u->base) if (id < u->ord.size() && u->ord[id]) return u->ord[id]; return nullptr; }
     Sym* find_tag(uint32_t id) const { for (const Unit* u = this; u; u = u->base) if (id < u->tag.size() && u->tag[id]) return u->tag[id]; return nullptr; }
 };
@@ -164,7 +165,7 @@ inline const CharTab CT;
 inline std::string quoted(std::string_view s) { std::string r = "'"; for (char c : s.substr(0, 60)) r += (unsigned char)c < 32 ? ' ' : c; if (s.size() > 60) r += "..."; return r + "'"; }
 
 struct Lexer {
-    Unit& u; const char* s; uint32_t n; bool limits;
+    Unit& u; const char* s; uint32_t n; bool limits, ucn = false;
     explicit Lexer(Unit& x, bool lim = false) : u(x), s(x.s.data()), n((uint32_t)x.s.size()), limits(lim) {}
     void error(uint32_t at, std::string m) { if (u.err.size() < 50) u.err.push_back({at, std::move(m)}); u.broken = true; }
     void run() {
@@ -185,7 +186,6 @@ struct Lexer {
                 if (i < n && (s[i] == '"' || s[i] == '\'') && i - b <= 2) {       // L"..." u"..." U'...' u8"..."
                     const std::string_view p(s + b, i - b);
                     if (p == "L" || p == "u" || p == "U" || p == "u8") {
-                        if (limits && p != "L" && !said) { said = true; u.err.push_back({b, "gpucc does not know literals like " + std::string(p) + s[i] + "..." + s[i] + " (a limit of gpucc, no error of the program)"}); }
                         literal(b, i, bol); bol = false; continue; }
                 }
                 const uint32_t id = u.names.get(s + b, i - b);
@@ -256,6 +256,7 @@ struct Lexer {
         if (limits && i + 1 < n && s[i] == '\n' && i > o + 2 && s[i - 1] == '\\' && s[i - 2] == '\\') { error(b, "gpucc does not join lines where two backslashes stand at the end of a line in a string (a limit of gpucc, no error of the program)"); u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)}); return; }
         if (i >= n || s[i] != q) { error(b, std::string("the closing ") + q + " of this " + (q == '"' ? "string" : "character constant") + " is missing"); u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)}); return; }
         i++;
+        if (limits) for (uint32_t k = o + 1; k + 1 < i; k++) if (s[k] == '\\') { if ((s[k + 1] == 'u' || s[k + 1] == 'U') && !ucn) { ucn = true; u.err.push_back({b, std::string("gpucc does not know this \\") + s[k + 1] + "... (a limit of gpucc, no error of the program)"}); } k++; }
         if (q == '\'' && i - o == 2) error(b, "a character constant without a character");
         u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)});
     }
@@ -313,7 +314,7 @@ public:
     Parser(Unit& unit, const Options& opt, Arena& arena, std::vector<Diag>& errors) : u(unit), o(opt), mem(arena), err(errors), t(unit.tok.data()) {
         loc.assign(u.names.size(), nullptr); ltag.assign(u.names.size(), nullptr);
     }
-    std::map<std::string, uint32_t> gave_up;
+    std::map<std::string, uint32_t> gave_up, unknown; std::vector<std::pair<uint32_t, uint32_t>> arms;
 
     void file() {       // declarations at file scope; bodies are noted, or read at once when brackets do not match
         u.ord.assign(u.names.size(), nullptr); u.tag.assign(u.names.size(), nullptr);
@@ -621,8 +622,9 @@ private:
             while (k != RC) {
                 if (!name_at(i)) missing("a name of the enumeration");
                 const uint32_t q = i; Sym n; n.k = Sym::ECONST; n.id = t[i].v; adv(); Attr x; attrs(x);
-                if (eat(ASSIGN)) { Ex e = cond(); known = e.known; next = e.v; }
+                if (eat(ASSIGN)) { Ex e = cond(); known = e.known; next = e.v; if (on(3) && (e.t->k == FLT || e.t->k == PTR || e.t->k == ARR || e.t->k == REC || varies(e))) error(t[e.at].off, "the value of " + nm(n.id) + " has to be an integer constant"); }
                 n.t = known && next >= INT32_MIN && next <= INT32_MAX ? &T_INT : known && next >= 0 && next <= (int64_t)UINT32_MAX && !under ? &T_UNK : &T_UNK; n.v = next; n.vknown = known;
+                if (!known || next < INT32_MIN || next > INT32_MAX) r->vague = true; else if (next < 0) r->neg = true;
                 if (on(3)) { const Sym* y = depth ? loc[n.id] : u.find_ord(n.id); if (y && (!depth || y->depth == depth) && !(y->k == Sym::ECONST && id != NONE && (!y->vknown || !known || y->v == n.v))) error(t[q].off, y->k == Sym::ECONST ? "a second value " + nm(n.id) + " of an enumeration" : nm(n.id) + " is already " + word(y) + " here"); }
                 declare(n); next++;
                 if (!eat(COMMA)) { if (k != RC) missing("',' or '}'"); }
@@ -922,6 +924,7 @@ private:
     // -- initialisers --
     static bool chars(T x) { return x->k == ARR && ((x->b->k == INT && x->b->rank >= 1 && x->b->rank <= 4) || x->b->k == UNK); }       // may be set from a string
     Ex init(T x) {       // the result has the length of an array: known, v
+        if (on(4) && k == LC && t[i + 1].k == LC && o.relax != RELAX_ALL && (x->k == INT || x->k == FLT || x->k == PTR)) error(t[i + 1].off, "two braces around the initial value of a single " + qn(unq(x)));
         if (k == LC) return braces(x);
         Ex e = assign(), r = e;
         if (x->k == ARR) {
@@ -1115,7 +1118,9 @@ private:
         if (e.t->k == VOID) error(t[e.at].off, std::string("a value of type void is used as ") + what);
         else if (e.t->k == REC) error(t[e.at].off, "a value of type " + qn(e.t) + " cannot be " + what);
     }
-    bool same_rec(const Rec* a, const Rec* b) const { a = real(a); b = real(b); return a == b || (a->kind == b->kind && a->tag == b->tag) || a->tag == NONE || b->tag == NONE; }       // (two without a name: not certain)
+    bool same_rec(const Rec* a, const Rec* b) const { a = real(a); b = real(b); return a == b || (a->kind == b->kind && a->tag == b->tag) || a->tag == NONE || b->tag == NONE || (a->kind == b->kind && lfs(a->tag, b->tag)); }       // (two without a name: not certain)
+    // `struct dirent` and `struct dirent64`: with 64-bit file offsets the C library renames its functions by macros (readdir64) where a compiler is not gcc
+    bool lfs(uint32_t a, uint32_t b) const { std::string_view x = u.names.str(a), y = u.names.str(b); if (x.size() > y.size()) std::swap(x, y); return y.size() == x.size() + 2 && y.substr(0, x.size()) == x && y.substr(x.size()) == "64"; }
     // Reading e gives a value that is certainly no constant
     static bool varies(const Ex& e) { return e.notc || (e.obj && e.lv && !e.known && (e.t->k == INT || e.t->k == FLT || e.t->k == PTR)); }
     // e is written to (or its address is taken)
@@ -1178,7 +1183,7 @@ private:
         return r;
     }
     static bool arith(T x) { return x->k == INT || x->k == FLT || x->k == CPX; }
-    static T promote(T x) { if (x->k != INT) return x; if (x->rank < 3) return &T_INT; if (x->q || x->r) return basic(x); return x; }
+    static T promote(T x) { if (x->k != INT) return x; if (x->rank < 3) return &T_INT; if (x->r && x->r->neg && x->rank == 3) return &T_INT; if (x->q || x->r) return basic(x); return x; }
     static T basic(T x) { switch (x->rank) { case 3: return x->uns ? &T_UINT : &T_INT; case 4: return x->uns ? &T_ULONG : &T_LONG; case 5: return x->uns ? &T_ULLONG : &T_LLONG; case 6: return x->uns ? &T_U128 : &T_I128; default: return x; } }
     static T usual(T a, T b) {
         if (a->k == UNK || b->k == UNK) return &T_UNK;
@@ -1370,6 +1375,7 @@ private:
         }
         const std::string_view w = u.names.str(id);
         if (w.size() > 10 && w.substr(0, 10) == "__builtin_") { adv(); return builtin(w.substr(10), at); }
+        { auto x = unknown.emplace(std::string(w), t[at].off); if (!x.second && t[at].off < x.first->second) x.first->second = t[at].off; }
         adv(); return r;                 // not declared: the back end says so
     }
     static int64_t str_len(std::string_view c) {       // characters between the quotes; -1 not known
@@ -1389,10 +1395,64 @@ private:
         }
         adv(); close(); return last;
     }
+    // Is the type known to the last detail? An enum of this program is int or unsigned; with a definition out of sight it is not known which.
+    static bool exact(T x, int d = 0) {
+        if (d > 12) return false;
+        switch (x->k) {
+            case VOID: return true;
+            case INT: return !x->r || (x->r->def && !x->r->packed && !x->r->vague && x->sz == 4);
+            case FLT: return true;
+            case PTR: return exact(x->b, d + 1);
+            case ARR: return x->n != -2 && !x->vla && exact(x->b, d + 1);
+            case REC: return !x->r->any;
+            case FUN: { if (!x->proto || !exact(x->b, d + 1)) return false; for (uint32_t p = 0; p < x->np; p++) if (!exact(x->par[p], d + 1)) return false; return true; }
+            default: return false;
+        }
+    }
+    // Two exact types: 1 compatible, 0 not, -1 not certain
+    int agree(T a, T b, bool quals, int d = 0) const {
+        if (d > 12) return -1;
+        if (quals && ((a->q ^ b->q) & (Q_CONST | Q_VOL)) && a->k != ARR) return 0;
+        if (a->k != b->k) return 0;
+        switch (a->k) {
+            case INT: {
+                if (a->r && b->r) { const Rec *x = real(a->r), *y = real(b->r); return x == y ? 1 : x->neg != y->neg ? 0 : 0; }
+                if (a->r || b->r) { const T e = a->r ? a : b, o = a->r ? b : a; return o->rank == 3 && o->uns == !real(e->r)->neg; }
+                return a->rank == b->rank && a->uns == b->uns && a->plain == b->plain;
+            }
+            case FLT: return a->rank == b->rank;
+            case PTR: return agree(a->b, b->b, true, d + 1);
+            case ARR: { const int c = agree(a->b, b->b, true, d + 1); return c == 1 && a->n >= 0 && b->n >= 0 && a->n != b->n ? 0 : c; }
+            case FUN: {
+                if (a->np != b->np || a->var != b->var) return 0;
+                int c = agree(a->b, b->b, false, d + 1); for (uint32_t x = 0; x < a->np && c; x++) { const int e = agree(a->par[x], b->par[x], false, d + 1); if (e != 1) c = e; }
+                return c;
+            }
+            case REC: { const Rec *x = real(a->r), *y = real(b->r); return x == y ? 1 : x->kind == y->kind && x->tag == y->tag && x->tag != NONE ? -1 : 0; }
+            default: return 1;
+        }
+    }
+    // _Generic: which value it is, is decided here, for the types of the later stages have neither qualifiers nor `long long` beside `long`, nor `char`
+    // beside `signed char`. Everything but that value is made blank in the text (arms: pieces of it); undecided ones stay as they are.
     Ex generic() {
-        Ex r; r.at = i; adv(); need(LP, "'('"); if (type_at(i)) type_name(); else assign(); if (k != COMMA) missing("','");
-        while (eat(COMMA)) { if (k == K_DEFAULT) adv(); else { if (!type_at(i)) { if (k == ID) syn("unknown type name " + tx(i)); missing("a type"); } type_name(); } need(COLON, "':'"); assign(); }
-        need(RP, "')'"); return r;
+        Ex r; r.at = i; const uint32_t a0 = t[i].off; adv(); const uint32_t a1 = t[i].off + 1; need(LP, "'('");
+        T c; if (type_at(i)) { c = type_name(); } else { const Ex e = assign(); c = e.bit ? &T_UNK : unq(decay(e)); }
+        if (k != COMMA) missing("','");
+        bool sure = exact(c), hit = false; Ex best, other; uint32_t b0 = 0, b1 = 0, o0 = 0, o1 = 0; bool has_other = false;
+        while (eat(COMMA)) {
+            bool def = false; int m = 0;
+            if (k == K_DEFAULT) { adv(); def = true; } else { if (!type_at(i)) { if (k == ID) syn("unknown type name " + tx(i)); missing("a type"); } const T x = type_name(); m = !sure ? -1 : !exact(x) ? (x->k != UNK && x->k != VEC && x->k != c->k ? 0 : -1) : agree(c, x, true); }
+            need(COLON, "':'"); const uint32_t v0 = t[i].off; const Ex e = assign(); const uint32_t v1 = t[i].off;
+            if (def) { other = e; o0 = v0; o1 = v1; has_other = true; }
+            else if (m < 0) { if (!hit) sure = false; }
+            else if (m && !hit) { hit = true; best = e; b0 = v0; b1 = v1; }
+        }
+        const uint32_t end = t[i].off; need(RP, "')'");
+        if (!hit && has_other) { best = other; b0 = o0; b1 = o1; }
+        if (on(3) && sure && !hit && !has_other) error(a0, "none of the types of this _Generic is " + qn(c) + ", and there is no default");
+        if (!sure || (!hit && !has_other)) return r;
+        arms.push_back({a0, a1 - 1}); arms.push_back({a1, b0}); arms.push_back({b1, end});
+        best.at = r.at; best.str = false; return best;
     }
     Ex builtin(std::string_view w, uint32_t at) {
         Ex r; r.at = at; if (k != LP) return r;
@@ -1420,7 +1480,8 @@ private:
 };
 
 // ---- a set of files ----
-struct Result { std::vector<std::vector<Diag>> files; std::map<std::string, uint32_t> gave_up; uint64_t tokens = 0; double ms = 0; };
+struct Result { std::vector<std::map<std::string, uint32_t>> unknown; std::vector<std::vector<Diag>> files; std::vector<std::vector<std::pair<uint32_t, uint32_t>>> arms;      // arms: pieces of the text to make blank
+    std::map<std::string, uint32_t> gave_up; uint64_t tokens = 0; double ms = 0; };
 
 inline void finish(std::vector<Diag>& out, const Options& o) {
     std::stable_sort(out.begin(), out.end(), [](const Diag& a, const Diag& b) { return a.at < b.at; });
@@ -1440,11 +1501,12 @@ template <class F> void parallel(size_t n, int nt, F f) {       // f(item, threa
 // base[f]: the header set file f goes on from, or null. keep: the units are needed afterwards, for other files go on from them.
 inline Result check(const std::vector<std::string_view>& text, const std::vector<const Unit*>& base, const Options& o, std::vector<std::unique_ptr<Unit>>& units, bool keep = false) {
     const auto t0 = std::chrono::steady_clock::now();
-    Result R; const size_t n = text.size(); R.files.resize(n); units.clear(); for (size_t f = 0; f < n; f++) { units.push_back(std::make_unique<Unit>()); units[f]->s = text[f]; units[f]->base = f < base.size() ? base[f] : nullptr; }
+    Result R; const size_t n = text.size(); R.files.resize(n); R.arms.resize(n); R.unknown.resize(n); units.clear(); for (size_t f = 0; f < n; f++) { units.push_back(std::make_unique<Unit>()); units[f]->s = text[f]; units[f]->base = f < base.size() ? base[f] : nullptr; }
     int nt = o.threads; if (nt <= 0) { nt = (int)std::thread::hardware_concurrency() / 2; nt = nt < 1 ? 1 : nt > 16 ? 16 : nt; }
+    auto first = [](std::map<std::string, uint32_t>& to, const std::map<std::string, uint32_t>& from) { for (auto& g : from) { auto r = to.insert(g); if (!r.second && g.second < r.first->second) r.first->second = g.second; } };
     auto read = [&](size_t f) {
         Unit& x = *units[f]; Lexer(x, o.limits).run(); std::vector<Diag> e; Parser p(x, o, x.mem, e); p.file();
-        for (auto& d : x.err) e.push_back(d); x.err = std::move(e); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second;
+        for (auto& d : x.err) e.push_back(d); x.err = std::move(e); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second; x.arms = std::move(p.arms); first(x.unknown, p.unknown);
     };
     auto sum = [&](size_t f) {       // (positions are only good inside one text: names of a header set are in front of everything)
         Unit& x = *units[f]; R.files[f] = x.err; finish(R.files[f], o); for (auto* v : {&x.ord, &x.tag}) for (Sym* y : *v) for (; y && y->pos; y = y->prev) y->pos = 0;
@@ -1452,17 +1514,17 @@ inline Result check(const std::vector<std::string_view>& text, const std::vector
     if (!keep && n >= (size_t)nt) {       // many files: one thread reads a whole file and lets it go
         std::mutex m;
         parallel(n, nt, [&](size_t f, int) {
-            read(f); Unit& x = *units[f]; { Arena mem; std::vector<Diag> e; Parser p(x, o, mem, e); for (const Body& b : x.bodies) p.body(b); x.err.insert(x.err.end(), e.begin(), e.end()); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second; }
+            read(f); Unit& x = *units[f]; { Arena mem; std::vector<Diag> e; Parser p(x, o, mem, e); for (const Body& b : x.bodies) p.body(b); x.err.insert(x.err.end(), e.begin(), e.end()); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second; x.arms.insert(x.arms.end(), p.arms.begin(), p.arms.end()); R.arms[f] = std::move(x.arms); first(x.unknown, p.unknown); R.unknown[f] = std::move(x.unknown); }
             R.files[f] = x.err; finish(R.files[f], o); { std::lock_guard<std::mutex> l(m); R.tokens += x.ntok; for (auto& g : x.gave_up) R.gave_up[g.first] += g.second; } units[f].reset();
         });
     } else {
         parallel(n, nt, [&](size_t f, int) { read(f); });
         // bodies, in shares of about 20,000 tokens
-        struct Share { size_t f, b, e; std::vector<Diag> err; std::map<std::string, uint32_t> gave; Arena mem; }; std::vector<Share> sh;
-        for (size_t f = 0; f < n; f++) { const auto& B = units[f]->bodies; for (size_t b = 0; b < B.size();) { size_t e = b; uint32_t m = 0; while (e < B.size() && m < 20000) { m += B[e].end - B[e].at; e++; } sh.push_back({f, b, e, {}, {}, {}}); b = e; } }
-        parallel(sh.size(), nt, [&](size_t j, int) { Share& x = sh[j]; Unit& y = *units[x.f]; Parser p(y, o, x.mem, x.err); for (size_t b = x.b; b < x.e; b++) p.body(y.bodies[b]); x.gave = std::move(p.gave_up); });
-        for (Share& x : sh) { auto& e = units[x.f]->err; e.insert(e.end(), x.err.begin(), x.err.end()); for (auto& g : x.gave) units[x.f]->gave_up[g.first] += g.second; }
-        for (size_t f = 0; f < n; f++) { sum(f); R.tokens += units[f]->ntok; for (auto& g : units[f]->gave_up) R.gave_up[g.first] += g.second; }
+        struct Share { size_t f, b, e; std::vector<Diag> err; std::map<std::string, uint32_t> gave; Arena mem; std::vector<std::pair<uint32_t, uint32_t>> arms; std::map<std::string, uint32_t> unknown; }; std::vector<Share> sh;
+        for (size_t f = 0; f < n; f++) { const auto& B = units[f]->bodies; for (size_t b = 0; b < B.size();) { size_t e = b; uint32_t m = 0; while (e < B.size() && m < 20000) { m += B[e].end - B[e].at; e++; } sh.push_back({f, b, e, {}, {}, {}, {}, {}}); b = e; } }
+        parallel(sh.size(), nt, [&](size_t j, int) { Share& x = sh[j]; Unit& y = *units[x.f]; Parser p(y, o, x.mem, x.err); for (size_t b = x.b; b < x.e; b++) p.body(y.bodies[b]); x.gave = std::move(p.gave_up); x.arms = std::move(p.arms); x.unknown = std::move(p.unknown); });
+        for (Share& x : sh) { auto& e = units[x.f]->err; e.insert(e.end(), x.err.begin(), x.err.end()); for (auto& g : x.gave) units[x.f]->gave_up[g.first] += g.second; first(units[x.f]->unknown, x.unknown); auto& a = units[x.f]->arms; a.insert(a.end(), x.arms.begin(), x.arms.end()); }
+        for (size_t f = 0; f < n; f++) { sum(f); R.arms[f] = units[f]->arms; R.unknown[f] = units[f]->unknown; R.tokens += units[f]->ntok; for (auto& g : units[f]->gave_up) R.gave_up[g.first] += g.second; }
     }
     R.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); return R;
 }

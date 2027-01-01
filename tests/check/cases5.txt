@@ -62,3 +62,7 @@ void *f(int c, int *a, void *b) { return c ? a : c ? b : c ? 0 : a; }
 void *f(int c, int *a, int b) { return c ? a : b; }
 -
 void *f(int c, int *a, int b) { return c ? a : (void *)0; }
+= two braces around a number | two braces | 1
+int x = { { 1 } };
+-
+int x = { 1 }, y = {}, a[2] = { { 1 }, { 2 } }; struct s { int a; struct { int b; } c; } z = { 1, { 2 } };

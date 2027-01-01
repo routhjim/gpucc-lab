@@ -328,6 +328,7 @@ private:
         for (auto L : {&Program::tots, &Program::firsts}) for (Tot& t : b.*L) { I(t.own); I(t.v.own); few(t.v.iv); (this->*L).push_back(std::move(t)); }
         for (Step& t : b.steps) { few(t.iv); steps.push_back(std::move(t)); }
         casts.insert(casts.end(), b.casts.begin(), b.casts.end()); links.insert(links.end(), b.links.begin(), b.links.end()); one_to.insert(one_to.end(), b.one_to.begin(), b.one_to.end());
+        opaque.insert(b.opaque.begin(), b.opaque.end());      // (by ri() when it is used)
         last_of.insert(b.last_of.begin(), b.last_of.end()); behind.insert(behind.end(), b.behind.begin(), b.behind.end()); ptr_sizes.insert(ptr_sizes.end(), b.ptr_sizes.begin(), b.ptr_sizes.end());
         if (stop.empty()) stop = b.stop;
         taken_in.push_back(std::move(own));
