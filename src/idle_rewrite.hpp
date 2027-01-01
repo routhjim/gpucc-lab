@@ -34,9 +34,10 @@ enum { T_ID, T_NUM, T_PUNCT, T_STR, T_HASH, T_END };
 struct Tok { uint32_t off, len; int kind; };
 
 inline void lex(sv s, std::vector<Tok>& out) {
-    auto idc = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9') || c >= 128; };
+    static const std::vector<char> id = [] { std::vector<char> t(256); for (int c = 0; c < 256; c++) t[c] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9') || c >= 128; return t; }();
+    const char* const idt = id.data(); auto idc = [idt](unsigned char c) { return idt[c] != 0; };
     auto dig = [](unsigned char c) { return c >= '0' && c <= '9'; };
-    size_t n = s.size(), i = 0;
+    size_t n = s.size(), i = 0; out.reserve(out.size() + n / 4);
     while (i < n) {
         unsigned char c = (unsigned char)s[i]; size_t b = i; int k = T_PUNCT;
         if (c == ' ' || (c >= 9 && c <= 13) || c == 0) { i++; continue; }
@@ -53,11 +54,11 @@ inline void lex(sv s, std::vector<Tok>& out) {
             if (i < n) i++;
             k = T_STR;
         } else {
-            static const char* const three[] = {"<<=", ">>=", "..."};
-            static const char* const two[] = {"->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "##"};
-            size_t l = 1;
-            for (auto t : three) if (s.substr(i, 3) == t) l = 3;
-            if (l == 1) for (auto t : two) if (s.substr(i, 2) == t) l = 2;
+            // the second character decides: most operators are one long
+            size_t l = 1; const char d = i + 1 < n ? s[i + 1] : 0, e = i + 2 < n ? s[i + 2] : 0;
+            if (d == '=') l = strchr("<>=!+-*/%&|^", c) ? 2 : 1;
+            else if (d == (char)c) { if (c == '<' || c == '>') l = e == '=' ? 3 : 2; else if (c == '.') l = e == '.' ? 3 : 1; else if (c == '+' || c == '-' || c == '&' || c == '|' || c == '#') l = 2; }
+            else if (c == '-' && d == '>') l = 2;
             i += l;
         }
         if (i > n) i = n;
@@ -110,6 +111,7 @@ class Unit {
 public:
     Unit(sv s) : S(s) { lex(S, T); T.push_back({(uint32_t)S.size(), 0, T_END}); }
     void read(); void local_proof(); static void settle(std::vector<Unit*>& us); int go(std::string& out, bool report);
+    int once(std::string& out, std::vector<std::string>* rep); bool readers = false; const std::set<sv>* want = nullptr;   // want: the only functions to be parsed. onecall_rewrite.hpp; readers: strlen() and its kind are known to only read
 
 private:
     sv S; std::vector<Tok> T;
@@ -120,6 +122,7 @@ private:
     std::vector<std::map<sv, int>> sc; Func* cur = nullptr;
     std::vector<Func> store; std::unordered_set<sv> statics; mutable std::unordered_map<std::string, std::string> defs; mutable std::unordered_map<const Unit*, bool> same;   // defs: the text of every structure and typedef
     std::set<std::string> twice; bool strict = true; std::vector<std::string> said_;
+    friend struct Hoist; friend struct Screen; friend int once_all(const std::vector<sv>&, std::vector<std::string>&, std::vector<std::vector<std::string>>*, bool);
     friend int rewrite_all(const std::vector<sv>&, std::vector<std::string>&, std::vector<std::vector<std::string>>*, bool, bool);
 
     Func* find(sv x) const {
@@ -444,7 +447,7 @@ private:
                 const Node& c = f.n[x.ch[0]];
                 if (c.k != N_ID || c.sym >= 0) bad(x.b, "calls through a pointer: " + q(x.b, x.e));
                 if (Func* g = find(tx(c.op))) { f.calls.insert(g); f.sites.push_back({(int)k, g}); }
-                else if (!libm(tx(c.op))) bad(x.b, "calls " + std::string(tx(c.op)) + ", which is not defined in this file" + (ext ? " or this compilation" : ""));
+                else if (!libm(tx(c.op)) && !(readers && in(tx(c.op), {"strlen", "strcmp", "strncmp", "memcmp", "strcasecmp", "strncasecmp"}) && !globals.count(tx(c.op)))) bad(x.b, "calls " + std::string(tx(c.op)) + ", which is not defined in this file" + (ext ? " or this compilation" : ""));
             } else if (x.k == N_ID && x.sym >= 0 && f.vars[x.sym].bad) bad(x.b, "a variable of a kind this pass does not handle: " + q(x.b, x.e));
         }
         for (const Var& v : f.vars) if (v.t.dims && !v.param) escape(f, (int)(&v - f.vars.data()));
@@ -783,6 +786,7 @@ inline void Unit::function(const Specs& s, const Declarator& d, int open, bool o
     f.ret = vtype(s, d); f.params = text(d.pb, d.pe);
     std::string a = s.attrs + d.attrs;
     f.u = this;
+    if (want && !want->count(tx(d.name))) { f.parse_err = f.refuse = f.sig = "not looked at"; return; }
     if (old) f.refuse = "an old-style definition";
     else if (d.complex || s.t.func || s.t.dims) f.refuse = "a return type this pass does not handle";
     else if (s.vol || s.body) f.refuse = "a return type this pass does not handle";

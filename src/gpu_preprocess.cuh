@@ -1870,7 +1870,7 @@ __device__ __noinline__ void pp_expand_buffer(
                     const GpuVfs& vfs = *ctx.vfs;
                     if (ctx.file_id >= 0 && ctx.file_id < (int32_t)vfs.num_files) {
                         const VfsFileEntry& f = vfs.d_files[ctx.file_id];
-                        out.puts(vfs.d_paths + f.path_off, f.path_len);
+                        out.puts(vfs.d_paths + f.shown_off, f.shown_len);
                     }
                     out.putc('"'); i = j; continue;
                 }
@@ -2517,7 +2517,7 @@ __device__ __noinline__ bool pp_emit_special_builtin_ni(
         const GpuVfs& vfs = *ctx.vfs;
         if (ctx.file_id >= 0 && ctx.file_id < (int32_t)vfs.num_files) {
             const VfsFileEntry& f = vfs.d_files[ctx.file_id];
-            out.puts(vfs.d_paths + f.path_off, f.path_len);
+            out.puts(vfs.d_paths + f.shown_off, f.shown_len);
         }
         out.putc('"');
         return true;
@@ -6279,6 +6279,11 @@ __global__ void k_vfs_predecode_dirs(
         if (cln - k >= 4 && dev_streq_cstr(cl + k, 4, "once")) d.kind = DIR_PRAGMA_ONCE;
         else if (cln - k >= 4 && dev_streq_cstr(cl + k, 4, "pack") &&
                  (cln - k == 4 || !is_ident_cont_ch((unsigned char)cl[k + 4]))) d.kind = DIR_PRAGMA_PACK;
+        else if (cln - k > 5 && dev_streq_cstr(cl + k, 4, "weak") && (cl[k + 4] == ' ' || cl[k + 4] == '\t')) d.kind = DIR_PRAGMA_PACK;
+        else if (cln - k > 14 && dev_streq_cstr(cl + k, 3, "GCC")) {      // `#pragma GCC visibility push(hidden)`: into the text too
+            uint32_t q = k + 3; while (q < cln && (cl[q] == ' ' || cl[q] == '\t')) q++;
+            if (q > k + 3 && cln - q > 10 && dev_streq_cstr(cl + q, 10, "visibility")) d.kind = DIR_PRAGMA_PACK;
+        }
         else if ((cln - k > 10 && dev_streq_cstr(cl + k, 10, "push_macro")) || (cln - k > 9 && dev_streq_cstr(cl + k, 9, "pop_macro"))) {
             uint32_t q = rest_s;
             while (q < rest_e && data[q] != '"') q++;

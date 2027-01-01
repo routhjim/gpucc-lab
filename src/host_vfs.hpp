@@ -483,6 +483,31 @@ struct HostVfsBuilder {
         return p.substr(0, pos);
     }
 
+    // The name of file `fid` for __FILE__, line markers and make: a file of the command line as it stands there, a header behind the name of the directory it was
+    // found in, as that was given. Then -ffile-prefix-map=, -fmacro-prefix-map= (old, new; the last one that fits).
+    std::vector<std::pair<std::string, std::string>> prefix_map;
+    std::vector<std::string> shown;          // by file
+    std::string gnuc;                        // "4.2.1": __GNUC__ and its relatives; empty: none
+    bool asm_text = false; static constexpr char ASM_DOLLAR = '\x7f';      // assembler text: `$V` is V behind a sign, not one name. The sign is another character until the text is written
+    static bool below(const std::string& p, const std::string& d) { return !d.empty() && p.size() > d.size() && p.compare(0, d.size(), d) == 0 && (d.back() == '/' || p[d.size()] == '/'); }
+    static std::string joined(const std::string& given, const std::string& rest) { std::string g = given; while (g.size() > 1 && g.back() == '/') g.pop_back(); return g.empty() ? rest : g == "/" ? g + rest : g + "/" + rest; }
+    std::string shown_name(size_t fid, const std::vector<std::string>& tu_paths, const std::vector<std::string>& tu_dirs, const std::unordered_map<size_t, size_t>& main_of, const std::vector<std::string>& given_dirs) const {
+        const std::string np = paths_buf.substr(files[fid].path_off, files[fid].path_len); std::string s = np;
+        auto rest = [&](const std::string& d) { return np.substr(d.size() + (d.back() == '/' ? 0 : 1)); };
+        const auto m = main_of.find(fid); const int32_t id = files[fid].include_dir_id;
+        if (m != main_of.end()) s = tu_paths[m->second];
+        else if (id >= 0 && (size_t)id < given_dirs.size() && below(np, inc_dirs[id])) s = joined(given_dirs[id], rest(inc_dirs[id]));
+        else if (np.empty() || np[0] != '/') {}
+        else {
+            bool found = false;
+            for (size_t i = 0; i < tu_dirs.size() && i < 64 && !found; i++) if (below(np, tu_dirs[i])) { const size_t sl = tu_paths[i].rfind('/'); s = joined(sl == std::string::npos ? "" : sl == 0 ? "/" : tu_paths[i].substr(0, sl), rest(tu_dirs[i])); found = true; }
+            for (size_t i = 0; i < given_dirs.size() && !found; i++) if (below(np, inc_dirs[i])) { s = joined(given_dirs[i], rest(inc_dirs[i])); found = true; }
+            if (!found && !tu_paths.empty() && tu_paths[0][0] != '/' && below(np, cached_cwd)) s = rest(cached_cwd);
+        }
+        for (size_t k = prefix_map.size(); k-- > 0;) if (s.compare(0, prefix_map[k].first.size(), prefix_map[k].first) == 0) { s = prefix_map[k].second + s.substr(prefix_map[k].first.size()); break; }
+        return s;
+    }
+
     std::string make_abs(const std::string& p) const {
         if (!p.empty() && p[0] == '/') return p;
         if (cached_cwd.empty()) return fs::absolute(p).string();
@@ -1014,6 +1039,7 @@ struct HostVfsBuilder {
 
         std::vector<VfsIncReq> incs;
         scan_cr_and_includes_avx2(buf.data(), rd, incs);
+        if (asm_text) for (char* p = buf.data(); (p = (char*)memchr(p, '$', (size_t)(buf.data() + rd - p))) != nullptr;) *p = ASM_DOLLAR;
         const bool asks = answer_has_include(buf.data(), rd, np, inc_dir_id, rf.not_there);
 
         uint64_t g_hash = 0;
@@ -1994,6 +2020,7 @@ struct HostVfsBuilder {
             for (const char* n : {"WCHAR", "SIG_ATOMIC"}) { def(std::string(n) + "_MAX", I[2].sm); def(std::string(n) + "_MIN", "(-2147483647 - 1)"); def(std::string(n) + "_WIDTH", "32"); }
             // float, double, and long double in the 80-bit format
             static const struct { const char *n, *mant, *dig, *dd, *mine, *maxe, *min10, *max10, *max, *min, *eps, *den; } F[] = {
+                {"FLT16", "11", "3", "5", "(-13)", "16", "(-4)", "4", "6.55040000000000000000e+4F16", "6.10351562500000000000e-5F16", "9.76562500000000000000e-4F16", "5.96046447753906250000e-8F16"},
                 {"FLT", "24", "6", "9", "(-125)", "128", "(-37)", "38", "3.40282346638528859812e+38F", "1.17549435082228750797e-38F", "1.19209289550781250000e-7F", "1.40129846432481707092e-45F"},
                 {"DBL", "53", "15", "17", "(-1021)", "1024", "(-307)", "308", "1.79769313486231570815e+308", "2.22507385850720138309e-308", "2.22044604925031308085e-16", "4.94065645841246544177e-324"},
                 {"LDBL", "64", "18", "21", "(-16381)", "16384", "(-4931)", "4932", "1.18973149535723176502e+4932L", "3.36210314311209350626e-4932L", "1.08420217248550443401e-19L", "3.64519953188247460253e-4951L"}};
@@ -2002,6 +2029,12 @@ struct HostVfsBuilder {
                 def(n + "MANT_DIG", f.mant); def(n + "DIG", f.dig); def(n + "DECIMAL_DIG", f.dd); def(n + "MIN_EXP", f.mine); def(n + "MAX_EXP", f.maxe); def(n + "MIN_10_EXP", f.min10); def(n + "MAX_10_EXP", f.max10);
                 def(n + "MAX", f.max); def(n + "NORM_MAX", f.max); def(n + "MIN", f.min); def(n + "EPSILON", f.eps); def(n + "DENORM_MIN", f.den);
                 for (const char* h : {"HAS_DENORM", "HAS_INFINITY", "HAS_QUIET_NAN"}) def(n + h, "1");
+            }
+            {   // the atomic builtins (docs/atomics.md)
+                static const char* const O[] = {"RELAXED", "CONSUME", "ACQUIRE", "RELEASE", "ACQ_REL", "SEQ_CST"}; for (int k = 0; k < 6; k++) pd += std::string("#define __ATOMIC_") + O[k] + " " + std::to_string(k) + "\n";
+                for (const char* n : {"1", "2", "4", "8"}) pd += std::string("#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_") + n + " 1\n";
+                for (const char* n : {"BOOL", "CHAR", "CHAR16_T", "CHAR32_T", "WCHAR_T", "SHORT", "INT", "LONG", "LLONG", "POINTER"}) pd += std::string("#define __GCC_ATOMIC_") + n + "_LOCK_FREE 2\n";
+                pd += "#define __GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1\n";
             }
             def("FLT_RADIX", "2"); def("FLT_EVAL_METHOD", "0"); def("DECIMAL_DIG", "21");
             def("SIZE_WIDTH", "64"); def("INT_WIDTH", "32"); def("SIG_ATOMIC_TYPE", "int"); def("WINT_MAX", I[2].um); def("WINT_MIN", "0U"); def("WINT_WIDTH", "32");
@@ -2023,7 +2056,17 @@ struct HostVfsBuilder {
                   "#define __GCC_ASM_FLAG_OUTPUTS__ 1\n"
                   "#define __NO_INLINE__ 1\n";
         }
+        if (!is_kernel && !gnuc.empty()) {       // -fgnuc-version=: which gcc's extensions programs and headers may count on (docs/real-projects.md)
+            const int maj = atoi(gnuc.c_str()); const size_t d = gnuc.find('.'), d2 = d == std::string::npos ? d : gnuc.find('.', d + 1);
+            pd += "#define __GNUC__ " + std::to_string(maj) + "\n#define __GNUC_MINOR__ " + std::to_string(d == std::string::npos ? 0 : atoi(gnuc.c_str() + d + 1)) + "\n#define __GNUC_PATCHLEVEL__ " + std::to_string(d2 == std::string::npos ? 0 : atoi(gnuc.c_str() + d2 + 1)) + "\n";
+            if (pd.find("#define __GNUC_STDC_INLINE__ ") == std::string::npos) pd += "#define __GNUC_STDC_INLINE__ 1\n";
+        }
         for (auto& def : cli_defines) {
+            if (def.compare(0, 7, "#undef ") == 0) {      // -U, in its turn: whatever defined the name so far goes
+                const std::string h = "#define " + def.substr(7);
+                for (size_t k = 0; (k = pd.find(h, k)) != std::string::npos;) { const char n = pd[k + h.size()]; if ((k == 0 || pd[k - 1] == '\n') && (n == ' ' || n == '(' || n == '\n')) pd.erase(k, pd.find('\n', k) + 1 - k); else k++; }
+                continue;
+            }
             auto eq = def.find('=');
             pd += "#define ";
             if (eq == std::string::npos) {
@@ -2120,6 +2163,15 @@ struct HostVfsBuilder {
             built_htab[slot].file_id  = (int32_t)i;
         }
 
+        {   // names for __FILE__
+            std::unordered_map<size_t, size_t> main_of; std::vector<std::string> dirs;
+            for (size_t i = 0; i < tu_paths.size(); i++) { if (tu_file_ids[i] >= 0) main_of.emplace((size_t)tu_file_ids[i], i); if (i < 64) dirs.push_back(norm_path(dirname_of(make_abs(tu_paths[i])))); }
+            shown.resize(files.size());
+            for (size_t i = 0; i < files.size(); i++) {
+                shown[i] = shown_name(i, tu_paths, dirs, main_of, user_inc_dirs);
+                files[i].shown_off = (uint32_t)paths_buf.size(); files[i].shown_len = (uint32_t)shown[i].size(); paths_buf.append(shown[i]); paths_buf.push_back('\0');
+            }
+        }
         built_inc_off.resize(inc_dirs.size());
         built_inc_len.resize(inc_dirs.size());
         for (size_t i = 0; i < inc_dirs.size(); i++) {

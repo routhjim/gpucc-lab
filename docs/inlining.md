@@ -29,6 +29,9 @@ A `static const` table is allowed; each inlined copy then has its own read-only 
 `noinline`, `noclone`, `noipa` and `cold` keep a function out of line, on whichever of its declarations they stand; `always_inline` on the
 definition lifts the size limit. (The condition of `__builtin_choose_expr` does not see values that inlining makes known.)
 
+The tokens of a `static const` table's initialiser do not count: `ZSTD_LLcode` of zstd is a table of 64 numbers and one `return`. Since every copy has its own
+table, such a function is inlined inside loops only. `GPUCC_FE_OFF=128` counts them again.
+
 ## The call site
 
 A call is inlined when the argument count matches, the IR buffer of the function has room, fewer than 8
@@ -43,6 +46,11 @@ number of levels at every call, at most 4, as long as all copies together stay w
 (`inl5_self_levels`). `TreeAdd` of Olden treeadd gets two levels: seven nodes per call instead of one. The number of calls of itself
 is counted by `k_classify_trivial` and kept in `SymRec::val`.
 
+A function that calls itself from exactly one place may have 256 tokens and a loop around the call: a walk over a tree with a loop over the children. Its code grows with the
+number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens): 1312 -> 1160 million cycles, four rounds all the same way. `GPUCC_FE_OFF=128` switches this off, and the rule for tables with it.
+Measured and left out, in the same way: inlining a static function with a single caller whatever its size (SQLite's parser: 2% slower with `yy_shift` and `yy_find_shift_action`, 1.5% faster with `sqlite3Parser` as well; kmeans 0.5%
+slower), and a limit of 160 or 256 tokens with loops for everybody (power 3.5% slower, Lua 43% slower with 160, SQLite's code 37 to 65% larger).
+
 ## Loops with a constant trip count
 
 `for (i = C; i < D; i++)` with an `int` counter, at most 8 iterations and at most 288 body tokens over all of them (inner
@@ -50,6 +58,8 @@ loops multiplied out) is written out by the code generator (`try_unroll_for`), o
 constant. `d[i]` of a local array is then a frame slot that can live in a register: this matters more than the branches saved.
 
 - **Larger bodies over a local array.** When the body subscripts a local array by `i`, up to 1280 tokens may come out (`UNR_ARR_TOKS`).
+  The subscript may be any short sum or product with `i` in it (`d[i * 4 + 3]`), and the array may be a parameter of an inlined function that got a local array.
+  Test: `tests/hip/smallarr.c`. x264's `sub4x4_dct`: 22.4 -> 16.0 ns (gcc's scalar code 10.4); what is left is 32 values for 16 registers.
 - **The third clause may go on** behind the step (`i++, p += n, q += m`): that part runs behind each copy, also after
   `continue`, and must not mention `i`.
 - **`do { ... } while (0)`** from a macro is no loop.
@@ -61,6 +71,26 @@ The loop stays a loop when the body can change `i` or the bound, has a label, `g
 local, or contains a loop that is not of this form; when the address of `i` was taken; when `i` is declared outside the loop in a body that mentions `volatile`; and when the function has used up its budget
 of absorbed tokens. The vectoriser leaves loops of up to 3 iterations to this. A body whose only loops are of this form counts as loop-free
 above.
+
+## Copies for constant arguments
+
+`pixel_sub_wxh(d, 8, a, 16, b, 32)` with `for (x = 0; x < i_size; x++)` in it: the size is a number at every call, and a variable in the function.
+`src/clone_rewrite.hpp` makes one copy of a static function per set of such numbers, in which the parameter is the number, on the preprocessed text in
+front of the loop vectoriser. The loop then has a constant trip count: no guard, no remainder loop, or it is written out (above).
+Inlining does not do this: the vectoriser works first, and the 59 tokens of `pixel_sub_wxh` are 914 behind it.
+
+A function is copied when it is `static`, has at most 200 tokens, and a parameter of type `int` or `unsigned` bounds a loop `for (v = number; v < p; ..)`
+and is a decimal number of at least 2 at the call. Its other `int` parameters that are numbers there become numbers too. At most 12 copies per function; all copies
+of a file together stay within 2% of the tokens in its function bodies, or 4000. Calls in front of the definition keep the function.
+
+Left alone: a parameter that is assigned, has its address taken or shares its name with something declared in the body; bodies with a `static` object, `asm`, `__func__`,
+`typeof` or a type definition; recursive functions; functions with an attribute other than `unused` and `nothrow`; names that are declared again elsewhere in the file.
+
+What there is to gain was counted first, with inlining off (share of time of functions whose constant arguments control a loop or a branch): x264 27%, of which 14% is
+`x264_pixel_satd_8x4`, where the constant is a stride, and about 6% the four helpers this rule takes; zstd 15%, nearly all of it forced inline in the source and so specialised already;
+SQLite 3.6%, branches only; xz 0.0%. `pixel_avg` of x264, 16%, gets its width at run time and is out of reach.
+
+`GPUCC_CLONE=0` switches it off; `-fvectorize-report` names the copies. Test: `tests/hip/clone.c`.
 
 ## `int` arithmetic in subscripts
 
@@ -87,8 +117,8 @@ frame. A helper compiled on its own gets five registers for its own variables; i
 its variables mostly live in the frame. Measured on zstd, inlining the loop-free bodies up to 96 tokens cut
 the run time by a third, while also inlining the 180 to 860 token bodies (ZSTD_count, ZSTD_wildcopy,
 ZSTD_decodeSequence, ZSTD_execSequence) made it slower again and doubled `.text`. For the same reason a body
-over 96 tokens that contains a loop is refused even when the size limit is raised. Both limits should be
-measured again once more locals get registers.
+that contains a loop is refused, whatever its size (only `GPUCC_INLINE_LOOPS=1`, `always_inline` and the recursive functions above are exempt). Measured again on 2027-01-01,
+with the register stage: bodies of up to 96 tokens with a loop change nothing on zstd, SQLite, x264, Lua, bh, power, tsp, em3d and zlib (within 2%), and make particlefilter twice as slow (its search loop loses its vector form).
 
 ## Knobs (environment)
 
@@ -104,7 +134,7 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
-| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below) |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below), 128 the limits without their exceptions for tables and recursive functions |
 | `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 
@@ -127,6 +157,8 @@ address of one of these functions still gives the library's.
 | `fabs`, `fabsf`, `__builtin_fabs[f]` | the sign bit cleared |
 | `sqrt`, `sqrtf`, `__builtin_sqrt[f]` | `sqrtsd` / `sqrtss`, then the library call only if the result is a NaN |
 | `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`, `long double` is tested on its 80 bits) |
+| `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater`, `isunordered`, `isnormal`, `issubnormal`, `iszero`, `issignaling`, `fpclassify`, `copysign`, `parity`, `clrsb`, `rotateleft`, `bitreverse`, `classify_type`, `[su](add|sub|mul)[l|ll]_overflow`, `_overflow_p` ... | in line, and computed in static initialisers (`src/gpu_builtins.cuh` has the whole list) |
+| `__builtin_` and the name of a library function (`<math.h>`, `<string.h>`, `<stdio.h>`, `<ctype.h>`, the `__..._chk` forms) | a call of that function, the arguments converted to the types of its parameters |
 | `__builtin_assume_aligned(p, n[, offset])` | `p` |
 | `memcpy`, `memmove`, `memset` with a small constant size | plain moves |
 

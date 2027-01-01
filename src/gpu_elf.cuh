@@ -438,7 +438,7 @@ static __global__ void k_elf_layout_tus(
                    ? env.num_cdata_items : (env.cdata_items ? env.max_cdata_items : 0u);
     if (ncd > 0u && tid == 0u) {
         for (uint32_t i = 0u; i < ncd; i++) {
-            CustomDataItem& it = env.cdata_items[i];
+            CustomDataItem& it = env.cdata_items[env.cdata_order ? env.cdata_order[i] : i];
             if (it.sec_idx >= nc) continue;
             uint32_t cidx = it.sec_idx;
             uint32_t al = it.align ? it.align : 1u;
@@ -779,6 +779,10 @@ static __global__ void k_elf_emit_tus(
             uint32_t shtype  = cs.is_nobits ? 8u : 1u;
             uint64_t shflags = cs.is_exec ? 6ULL : (cs.is_write ? 3ULL : 2ULL);
             uint64_t shalign = cs.align ? (uint64_t)cs.align : 1ULL;
+            {   // .tdata, .tbss: SHF_TLS
+                const char* sn = tu_str_ptr(env, d_src, cs.name_off);
+                if ((cs.name_len >= 6u && dev_streq_cstr(sn, 6, ".tdata")) || (cs.name_len >= 5u && dev_streq_cstr(sn, 5, ".tbss"))) shflags = 0x403ULL;
+            }
             sh[5u + c] = {s_csec_shname[c], shtype, shflags, 0, s_csec_off[c], cs.size, 0, 0, shalign, 0};
         }
         sh[sec_symtab] = {26, 2, 0,    0, s_symtab_off, symtab_sz, sec_strtab, n_local, 8, sizeof(Elf64_Sym_Dev)};
@@ -815,6 +819,7 @@ static __global__ void k_elf_emit_tus(
 
     for (uint32_t base = 0u; base < nsyms; base += 256u) {
         uint32_t i = base + tid;
+        if (env.sym_order && i >= env.base_syms && i < nsyms) i = env.sym_order[i - env.base_syms];
         bool keep = false;
         bool is_local = false;
         uint32_t nlen = 0u;
@@ -867,7 +872,8 @@ static __global__ void k_elf_emit_tus(
                 uint8_t is_weak = __ldg(&s.is_weak);
                 uint8_t sec     = __ldg(&s.section);
                 uint8_t bind = is_local ? 0u : (is_weak ? 2u : 1u);
-                uint8_t stt  = is_def ? ((kind == SYM_FUNC) ? 2u : 1u) : 0u;
+                uint8_t stt  = is_def ? ((kind == SYM_FUNC) ? (s.is_alias == 2u ? 10u : 2u) : 1u) : 0u;      // (10: STT_GNU_IFUNC, the resolver's address)
+                if (s.tls) stt = 6u;                 // STT_TLS, also where it is defined elsewhere
                 uint16_t shndx = ELF_SHN_UNDEF;
                 if (is_def) {
                     if (sec >= 1u && sec <= 4u) shndx = sec;
@@ -877,7 +883,8 @@ static __global__ void k_elf_emit_tus(
                 uint64_t st_sz  = (is_def && kind == SYM_VAR && s.type_id < env.num_types)
                                   ? (uint64_t)__ldg(&env.types[s.type_id].size) : 0ULL;
 
-                elf_write_sym_64(esyms, eidx, name_idx, (uint8_t)((bind << 4) | stt), 0u, shndx, st_val, st_sz);
+                const uint8_t vis = is_local ? 0u : s.vis;        // STV_DEFAULT 0, INTERNAL 1, HIDDEN 2, PROTECTED 3
+                elf_write_sym_64(esyms, eidx, name_idx, (uint8_t)((bind << 4) | stt), vis == VIS_INTERNAL ? 1u : vis >= VIS_HIDDEN ? vis : 0u, shndx, st_val, st_sz);
             }
         }
         loc_cur += (packed_tot >> 16);
@@ -928,7 +935,7 @@ static __global__ void k_elf_emit_tus(
     if (nc == 0u) {
         // Direct O(1) index parallel path (100% of zlib/SQLite/FFmpeg!)
         for (uint32_t k = tid; k < ndr; k += 256u) {
-            const RelocRec rr = env.data_relocs[k];
+            const RelocRec rr = env.data_relocs[env.drel_order ? env.drel_order[k] : k];
             uint32_t esym = 0u; int64_t add = 0;
             elf_resolve_reloc(rr, sym_map, esym, add);
             elf_write_rela_64(rdata, k, (uint64_t)rr.offset,
@@ -942,7 +949,7 @@ static __global__ void k_elf_emit_tus(
             bool is_std = false;
             RelocRec rr{};
             if (k < ndr) {
-                rr = env.data_relocs[k];
+                rr = env.data_relocs[env.drel_order ? env.drel_order[k] : k];
                 if (rr.src_sec >= SEC_FIRST_CUSTOM && (uint32_t)(rr.src_sec - SEC_FIRST_CUSTOM) < nc) {
                     cidx = rr.src_sec - SEC_FIRST_CUSTOM;
                 } else {

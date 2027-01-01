@@ -152,11 +152,11 @@ struct LeanCompiler {
     __device__ __forceinline__ LeanType norm_tid(uint32_t tid) {
         uint8_t p = 0u;
         while (tid < env->max_types && env->types[tid].kind == TY_PTR && p < 4u) {
-            if (env->types[tid].addr_space != 0) { fail(3u); return {TID_I32, 0}; }
+            if (env->types[tid].addr_space != 0 || ty_is_atomic(env->types[tid])) { fail(3u); return {TID_I32, 0}; }
             tid = env->types[tid].base;
             p++;
         }
-        if (tid >= env->max_types || env->types[tid].addr_space != 0) { fail(3u); return {TID_I32, 0}; }
+        if (tid >= env->max_types || env->types[tid].addr_space != 0 || ty_is_atomic(env->types[tid])) { fail(3u); return {TID_I32, 0}; }
         return {tid, p};
     }
 
@@ -254,7 +254,7 @@ struct LeanCompiler {
         }
         FieldRec f{}; uint32_t ex = 0u;
         if (!tu_find_field(*env, wave_src, stid, nh, nm, nl, f, ex) ||
-            f.bit_width != 0 || f.type_id >= env->max_types) return false;
+            f.bit_width != 0 || f.type_id >= env->max_types || ty_is_atomic(env->types[f.type_id])) return false;
         out_tid = f.type_id;
         out_off = f.offset + ex;
         fc.key = key; fc.epoch = ep; fc.type_id = out_tid; fc.off = out_off;
@@ -281,7 +281,7 @@ struct LeanCompiler {
         const SymRec& s = env->syms[sid];
         if (is_kern) {
             a.mov_sym_32s(reg, sid);
-        } else if (s.linkage == LINK_STATIC || (s.is_defined && s.section != SEC_UNDEF)) {
+        } else if (!sym_via_got(*env, s)) {
             a.lea_rip_reloc(reg, sid, 0, REL_SYM);
         } else {
             a.mov_rip_got(reg, sid);

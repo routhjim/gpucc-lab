@@ -58,13 +58,13 @@ NI void nm_cond_store(int32_t* d, const int32_t* a, int n) { for (int i = 0; i <
 NI void nm_cond_load(int32_t* d, const int32_t* a, const int32_t* b, int n) { for (int i = 0; i < n; i++) d[i] = a[i] > 0 ? b[i] : 0; }   // b[i] may not be readable
 NI void nm_div(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] / 3; }
 NI void nm_mod(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] % 7; }
-NI void nm_iota(int32_t* d, int n) { for (int i = 0; i < n; i++) d[i] = i * 2; }
+NI void g_iota(int32_t* d, int n) { for (int i = 0; i < n; i++) d[i] = i * 2; }
 NI void nm_not(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = !a[i]; }
 NI void nm_cmp_value(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = (a[i] > 3) + 1; }
 NI void nm_struct(pair* p, int n) { for (int i = 0; i < n; i++) p[i].x = p[i].y + 1; }
-NI void nm_ptr_walk(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) *d++ = *a++ + 1; }
+NI void g_ptr_walk(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) *d++ = *a++ + 1; }
 NI void nm_short_ctr(int32_t* d, const int32_t* a, short n) { for (short i = 0; i < n; i++) d[i] = a[i] + 1; }
-NI void nm_char_plain(char* d, const char* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] + 1; }      // signedness of char is a flag
+NI void g_char_plain(char* d, const char* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] + 1; }      // signedness of char is a flag
 NI void nm_u32_to_f(float* d, const uint32_t* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i]; }
 NI void nm_f_to_i(int32_t* d, const float* a, int n) { for (int i = 0; i < n; i++) d[i] = (int32_t)a[i]; }
 NI void nm_mul64(int64_t* d, const int64_t* a, int n) { for (int i = 0; i < n; i++) d[i] = a[i] * 3; }
@@ -80,7 +80,7 @@ NI void g_shadow(int32_t* d, const int32_t* a, int n) {
 NI void nm_while(int32_t* d, const int32_t* a, int n) { int i = 0; while (i < n) { d[i] = a[i] + 1; i++; } }
 NI void nm_goto(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) { if (a[i] == 12345) goto out; d[i] = a[i]; } out:; }
 NI void now_nested_decl(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n; i++) { { int t = a[i]; d[i] = t; } } }
-NI void nm_ll_bound(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n * gn / gn; i++) d[i] = a[i] + 1; }
+NI void g_ll_bound(int32_t* d, const int32_t* a, int n) { for (int i = 0; i < n * gn / gn; i++) d[i] = a[i] + 1; }
 
 // look-alikes of "an invariant element as accumulator" (forms.c: acc_*): none of these may be promoted
 NI void nm_acc_cond(int32_t* x, const int32_t* a, int n, int k) { for (int j = 0; j < n; j++) if (a[j] > 5000) x[k] += a[j]; }   // the store would become unconditional
@@ -130,7 +130,7 @@ NI void nm_ix_tri2(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; 
 NI void nm_ix_fixed(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) x[0] += A[k][j]; }             // one element for every j
 NI void nm_ix_both(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) x[j + k] += A[k][j]; }          // selected by both counters
 NI void nm_ix_cond(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) if (A[k][j] > 0) x[j] += A[k][j]; }
-NI void nm_ix_glob(int32_t* x, int32_t A[][NW]) { for (int j = 0; j < g_cnt; j++) for (int k = 0; k < 5; k++) x[j] += A[k][j]; }                 // a bound in memory
+NI void g_ix_glob(int32_t* x, int32_t A[][NW]) { for (int j = 0; j < g_cnt; j++) for (int k = 0; k < 5; k++) x[j] += A[k][j]; }                 // a bound in memory
 NI void nm_ix_stale(int32_t* x, int32_t A[][NW], int n) { int k = 0; for (int j = 0; j < n; j++) { x[j] = A[k][j]; for (k = 0; k < n - 1; k++) x[j] += A[k][j]; } }   // the statement in front reads the inner counter the pass before left
 NI long nm_ix_addr(int32_t* x, int32_t A[][NW], int n) { int k; int* pk = &k; for (int j = 0; j < n; j++) for (k = 0; k < n; k++) x[j] += A[k][j]; return *pk; }
 NI void nm_ix_step(int32_t* x, int32_t A[][NW], int n) { for (int j = 0; j < n; j += 2) for (int k = 0; k < n; k++) x[j] += A[k][j]; }
@@ -178,14 +178,14 @@ int main(void) {
     T("acc_mixed", r_ = nm_acc_mixed(ga, N)); T("hash", r_ = nm_hash((uint32_t*)ga, N));
     T("fp_sum", { float f = nm_fp_sum(gf, N); memcpy(&r_, &f, 4); }); T("fp_dot", { double f = nm_fp_dot(gf, gg, N); memcpy(&r_, &f, 8); });
     T("max64", r_ = nm_max64(qa, N)); T("fmax", { float f = nm_fmax(gf, N); memcpy(&r_, &f, 4); }); T("max_other", r_ = nm_max_other(ga, gb, N)); T("argmax", r_ = nm_argmax(ga, N)); T("cond_store", nm_cond_store(gc, ga, N)); T("cond_load", nm_cond_load(gc, ga, gb, N));
-    T("div", nm_div(gc, ga, N)); T("mod", nm_mod(gc, ga, N)); T("iota", nm_iota(gc, N)); T("not", nm_not(gc, ga, N));
-    T("cmp_value", nm_cmp_value(gc, ga, N)); T("struct", nm_struct(gs, N)); T("ptr_walk", nm_ptr_walk(gc, ga, N));
-    T("short_ctr", nm_short_ctr(gc, ga, N)); T("char_plain", { nm_char_plain(cb, ca, N); r_ = (long)h64(cb, N); });
+    T("div", nm_div(gc, ga, N)); T("mod", nm_mod(gc, ga, N)); T("iota", g_iota(gc, N)); T("not", nm_not(gc, ga, N));
+    T("cmp_value", nm_cmp_value(gc, ga, N)); T("struct", nm_struct(gs, N)); T("ptr_walk", g_ptr_walk(gc, ga, N));
+    T("short_ctr", nm_short_ctr(gc, ga, N)); T("char_plain", { g_char_plain(cb, ca, N); r_ = (long)h64(cb, N); });
     T("u32_to_f", nm_u32_to_f(gg, (uint32_t*)ga, N)); T("f_to_i", nm_f_to_i(gc, gf, N));
     T("mul64", { nm_mul64(qb, qa, N); r_ = (long)h64(qb, sizeof qb); }); T("sar64", { nm_sar64(qb, qa, N); r_ = (long)h64(qb, sizeof qb); });
     T("varshift", nm_varshift(gc, ga, gb, N)); T("two_ctr", nm_two_ctr(gc, ga, N)); T("comma", nm_comma(gc, ga, N));
     T("shadow", g_shadow(gc, ga, 9)); T("while", nm_while(gc, ga, N)); T("goto", nm_goto(gc, ga, N)); T("nested_decl", now_nested_decl(gc, ga, N));
-    T("ll_bound", nm_ll_bound(gc, ga, N));
+    T("ll_bound", g_ll_bound(gc, ga, N));
     T("prefix", nm_prefix((uint32_t*)ga, N)); T("carried", nm_carried(ga, gb, N)); T("forward", nm_forward(ga, N));
     T("acc_cond", nm_acc_cond(gc, ga, N, 3)); T("acc_idx", nm_acc_idx(gc, ga, N)); T("acc_idx2", nm_acc_idx2(gc, ga, N, 1)); T("acc_idx3", nm_acc_idx3(gc, ga, N, 1));
     T("acc_call", nm_acc_call(gc, ga, N, 3)); T("acc_vol", { nm_acc_vol(ga, N, 3); r_ = gv[3]; });
@@ -203,7 +203,7 @@ int main(void) {
     T("g_neg_bound", r_ = g_neg_bound(gc, ga, 0)); T("g_unsigned_wrap", r_ = g_unsigned_wrap(ga, 4000000100u));
     #define RW(p) ((row_t*)(p))
     T("ix_inner", now_ix_inner(RW(gc), RW(ga), 12)); T("ix_scalar", r_ = nm_ix_scalar(RW(ga), 12)); T("ix_tri", nm_ix_tri(gc, RW(ga), 12)); T("ix_tri2", nm_ix_tri2(gc, RW(ga), 12));
-    T("ix_fixed", nm_ix_fixed(gc, RW(ga), 12)); T("ix_both", nm_ix_both(gc, RW(ga), 12)); T("ix_cond", nm_ix_cond(gc, RW(ga), 12)); T("ix_glob", { g_cnt = 12; nm_ix_glob(gc, RW(ga)); });
+    T("ix_fixed", nm_ix_fixed(gc, RW(ga), 12)); T("ix_both", nm_ix_both(gc, RW(ga), 12)); T("ix_cond", nm_ix_cond(gc, RW(ga), 12)); T("ix_glob", { g_cnt = 12; g_ix_glob(gc, RW(ga)); });
     T("ix_stale", nm_ix_stale(gc, RW(ga), 12)); T("ix_addr", r_ = nm_ix_addr(gc, RW(ga), 12)); T("ix_step", nm_ix_step(gc, RW(ga), 12)); T("ix_two", now_ix_two(gc, RW(ga), 12));
     T("ix_call", nm_ix_call(gc, RW(ga), 12)); T("ix_mirror", nm_ix_mirror(gc, RW(ga), 12)); T("g_ix_same", g_ix_same(gc, RW(ga), 12)); T("ix_diag", now_ix_diag(RW(gc), RW(ga), 12, 2));
     T("g_ix", g_ix(gc, RW(ga), 12)); T("g_ix_in", g_ix(ga + 3 * NW, RW(ga), 12)); T("g_ix_in0", g_ix(ga, RW(ga), 12)); T("g_ix_last", g_ix(ga + 11 * NW + 11, RW(ga), 12));
