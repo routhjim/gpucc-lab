@@ -1097,13 +1097,14 @@ __host__ __device__ inline uint32_t vr_choose(const VrS& s, uint32_t avail, cons
     return best;
 }
 
-// No register is free for w: one whose owners (at most two) can move to other registers. Returns it, freed, or VR_MEM.
+// No register is free for w: one of `cand` whose owners (at most two) can move to other registers. Returns it, freed, or VR_MEM.
+// sw: what w saves in copies in each register, have: what it saves now; then only if that gains more than the owners lose.
 template <class SY>
-__host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane, uint32_t w) {
+__host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t cand, const uint32_t* sw = nullptr, uint32_t have = 0u) {
     const uint32_t N = VrLanes<SY>::N;
     uint32_t lo[16], hi[16], hard = 0u;
     for (uint32_t r = 0; r < 16u; r++) { lo[r] = 0xFFFFFFFFu; hi[r] = 0u; }
-    const uint32_t cand = (O2_CALLER_SAVED | s.saved) & VR_GP;
+    const uint32_t all = (O2_CALLER_SAVED | s.saved) & VR_GP;
     for (uint32_t x = s.LSB[w] + lane; x < s.LSB[w + 1u]; x += N) {
         const uint32_t p = s.NP[s.LST[x]];
         for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) {
@@ -1134,20 +1135,22 @@ __host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane
         if (!((ok >> r) & 1u) || hi[r] == 0u) continue;
         const uint32_t a = lo[r] - 1u, b = hi[r] - 1u;
         if ((s.WF[a] | s.WF[b]) & VR_PIN) continue;
-        const uint32_t fa = cand & ~vr_taken(sy, s, lane, a, 1u << r) & ~(1u << r);
+        const uint32_t fa = all & ~vr_taken(sy, s, lane, a, 1u << r) & ~(1u << r);
         if (!fa) continue;
-        const uint32_t fb = (a == b) ? fa : (cand & ~vr_taken(sy, s, lane, b, 1u << r) & ~(1u << r));
+        const uint32_t fb = (a == b) ? fa : (all & ~vr_taken(sy, s, lane, b, 1u << r) & ~(1u << r));
         if (!fb) continue;
-        uint32_t sc[16];
+        uint32_t sc[16], x, cb = VR_MEM, loss;
         vr_score(sy, s, lane, a, sc);
-        uint32_t x;
         const uint32_t ca = vr_choose(s, fa, sc, nullptr, 0u, x);
-        vr_take(sy, s, lane, a, r); vr_put(sy, s, lane, a, ca);
+        loss = sc[r] > sc[ca] ? sc[r] - sc[ca] : 0u;
         if (a != b) {
             vr_score(sy, s, lane, b, sc);
-            const uint32_t cb = vr_choose(s, fb, sc, nullptr, 0u, x);    // (a and b shared r, so they never meet)
-            vr_take(sy, s, lane, b, r); vr_put(sy, s, lane, b, cb);
+            cb = vr_choose(s, fb, sc, nullptr, 0u, x);    // (a and b shared r, so they never meet)
+            loss += sc[r] > sc[cb] ? sc[r] - sc[cb] : 0u;
         }
+        if (sw && sw[r] <= have + loss) continue;         // more copies would come back than go
+        vr_take(sy, s, lane, a, r); vr_put(sy, s, lane, a, ca);
+        if (a != b) { vr_take(sy, s, lane, b, r); vr_put(sy, s, lane, b, cb); }
         return r;
     }
     return VR_MEM;
@@ -1208,7 +1211,7 @@ __host__ __device__ __noinline__ bool vr_assign(SY& sy, VrS& s, uint32_t lane) {
         const uint32_t avail = ~vr_cost(sy, s, lane, w, 0u, co) & VR_GP;
         if (avail) { vr_score(sy, s, lane, w, sc); c = vr_choose(s, avail, sc, co, gain, cost); }
         if (c == VR_MEM || cost) {
-            const uint32_t e = vr_evict(sy, s, lane, w);
+            const uint32_t e = vr_evict(sy, s, lane, w, (O2_CALLER_SAVED | s.saved) & VR_GP);
             if (e != VR_MEM) { c = e; co[c] = 0u; }
         }
         if (c == VR_MEM && !(s.mode & VR_NODISP)) { c = vr_displace(sy, s, lane, w, slot ? gain - (gain >> 2) : 0xFFFFFFFFu); if (c != VR_MEM) co[c] = 0u; }
@@ -1233,9 +1236,17 @@ __host__ __device__ __noinline__ void vr_coalesce(SY& sy, VrS& s, uint32_t lane,
             want &= (O2_CALLER_SAVED | s.saved) & VR_GP & ~(1u << c);
             if (!want) continue;
             uint32_t co[16], cost;
-            want &= ~vr_cost(sy, s, lane, w, 1u << c, co);
-            if (!want) continue;
+            const uint32_t taken = vr_cost(sy, s, lane, w, 1u << c, co), blocked = (s.WF[w] & VR_SAVE) ? 0u : want & taken;
+            want &= ~taken;
+            if (!want && !blocked) continue;
             const uint32_t to = vr_choose(s, want, sc, co, 0xFFFFFFFFu, cost);
+            if (to == VR_MEM && blocked) {        // others may make room for it
+                const uint32_t e = vr_evict(sy, s, lane, w, blocked, sc, sc[c]);
+                if (e == VR_MEM) continue;
+                vr_take(sy, s, lane, w, c); vr_settle(sy, s, lane, w, e, 0u);
+                any = true;
+                continue;
+            }
             if (to == VR_MEM || (int64_t)co[to] - (int64_t)sc[to] >= (int64_t)co[c] - (int64_t)sc[c]) continue;
             vr_take(sy, s, lane, w, c); vr_settle(sy, s, lane, w, to, co[to]);
             any = true;
