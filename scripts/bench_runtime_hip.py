@@ -152,7 +152,7 @@ def main():
                "-DZSTD_DISABLE_ASM", "-DXXH_NAMESPACE=ZSTD_"]
     zstd_cf = zstd_gf + ["-std=c99"]
     if os.environ.get("ZSTD_GNUC", "1") == "1":   # let zstd take its GCC-compatible paths under gpucc too
-        zstd_gf = zstd_gf + ["-D__GNUC__=4", "-D__GNUC_MINOR__=8", "-D__float128=long double", "-D_Float128=long double"]
+        zstd_gf = zstd_gf + ["-D__GNUC__=4", "-D__GNUC_MINOR__=8"]
 
     # 4. mbedTLS 16MB SHA-256
     mbed_files = sorted(glob.glob(f"{BENCH}/mbedtls-2.28.9/library/*.c"))

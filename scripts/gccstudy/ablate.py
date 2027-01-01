@@ -131,7 +131,7 @@ def programs():
                      cold=[], flags=["-I" + z, "-DHAVE_UNISTD_H", "-D_LARGEFILE64_SOURCE=1"], harness=ZLIB_HARNESS, libs=[])
     P["zstd"] = dict(hot=[f for f in zstd_all if f not in zstd_cold], cold=zstd_cold,
                      flags=["-I" + zs, "-I" + zs + "/common", "-DZSTD_DISABLE_ASM", "-DXXH_NAMESPACE=ZSTD_"],
-                     gpu_flags=["-D__GNUC__=4", "-D__GNUC_MINOR__=8", "-D__float128=long double", "-D_Float128=long double"],
+                     gpu_flags=["-D__GNUC__=4", "-D__GNUC_MINOR__=8"],
                      harness=ZSTD_HARNESS, libs=["-lpthread"])
     P["mbedtls"] = dict(hot=[mb + "/library/sha256.c", mb + "/library/platform_util.c"], cold=[],
                         flags=["-I" + mb + "/include", "-I" + mb + "/library", "-D_POSIX_C_SOURCE=200112L"],

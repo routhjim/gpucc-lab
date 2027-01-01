@@ -370,7 +370,12 @@ __device__ __noinline__ uint64_t lex_char_value(const char* s, uint32_t len, boo
     while (i < end) {
         int c;
         const bool esc = s[i] == '\\';
-        if (esc) { i++; c = decode_escape_char(s, i, end); }
+        if (esc && wide && i + 1u < end && (s[i + 1u] == 'u' || s[i + 1u] == 'U')) {      // u'\u20ac'
+            const uint32_t m = i + 2u + (s[i + 1u] == 'u' ? 4u : 8u);
+            uint32_t v32 = 0;
+            for (i += 2u; i < m && i < end; i++) v32 = v32 * 16u + (uint32_t)(s[i] <= '9' ? s[i] - '0' : (s[i] | 32) - 'a' + 10);
+            c = (int)v32;
+        } else if (esc) { i++; c = decode_escape_char(s, i, end); }
         else c = (unsigned char)s[i++];
         if (wide) {
             if (!esc && c >= 0xC0) {
@@ -428,6 +433,17 @@ __device__ __forceinline__ void lex_classify_and_store_one(
         d_kind[gidx]  = k;
         d_flags[gidx] = fl;
     }
+}
+
+// Length of the L, u, U or u8 at src[i] that belongs to the string or character literal behind it; 0: it does not.
+__device__ __forceinline__ uint32_t lex_literal_prefix(const char* __restrict__ src, uint32_t i, uint32_t n) {
+    const unsigned char c = (unsigned char)__ldg(&src[i]);
+    if ((c != 'L' && c != 'u' && c != 'U') || i + 1u >= n) return 0u;
+    const unsigned char c1 = (unsigned char)__ldg(&src[i + 1]);
+    if (c1 == '"' || c1 == '\'') return 1u;
+    if (c != 'u' || c1 != '8' || i + 2u >= n) return 0u;
+    const unsigned char c2 = (unsigned char)__ldg(&src[i + 2]);
+    return (c2 == '"' || c2 == '\'') ? 2u : 0u;
 }
 
 template <bool EMIT, bool SMEM_OUT = false>
@@ -508,13 +524,14 @@ __device__ __forceinline__ uint32_t tokenize_range(
         uint8_t kind = TK_EOF;
         uint16_t flags = 0;
 
-        // Wide string/char literal L"..." / L'...'
-        if (c == 'L' && i + 1 < n) {
-            unsigned char c1 = (unsigned char)__ldg(&src[i + 1]);
-            if (c1 == '"' || c1 == '\'') {
-                flags = TF_WIDE;
-                i++;
-                c = c1;
+        // L"..." / L'...', u"..." and U"..." (elements of 2 and 4 bytes), u8"..." (a plain literal: its token begins at the quote)
+        if (c == 'L' || c == 'u' || c == 'U') {
+            const uint32_t pl = lex_literal_prefix(src, i, n);
+            if (pl) {
+                flags = pl == 2u ? TF_NONE : c == 'L' ? TF_WIDE : (uint16_t)(TF_WIDE | (c == 'u' ? TF_CHAR16 : TF_CHAR32));
+                i += pl;
+                if (pl == 2u) tstart = i;
+                c = (unsigned char)__ldg(&src[i]);
             }
         }
 
@@ -704,10 +721,10 @@ __global__ void k_lex_count_chunks(
         unsigned char c = (unsigned char)__ldg(&src[i]);
         if (lex_is_space(c)) { i++; continue; }
         if (lex_is_id_s(c)) {
-            if (c == 'L' && i + 1 < n) {
-                unsigned char c1 = (unsigned char)__ldg(&src[i + 1]);
-                if (c1 == '"' || c1 == '\'') {
-                    i += 2;
+            if (const uint32_t pl = lex_literal_prefix(src, i, n)) {
+                const unsigned char c1 = (unsigned char)__ldg(&src[i + pl]);
+                {
+                    i += pl + 1u;
                     while (i < n) {
                         unsigned char cc = (unsigned char)__ldg(&src[i]);
                         if (cc == c1 || cc == '\n' || cc == '\0') { if (cc == c1) i++; break; }

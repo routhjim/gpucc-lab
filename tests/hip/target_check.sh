@@ -27,7 +27,7 @@ build() { # program, target, output directory
     lua)    $R 300 $G --target=$2 --outdir $d -I$B/lua-5.4.7/src -DLUA_USE_POSIX $(ls $B/lua-5.4.7/src/*.c | grep -v luac.c) ;;
     zstd)   local ZS=$B/zstd-1.5.6/lib f
             for f in $(find $ZS -name "*.c" | grep -v /legacy/ | sort); do
-              $R 120 $G --target=$2 -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" $f -o $d/$(basename $f .c).o || return 1
+              $R 120 $G --target=$2 -c -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 $f -o $d/$(basename $f .c).o || return 1
             done ;;
     mbedtls) local M=$B/mbedtls-2.28.9
             $R 300 $G --target=$2 --outdir $d -I$M/include -I$M/library -D_POSIX_C_SOURCE=200112L $M/library/sha256.c $M/library/platform_util.c ;;
