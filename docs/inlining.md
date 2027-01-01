@@ -62,6 +62,26 @@ local, or contains a loop that is not of this form; when the address of `i` was 
 of absorbed tokens. The vectoriser leaves loops of up to 3 iterations to this. A body whose only loops are of this form counts as loop-free
 above.
 
+## Copies for constant arguments
+
+`pixel_sub_wxh(d, 8, a, 16, b, 32)` with `for (x = 0; x < i_size; x++)` in it: the size is a number at every call, and a variable in the function.
+`src/clone_rewrite.hpp` makes one copy of a static function per set of such numbers, in which the parameter is the number, on the preprocessed text in
+front of the loop vectoriser. The loop then has a constant trip count: no guard, no remainder loop, or it is written out (above).
+Inlining does not do this: the vectoriser works first, and the 59 tokens of `pixel_sub_wxh` are 914 behind it.
+
+A function is copied when it is `static`, has at most 200 tokens, and a parameter of type `int` or `unsigned` bounds a loop `for (v = number; v < p; ..)`
+and is a decimal number of at least 2 at the call. Its other `int` parameters that are numbers there become numbers too. At most 12 copies per function; all copies
+of a file together stay within 2% of the tokens in its function bodies, or 4000. Calls in front of the definition keep the function.
+
+Left alone: a parameter that is assigned, has its address taken or shares its name with something declared in the body; bodies with a `static` object, `asm`, `__func__`,
+`typeof` or a type definition; recursive functions; functions with an attribute other than `unused` and `nothrow`; names that are declared again elsewhere in the file.
+
+What there is to gain was counted first, with inlining off (share of time of functions whose constant arguments control a loop or a branch): x264 27%, of which 14% is
+`x264_pixel_satd_8x4`, where the constant is a stride, and about 6% the four helpers this rule takes; zstd 15%, nearly all of it forced inline in the source and so specialised already;
+SQLite 3.6%, branches only; xz 0.0%. `pixel_avg` of x264, 16%, gets its width at run time and is out of reach.
+
+`GPUCC_CLONE=0` switches it off; `-fvectorize-report` names the copies. Test: `tests/hip/clone.c`.
+
 ## `int` arithmetic in subscripts
 
 `b[i * 2 + 3]` with an `int` i used to be a sum in 32 bits and a `movslq`. Signed arithmetic does not overflow in C, so the sums,
@@ -126,7 +146,7 @@ address of one of these functions still gives the library's.
 | `abs`, `labs`, `llabs` | compare and negate |
 | `fabs`, `fabsf`, `__builtin_fabs[f]` | the sign bit cleared |
 | `sqrt`, `sqrtf`, `__builtin_sqrt[f]` | `sqrtsd` / `sqrtss`, then the library call only if the result is a NaN |
-| `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`; `long double` is double precision in gpucc) |
+| `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`, `long double` is tested on its 80 bits) |
 | `__builtin_assume_aligned(p, n[, offset])` | `p` |
 | `memcpy`, `memmove`, `memset` with a small constant size | plain moves |
 

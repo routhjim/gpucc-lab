@@ -2,7 +2,7 @@
 import sys,os
 import os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import llmrw as L, branchy as B; B.L=L
 off=sys.argv[1].split(',')
-for p in B.load_programs(os.path.join(os.path.dirname(os.path.abspath(__file__)),'examples-3','programs.json'),sys.argv[2:]):
+for p in B.load_programs(os.environ.get('PROGS') or os.path.join(os.path.dirname(os.path.abspath(__file__)),'examples-3','programs.json'),sys.argv[2:]):
     o=p.obj; links={}
     for lab in ('new','old'):
         for e in off:

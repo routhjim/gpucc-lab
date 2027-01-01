@@ -206,6 +206,13 @@ class Prog:
             open(os.path.join(d, ".done"), "w").write("ok\n")
         return d
 
+    def run_dir(self, top):
+        """An empty directory, or a copy of `src_dir` (programs that open their input files by relative names)."""
+        if self.d.get("src_dir"):
+            shutil.copytree(self.d["src_dir"], top, symlinks=True)
+        else:
+            os.makedirs(top)
+
     def steps(self, inp):
         return inp.get("steps") or [dict(args=inp.get("args", []), stdin=inp.get("stdin"))]
 
@@ -215,7 +222,7 @@ class Prog:
         top = self.scratch("run." + tag, ".dir")
         top = os.path.dirname(top)
         shutil.rmtree(top, ignore_errors=True)
-        os.makedirs(top)
+        self.run_dir(top)
         ind = self.gen_inputs()
         env = L.clean_env()
         env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=0"
@@ -391,7 +398,7 @@ def run_ev(p, exe, head, tag, slot=True):
     ind = p.gen_inputs()
     top = os.path.dirname(p.scratch("run." + tag, ".dir"))
     shutil.rmtree(top, ignore_errors=True)
-    os.makedirs(top)
+    p.run_dir(top)
     out_ = []
     timeit = os.environ.get("LLMRW_TIMEIT", "")
     for k, st in enumerate(p.steps(inp)):

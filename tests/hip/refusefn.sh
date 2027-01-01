@@ -7,6 +7,7 @@ n2|nested function|extern void abort(void); int f(void) { __label__ l; void h(vo
 n3|nested function|int f(int a) { auto int g(void); int g(void) { return a; } return g(); }
 v1|'n' is a variable where|int f(int n) { struct S { int i[n]; int k; } s; s.k = 0; return s.k; }
 v2|'n' is a variable where|int f(int n) { struct S { int i : n; } s; s.i = 0; return s.i; }
+v5|'n' is a variable where|int f(int m) { int n = m; struct S { int k, i[2][n + 1]; }; return sizeof(struct S); }
 v3|'nope' undeclared|int f(int n) { struct S { int a[nope]; } s; return sizeof s; }
 v4|'nope' undeclared|struct S { int a[nope]; };
 E

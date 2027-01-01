@@ -127,12 +127,16 @@ struct CliOpts {
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
     bool std_c23 = false;          // -std=gnu23 ...
     bool no_warnings = false;      // -w
+    uint32_t visibility = 0;       // -fvisibility=: 0 default, 2 hidden, 3 protected, 4 internal
     uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
     bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
     bool vector_interchange = !(getenv("GPUCC_VECTOR_INTERCHANGE") && getenv("GPUCC_VECTOR_INTERCHANGE")[0] == '0');   // exchange loop nests whose inner loop walks down a column
+    bool clone = !(getenv("GPUCC_CLONE") && getenv("GPUCC_CLONE")[0] == '0');   // one copy of a static function per set of constant arguments (clone_rewrite.hpp)
+    bool vector_members = !(getenv("GPUCC_VECTOR_MEMBERS") && getenv("GPUCC_VECTOR_MEMBERS")[0] == '0');      // structure members in loops
+    bool vector_walk = !(getenv("GPUCC_VECTOR_WALK") && getenv("GPUCC_VECTOR_WALK")[0] == '0');      // loops that step pointers as loops with subscripts
     bool vector_tight = !(getenv("GPUCC_VECTOR_TIGHT") && getenv("GPUCC_VECTOR_TIGHT")[0] == '0');   // constant trip counts: no rest loop, registers kept over the enclosing loop
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
     bool profile = false;
@@ -350,6 +354,10 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-h" || a == "--help") { opt.show_help = true; return false; }
+        // What configure scripts ask for. (The name of gcc as in icc's answer: which compiler's language and options this one takes.)
+        if (a == "--version" || a == "-V" || (a == "-v" && argc == 2)) { printf("gpucc version 1.0 (gcc version 13.3.0 compatibility)\nTarget: x86_64-pc-linux-gnu\n"); fflush(stdout); _exit(0); }
+        if (a == "-dumpversion" || a == "-dumpfullversion") { puts("13.3.0"); fflush(stdout); _exit(0); }
+        if (a == "-dumpmachine") { puts("x86_64-pc-linux-gnu"); fflush(stdout); _exit(0); }
         if (a == "--print-prof-rt") { printf("%s\n", resolve_prof_rt().c_str()); exit(0); }
         if (a == "-fprofile") { opt.prof_instrument = true; continue; }
         if (a.rfind("-fprofile-use=", 0) == 0) { opt.prof_use = a.substr(14); continue; }
@@ -394,12 +402,18 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a.rfind("-D", 0) == 0) { opt.defines.push_back(a.substr(2)); }
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
         else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
-        else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE; }
+        else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
+        else if (a == "-fPIE" || a == "-fpie") { opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+        else if (a.rfind("-fvisibility=", 0) == 0) {
+            const std::string v = a.substr(13);
+            if (v != "default" && v != "hidden" && v != "protected" && v != "internal") { fprintf(stderr, "gpucc: error: unknown visibility '%s'\n", v.c_str()); return false; }
+            opt.visibility = v == "hidden" ? 2u : v == "protected" ? 3u : v == "internal" ? 4u : 0u;
+        }
         else if (a == "-fwrapv" || a == "-fno-strict-overflow") { opt.fe_off |= FE_NO_WIDE_INDEX; }
         else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint8_t)~FE_NO_WIDE_INDEX; }
         else if (a == "-frounding-math") { opt.fe_off |= FE_NO_FP_FOLD; }
         else if (a == "-fno-rounding-math") { opt.fe_off &= (uint8_t)~FE_NO_FP_FOLD; }
-        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~FE_NO_EXTERN_INLINE; }
+        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
         else if (a == "-fcommon") { opt.fcommon = true; }
@@ -450,6 +464,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-Wno-incompatible-pointer-types" || a == "-Wno-error=incompatible-pointer-types") opt.check_relax |= 4;
         else if (a == "-Wno-return-mismatch" || a == "-Wno-error=return-mismatch") opt.check_relax |= 8;
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
+        else if ((a == "-soname" || a == "-Wl,-soname") && i + 1 < argc) { const std::string n = argv[++i]; opt.link_flags.push_back("-Wl,-soname," + (n.rfind("-Wl,", 0) == 0 ? n.substr(4) : n)); }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
                  a == "-pthread" || a == "-static" || a == "-shared" || a == "-rdynamic") {
@@ -465,7 +480,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             }
         } else if (a[0] == '-') {
             // Accept standard GCC/Clang flags cleanly
-        } else if (has_suffix(a, ".o") || has_suffix(a, ".a") || has_suffix(a, ".so")) {
+        } else if (!has_suffix(a, ".c") && !has_suffix(a, ".i") && !has_suffix(a, ".h") && !has_suffix(a, ".s") && !has_suffix(a, ".S") && a.rfind('.') != std::string::npos && a.rfind('.') > (a.rfind('/') == std::string::npos ? 0 : a.rfind('/'))) {
+            // .o, .a, .so, .lo, .so.1.2, ...: as gcc does, what is no source is the linker's
             opt.link_inputs.push_back(a);
         } else {
             opt.inputs.push_back(a);
@@ -1193,7 +1209,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.relax = opt.check_relax; rq.c23 = opt.std_c23;
             if (const char* e = getenv("GPUCC_CHECK")) { if (strcmp(e, "warn") == 0) rq.warn = true; else rq.steps = atoi(e); }
         }
-        gpu_backend_set_implicit_functions(opt.implicit_functions);
+        gpu_backend_set_implicit_functions(opt.implicit_functions); gpu_backend_set_visibility(opt.visibility);
         gpucc_fx_strict(opt.strict_aliasing);
         gpucc_p32_nocheck_ref() = !opt.ptr32_check;
         gpucc_p32_form_ref() = opt.ptr32_form;
@@ -1212,7 +1228,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
-                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512)) : 0);
+                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024) | (opt.vector_walk ? 0 : 2048) | (opt.vector_members ? 0 : 4096)) : 0);
         {   // small pointers: only with every file of the program in this wave
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
             if (opt.only_if_taken) rq.none = nothing_taken;

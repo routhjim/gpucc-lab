@@ -6,6 +6,7 @@
 #include "gpu_offload_rewrite.hpp"
 #include "gpu_nest_rewrite.hpp"
 #include "gpu_vec_rewrite.hpp"
+#include "clone_rewrite.hpp"
 #include "idle_rewrite.hpp"
 #include "ptr32_select.hpp"
 #include <map>
@@ -218,7 +219,9 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.fma = (g_vectorize_mode & 128) == 0;          // target table field `fma`
     vo.interchange = (g_vectorize_mode & 256) == 0;
     vo.tight = (g_vectorize_mode & 512) == 0;
-    std::string out, piece;
+    vo.walk = (g_vectorize_mode & 2048) == 0;
+    vo.members = (g_vectorize_mode & 4096) == 0;
+    std::string out, piece, copies;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {
         TuDesc& t = tus[order[oi]];
@@ -226,11 +229,18 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
         out.append(h.data() + at, t.pp_off - at);
         std::string_view src(h.data() + t.pp_off, t.pp_len);
         std::vector<std::string> rep;
-        int n = (t.error_code == 0 && t.pp_len > 0) ? gpucc_vec::rewrite(src, piece, vo, (g_vectorize_mode & 2) ? &rep : nullptr) : 0;
+        // copies of static functions for constant arguments first (docs/inlining.md): they give loops a constant trip count
+        std::vector<gpucc_vec::Tok> toks;
+        std::vector<std::string> crep;
+        const bool fine = t.error_code == 0 && t.pp_len > 0;
+        const int nc = fine && !(g_vectorize_mode & 1024) ? gpucc_clone::rewrite(src, copies, gpucc_clone::Options(), (g_vectorize_mode & 2) ? &crep : nullptr, &toks) : 0;
+        if (nc > 0) src = copies;
+        for (auto& r : crep) fprintf(stderr, "gpucc: clone: input %u: %s\n", t.tu_id, r.c_str());
+        int n = fine ? gpucc_vec::rewrite(src, piece, vo, (g_vectorize_mode & 2) ? &rep : nullptr, &toks) : 0;
         for (auto& r : rep) fprintf(stderr, "gpucc: vectorize: input %u: %s\n", t.tu_id, r.c_str());
         at = t.pp_off + t.pp_len;
         t.pp_off = (uint32_t)out.size();
-        if (n > 0) { out += piece; changed++; } else out.append(src);
+        if (n > 0) { out += piece; changed++; } else { out.append(src); changed += nc > 0; }
         t.pp_len = (uint32_t)out.size() - t.pp_off;
     }
     if (!changed) return;
