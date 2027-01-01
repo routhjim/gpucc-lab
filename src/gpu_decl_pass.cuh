@@ -5608,6 +5608,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         uint32_t knt = UINT32_MAX;
                         uint32_t ktid = parse_declarator(cur, env, kbase, knt, false, 0);
                         if (env.types[ktid].kind == TY_ARRAY) ktid = tu_make_ptr(env, env.types[ktid].base);
+                        else ktid = ty_unmark(env, ktid);
                         if (knt != UINT32_MAX) {
                             const TypeRec& ft = env.types[decl_tid];
                             for (uint32_t p = 0; p < ft.members_count; p++) {
@@ -11020,6 +11021,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 uint32_t knt = UINT32_MAX;
                                 uint32_t ktid = parse_declarator(cur, env, kbase, knt, false, 0);
                                 if (env.types[ktid].kind == TY_ARRAY) ktid = tu_make_ptr(env, env.types[ktid].base);
+                                else ktid = ty_unmark(env, ktid);
                                 if (knt != UINT32_MAX) {
                                     const TypeRec& ft = env.types[decl_tid];
                                     for (uint32_t p = 0; p < ft.members_count; p++) {

@@ -54,7 +54,7 @@ class Gen:
             g.main.append(f"struct {N} *l{i} = 0, *q{i}, *t{i}; for (i = 0; i < {r.randint(3, 40)}; i++) l{i} = mk{i}(i * {r.randint(1, 9)}, l{i});")
     def op(g):
         r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; l = f"l{i}"; q = f"q{i}"; t = f"t{i}"; f = r.choice(s.f); j = r.randrange(g.n)
-        c = r.randrange(26)
+        c = r.randrange(29)
         if c == 0: return f"for ({t} = 0; {l}; {l} = {q}) {{ {q} = {l}->next; {l}->next = {t}; {t} = {l}; }} {l} = {t};"
         if c == 1:
             for n, k, T, cnt in s.f:
@@ -92,6 +92,10 @@ class Gen:
             if c == 21:                                                  # tagged values
                 g.fn.append(f"struct {nm} {{ int tag; union {{ struct {N} *p; void *q; long v; double x; }} u; }}; long rd{nm}(struct {nm} *a) {{ return a->tag == 0 ? a->u.v : a->tag == 1 ? a->u.p->key : a->tag == 2 ? ((struct {N} *)a->u.q)->key : (long)a->u.x; }}")
                 return f"{{ struct {nm} *d = calloc(4, sizeof *d); d[0].u.v = 5; d[1].tag = 1; d[1].u.p = {l}; d[2].tag = 2; d[2].u.q = {l}; d[3].tag = 3; d[3].u.x = 2.5; for (i = 0; i < 4; i++) printf(\"%ld \", rd{nm}(d + i)); }}"
+            if c >= 26:                                                  # the pointer type has a name; functions of the old style
+                g.fn.append(f"typedef struct {N} *{nm}; struct H{nm} {{ {nm} *v; int n; }}; int o{nm}(a, k) {nm} a; int k; {{ int z = a->key + k; return a->next ? z + a->next->key : z; }} {nm} i{nm}(k, a) int k; register {nm} a; {{ {nm} b = a; if (k) b = {r.choice(["a", "a", f"({nm})((unsigned long)a ^ 0)"])}; return b; }}")
+                al2 = r.choice([f"malloc(6 * sizeof({nm}))", f"xget(6 * sizeof({nm}))", f"calloc(6, sizeof *d.v)"])
+                return f"{{ struct H{nm} d; {nm} z = {l}; d.v = {al2}; d.n = 6; for (i = 0; i < 6; i++) {{ d.v[i] = i{nm}(i % 2, z); if (z->next) z = z->next; }} for (i = 0; i < 6; i++) printf(\"%d \", o{nm}(d.v[i], i)); d.v[2] = i{nm}(1, d.v[3]); printf(\"%d \", d.v[2] == d.v[3]); }}"
             if c == 22:                                                  # text behind the last member
                 g.fn.append(f"struct {nm} {{ struct {N} *p; struct {nm} *next; int n; char t[1]; }};")
                 return f"{{ struct {nm} *d = 0, *e; for (i = 0; i < 9; i++) {{ e = {r.choice(['malloc', 'xget'])}(offsetof(struct {nm}, t) + 12); sprintf(e->t, \"t%d\", i * 77); e->p = {l}; e->next = d; e->n = i; d = e; }} for (; d; d = d->next) printf(\"%s%d \", d->t, d->n + d->p->key); }}"
