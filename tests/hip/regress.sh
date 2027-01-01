@@ -49,7 +49,7 @@ suite asm tests/asm_torture.c
 if [ -n "$ROCM" ]; then tests/hip/enc_check.sh $W > $W/enc.log 2>&1 && ok "encoder: $(tail -1 $W/enc.log)" || { bad "encoder: registers"; tail -12 $W/enc.log | cut -c1-300; }; fi
 # A jump table whose scratch register is R13 (no base without a displacement): a random program that crashed
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs vregsplit sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar clone pairs rodatazero inltable selfinl; do
+for t in switch blockcse structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs vregsplit sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar clone pairs rodatazero inltable selfinl; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -140,6 +140,9 @@ echo 'typedef struct { long k; double p[3], a, v[3]; } H; double f(const double 
 rm -f $W/sah.o; $R 60 $G -c $W/sah.c -o $W/sah.o >/dev/null 2>&1; [ -s $W/sah.o ] && ! objdump -d --no-show-raw-insn $W/sah.o | grep -qE ',-0x[0-9a-f]+\(%r[bs]p\)' && ok "structarg: no copy in the frame" || bad "structarg: no copy in the frame"
 for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -ffp-contract=off $W/fargs$s.c -o $W/fargs.g -lm; rm -f $W/fargs.x; $R 60 $G $W/fargs$s.c -lm -o $W/fargs.x >/dev/null 2>&1
   [ -x $W/fargs.x ] && [ "$($W/fargs.g)" = "$($W/fargs.x)" ] && ok "fuzz_args $s" || bad "fuzz_args $s"; done
+# Values computed again in the same run of code (tests/hip/blockcse.c; the program itself is in the list above): the shifts of `force` are gone
+for v in "A=1:3" "GPUCC_BLOCKCSE=0:21"; do rm -f $W/bcse.x; env ${v%:*} $R 60 $G -w tests/hip/blockcse.c -o $W/bcse.x >/dev/null 2>&1; k=$(objdump -d $W/bcse.x 2>/dev/null | awk '/<force>:/,/^$/' | grep -c 'shl ')
+  [ "$k" = "${v##*:}" ] && ok "blockcse: in the object [${v%:*}]" || bad "blockcse: in the object [${v%:*}] $k"; done
 # Loops that look for an element, 32 bytes at a time (tests/hip/search.c, tests/hip/fuzz_search.py): every element type and compare, no memory behind the
 # element or the bound; and in the object vector code with the switch on, none without it, for a target without AVX2, or without the register redesign (no places for new code).
 gcc -O1 -w tests/hip/search.c -o $W/search.gcc; $W/search.gcc > $W/search.ref
@@ -267,7 +270,7 @@ done
 # that fails its check, and the same stage on the host (one thread) with the same result op by op.
 : > $W/vreg.stat
 for vr in 1 0 "1 GPUCC_VREG_EARLY=1"; do n=0; c=0      # (the third: the stage in the place of the frame-slot stage)
-for t in vregs vregsplit switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
+for t in vregs vregsplit blockcse switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
   c=$((c+1)); rm -f $W/$t.vr; gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && env GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 60 $G tests/hip/$t.c -lm -o $W/$t.vr >/dev/null 2>>$W/vreg.stat
   [ -x $W/$t.vr ] && [ "$($W/$t.gcc)" = "$($W/$t.vr)" ] && n=$((n+1)) || echo "      $t differs"
 done
