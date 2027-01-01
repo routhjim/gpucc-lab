@@ -7368,10 +7368,12 @@ static bool arch_d_backend_pass(
         // GPUCC_XSLOT=0: floating-point locals stay in the frame (o2_xslot_stage off, the older whole-function promotion on)
         static const uint32_t s_xslot = []() { const char* e = getenv("GPUCC_XSLOT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_XSLOT; }();
         static const uint32_t s_exit = []() { const char* e = getenv("GPUCC_EARLY_EXIT"); return (e && atoi(e) == 0) ? 0u : O2_TGT_EXIT; }();
+        // GPUCC_LOOPMEM=0: a loop loads from memory every time (o2p_stage off; gpu_ir_loopmem.cuh)
+        static const uint32_t s_lmem = []() { const char* e = getenv("GPUCC_LOOPMEM"); return (e && atoi(e) == 0) ? 0u : O2_TGT_LMEM; }();
         // GPUCC_RANGES=0: no o2_range_stage; 1: whole live ranges only; 2: also parts of them (gpu_ir_ranges.cuh).
         // OFF by default since 2026-12-31 17:45: wrong code in a random program (a store of a slot is lost while a load of it reads the register).
         static const uint32_t s_ranges = []() { const char* e = getenv("GPUCC_RANGES"); const int v = e ? atoi(e) : 0; return v <= 0 ? 0u : v == 1 ? O2_TGT_RANGES : (O2_TGT_RANGES | O2_TGT_RSPLIT); }();
-        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_ranges | (s_opt2c << 16);
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_opt2c << 16);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
         // o2_ifconv_chunk only; 2 and more = the combiner's arms of up to that many ops as well (at most O2K_IFC_MAX).

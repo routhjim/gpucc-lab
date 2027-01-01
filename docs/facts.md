@@ -221,13 +221,39 @@ that a chunk boundary inside a loop body does not cut every iteration's knowledg
 of its gain). `GPUCC_OPT2B` bit 27 restricts the stage to code inside loops (by the facts); that is
 off by default, it saves 1 ms on SQLite and loses the gain on Lua.
 
-Access facts end where ops start to move: before loop inversion and the loop stage the driver
+Access facts end where ops start to move: behind loop inversion and `o2p_stage`, in front of the loop stage, the driver
 clears the access part of every word (loop depth and cold bit stay, they describe the place).
 
 What it is worth is less than the study estimated (numbers in docs/progress-amd.md): in code that
 was generated one expression at a time, a repeated load mostly turns into a register copy, which
 is cheaper but still an instruction; it disappears only where the copy can be propagated into its
 readers.
+
+## Loops (`o2p_stage`, `src/gpu_ir_loopmem.cuh`)
+
+Nothing that `o2m_stage` remembers lives through a loop. This stage looks at the innermost loops alone: a place `[r + d]` that the loop
+reads in every iteration is loaded into a free register in front of the loop, every load of it becomes a copy of that register,
+and every store to it stays and writes the register too. What it saves is the wait: `++s->pos` in iteration n + 1 reads what iteration n
+stored, and the core needs several cycles to hand a store to a load. The number of instructions hardly changes.
+
+- **The stores are not moved to the exits.** That needs an op on every exit and a proof, per exit, that the source has stored on
+  the way there (C11 allows no store on a path that has none). Tried by hand on `deflate_slow`: keeping the loads away gives -4.9%
+  cycles on zlib, keeping both away -6.0%.
+- **Aliasing**: every access of the place has the same fact word and width; no store in the loop may overlap it (same base: byte
+  ranges; else `irf_may_alias()`, rules R1 and R2, so nothing between different types under `-fno-strict-aliasing`; a store into the frame
+  counts where an address was taken). No calls, no vector code, no access of class 0 through a pointer (it may be an atomic one, and
+  nothing may be loaded in front of an acquire).
+- **The load must be safe** where the source would not have made it: accesses that are certain once the loop is entered cover the place
+  or enclose it within a page, or one of them is a later member of the same object. The stage runs behind loop inversion for that:
+  the body of `while (c) ...` is then certain to run where the load stands. Loop inversion carries the fact words along.
+- **Registers**: one that the loop does not name and that is free at its top. First come places that the loop also stores; places it
+  only reads take a register only if another one stays free.
+- **Order**: liveness, the stage, value pass, dead code removal and coalescing for the functions it changed.
+
+zlib: -9.1% cycles at the same number of instructions (`deflate_slow`: `strstart`, `prev_length`, `ins_h`); 70 of 1743 functions of SQLite change; 2 ms
+more for sqlite3.c. `GPUCC_LOOPMEM=0` switches it off. Left: places `[r + i * s]` with an `i` the loop does not change, globals (their
+address is taken in the loop until the loop stage moves it out), loops with calls.
+Tests: `tests/hip/loopmem.c`, `tests/hip/fuzz_tricks.py`.
 
 ## Loop depth and cold marks in the frame-slot stage
 
@@ -250,7 +276,7 @@ readers.
 - **A pass that writes a load, store or call to an index other than its own must copy the word of
   the op it moves, or clear the access part of the word at the new index** (`F[i] &=
   IRF_PLACE_MASK`). A stale access part on a memory op is a silent wrong-code bug.
-- The fact words end in front of loop inversion, the loop stage and the combiner, but "this access is not
+- The fact words end behind loop inversion and `o2p_stage`, in front of the loop stage and the combiner, but "this access is not
   volatile" does not: the recorder also sets `IR_FL_PLAIN` (bit 1 of `IrOp::flags`) on every load and
   store that gets an access class, and that bit moves with the op. A pass that builds a memory op from
   another one takes the bit from the op whose access it is, never from the slot it writes to. Without

@@ -43,7 +43,7 @@ GPUCC_DU_SELFCHECK=1 $R 120 $G tests/hip/leaf.c -c -o $W/du.o >$W/du.log 2>&1 &&
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr constcall; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr constcall loopmem; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -104,7 +104,8 @@ for v in "stages:GPUCC_OPT2=0xFFFBFFFF" "stages:GPUCC_OPT2B=-0x8" "stages:GPUCC_
          "latefold:GPUCC_TARGET=generic" "latefold:GPUCC_OPT2_BIG=100" "latefold:GPUCC_INLINE_SMALL=0" "combine:GPUCC_OPT2C=0" \
          "splitslot:GPUCC_OPT2B=-0x8000" "splitslot:GPUCC_OPT2B=-0x8" "splitslot:GPUCC_OPT2B=-0x10000" "splitslot:GPUCC_OPT2=0" "splitslot:GPUCC_INLINE_SMALL=0" "stages:GPUCC_OPT2B=-0x8000" "slots:GPUCC_OPT2B=-0x8000" \
          "ranges:GPUCC_RANGES=0" "ranges:GPUCC_RANGES=1" "ranges:GPUCC_OPT2_BIG=100" "ranges:GPUCC_OPT2B=-0x10000" "ranges:GPUCC_OPT2=0" "splitslot:GPUCC_RANGES=0" "slots:GPUCC_RANGES=0" "shiftimm:GPUCC_OPT2C=-0x20" "shiftimm:GPUCC_OPT2C=0" "shiftimm:GPUCC_TARGET=generic" "constswitch:GPUCC_OPT2=0" "constswitch:GPUCC_INLINE_SMALL=0" "frontexpr:GPUCC_OPT2=0" "frontexpr:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_SMALL=0" "inlsem:GPUCC_FE_OFF=1" "widestr:GPUCC_OPT2=0" "inlsem:GPUCC_INLINE_MAX_TOKS=2048" \
-         "constcall:GPUCC_FE_OFF=8" "constcall:GPUCC_OPT2=0" "constcall:GPUCC_INLINE_SMALL=0"; do
+         "constcall:GPUCC_FE_OFF=8" "constcall:GPUCC_OPT2=0" "constcall:GPUCC_INLINE_SMALL=0" \
+         "loopmem:GPUCC_LOOPMEM=0" "loopmem:GPUCC_OPT2=0" "loopmem:GPUCC_OPT2B=-0x10000" "loopmem:GPUCC_OPT2_BIG=100" "loopmem:GPUCC_INLINE_SMALL=0" "loopmem:GPUCC_RANGES=2"; do
   t=${v%%:*}; rm -f $W/$t.v; env ${v#*:} $R 60 $G tests/hip/$t.c -lm -o $W/$t.v >/dev/null 2>&1
   [ -x $W/$t.v ] && [ "$($W/$t.gcc)" = "$($W/$t.v)" ] && ok "$t [${v#*:}]" || bad "$t [${v#*:}]"
 done
@@ -185,10 +186,16 @@ python3 tests/hip/gen_limits.py labels > $W/lab.c; $R 60 $G $W/lab.c -o $W/lab >
 $R 60 $G -c tests/hip/constcall.c -o $W/cc1.o >/dev/null 2>&1; GPUCC_FE_OFF=8 $R 60 $G -c tests/hip/constcall.c -o $W/cc8.o >/dev/null 2>&1
 cc_n() { objdump -d --no-show-raw-insn $W/$1.o | awk "/<$2>:/,/^\$/" | grep -c 'call '; }
 [ "$(for f in f_do f_for f_nest h_words g_sw e_loop; do echo $(cc_n cc1 $f):$(cc_n cc8 $f); done | xargs)" = "1:2 1:2 3:5 2:3 1:2 3:5" ] && ok "look-ups once per loop" || bad "look-ups once per loop"
+# Memory of a loop in a register (gpu_ir_loopmem.cuh): memory operands left in the loop of each function, with type-based
+# aliasing and without it (where a store through a `u16 *` may change a `u32`).
+lm_n() { objdump -d --no-show-raw-insn $W/$1.o | awk "/<$2>:/,/^\$/" | awk '{ split($1, a, ":"); ad[NR] = a[1]; l[NR] = $0; if ($2 ~ /^j/ && length($3) <= length(a[1]) && ($3 "") < (a[1] "")) for (i = 1; i < NR; i++) if ((ad[i] "") == ($3 "")) for (k = i; k < NR; k++) if (l[k] ~ /\(%r[a-z0-9]*\)/ && l[k] !~ /lea|nop/) n++ } END { print n + 0 }'; }
+$R 60 $G -c tests/hip/loopmem.c -o $W/lm1.o >/dev/null 2>&1; $R 60 $G -fno-strict-aliasing -c tests/hip/loopmem.c -o $W/lm2.o >/dev/null 2>&1; rm -f $W/lm3; $R 60 $G -fno-strict-aliasing tests/hip/loopmem.c -o $W/lm3 >/dev/null 2>&1
+[ "$(for f in l_do l_sum a_other a_u32 v_vol; do lm_n lm1 $f; done | xargs) / $(for f in a_other a_u32; do lm_n lm2 $f; done | xargs)" = "2 1 3 4 4 / 4 4" ] && ok "loop memory in registers" || bad "loop memory in registers"
+[ -x $W/lm3 ] && [ "$($W/lm3)" = "$($W/loopmem.gcc)" ] && ok "loopmem [-fno-strict-aliasing]" || bad "loopmem [-fno-strict-aliasing]"
 # Random programs for the rewrites taken over from the language model's (tests/hip/fuzz_tricks.py), the same way.
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 36); do python3 tests/hip/fuzz_tricks.py $i > $W/fz/s$i.c; done
 seq 1 36 | xargs -P 6 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 60 $W/fz/r{} > $W/fz/r{}.out"
-for v in "A=1" "GPUCC_OPT2=0" "GPUCC_INLINE_SMALL=0"; do
+for v in "A=1" "GPUCC_OPT2=0" "GPUCC_INLINE_SMALL=0" "GPUCC_RANGES=2"; do
   rm -rf $W/fz/o; mkdir -p $W/fz/o; env $v $R 200 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 1 36); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 60 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 36 ] && ok "random loops [$v]" || bad "random loops [$v]"
