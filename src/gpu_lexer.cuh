@@ -178,6 +178,7 @@ __device__ __noinline__ TokKind classify_underscore_kw(uint64_t h, uint32_t len)
         case lex_kw_hash("__builtin_add_overflow"): return (len == 22) ? TK_BUILTIN_ADD_OVF : TK_IDENT;
         case lex_kw_hash("__builtin_sub_overflow"): return (len == 22) ? TK_BUILTIN_SUB_OVF : TK_IDENT;
         case lex_kw_hash("__builtin_mul_overflow"): return (len == 22) ? TK_BUILTIN_MUL_OVF : TK_IDENT;
+        case lex_kw_hash("__builtin_gpucc_mm"):     return (len == 18) ? TK_BUILTIN_GPUCC_MM : TK_IDENT;
         case lex_kw_hash("__builtin_gpucc_vec"):    return (len == 19) ? TK_BUILTIN_GPUCC_VEC : TK_IDENT;
         case lex_kw_hash("__builtin_alloca"):       return (len == 16) ? TK_BUILTIN_ALLOCA : TK_IDENT;
         case lex_kw_hash("__builtin_alloca_uninitialized"): return (len == 30) ? TK_BUILTIN_ALLOCA : TK_IDENT;

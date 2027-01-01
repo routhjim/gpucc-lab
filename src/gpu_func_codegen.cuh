@@ -335,6 +335,8 @@ struct FuncCompilerT {
     uint32_t         func_sym_id;
     uint32_t     func_type_id;
     uint32_t     ret_tid;
+    uint32_t     vec_end = UINT32_MAX;   // see mm_result
+    int32_t      vec_up = 0;             // gen_mm_set
     uint32_t     f80_end = UINT32_MAX;   // see f80_result
     int32_t      sret_rbp_off;   // non-zero if returning >16B struct via hidden RDI ptr
     int32_t      rsa_rbp_off;    // non-zero if variadic (176-byte Reg Save Area at [rbp + rsa_rbp_off])
@@ -2528,6 +2530,7 @@ struct FuncCompilerT {
 #include "gpu_cg_tailloop_fn.cuh"
 #include "gpu_cg_builtins.cuh"
 #include "gpu_cg_atomic.cuh"
+#include "gpu_cg_mm.cuh"
     __device__ __forceinline__ void fx_loop_in()  { fx_depth++; if (cc_on) cc_loop_in(); a.f_depth(fx_depth); }
     __device__ __forceinline__ void fx_loop_out() { if (cc_on) cc_loop_out(); if (fx_depth > 0) fx_depth--; a.f_depth(fx_depth); }
     // What is known about a directly called function from its name alone (the front end does not see
@@ -2602,6 +2605,7 @@ struct FuncCompilerT {
                 a.x87(X87_STORE);
                 a.mov_rr64(RAX, RDX);
                 break;
+            case TY_VEC: mm_copy(base_reg, disp, t.size); break;
             case TY_STRUCT: case TY_UNION: case TY_I128: case TY_U128:
                 if ((env->compile_flags & CF_INLINE_SMALL) &&
                     t.size > 0 && t.size <= 64u && base_reg != RSP && base_reg != R11 && base_reg != RAX &&
@@ -3219,6 +3223,7 @@ struct FuncCompilerT {
         const TypeRec& t = env->types[to_tid];
         if (ty_is_unsup(f) || ty_is_unsup(t)) { tu_unsupported(*env, 0u, 0u); return; }
         if (t.kind == TY_VOID) return;
+        if (ty_is_vec(f) || ty_is_vec(t)) { if (f.size != t.size || !ty_is_vec(f) || !ty_is_vec(t)) mm_refuse(); return; }
         if (t.kind == TY_F80 && ty_is_arith_w(f)) { cast_to_f80(from_tid); return; }
         if (f.kind == TY_F80 && (ty_is_arith_w(t) || t.kind == TY_PTR)) { cast_from_f80(to_tid); return; }
         if (t.kind == TY_F16 && (f.kind == TY_F64 || f.kind == TY_F128)) {     // rounded once, not by way of a float
@@ -3372,6 +3377,7 @@ struct FuncCompilerT {
 
     // Emit test against 0 and jump if zero (or non-zero)
     __device__ __noinline__ uint32_t emit_branch_cond_slow(uint32_t tid, bool jump_if_zero) {
+        if (ty_is_vec(env->types[tid])) mm_refuse();
         if (ty_is_float(env->types[tid])) {
             a.pxor_xx(XMM1, XMM1);
             if (ty_is_f32r(env->types[tid])) a.ucomiss(XMM0, XMM1);
@@ -3911,7 +3917,7 @@ struct FuncCompilerT {
                     if (inl_rc.n_eightbytes > 0) {
                         int gp_r = 0, fp_r = 0;
                         if (inl_rc.lo == SYSV_INT) { a.mov_mr64(RBP, inl_ret_slot, gp_r == 0 ? RAX : RDX); gp_r++; }
-                        else if (inl_rc.lo == SYSV_SSE) { a.movsd_mx(RBP, inl_ret_slot, (uint8_t)fp_r++); }
+                        else if (inl_rc.lo == SYSV_SSE) { abi_st(RBP, inl_ret_slot, (uint8_t)fp_r++, inl_rc.hi, inl_rc.n_eightbytes); }
                         if (inl_rc.n_eightbytes == 2) {
                             if (inl_rc.hi == SYSV_INT) { a.mov_mr64(RBP, inl_ret_slot + 8, gp_r == 0 ? RAX : RDX); gp_r++; }
                             else if (inl_rc.hi == SYSV_SSE) { a.movsd_mx(RBP, inl_ret_slot + 8, (uint8_t)fp_r++); }
@@ -4571,7 +4577,7 @@ struct FuncCompilerT {
             const TypeRec& at = env->types[args[i].tid];
             if (ty_is_agg(at)) {
                 if (args[i].cls_lo == SYSV_INT) a.mov_rm64(GP_REGS[gp_idx++], RBP, args[i].rbp_off);
-                else if (args[i].cls_lo == SYSV_SSE) a.movsd_xm((uint8_t)fp_idx++, RBP, args[i].rbp_off);
+                else if (args[i].cls_lo == SYSV_SSE) abi_ld((uint8_t)fp_idx++, RBP, args[i].rbp_off, args[i].cls_hi, args[i].n_eb);
                 if (args[i].n_eb == 2) {
                     if (args[i].cls_hi == SYSV_INT) a.mov_rm64(GP_REGS[gp_idx++], RBP, args[i].rbp_off + 8);
                     else if (args[i].cls_hi == SYSV_SSE) a.movsd_xm((uint8_t)fp_idx++, RBP, args[i].rbp_off + 8);
@@ -4613,7 +4619,7 @@ struct FuncCompilerT {
                 SysvClass rc = classify_sysv_agg(*env, rtid);
                 int gp_r = 0, fp_r = 0;
                 if (rc.lo == SYSV_INT) { a.mov_mr64(RBP, ret_slot, gp_r == 0 ? RAX : RDX); gp_r++; }
-                else if (rc.lo == SYSV_SSE) { a.movsd_mx(RBP, ret_slot, (uint8_t)fp_r++); }
+                else if (rc.lo == SYSV_SSE) { abi_st(RBP, ret_slot, (uint8_t)fp_r++, rc.hi, rc.n_eightbytes); }
                 if (rc.n_eightbytes == 2) {
                     if (rc.hi == SYSV_INT) { a.mov_mr64(RBP, ret_slot + 8, gp_r == 0 ? RAX : RDX); gp_r++; }
                     else if (rc.hi == SYSV_SSE) { a.movsd_mx(RBP, ret_slot + 8, (uint8_t)fp_r++); }
@@ -4621,6 +4627,7 @@ struct FuncCompilerT {
             }
             if (ret_over) over_addr(ret_slot, env->types[rtid].size, (int64_t)env->types[rtid].align << 32);
             else a.lea(RAX, RBP, ret_slot, env->types[rtid].size ? env->types[rtid].size : 8);
+            if (ty_is_vec(env->types[rtid]) && !ret_mem && !ret_over) vec_end = a.pos;
         } else {
             // Normalize small return types (SysV allows upper bits of RAX to be garbage for <32b returns!)
             const TypeRec& rt = env->types[rtid];
@@ -4924,7 +4931,7 @@ struct FuncCompilerT {
                     emit_load(v.type_id, RAX, 0, v.addr_space, fxl(v));
                 }
                 uint32_t ptid = ty_decay(*env, v.type_id);
-                uint32_t elem_tid = (env->types[ptid].kind == TY_PTR) ? env->types[ptid].base : TID_I8;
+                uint32_t elem_tid = (env->types[ptid].kind == TY_PTR || ty_is_vec(env->types[ptid])) ? env->types[ptid].base : TID_I8;
                 uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
                 {   // core1: `base[constant]` and `base[local ± constants]`
                     uint32_t c1_rb = 0, c1_tid = 0; int32_t c1_slot = 0; int64_t c1_c = 0;
@@ -5416,6 +5423,7 @@ struct FuncCompilerT {
                 // or MEMORY class objects, it is in the overflow area. Result: its address in RAX.
                 uint32_t step = (vt.size + 7u) & ~7u;
                 SysvClass pc = classify_sysv_agg(*env, vtid);
+                if (pc.hi == SYSV_SSEUP) tu_diag(*env, TUD_VA_ARG_AGG);       // (the save area holds 8 bytes of each register)
                 int need_gp = 0, need_fp = 0;
                 if (pc.n_eightbytes > 0) {
                     need_gp = (pc.lo == SYSV_INT ? 1 : 0) + (pc.n_eightbytes == 2 && pc.hi == SYSV_INT ? 1 : 0);
@@ -5775,6 +5783,7 @@ struct FuncCompilerT {
             gen_nan(fp, false);
             return {bi_ftid(fp), false, 0, 0};
         }
+        if (k == TK_BUILTIN_GPUCC_MM) return gen_gpucc_mm(depth);
         if (k == TK_BUILTIN_GPUCC_VEC) return gen_gpucc_vec(depth);   // loop vectoriser
 
         return {TID_I32, false, 0, 0};
@@ -6154,7 +6163,7 @@ struct FuncCompilerT {
                             cur.pos++;
                             bool was_ptr = (env->types[v.type_id].kind == TY_PTR);
                             uint32_t ptid = ty_decay(*env, v.type_id);
-                            uint32_t elem_tid = (env->types[ptid].kind == TY_PTR) ? env->types[ptid].base : TID_I8;
+                            uint32_t elem_tid = (env->types[ptid].kind == TY_PTR || ty_is_vec(env->types[ptid])) ? env->types[ptid].base : TID_I8;
                             uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
                             a.push(RAX);
                             ExprVal iv = gen_subscript(depth + 1);
@@ -6208,7 +6217,7 @@ struct FuncCompilerT {
                 cur.pos++;
                 bool was_ptr = (env->types[v.type_id].kind == TY_PTR);
                 uint32_t ptid = ty_decay(*env, v.type_id);
-                uint32_t elem_tid = (env->types[ptid].kind == TY_PTR) ? env->types[ptid].base : TID_I8;
+                uint32_t elem_tid = (env->types[ptid].kind == TY_PTR || ty_is_vec(env->types[ptid])) ? env->types[ptid].base : TID_I8;
                 uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
                 uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 {   // core1: `base[constant]` and `base[local ± constants]`
@@ -6349,6 +6358,7 @@ struct FuncCompilerT {
                 }
                 cur.pos++; // consume ++/--
                 if (ty_is_atomic(env->types[lv.type_id])) { if (lv.bit_width) atom_refuse(); v = atom_step(lv.type_id, is_inc, true); break; }
+                if (ty_is_vec(env->types[lv.type_id])) mm_refuse();
                 if (env->types[lv.type_id].kind == TY_F80) { f80_step(is_inc, true); v = {lv.type_id, false, 0, 0}; break; }
                 if (is_i128(lv.type_id)) { i128_step(is_inc, true); v = {lv.type_id, false, 0, 0}; break; }
                 a.push(RAX); // save lvalue address
@@ -6591,6 +6601,7 @@ struct FuncCompilerT {
             cur.pos++;
             ExprVal v = gen_unary(depth + 1);
             if (env->types[v.type_id].kind == TY_F80) { const uint32_t t80 = f80_unary(TK_MINUS); return {t80, false, 0, 0}; }
+            if (ty_is_vec(env->types[v.type_id])) { mm_refuse(); return v; }
             if (ty_is_i128(env->types[v.type_id])) { const uint32_t t128 = i128_unary(TK_MINUS, v.type_id); return {t128, false, 0, 0}; }
             bf_promote(v);
             uint32_t dt = ty_decay(*env, v.type_id);
@@ -6611,6 +6622,7 @@ struct FuncCompilerT {
         if (k == TK_TILDE) {
             cur.pos++;
             ExprVal v = gen_unary(depth + 1);
+            if (ty_is_vec(env->types[v.type_id])) { mm_refuse(); return v; }
             if (ty_is_i128(env->types[v.type_id])) { const uint32_t t128 = i128_unary(TK_TILDE, v.type_id); return {t128, false, 0, 0}; }
             bf_promote(v);
             uint32_t dt = ty_int_promote(*env, ty_decay(*env, v.type_id));
@@ -6623,6 +6635,7 @@ struct FuncCompilerT {
             cur.pos++;
             ExprVal v = gen_unary(depth + 1);
             if (env->types[v.type_id].kind == TY_F80) { const uint32_t t80 = f80_unary(TK_BANG); return {t80, false, 0, 0}; }
+            if (ty_is_vec(env->types[v.type_id])) { mm_refuse(); return v; }
             if (ty_is_i128(env->types[v.type_id])) { const uint32_t t128 = i128_unary(TK_BANG, v.type_id); return {t128, false, 0, 0}; }
             uint32_t dt = ty_decay(*env, v.type_id);
             if (ty_is_float(env->types[dt])) {
@@ -6669,6 +6682,7 @@ struct FuncCompilerT {
             const uint32_t c1_ir_s = a.pos, c1_rel_s = a.num_relocs;
             ExprVal lv = gen_addr(depth + 1);
             if (ty_is_atomic(env->types[lv.type_id])) { if (lv.bit_width) atom_refuse(); return atom_step(lv.type_id, is_inc, false); }
+            if (ty_is_vec(env->types[lv.type_id])) mm_refuse();
             if (env->types[lv.type_id].kind == TY_F80) { f80_step(is_inc, false); return {lv.type_id, false, 0, 0}; }
             if (is_i128(lv.type_id)) { i128_step(is_inc, false); return {lv.type_id, false, 0, 0}; }
             {   // core1: `++x.f` / `--a[2]` at a constant frame address, in place
@@ -6739,6 +6753,7 @@ struct FuncCompilerT {
         if (bf_op(ltid, rtid)) return emit_bf_op(op, ltid, rtid);
         const TypeRec& lt = env->types[ltid];
         const TypeRec& rt = env->types[rtid];
+        if (ty_is_vec(lt) || ty_is_vec(rt)) return emit_vec_op(op, ltid, rtid);
 
         if ((lt.kind == TY_F80 || rt.kind == TY_F80) && ty_is_arith_w(lt) && ty_is_arith_w(rt)) return emit_f80_op(op, ltid, rtid);
         // 128-bit integers
@@ -8909,7 +8924,7 @@ struct FuncCompilerT {
             uint32_t c1_cov = 0;
             const uint8_t c1_tk = env->types[lv.type_id].kind;
             if (lv.is_lval && lv.bit_width == 0 && lv.addr_space == 0 && a.num_relocs == save_rel &&
-                ((c1_tk >= TY_BOOL && c1_tk <= TY_U64) || c1_tk == TY_PTR || c1_tk == TY_ENUM || c1_tk == TY_F32 || c1_tk == TY_F64) &&
+                ((c1_tk >= TY_BOOL && c1_tk <= TY_U64) || c1_tk == TY_PTR || c1_tk == TY_ENUM || c1_tk == TY_F32 || c1_tk == TY_F64 || (c1_tk == TY_VEC && op == TK_ASSIGN)) &&
                 (c1_direct || a.c1_frame_addr(save_code, c1_d, c1_cov))) {
                 a.pos = save_code;
                 cur.pos++;
@@ -9114,6 +9129,7 @@ struct FuncCompilerT {
 
     __device__ __noinline__ void gen_local_init(uint32_t tid, int32_t base_rbp_off, bool zero_done, int depth) {
         if (depth > 128) return;
+        if (ty_is_vec(env->types[tid]) && cur.kind() == TK_LBRACE) tid = tu_make_array(*env, env->types[tid].base, env->types[tid].array_len, true);
         // Strip C99 compound literal prefix `(raw_spinlock_t){...}` and parenthesized `((kernel_cap_t){...})`!
         // ONLY when initializing an aggregate/array AND the compound literal is the ENTIRE initializer (no trailing `.field` or binary ops!).
         const TypeRec& t = env->types[tid];
@@ -12507,10 +12523,11 @@ struct FuncCompilerT {
                             a.mov_rm64(RAX, RBP, sret_rbp_off);
                         } else {
                             SysvClass rc = classify_sysv_agg(*env, ret_tid);
-                            a.mov_rr64(R10, RAX);
+                            if (ty_is_vec(env->types[ret_tid])) { mm_load(XMM0, env->types[ret_tid].size); rc.n_eightbytes = 0; rc.lo = SYSV_NO_CLASS; }
+                            else a.mov_rr64(R10, RAX);
                             int gp_r = 0, fp_r = 0;
                             if (rc.lo == SYSV_INT) { a.mov_rm64(gp_r == 0 ? RAX : RDX, R10, 0); gp_r++; }
-                            else if (rc.lo == SYSV_SSE) { a.movsd_xm((uint8_t)fp_r++, R10, 0); }
+                            else if (rc.lo == SYSV_SSE) { abi_ld((uint8_t)fp_r++, R10, 0, rc.hi, rc.n_eightbytes); }
                             if (rc.n_eightbytes == 2) {
                                 if (rc.hi == SYSV_INT) { a.mov_rm64(gp_r == 0 ? RAX : RDX, R10, 8); gp_r++; }
                                 else if (rc.hi == SYSV_SSE) { a.movsd_xm((uint8_t)fp_r++, R10, 8); }
@@ -12698,7 +12715,7 @@ struct FuncCompilerT {
                 int need_fp = (pc.lo == SYSV_SSE ? 1 : 0) + (pc.n_eightbytes == 2 && pc.hi == SYSV_SSE ? 1 : 0);
                 if (pc.n_eightbytes > 0 && gp_idx + need_gp <= 6 && fp_idx + need_fp <= 8) {
                     if (pc.lo == SYSV_INT) a.mov_mr64(RBP, slot, GP_REGS[gp_idx++]);
-                    else if (pc.lo == SYSV_SSE) a.movsd_mx(RBP, slot, (uint8_t)fp_idx++);
+                    else if (pc.lo == SYSV_SSE) abi_st(RBP, slot, (uint8_t)fp_idx++, pc.hi, pc.n_eightbytes);
                     if (pc.n_eightbytes == 2) {
                         if (pc.hi == SYSV_INT) a.mov_mr64(RBP, slot + 8, GP_REGS[gp_idx++]);
                         else if (pc.hi == SYSV_SSE) a.movsd_mx(RBP, slot + 8, (uint8_t)fp_idx++);
