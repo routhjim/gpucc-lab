@@ -3539,6 +3539,11 @@ struct FuncCompilerT {
                             pcval[i] = gadd;
                         } else {
                             cur.pos = arg_s[i]; cur.end = arg_e[i];
+                            if (arg_e[i] == arg_s[i] + 1u && cur.kind() == TK_IDENT && pt.kind == TY_PTR) {      // a local array: see unr_local_array
+                                const int32_t al = find_local(cur.tok_val(), cur.tok_str(), cur.tok_len());
+                                if (al >= 0 && sc->locals[al].kind == 0 && (env->types[sc->locals[al].type_id].kind == TY_ARRAY ||
+                                                                            (sc->locals[al].known_kind == 0 && sc->locals[al].enum_val == LV_TO_ARRAY))) pcval[i] = LV_TO_ARRAY;
+                            }
                             ExprVal av = gen_assign(depth + 1);
                             uint32_t dt = ty_decay(*env, av.type_id);
                             if (!ty_is_agg(pt) || ty_is_wide(pt)) emit_cast(dt, pr.type_id);
@@ -11385,15 +11390,25 @@ struct FuncCompilerT {
         if (u.cost > UNR_MAX_TOKS && !u.arr) u.arr = unr_local_array(u.body_s, u.body_e, h);
         return u.cost <= (u.arr ? UNR_ARR_TOKS : UNR_MAX_TOKS);
     }
-    // Do the tokens [s, e) subscript a local array by the variable with name hash h, as in `v[i]` or `v[k][i]`?
+    // Do the tokens [s, e) subscript a local array by the variable with name hash h: `v[i]`, `v[k][i]`, `v[i * 4 + 1]`, `v[x + i * 4]`?
     __device__ __noinline__ bool unr_local_array(uint32_t s, uint32_t e, uint64_t h) const {
         for (uint32_t p = s + 1u; p + 2u < e; p++) {
-            if (__ldg(cur.kinds + p) != TK_LBRACK || __ldg(cur.kinds + p + 1u) != TK_IDENT || __ldg(cur.vals + p + 1u) != h || __ldg(cur.kinds + p + 2u) != TK_RBRACK) continue;
+            if (__ldg(cur.kinds + p) != TK_LBRACK) continue;
+            // a short subscript of names, numbers, `+`, `-` and `*`, the variable among them
+            uint32_t q = p + 1u; bool has = false;
+            while (q < e && q < p + 12u) {
+                const uint8_t k = __ldg(cur.kinds + q);
+                if (k == TK_IDENT) has = has || __ldg(cur.vals + q) == h;
+                else if (k != TK_INT && k != TK_PLUS && k != TK_MINUS && k != TK_STAR && k != TK_LPAREN && k != TK_RPAREN) break;
+                q++;
+            }
+            if (!has || q >= e || __ldg(cur.kinds + q) != TK_RBRACK) continue;
             uint32_t b = p - 1u;
             for (int k = 0; k < 2 && b > s + 3u && __ldg(cur.kinds + b) == TK_RBRACK && __ldg(cur.kinds + b - 2u) == TK_LBRACK; k++) b -= 3u;
             if (__ldg(cur.kinds + b) != TK_IDENT || __ldg(cur.kinds + b - 1u) == TK_DOT || __ldg(cur.kinds + b - 1u) == TK_ARROW) continue;
             const int32_t l = find_local(__ldg(cur.vals + b), nullptr, __ldg(cur.lens + b));
-            if (l >= 0 && sc->locals[l].kind == 0 && env->types[sc->locals[l].type_id].kind == TY_ARRAY) return true;
+            if (l >= 0 && sc->locals[l].kind == 0 && (env->types[sc->locals[l].type_id].kind == TY_ARRAY ||
+                                                      (sc->locals[l].known_kind == 0 && sc->locals[l].enum_val == LV_TO_ARRAY))) return true;
         }
         return false;
     }

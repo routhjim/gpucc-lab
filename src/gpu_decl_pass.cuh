@@ -292,6 +292,8 @@ struct ParsedDecl {
     uint16_t flags;
 };
 
+// LocalVar::enum_val of a runtime local: the parameter of an inlined function that got an array of the caller's frame
+static constexpr int64_t LV_TO_ARRAY = 0x6172726179ll;
 struct LocalVar {
     uint64_t name_hash;
     uint32_t name_off;

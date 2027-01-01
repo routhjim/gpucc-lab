@@ -58,6 +58,8 @@ loops multiplied out) is written out by the code generator (`try_unroll_for`), o
 constant. `d[i]` of a local array is then a frame slot that can live in a register: this matters more than the branches saved.
 
 - **Larger bodies over a local array.** When the body subscripts a local array by `i`, up to 1280 tokens may come out (`UNR_ARR_TOKS`).
+  The subscript may be any short sum or product with `i` in it (`d[i * 4 + 3]`), and the array may be a parameter of an inlined function that got a local array.
+  Test: `tests/hip/smallarr.c`. x264's `sub4x4_dct`: 22.4 -> 16.0 ns (gcc's scalar code 10.4); what is left is 32 values for 16 registers.
 - **The third clause may go on** behind the step (`i++, p += n, q += m`): that part runs behind each copy, also after
   `continue`, and must not mention `i`.
 - **`do { ... } while (0)`** from a macro is no loop.
