@@ -6,7 +6,7 @@
 
 ## 1. Host VFS (`src/host_vfs.hpp`)
 
-Before launching kernels, the host discovers all reachable headers via multi-threaded POSIX `open/fstat/read` and SIMD `memchr('#')` BFS, detects `#ifndef` include guards, deduplicates files, and uploads the entire source closure into a single GPU-resident Virtual File System (VFS) slab in one bulk `cudaMemcpy`.
+Before launching kernels, the host discovers all reachable headers via multi-threaded POSIX `open/fstat/read` and SIMD `memchr('#')` BFS, detects `#ifndef` include guards, deduplicates files, and uploads the entire source closure into a single GPU-resident Virtual File System (VFS) slab in one bulk copy.
 
 For large multi-file builds (`--batch-size N`), the VFS stays resident in VRAM across waves.
 
@@ -36,7 +36,7 @@ During development we implemented four GPU backend architectures to study parall
 
 | Arch | Parallelism Model | Notes |
 |---|---|---|
-| **A** (`--arch=A`) | 1 TU per CUDA thread | Severe intra-warp SIMT divergence on heterogeneous files. |
+| **A** (`--arch=A`) | 1 TU per GPU thread | Severe intra-warp SIMT divergence on heterogeneous files. |
 | **B** (`--arch=B`) | 1 TU per SM block | Eliminates inter-TU warp divergence, but underutilizes SMs on few-file builds (e.g., SQLite). |
 | **C** (`--arch=C`) | Function-parallel work-stealing | Direct codegen sorted by function size; fast on mid-scale C99 builds. |
 | **D** (default) | **5-stage decoupled GPU IR pipeline** | **Default.** Supports full Linux kernel ABI, inline asm, peepholes, regalloc, cross-TU ICF, and parallel GPU ELF64 emission. |
@@ -55,7 +55,7 @@ During development we implemented four GPU backend architectures to study parall
 ```text
 src/
 ├── main.cu                 # CLI, auto-linker, resident --daemon driver, wave scheduler
-├── gpucc_client.c          # Zero-CUDA pure-C thin client for daemon mode
+├── gpucc_client.c          # GPU-free pure-C thin client for daemon mode
 ├── common.cuh              # Shared SoA token structs, GpuVfs, TuDesc, DFA monoid
 ├── compiler_api.hpp        # Frontend/backend interface & ABI flags
 ├── frontend.cu             # Shared GPU frontend orchestration
