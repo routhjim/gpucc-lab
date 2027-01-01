@@ -148,6 +148,9 @@ for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -f
 # Values computed again in the same run of code (tests/hip/blockcse.c; the program itself is in the list above): the shifts of `force` are gone
 for v in "A=1:3" "GPUCC_BLOCKCSE=0:21"; do rm -f $W/bcse.x; env ${v%:*} $R 60 $G -w tests/hip/blockcse.c -o $W/bcse.x >/dev/null 2>&1; k=$(objdump -d $W/bcse.x 2>/dev/null | awk '/<force>:/,/^$/' | grep -c 'shl ')
   [ "$k" = "${v##*:}" ] && ok "blockcse: in the object [${v%:*}]" || bad "blockcse: in the object [${v%:*}] $k"; done
+# Loaded values tested where they lie, extensions of extensions (tests/hip/memtest.c)
+gcc -O1 -w tests/hip/memtest.c -o $W/memtest.gcc; for v in A=1 GPUCC_OPT2C=0 GPUCC_VREGS=0; do rm -f $W/memtest.x; env $v $R 60 $G -w tests/hip/memtest.c -o $W/memtest.x >/dev/null 2>&1
+  [ -x $W/memtest.x ] && [ "$($W/memtest.gcc)" = "$($W/memtest.x)" ] && [ "$(objdump -d $W/memtest.x | grep -cE 'testb .*\(')" -ge 25 ] && ok "memtest [$v]" || bad "memtest [$v]"; done
 # Loops that look for an element, 32 bytes at a time (tests/hip/search.c, tests/hip/fuzz_search.py): every element type and compare, no memory behind the
 # element or the bound; and in the object vector code with the switch on, none without it, for a target without AVX2, or without the register redesign (no places for new code).
 gcc -O1 -w tests/hip/search.c -o $W/search.gcc; $W/search.gcc > $W/search.ref

@@ -672,8 +672,47 @@ __host__ __device__ inline bool o2f_cnt(IrOp* ops, const uint32_t* L, uint32_t n
 
 #include "gpu_ir_fpagain.cuh"
 
+// An extension of an extension, or of an extending load: `movsx R,cl; movzx D,R8` reads the same low bits as `movzx D,cl`. The first one goes when nobody
+// else reads what it made: it worked in place, or its source is still as it was and alive; an extending load takes the form that is wanted.
+__host__ __device__ inline bool o2f_ext2(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
+    const IrOp o = ops[i];
+    uint32_t w = 0u;
+    switch (o.op) {
+        case IR_MOVZX_RR8: case IR_MOVSX_RR8: w = 1u; break;
+        case IR_MOVZX_RR16: case IR_MOVSX_RR16: w = 2u; break;
+        case IR_MOV_RR32: case IR_MOVSXD_RR: w = 4u; break;
+        default: return false;
+    }
+    const uint8_t R = o.r2;
+    if (R > 15u || o.r1 > 15u || R == RSP || R == RBP || (o.flags & 0x30u)) return false;
+    const uint32_t lo = i + 1u < n ? L[i + 1u] : O2_ALL;
+    if (o.r1 != R && (lo & O2_G(R))) return false;
+    uint32_t dm;
+    const uint32_t j = o2k_find_def(ops, c_s, i, R, dm);
+    if (j == 0xFFFFFFFFu) return false;
+    const IrOp q = ops[j];
+    if (q.r1 != R || (q.flags & 0x30u)) return false;
+    uint32_t v = 0u;
+    switch (q.op) {
+        case IR_MOVZX_RR8: case IR_MOVSX_RR8: v = 1u; break;
+        case IR_MOVZX_RR16: case IR_MOVSX_RR16: v = 2u; break;
+        case IR_MOV_RR32: case IR_MOVSXD_RR: v = 4u; break;
+        case IR_MOVZX_RM8: case IR_MOVSX_RM8: if (w == 1u) { ops[j].op = o.op == IR_MOVZX_RR8 ? IR_MOVZX_RM8 : IR_MOVSX_RM8; ops[i].op = o.r1 == R ? IR_NOP : IR_MOV_RR64; return true; } return false;
+        case IR_MOVZX_RM16: case IR_MOVSX_RM16: if (w == 2u) { ops[j].op = o.op == IR_MOVZX_RR16 ? IR_MOVZX_RM16 : IR_MOVSX_RM16; ops[i].op = o.r1 == R ? IR_NOP : IR_MOV_RR64; return true; } return false;
+        default: return false;
+    }
+    if (v < w || q.r2 > 15u) return false;
+    if (q.r2 != R) {                                         // (its life must not get longer: L is not told)
+        if ((dm & O2_G(q.r2)) || o.r1 == q.r2 || !(lo & O2_G(q.r2))) return false;
+        ops[i].r2 = q.r2;
+    }
+    ops[j].op = IR_NOP;
+    return true;
+}
+
 __host__ __device__ inline void o2f_op(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t tgt) {
     const uint32_t sw = O2_TGT_FOLD(tgt);
+    if (sw & O2F_FACTS) o2f_ext2(ops, L, n, c_s, i);
     const uint8_t op = ops[i].op;
     switch (op) {
         case IR_MOV_RR64: case IR_MOV_RR32:

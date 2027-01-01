@@ -693,14 +693,24 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
         }
         if (j == 0xFFFFFFFFu) return false;
         const uint8_t dop = ops[j].op;
-        uint8_t mop = 0u; uint32_t ccm = 0xFFFFu;
+        uint8_t mop = 0u; uint32_t ccm = 0xFFFFu, at = 0u; int32_t iv = (int32_t)v;   // at: bytes into what the load reads
         if (dop == IR_MOV_RM64 && w64 && !is_and) mop = IR_CMP_MI64;
         else if (dop == IR_MOV_RM32 && !w64) mop = is_and ? IR_TEST_MI32 : IR_CMP_MI32;
-        else if (dop == IR_MOVZX_RM8 && !w64) {
-            // a zero-extended byte: equal / unsigned conditions agree between the 32-bit and the 8-bit form
+        else if (dop == IR_MOV_RM32 && !is_and) {
+            // the 64-bit compare of a zero-extended value: equal / unsigned conditions agree
+            if (v < 0 || v > 0x7FFFFFFFll) return false;
+            mop = IR_CMP_MI32; ccm = is_test ? O2K_CC_EQ : O2K_CC_UNS;
+        } else if (dop == IR_MOVZX_RM8) {
+            // a zero-extended byte: equal / unsigned conditions agree between the 32- or 64-bit and the 8-bit form
             if (v < 0 || v > 255) return false;
             mop = is_and ? IR_TEST_MI8 : IR_CMP_MI8; ccm = (is_and || is_test) ? O2K_CC_EQ : O2K_CC_UNS;
-        } else if (dop == IR_MOVZX_RM16 && !w64 && !is_and) {
+        } else if (dop == IR_MOVZX_RM16 && is_and) {
+            // bits of one byte of a word: `test [m + 0 or 1],imm8` (a narrower read, so only of an ordinary object)
+            if (!(ops[j].flags & IR_FL_PLAIN) || v <= 0 || v > 0xFFFF || ((v & 0xFF) != 0 && v > 0xFF)) return false;
+            if (v > 0xFF) { at = 1u; iv = (int32_t)(v >> 8); }
+            if (!o2_fits32((int64_t)(int32_t)(uint32_t)ops[j].imm + 1)) return false;
+            mop = IR_TEST_MI8; ccm = O2K_CC_EQ;
+        } else if (dop == IR_MOVZX_RM16) {
             if (v < 0 || v > 65535) return false;
             mop = IR_CMP_MI16; ccm = is_test ? O2K_CC_EQ : O2K_CC_UNS;
         } else if ((dop == IR_MOVSX_RM8 || dop == IR_MOVSX_RM16 || dop == IR_MOVSXD_RM) && !is_and) {
@@ -712,7 +722,9 @@ __host__ __device__ inline bool o2k_fold(IrOp* ops, const uint32_t* L, uint32_t 
         } else return false;
         if (o2k_find_load(ops, c_s, i, R, false, dop, dop) != j) return false;
         if (ccm != 0xFFFFu && !o2k_flag_readers(ops, L, n, c_e, i, ccm)) return false;
-        ops[i] = o2k_mk_mem(mop, 0u, ops[j], o.flags, true, (int32_t)v);
+        IrOp D = ops[j];
+        D.imm = (uint64_t)((int64_t)(int32_t)(uint32_t)D.imm + (int64_t)at);
+        ops[i] = o2k_mk_mem(mop, 0u, D, o.flags, true, iv);
         ops[j].op = IR_NOP;
         return true;
     }
