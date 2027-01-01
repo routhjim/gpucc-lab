@@ -44,6 +44,13 @@ Errors in a shared header are reported once.
 some milliseconds (to be measured) and has a reason: the GPU stages were written for valid text, and an unmatched brace must not reach them (wrong memory accesses on the GPU can end the process, or
 worse, before the message is printed). Budget: 30 ms for sqlite3.c, 5% of a kernel build (16 s).
 
+## What else it decides: `_Generic`
+
+The types on the GPU have no qualifiers, and `long long` is `long` there, as plain `char` is `signed char`. A selection by type cannot be made with them. The checker has exact types, so it chooses (`Parser::generic`), and
+everything but the chosen value becomes blank in the text before any other stage reads it. The line breaks stay, so positions do not move. A file with the word `_Generic` is waited for right behind the preprocessor; others lose no time.
+Where a type is not known to the last detail the selection is left to the code generator, as before. That is so for bit-fields, for shared header sets, and for waves with more than 16 MB of text (a kernel), where the checker runs late.
+Tests: `tests/hip/generic.c`, `tests/hip/fuzz_generic.py`.
+
 ## Line numbers
 
 The preprocessor already knows them: its output is put together from pieces (`PpChunk`), each with file, first line, and position in the output. The tables of the last wave stay on the GPU. Only when there

@@ -178,6 +178,7 @@ enum FeOff : uint8_t {
     FE_NO_SELF_INLINE   = 1u << 1,   // no copies of a recursive function inside itself
     FE_NO_UNROLL        = 1u << 2,   // short loops with a constant trip count stay loops
     FE_NO_CONST_CALL    = 1u << 3,   // __ctype_b_loc() and the like are called in the loop, every time (gpu_cg_constcall.cuh)
+    FE_NO_FP_FOLD       = 1u << 5,   // floating-point arithmetic on constants happens when the program runs (also set by -frounding-math)
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
@@ -707,6 +708,8 @@ enum TokFlags : uint16_t {
     TF_LDOUBLE  = 1 << 4,
     TF_WIDE     = 1 << 5,
     TF_HEX      = 1 << 6,
+    TF_CHAR16   = 1 << 7,   // with TF_WIDE: u"...", u'...'
+    TF_CHAR32   = TF_UNSIGNED,   // with TF_WIDE: U"...", U'...' (char32_t is unsigned). The lexer keeps 8 bits of flags: there is no bit left.
 };
 
 // ============================================================

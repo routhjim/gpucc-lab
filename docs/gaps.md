@@ -2,7 +2,7 @@
 
 Measured 2026-12-31 (branch vregs 6756005, `GPUCC_VREGS=1 GPUCC_RANGES=2`), Ryzen 9 8945HX, one pinned core on a busy machine, user-mode cycles, lowest of 3 unless noted.
 "By hand" means: the source (or, for `tsp`, the machine code) was changed to what the compiler would have to produce, and compiled with the same gpucc; outputs compared for tsp, power, bh, x264.
-Built so far: numbers 1 and 3, see "Loads that do not change" and "The smallest and its place" below.
+Built so far: numbers 1, 3 and a part of 2, see the sections below.
 
 ## Ranked by worth over all programs
 
@@ -69,12 +69,34 @@ innermost loop walks with no other work per element costs two or three instructi
 the two are equal (0.0 and -0.0 are) or one is a NaN, which is what the source says. `<=` and `>=` keep their branch, since no instruction gives their answer for a NaN. So does a search whose place is read again in the loop:
 a conditional move would make the next load wait for the compare.
 
+Only searches: the best value must not be made anew in the loop. `if (t > limit) t = limit;` is a branch that is mostly guessed right; without it power was 6% slower.
+
 tsp: 1112 -> 903 million cycles in one run on a busy machine (mispredictions 4.4 -> 0.9 million). A plain search over random numbers, million cycles for 200 million elements, off / on / gcc -O3:
 
 | elements per search | 8 | 32 | 128 | 1000 | 20000 |
 |---|---|---|---|---|---|
 | `x = v[i]` | 2159 / 650 / 384 | 1741 / 791 / 522 | 1292 / 756 / 530 | 1107 / 785 / 549 | 1013 / 691 / 546 |
 | `x` a sum of two squares | 2979 / 1247 / 904 | 2017 / 1057 / 817 | 1454 / 940 / 835 | 1206 / 844 / 864 | 1142 / 963 / 810 |
+
+## Arguments passed in memory (`GPUCC_ARGHOME`, on)
+
+`src/gpu_ir_arghome.cuh`. The code generator copies an argument that is passed in memory into the frame, so that its parts can get registers. Behind the register stages, what still lives in such a slot is renamed to the place where the caller put it, and
+the copy goes. Using that place from the start was tried as well: as fast on bh, but members that a loop uses then lose their registers (13% more instructions in a small loop).
+
+bh: 1471 -> 1341 million cycles (-9%; gcc 913), 2900 -> 2763 million instructions. The hand version gave -27%, but it also left out every copy the *callers* make: 1087. What is left of that:
+
+- `hg = walksub(..., hg, ...)` returns into a temporary that is then copied into `hg`; gcc returns into `hg`.
+- gcc copies 16 bytes at a time. With 8 bytes at a time it loses about 10% as well (1673 -> 1840 in one run on a loaded machine).
+
+Neither is built: only bh passes structs of this size in a hot place.
+
+## Floating-point arithmetic on constants (`GPUCC_FPFOLD`, on; off with `-frounding-math`)
+
+`src/gpu_ir_fpfold.cuh`. Only the cheap part: both operands are constants built in the same piece of straight code, as in `0.05 * 0.05`, `(float)0.1`, `-5.0`. Results are those of the processor, rounded to nearest, and nothing is folded that would raise a flag other than
+inexact. `x / 4.0` becomes `x * 0.25`. bh executes 1.8% fewer instructions, with no difference in cycles that could be told from noise; power does not change.
+
+**power needs more.** Its constants go into an array in the frame (`gradient[0] = 1.0`), come back out of it, pass a square root with the check behind it, and leave through a pointer. Folding that takes a memory of frame cells, the branch behind `sqrt` decided at compile
+time, and the square root itself. It would be worth 18% on power and nothing measured elsewhere.
 
 ## Tools
 
