@@ -8126,89 +8126,6 @@ struct FuncCompilerT {
         return true;
     }
 
-    // Fast iterative Shunting-Yard double evaluator for static float/Q30 table initializers (e.g. FFmpeg ps_tableinit!)
-    __device__ __noinline__ bool try_eval_fast_const_fp(uint32_t s, uint32_t e, double& out_d) const {
-        double vst[24];
-        uint8_t ost[24]; // 0='(', 1='+', 2='-', 3='*', 4='/', 200=u+, 201=u-, 202=(int), 203=(float), 204=(double)
-        vst[0] = 0.0; ost[0] = 0u;
-        int vsp = 0, osp = 0;
-        bool expect_val = true;
-        auto prec = [](uint8_t op) -> int {
-            if (op >= 200u) return 4;
-            if (op == 3u || op == 4u) return 3;
-            if (op == 1u || op == 2u) return 2;
-            return 0;
-        };
-        auto apply_top = [&]() -> bool {
-            uint8_t op = ost[--osp];
-            if (op >= 200u) {
-                if (vsp < 1) return false;
-                if (op == 201u) vst[vsp - 1] = -vst[vsp - 1];
-                else if (op == 202u) vst[vsp - 1] = (double)(int64_t)vst[vsp - 1];
-                else if (op == 203u) vst[vsp - 1] = (double)(float)vst[vsp - 1];
-                return true;
-            }
-            if (vsp < 2) return false;
-            double r = vst[--vsp], l = vst[vsp - 1];
-            if (op == 1u) vst[vsp - 1] = l + r;
-            else if (op == 2u) vst[vsp - 1] = l - r;
-            else if (op == 3u) vst[vsp - 1] = l * r;
-            else if (op == 4u) { if (r == 0.0) return false; vst[vsp - 1] = l / r; }
-            else return false;
-            return true;
-        };
-        for (uint32_t p = s; p < e; p++) {
-            uint8_t k = __ldg(cur.kinds + p);
-            if (expect_val) {
-                if (k == TK_FLOAT) {
-                    if (vsp >= 24) return false;
-                    uint64_t bits = __ldg(cur.vals + p);
-                    double dv; memcpy(&dv, &bits, 8);
-                    if (__ldg(cur.ts->d_flags + p) & TF_FLOAT32) dv = (double)(float)dv;
-                    vst[vsp++] = dv; expect_val = false;
-                } else if (k == TK_INT) {
-                    if (vsp >= 24) return false;
-                    vst[vsp++] = (double)__ldg(cur.vals + p); expect_val = false;
-                } else if (k == TK_LPAREN) {
-                    // Check simple scalar cast: `(int)`, `(float)`, `(double)`
-                    if (p + 2u < e && __ldg(cur.kinds + p + 2u) == TK_RPAREN) {
-                        uint8_t tk1 = __ldg(cur.kinds + p + 1u);
-                        if (tk1 == TK_INT_KW || tk1 == TK_FLOAT_KW || tk1 == TK_DOUBLE) {
-                            if (osp >= 24) return false;
-                            ost[osp++] = (tk1 == TK_INT_KW) ? 202u : (tk1 == TK_FLOAT_KW) ? 203u : 204u;
-                            p += 2u; continue;
-                        }
-                    }
-                    if (osp >= 24) return false;
-                    ost[osp++] = 0u;
-                } else if (k == TK_PLUS || k == TK_MINUS) {
-                    if (osp >= 24) return false;
-                    ost[osp++] = (k == TK_PLUS) ? 200u : 201u;
-                } else return false;
-            } else {
-                if (k == TK_RPAREN) {
-                    while (osp > 0 && ost[osp - 1] != 0u) { if (!apply_top()) return false; }
-                    if (osp == 0) return false;
-                    osp--;
-                } else {
-                    uint8_t mop = (k == TK_PLUS) ? 1u : (k == TK_MINUS) ? 2u : (k == TK_STAR) ? 3u : (k == TK_SLASH) ? 4u : 0u;
-                    if (mop == 0u) return false;
-                    int pr = prec(mop);
-                    while (osp > 0 && ost[osp - 1] != 0u && prec(ost[osp - 1]) >= pr) {
-                        if (!apply_top()) return false;
-                    }
-                    if (osp >= 24) return false;
-                    ost[osp++] = mop; expect_val = true;
-                }
-            }
-        }
-        if (expect_val) return false;
-        while (osp > 0) { if (ost[osp - 1] == 0u || !apply_top()) return false; }
-        if (vsp != 1) return false;
-        out_d = vst[0];
-        return true;
-    }
-
     __device__ __noinline__ bool try_emit_static_int_array_fast(uint32_t doff, uint32_t decl_tid) {
         const uint32_t* dm = cur.ts->d_match;
         if (!dm || cur.kind() != TK_LBRACE) return false;
@@ -8256,7 +8173,7 @@ struct FuncCompilerT {
             uint64_t uv = 0;
             if (is_fp) {
                 double dv = 0.0;
-                if (!try_eval_fast_const_fp(val_s, val_e, dv)) return false;
+                if (!par_static_eval_fp(*cur.ts, val_s, val_e, dv)) return false;
                 if (et.kind == TY_F32) { float fv = (float)dv; uint32_t fb; memcpy(&fb, &fv, 4); uv = fb; }
                 else memcpy(&uv, &dv, 8);
             } else {
@@ -8304,14 +8221,14 @@ struct FuncCompilerT {
                     }
                     if (colpos == UINT32_MAX) break;
                     int64_t cv = 0;
-                    if (try_eval_fast_const(es, qpos, cv) != 1) break;
+                    if (try_eval_fast_const(es, qpos, cv) != 1 || !static_arms_are_int(*cur.ts, qpos + 1u, ee)) break;
                     if (cv != 0) { es = qpos + 1u; ee = colpos; }
                     else         { es = colpos + 1u; }
                 }
                 if (!fast_ok && !is_range_pure_const(val_s, val_e, ev)) {
                     double dv = 0.0;
-                    if (!try_eval_fast_const_fp(val_s, val_e, dv)) return false;
-                    ev = (int64_t)dv;
+                    if (!par_static_eval_fp(*cur.ts, val_s, val_e, dv)) return false;
+                    ev = const_fp_to_int(dv, is_bool);
                 }
                 if (is_bool) ev = (ev != 0) ? 1 : 0;
                 uv = (uint64_t)ev;
