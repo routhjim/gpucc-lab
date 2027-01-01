@@ -1302,6 +1302,12 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                     o.aux = ir_mk_idx(x1, ir_idx_scale(o));
                     ops[i] = o;
                 }
+                // an index that is a constant joins the displacement (`v[i * 4 + 3]` in a loop that is written out)
+                if ((passes & 131072u) && o.op < IR_K_FIRST && o.op != IR_LEA_IDX && o.op != IR_LEA32 && !(o.flags & 0x30u) && V.is_const(ir_idx_reg(o))) {
+                    const int64_t c = (int64_t)V.cval[ir_idx_reg(o)];
+                    const int64_t nd = (int64_t)(int32_t)(int64_t)o.imm + c * (int64_t)(1u << ir_idx_scale(o));
+                    if (o2_fits32(c) && o2_fits32(nd)) { o.aux = 0u; o.imm = (uint64_t)nd; ops[i] = o; }
+                }
             }
             const O2Du du0 = o2_du(o);
             uint32_t dm0 = du0.def & 0xFFFFu;
