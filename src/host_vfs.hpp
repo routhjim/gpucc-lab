@@ -487,6 +487,7 @@ struct HostVfsBuilder {
     // found in, as that was given. Then -ffile-prefix-map=, -fmacro-prefix-map= (old, new; the last one that fits).
     std::vector<std::pair<std::string, std::string>> prefix_map;
     std::vector<std::string> shown;          // by file
+    std::string gnuc;                        // "4.2.1": __GNUC__ and its relatives; empty: none
     bool asm_text = false; static constexpr char ASM_DOLLAR = '\x7f';      // assembler text: `$V` is V behind a sign, not one name. The sign is another character until the text is written
     static bool below(const std::string& p, const std::string& d) { return !d.empty() && p.size() > d.size() && p.compare(0, d.size(), d) == 0 && (d.back() == '/' || p[d.size()] == '/'); }
     static std::string joined(const std::string& given, const std::string& rest) { std::string g = given; while (g.size() > 1 && g.back() == '/') g.pop_back(); return g.empty() ? rest : g == "/" ? g + rest : g + "/" + rest; }
@@ -2019,6 +2020,7 @@ struct HostVfsBuilder {
             for (const char* n : {"WCHAR", "SIG_ATOMIC"}) { def(std::string(n) + "_MAX", I[2].sm); def(std::string(n) + "_MIN", "(-2147483647 - 1)"); def(std::string(n) + "_WIDTH", "32"); }
             // float, double, and long double in the 80-bit format
             static const struct { const char *n, *mant, *dig, *dd, *mine, *maxe, *min10, *max10, *max, *min, *eps, *den; } F[] = {
+                {"FLT16", "11", "3", "5", "(-13)", "16", "(-4)", "4", "6.55040000000000000000e+4F16", "6.10351562500000000000e-5F16", "9.76562500000000000000e-4F16", "5.96046447753906250000e-8F16"},
                 {"FLT", "24", "6", "9", "(-125)", "128", "(-37)", "38", "3.40282346638528859812e+38F", "1.17549435082228750797e-38F", "1.19209289550781250000e-7F", "1.40129846432481707092e-45F"},
                 {"DBL", "53", "15", "17", "(-1021)", "1024", "(-307)", "308", "1.79769313486231570815e+308", "2.22507385850720138309e-308", "2.22044604925031308085e-16", "4.94065645841246544177e-324"},
                 {"LDBL", "64", "18", "21", "(-16381)", "16384", "(-4931)", "4932", "1.18973149535723176502e+4932L", "3.36210314311209350626e-4932L", "1.08420217248550443401e-19L", "3.64519953188247460253e-4951L"}};
@@ -2047,6 +2049,11 @@ struct HostVfsBuilder {
                   "#define __GNUC_STDC_INLINE__ 1\n"
                   "#define __GCC_ASM_FLAG_OUTPUTS__ 1\n"
                   "#define __NO_INLINE__ 1\n";
+        }
+        if (!is_kernel && !gnuc.empty()) {       // -fgnuc-version=: which gcc's extensions programs and headers may count on (docs/real-projects.md)
+            const int maj = atoi(gnuc.c_str()); const size_t d = gnuc.find('.'), d2 = d == std::string::npos ? d : gnuc.find('.', d + 1);
+            pd += "#define __GNUC__ " + std::to_string(maj) + "\n#define __GNUC_MINOR__ " + std::to_string(d == std::string::npos ? 0 : atoi(gnuc.c_str() + d + 1)) + "\n#define __GNUC_PATCHLEVEL__ " + std::to_string(d2 == std::string::npos ? 0 : atoi(gnuc.c_str() + d2 + 1)) + "\n";
+            if (pd.find("#define __GNUC_STDC_INLINE__ ") == std::string::npos) pd += "#define __GNUC_STDC_INLINE__ 1\n";
         }
         for (auto& def : cli_defines) {
             if (def.compare(0, 7, "#undef ") == 0) {      // -U, in its turn: whatever defined the name so far goes

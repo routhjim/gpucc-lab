@@ -8,6 +8,8 @@
 #include "gpu_vec_rewrite.hpp"
 #include "clone_rewrite.hpp"
 #include "idle_rewrite.hpp"
+#include "onecall_rewrite.hpp"
+#include <chrono>
 #include "ptr32_select.hpp"
 #include <map>
 #include <memory>
@@ -221,6 +223,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.tight = (g_vectorize_mode & 512) == 0;
     vo.walk = (g_vectorize_mode & 2048) == 0;
     vo.members = (g_vectorize_mode & 4096) == 0;
+    vo.counter = (g_vectorize_mode & 8192) == 0;
+    vo.lap = (g_vectorize_mode & 16384) == 0;
     std::string out, piece, copies;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {
@@ -379,6 +383,58 @@ static bool ptr32_finish(Ptr32Job& j, TokenStreamSoA& ts, TuDesc* d_tus) {
     return true;
 }
 
+// ---- calls that only read, once per loop (onecall_rewrite.hpp, docs/aocc.md) ----
+static int g_once_mode = 0;
+void gpu_frontend_set_onecall(int mode) { g_once_mode = mode; }
+struct OnceJob {
+    std::vector<char> h; std::vector<TuDesc> tus; std::vector<uint32_t> order; std::vector<std::string_view> text;
+    std::vector<std::string> out; std::vector<std::vector<std::string>> rep; int n = 0; std::thread thr;
+    void run() {
+        const auto t0 = std::chrono::steady_clock::now();
+        n = gpucc_ic::once_all(text, out, (g_once_mode & 2) ? &rep : nullptr, (g_once_mode & 4) != 0);
+        if (getenv("GPUCC_TRACE")) fprintf(stderr, "[TRACE] onecall: %d calls, %.1f ms\n", n, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    ~OnceJob() { if (thr.joinable()) thr.join(); }
+};
+static std::unique_ptr<OnceJob> once_start(const TokenStreamSoA& ts, const TuDesc* d_tus, uint32_t num_tus, bool beside) {
+    if (ts.src_size == 0 || num_tus == 0) return nullptr;
+    auto j = std::make_unique<OnceJob>(); j->h.resize(ts.src_size); j->tus.resize(num_tus);
+    CUDA_CHECK(cudaMemcpy(j->h.data(), ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(j->tus.data(), d_tus, sizeof(TuDesc) * num_tus, cudaMemcpyDeviceToHost));
+    for (uint32_t i = 0; i < num_tus; i++) j->order.push_back(i);
+    std::sort(j->order.begin(), j->order.end(), [&](uint32_t a, uint32_t b) { return j->tus[a].pp_off < j->tus[b].pp_off; });
+    uint64_t end = 0;
+    for (uint32_t oi : j->order) {
+        const TuDesc& t = j->tus[oi];
+        if (t.error_code != 0 || t.pp_off < end || (uint64_t)t.pp_off + t.pp_len > ts.src_size) return nullptr;
+        end = (uint64_t)t.pp_off + t.pp_len; j->text.push_back(std::string_view(j->h.data() + t.pp_off, t.pp_len));
+    }
+    if (beside) { OnceJob* q = j.get(); j->thr = std::thread([q] { q->run(); }); } else j->run();
+    return j;
+}
+// Waits for it; true: the text on the device is now the original one with the calls rewritten.
+static bool once_finish(OnceJob& j, TokenStreamSoA& ts, TuDesc* d_tus) {
+    if (j.thr.joinable()) j.thr.join();
+    for (size_t oi = 0; oi < j.rep.size(); oi++) for (auto& r : j.rep[oi]) fprintf(stderr, "gpucc: onecall: input %u: %s\n", j.tus[j.order[oi]].tu_id, r.c_str());
+    if (j.n == 0) return false;
+    std::string out; size_t at = 0;
+    for (size_t oi = 0; oi < j.order.size(); oi++) {
+        TuDesc& t = j.tus[j.order[oi]]; out.append(j.h.data() + at, t.pp_off - at); at = (size_t)t.pp_off + t.pp_len;
+        const uint32_t b = (uint32_t)out.size(); if (j.out[oi].empty()) out.append(j.text[oi]); else out += j.out[oi];
+        t.pp_off = b; t.pp_len = (uint32_t)out.size() - b;
+    }
+    out.append(j.h.data() + at, j.h.size() - at);
+    if (out.size() + 64u > ts.src_cap) {
+        if (ts.d_src) cudaFree(ts.d_src);
+        ts.src_cap = (uint32_t)out.size() + (uint32_t)(out.size() >> 3) + 65536u;
+        CUDA_CHECK(cudaMalloc(&ts.d_src, ts.src_cap));
+    }
+    ts.src_size = (uint32_t)out.size();
+    CUDA_CHECK(cudaMemcpy(ts.d_src, out.data(), out.size(), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_tus, j.tus.data(), sizeof(TuDesc) * j.tus.size(), cudaMemcpyHostToDevice));
+    return true;
+}
+
 // The passes over the preprocessed text in front of the lexer, each text in, text out.
 static void rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus) {
     if (g_gk_mode) kernel_rewrite_pp(ts, d_tus, num_tus);
@@ -443,6 +499,13 @@ void gpu_run_frontend(
     // is taken, and what those made of the original text stands. Else they run again, on the edited text, which takes no longer than
     // if they had waited. (One after the other when one of them reports, so that nothing is reported twice.)
     std::unique_ptr<Ptr32Job> p32; g_nest_done.clear();
+    // Calls made once per loop: the same way, and before small pointers. Hardly any program has one: where there is one, the others start again.
+    std::unique_ptr<OnceJob> once;
+    if (g_once_mode && !d_tu_pch_id) {       // the proof has to see every declaration
+        const bool beside = !gpu_frontend_ptr32().none && !gpu_frontend_ptr32().report && !g_gk_mode && !g_idle_mode && !(g_offload_mode & 2) && !(g_vectorize_mode & 2) && (g_offload_mode || (g_vectorize_mode & 1));
+        once = once_start(ts, d_tus, num_tus, beside);
+        if (once && !beside) { once_finish(*once, ts, d_tus); once.reset(); }
+    }
     if (gpu_frontend_ptr32().on) {
         const bool beside = !gpu_frontend_ptr32().none && !g_gk_mode && !g_idle_mode && !(g_offload_mode & 2) && !(g_vectorize_mode & 2) && (g_offload_mode || (g_vectorize_mode & 1));
         p32 = ptr32_start(ts, d_tus, num_tus, beside);
@@ -450,6 +513,10 @@ void gpu_run_frontend(
         if (gpu_frontend_ptr32().none && !gpu_frontend_ptr32().taken) gpu_frontend_ptr32().none();
     }
     rewrite_pp(ts, d_tus, num_tus);
+    if (once && once_finish(*once, ts, d_tus)) {
+        if (p32) { p32.reset(); p32 = ptr32_start(ts, d_tus, num_tus, true); }      // (waits for the one on the old text)
+        g_nest_done.clear(); rewrite_pp(ts, d_tus, num_tus);
+    }
     if (p32 && ptr32_finish(*p32, ts, d_tus)) rewrite_pp(ts, d_tus, num_tus);
     if (late) g_check_late = std::move(chk); else if (chk) check_finish(std::move(chk), vfs, &ts, d_tus, d_tu_pch_id);
     prof.total_pp_bytes = ts.src_size;

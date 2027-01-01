@@ -144,6 +144,13 @@ A first version walked to an aligned address one element at a time and left the 
 
 lavaMD: 35535 -> 28456 million instructions, 7827 -> 6843 million cycles (gcc 6482; one pointer per struct in the source gave 6882). Floating-point values are not covered, nor anything across a label.
 
+## Measured and left out
+
+- **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
+  1.4% of zstd's. With it folded into the accesses in finished machine code (92 of them in 33 functions of SQLite, 5 in 3 of zstd; functions with jump tables could not be lifted): instructions -0.6% and -0.3%, cycles -0.4% and +1.6%, both inside the 1 to 2% that
+  relinking alone moves. gcc itself loses 1.2% and 2.4% with `-fPIE`, but it also changes its jump tables then.
+- **Moving the elements of an array up by one** (`for (i = n; i > k; i--) a[i] = a[i - 1];`) as vectors: in none of the programs is such a loop hot. In b+tree, where it stands behind the search, the keys arrive in order; gcc leaves it scalar.
+
 ## Floating-point arithmetic on constants (`GPUCC_FPFOLD`, on; off with `-frounding-math`)
 
 `src/gpu_ir_fpfold.cuh`. Only the cheap part: both operands are constants built in the same piece of straight code, as in `0.05 * 0.05`, `(float)0.1`, `-5.0`. Results are those of the processor, rounded to nearest, and nothing is folded that would raise a flag other than

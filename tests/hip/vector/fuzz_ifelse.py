@@ -17,13 +17,14 @@ def gen(n):
             r=R.random()
             if vs and r<.25: return R.choice(vs)
             if r<.8: return R.choice('abxy')+'[i]'
-            return str(R.randint(1,9)) if r<.92 else 'k'
+            return str(R.randint(1,9)) if r<.9 else 'k' if r<.95 else 'i' if not fp else '(i + 0.5f)'
         if r<.5 and not fp: return '(%s %s %d)'%(e(d-1,vs),R.choice(['<<']+([ '>>'] if fam!='l' else [])),R.randint(1,5))
         if r<.58: return '(-%s)'%e(d-1,vs)
         if r<.66: return '(%s ? %s : %s)'%(c(1,vs),e(d-1,vs),e(d-1,vs))
         return '(%s %s %s)'%(e(d-1,vs),R.choice(['+','-']+(['*'] if fam!='l' else [])+(['/'] if fp else ['&','|','^'])),e(d-1,vs))
     def c(d,vs):
         if d and R.random()<.25: return '(%s %s %s)'%(c(0,vs),R.choice(['&&','||']),c(0,vs))
+        if R.random()<.15: return R.choice(['(%s & 3)','!(%s)','(%s)'] if not fp else ['!(%s)','(%s)'])%e(1,vs)
         return '%s %s %s'%(e(1,vs),R.choice(['<','>','<=','>=','==','!=']),e(1,vs))
     def body(d,vs,k):
         o=[];vs=list(vs)

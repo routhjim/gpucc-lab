@@ -58,6 +58,8 @@ loops multiplied out) is written out by the code generator (`try_unroll_for`), o
 constant. `d[i]` of a local array is then a frame slot that can live in a register: this matters more than the branches saved.
 
 - **Larger bodies over a local array.** When the body subscripts a local array by `i`, up to 1280 tokens may come out (`UNR_ARR_TOKS`).
+  The subscript may be any short sum or product with `i` in it (`d[i * 4 + 3]`), and the array may be a parameter of an inlined function that got a local array.
+  Test: `tests/hip/smallarr.c`. x264's `sub4x4_dct`: 22.4 -> 16.0 ns (gcc's scalar code 10.4); what is left is 32 values for 16 registers.
 - **The third clause may go on** behind the step (`i++, p += n, q += m`): that part runs behind each copy, also after
   `continue`, and must not mention `i`.
 - **`do { ... } while (0)`** from a macro is no loop.
@@ -155,6 +157,8 @@ address of one of these functions still gives the library's.
 | `fabs`, `fabsf`, `__builtin_fabs[f]` | the sign bit cleared |
 | `sqrt`, `sqrtf`, `__builtin_sqrt[f]` | `sqrtsd` / `sqrtss`, then the library call only if the result is a NaN |
 | `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`, `long double` is tested on its 80 bits) |
+| `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater`, `isunordered`, `isnormal`, `issubnormal`, `iszero`, `issignaling`, `fpclassify`, `copysign`, `parity`, `clrsb`, `rotateleft`, `bitreverse`, `classify_type`, `[su](add|sub|mul)[l|ll]_overflow`, `_overflow_p` ... | in line, and computed in static initialisers (`src/gpu_builtins.cuh` has the whole list) |
+| `__builtin_` and the name of a library function (`<math.h>`, `<string.h>`, `<stdio.h>`, `<ctype.h>`, the `__..._chk` forms) | a call of that function, the arguments converted to the types of its parameters |
 | `__builtin_assume_aligned(p, n[, offset])` | `p` |
 | `memcpy`, `memmove`, `memset` with a small constant size | plain moves |
 

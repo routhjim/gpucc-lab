@@ -32,15 +32,23 @@ def walk(n):
     return ('NI long f%d(%s *d, %s *s, %s n, %s k) { %s *d0 = d; %s *s0 = s; long r = 0; %s return r * 3 + (d - d0) * 1000 + (s - s0) * 7 + (long)n; }' % (n, T, U, cnt, 'int' if not fp else T, T, U, loop), t, u, 'N + 1' if form in ('do', 'pre') else 'N', 0)
 
 
+def short(n):
+    """Constant trip counts of every size, several stores, elements read in pairs."""
+    t = R.choice(list(ALL)); T = ALL[t]; fp = t[0] == 'f'; u = R.choice([t, 'u8', 'c', 'i16']) if not fp else t; U = ALL[u]; N = R.choice([5, 9, 17, 20, 21, 31, 33, 45, 63, 100, 143])
+    src = ['s[i]', 's[i + 1]', 'k'] + (['s[2 * i]', 's[2 * i + 1]'] if R.random() < .5 and not fp else []) + (['i'] if R.random() < .2 else [])
+    b = 'd[i%s] = %s;' % (R.choice(['', '', ' + 1', ' + o']), expr(src, fp)) + (' e[i] = %s;' % expr(src, fp) if R.random() < .4 else '') + (' r += s[i];' if R.random() < .15 and not fp else '')
+    return ('NI long f%d(%s *d, %s *s, int o, %s k) { %s *e = d + 150; long r = 0; for (int i = %d; i < %d; i++) { %s } return r; }' % (n, T, U, 'int' if not fp else T, T, R.choice([0, 0, 1]), N, b), t, u, 'o', 0)
+
+
 def member(n):
     t = R.choice(list(ALL)); T = ALL[t]; fp = t[0] == 'f'
     lhs = R.choice(['s->x[i]', 's->a[i]', 's->in.y[i]', 'p[i]', 'p[i + s->o / 2]', 's->q->a[i]']); b = R.choice(['s->n', 's->q->n', 's->n / 2', 'n'])
-    st = '%s %s %s;' % (lhs, R.choice(['=', '=', '+=', '-=']), expr(['s->x[i]', 'p[i]', 's->k', 's->a[i]', 's->a[i + 1]', 's->in.y[i]', 's->q->k'], fp))
+    st = '%s %s %s;' % (lhs, R.choice(['=', '=', '+=', '-=']), expr(['i', 's->x[i]', 'p[i]', 's->k', 's->a[i]', 's->a[i + 1]', 's->in.y[i]', 's->q->k'], fp))
     if R.random() < .3 and not fp: st += ' r += %s;' % R.choice(['p[i]', 's->a[i]', 's->n'])
     return 'struct S%d { int n; %s k; %s *x; int o; %s a[130]; struct { int z; %s *y; } in; struct S%d *q; };\nNI long f%d(struct S%d *s, %s *p, int n) { long r = 0; %s for (i = 0; i < %s; i++) { %s } return r * 3 + i; }' % (n, T, T, T, T, n, n, n, T, 'int i;' if R.random() < .7 else 'long i;', b, st), t, t, n, 1
 
 
-F = [R.choice([walk, member])(i) for i in range(K)]
+F = [R.choice([walk, member, short])(i) for i in range(K)]
 print('#include <stdio.h>\n#include <string.h>\n#define NI __attribute__((noinline))\nstatic unsigned rs = 9; static int rnd(void) { rs = rs * 1664525u + 1013904223u; return (int)(rs >> 9) % 41 - 20; }')
 print('static unsigned long H; static void hash(const void *p, unsigned long n) { const unsigned char *q = p; while (n-- > 0) H = H * 1099511628211ul ^ *q++; }')
 for f in F: print(f[0])
