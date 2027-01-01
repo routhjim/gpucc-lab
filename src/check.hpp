@@ -154,6 +154,7 @@ struct Unit {
     std::vector<Body> bodies; std::unordered_map<const Rec*, Rec*> done;  // structures of the base that are defined here
     Arena mem; std::vector<Diag> err; bool broken = false, pack = false;  // pack: there is a #pragma pack; broken: brackets do not match; bodies were read in place
     std::map<std::string, uint32_t> gave_up; uint32_t ntok = 0;
+    std::map<std::string, uint32_t> unknown;                              // names that are not declared, and where each is used first: the back end reports them
     Sym* find_ord(uint32_t id) const { for (const Unit* u = this; u; u = u->base) if (id < u->ord.size() && u->ord[id]) return u->ord[id]; return nullptr; }
     Sym* find_tag(uint32_t id) const { for (const Unit* u = this; u; u = u->base) if (id < u->tag.size() && u->tag[id]) return u->tag[id]; return nullptr; }
 };
@@ -164,7 +165,7 @@ inline const CharTab CT;
 inline std::string quoted(std::string_view s) { std::string r = "'"; for (char c : s.substr(0, 60)) r += (unsigned char)c < 32 ? ' ' : c; if (s.size() > 60) r += "..."; return r + "'"; }
 
 struct Lexer {
-    Unit& u; const char* s; uint32_t n; bool limits;
+    Unit& u; const char* s; uint32_t n; bool limits, ucn = false;
     explicit Lexer(Unit& x, bool lim = false) : u(x), s(x.s.data()), n((uint32_t)x.s.size()), limits(lim) {}
     void error(uint32_t at, std::string m) { if (u.err.size() < 50) u.err.push_back({at, std::move(m)}); u.broken = true; }
     void run() {
@@ -256,6 +257,7 @@ struct Lexer {
         if (limits && i + 1 < n && s[i] == '\n' && i > o + 2 && s[i - 1] == '\\' && s[i - 2] == '\\') { error(b, "gpucc does not join lines where two backslashes stand at the end of a line in a string (a limit of gpucc, no error of the program)"); u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)}); return; }
         if (i >= n || s[i] != q) { error(b, std::string("the closing ") + q + " of this " + (q == '"' ? "string" : "character constant") + " is missing"); u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)}); return; }
         i++;
+        if (limits) for (uint32_t k = o + 1; k + 1 < i; k++) if (s[k] == '\\') { if ((s[k + 1] == 'u' || s[k + 1] == 'U') && !ucn) { ucn = true; u.err.push_back({b, std::string("gpucc does not know this \\") + s[k + 1] + "... (a limit of gpucc, no error of the program)"}); } k++; }
         if (q == '\'' && i - o == 2) error(b, "a character constant without a character");
         u.tok.push_back({b, i - b, 0, (uint8_t)(q == '"' ? STR : CHR)});
     }
@@ -313,7 +315,7 @@ public:
     Parser(Unit& unit, const Options& opt, Arena& arena, std::vector<Diag>& errors) : u(unit), o(opt), mem(arena), err(errors), t(unit.tok.data()) {
         loc.assign(u.names.size(), nullptr); ltag.assign(u.names.size(), nullptr);
     }
-    std::map<std::string, uint32_t> gave_up;
+    std::map<std::string, uint32_t> gave_up, unknown;
 
     void file() {       // declarations at file scope; bodies are noted, or read at once when brackets do not match
         u.ord.assign(u.names.size(), nullptr); u.tag.assign(u.names.size(), nullptr);
@@ -1372,6 +1374,7 @@ private:
         }
         const std::string_view w = u.names.str(id);
         if (w.size() > 10 && w.substr(0, 10) == "__builtin_") { adv(); return builtin(w.substr(10), at); }
+        { auto x = unknown.emplace(std::string(w), t[at].off); if (!x.second && t[at].off < x.first->second) x.first->second = t[at].off; }
         adv(); return r;                 // not declared: the back end says so
     }
     static int64_t str_len(std::string_view c) {       // characters between the quotes; -1 not known
@@ -1422,7 +1425,7 @@ private:
 };
 
 // ---- a set of files ----
-struct Result { std::vector<std::vector<Diag>> files; std::map<std::string, uint32_t> gave_up; uint64_t tokens = 0; double ms = 0; };
+struct Result { std::vector<std::map<std::string, uint32_t>> unknown; std::vector<std::vector<Diag>> files; std::map<std::string, uint32_t> gave_up; uint64_t tokens = 0; double ms = 0; };
 
 inline void finish(std::vector<Diag>& out, const Options& o) {
     std::stable_sort(out.begin(), out.end(), [](const Diag& a, const Diag& b) { return a.at < b.at; });
@@ -1442,11 +1445,12 @@ template <class F> void parallel(size_t n, int nt, F f) {       // f(item, threa
 // base[f]: the header set file f goes on from, or null. keep: the units are needed afterwards, for other files go on from them.
 inline Result check(const std::vector<std::string_view>& text, const std::vector<const Unit*>& base, const Options& o, std::vector<std::unique_ptr<Unit>>& units, bool keep = false) {
     const auto t0 = std::chrono::steady_clock::now();
-    Result R; const size_t n = text.size(); R.files.resize(n); units.clear(); for (size_t f = 0; f < n; f++) { units.push_back(std::make_unique<Unit>()); units[f]->s = text[f]; units[f]->base = f < base.size() ? base[f] : nullptr; }
+    Result R; const size_t n = text.size(); R.files.resize(n); R.unknown.resize(n); units.clear(); for (size_t f = 0; f < n; f++) { units.push_back(std::make_unique<Unit>()); units[f]->s = text[f]; units[f]->base = f < base.size() ? base[f] : nullptr; }
     int nt = o.threads; if (nt <= 0) { nt = (int)std::thread::hardware_concurrency() / 2; nt = nt < 1 ? 1 : nt > 16 ? 16 : nt; }
+    auto first = [](std::map<std::string, uint32_t>& to, const std::map<std::string, uint32_t>& from) { for (auto& g : from) { auto r = to.insert(g); if (!r.second && g.second < r.first->second) r.first->second = g.second; } };
     auto read = [&](size_t f) {
         Unit& x = *units[f]; Lexer(x, o.limits).run(); std::vector<Diag> e; Parser p(x, o, x.mem, e); p.file();
-        for (auto& d : x.err) e.push_back(d); x.err = std::move(e); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second;
+        for (auto& d : x.err) e.push_back(d); x.err = std::move(e); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second; first(x.unknown, p.unknown);
     };
     auto sum = [&](size_t f) {       // (positions are only good inside one text: names of a header set are in front of everything)
         Unit& x = *units[f]; R.files[f] = x.err; finish(R.files[f], o); for (auto* v : {&x.ord, &x.tag}) for (Sym* y : *v) for (; y && y->pos; y = y->prev) y->pos = 0;
@@ -1454,17 +1458,17 @@ inline Result check(const std::vector<std::string_view>& text, const std::vector
     if (!keep && n >= (size_t)nt) {       // many files: one thread reads a whole file and lets it go
         std::mutex m;
         parallel(n, nt, [&](size_t f, int) {
-            read(f); Unit& x = *units[f]; { Arena mem; std::vector<Diag> e; Parser p(x, o, mem, e); for (const Body& b : x.bodies) p.body(b); x.err.insert(x.err.end(), e.begin(), e.end()); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second; }
+            read(f); Unit& x = *units[f]; { Arena mem; std::vector<Diag> e; Parser p(x, o, mem, e); for (const Body& b : x.bodies) p.body(b); x.err.insert(x.err.end(), e.begin(), e.end()); for (auto& g : p.gave_up) x.gave_up[g.first] += g.second; first(x.unknown, p.unknown); R.unknown[f] = std::move(x.unknown); }
             R.files[f] = x.err; finish(R.files[f], o); { std::lock_guard<std::mutex> l(m); R.tokens += x.ntok; for (auto& g : x.gave_up) R.gave_up[g.first] += g.second; } units[f].reset();
         });
     } else {
         parallel(n, nt, [&](size_t f, int) { read(f); });
         // bodies, in shares of about 20,000 tokens
-        struct Share { size_t f, b, e; std::vector<Diag> err; std::map<std::string, uint32_t> gave; Arena mem; }; std::vector<Share> sh;
-        for (size_t f = 0; f < n; f++) { const auto& B = units[f]->bodies; for (size_t b = 0; b < B.size();) { size_t e = b; uint32_t m = 0; while (e < B.size() && m < 20000) { m += B[e].end - B[e].at; e++; } sh.push_back({f, b, e, {}, {}, {}}); b = e; } }
-        parallel(sh.size(), nt, [&](size_t j, int) { Share& x = sh[j]; Unit& y = *units[x.f]; Parser p(y, o, x.mem, x.err); for (size_t b = x.b; b < x.e; b++) p.body(y.bodies[b]); x.gave = std::move(p.gave_up); });
-        for (Share& x : sh) { auto& e = units[x.f]->err; e.insert(e.end(), x.err.begin(), x.err.end()); for (auto& g : x.gave) units[x.f]->gave_up[g.first] += g.second; }
-        for (size_t f = 0; f < n; f++) { sum(f); R.tokens += units[f]->ntok; for (auto& g : units[f]->gave_up) R.gave_up[g.first] += g.second; }
+        struct Share { size_t f, b, e; std::vector<Diag> err; std::map<std::string, uint32_t> gave, unknown; Arena mem; }; std::vector<Share> sh;
+        for (size_t f = 0; f < n; f++) { const auto& B = units[f]->bodies; for (size_t b = 0; b < B.size();) { size_t e = b; uint32_t m = 0; while (e < B.size() && m < 20000) { m += B[e].end - B[e].at; e++; } sh.push_back({f, b, e, {}, {}, {}, {}}); b = e; } }
+        parallel(sh.size(), nt, [&](size_t j, int) { Share& x = sh[j]; Unit& y = *units[x.f]; Parser p(y, o, x.mem, x.err); for (size_t b = x.b; b < x.e; b++) p.body(y.bodies[b]); x.gave = std::move(p.gave_up); x.unknown = std::move(p.unknown); });
+        for (Share& x : sh) { auto& e = units[x.f]->err; e.insert(e.end(), x.err.begin(), x.err.end()); for (auto& g : x.gave) units[x.f]->gave_up[g.first] += g.second; first(units[x.f]->unknown, x.unknown); }
+        for (size_t f = 0; f < n; f++) { sum(f); R.unknown[f] = units[f]->unknown; R.tokens += units[f]->ntok; for (auto& g : units[f]->gave_up) R.gave_up[g.first] += g.second; }
     }
     R.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); return R;
 }

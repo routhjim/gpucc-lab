@@ -6,6 +6,8 @@
 
 CheckRequest& gpu_frontend_check() { static CheckRequest r; return r; }
 static std::vector<std::pair<uint32_t, std::string>> g_check_errors;
+static std::map<std::pair<uint32_t, std::string>, std::string> g_check_unknown;      // where names that are not declared are used first: file of the wave, name -> place
+std::string gpu_frontend_place_of(uint32_t tu, const std::string& name) { auto it = g_check_unknown.find({tu, name}); return it == g_check_unknown.end() ? std::string() : it->second; }
 
 struct CheckJob {
     std::unique_ptr<char[]> h; size_t size = 0; std::vector<TuDesc> tus; std::vector<std::string_view> text; std::vector<const gpucc_chk::Unit*> base;
@@ -98,9 +100,12 @@ static std::vector<std::vector<std::string>> check_wait(CheckJob& j, const GpuVf
     check_trace(what, j.R, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     std::vector<std::vector<std::string>> out(j.tus.size()); std::vector<uint32_t> at;
     for (size_t t = 0; t < out.size(); t++) for (const auto& d : j.R.files[t]) at.push_back(j.tus[t].pp_off + d.at);
+    const bool names = strcmp(what, "files") == 0;
+    if (names) for (size_t t = 0; t < out.size(); t++) for (const auto& x : j.R.unknown[t]) at.push_back(j.tus[t].pp_off + x.second);
     if (at.empty()) return out;
     const auto place = check_places(vfs, j.h.get(), j.size, at); size_t k = 0;
     for (size_t t = 0; t < out.size(); t++) for (const auto& d : j.R.files[t]) out[t].push_back(place[k++] + d.msg);
+    if (names) for (size_t t = 0; t < out.size(); t++) for (const auto& x : j.R.unknown[t]) g_check_unknown[{j.tus[t].tu_id, x.first}] = place[k++];
     return out;
 }
 // The text of a file that is refused becomes blank: the later stages see an empty file. Its last byte, a NUL, stays: the lexer counts the files by it.

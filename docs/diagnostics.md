@@ -50,7 +50,7 @@ The preprocessor already knows them: its output is put together from pieces (`Pp
 is an error are they read back: position -> piece (binary search) -> file and first line, plus the line ends in front of the position inside the piece. A macro is reported at the line of its use. Nothing
 is paid for valid source. `# 7 "x.y"` and `#line` are not in the output; the original text of that one file is searched for them above the line found, and they are applied then.
 
-The same function serves everything that has a position in the text, so undeclared names (branch `silent`) get their line too.
+Undeclared names are reported by the back end, which has no line for them. The checker notes where each name it does not find is used first, and the driver puts that place in front of the message.
 
 ## How errors leave
 

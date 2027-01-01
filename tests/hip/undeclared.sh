@@ -47,4 +47,7 @@ out: return later(t) + inner(ex) + kr(1, 2) + a[0] + _Generic(x, int: E, default
 static int later(int x) { register int r = x; static int st = E; return r + st++ + f(0); }'
 e "a label" nope 'void f(void) { goto nope; }'
 e "a label of another block" in 'int f(int x) { { __label__ in; in: x++; } if (x < 3) goto in; return x; }'
+# the line of the first use, also in a header and through a macro
+printf 'int a;\n#define USE(x) x\nint f(int x)\n{\n  x++;\n  return USE(nope) + nope;\n}\n' > $W/und.c; $G -c $W/und.c -o $W/und.o 2>$W/und.err; grep -q "und\.c:6: 'nope' undeclared" $W/und.err || { echo "the line of a name: $(head -2 $W/und.err)"; bad=1; }
+printf '\nint g(int x) { return nope(x); }\n' > $W/und.h; printf '#include "und.h"\n' > $W/und.c; $G -c $W/und.c -o $W/und.o 2>$W/und.err; grep -q "und\.h:2: .*'nope'" $W/und.err || { echo "the line in a header: $(head -2 $W/und.err)"; bad=1; }
 exit $bad

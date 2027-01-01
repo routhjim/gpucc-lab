@@ -195,6 +195,7 @@ Ptr32Request& gpu_frontend_ptr32();
 struct CheckRequest { int steps = 5; bool warn = false, c23 = false; uint32_t relax = 0; };
 CheckRequest& gpu_frontend_check();
 const std::vector<std::pair<uint32_t, std::string>>& gpu_frontend_check_errors(const GpuVfs* vfs = nullptr, const int8_t* d_tu_pch_id = nullptr);   // vfs: wait for it, after the back end
+std::string gpu_frontend_place_of(uint32_t tu, const std::string& name);      // "file:line: " of the first use of an undeclared name, or ""
 // -fidle-cores (src/idle_rewrite.hpp): 0 = off, else bit 0 = let proven calls overlap on idle cores, bit 1 = report on
 // stderr what was taken and why other calls were not, bit 2 = the files of this compilation are linked into one program by the same
 // command (proofs may cross files), bit 3 = strict aliasing. Applies to the gpu_run_frontend calls that follow.
