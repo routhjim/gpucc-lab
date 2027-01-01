@@ -294,6 +294,15 @@ here: a counter declared twice in a generated kernel, so that an uninitialised v
 number. On this hardware it might as well have been a page fault, which can end in a reset of the card. The kernels are
 also compiled with use of uninitialised variables as an error.
 
+## What comes back
+
+Every store of a nest gives a box of its own: all places it can have, from its own subscripts and the loops around it, whatever
+condition it is under. No store stands for another one. The first version of the triangular class let a conditional store
+be represented by a certain one to the same element in a deeper loop (`if (c) x[i][j] = ...; for (k = i + 1; k < j; k++) x[i][j] += ...`);
+where that loop had nothing to do, the conditional store was lost. `stores.c` has the cases and `fuzz_nest.py` makes
+them at random (it finds the old fault in 2 of 8 programs). Of a box whose stores may not all happen, only elements that changed on the GPU
+are written, and a store outside the copied memory ends the attempt.
+
 ## Survey: where else could it pay?
 
 PolyBench LARGE, seconds with gpucc's own code (one run), against at least 0.1 s for a start plus copies.

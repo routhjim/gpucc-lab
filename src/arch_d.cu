@@ -267,6 +267,7 @@ __global__ void k_clone_pch_envs(
         dst.rodata_size     = rsz;
         dst.data_size       = dsz;
         dst.bss_size        = src.bss_size;
+        for (int k = 0; k < 3; k++) dst.sec_align[k] = src.sec_align[k];
         dst.num_data_relocs = ndr;
         dst.synth_used      = ssz;
         dst.num_custom_secs = ncs;
@@ -6057,6 +6058,8 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_INT128,        "unsupported: this use of __int128 (switch, bit-field, inline asm operand, overflow builtin, or an initializer that is no plain constant expression)" },
         { TUD_CONST_INIT,    "unsupported: this expression in a static initializer" },
         { TUD_CTORS,         "too many functions with __attribute__((constructor)) or destructor in one file (32)" },
+        { TUD_ALIGN,         "unsupported: an alignment of more than 32768 bytes" },
+        { TUD_MS_ABI,        "unsupported: a call or a definition of a function with __attribute__((ms_abi))" },
         { TUD_TOP_ASM,       "too many file-scope asm statements between other uses of inline assembly" },
     };
     for (const auto& t : T) if (diag & t.bit) errs.push_back({tu, t.msg});
@@ -6402,6 +6405,7 @@ static bool arch_d_backend_pass(
                 if (k == 0u && g_implicit_functions) { out.warnings.push_back({t, "implicit declaration of function '" + name + "'"}); continue; }
                 out.errors.push_back({t, k ? "'" + name + "' undeclared" : "implicit declaration of function '" + name + "' (allowed before C99: -std=gnu89)"});
             }
+            if (he[t].diag & TUW_MS_ABI) out.warnings.push_back({t, "a call or a definition of a function with __attribute__((ms_abi)): gpucc uses the System V convention, the call will go wrong"});
             if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
             if (he[t].diag & TUW_P32_STATIC) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a static object, string or function: it fits only in a program linked with -no-pie"});
         }

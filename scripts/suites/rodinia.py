@@ -132,7 +132,7 @@ def one(name, W):
             return r
     # gpucc: build first, so a program without data still gets a build verdict
     eg = os.path.join(W, name + ".gpu")
-    st, msg = C.gpucc_build(srcs, eg, flags, os.path.join(W, name + ".o"), libs=[stub, "-lm"], cwd=SRC)
+    st, msg = C.gpucc_build(srcs, eg, ["-fpermissive"] + flags, os.path.join(W, name + ".o"), libs=[stub, "-lm"], cwd=SRC)
     r["build"] = st
     if st != "ok":
         r.update(result="gpucc-" + st, detail=msg[-600:])
@@ -151,7 +151,7 @@ def one(name, W):
     tries = []
     for attempt in range(C.RETRIES):
         if attempt:
-            st, msg = C.gpucc_build(srcs, eg, flags, os.path.join(W, name + ".o"), libs=[stub, "-lm"], cwd=SRC)
+            st, msg = C.gpucc_build(srcs, eg, ["-fpermissive"] + flags, os.path.join(W, name + ".o"), libs=[stub, "-lm"], cwd=SRC)
             if st != "ok":
                 tries.append("compile-" + st if st in ("crash", "timeout") else st)
                 C.note("retry", what="rodinia " + name, attempt=attempt + 1, why="gpucc " + C.describe())

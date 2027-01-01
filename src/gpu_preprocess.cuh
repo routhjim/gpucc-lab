@@ -11710,7 +11710,8 @@ inline void pp_collect_errors(const GpuVfs& vfs, const uint32_t* d_errs, const P
         if (h != std::string::npos) dir = dir.substr(h);
         static const char* const what[] = { "", "no such file: ", "include files nested more than 32 deep", "more than 8192 include files in one file", "", "too many directives in one file (compile fewer files at a time: --batch-size)",
                                             "#if nested more than 128 deep", "" };
-        out.push_back({all ? UINT32_MAX : w[1], at + (w[0] < 8u ? what[w[0]] : "") + ((w[0] == PPE_MISSING || w[0] == PPE_ERROR) ? dir : std::string())});
+        const bool intrin = w[0] == PPE_MISSING && dir.find("intrin.h") != std::string::npos;   // (of the compiler, in gcc)
+        out.push_back({all ? UINT32_MAX : w[1], at + (w[0] < 8u ? what[w[0]] : "") + ((w[0] == PPE_MISSING || w[0] == PPE_ERROR) ? dir : std::string()) + (intrin ? " (unsupported: SSE/AVX intrinsics)" : "")});
     }
 }
 inline std::vector<std::pair<uint32_t, std::string>>& pp_errors() { static std::vector<std::pair<uint32_t, std::string>> e; return e; }   // of the last wave

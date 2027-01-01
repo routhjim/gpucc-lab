@@ -1,0 +1,41 @@
+#!/bin/bash
+# __attribute__((ms_abi)): declaring is allowed, calling and defining are errors: msabi.sh <gpucc> <work directory>
+G=$1; W=$2; bad=0
+e() { printf '#define MS __attribute__((ms_abi))\n%s\n' "$1" > $W/msabi.c; $G -c $W/msabi.c -o $W/msabi.o >/dev/null 2>$W/msabi.err
+      if [ $? = 0 ] || ! grep -q ms_abi $W/msabi.err; then echo "not refused: $1"; bad=1; fi; }
+o() { printf '#define MS __attribute__((ms_abi))\n%s\n' "$1" > $W/msabi.c; $G -c $W/msabi.c -o $W/msabi.o >/dev/null 2>$W/msabi.err || { echo "refused: $1: $(head -2 $W/msabi.err)"; bad=1; }; }
+e 'int MS f(int); int g(void) { return f(1); }'
+e 'MS int f(int); int g(void) { return f(1); }'
+e 'extern MS int f(int a, char *b); int g(void) { return f(1, 0); }'
+e 'extern int f(int a, char *b) MS; int g(void) { return f(1, 0); }'
+e 'int f(int) MS; int g(void) { return f(1); }'
+e 'int MS a(int), f(int); int g(void) { return f(1); }'
+e 'void *MS f(int); void *g(void) { return f(1); }'
+e 'void * __attribute__((__ms_abi__)) f(int); void *g(void) { return f(1); }'
+e 'int __attribute__((noinline)) MS __attribute__((unused)) f(int); int g(void) { return f(1); }'
+e 'int (MS *f)(int); int g(void) { return f(1); }'
+e 'int (MS *f)(int); int g(void) { return (*f)(1); }'
+e 'int (*f)(int) MS; int g(void) { return f(1); }'
+e 'MS int (*f)(int); int g(void) { return f(1); }'
+e 'typedef int (MS *F)(int); int g(F f) { return f(1); }'
+e 'typedef int MS F(int); int g(F *f) { return f(1); }'
+e 'typedef int F(int) MS; F f; int g(void) { return f(1); }'
+e 'int g(int (MS *f)(int)) { return f(1); }'
+e 'struct S { int a; int (MS *f)(int); }; int g(struct S *s) { return s->f(1); }'
+e 'struct S { int a; int (*f)(int) MS; }; int g(struct S *s) { return s->f(1); }'
+e 'struct S { MS int (*f)(int); int b; }; int g(struct S *s) { return s->f(1); }'
+e 'struct S { int (MS *f[3])(int); }; int g(struct S *s) { return s->f[1](1); }'
+e 'int g(void *p) { return ((int (MS *)(int))p)(1); }'
+e 'int g(void *p) { int (MS *f)(int) = p; return f(1); }'
+e 'int g(void *p) { extern int MS f(int); return f(1); }'
+e 'int MS f(int x) { return x; }'
+e 'static MS int f(int x) { return x; } int g(void) { return f(1); }'
+o 'int MS f(int); int g(int x) { return x; }'
+o 'int (MS *f)(int); void *g(void) { return f; }'
+o 'struct S { int (MS *f)(int); int (*h)(int); }; int g(struct S *s) { return s->h(1); }'
+o 'typedef int (MS *F)(int); int h(int); int g(F f) { return f ? h(1) : 0; }'
+o 'int h(int (MS *f)(int), int (*k)(int)); int g(void) { return h(0, 0); }'
+o 'int g(int (MS *f)(int), int (*k)(int)) { return k(1); }'
+o 'int MS f(int); int h(int); int g(void) { return h(1); }'
+o 'int __attribute__((sysv_abi)) f(int); int g(void) { return f(1); }'
+exit $bad

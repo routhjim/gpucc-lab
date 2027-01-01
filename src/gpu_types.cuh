@@ -59,7 +59,7 @@ struct TypeRec {
     uint8_t  is_unsigned;
     uint8_t  is_variadic;    // for TY_FUNC
     uint8_t  is_complete;    // for TY_STRUCT / TY_UNION / TY_ARRAY
-    uint8_t  is_packed;      // __attribute__((packed))
+    uint8_t  is_packed;      // __attribute__((packed)); for TY_FUNC: __attribute__((ms_abi))
     uint8_t  is_vla : 4;     // C99 VLA
     uint8_t  addr_space : 4; // 0=normal, 1=__seg_gs, 2=__seg_fs
     uint16_t align;
@@ -156,7 +156,8 @@ struct SymRec {
     uint8_t  is_alias;      // __attribute__((alias("...")))
     uint8_t  is_inline_asm; // small `static inline` function containing `asm` (inlined at call sites!)
     uint8_t  no_inline;     // some declaration has an attribute that keeps it out of line (k_mark_noinline)
-    uint8_t  ctor;          // __attribute__((constructor)) 1, destructor 2 (k_mark_ctor)
+    uint8_t  ctor : 4;      // __attribute__((constructor)) 1, destructor 2 (k_mark_ctor)
+    uint8_t  decl_align : 4; // a variable: log2 of the largest alignment a declaration asked for
     uint16_t ctor_prio;     // its priority, 0: none
     int64_t  val;           // enum value, or byte offset in section, or stack offset
     int32_t  next_hash;     // hash chain link (-1 if end)
@@ -222,6 +223,7 @@ struct TuEnv {
     uint32_t      data_cap;
 
     uint32_t      bss_size;
+    uint32_t      sec_align[3];   // largest alignment of an object in .rodata, .data, .bss (sections have 16 at least)
 
     RelocRec*     data_relocs;
     uint32_t      num_data_relocs;
@@ -319,6 +321,9 @@ enum TuDiag : uint32_t {
     TUW_P32_LOCAL     = 1u << 24,  // warning: a 32-bit pointer is given the address of an automatic object
     TUW_P32_STATIC    = 1u << 25,  // warning: ... of a static object, string or function
     TUD_INT128        = 1u << 21,  // a use of __int128 that is not supported
+    TUD_MS_ABI        = 1u << 28,  // a call or a definition of a function with __attribute__((ms_abi))
+    TUD_ALIGN         = 1u << 30,  // an alignment of more than 32768 bytes
+    TUW_MS_ABI        = 1u << 29,  // ... in kernel code: a warning
     TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (TuEnv::undecl)
     TUD_UNDECL_FUNC   = 1u << 23,  // ... used as a function: an error since C99, int f() before
     TUD_CTORS         = 1u << 26,  // constructors and destructors: more than the table holds
@@ -891,15 +896,23 @@ __device__ inline uint32_t tu_alloc_aligned(uint32_t* size_ptr, uint32_t cap, ui
     }
 }
 
+__device__ __forceinline__ void tu_sec_align(TuEnv& env, uint32_t sec, uint32_t align) {
+    if (align <= 16u || env.sec_align[sec] >= align) return;
+    if (env.single_threaded) env.sec_align[sec] = align; else atomicMax(&env.sec_align[sec], align);
+}
+
 __device__ inline uint32_t tu_alloc_rodata(TuEnv& env, uint32_t bytes, uint32_t align) {
+    tu_sec_align(env, 0u, align);
     return tu_alloc_aligned(&env.rodata_size, env.rodata_cap, bytes, align, env.single_threaded != 0);
 }
 
 __device__ inline uint32_t tu_alloc_data(TuEnv& env, uint32_t bytes, uint32_t align) {
+    tu_sec_align(env, 1u, align);
     return tu_alloc_aligned(&env.data_size, env.data_cap, bytes, align, env.single_threaded != 0);
 }
 
 __device__ inline uint32_t tu_alloc_bss(TuEnv& env, uint32_t bytes, uint32_t align) {
+    tu_sec_align(env, 2u, align);
     return tu_alloc_aligned(&env.bss_size, 0x7FFFFFFFu, bytes, align, env.single_threaded != 0);
 }
 
