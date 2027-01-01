@@ -5948,8 +5948,11 @@ __device__ inline void o2_remark(SY& sy, IrOp* __restrict__ ops, uint32_t n, uin
 
 // Code no path from the entry reaches goes away (a branch on a constant leaves its other arm behind,
 // `if (sizeof(void*) == 4) f(&s);`): dead code would count as a use of what it names.
+// What is left falls into the code behind it, so L has to say there what is live in that code. It is not enough that
+// nothing reaches the hole: a later pass may drop a `jmp` over it, and then a chunk that ends inside the hole takes
+// what the code behind it needs for dead.
 template <class SY>
-__device__ __noinline__ bool o2_unreach_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, O2Pre* __restrict__ P,
+__device__ __noinline__ bool o2_unreach_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P,
                                         uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
     for (uint32_t i = c_s; i < c_e; i++) S[O2S_W * i] = (i == 0u) ? 1u : 0u;
     bool again = !sy.any(false);
@@ -5972,7 +5975,16 @@ __device__ __noinline__ bool o2_unreach_stage(SY& sy, uint32_t lane, IrOp* __res
         if (S[O2S_W * i] || op == IR_NOP || op == IR_CLABEL || op == IR_FRAME_KILL || op == IR_LEAVE || op == IR_RET || op == IR_UD2) continue;
         ops[i].op = IR_NOP; P[i] = O2Pre{0u, 0u, 0u}; my_chg = 1u;
     }
-    return sy.any(my_chg != 0u);
+    if (!sy.any(my_chg != 0u)) return false;
+    for (again = true; again;) {
+        uint32_t my_ch = 0u, nxt = (c_e < n) ? L[c_e] : 0u;
+        for (uint32_t i = c_e; i-- > c_s;) {
+            if (!S[O2S_W * i] && !(P[i].nx & O2_NX_STOP) && (nxt & ~L[i])) { L[i] |= nxt; my_ch = 1u; }
+            nxt = L[i];
+        }
+        again = sy.any(my_ch != 0u);
+    }
+    return true;
 }
 
 // `lea r,[rbp+D]` and the accesses through r further down in the same straight run: [r + d] -> [rbp + D + d].
@@ -6047,23 +6059,10 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
                                            uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e, bool cuts, IrFuncMeta* fm, uint32_t what) {
     if (S == nullptr || fm == nullptr) return;
     #define O2C_X(i) S[O2S_W * (i)]
-    #define O2C_R(i) S[O2S_W * (i) + 1u]   // reachable: o2_unreach_stage leaves NOPs, which seem to fall into the code behind them
     sy.sync();
-    for (uint32_t i = c_s; i < c_e; i++) { O2C_X(i) = 0u; O2C_R(i) = (i == 0u) ? 1u : 0u; }
+    for (uint32_t i = c_s; i < c_e; i++) O2C_X(i) = 0u;
     sy.sync();
     bool again = true;
-    for (uint32_t it = 0; again && it < 400u; it++) {
-        uint32_t my = 0u;
-        for (uint32_t i = c_s; i < c_e; i++) {
-            if (!O2C_R(i)) continue;
-            const uint32_t nx = o2_pre(ops[i], o2_du(ops[i]), n).nx, bt = nx & O2_NX_OUT;
-            if (!(nx & O2_NX_STOP) && i + 1u < n && !O2C_R(i + 1u)) { O2C_R(i + 1u) = 1u; my = 1u; }
-            if (bt && bt != O2_NX_OUT && !O2C_R(bt - 1u)) { O2C_R(bt - 1u) = 1u; my = 1u; }
-        }
-        again = sy.any(my != 0u);
-    }
-    if (!again) again = true;
-    else { o2_check_fail(fm, O2CHK_NOT_DONE, 0u, 0u); return; }
     for (uint32_t it = 0; again && it < 400u; it++) {
         uint32_t my = 0u;
         for (uint32_t i = c_e; i-- > c_s;) {
@@ -6085,12 +6084,11 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
             if (bt == 0u || bt == O2_NX_OUT) continue;
             at = bt - 1u;
         }
-        const uint32_t m = O2C_R(at) ? O2C_X(at) & ~L[at] : 0u;
+        const uint32_t m = O2C_X(at) & ~L[at];
         if (m) { o2_check_fail(fm, what, at, m); break; }
     }
     sy.sync();
     #undef O2C_X
-    #undef O2C_R
 }
 #define O2_CHECK_LIVE(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, false, fm, what); } while (0)
 #define O2_CHECK_CUTS(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, true, fm, what); } while (0)
@@ -6213,7 +6211,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             // kept exact. o2_leafold_stage puts the addresses into the accesses.)
             if (!addr_done && (passes2 & O2B_SPLIT) && (passes2 & O2B_ADDRSLOT)) {
                 addr_done = true;
-                o2_unreach_stage(sy, lane, ops, n, P, S, c_s, c_e);
+                o2_unreach_stage(sy, lane, ops, n, L, P, S, c_s, c_e);
                 sy.sync();
                 o2_remark(sy, ops, n, c_s, c_e);
                 o2_addrflow_run(sy, lane, ops, n, P, S, c_s, c_e, W);
@@ -6258,7 +6256,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             O2_CHECK_LIVE(O2CHK_MEM);
         }
         if (round <= 1) {
-            if (round == 1 && S != nullptr && (passes2 & O2B_SPLIT)) { o2_unreach_stage(sy, lane, ops, n, P, S, c_s, c_e); sy.sync(); }
+            if (round == 1 && S != nullptr && (passes2 & O2B_SPLIT)) { o2_unreach_stage(sy, lane, ops, n, L, P, S, c_s, c_e); sy.sync(); }
             // (after the value pass of round 0 has put every frame address into one `lea`; the one of this
             //  round folds the addresses this stage hands out)
             if (round == 1 && S != nullptr && W != nullptr && (passes2 & O2B_ADDRSLOT)) {
