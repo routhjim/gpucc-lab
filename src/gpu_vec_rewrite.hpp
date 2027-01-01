@@ -57,6 +57,8 @@ struct Options {
     std::vector<size_t> keep_from;   // source offsets of nests that stay as written (their exchange gave no vector loop)
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
     bool members = true;       // `s->n`, `s->x[i]`, `g.tab[i]` like variables and arrays (GPUCC_VECTOR_MEMBERS=0: off)
+    bool loops = true;         // (false: only the straight-line code, for a test of that text with another compiler)
+    bool block = true;         // straight-line code in vectors of 4 (gpu_block_vec.hpp; GPUCC_VECTOR_BLOCK=0: off)
     bool walk = true;          // loops that step pointers become loops with subscripts, see walk() (GPUCC_VECTOR_WALK=0: off)
     bool tight = true;         // constant trip counts: no loop behind the vectors when they cover every iteration; registers
                                // kept over the enclosing loop, see `Row` (GPUCC_VECTOR_TIGHT=0: off)
@@ -247,7 +249,12 @@ struct Stmt {
     uint32_t eq_tok = 0, end_tok = 0;   // STORE: the assignment operator and the `;`
 };
 
+struct BlockFn { uint32_t s, lp, rp, lb, rb; };      // a static function: its declaration, parameter list and body (tokens)
+
 class Rewriter {
+    friend class BlockVec;
+    bool block(uint32_t q, uint32_t fend, std::string& out, std::string& what);     // gpu_block_vec.hpp
+    std::unordered_map<std::string_view, BlockFn> block_fn;
 public:
     // (toks: the tokens of src, when somebody has them already)
     Rewriter(std::string_view src, const Options& o, std::vector<Tok>* toks = nullptr) : s(src), opt(o) { if (toks && !toks->empty()) { T.swap(*toks); return; } T.reserve(src.size() / 3 + 16); lex(s, T); }
@@ -343,6 +350,22 @@ public:
                 for (auto* x : as) w |= is(b, x);
                 if (w) assigned.insert(tx(j));
             }
+            if (opt.block && !fn_asm && q > 2 && is(q - 1, ")")) {
+                // straight-line code in vectors: functions of moderate size with a counted loop
+                uint32_t lp = q - 1; int d = 0;
+                for (; lp > p; lp--) { if (is(lp, ")")) d++; else if (is(lp, "(") && --d == 0) break; }
+                bool loops = false, arr = false;
+                if (fend - q < 1500) for (uint32_t j = q; j < fend; j++) { loops |= T[j].c0 == 'f' && is(j, "for"); arr |= is(j, "["); }
+                std::string text, what;
+                if (loops && arr && block(q, fend, text, what)) {
+                    reps.push_back({q, fend + 1, text});
+                    if (report) report->push_back(fname + ": " + what);
+                    while (scopes.size() > 1) scopes.pop_back();
+                    p = fend + 1; continue;
+                }
+                if (fend - q < 200) for (uint32_t j = p; j < lp; j++) if (is(j, "static")) { block_fn[tx(lp - 1)] = {p, lp, q - 1, q, fend}; break; }
+            }
+            if (!opt.loops) { while (scopes.size() > 1) scopes.pop_back(); p = fend + 1; continue; }
             uint32_t i = q;
             while (i <= fend) {
                 while (!for_end.empty() && i >= for_end.back()) { scopes.resize(for_depth.back()); for_end.pop_back(); for_depth.pop_back(); for_beg.pop_back(); }
@@ -4146,3 +4169,5 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
 }
 
 }  // namespace gpucc_vec
+
+#include "gpu_block_vec.hpp"

@@ -198,7 +198,8 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     X(VPMOVMSKB,    1, 1, 0, 0xD7, VF_GR,  0, 0) \
     X(VSUBSS,       2, 1, 0, 0x5C, VF_RVM, 0, 0) \
     X(VPAVGB,       1, 1, 0, 0xE0, VF_RVM, 0, 0) \
-    X(VSUBSD,       3, 1, 0, 0x5C, VF_RVM, 0, 0)
+    X(VSUBSD,       3, 1, 0, 0x5C, VF_RVM, 0, 0) \
+    X(VPBLENDD,     1, 3, 0, 0x02, VF_RVM, 0, VXF_IMM)
 
 enum VecInsn : uint8_t {
 #define X(name, pp, map, w, opc, form, digit, fl) VI_##name,
