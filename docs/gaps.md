@@ -177,7 +177,7 @@ back with 8 bytes, which waits for the store (11 million times at level 7, gcc 4
 
 ### SSE intrinsics: the functions work, the macros are not defined yet
 
-`<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is not defined. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
+`<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is defined since 2027-01-01. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
 
 - Uses in the sources of zstd, mbedtls, the speclike programs and the MultiSource suites, most frequent first: `xor_si128` 47, `aeskeygenassist_si128` 26, `slli_si128` 18, `set_epi64x` 16, `load_ps` 16,
   `loadu_si128` 14, `clmulepi64_si128` 12, `slli_epi64` 9, `shuffle_epi32` 8, `prefetch` 7, `srli_epi64`, `add_ps` 6, `srli_si128`, `or_si128` 5, `add_epi64` 4, then 35 more with 1 to 3 each. mbedtls needs AES-NI and PCLMUL, zstd
