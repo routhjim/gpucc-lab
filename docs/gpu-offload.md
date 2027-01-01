@@ -454,6 +454,35 @@ ranges, as functions of its arguments), and a phase as a list of such computatio
 first step to heartwall (9.5) and mafft (6.8). Across files it needs a decision when linking, or a run-time form: the callee reports its computation to the library, which keeps the arrays on the GPU until somebody else needs
 them; that is only safe if every other access is known, so the first is preferred.
 
+### Data for a learned recogniser
+
+26 positives by one reader and a tree of three questions showed nothing about learning. `scripts/gpudata/` builds a set where labels are facts, and keeps two of them apart:
+
+- **PORTED**: somebody moved it. `fetch.sh` takes 99 repositories (`sources.txt`: collections, proxy applications, courses, libraries with a CPU and a GPU side; 15 ordinary C programs) at
+  one commit each, source and licence files only, nothing of them is run. `extract.py` parses them. A function counts as moved if its loops carry an OpenMP target or OpenACC directive (removed from
+  the text), or if a CUDA, HIP or OpenCL kernel of the same program shares most of its text, or if the suite has both versions. The rest of the same programs stayed on the CPU.
+  Duplicates (80% of the 5-token pieces) are merged across sources; the split is by program family; Rodinia and PolyBench, also their copies inside other collections, are test only.
+- **MEASURED**: `measure.py`, for a unit = function + data that grow with n + the same work cut into items. *Legal*: on three inputs and two sizes the items give the function's bits forward, backward, shuffled and in
+  lanes, and no item touches what another one of the step writes (every load and store is looked up). Evidence, not proof. *Worth it*: function with gcc -O3 against copies and kernels, sizes doubled up to 0.6 s or 192 MB, same bits.
+  Before the GPU every size runs on the CPU with index, address and overflow checks; there it runs with index checks and a step limit before it is timed.
+
+The units come from a local language model (`gen.py`): half around real functions, which go in as they stand, a tenth from an idea in two or three sentences of ours (`ideas.txt`, for code without a usable
+licence; counted as generated), the rest from a plan of 40 kinds and 20 look-alikes. What the plan hopes for is never a label. `units.sh start|stop|status` runs both halves as user units; a GPU fault in the kernel log stops them.
+
+State of 2027-01-01, functions without duplicates:
+
+| | moved | of these permissive or public domain | stayed | ordinary programs |
+|---|---:|---:|---:|---:|
+| training, 458 families with moved functions | 1764 | 1586 | 15360 | 7721 |
+| test (Rodinia, PolyBench) | 98 | 98 | 669 | 17 |
+
+What is wrong with PORTED: 469 of the 1764 are small conformance tests and course examples; "stayed" includes functions nobody thought about; HeCBench alone gives 736, and most files there have no licence notice of their own, only that of the
+collection. 4300 of 6300 kernels have no CPU version beside them.
+
+A first look (`probe.py`, permissive part, families never split): chance is an average precision of 0.11 over unseen families. The number of loops gives 0.17, boosted trees on 30 counts 0.42, a linear model on pairs of syntax-tree nodes 0.54.
+On the test part (chance 0.13) the trees go 0.42, 0.46, 0.47, 0.54, 0.56 with 74, 147, 430, 786 and 1579 moved functions: **there is a signal, and it still grows with the data**. A braces-only remainder of the removed
+directives had raised the linear model to 0.60; such traces are now skipped. This is the PORTED label only; whether it agrees with MEASURED is the next question.
+
 ### Start-up, measured
 
 85 ms from the start of HIP to the first usable state: loading the library 12, `hipInit` 29, two 8 MB transfer buffers 6.5, the first stream 26, the second 12. Limiting the hardware queues changes nothing. The
