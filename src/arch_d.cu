@@ -1409,13 +1409,19 @@ __device__ static bool cls_short_const_for(const uint8_t* k, const uint64_t* v, 
     return false;
 }
 
-// Variables defined with a type gpucc does not have (ty_is_unsup). One block per TU.
+// Variables defined with a type gpucc does not have (ty_is_unsup), static initialisers with the address of a thread-local one. One block per TU.
 __global__ void k_unsup_vars(TuEnv* __restrict__ d_envs) {
     TuEnv& env = d_envs[blockIdx.x];
     const uint32_t n = env.num_syms < env.max_syms ? env.num_syms : env.max_syms;
     for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
         const SymRec& s = env.syms[i];
         if (s.kind == SYM_VAR && (s.is_defined || s.section != SEC_UNDEF)) tu_need_type(env, s.type_id, s.name_off, s.name_len);
+    }
+    // The address of a thread-local variable is no constant
+    const uint32_t nr = env.num_data_relocs < env.max_data_relocs ? env.num_data_relocs : env.max_data_relocs;
+    for (uint32_t i = threadIdx.x; i < nr; i += blockDim.x) {
+        const RelocRec& r = env.data_relocs[i];
+        if (r.target_kind == REL_SYM && r.target_id < n && env.syms[r.target_id].tls) tu_diag(env, TUD_THREAD_LOCAL);
     }
 }
 // __attribute__((visibility("hidden"))) on any declaration of a name, and #pragma GCC visibility. One thread per token, as in k_mark_noinline. An
@@ -5504,8 +5510,7 @@ __global__ void k_scan_unsupported_tokens(
     uint32_t bits = 0;
     for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
         uint8_t k = __ldg(d_kind + s + i);
-        if (k == TK_THREAD) bits |= TUD_THREAD_LOCAL;
-        else if (k == TK_COMPLEX) {
+        if (k == TK_COMPLEX) {
             // A typedef or an extern declaration that merely mentions _Complex (glibc's <bits/floatn.h>
             // has `typedef _Complex float __cfloat128 ...` for GNU C) generates no code: only a
             // definition or a use in a function body is refused.
@@ -6208,7 +6213,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
         { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
-        { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
+        { TUD_THREAD_LOCAL,  "unsupported: __thread / _Thread_local in this place" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
         { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins" },
         { TUD_MS_STRUCT,     "unsupported: __attribute__((ms_struct)) layout" },

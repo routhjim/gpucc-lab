@@ -470,7 +470,7 @@ static inline bool merge_elf64_objs(
                 } else {
                     // External SHN_UNDEF must be STB_GLOBAL/STB_WEAK (never STB_LOCAL!)
                     uint8_t ebind = (bind == M_STB_WEAK) ? M_STB_WEAK : M_STB_GLOBAL;
-                    OutSym os{nsv, ebind, 0, s.st_other, M_SHN_UNDEF, 0, 0};
+                    OutSym os{nsv, ebind, (uint8_t)(stt == 6 ? 6 : 0), s.st_other, M_SHN_UNDEF, 0, 0};      // (6: STT_TLS)
                     uint32_t tag = enc_glb((uint32_t)globals.size());
                     globals.push_back(os);
                     a_sym_tag[i] = tag;
@@ -511,7 +511,7 @@ static inline bool merge_elf64_objs(
                 continue;
             }
             uint8_t ebind = (bbind == M_STB_WEAK) ? M_STB_WEAK : M_STB_GLOBAL;
-            OutSym os{nsv, ebind, 0, bs.st_other, M_SHN_UNDEF, 0, 0};
+            OutSym os{nsv, ebind, (uint8_t)(bstt == 6 ? 6 : 0), bs.st_other, M_SHN_UNDEF, 0, 0};
             uint32_t tag = enc_glb((uint32_t)globals.size());
             globals.push_back(os);
             b_sym_tag[i] = tag;

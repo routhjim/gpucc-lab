@@ -360,7 +360,7 @@ static inline void emit_ir_func_body(
                 if (compile_flags & CF_KERNEL_MODEL) {
                     out.append("\tmovq $", 7); append_sym(out, o.imm); out.append(", ", 2); out.append(reg64(o.r1)); out.push_back('\n');
                 } else {
-                    out.append("\tmovq ", 6); append_sym(out, o.imm); out.append("@GOTPCREL(%rip), ", 17); out.append(reg64(o.r1)); out.push_back('\n');
+                    out.append("\tmovq ", 6); append_sym(out, o.imm); out.append(o.r2 ? "@GOTTPOFF(%rip), " : "@GOTPCREL(%rip), ", 17); out.append(reg64(o.r1)); out.push_back('\n');
                 }
                 break;
             case IR_MOV_SYM_32S:
@@ -1160,7 +1160,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_MOV_RIP_GOT: {
                     int32_t sid = elf.intern_sym(sv_from_packed(o.imm));
                     if (sl.compile_flags & CF_KERNEL_MODEL) enc.mov_sym_32s(o.r1, sid);
-                    else enc.mov_rip_got(o.r1, sid);
+                    else enc.mov_rip_got(o.r1, sid, o.r2 != 0);
                     break;
                 }
                 case IR_MOV_SYM_32S: {

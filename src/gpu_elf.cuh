@@ -779,6 +779,10 @@ static __global__ void k_elf_emit_tus(
             uint32_t shtype  = cs.is_nobits ? 8u : 1u;
             uint64_t shflags = cs.is_exec ? 6ULL : (cs.is_write ? 3ULL : 2ULL);
             uint64_t shalign = cs.align ? (uint64_t)cs.align : 1ULL;
+            {   // .tdata, .tbss: SHF_TLS
+                const char* sn = tu_str_ptr(env, d_src, cs.name_off);
+                if ((cs.name_len >= 6u && dev_streq_cstr(sn, 6, ".tdata")) || (cs.name_len >= 5u && dev_streq_cstr(sn, 5, ".tbss"))) shflags = 0x403ULL;
+            }
             sh[5u + c] = {s_csec_shname[c], shtype, shflags, 0, s_csec_off[c], cs.size, 0, 0, shalign, 0};
         }
         sh[sec_symtab] = {26, 2, 0,    0, s_symtab_off, symtab_sz, sec_strtab, n_local, 8, sizeof(Elf64_Sym_Dev)};
@@ -868,6 +872,7 @@ static __global__ void k_elf_emit_tus(
                 uint8_t sec     = __ldg(&s.section);
                 uint8_t bind = is_local ? 0u : (is_weak ? 2u : 1u);
                 uint8_t stt  = is_def ? ((kind == SYM_FUNC) ? (s.is_alias == 2u ? 10u : 2u) : 1u) : 0u;      // (10: STT_GNU_IFUNC, the resolver's address)
+                if (s.tls) stt = 6u;                 // STT_TLS, also where it is defined elsewhere
                 uint16_t shndx = ELF_SHN_UNDEF;
                 if (is_def) {
                     if (sec >= 1u && sec <= 4u) shndx = sec;

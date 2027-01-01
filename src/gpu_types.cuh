@@ -162,6 +162,7 @@ struct SymRec {
     uint8_t  is_alias;      // __attribute__((alias("..."))): 1; ifunc("resolver"): 2
     uint8_t  is_inline_asm; // small `static inline` function containing `asm` (inlined at call sites!)
     uint8_t  no_inline : 1; // some declaration has an attribute that keeps it out of line (k_mark_noinline)
+    uint8_t  tls : 1;       // thread-local: an offset from fs:0 (emit_sym_addr), in .tdata or .tbss
     uint8_t  vis : 3;       // visibility (k_mark_vis, k_apply_vis): 0 not said, or VIS_*
     uint8_t  ctor : 4;      // __attribute__((constructor)) 1, destructor 2 (k_mark_ctor)
     uint8_t  decl_align : 4; // a variable: log2 of the largest alignment a declaration asked for
