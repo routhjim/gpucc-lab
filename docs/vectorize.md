@@ -469,6 +469,10 @@ of local integers and pointers, whose names are neither accumulators nor part of
 needed; for kept elements the outer loop runs at least once (both ends are literals), no other reference goes through the same pointer, and
 they need at most 6 registers. The additions per element happen in the source's order, so floating point is bit-identical.
 
+**Broadcast from memory.** An array element that every lane needs (`a[16 * i + k]` above) is broadcast straight from memory. Loaded with `movss` first,
+it kept the upper half of `ymm0`, the result of the pass before, and every pass waited for the last one: 8.5 cycles a pass in
+lud's inner loop instead of 3.
+
 **Countdowns.** `do { m = *--p; *p = e(m); } while (--n);` and `do { *--p = e; } while (--n);`, where `e` uses only local numbers, become a
 counted loop over `p[-n .. -1]`, which is then scanned like any other. Each step touches its own element only, so the order is free; `m`, `p` and `n` get
 the values they had behind the loop.
