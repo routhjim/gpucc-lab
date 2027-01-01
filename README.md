@@ -30,6 +30,8 @@
 
 The optimisations are our own work. No code is taken from GCC or LLVM.
 
+**Where the work happens:** on the [`dev`](https://github.com/routhjim/gpucc-lab/tree/dev) branch, several times a day. What is being worked on and why is in its notes: [progress](https://github.com/routhjim/gpucc-lab/blob/dev/docs/progress-amd.md), [gaps to gcc](https://github.com/routhjim/gpucc-lab/blob/dev/docs/gaps.md), [what the slow programs show](https://github.com/routhjim/gpucc-lab/blob/dev/docs/hunt.md). `hip-port`, the page you see first, is the last release.
+
 > [!WARNING]
 > **Experimental.** Random testing still finds programs that compile to wrong code; see [Limits and known faults](#limits-and-known-faults). Do not use it for anything that matters.
 
