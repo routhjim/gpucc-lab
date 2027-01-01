@@ -454,7 +454,8 @@ Found by comparing function by function with gcc -O3 ([llm-rewrite-3.md](llm-rew
 turns all of them off.
 
 **No rest loop.** When a constant trip count is a multiple of the vector, nothing is left behind the vectors: the second
-copy of the loop, its test and the `T` variable are not written. A sum of absolute differences over one vector no longer
+copy of the loop, its test and the `T` variable are not written. (An exact floating-point maximum or minimum keeps it: that
+loop does the work again when a NaN or a zero was met.) A sum of absolute differences over one vector no longer
 starts from a register of zeros, and for 8 bytes or fewer the empty upper sum is not added.
 
 **Registers kept over the enclosing loop.** The loop around such a loop often does nothing but step integers and pointers:
