@@ -1,4 +1,4 @@
-// Named objects in registers across the whole function (GPUCC_GLOBSLOT): stores in the arms of an `if`, constants through several names, loads in front of
+// Named objects in registers across the whole function (GPUCC_GLOBSLOT=1): stores in the arms of an `if`, constants through several names, loads in front of
 // loops; and the look-alikes where the memory must be read or written: pointers, aliases, volatile, atomics, calls, asm, longjmp, overlapping accesses.
 #include <setjmp.h>
 #include <signal.h>

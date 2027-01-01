@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================
-// Named objects in registers across the whole function (O2_SW_GSLOT; GPUCC_GLOBSLOT=0 switches it off). docs/facts.md, "Named objects".
+// Named objects in registers across the whole function (O2_SW_GSLOT; GPUCC_GLOBSLOT=1 switches it on). docs/facts.md, "Named objects".
 // Included by gpu_ir_opt2.cuh; opt2_run calls ogs_stage once, behind loop inversion and in front of o2p_stage, when k_vreg comes next.
 //
 //     ax = x; if (x != 0) ax = x * bx;  tmp = ax;      with ax, tmp global

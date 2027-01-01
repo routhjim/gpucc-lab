@@ -78,7 +78,7 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_SPLIT   0x10000u      // GPUCC_SPLITCOPY: copies of 8 bytes into locals that are read in parts, in two halves (gpu_ir_splitcopy.cuh)
 #define O2_SW_SXDEF   0x20000u      // GPUCC_SXDEF: an `int` is sign-extended where it is made instead of at every use (gpu_ir_sxdef.cuh)
 #define O2_SW_SHRINK  0x40000u      // GPUCC_SHRINK: the frame is made where it is needed (gpu_ir_shrink.cuh)
-#define O2_SW_GSLOT   0x80000u      // GPUCC_GLOBSLOT: named objects in registers across the whole function (gpu_ir_globslot.cuh)
+#define O2_SW_GSLOT   0x80000u      // GPUCC_GLOBSLOT=1: named objects in registers across the whole function (gpu_ir_globslot.cuh)
 #define O2_SW_XADDR   0x100000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
