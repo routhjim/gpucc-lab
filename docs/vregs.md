@@ -199,11 +199,8 @@ Scratch memory: 64 words per IR op of a long function, 26 of a short one, about 
   for unreachable. With the stage on, the loop stage leaves these alone.
 - **Saving callee-saved registers only where needed** is built and off (mode bit `VR_LAZY`): it covers a quarter of SQLite's functions, but takes only 15% of the saves and 0.1%
   of the instructions, because most functions copy a parameter into such a register at the entry. It needs those copies to sink first.
-- **The slot stage in front has to stay for now.** Without it zlib runs 30% and zstd 65% slower: loop hoisting and remembered memory need its registers. Moving the
-  lift forward (step 5) means moving those behind it.
-- **The cycles of Lua say little by themselves.** Two builds of `luaV_execute` with the same instructions, other than r14 in place of r15, differed by 13% in every link order and at every alignment. All
-  of the difference is the empty op queue: 0.03 to 0.24 of gcc's cycles depending on how far the handlers happen to lie from each other. That is a matter of code placement, and
-  a possible 10 to 20% on Lua for whoever finds the rule.
+- **The slot stage in front has to stay for now**, see section 11.
+- **The cycles of Lua say little by themselves**, see section 12.
 
 Not done: XMM registers, halves of a struct copy, RBP, rematerialisation, kernel mode, use of `-fprofile-use` counters (the stage counts loops and arms
 only), steps 4 to 6.
@@ -212,6 +209,49 @@ only), steps 4 to 6.
 
 - `tests/hip/vreg_host.sh`, `vreg_host.cu`: the stage on the host with one thread, over dumps of the GPU's input (`GPUCC_DUMP_DIR`, `GPUCC_DUMP_STAGES=4head,4vreg`); the result must be the same op
   by op. Built with `EXTRA=-DVR_WHY` it also says why each access is still in the frame.
-- The check inside the stage runs always. What it cannot see is a wrong idea of which memory a pointer reaches, or of an op's operands; the three faults found so far
-  were of the first kind and came from `fuzz_frame.py`, which has shapes for them now.
+- The check inside the stage runs always. What it cannot see is a wrong idea of which memory a pointer reaches, or of an op's operands.
+- Therefore `vreg_host` also executes the old and the new code side by side, on made-up registers and memory, along random ways through the function
+  (`VR_WAYS`, 24 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
+  put into the new code on purpose (`VR_MUTATE=<k>` per function) it notices 83 to 92%; a fault that `fuzz_frame.py` had found once, put back into the host's
+  copy of the stage, parts the two in 51 functions of 12 random programs. It assumes what the stage assumes about the ends of scopes.
+- `fuzz_frame.py` has shapes for the faults found so far: addresses taken anew in every iteration, small structs moved as a whole, interpreters with a scope per case.
 - `GPUCC_VREGS_LO` / `GPUCC_VREGS_HI` limit the stage to a range of functions. `GPUCC_VREGS=0x101` runs the two halves of the optimizer without it.
+
+## 11. What is lost without the old slot stage
+
+Measured before building step 5: the frame-slot stage off (`GPUCC_OPT2=0xFFFFEFFF GPUCC_OLD_PROM=0`), this stage on. Executed instructions over gcc:
+
+| | with it | without |
+|---|---:|---:|
+| zlib | 1.22 | 1.39 |
+| zstd | 1.51 | 1.70 |
+| SQLite | 1.36 | 1.49 |
+| SHA-256 | 0.84 | 1.09 |
+| Lua | 1.32 | 1.30 |
+
+Where it goes (millions of instructions):
+
+- zlib, 870 in all: `inflate_fast` 490, because that function no longer fits its share of the scratch memory and falls back; `deflate_slow` 200, loads through pointers
+  that are repeated (1030 -> 1740): remembered memory and loop memory keep a location by its base *register*, and the base is a slot now; `adler32_z` 110, moves.
+- zstd, 330: `ZSTD_decompressSequences` 280 and `ZSTD_encodeSequences` 100, the same repeated loads and values that no longer fit; `ZSTD_count` 130, compares and moves; `ZSTD_execSequence` gains 140.
+- Not looked at: SQLite, SHA-256.
+
+So the allocation itself does not need the old stage. What needs it are the stages behind it that look for values in registers: remembered memory (`o2m_stage`), loop memory
+(`o2p_stage`), the loop stage, and the value pass that cleans up after them. Step 5 is to run those on the result of the lift. Two ways: move them behind this stage
+(then they need free registers, and the assignment has to leave some or run again), or let them take a slot for a register name, which the webs already do.
+
+## 12. Code placement in Lua (not allocation)
+
+For whoever takes it up. Measured 2026-12-31 on a Ryzen 9 8945HX (Zen 4), `fib(32)`.
+
+- Two builds of the same source by the same compiler (`GPUCC_VREGS=1` and `0x81`, commit 9ad20d7 and the one before it): 2,192.87 million instructions each, 550 and 486 million cycles. In `luaD_precall` the code is the same op for op; in
+  `luaV_execute` the sequences that were compared (entry, fetch, `OP_CALL`, `OP_RETURN`) differ in r14 for r15. The functions start at 0x418fc0 / 0x440440 in one and 0x418f80 / 0x440080 in the other, and the indirect jump's block
+  lies 0x40b0 / 0x4090 bytes into `luaV_execute`.
+- The difference stays for all 8 shifts of the whole program by 16 bytes (1.27 to 1.32 against 1.08 to 1.16 of gcc's cycles) and for 8 random link orders (1.20 to 1.38 against 1.04 to 1.14), and does not depend on the frame size. So it is
+  something between places *inside* `luaV_execute`.
+- Mispredicted branches are equal (0.92 and 0.87 million), all ops come from the op cache in both. What differs is the time the op queue is empty (event 0xA9): 88 and 26 million cycles, which is the whole difference. gcc's build has 12, other
+  builds of ours 12 to 101.
+- `GPUCC_LOOP_ALIGN` 0, 1, 16, 32, 64: 475, 481, 518, 566, 539 million cycles, with 19, 14, 47, 38, 41 in an empty queue: it moves the handlers, in no visible order.
+- SQLite spends 0.25 (gcc) and 0.37 to 0.44 (ours) of gcc's cycles the same way, much of it probably instruction cache misses.
+
+To compare allocations, subtract that event (`PERF_TYPE_RAW`, 0xA9) from the cycles.
