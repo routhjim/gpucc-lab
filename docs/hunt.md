@@ -66,7 +66,7 @@ Looked at and left:
 - **FreeBench neural** (83%, `Tmatrix[row][i] * v[i]` with a `float **`: "array shape"): with the row pointer taken out by hand 850M -> 441M instructions but only 248M -> 234M cycles (-5.5%):
   the sum stays in the source's order and waits for each addition. gcc: 206M. The next candidate for a small job.
 - **Shootout matrix, Stanford FloatMM** (were 3.6x and 2.6x behind): done, see [vectorize.md](vectorize.md), "A sum inside". Instructions in millions, before, now, gcc -O3: matrix 30858, 15669 (13644 with an overlapping last vector), 7893; FloatMM 3742, 733, 1013.
-- **spectral-norm** ("call", 1.56x for gcc): belongs to the table below.
+- **spectral-norm** ("call", 1.56x for gcc): done, see the end of this page.
 - **oourafft, pifft** (steps of 2 or 4, "header"): complex groups of elements; gcc gets 1.18x and 1.05x from its vectoriser.
 - **Crystal_Cholesky, ludcmp** (floating-point sums over columns): 5% of the time, at most 1.1x for gcc.
 - **Counts that mean nothing for speed**: "statement" (mostly outer loops), "indirect subscript", "unary operator", "name is not an arithmetic scalar": hot only in loops that gcc does not vectorise either
@@ -79,7 +79,6 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 | program | ratio | function | what is different |
 |---|---:|---|---|
-| BenchmarkGame spectral-norm | 4.0 | `eval_A_times_u` | inlined now; `Au[i] += ...` is loaded and stored in every pass (`Au` and `u` may overlap), gcc computes the terms, division included, two at a time and adds them in order |
 | Trimaran enc-pc1 | 2.5 | `code` | (3.3 before `GPUCC_GLOBMEM`) `lea g(%rip),r` in front of every access, 40% of the instructions: gcc has the address in the operand; a store that both arms of an `if` overwrite; 32-byte loop as two vectors |
 | BenchmarkGame recursive | 2.8 | `ack`, `tak`, `fibFP` | recursion inlined, the last call as a jump |
 | CoyoteBench huffbench | 2.5 | `compdecomp` | 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
@@ -93,8 +92,7 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 ### Left from the worst programs (2027-01-01)
 
 - **huffbench**: 4.6 times gcc's wrong guesses (1.70e9 to 0.37e9). By hand first: both arms of `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` computed, then `cmov`. Every search down a tree by bits has this form.
-- **spectral-norm**: vectorise the terms of an in-order floating-point sum (`int` arithmetic, conversion, division), add them one by one. 74 refused loops have a
-  floating-point reduction.
+- **spectral-norm**: done, one lane per `i` ([vectorize.md](vectorize.md), "A sum inside"): 2718M -> 634M instructions, gcc 1461M.
 - **recursive**: 1.9 times the instructions: values saved around every call in the frame, `movslq` of `int` arguments, the last call not a jump.
 - **Wrong code, open, older than this work**: `__asm__ volatile("addl $5, %0" : "+m"(*pi) : : "memory")` with a global `int *pi` uses `pi(%rip)`, the pointer itself, as the operand
   (not with `-fPIC`; a parameter `p` is right).
