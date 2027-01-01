@@ -1865,6 +1865,22 @@ __host__ __device__ __noinline__ void vr_coalesce(SY& sy, VrS& s, uint32_t lane,
 // Behind a store or a load of the slot a register has its value. The loads behind it in the same block read that register, if it or another one is free
 // so long and nothing writes the slot or the register in between. The webs are all placed by now: a web of this block may change its register, all others stay.
 // (A store that is read back at once makes what follows wait for it.) Each block by itself.
+// (A slot that has to be in memory because its address is out as well, up to anything that could write it: all but what is known to be harmless.)
+__host__ __device__ __noinline__ bool vr_writes(const VrS& s, const IrOp& o, int64_t lo, int64_t hi) {      // may o write bytes [lo, hi) of the frame, whose address may be out?
+    if (ir_is_mem_op(o.op) || o.op == IR_LEA) {
+        bool st; vr_acc(o.op, st);
+        if (o.op == IR_MOVSD_MX || o.op == IR_MOVSS_MX) st = true;
+        if (o.op >= IR_K_FIRST && o.op <= IR_K_LAST) return true;
+        if (!st) return false;
+        if (o.r1 != RBP || ir_has_idx(o)) return true;
+        int64_t l, h; bool t; vr_bytes(o, l, h, t);
+        return l == 0 || (l < hi && h > lo);
+    }
+    if (o.op == IR_NOP || (o.op == IR_FRAME_KILL && o.r1 == 0u)) return false;
+    if (o.op == IR_VEX) return (o.aux & VX_STORE) != 0u;
+    const O2Du du = o2_du(o);
+    return !(du.prop & O2P_PURE) || (du.prop & (O2P_CALL | O2P_BAIL));
+}
 __host__ __device__ __noinline__ void vr_near_from(VrS& s, uint32_t i, uint32_t e) {
     const uint32_t* q = s.REC + 4u * i;
     VrOp d; vr_decode(s, s.Q[i], d);
@@ -1872,11 +1888,14 @@ __host__ __device__ __noinline__ void vr_near_from(VrS& s, uint32_t i, uint32_t 
     const uint8_t kind = s.Q[i].op;
     const uint32_t wl = s.SD[(s.WF[w] >> 16) - 16u] & 7u;
     if (!d.st && !(wl == 3u && kind == IR_MOV_RM64) && !(wl == 2u && kind == IR_MOV_RM32)) return;
+    const bool out = (s.WF[w] & VR_PIN) != 0u;
+    const int64_t lo = -(int64_t)(s.SD[(s.WF[w] >> 16) - 16u] >> 3) * 4 - 4, hi = lo + (1 << wl);
     uint32_t at[8], n = 0u;
     for (uint32_t k = i + 1u; k < e && n < 8u; k++) {
         const uint32_t* p = s.REC + 4u * k;
         VrOp x; vr_decode(s, s.Q[k], x);
         if (p[3] == w + 1u) { if (x.st) break; if (s.NR[k] == 0u) at[n++] = k; }
+        else if (out && vr_writes(s, s.Q[k], lo, hi)) break;
         if (((x.f & VR_D1) && p[0] == rw + 1u) || ((x.f & VR_D2) && p[1] == rw + 1u) || (x.slot && x.st && p[3] == rw + 1u)) break;      // (the op itself may still read it)
     }
     const uint32_t c0 = s.WF[rw] & 0xFFu;
@@ -1910,8 +1929,14 @@ __host__ __device__ __noinline__ void vr_near_from(VrS& s, uint32_t i, uint32_t 
     }
 }
 template <class SY>
-__host__ __device__ __noinline__ void vr_near(SY& sy, VrS& s) {
+__host__ __device__ __noinline__ void vr_near(SY& sy, VrS& s, uint32_t lane, uint32_t* VO) {      // VO: slots of volatile objects, which are read as often as the source says
     for (uint32_t i = s.c0; i < s.c1; i++) s.NR[i] = 0u;
+    for (uint32_t w = lane; w < s.WV; w += VrLanes<SY>::N) VO[w] = 0u;
+    sy.sync();
+    for (uint32_t i = s.c0; i < s.c1; i++) if (s.Q[i].op == IR_FRAME_KILL && s.Q[i].r1 == 2u) {
+        int64_t l, h; vr_addr(s.Q[i], l, h);
+        vr_overlap(s, l, h, [&](uint32_t v, bool) { vr_or(&VO[v >> 5], 1u << (v & 31u)); });
+    }
     sy.sync();
     for (uint32_t b = s.b0; b < s.b1; b++) {
         const uint32_t e = s.BS[b + 1u];
@@ -1919,7 +1944,8 @@ __host__ __device__ __noinline__ void vr_near(SY& sy, VrS& s) {
             const uint32_t* q = s.REC + 4u * i;
             if (!q[3] || s.NR[i]) continue;
             const uint32_t f = s.WF[q[3] - 1u];
-            if ((f & 0xFFu) != VR_MEM || (f & VR_PIN)) continue;
+            const uint32_t v = f >> 16;
+            if ((f & 0xFFu) != VR_MEM || ((VO[v >> 5] >> (v & 31u)) & 1u)) continue;
             VrOp d; vr_decode(s, s.Q[i], d);
             const uint32_t r = d.st ? q[1] : q[0];
             if (!r || (s.WF[r - 1u] & 0xFFu) >= 16u || (s.WF[r - 1u] & VR_SHARED)) continue;
@@ -2276,7 +2302,7 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
     if (!(s.mode & VR_NOCOAL)) { vr_order(sy, s, lane, true); for (int k = 0; k < 2; k++) { vr_coalesce(sy, s, lane, 2); vr_local(sy, s, lane, true); } }
     VR_LAP(9);
     s.NR = nullptr;
-    if ((s.mode & VR_NEAR) && s.NS) { s.NR = s.get(s.m); if (s.full()) return VR_ROOM; vr_near(sy, s); }
+    if ((s.mode & VR_NEAR) && s.NS) { s.NR = s.get(s.m); uint32_t* const VO = s.get(s.WV); if (s.full()) return VR_ROOM; vr_near(sy, s, lane, VO); }
     uint32_t bad = 0u;
     const uint32_t nsave = vr_walk<VR_VERIFY>(s, lane, s.id0, bad);
 #ifdef VR_WHY
