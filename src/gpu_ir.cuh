@@ -301,6 +301,8 @@ __host__ __device__ inline void ir_p32_stub(const IrOp& o, P32Stub& t) {
 // op. Without it an access may be volatile: it may move or become a memory operand, but it happens
 // exactly as often as in the source, at its width, and in order with every other such access.
 #define IR_FL_PLAIN 0x02u
+// Bit 32 of `imm` in IR_LEA_RIP_RELOC / IR_MOV_RIP_GOT (the symbol is in the lower half): another symbol may name the same storage.
+#define IR_SYM_SHARED (1ull << 32)
 #define IR_FL_INV   0x40u   // on a load, between o2i_stage and the end of the loop stage only (gpu_ir_invload.cuh)
 // IrOp::flags bit 2, on a floating-point load or store of a frame slot: the slot stays in memory (some
 // `lea` covered it before the optimizer ran: a volatile local, or one whose address is taken). Set by
@@ -891,6 +893,8 @@ struct X64IrRec {
     }
     // tls: not the address but the distance from the thread pointer (r2 = 1)
     __device__ __forceinline__ void mov_rip_got(uint8_t d, uint32_t sym_id, uint8_t tls = 0u) { emit_ir(IR_MOV_RIP_GOT, d, tls, sym_id); }
+    // the address of symbol sym_id, just emitted: see IR_SYM_SHARED
+    __device__ __forceinline__ void mark_shared() { if (pos != 0u && pos <= cap) ops[pos - 1u].imm |= IR_SYM_SHARED; }
     __device__ __forceinline__ void mov_sym_32s(uint8_t d, uint32_t sym_id) { emit_ir(IR_MOV_SYM_32S, d, 0, sym_id); }
 
     __device__ __forceinline__ void add_rr64(uint8_t d, uint8_t s)  { emit_ir(IR_ADD_RR64, d, s); }

@@ -194,7 +194,7 @@ Which loads and stores take part:
   that may write, and at a store its fact word does not rule out. Two places in the frame are
   compared by their bytes.
 
-Worth of the last point (instructions, cycles): power -0.3%, -4.8%; whetstone -15%, -6%; oourafft -0.2%, 0;
+Worth of the last point (instructions, cycles; two builds): power -0.3% and -1.7%, -5% and more; whetstone -15%, -6%; oourafft -0.2%, 0;
 bh, almabench 0. Before it was built, samples of 45 floating-point programs were searched for reloads of a
 value known in the same run of code: none worth naming in PolyBench (deriche 0.9% of the instructions),
 lavaMD, nbody, spectral-norm, himeno. almabench shows 16%, but its values live across calls. Tests:
@@ -217,6 +217,13 @@ fold such addresses. What ends an entry:
   if a jump from behind reaches it. So an entry lives across the join of an `if` / `else`, but never
   into a loop or around one. Registers that took the value behind the first of those jumps are
   forgotten at the label.
+
+**Named objects** (`GPUCC_GLOBMEM`, on; tests `globmem.c`, `fuzz_globmem.py`). The address of a global is made anew at every access, often in the same
+register, so an entry filed under that register ended with the next access. A location whose base is `lea r,[rip + sym]` or an address from the GOT
+(and what is a known distance from it) is filed under the symbol instead. Two accesses through different symbols do not overlap, elements of
+arrays with a variable index included, unless one symbol may share its storage (`IR_SYM_SHARED`: an alias, a name given in assembler, a weak symbol, everything
+under `-mcmodel=kernel`). A pointer is compared with a global by `irf_may_alias()` as before. In loops, `o2p_syms` puts the addresses of the objects that
+the loop loads and stores in front of it, and they are places like any other. flops-2: 3.15 -> 1.0 times gcc's cycles; enc-pc1: -26% instructions.
 
 A store is only removed if, since it, there was no load that may overlap, no call, no jump and no
 jump target.
@@ -264,8 +271,7 @@ stored, and the core needs several cycles to hand a store to a load. The number 
 - **Order**: liveness, the stage, value pass, dead code removal and coalescing for the functions it changed.
 
 zlib: -9.1% cycles at the same number of instructions (`deflate_slow`: `strstart`, `prev_length`, `ins_h`); 70 of 1743 functions of SQLite change; 2 ms
-more for sqlite3.c. `GPUCC_LOOPMEM=0` switches it off. Left: places `[r + i * s]` with an `i` the loop does not change, globals (their
-address is taken in the loop until the loop stage moves it out), loops with calls.
+more for sqlite3.c. `GPUCC_LOOPMEM=0` switches it off. Left: places `[r + i * s]` with an `i` the loop does not change, loops with calls.
 Tests: `tests/hip/loopmem.c`, `tests/hip/fuzz_tricks.py`.
 
 ## Loop depth and cold marks in the frame-slot stage

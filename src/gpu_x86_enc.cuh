@@ -299,6 +299,7 @@ struct X64Asm {
         add_reloc(pos, data_off, -5, R_X86_64_PC32, REL_DATA);
         emit32(0); emit8(0x01);
     }
+    __device__ __forceinline__ void mark_shared() {}       // (IR recorder only)
     // RIP-relative GOT load (PIE-safe address of external symbol!)
     __device__ __forceinline__ void mov_rip_got(uint8_t dst, uint32_t sym_id, uint8_t tls = 0u) {
         rex(true, dst, 0, 0); emit8(0x8B); modrm(0, dst, 5);

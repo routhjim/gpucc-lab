@@ -311,7 +311,7 @@ So for Lua compare instructions, or compare cycles only between builds in which 
 What is left in power is in three arrays of two doubles in `optimize_node` (-0x30, -0x40, -0x50), whose addresses go to `make_orthogonal` inside the loop. They are really escaped: this stage counts them as read and written from there to
 the end of their scope, so ignoring `IR_FL_NOREG` would not free them, and the open question below does not matter for power. The values the stage could own are mostly written once and read in a loop with calls, which lose every XMM register;
 even without that loss they are worth nothing measurable. **The 6% belong to the remembered-memory stage:** a stored or loaded `double` stays known until the next call or store that may reach it, and a load of it becomes `movaps`. It
-left these out then; it takes them now (`GPUCC_XMEM`, docs/facts.md): power -4.8%. Across blocks nothing was measured beyond the bound above; lavaMD was not repeated.
+left these out then; it takes them now (`GPUCC_XMEM`, docs/facts.md): power -5%. Across blocks nothing was measured beyond the bound above; lavaMD was not repeated.
 
 The design as it was, should a program turn up that needs it:
 
