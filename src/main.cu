@@ -1282,8 +1282,6 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         auto tw_s3 = std::chrono::high_resolution_clock::now();
         // Compile errors from the back end: report them by input file; the objects of those TUs are
         // removed once they have been written, and the exit status is non-zero.
-        if (!opt.no_warnings) for (const auto& w : obj_out.warnings)
-            fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
         {   // an error of the preprocessor explains what the checker and the back end say about the same file
             const auto fe = gpu_frontend_errors();
             bool all = false; for (const auto& e : fe) all |= e.first >= w_count;
@@ -1300,10 +1298,19 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
                 b.insert(b.begin(), fe.begin(), fe.end());
             }
         }
+        // Where: the line for a name that is not declared (the checker saw its first use), else the file
+        auto place = [&](const std::pair<uint32_t, std::string>& x) -> std::string {
+            if (x.first >= w_count) return "?: ";
+            const size_t q = x.second.find('\''), e = q == std::string::npos ? q : x.second.find('\'', q + 1);
+            std::string at;
+            if (e != std::string::npos && (x.second.find("undeclared") != std::string::npos || x.second.find("implicit declaration") != std::string::npos)) at = gpu_frontend_place_of(x.first, x.second.substr(q + 1, e - q - 1));
+            return at.empty() ? opt.inputs[wave_order[w_start + x.first]] + ": " : at;
+        };
+        if (!opt.no_warnings) for (const auto& w : obj_out.warnings) fprintf(stderr, "gpucc: warning: %s%s\n", place(w).c_str(), w.second.c_str());
         for (const auto& er : obj_out.errors) {
             compile_err = true;
             if (er.first < w_count) {
-                fprintf(stderr, "gpucc: error: %s: %s\n", opt.inputs[wave_order[w_start + er.first]].c_str(), er.second.c_str());
+                fprintf(stderr, "gpucc: error: %s%s\n", place(er).c_str(), er.second.c_str());
                 failed_outputs.push_back(w_start + er.first);
             } else {
                 fprintf(stderr, "gpucc: error: %s\n", er.second.c_str());

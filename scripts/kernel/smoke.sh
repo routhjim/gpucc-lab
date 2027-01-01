@@ -33,7 +33,7 @@ if [ -z "$list" ]; then
              -e '^arch/x86/purgatory/' -e '^arch/x86/entry/vdso/' -e '^drivers/firmware/efi/libstub/' |
      grep '\.c$' | while read -r c; do [ -f "$c" ] && echo "$c"; done | sort) > "$list"
   # left over from a configuration that had it; without the option it is not valid C (docs/linux-kernel.md)
-  grep -q '^CONFIG_JUMP_LABEL=y' "$KREF/.config" || sed -i '\#^kernel/jump_label\.c$#d' "$list"
+  grep -q '^CONFIG_JUMP_LABEL=y' "$KREF/.config" || sed -i '\#^\(arch/x86/\)\?kernel/jump_label\.c$#d' "$list"
 fi
 grep -v '^#' "$gcc_only" | grep . > "$work/gcc-only.lst"
 grep -vxFf "$work/gcc-only.lst" "$list" > "$work/use.txt"
