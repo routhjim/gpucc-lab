@@ -114,8 +114,9 @@ __device__ __noinline__ uint32_t o2e_plan(const IrOp* __restrict__ ops, uint32_t
         if (need > win) { win = 0u; break; }
         // the flags must be dead at `cont`
         bool dead = false;
-        for (uint32_t k = cont; k < n && k < cont + 24u; k++) {
+        for (uint32_t k = cont, c = 0u; k < n && k < cont + 256u && c < 40u; k++) {     // (c: ops that are code. A zero made by `pxor` writes no flags)
             if (o2e_nop(ops[k])) continue;
+            c++;
             const O2Du du = o2_du(ops[k]);
             if ((du.use & O2_FLAGS) || (du.prop & (O2P_BRANCH | O2P_BAIL))) break;
             if ((o2_wr(du) & O2_FLAGS) && !(du.prop & O2P_MAYFLAGS)) { dead = true; break; }
