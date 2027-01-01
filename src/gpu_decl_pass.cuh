@@ -4949,7 +4949,16 @@ static __device__ __noinline__ GlobalInitVal eval_global_scalar_init(TokCursor& 
     }
 
     uint8_t ct = 0;
-    res.ival = parse_const_expr(cur, env, depth + 1, &ct, ltabs);
+    const uint32_t from = cur.pos;
+    {
+        ConstEval ev{cur, env, depth + 1, ltabs};
+        res.ival = ev.eval_cond(); ct = ev.last_ct;
+        if (ev.saw128) {   // (fval: the whole value, for a floating-point object)
+            cur.pos = from;
+            if (eval_global_float_init(cur, env, depth, ltabs, res)) { if (!res.is_float) { res.is_float = true; } return res; }
+            tu_diag(env, TUD_INT128);
+        }
+    }
     res.is_unsigned_int = ct == 3;
     return res;
 }
@@ -4985,7 +4994,7 @@ __device__ inline void write_data_scalar(TuEnv& env, uint32_t data_off, uint32_t
         memcpy(dst, &bits, 8);
     } else {
         uint64_t u = (uint64_t)v.ival;
-        if (t.kind == TY_BOOL) u = (u != 0) ? 1 : 0;
+        if (t.kind == TY_BOOL) u = (v.is_float ? v.fval != 0.0 : u != 0) ? 1 : 0;
         for (uint32_t i = 0; i < t.size && i < 8; i++) dst[i] = (uint8_t)((u >> (i * 8)) & 0xFF);
     }
 }

@@ -2045,6 +2045,8 @@ struct FuncCompilerT {
     }
 
     // ---- Load / Store helpers ----
+    // Where an argument of type t goes that is passed on the stack, from offset `off` on (SysV: 8 or, for __int128 and structures with one, 16 bytes)
+    __device__ static __forceinline__ int stack_arg_at(int off, const TypeRec& t) { return t.align > 8u ? (off + 15) & ~15 : off; }
     // An integer constant expression inside a function: it may take the size of a local, or name a local enumerator
     __device__ __noinline__ int64_t const_expr_here(TokCursor& c) {
         LocalTypedefTable lt = get_ltabs();
@@ -3643,7 +3645,7 @@ struct FuncCompilerT {
             if (ty_is_agg(at)) {
                 if (args[i].is_agg_mem) {
                     args[i].on_stack = true;
-                    stack_qwords += (int)((at.size + 7) / 8);
+                    stack_qwords = stack_arg_at(stack_qwords * 8, at) / 8 + (int)((at.size + 7) / 8);
                 } else {
                     int need_gp = (args[i].cls_lo == SYSV_INT ? 1 : 0) + (args[i].n_eb == 2 && args[i].cls_hi == SYSV_INT ? 1 : 0);
                     int need_fp = (args[i].cls_lo == SYSV_SSE ? 1 : 0) + (args[i].n_eb == 2 && args[i].cls_hi == SYSV_SSE ? 1 : 0);
@@ -3652,7 +3654,7 @@ struct FuncCompilerT {
                         fp_idx += need_fp;
                     } else {
                         args[i].on_stack = true;
-                        stack_qwords += (int)((at.size + 7) / 8);
+                        stack_qwords = stack_arg_at(stack_qwords * 8, at) / 8 + (int)((at.size + 7) / 8);
                     }
                 }
             } else if (ty_is_float(at)) {
@@ -3679,6 +3681,7 @@ struct FuncCompilerT {
             const TypeRec& at = env->types[args[i].tid];
             if (ty_is_agg(at)) {
                 int nq = (int)((at.size + 7) / 8);
+                stk_off = stack_arg_at(stk_off, at);
                 for (int q = 0; q < nq; q++) {
                     a.mov_rm64(RAX, RBP, args[i].rbp_off + q * 8);
                     a.mov_mr64(RSP, stk_off + q * 8, RAX);
@@ -11269,6 +11272,7 @@ struct FuncCompilerT {
                 if (!fast_ret) {
                     ExprVal rv = gen_expr(depth + 1);
                     uint32_t rvt = ty_decay(*env, rv.type_id);
+                    if (ty_is_i128(env->types[ret_tid])) { emit_cast(rvt, ret_tid); rvt = ret_tid; }
                     if (ty_is_agg(env->types[ret_tid]) && env->types[ret_tid].size > 0) {
                         if (!ty_is_agg(env->types[rvt])) {
                             // Already scalar value in RAX (e.g. cast/bit-pattern return of <=8B struct) — do NOT deref!
@@ -11476,6 +11480,7 @@ struct FuncCompilerT {
                     }
                 } else {
                     int nq = (int)((pt.size + 7) / 8);
+                    caller_stk_off = stack_arg_at(caller_stk_off, pt);
                     for (int q = 0; q < nq; q++) {
                         a.mov_rm64(R10, RBP, caller_stk_off + q * 8);
                         a.mov_mr64(RBP, slot + q * 8, R10);
