@@ -105,6 +105,15 @@ cc -fvectorize-report $T/tricks.c -o $W/tr.vec; cp $W/cc.err $W/tr.rep; NP=$(gre
 [ -x $W/tr.vec ] && timeout 60 $W/tr.vec | cmp -s - $W/tr.ref && [ "$NP" = 5 ] && [ "$NX" = 4 ] && ! grep -qE ": (n_[a-z]+|m_diffhdr): .*(split at|exchanged)" $W/tr.rep \
   && ok "tricks: $NP split loops, $NX nests, equal to gcc" || bad "tricks ($NP split, $NX nests)"
 GPUCC_VECTORIZE=0 cc $T/tricks.c -o $W/tr.off && timeout 60 $W/tr.off | cmp -s - $W/tr.ref && ok "tricks, vectoriser off" || bad "tricks, vectoriser off"
+
+# 7b. constant trip counts inside another loop, loops that count down to zero; look-alikes stay as they are
+gcc -O1 -w $T/tight.c -o $W/ti.gcc && $W/ti.gcc > $W/ti.ref
+cc -fvectorize-report $T/tight.c -o $W/ti.vec; cp $W/cc.err $W/ti.rep
+[ -x $W/ti.vec ] && timeout 60 $W/ti.vec | cmp -s - $W/ti.ref && [ "$(grep -c "kept over the enclosing loop" $W/ti.rep)" = 8 ] && [ "$(grep -c "counted instead.*elements per vector" $W/ti.rep)" = 4 ] \
+  && ! grep -qE ": (moves|reads_sum|reads_row|overlap|sad24|sad_h): .*kept over|: d_sum: .*counted" $W/ti.rep && grep -q ": given: .*1 overlap test" $W/ti.rep && grep -q ": st: .*1 overlap test" $W/ti.rep && ok "constant trip counts, countdowns" || bad "constant trip counts, countdowns"
+GPUCC_VECTOR_TIGHT=0 cc -fvectorize-report $T/tight.c -o $W/ti.off; [ -x $W/ti.off ] && timeout 60 $W/ti.off | cmp -s - $W/ti.ref && ! grep -qE "kept over|counted instead" $W/cc.err && ok "the same with GPUCC_VECTOR_TIGHT=0" || bad "the same with GPUCC_VECTOR_TIGHT=0"
+for k in 1 2 3; do python3 $T/fuzz_tight.py $k 60 > $W/ft$k.c; gcc -O1 -fwrapv -ffp-contract=off -w $W/ft$k.c -o $W/ft.gcc && $W/ft.gcc > $W/ft.ref
+  cc $W/ft$k.c -o $W/ft.vec && timeout 60 $W/ft.vec | cmp -s - $W/ft.ref && ok "60 random loops of these kinds, seed $k" || bad "60 random loops of these kinds, seed $k"; done
 # 6. the twelve loop kernels: checksums equal to gcc's
 gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loops.c -lm -o $W/loops.vec \
   && [ "$($W/loops.gcc | awk '{print $1, $2}')" = "$(timeout 120 $W/loops.vec | awk '{print $1, $2}')" ] && ok "loop kernels with -fvectorize" || bad "loop kernels with -fvectorize"

@@ -1699,6 +1699,15 @@ struct FuncCompilerT {
         }
         // O(1) peel wrapping parentheses `( ... )` using d_match!
         peel_outer_parens(s, e);
+        // `sizeof v`, `sizeof *p` without parentheses, v and p locals (`memcpy(&v, q, sizeof v)` is then a load, not a call)
+        if ((e - s == 2u || (e - s == 3u && __ldg(cur.kinds + s + 1u) == TK_STAR)) && __ldg(cur.kinds + s) == TK_SIZEOF && __ldg(cur.kinds + e - 1u) == TK_IDENT) {
+            const int32_t li = find_local(__ldg(cur.vals + e - 1u), cur.src + __ldg(cur.offs + e - 1u), __ldg(cur.lens + e - 1u));
+            if (li >= 0 && sc->locals[li].kind == 0) {
+                uint32_t t = sc->locals[li].type_id;
+                if (e - s == 3u) t = env->types[t].kind == TY_PTR ? env->types[t].base : UINT32_MAX;
+                if (t < env->max_types && env->types[t].size > 0 && env->types[t].kind != TY_VOID && env->types[t].kind != TY_FUNC) { out_val = (int64_t)env->types[t].size; return true; }
+            }
+        }
         if (e - s == 1) {
             uint8_t k0 = __ldg(cur.kinds + s);
             if (k0 == TK_INT || k0 == TK_CHAR) { out_val = (int64_t)__ldg(cur.vals + s); return true; }
