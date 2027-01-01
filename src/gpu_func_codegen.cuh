@@ -2045,6 +2045,11 @@ struct FuncCompilerT {
     }
 
     // ---- Load / Store helpers ----
+    // An integer constant expression inside a function: it may take the size of a local, or name a local enumerator
+    __device__ __noinline__ int64_t const_expr_here(TokCursor& c) {
+        LocalTypedefTable lt = get_ltabs();
+        return eval_const_expr_lt(c, *env, &lt, 0);
+    }
     // Load scalar of type `tid` from address in `base_reg + disp` into RAX (int/ptr) or XMM0 (float/double)
     __device__ __noinline__ void emit_load_slow(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0) {
         const TypeRec& t = env->types[tid];
@@ -2334,14 +2339,18 @@ struct FuncCompilerT {
         a.mov_mr64(RBP, s + 8, RDX);
         a.lea(RAX, RBP, s, 16);
     }
-    // A function of the compiler's run-time library (libgcc), its arguments in their registers
-    __device__ __noinline__ void i128_lib_call(const char* name) {
+    // A function of the compiler's run-time library (libgcc). Its arguments come from frame slots: n 128-bit ones at s0 and s1, or
+    // (n = 0) a floating-point one at s0. They are loaded in one run directly in front of the CALL, where o2_call_arg_regs looks.
+    __device__ __noinline__ void i128_lib_call(const char* name, uint32_t nargs, int32_t s0, int32_t s1, bool f32) {
         uint32_t n = 0; while (name[n]) n++;
         const int32_t sym = find_or_add_extern_func(name, n, TID_I128);
         a.mov_rr64(R11, RSP);
         a.sub_ri64(RSP, 16);
         a.and_ri64(RSP, -16);
         a.mov_mr64(RSP, 0, R11);
+        if (nargs >= 1u) { a.mov_rm64(RDI, RBP, s0); a.mov_rm64(RSI, RBP, s0 + 8); }
+        if (nargs >= 2u) { a.mov_rm64(RDX, RBP, s1); a.mov_rm64(RCX, RBP, s1 + 8); }
+        if (nargs == 0u) { if (f32) a.movss_xm(XMM0, RBP, s0); else a.movsd_xm(XMM0, RBP, s0); }
         a.call_sym((uint32_t)sym);
         a.mov_rm64(RSP, RSP, 0);
     }
@@ -2419,9 +2428,7 @@ struct FuncCompilerT {
             return TID_I32;
         }
         if (op == TK_SLASH || op == TK_PERCENT) {
-            a.mov_rm64(RDI, RBP, l); a.mov_rm64(RSI, RBP, l + 8);
-            a.mov_rm64(RDX, RBP, r); a.mov_rm64(RCX, RBP, r + 8);
-            i128_lib_call(op == TK_SLASH ? (uns ? "__udivti3" : "__divti3") : (uns ? "__umodti3" : "__modti3"));
+            i128_lib_call(op == TK_SLASH ? (uns ? "__udivti3" : "__divti3") : (uns ? "__umodti3" : "__modti3"), 2u, l, r, false);
             i128_result();
             return res;
         }
@@ -2484,7 +2491,9 @@ struct FuncCompilerT {
         if (t128 && !f128) {
             if (ty_is_float(f)) {
                 const bool u = t.kind == TY_U128, f32 = f.kind == TY_F32;
-                i128_lib_call(f32 ? (u ? "__fixunssfti" : "__fixsfti") : (u ? "__fixunsdfti" : "__fixdfti"));
+                const int32_t k = alloc_stack(8, 8);
+                if (f32) a.movss_mx(RBP, k, XMM0); else a.movsd_mx(RBP, k, XMM0);
+                i128_lib_call(f32 ? (u ? "__fixunssfti" : "__fixsfti") : (u ? "__fixunsdfti" : "__fixdfti"), 0u, k, 0, f32);
                 i128_result();
                 return;
             }
@@ -2507,9 +2516,9 @@ struct FuncCompilerT {
             }
             if (ty_is_float(t)) {
                 const bool u = f.kind == TY_U128, f32 = t.kind == TY_F32;
-                a.mov_rm64(RDI, RAX, 0);
-                a.mov_rm64(RSI, RAX, 8);
-                i128_lib_call(f32 ? (u ? "__floatuntisf" : "__floattisf") : (u ? "__floatuntidf" : "__floattidf"));
+                const int32_t k = alloc_stack(16, 16);
+                i128_operand(RAX, from_tid, k);
+                i128_lib_call(f32 ? (u ? "__floatuntisf" : "__floattisf") : (u ? "__floatuntidf" : "__floattidf"), 1u, k, 0, false);
                 return;
             }
             a.mov_rm64(RAX, RAX, 0);
@@ -2640,9 +2649,11 @@ struct FuncCompilerT {
             }
         }
         if (env->types[tid].kind == TY_I128 || env->types[tid].kind == TY_U128) {
-            a.mov_rm64(RCX, RAX, 8);
-            a.mov_rm64(RAX, RAX, 0);
-            a.or_rr64(RAX, RCX);
+            a.mov_rm64(RCX, RAX, 8);   // (RAX keeps the address: `a ?: b` uses it)
+            a.mov_rm64(R11, RAX, 0);
+            a.or_rr64(R11, RCX);
+            a.test_rr64(R11, R11);
+            return a.jcc_rel32(jump_if_zero ? CC_E : CC_NE);
         }
         a.test_rr64(RAX, RAX);
         return a.jcc_rel32(jump_if_zero ? CC_E : CC_NE);
@@ -4688,7 +4699,7 @@ struct FuncCompilerT {
             cur.pos++; cur.match(TK_LPAREN);
             skip_dead_expr(TK_COMMA, TK_RPAREN);
             int64_t os_type = 0;
-            if (cur.match(TK_COMMA)) os_type = parse_const_expr(cur, *env, 0);
+            if (cur.match(TK_COMMA)) os_type = const_expr_here(cur);
             cur.match(TK_RPAREN);
             a.mov_ri64(RAX, (os_type & 2) ? 0ULL : ~0ULL);
             return {TID_U64, false, 0, 0};
@@ -5177,7 +5188,7 @@ struct FuncCompilerT {
                 a.push(RAX);
                 ExprVal iv = gen_expr(depth + 1);
                 cur.match(TK_RBRACK);
-                if (ty_is_float(env->types[iv.type_id])) emit_cast(iv.type_id, TID_I64);
+                if (ty_is_float(env->types[iv.type_id]) || ty_is_i128(env->types[iv.type_id])) { emit_cast(iv.type_id, TID_I64); iv.type_id = TID_I64; }
                 // Handle reversed `idx[ptr]` too!
                 if (env->types[v.type_id].kind != TY_PTR && env->types[v.type_id].kind != TY_ARRAY &&
                     (env->types[iv.type_id].kind == TY_PTR || env->types[iv.type_id].kind == TY_ARRAY)) {
@@ -7942,8 +7953,8 @@ struct FuncCompilerT {
                     uint32_t range_hi = UINT32_MAX;
                     if (cur.kind() == TK_LBRACK) {
                         cur.pos++;
-                        idx = (uint32_t)parse_const_expr(cur, *env, 0);
-                        if (cur.match(TK_ELLIPSIS)) range_hi = (uint32_t)parse_const_expr(cur, *env, 0);
+                        idx = (uint32_t)const_expr_here(cur);
+                        if (cur.match(TK_ELLIPSIS)) range_hi = (uint32_t)const_expr_here(cur);
                         cur.match(TK_RBRACK);
                         if (cur.kind() == TK_DOT || cur.kind() == TK_LBRACK) {
                             int32_t cur_off = base_rbp_off + (int32_t)(idx * esz);
@@ -7956,7 +7967,7 @@ struct FuncCompilerT {
                                     }
                                     cur.pos++;
                                 } else if (cur.match(TK_LBRACK)) {
-                                    uint32_t si = (uint32_t)parse_const_expr(cur, *env, 0);
+                                    uint32_t si = (uint32_t)const_expr_here(cur);
                                     cur.match(TK_RBRACK);
                                     if (env->types[cur_tid].kind == TY_ARRAY) {
                                         cur_tid = env->types[cur_tid].base;
@@ -8032,7 +8043,7 @@ struct FuncCompilerT {
                                     }
                                     cur.pos++;
                                 } else if (cur.match(TK_LBRACK)) {
-                                    uint32_t si = (uint32_t)parse_const_expr(cur, *env, 0);
+                                    uint32_t si = (uint32_t)const_expr_here(cur);
                                     cur.match(TK_RBRACK);
                                     if (env->types[cur_tid].kind == TY_ARRAY) {
                                         cur_tid = env->types[cur_tid].base;
@@ -8515,20 +8526,7 @@ struct FuncCompilerT {
                     else if (pk == TK_RBRACK) { bd--; if (bd == 0) break; }
                     else if (pk == TK_SIZEOF || pk == TK_ALIGNOF || pk == TK_BUILTIN_OFFSETOF || pk == TK_TYPEOF) {
                         // sizeof(local_var) / alignof / offsetof / typeof are compile-time constants, NOT VLAs!
-                        p++;
-                        if (p < cur.end && cur.ts->d_kind[p] == TK_LPAREN) {
-                            int pd = 1; p++;
-                            while (p < cur.end && pd > 0) {
-                                uint8_t qk = cur.ts->d_kind[p];
-                                if (qk == TK_LPAREN) pd++;
-                                else if (qk == TK_RPAREN) pd--;
-                                p++;
-                            }
-                            continue;
-                        } else if (p < cur.end && cur.ts->d_kind[p] == TK_IDENT) {
-                            p++;
-                            continue;
-                        }
+                        p = unevaluated_end(cur, p);
                         continue;
                     }
                     else if (pk == TK_IDENT) {
@@ -8800,7 +8798,7 @@ struct FuncCompilerT {
                                 oc.pos++;
                             }
                             int64_t os_type = 0;
-                            if (oc.match(TK_COMMA)) os_type = parse_const_expr(oc, *env, 0);
+                            if (oc.match(TK_COMMA)) os_type = const_expr_here(oc);
                             l_kk = 1;
                             l_kval = (os_type & 2) ? 0LL : -1LL;
                         } else if (try_extract_global_sym_expr(is, ie, false, gsid, gadd)) {
@@ -10222,9 +10220,9 @@ struct FuncCompilerT {
                     }
                     if (tk == TK_CASE) {
                         TokCursor cc{cur.ts, p + 1, body_rbrace, cur.dscr};
-                        int64_t cv = parse_const_expr(cc, *env, 0);
+                        int64_t cv = const_expr_here(cc);
                         int64_t cv_hi = cv;
-                        if (cc.match(TK_ELLIPSIS)) cv_hi = parse_const_expr(cc, *env, 0);
+                        if (cc.match(TK_ELLIPSIS)) cv_hi = const_expr_here(cc);
                         cc.match(TK_COLON);
                         if (cv < -2147483648LL || cv > 4294967295LL || cv_hi < cv || cv_hi > 4294967295LL || (cv < 0 && cv_hi >= 0)) { whole = true; break; }
                         if (sw_val >= cv && sw_val <= cv_hi && match_pos == UINT32_MAX) match_pos = cc.pos;
@@ -10253,8 +10251,8 @@ struct FuncCompilerT {
                         uint8_t nk = cur.kind();
                         if (nk == TK_CASE || nk == TK_DEFAULT) {
                             if (nk == TK_CASE) {
-                                cur.pos++; parse_const_expr(cur, *env, 0);
-                                if (cur.match(TK_ELLIPSIS)) parse_const_expr(cur, *env, 0);
+                                cur.pos++; const_expr_here(cur);
+                                if (cur.match(TK_ELLIPSIS)) const_expr_here(cur);
                                 cur.match(TK_COLON);
                             } else { cur.pos++; cur.match(TK_COLON); }
                             continue;
@@ -10785,11 +10783,11 @@ struct FuncCompilerT {
                 }
                 if (lk == TK_CASE) {
                     cur.pos++;
-                    int64_t val = parse_const_expr(cur, *env, 0);
+                    int64_t val = const_expr_here(cur);
                     int64_t val_hi = val;
                     if (cur.match(TK_ELLIPSIS)) {
                         // GNU C case range: `case lo ... hi:` (used in Linux kernel & FFmpeg!)
-                        val_hi = parse_const_expr(cur, *env, 0);
+                        val_hi = const_expr_here(cur);
                     }
                     cur.match(TK_COLON);
                     if (switch_depth > 0) {
