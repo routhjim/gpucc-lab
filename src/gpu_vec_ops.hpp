@@ -208,6 +208,11 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     /* F16C */ \
     X(VCVTPH2PS,    1, 2, 0, 0x13, VF_RM,  0, 0) \
     X(VCVTPS2PH,    1, 3, 0, 0x1D, VF_MR,  0, VXF_IMM) \
+    /* words: sums of two products, shifts by a count in a register */ \
+    X(VPMADDWD,     1, 1, 0, 0xF5, VF_RVM, 0, 0) \
+    X(VPSLLW_X,     1, 1, 0, 0xF1, VF_RVM, 0, 0) \
+    X(VPSRLW_X,     1, 1, 0, 0xD1, VF_RVM, 0, 0) \
+    X(VPSRAW_X,     1, 1, 0, 0xE1, VF_RVM, 0, 0) \
     /* fused multiply-add, in the order vec_fma() counts on */ \
     GPUCC_VEC_FMA3(X, 132, 0x98) GPUCC_VEC_FMA3(X, 213, 0xA8) GPUCC_VEC_FMA3(X, 231, 0xB8)
 

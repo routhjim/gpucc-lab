@@ -550,9 +550,11 @@ Conditions as for the exchange of loops (independent instances, a rectangular ne
   both trip counts are literals with a product of at most 4096.
 - **The sum in a function** (Stanford FloatMM: `f(&c[i][j], a, b, i, j)` with `*result = *result + a[row][k] * b[k][col]`): the body of a small function of the same file
   takes the place of the call when it is one such nest and the types of the arguments fit (tested at compile time); dropped again when no vector loop results.
-- Not done: an overlapping last vector instead of scalar code for the remainder (19% fewer instructions than scalar code on 10 x 10 by hand).
+- **The last columns** (`GPUCC_VECTOR_LAP`, as for single loops): what is left behind the passes is done by one more pass that starts so far back that it ends with the last `j`, in the widest form
+  that fits into all passes and is more than half full. It does some `j` twice, which is exact when they store the same again: no range that is read meets a stored one (the tests have said so), and every
+  assigned element is set before it is read. With `c[i][j] += ..` or `s = c[i][j]` the remainder stays scalar. Shootout matrix (10 x 10): instructions 15609M -> 13644M (-12.6%), cycles -11.7%.
 
-Test: `tests/hip/vector/outer.c`, look-alikes included.
+Tests: `tests/hip/vector/outer.c`, look-alikes included; `outerlap.c`: every remainder, known counts, elements that are read first.
 
 ## Index temporaries (`GPUCC_VECTOR_INDEX`, on)
 
@@ -584,6 +586,45 @@ A reduction may have several terms, `r = r ^ (i + 1) ^ a[i]`, if the accumulator
 global variable (`j < J + BLOCK`); no stored range may touch it, one more test at run time. bmm: 4.06 -> 0.12 of gcc -O3, which does not exchange them.
 
 Tests: `tests/hip/vector/counter.c`; `fuzz_ifelse.py` and `fuzz_walk.py` write such loops too.
+
+## Lanes of 16 bits (`GPUCC_VECTOR_WORD`, on)
+
+C computes `(5 * a[i] + b[i] + 16) >> 5` over bytes in `int`. The bits that are stored are the same in lanes of 16 bits as long as every value that a shift, a clip or a
+product looks at fits 16 bits: half the instructions, 16 elements a vector, then 8, then 4 where the loop stores. `src/gpu_vec_word.hpp`; the report says `(in lanes of 16 bits ..)`.
+
+- **What fits** comes from interval arithmetic over the tree, from the types of the elements (`unsigned char` is 0 to 255), literals, `& | ^ << >>`, `abs`, clips and temporaries assigned
+  once. An unknown or overflowing value is anything its type holds, and the loop keeps its lanes of 32 bits. The right shift is arithmetic when the operand fits a signed word and logical when it
+  fits an unsigned one (`(a[i] * 257) >> 8` is taken, `(a[i] * 257 + b[i]) >> 8` is not).
+- **Sums of products** `s += x * y`, also `+=` of several products and values, `s += d * d` with `d = a[i] - b[i]`: `vpmaddwd` and one 32-bit addition for 16 elements, if both factors fit a
+  *signed* word. The order of the lanes does not matter for a sum. The instruction is only out of range when all four factors are -32768, and then right modulo 2^32, which is all a 32-bit
+  sum keeps. Not for sums of 64 bits; `unsigned short` only when shifted or masked to 15 bits.
+- **Factors known at run time**, the weights of an interpolation (`cA * s[i] + cB * s[i + 2] + ..`): one test in front asks whether they are not negative and small enough together
+  (`(cA | cB) >= 0 && cA + cB <= 256`). If not, the 32-bit vectors run, which are there too.
+- **Clips to a byte**, `x < 0 ? 0 : x > 255 ? 255 : x` in any order of the tests and `(x & ~255) ? (-x) >> 31 & 255 : x`, are two saturating packs, or `vpmaxsd` and `vpminsd` (the second
+  spelling not with `-fwrapv`: it differs for the smallest `int`).
+- **Calls of one-line functions**: `static` and nothing but `{ return e; }`, parameters of 4 bytes, `e` made of parameters and literals. The vector loop takes `e`; the scalar loop keeps the call.
+  `(p)[i]` and `(p + 2)[i]`, as macros write them, are elements.
+- **Rows** (`Blocks of rows` above): when no ranges of any two rows touch, a second loop over the rows runs with the constants in registers and nothing asked again. Steps may stand in the header
+  (`for (..; y++, d += ds, s += ss)`), and `p = q; q += e;` is known as a step.
+
+In cycles (Ryzen 9 8945HX, second machine, lowest of 40):
+
+| | before | now | gcc -O3 | gcc -O3 -march=znver4 | intrinsics by hand |
+|---|---:|---:|---:|---:|---:|
+| x264 `hpel_filter`, 352 x 4 | 16951 | 1262 | 4690 | 1924 | 1040 |
+| `mc_weight` 16 x 16 / 8 x 8 | 495 / 124 | 76 / 40 | 277 / 114 | 298 / 149 | 60 / 28 |
+| `mc_chroma` 8 x 8 / 4 x 4 | 125 / 117 | 84 / 52 | 178 / 94 | 295 / 143 | 37 / 84 |
+| sum of squared differences 16 x 16 | 51 | 16 | 28 | 25 | 16 |
+| `int s += a[i] * b[i]`, 1024 `short` | 98 | 38 | 74 | 38 | 38 |
+
+x264 as a whole (3 runs each, output identical): 30.81 -> 28.12 G instructions (-8.7%), 7.73 -> 6.88 G cycles (-11%); gcc -O3 28.98 and 8.43, gcc -O3 -march=znver4 23.56 and 7.80. Nearly all of it
+comes from the filters, weights and rows. `vpmaddwd` itself is below 1% there (the SSD and variance functions are 1 to 2% of the time), and in the 956 files of llvm-test-suite with short or
+byte types and a loop no sum of products is written in a form it takes; 12 loops there use lanes of 16 bits (mpeg2dec, jpeg). The five programs and PolyBench: no change, sqlite3.c the same object size and compile time.
+
+Not done: `vpmaddubsw` saturates at 16 bits and needs its bytes interleaved, and `vpmulhrsw` needs `(a * b + 0x4000) >> 15`: no hot loop asks for them. With AVX-512 VNNI `vpdpwssd` would be
+`vpmaddwd` and the addition in one: three instructions instead of four for 16 elements, on paper a quarter of the instructions of such a sum; no EVEX encoder yet.
+
+Tests: `tests/hip/words.c` (`-DTRACE` prints every step), `tests/hip/vector/fuzz_words.py`.
 
 ## The remainder (`GPUCC_VECTOR_LAP`, on)
 
