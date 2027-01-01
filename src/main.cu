@@ -80,6 +80,17 @@ static inline uint32_t inl_tune_bits(uint32_t v, uint32_t unit, uint32_t shift) 
 
 // A name in a makefile
 static std::string dep_quote(const std::string& s) { std::string r; for (char c : s) { if (c == ' ' || c == '#') r += '\\'; else if (c == '$') r += '$'; r += c; } return r; }
+// The macros that say which instruction sets a program may use through intrinsics: those whose headers are complete (docs/intrinsics.md).
+// SSE and SSE2 belong to x86-64; the others follow the target. Not in kernel mode or with -mno-sse (HostVfsBuilder). GPUCC_SSE_MACROS=0: none.
+static std::vector<std::string> isa_macros() {
+    const char* e = getenv("GPUCC_SSE_MACROS");
+    if (e && atoi(e) == 0) return {};
+    std::vector<std::string> m = {"__SSE__", "__SSE2__", "__SSE_MATH__", "__SSE2_MATH__"};
+    const uint32_t isa = gpucc_target_cfg_ref().isa;
+    if (isa & TGT_AVX2) m.insert(m.end(), {"__SSE3__", "__SSSE3__", "__SSE4_1__"});
+    if (isa & TGT_AVX512) m.insert(m.end(), {"__AES__", "__PCLMUL__"});       // (the one target with both)
+    return m;
+}
 struct CliOpts {
     std::vector<std::string> inputs;
     std::vector<std::string> link_inputs;
@@ -863,7 +874,7 @@ static bool write_deps(const CliOpts& opt, const HostVfsBuilder& v, const std::v
 
 static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     if (opt.deps_only) {                     // -M, -MM: no GPU for that
-        HostVfsBuilder v; v.prefix_map = opt.prefix_map; v.gnuc = opt.gnuc; const auto f = v.build_host(opt.inputs, opt.inc_dirs, opt.builtin_inc, opt.defines, opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11, nullptr, 0u, nullptr);
+        HostVfsBuilder v; v.prefix_map = opt.prefix_map; v.gnuc = opt.gnuc; v.isa_macros = isa_macros(); const auto f = v.build_host(opt.inputs, opt.inc_dirs, opt.builtin_inc, opt.defines, opt.force_includes, opt.nostdinc, opt.compile_flags, opt.is_c11, nullptr, 0u, nullptr);
         return !f.empty() && write_deps(opt, v, f) ? 0 : 1;
     }
     int out_dir_fd = -1;
@@ -926,7 +937,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     // In --daemon mode: 100%-sound Tier-1 VRAM Snapshot (mtime+size+ino+dir validated!) reuses
     // GpuVfs + Pass0 + Template + HeaderCache + Multi-PCH in VRAM in ~2ms (ZERO H2D, ZERO Pass0, ZERO PCH!)
     auto t0 = std::chrono::high_resolution_clock::now();
-    HostVfsBuilder vfs_b; vfs_b.prefix_map = opt.prefix_map; vfs_b.gnuc = opt.gnuc; vfs_b.asm_text = opt.pp_only && std::find(opt.defines.begin(), opt.defines.end(), "__ASSEMBLER__=1") != opt.defines.end();
+    HostVfsBuilder vfs_b; vfs_b.prefix_map = opt.prefix_map; vfs_b.gnuc = opt.gnuc; vfs_b.isa_macros = isa_macros(); vfs_b.asm_text = opt.pp_only && std::find(opt.defines.begin(), opt.defines.end(), "__ASSEMBLER__=1") != opt.defines.end();
     GpuVfs vfs{};
     MultiPchPlan pch_plan;
     bool enable_pch = (opt.arch == ARCH_D_IR_PIPELINE && opt.inputs.size() >= 16 && getenv("GPUCC_NO_PCH") == nullptr &&
@@ -961,7 +972,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         env_key.push_back(opt.is_c11 ? '1' : '0');
         env_key.push_back(opt.nostdinc ? '1' : '0');
         env_key.push_back('\0');
-        env_key.append(opt.builtin_inc); env_key.push_back('\0'); env_key.append(opt.gnuc); env_key.push_back('\0'); for (const auto& m : opt.prefix_map) { env_key.append(m.first + "=" + m.second); env_key.push_back('\0'); }
+        env_key.append(opt.builtin_inc); env_key.push_back('\0'); env_key.append(opt.gnuc); env_key.push_back('\0'); for (const auto& m : isa_macros()) { env_key.append(m); env_key.push_back('\0'); } for (const auto& m : opt.prefix_map) { env_key.append(m.first + "=" + m.second); env_key.push_back('\0'); }
         for (const auto& s : opt.inc_dirs) { env_key.append("I:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.defines) { env_key.append("D:"); env_key.append(s); env_key.push_back('\0'); }
         for (const auto& s : opt.force_includes) { env_key.append("F:"); env_key.append(s); env_key.push_back('\0'); }
