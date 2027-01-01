@@ -28,7 +28,6 @@
 #define GPUCC_PART_DECL    0x0004u  // arch_d.cu: main declaration pass kernels
 #define GPUCC_PART_DECL2   0x0200u  // arch_d.cu: deferred declaration kernels; k_decl_pass
 #define GPUCC_PART_CG_ASM  0x0008u  // arch_d.cu: k_arch_d_parse_to_ir<true, true>
-#define GPUCC_PART_CG      0x0010u  // arch_d.cu: k_arch_d_parse_to_ir<false, false>
 #define GPUCC_PART_OPT     0x0020u  // gpu_ir.cuh, gpu_ir_opt2.cuh: optimizer and x86 lowering kernels
 #define GPUCC_PART_VREG    0x0400u  // gpu_ir_vreg_k.cuh: registers for whole functions (GPUCC_VREGS)
 #define GPUCC_PART_PP_VFS  0x0040u  // gpu_preprocess.cuh: pass 0 (per-file) kernels
