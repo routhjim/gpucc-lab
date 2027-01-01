@@ -318,6 +318,7 @@ enum TuDiag : uint32_t {
     TUW_P32_STATIC    = 1u << 25,  // warning: ... of a static object, string or function
     TUD_INT128        = 1u << 21,  // a use of __int128 that is not supported
     TUD_MS_ABI        = 1u << 28,  // a call or a definition of a function with __attribute__((ms_abi))
+    TUD_DESIG         = 1u << 31,  // a designator that names nothing in the object, or too many levels or separate places
     TUD_ALIGN         = 1u << 30,  // an alignment of more than 32768 bytes
     TUW_MS_ABI        = 1u << 29,  // ... in kernel code: a warning
     TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (TuEnv::undecl)
