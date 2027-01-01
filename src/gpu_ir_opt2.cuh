@@ -5602,8 +5602,12 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                         // XMM value is never parked: scalar floating-point code changes its operands in
                         // place, so every further use needs a copy of its own, and the load would have
                         // become the operand of its one reader.
+                        // (Not in the base of this very location: some other register holds that address now, as a copy, and is
+                        //  known as one of it. A value in its place would leave the entry naming a location by a register that
+                        //  has become something else, and the next load through the value itself would be taken for this one.)
+                        const uint32_t pk = (base < 16u) ? park_g & ~(1u << base) : park_g;
                         const uint32_t r = xmm ? 0xFFu
-                                               : o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, park_g, 1u << dbit, c_s + O2M_TB(hit, O2M_PAT));
+                                               : o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, pk, 1u << dbit, c_s + O2M_TB(hit, O2M_PAT));
                         if (r != 0xFFu) {
                             touched |= (1u << r) | (1u << (lost & 31u));
                             // (the register has a new value from the slot on: it is no copy of anything, and nothing of it)
@@ -6090,6 +6094,10 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
     sy.sync();
     #undef O2C_X
 }
+// The code in front of (k = 0) and behind (k = 1) the remembered-memory stage, for opt_value_check.hpp
+#define O2_CHECK_KEEP(k) do { if ((tgt & O2_TGT_CHECK) && fm && fm->chk_ops && n <= fm->chk_cap) { sy.sync(); \
+    for (uint32_t i = c_s; i < c_e; i++) { fm->chk_ops[(k) * n + i] = ops[i]; if ((k) == 0u) ((uint32_t*)(fm->chk_ops + 2u * n))[i] = F ? F[i] : 0u; } \
+    sy.sync(); if (lane == 0u && (k) == 1u) fm->chk_len = n; sy.sync(); } } while (0)
 #define O2_CHECK_LIVE(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, false, fm, what); } while (0)
 #define O2_CHECK_CUTS(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, true, fm, what); } while (0)
 
@@ -6252,7 +6260,9 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         if (round >= 2 && slots_done && !mem_done) {
             mem_done = true;
             O2_CHECK_LIVE(O2CHK_BEFORE_MEM);
+            O2_CHECK_KEEP(0u);
             if (o2m_stage(sy, lane, ops, n, L, S, F, fm, c_s, c_e, passes2)) vals_again = true;
+            O2_CHECK_KEEP(1u);
             O2_CHECK_LIVE(O2CHK_MEM);
         }
         if (round <= 1) {
