@@ -3113,7 +3113,7 @@ struct FuncCompilerT {
             // Required by early boot (.head.text __startup_64) where RIP is physical while _text/_end are virtual:
             // an address the program asks for (`&x`, `_text`) must be the link-time one.
             a.mov_sym_32s(dst_reg, sid);
-        } else if (s.linkage == LINK_STATIC || (s.is_defined && s.section != SEC_UNDEF)) {
+        } else if (!sym_via_got(*env, s)) {
             // Local/defined symbol in this TU -> direct RIP-relative LEA (R_X86_64_PC32)!
             a.lea_rip_reloc(dst_reg, sid, 0, REL_SYM);
         } else {
@@ -6540,7 +6540,7 @@ struct FuncCompilerT {
 #endif
         if (sid < 0) return false;
         const SymRec& sr = env->syms[sid];
-        if (sr.kind != SYM_VAR || sr.is_inline_asm != 7 || sr.is_weak || sr.is_alias || !sr.is_defined || sr.section != SEC_DATA) return false;
+        if (sr.kind != SYM_VAR || sr.is_inline_asm != 7 || sr.is_weak || sr.is_alias || !sr.is_defined || sr.section != SEC_DATA || sym_via_got(*env, sr)) return false;
         if (sr.type_id >= env->max_types || !env->data) return false;
         const TypeRec& t = env->types[sr.type_id];
         if (!((t.kind >= TY_BOOL && t.kind <= TY_U64) || t.kind == TY_ENUM) || t.size == 0u || t.size > 8u) return false;
@@ -9328,7 +9328,7 @@ struct FuncCompilerT {
                         sr.section = ssec;
                         if (ssec >= SEC_FIRST_CUSTOM) sr.val = 0LL;
                         else if (ssec == SEC_DATA) sr.val = (int64_t)tu_alloc_data(*env, sz, al);
-                        else if (ssec == SEC_RODATA) sr.val = (int64_t)tu_alloc_rodata(*env, sz, al);
+                        else if (ssec == SEC_RODATA) sr.val = (int64_t)tu_alloc_rodata(*env, sz, al, true);
                         else sr.val = (int64_t)tu_alloc_bss(*env, sz, al);
                         uint32_t sym_idx = atomicAdd(&env->num_syms, 1u);
                         if (sym_idx < env->max_syms) env->syms[sym_idx] = sr;

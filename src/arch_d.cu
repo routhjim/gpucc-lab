@@ -1418,6 +1418,118 @@ __global__ void k_unsup_vars(TuEnv* __restrict__ d_envs) {
         if (s.kind == SYM_VAR && (s.is_defined || s.section != SEC_UNDEF)) tu_need_type(env, s.type_id, s.name_off, s.name_len);
     }
 }
+// __attribute__((visibility("hidden"))) on any declaration of a name, and #pragma GCC visibility. One thread per token, as in k_mark_noinline. An
+// attribute behind a declarator is that one's (`int a, b VIS;`), one in front of the first is for all of them.
+__global__ void k_mark_vis(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs, bool over_all) {
+    const uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= n_tok || __ldg(ts.d_kind + t) != TK_IDENT) return;
+    const uint64_t h = __ldg(ts.d_val + t);
+    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__")) return;
+    uint32_t tu0 = 0u, tu1 = num_tus;
+    if (!over_all) {
+        uint32_t lo = 0u, hi = num_tus;
+        while (lo + 1u < hi) { const uint32_t m = (lo + hi) >> 1; if (d_tus[m].tok_start <= t) lo = m; else hi = m; }
+        tu0 = lo; tu1 = lo + 1u;
+    }
+    auto what = [&](uint32_t at, uint32_t skip) -> uint8_t {       // the word at token `at`, inside quotes (skip = 1) or not
+        const char* p = ts.d_src + __ldg(ts.d_off + at) + skip; const uint32_t n = __ldg(ts.d_len + at) - 2u * skip;
+        if (n == 7u && dev_streq(p, 7u, "default", 7u)) return VIS_DEFAULT;
+        if (n == 6u && dev_streq(p, 6u, "hidden", 6u)) return VIS_HIDDEN;
+        if (n == 8u && dev_streq(p, 8u, "internal", 8u)) return VIS_INTERNAL;
+        if (n == 9u && dev_streq(p, 9u, "protected", 9u)) return VIS_PROTECTED;
+        return 0u;
+    };
+    if (t >= 3u && __ldg(ts.d_val + t - 1u) == decl_fnv1a_cstr("GCC") && __ldg(ts.d_kind + t - 3u) == TK_HASH) {
+        uint8_t v = 0u;
+        if (t + 3u < n_tok && __ldg(ts.d_val + t + 1u) == decl_fnv1a_cstr("push") && __ldg(ts.d_kind + t + 2u) == TK_LPAREN) v = what(t + 3u, 0u);
+        else if (t + 1u < n_tok && __ldg(ts.d_val + t + 1u) != decl_fnv1a_cstr("pop")) return;
+        for (uint32_t u = tu0; u < tu1; u++) {
+            const uint32_t i = atomicAdd(&d_envs[u].num_vis, 1u);
+            if (i >= VIS_MAX_EVENTS) { tu_diag(d_envs[u], TUD_CTORS); continue; }
+            d_envs[u].vis_ev[2u * i] = __ldg(ts.d_off + t) | (over_all ? 0x40000000u : 0u); d_envs[u].vis_ev[2u * i + 1u] = v;
+        }
+        return;
+    }
+    if (t + 2u >= n_tok || __ldg(ts.d_kind + t + 1u) != TK_LPAREN || __ldg(ts.d_kind + t + 2u) != TK_STR) return;
+    const uint8_t v = what(t + 2u, 1u);
+    if (!v) return;
+    int d = 0; uint32_t p = t, at = 0u; bool in_attr = false;
+    for (uint32_t n = 0; p > 0u && n < 512u; n++) {
+        p--;
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (k == TK_RPAREN) d++; else if (k == TK_LPAREN) { if (in_attr && d == 0) return; d--; }      // (`int (*VIS f)(int)`, `int f(int a VIS)`: not the name's; gcc ignores it there)
+        else if (k == TK_ATTRIBUTE && d == -2 && !in_attr) { in_attr = true; d = 0; at = p; }
+        else if (d == 0 && in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) { p++; break; }
+        else if (!in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) return;
+    }
+    if (!in_attr) return;
+    // The names declared from here to the `;`, the body or the initialiser's end
+    auto mark = [&](uint32_t q) {
+        for (uint32_t u = tu0; u < tu1; u++) {
+            TuEnv& env = d_envs[u];
+            const int32_t sid = tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + q), ts.d_src + __ldg(ts.d_off + q), __ldg(ts.d_len + q));
+            if (sid >= 0 && (env.syms[sid].kind == SYM_FUNC || env.syms[sid].kind == SYM_VAR)) env.syms[sid].vis = v;
+        }
+    };
+    uint32_t last = UINT32_MAX; bool named = false; d = 0;      // named: the declarator at hand has its name
+    for (uint32_t n = 0; p < n_tok && n < 4096u; p++, n++) {
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (p == at && last != UINT32_MAX) { mark(last); return; }
+        if (k == TK_ATTRIBUTE || k == TK_ASM || k == TK_TYPEOF) {   // skip its parentheses
+            while (p + 1u < n_tok && __ldg(ts.d_kind + p) != TK_LPAREN) p++;
+            int e = 0;
+            for (; p < n_tok; p++) { const uint8_t q = __ldg(ts.d_kind + p); if (q == TK_LPAREN) e++; else if (q == TK_RPAREN && --e == 0) break; else if (q == TK_EOF) return; }
+            continue;
+        }
+        if (k == TK_LPAREN || k == TK_LBRACK || (k == TK_LBRACE && named && d > 0)) { d++; continue; }
+        if (k == TK_RPAREN || k == TK_RBRACK || (k == TK_RBRACE && d > 0)) { d--; continue; }
+        if (k == TK_EOF || (k == TK_SEMI && d == 0) || k == TK_LBRACE) break;
+        if (k == TK_COMMA && d == 0) { named = false; continue; }
+        if (k == TK_ASSIGN && d == 0) {     // over the initialiser
+            int e = 0;
+            for (p++; p < n_tok; p++) { const uint8_t q = __ldg(ts.d_kind + p); if (q == TK_LPAREN || q == TK_LBRACE || q == TK_LBRACK) e++; else if (q == TK_RPAREN || q == TK_RBRACE || q == TK_RBRACK) e--; else if (q == TK_EOF) return; else if (e == 0 && (q == TK_COMMA || q == TK_SEMI)) break; }
+            p--; continue;
+        }
+        if (k != TK_IDENT || named || p + 1u >= n_tok) continue;
+        const uint8_t k1 = __ldg(ts.d_kind + p + 1u);
+        if (k1 != TK_LPAREN && k1 != TK_LBRACK && k1 != TK_SEMI && k1 != TK_COMMA && k1 != TK_ASSIGN && k1 != TK_RPAREN && k1 != TK_ATTRIBUTE && k1 != TK_ASM) continue;
+        bool sym = false;                   // (not the name of a type)
+        for (uint32_t u = tu0; u < tu1 && !sym; u++) {
+            const TuEnv& env = d_envs[u];
+            const int32_t sid = tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + p), ts.d_src + __ldg(ts.d_off + p), __ldg(ts.d_len + p));
+            sym = sid >= 0 && (env.syms[sid].kind == SYM_FUNC || env.syms[sid].kind == SYM_VAR);
+        }
+        if (!sym) continue;
+        named = true; last = p;
+        if (p > at) mark(p);                // the attribute stood in front of the first declarator
+    }
+}
+// What the pragmas say about names without an attribute, then -fvisibility= for what this file defines. One block per TU, one thread per symbol.
+__global__ void k_apply_vis(TuEnv* __restrict__ d_envs, uint32_t deflt) {
+    TuEnv& env = d_envs[blockIdx.x];
+    const uint32_t ne = env.num_vis < VIS_MAX_EVENTS ? env.num_vis : VIS_MAX_EVENTS, n = env.num_syms < env.max_syms ? env.num_syms : env.max_syms;
+    if (ne == 0u && deflt == 0u) return;
+    if (threadIdx.x == 0u)                  // in the order of the text: a header set first, then the file
+        for (uint32_t i = 1u; i < ne; i++) {
+            const uint32_t o = env.vis_ev[2u * i], w = env.vis_ev[2u * i + 1u]; uint32_t j = i;
+            for (; j > 0u && (env.vis_ev[2u * j - 2u] ^ 0x40000000u) > (o ^ 0x40000000u); j--) { env.vis_ev[2u * j] = env.vis_ev[2u * j - 2u]; env.vis_ev[2u * j + 1u] = env.vis_ev[2u * j - 1u]; }
+            env.vis_ev[2u * j] = o; env.vis_ev[2u * j + 1u] = w;
+        }
+    __syncthreads();
+    for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
+        SymRec& s = env.syms[i];
+        if ((s.kind != SYM_VAR && s.kind != SYM_FUNC) || s.linkage == LINK_STATIC || s.linkage == LINK_LOCAL || s.vis != 0u) continue;
+        uint8_t st[16]; uint32_t sp = 0u;
+        if (ne != 0u && !(s.name_off & 0x80000000u))
+            for (uint32_t k = 0u; k < ne && (env.vis_ev[2u * k] ^ 0x40000000u) < (s.name_off ^ 0x40000000u); k++) {
+                const uint32_t w = env.vis_ev[2u * k + 1u];
+                if (w != 0u) { if (sp < 16u) st[sp] = (uint8_t)w; sp++; } else if (sp > 0u) sp--;
+            }
+        if (sp > 0u) s.vis = st[sp < 16u ? sp - 1u : 15u];
+        else if (deflt != 0u && s.is_defined) s.vis = (uint8_t)deflt;
+    }
+}
+
 // __attribute__((constructor)), destructor, with a priority or without, on any declaration of a function: the function goes into the
 // TU's list. One thread per token, as in k_mark_noinline; k_emit_ctors makes the sections from the list.
 __global__ void k_mark_ctor(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs, bool over_all) {
@@ -5721,6 +5833,13 @@ struct DevBuf {
     }
 };
 
+// GPUCC_FILL=<byte>: the buffers whose bytes are copied into the object start with this byte instead of whatever the memory held. An object that
+// depends on it contains bytes nobody wrote (tests/hip/sameobj.sh compares two values).
+static void fill_unwritten(void* p, size_t bytes) {
+    static const int v = getenv("GPUCC_FILL") ? (int)(strtol(getenv("GPUCC_FILL"), nullptr, 0) & 255) : -1;
+    if (v >= 0 && bytes) CUDA_CHECK(cudaMemset(p, v, bytes));
+}
+
 struct ArchDPool {
     DevBuf types, fields, params, syms, shash, thash;
     DevBuf rodata, data, drelocs, synth, envs;
@@ -6095,6 +6214,8 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
 }
 
 static int g_obj_opts = 0;
+static uint32_t g_visibility = 0;            // -fvisibility=: a VIS_* value, 0 for default
+void gpu_backend_set_visibility(uint32_t v) { g_visibility = v; }
 static bool g_implicit_functions = false;   // -std=gnu89 and its like: a call of an undeclared name declares `int name()`
 void gpu_backend_set_implicit_functions(bool on) { g_implicit_functions = on; }
 void gpu_backend_set_obj_opts(int mode) { g_obj_opts = mode; }
@@ -6189,6 +6310,9 @@ static bool arch_d_backend_pass(
     CustomDataItem* d_all_cdata = P.cdata.ensure<CustomDataItem>(tu_cd_off[num_tus]);
     char*         d_all_asm_txt = P.asm_text.ensure<char>(tu_as_off[num_tus]);
     TuEnv*        d_envs        = P.envs.ensure<TuEnv>(num_tus);
+    fill_unwritten(d_all_rodata, tu_ro_off[num_tus]);
+    fill_unwritten(d_all_synth, (size_t)num_tus * MAX_SYNTH_TU);
+    fill_unwritten(d_all_asm_txt, tu_as_off[num_tus]);
 
     auto be_t0 = std::chrono::high_resolution_clock::now();
     // When use_pch is true, k_clone_pch_envs fills shash/thash AND zeroes ONLY unused tails [ns..max_syms) & [dsz..data_cap)!
@@ -6652,6 +6776,9 @@ static bool arch_d_backend_pass(
     // GPU-Parallel Dead `static inline` BFS Reachability Pass + Lazy Phase 3B-Func!
     FuncJob* d_jobs = d_flat_raw;
     uint32_t* d_bfs_queue = nullptr;
+    k_mark_vis<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_tus, num_tus, d_envs, false);
+    if (pch_ts.d_src && pch_ts.total_tokens) k_mark_vis<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_tus, num_tus, d_envs, true);
+    k_apply_vis<<<num_tus, 256>>>(d_envs, g_visibility);
     if (raw_total > 0) {
         uint32_t* d_job_alive   = P.job_alive.ensure<uint32_t>(raw_alloc);
         d_bfs_queue             = P.front_a.ensure<uint32_t>(raw_alloc);
@@ -8110,9 +8237,11 @@ static bool arch_d_backend_pass(
                                     if (do_trace) stat_as_fns.fetch_add(gas_fns.size(), std::memory_order_relaxed);
                                 }
 
+                                std::vector<host_elf::SymVer> symvers;
                                 if (need_gas) {
                                     std::string gas = host_asm::serialize_mini_subset_to_gas(
                                         st->mini_pack, sl, gas_fns, gas_aliases, sl.top_asm_len > 0);
+                                    symvers = host_elf::take_symvers(gas);
                                     gas_obj.clear();
                                     if (!host_asm::assemble_gas_to_obj(gas, sl.tu_id, gas_obj)) { ok = false; continue; }
                                 }
@@ -8139,6 +8268,7 @@ static bool arch_d_backend_pass(
                                     }
                                 }
                                 gas_obj.clear();
+                                if (!host_elf::add_symvers(merged_obj, symvers)) { ok = false; continue; }
                                 if (!emit_tu_bytes(sl.tu_id, merged_obj.data(), merged_obj.size(), &merged_obj)) ok = false;
                                 if (do_trace) {
                                     uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
