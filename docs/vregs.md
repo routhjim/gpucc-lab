@@ -5,6 +5,9 @@ value while it parses; the later stages repair that choice, each for the 32 most
 ([ranges.md](ranges.md), Limits). This page describes the replacement: the whole function is turned into *values*, and registers are
 assigned to all of them together. Switch: `GPUCC_VREGS` (off; the output without it stays byte-identical).
 
+**State (2026-12-31):** steps 1 and 2 of section 6 are built and off by default. `GPUCC_VREGS=1` turns the stage on, `GPUCC_VREGS_STAT=1` says how each
+function left it. "Results" and "What came out differently" (sections 8 and 9) are measurements; sections 1 to 7 are the plan as it was written before.
+
 ## 1. What is worth gaining
 
 Executed instructions, millions, sampled on 2026-12-31 (compiler: commit 4244f91; `scripts/gccstudy/mix.py`):
@@ -158,3 +161,57 @@ Each is merged switched off, and measured on its own.
 - **Cycles move less than instructions.** Section 1. To be seen after step 2; if Lua, zstd and SQLite together gain under 5% then, the rest is not worth building.
 - **Wrong liveness is silent.** An op that reads something `o2_du` does not say breaks the check's premise too. `o2_du` has carried the present stages for weeks, which is the best evidence there is.
 - **The compiler for the device.** New code goes into a kernel and a build part of its own (`GPUCC_PART_VREG`), stages as separate functions, so that the code of the existing kernels does not change.
+
+## 8. Results
+
+Cycles over gcc -O3, minimum of 3, off -> on, both without the ranges stage (base: next13, 6b3f941). "Rest" is the cycles without those in which the
+core's op queue was empty (Zen 4, event 0xA9), see section 9.
+
+| | cycles | rest | instructions |
+|---|---|---|---|
+| Lua, mean over 8 placements | 1.37 -> 1.25 | 1.34 -> 1.15 | 1.47 -> 1.32 |
+| zstd | 1.93 -> 1.55 | 1.89 -> 1.51 | 1.71 -> 1.51 |
+| SQLite | 1.50 -> 1.40 | 1.11 -> 1.03 | 1.45 -> 1.36 |
+| SHA-256 | 1.03 -> 0.99 | | 0.87 -> 0.84 |
+| zlib | 1.29 -> 1.29 | 1.21 -> 1.28 | 1.22 -> 1.22 |
+
+Executed accesses to the stack, millions (loads, stores, operations on it, and saves of callee-saved registers), and register moves with extensions:
+
+| | accesses off -> on | gcc | moves off -> on | gcc |
+|---|---|---|---|---|
+| Lua | 3130 -> 840 | 711 | 860 -> 1140 | 940 |
+| zstd | 970 -> 640 | 261 | 220 -> 240 | 104 |
+| SQLite | 1620 -> 1050 | 734 | 690 -> 760 | 479 |
+
+Compile time of sqlite3.c: about 145 ms more (GPU 407 -> 551 ms), 104 of them `sqlite3VdbeExec` alone, which runs by itself while the rest of the GPU waits.
+Scratch memory: 64 words per IR op of a long function, 26 of a short one, about 200 MB for sqlite3.c.
+
+## 9. What came out differently from the plan
+
+- **From nothing, not from the present assignment** (section 3, step 5). Both were built. In instructions they are equal within 1%; the version that starts from nothing was
+  faster on Lua. The present assignment is still the last resort: a value that must have a register and finds none gets a second attempt in front of the others, then a third one
+  starts from the registers the code has.
+- **Order.** Webs inside one block first, all blocks at once (nine of ten webs); then values that have no frame slot; then slots, by accesses per occupied point.
+  Serving the values without a slot by weight alone was worse (zstd, Lua).
+- **Scopes matter more than registers.** Most of what stayed in memory at first did so because an address taken in one `case` of a `switch` met all others in the dispatch. What
+  ended that: addresses are followed through registers, and a jump across a scope's marker ends the scope's variables.
+- **Addresses must not be hoisted in front.** The loop stage used to move `lea d(%rbp)` out of loops; the address then outlives the scopes inside, and the stage took a local
+  for unreachable. With the stage on, the loop stage leaves these alone.
+- **Saving callee-saved registers only where needed** is built and off (mode bit `VR_LAZY`): it covers a quarter of SQLite's functions, but takes only 15% of the saves and 0.1%
+  of the instructions, because most functions copy a parameter into such a register at the entry. It needs those copies to sink first.
+- **The slot stage in front has to stay for now.** Without it zlib runs 30% and zstd 65% slower: loop hoisting and remembered memory need its registers. Moving the
+  lift forward (step 5) means moving those behind it.
+- **The cycles of Lua say little by themselves.** Two builds of `luaV_execute` with the same instructions, other than r14 in place of r15, differed by 13% in every link order and at every alignment. All
+  of the difference is the empty op queue: 0.03 to 0.24 of gcc's cycles depending on how far the handlers happen to lie from each other. That is a matter of code placement, and
+  a possible 10 to 20% on Lua for whoever finds the rule.
+
+Not done: XMM registers, halves of a struct copy, RBP, rematerialisation, kernel mode, use of `-fprofile-use` counters (the stage counts loops and arms
+only), steps 4 to 6.
+
+## 10. Testing
+
+- `tests/hip/vreg_host.sh`, `vreg_host.cu`: the stage on the host with one thread, over dumps of the GPU's input (`GPUCC_DUMP_DIR`, `GPUCC_DUMP_STAGES=4head,4vreg`); the result must be the same op
+  by op. Built with `EXTRA=-DVR_WHY` it also says why each access is still in the frame.
+- The check inside the stage runs always. What it cannot see is a wrong idea of which memory a pointer reaches, or of an op's operands; the three faults found so far
+  were of the first kind and came from `fuzz_frame.py`, which has shapes for them now.
+- `GPUCC_VREGS_LO` / `GPUCC_VREGS_HI` limit the stage to a range of functions. `GPUCC_VREGS=0x101` runs the two halves of the optimizer without it.
