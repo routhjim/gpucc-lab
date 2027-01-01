@@ -12,12 +12,14 @@
 #define VRC_ARENA 2u    // scratch words handed out
 #define VRC_BIG  3u     // functions in the list
 #define VRC_STAT 4u     // [VR_NREASON] functions by outcome, then [VR_NREASON] their IR ops
-#define VRC_LIST 32u    // {ir_off, ir_len, pre_off, arena_off, job id} of each long function
+#define VRC_CLK  32u     // [11] see VR_LAP
+#define VRC_LIST 48u    // {ir_off, ir_len, pre_off, arena_off, job id} of each long function
 #define VRC_ENT  5u
-static_assert(VRC_STAT + 2u * VR_NREASON <= VRC_LIST, "VRC_STAT");
+static_assert(O2_BIG_MIN >= VR_LONG && O2_BIG_THREADS == 1024, "a block runs only functions that have reserved room for its lanes");
+static_assert(VRC_STAT + 2u * VR_NREASON <= VRC_CLK, "VRC_STAT");
 
 // Scratch words of a function with n IR ops: depends on n alone, so that what does not fit never depends on timing.
-__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 4096u + (n > 2000u ? 48u : 24u) * n; }
+__host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 5120u + (n >= 2048u ? 60u : 24u) * n; }
 
 __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs) {
     for (uint32_t j = blockIdx.x * blockDim.x + threadIdx.x; j < num_jobs; j += gridDim.x * blockDim.x) d_meta[j].vr = 0u;
@@ -33,7 +35,7 @@ template <class SY>
 __device__ __noinline__ void vr_do(SY& sy, uint32_t lane, const VrArgs& a, uint32_t off, uint32_t len, uint32_t ar, uint32_t jid) {
     uint32_t m = len;
     IrFuncMeta* const fm = a.meta + jid;
-    const uint32_t r = vr_run(sy, lane, a.ir + off, len, a.facts ? a.facts + off : nullptr, a.L + off, a.arena + ar, vr_budget(len), fm, a.mode, m);
+    const uint32_t r = vr_run(sy, lane, a.ir + off, len, a.facts ? a.facts + off : nullptr, a.L + off, a.arena + ar, vr_budget(len), fm, a.mode, m, len > 30000u ? a.ctl + VRC_CLK : nullptr);
     sy.sync();
     if (lane == 0u) {
         atomicAdd(a.ctl + VRC_STAT + r, 1u); atomicAdd(a.ctl + VRC_STAT + VR_NREASON + r, len);
@@ -95,13 +97,15 @@ __device__ __forceinline__ void vr_short(const VrArgs& a) {
 }
 template <int TAIL>
 __device__ __forceinline__ void vr_long(const VrArgs& a, uint32_t* s_f) {
-    if (threadIdx.x & 31u) return;
+    const uint32_t per = TAIL ? 1u : VR_BLANES / 32u, in = threadIdx.x & 31u;      // threads of each warp that take part
+    if (in >= per) return;
+    const uint32_t lane = (threadIdx.x >> 5) * per + in;
     const uint32_t* e = a.ctl + VRC_LIST + VRC_ENT * blockIdx.x;
     const uint32_t off = e[0], len = e[1], pre = e[2], x = e[3], j = e[4];
-    if (threadIdx.x == 0u) { for (int i = 0; i < 9; i++) s_f[i] = 0u; }
+    if (lane == 0u) { for (int i = 0; i < 9; i++) s_f[i] = 0u; }
     __syncthreads();
-    O2SyncBlock sy{s_f, 0u, threadIdx.x == 0u, 0u, 0u};
-    if (TAIL) vr_tail(sy, threadIdx.x >> 5, a, off, len, pre, j, x != 0u); else vr_do(sy, threadIdx.x >> 5, a, off, len, x, j);
+    if (TAIL) { O2SyncBlock sy{s_f, 0u, lane == 0u, 0u, 0u}; vr_tail(sy, lane, a, off, len, pre, j, x != 0u); }
+    else { VrBlockSync sy; sy.f = s_f; sy.k = 0u; sy.first = lane == 0u; sy.kg = 0u; sy.km = 0u; vr_do(sy, lane, a, off, len, x, j); }
 }
 __global__ void k_vreg(VrArgs a)          { vr_short<0>(a); }
 __global__ void k_vreg_tail(VrArgs a)     { vr_short<1>(a); }

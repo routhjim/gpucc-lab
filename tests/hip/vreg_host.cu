@@ -30,7 +30,11 @@ static void vr_why_note(const VrS& s) {
     static const char* const rn[6] = {"?", "escaped", "overlap", "odd access", "read through pointer", "written through pointer"};
     double tot = 0, pw[6] = {}; for (uint32_t i = 0; i < s.m; i++) { const double w = VR_W(s.FQ[i]); tot += w; const uint32_t q = s.REC[4u * i + 3u]; if (q) for (int b = 0; b < 6; b++) if (rs[q - 1u] >> b & 1u) pw[b] += w; }
     if (getenv("VR_PINS")) { double x = 0; for (int b = 0; b < 6; b++) x += pw[b]; if (x > 0.03 * tot && s.m > 300u) { printf("pins m %u:", s.m); for (int b = 0; b < 6; b++) if (pw[b] > 0) printf(" %s %.1f%%", rn[b], 100 * pw[b] / tot); printf("\n"); } }
-    vr_peak = s.top; if (getenv("VR_SIZES")) printf("m %u B %u NS %u NN %u adj %u\n", s.m, s.B, s.NS, s.NN, s.nadj);
+    vr_peak = s.top; if (getenv("VR_SIZES")) { uint32_t loc = 0, glo = 0, glos = 0, gaps = 0, lg = 0; for (uint32_t w = 0; w < s.nweb; w++) { if (s.WF[w] & VR_PIN) continue;
+            uint32_t g = 0; for (uint32_t x = s.LSB[w]; x < s.LSB[w + 1u]; x++) { const uint32_t p = s.NP[s.LST[x]]; g += (p >> 16) - (p & 0xFFFFu) + 1u; }
+            if (s.LSB[w + 1u] - s.LSB[w] == 1u) { loc++; lg += g; } else { glo++; gaps += g; if ((s.WF[w] >> 16) >= 16u) glos++; } }
+        printf("webs %u local %u (gaps %u) global %u slots %u (gaps %u) ", s.nweb, loc, lg, glo, glos, gaps); }
+    if (getenv("VR_SIZES")) printf("m %u B %u NS %u NN %u adj %u\n", s.m, s.B, s.NS, s.NN, s.nadj);
     for (uint32_t i = 0; i < s.m; i++) {
         const IrOp o = s.Q[i]; const double w = (double)VR_W(s.FQ[i]); vr_whyt += w;
         bool st; const uint32_t a = vr_acc(o.op, st); int k = -1;
@@ -50,7 +54,7 @@ static void vr_why_note(const VrS& s) {
     }
 }
 #endif
-static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 4096u + (n > 2000u ? 48u : 24u) * n; }
+static uint32_t vr_budget(uint32_t n) { if (getenv("VR_BIG")) return 40000000u; return 5120u + (n >= 2048u ? 60u : 24u) * n; }
 
 template <class T> static std::vector<T> rd(const std::string& p) {
     std::vector<T> v; FILE* f = fopen(p.c_str(), "rb"); if (!f) return v;

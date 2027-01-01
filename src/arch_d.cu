@@ -7400,22 +7400,34 @@ static bool arch_d_backend_pass(
             CUDA_CHECK(cudaMemcpy(&h_sum, d_o2_ctl + O2C_SUM_LEN, sizeof(uint32_t), cudaMemcpyDeviceToHost));
             uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
             VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
-                      P.vr_arena.ensure<uint32_t>(48ull * h_sum + 4096ull * total_funcs + 16ull), d_vc, o2_passes, s_opt2b, o2_tgt_w, s_vregs >> 1, big_min, total_funcs,
+                      P.vr_arena.ensure<uint32_t>(60ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, o2_passes, s_opt2b, o2_tgt_w, s_vregs >> 1, big_min, total_funcs,
                       getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu};
             uint32_t h_st[VRC_LIST];
+            const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
+            auto vt = std::chrono::high_resolution_clock::now();
+            auto lap = [&](const char* what) {
+                if (!vst) return;
+                CUDA_CHECK(cudaDeviceSynchronize());
+                const auto t = std::chrono::high_resolution_clock::now();
+                fprintf(stderr, "[vregs] %s %.1f ms\n", what, std::chrono::duration<double, std::milli>(t - vt).count()); vt = t;
+            };
+            lap("before");
             for (int step = 0; step < 2; step++) {
                 CUDA_CHECK(cudaMemsetAsync(d_vc, 0, VRC_LIST * sizeof(uint32_t)));
                 if (step == 0 && (s_vregs & 0x100u)) { continue; }   // testing: the two halves of opt2 without the stage
                 if (step) k_vreg_tail<<<warp_blocks, 128>>>(va); else k_vreg<<<warp_blocks, 128>>>(va);
                 CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
                 const uint32_t n_big = h_st[VRC_BIG] < O2_BIG_CAP ? h_st[VRC_BIG] : O2_BIG_CAP;
+                lap(step ? "rest, short functions" : "stage, short functions");
                 if (n_big) { if (step) k_vreg_tail_big<<<n_big, O2_BIG_THREADS>>>(va); else k_vreg_big<<<n_big, O2_BIG_THREADS>>>(va); }
-                if (step == 0 && getenv("GPUCC_VREGS_STAT")) {
+                lap(step ? "rest, long functions" : "stage, long functions");
+                if (step == 0 && vst) {
                     CUDA_CHECK(cudaMemcpy(h_st, d_vc, sizeof(h_st), cudaMemcpyDeviceToHost));
                     static const char* const nm[VR_NREASON] = {"done", "nothing", "too long", "ops", "jumps", "room", "liveness", "walk", "CHECK"};
                     fprintf(stderr, "[vregs]");
                     for (int r = 0; r < VR_NREASON; r++) if (h_st[VRC_STAT + r]) fprintf(stderr, " %s %u (%u ops)", nm[r], h_st[VRC_STAT + r], h_st[VRC_STAT + VR_NREASON + r]);
                     fprintf(stderr, "\n");
+                    if (h_st[VRC_CLK + 10u]) for (int r = 0; r < 10; r++) fprintf(stderr, "%s%.2f%s", r ? " " : "[vregs] phases of the longest (ms): ", (double)(h_st[VRC_CLK + r + 1] - h_st[VRC_CLK + r]) / 1e5, r == 9 ? "\n" : "");
                 }
                 if (step == 0) be_dump("4vreg", d_jobs, total_funcs, d_meta, d_ir_arena, nullptr);
             }
