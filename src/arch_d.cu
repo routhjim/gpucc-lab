@@ -6068,7 +6068,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer, or a table of the code generator is full)" },
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
-        { TUD_LONG_DOUBLE,   "unsupported: long double passed to or returned from the C library or another file (gpucc computes long double in double precision)" },
+        { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
         { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
         { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins" },
@@ -6445,7 +6445,7 @@ static bool arch_d_backend_pass(
                 out.errors.push_back({t, k && (he[t].undecl[3] & UNDECL_MEMBER) ? "'" + name + "' is a variable where a constant is needed (a structure with members of variable length is unsupported)" : k ? "'" + name + "' undeclared" : "implicit declaration of function '" + name + "' (allowed before C99: -std=gnu89)"});
             }
             if (he[t].diag & TUW_MS_ABI) out.warnings.push_back({t, "a call or a definition of a function with __attribute__((ms_abi)): gpucc uses the System V convention, the call will go wrong"});
-            if (he[t].diag & TUW_LONG_DOUBLE) out.warnings.push_back({t, "long double, _Float64x and _Float128 are computed in double precision (53 bits)"});
+            if (he[t].diag & TUW_LONG_DOUBLE) out.warnings.push_back({t, "_Float128 is computed in double precision (53 bits)"});
             if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
             if (he[t].diag & TUW_P32_STATIC) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a static object, string or function: it fits only in a program linked with -no-pie"});
         }

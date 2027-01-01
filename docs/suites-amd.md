@@ -319,7 +319,7 @@ both.
 | bit-field layout under `#pragma pack` / `packed`; attributes after a libc header | fixed (glibc defined `__attribute__` away); a packed field wider than its unit can reach is an error |
 | VLA `sizeof`; `T a[n]` | fixed; other variably modified types (`a[n][m]`, pointers to VLA) are an error |
 | GNU vector types, SSE intrinsics, `_Complex`, `__thread`, computed goto, `__sync_*`, `ms_struct`, unknown `__builtin_*` | error |
-| `long double` | computed in double precision inside a file; passing one to the C library or another file is an error |
+| `long double` | the 80-bit format (docs/longdouble.md); `_Float128`: computed in double precision inside a file, passing one to another file is an error |
 
 LLVM SingleSource Benchmarks + UnitTests, 228 files, same script (2026-12-30, other jobs on the GPU):
 
