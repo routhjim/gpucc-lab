@@ -1990,6 +1990,26 @@ struct FuncCompilerT {
         sc->cases[num_cases++] = r;
         sf.case_count++;
     }
+    // At a declaration that control does not reach: does a label or case follow in the rest of its block? Behind it the variable
+    // (type, static object) is in scope: `goto out; int z; out: z = 1;`, `break; int z; case 2: z = a;`.
+    __device__ __noinline__ bool label_follows_in_block() const {
+        int br = 0, pd = 0;
+        for (uint32_t p = cur.pos; p + 1 < cur.end; p++) {
+            const uint8_t k = cur.kinds[p];
+            if (k == TK_EOF) return false;
+            if (k == TK_LBRACE) br++;
+            else if (k == TK_RBRACE) { if (--br < 0) return false; }
+            else if (k == TK_LPAREN) pd++;
+            else if (k == TK_RPAREN) { if (pd > 0) pd--; }
+            else if (pd) continue;
+            else if (k == TK_CASE || k == TK_DEFAULT) return true;
+            else if (k == TK_IDENT && cur.kinds[p + 1] == TK_COLON && p > cur.pos) {
+                const uint8_t v = cur.kinds[p - 1];
+                if (v == TK_LBRACE || v == TK_SEMI || v == TK_RBRACE || v == TK_COLON || v == TK_RPAREN || v == TK_ELSE) return true;
+            }
+        }
+        return false;
+    }
     __device__ __noinline__ void skip_dead_stmt(int depth = 0) {
         if (depth > 128 || cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
@@ -10811,6 +10831,11 @@ struct FuncCompilerT {
                     uint8_t dk = cur.kind();
                     if ((dk == TK_IDENT && cur.kind(1) == TK_COLON) || dk == TK_CASE || dk == TK_DEFAULT) {
                         block_dead = false;
+                    } else if (is_local_or_global_type_start() && label_follows_in_block()) {
+                        gen_local_decl(depth + 1);       // (its scope goes on behind the label; what it computes is never run)
+                        stmt_terminated = false;
+                        if (cur.pos == before) cur.pos++;
+                        continue;
                     } else {
                         // Check if this skipped statement (including do/while/for/if/switch/block!) contains ANY internal C label!
                         // Critical for `goto inside; do { ... inside: ... } while (...);` (Linux fs/namei.c `hashlen_string`)!
@@ -11864,6 +11889,9 @@ struct FuncCompilerT {
                     uint8_t dk = cur.kind();
                     if ((dk == TK_IDENT && cur.kind(1) == TK_COLON) || dk == TK_CASE || dk == TK_DEFAULT) {
                         block_dead = false;
+                    } else if (is_local_or_global_type_start()) {      // may be used behind a label, perhaps in another part: not in parts
+                        par_chunk_abort = true;
+                        break;
                     } else {
                         uint32_t save_p = cur.pos;
                         skip_dead_stmt(0);

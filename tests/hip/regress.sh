@@ -63,6 +63,9 @@ for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
 done
 # The code in front of jump tables inside one 64-byte line (docs/placement.md): same output, and no such piece across a line in the finished object,
 # also where it has moved to the jump that leads to it (2), and with other lengths in front of it (loop alignment off, no optimizer, other targets, small pointers off).
+# Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
+gcc -O1 -w tests/hip/deaddecl.c -o $W/deaddecl.gcc
+for fl in "" -O0; do rm -f $W/deaddecl.x; $R 60 $G $fl -w tests/hip/deaddecl.c -o $W/deaddecl.x >/dev/null 2>&1; $W/deaddecl.x 2>/dev/null | cmp -s - <($W/deaddecl.gcc) && ok "declarations in unreachable code [$fl]" || bad "declarations in unreachable code [$fl]"; done
 gcc -O1 -w tests/hip/jtabline.c -o $W/jtabline.gcc
 for v in "jtabline:A=1" "jtabline:GPUCC_LOOP_ALIGN=0" "jtabline:GPUCC_LOOP_ALIGN=64" "jtabline:GPUCC_OPT2=0" "jtabline:GPUCC_RANGES=2" "jtabline:GPUCC_NO_COLD_LAYOUT=1" \
          "jtabline:GPUCC_TARGET=generic,func_align=64" "jtabline:GPUCC_FUNC_PAD=5" "jtabline:F=-fno-ptr32" "switch:A=1" "cgoto:A=1" "expect:A=1" "coldmix:A=1" "constswitch:A=1" "loopopt:A=1" "switch:GPUCC_OPT2=0" \
