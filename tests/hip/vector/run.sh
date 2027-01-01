@@ -109,8 +109,8 @@ GPUCC_VECTORIZE=0 cc $T/tricks.c -o $W/tr.off && timeout 60 $W/tr.off | cmp -s -
 # 7b. constant trip counts inside another loop, loops that count down to zero; look-alikes stay as they are
 gcc -O1 -w $T/tight.c -o $W/ti.gcc && $W/ti.gcc > $W/ti.ref
 cc -fvectorize-report $T/tight.c -o $W/ti.vec; cp $W/cc.err $W/ti.rep
-[ -x $W/ti.vec ] && timeout 60 $W/ti.vec | cmp -s - $W/ti.ref && [ "$(grep -c "kept over the enclosing loop" $W/ti.rep)" = 8 ] && [ "$(grep -c "counted instead.*elements per vector" $W/ti.rep)" = 4 ] \
-  && ! grep -qE ": (moves|reads_sum|reads_row|overlap|sad24|sad_h): .*kept over|: d_sum: .*counted" $W/ti.rep && grep -q ": given: .*1 overlap test" $W/ti.rep && grep -q ": st: .*1 overlap test" $W/ti.rep && ok "constant trip counts, countdowns" || bad "constant trip counts, countdowns"
+[ -x $W/ti.vec ] && timeout 60 $W/ti.vec | cmp -s - $W/ti.ref && [ "$(grep -c "kept over the enclosing loop" $W/ti.rep)" = 11 ] && [ "$(grep -c "counted instead.*elements per vector" $W/ti.rep)" = 4 ] \
+  && ! grep -qE ": (moves|reads_sum|reads_row|overlap|sad24|sad_h|best_f|best_d): .*kept over|: d_sum: .*counted" $W/ti.rep && grep -q ": given: .*1 overlap test" $W/ti.rep && grep -q ": st: .*1 overlap test" $W/ti.rep && ok "constant trip counts, countdowns" || bad "constant trip counts, countdowns"
 GPUCC_VECTOR_TIGHT=0 cc -fvectorize-report $T/tight.c -o $W/ti.off; [ -x $W/ti.off ] && timeout 60 $W/ti.off | cmp -s - $W/ti.ref && ! grep -qE "kept over|counted instead" $W/cc.err && ok "the same with GPUCC_VECTOR_TIGHT=0" || bad "the same with GPUCC_VECTOR_TIGHT=0"
 for k in 1 2 3; do python3 $T/fuzz_tight.py $k 60 > $W/ft$k.c; gcc -O1 -fwrapv -ffp-contract=off -w $W/ft$k.c -o $W/ft.gcc && $W/ft.gcc > $W/ft.ref
   cc $W/ft$k.c -o $W/ft.vec && timeout 60 $W/ft.vec | cmp -s - $W/ft.ref && ok "60 random loops of these kinds, seed $k" || bad "60 random loops of these kinds, seed $k"; done

@@ -79,6 +79,15 @@ n=0; rm -rf $W/gen; mkdir -p $W/gen/o; for i in $(seq 1 20); do python3 tests/hi
 for i in $(seq 1 20); do gcc -w -O1 $W/gen/s$i.c -o $W/gen/r && gcc $W/gen/o/s$i.o -o $W/gen/g 2>/dev/null && $W/gen/r > $W/gen/r.out && timeout 60 $W/gen/g 2>/dev/null | cmp -s - $W/gen/r.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/gen/g; done
 [ $n = 20 ] && ok "random _Generic selections" || bad "random _Generic selections"
 n=0; for m in "float a M(TF);" "float a M(XF);" "int a M(V4SI);" "int a M(SF);" "struct s { float a M(__HF__); } x;" "int f(void) { int a M(XX) = 1; return a; }"; do printf '#define M(x) __attribute__((mode(x)))\n%s\n' "$m" > $W/mode.c; $R 60 $G -c $W/mode.c -o $W/mode.o >/dev/null 2>&1 || n=$((n+1)); done
+# ... where something needs the type; only naming it is no error (glibc's headers do that for a compiler that says it is gcc 4)
+m0='#define V __attribute__((vector_size(16)))
+typedef int v4 V; typedef _Complex float cf __attribute__((mode(TC))); extern v4 ev; v4 pf(v4); typedef v4 va[4]; static inline v4 un(v4 a) { return a; } int ptr(v4 *p) { return p != 0; }'
+{ printf '#define _GNU_SOURCE\n'; for h in math stdlib complex stdio pthread sys/types netdb wchar fenv; do echo "#include <$h.h>"; done; echo 'int g(int a) { return a; }'; } > $W/hd.c; k=0
+for d in "" "-D__GNUC__=4 -D__GNUC_MINOR__=8" "-D__GNUC__=5" "-D__GNUC__=6" "-D__GNUC__=7" "-D__GNUC__=13" "-D__clang__"; do $R 60 $G $d -c $W/hd.c -o $W/hd.o >/dev/null 2>&1 && k=$((k+1)); done
+echo "$m0" > $W/vt.c; $R 60 $G -c $W/vt.c -o $W/vt.o >/dev/null 2>&1 && k=$((k+1))
+for c in "v4 x;" "struct T { int a; v4 x; };" "int g(v4 x) { return 0; }" "int g(void) { v4 x; return 0; }"; do printf '%s\n%s\n' "$m0" "$c" > $W/vt.c; $R 60 $G -c $W/vt.c -o $W/vt.o 2>&1 | grep -q "unsupported ('x')" && k=$((k+1)); done
+for c in "int g(void) { return sizeof(v4); }" "void g(v4 *p) { *p = *p; }" "void g(v4 *p) { pf(*p); }" "int g(void) { return ((int *)&ev)[0] + (int)ev; }"; do printf '%s\n%s\n' "$m0" "$c" > $W/vt.c; $R 60 $G -c $W/vt.c -o $W/vt.o 2>&1 | grep -q "unsupported" && k=$((k+1)); done
+[ $k = 16 ] && ok "types gpucc does not have: an error only where they are used" || bad "types gpucc does not have: an error only where they are used ($k of 16)"
 [ $n = 6 ] && ok "modes without a type here: refused" || bad "modes without a type here: refused ($n of 6)"
 echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
 [ "$($R 60 $G -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 1 ] && [ "$($R 60 $G -w -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && [ "$($R 60 $G -c $W/ld0.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && ok "long double: a warning" || bad "long double: a warning"
