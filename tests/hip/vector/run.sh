@@ -10,6 +10,7 @@ fail=0
 ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
 R=$PWD/tests/hip/grun.sh
+export GPUCC_VECTOR_MEMBERS=1   # structure members in loops: still off by default, tested here
 cc() { $R 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
 
 # 1. the instruction table: every row, several operand combinations, against objdump
