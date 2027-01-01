@@ -15,7 +15,7 @@ Built so far: numbers 1 and 3, see "Loads that do not change" and "The smallest 
 | 2 | a struct passed by value is used where the caller put it, not copied into the frame first | bh | 1.60 | 1.19 (-27%) | 1.2% |
 | 3 | `if (x < min) { min = x; best = p; }` on doubles without a branch | tsp | 1.36 | 1.12 (-18%) | 0.7% |
 | 4 | floating-point arithmetic on constants, with `sqrt`, done by the compiler | power | 1.43 | 1.18 (-18%) | 0.7% |
-| 5 | `(a-b)*(a-b)` computes `a-b` once | kmeans | 1.64 | 1.44 (-12%) | 0.5% |
+| 5 | `(a-b)*(a-b)` computes `a-b` once; **done**, but the gain came from computing the terms of the sum in vectors (docs/vectorize.md): 1.23 | kmeans | 1.64 | 1.44 (-12%) | 0.5% |
 | | | tsp | | nothing measurable | |
 | 6 | loops over 8 bytes or words with a vector of 8 | x264 | 1.38 | 1.31 (-5%) for `pixel_avg` alone | 0.2% |
 
