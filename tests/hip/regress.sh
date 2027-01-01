@@ -467,6 +467,16 @@ for v in "A=1" "GPUCC_XCALL=0" "GPUCC_OPT2_BIG=100"; do
   for i in $(seq 1 24); do gcc $W/fx/o/s$i.o -lm -o $W/fx/g 2>/dev/null && timeout 30 $W/fx/g 2>/dev/null | cmp -s - $W/fx/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fx/g; done
   [ $n = 24 ] && ok "floating-point values across calls [$v]" || bad "floating-point values across calls [$v]"
 done
+# Floating-point values in a part of the frame that pointers reach (GPUCC_XMEM): tests/hip/xmem.c and fuzz_xmem.py.
+gcc -O1 -w -ffp-contract=off tests/hip/xmem.c -o $W/xmem.g && $W/xmem.g > $W/xmem.out
+mkdir -p $W/fm; for i in $(seq 1 24); do python3 tests/hip/fuzz_xmem.py $i > $W/fm/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w -ffp-contract=off $W/fm/s{}.c -lm -o $W/fm/r{} && timeout 30 $W/fm/r{} > $W/fm/r{}.out"
+for v in "A=1" "GPUCC_XMEM=0" "GPUCC_OPT2_BIG=100"; do
+  rm -f $W/xmem.n; env $v $R 60 $G -w tests/hip/xmem.c -o $W/xmem.n >/dev/null 2>&1; $W/xmem.n 2>/dev/null | cmp -s - $W/xmem.out && ok "remembered floating-point values [$v]" || bad "remembered floating-point values [$v]"
+  rm -rf $W/fm/o; mkdir -p $W/fm/o; env $v $R 120 $G --outdir $W/fm/o $W/fm/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/fm/o/s$i.o -lm -o $W/fm/g 2>/dev/null && timeout 30 $W/fm/g 2>/dev/null | cmp -s - $W/fm/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fm/g; done
+  [ $n = 24 ] && ok "random programs, remembered floating-point values [$v]" || bad "random programs, remembered floating-point values [$v]"
+done
 # -fprofile (docs/profile.md): instrumented programs print what plain ones print, twice, and the profile of
 # tests/hip/prof.c after two runs is exactly twice tests/hip/prof.expect. The inline-asm variant sends the
 # counters through the host encoder, the top-level-asm variant through the text emitter and `as`.
