@@ -267,6 +267,7 @@ __global__ void k_clone_pch_envs(
         dst.rodata_size     = rsz;
         dst.data_size       = dsz;
         dst.bss_size        = src.bss_size;
+        dst.base[0] = rsz; dst.base[1] = dsz; dst.base[2] = src.bss_size;
         for (int k = 0; k < 3; k++) dst.sec_align[k] = src.sec_align[k];
         dst.num_data_relocs = ndr;
         dst.synth_used      = ssz;
@@ -5863,7 +5864,11 @@ static void fill_unwritten(void* p, size_t bytes) {
     if (v >= 0 && bytes) CUDA_CHECK(cudaMemset(p, v, bytes));
 }
 
+#endif
+#include "gpu_seclayout.cuh"
+#if GPUCC_PARTS & GPUCC_PART_HOST
 struct ArchDPool {
+    DevBuf pieces, piece_cnt, lay_refs, lay_tu, lay_dr, lay_sy, lay_cd, lay_mv, lay_tmp, lay_ord;
     DevBuf types, fields, params, syms, shash, thash;
     DevBuf rodata, data, drelocs, synth, envs;
     DevBuf csecs, cdata, asm_text;
@@ -5906,6 +5911,7 @@ struct ArchDPool {
 
     void release_all() {
         types.release(); fields.release(); params.release(); syms.release();
+        pieces.release(); piece_cnt.release(); lay_refs.release(); lay_tu.release(); lay_dr.release(); lay_sy.release(); lay_cd.release(); lay_mv.release(); lay_tmp.release(); lay_ord.release();
         shash.release(); thash.release(); rodata.release(); data.release();
         drelocs.release(); synth.release(); envs.release();
         csecs.release(); cdata.release(); asm_text.release();
@@ -6337,6 +6343,13 @@ static bool arch_d_backend_pass(
     fill_unwritten(d_all_synth, (size_t)num_tus * MAX_SYNTH_TU);
     fill_unwritten(d_all_asm_txt, tu_as_off[num_tus]);
 
+    // places handed out in .rodata, .data and .bss (gpu_seclayout.cuh); GPUCC_SAME_OBJECT=0: no log, the layout depends on timing
+    static const bool same_object = !(getenv("GPUCC_SAME_OBJECT") && getenv("GPUCC_SAME_OBJECT")[0] == '0');
+    const uint32_t piece_cap = (uint32_t)std::min<size_t>((size_t)ts.total_tokens / 2u + (size_t)num_tus * 4096u + 65536u, 16u << 20);
+    SecPiece*     d_pieces      = same_object ? P.pieces.ensure<SecPiece>(piece_cap) : nullptr;
+    uint32_t*     d_piece_cnt   = P.piece_cnt.ensure<uint32_t>(4);
+    CUDA_CHECK(cudaMemsetAsync(d_piece_cnt, 0, sizeof(uint32_t) * 4));
+
     auto be_t0 = std::chrono::high_resolution_clock::now();
     // When use_pch is true, k_clone_pch_envs fills shash/thash AND zeroes ONLY unused tails [ns..max_syms) & [dsz..data_cap)!
     // Eliminates 1.91 GB of redundant synchronous cudaMemset per wave on Linux!
@@ -6361,6 +6374,7 @@ static bool arch_d_backend_pass(
         e.data            = d_all_data    + tu_da_off[t];  e.data_cap        = tu_da_cap[t];
         e.data_relocs     = d_all_drelocs + tu_dr_off[t];  e.max_data_relocs = tu_dr_cap[t];
         e.synth_names     = d_all_synth   + (size_t)t * MAX_SYNTH_TU;   e.synth_cap       = MAX_SYNTH_TU;
+        e.pieces = d_pieces; e.piece_cnt = d_piece_cnt; e.piece_cap = piece_cap; e.tu_index = t;
         e.single_threaded = 1u;
         e.compile_flags   = compile_flags;
         e.tgt             = gpucc_target_cfg_ref();
@@ -7815,6 +7829,16 @@ static bool arch_d_backend_pass(
     // Strings and static locals are added to the data arenas during code generation, and that is
     // also where unsupported constructs are noticed.
     if (check_tu_limits(true) == 1) return false;
+
+    if (same_object) {
+        auto l0 = std::chrono::high_resolution_clock::now();
+        uint32_t n_rel = 0;
+        CUDA_CHECK(cudaMemcpy(&n_rel, d_bumps + 3, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        SecLayout sl{P.lay_refs, P.lay_tu, P.lay_dr, P.lay_sy, P.lay_cd, P.lay_mv, P.lay_tmp, P.lay_ord};
+        const bool done = sl.run(d_envs, num_tus, d_jobs, total_funcs, d_reloc_arena, std::min<uint32_t>(n_rel, RELOC_ARENA_CAP), d_pieces, d_piece_cnt, piece_cap);
+        if (tr) fprintf(stderr, "[TRACE] same object: %s%s %.2f ms\n", done ? "placed" : "nothing placed", *sl.why ? (std::string(" (") + sl.why + ")").c_str() : "",
+                        std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - l0).count());
+    }
 
     // Fast 8-byte GPU check for Mini-GAS (1) / Full-GAS (2): skips 945KB h_envs_post D2H on non-kernel builds!
     auto tm_t0 = std::chrono::high_resolution_clock::now();
