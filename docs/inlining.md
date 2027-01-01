@@ -161,6 +161,8 @@ function's first to the end of the exit path are put in the order compare, jump,
 two conditions, nor for `if (c) return;` compiled to one jump to the exit unless a dead slot is free for the `ret`. Kernel code
 keeps its prologue first.
 
+The general form, `GPUCC_SHRINK` (`src/gpu_ir_shrink.cuh`), comes first and leaves this one the functions it does not take: any short way from the entry to a `ret` runs without the frame ([gaps.md](gaps.md)).
+
 ## Why only small bodies
 
 The code generator keeps the five most used locals of a function in registers and everything else in the

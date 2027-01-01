@@ -143,7 +143,7 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
   | richards | 3945 / 5808 | 17 / 346 | 0 / 0 | 114 / 278 |
 
   In SQLite the three columns are 650 of the 1450 million instructions of the gap, and entry with call and return is 510 of them: functions gcc inlines (`sqlite3Parser` and the `yy_` functions, `sqlite3VdbeAddOp3`,
-  `sqlite3DbMallocRawNN`). Saved registers that live across calls are the smaller part there (144). In Lua none of it matters.
+  `sqlite3DbMallocRawNN`). Saved registers that live across calls are the smaller part there (144). (Exact counts later gave 372 instead of 510, and inlining does not get it back: gaps.md.) In Lua none of it matters.
 - **Next, not started**: (1) queens, `find`: 1390 across calls and 1711 other frame accesses, by far the worst case of values not in callee-saved registers; look there first. (2) `tak` after this change: it saves five registers at
   the entry, on the short way too (entry 505 -> 892), and still stores and loads `-0x48(%rbp)` and `-0x58(%rbp)` around each call in the inner loop. (3) `ack` pushes five registers in front of `x == 0`: saving on the
   paths that need it does not reach this. (4) `movslq` of a value that only the next turn of the loop reads (`ack`, `add $1,%esi; movslq`). (5) fibFP keeps its values in the frame since every XMM register is
