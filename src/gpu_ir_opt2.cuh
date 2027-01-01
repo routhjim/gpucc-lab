@@ -211,7 +211,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_X87: {
             const uint32_t x = x87_rec(o.r1).regs;
             d.use = ((x & 1u) ? O2_G(RAX) : 0u) | ((x & 2u) ? O2_G(RCX) : 0u) | ((x & 4u) ? O2_G(RDX) : 0u);
-            d.def = ((x & 0x20u) ? O2_G(RCX) : 0u) | ((x & 0x80u) ? O2_FLAGS : 0u); break;
+            d.def = ((x & 0x10u) ? O2_G(RAX) : 0u) | ((x & 0x20u) ? O2_G(RCX) : 0u) | ((x & 0x40u) ? O2_G(RDX) : 0u) | ((x & 0x80u) ? O2_FLAGS : 0u); break;
         }
         case IR_BSWAP32: case IR_BSWAP64: d.def = g1; d.use = g1; d.prop = O2P_PURE; break;
         case IR_BSR32: case IR_BSR64: case IR_BSF32: case IR_BSF64:

@@ -2363,12 +2363,21 @@ struct FuncCompilerT {
     //  which is the load or store itself for every scalar type, and is dropped if none is emitted)
     __device__ __forceinline__ void emit_load(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg = 0, uint32_t fx = 0) {
         uint8_t tk = env->types[tid].kind;
+        if (env->types[tid].is_packed & TYF_ATOMIC) { emit_load_atomic(tid, base_reg, disp, seg); return; }
         a.f_acc(fx);
         if (tk == TY_I64 || tk == TY_U64 || (tk == TY_PTR && env->types[tid].size != 4u)) { if (seg) a.set_next_seg(seg); a.mov_rm64(RAX, base_reg, disp); return; }
         if (tk == TY_I32) { if (seg) a.set_next_seg(seg); a.movsxd_rm(RAX, base_reg, disp); return; }
         if (tk == TY_U32 || tk == TY_PTR) { if (seg) a.set_next_seg(seg); a.mov_rm32(RAX, base_reg, disp); if (tk == TY_PTR && (env->fx & FXE_P32OVF)) { a.f_acc(0u); a.p32_dec(RAX, p32_shift()); } return; }   // TY_PTR: a 32-bit pointer
         emit_load_slow(tid, base_reg, disp, seg);
         a.f_acc(0u);
+    }
+
+    // (an _Atomic object: nothing that stands behind the load in the program is read before it)
+    __device__ __noinline__ void emit_load_atomic(uint32_t tid, uint8_t base_reg, int32_t disp, uint8_t seg) {
+        const uint32_t t = ty_decay(*env, tid);
+        if (t != tid && !(env->types[t].is_packed & TYF_ATOMIC)) { emit_load(t, base_reg, disp, seg); if (ty_is_atomic(env->types[tid])) a.x87(ATOM_BARRIER); }
+        else if (seg || ty_is_atomic(env->types[tid])) atom_refuse();
+        else emit_load_slow(tid, base_reg, disp, seg);       // (a structure: its address)
     }
 
     // ---- F: front-end facts for loads and stores (docs/facts.md) ----
@@ -2410,6 +2419,7 @@ struct FuncCompilerT {
     }
 #include "gpu_cg_constcall.cuh"
 #include "gpu_cg_builtins.cuh"
+#include "gpu_cg_atomic.cuh"
     __device__ __forceinline__ void fx_loop_in()  { fx_depth++; if (cc_on) cc_loop_in(); a.f_depth(fx_depth); }
     __device__ __forceinline__ void fx_loop_out() { if (cc_on) cc_loop_out(); if (fx_depth > 0) fx_depth--; a.f_depth(fx_depth); }
     // What is known about a directly called function from its name alone (the front end does not see
@@ -4918,6 +4928,10 @@ struct FuncCompilerT {
                     if (gen_builtin(cur.ts->d_off[cur.pos - 1] + 10u, nl - 10u, depth, br)) return br;
                     tu_no_builtin(*env, tag_cur_off(cur.ts->d_off[cur.pos - 1]), nl);
                 }
+                if ((nl > 7u && dev_streq_cstr(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], 7, "__sync_")) || (nl > 9u && dev_streq_cstr(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], 9, "__atomic_"))) {
+                    ExprVal av{};
+                    if (gen_atomic(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl, depth, av)) return av;
+                }
                 if (diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl)) {}
                 else if (in_part()) {   // (the other part may have it: the function is compiled again in one piece, which must not find a symbol made here)
                     table_full();
@@ -5432,7 +5446,7 @@ struct FuncCompilerT {
             int64_t up = const_expr_here(cur);       // through the frames of the callers, if they have any
             cur.match(TK_RPAREN);
             if (up <= 0 || up > 64) a.mov_rm64(RAX, RBP, 8);
-            else { a.mov_rm64(RAX, RBP, 0); while (--up > 0) a.mov_rm64(RAX, RAX, 0); a.mov_rm64(RAX, RAX, 8); }
+            else { a.mov_rr64(RAX, RBP); while (up-- > 0) a.mov_rm64(RAX, RAX, 0); a.mov_rm64(RAX, RAX, 8); }
             return {TID_VOIDPTR, false, 0, 0};
         }
         if (k == TK_BUILTIN_FRAME_ADDR) {
@@ -5440,7 +5454,7 @@ struct FuncCompilerT {
             int64_t up = const_expr_here(cur);       // through the frames of the callers, if they have any
             cur.match(TK_RPAREN);
             if (up <= 0 || up > 64) a.mov_rr64(RAX, RBP);
-            else { a.mov_rm64(RAX, RBP, 0); while (--up > 0) a.mov_rm64(RAX, RAX, 0); }
+            else { a.mov_rr64(RAX, RBP); while (up-- > 0) a.mov_rm64(RAX, RAX, 0); }
             return {TID_VOIDPTR, false, 0, 0};
         }
         if (k == TK_BUILTIN_ALLOCA) {
@@ -5868,7 +5882,7 @@ struct FuncCompilerT {
             if (li >= 0 && sc->locals[li].kind == 0) {
                 uint32_t ltid = sc->locals[li].type_id;
                 const TypeRec& lt = env->types[ltid];
-                if (!ty_is_agg(lt) && lt.kind != TY_ARRAY && lt.kind != TY_VA_LIST &&
+                if (!ty_is_agg(lt) && !ty_is_atomic(lt) && lt.kind != TY_ARRAY && lt.kind != TY_VA_LIST &&
                     lt.kind != TY_FUNC && lt.kind != TY_VOID && !ty_is_float(lt)) {
                     if (sc->locals[li].known_kind == 1) { sc->locals[li].known_kind = 0; const_memo_epoch++; }
                     bool is_inc = (cur.kind(1) == TK_INC);
@@ -6089,6 +6103,7 @@ struct FuncCompilerT {
                     lv = gen_addr(depth + 1);
                 }
                 cur.pos++; // consume ++/--
+                if (ty_is_atomic(env->types[lv.type_id])) { if (lv.bit_width) atom_refuse(); v = atom_step(lv.type_id, is_inc, true); break; }
                 if (env->types[lv.type_id].kind == TY_F80) { f80_step(is_inc, true); v = {lv.type_id, false, 0, 0}; break; }
                 if (is_i128(lv.type_id)) { i128_step(is_inc, true); v = {lv.type_id, false, 0, 0}; break; }
                 a.push(RAX); // save lvalue address
@@ -6389,7 +6404,7 @@ struct FuncCompilerT {
                     if (li >= 0 && sc->locals[li].kind == 0) {
                         uint32_t ltid = sc->locals[li].type_id;
                         const TypeRec& lt = env->types[ltid];
-                        if (!ty_is_agg(lt) && lt.kind != TY_ARRAY && lt.kind != TY_VA_LIST &&
+                        if (!ty_is_agg(lt) && !ty_is_atomic(lt) && lt.kind != TY_ARRAY && lt.kind != TY_VA_LIST &&
                             lt.kind != TY_FUNC && lt.kind != TY_VOID && !ty_is_float(lt)) {
                             if (sc->locals[li].known_kind == 1) { sc->locals[li].known_kind = 0; const_memo_epoch++; }
                             int32_t slot = sc->locals[li].rbp_off;
@@ -6408,6 +6423,7 @@ struct FuncCompilerT {
             cur.pos++;
             const uint32_t c1_ir_s = a.pos, c1_rel_s = a.num_relocs;
             ExprVal lv = gen_addr(depth + 1);
+            if (ty_is_atomic(env->types[lv.type_id])) { if (lv.bit_width) atom_refuse(); return atom_step(lv.type_id, is_inc, false); }
             if (env->types[lv.type_id].kind == TY_F80) { f80_step(is_inc, false); return {lv.type_id, false, 0, 0}; }
             if (is_i128(lv.type_id)) { i128_step(is_inc, false); return {lv.type_id, false, 0, 0}; }
             {   // core1: `++x.f` / `--a[2]` at a constant frame address, in place
@@ -8444,7 +8460,7 @@ struct FuncCompilerT {
                 if (li >= 0 && sc->locals[li].kind == 0) {
                     uint32_t ltid = sc->locals[li].type_id;
                     const TypeRec& lt = env->types[ltid];
-                    if (!ty_is_agg(lt) && lt.kind != TY_ARRAY && lt.kind != TY_VA_LIST &&
+                    if (!ty_is_agg(lt) && !ty_is_atomic(lt) && lt.kind != TY_ARRAY && lt.kind != TY_VA_LIST &&
                         lt.kind != TY_FUNC && lt.kind != TY_VOID) {
                         if (sc->locals[li].known_kind == 1) const_memo_epoch++;
                         if (sc->locals[li].known_kind != 3 && sc->locals[li].known_kind != 4 && sc->locals[li].known_kind != 5) sc->locals[li].known_kind = 0;
@@ -8624,6 +8640,10 @@ struct FuncCompilerT {
             a.num_relocs = save_rel;
             lv = gen_addr(depth + 1);
             if (prof) { prof->clk_assign_rw += (clock64() - pt_rw0); prof->cnt_assign_rw++; }
+        }
+        if (ty_is_atomic(env->types[lv.type_id])) {
+            if (lv.bit_width || lv.addr_space || zero_rw || c1_direct) atom_refuse();
+            return atom_assign(lv.type_id, op, depth);
         }
         // core1: an lvalue at a constant frame address (a field or constant-index element of a local
         // aggregate) is read and written in place: no address in a register, no push / pop around the
@@ -12268,7 +12288,7 @@ struct FuncCompilerT {
             if (li >= 0 && sc->locals[li].kind == 0 && sc->locals[li].known_kind != 3 && sc->locals[li].known_kind != 4) {
                 uint32_t ltid = sc->locals[li].type_id;
                 uint8_t ltk = env->types[ltid].kind;
-                if (ltk == TY_I32 || ltk == TY_U32 || ltk == TY_I64 || ltk == TY_U64) {
+                if ((ltk == TY_I32 || ltk == TY_U32 || ltk == TY_I64 || ltk == TY_U64) && !ty_is_atomic(env->types[ltid])) {
                     if (sc->locals[li].known_kind == 1) { const_memo_epoch++; sc->locals[li].known_kind = 0; }
                     int32_t slot = sc->locals[li].rbp_off;
                     emit_load(ltid, RBP, slot);

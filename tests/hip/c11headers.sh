@@ -37,5 +37,6 @@ t uchar.h 'int main(void) { char16_t a = 65535; char32_t b = 7; a++; char32_t w;
 t wchar.h 'int main(void) { wchar_t b[8]; wcscpy(b, L"abc"); return wcslen(b) + b[1] + (wcscmp(b, L"abc") == 0); }'
 t wctype.h 'int main(void) { return towupper(98) + !!iswdigit(55); }'
 x complex.h 'int main(void) { double complex z = 1.0 + 2.0 * I; return (int)creal(z) + (int)cimag(z); }'
+t stdatomic.h 'int main(void) { atomic_int a = 3; atomic_fetch_add(&a, 4); return atomic_load(&a); }'
 x tgmath.h 'int main(void) { float f = 2.25f; double d = 6.25; return (int)(sqrt(f) * 10) + (int)(sqrt(d) * 10) + sizeof(sqrt(f)) + sizeof(sqrt(d)); }'
 exit $bad

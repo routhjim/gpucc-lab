@@ -4305,6 +4305,7 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
     bool has_int = false, has_float = false, has_double = false;
     bool has_signed = false, has_unsigned = false, has_int128 = false;
     int  long_cnt = 0;
+    bool atomic = false;
     uint32_t custom_tid = UINT32_MAX;
 
     const uint8_t* kinds = cur.kinds;
@@ -4421,7 +4422,16 @@ static __device__ __noinline__ uint32_t parse_type_specifiers(
                 uint64_t h = __ldg(cur.vals + pos);
                 if (h == decl_fnv1a_cstr("__seg_gs")) { fl |= SF_SEG_GS; pos++; continue; }
                 if (h == decl_fnv1a_cstr("__seg_fs")) { fl |= SF_SEG_FS; pos++; continue; }
-                if (h == decl_fnv1a_cstr("_Atomic")) { tu_diag(env, TUD_SYNC_BUILTIN); pos++; continue; }      // (taken for T it would not be atomic)
+                if (h == decl_fnv1a_cstr("_Atomic")) {
+                    atomic = true; pos++;
+                    if (pos < end && __ldg(kinds + pos) == TK_LPAREN) {          // _Atomic(T)
+                        cur.pos = pos + 1u;
+                        custom_tid = parse_type_name(cur, env, depth + 1, ltabs);
+                        cur.match(TK_RPAREN);
+                        pos = cur.pos;
+                    }
+                    continue;
+                }
                 // Only treat as typedef name if we haven't already seen a type specifier!
                 if (custom_tid == UINT32_MAX && !has_void && !has_bool && !has_char &&
                     !has_short && !has_int && !has_float && !has_double && !has_signed &&
@@ -4465,6 +4475,8 @@ done_specs:
     else if (has_int128) res_tid = has_unsigned ? TID_U128 : TID_I128;
     else if (long_cnt >= 1) res_tid = has_unsigned ? TID_U64 : TID_I64;
     else if (has_unsigned) res_tid = TID_U32;
+    if (atomic) { ensure_type_complete(env, cur.ts, res_tid, cur.dscr, 0); res_tid = tu_make_atomic(env, res_tid); }
+    if (res_tid < env.max_types && ty_is_atomic(env.types[res_tid])) out_flags |= SF_VOLATILE;      // (so that nothing counts on its value)
     if (fl & (SF_SEG_GS | SF_SEG_FS)) {
         if (res_tid < env.max_types && !env.types[res_tid].is_complete &&
             (env.types[res_tid].kind == TY_STRUCT || env.types[res_tid].kind == TY_UNION)) {
@@ -4598,6 +4610,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
         while (true) {
             uint8_t pk = cur.kind();
             if (pk == TK_CONST || pk == TK_VOLATILE || pk == TK_RESTRICT) cur.pos++;
+            else if (pk == TK_IDENT && cur.tok_val() == decl_fnv1a_cstr("_Atomic")) { cur.pos++; cur_tid = tu_make_atomic(env, cur_tid); rf |= SF_VOLATILE; }
             else if (pk == TK_ATTRIBUTE || pk == TK_EXTENSION || pk == TK_NORETURN || pk == TK_ALIGNAS) {
                 skip_gnu_attrs(cur, env, rf, ra, io_attr ? &io_attr->asm_off : nullptr, io_attr ? &io_attr->asm_len : nullptr, io_attr);
                 if (rf & SF_PTR32) { rf &= (uint16_t)~SF_PTR32; cur_tid = tu_make_p32(env, cur_tid); }
@@ -5233,7 +5246,7 @@ struct FConstEval {
         const BiUse u = bi_find(s, n);
         out = mk_int(0, 0);
         const bool two = (u.op >= BI_GT && u.op <= BI_COPYSIGN) || u.op == BI_ROTL || u.op == BI_ROTR;
-        if (u.op == BI_NONE || u.op == BI_LIB || u.op == BI_POWI || u.op == BI_OVF || u.op == BI_ALLOCA || u.op == BI_CACHE || u.op == BI_ASSUME) return false;
+        if (u.op == BI_NONE || u.op == BI_LIB || u.op == BI_POWI || u.op == BI_OVF || u.op == BI_ALLOCA || u.op == BI_CACHE || u.op == BI_ASSUME || (u.op >= BI_PAUSE && u.op <= BI_MFENCE)) return false;
         cur.pos++;
         failed = true;       // until it is computed
         if (!cur.match(TK_LPAREN)) return false;
