@@ -478,6 +478,7 @@ Nanoseconds per element, off / on:
 | 200 x 200 | 0.60 / 0.15 | 0.64 / 0.16 | 0.91 / 0.03 | 0.45 / 0.04 | 0.45 / 0.07 |
 | 1500 x 1500 | 2.11 / 0.21 | 3.34 / 0.46 | 1.31 / 0.03 | 0.83 / 0.03 | 0.92 / 0.05 |
 
+- Over the 174 programs (on against off): 17 change, mean -2.8% cycles, -1.6% instructions, all outputs equal. 16 of them are TSVC (LoopRestructuring -77%), through the pointers to rows; no other program has such a nest except lud.
 - **The same array in two spellings** (`a[i][j] += a[i - 1][j]`, subscripts of their own): `exchange()` leaves it to this rule first, because its bounding ranges always meet.
 
 Tests: `tests/hip/vector/fuzz_order.py <seed>` (random nests) and `tests/hip/vector/order.c` (flat, sums, rows, members, each with look-alikes: dependences, overlap, a width below the extent, rows that repeat, run into each other or are the list itself, stores that change the bounds).
