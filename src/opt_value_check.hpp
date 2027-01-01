@@ -144,7 +144,7 @@ struct O2ValueCheck {
         // what may write memory: everything outside the frame is new (the frame is only written by plain stores here)
         const bool call = (d.prop & O2P_CALL) != 0u;
         if (call && o.op == IR_CALL_SYM && F != nullptr && (F[i] & IRF_CALL_NOWRITE)) return 0;
-        return (call || seg || o.op == IR_VEX || o.op == IR_REP_MOVSB || o.op == IR_REP_STOSB || (ir_is_mem_op(o.op) && !(d.prop & O2P_PURE))) ? (h | 1u) : 0u;
+        return (call || seg || o.op == IR_VEX || o.op == IR_REP_MOVSB || o.op == IR_REP_STOSB || o.op == IR_X87 || (ir_is_mem_op(o.op) && !(d.prop & O2P_PURE))) ? (h | 1u) : 0u;
     }
     bool same(const State& s, uint32_t need, uint32_t at) {
         uint32_t m = 0;

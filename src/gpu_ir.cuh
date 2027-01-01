@@ -1,4 +1,5 @@
 #pragma once
+#include "x87_ops.hpp"
 #include "common.cuh"
 #include "gpu_x86_enc.cuh"
 #include "gpu_vec_ops.hpp"
@@ -109,6 +110,9 @@ enum IrOpcode : uint8_t {
     IR_P32_ENC,      // r1 = the stored form (zero-extended) of the pointer in r2
     // ---- library math in line (try_gen_math_builtin) ----
     IR_SQRTSD, IR_SQRTSS,  // r1 = dst xmm, r2 = src xmm (the upper bits of dst are kept, as for IR_ADDSD)
+    // ---- long double (docs/longdouble.md) ----
+    IR_X87,          // r1 = X87_*: one operation of the x87 on st(0) and [rcx], [rax], [rdx]. To every pass what `rep movsb` is: it reads and
+                     // writes memory anywhere, and is neither moved nor removed nor doubled. Between two of them st(0) may hold a value.
     // ---- instruction-set extensions of the target (TargetCfg::isa) ----
     // Created only by ir_target_select(), in the lowering kernel, after every optimizer pass: no pass
     // ever meets one (o2_du describes them all the same). The three encoders share ir_emit_target_op().
@@ -616,6 +620,38 @@ struct X64IrRec {
     __device__ __forceinline__ void patch32(uint32_t at, uint32_t v) {
         if (at < cap) ops[at].imm = v;
     }
+    // The last ops store st(0) in a temporary and give its address, `lea rdx,[t]; fstpt [rdx]; lea rax,[t]` (end: behind them): take them back,
+    // the value stays in st(0). pop_rcx: one `pop rcx` came behind them; it stays.
+    __device__ __noinline__ bool x87_unstore(uint32_t end, bool pop_rcx) {
+        if (overflow || pos > cap || end < 3u || end > pos || last_target == end || pos != end + (pop_rcx ? 1u : 0u) || !x87_is_store(end)) return false;
+        if (pop_rcx && !(ops[end].op == IR_POP && ops[end].r1 == RCX)) return false;
+        pos = end - 3u;
+        if (pop_rcx) emit_ir(IR_POP, RCX);
+        return true;
+    }
+    __device__ __forceinline__ bool x87_is_store(uint32_t end) const {
+        const IrOp &x = ops[end - 3u], &y = ops[end - 2u], &z = ops[end - 1u];
+        return x.op == IR_LEA && x.r1 == RDX && x.r2 == RBP && y.op == IR_X87 && (y.r1 == X87_STORE || y.r1 == X87_TAKE) && z.op == IR_LEA && z.r1 == RAX && z.r2 == RBP && z.imm == x.imm;
+    }
+    // The same for a left operand, `...; push rax; <the right one>; pop rcx`, if the code of the right one is simple: moves and address arithmetic
+    __device__ __noinline__ bool x87_unstore_left(uint32_t end) {
+        if (overflow || pos > cap || end < 3u || end > pos || last_target == end || pos < end + 3u || pos > end + 16u || !x87_is_store(end)) return false;
+        if (ops[end].op != IR_PUSH || ops[end].r1 != RAX || ops[pos - 1u].op != IR_POP || ops[pos - 1u].r1 != RCX) return false;
+        int d = 0;
+        for (uint32_t i = end + 1u; i < pos - 1u; i++) {
+            switch (ops[i].op) {
+                case IR_PUSH: d++; break;
+                case IR_POP: if (--d < 0) return false; break;
+                case IR_LEA: case IR_MOV_RR64: case IR_MOV_RI64: case IR_MOV_RI32: case IR_MOV_RM64: case IR_MOV_RM32: case IR_MOVSXD_RM: case IR_MOVSXD_RR: case IR_MOV_RR32:
+                case IR_ADD_RR64: case IR_ADD_RI64: case IR_IMUL_RRI64: case IR_SHL_I64: case IR_LEA_RIP_RELOC: case IR_MOV_RIP_GOT: case IR_NOP: break;
+                default: return false;
+            }
+        }
+        if (d) return false;
+        for (uint32_t i = end - 3u; i <= end; i++) ops[i] = IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
+        pos--;
+        return true;
+    }
     __device__ __forceinline__ bool try_get_single_imm(uint32_t start_pos, int64_t& out_val) const {
         if (!overflow && pos == start_pos + 1u && start_pos < cap) {
             const IrOp& o = ops[start_pos];
@@ -860,13 +896,16 @@ struct X64IrRec {
     // jump table (see IR_JTAB): the dispatch, then one entry per index value, each patched like a branch
     __device__ __forceinline__ void jtab(uint8_t ix, uint8_t sc) { emit_ir(IR_JTAB, ix, sc); }
     __device__ __forceinline__ uint32_t jtab_ent(uint32_t k) { return emit_ir(IR_JCC, IR_CC_JTAB, 0, UINT32_MAX, k); }
+    uint32_t last_target = UINT32_MAX;       // of a branch that was patched: no peephole may take back ops in front of it
     __device__ __forceinline__ void patch_branch(uint32_t br_idx, uint32_t target_ir_idx) {
+        last_target = target_ir_idx;
         if (br_idx < cap) ops[br_idx].imm = target_ir_idx;
     }
     __device__ __forceinline__ void call_sym(uint32_t sym_id) { emit_ir(IR_CALL_SYM, 0, 0, sym_id); }
     __device__ __forceinline__ void call_r64(uint8_t r) { emit_ir(IR_CALL_R64, r); }
     __device__ __forceinline__ void rep_movsb() { emit_ir(IR_REP_MOVSB); }
     __device__ __forceinline__ void rep_stosb() { emit_ir(IR_REP_STOSB); }
+    __device__ __forceinline__ void x87(uint8_t k) { emit_ir(IR_X87, k); }
 
     __device__ __forceinline__ void bswap32(uint8_t r) { emit_ir(IR_BSWAP32, r); }
     // The last op decodes the small pointer that the op before it loaded into RAX: take it back, RAX then
@@ -1938,6 +1977,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_CALL_R64: a.call_r64(o.r1); break;
             case IR_REP_MOVSB: a.rep_movsb(); break;
             case IR_REP_STOSB: a.rep_stosb(); break;
+            case IR_X87: ir_emit_x87(a, o.r1); break;
             case IR_BSWAP32:  a.bswap32(o.r1); break;
             case IR_BSWAP64:  a.bswap64(o.r1); break;
             case IR_BSR32:    a.bsr32(o.r1, o.r2); break;

@@ -456,6 +456,7 @@ static inline void emit_ir_func_body(
             case IR_CALL_R64: out.append("\tcall *", 7); out.append(reg64(o.r1)); out.push_back('\n'); break;
             case IR_REP_MOVSB: out.append("\trep movsb\n", 11); break;
             case IR_REP_STOSB: out.append("\trep stosb\n", 11); break;
+            case IR_X87: out.push_back('\t'); out.append(x87_rec(o.r1).text); out.push_back('\n'); break;
             case IR_BSWAP32: app_u1("bswapl", reg32(o.r1)); break;
             case IR_BSWAP64: app_u1("bswapq", reg64(o.r1)); break;
             case IR_BSR32:   app_rr("bsrl", reg32(o.r2), reg32(o.r1)); break;
@@ -1215,6 +1216,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_CALL_R64: enc.call_r64(o.r1); break;
                 case IR_REP_MOVSB: enc.rep_movsb(); break;
                 case IR_REP_STOSB: enc.rep_stosb(); break;
+                case IR_X87: ir_emit_x87(enc, o.r1); break;
                 case IR_BSWAP32:  enc.bswap32(o.r1); break;
                 case IR_BSWAP64:  enc.bswap64(o.r1); break;
                 case IR_BSR32:    enc.bsr32(o.r1, o.r2); break;

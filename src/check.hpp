@@ -858,7 +858,8 @@ private:
         if (y->k != n.k) { error(t[at].off, w + " is already " + word(y) + " here"); return; }
         if (n.k == Sym::TYPEDEF) { if (differ(y->t, n.t) || (y->t->q ^ n.t->q) & (Q_CONST | Q_VOL)) error(t[at].off, "the type " + w + " was something else before: " + qn(y->t) + ", now " + qn(n.t)); return; }
         if (n.k == Sym::VAR && depth && n.sto != S_EXTERN) { error(t[at].off, w + " is declared twice in this block"); return; }
-        if (differ(y->t, n.t)) { if ((d.kr || (n.k == Sym::FN && (!y->t->proto || !n.t->proto))) && !(n.k == Sym::FN && n.t->k == FUN && y->t->k == FUN && differ(y->t->b, n.t->b))) return; error(t[at].off, w + " was declared with another type before: " + (n.k == Sym::FN ? "the function differs in its result or parameters" : qn(y->t) + ", now " + qn(n.t))); return; }
+        // (two pointers as results are let through: `char *alloca();` of old programs)
+        if (differ(y->t, n.t)) { if ((d.kr || (n.k == Sym::FN && (!y->t->proto || !n.t->proto))) && !(n.k == Sym::FN && n.t->k == FUN && y->t->k == FUN && differ(y->t->b, n.t->b) && !(y->t->b->k == PTR && n.t->b->k == PTR))) return; error(t[at].off, w + " was declared with another type before: " + (n.k == Sym::FN ? "the function differs in its result or parameters" : qn(y->t) + ", now " + qn(n.t))); return; }
         if (n.sto == S_STATIC && y->sto != S_STATIC && !y->inl && !n.inl) error(t[at].off, w + " is static here and was not before");
     }
     Sym* add(const Spec& s, const Decl& d) {
