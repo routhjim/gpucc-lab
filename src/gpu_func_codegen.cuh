@@ -358,6 +358,8 @@ struct FuncCompilerT {
                                    // chained through their target fields until it exists), UINT32_MAX: none
     uint32_t     fn_tok_start, fn_tok_end;   // tokens of the whole function body (also in a part compiled on its own)
     const TokenStreamSoA* fn_ts;             // ... and where they are
+    bool         amp_ready;                  // amp_names is filled in (vec_may_be_named)
+    uint64_t     amp_names[2];               // names behind a `&` in them, by 7 bits of their hash
     uint32_t     realign_at, realign_al, realign_sub;   // a frame with more alignment (realign_frame): the free ops (0: none), the alignment (0: no), the op that makes the frame
     uint32_t     num_rets;
     uint32_t     static_seq;
@@ -3409,6 +3411,9 @@ struct FuncCompilerT {
 
         // Peel leading parens, `*`, `&`, and type casts `(const char *)`
         uint32_t cast_elem_sz = 0;
+        uint32_t step = 0;              // what `+ 1` adds, by the last cast passed (0: none)
+        uint32_t stars = 0;             // `*` that no `&` behind it undoes: each of them wants an array (or a pointer whose target is known)
+        bool amp_in = false, cast_in = false;
         bool stripped = true;
         while (stripped && p < e) {
             stripped = false;
@@ -3420,14 +3425,17 @@ struct FuncCompilerT {
                 }
                 if (encloses) { p++; e--; stripped = true; } else break;
             }
-            if ((allow_deref || had_outer_amp) && p < e && cur.kinds[p] == TK_STAR) { p++; stripped = true; continue; }
-            if (p < e && cur.kinds[p] == TK_AMP) { had_outer_amp = true; p++; stripped = true; continue; }
+            if ((allow_deref || had_outer_amp) && p < e && cur.kinds[p] == TK_STAR) { p++; stars++; stripped = true; continue; }
+            if (p < e && cur.kinds[p] == TK_AMP) { had_outer_amp = true; amp_in = true; if (stars) stars--; p++; stripped = true; continue; }
             if (p < e && cur.kinds[p] == TK_LPAREN) {
                 TokCursor pr{cur.ts, p + 1, e, cur.dscr};
                 LocalTypedefTable lt = get_ltabs();
                 if (is_type_start(pr, *env, &lt)) {
                     uint32_t ctid = parse_type_name(pr, *env, 0, &lt);
                     if (pr.match(TK_RPAREN) && pr.pos < e) {
+                        cast_in = true;
+                        step = env->types[ctid].kind == TY_PTR ? env->types[env->types[ctid].base].size : 1u;
+                        if (step == 0u) step = 1u;
                         if (cast_elem_sz == 0 && env->types[ctid].kind == TY_PTR) {
                             cast_elem_sz = env->types[env->types[ctid].base].size;
                             if (cast_elem_sz == 0) cast_elem_sz = 1;
@@ -3510,6 +3518,10 @@ struct FuncCompilerT {
                         if (ltid < env->max_types && env->types[ltid].kind == TY_PTR) ctid = env->types[ltid].base;
                     }
                 }
+                // a local pointer whose target is known, and nothing has gone through it yet
+                bool at_ptr = from_known_ptr && arrow_at == UINT32_MAX;
+                const uint32_t ltid = at_ptr ? sc->locals[li].type_id : 0u;
+                const uint32_t lstep = at_ptr && env->types[ltid].kind == TY_PTR ? env->types[env->types[ltid].base].size : 1u;
                 // Follow `.field` and `[const_idx]`!
                 while (p < e) {
                     if ((cur.kinds[p] == TK_DOT || p == arrow_at) && p + 1 < e && cur.kinds[p + 1] == TK_IDENT) {
@@ -3523,9 +3535,12 @@ struct FuncCompilerT {
                         uint32_t rb = p + 1; int bd = 1;
                         while (rb < e && bd > 0) { if (cur.kinds[rb] == TK_LBRACK) bd++; else if (cur.kinds[rb] == TK_RBRACK) bd--; rb++; }
                         int64_t bidx = 0;
+                        if (at_ptr) { if (env->types[ltid].kind != TY_PTR) return false; ctid = ltid; }
+                        else if (env->types[ctid].kind == TY_PTR) return false;      // (the element is where the pointer points, not behind the pointer)
                         if (bd == 0 && is_range_pure_const(p + 1, rb - 1, bidx)) {
-                            uint32_t esz = (env->types[ctid].kind == TY_ARRAY || env->types[ctid].kind == TY_PTR) ? env->types[env->types[ctid].base].size : 1;
-                            if (env->types[ctid].kind == TY_ARRAY || env->types[ctid].kind == TY_PTR) ctid = env->types[ctid].base;
+                            uint32_t esz = (env->types[ctid].kind == TY_ARRAY || at_ptr) ? env->types[env->types[ctid].base].size : 1;
+                            if (env->types[ctid].kind == TY_ARRAY || at_ptr) ctid = env->types[ctid].base;
+                            at_ptr = false;
                             out_add += bidx * (int64_t)(esz ? esz : 1);
                             p = rb;
                         } else return false;
@@ -3533,8 +3548,19 @@ struct FuncCompilerT {
                         p = arrow_at;       // end of the chain inside the parentheses: on to `->field`
                     } else break;
                 }
+                // `*pi`, `&pi[1]`, `*s.p` with a pointer in memory: its value is not known here
+                if (amp_in && cast_in && stars) return false;
+                if (has_trail_brack && !amp_in && !at_ptr && env->types[ctid].kind != TY_ARRAY) return false;
+                uint32_t unit = at_ptr ? lstep : env->types[ctid].kind == TY_ARRAY ? env->types[env->types[ctid].base].size : 1u;   // of `+ 1`
+                for (uint32_t k = at_ptr ? 1u : 0u; k < stars; k++) {
+                    if (env->types[ctid].kind == TY_FUNC) break;
+                    if (env->types[ctid].kind != TY_ARRAY) return false;
+                    ctid = env->types[ctid].base;
+                }
+                if (had_outer_amp && !at_ptr) unit = env->types[ctid].size;
+                if (step) unit = step;
                 if (has_trail_brack) {
-                    uint32_t esz = cast_elem_sz ? cast_elem_sz :
+                    uint32_t esz = cast_elem_sz ? cast_elem_sz : at_ptr ? lstep :
                                    ((env->types[ctid].kind == TY_ARRAY || env->types[ctid].kind == TY_PTR) ? env->types[env->types[ctid].base].size : 1);
                     out_add += trail_brack_idx * (int64_t)(esz ? esz : 1);
                 }
@@ -3547,6 +3573,7 @@ struct FuncCompilerT {
                     int64_t delta = 0;
                     if (is_range_pure_const(p + 1, e, delta)) {
                         out_sid = (uint32_t)sid;
+                        if (unit > 1u) delta *= (int64_t)unit;
                         out_add += (cur.kinds[p] == TK_MINUS) ? -delta : delta;
                         return true;
                     }
@@ -3681,8 +3708,7 @@ struct FuncCompilerT {
                             pknown[i] = 1;
                             pcval[i] = cv;
                         } else if (!ty_is_agg(pt) &&
-                                   // (its `sym + n` is in bytes: wrong for `array + n`, so a plain helper only
-                                   // takes this path for an argument without arithmetic, e.g. `&obj.member`)
+                                   // (a plain helper only takes this path for an argument without arithmetic, e.g. `&obj.member`)
                                    (hs.is_inline_asm != 5 || !inl5_arg_has_arith(arg_s[i], arg_e[i])) &&
                                    try_extract_global_sym_expr(arg_s[i], arg_e[i], false, gsid, gadd)) {
                             emit_sym_addr(RAX, gsid);
@@ -5710,6 +5736,25 @@ struct FuncCompilerT {
         return {TID_BOOL, false, 0, 0};
     }
 
+    // Quick no to vec_addr_named: one pass over the function collects the names behind a `&`, and every question after it is answered from
+    // that. (With a pass per question the time grew with the square of the length: a function with 800 loops took minutes.)
+    __device__ __noinline__ bool vec_may_be_named(uint64_t h) {
+        if (cur.ts != fn_ts || cur.pos < fn_tok_start || cur.pos >= fn_tok_end) return true;      // (in the body of an inlined function)
+        if (!amp_ready) {
+            uint64_t m[2] = {0ull, 0ull};
+            for (uint32_t p = fn_tok_start; p < fn_tok_end; p++) {
+                const uint8_t k = __ldg(cur.kinds + p);
+                if (k == TK_ASM) { m[0] = m[1] = ~0ull; break; }
+                if (k != TK_AMP) continue;
+                uint32_t q = p + 1u;
+                while (q < fn_tok_end && __ldg(cur.kinds + q) == TK_LPAREN) q++;
+                if (q < fn_tok_end && __ldg(cur.kinds + q) == TK_IDENT) { const uint32_t b = (uint32_t)(__ldg(cur.vals + q) >> 20) & 127u; m[b >> 6] |= 1ull << (b & 63u); }
+            }
+            amp_names[0] = m[0]; amp_names[1] = m[1]; amp_ready = true;
+        }
+        const uint32_t b = (uint32_t)(h >> 20) & 127u;
+        return (amp_names[b >> 6] >> (b & 63u)) & 1ull;
+    }
     // ---- loop vectoriser ----
     // Does the function being compiled take the address of the variable named (hash h, length nl) anywhere
     // in its body? A scan of the body's tokens for a unary `&` in front of the name; every doubt counts
@@ -5839,7 +5884,7 @@ struct FuncCompilerT {
                 const TypeRec& lt = env->types[lv.type_id];
                 // (known_kind 5 is no evidence either way: the generator sets it for `&p[i]` too. 3, 4: asm register, cleanup)
                 if (lv.kind != 0 || lv.known_kind == 3 || lv.known_kind == 4 || ty_is_agg(lt) || lt.kind == TY_ARRAY || lt.kind == TY_VA_LIST ||
-                    lt.kind == TY_FUNC || lt.kind == TY_VOID || vec_addr_named(h, nl)) { okv = 0; break; }
+                    lt.kind == TY_FUNC || lt.kind == TY_VOID || (vec_may_be_named(h) && vec_addr_named(h, nl))) { okv = 0; break; }
                 cur.pos++;
                 if (!cur.match(TK_COMMA)) { if (cur.kind() != TK_RPAREN) okv = 0; break; }
             }
@@ -12425,7 +12470,7 @@ struct FuncCompilerT {
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
         sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
-        fn_tok_start = cur.pos; fn_tok_end = cur.end;
+        fn_tok_start = cur.pos; fn_tok_end = cur.end; amp_ready = false;
         scan_addr_labels(fn_tok_start, fn_tok_end);
         if (!sym_cache_ptr)   { sym_cache_ptr = sc->sym_cache; sym_cache_mask = 63u; }
         if (!field_cache_ptr) { field_cache_ptr = sc->field_cache; field_cache_mask = 63u; }
@@ -12740,7 +12785,7 @@ struct FuncCompilerT {
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base; sc->dscr.fn_scope_base = sc->scope_base; sc->dscr.fn_scope_depth = &scope_depth;
         sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
-        fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
+        fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end; amp_ready = false;
         realign_at = 0u; realign_al = 0u; fn_ts = cur.ts;
         scan_addr_labels(fn_tok_start, fn_tok_end);
         if (!sym_cache_ptr)   { sym_cache_ptr = sc->sym_cache; sym_cache_mask = 63u; }
