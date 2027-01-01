@@ -1293,7 +1293,9 @@ private:
     struct R { int r; bool owned; };
     // An invariant value in every lane: in a register that lives for the whole loop (YMM8..15), or,
     // when those are all taken, in a 32-byte slot on the stack that is loaded where it is used.
-    R invariant(const std::string& expr, Kind k) {
+    // element: `expr` is an array element of exactly kind k. It is broadcast from memory: loaded as a scalar first (movss), it
+    // would keep the upper half of XMM0's last YMM value, so a loop around this one waits for a result of its last pass.
+    R invariant(const std::string& expr, Kind k, bool element = false) {
         const std::string key = std::string(kname(k)) + ":" + std::to_string(L(k)) + ":" + expr;
         auto it = inv_reg.find(key);
         if (it != inv_reg.end()) return {it->second, false};
@@ -1301,7 +1303,8 @@ private:
         if (sp == inv_slot.end()) {
             for (int r = 8; r < 16; r++) if (free_regs & ~temp_regs & (1u << r)) {
                 free_regs &= ~(1u << r);
-                ins(pre, VI_BCAST, L(k), r, 0, 0, kvk(k), "(" + expr + ")");
+                if (element) ins(pre, k == K_F32 ? VI_VBROADCASTSS : L(k) ? VI_VBROADCASTSD : VI_VMOVDDUP, L(k), r, 0, 0, 0, "(&" + expr + ")");
+                else ins(pre, VI_BCAST, L(k), r, 0, 0, kvk(k), "(" + expr + ")");
                 inv_reg[key] = r;
                 return {r, false};
             }
@@ -1448,7 +1451,8 @@ private:
         if (fail) return {0, false};
         const Node& nd = N[n];
         const Kind k = nd.k;
-        if (nd.inv && nd.op != Node::CONV) return invariant(ntext(n), k);
+        if (nd.inv && nd.op != Node::CONV)
+            return invariant(ntext(n), k, opt.tight && nd.op == Node::SCAL && nd.ref >= 0 && !irefs[nd.ref].stored && kfloat(k) && nd.k == k && irefs[nd.ref].sym.k == k && ntext(n) == irefs[nd.ref].text);
         switch (nd.op) {
             case Node::AVG: {
                 const int nb = nd.b;
