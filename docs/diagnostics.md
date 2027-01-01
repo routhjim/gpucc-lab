@@ -81,7 +81,7 @@ unions, arithmetic on `void *`, vectors, `asm` in all forms, attributes everywhe
 
 ## What is delivered
 
-Steps 1 and 2 are on by default (`CheckRequest::steps`). Steps 3 to 5 are written and off: `GPUCC_CHECK=5` turns them on. Measured with step 1: sqlite3.c 11 to 12 ms on threads beside the GPU, of which
+All five steps are on (`CheckRequest::steps`); `GPUCC_CHECK=2` leaves it at the first two. Measured with step 1: sqlite3.c 11 to 12 ms on threads beside the GPU, of which
 the back end waited 0.0 ms; the kernel (37 waves) 0.29 s of waiting in all.
 
 - In a wave with more than 16 MB of text and no loop rewriter (kernel builds) the check runs beside the whole back end and is waited for at the end. A file with an error then does pass through the back end, as

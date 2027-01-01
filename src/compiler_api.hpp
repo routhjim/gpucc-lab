@@ -191,7 +191,7 @@ struct Ptr32Request { bool on = false, report = false; std::vector<std::string> 
 Ptr32Request& gpu_frontend_ptr32();
 // Is the source valid C? (src/check.hpp, docs/diagnostics.md) steps: how much is checked, 0 nothing; warn: errors are only told; relax: what is only a warning
 // for gcc too (gpucc_chk::Relax): everything with -std=gnu89 and its like. Errors of the last gpu_run_frontend: { file of the wave, "file:line: text" }; such a file goes on as an empty one.
-struct CheckRequest { int steps = 2; bool warn = false, c23 = false; uint32_t relax = 0; };
+struct CheckRequest { int steps = 5; bool warn = false, c23 = false; uint32_t relax = 0; };
 CheckRequest& gpu_frontend_check();
 const std::vector<std::pair<uint32_t, std::string>>& gpu_frontend_check_errors(const GpuVfs* vfs = nullptr, const int8_t* d_tu_pch_id = nullptr);   // vfs: wait for it, after the back end
 // -fidle-cores (src/idle_rewrite.hpp): 0 = off, else bit 0 = let proven calls overlap on idle cores, bit 1 = report on

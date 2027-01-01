@@ -28,7 +28,7 @@ namespace gpucc_chk {
 
 enum Relax : uint32_t { RELAX_INT = 1, RELAX_CONV = 2, RELAX_PTR = 4, RELAX_RET = 8, RELAX_ALL = 15 };       // implicit int; pointer and integer; pointers of other types; return with and without a value
 struct Options {
-    int steps = 2;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
+    int steps = 5;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
     uint32_t relax = 0;             // what is only a warning: RELAX_*; -std=gnu89 and its like, -fpermissive: all of them
     bool limits = false;            // also say what is valid C and not done in gpucc
     bool c23 = false;               // -std=gnu23 is given: () means (void)
@@ -1115,7 +1115,9 @@ private:
         if (e.t->k == VOID) error(t[e.at].off, std::string("a value of type void is used as ") + what);
         else if (e.t->k == REC) error(t[e.at].off, "a value of type " + qn(e.t) + " cannot be " + what);
     }
-    bool same_rec(const Rec* a, const Rec* b) const { a = real(a); b = real(b); return a == b || (a->kind == b->kind && a->tag == b->tag) || a->tag == NONE || b->tag == NONE; }       // (two without a name: not certain)
+    bool same_rec(const Rec* a, const Rec* b) const { a = real(a); b = real(b); return a == b || (a->kind == b->kind && a->tag == b->tag) || a->tag == NONE || b->tag == NONE || (a->kind == b->kind && lfs(a->tag, b->tag)); }       // (two without a name: not certain)
+    // `struct dirent` and `struct dirent64`: with 64-bit file offsets the C library renames its functions by macros (readdir64) where a compiler is not gcc
+    bool lfs(uint32_t a, uint32_t b) const { std::string_view x = u.names.str(a), y = u.names.str(b); if (x.size() > y.size()) std::swap(x, y); return y.size() == x.size() + 2 && y.substr(0, x.size()) == x && y.substr(x.size()) == "64"; }
     // Reading e gives a value that is certainly no constant
     static bool varies(const Ex& e) { return e.notc || (e.obj && e.lv && !e.known && (e.t->k == INT || e.t->k == FLT || e.t->k == PTR)); }
     // e is written to (or its address is taken)
