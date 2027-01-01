@@ -108,6 +108,18 @@ static void check_blank(TokenStreamSoA& ts, const TuDesc* d_tus, uint32_t t) {
     TuDesc d; CUDA_CHECK(cudaMemcpy(&d, d_tus + t, sizeof d, cudaMemcpyDeviceToHost));
     if ((uint64_t)d.pp_off + d.pp_len <= ts.src_size && d.pp_len > 1) CUDA_CHECK(cudaMemset(ts.d_src + d.pp_off, ' ', d.pp_len - 1));
 }
+// Files with _Generic: the values that are not chosen become blank (Parser::generic in check.hpp), before any other stage reads the text.
+static void check_generic(CheckJob& j, TokenStreamSoA& ts) {
+    bool any = false; for (const auto& x : j.text) any |= memmem(x.data(), x.size(), "_Generic", 8) != nullptr;
+    if (!any) return;
+    if (j.thr.joinable()) j.thr.join();
+    for (size_t t = 0; t < j.text.size(); t++) {
+        const auto& A = j.R.arms[t]; if (A.empty()) continue;
+        char* h = j.h.get() + j.tus[t].pp_off; uint32_t lo = UINT32_MAX, hi = 0;
+        for (const auto& a : A) { for (uint32_t p = a.first; p < a.second && p < j.tus[t].pp_len; p++) if (h[p] != '\n') h[p] = ' '; lo = std::min(lo, a.first); hi = std::max(hi, std::min(a.second, j.tus[t].pp_len)); }
+        if (lo < hi) CUDA_CHECK(cudaMemcpy(ts.d_src + j.tus[t].pp_off + lo, h + lo, hi - lo, cudaMemcpyHostToDevice));
+    }
+}
 static void check_free(std::unique_ptr<CheckJob> j) {       // letting go of the memory takes as long as reading the text: not in the way of anybody
     if (!j) return; auto* p = j.release(); std::thread([p] { delete p; }).detach();
 }
