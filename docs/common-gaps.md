@@ -87,7 +87,7 @@ the first study, the part of gcc without a switch: values have names until regis
 |---|---|---|---|---|---|
 | 1 | a floating-point value stays in its register around a call, if moves at the call cost less than the accesses | tsp -12%, bh -7%, power -4% by hand | `o2_xslot_stage`: whole live ranges without a call only | in that stage | small; **built** |
 | 2 | floating-point values by block: a stored or loaded value is not loaded again, loads become operands, copies go | power -12%, bh -6%, lavaMD -2% | the remembered-memory stage leaves XMM values out on purpose; the combiner folds loads where nothing is in between | remembered memory plus the combiner; or XMM webs in the register redesign, which would cover 1 and 2 | medium; the redesign's agent should decide where |
-| 3 | floating-point constants, signs and zero without general registers | power -7%, bh -1% | nothing (`xor; movq`, `movabs; movq`) | instruction selection, with a pool of constants behind the function | small |
+| 3 | floating-point constants, signs and zero without general registers | power -7%, bh -1% by hand | nothing (`xor; movq`, `movabs; movq`) | behind late folding, with a pool of constants behind the function | small; **built**, power -11% |
 | 4 | local common subexpressions with the sign extensions and address shifts in them | instructions: bisort 7, x264 6, lavaMD 8, SQLite 3 per 100; cycles 2% at most on lavaMD | the value pass finds a value only while a register still holds it | value pass plus a free register, or on webs | medium |
 | 5 | sign extensions whose upper half nobody reads | 0.75% of our instructions: bisort 4.5, x264 2.3, SQLite 0.6 | forward facts (`o2f_facts_stage`), no backward ones | next to the forward facts | small |
 
@@ -138,6 +138,26 @@ Million cycles and instructions, batch2 ebb8598, off and on, lowest of 3 in the 
 
 kmeans, em3d, lud, lavaMD and bisort get the same code. In particlefilter and x264 code changes that hardly runs (same number of instructions). Less than by hand in power, because there ten slots got a register and here the
 stage shares XMM0 to 13 with what the code already uses. Not measured: compile time.
+
+## Constants, signs and zero (`GPUCC_FPCONST`, on)
+
+`src/gpu_ir_fpconst.cuh`, behind late folding; the patterns are at the head of that file. One new op, `IR_FPC`, carries the constant. The lowering puts the constants of a function behind its code, equal ones once, at a multiple of 16
+bytes (`fpc_pool` in `src/gpu_ir.cuh`), so no relocation is needed; the host encoder does the same, the text emitter uses `.rodata`. A line of their own for the constants was tried: no difference.
+
+| million, lowest of 3, batch2 6399e9a, off and on | gcc -O3 | off | on | change |
+|---|---:|---:|---:|---:|
+| power, cycles | 1654 | 2312 | 2057 | -11% |
+| bh, cycles | 914 | 1263 | 1300 | +3%, see below |
+| tsp, cycles | 695 | 616 | 618 | 0 |
+| power, instructions | 1708 | 3908 | 3320 | -15% |
+| bh, instructions | 1667 | 2580 | 2528 | -2% |
+| lavaMD, instructions | 25379 | 36199 | 35535 | -2% |
+| leukocyte, instructions | 71523 | 87236 | 86233 | -1% |
+
+bh: with its two hot files mixed from both builds, either file alone is as fast or faster with the stage (1241 to 1272 and 1232 to 1275, against 1250 to 1413 without), both together 1267 to 1324. So it is taken for the place of the two files
+relative to each other, not for a cost of the constants; that is an inference, the place itself was not varied. lavaMD and particlefilter ran once each on a busy machine: nothing to say about their cycles.
+
+Removing a `xor` also removed the proof the early-exit stage (`gpu_ir_exit.cuh`) uses that the flags are dead; it looks further now. bh's `subdivp` had lost its exit in front of the prologue.
 
 ## Integer values still in the frame
 
