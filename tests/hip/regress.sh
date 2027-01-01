@@ -172,6 +172,8 @@ for v in 0 1; do GPUCC_INVLOAD=$v $R 60 $G $W/il2.c -o $W/il2.$v >/dev/null 2>&1
 [ "${b:-0}" -gt 0 ] && [ $((b * 10)) -lt $((a * 8)) ] && ok "invload: $a -> $b instructions" || bad "invload: $a -> $b instructions"
 for s in 1 2 3; do python3 tests/hip/fuzz_loops.py $s > $W/floops$s.c; gcc -O1 -w -ffp-contract=off $W/floops$s.c -o $W/floops.g -lm; rm -f $W/floops.x; $R 60 $G $W/floops$s.c -lm -o $W/floops.x >/dev/null 2>&1
   [ -x $W/floops.x ] && [ "$($W/floops.g)" = "$($W/floops.x)" ] && ok "fuzz_loops $s" || bad "fuzz_loops $s"; done
+for s in 1 2 3; do python3 tests/hip/fuzz_globmem.py $s > $W/fgm$s.c; gcc -O1 -w -DNO_ALIAS $W/fgm$s.c -o $W/fgm.g; rm -f $W/fgm.x; GPUCC_O2_CHECK=1 $R 60 $G -w $W/fgm$s.c -o $W/fgm.x >/dev/null 2>&1
+  [ -x $W/fgm.x ] && [ "$($W/fgm.g)" = "$($W/fgm.x)" ] && ok "fuzz_globmem $s" || bad "fuzz_globmem $s"; done
 # __builtin_expect and the inlining attributes, looked at in the object: in f1 of tests/hip/expect.c the
 # unlikely arm (the call) lies behind the ret; `use` of tests/hip/attrs.c calls the noinline and cold
 # functions and does not call the plain one.

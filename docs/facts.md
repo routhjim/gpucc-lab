@@ -224,6 +224,8 @@ register, so an entry filed under that register ended with the next access. A lo
 arrays with a variable index included, unless one symbol may share its storage (`IR_SYM_SHARED`: an alias, a name given in assembler, a weak symbol, everything
 under `-mcmodel=kernel`). A pointer is compared with a global by `irf_may_alias()` as before. In loops, `o2p_syms` puts the addresses of the objects that
 the loop loads and stores in front of it, and they are places like any other. flops-2: 3.15 -> 1.0 times gcc's cycles; enc-pc1: -26% instructions.
+`GPUCC_O2_CHECK=1` computes the address of a named object, so it follows values through one from register to register. The random programs use aliases;
+gcc from -O1 on may miss that two such names are one object, so build the reference with `-DNO_ALIAS` (the alias is then a macro).
 
 A store is only removed if, since it, there was no load that may overlap, no call, no jump and no
 jump target.
