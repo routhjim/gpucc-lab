@@ -158,6 +158,7 @@ enum IrOpcode : uint8_t {
     ,
     // ---- floating-point constants (src/gpu_ir_fpconst.cuh), created behind late folding ----
     IR_RIPMEM,                           // a load, store or operation with a memory operand at [rip + symbol + disp]: see ir_ripmem_plain
+    IR_BLSR64, IR_BLSR32,                // BMI1: r1 = r2 & (r2 - 1) (src/gpu_ir_latefold2.cuh)
     IR_FPC                               // xmm r1 = xmm r1 <r2: an operation FPC_*> the constant imm, which stands behind the function's code
 };
 // FPC_FMASD / FPC_FMASS: a fused multiply-add whose operand in memory is the constant; aux = vec_mk_aux(instruction, 0, s1, 0, 0, false).
@@ -384,6 +385,7 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
             return true;
         }
         case IR_BZHI64: case IR_BZHI32: ir_emit_vex_gpr(e, 2, 0, o.op == IR_BZHI64, 0xF5, o.r1, (uint8_t)(o.aux & 15u), o.r2); return true;
+        case IR_BLSR64: case IR_BLSR32: ir_emit_vex_gpr(e, 2, 0, o.op == IR_BLSR64, 0xF3, 1, o.r1, o.r2); return true;
         case IR_RORX_RM64: case IR_RORX_RM32: {   // VEX.LZ.F2.0F3A F0 /r ib with a memory operand
             const uint8_t ix = (e.idx_reg != 0xFFu) ? e.idx_reg : (uint8_t)0;
             e.emit8(0xC4);
@@ -1967,7 +1969,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o_in, const IrFuncMet
             case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
             case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
             case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
-            case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32:
+            case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32: case IR_BLSR64: case IR_BLSR32:
                 ir_emit_target_op(a, o); break;
             default:
                 if (ir_is_k(o.op)) { a.idx_reg = 0xFFu; ir_k_encode(a, o); }   // combiner: memory-operand ops

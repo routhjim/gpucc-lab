@@ -64,6 +64,11 @@
 #define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC | O2K_EXT)
 // Longest arm (in ops) that o2k_ifc can run unconditionally; the target table's cmov_max_ops lowers it.
 #define O2K_IFC_MAX 4u
+#define O2H_SWAP  0x08u     // bits of the `tgt` word, GPUCC_LATE2 (gpu_ir_latefold2.cuh)
+#define O2H_WIDTH 0x10u
+#define O2H_BLSR  0x20u
+#define O2H_MULSH 0x40u
+#define O2H_ALL   0x78u
 
 __host__ __device__ __forceinline__ uint32_t o2k_bit(bool xm, uint8_t r) { return xm ? o2_x(r) : O2_G(r); }
 
@@ -119,7 +124,7 @@ __host__ __device__ __forceinline__ bool o2k_zx32_def(const IrOp& q) {
         case IR_MOV_RM32: case IR_MOVZX_RM8: case IR_MOVZX_RM16: case IR_MOVZX_RR8: case IR_MOVZX_RR16:
         case IR_MOV_RI32: case IR_SETCC: case IR_ROL32_I: case IR_BSWAP32: case IR_POPCNT32:
         case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32: case IR_IMUL_RM32:
-        case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI32:
+        case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI32: case IR_BLSR32:
             return true;
         case IR_MOV_RI64: return q.imm <= 0xFFFFFFFFull;
         default: return false;
@@ -449,7 +454,7 @@ __host__ __device__ inline uint32_t o2k_find_def(const IrOp* ops, uint32_t c_s, 
 // The op that computes the base (index) register is folded into the operand and removed when op i is
 // the only reader of what it computed: nothing reads the register in between, and behind op i it is
 // dead or op i has rewritten it. An `add` or `shl` that goes had to leave EFLAGS dead.
-__host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
+__host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i, bool swap) {
     const IrOp o = ops[i];
     const bool is_lea = (o.op == IR_LEA);
     const bool st_g = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8);
@@ -476,6 +481,12 @@ __host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t 
     bool chg = false;
     for (int rep = 0; rep < 4; rep++) {
         bool step = false;
+        if (swap && idx && sc == 0u && base < 16u && base != RSP && base != RBP && base != other && X != base && X != RSP) {
+            // [b + x] with b = y << 1..3 made for it (O2H_SWAP, gpu_ir_latefold2.cuh): the two change places, and the shift goes into the scale below
+            uint32_t dm = 0u;
+            const uint32_t j = o2k_find_def(ops, c_s, i, base, dm);
+            if (j != 0xFFFFFFFFu && ops[j].op == IR_SHL_I64 && ops[j].r1 == base && (ops[j].r2 & 63u) - 1u < 3u) { const uint8_t t = base; base = X; X = t; }
+        }
         if (base < 16u && base != RSP && base != RBP && base != other && !(idx && X == base) &&
             (!(lo & O2_G(base)) || (udef & O2_G(base)))) {
             uint32_t dm = 0u;
@@ -1025,7 +1036,7 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
             }
         }
         if ((passes2 & O2K_EXT) && o2k_ext(ops, L, n, c_s, i)) nchg++;
-        if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
+        if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i, (tgt & O2H_SWAP) != 0u)) nchg++;
         if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2, frame_ren)) nchg++;
         if (late) o2f_op(ops, L, n, c_s, c_e, i, tgt);
     }
