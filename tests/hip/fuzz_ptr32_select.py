@@ -41,7 +41,7 @@ class Gen:
     def base(g):
         r = g.r
         for i, s in enumerate(g.S):
-            N = s.name; al = r.choice([f"malloc(sizeof(struct {N}))", f"calloc(1, sizeof *p)", f"get(sizeof(struct {N}))", f"malloc(sizeof *p)"])
+            N = s.name; al = r.choice([f"malloc(sizeof(struct {N}))", f"calloc(1, sizeof *p)", f"get(sizeof(struct {N}))", f"malloc(sizeof *p)", f"xget(sizeof *p)", f"xget(sizeof *p)", f"re(0, 0, sizeof *p)", f"re(0, 0, sizeof *p)", f"grow(xget(4), sizeof *p)", f"last(xget(sizeof *p))"])
             g.fn.append(f"struct {N} *mk{i}(int k, struct {N} *n) {{ struct {N} *p = {al}; memset(p, 0, sizeof *p); p->key = k; p->next = n; return p; }}")
             links = [x for x in s.ptrs() if x[0] != "next"]
             body = "".join(f" if (p->{n}) s = s * 7 + p->{n}->key;" for n, k, t, c in links)
@@ -54,7 +54,7 @@ class Gen:
             g.main.append(f"struct {N} *l{i} = 0, *q{i}, *t{i}; for (i = 0; i < {r.randint(3, 40)}; i++) l{i} = mk{i}(i * {r.randint(1, 9)}, l{i});")
     def op(g):
         r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; l = f"l{i}"; q = f"q{i}"; t = f"t{i}"; f = r.choice(s.f); j = r.randrange(g.n)
-        c = r.randrange(19)
+        c = r.randrange(26)
         if c == 0: return f"for ({t} = 0; {l}; {l} = {q}) {{ {q} = {l}->next; {l}->next = {t}; {t} = {l}; }} {l} = {t};"
         if c == 1:
             for n, k, T, cnt in s.f:
@@ -80,6 +80,28 @@ class Gen:
         if c == 11:
             for n, k, T, cnt in s.f:
                 if k == "s": return f"for (i = 0, {q} = {l}; {q}; {q} = {q}->next, i++) {q}->{n} = \"abcdefgh\" + i % 8;"
+        if c >= 19:                                                      # shapes whose layout is looked at in the ways that are fine
+            mem = lambda q: f"struct S{q[2]} *{q[0]}" if q[1] == "p" else f"void *{q[0]}" if q[1] == "v" else f"const char *{q[0]}" if q[1] == "s" else f"struct S{q[2]} *{q[0]}[{q[3]}]" if q[1] == "a" else f"{q[1]} {q[0]}"
+            nm = g.new("X"); al = r.choice(["malloc(sizeof *d)", "xget(sizeof *d)", "re(0, 0, sizeof *d)", "calloc(1, sizeof *d)"])
+            if c == 19:                                                  # a longer structure with the same beginning
+                g.fn.append(f"struct {nm} {{ {'; '.join(mem(q) for q in s.f)}; long more; struct {nm} *twin; }};")
+                return f"{{ struct {nm} *d = {al}; memset(d, 0, sizeof *d); d->key = 31; d->next = {l}; d->more = 12; d->twin = d; {l} = (struct {N} *)d; printf(\"%ld %d \", ((struct {nm} *){l})->twin->more, {l}->key); }}"
+            if c == 20:                                                  # inside another one, found by offsetof
+                g.fn.append(f"struct {nm} {{ long h; struct {nm} *up; struct {N} in; }};")
+                return f"{{ struct {nm} *d = {al}, *e; memset(d, 0, sizeof *d); d->h = 7; d->up = d; d->in.key = 3; d->in.next = {l}; {l} = &d->in; e = (struct {nm} *)((char *){l} - offsetof(struct {nm}, in)); printf(\"%ld %d \", e->up->h, e == d); }}"
+            if c == 21:                                                  # tagged values
+                g.fn.append(f"struct {nm} {{ int tag; union {{ struct {N} *p; void *q; long v; double x; }} u; }}; long rd{nm}(struct {nm} *a) {{ return a->tag == 0 ? a->u.v : a->tag == 1 ? a->u.p->key : a->tag == 2 ? ((struct {N} *)a->u.q)->key : (long)a->u.x; }}")
+                return f"{{ struct {nm} *d = calloc(4, sizeof *d); d[0].u.v = 5; d[1].tag = 1; d[1].u.p = {l}; d[2].tag = 2; d[2].u.q = {l}; d[3].tag = 3; d[3].u.x = 2.5; for (i = 0; i < 4; i++) printf(\"%ld \", rd{nm}(d + i)); }}"
+            if c == 22:                                                  # text behind the last member
+                g.fn.append(f"struct {nm} {{ struct {N} *p; struct {nm} *next; int n; char t[1]; }};")
+                return f"{{ struct {nm} *d = 0, *e; for (i = 0; i < 9; i++) {{ e = {r.choice(['malloc', 'xget'])}(offsetof(struct {nm}, t) + 12); sprintf(e->t, \"t%d\", i * 77); e->p = {l}; e->next = d; e->n = i; d = e; }} for (; d; d = d->next) printf(\"%s%d \", d->t, d->n + d->p->key); }}"
+            if c == 23:                                                  # a structure and its size handed to a function that keeps count
+                return f"{{ long o = inuse; {q} = xget(sizeof *{q}); memset({q}, 0, sizeof *{q}); {q}->next = {l}; {q}->key = 8; {l} = {q}; printf(\"%d \", inuse > o); }}"
+            if c == 24:                                                  # through functions of its own type, by pointer and by table
+                g.fn.append(f"typedef long (*F{nm})(void *, long); long a{nm}(void *p, long x) {{ struct {N} *z = p; return z->key + x; }} long b{nm}(void *p, long x) {{ struct {N} *z = p; return z->next ? z->next->key * x : x; }} static const F{nm} t{nm}[2] = {{ a{nm}, b{nm} }};")
+                return f"for (i = 0; i < 2; i++) printf(\"%ld \", t{nm}[i]({l}, 3));"
+            g.fn.append(f"void *copy{nm}(const void *p, unsigned long n) {{ void *q = xget(n); memcpy(q, p, n); return q; }}")
+            return f"{{ struct {N} *d = copy{nm}({l}, sizeof *{l}); d->next = {l}; {l} = d; printf(\"%d \", {l}->key == {l}->next->key); }}"
         if c >= 13:                                                      # arrays of pointers on the heap, pointers to pointers
             z = r.choice(["sizeof *a", f"sizeof(struct {N} *)", f"sizeof(struct {N} *)", "sizeof a[0]", "sizeof(void *)", "8"] if r.random() < .4 else ["sizeof *a", f"sizeof(struct {N} *)"]); m = r.randint(3, 30)
             al = r.choice([f"malloc({m} * {z})", f"calloc({m}, {z})", f"(struct {N} **)malloc({z} * {m})", f"get({m} * {z})"]); fill = f"for (i = 0; i < {m}; i++) a[i] = mk{i}(i * 7 % {m}, i ? a[i - 1] : 0);"
@@ -93,16 +115,21 @@ class Gen:
     def hide(g, i, use, ret="long"):                                     # `use` looks at `void *v`; reached in a roundabout way
         r = g.r; N = g.S[i].name; nm = g.new("look"); g.fn.append(f"{ret} {nm}(const void *v) {{ {use} }}"); a = f"l{i}"
         for _ in range(r.randint(0, 3)):
-            k = r.randrange(5); n2 = g.new("via")
+            k = r.randrange(10); n2 = g.new("via")
             if k == 0: g.fn.append(f"{ret} {n2}(const void *w) {{ const void *u = w; return {nm}(u); }}")
             elif k == 1: g.fn.append(f"static const void *box{n2}; {ret} {n2}(const void *w) {{ box{n2} = w; return {nm}(box{n2}); }}")
             elif k == 2: g.fn.append(f"struct B{n2} {{ int z; const void *d; }}; {ret} {n2}(const void *w) {{ struct B{n2} b, *c = &b; b.d = w; return {nm}(c->d); }}")
             elif k == 3: g.fn.append(f"{ret} {n2}(const void *w) {{ {ret} (*f)(const void *) = {nm}; return f(w); }}")
+            elif k == 5: g.fn.append(f"{ret} {n2}(const void *w) {{ {ret} (*f)(const char *) = ({ret} (*)(const char *)){nm}; return f(w); }}")
+            elif k == 6: g.fn.append(f"{ret} {n2}v(int n, ...) {{ va_list a; void *p; va_start(a, n); p = va_arg(a, void *); va_end(a); return {nm}(p); }} {ret} {n2}(const void *w) {{ return {n2}v(1, (void *)w); }}")
+            elif k == 7: g.fn.append(f"void *or{n2}(void *a, int c) {{ void *x = malloc(8); if (c) {{ free(x); x = a; }} return x; }} {ret} {n2}(const void *w) {{ return {nm}(or{n2}((void *)w, 1)); }}")
+            elif k == 8: g.fn.append(f"static void *old{n2}; void *mem{n2}(unsigned long n) {{ void *x = old{n2}; if (!x) x = malloc(n); return x; }} {ret} {n2}(const void *w) {{ old{n2} = (void *)w; return {nm}(mem{n2}(8)); }}")
+            elif k == 9: g.fn.append(f"typedef {ret} (*T{n2})(const void *); struct V{n2} {{ int n; T{n2} f; }}; static const struct V{n2} tab{n2}[2] = {{{{1, 0}}, {{2, {nm}}}}}; {ret} {n2}(const void *w) {{ return tab{n2}[1].f(w); }}")
             else: g.fn.append(f"const void *id{n2}(const void *w) {{ return w; }} {ret} {n2}(const void *w) {{ return {nm}(id{n2}(w)); }}")
             nm = n2
         return f"printf(\"%ld \", (long){nm}({a}));"
     def trap(g):
-        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(18); g.traps.append(c)
+        r = g.r; i = r.randrange(g.n); s = g.S[i]; N = s.name; o = s.off("key"); c = r.randrange(35); g.traps.append(c)
         if c == 0: return g.hide(i, f"return *(const int *)((const char *)v + {o});")
         if c == 1: return g.hide(i, f"const unsigned char *c = v; return c[{o}] + 256 * c[{o + 1}];")
         if c == 2: return g.hide(i, f"long b[40]; memcpy(b, v, {s.off()}); return ((int *)b)[{o // 4}];")
@@ -119,6 +146,23 @@ class Gen:
         if c == 14: return f"{{ struct {N} **a = calloc(9, sizeof *a); long *w; a[4] = l{i}; w = (void *)a; for (i = 0; i < 9; i++) printf(\"%d\", w[i] != 0); }}"
         if c == 15: v = g.new("rd"); g.fn.append(f"int {v}(void *v, int n) {{ unsigned long *w = v; return *(int *)(w[n] + {o}); }}"); return f"{{ struct {N} **a = calloc(9, sizeof *a); a[6] = l{i}; printf(\"%d \", {v}(a, 6)); }}"
         if c == 16: return f"{{ struct {N} **a = malloc(6 * sizeof *a), **g = malloc(16); g[0] = g[1] = l{i}; memset(a, 0, 48); a[5] = g[0]; printf(\"%d %d %d \", (int)sizeof *a, g[1] == a[5], a[2] == 0); }}"
+        if c == 24: return f"{{ struct {N} a, b; memset(&a, 0, sizeof a); memset(&b, 0, sizeof b); a.key = 1; b.key = 1; ((char *)&b)[{o}] = 9; printf(\"%d %d \", memcmp(&a, &b, sizeof a) != 0, b.key); }}"
+        if c == 25: q = g.new("Box"); g.fn.append(f"struct {q} {{ long h; struct {N} in; }};"); return f"{{ struct {q} *b = calloc(1, sizeof *b); unsigned char *e; int z = 0; b->in.key = 258; e = (unsigned char *)b; for (i = 0; i < {8 + s.off()}; i++) if (e[i]) z = z * 31 + i; printf(\"%d \", z); }}"
+        if c == 26: return f"{{ union {{ struct {N} *p; long v; }} u; u.p = l{i}; printf(\"%d \", *(int *)(u.v + {o})); }}"
+        if c == 27: return f"{{ struct {N} **a = calloc(4, sizeof *a), *p; a[1] = l{i}; memcpy(&p, (char *)a + 8, 8); printf(\"%d \", p->key); }}"
+        if c == 28: return f"{{ long d = (char *)&l{i}->key - (char *)l{i}; printf(\"%ld \", d); }}"
+        if c == 29: v = g.new("out"); g.fn.append(f"void {v}(void **o, void *p) {{ *o = p; }}"); return f"{{ void *o; {v}(&o, l{i}); printf(\"%d \", ((int *)o)[{o // 4}]); }}"
+        if c == 30: return f"{{ struct {N} *a = calloc(5, sizeof *a); int *k = &a[0].key; a[3].key = 41; printf(\"%d \", k[{3 * s.off() // 4}]); }}"
+        if c == 31: v = g.new("sl"); g.fn.append(f"struct Slot{v} {{ int tag; void *p; }}; static struct Slot{v} *{v}; int rd{v}(void) {{ char *c = {v}->p; return *(int *)(c + {o}); }}"); return f"{v} = malloc(sizeof *{v}); {v}->tag = 1; {v}->p = l{i}; printf(\"%d \", rd{v}());"
+        if c == 32: v = g.new("cb"); g.fn.append(f"typedef int (*T{v})(void *, int); int {v}(void *p, int at) {{ return *(int *)((char *)p + at); }} int do{v}(T{v} f, void *p) {{ return f(p, {o}); }}"); return f"printf(\"%d \", do{v}({v}, l{i}));"
+        if c == 33: return f"{{ struct {N} *a = malloc(3 * {s.off()}); memset(a, 0, 3 * {s.off()}); *(int *)((char *)a + {2 * s.off() + o}) = 17; printf(\"%d \", a[2].key); }}"
+        if c == 34: v = g.new("hd"); g.fn.append(f"struct {v} {{ {'; '.join('struct S%d *%s' % (t, n) if k == 'p' else 'void *%s' % n if k == 'v' else 'const char *%s' % n if k == 's' else 'struct S%d *%s[%d]' % (t, n, cn) if k == 'a' else '%s %s' % (k, n) for n, k, t, cn in s.f)}; int more; }};"); return f"{{ struct {v} *h = calloc(1, sizeof *h); struct {N} *b = (struct {N} *)h; h->key = 23; h->more = 5; b->next = l{i}; printf(\"%d %d %d \", b->key, h->next == l{i}, h->more); }}"
+        if c == 18: v = g.new("pos"); g.fn.append(f"static long {v};"); return f"{{ static char b[4000]; for (i = 0; i < 3; i++) {{ b[{v}] = 1; {v} += sizeof(struct {N}); }} for (i = 0; i < 4000; i++) if (b[i]) printf(\"%d \", i); }}"
+        if c == 19: v = g.new("hv"); g.fn.append(f"static unsigned long {v};"); return f"for (i = 0; i < 3; i++) {v} = {v} * 31 + sizeof(struct {N}); printf(\"%lu \", {v});"
+        if c == 20: v = g.new("H"); g.fn.append(f"struct {v} {{ long total; int n; }}; static struct {v} h{v};"); return f"{{ unsigned char *c = (unsigned char *)&h{v}; int z = 0; h{v}.total += sizeof(struct {N}); for (i = 0; i < 16; i++) z = z * 7 + c[i]; printf(\"%d \", z); }}"
+        if c == 21: v = g.new("al"); g.fn.append(f"void *{v}(unsigned long n) {{ unsigned char *p = calloc(1, 500); p[{o}] = 7; return n ? p : 0; }}"); return f"{{ struct {N} *a = {v}(sizeof *a); printf(\"%d \", a->key); }}"
+        if c == 22: tw = g.new("Tail"); g.fn.append(f"struct {tw} {{ long w[{o // 8 + 1}]; }};"); return f"{{ struct {tw} *w = (struct {tw} *)l{i}; printf(\"%d \", ((int *)&w->w[{o // 8}])[{o % 8 // 4}]); }}"
+        if c == 23: v = g.new("tot"); g.fn.append(f"static unsigned long {v};"); return f"{v} += sizeof(struct {N}); {v} += sizeof *l{i}; printf(\"%lu \", {v} % 1009);"
         if c == 17: return f"{{ struct {N} **a = malloc(5 * sizeof *a); char *e; a[3] = l{i}; e = (char *)(a + 3); printf(\"%d %d \", (int)(e - (char *)a), *(struct {N} **)e == l{i}); }}"
         return f"{{ void *b = calloc(1, 400); struct {N} *a; ((int *)b)[{o // 4}] = 77; a = b; printf(\"%d \", a->key); }}"
     def program(g):
@@ -129,6 +173,10 @@ class Gen:
         g.main += [f"printf(\"%ld \", sum{i}(l{i}));" for i in range(g.n)]
         head = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdarg.h>\n#include <stddef.h>\n" + "".join(f"struct S{i};\n" for i in range(g.n)) + "\n".join(s.text() for s in g.S) + "\n" + "".join(f"long sum{i}(struct S{i} *p);\n" for i in range(g.n)) + "void *get(unsigned long n);\n"
         get = "static char *pool; static unsigned long left; void *get(unsigned long n) { void *p; n = (n + 15) & ~15UL; if (left < n) { pool = malloc(4000); left = 4000; } p = pool; pool += n; left -= n; return p; }" if r.random() < .3 else "void *get(unsigned long n) { void *p = malloc(n); if (!p) exit(3); return p; }"
+        get += "static long inuse; void *xget(unsigned long n) { void *p = malloc(n); if (!p) { puts(\"no memory\"); exit(3); } inuse += n; return p; }\n"
+        get += "typedef void *(*Al)(void *u, void *p, unsigned long n); static void *al(void *u, void *p, unsigned long n) { if (!n) { free(p); return 0; } return realloc(p, n); } static Al alp = al;\n"
+        get += "void *re(void *p, unsigned long o, unsigned long n) { void *q = alp(0, p, n); if (!q && n > 0) { q = alp(0, p, n); if (!q) return 0; } inuse = (inuse + n) - o; return q; }\n"
+        get += "void *grow(void *p, unsigned long n) { void *q; if (n < 2) return p; q = realloc(p, n); return q; } void *last(void *p) { void *q = p; return q; }\n"
         a = head + get + "\n" + "\n".join(g.fn) + "\nint main(void) {\n int i;\n " + "\n ".join(g.main) + "\n puts(\"\"); return 0;\n}\n"
         return [a] + ([head + "\n".join(g.far) + "\n"] if g.far else [])
 
@@ -145,13 +193,15 @@ def main():
             run = lambda exe, env={}: (lambda p: (p.returncode, p.stdout))(subprocess.run([exe], capture_output=True, text=True, errors="replace", timeout=60, env={**os.environ, **env}))
             want = run(f"{W}/r{s}")
             if want[0]: skipped += 1; continue                                          # the program itself is at fault
-            c = subprocess.run([os.path.join(ROOT, "tests/hip/grun.sh"), "60", o.gpucc, "-fptr32-report", *fs, "-o", f"{W}/g{s}"], capture_output=True, text=True)
+            c = subprocess.run([os.path.join(ROOT, "tests/hip/grun.sh"), "60", o.gpucc, "-fptr32", "-fptr32-report", *fs, "-o", f"{W}/g{s}"], capture_output=True, text=True)
             taken = re.findall(r"struct (S\d+): taken", c.stderr); took += bool(taken); trapped += bool(g.traps)
             why = "does not compile" if not os.path.exists(f"{W}/g{s}") else "compiled again" if "compiling again" in c.stderr else "not understood" if "nothing taken: /" in c.stderr else ""
             if not why:
-                for env in ({}, {"GPUCC_PTR32_LOW_MB": "0"}):
+                for env in ({}, {"GPUCC_PTR32_LOW_MB": "0"}, {"GPUCC_PTR32_LOW_MB": "1"}):
                     if run(f"{W}/g{s}", env) != want: why = f"wrong output {env}"
             if why:
+                subprocess.run([os.path.join(ROOT, "tests/hip/grun.sh"), "60", o.gpucc, "-fno-ptr32", *fs, "-o", f"{W}/n{s}"], capture_output=True)
+                if not os.path.exists(f"{W}/n{s}") or run(f"{W}/n{s}") != want: why += " (and with -fno-ptr32)"
                 bad += 1; print(f"seed {s}: {why}; taken {taken}; traps {g.traps}; {[l for l in c.stderr.splitlines() if 'nothing taken' in l or 'error' in l][:2]}")
                 if o.keep: os.makedirs(o.keep, exist_ok=True); [open(os.path.join(o.keep, os.path.basename(f)), "w").write(open(f).read()) for f in fs]
     print(f"fuzz_ptr32_select: {o.seeds} programs, {took} with something taken, {trapped} that look at a layout, {skipped} left out, {bad} bad"); return bad != 0

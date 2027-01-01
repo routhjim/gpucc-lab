@@ -24,8 +24,8 @@ case_() {
   for t in "$@"; do printf '%s\n' "$t" > $W/f$i.c; fs="$fs $W/f$i.c"; i=$((i + 1)); done
   gcc -w -O1 $fs -o $W/ref -lm 2>$W/gcc.log || { bad "$n (gcc: $(head -1 $W/gcc.log))"; return; }
   $R 60 $G -fptr32-report $fs $X -o $W/t >$W/log 2>&1
-  [ -x $W/t ] || { bad "$n (build)"; grep -v "ptr32: struct" $W/log | head -3; return; }
-  grep -qE "$want" $W/log || { bad "$n (report)"; grep "node:\|nothing\|again" $W/log | head -3; return; }
+  [ -x $W/t ] || { bad "$n (build)"; grep -v "ptr32: struct" $W/log | head -8; return; }
+  grep -qE "$want" $W/log || { bad "$n (report)"; grep "node:\|nothing\|again" $W/log | head -8; return; }
   grep -q "compiling again" $W/log && { bad "$n (the compiler refused the edited text)"; grep error $W/log | head -2; return; }
   local a; a=$($W/ref 2>&1; echo $?)
   for mb in - 0; do [ "$(GPUCC_PTR32_LOW_MB=${mb#-} $W/t 2>&1; echo $?)" = "$a" ] || { bad "$n (output, low area [$mb])"; return; }; done
@@ -144,6 +144,57 @@ X="-fno-strict-aliasing"; case_ "-fno-strict-aliasing" "nothing taken: the input
 case_ "nothing linked" "no linked data" "#include <stdio.h>
 #include <stdlib.h>
 struct s { char *a, *b; int k; }; int main(void) { struct s *p = malloc(sizeof *p); p->a = \"x\"; p->b = p->a; p->k = 2; printf(\"%s %d\\n\", p->b, p->k); return 0; }"
+
+# ---- own allocation functions, calls through pointers, families, totals ----
+P='printf("%ld\n", sum(l));'
+case_ "own malloc with a check, also used for text" "$T" "$H long total; void *xm(size_t n) { void *p = malloc(n); if (!p) { puts(\"no memory\"); exit(1); } return p; }
+int main(void) { struct node *l = 0, *q; char *s = xm(20); int i; strcpy(s, \"abc\"); for (i = 0; s[i]; i++) { q = xm(sizeof *q); q->next = l; q->other = q; q->key = s[i]; l = q; } $P printf(\"%d\\n\", l->other == l); return 0; }"
+case_ "allocation through a function pointer, realloc style" "$T" "$H typedef void *(*Al)(void *ud, void *p, size_t o, size_t n); struct st { Al f; void *ud; long debt; }; static void *al(void *ud, void *p, size_t o, size_t n) { if (n == 0) { free(p); return 0; } return realloc(p, n); }
+void *re(struct st *S, void *b, size_t o, size_t n) { void *nb = S->f(S->ud, b, o, n); if (nb == NULL && n > 0) { nb = S->f(S->ud, b, o, n); if (nb == NULL) return NULL; } S->debt = (S->debt + n) - o; return nb; }
+int main(void) { struct st s = {al, 0, 0}; struct node *l = 0, *a; char *t = re(&s, 0, 0, 9); int i; strcpy(t, \"12345\"); for (i = 0; t[i]; i++) { struct node *q = re(&s, 0, 0, sizeof *q); q->next = l; q->other = 0; q->key = t[i]; l = q; }
+a = re(&s, 0, 0, 2 * sizeof *a); a[0] = *l; a = re(&s, a, 2 * sizeof *a, 50 * sizeof *a); a[49] = a[0]; $P printf(\"%d %d\\n\", a[49].key, s.debt > 0); while (l) { a = l->next; re(&s, l, sizeof *l, 0); l = a; } re(&s, t, 9, 0); return 0; }"
+case_ "own allocation function that looks at the bytes" "$N" "$H unsigned h; void *xm(size_t n) { unsigned char *p = malloc(n); return p; } void put(void *p) { unsigned char *c = p; h = h * 31 + c[8]; free(p); } $M l->next->other = 0; h = 0; put(l->next->next->next); printf(\"%u\\n\", h != 1); return 0; }"
+case_ "allocation function that may return static memory" "struct node: " "$H static long pool[100]; long peek(void) { return pool[2]; } void *xm(size_t n, int c) { void *p = pool; if (c) p = malloc(n); return p; }
+int main(void) { struct node *a = xm(sizeof *a, 0), *l = xm(sizeof *l, 1); a->next = 0; a->other = 0; a->key = 7; l->next = a; l->other = a; l->key = 1; $P printf(\"%d\\n\", (int)peek()); return 0; }"
+case_ "static memory read as numbers behind an allocation function" "$N" "$H static long pool[100]; long peek(void) { return pool[1] == 0; } void *xm(size_t n, int c) { void *p = pool; if (c) p = malloc(n); return p; }
+int main(void) { struct node *a = xm(sizeof *a, 0), *l = xm(sizeof *l, 1); a->next = 0; a->other = 0; a->key = 7; l->next = a; l->other = a; l->key = 1; $P printf(\"%ld\\n\", peek()); return 0; }"
+case_ "choice between a new block and a kept one" "struct node: " "$H void *keep; void *pick(void *a, void *b, int c) { return c ? a : b; } $M keep = pick(l, l->next, 0); l->next->next->other = keep; printf(\"%d\\n\", l->next->next->other->key); return 0; }"
+case_ "functions by type: each void * its own structure" "struct item: taken" "$H struct item { struct item *up; int v; }; typedef int (*F1)(void *); typedef long (*F2)(void *); int f1(void *p) { return ((struct item *)p)->up->v; } long f2(void *p) { return ((struct node *)p)->next->key; }
+$M { struct item *a = malloc(sizeof *a), *b = malloc(sizeof *b); F1 g = f1; F2 h = f2; b->v = 3; b->up = 0; a->v = 1; a->up = b; if (l->key == 3) { g = 0; h = 0; } printf(\"%d %ld\\n\", g(a), h(l)); } return 0; }"
+case_ "functions by type: the wrong structure" "$N" "$H struct twin { long a, b; int k; }; typedef int (*F1)(void *); int f1(void *p) { return ((struct twin *)p)->k; } $M { F1 g = f1; printf(\"%d\\n\", g(l)); } return 0; }"
+case_ "function called through another type" "$N" "$H struct twin { long a, b; int k; }; typedef int (*F1)(void *); int f1(char *p) { return ((struct twin *)(void *)p)->k; } $M { F1 g = (F1)f1; printf(\"%d\\n\", g(l)); } return 0; }"
+case_ "function kept as a void *" "$N" "$H struct twin { long a, b; int k; }; typedef int (*F1)(void *); int f1(char *p) { return ((struct twin *)(void *)p)->k; } $M { void *v = (void *)f1; F1 g = (F1)v; printf(\"%d\\n\", g(l)); } return 0; }"
+case_ "variable arguments as void *" "$T" "$H int f(int n, ...) { va_list a; struct node *p; va_start(a, n); p = va_arg(a, void *); va_end(a); return p->next->key; } $M printf(\"%d\\n\", f(1, (void *)l)); return 0; }"
+case_ "variable arguments as void *, another structure" "$N" "$H struct twin { long a, b; int k; }; int f(int n, ...) { va_list a; struct twin *p; va_start(a, n); p = va_arg(a, void *); va_end(a); return p->k; } $M printf(\"%d\\n\", f(1, (void *)l)); return 0; }"
+K='struct obj { struct obj *next; int kind; }; struct num { struct obj *next; int kind; double v; }; struct pair { struct obj *next; int kind; struct obj *a, *b; }; struct obj *all;
+struct obj *mk(int k, size_t n) { struct obj *o = malloc(n); o->next = all; o->kind = k; all = o; return o; }
+int walk(void) { int s = 0; struct obj *o; for (o = all; o; o = o->next) { if (o->kind == 1) s = s * 3 + (int)((struct num *)o)->v; else s = s * 5 + ((struct pair *)o)->a->kind + ((struct pair *)o)->b->kind; } return s; }
+void fill(void) { int i; for (i = 0; i < 6; i++) { struct num *n = (struct num *)mk(1, sizeof *n); struct pair *p; n->v = i; p = (struct pair *)mk(2, sizeof *p); p->a = (struct obj *)n; p->b = (struct obj *)p; } }'
+case_ "common beginning, joined by a union" "struct pair: taken, 32 -> 1[26]" "$H$K union any { struct obj o; struct num n; struct pair p; }; int peek(union any *u) { return u->p.b->kind; } int main(void) { fill(); printf(\"%d %d\\n\", walk(), peek((union any *)all)); return 0; }"
+case_ "a union object of a common beginning" "struct pair: not taken" "$H$K union any { struct obj o; struct num n; struct pair p; }; int main(void) { union any u; fill(); u.p.a = all; u.p.kind = 4; printf(\"%d %d\\n\", walk(), u.o.kind); return 0; }"
+case_ "common beginning, only casts" "struct obj: taken, 16 -> 8" "$H$K int main(void) { fill(); printf(\"%d\\n\", walk()); return 0; }"
+case_ "casts, but more alike behind the beginning" "struct aa: not taken" "$H struct aa { struct aa *x, *y; float f; struct aa *z; }; struct bb { struct aa *x, *y; int f; struct aa *z; }; int main(void) { struct aa *a = malloc(sizeof *a); struct bb *b = (struct bb *)a; a->x = a->y = a->z = a; printf(\"%d %d\\n\", b->z == a, b->x == a); return 0; }"
+case_ "casts without a common beginning" "$N" "$H struct twin { long a, b; int k; }; $M printf(\"%d\\n\", ((struct twin *)l)->k); return 0; }"
+case_ "list link inside, container by offsetof" "struct link: taken, 16 -> 8" "$H struct link { struct link *next, *prev; }; struct item { struct link k; int v; struct item *self; }; struct link h; int main(void) { struct link *p; int i, s = 0; h.next = h.prev = &h; for (i = 0; i < 7; i++) { struct item *t = malloc(sizeof *t); t->v = i; t->self = t; t->k.next = h.next; t->k.prev = &h; h.next->prev = &t->k; h.next = &t->k; }
+for (p = h.next; p != &h; p = p->next) { struct item *t = (struct item *)((char *)p - offsetof(struct item, k)); s = s * 3 + t->self->v; } printf(\"%d\\n\", s); return 0; }"
+case_ "offsetof printed" "$N" "$H$M printf(\"%d %ld\\n\", (int)offsetof(struct node, key), sum(l)); return 0; }"
+case_ "text behind the last member" "struct str: taken" "$H struct str { struct str *next, *alt; int n; char t[1]; }; int main(void) { struct str *l = 0, *q; int i; for (i = 0; i < 8; i++) { q = malloc(offsetof(struct str, t) + 10); sprintf(q->t, \"s%d\", i); q->n = i; q->next = q->alt = l; l = q; } for (i = 0; l; l = l->alt) i = i * 3 + l->t[1] + l->n; printf(\"%d\\n\", i); return 0; }"
+case_ "text behind the structure, not by offsetof" "struct str: not taken" "$H struct str { struct str *next, *alt; int n; }; int main(void) { struct str *l = 0, *q; int i; for (i = 0; i < 8; i++) { q = malloc(sizeof *q + 10); sprintf((char *)(q + 1), \"s%d\", i); q->n = i; q->next = q->alt = l; l = q; } for (i = 0; l; l = l->alt) i = i * 3 + ((char *)(l + 1))[1] + l->n; printf(\"%d\\n\", i); return 0; }"
+case_ "running total of sizes" "$T" "$H struct st { size_t total, debt; } G; void *xm(size_t n) { G.total += n; return malloc(n); } void done(void *p, size_t n) { G.total -= n; free(p); } $M { struct node *q = xm(sizeof *q); q->next = l; q->other = l; q->key = 9; l = q; if (G.total > 100000) puts(\"much\"); $P l = l->next; done(q, sizeof *q); printf(\"%d\\n\", (int)G.total); } return 0; }"
+case_ "running total used as an offset" "$N" "$H static long pos; long at[9]; static char buf[4000]; $M { for (i = 0; i < 3; i++) { memcpy(buf + pos, &l->key, 4); at[i] = pos; pos += sizeof(struct node); } printf(\"%ld %ld\\n\", at[2], sum(l)); } return 0; }"
+case_ "running total in a file header" "$N" "$H struct hd { long total; int n; } h; $M { unsigned char *c = (unsigned char *)&h; int s = 0; h.total += sizeof(struct node); h.n = 1; for (i = 0; i < (int)sizeof h; i++) s = s * 7 + c[i]; printf(\"%d %ld\\n\", s, sum(l)); } return 0; }"
+case_ "size in a hash" "$N" "$H static unsigned long hv; $M hv = hv * 31 + sizeof(struct node); hv = hv * 31 + sizeof(struct node); printf(\"%lu %ld\\n\", hv, sum(l)); return 0; }"
+case_ "total modulo something" "$N" "$H static unsigned long t; $M t += sizeof(struct node); t += sizeof(struct node); printf(\"%lu %ld\\n\", t % 7, sum(l)); return 0; }"
+case_ "stepping from one member to the next structure" "$N" "$H$M { struct node *a = calloc(4, sizeof *a); int *k = &a[0].key, *q = k; a[2].key = 6; printf(\"%d %ld\\n\", q[12], sum(l)); } return 0; }"
+case_ "address of a member, used as it is" "$T" "$H void up(int *k) { *k += 2; } $M { int *k = &l->key; up(k); up(&l->next->key); *k = *k * 2; printf(\"%ld\\n\", sum(l)); } return 0; }"
+case_ "address through a union, as a number" "$N" "$H$M { union { struct node *p; long v; } u; u.p = l; printf(\"%d\\n\", *(int *)(u.v + 16)); } return 0; }"
+case_ "number into a union, out as a pointer" "$N" "$H struct twin { long a, b; int k; }; $M { union { struct twin *p; long v; } u; u.v = (long)l; printf(\"%d\\n\", u.p->k); } return 0; }"
+case_ "tagged value with a pointer and a number" "$T" "$H struct val { int tag; union { struct node *p; void *q; long v; } u; }; struct val st[4]; int top; void pn(long v) { st[top].tag = 1; st[top++].u.v = v; } void pp(struct node *p) { st[top].tag = 2; st[top++].u.p = p; }
+$M pn((long)l & 0); pp(l); pn(7); printf(\"%ld %d %ld\\n\", st[0].u.v, st[1].u.p->key, st[2].u.v); return 0; }"
+case_ "a slot for anything, read as a type that is never made" "$N" "$H struct twin { long a, b; int k; }; struct slot { int tag; void *p; }; struct slot *S; int rd(void) { struct twin *t = S->p; return t->k; } $M S = malloc(sizeof *S); S->p = l; printf(\"%d\\n\", rd()); return 0; }"
+case_ "volatile number in it" "struct v: taken" "$H struct v { struct v *next, *o; volatile int k; }; $M { struct v *q = malloc(sizeof *q); q->next = q; q->o = q; q->k = 3; printf(\"%d\\n\", q->next->o->k); } return 0; }"
+case_ "a slot for anything: kept, compared, not read" "$T" "$H struct slot { int tag; void *p; }; struct file { long h; int k; }; struct slot *S; void push(int t, void *p) { S->tag = t; S->p = p; } int fk(void) { return S->tag == 2 ? ((struct file *)S->p)->k : -1; }
+$M { struct file f; S = malloc(sizeof *S); f.k = 8; push(1, l); printf(\"%d %d\\n\", fk(), S->p == (void *)l); push(2, &f); printf(\"%d %ld\\n\", fk(), sum(l)); } return 0; }"
 
 # ---- off means off ----
 W=$T0

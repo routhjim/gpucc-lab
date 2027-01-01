@@ -20,14 +20,17 @@ Host code reads the preprocessed text of all files (a C parser with types), deci
 **It must be safe.** Nothing needs to be known about where a pointer comes from: every pointer can be stored (next section). What must be
 certain is that nobody else sees the layout. A structure is refused when
 
-- a pointer to it is cast to or from another type, or passed to a function that is not in the program
-  (except `malloc` and relatives, `free`, `memset` with 0, `memcpy` between two of its kind, `qsort`, `printf`), or in a variable argument list;
+- a pointer to it is cast to or from another type (except structures with a common beginning, below), or passed to a function that is not in the program
+  (except `malloc` and relatives, `free`, `memset` with 0, `memcpy` between two of its kind, `qsort`, `printf`), or in a variable argument list
+  as anything but a `void *`;
 - its bytes are looked at through a `void *` or `char *`, however many variables, parameters and members lie between;
-- it is in a union, packed, aligned by request, has a volatile or atomic member, or is defined inside another structure;
+- it is in a union, packed, aligned by request, has a volatile pointer or an atomic member, or is defined inside another structure;
 - its size is shown: printed, compared with a constant, used as a subscript, or passed out of the program. Sizes are followed through variables, members,
   parameters and results; as an amount of memory they are harmless, the compiler computes them anew;
-- its address is computed with as an integer that becomes a pointer again (followed the same way), its alignment is asked for, or `offsetof` is used on it (also written by hand);
+- its address is computed with as an integer that becomes a pointer again (followed the same way), its alignment is asked for, or an offset in it is written by hand or shown. `offsetof`
+  as a size of memory, to get from a member to its structure, or to the bytes behind the last member is fine;
 - it is made from memory that is also used as another type;
+- the address of one plain member is stepped to its neighbours (`int *k = &p->key; k[4]`). Outside of C, and followed through the variables of one function only;
 - two files define it differently, or declare a function or variable with it differently;
 - a structure it is part of is refused.
 
@@ -44,14 +47,30 @@ whole or not at all; so arrays of pointers on the heap shrink too, and a member 
 Nothing is taken at all when some text is not understood (inline assembly, `__thread`, `_Generic`, vector types, atomics), with
 `-fno-strict-aliasing`, with object files, archives or libraries other than `-lm`, or when the program has its own `malloc`.
 
-Values of type `void *` and `char *` are followed as groups: an assignment joins two of them. What went into a group, what comes out,
-and whether its bytes are used are properties of the group. Memory written as one structure and read as another is outside of C; the
-optimizer relies on the same rule, which is why `-fno-strict-aliasing` turns this off.
+Values of type `void *` and `char *` are followed from where they are made to where they are used, in the direction they go. What reaches a place, what comes out of it as which
+type and whether its bytes are looked at decide. Memory written as one structure and read as another is outside of C; the optimizer relies on the same rule, which is why
+`-fno-strict-aliasing` turns this off. The selection uses it for one thing: a `void *` member that holds many kinds of things (a list of anything, a tagged value). What was stored there as
+one structure is not taken to be read as another one that the program makes itself (`sizeof` or a variable) and that has a source of its own there; along variables, parameters and results it still is, and refused.
+
+**The program's own allocation functions** are found in a first run over the program: functions whose result is new memory, null or the block they were given, and which do not look into
+that block, also through other such functions and through function pointers (`void *(*alloc)(void *ud, void *p, size_t old, size_t new)`). In the second run each call of one is memory
+of its own, as with `malloc`; otherwise all structures of a program with an `xmalloc` would seem to share memory with its strings.
+
+**Calls through pointers** reach the functions of that type whose address is taken. A cast between function types, or by way of a `void *`, makes the two types one.
+
+**Structures with a common beginning** (`struct object` and what extends it): a cast between them, or a union of them that is only used through pointers, makes them a family. The members
+that are the same from the start on are stored alike in all of them. Without a union nothing behind the beginning may look alike either; without any common beginning a cast refuses.
+
+**Unions.** A pointer and a number in one union are a cast between them: the address is followed as a number. Tagged values keep working.
+
+**Totals.** Sizes that are added to and taken from a member or static variable (`total += n`) are memory statistics: they may be printed, compared and passed on, and **a program that prints
+such a total prints a smaller number than with gcc** (Lua's `collectgarbage("count")`), as it would with another allocator or on another machine. A total that is an offset, a subscript, taken modulo
+something, or whose bytes are used (a file header) refuses, and so does a size in any other computation (`h * 31 + size`).
 
 If the compiler refuses the edited text after all, the program is compiled again without small pointers.
 
-**It must pay.** The structure is allocated on the heap, at least a quarter of it is pointers that can shrink, it gets smaller, and the
-program has linked data (a taken structure that leads to itself).
+**It must pay.** The structure is allocated on the heap, more than a quarter of it is pointers that can shrink, it gets smaller, and the
+program has linked data (a taken structure that leads to itself). A structure that is safe but does not pay is still laid out anew when it holds pointers of a class that a taken one needs.
 
 ## How a pointer is stored
 
@@ -91,6 +110,9 @@ Memory of a size class stays with that size; large blocks are returned to the sy
 
 ## Limits
 
+- Small pointers trust the program where C is clear: a structure read as an unrelated one after it was kept in a `void *` member, or arithmetic from one member to another in another
+  function, is not noticed. `-fno-ptr32` is the way out, as `-fno-strict-aliasing` is.
+- A program that calls `dlopen` is left alone, so a Lua built with loadable modules is.
 - One invocation must see the whole program. Make-style builds get nothing yet.
 - A loop that does nothing but follow a list that lies wholly in the L1 cache takes 0.45 cycles more per node (+11%), for the jump that is not taken.
 - Compile time of an invocation that links: nothing measurable for a small program, Lua (32 files) 0.45 -> 0.50 s, SQLite with its shell 0.69 -> 0.79 s. Half of it for Lua is that
@@ -113,6 +135,20 @@ Unmodified Olden sources, one invocation, no language model, Ryzen 9 8945HX, 202
 
 In `bh` nothing is taken (its nodes are cast between types); `power` (3.94 and 3.93) has too little data to matter. With small inputs nothing changes (runs of a few milliseconds), except
 `health` with 10 MB of data: 4.75 and 2.84.
+
+### Lua 5.4.7
+
+The unmodified interpreter, one invocation. Taken: Table 56 -> 32 bytes, LClosure 40 -> 20, CClosure 48 -> 32, Proto 128 -> 84, Udata, GCObject, stringtable, global_State. The test suite of Lua 5.4.7
+(`all.lua` with `_U=true`) passes, also with 1 MB and 4 MB of low memory. Million cycles, minimum of 5 (the first two) or 3 runs:
+
+| script | gcc -O3 | -fno-ptr32 | default | against -fno-ptr32 |
+|---|---:|---:|---:|---:|
+| objects linked by tables (200000, 3 rounds) | 689 | 905 | 401 | -56% |
+| closures (200000, 3 rounds) | 259 | 318 | 240 | -25% |
+| binary trees (depth 16) | 112 | 140 | 126 | -10% |
+| `fib(30)`, no data to speak of | 156 | 228 | 191 | -16% (placement of code, not memory) |
+
+The machine was busy with other work: single runs of the first two vary by up to a factor of two, the medians of five runs give -57% and -20%.
 
 ### Other programs
 
