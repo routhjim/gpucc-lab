@@ -139,7 +139,7 @@ public:
     Result run(const std::vector<std::string_view>& text, const std::vector<std::string>& names) {
         Result R; R.edits.resize(text.size());
         for (size_t i = 0; i < text.size(); i++) {      // words that end it wherever they stand in code: before anything is parsed
-            static const char* const W[] = {"_Generic", "vector_size"};
+            static const char* const W[] = {"vector_size"};
             for (const char* w : W) if (text[i].find(w) != text[i].npos) { R.report.push_back("nothing taken: " + names[i] + " uses " + w); return R; }
         }
         for (size_t i = 0; i < text.size(); i++) {
@@ -952,7 +952,17 @@ private:
         std::string n(cs());
         if (n == "__extension__") { p++; return unary(); }
         if (n == "__func__" || n == "__FUNCTION__" || n == "__PRETTY_FUNCTION__") { p++; e.t = t_charp; e.node = nn(); e.node->other = true; return e; }
-        if (n == "_Generic") fail("_Generic");
+        if (n == "_Generic") {               // (the arms that are not chosen are never run; `const` does not tell types apart here, nor does it matter for layouts)
+            p++; need("("); Ex c = val(assign()), r; bool got = false; uint32_t def = 0;
+            auto skip = [&] { int d = 0; while (d || (!is(",") && !is(")"))) { if (is("(") || is("[") || is("{")) d++; else if (is(")") || is("]") || is("}")) d--; if (tk[p].k == 5) fail("_Generic"); p++; } };
+            while (eat(",")) {
+                T t = nullptr; if (is("default")) p++; else t = type_name();
+                need(":"); if (!t) def = p;
+                if (t && !got && same(t, c.t)) { r = assign(); got = true; } else skip();
+            }
+            if (!got) { if (!def) fail("_Generic without a matching type"); const uint32_t e = p; p = def; r = assign(); p = e; }
+            need(")"); return r;
+        }
         if (n.compare(0, 10, "__builtin_") == 0) return builtin(n);
         if (n.compare(0, 7, "__sync_") == 0 || n.compare(0, 9, "__atomic_") == 0) fail("atomic built-in functions");
         if (at(p)) fail("a type name in an expression");
@@ -1106,16 +1116,29 @@ private:
     Ex expr() { Ex e = assign(); while (eat(",")) { if (e.t && e.t->k != REC && e.t->k != VOID) val(e); e = assign(); } return e; }
 
     // ---- initializers ----
+    // The rest of `.a.b[2] = x` behind `.a`. (A value without a designator behind it would go on in there: not read.)
+    void nested(Ex q, bool st) {
+        while (is(".") || is("[")) {
+            Ex m;
+            if (eat(".")) { T t = strip(q.t); if (t->k != REC) fail("a designator of something that is no structure"); std::string n(cs()); p++; if (!member_in(t->r, n, m)) fail("initializer of an unknown member"); }
+            else { p++; cond(); if (eat("...")) cond(); need("]"); if (q.t->k != ARR) fail("a designator of something that is no array"); m = q; m.t = q.t->b; m.own = m.t->k == INT ? anyint() : 0; }
+            q = m;
+        }
+        need("="); init(q.t, st, &q);
+        if (is(",") && !isat(p + 1, ".") && !isat(p + 1, "[") && !isat(p + 1, "}")) fail("a value behind a nested designator");
+    }
     void init(T t, bool st, Ex* into) {
         if (is("{")) {
             p++;
             if (t->k == ARR) {
-                while (!eat("}")) { if (is("[")) { p++; cond(); if (eat("...")) cond(); need("]"); if (is(".") || is("[")) fail("nested designators"); eat("="); } Ex e; if (into) { e = *into; e.t = t->b; e.own = t->b->k == INT ? anyint() : 0; } init(t->b, st, into ? &e : nullptr); if (!eat(",")) { need("}"); break; } }
+                while (!eat("}")) { if (is("[")) { p++; cond(); if (eat("...")) cond(); need("]"); if (is(".") || is("[")) { Ex q; if (into) q = *into; q.t = t->b; nested(q, st); if (!eat(",")) { need("}"); break; } continue; } eat("="); } Ex e; if (into) { e = *into; e.t = t->b; e.own = t->b->k == INT ? anyint() : 0; } init(t->b, st, into ? &e : nullptr); if (!eat(",")) { need("}"); break; } }
             } else if (t->k == REC) {
                 size_t k = 0; Rec* r = t->r;
                 while (!eat("}")) {
                     if (is(".") || (tk[p].k == 0 && isat(p + 1, ":"))) {
-                        eat("."); std::string n(cs()); p++; if (is(".") || is("[")) fail("nested designators"); if (!eat("=")) need(":");
+                        eat("."); std::string n(cs()); p++;
+                        if (is(".") || is("[")) { Ex q; if (!member_in(r, n, q)) fail("initializer of an unknown member"); nested(q, st); if (!eat(",")) { need("}"); break; } continue; }
+                        if (!eat("=")) need(":");
                         size_t j = 0; while (j < r->f.size() && r->f[j].name != n) j++;
                         if (j == r->f.size()) { Ex q; if (!member_in(r, n, q)) fail("initializer of an unknown member"); init(q.t, st, &q); if (!eat(",")) { need("}"); break; } continue; }
                         k = j;
