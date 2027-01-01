@@ -483,6 +483,30 @@ struct HostVfsBuilder {
         return p.substr(0, pos);
     }
 
+    // The name of file `fid` for __FILE__, line markers and make: a file of the command line as it stands there, a header behind the name of the directory it was
+    // found in, as that was given. Then -ffile-prefix-map=, -fmacro-prefix-map= (old, new; the last one that fits).
+    std::vector<std::pair<std::string, std::string>> prefix_map;
+    std::vector<std::string> shown;          // by file
+    bool asm_text = false; static constexpr char ASM_DOLLAR = '\x7f';      // assembler text: `$V` is V behind a sign, not one name. The sign is another character until the text is written
+    static bool below(const std::string& p, const std::string& d) { return !d.empty() && p.size() > d.size() && p.compare(0, d.size(), d) == 0 && (d.back() == '/' || p[d.size()] == '/'); }
+    static std::string joined(const std::string& given, const std::string& rest) { std::string g = given; while (g.size() > 1 && g.back() == '/') g.pop_back(); return g.empty() ? rest : g == "/" ? g + rest : g + "/" + rest; }
+    std::string shown_name(size_t fid, const std::vector<std::string>& tu_paths, const std::vector<std::string>& tu_dirs, const std::unordered_map<size_t, size_t>& main_of, const std::vector<std::string>& given_dirs) const {
+        const std::string np = paths_buf.substr(files[fid].path_off, files[fid].path_len); std::string s = np;
+        auto rest = [&](const std::string& d) { return np.substr(d.size() + (d.back() == '/' ? 0 : 1)); };
+        const auto m = main_of.find(fid); const int32_t id = files[fid].include_dir_id;
+        if (m != main_of.end()) s = tu_paths[m->second];
+        else if (id >= 0 && (size_t)id < given_dirs.size() && below(np, inc_dirs[id])) s = joined(given_dirs[id], rest(inc_dirs[id]));
+        else if (np.empty() || np[0] != '/') {}
+        else {
+            bool found = false;
+            for (size_t i = 0; i < tu_dirs.size() && i < 64 && !found; i++) if (below(np, tu_dirs[i])) { const size_t sl = tu_paths[i].rfind('/'); s = joined(sl == std::string::npos ? "" : sl == 0 ? "/" : tu_paths[i].substr(0, sl), rest(tu_dirs[i])); found = true; }
+            for (size_t i = 0; i < given_dirs.size() && !found; i++) if (below(np, inc_dirs[i])) { s = joined(given_dirs[i], rest(inc_dirs[i])); found = true; }
+            if (!found && !tu_paths.empty() && tu_paths[0][0] != '/' && below(np, cached_cwd)) s = rest(cached_cwd);
+        }
+        for (size_t k = prefix_map.size(); k-- > 0;) if (s.compare(0, prefix_map[k].first.size(), prefix_map[k].first) == 0) { s = prefix_map[k].second + s.substr(prefix_map[k].first.size()); break; }
+        return s;
+    }
+
     std::string make_abs(const std::string& p) const {
         if (!p.empty() && p[0] == '/') return p;
         if (cached_cwd.empty()) return fs::absolute(p).string();
@@ -1014,6 +1038,7 @@ struct HostVfsBuilder {
 
         std::vector<VfsIncReq> incs;
         scan_cr_and_includes_avx2(buf.data(), rd, incs);
+        if (asm_text) for (char* p = buf.data(); (p = (char*)memchr(p, '$', (size_t)(buf.data() + rd - p))) != nullptr;) *p = ASM_DOLLAR;
         const bool asks = answer_has_include(buf.data(), rd, np, inc_dir_id, rf.not_there);
 
         uint64_t g_hash = 0;
@@ -2036,6 +2061,11 @@ struct HostVfsBuilder {
                   "#define __NO_INLINE__ 1\n";
         }
         for (auto& def : cli_defines) {
+            if (def.compare(0, 7, "#undef ") == 0) {      // -U, in its turn: whatever defined the name so far goes
+                const std::string h = "#define " + def.substr(7);
+                for (size_t k = 0; (k = pd.find(h, k)) != std::string::npos;) { const char n = pd[k + h.size()]; if ((k == 0 || pd[k - 1] == '\n') && (n == ' ' || n == '(' || n == '\n')) pd.erase(k, pd.find('\n', k) + 1 - k); else k++; }
+                continue;
+            }
             auto eq = def.find('=');
             pd += "#define ";
             if (eq == std::string::npos) {
@@ -2132,6 +2162,15 @@ struct HostVfsBuilder {
             built_htab[slot].file_id  = (int32_t)i;
         }
 
+        {   // names for __FILE__
+            std::unordered_map<size_t, size_t> main_of; std::vector<std::string> dirs;
+            for (size_t i = 0; i < tu_paths.size(); i++) { if (tu_file_ids[i] >= 0) main_of.emplace((size_t)tu_file_ids[i], i); if (i < 64) dirs.push_back(norm_path(dirname_of(make_abs(tu_paths[i])))); }
+            shown.resize(files.size());
+            for (size_t i = 0; i < files.size(); i++) {
+                shown[i] = shown_name(i, tu_paths, dirs, main_of, user_inc_dirs);
+                files[i].shown_off = (uint32_t)paths_buf.size(); files[i].shown_len = (uint32_t)shown[i].size(); paths_buf.append(shown[i]); paths_buf.push_back('\0');
+            }
+        }
         built_inc_off.resize(inc_dirs.size());
         built_inc_len.resize(inc_dirs.size());
         for (size_t i = 0; i < inc_dirs.size(); i++) {

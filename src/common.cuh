@@ -719,6 +719,8 @@ enum TokFlags : uint16_t {
 struct VfsFileEntry {
     uint32_t path_off;      // offset in vfs_paths
     uint32_t path_len;
+    uint32_t shown_off;     // the name as gcc has it in __FILE__: as the program's or the -I directory's name was given (HostVfsBuilder::shown_name)
+    uint32_t shown_len;
     uint32_t dir_off;       // parent directory offset in vfs_paths
     uint32_t dir_len;
     uint32_t data_off;      // offset in vfs_data (NUL-terminated)

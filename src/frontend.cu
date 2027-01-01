@@ -387,6 +387,33 @@ std::vector<std::pair<uint32_t, std::string>> gpu_frontend_errors() {
 
 #include "check_run.hpp"
 
+PpOnly& gpu_frontend_pp_only() { static PpOnly p; return p; }
+static void pp_only_text(const GpuVfs& vfs, const TokenStreamSoA& ts, const TuDesc* d_tus, uint32_t n) {
+    PpOnly& P = gpu_frontend_pp_only(); P.text.assign(n, "");
+    std::vector<TuDesc> tus(n); std::string h(ts.src_size, '\0');
+    if (n) CUDA_CHECK(cudaMemcpy(tus.data(), d_tus, sizeof(TuDesc) * n, cudaMemcpyDeviceToHost));
+    if (ts.src_size) CUDA_CHECK(cudaMemcpy(&h[0], ts.d_src, ts.src_size, cudaMemcpyDeviceToHost));
+    // the pieces the text was put together from: file and line of each
+    GpuPpCache& C = g_pp_cache; const uint32_t nc = P.markers ? C.last_chunks : 0u; std::vector<uint32_t> off(nc + 1); std::vector<PpChunk> ch(nc); std::vector<VfsFileEntry> fe(nc ? vfs.num_files : 0); std::string paths;
+    if (nc) {
+        CUDA_CHECK(cudaMemcpy(off.data(), C.cout_off.ptr, sizeof(uint32_t) * (nc + 1), cudaMemcpyDeviceToHost)); CUDA_CHECK(cudaMemcpy(ch.data(), C.flat_chunks.ptr, sizeof(PpChunk) * nc, cudaMemcpyDeviceToHost));
+        if (!fe.empty()) CUDA_CHECK(cudaMemcpy(fe.data(), vfs.d_files, sizeof(VfsFileEntry) * fe.size(), cudaMemcpyDeviceToHost));
+        size_t pn = 0; for (const auto& f : fe) pn = std::max(pn, (size_t)f.shown_off + f.shown_len); paths.resize(pn); if (pn) CUDA_CHECK(cudaMemcpy(&paths[0], vfs.d_paths, pn, cudaMemcpyDeviceToHost));
+    }
+    for (uint32_t t = 0; t < n; t++) {
+        const size_t b = tus[t].pp_off, e = std::min(b + tus[t].pp_len, h.size()); if (b >= e) continue;
+        std::string& o = P.text[t]; size_t at = b; int32_t file = -2;
+        for (size_t c = (size_t)(std::lower_bound(off.begin(), off.end(), (uint32_t)b) - off.begin()); nc && c < nc && off[c] < e; c++) {
+            const PpChunk& k = ch[c]; if (k.file_id < 0 || (size_t)k.file_id >= fe.size() || k.file_id == file || off[c] < at || (k.flags & (CHK_TMPL_BLOB | CHK_TU_END)) || off[c + 1] == off[c]) continue;
+            if (off[c] > b && h[off[c] - 1] != '\n') continue;      // (in the middle of a line)
+            o.append(h, at, off[c] - at); at = off[c]; file = k.file_id;
+            o += "# " + std::to_string(k.line_start) + " \"" + paths.substr(fe[file].shown_off, fe[file].shown_len) + "\"\n";
+        }
+        o.append(h, at, e - at); while (!o.empty() && o.back() == '\0') o.pop_back();
+        if (!o.empty() && o.back() != '\n') o.push_back('\n');
+    }
+}
+
 void gpu_run_frontend(
     const GpuVfs& vfs,
     TuDesc* d_tus, uint32_t num_tus,
@@ -398,6 +425,7 @@ void gpu_run_frontend(
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
     g_check_errors.clear(); g_check_unknown.clear(); check_free(std::move(g_check_late));
+    if (gpu_frontend_pp_only().on) { pp_only_text(vfs, ts, d_tus, num_tus); return; }
     const bool late = ts.src_size > (16u << 20) && !getenv("GPUCC_CHECK_EARLY") && !g_gk_mode && !g_offload_mode && !g_idle_mode && !(g_vectorize_mode & 1) && !gpu_frontend_ptr32().on;
     auto chk = check_start(ts, d_tus, num_tus, d_tu_pch_id, false, late);
     if (chk && !late) check_generic(*chk, ts);
