@@ -69,10 +69,11 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_SEARCH  0x80u         // GPUCC_SEARCH: loops that look for an element, 32 bytes at a time (gpu_ir_search.cuh); needs AVX2, BMI1, BMI2
 #define O2_SW_FPCONST 0x200u        // GPUCC_FPCONST: floating-point constants, signs and zero without general registers (gpu_ir_fpconst.cuh)
 #define O2_SW_BCSE    0x100u        // GPUCC_BLOCKCSE: a value computed again in the same straight run of code is kept (gpu_ir_blockcse.cuh)
+#define O2_SW_XMEM    0x800u        // GPUCC_XMEM: remembered memory: floating-point values in the part of the frame whose address is taken, and parked ones (o2m_stage)
 #define O2_SW_GLOBMEM 0x400u        // GPUCC_GLOBMEM: what is known of the memory of named objects (o2m_stage, o2p_stage)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -5438,6 +5439,7 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
 #define O2M_F_XMM   0x2000u
 #define O2M_F_DSE   0x4000u   // a store entry nothing can have read yet
 #define O2M_F_VALID 0x8000u
+#define O2M_F_ESC   0x1000000u   // a frame slot a pointer may reach (XMM values only): ends like a location behind a pointer, by its fact word
 
 __host__ __device__ __forceinline__ uint32_t o2m_width(uint8_t op) {
     switch (op) {
@@ -5478,7 +5480,7 @@ __host__ __device__ __forceinline__ uint32_t o2m_low(uint32_t m) { uint32_t b = 
 __host__ __device__ __forceinline__ uint8_t o2m_regno(uint32_t bit) { return (uint8_t)(bit >= 17u ? bit - 17u : bit); }
 
 // Finds a dead slot behind the first access of an entry and a register that is free from there to op i,
-// and parks the (general register) value there. `lo` < slot < `hi` (indices), `src_bit` holds the value in that range.
+// and parks the value there (`allowed`: registers of the kind of src_bit). `lo` < slot < `hi` (indices), `src_bit` holds the value in that range.
 // `want` (a register bit, or 0): the register the load at i writes, the best home if it is free.
 // `known`: the op up to which the liveness array has the holders as live (O2M_PAT). Returns the register bit number, or 0xFF.
 __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict__ L, const uint32_t* __restrict__ S,
@@ -5511,7 +5513,7 @@ __device__ inline uint32_t o2m_park(IrOp* __restrict__ ops, uint32_t* __restrict
         const uint32_t cand = allowed & ~busy & ~live & ~(1u << src_bit);
         if (cand == 0u) continue;
         const uint32_t r = (want != 0u && (cand & want)) ? o2m_low(want) : o2m_low(cand);
-        ops[h] = IrOp{IR_MOV_RR64, (uint8_t)r, (uint8_t)src_bit, 0, 0u, 0ull};
+        ops[h] = IrOp{(uint8_t)(src_bit >= 17u ? IR_MOVAPS_XX : IR_MOV_RR64), o2m_regno(r), o2m_regno(src_bit), 0, 0u, 0ull};
         if (F != nullptr) F[h] &= IRF_PLACE_MASK;
         // The liveness array learns the two ranges this lengthens: the source up to the slot, the register from there to op i.
         // (Not from `lo`: that is where the last register got the value, and the source may be another one, which got it
@@ -5541,6 +5543,8 @@ __device__ inline uint32_t o2m_victim(const uint32_t* __restrict__ S, uint32_t c
 struct O2MCtx {
     uint32_t esc_lo, esc_hi; bool esc_all;
     uint32_t passes2, park_g, dirty;
+    bool xmem;      // floating-point values: escaped frame slots and parking (O2_SW_XMEM, and no volatile object in the frame)
+    bool vol;       // the frame has a volatile object
     bool syms;
 };
 #define O2M_SYMS 12u         // named objects told apart at a time
@@ -5564,8 +5568,9 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
     // sum: every register that is the base of an entry or holds one's value (a superset, exact after each
     // walk over the table below): an op that writes none of them and copies none leaves the table alone
     uint32_t sum = 0u;
-    const uint32_t park_g = cx.park_g & ~cx.dirty;
+    const uint32_t park_g = cx.park_g & ~cx.dirty, park_x = cx.xmem ? 0x7FFE0000u & ~cx.dirty : 0u;
     uint32_t nval = 0u, my_chg = 0u;
+    const bool xesc = cx.xmem && !cx.vol && !esc_all && frame_on;
     bool any_dse = false;
     // roots: nibble r = the register that register r is a known distance from: r = root + O2M_OFF(r),
     // exact in 64 bits (itself, and no offset, if of none). A location is filed under the root of its
@@ -5624,14 +5629,17 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
             const int32_t d = d0 + O2M_DIST(o.r2, seg);
             const bool xmm = (mk == 2u);
             const uint32_t dbit = xmm ? ((o.r1 < 14u) ? 17u + o.r1 : 31u) : (uint32_t)o.r1;
-            bool look = false;
+            bool look = false, esc = false;   // esc: a frame slot a pointer may reach
             if (base == RSP) {
                 // (stack temporaries and outgoing arguments: nothing a pointer names)
             } else if (base == RBP && !seg) {
                 // (a frame load reads what a pointer store may have written only inside the escaped part;
                 //  a slot outside it is a location like any other, and needs no facts: nothing else reaches it)
                 const uint32_t a = (uint32_t)d + 0x80000000u;
-                if (idx || esc_all || (a < esc_hi && esc_lo < a + w)) read_all = true;
+                if (idx || esc_all) read_all = true;
+                else if (a < esc_hi && esc_lo < a + w) {
+                    if (xesc && xmm && dbit != 31u && irf_cls(fo) != IRF_C_NONE) look = esc = true; else read_all = true;
+                }
                 else look = frame_on && dbit != 31u && (xmm || (o.r1 != RSP && o.r1 != RBP));
             } else if (idx && !seg && (base & O2M_SYMB) && irf_cls(fo) != IRF_C_NONE) {
                 // (an element of a named array: no other named object is read)
@@ -5652,7 +5660,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                         const int32_t ed = (int32_t)O2M_TB(e, O2M_DISP); const uint32_t ew = (key >> 8) & 15u;
                         if (ed == d && ew == w && ((key & O2M_F_XMM) != 0u) == xmm) { hit = e; continue; }
                         if (d < ed + (int32_t)ew && ed < d + (int32_t)w) O2M_TB(e, O2M_KEY) = key & ~O2M_F_DSE;   // overlapping read
-                    } else if ((key & O2M_F_DSE) && base != RBP && !O2M_APART(key & 0xFFu, base) && irf_may_alias(O2M_TB(e, O2M_FACT), fo, r3)) {
+                    } else if ((key & O2M_F_DSE) && (base != RBP || esc) && !O2M_APART(key & 0xFFu, base) && irf_may_alias(O2M_TB(e, O2M_FACT), fo, r3)) {
                         O2M_TB(e, O2M_KEY) = key & ~O2M_F_DSE;
                     }
                 }
@@ -5666,14 +5674,15 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                         // Any free register will do, the one this load writes first. (Parking in another one
                         // only from the second reload on was tried: it saves instructions on zstd (1.2%)
                         // and costs them on zlib (2.4%) and Lua (0.9%); cycles are the same within 1%.) An
-                        // XMM value is never parked: scalar floating-point code changes its operands in
-                        // place, so every further use needs a copy of its own, and the load would have
-                        // become the operand of its one reader.
+                        // XMM value is parked only if the first access is a store: scalar floating-point
+                        // code changes its operands in place, so every further use needs a copy of its own,
+                        // and a load would have become the operand of its one reader. Behind a store the
+                        // reader waits for the store, and the store may be for nothing.
                         // (Not in the base of this very location: some other register holds that address now, as a copy, and is
                         //  known as one of it. A value in its place would leave the entry naming a location by a register that
                         //  has become something else, and the next load through the value itself would be taken for this one.)
-                        const uint32_t pk = (base < 16u) ? park_g & ~(1u << base) : park_g;
-                        const uint32_t r = xmm ? 0xFFu
+                        const uint32_t pk = xmm ? ((key & O2M_F_STORE) ? park_x : 0u) : (base < 16u) ? park_g & ~(1u << base) : park_g;
+                        const uint32_t r = pk == 0u ? 0xFFu
                                                : o2m_park(ops, L, S, F, n, (ad > i1) ? ad : i1, c_s + (lost >> 8), i, lost & 31u, pk, 1u << dbit, c_s + O2M_TB(hit, O2M_PAT));
                         if (r != 0xFFu) {
                             touched |= (1u << r) | (1u << (lost & 31u));
@@ -5681,6 +5690,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                             if (r < 16u) {
                                 for (uint32_t x = 0; x < 16u; x++) if (O2M_ROOT(x) == r) { O2M_SETROOT(x, x); root_al &= ~(1u << x); }
                                 O2M_SETROOT(r, r); root_al &= ~(1u << r);
+                                symr &= ~(1u << r);   // (nor the address of a named object)
                             }
                             // every other entry forgets the register (it has a new value from the slot on)
                             for (uint32_t e = 0; e < kk; e++) {
@@ -5732,7 +5742,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                     uint32_t e = kk;
                     for (uint32_t k = 0; k < kk; k++) if (!(O2M_TB(k, O2M_KEY) & O2M_F_VALID)) { e = k; break; }
                     if (e == kk) { e = o2m_victim(S, c_s, kk); nval--; }
-                    O2M_TB(e, O2M_KEY) = (uint32_t)base | (w << 8) | (xmm ? O2M_F_XMM : 0u) | O2M_F_VALID | ((uint32_t)o.op << 16);
+                    O2M_TB(e, O2M_KEY) = (uint32_t)base | (w << 8) | (xmm ? O2M_F_XMM : 0u) | (esc ? O2M_F_ESC : 0u) | O2M_F_VALID | ((uint32_t)o.op << 16);
                     O2M_TB(e, O2M_DISP) = (uint32_t)d; O2M_TB(e, O2M_HOLD) = 0u; O2M_TB(e, O2M_STRG) = 0u; O2M_TB(e, O2M_FACT) = fo;
                     O2M_TB(e, O2M_IDX) = (i - c_s) | ((i - c_s) << 16); O2M_TB(e, O2M_LOST) = 0xFFFFFFFFu;
                     O2M_TB(e, O2M_PAT) = i - c_s;
@@ -5768,23 +5778,24 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                             if (o2m_kind(ops[i1].op) >= 3u) { ops[i1].op = IR_NOP; my_chg = 1u; }
                         }
                     }
-                    else if (fr) gone = !ef && fr_esc;   // (the entries for frame slots are outside the escaped part)
-                    else if (ef) gone = false;           // (a pointer does not reach a slot whose address is not taken)
+                    else if (fr) gone = !ef && fr_esc;   // (two places in the frame: by the bytes, above)
+                    else if (ef && !(key & O2M_F_ESC)) gone = false;           // (a pointer does not reach a slot whose address is not taken)
                     else gone = !((key & 0xFFu) != base && irf_cls(fo) != IRF_C_NONE && O2M_APART(key & 0xFFu, base)) && irf_may_alias(O2M_TB(e, O2M_FACT), fo, r3);
                     if (gone) { O2M_TB(e, O2M_KEY) = 0u; nval--; }
                 }
                 const uint32_t sbit = xmm ? ((o.r2 < 14u) ? 17u + o.r2 : 31u) : (uint32_t)o.r2;
-                if (!idx && sbit != 31u && (fr ? (frame_on && !fr_esc) : (irf_cls(fo) != IRF_C_NONE))) {
+                const bool esc = fr && fr_esc && xesc && xmm && irf_cls(fo) != IRF_C_NONE;
+                if (!idx && sbit != 31u && (fr ? (frame_on && (!fr_esc || esc)) : (irf_cls(fo) != IRF_C_NONE))) {
                     uint32_t e = kk;
                     for (uint32_t k = 0; k < kk; k++) if (!(O2M_TB(k, O2M_KEY) & O2M_F_VALID)) { e = k; break; }
                     if (e == kk) { e = o2m_victim(S, c_s, kk); nval--; }
                     const bool holds = xmm || (o.r2 != RSP && o.r2 != RBP);
                     const bool strong = holds && (xmm || w == 8u);
                     const bool dse = dse_on && !fr;   // (dead frame stores are the frame-slot stage's business)
-                    O2M_TB(e, O2M_KEY) = (uint32_t)base | (w << 8) | O2M_F_STORE | (xmm ? O2M_F_XMM : 0u) | (dse ? O2M_F_DSE : 0u) | O2M_F_VALID |
+                    O2M_TB(e, O2M_KEY) = (uint32_t)base | (w << 8) | O2M_F_STORE | (xmm ? O2M_F_XMM : 0u) | (dse ? O2M_F_DSE : 0u) | (esc ? O2M_F_ESC : 0u) | O2M_F_VALID |
                                          ((uint32_t)(xmm ? ((w == 8u) ? IR_MOVSD_XM : IR_MOVSS_XM) : ((w == 8u) ? IR_MOV_RM64 : IR_NOP)) << 16);
                     O2M_TB(e, O2M_DISP) = (uint32_t)d; O2M_TB(e, O2M_HOLD) = holds ? (1u << sbit) : 0u;
-                    O2M_TB(e, O2M_STRG) = strong ? (1u << sbit) : 0u; O2M_TB(e, O2M_FACT) = fr ? 0u : fo;
+                    O2M_TB(e, O2M_STRG) = strong ? (1u << sbit) : 0u; O2M_TB(e, O2M_FACT) = (fr && !esc) ? 0u : fo;
                     O2M_TB(e, O2M_IDX) = (i - c_s) | ((i - c_s) << 16);
                     O2M_TB(e, O2M_LOST) = holds ? 0xFFFFFFFFu : (((i - c_s) << 8) | 31u);
                     O2M_TB(e, O2M_PAT) = i - c_s;
@@ -5863,7 +5874,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
         if (kill_all || kill_ptr) {
             for (uint32_t e = 0; e < kk; e++) {
                 const uint32_t key = O2M_TB(e, O2M_KEY);
-                if ((key & O2M_F_VALID) && (kill_all || (key & 0xFFu) != RBP)) { O2M_TB(e, O2M_KEY) = 0u; nval--; }
+                if ((key & O2M_F_VALID) && (kill_all || (key & 0xFFu) != RBP || (key & O2M_F_ESC))) { O2M_TB(e, O2M_KEY) = 0u; nval--; }
             }
             any_dse = false;
             if (nval == 0u) continue;
@@ -5954,6 +5965,7 @@ __device__ inline void o2m_escapes(SY& sy, const IrOp* __restrict__ ops, uint32_
             const uint32_t a = (uint32_t)(int32_t)(int64_t)o.imm + 0x80000000u, b = a + o.aux;
             if (b > my_hi) my_hi = b;
             if (~a > my_nlo) my_nlo = ~a;
+            my_all |= 2u;
             continue;
         }
         if (o.op == IR_JMP || o.op == IR_JCC) {
@@ -5968,7 +5980,7 @@ __device__ inline void o2m_escapes(SY& sy, const IrOp* __restrict__ ops, uint32_
         if (o.op == IR_LEA && o.r2 == RBP) {
             int32_t cd; uint32_t cs;
             o2_lea_cover(o, cd, cs);
-            if (cs == 0u) my_all = 1u;
+            if (cs == 0u) my_all |= 1u;
             else {
                 const uint32_t a = (uint32_t)cd + 0x80000000u, b = a + cs;
                 if (b > my_hi) my_hi = b;
@@ -5980,11 +5992,12 @@ __device__ inline void o2m_escapes(SY& sy, const IrOp* __restrict__ ops, uint32_
         // a frame access (the address stays in the operand), or one of the ops that name RBP for bookkeeping
         if (mk != 0u && ((mk >= 3u) ? o.r1 : o.r2) == RBP && !(mk == 3u && o.r2 == RBP)) continue;
         if (o.op == IR_RET || o.op == IR_LEAVE || o.op == IR_PROLOGUE_SUB_RSP || o.op == IR_PUSH || (du.prop & O2P_CALL)) continue;
-        my_all = 1u;   // RBP as a value: anything in the frame may be reached through a pointer
+        my_all |= 1u;   // RBP as a value: anything in the frame may be reached through a pointer
     }
-    const bool esc_all = (sy.or_all(my_all) & 1u) != 0u;
+    const uint32_t all_f = sy.or_all(my_all);
+    const bool esc_all = (all_f & 1u) != 0u;
     const uint32_t esc_hi = sy.max_all(my_hi), esc_lo = ~sy.max_all(my_nlo);
-    cx.esc_lo = esc_lo; cx.esc_hi = esc_hi; cx.esc_all = esc_all; cx.dirty = 0u;
+    cx.esc_lo = esc_lo; cx.esc_hi = esc_hi; cx.esc_all = esc_all; cx.dirty = 0u; cx.xmem = false; cx.vol = (all_f & 2u) != 0u;
     // registers a value may be parked in: the call-clobbered ones, and call-preserved ones the function saves anyway
     cx.park_g = O2_CALLER_SAVED;
     if (fm != nullptr) {
@@ -5999,7 +6012,7 @@ __device__ inline void o2m_escapes(SY& sy, const IrOp* __restrict__ ops, uint32_
 template <class SY>
 __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                  uint32_t* __restrict__ S, uint32_t* __restrict__ F, const IrFuncMeta* fm,
-                                 uint32_t c_s, uint32_t c_e, uint32_t passes2, bool syms) {
+                                 uint32_t c_s, uint32_t c_e, uint32_t passes2, bool syms, bool xmem) {
     // ---- jump sources of every op, and the part of the frame whose address is taken ----
     // (with O2B_MEM_LOOPS the stage only looks at code inside loops: that is where the executed
     //  instructions are, and most functions have none - they cost one look at their fact words)
@@ -6012,7 +6025,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (!sy.any(my_hot != 0u)) return false;
     O2MCtx cx;
     o2m_escapes(sy, ops, n, S, c_s, c_e, cx, fm);
-    cx.passes2 = passes2; cx.syms = syms;
+    cx.passes2 = passes2; cx.syms = syms; cx.xmem = xmem;
     uint32_t touched = 0u;
     uint32_t my_chg = o2m_scan(ops, L, S, F, n, c_s, c_e, cx, touched);
     // Once more with the boundaries half a chunk further up (as the push / pop pass does): a table
@@ -6482,7 +6495,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             mem_done = true;
             O2_CHECK_LIVE(O2CHK_BEFORE_MEM);
             O2_CHECK_KEEP(0u);
-            if (o2m_stage(sy, lane, ops, n, L, S, F, fm, c_s, c_e, passes2, (sw2 & O2_SW_GLOBMEM) != 0u)) vals_again = true;
+            if (o2m_stage(sy, lane, ops, n, L, S, F, fm, c_s, c_e, passes2, (sw2 & O2_SW_GLOBMEM) != 0u, (sw2 & O2_SW_XMEM) != 0u)) vals_again = true;
             O2_CHECK_KEEP(1u);
             O2_CHECK_LIVE(O2CHK_MEM);
         }
