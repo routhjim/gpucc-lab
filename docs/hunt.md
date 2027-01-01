@@ -101,7 +101,7 @@ looks at no operand with an index. In a recurrence that is 5 cycles more in ever
 
 Left, most useful elsewhere first (none started):
 - **Arrays at file scope in a scalar loop**: `float a[N], b[N], c[N], d[N], e[N]; for (..) { a[i] = c[i] + d[i]; s += a[i]; b[i] = c[i] + e[i]; s += b[i]; }` keeps every `lea a(%rip),r` in the loop (8 of 24 instructions; the function
-  is a leaf with registers to spare), and the addresses then differ in form, so that `stfwd` does not see `a[i]` either. With two or three arrays they are hoisted. Seen by reading, not timed. TSVC does not show it (its arrays are pointers).
+  is a leaf with registers to spare), and the addresses then differ in form, so that `stfwd` does not see `a[i]` either. Two arrays are enough, one that is stored and one that is read (3 `lea` in 14 instructions). Seen by reading, not timed. TSVC does not show it (its arrays are pointers).
 - `stfwd` compares operands as they are: a store to `[rax]` behind `lea rax,[rdi+rcx*4]` and a read of `[rdi+rcx*4]` are not recognised as the same; nor are vector loads (`IR_VEX`) behind a vector store.
 - The overlap test of the vectoriser refuses any overlap; a read at or above the store (`a[i] = a[i + m] + b[i]`, m >= 0) is safe as well, since every vector is loaded before it is stored (s131 6.5, s151, s121, s42x).
 - Loops unrolled by hand (s351, 3.5; BLAS) and steps that are a variable, usually 1 (s171, s172, s175, s122; 6 to 7).
