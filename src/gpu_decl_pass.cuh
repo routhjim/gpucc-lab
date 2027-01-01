@@ -1736,6 +1736,7 @@ struct ConstEval {
                 cur.pos++;
                 if (sid >= 0) {
                     uint32_t stid = env.syms[sid].type_id;
+                    if (stid >= env.max_types) return 1;   // (a function whose declaration is not parsed yet; GNU C: 1)
                     ensure_type_complete(env, cur.ts, stid, cur.dscr, 0);
                     return is_al ? env.types[stid].align : env.types[stid].size;
                 }
