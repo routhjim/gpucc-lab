@@ -70,6 +70,8 @@ int main(void)
 #define L 5
     printf("%d %d\n", (int)(L'a' + sizeof L"ab"), L);
 #undef L
+#define PL(L) (L'1' + (L))
+    printf("%d\n", PL(7));
     int n = 0, last = 0;
     R4K(n += 3; n ^= last; last = n & 0xff;)
     printf("%d\n", n);

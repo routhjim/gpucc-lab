@@ -120,6 +120,7 @@ static inline void gpucc_hip_fail_note(hipError_t err) {
 #define cudaStreamCreateWithFlags hipStreamCreateWithFlags
 #define cudaStreamNonBlocking hipStreamNonBlocking
 #define cudaStreamSynchronize hipStreamSynchronize
+#define cudaStreamDestroy hipStreamDestroy
 #define cudaStreamWaitEvent hipStreamWaitEvent
 #define cudaDeviceSynchronize hipDeviceSynchronize
 #define cudaDeviceSetLimit hipDeviceSetLimit

@@ -173,6 +173,10 @@ The pieces, usable on their own:
 | `bootdiff.sh <ref log> <log>` | message-level comparison of two console logs |
 | `init.c`, `mkinitrd.sh` | the init program (no libc) and its one-file initramfs |
 
+A list of files belongs to one configuration. `kernel/jump_label.c` must not be on the list of a tree with `CONFIG_JUMP_LABEL` off: it is not valid C there
+(gcc refuses it as well), it is not linked, and a stale `.jump_label.o.cmd` of an earlier configuration is all that speaks for it. gpucc compiled it without a word until it
+learned to refuse invalid source (docs/diagnostics.md).
+
 Why per-file flags matter: with one `KBUILD_MODNAME` for every file the kernel registers duplicate module
 parameter names and hits `WARNING`/`BUG` in `kernel/params.c`.
 

@@ -1,0 +1,170 @@
+= unknown member | no member 'b' | 2
+struct s { int a; };
+int f(struct s x) { return x.b; }
+-
+struct s { int a; union { int b; struct { int c; }; }; };
+int f(struct s x) { return x.b + x.c; }
+= unknown member behind a pointer | no member 'b' | 3
+typedef struct s { int a; } T;
+struct t { T *p; } *g(void);
+int f(void) { return g()->p->b; }
+-
+typedef struct s { int a, b; } T;
+struct t { T *p; } *g(void);
+int f(void) { return g()->p->b; }
+= point on a pointer | '->' belongs here | 2
+struct s { int a; };
+int f(struct s *x) { return x.a; }
+-
+struct s { int a; };
+int f(struct s *x) { return (*x).a + x[0].a; }
+= arrow on a structure | '.' belongs here | 2
+struct s { int a; };
+int f(struct s x) { return x->a; }
+-
+struct s { int a; };
+int f(struct s x) { struct s y[2]; y->a = 3; return (&x)->a + y->a; }
+= a member of a number | needs a structure | 1
+int f(int x) { return x.a; }
+-
+int f(int x) { return ((union { int a; float b; }){ x }).a; }
+= a member of an unknown structure | not defined here | 2
+struct s;
+int f(struct s *x) { return x->a; }
+-
+struct s; struct s *g(struct s *x); struct s { int a; };
+int f(struct s *x) { return g(x)->a; }
+= unknown member in a designator | no member 'b' | 2
+struct s { int a; };
+struct s x = { .b = 1 };
+-
+struct s { int a; struct { int b; }; int c[3]; };
+struct s x = { .b = 1, .c[1] = 2, 3 }, y = { a: 1 };
+= unknown member in offsetof | no member 'b' | 2
+struct s { int a; };
+unsigned long x = __builtin_offsetof(struct s, b);
+-
+struct s { int a; struct { int c[2]; } b; };
+unsigned long x = __builtin_offsetof(struct s, b.c[1]);
+= too few arguments | too few arguments for 'g' | 2
+int g(int, int);
+int f(int x) { return g(x); }
+-
+int g(int, int), h();
+int f(int x) { return g(x, 1) + h(x) + h(x, x); }
+= too many arguments | too many arguments for 'g' | 2
+int g(int, int);
+int f(int x) { return g(x, 1, 2); }
+-
+int g(int, ...);
+int f(int x) { return g(x, 1, 2) + g(x); }
+= arguments for a function without parameters | too many arguments | 2
+int g(void);
+int f(int x) { return g(x); }
+-
+int g(void);
+int f(int x) { return g() + x; }
+= too few for a variadic function | at least 1 | 2
+int g(const char *, ...);
+int f(int x) { return g(); }
+-
+int g(const char *, ...);
+int f(int x) { return g("a"); }
+= too few arguments through a pointer | too few arguments | 2
+struct ops { int (*run)(int, int); };
+int f(struct ops *o) { return o->run(1); }
+-
+struct ops { int (*run)(int, int); };
+int f(struct ops *o) { return o->run(1, 2) + (*o->run)(1, 2) + (**o->run)(1, 2); }
+= call of a variable | is no function | 1
+int f(int x) { return x(1); }
+-
+int f(int (*x)(int), int y(int)) { return x(1) + y(1); }
+= call of a number | is no function | 1
+int f(int x) { return 3 (x); }
+-
+int f(int x) { return 3 * (x); }
+= a structure as an argument for a number | argument 1 of 'g' | 2
+struct s { int a; }; int g(int);
+int f(struct s x) { return g(x); }
+-
+struct s { int a; }; int g(int);
+int f(struct s x) { return g(x.a); }
+= a pointer for a structure | argument 1 of 'g' | 2
+struct s { int a; }; int g(struct s);
+int f(struct s *x) { return g(x); }
+-
+struct s { int a; }; int g(struct s);
+int f(struct s *x) { return g(*x); }
+= another structure | argument 1 of 'g' | 2
+struct s { int a; }; struct t { int a; }; int g(struct s);
+int f(struct t x) { return g(x); }
+-
+struct s { int a; }; typedef struct s t; int g(struct s);
+int f(const t x) { return g(x); }
+= a structure is given a number | needs 'struct s' | 2
+struct s { int a; };
+void f(struct s *x) { *x = 0; }
+-
+struct s { int a; };
+void f(struct s *x) { *x = (struct s){ 0 }; x->a = 0; }
+= a structure is set from a number | needs 'struct s' | 2
+struct s { int a; };
+int f(void) { struct s x = 3; return x.a; }
+-
+struct s { int a; struct { int b, c; } d[2]; };
+int f(void) { struct s x = { 3, { { 1 }, { 2, 3 } } }, y = { 1, 2, 3, 4, 5 }, z = x; return x.a + y.a + z.a; }
+= a structure is returned for a number | return | 2
+struct s { int a; };
+int f(struct s x) { return x; }
+-
+struct s { int a; };
+struct s f(struct s x) { return x; }
+= arithmetic with a structure | cannot be an operand | 2
+struct s { int a; };
+int f(struct s x) { return x + 1; }
+-
+struct s { int a; };
+int f(struct s x) { return x.a + 1; }
+= a structure as a condition | cannot be a condition | 2
+struct s { int a; };
+int f(struct s x) { if (x) return 1; return 2; }
+-
+struct s { int a; };
+int f(struct s *x) { if (x) return 1; while (x && !x->a) return 2; return x ? 1 : 3; }
+= a cast of a structure | cannot be cast | 2
+struct s { int a; };
+int f(struct s x) { return (int)x; }
+-
+struct s { int a; };
+int f(struct s x) { (void)x; return *(int *)&x; }
+= a void value in a sum | void is used | 2
+void g(void);
+int f(void) { return 1 + g(); }
+-
+void g(void);
+int f(void) { return (g(), 1) + 1; }
+= a void value is assigned | void is used | 2
+void g(void);
+int f(void) { int x; x = g(); return x; }
+-
+void g(void); int h(void);
+void f(int y) { int x; x = h(); x ? g() : (void)0; y ? g() : g(); x = ({ g(); 3; }); return g(); }
+= a void value as an argument | void is used | 2
+void g(void); int h(int, ...);
+int f(void) { return h(1, g()); }
+-
+void g(void); int h(int, ...);
+int f(void) { return h(1, (g(), 2)); }
+= a number is dereferenced | needs a pointer | 1
+int f(int x) { return *x; }
+-
+int g(void); int f(int *x, int y[3], int (*z)[3]) { return *x + *y + **z + (*g)(); }
+= a number with a subscript | no array or pointer | 1
+int f(int x) { return x[1]; }
+-
+int f(int *x) { return x[1] + 1[x] + "abc"[2]; }
+= a subscript that is no integer | has to be an integer | 1
+int f(int *x, int *y) { return x[y]; }
+-
+int f(int *x, int *y) { enum { A }; return x[*y] + x[A] + x[(char)1] + x[(_Bool)1]; }

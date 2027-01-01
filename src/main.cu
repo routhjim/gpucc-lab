@@ -125,6 +125,8 @@ struct CliOpts {
     bool ptr32_report = false;
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
+    bool std_c23 = false;          // -std=gnu23 ...
+    uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
     bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
@@ -434,7 +436,14 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             exit(0);
         }
         else if (a == "-std=gnu89" || a == "-std=c89" || a == "-std=gnu90" || a == "-std=c90" || a == "-std=iso9899:1990" || a == "-std=iso9899:199409" || a == "-ansi" ||
-                 a == "-fpermissive" || a == "-Wno-error=implicit-function-declaration" || a == "-Wno-implicit-function-declaration") { opt.implicit_functions = true; }
+                 a == "-fpermissive" || a == "-Wno-error=implicit-function-declaration" || a == "-Wno-implicit-function-declaration") {
+            opt.implicit_functions = true; if (a[1] != 'W') opt.check_relax = 15;
+        }
+        else if (a == "-std=gnu23" || a == "-std=c23" || a == "-std=gnu2x" || a == "-std=c2x") opt.std_c23 = true;
+        else if (a == "-Wno-implicit-int" || a == "-Wno-error=implicit-int") opt.check_relax |= 1;
+        else if (a == "-Wno-int-conversion" || a == "-Wno-error=int-conversion") opt.check_relax |= 2;
+        else if (a == "-Wno-incompatible-pointer-types" || a == "-Wno-error=incompatible-pointer-types") opt.check_relax |= 4;
+        else if (a == "-Wno-return-mismatch" || a == "-Wno-error=return-mismatch") opt.check_relax |= 8;
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -1175,6 +1184,10 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             gpu_frontend_set_idle(opt.idle_cores && !no ? 1 | (opt.idle_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) | (opt.strict_aliasing ? 8 : 0) : 0);
         }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
+        {   // GPUCC_CHECK=0: take invalid source as it is, warn: say what is wrong and go on, <n>: only the first n steps (docs/diagnostics.md)
+            CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.relax = opt.check_relax; rq.c23 = opt.std_c23;
+            if (const char* e = getenv("GPUCC_CHECK")) { if (strcmp(e, "warn") == 0) rq.warn = true; else rq.steps = atoi(e); }
+        }
         gpu_backend_set_implicit_functions(opt.implicit_functions);
         gpucc_fx_strict(opt.strict_aliasing);
         gpucc_p32_nocheck_ref() = !opt.ptr32_check;
@@ -1267,12 +1280,19 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         // removed once they have been written, and the exit status is non-zero.
         for (const auto& w : obj_out.warnings)
             fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
-        {   // an error of the preprocessor explains what the back end says about the same file
+        {   // an error of the preprocessor explains what the checker and the back end say about the same file
             const auto fe = gpu_frontend_errors();
             bool all = false; for (const auto& e : fe) all |= e.first >= w_count;
+            auto explained = [&](const std::pair<uint32_t, std::string>& x) { for (const auto& e : fe) if (all || e.first == x.first) return true; return false; };
+            const auto& ce = gpu_frontend_check_errors(&vfs, d_tu_pch_id); const bool warn = gpu_frontend_check().warn;
+            for (const auto& x : ce) {       // what the checker found; such a file went through the back end empty
+                if (explained(x)) continue;
+                fprintf(stderr, "gpucc: %s: %s\n", warn ? "warning" : "error", x.second.c_str());
+                if (!warn) { compile_err = true; if (failed_outputs.empty() || failed_outputs.back() != w_start + x.first) failed_outputs.push_back(w_start + x.first); }
+            }
             if (!fe.empty()) {
                 auto& b = obj_out.errors;
-                b.erase(std::remove_if(b.begin(), b.end(), [&](const std::pair<uint32_t, std::string>& x) { for (const auto& e : fe) if (all || e.first == x.first) return true; return false; }), b.end());
+                b.erase(std::remove_if(b.begin(), b.end(), explained), b.end());
                 b.insert(b.begin(), fe.begin(), fe.end());
             }
         }
@@ -1807,7 +1827,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     comp_opt.ptr32_whole = ptr32_whole_program(opt);
     if (opt.only_if_taken) { if (!comp_opt.ptr32_whole) _exit(77); g_step_dir = tmp_dir; }
     int rc = opt.inputs.empty() ? 0 : run_compile(comp_opt, daemon);
-    if (rc != 0 && gpu_frontend_ptr32().taken) {
+    if (rc != 0 && gpu_frontend_ptr32().taken && gpu_frontend_check_errors().empty()) {
         // The selection hands the compiler text it can refuse (a use of a member the selection misjudged): then without it.
         fprintf(stderr, "gpucc: ptr32: compiling again without small pointers\n");
         comp_opt.ptr32_whole = false;

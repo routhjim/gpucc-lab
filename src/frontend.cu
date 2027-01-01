@@ -384,6 +384,8 @@ std::vector<std::pair<uint32_t, std::string>> gpu_frontend_errors() {
     return e;
 }
 
+#include "check_run.hpp"
+
 void gpu_run_frontend(
     const GpuVfs& vfs,
     TuDesc* d_tus, uint32_t num_tus,
@@ -394,6 +396,9 @@ void gpu_run_frontend(
     bool tr = (getenv("GPUCC_TRACE") != nullptr);
     if (tr) { fprintf(stderr, "[TRACE] PP start (tus=%u)\n", num_tus); fflush(stderr); }
     run_gpu_preprocessor(vfs, d_tus, num_tus, ts, prof.gpu_preprocess_ms, false, d_tu_pch_id);
+    g_check_errors.clear(); check_free(std::move(g_check_late));
+    const bool late = ts.src_size > (16u << 20) && !getenv("GPUCC_CHECK_EARLY") && !g_gk_mode && !g_offload_mode && !g_idle_mode && !(g_vectorize_mode & 1) && !gpu_frontend_ptr32().on;
+    auto chk = check_start(ts, d_tus, num_tus, d_tu_pch_id, false, late);
     // Small pointers come first, for their edits go into the original text. The analysis runs beside the other passes: in most programs nothing
     // is taken, and what those made of the original text stands. Else they run again, on the edited text, which takes no longer than
     // if they had waited. (One after the other when one of them reports, so that nothing is reported twice.)
@@ -406,6 +411,7 @@ void gpu_run_frontend(
     }
     rewrite_pp(ts, d_tus, num_tus);
     if (p32 && ptr32_finish(*p32, ts, d_tus)) rewrite_pp(ts, d_tus, num_tus);
+    if (late) g_check_late = std::move(chk); else if (chk) check_finish(std::move(chk), vfs, &ts, d_tus, d_tu_pch_id);
     prof.total_pp_bytes = ts.src_size;
     if (tr) { fprintf(stderr, "[TRACE] PP done (%.2fms, pp_bytes=%u)\n", prof.gpu_preprocess_ms, ts.src_size); fflush(stderr); }
     run_gpu_data_parallel_lexer(ts, d_tus, num_tus, prof.gpu_lex_dfa_ms, prof.gpu_lex_tok_ms);
@@ -423,6 +429,8 @@ void gpu_run_frontend_pchs(
 {
     double m_pp = 0, m_dfa = 0, m_tok = 0, m_idx = 0;
     run_gpu_preprocessor(vfs, d_pch_tus, num_pchs, pch_ts, m_pp, true, nullptr);
+    check_free(std::move(g_check_pch)); g_check_pch_errors.clear();
+    if ((g_check_pch = check_start(pch_ts, d_pch_tus, num_pchs, nullptr, true, false))) check_finish_pch(vfs, pch_ts, d_pch_tus);
     run_gpu_data_parallel_lexer(pch_ts, d_pch_tus, num_pchs, m_dfa, m_tok);
     run_gpu_structural_indexer(pch_ts, d_pch_tus, num_pchs, m_idx);
     out_ms = m_pp + m_dfa + m_tok + m_idx;

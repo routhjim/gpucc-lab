@@ -1158,7 +1158,7 @@ __device__ __forceinline__ int pp_find_param_idx(
     const VfsMacroDef& m, const PpVfsShared& sh,
     const char* id, uint32_t ilen, uint64_t ih)
 {
-    if (m.num_params < 0) return -1;
+    if (m.num_params < 0 || pp_literal_prefix(id, ilen + 1u, 0u, ilen)) return -1;
     if (m.is_variadic && !m.has_named_va && ilen == 11 && id[0] == '_' && dev_streq_cstr(id, 11, "__VA_ARGS__")) {
         return m.num_params;
     }
@@ -1312,7 +1312,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
                 uint32_t j = i + 1;
                 if (is_1p) {
                     while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
-                    if (c == p0_fc && (j - i) == p0_len && (p0_len == 1u || dev_streq(p0_str, p0_len, body + i, p0_len))) {
+                    if (c == p0_fc && (j - i) == p0_len && !pp_literal_prefix(body, blen, i, j) && (p0_len == 1u || dev_streq(p0_str, p0_len, body + i, p0_len))) {
                         pidx = 0;
                     }
                 } else if (p_fchar_mask & (1ULL << (c & 63u))) {
@@ -6396,7 +6396,7 @@ __global__ void k_vfs_classify_macros(
                     is_param = (m.is_variadic && !m.has_named_va && ilen == 11 && dev_streq_cstr(b + i, 11, "__VA_ARGS__"));
                     for (int k = 0; !is_param && k < tot_p; k++) {
                         const VfsMacroParam& pr = d_params[m.param_start + k];
-                        if (pr.hash == h && pr.len == ilen && dev_streq(d_text + pr.off, pr.len, b + i, ilen)) {
+                        if (pr.hash == h && pr.len == ilen && dev_streq(d_text + pr.off, pr.len, b + i, ilen) && !pp_literal_prefix(b, bl, i, j)) {
                             is_param = true;
                         }
                     }
@@ -6537,7 +6537,7 @@ __global__ void k_vfs_classify_macros(
                     int pidx = -1;
                     for (int k = 0; k < tot_p; k++) {
                         const VfsMacroParam& pr = d_params[m.param_start + k];
-                        if (pr.hash == h && pr.len == ilen && dev_streq(d_text + pr.off, pr.len, b + p, ilen)) {
+                        if (pr.hash == h && pr.len == ilen && dev_streq(d_text + pr.off, pr.len, b + p, ilen) && !pp_literal_prefix(b, bl, p, p + ilen)) {
                             pidx = k; break;
                         }
                     }
@@ -11726,6 +11726,7 @@ struct GpuPpCache {
     // Reusable per-wave buffers (0 per-wave cudaMalloc/cudaFree!)
     PpDevBuf all_hash, all_macros, all_bloom, all_once, states;
     PpDevBuf skel_scr, raw_chunks, tu_ccnt, tu_coff, raw_flat_chunks, split_cnt, split_off, giant_rids, tu_ccnt_final, tu_coff_final, flat_chunks;
+    uint32_t last_chunks = 0;   // pieces in flat_chunks and cout_off of the last run: places for error messages (check_run.hpp)
     PpDevBuf tiles, miss_cids, dedup_ht, heavy_cids, uniq_cids, dup_cids, rem_cids, cout_len, cout_off, stage_off, stage_buf, exp_scr, worker_out, exp_ccache, exp_cc_text;
     PpDevBuf tu_mcnt, tu_hcnt, tu_moff, tu_hoff, tu_hpos, tu_upos, sorted_cids;
     PpDevBuf cub_tmp, counters;
@@ -12678,6 +12679,7 @@ inline void run_gpu_preprocessor(
     }
     ts.src_size = total_pp_bytes;
 
+    C.last_chunks = total_chunks;
     // Coalesced warp-per-chunk gather into contiguous ts.d_src!
     if (total_chunks > 0) {
         k_pp_gather_chunks<<<sm_cnt * 4u, 128>>>(
