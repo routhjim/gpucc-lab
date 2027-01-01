@@ -1911,7 +1911,7 @@ struct HostVfsBuilder {
         pd.reserve(4096);
         pd += "#define __STDC__ 1\n";
         pd += is_kernel ? "#define __STDC_HOSTED__ 0\n" : "#define __STDC_HOSTED__ 1\n";
-        pd += (is_c11 || is_kernel) ? "#define __STDC_VERSION__ 201112L\n" : "#define __STDC_VERSION__ 199901L\n";
+        pd += (is_c11 || is_kernel) ? "#define __STDC_VERSION__ 201112L\n" : "#define __STDC_VERSION__ 199901L\n#define _Static_assert _Static_assert\n";   // (the second: glibc's sys/cdefs.h has a macro for older compilers, an extern declaration, which is none inside a structure)
         pd +=
             "#define __GPUCC__ 1\n"
             "#define __VERSION__ \"gpucc\"\n"
