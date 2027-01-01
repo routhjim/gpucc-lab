@@ -6605,7 +6605,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             uint32_t my_up = 0u;
             for (uint32_t i = c_s; i < c_e; i++) my_up |= o2_upper_any(ops[i]);
             my_up = sy.or_all(my_up);
-            const uint32_t nup = O2_NUP_REGS & ~my_up;
+            uint32_t nup = O2_NUP_REGS & ~my_up;
             if (passes & 256u) {
                 // Marks left behind by deleted jumps would hide most patterns: rebuild them first.
                 for (uint32_t i = c_s; i < c_e; i++) ops[i].flags &= (uint8_t)~9u;
@@ -6617,7 +6617,15 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                     }
                 }
                 sy.sync();
-                rem_late += o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes, passes2);
+                const uint32_t nsel = o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes, passes2);
+                rem_late += nsel;
+                // A select reads all 64 bits of a register that nobody read so far (the arm's value in a fresh one): what was found above no longer
+                // holds, and narrowing would make the sign extension in front of it a 32-bit move (`long r = 1; if (c) r = w;` with w < 0).
+                if (sy.any(nsel != 0u)) {
+                    my_up = 0u;
+                    for (uint32_t i = c_s; i < c_e; i++) my_up |= o2_upper_any(ops[i]);
+                    nup = O2_NUP_REGS & ~sy.or_all(my_up);
+                }
             }
             // (loop vectoriser: addresses into vector operands. Not counted as "late": the value pass has
             //  nothing to gain from it, so it does not ask for the extra value pass.)
