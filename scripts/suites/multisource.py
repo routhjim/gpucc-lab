@@ -79,7 +79,7 @@ def one(p):
                         if not r[0]: break
                     if r[0]: return next((l for l in r[2].splitlines() if "error" in l), r[2][-200:])
             else:
-                r = sh([G, "--outdir", f"{W}/{label}.o"] + inc + p["src"], p["dir"])
+                r = sh([G, "--outdir", f"{W}/{label}.o", "-fpermissive"] + inc + p["src"], p["dir"])
                 if r[0]: return r[2][-300:] or f"status {r[0]}"
             r = sh(["gcc", "-Wl,-z,muldefs"] + sorted(glob.glob(f"{W}/{label}.o/*.o")) + ["-o", f"{W}/{label}", "-lm"] + p["ld"])
             return r[2][-300:] if r[0] else None
