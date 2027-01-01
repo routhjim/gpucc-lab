@@ -3690,6 +3690,7 @@ __device__ __forceinline__ void pp_expand_iter(
                             }
                         }
                     }
+                    if (mid >= 0 && ilen == 1u && j < in_len && (in[j] == '\'' || in[j] == '"') && (c == 'L' || c == 'u' || c == 'U')) mid = -1;   // (see pp_find_macro_epoch)
                     if (ctx.deps) {
                         if (mid >= 0) ctx.deps->record(ih, st.macros[mid].def_id);
                         else if (ctx.gbloom && in_gb) ctx.deps->record(ih, UINT32_MAX);
