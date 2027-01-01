@@ -3591,7 +3591,7 @@ struct FuncCompilerT {
                     cur.pos++; arg_fast = true;
                 } else if (ak0 == TK_CHAR) {
                     a.mov_ri64(RAX, cur.tok_val());
-                    av = {TID_I32, false, 0, 0};
+                    av = {char_lit_type(cur.tok_flags()), false, 0, 0};
                     cur.pos++; arg_fast = true;
                 } else if (ak0 == TK_STR) {
                     uint32_t slen = 0, stid = 0;
@@ -4144,9 +4144,10 @@ struct FuncCompilerT {
         }
         if (k == TK_CHAR) {
             uint64_t val = cur.tok_val();
+            const uint32_t ctid = char_lit_type(cur.tok_flags());
             cur.pos++;
             a.mov_ri64(RAX, val);
-            return {TID_I32, false, 0, 0};
+            return {ctid, false, 0, 0};
         }
         if (k == TK_FLOAT) {
             uint64_t bits = cur.tok_val();
@@ -6073,7 +6074,7 @@ struct FuncCompilerT {
         if (k == TK_CHAR) {
             if (cur.kind(1) == TK_LBRACK) return false;
             out_val = (int64_t)cur.tok_val();
-            out_tid = TID_I32;
+            out_tid = char_lit_type(cur.tok_flags());
             out_next = cur.pos + 1u;
             return true;
         }
@@ -6099,7 +6100,7 @@ struct FuncCompilerT {
             }
             if (ik == TK_CHAR) {
                 out_val = (int64_t)__ldg(cur.vals + in_s);
-                out_tid = TID_I32;
+                out_tid = char_lit_type(__ldg(cur.ts->d_flags + in_s));
                 out_next = outer_rp + 1u;
                 return true;
             }
