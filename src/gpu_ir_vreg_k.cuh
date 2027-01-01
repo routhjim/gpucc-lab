@@ -27,7 +27,7 @@ __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs)
 
 struct VrArgs {
     IrOp* ir; IrFuncMeta* meta; uint32_t* L; O2Pre* pre; uint32_t* slot; uint32_t* facts; uint32_t* arena; uint32_t* ctl;
-    uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
+    uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi, sw2;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
 };
 
 // One function, the stage.
@@ -62,7 +62,7 @@ __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uin
             }
         }
     }
-    opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0);
+    opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0, a.sw2);
 }
 
 // The long functions get their list first (VR_LISTED in `vr`), so that they can run beside the short ones.

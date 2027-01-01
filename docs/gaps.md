@@ -2,7 +2,7 @@
 
 Measured 2026-12-31 (branch vregs 6756005, `GPUCC_VREGS=1 GPUCC_RANGES=2`), Ryzen 9 8945HX, one pinned core on a busy machine, user-mode cycles, lowest of 3 unless noted.
 "By hand" means: the source (or, for `tsp`, the machine code) was changed to what the compiler would have to produce, and compiled with the same gpucc; outputs compared for tsp, power, bh, x264.
-Built so far: number 1, see "Loads that do not change" below.
+Built so far: numbers 1 and 3, see "Loads that do not change" and "The smallest and its place" below.
 
 ## Ranked by worth over all programs
 
@@ -62,6 +62,19 @@ No other program moved beyond the noise of a busy machine (five programs, Olden,
 **Small pointers, Olden and Lua, `-fptr32` against `-fno-ptr32`:** em3d is the only one that is slower, 1.37 times with this stage (1.72 before). bh and power are level, the others gain: mst and treeadd 0.95, tsp 0.93, bisort 0.90, perimeter 0.88,
 voronoi 0.82, health 0.42, Lua 0.81 (`fib`) and 0.85 (second program). What is left in em3d is a test per element of `to_nodes[]`, loaded only to be compared. A rule for the selection could look at that: an array of pointers that an
 innermost loop walks with no other work per element costs two or three instructions in about ten, and saves memory only if the walk misses the cache.
+
+## The smallest and its place (`GPUCC_FMIN`, on)
+
+`src/gpu_ir_fminmax.cuh`, behind the loop stage and again behind the late folding. `if (x < best) { best = x; place = p; }` on `double` or `float` becomes `ucomisd; cmova; minsd`. `minsd x,best` is `x < best ? x : best`: the best so far stays when
+the two are equal (0.0 and -0.0 are) or one is a NaN, which is what the source says. `<=` and `>=` keep their branch, since no instruction gives their answer for a NaN. So does a search whose place is read again in the loop:
+a conditional move would make the next load wait for the compare.
+
+tsp: 1112 -> 903 million cycles in one run on a busy machine (mispredictions 4.4 -> 0.9 million). A plain search over random numbers, million cycles for 200 million elements, off / on / gcc -O3:
+
+| elements per search | 8 | 32 | 128 | 1000 | 20000 |
+|---|---|---|---|---|---|
+| `x = v[i]` | 2159 / 650 / 384 | 1741 / 791 / 522 | 1292 / 756 / 530 | 1107 / 785 / 549 | 1013 / 691 / 546 |
+| `x` a sum of two squares | 2979 / 1247 / 904 | 2017 / 1057 / 817 | 1454 / 940 / 835 | 1206 / 844 / 864 | 1142 / 963 / 810 |
 
 ## Tools
 

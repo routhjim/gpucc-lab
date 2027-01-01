@@ -78,6 +78,13 @@ for v in "-fno-ptr32" "-DSMALL" "-DSMALL -fptr32" "-fno-strict-aliasing" "GPUCC_
   rm -f $W/invload.x; env $e $R 60 $G $fl -w tests/hip/invload.c -lm -o $W/invload.x >/dev/null 2>&1
   [ -x $W/invload.x ] && [ "$($W/invload.gcc)" = "$($W/invload.x)" ] && ok "invload [$v]" || bad "invload [$v]"
 done
+# Smallest / largest floating-point value with its place, without a branch (tests/hip/fmin.c): the source's answer for NaNs, both zeros and ties, and in
+# the object the twelve searches that may lose their branch, and no other.
+gcc -O1 -w tests/hip/fmin.c -o $W/fmin.gcc -lm
+for v in "A=1:12" "GPUCC_FMIN=0:0" "GPUCC_VREGS=1:12" "GPUCC_TARGET=generic:12" "GPUCC_XSLOT=0:12"; do
+  rm -f $W/fmin.x; env ${v%:*} $R 60 $G -w tests/hip/fmin.c -lm -o $W/fmin.x >/dev/null 2>&1
+  [ -x $W/fmin.x ] && [ "$($W/fmin.gcc)" = "$($W/fmin.x)" ] && [ "$(objdump -d $W/fmin.x | grep -cE '(min|max)s[sd] ')" = "${v##*:}" ] && ok "fmin [${v%:*}]" || bad "fmin [${v%:*}]"
+done
 gcc -O1 -w tests/hip/icount.c -o $W/icount; python3 -c 'print("#include <stdlib.h>\ntypedef struct { int a; double **me; } M;\n__attribute__((noinline)) double f(M *a, M *b, int n) { double s = 0; for (int j = 0; j < n; j++) { b->me[1][j] = a->me[0][j]; s += b->me[1][j]; } return s; }\nint main(void) { double x[999] = {0}, y[999], *r[2] = {x, y}; M m = {0, r}; double s = 0; for (int k = 0; k < 2000; k++) s += f(&m, &m, 999); return s != 0; }")' > $W/il2.c
 for v in 0 1; do GPUCC_INVLOAD=$v $R 60 $G $W/il2.c -o $W/il2.$v >/dev/null 2>&1; done; a=$($W/icount $W/il2.0 2>&1 | tail -1); b=$($W/icount $W/il2.1 2>&1 | tail -1)
 [ "${b:-0}" -gt 0 ] && [ $((b * 10)) -lt $((a * 8)) ] && ok "invload: $a -> $b instructions" || bad "invload: $a -> $b instructions"
