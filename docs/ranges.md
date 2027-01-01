@@ -14,7 +14,7 @@ random programs. Random programs must be compiled a few at a time: a run with ve
 off, `1` leaves only part A, `2` (default) has both. The algorithm is described at the top of the file.
 
 
-**On by default again (2027-01-01).** The load that got lost in `l->next = q->next; free(q);` was a fault of the remembered loads, fixed in cac384e. 1997
+**On by default again (12-31, night).** The load that got lost in `l->next = q->next; free(q);` was a fault of the remembered loads, fixed in cac384e. 1997
 random programs with `GPUCC_O2_CHECK=1` are clean since. On Lua the stage pays only together with `jtab_line` (docs/placement.md).
 
 ## What kept values in memory
