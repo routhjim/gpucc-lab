@@ -222,8 +222,12 @@ Scratch memory: 64 words per IR op of a long function, 26 of a short one, about 
   ended that: addresses are followed through registers, and a jump across a scope's marker ends the scope's variables.
 - **Addresses must not be hoisted in front.** The loop stage used to move `lea d(%rbp)` out of loops; the address then outlives the scopes inside, and the stage took a local
   for unreachable. With the stage on, the loop stage leaves these alone.
-- **Saving callee-saved registers only where needed** is built and off (mode bit `VR_LAZY`): it covers a quarter of SQLite's functions, but takes only 15% of the saves and 0.1%
-  of the instructions, because most functions copy a parameter into such a register at the entry. It needs those copies to sink first.
+- **Saving callee-saved registers only where needed** (`VR_LAZY`) is on since 2027-01-01, together with a correction: the stage assigns everything anew, but counted the registers that the older frame-slot stage had given
+  away as saved already, so any cold value could have one for nothing. Now each has to earn its store and load (`vr_paid`; `GPUCC_VREGS=0x20001` is the old way, `0x401` saves at the entry). Lowest of three rounds at each of
+  four function placements, million cycles: Lua 427 to 430 -> 420 to 423, instructions -1.3%; SQLite 2256, 2250, 2271, 2308 -> 2185, 2239, 2281, 2289, which is 1% on average and less than placement alone moves it. zstd, zlib, bh,
+  bisort, x264 and power stay within 1%. Compile time of sqlite3.c: the same.
+  What is left was estimated and not built: letting the copies of parameters sink below the entry. Counted from samples, 256 M of SQLite's 470 M saves are on paths that do not need them, but that number is mostly noise
+  from functions that are rarely entered: saving lazily should have removed 70 M of them by the same count, and the exact number of instructions fell by 1 M.
 - **The slot stage in front has to stay for now**, see section 11.
 - **The cycles of Lua say little by themselves**, see section 12.
 

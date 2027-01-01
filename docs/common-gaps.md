@@ -267,7 +267,8 @@ Nothing was built in this round. What was tried, in the timing slot unless noted
 - **SQLite does not wait for instructions.** Cycles in which the front end delivered nothing (event 0xA9): 530 M, gcc 419 M, of 2206 and 1630. Our code is smaller than gcc's (1.61 against 1.72 MB), and function alignment 16 or 32, no
   loop alignment or a smaller inlining budget are 1 to 7% slower. Cycles follow instructions (1.35 both). The 1.11 without such cycles in [vregs.md](vregs.md), section 8, no longer holds.
 - **Saving callee-saved registers**, with `push` and `pop`, million instructions: SQLite 501 against gcc's 168 (a fifth of its gap), x264 269 against 68, zstd 80 against 4. Twice as many entries, and more registers per entry
-  (`x264_pixel_satd_8x4` 6 against 1). Open; it belongs to the register stage.
+  (`x264_pixel_satd_8x4` 6 against 1). Looked at on the same day: Lua gains 1 to 2%, SQLite about 1% ([vregs.md](vregs.md), section 9).
+  The rest is needed where it stands: we enter twice as many functions.
 
 ## Tools
 

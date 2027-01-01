@@ -855,6 +855,17 @@ struct FuncCompilerT {
         return false;
 #endif
     }
+    __device__ __forceinline__ bool no_pushes() const {
+#ifdef GPUCC_ARCH_D_ONLY
+        return a.pending_pushes() == 0u;
+#else
+        return false;
+#endif
+    }
+    __device__ __noinline__ bool returns_twice(uint32_t sid) const {
+        const uint64_t h = env->syms[sid].name_hash;
+        return h == fc_cexpr_hash("_setjmp") || h == fc_cexpr_hash("setjmp") || h == fc_cexpr_hash("__sigsetjmp") || h == fc_cexpr_hash("sigsetjmp");
+    }
     __device__ __forceinline__ int32_t over_slot(uint32_t size, uint32_t al) { return alloc_stack(size + al, 16); }
     __device__ __noinline__ void over_addr(int32_t slot, uint32_t size, int64_t ev) {   // to RAX; ev: alignment << 32
         const uint32_t al = (uint32_t)((uint64_t)ev >> 32);
@@ -4316,7 +4327,9 @@ struct FuncCompilerT {
         int32_t call_al = 16;
         for (int i = 0; i < nargs; i++) if (args[i].on_stack && ty_is_agg(env->types[args[i].tid])) { const int al = stack_arg_align(env->types[args[i].tid]); if (al > call_al) call_al = al; }
         int32_t stack_bytes = ((stack_qwords * 8 + call_al - 1) & ~(call_al - 1));
-        const bool in_line = stack_bytes == 0 && call_aligned();
+        // A call that returns twice must find its way back without the word below: by the second return other calls and temporaries have used that place.
+        // With nothing pushed rsp is where the frame ends, before and after. (These functions are assembly and need no alignment.)
+        const bool in_line = stack_bytes == 0 && (call_aligned() || (direct_sym >= 0 && returns_twice((uint32_t)direct_sym) && no_pushes()));
         if (!in_line) {
             a.mov_rr64(R11, RSP);
             a.sub_ri64(RSP, 16);

@@ -7704,7 +7704,7 @@ static bool arch_d_backend_pass(
             uint32_t* d_vc = P.vr_ctl.ensure<uint32_t>(VRC_LIST + VRC_ENT * O2_BIG_CAP);
             VrArgs va{d_ir_arena, d_meta, d_o2_L, d_o2_pre, d_o2_slot, d_ir_facts,
                       P.vr_arena.ensure<uint32_t>(64ull * h_sum + 5120ull * total_funcs + 16ull), d_vc, d_o2_work, warp_blocks * 4u, (o2_sw2 & ~(O2_SW_EARLY | O2_SW_VREG)) | O2_SW_RESUME | (vr_early == 2u ? O2_SW_VREG : 0u),
-                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) ^ (vr_early ? VR_EARLY_MODE : 0u), big_min, total_funcs,
+                      o2_passes, s_opt2b, o2_tgt_w, (s_vregs >> 1) ^ VR_BASE_MODE ^ (vr_early ? VR_EARLY_MODE : 0u), big_min, total_funcs,
                       getenv("GPUCC_VREGS_LO") ? (uint32_t)atoi(getenv("GPUCC_VREGS_LO")) : 0u, getenv("GPUCC_VREGS_HI") ? (uint32_t)atoi(getenv("GPUCC_VREGS_HI")) : 0xFFFFFFFFu, o2_sw2};
             uint32_t h_st[VRC_LIST];
             const bool vst = getenv("GPUCC_VREGS_STAT") != nullptr;
