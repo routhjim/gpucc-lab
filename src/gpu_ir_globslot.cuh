@@ -242,7 +242,7 @@ __device__ __noinline__ bool ogs_backward(SY& sy, const O2Pre* __restrict__ P, u
             uint32_t v;
             if (dead) {
                 v = 0xFFFFFFFFu;
-                if (!(P[i].nx & O2_NX_STOP)) v = i + 1u < n ? OGS_W(i + 1u) : 0u;
+                if (!(P[i].nx & O2_NX_STOP)) v = i + 1u < n ? OGS_W(i + 1u) & ~OGS_H(i + 1u) : 0u;      // (the load in front of a loop reads)
                 if (bt) v &= bt == O2_NX_OUT ? 0u : OGS_W(bt - 1u);
                 v &= ~OGS_R(i);
                 if (b) { if (q & OGS_ST) v |= b; else if (!(q & (OGS_SLOT | OGS_CST))) v &= ~b; }
@@ -401,7 +401,7 @@ __device__ __noinline__ bool ogs_stage(SY& sy, uint32_t lane, IrOp* __restrict__
     for (uint32_t i = c_s; i < c_e; i++) {
         const uint32_t q = OGS_O(i) & 0xFFu;
         if (q == 0u) continue;
-        if ((OGS_O(i) & OGS_ST) && i + 1u < n && ((OGS_J(i + 1u) >> (q - 1u)) & 1u)) OGS_O(i) |= OGS_DEAD;
+        if ((OGS_O(i) & OGS_ST) && i + 1u < n && (((OGS_J(i + 1u) & ~OGS_H(i + 1u)) >> (q - 1u)) & 1u)) OGS_O(i) |= OGS_DEAD;
         if (OGS_O(i) & (OGS_DEAD | OGS_SLOT)) my_any = 1u;
     }
     if (!sy.any(my_any != 0u)) return false;

@@ -329,8 +329,8 @@ The design as it was, should a program turn up that needs it:
 - `vr_is_copy`: `IR_MOVAPS_XX`. `vr_home`: `movsd` / `movss`. `vr_write`: an access that got a register becomes `IR_MOVAPS_XX`; do not touch `used_callee_mask`, do let the frame grow by `nhome`.
 - Off in this view: `VR_LAZY`, `VR_SPLIT`, `VR_SHARE`, `VR_SINK`, `VR_LATE`, `VR_FAINT`, `VR_NEAR`.
 
-**Open before starting.** `IR_FL_NOREG` marks every floating-point slot whose address was ever taken, which would keep the arrays of power in memory; it can be ignored only if volatile locals have a marker of their own
-(`IR_FRAME_KILL` with r1 = 2, see `vr_addr`): not checked for `double` and `float`. A free mode bit for the switch: 0x20000.
+**`IR_FL_NOREG`** marks every floating-point slot whose address was ever taken. Since 2027-01-01 `o2x_unmark` (`GPUCC_XADDR`, on; test `xaddr.c`) takes the mark away in front of the XMM slot stage, in functions without the marker of a volatile
+local (`IR_FRAME_KILL` with r1 = 2) and from accesses known to name nothing volatile (`irf_nonvol`): `f(&a, &b)` in line leaves `a` and `b` in registers (pi 1871 -> 1671 M instructions). A free mode bit for the switch: 0x20000.
 
 **Tests.** `tests/hip/vreg_host.cu` has to run the second view as well (its `Exec` already carries 16 XMM registers, roughly modelled); then `fuzz_xcall.py`, `fuzz_fp.py`, `fuzz_frame.py`, `xslot.c`, `lazysave.c`. Look at bh while at it:
 with `GPUCC_FPCONST` alone it was 3% slower, taken for placement and not proven. Once this stands, `o2_xslot_stage` can go.
