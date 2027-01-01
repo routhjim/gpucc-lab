@@ -230,7 +230,7 @@ static int64_t call_program(int64_t op, int64_t t) {
     }
 }
 
-struct region_args { void* buf[R_ARR]; long off[R_ARR], len[R_ARR], iv[R_IV]; double fv[R_FV]; long t, lo[3], n[3]; unsigned* flag; long* cell; };
+struct region_args { void* buf[R_ARR]; long off[R_ARR], len[R_ARR], iv[R_IV]; double fv[R_FV]; long t, lo[3], n[3]; unsigned* flag; long* cell; long first[3]; };      /* first: where a piece of a launch begins */
 static int run_region(void) {
     const int64_t* D = c->rg.D;
     const int na = (int)D[0], nk = (int)D[1], ni = (int)D[3], nf = (int)D[4], nit = (int)D[7], sa = (int)D[9], sb = (int)D[10], cop = (int)D[11], before = (int)D[12];
@@ -274,8 +274,18 @@ static int run_region(void) {
                 int none = 0;
                 for (int d = 0; d < 3; d++) { a.lo[d] = q[1 + 4 * d] + q[3 + 4 * d] * a.t; a.n[d] = q[2 + 4 * d] + q[4 + 4 * d] * a.t; none |= a.n[d] < 1; }
                 if (none) continue;                        /* loops that do not run at this step */
-                for (int d = 0; d < nd; d++) { const unsigned b = bx[nd][nd - 1 - d]; g[nd - 1 - d] = (unsigned)((a.n[d] + b - 1) / b); }
-                if (hip.ModuleLaunchKernel(fn[it[1]], g[0], g[1], g[2], bx[nd][0], bx[nd][1], bx[nd][2], 0, NULL, params, NULL) != 0) return GPUCC_RT_GPU_ERROR;
+                /* HIP takes no more than 65536 groups in y and in z: longer loops go in pieces. */
+                int64_t gr[3] = { 1, 1, 1 };                 /* groups in x, y, z */
+                for (int d = 0; d < nd; d++) { const int64_t b = bx[nd][nd - 1 - d]; gr[nd - 1 - d] = (a.n[d] + b - 1) / b; }
+                if (gr[0] > (1L << 31) / bx[nd][0]) return GPUCC_RT_TOO_BIG;
+                for (int64_t z = 0; z < gr[2]; z += 65536) for (int64_t y = 0; y < gr[1]; y += 65536) {
+                    for (int k = 0; k < 2; k++) { const int64_t left = gr[k + 1] - (k ? z : y); g[k + 1] = (unsigned)(left < 65536 ? left : 65536); }
+                    g[0] = (unsigned)gr[0];
+                    memset(a.first, 0, sizeof a.first);
+                    if (nd >= 2) a.first[nd - 2] = y * bx[nd][1];
+                    if (nd == 3) a.first[0] = z * bx[nd][2];
+                    if (hip.ModuleLaunchKernel(fn[it[1]], g[0], g[1], g[2], bx[nd][0], bx[nd][1], bx[nd][2], 0, NULL, params, NULL) != 0) return GPUCC_RT_GPU_ERROR;
+                }
                 for (int i = 0; i < na; i++) c->rg.role[c->rg.holds[i]][i] = 1;
                 continue;
             }

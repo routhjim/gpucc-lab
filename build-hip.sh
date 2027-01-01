@@ -36,7 +36,7 @@ UNITS="frontend arch_abc arch_d main"
 # NONE: the unit has no device code.
 PARTS_frontend="HOST PP_VFS PP_SKEL PP_EXP"
 PARTS_arch_abc="ALL"
-PARTS_arch_d="HOST MISC DECL DECL2 CG_ASM CG OPT"
+PARTS_arch_d="HOST MISC DECL DECL2 CG_ASM CG OPT VREG"
 PARTS_main="NONE"
 # ROCm clang 22 crashes in code generation for k_pp_expand_misses (src/gpu_preprocess.cuh) at -O2 and
 # -O3: "Post-RA pseudo instruction expansion pass" hits a copy it cannot lower. The AMDGPU load/store
@@ -153,7 +153,7 @@ for o in $objs; do [ -f $o ] || { echo "not linked: $o missing (see $B/*.log)" >
 relink=
 for o in $objs; do [ $o -nt $B/gpucc ] && relink=1; done
 if [ -n "$relink" ] || [ "$force" = " link " ]; then
-  $CXX $COMMON --hip-link $objs -o $B/gpucc -L$R/lib -lamdhip64 -lpthread -ldl -Wl,-rpath,$R/lib -Wl,--export-dynamic-symbol=pthread_create && echo LINKED
+  $CXX $COMMON --hip-link $objs -o $B/gpucc -L$R/lib -lamdhip64 -lpthread -ldl -Wl,-rpath,$R/lib -Wl,--export-dynamic-symbol=pthread_create -Wl,--build-id=sha1 && echo LINKED
 else
   echo "up to date"
 fi

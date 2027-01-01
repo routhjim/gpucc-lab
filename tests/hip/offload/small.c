@@ -47,7 +47,7 @@ static void s_index(struct grid *g) {
     for (int t = 0; t < 10 * T; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) b[i * M + j] += a[ix[i] * M + j] * 0.125 - a[i * M + j] * 0.0625;
 }
 /* 6. the members written out in the loop */
-static void s_member(struct grid *g) { for (int t = 0; t < T; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) g->a[i * M + j] = g->a[i * M + j] * 0.5 + g->b[i * M + j]; }
+static void s_member(struct grid *g) { for (int t = 0; t < 10 * T; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) g->a[i * M + j] = g->a[i * M + j] * 0.5 + g->b[i * M + j]; }
 /* a parameter with the name of an enum constant: the parameter counts */
 static void s_shadow(double *a, int N) { for (int t = 0; t < 4 * T; t++) for (int i = 0; i < N; i++) for (int j = 0; j < M; j++) a[i * M + j] = a[i * M + j] * 0.5 + 0.75; }
 /* 7. stores to the nodes themselves during the steps: never taken, the layout of a node is the compiler's affair */

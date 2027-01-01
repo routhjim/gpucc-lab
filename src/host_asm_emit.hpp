@@ -328,6 +328,7 @@ static inline void emit_ir_func_body(
                 if ((uint32_t)o.imm == 0) app_rr("xorl", reg32(o.r1), reg32(o.r1));
                 else { out.append("\tmovl $", 7); app_u64(out, (uint32_t)o.imm); out.append(", ", 2); out.append(reg32(o.r1)); out.push_back('\n'); }
                 break;
+            case IR_RESTORE64:  app_rm("movq",   d32, reg64(o.r2), reg64(o.r1), 0u); break;
             case IR_MOV_RM64:   app_rm("movq",   d32, reg64(o.r2), reg64(o.r1), (o.flags >> 4) & 3u); break;
             case IR_MOV_RM32:   app_rm("movl",   d32, reg64(o.r2), reg32(o.r1), (o.flags >> 4) & 3u); break;
             case IR_MOVSXD_RM:  app_rm("movslq", d32, reg64(o.r2), reg64(o.r1), (o.flags >> 4) & 3u); break;
@@ -1103,6 +1104,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_MOV_RR32: enc.mov_rr32(o.r1, o.r2); break;
                 case IR_MOV_RI64: enc.mov_ri64(o.r1, o.imm); break;
                 case IR_MOV_RI32: enc.mov_ri32(o.r1, (uint32_t)o.imm); break;
+                case IR_RESTORE64: enc.mov_rm64(o.r1, o.r2, d32); break;
                 case IR_MOV_RM64:   { uint8_t sg = (o.flags >> 4) & 3u; if (sg) enc.set_next_seg(sg); enc.mov_rm64(o.r1, o.r2, d32); break; }
                 case IR_MOV_RM32:   { uint8_t sg = (o.flags >> 4) & 3u; if (sg) enc.set_next_seg(sg); enc.mov_rm32(o.r1, o.r2, d32); break; }
                 case IR_MOVSXD_RM:  { uint8_t sg = (o.flags >> 4) & 3u; if (sg) enc.set_next_seg(sg); enc.movsxd_rm(o.r1, o.r2, d32); break; }

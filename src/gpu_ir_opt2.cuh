@@ -58,6 +58,12 @@
 static_assert((0xFFu + O2_TGT_MEM_RENAME + 0x200u /* O2_TGT_BMI2 */ + O2_TGT_XSLOT + O2_TGT_EXIT + O2_TGT_RSPLIT + O2_TGT_RANGES + O2_TGT_CHECK + O2_TGT_LMEM) ==
               (0xFFu | O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES | O2_TGT_CHECK | O2_TGT_LMEM), "O2_TGT_* flags overlap");
 static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES | O2_TGT_CHECK | O2_TGT_LMEM) >> 16) == 0u, "bits 16 and up belong to GPUCC_OPT2C");
+// The first word is full. Switches from here on go into the second one (kernel argument opt2_sw, `sw2` in opt2_run), each with a bit of its own.
+#define O2_SW_VREG    0x1u          // GPUCC_VREGS: opt2_run stops behind the loop stage, k_vreg and k_vreg_tail go on
+#define O2_SW_INVLD   0x2u          // GPUCC_INVLOAD: loads that do not change in a loop move in front of it (gpu_ir_invload.cuh)
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD};      // all of them: add yours
+constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
+static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
 #define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
 #define O2B_TSEL       32u          // passes2: not a pass of this file: the target's instruction selection on the final IR
@@ -256,6 +262,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_LEA32: d.def = g1; d.use = g2; d.prop = O2P_PURE; break;   // + index, added below
         case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: d.def = g1 | ((o.r2 & 63u) ? O2_FLAGS : 0u); d.use = g1; d.prop = O2P_PURE; break;
         case IR_IMUL_RRI32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
+        case IR_RESTORE64: d.def = g1; d.use = g2; break;       // (nothing may remove it)
         case IR_BZHI64: case IR_BZHI32: d.def = g1 | O2_FLAGS; d.use = g2 | O2_G((uint8_t)(o.aux & 15u)); d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
         // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
@@ -423,7 +430,7 @@ constexpr uint32_t o2_dsc_nslow(uint32_t last) {
 }
 // Slow today: the calls and the return (they read `aux`), IR_VEX, the three ops that have no arm in
 // o2_du_ref (they stop the optimizer anyway). More than a dozen means a probe no longer fits.
-static_assert(o2_dsc_nslow(IR_BZHI32) <= 14u, "o2_du: too many ops off the table");
+static_assert(o2_dsc_nslow(IR_RESTORE64) <= 14u, "o2_du: too many ops off the table");
 static_assert(!(O2_DSC.e[IR_MOV_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RM64].w & O2D_SLOW) && !(O2_DSC.e[IR_MOV_RI64].w & O2D_SLOW) &&
               !(O2_DSC.e[IR_SUB_RR64].w & O2D_SLOW) && !(O2_DSC.e[IR_SHL_I64].w & O2D_SLOW) && !(O2_DSC.e[IR_JCC].w & O2D_SLOW), "o2_du table");
 
@@ -1815,7 +1822,7 @@ __host__ __device__ inline uint32_t o2_dce_chunk(IrOp* ops, const uint32_t* L, u
             uint32_t t = (uint32_t)o.imm;
             out |= (t < n) ? L[t] : O2_ALL;
         }
-        if ((du.prop & O2P_PURE) && du.def != 0u && (du.def & out) == 0u && (o.flags & 0x30u) == 0u &&
+        if (((du.prop & O2P_PURE) || ((o.flags & IR_FL_INV) && ir_is_mem_op(o.op))) && du.def != 0u && (du.def & out) == 0u && (o.flags & 0x30u) == 0u &&
             !((du.prop & O2P_MAYFLAGS) && (out & O2_FLAGS))) {
             ops[i].op = IR_NOP;
             removed++;
@@ -4416,7 +4423,7 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
         case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
         case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64: case IR_MOVBE_RM32: case IR_MOVBE_RM64:
-        case IR_RORX_RM32: case IR_RORX_RM64:
+        case IR_RORX_RM32: case IR_RORX_RM64: case IR_RESTORE64:
             return 5u;
         case IR_MOVSD_RR: case IR_MOVSS_RR:
         case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD:
@@ -4493,12 +4500,14 @@ __host__ __device__ inline uint32_t o2l_frame_fx(const IrOp& o, const O2Du& du, 
 // fsta: frame cells that are stored to in the region or whose address is taken in the function.
 __host__ __device__ inline uint32_t o2l_simple(const IrOp& o, const O2Du& du, uint32_t fsta) {
     if (o.op == IR_NOP || (o.flags & 0x30u) != 0u) return 0u;
-    if (!(du.prop & O2P_PURE) || (du.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL | O2P_STACK))) return 0u;
+    const bool inv = (o.flags & IR_FL_INV) && ir_is_mem_op(o.op);   // (o2i_stage; never a frame access)
+    if (!((du.prop & O2P_PURE) || inv) || (du.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL | O2P_STACK))) return 0u;
     const uint32_t x = du.def & ~O2_FLAGS;
     if (x == 0u || (x & (x - 1u)) != 0u || (x & (O2L_NEVER | O2_G(RBP)))) return 0u;
     if (du.use & O2L_NEVER) return 0u;
     if (o2l_fbit(o2l_roles(o.op) & 3u, o.r1) != x) return 0u;
     if (ir_is_mem_op(o.op) && o.op != IR_LEA_IDX) {   // a load (stores are not pure)
+        if (inv) return x;
         if (o.r2 != RBP || ir_has_idx(o)) return 0u;
         if (o2l_cells((int64_t)(int32_t)(int64_t)o.imm, o2l_width(o.op)) & fsta) return 0u;
     }
@@ -4531,11 +4540,12 @@ __host__ __device__ inline uint32_t o2l_slice(IrOp* ops, uint32_t blk, uint32_t 
         if (o.op != IR_NOP && o.op != IR_FRAME_KILL) {
             const O2Du du = o2_du(o);
             if (du.def & need) {
+                if (o.op == IR_LEA && (o.flags & 0x10u)) return 0u;     // (marked by opt2_run)
                 // (what the copy writes where it is put: a shift by CL counts as writing EFLAGS)
                 if (k == 0u) clob_first = o2_wr(du); else clob_rest |= o2_wr(du);
                 if (o.op == IR_IMUL_RR64 || o.op == IR_IMUL_RR32 || o.op == IR_IMUL_RRI64 || (ir_is_mem_op(o.op) && o.op != IR_LEA_IDX)) heavy = true;
                 k++;
-                if (dst != 0xFFFFFFFFu) { if (k > k_copy) return 0u; o2l_put(ops, dst + k_copy - k, o); }
+                if (dst != 0xFFFFFFFFu) { if (k > k_copy) return 0u; IrOp q = o; if (ir_is_mem_op(q.op)) q.flags &= (uint8_t)~IR_FL_INV; o2l_put(ops, dst + k_copy - k, q); }
                 need = (need & ~du.def) | (du.use & ~inv0);
             }
         }
@@ -4681,7 +4691,7 @@ __host__ __device__ inline uint32_t o2l_pick_gpr(uint32_t cand) {
 // the second is 8 below; fh_used: set to the number used.
 __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uint32_t* S, uint32_t n, uint32_t t,
                                                uint32_t fa, uint32_t saved, bool own_reg, bool dry,
-                                               int32_t fh_disp, uint32_t& fh_used) {
+                                               int32_t fh_disp, uint32_t& fh_used, uint32_t fh_max = 2u) {
     fh_used = 0u;
     uint32_t nl = 0u;   // registers whose live range the changes extend inside the region
     const uint32_t e = O2L_E(t);
@@ -4886,7 +4896,7 @@ __host__ __device__ inline uint32_t o2l_region(IrOp* ops, const uint32_t* L, uin
             }
             if (H == 0xFFu) {
                 // no register: a frame slot, if the slice is worth a load per iteration
-                if (fh_disp == 0 || fh_used >= 2u || !(k >= 3u || (heavy && k >= 2u))) continue;
+                if (fh_disp == 0 || fh_used >= fh_max || !(k >= 3u || (heavy && k >= 2u))) continue;
                 if (((cf | cr) & lt) || s + k + 1u > s_end) continue;
                 const uint64_t D = (uint64_t)(int64_t)(fh_disp - 8 * (int32_t)fh_used);
                 fh_used++;
@@ -4962,7 +4972,7 @@ __device__ inline void o2l_marks(SY& sy, IrOp* __restrict__ ops, uint32_t n, uin
 template <class SY>
 __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                      O2Pre* __restrict__ P, uint32_t* __restrict__ S, IrFuncMeta* fm, uint32_t passes,
-                                     uint32_t c_s, uint32_t c_e) {
+                                     uint32_t c_s, uint32_t c_e, uint32_t fhn = 2u) {   // fhn: frame slots per nesting depth
     if (n > O2L_PMASK) return;
     uint32_t saved = 0u;   // callee-saved registers the function saves and restores
     if (fm != nullptr) {
@@ -5132,10 +5142,10 @@ __device__ inline void o2_loop_stage(SY& sy, uint32_t lane, IrOp* __restrict__ o
             bool done = false;
             if ((O2L_PF(t) & O2L_POT) && h <= hcur) {
                 const bool ren = own_reg && h == hcur && hcur < 3u;
-                const int32_t fhd = (f0 != 0u && dep < 8u) ? -(int32_t)(f0 - 1u + 8u * (2u * dep + 1u)) : 0;
-                const uint32_t s = o2l_region(ops, L, S, n, t, fa, saved, ren, false, fhd, fhu);
+                const int32_t fhd = (f0 != 0u && dep < 8u) ? -(int32_t)(f0 - 1u + 8u * (fhn * dep + 1u)) : 0;
+                const uint32_t s = o2l_region(ops, L, S, n, t, fa, saved, ren, false, fhd, fhu, fhn);
                 if (s != 0xFFFFFFFFu) { done = true; my_h = 1u; if (s != t) nt = s; }
-                if (fhu && 2u * dep + fhu > my_fh) my_fh = 2u * dep + fhu;
+                if (fhu && fhn * dep + fhu > my_fh) my_fh = fhn * dep + fhu;
             }
             if (!done) O2L_D1(t) = 0u;
             O2L_X(t) = nt;
@@ -5950,6 +5960,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
 #include "gpu_ir_ranges.cuh"  // general-purpose slots again, a register per live range (o2_range_stage)
 #include "gpu_ir_loopmem.cuh" // memory a loop reads again and again, in a register (o2p_stage)
+#include "gpu_ir_invload.cuh" // loads that do not change in a loop (o2i_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_exit.cuh"   // early exits in front of the prologue (o2e_stage)
 #include "gpu_ir_latefold.cuh"   // late folding, around it (o2f_facts_stage, o2f_stage)
@@ -6118,13 +6129,108 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
     sy.sync(); if (lane == 0u && (k) == 1u) fm->chk_len = n; sy.sync(); } } while (0)
 #define O2_CHECK_LIVE(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, false, fm, what); } while (0)
 #define O2_CHECK_CUTS(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, true, fm, what); } while (0)
+// What comes behind the loop stage: combiner, late folding, jump clean-up, callee-saved trim, frame removal.
+template <class SY>
+__device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
+                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t* __restrict__ S, IrFuncMeta* fm,
+                                 uint32_t passes2, uint32_t tgt, uint32_t c_s, uint32_t c_e, int rounds_used) {
+    // combiner (gpu_ir_opt2k.cuh; GPUCC_OPT2B bits 8-11): behind the loop stage, on liveness of its own
+    // late folding (gpu_ir_latefold.cuh; GPUCC_OPT2C): needless extensions in front of it, a second sweep behind it
+    if ((O2_TGT_FOLD(tgt) & O2F_FACTS) && S != nullptr) o2f_facts_stage(sy, ops, n, S, c_s, c_e);
+    o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK, tgt, (O2_TGT_FOLD(tgt) & (O2F_FIRST | O2F_AGAIN)) != O2F_AGAIN);
+    o2f_stage(sy, lane, ops, n, L, P, passes2, c_s, c_e, tgt);
+    // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
+    // holds the new targets between the step that reads other chunks' ops and the step that writes.
+    if (passes & O2T_JUMPS) {
+        for (uint32_t i = c_s; i < c_e; i++) {
+            const IrOp jc = ops[i];
+            if (jc.op != IR_JCC || jc.r1 > 15u || (jc.flags & 0x30u)) continue;
+            uint32_t x = i + 1u;
+            while (x < c_e && ops[x].op == IR_NOP && !(ops[x].flags & 1u)) x++;
+            if (x >= c_e || ops[x].op != IR_JMP || (ops[x].flags & 0x31u)) continue;
+            const uint32_t tA = (uint32_t)jc.imm;
+            if (tA <= x || tA > c_e || tA - x > 8u) continue;
+            bool gap = true;
+            for (uint32_t k = x + 1u; k < tA; k++) if (ops[k].op != IR_NOP) { gap = false; break; }
+            if (!gap) continue;
+            ops[i].r1 = (uint8_t)(jc.r1 ^ 1u); ops[i].imm = ops[x].imm;
+            ops[x].op = IR_NOP;
+        }
+        sy.sync();
+        for (uint32_t i = c_s; i < c_e; i++) {
+            if (ops[i].op != IR_JMP && ops[i].op != IR_JCC) continue;
+            uint32_t t = (uint32_t)ops[i].imm;
+            for (int hop = 0; hop < 4 && t < n; hop++) {
+                uint32_t a = t;
+                while (a < n && (ops[a].op == IR_NOP || ops[a].op == IR_FRAME_KILL)) a++;
+                if (a >= n || a == i || ops[a].op != IR_JMP || (ops[a].flags & 0x30u) || (uint32_t)ops[a].imm == t) break;
+                t = (uint32_t)ops[a].imm;
+            }
+            L[i] = t;
+        }
+        sy.sync();
+        for (uint32_t i = c_s; i < c_e; i++) {
+            if ((ops[i].op == IR_JMP || ops[i].op == IR_JCC) && (ops[i].flags & 0x30u) == 0u && (uint32_t)ops[i].imm < n)
+                ops[i].imm = (uint64_t)L[i];
+        }
+        sy.sync();
+    }
+
+    // 5. JMP to the next real op
+    uint32_t my_regs = 0u;   // GPRs some op still names (for the callee-saved clean-up below)
+    for (uint32_t i = c_s; i < c_e; i++) {
+        if (fm != nullptr && ops[i].op != IR_NOP && ops[i].op != IR_RET && ops[i].op != IR_LEAVE && ops[i].op != IR_PROLOGUE_SUB_RSP) {
+            const O2Du du = o2_du(ops[i]);
+            my_regs |= du.use | du.def;
+        }
+        if ((passes & 8u) && ops[i].op == IR_JMP && (ops[i].flags & 0x30u) == 0u) {
+            uint32_t t = (uint32_t)ops[i].imm;
+            if (t > i && t <= n && t - i <= 16u) {
+                bool only_nops = true;
+                for (uint32_t k = i + 1u; k < t; k++) if (ops[k].op != IR_NOP) { only_nops = false; break; }
+                if (only_nops) ops[i].op = IR_NOP;
+            }
+        }
+    }
+    sy.sync();
+    // 6. A callee-saved register that no op names any more (its slot was propagated away) needs no
+    //    save and restore: both are generated from the mask, and so are their places in the save area.
+    //    (In front of core1's frame stage, which counts the registers that are saved: with an even
+    //    number of pushes a frameless function that makes calls pushes one more word.)
+    if (fm != nullptr && (passes2 & O2B_CSR_TRIM)) {
+        const uint32_t regs = sy.or_all(my_regs);
+        if (lane == 0u && fm->used_callee_mask) {
+            static const uint8_t CSR[5] = {RBX, R12, R13, R14, R15};
+            uint32_t m = (uint32_t)fm->used_callee_mask;
+            for (int r = 0; r < 5; r++) if (((m >> r) & 1u) && !(regs & O2_G(CSR[r]))) m &= ~(1u << r);
+            fm->used_callee_mask = (uint8_t)m;
+        }
+        sy.sync();
+    }
+    // core1: last of all, when nothing will look at frame slots or RSP again
+    if (passes & O2C_ADDR) { o2c_addr_chunk(ops, c_s, c_e, passes); sy.sync(); }
+    // cgfix: several steps of one pointer in a straight run (behind the stage above: both only read their own chunk)
+    if (passes2 & O2B_CG_BUMP) { cgf_bump_chunk(ops, c_s, c_e); sy.sync(); }
+    // Debug aid (-DGPUCC_O2_ROUNDS_DIAG): the number of rounds the driver took for this function is
+    // added to its frame size, shifted left by 20 (and every function keeps its frame, to show it).
+    // The code is not meant to run; read the counts off the `sub $...,%rsp` of each function with objdump.
+#ifdef GPUCC_O2_ROUNDS_DIAG
+    if (lane == 0u) for (uint32_t q_ = 0; q_ < 8u && q_ < c_e; q_++)
+        if (ops[q_].op == IR_PROLOGUE_SUB_RSP) { ops[q_].imm += (uint64_t)rounds_used << 20; break; }
+    sy.sync();
+#else
+    (void)rounds_used;
+    if (passes & O2C_FRAME) o2c_frame_stage(sy, lane, ops, n, fm, passes, c_s, c_e);
+    if ((passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
+#endif
+}
 
 template <class SY>
 __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use,
                                 uint32_t* __restrict__ S = nullptr, IrFuncMeta* fm = nullptr,
                                 uint32_t* __restrict__ W = nullptr, uint32_t passes2 = O2B_DEFAULT, uint32_t tgt = 4u,
-                                uint32_t* __restrict__ F = nullptr) {   // F: front-end facts, one word per op (IRF_*), or null
+                                uint32_t* __restrict__ F = nullptr, uint32_t sw2 = 0u) {   // F: front-end facts, one word per op (IRF_*), or null; sw2: O2_SW_*
     if (!(passes2 & O2B_FACTS)) F = nullptr;
     if (n < 8u || L == nullptr) return;
     if (n >= O2S_BATCH_MAX_N) passes2 &= ~O2B_SPLIT;   // (the longest functions decide the compile time)
@@ -6499,114 +6605,48 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         sy.sync();
     }
 
+    if (F != nullptr && S != nullptr && (sw2 & O2_SW_INVLD) && (passes & (1u << 20))) o2i_stage(sy, ops, n, S, F, fm, c_s, c_e);
+
     // ---- step 3 (docs/facts.md): from here on ops are copied and moved (the loop stage)
     //      without their fact words. What a word says about the place (loop depth, cold) holds for
     //      whatever op lands there; what it says about one access does not, so that part goes. ----
     if (F != nullptr) {
-        for (uint32_t i = c_s; i < c_e; i++) F[i] &= IRF_PLACE_MASK;
+        for (uint32_t i = c_s; i < c_e; i++) F[i] &= ((sw2 & O2_SW_VREG) && (ops[i].op == IR_JMP || ops[i].op == IR_JCC)) ? (IRF_PLACE_MASK | IRF_SWITCH) : IRF_PLACE_MASK;
         sy.sync();
     }
 
+    // (Not frame addresses, if k_vreg comes next: it takes a local for out of reach once its scope has ended, and an
+    //  address moved out of a loop outlives the scopes inside. The mark, a segment prefix, keeps the stage off.)
+    if ((sw2 & O2_SW_VREG) && fm != nullptr) {
+        if (lane == 0u) {
+            fm->frame0 = 0u;
+            for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
+        }
+        for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags |= 0x10u;
+        sy.sync();
+    }
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
-    if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e);
-    // combiner (gpu_ir_opt2k.cuh; GPUCC_OPT2B bits 8-11): behind the loop stage, on liveness of its own
-    // late folding (gpu_ir_latefold.cuh; GPUCC_OPT2C): needless extensions in front of it, a second sweep behind it
-    if ((O2_TGT_FOLD(tgt) & O2F_FACTS) && S != nullptr) o2f_facts_stage(sy, ops, n, S, c_s, c_e);
-    o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK, tgt, (O2_TGT_FOLD(tgt) & (O2F_FIRST | O2F_AGAIN)) != O2F_AGAIN);
-    o2f_stage(sy, lane, ops, n, L, P, passes2, c_s, c_e, tgt);
-    // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
-    // holds the new targets between the step that reads other chunks' ops and the step that writes.
-    if (passes & O2T_JUMPS) {
-        for (uint32_t i = c_s; i < c_e; i++) {
-            const IrOp jc = ops[i];
-            if (jc.op != IR_JCC || jc.r1 > 15u || (jc.flags & 0x30u)) continue;
-            uint32_t x = i + 1u;
-            while (x < c_e && ops[x].op == IR_NOP && !(ops[x].flags & 1u)) x++;
-            if (x >= c_e || ops[x].op != IR_JMP || (ops[x].flags & 0x31u)) continue;
-            const uint32_t tA = (uint32_t)jc.imm;
-            if (tA <= x || tA > c_e || tA - x > 8u) continue;
-            bool gap = true;
-            for (uint32_t k = x + 1u; k < tA; k++) if (ops[k].op != IR_NOP) { gap = false; break; }
-            if (!gap) continue;
-            ops[i].r1 = (uint8_t)(jc.r1 ^ 1u); ops[i].imm = ops[x].imm;
-            ops[x].op = IR_NOP;
-        }
-        sy.sync();
-        for (uint32_t i = c_s; i < c_e; i++) {
-            if (ops[i].op != IR_JMP && ops[i].op != IR_JCC) continue;
-            uint32_t t = (uint32_t)ops[i].imm;
-            for (int hop = 0; hop < 4 && t < n; hop++) {
-                uint32_t a = t;
-                while (a < n && (ops[a].op == IR_NOP || ops[a].op == IR_FRAME_KILL)) a++;
-                if (a >= n || a == i || ops[a].op != IR_JMP || (ops[a].flags & 0x30u) || (uint32_t)ops[a].imm == t) break;
-                t = (uint32_t)ops[a].imm;
-            }
-            L[i] = t;
-        }
-        sy.sync();
-        for (uint32_t i = c_s; i < c_e; i++) {
-            if ((ops[i].op == IR_JMP || ops[i].op == IR_JCC) && (ops[i].flags & 0x30u) == 0u && (uint32_t)ops[i].imm < n)
-                ops[i].imm = (uint64_t)L[i];
-        }
+    if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e, (sw2 & O2_SW_INVLD) ? 16u : 2u);
+    if (sw2 & O2_SW_INVLD) {
+        for (uint32_t i = c_s; i < c_e; i++) if (ir_is_mem_op(ops[i].op)) ops[i].flags &= (uint8_t)~IR_FL_INV;
         sy.sync();
     }
-
-    // 5. JMP to the next real op
-    uint32_t my_regs = 0u;   // GPRs some op still names (for the callee-saved clean-up below)
-    for (uint32_t i = c_s; i < c_e; i++) {
-        if (fm != nullptr && ops[i].op != IR_NOP && ops[i].op != IR_RET && ops[i].op != IR_LEAVE && ops[i].op != IR_PROLOGUE_SUB_RSP) {
-            const O2Du du = o2_du(ops[i]);
-            my_regs |= du.use | du.def;
-        }
-        if ((passes & 8u) && ops[i].op == IR_JMP && (ops[i].flags & 0x30u) == 0u) {
-            uint32_t t = (uint32_t)ops[i].imm;
-            if (t > i && t <= n && t - i <= 16u) {
-                bool only_nops = true;
-                for (uint32_t k = i + 1u; k < t; k++) if (ops[k].op != IR_NOP) { only_nops = false; break; }
-                if (only_nops) ops[i].op = IR_NOP;
-            }
-        }
-    }
-    sy.sync();
-    // 6. A callee-saved register that no op names any more (its slot was propagated away) needs no
-    //    save and restore: both are generated from the mask, and so are their places in the save area.
-    //    (In front of core1's frame stage, which counts the registers that are saved: with an even
-    //    number of pushes a frameless function that makes calls pushes one more word.)
-    if (fm != nullptr && (passes2 & O2B_CSR_TRIM)) {
-        const uint32_t regs = sy.or_all(my_regs);
-        if (lane == 0u && fm->used_callee_mask) {
-            static const uint8_t CSR[5] = {RBX, R12, R13, R14, R15};
-            uint32_t m = (uint32_t)fm->used_callee_mask;
-            for (int r = 0; r < 5; r++) if (((m >> r) & 1u) && !(regs & O2_G(CSR[r]))) m &= ~(1u << r);
-            fm->used_callee_mask = (uint8_t)m;
-        }
+    if ((sw2 & O2_SW_VREG) && fm != nullptr) {
+        for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags &= (uint8_t)~0x10u;
+        if (lane == 0u) fm->vr = 1u;
         sy.sync();
-    }
-    // core1: last of all, when nothing will look at frame slots or RSP again
-    if (passes & O2C_ADDR) { o2c_addr_chunk(ops, c_s, c_e, passes); sy.sync(); }
-    // cgfix: several steps of one pointer in a straight run (behind the stage above: both only read their own chunk)
-    if (passes2 & O2B_CG_BUMP) { cgf_bump_chunk(ops, c_s, c_e); sy.sync(); }
-    // Debug aid (-DGPUCC_O2_ROUNDS_DIAG): the number of rounds the driver took for this function is
-    // added to its frame size, shifted left by 20 (and every function keeps its frame, to show it).
-    // The code is not meant to run; read the counts off the `sub $...,%rsp` of each function with objdump.
-#ifdef GPUCC_O2_ROUNDS_DIAG
-    if (lane == 0u) for (uint32_t q_ = 0; q_ < 8u && q_ < c_e; q_++)
-        if (ops[q_].op == IR_PROLOGUE_SUB_RSP) { ops[q_].imm += (uint64_t)rounds_used << 20; break; }
-    sy.sync();
-#else
-    (void)rounds_used;
-    if (passes & O2C_FRAME) o2c_frame_stage(sy, lane, ops, n, fm, passes, c_s, c_e);
-    if ((passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
-#endif
+        return;
+    }   // k_vreg goes on from here
+    opt2_tail(sy, lane, ops, n, L, P, passes, S, fm, passes2, tgt, c_s, c_e, rounds_used);
 }
 
 __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                  O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use = 0u,
                                  uint32_t* __restrict__ S = nullptr, IrFuncMeta* fm = nullptr,
                                  uint32_t* __restrict__ W = nullptr, uint32_t passes2 = O2B_DEFAULT, uint32_t tgt = 4u,
-                                 uint32_t* __restrict__ F = nullptr) {
+                                 uint32_t* __restrict__ F = nullptr, uint32_t sw2 = 0u) {
     O2SyncWarp sy;
-    opt2_run(sy, lane, ops, n, L, P, passes, ret_use, S, fm, W, passes2, tgt, F);
+    opt2_run(sy, lane, ops, n, L, P, passes, ret_use, S, fm, W, passes2, tgt, F, sw2);
 }
 
 // Control words shared by the opt2 kernels (see k_opt2_measure and k_arch_d_opt_regalloc).
@@ -6627,7 +6667,7 @@ __global__ void k_opt2_big(const uint32_t* __restrict__ d_list, IrOp* __restrict
                            uint32_t* __restrict__ d_opt2_slot, IrFuncMeta* __restrict__ d_meta,
                            uint32_t* __restrict__ d_opt2_work,     // O2S_WORK words per block
                            uint32_t passes2, uint32_t tgt,
-                           uint32_t* __restrict__ d_ir_facts = nullptr) {   // F: one word per op of the IR arena, or null
+                           uint32_t* __restrict__ d_ir_facts = nullptr, uint32_t opt2_sw = 0u) {   // F: one word per op of the IR arena, or null
     __shared__ uint32_t s_f[9];
     if (threadIdx.x & 31u) return;
     const uint32_t* e = d_list + O2C_ENT * blockIdx.x;
@@ -6638,5 +6678,5 @@ __global__ void k_opt2_big(const uint32_t* __restrict__ d_list, IrOp* __restrict
     opt2_run(sy, threadIdx.x >> 5, d_ir_arena + off, len, d_opt2_scratch + off, d_opt2_pre + pre_off, passes, ret_use,
              d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + e[4],
              d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)blockIdx.x : nullptr, passes2, tgt,
-             d_ir_facts ? d_ir_facts + off : nullptr);
+             d_ir_facts ? d_ir_facts + off : nullptr, opt2_sw);
 }

@@ -144,7 +144,10 @@ enum IrOpcode : uint8_t {
     IR_LEA32,                            // r1 = low 32 bits of r2 + imm (+ index), zero-extended; operands as for IR_LEA_IDX, index optional
     IR_SHL_I32, IR_SHR_I32, IR_SAR_I32,  // r1 shifted by the constant r2 (1..31), 32-bit
     IR_IMUL_RRI32,                       // r1 = r2 * imm, 32-bit
-    IR_BZHI64, IR_BZHI32                 // BMI2: r1 = the low (aux & 15 = register) bits of r2
+    IR_BZHI64, IR_BZHI32,                // BMI2: r1 = the low (aux & 15 = register) bits of r2
+    // ---- whole-function registers (src/gpu_ir_vreg.cuh) ----
+    IR_RESTORE64                         // r1 = load from [r2 + imm]: the caller's value back into a callee-saved register. Never removable,
+                                         // although nothing in the function reads it (IR_LEAVE counts as writing these registers)
 };
 #define IR_K_FIRST    IR_ADD_RM64
 #define IR_K_LAST     IR_RMW_MI
@@ -252,6 +255,7 @@ __host__ __device__ inline void ir_p32_stub(const IrOp& o, P32Stub& t) {
 // op. Without it an access may be volatile: it may move or become a memory operand, but it happens
 // exactly as often as in the source, at its width, and in order with every other such access.
 #define IR_FL_PLAIN 0x02u
+#define IR_FL_INV   0x40u   // on a load, between o2i_stage and the end of the loop stage only (gpu_ir_invload.cuh)
 // IrOp::flags bit 2, on a floating-point load or store of a frame slot: the slot stays in memory (some
 // `lea` covered it before the optimizer ran: a volatile local, or one whose address is taken). Set by
 // opt_regalloc_warp, read by o2_xslot_stage. (On other ops the bit is scratch of opt_regalloc_warp.)
@@ -267,7 +271,7 @@ __host__ __device__ constexpr __forceinline__ bool ir_is_mem_op(uint8_t op) {
         case IR_MOVSX_RM8: case IR_MOVZX_RM8: case IR_MOVSX_RM16: case IR_MOVZX_RM16:
         case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8:
         case IR_MOVSD_XM: case IR_MOVSD_MX: case IR_MOVSS_XM: case IR_MOVSS_MX:
-        case IR_LEA_IDX: case IR_LEA32: case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
+        case IR_RESTORE64: case IR_LEA_IDX: case IR_LEA32: case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
             return true;
         default: return op >= IR_K_FIRST && op <= IR_K_LAST;   // the combiner's memory-operand ops
     }
@@ -939,7 +943,9 @@ struct IrFuncMeta {
     uint32_t ir_off;
     uint32_t ir_len;
     uint8_t  used_callee_mask; // bit 0=RBX, 1=R12, 2=R13, 3=R14, 4=R15
+    uint8_t  vr;               // GPUCC_VREGS: 1 = opt2 stopped behind the loop stage, 2 = k_vreg is through (0 otherwise, set by k_vreg_clear)
     int32_t  callee_save_base; // negative rbp offset where callee-saved regs are stored
+    uint32_t frame0;           // GPUCC_VREGS: size of the frame in front of the loop stage; the slots of hoisted values lie below
     // GPUCC_O2_CHECK=1: the first promise the optimiser broke in this function (O2CHK_*, 0: none), where, which registers
     uint32_t chk = 0, chk_op = 0, chk_regs = 0;
     uint32_t chk_cap = 0, chk_len = 0;   // ops in chk_ops: the code in front of the remembered-memory stage, behind it, and the facts
@@ -950,7 +956,7 @@ __device__ __forceinline__ void o2_check_fail(IrFuncMeta* fm, uint32_t what, uin
     if (atomicCAS(&fm->chk, 0u, what) == 0u) { fm->chk_op = op; fm->chk_regs = regs; }
 }
 
-#if GPUCC_PARTS & (GPUCC_PART_OPT | GPUCC_PART_HOST)  // optimizer and lowering, to the end of the file
+#if GPUCC_PARTS & (GPUCC_PART_OPT | GPUCC_PART_VREG | GPUCC_PART_HOST)  // optimizer and lowering, to the end of the file
 #define GPUCC_KERNELS_IN GPUCC_PART_OPT
 #include "build_parts.cuh"
 #include "gpu_ir_opt2.cuh"
@@ -1717,7 +1723,8 @@ __global__ void k_arch_d_opt_regalloc(
     int max_prom = 5,                                      // callee-saved registers for the old promotion (Step 2C)
     uint32_t opt2_passes2 = O2B_DEFAULT,                   // GPUCC_OPT2B (see O2B_* in gpu_ir_opt2.cuh)
     uint32_t opt2_tgt = 4u,                                // o2_target_word()
-    uint32_t* __restrict__ d_ir_facts = nullptr)           // F: one word per op of the IR arena (IRF_*), or null
+    uint32_t* __restrict__ d_ir_facts = nullptr,           // F: one word per op of the IR arena (IRF_*), or null
+    uint32_t opt2_sw = 0u)                                 // O2_SW_*
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -1765,7 +1772,7 @@ __global__ void k_arch_d_opt_regalloc(
                 opt2_warp(lane, d_ir_arena + o2_off, o2_len, d_opt2_scratch + o2_off, d_opt2_pre + pre_off, opt2_passes, ret_use,
                           d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + jid,
                           d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)(blockIdx.x * 4u + warp_id) : nullptr, opt2_passes2, opt2_tgt,
-                          d_ir_facts ? d_ir_facts + o2_off : nullptr);
+                          d_ir_facts ? d_ir_facts + o2_off : nullptr, opt2_sw);
             }
         }
         GPUCC_REJOIN();
@@ -1850,6 +1857,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o, const IrFuncMeta& 
             case IR_MOV_RR32: a.mov_rr32(o.r1, o.r2); break;
             case IR_MOV_RI64: a.mov_ri64(o.r1, o.imm); break;
             case IR_MOV_RI32: a.mov_ri32(o.r1, (uint32_t)o.imm); break;
+            case IR_RESTORE64: a.mov_rm64(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
             case IR_MOV_RM64:   { uint8_t sg = (o.flags >> 4) & 3u; if (sg) a.set_next_seg(sg); a.mov_rm64(o.r1, o.r2, (int32_t)(int64_t)o.imm); break; }
             case IR_MOV_RM32:   { uint8_t sg = (o.flags >> 4) & 3u; if (sg) a.set_next_seg(sg); a.mov_rm32(o.r1, o.r2, (int32_t)(int64_t)o.imm); break; }
             case IR_MOVSXD_RM:  { uint8_t sg = (o.flags >> 4) & 3u; if (sg) a.set_next_seg(sg); a.movsxd_rm(o.r1, o.r2, (int32_t)(int64_t)o.imm); break; }
@@ -2714,4 +2722,7 @@ __global__ void k_arch_d_lower_x86(
         GPUCC_REJOIN();  // AMD: all lanes must re-join before the next pass reads lane 0's slot
     }
 }
-#endif // GPUCC_PART_OPT | GPUCC_PART_HOST
+#if GPUCC_PARTS & (GPUCC_PART_VREG | GPUCC_PART_HOST)
+#include "gpu_ir_vreg_k.cuh"
+#endif
+#endif // GPUCC_PART_OPT | GPUCC_PART_VREG | GPUCC_PART_HOST
