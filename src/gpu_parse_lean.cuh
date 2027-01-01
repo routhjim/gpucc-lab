@@ -599,6 +599,7 @@ struct LeanCompiler {
             return {{tid, 0}, false, 0};
         }
         if (k == TK_CHAR) {
+            if (__ldg(flags + pos) & TF_WIDE) { fail(9u); return {{TID_I32, 0}, false, 0}; }      // (L'a', u'a' and U'a' differ in type)
             uint64_t v = __ldg(vals + pos);
             pos++;
             a.mov_ri64(RAX, v);
@@ -618,6 +619,7 @@ struct LeanCompiler {
                 pos++;
                 if (is_type_start()) {
                     LeanType st = parse_base_type(true);
+                    if (!bail && kind() == TK_RPAREN && kind(1) == TK_LBRACE) { fail(9u); return {{TID_U64, 0}, false, 0}; }      // (a compound literal)
                     if (!bail && kind() == TK_RPAREN) {
                         pos++;
                         uint32_t sz = type_size(st);

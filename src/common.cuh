@@ -707,6 +707,8 @@ enum TokFlags : uint16_t {
     TF_LDOUBLE  = 1 << 4,
     TF_WIDE     = 1 << 5,
     TF_HEX      = 1 << 6,
+    TF_CHAR16   = 1 << 7,   // with TF_WIDE: u"...", u'...'
+    TF_CHAR32   = TF_UNSIGNED,   // with TF_WIDE: U"...", U'...' (char32_t is unsigned). The lexer keeps 8 bits of flags: there is no bit left.
 };
 
 // ============================================================
