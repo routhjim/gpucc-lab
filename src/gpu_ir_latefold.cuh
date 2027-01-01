@@ -526,6 +526,10 @@ __host__ __device__ inline bool o2f_imm(IrOp* ops, const uint32_t* L, uint32_t n
         } else q.r2 = 0u;
     } else if (zid && !(lo & O2_FLAGS) && o2f_gpr(o.r1) && o2f_const(ops, L, n, c_s, i, o.r1, v, j1, j2) && (w64 ? v : (uint64_t)(uint32_t)v) == 0ull) {
         q.op = w64 ? IR_MOV_RR64 : IR_MOV_RR32;
+    } else if (mul && !w64 && o2f_gpr(o.r1) && o2f_const(ops, L, n, c_s, i, o.r1, v, j1, j2)) {      // c * x: the constant is where the product goes
+        if (o.r2 == RSP) return false;
+        q = (uint32_t)v == 2u && !(lo & O2_FLAGS) && o2f_gpr(o.r2) ? IrOp{IR_LEA32, o.r1, o.r2, o.flags, ir_mk_idx(o.r2, 0u), 0ull}
+                                                                  : IrOp{IR_IMUL_RRI32, o.r1, o.r2, o.flags, 0u, (uint64_t)(int64_t)(int32_t)(uint32_t)v};
     } else return false;
     // (a zero is made with `xor`: without it EFLAGS keep what they held, which nobody reads: it was overwritten)
     ops[i] = q; ops[j1].op = IR_NOP; if (j2 != 0xFFFFFFFFu) ops[j2].op = IR_NOP;

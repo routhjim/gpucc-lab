@@ -15,6 +15,7 @@ plain pipeline (section "Off means off"). It works by itself: nothing has to be 
     GPUCC_VECTOR_UNROLL=1|2|4                   # vectors per pass (default: 4 for pure reductions, 2 with stores)
     GPUCC_VECTOR_COPY=1                         # also 16-byte moves for memcpy(d, s, 16|32|48|64); no gain measured
     GPUCC_VECTOR_WALK=0                         # section "Stepped pointers" off
+    GPUCC_VECTOR_COUNTER=0                      # section "The counter as a value" off
     GPUCC_VECTOR_MEMBERS=0                      # section "Structure members" off
     GPUCC_VECTOR_TIGHT=0                        # section "Constant trip counts, countdowns" off
     GPUCC_VECTOR_INTERCHANGE=0                  # no exchange of loop nests (section "Loop nests")
@@ -526,7 +527,23 @@ the old way (`int f(a) int *a; {`) are read.
 
 viterbi (MultiSource): 6.28 -> 2.62 of gcc -O3.
 
+**Short loops that stay scalar.** A loop of at most 8 steps over an array in the frame (or in a structure there, `local.A`) is left alone when the function also uses at least
+half as many of its elements one by one, with literal subscripts. Written out, such a loop leaves every element in a register of its own; a vector loop keeps the whole array in
+memory for all the other uses. The rounds of Mbed TLS's SHA-256 are the case: 0.84 of gcc's instructions, 1.01 with their two loops as vectors.
+
 Tests of both: `tests/hip/vector/walk.c`, `member.c`, `char.c`, `fuzz_walk.py`.
+
+## The counter as a value (`GPUCC_VECTOR_COUNTER`, on)
+
+`a[i] = i * k`, `if (i & 1) ..`, `sum += x[i] * i`: one register holds the counter's next values, one per lane, and moves on by a whole vector behind each vector of the loop. For counters of 32 and
+64 bits; converted like any other value. The same switch lets a plain number stand as a condition (`if (flags[i] & 4)`, `if (!x[i])`: compared with zero). Pointers to rows
+(`int (*m)[16]`) are read like a parameter `int m[][16]` (switch `GPUCC_VECTOR_MEMBERS`).
+
+A reduction may have several terms, `r = r ^ (i + 1) ^ a[i]`, if the accumulator has at most 32 bits (a 64-bit sum widens each term before it is added).
+**Nests with bounds in memory:** two loops are also exchanged when a bound is a
+global variable (`j < J + BLOCK`); no stored range may touch it, one more test at run time. bmm: 4.06 -> 0.12 of gcc -O3, which does not exchange them.
+
+Tests: `tests/hip/vector/counter.c`; `fuzz_ifelse.py` and `fuzz_walk.py` write such loops too.
 
 ## Constant-size copies (`GPUCC_VECTOR_COPY=1`, off by default)
 
