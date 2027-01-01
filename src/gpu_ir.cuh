@@ -255,6 +255,7 @@ __host__ __device__ inline void ir_p32_stub(const IrOp& o, P32Stub& t) {
 // op. Without it an access may be volatile: it may move or become a memory operand, but it happens
 // exactly as often as in the source, at its width, and in order with every other such access.
 #define IR_FL_PLAIN 0x02u
+#define IR_FL_INV   0x40u   // on a load, between o2i_stage and the end of the loop stage only (gpu_ir_invload.cuh)
 // IrOp::flags bit 2, on a floating-point load or store of a frame slot: the slot stays in memory (some
 // `lea` covered it before the optimizer ran: a volatile local, or one whose address is taken). Set by
 // opt_regalloc_warp, read by o2_xslot_stage. (On other ops the bit is scratch of opt_regalloc_warp.)

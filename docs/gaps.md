@@ -2,7 +2,7 @@
 
 Measured 2026-12-31 (branch vregs 6756005, `GPUCC_VREGS=1 GPUCC_RANGES=2`), Ryzen 9 8945HX, one pinned core on a busy machine, user-mode cycles, lowest of 3 unless noted.
 "By hand" means: the source (or, for `tsp`, the machine code) was changed to what the compiler would have to produce, and compiled with the same gpucc; outputs compared for tsp, power, bh, x264.
-Nothing here is built yet.
+Built so far: number 1, see "Loads that do not change" below.
 
 ## Ranked by worth over all programs
 
@@ -40,6 +40,28 @@ Nothing here is built yet.
 - **xz**: mispredictions are equal; its gap is frame traffic and is the redesign's.
 
 The first table of these programs (one run each) overstated some: bisort 1.31 is 1.11.
+
+## Loads that do not change (`GPUCC_INVLOAD`, on)
+
+`src/gpu_ir_invload.cuh`. The loop stage always moved computations of invariant values in front of a loop, in a register or a frame slot, but no loads through pointers: behind the passes that read the front end's facts, nothing says what a
+pointer may reach. A new stage marks such loads while the facts are there, and the loop stage takes them like any other operation. So a chain moves as one: the pointer, its decoding if it is small, the row it leads to. A loop
+may now keep 16 values in the frame per nesting depth instead of 2. Needs neither `GPUCC_VREGS` nor `GPUCC_RANGES`.
+
+Marked are ordinary loads (no volatile or atomic access in the loop) that no store of the loop may overlap by type, and that are certain to run once the loop is entered. Loops with calls are left alone, except calls known not to write memory.
+
+| million cycles | gcc -O3 | before | now |
+|---|---:|---:|---:|
+| em3d, with the redesign | 4580 | 7990 | 6270 to 6420 |
+| em3d, without it | 4580 | 7930 | 6270 |
+| em3d, without it, `-fno-ptr32` | 4580 | 4607 | |
+| leukocyte, main loop (`MGVF`) | | 7030 | 3520 |
+| leukocyte, whole | 27900 | 34500 | 31600 |
+
+No other program moved beyond the noise of a busy machine (five programs, Olden, Rodinia's kmeans, particlefilter, lavaMD, heartwall, lud, b+tree); outputs of all of them equal gcc's.
+
+**Small pointers, Olden and Lua, `-fptr32` against `-fno-ptr32`:** em3d is the only one that is slower, 1.37 times with this stage (1.72 before). bh and power are level, the others gain: mst and treeadd 0.95, tsp 0.93, bisort 0.90, perimeter 0.88,
+voronoi 0.82, health 0.42, Lua 0.81 (`fib`) and 0.85 (second program). What is left in em3d is a test per element of `to_nodes[]`, loaded only to be compared. A rule for the selection could look at that: an array of pointers that an
+innermost loop walks with no other work per element costs two or three instructions in about ten, and saves memory only if the walk misses the cache.
 
 ## Tools
 
