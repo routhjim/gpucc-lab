@@ -463,8 +463,13 @@ __device__ __noinline__ uint32_t tu_typedef_aligned(TuEnv& env, uint32_t tid, ui
     if (align == 0u || tid >= env.max_types || env.types[tid].kind == TY_FUNC || env.types[tid].kind == TY_VOID) return tid;
     TypeRec t = env.types[tid];
     if (t.align == align) return tid;
+    if ((t.kind == TY_STRUCT || t.kind == TY_UNION) && !(t.is_packed & TYF_ALIGNED)) t.array_len = t.align;   // (see ty_abi_align)
     t.align = (uint16_t)align; t.is_packed |= TYF_ALIGNED; t.ptr_tid = UINT32_MAX;
     return tu_alloc_type(env, t);
+}
+// The alignment for passing an object of the type: that of the structure, whatever a typedef of it says
+__device__ __forceinline__ uint32_t ty_abi_align(const TypeRec& t) {
+    return ((t.kind == TY_STRUCT || t.kind == TY_UNION) && (t.is_packed & TYF_ALIGNED)) ? t.array_len : t.align;
 }
 
 __device__ __forceinline__ uint32_t tu_make_array(TuEnv& env, uint32_t elem, uint32_t len, bool complete) {
