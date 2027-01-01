@@ -8,6 +8,7 @@
   gapclass.py hist <label> ...                               program-weighted histogram of instruction forms, per 1000 of the last label's
   gapclass.py idioms <label> ...                             patterns with a better instruction, in % of the label's instructions
   gapclass.py count <label> ...                              exact instructions and the lowest cycles of 3 runs
+  gapclass.py frame <label> [n]                              the n hottest integer frame slots of each program, and why they are not in a register
   gapclass.py ablate                                         gcc -O3 with groups of passes off: instructions/cycles, % over -O3
   gapclass.py list <program> <label> <function> [min %]      a function's hot blocks, every instruction with its class
 ONLY=name,name limits all of them.
@@ -48,7 +49,7 @@ def program(n):
         if n == "zstd":
             return dict(src=sorted(f for f in glob.glob(B + "/zstd-1.5.6/lib/**/*.c", recursive=True) if "/legacy/" not in f),
                         fl=[I("zstd-1.5.6/lib"), I("zstd-1.5.6/lib/common"), "-DZSTD_DISABLE_ASM", "-DXXH_NAMESPACE=ZSTD_"], gf=["-std=c99"],
-                        pf=["-D__GNUC__=4", "-D__GNUC_MINOR__=8"], args=[], h=[I("zstd-1.5.6/lib"), W + "/rt_zstd_bench.c"])
+                        pf=["-D__GNUC__=4", "-D__GNUC_MINOR__=8"] if os.environ.get("ZSTD_GNUC", "1") == "1" else [], args=[], h=[I("zstd-1.5.6/lib"), W + "/rt_zstd_bench.c"])
         if n == "lua":
             return dict(src=[f for f in sorted(glob.glob(B + "/lua-5.4.7/src/*.c")) if os.path.basename(f) != "luac.c"],
                         fl=[I("lua-5.4.7/src"), "-DLUA_USE_POSIX"], gf=["-std=c99"], args=["-e", FIB])
@@ -492,6 +493,70 @@ def sample(n, label):
     return fs, wt
 
 
+CALLEE_ORD = ["rbx", "r12", "r13", "r14", "r15"]
+
+
+def slots(q, w):
+    """the integer frame slots of one function: [(executed accesses, text)]. A slot here is one address: several variables may share it."""
+    at, bl, _, succ = blocks(q); acc = collections.defaultdict(list); lea = []; fp = set()
+    for i, x in enumerate(q):
+        if not x.mem or not x.mem.stack: continue
+        if x.mn == "lea": lea.append((x.mem.disp, i)); continue
+        if x.mem.idx: lea.append((x.mem.disp, i)); continue
+        if any(o[:3] in ("xmm", "ymm", "zmm") for o in x.ops): fp.add(x.mem.disp); continue
+        acc[x.mem.base, x.mem.disp].append(i)
+    use = []; df = []
+    for b, e in bl:
+        u, d = set(), set()
+        for x in q[b:e]: u |= set(x.rd) - d; d |= set(x.wr)
+        use.append(u); df.append(d)
+    live = [set() for _ in bl]; ch = True
+    while ch:
+        ch = False
+        for k in range(len(bl) - 1, -1, -1):
+            o = set().union(*(use[j] | (live[j] - df[j]) for j in succ[k])) if succ[k] else set()
+            if o != live[k]: live[k] = o; ch = True
+    G = {r for r in ALL if r[0] == "r"} - {"rsp", "rbp"}; busy = {}
+    for k, (b, e) in enumerate(bl):
+        if not w[b] : continue
+        l = set(live[k])
+        for i in range(e - 1, b - 1, -1): l = (l - set(q[i].wr)) | set(q[i].rd); busy[i] = len(l & G)
+    res = []
+    for (base, d), L in acc.items():
+        t = sum(w[i] for i in L)
+        if not t: continue
+        S = set(L); sz = {q[i].mem.size for i in L}; st = [i for i in L if q[i].store()]; ld = [i for i in L if i not in st]; why = []
+        U = [None] * len(bl); IN = [False] * len(bl)
+        for k, (b, e) in enumerate(bl):
+            for i in range(b, e):
+                if i in S: U[k] = i not in st or not q[i].mn.startswith("mov"); break
+        ch = True
+        while ch:
+            ch = False
+            for k in range(len(bl) - 1, -1, -1):
+                o = any(IN[j] for j in succ[k]); v = U[k] if U[k] is not None else o
+                if v != IN[k]: IN[k] = v; ch = True
+        calls = 0.0; ncall = 0
+        for k, (b, e) in enumerate(bl):
+            lv = any(IN[j] for j in succ[k])
+            for i in range(e - 1, b - 1, -1):
+                if i in S: lv = i not in st
+                elif q[i].mn == "call" and lv: calls += w[i]; ncall += 1
+        if d > 0 and base == "rbp": why.append("argument in memory")
+        if st and ld and all(q[i].ops[1:] and q[i].ops[1] in CALLEE_ORD for i in st) and min(st) < 40 and all(q[i].ops[0] in CALLEE_ORD for i in ld) and len({q[i].ops[0] for i in ld} | {q[i].ops[1] for i in st}) == 1: why.append("save of a callee-saved register")
+        else:
+            ad = [y for y, i in lea if y <= d < y + 64 and not any(y < z[1] <= d and z in acc and False for z in acc)]
+            if ad: why.append("address taken at %#x (may be a neighbour's)" % min(ad, key=lambda y: d - y))
+            if len(sz) > 1: why.append("widths " + "/".join(map(str, sorted(sz))))
+            if any(b2 == base and d2 != d and abs(d2 - d) < 8 and (d2 - d < max(sz) if d2 > d else d - d2 < max(q[i].mem.size for i in acc[b2, d2])) for b2, d2 in acc): why.append("overlaps another access")
+            if d in fp: why.append("also floating-point accesses")
+            if ncall: why.append("lives across %d calls, %.0f M times" % (ncall, calls))
+            hot = [busy.get(i, 0) for i in L if w[i] > t / len(L) / 4]
+            why.append("%d of 14 registers live there" % (sorted(hot)[len(hot) // 2] if hot else 0))
+        res.append((t, "%s%+#x: %d loads, %d stores; %s" % (base, d, len(ld), len(st), "; ".join(why))))
+    return sorted(res, reverse=True)
+
+
 def get(n, l): return json.load(open(W + "/%s.%s.json" % (n, l)))
 
 
@@ -558,6 +623,12 @@ def main():
         for k, _ in names.most_common(90):
             top = sorted(ONLY, key=lambda n: -S.get((k, a[0], n), 0))[:4]
             print("%-62s" % k + " ".join("%7.2f" % mean(k, l) for l in a) + "   " + ", ".join("%s %.1f%%" % (n, 100 * S.get((k, a[0], n), 0)) for n in top))
+    elif c == "frame":
+        for n in ONLY:
+            fs, wt = sample(n, a[0]); T = get(n, a[0])["total"]; R = []
+            for k in wt: R += [(t, fs[k][0], x) for t, x in slots(fs[k][1], wt[k])]
+            print("%s: %.0f M, integer frame accesses %.1f%%" % (n, T, 100 * sum(r[0] for r in R) / T))
+            for t, f, x in sorted(R, reverse=True)[:int(a[1]) if len(a) > 1 else 6]: print("   %5.2f%% %6.0f M  %s  %s" % (100 * t / T, t, f, x))
     elif c == "ablate": ablate()
     elif c == "count":
         t = W + "/icount"; sh(["gcc", "-O1", "-w", ROOT + "/tests/hip/icount.c", "-o", t])

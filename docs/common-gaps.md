@@ -125,7 +125,19 @@ below are split; a slot whose address is taken stays in memory as before.
 - The op in front of the call must leave the registers alone too, since the stores stand behind it. Forgetting that gave wrong results in 6 of 200 random programs, which is what `tests/hip/fuzz_xcall.py` is for.
 - The search without a branch (`GPUCC_FMIN`) took the load behind the call for a second writer of the smallest value and kept its branch: tsp got 24% slower. It looks for the call in front of the load now.
 
-Results are at the end of this page's commit message and in "Measured" below.
+Million cycles and instructions, batch2 ebb8598, off and on, lowest of 3 in the last of three rounds on a busy machine (the first round was 10 to 35% slower throughout; the differences had the same sign in all three):
+
+| | gcc -O3 | off | on | change | on / gcc |
+|---|---:|---:|---:|---:|---:|
+| tsp, cycles | 696 | 758 | 645 | -15% | 0.93 |
+| bh, cycles | 914 | 1343 | 1232 | -8% | 1.35 |
+| power, cycles | 1653 | 2379 | 2309 | -3% | 1.40 |
+| tsp, instructions | 877 | 1458 | 1457 | 0 | 1.66 |
+| bh, instructions | 1667 | 2695 | 2580 | -4% | 1.55 |
+| power, instructions | 1708 | 4154 | 3908 | -6% | 2.29 |
+
+kmeans, em3d, lud, lavaMD and bisort get the same code. In particlefilter and x264 code changes that hardly runs (same number of instructions). Less than by hand in power, because there ten slots got a register and here the
+stage shares XMM0 to 13 with what the code already uses. Not measured: compile time.
 
 ## Tools
 
