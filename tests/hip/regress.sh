@@ -467,6 +467,8 @@ done
 # programs (tests/hip/fuzz_fp.py) against gcc -O0.
 gcc -O1 -w -ffp-contract=off tests/hip/slotshare.c -lm -o $W/slotshare.gcc; rm -f $W/slotshare.gpu; $R 60 $G tests/hip/slotshare.c -lm -o $W/slotshare.gpu >/dev/null 2>&1
 [ -x $W/slotshare.gpu ] && cmp -s <($R 20 $W/slotshare.gcc) <($R 20 $W/slotshare.gpu) && ok "slots shared with other values (slotshare.c)" || no "slotshare.c"
+gcc -O1 -w -ffp-contract=off tests/hip/fixedconst.c -lm -o $W/fixedconst.gcc; rm -f $W/fixedconst.gpu; $R 60 $G tests/hip/fixedconst.c -lm -o $W/fixedconst.gpu >/dev/null 2>&1
+[ -x $W/fixedconst.gpu ] && cmp -s <($R 20 $W/fixedconst.gcc) <($R 20 $W/fixedconst.gpu) && ok "constants in locals and parameters (fixedconst.c)" || no "fixedconst.c"
 gcc -O1 -w -ffp-contract=off tests/hip/xslot.c -lm -o $W/xslot.gcc
 for v in "A=1" "GPUCC_XSLOT=0" "GPUCC_VECTORIZE=0" "GPUCC_OPT2=0" "GPUCC_OPT2_BIG=50" "GPUCC_INLINE_SMALL=0" "GPUCC_OPT2=0xFFFFEFFF"; do
   rm -f $W/xslot.v; env $v $R 60 $G tests/hip/xslot.c -lm -o $W/xslot.v >/dev/null 2>&1
