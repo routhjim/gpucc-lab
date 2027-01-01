@@ -19,6 +19,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <thread>
 #include <memory>
 #include <atomic>
@@ -27,6 +28,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#include <sys/mman.h>
 
 namespace gpucc_p32 {
 
@@ -36,15 +38,53 @@ struct Result {
     bool unit4 = false;                      // pointers into the middle of blocks: the form with 4-byte units
     std::vector<std::vector<Edit>> edits;    // per file, by position
     std::vector<std::string> report;
+    std::shared_ptr<void> rest;              // memory of the run: to be let go when there is time
 };
 
 enum K : uint8_t { VOID, INT, FLT, PTR, ARR, FUN, REC };
 struct Rec;
+// Memory of one run: taken from large pieces, never given back one by one, freed as a whole when the compiler has time for it. The many small
+// lists and sets cost more to allocate and free than to fill otherwise.
+struct Heap {
+    std::mutex m; std::vector<void*> piece; static inline std::atomic<Heap*> now{nullptr}; static inline std::atomic<unsigned> runs{0};
+    struct Here { char *at = nullptr, *end = nullptr; unsigned run = 0; };
+    static Here& here() { static thread_local Here h; return h; }
+    static constexpr size_t BIG = 2u << 20;                 // in large pages where there are any: hundreds of MB in small ones are ten thousands of page faults
+    void* more(size_t n) {
+        n = (n + BIG - 1) & ~(BIG - 1); void* q = aligned_alloc(BIG, n); if (!q) throw std::bad_alloc();
+        madvise(q, n, MADV_HUGEPAGE); std::lock_guard<std::mutex> l(m); piece.push_back(q); return q;
+    }
+    static void* take(size_t n) {
+        Here& h = here(); const unsigned r = runs.load(std::memory_order_relaxed);
+        if (h.run != r) { h = Here{}; h.run = r; }
+        n = (n + 15) & ~(size_t)15;
+        if ((size_t)(h.end - h.at) < n) {
+            if (n >= BIG / 2) return now.load()->more(n);
+            h.at = (char*)now.load()->more(BIG); h.end = h.at + BIG;
+        }
+        void* q = h.at; h.at += n; return q;
+    }
+    ~Heap() { for (void* q : piece) free(q); }
+};
+template <class E> struct Ar {
+    using value_type = E; using is_always_equal = std::true_type;
+    Ar() {} template <class O> Ar(const Ar<O>&) {}
+    E* allocate(size_t n) { return (E*)Heap::take(n * sizeof(E)); }
+    void deallocate(E*, size_t) {}
+    template <class O> bool operator==(const Ar<O>&) const { return true; }
+    template <class O> bool operator!=(const Ar<O>&) const { return false; }
+};
+template <class E> using Vec = std::vector<E, Ar<E>>;
+template <class E> using Deq = std::deque<E, Ar<E>>;
+template <class E> using Set = std::set<E, std::less<E>, Ar<E>>;
+template <class K, class V> using Map = std::map<K, V, std::less<K>, Ar<std::pair<const K, V>>>;
+template <class K, class V> using Umap = std::unordered_map<K, V, std::hash<K>, std::equal_to<K>, Ar<std::pair<const K, V>>>;
+
 struct Node;
 struct Info;
 struct Ty {
     K k = INT; uint8_t size = 4; bool chr = false, vol = false, proto = false, var = false;
-    const Ty* b = nullptr; int64_t n = 0; Rec* r = nullptr; std::vector<const Ty*> par;
+    const Ty* b = nullptr; int64_t n = 0; Rec* r = nullptr; Vec<const Ty*> par;
     bool own = false;                        // PTR: a member's own copy of a type name: the member can be rewritten
     uint32_t star = 0; int tu = 0;           // PTR: text offset behind the `*` it was written with (0: none)
     mutable Info* cp = nullptr;              // PTR: its cell class, once asked for
@@ -60,31 +100,31 @@ struct Field {
 // One structure of the program, whatever file it is seen in; or (cell) one class of places in memory that hold pointers: the `*`s
 // of the text that must all be stored in 4 bytes or all in 8, because pointers to such places are assigned to each other.
 struct Info {
-    Info* up = nullptr; bool cell = false, sized = false, want = false; T ty = nullptr; std::vector<std::pair<int, uint32_t>> at;   // cell: joined into another; an example; its `*`s
+    Info* up = nullptr; bool cell = false, sized = false, want = false; T ty = nullptr; Vec<std::pair<int, uint32_t>> at;   // cell: joined into another; an example; its `*`s
     std::string name, text;
-    std::set<std::string> no;                // reasons against it
+    Set<std::string> no;                // reasons against it
     const char* last = nullptr;              // the one given last
     bool visible = false;                    // refused because code outside sees it: goes on to what it points to
     bool heap = false, arith = false, embedded = false, taken = false;
     bool byval = false;                      // (union) an object of the type exists, or its size is used
     bool made = false;                       // the program takes its size or has a variable of it
     Info* fam = nullptr;                     // structures whose pointers are cast to each other: a common beginning
-    std::set<std::string> dull;              // reasons why it does not pay (it may still be laid out anew)
+    Set<std::string> dull;              // reasons why it does not pay (it may still be laid out anew)
 };
 struct Rec {
-    Info* i = nullptr; bool uni = false, def = false; std::vector<Field> f; int tu = 0; std::vector<Rec*> members;    // members: of a union, those that are structures
+    Info* i = nullptr; bool uni = false, def = false; Vec<Field> f; int tu = 0; Vec<Rec*> members;    // members: of a union, those that are structures
 };
 // A place for values of type void * or char *: a variable, member, parameter, result. `to`: where its values go. Every value comes from
 // somewhere: a pointer to a structure (in), a call that allocates (site), or code that is not here (other). Which of them reach
 // a node is found at the end; the rest says what is done with the values at this node.
 struct Node {
-    std::vector<Node*> to; std::set<Info*> in; uint32_t id = 0; int site = 0; bool other = false;
-    std::set<Info*> out;                     // structure pointers (and pointers to pointers) made from it
+    Vec<Node*> to; Set<Info*> in; uint32_t id = 0; int site = 0; bool other = false;
+    Set<Info*> out;                     // structure pointers (and pointers to pointers) made from it
     bool bytes = false, out_other = false, arith = false;
     bool diff = false;                       // the distance of two such pointers is taken: a number of bytes
     bool unsized = false;                    // filled or copied by a size that names no pointer
     bool var_other = false, var_cell = false;   // not only results of calls became a pointer to a plain type / to pointers
-    std::vector<T> fout; bool ext = false, stored = false;
+    Vec<T> fout; bool ext = false, stored = false;
 };
 inline Node* root(Node* n) { return n; }
 
@@ -95,26 +135,26 @@ struct Tok { uint32_t o, n; uint8_t k; int32_t id; };    // id: number of an ide
 // Where a raw value of a function comes from, for telling the program's own allocation functions (`wrap`): 1 null, 2 an allocation, 3 the
 // result of a function of the program or of a call through a pointer, 4 a variable; rel: the block that was passed in to be resized.
 struct Sym; struct Fn;
-struct Src { int k = 0; Fn* f = nullptr; std::string key; Sym* v = nullptr; std::vector<Src> arg; };
+struct Src { int k = 0; Fn* f = nullptr; std::string key; Sym* v = nullptr; Vec<Src> arg; };
 struct Pass { Fn* f = nullptr; std::string key; size_t i = 0; Sym* to = nullptr; bool ret = false; };     // to: copied into another variable; ret: returned by f
-struct Sym { std::vector<struct Info*> one_of; bool stepped = false;      // the address of single members of these is in it; there is arithmetic on it
-    std::vector<Src> srcs; std::vector<Pass> passes; bool leak = false; int par = -1;
+struct Sym { Vec<struct Info*> one_of; bool stepped = false;      // the address of single members of these is in it; there is arithmetic on it
+    Vec<Src> srcs; Vec<Pass> passes; bool leak = false; int par = -1;
     enum { VAR, TYPEDEF, ECONST, FN } k = VAR; T t = nullptr; bool aut = false; Node* node = nullptr; std::string key; int iv = 0; struct Fn* fn = nullptr; };   // iv: its number among the integers that are followed
 
 // A set that is nearly always empty or has one or two members: no memory of its own up to four, and an empty one costs nothing to copy.
 template <class V> struct Few {
-    uint32_t n = 0; V a[4]; std::vector<V>* more = nullptr;
+    uint32_t n = 0; V a[4]; Vec<V>* more = nullptr;
     Few() {}
     Few(const Few& o) { take(o); }
     Few(Few&& o) noexcept { n = o.n; for (uint32_t i = 0; i < n && i < 4; i++) a[i] = o.a[i]; more = o.more; o.more = nullptr; o.n = 0; }
     Few& operator=(const Few& o) { if (this != &o) { delete more; more = nullptr; take(o); } return *this; }
     Few& operator=(Few&& o) noexcept { if (this != &o) { delete more; n = o.n; for (uint32_t i = 0; i < n && i < 4; i++) a[i] = o.a[i]; more = o.more; o.more = nullptr; o.n = 0; } return *this; }
     ~Few() { delete more; }
-    void take(const Few& o) { n = o.n; for (uint32_t i = 0; i < n && i < 4; i++) a[i] = o.a[i]; if (o.more) more = new std::vector<V>(*o.more); }
+    void take(const Few& o) { n = o.n; for (uint32_t i = 0; i < n && i < 4; i++) a[i] = o.a[i]; if (o.more) more = new Vec<V>(*o.more); }
     void add(V x) {
         for (uint32_t i = 0; i < n && i < 4; i++) if (a[i] == x) return;
         if (n < 4) { a[n++] = x; return; }
-        if (!more) more = new std::vector<V>;
+        if (!more) more = new Vec<V>;
         if (std::find(more->begin(), more->end(), x) == more->end()) { more->push_back(x); n++; }
     }
     void add(const Few& o) { for (uint32_t i = 0; i < o.n && i < 4; i++) add(o.a[i]); if (o.more) for (V x : *o.more) add(x); }
@@ -143,15 +183,15 @@ struct Ex {
 
 struct Fn {                                  // one function of the program
     Fn* up = nullptr;                        // the same function in the program this one was taken into
-    std::vector<Src> rets; std::vector<Sym*> psym; std::string key;
-    int kind = -1; bool def = false, addr = false; std::string name; T t = nullptr; std::vector<Node*> par; Node* ret = nullptr; std::vector<int> ipar; int iret = 0;
-    struct Call { std::vector<T> a; std::vector<Node*> n; std::vector<char> null; std::vector<Ex> e; };
-    std::vector<Call> calls; std::vector<T> decls;
+    Vec<Src> rets; Vec<Sym*> psym; std::string key;
+    int kind = -1; bool def = false, addr = false; std::string name; T t = nullptr; Vec<Node*> par; Node* ret = nullptr; Vec<int> ipar; int iret = 0;
+    struct Call { Vec<T> a; Vec<Node*> n; Vec<char> null; Vec<Ex> e; };
+    Vec<Call> calls; Vec<T> decls;
 };
 
 // Elements that keep their address; those of other programs can be seen through it as well.
 template <class E> struct Pool {
-    std::deque<E> own; std::vector<E*> v;
+    Deq<E> own; Vec<E*> v;
     E& emplace_back() { own.emplace_back(); v.push_back(&own.back()); return own.back(); }
     void push_back(E e) { own.push_back(std::move(e)); v.push_back(&own.back()); }
     E& back() { return *v.back(); }
@@ -170,17 +210,20 @@ public:
     // which reads all declarations but only its share of the function bodies.
     static Result run(const std::vector<std::string_view>& text, const std::vector<std::string>& names, int split = 0) {     // split: every file by so many, for tests
         Result R; R.edits.resize(text.size());
+        struct Rest { std::unique_ptr<Heap> heap; std::vector<std::unique_ptr<Program>> P; ~Rest() { P.clear(); } };      // (the programs go first)
+        auto rest = std::make_shared<Rest>(); rest->heap = std::make_unique<Heap>(); Heap::now = rest->heap.get(); Heap::runs++; R.rest = rest;
         size_t total = 0; for (auto& t : text) total += t.size();
         for (size_t i = 0; i < text.size(); i++) if (has(text[i], "vector_size")) { R.report.push_back("nothing taken: " + names[i] + " uses vector_size"); return R; }
         struct Unit { size_t a, b; int part, parts; std::unique_ptr<Program> P; std::string why; size_t at = 0; bool bad = false; };
-        std::vector<Unit> U; const size_t share = std::max<size_t>(total / 8, 150000);
+        struct Keep { std::vector<std::unique_ptr<Program>>& to; std::vector<Unit> U; std::vector<std::unique_ptr<Program>> lexed; ~Keep() { for (auto& u : U) if (u.P) to.push_back(std::move(u.P)); for (auto& l : lexed) if (l) to.push_back(std::move(l)); } } keep{rest->P, {}, {}};
+        std::vector<Unit>& U = keep.U; const size_t share = std::max<size_t>(total / 6, 150000);
         for (size_t i = 0, sum = 0; i < text.size(); i++) {
             const size_t z = text[i].size();
             if (split > 0) { for (int q = 0; q < split; q++) U.push_back({i, i + 1, q, split, nullptr, "", 0, false}); continue; }
-            if (z > share + share / 2 && z > 400000) { const int k = (int)std::min<size_t>(8, (z + share / 2) / share); for (int q = 0; q < k; q++) U.push_back({i, i + 1, q, k, nullptr, "", 0, false}); sum = share; continue; }
+            if (z > share + share / 2 && z > 400000) { const int k = (int)std::min<size_t>(12, (z + share / 2) / share); for (int q = 0; q < k; q++) U.push_back({i, i + 1, q, k, nullptr, "", 0, false}); sum = share; continue; }
             if (U.empty() || U.back().parts > 1 || sum + z > share) { U.push_back({i, i + 1, 0, 1, nullptr, "", 0, false}); sum = z; } else { U.back().b = i + 1; sum += z; }
         }
-        std::vector<std::unique_ptr<Program>> lexed(text.size());
+        auto& lexed = keep.lexed; lexed.resize(text.size());
         const size_t cpus = std::max(1u, std::thread::hardware_concurrency() / 2);
         auto side_by_side = [&](size_t n, auto f) {
             std::atomic<size_t> next{0}; auto work = [&] { for (size_t k; (k = next++) < n;) f(k); };
@@ -215,7 +258,7 @@ public:
 private:
     int part = 0, parts = 1; size_t bodies = 0;      // which function bodies to read
     static bool has(std::string_view t, const char* w) { return memmem(t.data(), t.size(), w, strlen(w)) != nullptr; }
-    std::vector<std::unique_ptr<Program>> taken_in;      // owners of what was absorbed
+    Vec<std::unique_ptr<Program>> taken_in;      // owners of what was absorbed
     static Fn* rf(Fn* f) { while (f && f->up) f = f->up; return f; }
     // Everything the other program knows becomes part of this one: what has the same name in both is one thing.
     void absorb(std::unique_ptr<Program> own) {
@@ -286,25 +329,25 @@ private:
     }
 
     std::string encl; int enclk = 0;         // the structure whose members are being read
-    int tu = 0; std::string_view s; Toks tk; std::shared_ptr<const std::vector<Tok>> tks; uint32_t p = 0;
-    std::deque<Ty> tys; Pool<Rec> recs; Pool<Info> infos; Pool<Node> nodes; Pool<Sym> syms;
-    std::map<std::string, Info*> by_name; std::map<std::string, Fn> fns;
-    std::map<std::string, Node*> gnodes; std::set<std::string> gdef; std::map<std::string, std::vector<T>> gdecl;
-    std::vector<Rec*> defs; std::string stop;
+    int tu = 0; std::string_view s; Toks tk; uint32_t p = 0;
+    Deq<Ty> tys; Pool<Rec> recs; Pool<Info> infos; Pool<Node> nodes; Pool<Sym> syms;
+    Map<std::string, Info*> by_name; Map<std::string, Fn> fns;
+    Map<std::string, Node*> gnodes; Set<std::string> gdef; Map<std::string, Vec<T>> gdecl;
+    Vec<Rec*> defs; std::string stop;
     // Scopes: what each name means now, and what it meant before each inner scope changed it.
-    std::deque<std::string> own_names; std::vector<Sym*> now; std::vector<Sym*> glob;
-    std::vector<std::pair<int32_t, Sym*>> undo; std::vector<size_t> marks;
-    std::vector<std::unordered_map<std::string, Rec*>> tags;
+    Deq<std::string> own_names; Vec<Sym*> now; Vec<Sym*> glob;
+    Vec<std::pair<int32_t, Sym*>> undo; Vec<size_t> marks;
+    Vec<Umap<std::string, Rec*>> tags;
     Fn* cur = nullptr; std::string curkey;
     T t_void, t_int, t_flt, t_char, t_voidp, t_charp;
     Node *mem = nullptr;                     // raw values behind pointers to raw values
     Node *va_void = nullptr, *va_char = nullptr;   // raw values in variable argument lists of the program's functions, by their type
     // Calls through pointers reach the functions of that type whose address is taken.
-    struct Ind { std::vector<Node*> par; std::vector<int> ipar; Node* ret = nullptr; int iret = 0; std::vector<Fn*> fns; };
-    std::map<std::string, Ind> inds; bool loose = false;      // loose: some type says nothing about its parameters; then all are one
+    struct Ind { Vec<Node*> par; Vec<int> ipar; Node* ret = nullptr; int iret = 0; Vec<Fn*> fns; };
+    Map<std::string, Ind> inds; bool loose = false;      // loose: some type says nothing about its parameters; then all are one
     // A function that is called through a pointer of another type than its own: the two types count as one.
-    std::set<T> f_in, f_out;                 // function types that became a void *, or came out of one
-    std::vector<std::pair<std::string, std::string>> f_same;
+    Set<T> f_in, f_out;                 // function types that became a void *, or came out of one
+    Vec<std::pair<std::string, std::string>> f_same;
     void fcast(T a, T b) { ind(a, a->par.size()); ind(b, b->par.size()); if (ikey(a) != ikey(b)) f_same.push_back({ikey(a), ikey(b)}); }
     void same_calls() {
         if (!f_in.empty() && !f_out.empty()) { T a = *f_in.begin(); for (T t : f_in) fcast(a, t); for (T t : f_out) fcast(a, t); }
@@ -328,15 +371,15 @@ private:
         while (I.par.size() < n) { I.par.push_back(nn()); I.ipar.push_back(newint()); }
         return I;
     }
-    std::vector<std::vector<int>> iflow{1};   // integers: where each value goes
-    std::vector<std::set<Info*>> holds{1};   // and the sizes put into it directly
-    std::vector<std::vector<Info*>> holds_ad{1}; std::vector<std::vector<Node*>> holds_an{1};   // addresses put into it
-    std::vector<std::pair<int, Info*>> un_ad; std::vector<std::pair<int, Node*>> un_an;
-    std::set<int> un_int;                    // integers that share a union with a pointer
-    std::set<int> to_ptr;                    // integers that become a pointer
-    std::set<int> shown;                     // integers whose value matters beyond the size of memory
-    std::map<std::string, int> giv;
-    std::set<int> scal_arith;                // sizes of scalars whose pointers are stepped
+    Vec<Vec<int>> iflow{1};   // integers: where each value goes
+    Vec<Set<Info*>> holds{1};   // and the sizes put into it directly
+    Vec<Vec<Info*>> holds_ad{1}; Vec<Vec<Node*>> holds_an{1};   // addresses put into it
+    Vec<std::pair<int, Info*>> un_ad; Vec<std::pair<int, Node*>> un_an;
+    Set<int> un_int;                    // integers that share a union with a pointer
+    Set<int> to_ptr;                    // integers that become a pointer
+    Set<int> shown;                     // integers whose value matters beyond the size of memory
+    Map<std::string, int> giv;
+    Set<int> scal_arith;                // sizes of scalars whose pointers are stepped
 
     // ---- small things ----
     [[noreturn]] void fail(const std::string& w) { throw Fail{w, tk.empty() ? 0u : tk[std::min<size_t>(p, tk.size() - 1)].o}; }
@@ -357,7 +400,7 @@ private:
     static Info* pto(T t) { return t && t->k == PTR ? inf(strip(t->b)) : nullptr; }
     static Info* ri(Info* i) { while (i && i->up) i = i->up; return i; }
     // The class of the place that holds a pointer of type t.
-    std::map<std::pair<int, uint32_t>, Info*> cell_at;
+    Map<std::pair<int, uint32_t>, Info*> cell_at;
     Info* cell(T t) {
         if (t->cp) return ri(t->cp);
         Info** slot = t->star ? &cell_at[{t->tu, t->star}] : nullptr;
@@ -443,25 +486,32 @@ private:
         while (i < n && s[i] != c) { if (s[i] == '\\') i++; i++; }
         i = std::min(i + 1, n); tv.push_back({(uint32_t)b, (uint32_t)(i - b), (uint8_t)(c == '"' ? 3 : 4), -1});
     }
-    std::vector<Tok> tv;                     // while lexing
+    Vec<Tok> tv;                     // while lexing
     void lex() {
         if (has(s, "gpucc_ptr32")) stop = "the program marks pointers itself";
-        tv.clear(); tv.reserve(s.size() / 4); lex_part(0, s.size()); tv.push_back({(uint32_t)s.size(), 0, 5, -1}); give();
+        tv.clear(); tv.reserve(s.size() / 4); lex_part(0, s.size()); tv.push_back({(uint32_t)s.size(), 0, 5, -1}); tk = {tv.data(), tv.size()}; p = 0;
     }
-    void give() { tks = std::make_shared<const std::vector<Tok>>(std::move(tv)); tv = {}; tk = {tks->data(), tks->size()}; p = 0; }
     // A large file in pieces that end with a line: nothing goes on from one line to the next in preprocessed text.
     template <class F> void lex_large(std::string_view text, F side_by_side) {
         s = text; if (has(s, "gpucc_ptr32")) stop = "the program marks pointers itself";
-        const size_t k = std::min<size_t>(8, s.size() / 100000 + 1); std::vector<size_t> at{0};
+        const size_t k = std::min<size_t>(8, s.size() / 100000 + 1); Vec<size_t> at{0};
         for (size_t i = 1; i < k; i++) { size_t q = s.find('\n', std::max(at.back(), s.size() / k * i)); at.push_back(q == s.npos ? s.size() : q + 1); }
         at.push_back(s.size());
-        std::vector<std::unique_ptr<Program>> L(k);
+        Vec<std::unique_ptr<Program>> L(k);
         side_by_side(k, [&](size_t i) { L[i] = std::make_unique<Program>(); L[i]->s = s; L[i]->tv.reserve((at[i + 1] - at[i]) / 4 + 16); L[i]->lex_part(at[i], at[i + 1]); });
-        std::vector<std::vector<int32_t>> to(k); std::vector<size_t> off{0};
+        Vec<Vec<int32_t>> to(k); Vec<size_t> off{0};
         for (size_t i = 0; i < k; i++) { for (size_t v = 0; v < L[i]->id_name.size(); v++) to[i].push_back(id_of(L[i]->id_name[v], L[i]->id_hash[v])); off.push_back(off.back() + L[i]->tv.size()); }
-        tv.resize(off.back() + 1);
-        side_by_side(k, [&](size_t i) { Tok* d = tv.data() + off[i]; for (const Tok& t : L[i]->tv) { *d = t; if (t.id >= 0) d->id = to[i][(size_t)t.id]; d++; } });
-        tv.back() = {(uint32_t)s.size(), 0, 5, -1}; give();
+        const size_t nt = off.back() + 1; Tok* const T = (Tok*)Heap::take(nt * sizeof(Tok));       // (not filled first)
+        Vec<Vec<uint32_t>> brace(k);
+        side_by_side(k, [&](size_t i) {
+            Tok* d = T + off[i];
+            for (const Tok& t : L[i]->tv) { *d = t; if (t.id >= 0) d->id = to[i][(size_t)t.id]; else if (t.k == 2 && t.n == 1 && (s[t.o] == '{' || s[t.o] == '}')) brace[i].push_back((uint32_t)(d - T)); d++; }
+        });
+        T[nt - 1] = {(uint32_t)s.size(), 0, 5, -1};
+        // (the braces at the outermost level know their partners: whole function bodies are skipped at once)
+        int d = 0; uint32_t open = 0;
+        for (auto& b : brace) for (uint32_t i : b) { if (s[T[i].o] == '{') { if (!d++) open = i; } else if (d > 0 && !--d) T[open].id = (int32_t)i; }
+        tk = {T, nt}; p = 0;
     }
     void lex_part(size_t i, size_t n) {
         static const std::vector<uint8_t> cc = [] {      // 1 = letter, _ or $; 2 = digit; 4 = white space
@@ -500,7 +550,7 @@ private:
     }
 
     // ---- scopes ----
-    std::vector<int32_t> slot; std::vector<std::string_view> id_name; std::vector<uint32_t> id_hash;     // names to numbers: open addressing
+    Vec<int32_t> slot; Vec<std::string_view> id_name; Vec<uint32_t> id_hash;     // names to numbers: open addressing
     int32_t id_of(std::string_view n, uint32_t h) {
         if (id_name.size() * 2 >= slot.size()) {
             slot.assign(slot.empty() ? 8192 : slot.size() * 2, -1);
@@ -526,7 +576,7 @@ private:
     void put_global(const std::string& n, Sym* y) {      // a function declared inside another: known from here on in the file
         const size_t i = (size_t)id_new(n); if (now[i] == glob[i]) now[i] = y; glob[i] = y; file_names.push_back((int32_t)i);
     }
-    std::vector<int32_t> file_names;
+    Vec<int32_t> file_names;
     Sym* global_sym(const std::string& n) { return glob[(size_t)id_new(n)]; }
     size_t depth() const { return marks.size(); }
     void open() { marks.push_back(undo.size()); tags.emplace_back(); }
@@ -555,7 +605,7 @@ private:
     }
     bool layout_attr = false;
 
-    std::vector<uint8_t> word;               // by identifier: 1 = no word of a type, 2 = one
+    Vec<uint8_t> word;               // by identifier: 1 = no word of a type, 2 = one
     bool type_start(uint32_t q) {
         if (tk[q].k != 0) return false;
         static const std::set<std::string_view> W = {"void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "_Bool", "struct", "union", "enum", "const", "volatile",
@@ -692,7 +742,7 @@ private:
         }
     }
 
-    struct Decl { std::string name; T t = nullptr; uint32_t star = 0; bool vol = false; std::vector<std::string> pn; bool kr = false; };
+    struct Decl { std::string name; T t = nullptr; uint32_t star = 0; bool vol = false; Vec<std::string> pn; bool kr = false; };
     Decl declarator(T base, bool abstract = false) {
         Decl D; attrs(); uint32_t star = 0; bool vol = false;
         while (is("*")) {
@@ -727,7 +777,7 @@ private:
         }
         if (is("(")) {
             p++; Ty f; f.k = FUN; f.size = 8;
-            std::vector<std::string> pn; bool kr = false;
+            Vec<std::string> pn; bool kr = false;
             if (eat(")")) {}
             else if (tk[p].k == 0 && !type_start(p)) { kr = true; do { pn.push_back(std::string(cs())); p++; } while (eat(",")); need(")"); }
             else {
@@ -794,7 +844,11 @@ private:
         }
         return e;
     }
-    void taken_addr(Sym* y) { fns[y->key].addr = true; }
+    // By key: the name, in front of it the file's number if it is static (or \1 if the compiler has it built in).
+    Fn& fn(const std::string& key) {
+        Fn& F = fns[key]; if (F.key.empty()) { F.key = key; const size_t c = key.find(':'); F.name = key[0] == '\1' ? key.substr(1) : c == key.npos ? key : key.substr(c + 1); } return F;
+    }
+    void taken_addr(Sym* y) { fn(y->key).addr = true; }
     Node* node(Ex& e) { if (!e.node) { e.node = nn(); e.node->other = true; } return root(e.node); }
 
     Ex conv(Ex e, T to, bool cast = false) {   // e becomes a value of type `to`
@@ -847,8 +901,8 @@ private:
         return r;
     }
     void for_size(const Ex&, Info*) {}
-    std::vector<std::pair<Rec*, Rec*>> casts;        // pointers to one became pointers to the other
-    std::vector<std::pair<Info*, Info*>> links;      // a member and what holds it (container_of)
+    Vec<std::pair<Rec*, Rec*>> casts;        // pointers to one became pointers to the other
+    Vec<std::pair<Info*, Info*>> links;      // a member and what holds it (container_of)
 
     // Memory statistics: sizes added to or taken from a number that outlives the call (a member, a static variable). What the total is used
     // for (printed, compared, deciding when to collect garbage) does not count as showing a size; any other way out still does.
@@ -856,25 +910,25 @@ private:
     // A total that is used as an offset (added to a pointer, a subscript), taken modulo something or whose address is taken is none: a file or
     // a message may depend on it. A first value (`total = sizeof(T)`) belongs to the total if there is one. Decided when all uses are known.
     struct Tot { int own; Info* fr; Ex v; };
-    std::vector<Tot> tots, firsts;
-    std::set<int> offs;                      // integers used in one of these ways
+    Vec<Tot> tots, firsts;
+    Set<int> offs;                      // integers used in one of these ways
     void offset(const Ex& e) { e.iv.each([&](int q) { offs.insert(q); }); }
     bool sized(const Ex& l, const Ex& v) { bool any = !v.sz.empty(); v.iv.each([&](int q) { if (q != l.own) any = true; }); return any; }
     void totals() {
-        std::vector<char> bad(iflow.size(), 0); std::vector<std::vector<int>> from(iflow.size());
+        Vec<char> bad(iflow.size(), 0); Vec<Vec<int>> from(iflow.size());
         for (size_t v = 0; v < iflow.size(); v++) for (int w : iflow[v]) from[(size_t)w].push_back((int)v);
-        std::vector<int> todo; for (int v : offs) { bad[(size_t)v] = 1; todo.push_back(v); }
+        Vec<int> todo; for (int v : offs) { bad[(size_t)v] = 1; todo.push_back(v); }
         while (!todo.empty()) { int v = todo.back(); todo.pop_back(); for (int w : from[(size_t)v]) if (!bad[(size_t)w]) { bad[(size_t)w] = 1; todo.push_back(w); } }
-        std::set<int> is; for (Tot& t : tots) if (!bad[(size_t)t.own]) is.insert(t.own);
+        Set<int> is; for (Tot& t : tots) if (!bad[(size_t)t.own]) is.insert(t.own);
         for (bool ch = true; ch && !is.empty();) {               // a member that is computed from a total by adding is one too
-            ch = false; std::vector<char> der(iflow.size(), 0); todo.assign(is.begin(), is.end()); for (int v : todo) der[(size_t)v] = 1;
+            ch = false; Vec<char> der(iflow.size(), 0); todo.assign(is.begin(), is.end()); for (int v : todo) der[(size_t)v] = 1;
             while (!todo.empty()) { int v = todo.back(); todo.pop_back(); for (int w : iflow[(size_t)v]) if (!der[(size_t)w]) { der[(size_t)w] = 1; todo.push_back(w); } }
             for (Tot& t : firsts) if (!bad[(size_t)t.own] && !is.count(t.own)) { bool d = false; t.v.iv.each([&](int q) { d |= der[(size_t)q]; }); if (d) { is.insert(t.own); ch = true; } }
         }
         for (auto* L : {&tots, &firsts}) for (Tot& t : *L) if (!is.count(t.own)) into(t.own, t.v);
         for (auto* L : {&tots, &firsts}) for (Tot& t : *L) if (is.count(t.own) && t.fr) kept_in.push_back(t);
     }
-    std::vector<Tot> kept_in;                // totals that are members
+    Vec<Tot> kept_in;                // totals that are members
     static bool total(const Ex& l, const Ex& v) { bool self = false; v.iv.each([&](int q) { if (q == l.own) self = true; }); return self && !v.nonlin && kept(l); }
     void keep_int(const Ex& l, const Ex& v) {
         if (kept(l) && !v.nonlin && sized(l, v)) (total(l, v) ? tots : firsts).push_back({l.own, l.fr, v}); else into(l.own, v);
@@ -888,7 +942,7 @@ private:
         if (to->k == PTR && l.sym && l.sym->aut && !l.fr) { if (v.one) l.sym->one_of.push_back(v.one); if (v.oner && v.oner != l.sym) one_to.push_back({v.oner, l.sym}); }
         if (v.addr_auto && has_ptr(to) && !(l.sym && l.sym->aut && !l.fr)) keep(l.t, "address of a local");
     }
-    std::vector<std::pair<Sym*, Sym*>> one_to;       // from local variable to local variable
+    Vec<std::pair<Sym*, Sym*>> one_to;       // from local variable to local variable
     void deref_raw(Ex& e) { if (raw(e.t)) { node(e)->bytes = true; wleak(e); } }
 
     Ex index(Ex a, Ex i) {
@@ -902,7 +956,7 @@ private:
     }
     // `(char *)p + n`: fine if n is made of sizes, which are computed anew; a number written out is a layout.
     struct Step { Node* n; Few<int> iv; };
-    std::vector<Step> steps;
+    Vec<Step> steps;
     void by(Ex& p, const Ex& n) { if (raw(p.t) && n.t->k != PTR && !n.null && n.sz.empty()) steps.push_back({node(p), n.iv}); }
     void step(Ex& a) {                       // pointer arithmetic
         if (a.t->k != PTR) return;
@@ -945,21 +999,21 @@ private:
     void wstore(Ex& l, const Ex& v) { if (l.sym && l.sym->aut && !l.fr && l.lv && raw(l.t) && raw(l.sym->t)) { l.sym->srcs.push_back(v.src); each_var(v.src, [&](Sym* x) { if (x != l.sym) { Pass q; q.to = l.sym; x->passes.push_back(q); } }); } else wleak(v); }
     // c ? a : b: with a null pointer it is the other one; else what happens to the result happens to both, which is not followed.
     void wmerge(Ex& a, const Ex& b) { if (b.src.k == 1) return; if (a.src.k == 1) { a.src = b.src; return; } wleak(a); wleak(b); a.src = Src(); }
-    struct Wrap { bool ret = false; int rel = -1; std::set<size_t> clean; };
-    std::map<std::string, Wrap> wrap, wrap_key;      // by function; by type of function
-    std::map<std::pair<Fn*, size_t>, int> w_clean; std::map<Fn*, int> w_ret;     // 1 = taken to be so, 0 = not
+    struct Wrap { bool ret = false; int rel = -1; Set<size_t> clean; };
+    Map<std::string, Wrap> wrap, wrap_key;      // by function; by type of function
+    Map<std::pair<Fn*, size_t>, int> w_clean; Map<Fn*, int> w_ret;     // 1 = taken to be so, 0 = not
     bool wk_clean(const std::string& key, size_t i) { auto it = inds.find(key); if (loose || it == inds.end() || it->second.fns.empty()) return false; for (Fn* g : it->second.fns) if (!wclean(g, i)) return false; return true; }
     bool wk_ret(const std::string& key) { auto it = inds.find(key); if (loose || it == inds.end() || it->second.fns.empty()) return false; for (Fn* g : it->second.fns) if (!w_ret[g]) return false; return true; }
     bool wclean(Fn* g, size_t i) { g = rf(g); const int e = g ? ext_kind(g->name) : 0; if (g && !g->def) return (e == 1 || (e == 2 && (g->name == "free" || g->name == "cfree"))) && i == 0; auto it = w_clean.find({g, i}); return it != w_clean.end() && it->second; }
     // Nobody looks into what v points to, here or in the functions it is given to.
-    bool wsym(Sym* v) { std::set<Sym*> seen; return wsym(v, seen); }
-    bool wsym(Sym* v, std::set<Sym*>& seen) {
+    bool wsym(Sym* v) { Set<Sym*> seen; return wsym(v, seen); }
+    bool wsym(Sym* v, Set<Sym*>& seen) {
         if (!seen.insert(v).second) return true;
         if (v->leak) return false;
         for (auto& q : v->passes) if (!(q.to ? wsym(q.to, seen) : q.ret ? w_ret[rf(q.f)] != 0 : q.f ? wclean(q.f, q.i) : wk_clean(q.key, q.i))) return false;
         return true;
     }
-    bool wsrc(const Src& x, Fn* F, int& rel, std::set<Sym*>& seen) {
+    bool wsrc(const Src& x, Fn* F, int& rel, Set<Sym*>& seen) {
         if (x.k == 1) return true;
         if (x.k == 2) return x.arg.empty() || wsrc(x.arg[0], F, rel, seen);
         if (x.k == 3) {
@@ -975,10 +1029,10 @@ private:
         for (auto& q : x.v->srcs) if (!wsrc(q, F, rel, seen)) return false;
         return true;
     }
-    std::map<Fn*, int> wrel;
+    Map<Fn*, int> wrel;
     // A call whose arguments and result go this way or that, depending on whether the function is such an allocation function: known when all files are read.
-    struct Later { Fn* f; std::string key; Ind* ind; Node* res; std::vector<Node*> n; };
-    std::vector<Later> later;
+    struct Later { Fn* f; std::string key; Ind* ind; Node* res; Vec<Node*> n; };
+    Vec<Later> later;
     void known_calls() {
         for (auto& [key, F] : fns) if (F.addr) {
             T d = F.def ? F.t : F.decls.empty() ? nullptr : F.decls[0];
@@ -1006,7 +1060,7 @@ private:
         for (bool ch = true; ch;) {
             ch = false;
             for (auto& [k, v] : w_clean) if (v && !(wsym(k.first->psym[k.second]))) { v = 0; ch = true; }
-            for (auto& [F, v] : w_ret) if (v) { int rel = -1; std::set<Sym*> seen; bool ok = true; for (auto& x : F->rets) ok = ok && wsrc(x, F, rel, seen); if (!ok) { v = 0; ch = true; } else if (wrel[F] != rel) { wrel[F] = rel; ch = true; } }
+            for (auto& [F, v] : w_ret) if (v) { int rel = -1; Set<Sym*> seen; bool ok = true; for (auto& x : F->rets) ok = ok && wsrc(x, F, rel, seen); if (!ok) { v = 0; ch = true; } else if (wrel[F] != rel) { wrel[F] = rel; ch = true; } }
         }
         for (auto& [F, v] : w_ret) if (v) { Wrap& w = wrap[F->key]; w.ret = true; w.rel = wrel[F]; }
         for (auto& [k, v] : w_clean) if (v) wrap[k.first->key].clean.insert(k.second);
@@ -1024,10 +1078,10 @@ private:
         auto it = M.find(f); return it == M.end() ? 0 : it->second;
     }
     Ex call(Ex f, const std::string& name) {
-        std::vector<Ex> a; if (!is(")")) do a.push_back(assign()); while (eat(","));
+        Vec<Ex> a; if (!is(")")) do a.push_back(assign()); while (eat(","));
         need(")");
         Ex r; T ft = nullptr; Fn* F = nullptr;
-        if (f.sym && f.sym->k == Sym::FN) { if (!f.sym->fn) f.sym->fn = &fns[f.sym->key]; F = f.sym->fn; ft = f.sym->t; }
+        if (f.sym && f.sym->k == Sym::FN) { if (!f.sym->fn) f.sym->fn = &fn(f.sym->key); F = f.sym->fn; ft = f.sym->t; }
         else if (!f.t) {                     // not declared: int f()
             Ty t; t.k = FUN; t.size = 8; t.b = t_int; ft = mk(t); Sym y; y.k = Sym::FN; y.t = ft; y.key = name; syms.push_back(y); put_global(name, &syms.back()); F = &fns[name]; F->name = name;
         } else { f = val(f); ft = f.t; while (ft && ft->k == PTR) ft = ft->b; if (!ft || ft->k != FUN) fail("a call of something that is no function"); }
@@ -1202,9 +1256,9 @@ private:
         return postfix();
     }
     int quiet = 0;
-    std::map<Info*, Info*> last_of;          // the structure that is the last member of one whose end was asked for
-    std::vector<Info*> behind;               // structures that end another one whose end is addressed in bytes
-    std::vector<T> ptr_sizes;                // pointer types named in a sizeof
+    Map<Info*, Info*> last_of;          // the structure that is the last member of one whose end was asked for
+    Vec<Info*> behind;               // structures that end another one whose end is addressed in bytes
+    Vec<T> ptr_sizes;                // pointer types named in a sizeof
     Ex unary_or_cast() {
         if (cast_ahead()) {
             uint32_t b = p; p++; T t = type_name(); need(")");
@@ -1380,7 +1434,9 @@ private:
 
     // ---- file scope ----
     void skip_to_comma() { int d = 0; while (d || (!is(",") && !is(";"))) { if (is("(") || is("[") || is("{")) d++; else if (is(")") || is("]") || is("}")) d--; if (tk[p].k == 5) fail("an initializer without its end"); p++; } }
-    void skip_body() { int d = 0; do { if (is("{")) d++; else if (is("}")) d--; if (tk[p].k == 5) fail("a function without its end"); p++; } while (d); }
+    void skip_body() {
+        if (tk[p].id > (int32_t)p) { p = (uint32_t)tk[p].id + 1; return; }
+        int d = 0; do { if (is("{")) d++; else if (is("}")) d--; if (tk[p].k == 5) fail("a function without its end"); p++; } while (d); }
     void name_fresh(Spec&) {}
     void typedef_name(Spec& S, Decl& D) {    // typedef struct { .. } name: the name of the structure in all files
         if (!S.fresh || D.t->k != REC || D.t->r != S.fresh || depth() > 1) return;
@@ -1398,26 +1454,28 @@ private:
         Sym* o = global_sym(D.name);
         Sym y; y.k = Sym::FN; y.t = D.t; y.key = o && o->k == Sym::FN ? o->key : (S.st ? std::to_string(tu) + ":" + D.name : D.name);
         if (o && o->k == Sym::FN && !D.t->proto && o->t->proto) y.t = o->t;
-        Fn& F = fns[y.key]; F.name = D.name; F.key = y.key; if (!part) F.decls.push_back(D.t);
+        if (!part) fn(y.key).decls.push_back(D.t);      // (the other shares of a file only have the functions they define or use)
         syms.push_back(y); put_global(D.name, &syms.back()); return &syms.back();
     }
     void function(Decl& D, Spec& S) {
-        T ft = D.t; std::vector<T> pt = ft->par;
+        T ft = D.t; Vec<T> pt = ft->par;
         open();
         if (D.kr || (!ft->proto && !D.pn.empty())) {
-            std::map<std::string, T> kt;
+            Map<std::string, T> kt;
             while (!is("{")) { Spec Q = specs(); do { Decl P = declarator(Q.t); T t = P.t; if (t->k == ARR) t = ptr(t->b); else if (t->k == FUN) t = ptr(t); kt[P.name] = t; } while (eat(",")); need(";"); }
             pt.clear(); for (auto& n : D.pn) pt.push_back(kt.count(n) ? kt[n] : t_int);
             Ty q = *ft; q.par = pt; ft = mk(q);
         }
         // Text of an inline function in a header is in every file: one definition is enough.
-        D.t = ft; Sym* y = declare_fn(D, S); Fn& F = fns[y->key];
+        D.t = ft; Sym* y = declare_fn(D, S); const bool mine = (int)(bodies++ % (size_t)parts) == part;
+        if (!mine && part) { skip_body(); close(); return; }
+        Fn& F = fn(y->key);
         if (F.def && !S.st) { if (!same(F.t, ft)) { refuse_sig(F.t, "a function defined twice", false); refuse_sig(ft, "a function defined twice", false); } }
         if (!F.def) { F.def = true; F.t = ft; F.par.assign(pt.size(), nullptr); }
         F.par.resize(std::max(F.par.size(), pt.size()));
         if (F.name == "malloc" || F.name == "free" || F.name == "realloc" || F.name == "calloc") stop = "the program has its own " + F.name + "()";
         if (F.name == "main") for (T q : pt) pin(q, "comes from outside");
-        if (parts > 1 && (int)(bodies++ % (size_t)parts) != part) { skip_body(); close(); return; }
+        if (!mine) { skip_body(); close(); return; }
         cur = &F; curkey = y->key;
         for (size_t i = 0; i < pt.size(); i++) {
             if (i >= D.pn.size() || D.pn[i].empty()) continue;
@@ -1427,7 +1485,7 @@ private:
         close(); cur = nullptr; curkey.clear();
     }
     void file(const Program* pre = nullptr) {    // pre: has the tokens
-        if (pre) { slot = pre->slot; id_name = pre->id_name; id_hash = pre->id_hash; now.assign(id_name.size(), nullptr); glob.assign(id_name.size(), nullptr); tks = pre->tks; tk = pre->tk; p = 0; if (stop.empty()) stop = pre->stop; bodies = 0; }
+        if (pre) { slot = pre->slot; id_name = pre->id_name; id_hash = pre->id_hash; now.assign(id_name.size(), nullptr); glob.assign(id_name.size(), nullptr); tk = pre->tk; p = 0; if (stop.empty()) stop = pre->stop; bodies = 0; }
         else lex();
         encl.clear(); enclk = 0; marks.clear(); undo.clear(); tags.clear(); file_names.clear(); std::fill(now.begin(), now.end(), nullptr); std::fill(glob.begin(), glob.end(), nullptr); open(); cur = nullptr;
         if (!mem) {
@@ -1462,10 +1520,10 @@ private:
     // ---- the whole program ----
     // ---- structures with a common beginning ----
     static Info* fr(Info* i) { while (i->fam && i->fam != i) i = i->fam; return i; }
-    std::map<Info*, std::set<Info*>> fams; std::vector<std::pair<Info*, Info*>> far;
-    std::vector<Info*> all_fams() { std::vector<Info*> v; for (auto& [a, b] : fams) v.push_back(a); return v; }
+    Map<Info*, Set<Info*>> fams; Vec<std::pair<Info*, Info*>> far;
+    Vec<Info*> all_fams() { Vec<Info*> v; for (auto& [a, b] : fams) v.push_back(a); return v; }
     void relate(Info* a, Info* b) { if (!a->fam) a->fam = a; if (!b->fam) b->fam = b; a = fr(a); b = fr(b); if (a != b) b->fam = a; }
-    static bool leaves(Rec* u, std::vector<Rec*>& v, int d = 0) {   // of a union of structures (and unions of structures)
+    static bool leaves(Rec* u, Vec<Rec*>& v, int d = 0) {   // of a union of structures (and unions of structures)
         if (!u->def || d > 4 || u->members.size() != u->f.size() || u->f.empty()) return false;
         for (Rec* m : u->members) { if (!m->uni) v.push_back(m); else if (!leaves(m, v, d + 1)) return false; }
         return true;
@@ -1479,16 +1537,16 @@ private:
     // Structures whose pointers are cast to each other, or that are together in a union which is only used through pointers: C lets a program read
     // the common beginning of one through another. The beginning is laid out alike in all: the same members small, the same wide.
     void families() {
-        std::map<Info*, Rec*> one; for (Rec* r : defs) if (!one.count(r->i)) one[r->i] = r;
-        std::set<Info*> uf;                  // unions that make a family
+        Map<Info*, Rec*> one; for (Rec* r : defs) if (!one.count(r->i)) one[r->i] = r;
+        Set<Info*> uf;                  // unions that make a family
         for (auto& [i, u] : one) if (u->uni) {
-            std::vector<Rec*> v; bool ok = !i->byval && leaves(u, v) && v.size() > 1;
+            Vec<Rec*> v; bool ok = !i->byval && leaves(u, v) && v.size() > 1;
             if (ok) for (Rec* m : v) if (!common(m, v[0])) ok = false;
             if (!ok) continue;
             uf.insert(i); for (Rec* m : v) relate(m->i, v[0]->i); relate(i, v[0]->i);
         }
         for (auto& [i, u] : one) if (u->uni && !uf.count(i)) {      // inside a family's union, or an ordinary one
-            bool in = false; for (Info* q : uf) { std::vector<Rec*> v; std::vector<Rec*> w{one[q]}; while (!w.empty()) { Rec* x = w.back(); w.pop_back(); for (Rec* m : x->members) if (m->uni) { if (m->i == i) in = true; w.push_back(m); } } }
+            bool in = false; for (Info* q : uf) { Vec<Rec*> v; Vec<Rec*> w{one[q]}; while (!w.empty()) { Rec* x = w.back(); w.pop_back(); for (Rec* m : x->members) if (m->uni) { if (m->i == i) in = true; w.push_back(m); } } }
             if (!in || i->byval) for (Rec* m : u->members) refuse(m->i, "in a union");
         }
         for (auto& [a0, b0] : casts) {
@@ -1498,7 +1556,7 @@ private:
             const size_t k = ok ? common(x, y) : 0;
             if (ok && k == 0) ok = false;
             if (ok && k < x->f.size() && k < y->f.size()) {       // no union says that they belong together: nothing behind the beginning may look alike either
-                std::map<int64_t, std::pair<K, int64_t>> at; int64_t o = 0;
+                Map<int64_t, std::pair<K, int64_t>> at; int64_t o = 0;
                 for (size_t q = 0; q < x->f.size(); q++) { Sz z = size(x->f[q].t, false); o = (o + z.a - 1) / z.a * z.a; if (q >= k) at[o] = {strip(x->f[q].t)->k, z.s}; o += z.s; } o = 0;
                 for (size_t q = 0; q < y->f.size(); q++) { Sz z = size(y->f[q].t, false); o = (o + z.a - 1) / z.a * z.a; if (q >= k) { auto it = at.find(o); if (it != at.end() && it->second.first == strip(y->f[q].t)->k && it->second.second == z.s) ok = false; } o += z.s; }
             }
@@ -1573,9 +1631,9 @@ private:
         for (Sym& y : syms) if (y.stepped) for (Info* i : y.one_of) refuse(i, "stepping from the address of one member to others");
         totals();
         // Sizes: from every structure along the integers to one that is shown. Backwards from those is shorter.
-        std::vector<std::vector<int>> from(iflow.size());
+        Vec<Vec<int>> from(iflow.size());
         for (size_t v = 0; v < iflow.size(); v++) for (int w : iflow[v]) from[(size_t)w].push_back((int)v);
-        std::vector<int> todo(shown.begin(), shown.end());
+        Vec<int> todo(shown.begin(), shown.end());
         auto sizes_shown = [&] {
             while (!todo.empty()) {
                 int v = todo.back(); todo.pop_back();
@@ -1585,7 +1643,7 @@ private:
         };
         sizes_shown();
         // Addresses, the same way: from the integers that become pointers back to what was put in.
-        auto addresses = [&](std::set<int> to, bool far) {
+        auto addresses = [&](Set<int> to, bool far) {
             todo.assign(to.begin(), to.end());
             while (!todo.empty()) {
                 int v = todo.back(); todo.pop_back();
@@ -1599,7 +1657,7 @@ private:
         for (auto& [v, n] : un_an) holds_an[(size_t)v].push_back(n);
         addresses(to_ptr, true);
         // A structure defined in several files: its members are the same places.
-        { std::map<Info*, Rec*> first; for (Rec* r : defs) { Rec*& o = first[r->i]; if (!o) o = r; else for (size_t k = 0; k < r->f.size() && k < o->f.size(); k++) same_place(r->f[k].t, o->f[k].t); } }
+        { Map<Info*, Rec*> first; for (Rec* r : defs) { Rec*& o = first[r->i]; if (!o) o = r; else for (size_t k = 0; k < r->f.size() && k < o->f.size(); k++) same_place(r->f[k].t, o->f[k].t); } }
         // sizeof(T *): the size of every such pointer in an array or of none.
         for (T t : ptr_sizes) for (auto& [at, c0] : cell_at) {
             Info* c = ri(c0); if (!c->heap) continue;
@@ -1608,7 +1666,7 @@ private:
         }
         if (mem) mem->stored = true;
         // Raw pointers: what reaches each node. Rows of bits: structures, the same without a stay in a member in between, places of allocation.
-        std::vector<Info*> who; std::vector<uint64_t> B; size_t wr = 0, ws = 0, W = 0;
+        Vec<Info*> who; Vec<uint64_t> B; size_t wr = 0, ws = 0, W = 0;
         auto set = [](uint64_t* p, size_t b) { p[b / 64] |= 1ull << (b % 64); };
         auto each = [](const uint64_t* p, size_t n, auto f) { for (size_t k = 0; k < n; k++) for (uint64_t v = p[k]; v; v &= v - 1) f(k * 64 + (size_t)__builtin_ctzll(v)); };
         auto any = [](const uint64_t* p, size_t n) { uint64_t v = 0; for (size_t k = 0; k < n; k++) v |= p[k]; return v != 0; };
@@ -1616,10 +1674,10 @@ private:
         auto near_of = [&](const Node& n) { return &B[n.id * W] + wr; };
         auto sites_of = [&](const Node& n) { return &B[n.id * W] + 2 * wr; };
         {
-            std::unordered_map<Info*, uint32_t> no; uint32_t id = 0;
+            Umap<Info*, uint32_t> no; uint32_t id = 0;
             for (Node& n : nodes) { n.id = id++; for (Info* i : n.in) if (no.emplace(ri(i), (uint32_t)who.size()).second) who.push_back(ri(i)); }
             wr = (who.size() + 63) / 64; ws = ((size_t)nsites + 64) / 64; W = 2 * wr + ws + 1;      // (the last word: unknown origin)
-            B.assign(nodes.size() * W, 0); std::vector<Node*> w; std::vector<char> in(nodes.size(), 0);
+            B.assign(nodes.size() * W, 0); Vec<Node*> w; Vec<char> in(nodes.size(), 0);
             for (Node& n : nodes) {
                 uint64_t* p = &B[n.id * W];
                 for (Info* i : n.in) { const uint32_t b = no[ri(i)]; set(p, b); set(p + wr, b); }
@@ -1638,47 +1696,47 @@ private:
             }
             for (Node& n : nodes) n.ext = B[n.id * W + W - 1] != 0;
         }
-        std::vector<uint64_t> cells(wr, 0); for (size_t k = 0; k < who.size(); k++) if (who[k]->cell) set(cells.data(), k);
+        Vec<uint64_t> cells(wr, 0); for (size_t k = 0; k < who.size(); k++) if (who[k]->cell) set(cells.data(), k);
         // A void * member that holds many kinds of things: what is stored as one structure is not read as another one (the rule of C about types
         // of memory; -fno-strict-aliasing turns the whole selection off). If both begin with the same members they are laid out alike there all the same.
         // Only for a type that the program makes somewhere and that has a source of its own there: a look-alike that is never made is a way to look at another one.
-        std::set<std::pair<Info*, Info*>> apart; std::set<Info*> made; for (Rec* q : defs) if (q->i->made) made.insert(ri(q->i));
-        std::unordered_map<Info*, uint32_t> bit; for (size_t k = 0; k < who.size(); k++) bit[who[k]] = (uint32_t)k;
+        Set<std::pair<Info*, Info*>> apart; Set<Info*> made; for (Rec* q : defs) if (q->i->made) made.insert(ri(q->i));
+        Umap<Info*, uint32_t> bit; for (size_t k = 0; k < who.size(); k++) bit[who[k]] = (uint32_t)k;
         for (Node& n : nodes) if (!n.out.empty()) {
-            const uint64_t *R = recs_of(n), *N = near_of(n); std::vector<uint64_t> F(wr); for (size_t k = 0; k < wr; k++) F[k] = R[k] & ~N[k];
+            const uint64_t *R = recs_of(n), *N = near_of(n); Vec<uint64_t> F(wr); for (size_t k = 0; k < wr; k++) F[k] = R[k] & ~N[k];
             if (!any(F.data(), wr)) continue;
             const bool site = any(sites_of(n), ws);
             for (Info* q : n.out) { Info* o = ri(q); if (o->cell || !made.count(o)) continue; auto b = bit.find(o); if (!site && (b == bit.end() || !(R[b->second / 64] >> (b->second % 64) & 1))) continue;
                 each(F.data(), wr, [&](size_t k) { Info* i = who[k]; if (i != o && apart.insert({i, o}).second && !i->cell) far.push_back({i, o}); }); }
         }
         families();
-        struct Site { bool bytes = false, var_other = false, var_cell = false, unsized = false, rec = false; std::set<Info*> out; };
-        std::vector<Site> S((size_t)nsites + 1);
+        struct Site { bool bytes = false, var_other = false, var_cell = false, unsized = false, rec = false; Set<Info*> out; };
+        Vec<Site> S((size_t)nsites + 1);
         for (Node& n : nodes) if (n.bytes || n.var_other || n.var_cell || n.unsized || !n.out.empty()) each(sites_of(n), ws, [&](size_t q) {
             Site& t = S[q]; t.bytes |= n.bytes; t.var_other |= n.var_other; t.var_cell |= n.var_cell; t.unsized |= n.unsized;
             for (Info* i : n.out) { t.out.insert(ri(i)); if (!ri(i)->cell) t.rec = true; }
         });
         for (Node& n : nodes) if (n.ext) for (T t : n.fout) refuse_sig(t, "passed to a function found at run time", true, 0, true);
-        auto cells_agree = [&](const std::set<Info*>& C, bool must) {      // several kinds of pointer arrays in one piece of memory: one kind, or none shrinks
+        auto cells_agree = [&](const Set<Info*>& C, bool must) {      // several kinds of pointer arrays in one piece of memory: one kind, or none shrinks
             Info* c0 = nullptr; bool one = true;
             for (Info* c : C) if (ri(c)->cell) { if (!c0) c0 = ri(c); else one &= same(ri(c)->ty, c0->ty); }
             if (!c0) return;
             for (Info* c : C) if (ri(c)->cell && ri(c) != c0) { if (one) join_cells(c0, c); else if (must) { refuse(c, "memory used for several kinds of pointers"); refuse(c0, "memory used for several kinds of pointers"); } }
         };
         // Reasons that hold for everything in a node: collected first, given once.
-        std::vector<uint64_t> byt(wr, 0), oth(wr, 0), dif(wr, 0), uns(wr, 0), R(wr);
-        std::map<Info*, std::vector<uint64_t>> kin;      // of a structure: itself and its family
+        Vec<uint64_t> byt(wr, 0), oth(wr, 0), dif(wr, 0), uns(wr, 0), R(wr);
+        Map<Info*, Vec<uint64_t>> kin;      // of a structure: itself and its family
         for (Node& n : nodes) {
             const uint64_t *p = recs_of(n), *N = near_of(n); const bool some = any(p, wr);
             if (!some && n.out.empty()) continue;
-            std::set<Info*> O; for (Info* i : n.out) O.insert(ri(i));
+            Set<Info*> O; for (Info* i : n.out) O.insert(ri(i));
             if (some || n.var_cell) {
                 bool c = false; for (size_t k = 0; k < wr; k++) c |= (p[k] & cells[k]) != 0;
                 for (Info* o : O) c |= o->cell;
-                if (c) { std::set<Info*> C; for (size_t k = 0; k < wr; k++) R[k] = p[k] & cells[k]; each(R.data(), wr, [&](size_t b) { C.insert(who[b]); }); C.insert(O.begin(), O.end()); cells_agree(C, true); }
+                if (c) { Set<Info*> C; for (size_t k = 0; k < wr; k++) R[k] = p[k] & cells[k]; each(R.data(), wr, [&](size_t b) { C.insert(who[b]); }); C.insert(O.begin(), O.end()); cells_agree(C, true); }
             }
             if (some) {
-                if (std::vector<uint64_t>* x = n.bytes ? &byt : n.out_other ? &oth : n.diff ? &dif : nullptr) for (size_t k = 0; k < wr; k++) (*x)[k] |= p[k];
+                if (Vec<uint64_t>* x = n.bytes ? &byt : n.out_other ? &oth : n.diff ? &dif : nullptr) for (size_t k = 0; k < wr; k++) (*x)[k] |= p[k];
                 if (n.unsized) for (size_t k = 0; k < wr; k++) uns[k] |= p[k] & cells[k];
                 if ((n.bytes || n.out_other) && !n.diff) for (size_t k = 0; k < wr; k++) for (uint64_t v = p[k] & cells[k]; v; v &= v - 1) { Info* i = ri(who[k * 64 + (size_t)__builtin_ctzll(v)]); refuse(deep(i->ty), "pointers to it are read as something else"); }
                 for (Info* o : O) {
@@ -1713,14 +1771,14 @@ private:
         }
         // A total in a structure whose bytes go somewhere (a file header) is not only a number to look at.
         {
-            std::set<Info*> Y; each(byt.data(), wr, [&](size_t k) { Y.insert(ri(who[k])); });
+            Set<Info*> Y; each(byt.data(), wr, [&](size_t k) { Y.insert(ri(who[k])); });
             for (Rec* q : defs) if (q->i->visible) Y.insert(ri(q->i));
             for (bool ch = !kept_in.empty(); ch;) { ch = false; for (Rec* q : defs) if (Y.count(ri(q->i))) for (Field& f : q->f) if (strip(f.t)->k == REC && Y.insert(ri(inf(strip(f.t)))).second) ch = true; }
             for (Tot& t : kept_in) if (Y.count(ri(t.fr))) { t.v.sz.each([&](Info* i) { refuse(i, "its size is in a total whose bytes are used"); }); t.v.iv.each([&](int q) { if (shown.insert(q).second) todo.push_back(q); }); }
             sizes_shown();
         }
         {
-            std::vector<char> size(iflow.size(), 0); std::vector<int> w;
+            Vec<char> size(iflow.size(), 0); Vec<int> w;
             for (size_t v = 0; v < iflow.size(); v++) if (!holds[v].empty()) { size[v] = 1; w.push_back((int)v); }
             while (!w.empty()) { int v = w.back(); w.pop_back(); for (int q : iflow[(size_t)v]) if (!size[(size_t)q]) { size[(size_t)q] = 1; w.push_back(q); } }
             for (Step& t : steps) { bool ok = false; t.iv.each([&](int q) { ok |= size[(size_t)q]; }); if (!ok) each(recs_of(*t.n), wr, [&](size_t k) { refuse(who[k], "stepped by a number of bytes"); }); }
@@ -1761,8 +1819,8 @@ private:
     bool markable(Rec* r, const Field& f) { (void)r; return !f.name.empty() && !f.bit && has_ptr(f.t) && cell(strip(f.t))->no.empty(); }
 
     void choose(Result& R) {
-        std::map<Info*, Rec*> one; for (Rec* r : defs) if (!one.count(r->i)) one[r->i] = r;
-        std::vector<std::pair<Info*, Rec*>> L;
+        Map<Info*, Rec*> one; for (Rec* r : defs) if (!one.count(r->i)) one[r->i] = r;
+        Vec<std::pair<Info*, Rec*>> L;
         for (Rec* r : defs) if (one[r->i] == r && !r->uni) { bool any = false; for (Field& f : r->f) any |= has_ptr(f.t); if (any) L.push_back({r->i, r}); }
         // Only a structure that is not safe keeps its members wide, and with each the whole class. One where it does not pay is laid out anew if
         // another one needs the class small.
@@ -1785,14 +1843,14 @@ private:
         // Worth it only for linked data: a taken structure that leads to itself through pointers that shrink.
         bool linked = false;
         for (auto& [i, r] : L) if (i->taken && !linked) {
-            std::set<Info*> seen; std::vector<Info*> w{i};
+            Set<Info*> seen; Vec<Info*> w{i};
             while (!w.empty() && !linked) {
                 Info* x = w.back(); w.pop_back(); if (!one.count(x)) continue;
                 for (Field& f : one[x]->f) {
                     Info* d = deep(f.t);
                     if (!d && raw(strip(f.t))) {     // void *: what the program makes of it
                         auto g = gnodes.find("M:" + x->name + "." + f.name);
-                        if (g != gnodes.end()) { Node* n = root(g->second); std::set<Info*> O; for (Info* o : n->out) O.insert(ri(o)); if (O.count(i) && markable(one[x], f)) linked = true; for (Info* o : O) if (seen.insert(o).second) w.push_back(o); }
+                        if (g != gnodes.end()) { Node* n = root(g->second); Set<Info*> O; for (Info* o : n->out) O.insert(ri(o)); if (O.count(i) && markable(one[x], f)) linked = true; for (Info* o : O) if (seen.insert(o).second) w.push_back(o); }
                     }
                     if (!d) continue; if ((d == i || (d->fam && i->fam && fr(d) == fr(i))) && (x == i ? markable(one[x], f) : true)) linked = true; if (seen.insert(d).second) w.push_back(d); }
             }
@@ -1812,11 +1870,11 @@ private:
         if (!linked) return;
         R.taken = true;
         // The classes to write in 4 bytes: those with a member of a taken structure, and pointer arrays on the heap.
-        std::set<Info*> small;
+        Set<Info*> small;
         for (Rec* r : defs) if (r->i->taken) for (Field& f : r->f) if (markable(r, f)) small.insert(cell(strip(f.t)));
         for (Info* c : small) c->want = true;
         for (auto& [at, c0] : cell_at) { Info* c = ri(c0); if (c->no.empty() && c->heap) small.insert(c); }
-        std::set<std::pair<int, uint32_t>> stars;
+        Set<std::pair<int, uint32_t>> stars;
         for (Info* c : small) for (auto& at : c->at) if (stars.insert(at).second) R.edits[(size_t)at.first].push_back({at.second, 0, " __attribute__((gpucc_ptr32)) "});
         auto units = [&](T t) {
             T q = strip(t)->b; Info* d = inf(strip(q));
@@ -1831,11 +1889,14 @@ private:
         for (Rec* r : defs) for (Field& f : r->f) if (T q = strip(f.t); q->k == PTR && q->own && !small.count(cell(q)) && type_is_small(r->tu, f, stars)) {
             std::string n(text_of(r->tu, f.sb, f.se)); R.edits[r->tu].push_back({f.sb, f.se - f.sb, "__typeof__(*(" + n + ")0) * "});
         }
-        for (auto& e : R.edits) std::sort(e.begin(), e.end(), [](const Edit& a, const Edit& b) { return a.at < b.at; });
+        for (auto& e : R.edits) {            // (a member is in every share of its file: one edit)
+            std::sort(e.begin(), e.end(), [](const Edit& a, const Edit& b) { return a.at != b.at ? a.at < b.at : a.del != b.del ? a.del < b.del : a.ins < b.ins; });
+            e.erase(std::unique(e.begin(), e.end(), [](const Edit& a, const Edit& b) { return a.at == b.at && a.del == b.del && a.ins == b.ins; }), e.end());
+        }
         R.report.push_back(std::string("form: ") + (R.unit4 ? "4-byte units (pointers into the middle of blocks)" : "16-byte units"));
     }
     // A member declared with a type name whose own `*` is written small already.
-    bool type_is_small(int, const Field& f, const std::set<std::pair<int, uint32_t>>& stars) { return stars.count(f.def) != 0; }
+    bool type_is_small(int, const Field& f, const Set<std::pair<int, uint32_t>>& stars) { return stars.count(f.def) != 0; }
     std::string_view text_of(int t, uint32_t b, uint32_t e) { return (*all)[(size_t)t].substr(b, e - b); }
 public:
     const std::vector<std::string_view>* all = nullptr;
