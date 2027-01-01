@@ -586,7 +586,7 @@ static __global__ void k_elf_layout_tus(
         sz = align16(sz) + env.rodata_size;
         sz = align16(sz) + env.data_size;
         for (uint32_t c = 0u; c < nc; c++) {
-            if (!env.custom_secs[c].is_nobits) {
+            if (env.custom_secs[c].has_bytes) {
                 uint32_t al = s_csec_align[c];
                 if (al < 16u) al = 16u;
                 if (al > 4096u) al = 4096u;
@@ -700,7 +700,7 @@ static __global__ void k_elf_emit_tus(
         s_rodata_off = align16(cur); cur = s_rodata_off + env.rodata_size;
         s_data_off   = align16(cur); cur = s_data_off + env.data_size;
         for (uint32_t c = 0u; c < nc; c++) {
-            if (!env.custom_secs[c].is_nobits) {
+            if (env.custom_secs[c].has_bytes) {
                 uint32_t al = env.custom_secs[c].align;
                 if (al < 16u) al = 16u;
                 if (al > 4096u) al = 4096u;
@@ -776,7 +776,7 @@ static __global__ void k_elf_emit_tus(
         sh[4] = {21, 8, 3, 0, s_data_off + env.data_size, env.bss_size, 0, 0, sal(2), 0};
         for (uint32_t c = 0u; c < nc; c++) {
             const CustomSecRec& cs = env.custom_secs[c];
-            uint32_t shtype  = cs.is_nobits ? 8u : 1u;
+            uint32_t shtype  = cs.has_bytes ? 1u : 8u;
             uint64_t shflags = cs.is_exec ? 6ULL : (cs.is_write ? 3ULL : 2ULL);
             uint64_t shalign = cs.align ? (uint64_t)cs.align : 1ULL;
             {   // .tdata, .tbss: SHF_TLS
@@ -996,7 +996,7 @@ static __global__ void k_elf_emit_tus(
                    ? env.num_cdata_items : (env.cdata_items ? env.max_cdata_items : 0u);
     for (uint32_t m = 0u; m < ncd; m++) {
         const CustomDataItem& it = env.cdata_items[m];
-        if (it.sec_idx >= nc || it.data_off == UINT32_MAX || env.custom_secs[it.sec_idx].is_nobits) continue;
+        if (it.sec_idx >= nc || it.data_off == UINT32_MAX || !env.custom_secs[it.sec_idx].has_bytes) continue;
         elf_copy_block(out + s_csec_off[it.sec_idx] + it.sec_off, env.data + it.data_off, it.size);
     }
 }

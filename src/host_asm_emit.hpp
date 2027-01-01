@@ -799,7 +799,7 @@ static inline std::string serialize_tu_to_gas(const TuAsmInput& ti, const char* 
         std::string sname = str_from_off(cs.name_off, cs.name_len);
         out.append("\t.section "); out.append(sname); out.append(",\"");
         out.append(cs.is_write ? "aw" : "a"); out.append("\",");
-        out.append(cs.is_nobits ? "@nobits\n" : "@progbits\n");
+        out.append(cs.has_bytes ? "@progbits\n" : "@nobits\n");
         out.append("\t.balign "); app_u64(out, cs.align ? cs.align : 1u); out.push_back('\n');
 
         std::vector<uint8_t> sec_buf;
@@ -816,7 +816,7 @@ static inline std::string serialize_tu_to_gas(const TuAsmInput& ti, const char* 
             clabels.push_back({off, it.sym_id});
             off += it.size;
         }
-        if (!cs.is_nobits) {
+        if (cs.has_bytes) {
             sec_buf.assign(off, 0);
             for (const auto& it : my_items) {
                 if (it.data_off != UINT32_MAX && it.data_off + it.size <= ti.data.size())
@@ -833,7 +833,7 @@ static inline std::string serialize_tu_to_gas(const TuAsmInput& ti, const char* 
                 }
             }
         }
-        emit_data_section_body(out, ti, h_src, cs.is_nobits ? nullptr : sec_buf.data(), off, clabels, crels);
+        emit_data_section_body(out, ti, h_src, cs.has_bytes ? sec_buf.data() : nullptr, off, clabels, crels);
     }
 
     auto app_full_sym = [&](std::string& dst, uint64_t sid) { append_sym_name_of(dst, ti, h_src, (uint32_t)sid); };

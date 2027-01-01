@@ -24,7 +24,18 @@ sqlite3.c: about 1.3 ms. `GPUCC_SAME_OBJECT=0` switches it off.
 ## Not covered
 
 - Precompiled headers: what they bring along keeps the order it was built in.
-- The order of custom sections, when several functions are the first to name one.
+
+## Named sections
+
+Function bodies that name a section for the first time (`static int once __attribute__((section(".data..once")))`) do so at the same time. Each used to count up and then fill
+in its entry, while others already read it. Two faults followed: one section was entered several times, in a number that timing gave (25 names became 85 to 101 entries, and the
+file was refused for more than 64; 11 of 1,977 kernel files had doubles), and a reader could take the place of a name nobody had written yet. That place is followed only when
+hash and length are already right, so a wild read was possible in a narrow window; none was seen. Now the hash of the name claims the entry (compare and swap in a cleared table)
+and every caller contributes to the other fields with the same result in any order; nobody reads a name there and nobody waits. The layout stage puts such sections into
+source order. Variables in named sections are placed by who refers to them, then by name. Test: `tests/hip/sameobjsec.c`.
+
+Checked on 2027-01-01: 1,977 kernel files three times, no object changes; against the layout that timing gave, all 460,988 references in the 1,473 objects that
+differ reach the same thing.
 
 ## Bytes nobody wrote
 

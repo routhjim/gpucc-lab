@@ -6052,6 +6052,7 @@ void gpu_build_multi_pch(
 
     CUDA_CHECK(cudaMemsetAsync(d_slab + off_shash, 0xFF, end_ff - off_shash));
     CUDA_CHECK(cudaMemsetAsync(d_slab + off_data,  0x00, total_slab - off_data));
+    CUDA_CHECK(cudaMemsetAsync(d_slab + off_csecs, 0x00, off_cdata - off_csecs));      // an entry whose hash is 0 is free
 
     std::vector<TuEnv> hp(K);
     for (uint32_t k = 0; k < K; k++) {
@@ -6360,6 +6361,7 @@ static bool arch_d_backend_pass(
     CustomDataItem* d_all_cdata = P.cdata.ensure<CustomDataItem>(tu_cd_off[num_tus]);
     char*         d_all_asm_txt = P.asm_text.ensure<char>(tu_as_off[num_tus]);
     TuEnv*        d_envs        = P.envs.ensure<TuEnv>(num_tus);
+    CUDA_CHECK(cudaMemsetAsync(d_all_csecs, 0, sizeof(CustomSecRec) * (size_t)num_tus * MAX_CUSTOM_SECS_TU));   // an entry whose hash is 0 is free
     fill_unwritten(d_all_rodata, tu_ro_off[num_tus]);
     fill_unwritten(d_all_synth, (size_t)num_tus * MAX_SYNTH_TU);
     fill_unwritten(d_all_asm_txt, tu_as_off[num_tus]);

@@ -18,8 +18,10 @@ struct LayTu {                                             // what the kernels n
     uint32_t mv[3], n_mv[3];                               // .rodata, .data, .bss
     uint32_t base[3], nsize[3], tmp[2];
     uint32_t apply;
+    uint32_t new_sec; uint8_t sec[MAX_CUSTOM_SECS_TU];     // new_sec: the custom sections change places, sec[old] = new
 };
 
+enum { LAY_CUSTOM = 255 };                                 // LayRef.sec: a variable in a custom section, off is its symbol
 __device__ __forceinline__ LayRef lay_place(const TuEnv& env, const RelocRec& rr) {
     if (rr.target_kind == REL_RODATA) return {SEC_RODATA, rr.target_id};
     if (rr.target_kind == REL_DATA) return {SEC_DATA, rr.target_id};
@@ -28,6 +30,7 @@ __device__ __forceinline__ LayRef lay_place(const TuEnv& env, const RelocRec& rr
     const SymRec& s = env.syms[rr.target_id];
     if (s.kind != SYM_VAR || !s.is_defined || s.is_alias) return {0u, 0u};
     if (s.section == SEC_RODATA || s.section == SEC_DATA || s.section == SEC_BSS) return {s.section, (uint32_t)s.val};
+    if (s.section >= SEC_FIRST_CUSTOM) return {LAY_CUSTOM, rr.target_id};
     return {0u, 0u};
 }
 
@@ -138,6 +141,12 @@ __global__ void k_lay_apply(TuEnv* __restrict__ d_envs, uint32_t num_tus, const 
         SymRec& s = env.syms[i];
         if (s.kind == SYM_VAR && s.is_defined && !s.is_alias && (s.section == SEC_RODATA || s.section == SEC_DATA || s.section == SEC_BSS)) s.val = (int64_t)lay_new(L, d_mv, s.section, (uint32_t)s.val);
     }
+    if (L.new_sec) {
+        const uint32_t nc = env.num_custom_secs;
+        for (uint32_t r = tid; r < L.n_drel; r += bsz) { RelocRec& rr = env.data_relocs[r]; if (rr.src_sec >= SEC_FIRST_CUSTOM && rr.src_sec - SEC_FIRST_CUSTOM < nc) rr.src_sec = SEC_FIRST_CUSTOM + L.sec[rr.src_sec - SEC_FIRST_CUSTOM]; }
+        for (uint32_t i = tid; i < env.num_syms; i += bsz) { SymRec& s = env.syms[i]; if (s.section >= SEC_FIRST_CUSTOM && s.section - SEC_FIRST_CUSTOM < nc) s.section = SEC_FIRST_CUSTOM + L.sec[s.section - SEC_FIRST_CUSTOM]; }
+        for (uint32_t i = tid; i < L.n_cdata; i += bsz) { CustomDataItem& it = env.cdata_items[i]; if (it.sec_idx < nc) it.sec_idx = L.sec[it.sec_idx]; }
+    }
     for (uint32_t i = tid; i < L.n_cdata; i += bsz) { CustomDataItem& it = env.cdata_items[i]; if (it.data_off != UINT32_MAX) it.data_off = lay_new(L, d_mv, SEC_DATA, it.data_off); }
     for (uint32_t s = 0u; s < 2u; s++) {
         const uint8_t* src = s ? env.data : env.rodata; uint8_t* dst = d_tmp + L.tmp[s] - L.base[s];
@@ -194,6 +203,9 @@ struct SecLayout {
             L[t].apply = e.has_real_asm <= 1u;
             any_asm |= e.has_real_asm == 1u;
         }
+        // custom sections first named in function bodies: in the order of the source (the table of all units is one array)
+        uint32_t nc_max = 0; for (auto& e : env) if (e.custom_secs && e.num_custom_secs <= e.max_custom_secs) nc_max = std::max(nc_max, e.num_custom_secs);
+        std::vector<CustomSecRec> CS; if (nc_max) CS = down(env[0].custom_secs, (size_t)num_tus * MAX_CUSTOM_SECS_TU);
         LayTu* d_lay = up(lay, L);
         LayRef* d_refs = refs.ensure<LayRef>(n_rel + 1u);
         LayDRel* d_dr = dr.ensure<LayDRel>(n_dr + 1u); LaySym* d_sy = sy.ensure<LaySym>(n_sy + 1u); LayDRel* d_cd = cd.ensure<LayDRel>(n_cd + 1u);
@@ -221,7 +233,7 @@ struct SecLayout {
         for (uint32_t j = 0; j < n_jobs; j++) if (jobs[j].tu_id < num_tus && ((!(jobs[j].func_flags & (16u | 64u)) && jobs[j].reloc_count) || at[j + 1] > at[j])) J[jobs[j].tu_id].push_back(j);
         std::vector<uint32_t> used(n_rel, 0);       // by which unit
         std::vector<LayMove> M; std::vector<uint32_t> so(n_sy), dord(n_dr), co(n_cd);
-        uint32_t tmp_bytes = 0; bool any = false;
+        uint32_t tmp_bytes = 0; bool any = false, new_sec = false;
         for (uint32_t t = 0; t < num_tus; t++) {
             LayTu& l = L[t]; const TuEnv& e = env[t];
             if (!l.apply) continue;
@@ -246,7 +258,12 @@ struct SecLayout {
             std::vector<uint32_t> rel(l.n_drel);                                                                   // data relocations by place
             for (uint32_t i = 0; i < l.n_drel; i++) { rel[i] = i; const LayDRel& d = D[l.drel + i]; if (d.place >= l.base[1] && !find(SEC_DATA, d.place)) ok = false; }
             std::sort(rel.begin(), rel.end(), [&](uint32_t a, uint32_t b) { const LayDRel &x = D[l.drel + a], &y = D[l.drel + b]; return x.place != y.place ? x.place < y.place : a < b; });
+            std::vector<std::pair<uint32_t, uint32_t>> cv(l.n_cdata);                                              // variables in custom sections: symbol, place in .data
+            for (uint32_t i = 0; i < l.n_cdata; i++) cv[i] = {C[l.cdata + i].place, C[l.cdata + i].tsec ? C[l.cdata + i].toff : UINT32_MAX};
+            std::sort(cv.begin(), cv.end());
+            auto cv_at = [&](uint32_t sym) { return std::lower_bound(cv.begin(), cv.end(), std::make_pair(sym, 0u)); };
             auto visit = [&](uint32_t sec, uint32_t off) {
+                if (sec == LAY_CUSTOM) { auto it = cv_at(off); if (it == cv.end() || it->first != off || it->second == UINT32_MAX) return; sec = SEC_DATA; off = it->second; }
                 if (!sec || off < l.base[sec - SEC_RODATA]) return;
                 Pc* p = find(sec, off);
                 if (!p) { ok = false; return; }
@@ -270,6 +287,7 @@ struct SecLayout {
             for (uint32_t i : rel) if (D[l.drel + i].place < l.base[1]) visit(D[l.drel + i].tsec, D[l.drel + i].toff);
             follow();
             for (uint32_t i = 0; i < l.n_sym; i++) { const LaySym& y = S[l.sym + i]; if (y.sec && y.off >= l.base[y.sec - SEC_RODATA]) { Pc* p = find(y.sec, y.off); if (p) p->name = std::min(p->name, y.name); else ok = false; } }
+            for (auto& c : cv) if (c.second != UINT32_MAX && c.second >= l.base[1] && c.first >= e.base_syms && c.first - e.base_syms < l.n_sym) { Pc* p = find(SEC_DATA, c.second); if (p) p->name = std::min(p->name, S[l.sym + c.first - e.base_syms].name); else ok = false; }
             // what nothing refers to: by name, size, alignment and content
             std::vector<uint8_t> bytes[2];
             for (int s = 1; s != 3 && ok; s = s == 1 ? 0 : s == 0 ? 2 : 3) {
@@ -298,7 +316,8 @@ struct SecLayout {
             for (int s = 0; s < 2; s++) { l.tmp[s] = tmp_bytes; tmp_bytes += l.nsize[s] - l.base[s]; }
             auto place = [&](uint32_t sec, uint32_t off) { if (!sec || off < l.base[sec - SEC_RODATA]) return off; const Pc* p = find(sec, off); return p->noff + (off - p->off); };
             std::vector<std::pair<uint32_t, uint32_t>> sp(l.n_sym);
-            for (uint32_t i = 0; i < l.n_sym; i++) { so[l.sym + i] = i; sp[i] = {S[l.sym + i].sec, place(S[l.sym + i].sec, S[l.sym + i].off)}; }
+            for (uint32_t i = 0; i < l.n_sym; i++) { so[l.sym + i] = i; sp[i] = {S[l.sym + i].sec, place(S[l.sym + i].sec, S[l.sym + i].off)};
+                if (!S[l.sym + i].sec) { auto it = cv_at(e.base_syms + i); if (it != cv.end() && it->first == e.base_syms + i && it->second != UINT32_MAX) sp[i] = {LAY_CUSTOM, place(SEC_DATA, it->second)}; } }
             std::sort(so.begin() + l.sym, so.begin() + l.sym + l.n_sym, [&](uint32_t a, uint32_t b) {
                 const LaySym &x = S[l.sym + a], &y = S[l.sym + b];
                 return x.name != y.name ? x.name < y.name : x.var != y.var ? x.var < y.var : sp[a] != sp[b] ? sp[a] < sp[b] : a < b; });
@@ -310,10 +329,22 @@ struct SecLayout {
             auto crank = [&](uint32_t i) { const uint32_t y = C[l.cdata + i].place; return y < e.base_syms ? y : e.base_syms + (y - e.base_syms < l.n_sym ? rank[y - e.base_syms] : y); };
             for (uint32_t i = 0; i < l.n_cdata; i++) co[l.cdata + i] = i;
             std::sort(co.begin() + l.cdata, co.begin() + l.cdata + l.n_cdata, [&](uint32_t a, uint32_t b) { const uint32_t x = crank(a), y = crank(b); return x != y ? x < y : a < b; });
+            if (!CS.empty() && e.num_custom_secs <= MAX_CUSTOM_SECS_TU) {
+                CustomSecRec* c = &CS[(size_t)t * MAX_CUSTOM_SECS_TU]; const uint32_t nc = e.num_custom_secs;
+                std::vector<uint32_t> by(nc); for (uint32_t i = 0; i < nc; i++) by[i] = i;
+                std::stable_sort(by.begin(), by.end(), [&](uint32_t a, uint32_t b) {                                // (a name that is not from the source: by its hash)
+                    if (!c[a].late || !c[b].late) return c[a].late < c[b].late;
+                    const bool x = c[a].name_off >> 31, y = c[b].name_off >> 31;
+                    return x != y ? x < y : x ? c[a].name_hash < c[b].name_hash : c[a].name_off < c[b].name_off; });
+                std::vector<CustomSecRec> was(c, c + nc);
+                for (uint32_t i = 0; i < nc; i++) { l.sec[by[i]] = (uint8_t)i; if (by[i] != i) l.new_sec = 1; c[i] = was[by[i]]; }
+                new_sec |= l.new_sec != 0;
+            }
             l.apply = 1; any = true;
         }
         if (!any) return false;
         CUDA_CHECK(cudaMemcpy(d_lay, L.data(), sizeof(LayTu) * num_tus, cudaMemcpyHostToDevice));
+        if (new_sec) CUDA_CHECK(cudaMemcpy(env[0].custom_secs, CS.data(), sizeof(CustomSecRec) * CS.size(), cudaMemcpyHostToDevice));
         const LayMove* d_mv = up(mv, M);
         std::vector<uint32_t> all(so); all.insert(all.end(), dord.begin(), dord.end()); all.insert(all.end(), co.begin(), co.end());
         uint32_t* d_ord = up(ord, all);
