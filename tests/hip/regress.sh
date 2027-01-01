@@ -208,6 +208,12 @@ for v in "GPUCC_INLINE_LOOPS=1 GPUCC_INLINE_MAX_TOKS=2048" "GPUCC_INLINE_SMALL=0
   rm -f $W/inline.v; env $v $R 120 $G tests/hip/inline.c -o $W/inline.v >/dev/null 2>&1
   [ -x $W/inline.v ] && [ "$($W/inline.gcc)" = "$($W/inline.v)" ] && ok "inline [$v]" || bad "inline [$v]"
 done
+# A last call of the function itself (and its look-alikes), as jumps and as calls
+gcc -w -O2 -fwrapv tests/hip/tailloop.c -o $W/tailloop.gcc
+for v in "GPUCC_FE_OFF=0" "GPUCC_INLINE_LOOPS=1" "GPUCC_INLINE_SMALL=0"; do
+  rm -f $W/tailloop.v; sed "$([ "$v" = GPUCC_INLINE_SMALL=0 ] && echo 's/down(100000000)/down(1000)/')" tests/hip/tailloop.c > $W/tailloop.c; env $v $R 120 $G $W/tailloop.c -o $W/tailloop.v >/dev/null 2>&1
+  [ -x $W/tailloop.v ] && [ "$($W/tailloop.gcc)" = "$($W/tailloop.v)" ] && ok "tailloop [$v]" || bad "tailloop [$v]"
+done
 # The stages that lay out the frame (tests/hip/stages.c: temporaries, address slots, hoisted values), with
 # each of them and then the frame-slot stage switched off, with the second mask cleared, with the
 # driver stopped after two rounds, with every frame kept and with the callee-saved trim off (the frame
