@@ -8672,6 +8672,7 @@ struct FuncCompilerT {
             }
 
             decl_tid = parse_declarator(cur, *env, base_tid, name_tok, false, 0, &lt);
+            if (env->types[decl_tid].kind == TY_FUNC && cur.kind() == TK_LBRACE) { tu_nested_function(*env); cur.skip_balanced(TK_LBRACE, TK_RBRACE); return; }
             // A variably modified type other than the plain `T a[n]` above (`T *a[n]`, `T (*p)[n]`, ...).
             if (ty_has_vla(*env, decl_tid) && !(flags & SF_EXTERN)) tu_diag(*env, TUD_VLA);
             DeclAttrInfo dattr = base_attr;
@@ -11549,6 +11550,7 @@ struct FuncCompilerT {
         err_code = 0;
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = cur.pos; fn_tok_end = cur.end;
         scan_addr_labels(fn_tok_start, fn_tok_end);
@@ -11854,6 +11856,7 @@ struct FuncCompilerT {
         }
         if (!local_hash_ptr)  local_hash_ptr = sc->local_hash;
         sc->dscr.fn_locals = sc->locals; sc->dscr.fn_local_hash = local_hash_ptr; sc->dscr.fn_num_locals = &num_locals; sc->dscr.fn_vis_base = &vis_local_base;
+        sc->dscr.fn_ltypedefs = sc->ltypedefs; sc->dscr.fn_num_ltypedefs = &num_ltypedefs; sc->dscr.fn_vis_ltd = &vis_ltd_base;
         sc->dscr.fn_pch_ts = pch_ts; sc->dscr.fn_max_locals = FC_MAX_LOCALS;   // local enumerators: see enum_add_local
         fn_tok_start = pd.fn_tok_start; fn_tok_end = pd.fn_tok_end;
         scan_addr_labels(fn_tok_start, fn_tok_end);

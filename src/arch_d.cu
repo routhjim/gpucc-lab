@@ -6399,13 +6399,15 @@ static bool arch_d_backend_pass(
         for (uint32_t t = 0; t < num_tus; t++) {
             tu_diag_text(t, he[t].diag, out.errors);
             for (uint32_t k = 0; k < 2u; k++) {   // undeclared names
+                const bool nested = (he[t].diag & TUD_UNDECLARED) && he[t].undecl[3] == UNDECL_NESTED_FN;
+                if (nested) { if (k) out.errors.push_back({t, "unsupported: nested function"}); continue; }   // (and not what it makes undeclared)
                 if (!(he[t].diag & (k ? TUD_UNDECLARED : TUD_UNDECL_FUNC))) continue;
-                const uint32_t off = he[t].undecl[2u * k], len = he[t].undecl[2u * k + 1u] < 200u ? he[t].undecl[2u * k + 1u] : 200u;
+                const uint32_t off = he[t].undecl[2u * k], raw = he[t].undecl[2u * k + 1u] & ~UNDECL_MEMBER, len = raw < 200u ? raw : 200u;
                 const char* const src = (off & 0x80000000u) ? he[t].synth_names : (off & 0x40000000u) ? he[t].pch_src : (he[t].wave_src ? he[t].wave_src : ts.d_src);
                 std::string name(len, '?');
                 if (src && len) CUDA_CHECK(cudaMemcpy(&name[0], src + (off & 0x3FFFFFFFu), len, cudaMemcpyDeviceToHost));
                 if (k == 0u && g_implicit_functions) { out.warnings.push_back({t, "implicit declaration of function '" + name + "'"}); continue; }
-                out.errors.push_back({t, k ? "'" + name + "' undeclared" : "implicit declaration of function '" + name + "' (allowed before C99: -std=gnu89)"});
+                out.errors.push_back({t, k && (he[t].undecl[3] & UNDECL_MEMBER) ? "'" + name + "' is a variable where a constant is needed (a structure with members of variable length is unsupported)" : k ? "'" + name + "' undeclared" : "implicit declaration of function '" + name + "' (allowed before C99: -std=gnu89)"});
             }
             if (he[t].diag & TUW_MS_ABI) out.warnings.push_back({t, "a call or a definition of a function with __attribute__((ms_abi)): gpucc uses the System V convention, the call will go wrong"});
             if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
