@@ -47,7 +47,7 @@ suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
 # A jump table whose scratch register is R13 (no base without a displacement): a random program that crashed
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum builtins2 byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -363,6 +363,9 @@ for v in "GPUCC_O2_CHECK=1" "GPUCC_OPT2=0"; do
   for i in $(seq 1 16); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 16 ] && ok "random __int128 programs [$v]" || bad "random __int128 programs [$v]"
 done
+# -S: assembly text that assembles to the same program; -E is refused
+for t in builtins2 switch int128; do $R 60 $G -S tests/hip/$t.c -o $W/$t.S.s > $W/S.log 2>&1 && gcc $W/$t.S.s -o $W/$t.S -lm && gcc -O1 -w tests/hip/$t.c -o $W/$t.Sg -lm && [ "$($W/$t.S)" = "$($W/$t.Sg)" ] && ok "-S $t" || { bad "-S $t"; head -3 $W/S.log; }; done
+! $G -E tests/hip/switch.c > $W/E.log 2>&1 && grep -q "not supported" $W/E.log && ok "-E is refused" || bad "-E is refused"
 # long double: every result bit for bit as from gcc, also with the two halves of the program from different compilers; random programs
 gcc -O1 -w tests/hip/longdouble.c -o $W/ld.g -lm 2>/dev/null && $W/ld.g > $W/ld.want
 for v in "" "-O0"; do $R 60 $G $v tests/hip/longdouble.c -o $W/ld.n -lm > $W/ld.log 2>&1 && timeout 20 $W/ld.n | cmp -s - $W/ld.want && ok "long double $v" || { bad "long double $v"; head -3 $W/ld.log; }; done

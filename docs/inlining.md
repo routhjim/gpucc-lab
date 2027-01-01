@@ -127,6 +127,8 @@ address of one of these functions still gives the library's.
 | `fabs`, `fabsf`, `__builtin_fabs[f]` | the sign bit cleared |
 | `sqrt`, `sqrtf`, `__builtin_sqrt[f]` | `sqrtsd` / `sqrtss`, then the library call only if the result is a NaN |
 | `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`, `long double` is tested on its 80 bits) |
+| `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater`, `isunordered`, `isnormal`, `issubnormal`, `iszero`, `issignaling`, `fpclassify`, `copysign`, `parity`, `clrsb`, `rotateleft`, `bitreverse`, `classify_type`, `[su](add|sub|mul)[l|ll]_overflow`, `_overflow_p` ... | in line, and computed in static initialisers (`src/gpu_builtins.cuh` has the whole list) |
+| `__builtin_` and the name of a library function (`<math.h>`, `<string.h>`, `<stdio.h>`, `<ctype.h>`, the `__..._chk` forms) | a call of that function, the arguments converted to the types of its parameters |
 | `__builtin_assume_aligned(p, n[, offset])` | `p` |
 | `memcpy`, `memmove`, `memset` with a small constant size | plain moves |
 
