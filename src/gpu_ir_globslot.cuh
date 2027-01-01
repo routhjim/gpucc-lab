@@ -378,19 +378,19 @@ __device__ __noinline__ bool ogs_stage(SY& sy, uint32_t lane, IrOp* __restrict__
     const uint32_t used = sy.or_all(my_ld);
     for (uint32_t i = c_s; i < c_e; i++) { const uint32_t q = OGS_O(i) & 0xFFu; if (q && !((used >> (q - 1u)) & 1u)) OGS_O(i) &= ~OGS_SLOT; }
     sy.sync();
-    if (!ogs_backward(sy, P, S, n, c_s, c_e, false)) return false;
-    // (H of an op is its own chunk's, V and A of the op in front are not written here)
+    // A load in front of an inner loop whose value the loop around it brings along is none; then (V, which looks past those) whether anybody reads it.
     for (uint32_t t = c_s; t < c_e; t++) {
         const uint32_t h = OGS_H(t);
         if (h == 0u) continue;
-        const uint32_t q = OGS_O(t - 1u) & 0xFFu, before = (OGS_A(t - 1u) & ~OGS_X(t - 1u)) | (q ? 1u << (q - 1u) : 0u);
-        // (a place whose slot nobody reads needs no value; one that has it already needs no load)
-        OGS_J(t) = h & OGS_V(t) & OGS_A(t) & ~before;
+        const uint32_t q = OGS_O(t - 1u) & 0xFFu;
+        OGS_J(t) = h & OGS_A(t) & ~((OGS_A(t - 1u) & ~OGS_X(t - 1u)) | (q ? 1u << (q - 1u) : 0u));
     }
     sy.sync();
-    uint32_t my_h = 0u;
-    for (uint32_t t = c_s; t < c_e; t++) if (OGS_H(t) != 0u) { if (OGS_H(t) != OGS_J(t)) my_h = 1u; OGS_H(t) = OGS_J(t); }
-    if (sy.any(my_h != 0u) && !ogs_backward(sy, P, S, n, c_s, c_e, false)) return false;       // (what is not loaded there comes from further up)
+    for (uint32_t t = c_s; t < c_e; t++) if (OGS_H(t) != 0u) OGS_H(t) = OGS_J(t);
+    sy.sync();
+    if (!ogs_backward(sy, P, S, n, c_s, c_e, false)) return false;
+    for (uint32_t t = c_s; t < c_e; t++) OGS_H(t) &= OGS_V(t);
+    sy.sync();
     for (uint32_t i = c_s; i < c_e; i++) {
         const uint32_t q = OGS_O(i) & 0xFFu;
         if (q == 0u || (OGS_O(i) & OGS_SLOT) || (OGS_O(i) & (OGS_LD | OGS_CST)) == (OGS_LD | OGS_CST)) continue;

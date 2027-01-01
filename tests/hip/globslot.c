@@ -30,6 +30,7 @@ N int loopw(int n) { int r = 0; ga = 0; gb = 0; for (int i = 0; i < n; i++) { if
 N int loop2(int n) { int r = 0; for (st = 0; st < n; st++) for (ga = 0; ga < st; ga++) { if (ga == 5) break; if (st & 1) continue; r += ga * st; } return r + st + ga; }
 N int loopc(int n) { int r = 0; for (ga = 0; ga < n; ga++) { if (ga % 5 == 4) ext(); r += ga; if (r > 100000) return ga; } return r; }
 N int loopp(int n) { int r = 0; for (ga = 0; ga < n; ga++) { if (r & 1) *pi += 1; r += ga; } return r; }
+N int nest(int n) { int r = 0; for (int i = 0; i < n; i++) for (int j = 0; j < n + i; j++) r += *pi * 2 + j; if (r & 1) r ^= *pi; return r; }      // the inner loop's load is the outer one's
 N int zero(int n) { int r = 1; while (n-- > 0) { if (n > 3) ga++; r += ga; } return r + ga; }
 N int dw(int n) { ga = 1; do { ga += n; if (ga & 8) gb = ga; } while (--n > 0); return ga + gb; }
 N int jump(int v) { ga = v; gb = 0; if (setjmp(jb)) { return ga * 10 + gb; } ga = v + 1; if (v & 1) { gb = 5; longjmp(jb, 1); } ga = v + 2; gb = 6; longjmp(jb, 2); }
@@ -49,6 +50,6 @@ int main(void) {
     signal(SIGUSR1, onsig);
     for (int k = 0; k < 40; k++) { tab[k & 15] += k * 1000; code(); } printf("%d %d %d %d %d %d %d %d %d\n", ax, bx, cx, dx, si, tmp, x1a2, res, ix);
     for (int v = 0; v < 8; v++) { sel = v; T(arms(v)); T(armp(v)); T(arma(v)); T(armw(v)); T(armc(v)); T(armv(v)); T(armt(v)); T(armasm(v)); T(uni(v)); T(mem(v)); T(idx(v, v * 3)); T(idx(3, v)); T(idx(2, v)); T(ext8(v * 31 - 90)); T(cst(v));
-        T(loopr(v * 3)); T(loopw(v * 2)); T(loop2(v)); T(loopc(v * 5)); T(loopp(v * 4)); T(zero(v)); T(dw(v)); T(jump(v)); T(sig(v)); T(sw(v)); T(go(v)); T(dbl(v)); T(farr(v, 9)); T(rd(v)); T(dead(v & 1)); T(str('a' + v)); T(many(v * 7)); }
+        T(loopr(v * 3)); T(loopw(v * 2)); T(loop2(v)); T(loopc(v * 5)); T(loopp(v * 4)); T(zero(v)); T(nest(v)); T(dw(v)); T(jump(v)); T(sig(v)); T(sw(v)); T(go(v)); T(dbl(v)); T(farr(v, 9)); T(rd(v)); T(dead(v & 1)); T(str('a' + v)); T(many(v * 7)); }
     printf("%d %d\n", (int)hits, memcmp(&gs, "", 1)); return 0;
 }
