@@ -20,6 +20,7 @@ as if every word were 0.
 | 8-18 | struct id: the struct type whose direct member the lvalue is (0 = none) |
 | 19-31 | byte offset of that member in its struct |
 | 4 | on a call: the callee writes no memory the program can read back |
+| 5 | on a call: the callee takes nothing and returns the same pointer every time |
 
 Type classes: 1 `short`, 2 `int`, 3 `long` / `long long`, 4 any pointer, 5 `float`, 6 `double`,
 7 "ordinary access that may alias every type" (character types, `_Bool`, `long double`, a member
@@ -112,6 +113,23 @@ Also by name, hosted code only, and only when the file does not define the funct
 `labs`, `llabs`, the `<ctype.h>` functions and their table accessors, `__errno_location`, `fabs`,
 `floor`, `ceil`, `trunc` and their `float` variants. Functions that set `errno` are not on the list.
 
+### Calls that return the same pointer
+
+`__ctype_b_loc`, `__ctype_tolower_loc`, `__ctype_toupper_loc` (behind `isspace()` and its relatives) and `__errno_location`
+(behind `errno`), hosted code only and not when the file defines the name itself: one call in front of a loop serves the
+loop (`src/gpu_cg_constcall.cuh`). The code generator does it itself when the loop ends, before the optimizer sees the code, so a
+loop without another call then has every register. In files whose live code names one of these functions every loop
+gets eight dead ops and a frame slot in front of it; at the end of the loop the function of the first such call that is not on a cold
+path moves there, and its calls in the loop become loads of the slot. The call in front of an inner loop moves on in front of the
+outer one the same way. What the pointer points to is loaded as before.
+
+- Not when control can enter the loop past its top (a label in it, a `case` of a switch around it).
+- One function per loop: a second one stays, or moves out of an inner loop only.
+- The call is now made when the loop would not have reached it. It has no effect, and costs about a nanosecond per loop entry.
+
+SQLite's shell (`quickscan`, one call per character of the input): -2.8% cycles, -0.9% instructions over the whole program.
+`GPUCC_FE_OFF=8` switches it off. Tests: `tests/hip/constcall.c`, `tests/hip/fuzz_tricks.py`.
+
 ## Aliasing rules
 
 `irf_may_alias()` in `src/common.cuh` answers "may these two accesses overlap" for two fact words
@@ -203,13 +221,39 @@ that a chunk boundary inside a loop body does not cut every iteration's knowledg
 of its gain). `GPUCC_OPT2B` bit 27 restricts the stage to code inside loops (by the facts); that is
 off by default, it saves 1 ms on SQLite and loses the gain on Lua.
 
-Access facts end where ops start to move: before loop inversion and the loop stage the driver
+Access facts end where ops start to move: behind loop inversion and `o2p_stage`, in front of the loop stage, the driver
 clears the access part of every word (loop depth and cold bit stay, they describe the place).
 
 What it is worth is less than the study estimated (numbers in docs/progress-amd.md): in code that
 was generated one expression at a time, a repeated load mostly turns into a register copy, which
 is cheaper but still an instruction; it disappears only where the copy can be propagated into its
 readers.
+
+## Loops (`o2p_stage`, `src/gpu_ir_loopmem.cuh`)
+
+Nothing that `o2m_stage` remembers lives through a loop. This stage looks at the innermost loops alone: a place `[r + d]` that the loop
+reads in every iteration is loaded into a free register in front of the loop, every load of it becomes a copy of that register,
+and every store to it stays and writes the register too. What it saves is the wait: `++s->pos` in iteration n + 1 reads what iteration n
+stored, and the core needs several cycles to hand a store to a load. The number of instructions hardly changes.
+
+- **The stores are not moved to the exits.** That needs an op on every exit and a proof, per exit, that the source has stored on
+  the way there (C11 allows no store on a path that has none). Tried by hand on `deflate_slow`: keeping the loads away gives -4.9%
+  cycles on zlib, keeping both away -6.0%.
+- **Aliasing**: every access of the place has the same fact word and width; no store in the loop may overlap it (same base: byte
+  ranges; else `irf_may_alias()`, rules R1 and R2, so nothing between different types under `-fno-strict-aliasing`; a store into the frame
+  counts where an address was taken). No calls, no vector code, no access of class 0 through a pointer (it may be an atomic one, and
+  nothing may be loaded in front of an acquire).
+- **The load must be safe** where the source would not have made it: accesses that are certain once the loop is entered cover the place
+  or enclose it within a page, or one of them is a later member of the same object. The stage runs behind loop inversion for that:
+  the body of `while (c) ...` is then certain to run where the load stands. Loop inversion carries the fact words along.
+- **Registers**: one that the loop does not name and that is free at its top. First come places that the loop also stores; places it
+  only reads take a register only if another one stays free.
+- **Order**: liveness, the stage, value pass, dead code removal and coalescing for the functions it changed.
+
+zlib: -9.1% cycles at the same number of instructions (`deflate_slow`: `strstart`, `prev_length`, `ins_h`); 70 of 1743 functions of SQLite change; 2 ms
+more for sqlite3.c. `GPUCC_LOOPMEM=0` switches it off. Left: places `[r + i * s]` with an `i` the loop does not change, globals (their
+address is taken in the loop until the loop stage moves it out), loops with calls.
+Tests: `tests/hip/loopmem.c`, `tests/hip/fuzz_tricks.py`.
 
 ## Loop depth and cold marks in the frame-slot stage
 
@@ -232,7 +276,7 @@ readers.
 - **A pass that writes a load, store or call to an index other than its own must copy the word of
   the op it moves, or clear the access part of the word at the new index** (`F[i] &=
   IRF_PLACE_MASK`). A stale access part on a memory op is a silent wrong-code bug.
-- The fact words end in front of loop inversion, the loop stage and the combiner, but "this access is not
+- The fact words end behind loop inversion and `o2p_stage`, in front of the loop stage and the combiner, but "this access is not
   volatile" does not: the recorder also sets `IR_FL_PLAIN` (bit 1 of `IrOp::flags`) on every load and
   store that gets an access class, and that bit moves with the op. A pass that builds a memory op from
   another one takes the bit from the op whose access it is, never from the slot it writes to. Without

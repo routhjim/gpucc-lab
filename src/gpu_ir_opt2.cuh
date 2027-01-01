@@ -50,14 +50,19 @@
 #define O2_TGT_MEM_RENAME 0x100u
 #define O2_TGT_EXIT  0x800u         // not the target: o2e_stage is on (GPUCC_EARLY_EXIT=0: off)
 #define O2_TGT_XSLOT 0x400u         // not the target: o2_xslot_stage is on (both pass masks are full)
+#define O2_TGT_LMEM  0x8000u        // not the target: o2p_stage is on (GPUCC_LOOPMEM=0: off)
 #define O2_TGT_RANGES 0x2000u       // not the target: o2_range_stage is on
 #define O2_TGT_CHECK 0x4000u        // not the target: the stages check each other's promises (GPUCC_O2_CHECK, see o2_check_live)
-#define O2_TGT_VREG   0x8000u       // not the target: GPUCC_VREGS: opt2_run stops behind the loop stage, k_vreg and k_vreg_tail go on
 #define O2_TGT_RSPLIT 0x1000u       // ... and may keep a value in a register in parts of its live range
 // Every flag of this word has a bit of its own (branches have picked the same one three times). Add new flags here.
-static_assert((0xFFu + O2_TGT_MEM_RENAME + 0x200u /* O2_TGT_BMI2 */ + O2_TGT_XSLOT + O2_TGT_EXIT + O2_TGT_RSPLIT + O2_TGT_RANGES + O2_TGT_CHECK + O2_TGT_VREG) ==
-              (0xFFu | O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES | O2_TGT_CHECK | O2_TGT_VREG), "O2_TGT_* flags overlap");
-static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES | O2_TGT_CHECK | O2_TGT_VREG) >> 16) == 0u, "bits 16 and up belong to GPUCC_OPT2C");
+static_assert((0xFFu + O2_TGT_MEM_RENAME + 0x200u /* O2_TGT_BMI2 */ + O2_TGT_XSLOT + O2_TGT_EXIT + O2_TGT_RSPLIT + O2_TGT_RANGES + O2_TGT_CHECK + O2_TGT_LMEM) ==
+              (0xFFu | O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES | O2_TGT_CHECK | O2_TGT_LMEM), "O2_TGT_* flags overlap");
+static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT_RSPLIT | O2_TGT_RANGES | O2_TGT_CHECK | O2_TGT_LMEM) >> 16) == 0u, "bits 16 and up belong to GPUCC_OPT2C");
+// The first word is full. Switches from here on go into the second one (kernel argument opt2_sw, `sw2` in opt2_run), each with a bit of its own.
+#define O2_SW_VREG    0x1u          // GPUCC_VREGS: opt2_run stops behind the loop stage, k_vreg and k_vreg_tail go on
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG};      // all of them: add yours
+constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
+static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
 #define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
 #define O2B_TSEL       32u          // passes2: not a pass of this file: the target's instruction selection on the final IR
@@ -1677,6 +1682,14 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                 break;
             }
             case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
+                // (`(1u << k) + 1` with a k the parser did not see as a constant)
+                if ((passes & 131072u) && flags_dead && o.r1 != RCX && V.is_const(RCX) && V.is_const(o.r1)) {
+                    const uint32_t a = (uint32_t)V.cval[o.r1], k = (uint32_t)V.cval[RCX] & 31u;
+                    res = 1; res_c = (uint64_t)((o.op == IR_SHL_CL32) ? (a << k) : (o.op == IR_SHR_CL32) ? (a >> k) : (uint32_t)((int32_t)a >> k));
+                    o = o2_mk_movi(o.r1, res_c, fl); changed = true;
+                    break;
+                }
+                res_zx = true; break;
             case IR_BSWAP32: case IR_POPCNT32:
                 res_zx = true; break;
             case IR_CALL_SYM: case IR_REP_MOVSB: case IR_REP_STOSB:
@@ -5846,20 +5859,11 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
     return my_chg;
 }
 
+// What o2m_stage and o2p_stage need to know of the function: the jump sources of every op (O2M_JMIN / O2M_JMAX, which the caller has
+// cleared), the part of the frame whose address is taken, and the registers that may take a value.
 template <class SY>
-__device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
-                                 uint32_t* __restrict__ S, uint32_t* __restrict__ F, const IrFuncMeta* fm,
-                                 uint32_t c_s, uint32_t c_e, uint32_t passes2) {
-    // ---- jump sources of every op, and the part of the frame whose address is taken ----
-    // (with O2B_MEM_LOOPS the stage only looks at code inside loops: that is where the executed
-    //  instructions are, and most functions have none - they cost one look at their fact words)
-    const bool loops_only = (passes2 & O2B_MEM_LOOPS) != 0u;
-    uint32_t my_hot = loops_only ? 0u : 1u;
-    for (uint32_t i = c_s; i < c_e; i++) {
-        O2M_JMIN(i) = 0xFFFFFFFFu; O2M_JMAX(i) = 0u;
-        if (F[i] & IRF_DEPTH_MASK) my_hot = 1u;
-    }
-    if (!sy.any(my_hot != 0u)) return false;
+__device__ inline void o2m_escapes(SY& sy, const IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e,
+                                   O2MCtx& cx, const IrFuncMeta* fm) {
     uint32_t my_all = 0u, my_hi = 0u, my_nlo = 0u;   // escaped frame bytes [lo, hi), displacements + 2^31 (my_nlo = ~lo)
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
@@ -5898,8 +5902,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     }
     const bool esc_all = (sy.or_all(my_all) & 1u) != 0u;
     const uint32_t esc_hi = sy.max_all(my_hi), esc_lo = ~sy.max_all(my_nlo);
-    O2MCtx cx;
-    cx.esc_lo = esc_lo; cx.esc_hi = esc_hi; cx.esc_all = esc_all; cx.passes2 = passes2; cx.dirty = 0u;
+    cx.esc_lo = esc_lo; cx.esc_hi = esc_hi; cx.esc_all = esc_all; cx.dirty = 0u;
     // registers a value may be parked in: the call-clobbered ones, and call-preserved ones the function saves anyway
     cx.park_g = O2_CALLER_SAVED;
     if (fm != nullptr) {
@@ -5910,6 +5913,24 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
         if (m & 8u) cx.park_g |= O2_G(R14);
         if (m & 16u) cx.park_g |= O2_G(R15);
     }
+}
+template <class SY>
+__device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
+                                 uint32_t* __restrict__ S, uint32_t* __restrict__ F, const IrFuncMeta* fm,
+                                 uint32_t c_s, uint32_t c_e, uint32_t passes2) {
+    // ---- jump sources of every op, and the part of the frame whose address is taken ----
+    // (with O2B_MEM_LOOPS the stage only looks at code inside loops: that is where the executed
+    //  instructions are, and most functions have none - they cost one look at their fact words)
+    const bool loops_only = (passes2 & O2B_MEM_LOOPS) != 0u;
+    uint32_t my_hot = loops_only ? 0u : 1u;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        O2M_JMIN(i) = 0xFFFFFFFFu; O2M_JMAX(i) = 0u;
+        if (F[i] & IRF_DEPTH_MASK) my_hot = 1u;
+    }
+    if (!sy.any(my_hot != 0u)) return false;
+    O2MCtx cx;
+    o2m_escapes(sy, ops, n, S, c_s, c_e, cx, fm);
+    cx.passes2 = passes2;
     uint32_t touched = 0u;
     uint32_t my_chg = o2m_scan(ops, L, S, F, n, c_s, c_e, cx, touched);
     // Once more with the boundaries half a chunk further up (as the push / pop pass does): a table
@@ -5930,6 +5951,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_cgfix.cuh"   // cgfix: late clean-ups of pointer steps and counted loops (GPUCC_OPT2B bits 24..)
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
 #include "gpu_ir_ranges.cuh"  // general-purpose slots again, a register per live range (o2_range_stage)
+#include "gpu_ir_loopmem.cuh" // memory a loop reads again and again, in a register (o2p_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_exit.cuh"   // early exits in front of the prologue (o2e_stage)
 #include "gpu_ir_latefold.cuh"   // late folding, around it (o2f_facts_stage, o2f_stage)
@@ -5950,8 +5972,11 @@ __device__ inline void o2_remark(SY& sy, IrOp* __restrict__ ops, uint32_t n, uin
 
 // Code no path from the entry reaches goes away (a branch on a constant leaves its other arm behind,
 // `if (sizeof(void*) == 4) f(&s);`): dead code would count as a use of what it names.
+// What is left falls into the code behind it, so L has to say there what is live in that code. It is not enough that
+// nothing reaches the hole: a later pass may drop a `jmp` over it, and then a chunk that ends inside the hole takes
+// what the code behind it needs for dead.
 template <class SY>
-__device__ __noinline__ bool o2_unreach_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, O2Pre* __restrict__ P,
+__device__ __noinline__ bool o2_unreach_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P,
                                         uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
     for (uint32_t i = c_s; i < c_e; i++) S[O2S_W * i] = (i == 0u) ? 1u : 0u;
     bool again = !sy.any(false);
@@ -5974,7 +5999,16 @@ __device__ __noinline__ bool o2_unreach_stage(SY& sy, uint32_t lane, IrOp* __res
         if (S[O2S_W * i] || op == IR_NOP || op == IR_CLABEL || op == IR_FRAME_KILL || op == IR_LEAVE || op == IR_RET || op == IR_UD2) continue;
         ops[i].op = IR_NOP; P[i] = O2Pre{0u, 0u, 0u}; my_chg = 1u;
     }
-    return sy.any(my_chg != 0u);
+    if (!sy.any(my_chg != 0u)) return false;
+    for (again = true; again;) {
+        uint32_t my_ch = 0u, nxt = (c_e < n) ? L[c_e] : 0u;
+        for (uint32_t i = c_e; i-- > c_s;) {
+            if (!S[O2S_W * i] && !(P[i].nx & O2_NX_STOP) && (nxt & ~L[i])) { L[i] |= nxt; my_ch = 1u; }
+            nxt = L[i];
+        }
+        again = sy.any(my_ch != 0u);
+    }
+    return true;
 }
 
 // `lea r,[rbp+D]` and the accesses through r further down in the same straight run: [r + d] -> [rbp + D + d].
@@ -6049,23 +6083,10 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
                                            uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e, bool cuts, IrFuncMeta* fm, uint32_t what) {
     if (S == nullptr || fm == nullptr) return;
     #define O2C_X(i) S[O2S_W * (i)]
-    #define O2C_R(i) S[O2S_W * (i) + 1u]   // reachable: o2_unreach_stage leaves NOPs, which seem to fall into the code behind them
     sy.sync();
-    for (uint32_t i = c_s; i < c_e; i++) { O2C_X(i) = 0u; O2C_R(i) = (i == 0u) ? 1u : 0u; }
+    for (uint32_t i = c_s; i < c_e; i++) O2C_X(i) = 0u;
     sy.sync();
     bool again = true;
-    for (uint32_t it = 0; again && it < 400u; it++) {
-        uint32_t my = 0u;
-        for (uint32_t i = c_s; i < c_e; i++) {
-            if (!O2C_R(i)) continue;
-            const uint32_t nx = o2_pre(ops[i], o2_du(ops[i]), n).nx, bt = nx & O2_NX_OUT;
-            if (!(nx & O2_NX_STOP) && i + 1u < n && !O2C_R(i + 1u)) { O2C_R(i + 1u) = 1u; my = 1u; }
-            if (bt && bt != O2_NX_OUT && !O2C_R(bt - 1u)) { O2C_R(bt - 1u) = 1u; my = 1u; }
-        }
-        again = sy.any(my != 0u);
-    }
-    if (!again) again = true;
-    else { o2_check_fail(fm, O2CHK_NOT_DONE, 0u, 0u); return; }
     for (uint32_t it = 0; again && it < 400u; it++) {
         uint32_t my = 0u;
         for (uint32_t i = c_e; i-- > c_s;) {
@@ -6087,12 +6108,11 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
             if (bt == 0u || bt == O2_NX_OUT) continue;
             at = bt - 1u;
         }
-        const uint32_t m = O2C_R(at) ? O2C_X(at) & ~L[at] : 0u;
+        const uint32_t m = O2C_X(at) & ~L[at];
         if (m) { o2_check_fail(fm, what, at, m); break; }
     }
     sy.sync();
     #undef O2C_X
-    #undef O2C_R
 }
 #define O2_CHECK_LIVE(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, false, fm, what); } while (0)
 #define O2_CHECK_CUTS(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, true, fm, what); } while (0)
@@ -6197,7 +6217,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use,
                                 uint32_t* __restrict__ S = nullptr, IrFuncMeta* fm = nullptr,
                                 uint32_t* __restrict__ W = nullptr, uint32_t passes2 = O2B_DEFAULT, uint32_t tgt = 4u,
-                                uint32_t* __restrict__ F = nullptr) {   // F: front-end facts, one word per op (IRF_*), or null
+                                uint32_t* __restrict__ F = nullptr, uint32_t sw2 = 0u) {   // F: front-end facts, one word per op (IRF_*), or null; sw2: O2_SW_*
     if (!(passes2 & O2B_FACTS)) F = nullptr;
     if (n < 8u || L == nullptr) return;
     if (n >= O2S_BATCH_MAX_N) passes2 &= ~O2B_SPLIT;   // (the longest functions decide the compile time)
@@ -6310,7 +6330,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             // kept exact. o2_leafold_stage puts the addresses into the accesses.)
             if (!addr_done && (passes2 & O2B_SPLIT) && (passes2 & O2B_ADDRSLOT)) {
                 addr_done = true;
-                o2_unreach_stage(sy, lane, ops, n, P, S, c_s, c_e);
+                o2_unreach_stage(sy, lane, ops, n, L, P, S, c_s, c_e);
                 sy.sync();
                 o2_remark(sy, ops, n, c_s, c_e);
                 o2_addrflow_run(sy, lane, ops, n, P, S, c_s, c_e, W);
@@ -6355,7 +6375,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             O2_CHECK_LIVE(O2CHK_MEM);
         }
         if (round <= 1) {
-            if (round == 1 && S != nullptr && (passes2 & O2B_SPLIT)) { o2_unreach_stage(sy, lane, ops, n, P, S, c_s, c_e); sy.sync(); }
+            if (round == 1 && S != nullptr && (passes2 & O2B_SPLIT)) { o2_unreach_stage(sy, lane, ops, n, L, P, S, c_s, c_e); sy.sync(); }
             // (after the value pass of round 0 has put every frame address into one `lea`; the one of this
             //  round folds the addresses this stage hands out)
             if (round == 1 && S != nullptr && W != nullptr && (passes2 & O2B_ADDRSLOT)) {
@@ -6470,13 +6490,6 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         }
     }
 
-    // ---- step 3 (docs/facts.md): from here on ops are copied and moved (loop inversion, the loop stage)
-    //      without their fact words. What a word says about the place (loop depth, cold) holds for
-    //      whatever op lands there; what it says about one access does not, so that part goes. ----
-    if (F != nullptr) {
-        for (uint32_t i = c_s; i < c_e; i++) F[i] &= ((tgt & O2_TGT_VREG) && (ops[i].op == IR_JMP || ops[i].op == IR_JCC)) ? (IRF_PLACE_MASK | IRF_SWITCH) : IRF_PLACE_MASK;
-        sy.sync();
-    }
     // 7. loop inversion: `top: <h1..hk>; jcc exit; body...; jmp top; exit:` gets the test at the bottom.
     //    The header (at most 3 ops and the JCC) is copied over the JMP and the dead slots before it:
     //    `...; <h1..hk>; j!cc body; exit:`. Headers are never written here (a header holds no JMP, so
@@ -6488,14 +6501,14 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             const uint32_t t = (uint32_t)ops[i].imm;
             if (t >= i) continue;
             // header
-            IrOp h[4]; int k = 0; uint32_t hj = t; bool ok = false;
+            IrOp h[4]; uint32_t hx[4]; int k = 0; uint32_t hj = t; bool ok = false;
             for (; hj < i && hj < t + 12u; hj++) {
                 const IrOp q = ops[hj];
                 if (q.op == IR_NOP) continue;
                 if (q.op == IR_JCC) { ok = (q.r1 <= 15u); break; }
                 const uint32_t pr = o2_du(q).prop;
                 if (k >= 3 || q.op == IR_CLABEL || (pr & (O2P_STOP | O2P_BRANCH | O2P_BAIL | O2P_CALL))) break;
-                h[k++] = q;
+                hx[k] = hj; h[k++] = q;
             }
             if (!ok) continue;
             // the conditional exit must be the code right after the JMP
@@ -6533,7 +6546,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 }
                 if (can && nf == k) {
                     uint32_t w = p;
-                    for (uint32_t x = p; x < i; x++) if (ops[x].op != IR_NOP) { const IrOp q = ops[x]; ops[w++] = q; }
+                    for (uint32_t x = p; x < i; x++) if (ops[x].op != IR_NOP) { const IrOp q = ops[x]; if (F != nullptr) F[w] = F[x]; ops[w++] = q; }
                     for (; w < i; w++) ops[w] = IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
                     free_slots = true;
                 }
@@ -6543,6 +6556,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 IrOp q = h[c];
                 q.flags = (uint8_t)((q.flags & (0x30u | IR_FL_PLAIN)) | (ops[s0 + (uint32_t)c].flags & 1u));
                 ops[s0 + (uint32_t)c] = q;
+                if (F != nullptr) F[s0 + (uint32_t)c] = F[hx[c]];
             }
             ops[i] = IrOp{IR_JCC, (uint8_t)(ops[hj].r1 ^ 1u), 0, (uint8_t)(ops[i].flags & 1u), 0u, (uint64_t)(hj + 1u)};
             my_inv = 1u;
@@ -6561,9 +6575,32 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         }
     }
 
+    // Memory a loop reads again and again, in a register (gpu_ir_loopmem.cuh): behind loop inversion, which carries the fact words
+    // along, because then the body is certain to run once its first op is reached. The copies it leaves go the usual way.
+    if (F != nullptr && S != nullptr && (tgt & O2_TGT_LMEM) && (passes & 6u) == 6u) {
+        if (o2p_stage(sy, lane, ops, n, L, P, S, F, fm, c_s, c_e) && o2l_liveness(sy, ops, n, L, P, c_s, c_e)) {
+            o2_values_chunk(ops, L, n, c_s, c_e, passes);
+            sy.sync();
+            if (o2l_liveness(sy, ops, n, L, P, c_s, c_e)) {
+                o2_dce_chunk(ops, L, n, c_s, c_e);
+                sy.sync();
+                if (passes & O2T_COAL) o2t_coalesce_chunk(ops, L, n, c_s, c_e);
+            }
+        }
+        sy.sync();
+    }
+
+    // ---- step 3 (docs/facts.md): from here on ops are copied and moved (the loop stage)
+    //      without their fact words. What a word says about the place (loop depth, cold) holds for
+    //      whatever op lands there; what it says about one access does not, so that part goes. ----
+    if (F != nullptr) {
+        for (uint32_t i = c_s; i < c_e; i++) F[i] &= ((sw2 & O2_SW_VREG) && (ops[i].op == IR_JMP || ops[i].op == IR_JCC)) ? (IRF_PLACE_MASK | IRF_SWITCH) : IRF_PLACE_MASK;
+        sy.sync();
+    }
+
     // (Not frame addresses, if k_vreg comes next: it takes a local for out of reach once its scope has ended, and an
     //  address moved out of a loop outlives the scopes inside. The mark, a segment prefix, keeps the stage off.)
-    if ((tgt & O2_TGT_VREG) && fm != nullptr) {
+    if ((sw2 & O2_SW_VREG) && fm != nullptr) {
         if (lane == 0u) {
             fm->frame0 = 0u;
             for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
@@ -6573,7 +6610,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     }
     // loop stage: loop-invariant code out of loops (leaves the branch-target marks exact)
     if ((passes & (1u << 20)) && S != nullptr) o2_loop_stage(sy, lane, ops, n, L, P, S, fm, passes, c_s, c_e);
-    if ((tgt & O2_TGT_VREG) && fm != nullptr) {
+    if ((sw2 & O2_SW_VREG) && fm != nullptr) {
         for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags &= (uint8_t)~0x10u;
         if (lane == 0u) fm->vr = 1u;
         sy.sync();
@@ -6586,9 +6623,9 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
                                  O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use = 0u,
                                  uint32_t* __restrict__ S = nullptr, IrFuncMeta* fm = nullptr,
                                  uint32_t* __restrict__ W = nullptr, uint32_t passes2 = O2B_DEFAULT, uint32_t tgt = 4u,
-                                 uint32_t* __restrict__ F = nullptr) {
+                                 uint32_t* __restrict__ F = nullptr, uint32_t sw2 = 0u) {
     O2SyncWarp sy;
-    opt2_run(sy, lane, ops, n, L, P, passes, ret_use, S, fm, W, passes2, tgt, F);
+    opt2_run(sy, lane, ops, n, L, P, passes, ret_use, S, fm, W, passes2, tgt, F, sw2);
 }
 
 // Control words shared by the opt2 kernels (see k_opt2_measure and k_arch_d_opt_regalloc).
@@ -6609,7 +6646,7 @@ __global__ void k_opt2_big(const uint32_t* __restrict__ d_list, IrOp* __restrict
                            uint32_t* __restrict__ d_opt2_slot, IrFuncMeta* __restrict__ d_meta,
                            uint32_t* __restrict__ d_opt2_work,     // O2S_WORK words per block
                            uint32_t passes2, uint32_t tgt,
-                           uint32_t* __restrict__ d_ir_facts = nullptr) {   // F: one word per op of the IR arena, or null
+                           uint32_t* __restrict__ d_ir_facts = nullptr, uint32_t opt2_sw = 0u) {   // F: one word per op of the IR arena, or null
     __shared__ uint32_t s_f[9];
     if (threadIdx.x & 31u) return;
     const uint32_t* e = d_list + O2C_ENT * blockIdx.x;
@@ -6620,5 +6657,5 @@ __global__ void k_opt2_big(const uint32_t* __restrict__ d_list, IrOp* __restrict
     opt2_run(sy, threadIdx.x >> 5, d_ir_arena + off, len, d_opt2_scratch + off, d_opt2_pre + pre_off, passes, ret_use,
              d_opt2_slot ? d_opt2_slot + O2S_W * (size_t)pre_off : nullptr, d_meta + e[4],
              d_opt2_work ? d_opt2_work + O2S_WORK * (size_t)blockIdx.x : nullptr, passes2, tgt,
-             d_ir_facts ? d_ir_facts + off : nullptr);
+             d_ir_facts ? d_ir_facts + off : nullptr, opt2_sw);
 }
