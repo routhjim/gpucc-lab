@@ -457,6 +457,16 @@ __device__ __forceinline__ uint32_t tu_make_addr_space(TuEnv& env, uint32_t tid,
     return tu_alloc_type(env, tr);
 }
 
+// `typedef T X __attribute__((aligned(n)))`: the type with this alignment, smaller or larger than T's own, and T's size.
+static constexpr uint8_t TYF_ALIGNED = 0x80;   // TypeRec::is_packed of such a type: the alignment is not that of the elements (arrays)
+__device__ __noinline__ uint32_t tu_typedef_aligned(TuEnv& env, uint32_t tid, uint32_t align) {
+    if (align == 0u || tid >= env.max_types || env.types[tid].kind == TY_FUNC || env.types[tid].kind == TY_VOID) return tid;
+    TypeRec t = env.types[tid];
+    if (t.align == align) return tid;
+    t.align = (uint16_t)align; t.is_packed |= TYF_ALIGNED; t.ptr_tid = UINT32_MAX;
+    return tu_alloc_type(env, t);
+}
+
 __device__ __forceinline__ uint32_t tu_make_array(TuEnv& env, uint32_t elem, uint32_t len, bool complete) {
     const TypeRec& et = env.types[elem];
     TypeRec t{};
