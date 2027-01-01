@@ -266,7 +266,7 @@ struct BlockFn { uint32_t s, lp, rp, lb, rb; };      // a static function: its d
 class Rewriter {
     friend class BlockVec;
     bool block(uint32_t q, uint32_t fend, std::string& out, std::string& what);     // gpu_block_vec.hpp
-    std::unordered_map<std::string_view, BlockFn> block_fn, sum_fn;
+    std::unordered_map<std::string_view, BlockFn> block_fn, sum_fn, expr_fn;
     // ---- lanes of 16 bits and calls of one-line functions: gpu_vec_word.hpp ----
     std::unordered_map<std::string_view, BlockFn> line_fn;      // static functions that are one `return`
     std::vector<std::pair<std::string, int>> line_par;          // the parameters of the one being read in place of its call, and their values
@@ -418,6 +418,11 @@ public:
                 for (uint32_t j = q; j < fend; j++) fors += T[j].c0 == 'f' && is(j, "for");
                 if (lp > p && fors == 1 && is_name(lp - 1)) sum_fn[tx(lp - 1)] = {p, lp, q - 1, q, fend};
             }
+            if (opt.outer && opt.counter && fend - q < 80 && fend > q + 2 && is(q, "{") && is(q + 1, "return") && is(q - 1, ")")) {      // (for expr_call())
+                uint32_t lp = q - 1; int d = 0;
+                for (; lp > p; lp--) { if (is(lp, ")")) d++; else if (is(lp, "(") && --d == 0) break; }
+                if (lp > p && is_name(lp - 1)) expr_fn[tx(lp - 1)] = {p, lp, q - 1, q, fend};
+            }
             if (!opt.loops) { while (scopes.size() > 1) scopes.pop_back(); p = fend + 1; continue; }
             uint32_t i = q;
             while (i <= fend) {
@@ -490,7 +495,7 @@ public:
                     if (opt.outer && opt.interchange && !fn_asm && fe <= fend && !kept(i)) {
                         const std::string sv_var = var, sv_why = why; const bool sv_ph = past_header;
                         NestRep nr;
-                        if (sum_call(i, fe, nr)) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
+                        if (sum_call(i, fe, nr) || expr_call(i, fe, nr)) { nr.fn = fname; nest_reps.push_back(nr); i = fe; continue; }
                         var = sv_var; why = sv_why; past_header = sv_ph;
                     }
                     if ((opt.interchange || opt.outer) && !fn_asm && fe <= fend) {
@@ -1138,7 +1143,12 @@ private:
         }
         if (is(pos, ".") || is(pos, "->") || is(pos, "++") || is(pos, "--")) return bad("member access or increment");
         if (name == var || (nest_mode && name == var2)) {
-            if (!in_idx && (nest_mode || !opt.counter || is(pos, "["))) return bad("counter used as a value");
+            if (!in_idx && (!opt.counter || is(pos, "["))) return bad("counter used as a value");
+            if (!in_idx && nest_mode) {                          // (for outer_sum(): the lanes' numbers, or the same for all lanes)
+                const Sym* sy = find(name);
+                if (!sy || sy->k != K_I32 || sy->ptr || sy->dims) return bad("counter used as a value");
+                int n = mk(Node::LOOPVAR, -1, -1, t0); N[n].k = K_I32; N[n].ref = name == var ? 0 : 1; nest_counter = true; return n;
+            }
             if (!in_idx) { int n = mk(Node::LOOPVAR, -1, -1, t0); N[n].k = var_k; uses_counter = true; return n; }     // (a vector of its next values)
             if (is(pos, "[")) return bad("counter subscripted");
             int n = mk(Node::LOOPVAR, -1, -1, t0);
@@ -2205,7 +2215,7 @@ private:
     // Both loops must run at least once (tested at run time): the addresses above are then of
     // elements the nest really accesses, and both counters end with the values the original leaves.
     // When a test fails the nest runs as written.
-    bool nest_mode = false;
+    bool nest_mode = false, nest_counter = false;      // (nest_counter: a statement of the nest uses a counter as a value)
     static constexpr long nest_strip = 256;
     std::string var2;           // the inner counter (var: the outer one)
     struct NRef { uint32_t t0 = 0, t1 = 0; int use = 0; bool stored = false, in_s = false; std::string text, name; Sym sym; bool row = false; };   // (64: unsigned arithmetic in a subscript) use: 1 outer, 2 inner, 4 / 8: not in the last subscript or with a factor, 16: some factor (addresses need not grow with the counters), 32: not usable for a stored element (different outer counts might give one element)
@@ -3002,10 +3012,30 @@ private:
     // and is more than half full.
     int outer_class = 0;        // 32, 64: integers of that size; -32, -64: floating point
     static int kclass(Kind k) { return k == K_F32 ? -32 : k == K_F64 ? -64 : k == K_I32 || k == K_U32 ? 32 : k == K_I64 || k == K_U64 ? 64 : 0; }
+    Kind outer_kind(int n) const {                 // the type C gives the value (binary operations carry none in a nest)
+        const Node& nd = N[n];
+        return nd.op == Node::NEG ? kpromote(outer_kind(nd.a)) : nd.op == Node::ADD || nd.op == Node::SUB || nd.op == Node::MUL || nd.op == Node::DIV ? kcommon(outer_kind(nd.a), outer_kind(nd.b)) : nd.k;
+    }
+    bool outer_counts(int n, int which) const { return n >= 0 && ((N[n].op == Node::LOOPVAR && N[n].ref == which) || (N[n].op != Node::REF && (outer_counts(N[n].a, which) || outer_counts(N[n].b, which)))); }
+    // `int` arithmetic on the counters among floating-point values: `1.0 / ((i + j) * (i + j + 1) / 2 + i + 1)`. Lanes of 32 bits, converted as a whole.
+    bool outer_int_ok(int n) const {
+        const Node& nd = N[n];
+        switch (nd.op) {
+            case Node::LOOPVAR: case Node::LIT: case Node::SCAL: return nd.k == K_I32;
+            case Node::NEG: return outer_int_ok(nd.a);
+            case Node::ADD: case Node::SUB: case Node::MUL: return outer_int_ok(nd.a) && outer_int_ok(nd.b);
+            case Node::DIV: { const Node& d = N[nd.b]; return outer_int_ok(nd.a) && d.op == Node::LIT && d.k == K_I32 && d.ival >= 2 && d.ival <= (1u << 30) && !(d.ival & (d.ival - 1)); }
+            default: return false;
+        }
+    }
+    bool outer_is_int(int n) const { return outer_class < 0 && (outer_counts(n, 0) || outer_counts(n, 1)) && outer_int_ok(n); }
     // Can the value be computed in lanes of outer_class, every operation in the type C gives it?
     bool outer_ok(int n) const {
         const Node& nd = N[n];
+        if (outer_is_int(n)) return true;
+        if (outer_class < 0 && nd.op != Node::LIT && kint(outer_kind(n))) return false;       // (`1 / (i + 1)` is an integer)
         switch (nd.op) {
+            case Node::LOOPVAR: return outer_class == 32;
             case Node::LIT: return kclass(nd.k) == outer_class || (nd.k == K_I32 && nd.ival < (1u << 24));
             case Node::SCAL: return kclass(nd.k) == outer_class || (outer_class == 32 && ksize(nd.k) < 4);
             case Node::REF: {
@@ -3023,20 +3053,84 @@ private:
             default: return false;
         }
     }
-    struct Outer { int w, l, c; std::map<std::string, int> inv, once; std::vector<std::vector<int>> slot; std::vector<std::string> sname; };
+    struct Outer { int w, l, c; std::map<std::string, int> inv, once; std::vector<std::vector<int>> slot; std::vector<std::string> sname;
+                   std::vector<int> lane; std::map<std::string, int> uses, kept; bool keep = true; };     // lane: the numbers j of the lanes, one register per vector; uses, kept: see outer_int()
     int outer_slot(const Outer& u, int n) const {
         const std::string nm = N[n].op == Node::REF ? nrefs[N[n].ref].text : N[n].op == Node::SCAL ? N[n].name : std::string();
         for (size_t x = 0; x < u.sname.size(); x++) if (!nm.empty() && u.sname[x] == nm) return (int)x;
         return -1;
     }
     std::string outer_addr(const NRef& r, int off) const { return "(&" + nest_subst(r.t0, r.t1, off ? var + " + " + std::to_string(off) : var, var2, off != 0) + ")"; }
+    std::string outer_key(int n) const {
+        const Node& nd = N[n];
+        if (nd.op == Node::LOOPVAR) return nd.ref ? "k" : "j";
+        if (nd.op == Node::LIT || nd.op == Node::SCAL) return ntext(n);
+        return std::string(nd.op == Node::ADD ? "(+ " : nd.op == Node::SUB ? "(- " : nd.op == Node::MUL ? "(* " : nd.op == Node::DIV ? "(/ " : "(~ ") + outer_key(nd.a) + " " + (nd.b >= 0 ? outer_key(nd.b) : "") + ")";
+    }
+    void outer_uses(Outer& u, int n) const {       // how often each integer operation stands in the value
+        if (n < 0 || N[n].op == Node::REF || N[n].op == Node::LOOPVAR || N[n].op == Node::LIT || N[n].op == Node::SCAL) return;
+        if (outer_int_ok(n) && u.uses[outer_key(n)]++) return;
+        outer_uses(u, N[n].a); outer_uses(u, N[n].b);
+    }
+    // a value of outer_int_ok() in lanes of 32 bits; what the statement uses again stays in its register until the statement is done
+    R outer_int(Outer& u, int n) {
+        if (fail) return {0, false};
+        const Node& nd = N[n];
+        const int l = outer_class == -64 ? 0 : u.l;
+        if (nd.op == Node::LOOPVAR && nd.ref == 0) { if (u.lane[u.c] < 0) u.lane[u.c] = alloc(true); return {u.lane[u.c], false}; }
+        if (nd.op == Node::LOOPVAR) {
+            auto it = u.once.find("#k");
+            if (it != u.once.end()) return {it->second, false};
+            const int d = alloc(false); ins(body, VI_BCAST, 1, d, 0, 0, VK_I32, "(" + var2 + ")"); u.once["#k"] = d;
+            return {d, false};
+        }
+        if (nd.op == Node::LIT || nd.op == Node::SCAL) {
+            const std::string key = "#" + ntext(n);
+            auto it = u.inv.find(key);
+            if (it == u.inv.end()) { const int r = alloc(true); ins(pre, VI_BCAST, 1, r, 0, 0, VK_I32, "(" + ntext(n) + ")"); it = u.inv.emplace(key, r).first; }
+            return {it->second, false};
+        }
+        const std::string key = outer_key(n);
+        if (auto it = u.kept.find(key); it != u.kept.end()) return {it->second, false};
+        R a = outer_int(u, nd.a); int r;
+        if (nd.op == Node::DIV) {                                // by 2^s, towards zero: 2^s - 1 more where negative
+            int s = 1; while (N[nd.b].ival >> (s + 1)) s++;
+            const int t = alloc(false);
+            r = a.owned ? a.r : alloc(false);
+            if (s > 1) ins(body, VI_VPSRAD_I, l, t, a.r, 0, 31);
+            ins(body, VI_VPSRLD_I, l, t, s > 1 ? t : a.r, 0, 32 - s);
+            ins(body, VI_VPADDD, l, r, a.r, t, 0);
+            ins(body, VI_VPSRAD_I, l, r, r, 0, s);
+            release(t, true);
+        } else if (nd.op == Node::NEG) {
+            const int z = alloc(false);
+            r = a.owned ? a.r : alloc(false);
+            ins(body, VI_VPXOR, l, z, z, z, 0); ins(body, VI_VPSUBD, l, r, z, a.r, 0);
+            release(z, true);
+        } else {
+            R b = outer_int(u, nd.b);
+            r = a.owned ? a.r : b.owned ? b.r : alloc(false);
+            ins(body, nd.op == Node::ADD ? VI_VPADDD : nd.op == Node::SUB ? VI_VPSUBD : VI_VPMULLD, l, r, a.r, b.r, 0);
+            if (b.owned && b.r != r) release(b.r, true);
+        }
+        if (u.keep && u.uses[key] > 1) { u.kept[key] = r; return {r, false}; }
+        return {r, true};
+    }
     R outer_gen(Outer& u, int n) {
         if (fail) return {0, false};
         const Node& nd = N[n];
+        if (outer_is_int(n)) {
+            R a = outer_int(u, n);
+            if (fail) return a;
+            const int r = a.owned ? a.r : alloc(false);
+            ins(body, outer_class == -64 ? VI_VCVTDQ2PD : VI_VCVTDQ2PS, u.l, r, 0, a.r, 0);
+            return {r, true};
+        }
         const Kind k = outer_class == -32 ? K_F32 : outer_class == -64 ? K_F64 : outer_class == 32 ? K_I32 : K_I64;
         if (const int x = outer_slot(u, n); x >= 0) return {u.slot[x][u.c], false};
         switch (nd.op) {
             case Node::CAST: return outer_gen(u, nd.a);
+            case Node::LOOPVAR: return outer_int(u, n);
             case Node::LIT: case Node::SCAL: {
                 const std::string key = ntext(n);
                 auto it = u.inv.find(key);
@@ -3122,6 +3216,8 @@ private:
         auto reads = [&](auto&& self, int n, int sl) -> bool { return n >= 0 && (outer_slot(u, n) == sl || self(self, N[n].a, sl) || self(self, N[n].b, sl)); };
         for (auto& st : nstmts) {
             if (!(st.op == 0 || st.op == '+' || st.op == '-' || (st.op == '*' && outer_class != 64) || (st.op == '/' && outer_class < 0)) || !outer_ok(st.val)) return false;
+            if (!st.in_s && outer_counts(st.val, 1)) return false;             // (behind the inner loop, or what the instance before left)
+            if (st.in_s && outer_counts(st.val, 0)) lane = true;
             if (st.in_s && (st.op || reads(reads, st.val, slot_of(st)))) sum = true;
         }
         for (auto& r : nrefs) {
@@ -3213,6 +3309,7 @@ private:
             fail = false; free_regs = 0xFFFFu; temp_regs = 0; pre.clear(); u.inv.clear(); t.clear();
             u.slot.assign(u.sname.size(), {});
             for (auto& sl : u.slot) for (int c = 0; c < copies; c++) sl.push_back(alloc(true));
+            u.lane.assign(copies, -1); u.uses.clear(); u.kept.clear();
             long rest = left;
             bool lap = opt.lap;
             auto starts_old = [&](size_t x) {                    // is the stored element of slot x read before it is assigned?
@@ -3247,6 +3344,7 @@ private:
                         u.once.clear();
                         for (u.c = 0; u.c < nc && !fail; u.c++) {
                             const int d = u.slot[sl][u.c];
+                            if (nest_counter) { for (auto& x : u.kept) release(x.second, true); u.kept.clear(); u.uses.clear(); outer_uses(u, st.val); }
                             if (st.op) { outer_bin(u, st.op == '+' ? Node::ADD : st.op == '-' ? Node::SUB : st.op == '*' ? Node::MUL : Node::DIV, {d, false}, st.val, d); continue; }
                             if (N[st.val].op == Node::LIT && N[st.val].ival == 0 && (kint(N[st.val].k) || strtod(ntext(st.val).c_str(), nullptr) == 0) && ntext(st.val)[0] != '(') { ins(body, VI_VPXOR, u.l, d, d, d, 0); continue; }
                             // (the last operation goes straight into the slot, unless its right side still reads it)
@@ -3257,9 +3355,20 @@ private:
                             release(r.r, r.owned);
                         }
                         for (auto& o : u.once) release(o.second, true);
-                        u.once.clear();
+                        for (auto& x : u.kept) release(x.second, true);
+                        u.once.clear(); u.kept.clear();
                     }
                     if (pt.loop) body += "} ";
+                }
+                for (int c = 0; c < nc; c++) if (u.lane[c] >= 0) {
+                    auto it = u.inv.find("#lanes");
+                    if (it == u.inv.end()) {
+                        const int z = alloc(true);
+                        ins(pre, VI_BCAST, 0, z, 0, 0, VK_I64, "(0x0706050403020100L)"); ins(pre, VI_VPMOVZXBD, 1, z, 0, z, 0);
+                        it = u.inv.emplace("#lanes", z).first;
+                    }
+                    ins(first, VI_BCAST, 1, u.lane[c], 0, 0, VK_I32, "(" + var + " + " + std::to_string(c * w) + ")");
+                    ins(first, VI_VPADDD, 1, u.lane[c], u.lane[c], it->second, 0);
                 }
                 for (size_t x = 0; x < u.sname.size(); x++) {
                     if (slot_ref[x] >= 0) for (int c = 0; c < nc; c++) ins(body, store_insn(k, w * ksize(k)), u.l, 0, u.slot[x][c], 0, 0, outer_addr(nrefs[slot_ref[x]], c * w));
@@ -3281,7 +3390,7 @@ private:
         };
         std::string code;
         const std::string why0 = why;
-        if (!passes(2, code) && !passes(1, code)) { fail = false; why = why0; return false; }
+        if (!passes(2, code) && !passes(1, code) && (!nest_counter || (u.keep = false, !passes(1, code)))) { fail = false; why = why0; return false; }
         fail = false; why = why0;
         ins(code, VI_VZEROUPPER, 0, 0, 0, 0, 0);
         std::string t = "{ " + text(ho.lp + 1, ho.s1) + "; if (" + g + ") { long " + JL + " = (long)(" + JB + ")" + (ho.incl ? "" : " - 1") + ", " + JS + " = (long)" + var + "; " + decls + "int " + ok + " = " + (ov.empty() ? "1" : ov) + "; ";
@@ -3393,6 +3502,80 @@ private:
         out.what = "the body of " + std::string(tx(c)) + " in place of the call";
         return true;
     }
+    // `for (i ..) { .. for (j ..) s += f(i, j) * u[j]; .. }` where f is a function of this file that only returns an expression of its parameters: a proposal
+    // with the expression in place of every call, for outer_sum(). The types (arguments, result) are checked by the compiler proper; otherwise the nest stays as it is.
+    bool expr_call(uint32_t i, uint32_t fe, NestRep& out) {
+        if (expr_fn.empty() || fe - i > 250) return false;
+        Hdr h, hi; uint32_t in = 0; int calls = 0;
+        for (uint32_t t = i + 1; t < fe; t++) {
+            if (is(t, "for")) { if (in) return false; in = t; }
+            else if (T[t].kind == T_ID && is(t + 1, "(") && !keyword(tx(t))) { const Sym* sy = find(tx(t)); if (!in || !expr_fn.count(tx(t)) || (sy && sy->local)) return false; calls++; }
+        }
+        if (!in || !calls || calls > 4 || !header(i, fe, h) || h.down || !header(in, skip_stmt(in), hi) || h.vs.k != K_I32 || hi.vs.k != K_I32) return false;
+        std::string g = "1", text_;
+        // the tokens [a, b) for the types of the guard: a counter that its loop declares is not visible there
+        auto typed = [&](uint32_t a, uint32_t b) {
+            std::string o;
+            for (uint32_t t = a; t < b; t++) o += ((h.declared && tx(t) == h.var) || (hi.declared && tx(t) == hi.var) ? std::string("(int)0") : std::string(tx(t))) + " ";
+            return o;
+        };
+        auto plain_type = [&](uint32_t a, uint32_t b, std::string_view nm, std::string& o) {
+            for (uint32_t t = a; t < b; t++) {
+                if (is(t, "static") || is(t, "extern") || is(t, "inline") || is(t, "__inline") || is(t, "__inline__") || is(t, "const") || is(t, "register") || (!nm.empty() && tx(t) == nm)) continue;
+                if (T[t].kind != T_ID) return false;
+                o += std::string(tx(t)) + " ";
+            }
+            return !o.empty();
+        };
+        for (uint32_t t = i; t < fe;) {
+            if (!(T[t].kind == T_ID && is(t + 1, "(") && !keyword(tx(t)))) { text_ += std::string(tx(t)) + " "; t++; continue; }
+            const BlockFn& f = expr_fn.find(tx(t))->second;
+            struct Par { std::string name, arg, type; };
+            std::vector<Par> ps;
+            const uint32_t ce = match_close(t + 1);
+            uint32_t a = t + 2;
+            {   // the result
+                Sym b; bool td = false, ex = false; uint32_t q = f.s; std::string ty_;
+                if (!specs(q, b, td, ex) || td || q != f.lp - 1 || b.k == K_NONE || b.ptr || b.dims || b.vol || !plain_type(f.s, q, {}, ty_)) return false;
+                g += " && __builtin_types_compatible_p(" + ty_ + ", __typeof__(";
+            }
+            std::string checks;
+            for (uint32_t p = f.lp + 1; p < f.rp;) {
+                Sym b; bool td = false, ex = false; std::string_view nm; uint32_t fl = 0, q = p; std::string ty_;
+                if (!specs(q, b, td, ex) || !declarator(q, b, nm, fl) || nm.empty() || fl || b.vol || b.k == K_NONE || b.ptr || b.dims || !(is(q, ",") || q == f.rp) || !plain_type(p, q, nm, ty_)) return false;
+                // the argument: names, numbers, elements and arithmetic, so it may stand in several places and in none
+                uint32_t ae = a;
+                while (ae < ce && !is(ae, ",")) ae = skip_group(ae);
+                if (ae == a) return false;
+                for (uint32_t x = a; x < ae; x++) if (!(T[x].kind == T_NUM || (is_name(x) && !is(x + 1, "(")) || is(x, "+") || is(x, "-") || is(x, "*") || is(x, "(") || is(x, ")") || is(x, "[") || is(x, "]"))) return false;
+                ps.push_back({std::string(nm), ae == a + 1 ? std::string(tx(a)) : "( " + text(a, ae) + " )", typed(a, ae)});
+                checks += " && __builtin_types_compatible_p(__typeof__(" + typed(a, ae) + "), " + ty_ + ")";
+                p = is(q, ",") ? q + 1 : q;
+                if ((p < f.rp) != (bool)is(ae, ",")) return false;
+                a = is(ae, ",") ? ae + 1 : ae;
+            }
+            if (a != ce || ps.empty()) return false;
+            std::string e, et;
+            for (uint32_t x = f.lb + 2; x < f.rb - 1; x++) {
+                const std::string nm(tx(x)); const Par* pr = nullptr;
+                if (T[x].kind == T_NUM || is(x, "+") || is(x, "-") || is(x, "*") || is(x, "/") || is(x, "(") || is(x, ")") || is(x, "double") || is(x, "float") || is(x, "int")) { e += nm + " "; et += nm + " "; continue; }
+                if (!is_name(x)) return false;
+                for (auto& y : ps) if (y.name == nm) pr = &y;
+                if (!pr) return false;
+                e += pr->arg + " "; et += "( " + pr->type + ") ";
+            }
+            if (!is(f.rb - 1, ";") || e.empty()) return false;
+            g += et + "))" + checks;
+            text_ += "( " + e + ") ";
+            t = ce + 1;
+        }
+        out.text = "{ if (" + g + ") { ";
+        out.inner_rel = out.text.size();
+        out.text += text_ + " } else " + text(i, fe) + " }";
+        out.t0 = i; out.t1 = fe; out.inner_for_off = T[i].off; out.inner = h.var; out.outer = h.var; out.walk = true;
+        out.what = std::to_string(calls) + " call(s) replaced by what the function returns";
+        return true;
+    }
     bool nest(uint32_t i, uint32_t fe, NestRep& out) {
         Hdr ho, hi;
         if (!header(i, fe, ho) || ho.down) return false;   // (only the inner loop may run downwards)
@@ -3421,7 +3604,7 @@ private:
         if (!fi || hi.var == ho.var) return false;
         N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); nrefs.clear(); path_via.clear(); nstmts.clear();
         ntemps.clear(); ntypes.clear();
-        fail = false; in_idx = false; in_cond = false; why.clear();
+        fail = false; in_idx = false; in_cond = false; why.clear(); nest_counter = false;
         scopes.emplace_back();
         if (ho.declared) define(tx(ho.var_tok), ho.vs);
         if (hi.declared) define(tx(hi.var_tok), hi.vs);
@@ -3451,6 +3634,7 @@ private:
         return lanes && !small && outer_sum(i, fe, ho, hi, kj0, kjb, kk0, kkb, out);
     }
     bool exchange(uint32_t i, uint32_t fe, const Hdr& ho, const Hdr& hi, Kind kj0, Kind kjb, Kind kk0, Kind kkb, uint32_t fi, int n_loops, uint32_t b0, uint32_t b1, NestRep& out) {
+        if (nest_counter) return false;
         for (auto& r : nrefs) if (r.row) return false;
         bool column = false;
         int sel = 0;   // which counter selects the assigned elements: 1 the outer, 2 the inner one (a perfect nest only)
