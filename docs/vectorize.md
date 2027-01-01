@@ -188,6 +188,11 @@ value is the same). Because that moves the write of `errno`, a loop with `sqrt` 
 when it touches `int` or character elements through a pointer (such an lvalue could be `errno`
 itself). `sqrt` under a condition is not recognised.
 
+**Largest and smallest value**, in any spelling (`if (a[i] > m) m = a[i];`, `m = m >= e ? m : e;`): 32-bit integers, `long`, `float` and `double`, and accumulators
+of 8 or 16 bits if the elements are of that type. Floating point needs no switch, every bit is as the source leaves it: `vmaxpd` is the comparison of the source, false for a
+NaN. Two cases cannot be told from the lanes: a result of zero has the sign of the zero met first, and in `m = m > e ? m : e` a NaN takes the place of `m`, so that the order counts. Then
+nothing is taken over and the scalar loop runs from the start. 0.45 -> 0.06 ns an element; gcc -O3 leaves these loops scalar. Not in loops that store, and not for `unsigned long`. Test: `tests/hip/minmax.c`.
+
 **Averages of bytes** `d[i] = (a[i] + b[i] + 1) >> 1` over `unsigned char`, also nested (`(((a+b+1)>>1) + ((c+d+1)>>1) + 1) >> 1`), use
 `vpavgb`, 8 elements at a time from a count of 8 on: blocks in video code are 8 or 16 wide (x264 1.40 -> 1.31 times gcc's cycles). Test: `tests/hip/byteavg.c`.
 

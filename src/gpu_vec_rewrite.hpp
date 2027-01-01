@@ -234,6 +234,7 @@ struct Stmt {
     Kind lane = K_NONE;       // REDUCE: kind of the accumulator's lanes
     int temp = -1;            // TEMPSET
     bool count = false;       // REDUCE of the constant 1 under a condition
+    bool skips_nan = true;    // REDUCE 'M' / 'm': a term that is a NaN leaves the accumulator alone (`if (e > m) m = e`), or takes its place (`m = m > e ? m : e`)
     bool ordered = false;     // REDUCE: a floating-point sum added up in the order of the source, lane by lane
     bool sad = false;         // REDUCE: acc += abs(a[i] - b[i]) over unsigned bytes: vpsadbw on the refs sad_a, sad_b
     int sad_a = -1, sad_b = -1;
@@ -2186,7 +2187,7 @@ private:
     // `X >= e ? X : e` (any of < > <= >=, either way round), X the scalar or invariant element that is
     // assigned: a running maximum ('M') or minimum ('m') with e. 0: something else.
     template <class IsX>
-    char min_max(int n, IsX isx, int& e) const {
+    char min_max(int n, IsX isx, int& e, bool* skips_nan = nullptr) const {
         const Node& v = N[n];
         if (v.op != Node::COND || v.c < 0) return 0;
         const Node& cn = N[v.c];
@@ -2205,6 +2206,7 @@ private:
         // the condition says X is the greater one, and then X is taken: maximum
         const bool x_greater = (cn.op == Node::GT || cn.op == Node::GE) == cl;
         e = o;
+        if (skips_nan) *skips_nan = ar;          // (a comparison with a NaN is false: the second one is taken)
         return x_greater == al ? 'M' : 'm';
     }
     bool statement() {
@@ -2266,7 +2268,7 @@ private:
             if (!eat(";")) return (bad("statement"), false);
             {
                 Stmt st; int v = -1;
-                st.op = min_max(e, [&](int n) { return N[n].op == Node::SCAL && N[n].ref < 0 && N[n].name == name; }, v);
+                st.op = min_max(e, [&](int n) { return N[n].op == Node::SCAL && N[n].ref < 0 && N[n].name == name; }, v, &st.skips_nan);
                 if (st.op && !read_before && !in_cond) {
                     scal_names.erase(name);   // (its uses in the expression are part of the form)
                     std::set<std::string> below; names_in(v, below);
@@ -2654,7 +2656,7 @@ private:
                     const int x = st.iref;
                     if (st.op == '=') {
                         const Node& v = N[st.val];
-                        if (int e = -1; char mm = min_max(st.val, [&](int n) { return N[n].op == Node::SCAL && N[n].ref == x; }, e)) {
+                        if (int e = -1; char mm = min_max(st.val, [&](int n) { return N[n].op == Node::SCAL && N[n].ref == x; }, e, &st.skips_nan)) {
                             st.op = mm; st.val = e;
                             st.k = Stmt::REDUCE; st.acc = irefs[x].local;
                             continue;
@@ -2751,13 +2753,18 @@ private:
                 } else {
                     const Kind ak = acc_kind(st.acc);
                     const Kind c = kcommon(ak, N[v].k);
-                    if ((st.op == 'M' || st.op == 'm') && kint(c) && ksize(c) != 4) { bad("64-bit minimum or maximum"); return false; }
-                    if ((st.op == 'M' || st.op == 'm') && ksize(ak) < 4) { bad("minimum or maximum kept in 8 or 16 bits"); return false; }   // (every step would cut the value)
+                    const bool mm = st.op == 'M' || st.op == 'm';
+                    if (mm && c == K_U64) { bad("unsigned 64-bit minimum or maximum"); return false; }
+                    // (kept in 8 or 16 bits every step would cut the value, unless the elements are of that type themselves)
+                    if (mm && ksize(ak) < 4 && !(N[v].k == ak || (N[v].op == Node::CONV && N[N[v].a].k == ak))) { bad("minimum or maximum kept in 8 or 16 bits"); return false; }
                     if (kfloat(c)) {
                         if (ak != c) { bad("floating-point reduction that is rounded to a narrower type"); return false; }
                         // Without leave to reorder: the terms in vectors, their sum one lane after the other, in the order of the source.
                         // That pays when there is something to compute besides the sum.
-                        if (!opt.fp_reassoc) {
+                        if (mm) {
+                            if (st.cond >= 0) { bad("minimum or maximum under a condition"); return false; }
+                            if (has_store) { bad("floating-point minimum or maximum in a loop that stores"); return false; }      // (the loop may have to run again)
+                        } else if (!opt.fp_reassoc) {
                             if ((st.op != '+' && st.op != '-') || st.cond >= 0 || !computes(v)) { bad("floating-point reduction (needs -fvectorize-fp-reassoc)"); return false; }
                             st.ordered = true;
                         }
@@ -2987,7 +2994,8 @@ private:
                         test(cv + " <= " + std::to_string(dist));
                     } else {
                         const std::string pd = at(refs[d]), pr = at(refs[r]);
-                        test("(" + (refs[r].col ? std::string() : pd + " == " + pr + " || ") + pd + " + " + rlen(refs[d]) + " <= " + pr + " || " + pr + " + " + rlen(refs[r]) + " <= " + pd + ")");
+                        // (the same start is harmless for elements of one size only: `short d[]` over `char a[]` runs ahead of what is read)
+                        test("(" + (refs[r].col || ksize(refs[r].sym.k) != ksize(refs[d].sym.k) ? std::string() : pd + " == " + pr + " || ") + pd + " + " + rlen(refs[d]) + " <= " + pr + " || " + pr + " + " + rlen(refs[r]) + " <= " + pd + ")");
                     }
                 }
             }
@@ -3171,7 +3179,16 @@ private:
 
     bool sad_first(const Stmt& st) const { return opt.tight && fixed && st.sad && stmts.size() == 1 && !outer_mode; }
     bool outer_mode = false;    // generate() writes the body of an outer loop, see Row
-
+    // Lane by lane `a > b ? a : b` (op 'M') or `a < b ? a : b` ('m'), false for a NaN as in the source: that is what vmaxpd and vminpd do.
+    void extreme(std::string& o, char op, Kind k, int l, int d, int a, int b) {
+        if (k != K_I64) { ins(o, red_insn(op, k), l, d, a, b, 0); return; }
+        const int t = alloc(false);
+        if (op == 'M') ins(o, VI_VPCMPGTQ, l, t, a, b, 0); else ins(o, VI_VPCMPGTQ, l, t, b, a, 0);
+        ins(o, VI_VPBLENDVB, l, d, b, a, t << 4);
+        release(t, true);
+    }
+    // Floating-point minimum and maximum: does the scalar loop have to do it again? nan_reg collects the lanes that met a NaN where that counts.
+    int nan_reg = -1; bool exact_mm = false;
     // One statement of the body for the unrolled copy `cur_copy`, appended to `body`.
     bool gen_stmt(Stmt& st, std::map<std::string, std::vector<int>>& acc_reg) {
         load_reg.clear(); wide_reg.clear(); ref_uses.clear();
@@ -3268,6 +3285,17 @@ private:
                     if (foldable(nb, lk)) ins(body, in, L(lk), ar, a.r, 0, 0, addr(N[nb].ref));
                     else { R b = gen(nb); ins(body, in, L(lk), ar, a.r, b.r, 0); release(b.r, b.owned); }
                     release(a.r, a.owned);
+                } else if (st.op == 'M' || st.op == 'm') {
+                    R v = gen(st.val);
+                    if (fail) return false;
+                    if (f && !st.skips_nan) {
+                        const int z = alloc(false);
+                        ins(body, lk == K_F32 ? VI_VCMPPS : VI_VCMPPD, L(lk), z, v.r, v.r, 3);      // a NaN is not comparable with itself
+                        ins(body, VI_VPOR, wide ? 1 : 0, nan_reg, nan_reg, z, 0);
+                        release(z, true);
+                    }
+                    if (st.skips_nan || !f) extreme(body, st.op, lk, L(lk), ar, v.r, ar); else extreme(body, st.op, lk, L(lk), ar, ar, v.r);
+                    release(v.r, v.owned);
                 } else {
                     // `acc -= e` adds e up as well; the scalar statement after the loop subtracts the total
                     const int in = red_insn(st.op, lk);
@@ -3317,6 +3345,17 @@ private:
         std::map<std::string, Kind> acc_lane;
         std::map<std::string, char> acc_op;
         std::set<std::string> in_order;                  // floating-point sums that keep the order of the source
+        nan_reg = -1; exact_mm = false;
+        for (auto& st : stmts) if (st.k == Stmt::REDUCE && (st.op == 'M' || st.op == 'm') && kfloat(st.lane)) {
+            exact_mm = true;
+            if (st.skips_nan) continue;
+            if (nan_reg < 0) { nan_reg = alloc(true); if (fail) return false; ins(pre, VI_VPXOR, wide ? 1 : 0, nan_reg, nan_reg, nan_reg, 0); }
+            const int z = alloc(false);                  // (the accumulator itself may be one)
+            ins(pre, VI_BCAST, L(st.lane), z, 0, 0, kvk(st.lane), "(" + st.acc + ")");
+            ins(pre, st.lane == K_F32 ? VI_VCMPPS : VI_VCMPPD, L(st.lane), z, z, z, 3);
+            ins(pre, VI_VPOR, wide ? 1 : 0, nan_reg, nan_reg, z, 0);
+            release(z, true);
+        }
         for (auto& st : stmts) if (st.k == Stmt::REDUCE && !acc_reg.count(st.acc)) {
             acc_lane[st.acc] = st.lane; acc_op[st.acc] = st.op == '-' ? '+' : st.op;
             for (int c = 0; c < (st.ordered ? 1 : nacc); c++) {
@@ -3361,9 +3400,20 @@ private:
         // ---- after the loop: fold each accumulator's copies and lanes into the scalar ----
         for (auto& ir : inv_reg) release(ir.second, true);   // the invariants are dead after the loop
         if (ones_reg >= 0) release(ones_reg, true);
+        // A zero has the sign of the one the source meets first, and a NaN that takes the accumulator's place makes the order count: then nothing of
+        // this is taken over, the counter goes back, and the scalar loop behind this one does it all.
+        std::string again, take; int nr = 0;
+        auto into = [&](const std::string& a) -> std::string {
+            if (!exact_mm) return a;
+            const std::string v = "__gvR" + id + "_" + std::to_string(nr++);
+            post += "__typeof__(" + a + ") " + v + " = " + a + "; ";
+            if (kfloat(acc_lane[a]) && (acc_op[a] == 'M' || acc_op[a] == 'm')) again += (again.empty() ? "" : " || ") + v + " == 0";
+            take += a + " = " + v + "; ";
+            return v;
+        };
         for (auto& ar : acc_reg) {
             if (in_order.count(ar.first)) {                            // the sum is complete, in the lowest lane
-                post += ar.first + " = __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(ar.second[0]) + ",0," + std::to_string((int)kvk(acc_lane[ar.first])) + "); ";
+                post += into(ar.first) + " = __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(ar.second[0]) + ",0," + std::to_string((int)kvk(acc_lane[ar.first])) + "); ";
                 release(ar.second[0], true);
                 continue;
             }
@@ -3371,29 +3421,30 @@ private:
             const char op = acc_op[ar.first];
             const bool f = kfloat(lk), q = ksize(lk) == 8;
             const int in = red_insn(op, lk);
+            auto join = [&](int l, int d, int a, int b) { if (op == 'M' || op == 'm') extreme(post, op, lk, l, d, a, b); else ins(post, in, l, d, a, b, 0); };
             const int r = ar.second[0];
             // (the sums of vpsadbw are four or two 64-bit lanes whatever the element count says)
             const int acc_l = sad_mode ? (wide ? 1 : 0) : L(lk);
             const bool acc_16 = sad_mode ? vf >= 16 || !opt.tight : bytes(lk) >= 16;      // (8 bytes or less: the upper sum is zero)
             for (int c = nacc; c > 1; c >>= 1)   // pairwise: (0 + 2) + (1 + 3)
-                for (int k = 0; k < c / 2; k++) { ins(post, in, acc_l, ar.second[k], ar.second[k], ar.second[k + c / 2], 0); }
+                for (int k = 0; k < c / 2; k++) { join(acc_l, ar.second[k], ar.second[k], ar.second[k + c / 2]); }
             for (int c = 1; c < nacc; c++) release(ar.second[c], true);
             const int t = alloc(true), u = alloc(true);
             if (fail) return false;
             int x = r;
             if (acc_l) {
                 ins(post, f ? VI_VEXTRACTF128 : VI_VEXTRACTI128, 1, t, r, 0, 1);
-                ins(post, in, 0, t, t, r, 0);
+                join(0, t, t, r);
                 x = t;
             }
             if (acc_16) {
-                if (lk == K_F64) { ins(post, VI_VUNPCKHPD, 0, u, x, x, 0); ins(post, in, 0, t, x, u, 0); }
+                if (lk == K_F64) { ins(post, VI_VUNPCKHPD, 0, u, x, x, 0); join(0, t, x, u); }
                 else if (lk == K_F32) {
-                    ins(post, VI_VMOVHLPS, 0, u, x, x, 0); ins(post, in, 0, t, x, u, 0);
-                    ins(post, VI_VMOVSHDUP, 0, u, 0, t, 0); ins(post, in, 0, t, t, u, 0);
+                    ins(post, VI_VMOVHLPS, 0, u, x, x, 0); join(0, t, x, u);
+                    ins(post, VI_VMOVSHDUP, 0, u, 0, t, 0); join(0, t, t, u);
                 } else {
-                    ins(post, VI_VPSHUFD, 0, u, 0, x, 0xEE); ins(post, in, 0, t, x, u, 0);
-                    if (!q) { ins(post, VI_VPSHUFD, 0, u, 0, t, 0x55); ins(post, in, 0, t, t, u, 0); }
+                    ins(post, VI_VPSHUFD, 0, u, 0, x, 0xEE); join(0, t, x, u);
+                    if (!q) { ins(post, VI_VPSHUFD, 0, u, 0, t, 0x55); join(0, t, t, u); }
                 }
                 x = t;
             }
@@ -3403,7 +3454,7 @@ private:
             for (auto& st : stmts) if (st.k == Stmt::REDUCE && st.acc == ar.first) { if (st.op == '-') any_minus = true; else all_minus = false; }
             if (any_minus && !all_minus) { bad("+= and -= on one accumulator"); return false; }
             if (any_minus) sop = '-';
-            post += ar.first + " " + (op == 'M' || op == 'm' ? std::string() : std::string(1, sop)) + "= __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(x) + ",0," + std::to_string(kvk(lk)) + "); ";
+            post += into(ar.first) + " " + (op == 'M' || op == 'm' ? std::string() : std::string(1, sop)) + "= __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(x) + ",0," + std::to_string(kvk(lk)) + "); ";
             release(t, true); release(u, true); release(r, true);
         }
         // ---- the text ----
@@ -3445,8 +3496,17 @@ private:
             ins(out, VI_VPSHUFD, 0, 1, 0, 0, 0xEE);
             ins(out, VI_VPOR, 0, 0, 0, 1, 0);
         }
+        if (nan_reg >= 0) {
+            const int x = nan_reg == 0 ? 1 : 0, y = nan_reg == 2 ? 1 : 2;
+            if (wide) { ins(out, VI_VEXTRACTI128, 1, x, nan_reg, 0, 1); ins(out, VI_VPOR, 0, nan_reg, nan_reg, x, 0); }
+            ins(out, VI_VPSHUFD, 0, y, 0, nan_reg, 0xEE);
+            ins(out, VI_VPOR, 0, nan_reg, nan_reg, y, 0);
+            out += "long __gvN" + id + " = __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(nan_reg) + ",0," + std::to_string((int)VK_I64) + "); ";
+            again += " || __gvN" + id;
+        }
         if (wide) ins(out, VI_VZEROUPPER, 0, 0, 0, 0, 0);   // (16-byte code leaves the upper halves as they were)
         if (neg_reg >= 0) out += "if (__builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0,0,0," + std::to_string((int)VK_I64) + ")) (void)" + neg_fn + "(-1.0); ";
+        if (exact_mm) out += "if (" + again + ") " + var + " -= " + (fixed ? std::to_string(fixed * vf) : jname) + "; else { " + take + "} ";
         loop_id++;
         return true;
     }
