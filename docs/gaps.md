@@ -144,6 +144,45 @@ A first version walked to an aligned address one element at a time and left the 
 
 lavaMD: 35535 -> 28456 million instructions, 7827 -> 6843 million cycles (gcc 6482; one pointer per struct in the source gave 6882). Floating-point values are not covered, nor anything across a label.
 
+## zstd: where the cycles go (2027-01-01)
+
+Branch zstdgap from cce3593. Before: 1.49 times gcc's cycles, 1.47 times its instructions. Million events, ours / gcc:
+
+| | instructions | cycles | mispredicted | loads that wait for a store (event 0x224) |
+|---|---:|---:|---:|---:|
+| decoding sequences (`ZSTD_decompressSequences`, `execSequence`, `BIT_reloadDStream`, `wildcopy`) | 1042 / 638 | 235 / 122 | 0 / 0 | 9.5 / 14.3 |
+| match finder (`ZSTD_compressBlock_doubleFast`, `count`, `storeSeq`) | 683 / 456 | 131 / 98 | 0 / 0 | 0.9 / 0.7 |
+| `ZSTD_encodeSequences` | 517 / 416 | 123 / 84 | 0 / 0 | **30.6 / 0.1** |
+| `ZSTD_seqToCodes` | 91 / 67 | 25 / 21 | 0 / 0 | 0 / 0 |
+| all | 2494 / 1699 | 563 / 375 | 0.03 / 0.02 | 46.5 / 19.3 |
+
+Nothing is mispredicted here (the benchmark repeats its data), so `if` / `else` to `cmov` is not zstd's largest cause in this measurement. By hand, in finished machine code, five rounds in turn:
+
+| cause | by hand, cycles (instructions) | state |
+|---|---:|---|
+| a structure of two `int` copied as 8 bytes, its halves read one by one, in the encoder three times per sequence | -5% (-1.4%) | **built**, `GPUCC_SPLITCOPY` |
+| a value in the frame loaded again although a register still has it | with the next row -2.5% (-2.2%) | **built** in part, `VR_NEAR` (below) |
+| `64 - a - b` as a shift count (the count is taken modulo 64: `-(a + b)`, and `a + b` is needed anyway), six times per decoded sequence | see above | open |
+| `mls`, a constant argument of a forced-inline function of 1000 tokens, tested at every hash (`ZSTD_compressBlock_doubleFast_noDict_generic`) | -1 to -2% (-1.8%) | **built**: copies for `always_inline` functions ([inlining.md](inlining.md)) |
+| call of `ZSTD_execSequence`: eight arguments, five saved registers | tried before, -2% | dropped ([common-gaps.md](common-gaps.md)) |
+
+After both: 1.41 to 1.44 times gcc's cycles, 1.45 times its instructions; decoder +25% of zstd's cycles over gcc, match finder +5, encoder +5.
+
+**The benchmark's data hides the largest gap.** It is a short pattern, which the match finders hardly touch. On real text (sqlite3.c, 4 MB) gcc needs, for levels 1 / 3 / 5 / 7 / 12, 0.76 / 0.83 / 0.47 / 0.46 / 0.47 of our cycles: from level 5 on we are 2.1 times slower.
+Nearly all of it is in `ZSTD_RowFindBestMatch`, `ZSTD_row_nextCachedHash` and `ZSTD_row_getMatchMask` (1248, 446 and 266 of 2414 million cycles at level 7; gcc has them in one function, 859). Open, and the next thing to look at for zstd.
+
+### Copies in halves (`GPUCC_SPLITCOPY`, on)
+
+`src/gpu_ir_splitcopy.cuh`. `T const t = table[i];` with `struct { int a; unsigned b; }` is a load and a store of 8 bytes. The local is then read in halves, so the stages that give slots a register left it in the frame,
+and the load of the upper half waited for the store. The copy becomes two loads and two stores of 4 bytes, each half a slot of its own, if up to the end of the scope or the next store only parts are read, the upper
+half among them, and no address is taken. Nothing volatile may be named in the statement. zstd: -3% cycles, instructions the same. SQLite, x264, zlib, Lua, bh, power, tsp, bisort, kmeans: the same instructions.
+Test: `tests/hip/splitcopy.c`. Left: where only the upper half is read, the load of the lower one stays.
+
+### A register that still has the value (`VR_NEAR`, `VR_LATE`, on)
+
+Two parts of the register stage that only `GPUCC_VREG_EARLY` used ([vregs.md](vregs.md), section 11) are on everywhere: loads of a slot that stayed in memory read a register that still has its value, as long as nothing can have
+written the slot; and values loaded through a pointer stay longer. `GPUCC_VREGS=0x90000001` switches both off. Behind the change above: zstd -2.5% cycles, -1.6% instructions; bh -1.8% instructions; none of the other nine gains more than 0.2% instructions or loses any.
+
 ## SQLite's small loops (paused 2027-01-01)
 
 SQLite runs 1.35 times gcc's instructions (6122 against 4528 million). Per 100 of gcc's: call 7, frame 7, arithmetic 6, extensions 3, branches 3, repeats 3. The parser alone (`sqlite3RunParser`, `sqlite3Parser`, `yy_reduce`, `yy_find_shift_action`, `yy_shift`)

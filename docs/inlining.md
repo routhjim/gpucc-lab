@@ -51,6 +51,18 @@ number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens
 Measured and left out, in the same way: inlining a static function with a single caller whatever its size (SQLite's parser: 2% slower with `yy_shift` and `yy_find_shift_action`, 1.5% faster with `sqlite3Parser` as well; kmeans 0.5%
 slower), and a limit of 160 or 256 tokens with loops for everybody (power 3.5% slower, Lua 43% slower with 160, SQLite's code 37 to 65% larger).
 
+## The last call is the function itself
+
+`return f(args);` in `f`, and `f(args);` as the last statement of a `void` function, become a jump to the start of the body: the arguments go into temporaries, then into the
+slots of the parameters (`src/gpu_cg_tailloop.cuh`, `gpu_cg_tailloop_fn.cuh`). In a copy that the inliner made, the jump goes to the start of that copy. These calls do not count as
+recursion when the levels of copies are chosen: `ack` has one call left and gets four levels. Off: `-fno-optimize-sibling-calls`, `GPUCC_FE_OFF=256`.
+
+It stays a call if the old activation could still be reached or has work left: an array, aggregate, variable-length array or clean-up in scope; anywhere in the body the address of a plain name, a compound
+literal, `alloca`, `setjmp` and the like, inline assembly; variadic functions; parameters that are not scalars; functions another definition may replace (weak, `-fPIC` with external linkage). Not done:
+`return c ? a : f(x);`, `return n * f(n - 1);`, calls of another function as a jump, functions compiled in parts. Test: `tests/hip/tailloop.c`.
+
+Together with it: arguments and results of 32 bits or less are passed as such. They used to be extended to 64 bits in front of every call and return (only hosted code with a prototype; `...` as before).
+
 ## Loops with a constant trip count
 
 `for (i = C; i < D; i++)` with an `int` counter, at most 8 iterations and at most 288 body tokens over all of them (inner
@@ -87,8 +99,23 @@ Left alone: a parameter that is assigned, has its address taken or shares its na
 `typeof` or a type definition; recursive functions; functions with an attribute other than `unused` and `nothrow`; names that are declared again elsewhere in the file.
 
 What there is to gain was counted first, with inlining off (share of time of functions whose constant arguments control a loop or a branch): x264 27%, of which 14% is
-`x264_pixel_satd_8x4`, where the constant is a stride, and about 6% the four helpers this rule takes; zstd 15%, nearly all of it forced inline in the source and so specialised already;
+`x264_pixel_satd_8x4`, where the constant is a stride, and about 6% the four helpers this rule takes; zstd 15%, forced inline in the source (but functions of 1000 tokens are not put in line, so their constants are still tested, see [gaps.md](gaps.md));
 SQLite 3.6%, branches only; xz 0.0%. `pixel_avg` of x264, 16%, gets its width at run time and is out of reach.
+
+**Functions that are `always_inline`** are templates more often than not: zstd calls `ZSTD_RowFindBestMatch(.., mls, dictMode, rowLog)` with numbers and enumeration constants only, and tests them in its loops. gcc puts all of it in line; the code
+generator here does not, above its size limits, so one general body tested them at run time. Such a function gets its copies if it is `static`, has 100 to 8000 tokens and a loop, and one of its constant arguments decides an `if`, `switch`, loop or `?:`, in the
+function or in one it hands the parameter on to. The parameter may have any type (the number is written as `((type)5)`), and the argument may be an enumeration constant. At most 64 copies per function and 200,000 tokens per file, apart from the budget above.
+Million instructions / cycles per run; compression and decompression of sqlite3.c's first 4 MB (the benchmark's own data does not reach these functions):
+
+| level | before | with copies | gcc -O3 |
+|---:|---:|---:|---:|
+| 1 | 1444 / 418 | 1315 / 404 | 921 / 317 |
+| 3 | 1550 / 517 | 1499 / 508 to 520 | 992 / 427 |
+| 5 | 5110 / 1524 | 4845 / 1481 | 2383 / 716 |
+| 7 | 7127 / 2414 | 6698 / 2292 | 3593 / 1103 |
+| 12 | 5092 / 2254 | 4808 / 2256 | 2910 / 1066 |
+
+(Cycles of levels 3 to 12 are from the same copies made by a script, on a quieter machine.) `zstd_lazy.c` becomes 168 KB of code instead of 37; gcc's is larger.
 
 `GPUCC_CLONE=0` switches it off; `-fvectorize-report` names the copies. Test: `tests/hip/clone.c`.
 

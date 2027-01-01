@@ -41,6 +41,7 @@ register in front of its anchor: it looks at the ops in between (`O2FSpan`).
 | 12 `0x1000` | | the second sweep's liveness starts from nothing (off: from the array as it is, which calls more registers live) |
 | 13 `0x2000` | | step 2 (off: the rewrites run in the second sweep only) |
 | 14 | `movss D1,a; subss D1,b; ...; movss D2,a; subss D2,b` (add, sub, mul, div; both precisions; a and b in memory or registers) | `movaps D2,D1` (`src/gpu_ir_fpagain.cuh`; `(x-y)*(x-y)`. Fewer instructions; kmeans' time did not change, its loop waits for the additions) |
+| 15 | `mov [b + x*s + d],S; ...; mov D,[the same]`, or `op D,[the same]` (moves, extensions, compare, test, arithmetic; general and XMM registers) | the register S (`src/gpu_ir_stfwd.cuh`): `a[i] = x; s += a[i]`. Straight run, other writes in between only at the same base and index and elsewhere. Test: `tests/hip/stfwd.c` |
 
 `x & ((1 << (n & 63)) - 1)` keeps its mask: `bzhi` takes a count of 64 to mean "all bits". A read-modify-write is only made from
 two accesses known to be ordinary (`IR_FL_PLAIN`), so volatile objects keep their separate load and store.
