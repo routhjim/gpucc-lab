@@ -126,6 +126,7 @@ struct CliOpts {
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
     bool std_c23 = false;          // -std=gnu23 ...
+    bool no_warnings = false;      // -w
     uint32_t check_relax = 0;      // -std=gnu89, -ansi, -fpermissive, -Wno-error=...: what gcc only warns about then (CheckRequest)
     bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
@@ -440,6 +441,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             opt.implicit_functions = true; if (a[1] != 'W') opt.check_relax = 15;
         }
         else if (a == "-std=gnu23" || a == "-std=c23" || a == "-std=gnu2x" || a == "-std=c2x") opt.std_c23 = true;
+        else if (a == "-w") opt.no_warnings = true;
         else if (a == "-Wno-implicit-int" || a == "-Wno-error=implicit-int") opt.check_relax |= 1;
         else if (a == "-Wno-int-conversion" || a == "-Wno-error=int-conversion") opt.check_relax |= 2;
         else if (a == "-Wno-incompatible-pointer-types" || a == "-Wno-error=incompatible-pointer-types") opt.check_relax |= 4;
@@ -1278,7 +1280,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         auto tw_s3 = std::chrono::high_resolution_clock::now();
         // Compile errors from the back end: report them by input file; the objects of those TUs are
         // removed once they have been written, and the exit status is non-zero.
-        for (const auto& w : obj_out.warnings)
+        if (!opt.no_warnings) for (const auto& w : obj_out.warnings)
             fprintf(stderr, "gpucc: warning: %s: %s\n", w.first < w_count ? opt.inputs[wave_order[w_start + w.first]].c_str() : "?", w.second.c_str());
         {   // an error of the preprocessor explains what the checker and the back end say about the same file
             const auto fe = gpu_frontend_errors();

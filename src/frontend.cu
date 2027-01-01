@@ -399,6 +399,7 @@ void gpu_run_frontend(
     g_check_errors.clear(); check_free(std::move(g_check_late));
     const bool late = ts.src_size > (16u << 20) && !getenv("GPUCC_CHECK_EARLY") && !g_gk_mode && !g_offload_mode && !g_idle_mode && !(g_vectorize_mode & 1) && !gpu_frontend_ptr32().on;
     auto chk = check_start(ts, d_tus, num_tus, d_tu_pch_id, false, late);
+    if (chk && !late) check_generic(*chk, ts);
     // Small pointers come first, for their edits go into the original text. The analysis runs beside the other passes: in most programs nothing
     // is taken, and what those made of the original text stands. Else they run again, on the edited text, which takes no longer than
     // if they had waited. (One after the other when one of them reports, so that nothing is reported twice.)
