@@ -2059,10 +2059,18 @@ struct FuncCompilerT {
     }
 
     // Find or synthesize an extern function symbol by C-string name (for __builtin_memcpy etc.)
+    // Declarations in headers are parsed only if a function names them (k_arch_d_decl_deferred_funcs_lazy). One that is reached in another way
+    // still has the type UINT32_MAX, which must never be an index: it is then a function without a prototype.
+    __device__ __noinline__ void ensure_fn_type(uint32_t sid, uint32_t ret_t) {
+        if (sid >= env->num_syms || env->syms[sid].kind != SYM_FUNC || env->syms[sid].type_id < env->max_types) return;
+        TypeRec ft{};
+        ft.kind = TY_FUNC; ft.is_complete = 1; ft.size = 8; ft.align = 8; ft.base = ret_t;
+        env->syms[sid].type_id = tu_alloc_type(*env, ft);
+    }
     __device__ __noinline__ int32_t find_or_add_extern_func(const char* cname, uint32_t clen, uint32_t ret_t) {
         uint64_t h = fnv1a_hash(cname, clen);
         int32_t sid = tu_find_sym(*env, cur.src, env->sym_hash, h, cname, clen);
-        if (sid >= 0) return sid;
+        if (sid >= 0) { ensure_fn_type((uint32_t)sid, ret_t); return sid; }
         uint32_t soff = atomicAdd(&env->synth_used, clen + 1);
         if (soff + clen < env->synth_cap) {
             for (uint32_t i = 0; i < clen; i++) env->synth_names[soff + i] = cname[i];
@@ -3459,6 +3467,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ ExprVal gen_call(uint32_t fn_tid, int32_t direct_sym, int depth) {
+        if (fn_tid >= env->max_types && direct_sym >= 0) { ensure_fn_type((uint32_t)direct_sym, TID_I32); fn_tid = env->syms[direct_sym].type_id; }
         chk_ms_abi(fn_tid);
         // Skip calls to empty `[static inline] void foo(...) {}` (`is_inline_asm == 3`) when args have no side effects!
         // Prevents references to undefined linker symbols like `__retpoline_sites` / `__cfi_sites` passed to disabled stubs!
@@ -4285,7 +4294,7 @@ struct FuncCompilerT {
                             lr.type_id = tu_alloc_type(*env, lt);
                             lr.kind = SYM_FUNC; lr.linkage = LINK_EXTERN; lr.section = SEC_UNDEF;
                             lsid = tu_add_sym(*env, env->sym_hash, lr);
-                        }
+                        } else ensure_fn_type((uint32_t)lsid, rt);
                         return gen_call(env->syms[lsid].type_id, lsid, depth + 1);
                     }
                 }
