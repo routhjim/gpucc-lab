@@ -47,3 +47,10 @@ builtins. The model for the tests is `fuzz_longdouble.py`: random expressions wi
 
 What can go wrong quietly: the sign of zero in mixed operations (never convert the real operand to complex first), `float _Complex` in `...`, and a complex result that an inlined function returns from a
 slot that is reused.
+
+## The other open items around this work
+
+- Builtins refused with their name: `__builtin_setjmp` / `longjmp`, `va_arg_pack`, `apply`, `cpu_supports`, `LINE`, the overflow builtins with an `__int128` result; macros `__BASE_FILE__`, `__INCLUDE_LEVEL__`, `__TIMESTAMP__`.
+- Atomics: `or`, `and`, `xor` without a use of the result as one `lock or`; 16 bytes (docs/atomics.md).
+- long double: variables live in memory; the next step would keep a running sum in an x87 register (docs/longdouble.md). `__bf16`.
+- `GPUCC_O2_CHECK=1` stops on `correct/negzero.c`, `fpsum.c`, `fpagain.c` ("the memory stage changed a value"): the check or the optimizer is wrong, not looked at.
