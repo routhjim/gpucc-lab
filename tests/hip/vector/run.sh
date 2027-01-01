@@ -50,7 +50,7 @@ cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/c
 [ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 4 ] && ok "near misses + reassoc: only the three floating-point reductions and the 64-bit maximum change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 [ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
-  && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 19 ] && ok "near misses: none vectorised, promoted or exchanged, 19 guarded loops correct" || bad "near misses"
+  && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 21 ] && ok "near misses: none vectorised, promoted or exchanged, 21 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
 gcc -O1 -ffp-contract=off -w $T/columns.c -o $W/col.gcc && $W/col.gcc > $W/col.ref
@@ -97,7 +97,7 @@ gcc -O1 -w $T/copy.c -o $W/copy.gcc && $W/copy.gcc > $W/copy.ref
 GPUCC_VECTOR_COPY=1 cc -fvectorize-report $T/copy.c -o $W/copy.vec; cp $W/cc.err $W/copy.rep
 [ -x $W/copy.vec ] && timeout 20 $W/copy.vec | cmp -s - $W/copy.ref && grep -q "1[0-9] constant-size memcpy/memmove" $W/copy.rep && objdump -d $W/copy.vec | grep -q "vmovdqu" \
   && ok "wide copies: $(grep -o '[0-9]* constant-size' $W/copy.rep | head -1) calls, output equal to gcc" || bad "wide copies"
-cc -fvectorize $T/copy.c -o $W/copy.nc && timeout 20 $W/copy.nc | cmp -s - $W/copy.ref && ! objdump -d $W/copy.nc | grep -q "vmovdqu" && ok "wide copies: not without GPUCC_VECTOR_COPY=1" || bad "wide copies off by default"
+GPUCC_VECTOR_COUNTER=0 cc -fvectorize $T/copy.c -o $W/copy.nc && timeout 20 $W/copy.nc | cmp -s - $W/copy.ref && ! objdump -d $W/copy.nc | grep -q "vmovdqu" && ok "wide copies: not without GPUCC_VECTOR_COPY=1" || bad "wide copies off by default"
 
 # 5b. loops split at one step, nests with the first pass on its own or with several inner loops
 gcc -O1 -ffp-contract=off -w $T/tricks.c -o $W/tr.gcc && $W/tr.gcc > $W/tr.ref
@@ -115,13 +115,14 @@ GPUCC_VECTOR_TIGHT=0 cc -fvectorize-report $T/tight.c -o $W/ti.off; [ -x $W/ti.o
 for k in 1 2 3; do python3 $T/fuzz_tight.py $k 60 > $W/ft$k.c; gcc -O1 -fwrapv -ffp-contract=off -w $W/ft$k.c -o $W/ft.gcc && $W/ft.gcc > $W/ft.ref
   cc $W/ft$k.c -o $W/ft.vec && timeout 60 $W/ft.vec | cmp -s - $W/ft.ref && ok "60 random loops of these kinds, seed $k" || bad "60 random loops of these kinds, seed $k"; done
 # 7c. stepped pointers, structure members, plain char (signed and unsigned)
-for t in walk member char; do
-  gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc && $W/wm.gcc > $W/wm.ref; cc -fvectorize-report $T/$t.c -o $W/wm.vec; cp $W/cc.err $W/$t.rep
+for t in walk member char counter; do
+  gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep
   [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: equal to gcc" || bad "$t"; rm -f $W/wm.vec
-  GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 cc $T/$t.c -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with both switches off" || bad "$t, off"; rm -f $W/wm.vec
+  GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 GPUCC_VECTOR_COUNTER=0 cc $T/$t.c -lm -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with the switches off" || bad "$t, off"; rm -f $W/wm.vec
 done
 [ "$(grep -c "stepped pointer.*elements per vector" $W/walk.rep)" -ge 17 ] && ! grep -E ": n_(twice|cond|self|bound|cnt|down|str|brk): " $W/walk.rep | grep -q "elements per vector" && ok "stepped pointers: the right loops" || bad "stepped pointers: which loops"
 [ "$(grep -E ": [mhk]_[a-z]*: .*elements per vector" $W/member.rep | wc -l)" -ge 11 ] && ! grep ": n_" $W/member.rep | grep -q "elements per vector" && [ "$(grep -c ": n_rounds.*a short loop over an array whose elements are used one by one" $W/member.rep)" = 4 ] && ok "members: the right loops" || bad "members: which loops"
+[ "$(grep -v ": main:" $W/counter.rep | grep -c "elements per vector")" -ge 24 ] && ok "counter as a value: the right loops" || bad "counter as a value: which loops"
 gcc -O1 -fwrapv -funsigned-char -w $T/char.c -o $W/wm.gcc && $W/wm.gcc > $W/wm.ref; cc -funsigned-char $T/char.c -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "char, -funsigned-char" || bad "char, -funsigned-char"
 for k in 1 2 3; do python3 $T/fuzz_walk.py $k 40 > $W/fw$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fw$k.c -o $W/fw.gcc && $W/fw.gcc > $W/fw.ref
   rm -f $W/fw.vec; cc $W/fw$k.c -o $W/fw.vec && timeout 60 $W/fw.vec | cmp -s - $W/fw.ref && ok "40 random loops of these kinds, seed $k" || bad "40 random loops of these kinds, seed $k"; done
