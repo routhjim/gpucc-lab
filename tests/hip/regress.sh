@@ -57,6 +57,17 @@ for v in "GPUCC_OPT2=0xFFFFFFFF" "GPUCC_OPT2=0"; do
   rm -f $W/divconst.gpu; env $v $R 120 $G $W/divconst.c -o $W/divconst.gpu >/dev/null 2>&1
   [ -s $W/divconst.ref ] && [ -x $W/divconst.gpu ] && timeout 60 $W/divconst.gpu | cmp -s - $W/divconst.ref && ok "divconst [$v]" || bad "divconst [$v]"
 done
+# The code in front of jump tables inside one 64-byte line (docs/placement.md): same output, and no such piece across a line in the finished object,
+# also where it has moved to the jump that leads to it (2), and with other lengths in front of it (loop alignment off, no optimizer, other targets, small pointers off).
+gcc -O1 -w tests/hip/jtabline.c -o $W/jtabline.gcc
+for v in "jtabline:A=1" "jtabline:GPUCC_LOOP_ALIGN=0" "jtabline:GPUCC_LOOP_ALIGN=64" "jtabline:GPUCC_OPT2=0" "jtabline:GPUCC_RANGES=2" "jtabline:GPUCC_NO_COLD_LAYOUT=1" \
+         "jtabline:GPUCC_TARGET=generic,func_align=64" "jtabline:GPUCC_FUNC_PAD=5" "jtabline:F=-fno-ptr32" "switch:A=1" "cgoto:A=1" "expect:A=1" "coldmix:A=1" "constswitch:A=1" "loopopt:A=1" "switch:GPUCC_OPT2=0" \
+         "jtabline:GPUCC_JTAB_LINE=2" "jtabline:GPUCC_JTAB_LINE=2 GPUCC_LOOP_ALIGN=0" "jtabline:GPUCC_JTAB_LINE=2 GPUCC_RANGES=2" "jtabline:GPUCC_JTAB_LINE=2 GPUCC_FUNC_PAD=5" "switch:GPUCC_JTAB_LINE=2" "cgoto:GPUCC_JTAB_LINE=2" \
+         "coldmix:GPUCC_JTAB_LINE=2" "loopopt:GPUCC_JTAB_LINE=2"; do
+  t=${v%%:*}; e=${v#*:}; fl=; [ "${e%%=*}" = F ] && fl=${e#F=}
+  rm -f $W/$t.jl; env GPUCC_JTAB_LINE=1 $e $R 60 $G $fl tests/hip/$t.c -lm -o $W/$t.jl >/dev/null 2>&1
+  [ -x $W/$t.jl ] && [ "$($W/$t.gcc)" = "$($W/$t.jl)" ] && python3 scripts/placement/check_lines.py $W/$t.jl > $W/jl.log && ok "jump tables in one line: $t [$e], $(sed 's/.*tables, //' $W/jl.log)" || { bad "jump tables in one line: $t [$e]"; cat $W/jl.log; }
+done
 # __builtin_expect and the inlining attributes, looked at in the object: in f1 of tests/hip/expect.c the
 # unlikely arm (the call) lies behind the ret; `use` of tests/hip/attrs.c calls the noinline and cold
 # functions and does not call the plain one.

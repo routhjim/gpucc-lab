@@ -71,6 +71,7 @@
     X(loop_align,      0,   32, "loop head alignment: 16, 32, 64; 1: only loops that would cross a line; 0: none") \
     X(loop_align_max_pad, 255, 15, "leave a loop head that needs more padding than this (line-crossing loops excepted)") \
     X(loop_align_max_ops, 0, 16384, "no loop alignment in functions of more IR ops than this (they compile slower; 0: no limit)") \
+    X(jtab_line,       0,    0, "1: keep the code in front of a jump table inside one 64-byte line; 2: and move it to the jump that leads to it (docs/placement.md)") \
     X(fuse_cmp_jcc,    1,    1, "compare/test + branch fuse into one op")                              \
     /* back end */                                                                                     \
     X(int_alus,        3,    4, "integer ALUs")                                                        \
@@ -149,6 +150,7 @@ inline bool target_set_field(TargetDesc& t, const std::string& key, uint32_t v) 
     X("GPUCC_FUNC_ALIGN", func_align) X("GPUCC_FUNC_PAD", func_pad)            \
     X("GPUCC_LOOP_ALIGN", loop_align) X("GPUCC_LOOP_ALIGN_MAX_PAD", loop_align_max_pad) \
     X("GPUCC_LOOP_ALIGN_MAX_OPS", loop_align_max_ops)                          \
+    X("GPUCC_JTAB_LINE", jtab_line)                                            \
     X("GPUCC_MEMCPY_INLINE_MAX", memcpy_inline_max)                            \
     X("GPUCC_INLINE_MAX_TOKS", inline_max_toks) X("GPUCC_INLINE_COLD_TOKS", inline_cold_toks) \
     X("GPUCC_INLINE_BUDGET", inline_budget) X("GPUCC_INLINE_GROWTH", inline_growth) \
@@ -187,6 +189,7 @@ inline TargetCfg target_cfg(const TargetDesc& t, bool hosted) {
         c.isa = (t.bmi1 ? TGT_BMI1 : 0u) | (t.bmi2 ? TGT_BMI2 : 0u) | (t.lzcnt ? TGT_LZCNT : 0u) | (t.popcnt ? TGT_POPCNT : 0u) |
                 (t.movbe ? TGT_MOVBE : 0u) | (t.avx2 ? TGT_AVX2 : 0u) | (t.fma ? TGT_FMA : 0u) | (t.avx512 ? TGT_AVX512 : 0u);
     if (t.mem_renaming) c.isa |= TGT_MEM_RENAME;
+    if (hosted && t.jtab_line) c.isa |= TGT_JTAB_LINE | (t.jtab_line >= 2u ? TGT_JTAB_MOVE : 0u);
     c.func_align = (uint8_t)((t.func_align == 32u || t.func_align == 64u) ? t.func_align : 16u);
     c.func_pad   = (uint8_t)cl(t.func_pad, 255u);
     c.loop_align = (uint8_t)((t.loop_align == 1u || t.loop_align == 16u || t.loop_align == 32u || t.loop_align == 64u) ? t.loop_align : 0u);
