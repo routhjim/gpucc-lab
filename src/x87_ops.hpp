@@ -19,6 +19,13 @@ enum X87Op : uint8_t {
     X87_CMP_EQ,                                        // EFLAGS = [rcx] ? [rax] as ucomisd sets them, no exception for a quiet NaN
     X87_CMP_GT, X87_CMP_LT,                            // ... with an exception for it; LT: [rax] ? [rcx]
     X87_CMP_Z,                                         // ... 0 ? [rax]
+    // ---- and, in the same op, the atomic operations: a fixed piece of code that no pass may move, remove or look through (gpu_cg_atomic.cuh) ----
+    ATOM_XCHG1, ATOM_XCHG2, ATOM_XCHG4, ATOM_XCHG8,    // rax <-> [rdx], 1, 2, 4, 8 bytes
+    ATOM_XADD1, ATOM_XADD2, ATOM_XADD4, ATOM_XADD8,    // [rdx] += rax, rax = what it was
+    ATOM_CAS1, ATOM_CAS2, ATOM_CAS4, ATOM_CAS8,        // if [rdx] == rax: [rdx] = rcx, ZF = 1; else rax = [rdx]
+    ATOM_FENCE,                                        // for the processor and the optimizer
+    ATOM_BARRIER,                                      // for the optimizer only: no code
+    ATOM_PAUSE, ATOM_RDTSC,
     X87_N
 };
 struct X87Rec { uint8_t n, b[10], regs; const char* text; };
@@ -63,6 +70,22 @@ __host__ __device__ inline const X87Rec& x87_rec(uint32_t k) {
         { 8, {0xDB,0x28, 0xDB,0x29, 0xDF,0xF1, 0xDD,0xD8}, 3 | (8 << 4), "fldt (%rax)\n\tfldt (%rcx)\n\tfcomip %st(1), %st\n\tfstp %st(0)" },
         { 8, {0xDB,0x29, 0xDB,0x28, 0xDF,0xF1, 0xDD,0xD8}, 3 | (8 << 4), "fldt (%rcx)\n\tfldt (%rax)\n\tfcomip %st(1), %st\n\tfstp %st(0)" },
         { 8, {0xDB,0x28, 0xD9,0xEE, 0xDF,0xE9, 0xDD,0xD8}, 1 | (8 << 4), "fldt (%rax)\n\tfldz\n\tfucomip %st(1), %st\n\tfstp %st(0)" },
+        { 2, {0x86,0x02}, 5 | (1 << 4), "xchgb %al, (%rdx)" },
+        { 3, {0x66,0x87,0x02}, 5 | (1 << 4), "xchgw %ax, (%rdx)" },
+        { 2, {0x87,0x02}, 5 | (1 << 4), "xchgl %eax, (%rdx)" },
+        { 3, {0x48,0x87,0x02}, 5 | (1 << 4), "xchgq %rax, (%rdx)" },
+        { 4, {0xF0,0x0F,0xC0,0x02}, 5 | (9 << 4), "lock xaddb %al, (%rdx)" },
+        { 5, {0xF0,0x66,0x0F,0xC1,0x02}, 5 | (9 << 4), "lock xaddw %ax, (%rdx)" },
+        { 4, {0xF0,0x0F,0xC1,0x02}, 5 | (9 << 4), "lock xaddl %eax, (%rdx)" },
+        { 5, {0xF0,0x48,0x0F,0xC1,0x02}, 5 | (9 << 4), "lock xaddq %rax, (%rdx)" },
+        { 4, {0xF0,0x0F,0xB0,0x0A}, 7 | (9 << 4), "lock cmpxchgb %cl, (%rdx)" },
+        { 5, {0xF0,0x66,0x0F,0xB1,0x0A}, 7 | (9 << 4), "lock cmpxchgw %cx, (%rdx)" },
+        { 4, {0xF0,0x0F,0xB1,0x0A}, 7 | (9 << 4), "lock cmpxchgl %ecx, (%rdx)" },
+        { 5, {0xF0,0x48,0x0F,0xB1,0x0A}, 7 | (9 << 4), "lock cmpxchgq %rcx, (%rdx)" },
+        { 3, {0x0F,0xAE,0xF0}, 0, "mfence" },
+        { 0, {0}, 0, "" },
+        { 2, {0xF3,0x90}, 0, "pause" },
+        { 2, {0x0F,0x31}, (5 << 4), "rdtsc" },
     };
     return T[k < X87_N ? k : 0u];
 }

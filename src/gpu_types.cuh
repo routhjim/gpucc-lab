@@ -520,6 +520,18 @@ __device__ __noinline__ uint32_t tu_typedef_aligned(TuEnv& env, uint32_t tid, ui
     t.align = (uint16_t)align; t.is_packed |= TYF_ALIGNED; t.ptr_tid = UINT32_MAX;
     return tu_alloc_type(env, t);
 }
+// `_Atomic T`: a type of its own, like T but for the mark. Objects of it are read and written whole and in order, `=`, `op=`, `++` and `--`
+// are one atomic operation each (gpu_cg_atomic.cuh). Only for what the processor does in one: 1, 2, 4 or 8 bytes, no structure.
+static constexpr uint8_t TYF_ATOMIC = 0x40;    // TypeRec::is_packed
+__device__ __forceinline__ bool ty_is_atomic(const TypeRec& t) { return (t.is_packed & TYF_ATOMIC) != 0u && t.kind != TY_FUNC && t.kind != TY_STRUCT && t.kind != TY_UNION; }
+__device__ __noinline__ uint32_t tu_make_atomic(TuEnv& env, uint32_t tid) {
+    if (tid >= env.max_types || ty_is_atomic(env.types[tid])) return tid;
+    TypeRec t = env.types[tid];
+    const bool scalar = (t.kind >= TY_BOOL && t.kind <= TY_F64) || t.kind == TY_PTR || t.kind == TY_ENUM || t.kind == TY_F16;
+    if (!scalar || t.size > 8u || t.size == 0u) { tu_diag(env, TUD_SYNC_BUILTIN); return tid; }
+    t.is_packed |= TYF_ATOMIC; t.ptr_tid = UINT32_MAX;
+    return tu_alloc_type(env, t);
+}
 // The alignment for passing an object of the type: that of the structure, whatever a typedef of it says
 __device__ __forceinline__ uint32_t ty_abi_align(const TypeRec& t) {
     return ((t.kind == TY_STRUCT || t.kind == TY_UNION) && (t.is_packed & TYF_ALIGNED)) ? t.array_len : t.align;
@@ -592,12 +604,23 @@ __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1
     return TID_I32;
 }
 
+// The type of the value of an _Atomic object
+__device__ __noinline__ uint32_t ty_without_atomic(TuEnv& env, uint32_t tid) {
+    const TypeRec& t = env.types[tid];
+    if (!ty_is_atomic(t)) return tid;
+    if (t.kind <= TY_F64) return (uint32_t)t.kind - (uint32_t)TY_BOOL + TID_BOOL;      // (kinds and numbers of these run in step)
+    if (t.kind == TY_F16) return TID_F16;
+    if (t.kind == TY_PTR) return t.size == 4u ? tid : tu_make_ptr(env, t.base);
+    TypeRec p = t; p.is_packed &= (uint8_t)~TYF_ATOMIC; p.ptr_tid = UINT32_MAX;          // an enumeration
+    return tu_alloc_type(env, p);
+}
 // Array/Function decay to pointer
 __device__ __forceinline__ uint32_t ty_decay(TuEnv& env, uint32_t tid) {
     uint8_t k = env.types[tid].kind;
     if (k == TY_ARRAY) return tu_make_ptr(env, env.types[tid].base);
     if (k == TY_FUNC)  return tu_make_ptr(env, tid);
     if (k == TY_VA_LIST) return TID_VOIDPTR;
+    if (env.types[tid].is_packed & TYF_ATOMIC) return ty_without_atomic(env, tid);
     if (k == TY_PTR)   return ty_unmark(env, tid);
     return tid;
 }

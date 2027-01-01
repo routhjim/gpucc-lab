@@ -113,6 +113,7 @@ enum IrOpcode : uint8_t {
     // ---- long double (docs/longdouble.md) ----
     IR_X87,          // r1 = X87_*: one operation of the x87 on st(0) and [rcx], [rax], [rdx]. To every pass what `rep movsb` is: it reads and
                      // writes memory anywhere, and is neither moved nor removed nor doubled. Between two of them st(0) may hold a value.
+                     // ATOM_*: the atomic operations, fences, pause and rdtsc, for the same reasons.
     // ---- instruction-set extensions of the target (TargetCfg::isa) ----
     // Created only by ir_target_select(), in the lowering kernel, after every optimizer pass: no pass
     // ever meets one (o2_du describes them all the same). The three encoders share ir_emit_target_op().

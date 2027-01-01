@@ -298,6 +298,8 @@
                 return true;
             }
             case BI_CACHE: { gen_assign(depth + 1); if (cur.match(TK_COMMA)) gen_assign(depth + 1); cur.match(TK_RPAREN); return true; }
+            case BI_PAUSE: case BI_MFENCE: cur.match(TK_RPAREN); a.x87(u.op == BI_PAUSE ? ATOM_PAUSE : ATOM_FENCE); return true;
+            case BI_RDTSC: cur.match(TK_RPAREN); a.x87(ATOM_RDTSC); a.shl_i64(RDX, 32); a.or_rr64(RAX, RDX); return true;
             default: break;
         }
         return true;

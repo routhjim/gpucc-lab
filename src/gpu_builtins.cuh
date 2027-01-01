@@ -13,6 +13,7 @@ enum BiOp : uint8_t {
     BI_PARITY, BI_CLRSB,                                          // names with l and ll
     BI_BITREV, BI_ROTL, BI_ROTR,                                  // names with the width; the stdc_ forms have the type of the argument
     BI_ASSUME, BI_EXPECT_P, BI_PASS, BI_CLASSIFY, BI_ALLOCA, BI_CACHE,
+    BI_PAUSE, BI_RDTSC, BI_MFENCE,
     BI_OVF                                                        // __builtin_[su](add|sub|mul)[l|ll]_overflow, __builtin_(add|sub|mul)_overflow_p
 };
 struct BiRec { char nm[24]; uint8_t op, sfx; char ret; char args[7]; };      // sfx 1: also with the ending of a floating type, 2: with l and ll
@@ -61,7 +62,7 @@ __host__ __device__ inline const BiRec* bi_table(uint32_t& n) {
         {"parity", BI_PARITY, 2, 'i', ""}, {"clrsb", BI_CLRSB, 2, 'i', ""}, {"bitreverse", BI_BITREV, 3, 'w', ""}, {"rotateleft", BI_ROTL, 3, 'w', ""}, {"rotateright", BI_ROTR, 3, 'w', ""},
         {"stdc_rotate_left", BI_ROTL, 0, 'a', ""}, {"stdc_rotate_right", BI_ROTR, 0, 'a', ""},
         {"assume", BI_ASSUME, 0, 'v', ""}, {"expect_with_probability", BI_EXPECT_P, 0, 'l', ""}, {"speculation_safe_value", BI_PASS, 0, 'a', ""}, {"assoc_barrier", BI_PASS, 0, 'a', ""}, {"classify_type", BI_CLASSIFY, 0, 'i', ""},
-        {"alloca_with_align", BI_ALLOCA, 0, 'p', ""}, {"__clear_cache", BI_CACHE, 0, 'v', ""},
+        {"alloca_with_align", BI_ALLOCA, 0, 'p', ""}, {"__clear_cache", BI_CACHE, 0, 'v', ""}, {"ia32_pause", BI_PAUSE, 0, 'v', ""}, {"ia32_rdtsc", BI_RDTSC, 0, 'u', ""}, {"ia32_mfence", BI_MFENCE, 0, 'v', ""},
     };
     n = (uint32_t)(sizeof(T) / sizeof(T[0]));
     return T;

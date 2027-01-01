@@ -382,6 +382,11 @@ for v in "GPUCC_O2_CHECK=1" "GPUCC_OPT2=0"; do
   for i in $(seq 1 16); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 16 ] && ok "random __int128 programs [$v]" || bad "random __int128 programs [$v]"
 done
+# Atomic operations: values, threads, and the instructions themselves
+for v in A=1 GPUCC_OPT2=0; do gcc -O1 -w -pthread tests/hip/atomics.c -o $W/at.g 2>/dev/null && env $v $R 60 $G -pthread tests/hip/atomics.c -o $W/at.n > $W/at.log 2>&1 && [ "$(timeout 60 $W/at.g)" = "$(timeout 60 $W/at.n)" ] && ok "atomics [$v]" || { bad "atomics [$v]"; head -3 $W/at.log; }; done
+$R 60 $G -c tests/hip/atomiccode.c -o $W/ac.o > $W/at.log 2>&1; af() { objdump -d --no-show-raw-insn --disassemble=$1 $W/ac.o; }
+af seq_xchg | grep -q 'xchg .*(' && ! af rel_plain | grep -qE 'xchg .*\(|lock|mfence' && af inc_xadd | grep -q 'lock xadd' && af or_cmpxchg | grep -q 'lock cmpxchg' && af fence_mfence | grep -q mfence && [ $(af loop_twoloads | grep -cE '(mov|add|movslq) .*\(%r') = 2 ] \
+  && ok "atomics: the instructions" || bad "atomics: the instructions"
 # _Float16 between objects of gcc and gpucc, and without F16C
 gcc -O1 -w -std=gnu17 tests/hip/float16.c -o $W/h16.g && $W/h16.g > $W/h16.want
 for h in 1 2; do gcc -O1 -w -std=gnu17 -DPART=$h -c tests/hip/float16.c -o $W/h1.o; $R 60 $G -DPART=$((3-h)) -c tests/hip/float16.c -o $W/h2.o > $W/h16.log 2>&1; gcc $W/h1.o $W/h2.o -o $W/h16.x && timeout 20 $W/h16.x | cmp -s - $W/h16.want && ok "_Float16, half $h by gcc" || bad "_Float16, half $h by gcc"; done

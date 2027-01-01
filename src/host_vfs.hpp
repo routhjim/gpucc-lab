@@ -2029,6 +2029,12 @@ struct HostVfsBuilder {
                 def(n + "MAX", f.max); def(n + "NORM_MAX", f.max); def(n + "MIN", f.min); def(n + "EPSILON", f.eps); def(n + "DENORM_MIN", f.den);
                 for (const char* h : {"HAS_DENORM", "HAS_INFINITY", "HAS_QUIET_NAN"}) def(n + h, "1");
             }
+            {   // the atomic builtins (docs/atomics.md)
+                static const char* const O[] = {"RELAXED", "CONSUME", "ACQUIRE", "RELEASE", "ACQ_REL", "SEQ_CST"}; for (int k = 0; k < 6; k++) pd += std::string("#define __ATOMIC_") + O[k] + " " + std::to_string(k) + "\n";
+                for (const char* n : {"1", "2", "4", "8"}) pd += std::string("#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_") + n + " 1\n";
+                for (const char* n : {"BOOL", "CHAR", "CHAR16_T", "CHAR32_T", "WCHAR_T", "SHORT", "INT", "LONG", "LLONG", "POINTER"}) pd += std::string("#define __GCC_ATOMIC_") + n + "_LOCK_FREE 2\n";
+                pd += "#define __GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1\n";
+            }
             def("FLT_RADIX", "2"); def("FLT_EVAL_METHOD", "0"); def("DECIMAL_DIG", "21");
             def("SIZE_WIDTH", "64"); def("INT_WIDTH", "32"); def("SIG_ATOMIC_TYPE", "int"); def("WINT_MAX", I[2].um); def("WINT_MIN", "0U"); def("WINT_WIDTH", "32");
             def("CHAR16_TYPE", I[1].ut); def("CHAR32_TYPE", I[2].ut);
