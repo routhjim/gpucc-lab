@@ -21,7 +21,7 @@ prog() { # name, flags..., -- files
 Q=$B/sqlite-amalgamation-3470200; ZS=$B/zstd-1.5.6/lib; L=$B/lua-5.4.7/src; M=$B/mbedtls-2.28.9
 prog zlib -I$B/zlib-1.3.1 -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 -- $(ls $B/zlib-1.3.1/*.c | grep -v "example.c\|minigzip.c")
 prog lua -I$L -DLUA_USE_POSIX -- $(ls $L/*.c | grep -v "luac.c")
-prog zstd -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 "-D__float128=long double" "-D_Float128=long double" -- $ZS/common/*.c $ZS/compress/*.c $ZS/decompress/*.c
+prog zstd -I$ZS -I$ZS/common -DZSTD_DISABLE_ASM -DXXH_NAMESPACE=ZSTD_ -D__GNUC__=4 -D__GNUC_MINOR__=8 -- $ZS/common/*.c $ZS/compress/*.c $ZS/decompress/*.c
 prog mbedtls -I$M/include -I$M/library -D_POSIX_C_SOURCE=200112L -- $M/library/*.c
 prog sqlite -I$Q -D_GNU_SOURCE -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -- $Q/sqlite3.c
 exit $fail
