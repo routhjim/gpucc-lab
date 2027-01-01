@@ -18,7 +18,7 @@ Vectors of 16 bytes live in XMM registers, and `__SSE2__` is defined. AVX is mis
   The loop stage moves vector operations and constants out of loops (`vec_is_const_load`: a load from `.rodata`, marked in the unused immediate byte). Not 32-byte ones: a `vzeroupper` in the loop would end them. XMM14 and 15 share a liveness bit, so an op that writes one is never taken for dead.
   `may_alias` on a vector type no longer switches the facts of a whole function off; an element `v[i]` gets none.
 - **Macros** (`isa_macros` in main.cu; `GPUCC_SSE_MACROS=0`: none): `__SSE__`, `__SSE2__` and their `_MATH__` always, `__SSE3__`, `__SSSE3__`, `__SSE4_1__` with AVX2 in the target, `__AES__`, `__PCLMUL__` with AVX-512 (Zen 4). None in kernel mode or with `-mno-sse`.
-- **Loops**: `if (c) return x;` in a loop goes behind the function (`ret_leaves_loop`, `GPUCC_FE_OFF=0x200`: off), and a loop of up to 16 rounds with intrinsics in it is written out.
+- **Loops**: `if (c) return x;` in a loop goes behind the function (`ret_leaves_loop`, `GPUCC_FE_OFF=0x200`: off); loop heads are aligned in functions with such moved blocks too, unless they have a jump table, and a loop of up to 16 rounds with intrinsics in it is written out.
 - **Without AVX** (`--target=generic`): the same op with `VX_LEGACY` is encoded as SSE (`vec_encode_sse`), XMM15 helps where the result must be an operand.
 - **GNU operators**: `+ - * & | ^ /` on two vectors of one type, `v[i]`, initialisers in braces, casts between vectors. Unary operators, comparisons, shifts and a vector with a scalar are refused.
 
