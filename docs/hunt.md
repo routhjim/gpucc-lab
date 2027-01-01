@@ -81,7 +81,7 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 |---|---:|---|---|
 | Trimaran enc-pc1 | 2.5 | `code` | (3.3 before `GPUCC_GLOBMEM`) `lea g(%rip),r` in front of every access, 40% of the instructions: gcc has the address in the operand; a store that both arms of an `if` overwrite; 32-byte loop as two vectors |
 | BenchmarkGame recursive | 2.8 | `ack`, `tak`, `fibFP` | recursion inlined, the last call as a jump |
-| CoyoteBench huffbench | 2.5 | `compdecomp` | 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
+| CoyoteBench huffbench | 2.5, now 1.15 | `compdecomp` | (before `GPUCC_BITSEL`) 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
 | BitBench drop3 | 2.5 | `drop_0xx` | 1.5 times the instructions: `unsigned short` values extended after every step, `(x >> 13) >= 4` not seen as the sign of 16 bits |
 | McCat 18-imp | 2.4 | `dfilter` | conditions on the counter, one element in memory per pass |
 | Ptrdist yacr2 | 2.3 | `SegmentFree` | search over a global step |
@@ -91,9 +91,13 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 ### Left from the worst programs (2027-01-01)
 
-- **huffbench**: 4.6 times gcc's wrong guesses (1.70e9 to 0.37e9). By hand first: both arms of `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` computed, then `cmov`. Every search down a tree by bits has this form.
+- **huffbench**: done (2027-01-01), 65.9e9 to 30.1e9 cycles, gcc 26.2e9; wrong guesses 1.68e9 to 0.36e9, as gcc. A choice by one bit of data is a `cmov` now: `GPUCC_BITSEL`,
+  [combiner.md](combiner.md), "Choices by a bit". Left: 1.3 times gcc's instructions (`bout`, a `char`, is extended after every step; `k = k * 2 + 1` in two instructions).
 - **spectral-norm**: done, one lane per `i` ([vectorize.md](vectorize.md), "A sum inside"): 2718M -> 634M instructions, gcc 1461M.
-- **recursive**: 1.9 times the instructions: values saved around every call in the frame, `movslq` of `int` arguments, the last call not a jump.
+- **recursive**: 1.9 times the instructions: values saved around every call in the frame, `movslq` of `int` arguments, the last call not a jump. Looked at again on 2027-01-01, nothing built: 2.5e9
+  cycles to gcc's 1.0e9, 12.7e6 wrong guesses to 0.1e6. First step: in `ack` and `tak` the last call is the function itself, so it can be a jump to the start with the new arguments. That
+  has to come before the inliner, which otherwise copies the body into that call three times over. Then a callee-saved register for a value that lives across two or more calls: `ack` stores and loads
+  `x - 1` at `-0x98(%rbp)` around each of four calls and saves no callee-saved register.
 - **Wrong code, open, older than this work**: `__asm__ volatile("addl $5, %0" : "+m"(*pi) : : "memory")` with a global `int *pi` uses `pi(%rip)`, the pointer itself, as the operand
   (not with `-fPIC`; a parameter `p` is right).
 - **Measuring**: `sweep.py` keeps the objects of an earlier run and does not see `GPUCC_*`: remove `<scratch>/b_*` before comparing two settings. MiBench typeset belongs into every round: it

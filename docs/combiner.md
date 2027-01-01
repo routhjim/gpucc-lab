@@ -90,3 +90,37 @@ function that used to be called, see `o2_du_ref` in `src/gpu_ir_opt2.cuh`) gave 
 - Diamonds (`x < 0 ? -x : x`) beyond what pass 9 converts; arms that read their own result.
 - Sibling calls.
 - Arms of more than four ops (`O2K_IFC_MAX`; the target table's `cmov_max_ops` can lower the limit).
+
+## Choices by a bit (`GPUCC_BITSEL`, on; `src/gpu_ir_bitsel.cuh`)
+
+`k = 2 * k + 1; if (code & mask) ++k;`: the bits of codes, checksums and hashes are random to the branch predictor, every second guess is wrong and costs about 15 cycles. A stage of its
+own behind the late folding computes both values and ends in a `cmov`; `if/else` with an arm on either side as well. It runs there because the arms have their final shape by then, and
+because it may read the old value of the result, which part 13 refuses.
+
+**Which shapes.** Up to four ops per arm, one result register, no store, no slow op, no load but of a scalar in the frame. An arm that writes the flags is put in front of the test; when it overwrites a
+register of the test, `mov c,a ; and m,a` becomes `test m,c` behind the arms, or a copy in a free register. No free register: the branch stays.
+
+**When.** The `cmov` makes the result wait for the bit, in every pass of a loop; a branch that is guessed right does not. The compiler cannot see the data, so the condition must look like data:
+
+| becomes a `cmov` | stays a branch |
+|---|---|
+| `x & m`, `x & 4`, `x >> n & 1` compared with 0, `x` loaded from memory in the code just before | a null or error test, a limit, any compare of sizes, `x & 6` (several bits: mostly one way) |
+| the same with `x` the value the arms change (`if (crc & 1) crc = crc >> 1 ^ P; else crc >>= 1;`) | a bit of a loop counter (`if (i & 1)`): the predictor learns it |
+| | what `-fprofile-use` measured to go one way |
+
+Measured, million (one machine, shared with other work):
+
+| program | cycles, off / on | wrong guesses, off / on | gcc -O3 |
+|---|---:|---:|---:|
+| huffbench | 65,939 / 30,081 | 1,676 / 364 | 26,206 cycles, 366 wrong |
+
+Of 220 programs of the hunt that build, the code of ten changes, by one to five `cmov`s each. All print the same with and without the stage. The nine others: cycles 0.994 to 1.010 times those without it
+(sqlite3 left out, which runs for 0.3 million cycles there), wrong guesses 0.98 to 1.02 times. The five programs of quick.py: zstd and SHA-256 have no such place or no difference (0.02 million wrong
+guesses), zlib 0.41 to 0.43 million, Lua 3.61 to 3.62, SQLite 0.66 to 0.69, the smallest of seven runs each; cycles move by 1 to 3% in both directions, as they do between runs.
+
+Programs of the hunt whose code changes: see the list in [hunt.md](hunt.md). Not done: two results (`if (bit) { a++; b ^= a; }`), a table of two pointers (`p = bit ? p->r : p->l`, two loads that
+may fault), `x & m` with `x` neither loaded nor changed.
+
+**Wrong code fixed on the way, older than this stage:** part 13 ran `x = a[i] + 1` of `if (i < 8) x = a[i] + 1;` with a local array `a` unconditionally, since it took every load relative to the frame
+pointer for harmless. With a large `i` the program died. Loads from the frame with an index now need a witness, as loads through a pointer do. Test: `local_limit` in `tests/hip/bitsel.c`;
+random programs: `tests/hip/fuzz_bitsel.py`.

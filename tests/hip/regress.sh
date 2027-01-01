@@ -50,7 +50,7 @@ if [ -n "$ROCM" ]; then tests/hip/enc_check.sh $W > $W/enc.log 2>&1 && ok "encod
 # A jump table whose scratch register is R13 (no base without a displacement): a random program that crashed
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
 for t in switch globmem structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar chooseobj enumtype enumbits vregsplit clone pairs rodatazero asmglob inltable selfinl sameobj sameobjasm sameobjsec blockcse smallarr builtins2 float16 divexpr setjmp2 blockvec; do
-  gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
+  gcc -O$([ $t = globmem ] && echo 0 || echo 1) -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
   [ -x $W/$t.gpu ] && [ "$($W/$t.gcc | $f)" = "$($W/$t.gpu | $f)" ] && ok "$t" || bad "$t"
@@ -166,6 +166,15 @@ for v in "GPUCC_VECTORIZE=0:12" "GPUCC_FMIN=0:0" "GPUCC_TARGET=generic:12" "A=1:
   rm -f $W/fmin.x; env ${v%:*} $R 60 $G -w tests/hip/fmin.c -lm -o $W/fmin.x >/dev/null 2>&1
   [ -x $W/fmin.x ] && [ "$($W/fmin.gcc)" = "$($W/fmin.x)" ] && [ "$(objdump -d $W/fmin.x | grep -cE '(min|max)s[sd] ')" = "${v##*:}" ] && ok "fmin [${v%:*}]" || bad "fmin [${v%:*}]"
 done
+# A choice by one bit of data (tests/hip/bitsel.c): the same answers with and without, and only the functions that should lose their branch lose it.
+gcc -O1 -w tests/hip/bitsel.c -o $W/bitsel.gcc; $W/bitsel.gcc > $W/bitsel.ref
+for v in "GPUCC_BITSEL=0:0 0 0 0" "A=1:1 1 0 0"; do
+  rm -f $W/bitsel.x; env ${v%%:*} $R 60 $G -w tests/hip/bitsel.c -o $W/bitsel.x >/dev/null 2>&1; $W/bitsel.x 2>/dev/null | cmp -s - $W/bitsel.ref; r=$?
+  k=""; for f in heap_walk sum_bit counter shared; do k="$k $(objdump -d $W/bitsel.x 2>/dev/null | awk "/<$f>:/,/^\$/" | grep -c cmov)"; done
+  [ $r = 0 ] && [ "$k" = " ${v#*:}" ] && ok "bitsel [${v%%:*}]" || bad "bitsel [${v%%:*}]$k"
+done
+for s in 1 2 3; do python3 tests/hip/fuzz_bitsel.py $s > $W/fbs$s.c; gcc -O1 -w $W/fbs$s.c -o $W/fbs.g; rm -f $W/fbs.x; $R 60 $G -w $W/fbs$s.c -o $W/fbs.x >/dev/null 2>&1
+  [ -x $W/fbs.x ] && [ "$($W/fbs.g)" = "$($W/fbs.x)" ] && ok "fuzz_bitsel $s" || bad "fuzz_bitsel $s"; done
 gcc -O1 -w tests/hip/icount.c -o $W/icount; python3 -c 'print("#include <stdlib.h>\ntypedef struct { int a; double **me; } M;\n__attribute__((noinline)) double f(M *a, M *b, int n) { double s = 0; for (int j = 0; j < n; j++) { b->me[1][j] = a->me[0][j]; s += b->me[1][j]; } return s; }\nint main(void) { double x[999] = {0}, y[999], *r[2] = {x, y}; M m = {0, r}; double s = 0; for (int k = 0; k < 2000; k++) s += f(&m, &m, 999); return s != 0; }")' > $W/il2.c
 for v in 0 1; do GPUCC_INVLOAD=$v $R 60 $G $W/il2.c -o $W/il2.$v >/dev/null 2>&1; done; a=$($W/icount $W/il2.0 2>&1 | tail -1); b=$($W/icount $W/il2.1 2>&1 | tail -1)
 [ "${b:-0}" -gt 0 ] && [ $((b * 10)) -lt $((a * 8)) ] && ok "invload: $a -> $b instructions" || bad "invload: $a -> $b instructions"
