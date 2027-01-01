@@ -645,6 +645,7 @@ enum TokKind : uint8_t {
     TK_FLOAT64,        // _Float64
     TK_FLOAT32X,       // _Float32x
     TK_FLOAT64X,       // _Float64x
+    TK_FLOAT128,       // _Float128, __float128
 
     // Punctuators & Operators
     TK_LPAREN,      // (

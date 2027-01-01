@@ -1936,7 +1936,7 @@ struct HostVfsBuilder {
         pd.reserve(4096);
         pd += "#define __STDC__ 1\n";
         pd += is_kernel ? "#define __STDC_HOSTED__ 0\n" : "#define __STDC_HOSTED__ 1\n";
-        pd += (is_c11 || is_kernel) ? "#define __STDC_VERSION__ 201112L\n" : "#define __STDC_VERSION__ 199901L\n";
+        pd += (is_c11 || is_kernel) ? "#define __STDC_VERSION__ 201112L\n" : "#define __STDC_VERSION__ 199901L\n#define _Static_assert _Static_assert\n";   // (the second: glibc's sys/cdefs.h has a macro for older compilers, an extern declaration, which is none inside a structure)
         pd +=
             "#define __GPUCC__ 1\n"
             "#define __VERSION__ \"gpucc\"\n"
@@ -2019,13 +2019,13 @@ struct HostVfsBuilder {
             for (const char* n : {"WCHAR", "SIG_ATOMIC"}) { def(std::string(n) + "_MAX", I[2].sm); def(std::string(n) + "_MIN", "(-2147483647 - 1)"); def(std::string(n) + "_WIDTH", "32"); }
             // float, double, and long double in the 80-bit format
             static const struct { const char *n, *mant, *dig, *dd, *mine, *maxe, *min10, *max10, *max, *min, *eps, *den; } F[] = {
-                {"FLT", "24", "6", "9", "(-125)", "128", "(-37)", "38", "0x1.fffffep+127F", "0x1p-126F", "0x1p-23F", "0x1p-149F"},
-                {"DBL", "53", "15", "17", "(-1021)", "1024", "(-307)", "308", "((double)0x1.fffffffffffffp+1023L)", "((double)0x1p-1022L)", "((double)0x1p-52L)", "((double)0x1p-1074L)"},
+                {"FLT", "24", "6", "9", "(-125)", "128", "(-37)", "38", "3.40282346638528859812e+38F", "1.17549435082228750797e-38F", "1.19209289550781250000e-7F", "1.40129846432481707092e-45F"},
+                {"DBL", "53", "15", "17", "(-1021)", "1024", "(-307)", "308", "1.79769313486231570815e+308", "2.22507385850720138309e-308", "2.22044604925031308085e-16", "4.94065645841246544177e-324"},
                 {"LDBL", "64", "18", "21", "(-16381)", "16384", "(-4931)", "4932", "1.18973149535723176502e+4932L", "3.36210314311209350626e-4932L", "1.08420217248550443401e-19L", "3.64519953188247460253e-4951L"}};
             for (const auto& f : F) {
                 const std::string n = std::string(f.n) + "_";
                 def(n + "MANT_DIG", f.mant); def(n + "DIG", f.dig); def(n + "DECIMAL_DIG", f.dd); def(n + "MIN_EXP", f.mine); def(n + "MAX_EXP", f.maxe); def(n + "MIN_10_EXP", f.min10); def(n + "MAX_10_EXP", f.max10);
-                def(n + "MAX", f.max); def(n + "MIN", f.min); def(n + "EPSILON", f.eps); def(n + "DENORM_MIN", f.den);
+                def(n + "MAX", f.max); def(n + "NORM_MAX", f.max); def(n + "MIN", f.min); def(n + "EPSILON", f.eps); def(n + "DENORM_MIN", f.den);
                 for (const char* h : {"HAS_DENORM", "HAS_INFINITY", "HAS_QUIET_NAN"}) def(n + h, "1");
             }
             def("FLT_RADIX", "2"); def("FLT_EVAL_METHOD", "0"); def("DECIMAL_DIG", "21");
@@ -2033,21 +2033,9 @@ struct HostVfsBuilder {
             def("CHAR16_TYPE", I[1].ut); def("CHAR32_TYPE", I[2].ut);
             for (const char* n : {"LONG", "LONG_LONG"}) def(std::string(n) + "_WIDTH", "64");
             def("SHRT_WIDTH", "16"); def("SCHAR_WIDTH", "8"); def("SIZEOF_WINT_T", "4"); def("BIGGEST_ALIGNMENT", "16"); def("ORDER_PDP_ENDIAN", "3412"); def("FINITE_MATH_ONLY", "0");
-            // the constants of <stdint.h>, and the numbers of <float.h> (long double is computed in double precision: see include/float.h)
+            // the constants of <stdint.h>
             pd += "#define __INT8_C(c) c\n#define __INT16_C(c) c\n#define __INT32_C(c) c\n#define __INT64_C(c) c ## L\n#define __INTMAX_C(c) c ## L\n"
                   "#define __UINT8_C(c) c\n#define __UINT16_C(c) c\n#define __UINT32_C(c) c ## U\n#define __UINT64_C(c) c ## UL\n#define __UINTMAX_C(c) c ## UL\n";
-            def("FLT_RADIX", "2"); def("FLT_EVAL_METHOD", "0"); def("DECIMAL_DIG", "17");
-            static const struct { const char *n, *mant, *dig, *dec, *e[4], *max, *min, *eps, *den, *suf; } FP[] = {
-                {"FLT", "24", "6", "9", {"(-125)", "(-37)", "128", "38"}, "3.40282346638528859812e+38", "1.17549435082228750797e-38", "1.19209289550781250000e-7", "1.40129846432481707092e-45", "F"},
-                {"DBL", "53", "15", "17", {"(-1021)", "(-307)", "1024", "308"}, "1.79769313486231570815e+308", "2.22507385850720138309e-308", "2.22044604925031308085e-16", "4.94065645841246544177e-324", ""}};
-            for (int k = 0; k < 3; k++) {
-                const auto& f = FP[k ? 1 : 0]; const std::string n = std::string(k == 2 ? "LDBL" : f.n) + "_", suf = k == 2 ? "L" : f.suf;
-                def(n + "MANT_DIG", f.mant); def(n + "DIG", f.dig); def(n + "DECIMAL_DIG", f.dec);
-                def(n + "MIN_EXP", f.e[0]); def(n + "MIN_10_EXP", f.e[1]); def(n + "MAX_EXP", f.e[2]); def(n + "MAX_10_EXP", f.e[3]);
-                for (const char* m : {"MAX", "NORM_MAX"}) def(n + m, (f.max + suf).c_str());
-                def(n + "MIN", (f.min + suf).c_str()); def(n + "EPSILON", (f.eps + suf).c_str()); def(n + "DENORM_MIN", (f.den + suf).c_str());
-                for (const char* m : {"HAS_DENORM", "HAS_INFINITY", "HAS_QUIET_NAN"}) def(n + m, "1");
-            }
         }
         if (compile_flags & CF_UNSIGNED_CHAR) {
             pd += "#define __CHAR_UNSIGNED__ 1\n";

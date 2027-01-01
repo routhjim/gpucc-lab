@@ -45,9 +45,11 @@ GPUCC_RUN_LOG= python3 tests/check/run.py $G --work $W/check >$W/check.log 2>&1 
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
+# Every IR op's machine code with every general register in each field, against the disassembler (host only)
+if [ -n "$ROCM" ]; then tests/hip/enc_check.sh $W > $W/enc.log 2>&1 && ok "encoder: $(tail -1 $W/enc.log)" || { bad "encoder: registers"; tail -12 $W/enc.log | cut -c1-300; }; fi
 # A jump table whose scratch register is R13 (no base without a displacement): a random program that crashed
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs vregsplit sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar clone pairs rodatazero; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -138,6 +140,15 @@ echo 'typedef struct { long k; double p[3], a, v[3]; } H; double f(const double 
 rm -f $W/sah.o; $R 60 $G -c $W/sah.c -o $W/sah.o >/dev/null 2>&1; [ -s $W/sah.o ] && ! objdump -d --no-show-raw-insn $W/sah.o | grep -qE ',-0x[0-9a-f]+\(%r[bs]p\)' && ok "structarg: no copy in the frame" || bad "structarg: no copy in the frame"
 for s in 1 2; do python3 tests/hip/fuzz_args.py $s > $W/fargs$s.c; gcc -O1 -w -ffp-contract=off $W/fargs$s.c -o $W/fargs.g -lm; rm -f $W/fargs.x; $R 60 $G $W/fargs$s.c -lm -o $W/fargs.x >/dev/null 2>&1
   [ -x $W/fargs.x ] && [ "$($W/fargs.g)" = "$($W/fargs.x)" ] && ok "fuzz_args $s" || bad "fuzz_args $s"; done
+# Loops that look for an element, 32 bytes at a time (tests/hip/search.c, tests/hip/fuzz_search.py): every element type and compare, no memory behind the
+# element or the bound; and in the object vector code with the switch on, none without it, for a target without AVX2, or without the register redesign (no places for new code).
+gcc -O1 -w tests/hip/search.c -o $W/search.gcc; $W/search.gcc > $W/search.ref
+for v in "A=1:1" "GPUCC_SEARCH=0:0" "GPUCC_VREGS=0:0" "GPUCC_OPT2_BIG=300:1" "GPUCC_TARGET=generic:0"; do
+  rm -f $W/search.x; env ${v%:*} $R 60 $G -w tests/hip/search.c -o $W/search.x >/dev/null 2>&1; k=$(objdump -d $W/search.x 2>/dev/null | grep -c vpmovmskb); [ "$k" -gt 0 ] && k=1
+  $W/search.x 2>/dev/null | cmp -s - $W/search.ref && [ "$k" = "${v##*:}" ] && ok "search [${v%:*}]" || bad "search [${v%:*}]"
+done
+for s in 1 2; do python3 tests/hip/fuzz_search.py $s > $W/fsrch$s.c; gcc -O1 -w -ffp-contract=off $W/fsrch$s.c -o $W/fsrch.g; rm -f $W/fsrch.x; $R 60 $G -w $W/fsrch$s.c -o $W/fsrch.x >/dev/null 2>&1
+  [ -x $W/fsrch.x ] && [ "$($W/fsrch.g)" = "$($W/fsrch.x)" ] && ok "fuzz_search $s" || bad "fuzz_search $s"; done
 # Smallest / largest floating-point value with its place, without a branch (tests/hip/fmin.c): the source's answer for NaNs, both zeros and ties, and in
 # the object the twelve searches that may lose their branch, and no other.
 gcc -O1 -w tests/hip/fmin.c -o $W/fmin.gcc -lm
@@ -255,16 +266,16 @@ done
 # Registers for whole functions (GPUCC_VREGS, docs/vregs.md; on by default): C tests and random programs with the stage on and off, no function
 # that fails its check, and the same stage on the host (one thread) with the same result op by op.
 : > $W/vreg.stat
-for vr in 1 0; do n=0; c=0
-for t in vregs switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
-  c=$((c+1)); rm -f $W/$t.vr; gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 60 $G tests/hip/$t.c -lm -o $W/$t.vr >/dev/null 2>>$W/vreg.stat
+for vr in 1 0 "1 GPUCC_VREG_EARLY=1"; do n=0; c=0      # (the third: the stage in the place of the frame-slot stage)
+for t in vregs vregsplit switch structcopy memops loopopt localtags inline slots hoist subscript localagg leaf fold2 temps narrow addrslot sret stages cgoto coldmix combine latefold splitslot vollocal ranges shiftimm inlsem; do
+  c=$((c+1)); rm -f $W/$t.vr; gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && env GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 60 $G tests/hip/$t.c -lm -o $W/$t.vr >/dev/null 2>>$W/vreg.stat
   [ -x $W/$t.vr ] && [ "$($W/$t.gcc)" = "$($W/$t.vr)" ] && n=$((n+1)) || echo "      $t differs"
 done
 [ $n = $c ] && ok "GPUCC_VREGS=$vr: $c C tests" || bad "GPUCC_VREGS=$vr: C tests"
 for z in frame ranges mem front; do
   rm -rf $W/fz; mkdir -p $W/fz/o; for i in $(seq 1 24); do python3 tests/hip/fuzz_$z.py $i > $W/fz/s$i.c; done
   seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"
-  GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 240 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>>$W/vreg.stat; n=0
+  env GPUCC_VREGS=$vr GPUCC_VREGS_STAT=1 $R 240 $G --outdir $W/fz/o $W/fz/s*.c >/dev/null 2>>$W/vreg.stat; n=0
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g -lm 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "GPUCC_VREGS=$vr: random programs ($z)" || bad "GPUCC_VREGS=$vr: random programs ($z)"
 done
@@ -275,10 +286,15 @@ grep -q "done" $W/vreg.stat && ! grep -q "CHECK\|walk" $W/vreg.stat && ok "GPUCC
 if [ -n "$ROCM" ] && tests/hip/vreg_host.sh $W/vreg_host >/dev/null 2>&1; then
   rm -rf $W/vd; mkdir -p $W/vd; GPUCC_VREGS=1 GPUCC_DUMP_DIR=$W/vd GPUCC_DUMP_STAGES=4head,4vreg $R 120 $G -c -I$B/lua-5.4.7/src $B/lua-5.4.7/src/lvm.c -o $W/vd/o.o >/dev/null 2>&1
   $W/vreg_host $W/vd > $W/vreg_host.log && ok "GPUCC_VREGS: host and GPU agree: $(tail -1 $W/vreg_host.log)" || bad "GPUCC_VREGS: host and GPU agree"
+  # (the same in the place of the frame-slot stage, on random programs: the result may not depend on the number of lanes or on who comes first)
+  rm -rf $W/vd; mkdir -p $W/vd/o; for i in $(seq 1 12); do python3 tests/hip/fuzz_frame.py 9$i > $W/vd/f$i.c; python3 tests/hip/fuzz_front.py 9$i > $W/vd/g$i.c; done
+  GPUCC_VREGS=1 GPUCC_VREG_EARLY=1 GPUCC_DUMP_DIR=$W/vd GPUCC_DUMP_STAGES=4head,4vreg $R 240 $G --outdir $W/vd/o $W/vd/*.c $B/lua-5.4.7/src/lvm.c -I$B/lua-5.4.7/src >/dev/null 2>&1
+  $W/vreg_host $W/vd $(grep -o 'VR_EARLY_MODE .*0x[0-9A-Fa-f]*' src/gpu_ir_vreg.cuh | grep -o '0x.*') > $W/vreg_host.log && ok "GPUCC_VREG_EARLY: host and GPU agree: $(tail -1 $W/vreg_host.log)" || bad "GPUCC_VREG_EARLY: host and GPU agree"
 fi
 # Floating-point literals: the converter on the host against strtod, about 140,000 values (needs a C++ compiler)
 FPC=${HOSTCXX:-$(ls ${TOOLCHAIN:-/nonexistent}/bin/*-g++ 2>/dev/null | head -1)}
 if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp_literal_check.cpp -o $W/fplit 2>/dev/null && timeout 60 $W/fplit 5 > $W/fplit.log && ok "fp literals: $(tail -1 $W/fplit.log)" || bad "fp literals"; fi
+if [ -n "$FPC" ]; then $FPC -O2 -std=c++17 -w tests/hip/fp80_check.cpp -o $W/fp80 2>/dev/null && timeout 60 $W/fp80 1000000 > $W/fp80.log && ok "80-bit constants: $(tail -1 $W/fp80.log)" || bad "80-bit constants"; fi
 # Random programs with more locals than registers (tests/hip/fuzz_ranges.py; seeds 21, 33, 34, 35, 40 failed when a store wrote
 # a register in front of the move that saved it), the same way.
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 21 44); do python3 tests/hip/fuzz_ranges.py $i 40 > $W/fz/s$i.c; done
@@ -342,6 +358,7 @@ python3 tests/hip/fuzz_layout.py --seeds 16 "$R 120 $G" > $W/flay.log 2>&1 && ok
 python3 tests/hip/fuzz_initptr.py --seeds 16 "$R 120 $G" > $W/fip.log 2>&1 && ok "$(tail -1 $W/fip.log)" || { bad fuzz_initptr; head -12 $W/fip.log; }
 python3 tests/hip/fuzz_desig.py --seeds 16 "$R 120 $G" > $W/fdes.log 2>&1 && ok "$(tail -1 $W/fdes.log)" || { bad fuzz_desig; head -6 $W/fdes.log; }
 tests/hip/staticbuiltin.sh "$R 120 $G" $W > $W/sbi.log 2>&1 && ok "builtins in static initialisers" || { bad "builtins in static initialisers"; head -20 $W/sbi.log; }
+tests/hip/overalign_abi.sh "$R 60 $G" $W > $W/oab.log 2>&1 && ok "alignments over 16 between gcc and gpucc objects" || { bad "alignments over 16 between gcc and gpucc objects"; tail -5 $W/oab.log; }
 tests/hip/refusefn.sh "$R 60 $G" $W > $W/rfn.log 2>&1 && ok "nested functions and members of variable length refused" || { bad "nested functions and members of variable length refused"; cat $W/rfn.log; }
 tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
@@ -357,6 +374,11 @@ for v in "GPUCC_O2_CHECK=1" "GPUCC_OPT2=0"; do
   for i in $(seq 1 16); do gcc $W/fz/o/s$i.o -o $W/fz/g 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 16 ] && ok "random __int128 programs [$v]" || bad "random __int128 programs [$v]"
 done
+# long double: every result bit for bit as from gcc, also with the two halves of the program from different compilers; random programs
+gcc -O1 -w tests/hip/longdouble.c -o $W/ld.g -lm 2>/dev/null && $W/ld.g > $W/ld.want
+for v in "" "-O0"; do $R 60 $G $v tests/hip/longdouble.c -o $W/ld.n -lm > $W/ld.log 2>&1 && timeout 20 $W/ld.n | cmp -s - $W/ld.want && ok "long double $v" || { bad "long double $v"; head -3 $W/ld.log; }; done
+for h in 1 2; do gcc -O1 -w -DPART=$h -c tests/hip/longdouble.c -o $W/ld1.o 2>/dev/null; $R 60 $G -DPART=$((3-h)) -c tests/hip/longdouble.c -o $W/ld2.o > $W/ld.log 2>&1; gcc $W/ld1.o $W/ld2.o -o $W/ld.x -lm && timeout 20 $W/ld.x | cmp -s - $W/ld.want && ok "long double, half $h by gcc" || bad "long double, half $h by gcc"; done
+python3 tests/hip/fuzz_longdouble.py $G 8 1 > $W/fld.log 2>&1 && ok "long double: $(tail -1 $W/fld.log)" || { bad "fuzz_longdouble"; head -6 $W/fld.log | cut -c1-300; }
 tests/hip/refuse128.sh "$R 60 $G" $W > $W/r128.log 2>&1 && ok "__int128: the rest is refused" || { bad "__int128: the rest is refused"; cat $W/r128.log; }
 # Long parameter and argument lists: right, or refused with an error, never cut
 python3 tests/hip/gen_params.py > $W/par.c; gcc -O1 -w -std=gnu17 $W/par.c -o $W/par.gcc && $W/par.gcc > $W/par.ref

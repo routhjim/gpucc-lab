@@ -270,6 +270,7 @@ struct LeanCompiler {
                     uint8_t tk = kind();
                     if (tk == TK_LPAREN) pd++;
                     else if (tk == TK_RPAREN) pd--;
+                    else if (tk == TK_IDENT && (__ldg(vals + pos) == decl_fnv1a_cstr("aligned") || __ldg(vals + pos) == decl_fnv1a_cstr("__aligned__"))) fail(6u);   // (see over_aligned in the full code generator)
                     pos++;
                 }
             }
@@ -1234,6 +1235,7 @@ struct LeanCompiler {
                 if (st.size == 0u || st.size > 512u) { fail(6u); return; }
                 alloc_sz = st.size;
                 alloc_al = st.align ? st.align : 8u;
+                if (alloc_al > 8u) { fail(6u); return; }   // (more than the stack has in kernel code)
             } else {
                 alloc_sz = type_size(dty);
             }

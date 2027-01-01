@@ -858,7 +858,8 @@ private:
         if (y->k != n.k) { error(t[at].off, w + " is already " + word(y) + " here"); return; }
         if (n.k == Sym::TYPEDEF) { if (differ(y->t, n.t) || (y->t->q ^ n.t->q) & (Q_CONST | Q_VOL)) error(t[at].off, "the type " + w + " was something else before: " + qn(y->t) + ", now " + qn(n.t)); return; }
         if (n.k == Sym::VAR && depth && n.sto != S_EXTERN) { error(t[at].off, w + " is declared twice in this block"); return; }
-        if (differ(y->t, n.t)) { if (d.kr || (n.k == Sym::FN && (!y->t->proto || !n.t->proto))) return; error(t[at].off, w + " was declared with another type before: " + (n.k == Sym::FN ? "the function differs in its result or parameters" : qn(y->t) + ", now " + qn(n.t))); return; }
+        // (two pointers as results are let through: `char *alloca();` of old programs)
+        if (differ(y->t, n.t)) { if ((d.kr || (n.k == Sym::FN && (!y->t->proto || !n.t->proto))) && !(n.k == Sym::FN && n.t->k == FUN && y->t->k == FUN && differ(y->t->b, n.t->b) && !(y->t->b->k == PTR && n.t->b->k == PTR))) return; error(t[at].off, w + " was declared with another type before: " + (n.k == Sym::FN ? "the function differs in its result or parameters" : qn(y->t) + ", now " + qn(n.t))); return; }
         if (n.sto == S_STATIC && y->sto != S_STATIC && !y->inl && !n.inl) error(t[at].off, w + " is static here and was not before");
     }
     Sym* add(const Spec& s, const Decl& d) {
@@ -1122,6 +1123,15 @@ private:
     // `struct dirent` and `struct dirent64`: with 64-bit file offsets the C library renames its functions by macros (readdir64) where a compiler is not gcc
     bool lfs(uint32_t a, uint32_t b) const { std::string_view x = u.names.str(a), y = u.names.str(b); if (x.size() > y.size()) std::swap(x, y); return y.size() == x.size() + 2 && y.substr(0, x.size()) == x && y.substr(x.size()) == "64"; }
     // Reading e gives a value that is certainly no constant
+    // Library functions that gcc computes when it can: a call may be a constant. Whether it is one, the evaluator of the back end decides.
+    static bool computed(std::string_view n) {
+        static const std::unordered_set<std::string_view> S = {"abs", "labs", "llabs", "imaxabs", "ffs", "ffsl", "ffsll", "strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "memcmp", "bcmp", "strchr", "strrchr", "strstr",
+            "index", "rindex", "strpbrk", "strspn", "strcspn", "memchr", "isdigit", "isascii", "toascii"};
+        static const std::unordered_set<std::string_view> M = {"fabs", "copysign", "sqrt", "cbrt", "floor", "ceil", "trunc", "round", "roundeven", "rint", "nearbyint", "lround", "llround", "lrint", "llrint", "fmin", "fmax", "fdim", "fmod", "remainder", "drem",
+            "fma", "hypot", "pow", "pow10", "exp", "exp2", "exp10", "expm1", "log", "log2", "log10", "log1p", "logb", "ilogb", "ldexp", "scalbn", "scalbln", "scalb", "significand", "nextafter", "nexttoward", "nan", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+            "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "erf", "erfc", "tgamma", "lgamma", "gamma", "j0", "j1", "jn", "y0", "y1", "yn", "finite", "isinf", "isnan", "signbit"};      // (also with f or l behind it)
+        return S.count(n) || M.count(n) || (n.size() > 1 && (n.back() == 'f' || n.back() == 'l') && M.count(n.substr(0, n.size() - 1)));
+    }
     static bool varies(const Ex& e) { return e.notc || (e.obj && e.lv && !e.known && (e.t->k == INT || e.t->k == FLT || e.t->k == PTR)); }
     // e is written to (or its address is taken)
     void written(const Ex& e, const std::string& what, bool step = true) {
@@ -1333,7 +1343,7 @@ private:
                     Ex r; r.at = e.at; r.t = a->k == PTR ? a->b : a->k == INT && b->k == PTR ? b->b : &T_UNK; r.lv = true; r.obj = e.t->k == ARR && e.obj; e = r; break; }
                 case LP: {
                     const uint32_t par = i; adv(); std::vector<Ex> a; args(a); Ex r; r.at = e.at; T f = e.t; if (f->k == PTR) f = f->b;
-                    if (on(2) && e.t->k != UNK && f->k != UNK) call(f, e, a, par); r.t = f->k == FUN ? unq(f->b) : &T_UNK; r.notc = true; e = r; break; }
+                    if (on(2) && e.t->k != UNK && f->k != UNK) call(f, e, a, par); r.t = f->k == FUN ? unq(f->b) : &T_UNK; r.notc = !(t[par - 1].k == ID && computed(u.names.str(t[par - 1].v))); e = r; break; }
                 case DOT: case ARROW: {
                     const bool arrow = k == ARROW; const uint32_t op = i; adv(); if (!name_at(i)) missing("the name of a member"); const uint32_t id = t[i].v; adv();
                     T s = e.t; if (arrow) { s = decay(e); if (s->k == PTR) s = s->b; else if (s->k != UNK) { if (on(2)) error(t[op].off, s->k == REC ? "'->' on a structure: '.' belongs here" : "'->' needs a pointer to a structure, not " + qn(e.t)); s = &T_UNK; }
@@ -1454,6 +1464,7 @@ private:
         arms.push_back({a0, a1 - 1}); arms.push_back({a1, b0}); arms.push_back({b1, end});
         best.at = r.at; best.str = false; return best;
     }
+    static constexpr uint32_t NO = UINT32_MAX - 1, YES = UINT32_MAX;
     Ex builtin(std::string_view w, uint32_t at) {
         Ex r; r.at = at; if (k != LP) return r;
         adv();
@@ -1464,6 +1475,11 @@ private:
             step();
             while (k != RP) { if (eat(DOT) || eat(ARROW)) { if (!name_at(i)) missing("the name of a member"); step(); } else if (eat(LB)) { expr(); need(RB, "']'"); x = x->k == ARR ? x->b : &T_UNK; } else missing("')'"); }
             adv(); r.t = &T_ULONG; return r;
+        }
+        if (w == "types_compatible_p") {       // decided here for the same reason as _Generic; an answer stands in arms as { place, NO or YES }
+            const uint32_t a0 = t[at].off; const T x = type_name(); need(COMMA, "','"); const T y = type_name(); const uint32_t end = t[i].off + 1; need(RP, "')'");
+            r.t = &T_INT; const int c = exact(x) && exact(y) ? agree(unq(x), unq(y), false) : -1; if (c < 0) return r;
+            arms.push_back({a0, end}); arms.push_back({a0, c ? YES : NO}); r.known = true; r.v = c; return r;
         }
         std::vector<Ex> a; const bool choose = w == "choose_expr", va = w == "va_arg";
         const bool types = w == "va_arg" || w == "types_compatible_p" || w == "has_attribute" || w == "convertvector" || w == "bit_cast" || w == "tgmath" || w == "object_size" || w == "gpucc_vec" || w == "classify_type";

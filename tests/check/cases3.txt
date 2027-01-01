@@ -193,3 +193,9 @@ enum { A = v };
 -
 int v;
 enum { A = sizeof v };
+= a function with another result, old style | another type | 2
+struct other { int q; } f(void);
+int f() { return 1; }
+-
+int f();
+int f(a) int a; { return a; }

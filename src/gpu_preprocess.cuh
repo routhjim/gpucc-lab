@@ -375,7 +375,7 @@ struct PpVfsShared {
 
 // Errors of the preprocessor: { kind, file of the command (UINT32_MAX: all), file, line, directive in vfs.d_data: start, end, 0, 0 }.
 // A walk may be done twice (k_pp_skeleton_fast gives up, k_pp_skeleton starts again): the host leaves out repetitions.
-enum PpErrKind : uint32_t { PPE_MISSING = 1, PPE_DEPTH, PPE_COUNT, PPE_ERROR, PPE_CHUNKS, PPE_IFS, PPE_MACROS, PPE_BIG, PPE_PUSH, PPE_BIG_IF };
+enum PpErrKind : uint32_t { PPE_MISSING = 1, PPE_DEPTH, PPE_COUNT, PPE_ERROR, PPE_CHUNKS, PPE_IFS, PPE_MACROS, PPE_BIG, PPE_PUSH, PPE_BIG_IF, PPE_NO_ENDIF, PPE_ARGS };
 static constexpr uint32_t PP_MAX_BIG = 1023;   // pieces expanded a second time with more memory
 static constexpr uint32_t PPE_WORDS = 8, PPE_MAX = 255;
 __device__ __noinline__ void pp_error(const PpVfsShared& sh, uint32_t kind, uint32_t tu, int32_t fid, uint32_t line, uint32_t s = 0, uint32_t e = 0) {
@@ -985,6 +985,7 @@ struct PpExpCtx {
     uint64_t           call_exp_bloom[4];
     bool               painted;      // there is a PP_PAINT in some text of this expansion
     int                max_stk;      // frames the explicit stack has
+    uint32_t           bad_call;     // line of a macro call with the wrong number of arguments, 0: none
     bool               too_big;      // something did not fit and is missing from the result
 };
 
@@ -3232,6 +3233,8 @@ __device__ __noinline__ bool pp_iter_dispatch_func_ni(
         arg_off = arg_arr;
         arg_len = arg_arr + max_args;
         nargs = pp_collect_func_args(in, in_len, k, m, arg_off, arg_len, max_args, arg_lines);
+        // (the last argument is there only if the closing parenthesis was; an empty one counts as one)
+        if (!ctx.bad_call && k > 0u && in[k - 1u] == ')' && (m.is_variadic ? nargs < m.num_params : m.num_params > 0 && nargs != m.num_params)) ctx.bad_call = cur_line;
     }
     uint32_t raw_a_l = (k > raw_a_s) ? (k - 1u - raw_a_s) : 0u;
     uint32_t pk_chk = k;
@@ -5608,7 +5611,7 @@ __device__ __noinline__ int64_t pp_eval_if_expr(
     const uint32_t room = scr.cap > scr.pos ? (scr.cap - scr.pos) / 3u : 0u;       // (the rest is for the steps in between)
     char* exp_buf = scr.alloc(room > 4096u ? room : 4096u, cap);
     PpOutBuf out{exp_buf, (cap > 0) ? (cap - 1) : 0, 0, false};
-    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, false};
+    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, 0u, false};
     pp_expand_buffer<false>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
     uint32_t actual = (out.len < cap) ? out.len : ((cap > 0) ? (cap - 1) : 0);
     pp_marks_to_blanks(exp_buf, actual);
@@ -5634,7 +5637,7 @@ __device__ __noinline__ int64_t pp_eval_if_expr_track_mut(
     uint32_t cap = 0;
     char* exp_buf = scr.alloc(4096, cap);
     PpOutBuf out{exp_buf, (cap > 0) ? (cap - 1) : 0, 0, false};
-    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, gbloom, mut_bloom, &hit_mut, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, false};
+    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, gbloom, mut_bloom, &hit_mut, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, 0u, false};
     pp_expand_buffer<true>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
     if (out.overflow || ectx.too_big) hit_mut = true;      // (not decided here)
     int64_t res = 0;
@@ -7016,6 +7019,8 @@ __global__ void k_vfs_link_if_and_guards(
         }
     }
 
+    for (int q = 0; q < sp; q++) d_dirs[stk_open[q]]._pad[1] = 1;      // without an #endif: an error when the file is read
+
     // 2. Detect pure whole-file include guards (promotable to 1-bit SMEM bitset in Pass 1 + d_dir_cache!)
     uint8_t pure = 0;
     if (de > ds && d_dirs[ds].kind == DIR_PRAGMA_ONCE && (d_dirs[ds].gap_flags & GAP_WS_ONLY)) {
@@ -7088,7 +7093,7 @@ __device__ __noinline__ void pp_eval_and_record_if_fb(
     PpDepLog* dlog = (PpDepLog*)lptr;
     dlog->reset();
     PpOutBuf out{exp_buf, ecap - 1u, 0, false};
-    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, dlog, iffb.global_bloom, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, false};
+    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, dlog, iffb.global_bloom, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, 0u, false};
     pp_expand_buffer<false>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
     bool ok = (!out.overflow && !ectx.too_big && !dlog->overflow && !ectx.used_dynamic_builtin && dlog->cnt <= PP_MAX_CACHE_DEPS);
     if (ok) {
@@ -7582,7 +7587,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
                 pp_strip_comments_and_splice(s + dp, rlen, cl, cap, cln);
                 uint32_t k = 0; while (k < cln && is_space_ch((unsigned char)cl[k])) k++;
                 PpOutBuf ob{exp_inc, cap2 > 0 ? (cap2 - 1) : 0, 0, false};
-                PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, fr.file_id, st.epoch, false, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, false};
+                PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, fr.file_id, st.epoch, false, false, nullptr, nullptr, nullptr, 9999, {}, false, 0, 0u, false};
                 pp_expand_buffer<false>(ectx, line_start_no, cl + k, cln - k, ob, nullptr, 0, 0);
                 uint32_t inc_l = (ob.len < cap2) ? ob.len : (cap2 > 0 ? cap2 - 1 : 0);
                 uint32_t z = 0; while (z < inc_l && pp_space_ch((unsigned char)exp_inc[z])) z++;
@@ -7691,6 +7696,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
             continue;
         }
         if (dk == DIR_IF || dk == DIR_IF_0 || dk == DIR_IF_1 || dk == DIR_IFDEF || dk == DIR_IFNDEF) {
+            if (dir._pad[1]) pp_error(sh, PPE_NO_ENDIF, tu, fr.file_id, line_start_no);
             uint64_t tif0 = d_p1_prof ? clock64() : 0ULL;
             // Evaluate branch chain iteratively with O(1) alt_dir_idx jumps when false!
             uint32_t b_idx = cur_did;
@@ -9616,6 +9622,7 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
                         continue;
                     }
                     if (dk == DIR_IF || dk == DIR_IF_0 || dk == DIR_IF_1 || dk == DIR_IFDEF || dk == DIR_IFNDEF) {
+                        if (dir._pad[1]) pp_error(sh, PPE_NO_ENDIF, tu, fr.file_id, line_start_no);
                         uint64_t tif0 = d_p1_prof ? clock64() : 0ULL;
                         uint32_t b_idx = cur_did;
                         uint32_t end_i = dir.endif_dir_idx;
@@ -11339,7 +11346,7 @@ __device__ __forceinline__ void pp_expand_misses_run(
         uint64_t soff = 0;
         const char* final_src = w_out;
         PpOutBuf out{w_out, worker_out_cap - 1u, 0, false};
-        PpExpCtx ectx{&st, &sh, &vfs, bloom, &scr, dlog, hc.global_bloom, nullptr, nullptr, c.file_id, c.epoch, false, false, my_cc, my_cc_text, w_out, 9999, {}, false, max_stk, false};
+        PpExpCtx ectx{&st, &sh, &vfs, bloom, &scr, dlog, hc.global_bloom, nullptr, nullptr, c.file_id, c.epoch, false, false, my_cc, my_cc_text, w_out, 9999, {}, false, max_stk, 0u, false};
         for (int attempt = 0; attempt < 2; attempt++) {
             pp_expand_iter(ectx, c.line_start, in_ptr, in_len, out, s_stk);
             if (ectx.too_big) break;
@@ -11382,6 +11389,7 @@ __device__ __forceinline__ void pp_expand_misses_run(
                 if (out.overflow) ectx.too_big = true;
             }
         }
+        if (ectx.bad_call) pp_error(sh, PPE_ARGS, c.tu_id, c.file_id, ectx.bad_call);
         if (ectx.too_big) {       // never text with a part missing
             uint32_t n = PP_MAX_BIG;
             if (d_big) { n = atomicAdd(d_big, 1u); if (n < PP_MAX_BIG) d_big[1u + n] = cid; }
@@ -11884,9 +11892,10 @@ inline void pp_collect_errors(const GpuVfs& vfs, const uint32_t* d_errs, const P
         if (h != std::string::npos) dir = dir.substr(h);
         static const char* const what[] = { "", "no such file: ", "include files nested more than 32 deep", "more than 8192 include files in one file", "", "too many directives in one file (compile fewer files at a time: --batch-size)",
                                             "#if nested more than 128 deep", "", "a macro call in the text from this line on grows too large or is nested too deeply for gpucc (a limit of gpucc, no error of the program)", "#pragma push_macro more than 16 deep",
-                                            "the macros of this condition grow too large for gpucc (a limit of gpucc, no error of the program)" };
+                                            "the macros of this condition grow too large for gpucc (a limit of gpucc, no error of the program)",
+                                            "this condition has no #endif", "a macro is called with more or fewer arguments than it has" };
         const bool intrin = w[0] == PPE_MISSING && dir.find("intrin.h") != std::string::npos;   // (of the compiler, in gcc)
-        out.push_back({all ? UINT32_MAX : w[1], at + (w[0] < 11u ? what[w[0]] : "") + ((w[0] == PPE_MISSING || w[0] == PPE_ERROR) ? dir : std::string()) + (intrin ? " (unsupported: SSE/AVX intrinsics)" : "")});
+        out.push_back({all ? UINT32_MAX : w[1], at + (w[0] < 13u ? what[w[0]] : "") + ((w[0] == PPE_MISSING || w[0] == PPE_ERROR) ? dir : std::string()) + (intrin ? " (unsupported: SSE/AVX intrinsics)" : "")});
     }
 }
 inline std::vector<std::pair<uint32_t, std::string>>& pp_errors() { static std::vector<std::pair<uint32_t, std::string>> e; return e; }   // of the last wave
