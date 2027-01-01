@@ -142,7 +142,23 @@ instructions for each such addition, or 60 when it goes through memory (`x[i] +=
 Tests: `tests/hip/fma.c` (against the C library: NaN, infinities, signed zeros, denormals, overflow, every operand shape),
 `tests/hip/fma_own.c`, `tests/hip/fuzz_fma.py` (random programs on small whole numbers, where fusing must change nothing).
 
-GAINTABLE
+Gain of contraction under `-ffast-math`, against `-ffast-math -ffp-contract=off`, no GPU offload, PolyBench LARGE, one run each. Instructions
+fall by 5 to 25% where products are added; cycles mostly do not, because Zen 4 is limited there by latency or memory, and single
+cycle numbers scatter by 5% or more:
+
+| | instructions | cycles |
+|---|---:|---:|
+| fdtd-2d | 0.75 | 1.01 |
+| heat-3d | 0.80 | 1.00 |
+| deriche | 0.87 | 0.93 |
+| syr2k, adi | 0.87, 0.88 | 1.00, 1.01 |
+| symm | 0.91 | 0.93 to 0.96 |
+| gramschmidt | 0.90 | 0.99 |
+| n-body | 0.94 | 0.99 |
+| oourafft | 0.94 | 0.96 |
+| FloatMM, spectral-norm, gemm, 2mm | 1.00 | 1.00 (gemm 0.98) |
+| syrk (as before: its sums were fused already) | 0.77 | 1.07 |
+
 ## Instruction selection
 
 `ir_target_select()` in `src/gpu_ir.cuh` runs in the lowering kernel on the final IR of each
