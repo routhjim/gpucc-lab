@@ -867,7 +867,7 @@ static __global__ void k_elf_emit_tus(
                 uint8_t is_weak = __ldg(&s.is_weak);
                 uint8_t sec     = __ldg(&s.section);
                 uint8_t bind = is_local ? 0u : (is_weak ? 2u : 1u);
-                uint8_t stt  = is_def ? ((kind == SYM_FUNC) ? 2u : 1u) : 0u;
+                uint8_t stt  = is_def ? ((kind == SYM_FUNC) ? (s.is_alias == 2u ? 10u : 2u) : 1u) : 0u;      // (10: STT_GNU_IFUNC, the resolver's address)
                 uint16_t shndx = ELF_SHN_UNDEF;
                 if (is_def) {
                     if (sec >= 1u && sec <= 4u) shndx = sec;

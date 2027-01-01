@@ -1424,12 +1424,32 @@ __global__ void k_mark_vis(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __re
     const uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= n_tok || __ldg(ts.d_kind + t) != TK_IDENT) return;
     const uint64_t h = __ldg(ts.d_val + t);
-    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__")) return;
+    const bool weak = h == decl_fnv1a_cstr("weak") && t >= 2u && __ldg(ts.d_kind + t - 2u) == TK_HASH;      // #pragma weak
+    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__") && !weak) return;
     uint32_t tu0 = 0u, tu1 = num_tus;
     if (!over_all) {
         uint32_t lo = 0u, hi = num_tus;
         while (lo + 1u < hi) { const uint32_t m = (lo + hi) >> 1; if (d_tus[m].tok_start <= t) lo = m; else hi = m; }
         tu0 = lo; tu1 = lo + 1u;
+    }
+    if (weak) {
+        if (t + 1u >= n_tok || __ldg(ts.d_kind + t + 1u) != TK_IDENT) return;
+        const uint32_t tag = over_all ? 0x40000000u : 0u; const bool to = t + 3u < n_tok && __ldg(ts.d_kind + t + 2u) == TK_ASSIGN && __ldg(ts.d_kind + t + 3u) == TK_IDENT;
+        for (uint32_t u = tu0; u < tu1; u++) {
+            TuEnv& env = d_envs[u];
+            auto find = [&](uint32_t q) { return tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + q), ts.d_src + __ldg(ts.d_off + q), __ldg(ts.d_len + q)); };
+            int32_t sid = find(t + 1u);
+            if (sid >= 0 && (env.syms[sid].kind == SYM_FUNC || env.syms[sid].kind == SYM_VAR)) env.syms[sid].is_weak = 1;
+            if (!to || (sid >= 0 && env.syms[sid].is_defined)) continue;
+            const int32_t tg = find(t + 3u);
+            if (tg < 0 || !env.syms[tg].is_defined) continue;       // (a target of another file: gcc says nothing either)
+            if (sid < 0) {
+                SymRec sr{}; sr.name_hash = __ldg(ts.d_val + t + 1u); sr.name_off = __ldg(ts.d_off + t + 1u) | tag; sr.name_len = __ldg(ts.d_len + t + 1u); sr.type_id = env.syms[tg].type_id; sr.kind = env.syms[tg].kind; sr.section = SEC_UNDEF; sr.is_weak = 1;
+                sid = tu_add_sym(env, env.sym_hash, sr); if (sid < 0) continue;
+            }
+            SymRec& s = env.syms[sid]; s.alias_off = __ldg(ts.d_off + t + 3u) | tag; s.alias_len = __ldg(ts.d_len + t + 3u); s.is_alias = 1; s.linkage = LINK_GLOBAL; s.is_defined = 1;
+        }
+        return;
     }
     auto what = [&](uint32_t at, uint32_t skip) -> uint8_t {       // the word at token `at`, inside quotes (skip = 1) or not
         const char* p = ts.d_src + __ldg(ts.d_off + at) + skip; const uint32_t n = __ldg(ts.d_len + at) - 2u * skip;

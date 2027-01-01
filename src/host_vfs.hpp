@@ -487,6 +487,7 @@ struct HostVfsBuilder {
     // found in, as that was given. Then -ffile-prefix-map=, -fmacro-prefix-map= (old, new; the last one that fits).
     std::vector<std::pair<std::string, std::string>> prefix_map;
     std::vector<std::string> shown;          // by file
+    std::string gnuc;                        // "4.2.1": __GNUC__ and its relatives; empty: none
     bool asm_text = false; static constexpr char ASM_DOLLAR = '\x7f';      // assembler text: `$V` is V behind a sign, not one name. The sign is another character until the text is written
     static bool below(const std::string& p, const std::string& d) { return !d.empty() && p.size() > d.size() && p.compare(0, d.size(), d) == 0 && (d.back() == '/' || p[d.size()] == '/'); }
     static std::string joined(const std::string& given, const std::string& rest) { std::string g = given; while (g.size() > 1 && g.back() == '/') g.pop_back(); return g.empty() ? rest : g == "/" ? g + rest : g + "/" + rest; }
@@ -2047,6 +2048,11 @@ struct HostVfsBuilder {
                   "#define __GNUC_STDC_INLINE__ 1\n"
                   "#define __GCC_ASM_FLAG_OUTPUTS__ 1\n"
                   "#define __NO_INLINE__ 1\n";
+        }
+        if (!is_kernel && !gnuc.empty()) {       // -fgnuc-version=: which gcc's extensions programs and headers may count on (docs/real-projects.md)
+            const int maj = atoi(gnuc.c_str()); const size_t d = gnuc.find('.'), d2 = d == std::string::npos ? d : gnuc.find('.', d + 1);
+            pd += "#define __GNUC__ " + std::to_string(maj) + "\n#define __GNUC_MINOR__ " + std::to_string(d == std::string::npos ? 0 : atoi(gnuc.c_str() + d + 1)) + "\n#define __GNUC_PATCHLEVEL__ " + std::to_string(d2 == std::string::npos ? 0 : atoi(gnuc.c_str() + d2 + 1)) + "\n";
+            if (pd.find("#define __GNUC_STDC_INLINE__ ") == std::string::npos) pd += "#define __GNUC_STDC_INLINE__ 1\n";
         }
         for (auto& def : cli_defines) {
             if (def.compare(0, 7, "#undef ") == 0) {      // -U, in its turn: whatever defined the name so far goes

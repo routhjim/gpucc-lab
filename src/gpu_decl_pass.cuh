@@ -280,6 +280,7 @@ struct DeclAttrInfo {
     uint64_t cleanup_hash;
     uint32_t cleanup_off;
     uint32_t cleanup_len;
+    uint8_t  ifunc;      // alias_off is the name of a resolver (__attribute__((ifunc(".."))))
     uint8_t  mode;       // __attribute__((mode(..))): 0 = none, 1, 2, 4, 8, 16 = integer of that size, 0x44 = SF, 0x48 = DF, 0xFF = one we do not have
 };
 
@@ -557,6 +558,7 @@ __device__ inline void skip_gnu_attrs(
     static constexpr uint64_t H_SECTION      = decl_fnv1a_cstr("section");
     static constexpr uint64_t H_PSECTION     = decl_fnv1a_cstr("__section__");
     static constexpr uint64_t H_ALIAS        = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS       = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE         = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE        = decl_fnv1a_cstr("__mode__");
@@ -632,8 +634,9 @@ __device__ inline void skip_gnu_attrs(
                                 uint32_t so = cur.ts->d_off[i+2], sl = cur.ts->d_len[i+2];
                                 if (sl >= 2) { attr->sec_off = so + 1; attr->sec_len = sl - 2; }
                             }
-                        } else if ((h == H_ALIAS || h == H_PALIAS) && attr &&
+                        } else if ((h == H_ALIAS || h == H_PALIAS || h == H_IFUNC || h == H_PIFUNC) && attr &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN && cur.ts->d_kind[i+2] == TK_STR) {
+                            if (h == H_IFUNC || h == H_PIFUNC) attr->ifunc = 1;
                             if (i + 3 < cur.pos && cur.ts->d_kind[i+3] == TK_STR && env.synth_names) {
                                 uint32_t j = i + 2, tot = 0;
                                 while (j < cur.pos && cur.ts->d_kind[j] == TK_STR) {
@@ -2953,6 +2956,10 @@ __device__ inline bool try_parse_pragma_pack(TokCursor& cur, TuEnv& env) {
     if (cur.kind() == TK_IDENT && cur.tok_len() == 3 && cur.tok_val() == decl_fnv1a_cstr("GCC")) {      // visibility push(..) / pop: k_mark_vis has it
         cur.pos += 3;
         if (cur.kind() == TK_LPAREN) cur.skip_balanced(TK_LPAREN, TK_RPAREN);
+        return true;
+    }
+    if (cur.kind() == TK_IDENT && cur.tok_len() == 4 && cur.tok_val() == decl_fnv1a_cstr("weak")) {     // weak name [= target]: k_mark_vis too
+        cur.pos += 2; if (cur.kind() == TK_ASSIGN) cur.pos += 2;
         return true;
     }
     if (cur.kind() == TK_IDENT && cur.tok_len() == 4 && cur.tok_val() == decl_fnv1a_cstr("pack")) {
@@ -7242,14 +7249,14 @@ __device__ inline void run_tu_decl_pass_dev(
                         sr.linkage = (dflags & SF_STATIC) ? LINK_STATIC : ((dattr.alias_len > 0) ? LINK_GLOBAL : LINK_EXTERN);
                         sr.section = SEC_UNDEF; sr.is_defined = (dattr.alias_len > 0) ? 1 : 0;
                         sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
-                        sr.is_alias = (dattr.alias_len > 0) ? 1 : 0;
+                        sr.is_alias = (dattr.alias_len > 0) ? 1 + dattr.ifunc : 0;
                         sr.alias_off = dattr.alias_off; sr.alias_len = dattr.alias_len;
                         sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                         sid = tu_add_sym(env, env.sym_hash, sr);
                     } else {
                         if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
                         if (dattr.alias_len > 0) {
-                            env.syms[sid].is_alias = 1;
+                            env.syms[sid].is_alias = 1 + dattr.ifunc;
                             env.syms[sid].alias_off = dattr.alias_off;
                             env.syms[sid].alias_len = dattr.alias_len;
                             env.syms[sid].is_defined = 1;
@@ -9807,6 +9814,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
     static constexpr uint64_t H_WEAK     = decl_fnv1a_cstr("weak");
     static constexpr uint64_t H_PWEAK    = decl_fnv1a_cstr("__weak__");
     static constexpr uint64_t H_ALIAS    = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS   = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE     = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE    = decl_fnv1a_cstr("__mode__");
@@ -9837,7 +9845,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
                 for (uint32_t i = as; i < ae; i++) {
                     if (__ldg(kinds + i) == TK_IDENT) {
                         uint64_t h = __ldg(tvals + i);
-                        if (h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS ||
+                        if (h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS || h == H_IFUNC || h == H_PIFUNC ||
                             h == H_MODE || h == H_PMODE || h == H_CLEANUP || h == H_PCLEANUP ||
                             h == decl_fnv1a_cstr("aligned") || h == decl_fnv1a_cstr("__aligned__") ||
                             h == decl_fnv1a_cstr("gpucc_ptr32")) return false;
@@ -10179,6 +10187,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
     static constexpr uint64_t H_SECTION  = decl_fnv1a_cstr("section");
     static constexpr uint64_t H_PSECTION = decl_fnv1a_cstr("__section__");
     static constexpr uint64_t H_ALIAS    = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS   = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE     = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE    = decl_fnv1a_cstr("__mode__");
@@ -10604,7 +10613,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
                     if (k0 == TK_LBRACE || k0 == TK_RBRACE) reject = true;
                     else if (pd_before >= 2 && k0 == TK_IDENT) {
                         uint64_t ah = __ldg(tvals + pos);
-                        if (ah == H_ALIAS || ah == H_PALIAS ||
+                        if (ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
                             ah == H_MODE || ah == H_PMODE || ah == H_CLEANUP || ah == H_PCLEANUP) {
                             reject = true;
                         }
@@ -11250,6 +11259,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
     static constexpr uint64_t H_SECTION  = decl_fnv1a_cstr("section");
     static constexpr uint64_t H_PSECTION = decl_fnv1a_cstr("__section__");
     static constexpr uint64_t H_ALIAS    = decl_fnv1a_cstr("alias");
+    static constexpr uint64_t H_IFUNC = decl_fnv1a_cstr("ifunc"), H_PIFUNC = decl_fnv1a_cstr("__ifunc__");
     static constexpr uint64_t H_PALIAS   = decl_fnv1a_cstr("__alias__");
     static constexpr uint64_t H_MODE     = decl_fnv1a_cstr("mode");
     static constexpr uint64_t H_PMODE    = decl_fnv1a_cstr("__mode__");
@@ -11679,7 +11689,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
                         if (k0 == TK_LBRACE || k0 == TK_RBRACE) reject = true;
                         else if (pd_before >= 2 && k0 == TK_IDENT) {
                             uint64_t ah = __ldg(tvals + pos);
-                            if (ah == H_ALIAS || ah == H_PALIAS ||
+                            if (ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
                                 ah == H_MODE || ah == H_PMODE || ah == H_CLEANUP || ah == H_PCLEANUP) {
                                 reject = true;
                             }
@@ -11775,6 +11785,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
                 if (p + 1u < chunk_e && __ldg(tvals + p + 1u) == decl_fnv1a_cstr("GCC")) {      // `# pragma GCC visibility push(hidden)`
                     p += 2u; span_end = p + 2u < chunk_e ? p + 2u : chunk_e;
                 }
+                else if (p + 2u < chunk_e && __ldg(tvals + p + 1u) == decl_fnv1a_cstr("weak")) { p += 3u; if (p + 1u < chunk_e && __ldg(kinds + p) == TK_ASSIGN) p += 2u; span_end = p; }
                 if (p + 2u < chunk_e && __ldg(kinds + p) == TK_IDENT &&
                     __ldg(kinds + p + 1u) == TK_IDENT && __ldg(kinds + p + 2u) == TK_LPAREN) {
                     p += 3u;
@@ -12654,14 +12665,14 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 sr.linkage = (dflags & SF_STATIC) ? LINK_STATIC : ((dattr.alias_len > 0) ? LINK_GLOBAL : LINK_EXTERN);
                                 sr.section = SEC_UNDEF; sr.is_defined = (dattr.alias_len > 0) ? 1 : 0;
                                 sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
-                                sr.is_alias = (dattr.alias_len > 0) ? 1 : 0;
+                                sr.is_alias = (dattr.alias_len > 0) ? 1 + dattr.ifunc : 0;
                                 sr.alias_off = dattr.alias_off; sr.alias_len = dattr.alias_len;
                                 sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                                 tu_add_sym(env, env.sym_hash, sr);
                             } else {
                                 if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
                                 if (dattr.alias_len > 0) {
-                                    env.syms[sid].is_alias = 1;
+                                    env.syms[sid].is_alias = 1 + dattr.ifunc;
                                     env.syms[sid].alias_off = dattr.alias_off;
                                     env.syms[sid].alias_len = dattr.alias_len;
                                     env.syms[sid].is_defined = 1;
