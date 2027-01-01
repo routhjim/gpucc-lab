@@ -70,6 +70,9 @@ rm -rf $W/sco; mkdir -p $W/sco/o; for i in $(seq 1 24); do python3 tests/hip/fuz
 ls $W/sco/s*.c | xargs -n 8 $R 120 $G -w --outdir $W/sco/o >/dev/null 2>&1
 for i in $(seq 1 24); do gcc -w -O1 $W/sco/s$i.c -o $W/sco/r && gcc $W/sco/o/s$i.o -o $W/sco/g 2>/dev/null && $W/sco/r > $W/sco/r.out && timeout 60 $W/sco/g 2>/dev/null | cmp -s - $W/sco/r.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/sco/g; done
 [ $n = 24 ] && ok "random types in blocks" || bad "random types in blocks"
+# goto and cleanup variables; arguments of inlined helpers behind assignments that may not have run.
+for t in gotoclean inlassign; do gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc
+  for fl in "" -O0; do rm -f $W/$t.x; $R 60 $G $fl -w tests/hip/$t.c -o $W/$t.x >/dev/null 2>&1; $W/$t.x 2>/dev/null | cmp -s - <($W/$t.gcc) && ok "$t [$fl]" || bad "$t [$fl]"; done; done
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
 gcc -O1 -w tests/hip/deaddecl.c -o $W/deaddecl.gcc
 for fl in "" -O0; do rm -f $W/deaddecl.x; $R 60 $G $fl -w tests/hip/deaddecl.c -o $W/deaddecl.x >/dev/null 2>&1; $W/deaddecl.x 2>/dev/null | cmp -s - <($W/deaddecl.gcc) && ok "declarations in unreachable code [$fl]" || bad "declarations in unreachable code [$fl]"; done

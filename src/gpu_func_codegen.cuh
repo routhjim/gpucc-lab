@@ -774,10 +774,39 @@ struct FuncCompilerT {
         return false;
     }
 
-    __device__ __noinline__ void emit_cleanups_down_to(uint32_t target) {
+    // Is the local that was declared at token `p` still there at label (h, len)? If the label stands behind the declaration in the same block,
+    // or in a block inside it. A declaration in the parentheses of a `for` lives to the end of the loop.
+    __device__ __noinline__ bool local_lives_at_label(uint32_t p, uint64_t h, uint32_t len) {
+        int br = 0, pd = 0;
+        uint32_t stop = cur.ts->total_tokens;
+        for (uint32_t q = p; q + 1u < stop; q++) {
+            const uint8_t k = __ldg(cur.kinds + q);
+            if (k == TK_EOF) return false;
+            if (k == TK_LBRACE) br++;
+            else if (k == TK_RBRACE) { if (--br < 0) return false; }
+            else if (k == TK_LPAREN) pd++;
+            else if (k == TK_RPAREN) {
+                if (--pd < 0) {                        // the end of `for (...)`: on to the end of its statement
+                    const uint32_t sp = cur.pos, se = cur.end;
+                    cur.pos = q + 1u; cur.end = stop;
+                    skip_dead_stmt(0);
+                    stop = cur.pos; cur.pos = sp; cur.end = se;
+                    pd = 0; br = 0;
+                }
+            }
+            else if (k == TK_IDENT && __ldg(cur.kinds + q + 1u) == TK_COLON && __ldg(cur.vals + q) == h && __ldg(cur.lens + q) == len && q > p) {
+                const uint8_t v = __ldg(cur.kinds + q - 1u);
+                if (v == TK_LBRACE || v == TK_SEMI || v == TK_RBRACE || v == TK_COLON || v == TK_RPAREN || v == TK_ELSE) return true;
+            }
+        }
+        return false;
+    }
+    // label_len: only those that a goto to this label leaves behind (their enum_val: the token behind the declaration)
+    __device__ __noinline__ void emit_cleanups_down_to(uint32_t target, uint64_t label_h = 0, uint32_t label_len = 0) {
         for (int32_t i = (int32_t)num_locals - 1; i >= (int32_t)target; i--) {
             const LocalVar& lv = sc->locals[i];
             if (lv.kind == 0 && lv.known_kind == 4 && lv.known_sym_id >= 0) {
+                if (label_len && local_lives_at_label((uint32_t)lv.enum_val, label_h, label_len)) continue;
                 uint32_t lsz = env->types[lv.type_id].size ? env->types[lv.type_id].size : 8;
                 a.lea(RAX, RBP, lv.rbp_off, lsz);
                 int32_t tmp = alloc_stack(8, 8);
@@ -8870,6 +8899,7 @@ struct FuncCompilerT {
                         if (csid >= 0) {
                             l_kk = 4;
                             l_ksym = csid;
+                            l_kval = (int64_t)cur.pos;       // for a goto: see local_lives_at_label
                             env->syms[csid].is_referenced |= 1u;
                         }
                     }
@@ -11386,6 +11416,7 @@ struct FuncCompilerT {
                     if ((!found && par_hole_emitted) || num_labels >= FC_MAX_LABELS) unsafe = true;
                     if (unsafe) a.frame_kill(0, 1);
                     if (found) vla_goto_back(sc->labels[back]);
+                    if (has_cleanup_in(vis_local_base)) emit_cleanups_down_to(vis_local_base, gh, gl);
                 }
                 uint32_t jp = a.jmp_rel32();
                 if (num_gotos < FC_MAX_GOTOS) sc->gotos[num_gotos++] = {cur.tok_val(), tag_cur_off(cur.tok_off()), cur.tok_len(), jp, label_id(cur.tok_val(), cur.tok_len())};
