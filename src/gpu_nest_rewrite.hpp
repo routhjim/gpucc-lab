@@ -1216,9 +1216,6 @@ private:
         // because the statements are inside the innermost parallel loop's thread; loops of the band hold nothing else
         for (auto& a : A) if (a.nest == n && a.write) {
             if (!a.valid) return fail("stores to `" + S[a.arr].n + "` at places that are not sums of counters");
-            bool covered = false;
-            for (auto& b : A) if (b.nest == n && b.write && b.sure() && b.arr == a.arr && b.subs == a.subs) covered = true;
-            if (covered && !a.sure()) continue;
             for (int l : a.loops) { if (!L[l].aff) return fail("stores to `" + S[a.arr].n + "` in a loop whose bounds are not known"); if (!L[l].rect) a.exact = false; }
             std::vector<str> seen;
             for (auto& p : a.subs) { int k = 0; for (auto& t : p.t) for (auto& v : t.first) if (is_counter(v)) {
@@ -1672,17 +1669,19 @@ private:
             }
             for (size_t i = 0; i < 4; i++) K += ", " + (i < x.red.size() ? num(x.red[i].op == '+' ? 1 : x.red[i].op == '>' ? 2 : 3) : "0L");
         }
-        std::vector<str> seen; str boxes; int nbox = 0;
+        // What comes back: for every store, under whatever condition, all places it can have, from its own subscripts and the
+        // loops around it. No store stands for another. The same places twice are one box; they need no look at what
+        // changed when one of the stores surely happens at each of them.
+        std::vector<std::pair<str, bool>> seen; str boxes; int nbox = 0;
         for (auto& a : A) if (a.write) {
-            bool covered = false; for (auto& b : A) covered |= b.nest == a.nest && b.write && b.sure() && b.arr == a.arr && b.subs == a.subs;
-            if (covered && !a.sure()) continue;
             const Shape& sh = shape[a.arr]; const int es = size_of(S[a.arr].ty); const size_t k = a.subs.size(); str off = "0L"; std::vector<str> cnt, st;
             for (size_t d = 0; d < k; d++) { const str x = range(a.subs[d], a.loops, false), y = range(a.subs[d], a.loops, true); off += " + " + x + " * " + ptext(sh.stride[d]); cnt.push_back("(" + y + " - " + x + " + 1L)"); st.push_back(ptext(sh.stride[d]) + " * " + num(es)); }
             str r = ", " + num(aidx(a.arr)) + ", (" + off + ") * " + num(es) + ", " + cnt[k - 1] + " * " + num(es);
             for (size_t d = 0; d < 3; d++) r += d + 1 < k ? ", " + cnt[d] + ", " + st[d] : str(", 1L, 0L");
-            r += a.sure() && a.exact ? ", 0L" : ", 1L";
-            if (std::find(seen.begin(), seen.end(), r) == seen.end()) { seen.push_back(r); boxes += r; nbox++; }
+            bool known = false; for (auto& b : seen) if (b.first == r) { b.second |= a.sure() && a.exact; known = true; }
+            if (!known) seen.push_back({r, a.sure() && a.exact});
         }
+        for (auto& b : seen) { boxes += b.first + (b.second ? ", 0L" : ", 1L"); nbox++; }
         bool dbl = false; for (int a : arrays) dbl |= size_of(S[a].ty) == 8;
         const str cw = dbl ? "0.05" : "0.025";
         // memory traffic: every nest runs over its arrays; what does not fit the caches costs 0.01 ns a byte
