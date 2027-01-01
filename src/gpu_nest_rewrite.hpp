@@ -220,12 +220,117 @@ public:
         for (uint32_t i : all->second) if (i < before && D[i] == 0 && is(i + 1, "(")) { f.name = i; f.p0 = i + 1; f.p1 = match_paren(i + 1); f.b0 = f.p1 + 1; if (is(f.b0, "{")) { f.b1 = match_brace(f.b0); return true; } }
         return false;
     }
+    // `__attribute__((gpucc_ptr32))` that ends in front of token a: the mark of a small pointer (docs/ptr32.md)
+    bool small_mark(uint32_t a, uint32_t floor) const { return a >= floor + 6 && is(a - 1, ")") && is(a - 2, ")") && is(a - 3, "gpucc_ptr32") && is(a - 4, "(") && is(a - 5, "(") && is(a - 6, "__attribute__"); }
+
+    // ---- members of structures ----
+    // `g->b` in a loop, where g is a pointer to a structure of the file, gets a name of its own (gkm_0) before the loop is parsed; the test
+    // in the program uses the path again. What a member is comes from the definition of the structure, and the test checks
+    // it (_Generic, sizeof).
+    struct Hidden { Var v; str path; std::vector<str> derefs, inner; bool leaf = false; };     // derefs: pointers that are followed; inner: those of them that are members; leaf: a value or a pointer in memory
+    mutable std::map<str, Hidden> hidden;
+    // The `{` of the structure that a declaration starting at p names, or 0. p moves behind the type.
+    uint32_t structure(uint32_t& p, int deep = 0) const {
+        while (is(p, "const") || is(p, "static") || is(p, "extern") || is(p, "register")) p++;
+        if (is(p, "struct")) {
+            if (!name(p + 1)) return 0;
+            uint32_t open = 0; auto all = X->at.find(tx(p + 1)); if (all == X->at.end()) return 0;
+            for (uint32_t i : all->second) if (D[i] == 0 && i && is(i - 1, "struct") && is(i + 1, "{")) { if (open) return 0; open = i + 1; }
+            p += 2; while (is(p, "const")) p++;
+            return open;
+        }
+        if (!name(p) || deep > 3) return 0;
+        uint32_t open = 0; auto all = X->at.find(tx(p)); if (all == X->at.end()) return 0;
+        for (uint32_t i : all->second) if (D[i] == 0 && i && is(i + 1, ";")) {            // typedef struct ... NAME;
+            uint32_t o = 0;
+            if (is(i - 1, "}")) { int n = 0; uint32_t b = i - 1; for (;; b--) { if (is(b, "}")) n++; if (is(b, "{") && --n == 0) break; if (!b) return 0; }
+                const uint32_t h = b > 0 && name(b - 1) ? b - 1 : b; if (h >= 2 && is(h - 1, "struct") && is(h - 2, "typedef")) o = b; }
+            else if (name(i - 1)) { uint32_t q = i - 1; if (is(q - 1, "struct")) q--; if (q && is(q - 1, "typedef")) o = structure(q, deep + 1); }
+            if (!o) continue;
+            if (open) return 0;
+            open = o;
+        }
+        p++; while (is(p, "const")) p++;
+        return open;
+    }
+    // The name at token i declared as a structure or a pointer to one: its `{`, and how many stars.
+    bool of_structure(uint32_t i, uint32_t floor, uint32_t& open, int& stars) const {
+        uint32_t a = i; stars = 0;
+        for (; a > floor; a--) { if (is(a - 1, "*")) stars++; else if (is(a - 1, "const") || is(a - 1, "restrict") || is(a - 1, "__restrict") || is(a - 1, "__restrict__")) {} else if (small_mark(a, floor)) a -= 5; else break; }
+        uint32_t b = a; int nest = 0;
+        for (; b > floor; b--) { if (is(b - 1, ")")) nest++; else if (is(b - 1, "(")) { if (!nest) break; nest--; } else if (!nest && (is(b - 1, ";") || is(b - 1, "{") || is(b - 1, "}"))) break; }
+        if (b > 0 && is(b - 1, "(")) { for (uint32_t c = b, e = a; c < e; c++) if (is(c, ",")) b = c + 1; }
+        for (uint32_t c = b; c < a; c++) if (is(c, "volatile") || is(c, "_Atomic") || is(c, "typedef")) return false;
+        uint32_t p = b; open = structure(p);
+        if (!open || stars > 1 || p > a || !(is(i + 1, ";") || is(i + 1, ",") || is(i + 1, "=") || is(i + 1, ")"))) return false;
+        for (uint32_t c = p; c < a; c++) if (is(c, "[")) return false;
+        return p == a || is(p, "*") || is(p, ",") || name(p);
+    }
+    // The one field of that name directly in the structure.
+    uint32_t field(uint32_t open, sv n) const {
+        const uint32_t close = match_brace(open); uint32_t f = 0;
+        for (uint32_t i = open + 1, par = 0; i < close; i++) {
+            if (is(i, "(")) par++; else if (is(i, ")")) par--;
+            if (T[i].kind != T_ID || D[i] != D[open] + 1 || tx(i) != n || !(par == 0 || (par == 1 && is(i - 1, "*") && is(i - 2, "(") && is(i + 1, ")") && is(i + 2, "[")))) continue;
+            if (!(is(i + 1, ";") || is(i + 1, ",") || is(i + 1, "[") || is(i + 1, ")"))) { if (is(i + 1, ":")) return 0; continue; }
+            if (f) return 0;
+            f = i;
+        }
+        return f;
+    }
+    // The declaration of a structure or pointer to one that `n` means at token t0.
+    bool root(const str& n, uint32_t t0, uint32_t fn, uint32_t& open, int& stars, bool& local) const {
+        uint32_t p0 = fn; int nest = 0;
+        while (p0 > 0) { p0--; if (is(p0, ")")) nest++; if (is(p0, "(") && --nest == 0) break; if (is(p0, ";") || (is(p0, "}") && !nest)) break; }
+        int low = D[t0]; local = true;
+        for (uint32_t i = t0; i-- > p0;) {
+            low = std::min(low, D[i]);
+            if (T[i].kind != T_ID || tx(i) != n || D[i] > low || is(i - 1, ".") || is(i - 1, "->")) continue;
+            if (of_structure(i, p0, open, stars)) return in_scope(i, p0, t0);
+            Var v; if (declarator(i, p0, v) || refused(i, p0)) return false;
+        }
+        local = false;
+        auto all = X->at.find(n); if (all == X->at.end()) return false;
+        for (size_t k = all->second.size(); k-- > 0;) if (const uint32_t i = all->second[k]; i < p0 && D[i] == 0 && i) { if (of_structure(i, 0, open, stars)) return true; Var v; if (declarator(i, 0, v) || refused(i, 0)) return false; }
+        return false;
+    }
+    // Y's tokens a to b as text, members under names of their own. What cannot be named stays as it is, and is refused later.
+    str hide(const Text& Y, uint32_t a, uint32_t b, uint32_t t0, uint32_t fn) const {
+        auto at = [&](uint32_t i) { return Y.is(i, ".") || Y.is(i, "->"); };
+        std::map<sv, bool> fine;                            // names in front of a `.` or `->`: nothing else may be done with them here
+        for (uint32_t i = a; i < b; i++) if (Y.name(i) && !(i > a && at(i - 1))) { const sv n = Y.tx(i); if (at(i + 1)) fine.emplace(n, true); }
+        for (uint32_t i = a; i < b; i++) if (Y.T[i].kind == T_ID && !(i > a && at(i - 1)) && !at(i + 1)) { auto f = fine.find(Y.tx(i)); if (f != fine.end()) f->second = false; }
+        str o;
+        for (uint32_t i = a; i < b; i++) {
+            uint32_t open = 0; int stars = 0; bool local = false; const str n(Y.tx(i));
+            if (Y.name(i) && at(i + 1) && !(i > a && at(i - 1)) && fine[Y.tx(i)] && root(n, t0, fn, open, stars, local)) {
+                Hidden h; h.path = n; uint32_t j = i + 1; bool ok = false;
+                for (;; j += 2) {
+                    if (Y.is(j, "->") != (stars == 1) || !at(j)) break;
+                    if (stars) { h.derefs.push_back(h.path); if (h.path != n) h.inner.push_back(h.path); }
+                    const uint32_t f = field(open, Y.tx(j + 1)); if (!f) break;
+                    h.path += str(Y.tx(j)) + str(Y.tx(j + 1));
+                    const uint32_t floor = open + 1;
+                    if (!at(j + 2)) { ok = declarator(f, floor, h.v); h.leaf = !(h.v.array() && !h.v.ptr); break; }
+                    if (!of_structure(f, floor, open, stars)) break;
+                }
+                if (ok) {
+                    str k; for (auto& x : hidden) if (x.second.path == h.path && x.second.v.ty == h.v.ty && x.second.v.ptr == h.v.ptr && x.second.v.dims == h.v.dims && x.second.inner == h.inner) k = x.first;
+                    if (k.empty()) { k = "gkm_" + std::to_string(hidden.size()); hidden[k] = h; }
+                    o += k + " "; i = j + 1; continue;
+                }
+            }
+            o += Y.tx(i); o += ' ';
+        }
+        return o;
+    }
     // The declarator that has its name at token i, or false.
     bool declarator(uint32_t i, uint32_t floor, Var& v) const {
         uint32_t a = i; int stars = 0; bool paren = false;
         for (; a > floor; a--) {
             if (is(a - 1, "*")) stars++;
             else if (is(a - 1, "restrict") || is(a - 1, "__restrict") || is(a - 1, "__restrict__") || is(a - 1, "const")) {}
+            else if (small_mark(a, floor)) a -= 5;
             else if (is(a - 1, "(") && stars && !paren && is(i + 1, ")")) paren = true;
             else break;
         }
@@ -290,6 +395,7 @@ public:
     // `n` at token t0, inside the function whose body starts at fn. local: only what the function itself declares.
     bool resolve(const str& n, Var& v, uint32_t t0, uint32_t fn, bool* local = nullptr, bool* other = nullptr) const {      // other: it is declared, as something else
         if (local) *local = true;
+        if (n.compare(0, 4, "gkm_") == 0) { auto h = hidden.find(n); if (other) *other = false; if (h == hidden.end()) return false; v = h->second.v; return true; }
         auto member = [&](uint32_t i) { return i > 0 && (is(i - 1, ".") || is(i - 1, "->")); };     // `double *b = g->b;` declares the first
         if (other) *other = false;
         uint32_t p0 = fn; int nest = 0;                                                   // the parameter list in front of the body
@@ -472,7 +578,12 @@ public:
         if (!loops && !calls) return false;
         Expander ex(F, at, body);
         if (!instead.empty()) text = instead;
-        else if (!ex.expand(F, at, t1, text)) { why = ex.why; looked_like = loops; return false; }
+        else if (const str named = F.hide(F, at, t1, at, body); ![&] {
+                std::vector<Tok> nt; gpucc_offload::lex(named, nt); const Text Y{named, nt, F.X, &F}; str x;
+                if (!ex.expand(Y, 0, (uint32_t)nt.size(), x)) return false;
+                if (x.find("->") == str::npos && x.find(" . ") == str::npos) { text = x; return true; }
+                std::vector<Tok> xt; gpucc_offload::lex(x, xt); const Text Z{x, xt, F.X, &F}; text = F.hide(Z, 0, (uint32_t)xt.size(), at, body); return true;      // members of an argument's structure
+            }()) { why = ex.why; looked_like = loops; return false; }
         looked_like = loops || text.find("for ") != str::npos;
         gpucc_offload::lex(text, tok);
         X.reset(new Text{text, tok, F.X, &F});
@@ -483,7 +594,7 @@ public:
         scope.push_back({}); scope.push_back({});
         if (dense ? !one_nest() : !time_loop()) return false;
         parsed = true;
-        return analyze() && emit(id);
+        return analyze() && members() && emit(id);
     }
 
     bool parsed = false;
@@ -1755,6 +1866,57 @@ private:
         for (size_t i = band_.size(); i-- > 0;) if (const long k = p.coef(cn(band_[i]))) { p.add({cn(band_[i])}, -k); p = p.plus((k > 0) == top_ ? L[band_[i]].hi() : L[band_[i]].lo(), k); }
         return p;
     }
+    // ---- members ----
+    static bool is_hidden(const str& n) { return n.compare(0, 4, "gkm_") == 0; }
+    std::vector<str> ahead;                                 // conditions under which every pointer may be followed, in this order
+    std::vector<str> watch;                                 // members that no store may reach. (Plain variables cannot be reached: the library refuses stored arrays below 16 bytes.)
+    // The program reads `g->b` when it gets there; the test reads it in front of the loop. That is the same only if the loop follows g for certain:
+    // in its first look at its own header, or because all loops around a place that does run at least once. And
+    // the nest sees one value of `g->b` from start to end: no store of it may reach the pointer, whatever its type.
+    bool members() {
+        std::vector<int> h; for (size_t i = 0; i < S.size(); i++) if (is_hidden(S[i].n)) { h.push_back((int)i); if (S[i].sets || (int)i == sw_a || (int)i == sw_b) return fail("a member that the loop changes"); }
+        if (h.empty()) return true;
+        std::set<str> good, all, seen;
+        str head; bool sure_ = true;                        // what the loop evaluates first
+        if (F.is(t0, "for") || F.is(t0, "while")) for (uint32_t i = t0 + 2, e = F.match_paren(t0 + 1), semi = 0; i < e; i++) { if (F.is(i, ";") && ++semi == 2) break; if (F.is(i, "&&") || F.is(i, "||") || F.is(i, "?")) sure_ = false; head += F.tx(i); }
+        auto hid = [&](int i) -> const File::Hidden& { return F.hidden.at(S[i].n); };
+        for (int i : h) for (auto& d : hid(i).derefs) {
+            all.insert(d);
+            const str f = d + "->"; for (size_t q = 0; sure_ && (q = head.find(f, q)) != str::npos; q++) if (!q || !(isalnum((unsigned char)head[q - 1]) || head[q - 1] == '_' || head[q - 1] == '.' || head[q - 1] == '>')) { good.insert(d); break; }
+        }
+        auto known = [&](const Poly& p) {                  // made of values that may be read already
+            for (auto& t : p.t) for (auto& n : t.first) { if (is_counter(n)) return false; if (is_hidden(n)) for (auto& d : F.hidden.at(n).derefs) if (!good.count(d)) return false; }
+            return p.ok;
+        };
+        auto reached = [&](int l) {                        // do all loops from l outwards run? adds the conditions
+            std::vector<str> c; std::vector<int> ch = chain(l); std::reverse(ch.begin(), ch.end()); std::map<str, Lims> m; std::vector<Poly> need;
+            if (before || !limits(ch, m, need)) return false;
+            for (int k : ch) if (!L[k].sure) return false;
+            for (auto& q : need) { if (!known(q)) return false; c.push_back(ptext(q) + " >= 0"); }
+            for (auto& x : c) if (seen.insert(x).second) ahead.push_back(x);
+            return true;
+        };
+        for (bool more = true; more;) {
+            more = false;
+            auto add = [&](int sym) { for (auto& d : hid(sym).derefs) more |= good.insert(d).second; };
+            auto open = [&](int sym) { for (auto& d : hid(sym).derefs) if (!good.count(d)) return true; return false; };
+            for (auto& a : A) if (a.sure() && is_hidden(S[a.arr].n) && open(a.arr) && reached(a.loops.empty() ? -1 : a.loops.back())) add(a.arr);
+            for (auto& l : L) if (l.body >= 0) { std::set<int> v; names(l.e0, v); names(l.e1, v); for (int x : v) if (is_hidden(S[x].n) && open(x) && reached(l.up)) add(x); }
+        }
+        for (auto& d : all) if (!good.count(d)) return fail("a pointer to a structure, `" + d + "`, that is not followed for certain");
+        std::set<str> w;
+        for (int i : h) { for (auto& x : hid(i).inner) w.insert(x); if (hid(i).leaf) w.insert(hid(i).path); }
+        watch.assign(w.begin(), w.end());
+        return true;
+    }
+    // The program's text again: paths in place of the names.
+    str paths(const str& o) const {
+        str r; for (size_t i = 0; i < o.size();) {
+            if (o.compare(i, 4, "gkm_") == 0 && (!i || !(isalnum((unsigned char)o[i - 1]) || o[i - 1] == '_'))) { size_t j = i + 4; while (j < o.size() && isdigit((unsigned char)o[j])) j++; auto h = F.hidden.find(o.substr(i, j - i)); if (h != F.hidden.end()) { r += "(" + h->second.path + ")"; i = j; continue; } }
+            r += o[i++];
+        }
+        return r;
+    }
     bool emit(int id) {
         for (size_t s = 0; s < S.size(); s++) if (S[s].k != Sym::LOC && !S[s].v.array() && (int)s != tsym) (is_fp(S[s].ty) ? slots_f : slots_i).push_back((int)s);
         if (slots_i.size() > 40 || slots_f.size() > 24) return fail("too many scalars");
@@ -1813,6 +1975,7 @@ private:
             have += (i ? ", " : "") + str("void* const __gk_p") + std::to_string(i); pass += (i ? ", " : "") + str("(void*)") + at;
         }
         for (auto& x : S) if (x.k == Sym::OUT && !x.v.array()) { have += ", const " + str(cname(x.ty)) + " " + x.n; pass += ", " + x.n; }
+        for (size_t w = 0; w < watch.size(); w++) { const str q = std::to_string(w); have += ", const void* const __gk_w" + q + ", const long __gk_z" + q; pass += ", (const void*)&(" + watch[w] + "), (long)sizeof(" + watch[w] + ")"; }
         str o = "static __attribute__((noinline)) const long* " + tname + "(" + have + ") {\nlong __gk_V[" + std::to_string(slots_i.size() + 1) + "]; double __gk_W[" + std::to_string(slots_f.size() + 1) + "]; const long __gk_s = " + steps_ + ";\n";
         // ---- counts: what follows relies on every loop with fixed bounds running at least once ----
         str some, work, cpu, hostw_, lat = "0.0";
@@ -1874,6 +2037,13 @@ private:
             ia = aidx(sw_a); ib = aidx(sw_b); const str a = std::to_string(ia), b = std::to_string(ib);
             inside += str(" && (") + (counted || have_steps ? "__gk_s >= 2 || " : "") + "(__gk_x" + a + " == __gk_x" + b + " && __gk_y" + a + " == __gk_y" + b + "))";
         }
+        for (size_t w = 0; w < watch.size(); w++) for (size_t i = 0; i < arrays.size(); i++) {      // the pointers and bounds the nest was given stay as they are
+            bool stored = false; for (auto& a : A) stored |= a.write && (a.arr == arrays[i] || ((a.arr == sw_a || a.arr == sw_b) && (arrays[i] == sw_a || arrays[i] == sw_b)));
+            const int es = size_of(S[arrays[i]].ty); if (!stored) continue;
+            const str p = "(unsigned long)__gk_p" + std::to_string(i), q = std::to_string(w), x = std::to_string((int)i == ia || (int)i == ib ? ia : (int)i), y = std::to_string((int)i == ia || (int)i == ib ? ib : (int)i);
+            inside += " && ((unsigned long)__gk_w" + q + " + (unsigned long)__gk_z" + q + " <= " + p + " + (unsigned long)(__gpucc_min(__gk_x" + x + ", __gk_x" + y + ") * " + num(es) + ") || (unsigned long)__gk_w" + q + " >= " + p + " + (unsigned long)((__gpucc_max(__gk_y" + x + ", __gk_y" + y + ") + 1L) * " + num(es) + "))";
+        }
+        for (size_t i = 0; i < arrays.size(); i++) if (is_hidden(S[arrays[i]].n) && !S[arrays[i]].v.ptr) inside += " && (unsigned long)__gk_p" + std::to_string(i) + " % " + num(size_of(S[arrays[i]].ty)) + " == 0";      // (a packed structure)
         str P, D_;
         for (size_t i = 0; i < arrays.size(); i++) {
             const Var& v = S[arrays[i]].v; str I_ = std::to_string(i), l = "__gk_x" + I_, h = "__gk_y" + I_;
@@ -1933,6 +2103,7 @@ private:
         for (size_t i = 0; i < slots_f.size(); i++) o += "__gk_W[" + std::to_string(i) + "] = " + (S[slots_f[i]].k == Sym::OUT ? "(double)(" + S[slots_f[i]].n + ")" : str("0")) + "; ";
         o += "\nreturn gpucc_rt_region_p(__gpucc_gk_code, sizeof __gpucc_gk_code, __gk_P, __gk_D, __gk_F, __gk_V, __gk_W, " + (ops ? hname : str("0")) + ");\n} }\nreturn 0;\n}\n";
         host += o;
+        for (auto& c : ahead) g += " && " + c;
         o = "{ const long* __gk_r = 0; if (" + g + ") __gk_r = " + tname + "(" + pass + "); if (__gk_r) {";
         // ---- what the loop leaves in scalars: the last part of the step that sets each decides ----
         std::map<int, str> fin;
@@ -1951,10 +2122,11 @@ private:
         }
         for (auto& f : fin) if (S[f.first].k == Sym::OUT) o += " " + S[f.first].n + " = " + f.second + ";";
         o += " } else ";
-        open = o; close = " }";
+        open = paths(o); close = " }";
         uint32_t fnm = fn; { int n = 0; while (fnm > 0) { fnm--; if (F.is(fnm, ")")) n++; if (F.is(fnm, "(") && --n == 0) break; } }
         what = "in `" + str(fnm ? F.tx(fnm - 1) : sv()) + "`, " + (dense ? str("loop nest: ") : counted ? "time loop over `" + S[tsym].n + "`: " : str("time loop: ")) + std::to_string(ks.size()) + (ks.size() == 1 ? " nest, " : " nests, ") + std::to_string(arrays.size()) + (arrays.size() == 1 ? " array" : " arrays") + (ops ? ", a part on the host" : "");
         for (int n : ks) { what += n == ks[0] ? "; parallel over " : " | "; if (!N[n].wave.empty()) { what += "wavefronts "; for (size_t i = 0; i < N[n].wave.size(); i++) what += (i ? " + " : "") + (N[n].by[i] == 1 ? str() : std::to_string(N[n].by[i]) + "*") + (L[N[n].wave[i]].step > 0 ? "" : "-") + S[L[N[n].wave[i]].sym].n; continue; } if (N[n].band.empty()) what += "(one store)"; for (size_t i = 0; i < N[n].band.size(); i++) what += (i ? "," : "") + S[L[N[n].band[i]].sym].n; }
+        what = paths(what);
         return true;
     }
 };
@@ -2023,14 +2195,15 @@ template <class T> __gk_fn void __gk_ext(T x, long& r, bool up) { if (x != x) re
 // strings, characters, `->`, return, goto or switch, that holds a `for` or calls a
 // function that does, and calls nothing from outside the file.
 // Lines that start with # (pragmas) are skipped.
-inline bool maybe(sv s) {
+// all: the places of every loop that could be one, in order; without it the first is enough.
+inline bool maybe(sv s, std::vector<size_t>* all = nullptr) {
     static const struct Tab { bool id[256] = {}; Tab() { for (int c = 0; c < 256; c++) id[c] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9'); } } tab;
     const size_t n = s.size(); const char* b = s.data();
     auto idc = [&](size_t i) { return i < n && tab.id[(unsigned char)b[i]]; };
     auto word = [&](size_t i, const char* w, size_t l) { return i + l <= n && memcmp(b + i, w, l) == 0 && !idc(i + l) && (i == 0 || !idc(i - 1)); };
     // A definition of the function in this text; loops: one with a loop and nothing that rules it out.
     // It has to stand before the loop, at `end`; a later question goes on where the last one stopped.
-    struct Def { int r = 0; size_t upto = 0; };                // r: 0 none, 1 there, 2 with a loop
+    struct Def { int r = 0; size_t upto = 0; bool one = false; };                // r: 0 none, 1 there, 2 with a loop
     std::unordered_map<sv, Def> known;
     auto function = [&](sv w, size_t end) {
         Def& f = known[w];
@@ -2043,11 +2216,12 @@ inline bool maybe(sv s) {
             int d = 0; for (; i < n; i++) { if (b[i] == '(') d++; else if (b[i] == ')' && --d == 0) break; }
             for (i++; i < n && (b[i] == ' ' || b[i] == '\n'); i++) {}
             if (i >= n || b[i] != '{') continue;
+            { size_t k = i + 1; while (k < n && (b[k] == ' ' || b[k] == '\n')) k++; f.one |= word(k, "return", 6); }
             bool loop = false, fine = true;
             for (d = 0; i < n && fine; i++) {
                 const char c = b[i];
                 if (c == '{') d++; else if (c == '}') { if (--d == 0) break; }
-                else if (c == '"' || c == '\'' || (c == '-' && i + 1 < n && b[i + 1] == '>')) fine = false;
+                else if (c == '"' || c == '\'' || (c == '-' && i + 1 < n && b[i + 1] == '>')) fine = false;      // (it would need a structure as its argument)
                 else if (c == 'f' && word(i, "for", 3)) loop = true;
             }
             r = loop && fine ? 2 : 1;
@@ -2057,14 +2231,14 @@ inline bool maybe(sv s) {
     };
     std::vector<sv> stats, values;                             // calls that are statements, and inside expressions
     auto loop_at = [&](size_t i, size_t kw) {
-        int par = 0, br = 0; bool inner = false, head = kw != 2;    // head: still in the header
+        int par = 0, br = 0, semi = 0, fpar = -1, fsemi = 0; bool inner = false, head = kw != 2;    // head: still in the header
         stats.clear(); values.clear();
         const size_t start = i;
         auto verdict = [&] {                                    // the cheap questions are answered; now the others
             if (!inner && stats.empty()) return false;
             for (sv w : stats) { const int f = function(w, start); if (!f) return false; inner |= f == 2; }
             if (!inner) return false;
-            for (sv w : values) if (!function(w, start)) return false;
+            for (sv w : values) if (!function(w, start) || !known[w].one) return false;      // (in an expression: one `return`)
             return true;
         };
         const size_t e = std::min(n, i + 65536);
@@ -2072,8 +2246,26 @@ inline bool maybe(sv s) {
             const char c = b[i];
             if (c == '"' || c == '\'' || c == '\\' || c == '@' || c == '`') return false;
             if (c == '#') { while (i < e && b[i] != '\n') i++; continue; }
-            if (c == '-' && i + 1 < e && b[i + 1] == '>') return false;
-            if (c == '.' && idc(i + 1) && !(b[i + 1] >= '0' && b[i + 1] <= '9') && !(b[i - 1] >= '0' && b[i - 1] <= '9')) return false;       // a member
+            // things the pass always refuses, seen without parsing: a field of an element, a store to a member, `*p` and `&x`
+            const bool arrow = c == '-' && i + 1 < e && b[i + 1] == '>';
+            if (arrow || (c == '.' && idc(i + 1) && !(b[i + 1] >= '0' && b[i + 1] <= '9') && !(b[i - 1] >= '0' && b[i - 1] <= '9'))) {
+                size_t k = i; while (k > start && (b[k - 1] == ' ' || b[k - 1] == '\n')) k--;
+                if (b[k - 1] == ']' || b[k - 1] == ')') return false;
+                k = i + (arrow ? 2 : 1); while (k < e && (b[k] == ' ' || b[k] == '\n')) k++;
+                while (idc(k)) k++;
+                while (k < e && (b[k] == ' ' || b[k] == '\n')) k++;
+                if (k + 1 < e && ((b[k] == '=' && b[k + 1] != '=') || (strchr("+-*/%&|^", b[k]) && (b[k + 1] == '=' || (b[k + 1] == b[k] && (b[k] == '+' || b[k] == '-')))))) return false;
+                if (k < e && b[k] == '(') return false;              // a call through a member
+                if ((head && semi >= 2) || (fpar >= 0 && fsemi >= 2)) return false;                 // `p = p->next`, or a step that is not a constant
+                i += arrow; continue;
+            }
+            if ((c == '*' || c == '&') && i + 1 < e && b[i + 1] != '=' && b[i + 1] != c && b[i - 1] != c) {
+                size_t k = i; while (k > start && (b[k - 1] == ' ' || b[k - 1] == '\n')) k--;
+                if (strchr("(=,;{}[?:!+-<>|&", b[k - 1]) && !(b[k - 1] == '(' && b[i + 1] == ')')) return false;
+            }
+            if (c == ';' && head) semi++;
+            if (c == ';' && fpar >= 0) fsemi++;
+            if (c == ')' && fpar >= 0 && par == fpar + 1) fpar = -1;
             if (c == '(') par++;
             else if (c == ')') { if (--par == 0 && head) head = false; }
             else if (c == '{') br++;
@@ -2083,9 +2275,9 @@ inline bool maybe(sv s) {
                 size_t j = i; while (idc(j)) j++;
                 const sv w = s.substr(i, j - i);
                 if (w == "return" || w == "goto" || w == "switch" || w == "sizeof" || w == "struct") return false;
-                if (!head && w == "for") inner = true;
+                if (!head && w == "for") { inner = true; fpar = par; fsemi = 0; }
                 size_t k = j; while (k < e && b[k] == ' ') k++;
-                if (k < e && b[k] == '(' && w != "for" && w != "if" && w != "while" && !math_name(w) && !(c >= '0' && c <= '9')) (par == 0 ? stats : values).push_back(w);
+                if (k < e && b[k] == '(' && w != "for" && w != "if" && w != "while" && !math_name(w) && !(c >= '0' && c <= '9')) { size_t q = i; while (q > start && (b[q - 1] == ' ' || b[q - 1] == '\n')) q--; (par == 0 && (strchr(";{})", b[q - 1]) || (q >= 4 && (word(q - 4, "else", 4) || word(q - 2, "do", 2)))) ? stats : values).push_back(w); }
                 i = j - 1;
             }
         }
@@ -2093,14 +2285,16 @@ inline bool maybe(sv s) {
     };
     for (const char* w : {"for", "do", "while"}) {
         const size_t l = strlen(w);
-        for (const char* q = b; (q = (const char*)memmem(q, n - (size_t)(q - b), w, l)); q += l) { const size_t i = (size_t)(q - b); if (word(i, w, l) && loop_at(i, l)) return true; }
+        for (const char* q = b; (q = (const char*)memmem(q, n - (size_t)(q - b), w, l)); q += l) { const size_t i = (size_t)(q - b); if (word(i, w, l) && loop_at(i, l)) { if (!all) return true; all->push_back(i); } }
     }
-    return false;
+    if (all) std::sort(all->begin(), all->end());
+    return all && !all->empty();
 }
 
 // Rewrite one translation unit; returns the number of time loops wrapped, `out` is set only when > 0.
 inline int rewrite(sv src, str& out, const KernelCompiler& cc, std::vector<str>* report = nullptr, gpucc_offload::Options opt = {}) {
-    if (!maybe(src) || src.find("FENV_ACCESS") != sv::npos) return 0;
+    std::vector<size_t> could;
+    if (!maybe(src) || src.find("FENV_ACCESS") != sv::npos || !maybe(src, &could)) return 0;
     std::vector<Tok> toks;
     gpucc_offload::lex(src, toks);
     {   // without the lines that start with # (gpucc ignores pragmas)
@@ -2123,7 +2317,7 @@ inline int rewrite(sv src, str& out, const KernelCompiler& cc, std::vector<str>*
         if (toks[i].kind == T_PUNCT && src[toks[i].off] == '{' && depth[i] == 0) fn = i;
         if (toks[i].kind != T_ID || depth[i] < 1) continue;
         const sv w = file.tx(i);
-        if (w != "for" && w != "do" && w != "while") continue;
+        if ((w != "for" && w != "do" && w != "while") || !std::binary_search(could.begin(), could.end(), (size_t)toks[i].off)) continue;
         if (w == "for") {   // a matrix multiply is the other pass's
             gpucc_offload::Parser mm(src, toks, opt); gpucc_offload::Match m;
             if (mm.match(i, m)) { i = m.t1 - 1; continue; }
