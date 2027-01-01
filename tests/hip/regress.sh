@@ -97,6 +97,10 @@ echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; printf '#inc
 [ "$($R 60 $G -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 1 ] && [ "$($R 60 $G -w -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && [ "$($R 60 $G -c $W/ld0.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && ok "long double: a warning" || bad "long double: a warning"
 # -E, dependencies for make, __FILE__, assembler sources (docs/real-projects.md)
 tests/hip/deps.sh $G > $W/deps.log 2>&1 && ok "-E, -MD, __FILE__, x.S: $(grep -c '^ok' $W/deps.log) checks" || { bad "-E, -MD, __FILE__, x.S"; grep -A4 FAIL $W/deps.log | head -20; }
+# _Float128 is computed in double precision and says so; long double is exact (docs/longdouble.md) and says nothing
+echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; echo '_Float128 f(_Float128 a) { return a * 1.5; }' > $W/fq.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
+dp() { $R 60 $G "$@" -o $W/ld.o 2>&1 | grep -c 'double precision'; }
+[ "$(dp -c $W/fq.c)" = 1 ] && [ "$(dp -w -c $W/fq.c)" = 0 ] && [ "$(dp -c $W/ld.c)" = 0 ] && [ "$(dp -c $W/ld0.c)" = 0 ] && ok "_Float128: a warning, long double: none" || bad "_Float128: a warning, long double: none"
 # Shared libraries (docs/shared-libraries.md)
 tests/hip/pic.sh $G > $W/pic.log 2>&1 && ok "shared libraries: $(grep -c '^ok' $W/pic.log) checks" || { bad "shared libraries"; grep -A4 FAIL $W/pic.log | head -20; }
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
