@@ -1507,6 +1507,7 @@ private:
             case Node::LOOPVAR: if (N[n].k == K_NONE) { bad("counter used as a value"); return -1; } return n;
             case Node::CAST: {
                 int a = ty(N[n].a); if (a < 0) return -1;
+                if (is_mask(N[a].op)) { bad("comparison result used as a number"); return -1; }       // (a mask is -1, the number 1)
                 const Kind to = N[n].k;
                 // (a value that the type holds: nothing changes)
                 if (opt.word && ksize(to) < 4 && kint(to) && !N[a].inv && (ksize(N[a].k) < 4 || N[a].k == K_I32) &&
@@ -1518,6 +1519,7 @@ private:
             }
             case Node::NEG: case Node::BNOT: {
                 int a = ty(N[n].a); if (a < 0) return -1;
+                if (is_mask(N[a].op)) { bad("comparison result used as a number"); return -1; }
                 const Kind k = kpromote(N[a].k);
                 if (op == Node::BNOT && !kint(k)) { bad("~ on a floating-point value"); return -1; }
                 a = conv(a, k); if (a < 0) return -1;
@@ -1574,6 +1576,7 @@ private:
             }
             case Node::SHL: case Node::SHR: {
                 int a = ty(N[n].a), b = ty(N[n].b); if (a < 0 || b < 0) return -1;
+                if (is_mask(N[a].op) || is_mask(N[b].op)) { bad("comparison result used as a number"); return -1; }
                 const Kind k = kpromote(N[a].k);
                 if (!kint(k) || !kint(N[b].k)) { bad("shift of a floating-point value"); return -1; }
                 if (!N[b].inv) { bad("shift count varies"); return -1; }

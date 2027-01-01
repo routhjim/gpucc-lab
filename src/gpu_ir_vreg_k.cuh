@@ -47,14 +47,14 @@ __device__ __noinline__ void vr_do(SY& sy, uint32_t lane, const VrArgs& a, uint3
 }
 // Ops the rest of the optimizer may add to a function of n ops (gpu_ir_search.cuh): what the stage saved and a few more. Depends on the function alone, not on timing.
 __device__ __forceinline__ uint32_t vr_room(const VrArgs& a, uint32_t j, uint32_t n) {
-    if (!(a.sw2 & O2_SW_SEARCH)) return 0u;
+    if (!(a.sw2 & (O2_SW_SEARCH | O2_SW_SHRINK))) return 0u;
     const uint32_t l0 = a.meta[j].len0, r = (l0 > n ? l0 - n : 0u) + O2V_PAD;
     return r < O2V_ROOM ? r : O2V_ROOM;
 }
 // One function, the rest of the optimizer. On new code first what follows an allocation: copies, dead code.
 template <class SY>
 __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uint32_t off, uint32_t n, uint32_t pre, uint32_t jid, bool fresh) {
-    n = o2v_pad(sy, lane, a.ir + off, n, vr_room(a, jid, n), a.meta + jid);
+    n = o2v_pad(sy, lane, a.ir + off, n, vr_room(a, jid, n), a.meta + jid, (a.sw2 & O2_SW_SHRINK) && (a.passes & O2C_HOSTED));
     IrOp* const ops = a.ir + off; uint32_t* const L = a.L + off; O2Pre* const P = a.pre + pre;
     const uint32_t chunk = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5);
     const uint32_t c_s = (lane * chunk < n) ? lane * chunk : n, c_e = (c_s + chunk < n) ? (c_s + chunk) : n;

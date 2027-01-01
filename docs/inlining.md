@@ -119,6 +119,30 @@ Million instructions / cycles per run; compression and decompression of sqlite3.
 
 `GPUCC_CLONE=0` switches it off; `-fvectorize-report` names the copies. Test: `tests/hip/clone.c`.
 
+## Constants in locals
+
+`const unsigned mask = entries - 1;` used to be a variable: a test on it in the same run of code was decided at compile time, but behind the next loop or branch it was read from the
+stack, and `x / width`, with `width` always 1, was a division. Now these are numbers wherever they are read, in loops too (`fixed_local`, `src/gpu_func_codegen.cuh`; hosted code):
+
+- a local `const` integer whose initialiser has a known value: literals, enumerators, other such locals, casts, `sizeof`; or one call of a static function whose
+  body is nothing but `return <number>;` (statements like `(void)x;` in front are skipped), with names and numbers as arguments;
+- a parameter of a function put in line that gets a number, if the body only reads it (no assignment, `++`, `--`, address, `asm`).
+
+The variable's place on the stack is still written, for code that takes its address; the store goes if nobody reads it. Not: `volatile`, `register`, a stricter alignment than the type's.
+
+Two more things the same templates needed: an `always_inline` function may have 16 parameters (other functions 8) and is put in line outside loops too, whatever its length up to the limit
+of 1024 tokens; and `__builtin_prefetch` is an instruction (`prefetcht0`, `t1`, `t2`, `nta` by its third argument; still nothing in kernel code). Before, its argument was dropped.
+
+zstd on real text, million instructions / cycles for two compressions of sqlite3.c's first 4 MB and one decompression:
+
+| level | before | constants | + parameters | + prefetch | gcc -O3 |
+|---:|---:|---:|---:|---:|---:|
+| 5 | 1440 / 454 | 1386 / 452 | 1002 / 358 | 1094 / 306 | 721 / 224 |
+| 7 | 2037 / 684 | 1835 / - | 1493 / 551 | 1599 / 473 | 1119 / 351 |
+| 12 | 4487 / 1753 | 4026 / - | 3369 / 1727 | 3815 / 1443 | 2828 / 1020 |
+
+Test: `tests/hip/fixedconst.c`.
+
 ## `int` arithmetic in subscripts
 
 `b[i * 2 + 3]` with an `int` i used to be a sum in 32 bits and a `movslq`. Signed arithmetic does not overflow in C, so the sums,
@@ -136,6 +160,8 @@ Tests: `tests/hip/wideidx.c`, `tests/hip/fuzz_tricks.py`.
 function's first to the end of the exit path are put in the order compare, jump, return value, `ret`, prologue. Not for
 two conditions, nor for `if (c) return;` compiled to one jump to the exit unless a dead slot is free for the `ret`. Kernel code
 keeps its prologue first.
+
+The general form, `GPUCC_SHRINK` (`src/gpu_ir_shrink.cuh`), comes first and leaves this one the functions it does not take: any short way from the entry to a `ret` runs without the frame ([gaps.md](gaps.md)).
 
 ## Why only small bodies
 
