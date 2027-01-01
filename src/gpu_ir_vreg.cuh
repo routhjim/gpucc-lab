@@ -81,6 +81,7 @@ static uint32_t vr_steps[8];
 #define VR_COUNT_STEP(k) ((void)0)
 #endif
 #define VR_PIN      0x100u
+#define VR_FIRST    0x2000u  // found no register in the attempt before
 #define VR_IDLE     0x1000u  // could not go where its copies want it, and none of their other webs has moved since
 #define VR_EDGE     0x800u   // one node, but it reaches to the gap in front of the next block
 #define VR_SAVE     0x200u   // its register is overwritten along the way: loaded again behind those ops, and stored in front of them ...
@@ -886,7 +887,6 @@ __host__ __device__ inline void vr_put(SY& sy, VrS& s, uint32_t lane, uint32_t w
         const uint32_t p = s.NP[s.LST[x]];
         for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) { vr_or(&s.BZ[g], 1u << c); vr_own(s, c, g) = w + 1u; }
     }
-    sy.sync();
     if (lane == 0u) s.WF[w] = (s.WF[w] & ~0xFFu) | c;
     sy.sync();
 }
@@ -896,7 +896,6 @@ __host__ __device__ inline void vr_take(SY& sy, VrS& s, uint32_t lane, uint32_t 
         const uint32_t p = s.NP[s.LST[x]];
         for (uint32_t g = p & 0xFFFFu; g <= (p >> 16); g++) { vr_and(&s.BZ[g], ~(1u << c)); vr_own(s, c, g) = 0u; }
     }
-    sy.sync();
     if (lane == 0u) s.WF[w] = (s.WF[w] | 0xFFu) & ~(VR_SAVE | VR_SAVEDEF);
     sy.sync();
 }
@@ -1054,8 +1053,10 @@ __host__ __device__ __noinline__ void vr_order(SY& sy, VrS& s, uint32_t lane, bo
             uint32_t h = 2u * e + ((uint32_t)(v >> e) & 1u) + 1u;
             if (h >= VR_BUCKETS) h = VR_BUCKETS - 1u;
             h = VR_BUCKETS - 1u - h;
-            // (values without a frame slot of their own come first: a slot can wait for what they leave)
+            // (values without a frame slot of their own come first: a slot can wait for what they leave; before them those that found no
+            //  place the time before)
             if (!by_weight) h = (h >> 1) + ((s.WF[k] >> 16) < 16u ? 0u : VR_BUCKETS / 2u);
+            if (s.WF[k] & VR_FIRST) h = 0u; else if (h == 0u) h = 1u;
             if (pass == 0) H[h]++; else s.ORD[H[h]++] = k;
         }
         sy.sync();
@@ -1076,7 +1077,10 @@ template <class SY>
 __host__ __device__ inline void vr_score(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t* out) {
     const uint32_t a = s.ADB[w], b = s.ADB[w + 1u];
     for (uint32_t r = 0; r < 16u; r++) out[r] = 0u;
-    if (a == b) return;
+    if (b - a <= 64u) {          // (few: every lane by itself, which needs no barrier)
+        for (uint32_t x = a; x < b; x++) { const uint32_t c = s.WF[s.ADJ[2u * x]] & 0xFFu; if (c < 16u) out[c] += s.ADJ[2u * x + 1u]; }
+        return;
+    }
     uint32_t* const SC = s.R;
     if (lane == 0u) for (uint32_t r = 0; r < 16u; r++) SC[r] = 0u;
     sy.sync();
@@ -1107,6 +1111,19 @@ __host__ __device__ inline uint32_t vr_choose(const VrS& s, uint32_t avail, cons
     return best;
 }
 
+// Web w goes into register c, which costs saves if it is overwritten along the way.
+template <class SY>
+__host__ __device__ inline void vr_settle(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t c, uint32_t saves) {
+    s.saved |= (1u << c) & O2_CALLEE_SAVED;
+    if (saves) {
+        const bool home = (s.WF[w] >> 16) < 16u && s.HM[w] == 0u;
+        sy.sync();
+        // (saves = reloads + the cheaper of stores in front and stores at the definitions)
+        if (lane == 0u) s.WF[w] |= VR_SAVE | (saves > 2u * s.DW[w] ? VR_SAVEDEF : 0u);
+        if (home) { s.nhome++; if (lane == 0u) s.HM[w] = s.nhome; }
+    }
+    vr_put(sy, s, lane, w, c);
+}
 // For a value that must have a register: one whose owners, however many, can all go, to other registers or to their frame slots; the one where
 // that costs least accesses. Or VR_MEM.
 template <class SY>
@@ -1131,14 +1148,18 @@ __host__ __device__ __noinline__ uint32_t vr_clear(SY& sy, VrS& s, uint32_t lane
             if (!f) break;
             last = ~f;
             const uint32_t o = last - 1u;
-            const uint32_t to = (s.WF[o] & VR_PIN) ? 0u : all & ~vr_taken(sy, s, lane, o, 1u << r) & ~(1u << r);
-            if (!to) loss = ((s.WF[o] & VR_PIN) || (s.WF[o] >> 16) < 16u || loss > 0x40000000u) ? 0xFFFFFFFFu : loss + (s.WT[o] < 0x40000000u ? s.WT[o] : 0x40000000u);
+            uint32_t c = VR_MEM, co[16], sc[16], cost = 0u;
+            if (!(s.WF[o] & VR_PIN)) {
+                const uint32_t to = all & ~vr_cost(sy, s, lane, o, 1u << r, co) & ~(1u << r);
+                vr_score(sy, s, lane, o, sc);
+                if (to) c = vr_choose(s, to, sc, co, (s.WF[o] >> 16) >= 16u ? s.WT[o] : 0xFFFFFFFFu, cost);
+            }
+            if (c == VR_MEM) cost = ((s.WF[o] & VR_PIN) || (s.WF[o] >> 16) < 16u) ? 0xFFFFFFFFu : s.WT[o];
+            loss = (cost > 0x40000000u || loss > 0x40000000u) ? 0xFFFFFFFFu : loss + cost;
             if (!go && (loss >= bl || k >= 100u)) { loss = 0xFFFFFFFFu; break; }
             if (!go) continue;
-            uint32_t c = VR_MEM;
-            if (to) { uint32_t sc[16], x; vr_score(sy, s, lane, o, sc); c = vr_choose(s, to, sc, nullptr, 0u, x); }
             vr_take(sy, s, lane, o, r);
-            if (c != VR_MEM) vr_put(sy, s, lane, o, c);
+            if (c != VR_MEM) vr_settle(sy, s, lane, o, c, co[c]);
         }
         if (go) return r;
         if (loss < bl) { bl = loss; best = r; }
@@ -1198,6 +1219,7 @@ __host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane
             loss += sc[r] > sc[cb] ? sc[r] - sc[cb] : 0u;
         }
         if (sw && sw[r] <= have + loss) continue;         // more copies would come back than go
+        sy.sync();       // (b's score has read a's register)
         vr_take(sy, s, lane, a, r); vr_put(sy, s, lane, a, ca);
         if (a != b) { vr_take(sy, s, lane, b, r); vr_put(sy, s, lane, b, cb); }
         return r;
@@ -1236,19 +1258,6 @@ __host__ __device__ __noinline__ void vr_local(SY& sy, VrS& s, uint32_t lane, bo
     sy.sync();
 }
 
-// Web w goes into register c, which costs saves if it is overwritten along the way.
-template <class SY>
-__host__ __device__ inline void vr_settle(SY& sy, VrS& s, uint32_t lane, uint32_t w, uint32_t c, uint32_t saves) {
-    s.saved |= (1u << c) & O2_CALLEE_SAVED;
-    if (saves) {
-        const bool home = (s.WF[w] >> 16) < 16u && s.HM[w] == 0u;
-        sy.sync();
-        // (saves = reloads + the cheaper of stores in front and stores at the definitions)
-        if (lane == 0u) s.WF[w] |= VR_SAVE | (saves > 2u * s.DW[w] ? VR_SAVEDEF : 0u);
-        if (home) { s.nhome++; if (lane == 0u) s.HM[w] = s.nhome; }
-    }
-    vr_put(sy, s, lane, w, c);
-}
 // False: a value that cannot live in memory found no register (only when starting from nothing).
 template <class SY>
 __host__ __device__ __noinline__ bool vr_assign(SY& sy, VrS& s, uint32_t lane) {
@@ -1261,7 +1270,7 @@ __host__ __device__ __noinline__ bool vr_assign(SY& sy, VrS& s, uint32_t lane) {
         uint32_t c = VR_MEM, sc[16], co[16], cost = 0u;
         const uint32_t avail = ~vr_cost(sy, s, lane, w, 0u, co) & VR_GP;
         if (avail) { vr_score(sy, s, lane, w, sc); c = vr_choose(s, avail, sc, co, gain, cost); }
-        if (c == VR_MEM || cost) {
+        if (c == VR_MEM || cost > (gain >> 2)) {
             VR_COUNT_STEP(1); if (c == VR_MEM) VR_COUNT_STEP(2);
             const uint32_t e = vr_evict(sy, s, lane, w, (O2_CALLER_SAVED | s.saved) & VR_GP);
             if (e != VR_MEM) { c = e; co[c] = 0u; }
@@ -1271,7 +1280,7 @@ __host__ __device__ __noinline__ bool vr_assign(SY& sy, VrS& s, uint32_t lane) {
 #ifdef VR_WHY
         if (c == VR_MEM && !slot && getenv("VR_SIZES")) vr_stuck(s, w);
 #endif
-        if (c == VR_MEM) { if (slot) continue; return false; }
+        if (c == VR_MEM) { if (slot) continue; if (lane == 0u) s.WF[w] |= VR_FIRST; sy.sync(); return false; }
         vr_settle(sy, s, lane, w, c, co[c]);
     }
     return true;
@@ -1485,7 +1494,7 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
     if ((r = vr_webs(sy, s, lane)) != VR_OK) return r;
     VR_LAP(4);
     const uint32_t top1 = s.top;
-    uint32_t m2 = s.m;
+    uint32_t m2 = s.m, tries = 0u;
   again:
     for (;;) {
         s.top = top1; s.nhome = 0u;
@@ -1496,10 +1505,11 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
         vr_order(sy, s, lane, (s.mode & VR_KEEP) != 0u);
         VR_LAP(7);
         if (vr_assign(sy, s, lane)) break;
-        // from nothing did not work out: start from the registers the code has
-        s.mode |= VR_KEEP; s.saved = s.saved0;
+        // Once more, with the value that was left over in front; the third time starting from the registers the code has.
+        if (++tries >= 3u) s.mode |= VR_KEEP;
+        s.saved = s.saved0;
         for (uint32_t k = lane; k < s.nweb; k += N)
-            if (!(s.WF[k] & VR_PIN)) { const uint32_t v = s.WF[k] >> 16; s.WF[k] = (v << 16) | (s.WF[k] & VR_EDGE) | (v < 16u ? v : VR_MEM); s.HM[k] = 0u; }
+            if (!(s.WF[k] & VR_PIN)) { const uint32_t v = s.WF[k] >> 16; s.WF[k] = (v << 16) | (s.WF[k] & (VR_EDGE | VR_FIRST)) | (v < 16u ? v : VR_MEM); s.HM[k] = 0u; }
         sy.sync();
     }
     VR_LAP(8);
