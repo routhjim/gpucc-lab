@@ -20,11 +20,12 @@
     }
     __device__ __forceinline__ void mm_ld(uint8_t x, uint8_t base, int32_t disp, uint32_t size) { mm_insn(VI_VMOVUPS_LD, size == 32u, x, 0, 0, 0, true, base, disp); }
     __device__ __forceinline__ void mm_st(uint8_t base, int32_t disp, uint8_t x, uint32_t size) { mm_insn(VI_VMOVUPS_ST, size == 32u, 0, x, 0, 0, true, base, disp); }
-    __device__ __forceinline__ void mm_mov(uint8_t d, uint8_t s, uint32_t size) { if (d != s) mm_insn(VI_VMOVAPS, size == 32u, d, 0, s, 0); }
+    __device__ __forceinline__ void mm_mov(uint8_t d, uint8_t s, uint32_t size) { if (d != s && size == 16u) a.movsd_rr(d, s); else if (d != s) mm_insn(VI_VMOVAPS, size == 32u, d, 0, s, 0); }
     // Eightbytes of a parameter or result: hi and n as in SysvClass
     __device__ __forceinline__ void abi_ld(uint8_t x, uint8_t base, int32_t disp, uint8_t hi, uint8_t n) { if (hi == SYSV_SSEUP) mm_ld(x, base, disp, n * 8u); else a.movsd_xm(x, base, disp); }
     __device__ __forceinline__ void abi_st(uint8_t base, int32_t disp, uint8_t x, uint8_t hi, uint8_t n) { if (hi == SYSV_SSEUP) mm_st(base, disp, x, n * 8u); else a.movsd_mx(base, disp, x); }
 
+    __device__ __noinline__ void mm_ld_rax(uint8_t x, uint32_t size) { mm_insn(VI_VMOVUPS_LD, size == 32u, x, 0, 0, vec_const == a.pos ? 1 : 0, true, RAX, 0); }   // (1: vec_is_const_load)
     __device__ __noinline__ ExprVal mm_result(uint32_t tid) {     // XMM0
         const uint32_t sz = env->types[tid].size;
         const int32_t s = alloc_stack(sz, 16);
@@ -43,7 +44,7 @@
         int32_t s = 0;
         const int w = mm_where(s);
         if (w == 2 && a.drop_vec_store(s)) { mm_mov(x, XMM0, size); return; }
-        if (w) mm_ld(x, RBP, s, size); else mm_ld(x, RAX, 0, size);
+        if (w) mm_ld(x, RBP, s, size); else mm_ld_rax(x, size);
     }
     __device__ __noinline__ void mm_copy(uint8_t base, int32_t disp, uint32_t size) {    // [RAX] -> [base + disp], RAX = that address
         const bool pr = base == RCX && a.drop_pop_rcx();
@@ -128,6 +129,7 @@
             }
             cur.match(TK_RPAREN);
             a.lea_rip_reloc(RAX, ro, 0, REL_RODATA);
+            vec_const = a.pos;
             return {tid, false, 0, 0};
         }
         cur.pos = start;
@@ -222,7 +224,7 @@
                 nv++;
                 if (!ty_is_vec(env->types[vt]) || env->types[vt].size != sz) { mm_refuse(); mm_skip_call(); return {TID_I32, false, 0, 0}; }
                 if (last) { mm_load(XMM0, sz); live = (int)i; }
-                else if (!mm_where(s)) { mm_ld(XMM0, RAX, 0, sz); s = alloc_stack(sz, 16); mm_st(RBP, s, XMM0, sz); }
+                else if (!mm_where(s)) { mm_ld_rax(XMM0, sz); s = alloc_stack(sz, 16); mm_st(RBP, s, XMM0, sz); }
             } else {
                 if (k != 11u) emit_cast(vt, k == 7u ? TID_I32 : k == 8u ? TID_I64 : k == 9u ? TID_F32 : TID_F64);
                 if (k == 9u || k == 10u) nv++;

@@ -336,6 +336,7 @@ struct FuncCompilerT {
     uint32_t     func_type_id;
     uint32_t     ret_tid;
     uint32_t     vec_end = UINT32_MAX;   // see mm_result
+    uint32_t     vec_const = UINT32_MAX; // the last op gives the address of a vector constant in .rodata (mm_ld_rax)
     int32_t      vec_up = 0;             // gen_mm_set
     uint32_t     f80_end = UINT32_MAX;   // see f80_result
     int32_t      sret_rbp_off;   // non-zero if returning >16B struct via hidden RDI ptr
@@ -354,6 +355,8 @@ struct FuncCompilerT {
     uint32_t     num_cases;
     uint32_t     switch_depth;
     uint32_t     loop_depth;
+    uint32_t     fn_loops = 0;           // loop_depth where the body being compiled, an inlined one maybe, begins
+    uint32_t     ret_end = UINT32_MAX;   // where the code of the last `return` ends
     uint32_t     num_labels;
     uint32_t     num_gotos;
     uint32_t     num_alabels;      // computed goto: see scan_addr_labels / gen_computed_goto
@@ -586,6 +589,11 @@ struct FuncCompilerT {
     }
     // Is the code being generated inside a loop of this function (or of a body inlined into it)? A chunk of a
     // function split for parallel parsing counts as inside one: those are the arms of interpreter-style loops.
+    __device__ __noinline__ bool ret_leaves_loop(uint32_t j_else) const {      // `if (c) return x;` in a loop of this body happens once: behind the function
+        if (!cf_cold_layout(env->compile_flags) || (env->tgt.fe_off & FE_NO_RET_LAYOUT) || !goto_final() || a.pos - j_else > 64u) return false;
+        for (uint32_t i = fn_loops; i < loop_depth && i < FC_MAX_LOOPS; i++) if (!sc->loops[i].is_switch) return true;
+        return false;
+    }
     __device__ inline bool inl5_in_loop() const {
         if (inl5_chunk) return true;
         for (uint32_t i = 0; i < loop_depth && i < FC_MAX_LOOPS; i++) if (!sc->loops[i].is_switch) return true;
@@ -3884,6 +3892,8 @@ struct FuncCompilerT {
                 }
                 if (inline_depth < INL5_MAX_DEPTH) inl_active[inline_depth] = direct_sym;
                 inline_depth++;
+                const uint32_t saved_fn_loops = fn_loops;
+                fn_loops = loop_depth;
 
                 if (callee_in_pch && pch_ts) {
                     cur = TokCursor{pch_ts, bs_raw, hs.body_end + 1, cur.dscr};
@@ -3909,6 +3919,7 @@ struct FuncCompilerT {
                 const_local_gen++;
 
                 inline_depth--;
+                fn_loops = saved_fn_loops;
                 uint32_t inline_end = a.pos;
                 for (uint32_t ri = saved_ret_base; ri < num_rets; ri++) {
                     a.patch_branch(sc->ret_patches[ri], inline_end);
@@ -4925,7 +4936,7 @@ struct FuncCompilerT {
             if (k == TK_LBRACK) {
                 cur.pos++;
                 bool was_ptr = (env->types[v.type_id].kind == TY_PTR);
-                const uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
+                const uint32_t fx_naf = was_ptr ? FXA_TYPED : ty_is_vec(env->types[v.type_id]) ? 0u : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 // If v is a pointer lvalue (not array), load pointer value first!
                 if (was_ptr && v.is_lval) {
                     emit_load(v.type_id, RAX, 0, v.addr_space, fxl(v));
@@ -6173,7 +6184,7 @@ struct FuncCompilerT {
                             if (esz > 1) a.imul_rri64(RAX, RAX, (int32_t)esz);
                             a.pop(RCX);
                             a.add_rr64(RAX, RCX);
-                            const uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;
+                            const uint32_t fx_naf = was_ptr ? FXA_TYPED : ty_is_vec(env->types[v.type_id]) ? 0u : v.af;
                             if (env->types[elem_tid].kind != TY_ARRAY && !ty_is_agg(env->types[elem_tid])) emit_load(elem_tid, RAX, 0, new_as, new_as ? 0u : fx_acc(elem_tid, fx_naf));
                             v = {elem_tid, true, 0, 0, new_as, fx_naf};
                         } else if (k2 == TK_ARROW) {
@@ -6219,7 +6230,7 @@ struct FuncCompilerT {
                 uint32_t ptid = ty_decay(*env, v.type_id);
                 uint32_t elem_tid = (env->types[ptid].kind == TY_PTR || ty_is_vec(env->types[ptid])) ? env->types[ptid].base : TID_I8;
                 uint8_t new_as = was_ptr ? env->types[elem_tid].addr_space : (v.addr_space ? v.addr_space : env->types[elem_tid].addr_space);
-                uint32_t fx_naf = was_ptr ? FXA_TYPED : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
+                uint32_t fx_naf = was_ptr ? FXA_TYPED : ty_is_vec(env->types[v.type_id]) ? 0u : v.af;   // F: `p[i]` starts a path, `a[i]` stays on the array's
                 {   // core1: `base[constant]` and `base[local ± constants]`
                     uint32_t c1_rb = 0, c1_tid = 0; int32_t c1_slot = 0; int64_t c1_c = 0;
                     const uint8_t c1_bk = env->types[v.type_id].kind;
@@ -11728,7 +11739,7 @@ struct FuncCompilerT {
         if (u.start < 0 || u.start > 4096 || bound < 0 || bound > 4096) return false;
         int64_t v = u.start; u.trip = 0u;
         while ((rel == TK_LT) ? v < bound : (rel == TK_LE) ? v <= bound : (rel == TK_GT) ? v > bound : (rel == TK_GE) ? v >= bound : v != bound) {
-            if (++u.trip > UNR_MAX_TRIP || v < 0 || v > 8192) return false;
+            if (++u.trip > UNR_VEC_TRIP || v < 0 || v > 8192) return false;
             v += u.step;
         }
         u.last = v;
@@ -11767,6 +11778,11 @@ struct FuncCompilerT {
                 continue;
             }
             toks++;
+        }
+        if (u.trip > UNR_MAX_TRIP) {
+            bool vec = false;
+            for (uint32_t t = u.body_s; t < u.body_e && !vec; t++) vec = __ldg(cur.kinds + t) == TK_BUILTIN_GPUCC_MM;
+            if (!vec) return false;
         }
         u.cost = (toks + (cm ? u.more_e - u.more_s : 0u)) * u.trip;
         // (the elements of a local array become frame slots, which can live in registers: that is worth more code)
@@ -12199,6 +12215,7 @@ struct FuncCompilerT {
                 pgo_count(pgo_if);
                 const uint32_t fx_arm_s = a.pos;
                 gen_stmt(depth + 1);
+                const bool ret_arm = stmt_terminated && ret_end == a.pos;
                 fx_arm_done(fx_arm_s, fx_cold_arm == 1u, j_else);
                 if (cur.match(TK_ELSE)) {
                     uint32_t j_end = a.jmp_rel32();
@@ -12241,6 +12258,7 @@ struct FuncCompilerT {
                     branch_depth--;
                     a.patch_branch(j_else, a.pos);
                     if (cg_mark && cg_hint == 2u) a.mark_cold(j_else);   // cgfix: `if (unlikely(c)) arm;`
+                    else if (ret_arm && ret_leaves_loop(j_else)) a.mark_cold(j_else);
                     stmt_terminated = false;
                     break;
                 }
@@ -12556,6 +12574,7 @@ struct FuncCompilerT {
                 }
             }
             note_jump(sc->ret_patches, num_rets, FC_MAX_RETS, 0u, a.jmp_rel32());
+            ret_end = a.pos;
             stmt_terminated = true;
             return;
         }

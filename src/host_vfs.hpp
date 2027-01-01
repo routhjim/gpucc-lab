@@ -487,6 +487,7 @@ struct HostVfsBuilder {
     // found in, as that was given. Then -ffile-prefix-map=, -fmacro-prefix-map= (old, new; the last one that fits).
     std::vector<std::pair<std::string, std::string>> prefix_map;
     std::vector<std::string> shown;          // by file
+    std::vector<std::string> isa_macros;    // __SSE2__ and the like (gpucc_isa_macros)
     std::string gnuc;                        // "4.2.1": __GNUC__ and its relatives; empty: none
     bool asm_text = false; static constexpr char ASM_DOLLAR = '\x7f';      // assembler text: `$V` is V behind a sign, not one name. The sign is another character until the text is written
     static bool below(const std::string& p, const std::string& d) { return !d.empty() && p.size() > d.size() && p.compare(0, d.size(), d) == 0 && (d.back() == '/' || p[d.size()] == '/'); }
@@ -2045,6 +2046,7 @@ struct HostVfsBuilder {
             pd += "#define __INT8_C(c) c\n#define __INT16_C(c) c\n#define __INT32_C(c) c\n#define __INT64_C(c) c ## L\n#define __INTMAX_C(c) c ## L\n"
                   "#define __UINT8_C(c) c\n#define __UINT16_C(c) c\n#define __UINT32_C(c) c ## U\n#define __UINT64_C(c) c ## UL\n#define __UINTMAX_C(c) c ## UL\n";
         }
+        if (!is_kernel && !(compile_flags & CF_NO_SSE)) for (const std::string& m : isa_macros) pd += "#define " + m + " 1\n";
         if (compile_flags & CF_UNSIGNED_CHAR) {
             pd += "#define __CHAR_UNSIGNED__ 1\n";
         }

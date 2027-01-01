@@ -93,6 +93,7 @@ __host__ __device__ inline uint32_t o2f_xfer(const IrOp& o, uint32_t def, uint32
             const uint32_t k = o.r2 & 63u;
             r2 = r1; cp = k ? 13u : 15u; gen = k >= 56u ? 8u : k >= 48u ? 4u : k >= 33u ? 3u : k == 32u ? 1u : 0u; break;
         }
+        case IR_VEX: if (vec_zx32(o.aux)) { const uint32_t k = VX_AUX_INSN(o.aux); gen = (k == VI_VPMOVMSKB && !VX_AUX_L(o.aux)) || k == VI_VPEXTRW ? 4u : k == VI_VMOVMSKPS || k == VI_VMOVMSKPD || k == VI_VPEXTRB ? 8u : 1u; } break;
         default: if (o2k_zx32_def(o)) gen = 1u; break;
     }
     return (def & 0xFFFFu) | (r1 << 16) | (r2 << 20) | (gen << 24) | (cp << 28);

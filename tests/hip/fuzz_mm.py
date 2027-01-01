@@ -55,7 +55,7 @@ def prog(seed):
     return "\n".join(o)
 def main():
     cc, w, s0, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]); opts = sys.argv[5:] or ["-O2"]; bad = 0
-    os.makedirs(w, exist_ok=True)
+    os.makedirs(w, exist_ok=True); os.environ["GPUCC_XVEC"] = "3"        # (additions keep the order of their operands)
     for s in range(s0, s0 + n):
         c = os.path.join(w, "f%d.c" % s); open(c, "w").write(prog(s))
         # (-O0: with -O1 gcc may change the order of the operands, and with it which NaN comes out)

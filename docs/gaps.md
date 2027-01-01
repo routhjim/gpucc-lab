@@ -177,7 +177,7 @@ back with 8 bytes, which waits for the store (11 million times at level 7, gcc 4
 
 ### SSE intrinsics: the functions work, the macros are not defined yet
 
-`<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is not defined. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
+`<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is defined since 2027-01-01. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
 
 - Uses in the sources of zstd, mbedtls, the speclike programs and the MultiSource suites, most frequent first: `xor_si128` 47, `aeskeygenassist_si128` 26, `slli_si128` 18, `set_epi64x` 16, `load_ps` 16,
   `loadu_si128` 14, `clmulepi64_si128` 12, `slli_epi64` 9, `shuffle_epi32` 8, `prefetch` 7, `srli_epi64`, `add_ps` 6, `srli_si128`, `or_si128` 5, `add_epi64` 4, then 35 more with 1 to 3 each. mbedtls needs AES-NI and PCLMUL, zstd
@@ -308,7 +308,7 @@ Both together: SQLite -4.2% cycles without, -6.0% with them.
 
 174 programs (on against off, 2 to 3 rounds): 152 change, all with the same output, cycles -0.55%, instructions -0.34%. SQLite -6.5% cycles (1.35 to 1.27 of gcc -O3), instructions -0.8%, taken jumps 874 to 822 M, requests that miss the instruction cache 284 to 253 M; zstd -2.1%,
 Lua -1.9%, zlib -1.8%, SHA-256 level; compile time of sqlite3.c the same. The run was made in front of the last change (no alignment of a loop head that a block falls into); SQLite, zstd, Lua and zlib were measured again behind it.
-Slower there by 3 to 13%, level when measured again by hand: `mst`, `tsp`, `ft`, `voronoi`, `lists`. Really slower: `fib2` +4.5% (a recursion of a few instructions: one more wrong guess in a hundred calls), `nsieve-bits` +2 to 3% (the test in front of a loop is
+Slower there by 3 to 13%, level when measured again by hand: `mst`, `tsp`, `ft`, `voronoi`, `lists`. Really slower: `fib2` +4.5% (a recursion of a few instructions; wrong guesses of the processor 2.8 to 4.5 M), `nsieve-bits` +2 to 3% (the test in front of a loop is
 guessed to skip the loop). Not looked at: `srad` +4%, `XSBench` +4%, `LinearDependence_dbl` +3%, `Shootout/hash` +3% (too noisy to tell).
 A weight for "this arm begins a loop" (fitted: +0.94) repairs `nsieve-bits` in principle, but in the model below 9 programs gain, 9 lose and the mean goes from 0.738 to 0.750: left out.
 
