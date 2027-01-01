@@ -241,6 +241,7 @@ struct Stmt {
     int temp = -1;            // TEMPSET
     bool count = false;       // REDUCE of the constant 1 under a condition
     bool skips_nan = true;    // REDUCE 'M' / 'm': a term that is a NaN leaves the accumulator alone (`if (e > m) m = e`), or takes its place (`m = m > e ? m : e`)
+    bool chain = false;       // REDUCE: `acc = acc + a + b`, joined into one value: only for integers
     bool ordered = false;     // REDUCE: a floating-point sum added up in the order of the source, lane by lane
     bool sad = false;         // REDUCE: acc += abs(a[i] - b[i]) over unsigned bytes: vpsadbw on the refs sad_a, sad_b
     int sad_a = -1, sad_b = -1;
@@ -2614,10 +2615,14 @@ private:
         // every name read: a local whose address is never taken (the nest writes memory)
         std::set<std::string> names = scal_names; names.insert(idx_names.begin(), idx_names.end());
         for (auto& r : nrefs) if (r.sym.ptr == 1 || (r.sym.dims > 0 && r.sym.param)) names.insert(r.name);
+        // (one in memory, `i < N` with N a global: no stored range may touch it, a test at run time like those between the references)
+        std::vector<std::string> in_mem;
         for (auto& nm : names) {
             const Sym* sy = find(nm);
-            if (!sy || sy->vol || !sy->local || addr_taken.count(nm)) return false;
+            if (!sy || sy->vol || sy->is_typedef) return false;
+            if (!sy->local || addr_taken.count(nm)) { if (!opt.members) return false; in_mem.push_back(nm); }
         }
+        for (auto& nm : in_mem) names.erase(nm);
         if (!ho.declared) names.insert(ho.var);
         if (!hi.declared) names.insert(hi.var);
         for (auto& nt : ntemps) if (!nt.declared) names.insert(nt.name);
@@ -2665,6 +2670,11 @@ private:
                 const std::string b = "__gvL" + id + "_" + std::to_string(r), bh = "__gvH" + id + "_" + std::to_string(r);
                 if (!ov.empty()) ov += " && ";
                 ov += "(" + ah + " <= " + b + " || " + bh + " <= " + a + ")";
+                n_tests++;
+            }
+            for (auto& nm : in_mem) {
+                if (!ov.empty()) ov += " && ";
+                ov += "(__gvH" + id + "_" + std::to_string(w) + " <= (char*)&" + nm + " || (char*)(&" + nm + " + 1) <= __gvL" + id + "_" + std::to_string(w) + ")";
                 n_tests++;
             }
         }
@@ -2831,6 +2841,15 @@ private:
                     st.op = s[T[pos + 2].off]; st.acc_toks.push_back(pos + 1); pos += 3;
                     // acc = acc + e: e must be the whole right operand (a product or looser would regroup otherwise)
                     e = (st.op == '+') ? binary(9) : (st.op == '&') ? binary(5) : (st.op == '^') ? binary(4) : binary(3);
+                    // `acc = acc ^ a ^ b`, `acc = acc + a - b`: integers may be added up in any order (the types are looked at below)
+                    while (opt.counter && e >= 0 && kint(sy->k) && (is(pos, std::string(1, st.op).c_str()) || (st.op == '+' && is(pos, "-")))) {
+                        const Node::Op no = is(pos, "-") ? Node::SUB : st.op == '+' ? Node::ADD : st.op == '&' ? Node::AND : st.op == '^' ? Node::XOR : Node::OR;
+                        pos++;
+                        const int b = (st.op == '+') ? binary(9) : (st.op == '&') ? binary(5) : (st.op == '^') ? binary(4) : binary(3);
+                        if (b < 0) return false;
+                        e = mk(no, e, b, t0);
+                        st.chain = true;
+                    }
                     if (e >= 0 && !is(pos, ";")) return (bad("accumulator update is not acc = acc op value"), false);
                 }
                 else return (bad("statement"), false);
@@ -3292,6 +3311,8 @@ private:
                 } else {
                     const Kind ak = acc_kind(st.acc);
                     const Kind c = kcommon(ak, N[v].k);
+                    // (joined, two 32-bit terms would be added in 32 bits, where the source adds each to a 64-bit sum)
+                    if (st.chain && (ksize(ak) > 4 || !kint(c))) { bad("several terms for a 64-bit or floating-point accumulator"); return false; }
                     const bool mm = st.op == 'M' || st.op == 'm';
                     if (mm && c == K_U64) { bad("unsigned 64-bit minimum or maximum"); return false; }
                     // (kept in 8 or 16 bits every step would cut the value, unless the elements are of that type themselves)
