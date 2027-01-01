@@ -20,7 +20,7 @@ alternating, under the timing lock), and take a sampling profile of the gpucc bu
 --no-time: one counted run each instead of the timing rounds, no profile.
 
 Environment (besides those of common.py): SPECLIKE_CPU (core to pin to, default 5), ROUNDS (default 5),
-MAKE_JOBS (default half the CPUs), GPUCC_TIMING_LOCK (default ~/.cache/gpucc-timing.lock).
+MAKE_JOBS (1 to 3, default 3), GPUCC_TIMING_LOCK (default ~/.cache/gpucc-timing.lock).
 Network: only the two source archives named below are downloaded.
 """
 import fcntl, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, tarfile, time, urllib.request
@@ -31,7 +31,7 @@ ROOT = os.path.join(C.BENCH, "speclike")
 CCW = os.path.join(HERE, "speclike_cc.py")
 CPU = os.environ.get("SPECLIKE_CPU", "5")
 ROUNDS = int(os.environ.get("ROUNDS", "5"))
-MAKE_JOBS = int(os.environ.get("MAKE_JOBS", str(max(1, (os.cpu_count() or 2) // 2))))
+MAKE_JOBS = max(1, min(3, int(os.environ.get("MAKE_JOBS", "3"))))      # (every job is a gpucc on the one GPU)
 TIMING_LOCK = os.environ.get("GPUCC_TIMING_LOCK", os.path.join(os.path.expanduser("~"), ".cache", "gpucc-timing.lock"))
 OLDEN = os.path.join(C.BENCH, "llvm-test-suite", "MultiSource", "Benchmarks", "Olden")
 
@@ -141,7 +141,7 @@ def gen_clip(path, W=640, H=360, frames=90):
 # ---------------------------------------------------------------- building
 
 def cc_env(mode, log, force_gcc=()):
-    env = dict(os.environ)
+    env = dict(os.environ)                       # (GPUCC_GPU_LOCK and LD_PRELOAD go through make to speclike_cc.py; without them C.gpu_run takes its own lock)
     env.update(SPECLIKE_CC=mode, SPECLIKE_LOG=log, GPUCC=C.GPUCC, SPECLIKE_GPUCC_FLAGS=" ".join(shlex.quote(f) for f in GNUC),
                SPECLIKE_FORCE_GCC=" ".join(force_gcc))
     return env
@@ -589,10 +589,15 @@ def tables(rs, timed):
 
 
 def main():
-    timed = "--no-time" not in sys.argv
-    only = []
-    if "--only" in sys.argv:
-        only = sys.argv[sys.argv.index("--only") + 1].split(",")
+    args, only = sys.argv[1:], []
+    if "--only" in args:
+        k = args.index("--only")
+        only = args[k + 1].split(",") if k + 1 < len(args) else sys.exit("--only needs names")
+        del args[k:k + 2]
+    bad = [a for a in args if a not in ("--no-time", "--allow-retry")]
+    if bad:                                      # (a mistyped option must not start a build of everything)
+        sys.exit("unknown option: %s (see --help)" % " ".join(bad))
+    timed = "--no-time" not in args
     names = ["xz", "x264"] + ["olden-" + p for p in OLDEN_ARGS] + ["lbm"]
     sel = [n for n in names if not only or n in only or (n.startswith("olden-") and "olden" in only)]
     if not os.path.exists(C.GPUCC):
