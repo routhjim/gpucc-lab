@@ -947,6 +947,8 @@ struct IrFuncMeta {
     uint32_t frame0;           // GPUCC_VREGS: size of the frame in front of the loop stage; the slots of hoisted values lie below
     // GPUCC_O2_CHECK=1: the first promise the optimiser broke in this function (O2CHK_*, 0: none), where, which registers
     uint32_t chk = 0, chk_op = 0, chk_regs = 0;
+    uint32_t chk_cap = 0, chk_len = 0;   // ops in chk_ops: the code in front of the remembered-memory stage, behind it, and the facts
+    IrOp*    chk_ops = nullptr;
 };
 enum : uint32_t { O2CHK_BEFORE_MEM = 1, O2CHK_MEM, O2CHK_VALUES, O2CHK_RANGES, O2CHK_RANGE_EDGE, O2CHK_RANGE_TWICE, O2CHK_NOT_DONE };
 __device__ __forceinline__ void o2_check_fail(IrFuncMeta* fm, uint32_t what, uint32_t op, uint32_t regs) {

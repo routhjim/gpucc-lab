@@ -25,7 +25,7 @@ enum {
 };
 enum { H_ANSWER = 0, H_CALL = 1 };
 
-enum { R_ARR = 12, R_KERN = 12, R_IV = 40, R_FV = 24, R_HEAD = 13, R_KER = 11, R_ITEM = 3, R_BOX = 10, R_D = 1024 };
+enum { R_ARR = 12, R_KERN = 12, R_IV = 40, R_FV = 24, R_HEAD = 13, R_KER = 17, R_ITEM = 3, R_BOX = 10, R_D = 1536 };
 
 struct gpucc_ctl {
     uint32_t turn;

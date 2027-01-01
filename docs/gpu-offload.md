@@ -26,7 +26,7 @@ gpucc links it into a program when, and only when, one of its objects contains a
 Always off: kernel mode (`-mcmodel=kernel`), `-mno-sse`, `-ffreestanding`, `-nostdlib`, and `-O0` unless
 asked for. Shared objects and static programs get the test but not the library.
 
-Objects may be linked by any compiler. Without the library they run their own loops; with it:
+`gpucc a.o b.o -o prog` adds the library by itself. Objects may be linked by any compiler. Without the library they run their own loops; with it:
 
     gcc prog.o <dir>/libgpucc_offload.o -o prog -lm
     gcc prog.o -o prog -L<dir> -lgpucc_offload -Wl,-rpath,<dir> -lm
@@ -196,8 +196,7 @@ in any number:
 - *A pointer swap*, `tmp = a; a = b; b = tmp;`, behind all nests.
 
 **What is not** (the report says which, `-fgpu-offload-report`): other calls, stores through other arrays
-(`a[ix[i]] = ...`), scalars that carry a value from one iteration to a later one, nests whose bounds change with the
-step or with another counter, `volatile`, plain `char`, structs, variable-length arrays, `break` out of a parallel loop,
+(`a[ix[i]] = ...`), scalars that carry a value from one iteration to a later one, `volatile`, plain `char`, structs, variable-length arrays, `break` out of a parallel loop,
 a `return` inside. Also a loop that walks an array afresh at every step (`y[j] += A[t][j] * x[t]`): that is a single pass over
 the data and never pays. A program with only such loops gets neither kernels nor library.
 
@@ -241,9 +240,68 @@ What the declarations say is read from the text as a guess, and the generated te
 it (`_Generic`, `sizeof`). `volatile` is the exception, since gpucc's `_Generic` does not see it: the pass looks up the
 declaration in scope and refuses.
 
-Tests: `nest.c` (27 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
-above, of which many are not parallel. An earlier version of the pass was run with its dependence test broken on
+Tests: `nest.c` (44 functions whose loops must be taken, by name, look-alikes that must not, all fallbacks) and `fuzz_nest.py`, random time loops with all of the
+above and, for half of them, triangles, factorisation steps and nests by themselves; many are not parallel. An earlier version of the pass was run with its dependence test broken on
 purpose, in two ways: the fuzzer reported 5 of 5 programs.
+
+## Triangles, factorisations, nests by themselves
+
+The same pass (`src/gpu_nest_rewrite.hpp`) also takes:
+
+- **Bounds that change with the step or with an outer counter** (`for (i = k + 1; ...)`, `for (j = 0; j <= i; ...)`): LU and
+  Cholesky step by step, trmm, symm, Crout as in Rodinia's lud. The start and count of every kernel follow the step; a
+  triangle is launched as the box around it, and threads outside end at once. Two accesses are also apart when their ranges are
+  (`j > k` against `k`).
+- **A row and a column that everybody reads and the step also stores to** (`path[i][k]`, `path[k][j]` in
+  Floyd-Warshall). They keep their values during the step unless there is a negative cycle. The kernel compares each
+  such store with what was there; the first that changes something ends the attempt, and the program's own loop runs.
+- **A nest by itself**, without steps, when no array has as many counters in its subscripts as there are loops: much work
+  for every byte copied. syrk, syr2k, covariance, all pairs of bodies. Where the loop inside the parallel one is
+  `for (k) { t = ...; for (j) ... }`, the loops over j become a second parallel loop.
+- **Factorisations written row by row** (PolyBench's lu, ludcmp, cholesky). Hardly anything in that form can run in parallel,
+  since a row depends on itself. Recognised literally, with its few spellings, it is replaced (for the GPU only) by the form
+  that goes step by step over k. Every element gets the same operations on the same operands in the same order, so
+  every bit is the same.
+- **Single stores between nests** (`b[0] = 0;`).
+
+PolyBench LARGE, seconds, the program's own figure, one run each, start-up included:
+
+| | gpucc, GPU off | gpucc | |
+|---|---:|---:|---:|
+| floyd-warshall | 2.62 | 0.28 | 9.2x |
+| lu | 1.12 | 0.20 | 5.7x |
+| ludcmp | 1.15 | 0.21 | 5.4x |
+| cholesky | 0.84 | 0.19 | 4.4x |
+| syr2k | 0.71 | 0.15 | 4.7x |
+| syrk | 0.34 | 0.13 | 2.7x |
+| symm, trmm, covariance, correlation, gramschmidt | 0.05 - 0.19 | the same | stay on the CPU |
+
+With everything forced onto the GPU and arrays printed in full (`%a`), all 30 programs give the bits of gcc -O1 at LARGE; 19
+of them ran on the GPU. `scripts/suites/` used to link with gcc, so that its results before this class
+say nothing about offload; it now links objects with offload in them with gpucc.
+
+All 30 programs were run both ways after the last change of the estimates, or had no candidate: none is slower with the GPU
+allowed, beyond the noise. Before that change four were (correlation 0.59 against 0.14 s, symm 0.35 against 0.16).
+
+Rodinia's C programs at the suite's sizes, one run each way: hotspot3D 0.14 s with the GPU against 0.67 without, srad_v1 0.16
+against 0.26 (the programs' own figures). The other programs do not gain; their differences are within the noise. Rodinia's lud, blocked by
+16, stays on the CPU: of its loops only the 16x16 diagonal is a candidate. myocyte crashes either way; it reads an
+uninitialised variable (`docs/suites-amd.md`, 9.3).
+
+**Every access is checked.** Since this class each access of a generated kernel is compared with the memory that was
+copied, also those that the proof says are inside; that costs 10 to 26% of the time of the steps. The reason is a mistake that was made
+here: a counter declared twice in a generated kernel, so that an uninitialised value became an index. The test saw a wrong
+number. On this hardware it might as well have been a page fault, which can end in a reset of the card. The kernels are
+also compiled with use of uninitialised variables as an error.
+
+## What comes back
+
+Every store of a nest gives a box of its own: all places it can have, from its own subscripts and the loops around it, whatever
+condition it is under. No store stands for another one. The first version of the triangular class let a conditional store
+be represented by a certain one to the same element in a deeper loop (`if (c) x[i][j] = ...; for (k = i + 1; k < j; k++) x[i][j] += ...`);
+where that loop had nothing to do, the conditional store was lost. `stores.c` has the cases and `fuzz_nest.py` makes
+them at random (it finds the old fault in 2 of 8 programs). Of a box whose stores may not all happen, only elements that changed on the GPU
+are written, and a store outside the copied memory ends the attempt.
 
 ## Survey: where else could it pay?
 
@@ -256,9 +314,8 @@ whatever the GPU does.
 |---|---|---|
 | time-stepped stencils: jacobi-2d 0.82, heat-3d 1.07, fdtd-2d 0.69, adi 6.7 | high | **done**, see above. Rodinia's hotspot3D and srad_v1 and the stencil of loops.c too; hotspot cannot (above) |
 | seidel-2d 13.2 | highest | yes, but only as wavefronts (diagonals in time and space); results stay exact. Largest single gain, hardest |
-| floyd-warshall 2.7 (integers) | high | **yes**: n sweeps over one array |
-| lu 1.05, ludcmp 1.14, cholesky 0.79, gramschmidt 0.19 | high | yes at these sizes: an outer loop that stays on the GPU, triangular inner loops |
-| syr2k 0.74, syrk 0.31, symm 0.15, covariance and correlation 0.12, trmm 0.04 | medium | yes above LARGE: the present kernels with triangular bounds |
+| floyd-warshall 2.7; lu 1.05, ludcmp 1.14, cholesky 0.79; syr2k 0.74, syrk 0.31 | high | **done**, section above |
+| gramschmidt 0.19, symm 0.15, covariance and correlation 0.12, trmm 0.04 | medium | taken where the size makes it pay, not at LARGE |
 | nussinov 1.18 (integers) | high | yes as anti-diagonals |
 | nbody (loops.c), lattice-Boltzmann step | high | **yes**: much work per byte, 8 and 3 times (docs/llm-gpu-kernels.md) |
 | lavaMD | high | not by default: `exp` differs in the last bit |
