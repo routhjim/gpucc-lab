@@ -554,15 +554,15 @@ __device__ __noinline__ bool o2r_rename(SY& sy, IrOp* __restrict__ ops, uint32_t
 
 // Debug aid (GPUCC_O2_CHECK=1), behind o2r_rename's choice and in front of its work: where a slot of `on` is in its
 // register, that register got the slot's value on every way there. So for every edge into such a place: the op
-// in front stores the slot, or the slot is in its register there too and the op leaves the register alone; an edge
+// in front stores the slot, or starts its scope (then the value is undefined on this way: `int x; if (a) x = 1; if (a) f(x);`
+// reads it only behind the store, which no stage here can see), or the slot is in its register there too and the op leaves the register alone; an edge
 // that carries a move (kept: phase B) may also come from memory.
 template <class SY>
 __device__ __noinline__ void o2r_check(SY& sy, uint32_t n, const uint32_t* __restrict__ L, const O2Pre* __restrict__ P, const uint32_t* __restrict__ S,
                                        const uint32_t* __restrict__ W, uint32_t on, bool moves, IrFuncMeta* fm, uint32_t c_s, uint32_t c_e) {
     sy.sync();
-    if (c_s == 0u && (O2R_LV(0) & ~O2R_T(0) & on)) o2_check_fail(fm, O2CHK_RANGE_EDGE, 0u, O2R_LV(0) & ~O2R_T(0) & on);
     for (uint32_t i = c_s; i < c_e; i++) {
-        const uint32_t sb = O2R_IS_ST(O2R_K(i)) ? O2R_M(i) : 0u, here = O2R_LV(i) & ~O2R_T(i) & on;
+        const uint32_t sb = (O2R_IS_ST(O2R_K(i)) || O2R_K(i) == O2S_KILL) ? O2R_M(i) : 0u, here = O2R_LV(i) & ~O2R_T(i) & on;
         for (uint32_t k = 0; k < 2u; k++) {
             const uint32_t s = k ? O2R_S2(i) : O2R_S1(i);
             if (s == 0xFFFFFFFFu) continue;
@@ -626,6 +626,10 @@ __device__ __noinline__ uint32_t o2_range_stage(SY& sy, uint32_t lane, IrOp* __r
         O2R_CHECK(on, false);
         if (!o2r_rename(sy, ops, n, P, S, W, on, false, c_s, c_e)) continue;
         res |= 1u;
+        // (for o2_check_live: registers that hold a slot's undefined value from the start of its scope on are written there)
+        if (check) for (uint32_t i = c_s; i + 1u < n && i < c_e; i++) if (O2R_K(i) == O2S_KILL && ops[i].r1 == 0u)
+            for (uint32_t m = O2R_M(i) & on & O2R_LV(i + 1u) & ~O2R_T(i + 1u); m; m &= m - 1u) ops[i].aux |= 1u << W[O2S_REG + O2R_LOW(m)];
+        sy.sync();
         for (uint32_t i = c_s; i < c_e; i++) {
             const uint32_t g = O2R_LV(i) & ~O2R_T(i) & on;
             if (g == 0u) continue;

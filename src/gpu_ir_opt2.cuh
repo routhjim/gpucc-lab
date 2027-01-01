@@ -6071,6 +6071,7 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
             uint32_t out = ((p.nx & O2_NX_STOP) || i + 1u >= n) ? 0u : O2C_X(i + 1u);
             const uint32_t bt = p.nx & O2_NX_OUT;
             if (bt && bt != O2_NX_OUT) out |= O2C_X(bt - 1u);
+            if (ops[i].op == IR_FRAME_KILL && ops[i].r1 == 0u) out &= ~ops[i].aux;   // (see o2_range_stage)
             const uint32_t v = p.use | (out & ~p.def);
             if (v != O2C_X(i)) { O2C_X(i) = v; my = 1u; }
         }
