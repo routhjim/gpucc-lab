@@ -63,10 +63,14 @@ conversions (11%, table lookups) and two FFT loops (5%, steps of 2 and a table i
 
 Looked at and left:
 
-- **FreeBench neural** (83%, `Tmatrix[row][i] * v[i]` with a `float **`: "array shape"): with the row pointer taken out by hand 850M -> 441M instructions but only 248M -> 234M cycles (-5.5%):
-  the sum stays in the source's order and waits for each addition. gcc: 206M. The next candidate for a small job.
+- **FreeBench neural** (`runcont`, 87% of the samples; `thesum += Tmatrix[row][neuron] * source[neuron]` with a `float **`): open, and worth far more than thought. Taking the row pointer out
+  gives 5.5%, because the additions wait for each other. By hand (2027-01-01, `ref.in`): eight rows at a time, 8 x 8 elements transposed in registers, one lane per row, every sum in its own
+  order, output identical: 30.2G -> 7.2G cycles, 91G -> 14.8G instructions; gcc -O3 27.7G and 40.6G. What it takes: (1) in `outer_sum()` elements that are consecutive in the *inner* counter and have the
+  lane's number in the row (`a[i][k]` of every matrix times vector, not only `float **`): load, transpose, add in order; (2) the loop split: the sums of eight rows first, then the rest of the body row
+  by row, here `tempvecA[row] = (1.0 - myexp(-thesum)) / ..`. That needs a rest that writes nothing the sums read: the stored ranges tested at run time as now, and calls only to functions of the file
+  that store to no memory (`myexp` calls `exp`, which writes `errno`). The second nest of `runcont` cannot take it: a row reads what the row before stored.
 - **Shootout matrix, Stanford FloatMM** (were 3.6x and 2.6x behind): done, see [vectorize.md](vectorize.md), "A sum inside". Instructions in millions, before, now, gcc -O3: matrix 30858, 15669 (13644 with an overlapping last vector), 7893; FloatMM 3742, 733, 1013.
-- **spectral-norm** ("call", 1.56x for gcc): belongs to the table below.
+- **spectral-norm** ("call", 1.56x for gcc): done, see the end of this page.
 - **oourafft, pifft** (steps of 2 or 4, "header"): complex groups of elements; gcc gets 1.18x and 1.05x from its vectoriser.
 - **Crystal_Cholesky, ludcmp** (floating-point sums over columns): 5% of the time, at most 1.1x for gcc.
 - **Counts that mean nothing for speed**: "statement" (mostly outer loops), "indirect subscript", "unary operator", "name is not an arithmetic scalar": hot only in loops that gcc does not vectorise either
@@ -79,7 +83,6 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 | program | ratio | function | what is different |
 |---|---:|---|---|
-| BenchmarkGame spectral-norm | 4.0 | `eval_A_times_u` | inlined now; `Au[i] += ...` is loaded and stored in every pass (`Au` and `u` may overlap), gcc computes the terms, division included, two at a time and adds them in order |
 | Trimaran enc-pc1 | 2.5 | `code` | (3.3 before `GPUCC_GLOBMEM`) `lea g(%rip),r` in front of every access, 40% of the instructions: gcc has the address in the operand; a store that both arms of an `if` overwrite; 32-byte loop as two vectors |
 | BenchmarkGame recursive | 2.8, now 1.8 | `ack`, `tak`, `fibFP` | recursion inlined, the last call as a jump |
 | CoyoteBench huffbench | 2.5, now 1.15 | `compdecomp` | (before `GPUCC_BITSEL`) 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
@@ -94,8 +97,7 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 - **huffbench**: done (2027-01-01), 65.9e9 to 30.1e9 cycles, gcc 26.2e9; wrong guesses 1.68e9 to 0.36e9, as gcc. A choice by one bit of data is a `cmov` now: `GPUCC_BITSEL`,
   [combiner.md](combiner.md), "Choices by a bit". Left: 1.3 times gcc's instructions (`bout`, a `char`, is extended after every step; `k = k * 2 + 1` in two instructions).
-- **spectral-norm**: vectorise the terms of an in-order floating-point sum (`int` arithmetic, conversion, division), add them one by one. 74 refused loops have a
-  floating-point reduction.
+- **spectral-norm**: done, one lane per `i` ([vectorize.md](vectorize.md), "A sum inside"): 2718M -> 634M instructions, gcc 1461M.
 - **recursive**: a last call of itself is a jump now ([inlining.md](inlining.md), "The last call is the function itself"), and `int` arguments are not extended any more: 1733 -> 1191 million cycles,
   4742 -> 4337 million instructions; gcc 646 and 2555. SQLite -0.3%, Lua 0. ackermann -4% instructions (cycles the same), treesort -7% instructions, -6% cycles, towers -4% instructions (cycles the same).
 - **What calls cost** (`scripts/gccstudy/calls.py`; millions of executed instructions, sampled, gcc -O3 / gpucc before this change). Entry: saving and restoring callee-saved registers, making the frame. Across: loads and

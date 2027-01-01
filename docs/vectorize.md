@@ -553,8 +553,14 @@ Conditions as for the exchange of loops (independent instances, a rectangular ne
 - **The last columns** (`GPUCC_VECTOR_LAP`, as for single loops): what is left behind the passes is done by one more pass that starts so far back that it ends with the last `j`, in the widest form
   that fits into all passes and is more than half full. It does some `j` twice, which is exact when they store the same again: no range that is read meets a stored one (the tests have said so), and every
   assigned element is set before it is read. With `c[i][j] += ..` or `s = c[i][j]` the remainder stays scalar. Shootout matrix (10 x 10): instructions 15609M -> 13644M (-12.6%), cycles -11.7%.
+- **The counters in the terms** (spectral-norm: `Au[i] += 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) * u[j]`): `int` arithmetic on them (`+ - *`, division by a power of two) in lanes of 32 bits next to the
+  floating-point ones, converted as a whole; equal parts of a term are computed once. By hand first, in million instructions and cycles: terms four at a time and added in order 901 / 478, one lane per `i`
+  740 / 225, two vectors of them 600 / 204 (gcc 1461 / 481: terms two at a time, each addition waits for the one before). So the lanes. 2718M -> 634M instructions, 1455M -> about 350M cycles.
+- **A function that only returns an expression** (`eval_A(i, j)`) is replaced by the expression, when its arguments are free of side effects and the compiler finds the types of arguments and result
+  to be those of the parameters and of the function; dropped again when no vector loop results. Not done: names other than parameters in the function, 64-bit and unsigned counters.
+- Only eight registers keep a value through the loops, so a term with many different constants stays scalar.
 
-Tests: `tests/hip/vector/outer.c`, look-alikes included; `outerlap.c`: every remainder, known counts, elements that are read first.
+Tests: `tests/hip/vector/outer.c`, look-alikes included; `outerlap.c`: every remainder, known counts, elements that are read first; `outercount.c`: terms from the counters, functions, look-alikes of both.
 
 ## Index temporaries (`GPUCC_VECTOR_INDEX`, on)
 
