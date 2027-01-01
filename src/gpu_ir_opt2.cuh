@@ -75,9 +75,10 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_FMA     0x2000u       // the target has FMA: operands of fma() are folded (gpu_ir_fma.cuh)
 #define O2_SW_CONTRACT 0x4000u      // ... and a*b+c may become one operation (-ffp-contract=fast and what implies it)
 #define O2_SW_BITSEL  0x8000u       // GPUCC_BITSEL: a choice by one bit of data without a branch (gpu_ir_bitsel.cuh)
+#define O2_SW_SXDEF   0x10000u      // GPUCC_SXDEF: an `int` is sign-extended where it is made instead of at every use (gpu_ir_sxdef.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -6232,6 +6233,7 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
 #define O2_CHECK_LIVE(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, false, fm, what); } while (0)
 #define O2_CHECK_CUTS(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, true, fm, what); } while (0)
 // What comes behind the loop stage: combiner, late folding, jump clean-up, callee-saved trim, frame removal.
+#include "gpu_ir_sxdef.cuh"   // sign extensions at the definition (osx_stage)
 #include "gpu_ir_bitsel.cuh"  // a choice by one bit of data without a branch (obs_stage)
 #include "gpu_ir_ripmem.cuh"  // the address of a named object in the operand (o2n_stage)
 template <class SY>
@@ -6243,6 +6245,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
     // combiner (gpu_ir_opt2k.cuh; GPUCC_OPT2B bits 8-11): behind the loop stage, on liveness of its own
     // late folding (gpu_ir_latefold.cuh; GPUCC_OPT2C): needless extensions in front of it, a second sweep behind it
+    if ((sw2 & O2_SW_SXDEF) && (O2_TGT_FOLD(tgt) & O2F_FACTS) && (passes2 & O2K_ALL) && S != nullptr) osx_stage(sy, ops, n, L, P, S, c_s, c_e);
     if ((O2_TGT_FOLD(tgt) & O2F_FACTS) && S != nullptr) o2f_facts_stage(sy, ops, n, S, c_s, c_e);
     o2k_stage(sy, ops, n, L, P, passes2, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK, tgt, (O2_TGT_FOLD(tgt) & (O2F_FIRST | O2F_AGAIN)) != O2F_AGAIN);
     o2f_stage(sy, lane, ops, n, L, P, passes2, c_s, c_e, tgt);

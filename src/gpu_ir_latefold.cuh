@@ -160,11 +160,9 @@ __device__ __forceinline__ bool o2f_push(uint32_t* S, uint32_t t, uint32_t lo, u
     if (*(volatile uint32_t*)&O2F_HI(t) & ~hi) ch |= (atomicAnd(&O2F_HI(t), hi) & ~hi) != 0u;
     return ch;
 }
+// The fixed point: the state in front of every op in O2F_LO, O2F_HI. false: none within 64 rounds.
 template <class SY>
-__device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
-    bool cand = false;
-    for (uint32_t i = c_s; i < c_e; i++) if (o2f_is_ext(ops[i].op)) { cand = true; break; }
-    if (!sy.any(cand)) return;
+__device__ __noinline__ bool o2f_flow(SY& sy, const IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
         const O2Du d = o2_du(o);
@@ -177,7 +175,7 @@ __device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uin
     sy.sync();
     bool again = true;
     for (uint32_t it = 0u; again; it++) {
-        if (it >= 64u) return;
+        if (it >= 64u) return false;
         bool ch = false;
         uint32_t lo = 0xFFFFFFFFu, hi = 0xFFFFFFFFu;
         for (uint32_t i = c_s; i < c_e; i++) {
@@ -195,6 +193,14 @@ __device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uin
         if (c_s < c_e && c_e < n) ch |= o2f_push(S, c_e, lo, hi);
         again = sy.any(ch);
     }
+    return true;
+}
+template <class SY>
+__device__ __noinline__ void o2f_facts_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
+    bool cand = false;
+    for (uint32_t i = c_s; i < c_e; i++) if (o2f_is_ext(ops[i].op)) { cand = true; break; }
+    if (!sy.any(cand)) return;
+    if (!o2f_flow(sy, ops, n, S, c_s, c_e)) return;
     uint32_t lo = 0xFFFFFFFFu, hi = 0xFFFFFFFFu;
     for (uint32_t i = c_s; i < c_e; i++) {
         lo &= *(volatile uint32_t*)&O2F_LO(i); hi &= *(volatile uint32_t*)&O2F_HI(i);

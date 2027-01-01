@@ -80,7 +80,7 @@ Left, in the order of what the profile shows:
   link; gpucc's objects can be linked either way. Without an index it is done: `GPUCC_RIPMEM`, below.
 - A `switch` on a parameter that is constant at every call of a function too large to inline (`ZSTD_hashPtr` in
   `ZSTD_compressBlock_doubleFast`): needs a copy of the function per constant.
-- `movslq` of an `int` index that lives in a register: 1.8% of zlib, part of SQLite's 2.9%.
+- `movslq` of an `int` index that lives in a register: 1.8% of zlib, part of SQLite's 2.9%. (Since then: one at the definition, `GPUCC_SXDEF`, below.)
 
 **Sampling.** `scripts/gccstudy/mix.py` samples every N instructions, and the kernel drops samples beyond
 `kernel.perf_event_max_sample_rate`. At 4 to 5 instructions per cycle a period of 250,000 is already past a limit of 63,000 per second:
@@ -95,3 +95,19 @@ straight run. The `lea` stays in the list of ops and makes no code, so whoever c
 assembly, `-S`) emit the `lea` and the access as before. Counted in the programs of the hunt before it: 147 programs, 65,312 of 1,382,218 instructions in
 the objects, more than 3% in 58 of them. Left: addresses from the GOT (`extern`), vector code, constants in `.rodata` reached by an address, an address in front of a loop
 that only serves accesses in the loop. Tests: `tests/hip/globmem.c`, `tests/hip/fuzz_globmem.py`.
+
+## The sign extension at the definition (`GPUCC_SXDEF`, on; `src/gpu_ir_sxdef.cuh`)
+
+`in[off] ... in[off + 1] ... off += 4` with an `int off` in a register had `movslq %esi,%rax` in front of every access. The stage in front of the forward facts puts one
+`movslq %esi,%rsi` behind the definition (a load becomes `movslq (m),r`, a copy `movslq a,b`, an argument gets it behind the prologue); the facts then find the extensions at the uses
+needless and the combiner folds what is left of them into the addresses. **Proof:** the op is only added where nobody behind the definition reads the upper half of the register (a
+backward problem over the whole function, `osx_upper` says which ops look at it). Nothing is assumed about overflow. If a use is not proven after all, it keeps its `movslq`.
+**When:** in an innermost loop, if the register has more extensions than definitions that cost one (code that may be jumped over counts half); elsewhere, two extensions of
+one value in straight code. A definition in an innermost loop where it does not pay stays as it is, and so do the uses it reaches.
+
+Counted before (samples of 98 programs over the code of their innermost loops): `movslq` between registers is 2.8% of the instructions in gpucc's loops, 0.6% in gcc -O3's. Instructions, off -> on:
+pifft -9.6%, AMGmk -9.2%, uudecode -9.2%, oourafft -8.8%, CoMD -5.9%, McGill chomp -5.4%, TSVC LinearDependence -4.9%, oggenc -4.2%, neural -3.1%, lame -2.1%, espresso -1.6%; fannkuch +0.3%; nothing
+else above +0.1% of 35 programs. Cycles move less, 0 to -3%: a `movslq` is cheap. In SQLite's object 6633 -> 5822 of them.
+
+Left: `out[o++]` has one extension per definition. gcc adds in 64 bits, because signed arithmetic may not overflow; that needs a mark on the addition from the front end (an
+`unsigned` sum converted to `int` looks the same here), and must stay off under `-fwrapv`. Tests: `tests/hip/sxdef.c`, `tests/hip/fuzz_sxdef.py`.

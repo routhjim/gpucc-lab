@@ -104,3 +104,47 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
   (not with `-fPIC`; a parameter `p` is right).
 - **Measuring**: `sweep.py` keeps the objects of an earlier run and does not see `GPUCC_*`: remove `<scratch>/b_*` before comparing two settings. MiBench typeset belongs into every round: it
   found the miscompile of the first version of `GPUCC_GLOBMEM` that 50 random programs did not.
+
+## What the accepted rewrites show (2027-01-01)
+
+The first 20 rewrites that the scout accepted, built again with c13bc9a (several causes were fixed after they were found). Million instructions, original -> rewrite; "gcc" is gcc -O3 on both.
+All give the same output; "general" says whether the rewrite is right for every input.
+
+| program, function | gpucc | gcc -O3 | cause | gcc does it itself | general |
+|---|---:|---:|---|---|---|
+| uudecode `decode` | 1028 -> 927 | 609 -> 611 | an `int` index extended at every use | yes | yes. **Done: `GPUCC_SXDEF`, 934** |
+| yacr2 `SegmentFree` | 9788 -> 7272 | 4550 -> 5121 | `i <= max(a, b)`: the choice stays a branch, is made anew in every pass and keeps the test at the top of the loop | yes | yes. With only the bound taken out: 6907 |
+| mason `m2d` | 1272 -> 1228 | 947 -> 922 | `int m[] = {...}` that nobody writes is built in the frame by every call, `rep stosb` first | no | yes. All four functions: 1272 -> 1138, gcc 947 -> 810 |
+| mason `md` | 1272 -> 1020 | 947 -> 956 | the same, and structures returned by value copied member by member | partly | yes |
+| enc-pc1 `code` | 8072 -> 5832 | 3172 -> 2167 | globals: a store in one arm of an `if` keeps the earlier store and the load behind it alive | yes | yes |
+| enc-pc1 `main` | 8072 -> 7727 | 3172 -> 3172 | a global loop counter is stored in every pass | yes | yes |
+| flops-2 `main` | 4063 -> 3281 | 2344 -> 2344 | a sum in a global is stored in every pass (the load is gone); copies around the addition | yes | yes |
+| flops-1 `main` | 8438 -> 7188 | 5938 -> 5938 | copies of `xmm` registers that come up after the last pass that removes them; a constant spilled | yes | yes |
+| pi `main` | 1871 -> 1671 | 1200 -> 1200 | `f(&a, &b)` inlined, but `a` and `b` stay in the frame | yes | yes |
+| McCat imp `dfilter` | 797 -> 717 | 351 -> 351 | `*d = x + *d` in the inner loop, `d` from `calloc`: nothing else can point there | yes | yes |
+| spectral-norm `eval_A_times_u` | 3841 -> 3681 | 1461 -> 1471 | `Au[i] += ...` (another job has it) | yes | yes, it tests for overlap |
+| salsa20 | 63105 -> 52649 | 42328 -> 44681 | an array with constant subscripts is not a set of variables while two loops of 16 passes use it | yes | yes |
+| recursive `ack` | 4742 -> 3997 | 2555 -> 2216 | recursion as a loop (another job has it) | partly | for arguments >= 0; others never return |
+| bisort `skiprand` | 1713 -> 1622 | 1288 -> 1188 | signed division of values that cannot be negative | no | yes, guarded by `seed >= 0` |
+| 8b10b `calc` | 23774 -> 31200 | 18550 -> 24800 | branches on random data (cycles 20335 -> 6807) | no | yes, but it knows that the branches are random |
+| nbench `ShiftMantLeft1` | 10575 -> 10969 | 7846 -> 7877 | the same, and a value kept over a store | no | no: wrong if `carry` points into `mantissa` |
+| huffbench | 88982 -> 89470 | 67103 -> 66559 | fixed since (`GPUCC_BITSEL`) | | yes |
+| Shootout ary3 | 845 -> 2 | 1143 -> 8 | the same sum added n times becomes a multiplication | no | yes, but only a benchmark does that: worthless |
+| dijkstra `enqueue` | 226 -> 199 | 180 -> 144 | remembers the end of the list | no | no: knows how the rest of the program uses the queue: worthless |
+| perimeter `gtequal_adj_neighbor` | 1016 -> 902 | 693 -> 562 | `switch` that only returns constants | yes, as a table | no: relies on `ct` in 0..3 and on the order of the members; the original has no value for others |
+
+How often, counted by script in the sources (237 programs, 26111 loops) and by samples in the innermost loops of 98 programs (share of the loops' instructions, gpucc / gcc -O3):
+
+| cause | found | share |
+|---|---|---|
+| extensions of registers | `movslq` 29 programs over 1% | 3.6% / 0.9%, the largest: done |
+| copies of registers | 117 programs over 1% | 5.5% / 4.4%; `xmm` 2.5% / 2.2% |
+| the test at the top of the loop | 83 conditions with `?:` in 9 programs, 168 with `\|\|` in 43 | 0.4% / 0.3%; only yacr2 and AMGmk above 3% |
+| a load whose only reader could take it as its operand | | 0.2% / 0.0%: CoMD 7%, power 4%, flops-3 4%, salsa20 10% |
+| `cmp $0` behind an op that set the flags | | 0.4% / 0.0%: ks 12%, netbench-url 8%, adpcm 3% |
+| stores to one place in every pass | | 0.1% / 0.4% |
+| local arrays with constant initialisers that nobody writes | 70 arrays in 13 programs | hot in mason only (RSBench would be, with `_Complex`) |
+| `switch` with nothing but constants | 20 in 9 programs | hot in perimeter only |
+
+Next, in this order: an addition marked as signed by the front end (`out[o++]`, see [latefold.md](latefold.md)); bounds that are a choice between two values that do not change
+(a conditional move, in front of the loop); local arrays nobody writes as `static const` (token level: every use is a full subscript that is read, one of them not constant).
