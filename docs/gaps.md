@@ -307,7 +307,7 @@ fitted without it), 61% of SQLite's. `-fprofile-use` could have the 18%.
 Both together: SQLite -4.2% cycles without, -6.0% with them.
 
 174 programs (on against off, 2 to 3 rounds): 152 change, all with the same output, cycles -0.55%, instructions -0.34%. SQLite -6.5% cycles (1.35 to 1.27 of gcc -O3), instructions -0.8%, taken jumps 874 to 822 M, requests that miss the instruction cache 284 to 253 M; zstd -2.1%,
-Lua -1.9%, zlib -1.8%, SHA-256 level; compile time of sqlite3.c the same. The run was made in front of the last change (no alignment of a loop head that a block falls into); SQLite, zstd, Lua and zlib were measured again behind it.
+Lua -1.9%, zlib -1.8%, SHA-256 level; compile time of sqlite3.c the same. Measured again on the dev it was merged with (de75e0e, which moves a `return` out of a loop by itself and is 3% faster on SQLite without this stage): SQLite -3.2%, 2161 to 2093 M. The run was made in front of the last change (no alignment of a loop head that a block falls into); SQLite, zstd, Lua and zlib were measured again behind it.
 Slower there by 3 to 13%, level when measured again by hand: `mst`, `tsp`, `ft`, `voronoi`, `lists`. Really slower: `fib2` +4.5% (a recursion of a few instructions; wrong guesses of the processor 2.8 to 4.5 M), `nsieve-bits` +2 to 3% (the test in front of a loop is
 guessed to skip the loop). Not looked at: `srad` +4%, `XSBench` +4%, `LinearDependence_dbl` +3%, `Shootout/hash` +3% (too noisy to tell).
 A weight for "this arm begins a loop" (fitted: +0.94) repairs `nsieve-bits` in principle, but in the model below 9 programs gain, 9 lose and the mean goes from 0.738 to 0.750: left out.
