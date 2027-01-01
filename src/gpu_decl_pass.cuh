@@ -5092,6 +5092,7 @@ struct FConstEval {
 
     // -v, or ~v
     __device__ __noinline__ FConstVal sign(FConstVal v, bool inv) {
+        if (v.fk == 3) { if (inv) failed = true; else v.hi ^= 0x8000; return v; }
         if (v.fk) { if (inv) failed = true; else v.f = -v.f; return v; }   // (-0.0 stays a negative zero)
         if (v.ct >= 4) return mk_w(inv ? ~as_w(v) : (__int128)(0 - (unsigned __int128)as_w(v)), v.ct);
         ConstEval::ce_apply_unary(inv ? 32 : 31, v.i, v.ct);
