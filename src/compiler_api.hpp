@@ -200,6 +200,8 @@ std::string gpu_frontend_place_of(uint32_t tu, const std::string& name);      //
 // stderr what was taken and why other calls were not, bit 2 = the files of this compilation are linked into one program by the same
 // command (proofs may cross files), bit 3 = strict aliasing. Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_idle(int mode);
+// Calls that only read memory, once per loop (src/onecall_rewrite.hpp): 0 = off, bit 0 = on, bit 1 = report, bit 2 = as above, one program.
+void gpu_frontend_set_onecall(int mode);
 
 // Options for the objects the Arch-D back end writes: bit 0 = -fcommon (tentative definitions become
 // common symbols). Applies to the gpu_run_backend_arch_d calls that follow.

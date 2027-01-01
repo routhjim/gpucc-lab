@@ -8,9 +8,9 @@ What could be measured was measured with two stand-ins that are free: the clang 
 ## Short answer
 
 1. **Straight-line code put into vectors** (no loop: four subtractions, four additions in a row) is the largest thing clang has and we do not. Without it clang's x264 takes 1.8 times the cycles, its power 1.1 times. AMD improved this very pass.
-2. **A call that only reads memory is made once, not in every turn of a loop.** clang does it, gcc does not, and we did not: 20 times faster on treeadd. In small form it is `strlen(s)` in a loop's condition. Cheap to build here. **Built**, see "Calls that only read".
+2. **A call that only reads memory is made once, not in every turn of a loop.** clang does it, gcc does not, and we did not: treeadd takes 6% of its cycles. That is nearly the only program where it matters: 13 programs of some 2700 have such a call at all. Cheap to build here. **Built**, see "Calls that only read".
 3. **AMD's best-known trick, structures taken apart and made smaller, has little left to give on our programs**: the small pointers ([ptr32.md](ptr32.md)) are the part of it that pays, and ours go further (they need no promise from the programmer).
-   Its relative, turning an array of records into an array per member, paid on the one program that has such an array (lbm, by hand).
+   Its relative, an array of records stored member by member, **made our one candidate (lbm) 36% slower**.
 4. Most of the distance to clang is not a trick at all: values kept in the frame, as with gcc ([common-gaps.md](common-gaps.md)).
 
 ## What AMD says AOCC does
@@ -143,24 +143,79 @@ Million cycles by samples, one run (`funcdiff.py` of the common-gaps study, clan
 | technique | program | before | after | |
 |---|---|---:|---:|---|
 | calls that only read | treeadd 22, gpucc | 3152 | 154 | -95%; the loop around the call made to run once |
-| records stored member by member | lbm, gpucc | 16891 | 11416 | -32%, although it executes 29% more instructions |
-| | lbm, gcc -O3 | 12058 | 11379 | -6% |
-| stores past the cache (one double at a time) | lbm, gcc -O3 | 12058 | 17630 | **+46%** |
+| records stored member by member | lbm, gcc -O3 | 3080 | 4182 | **+36%** |
+| | lbm, gpucc | 4353 | 6023 | **+38%** |
+| stores past the cache (one double at a time) | lbm, gcc -O3 | 2280 | 2767 | **+21%** |
 | straight-line vectors | x264, clang, by switch | 2536 | 1430 | -44% |
 | | power, clang, by switch | 1419 | 1288 | -9% |
 
-Million cycles, one run each. The lbm rows are one program of our own, and why gpucc gains five times as much as gcc was not looked into.
+Million cycles; x264, power and the first treeadd row one run each, lbm with 4 steps, lowest of 3, and the same sign in every round. A first single run on a busy machine had shown the opposite for lbm (-32% with gpucc): it was noise.
+lbm is our own program. Each step reads and writes all 19 members of a cell, so member by member means 38 streams through memory instead of 2; SPEC's lbm, which AMD's talk uses as its example, may differ.
 
 ## Ranked
 
 | | technique | where it pays | effort | place in gpucc | by itself? |
 |---|---|---|---|---|---|
 | 1 | straight-line code in vectors, from groups of neighbouring loads or stores | x264 (up to -44% in clang), power -9% | large: a new pass; integer widths 8 to 32 and doubles, with shuffles | behind the loop vectoriser as a text pass for the simple groups; the general form needs values by name (register redesign) | yes |
-| 2 | calls that only read memory made once per loop | treeadd -95%; rare elsewhere, see below | **small: built** | text pass, on the proof of `-fidle-cores` | yes, whole program or one file |
-| 3 | records stored member by member; unused members dropped; members reordered | lbm -32% by hand; nothing found in Olden beyond small pointers | large; safe only with the whole program | next to `src/ptr32_select.hpp`, which already proves that nobody else sees a layout | yes, whole program |
+| 2 | calls that only read memory made once per loop | treeadd -94%; rare elsewhere, see below | **small: built** | text pass, on the proof of `-fidle-cores` | yes, whole program or one file |
+| 3 | records stored member by member; unused members dropped; members reordered | nowhere found, see "Records member by member" | large; safe only with the whole program | next to `src/ptr32_select.hpp` | not worth building now |
 | 4 | common values in a block | adi about -10%, lavaMD -2% | medium | value pass; number 4 of common-gaps.md | yes |
 | 5 | search loops with vector compares | b+tree: gcc for Zen 4 takes 0.28 | medium; in work (search loops) | loop vectoriser | yes |
 | 6 | a condition that is constant on one path moved out of the loop; functions copied for constant arguments | not measured | medium | front end | yes |
 | 7 | 64-bit integers in structures stored in 32 bits | not measured; reading Olden's structures, none would get into a smaller size class | medium | `src/ptr32_select.hpp` | needs a proof of the range |
 | - | stores past the cache, prefetch | a loss on lbm; prefetch: docs/idle-cores.md | | | |
 | - | vector mathematics library | no program of ours calls it in a vectorisable loop that was seen | | | |
+
+## Calls that only read (`GPUCC_ONECALL`, on)
+
+`src/onecall_rewrite.hpp`; off with `-fno-onecall` or `GPUCC_ONECALL=0`; `-fonecall-report` says what was taken. Nothing is marked in the program.
+
+    for (i = 0; i < 100; i++) r = TreeAdd(root);
+
+The pass works on the preprocessed text, with the parser and the proof of `-fidle-cores` (docs/idle-cores.md): a proven function writes nothing outside its own frame. A call is made once per loop when
+
+- the function is proven and contains a loop or recursion, or is one of `strlen`, `strcmp` and relatives, `sin`, `exp`, `pow` and relatives;
+- the loop writes no memory. It may if the function does not read any, as `fib(20)` or `pow(x, 2.5)`;
+- the arguments do not change in the loop;
+- the loop calls nothing but proven functions, the mathematics library and `printf` (without `%n`), `puts`, `putchar`;
+- the loop changes some variable (one that does not may be waiting for another thread), has no label, nothing volatile and no inline assembly.
+
+**The call is not moved.** The loop gets a flag and a variable, and the first call that is reached fills them. So it does not matter whether the call would have been reached, or whether it ends; the price is a test per turn.
+Functions of other files are seen when one command compiles and links the program. Off at `-O0`, with `-fPIC`, `-fprofile`, `-ffreestanding` and in kernel mode.
+
+**How often.** Programs with at least one such call, by the pass on gcc's preprocessor output: of zlib, zstd, Lua, SQLite, mbedTLS, ten Olden and eleven Rodinia programs, treeadd (1) and particlefilter (2, in code that hardly runs); x264 and xz were not counted.
+LLVM test-suite: 3 of its single-file programs and 10 of the others (some 2700 were run through the pass, many of which the preprocessor could not do without their build flags), mostly `strlen(name)` in a hash function.
+Linux: one function in 2010 files of the small configuration (`parse_option_str`), and the pass is off for kernels.
+
+| treeadd 22, million, lowest of 3 | off | on |
+|---|---:|---:|
+| cycles | 2553 | 148 |
+| instructions | 10917 | 655 |
+
+The loop in treeadd is there to make the benchmark run longer. It says little about other programs.
+
+**Compile time.** A scan of the tokens finds the few functions worth parsing; the analysis runs on a thread beside the other text passes, and they start again only if it found something. SQLite with its shell: 47 ms of that thread, 902 ms before and 910 after (lowest of 7, total).
+The lexer that `-fidle-cores` shares became five times faster on the way (60 to 10 ms for SQLite).
+
+Tests: `tests/hip/onecall.sh [programs]` (forms that must be taken, look-alikes that must not, two files, random programs from `fuzz_onecall.py`).
+
+## Records member by member
+
+Asked: which of our programs have an array of structures that could be taken apart with a gain? Searched by text for members of array elements (`a[i].m`) in zlib, zstd, Lua, SQLite, mbedTLS, x264, xz, Olden and Rodinia, then read by hand; no tool proved it, and nothing but lbm was measured.
+
+- Arrays larger than the second-level cache whose hot loop uses few members: **none found**. lavaMD uses all four members of its vectors; the keys of a b+tree node already lie next to each other; Lua, SQLite, zlib and mbedTLS have small tables.
+- xz's table of 4096 `lzma_optimal` (44 bytes each, 180 KB) is the nearest: it fits the second-level cache.
+- lbm is one array of doubles used as records: a loss, see "By hand".
+
+## Would the real AOCC tell us more?
+
+**No, not enough to ask for it.** What it does is described in public, and what a technique is worth here can be measured by hand or by switching it off in clang, as above. Only AOCC itself could show two things: its total speed on our programs, and whether its structure
+and loop passes take any of our loops at all. Neither would change the list: the structure part found nothing to work on, and the loop part is in PolyBench, where gpucc already takes 0.59 of gcc's cycles against 0.88 for clang.
+
+If it is ever wanted: the page https://www.amd.com/en/developer/aocc/eula/aocc-6-0-eula.html shows the "AOCC 6.0 EULA" and a button Accept in front of the download (267 to 275 MB). Points in that text that matter to this project, as read, not as legal advice:
+
+- use is for evaluation, testing and debugging, "non-production" only, at one's own sites;
+- the software may not be decompiled, disassembled or passed on. Whether that reaches the machine code it *produces* is not said;
+- the software "and any information related thereto" is confidential. Publishing measurements or comparisons of its output here could fall under that;
+- it defines the software to include its documentation. This page therefore names what AMD publishes openly, in our own words, and quotes no guide;
+- one indemnifies AMD; Texas law.
