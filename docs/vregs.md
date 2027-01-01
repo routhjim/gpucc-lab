@@ -169,7 +169,7 @@ core's op queue was empty (Zen 4, event 0xA9), see section 9.
 
 | | cycles | rest | instructions |
 |---|---|---|---|
-| Lua, mean over 8 placements | 1.37 -> 1.25 | 1.34 -> 1.15 | 1.47 -> 1.32 |
+| Lua (see section 12: luck included) | 1.37 -> 1.25 | 1.34 -> 1.15 | 1.47 -> 1.32 |
 | zstd | 1.93 -> 1.55 | 1.89 -> 1.51 | 1.71 -> 1.51 |
 | SQLite | 1.50 -> 1.40 | 1.11 -> 1.03 | 1.45 -> 1.36 |
 | SHA-256 | 1.03 -> 0.99 | | 0.87 -> 0.84 |
@@ -242,16 +242,12 @@ So the allocation itself does not need the old stage. What needs it are the stag
 
 ## 12. Code placement in Lua (not allocation)
 
-For whoever takes it up. Measured 2026-12-31 on a Ryzen 9 8945HX (Zen 4), `fib(32)`.
+Two builds of Lua with the same 2,192.87 million instructions for `fib(32)` (`GPUCC_VREGS=1` and `0x81`) take 550 and 486 million cycles. The cause was found on branch `lualuck` (`docs/placement.md` there):
+`luaV_execute` has one shared dispatch, and Lua is 12 to 20% slower when the fetch piece or the 29-byte dispatch that ends in `jmp *%rcx` crosses a 64-byte line. This stage matters there only by the length of the code in front of them
+(r14 for r15, for instance).
 
-- Two builds of the same source by the same compiler (`GPUCC_VREGS=1` and `0x81`, the commit behind 9ad20d7): 2,192.87 million instructions each, 550 and 486 million cycles. In `luaD_precall` the code is the same op for op; in
-  `luaV_execute` the sequences that were compared (entry, fetch, `OP_CALL`, `OP_RETURN`) differ in r14 for r15. The functions start at 0x418fc0 / 0x440440 in one and 0x418f80 / 0x440080 in the other, and the indirect jump's block
-  lies 0x40b0 / 0x4090 bytes into `luaV_execute`.
-- The difference stays for all 8 shifts of the whole program by 16 bytes (1.27 to 1.32 against 1.08 to 1.16 of gcc's cycles) and for 8 random link orders (1.20 to 1.38 against 1.04 to 1.14), and does not depend on the frame size. So it is
-  something between places *inside* `luaV_execute`.
-- Mispredicted branches are equal (0.92 and 0.87 million), all ops come from the op cache in both. What differs is the time the op queue is empty (event 0xA9): 88 and 26 million cycles, which is the whole difference. gcc's build has 12, other
-  builds of ours 12 to 101.
-- `GPUCC_LOOP_ALIGN` 0, 1, 16, 32, 64: 475, 481, 518, 566, 539 million cycles, with 19, 14, 47, 38, 41 in an empty queue: it moves the handlers, in no visible order.
-- SQLite spends 0.25 (gcc) and 0.37 to 0.44 (ours) of gcc's cycles the same way, much of it probably instruction cache misses.
+What this page said before was wrong in one point: the 8 shifts by 16 bytes and the 8 link orders did not show that the difference is independent of placement. `.text` is aligned to 64 and the linker rounds the shifts up,
+so these tests never moved the code within its line. The means "over 8 placements" are therefore means over one placement within the line, and the gains in cycles given for Lua contain this luck, in an unknown direction.
 
-To compare allocations, subtract that event (`PERF_TYPE_RAW`, 0xA9) from the cycles.
+So for Lua compare instructions, or compare cycles only between builds in which both pieces lie within one line each (`scripts/placement/runs.py -rule` on that branch tells). Subtracting the cycles with an empty op queue
+(event 0xA9) is not enough: some bad builds look nearly good by it. SQLite's `sqlite3VdbeExec` does not react to this.
