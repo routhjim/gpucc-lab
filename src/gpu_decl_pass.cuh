@@ -2741,6 +2741,25 @@ static __device__ __noinline__ int64_t parse_const_expr(TokCursor& cur, TuEnv& e
     return v;
 }
 
+// A member of a structure inside a function, its declarator at [from, cur), or (from = UINT32_MAX) the width at cur: a variable of the
+// function in a length or in the width is reported, as parse_const_expr does where no table of the locals is at hand.
+static __device__ __noinline__ void member_variable(const TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, uint32_t from) {
+    const bool width = from == UINT32_MAX;
+    for (uint32_t p = width ? cur.pos : from; p < cur.end && (width || p < cur.pos); p++) {
+        if (!width && __ldg(cur.kinds + p) != TK_LBRACK) continue;
+        TokCursor c{cur.ts, width ? p : p + 1u, cur.end, cur.dscr};
+        if (c.kind() != TK_RBRACK) {
+            ConstEval ev{c, env, depth + 1, ltabs};
+            ev.eval_cond();
+            if (ev.undecl == UINT32_MAX && ev.saw_object && ev.object_tok != UINT32_MAX) {
+                tu_undeclared(env, __ldg(cur.offs + ev.object_tok), __ldg(cur.lens + ev.object_tok) | UNDECL_MEMBER, false);
+                return;
+            }
+        }
+        if (width) return;
+    }
+}
+
 // ============================================================
 // Struct / Union / Enum Parser + Bitfield Layout (SysV AMD64)
 // ============================================================
@@ -4097,12 +4116,15 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 if (fast_ok) break;
             }
             if (cur.kind() != TK_COLON) {
+                const uint32_t decl_s = cur.pos;
                 ftid = parse_declarator(cur, env, base_tid, name_tok, true, depth + 1, ltabs, &dff, &dfa, &mattr);
+                if (ltabs && ty_has_vla(env, ftid)) member_variable(cur, env, ltabs, depth, decl_s);
             }
             uint8_t bw = 0;
             bool is_bf = false;
             if (cur.match(TK_COLON)) {
                 is_bf = true;
+                if (ltabs) member_variable(cur, env, ltabs, depth, UINT32_MAX);
                 int64_t w = parse_const_expr(cur, env, depth + 1, nullptr, ltabs);
                 if (w < 0) w = 0;
                 if (w > 64 || (w > 0 && ty_is_i128(env.types[ftid]))) { tu_diag(env, TUD_INT128); w = 64; }   // a bit-field of __int128
