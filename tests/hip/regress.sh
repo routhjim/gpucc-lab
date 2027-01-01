@@ -226,6 +226,8 @@ tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
 python3 tests/hip/gen_localgoto.py > $W/lgo.c; gcc -O1 -w $W/lgo.c -o $W/lgo.gcc && $R 60 $G $W/lgo.c -o $W/lgo.gpu >/dev/null 2>&1; [ -x $W/lgo.gpu ] && cmp -s <($W/lgo.gcc) <($W/lgo.gpu) && ok "gotos between the parts of a function" || bad "gotos between the parts of a function"
+# Parentheses behind a division sign, where the preprocessor cuts long stretches of text
+python3 tests/hip/gen_slashparen.py > $W/slp.c; gcc -O1 -w $W/slp.c -o $W/slp.gcc && $R 60 $G $W/slp.c -o $W/slp.gpu >/dev/null 2>&1; [ -x $W/slp.gpu ] && cmp -s <($W/slp.gcc) <($W/slp.gpu) && ok "division in front of a parenthesis" || bad "division in front of a parenthesis"
 # __int128: random programs against gcc -fwrapv, what is not done is refused
 rm -rf $W/fz; mkdir -p $W/fz; for i in $(seq 1 16); do python3 tests/hip/fuzz_int128.py $i 30 > $W/fz/s$i.c; done
 seq 1 16 | xargs -P 6 -I{} sh -c "gcc -O1 -fwrapv -w $W/fz/s{}.c -o $W/fz/r{} && timeout 30 $W/fz/r{} > $W/fz/r{}.out"

@@ -938,6 +938,10 @@ __device__ __noinline__ void pp_ccache_store(
     ce.tag = cc->seq; ce._pad = 0u;
 }
 
+// The state in front of ch when one / stands there: a division unless ch makes it a comment. ch then counts as code like any other (a
+// parenthesis: `x/(y + z)`)
+__device__ __forceinline__ uint8_t pp_after_slash(uint8_t st, unsigned char ch) { return st == S_SLASH && ch != '/' && ch != '*' ? (uint8_t)S_CODE : st; }
+
 // Packed invariant context for pp_expand_buffer & pp_substitute_and_expand
 // (1 register instead of 28 ABI parameter registers -> slashes recursive stack spills!)
 struct PpExpCtx {
@@ -10120,6 +10124,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '/' || ch == '\\') { my_raw = false; st = dfa_apply(dfa_char_trans(ch), st); p++; continue; }
                 if (ch == '(') { uo++; p++; continue; }
@@ -10227,6 +10232,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '(') { pdepth++; last_non_ws = '('; p++; continue; }
                 if (ch == ')') { if (pdepth > 0) pdepth--; last_non_ws = ')'; p++; continue; }
@@ -10299,6 +10305,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
             uint32_t p = s_t;
             while (p < e_t) {
                 unsigned char ch = (unsigned char)data[p];
+                st = pp_after_slash(st, ch);
                 if (st == S_CODE) {
                     if (ch == '(') { pdepth++; last_non_ws = '('; p++; continue; }
                     if (ch == ')') { if (pdepth > 0) pdepth--; last_non_ws = ')'; p++; continue; }
@@ -10545,6 +10552,7 @@ __global__ void k_vfs_giant_tile_scan(
     uint32_t p = s_t;
     while (p < e_t) {
         unsigned char ch = (unsigned char)data[p];
+        st = pp_after_slash(st, ch);
         if (st == S_CODE) {
             if (ch == '/' || ch == '\\') { my_raw = false; st = dfa_apply(dfa_char_trans(ch), st); p++; continue; }
             if (ch == '(') { uo++; p++; continue; }
@@ -10696,6 +10704,7 @@ __global__ void k_vfs_giant_tile_split(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '(') { uo++; p++; continue; }
                 if (ch == ')') { if (uo > 0) uo--; else uc++; p++; continue; }
@@ -10747,6 +10756,7 @@ __global__ void k_vfs_giant_tile_split(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '(') { pdepth++; last_non_ws = '('; p++; continue; }
                 if (ch == ')') { if (pdepth > 0) pdepth--; last_non_ws = ')'; p++; continue; }
