@@ -1,0 +1,115 @@
+Backport of LLVM commits a095db2f0bdd (pull request 117543, "[CodeGen] Introduce MI flag for Live Range
+split instructions") and e486a26b9c67 (pull request 117544, "[AMDGPU] Add liverange split instructions
+into BB Prolog"), both 2026-01-09, first released in LLVM 22.1.0, to ROCm/llvm-project
+8e85e3138dd485c4221cc12aff9eb60ab48ed3b5. Changes against upstream: one context line; tests left out.
+Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+See https://llvm.org/LICENSE.txt for license information.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+diff --git a/llvm/include/llvm/CodeGen/MachineInstr.h b/llvm/include/llvm/CodeGen/MachineInstr.h
+index 8e2574974a82d..b52205322819a 100644
+--- a/llvm/include/llvm/CodeGen/MachineInstr.h
++++ b/llvm/include/llvm/CodeGen/MachineInstr.h
+@@ -123,8 +123,9 @@ class MachineInstr
+     NoUSWrap = 1 << 20,      // Instruction supports geps
+                              // no unsigned signed wrap.
+     SameSign = 1 << 21,      // Both operands have the same sign.
+-    InBounds = 1 << 22       // Pointer arithmetic remains inbounds.
++    InBounds = 1 << 22,      // Pointer arithmetic remains inbounds.
+                              // Implies NoUSWrap.
++    LRSplit = 1 << 23        // Instruction for live range split.
+   };
+ 
+ private:
+diff --git a/llvm/lib/CodeGen/SplitKit.cpp b/llvm/lib/CodeGen/SplitKit.cpp
+index 8ec4bfbb5a330..e7fdceb7f4923 100644
+--- a/llvm/lib/CodeGen/SplitKit.cpp
++++ b/llvm/lib/CodeGen/SplitKit.cpp
+@@ -531,6 +531,7 @@ SlotIndex SplitEditor::buildSingleSubRegCopy(
+               | getInternalReadRegState(!FirstCopy), SubIdx)
+       .addReg(FromReg, 0, SubIdx);
+ 
++  CopyMI->setFlag(MachineInstr::LRSplit);
+   SlotIndexes &Indexes = *LIS.getSlotIndexes();
+   if (FirstCopy) {
+     Def = Indexes.insertMachineInstrInMaps(*CopyMI, Late).getRegSlot();
+@@ -550,6 +551,7 @@ SlotIndex SplitEditor::buildCopy(Register FromReg, Register ToReg,
+     // The full vreg is copied.
+     MachineInstr *CopyMI =
+         BuildMI(MBB, InsertBefore, DebugLoc(), Desc, ToReg).addReg(FromReg);
++    CopyMI->setFlag(MachineInstr::LRSplit);
+     return Indexes.insertMachineInstrInMaps(*CopyMI, Late).getRegSlot();
+   }
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index 87278f74cea8d..f1db55a2a122b 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -9878,6 +9878,30 @@ unsigned SIInstrInfo::getLiveRangeSplitOpcode(Register SrcReg,
+   return AMDGPU::COPY;
+ }
+ 
++bool SIInstrInfo::canAddToBBProlog(const MachineInstr &MI) const {
++  uint16_t Opcode = MI.getOpcode();
++  // Check if it is SGPR spill or wwm-register spill Opcode.
++  if (isSGPRSpill(Opcode) || isWWMRegSpillOpcode(Opcode))
++    return true;
++
++  const MachineFunction *MF = MI.getMF();
++  const MachineRegisterInfo &MRI = MF->getRegInfo();
++  const SIMachineFunctionInfo *MFI = MF->getInfo<SIMachineFunctionInfo>();
++
++  // See if this is Liverange split instruction inserted for SGPR or
++  // wwm-register. The implicit def inserted for wwm-registers should also be
++  // included as they can appear at the bb begin.
++  bool IsLRSplitInst = MI.getFlag(MachineInstr::LRSplit);
++  if (!IsLRSplitInst && Opcode != AMDGPU::IMPLICIT_DEF)
++    return false;
++
++  Register Reg = MI.getOperand(0).getReg();
++  if (RI.isSGPRClass(RI.getRegClassForReg(MRI, Reg)))
++    return IsLRSplitInst;
++
++  return MFI->isWWMReg(Reg);
++}
++
+ bool SIInstrInfo::isBasicBlockPrologue(const MachineInstr &MI,
+                                        Register Reg) const {
+   // We need to handle instructions which may be inserted during register
+@@ -9886,20 +9910,16 @@ bool SIInstrInfo::isBasicBlockPrologue(const MachineInstr &MI,
+   // needed by the prolog. However, the insertions for scalar registers can
+   // always be placed at the BB top as they are independent of the exec mask
+   // value.
+-  const MachineFunction *MF = MI.getParent()->getParent();
+   bool IsNullOrVectorRegister = true;
+   if (Reg) {
++    const MachineFunction *MF = MI.getMF();
+     const MachineRegisterInfo &MRI = MF->getRegInfo();
+     IsNullOrVectorRegister = !RI.isSGPRClass(RI.getRegClassForReg(MRI, Reg));
+   }
+ 
+-  uint16_t Opcode = MI.getOpcode();
+-  const SIMachineFunctionInfo *MFI = MF->getInfo<SIMachineFunctionInfo>();
+   return IsNullOrVectorRegister &&
+-         (isSGPRSpill(Opcode) || isWWMRegSpillOpcode(Opcode) ||
+-          (Opcode == AMDGPU::IMPLICIT_DEF &&
+-           MFI->isWWMReg(MI.getOperand(0).getReg())) ||
+-          (!MI.isTerminator() && Opcode != AMDGPU::COPY &&
++         (canAddToBBProlog(MI) ||
++          (!MI.isTerminator() && MI.getOpcode() != AMDGPU::COPY &&
+            MI.modifiesRegister(AMDGPU::EXEC, &RI)));
+ }
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+index 9373cdb199e29..d68a88f037fd8 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -1579,6 +1579,8 @@ class SIInstrInfo final : public AMDGPUGenInstrInfo {
+   bool isBasicBlockPrologue(const MachineInstr &MI,
+                             Register Reg = Register()) const override;
+ 
++  bool canAddToBBProlog(const MachineInstr &MI) const;
++
+   MachineInstr *createPHIDestinationCopy(MachineBasicBlock &MBB,
+                                          MachineBasicBlock::iterator InsPt,
+                                          const DebugLoc &DL, Register Src,

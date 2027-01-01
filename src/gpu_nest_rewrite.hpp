@@ -1,33 +1,39 @@
-// GPU offload of time-stepped loop nests (docs/gpu-offload.md, "Time-stepped stencils"): find
+// GPU offload of time-stepped loop nests (docs/gpu-offload.md, "Time-stepped loops"): find
 //
-//     for (t = lo; t < hi; t++) {            the steps, which stay sequential
+//     for (t = lo; t < hi; t++) {            the steps, which stay sequential (also do ... while, while)
 //         for (i ...) for (j ...) B[i][j] = f(A[i-1][j], ...);      one or more nests
-//         for (i ...) for (j ...) A[i][j] = B[i][j];
+//         update(A, B, n);                   or calls of functions of this file that hold them
 //         tmp = a; a = b; b = tmp;           or this, for arrays reached through pointers
+//         err = 0; for (...) ...             and whatever has to run in order, which stays on the CPU
 //     }
 //
-// in preprocessed C text, prove that the outer loops of every nest can run in parallel, write a GPU
-// kernel for each nest, and wrap the time loop in a run-time test that hands the whole of it to the
-// run-time library (runtime/gpucc_offload.c). The arrays stay on the GPU for all steps, which is what
-// makes it pay. The program's own loop stays behind the test.
+// in preprocessed C text, prove that the outer loops of the nests can run in parallel, write a GPU
+// kernel for each, and wrap the time loop in a run-time test that hands the whole of it to the run-time
+// library (runtime/gpucc_offload.c). The arrays stay on the GPU for all steps, which is what makes it
+// pay. The program's own loop stays behind the test.
 //
 // Plain host C++ like gpu_offload_rewrite.hpp: text in, text out; the caller supplies the compiler for
-// the kernels. A kernel runs the statements of the nest as they stand in the source, one thread per
-// iteration of the parallel loops, so every element gets the value of the source's own expression.
+// the kernels. Calls are expanded first, then the loop is parsed into a small tree, from which come the
+// proof, the kernels (C++ for the GPU), the host parts (C, compiled by gpucc like the rest of the file)
+// and the test. A kernel evaluates the source's own expressions, one thread per iteration of the
+// parallel loops, so every element gets the value the source gives it.
 //
 // The proof. A loop over x may run in parallel when any two accesses to one array, at least one of them
-// a store, differ whenever x differs: some subscript position holds x + c in both, with the same c. Two
-// accesses that can never meet (constants that differ in some position) do not count. Subscripts must
-// stay inside their dimension for that, which the generated test checks at run time from the bounds; it
-// also checks that the arrays do not overlap each other (the library does), and it leaves types to
-// the compiler proper: what this file reads from the declarations is a guess that the test verifies.
+// a store, are apart whenever x differs: some subscript position holds x + c in both, with the same c,
+// or holds constants that differ. Scalars set in a nest must be set before they are used in every
+// iteration and not be needed afterwards, or be sums of integers or minima and maxima. Subscripts have
+// to stay inside their dimension. For accesses that surely happen the generated test checks that
+// beforehand from the bounds; the memory they touch is the memory that is copied. Every other access
+// (under a condition, or through another array) is checked by the kernel when it happens, against that
+// memory: one that falls outside is not made, and the program's own loop does the work instead.
 //
-// Anything not understood refuses the loop: calls, conditions, stores to outside scalars, subscripts that
-// are not sums of counters, bounds that change with the step.
+// Types are read from the declarations as a guess, which the generated test makes the compiler verify.
+// Anything not understood refuses the loop, with a reason for -fgpu-offload-report.
 #pragma once
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include "gpu_offload_rewrite.hpp"
 
@@ -39,11 +45,13 @@ typedef std::string_view sv;
 // Source text of the kernels of one file -> code object bytes ("" and a reason in `why` when it cannot be had).
 typedef std::function<str(const str& source, str& why)> KernelCompiler;
 
-enum Ty { BAD = -1, I32, U32, I64, U64, F32, F64 };
+enum Ty { BAD = -1, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64 };
 inline bool is_fp(int t) { return t >= F32; }
-inline const char* cname(int t) { static const char* const n[] = {"int", "unsigned int", "long", "unsigned long", "float", "double"}; return n[t]; }
-inline int size_of(int t) { return t == I32 || t == U32 || t == F32 ? 4 : 8; }
-inline int join(int a, int b) { return a < 0 || b < 0 ? BAD : std::max(a, b); }   // usual arithmetic conversions among the six
+inline const char* cname(int t) { static const char* const n[] = {"signed char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "float", "double"}; return n[t]; }
+inline int size_of(int t) { static const int n[] = {1, 1, 2, 2, 4, 4, 8, 8, 4, 8}; return n[t]; }
+inline int promote(int t) { return t == BAD || t >= I32 ? t : (int)I32; }
+inline int join(int a, int b) { return a < 0 || b < 0 ? (int)BAD : std::max(promote(a), promote(b)); }   // usual arithmetic conversions
+inline bool is_unsigned(int t) { return t == U32 || t == U64; }
 
 // Sums of products of names and integers: subscripts and bounds.
 struct Poly {
@@ -75,13 +83,10 @@ struct Poly {
     }
 };
 
-struct Var { int ty = BAD; bool ptr = false, isconst = false; std::vector<long> dims; bool array() const { return ptr || !dims.empty(); } };   // ptr: the first dimension is not known
-struct Loop { str v; bool decl = false; int ty = BAD, dir = 1; Poly first, last; uint32_t t0 = 0, body0 = 0, t1 = 0; Poly count() const { return dir > 0 ? last.plus(first, -1).plus(Poly::num(1)) : first.plus(last, -1).plus(Poly::num(1)); }
-              const Poly& lo() const { return dir > 0 ? first : last; } const Poly& hi() const { return dir > 0 ? last : first; } };
-struct Access { str a; Poly sub; std::vector<Poly> subs; bool write; std::vector<int> loops; int nest; };
-struct Nest { uint32_t t0, t1; std::vector<int> band; uint32_t body0 = 0, body1 = 0; double ops = 0; };
+struct Var { int ty = BAD; bool ptr = false, isconst = false; std::vector<long> dims; bool array() const { return ptr || !dims.empty(); }   // ptr: the first dimension is not known
+             size_t rank() const { return dims.size() + ptr; } };
 
-// Where every name stands in the file, and the simple typedefs (`typedef double real;`): built once.
+// Where every name stands in the file, and the simple typedefs (`typedef double real;`, `typedef real grid[N][M];`): built once.
 struct Index {
     std::unordered_map<sv, std::vector<uint32_t>> at;
     std::unordered_map<sv, uint32_t> typedefs;     // name -> its `typedef` token, the first one
@@ -91,84 +96,104 @@ struct Index {
             if (T[i].kind != T_ID) continue;
             at[tx(i)].push_back(i);
             if (D[i] == 0 && tx(i) == "typedef") {
-                uint32_t e = i + 1;
-                while (e < T.size() && e < i + 16 && tx(e) != ";") e++;
-                if (e < T.size() && tx(e) == ";" && T[e - 1].kind == T_ID) typedefs.emplace(tx(e - 1), i);
+                uint32_t e = i + 1, nm = 0;            // the name: in front of the dimensions or the semicolon
+                while (e < T.size() && e < i + 40 && tx(e) != ";" && tx(e) != "{" && tx(e) != "(") { if (T[e].kind == T_ID && !nm && e + 1 < T.size() && (tx(e + 1) == "[" || tx(e + 1) == ";")) nm = e; e++; }
+                if (nm && e < T.size() && tx(e) == ";") typedefs.emplace(tx(nm), i);
             }
         }
     }
 };
 
-class Region {
-public:
-    Region(sv src, const std::vector<Tok>& toks, const std::vector<int>& depth, const Index& index) : s(src), T(toks), D(depth), X(index) {}
-    str why;                       // why the loop at hand was refused
-    str kernels, open, close, what; // results
-    uint32_t t0 = 0, t1 = 0;
+inline bool reserved(sv v) {
+    static const std::unordered_set<sv> k = {"for", "if", "else", "while", "do", "return", "sizeof", "int", "long", "unsigned", "signed", "short", "char", "double", "float", "const",
+        "volatile", "static", "register", "struct", "union", "enum", "goto", "break", "continue", "switch", "case", "default", "void", "typedef", "extern", "auto", "restrict", "__restrict",
+        "__restrict__", "inline", "_Bool", "_Generic", "__typeof__", "typeof", "_Complex", "_Atomic", "asm", "__asm__", "__extension__",
+        // names that mean something else in the language of the kernels
+        "new", "delete", "class", "this", "template", "operator", "private", "public", "protected", "friend", "virtual", "try", "catch", "throw", "namespace", "using", "bool", "true",
+        "false", "mutable", "explicit", "export", "typename", "typeid", "and", "or", "not", "xor", "bitand", "bitor", "compl", "nullptr", "decltype", "constexpr", "noexcept", "alignas",
+        "alignof", "static_assert", "thread_local", "wchar_t", "char16_t", "char32_t"};
+    return k.count(v) || v.substr(0, 4) == "__gk";
+}
 
-    // The `for` at token `at`, inside the function whose body starts at `body`. id: unique in the file.
-    bool match(uint32_t at, uint32_t body, int id) {
-        t0 = at; fn = body;
-        if (!time_loop(at)) return false;
-        return analyze() && emit(id);
-    }
-    bool looked_like = false;      // a time loop over nests, worth a line in the report when refused
-
-private:
-    sv s; const std::vector<Tok>& T; const std::vector<int>& D; const Index& X;
-    uint32_t fn = 0, pos = 0;
-    Loop time; std::vector<Loop> L; std::vector<Nest> N; std::vector<Access> A;
-    std::vector<int> stack;                       // open loops
-    std::map<str, Var> env;                       // arrays and scalars from outside
-    std::vector<str> arrays, scalars;
-    struct Local { str n; int ty; int nest; };
-    std::vector<Local> locals;                    // temporaries declared inside a nest, in scope
-    double ops = 0;                               // weight of the statements read so far, per iteration of the innermost open loop
-    str swap_a, swap_b, swap_t; bool swap_decl = false;
-    std::map<uint32_t, std::pair<uint32_t, uint32_t>> store_lhs;   // floating-point stores: token behind the statement -> tokens of the element, tested for NaN there
-
+// Tokens of a text, with the lookups every part needs. The file is one, an expanded time loop another.
+struct Text {
+    sv s; const std::vector<Tok>& T; const Index* X;               // X: the file's index, for typedefs
+    const Text* file;                                             // where typedefs are read
     sv tx(uint32_t i) const { return i < T.size() ? s.substr(T[i].off, T[i].len) : sv(); }
     bool is(uint32_t i, const char* p) const { return i < T.size() && T[i].kind != T_STR && tx(i) == p; }
-    bool eat(const char* p) { if (is(pos, p)) { pos++; return true; } return false; }
-    bool fail(const str& w) { if (why.empty()) why = w; return false; }
-    int bad(const str& w) { fail(w); return BAD; }
-    static bool reserved(sv v) {
-        static const std::unordered_set<sv> k = {"for", "if", "else", "while", "do", "return", "sizeof", "int", "long", "unsigned", "signed", "short", "char", "double", "float", "const",
-            "volatile", "static", "register", "struct", "union", "enum", "goto", "break", "continue", "switch", "case", "default", "void", "typedef", "extern", "auto", "restrict", "__restrict",
-            "__restrict__", "inline", "_Bool", "_Generic", "__typeof__", "typeof", "_Complex", "_Atomic", "asm", "__asm__", "__extension__",
-            // names that mean something else in the language of the kernels
-            "new", "delete", "class", "this", "template", "operator", "private", "public", "protected", "friend", "virtual", "try", "catch", "throw", "namespace", "using", "bool", "true",
-            "false", "mutable", "explicit", "export", "typename", "typeid", "and", "or", "not", "xor", "bitand", "bitor", "compl", "nullptr", "decltype", "constexpr", "noexcept", "alignas",
-            "alignof", "static_assert", "thread_local", "wchar_t", "char16_t", "char32_t", "int8_t"};
-        return k.count(v) || v.substr(0, 4) == "__gk";
-    }
     bool name(uint32_t i) const { return i < T.size() && T[i].kind == T_ID && !reserved(tx(i)); }
-    static bool contains(const std::vector<str>& v, const str& n) { return std::find(v.begin(), v.end(), n) != v.end(); }
-    str toks(uint32_t a, uint32_t b) const { str o; for (; a < b; a++) { o += tx(a); o += ' '; } return o; }
-
-    // ---- declarations: what is `n` where the region starts? ----
-    int base_type(uint32_t& p, bool& cst, int deep = 0) const {     // reads specifiers
-        int uns = 0, sgn = 0, in = 0, lng = 0, fl = 0, db = 0; bool any = false;
+    uint32_t match_paren(uint32_t p) const { int n = 0; for (; p < T.size(); p++) { if (is(p, "(")) n++; else if (is(p, ")") && --n == 0) return p; } return p; }
+    uint32_t match_brace(uint32_t p) const { int n = 0; for (; p < T.size(); p++) { if (is(p, "{")) n++; else if (is(p, "}") && --n == 0) return p; } return p; }
+    // One past the last token of the statement at p.
+    uint32_t statement_end(uint32_t p) const {
+        if (is(p, "do")) { p = statement_end(p + 1); return is(p, "while") ? match_paren(p + 1) + 2 : (uint32_t)T.size(); }
+        if (is(p, "for") || is(p, "while")) return statement_end(match_paren(p + 1) + 1);
+        if (is(p, "if")) { p = statement_end(match_paren(p + 1) + 1); return is(p, "else") ? statement_end(p + 1) : p; }
+        if (is(p, "{")) return match_brace(p) + 1;
+        int n = 0;
+        while (p < T.size() && !(n == 0 && is(p, ";"))) { if (is(p, "(") || is(p, "{")) n++; if (is(p, ")") || is(p, "}")) n--; p++; }
+        return p + 1;
+    }
+    // Reads specifiers and a type name; dims: the dimensions a typedef brings along.
+    int base_type(uint32_t& p, bool& cst, std::vector<long>* dims = nullptr, int deep = 0) const {
+        int uns = 0, sgn = 0, in = 0, lng = 0, fl = 0, db = 0, ch = 0, sh = 0; bool any = false;
         for (;; p++) {
             if (is(p, "const")) cst = true;
             else if (is(p, "static") || is(p, "extern") || is(p, "register") || is(p, "__extension__")) {}
-            else if (is(p, "unsigned")) uns = 1; else if (is(p, "signed")) sgn = 1; else if (is(p, "int")) in = 1;
+            else if (is(p, "unsigned")) uns = 1; else if (is(p, "signed")) sgn = 1; else if (is(p, "int")) in = 1; else if (is(p, "char")) ch = 1; else if (is(p, "short")) sh = 1;
             else if (is(p, "long")) lng++; else if (is(p, "float")) fl = 1; else if (is(p, "double")) db = 1;
             else if (is(p, "volatile") || is(p, "_Atomic")) return BAD;
             else break;
-            any |= uns || sgn || in || lng || fl || db;
+            any |= uns || sgn || in || lng || fl || db || ch || sh;
         }
-        if (fl) return any && !db && !lng ? F32 : BAD;
+        if (fl) return !db && !lng ? F32 : BAD;
         if (db) return lng ? BAD : F64;
+        if (ch) return uns ? (int)U8 : sgn ? (int)I8 : (int)BAD;             // plain char: its sign depends on an option
+        if (sh) return uns ? U16 : I16;
         if (any) return lng ? (uns ? U64 : I64) : (uns ? U32 : I32);
         if (!name(p) || deep > 4) return BAD;
-        auto td = X.typedefs.find(tx(p));                          // a typedef name
-        if (td != X.typedefs.end() && td->second < p) {
-            uint32_t q = td->second + 1; bool c = false;
-            int t = base_type(q, c, deep + 1);
-            if (t != BAD && tx(q) == tx(p) && is(q + 1, ";")) { p++; cst |= c; while (is(p, "const")) { cst = true; p++; } return t; }
+        auto td = X->typedefs.find(tx(p));
+        if (td == X->typedefs.end() || (file == this && td->second >= p)) return BAD;
+        uint32_t q = td->second + 1; bool c = false; std::vector<long> d;
+        const int t = file->base_type(q, c, &d, deep + 1);
+        if (t == BAD || file->tx(q) != tx(p)) return BAD;
+        std::vector<long> own;
+        for (q++; file->is(q, "["); q++) {
+            uint32_t e = q + 1; int n = 1; for (; e < file->T.size() && n; e++) { if (file->is(e, "[")) n++; if (file->is(e, "]")) n--; }
+            Poly v = file->poly(q + 1, e - 1); if (!v.constant() || v.value() < 1) return BAD;
+            own.push_back(v.value()); q = e - 1;
         }
-        return BAD;
+        if (!file->is(q, ";")) return BAD;
+        own.insert(own.end(), d.begin(), d.end());
+        if (!own.empty()) { if (!dims) return BAD; *dims = own; }
+        p++; cst |= c; while (is(p, "const")) { cst = true; p++; }
+        return t;
+    }
+    // Constant expressions: dimensions.
+    Poly poly(uint32_t a, uint32_t b) const { uint32_t p = a; Poly r = padd(p, b); return p == b ? r : Poly::none(); }
+    Poly padd(uint32_t& p, uint32_t b) const { Poly l = pmul(p, b); while (p < b && (is(p, "+") || is(p, "-"))) { long f = is(p, "+") ? 1 : -1; p++; l = l.plus(pmul(p, b), f); } return l; }
+    Poly pmul(uint32_t& p, uint32_t b) const { Poly l = pprim(p, b); while (p < b && is(p, "*")) { p++; l = l.times(pprim(p, b)); } return l; }
+    Poly pprim(uint32_t& p, uint32_t b) const {
+        if (p >= b) return Poly::none();
+        if (is(p, "(")) { p++; Poly r = padd(p, b); if (p >= b || !is(p, ")")) return Poly::none(); p++; return r; }
+        if (T[p].kind != T_NUM) return Poly::none();
+        str v(tx(p)); char* e; long x = strtol(v.c_str(), &e, 0);
+        if (*e || x < 0 || x > 2000000000L) return Poly::none();
+        p++; return Poly::num(x);
+    }
+};
+
+// What a name means at a place of the file.
+class File : public Text {
+public:
+    const std::vector<int>& D;
+    File(sv src, const std::vector<Tok>& toks, const std::vector<int>& depth, const Index& index) : Text{src, toks, &index, this}, D(depth) {}
+    struct Func { uint32_t name, p0, p1, b0, b1; };                // tokens: name, ( ) of the parameters, { } of the body
+    bool function(sv n, uint32_t before, Func& f) const {
+        auto all = X->at.find(n);
+        if (all == X->at.end()) return false;
+        for (uint32_t i : all->second) if (i < before && D[i] == 0 && is(i + 1, "(")) { f.name = i; f.p0 = i + 1; f.p1 = match_paren(i + 1); f.b0 = f.p1 + 1; if (is(f.b0, "{")) { f.b1 = match_brace(f.b0); return true; } }
+        return false;
     }
     // The declarator that has its name at token i, or false.
     bool declarator(uint32_t i, uint32_t floor, Var& v) const {
@@ -192,26 +217,32 @@ private:
         uint32_t p = b; bool cst = false;
         while (p < a && !(T[p].kind == T_ID)) p++;                                     // (a label or `#` line would stop here and fail below)
         v = Var();
-        v.ty = base_type(p, cst);
+        std::vector<long> td;
+        v.ty = base_type(p, cst, &td);
         if (v.ty == BAD || p > i) return false;
         if (!(p == a || is(p, "*") || is(p, "(") || name(p))) return false;
         if (p == a || is(p, "*") || is(p, "(")) {} else if (tx(p) != tx(i) && !is(p + 1, ",") && !is(p + 1, "=") && !is(p + 1, "[")) return false;
         v.isconst = cst; v.ptr = stars == 1;
         uint32_t q = i + 1; if (paren) q++;
-        bool first = true;
+        bool first = true, dropped = false;
         while (is(q, "[")) {
             uint32_t e = q + 1; int n = 1;
             for (; e < T.size() && n; e++) { if (is(e, "[")) n++; if (is(e, "]")) n--; }
             uint32_t save = q + 1;
             while (is(save, "static") || is(save, "const") || is(save, "restrict")) save++;
-            if (first && params && !paren && !v.ptr) { v.ptr = true; }                  // a parameter's first dimension means nothing
+            if (first && params && !paren && !v.ptr) { v.ptr = true; dropped = true; }                  // a parameter's first dimension means nothing
             else { Poly d = poly(save, e - 1); if (!d.constant() || d.value() < 1) return false; v.dims.push_back(d.value()); }
             first = false; q = e;
+        }
+        // a typedef'd array: its dimensions come last, and a parameter loses the first of all
+        if (!td.empty()) {
+            v.dims.insert(v.dims.end(), td.begin(), td.end());
+            if (params && !v.ptr && !dropped) { v.dims.erase(v.dims.begin()); v.ptr = true; }
         }
         return is(q, ",") || is(q, ";") || is(q, "=") || is(q, ")") || is(q, "__attribute__");
     }
     // A declaration in the header of a `for` ends with that loop.
-    bool in_scope(uint32_t i, uint32_t floor) const {
+    bool in_scope(uint32_t i, uint32_t floor, uint32_t t0) const {
         int n = 0;
         for (uint32_t k = i; k-- > floor;) {
             if (is(k, ")")) n++;
@@ -219,12 +250,6 @@ private:
             else if (is(k, "{") || is(k, "}")) break;
         }
         return true;
-    }
-    uint32_t statement_end(uint32_t p) const {                                                 // of the statement at p, a loop; one past its last token
-        while (is(p, "for") || is(p, "while") || is(p, "if")) p = match_paren(p + 1) + 1;
-        if (is(p, "{")) { int n = 0; for (; p < T.size(); p++) { if (is(p, "{")) n++; if (is(p, "}") && --n == 0) return p + 1; } return p; }
-        while (p < T.size() && !is(p, ";")) p++;
-        return p + 1;
     }
     // Does the name at i look like it is being declared, in a way declarator() does not accept?
     bool refused(uint32_t i, uint32_t floor) const {
@@ -237,630 +262,1305 @@ private:
         for (uint32_t k = b; k < i; k++) if (is(k, "volatile") || is(k, "_Atomic") || is(k, "typeof") || is(k, "__typeof__") || is(k, "__typeof") || is(k, "struct") || is(k, "union") || is(k, "enum")) return true;
         return b < i && T[b].kind == T_ID && i > b + 0 && (T[i - 1].kind == T_ID ? !is(i - 1, "return") && !is(i - 1, "else") && !is(i - 1, "do") && !is(i - 1, "sizeof") && !is(i - 1, "case") && !is(i - 1, "goto") : false);
     }
-    bool resolve(const str& n, Var& v) const {
+    // `n` at token t0, inside the function whose body starts at fn. local: only what the function itself declares.
+    bool resolve(const str& n, Var& v, uint32_t t0, uint32_t fn, bool* local = nullptr) const {
+        if (local) *local = true;
         uint32_t p0 = fn; int nest = 0;                                                   // the parameter list in front of the body
         while (p0 > 0) { p0--; if (is(p0, ")")) nest++; if (is(p0, "(") && --nest == 0) break; if (is(p0, ";") || (is(p0, "}") && !nest)) break; }
         int low = D[t0];                                                                  // shallowest block between the candidate and the loop
         for (uint32_t i = t0; i-- > p0;) {
             low = std::min(low, D[i]);
-            if (T[i].kind == T_ID && tx(i) == n && D[i] <= low && declarator(i, p0, v) && in_scope(i, p0)) return true;
+            if (T[i].kind == T_ID && tx(i) == n && D[i] <= low && declarator(i, p0, v) && in_scope(i, p0, t0)) return true;
             // the nearest declaration decides, also when it is one this parser refuses (volatile, for one)
-            if (T[i].kind == T_ID && tx(i) == n && D[i] <= low && i > p0 && i < t0 && refused(i, p0) && in_scope(i, p0)) return false;
+            if (T[i].kind == T_ID && tx(i) == n && D[i] <= low && i > p0 && i < t0 && refused(i, p0) && in_scope(i, p0, t0)) return false;
         }
-        auto all = X.at.find(n);
-        if (all == X.at.end()) return false;
+        if (local) *local = false;
+        auto all = X->at.find(n);
+        if (all == X->at.end()) return false;
         for (size_t k = all->second.size(); k-- > 0;) if (const uint32_t i = all->second[k]; i < p0 && D[i] == 0) { if (declarator(i, 0, v)) return true; if (refused(i, 0)) return false; }
         return false;
     }
 
-    // ---- polynomials over tokens [a, b) ----
-    Poly poly(uint32_t a, uint32_t b) const { uint32_t p = a; Poly r = padd(p, b); return p == b ? r : Poly::none(); }
-    Poly padd(uint32_t& p, uint32_t b) const {
-        Poly l = pmul(p, b);
-        while (p < b && (is(p, "+") || is(p, "-"))) { long f = is(p, "+") ? 1 : -1; p++; l = l.plus(pmul(p, b), f); }
-        return l;
-    }
-    Poly pmul(uint32_t& p, uint32_t b) const {
-        Poly l = pprim(p, b);
-        while (p < b && is(p, "*")) { p++; l = l.times(pprim(p, b)); }
-        return l;
-    }
-    Poly pprim(uint32_t& p, uint32_t b) const {
-        if (p >= b) return Poly::none();
-        if (is(p, "-")) { p++; return Poly().plus(pprim(p, b), -1); }
-        if (is(p, "(")) { p++; Poly r = padd(p, b); if (p >= b || !is(p, ")")) return Poly::none(); p++; return r; }
-        if (T[p].kind == T_NUM) {
-            str v(tx(p)); char* e; long x = strtol(v.c_str(), &e, 0);
-            if (*e || x < 0 || x > 2000000000L) return Poly::none();                       // plain int constants only
-            p++; return Poly::num(x);
-        }
-        if (name(p)) return Poly::name(str(tx(p++)));
-        return Poly::none();
-    }
+};
 
-    // ---- loops ----
-    uint32_t match_paren(uint32_t p) const { int n = 0; for (; p < T.size(); p++) { if (is(p, "(")) n++; else if (is(p, ")") && --n == 0) return p; } return p; }
-    uint32_t find_semi(uint32_t p, uint32_t e) const { while (p < e && !is(p, ";")) p++; return p; }
-    bool header(uint32_t at, Loop& l) {
-        l.t0 = at;
-        if (!is(at, "for") || !is(at + 1, "(")) return fail("not a for loop");
-        uint32_t e = match_paren(at + 1), p = at + 2, c1 = find_semi(p, e), c2 = find_semi(c1 + 1, e);
-        if (c2 >= e) return fail("loop header");
-        if (!name(p) || !is(p + 1, "=")) { bool c = false; uint32_t q = p; l.ty = base_type(q, c); if (l.ty == BAD || is_fp(l.ty) || c || !name(q)) return fail("loop header"); p = q; l.decl = true; }
-        l.v = str(tx(p));
-        if (!is(p + 1, "=")) return fail("loop header");
-        l.first = poly(p + 2, c1);
-        p = c1 + 1;
-        if (tx(p) != l.v || T[p].kind != T_ID) return fail("loop condition");
-        const bool lt = is(p + 1, "<"), le = is(p + 1, "<="), gt = is(p + 1, ">"), ge = is(p + 1, ">=");
-        if (!(lt || le || gt || ge)) return fail("loop condition");
-        l.last = poly(p + 2, c2);
-        if (lt) l.last = l.last.plus(Poly::num(1), -1);
-        if (gt) l.last = l.last.plus(Poly::num(1));
-        l.dir = lt || le ? 1 : -1;
-        p = c2 + 1;
-        const char* one = l.dir > 0 ? "++" : "--"; const char* as = l.dir > 0 ? "+=" : "-="; const char* op = l.dir > 0 ? "+" : "-";
-        const bool st = (e == p + 2 && ((tx(p) == l.v && is(p + 1, one)) || (is(p, one) && tx(p + 1) == l.v))) || (e == p + 3 && tx(p) == l.v && is(p + 1, as) && is(p + 2, "1")) ||
-                        (e == p + 5 && tx(p) == l.v && is(p + 1, "=") && tx(p + 2) == l.v && is(p + 3, op) && is(p + 4, "1"));
-        if (!st) return fail("loop step");
-        if (!l.first.ok || !l.last.ok || l.first.has(l.v) || l.last.has(l.v)) return fail("loop bounds");
-        l.body0 = e + 1;
+inline bool math_name(sv n) { return n == "fabs" || n == "fabsf" || n == "sqrt" || n == "sqrtf"; }
+
+// ---- calls ----
+// Replaces calls of functions of the same file by their bodies: `f(...);` of a void function by a block, a
+// call of a function that is one `return` by its expression. Parameters that are never assigned become
+// the arguments; the others, and the function's own variables, get names of their own.
+class Expander {
+public:
+    Expander(const File& file, uint32_t loop, uint32_t body) : F(file), t0(loop), fn(body) {}
+    str why;
+    bool expand(const Text& X, uint32_t a, uint32_t b, str& out, int deep = 0) {
+        for (uint32_t i = a; i < b; i++) {
+            File::Func f;
+            if (!(X.name(i) && X.is(i + 1, "(") && F.function(X.tx(i), t0, f))) { out += X.tx(i); out += ' '; continue; }
+            const str n(X.tx(i));
+            if (deep > 5 || f.b0 == fn) return fail("a call of `" + n + "`");
+            const uint32_t e = X.match_paren(i + 1);
+            if (e >= b) return fail("a call of `" + n + "`");
+            std::vector<str> args;
+            if (e > i + 2) for (uint32_t p = i + 2, s = p, k = 0; p <= e; p++) {
+                if (X.is(p, "(") || X.is(p, "[")) k++;
+                if ((p == e || X.is(p, ",")) && k == 0) { str x; if (!expand(X, s, p, x, deep + 1)) return false; args.push_back(x); s = p + 1; }
+                else if (X.is(p, ")") || X.is(p, "]")) k--;
+            }
+            const bool statement = X.is(e + 1, ";") && (i == a || X.is(i - 1, ";") || X.is(i - 1, "{") || X.is(i - 1, "}") || X.is(i - 1, ")") || X.is(i - 1, "else") || X.is(i - 1, "do"));
+            if (!inline_(f, n, args, statement, out, deep)) return false;
+            i = statement ? e + 1 : e;
+        }
         return true;
     }
 
-    bool time_loop(uint32_t at) {
-        if (!header(at, time) || time.dir < 0) return false;
-        pos = time.body0;
-        const bool block = eat("{");
+private:
+    const File& F; uint32_t t0, fn; int serial = 0;
+    bool fail(const str& w) { if (why.empty()) why = w; return false; }
+    bool assigned(sv n, uint32_t a, uint32_t b) const {
+        for (uint32_t i = a; i < b; i++) if (F.T[i].kind == T_ID && F.tx(i) == n) {
+            for (const char* o : {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "++", "--"}) if (F.is(i + 1, o)) return true;
+            if (F.is(i - 1, "++") || F.is(i - 1, "--") || (F.is(i - 1, "&") && !(F.T[i - 2].kind != T_PUNCT || F.is(i - 2, ")") || F.is(i - 2, "]")))) return true;
+        }
+        return false;
+    }
+    bool inline_(const File::Func& f, const str& n, const std::vector<str>& args, bool statement, str& out, int deep) {
+        const str call = "a call of `" + n + "`";
+        // what it returns
+        bool isvoid = false; uint32_t r = f.name;
+        while (r > 0 && F.D[r - 1] == 0 && !F.is(r - 1, ";") && !F.is(r - 1, "}")) r--;
+        int rty = BAD;
+        for (uint32_t i = r; i < f.name; i++) if (F.is(i, "void")) isvoid = true;
+        for (uint32_t i = r; i < f.name; i++) if (F.is(i, "*") || F.is(i, "__attribute__") || F.is(i, "volatile")) return fail(call);
+        if (!isvoid) { uint32_t p = r; bool c = false; while (F.is(p, "static") || F.is(p, "inline") || F.is(p, "__inline") || F.is(p, "__inline__") || F.is(p, "extern")) p++; rty = F.base_type(p, c); if (rty == BAD || p != f.name) return fail(call); }
+        if (isvoid != statement) return fail(call);
+        uint32_t b0 = f.b0 + 1, b1 = f.b1;
+        if (isvoid) { if (b1 - b0 >= 2 && F.is(b1 - 1, ";") && F.is(b1 - 2, "return")) b1 -= 2; }
+        else { if (!F.is(b0, "return") || F.statement_end(b0) != b1) return fail(call + ", which is more than one expression"); b0++; b1--; }
+        for (uint32_t i = b0; i < b1; i++) if (F.is(i, "return") || F.is(i, "goto") || F.is(i, "static") || F.is(i, "extern") || F.is(i, "asm") || F.is(i, "__asm__")) return fail(call + ", which has `" + str(F.tx(i)) + "`");
+        // parameters
+        std::map<str, str> to; str decls; size_t na = 0; const str tag = "__gk" + std::to_string(++serial);
+        if (!(f.p1 == f.p0 + 1 || (f.p1 == f.p0 + 2 && F.is(f.p0 + 1, "void")))) {
+            for (uint32_t s = f.p0 + 1, p = s; p <= f.p1; p++) if (p == f.p1 || F.is(p, ",")) {
+                uint32_t nm = 0; Var v;
+                for (uint32_t i = s; i < p && !nm; i++) if (F.name(i) && (i + 1 == p || F.is(i + 1, "[") || F.is(i + 1, ")")) && F.declarator(i, f.p0, v)) nm = i;
+                if (!nm || na >= args.size()) return fail(call);
+                const str pn(F.tx(nm)), &a = args[na++]; const bool set = assigned(pn, b0, b1);
+                std::vector<Tok> at; gpucc_offload::lex(a, at); const Text A{a, at, F.X, &F};
+                if (v.array()) {
+                    Var w; const str an(A.tx(0));
+                    if (set || at.size() != 1 || !A.name(0) || !F.resolve(an, w, t0, fn) || !w.array() || w.ty != v.ty) return fail(call + " with something other than an array for `" + pn + "`");
+                    std::vector<long> x = v.dims, y = w.dims; if (!v.ptr) x.erase(x.begin()); if (!w.ptr) y.erase(y.begin());
+                    if (x != y) return fail(call + " with an array of another shape for `" + pn + "`");
+                    to[pn] = an;
+                } else {
+                    bool keep = set;                                 // the parameter needs a variable of its own
+                    for (uint32_t i = 0; i < at.size(); i++) { if (A.is(i, "[") && statement) keep = true; if (A.name(i) && assigned(A.tx(i), b0, b1)) keep = true; }
+                    if (keep && !statement) return fail(call);
+                    if (keep) { to[pn] = pn + tag; decls += str(cname(v.ty)) + " " + pn + tag + " = " + a + "; "; }
+                    else {      // converted as by the call, unless it has the parameter's type anyway
+                        Var w; const bool plain = at.size() == 1 && ((A.name(0) && F.resolve(str(A.tx(0)), w, t0, fn) && !w.array() && w.ty == v.ty) ||
+                                                                     (v.ty == I32 && at[0].kind == T_NUM && A.tx(0).find_first_not_of("0123456789") == sv::npos && A.tx(0).size() < 10));
+                        to[pn] = plain ? str(A.tx(0)) : str("((") + cname(v.ty) + ")(" + a + "))";
+                    }
+                }
+                s = p + 1;
+            }
+        }
+        if (na != args.size()) return fail(call);
+        // its own variables
+        for (uint32_t i = b0; i < b1; i++) {
+            if (!(i == b0 || F.is(i - 1, ";") || F.is(i - 1, "{") || F.is(i - 1, "}") || (F.is(i - 1, "(") && F.is(i - 2, "for")))) continue;
+            uint32_t p = i; bool c = false; std::vector<long> d;
+            if (F.base_type(p, c, &d) == BAD || p == i) continue;
+            while (p < b1) {
+                while (F.is(p, "*") || F.is(p, "(") || F.is(p, "restrict") || F.is(p, "const")) p++;
+                if (!F.name(p)) return fail(call);
+                to[str(F.tx(p))] = str(F.tx(p)) + tag;
+                int k = 0; for (; p < b1 && !(k == 0 && (F.is(p, ",") || F.is(p, ";"))); p++) { if (F.is(p, "(") || F.is(p, "[") || F.is(p, "{")) k++; if (F.is(p, ")") || F.is(p, "]") || F.is(p, "}")) k--; }
+                if (!F.is(p, ",")) break;
+                p++;
+            }
+        }
+        str body;
+        for (uint32_t i = b0; i < b1; i++) {
+            auto m = F.T[i].kind == T_ID ? to.find(str(F.tx(i))) : to.end();
+            if (m != to.end()) { if (F.is(i - 1, ".") || F.is(i - 1, "->")) return fail(call); body += m->second; }
+            else {
+                // a name of the file's: it must not mean something else where the call is
+                Var v; bool local = false;
+                if (F.name(i) && !F.is(i + 1, "(")) { (void)F.resolve(str(F.tx(i)), v, t0, fn, &local); if (local) return fail(call + ": `" + str(F.tx(i)) + "` means something else there"); }
+                body += F.tx(i);
+            }
+            body += ' ';
+        }
+        std::vector<Tok> bt; gpucc_offload::lex(body, bt); const Text B{body, bt, F.X, &F}; str inner;
+        if (!expand(B, 0, (uint32_t)bt.size(), inner, deep + 1)) return false;
+        if (statement) out += "{ " + decls + inner + "} ";
+        else out += str("((") + cname(rty) + ")(" + inner + ")) ";
+        return true;
+    }
+};
+
+// ---- the tree ----
+struct Sym {
+    str n; int ty = BAD; Var v;
+    enum K { OUT, REG, LOC } k = OUT;       // declared outside the time loop, in it, in a nest
+    int sets = 0;                           // stores in the whole time loop (a counter's loop counts as one)
+    std::set<int> in;                       // nests that set it (-1: outside the nests)
+    bool counter = false, has_val = false; Poly val; bool global = false; int slot = -1; bool used_out = false;
+};
+struct Ex { enum K { NUM, NAME, IDX, UN, BIN, CND, CAST, CALL } k; str op; int sym = -1; int ty = BAD; std::vector<int> a; int acc = -1; };
+struct St { enum K { BLOCK, FOR, IF, DECL, SET, CONT, BREAK, SWAP } k; std::vector<int> s; int e = -1, l = -1; int loop = -1, sym = -1; str op; };
+struct Loop { int sym = -1; int e0 = -1, e1 = -1; str rel; long step = 1; int body = -1, up = -1, nest = -1; bool decl = false;
+              bool rect = false, inner_decl = false; Poly first, last, bound; double w = 0; int btype = I32;
+              Poly count() const { return step > 0 ? last.plus(first, -1).plus(Poly::num(1)) : first.plus(last, -1).plus(Poly::num(1)); }
+              const Poly& lo() const { return step > 0 ? first : last; } const Poly& hi() const { return step > 0 ? last : first; } };
+struct Access { int arr; std::vector<Poly> orig, subs; bool valid = true, write = false, cond = false, wrap = false, narrow = false; std::vector<int> loops; int nest, ex; bool sure() const { return valid && !cond; } };
+struct Red { int sym; char op; };           // '+', '>' (largest), '<' (smallest)
+struct Nest { int st; std::vector<int> band; std::vector<Red> red; std::vector<int> priv; bool host = false; double w = 0; };
+struct Item { enum K { NEST, HOST, SWAP } k; int nest = -1; std::vector<int> st; std::set<int> arr; int op = -1; bool red = false; };
+
+class Region {
+public:
+    Region(const File& file) : F(file) {}
+    str why, kernels, host, open, close, what;
+    uint32_t t0 = 0, t1 = 0;
+    bool looked_like = false;              // a loop over loops, worth a line in the report when refused
+
+    bool match(uint32_t at, uint32_t body, int id) {
+        t0 = at; fn = body; t1 = F.statement_end(at);
+        if (t1 > F.T.size()) return false;
+        bool loops = false, calls = false;
+        for (uint32_t i = at + 1; i < t1; i++) { loops |= F.is(i, "for"); File::Func f; if (F.name(i) && F.is(i + 1, "(") && !calls && F.function(F.tx(i), at, f)) calls = true; if (F.is(i, "return") || F.is(i, "goto") || F.T[i].kind == T_STR) return false; }
+        if (!loops && !calls) return false;
+        Expander ex(F, at, body);
+        if (!ex.expand(F, at, t1, text)) { why = ex.why; looked_like = loops; return false; }
+        looked_like = loops || text.find("for ") != str::npos;
+        gpucc_offload::lex(text, tok);
+        X.reset(new Text{text, tok, F.X, &F});
+        for (uint32_t i = 1; i < tok.size(); i++) if (X->is(i, "for")) {
+            gpucc_offload::Parser mm(text, tok); gpucc_offload::Match m;
+            if (mm.match(i, m)) return fail("a matrix multiply, which has kernels of its own");
+        }
+        scope.push_back({}); scope.push_back({});
+        return time_loop() && analyze() && emit(id);
+    }
+
+private:
+    const File& F; uint32_t fn = 0;
+    str text; std::vector<Tok> tok; std::unique_ptr<Text> X; uint32_t pos = 0;
+    std::vector<Sym> S; std::vector<Ex> E; std::vector<St> B; std::vector<Loop> L; std::vector<Nest> N; std::vector<Access> A; std::vector<Item> I;
+    std::vector<std::map<str, int>> scope;          // [0]: names from outside
+    int nest = -1, lcur = -1, depth_if = 0;
+    // the time loop: `for` with a counter, or a condition that is evaluated on the host
+    bool counted = false, before = false; int tsym = -1; Poly tfirst, tlast; int cond = -1; Poly steps; bool tdecl = false; int tbound = -1;
+    std::vector<int> top;                           // its statements
+    int sw_a = -1, sw_b = -1; str sw_t; bool sw_decl = false;
+
+    bool is(uint32_t i, const char* p) const { return X->is(i, p); }
+    bool eat(const char* p) { if (is(pos, p)) { pos++; return true; } return false; }
+    sv tx(uint32_t i) const { return X->tx(i); }
+    bool name(uint32_t i) const { return X->name(i); }
+    bool fail(const str& w) { if (why.empty()) why = w; return false; }
+    int bad(const str& w) { fail(w); return -1; }
+    int mk(Ex e) { E.push_back(std::move(e)); return (int)E.size() - 1; }
+    int ms(St s) { B.push_back(std::move(s)); return (int)B.size() - 1; }
+    template <class V> static bool has(const V& v, int x) { return std::find(v.begin(), v.end(), x) != v.end(); }
+
+    // ---- names ----
+    int find(const str& n) const { for (size_t i = scope.size(); i-- > 0;) { auto f = scope[i].find(n); if (f != scope[i].end()) return f->second; } return -1; }
+    int lookup(const str& n) {
+        int s = find(n);
+        if (s >= 0) return s;
+        Var v; bool local = true;
+        if (!F.resolve(n, v, t0, fn, &local)) return bad("the type of `" + n + "`");
+        for (auto& x : S) if (x.n == n) return bad("two variables called `" + n + "`");
+        Sym y; y.n = n; y.ty = v.ty; y.v = v; y.global = !local;
+        if (v.array() && v.rank() > 4) return bad("more than four dimensions");
+        S.push_back(y); scope[0][n] = (int)S.size() - 1;
+        return (int)S.size() - 1;
+    }
+    int declare(const str& n, int ty) {
+        // in the generated code all names of one kind share a scope: a second meaning would be mixed up
+        for (auto& x : S) if (x.n == n && (x.k != Sym::LOC || nest < 0)) return bad("two variables called `" + n + "`");
+        Sym y; y.n = n; y.ty = ty; y.k = nest < 0 ? Sym::REG : Sym::LOC;
+        S.push_back(y); scope.back()[n] = (int)S.size() - 1;
+        return (int)S.size() - 1;
+    }
+
+    // ---- expressions ----
+    int cast_to(int e, int ty) { if (e < 0 || E[e].ty == ty) return e; Ex c{Ex::CAST, "", -1, ty, {e}}; return mk(c); }
+    int bin(const str& op, int l, int r) {
+        if (l < 0 || r < 0) return -1;
+        const int a = E[l].ty, b = E[r].ty;
+        Ex x{Ex::BIN, op, -1, join(a, b), {l, r}};
+        if (op == "&&" || op == "||" || op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!=") x.ty = I32;
+        else if (op == "%" || op == "&" || op == "|" || op == "^") { if (is_fp(x.ty)) return bad("an expression"); }
+        else if (op == "<<" || op == ">>") {
+            x.ty = promote(a);
+            if (is_fp(a) || E[r].k != Ex::NUM || is_fp(b) || strtol(E[r].op.c_str(), nullptr, 0) >= 8 * size_of(x.ty)) return bad("a shift by a variable amount");
+        }
+        return mk(x);
+    }
+    int level(int p) {
+        static const std::vector<std::vector<const char*>> ops = {{"||"}, {"&&"}, {"|"}, {"^"}, {"&"}, {"==", "!="}, {"<", ">", "<=", ">="}, {"<<", ">>"}, {"+", "-"}, {"*", "/", "%"}};
+        if (p == (int)ops.size()) return unary();
+        int l = level(p + 1);
         for (;;) {
-            if (block && is(pos, "}")) { pos++; break; }
-            if (is(pos, ";")) { pos++; continue; }
-            if (is(pos, "for")) {
-                if (!swap_a.empty()) return fail("a loop after the pointer swap");
-                looked_like = true;
-                Nest n; n.t0 = pos; ops = 0; N.push_back(n);
-                double w = 0;
-                if (!stmt(w)) return false;
-                N.back().t1 = pos; N.back().ops = w;
-            } else if (!swap()) return fail("a statement in the time loop that is neither a loop nor a pointer swap");
-            if (!block) break;
+            const char* o = nullptr; for (const char* c : ops[p]) if (is(pos, c)) o = c;
+            if (l < 0 || !o) return l;
+            pos++; l = bin(o, l, level(p + 1));
         }
-        t1 = pos;
-        if (N.empty() || N.size() > 12) return fail("no loop nest inside");
-        return true;
     }
-    // [type *] tmp = a; a = b; b = tmp;
-    bool swap() {
-        uint32_t p = pos; bool d = false;
-        if (!swap_a.empty()) return false;
-        if (!(name(p) && is(p + 1, "="))) { bool c = false; if (base_type(p, c) == BAD || !is(p, "*")) return false; p++; d = true; while (is(p, "restrict") || is(p, "__restrict")) p++; }
-        if (!(name(p) && is(p + 1, "=") && name(p + 2) && is(p + 3, ";") && is(p + 5, "=") && name(p + 6) && is(p + 7, ";") && is(p + 9, "=") && is(p + 11, ";"))) return false;
-        if (tx(p + 4) != tx(p + 2) || tx(p + 8) != tx(p + 6) || tx(p + 10) != tx(p) || tx(p + 2) == tx(p + 6) || tx(p) == tx(p + 2) || tx(p) == tx(p + 6)) return false;
-        swap_t = str(tx(p)); swap_a = str(tx(p + 2)); swap_b = str(tx(p + 6)); swap_decl = d;
-        pos = p + 12;
-        return true;
-    }
-
-    // ---- statements of a nest; w: weight per execution of the statement ----
-    bool stmt(double& w) {
-        w = 0;
-        if (eat(";")) return true;
-        if (eat("{")) {
-            const size_t keep = locals.size();
-            while (!is(pos, "}")) { double x; if (pos >= T.size() || !stmt(x)) return false; w += x; }
-            pos++; locals.resize(keep);
-            return true;
-        }
-        if (is(pos, "for")) {
-            Loop l;
-            if (!header(pos, l)) return false;
-            for (int o : stack) if (L[o].v == l.v || l.first.has(L[o].v) || l.last.has(L[o].v)) return fail("loop bounds that depend on another counter");
-            if (l.v == time.v || l.first.has(time.v) || l.last.has(time.v)) return fail("loop bounds that depend on the step");
-            for (auto& x : locals) if (x.n == l.v) return fail("a counter that hides a variable");
-            const int id = (int)L.size();
-            L.push_back(l); stack.push_back(id);
-            pos = l.body0;
-            double x;
-            if (!stmt(x)) return false;
-            stack.pop_back();
-            L[id].t1 = pos;
-            weights.push_back({id, x});
-            w = 0.5;
-            return true;
-        }
-        if (stack.empty()) return fail("a statement outside the loops");
-        const double before = ops;
-        bool c = false; uint32_t p = pos; int ty = name(p) && (is(p + 1, "=") || is(p + 1, "[") || is(p + 1, "+=") || is(p + 1, "-=") || is(p + 1, "*=") || is(p + 1, "/=")) ? (int)BAD : base_type(p, c);
-        if (ty != BAD) {                                                                 // temporaries
-            pos = p;
-            do {
-                if (!name(pos)) return fail("a declaration in the nest");
-                str n(tx(pos++));
-                if (!eat("=")) return fail("a temporary without a value");
-                int r = ternary();
-                if (r == BAD || (is_fp(r) && !is_fp(ty))) return fail("conversion from floating point to integer");
-                for (int o : stack) if (L[o].v == n) return fail("a temporary that hides a counter");
-                if (n == time.v) return fail("a temporary that hides a counter");
-                locals.push_back({n, ty, (int)N.size() - 1});
-            } while (eat(","));
-            if (!eat(";")) return fail("a declaration in the nest");
-            w = ops - before + 0.5; ops = before;
-            return true;
-        }
-        if (!name(pos)) return fail(str("`") + str(tx(pos)) + "` in the nest");
-        const uint32_t l0 = pos; const str n(tx(pos));
-        int lt = BAD; size_t acc = A.size(); bool arr = is(pos + 1, "[");
-        if (arr) { lt = primary(); if (lt == BAD) return false; }
-        else { for (auto& x : locals) if (x.n == n) lt = x.ty; if (lt == BAD) return fail("a store to `" + n + "`, which lives outside the nest"); pos++; }
-        const uint32_t l1 = pos; bool comp = true;
-        if (eat("=")) comp = false; else if (is(pos, "+=") || is(pos, "-=") || is(pos, "*=") || is(pos, "/=")) { ops += is(pos, "/=") ? 12 : 1; if (is(pos, "/=") && !is_fp(lt)) return fail("integer division"); pos++; }
-        else return fail("a statement in the nest that is not an assignment");
-        int r = ternary();
-        if (r == BAD) return false;
-        if (is_fp(r) && !is_fp(lt)) return fail("conversion from floating point to integer");
-        if (!eat(";")) return fail("a statement in the nest that is not an assignment");
-        if (arr) { if (comp) { Access x = A[acc]; x.write = true; A.push_back(x); } else A[acc].write = true; if (is_fp(lt)) { store_lhs[pos] = {l0, l1}; } }
-        w = ops - before + 0.5; ops = before;
-        return true;
-    }
-    std::vector<std::pair<int, double>> weights;   // per loop: weight of its body's own statements
-
-    // ---- expressions: type, accesses, weight ----
-    int ternary() { int c = add(); if (is(pos, "?") ) return bad("a condition in the nest"); return c; }
-    int add() {
-        int l = mul();
-        while (l != BAD && (is(pos, "+") || is(pos, "-"))) { pos++; ops += 1; l = join(l, mul()); }
-        return l;
-    }
-    int mul() {
-        int l = unary();
-        while (l != BAD && (is(pos, "*") || is(pos, "/"))) {
-            const bool dv = is(pos, "/"); pos++; ops += dv ? 12 : 1;
-            l = join(l, unary());
-            if (dv && l != BAD && !is_fp(l)) return bad("integer division");
-        }
-        return l;
+    int expr() {
+        int c = level(0);
+        if (c < 0 || !eat("?")) return c;
+        int a = expr(); if (a < 0) return a;
+        if (!eat(":")) return bad("an expression");
+        int b = expr(); if (b < 0) return b;
+        return mk({Ex::CND, "", -1, join(E[a].ty, E[b].ty), {c, a, b}});
     }
     int unary() {
-        if (eat("-") || eat("+")) return unary();
-        if (is(pos, "(")) {                                                              // a cast?
-            uint32_t p = pos + 1; bool c = false;
-            int t = base_type(p, c);
-            if (t != BAD && is(p, ")")) { pos = p + 1; int r = unary(); if (r != BAD && is_fp(r) && !is_fp(t)) return bad("conversion from floating point to integer"); return r == BAD ? r : t; }
+        for (const char* o : {"-", "+", "!", "~"}) if (eat(o)) {
+            int e = unary(); if (e < 0) return e;
+            if (*o == '~' && is_fp(E[e].ty)) return bad("an expression");
+            return mk({Ex::UN, o, -1, *o == '!' ? (int)I32 : promote(E[e].ty), {e}});
+        }
+        if (is(pos, "(")) {
+            uint32_t p = pos + 1; bool c = false; const int t = X->base_type(p, c);
+            if (t != BAD && is(p, ")")) { pos = p + 1; int e = unary(); if (e < 0) return e; return mk({Ex::CAST, "", -1, t, {e}}); }
         }
         return primary();
     }
     int primary() {
-        if (eat("(")) { int r = ternary(); if (r == BAD || !eat(")")) return bad("an expression"); return r; }
-        if (pos < T.size() && T[pos].kind == T_NUM) {
-            const str v(tx(pos++));
-            const bool hex = v.size() > 1 && (v[1] == 'x' || v[1] == 'X');
+        if (eat("(")) { int e = expr(); if (e < 0) return e; return eat(")") ? e : bad("an expression"); }
+        if (pos < tok.size() && tok[pos].kind == T_NUM) {
+            const str v(tx(pos++)); const bool hex = v.size() > 1 && (v[1] == 'x' || v[1] == 'X');
             if (!hex && v.find_first_of(".eE") != str::npos) {
                 if (v.find_first_not_of("0123456789.eE+-fF") != str::npos) return bad("a constant");
-                return v.back() == 'f' || v.back() == 'F' ? F32 : F64;
+                return mk({Ex::NUM, v, -1, v.back() == 'f' || v.back() == 'F' ? F32 : F64, {}});
             }
-            char* e; errno = 0; unsigned long x = strtoul(v.c_str(), &e, 0);
-            if (*e || errno || x > 2147483647ul) return bad("a constant");
-            return I32;
+            char* e; errno = 0; const unsigned long x = strtoul(v.c_str(), &e, 0); const str suf(e);
+            if (errno || x > 2147483647ul || !(suf.empty() || suf == "u" || suf == "U" || suf == "l" || suf == "L" || suf == "ul" || suf == "UL")) return bad("a constant");
+            return mk({Ex::NUM, v, -1, suf.empty() ? I32 : suf.size() == 2 ? U64 : suf == "l" || suf == "L" ? I64 : U32, {}});
         }
-        if (!name(pos)) return bad(str("`") + str(tx(pos)) + "` in the nest");
+        if (!name(pos)) return bad(str("`") + str(tx(pos)) + "`");
         const str n(tx(pos));
         if (is(pos + 1, "(")) {
-            if ((n == "fabs" || n == "fabsf") && !defined(n)) { pos += 2; int r = ternary(); if (r == BAD || !eat(")")) return bad("an expression"); ops += 1; return n == "fabs" ? F64 : F32; }
-            return bad("a call of `" + n + "`");
+            if (!math_name(n)) return bad("a call of `" + n + "`");
+            pos += 2; int e = expr(); if (e < 0) return e; if (!eat(")")) return bad("an expression");
+            const int t = n.back() == 'f' ? F32 : F64;
+            return mk({Ex::CALL, n, -1, t, {cast_to(e, t)}});
         }
         pos++;
-        if (!is(pos, "[")) {
-            if (is(pos, ".") || is(pos, "->") || is(pos, "++") || is(pos, "--")) return bad("`" + n + "`");
-            for (size_t i = locals.size(); i-- > 0;) if (locals[i].n == n) return locals[i].ty;
-            for (int o : stack) if (L[o].v == n) return counter_type(L[o]);
-            if (n == time.v) return counter_type(time);
-            return scalar(n);
+        const int s = lookup(n);
+        if (s < 0) return s;
+        Ex x{Ex::NAME, n, s, S[s].ty, {}};
+        while (is(pos, "[")) { pos++; int e = expr(); if (e < 0) return e; if (is_fp(E[e].ty) || !eat("]")) return bad("a subscript"); x.k = Ex::IDX; x.a.push_back(e); }
+        if (is(pos, ".") || is(pos, "->")) return bad("a member of `" + n + "`");
+        if (S[s].v.array() ? x.a.size() != S[s].v.rank() : x.k == Ex::IDX) return bad("`" + n + "` with other subscripts than dimensions");
+        return mk(x);
+    }
+
+    // ---- statements ----
+    void set(int s) { S[s].sets++; S[s].in.insert(nest); }
+    int block_until(const char* end) {
+        St b{St::BLOCK, {}}; scope.push_back({});
+        while (!is(pos, end)) { if (pos >= tok.size()) return bad("the end of a block"); int s = stmt(); if (s < 0) return s; b.s.push_back(s); }
+        pos++; scope.pop_back();
+        return ms(b);
+    }
+    int stmt() {
+        if (eat(";")) return ms({St::BLOCK, {}});
+        if (eat("{")) return block_until("}");
+        if (is(pos, "for")) return for_();
+        if (is(pos, "(") && is(pos + 1, "void") && is(pos + 2, ")")) { pos += 3; if (expr() < 0) return -1; return eat(";") ? ms({St::BLOCK, {}}) : bad("a statement that is not an assignment"); }
+        if (is(pos, "do") || is(pos, "while")) return bad("a `" + str(tx(pos)) + "` loop inside the time loop");
+        if (eat("if")) {
+            if (!eat("(")) return bad("a condition");
+            St s{St::IF, {}}; s.e = expr(); if (s.e < 0) return -1; if (!eat(")")) return bad("a condition");
+            depth_if++;
+            int t = stmt(); if (t < 0) return t; s.s.push_back(t);
+            if (eat("else")) { int u = stmt(); if (u < 0) return u; s.s.push_back(u); }
+            depth_if--;
+            return ms(s);
         }
-        for (auto& x : locals) if (x.n == n) return bad("`" + n + "`");
-        Access a; a.a = n; a.write = false; a.loops = stack; a.nest = (int)N.size() - 1;
-        if (!array(n)) return BAD;
-        const Var& v = env[n]; const size_t want = v.dims.size() + (v.ptr ? 1 : 0);
-        while (is(pos, "[")) {
-            uint32_t e = pos + 1; int k = 1;
-            while (e < T.size() && k) { if (is(e, "[")) k++; if (is(e, "]")) k--; e++; }
-            Poly p = poly(pos + 1, e - 1);
-            if (!p.ok) return bad("a subscript of `" + n + "` that is not a sum of counters");
-            for (auto& t : p.t) for (auto& x : t.first) if (!known(x)) return BAD;
-            a.subs.push_back(p); pos = e;
+        if (is(pos, "continue") || is(pos, "break")) {
+            const bool b = is(pos, "break"); pos++;
+            if (lcur < 0 || !eat(";")) return bad(b ? "a `break` out of the time loop" : "a `continue` of the time loop");
+            return ms({b ? St::BREAK : St::CONT, {}});
         }
-        if (a.subs.size() != want) return bad("`" + n + "` with other subscripts than dimensions");
-        A.push_back(a);
-        return v.ty;
-    }
-    bool defined(const str& n) const { auto all = X.at.find(n); if (all != X.at.end()) for (uint32_t i : all->second) if (D[i] == 0 && is(i + 1, "(") && is(match_paren(i + 1) + 1, "{")) return true; return false; }
-    bool known(const str& x) {                                                         // a name in a subscript
-        for (int o : stack) if (L[o].v == x) return true;                             // (their types are checked in analyze)
-        if (x == time.v) return true;
-        for (auto& l : locals) if (l.n == x) return fail("a subscript that uses a temporary");
-        int t = scalar(x);
-        return t != BAD && (!is_fp(t) || fail("a subscript")) && (t != U32 || fail("32-bit unsigned arithmetic in a subscript"));
-    }
-    int counter_type(const Loop& l) {
-        if (l.decl) return l.ty;
-        Var v;
-        if (!resolve(l.v, v) || v.array() || is_fp(v.ty)) return bad("the type of `" + l.v + "`");
-        return v.ty;
-    }
-    int scalar(const str& n) {
-        for (auto& l : L) if (l.v == n) return bad("a counter used after its loop");
-        auto i = env.find(n);
-        if (i == env.end()) {
-            Var v;
-            if (!resolve(n, v) || v.array()) return bad("the type of `" + n + "`");
-            env[n] = v; scalars.push_back(n); return v.ty;
+        if (nest < 0) { int s = swap(); if (s != -2) return s; }
+        uint32_t p = pos; bool c = false; const int ty = X->base_type(p, c);
+        if (ty != BAD && name(p)) {                                       // a declaration
+            pos = p; St b{St::BLOCK, {}}; b.op = ",";
+            do {
+                if (!name(pos)) return bad("a declaration");
+                const str n(tx(pos++)); St d{St::DECL, {}};
+                if (eat("=")) { d.e = conv(expr(), ty); if (d.e < 0) return -1; }
+                d.sym = declare(n, ty); if (d.sym < 0) return -1;
+                if (d.e >= 0) set(d.sym);
+                b.s.push_back(ms(d));
+            } while (eat(","));
+            if (!eat(";")) return bad("a declaration");
+            return ms(b);
         }
-        return i->second.array() ? bad("`" + n + "` without subscripts") : i->second.ty;
+        return assign();
     }
-    bool array(const str& n) {
-        auto i = env.find(n);
-        if (i != env.end()) return i->second.array() || fail("`" + n + "`");
-        Var v;
-        if (!resolve(n, v) || !v.array()) return fail("the type of `" + n + "`");
-        if (v.dims.size() + v.ptr > 4) return fail("more than four dimensions");
-        env[n] = v; arrays.push_back(n);
+    int conv(int e, int ty) { return e < 0 ? -1 : E[e].ty == ty ? e : cast_to(e, ty); }
+    int assign() {
+        St s{St::SET, {}}; str pre;
+        if (eat("++")) pre = "+"; else if (eat("--")) pre = "-";
+        if (!name(pos)) return bad(str("`") + str(tx(pos)) + "`");
+        const str n(tx(pos));
+        if (is(pos + 1, "(") ) return bad("a call of `" + n + "`");
+        s.l = primary(); if (s.l < 0) return -1;
+        if (!pre.empty() || is(pos, "++") || is(pos, "--")) {
+            if (pre.empty()) { pre = is(pos, "++") ? "+" : "-"; pos++; }
+            s.op = pre; s.e = mk({Ex::NUM, "1", -1, I32, {}});
+        } else {
+            bool ok = false;
+            for (const char* o : {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="}) if (eat(o)) { s.op = str(o).substr(0, strlen(o) - 1); ok = true; break; }
+            if (!ok) return bad("a statement that is not an assignment");
+            s.e = expr(); if (s.e < 0) return -1;
+        }
+        if (!eat(";")) return bad("a statement that is not an assignment");
+        const int ex = s.l, sy = E[ex].sym;
+        if (E[ex].k == Ex::NAME && S[sy].v.array()) return bad("a store to the pointer `" + n + "`");
+        if (S[sy].v.isconst && S[sy].v.array()) return bad("a store to a constant");
+        if (!s.op.empty()) { s.e = bin(s.op, mk(Ex(E[ex])), s.e); if (s.e < 0) return -1; }      // x op= e is x = x op (e)
+        s.e = conv(s.e, E[ex].ty);
+        if (E[ex].k == Ex::NAME) { s.sym = sy; for (int l = lcur; l >= 0; l = L[l].up) if (L[l].sym == sy) return bad("a store to the counter `" + n + "`"); if (sy == tsym) return bad("a store to the counter `" + n + "`"); set(sy); }
+        return ms(s);
+    }
+    bool header(Loop& l) {                                                  // behind `for`
+        if (!eat("(")) return fail("loop header");
+        uint32_t p = pos; bool c = false; const int ty = X->base_type(p, c);
+        if (ty != BAD) { if (is_fp(ty) || ty < I32 || !name(p) || !is(p + 1, "=")) return fail("loop header"); pos = p; l.decl = true; }
+        if (!name(pos) || !is(pos + 1, "=")) return fail("loop header");
+        const str n(tx(pos)); pos += 2;
+        l.e0 = expr(); if (l.e0 < 0) return false;
+        l.sym = l.decl ? declare(n, ty) : lookup(n);
+        if (l.sym < 0) return false;
+        if (S[l.sym].v.array() || is_fp(S[l.sym].ty) || S[l.sym].ty < I32) return fail("the counter `" + n + "`");
+        l.e0 = conv(l.e0, S[l.sym].ty);
+        if (!eat(";") || tx(pos) != n) return fail("loop condition");
+        pos++;
+        for (const char* o : {"<", "<=", ">", ">="}) if (is(pos, o)) l.rel = o;
+        if (l.rel.empty()) return fail("loop condition");
+        pos++; l.e1 = level(7); if (l.e1 < 0) return false;
+        if (!eat(";")) return fail("loop condition");
+        auto num = [&](long& v) { if (pos < tok.size() && tok[pos].kind == T_NUM) { const str t(tx(pos)); char* e; v = strtol(t.c_str(), &e, 0); if (!*e && v > 0 && v < 1000000) { pos++; return true; } } return false; };
+        long k = 0;
+        if (is(pos, "++") || is(pos, "--")) { l.step = is(pos, "++") ? 1 : -1; pos++; if (tx(pos++) != n) return fail("loop step"); }
+        else {
+            if (tx(pos++) != n) return fail("loop step");
+            if (eat("++")) l.step = 1; else if (eat("--")) l.step = -1;
+            else if (eat("+=") && num(k)) l.step = k; else if (is(pos - 1, "-=") || (is(pos, "-=") && ++pos)) { if (!num(k)) return fail("loop step"); l.step = -k; }
+            else if (eat("=") && tx(pos) == n) { pos++; const bool m = is(pos, "-"); if (!(m || is(pos, "+"))) return fail("loop step"); pos++; if (!num(k)) return fail("loop step"); l.step = m ? -k : k; }
+            else return fail("loop step");
+        }
+        if (!eat(")") || (l.step > 0) != (l.rel[0] == '<')) return fail("loop step");
+        l.btype = join(S[l.sym].ty, E[l.e1].ty);
+        return !is_fp(E[l.e1].ty) || fail("a floating-point bound");
+    }
+    int for_() {
+        pos++;
+        const bool outer = nest < 0 && lcur < 0;
+        if (outer) { nest = (int)N.size(); N.push_back({}); }
+        scope.push_back({});
+        Loop l; if (!header(l)) return -1;
+        S[l.sym].counter = true; set(l.sym);
+        for (int o = lcur; o >= 0; o = L[o].up) if (L[o].sym == l.sym) return bad("a counter used by two loops at once");
+        if (l.sym == tsym) return bad("a counter used by two loops at once");
+        l.up = lcur; l.nest = nest; const int id = (int)L.size(); L.push_back(l); lcur = id;
+        const int b = stmt(); if (b < 0) return -1;
+        L[id].body = b; lcur = L[id].up; scope.pop_back();
+        St s{St::FOR, {b}}; s.loop = id; const int r = ms(s);
+        if (outer) { N[nest].st = r; nest = -1; }
+        return r;
+    }
+    // [type *] tmp = a; a = b; b = tmp;      -2: something else
+    int swap() {
+        uint32_t p = pos; bool d = false;
+        if (!(name(p) && is(p + 1, "="))) { bool c = false; if (X->base_type(p, c) == BAD || !is(p, "*")) return -2; p++; d = true; while (is(p, "restrict") || is(p, "__restrict")) p++; }
+        if (!(name(p) && is(p + 1, "=") && name(p + 2) && is(p + 3, ";") && is(p + 5, "=") && name(p + 6) && is(p + 7, ";") && is(p + 9, "=") && is(p + 11, ";"))) return -2;
+        if (tx(p + 4) != tx(p + 2) || tx(p + 8) != tx(p + 6) || tx(p + 10) != tx(p) || tx(p + 2) == tx(p + 6) || tx(p) == tx(p + 2) || tx(p) == tx(p + 6)) return -2;
+        const int a = lookup(str(tx(p + 2))), b = lookup(str(tx(p + 6)));
+        if (a < 0 || b < 0) return -1;
+        if (!S[a].v.array() && !S[b].v.array()) return -2;               // three scalars
+        if (sw_a >= 0 || depth_if) return bad("a second pointer swap");
+        for (int x : {a, b}) if (!S[x].v.ptr) return bad("a swap of something other than two pointers");
+        if (S[a].ty != S[b].ty || S[a].v.dims != S[b].v.dims || S[a].v.isconst != S[b].v.isconst) return bad("a swap of pointers of different types");
+        sw_t = str(tx(p)); sw_a = a; sw_b = b; sw_decl = d;
+        if (!d) { Var v; if (!F.resolve(sw_t, v, t0, fn) || !v.ptr || v.dims != S[a].v.dims || v.ty != S[a].ty) return bad("the type of `" + sw_t + "`"); }
+        for (auto& x : S) if (x.n == sw_t && !(d && x.k == Sym::LOC)) return bad("the swap's helper is used elsewhere");
+        pos = p + 12;
+        return ms({St::SWAP, {}});
+    }
+    void flatten(int s) { if (B[s].k == St::BLOCK) { auto v = B[s].s; for (int x : v) flatten(x); } else top.push_back(s); }
+
+    bool time_loop() {
+        int b = -1;
+        if (is(0, "for")) {
+            pos = 1; Loop l;
+            if (!header(l) || l.step != 1) return fail("the time loop's header");
+            counted = true; tsym = l.sym; tdecl = l.decl; S[tsym].counter = true; S[tsym].sets = 1;
+            tfirst = poly(l.e0); tlast = poly(l.e1); tbound = l.btype;
+            if (l.rel == "<") tlast = tlast.plus(Poly::num(1), -1);
+            b = stmt(); if (b < 0) return false;
+            if (!invariant(tfirst) || !invariant(tlast)) return fail("bounds of the time loop that change in it");
+            steps = tlast.plus(tfirst, -1).plus(Poly::num(1));
+        } else if (is(0, "do")) {
+            pos = 1; b = stmt(); if (b < 0) return false;
+            if (!eat("while") || !eat("(")) return fail("the time loop's condition");
+            cond = expr(); if (cond < 0) return false;
+        } else if (is(0, "while")) {
+            pos = 1; before = true; if (!eat("(")) return false;
+            cond = expr(); if (cond < 0 || !eat(")")) return fail("the time loop's condition");
+            b = stmt(); if (b < 0) return false;
+        } else return false;
+        flatten(b);
+        if (N.empty() || N.size() > 12) return fail("no loop nest inside");
+        looked_like = true;
         return true;
     }
 
-    // ---- analysis ----
-    struct Shape { std::vector<Poly> stride; std::vector<Poly> limit; };               // per position: distance in elements, and the size of the dimension (positions after the first)
-    std::map<str, Shape> shape;
+    // ---- polynomials of the tree ---- counters appear as "#<loop>", the step as "#t"
+    static bool is_counter(const str& n) { return n[0] == '#'; }
+    std::vector<int> open_;                                              // loops around the place being looked at
+    // 32-bit unsigned arithmetic is arithmetic modulo 2^32: fine for a whole subscript, whose value is checked
+    // to lie below 2^32, but not for a part of a wider one. up: the type around the expression.
+    Poly poly(int e, int up = BAD) {
+        const Ex& x = E[e];
+        if ((x.k == Ex::UN || x.k == Ex::BIN) && x.ty == U32 && up != BAD && up != U32) return Poly::none();
+        switch (x.k) {
+            case Ex::NUM: return is_fp(x.ty) ? Poly::none() : Poly::num(strtol(x.op.c_str(), nullptr, 0));
+            case Ex::NAME: {
+                const Sym& s = S[x.sym];
+                for (size_t i = open_.size(); i-- > 0;) if (L[open_[i]].sym == x.sym) return Poly::name("#" + std::to_string(open_[i]));
+                if (x.sym == tsym) return Poly::name("#t");
+                if (s.has_val) { for (auto& t : s.val.t) for (auto& n : t.first) if (is_counter(n) && n != "#t" && !has(open_, atoi(n.c_str() + 1))) return Poly::none(); return s.val; }
+                return s.k == Sym::OUT && !s.sets && !is_fp(s.ty) ? Poly::name(s.n) : Poly::none();
+            }
+            case Ex::UN: if (x.op == "+") return poly(x.a[0], x.ty); if (x.op != "-") return Poly::none(); return Poly().plus(poly(x.a[0], x.ty), -1);
+            case Ex::BIN: {
+                if (!(x.op == "+" || x.op == "-" || x.op == "*") || is_fp(x.ty)) return Poly::none();
+                const Poly l = poly(x.a[0], x.ty), r = poly(x.a[1], x.ty);
+                return x.op == "*" ? l.times(r) : l.plus(r, x.op == "+" ? 1 : -1);
+            }
+            case Ex::CAST: { const int f = E[x.a[0]].ty; if (is_fp(x.ty) || is_fp(f) || size_of(x.ty) < size_of(f) || x.ty < I32 || (f == U32 && x.ty == I32)) return Poly::none(); return poly(x.a[0], f == U32 && x.ty != U32 ? x.ty : (int)BAD); }
+            default: return Poly::none();
+        }
+    }
+    bool invariant(const Poly& p) const { if (!p.ok) return false; for (auto& t : p.t) for (auto& n : t.first) { if (is_counter(n)) return false; for (auto& s : S) if (s.n == n && s.k == Sym::OUT && s.sets) return false; } return true; }
+    // A poly as C text. kernel: with the counters' names, for use inside a kernel.
+    str ptext(const Poly& p, bool kernel = false) const {
+        if (p.t.empty()) return "0L";
+        str s = "(";
+        for (auto& e : p.t) {
+            if (s.size() > 1) s += " + ";
+            s += std::to_string(e.second) + "L";
+            for (auto& n : e.first) s += " * (long)(" + (!is_counter(n) ? n : kernel ? n == "#t" ? S[tsym].n : S[L[atoi(n.c_str() + 1)].sym].n : str("0")) + ")";
+        }
+        return s + ")";
+    }
 
-    // p[(z*ny + y)*nx + x]: take the subscript apart into positions, with strides common to all accesses.
+    // ---- walking a nest ----
+    struct Walk { int nest; bool host; std::set<int> set; bool cond; double w; };   // set: scalars that surely have a value of this iteration
+    bool reads(int e, int sym) const { if (e < 0) return false; if (E[e].sym == sym) return true; for (int a : E[e].a) if (reads(a, sym)) return true; return false; }
+    int count_reads(int st, int sym) const {
+        const St& s = B[st]; int n = 0;
+        std::function<int(int)> in = [&](int e) { if (e < 0) return 0; int k = E[e].k == Ex::NAME && E[e].sym == sym; for (int a : E[e].a) k += in(a); return k; };
+        n += in(s.e); if (s.l >= 0) for (int a : E[s.l].a) n += in(a);
+        if (s.loop >= 0) n += in(L[s.loop].e0) + in(L[s.loop].e1);
+        for (int k : s.s) n += count_reads(k, sym);
+        return n;
+    }
+    int count_sets(int st, int sym) const { const St& s = B[st]; int n = (s.k == St::SET || s.k == St::DECL) && s.sym == sym && s.e >= 0; if (s.loop >= 0) n += L[s.loop].sym == sym; for (int k : s.s) n += count_sets(k, sym); return n; }
+    bool same(int a, int b) const { const Ex &x = E[a], &y = E[b]; if (x.k != y.k || x.op != y.op || x.sym != y.sym || x.ty != y.ty || x.a.size() != y.a.size()) return false; for (size_t i = 0; i < x.a.size(); i++) if (!same(x.a[i], y.a[i])) return false; return true; }
+    static int only(const std::vector<St>& B, int s) { while (B[s].k == St::BLOCK && B[s].s.size() == 1) s = B[s].s[0]; return s; }
+    int strip(int e) const { while (E[e].k == Ex::CAST) e = E[e].a[0]; return e; }
+
+    // s += e, s = s + e, s -= e  over integers: e, and the sign. -1: not that
+    int sum_term(int st, int sym, bool& neg) const {
+        const St& s = B[st];
+        if (s.k != St::SET || s.sym != sym || is_fp(S[sym].ty)) return -1;
+        const Ex& x = E[strip(s.e)];
+        if (x.k != Ex::BIN || (x.op != "+" && x.op != "-") || is_fp(x.ty)) return -1;
+        for (int k = 0; k < (x.op == "+" ? 2 : 1); k++) if (E[strip(x.a[k])].k == Ex::NAME && E[strip(x.a[k])].sym == sym && !reads(x.a[1 - k], sym)) { neg = x.op == "-"; return x.a[1 - k]; }
+        return -1;
+    }
+    // if (e > m) m = e;    -1: not that
+    int extreme_term(int st, int sym, char& op) const {
+        const St& s = B[st];
+        if (s.k != St::IF || s.s.size() != 1) return -1;
+        const Ex& c = E[s.e];
+        if (c.k != Ex::BIN || (c.op != ">" && c.op != "<")) return -1;
+        const int in = only(B, s.s[0]);
+        if (B[in].k != St::SET || B[in].sym != sym) return -1;
+        for (int k = 0; k < 2; k++) if (E[c.a[k]].k == Ex::NAME && E[c.a[k]].sym == sym) {
+            const int e = c.a[1 - k];
+            if (reads(e, sym) || E[e].ty != S[sym].ty || S[sym].ty == U64 || !same(e, B[in].e)) return -1;
+            op = (c.op == ">") == (k == 1) ? '>' : '<';
+            return e;
+        }
+        return -1;
+    }
+    bool find_red(int st, int sym, char& op, bool& pure) const {               // all stores to sym below st have one of these forms
+        const St& s = B[st]; bool neg; char o = 0;
+        if (s.k == St::SET && s.sym == sym) { if (sum_term(st, sym, neg) < 0) return pure = false; o = '+'; }
+        else if (s.k == St::IF && extreme_term(st, sym, o) >= 0) {}
+        else { for (int k : s.s) if (!find_red(k, sym, op, pure)) return false; return true; }
+        if (op && op != o) return pure = false;
+        op = o; return true;
+    }
+
+    bool visit(int e, Walk& w) {
+        if (e < 0) return true;
+        Ex& x = E[e];
+        switch (x.k) {
+            case Ex::NUM: return true;
+            case Ex::NAME: {
+                const Sym& s = S[x.sym];
+                if (s.v.array()) return fail("`" + s.n + "` without subscripts");
+                for (int l : open_) if (L[l].sym == x.sym) return true;
+                if (w.set.count(x.sym) || x.sym == tsym) return true;
+                if (!w.host) { if (s.in.count(w.nest)) return fail("`" + s.n + "`, which may be used before it is set in the nest"); }
+                for (int n : s.in) if (n >= 0 && n != w.nest && !N[n].host && !is_red(n, x.sym)) return fail("`" + s.n + "`, used after the nest that sets it");
+                return true;
+            }
+            case Ex::IDX: {
+                {   // address arithmetic costs the processor next to nothing
+                    const double w0 = w.w; const auto subs = x.a;
+                    for (int a : subs) if (!visit(a, w)) return false;
+                    w.w = w0;
+                }
+                Access a; a.arr = x.sym; a.cond = w.cond; a.loops = open_; a.nest = w.nest; a.ex = e;
+                for (int l : open_) if (!L[l].rect) a.cond = true;
+                for (int k : E[e].a) { Poly p = poly(k); a.valid &= p.ok; if (!p.ok) w.w += 2; a.wrap |= E[k].ty == U32; a.narrow |= E[k].ty == I32; a.orig.push_back(p); }
+                E[e].acc = (int)A.size(); A.push_back(a);
+                return true;
+            }
+            case Ex::BIN: if (x.op == "&&" || x.op == "||") { const int l = x.a[0], r = x.a[1]; if (!visit(l, w)) return false; const bool c = w.cond; w.cond = true; const bool ok = visit(r, w); w.cond = c; w.w += 1; return ok; }
+                w.w += x.op == "/" || x.op == "%" ? 12 : 1; break;
+            case Ex::CND: { const auto a = x.a; if (!visit(a[0], w)) return false; const bool c = w.cond; w.cond = true; const bool ok = visit(a[1], w) && visit(a[2], w); w.cond = c; w.w += 1; return ok; }
+            case Ex::CALL: w.w += x.op[0] == 's' ? 16 : 1; break;
+            default: break;
+        }
+        const auto a = x.a;
+        for (int k : a) if (!visit(k, w)) return false;
+        return true;
+    }
+    bool is_red(int n, int sym) const { for (auto& r : N[n].red) if (r.sym == sym) return true; return false; }
+
+    bool walk(int st, Walk& w) {
+        const St s = B[st];
+        switch (s.k) {
+            case St::BLOCK: for (int k : s.s) if (!walk(k, w)) return false; return true;
+            case St::CONT: case St::BREAK: {
+                // what follows in the loop may not happen
+                if (s.k == St::BREAK) for (int l : open_) if (l == open_.back() && has(bandset, l)) return fail("a `break` out of a parallel loop");
+                jumped = true; w.cond = true; return true;
+            }
+            case St::DECL: {
+                if (s.e < 0) return true;
+                if (!visit(s.e, w)) return false;
+                w.w += 0.5; value(s.sym, s.e); w.set.insert(s.sym); return true;
+            }
+            case St::SET: {
+                bool neg;
+                if (!w.host && s.sym >= 0 && is_red(w.nest, s.sym)) { w.w += 1; return visit(sum_term(st, s.sym, neg), w); }
+                if (!visit(s.e, w)) return false;
+                w.w += 0.5;
+                if (s.sym >= 0) { value(s.sym, s.e); if (!w.host) priv(w.nest, s.sym); w.set.insert(s.sym); return true; }
+                if (!visit(s.l, w)) return false;
+                A[E[s.l].acc].write = true; return true;
+            }
+            case St::IF: {
+                char op;
+                if (!w.host) for (auto& r : N[w.nest].red) if (extreme_term(st, r.sym, op) >= 0) { w.w += 1; return visit(extreme_term(st, r.sym, op), w); }
+                if (!visit(s.e, w)) return false;
+                const bool c = w.cond; w.cond = true; w.w += 1; const auto before_ = w.set; const double w0 = w.w;
+                if (!walk(s.s[0], w)) return false;
+                auto after = w.set; w.set = before_;
+                if (s.s.size() > 1 && !walk(s.s[1], w)) return false;
+                std::set<int> both; for (int x : w.set) if (after.count(x)) both.insert(x);
+                w.set = both; w.w = w0 + (w.w - w0) / 2; w.cond = c || jumped; return true;
+            }
+            case St::FOR: {
+                Loop& l = L[s.loop];
+                if (!visit(l.e0, w) || !visit(l.e1, w)) return false;
+                l.first = poly(l.e0); l.bound = poly(l.e1); l.last = l.rel == "<" ? l.bound.plus(Poly::num(1), -1) : l.rel == ">" ? l.bound.plus(Poly::num(1)) : l.bound;
+                l.rect = !w.cond && !breaks(l.body) && labs(l.step) == 1 && invariant(l.first) && invariant(l.last) && !(is_unsigned(l.btype) && l.step < 0);
+                for (int o : open_) l.rect &= L[o].rect;
+                if (!l.rect) {      // its bound must stay put, so that it ends
+                    std::set<int> v; names(l.e1, v);
+                    for (int x : v) if (count_sets(l.body, x)) return fail("a loop that changes its own bound");
+                    if (loads(l.e1)) return fail("a loop bound taken from an array");
+                }
+                const auto keep = w.set; const double w0 = w.w; w.w = 0; const bool c = w.cond, j = jumped;
+                open_.push_back(s.loop); jumped = false;
+                const bool ok = walk(l.body, w);
+                open_.pop_back(); jumped = j; w.cond = c;
+                l.w = w.w; w.w = w0 + 0.5; w.set = keep;
+                if (!w.host && S[l.sym].k != Sym::LOC) priv(w.nest, l.sym);
+                return ok;
+            }
+            case St::SWAP: return true;
+        }
+        return false;
+    }
+    bool breaks(int st) const { if (B[st].k == St::BREAK) return true; if (B[st].k == St::FOR) return false; for (int k : B[st].s) if (breaks(k)) return true; return false; }
+    bool jumped = false; std::vector<int> bandset;
+    void names(int e, std::set<int>& v) const { if (E[e].k == Ex::NAME) v.insert(E[e].sym); for (int a : E[e].a) names(a, v); }
+    bool loads(int e) const { if (E[e].k == Ex::IDX) return true; for (int a : E[e].a) if (loads(a)) return true; return false; }
+    bool int_div(int e) const { if (E[e].k == Ex::BIN && (E[e].op == "/" || E[e].op == "%") && !is_fp(E[e].ty) && E[strip(E[e].a[1])].k != Ex::NUM) return true; for (int a : E[e].a) if (int_div(a)) return true; return false; }
+    void value(int sym, int e) {                                                 // an integer that is set once stands for its expression
+        Sym& s = S[sym]; s.has_val = false;
+        if (is_fp(s.ty) || s.ty == U32 || (s.sets != 1 && !(vnest >= 0 && s.in.count(vnest) && count_sets(N[vnest].st, sym) == 1))) return;
+        const int in = strip(e); if (E[in].ty == U32 || size_of(E[in].ty) > size_of(s.ty)) return;
+        Poly p = poly(e); if (p.ok) { s.val = p; s.has_val = true; }
+    }
+    int vnest = -1;                                        // the nest being walked: a value holds inside it
+    void forget() { for (auto& s : S) if (s.has_val && !(s.k == Sym::REG && s.sets == 1 && invariant(s.val))) s.has_val = false; }
+    void priv(int n, int sym) { if (!has(N[n].priv, sym)) N[n].priv.push_back(sym); }
+
+    // Is the value the scalar has after the time loop never looked at?
+    bool dead(int sym) const {
+        const Sym& s = S[sym];
+        if (s.k != Sym::OUT) return true;
+        if (s.global) return false;
+        const uint32_t end = F.match_brace(fn); uint32_t from = t1;
+        for (uint32_t i = fn; i < end; i++) {
+            if (F.is(i, "goto") || F.is(i, "setjmp")) return false;
+            if (i < t0 && (F.is(i, "for") || F.is(i, "while") || F.is(i, "do")) && F.statement_end(i) > t1) from = std::min(from, i);
+        }
+        for (uint32_t i = fn; i < end; i++) if (F.T[i].kind == T_ID && F.tx(i) == s.n) {
+            if (F.is(i - 1, "&") && F.T[i - 2].kind == T_PUNCT && !F.is(i - 2, ")") && !F.is(i - 2, "]")) return false;
+            if (i >= from && (i < t0 || i >= t1)) return false;
+        }
+        return true;
+    }
+
+    // ---- the parallel loops ----
+    struct Shape { std::vector<Poly> stride, limit; };
+    std::map<int, Shape> shape;
+    bool pcounter(const str& x) const { return is_counter(x); }
     bool shapes() {
-        for (auto& n : arrays) {
-            const Var& v = env[n]; Shape sh;
-            if (v.dims.empty()) {                                                        // one flat subscript
-                std::vector<Access*> use;
-                for (auto& a : A) if (a.a == n) use.push_back(&a);
+        std::set<int> arrs; for (auto& a : A) arrs.insert(a.arr);
+        for (int n : arrs) {
+            const Var& v = S[n].v; Shape sh;
+            std::vector<Access*> use; for (auto& a : A) if (a.arr == n && a.valid) use.push_back(&a);
+            for (auto* a : use) a->subs = a->orig;
+            if (v.rank() == 1) {                                  // one flat subscript, whether a pointer or a declared array
                 for (int guard = 0; guard < 3; guard++) {
-                    // the stride: a name that multiplies a counter, else a large constant that does
-                    str S; long C = 0;
-                    std::map<str, int> votes;
+                    str Sx; long C = 0; std::map<str, int> votes;
                     for (auto* a : use) for (auto& t : a->subs[0].t) {
-                        if (t.first.size() >= 2) for (auto& f : std::set<str>(t.first.begin(), t.first.end())) if (!counter(f)) votes[f]++;
-                        if (t.first.size() == 1 && counter(t.first[0]) && labs(t.second) >= 8 && labs(t.second) > C) C = labs(t.second);
+                        if (t.first.size() >= 2) { bool c = false; for (auto& f : t.first) c |= is_counter(f); if (c) for (auto& f : std::set<str>(t.first.begin(), t.first.end())) if (!is_counter(f)) votes[f]++; }
+                        if (t.first.size() == 1 && is_counter(t.first[0]) && labs(t.second) >= 8 && (!C || labs(t.second) < C)) C = labs(t.second);
                     }
-                    for (auto& x : votes) if (S.empty() || x.second > votes[S]) S = x.first;
-                    if (S.empty() && !C) break;
-                    if (S.empty()) {                                                        // the smallest stride first
-                        for (auto* a : use) for (auto& t : a->subs[0].t) if (t.first.size() == 1 && counter(t.first[0]) && labs(t.second) >= 8 && labs(t.second) < C) C = labs(t.second);
-                    }
+                    for (auto& x : votes) if (Sx.empty() || x.second > votes[Sx]) Sx = x.first;
+                    if (Sx.empty() && !C) break;
                     for (auto* a : use) {
                         Poly hi, lo;
                         for (auto& t : a->subs[0].t) {
-                            auto m = t.first; auto f = S.empty() ? m.end() : std::find(m.begin(), m.end(), S);
+                            auto m = t.first; auto f = Sx.empty() ? m.end() : std::find(m.begin(), m.end(), Sx);
                             if (f != m.end()) { m.erase(f); hi.add(m, t.second); }
-                            else if (S.empty() && m.size() == 1 && counter(m[0]) && t.second % C == 0) hi.add(m, t.second / C);
-                            else if (S.empty() && m.empty()) { long q = (t.second >= 0 ? t.second + C / 2 : t.second - C / 2) / C; hi.add(m, q); lo.add(m, t.second - q * C); }
+                            else if (Sx.empty() && m.size() == 1 && is_counter(m[0]) && t.second % C == 0) hi.add(m, t.second / C);
+                            else if (Sx.empty() && m.empty()) { long q = (t.second >= 0 ? t.second + C / 2 : t.second - C / 2) / C; hi.add(m, q); lo.add(m, t.second - q * C); }
                             else lo.add(m, t.second);
                         }
                         a->subs[0] = hi; a->subs.insert(a->subs.begin() + 1, lo);
                     }
-                    sh.limit.insert(sh.limit.begin(), S.empty() ? Poly::num(C) : Poly::name(S));
+                    sh.limit.insert(sh.limit.begin(), Sx.empty() ? Poly::num(C) : Poly::name(Sx));
                 }
                 sh.limit.insert(sh.limit.begin(), Poly::num(0));
             } else {
                 sh.limit.push_back(Poly::num(v.ptr ? 0 : v.dims[0]));
                 for (size_t i = v.ptr ? 0 : 1; i < v.dims.size(); i++) sh.limit.push_back(Poly::num(v.dims[i]));
             }
-            Poly d = Poly::num(1);
-            sh.stride.assign(sh.limit.size(), Poly());
+            Poly d = Poly::num(1); sh.stride.assign(sh.limit.size(), Poly());
             for (size_t i = sh.limit.size(); i-- > 0;) { sh.stride[i] = d; d = d.times(sh.limit[i]); }
             shape[n] = sh;
         }
-        for (auto& a : A) for (auto& p : a.subs) for (auto& t : p.t) {
-            int k = 0; for (auto& x : t.first) k += counter(x);
-            if (k > 1 || (k && t.first.size() > 1)) return fail("a subscript of `" + a.a + "` that is not a sum of counters");
+        for (auto& a : A) if (a.valid) for (auto& p : a.subs) for (auto& t : p.t) {
+            int k = 0; for (auto& x : t.first) k += is_counter(x);
+            if (k > 1 || (k && t.first.size() > 1)) { a.valid = false; break; }
         }
         return true;
     }
-    bool counter(const str& x) const { if (x == time.v) return true; for (auto& l : L) if (l.v == x) return true; return false; }
-
-    // May the iterations of loop l run in parallel, in nest n?
     bool parallel(int n, int l) {
-        const str& x = L[l].v;
+        const str x = "#" + std::to_string(l); const str xn = S[L[l].sym].n;
         for (size_t i = 0; i < A.size(); i++) for (size_t j = i; j < A.size(); j++) {
             const Access &a = A[i], &b = A[j];
-            if (a.nest != n || b.nest != n || a.a != b.a || !(a.write || b.write)) continue;
+            if (a.nest != n || b.nest != n || a.arr != b.arr || !(a.write || b.write)) continue;
+            const str arr = S[a.arr].n;
+            if (!a.valid || !b.valid) return fail("a subscript of `" + arr + "`, which the nest also stores to, that is not a sum of counters");
             bool apart = false;
             for (size_t d = 0; d < a.subs.size() && !apart; d++) {
                 const Poly &p = a.subs[d], &q = b.subs[d];
-                auto free_of = [&](const Poly& y, bool but) { for (auto& t : y.t) for (auto& v : t.first) if (v != time.v && counter(v) && !(but && v == x)) return false; return true; };
+                auto free_of = [&](const Poly& y, bool but) { for (auto& t : y.t) for (auto& v : t.first) if (is_counter(v) && v != "#t" && !(but && v == x)) return false; return true; };
                 if (p == q && p.coef(x) != 0 && free_of(p, true)) apart = true;
                 const Poly diff = p.plus(q, -1);
                 if (free_of(p, false) && free_of(q, false) && diff.constant() && diff.value() != 0) apart = true;
             }
-            if (!apart) return fail("iterations of the loop over `" + x + "` that depend on each other through `" + a.a + "`");
+            if (!apart) return fail("iterations of the loop over `" + xn + "` that depend on each other through `" + arr + "`");
+        }
+        return true;
+    }
+    // The only loop directly inside loop l, apart from declarations without a value; -1: something else is there too
+    int single_inner(int l) const {
+        int r = -1; bool other = false;
+        std::function<void(int)> go = [&](int s) { if (B[s].k == St::BLOCK) for (int k : B[s].s) go(k); else if (B[s].k == St::DECL && B[s].e < 0) {} else if (B[s].k == St::FOR && r < 0) r = B[s].loop; else other = true; };
+        go(L[l].body);
+        return other ? -1 : r;
+    }
+    bool gpu_nest(int n) {
+        Nest& x = N[n]; x.red.clear(); x.priv.clear(); x.band.clear();
+        const size_t a0 = A.size();
+        // reductions first: they are exempt from "set before used"
+        for (size_t s = 0; s < S.size(); s++) if (S[s].k != Sym::LOC && S[s].in.count(n) && !S[s].counter) {
+            char op = 0; bool pure = true;
+            find_red(x.st, (int)s, op, pure);
+            if (!op || !pure) continue;
+            int want = 0; std::function<void(int)> cnt = [&](int st) { bool g; char o; if (B[st].k == St::SET && B[st].sym == (int)s && sum_term(st, (int)s, g) >= 0) want++; else if (B[st].k == St::IF && extreme_term(st, (int)s, o) >= 0) want++; else for (int k : B[st].s) cnt(k); };
+            cnt(x.st);
+            if (count_reads(x.st, (int)s) == want) x.red.push_back({(int)s, op});
+        }
+        if (x.red.size() > 4) return fail("too many sums");
+        // which loops could be the parallel ones (for `break`)
+        bandset.clear(); for (int l = B[x.st].loop; l >= 0 && bandset.size() < 3; l = single_inner(l)) bandset.push_back(l);
+        Walk w{n, false, {}, false, 0}; open_.clear(); jumped = false; forget(); vnest = n;
+        // a value is needed from the start of the innermost parallel loop only; anything set further out would be shared
+        if (!walk(x.st, w)) { A.resize(a0); return false; }
+        for (int s : x.priv) if (!S[s].counter && !dead(s)) { A.resize(a0); return fail("`" + S[s].n + "`, which is set in the nest and used after the loop"); }
+        for (int s : x.priv) if (S[s].counter && S[s].k == Sym::OUT) { bool r = true; for (auto& l : L) if (l.nest == n && l.sym == s) r &= l.rect; if (!r && !dead(s)) { A.resize(a0); return fail("the counter `" + S[s].n + "`, whose last value is needed"); } }
+        return true;
+    }
+    bool band(int n) {
+        Nest& x = N[n];
+        for (int l = B[x.st].loop; l >= 0 && x.band.size() < 3; l = single_inner(l)) {
+            if (!L[l].rect) { if (x.band.empty()) return fail("bounds of the outer loop that change in the time loop"); break; }
+            const str keep = why;
+            if (!parallel(n, l)) { if (x.band.empty()) return false; why = keep; break; }
+            x.band.push_back(l);
+        }
+        // scalars set between the parallel loops, or outside the innermost of them, would need a value per thread there: they get it,
+        // because the statements are inside the innermost parallel loop's thread; loops of the band hold nothing else
+        for (auto& a : A) if (a.nest == n && a.write) {
+            if (!a.valid) return fail("stores to `" + S[a.arr].n + "` at places that are not sums of counters");
+            bool covered = false;
+            for (auto& b : A) if (b.nest == n && b.write && b.sure() && b.arr == a.arr && b.subs == a.subs) covered = true;
+            if (covered && !a.sure()) continue;
+            for (int l : a.loops) if (!L[l].rect) return fail("stores to `" + S[a.arr].n + "` in a loop whose bounds change");
+            std::vector<str> seen;
+            for (auto& p : a.subs) { int k = 0; for (auto& t : p.t) for (auto& v : t.first) if (is_counter(v)) {
+                if (v == "#t") return fail("stores whose place depends on the step");
+                if (++k > 1 || labs(t.second) != 1 || std::count(seen.begin(), seen.end(), v)) return fail("stores to `" + S[a.arr].n + "` that leave gaps");
+                seen.push_back(v);
+            } }
         }
         return true;
     }
 
     bool analyze() {
-        if (!swap_a.empty()) {
-            for (auto& n : {swap_a, swap_b}) if (!contains(arrays, n) || !env[n].ptr || !env[n].dims.empty()) return fail("a swap of something other than two pointers to elements");
-            if (env[swap_a].ty != env[swap_b].ty || env[swap_a].isconst != env[swap_b].isconst) return fail("a swap of pointers of different types");
-            if (contains(arrays, swap_t) || contains(scalars, swap_t)) return fail("the swap's helper is used in a nest");
-            Var v; if (!swap_decl && (!resolve(swap_t, v) || !v.ptr || !v.dims.empty() || v.ty != env[swap_a].ty)) return fail("the type of `" + swap_t + "`");
+        // integers set once per step from what does not change in the loop stand for their expression from the start
+        open_.clear();
+        for (int s : top) if (B[s].k == St::DECL && B[s].e >= 0) { value(B[s].sym, B[s].e); if (S[B[s].sym].has_val && !invariant(S[B[s].sym].val)) S[B[s].sym].has_val = false; }
+        for (int s : top) {
+            if (B[s].k == St::SWAP) { I.push_back({Item::SWAP}); continue; }
+            if (B[s].k == St::FOR) {
+                const int n = L[B[s].loop].nest; const str keep = why;
+                if (gpu_nest(n)) { Item i{Item::NEST}; i.nest = n; i.red = !N[n].red.empty(); I.push_back(i); continue; }
+                bool writes = false; std::function<void(int)> chk = [&](int k) { writes |= B[k].k == St::SET && B[k].sym < 0; for (int j : B[k].s) chk(j); }; chk(s);
+                if (writes) return false;
+                N[n].host = true;
+                why = keep;                                                // it only reads: it runs on the host, in order
+            }
+            if (I.empty() || I.back().k != Item::HOST) I.push_back({Item::HOST});
+            I.back().st.push_back(s);
         }
-        for (auto* l : {&time.first, &time.last}) if (!invariant(*l)) return false;
-        for (auto& l : L) if (!invariant(l.first) || !invariant(l.last)) return false;
-        if (counter_type(time) == BAD) return false;
-        for (auto& l : L) { l.ty = counter_type(l); if (l.ty == BAD) return false; }
-        time.ty = counter_type(time);
-        // Bounds and subscripts are worked out in whole numbers: arithmetic that wraps at 32 bits is not that,
-        // and an unsigned counter that runs down to 0 never stops.
-        for (auto& l : L) if (l.ty == U32 || (l.ty == U64 && l.dir < 0)) return fail("an unsigned counter");
-        if (time.ty == U32) return fail("an unsigned counter");
-        // a counter must not be an array's or a scalar's name (declared in a header it could hide one)
-        for (auto& l : L) if (env.count(l.v)) return fail("a counter that hides a variable");
-        if (env.count(time.v)) return fail("a counter that hides a variable");
-        if (arrays.size() > 12 || scalars.size() > 30) return fail("too many arrays or scalars");
-        if (!shapes()) return false;
-        bool any_write = false;
-        for (auto& a : A) if (a.write) {
-            any_write = true;
-            if (env[a.a].isconst) return fail("a store to a constant");
-            // every element between the smallest and the largest subscript is stored: one counter per position, each once
-            std::vector<str> seen;
-            for (auto& p : a.subs) {
-                int k = 0;
-                for (auto& t : p.t) for (auto& x : t.first) if (counter(x)) {
-                    if (x == time.v) return fail("stores whose place depends on the step");
-                    if (++k > 1 || labs(t.second) != 1 || contains(seen, x)) return fail("stores to `" + a.a + "` that leave gaps");
-                    seen.push_back(x);
+        int gpu = 0;
+        for (auto& i : I) {
+            if (i.k == Item::NEST) gpu++;
+            if (i.k != Item::HOST) continue;
+            Walk w{-1, true, {}, false, 0}; vnest = -1;
+            for (int s : i.st) {
+                forget(); vnest = B[s].k == St::FOR ? L[B[s].loop].nest : -1;
+                std::function<void(int)> mark = [&](int k) { if (B[k].k == St::FOR) N[L[B[k].loop].nest].host = true; for (int j : B[k].s) mark(j); }; mark(s);
+                const size_t a0 = A.size(); open_.clear(); jumped = false; bandset.clear(); w.w = 0;
+                if (!walk(s, w)) return false;
+                for (size_t a = a0; a < A.size(); a++) {
+                    if (A[a].write) return fail("stores to `" + S[A[a].arr].n + "` that have to run in order");
+                    if (!A[a].sure()) return fail("a part that has to run in order and reads `" + S[A[a].arr].n + "` under a condition");
+                    i.arr.insert(A[a].arr);
                 }
+                hostw.push_back({s, w.w});
             }
         }
-        if (!any_write) return fail("nothing is stored");
-        // The parallel loops of each nest: from the outside in, as long as each loop holds only the next.
-        size_t li = 0;
-        for (size_t n = 0; n < N.size(); n++) {
-            size_t end = li; while (end < L.size() && L[end].t0 < N[n].t1) end++;
-            for (size_t l = li; l < end && N[n].band.size() < 3; l++) {
-                if (l > li && !(L[l].t0 == inner_start(L[l - 1]) && inner_end(L[l - 1], L[l]))) break;
-                str keep = why;
-                if (!parallel((int)n, (int)l)) { if (l == li) return false; why = keep; break; }
-                N[n].band.push_back((int)l);
-            }
-            li = end;
-        }
-        // An array walked afresh at every step (A[t][j] in a loop over j) is copied once per use: a single pass
-        // over the data in the clothes of a time loop, which cannot pay.
+        if (!gpu) return fail(why.empty() ? "no nest that can run in parallel" : why);
+        if (cond >= 0) { Walk w{-1, true, {}, false, 0}; if (loads(cond)) return fail("a time loop's condition that looks at an array"); if (!visit(cond, w)) return false; if (E[cond].ty == BAD) return false; known_steps(); }
+        if (!shapes()) return false;
+        for (auto& i : I) if (i.k == Item::NEST && !band(i.nest)) return false;
+        // scalars that a nest sets for itself must not be what another part reads (checked in visit), nor live in two worlds
+        for (auto& i : I) if (i.k == Item::NEST) for (int s : N[i.nest].priv) if (S[s].in.count(-1) && !dead(s)) return fail("`" + S[s].n + "`, set both in a nest and outside");
+        bool swapped = false; for (auto& i : I) { if (swapped && (i.k == Item::NEST || !i.arr.empty())) return fail("a loop after the pointer swap"); swapped |= i.k == Item::SWAP; }
+        bool any = false;
         for (auto& a : A) {
+            any |= a.write;
+            if (a.write || !a.sure()) continue;
             bool st = false; size_t in = 0;
-            for (auto& p : a.subs) st |= p.has(time.v);
-            for (int l : a.loops) { bool h = false; for (auto& p : a.subs) h |= p.has(L[l].v); in += h; }
-            if (st && in == a.loops.size()) return fail("a single pass over `" + a.a + "`");
+            for (auto& p : a.subs) st |= p.has("#t");
+            for (int l : a.loops) { bool h = false; for (auto& p : a.subs) h |= p.has("#" + std::to_string(l)); in += h; }
+            if (st && in == a.loops.size() && in) return fail("a single pass over `" + S[a.arr].n + "`");
         }
+        if (!any) return fail("nothing is stored");
+        for (auto& a : A) if (S[a.arr].v.isconst && a.write) return fail("a store to a constant");
+        // memory that is safe to copy is memory that is surely accessed
+        std::set<int> arrs; for (auto& a : A) arrs.insert(a.arr);
+        for (int x : arrs) { bool ok = false; for (auto& a : A) ok |= a.arr == x && a.sure(); if (!ok) return fail("`" + S[x].n + "`, of which no element is accessed for certain"); }
+        if (arrs.size() > 12) return fail("too many arrays");
+        arrays.assign(arrs.begin(), arrs.end());
+        if (sw_a >= 0 && (!arrs.count(sw_a) || !arrs.count(sw_b))) return fail("a swap of pointers that no nest uses");
         // everything known at compile time, and too little of it
-        double total = 1; bool fixed = time.count().constant();
-        if (fixed) total = (double)time.count().value();
-        double sum = 0;
-        for (auto& w : weights) { double k = w.second; for (int l : chain(w.first)) { Poly c = L[l].count(); if (!c.constant()) fixed = false; else k *= (double)c.value(); } sum += k; }
-        if (fixed && total * sum < 2e7) return fail("too little work");
+        double sum = 0; bool fixed = steps.constant() && counted;
+        for (size_t l = 0; l < L.size(); l++) if (L[l].body >= 0) { double k = L[l].w; for (int c : chain((int)l)) { if (!L[c].rect || !L[c].count().constant()) { fixed = false; break; } k *= (double)L[c].count().value(); } sum += k; }
+        if (fixed && sum * (double)steps.value() < 2e7) return fail("too little work");
         return true;
     }
-    uint32_t inner_start(const Loop& l) const { uint32_t p = l.body0; while (is(p, "{")) p++; return p; }
-    bool inner_end(const Loop& out, const Loop& in) const { for (uint32_t p = in.t1; p < out.t1; p++) if (!is(p, "}")) return false; return true; }
-    std::vector<int> chain(int l) const { std::vector<int> c; for (int i = 0; i <= l; i++) if (L[i].t0 <= L[l].t0 && L[i].t1 >= L[l].t1) c.push_back(i); return c; }
-    bool invariant(const Poly& p) {
-        for (auto& t : p.t) for (auto& x : t.first) { if (counter(x)) return fail("bounds that depend on a counter"); int ty = scalar(x); if (ty == BAD) return false; if (is_fp(ty)) return fail("a floating-point bound"); if (ty == U32) return fail("32-bit unsigned arithmetic in a bound"); }
-        return true;
+    std::vector<int> arrays; std::vector<std::pair<int, double>> hostw;
+    std::vector<int> chain(int l) const { std::vector<int> c; for (; l >= 0; l = L[l].up) c.push_back(l); return c; }
+    // do { ...; i++; } while (i < n): the number of steps is known beforehand
+    bool have_steps = false; str steps_text;
+    void known_steps() {
+        const Ex& c = E[cond];
+        if (c.k != Ex::BIN || (c.op != "<" && c.op != "<=") || E[c.a[0]].k != Ex::NAME) return;
+        const int v = E[c.a[0]].sym; open_.clear(); const Poly p = poly(c.a[1]);
+        if (S[v].sets != 1 || is_fp(S[v].ty) || S[v].k != Sym::OUT || !invariant(p)) return;
+        for (int s : top) if (B[s].k == St::SET && B[s].sym == v) {
+            const Ex& x = E[strip(B[s].e)];
+            if (x.k == Ex::BIN && x.op == "+" && E[strip(x.a[0])].sym == v && E[strip(x.a[1])].k == Ex::NUM && E[strip(x.a[1])].op == "1") {
+                have_steps = true; steps_text = "__gpucc_max(" + str(before ? "0L" : "1L") + ", " + ptext(p) + " - (long)(" + S[v].n + ")" + (c.op == "<=" ? " + 1L" : "") + ")";
+            }
+        }
     }
 
     // ---- output ----
-    static str L_(double v) { char b[40]; snprintf(b, sizeof b, "%.6g", v); str o = b; if (o.find_first_of(".e") == str::npos) o += ".0"; return o; }
-    str range(const Poly& p, const std::vector<int>& loops, bool top) const {             // smallest or largest value
+    static str num(long v) { return std::to_string(v) + "L"; }
+    static str fnum(double v) { char b[40]; snprintf(b, sizeof b, "%.6g", v); str o = b; if (o.find_first_of(".e") == str::npos) o += ".0"; return o; }
+    int aidx(int sym) const { return (int)(std::find(arrays.begin(), arrays.end(), sym) - arrays.begin()); }
+    std::vector<int> slots_i, slots_f;                      // scalars that travel, integers and floating point
+    int gen_nest = -1;                                      // the nest being printed; -1: a host part
+
+    str args(const Ex& x, const char* sep) { str o; for (size_t i = 0; i < x.a.size(); i++) o += (i ? sep : "") + px(x.a[i]); return o; }
+    str px(int e) {                                         // an expression, for a kernel or for the host
+        const Ex& x = E[e]; const bool k = gen_nest >= 0; const str bad_ = "__gkbad";
+        switch (x.k) {
+            case Ex::NUM: return x.op;
+            case Ex::NAME: return S[x.sym].n;
+            case Ex::IDX: {
+                str o = S[x.sym].n; for (int a : x.a) o += "[" + px(a) + "]";
+                if (!k) return o;
+                const Access* a = nullptr; bool stored = false;
+                for (auto& y : A) { if (y.nest == gen_nest && y.ex == e) a = &y; stored |= y.nest == gen_nest && y.arr == x.sym && y.write; }
+                if (a && a->sure()) return o;
+                str pos_;
+                if (stored && a && a->valid) {              // the proof counts on subscripts that stay inside their dimension
+                    const Shape& sh = shape[x.sym];
+                    for (size_t d = 1; d < a->subs.size(); d++) pos_ += "__gk_pos(" + ptext(a->subs[d], true) + ", " + ptext(sh.limit[d], true) + ", " + bad_ + "), ";
+                    if (a->wrap) for (auto& p : a->orig) pos_ += "__gk_pos(" + ptext(p, true) + ", 4294967296L, " + bad_ + "), ";
+                }
+                return "(*(" + pos_ + "__gk_in(&" + o + ", __gka, " + std::to_string(aidx(x.sym)) + ", " + bad_ + ")))";
+            }
+            case Ex::UN: return "(" + x.op + " " + px(x.a[0]) + ")";
+            case Ex::BIN:
+                if (k && (x.op == "/" || x.op == "%") && !is_fp(x.ty)) {
+                    const Ex& r = E[strip(x.a[1])];
+                    if (r.k != Ex::NUM || strtol(r.op.c_str(), nullptr, 0) == 0) return str(x.op == "/" ? "__gk_div" : "__gk_mod") + "<" + cname(x.ty) + ">(" + px(x.a[0]) + ", " + px(x.a[1]) + ", " + bad_ + ")";
+                }
+                return "(" + px(x.a[0]) + " " + x.op + " " + px(x.a[1]) + ")";
+            case Ex::CND: return "(" + px(x.a[0]) + " ? " + px(x.a[1]) + " : " + px(x.a[2]) + ")";
+            case Ex::CAST: if (k && is_fp(E[x.a[0]].ty) && !is_fp(x.ty)) return str("__gk_toint<") + cname(x.ty) + ">(" + px(x.a[0]) + ", " + bad_ + ")"; return str("((") + cname(x.ty) + ")" + px(x.a[0]) + ")";
+            case Ex::CALL: return (k ? (x.op[0] == 'f' ? "__builtin_" : "__gk_") : str()) + x.op + "(" + px(x.a[0]) + ")";
+        }
+        return "";
+    }
+    int red_index(int sym) const { if (gen_nest >= 0) for (size_t i = 0; i < N[gen_nest].red.size(); i++) if (N[gen_nest].red[i].sym == sym) return (int)i; return -1; }
+    str ps(int st) {
+        const St& s = B[st];
+        switch (s.k) {
+            case St::BLOCK: { str o; for (int k : s.s) o += ps(k); return s.op == "," ? o : "{ " + o + "}\n"; }
+            case St::CONT: return "continue; ";
+            case St::BREAK: return "break; ";
+            case St::DECL: return S[s.sym].k == Sym::LOC || gen_nest >= 0 ? str(cname(S[s.sym].ty)) + " " + S[s.sym].n + (s.e >= 0 ? " = " + px(s.e) : "") + ";\n" : s.e >= 0 ? S[s.sym].n + " = " + px(s.e) + ";\n" : str();
+            case St::SET: {
+                if (s.sym >= 0) {
+                    const int r = red_index(s.sym); bool neg = false;
+                    if (r >= 0) { const int t = sum_term(st, s.sym, neg); return "__gkr" + std::to_string(r) + (neg ? " -= " : " += ") + "(long)(" + px(t) + ");\n"; }
+                    return S[s.sym].n + " = " + px(s.e) + ";\n";
+                }
+                const str t = cname(E[s.l].ty);
+                return "{ const " + t + " __gkv = " + px(s.e) + "; " + (is_fp(E[s.l].ty) ? "__gknan |= __gkv != __gkv; " : "") + px(s.l) + " = __gkv; }\n";
+            }
+            case St::IF: {
+                char op;
+                if (gen_nest >= 0) for (size_t i = 0; i < N[gen_nest].red.size(); i++) { const int t = extreme_term(st, N[gen_nest].red[i].sym, op); if (t >= 0) return "__gk_ext(" + px(t) + ", __gkr" + std::to_string(i) + ", " + (op == '>' ? "true" : "false") + ");\n"; }
+                return "if (" + px(s.e) + ") { " + ps(s.s[0]) + "}" + (s.s.size() > 1 ? " else { " + ps(s.s[1]) + "}\n" : "\n");
+            }
+            case St::FOR: {
+                const Loop& l = L[s.loop]; const str v = S[l.sym].n;
+                return "for (" + (l.decl ? str(cname(S[l.sym].ty)) + " " : str()) + v + " = " + px(l.e0) + "; " + v + " " + l.rel + " " + px(l.e1) + "; " + v + (l.step > 0 ? " += " : " -= ") + std::to_string(labs(l.step)) + ") { " + ps(l.body) + "}\n";
+            }
+            case St::SWAP: return "";
+        }
+        return "";
+    }
+    str adecl(int sym, const str& q, const str& from) const {
+        const Var& v = S[sym].v; str dims; for (size_t k = v.ptr ? 0 : 1; k < v.dims.size(); k++) dims += "[" + std::to_string(v.dims[k]) + "]";
+        const str el = q + cname(v.ty);
+        return (dims.empty() ? el + "* " + S[sym].n : el + " (*" + S[sym].n + ")" + dims) + " = (" + (dims.empty() ? el + "*" : el + " (*)" + dims) + ")" + from + "; (void)" + S[sym].n + ";\n";
+    }
+    void kernel(int id, int k, int n) {
+        const Nest& x = N[n]; str o; gen_nest = n;
+        const size_t nd = x.band.size(); static const char* const ax[3][3] = {{"x"}, {"y", "x"}, {"z", "y", "x"}}; static const char* const wg[3][3] = {{"256"}, {"4", "64"}, {"2", "2", "64"}};
+        o += "extern \"C\" __attribute__((global, amdgpu_flat_work_group_size(256, 256))) void gk" + std::to_string(id) + "_" + std::to_string(k) + "(__gk_args __gka) {\n";
+        for (size_t d = 0; d < nd; d++) {
+            const str q = std::to_string(d), a = ax[nd - 1][d];
+            o += "const long __gk" + q + " = (long)__builtin_amdgcn_workgroup_id_" + a + "() * " + wg[nd - 1][d] + " + __builtin_amdgcn_workitem_id_" + a + "(); if (__gk" + q + " >= __gka.n[" + q + "]) return;\n";
+        }
+        o += "bool __gknan = false, __gkbad = false;\n";
+        for (size_t i = 0; i < x.red.size(); i++) o += "long __gkr" + std::to_string(i) + " = " + (x.red[i].op == '+' ? "0" : x.red[i].op == '>' ? "__gk_lowest" : "__gk_highest") + ";\n";
+        std::set<int> bandv; for (int l : x.band) bandv.insert(L[l].sym);
+        for (size_t i = 0; i < arrays.size(); i++) { bool use = false; for (auto& a : A) use |= a.nest == n && a.arr == arrays[i]; if (use) o += adecl(arrays[i], "__gk_global ", "__gka.buf[" + std::to_string(i) + "]"); }
+        auto load = [&](const std::vector<int>& v, const char* f) {
+            for (size_t i = 0; i < v.size(); i++) if (!has(x.priv, v[i]) && !bandv.count(v[i]) && red_index(v[i]) < 0) { const Sym& s = S[v[i]]; o += str("const ") + cname(s.ty) + " " + s.n + " = (" + cname(s.ty) + ")__gka." + f + "[" + std::to_string(i) + "]; (void)" + s.n + ";\n"; }
+        };
+        load(slots_i, "iv"); load(slots_f, "fv");
+        if (tsym >= 0) o += str("const ") + cname(S[tsym].ty) + " " + S[tsym].n + " = (" + cname(S[tsym].ty) + ")__gka.t; (void)" + S[tsym].n + ";\n";
+        for (int s : x.priv) if (!bandv.count(s)) o += str(cname(S[s].ty)) + " " + S[s].n + ";\n";
+        for (size_t d = 0; d < nd; d++) { const Loop& l = L[x.band[d]]; const str q = std::to_string(d), t = cname(S[l.sym].ty); o += "const " + t + " " + S[l.sym].n + " = (" + t + ")(__gka.lo[" + q + "] " + (l.step > 0 ? "+" : "-") + " __gk" + q + "); (void)" + S[l.sym].n + ";\n"; }
+        // variables declared between the parallel loops
+        for (size_t d = 0; d + 1 < nd; d++) { std::function<void(int)> go = [&](int s) { if (B[s].k == St::BLOCK) for (int j : B[s].s) go(j); else if (B[s].k == St::DECL && !bandv.count(B[s].sym)) o += str(cname(S[B[s].sym].ty)) + " " + S[B[s].sym].n + ";\n"; }; go(L[x.band[d]].body); }
+        o += "do { " + ps(L[x.band.back()].body) + "} while (0);\n";
+        for (size_t i = 0; i < x.red.size(); i++) { const str q = std::to_string(i); o += (x.red[i].op == '+' ? "if (__gkr" + q + ") __hip_atomic_fetch_add" : str("if (__gkr") + q + (x.red[i].op == '>' ? " != __gk_lowest) __hip_atomic_fetch_max" : " != __gk_highest) __hip_atomic_fetch_min")) + "(__gka.cell + " + q + ", __gkr" + q + ", __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);\n"; }
+        o += "if (__gknan) *__gka.flag = 1u;\nif (__gkbad) *__gka.flag = 2u;\n}\n";
+        kernels += o; gen_nest = -1;
+    }
+    // What a nest found, added to the scalar the way the loop does it.
+    str combine(int n) const {
+        str o;
+        for (size_t i = 0; i < N[n].red.size(); i++) {
+            const Sym& s = S[N[n].red[i].sym]; const str c = "__gkc[" + std::to_string(i) + "]", t = cname(s.ty); const char op = N[n].red[i].op;
+            if (op == '+') { o += s.n + " = (" + t + ")((unsigned long)" + s.n + " + (unsigned long)" + c + "); "; continue; }
+            o += "if (" + c + " != " + (op == '>' ? "(-9223372036854775807L - 1L)" : "9223372036854775807L") + ") { ";
+            if (is_fp(s.ty)) {
+                o += "union { long l; double d; } __gku; __gku.l = " + c + " < 0 ? (-9223372036854775807L - 1L) - " + c + " : " + c + "; const " + t + " __gkx = (" + t + ")__gku.d; ";
+                o += str("if (__gkx ") + op + " " + s.n + ") { if (__gkx == 0) return 2; " + s.n + " = __gkx; } ";      // +0 or -0: the first one met
+            } else o += "const " + t + " __gkx = (" + t + ")" + c + "; if (__gkx " + op + " " + s.n + ") " + s.n + " = __gkx; ";
+            o += "} ";
+        }
+        return o;
+    }
+
+    str range(const Poly& p, bool top_) const {
         Poly r;
         for (auto& t : p.t) {
-            const Loop* c = nullptr;
-            if (t.first.size() == 1) { if (t.first[0] == time.v) c = &time; for (int l : loops) if (L[l].v == t.first[0]) c = &L[l]; }
-            if (!c) r.add(t.first, t.second);
-            else r = r.plus((t.second > 0) == top ? c->hi() : c->lo(), t.second);
+            const str* c = t.first.size() == 1 && is_counter(t.first[0]) ? &t.first[0] : nullptr;
+            if (!c) { r.add(t.first, t.second); continue; }
+            const bool hi = (t.second > 0) == top_;
+            const Poly& b = *c == "#t" ? (hi ? tlast : tfirst) : hi ? L[atoi(c->c_str() + 1)].hi() : L[atoi(c->c_str() + 1)].lo();
+            r = r.plus(b, t.second);
         }
-        return r.text();
+        return ptext(r);
     }
     static str fold(const char* f, std::vector<str> v) {
         std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end());
         str o = v[0]; for (size_t i = 1; i < v.size(); i++) o = str(f) + "(" + o + ", " + v[i] + ")";
         return o;
     }
-    std::vector<str> iv, fv;     // scalars by kind, in the order the kernels expect
-
-    void kernel(int id, int n) {
-        const Nest& N_ = N[n]; str o;
-        const size_t nd = N_.band.size(); static const char* const ax[3][3] = {{"x"}, {"y", "x"}, {"z", "y", "x"}}; static const char* const wg[3][3] = {{"256"}, {"4", "64"}, {"2", "2", "64"}};
-        o += "extern \"C\" __attribute__((global, amdgpu_flat_work_group_size(256, 256))) void gk" + std::to_string(id) + "_" + std::to_string(n) + "(__gk_args __gka) {\n";
-        for (size_t d = 0; d < nd; d++) {
-            const str q = std::to_string(d), a = ax[nd - 1][d];
-            o += "const long __gk" + q + " = (long)__builtin_amdgcn_workgroup_id_" + a + "() * " + wg[nd - 1][d] + " + __builtin_amdgcn_workitem_id_" + a + "(); if (__gk" + q + " >= __gka.n[" + q + "]) return;\n";
-        }
-        o += "bool __gknan = false;\n";
-        for (size_t i = 0; i < arrays.size(); i++) {
-            const Var& v = env[arrays[i]]; str dims;
-            for (size_t k = v.ptr ? 0 : 1; k < v.dims.size(); k++) dims += "[" + std::to_string(v.dims[k]) + "]";
-            const str el = str("__gk_global ") + cname(v.ty), p = dims.empty() ? el + "* " + arrays[i] : el + " (*" + arrays[i] + ")" + dims, c = dims.empty() ? el + "*" : el + " (*)" + dims;
-            o += p + " = (" + c + ")__gka.buf[" + std::to_string(i) + "]; (void)" + arrays[i] + ";\n";
-        }
-        for (size_t i = 0; i < iv.size(); i++) o += str("const ") + cname(env[iv[i]].ty) + " " + iv[i] + " = (" + cname(env[iv[i]].ty) + ")__gka.iv[" + std::to_string(i) + "]; (void)" + iv[i] + ";\n";
-        for (size_t i = 0; i < fv.size(); i++) o += str("const ") + cname(env[fv[i]].ty) + " " + fv[i] + " = (" + cname(env[fv[i]].ty) + ")__gka.fv[" + std::to_string(i) + "]; (void)" + fv[i] + ";\n";
-        o += str("const ") + cname(time.ty) + " " + time.v + " = (" + cname(time.ty) + ")__gka.t; (void)" + time.v + ";\n";
-        for (size_t d = 0; d < nd; d++) { const Loop& l = L[N_.band[d]]; const str q = std::to_string(d); o += str("const ") + cname(l.ty) + " " + l.v + " = (" + cname(l.ty) + ")(__gka.lo[" + q + "] " + (l.dir > 0 ? "+" : "-") + " __gk" + q + "); (void)" + l.v + ";\n"; }
-        // the body of the innermost parallel loop, word for word; counters of inner loops get a declaration
-        const Loop& in = L[N_.band.back()];
-        o += "{\n";
-        for (size_t l = (size_t)N_.band.back() + 1; l < L.size() && L[l].t0 < in.t1; l++) if (!L[l].decl) { bool dup = false; for (size_t m = (size_t)N_.band.back() + 1; m < l; m++) dup |= !L[m].decl && L[m].v == L[l].v; if (!dup) o += str(cname(L[l].ty)) + " " + L[l].v + ";\n"; }
-        for (uint32_t p = in.body0; p < in.t1; p++) {
-            const sv w = tx(p);
-            auto st = store_lhs.end();
-            for (auto i = store_lhs.begin(); i != store_lhs.end(); ++i) if (i->second.first == p) st = i;
-            if (st != store_lhs.end()) o += "{ ";
-            if (T[p].kind == T_ID && (w == "fabs" || w == "fabsf") && is(p + 1, "(")) o += "__builtin_";
-            if (T[p].kind == T_ID && (w == "restrict" || w == "register" || w == "static")) {} else o += w;
-            o += ' ';
-            st = store_lhs.find(p + 1);
-            if (st != store_lhs.end()) { const str e = toks(st->second.first, st->second.second); o += "__gknan |= " + e + " != " + e + "; }\n"; }
-        }
-        o += "}\nif (__gknan) *__gka.nan = 1u;\n}\n";
-        kernels += o;
-    }
+    void setters(int st, std::set<int>& v) const { const St& s = B[st]; if ((s.k == St::SET || (s.k == St::DECL && s.e >= 0)) && s.sym >= 0) v.insert(s.sym); if (s.loop >= 0) v.insert(L[s.loop].sym); for (int k : s.s) setters(k, v); }
 
     bool emit(int id) {
-        for (auto& n : scalars) (is_fp(env[n].ty) ? fv : iv).push_back(n);
-        if (fv.size() > 16) return fail("too many scalars");
-        for (size_t n = 0; n < N.size(); n++) kernel(id, (int)n);
+        for (size_t s = 0; s < S.size(); s++) if (S[s].k != Sym::LOC && !S[s].v.array() && (int)s != tsym) (is_fp(S[s].ty) ? slots_f : slots_i).push_back((int)s);
+        if (slots_i.size() > 40 || slots_f.size() > 24) return fail("too many scalars");
+        std::vector<int> ks;                                                     // nests in the order of their kernels
+        for (auto& i : I) if (i.k == Item::NEST) { i.op = (int)ks.size(); ks.push_back(i.nest); kernel(id, i.op, i.nest); }
+        // the host's part: one function, told what to do
+        str H; int ops = 0; str items; int nitems = 0; std::set<int> harr;
+        for (auto& i : I) {
+            if (i.k == Item::NEST) {
+                items += ", 0L, " + num(i.op) + ", 0L"; nitems++;
+                if (i.red) { H += "if (__gkop == " + std::to_string(ops) + ") { " + combine(i.nest) + "}\n"; items += ", 3L, " + num(ops++) + ", 0L"; nitems++; }
+            } else if (i.k == Item::HOST) {
+                long mask = 0; for (int a : i.arr) { mask |= 1L << aidx(a); harr.insert(a); }
+                H += "if (__gkop == " + std::to_string(ops) + ") {\n"; for (int s : i.st) H += ps(s); H += "}\n";
+                items += ", 1L, " + num(ops++) + ", " + num(mask); nitems++;
+            } else { items += ", 2L, 0L, 0L"; nitems++; }
+        }
+        const int cop = ops;
+        if (cond >= 0) { H += "if (__gkop == " + std::to_string(cop) + ") return !(" + px(cond) + ");\n"; ops++; }
+        const str hname = "__gk_host" + std::to_string(id);
+        if (ops) {
+            host = "static long " + hname + "(long __gkop, void* const* __gkb, long* __gki, double* __gkf, long __gkt, const long* __gkc) {\n(void)__gkb; (void)__gki; (void)__gkf; (void)__gkt; (void)__gkc;\n";
+            for (int a : harr) host += adecl(a, "const ", "__gkb[" + std::to_string(aidx(a)) + "]");
+            auto each = [&](const std::vector<int>& v, const char* f, const char* t, bool back) { for (size_t i = 0; i < v.size(); i++) { const Sym& s = S[v[i]]; if (!back) host += str(cname(s.ty)) + " " + s.n + " = (" + cname(s.ty) + ")" + f + "[" + std::to_string(i) + "]; (void)" + s.n + ";\n"; else if (s.sets) host += str(f) + "[" + std::to_string(i) + "] = (" + t + ")" + s.n + ";\n"; } };
+            each(slots_i, "__gki", "long", false); each(slots_f, "__gkf", "double", false);
+            if (tsym >= 0) host += str("const ") + cname(S[tsym].ty) + " " + S[tsym].n + " = (" + cname(S[tsym].ty) + ")__gkt; (void)" + S[tsym].n + ";\n";
+            host += H;
+            each(slots_i, "__gki", "long", true); each(slots_f, "__gkf", "double", true);
+            host += "return 0;\n}\n";
+        }
+        // ---- the test: types ----
         auto tyname = [](int t) { return t == I64 ? str("long: 1, long long: 1") : t == U64 ? str("unsigned long: 1, unsigned long long: 1") : str(cname(t)) + ": 1"; };
         auto typtr = [](int t) { str o; for (const char* c : {"", "const "}) { if (!o.empty()) o += ", "; o += str(c) + cname(t) + "*: 1"; if (t == I64) o += str(", ") + c + "long long*: 1"; if (t == U64) o += str(", ") + c + "unsigned long long*: 1"; } return o; };
-        str g;
-        auto also = [&](const str& x) { if (!g.empty()) g += " && "; g += x; };
-        for (auto& n : arrays) {
-            const Var& v = env[n]; str at = "&(" + n + ")", row = n; size_t k = v.dims.size() + v.ptr;
+        str g = "1";
+        for (int a : arrays) {
+            const Var& v = S[a].v; const str& n = S[a].n; str at = "&(" + n + ")", row = n; const size_t k = v.rank();
             for (size_t i = 0; i < k; i++) at += "[0]";
-            // the rows first: a row that is a pointer must not be taken for an array
             long sz = size_of(v.ty); std::vector<long> want;
             for (size_t i = k; i-- > 1;) { sz *= v.dims[i - (v.ptr ? 1 : 0)]; want.insert(want.begin(), sz); }
-            for (long w : want) { row = "(" + row + ")[0]"; also("sizeof(" + row + ") == " + std::to_string(w)); }
-            also("_Generic(" + at + ", " + typtr(v.ty) + ", default: 0)");
+            for (long w : want) { row = "(" + row + ")[0]"; g += " && sizeof(" + row + ") == " + std::to_string(w); }
+            g += " && _Generic(" + at + ", " + typtr(v.ty) + ", default: 0)";
         }
-        for (auto& n : scalars) also("_Generic((" + n + "), " + tyname(env[n].ty) + ", default: 0)");
-        std::vector<str> done;
-        for (size_t i = 0; i <= L.size(); i++) { const Loop& l = i < L.size() ? L[i] : time; if (!l.decl && !contains(done, l.v)) { done.push_back(l.v); also("_Generic((" + l.v + "), " + tyname(l.ty) + ", default: 0)"); } }
-        str o = "{ int __gk_ok = 0; if (" + g + ") { const long __gk_s = " + time.count().text() + ";\n";
-        // counts first: everything below relies on every loop running at least once
-        str pos_, work, cpu;     // cpu: the same with recurrences, which the CPU cannot vectorise either, counted three times
-        for (size_t i = 0; i < L.size(); i++) { o += "const long __gk_n" + std::to_string(i) + " = " + L[i].count().text() + "; "; pos_ += " && __gk_n" + std::to_string(i) + " > 0"; }
-        for (auto& w : weights) { str x = L_(w.second); for (int l : chain(w.first)) x += " * (double)__gk_n" + std::to_string(l); work += (work.empty() ? "" : " + ") + x;
-            bool seq = false; for (auto& n : N) if (L[w.first].t0 >= n.t0 && L[w.first].t1 <= n.t1) seq = !std::count(n.band.begin(), n.band.end(), w.first);
-            cpu += (cpu.empty() ? "" : " + ") + x + (seq ? " * 3.0" : ""); }
-        o += "const double __gk_w = " + work + ";\nif (__gk_s >= " + str(swap_a.empty() ? "1" : "2") + pos_ + " && __gk_w * (double)__gk_s >= gpucc_rt_region_min) {\n";
-        // the span of every subscript position
-        std::vector<str> spans(arrays.size());
-        str inside = "1", P, D_, boxes; int nbox = 0;
+        for (auto& s : S) if (s.k == Sym::OUT && !s.v.array()) g += " && _Generic((" + s.n + "), " + tyname(s.ty) + ", default: 0)";
+        const str steps_ = counted ? ptext(steps) : have_steps ? steps_text : str("50L");
+        // The rest of the test is a function of its own: inside the program's function it would take registers
+        // from the loop it guards. It returns what the loop leaves in scalars, or null.
+        // It gets its values in three arrays: a function with a parameter for each could have dozens.
+        const str tname = "__gk_try" + std::to_string(id); str ap, ai = "0", af = "0", get;
         for (size_t i = 0; i < arrays.size(); i++) {
-            const Shape& sh = shape[arrays[i]]; const str I = std::to_string(i); std::vector<str> los, his;
-            // the span copied: from the lowest to the highest element that some access really touches
-            for (auto& a : A) if (a.a == arrays[i] || (!swap_a.empty() && ((arrays[i] == swap_a && a.a == swap_b) || (arrays[i] == swap_b && a.a == swap_a)))) {
-                if (a.subs.size() != sh.limit.size()) return fail("swapped arrays with different shapes");
+            const Var& v = S[arrays[i]].v; str at = "&(" + S[arrays[i]].n + ")"; for (size_t k = 0; k < v.rank(); k++) at += "[0]";
+            ap += (i ? ", " : "") + str("(void*)") + at; get += "void* const __gk_p" + std::to_string(i) + " = __gk_ap[" + std::to_string(i) + "]; ";
+        }
+        size_t ni = 1, nf = 1;                               // (element 0 is a filler: there may be no scalar)
+        for (auto& x : S) if (x.k == Sym::OUT && !x.v.array()) {
+            const bool f = is_fp(x.ty); str& a = f ? af : ai; size_t& n = f ? nf : ni;
+            a += str(", ") + (f ? "(double)(" : "(long)(") + x.n + ")";
+            get += "const " + str(cname(x.ty)) + " " + x.n + " = (" + cname(x.ty) + ")" + (f ? "__gk_af[" : "__gk_ai[") + std::to_string(n++) + "]; (void)" + x.n + "; ";
+        }
+        str o = "static __attribute__((noinline)) const long* " + tname + "(void* const* __gk_ap, const long* __gk_ai, const double* __gk_af) {\n" + get + "\nlong __gk_V[" + std::to_string(slots_i.size() + 1) + "]; double __gk_W[" + std::to_string(slots_f.size() + 1) + "]; const long __gk_s = " + steps_ + ";\n";
+        // ---- counts: what follows relies on every loop with fixed bounds running at least once ----
+        str some, work, cpu, hostw_, lat = "0.0";
+        for (size_t l = 0; l < L.size(); l++) if (L[l].rect) { o += "const long __gk_n" + std::to_string(l) + " = " + ptext(L[l].count()) + "; "; some += " && __gk_n" + std::to_string(l) + " > 0"; }
+        for (size_t l = 0; l < L.size(); l++) if (L[l].body >= 0) {
+            str x = fnum(L[l].w); for (int c : chain((int)l)) x += L[c].rect ? " * (double)__gk_n" + std::to_string(c) : str(" * 8.0");
+            const Nest& n = N[L[l].nest]; bool seq = !n.host && !has(n.band, (int)l);
+            if (seq) { const str keep = why; seq = !parallel(L[l].nest, (int)l); why = keep; }              // a recurrence
+            bool ind = false; for (auto& a : A) ind |= !n.host && a.nest == L[l].nest && !a.valid;     // indices the CPU has to look up one by one
+            if (!n.host) cpu += (cpu.empty() ? "" : " + ") + x + (seq ? " * 3.0" : ind ? " * 2.5" : "");
+            (n.host ? hostw_ : work) += " + " + x;
+            if (!n.host && !has(n.band, (int)l)) lat += " + 500.0 * " + (L[l].rect ? "(double)__gk_n" + std::to_string(l) : str("8.0"));
+        }
+        o += "const double __gk_w = 0.0" + work + ";\nif (__gk_s >= 1" + some + " && __gk_w * (double)__gk_s >= gpucc_rt_region_min) {\n";
+        // ---- the memory ----
+        str inside = "1";
+        auto unsig = [&](const Poly& first, const Poly& bound, int bt, int ct) { if (is_unsigned(bt) || is_unsigned(ct)) { for (auto* p : {&first, &bound}) { inside += " && " + ptext(*p) + " >= 0"; if (bt == U32 || ct == U32) inside += " && " + ptext(*p) + " <= 4294967295L"; } } };
+        for (auto& l : L) if (l.rect) unsig(l.first, l.bound, l.btype, S[l.sym].ty);
+        if (counted) unsig(tfirst, tlast.plus(Poly::num(1)), tbound, S[tsym].ty);
+        std::vector<str> lo(arrays.size()), hi(arrays.size());
+        for (size_t i = 0; i < arrays.size(); i++) {
+            const Shape& sh = shape[arrays[i]]; std::vector<str> los, his; std::vector<std::vector<str>> mn(sh.limit.size()), mx(sh.limit.size());
+            for (auto& a : A) if (a.arr == arrays[i] && a.sure()) {
                 str l = "0L", h = "0L";
-                for (size_t d = 0; d < a.subs.size(); d++) { l += " + " + range(a.subs[d], a.loops, false) + " * " + sh.stride[d].text(); h += " + " + range(a.subs[d], a.loops, true) + " * " + sh.stride[d].text(); }
+                for (size_t d = 0; d < a.subs.size(); d++) { const str x = range(a.subs[d], false), y = range(a.subs[d], true); mn[d].push_back(x); mx[d].push_back(y); l += " + " + x + " * " + ptext(sh.stride[d]); h += " + " + y + " * " + ptext(sh.stride[d]); }
                 los.push_back(l); his.push_back(h);
+                if (a.wrap) for (auto& p : a.orig) inside += " && " + range(p, false) + " >= 0 && " + range(p, true) + " <= 4294967295L";
+                // an int subscript that overflows is the program's error, but the GPU must not follow it to a wild address
+                else if (a.narrow) for (auto& p : a.orig) if (!p.constant()) inside += " && " + range(p, false) + " >= -2147483647L && " + range(p, true) + " <= 2147483647L";
             }
-            o += "const long __gk_l" + I + " = " + fold("__gpucc_min", los) + ", __gk_h" + I + " = " + fold("__gpucc_max", his) + ";\n";
-            for (size_t d = 0; d < sh.limit.size(); d++) {
-                std::vector<str> mn, mx;
-                for (auto& a : A) if (a.a == arrays[i] || (!swap_a.empty() && ((arrays[i] == swap_a && a.a == swap_b) || (arrays[i] == swap_b && a.a == swap_a)))) {
-                    if (d < a.subs.size()) { mn.push_back(range(a.subs[d], a.loops, false)); mx.push_back(range(a.subs[d], a.loops, true)); }
-                }
-                const str q = I + "_" + std::to_string(d);
-                o += "const long __gk_a" + q + " = " + fold("__gpucc_min", mn) + ", __gk_b" + q + " = " + fold("__gpucc_max", mx) + ";\n";
-                if (d > 0) inside += " && __gk_a" + q + " >= 0 && __gk_b" + q + " < " + sh.limit[d].text();
-                else if (!sh.limit[0].t.empty()) inside += " && __gk_a" + q + " >= 0 && __gk_b" + q + " < " + sh.limit[0].text();
-            }
-            const str es = std::to_string(size_of(env[arrays[i]].ty)) + "L"; str at = "&(" + arrays[i] + ")";
-            for (size_t k = 0; k < env[arrays[i]].dims.size() + env[arrays[i]].ptr; k++) at += "[0]";
-            P += (i ? ", " : "") + str("(void*)") + at;
-            D_ += ", __gk_l" + I + " * " + es + ", (__gk_h" + I + " - __gk_l" + I + " + 1L) * " + es;
+            for (size_t d = 0; d < sh.limit.size(); d++) if (d || !sh.limit[0].t.empty()) inside += " && " + fold("__gpucc_min", mn[d]) + " >= 0 && " + fold("__gpucc_max", mx[d]) + " < " + ptext(sh.limit[d]);
+            lo[i] = fold("__gpucc_min", los); hi[i] = fold("__gpucc_max", his);
+            if (S[arrays[i]].v.rank() == 1 && !S[arrays[i]].v.dims.empty()) inside += " && __gk_x" + std::to_string(i) + " >= 0 && __gk_y" + std::to_string(i) + " < " + num(S[arrays[i]].v.dims[0]);
+            o += "const long __gk_x" + std::to_string(i) + " = " + lo[i] + ", __gk_y" + std::to_string(i) + " = " + hi[i] + ";\n";
         }
-        if (!swap_a.empty()) {   // the two arrays change places, so they must look alike
-            const Shape &x = shape[swap_a], &y = shape[swap_b];
-            if (x.limit.size() != y.limit.size()) return fail("swapped arrays with different shapes");
-            for (size_t d = 0; d < x.limit.size(); d++) if (!(x.limit[d] == y.limit[d])) return fail("swapped arrays with different shapes");
+        int ia = -1, ib = -1;
+        if (sw_a >= 0) {     // two pointers that change places: both arrays are used both ways, from the second step on
+            ia = aidx(sw_a); ib = aidx(sw_b); const str a = std::to_string(ia), b = std::to_string(ib);
+            inside += str(" && (") + (counted || have_steps ? "__gk_s >= 2 || " : "") + "(__gk_x" + a + " == __gk_x" + b + " && __gk_y" + a + " == __gk_y" + b + "))";
         }
-        for (size_t i = 0; i <= L.size(); i++) {      // comparisons with an unsigned bound: negative values would mean something else
-            const Loop& l = i < L.size() ? L[i] : time; bool u = l.ty == U64;
-            for (auto* p : {&l.first, &l.last}) for (auto& t : p->t) for (auto& x : t.first) u |= env.count(x) && env[x].ty == U64;
-            if (u) inside += " && " + l.lo().text() + " >= 0";
+        str P, D_;
+        for (size_t i = 0; i < arrays.size(); i++) {
+            const Var& v = S[arrays[i]].v; str I_ = std::to_string(i), l = "__gk_x" + I_, h = "__gk_y" + I_;
+            if ((int)i == ia || (int)i == ib) { const str a = std::to_string(ia), b = std::to_string(ib); l = "__gpucc_min(__gk_x" + a + ", __gk_x" + b + ")"; h = "__gpucc_max(__gk_y" + a + ", __gk_y" + b + ")"; }
+            const str es = num(size_of(v.ty));
+            P += (i ? ", " : "") + str("__gk_p") + I_; D_ += ", " + l + " * " + es + ", (" + h + " - " + l + " + 1L) * " + es;
         }
         str K;
-        for (auto& n : N) {
-            K += ", " + std::to_string(n.band.size()) + "L";
-            for (size_t d = 0; d < 3; d++) K += d < n.band.size() ? ", " + L[n.band[d]].first.text() + ", __gk_n" + std::to_string(n.band[d]) : str(", 0L, 1L");
-        }
-        std::vector<str> seen;
+        for (int n : ks) { const Nest& x = N[n]; K += ", " + num((long)x.band.size()); for (size_t d = 0; d < 3; d++) K += d < x.band.size() ? ", " + ptext(L[x.band[d]].first) + ", __gk_n" + std::to_string(x.band[d]) : str(", 0L, 1L"); str r; for (size_t i = 0; i < 4; i++) K += ", " + (i < x.red.size() ? num(x.red[i].op == '+' ? 1 : x.red[i].op == '>' ? 2 : 3) : "0L"); }
+        std::vector<str> seen; str boxes; int nbox = 0;
         for (auto& a : A) if (a.write) {
-            const Shape& sh = shape[a.a]; const int es = size_of(env[a.a].ty); const size_t k = a.subs.size();
-            if (k > 4) return fail("more than four dimensions");
-            str off = "0L"; std::vector<str> cnt, str_;
-            for (size_t d = 0; d < k; d++) {
-                const str lo = range(a.subs[d], a.loops, false), hi = range(a.subs[d], a.loops, true);
-                off += " + " + lo + " * " + sh.stride[d].text(); cnt.push_back("(" + hi + " - " + lo + " + 1L)"); str_.push_back(sh.stride[d].text() + " * " + std::to_string(es) + "L");
-            }
-            str b = ", (" + off + ") * " + std::to_string(es) + "L, " + cnt[k - 1] + " * " + std::to_string(es) + "L";
-            for (size_t d = 0; d < 3; d++) b += d + 1 < k ? ", " + cnt[d] + ", " + str_[d] : str(", 1L, 0L");
-            for (size_t i = 0; i < arrays.size(); i++) if (arrays[i] == a.a || (!swap_a.empty() && ((arrays[i] == swap_a && a.a == swap_b) || (arrays[i] == swap_b && a.a == swap_a)))) {
-                const str r = ", " + std::to_string(i) + "L" + b;
-                if (!contains(seen, r)) { seen.push_back(r); boxes += r; nbox++; }
-            }
+            bool covered = false; for (auto& b : A) covered |= b.nest == a.nest && b.write && b.sure() && b.arr == a.arr && b.subs == a.subs;
+            if (covered && !a.sure()) continue;
+            const Shape& sh = shape[a.arr]; const int es = size_of(S[a.arr].ty); const size_t k = a.subs.size(); str off = "0L"; std::vector<str> cnt, st;
+            for (size_t d = 0; d < k; d++) { const str x = range(a.subs[d], false), y = range(a.subs[d], true); off += " + " + x + " * " + ptext(sh.stride[d]); cnt.push_back("(" + y + " - " + x + " + 1L)"); st.push_back(ptext(sh.stride[d]) + " * " + num(es)); }
+            str r = ", " + num(aidx(a.arr)) + ", (" + off + ") * " + num(es) + ", " + cnt[k - 1] + " * " + num(es);
+            for (size_t d = 0; d < 3; d++) r += d + 1 < k ? ", " + cnt[d] + ", " + st[d] : str(", 1L, 0L");
+            r += a.sure() ? ", 0L" : ", 1L";
+            if (std::find(seen.begin(), seen.end(), r) == seen.end()) { seen.push_back(r); boxes += r; nbox++; }
         }
-        str IV, FV;
-        for (auto& n : iv) IV += ", (long)(" + n + ")";
-        for (auto& n : fv) FV += ", (double)(" + n + ")";
-        // the estimate: ns of one step on the CPU at its best, and on the GPU. The weights are floating-point operations.
-        bool dbl = false; for (auto& n : arrays) dbl |= size_of(env[n].ty) == 8;
-        str lat = "0.0";
-        for (auto& n : N) for (size_t l = (size_t)n.band.back() + 1; l < L.size() && L[l].t0 < n.t1; l++) lat += " + 500.0 * (double)__gk_n" + std::to_string(l);
-        long ia = -1, ib = -1;
-        for (size_t i = 0; i < arrays.size(); i++) { if (arrays[i] == swap_a) ia = (long)i; if (arrays[i] == swap_b) ib = (long)i; }
-        o += "if (" + inside + ") {\nvoid* const __gk_P[] = {" + P + "};\nconst double __gk_F[] = {(" + cpu + ") * " + (dbl ? "0.035" : "0.0175") + ", __gk_w * " + (dbl ? "0.004" : "0.002") + " + " + lat + FV + "};\n";
-        o += "const long __gk_D[] = {" + std::to_string(arrays.size()) + "L, " + std::to_string(N.size()) + "L, " + std::to_string(nbox) + "L, " + std::to_string(iv.size()) + "L, " + std::to_string(fv.size()) + "L, " +
-             time.first.text() + ", __gk_s, " + std::to_string(ia) + "L, " + std::to_string(ib) + "L, " + std::to_string(id) + "L" + D_ + K + boxes + IV + "};\n";
-        o += "__gk_ok = gpucc_rt_region_p(__gpucc_gk_code, sizeof __gpucc_gk_code, __gk_P, __gk_D, __gk_F) == 0;\n} } } if (__gk_ok) {";
-        std::map<str, str> fin; std::vector<str> order;
-        for (size_t i = 0; i <= L.size(); i++) { const Loop& l = i < L.size() ? L[i] : time; if (!l.decl) { if (!fin.count(l.v)) order.push_back(l.v); fin[l.v] = l.last.plus(Poly::num(l.dir)).text(); } }
-        // the pointers: after an odd number of steps they have changed places
-        if (!swap_a.empty()) {
-            const str t = str(cname(env[swap_a].ty));
-            o += " const long __gk_s = " + time.count().text() + "; void* __gk_x = (void*)" + swap_a + "; void* __gk_y = (void*)" + swap_b + ";";
-            o += " if (__gk_s & 1) { " + swap_a + " = __gk_y; " + swap_b + " = __gk_x; }";
-            if (!swap_decl) o += " " + swap_t + " = (__gk_s & 1) ? __gk_x : __gk_y;";
+        bool dbl = false; for (int a : arrays) dbl |= size_of(S[a].ty) == 8;
+        const str cw = dbl ? "0.05" : "0.025";
+        // memory traffic: every nest runs over its arrays; what does not fit the inner caches costs 0.01 ns a byte
+        str mem = "0.0";
+        for (int n : ks) { std::set<int> use; for (auto& a : A) if (a.nest == n) use.insert(aidx(a.arr)); for (int i : use) mem += " + " + std::to_string(size_of(S[arrays[i]].ty)) + ".0 * (double)(__gk_y" + std::to_string(i) + " - __gk_x" + std::to_string(i) + ")"; }
+        o += "const double __gk_m = " + mem + ";\n";
+        o += "if (" + inside + ") {\nvoid* const __gk_P[] = {" + P + "};\nconst double __gk_F[] = {(" + cpu + ") * " + cw + " + (__gk_m > 4e6 ? 0.01 * __gk_m : 0.0) + (0.0" + hostw_ + ") * 0.3, __gk_w * " + (dbl ? "0.004" : "0.002") + " + " + lat + ", (0.0" + hostw_ + ") * 0.3};\n";
+        o += "const long __gk_D[] = {" + num((long)arrays.size()) + ", " + num((long)ks.size()) + ", " + num(nbox) + ", " + num((long)slots_i.size()) + ", " + num((long)slots_f.size()) + ", " + (counted ? ptext(tfirst) : str("0L")) + ", " + (counted || have_steps ? "__gk_s" : "-1L") + ", " +
+             num(nitems) + ", " + num(id) + ", " + num(ia) + ", " + num(ib) + ", " + num(cond >= 0 ? cop : -1) + ", " + num(before) + D_ + K + items + boxes + "};\n";
+        for (size_t i = 0; i < slots_i.size(); i++) o += "__gk_V[" + std::to_string(i) + "] = " + (S[slots_i[i]].k == Sym::OUT ? "(long)(" + S[slots_i[i]].n + ")" : str("0")) + "; ";
+        for (size_t i = 0; i < slots_f.size(); i++) o += "__gk_W[" + std::to_string(i) + "] = " + (S[slots_f[i]].k == Sym::OUT ? "(double)(" + S[slots_f[i]].n + ")" : str("0")) + "; ";
+        o += "\nreturn gpucc_rt_region_p(__gpucc_gk_code, sizeof __gpucc_gk_code, __gk_P, __gk_D, __gk_F, __gk_V, __gk_W, " + (ops ? hname : str("0")) + ");\n} }\nreturn 0;\n}\n";
+        host += o;
+        o = "{ const long* __gk_r = 0; if (" + g + ") { void* const __gk_ap[] = {" + ap + "}; const long __gk_ai[] = {" + ai + "}; const double __gk_af[] = {" + af + "}; __gk_r = " + tname + "(__gk_ap, __gk_ai, __gk_af); } if (__gk_r) {";
+        // ---- what the loop leaves in scalars: the last part of the step that sets each decides ----
+        std::map<int, str> fin;
+        auto slot = [&](int s) { const auto& v = is_fp(S[s].ty) ? slots_f : slots_i; return str("(") + cname(S[s].ty) + (is_fp(S[s].ty) ? ")((const double*)(__gk_r + 64))[" : ")__gk_r[") + std::to_string(std::find(v.begin(), v.end(), s) - v.begin()) + "]"; };
+        for (auto& i : I) {
+            if (i.k == Item::HOST) { std::set<int> v; for (int s : i.st) setters(s, v); for (int s : v) fin[s] = slot(s); }
+            if (i.k != Item::NEST) continue;
+            for (auto& r : N[i.nest].red) fin[r.sym] = slot(r.sym);
+            for (int s : N[i.nest].priv) { fin.erase(s); if (S[s].counter && !dead(s)) for (auto& l : L) if (l.nest == i.nest && l.sym == s && l.rect) fin[s] = ptext(l.last.plus(Poly::num(l.step))); }
         }
-        for (auto& v : order) o += " " + v + " = " + fin[v] + ";";
+        if (counted && !tdecl) fin[tsym] = ptext(tlast.plus(Poly::num(1)));
+        if (sw_a >= 0) {
+            const str n = "__gk_r[" + std::to_string(slots_i.size()) + "] & 1", a = S[sw_a].n, b = S[sw_b].n;
+            o += " void* __gk_x = (void*)" + a + "; void* __gk_y = (void*)" + b + "; if (" + n + ") { " + a + " = __gk_y; " + b + " = __gk_x; }";
+            if (!sw_decl) o += " " + sw_t + " = (" + n + ") ? __gk_x : __gk_y;";
+        }
+        for (auto& f : fin) if (S[f.first].k == Sym::OUT) o += " " + S[f.first].n + " = " + f.second + ";";
         o += " } else ";
         open = o; close = " }";
-        what = "time loop over `" + time.v + "`: " + std::to_string(N.size()) + (N.size() == 1 ? " nest, " : " nests, ") + std::to_string(arrays.size()) + (arrays.size() == 1 ? " array" : " arrays");
-        for (auto& n : N) { what += &n == &N[0] ? "; parallel over " : " | "; for (size_t i = 0; i < n.band.size(); i++) what += (i ? "," : "") + L[n.band[i]].v; }
+        uint32_t fnm = fn; { int n = 0; while (fnm > 0) { fnm--; if (F.is(fnm, ")")) n++; if (F.is(fnm, "(") && --n == 0) break; } }
+        what = "in `" + str(fnm ? F.tx(fnm - 1) : sv()) + "`, " + (counted ? "time loop over `" + S[tsym].n + "`: " : str("time loop: ")) + std::to_string(ks.size()) + (ks.size() == 1 ? " nest, " : " nests, ") + std::to_string(arrays.size()) + (arrays.size() == 1 ? " array" : " arrays") + (ops ? ", a part on the host" : "");
+        for (int n : ks) { what += n == ks[0] ? "; parallel over " : " | "; for (size_t i = 0; i < N[n].band.size(); i++) what += (i ? "," : "") + S[L[N[n].band[i]].sym].n; }
         return true;
     }
 };
 
 inline const char* kernel_prologue() {
-    return "#define __gk_global __attribute__((address_space(1)))\n"
-           "struct __gk_args { __gk_global void* buf[12]; long iv[30]; double fv[16]; long t, lo[3], n[3]; __gk_global unsigned* nan; };\n";
+    return R"(#define __gk_global __attribute__((address_space(1)))
+#define __gk_fn __attribute__((device, always_inline)) static inline
+#define __gk_lowest (-9223372036854775807L - 1L)
+#define __gk_highest 9223372036854775807L
+struct __gk_args { __gk_global void* buf[12]; long off[12], len[12], iv[40]; double fv[24]; long t, lo[3], n[3]; __gk_global unsigned* flag; __gk_global long* cell; };
+// an access that is not certain to happen: inside the memory that was copied, or not at all
+template <class T> __gk_fn __gk_global T* __gk_in(__gk_global T* p, const __gk_args& a, int k, bool& bad) {
+    __gk_global char* b = (__gk_global char*)a.buf[k] + a.off[k]; __gk_global char* q = (__gk_global char*)p;
+    if (q < b || q + sizeof(T) > b + a.len[k]) { bad = true; return (__gk_global T*)b; }
+    return p;
+}
+__gk_fn void __gk_pos(long v, long limit, bool& bad) { if (v < 0 || v >= limit) bad = true; }
+// a division the processor traps on is left to the program's own loop
+template <class T> __gk_fn bool __gk_traps(T a, T b) { return b == 0 || ((T)-1 < (T)0 && b == (T)-1 && a == (T)((T)1 << (sizeof(T) * 8 - 1))); }
+template <class T> __gk_fn T __gk_div(T a, T b, bool& bad) { if (__gk_traps<T>(a, b)) { bad = true; return 0; } return a / b; }
+template <class T> __gk_fn T __gk_mod(T a, T b, bool& bad) { if (__gk_traps<T>(a, b)) { bad = true; return 0; } return a % b; }
+// so is a conversion that does not fit, whose result differs between processors
+template <class T> __gk_fn T __gk_toint(double x, bool& bad) {
+    const bool sg = (T)-1 < (T)0; const double top = (double)(1ul << (sizeof(T) * 8 - 1)) * (sg ? 1.0 : 2.0);
+    if (!(x < top && (sg ? (sizeof(T) == 8 ? x >= -top : x > -top - 1.0) : x > -1.0))) { bad = true; return 0; }
+    return (T)x;
+}
+// the square root rounded correctly, as the processor does it: the right one is the s for which x lies
+// between s times its two neighbours
+__gk_fn double __gk_sqrt(double x) {
+    if (!(x > 0.0) || x == __builtin_inf()) return x == 0.0 || x > 0.0 ? x : __builtin_nan("");
+    double k = 1.0;
+    if (x < 0x1p-900) { x *= 0x1p200; k = 0x1p-100; } else if (x > 0x1p900) { x *= 0x1p-200; k = 0x1p100; }
+    double s = __builtin_sqrt(x);
+    for (int i = 0; i < 2; i++) {
+        const long b = __builtin_bit_cast(long, s); const double lo = __builtin_bit_cast(double, b - 1), hi = __builtin_bit_cast(double, b + 1);
+        if (__builtin_fma(s, lo, -x) >= 0.0) s = lo; else if (__builtin_fma(s, hi, -x) < 0.0) s = hi;
+    }
+    return s * k;
+}
+__gk_fn float __gk_sqrtf(float x) { return (float)__gk_sqrt((double)x); }
+// largest and smallest: numbers as integers in the same order (-0 and 0 are one)
+__gk_fn long __gk_key(double x) { const long b = __builtin_bit_cast(long, x); return b < 0 ? __gk_lowest - b : b; }
+__gk_fn long __gk_key(float x) { return __gk_key((double)x); }
+__gk_fn long __gk_key(int x) { return x; }
+__gk_fn long __gk_key(unsigned x) { return x; }
+__gk_fn long __gk_key(long x) { return x; }
+template <class T> __gk_fn void __gk_ext(T x, long& r, bool up) { if (x != x) return; const long k = __gk_key(x); if (up ? k > r : k < r) r = k; }
+)";
 }
 
-// Is there a `for` whose body starts with another `for` and holds none of the characters that no accepted
-// loop contains? Spares nearly every file the full pass. Lines that start with # (pragmas) are skipped.
+// Can the text hold a loop this pass takes? Spares nearly every file the full pass: a loop without
+// strings, characters, `->`, return, goto or switch, that holds a `for` or calls a
+// function that does, and calls nothing from outside the file.
+// Lines that start with # (pragmas) are skipped.
 inline bool maybe(sv s) {
-    auto idc = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9'); };
-    const size_t n = s.size();
-    auto skip = [&](size_t i, bool brace) { for (; i < n; i++) { if (s[i] == '#') { while (i < n && s[i] != '\n') i++; } else if (!(s[i] == ' ' || (s[i] >= 9 && s[i] <= 13) || (brace && (s[i] == '{' || s[i] == ';')))) break; } return i; };
-    auto word = [&](size_t i) { return i + 3 < n && s.compare(i, 3, "for") == 0 && !idc(s[i + 3]) && (i == 0 || !idc(s[i - 1])); };
-    const char* b = s.data();
-    for (const char* q = b; (q = (const char*)memmem(q, n - (size_t)(q - b), "for", 3)); q += 3) {
-        size_t i = (size_t)(q - b);
-        if (!word(i)) continue;
-        i = skip(i + 3, false);
-        if (i >= n || s[i] != '(') continue;
-        int d = 0; const size_t e = std::min(n, i + 512);
-        for (; i < e; i++) { if (s[i] == '(') d++; else if (s[i] == ')' && --d == 0) break; }
-        if (i >= e) continue;
-        const size_t body = i + 1;
-        if (!word(skip(body, true))) continue;
-        bool fine = true; d = 0;
-        for (i = skip(body, false); i < n && i < body + 65536; i++) {
-            const char c = s[i];
-            if (c == '#') { while (i < n && s[i] != '\n') i++; continue; }
-            if (c == '{') d++; else if (c == '}') { if (--d <= 0) break; } else if (c == ';' && d == 0) { bool in = false; for (size_t k = body, p = 0; k < i; k++) { p += s[k] == '('; p -= s[k] == ')'; in = p > 0; } if (!in) break; }
-            if (c == '?' || c == '!' || c == '&' || c == '|' || c == '^' || c == '~' || c == '%' || c == '"' || c == '\'' || c == ':' || c == '\\' ||
-                (c == '-' && i + 1 < n && s[i + 1] == '>') || (c == 'i' && s.compare(i, 2, "if") == 0 && !idc(s[i - 1]) && !idc(s[i + 2]))) { fine = false; break; }
+    static const struct Tab { bool id[256] = {}; Tab() { for (int c = 0; c < 256; c++) id[c] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9'); } } tab;
+    const size_t n = s.size(); const char* b = s.data();
+    auto idc = [&](size_t i) { return i < n && tab.id[(unsigned char)b[i]]; };
+    auto word = [&](size_t i, const char* w, size_t l) { return i + l <= n && memcmp(b + i, w, l) == 0 && !idc(i + l) && (i == 0 || !idc(i - 1)); };
+    // A definition of the function in this text; loops: one with a loop and nothing that rules it out.
+    // It has to stand before the loop, at `end`; a later question goes on where the last one stopped.
+    struct Def { int r = 0; size_t upto = 0; };                // r: 0 none, 1 there, 2 with a loop
+    std::unordered_map<sv, Def> known;
+    auto function = [&](sv w, size_t end) {
+        Def& f = known[w];
+        if (f.r || f.upto >= end) return f.r;
+        int r = 0;
+        for (const char* q = b + f.upto; !r && q < b + end && (q = (const char*)memmem(q, end - (size_t)(q - b), w.data(), w.size())); q += w.size()) {
+            size_t i = (size_t)(q - b); if (!word(i, w.data(), w.size())) continue;
+            for (i += w.size(); i < n && b[i] == ' '; i++) {}
+            if (i >= n || b[i] != '(') continue;
+            int d = 0; for (; i < n; i++) { if (b[i] == '(') d++; else if (b[i] == ')' && --d == 0) break; }
+            for (i++; i < n && (b[i] == ' ' || b[i] == '\n'); i++) {}
+            if (i >= n || b[i] != '{') continue;
+            bool loop = false, fine = true;
+            for (d = 0; i < n && fine; i++) {
+                const char c = b[i];
+                if (c == '{') d++; else if (c == '}') { if (--d == 0) break; }
+                else if (c == '"' || c == '\'' || (c == '-' && i + 1 < n && b[i + 1] == '>')) fine = false;
+                else if (c == 'f' && word(i, "for", 3)) loop = true;
+            }
+            r = loop && fine ? 2 : 1;
         }
-        if (fine) return true;
+        f.upto = end;
+        return f.r = r;
+    };
+    std::vector<sv> stats, values;                             // calls that are statements, and inside expressions
+    auto loop_at = [&](size_t i, size_t kw) {
+        int par = 0, br = 0; bool inner = false, head = kw != 2;    // head: still in the header
+        stats.clear(); values.clear();
+        const size_t start = i;
+        auto verdict = [&] {                                    // the cheap questions are answered; now the others
+            if (!inner && stats.empty()) return false;
+            for (sv w : stats) { const int f = function(w, start); if (!f) return false; inner |= f == 2; }
+            if (!inner) return false;
+            for (sv w : values) if (!function(w, start)) return false;
+            return true;
+        };
+        const size_t e = std::min(n, i + 65536);
+        for (i += kw; i < e; i++) {
+            const char c = b[i];
+            if (c == '"' || c == '\'' || c == '\\' || c == '@' || c == '`') return false;
+            if (c == '#') { while (i < e && b[i] != '\n') i++; continue; }
+            if (c == '-' && i + 1 < e && b[i + 1] == '>') return false;
+            if (c == '.' && idc(i + 1) && !(b[i + 1] >= '0' && b[i + 1] <= '9') && !(b[i - 1] >= '0' && b[i - 1] <= '9')) return false;       // a member
+            if (c == '(') par++;
+            else if (c == ')') { if (--par == 0 && head) head = false; }
+            else if (c == '{') br++;
+            else if (c == '}') { if (--br <= 0) return verdict(); }
+            else if (c == ';' && par == 0 && br == 0) return verdict();
+            else if (tab.id[(unsigned char)c] && !idc(i - 1)) {
+                size_t j = i; while (idc(j)) j++;
+                const sv w = s.substr(i, j - i);
+                if (w == "return" || w == "goto" || w == "switch" || w == "sizeof" || w == "struct") return false;
+                if (!head && w == "for") inner = true;
+                size_t k = j; while (k < e && b[k] == ' ') k++;
+                if (k < e && b[k] == '(' && w != "for" && w != "if" && w != "while" && !math_name(w) && !(c >= '0' && c <= '9')) (par == 0 ? stats : values).push_back(w);
+                i = j - 1;
+            }
+        }
+        return false;
+    };
+    for (const char* w : {"for", "do", "while"}) {
+        const size_t l = strlen(w);
+        for (const char* q = b; (q = (const char*)memmem(q, n - (size_t)(q - b), w, l)); q += l) { const size_t i = (size_t)(q - b); if (word(i, w, l) && loop_at(i, l)) return true; }
     }
     return false;
 }
@@ -883,38 +1583,49 @@ inline int rewrite(sv src, str& out, const KernelCompiler& cc, std::vector<str>*
     int d = 0;
     for (size_t i = 0; i < toks.size(); i++) { const char c = toks[i].kind == T_PUNCT ? src[toks[i].off] : 0; if (c == '}') d--; depth[i] = d; if (c == '{') d++; }
     const Index index(src, toks, depth);
-    std::vector<gpucc_offload::Match> ms; str kernels; uint32_t fn = 0;
+    const File file(src, toks, depth, index);
+    std::vector<std::pair<size_t, str>> put;      // text to insert, by place
+    std::vector<str> lines; str kernels; uint32_t fn = 0; int found = 0;
     for (uint32_t i = 0; i < toks.size(); i++) {
         if (toks[i].kind == T_PUNCT && src[toks[i].off] == '{' && depth[i] == 0) fn = i;
-        if (toks[i].kind != T_ID || toks[i].len != 3 || depth[i] < 1 || src.compare(toks[i].off, 3, "for") != 0) continue;
-        {   // a matrix multiply is the other pass's
+        if (toks[i].kind != T_ID || depth[i] < 1) continue;
+        const sv w = file.tx(i);
+        if (w != "for" && w != "do" && w != "while") continue;
+        if (w == "for") {   // a matrix multiply is the other pass's
             gpucc_offload::Parser mm(src, toks, opt); gpucc_offload::Match m;
             if (mm.match(i, m)) { i = m.t1 - 1; continue; }
         }
-        Region r(src, toks, depth, index);
-        if (!r.match(i, fn, (int)ms.size())) { if (report && r.looked_like && r.why != "stores whose place depends on the step" && r.why != "too little work" && r.why.compare(0, 13, "a single pass") != 0) report->push_back("time loop at `" + str(src.substr(toks[i].off, 40)) + "...` stays on the CPU: " + r.why); continue; }
-        gpucc_offload::Match m; m.t0 = r.t0; m.t1 = r.t1; m.guard_open = r.open; m.guard_close = r.close; m.what = r.what;
-        kernels += r.kernels;
+        Region r(file);
+        if (!r.match(i, fn, found)) {
+            if (report && r.looked_like && r.why != "stores whose place depends on the step" && r.why != "too little work" && r.why.compare(0, 13, "a single pass") != 0)
+                report->push_back("time loop at `" + str(src.substr(toks[i].off, 40)) + "...` stays on the CPU: " + r.why);
+            continue;
+        }
+        if (!r.host.empty()) {                    // in front of the function
+            uint32_t p = fn; int n = 0;
+            while (p > 0) { p--; if (file.is(p, ")")) n++; if (file.is(p, "(") && --n == 0) break; }
+            while (p > 0 && depth[p - 1] == 0 && !file.is(p - 1, ";") && !(file.is(p - 1, "}"))) p--;
+            put.push_back({toks[p].off, r.host});
+        }
+        put.push_back({toks[r.t0].off, r.open}); put.push_back({toks[r.t1 - 1].off + toks[r.t1 - 1].len, r.close});
+        lines.push_back(r.what); kernels += r.kernels; found++;
         i = r.t1 - 1;
-        ms.push_back(m);
     }
-    if (ms.empty()) return 0;
+    if (!found) return 0;
     str why; const str code = cc(kernel_prologue() + kernels, why);
-    if (code.empty()) { if (report) report->push_back(std::to_string(ms.size()) + " time loop(s) stay on the CPU: " + why); return 0; }
+    if (code.empty()) { if (report) report->push_back(std::to_string(found) + " time loop(s) stay on the CPU: " + why); return 0; }
+    if (report) report->insert(report->end(), lines.begin(), lines.end());
     out.clear();
-    out += "__attribute__((weak)) int (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*) = 0; __attribute__((weak)) double gpucc_rt_region_min = 1e300; "
+    out += "typedef long (*__gpucc_gk_hostfn)(long, void* const*, long*, double*, long, const long*); "
+           "__attribute__((weak)) const long* (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*, long*, double*, __gpucc_gk_hostfn) = 0; __attribute__((weak)) double gpucc_rt_region_min = 1e300; "
            "static inline long __gpucc_min(long a, long b) { return a < b ? a : b; } static inline long __gpucc_max(long a, long b) { return a > b ? a : b; }\n"
            "static const unsigned long __gpucc_gk_code[] = {";
     for (size_t i = 0; i < code.size(); i += 8) { unsigned long v = 0; memcpy(&v, code.data() + i, std::min<size_t>(8, code.size() - i)); char b[24]; snprintf(b, sizeof b, "%#lx,", v); out += b; }
     out += "};\n";
+    std::stable_sort(put.begin(), put.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     size_t at = 0;
-    for (auto& m : ms) {
-        const size_t b = toks[m.t0].off, e = toks[m.t1 - 1].off + toks[m.t1 - 1].len;
-        out.append(src.substr(at, b - at)); out += m.guard_open; out.append(src.substr(b, e - b)); out += m.guard_close;
-        at = e;
-        if (report) report->push_back(m.what);
-    }
+    for (auto& p : put) { out.append(src.substr(at, p.first - at)); out += p.second; at = p.first; }
     out.append(src.substr(at));
-    return (int)ms.size();
+    return found;
 }
 }  // namespace gpucc_nest

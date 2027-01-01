@@ -115,8 +115,9 @@ struct CliOpts {
     bool fcommon = false;   // -fcommon: tentative definitions are common symbols (the default is -fno-common, as in gcc 10+)
     bool vectorize_report = false;                                                               // -fvectorize-report
     bool ptr32_check = true;       // -fno-ptr32-check: no range test when a 32-bit pointer is stored (docs/ptr32.md)
-    // Small pointers chosen by the compiler when the inputs are the whole program (docs/ptr32.md): on by default except at -O0;
-    // -fno-ptr32 / GPUCC_PTR32=0 turn it off, -fptr32 / GPUCC_PTR32=1 on. 1 = asked for, 0 = off, -1 = not said.
+    // Small pointers chosen by the compiler when the inputs are the whole program (docs/ptr32.md): only with
+    // -fptr32 / GPUCC_PTR32=1. Off by default since 2026-12-31: random programs that look at a structure's layout found wrong choices.
+    // 1 = asked for, 0 = off, -1 = not said.
     int  ptr32_auto = getenv("GPUCC_PTR32") ? (getenv("GPUCC_PTR32")[0] == '1' ? 1 : 0) : -1;
     bool ptr32_report = false;
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
@@ -269,9 +270,9 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
-        "  -fno-ptr32             Do not store pointers in 4 bytes where that is proven safe and pays (docs/ptr32.md; on by\n"
-        "                         default except at -O0 when all files of the program are in one invocation;\n"
-        "                         -fptr32-report says what was taken and why not)\n"
+        "  -fptr32                Store pointers in 4 bytes where that pays (docs/ptr32.md), when all files of the program\n"
+        "                         are in one invocation. Experimental: off by default, wrong choices are still being found;\n"
+        "                         -fptr32-report says what was taken and why not\n"
         "  -fno-gpu-offload       Do not let matrix multiplies and time-stepped loop nests use the GPU (docs/gpu-offload.md;\n"
         "                         on by default except at -O0 and in kernel mode; -fgpu-offload-report lists the nests)\n"
         "  -fidle-cores           Calls that write no memory may run at the same time on idle cores\n"
@@ -754,6 +755,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             be_preload.t = std::thread([]() { { GpuccRtStart rt_start; cudaFree(0); } gpu_backend_arch_d_preload(); });
     }
 
+    gpu_frontend_set_unsigned_char((opt.compile_flags & CF_UNSIGNED_CHAR) != 0u);
     auto wall_t0 = std::chrono::high_resolution_clock::now();
     CompileProfile tot{};
     tot.total_tus = (uint32_t)opt.inputs.size();
@@ -1748,7 +1750,7 @@ static int run_daemon_server(const std::string& sock_path) {
 
 // Can small pointers be chosen for this command? Every byte of the program must be in the inputs.
 static bool ptr32_whole_program(const CliOpts& opt) {
-    if (opt.ptr32_auto == 0 || (opt.ptr32_auto < 0 && opt.opt_level0) || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
+    if (opt.ptr32_auto <= 0 || opt.ptr32_form == P32_OFF || !opt.strict_aliasing || opt.arch != ARCH_D_IR_PIPELINE) return false;
     if (!opt.link_inputs.empty() || opt.prof_instrument || opt.gpu_offload == 1 || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
@@ -1832,6 +1834,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
             const std::string lib = offload_lib_dir() + "/libgpucc_offload.o";
             if (want && ::access(lib.c_str(), R_OK) == 0) {
                 args.push_back(lib);
+                if (!opt.gpu_kernel_files.empty()) args.push_back(offload_lib_dir() + "/libgpucc_offload_kernel.o");   // their route is a file of its own
                 args.push_back("-ldl");
                 args.push_back("-lpthread");
             } else if (want && opt.gpu_offload == 1) {

@@ -1,43 +1,36 @@
-/* Run-time library for gpucc -fgpu-offload. See gpucc_offload.h for the interface and
- * docs/gpu-offload.md for the design.
+/* Run-time library for GPU offload in programs compiled by gpucc. See gpucc_offload.h for the interface
+ * and docs/gpu-offload.md for the design.
  *
- * The GPU libraries (HIP and rocBLAS) are loaded with dlopen on first use, so a program linked with
- * this library starts and runs on a machine that has neither: every call then returns
- * GPUCC_RT_NO_GPU and the program's own loops do the work.
+ * This is the program's side: it decides whether the GPU is worth it, and checks that nothing speaks
+ * against it. The GPU itself is used by a helper process (gpucc_offload_helper.c), an executable that this
+ * library carries inside and starts from memory. When the helper fails, is killed or does not answer,
+ * the call returns nonzero, nothing of the program's has been changed, and the program's own loop does
+ * the work.
  *
  * Environment:
  *   GPUCC_OFFLOAD=0            never use the GPU
- *   GPUCC_OFFLOAD_MIN=<count>  send every multiply of at least this many steps (n*m*k) to the GPU,
- *                              instead of asking the cost model below
+ *   GPUCC_OFFLOAD_MIN=<count>  send every multiply of at least this many steps (n*m*k), and every time loop of
+ *                              this many operations, to the GPU instead of asking the cost model below
  *   GPUCC_OFFLOAD_MIN_FIRST=<count>  with GPUCC_OFFLOAD_MIN: start the GPU only when the multiplies
  *                              that qualified so far add up to this many steps
- *   GPUCC_OFFLOAD_WARM=1       start the GPU from a background thread when the program starts
- *   GPUCC_OFFLOAD_MAX_MB=<mb>  largest total size of the three matrices (default 4096)
+ *   GPUCC_OFFLOAD_WARM=1       start the GPU when the program starts
+ *   GPUCC_OFFLOAD_MAX_MB=<mb>  largest total size of the arrays of one call (default 4096)
+ *   GPUCC_OFFLOAD_RESERVE_MB=<mb>   device memory that must stay free after the call's buffers (default 2048)
  *   GPUCC_OFFLOAD_ROCM_LIB=<dir>  directory holding libamdhip64.so and librocblas.so; when set, no
  *                              other place is tried
  *   GPUCC_OFFLOAD_VERBOSE=1    one line on stderr per call; 2 adds timings
- *   GPUCC_OFFLOAD_MIN_CPUS=<n> the GPU is not started when the process may run on fewer CPUs than
- *                              this (default 1: no limit). Before the start-up guard below, a
- *                              process pinned to one CPU hung every time in the HIP runtime.
- * For gpucc_rt_kernel (docs/llm-gpu-kernels.md) also:
- *   GPUCC_OFFLOAD_KMIN=<count> replaces every kernel's own smallest amount of work
- *   GPUCC_OFFLOAD_KERNEL_DIR=<dir>  where the kernel libraries are (nothing else is tried)
- *   GPUCC_OFFLOAD_RESERVE_MB=<mb>   device memory that must stay free after the call's buffers
- *                              (default 2048)
- *   GPUCC_OFFLOAD_WHOLE_COPYBACK=1  copy 'b' arrays back whole instead of only the bytes the kernel
- *                              changed (faster; wrong when another thread writes elements of
- *                              the array that the nest does not touch)
+ *   GPUCC_OFFLOAD_MIN_CPUS=<n> the GPU is not started when the process may run on fewer CPUs than this
  *   GPUCC_OFFLOAD_CHUNK=<count>  testing: steps of a matrix multiply per kernel launch (default 2^34)
- *   GPUCC_OFFLOAD_POISON=1     testing: buffers that are not copied to the device are filled with a
- *                              pattern first, so that a kernel that reads them gives wrong results
+ *   GPUCC_OFFLOAD_TEST=abort:<n> or stop:<n>  testing: the helper fails, or stops answering, at its n-th request
+ *   GPUCC_OFFLOAD_PATIENCE_MS=<ms>   how long an answer may take beyond ten times the estimate (default 10000)
  */
 #define _GNU_SOURCE
 #include "gpucc_offload.h"
-#include "gpucc_offload_mm.h"
-#include <dlfcn.h>
+#include "gpucc_offload_ctl.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/futex.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -45,17 +38,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <xmmintrin.h>
-#if __has_include(<sys/single_threaded.h>)
-#include <sys/single_threaded.h>
-#define SINGLE_THREADED __libc_single_threaded
-#else
-#define SINGLE_THREADED 0
-#endif
 
 /* ---- is the GPU worth it? ----
  * Times in ns, measured on an RX 7900 XTX and one core of a Ryzen 9 8945HX (docs/gpu-offload.md).
@@ -63,174 +54,57 @@
  * towards the CPU. Index: element type 1 float, 2 double, 3 32-bit integer, 4 64-bit integer. */
 static const double CPU_NS_STEP[5] = { 0, 0.047, 0.10, 0.054, 1.5 };
 static const double GPU_NS_STEP[5] = { 0, 0.001, 0.004, 0.001, 0.002 };
-static const double GPU_NS_BYTE = 0.12, GPU_NS_CALL = 250e3, GPU_NS_START = 110e6, GPU_NS_LAUNCH = 6e3;
-#ifndef GPUCC_OFFLOAD_DEFAULT_MIN_FIRST
-#define GPUCC_OFFLOAD_DEFAULT_MIN_FIRST 1e8     /* the kernels of -fgpu-kernels, in their own unit of work */
-#endif
-#ifndef GPUCC_ROCM_LIBDIR
-#define GPUCC_ROCM_LIBDIR ""
-#endif
+static const double GPU_NS_BYTE = 0.12, GPU_NS_CALL = 250e3, GPU_NS_START = 110e6, GPU_NS_LAUNCH = 6e3, GPU_NS_SYNC = 40e3;
 
-static long cube_root_floor(double v) {
-    long r = 1;
-    while ((double)(r + 1) * (double)(r + 1) * (double)(r + 1) <= v) r++;
-    return r;
-}
-
-static double g_min_work = -1;   /* GPUCC_OFFLOAD_MIN; negative: the cost model decides */
-static double g_missed_ns;        /* what the GPU would have saved so far, had it been running */
-static int g_nan_seen;
-static double g_chunk = 17179869184.0;   /* steps of one launch, GPUCC_OFFLOAD_CHUNK */
-static double g_min_first = GPUCC_OFFLOAD_DEFAULT_MIN_FIRST, g_pending_work;
-long gpucc_rt_gemm_min_dim = 128; /* reset by rt_config */
-int (*gpucc_rt_mm_p)(int, int, int, int, long, long, long, double, long, const void*, long, const void*, long, double, long, void*, long) = gpucc_rt_mm;
-static double g_max_bytes = 4096.0 * 1048576.0;
-static int g_verbose, g_disabled, g_warm;
-static void* rt_warm_thread(void* arg);
+static double g_min_work = -1;           /* GPUCC_OFFLOAD_MIN; negative: the cost model decides */
+static double g_min_first = 1e8, g_pending_work;
+static double g_missed_ns;               /* what the GPU would have saved so far, had it been running */
+static double g_max_bytes = 4096.0 * 1048576.0, g_reserve_bytes = 2048.0 * 1048576.0, g_patience_ms = 10000;
+static double g_chunk = 17179869184.0;   /* steps of one launch */
+static int g_verbose, g_disabled, g_warm, g_min_cpus = 1, g_nan_seen, g_test;
 static unsigned long g_n_ok, g_n_refused;
 
-static double g_reserve_bytes = 2048.0 * 1048576.0, g_kmin = -1;
-static int g_poison, g_min_cpus = 1, g_whole_copyback;
-int (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*) = gpucc_rt_region;
-double gpucc_rt_region_min = 5e6; /* operations below which a time loop is not worth a call; reset by rt_config */
-long gpucc_rt_kernel_force; /* nonzero: generated code calls gpucc_rt_kernel whatever the amount of work */
+long gpucc_rt_gemm_min_dim = 128;        /* these are set by rt_config */
+int (*gpucc_rt_mm_p)(int, int, int, int, long, long, long, double, long, const void*, long, const void*, long, double, long, void*, long) = gpucc_rt_mm;
+const long* (*gpucc_rt_region_p)(const void*, long, void* const*, const long*, const double*, long*, double*, long (*)(long, void* const*, long*, double*, long, const long*)) = gpucc_rt_region;
+double gpucc_rt_region_min = 5e6;        /* operations below which a time loop is not worth a call */
 
-static void rt_after_fork_in_child(void);
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct gpucc_ctl* c;              /* shared with the helper */
+static int g_state;                      /* 0 no helper, 2 starting, 1 running, -1 not to be tried again */
+static double g_started_at;
+static char* g_stage; static size_t g_stage_cap;
 
+static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+static double env_num(const char* n, double d) { const char* s = getenv(n); return s && *s ? atof(s) : d; }
+
+static void rt_after_fork_in_child(void) {
+    const pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+    g_lock = fresh; g_disabled = 1; g_state = -1; c = NULL;      /* (the shared memory is not mapped in the child) */
+}
+static int start_helper(double need, double patience_ms);
 __attribute__((constructor)) static void rt_config(void) {
     const char* s;
     pthread_atfork(NULL, NULL, rt_after_fork_in_child);
-    if ((s = getenv("GPUCC_OFFLOAD_MIN")) && *s) { g_min_work = atof(s); if (g_min_work < 1) g_min_work = 1; }
-    if ((s = getenv("GPUCC_OFFLOAD_MAX_MB")) && *s) g_max_bytes = atof(s) * 1048576.0;
-    if ((s = getenv("GPUCC_OFFLOAD_VERBOSE")) && *s) g_verbose = atoi(s);
-    if ((s = getenv("GPUCC_OFFLOAD_MIN_FIRST")) && *s) g_min_first = atof(s);
+    g_min_work = env_num("GPUCC_OFFLOAD_MIN", -1);
+    if (g_min_work >= 0 && g_min_work < 1) g_min_work = 1;
+    g_max_bytes = env_num("GPUCC_OFFLOAD_MAX_MB", 4096) * 1048576.0;
+    g_reserve_bytes = env_num("GPUCC_OFFLOAD_RESERVE_MB", 2048) * 1048576.0;
+    g_verbose = (int)env_num("GPUCC_OFFLOAD_VERBOSE", 0);
+    g_min_first = env_num("GPUCC_OFFLOAD_MIN_FIRST", 1e8);
+    g_min_cpus = (int)env_num("GPUCC_OFFLOAD_MIN_CPUS", 1);
+    g_chunk = env_num("GPUCC_OFFLOAD_CHUNK", g_chunk);
+    g_patience_ms = env_num("GPUCC_OFFLOAD_PATIENCE_MS", 10000);
+    if ((s = getenv("GPUCC_OFFLOAD_TEST"))) g_test = !strncmp(s, "abort:", 6) ? atoi(s + 6) : !strncmp(s, "stop:", 5) ? -atoi(s + 5) : 0;
     if ((s = getenv("GPUCC_OFFLOAD")) && s[0] == '0') g_disabled = 1;
-    /* (assigned here as well: a program linked with the shared library uses its own copies of these two) */
-    gpucc_rt_gemm_min_dim = g_disabled ? LONG_MAX : g_min_work >= 0 ? cube_root_floor(g_min_work) : 128;
+    /* (assigned here as well: a program linked with the shared library uses its own copies of these) */
+    long r = 1;
+    while ((double)(r + 1) * (double)(r + 1) * (double)(r + 1) <= g_min_work) r++;
+    gpucc_rt_gemm_min_dim = g_disabled ? LONG_MAX : g_min_work >= 0 ? r : 128;
+    gpucc_rt_region_min = g_disabled ? 1e300 : g_min_work >= 0 ? g_min_work : 5e6;
     gpucc_rt_mm_p = gpucc_rt_mm;
     gpucc_rt_region_p = gpucc_rt_region;
-    gpucc_rt_region_min = g_disabled ? 1e300 : g_min_work >= 0 ? g_min_work : 5e6;
-    if ((s = getenv("GPUCC_OFFLOAD_KMIN")) && *s) { g_kmin = atof(s); gpucc_rt_kernel_force = 1; }
-    if ((s = getenv("GPUCC_OFFLOAD_RESERVE_MB")) && *s) g_reserve_bytes = atof(s) * 1048576.0;
-    if ((s = getenv("GPUCC_OFFLOAD_CHUNK")) && *s) g_chunk = atof(s);
-    if ((s = getenv("GPUCC_OFFLOAD_POISON")) && s[0] == '1') g_poison = 1;
-    if ((s = getenv("GPUCC_OFFLOAD_MIN_CPUS")) && *s) g_min_cpus = atoi(s);
-    if ((s = getenv("GPUCC_OFFLOAD_WHOLE_COPYBACK")) && s[0] == '1') g_whole_copyback = 1;
-    if ((s = getenv("GPUCC_OFFLOAD_WARM")) && s[0] == '1' && !g_disabled) {
-        pthread_t t;
-        if (pthread_create(&t, NULL, rt_warm_thread, NULL) == 0) { pthread_detach(t); g_warm = 1; }
-    }
-}
-
-/* ---- the GPU libraries, by hand: no ROCm header or library is needed to build this file ---- */
-typedef int (*fn_hipInit)(unsigned);
-typedef int (*fn_hipGetDeviceCount)(int*);
-typedef int (*fn_hipMalloc)(void**, size_t);
-typedef int (*fn_hipFree)(void*);
-typedef int (*fn_hipMemcpy)(void*, const void*, size_t, int);
-typedef int (*fn_hipDeviceSynchronize)(void);
-typedef int (*fn_hipMemGetInfo)(size_t*, size_t*);
-typedef int (*fn_create_handle)(void**);
-typedef int (*fn_dgemm)(void*, int, int, int, int, int, const double*, const double*, int, const double*, int,
-                        const double*, double*, int);
-typedef int (*fn_sgemm)(void*, int, int, int, int, int, const float*, const float*, int, const float*, int,
-                        const float*, float*, int);
-typedef int (*fn_hipModuleLoadData)(void**, const void*);
-typedef int (*fn_hipModuleGetFunction)(void**, void*, const char*);
-typedef int (*fn_hipModuleLaunchKernel)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void*, void**, void**);
-enum { HIP_H2D = 1, HIP_D2H = 2, ROCBLAS_N = 111, ROCBLAS_T = 112 };
-
-typedef int (*fn_kernel_run)(void** buf, const long* iv, const double* fv);
-enum { K_MAX_ARR = 16, K_MAX_LIBS = 64 };
-static struct {
-    int state; /* HIP: 0 not tried, 1 ready, -1 failed */
-    int mm;    /* the kernels of gpucc_offload_kernels.hip: 0 not tried, 1 ready, -1 failed */
-    fn_hipModuleLaunchKernel launch;
-    void* mmfn[5][2];
-    int blas;  /* rocBLAS, once HIP is ready: 0 not tried, 1 ready, -1 failed */
-    fn_hipMalloc hipMalloc; fn_hipFree hipFree; fn_hipMemcpy hipMemcpy; fn_hipDeviceSynchronize hipSync;
-    fn_hipMemGetInfo hipMemGetInfo;
-    fn_dgemm dgemm; fn_sgemm sgemm;
-    void* handle;
-    void* kdev[K_MAX_ARR]; size_t kdev_cap[K_MAX_ARR]; /* device buffers of gpucc_rt_kernel, by argument position */
-    void* kstage; size_t kstage_cap;
-    void* ksnap; size_t ksnap_cap;   /* what was sent to the device of the 'b' arrays */
-    struct { char* path; fn_kernel_run run; } klib[K_MAX_LIBS]; int nklib; /* run == NULL: could not be loaded */
-    void* dev[5]; size_t dev_cap[5]; /* device buffers for A, B, C, sums, the NaN flag; small ones are kept between calls */
-    void* stage; size_t stage_cap;   /* host buffer the result lands in before it is copied to C */
-} G;
-static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-
-/* ---- guard against a start-up race in the ROCm 7.10 HSA runtime (docs/amd-toolchain.md) ----
- * While the runtime initialises, inside the first HIP call of the process, it starts two service
- * threads before it has built the lists they wait on. A thread that looks first either waits for
- * ever (the program hangs at its first kernel) or reads through a null pointer. gpucc guards its
- * own start the same way (hip-compat/rt_start_guard.hpp): this library defines pthread_create, and a
- * thread created by a thread that is inside the first HIP call starts with a wait for that call to
- * return (two seconds at most). Every other pthread_create of the program goes straight through.
- * Without the guard a program confined to one CPU hung every time. */
-static __thread int t_in_start;
-static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
-static int s_started;
-struct held { void* (*fn)(void*); void* arg; };
-
-static void* held_thread(void* p) {
-    struct held h = *(struct held*)p;
-    struct timespec until;
-    free(p);
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += 2;
-    pthread_mutex_lock(&s_mu);
-    while (!s_started && pthread_cond_timedwait(&s_cv, &s_mu, &until) == 0) {}
-    pthread_mutex_unlock(&s_mu);
-    return h.fn(h.arg);
-}
-
-__attribute__((weak)) /* a program that defines its own keeps it */
-int pthread_create(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
-    typedef int (*create_fn)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
-    static create_fn real;
-    if (!real) real = (create_fn)dlsym(RTLD_NEXT, "pthread_create");
-    if (!real) return 11; /* EAGAIN */
-    if (!t_in_start) return real(t, attr, fn, arg);
-    struct held* h = malloc(sizeof *h);
-    if (!h) return real(t, attr, fn, arg);
-    h->fn = fn; h->arg = arg;
-    int r = real(t, attr, held_thread, h);
-    if (r != 0) free(h);
-    return r;
-}
-
-static void rt_start_done(void) {
-    t_in_start = 0;
-    pthread_mutex_lock(&s_mu);
-    s_started = 1;
-    pthread_cond_broadcast(&s_cv);
-    pthread_mutex_unlock(&s_mu);
-}
-
-static double now_ms(void) {
-    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
-}
-
-static void* open_lib(const char* dir, const char* name) {
-    char path[4096];
-    if (dir && *dir) { snprintf(path, sizeof path, "%s/%s", dir, name); return dlopen(path, RTLD_NOW | RTLD_GLOBAL); }
-    return dlopen(name, RTLD_NOW | RTLD_GLOBAL);
-}
-
-static void* open_gpu_lib(const char* a, const char* b) {
-    const char* env = getenv("GPUCC_OFFLOAD_ROCM_LIB");
-    void* h;
-    if (env && *env) { h = open_lib(env, a); return h ? h : open_lib(env, b); }
-    if (GPUCC_ROCM_LIBDIR[0]) {
-        if ((h = open_lib(GPUCC_ROCM_LIBDIR, a))) return h;
-        if ((h = open_lib(GPUCC_ROCM_LIBDIR, b))) return h;
-    }
-    h = open_lib(NULL, a);
-    return h ? h : open_lib(NULL, b);
+    if (!g_disabled && (s = getenv("GPUCC_OFFLOAD_WARM")) && s[0] == '1') { start_helper(0, 0); g_warm = g_state > 0; }
 }
 
 /* Free memory of the emptiest AMD card according to the kernel driver; -1 when it does not say.
@@ -259,327 +133,303 @@ static double host_available(void) {
     fclose(f);
     return kb < 0 ? -1 : kb * 1024.0;
 }
-/* Things that make starting a GPU runtime inside somebody else's process a bad idea. */
+/* Why no helper should be started for this process, or NULL. */
 static const char* start_obstacle(void) {
     struct rlimit rl;
+    cpu_set_t set;
     if (access("/dev/kfd", R_OK | W_OK) != 0) return "no usable /dev/kfd";
     if (getrlimit(RLIMIT_AS, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) return "address space is limited";
+    if (getrlimit(RLIMIT_FSIZE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) return "file size is limited";
     if (prctl(PR_GET_SECCOMP, 0, 0, 0, 0) > 0) return "the process is sandboxed";
-    return NULL;
-}
-static int rt_start_locked(void);
-/* The runtime's threads must not take the program's signals, its files must not reach programs the
- * program starts, and a GPU error should come back as an error, not as abort() (that switch is an
- * environment variable: set only while no other thread can be reading the environment). */
-static int rt_init_locked(void) {
-    if (G.state) return G.state;
-    if (g_disabled) return G.state = -1;
-    const char* no = start_obstacle();
-    if (no) {
-        if (g_verbose) fprintf(stderr, "gpucc-offload: GPU not started: %s\n", no);
-        return G.state = -1;
-    }
-    sigset_t all, old;
-    sigfillset(&all);
-    int masked = pthread_sigmask(SIG_SETMASK, &all, &old) == 0;
-    const int single = SINGLE_THREADED;
-    char** before = NULL;                    /* the program's environment: ROCm libraries add variables of their own */
-    size_t nenv = 0;
-    if (single) {
-        while (environ && environ[nenv]) nenv++;
-        before = malloc((nenv + 1) * sizeof *before);
-        if (before) memcpy(before, environ, nenv * sizeof *before);
-        if (before && !getenv("HIP_SKIP_ABORT_ON_GPU_ERROR")) setenv("HIP_SKIP_ABORT_ON_GPU_ERROR", "1", 1);
-    }
-    unsigned char had[128] = { 0 };
-    for (int fd = 0; fd < 1024; fd++) if (fcntl(fd, F_GETFD) != -1) had[fd >> 3] |= (unsigned char)(1 << (fd & 7));
-    int r = rt_start_locked();
-    if (single) {                            /* with more threads a new file or variable may be the program's own */
-        for (int fd = 0; fd < 1024; fd++)
-            if (!(had[fd >> 3] & (1 << (fd & 7)))) { int fl = fcntl(fd, F_GETFD); if (fl != -1) fcntl(fd, F_SETFD, fl | FD_CLOEXEC); }
-        for (size_t i = 0; before && environ && environ[i];) {
-            size_t j = 0, len = strcspn(environ[i], "=");
-            while (j < nenv && strncmp(before[j], environ[i], len + 1) != 0) j++;
-            char name[256];
-            if (j < nenv || len >= sizeof name) { i++; continue; }
-            memcpy(name, environ[i], len); name[len] = 0;
-            unsetenv(name);
-        }
-        free(before);
-    }
-    if (masked) pthread_sigmask(SIG_SETMASK, &old, NULL);
-    return r;
-}
-
-static int rt_start_locked(void) {
-    G.state = -1;
-    {   /* An escape for machines on which HIP does not start reliably in a process confined to a few CPUs. */
-        cpu_set_t set;
-        int n = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : g_min_cpus;
-        if (n < g_min_cpus) {
-            if (g_verbose) fprintf(stderr, "gpucc-offload: the process may use %d CPU(s), fewer than %d: GPU not started\n", n, g_min_cpus);
-            return -1;
-        }
-    }
-    double t0 = now_ms();
-    void* hip = open_gpu_lib("libamdhip64.so", "libamdhip64.so.7");
-    if (!hip) { if (g_verbose) fprintf(stderr, "gpucc-offload: no HIP runtime (%s)\n", dlerror()); return -1; }
-    fn_hipInit hipInit = (fn_hipInit)dlsym(hip, "hipInit");
-    fn_hipGetDeviceCount hipGetDeviceCount = (fn_hipGetDeviceCount)dlsym(hip, "hipGetDeviceCount");
-    G.hipMalloc = (fn_hipMalloc)dlsym(hip, "hipMalloc");
-    G.hipFree = (fn_hipFree)dlsym(hip, "hipFree");
-    G.hipMemcpy = (fn_hipMemcpy)dlsym(hip, "hipMemcpy");
-    G.hipSync = (fn_hipDeviceSynchronize)dlsym(hip, "hipDeviceSynchronize");
-    G.hipMemGetInfo = (fn_hipMemGetInfo)dlsym(hip, "hipMemGetInfo");
-    if (!hipInit || !hipGetDeviceCount || !G.hipMalloc || !G.hipFree || !G.hipMemcpy || !G.hipSync || !G.hipMemGetInfo) {
-        if (g_verbose) fprintf(stderr, "gpucc-offload: GPU libraries lack a needed function\n");
-        return -1;
-    }
-    int ndev = 0;
-    t_in_start = 1;
-    int st = hipInit(0) != 0 || hipGetDeviceCount(&ndev) != 0;
-    void* probe = NULL;                       /* the runtime itself starts in the first call that needs the device */
-    if (!st && ndev >= 1 && G.hipMalloc(&probe, 64) == 0 && probe) G.hipFree(probe);
-    rt_start_done();
-    if (st || ndev < 1) {
-        if (g_verbose) fprintf(stderr, "gpucc-offload: no usable GPU device\n");
-        return -1;
-    }
-    G.state = 1;
-    if (g_verbose) fprintf(stderr, "gpucc-offload: GPU ready (%.1f ms)\n", now_ms() - t0);
-    return 1;
-}
-
-/* The library's own kernels on top of a started HIP. The code object is empty when the library was
- * built without a ROCm compiler, and is refused by HIP on an architecture it was not built for. */
-extern const char gpucc_mm_co[], gpucc_mm_co_end[];
-static int rt_init_mm_locked(void) {
-    if (rt_init_locked() != 1) return -1;
-    if (G.mm) return G.mm;
-    G.mm = -1;
-    void* hip = open_gpu_lib("libamdhip64.so", "libamdhip64.so.7");
-    void* mod = NULL;
-    if (!hip || gpucc_mm_co_end - gpucc_mm_co < 64) return -1;
-    fn_hipModuleLoadData load = (fn_hipModuleLoadData)dlsym(hip, "hipModuleLoadData");
-    fn_hipModuleGetFunction get = (fn_hipModuleGetFunction)dlsym(hip, "hipModuleGetFunction");
-    G.launch = (fn_hipModuleLaunchKernel)dlsym(hip, "hipModuleLaunchKernel");
-    if (!load || !get || !G.launch || load(&mod, gpucc_mm_co) != 0) {
-        if (g_verbose) fprintf(stderr, "gpucc-offload: the kernels do not load on this device\n");
-        return -1;
-    }
-    static const char* const ty[5] = { 0, "f32", "f64", "i32", "i64" };
-    for (int t = 1; t <= 4; t++) for (int q = 0; q < 2; q++) {
-        char nm[32];
-        snprintf(nm, sizeof nm, "gpucc_mm_%s_%d", ty[t], q);
-        if (get(&G.mmfn[t][q], mod, nm) != 0) return -1;
-    }
-    return G.mm = 1;
-}
-
-/* rocBLAS on top of a started HIP: needed by the matrix multiply only. */
-static int rt_init_blas_locked(void) {
-    if (rt_init_locked() != 1) return -1;
-    if (G.blas) return G.blas;
-    G.blas = -1;
-    double t0 = now_ms();
-    void* blas = open_gpu_lib("librocblas.so", "librocblas.so.5");
-    if (!blas) { if (g_verbose) fprintf(stderr, "gpucc-offload: no rocBLAS (%s)\n", dlerror()); return -1; }
-    fn_create_handle create = (fn_create_handle)dlsym(blas, "rocblas_create_handle");
-    G.dgemm = (fn_dgemm)dlsym(blas, "rocblas_dgemm");
-    G.sgemm = (fn_sgemm)dlsym(blas, "rocblas_sgemm");
-    if (!create || !G.dgemm || !G.sgemm) {
-        if (g_verbose) fprintf(stderr, "gpucc-offload: GPU libraries lack a needed function\n");
-        return -1;
-    }
-    if (create(&G.handle) != 0 || !G.handle) {
-        if (g_verbose) fprintf(stderr, "gpucc-offload: rocblas_create_handle failed\n");
-        return -1;
-    }
-    G.blas = 1;
-    if (g_verbose) fprintf(stderr, "gpucc-offload: rocBLAS ready (%.1f ms)\n", now_ms() - t0);
-    return 1;
-}
-
-/* A forked child does not inherit a usable GPU context: it keeps to its own loops. */
-static void rt_after_fork_in_child(void) {
-    pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
-    g_lock = fresh;
-    g_disabled = 1;
-    G.state = -1;
-}
-
-static void* rt_warm_thread(void* arg) {
-    (void)arg;
-    pthread_mutex_lock(&g_lock);
-    rt_init_mm_locked();
-    pthread_mutex_unlock(&g_lock);
+    if (sched_getaffinity(0, sizeof set, &set) == 0 && CPU_COUNT(&set) < g_min_cpus) return "the process may use too few CPUs";
     return NULL;
 }
 
-static int dev_reserve(int i, size_t bytes) {
-    if (G.dev_cap[i] >= bytes) return 0;
-    if (G.dev[i]) { G.hipFree(G.dev[i]); G.dev[i] = NULL; G.dev_cap[i] = 0; }
-    if (G.hipMalloc(&G.dev[i], bytes) != 0 || !G.dev[i]) { G.dev[i] = NULL; return -1; }
-    G.dev_cap[i] = bytes;
+/* ---- starting the helper ----
+ * It must not be a child the program can see: no SIGCHLD, nothing for the program's own wait(). So a
+ * process in between, which reports to nobody, starts it and ends at once; the helper then belongs to
+ * init. Both share the program's memory until the helper's exec and may only make system calls. */
+struct launch { int exe, ctl, quiet; char** argv; char** envp; char* stack; int ok; };
+static int launch_helper(void* p) {
+    struct launch* l = p;
+    syscall(SYS_setsid);                                    /* the terminal's signals are not for it */
+    if (syscall(SYS_chdir, "/")) {}
+    const int null = (int)syscall(SYS_openat, AT_FDCWD, "/dev/null", O_RDWR, 0);
+    if (null < 0) syscall(SYS_exit_group, 1);
+    /* it must not hold the program's files open: a pipe would never end */
+    syscall(SYS_dup3, l->exe, 1000, O_CLOEXEC); syscall(SYS_dup3, l->ctl, 999, 0);
+    for (int fd = 0; fd < (l->quiet ? 3 : 2); fd++) if (fd != null) syscall(SYS_dup3, null, fd, 0);
+    syscall(SYS_close_range, 3u, 998u, 0u); syscall(SYS_close_range, 1001u, ~0u, 0u);
+    const struct rlimit nocore = { 0, 0 };
+    syscall(SYS_prlimit64, 0, RLIMIT_CORE, &nocore, NULL);
+    syscall(SYS_execveat, 1000, "", l->argv, l->envp, AT_EMPTY_PATH);
+    l->ok = 0;
+    syscall(SYS_exit_group, 1);
+    return 1;
+}
+static int launch_between(void* p) {
+    struct launch* l = p;
+    if (clone(launch_helper, l->stack + 65536, CLONE_VM | CLONE_VFORK, l) < 0) l->ok = 0;
+    syscall(SYS_exit_group, 0);
     return 0;
 }
 
-static const char* why(int rc) {
-    static const char* const t[] = { "ok", "no GPU", "below threshold", "arrays overlap", "bad arguments",
-                                     "over memory budget", "GPU error", "GPU not started yet (too little work so far)",
-                                     "kernel library not found", "result has a NaN", "floating-point mode is not the default", "GPU in use by another thread",
-                                     "not enough free memory" };
-    return (rc >= 0 && rc <= 12) ? t[rc] : "?";
+static int helper_dead(void) {
+    char path[48], st = 0;
+    if (kill(c->helper, 0) != 0 && errno == ESRCH) return 1;
+    snprintf(path, sizeof path, "/proc/%d/stat", c->helper);       /* dead, but nobody has collected it yet? */
+    FILE* f = fopen(path, "re");
+    if (!f) return 1;
+    if (fscanf(f, "%*d (%*[^)]) %c", &st) != 1) st = 0;
+    fclose(f);
+    return st == 'Z' || st == 'X';
 }
+static void drop_helper(int again) {
+    if (c && c->helper > 0 && !helper_dead()) kill(c->helper, SIGKILL);
+    if (c) munmap(c, sizeof *c);
+    c = NULL; g_state = again ? 0 : -1;
+}
+/* Wait for the program's turn. 0: it has come. The helper gets limit_ms; one that has died or takes
+ * longer is given up, for good. */
+static int wait_turn_(double limit_ms, int give_up) {
+    const struct timespec tick = { 0, 50000000 };
+    for (int i = 0; i < 4000; i++) { if (__atomic_load_n(&c->turn, __ATOMIC_ACQUIRE) == T_PROGRAM) return 0; _mm_pause(); }
+    const double until = now_ms() + limit_ms;
+    while (__atomic_load_n(&c->turn, __ATOMIC_ACQUIRE) != T_PROGRAM) {
+        const long r = syscall(SYS_futex, &c->turn, FUTEX_WAIT, T_HELPER, &tick, NULL, 0);
+        if (r != 0 && errno == ETIMEDOUT && c->helper && helper_dead()) {
+            if (__atomic_load_n(&c->turn, __ATOMIC_ACQUIRE) == T_PROGRAM) return 0;
+            if (g_verbose) fprintf(stderr, "gpucc-offload: the GPU helper has ended\n");
+            drop_helper(0);
+            return -1;
+        }
+        if (now_ms() > until) {
+            if (!give_up) return 1;
+            if (g_verbose) fprintf(stderr, "gpucc-offload: the GPU does not answer\n");
+            drop_helper(0);
+            return -1;
+        }
+    }
+    return 0;
+}
+static int wait_turn(double limit_ms) { return wait_turn_(limit_ms, 1); }
+static void give_turn(void) {
+    __atomic_store_n(&c->turn, T_HELPER, __ATOMIC_RELEASE);
+    syscall(SYS_futex, &c->turn, FUTEX_WAKE, 1, NULL, NULL, 0);
+}
+/* One request. expect_ms: how long the work itself should take. Returns the helper's rc. */
+static int ask(int cmd, double expect_ms) {
+    c->cmd = cmd;
+    give_turn();
+    return wait_turn(g_patience_ms + 10 * expect_ms) != 0 ? GPUCC_RT_GPU_ERROR : c->rc;
+}
+
+extern const char gpucc_helper_exe[], gpucc_helper_exe_end[];
+extern char** environ;
+/* The start usually takes a tenth of a second, but it has been seen to take more than one, inside the
+ * kernel (docs/gpu-offload.md). Wait for it for patience_ms; when that is not enough the program goes on
+ * with its own loop and finds the helper ready at a later call. */
+static int finish_start(double patience_ms) {
+    const int r = wait_turn_(patience_ms, 0);
+    if (r > 0 && now_ms() - g_started_at < 30000) return GPUCC_RT_STARTING;
+    if (r != 0 || c->rc != 0) {
+        if (g_verbose) fprintf(stderr, "gpucc-offload: GPU not started: %s\n", r > 0 ? "no answer" : c && c->note[0] ? c->note : "the helper has ended");
+        drop_helper(0);
+        return GPUCC_RT_NO_GPU;
+    }
+    g_state = 1;
+    if (g_verbose) fprintf(stderr, "gpucc-offload: GPU ready (%.1f ms, %.1f of them in HIP)\n", now_ms() - g_started_at, c->start_ms);
+    return 0;
+}
+/* need: bytes of device memory the first call wants. 0: the helper runs and has a device. */
+static int start_helper(double need, double patience_ms) {
+    const size_t size = (size_t)(gpucc_helper_exe_end - gpucc_helper_exe);
+    if (g_state == 2) return finish_start(patience_ms);
+    if (g_state) return g_state == 1 ? 0 : GPUCC_RT_NO_GPU;
+    if (g_disabled) return GPUCC_RT_NO_GPU;
+    const char* no = start_obstacle();
+    const double fr = sysfs_free_vram();
+    if (!no && fr >= 0 && fr < need + g_reserve_bytes + 512e6) return GPUCC_RT_NO_MEM;     /* later perhaps */
+    int exe = -1, ctl = -1, rc = GPUCC_RT_NO_GPU;
+    char **envp = NULL, *stacks = MAP_FAILED, a1[16], a2[16];
+    g_started_at = now_ms();
+    g_state = -1;
+    if (no || size < 64) { if (g_verbose) fprintf(stderr, "gpucc-offload: GPU not started: %s\n", no ? no : "built without the helper"); return rc; }
+    exe = memfd_create("gpucc-offload", MFD_CLOEXEC); ctl = memfd_create("gpucc-offload-ctl", MFD_CLOEXEC);
+    if (exe < 0 || ctl < 0 || exe >= 999 || ctl >= 999 || ftruncate(ctl, sizeof *c) != 0) goto out;
+    for (size_t at = 0; at < size;) { const ssize_t w = write(exe, gpucc_helper_exe + at, size - at); if (w <= 0) goto out; at += (size_t)w; }
+    c = mmap(NULL, sizeof *c, PROT_READ | PROT_WRITE, MAP_SHARED, ctl, 0);
+    if (c == MAP_FAILED) { c = NULL; goto out; }
+    madvise(c, sizeof *c, MADV_DONTFORK);
+    c->turn = T_HELPER; c->test = g_test; c->verbose = g_verbose; c->reserve = (int64_t)g_reserve_bytes;
+    size_t n = 0, k = 0;
+    while (environ && environ[n]) n++;
+    if (!(envp = malloc((n + 1) * sizeof *envp))) goto out;
+    for (size_t i = 0; i < n; i++) if (strncmp(environ[i], "LD_PRELOAD=", 11) != 0) envp[k++] = environ[i];
+    envp[k] = NULL;
+    stacks = mmap(NULL, 131072, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stacks == MAP_FAILED) goto out;
+    snprintf(a1, sizeof a1, "%d", 999); snprintf(a2, sizeof a2, "%d", (int)getpid());
+    char* argv[] = { "gpucc-offload", a1, a2, NULL };
+    struct launch l = { exe, ctl, g_verbose < 2, argv, envp, stacks, 1 };
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    const pid_t between = clone(launch_between, stacks + 131072, CLONE_VM | CLONE_VFORK, &l);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    int st;
+    if (between < 0) goto out;
+    while (waitpid(between, &st, __WCLONE) < 0 && errno == EINTR) {}
+    if (!l.ok) goto out;
+    g_state = 2; rc = 0;
+out:
+    if (rc != 0 && c) { munmap(c, sizeof *c); c = NULL; }
+    if (exe >= 0) close(exe);
+    if (ctl >= 0) close(ctl);
+    if (stacks != MAP_FAILED) munmap(stacks, 131072);
+    free(envp);
+    return rc != 0 ? rc : finish_start(patience_ms);
+}
+/* A helper that had nothing to do for a while has ended itself: then the GPU counts as not started. */
+static void look_after_helper(void) { if (g_state == 1 && __atomic_load_n(&c->turn, __ATOMIC_ACQUIRE) == T_GONE) { c->helper = 0; drop_helper(1); g_missed_ns = 0; g_pending_work = 0; } }
+
+/* ---- arrays: from here into the helper's transfer buffers, and back ---- */
+static int move(int out, char* mine, char* its, size_t n) {
+    while (n) {
+        const struct iovec a = { mine, n }, b = { its, n };
+        const ssize_t r = out ? process_vm_writev(c->helper, &a, 1, &b, 1, 0) : process_vm_readv(c->helper, &a, 1, &b, 1, 0);
+        if (r <= 0) { if (g_verbose) fprintf(stderr, "gpucc-offload: cannot reach the helper's memory (%s)\n", strerror(errno)); return GPUCC_RT_GPU_ERROR; }
+        mine += r; its += r; n -= (size_t)r;
+    }
+    return 0;
+}
+static int g_slot;
+static int put(int64_t off, const void* from, size_t n) {
+    for (size_t at = 0; at < n; at += SLOT) {
+        const size_t len = n - at < SLOT ? n - at : SLOT;
+        if (move(1, (char*)from + at, c->slots[g_slot], len) != 0) return GPUCC_RT_GPU_ERROR;
+        c->slot = g_slot; c->off = off + (int64_t)at; c->len = (int64_t)len;
+        const int rc = ask(C_PUT, 10);
+        if (rc != 0) return rc;
+        g_slot ^= 1;
+    }
+    return 0;
+}
+static int get(int64_t off, void* to, size_t n) {
+    for (size_t at = 0; at < n; at += SLOT) {
+        const size_t len = n - at < SLOT ? n - at : SLOT, rest = n - at - len;
+        c->slot = g_slot; c->off = off + (int64_t)at; c->len = (int64_t)len; c->next_off = c->off + c->len; c->next_len = (int64_t)(rest < SLOT ? rest : SLOT);
+        const int rc = ask(C_GET, 10);
+        if (rc != 0) return rc;
+        if (move(0, (char*)to + at, c->slots[g_slot], len) != 0) return GPUCC_RT_GPU_ERROR;
+        g_slot ^= 1;
+    }
+    return 0;
+}
+static int stage_for(size_t n) {
+    if (g_stage_cap >= n) return 0;
+    free(g_stage); g_stage = malloc(n); g_stage_cap = g_stage ? n : 0;
+    return g_stage ? 0 : -1;
+}
+/* After a call: nothing large is held between calls, other programs need the memory too. */
+static void tidy(int rc, double bytes) {
+    if (rc == GPUCC_RT_GPU_ERROR && c) drop_helper(0);           /* a GPU that failed once is not asked again */
+    if (g_state == 1 && c && (bytes > 268435456.0 || (rc != 0 && rc != GPUCC_RT_SMALL && rc != GPUCC_RT_WARMUP && rc != GPUCC_RT_STARTING))) ask(C_FREE, 100);
+    if (g_stage_cap > ((size_t)256 << 20)) { free(g_stage); g_stage = NULL; g_stage_cap = 0; }
+}
+
+static const char* why(int rc) {
+    static const char* const t[] = { "ok", "no GPU", "below threshold", "arrays overlap", "bad arguments", "over memory budget", "GPU error", "GPU not started yet (too little work so far)",
+                                     "kernels not usable", "result has a NaN", "floating-point mode is not the default", "GPU in use by another thread", "not enough free memory",
+                                     "an access outside the arrays, or a value the processors treat differently",
+                                     "the GPU is still starting" };
+    return rc >= 0 && rc <= 14 ? t[rc] : "?";
+}
+void gpucc_rt_count(int ran) { __atomic_add_fetch(ran ? &g_n_ok : &g_n_refused, 1, __ATOMIC_RELAXED); }
 
 /* Rounding to nearest, no flushing of denormals, every exception masked: what the kernels compute with. */
 static int fp_mode_is_default(void) { return (_mm_getcsr() & 0xffc0u) == 0x1f80u; }
 
-static double steps_of(long n, long m, long k) { return (double)n * (double)m * (double)k; }
-
 /* Decide with the lock held. A GPU that is not running yet is started once the savings that were
  * missed for want of it, this call's included, exceed what the start costs: whatever comes next,
  * the program has then lost at most about one start-up time against always deciding right. */
-static int worth_it_locked(int tc, double steps, double bytes) {
-    if (g_min_work >= 0) {                      /* thresholds given by hand */
-        if (steps < g_min_work) return GPUCC_RT_SMALL;
-        if (G.state == 0 && !g_warm) { g_pending_work += steps; if (g_pending_work < g_min_first) return GPUCC_RT_WARMUP; }
-        return GPUCC_RT_OK;
-    }
-    double gain = steps * (CPU_NS_STEP[tc] - GPU_NS_STEP[tc]) - bytes * GPU_NS_BYTE - GPU_NS_CALL;
+static double g_patience_start;           /* how long the call at hand may wait for the start: a quarter of what it hopes to gain */
+static int worth_it(double gain) {
     if (gain <= 0) return GPUCC_RT_SMALL;
-    if (G.state == 0 && !g_warm) { g_missed_ns += gain; if (g_missed_ns < GPU_NS_START) return GPUCC_RT_WARMUP; }
+    g_patience_start = 0.25 * gain / 1e6 > 200 ? 0.25 * gain / 1e6 : 200;
+    if (g_state == 0 && !g_warm) { g_missed_ns += gain; if (g_missed_ns < GPU_NS_START) return GPUCC_RT_WARMUP; }
     return GPUCC_RT_OK;
 }
 
-static int run_mm_kernels(int tc, int ta, int tb, int mode, long n, long m, long k, double fs, long is, long lda, long ldb,
-                          double fb, long ib, long ldc) {
-    int acc = (mode & GPUCC_MM_ACC) && !(mode & GPUCC_MM_CLEAR);
-    struct gpucc_mm_args a;
-    memset(&a, 0, sizeof a);
-    a.A = G.dev[0]; a.B = G.dev[1]; a.C0 = G.dev[2]; a.W = acc ? G.dev[3] : G.dev[2]; a.nan = (unsigned*)G.dev[4];
-    a.n = n; a.m = m; a.k = k; a.lda = lda; a.ldb = ldb; a.ldc = ldc;
-    a.fs = fs; a.fb = fb; a.is = is; a.ib = ib; a.ta = ta; a.tb = tb; a.mode = mode;
-    unsigned zero = 0;
-    if (G.hipMemcpy(G.dev[4], &zero, sizeof zero, HIP_H2D) != 0) return -1;
-    /* One launch does at most 2^34 steps (some 60 ms in double): the card may also be drawing the
-     * desktop, and the driver resets a GPU whose queue does not answer for long. */
-    double chunk = g_chunk / ((double)n * (double)m);
-    long step = chunk >= (double)k ? k : chunk < 32 ? 32 : (long)chunk / 32 * 32;
-    int post = ((mode & GPUCC_MM_FORM) >> GPUCC_MM_FORM_SHIFT) == GPUCC_MM_POST;
-    for (long z = 0; z < k; z += step) {
-        a.k0 = z; a.k1 = k - z < step ? k : z + step;
-        void* params[1] = { &a };
-        if (G.launch(G.mmfn[tc][post], (unsigned)((m + 31) / 32), (unsigned)((n + 31) / 32), 1, 256, 1, 1, 0, NULL, params, NULL) != 0) return -1;
-    }
-    return G.hipSync();
-}
-
+/* ---- matrix multiply ---- */
 static int mm_impl(int tc, int ta, int tb, int mode, long n, long m, long k, double fs, long is, const void* A, long lda,
                    const void* B, long ldb, double fb, long ib, void* C, long ldc) {
     if (tc < 1 || tc > 4) return GPUCC_RT_BAD_ARGS;
-    const int is_fp = tc <= 2, clear = mode & GPUCC_MM_CLEAR;
-    const int blas = is_fp && (mode & GPUCC_MM_RELAXED);
-    const int acc = !blas && (mode & GPUCC_MM_ACC) && !clear;
+    const int is_fp = tc <= 2, clear = mode & GPUCC_MM_CLEAR, blas = is_fp && (mode & GPUCC_MM_RELAXED), acc = !blas && (mode & GPUCC_MM_ACC) && !clear;
     if (!blas && (mode & GPUCC_MM_ANYFORM)) return GPUCC_RT_BAD_ARGS;
-    size_t es = (tc == 2 || tc == 4) ? 8 : 4;
+    const size_t es = (tc == 2 || tc == 4) ? 8 : 4;
     if (n < 1 || m < 1 || k < 1 || n > INT_MAX || m > INT_MAX || k > INT_MAX) return GPUCC_RT_BAD_ARGS;
     if (lda > INT_MAX || ldb > INT_MAX || ldc > INT_MAX || !A || !B || !C) return GPUCC_RT_BAD_ARGS;
     /* A result of a single element could legally be the same object as a scalar the loop reads
      * (alpha, a bound); with two or more it cannot, and the caller relies on that. */
     if ((double)n * (double)m < 2.0) return GPUCC_RT_BAD_ARGS;
     /* rows and row length of each matrix as stored */
-    long ar = ta ? k : n, ac = ta ? n : k, br = tb ? m : k, bc = tb ? k : m;
+    const long ar = ta ? k : n, ac = ta ? n : k, br = tb ? m : k, bc = tb ? k : m;
     if (lda < ac || ldb < bc || ldc < m) return GPUCC_RT_BAD_ARGS;
-    double fa = ((double)(ar - 1) * (double)lda + (double)ac) * (double)es;
-    double fbb = ((double)(br - 1) * (double)ldb + (double)bc) * (double)es;
-    double fc = ((double)(n - 1) * (double)ldc + (double)m) * (double)es;
-    double steps = steps_of(n, m, k), bytes = fa + fbb + (clear ? 1 : 2) * fc;
+    const double fa = ((double)(ar - 1) * (double)lda + (double)ac) * (double)es, fbb = ((double)(br - 1) * (double)ldb + (double)bc) * (double)es, fc = ((double)(n - 1) * (double)ldc + (double)m) * (double)es;
+    const double steps = (double)n * (double)m * (double)k, bytes = fa + fbb + (clear ? 1 : 2) * fc;
     if (steps < g_min_work || (g_min_work < 0 && steps * CPU_NS_STEP[tc] <= GPU_NS_CALL)) return GPUCC_RT_SMALL;
     if (fa + fbb + fc > g_max_bytes) return GPUCC_RT_TOO_BIG;
-    size_t na = (size_t)fa, nb = (size_t)fbb, nc = (size_t)fc;
-    uintptr_t a0 = (uintptr_t)A, b0 = (uintptr_t)B, c0 = (uintptr_t)C;
+    const size_t na = (size_t)fa, nb = (size_t)fbb, nc = (size_t)fc;
+    const uintptr_t a0 = (uintptr_t)A, b0 = (uintptr_t)B, c0 = (uintptr_t)C;
     if ((c0 < a0 + na && a0 < c0 + nc) || (c0 < b0 + nb && b0 < c0 + nc)) return GPUCC_RT_OVERLAP;
     if (is_fp && !fp_mode_is_default()) return GPUCC_RT_FPMODE;
 
-    int rc = GPUCC_RT_GPU_ERROR;
-    double t0 = now_ms(), t1 = 0, t2 = 0, t3 = 0;
+    int rc;
+    const double t0 = now_ms(); double t1 = 0, t2 = 0, t3 = 0;
     /* Another thread is starting or using the GPU: this one is better off with its own loop. */
     if (pthread_mutex_trylock(&g_lock) != 0) return GPUCC_RT_BUSY;
-    int first = (G.state == 0);
-    if (G.state < 0) { rc = GPUCC_RT_NO_GPU; goto out; }
+    if (g_state >= 0) look_after_helper();
+    const int first = g_state == 0;
+    const int64_t oa = 256, ob = oa + (int64_t)((na + 255) / 256 * 256), oc = ob + (int64_t)((nb + 255) / 256 * 256), ow = oc + (acc ? (int64_t)((nc + 255) / 256 * 256) : 0), end = ow + (int64_t)nc;
+    if (g_state < 0) { rc = GPUCC_RT_NO_GPU; goto out; }
     if (g_nan_seen >= 2) { rc = GPUCC_RT_NAN; goto out; }     /* a program full of NaNs: stop trying */
-    if ((rc = worth_it_locked(tc, steps, bytes)) != GPUCC_RT_OK) goto out;
-    rc = GPUCC_RT_GPU_ERROR;
-    size_t want[5] = { na, nb, nc, acc ? nc : 0, 64 };
-    double fresh = 0;
-    for (int i = 0; i < 5; i++) if (G.dev_cap[i] < want[i]) fresh += (double)want[i];
-    /* Memory first, on both sides: the device must keep its reserve (an over-committed one does not
-     * fail the allocation, it evicts into system memory), and so must the host. */
-    if (first) {
-        double fr = sysfs_free_vram();
-        if (fr >= 0 && fr < fresh + g_reserve_bytes + 512e6) { rc = GPUCC_RT_NO_MEM; goto out; }
-    }
-    if (G.stage_cap < nc) {
-        double av = host_available();
-        if (av >= 0 && av < fc + 2e9) { rc = GPUCC_RT_NO_MEM; goto out; }
-    }
-    if ((blas ? rt_init_blas_locked() : rt_init_mm_locked()) != 1) { rc = GPUCC_RT_NO_GPU; goto out; }
-    if (fresh > 0) {
-        size_t fr = 0, tot = 0;
-        for (int i = 0; i < 5; i++)
-            if (G.dev[i] && G.dev_cap[i] < want[i]) { G.hipFree(G.dev[i]); G.dev[i] = NULL; G.dev_cap[i] = 0; }
-        if (G.hipMemGetInfo(&fr, &tot) != 0 || (double)fr < fresh + g_reserve_bytes) { rc = GPUCC_RT_NO_MEM; goto out; }
-    }
-    if (G.stage_cap < nc) {
-        free(G.stage); G.stage = malloc(nc); G.stage_cap = G.stage ? nc : 0;
-        if (!G.stage) goto out;
-    }
-    for (int i = 0; i < 5; i++) if (dev_reserve(i, want[i])) goto out;
-    if (G.hipMemcpy(G.dev[0], A, na, HIP_H2D) != 0) goto out;
-    if (G.hipMemcpy(G.dev[1], B, nb, HIP_H2D) != 0) goto out;
-    if (!clear && G.hipMemcpy(G.dev[2], C, nc, HIP_H2D) != 0) goto out;
+    g_patience_start = 30000;
+    if (g_min_work >= 0) {                                    /* thresholds given by hand */
+        rc = GPUCC_RT_WARMUP;
+        if (first && !g_warm) { g_pending_work += steps; if (g_pending_work < g_min_first) goto out; }
+    } else if ((rc = worth_it(steps * (CPU_NS_STEP[tc] - GPU_NS_STEP[tc]) - bytes * GPU_NS_BYTE - GPU_NS_CALL)) != 0) goto out;
+    if (g_stage_cap < nc) { const double av = host_available(); if (av >= 0 && av < fc + 2e9) { rc = GPUCC_RT_NO_MEM; goto out; } }
+    if ((rc = start_helper((double)end, g_patience_start)) != 0) goto out;
+    if (stage_for(nc) != 0) { rc = GPUCC_RT_NO_MEM; goto out; }
+    c->len = end;
+    if ((rc = ask(C_ALLOC, 100)) != 0 || (rc = put(oa, A, na)) != 0 || (rc = put(ob, B, nb)) != 0 || (!clear && (rc = put(oc, C, nc)) != 0)) goto out;
     t1 = now_ms();
-    if (!blas) {
-        unsigned nan = 0;
-        if (run_mm_kernels(tc, ta, tb, mode, n, m, k, fs, is, lda, ldb, fb, ib, ldc) != 0) goto out;
-        if (is_fp) {
-            if (G.hipMemcpy(&nan, G.dev[4], sizeof nan, HIP_D2H) != 0) goto out;
-            if (nan) { g_nan_seen++; rc = GPUCC_RT_NAN; goto out; }
-        }
-    } else {
-        /* Row-major C = A'B' is column-major C^T = B'^T A'^T: a row-major matrix read column-major is
-         * its transpose, so the operands swap and each keeps its own transpose flag. */
-        int st;
-        double beta = clear ? 0.0 : (mode & GPUCC_MM_SCALE) ? fb : 1.0;
-        if (tc == 2) {
-            st = G.dgemm(G.handle, tb ? ROCBLAS_T : ROCBLAS_N, ta ? ROCBLAS_T : ROCBLAS_N, (int)m, (int)n, (int)k, &fs,
-                         (const double*)G.dev[1], (int)ldb, (const double*)G.dev[0], (int)lda, &beta, (double*)G.dev[2], (int)ldc);
-        } else {
-            float fal = (float)fs, fbe = (float)beta;
-            st = G.sgemm(G.handle, tb ? ROCBLAS_T : ROCBLAS_N, ta ? ROCBLAS_T : ROCBLAS_N, (int)m, (int)n, (int)k, &fal,
-                         (const float*)G.dev[1], (int)ldb, (const float*)G.dev[0], (int)lda, &fbe, (float*)G.dev[2], (int)ldc);
-        }
-        if (st != 0 || G.hipSync() != 0) goto out;
-    }
+    /* One launch does at most 2^34 steps (some 60 ms in double): the card may also be drawing the
+     * desktop, and the driver resets a GPU whose queue does not answer for long. */
+    const double chunk = g_chunk / ((double)n * (double)m);
+    c->mm.chunk = chunk >= (double)k ? k : chunk < 32 ? 32 : (long)chunk / 32 * 32;
+    c->mm.tc = tc; c->mm.ta = ta; c->mm.tb = tb; c->mm.mode = mode; c->blas = blas;
+    c->mm.n = n; c->mm.m = m; c->mm.k = k; c->mm.lda = lda; c->mm.ldb = ldb; c->mm.ldc = ldc;
+    c->mm.a = oa; c->mm.b = ob; c->mm.c = oc; c->mm.w = ow; c->mm.fs = fs; c->mm.fb = fb; c->mm.is = is; c->mm.ib = ib;
+    rc = ask(C_MM, 100 + steps * GPU_NS_STEP[tc] / 1e6);
+    if (rc == GPUCC_RT_NAN) g_nan_seen++;
+    if (rc != 0) goto out;
     t2 = now_ms();
-    if (G.hipMemcpy(G.stage, G.dev[acc ? 3 : 2], nc, HIP_D2H) != 0) goto out;
+    if ((rc = get(ow, g_stage, nc)) != 0) goto out;
     /* Only now is C written, and only the elements the loop would have written: the bytes between
      * the rows of a C with a larger stride may belong to someone else (another thread's half of a
      * matrix, say) and are left alone. */
-    if (ldc == m) memcpy(C, G.stage, nc);
-    else for (long r = 0; r < n; r++) memcpy((char*)C + (size_t)r * ldc * es, (char*)G.stage + (size_t)r * ldc * es, (size_t)m * es);
+    if (ldc == m) memcpy(C, g_stage, nc);
+    else for (long r = 0; r < n; r++) memcpy((char*)C + (size_t)r * ldc * es, g_stage + (size_t)r * ldc * es, (size_t)m * es);
     t3 = now_ms();
-    rc = GPUCC_RT_OK;
 out:
-    if (rc == GPUCC_RT_GPU_ERROR) G.state = -1;              /* a GPU that failed once is not asked again */
-    /* Nothing large is held between calls: other programs need the memory too. */
-    for (int i = 0; i < 5; i++) if (G.dev[i] && G.dev_cap[i] > ((size_t)256 << 20)) { G.hipFree(G.dev[i]); G.dev[i] = NULL; G.dev_cap[i] = 0; }
-    if (G.stage_cap > ((size_t)256 << 20)) { free(G.stage); G.stage = NULL; G.stage_cap = 0; }
+    tidy(rc, (double)end);
+    if (g_verbose >= 2 && c && c->note[0] && rc != 0) fprintf(stderr, "gpucc-offload: %s\n", c->note);
     pthread_mutex_unlock(&g_lock);
     if (g_verbose >= 2 && rc == GPUCC_RT_OK)
-        fprintf(stderr, "gpucc-offload: mm %ldx%ldx%ld%s: to GPU %.2f ms, multiply %.2f ms, back %.2f ms\n",
-                n, m, k, first ? " (first call, includes GPU start-up)" : "", t1 - t0, t2 - t1, t3 - t2);
+        fprintf(stderr, "gpucc-offload: mm %ldx%ldx%ld%s%s: to GPU %.2f ms, multiply %.2f ms, back %.2f ms\n",
+                n, m, k, blas ? " by rocBLAS" : "", first ? " (first call, includes GPU start-up)" : "", t1 - t0, t2 - t1, t3 - t2);
     return rc;
 }
 
@@ -588,7 +438,7 @@ int gpucc_rt_mm(int tc, int ta, int tb, int mode, long n, long m, long k, double
     static const char* const ty[5] = { "?", "f32", "f64", "i32", "i64" };
     int e = errno;
     int rc = mm_impl(tc, ta, tb, mode, n, m, k, fs, is, A, lda, B, ldb, fb, ib, C, ldc);
-    if (rc == 0) __atomic_add_fetch(&g_n_ok, 1, __ATOMIC_RELAXED); else __atomic_add_fetch(&g_n_refused, 1, __ATOMIC_RELAXED);
+    gpucc_rt_count(rc == 0);
     if (g_verbose)
         fprintf(stderr, "gpucc-offload: gemm %s %ldx%ldx%ld: %s\n", tc >= 1 && tc <= 4 ? ty[tc] : "?", n, m, k,
                 rc == 0 ? "ran on the GPU" : why(rc));
@@ -614,181 +464,6 @@ int gpucc_rt_gemm_f32(int ta, int tb, long n, long m, long k, float alpha, const
 }
 
 /* ---- time loops over generated kernels (src/gpu_nest_rewrite.hpp) ---- */
-enum { R_ARR = 12, R_KERN = 12, R_IV = 30, R_FV = 16, R_HEAD = 10, R_BOX = 9 };
-struct region_args { void* buf[R_ARR]; long iv[R_IV]; double fv[R_FV]; long t, lo[3], n[3]; unsigned* nan; };
-static struct { const void* code; int id; void* fn[R_KERN]; } g_region[64];
-static int g_nregion;
-
-/* The kernels of one time loop; loaded once per program. */
-static void** region_kernels(const void* code, int id, int nkern) {
-    static struct { const void* code; void* mod; } mods[64];
-    static int nmod;
-    for (int i = 0; i < g_nregion; i++) if (g_region[i].code == code && g_region[i].id == id) return g_region[i].fn[0] ? g_region[i].fn : NULL;
-    void* hip = open_gpu_lib("libamdhip64.so", "libamdhip64.so.7");
-    if (!hip || g_nregion == 64) return NULL;
-    /* what fails now is not tried again: the entry stays, with a null function */
-    g_region[g_nregion].code = code; g_region[g_nregion].id = id;
-    void** fn = g_region[g_nregion++].fn;
-    fn_hipModuleLoadData load = (fn_hipModuleLoadData)dlsym(hip, "hipModuleLoadData");
-    fn_hipModuleGetFunction get = (fn_hipModuleGetFunction)dlsym(hip, "hipModuleGetFunction");
-    G.launch = (fn_hipModuleLaunchKernel)dlsym(hip, "hipModuleLaunchKernel");
-    if (!load || !get || !G.launch) return NULL;
-    int m = 0;
-    while (m < nmod && mods[m].code != code) m++;
-    if (m == nmod) {
-        if (nmod == 64 || load(&mods[m].mod, code) != 0) return NULL;
-        mods[m].code = code; nmod++;
-    }
-    for (int k = 0; k < nkern; k++) {
-        char nm[48];
-        snprintf(nm, sizeof nm, "gk%d_%d", id, k);
-        if (get(&fn[k], mods[m].mod, nm) != 0) { fn[0] = NULL; return NULL; }
-    }
-    return fn;
-}
-
-/* P: address of element 0 of every array. D: narr, nkern, nbox, niv, nfv, first step, number of steps, the
- * two arrays that change places after every step (or -1, -1), id; per array: first byte used, relative
- * to P, and bytes used; per kernel: dimensions, then start and count for each of three; per box of
- * stored elements: array, first byte, bytes of a run, then count and distance for each of three outer
- * dimensions; the integer scalars. F: ns of one step on the CPU and on the GPU, the other scalars. */
-static int region_impl(const void* code, long len, void* const* P, const long* D, const double* F, double* tm) {
-    const int na = (int)D[0], nk = (int)D[1], nb = (int)D[2], ni = (int)D[3], nf = (int)D[4], sa = (int)D[7], sb = (int)D[8], id = (int)D[9];
-    const long t0 = D[5], steps = D[6];
-    const long *arr = D + R_HEAD, *ker = arr + 2 * na, *box = ker + 7 * nk, *iv = box + R_BOX * nb;
-    if (len < 64 || na < 1 || na > R_ARR || nk < 1 || nk > R_KERN || ni > R_IV || nf > R_FV || steps < 1) return GPUCC_RT_BAD_ARGS;
-    char written[R_ARR] = { 0 };
-    double total = 0, launches = (double)steps * nk;
-    for (int i = 0; i < nb; i++) written[box[i * R_BOX]] = 1;
-    for (int i = 0; i < na; i++) {
-        if (arr[2 * i + 1] < 1) return GPUCC_RT_BAD_ARGS;
-        /* (one element could legally be the same object as a scalar the loop reads) */
-        if (written[i] && arr[2 * i + 1] < 16) return GPUCC_RT_BAD_ARGS;
-        total += (double)arr[2 * i + 1] + 4096;
-    }
-    for (int k = 0; k < nk; k++) for (int d = 0; d < 3; d++) if (ker[7 * k + 2 + 2 * d] < 1 || ker[7 * k + 2 + 2 * d] > INT_MAX) return GPUCC_RT_BAD_ARGS;
-    if (total > g_max_bytes) return GPUCC_RT_TOO_BIG;
-    for (int i = 0; i < na; i++) if (written[i]) for (int j = 0; j < na; j++) {
-        const uintptr_t a = (uintptr_t)P[i] + (uintptr_t)arr[2 * i], b = (uintptr_t)P[j] + (uintptr_t)arr[2 * j];
-        if (i != j && a < b + (uintptr_t)arr[2 * j + 1] && b < a + (uintptr_t)arr[2 * i + 1]) return GPUCC_RT_OVERLAP;
-    }
-    if (!fp_mode_is_default()) return GPUCC_RT_FPMODE;
-    if (pthread_mutex_trylock(&g_lock) != 0) return GPUCC_RT_BUSY;
-    int rc = GPUCC_RT_GPU_ERROR, first = G.state == 0;
-    char *dev = NULL, *stage = NULL;
-    double at0 = now_ms();
-    if (G.state < 0) { rc = GPUCC_RT_NO_GPU; goto out; }
-    if (g_nan_seen >= 2) { rc = GPUCC_RT_NAN; goto out; }
-    if (g_min_work < 0) {
-        const double gain = (double)steps * (F[0] - F[1]) - launches * GPU_NS_LAUNCH - 2.0 * total * GPU_NS_BYTE - GPU_NS_CALL;
-        if (gain <= 0) { rc = GPUCC_RT_SMALL; goto out; }
-        if (first && !g_warm && (g_missed_ns += gain) < GPU_NS_START) { rc = GPUCC_RT_WARMUP; goto out; }
-    }
-    if (first) { const double fr = sysfs_free_vram(); if (fr >= 0 && fr < total + g_reserve_bytes + 512e6) { rc = GPUCC_RT_NO_MEM; goto out; } }
-    { const double av = host_available(); if (av >= 0 && av < total + 2e9) { rc = GPUCC_RT_NO_MEM; goto out; } }
-    if (rt_init_locked() != 1) { rc = GPUCC_RT_NO_GPU; goto out; }
-    {
-        size_t fr = 0, tot = 0;
-        if (G.hipMemGetInfo(&fr, &tot) != 0 || (double)fr < total + g_reserve_bytes) { rc = GPUCC_RT_NO_MEM; goto out; }
-    }
-    void** fn = region_kernels(code, id, nk);
-    if (!fn) { rc = GPUCC_RT_NO_KERNEL; goto out; }
-    /* one block for all arrays, each at the alignment it has in the program; the NaN flag first */
-    size_t at[R_ARR], size = 256, wsize = 0;
-    for (int i = 0; i < na; i++) {
-        size = (size + 255) / 256 * 256 + ((uintptr_t)P[i] + (uintptr_t)arr[2 * i]) % 256;
-        at[i] = size; size += (size_t)arr[2 * i + 1];
-        if (written[i] && (size_t)arr[2 * i + 1] > wsize) wsize = (size_t)arr[2 * i + 1];
-    }
-    if (G.hipMalloc((void**)&dev, size) != 0 || !dev) { dev = NULL; goto out; }
-    unsigned nan = 0;
-    if (G.hipMemcpy(dev, &nan, sizeof nan, HIP_H2D) != 0) goto out;
-    struct region_args a;
-    memset(&a, 0, sizeof a);
-    for (int i = 0; i < na; i++) {
-        if (G.hipMemcpy(dev + at[i], (char*)P[i] + arr[2 * i], (size_t)arr[2 * i + 1], HIP_H2D) != 0) goto out;
-        a.buf[i] = dev + at[i] - arr[2 * i];        /* so that the source's own subscripts work */
-    }
-    memcpy(a.iv, iv, (size_t)ni * sizeof *iv);
-    memcpy(a.fv, F + 2, (size_t)nf * sizeof *F);
-    a.nan = (unsigned*)dev;
-    tm[0] = now_ms() - at0;
-    static const unsigned bx[4][3] = { { 1, 1, 1 }, { 256, 1, 1 }, { 64, 4, 1 }, { 64, 2, 2 } };
-    double since = 0;
-    for (long s = 0; s < steps; s++) {
-        a.t = t0 + s;
-        for (int k = 0; k < nk; k++) {
-            const long* q = ker + 7 * k; const int nd = (int)q[0]; unsigned g[3] = { 1, 1, 1 }; void* params[1] = { &a };
-            for (int d = 0; d < 3; d++) { a.lo[d] = q[1 + 2 * d]; a.n[d] = q[2 + 2 * d]; }
-            for (int d = 0; d < nd; d++) { const unsigned b = bx[nd][nd - 1 - d]; g[nd - 1 - d] = (unsigned)((a.n[d] + b - 1) / b); }
-            if (G.launch(fn[k], g[0], g[1], g[2], bx[nd][0], bx[nd][1], bx[nd][2], 0, NULL, params, NULL) != 0) goto out;
-        }
-        if (sa >= 0) { void* x = a.buf[sa]; a.buf[sa] = a.buf[sb]; a.buf[sb] = x; }
-        /* Wait now and then: it bounds what is queued, and a NaN ends the attempt early. */
-        since += F[1] + nk * GPU_NS_LAUNCH;
-        if (since > 50e6 || s + 1 == steps) {
-            since = 0;
-            if (G.hipSync() != 0 || G.hipMemcpy(&nan, dev, sizeof nan, HIP_D2H) != 0) goto out;
-            if (nan) { g_nan_seen++; rc = GPUCC_RT_NAN; goto out; }
-        }
-    }
-    tm[1] = now_ms() - at0 - tm[0];
-    /* Everything comes to the host first; the program's arrays are written only when every copy has
-     * arrived, and of them only the elements the nests store. */
-    size_t need = 0, sat[R_ARR];
-    for (int i = 0; i < na; i++) { sat[i] = need; if (written[i]) need += (size_t)arr[2 * i + 1]; }
-    if (!(stage = malloc(need))) goto out;
-    for (int i = 0; i < na; i++) if (written[i] && G.hipMemcpy(stage + sat[i], dev + at[i], (size_t)arr[2 * i + 1], HIP_D2H) != 0) goto out;
-    for (int b = 0; b < nb; b++) {
-        const long* q = box + b * R_BOX; const int i = (int)q[0]; const char* from = stage + sat[i] - arr[2 * i];
-        for (long x = 0; x < q[3]; x++) for (long y = 0; y < q[5]; y++) for (long z = 0; z < q[7]; z++) {
-            const long o = q[1] + x * q[4] + y * q[6] + z * q[8];
-            memcpy((char*)P[i] + o, from + o, (size_t)q[2]);
-        }
-    }
-    tm[2] = now_ms() - at0 - tm[0] - tm[1];
-    rc = GPUCC_RT_OK;
-out:
-    if (rc == GPUCC_RT_GPU_ERROR) G.state = -1;
-    if (dev) { if (rc != GPUCC_RT_OK) G.hipSync(); G.hipFree(dev); }
-    free(stage);
-    pthread_mutex_unlock(&g_lock);
-    return rc;
-}
-
-int gpucc_rt_region(const void* code, long len, void* const* P, const long* D, const double* F) {
-    const int e = errno;
-    double tm[3] = { 0, 0, 0 };
-    const int rc = region_impl(code, len, P, D, F, tm);
-    __atomic_add_fetch(rc == 0 ? &g_n_ok : &g_n_refused, 1, __ATOMIC_RELAXED);
-    if (g_verbose) fprintf(stderr, "gpucc-offload: time loop %ld, %ld steps of %ld nest(s): %s\n", D[9], D[6], D[1], rc == 0 ? "ran on the GPU" : why(rc));
-    if (g_verbose >= 2 && rc == 0) fprintf(stderr, "gpucc-offload: start and to GPU %.2f ms, steps %.2f ms, back %.2f ms (estimates: CPU %.2f, steps on the GPU %.2f)\n", tm[0], tm[1], tm[2],
-                                          (double)D[6] * F[0] / 1e6, (double)D[6] * (F[1] + (double)D[1] * GPU_NS_LAUNCH) / 1e6);
-    errno = e;
-    return rc;
-}
-
-/* ---- model-written kernels (docs/llm-gpu-kernels.md) ---- */
-
-/* The library holding one kernel: <GPUCC_OFFLOAD_KERNEL_DIR>/<file name> when that is set, else the
- * path the compiler wrote into the program. A library that cannot be loaded is not tried again. */
-static fn_kernel_run klib_get(const char* path) {
-    for (int i = 0; i < G.nklib; i++) if (strcmp(G.klib[i].path, path) == 0) return G.klib[i].run;
-    if (G.nklib == K_MAX_LIBS) return NULL;
-    char full[4096];
-    const char* dir = getenv("GPUCC_OFFLOAD_KERNEL_DIR");
-    const char* base = strrchr(path, '/');
-    if (dir && *dir) snprintf(full, sizeof full, "%s/%s", dir, base ? base + 1 : path);
-    else snprintf(full, sizeof full, "%s", path);
-    fn_kernel_run run = NULL;
-    void* h = dlopen(full, RTLD_NOW | RTLD_LOCAL);
-    if (h) run = (fn_kernel_run)dlsym(h, "gpucc_kernel_run");
-    if (!run && g_verbose) fprintf(stderr, "gpucc-offload: kernel library %s: %s\n", full, h ? "no gpucc_kernel_run in it" : dlerror());
-    if (!(G.klib[G.nklib].path = strdup(path))) return NULL;
-    G.klib[G.nklib++].run = run;
-    return run;
-}
-
 /* dst[i] = now[i] wherever now[i] differs from was[i]: the bytes the kernel changed, and no others.
  * An 'inout' array comes back with elements the nest never writes (borders, the gaps between short
  * rows); storing those again would undo a store another thread made to them meanwhile. */
@@ -803,128 +478,163 @@ static void store_changed(unsigned char* dst, const unsigned char* now, const un
     for (; i < n; i++) if (now[i] != was[i]) dst[i] = now[i];
 }
 
-static int kernel_impl(const char* lib, double work, double min_work, int narr, void* const* ptr, const long* bytes,
-                       const char* dir, const long* iv, const double* fv, double* tm) {
-    if (!lib || narr < 1 || narr > K_MAX_ARR || !ptr || !bytes || !dir) return GPUCC_RT_BAD_ARGS;
-    double total = 0, out_total = 0, both_total = 0;
-    for (int i = 0; i < narr; i++) {
-        char d = dir[i];
-        if (d != 'i' && d != 'o' && d != 'b' && d != 't' && d != 'g') return GPUCC_RT_BAD_ARGS;
-        if (bytes[i] < 1 || (d != 't' && !ptr[i])) return GPUCC_RT_BAD_ARGS;
-        if (d != 'g') total += (double)bytes[i];
-        if (d == 'o' || d == 'b') out_total += (double)bytes[i];
-        if (d == 'b') both_total += (double)bytes[i];
+/* P: address of element 0 of every array.
+ * D: narr, nkern, nbox, niv, nfv, first step, number of steps (-1: not known), nitem, id, the two arrays
+ *    that change places (or -1, -1), the host operation that evaluates the loop's condition (or -1),
+ *    whether that comes before a step; then
+ *    per array: first byte used, relative to P, and bytes used;
+ *    per kernel: dimensions, start and count for each of three, and up to four results (1 sum, 2 largest, 3 smallest);
+ *    per item of a step: 0 a kernel, 1 a host operation, 2 the swap, 3 a host operation that takes the
+ *    results of the kernel before it; its number; the arrays a host operation reads (bits);
+ *    per box of stored elements: array, first byte, bytes of a run, count and distance for each of three
+ *    outer dimensions, and whether only some of its elements may be stored.
+ * F: ns of one step on the CPU, of its kernels, and of its host operations.
+ * V, W: the scalars, integers and floating point; what the loop leaves in them comes back in place, and
+ *    the number of steps behind the last integer. */
+typedef long (*region_host)(long op, void* const* arrays, long* iv, double* fv, long t, const long* cells);
+static int region_impl(const void* code, long len, void* const* P, const long* D, const double* F, long* V, double* W, region_host host, double* tm, long* done) {
+    static struct { const void* code; int helper; } sent[64]; static int nsent;       /* which kernels the helper has */
+    static struct { const void* code; long id; } never[64]; static int nnever;          /* loops not to be tried again */
+    const int na = (int)D[0], nk = (int)D[1], nb = (int)D[2], ni = (int)D[3], nf = (int)D[4], nit = (int)D[7], sa = (int)D[9], sb = (int)D[10], cop = (int)D[11];
+    const long steps = D[6];
+    const long *arr = D + R_HEAD, *ker = arr + 2 * na, *item = ker + R_KER * nk, *box = item + R_ITEM * nit;
+    const long nd = (box - D) + R_BOX * nb;
+    if (len < 64 || na < 1 || na > R_ARR || nk < 1 || nk > R_KERN || ni > R_IV || nf > R_FV || nd > R_D || steps == 0 || (steps < 0 && cop < 0)) return GPUCC_RT_BAD_ARGS;
+    const double guess = steps > 0 ? (double)steps : 50;      /* a loop that runs until it converges */
+    char written[R_ARR] = { 0 }, some[R_ARR] = { 0 };
+    double total = 0, hostbytes = 0; int syncs = 0;
+    for (int i = 0; i < nb; i++) { const int x = (int)box[i * R_BOX]; written[x] = 1; if (box[i * R_BOX + 9]) some[x] = 1; }
+    if (sa >= 0) { written[sa] = written[sb] = written[sa] | written[sb]; some[sa] = some[sb] = some[sa] | some[sb]; }
+    for (int i = 0; i < na; i++) {
+        if (arr[2 * i + 1] < 1) return GPUCC_RT_BAD_ARGS;
+        /* (one element could legally be the same object as a scalar the loop reads) */
+        if (written[i] && arr[2 * i + 1] < 16) return GPUCC_RT_BAD_ARGS;
+        total += (double)arr[2 * i + 1] + 4096;
     }
-    if (!(work >= (g_kmin >= 0 ? g_kmin : min_work))) return GPUCC_RT_SMALL;
+    for (int i = 0; i < nit; i++) {
+        const long* q = item + i * R_ITEM;
+        if (q[0] == 3) syncs++;
+        if (q[0] == 1 && q[2]) { syncs++; for (int a = 0; a < na; a++) if (q[2] >> a & 1) hostbytes += (double)arr[2 * a + 1]; }
+    }
+    for (int k = 0; k < nk; k++) for (int d = 0; d < 3; d++) if (ker[R_KER * k + 2 + 2 * d] < 1 || ker[R_KER * k + 2 + 2 * d] > INT_MAX) return GPUCC_RT_BAD_ARGS;
     if (total > g_max_bytes) return GPUCC_RT_TOO_BIG;
-    /* What the kernel writes must not share a byte with anything else it is given, nor with the
-     * objects named as guards ('g': scalars the nest reads that the compiler could not prove local). */
-    for (int i = 0; i < narr; i++) {
-        if (dir[i] != 'o' && dir[i] != 'b') continue;
-        uintptr_t a = (uintptr_t)ptr[i], an = (uintptr_t)bytes[i];
-        for (int j = 0; j < narr; j++) {
-            if (j == i || dir[j] == 't') continue;
-            uintptr_t b = (uintptr_t)ptr[j], bn = (uintptr_t)bytes[j];
-            if (a < b + bn && b < a + an) return GPUCC_RT_OVERLAP;
+    for (int i = 0; i < na; i++) if (written[i]) for (int j = 0; j < na; j++) {
+        const uintptr_t a = (uintptr_t)P[i] + (uintptr_t)arr[2 * i], b = (uintptr_t)P[j] + (uintptr_t)arr[2 * j];
+        if (i != j && a < b + (uintptr_t)arr[2 * j + 1] && b < a + (uintptr_t)arr[2 * i + 1]) return GPUCC_RT_OVERLAP;
+    }
+    if (!fp_mode_is_default()) return GPUCC_RT_FPMODE;
+    if (pthread_mutex_trylock(&g_lock) != 0) return GPUCC_RT_BUSY;
+    int rc;
+    char* was = NULL;
+    double at0 = now_ms();
+    const double step_ns = F[1] + F[2] + nk * GPU_NS_LAUNCH + syncs * GPU_NS_SYNC + hostbytes * GPU_NS_BYTE;
+    if (g_state >= 0) look_after_helper();
+    if (g_state < 0) { rc = GPUCC_RT_NO_GPU; goto out; }
+    if (g_nan_seen >= 2) { rc = GPUCC_RT_NAN; goto out; }
+    rc = GPUCC_RT_OUTSIDE;
+    for (int i = 0; i < nnever; i++) if (never[i].code == code && never[i].id == D[8]) goto out;
+    g_patience_start = 30000;
+    if (g_min_work < 0 && (rc = worth_it(guess * (F[0] - step_ns) - 2.0 * total * GPU_NS_BYTE - GPU_NS_CALL)) != 0) goto out;
+    { const double av = host_available(); if (av >= 0 && av < 2 * total + 2e9) { rc = GPUCC_RT_NO_MEM; goto out; } }
+    if ((rc = start_helper(total, g_patience_start)) != 0) goto out;
+    /* one block for all arrays, each at the alignment it has in the program; in front the flag that says
+     * "a NaN was stored" or "an access outside the arrays", and the cells for results */
+    size_t size = 256, need = 0, sat[R_ARR], snap[R_ARR], nsnap = 0;
+    for (int i = 0; i < na; i++) {
+        size = (size + 255) / 256 * 256 + ((uintptr_t)P[i] + (uintptr_t)arr[2 * i]) % 256;
+        c->rg.at[i] = (int64_t)size; size += (size_t)arr[2 * i + 1];
+        need = (need + 63) / 64 * 64; sat[i] = need; need += (size_t)arr[2 * i + 1];
+        snap[i] = nsnap; if (some[i]) nsnap += (size_t)arr[2 * i + 1];
+    }
+    if (stage_for(need) != 0 || (nsnap && !(was = malloc(nsnap)))) { rc = GPUCC_RT_NO_MEM; goto out; }
+    int have = 0;
+    for (int i = 0; i < nsent; i++) have |= sent[i].code == code && sent[i].helper == c->helper;
+    if (!have) {
+        c->len = len;
+        if ((rc = ask(C_CODE_BUFFER, 1)) != 0 || (rc = move(1, (char*)code, c->code, (size_t)len)) != 0) goto out;
+        c->code_key = (int64_t)(uintptr_t)code;
+        if ((rc = ask(C_CODE, 100)) != 0) goto out;
+        if (nsent == 64) nsent = 0;
+        sent[nsent].code = code; sent[nsent++].helper = c->helper;
+    }
+    c->len = (int64_t)size;
+    if ((rc = ask(C_ALLOC, 100)) != 0) goto out;
+    for (int i = 0; i < na; i++) {
+        const char* from = (char*)P[i] + arr[2 * i];
+        if (some[i]) { memcpy(was + snap[i], from, (size_t)arr[2 * i + 1]); from = was + snap[i]; }
+        if ((rc = put(c->rg.at[i], from, (size_t)arr[2 * i + 1])) != 0) goto out;
+    }
+    tm[0] = now_ms() - at0;
+    memcpy(c->rg.D, D, (size_t)nd * sizeof *D); memcpy(c->rg.F, F, sizeof c->rg.F);
+    memcpy(c->rg.iv, V, (size_t)ni * sizeof *V); memcpy(c->rg.fv, W, (size_t)nf * sizeof *W);
+    c->rg.launch_ns = GPU_NS_LAUNCH; c->code_key = (int64_t)(uintptr_t)code;
+    /* The steps. The helper answers when they are done, or asks for a part that has to run in order. */
+    const double most = steps > 0 ? (double)steps * step_ns / 1e6 : 0;
+    rc = ask(C_REGION, most);
+    while (rc != GPUCC_RT_GPU_ERROR && c->ask == H_CALL) {
+        void* hb[R_ARR] = { 0 };
+        const int64_t op = c->rg.op, t = c->rg.t; long cells[4], hv[R_IV + 1]; double hw[R_FV + 1];
+        for (int i = 0; i < 4; i++) cells[i] = c->rg.cells[i];
+        long mask = 0;
+        for (int i = 0; i < nit; i++) if (item[i * R_ITEM] == 1 && item[i * R_ITEM + 1] == op) mask = item[i * R_ITEM + 2];
+        for (int i = 0; i < na; i++) if (mask >> i & 1) {
+            const int h = c->rg.holds[i];                       /* the program's array that stands in place i now */
+            if ((rc = get(c->rg.at[h], g_stage + sat[h], (size_t)arr[2 * h + 1])) != 0) goto out;
+            hb[i] = g_stage + sat[h] - arr[2 * h];
+        }
+        memcpy(hv, c->rg.iv, sizeof c->rg.iv); memcpy(hw, c->rg.fv, sizeof c->rg.fv);
+        const long r = host(op, hb, hv, hw, t, cells);
+        memcpy(c->rg.iv, hv, sizeof c->rg.iv); memcpy(c->rg.fv, hw, sizeof c->rg.fv);
+        c->rc = (int)r;
+        rc = ask(C_CONTINUE, most);
+    }
+    if (rc == GPUCC_RT_NAN) g_nan_seen++;
+    if (rc == GPUCC_RT_OUTSIDE && nnever < 64) { never[nnever].code = code; never[nnever++].id = D[8]; }     /* it would happen again */
+    if (rc != 0) goto out;
+    tm[1] = now_ms() - at0 - tm[0];
+    /* Everything comes here first; the program's arrays are written only when every copy has arrived, and
+     * of them only the elements the nests store. */
+    for (int i = 0; i < na; i++) if (written[i] && (rc = get(c->rg.at[i], g_stage + sat[i], (size_t)arr[2 * i + 1])) != 0) goto out;
+    for (int b = 0; b < nb; b++) for (int i = 0; i < na; i++) {
+        const long* q = box + b * R_BOX;
+        if (!c->rg.role[i][q[0]] || (i != q[0] && !((i == sa || i == sb) && (q[0] == sa || q[0] == sb)))) continue;
+        const char* from = g_stage + sat[i] - arr[2 * i];
+        for (long x = 0; x < q[3]; x++) for (long y = 0; y < q[5]; y++) for (long z = 0; z < q[7]; z++) {
+            long o = q[1] + x * q[4] + y * q[6] + z * q[8], n = q[2];
+            if (!q[9]) { memcpy((char*)P[i] + o, from + o, (size_t)n); continue; }
+            /* stores under a condition: those that changed something, of the elements that exist */
+            if (o < arr[2 * i]) { n -= arr[2 * i] - o; o = arr[2 * i]; }
+            if (o + n > arr[2 * i] + arr[2 * i + 1]) n = arr[2 * i] + arr[2 * i + 1] - o;
+            if (n > 0) store_changed((unsigned char*)P[i] + o, (const unsigned char*)from + o, (const unsigned char*)was + snap[i] - arr[2 * i] + o, (size_t)n);
         }
     }
-    int rc = GPUCC_RT_GPU_ERROR;
-    double t0 = now_ms();
-    pthread_mutex_lock(&g_lock);
-    int first = (G.state == 0);
-    if (first && !g_warm) {
-        g_pending_work += work;
-        if (g_pending_work < g_min_first) { pthread_mutex_unlock(&g_lock); return GPUCC_RT_WARMUP; }
-    }
-    if (rt_init_locked() != 1) { pthread_mutex_unlock(&g_lock); return GPUCC_RT_NO_GPU; }
-    fn_kernel_run run = klib_get(lib);
-    if (!run) { pthread_mutex_unlock(&g_lock); return GPUCC_RT_NO_KERNEL; }
-    /* Device memory: what this call must newly allocate has to leave the reserve free. An
-     * over-committed device does not fail the allocation on every driver; it starts to evict. */
-    double fresh = 0;
-    for (int i = 0; i < narr; i++) if (dir[i] != 'g' && G.kdev_cap[i] < (size_t)bytes[i]) fresh += (double)bytes[i];
-    if (fresh > 0) {
-        size_t fr = 0, tot = 0;
-        for (int i = 0; i < narr; i++)   /* buffers about to be replaced are given back first */
-            if (dir[i] != 'g' && G.kdev[i] && G.kdev_cap[i] < (size_t)bytes[i]) { G.hipFree(G.kdev[i]); G.kdev[i] = NULL; G.kdev_cap[i] = 0; }
-        if (G.hipMemGetInfo(&fr, &tot) != 0 || (double)fr < fresh + g_reserve_bytes) { rc = GPUCC_RT_TOO_BIG; goto out; }
-    }
-    if (G.kstage_cap < (size_t)out_total) {
-        free(G.kstage); G.kstage = malloc((size_t)out_total); G.kstage_cap = G.kstage ? (size_t)out_total : 0;
-        if (!G.kstage && out_total > 0) goto out;
-    }
-    if (!g_whole_copyback && G.ksnap_cap < (size_t)both_total) {
-        free(G.ksnap); G.ksnap = malloc((size_t)both_total); G.ksnap_cap = G.ksnap ? (size_t)both_total : 0;
-        if (!G.ksnap && both_total > 0) goto out;
-    }
-    void* dev[K_MAX_ARR];
-    size_t snap_at = 0;
-    for (int i = 0; i < narr; i++) {
-        dev[i] = NULL;
-        if (dir[i] == 'g') continue;
-        if (G.kdev_cap[i] < (size_t)bytes[i]) {
-            if (G.hipMalloc(&G.kdev[i], (size_t)bytes[i]) != 0 || !G.kdev[i]) { G.kdev[i] = NULL; goto out; }
-            G.kdev_cap[i] = (size_t)bytes[i];
-        }
-        dev[i] = G.kdev[i];
-        if (dir[i] == 'b' && !g_whole_copyback) {
-            /* the device gets exactly the bytes that the result is later compared with */
-            memcpy((char*)G.ksnap + snap_at, ptr[i], (size_t)bytes[i]);
-            if (G.hipMemcpy(dev[i], (char*)G.ksnap + snap_at, (size_t)bytes[i], HIP_H2D) != 0) goto out;
-            snap_at += (size_t)bytes[i];
-        }
-        else if (dir[i] == 'i' || dir[i] == 'b') { if (G.hipMemcpy(dev[i], ptr[i], (size_t)bytes[i], HIP_H2D) != 0) goto out; }
-        else if (g_poison) {
-            void* p = malloc((size_t)bytes[i]);
-            if (!p) goto out;
-            memset(p, 0xA5, (size_t)bytes[i]);
-            int st = G.hipMemcpy(dev[i], p, (size_t)bytes[i], HIP_H2D);
-            free(p);
-            if (st != 0) goto out;
-        }
-    }
-    tm[0] = now_ms() - t0;
-    if (run(dev, iv, fv) != 0 || G.hipSync() != 0) goto out;
-    tm[1] = now_ms() - t0 - tm[0];
-    /* Everything comes back to a staging buffer first; the program's arrays are written only when
-     * every copy has succeeded. */
-    size_t at = 0;
-    for (int i = 0; i < narr; i++) {
-        if (dir[i] != 'o' && dir[i] != 'b') continue;
-        if (G.hipMemcpy((char*)G.kstage + at, dev[i], (size_t)bytes[i], HIP_D2H) != 0) goto out;
-        at += (size_t)bytes[i];
-    }
-    at = 0; snap_at = 0;
-    for (int i = 0; i < narr; i++) {
-        if (dir[i] != 'o' && dir[i] != 'b') continue;
-        if (dir[i] == 'b' && !g_whole_copyback) {
-            store_changed((unsigned char*)ptr[i], (unsigned char*)G.kstage + at, (unsigned char*)G.ksnap + snap_at, (size_t)bytes[i]);
-            snap_at += (size_t)bytes[i];
-        } else memcpy(ptr[i], (char*)G.kstage + at, (size_t)bytes[i]);
-        at += (size_t)bytes[i];
-    }
-    tm[2] = now_ms() - t0 - tm[0] - tm[1];
-    tm[3] = first;
-    rc = GPUCC_RT_OK;
+    memcpy(V, c->rg.iv, (size_t)ni * sizeof *V);
+    memcpy(W, c->rg.fv, (size_t)nf * sizeof *W);
+    V[ni] = *done = c->rg.steps;
+    tm[2] = now_ms() - at0 - tm[0] - tm[1];
 out:
+    tidy(rc, total);
+    if (g_verbose >= 2 && c && c->note[0] && rc != 0) fprintf(stderr, "gpucc-offload: %s\n", c->note);
+    free(was);
     pthread_mutex_unlock(&g_lock);
     return rc;
 }
 
-int gpucc_rt_kernel(const char* lib, double work, double min_work, int narr, void* const* ptr, const long* bytes,
-                    const char* dir, const long* iv, const double* fv) {
-    double tm[4] = { 0, 0, 0, 0 };
-    int rc = kernel_impl(lib, work, min_work, narr, ptr, bytes, dir, iv, fv, tm);
-    if (rc == 0) __atomic_add_fetch(&g_n_ok, 1, __ATOMIC_RELAXED); else __atomic_add_fetch(&g_n_refused, 1, __ATOMIC_RELAXED);
-    if (g_verbose) {
-        const char* base = lib ? strrchr(lib, '/') : NULL;
-        fprintf(stderr, "gpucc-offload: kernel %s work %.0f: %s\n", lib ? (base ? base + 1 : lib) : "?", work,
-                rc == 0 ? "ran on the GPU" : why(rc));
-        if (g_verbose >= 2 && rc == 0)
-            fprintf(stderr, "gpucc-offload: kernel timing%s: to GPU %.3f ms, compute %.3f ms, back %.3f ms\n",
-                    tm[3] != 0 ? " (first call, includes GPU start-up)" : "", tm[0], tm[1], tm[2]);
-    }
-    return rc;
+const long* gpucc_rt_region(const void* code, long len, void* const* P, const long* D, const double* F, long* V, double* W, long (*host)(long, void* const*, long*, double*, long, const long*)) {
+    static __thread long left[64 + R_FV];
+    const int e = errno;
+    double tm[3] = { 0, 0, 0 };
+    long s = D[6];
+    const int rc = region_impl(code, len, P, D, F, V, W, host, tm, &s);
+    gpucc_rt_count(rc == 0);
+    if (g_verbose) fprintf(stderr, "gpucc-offload: time loop %ld, %ld steps of %ld nest(s): %s\n", D[8], s, D[1], rc == 0 ? "ran on the GPU" : why(rc));
+    if (g_verbose >= 2 && rc == 0) fprintf(stderr, "gpucc-offload: start and to GPU %.2f ms, steps %.2f ms, back %.2f ms (estimates for the steps: CPU %.2f, GPU %.2f and %.2f on the host)\n", tm[0], tm[1], tm[2],
+                                          (double)s * F[0] / 1e6, (double)s * (F[1] + (double)D[1] * GPU_NS_LAUNCH) / 1e6, (double)s * F[2] / 1e6);
+    errno = e;
+    if (rc != 0) return NULL;
+    memcpy(left, V, ((size_t)D[3] + 1) * sizeof *V);
+    memcpy(left + 64, W, (size_t)D[4] * sizeof *W);
+    return left;
 }
 
 void gpucc_rt_stats(unsigned long* offloaded, unsigned long* refused) {

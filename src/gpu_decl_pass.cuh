@@ -666,7 +666,7 @@ __device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, con
 }
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
-    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth);
+    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, bool at_parse = false);
 
 // True if the expression in `tc` (whole cursor range) cannot be an integer constant expression because it
 // names an object or function, or uses member access, indexing, a call result, an assignment or a string.
@@ -700,6 +700,33 @@ static __device__ __noinline__ bool expr_range_mentions_object(TokCursor tc, TuE
 }
 
 // Resolve the type of a C expression inside typeof(expr) or sizeof(expr) / alignof(expr)
+// ---- wide string literals: L"..." has elements of type wchar_t, `int` (kernel code: -fshort-wchar, `unsigned short`) ----
+__device__ __forceinline__ uint32_t wide_elem_tid(const TuEnv& env) { return (env.compile_flags & CF_KERNEL_MODEL) ? (uint32_t)TID_U16 : (uint32_t)TID_I32; }
+// Next character of a literal at s[i], i moved on: one code point when `wide` (the source is UTF-8), else one byte.
+__device__ __noinline__ uint32_t str_next(const char* s, uint32_t& i, uint32_t end, bool wide) {
+    if (s[i] == '\\') { i++; return (uint32_t)decode_escape_char(s, i, end); }
+    uint32_t c = (unsigned char)s[i++];
+    if (wide && c >= 0xC0u) {
+        uint32_t more = (c >= 0xF0u) ? 3u : (c >= 0xE0u) ? 2u : 1u;
+        c &= (0x3Fu >> more);
+        while (more-- && i < end && ((unsigned char)s[i] & 0xC0u) == 0x80u) c = (c << 6) | ((unsigned char)s[i++] & 0x3Fu);
+    }
+    return c;
+}
+// The adjacent literals at cur are one, and wide if any of them is.
+__device__ __forceinline__ bool str_is_wide(const TokCursor& cur) {
+    for (uint32_t q = 0; cur.kind(q) == TK_STR; q++) if (__ldg(cur.ts->d_flags + cur.pos + q) & TF_WIDE) return true;
+    return false;
+}
+// Does the literal at token q initialise an array of these elements?
+__device__ __forceinline__ bool str_fits_elem(const TuEnv& env, uint32_t base, const TokCursor& cur, uint32_t q = 0) {
+    const uint8_t k = env.types[base].kind;
+    if (k == TY_I8 || k == TY_U8) return true;
+    if (!(k == TY_I32 || k == TY_U32 || k == TY_I16 || k == TY_U16) || cur.kind(q) != TK_STR) return false;
+    TokCursor c = cur; c.pos += q;
+    return str_is_wide(c) && env.types[base].size == env.types[wide_elem_tid(env)].size;
+}
+
 static __device__ __noinline__ uint32_t resolve_expr_type_id(
     TokCursor tc, TuEnv& env, const LocalTypedefTable* ltabs, int depth)
 {
@@ -710,6 +737,17 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         uint32_t ptid = parse_type_name(tc, env, depth + 1, ltabs);
         if (tc.pos == end_p) return ptid;
         tc.pos = save_p;
+    }
+    // `a, b`: the type of the last one
+    {
+        int nd = 0;
+        for (uint32_t p = tc.pos; p < end_p; p++) {
+            const uint8_t k = __ldg(tc.kinds + p);
+            if (k == TK_LPAREN || k == TK_LBRACE || k == TK_LBRACK) nd++;
+            else if (k == TK_RPAREN || k == TK_RBRACE || k == TK_RBRACK) { if (nd == 0) { end_p = p; break; } nd--; }
+            else if (k == TK_SEMI && nd == 0) { end_p = p; break; }
+            else if (k == TK_COMMA && nd == 0) tc.pos = p + 1u;
+        }
     }
     // Handle top-level ternary `cond ? e1 : e2` (e.g. `COMPAT_FLAGS(msg)` in Linux `net/socket.c` `__put_user`!)
     {
@@ -755,10 +793,83 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
                 if (v2 && !v1) return expr_range_mentions_object(b2, env, ltabs) ? t2 : t1;
                 return t1;
             }
+            if (ty_is_arith(r1) && ty_is_arith(r2)) return ty_usual_arith(env, t1, t2);
             if (r2.size > r1.size) return t2;
-            if (r1.size > r2.size) return t1;
-            if (r2.is_unsigned && !r1.is_unsigned) return t2;
             return t1;
+        }
+    }
+    // Binary operators at the top level: the one that binds least decides, with the types of all its operands.
+    {
+        auto prec_of = [](uint8_t k) -> int {
+            switch (k) {
+                case TK_STAR: case TK_SLASH: case TK_PERCENT: return 10;
+                case TK_PLUS: case TK_MINUS: return 9;
+                case TK_SHL: case TK_SHR: return 8;
+                case TK_LT: case TK_LE: case TK_GT: case TK_GE: return 7;
+                case TK_EQ: case TK_NE: return 6;
+                case TK_AMP: return 5;
+                case TK_CARET: return 4;
+                case TK_PIPE: return 3;
+                case TK_LAND: return 2;
+                case TK_LOR: return 1;
+                default: return (k >= TK_ASSIGN && k <= TK_OR_ASSIGN) ? 0 : -1;
+            }
+        };
+        // Is the operator at p binary: does an operand end in front of it? (A `)` may close a cast.)
+        auto after_operand = [&](uint32_t p) -> bool {
+            if (p == tc.pos) return false;
+            const uint8_t q = __ldg(tc.kinds + p - 1u);
+            if (q == TK_IDENT || q == TK_INT || q == TK_CHAR || q == TK_FLOAT || q == TK_STR || q == TK_RBRACK || q == TK_RBRACE || q == TK_INC || q == TK_DEC) return true;
+            if (q != TK_RPAREN || !tc.ts->d_match) return q == TK_RPAREN;
+            const uint32_t o = __ldg(tc.ts->d_match + p - 1u);
+            if (o == UINT32_MAX || o < tc.pos) return true;
+            const uint8_t b = (o > tc.pos) ? __ldg(tc.kinds + o - 1u) : (uint8_t)TK_EOF;
+            if (b == TK_IDENT || b == TK_SIZEOF || b == TK_ALIGNOF || b == TK_RPAREN || b == TK_RBRACK) return true;
+            TokCursor in{tc.ts, o + 1u, p - 1u, tc.dscr};
+            return !is_type_start(in, env, ltabs);
+        };
+        int low = 99; uint32_t from = tc.pos;
+        for (uint32_t pass = 0u; pass < 2u; pass++) {
+            uint32_t acc = UINT32_MAX;
+            for (uint32_t p = tc.pos; p <= end_p; p++) {
+                const uint8_t k = (p < end_p) ? __ldg(tc.kinds + p) : (uint8_t)TK_EOF;
+                if (p < end_p && (k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE)) {
+                    const uint32_t m = tc.ts->d_match ? __ldg(tc.ts->d_match + p) : UINT32_MAX;
+                    if (m != UINT32_MAX && m < end_p) { p = m; continue; }
+                    low = 99; pass = 2u; break;   // (not balanced: leave it to the code below)
+                }
+                const int pr = (p < end_p) ? prec_of(k) : -1;
+                const bool bin = pr >= 0 && after_operand(p);
+                if (pass == 0u) { if (bin && pr < low) low = pr; continue; }
+                if (!(p == end_p || (bin && pr == low))) continue;
+                TokCursor part{tc.ts, from, p, tc.dscr};
+                uint32_t t = resolve_expr_type_id(part, env, ltabs, depth + 1);
+                if (low == 0) return t;                                            // an assignment: the type of its left side
+                if (t == UINT32_MAX || t >= env.max_types) return acc;             // unknown: the first operand has to do
+                t = ty_decay(env, t);
+                if (low == 8) return ty_is_int(env.types[t]) ? ty_int_promote(env, t) : t;   // a shift: the promoted left side
+                if (acc == UINT32_MAX) acc = t;
+                else if (ty_is_arith(env.types[acc]) && ty_is_arith(env.types[t])) acc = ty_usual_arith(env, acc, t);
+                else if (env.types[acc].kind == TY_PTR && env.types[t].kind == TY_PTR) acc = TID_I64;
+                else if (env.types[t].kind == TY_PTR) acc = t;
+                from = p + 1u;
+            }
+            if (pass == 1u) return acc;
+            if (low == 99) break;
+            if (low == 1 || low == 2 || low == 6 || low == 7) return TID_I32;
+        }
+        // no binary operator: a parenthesized expression, sizeof, or a sign, `~` or `!` in front
+        const uint8_t k0 = tc.kind();
+        if (tc.pos < end_p && (k0 == TK_SIZEOF || k0 == TK_ALIGNOF || k0 == TK_BUILTIN_OFFSETOF)) return TID_U64;
+        if (k0 == TK_LPAREN && tc.ts->d_match && __ldg(tc.ts->d_match + tc.pos) == end_p - 1u && tc.kind(1) != TK_LBRACE) {
+            TokCursor in{tc.ts, tc.pos + 1u, end_p - 1u, tc.dscr};
+            if (!is_type_start(in, env, ltabs)) return resolve_expr_type_id(in, env, ltabs, depth + 1);
+        }
+        if (tc.pos < end_p && (k0 == TK_BANG || k0 == TK_MINUS || k0 == TK_PLUS || k0 == TK_TILDE)) {
+            if (k0 == TK_BANG) return TID_I32;
+            TokCursor rest{tc.ts, tc.pos + 1u, end_p, tc.dscr};
+            const uint32_t t = resolve_expr_type_id(rest, env, ltabs, depth + 1);
+            return (t != UINT32_MAX && t < env.max_types && ty_is_int(env.types[t])) ? ty_int_promote(env, t) : t;
         }
     }
     uint8_t uop_stk[16]; // 0 = '*', 1 = '&' (applied right-to-left after postfix!)
@@ -768,7 +879,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         if (tc.kind() == TK_BUILTIN_CHOOSE_EXPR) {
             tc.pos++;
             if (tc.match(TK_LPAREN)) {
-                int64_t cond = eval_const_expr_lt(tc, env, ltabs, depth + 1);
+                int64_t cond = eval_const_expr_lt(tc, env, ltabs, depth + 1, true);
                 tc.match(TK_COMMA);
                 uint32_t e1_s = tc.pos;
                 int pd = 0, bd = 0;
@@ -930,28 +1041,28 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         }
         if (tc.kind() == TK_INT) {
             uint16_t fl = tc.tok_flags();
-            res_tid = (fl & (TF_LONG | TF_LLONG)) ? ((fl & TF_UNSIGNED) ? TID_U64 : TID_I64)
-                                                  : ((fl & TF_UNSIGNED) ? TID_U32 : TID_I32);
+            // (the first type of C11 6.4.4.1p5 that holds the value: 0x80000000 is unsigned, 2147483648 is long)
+            const uint64_t uv = tc.tok_val();
+            const bool u = (fl & TF_UNSIGNED) != 0, hex = (fl & TF_HEX) != 0;
+            const bool wide = (fl & (TF_LONG | TF_LLONG)) != 0 || uv > 0xFFFFFFFFull || (!u && !hex && uv > 0x7FFFFFFFull);
+            if (wide) res_tid = (u || uv > 0x7FFFFFFFFFFFFFFFull) ? TID_U64 : TID_I64;
+            else res_tid = (u || uv > 0x7FFFFFFFull) ? TID_U32 : TID_I32;
             tc.pos++;
             break;
         }
         if (tc.kind() == TK_CHAR) { res_tid = TID_I32; tc.pos++; break; }
+        if (tc.kind() == TK_FLOAT) { res_tid = (tc.tok_flags() & TF_FLOAT32) ? TID_F32 : (tc.tok_flags() & TF_LDOUBLE) ? TID_F80 : TID_F64; tc.pos++; break; }
         if (tc.kind() == TK_STR) {
             uint32_t sz = 1;
-            bool is_w = (tc.tok_flags() & TF_WIDE) != 0;
+            const bool is_w = str_is_wide(tc);
             while (tc.pos < end_p && tc.kind() == TK_STR) {
                 const char* s = tc.tok_str();
-                uint32_t l = tc.tok_len();
+                const uint32_t l = tc.tok_len(), e = (l > 0) ? (l - 1) : 0;
                 uint32_t i = (tc.tok_flags() & TF_WIDE) ? 2 : 1;
-                uint32_t e = (l > 0) ? (l - 1) : 0;
-                while (i < e) {
-                    if (s[i] == '\\') { i++; decode_escape_char(s, i, e); }
-                    else i++;
-                    sz++;
-                }
+                while (i < e) { str_next(s, i, e, is_w); sz++; }
                 tc.pos++;
             }
-            res_tid = tu_make_array(env, is_w ? TID_I32 : TID_I8, sz, true);
+            res_tid = tu_make_array(env, is_w ? wide_elem_tid(env) : (uint32_t)TID_I8, sz, true);
             break;
         }
         break;
@@ -1013,6 +1124,7 @@ struct ConstEval {
     const LocalTypedefTable* ltabs = nullptr;
     bool       failed = false;
     uint8_t    last_ct = 0; // 0=I32, 1=U32, 2=I64, 3=U64
+    bool       at_parse = false;   // the condition of __builtin_choose_expr: no variable is constant there, known value or not
 
     __device__ static __forceinline__ uint8_t ce_int_lit_ct(uint64_t uv, uint16_t fl) {
         bool is_u = (fl & TF_UNSIGNED) != 0;
@@ -1251,7 +1363,7 @@ struct ConstEval {
                     int32_t li = ltabs->find_local_var(cur.src, cur.vals[p], cur.src + cur.offs[p], cur.lens[p]);
                     if (li >= 0) {
                         if (ltabs->locals[li].kind == 3 || ltabs->locals[li].kind == 2 ||
-                            (ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
+                            (!at_parse && ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
                         return false;
                     }
                 }
@@ -1438,20 +1550,17 @@ struct ConstEval {
                     return is_al ? env.types[stid].align : env.types[stid].size;
                 }
             } else if (cur.kind() == TK_STR) {
-                // String literal sizeof = decoded length + 1
+                // String literal sizeof = (decoded length + 1) elements
                 uint32_t sz = 1;
+                const bool is_w = str_is_wide(cur);
                 while (cur.kind() == TK_STR) {
                     const char* s = cur.tok_str();
-                    uint32_t l = cur.tok_len();
+                    const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
                     uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-                    uint32_t end = (l > 0) ? (l - 1) : 0;
-                    while (i < end) {
-                        if (s[i] == '\\') { i++; decode_escape_char(s, i, end); }
-                        else i++;
-                        sz++;
-                    }
+                    while (i < end) { str_next(s, i, end, is_w); sz++; }
                     cur.pos++;
                 }
+                if (is_w) sz *= env.types[wide_elem_tid(env)].size;
                 return (int64_t)sz;
             } else {
                 cur.pos++;
@@ -1524,7 +1633,10 @@ struct ConstEval {
         }
         if (k == TK_BUILTIN_CHOOSE_EXPR) {
             cur.pos++; cur.match(TK_LPAREN);
+            const bool outer_parse = at_parse;
+            at_parse = true;
             int64_t cond = eval_cond();
+            at_parse = outer_parse;
             cur.match(TK_COMMA);
             int64_t v1 = eval_cond(); uint8_t ct1 = last_ct;
             cur.match(TK_COMMA);
@@ -2077,6 +2189,22 @@ struct ConstEval {
         cur.pos = p;
     }
 
+    // Type class (last_ct) of the expression [s, e), which is not evaluated; 0 when it is not known.
+    __device__ __noinline__ uint8_t ct_of_range(uint32_t s, uint32_t e) {
+        if (e <= s) return 0;
+        if (e == s + 1u && __ldg(cur.kinds + s) == TK_INT) return ce_int_lit_ct(__ldg(cur.vals + s), __ldg(cur.ts->d_flags + s));
+        if (e == s + 1u && __ldg(cur.kinds + s) == TK_CHAR) return 0;
+        TokCursor r{cur.ts, s, e, cur.dscr};
+        const uint32_t tid = resolve_expr_type_id(r, env, ltabs, 0);
+        if (tid == UINT32_MAX || tid >= env.max_types || !ty_is_int(env.types[tid])) return 0;
+        const TypeRec& t = env.types[ty_int_promote(env, tid)];
+        return (uint8_t)((t.size >= 8u ? 2 : 0) + (t.is_unsigned ? 1 : 0));
+    }
+    // The value of the arm a `?:` selects, in the common type of all its arms
+    __device__ __forceinline__ int64_t ct_common(int64_t v, uint8_t ct, uint8_t other) {
+        last_ct = (other > ct) ? other : ct;
+        return (last_ct == 1) ? (int64_t)(uint32_t)v : v;
+    }
     __device__ int64_t eval_cond() {
         // O(1) fast-path for Linux `const_ilog2(n)`:
         // `(n) < 2 ? 0 : (n) & (1ULL << 63) ? 63 : ... : 1` -> evaluates `n` ONCE + __clzll (~750x faster!)
@@ -2135,17 +2263,12 @@ struct ConstEval {
             }
         }
 
-        int64_t chosen = 0;
-        uint8_t chosen_ct = 0;
-        bool has_chosen = false;
+        uint8_t dead_ct = 0;   // common type class of the arms passed by
         for (int iter = 0; iter < 256; iter++) {
             int64_t c = 0;
             if (!try_fast_eval_int_const(c)) c = eval_prec(1);
             uint8_t cct = last_ct;
-            if (!cur.match(TK_QUEST)) {
-                last_ct = has_chosen ? chosen_ct : cct;
-                return has_chosen ? chosen : c;
-            }
+            if (!cur.match(TK_QUEST)) return ct_common(c, cct, dead_ct);
             if (c) {
                 int64_t t = c;
                 uint8_t tct = cct;
@@ -2155,32 +2278,35 @@ struct ConstEval {
                     tct = last_ct;
                     depth--;
                 }
-                if (!has_chosen) { chosen = t; chosen_ct = tct; has_chosen = true; }
-                if (!cur.match(TK_COLON)) {
-                    last_ct = chosen_ct;
-                    return chosen;
+                if (cur.match(TK_COLON)) {
+                    // Short-circuit: answer is already chosen -> skip remaining dead else/ternary tail in O(1)!
+                    const uint32_t s0 = cur.pos;
+                    skip_ternary_tokens(false);
+                    const uint8_t oct = ct_of_range(s0, cur.pos);
+                    if (oct > dead_ct) dead_ct = oct;
                 }
-                // Short-circuit: answer is already chosen -> skip remaining dead else/ternary tail in O(1)!
-                skip_ternary_tokens(false);
-                last_ct = chosen_ct;
-                return chosen;
+                return ct_common(t, tct, dead_ct);
             } else {
                 // Condition is FALSE -> skip untaken `then` branch without recursive eval!
+                const uint32_t s0 = cur.pos;
                 if (cur.kind() != TK_COLON) skip_ternary_tokens(true);
+                const uint8_t oct = ct_of_range(s0, cur.pos);
+                if (oct > dead_ct) dead_ct = oct;
                 if (!cur.match(TK_COLON)) {
                     last_ct = 0;
                     return 0;
                 }
             }
         }
-        last_ct = chosen_ct;
-        return chosen;
+        last_ct = 0;
+        return 0;
     }
 };
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
-    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth) {
+    TokCursor& cur, TuEnv& env, const LocalTypedefTable* ltabs, int depth, bool at_parse) {
     ConstEval ev{cur, env, depth + 1, ltabs};
+    ev.at_parse = at_parse;
     return ev.eval_cond();
 }
 
@@ -3910,7 +4036,16 @@ static __device__ __noinline__ uint32_t parse_declarator(
             uint32_t pmark = ds ? ds->param_sp : 0;
             uint32_t pcap_tot = ds ? (ds->param_cap ? ds->param_cap : (ds->is_hdr_only ? 0u : 256u)) : 0u;
             uint32_t pcap  = (ds && pmark < pcap_tot) ? (pcap_tot - pmark) : 0u;
-            uint32_t max_lp = (pcap < 32u) ? pcap : 32u;
+            // Room for this list: as many as it has parameters (commas outside inner brackets, plus one). The lists of
+            // function-pointer parameters inside it take theirs behind it.
+            uint32_t want_lp = 1u;
+            for (uint32_t q = cur.pos, qd = 0u; q < cur.end; q++) {
+                const uint8_t qk = __ldg(cur.kinds + q);
+                if (qk == TK_LPAREN || qk == TK_LBRACK || qk == TK_LBRACE) qd++;
+                else if (qk == TK_RPAREN || qk == TK_RBRACK || qk == TK_RBRACE) { if (qd == 0u) break; qd--; }
+                else if (qk == TK_COMMA && qd == 0u) want_lp++;
+            }
+            uint32_t max_lp = (pcap < want_lp) ? pcap : want_lp;
             FuncParamRec* pbase_ptr = ds ? (ds->pbuf ? ds->pbuf : (ds->is_hdr_only ? nullptr : ((DeclScratch*)ds)->param_stack)) : nullptr;
             FuncParamRec* lp = pbase_ptr ? (pbase_ptr + pmark) : nullptr;
             if (ds) ds->param_sp = pmark + max_lp;
@@ -4032,6 +4167,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
                     else if (pk == TY_FUNC) ptid = tu_make_ptr(env, ptid);
                     else if (pk == TY_VA_LIST) ptid = TID_VOIDPTR;
                     else ptid = ty_unmark(env, ptid);
+                    if (lp && (uint32_t)np >= max_lp) tu_diag(env, TUD_PARAMS);   // (never a silent wrong call)
                     if ((uint32_t)np < max_lp && lp) {
                         FuncParamRec pr{};
                         pr.type_id = ptid;
@@ -4120,39 +4256,31 @@ struct GlobalInitVal {
     uint8_t  reloc_tkind;
 };
 
-__device__ inline uint32_t emit_string_to_rodata(TokCursor& cur, TuEnv& env, uint32_t& out_str_len) {
+// out_str_len: bytes with the terminator; out_tid, if asked for: the array type of the literal
+__device__ inline uint32_t emit_string_to_rodata(TokCursor& cur, TuEnv& env, uint32_t& out_str_len, uint32_t* out_tid = nullptr) {
     // Handles adjacent C99 string literal concatenation: "hello " "world"
-    uint32_t save = cur.pos;
-    uint32_t total = 0;
-    while (cur.kind() == TK_STR) {
-        const char* s = cur.tok_str();
-        uint32_t l = cur.tok_len();
-        uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-        uint32_t end = (l > 0) ? (l - 1) : 0;
-        while (i < end) {
-            if (s[i] == '\\') { i++; decode_escape_char(s, i, end); }
-            else i++;
-            total++;
+    const uint32_t save = cur.pos;
+    const bool wide = str_is_wide(cur);
+    const uint32_t etid = wide ? wide_elem_tid(env) : (uint32_t)TID_I8, esz = wide ? env.types[etid].size : 1u;
+    uint32_t total = 0, off = 0, w = 0;
+    for (uint32_t pass = 0; pass < 2u; pass++) {
+        cur.pos = save;
+        while (cur.kind() == TK_STR) {
+            const char* s = cur.tok_str();
+            const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
+            uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
+            while (i < end) {
+                const uint32_t ch = str_next(s, i, end, wide);
+                if (pass == 0u) { total++; continue; }
+                for (uint32_t b = 0; b < esz; b++, w++) if (off + w < env.rodata_cap) env.rodata[off + w] = (uint8_t)(ch >> (8u * b));
+            }
+            cur.pos++;
         }
-        cur.pos++;
+        if (pass == 0u) off = tu_alloc_rodata(env, (total + 1u) * esz, esz);
     }
-    uint32_t off = tu_alloc_rodata(env, total + 1, 1);
-    cur.pos = save;
-    uint32_t w = 0;
-    while (cur.kind() == TK_STR) {
-        const char* s = cur.tok_str();
-        uint32_t l = cur.tok_len();
-        uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-        uint32_t end = (l > 0) ? (l - 1) : 0;
-        while (i < end) {
-            int ch = (s[i] == '\\') ? (i++, decode_escape_char(s, i, end)) : (unsigned char)s[i++];
-            if (off + w < env.rodata_cap) env.rodata[off + w] = (uint8_t)ch;
-            w++;
-        }
-        cur.pos++;
-    }
-    if (off + w < env.rodata_cap) env.rodata[off + w] = 0;
-    out_str_len = total + 1;
+    for (uint32_t b = 0; b < esz; b++, w++) if (off + w < env.rodata_cap) env.rodata[off + w] = 0;
+    out_str_len = (total + 1u) * esz;
+    if (out_tid) *out_tid = tu_make_array(env, etid, total + 1u, true);
     return off;
 }
 
@@ -4732,7 +4860,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
     // cgfix: `char a[N] = { "abc" }` - a string literal in braces initialises the array like the bare
     // literal (C99 6.7.8p14). Step over the brace here and over `[,] }` after the literal.
     bool cg_brace_str = false;
-    if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) &&
+    if (t.kind == TY_ARRAY && str_fits_elem(env, t.base, cur, 1) &&
         cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
         uint32_t q = 1;
         while (cur.kind(q) == TK_STR) q++;
@@ -4741,20 +4869,20 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
     }
 
     // String literal initializing char[]
-    if (t.kind == TY_ARRAY && (env.types[t.base].kind == TY_I8 || env.types[t.base].kind == TY_U8) && cur.kind() == TK_STR) {
+    if (t.kind == TY_ARRAY && cur.kind() == TK_STR && str_fits_elem(env, t.base, cur)) {
         uint32_t w = 0;
+        const bool wide = str_is_wide(cur);
+        const uint32_t esz = env.types[t.base].size;
         // A flexible array member (`char d[];` last in a struct) has size 0: its bytes are the ones
         // struct_flex_extra_bytes() added to the variable for this very string.
-        const uint32_t lim = (!t.is_complete && t.array_len == 0 && t.size == 0) ? count_init_array_len(cur, env) : t.size;
+        const uint32_t lim = (!t.is_complete && t.array_len == 0 && t.size == 0) ? count_init_array_len(cur, env) * esz : t.size;
         while (cur.kind() == TK_STR) {
             const char* s = cur.tok_str();
-            uint32_t l = cur.tok_len();
+            const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
             uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-            uint32_t end = (l > 0) ? (l - 1) : 0;
             while (i < end) {
-                int ch = (s[i] == '\\') ? (i++, decode_escape_char(s, i, end)) : (unsigned char)s[i++];
-                if (w < lim && data_off + w < env.data_cap) env.data[data_off + w] = (uint8_t)ch;
-                w++;
+                const uint32_t ch = str_next(s, i, end, wide);
+                for (uint32_t b = 0; b < esz; b++, w++) if (w < lim && data_off + w < env.data_cap) env.data[data_off + w] = (uint8_t)(ch >> (8u * b));
             }
             cur.pos++;
         }
@@ -5140,7 +5268,7 @@ static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env,
 __device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint32_t cg_elem_tid) {
     // cgfix: `char s[] = { "abc" }` has the length of the string when the element type (given by the
     // callers that know it) is a character type; for `char *s[] = { "abc" }` it is one element.
-    if (cg_elem_tid < env.max_types && (env.types[cg_elem_tid].kind == TY_I8 || env.types[cg_elem_tid].kind == TY_U8) &&
+    if (cg_elem_tid < env.max_types && str_fits_elem(env, cg_elem_tid, cur, 1) &&
         cur.kind() == TK_LBRACE && cur.kind(1) == TK_STR) {
         uint32_t q = 1;
         while (cur.kind(q) == TK_STR) q++;
@@ -5149,16 +5277,12 @@ __device__ inline uint32_t count_init_array_len(TokCursor cur, TuEnv& env, uint3
     }
     if (cur.kind() == TK_STR) {
         uint32_t len = 1;
+        const bool wide = str_is_wide(cur);
         while (cur.kind() == TK_STR) {
             const char* s = cur.tok_str();
-            uint32_t l = cur.tok_len();
+            const uint32_t l = cur.tok_len(), end = (l > 0) ? (l - 1) : 0;
             uint32_t i = (cur.tok_flags() & TF_WIDE) ? 2 : 1;
-            uint32_t end = (l > 0) ? (l - 1) : 0;
-            while (i < end) {
-                if (s[i] == '\\') { i++; decode_escape_char(s, i, end); }
-                else i++;
-                len++;
-            }
+            while (i < end) { str_next(s, i, end, wide); len++; }
             cur.pos++;
         }
         return len;
@@ -5218,7 +5342,7 @@ static __device__ __noinline__ uint32_t struct_flex_extra_bytes(TokCursor ic, Tu
                 dev_streq(ic.ts->d_src + ic.tok_off(1), ic.tok_len(1), tu_str_ptr(env, ic.ts->d_src, last_f.name_off), last_f.name_len)) {
                 ic.pos += 2;
                 ic.match(TK_ASSIGN);
-                if (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && esz == 1)) {
+                if (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && str_fits_elem(env, ft.base, ic))) {
                     uint32_t cnt = count_init_array_len(ic, env);
                     return cnt * esz;
                 }
@@ -5229,7 +5353,7 @@ static __device__ __noinline__ uint32_t struct_flex_extra_bytes(TokCursor ic, Tu
                 else ic.pos++;
             }
             ic.match(TK_ASSIGN);
-        } else if (fidx == vt.members_count - 1 && (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && esz == 1))) {
+        } else if (fidx == vt.members_count - 1 && (ic.kind() == TK_LBRACE || (ic.kind() == TK_STR && str_fits_elem(env, ft.base, ic)))) {
             uint32_t cnt = count_init_array_len(ic, env);
             return cnt * esz;
         }
@@ -9427,7 +9551,7 @@ __device__ inline bool run_deferred_struct_layout_dev(
     return false;
 }
 
-// Phase 3B Slow Fallback: handles complex signatures (>8 params, fn-ptr params, array params, typeof!) with 24-param stack buffer
+// Phase 3B Slow Fallback: handles complex signatures (>8 params, fn-ptr params, array params, typeof!) with a stack buffer
 static __device__ __noinline__ void run_deferred_func_decl_slow(
     const TokenStreamSoA& ts,
     const DeferredFuncDecl& df,
@@ -9435,12 +9559,12 @@ static __device__ __noinline__ void run_deferred_func_decl_slow(
     FuncJob* my_jobs,
     DeferredFuncDecl* all_deferred = nullptr)
 {
-    FuncParamRec local_p[24];
+    FuncParamRec local_p[256];
     DeclScratchHdr dsh{};
     dsh.field_sp     = 0;
     dsh.param_sp     = 0;
     dsh.pbuf         = local_p;
-    dsh.param_cap    = 24u;
+    dsh.param_cap    = 256u;
     dsh.deferred_arr = all_deferred;
     dsh.is_hdr_only  = 1u;
     TokCursor cur{&ts, df.start_pos, df.end_pos, &dsh};

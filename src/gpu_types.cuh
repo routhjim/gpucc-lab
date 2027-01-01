@@ -155,6 +155,7 @@ struct SymRec {
     uint8_t  is_weak;       // __attribute__((weak)) -> STB_WEAK
     uint8_t  is_alias;      // __attribute__((alias("...")))
     uint8_t  is_inline_asm; // small `static inline` function containing `asm` (inlined at call sites!)
+    uint8_t  no_inline;     // some declaration has an attribute that keeps it out of line (k_mark_noinline)
     int64_t  val;           // enum value, or byte offset in section, or stack offset
     int32_t  next_hash;     // hash chain link (-1 if end)
     uint32_t asm_name_off;  // optional __asm__("...") override in d_src (0 if none)
@@ -305,6 +306,7 @@ enum TuDiag : uint32_t {
     TUD_INTRINSIC     = 1u << 12,  // SSE/AVX intrinsic (_mm_*) or other compiler builtin without an implementation
     TUD_TENTATIVE_ARRAY = 1u << 13,
     TUD_BUILTIN       = 1u << 15,  // __builtin_* function without an implementation
+    TUD_PARAMS        = 1u << 20,  // a parameter list longer than the declaration parser's buffer
     TUD_ASM_LONG      = 1u << 16,  // an inline asm statement longer than the code generator's buffers
     TUD_P32_PLACE     = 1u << 17,  // __attribute__((gpucc_ptr32)) not directly after the `*` it marks
     TUD_P32_INIT      = 1u << 18,  // static initializer of a 32-bit pointer that is not a small constant

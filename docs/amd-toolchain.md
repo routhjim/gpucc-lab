@@ -45,10 +45,11 @@ The `v_mov` is not in the program: the register allocator inserted it (a remater
 the start of a split live range). The instruction between it and the `s_or` is a scalar copy that the
 allocator for scalar registers put at the top of the same block. All three failing builds that were
 examined have this sequence (constant, scalar copy, `s_or`) at that block; the working build it was
-compared with has the `s_or` first and no scalar copy in front of it. The likely mechanism, inferred from that and not
-checked against ROCm's sources: when the vector allocator looks for an insertion point at the top of
-a block it skips the EXEC instruction and scalar spill code, but stops at a plain scalar copy, so
-anything it inserts lands in front of that copy and of the `s_or` behind it.
+compared with has the `s_or` first and no scalar copy in front of it. The place in the source is
+`SIInstrInfo::isBasicBlockPrologue`: when the vector allocator looks for an insertion point at the top of
+a block (`SkipPHIsLabelsAndDebug`, called by `SplitEditor::leaveIntvAtTop`) it skips EXEC instructions and
+scalar spill code, but not a scalar `COPY`, so anything it inserts lands in front of that copy and of the
+`s_or` behind it. LLVM fixed this in January 2026 ("The fix in the compiler" below).
 
 ## Proof
 
@@ -72,15 +73,32 @@ in the source (`-ftrivial-auto-var-init=zero` and `=pattern` do change the outco
 IR has no phi with an undefined input: they change the register allocation, and with it whether the
 constant lands in front of the `s_or`).
 
-## A second case (2026-12-31), not caught by the checker
+## A second defect with the same effect (2026-12-31)
 
 With the splitting code inside `o2_slot_stage`, the -O3 build laid out the ops of `ZSTD_encodeSequences_body` with room for four
-stores and left the stores out; the program crashed. The same source at -O2, and at -O3 with a few `printf`s, wrote
-them. The place in the machine code was not found, so that it is this defect is an inference. As a function of its own
-(`o2s_lay_moves`, `__noinline__`) the code is the same at -O2 and -O3 for every function of zlib, Lua, zstd, mbedTLS and SQLite.
-That comparison (`OPT=-O2 BUILD=build-o2 ./build-hip.sh`, compile the same files, compare the disassembly) is a cheap
-check after a change to a large kernel. Compare the functions, not the files: the order of data in an object varies from run to run.
-With the floating-point slot stage merged in, the build check stopped `opt2_run` twice more; both slot stages are functions of their own now.
+stores and left the stores out; the program crashed. The guard below was on and the checker silent. The tree of commit 3c8852c
+with `o2s_lay_moves` inlined again gives a wrong `ZSTD_encodeSequences_body` too (one of zstd's 755 functions; a variable shift
+encoded differently). It is not the defect above, but one in control-flow lowering
+(`SILowerControlFlow::optimizeEndCf`):
+
+- Where two `if`s end one after the other, the pass drops the EXEC restore of the inner one, because the outer one follows. It
+  allows instructions that ignore EXEC in between, and fences and barriers are such instructions. Our sync builtins put a
+  fence, a wave barrier and a fence there.
+- The block that holds them stays, and now runs with the lanes of the inner `if` only. The register allocator is not told. A
+  reload, copy or constant that it puts there misses the lanes that skipped the inner `if`.
+- In that tree, `k_opt2_big` reloads `v32` in such a block (between the two joins there is only `S_BARRIER` with its fences). 20
+  instructions behind it read a wrong value, among them comparisons and an address computation. The file is compiled through that kernel.
+  With both slot stages inlined into `opt2_run` (13086b7) the constants 4 and `0x9000000` land in such a block, and 8 instructions read wrong values.
+  `tools/rocm-clang/lanecheck.py` found all of them, and none is left when the restore stays. That these
+  reads are what spoiled the zstd function is a conclusion from the kernel they are in; the original tree with the four lost stores was not rebuilt.
+
+Whether it does harm depends on the allocation. If a value is saved right before the inner `if` and restored in that block, the
+lanes that skipped it still have it. Others reported it as LLVM issue 238129, open on 2026-12-31.
+
+Splitting a stage into a function of its own (`__noinline__`: `o2s_lay_moves`, both slot stages) only changes the allocation.
+Comparing the machine code of the same source at -O2 and -O3 (`OPT=-O2 BUILD=build-o2 ./build-hip.sh`, compile the same
+files) stays a cheap check after a change to a large kernel. Compare the functions, not the files: the order of data in an
+object varies from run to run.
 
 ## What the build does
 
@@ -89,10 +107,14 @@ With the floating-point slot stage merged in, the build check stopped `opt2_run`
   block. Each of the three failing configurations builds correctly with it. Cost: about 3% of gpucc's
   GPU time (SQLite 269 -> 278 ms, Lua 118 -> 122 ms, minimum of five). `SGPR_RA=greedy` restores
   clang's default.
+- With the stock clang it also passes `-mllvm -amdgpu-remove-redundant-endcf=false`, which keeps every EXEC restore and so
+  prevents the second defect. No measurable cost (SQLite, GPU time, median of five: 411 and 410 ms). `KEEP_ENDCF=` turns it off.
 - After each device piece is compiled, `scripts/check_exec_join.py` reads its disassembly and the
   build fails if a block that is only entered through `s_cbranch_execz` starts with allocator-inserted
   vector writes in front of its `s_or_b32 exec_lo, exec_lo, ...`. `EXEC_JOIN_CHECK=0` skips it.
-- `tests/hip/execjoin/run.sh` (in the gate) tests the checker on three listings and runs it over the
+  Until 2026-12-31 the checker took the distance of a backward branch for a forward one (`llvm-objdump` prints it as an
+  unsigned 16-bit number), and so missed blocks entered from below and could report correct ones.
+- `tests/hip/execjoin/run.sh` (in the gate) tests the checker on five listings and runs it over the
   device objects of the build under test.
 
 ## Limits
@@ -100,10 +122,49 @@ With the floating-point slot stage merged in, the build check stopped `opt2_run`
 - The checker finds the case where no lane is active. The same misplacement in a block that is also
   entered with some lanes active reaches those lanes and misses the others; that code looks the same
   as a branch merged with a copy of its join block, which is correct, and is not reported.
-- The allocator flag removes the trigger that was observed. Whether another path in the compiler can
-  put a vector write in front of a lane re-enable is not known.
+- The two flags remove the two triggers that are known. Whether there is a third is not known.
 - A kernel that changes behaviour after an unrelated edit, or between `-O` levels, with identical IR:
   compare `clang -S` output of the two builds around the first `s_or_b32 exec_lo` of each block.
+
+## The fix in the compiler
+
+`tools/rocm-clang/` builds the same clang again (ROCm/llvm-project 8e85e3138dd4, ROCm 7.10.0a20251120) with three patches:
+
+| Patch | What | Where from |
+|---|---|---|
+| 0001 | scalar copies of the allocator count as part of the block's prologue | LLVM a095db2f0bdd and e486a26b9c67 (pull requests 117543, 117544), 2026-01-09; first release LLVM 22.1.0 |
+| 0002 | the same for scalar instructions that the allocator computes again | LLVM pull request 223508, closed in favour of 225433, which is still open |
+| 0003 | an inner EXEC restore is dropped only if nothing is left between it and the outer one | written for gpucc; LLVM issue 238129 is open |
+
+ROCm: by their sources, 7.12 and later contain 0001; 7.10 and 7.11 do not. None up to 10.2 contains 0002, nor a fix like 0003. The patches change files of
+the LLVM Project and are under its licence (Apache 2.0 with LLVM exceptions; noted at the top of each).
+
+```
+tools/rocm-clang/build.sh                # sources and build in ~/src/rocm-llvm (3.5 GB); 13 minutes with 8 jobs
+DEVICE_CLANG=~/src/rocm-llvm/build/bin/clang++ SGPR_RA=greedy ./build-hip.sh
+```
+
+It needs git, cmake, ninja and python3 (in `PATH` or `$TOOLCHAIN/bin`). Only the device code is compiled with it; linker, headers, device
+libraries and run-time stay those of the SDK. AMD's own build applies six more patches (driver search paths, hipcc,
+compiler-rt); none concerns code generation, and they are left out.
+
+What was checked, on commit f46b7e8:
+
+- The first reproducer (the IR of `arch_d.OPT` from the tree below): `v_mov_b32 v32, 0x1000000` is in front of the `s_or` with
+  the stock clang and not with the repaired one. `lanecheck.py` finds one read that is wrong only in the stock build, the atomic OR of that constant.
+- With the guards' allocator and patches 0001 and 0002 the repaired clang gives the same machine code as the stock one for two of
+  three IR files; the third has the same number of lines and differs in the text (not looked into). With 0003 the three device pieces without such a block stay identical; the other nine keep 171 more restores.
+- gpucc built with it and clang's default scalar allocator: checker silent on all 12 pieces, `tests/hip/regress.sh` ALL PASSED. For zlib, Lua, zstd,
+  mbedTLS and SQLite all 5,481 functions equal those of the guarded build, with gpucc itself built at -O2 and at -O3.
+- GPU time on sqlite3.c, five runs each: guarded 406 to 437 ms, median 411; repaired 393 to 409 ms, median 399 (3% less).
+
+`tools/rocm-clang/lanecheck.py` compares the code before and after the allocation of vector registers for one lane of a wave, from the
+compiler's own dumps, and runs nothing. It is a tool for comparing two builds, not a gate: about 100 reads in
+`o2_values_chunk` are reported in every build, stock or repaired. They look like lanes that carry a value nobody needs, but that
+was traced for one register only. Some kernels it cannot follow, and says so.
+
+Never run a gpucc that may be miscompiled to see what it does: one such variant made a wild access and the card
+reset (2026-12-31). Compare its machine code.
 
 ## Reproducing it
 
@@ -112,11 +173,11 @@ body of `case IR_VEX:` in `o2_values_chunk` restored from a9a8640
 (`git show a9a8640:src/gpu_ir_opt2.cuh`). With this file's version of `build-hip.sh`:
 
 ```
-SGPR_RA=greedy EXEC_JOIN_CHECK=0 ./build-hip.sh    # clang's default allocator, no check
-build-hip/gpucc -c <SQLite flags of tests/hip/regress.sh> sqlite3.c -o bad.o
+SGPR_RA=greedy KEEP_ENDCF= EXEC_JOIN_CHECK=0 ./build-hip.sh    # clang's default allocator, no check
+$ROCM/lib/llvm/bin/llvm-objdump -d --no-show-raw-insn build-hip/arch_d.OPT.dev.o | python3 scripts/check_exec_join.py
 ```
 
-and compare `.text` with the same tree built by plain `./build-hip.sh`. Without `EXEC_JOIN_CHECK=0`
+Do not run that gpucc; the listing shows the misplaced write. Without `EXEC_JOIN_CHECK=0`
 the first build stops at `arch_d.OPT` and prints where the write is.
 
 # A start-up race in the HSA runtime, and the guard against it

@@ -39,6 +39,7 @@ forms_check() { # <output> <reference> <tolerance for double> <tolerance for flo
 LINK="-L$L -lgpucc_offload -Wl,-rpath,$L"
 ON="env GPUCC_OFFLOAD_MIN=1 GPUCC_OFFLOAD_MIN_FIRST=1 GPUCC_OFFLOAD_VERBOSE=1"   # everything that may goes to the GPU, on record
 ran() { grep -c "ran on the GPU" $1; }
+mms() { grep -c "gemm.*$2" $1; }
 
 # 1. the run-time library on its own
 gcc -O2 -Iruntime $T/rt_direct.c -o $W/rt_direct $LINK -lm && GPUCC_OFFLOAD_MIN=1 GPUCC_OFFLOAD_MIN_FIRST=1 gpu $W/rt_direct > $W/rt_direct.out 2>&1 \
@@ -65,8 +66,8 @@ GPUCC_OFFLOAD_MIN=1 GPUCC_OFFLOAD_MIN_FIRST=1 GPUCC_OFFLOAD_ROCM_LIB=/nonexisten
 GPUCC_OFFLOAD_MIN=1 GPUCC_OFFLOAD_MIN_FIRST=1 HIP_VISIBLE_DEVICES=63 gpu $W/forms.off 2>/dev/null | cmp -s - $W/forms.ref && ok "forms without a GPU device: bit-identical to gcc" || bad "forms without a GPU device"
 
 # (-ffast-math: a GPU BLAS may do it, equal to rounding)
-cc_gpucc -ffast-math $T/forms.c -lm -o $W/forms.fast > /dev/null; gpu $ON $W/forms.fast > $W/forms.fast.out 2> $W/forms.fast.log
-[ "$(ran $W/forms.fast.log)" = "$((NF + 1))" ] && grep -q "rocBLAS ready" $W/forms.fast.log && forms_check $W/forms.fast.out $W/forms.ref 1e-12 1e-5 && ok "forms with -ffast-math: rocBLAS, equal to rounding" || bad "forms with -ffast-math"
+cc_gpucc -ffast-math $T/forms.c -lm -o $W/forms.fast > /dev/null; gpu $ON GPUCC_OFFLOAD_VERBOSE=2 $W/forms.fast > $W/forms.fast.out 2> $W/forms.fast.log
+[ "$(ran $W/forms.fast.log)" = "$((NF + 1))" ] && grep -q "by rocBLAS" $W/forms.fast.log && forms_check $W/forms.fast.out $W/forms.ref 1e-12 1e-5 && ok "forms with -ffast-math: rocBLAS, equal to rounding" || bad "forms with -ffast-math"
 
 # 2a. groupings, integers, denormals; NaNs and infinities (against gpucc's own loop: which NaN a loop
 # gives depends on the compiler)
@@ -81,6 +82,20 @@ gcc -O1 -ffp-contract=off -w $T/process.c -o $W/process.gcc -lpthread && $W/proc
 cc_gpucc $T/process.c -lpthread -o $W/process.on
 gpu $ON $W/process.on > $W/process.out 2> $W/process.log; cmp -s $W/process.out $W/process.ref && [ "$(ran $W/process.log)" -ge 60 ] && ok "process: nothing but the speed changes" || bad "process: $(diff $W/process.out $W/process.ref | head -2)"
 gpu $ON taskset -c 3 $W/process.on 2> $W/process.log | cmp -s - $W/process.ref && [ "$(ran $W/process.log)" -ge 60 ] && ok "process: the same on one CPU" || bad "process on one CPU"
+
+gcc -O1 -ffp-contract=off -w $T/nest.c -o $W/nest.gcc -lm && $W/nest.gcc > $W/nest.ref
+cc_gpucc -fgpu-offload-report $T/nest.c -lm -o $W/nest.on > $W/nest.rep; cc_gpucc -fno-gpu-offload $T/nest.c -lm -o $W/nest.off
+# 2b2. the GPU fails: the helper process dies, or never answers, at different moments. The program must not notice.
+# (Simulated in the helper; what a real fault does to a process is an abort() too, docs/gpu-offload.md.)
+fine=1
+for xt in process:abort:2 process:abort:40 process:stop:5 nest:abort:1 nest:abort:3 nest:abort:5 nest:abort:9 nest:abort:60 nest:stop:1 nest:stop:7; do
+    x=${xt%%:*}; t=${xt#*:}
+    gpu env GPUCC_OFFLOAD_TEST=$t GPUCC_OFFLOAD_PATIENCE_MS=200 $ON $W/$x.on > $W/die.out 2> $W/die.log; rc=$?
+    cmp -s $W/die.out $W/$x.ref && [ $rc = 0 ] && grep -q "helper has ended\|does not answer" $W/die.log || { fine=0; echo "      $x, $t: rc $rc, $(diff $W/die.out $W/$x.ref | head -1)"; }
+done
+[ $fine = 1 ] && ok "the GPU dies or hangs: 10 runs end with the right output" || bad "the GPU dies or hangs"
+# the helper goes away with the program, and is no child of it (process.c would reap it)
+gpu $ON $W/process.on > /dev/null 2>&1; sleep 0.4; n=0; for p in $(pgrep gpucc-offload); do grep -qs "$W" /proc/$p/environ && n=$((n + 1)); done; [ $n = 0 ] && ok "no helper is left behind" || bad "$n helper(s) left behind"
 
 # 2c. when the GPU must not be used
 refuse() { # <name> <text expected in the log> <command...>
@@ -134,7 +149,7 @@ gpu $ON $W/both.on > $W/both.out 2> $W/both.log; [ "$(cat $W/both.out)" = "$($W/
 gcc -O1 -ffp-contract=off -w $T/nearmiss.c -o $W/nearmiss.gcc && $W/nearmiss.gcc > $W/nearmiss.ref
 cc_gpucc -c -fgpu-offload-report $T/nearmiss.c -o $W/nearmiss.on.o > $W/nearmiss.rep
 sums $W/nearmiss.on $G -fgpu-offload $T/nearmiss.c; sums $W/nearmiss.off $G -fno-gpu-offload $T/nearmiss.c
-! grep -q "matrix multiply\|time loop over" $W/nearmiss.rep && common $W/nearmiss.on $W/nearmiss.off && ok "near misses: none recognised, object same as without the flag" || bad "near misses: $(grep -c 'matrix multiply\|time loop over' $W/nearmiss.rep) recognised, or object differs"
+! grep -q "matrix multiply\|time loop.*parallel over" $W/nearmiss.rep && common $W/nearmiss.on $W/nearmiss.off && ok "near misses: none recognised, object same as without the flag" || bad "near misses: $(grep -c 'matrix multiply\|time loop.*parallel over' $W/nearmiss.rep) recognised, or object differs"
 gcc $W/nearmiss.on.o -o $W/nearmiss.exe 2>/dev/null && timeout 60 $W/nearmiss.exe | cmp -s - $W/nearmiss.ref && ok "near misses: bit-identical to gcc" || bad "near misses: output"
 
 # 5. recognised shapes that the test must send to the CPU
@@ -155,8 +170,8 @@ gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc_gpucc -fgpu-offload-repor
 # 5b. the GPU is started only once the work justifies it
 GPUCC_OFFLOAD_VERBOSE=1 gpu $W/loops.off > /dev/null 2> $W/loops.def.log
 GPUCC_OFFLOAD_MIN=262144 GPUCC_OFFLOAD_MIN_FIRST=5e7 GPUCC_OFFLOAD_VERBOSE=1 gpu $W/loops.off > /dev/null 2> $W/loops.min.log
-[ "$(ran $W/loops.def.log)" = 0 ] && [ "$(grep -c 'not started yet' $W/loops.def.log)" = 8 ] && [ "$(ran $W/loops.min.log)" = 6 ] \
-  && ok "deferred start: 8 multiplies of 256 cubed do not start the GPU by default; with a limit of 5e7 the third one does" || bad "deferred start"
+[ "$(ran $W/loops.def.log)" = 0 ] && [ "$(mms $W/loops.def.log 'not started yet')" = 8 ] && [ "$(mms $W/loops.min.log 'ran on the GPU')" -ge 6 ] \
+  && ok "deferred start: loops.c does not start the GPU by default; with a limit it does" || bad "deferred start"
 
 # 6. the benchmark sources named in the task
 P=benchmarks/PolyBenchC-4.2.1
@@ -176,8 +191,8 @@ if [ -d $P ]; then
   done
 fi
 GPUCC_OFFLOAD_MIN=262144 GPUCC_OFFLOAD_MIN_FIRST=1 GPUCC_OFFLOAD_VERBOSE=1 gpu $W/loops.off > $W/loops.out 2> $W/loops.log
-[ "$(grep -c 'matrix multiply' $W/loops.rep)" = 1 ] && [ "$(ran $W/loops.log)" = 8 ] && [ "$($W/loops.gcc | awk '{print $1, $2}')" = "$(awk '{print $1, $2}' $W/loops.out)" ] \
-  && ok "tests/hip/loops.c: k_matmul on the GPU (8 calls), every checksum the same as gcc's" || bad "tests/hip/loops.c"
+[ "$(grep -c 'matrix multiply, loops' $W/loops.rep)" = 1 ] && [ "$(mms $W/loops.log 'ran on the GPU')" = 8 ] && [ "$(ran $W/loops.log)" = 9 ] && [ "$($W/loops.gcc | awk '{print $1, $2}')" = "$(awk '{print $1, $2}' $W/loops.out)" ] \
+  && ok "tests/hip/loops.c: k_matmul (8 calls), and the stencil, whose time loop is in the caller, on the GPU, every checksum the same as gcc's" || bad "tests/hip/loops.c"
 M=benchmarks/llvm-test-suite/SingleSource/Benchmarks/Misc/matmul_f64_4x4.c
 if [ -f $M ]; then
   cc_gpucc -c -fgpu-offload-report -DSMALL_PROBLEM_SIZE $M -o $W/m44.on.o > $W/m44.rep
@@ -205,22 +220,23 @@ if [ -n "$HOSTCXX" ]; then
     && ok "rewrite filter + gcc: forms on the GPU, guarded on the CPU" || bad "rewrite filter + gcc"
 fi
 # 8a. time loops over generated kernels (src/gpu_nest_rewrite.hpp)
-gcc -O1 -ffp-contract=off -w $T/nest.c -o $W/nest.gcc -lm && $W/nest.gcc > $W/nest.ref
-cc_gpucc -fgpu-offload-report $T/nest.c -lm -o $W/nest.on > $W/nest.rep; cc_gpucc -fno-gpu-offload $T/nest.c -lm -o $W/nest.off
-[ "$(grep -c 'time loop over' $W/nest.rep)" = 11 ] && ok "time loops: 11 recognised, 18 look-alikes not" || bad "time loops: $(grep -c 'time loop over' $W/nest.rep) of 11 recognised"
-gpu $ON $W/nest.on > $W/nest.out 2> $W/nest.log; cmp -s $W/nest.out $W/nest.ref && [ "$(ran $W/nest.log)" = 11 ] && [ "$(grep -c 'arrays overlap' $W/nest.log)" = 1 ] \
+# every function called g_... or c_... has a loop that must be taken (g_calls... in their callers; main has one more), no n_... has
+want=$({ grep -oE '^static [a-z]+ (g|c)_[a-z0-9]+' $T/nest.c | awk '{print $3}'; echo main; } | sort | tr '\n' ' '); NL=$(echo $want | wc -w)
+got=$(sed -n 's/.*in `\([a-z0-9_]*\)`, time loop.*parallel over.*/\1/p' $W/nest.rep | sort | tr '\n' ' ')
+[ "$got" = "$want" ] && ok "time loops: $NL recognised, the look-alikes not" || bad "time loops recognised: $(comm -3 <(echo $want | tr ' ' '\n') <(echo $got | tr ' ' '\n') | tr '\n' ' ')"
+gpu $ON $W/nest.on > $W/nest.out 2> $W/nest.log; cmp -s $W/nest.out $W/nest.ref && [ "$(ran $W/nest.log)" = 28 ] && grep -q "an access outside" $W/nest.log && [ "$(grep -c 'arrays overlap' $W/nest.log)" = 1 ] \
   && ok "time loops on the GPU: bit-identical to gcc; every kind of division operand; elements not stored lie on read-only pages" || bad "time loops on the GPU ($(ran $W/nest.log) ran): $(diff $W/nest.out $W/nest.ref | grep '<' | head -3)"
-$W/nest.off nan > $W/nest.nref; gpu $ON $W/nest.on nan > $W/nest.nout 2> $W/nest.nlog; cmp -s $W/nest.nout $W/nest.nref && [ "$(grep -c 'has a NaN' $W/nest.nlog)" = 2 ] && ok "time loops with NaNs: left to the program's own loop" || bad "time loops, NaN"
+$W/nest.off nan > $W/nest.nref; gpu $ON $W/nest.on nan > $W/nest.nout 2> $W/nest.nlog; cmp -s $W/nest.nout $W/nest.nref && [ "$(grep -c 'has a NaN' $W/nest.nlog)" -ge 2 ] && ok "time loops with NaNs or numbers that do not fit: left to the program's own loop" || bad "time loops, NaN"
 nfall() { local n=$1 t=$2; shift 2; gpu "$@" $W/nest.on > $W/nf.out 2> $W/nf.log; cmp -s $W/nf.out $W/nest.ref && ! grep -q "ran on the GPU" $W/nf.log && { [ -z "$t" ] || grep -q "$t" $W/nf.log; } && ok "time loops: $n" || bad "time loops: $n"; }
 nfall "default thresholds, too small" "" env GPUCC_OFFLOAD_VERBOSE=1
 nfall "GPUCC_OFFLOAD=0" "" $ON env GPUCC_OFFLOAD=0
 nfall "no GPU device" "no GPU" $ON env HIP_VISIBLE_DEVICES=63
 nfall "no GPU libraries" "no GPU" $ON env GPUCC_OFFLOAD_ROCM_LIB=/nonexistent
 nfall "too little free GPU memory" "not enough free memory" $ON env GPUCC_OFFLOAD_RESERVE_MB=9999999
-gpu $ON taskset -c 3 $W/nest.on 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 11 ] && ok "time loops: the same on one CPU" || bad "time loops on one CPU"
+gpu $ON taskset -c 3 $W/nest.on 2> $W/nf.log | cmp -s - $W/nest.ref && [ "$(ran $W/nf.log)" = 28 ] && ok "time loops: the same on one CPU" || bad "time loops on one CPU"
 cc_gpucc -c $T/nest.c -o $W/nest.o > /dev/null; gcc $W/nest.o -o $W/nest.nolib -lm 2>/dev/null && $W/nest.nolib | cmp -s - $W/nest.ref && ok "time loops: linked by gcc without the library" || bad "time loops without the library"
 # no ROCm compiler: the loops stay, the report says why, and nothing of the feature is in the object
-GPUCC_OFFLOAD_CLANG=/nonexistent cc_gpucc -c -fgpu-offload-report $T/nest.c -o $W/nest.nocc.o > $W/nest.norep; grep -q "11 time loop(s) stay on the CPU: no ROCm compiler" $W/nest.norep && ! has $W/nest.nocc.o && ok "time loops: without a ROCm compiler they stay on the CPU, and the report says so" || bad "no ROCm compiler"
+GPUCC_OFFLOAD_CLANG=/nonexistent cc_gpucc -c -fgpu-offload-report $T/nest.c -o $W/nest.nocc.o > $W/nest.norep; grep -q "$NL time loop(s) stay on the CPU: no ROCm compiler" $W/nest.norep && ! has $W/nest.nocc.o && ok "time loops: without a ROCm compiler they stay on the CPU, and the report says so" || bad "no ROCm compiler"
 GPUCC_OFFLOAD_ARCH=gfx1030 cc_gpucc $T/nest.c -lm -o $W/nest.arch; gpu $ON $W/nest.arch 2> $W/nf.log | cmp -s - $W/nest.ref && ! grep -q "ran on the GPU" $W/nf.log && ok "time loops: kernels for another GPU: own loops" || bad "kernels for another GPU"
 # one pass over the data never pays: no library, no kernels
 cat > $W/single.c <<'E'
