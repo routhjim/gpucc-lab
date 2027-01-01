@@ -7,10 +7,8 @@ and nothing is marked in it:
     gpucc *.c -o prog                     # all files of the program in one invocation
     gpucc -fptr32-report *.c -o prog      # also says for every structure: taken, or why not
 
-**Off by default since 2026-12-31**; `-fptr32` or `GPUCC_PTR32=1` turn it on. The choices were wrong for
-7 of 250 random programs then. Those are fixed and the generator (`tests/hip/fuzz_ptr32_select.py`) has grown since, but every new kind of source found something, so the switch stays
-experimental for now. It works for an invocation that compiles and links a whole program, except at `-O0`. Everything else (`-c`, object files among
-the inputs) is compiled as ever.
+**On by default** for an invocation that sees the whole program. `-fno-ptr32` or `GPUCC_PTR32=0` turn it off, and so does `-fno-strict-aliasing`. Nothing is chosen at `-O0`,
+with `-c`, or with object files among the inputs.
 
 A program in which nothing is taken compiles and links exactly as without the option.
 
