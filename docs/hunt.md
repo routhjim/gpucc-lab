@@ -196,3 +196,27 @@ How often, counted by script in the sources (237 programs, 26111 loops) and by s
 
 Next, in this order: an addition marked as signed by the front end (`out[o++]`, see [latefold.md](latefold.md)); bounds that are a choice between two values that do not change
 (a conditional move, in front of the loop); local arrays nobody writes as `static const` (token level: every use is a full subscript that is read, one of them not constant).
+
+### Values that stay in memory (2027-01-01, branch `memreg`)
+
+Million instructions / cycles, one run each, before -> after; gcc -O3 behind it.
+
+| program | what it does | before | after | gcc -O3 | rule |
+|---|---|---|---|---|---|
+| enc-pc1 | a cipher of 1991 that keeps every variable in a global | 8072 / 3915 | 6627 / 2258 | 3172 / 1935 | `GPUCC_GLOBSLOT`, [facts.md](facts.md) |
+| salsa20 | stream cipher, 16 words mixed in 20 rounds | 60079 / 16964 | 56582 / 14039 | 42327 / 13814 | loops of up to 16 passes written out, [inlining.md](inlining.md) |
+| pi | pi from random points | 1871 / 2035 | 1671 / 1912 | 1200 / 1367 | `GPUCC_XADDR`, [vregs.md](vregs.md) |
+| McCat imp | edge filter for images | 796 / 204 | the same | 350 / 86 | |
+| flops-1, flops-2 | floating-point loops | 8437, 4062 | the same | 5937, 2343 | |
+| BitBench drop3 | drops some of the 3-bit groups of a file | 3156 / 706 | the same | 2074 / 355 | |
+
+What is left, in this order:
+
+1. **The store in every pass of a loop** (enc-pc1 `main`: 14 instructions per pass of a loop of 32, about 2200 of the 3450 M it is behind gcc; flops-2; imp). `o2p_loop` already has the place in a register H and the copy of H at every store. The stores in the loop can go if the
+   loop has one exit, the code right behind it, and on every way from the top to it the place is stored (or was stored before the loop with no call, unknown op or class-0 access since: then the store behind the loop writes nothing another thread may not
+   see); nothing in the loop may read the place. `ogs_forward` with stores only gives the "was stored" part. A place the loop only stores (`ogs_stage` has taken its loads) needs H too. The loop in enc-pc1 stays uninverted: its test needs a load of the global
+   first, one op more than loop inversion copies; behind `ogs_stage` it would fit.
+2. **A loop counted by a global** (`for (g = 0; g < 32; g++) a[g] ^= c;`) is refused by the vectoriser; gcc makes 32 bytes at a time of it. On the tokens: a local counter, and the global written behind the loop.
+3. **imp `dfilter`**: needs that what `calloc` returned is a new object (only followed through copies and steps, never stored), then 1 applies.
+4. **flops-1, pi**: copies of XMM registers, and a divisor spilled to the frame although XMM registers 12 and 14 are free: made behind the XMM slot stage, which runs once. Running that stage a second time changed nothing in pi.
+5. **drop3**: not looked at. 16-bit globals: `x1a2 + i` is extended after every step (also in enc-pc1 `code`, 41 instructions against gcc's 29).

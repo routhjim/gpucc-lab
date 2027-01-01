@@ -36,7 +36,11 @@ __device__ __noinline__ void o2n_stage(SY& sy, IrOp* __restrict__ ops, uint32_t 
             const IrOp q = ir_ripmem_plain(o);
             const O2Du du = o2_du(q);
             if (du.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL)) break;
-            if (!(du.use & O2_G(r)) || o.op == IR_RIPMEM) continue;        // (one that was folded does not read its base any more)
+            if (!(du.use & O2_G(r))) continue;
+            if (o.op == IR_RIPMEM) {                                       // (one that was folded does not read its base any more, but it may store r: `p = &x;`)
+                if (o.r1 == r && (o2m_kind(q.op) == 3u || ir_k_r1_gpr(q.op))) break;
+                continue;
+            }
             const uint32_t mk = o2m_kind(o.op);
             const bool st = mk >= 3u, k = ir_is_k(o.op);
             if ((mk == 0u && !k) || (o.flags & 0xF0u) || o.aux != 0u || (st ? o.r1 : o.r2) != r) break;
