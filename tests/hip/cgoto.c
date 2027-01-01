@@ -4,7 +4,7 @@
 // conditional move, an object of a block that holds one is alive whenever the label is reached, and
 // a jump table of label numbers sits beside the jump table of a dense switch.
 // Output is compared with gcc's, plain, with -fprofile, with opt2 off, through both host back ends,
-// with -fvectorize and with the compare-chain dispatch of -fno-pie (tests/hip/regress.sh).
+// with -fvectorize and with the compare-chain dispatch of -mcmodel=kernel (tests/hip/regress.sh).
 #include <stdio.h>
 #include <string.h>
 

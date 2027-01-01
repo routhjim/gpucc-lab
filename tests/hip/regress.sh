@@ -102,6 +102,7 @@ echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; echo '_Float
 dp() { $R 60 $G "$@" -o $W/ld.o 2>&1 | grep -c 'double precision'; }
 [ "$(dp -c $W/fq.c)" = 1 ] && [ "$(dp -w -c $W/fq.c)" = 0 ] && [ "$(dp -c $W/ld.c)" = 0 ] && [ "$(dp -c $W/ld0.c)" = 0 ] && ok "_Float128: a warning, long double: none" || bad "_Float128: a warning, long double: none"
 # Shared libraries (docs/shared-libraries.md)
+GPUCC=$G tests/hip/pielink.sh $W > $W/pielink.log 2>&1 && ok "$(tail -1 $W/pielink.log)" || { bad "pielink"; head -6 $W/pielink.log; }
 tests/hip/pic.sh $G > $W/pic.log 2>&1 && ok "shared libraries: $(grep -c '^ok' $W/pic.log) checks" || { bad "shared libraries"; grep -A4 FAIL $W/pic.log | head -20; }
 # Declarations in code that is not reached, in scope behind the next label; in one of them a function that does not exist.
 gcc -O1 -w tests/hip/deaddecl.c -o $W/deaddecl.gcc
@@ -516,11 +517,11 @@ for t in tidy_as tidy_enc; do
 done
 # Computed goto (tests/hip/cgoto.c: labels inside loops, `if` arms and blocks, a switch beside the dispatch)
 # with the optimizer off, with the frame kept, without the loop stage, with the compare-chain dispatch of
-# -fno-pie, with the vectoriser, and through the two host back ends.
+# -mcmodel=kernel, with the vectoriser, and through the two host back ends.
 (echo '__asm__(".globl gpucc_asm_marker3\n.set gpucc_asm_marker3, 1");'; cat tests/hip/cgoto.c) > $W/cgoto_as.c
 (cat tests/hip/cgoto.c; echo 'int asm_fn(int x) { __asm__ volatile("movl %0, %%eax" : : "r"(x) : "eax"); return x + 1; }') > $W/cgoto_enc.c
 for v in "GPUCC_OPT2=0:tests/hip/cgoto.c" "GPUCC_OPT2=0xFDFFFFFF:tests/hip/cgoto.c" "GPUCC_OPT2=0xFF0FFFFF:tests/hip/cgoto.c" \
-         "X=1:-fno-pie tests/hip/cgoto.c" "X=1:-fvectorize tests/hip/cgoto.c" "X=1:$W/cgoto_as.c" "X=1:$W/cgoto_enc.c"; do
+         "X=1:-mcmodel=kernel tests/hip/cgoto.c" "X=1:-fvectorize tests/hip/cgoto.c" "X=1:$W/cgoto_as.c" "X=1:$W/cgoto_enc.c"; do
   rm -f $W/cgoto.v; env ${v%%:*} $R 60 $G ${v#*:} -o $W/cgoto.v >/dev/null 2>&1
   n="cgoto [$(echo "$v" | sed "s|X=1:||; s|$W/||; s|:tests/hip/cgoto.c||; s| tests/hip/cgoto.c||")]"
   [ -x $W/cgoto.v ] && [ "$($W/cgoto.gcc)" = "$($W/cgoto.v)" ] && ok "$n" || bad "$n"

@@ -412,9 +412,10 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-U" && i + 1 < argc) { opt.defines.push_back(std::string("#undef ") + argv[++i]); }
         else if (a.rfind("-U", 0) == 0 && a.size() > 2) { opt.defines.push_back("#undef " + a.substr(2)); }
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
-        else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
+        else if (a == "-mcmodel=kernel") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
-        else if (a == "-fPIE" || a == "-fpie") { opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+        else if (a == "-fPIE" || a == "-fpie" || a == "-fno-PIE" || a == "-fno-pie") {   // (the code is the same: it fits both kinds of program)
+            opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a.rfind("-fvisibility=", 0) == 0) {
             const std::string v = a.substr(13);
             if (v != "default" && v != "hidden" && v != "protected" && v != "internal") { fprintf(stderr, "gpucc: error: unknown visibility '%s'\n", v.c_str()); return false; }
@@ -481,7 +482,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if ((a == "-soname" || a == "-Wl,-soname") && i + 1 < argc) { const std::string n = argv[++i]; opt.link_flags.push_back("-Wl,-soname," + (n.rfind("-Wl,", 0) == 0 ? n.substr(4) : n)); }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
-                 a == "-pthread" || a == "-static" || a == "-shared" || a == "-rdynamic") {
+                 a == "-pthread" || a == "-static" || a == "-shared" || a == "-rdynamic" || a == "-pie" || a == "-no-pie" || a == "-static-pie") {
             opt.link_flags.push_back(a);
         }
         else if (a.rfind("-ffile-prefix-map=", 0) == 0 || a.rfind("-fmacro-prefix-map=", 0) == 0) { const size_t e = a.find('='), q = a.find('=', e + 1); if (q != std::string::npos) opt.prefix_map.push_back({a.substr(e + 1, q - e - 1), a.substr(q + 1)}); }
@@ -1934,7 +1935,7 @@ static bool ptr32_whole_program(const CliOpts& opt) {
     if (!opt.link_inputs.empty() || opt.prof_instrument || !opt.gpu_kernel_files.empty() || opt.idle_cores || opt.freestanding) return false;
     if (opt.inputs.size() > opt.batch_size || !std::filesystem::exists(offload_lib_dir() + "/libgpucc_ptr32_34g.a")) return false;
     for (const auto& i : opt.inputs) if (!has_suffix(i, ".c")) return false;
-    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return false;
+    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f != "-no-pie" && f.compare(0, 2, "-L") != 0) return false;
     return true;
 }
 
@@ -2008,7 +2009,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
             // (a static program cannot load the GPU libraries); their nests run their own loops, or use
             // the library of the program that loads them.
             bool stat = false, shared = false, want = !opt.gpu_kernel_files.empty();
-            for (const auto& lf : opt.link_flags) { stat |= lf == "-static"; shared |= lf == "-shared"; }
+            for (const auto& lf : opt.link_flags) { stat |= lf == "-static" || lf == "-static-pie"; shared |= lf == "-shared"; }
             if (!want && offload_on(opt) && !stat && !shared) {
                 for (const auto& o : objs) want = want || has_offload_nest(o);
                 for (const auto& li : opt.link_inputs) want = want || (!has_suffix(li, ".so") && has_offload_nest(li));
@@ -2137,7 +2138,7 @@ static int link_step_main(int argc, char** argv, const CliOpts& opt) {
     const int rc = run_compile_and_link(opt, nullptr);
     if (rc != 0 || opt.compile_only || !opt.inputs.empty() || opt.link_inputs.empty()) return rc;
     // The plain program is there. From here on every way out leaves it as it is.
-    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f.compare(0, 2, "-L") != 0) return no("the option " + f);
+    for (const auto& f : opt.link_flags) if (f != "-lm" && f != "-lc" && f != "-lpthread" && f != "-pthread" && f != "-no-pie" && f.compare(0, 2, "-L") != 0) return no("the option " + f);
     std::vector<gpucc_link::Recipe> rs; std::vector<gpucc_link::Place> at; std::string why; bool archive = false;
     auto add = [&](const gpucc_link::Recipe& r, const std::string& p) {
         gpucc_link::Place a; a.dir = a.norm(std::filesystem::absolute(p, ec).parent_path().string()); a.own = a.norm(std::filesystem::absolute(opt.builtin_inc, ec).string()); rs.push_back(r); at.push_back(a);
