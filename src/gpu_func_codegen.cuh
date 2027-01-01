@@ -7968,7 +7968,7 @@ struct FuncCompilerT {
                                 rhs = gen_assign(depth + 1);
                             }
                             uint32_t re = cur.pos;
-                            if (branch_depth == 0 && !ty_is_float(lt) && sc->locals[li].known_kind != 5) {
+                            if (branch_depth == 0 && !ty_is_float(lt) && sc->locals[li].known_kind != 5 && sc->locals[li].known_kind != 4) {   // (4: it has a cleanup function)
                                 int64_t rcv = 0;
                                 int64_t r_kv = r_iv;
                                 if (fast_imm) {
@@ -8019,7 +8019,7 @@ struct FuncCompilerT {
                                 if ((nk == TK_SEMI || nk == TK_COMMA || nk == TK_RPAREN) &&
                                     try_emit_binary_op_imm_ni(binop, ltid, rval_f, rtid_f, res_tid_f)) {
                                     cur.pos = imm_next;
-                                    if (op == TK_AND_ASSIGN && branch_depth == 0 && rval_f == 0 && sc->locals[li].known_kind != 5) {
+                                    if (op == TK_AND_ASSIGN && branch_depth == 0 && rval_f == 0 && sc->locals[li].known_kind != 5 && sc->locals[li].known_kind != 4) {
                                         sc->locals[li].known_kind = 1;
                                         sc->locals[li].enum_val   = 0;
                                         register_const_local((uint32_t)li);
@@ -8049,7 +8049,7 @@ struct FuncCompilerT {
                         uint32_t rs = cur.pos;
                         ExprVal rhs = gen_assign(depth + 1);
                         uint32_t re = cur.pos;
-                        if (op == TK_AND_ASSIGN && branch_depth == 0 && !lfloat && is_kernel_model() && sc->locals[li].known_kind != 5) {
+                        if (op == TK_AND_ASSIGN && branch_depth == 0 && !lfloat && is_kernel_model() && sc->locals[li].known_kind != 5 && sc->locals[li].known_kind != 4) {
                             int64_t rcv = 0;
                             if (is_range_const_bool(rs, re, rcv) && rcv == 0) {
                                 sc->locals[li].known_kind = 1;

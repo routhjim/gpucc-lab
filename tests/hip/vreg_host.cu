@@ -293,7 +293,7 @@ int main(int argc, char** argv) {
         cnt[r]++; ops_by[r] += n;
         { uint32_t k = 0u; for (auto& x : ops) if (x.op == IR_RESTORE64) k |= 1u << x.r1; if (k) { vr_lazy_n[0]++; vr_lazy_n[1] += vr_popc(k); } }
         if (r == VR_OK) {
-            static const int ways = getenv("VR_WAYS") ? atoi(getenv("VR_WAYS")) : 24;
+            static const int ways = getenv("VR_WAYS") ? atoi(getenv("VR_WAYS")) : 100;
             Exec x{ex_q, ops, ex_at, (uint32_t)ex_q.size(), ex_f0}; x.kills = ex_kills;
             for (int w = 1; w <= ways; w++) { const int p = x.run(Exec::mix(w, n), 6000u); if (p >= 0) { printf("%s: old and new code part at op %d (way %d)\n", f.c_str(), p, w); diffs++;
                 if (getenv("VR_SHOW")) { for (int k = 0; k < 2; k++) for (auto& e : x.s[k].ev) printf("   %s event %u %llx%s\n", k ? "new" : "old", e.kind, (unsigned long long)e.v, e.u ? " undefined" : "");

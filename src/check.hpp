@@ -1122,6 +1122,15 @@ private:
     // `struct dirent` and `struct dirent64`: with 64-bit file offsets the C library renames its functions by macros (readdir64) where a compiler is not gcc
     bool lfs(uint32_t a, uint32_t b) const { std::string_view x = u.names.str(a), y = u.names.str(b); if (x.size() > y.size()) std::swap(x, y); return y.size() == x.size() + 2 && y.substr(0, x.size()) == x && y.substr(x.size()) == "64"; }
     // Reading e gives a value that is certainly no constant
+    // Library functions that gcc computes when it can: a call may be a constant. Whether it is one, the evaluator of the back end decides.
+    static bool computed(std::string_view n) {
+        static const std::unordered_set<std::string_view> S = {"abs", "labs", "llabs", "imaxabs", "ffs", "ffsl", "ffsll", "strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "memcmp", "bcmp", "strchr", "strrchr", "strstr",
+            "index", "rindex", "strpbrk", "strspn", "strcspn", "memchr", "isdigit", "isascii", "toascii"};
+        static const std::unordered_set<std::string_view> M = {"fabs", "copysign", "sqrt", "cbrt", "floor", "ceil", "trunc", "round", "roundeven", "rint", "nearbyint", "lround", "llround", "lrint", "llrint", "fmin", "fmax", "fdim", "fmod", "remainder", "drem",
+            "fma", "hypot", "pow", "pow10", "exp", "exp2", "exp10", "expm1", "log", "log2", "log10", "log1p", "logb", "ilogb", "ldexp", "scalbn", "scalbln", "scalb", "significand", "nextafter", "nexttoward", "nan", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+            "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "erf", "erfc", "tgamma", "lgamma", "gamma", "j0", "j1", "jn", "y0", "y1", "yn", "finite", "isinf", "isnan", "signbit"};      // (also with f or l behind it)
+        return S.count(n) || M.count(n) || (n.size() > 1 && (n.back() == 'f' || n.back() == 'l') && M.count(n.substr(0, n.size() - 1)));
+    }
     static bool varies(const Ex& e) { return e.notc || (e.obj && e.lv && !e.known && (e.t->k == INT || e.t->k == FLT || e.t->k == PTR)); }
     // e is written to (or its address is taken)
     void written(const Ex& e, const std::string& what, bool step = true) {
@@ -1333,7 +1342,7 @@ private:
                     Ex r; r.at = e.at; r.t = a->k == PTR ? a->b : a->k == INT && b->k == PTR ? b->b : &T_UNK; r.lv = true; r.obj = e.t->k == ARR && e.obj; e = r; break; }
                 case LP: {
                     const uint32_t par = i; adv(); std::vector<Ex> a; args(a); Ex r; r.at = e.at; T f = e.t; if (f->k == PTR) f = f->b;
-                    if (on(2) && e.t->k != UNK && f->k != UNK) call(f, e, a, par); r.t = f->k == FUN ? unq(f->b) : &T_UNK; r.notc = true; e = r; break; }
+                    if (on(2) && e.t->k != UNK && f->k != UNK) call(f, e, a, par); r.t = f->k == FUN ? unq(f->b) : &T_UNK; r.notc = !(t[par - 1].k == ID && computed(u.names.str(t[par - 1].v))); e = r; break; }
                 case DOT: case ARROW: {
                     const bool arrow = k == ARROW; const uint32_t op = i; adv(); if (!name_at(i)) missing("the name of a member"); const uint32_t id = t[i].v; adv();
                     T s = e.t; if (arrow) { s = decay(e); if (s->k == PTR) s = s->b; else if (s->k != UNK) { if (on(2)) error(t[op].off, s->k == REC ? "'->' on a structure: '.' belongs here" : "'->' needs a pointer to a structure, not " + qn(e.t)); s = &T_UNK; }

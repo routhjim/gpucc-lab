@@ -25,6 +25,7 @@
 //   VF_GX    xmm d = GPR s2                        reg = d,             rm = GPR s2
 //   VF_XG    GPR d = xmm s1                        reg = s1,            rm = GPR d
 //   VF_NONE  no operands (vzeroupper)
+//   VF_GR    GPR d = xmm s2                        reg = GPR d,         rm = s2
 // Flags: VXF_IMM  an imm8 follows;  VXF_FMA  d is read as well as written;
 //        VXF_IS4  a fourth register operand, number imm8 >> 4, is read (vblendv*).
 // No instruction in the table reads or writes EFLAGS, and none touches memory other than through
@@ -37,7 +38,7 @@
 #define GPUCC_VEC_HD
 #endif
 
-enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE };
+enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE, VF_GR };
 #define VXF_IMM 1u
 #define VXF_FMA 2u
 #define VXF_IS4 4u
@@ -192,10 +193,12 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     X(VCVTTPS2DQ,   2, 1, 0, 0x5B, VF_RM,  0, 0) \
     X(VCVTDQ2PD,    2, 1, 0, 0xE6, VF_RM,  0, 0) \
     X(VCVTPS2PD,    0, 1, 0, 0x5A, VF_RM,  0, 0) \
+    X(VCVTPD2PS,    1, 1, 0, 0x5A, VF_RM,  0, 0) \
+    /* one bit per byte into a general register (src/gpu_ir_search.cuh) */ \
+    X(VPMOVMSKB,    1, 1, 0, 0xD7, VF_GR,  0, 0) \
     X(VSUBSS,       2, 1, 0, 0x5C, VF_RVM, 0, 0) \
     X(VPAVGB,       1, 1, 0, 0xE0, VF_RVM, 0, 0) \
-    X(VSUBSD,       3, 1, 0, 0x5C, VF_RVM, 0, 0) \
-    X(VCVTPD2PS,    1, 1, 0, 0x5A, VF_RM,  0, 0)
+    X(VSUBSD,       3, 1, 0, 0x5C, VF_RVM, 0, 0)
 
 enum VecInsn : uint8_t {
 #define X(name, pp, map, w, opc, form, digit, fl) VI_##name,
@@ -271,6 +274,7 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
         case VF_VMI: r.xdef = 1u << d; if (!mem) r.xuse |= 1u << s1; r.load = mem; break;
         case VF_GX:  r.xdef = 1u << d; r.guse |= 1u << s2; break;
         case VF_XG:  r.gdef = 1u << d; r.xuse = 1u << s1; break;
+        case VF_GR:  r.gdef = 1u << d; r.xuse = 1u << s2; break;
         default: break;
     }
     if (fl & VXF_FMA) r.xuse |= 1u << d;
@@ -293,6 +297,7 @@ GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t dis
         case VF_VMI: reg = VX_DIGIT(in); vvvv = d; rm = mem ? base : s1; break;
         case VF_GX:  reg = d; rm = s2; break;
         case VF_XG:  reg = s1; rm = d; break;
+        case VF_GR:  reg = d; rm = s2; break;
         default: break;
     }
     const bool idx = mem && (aux & VX_IDX) != 0u;

@@ -22,7 +22,7 @@ static_assert(VRC_STAT + 2u * VR_NREASON <= VRC_CLK, "VRC_STAT");
 __host__ __device__ __forceinline__ uint32_t vr_budget(uint32_t n) { return 5120u + 64u * n; }
 
 __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs) {
-    for (uint32_t j = blockIdx.x * blockDim.x + threadIdx.x; j < num_jobs; j += gridDim.x * blockDim.x) d_meta[j].vr = 0u;
+    for (uint32_t j = blockIdx.x * blockDim.x + threadIdx.x; j < num_jobs; j += gridDim.x * blockDim.x) { d_meta[j].vr = 0u; d_meta[j].len0 = d_meta[j].ir_len; }
 }
 
 struct VrArgs {
@@ -45,9 +45,16 @@ __device__ __noinline__ void vr_do(SY& sy, uint32_t lane, const VrArgs& a, uint3
     }
     sy.sync();
 }
+// Ops the rest of the optimizer may add to a function of n ops (gpu_ir_search.cuh): what the stage saved and a few more. Depends on the function alone, not on timing.
+__device__ __forceinline__ uint32_t vr_room(const VrArgs& a, uint32_t j, uint32_t n) {
+    if (!(a.sw2 & O2_SW_SEARCH)) return 0u;
+    const uint32_t l0 = a.meta[j].len0, r = (l0 > n ? l0 - n : 0u) + O2V_PAD;
+    return r < O2V_ROOM ? r : O2V_ROOM;
+}
 // One function, the rest of the optimizer. On new code first what follows an allocation: copies, dead code.
 template <class SY>
 __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uint32_t off, uint32_t n, uint32_t pre, uint32_t jid, bool fresh) {
+    n = o2v_pad(sy, lane, a.ir + off, n, vr_room(a, jid, n), a.meta + jid);
     IrOp* const ops = a.ir + off; uint32_t* const L = a.L + off; O2Pre* const P = a.pre + pre;
     const uint32_t chunk = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5);
     const uint32_t c_s = (lane * chunk < n) ? lane * chunk : n, c_e = (c_s + chunk < n) ? (c_s + chunk) : n;
@@ -86,7 +93,7 @@ __global__ void k_vreg_list(VrArgs a, uint32_t tail) {
         const uint32_t k = atomicAdd(a.ctl + VRC_BIG, 1u);
         if (k >= O2_BIG_CAP) continue;            // (one of the short ones, then)
         uint32_t* e = a.ctl + VRC_LIST + VRC_ENT * k;
-        e[0] = a.meta[j].ir_off; e[1] = len; e[2] = tail ? atomicAdd(a.ctl + VRC_PRE, len) : 0u;
+        e[0] = a.meta[j].ir_off; e[1] = len; e[2] = tail ? atomicAdd(a.ctl + VRC_PRE, len + vr_room(a, j, len)) : 0u;
         e[3] = tail ? (vr == 3u ? 1u : 0u) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len)); e[4] = j;
         a.meta[j].vr = (uint8_t)(vr | VR_LISTED);
     }
@@ -107,7 +114,7 @@ __device__ __forceinline__ void vr_short(const VrArgs& a) {
         if (vr != 0u && !(vr & VR_LISTED) && (TAIL ? true : (vr == 1u && j >= a.lo && j < a.hi))) {
             const uint32_t off = a.meta[j].ir_off, len = a.meta[j].ir_len;
             uint32_t at = 0u;
-            if (lane == 0u) at = TAIL ? atomicAdd(a.ctl + VRC_PRE, len) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len));
+            if (lane == 0u) at = TAIL ? atomicAdd(a.ctl + VRC_PRE, len + vr_room(a, j, len)) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len));
             at = __shfl_sync(0xFFFFFFFFu, at, 0);
             __syncwarp();
             if (TAIL == 2) vr_rest(sy, lane, a, off, len, at, j, vr == 3u, a.work + O2S_WORK * (size_t)(blockIdx.x * 4u + (threadIdx.x >> 5)));

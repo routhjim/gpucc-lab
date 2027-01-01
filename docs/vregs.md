@@ -236,7 +236,7 @@ only), steps 4 to 6.
   by op. Built with `EXTRA=-DVR_WHY` it also says why each access is still in the frame.
 - The check inside the stage runs always. What it cannot see is a wrong idea of which memory a pointer reaches, or of an op's operands.
 - Therefore `vreg_host` also executes the old and the new code side by side, on made-up registers and memory, along random ways through the function
-  (`VR_WAYS`, 24 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
+  (`VR_WAYS`, 100 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
   put into the new code on purpose (`VR_MUTATE=<k>` per function) it notices 83 to 92%; a fault that `fuzz_frame.py` had found once, put back into the host's
   copy of the stage, parts the two in 51 functions of 12 random programs. It assumes what the stage assumes about the ends of scopes. A way ends where the old code leaves the local
   it has an address of: made-up indices do that, real programs do not. With 200 ways it executes 68% (zlib), 71% (SQLite), 85% (mbedTLS), 87% (Lua) and 92% (zstd) of the ops, without a difference.
