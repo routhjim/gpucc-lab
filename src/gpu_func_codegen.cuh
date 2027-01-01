@@ -2581,13 +2581,15 @@ struct FuncCompilerT {
     // Extract bitfield after loading storage unit into RAX
     // The type a bit-field takes part in an expression with: `int` when that holds all its values (C11 6.3.1.1p2; for a
     // field declared `long` as well, as gcc has it).
-    __device__ __forceinline__ uint32_t bf_type(uint32_t tid, uint32_t width) const {
+    // (all of this out of line: the callers recurse, and their frames are what the stack of a lane is used up by)
+    __device__ __noinline__ uint32_t bf_wide(uint32_t tid, uint32_t width) const {
+        TypeRec t = env->types[env->types[tid].is_unsigned ? TID_U64 : TID_I64];
+        t.array_len = width; t.ptr_tid = UINT32_MAX;
+        return tu_alloc_type(*env, t);
+    }
+    __device__ __noinline__ uint32_t bf_type(uint32_t tid, uint32_t width) const {
         if (width == 0u || width >= 64u || !ty_is_int(env->types[tid])) return tid;
-        if (width > 32u) {
-            TypeRec t = env->types[env->types[tid].is_unsigned ? TID_U64 : TID_I64];
-            t.array_len = width; t.ptr_tid = UINT32_MAX;
-            return tu_alloc_type(*env, t);
-        }
+        if (width > 32u) return bf_wide(tid, width);
         return (width < 32u || !env->types[tid].is_unsigned) ? (uint32_t)TID_I32 : (uint32_t)TID_U32;
     }
     // Operations in such a type (ty_bf_prec): on 64 bits, with operands and result cut to its width
@@ -2616,7 +2618,16 @@ struct FuncCompilerT {
         if (cut) bf_fit(RAX, c);
         return c;
     }
-    __device__ __forceinline__ void bf_promote(ExprVal& v) const { if (v.bit_width) v = {bf_type(v.type_id, v.bit_width), false, 0, 0}; }
+    __device__ __forceinline__ ExprVal bf_value(const ExprVal& lv) const {   // the value just stored in lv
+        uint32_t t = lv.type_id;
+        if (lv.bit_width) t = bf_type(t, lv.bit_width);
+        return {t, false, 0, 0};
+    }
+    __device__ __forceinline__ void bf_promote(ExprVal& v) const {
+        if (!v.bit_width) return;
+        v.type_id = bf_type(v.type_id, v.bit_width);
+        v.is_lval = false; v.bit_width = 0; v.bit_off = 0; v.addr_space = 0; v.af = 0;
+    }
     __device__ __noinline__ void emit_bitfield_extract(uint32_t tid, uint8_t bit_off, uint8_t bit_width) {
         if (bit_width == 0 || bit_width >= 64) return;
         const TypeRec& t = env->types[tid];
@@ -2668,8 +2679,7 @@ struct FuncCompilerT {
         if (from_tid == to_tid) return;
         uint8_t tk = env->types[to_tid].kind;
         if (tk == TY_VOID) return;
-        if (ty_bf_prec(env->types[to_tid])) { emit_cast_bf(from_tid, to_tid); return; }
-        if (tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) {
+        if ((tk == TY_I64 || tk == TY_U64 || tk == TY_PTR) && !env->types[to_tid].array_len) {   // (array_len: ty_bf_prec)
             uint8_t fk = env->types[from_tid].kind;
             if (fk == TY_PTR && tk == TY_PTR && ty_p32_conflict(*env, from_tid, to_tid)) tu_diag(*env, TUD_P32_PTR);
             if ((fk >= TY_BOOL && fk <= TY_U64) || fk == TY_PTR || fk == TY_ENUM) return;
@@ -3096,6 +3106,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ void emit_cast_slow(uint32_t from_tid, uint32_t to_tid) {
+        if (ty_bf_prec(env->types[to_tid])) { emit_cast_bf(from_tid, to_tid); return; }
         if (from_tid == to_tid) return;
         const TypeRec& f = env->types[from_tid];
         const TypeRec& t = env->types[to_tid];
@@ -6167,7 +6178,7 @@ struct FuncCompilerT {
                     else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
                     a.pop(RAX); // return OLD value!
                 }
-                v = {bf_type(lv.type_id, lv.bit_width), false, 0, 0};
+                v = bf_value(lv);
                 break;
             } else {
                 break;
@@ -6500,7 +6511,7 @@ struct FuncCompilerT {
                 if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
                 else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
             }
-            return {bf_type(lv.type_id, lv.bit_width), false, 0, 0};
+            return bf_value(lv);
         }
         return gen_postfix(depth + 1);
     }
@@ -8741,7 +8752,7 @@ struct FuncCompilerT {
             if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
             else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
             if (ty_is_agg(env->types[lv.type_id])) a.mov_rr64(RAX, RCX);
-            return {bf_type(lv.type_id, lv.bit_width), false, 0, 0};
+            return bf_value(lv);
         }
 
         // Compound assignment: += -= *= /= %= <<= >>= &= ^= |=
@@ -8779,7 +8790,7 @@ struct FuncCompilerT {
         a.pop(RCX); // lvalue addr
         if (lv.bit_width > 0) emit_bitfield_store(lv.type_id, RCX, lv.bit_off, lv.bit_width, lv.addr_space);
         else emit_store(lv.type_id, RCX, 0, lv.addr_space, fxl(lv));
-        return {bf_type(lv.type_id, lv.bit_width), false, 0, 0};
+        return bf_value(lv);
     }
 
     __device__ __forceinline__ ExprVal gen_expr(int depth) {
