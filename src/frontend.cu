@@ -219,8 +219,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.unroll = (g_vectorize_mode >> 4) & 7;
     vo.wide_copy = (g_vectorize_mode & 8) != 0;
     vo.fma = (g_vectorize_mode & 128) == 0;          // target table field `fma`
-    vo.contract = (g_vectorize_mode & (1 << 19)) != 0;
-    vo.sum_fma = vo.contract || (vo.fp_reassoc && !(g_vectorize_mode & (1 << 20)));
+    vo.contract = (g_vectorize_mode & (1 << 20)) != 0;
+    vo.sum_fma = vo.contract || (vo.fp_reassoc && !(g_vectorize_mode & (1 << 21)));
     vo.interchange = (g_vectorize_mode & 256) == 0;
     vo.tight = (g_vectorize_mode & 512) == 0;
     vo.block = (g_vectorize_mode & 65536) == 0;
@@ -230,6 +230,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.lap = (g_vectorize_mode & 16384) == 0;
     vo.index = (g_vectorize_mode & 131072) == 0;
     vo.down = (g_vectorize_mode & 262144) == 0;
+    vo.outer = (g_vectorize_mode & 524288) == 0;
     std::string out, piece, copies;
     uint32_t at = 0, changed = 0;
     for (uint32_t oi = 0; oi < num_tus; oi++) {

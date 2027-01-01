@@ -115,6 +115,11 @@ cc -fvectorize-report $T/tight.c -o $W/ti.vec; cp $W/cc.err $W/ti.rep
 GPUCC_VECTOR_TIGHT=0 cc -fvectorize-report $T/tight.c -o $W/ti.off; [ -x $W/ti.off ] && timeout 60 $W/ti.off | cmp -s - $W/ti.ref && ! grep -qE "kept over|counted instead" $W/cc.err && ok "the same with GPUCC_VECTOR_TIGHT=0" || bad "the same with GPUCC_VECTOR_TIGHT=0"
 for k in 1 2 3; do python3 $T/fuzz_tight.py $k 60 > $W/ft$k.c; gcc -O1 -fwrapv -ffp-contract=off -w $W/ft$k.c -o $W/ft.gcc && $W/ft.gcc > $W/ft.ref
   cc $W/ft$k.c -o $W/ft.vec && timeout 60 $W/ft.vec | cmp -s - $W/ft.ref && ok "60 random loops of these kinds, seed $k" || bad "60 random loops of these kinds, seed $k"; done
+# 7b1. a sum inside: one lane per pass of the loop around it; the no_ functions stay as they are
+gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/outer.c -o $W/ou.gcc && $W/ou.gcc > $W/ou.ref; cc -fvectorize-report $T/outer.c -o $W/ou.vec; cp $W/cc.err $W/ou.rep
+[ -x $W/ou.vec ] && timeout 60 $W/ou.vec | cmp -s - $W/ou.ref && [ "$(grep -c "one lane per" $W/ou.rep)" -ge 6 ] && ! grep ": no_" $W/ou.rep | grep -q "one lane per" && ok "sums inside, lanes over the loop around them" || bad "sums inside, lanes over the loop around them"
+GPUCC_VECTOR_INTERCHANGE=0 cc -fvectorize-report $T/outer.c -o $W/ou.all; [ -x $W/ou.all ] && timeout 60 $W/ou.all | cmp -s - $W/ou.ref && [ "$(grep -c "one lane per" $W/cc.err)" -ge 20 ] && ok "sums inside, every form with lanes" || bad "sums inside, every form with lanes"
+GPUCC_VECTOR_OUTER=0 cc -fvectorize-report $T/outer.c -o $W/ou.off; [ -x $W/ou.off ] && timeout 60 $W/ou.off | cmp -s - $W/ou.ref && ! grep -q "one lane per" $W/cc.err && ok "sums inside, off" || bad "sums inside, off"
 # 7b2. index temporaries, loops that count down; look-alikes stay as they are
 gcc -O1 -fwrapv -fno-strict-aliasing -w $T/index.c -o $W/ix.gcc && $W/ix.gcc > $W/ix.ref; cc -fvectorize-report $T/index.c -o $W/ix.vec; cp $W/cc.err $W/ix.rep
 [ -x $W/ix.vec ] && timeout 60 $W/ix.vec | cmp -s - $W/ix.ref && [ "$(grep -cE ": v_.*(index temporar|from the lowest element up).*elements per vector" $W/ix.rep)" = 16 ] && ! grep ": n_" $W/ix.rep | grep -q "elements per vector" && ok "index temporaries, counting down" || bad "index temporaries, counting down"

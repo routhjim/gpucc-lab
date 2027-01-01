@@ -65,8 +65,7 @@ Looked at and left:
 
 - **FreeBench neural** (83%, `Tmatrix[row][i] * v[i]` with a `float **`: "array shape"): with the row pointer taken out by hand 850M -> 441M instructions but only 248M -> 234M cycles (-5.5%):
   the sum stays in the source's order and waits for each addition. gcc: 206M. The next candidate for a small job.
-- **Shootout matrix, Stanford FloatMM** (3.6x and 2.6x behind): gcc vectorises the loop *around* the sum (`for j { s = 0; for k s += a[i][k] * b[k][j]; c[i][j] = s; }`: several j at once, each sum
-  in its own order). Without its vectoriser gcc is 1.8x and 2.5x slower. That is a new ability, not a refusal to lift; the largest gain left in this list.
+- **Shootout matrix, Stanford FloatMM** (were 3.6x and 2.6x behind): done, see [vectorize.md](vectorize.md), "A sum inside". Instructions in millions, before, now, gcc -O3: matrix 30858, 15669, 7893; FloatMM 3742, 733, 1013.
 - **spectral-norm** ("call", 1.56x for gcc): belongs to the table below.
 - **oourafft, pifft** (steps of 2 or 4, "header"): complex groups of elements; gcc gets 1.18x and 1.05x from its vectoriser.
 - **Crystal_Cholesky, ludcmp** (floating-point sums over columns): 5% of the time, at most 1.1x for gcc.
