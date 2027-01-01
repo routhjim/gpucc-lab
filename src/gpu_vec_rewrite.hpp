@@ -244,7 +244,8 @@ struct Stmt {
 
 class Rewriter {
 public:
-    Rewriter(std::string_view src, const Options& o) : s(src), opt(o) { T.reserve(src.size() / 3 + 16); lex(s, T); }
+    // (toks: the tokens of src, when somebody has them already)
+    Rewriter(std::string_view src, const Options& o, std::vector<Tok>* toks = nullptr) : s(src), opt(o) { if (toks && !toks->empty()) { T.swap(*toks); return; } T.reserve(src.size() / 3 + 16); lex(s, T); }
 
     struct Rep { uint32_t t0, t1; std::string text; };
     std::vector<std::pair<size_t, std::string>> adds;       // text that goes in at a place: in front of and behind the loop over the rows (row_pre)
@@ -3667,9 +3668,9 @@ private:
 
 // Rewrites the recognised loops of one preprocessed translation unit. Returns their number; `out` is
 // only written when it is not zero. report: one line per loop.
-inline int rewrite(std::string_view src, std::string& out, const Options& opt, std::vector<std::string>* report = nullptr) {
+inline int rewrite(std::string_view src, std::string& out, const Options& opt, std::vector<std::string>* report = nullptr, std::vector<Tok>* toks = nullptr) {
     if (src.find("for") == std::string_view::npos && src.find("mem") == std::string_view::npos) return 0;
-    Rewriter r(src, opt);
+    Rewriter r(src, opt, toks);
     std::vector<std::string> rep1;
     const int n = r.run(out, report ? &rep1 : nullptr);
     if (r.nest_reps.empty()) {

@@ -133,6 +133,7 @@ struct CliOpts {
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
     bool vector_interchange = !(getenv("GPUCC_VECTOR_INTERCHANGE") && getenv("GPUCC_VECTOR_INTERCHANGE")[0] == '0');   // exchange loop nests whose inner loop walks down a column
+    bool clone = !(getenv("GPUCC_CLONE") && getenv("GPUCC_CLONE")[0] == '0');   // one copy of a static function per set of constant arguments (clone_rewrite.hpp)
     bool vector_tight = !(getenv("GPUCC_VECTOR_TIGHT") && getenv("GPUCC_VECTOR_TIGHT")[0] == '0');   // constant trip counts: no rest loop, registers kept over the enclosing loop
     bool vector_copy = getenv("GPUCC_VECTOR_COPY") && getenv("GPUCC_VECTOR_COPY")[0] == '1';   // 16-byte moves for memcpy(d, s, 16|32|48|64): off unless asked for (no gain measured on zstd)
     bool profile = false;
@@ -1212,7 +1213,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
-                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512)) : 0);
+                                          (opt.target.fma ? 0 : 128) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024)) : 0);
         {   // small pointers: only with every file of the program in this wave
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
             if (opt.only_if_taken) rq.none = nothing_taken;
