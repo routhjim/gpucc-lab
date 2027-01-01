@@ -78,9 +78,10 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_SPLIT   0x10000u      // GPUCC_SPLITCOPY: copies of 8 bytes into locals that are read in parts, in two halves (gpu_ir_splitcopy.cuh)
 #define O2_SW_SXDEF   0x20000u      // GPUCC_SXDEF: an `int` is sign-extended where it is made instead of at every use (gpu_ir_sxdef.cuh)
 #define O2_SW_SHRINK  0x40000u      // GPUCC_SHRINK: the frame is made where it is needed (gpu_ir_shrink.cuh)
+#define O2_SW_GSLOT   0x80000u      // GPUCC_GLOBSLOT: named objects in registers across the whole function (gpu_ir_globslot.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_GSLOT, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -6059,6 +6060,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
 #include "gpu_ir_ranges.cuh"  // general-purpose slots again, a register per live range (o2_range_stage)
 #include "gpu_ir_loopmem.cuh" // memory a loop reads again and again, in a register (o2p_stage)
+#include "gpu_ir_globslot.cuh" // named objects in registers across the whole function (ogs_stage)
 #include "gpu_ir_invload.cuh" // loads that do not change in a loop (o2i_stage)
 #include "gpu_ir_fpfold.cuh" // floating-point arithmetic on constants (o2q_stage)
 #include "gpu_ir_p32cmp.cuh"  // small pointers compared in their stored form (o2j_stage)
@@ -6735,6 +6737,9 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
 
     if ((sw2 & O2_SW_FPFOLD) && (passes & 6u) == 6u) o2q_stage(sy, ops, n, L, P, c_s, c_e);
 
+    // Named objects in slots of their own (gpu_ir_globslot.cuh). It sets fm->frame0: its slots lie below every scope, as those of the loop stage do.
+    const bool gslots = F != nullptr && S != nullptr && fm != nullptr && (sw2 & O2_SW_GSLOT) && (sw2 & O2_SW_VREG) && (passes & 6u) == 6u && ogs_stage(sy, lane, ops, n, L, P, S, F, fm, passes, c_s, c_e);
+
     // Memory a loop reads again and again, in a register (gpu_ir_loopmem.cuh): behind loop inversion, which carries the fact words
     // along, because then the body is certain to run once its first op is reached. The copies it leaves go the usual way.
     if (F != nullptr && S != nullptr && (tgt & O2_TGT_LMEM) && (passes & 6u) == 6u) {
@@ -6764,7 +6769,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     // (Not frame addresses, if k_vreg comes next: it takes a local for out of reach once its scope has ended, and an
     //  address moved out of a loop outlives the scopes inside. The mark, a segment prefix, keeps the stage off.)
     if ((sw2 & O2_SW_VREG) && fm != nullptr) {
-        if (lane == 0u) {
+        if (lane == 0u && !gslots) {
             fm->frame0 = 0u;
             for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
         }
