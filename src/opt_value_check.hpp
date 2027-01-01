@@ -10,7 +10,8 @@
 // every forward jump is followed for a while.
 // An op with a float result leaves the upper bytes of its XMM register as they were, and nothing should read them; a 4-byte
 // load clears them. Here both make them 0 and `junk` remembers where they mean nothing: a load replaced by the register is
-// right as long as only the float is read, and an error where an op reads 8 bytes.
+// right as long as only the float is read, and an error where an op reads 8 bytes. A register whose upper bytes mean nothing
+// in the new code only is compared, and goes into results, with its lower 4 bytes.
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -74,7 +75,7 @@ struct O2ValueCheck {
     static bool float_result(uint8_t op) {
         switch (op) {
             case IR_ADDSS: case IR_SUBSS: case IR_MULSS: case IR_DIVSS: case IR_ADDSS_XM: case IR_SUBSS_XM: case IR_MULSS_XM: case IR_DIVSS_XM:
-            case IR_SQRTSS: case IR_CVTSD2SS: case IR_CVTSI2SS64: return true;
+            case IR_SQRTSS: case IR_CVTSD2SS: case IR_CVTSI2SS64: case IR_MINSS: case IR_MAXSS: return true;
             default: return false;
         }
     }
@@ -83,7 +84,7 @@ struct O2ValueCheck {
     static uint32_t reads_upper(const IrOp& o, const O2Du& d) {
         switch (o.op) {
             case IR_ADDSD: case IR_SUBSD: case IR_MULSD: case IR_DIVSD: case IR_ADDSD_XM: case IR_SUBSD_XM: case IR_MULSD_XM: case IR_DIVSD_XM:
-            case IR_UCOMISD: case IR_UCOMISD_XM: return d.use & 0x7FFE0000u;
+            case IR_UCOMISD: case IR_UCOMISD_XM: case IR_MINSD: case IR_MAXSD: return d.use & 0x7FFE0000u;
             case IR_SQRTSD: case IR_CVTSD2SS: case IR_CVTTSD2SI64: case IR_MOVQ_RX: case IR_MOVSD_MX: return d.use & (1u << xr(o.r2)) & 0x7FFE0000u;
             default: return 0u;
         }
@@ -92,7 +93,8 @@ struct O2ValueCheck {
         uint32_t& j = st.junk[s];
         const uint32_t def = d.def & 0x7FFE0000u;
         if (float_result(o.op)) j |= def;
-        else if (o.op == IR_MOVAPS_XX || o.op == IR_MOVSS_RR || o.op == IR_MOVSD_RR) { if ((j >> xr(o.r2)) & 1u) j |= def; else j &= ~def; }
+        else if (o.op == IR_MOVSS_RR) j |= def;                // (keeps the upper bytes of its target)
+        else if (o.op == IR_MOVAPS_XX || o.op == IR_MOVSD_RR) { if ((j >> xr(o.r2)) & 1u) j |= def; else j &= ~def; }
         else if (o.op == IR_PXOR_XX && o.r1 != o.r2) { if ((j >> xr(o.r2)) & 1u) j |= def; }
         else j &= ~def;
     }
@@ -108,7 +110,7 @@ struct O2ValueCheck {
         }
     }
     // op i of code s; returns what to make new heap contents from, or 0
-    uint64_t step(State& st, int s, const IrOp& o, uint32_t i) const {
+    uint64_t step(State& st, int s, const IrOp& o, uint32_t i, uint32_t low) const {   // low: XMM registers to read 4 bytes of
         uint64_t* const r = st.r[s];
         const uint32_t k = o2m_kind(o.op), w = o2m_width(o.op);
         const bool seg = (o.flags & 0x30u) != 0u;
@@ -124,7 +126,14 @@ struct O2ValueCheck {
             case IR_NOP: case IR_CLABEL: case IR_FRAME_KILL: case IR_JMP: return 0;
             case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSXD_RR: case IR_MOVZX_RR8: case IR_MOVSX_RR8: case IR_MOVZX_RR16: case IR_MOVSX_RR16:
                 r[o.r1 & 15u] = ext(o.op, r[o.r2 & 15u]); return 0;
-            case IR_MOVAPS_XX: r[xr(o.r1)] = r[xr(o.r2)]; return 0;
+            case IR_MOVAPS_XX: case IR_MOVSD_RR: r[xr(o.r1)] = r[xr(o.r2)]; return 0;
+            case IR_MOVSS_RR: r[xr(o.r1)] = (uint32_t)r[xr(o.r2)]; return 0;
+            // (exact, so that a float from a register or a constant is the same as one stored and loaded: `movd` clears the rest)
+            case IR_MOVD_XR: r[xr(o.r1)] = (uint32_t)r[o.r2 & 15u]; return 0;
+            case IR_MOVQ_XR: r[xr(o.r1)] = r[o.r2 & 15u]; return 0;
+            case IR_MOVD_RX: r[o.r1 & 15u] = (uint32_t)r[xr(o.r2)]; return 0;
+            case IR_MOVQ_RX: r[o.r1 & 15u] = r[xr(o.r2)]; return 0;
+            case IR_PXOR_XX: r[xr(o.r1)] = o.r1 == o.r2 ? 0u : r[xr(o.r1)] ^ r[xr(o.r2)]; return 0;
             case IR_PROLOGUE_SUB_RSP: r[RSP] -= o.imm; return 0;
             case IR_MOV_RI64: r[o.r1 & 15u] = o.imm; return 0;
             case IR_MOV_RI32: r[o.r1 & 15u] = (uint32_t)o.imm; return 0;
@@ -139,16 +148,16 @@ struct O2ValueCheck {
         }
         const O2Du d = o2_du(o);
         uint64_t h = mix(mix(o.op, o.imm), ((uint64_t)o.aux << 32) | ((uint32_t)o.r1 << 16) | ((uint32_t)o.r2 << 8) | o.flags);
-        for (uint32_t x = 0; x < 31; x++) if ((d.use >> x) & 1u && x != RSP && x != RBP) h = mix(h, r[x]);
+        for (uint32_t x = 0; x < 31; x++) if ((d.use >> x) & 1u && x != RSP && x != RBP) h = mix(h, ((low >> x) & 1u) ? (uint32_t)r[x] : r[x]);
         for (uint32_t x = 0; x < 32; x++) if ((d.def >> x) & 1u && x != RSP && x != RBP) r[x] = (x >= 17u && float_result(o.op)) ? (uint32_t)mix(h, x + 100u) : mix(h, x + 100u);
         // what may write memory: everything outside the frame is new (the frame is only written by plain stores here)
         const bool call = (d.prop & O2P_CALL) != 0u;
         if (call && o.op == IR_CALL_SYM && F != nullptr && (F[i] & IRF_CALL_NOWRITE)) return 0;
-        return (call || seg || o.op == IR_VEX || o.op == IR_REP_MOVSB || o.op == IR_REP_STOSB || (ir_is_mem_op(o.op) && !(d.prop & O2P_PURE))) ? (h | 1u) : 0u;
+        return (call || seg || o.op == IR_VEX || o.op == IR_REP_MOVSB || o.op == IR_REP_STOSB || o.op == IR_X87 || (ir_is_mem_op(o.op) && !(d.prop & O2P_PURE))) ? (h | 1u) : 0u;
     }
     bool same(const State& s, uint32_t need, uint32_t at) {
         uint32_t m = 0;
-        for (uint32_t x = 0; x < 31; x++) if (((need >> x) & 1u) && s.r[0][x] != s.r[1][x]) m |= 1u << x;   // (bit 31 stands for two XMM registers)
+        for (uint32_t x = 0; x < 31; x++) if (((need >> x) & 1u) && ((((s.junk[1] & ~s.junk[0]) >> x) & 1u) ? (uint32_t)s.r[0][x] != (uint32_t)s.r[1][x] : s.r[0][x] != s.r[1][x])) m |= 1u << x;   // (bit 31 stands for two XMM registers)
         if (m) { bad_op = at; bad_regs = m; }
         return m == 0u;
     }
@@ -161,8 +170,13 @@ struct O2ValueCheck {
         if ((nx || (d.prop & O2P_CALL)) && s.diff != 0) { bad_op = i; bad_regs = 0; return false; }
         const O2Du db = o2_du(B[i]);
         if (const uint32_t up = reads_upper(B[i], db) & s.junk[1] & ~s.junk[0]) { bad_op = i; bad_regs = up; return false; }
+        const uint32_t low = s.junk[1] & ~s.junk[0];
         step_junk(s, 0, A[i], d); step_junk(s, 1, B[i], db);
-        const uint64_t h = step(s, 0, A[i], i); step(s, 1, B[i], i);
+        const uint64_t h = step(s, 0, A[i], i, low); step(s, 1, B[i], i, low);
+        if (A[i].op == IR_MOVSS_XM && B[i].op != IR_MOVSS_XM) {      // a float loaded before, now taken from the register it was stored from (a call's result)
+            const uint32_t x = xr(A[i].r1);
+            if (s.r[0][x] != s.r[1][x]) { s.junk[1] |= 1u << x; s.junk[0] &= ~(1u << x); }
+        }
         if (h) s.new_heap(h);
         if (go < n && !same(s, live[go], i)) return false;
         return !(falls && !(nx & O2_NX_STOP)) || same(s, live[i + 1], i);

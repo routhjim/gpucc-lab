@@ -115,13 +115,15 @@ static void check_blank(TokenStreamSoA& ts, const TuDesc* d_tus, uint32_t t) {
 }
 // Files with _Generic: the values that are not chosen become blank (Parser::generic in check.hpp), before any other stage reads the text.
 static void check_generic(CheckJob& j, TokenStreamSoA& ts) {
-    bool any = false; for (const auto& x : j.text) any |= memmem(x.data(), x.size(), "_Generic", 8) != nullptr;
+    bool any = false; for (const auto& x : j.text) any |= memmem(x.data(), x.size(), "_Generic", 8) != nullptr || memmem(x.data(), x.size(), "__builtin_types_compatible_p", 28) != nullptr;
     if (!any) return;
     if (j.thr.joinable()) j.thr.join();
     for (size_t t = 0; t < j.text.size(); t++) {
         const auto& A = j.R.arms[t]; if (A.empty()) continue;
         char* h = j.h.get() + j.tus[t].pp_off; uint32_t lo = UINT32_MAX, hi = 0;
-        for (const auto& a : A) { for (uint32_t p = a.first; p < a.second && p < j.tus[t].pp_len; p++) if (h[p] != '\n') h[p] = ' '; lo = std::min(lo, a.first); hi = std::max(hi, std::min(a.second, j.tus[t].pp_len)); }
+        for (const auto& a : A) {
+            if (a.second >= UINT32_MAX - 1u) { if (a.first < j.tus[t].pp_len) h[a.first] = a.second == UINT32_MAX ? '1' : '0'; continue; }       // (an answer: Parser::builtin)
+            for (uint32_t p = a.first; p < a.second && p < j.tus[t].pp_len; p++) if (h[p] != '\n') h[p] = ' '; lo = std::min(lo, a.first); hi = std::max(hi, std::min(a.second, j.tus[t].pp_len)); }
         if (lo < hi) CUDA_CHECK(cudaMemcpy(ts.d_src + j.tus[t].pp_off + lo, h + lo, hi - lo, cudaMemcpyHostToDevice));
     }
 }

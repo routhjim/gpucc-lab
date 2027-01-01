@@ -201,6 +201,11 @@ bits depend on the operands' low bits only: `short d = unsigned char a - unsigne
 Shifts, divisions, comparisons and casts to a smaller type inside keep the 32-bit lanes. Both this and the averages take 16 elements per
 pass, then 8, from a count of 8 on.
 
+**Interleaved bytes** `a[2 * i + c]` and `a[2 * i + c + 1]` over `unsigned char`, both read in the loop and widened to 32 bits: one load of 2 x 8 bytes
+covers the pair, `vpand` gives the even elements and a shift the odd ones. Nothing is read that the loop does not read, so the end of a page is safe;
+a byte without its partner is refused for that reason. All reads through one pointer share one overlap test. The vector loop runs from a count of 8 on.
+x264's `mc_chroma`, 8x8: 177 -> 53 ns (gcc 61 to 73 in its better runs); x264 1.27 -> 1.11 times gcc's cycles, instructions -3.9%. Test: `tests/hip/pairs.c`.
+
 **Blocks of rows** `for (y..) { for (x..) d[x] = ..; d += ds; a += as; }`: whether the ranges of all rows together touch is tested once, in
 front of the outer loop. Each row looks at that answer and makes its own overlap test only when it was no. The gain is small: on x264 the
 two changes together are within the noise (1.31 before and after). Tests: `tests/hip/rows.c`, and `samestart.c` for a

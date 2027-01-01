@@ -1436,6 +1436,118 @@ __global__ void k_unsup_vars(TuEnv* __restrict__ d_envs) {
         if (s.kind == SYM_VAR && (s.is_defined || s.section != SEC_UNDEF)) tu_need_type(env, s.type_id, s.name_off, s.name_len);
     }
 }
+// __attribute__((visibility("hidden"))) on any declaration of a name, and #pragma GCC visibility. One thread per token, as in k_mark_noinline. An
+// attribute behind a declarator is that one's (`int a, b VIS;`), one in front of the first is for all of them.
+__global__ void k_mark_vis(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs, bool over_all) {
+    const uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= n_tok || __ldg(ts.d_kind + t) != TK_IDENT) return;
+    const uint64_t h = __ldg(ts.d_val + t);
+    if (h != decl_fnv1a_cstr("visibility") && h != decl_fnv1a_cstr("__visibility__")) return;
+    uint32_t tu0 = 0u, tu1 = num_tus;
+    if (!over_all) {
+        uint32_t lo = 0u, hi = num_tus;
+        while (lo + 1u < hi) { const uint32_t m = (lo + hi) >> 1; if (d_tus[m].tok_start <= t) lo = m; else hi = m; }
+        tu0 = lo; tu1 = lo + 1u;
+    }
+    auto what = [&](uint32_t at, uint32_t skip) -> uint8_t {       // the word at token `at`, inside quotes (skip = 1) or not
+        const char* p = ts.d_src + __ldg(ts.d_off + at) + skip; const uint32_t n = __ldg(ts.d_len + at) - 2u * skip;
+        if (n == 7u && dev_streq(p, 7u, "default", 7u)) return VIS_DEFAULT;
+        if (n == 6u && dev_streq(p, 6u, "hidden", 6u)) return VIS_HIDDEN;
+        if (n == 8u && dev_streq(p, 8u, "internal", 8u)) return VIS_INTERNAL;
+        if (n == 9u && dev_streq(p, 9u, "protected", 9u)) return VIS_PROTECTED;
+        return 0u;
+    };
+    if (t >= 3u && __ldg(ts.d_val + t - 1u) == decl_fnv1a_cstr("GCC") && __ldg(ts.d_kind + t - 3u) == TK_HASH) {
+        uint8_t v = 0u;
+        if (t + 3u < n_tok && __ldg(ts.d_val + t + 1u) == decl_fnv1a_cstr("push") && __ldg(ts.d_kind + t + 2u) == TK_LPAREN) v = what(t + 3u, 0u);
+        else if (t + 1u < n_tok && __ldg(ts.d_val + t + 1u) != decl_fnv1a_cstr("pop")) return;
+        for (uint32_t u = tu0; u < tu1; u++) {
+            const uint32_t i = atomicAdd(&d_envs[u].num_vis, 1u);
+            if (i >= VIS_MAX_EVENTS) { tu_diag(d_envs[u], TUD_CTORS); continue; }
+            d_envs[u].vis_ev[2u * i] = __ldg(ts.d_off + t) | (over_all ? 0x40000000u : 0u); d_envs[u].vis_ev[2u * i + 1u] = v;
+        }
+        return;
+    }
+    if (t + 2u >= n_tok || __ldg(ts.d_kind + t + 1u) != TK_LPAREN || __ldg(ts.d_kind + t + 2u) != TK_STR) return;
+    const uint8_t v = what(t + 2u, 1u);
+    if (!v) return;
+    int d = 0; uint32_t p = t, at = 0u; bool in_attr = false;
+    for (uint32_t n = 0; p > 0u && n < 512u; n++) {
+        p--;
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (k == TK_RPAREN) d++; else if (k == TK_LPAREN) { if (in_attr && d == 0) return; d--; }      // (`int (*VIS f)(int)`, `int f(int a VIS)`: not the name's; gcc ignores it there)
+        else if (k == TK_ATTRIBUTE && d == -2 && !in_attr) { in_attr = true; d = 0; at = p; }
+        else if (d == 0 && in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) { p++; break; }
+        else if (!in_attr && (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE || k == TK_EOF)) return;
+    }
+    if (!in_attr) return;
+    // The names declared from here to the `;`, the body or the initialiser's end
+    auto mark = [&](uint32_t q) {
+        for (uint32_t u = tu0; u < tu1; u++) {
+            TuEnv& env = d_envs[u];
+            const int32_t sid = tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + q), ts.d_src + __ldg(ts.d_off + q), __ldg(ts.d_len + q));
+            if (sid >= 0 && (env.syms[sid].kind == SYM_FUNC || env.syms[sid].kind == SYM_VAR)) env.syms[sid].vis = v;
+        }
+    };
+    uint32_t last = UINT32_MAX; bool named = false; d = 0;      // named: the declarator at hand has its name
+    for (uint32_t n = 0; p < n_tok && n < 4096u; p++, n++) {
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (p == at && last != UINT32_MAX) { mark(last); return; }
+        if (k == TK_ATTRIBUTE || k == TK_ASM || k == TK_TYPEOF) {   // skip its parentheses
+            while (p + 1u < n_tok && __ldg(ts.d_kind + p) != TK_LPAREN) p++;
+            int e = 0;
+            for (; p < n_tok; p++) { const uint8_t q = __ldg(ts.d_kind + p); if (q == TK_LPAREN) e++; else if (q == TK_RPAREN && --e == 0) break; else if (q == TK_EOF) return; }
+            continue;
+        }
+        if (k == TK_LPAREN || k == TK_LBRACK || (k == TK_LBRACE && named && d > 0)) { d++; continue; }
+        if (k == TK_RPAREN || k == TK_RBRACK || (k == TK_RBRACE && d > 0)) { d--; continue; }
+        if (k == TK_EOF || (k == TK_SEMI && d == 0) || k == TK_LBRACE) break;
+        if (k == TK_COMMA && d == 0) { named = false; continue; }
+        if (k == TK_ASSIGN && d == 0) {     // over the initialiser
+            int e = 0;
+            for (p++; p < n_tok; p++) { const uint8_t q = __ldg(ts.d_kind + p); if (q == TK_LPAREN || q == TK_LBRACE || q == TK_LBRACK) e++; else if (q == TK_RPAREN || q == TK_RBRACE || q == TK_RBRACK) e--; else if (q == TK_EOF) return; else if (e == 0 && (q == TK_COMMA || q == TK_SEMI)) break; }
+            p--; continue;
+        }
+        if (k != TK_IDENT || named || p + 1u >= n_tok) continue;
+        const uint8_t k1 = __ldg(ts.d_kind + p + 1u);
+        if (k1 != TK_LPAREN && k1 != TK_LBRACK && k1 != TK_SEMI && k1 != TK_COMMA && k1 != TK_ASSIGN && k1 != TK_RPAREN && k1 != TK_ATTRIBUTE && k1 != TK_ASM) continue;
+        bool sym = false;                   // (not the name of a type)
+        for (uint32_t u = tu0; u < tu1 && !sym; u++) {
+            const TuEnv& env = d_envs[u];
+            const int32_t sid = tu_find_sym_ro(env, ts.d_src, env.sym_hash, __ldg(ts.d_val + p), ts.d_src + __ldg(ts.d_off + p), __ldg(ts.d_len + p));
+            sym = sid >= 0 && (env.syms[sid].kind == SYM_FUNC || env.syms[sid].kind == SYM_VAR);
+        }
+        if (!sym) continue;
+        named = true; last = p;
+        if (p > at) mark(p);                // the attribute stood in front of the first declarator
+    }
+}
+// What the pragmas say about names without an attribute, then -fvisibility= for what this file defines. One block per TU, one thread per symbol.
+__global__ void k_apply_vis(TuEnv* __restrict__ d_envs, uint32_t deflt) {
+    TuEnv& env = d_envs[blockIdx.x];
+    const uint32_t ne = env.num_vis < VIS_MAX_EVENTS ? env.num_vis : VIS_MAX_EVENTS, n = env.num_syms < env.max_syms ? env.num_syms : env.max_syms;
+    if (ne == 0u && deflt == 0u) return;
+    if (threadIdx.x == 0u)                  // in the order of the text: a header set first, then the file
+        for (uint32_t i = 1u; i < ne; i++) {
+            const uint32_t o = env.vis_ev[2u * i], w = env.vis_ev[2u * i + 1u]; uint32_t j = i;
+            for (; j > 0u && (env.vis_ev[2u * j - 2u] ^ 0x40000000u) > (o ^ 0x40000000u); j--) { env.vis_ev[2u * j] = env.vis_ev[2u * j - 2u]; env.vis_ev[2u * j + 1u] = env.vis_ev[2u * j - 1u]; }
+            env.vis_ev[2u * j] = o; env.vis_ev[2u * j + 1u] = w;
+        }
+    __syncthreads();
+    for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
+        SymRec& s = env.syms[i];
+        if ((s.kind != SYM_VAR && s.kind != SYM_FUNC) || s.linkage == LINK_STATIC || s.linkage == LINK_LOCAL || s.vis != 0u) continue;
+        uint8_t st[16]; uint32_t sp = 0u;
+        if (ne != 0u && !(s.name_off & 0x80000000u))
+            for (uint32_t k = 0u; k < ne && (env.vis_ev[2u * k] ^ 0x40000000u) < (s.name_off ^ 0x40000000u); k++) {
+                const uint32_t w = env.vis_ev[2u * k + 1u];
+                if (w != 0u) { if (sp < 16u) st[sp] = (uint8_t)w; sp++; } else if (sp > 0u) sp--;
+            }
+        if (sp > 0u) s.vis = st[sp < 16u ? sp - 1u : 15u];
+        else if (deflt != 0u && s.is_defined) s.vis = (uint8_t)deflt;
+    }
+}
+
 // __attribute__((constructor)), destructor, with a priority or without, on any declaration of a function: the function goes into the
 // TU's list. One thread per token, as in k_mark_noinline; k_emit_ctors makes the sections from the list.
 __global__ void k_mark_ctor(TokenStreamSoA ts, uint32_t n_tok, const TuDesc* __restrict__ d_tus, uint32_t num_tus, TuEnv* __restrict__ d_envs, bool over_all) {
@@ -1812,9 +1924,9 @@ __global__ void k_classify_trivial(
         }
         if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
         uint32_t self_n = 0u;
-        const uint32_t tab_n = (tlen > pgo_max && tlen <= INL5_TABLE_TOKS && !(env.tgt.fe_off & FE_TABLE_TOKS)) ? cls_table_toks(f_kind, body_s, body_e) : 0u;
+        const uint32_t tab_n = (tlen > pgo_max && tlen <= INL5_TABLE_TOKS && !(env.tgt.fe_off & FE_NO_WIDER_INLINE)) ? cls_table_toks(f_kind, body_s, body_e) : 0u;
         // A function that calls itself from one place is only ever copied into itself (below), so it may be larger and contain a loop.
-        const bool big = tlen - tab_n > pgo_max, maybe_self = big && tlen <= INL5_SELF1_TOKS && !(env.tgt.fe_off & (FE_NO_SELF_INLINE | FE_NO_SELF_LARGE));
+        const bool big = tlen - tab_n > pgo_max, maybe_self = big && tlen <= INL5_SELF1_TOKS && !(env.tgt.fe_off & (FE_NO_SELF_INLINE | FE_NO_WIDER_INLINE));
         if (big && !maybe_self) facts |= INLF_BIG;
         if (!(decl_tid < env.max_types && env.types[decl_tid].kind == TY_FUNC &&
               env.types[decl_tid].is_variadic == 0 && env.types[decl_tid].members_count <= 8u)) facts |= INLF_SIG;
@@ -1899,7 +2011,7 @@ __global__ void k_classify_trivial(
             else self_n = self_calls;
             if (maybe_self && self_n != 1u) facts |= INLF_BIG;
         }
-        const bool self_loop = self_n == 1u && !(env.tgt.fe_off & FE_NO_SELF_LARGE);
+        const bool self_loop = self_n == 1u && !(env.tgt.fe_off & FE_NO_WIDER_INLINE);
         if ((facts & INLF_LOOP) && !self_loop && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
@@ -4200,8 +4312,8 @@ __global__ void k_par_stitch(
                 s_max_frame         = max_fr;
                 s_final_default_pos = def_pos;
 
-                uint32_t foff = atomicAdd(d_ir_bump, s_final_len);
-                if (foff + s_final_len <= ir_arena_cap) {
+                uint32_t foff = atomicAdd(d_ir_bump, s_final_len + O2V_ROOM);
+                if (foff + s_final_len + O2V_ROOM <= ir_arena_cap) {
                     s_final_ir_off = foff;
                     s_ok = 1u;
                 } else {
@@ -4833,8 +4945,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         uint32_t est_ir = fj.tok_len * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, fj.tok_len, d_envs[fj.tu_id].syms[fj.sym_id].is_inline_asm == 5 && (uint32_t)((uint64_t)d_envs[fj.tu_id].syms[fj.sym_id].val & 0xFFFFFFFFull) != 0u)
                         + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, fj.tok_len);
         if (est_ir > 512 * 1024u) est_ir = 512 * 1024u;
-        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
-        if (ir_off + est_ir > ir_arena_cap) {
+        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir + O2V_ROOM);   // (the room: gpu_ir_search.cuh)
+        if (ir_off + est_ir + O2V_ROOM > ir_arena_cap) {
             fj.error_code = -99;
             d_meta[jid] = {0, 0, 0, 0};
             if (pdesc) pdesc->skel_ok = 0;
@@ -4910,8 +5022,8 @@ __global__ __launch_bounds__(64, 10) void k_arch_d_parse_to_ir(
         uint32_t est_ir = c_tlen * 6u + 1536u + inl5_ir_allow(d_envs[fj.tu_id].compile_flags, c_tlen)
                         + prof_ir_allow(d_envs[fj.tu_id], fj.sym_id, c_tlen);
         if (est_ir > 256 * 1024u) est_ir = 256 * 1024u;
-        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir);
-        if (ir_off + est_ir > ir_arena_cap) {
+        uint32_t ir_off = atomicAdd(d_ir_bump, est_ir + O2V_ROOM);   // (the room: gpu_ir_search.cuh)
+        if (ir_off + est_ir + O2V_ROOM > ir_arena_cap) {
             cr.abort_flag = 1u;
             cr.err_code   = -99;
             return;
@@ -5744,6 +5856,13 @@ struct DevBuf {
     }
 };
 
+// GPUCC_FILL=<byte>: the buffers whose bytes are copied into the object start with this byte instead of whatever the memory held. An object that
+// depends on it contains bytes nobody wrote (tests/hip/sameobj.sh compares two values).
+static void fill_unwritten(void* p, size_t bytes) {
+    static const int v = getenv("GPUCC_FILL") ? (int)(strtol(getenv("GPUCC_FILL"), nullptr, 0) & 255) : -1;
+    if (v >= 0 && bytes) CUDA_CHECK(cudaMemset(p, v, bytes));
+}
+
 struct ArchDPool {
     DevBuf types, fields, params, syms, shash, thash;
     DevBuf rodata, data, drelocs, synth, envs;
@@ -6091,7 +6210,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer, or a table of the code generator is full)" },
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
-        { TUD_LONG_DOUBLE,   "unsupported: long double passed to or returned from the C library or another file (gpucc computes long double in double precision)" },
+        { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
         { TUD_THREAD_LOCAL,  "unsupported: thread-local storage (__thread / _Thread_local)" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
         { TUD_SYNC_BUILTIN,  "unsupported: __sync_* / __atomic_* builtins" },
@@ -6118,6 +6237,8 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
 }
 
 static int g_obj_opts = 0;
+static uint32_t g_visibility = 0;            // -fvisibility=: a VIS_* value, 0 for default
+void gpu_backend_set_visibility(uint32_t v) { g_visibility = v; }
 static bool g_implicit_functions = false;   // -std=gnu89 and its like: a call of an undeclared name declares `int name()`
 void gpu_backend_set_implicit_functions(bool on) { g_implicit_functions = on; }
 void gpu_backend_set_obj_opts(int mode) { g_obj_opts = mode; }
@@ -6212,6 +6333,9 @@ static bool arch_d_backend_pass(
     CustomDataItem* d_all_cdata = P.cdata.ensure<CustomDataItem>(tu_cd_off[num_tus]);
     char*         d_all_asm_txt = P.asm_text.ensure<char>(tu_as_off[num_tus]);
     TuEnv*        d_envs        = P.envs.ensure<TuEnv>(num_tus);
+    fill_unwritten(d_all_rodata, tu_ro_off[num_tus]);
+    fill_unwritten(d_all_synth, (size_t)num_tus * MAX_SYNTH_TU);
+    fill_unwritten(d_all_asm_txt, tu_as_off[num_tus]);
 
     auto be_t0 = std::chrono::high_resolution_clock::now();
     // When use_pch is true, k_clone_pch_envs fills shash/thash AND zeroes ONLY unused tails [ns..max_syms) & [dsz..data_cap)!
@@ -6468,7 +6592,7 @@ static bool arch_d_backend_pass(
                 out.errors.push_back({t, k && (he[t].undecl[3] & UNDECL_MEMBER) ? "'" + name + "' is a variable where a constant is needed (a structure with members of variable length is unsupported)" : k ? "'" + name + "' undeclared" : "implicit declaration of function '" + name + "' (allowed before C99: -std=gnu89)"});
             }
             if (he[t].diag & TUW_MS_ABI) out.warnings.push_back({t, "a call or a definition of a function with __attribute__((ms_abi)): gpucc uses the System V convention, the call will go wrong"});
-            if (he[t].diag & TUW_LONG_DOUBLE) out.warnings.push_back({t, "long double, _Float64x and _Float128 are computed in double precision (53 bits)"});
+            if (he[t].diag & TUW_LONG_DOUBLE) out.warnings.push_back({t, "_Float128 is computed in double precision (53 bits)"});
             if (he[t].diag & TUW_P32_LOCAL) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a local variable: it does not fit, the program will stop there"});
             if (he[t].diag & TUW_P32_STATIC) out.warnings.push_back({t, "a 32-bit pointer (GPUCC_PTR32) is given the address of a static object, string or function: it fits only in a program linked with -no-pie"});
         }
@@ -6675,6 +6799,9 @@ static bool arch_d_backend_pass(
     // GPU-Parallel Dead `static inline` BFS Reachability Pass + Lazy Phase 3B-Func!
     FuncJob* d_jobs = d_flat_raw;
     uint32_t* d_bfs_queue = nullptr;
+    k_mark_vis<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_tus, num_tus, d_envs, false);
+    if (pch_ts.d_src && pch_ts.total_tokens) k_mark_vis<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_tus, num_tus, d_envs, true);
+    k_apply_vis<<<num_tus, 256>>>(d_envs, g_visibility);
     if (raw_total > 0) {
         uint32_t* d_job_alive   = P.job_alive.ensure<uint32_t>(raw_alloc);
         d_bfs_queue             = P.front_a.ensure<uint32_t>(raw_alloc);
@@ -6931,7 +7058,7 @@ static bool arch_d_backend_pass(
         CUDA_CHECK(cub::DeviceReduce::Sum(d_tmp, tb_r, d_keys_in, d_sum_toks, total_funcs));
         uint32_t sum_toks = 0;
         CUDA_CHECK(cudaMemcpy(&sum_toks, d_sum_toks, sizeof(uint32_t), cudaMemcpyDeviceToHost));
-        exact_ir_need  = (uint64_t)sum_toks * 6ULL + (uint64_t)total_funcs * 1536ULL + 8ULL * 1024 * 1024;
+        exact_ir_need  = (uint64_t)sum_toks * 6ULL + (uint64_t)total_funcs * (1536ULL + O2V_ROOM) + 8ULL * 1024 * 1024;
         // room for inlined callee bodies: the sum of inl5_ir_allow() over all functions, bounded from above
         if (inl5_ir_allow(compile_flags, 1u) != 0u)
             exact_ir_need += (uint64_t)sum_toks * (9ULL * 7ULL) + (uint64_t)total_funcs * (9ULL * INL5_REL_BASE + 384ULL);   // growth factor <= 7
@@ -7475,12 +7602,12 @@ static bool arch_d_backend_pass(
             k_opt2_measure<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, d_vals_out, total_funcs, d_o2_ctl);
             CUDA_CHECK(cudaMemcpy(h_ctl, d_o2_ctl, sizeof(h_ctl), cudaMemcpyDeviceToHost));
             const uint32_t n_max = h_ctl[O2C_MAX_LEN];
-            d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + 16);
+            d_o2_pre = P.opt2_pre.ensure<O2Pre>((size_t)h_ctl[O2C_SUM_LEN] + (size_t)total_funcs * O2V_PAD + 16);
             // (work areas: one per warp of the main kernel, then one per block of k_opt2_big)
             // (the frame-slot and address-slot stages need the work area; those two, call alignment, the
             //  temporaries stage and the loop stage need the per-op scratch)
             if ((s_opt2 & 4096u) || (s_opt2b & O2B_ADDRSLOT)) d_o2_work = P.opt2_work.ensure<uint32_t>(O2S_WORK * ((size_t)warp_blocks * 4u + O2_BIG_CAP));
-            if ((s_opt2 & (4096u | 65536u | 262144u | (1u << 20))) || (s_opt2b & O2B_ADDRSLOT)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + 16));
+            if ((s_opt2 & (4096u | 65536u | 262144u | (1u << 20))) || (s_opt2b & O2B_ADDRSLOT)) d_o2_slot = P.opt2_slot.ensure<uint32_t>(O2S_W * ((size_t)h_ctl[O2C_SUM_LEN] + (size_t)total_funcs * O2V_PAD + 16));
             // A warp runs opt2 on a long function slowly: its passes branch on the op kind, so 32 lanes
             // on 32 different ops take turns (about 1.4 us per op of the function, measured on gfx1100).
             // k_opt2_big gives every chunk its own warp (about 0.53 us per op) but runs after the main
@@ -7514,6 +7641,8 @@ static bool arch_d_backend_pass(
         // GPUCC_INVLOAD=0: loads that give the same value in every iteration stay in the loop (gpu_ir_invload.cuh)
         static const uint32_t s_invld = []() { const char* e = getenv("GPUCC_INVLOAD"); return (e && atoi(e) == 0) ? 0u : O2_SW_INVLD; }();
         // GPUCC_FPFOLD=0 (or -frounding-math): floating-point arithmetic on constants is left to the program (gpu_ir_fpfold.cuh)
+        // GPUCC_SEARCH=0: loops that look for an element go one element at a time (gpu_ir_search.cuh)
+        static const uint32_t s_srch = []() { const char* e = getenv("GPUCC_SEARCH"); return (!(e && atoi(e) == 0) && !getenv("GPUCC_ENABLE_LEAN") && !getenv("GPUCC_DUAL_LEAN")) ? O2_SW_SEARCH : 0u; }();
         static const uint32_t s_fpf = []() { const char* e = getenv("GPUCC_FPFOLD"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPFOLD; }();
         // GPUCC_ARGHOME=0: an argument passed in memory is used from the function's own frame (gpu_ir_arghome.cuh)
         static const uint32_t s_home = []() { const char* e = getenv("GPUCC_ARGHOME"); return (e && atoi(e) == 0) ? 0u : O2_SW_HOME; }();
@@ -7525,7 +7654,8 @@ static bool arch_d_backend_pass(
         static const uint32_t s_p32cmp = []() { const char* e = getenv("GPUCC_P32CMP"); return (e && atoi(e) == 0) ? 0u : O2_SW_P32CMP; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
-        const uint32_t o2_sw2 = s_fpconst | (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall;      // the second word of switches (O2_SW_*)
+        const uint32_t o2_sw2 = s_fpconst | (vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall |
+            ((gpucc_target_cfg_ref().isa & (TGT_AVX2 | TGT_BMI1 | TGT_BMI2)) == (TGT_AVX2 | TGT_BMI1 | TGT_BMI2) ? s_srch : 0u);      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
         // core1: kernel code has no red zone below RSP and keeps its frame-pointer chain (O2C_HOSTED, see o2c_frame_stage)
         // Target field cmov_max_ops = 0: no if-conversion (bit 9 of the mask). 1 = the one-op arms of
@@ -8121,9 +8251,11 @@ static bool arch_d_backend_pass(
                                     if (do_trace) stat_as_fns.fetch_add(gas_fns.size(), std::memory_order_relaxed);
                                 }
 
+                                std::vector<host_elf::SymVer> symvers;
                                 if (need_gas) {
                                     std::string gas = host_asm::serialize_mini_subset_to_gas(
                                         st->mini_pack, sl, gas_fns, gas_aliases, sl.top_asm_len > 0);
+                                    symvers = host_elf::take_symvers(gas);
                                     gas_obj.clear();
                                     if (!host_asm::assemble_gas_to_obj(gas, sl.tu_id, gas_obj)) { ok = false; continue; }
                                 }
@@ -8150,6 +8282,7 @@ static bool arch_d_backend_pass(
                                     }
                                 }
                                 gas_obj.clear();
+                                if (!host_elf::add_symvers(merged_obj, symvers)) { ok = false; continue; }
                                 if (!emit_tu_bytes(sl.tu_id, merged_obj.data(), merged_obj.size(), &merged_obj)) ok = false;
                                 if (do_trace) {
                                     uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(

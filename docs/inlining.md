@@ -30,7 +30,7 @@ A `static const` table is allowed; each inlined copy then has its own read-only 
 definition lifts the size limit. (The condition of `__builtin_choose_expr` does not see values that inlining makes known.)
 
 The tokens of a `static const` table's initialiser do not count: `ZSTD_LLcode` of zstd is a table of 64 numbers and one `return`. Since every copy has its own
-table, such a function is inlined inside loops only. `GPUCC_FE_OFF=64` counts them again.
+table, such a function is inlined inside loops only. `GPUCC_FE_OFF=128` counts them again.
 
 ## The call site
 
@@ -47,7 +47,7 @@ number of levels at every call, at most 4, as long as all copies together stay w
 is counted by `k_classify_trivial` and kept in `SymRec::val`.
 
 A function that calls itself from exactly one place may have 256 tokens and a loop around the call: a walk over a tree with a loop over the children. Its code grows with the
-number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens): 1312 -> 1160 million cycles, four rounds all the same way. `GPUCC_FE_OFF=128` switches this off.
+number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens): 1312 -> 1160 million cycles, four rounds all the same way. `GPUCC_FE_OFF=128` switches this off, and the rule for tables with it.
 Measured and left out, in the same way: inlining a static function with a single caller whatever its size (SQLite's parser: 2% slower with `yy_shift` and `yy_find_shift_action`, 1.5% faster with `sqlite3Parser` as well; kmeans 0.5%
 slower), and a limit of 160 or 256 tokens with loops for everybody (power 3.5% slower, Lua 43% slower with 160, SQLite's code 37 to 65% larger).
 
@@ -69,6 +69,26 @@ The loop stays a loop when the body can change `i` or the bound, has a label, `g
 local, or contains a loop that is not of this form; when the address of `i` was taken; when `i` is declared outside the loop in a body that mentions `volatile`; and when the function has used up its budget
 of absorbed tokens. The vectoriser leaves loops of up to 3 iterations to this. A body whose only loops are of this form counts as loop-free
 above.
+
+## Copies for constant arguments
+
+`pixel_sub_wxh(d, 8, a, 16, b, 32)` with `for (x = 0; x < i_size; x++)` in it: the size is a number at every call, and a variable in the function.
+`src/clone_rewrite.hpp` makes one copy of a static function per set of such numbers, in which the parameter is the number, on the preprocessed text in
+front of the loop vectoriser. The loop then has a constant trip count: no guard, no remainder loop, or it is written out (above).
+Inlining does not do this: the vectoriser works first, and the 59 tokens of `pixel_sub_wxh` are 914 behind it.
+
+A function is copied when it is `static`, has at most 200 tokens, and a parameter of type `int` or `unsigned` bounds a loop `for (v = number; v < p; ..)`
+and is a decimal number of at least 2 at the call. Its other `int` parameters that are numbers there become numbers too. At most 12 copies per function; all copies
+of a file together stay within 2% of the tokens in its function bodies, or 4000. Calls in front of the definition keep the function.
+
+Left alone: a parameter that is assigned, has its address taken or shares its name with something declared in the body; bodies with a `static` object, `asm`, `__func__`,
+`typeof` or a type definition; recursive functions; functions with an attribute other than `unused` and `nothrow`; names that are declared again elsewhere in the file.
+
+What there is to gain was counted first, with inlining off (share of time of functions whose constant arguments control a loop or a branch): x264 27%, of which 14% is
+`x264_pixel_satd_8x4`, where the constant is a stride, and about 6% the four helpers this rule takes; zstd 15%, nearly all of it forced inline in the source and so specialised already;
+SQLite 3.6%, branches only; xz 0.0%. `pixel_avg` of x264, 16%, gets its width at run time and is out of reach.
+
+`GPUCC_CLONE=0` switches it off; `-fvectorize-report` names the copies. Test: `tests/hip/clone.c`.
 
 ## `int` arithmetic in subscripts
 
@@ -112,7 +132,7 @@ the variables override the fields.
 | `GPUCC_INLINE_COLD_TOKS=<n>` | 96 | largest body inlined at a call site that is not inside a loop (rounded up to 8) |
 | `GPUCC_INLINE_BUDGET=<n>` | 4096 | cap on the callee tokens one function may absorb (rounded up to 256) |
 | `GPUCC_INLINE_GROWTH=<1-7>` | 4 | the budget is `256 + this x the function's own tokens`, up to the cap |
-| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below), 64 tokens of tables count, 128 larger recursive functions are not copied |
+| `GPUCC_FE_OFF=<n>` | 0 | switches off, one bit each: 1 functions with external linkage, 2 recursive functions, 4 loops written out, 8 library look-ups out of loops ([facts.md](facts.md)), 16 `int` subscripts in 64 bits (below), 128 the limits without their exceptions for tables and recursive functions |
 | `GPUCC_EARLY_EXIT=0` | on | the prologue stays first |
 | `GPUCC_INLINE_TRACE=1` | off | print one line per directly called function: tokens, class, and the `InlFact` bits (`src/common.cuh`) that describe it |
 
@@ -134,7 +154,7 @@ address of one of these functions still gives the library's.
 | `abs`, `labs`, `llabs` | compare and negate |
 | `fabs`, `fabsf`, `__builtin_fabs[f]` | the sign bit cleared |
 | `sqrt`, `sqrtf`, `__builtin_sqrt[f]` | `sqrtsd` / `sqrtss`, then the library call only if the result is a NaN |
-| `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`; `long double` is double precision in gpucc) |
+| `__builtin_isnan`, `__builtin_isfinite`, `__builtin_isinf`, `__builtin_isinf_sign`, `__builtin_signbit[f]` | tests on the bits of the value (type-generic: `float` stays `float`, `long double` is tested on its 80 bits) |
 | `__builtin_assume_aligned(p, n[, offset])` | `p` |
 | `memcpy`, `memmove`, `memset` with a small constant size | plain moves |
 

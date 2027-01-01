@@ -25,4 +25,9 @@ printf '#ifndef N\n#define N 1\n#endif\n#if N == 1\n#undef N\n#define N 2\nint n
 for i in $(seq 1 28); do echo "#include \"n$((i+1)).h\"" > n$i.h; done; echo 'int bottom;' > n29.h; echo '#include "n1.h"' > a.c; ok "29 deep" "" bottom
 echo '#include "late.h"' > a.c; no "a header not there yet" 'late\.h'; echo 'int late;' > late.h; ok "the same header a moment later" "" late
 echo 'int v;' > a.c; no "-include of a file that is not there" 'nothere\.h' "-include nothere.h"; ok "-include" "-include q.h" in_quoted
+printf 'int a;\n#if 1\nint b;\n#ifdef X\n#endif\n' > a.c; no "#if without #endif" 'a\.c:2:.*#endif'
+printf '#if 0\nint b;\n#else\nint c;\n' > a.c; no "#if 0 without #endif" 'a\.c:1:.*#endif'
+printf '#ifndef H\n#define H\nint b;\n' > noend.h; printf 'int z;\n#include "noend.h"\n' > a.c; no "a header without #endif" 'noend\.h:1:.*#endif'; printf '#if 0\n#include "noend.h"\n#endif\nint z;\n' > a.c; ok "such a header that is not read" "" z
+printf '#define TWO(a, b) a + b\n#define ONE(a) a\n#define NONE() 1\n#define VAR(a, ...) a\nint x = TWO(1, 2) + ONE(1) + NONE() + VAR(1) + VAR(1, 2, 3) + VAR(1,) ONE() TWO(,) + NONE( );\n' > a.c; ok "the right number of macro arguments" "" x
+for c in 'TWO(1)' 'TWO(1, 2, 3)' 'ONE(1, 2)' 'TWO()'; do printf '#define TWO(a, b) a + b\n#define ONE(a) a\n\nint x = %s;\n' "$c" > a.c; no "macro arguments: $c" 'a\.c:4:.*arguments'; done
 exit $bad
