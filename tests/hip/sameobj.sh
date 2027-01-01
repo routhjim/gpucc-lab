@@ -5,7 +5,7 @@
 T=$(cd "$(dirname "$0")" && pwd); G=${1:-$T/../../build-hip/gpucc}; shift
 R="$T/grun.sh"; W=${TMPDIR:-/tmp}/gpucc-sameobj-$$; mkdir -p $W; trap 'rm -rf $W' EXIT; fail=0
 Q=$T/../../benchmarks/sqlite-amalgamation-3470200/sqlite3.c
-F="$T/sameobj.c $T/clone.c $T/pairs.c $T/rows.c $T/rodatazero.c $T/minmax.c $T/sameobjasm.c $T/sameobjsec.c $T/globmem.c $T/gotoclean.c"; [ -e $Q ] && F="$F $Q" || echo "skip  sqlite3.c is not there"
+F="$T/sameobj.c $T/clone.c $T/pairs.c $T/rows.c $T/rodatazero.c $T/minmax.c $T/sameobjasm.c $T/sameobjsec.c $T/ctor.c $T/globmem.c $T/gotoclean.c"; [ -e $Q ] && F="$F $Q" || echo "skip  sqlite3.c is not there"
 for f in $F "$@"; do for o in "" -O0; do
   rm -f $W/*.o; n=0
   for v in "" 0xA5 0x5A 0xFF 0x01; do n=$((n+1)); env ${v:+GPUCC_FILL=$v} $R 60 $G -w $o -c $f -o $W/$n.o > $W/err 2>&1 || { echo "FAIL  $(basename $f) $o: no object"; tail -2 $W/err; fail=1; break; }; done

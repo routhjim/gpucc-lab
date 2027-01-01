@@ -29,6 +29,17 @@ NI static int small(const S3 *s, const S3 *t, int n) { int i, r = 0; for (i = 0;
 NI static void grid(double *a, const double *b, int w, int n) { int y, x; for (y = 1; y < n - 1; y++) for (x = 1; x < n - 1; x++) a[y * w + x] = b[y * w + x - 1] + b[y * w + x + 1] * 2 - b[(y - 1) * w + x] + b[(y + 1) * w + x] * 0.5; }
 NI static unsigned narrow(unsigned a, int b) { unsigned char c = (unsigned char)(a + b); short s = (short)(a * 3 + b); unsigned r = (unsigned)(c + s); c = (unsigned char)(a + b); s = (short)(a * 3 + b); return r * 7 + (unsigned)(c - s) + (a + b) + (a * 3 + b); }
 NI static long loops(S44 *s, int n) { long r = 0; int i, j, k; for (i = 0; i < n; i++) { for (j = 0; j < i; j++) { s[i].a += s[j].a; s[i].b -= s[j].c; r += call(s[i].a & 7); } for (k = i; k < n; k++) { s[i].f[0] ^= s[k].a; s[i].f[1] += s[k].b; s[i].f[2] += 1; } r ^= s[i].f[0] + s[i].f[1]; } return r; }
+// a run that ends in a jump table: what the cases need is computed in it (wrong code from 75a1ed5 on: taken for dead)
+__attribute__((noinline)) static long tabrun(const long *a, int i, int n, long acc, int op) {
+    long x = a[(i * 5 + 3) % n] * 3, y = a[(i * 5 + 3) % n + 1] ^ acc, z = a[(i * 5 + 3) % n + 2] + i; acc += x * y;
+    switch (op) { case 0: return x + acc; case 1: return y - acc; case 2: return z * acc; case 3: return x ^ z; case 4: return y * 3 + z; case 5: return acc; case 6: return x - y - z; case 7: acc ^= z; break; default: return acc + 1; }
+    return acc * 7 + y; }
+__attribute__((noinline)) static long gotorun(const unsigned char *c, const int *k, int n, int pc, int m) {
+    static void *const t[4] = {&&add, &&mul, &&mix, &&end}; long acc = 1; int st = 0; goto *t[c[pc]];
+add: acc += k[(c[pc + 1] * 9 + m) % n] + k[(c[pc + 1] * 9 + m) % n + 1] * m; pc += 2; if (++st > 50) return -1; goto *t[c[pc]];
+mul: acc = acc * (k[(c[pc + 1] * 9 + m) % n] | 1) + k[(c[pc + 1] * 9 + m) % n + 2] % 1003; pc += 2; goto *t[c[pc]];
+mix: { int v[4]; for (int i = 0; i < 4; i++) v[i] = k[(i + c[pc + 1]) % n] * m; for (int i = 0; i < 4; i++) acc += v[i] ^ i; } pc += 2; goto *t[c[pc]];
+end: return acc * 31 + st; }
 int main(void) {
     static V4 a[12], b[12], f[12]; static double q[12], g[400], g2[400]; static S44 s[20], t[20]; static S3 c[30], d[30]; int i, j, *ip; unsigned x = 7;
 #define R (x = x * 1103515245u + 12345u, (int)(x >> 16 & 0x7fff))
@@ -39,4 +50,6 @@ int main(void) {
     for (i = 0; i < 18; i++) for (j = 0; j < 18; j++) { OUT(fields(s, i, j, i * j)); OUT(wide(i, j, i ^ j, i - j)); OUT(flags((unsigned)(i * 16), (unsigned)(j - i * 16))); OUT(flags((unsigned)i << 4, (unsigned)-j)); OUT(narrow((unsigned)(i * 977), j * 31 - 200)); }
     for (i = 0; i < 17; i++) { OUT(changed(s, i)); OUT(moved(s, t, i)); j = (i * 7) % 20; OUT(byptr(s, i, &j, &ip)); OUT(vol(s, i)); OUT(back(s, i)); OUT(leaves(s, 20, s[i].b)); OUT(leaves(s, 20, s[i].f[2])); OUT(leaves(s, i, -1)); OUT(small(c, d, i)); }
     grid(g, g2, 20, 20); for (i = 0; i < 400; i++) OUT(g[i] * 4); for (i = 0; i < 20; i++) OUT(loops(s, i)); for (i = 0; i < 20; i++) { OUT(s[i].a); OUT(s[i].f[1]); }
-    printf("%016lx %d\n", h, calls); return 0; }
+    printf("%016lx %d\n", h, calls); { long a[20]; int k[20]; for (int i = 0; i < 20; i++) { a[i] = i * i * 37 - 90; k[i] = i * 71 % 53 - 20; }
+      static const unsigned char pr[] = {0, 1, 2, 5, 1, 3, 0, 9, 2, 0, 1, 7, 2, 11, 3, 0}; for (int o = 0; o < 9; o++) for (int i = 0; i < 4; i++) printf("%ld ", tabrun(a, i, 15, o * 3 + 1, o)); for (int m = 1; m < 6; m++) printf("%ld ", gotorun(pr, k, 15, 0, m)); printf("\n"); }
+    return 0; }
