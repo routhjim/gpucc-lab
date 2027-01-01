@@ -169,7 +169,11 @@ Nothing is mispredicted here (the benchmark repeats its data), so `if` / `else` 
 After both: 1.41 to 1.44 times gcc's cycles, 1.45 times its instructions; decoder +25% of zstd's cycles over gcc, match finder +5, encoder +5.
 
 **The benchmark's data hides the largest gap.** It is a short pattern, which the match finders hardly touch. On real text (sqlite3.c, 4 MB) gcc needs, for levels 1 / 3 / 5 / 7 / 12, 0.76 / 0.83 / 0.47 / 0.46 / 0.47 of our cycles: from level 5 on we are 2.1 times slower.
-Nearly all of it is in `ZSTD_RowFindBestMatch`, `ZSTD_row_nextCachedHash` and `ZSTD_row_getMatchMask` (1248, 446 and 266 of 2414 million cycles at level 7; gcc has them in one function, 859). Open, and the next thing to look at for zstd.
+Nearly all of it is in `ZSTD_RowFindBestMatch`, `ZSTD_row_nextCachedHash` and `ZSTD_row_getMatchMask` (1248, 446 and 266 of 2414 million cycles at level 7; gcc has them in one function, 859). **Done for the most part**: 1.3 to 1.4 times gcc's cycles now.
+
+The reason was not the missing SSE2 path of the row matcher. gcc's own zstd without it (`-DZSTD_NO_INTRINSICS`) needs 2 to 4% more instructions and 0 to 4% more cycles. It was constants in `const` locals that were read from memory and tested in
+loops, a hash function with nine parameters that was called at every position, and prefetches that were dropped ([inlining.md](inlining.md), "Constants in locals"). What is left in `ZSTD_RowFindBestMatch`: a 4-byte spill read
+back with 8 bytes, which waits for the store (11 million times at level 7, gcc 4), the 8-byte loop over the tags that gcc unrolls (two passes), and values kept on the stack.
 
 ### Copies in halves (`GPUCC_SPLITCOPY`, on)
 

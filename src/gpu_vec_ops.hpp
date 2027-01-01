@@ -55,6 +55,11 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
 // X(name, pp, map, W, opcode, form, digit, flags)    pp: 0 none, 1 66, 2 F3, 3 F2;  map: 1 0F, 2 0F38, 3 0F3A
 #define GPUCC_VEC_INSNS(X) \
     X(VZEROUPPER,   0, 1, 0, 0x77, VF_NONE, 0, 0) \
+    /* map 0: no VEX prefix, 0F opcode /digit with the memory operand; reads and writes no register but those of the address */ \
+    X(PREFETCHNTA,  0, 0, 0, 0x18, VF_NONE, 0, 0) \
+    X(PREFETCHT0,   0, 0, 0, 0x18, VF_NONE, 1, 0) \
+    X(PREFETCHT1,   0, 0, 0, 0x18, VF_NONE, 2, 0) \
+    X(PREFETCHT2,   0, 0, 0, 0x18, VF_NONE, 3, 0) \
     /* moves */ \
     X(VMOVUPS_LD,   0, 1, 0, 0x10, VF_RM,  0, 0) \
     X(VMOVUPS_ST,   0, 1, 0, 0x11, VF_MR,  0, 0) \
@@ -322,12 +327,15 @@ GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t dis
         case VF_GX:  reg = d; rm = s2; break;
         case VF_XG:  reg = s1; rm = d; break;
         case VF_GR:  reg = d; rm = s2; break;
-        default: break;
+        default: reg = VX_DIGIT(in); rm = base; break;
     }
     const bool idx = mem && (aux & VX_IDX) != 0u;
     const uint32_t R = (reg >> 3) & 1u, B = (rm >> 3) & 1u, X = idx ? ((s2 >> 3) & 1u) : 0u;
     const uint32_t W = VX_W(in), L = VX_AUX_L(aux), pp = VX_PP(in), map = VX_MAP(in);
-    if (!B && !X && !W && map == 1u) {
+    if (map == 0u) {
+        if (B | X) a.emit8((uint8_t)(0x40u | (X << 1) | B));
+        a.emit8(0x0F);
+    } else if (!B && !X && !W && map == 1u) {
         a.emit8(0xC5);
         a.emit8((uint8_t)(((R ^ 1u) << 7) | ((~vvvv & 15u) << 3) | (L << 2) | pp));
     } else {
@@ -336,7 +344,7 @@ GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t dis
         a.emit8((uint8_t)((W << 7) | ((~vvvv & 15u) << 3) | (L << 2) | pp));
     }
     a.emit8((uint8_t)VX_OPC(in));
-    if (form == VF_NONE) return;
+    if (form == VF_NONE && map) return;
     if (!mem) {
         a.emit8((uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
     } else {
