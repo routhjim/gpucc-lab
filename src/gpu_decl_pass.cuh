@@ -4199,7 +4199,9 @@ static __device__ __noinline__ uint32_t parse_declarator(
                 is_func_params = true;
             } else {
                 TokCursor probe{cur.ts, next_pos, cur.end};
-                if (is_type_start(probe, env) || probe.kind() == TK_ELLIPSIS) is_func_params = true;
+                // `(__attribute__((ms_abi)) *handler)(...)`: the attribute says nothing, what follows it does
+                while (probe.kind() == TK_ATTRIBUTE && probe.kind(1) == TK_LPAREN) { probe.pos++; probe.skip_balanced(TK_LPAREN, TK_RPAREN); }
+                if (probe.kind() != TK_STAR && (is_type_start(probe, env) || probe.kind() == TK_ELLIPSIS)) is_func_params = true;
             }
         }
         if (!is_func_params) {

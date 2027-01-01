@@ -36,4 +36,6 @@ int f(int x) { extern int inner(int); struct S s = { .y = E, .x = x }; T t = siz
   for (int i = 0, j = 1; i < 3; i++) t += i * j; t += __builtin_offsetof(struct S, y) + __builtin_constant_p(x) + __builtin_abs(x); __asm__("nop" : : [nm] "r"(t));
 out: return later(t) + inner(ex) + kr(1, 2) + a[0] + _Generic(x, int: E, default: 0) + __COUNTER__ + __LINE__; }
 static int later(int x) { register int r = x; static int st = E; return r + st++ + f(0); }'
+e "a label" nope 'void f(void) { goto nope; }'
+e "a label of another block" in 'int f(int x) { { __label__ in; in: x++; } if (x < 3) goto in; return x; }'
 exit $bad
