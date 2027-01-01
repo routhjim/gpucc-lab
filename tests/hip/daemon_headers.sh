@@ -3,15 +3,14 @@
 # daemon_headers.sh <gpucc> <work directory>
 # The daemon would keep the GPU lock for as long as it lives and block every other compile: it and its clients run
 # without the lock, and it is ended on every way out.
-G=$1; W=$2/daemonh; C=$(dirname $G)/gpucc-client; bad=0
+G=$(realpath $1); W=$(realpath $2)/daemonh; C=$(dirname $G)/gpucc-client; bad=0
 rm -rf $W; mkdir -p $W/inc1 $W/inc2 $W/src; export GPUCC_DAEMON_SOCK=$W/s
-export GPUCC_GPU_LOCK=none
+export GPUCC_GPU_LOCK=none; cd $W/src   # (a lock library that takes "none" for a file name makes that file here)
 D=; trap '[ -n "$D" ] && kill $D 2>/dev/null && { sleep 0.3; kill -9 $D 2>/dev/null; }; :' EXIT
 trap 'exit 1' INT TERM HUP
 $G --daemon --daemon-sock $W/s > $W/daemon.log 2>&1 & D=$!
 for i in $(seq 100); do [ -S $W/s ] && break; sleep 0.1; done
 [ -S $W/s ] || { echo "the daemon did not start"; exit 1; }
-cd $W/src
 # t <what> <expected value of v, or "error"> <options...>
 t() { local what=$1 want=$2 got rc; shift 2; rm -f d.o f.o
       $C -c "$@" a.c -o d.o > d.err 2>&1; rc=$?
