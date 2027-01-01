@@ -27,7 +27,7 @@
 namespace gpucc_chk {
 
 struct Options {
-    int steps = 1;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
+    int steps = 2;                  // how much is checked: 1 syntax, 2 and members and calls, ... (docs/diagnostics.md)
     bool old_c = false;             // -std=gnu89 and its like, -fpermissive: implicit int and conversions are warnings
     int threads = 0;                // 0: as many as useful
     uint32_t max_errors = 10;       // per file
@@ -118,7 +118,7 @@ struct Ty {
 };
 struct Field { uint32_t id; T t; bool bit; };            // id NONE: no name; its members count as members of the structure around it
 static constexpr uint32_t NONE = UINT32_MAX;
-struct Rec { uint32_t tag = NONE; uint8_t kind = 0; bool def = false, odd = false; std::vector<Field> f; uint32_t at = 0; };     // kind: 0 struct, 1 union, 2 enum; odd: not all members are known
+struct Rec { uint32_t tag = NONE; uint8_t kind = 0; bool def = false, odd = false, any = false; std::vector<Field> f; uint32_t at = 0; };     // kind: 0 struct, 1 union, 2 enum; odd: not all members are known; any: transparent_union, takes values of its members
 struct Sym {
     enum Kind : uint8_t { VAR, TYPEDEF, ECONST, FN, TAG } k = VAR; uint8_t sto = 0; bool defd = false, global = false, reg = false, vknown = false;
     uint32_t id = 0, pos = 0; T t = nullptr; Rec* r = nullptr; int64_t v = 0; Sym* prev = nullptr; uint32_t depth = 0;      // prev: the declaration in front of this one
@@ -568,7 +568,7 @@ private:
     }
     // a word kept for compilers that this one does not know
     bool is_reserved(uint32_t j) const { return t[j].k == ID && t[j].len > 2 && u.s[t[j].off] == '_' && u.s[t[j].off + 1] == '_' && !find(t[j].v) && u.names.str(t[j].v).substr(0, 10) != "__builtin_"; }
-    T odd_type(T x, const Attr& a) { if (a.vec || a.mode) { soft("attribute vector_size or mode"); return &T_UNK; } return x; }
+    T odd_type(T x, const Attr& a) { if (a.other_type && x->k == REC) return &T_UNK; if (a.vec || a.mode) { soft("attribute vector_size or mode"); return &T_UNK; } return x; }
 
     T tag_spec(Spec& s) {
         const uint8_t w = k; const uint8_t kd = w == K_STRUCT ? 0 : w == K_UNION ? 1 : 2; adv(); Attr a; attrs(a);
@@ -609,7 +609,7 @@ private:
             while (k != RC) member(f);
             r->f = std::move(f);
         }
-        adv(); attrs(a); r->def = true; r->odd = false;
+        adv(); attrs(a); r->def = true; r->any = a.other_type;
         return kd == 2 && (a.packed || a.mode || under) ? (under ? under : &T_UNK) : rec(r);
     }
     std::deque<Rec*> recs;
@@ -787,27 +787,76 @@ private:
     }
 
     // -- initialisers --
+    static bool chars(T x) { return x->k == ARR && ((x->b->k == INT && x->b->rank >= 1 && x->b->rank <= 4) || x->b->k == UNK); }       // may be set from a string
     Ex init(T x) {       // the result has the length of an array: known, v
-        if (k != LC) { Ex e = assign(); Ex r = e; if (x && x->k == ARR) { r.known = e.str && e.v >= 0; r.v = e.v; } return r; }
-        const uint32_t at = i; adv(); int64_t n = 0, top = 0; bool sure = true; T el = x && x->k == ARR ? x->b : nullptr; const bool flat = el && (el->k == INT || el->k == FLT || el->k == PTR);
-        Ex one; bool str1 = false; int items = 0;
+        if (k == LC) return braces(x);
+        Ex e = assign(), r = e;
+        if (x->k == ARR) { r.known = e.str && e.v >= 0; r.v = e.v; } else gives(x, e, "the initial value");
+        return r;
+    }
+    // One place in the object that is being set: the n-th element or member of x
+    struct At { T x; int64_t n; };
+    static constexpr int64_t MANY = INT64_MAX;
+    int64_t parts(T x) const {       // how many a structure or array has; -1: not known
+        if (x->k == ARR) return x->n >= 0 ? x->n : MANY;
+        if (x->k != REC) return 1;
+        const Rec* r = real(x->r); return !r->def || r->odd ? -1 : r->kind ? std::min<int64_t>(1, (int64_t)r->f.size()) : (int64_t)r->f.size();
+    }
+    T part(const At& a) const { return a.x->k == ARR ? a.x->b : a.x->k == REC ? real(a.x->r)->f[(size_t)a.n].t : a.x; }
+    bool way(const Rec* r, uint32_t id, std::vector<size_t>& w) const {       // to a member, through structures without a name
+        r = real(r); for (size_t f = 0; f < r->f.size(); f++) { w.push_back(f); if (r->f[f].id == id || (r->f[f].id == NONE && r->f[f].t->k == REC && way(r->f[f].t->r, id, w))) return true; w.pop_back(); } return false;
+    }
+    Ex braces(T x) {
+        const uint32_t at = i; adv(); Ex r; r.at = at; std::vector<At> p{{x, 0}}; bool sure = x->k != UNK && x->k != VEC && parts(x) >= 0, len = x->k == ARR, full = false; int64_t top = 0; int items = 0; const bool flat = x->k == ARR && (x->b->k == INT || x->b->k == FLT || x->b->k == PTR);
+        auto next = [&]() { while (p.size() > 1 && p.back().n + 1 >= (p.back().x->k == REC && real(p.back().x->r)->kind ? 0 : parts(p.back().x))) p.pop_back(); p.back().n++; if (p.size() == 1 && real_union(x)) p.back().n = MANY - 1; };
         while (k != RC) {
-            bool des = false; T sub = el;
-            if (k == ID && t[i + 1].k == COLON) { adv(); adv(); sub = nullptr; }       // x: 1
-            else while (k == DOT || (k == LB)) {
-                des = true;
-                if (eat(DOT)) { if (!name_at(i)) missing("the name of a member"); adv(); sure = false; sub = nullptr; }
-                else { adv(); Ex a = cond(); if (a.known) n = a.v; else sure = false; if (eat(ELLIPSIS)) { Ex b = cond(); if (b.known) n = b.v; else sure = false; } need(RB, "']'"); if (k == DOT || k == LB) sub = nullptr; }
+            bool des = false; if (items++) next();
+            if (k == ID && t[i + 1].k == COLON) { des = true; member_way(x, p, sure); adv(); }       // x: 1
+            else if (k == DOT || k == LB) {
+                des = true; bool first = true;
+                while (k == DOT || k == LB) {
+                    T c = first ? x : sure ? part(p.back()) : &T_UNK;
+                    if (eat(DOT)) { if (!name_at(i)) missing("the name of a member"); if (!first && sure) p.push_back({c, 0}); member_way(c, p, sure, first); }
+                    else {
+                        adv(); Ex a = cond(); if (eat(ELLIPSIS)) a = cond(); need(RB, "']'");
+                        if (!first && sure) p.push_back({c, 0});
+                        if (first) { p.assign(1, {x, 0}); }
+                        if (c->k == ARR && a.known && a.v >= 0) p.back().n = a.v; else { sure = false; if (first) len = false; }
+                        if (on(2) && c->k == REC) error(t[i - 1].off, "a subscript for a member of " + qn(c));
+                    }
+                    first = false;
+                }
+                eat(ASSIGN);
             }
-            if (des) eat(ASSIGN);
-            const bool br = k == LC; Ex e = init(sub); items++; if (items == 1) { one = e; str1 = e.str && !br; }
-            if (!flat && !br) sure = false;
-            n++; if (n > top) top = n;
+            (void)des;
+            full = sure && p[0].n >= parts(x);       // one too many: gcc warns
+            T c = sure && !full ? part(p.back()) : &T_UNK;
+            if (p[0].n < MANY - 1 && p[0].n + 1 > top) top = p[0].n + 1;
+            if (k == LC) braces(c);
+            else {
+                Ex e = assign();
+                if (items == 1 && !des && e.str && chars(x) && k != COMMA) { top = e.v; len = e.v >= 0; c = &T_UNK; }
+                // a value for the first member of what stands here
+                while ((c->k == REC || c->k == ARR) && e.t->k != UNK && !(c->k == REC && e.t->k == REC && same_rec(c->r, e.t->r)) && !(chars(c) && e.str) && !(c->k == REC && c->r->any) && !(c->k == ARR && e.t->k == ARR)) {
+                    if (parts(c) <= 0) { sure = false; c = &T_UNK; break; }
+                    p.push_back({c, 0}); c = part(p.back());
+                }
+                if ((c->k == REC || c->k == ARR) && e.t->k == UNK) { sure = false; c = &T_UNK; }
+                if (c->k != ARR && !(x->k == ARR && items == 1 && e.str && chars(x))) gives(c, e, "the initial value");
+            }
             if (!eat(COMMA)) { if (k != RC) missing(k == SEMI || k == END ? "'}'" : "',' or '}'"); }
         }
-        adv(); Ex r; r.at = at;
-        if (x && x->k == ARR) { if (items == 1 && str1 && el->k == INT) { r.known = one.v >= 0; r.v = one.v; } else { r.known = sure; r.v = top; } }
-        return r;
+        adv(); r.known = len && (sure || flat); r.v = top; return r;
+    }
+    bool real_union(T x) const { return x->k == REC && real(x->r)->kind == 1; }
+    void member_way(T c, std::vector<At>& p, bool& sure, bool first = true) {       // at the name of a member of c
+        const uint32_t id = t[i].v, at = i; adv();
+        if (first) p.assign(1, {p[0].x, 0});
+        if (c->k == REC) {
+            std::vector<size_t> w; if (way(c->r, id, w)) { if (!real(c->r)->def) { sure = false; return; } T y = c; for (size_t q = 0; q < w.size(); q++) { if (q) p.push_back({y, 0}); p.back().n = (int64_t)w[q]; y = real(y->r)->f[w[q]].t; } return; }
+            member_or_error(c, id, at);
+        } else if (on(2) && c->k != UNK && c->k != VEC) error(t[at].off, "a member " + nm(id) + " for " + qn(c) + ", which is no structure");
+        sure = false;
     }
 
     // -- statements --
@@ -833,7 +882,7 @@ private:
         if (k == ID && t[i + 1].k == ID && !find(t[i].v) && t[i + 2].k != COLON) { if (is_reserved(i) || is_reserved(i + 1)) throw Pass{"an unknown reserved word: " + tx(is_reserved(i) ? i : i + 1)}; syn("unknown type name " + tx(i)); }
         statement();
     }
-    void paren_cond(const char* what) { if (k != LP) missing(std::string("'(' after ") + what); adv(); if (k == RP) syn("an expression expected before ')'"); expr(); need(RP, "')'"); }
+    void paren_cond(const char* what) { if (k != LP) missing(std::string("'(' after ") + what); adv(); if (k == RP) syn("an expression expected before ')'"); Ex e = expr(); value(e, "a condition"); need(RP, "')'"); }
     void statement() {
         for (;;) {       // labels
             if (name_at(i) && t[i + 1].k == COLON && k != K_DEFAULT) {
@@ -863,12 +912,12 @@ private:
                 open(); adv(); if (k != LP) missing("'(' after 'for'"); adv(); fs[fi].hdr++;
                 if (k == SEMI) adv(); else if (starts_decl()) declaration(AT_BLOCK);
                 else { if (k == ID && t[i + 1].k == ID && !find(t[i].v)) syn("unknown type name " + tx(i)); expr(); need(SEMI, "';'"); }
-                if (k != SEMI) expr(); need(SEMI, "';'"); if (k != RP) expr(); need(RP, "')'"); fs[fi].hdr--; fs[fi].loop++; sub("'for'"); fs[fi].loop--; close(); return;
+                if (k != SEMI) { Ex e = expr(); value(e, "a condition"); } need(SEMI, "';'"); if (k != RP) expr(); need(RP, "')'"); fs[fi].hdr--; fs[fi].loop++; sub("'for'"); fs[fi].loop--; close(); return;
             }
             case K_SWITCH: open(); adv(); fs[fi].hdr++; paren_cond("'switch'"); fs[fi].hdr--; fs[fi].sw++; sub("'switch'"); fs[fi].sw--; close(); return;
             case K_BREAK: { const uint32_t at = i; if (!f.loop && !f.sw && !f.hdr) error(t[at].off, "'break' outside of a loop or switch"); adv(); need(SEMI, "';'"); return; }
             case K_CONTINUE: { const uint32_t at = i; if (!f.loop && !f.hdr) error(t[at].off, "'continue' outside of a loop"); adv(); need(SEMI, "';'"); return; }
-            case K_RETURN: adv(); if (k != SEMI) { if (k == LC) syn("an expression expected before '{'"); expr(); } need(SEMI, "';'"); return;
+            case K_RETURN: adv(); if (k != SEMI) { if (k == LC) syn("an expression expected before '{'"); Ex e = expr(); const T rt = fs[fi].ret; if (rt && rt->k != VOID) gives(rt, e, "the value of return"); } need(SEMI, "';'"); return;
             case K_GOTO: adv(); if (eat(STAR)) expr(); else { if (!name_at(i)) missing("a label"); label_use(t[i].v, i); adv(); } need(SEMI, "';'"); return;
             case K_ASM: adv(); asm_stmt(); need(SEMI, "';'"); return;
             case RC: case END: missing("a statement");
@@ -882,6 +931,45 @@ private:
         statement();
     }
 
+    // -- names of types for messages --
+    std::string tn(T x) const {
+        std::string q = std::string(x->q & Q_CONST ? "const " : "") + (x->q & Q_VOL ? "volatile " : "");
+        switch (x->k) {
+            case VOID: return q + "void";
+            case INT: {
+                if (x->r) return q + "enum" + (x->r->tag != NONE ? " " + std::string(u.names.str(x->r->tag)) : std::string());
+                static const char* const N[] = {"bool", "char", "short", "int", "long", "long long", "__int128"};
+                return q + (x->rank == 1 ? (x->plain ? "" : x->uns ? "unsigned " : "signed ") : x->uns && x->rank ? "unsigned " : "") + N[x->rank < 7 ? x->rank : 3];
+            }
+            case FLT: return q + (x->rank == 1 ? "float" : x->rank == 2 ? "double" : x->rank == 0 ? "_Float16" : x->rank == 3 ? "long double" : "__float128");
+            case CPX: return q + "_Complex";
+            case REC: return q + (x->r->kind ? "union" : "struct") + (x->r->tag != NONE ? " " + std::string(u.names.str(x->r->tag)) : std::string(" without a name"));
+            case PTR: { const std::string b = tn(x->b); const std::string t1 = b + (b.back() == '*' ? "*" : " *"); return x->q & Q_CONST ? t1 + " const" : t1; }
+            case ARR: { const std::string n = x->n >= 0 ? "[" + std::to_string(x->n) + "]" : std::string("[]"); std::string b = tn(x->b); const size_t at = x->b->k == ARR ? b.find('[') : b.npos; return at == b.npos ? b + n : b.substr(0, at) + n + b.substr(at); }
+            case FUN: return "a function returning " + tn(x->b);
+            default: return q + "?";
+        }
+    }
+    std::string qn(T x) const { return "'" + tn(x) + "'"; }
+
+    // -- what is certainly wrong with values --
+    bool on(int step) const { return o.steps >= step; }
+    uint32_t last_end() const { return i; }
+    // e is used for its value (not as a whole structure): what kind of thing is it?
+    void value(const Ex& e, const char* what) {
+        if (!on(2)) return;
+        if (e.t->k == VOID) error(t[e.at].off, std::string("a value of type void is used as ") + what);
+        else if (e.t->k == REC) error(t[e.at].off, "a value of type " + qn(e.t) + " cannot be " + what);
+    }
+    bool same_rec(const Rec* a, const Rec* b) const { a = real(a); b = real(b); return a == b || (a->kind == b->kind && a->tag == b->tag) || a->tag == NONE || b->tag == NONE; }       // (two without a name: not certain)
+    // A value goes into an object of type `to`: what: "argument 2 of 'f'"
+    void gives(T to, const Ex& e, const std::string& what) {
+        if (!on(2) || to->k == UNK || to->k == VEC || e.t->k == UNK || e.t->k == VEC) return;
+        if (e.t->k == VOID) { if (to->k != VOID) error(t[e.at].off, what + ": a value of type void is used"); return; }
+        if (to->k == REC) { if (e.t->k != REC ? !to->r->any : !same_rec(to->r, e.t->r) && !to->r->any) error(t[e.at].off, what + " needs " + qn(to) + ", not " + qn(e.t)); return; }
+        if (e.t->k == REC && (arith(to) || to->k == PTR)) error(t[e.at].off, what + " needs " + qn(to) + ", not " + qn(e.t));
+    }
+
     // -- expressions --
     static int prec(uint8_t c) {
         switch (c) {
@@ -893,14 +981,17 @@ private:
     Ex assign() {
         Ex a = cond();
         if (k < ASSIGN || k > AOR) return a;
-        adv(); Ex b = assign(); (void)b; Ex r; r.at = a.at; r.t = raw_type(a); r.notc = true; return r;
+        const uint8_t op = k; adv(); Ex b = assign();
+        if (op == ASSIGN) gives(a.t, b, "the assignment"); else { value(a, "an operand"); value(b, "an operand"); }
+        Ex r; r.at = a.at; r.t = raw_type(a); r.notc = true; return r;
     }
     Ex cond() {
         Ex c = binary(1); if (k != QUEST) return c;
-        adv(); Ex a; const bool mid = k != COLON; if (mid) a = expr(); else a = c;
+        value(c, "a condition"); adv(); Ex a; const bool mid = k != COLON; if (mid) a = expr(); else a = c;
         need(COLON, "':'"); Ex b = cond(); Ex r; r.at = c.at;
         const T x = decay(a), y = decay(b);
         r.t = x->k == UNK || y->k == UNK ? &T_UNK : arith(x) && arith(y) ? usual(x, y) : x->k == PTR && y->k == PTR ? (x->b->k == VOID ? x : y->b->k == VOID ? y : x) : x->k == PTR ? x : y->k == PTR ? y : x;
+        if (x->k == VOID || y->k == VOID) r.t = &T_VOID;
         if (x->k == PTR && y->k == PTR && (x->b->k == VOID || y->b->k == VOID)) r.t = &T_UNK;       // (a null pointer constant takes the other type)
         if (c.known) { const Ex& w = c.v ? a : b; if (w.known && r.t->k == INT) { r.known = true; r.v = fit(w.v, r.t); } }
         return r;
@@ -931,6 +1022,7 @@ private:
         }
     }
     Ex bin(uint8_t op, const Ex& a, const Ex& b) {
+        value(a, "an operand"); value(b, "an operand");
         Ex r; r.at = a.at; const T x = decay(a), y = decay(b);
         if (op == ANDAND || op == OROR || (op >= LT && op <= NE)) {
             r.t = x->k == VEC || y->k == VEC || ((x->k == UNK || y->k == UNK) && op != ANDAND && op != OROR) ? &T_UNK : &T_INT;
@@ -961,19 +1053,20 @@ private:
             const uint32_t at = i; adv(); const uint32_t w = i; uint8_t sto = S_NONE; T x = type_name(&sto); need(RP, "')'");
             if (sto && k != LC) syn_at(w, tx(w) + " does not belong in a cast");
             if (k == LC) { Ex r; r.at = at; Ex e = init(x); r.t = x->k == ARR && x->n == -1 ? arr(x->b, e.known ? e.v : -2) : x; r.lv = true; return postfix(r); }
-            Ex e = cast(); Ex r; r.at = at; r.t = unq(x); if (e.known && x->k == INT && x->sz && x->sz <= 8 && e.t->k == INT) { r.known = true; r.v = fit(e.v, x); } return r;
+            Ex e = cast(); if (x->k != VOID && x->k != REC) { if (on(2) && e.t->k == VOID) error(t[at].off, "a value of type void cannot be cast to " + qn(x)); else if (on(2) && e.t->k == REC && x->k != UNK && x->k != VEC) error(t[at].off, "a value of type " + qn(e.t) + " cannot be cast to " + qn(x)); }
+            Ex r; r.at = at; r.t = unq(x); if (e.known && x->k == INT && x->sz && x->sz <= 8 && e.t->k == INT) { r.known = true; r.v = fit(e.v, x); } return r;
         }
         return unary();
     }
     Ex unary() {
         const uint32_t at = i; Ex r; r.at = at;
         switch (k) {
-            case INC: case DEC: { adv(); Ex e = unary(); r.t = e.t; r.notc = true; return r; }
+            case INC: case DEC: { adv(); Ex e = unary(); value(e, "an operand of ++ or --"); r.t = e.t; r.notc = true; return r; }
             case AMP: { adv(); Ex e = cast(); r.t = e.t->k == UNK ? &T_UNK : ptr(e.t); return r; }
             case ANDAND: { adv(); if (!name_at(i)) missing("a label"); label_use(t[i].v, i); adv(); r.t = ptr(&T_VOID); return r; }
-            case STAR: { adv(); Ex e = cast(); const T x = decay(e); r.t = x->k == PTR ? x->b : &T_UNK; r.lv = true; if (r.t->k == FUN) r.lv = false; return r; }
-            case PLUS: case MINUS: case TILDE: { const uint8_t op = k; adv(); Ex e = cast(); r.t = e.t->k == INT || e.t->k == FLT || e.t->k == CPX ? promote(e.t) : &T_UNK; if (e.known && r.t->k == INT) { r.known = true; r.v = fit(op == PLUS ? e.v : op == MINUS ? (int64_t)(0 - (uint64_t)e.v) : ~e.v, r.t); } return r; }
-            case BANG: { adv(); Ex e = cast(); r.t = e.t->k == VEC || e.t->k == UNK ? &T_UNK : &T_INT; if (e.known) { r.known = true; r.v = !e.v; } return r; }
+            case STAR: { adv(); Ex e = cast(); const T x = decay(e); if (on(2) && x->k != PTR && x->k != UNK && x->k != VEC) error(t[at].off, "'*' needs a pointer, not " + qn(x)); r.t = x->k == PTR ? x->b : &T_UNK; r.lv = true; if (r.t->k == FUN) r.lv = false; return r; }
+            case PLUS: case MINUS: case TILDE: { const uint8_t op = k; adv(); Ex e = cast(); value(e, "an operand"); r.t = e.t->k == INT || e.t->k == FLT || e.t->k == CPX ? promote(e.t) : &T_UNK; if (e.known && r.t->k == INT) { r.known = true; r.v = fit(op == PLUS ? e.v : op == MINUS ? (int64_t)(0 - (uint64_t)e.v) : ~e.v, r.t); } return r; }
+            case BANG: { adv(); Ex e = cast(); value(e, "an operand"); r.t = e.t->k == VEC || e.t->k == UNK ? &T_UNK : &T_INT; if (e.known) { r.known = true; r.v = !e.v; } return r; }
             case K_EXT: adv(); return cast();
             case K_REAL: adv(); cast(); return r;
             case K_SIZEOF: case K_ALIGNOF: {
@@ -997,17 +1090,44 @@ private:
         while (k != RP) { a.push_back(assign()); if (!eat(COMMA)) break; if (k == RP) syn("an argument expected before ')'"); }
         if (k != RP) missing(k == SEMI || k == RC || k == LC || k == END ? "')'" : "',' or ')'"); adv();
     }
+    void call(T f, const Ex& e, const std::vector<Ex>& a, uint32_t par) {
+        const std::string n = e.s ? nm(e.s->id) : std::string("this function");
+        if (f->k != FUN) { error(t[e.at].off, (e.s ? n : "this") + " is called and is no function: its type is " + qn(e.t)); return; }
+        if (!f->proto) return;
+        if (a.size() < f->np) error(t[par].off, "too few arguments for " + n + ": it takes " + (f->var ? "at least " : "") + std::to_string(f->np) + ", here are " + std::to_string(a.size()));
+        else if (a.size() > f->np && !f->var) error(t[a[f->np].at].off, "too many arguments for " + n + ": it takes " + std::to_string(f->np) + ", here are " + std::to_string(a.size()));
+        else for (size_t x = 0; x < a.size(); x++) {
+            if (x < f->np) gives(f->par[x], a[x], "argument " + std::to_string(x + 1) + " of " + n);
+            else if (a[x].t->k == VOID) error(t[a[x].at].off, "argument " + std::to_string(x + 1) + " of " + n + ": a value of type void is used");
+        }
+    }
+    // The member `id` of s (behind the `->` or `.` at token `at`), or null: not there, or not certain
+    const Field* member_or_error(T s, uint32_t id, uint32_t at) {
+        bool sure = true; const Field* f = member_of(s->r, id, sure); if (f || !on(2)) return f;
+        const Rec* r = real(s->r);
+        if (!r->def) error(t[at].off, qn(unq(s)) + " is not defined here, its members are not known"); else if (sure) error(t[at].off, qn(unq(s)) + " has no member " + nm(id));
+        return nullptr;
+    }
     Ex postfix(Ex e) {
         for (;;) {
             switch (k) {
-                case LB: { adv(); Ex x = expr(); need(RB, "']'"); const T a = decay(e), b = decay(x); Ex r; r.at = e.at; r.t = a->k == PTR ? a->b : a->k == INT && b->k == PTR ? b->b : &T_UNK; r.lv = true; e = r; break; }
-                case LP: { adv(); std::vector<Ex> a; args(a); Ex r; r.at = e.at; T f = e.t; if (f->k == PTR) f = f->b; r.t = f->k == FUN ? unq(f->b) : &T_UNK; r.notc = true; e = r; break; }
+                case LB: { adv(); Ex x = expr(); need(RB, "']'"); const T a = decay(e), b = decay(x);
+                    if (on(2)) {
+                        if (a->k != UNK && a->k != VEC && b->k != UNK && a->k != PTR && b->k != PTR) error(t[e.at].off, "a subscript on " + qn(e.t) + ", which is no array or pointer");
+                        else if ((a->k == PTR && b->k != INT && b->k != UNK) || (b->k == PTR && a->k != INT && a->k != UNK && a->k != VEC)) error(t[x.at].off, "a subscript has to be an integer, not " + qn(a->k == PTR ? x.t : e.t));
+                    }
+                    Ex r; r.at = e.at; r.t = a->k == PTR ? a->b : a->k == INT && b->k == PTR ? b->b : &T_UNK; r.lv = true; e = r; break; }
+                case LP: {
+                    const uint32_t par = i; adv(); std::vector<Ex> a; args(a); Ex r; r.at = e.at; T f = e.t; if (f->k == PTR) f = f->b;
+                    if (on(2) && e.t->k != UNK && f->k != UNK) call(f, e, a, par); r.t = f->k == FUN ? unq(f->b) : &T_UNK; r.notc = true; e = r; break; }
                 case DOT: case ARROW: {
-                    const bool arrow = k == ARROW; adv(); if (!name_at(i)) missing("the name of a member"); const uint32_t id = t[i].v; adv();
-                    T s = e.t; if (arrow) { s = decay(e); s = s->k == PTR ? s->b : &T_UNK; }
-                    Ex r; r.at = e.at; r.lv = arrow || e.lv; if (s->k == REC) { bool sure = true; if (const Field* f = member_of(s->r, id, sure)) { r.t = qual(f->t, s->q); r.bit = f->bit; } } e = r; break;
+                    const bool arrow = k == ARROW; const uint32_t op = i; adv(); if (!name_at(i)) missing("the name of a member"); const uint32_t id = t[i].v; adv();
+                    T s = e.t; if (arrow) { s = decay(e); if (s->k == PTR) s = s->b; else if (s->k != UNK) { if (on(2)) error(t[op].off, s->k == REC ? "'->' on a structure: '.' belongs here" : "'->' needs a pointer to a structure, not " + qn(e.t)); s = &T_UNK; }
+                        if (on(2) && s->k != REC && s->k != UNK) error(t[op].off, "'->' needs a pointer to a structure, not " + qn(e.t)); }
+                    else if (on(2) && s->k != REC && s->k != UNK && s->k != VEC) error(t[op].off, s->k == PTR && s->b->k == REC ? "'.' on a pointer: '->' belongs here" : "'.' needs a structure, not " + qn(e.t));
+                    Ex r; r.at = e.at; r.lv = arrow || e.lv; if (s->k == REC) { if (const Field* f = member_or_error(s, id, i - 1)) { r.t = qual(f->t, s->q); r.bit = f->bit; } } e = r; break;
                 }
-                case INC: case DEC: { adv(); e.lv = false; e.notc = true; e.known = false; break; }
+                case INC: case DEC: { value(e, "an operand of ++ or --"); adv(); e.lv = false; e.notc = true; e.known = false; break; }
                 default: return e;
             }
         }
@@ -1054,11 +1174,8 @@ private:
         open(); adv(); T last = &T_VOID;
         while (k != RC) {
             if (k == END) missing("'}'");
-            last = &T_VOID;
-            if (k == ID || k == LP || (k < K_AUTO && k != SEMI && k != LC) || k == K_EXT || k == K_SIZEOF || k == K_GENERIC || k == K_REAL) {
-                if (!starts_decl() && !(name_at(i) && t[i + 1].k == COLON) && !(k == ID && t[i + 1].k == ID) && !(c23_attr())) { Ex e = expr(); last = e.t; need(SEMI, "';'"); continue; }
-                if (name_at(i) && t[i + 1].k == COLON) { item(); last = &T_UNK; continue; }
-            }
+            last = starts_decl() || k == LC || k == K_ASM || (k >= K_BREAK && k <= K_WHILE && (k == K_IF || k == K_WHILE || k == K_FOR || k == K_DO || k == K_SWITCH || k == K_RETURN || k == K_GOTO || k == K_BREAK || k == K_CONTINUE)) ? &T_VOID : &T_UNK;
+            if (last->k == UNK && (k == ID || (k < K_AUTO && k != SEMI) || k == K_EXT || k == K_SIZEOF || k == K_GENERIC || k == K_REAL) && !(name_at(i) && t[i + 1].k == COLON) && !(k == ID && t[i + 1].k == ID) && !c23_attr()) { Ex e = expr(); last = e.t; need(SEMI, "';'"); continue; }
             item();
         }
         adv(); close(); return last;
@@ -1073,8 +1190,10 @@ private:
         adv();
         if (w == "offsetof") {
             if (!type_at(i)) { if (k == ID) syn("unknown type name " + tx(i)); missing("a type"); }
-            type_name(); need(COMMA, "','"); if (!name_at(i)) missing("the name of a member"); adv();
-            while (k != RP) { if (eat(DOT) || eat(ARROW)) { if (!name_at(i)) missing("the name of a member"); adv(); } else if (eat(LB)) { expr(); need(RB, "']'"); } else missing("')'"); }
+            T x = type_name(); need(COMMA, "','"); if (!name_at(i)) missing("the name of a member");
+            auto step = [&]() { const Field* f = nullptr; if (x->k == REC) f = member_or_error(x, t[i].v, i); else if (on(2) && x->k != UNK) error(t[i].off, "a member of " + qn(x) + ", which is no structure"); x = f ? f->t : &T_UNK; adv(); };
+            step();
+            while (k != RP) { if (eat(DOT) || eat(ARROW)) { if (!name_at(i)) missing("the name of a member"); step(); } else if (eat(LB)) { expr(); need(RB, "']'"); x = x->k == ARR ? x->b : &T_UNK; } else missing("')'"); }
             adv(); r.t = &T_ULONG; return r;
         }
         std::vector<Ex> a; const bool choose = w == "choose_expr", va = w == "va_arg";
