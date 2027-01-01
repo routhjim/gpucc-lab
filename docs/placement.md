@@ -1,7 +1,7 @@
 # Code placement: why Lua runs at 1.06 or at 1.4 of gcc's cycles
 
 Question: two gpucc builds of Lua 5.4.7 execute the same number of instructions and differ by 13 to 20% in cycles. Measured 2026-12-31 on a Ryzen 9 8945HX
-(Zen 4), one pinned core, other jobs running on the machine. Nothing is built into the compiler yet.
+(Zen 4), one pinned core, other jobs running on the machine. The stage that came out of it is `GPUCC_JTAB_LINE` (off by default), see "The stage".
 
 ## Answer
 
@@ -48,8 +48,8 @@ the dispatch in every handler (`hub2.py`): 2.2 and 22.7. These numbers are large
 
 **A second Lua program** (tables, sieve, method calls): bad 434 and 445, good 376 to 394, gcc 316.
 
-**SQLite: no effect.** `sqlite3VdbeExec` has the same kind of dispatch, across a line in four of five builds. Repairing it: 2229 -> 2252 (nothing); breaking the good one: 2257 -> 2277 (1%, within the noise).
-An opcode there takes about 60 cycles, so the front end has time. SQLite's time with an empty queue (540 of 2230; gcc 330 of 1556) has another cause, not looked into here.
+**SQLite.** `sqlite3VdbeExec` has the same kind of dispatch, across a line in four of five builds. Moving that one piece alone did nothing measurable (2229 -> 2252 repaired, 2257 -> 2277 broken): an opcode there takes
+about 60 cycles, so the front end has time. With *every* such piece of the program in one line (the stage below) SQLite does gain, 1 to 5%.
 
 ## Why (partly inference)
 
@@ -61,30 +61,53 @@ the same boundary, is not proven; the copied dispatch has the same boundary alth
 
 Candidates ruled out as the cause in Lua: op cache misses and decoder switches, BTB override, mispredictions, link order. Store forwarding was not measured by itself; padding that is never executed flips the result, which leaves it no room.
 
-## What a stage could do
+## The stage
 
-By hand in the bad build, `fib(32)` / second program, million cycles:
+`GPUCC_JTAB_LINE=1` (target field `jtab_line`, default 0), in the lowering (`jt_marks`, `jt_place` in `src/gpu_ir.cuh`), where sizes are final: target selection has run, all jumps
+have 32-bit displacements, and nothing behind it changes a length.
 
-| | cycles | over gcc | code |
+- A *piece* is straight code from a jump target to the jump that leaves it, without a call. Looked at are the piece that ends in a jump table, the one that alone jumps to it, and so on (at most four) up to the join where
+  several jumps arrive. Pieces longer than 64 bytes are left alone.
+- NOPs go to a place nothing falls into, in front of a loop head, or behind a call. The first such place in front of the piece that solves it is taken, which is the one outside the most loops. (The first version took the nearest:
+  in Lua that was the head of the dispatch loop, and its NOPs ran with every call and return.)
+- Loop heads keep their alignment rule (`loop_align`); both are decided together. Functions with jump tables are placed by all 32 lanes, so this costs 2 to 7 ms for sqlite3.c.
+- `scripts/placement/check_lines.py` disassembles a finished object and lists the pieces that lie across a line. Lua and SQLite: 49 of 141 before, **0** after, also with `GPUCC_VREGS=1`, `GPUCC_RANGES=2` and both. The gate checks the same on its
+  switch tests. Random programs keep a few (see below): straight code that is run into and has no such place near.
+- Not covered: functions that go through the text emitter (inline asm; they get no loop alignment either), targets with `func_align` below 64, kernel builds (16-byte functions, no jump tables). With `-fprofile-use`, loop heads of a function with jump tables
+  follow `loop_align` instead of the profile.
+
+`GPUCC_JTAB_LINE=2` also moves a dispatch block to the place of the only jump that leads to it, if the joined piece fits in one line. Nothing falls into the block or runs on behind it, so no other path gets longer. Not in functions with regions marked unlikely.
+
+Lowest of 3 or 4 runs, over gcc -O3 (417, 317 and 1567 million cycles). "Second": tables, sieve, method calls; its work varies by 2% between runs of one binary, as string hashes start from addresses. The compiler is next14 (19549fe)
+with the register stage of branch vregs merged in for this test.
+
+| `GPUCC_JTAB_LINE` | Lua `fib` 0 / 1 / 2 | Lua second 0 / 1 / 2 | SQLite 0 / 1 / 2 |
 |---|---|---|---|
-| as compiled | 512 / 434 | 1.23 / 1.37 | |
-| dispatch in one line | 452 / 376 | 1.08 / 1.19 | + < 64 bytes |
-| dispatch moved into the fetch instead of `jmp dispatch`, the joined piece in one line | 433 / 389 | 1.04 / 1.23 | the same |
-| fetch and dispatch copied into every handler, not aligned | 433 / 374 | 1.04 / 1.18 | + 5.5 KB (1.9%) |
+| as by default | 1.38 / 1.37 / 1.38 | 1.38 / 1.38 / 1.39 | 1.59 / 1.51 / 1.52 |
+| `GPUCC_RANGES=2` | 1.41 / 1.21 / 1.18 | 1.51 / 1.30 / 1.29 | 1.58 / 1.51 / 1.50 |
+| `GPUCC_VREGS=1` | 1.23 / 1.08 / 1.05 | 1.28 / 1.18 / 1.16 | 1.44 / 1.42 / 1.43 |
+| both | 1.24 / 1.07 / 1.04 | 1.39 / 1.19 / 1.16 | 1.46 / 1.42 / 1.42 |
 
-Proposal, in this order:
+- So the fair comparison of the register stages on Lua is 1.37, 1.21, 1.08, 1.07 and not 1.38, 1.41, 1.23, 1.24: without the stage ranges look harmful, and with them on top of the values nothing is lost.
+- SQLite's gain by default (5%) goes with fewer mispredictions (1.9 -> 0.7 million). That is more than Lua's bubbles explain; the made-up interpreter mispredicts across a line too.
+- Other programs, 0 / 1 / 2, million cycles: zstd 706 / 715 / 705, zlib 1660 / 1665 / 1663. zstd is 1% slower with 1 and not with 2.
+- Code size: 0.02% (SQLite) to 0.35% (zstd) more. sqlite3.c compiles 2 to 7 ms slower (GPU 411 to 421 ms without, 414 to 424 with either).
+- Pieces across a line in the linked programs, 0 / 1 / 2: zstd 79 / 1 / 4 of about 180, mbedTLS 29 / 0 / 0, zlib 1 / 0 / 0. What is left is run into from above, with no loop head, jump or call near, or several long pieces in one stretch
+  want different shifts.
 
-1. At layout, where `GPUCC_LOOP_ALIGN` already pads (`src/gpu_ir.cuh`): for each `IR_JTAB`, take the block that ends in it, and the chain of blocks up to the join where several jumps arrive. If such a piece fits in
-   64 bytes and would lie across a line, pad in front of it. Padding goes where control does not fall in, or only from a cold path. At most 63 bytes per piece; 35 jump tables in Lua, 60 in SQLite.
-2. Move a block that is reached by one `jmp` only to the place of that `jmp`. This takes one taken branch off every dispatch and costs no bytes.
-3. Copying the dispatch is not worth 1.9% on these numbers.
 
-Open: whether 1 is enough for loops without a `switch`; the rule was tested on dispatches only.
+Checks (2026-12-31): the gate with `GPUCC_JTAB_LINE=1` in the environment: everything passes but the two lines "off by default" and "-O0: off" of `ptr32_select.sh`, which fail in next14 without this stage as well; PolyBench 30 of 30 with 2;
+six random generators with 200 programs each, with 1 and with 2, and `whole_programs.py` with 2: no wrong output. With the stage off, `.text` of Lua and SQLite is byte for byte that of next14. Not run: SingleSource, torture, `-fprofile-use` beyond the gate.
+
+Copying the dispatch into every handler was tried by hand only: no better than moving it, for 1.9% more code.
+
+**Ordinary loops: no sign of it.** `loop.py`: loops of one piece (28 and 44 bytes) and of two pieces (28 bytes each, a taken conditional jump between them) take the same cycles wherever they lie, 2.00, 3.00 and 4.00 per iteration. Their
+work already takes as long as fetching two lines, and no indirect jump is involved. Only made-up loops were tried, no real program; loops that fit in a line are kept in one by `loop_align` anyway.
 
 ## Tools
 
 `scripts/placement/`: `pmc.c` (up to 5 raw counters of one command), `cnt.py` (table of them), `step.c` and `runs.py` (fetch runs and their lines; `-rule` gives the verdict), `reasm.py` and `mkv.sh` (one function padded or
-rearranged, linked back into the program), `hub.py`, `hub2.py` (made-up interpreter). The machine code is the thing to look at: the verdict needs no timing.
+rearranged, linked back into the program), `check_lines.py` (the same verdict without running anything), `hub.py`, `hub2.py` (made-up interpreter), `loop.py` (made-up loops). The machine code is the thing to look at: the verdict needs no timing.
 
 ## Sources
 
