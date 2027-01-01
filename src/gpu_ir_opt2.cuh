@@ -72,10 +72,12 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_XMEM    0x800u        // GPUCC_XMEM: remembered memory: floating-point values in the part of the frame whose address is taken, and parked ones (o2m_stage)
 #define O2_SW_GLOBMEM 0x400u        // GPUCC_GLOBMEM: what is known of the memory of named objects (o2m_stage, o2p_stage)
 #define O2_SW_RIPMEM  0x1000u       // GPUCC_RIPMEM: the address of a named object in the operand (gpu_ir_ripmem.cuh)
-#define O2_SW_BITSEL  0x2000u       // GPUCC_BITSEL: a choice by one bit of data without a branch (gpu_ir_bitsel.cuh)
+#define O2_SW_FMA     0x2000u       // the target has FMA: operands of fma() are folded (gpu_ir_fma.cuh)
+#define O2_SW_CONTRACT 0x4000u      // ... and a*b+c may become one operation (-ffp-contract=fast and what implies it)
+#define O2_SW_BITSEL  0x8000u       // GPUCC_BITSEL: a choice by one bit of data without a branch (gpu_ir_bitsel.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_BITSEL, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -241,7 +243,9 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_MOVAPS_XX: d.def = o2_x(o.r1); d.use = o2_x(o.r2); d.prop = O2P_PURE; break;
         case IR_FPC:
             d.def = (o.r2 == FPC_UCOMISD || o.r2 == FPC_UCOMISS) ? O2_FLAGS : o2_x(o.r1);
-            d.use = (o.r2 == FPC_MOVSD || o.r2 == FPC_MOVSS) ? 0u : o2_x(o.r1); d.prop = O2P_PURE; break;
+            d.use = (o.r2 == FPC_MOVSD || o.r2 == FPC_MOVSS) ? 0u : o2_x(o.r1); d.prop = O2P_PURE;
+            if (o.r2 == FPC_FMASD || o.r2 == FPC_FMASS) d.use |= o2_x((uint8_t)((o.aux >> 8) & 15u));
+            break;
         case IR_PXOR_XX:
             d.def = o2_x(o.r1); d.use = (o.r1 == o.r2) ? 0u : (o2_x(o.r1) | o2_x(o.r2)); d.prop = O2P_PURE; break;
         case IR_UCOMISD: case IR_UCOMISS:
@@ -288,7 +292,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_BZHI64: case IR_BZHI32: d.def = g1 | O2_FLAGS; d.use = g2 | O2_G((uint8_t)(o.aux & 15u)); d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
         // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
-        // memory operand, whose base is a general register. Not O2P_PURE: no pass removes or moves it.
+        // memory operand, whose base is a general register. Not O2P_PURE: no pass removes or moves it (but fma()).
         case IR_VEX: {
             const VecDu v = vec_du(o.r1, o.r2, o.aux);
             for (uint32_t x = 0; x < 16u; x++) {
@@ -296,6 +300,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
                 if ((v.xuse >> x) & 1u) d.use |= o2_x((uint8_t)x);
             }
             d.def |= v.gdef & 0xFFFFu; d.use |= v.guse & 0xFFFFu;
+            if (!(o.aux & VX_MEM) && vec_is_fma_scalar(VX_AUX_INSN(o.aux))) d.prop = O2P_PURE;    // (fma() between registers: an operation like mulsd)
             break;
         }
         default: // IR_ASM_BARRIER, IR_INLINE_ASM, IR_RAW_BYTES, anything new
@@ -355,7 +360,7 @@ constexpr O2Du o2_dsc_probe(uint8_t op, uint8_t r1, uint8_t r2, uint8_t fl, uint
 // far predicts; a difference is either one of the five known conditions or makes the op slow.
 constexpr O2Dsc o2_dsc_of(uint8_t op) {
     const O2Dsc slow{O2D_SLOW, 0u, 0u};
-    if (op == IR_VEX || op == IR_X87) return slow;   // (vec_du() is not a constant expression; r1 of IR_X87 is no register)
+    if (op == IR_VEX || op == IR_X87 || op == IR_FPC) return slow;   // (vec_du() is not a constant expression; r1 of IR_X87 is no register)
     const uint32_t VA = O2_G(8) | O2_G(9) | o2_x(8) | o2_x(9), VB = O2_G(10) | O2_G(11) | o2_x(10) | o2_x(11);
     const O2Du a = o2_dsc_probe(op, 8, 9, 0, 0u, 1ull), b = o2_dsc_probe(op, 10, 11, 0, 0u, 1ull);
     if ((a.prop & O2P_BAIL) || (a.def & ~VA) != (b.def & ~VB) || (a.use & ~VA) != (b.use & ~VB) || a.prop != b.prop) return slow;
@@ -6056,6 +6061,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_search.cuh" // loops that look for an element (o2v_stage)
 #include "gpu_ir_fminmax.cuh" // smallest / largest without a branch (o2n_stage)
 #include "gpu_ir_fpconst.cuh"  // floating-point constants from memory (o2w_stage)
+#include "gpu_ir_fma.cuh"     // fused multiply-add (o2y_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_arghome.cuh" // arguments passed in memory (o2h_stage)
 #include "gpu_ir_exit.cuh"   // early exits in front of the prologue (o2e_stage)
@@ -6244,6 +6250,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
     if (sw2 & O2_SW_BITSEL) obs_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FPCONST) o2w_stage(sy, ops, n, L, P, c_s, c_e);
+    if (sw2 & O2_SW_FMA) o2y_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_CONTRACT) != 0u);
     // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
     // holds the new targets between the step that reads other chunks' ops and the step that writes.
     if (passes & O2T_JUMPS) {

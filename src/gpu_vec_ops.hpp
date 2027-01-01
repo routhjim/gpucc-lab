@@ -43,6 +43,15 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
 #define VXF_FMA 2u
 #define VXF_IS4 4u
 
+// The fused multiply-adds. With s2 | mem as the operand that may be in memory:
+//   132: d = d * (s2 | mem) + s1     213: d = s1 * d + (s2 | mem)     231: d = s1 * (s2 | mem) + d
+//   MADD a*b+c, MSUB a*b-c, NMADD c-a*b, NMSUB -(a*b)-c
+#define GPUCC_VEC_FMA1(X, N, O, op) \
+    X(VF##N##O##PS, 1, 2, 0, op, VF_RVM, 0, VXF_FMA) X(VF##N##O##PD, 1, 2, 1, op, VF_RVM, 0, VXF_FMA) \
+    X(VF##N##O##SS, 1, 2, 0, (op) + 1, VF_RVM, 0, VXF_FMA) X(VF##N##O##SD, 1, 2, 1, (op) + 1, VF_RVM, 0, VXF_FMA)
+#define GPUCC_VEC_FMA3(X, O, op) \
+    GPUCC_VEC_FMA1(X, MADD, O, op) GPUCC_VEC_FMA1(X, MSUB, O, (op) + 2) GPUCC_VEC_FMA1(X, NMADD, O, (op) + 4) GPUCC_VEC_FMA1(X, NMSUB, O, (op) + 6)
+
 // X(name, pp, map, W, opcode, form, digit, flags)    pp: 0 none, 1 66, 2 F3, 3 F2;  map: 1 0F, 2 0F38, 3 0F3A
 #define GPUCC_VEC_INSNS(X) \
     X(VZEROUPPER,   0, 1, 0, 0x77, VF_NONE, 0, 0) \
@@ -93,10 +102,6 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     X(VMINSD,       3, 1, 0, 0x5D, VF_RVM, 0, 0) \
     X(VMAXSS,       2, 1, 0, 0x5F, VF_RVM, 0, 0) \
     X(VMAXSD,       3, 1, 0, 0x5F, VF_RVM, 0, 0) \
-    X(VFMADD231PS,  1, 2, 0, 0xB8, VF_RVM, 0, VXF_FMA) \
-    X(VFMADD231PD,  1, 2, 1, 0xB8, VF_RVM, 0, VXF_FMA) \
-    X(VFNMADD231PS, 1, 2, 0, 0xBC, VF_RVM, 0, VXF_FMA) \
-    X(VFNMADD231PD, 1, 2, 1, 0xBC, VF_RVM, 0, VXF_FMA) \
     X(VBROADCASTSS, 1, 2, 0, 0x18, VF_RM,  0, 0) \
     X(VBROADCASTSD, 1, 2, 0, 0x19, VF_RM,  0, 0) \
     X(VMOVDDUP,     3, 1, 0, 0x12, VF_RM,  0, 0) \
@@ -202,7 +207,9 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     X(VPBLENDD,     1, 3, 0, 0x02, VF_RVM, 0, VXF_IMM) \
     /* F16C */ \
     X(VCVTPH2PS,    1, 2, 0, 0x13, VF_RM,  0, 0) \
-    X(VCVTPS2PH,    1, 3, 0, 0x1D, VF_MR,  0, VXF_IMM)
+    X(VCVTPS2PH,    1, 3, 0, 0x1D, VF_MR,  0, VXF_IMM) \
+    /* fused multiply-add, in the order vec_fma() counts on */ \
+    GPUCC_VEC_FMA3(X, 132, 0x98) GPUCC_VEC_FMA3(X, 213, 0xA8) GPUCC_VEC_FMA3(X, 231, 0xB8)
 
 enum VecInsn : uint8_t {
 #define X(name, pp, map, w, opc, form, digit, fl) VI_##name,
@@ -224,6 +231,14 @@ enum VecInsn : uint8_t {
     VI_COPY  = 252,
     VI_ISREG = 253
 };
+// One fused multiply-add: order 0 = 132, 1 = 213, 2 = 231; neg: the product is negated; sub: the addend is.
+GPUCC_VEC_HD constexpr uint32_t vec_fma(uint32_t order, bool neg, bool sub, bool scalar, bool dbl) {
+    return (uint32_t)VI_VFMADD132PS + order * 16u + (neg ? 8u : 0u) + (sub ? 4u : 0u) + (scalar ? 2u : 0u) + (dbl ? 1u : 0u);
+}
+static_assert(vec_fma(0, false, true, true, false) == VI_VFMSUB132SS && vec_fma(1, true, false, false, true) == VI_VFNMADD213PD &&
+              vec_fma(2, true, true, true, true) == VI_VFNMSUB231SD && VI_COUNT < 250, "vec_fma");
+GPUCC_VEC_HD constexpr bool vec_is_fma(uint32_t insn) { return insn >= VI_VFMADD132PS && insn <= VI_VFNMSUB231SD; }
+GPUCC_VEC_HD constexpr bool vec_is_fma_scalar(uint32_t insn) { return vec_is_fma(insn) && ((insn - VI_VFMADD132PS) & 2u); }
 // element kinds of VI_BCAST / VI_OUT
 enum VecKind : uint8_t { VK_F32 = 0, VK_F64, VK_I8, VK_U8, VK_I16, VK_U16, VK_I32, VK_U32, VK_I64, VK_U64 };
 

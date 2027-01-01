@@ -49,7 +49,7 @@ suite asm tests/asm_torture.c
 if [ -n "$ROCM" ]; then tests/hip/enc_check.sh $W > $W/enc.log 2>&1 && ok "encoder: $(tail -1 $W/enc.log)" || { bad "encoder: registers"; tail -12 $W/enc.log | cut -c1-300; }; fi
 # A jump table whose scratch register is R13 (no base without a displacement): a random program that crashed
 python3 tests/hip/jtabreg.py > $W/jtabreg.c && gcc -O1 -w $W/jtabreg.c -o $W/jtabreg.gcc && $R 60 $G -w $W/jtabreg.c -o $W/jtabreg.x >/dev/null 2>&1; [ -x $W/jtabreg.x ] && [ "$($W/jtabreg.gcc)" = "$($W/jtabreg.x 2>/dev/null)" ] && ok "jump table with R13" || bad "jump table with R13"
-for t in switch globmem structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar chooseobj enumtype enumbits vregsplit clone pairs rodatazero inltable selfinl sameobj sameobjasm sameobjsec blockcse smallarr builtins2 float16 divexpr setjmp2 blockvec; do
+for t in switch globmem structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef predef2 rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal ucn fpagain fpsum byteavg sizeof_noparen minmax samestart alignedtype condtype deepstruct fpconst rows cleanconst overalign alignofvar chooseobj enumtype enumbits vregsplit clone pairs rodatazero asmglob inltable selfinl sameobj sameobjasm sameobjsec blockcse smallarr builtins2 float16 divexpr setjmp2 blockvec; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -94,7 +94,6 @@ for c in "int g(void) { return sizeof(v4); }" "void g(v4 *p) { *p = *p; }" "void
 [ $k = 16 ] && ok "types gpucc does not have: an error only where they are used" || bad "types gpucc does not have: an error only where they are used ($k of 16)"
 [ $n = 6 ] && ok "modes without a type here: refused" || bad "modes without a type here: refused ($n of 6)"
 echo 'long double f(long double a) { return a * 1.5L; }' > $W/ld.c; printf '#include <math.h>\n#include <stdlib.h>\nint g(int a) { return a + 1; }\n' > $W/ld0.c
-[ "$($R 60 $G -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 1 ] && [ "$($R 60 $G -w -c $W/ld.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && [ "$($R 60 $G -c $W/ld0.c -o $W/ld.o 2>&1 | grep -c 'double precision')" = 0 ] && ok "long double: a warning" || bad "long double: a warning"
 # -E, dependencies for make, __FILE__, assembler sources (docs/real-projects.md)
 tests/hip/deps.sh $G > $W/deps.log 2>&1 && ok "-E, -MD, __FILE__, x.S: $(grep -c '^ok' $W/deps.log) checks" || { bad "-E, -MD, __FILE__, x.S"; grep -A4 FAIL $W/deps.log | head -20; }
 # _Float128 is computed in double precision and says so; long double is exact (docs/longdouble.md) and says nothing
@@ -477,6 +476,23 @@ for v in "A=1" "GPUCC_XCALL=0" "GPUCC_OPT2_BIG=100"; do
   rm -rf $W/fx/o; mkdir -p $W/fx/o; env $v $R 120 $G --outdir $W/fx/o $W/fx/s*.c >/dev/null 2>&1; n=0
   for i in $(seq 1 24); do gcc $W/fx/o/s$i.o -lm -o $W/fx/g 2>/dev/null && timeout 30 $W/fx/g 2>/dev/null | cmp -s - $W/fx/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fx/g; done
   [ $n = 24 ] && ok "floating-point values across calls [$v]" || bad "floating-point values across calls [$v]"
+done
+# Fused multiply-add: fma() to the last bit, with and without the instruction; a*b+c fused where fusing changes nothing (docs/target.md).
+gcc -O1 -w tests/hip/fma.c -lm -o $W/fma.g && $W/fma.g > $W/fma.ref; gcc -O1 -w -fno-builtin tests/hip/fma_own.c -o $W/fmao.g && $W/fmao.g > $W/fmao.ref
+for v in "-w:1" "--target=generic:0" "-fno-vectorize:1" "-ffast-math -ffp-contract=off:1"; do
+  rm -f $W/fma.x $W/fmao.x; $R 60 $G -w ${v%:*} tests/hip/fma.c -lm -o $W/fma.x >/dev/null 2>&1; $R 60 $G -w ${v%:*} tests/hip/fma_own.c -o $W/fmao.x >/dev/null 2>&1; k=$(objdump -d $W/fma.x 2>/dev/null | grep -c 'vf[n]*m[as]'); [ "$k" -gt 0 ] && k=1
+  $W/fma.x 2>/dev/null | cmp -s - $W/fma.ref && $W/fmao.x 2>/dev/null | cmp -s - $W/fmao.ref && [ "$k" = ${v#*:} ] && ok "fma() [${v%:*}]" || bad "fma() [${v%:*}]"
+done
+printf 'double f(double a, double b, double c) { return a * b + c; }\n' > $W/fc.c
+for v in "-w:0" "-ffp-contract=fast:1" "-ffast-math -std=c11:1" "-march=znver4:1" "-march=znver4 -std=c11:0" "-mfma -std=c11 -std=gnu11:1" "-ffp-contract=off -ffast-math -march=znver4:0" "-fassociative-math:0" "-mno-fma -ffast-math:0"; do
+  rm -f $W/fc.o; $R 60 $G ${v%:*} -c $W/fc.c -o $W/fc.o >/dev/null 2>&1; [ -f $W/fc.o ] && [ "$(objdump -d $W/fc.o | grep -c vfmadd)" = ${v#*:} ] && ok "contraction [${v%:*}]" || bad "contraction [${v%:*}]"
+done
+mkdir -p $W/fu; for i in $(seq 1 24); do python3 tests/hip/fuzz_fma.py $i > $W/fu/s$i.c; done
+seq 1 24 | xargs -P 8 -I{} sh -c "gcc -O1 -w -ffp-contract=off $W/fu/s{}.c -lm -o $W/fu/r{} && timeout 30 $W/fu/r{} > $W/fu/r{}.out"
+for v in "-w" "-ffp-contract=fast" "-ffast-math" "-ffp-contract=fast -fno-vectorize"; do
+  rm -rf $W/fu/o; mkdir -p $W/fu/o; $R 120 $G -w $v --outdir $W/fu/o $W/fu/s*.c >/dev/null 2>&1; n=0
+  for i in $(seq 1 24); do gcc $W/fu/o/s$i.o -lm -o $W/fu/g 2>/dev/null && timeout 30 $W/fu/g 2>/dev/null | cmp -s - $W/fu/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fu/g; done
+  [ $n = 24 ] && ok "random programs around a*b+c [$v]" || bad "random programs around a*b+c [$v]"
 done
 # Floating-point values in a part of the frame that pointers reach (GPUCC_XMEM): tests/hip/xmem.c and fuzz_xmem.py.
 gcc -O1 -w -ffp-contract=off tests/hip/xmem.c -o $W/xmem.g && $W/xmem.g > $W/xmem.out

@@ -1,6 +1,4 @@
-// ERROR: unsupported: thread-local storage
-#include <stdio.h>
-#include <pthread.h>
-static __thread int tv = 1;
-void* th(void* p) { tv += (int)(long)p; return (void*)(long)tv; }
-int main(void) { pthread_t a; void* r; pthread_create(&a, 0, th, (void*)1); pthread_join(a, &r); printf("%ld %d\n", (long)r, tv); return 0; }
+// ERROR: unsupported: __thread / _Thread_local in this place
+// (thread-local variables are supported, tests/hip/tls; an automatic one is an error in gcc as well)
+int f(int x) { __thread int tv = 1; tv += x; return tv; }
+int main(void) { return f(1); }

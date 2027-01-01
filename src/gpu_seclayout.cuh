@@ -93,7 +93,7 @@ __global__ void k_lay_gather(const TuEnv* __restrict__ d_envs, uint32_t num_tus,
     }
     for (uint32_t i = threadIdx.x; i < L.n_cdata; i += blockDim.x) {
         const CustomDataItem& it = env.cdata_items[i];
-        d_cd[L.cdata + i] = {it.sec_idx, it.sym_id, it.data_off == UINT32_MAX ? 0u : (uint32_t)SEC_DATA, it.data_off};
+        d_cd[L.cdata + i] = {it.sec_idx, it.sym_id, it.pad[0], it.data_off};
     }
 }
 __device__ __forceinline__ uint32_t lay_new(const LayTu& L, const LayMove* mv, uint32_t sec, uint32_t off) {
@@ -328,7 +328,8 @@ struct SecLayout {
             std::sort(dord.begin() + l.drel, dord.begin() + l.drel + l.n_drel, [&](uint32_t a, uint32_t b) { return np[a] != np[b] ? np[a] < np[b] : a < b; });
             auto crank = [&](uint32_t i) { const uint32_t y = C[l.cdata + i].place; return y < e.base_syms ? y : e.base_syms + (y - e.base_syms < l.n_sym ? rank[y - e.base_syms] : y); };
             for (uint32_t i = 0; i < l.n_cdata; i++) co[l.cdata + i] = i;
-            std::sort(co.begin() + l.cdata, co.begin() + l.cdata + l.n_cdata, [&](uint32_t a, uint32_t b) { const uint32_t x = crank(a), y = crank(b); return x != y ? x < y : a < b; });
+            std::sort(co.begin() + l.cdata, co.begin() + l.cdata + l.n_cdata, [&](uint32_t a, uint32_t b) { const uint32_t ka = C[l.cdata + a].tsec, kb = C[l.cdata + b].tsec; if (ka | kb) return ka != kb ? ka < kb : a < b;      // (the order in which constructors run)
+                const uint32_t x = crank(a), y = crank(b); return x != y ? x < y : a < b; });
             if (!CS.empty() && e.num_custom_secs <= MAX_CUSTOM_SECS_TU) {
                 CustomSecRec* c = &CS[(size_t)t * MAX_CUSTOM_SECS_TU]; const uint32_t nc = e.num_custom_secs;
                 std::vector<uint32_t> by(nc); for (uint32_t i = 0; i < nc; i++) by[i] = i;

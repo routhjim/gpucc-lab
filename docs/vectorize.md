@@ -133,7 +133,7 @@ The vectoriser reads the target table ([target.md](target.md)):
 |---|---|---|
 | `GPUCC_VECTOR_ISA=avx2` (anything else: off) | `avx2` (0: off; an SSE2 body is not implemented) | read; the variable overrides the field |
 | 32-byte vectors | `vector_bits` (256 on znver4, which runs 512-bit operations as two halves) | read: below 256 the vectoriser is off |
-| FMA under `-fvectorize-fp-reassoc` (`Options::fma`) | `fma` | read |
+| FMA (`Options::fma`): `fma()` in a loop, contraction where allowed ([target.md](target.md#fused-multiply-add)) | `fma` | read |
 | YMM0..15 | `vec_regs` | not read |
 | (none yet) | `avx512`: masked remainders, see "Next steps" | not read |
 | guard threshold: 2 vectors; unroll 2 or 4 | candidates for new fields | not fields |
@@ -534,6 +534,26 @@ memory for all the other uses. The rounds of Mbed TLS's SHA-256 are the case: 0.
 
 Tests of both: `tests/hip/vector/walk.c`, `member.c`, `char.c`, `fuzz_walk.py`.
 
+## A sum inside: vectors over the loop around it (`GPUCC_VECTOR_OUTER`, on)
+
+    for (j = 0; j < n; j++) { s = 0;  for (k = 0; k < n; k++) s += a[i][k] * b[k][j];  c[i][j] = s; }
+
+A floating-point sum may not be reordered, so the inner loop cannot be a vector loop. The loop around it can: one lane per `j`, every sum in its own order, the results
+bit-identical. Everything an instance `j` assigns (scalars set before they are read, elements selected by `j` alone) is a vector register for the whole instance. Passes of two
+vectors, one, and half a vector (4 `float`, 2 `double`); the rest, and everything when a test fails, is the nest as written, which goes on at the `j` reached.
+Conditions as for the exchange of loops (independent instances, a rectangular nest, no call or jump, the ranges apart at run time), plus: one element size for all arithmetic
+(`short` and `char` are widened to `int`), elements consecutive in `j`, at least 4 passes of `j`. Integers only where the inner loop walks down a column.
+
+- **Rows through pointers** (`float **b`, `int *b[N]`): every row `b[k]` is tested against the stored range before anything is stored, and so are the row pointers themselves.
+- **Or exchange the loops?** Measured by hand first. With row pointers on 10 x 10 (Shootout matrix) lanes over `j` win: 2260-2960 against 4370 million cycles. On arrays that fit into
+  the first-level cache too (134 against 230). Larger arrays are read faster row by row: PolyBench 2mm took 1.28 times as long with lanes over `j`. So the exchange stays where it is possible, unless
+  both trip counts are literals with a product of at most 4096.
+- **The sum in a function** (Stanford FloatMM: `f(&c[i][j], a, b, i, j)` with `*result = *result + a[row][k] * b[k][col]`): the body of a small function of the same file
+  takes the place of the call when it is one such nest and the types of the arguments fit (tested at compile time); dropped again when no vector loop results.
+- Not done: an overlapping last vector instead of scalar code for the remainder (19% fewer instructions than scalar code on 10 x 10 by hand).
+
+Test: `tests/hip/vector/outer.c`, look-alikes included.
+
 ## Index temporaries (`GPUCC_VECTOR_INDEX`, on)
 
     for (i = a; i < b; i++) { int k = i + j * w + l * p;  x[k] = y[k + 1] * z[k - w]; }
@@ -638,7 +658,9 @@ reassigned; accumulators and temporaries are the only variables the body assigns
   of the common type.
 - Element-wise floating-point loops (saxpy, scaling, stencils, matrix rows) are bit-identical: the
   expression tree is evaluated in the source's order, one IEEE operation per source operation, and
-  `a * x + y` is **not** contracted into an FMA.
+  `a * x + y` is **not** contracted into an FMA, unless the options ask for it (`-ffast-math`, `-ffp-contract=fast`, an explicit
+  `-march`; the rules are in [target.md](target.md#fused-multiply-add)). Then every loop contracts, not only sums. `fma()` itself is
+  an operator like the others, bit-identical to the library's.
 - Sums over floating point without `-fvectorize-fp-reassoc` keep the order of the source: the terms are computed in vectors, and their
   lanes are added to the one accumulator one after the other (`vaddss`, a shuffle, `vaddss`, ...). Bit-identical. Only `+` and `-`, one
   term an iteration, no condition, something to compute besides the sum, elements next to each other, and the accumulator of the
