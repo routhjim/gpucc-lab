@@ -4836,7 +4836,7 @@ struct FuncCompilerT {
         a.mov_mr64(RBP, ps, RAX);
         a.pop(RAX);           // b
         a.pop(RCX);           // a
-        if (!ty_is_int(rt) || !ty_is_int(env->types[ta]) || !ty_is_int(env->types[tb])) { tu_diag(*env, TUD_INT128); return {TID_BOOL, false, 0, 0}; }
+        if (!ty_is_int(rt) || !ty_is_int(env->types[ta]) || !ty_is_int(env->types[tb])) { tu_diag(*env, TUD_BUILTIN); return {TID_BOOL, false, 0, 0}; }
         const bool mul = k == TK_BUILTIN_MUL_OVF, sub = k == TK_BUILTIN_SUB_OVF, is64 = rt.size == 8u, is_u = rt.is_unsigned != 0;
         // does every value of type t fit in the result's type?
         auto fits = [&](uint32_t t) { const TypeRec& x = env->types[t]; return x.is_unsigned ? (is_u ? x.size <= rt.size : x.size < rt.size) : (!is_u && x.size <= rt.size); };
@@ -4865,23 +4865,42 @@ struct FuncCompilerT {
         }
         // In 128 bits nothing overflows (the product of two unsigned 64-bit numbers can look negative, but then its
         // upper half is not that of any number of 64 bits, which is what the comparison asks).
-        const int32_t bs = alloc_stack(8, 8), rs = alloc_stack(16, 16);
-        a.mov_mr64(RBP, bs, RAX);
-        a.mov_rr64(RAX, RCX);
-        emit_cast(ta, TID_I128);
-        a.mov_rr64(RCX, RAX);
-        a.mov_rm64(RAX, RBP, bs);
-        emit_i128_op(mul ? TK_STAR : sub ? TK_MINUS : TK_PLUS, TID_I128, tb);
-        i128_operand(RAX, TID_I128, rs);
-        a.mov_rm64(RAX, RBP, rs);
-        emit_cast(TID_U64, res_tid);
+        auto upper = [&](uint8_t d, uint8_t r, uint32_t t) { if (env->types[t].is_unsigned || env->types[t].kind == TY_BOOL) a.mov_ri64(d, 0); else { a.mov_rr64(d, r); a.sar_i64(d, 63); } };
+        const int32_t as = alloc_stack(16, 8), bs = alloc_stack(16, 8), rs = alloc_stack(16, 8);
+        a.mov_mr64(RBP, bs, RAX); upper(R11, RAX, tb); a.mov_mr64(RBP, bs + 8, R11);
+        a.mov_mr64(RBP, as, RCX); upper(R11, RCX, ta); a.mov_mr64(RBP, as + 8, R11);
+        a.mov_rm64(RAX, RBP, as);
+        a.mov_rm64(RCX, RBP, bs);
+        if (mul) {
+            a.mul64(RCX);                                            // RDX:RAX
+            a.mov_rm64(R11, RBP, as + 8); a.mov_rm64(RCX, RBP, bs); a.imul_rr64(R11, RCX); a.add_rr64(RDX, R11);
+            a.mov_rm64(R11, RBP, bs + 8); a.mov_rm64(RCX, RBP, as); a.imul_rr64(R11, RCX); a.add_rr64(RDX, R11);
+        } else {
+            a.mov_rm64(RDX, RBP, as + 8);
+            a.mov_rm64(R10, RBP, bs + 8);
+            if (sub) {
+                a.cmp_rr64(RAX, RCX); a.setcc(CC_B, R11); a.movzx_rr8(R11, R11);   // the borrow
+                a.sub_rr64(RAX, RCX); a.sub_rr64(RDX, R10); a.sub_rr64(RDX, R11);
+            } else {
+                a.add_rr64(RAX, RCX);
+                a.cmp_rr64(RAX, RCX); a.setcc(CC_B, R11); a.movzx_rr8(R11, R11);   // the carry
+                a.add_rr64(RDX, R10); a.add_rr64(RDX, R11);
+            }
+        }
+        a.mov_mr64(RBP, rs, RAX);
+        a.mov_mr64(RBP, rs + 8, RDX);
+        emit_cast(TID_U64, res_tid);                                 // what *res can hold of it, and that in 128 bits again
         a.mov_rm64(R10, RBP, ps);
         emit_store(res_tid, R10, 0);
         a.mov_rm64(RAX, RBP, rs);
         emit_cast(TID_U64, res_tid);
-        emit_cast(res_tid, TID_I128);
-        a.lea(RCX, RBP, rs, 16);
-        emit_i128_op(TK_NE, TID_I128, TID_I128);
+        upper(RDX, RAX, res_tid);
+        a.mov_rm64(RCX, RBP, rs);     a.xor_rr64(RAX, RCX);
+        a.mov_rm64(RCX, RBP, rs + 8); a.xor_rr64(RDX, RCX);
+        a.or_rr64(RAX, RDX);
+        a.test_rr64(RAX, RAX);
+        a.setcc(CC_NE, RAX);
+        a.movzx_rr8(RAX, RAX);
         return {TID_BOOL, false, 0, 0};
     }
 

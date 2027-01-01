@@ -86,7 +86,7 @@ struct Poly {
 struct Var { int ty = BAD; bool ptr = false, isconst = false; std::vector<long> dims; bool array() const { return ptr || !dims.empty(); }   // ptr: the first dimension is not known
              size_t rank() const { return dims.size() + ptr; } };
 
-// Where every name stands in the file, and the simple typedefs (`typedef double real;`): built once.
+// Where every name stands in the file, and the simple typedefs (`typedef double real;`, `typedef real grid[N][M];`): built once.
 struct Index {
     std::unordered_map<sv, std::vector<uint32_t>> at;
     std::unordered_map<sv, uint32_t> typedefs;     // name -> its `typedef` token, the first one
@@ -96,9 +96,9 @@ struct Index {
             if (T[i].kind != T_ID) continue;
             at[tx(i)].push_back(i);
             if (D[i] == 0 && tx(i) == "typedef") {
-                uint32_t e = i + 1;
-                while (e < T.size() && e < i + 16 && tx(e) != ";") e++;
-                if (e < T.size() && tx(e) == ";" && T[e - 1].kind == T_ID) typedefs.emplace(tx(e - 1), i);
+                uint32_t e = i + 1, nm = 0;            // the name: in front of the dimensions or the semicolon
+                while (e < T.size() && e < i + 40 && tx(e) != ";" && tx(e) != "{" && tx(e) != "(") { if (T[e].kind == T_ID && !nm && e + 1 < T.size() && (tx(e + 1) == "[" || tx(e + 1) == ";")) nm = e; e++; }
+                if (nm && e < T.size() && tx(e) == ";") typedefs.emplace(tx(nm), i);
             }
         }
     }
@@ -954,7 +954,7 @@ private:
             const Var& v = S[n].v; Shape sh;
             std::vector<Access*> use; for (auto& a : A) if (a.arr == n && a.valid) use.push_back(&a);
             for (auto* a : use) a->subs = a->orig;
-            if (v.dims.empty()) {
+            if (v.rank() == 1) {                                  // one flat subscript, whether a pointer or a declared array
                 for (int guard = 0; guard < 3; guard++) {
                     str Sx; long C = 0; std::map<str, int> votes;
                     for (auto* a : use) for (auto& t : a->subs[0].t) {
@@ -1328,14 +1328,19 @@ private:
         const str steps_ = counted ? ptext(steps) : have_steps ? steps_text : str("50L");
         // The rest of the test is a function of its own: inside the program's function it would take registers
         // from the loop it guards. It returns what the loop leaves in scalars, or null.
-        const str tname = "__gk_try" + std::to_string(id); str params, pass;
+        // It gets its values in three arrays: a function with a parameter for each could have dozens.
+        const str tname = "__gk_try" + std::to_string(id); str ap, ai = "0", af = "0", get;
         for (size_t i = 0; i < arrays.size(); i++) {
             const Var& v = S[arrays[i]].v; str at = "&(" + S[arrays[i]].n + ")"; for (size_t k = 0; k < v.rank(); k++) at += "[0]";
-            params += (i ? ", " : "") + str("void* __gk_p") + std::to_string(i); pass += (i ? ", " : "") + str("(void*)") + at;
+            ap += (i ? ", " : "") + str("(void*)") + at; get += "void* const __gk_p" + std::to_string(i) + " = __gk_ap[" + std::to_string(i) + "]; ";
         }
-        for (auto& x : S) if (x.k == Sym::OUT && !x.v.array()) { params += ", " + str(cname(x.ty)) + " " + x.n; pass += ", (" + str(cname(x.ty)) + ")(" + x.n + ")"; }
-        str o = "static __attribute__((noinline)) const long* " + tname + "(" + params + ") {\nlong __gk_V[" + std::to_string(slots_i.size() + 1) + "]; double __gk_W[" + std::to_string(slots_f.size() + 1) + "]; const long __gk_s = " + steps_ + ";\n";
-        // (what runs in order on the host is one operation after the other, 0.3 ns each, on either path)
+        size_t ni = 1, nf = 1;                               // (element 0 is a filler: there may be no scalar)
+        for (auto& x : S) if (x.k == Sym::OUT && !x.v.array()) {
+            const bool f = is_fp(x.ty); str& a = f ? af : ai; size_t& n = f ? nf : ni;
+            a += str(", ") + (f ? "(double)(" : "(long)(") + x.n + ")";
+            get += "const " + str(cname(x.ty)) + " " + x.n + " = (" + cname(x.ty) + ")" + (f ? "__gk_af[" : "__gk_ai[") + std::to_string(n++) + "]; (void)" + x.n + "; ";
+        }
+        str o = "static __attribute__((noinline)) const long* " + tname + "(void* const* __gk_ap, const long* __gk_ai, const double* __gk_af) {\n" + get + "\nlong __gk_V[" + std::to_string(slots_i.size() + 1) + "]; double __gk_W[" + std::to_string(slots_f.size() + 1) + "]; const long __gk_s = " + steps_ + ";\n";
         // ---- counts: what follows relies on every loop with fixed bounds running at least once ----
         str some, work, cpu, hostw_, lat = "0.0";
         for (size_t l = 0; l < L.size(); l++) if (L[l].rect) { o += "const long __gk_n" + std::to_string(l) + " = " + ptext(L[l].count()) + "; "; some += " && __gk_n" + std::to_string(l) + " > 0"; }
@@ -1367,6 +1372,7 @@ private:
             }
             for (size_t d = 0; d < sh.limit.size(); d++) if (d || !sh.limit[0].t.empty()) inside += " && " + fold("__gpucc_min", mn[d]) + " >= 0 && " + fold("__gpucc_max", mx[d]) + " < " + ptext(sh.limit[d]);
             lo[i] = fold("__gpucc_min", los); hi[i] = fold("__gpucc_max", his);
+            if (S[arrays[i]].v.rank() == 1 && !S[arrays[i]].v.dims.empty()) inside += " && __gk_x" + std::to_string(i) + " >= 0 && __gk_y" + std::to_string(i) + " < " + num(S[arrays[i]].v.dims[0]);
             o += "const long __gk_x" + std::to_string(i) + " = " + lo[i] + ", __gk_y" + std::to_string(i) + " = " + hi[i] + ";\n";
         }
         int ia = -1, ib = -1;
@@ -1407,7 +1413,7 @@ private:
         for (size_t i = 0; i < slots_f.size(); i++) o += "__gk_W[" + std::to_string(i) + "] = " + (S[slots_f[i]].k == Sym::OUT ? "(double)(" + S[slots_f[i]].n + ")" : str("0")) + "; ";
         o += "\nreturn gpucc_rt_region_p(__gpucc_gk_code, sizeof __gpucc_gk_code, __gk_P, __gk_D, __gk_F, __gk_V, __gk_W, " + (ops ? hname : str("0")) + ");\n} }\nreturn 0;\n}\n";
         host += o;
-        o = "{ const long* __gk_r = 0; if (" + g + ") __gk_r = " + tname + "(" + pass + "); if (__gk_r) {";
+        o = "{ const long* __gk_r = 0; if (" + g + ") { void* const __gk_ap[] = {" + ap + "}; const long __gk_ai[] = {" + ai + "}; const double __gk_af[] = {" + af + "}; __gk_r = " + tname + "(__gk_ap, __gk_ai, __gk_af); } if (__gk_r) {";
         // ---- what the loop leaves in scalars: the last part of the step that sets each decides ----
         std::map<int, str> fin;
         auto slot = [&](int s) { const auto& v = is_fp(S[s].ty) ? slots_f : slots_i; return str("(") + cname(S[s].ty) + (is_fp(S[s].ty) ? ")((const double*)(__gk_r + 64))[" : ")__gk_r[") + std::to_string(std::find(v.begin(), v.end(), s) - v.begin()) + "]"; };
@@ -1426,7 +1432,8 @@ private:
         for (auto& f : fin) if (S[f.first].k == Sym::OUT) o += " " + S[f.first].n + " = " + f.second + ";";
         o += " } else ";
         open = o; close = " }";
-        what = (counted ? "time loop over `" + S[tsym].n + "`: " : str("time loop: ")) + std::to_string(ks.size()) + (ks.size() == 1 ? " nest, " : " nests, ") + std::to_string(arrays.size()) + (arrays.size() == 1 ? " array" : " arrays") + (ops ? ", a part on the host" : "");
+        uint32_t fnm = fn; { int n = 0; while (fnm > 0) { fnm--; if (F.is(fnm, ")")) n++; if (F.is(fnm, "(") && --n == 0) break; } }
+        what = "in `" + str(fnm ? F.tx(fnm - 1) : sv()) + "`, " + (counted ? "time loop over `" + S[tsym].n + "`: " : str("time loop: ")) + std::to_string(ks.size()) + (ks.size() == 1 ? " nest, " : " nests, ") + std::to_string(arrays.size()) + (arrays.size() == 1 ? " array" : " arrays") + (ops ? ", a part on the host" : "");
         for (int n : ks) { what += n == ks[0] ? "; parallel over " : " | "; for (size_t i = 0; i < N[n].band.size(); i++) what += (i ? "," : "") + S[L[N[n].band[i]].sym].n; }
         return true;
     }
