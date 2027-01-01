@@ -549,6 +549,8 @@ __device__ __forceinline__ int64_t ty_enum_fit(const TypeRec& t, int64_t v) {
     const uint32_t sh = 64u - 8u * t.size;
     return t.is_unsigned ? (int64_t)(((uint64_t)v << sh) >> sh) : (int64_t)((uint64_t)v << sh) >> sh;
 }
+// An operand that is a bit-field of 33 to 63 bits has in GNU C a type of this width: a TY_I64 or TY_U64 whose array_len is the width (else 0)
+__device__ __forceinline__ uint32_t ty_bf_prec(const TypeRec& t) { return t.kind == TY_I64 || t.kind == TY_U64 ? t.array_len : 0u; }
 // C99 Integer Promotion
 __device__ __forceinline__ uint32_t ty_int_promote(const TuEnv& env, uint32_t tid) {
     uint8_t k = env.types[tid].kind;
@@ -569,6 +571,11 @@ __device__ __forceinline__ uint32_t ty_usual_arith(const TuEnv& env, uint32_t t1
     t1 = ty_int_promote(env, t1);
     t2 = ty_int_promote(env, t2);
     k1 = env.types[t1].kind; k2 = env.types[t2].kind;
+    if (ty_bf_prec(env.types[t1]) | ty_bf_prec(env.types[t2])) {      // the wider one; of the same width the one without a sign
+        const TypeRec &a = env.types[t1], &b = env.types[t2];
+        const uint32_t wa = ty_bf_prec(a) ? ty_bf_prec(a) : 8u * a.size, wb = ty_bf_prec(b) ? ty_bf_prec(b) : 8u * b.size;
+        return wa != wb ? (wa > wb ? t1 : t2) : a.is_unsigned ? t1 : t2;
+    }
     if (k1 == TY_U64 || k2 == TY_U64) return TID_U64;
     if (k1 == TY_I64 || k2 == TY_I64) return TID_I64;
     if (k1 == TY_U32 || k2 == TY_U32) return TID_U32;
@@ -1096,7 +1103,7 @@ __device__ inline bool ty_are_compatible(const TuEnv& env, uint32_t t1, uint32_t
         const TypeRec& e = a.kind == TY_ENUM ? a : b; const uint8_t k = a.kind == TY_ENUM ? b.kind : a.kind;
         if (k == (e.size == 1u ? (e.is_unsigned ? TY_U8 : TY_I8) : e.size == 2u ? (e.is_unsigned ? TY_U16 : TY_I16) : e.size == 4u ? (e.is_unsigned ? TY_U32 : TY_I32) : (e.is_unsigned ? TY_U64 : TY_I64))) return true;
     }
-    if (a.kind != b.kind) return false;
+    if (a.kind != b.kind || ty_bf_prec(a) != ty_bf_prec(b)) return false;
     if (a.kind == TY_PTR && a.size != b.size && depth > 0) return false;   // (at the top the mark is like a qualifier)
     if (a.kind == TY_PTR) return ty_are_compatible(env, a.base, b.base, depth + 1);
     if (a.kind == TY_ARRAY) {

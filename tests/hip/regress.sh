@@ -344,6 +344,7 @@ done
 tests/hip/undeclared.sh "$R 60 $G" $W > $W/und.log 2>&1 && ok "undeclared names" || { bad "undeclared names"; cat $W/und.log; }
 tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { bad "include files"; cat $W/inc.log; }
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
+python3 tests/hip/fuzz_widebits.py --seeds 8 "$R 120 $G" > $W/fwb.log 2>&1 && ok "$(tail -1 $W/fwb.log)" || { bad fuzz_widebits; head -12 $W/fwb.log; }
 python3 tests/hip/fuzz_enum.py --seeds 12 "$R 120 $G" > $W/fenum.log 2>&1 && ok "$(tail -1 $W/fenum.log)" || { bad fuzz_enum; head -12 $W/fenum.log; }
 python3 tests/hip/fuzz_layout.py --seeds 16 "$R 120 $G" > $W/flay.log 2>&1 && ok "$(tail -1 $W/flay.log)" || { bad fuzz_layout; grep -v "note:" $W/flay.log | head -12; }
 python3 tests/hip/fuzz_initptr.py --seeds 16 "$R 120 $G" > $W/fip.log 2>&1 && ok "$(tail -1 $W/fip.log)" || { bad fuzz_initptr; head -12 $W/fip.log; }
