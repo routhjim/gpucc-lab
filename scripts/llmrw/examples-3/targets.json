@@ -1,0 +1,8 @@
+{"particlefilter": [{"file": "particlefilter/ex_particle_OPENMP_seq.c", "fn": "findIndex"}],
+ "kmeans": [{"file": "kmeans/kmeans_openmp/kmeans_clustering.c", "fn": "find_nearest_point"}],
+ "lavaMD": [{"file": "lavaMD/kernel/kernel_cpu.c", "fn": "kernel_cpu"}],
+ "lud": [{"file": "lud/omp/lud_omp.c", "fn": "lud_omp"}],
+ "zlib": [{"file": "deflate.c", "fn": "slide_hash"}, {"file": "deflate.c", "fn": "longest_match"}, {"file": "inffast.c", "fn": "inflate_fast"}],
+ "zstd": [{"file": "lib/compress/zstd_compress_sequences.c", "fn": "ZSTD_encodeSequences_body"}, {"file": "lib/decompress/zstd_decompress_block.c", "fn": "ZSTD_execSequence"}, {"file": "lib/compress/zstd_compress.c", "fn": "ZSTD_seqToCodes"}],
+ "x264": [{"file": "common/mc.c", "fn": "mc_chroma"}, {"file": "common/pixel.c", "fn": "pixel_hadamard_ac"}, {"file": "common/dct.c", "fn": "pixel_sub_wxh"}],
+ "sqlite": [{"file": "sqlite3.c", "fn": "sqlite3_complete"}, {"file": "shell.c", "fn": "quickscan"}]}
