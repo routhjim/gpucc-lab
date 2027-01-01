@@ -734,6 +734,8 @@ __host__ __device__ __noinline__ uint32_t vr_walk(VrS& s, uint32_t lane, uint32_
             int64_t lo = 0, hi = 0; bool bst = false;
             if (s.NS) vr_bytes(o, lo, hi, bst);
             // written: everything opens before anything closes, what is written together lies side by side behind the op
+            // (the stub of IR_P32_ENC needs a second register to test for the window in line; with one it calls the run-time library)
+            if (o.op == IR_P32_ENC && o.r1 != o.r2) w.def(o.r2, i);
             if (d.f & VR_D1) r0 = w.def(o.r1, i);
             if (d.f & VR_D2) r1 = w.def(o.r2, i);
             if (d.slot && d.st) r3 = w.def(sv, i);

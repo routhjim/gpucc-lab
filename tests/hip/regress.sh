@@ -174,6 +174,8 @@ for z in frame ranges mem front; do
   for i in $(seq 1 24); do gcc $W/fz/o/s$i.o -o $W/fz/g -lm 2>/dev/null && timeout 30 $W/fz/g 2>/dev/null | cmp -s - $W/fz/r$i.out && n=$((n+1)) || echo "      seed $i differs"; rm -f $W/fz/g; done
   [ $n = 24 ] && ok "GPUCC_VREGS: random programs ($z)" || bad "GPUCC_VREGS: random programs ($z)"
 done
+# (the store of a small pointer tests for the window in line only with two different registers; these programs have no run-time library to call)
+GPUCC_VREGS=1 GPUCC_VREGS_STAT=1 python3 tests/hip/fuzz_ptr32.py --form 34g --seeds 5 $G > $W/vreg_p32.log 2>&1 && ok "GPUCC_VREGS: $(tail -1 $W/vreg_p32.log)" || { bad "GPUCC_VREGS: small pointers"; head -5 $W/vreg_p32.log; }
 grep -q "done" $W/vreg.stat && ! grep -q "CHECK\|walk" $W/vreg.stat && ok "GPUCC_VREGS: every assignment passed its check" || bad "GPUCC_VREGS: an assignment failed its check"
 if [ -n "$ROCM" ] && tests/hip/vreg_host.sh $W/vreg_host >/dev/null 2>&1; then
   rm -rf $W/vd; mkdir -p $W/vd; GPUCC_VREGS=1 GPUCC_DUMP_DIR=$W/vd GPUCC_DUMP_STAGES=4head,4vreg $R 120 $G -c -I$B/lua-5.4.7/src $B/lua-5.4.7/src/lvm.c -o $W/vd/o.o >/dev/null 2>&1

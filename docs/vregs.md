@@ -214,6 +214,8 @@ only), steps 4 to 6.
   (`VR_WAYS`, 24 by default): stores through pointers, operands of calls and jumps, return values, and every local whose address has gone out must be equal. Of wrong registers
   put into the new code on purpose (`VR_MUTATE=<k>` per function) it notices 83 to 92%; a fault that `fuzz_frame.py` had found once, put back into the host's
   copy of the stage, parts the two in 51 functions of 12 random programs. It assumes what the stage assumes about the ends of scopes.
+- The gate with the stage on found one more: `IR_P32_ENC` got the same register for the pointer and its stored form. That is correct code, but its stub then has no register left to test
+  for the window in line and calls the run-time library every time, which a program without the library does not survive. The source now lives past the op, so the two differ.
 - `fuzz_frame.py` has shapes for the faults found so far: addresses taken anew in every iteration, small structs moved as a whole, interpreters with a scope per case.
 - `GPUCC_VREGS_LO` / `GPUCC_VREGS_HI` limit the stage to a range of functions. `GPUCC_VREGS=0x101` runs the two halves of the optimizer without it.
 
