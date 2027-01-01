@@ -2,10 +2,11 @@
 """fuzz_mem.py <seed> [functions]: print a random C program full of what the late optimizer stages rewrite:
 loads and stores through pointers that may alias, struct members of several widths, constants stored and
 compared through stepped pointers, `&&` chains with short arms, shifts, copies, frame slots, small loops,
-calls between the accesses, volatile objects. Every operation is defined C (unsigned arithmetic, masked
+calls between the accesses, volatile objects; and functions on linked lists (list_gen.py). Every operation is defined C (unsigned arithmetic, masked
 indices and shift counts), so any two compilers must print the same. tests/hip/regress.sh compares a few
 fixed seeds with gcc; run it with more seeds after changing a pass."""
 import random, sys
+import list_gen
 R = random.Random(int(sys.argv[1])); NF = int(sys.argv[2]) if len(sys.argv) > 2 else 24
 P = print
 TY = {"u8": "unsigned char", "s8": "signed char", "u16": "unsigned short", "s16": "short", "u32": "unsigned", "s32": "int", "u64": "unsigned long", "s64": "long"}
@@ -93,7 +94,11 @@ P("    for (i = 0; i < 4; i++) { struct S *s = &gs[i]; h = h * 1103515245u + 123
 P("    for (i = 0; i < 16; i++) { h = h * 1103515245u + 12345u; g32[i] = h >> 7; g64[i] = (u64)h * h; g16[i] = (u16)(h >> 11); g8[i] = (u8)(h >> 13); g8[i + 16] = (u8)(h >> 21); } for (i = 0; i < 8; i++) gd[i] = i * 0.75; gc = 1; gv = 2; }")
 P("static u32 sum(void) { u32 r = gc * 3u + gv; unsigned i; for (i = 0; i < 4; i++) { struct S *s = &gs[i]; r = r * 31u + s->a + (u32)s->b + s->c + (u32)s->d + (u32)(s->e ^ (s->e >> 32)) + (u32)s->f + s->g + (u32)s->h + s->un.w + s->v + s->arr[3] + (u32)(s32)(s->y); }")
 P("    for (i = 0; i < 16; i++) r = r * 33u + g32[i] + (u32)(g64[i] >> 16) + (u32)g64[i] + g16[i] + g8[i] + g8[i + 16]; for (i = 0; i < 8; i++) r = r * 7u + (u32)(s32)(gd[i] > -1e6 && gd[i] < 1e6 ? gd[i] * 16 : 1); return r; }")
+P(list_gen.HEAD)
+NL = max(1, NF // 4)
+for f in range(NL): P(list_gen.func(R, f"ls{f}"))
 P("int main(void) { u32 k, r;")
 for f in range(NF):
     P(f"    for (k = 0; k < 6; k++) {{ reset(); r = f{f}(&gs[k & 1], &gs[k >> 1 & 1], g32 + (k & 1), g32 + (k >> 2) * 2 + (k & 1), g64, k & 1 ? g8 : (u8 *)gs[2].arr, g16, gd, k * 77u + (k << 13), k * k * 1000003u); printf(\"f{f} %u %08x %08x\\n\", k, r, sum()); }}")
+for f in range(NL): P(list_gen.call(f"ls{f}"))
 P("    return 0; }")

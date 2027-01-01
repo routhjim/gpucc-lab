@@ -147,9 +147,9 @@ gpu $ON $W/both.on > $W/both.out 2> $W/both.log; [ "$(cat $W/both.out)" = "$($W/
 
 # 3b. small pointers (docs/ptr32.md) in the same program: the arrays hang on nodes whose pointers have 4 bytes
 gcc -O1 -ffp-contract=off -w $T/small.c -o $W/small.gcc && $W/small.gcc > $W/small.ref
-for o in -fptr32 -fno-ptr32 "-fptr32 -fgpu-offload"; do
-  cc_gpucc $o -fptr32-report -fgpu-offload-report $T/small.c -o $W/small.on -lm > $W/small.rep; p=$(nm $W/small.on | grep -c gpucc_ptr32); [ "$o" = -fno-ptr32 ] && w=0 || w=2
-  gpu $ON $W/small.on 2> $W/small.log | cmp -s - $W/small.ref && [ $p = $w ] && [ "$(ran $W/small.log)" = 26 ] && grep -q "arrays overlap" $W/small.log && ok "arrays on nodes, $o: $(ran $W/small.log) loops on the GPU, bit-identical to gcc" || bad "arrays on nodes, $o: $p ptr32 symbols, $(ran $W/small.log) loops on the GPU"
+for o in "" -fptr32 -fno-ptr32 "-fptr32 -fgpu-offload"; do
+  cc_gpucc $o $T/small.c -o $W/small.on -lm > $W/small.rep; p=$(nm $W/small.on | grep -c gpucc_ptr32); [ "$o" = -fno-ptr32 ] && w=0 || w=2
+  gpu $ON $W/small.on 2> $W/small.log | cmp -s - $W/small.ref && [ $p = $w ] && [ "$(ran $W/small.log)" = 26 ] && grep -q "arrays overlap" $W/small.log && ok "arrays on nodes, ${o:-no option}: $(ran $W/small.log) loops on the GPU, bit-identical to gcc" || bad "arrays on nodes, ${o:-no option}: $p ptr32 symbols, $(ran $W/small.log) loops on the GPU"
 done
 for e in GPUCC_PTR32_LOW_MB=0 GPUCC_OFFLOAD_TEST=abort:3 "GPUCC_PTR32_LOW_MB=0 GPUCC_OFFLOAD_TEST=abort:40"; do gpu $ON $e $W/small.on 2> $W/small.log | cmp -s - $W/small.ref && { [ "$e" != GPUCC_PTR32_LOW_MB=0 ] || [ "$(ran $W/small.log)" = 26 ]; } && ok "arrays on nodes, $e" || bad "arrays on nodes, $e"; done
 

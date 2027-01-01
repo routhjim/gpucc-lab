@@ -57,6 +57,8 @@ NI long sum(struct tree *t) { return t ? t->v + sum(t->l) + sum(t->r) : 0; }
 NI struct node *ret_marked(struct arr *a, int i) { return a->slot[i]; }
 NI node_ref ret_td(struct arr *a) { return a->slot[1]; }                      // the mark is dropped
 NI long take_td(node_ref p, int d) { return p ? p->key + d : d; }             // here too
+NI int take_old(a, j, b) node_ref a; register int j; struct node * GPUCC_PTR32 b; { return a->key * j + b->key; }   // and for parameters declared the old way
+NI unsigned long num_old(a) node_ref a; { return (unsigned long)a; }
 NI void put(struct node * GPUCC_PTR32 *where, struct node *v) { *where = v; }
 NI int twice(int x) { return 2 * x; }
 NI struct viatd by_value(struct viatd v) { struct node *t = v.a; v.a = v.b; v.b = t; return v; }
@@ -129,6 +131,8 @@ int main(void) {
     for (int i = 0; i < 7; i++) gtab[i] = cons(i, gtab[i ? i - 1 : 0]);
     CK(gtab[6]->next->next->key == 4); gtab[2] = gtab[5]; CK(gtab[2]->key == 5);
     struct deep dp; dp.tab = gtab; dp.ptab = malloc(16); dp.ptab[1] = h; CK(dp.tab[6]->key == 6); CK(dp.ptab[1] == h);
+
+    { struct node on; on.key = 7; on.next = 0; CK(take_old(&on, 3, &on) == 28); CK(num_old(&on) == (unsigned long)&on); }     // (an address on the stack does not fit in 4 bytes)
 
     // the allocator: sizes, alignment, realloc, reuse
     for (size_t n = 1; n < 3000000; n = n * 3 / 2 + 1) {

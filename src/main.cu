@@ -115,8 +115,9 @@ struct CliOpts {
     bool fcommon = false;   // -fcommon: tentative definitions are common symbols (the default is -fno-common, as in gcc 10+)
     bool vectorize_report = false;                                                               // -fvectorize-report
     bool ptr32_check = true;       // -fno-ptr32-check: no range test when a 32-bit pointer is stored (docs/ptr32.md)
-    // Small pointers chosen by the compiler when the inputs are the whole program (docs/ptr32.md): on by default except at -O0;
-    // -fno-ptr32 / GPUCC_PTR32=0 turn it off, -fptr32 / GPUCC_PTR32=1 on. 1 = asked for, 0 = off, -1 = not said.
+    // Small pointers chosen by the compiler when the inputs are the whole program (docs/ptr32.md): only with
+    // -fptr32 / GPUCC_PTR32=1. Off by default since 2026-12-31: random programs that look at a structure's layout found wrong choices.
+    // 1 = asked for, 0 = off, -1 = not said.
     int  ptr32_auto = getenv("GPUCC_PTR32") ? (getenv("GPUCC_PTR32")[0] == '1' ? 1 : 0) : -1;
     bool ptr32_report = false;
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
@@ -269,9 +270,9 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
-        "  -fno-ptr32             Do not store pointers in 4 bytes where that is proven safe and pays (docs/ptr32.md; on by\n"
-        "                         default except at -O0 when all files of the program are in one invocation;\n"
-        "                         -fptr32-report says what was taken and why not)\n"
+        "  -fptr32                Store pointers in 4 bytes where that pays (docs/ptr32.md), when all files of the program\n"
+        "                         are in one invocation. Experimental: off by default, wrong choices are still being found;\n"
+        "                         -fptr32-report says what was taken and why not\n"
         "  -fno-gpu-offload       Do not let matrix multiplies and time-stepped loop nests use the GPU (docs/gpu-offload.md;\n"
         "                         on by default except at -O0 and in kernel mode; -fgpu-offload-report lists the nests)\n"
         "  -fidle-cores           Calls that write no memory may run at the same time on idle cores\n"
@@ -386,6 +387,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
         else if (a == "-mcmodel=kernel" || a == "-fno-PIE" || a == "-fno-pie") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE; }
+        else if (a == "-fwrapv" || a == "-fno-strict-overflow") { opt.fe_off |= FE_NO_WIDE_INDEX; }
+        else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint8_t)~FE_NO_WIDE_INDEX; }
         else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~FE_NO_EXTERN_INLINE; }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }

@@ -14,7 +14,7 @@
 // slots from the function's first op to T, or the function stays as it is.
 //
 // Conditions: no jump enters the slots; F reads registers as the caller passed them (nothing C writes) and memory only through
-// them; X reads nothing C writes and touches no register the caller owns; C is plain (no call, no store outside the frame);
+// them; X and the return read nothing C writes and X does not write; X touches no register the caller owns; C is plain (no call, no store outside the frame);
 // the flags of F are not read behind T.
 // ============================================================
 #define O2E_WIN 64u
@@ -37,7 +37,11 @@ __device__ inline bool o2e_path(const IrOp* __restrict__ ops, uint32_t n, uint32
             t = (uint32_t)o.imm; continue;
         }
         if (o.op == IR_LEAVE) { left = true; t++; continue; }
-        if (o.op == IR_RET) { ret = o; ret.flags = 0; if (!behind) behind = t + 1u; return left; }
+        if (o.op == IR_RET) {
+            // (the return value may be one of the things C writes: `unsigned h = 5; for (...) ...; return h;` with h in RAX all along)
+            if (o2_du(o).use & cdef & ~xdef & ~bad) return false;
+            ret = o; ret.flags = 0; if (!behind) behind = t + 1u; return left;
+        }
         const O2Du du = o2_du(o);
         if (left || nx >= 4u || o.op == IR_CLABEL || (du.prop & (O2P_BAIL | O2P_CALL | O2P_STOP | O2P_BRANCH)) || !(du.prop & O2P_PURE)) return false;
         if (((du.use | o2_wr(du)) & bad) || (du.use & cdef & ~xdef) || ((du.use & O2_FLAGS) && !(xdef & O2_FLAGS))) return false;
