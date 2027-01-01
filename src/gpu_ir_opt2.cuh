@@ -74,9 +74,10 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_RIPMEM  0x1000u       // GPUCC_RIPMEM: the address of a named object in the operand (gpu_ir_ripmem.cuh)
 #define O2_SW_FMA     0x2000u       // the target has FMA: operands of fma() are folded (gpu_ir_fma.cuh)
 #define O2_SW_CONTRACT 0x4000u      // ... and a*b+c may become one operation (-ffp-contract=fast and what implies it)
+#define O2_SW_SPLIT   0x8000u       // GPUCC_SPLITCOPY: copies of 8 bytes into locals that are read in parts, in two halves (gpu_ir_splitcopy.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_SPLIT, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -6057,6 +6058,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_fpfold.cuh" // floating-point arithmetic on constants (o2q_stage)
 #include "gpu_ir_p32cmp.cuh"  // small pointers compared in their stored form (o2j_stage)
 #include "gpu_ir_blockcse.cuh" // values computed again (o2u_stage)
+#include "gpu_ir_splitcopy.cuh" // copies of small structures in halves (o2x_stage)
 #include "gpu_ir_search.cuh" // loops that look for an element (o2v_stage)
 #include "gpu_ir_fminmax.cuh" // smallest / largest without a branch (o2n_stage)
 #include "gpu_ir_fpconst.cuh"  // floating-point constants from memory (o2w_stage)
@@ -6727,6 +6729,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         sy.sync();
     }
 
+    if (F != nullptr && S != nullptr && (sw2 & O2_SW_SPLIT) && (passes & 4u)) o2x_stage(sy, ops, n, L, P, S, F, c_s, c_e);
     if (F != nullptr && S != nullptr && (sw2 & O2_SW_INVLD) && (passes & (1u << 20))) o2i_stage(sy, ops, n, S, F, fm, c_s, c_e);
 
     // ---- step 3 (docs/facts.md): from here on ops are copied and moved (the loop stage)
