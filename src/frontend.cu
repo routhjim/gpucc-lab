@@ -56,7 +56,7 @@ static std::string compile_nest_kernels(const std::string& text, std::string& wh
     std::string code;
     { std::ofstream f(in, std::ios::binary); f << text; }
     // no contraction and no other licence with floating point; the register allocator as in build-hip.sh
-    std::vector<std::string> a = {cxx, "-x", "hip", "--cuda-device-only", "--gpu-bundle-output", "-nogpuinc", "-nogpulib", "-fuse-cuid=none", "-std=c++17", "-O3", "-w", "-ffp-contract=off",
+    std::vector<std::string> a = {cxx, "-x", "hip", "--cuda-device-only", "--gpu-bundle-output", "-nogpuinc", "-nogpulib", "-fuse-cuid=none", "-std=c++17", "-O3", "-Wno-everything", "-Werror=uninitialized", "-ffp-contract=off",
                                   "-fno-fast-math", "-fwrapv", "-fno-strict-aliasing", "-mllvm", "-sgpr-regalloc=basic"};
     for (size_t i = 0; i < arch.size();) { size_t e = arch.find_first_of(" ,", i); if (e == std::string::npos) e = arch.size(); if (e > i) a.push_back("--offload-arch=" + arch.substr(i, e - i)); i = e + 1; }
     a.insert(a.end(), {"-c", in, "-o", obj});

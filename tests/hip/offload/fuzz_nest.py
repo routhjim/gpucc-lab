@@ -8,7 +8,8 @@ where a loop ends in NaNs, what gpucc's own loops print.
 One program holds 12 time loops over 1- to 3-dimensional arrays (declared dimensions, pointers to rows, flat
 subscripts a[i*n + j]), with stencils, in-place updates, recurrences, loops that run down, temporaries,
 pointer swaps, integers and mixed types, conditions, neighbours that may not exist, calls, sums, minima and
-maxima, do loops, and sums that have to run in order. About a third of the loops have a dependence that forbids running
+maxima, do loops, and sums that have to run in order; the other
+half has bounds that depend on the step or on each other, factorisation steps, and nests by themselves. About a third of the loops have a dependence that forbids running
 them in parallel: the pass must see that. Every subscript stays inside its array. Prints how many loops ran
 on the GPU; exit status 1 on any difference."""
 import os, random, subprocess, sys, tempfile
@@ -133,10 +134,55 @@ def loop(r, k):
     call += f", {SZ[0]}, {SZ[1]}, {SZ[2]}, 2.3, 0.7f, out);\n  show({k}, sizeof({ty}) * {na * (cells + 8)}, {2 if ty == 'double' else 1 if ty == 'float' else 0});\n"
     return src, call
 
+def triangle(r, k):
+    """Loops whose bounds depend on the step or on each other, factorisation steps, sums over a third loop."""
+    n = 41; ty = r.choice(["double", "double", "float", "int", "long"]); fp = ty in ("double", "float"); style = r.choice(["dim", "flat", "row"]); ct = r.choice(["int", "int", "long"])
+    A = [f"a{x}" for x in range(3)]
+    def el(a, i, j): return f"{a}[({i})*n + {j}]" if style == "flat" else f"{a}[{i}][{j}]"
+    def lit(): return f"{r.uniform(-1, 1):.2f}{'f' if ty == 'float' else ''}" if fp else str(r.randint(1, 5))
+    def rng(v, outs):                                    # a loop over v whose bounds may use the counters in outs
+        o = r.choice(outs) if outs and r.random() < 0.75 else None
+        lo, hi = r.choice([("0", "n"), (o, "n"), (f"{o} + 1", "n"), ("0", o), ("0", f"{o} + 1"), ("1", f"{o}")]) if o else r.choice([("0", "n"), ("0", "n"), ("1", "n - 1")])
+        d = f"{ct} " if decl else ""
+        if r.random() < 0.15: return f"for ({d}{v} = {hi} - 1; {v} >= {lo}; {v}--)"
+        return f"for ({d}{v} = {lo}; {v} < {hi}; {v}++)"
+    decl = r.random() < 0.6; kind = r.choice(["step", "step", "dense", "dense", "slice", "lu", "min"]); S = f"for (t = 0; t < {'n' if kind in ('step', 'lu', 'min') else '1'}; t++)"
+    ix = lambda vs: r.choice(vs)
+    if kind == "step":                                   # nests at every step t, over parts of the arrays that depend on it
+        body = []
+        for _ in range(r.randint(1, 3)):
+            d = r.choice(A); src = lambda vs: el(r.choice(A), ix(vs), ix(vs))
+            if r.random() < 0.2: body.append(f"{el(d, 't', r.choice(['t', '0']))} = {lit()} * {el(r.choice(A), 't', 't')};"); continue
+            hi, hj = rng("i", ["t"]), rng("j", ["t", "i"])
+            rhs = f"{lit()} * {el(d, 'i', 't') if r.random() < .6 else src(['i', 't'])}{' * ' if fp else ' + '}{el(d, 't', 'j') if r.random() < .6 else src(['t', 'j'])}"
+            body.append(f"{hi} {hj} {el(d, 'i', 'j')} {r.choice(['=', '+=', '-='])} {rhs};" if r.random() < .75 else f"{hi} {{ {ty} s = {lit()}; {hj} s += {src(['i', 'j', 't'])} * {lit()}; {el(d, 'i', r.choice(['t', 't', '0']))} = s; }}")
+        nest = " ".join(body)
+    elif kind == "lu":
+        c = r.choice([" + 1", " + 1", ""]); c2 = r.choice([" + 1", ""]) if c else c; d = f"{ct} " if decl else ""
+        nest = f"for ({d}i = t + 1; i < n; i++) {el('a0', 'i', 't')} = {el('a0', 'i', 't')} {'/ (' + el('a0', 't', 't') + ' + 3)' if fp else '+ ' + el('a0', 't', 't')}; for ({d}i = t{c}; i < n; i++) for ({d}j = t{c2}; j < n; j++) {el('a0', 'i', 'j')} -= {'0.1f * ' if ty == 'float' else '0.1 * ' if fp else ''}{el('a0', 'i', 't')} * {el('a0', 't', 'j')};"
+    elif kind == "min":                                  # shortest paths; negative numbers make it depend on the order
+        x = f"{el('a0', 'i', 't')} + {el('a0', 't', 'j')}"; y = el('a0', 'i', 'j'); d = f"{ct} " if decl else ""
+        nest = f"for ({d}i = 0; i < n; i++) for ({d}j = 0; j < n; j++) " + r.choice([f"{y} = {y} < {x} ? {y} : {x};", f"if ({x} < {y}) {y} = {x};"])
+    elif kind == "dense":
+        hi, hj, hk = rng("i", []), rng("j", ["i"]), rng("k", ["i", "j"])
+        t = f"{el('a0', *r.choice([('i', 'k'), ('k', 'i')]))} * {el('a1', *r.choice([('j', 'k'), ('k', 'j')]))}"
+        st = r.choice([f"{ty} s = 0; {hk} s += {t}; {el('a2', 'i', 'j')} {r.choice(['=', '+='])} s;", f"{hk} {el('a2', 'i', 'j')} -= {t};", f"{el('a2', 'i', 'j')} = {lit()}; {hk} {el('a2', 'i', 'j')} += {t}; {el('a2', 'j', 'i')} = {el('a2', 'i', 'j')};", f"{hk} {el('a2', 'i', 'j')} += {el('a0', 'k', 'i')} * {el('a2', 'k', 'j')};"])
+        nest = f"{hi} {hj} {{ {st} }}"
+    else:
+        hi = rng("i", []); hj = rng("j", ["i"]); d = f"{ct} " if decl else ""
+        nest = f"{hi} {{ {hj} {el('a2', 'i', 'j')} *= {lit()}; for ({d}k = 0; k < n; k++) {{ {ty} q = {lit()} * {el('a0', 'i', 'k')}; {hj} {el('a2', 'i', 'j')} += q * {el('a1', 'j', 'k')}; }} }}"
+    if S.endswith("1; t++)"): S = ""
+    par = lambda a: f"{ty} *{a}" if style == "flat" else f"{ty} (*{a})[{n}]" if style == "row" else f"{ty} {a}[{n}][{n}]"
+    src = f"static void f{k}({ct} n, {', '.join(par(a) for a in A)}) {{ {ct} t = 0{'' if decl else ', i = 0, j = 0, k = 0'}; (void)t; {S} {{ {nest} }} {'' if decl else '(void)i; (void)j; (void)k; '}}}\n"
+    cells = n * n; cast = f"({ty}*)" if style == "flat" else f"({ty} (*)[{n}])"
+    call = f"  fill_{ty}(({ty}*)buf, {3 * cells});{f' for (int q = 0; q < {3 * cells}; q++) if ((({ty}*)buf)[q] < 0) (({ty}*)buf)[q] = -(({ty}*)buf)[q];' if kind == 'min' and r.random() < .6 else ''} memset(out, 0, sizeof out);\n  f{k}({n}, " + ", ".join(f"{cast}(({ty}*)buf + {x * cells})" for x in range(3))
+    call += f");\n  show({k}, sizeof({ty}) * {3 * cells}, {2 if ty == 'double' else 1 if ty == 'float' else 0});\n"
+    return src, call
+
 def program(seed):
     r = random.Random(seed); fs, cs = [], []
     for k in range(12):
-        f, c = loop(r, k); fs.append(f); cs.append(c)
+        f, c = (triangle if r.random() < 0.5 else loop)(r, k); fs.append(f); cs.append(c)
     fills = "".join(f"static void fill_{t}({t}* p, int n) {{ for (int q = 0; q < n; q++) p[q] = ({t})({e}); }}\n" for t, e in
                     [("double", "(rnd() - 500000) * 1e-6 * (rnd() % 50 ? 1 : 1e-306)"), ("float", "(rnd() - 500000) * 1e-6 * (rnd() % 50 ? 1 : 1e-38)"), ("int", "rnd() % 100 - 50"), ("unsigned", "rnd()"), ("long", "rnd() - 500000")])
     return ("#include <math.h>\n#include <stdio.h>\n#include <string.h>\nstatic double buf[220000]; static long out[8]; static unsigned sd = 7;\n"
@@ -152,7 +198,7 @@ with tempfile.TemporaryDirectory(prefix="gpucc-nest-") as W:
         subprocess.run(["gcc", "-O1", "-w", "-fwrapv", "-ffp-contract=off", c, "-o", W + "/ref", "-lm"], check=True)
         b = subprocess.run([GRUN, "120", G, "-fgpu-offload-report", c, "-o", W + "/gpu", "-lm"], capture_output=True, text=True)
         if b.returncode: print(f"FAIL seed {seed}: gpucc: {b.stderr[-300:]}"); bad += 1; continue
-        taken += b.stderr.count("time loop over")
+        taken += b.stderr.count("parallel over")
         want = subprocess.run([W + "/ref"], capture_output=True, text=True).stdout
         env = dict(os.environ, GPUCC_OFFLOAD_MIN="1", GPUCC_OFFLOAD_MIN_FIRST="1", GPUCC_OFFLOAD_VERBOSE="1")
         g = subprocess.run([GRUN, "120", W + "/gpu"], capture_output=True, text=True, env=env)

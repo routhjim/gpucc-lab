@@ -452,7 +452,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
     }
     if (opt.ptr32_form != P32_34G)      // include/gpucc_ptr32.h asks for these
         opt.defines.push_back(opt.ptr32_form == P32_OFF ? "__GPUCC_NO_PTR32__=1" : opt.ptr32_form == P32_4G ? "__GPUCC_PTR32_4G__=1" : "__GPUCC_PTR32_10G__=1");
-    return !opt.inputs.empty();
+    // Objects alone are linked (the last step of most makefiles); nothing is compiled then.
+    return !opt.inputs.empty() || (!opt.link_inputs.empty() && !opt.show_help && !opt.print_target && !opt.compile_only && opt.out_dir.empty() && opt.emit_archive.empty() && !has_suffix(opt.out_file, ".o"));
 }
 
 // ============================================================
@@ -1780,7 +1781,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     bool had_clean_exit = (getenv("GPUCC_CLEAN_EXIT") != nullptr);
     if (!daemon && !had_clean_exit) setenv("GPUCC_CLEAN_EXIT", "1", 1);
     comp_opt.ptr32_whole = ptr32_whole_program(opt);
-    int rc = run_compile(comp_opt, daemon);
+    int rc = opt.inputs.empty() ? 0 : run_compile(comp_opt, daemon);
     if (rc != 0 && gpu_frontend_ptr32().taken) {
         // The selection hands the compiler text it can refuse (a use of a member the selection misjudged): then without it.
         fprintf(stderr, "gpucc: ptr32: compiling again without small pointers\n");

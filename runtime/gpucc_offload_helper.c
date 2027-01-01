@@ -266,12 +266,14 @@ static int run_region(void) {
             }
             if (it[0] == 0) {
                 const int64_t* q = ker + R_KER * it[1]; const int nd = (int)q[0]; unsigned g[3] = { 1, 1, 1 }; void* params[1] = { &a };
-                if (q[7]) {
+                if (q[13]) {
                     long cells[4];
-                    for (int r = 0; r < 4; r++) cells[r] = q[7 + r] == 2 ? LONG_MIN : q[7 + r] == 3 ? LONG_MAX : 0;
+                    for (int r = 0; r < 4; r++) cells[r] = q[13 + r] == 2 ? LONG_MIN : q[13 + r] == 3 ? LONG_MAX : 0;
                     if (hip.DeviceSynchronize() != 0 || hip.Memcpy(a.cell, cells, sizeof cells, H2D) != 0) return GPUCC_RT_GPU_ERROR;
                 }
-                for (int d = 0; d < 3; d++) { a.lo[d] = q[1 + 2 * d]; a.n[d] = q[2 + 2 * d]; }
+                int none = 0;
+                for (int d = 0; d < 3; d++) { a.lo[d] = q[1 + 4 * d] + q[3 + 4 * d] * a.t; a.n[d] = q[2 + 4 * d] + q[4 + 4 * d] * a.t; none |= a.n[d] < 1; }
+                if (none) continue;                        /* loops that do not run at this step */
                 for (int d = 0; d < nd; d++) { const unsigned b = bx[nd][nd - 1 - d]; g[nd - 1 - d] = (unsigned)((a.n[d] + b - 1) / b); }
                 if (hip.ModuleLaunchKernel(fn[it[1]], g[0], g[1], g[2], bx[nd][0], bx[nd][1], bx[nd][2], 0, NULL, params, NULL) != 0) return GPUCC_RT_GPU_ERROR;
                 for (int i = 0; i < na; i++) c->rg.role[c->rg.holds[i]][i] = 1;
