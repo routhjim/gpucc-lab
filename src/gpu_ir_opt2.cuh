@@ -66,7 +66,8 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_FPFOLD  0x10u         // GPUCC_FPFOLD: floating-point arithmetic on constants (gpu_ir_fpfold.cuh)
 #define O2_SW_P32CMP  0x20u         // GPUCC_P32CMP: small pointers compared in their stored form (gpu_ir_p32cmp.cuh)
 #define O2_SW_XCALL   0x40u         // GPUCC_XCALL: a floating-point value stays in its register around a call it lives across, stored and loaded there (gpu_ir_xslot.cuh)
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL};      // all of them: add yours
+#define O2_SW_SEARCH  0x80u         // GPUCC_SEARCH: loops that look for an element, 32 bytes at a time (gpu_ir_search.cuh); needs AVX2, BMI1, BMI2
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_SEARCH};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (uint32_t)c.cmov_max_ops | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & TGT_BMI2) ? 0x200u : 0u); }
@@ -5969,6 +5970,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_invload.cuh" // loads that do not change in a loop (o2i_stage)
 #include "gpu_ir_fpfold.cuh" // floating-point arithmetic on constants (o2q_stage)
 #include "gpu_ir_p32cmp.cuh"  // small pointers compared in their stored form (o2j_stage)
+#include "gpu_ir_search.cuh" // loops that look for an element (o2v_stage)
 #include "gpu_ir_fminmax.cuh" // smallest / largest without a branch (o2n_stage)
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_arghome.cuh" // arguments passed in memory (o2h_stage)
@@ -6145,6 +6147,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
                                  O2Pre* __restrict__ P, uint32_t passes, uint32_t* __restrict__ S, IrFuncMeta* fm,
                                  uint32_t passes2, uint32_t tgt, uint32_t c_s, uint32_t c_e, int rounds_used, uint32_t sw2) {
     if (sw2 & O2_SW_HOME) o2h_stage(sy, lane, ops, n, c_s, c_e);
+    if ((sw2 & O2_SW_SEARCH) && S != nullptr) o2v_stage(sy, lane, ops, n, L, P, S, c_s, c_e);
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
     // combiner (gpu_ir_opt2k.cuh; GPUCC_OPT2B bits 8-11): behind the loop stage, on liveness of its own
     // late folding (gpu_ir_latefold.cuh; GPUCC_OPT2C): needless extensions in front of it, a second sweep behind it
