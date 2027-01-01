@@ -79,6 +79,17 @@ initialiser, missing `;` before the `}` of a structure, empty declarations, `ret
 GNU extensions that are taken: statement expressions, nested functions, `typeof`, `__auto_type`, case ranges, labels as values, local labels, `?:` without middle, empty and zero-length things, old designators (`x: 1`), casts to
 unions, arithmetic on `void *`, vectors, `asm` in all forms, attributes everywhere, `__builtin_*` with types as arguments; C23 forms (`[[ ]]`, `bool`, `nullptr`, `constexpr`, `typeof_unqual`, `_BitInt`).
 
+## What is delivered
+
+Steps 1 and 2 are on by default (`CheckRequest::steps`). Steps 3 to 5 are written and off: `GPUCC_CHECK=5` turns them on. Measured with step 1: sqlite3.c 11 to 12 ms on threads beside the GPU, of which
+the back end waited 0.0 ms; the kernel (37 waves) 0.29 s of waiting in all.
+
+- In a wave with more than 16 MB of text and no loop rewriter (kernel builds) the check runs beside the whole back end and is waited for at the end. A file with an error then does pass through the back end, as
+  every such file did before; its object is not kept. `GPUCC_CHECK_EARLY=1` waits in front of the lexer there too.
+- A refused file is made blank in the text and goes on as an empty one, so that the others of the wave keep their places.
+- The checker sees the text that gpucc's preprocessor made. If the preprocessor is wrong, valid source can be refused. What is known to be valid C and not done in gpucc
+  (`u"..."` literals, two backslashes at the end of a line in a string, macro calls that grow too large) is reported as a limit of gpucc, no error of the program.
+
 ## Tests
 
 - `scripts/check/chk` is the checker without a GPU: it reads preprocessed files. All valid source (kernel, SingleSource, torture, MultiSource, PolyBench, Rodinia, SQLite, Lua, zlib, zstd, mbedTLS, xz, x264, tests,

@@ -1425,6 +1425,8 @@ struct Result { std::vector<std::vector<Diag>> files; std::map<std::string, uint
 inline void finish(std::vector<Diag>& out, const Options& o) {
     std::stable_sort(out.begin(), out.end(), [](const Diag& a, const Diag& b) { return a.at < b.at; });
     out.erase(std::unique(out.begin(), out.end(), [](const Diag& a, const Diag& b) { return a.at == b.at; }), out.end());
+    auto limit = [](const Diag& d) { return d.msg.find("(a limit of gpucc") != d.msg.npos; };      // the rest may only follow from it
+    if (std::any_of(out.begin(), out.end(), limit)) out.erase(std::remove_if(out.begin(), out.end(), [&](const Diag& d) { return !limit(d); }), out.end());
     std::unordered_set<std::string> once; out.erase(std::remove_if(out.begin(), out.end(), [&](const Diag& d) { return d.msg.find("is not defined here") != d.msg.npos && !once.insert(d.msg).second; }), out.end());
     if (out.size() > o.max_errors) out.resize(o.max_errors);
 }
