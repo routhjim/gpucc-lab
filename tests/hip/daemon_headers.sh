@@ -40,6 +40,14 @@ echo 'const int v = V;' > a.c
 t "-include of a missing file" error -include pre.h
 echo '#define V 8' > pre.h;                  t "-include, the file appears" 8 -include pre.h
 rm pre.h;                                    t "-include, it disappears" error -include pre.h
+echo '#if __has_include("o.h")
+const int v = 9;
+#else
+const int v = 1;
+#endif' > a.c
+t "__has_include, no file" 1 $I
+echo > ../inc2/o.h;                          t "__has_include, the file appears" 9 $I
+rm ../inc2/o.h;                              t "__has_include, it disappears" 1 $I
 timeout 10 $C --daemon-stop > /dev/null 2>&1 || { echo "--daemon-stop failed"; bad=1; }
 for i in $(seq 30); do kill -0 $D 2>/dev/null || { D=; break; }; sleep 0.1; done
 [ -z "$D" ] || { echo "the daemon did not stop"; bad=1; }
