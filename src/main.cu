@@ -104,6 +104,7 @@ struct CliOpts {
     bool offload_report = false;   // -fgpu-offload-report
     // -fidle-cores: calls proven to write nothing outside their frame may run on idle cores (docs/idle-cores.md). A
     // host-side source rewrite too; links runtime/gpucc_idle.c. -fidle-cores-report says what was and was not taken.
+    bool onecall = !(getenv("GPUCC_ONECALL") && getenv("GPUCC_ONECALL")[0] == '0'), onecall_report = false;   // calls that only read memory: once per loop (docs/aocc.md)
     bool idle_cores = false, idle_report = false, idle_linked = false;   // idle_linked: this command links what it compiles
     // -fgpu-kernels=<sidecar>: nests with a verified GPU kernel try it first (docs/llm-gpu-kernels.md).
     // Implies -fgpu-offload for the link step. -fgpu-kernels-keys lists every function with the hash
@@ -444,6 +445,9 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
         else if (a == "-fgpu-offload-report") { opt.offload_report = true; }      // (changes nothing in the program)
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = 0; }
+        else if (a == "-fonecall") { opt.onecall = true; }
+        else if (a == "-fno-onecall") { opt.onecall = false; }
+        else if (a == "-fonecall-report") { opt.onecall = opt.onecall_report = true; }
         else if (a == "-fidle-cores") { opt.idle_cores = true; }
         else if (a == "-fidle-cores-report") { opt.idle_cores = true; opt.idle_report = true; }
         else if (a == "-fno-idle-cores") { opt.idle_cores = opt.idle_report = false; }
@@ -1290,6 +1294,8 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             if (opt.idle_cores && no && w_start == 0) fprintf(stderr, "gpucc: idle-cores: off for this compile: %s\n", no);
             gpu_frontend_set_idle(opt.idle_cores && !no ? 1 | (opt.idle_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) | (opt.strict_aliasing ? 8 : 0) : 0);
         }
+        gpu_frontend_set_onecall(opt.onecall && !opt.opt_level0 && cf_vectorize(opt.compile_flags) && !opt.freestanding && !opt.prof_instrument && !(opt.fe_off & FE_NO_EXTERN_INLINE)
+                                     ? 1 | (opt.onecall_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) : 0);
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
         {   // GPUCC_CHECK=0: take invalid source as it is, warn: say what is wrong and go on, <n>: only the first n steps (docs/diagnostics.md)
             CheckRequest& rq = gpu_frontend_check(); rq = CheckRequest{}; rq.relax = opt.check_relax; rq.c23 = opt.std_c23;
@@ -1707,7 +1713,7 @@ static const std::vector<const char*>& daemon_env_keys() {
             "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
             "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS",
             "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_FE_OFF", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
-            "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
+            "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_ONECALL", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
         };
         size_t n = 0; const char* const* t = target_env_names(n);
         k.insert(k.end(), t, t + n);

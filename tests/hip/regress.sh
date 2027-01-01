@@ -649,6 +649,7 @@ tests/hip/batch/run.sh $G > $W/batch.log 2>&1 && ok "batch: $(sed 's/^ok *//' $W
 tests/hip/execjoin/run.sh $G > $W/execjoin.log 2>&1 && ok "exec-join: $(grep -c '^ok' $W/execjoin.log) checks" || { bad exec-join; grep FAIL $W/execjoin.log; }
 # The HSA runtime's event threads start after its initialisation, whatever the scheduler does (docs/amd-toolchain.md).
 tests/hip/rtstart/run.sh $G > $W/rtstart.log 2>&1 && ok "runtime start: $(grep -c '^ok' $W/rtstart.log) compiles" || { bad "runtime start"; grep FAIL $W/rtstart.log; }
+GPUCC=$G tests/hip/onecall.sh 10 > $W/onecall.log 2>&1 && ok "onecall: calls that only read, once per loop" || { bad onecall; grep FAIL $W/onecall.log; }
 # -fidle-cores (its own report: tests/hip/idle/run.sh)
 tests/hip/idle/run.sh $G $W/idle > $W/idle.log 2>&1 && ok "idle-cores: $(grep -c '^ok' $W/idle.log) checks" || { bad idle-cores; grep FAIL $W/idle.log; }
 # -fgpu-offload (needs the run-time library: runtime/build.sh; its own report: tests/hip/offload/run.sh)
