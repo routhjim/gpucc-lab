@@ -72,6 +72,10 @@ something, or whose bytes are used (a file header) refuses, and so does a size i
 
 If the compiler refuses the edited text after all, the program is compiled again without small pointers.
 
+**How it is read.** The files are read side by side on CPU threads, each into a graph of its own (structures, values, sizes, calls); a file over 400 KB of preprocessed text is read in up to
+eight shares, each with all declarations and a part of the function bodies. The graphs are then joined by name, always in the same order, so the choice does not depend on the number of
+processors or on timing. `GPUCC_PTR32_SPLIT=<n>` reads every file in n shares (for tests).
+
 **It must pay.** The structure is allocated on the heap, more than a quarter of it is pointers that can shrink, it gets smaller, and the
 program has linked data (a taken structure that leads to itself). A structure that is safe but does not pay is still laid out anew when it holds pointers of a class that a taken one needs.
 

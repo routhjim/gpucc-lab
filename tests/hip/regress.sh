@@ -441,6 +441,8 @@ tests/hip/offload/run.sh $G > $W/offload.log 2>&1 && ok "gpu-offload: $(grep -c 
 # 32-bit pointers (docs/ptr32.md): every use, every refused use, the range test; random structures.
 tests/hip/ptr32.sh $G > $W/ptr32.log 2>&1 && ok "ptr32: $(grep -c '^ok' $W/ptr32.log) checks" || { bad ptr32; grep FAIL $W/ptr32.log; }
 tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: $(grep -c '^ok' $W/ptr32_select.log) programs" || { bad "ptr32 selection"; grep FAIL $W/ptr32_select.log; }
+# the same with every file read in three shares that are then joined, as large files are
+GPUCC_PTR32_SPLIT=3 tests/hip/ptr32_select.sh $G > $W/ptr32_split.log 2>&1 && ok "ptr32 selection, in shares: $(grep -c '^ok' $W/ptr32_split.log) programs" || { bad "ptr32 selection, in shares"; grep FAIL $W/ptr32_split.log; }
 python3 tests/hip/fuzz_ptr32_select.py --seeds 30 $G > $W/fuzz_ptr32_select.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32_select.log)" || { bad fuzz_ptr32_select; head -5 $W/fuzz_ptr32_select.log; }
 for f in 34 10 4; do   # their allocator, with threads
   gcc -O2 -w tests/hip/ptr32_malloc.c $(dirname $G)/libgpucc_ptr32_${f}g.a -o $W/p32m$f -lpthread 2>/dev/null

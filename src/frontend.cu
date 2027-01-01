@@ -305,7 +305,7 @@ static void ptr32_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tus
         text[oi] = std::string_view(h.data() + t.pp_off, t.pp_len);
         names[oi] = t.tu_id < rq.names.size() ? rq.names[t.tu_id] : "input " + std::to_string(t.tu_id);
     }
-    const gpucc_p32::Result R = gpucc_p32::select(text, names);
+    const gpucc_p32::Result R = gpucc_p32::select(text, names, getenv("GPUCC_PTR32_SPLIT") ? atoi(getenv("GPUCC_PTR32_SPLIT")) : 0);      // (for tests: every file read in so many shares)
     if (rq.report) for (const auto& l : R.report) fprintf(stderr, "gpucc: ptr32: %s\n", l.c_str());
     if (!R.taken) return;
     rq.taken = true; rq.unit4 = R.unit4;
