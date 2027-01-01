@@ -5681,6 +5681,7 @@ __device__ __noinline__ uint32_t o2m_scan(IrOp* __restrict__ ops, uint32_t* __re
                             if (r < 16u) {
                                 for (uint32_t x = 0; x < 16u; x++) if (O2M_ROOT(x) == r) { O2M_SETROOT(x, x); root_al &= ~(1u << x); }
                                 O2M_SETROOT(r, r); root_al &= ~(1u << r);
+                                symr &= ~(1u << r);     // (nor the address of an object, which it may have been until the slot)
                             }
                             // every other entry forgets the register (it has a new value from the slot on)
                             for (uint32_t e = 0; e < kk; e++) {
