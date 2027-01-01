@@ -561,8 +561,14 @@ __host__ __device__ __noinline__ uint32_t vr_live(SY& sy, VrS& s, uint32_t lane)
             if (it >= 400u) return VR_LIVE;
             uint32_t ch = 0u;
             for (uint32_t b = s.b0; b < s.b1; b++) {
+                // (LIN is free until the liveness: what came in and out the time before; bit 4, RSP, says that there was one)
                 uint32_t R = s.DEF[b * W];
-                for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) { const IrOp o = s.Q[i]; VrOp x; vr_decode(s, o, x); vr_prov(o, x, R); }
+                uint32_t& seen = s.LIN[b * W];
+                if (it == 0u || (seen & 0xFFFFu) != (R | 16u)) {
+                    const uint32_t in = R;
+                    for (uint32_t i = s.BS[b]; i < s.BS[b + 1u]; i++) { const IrOp o = s.Q[i]; VrOp x; vr_decode(s, o, x); vr_prov(o, x, R); }
+                    seen = in | 16u | (R << 16);
+                } else R = seen >> 16;
                 for (uint32_t h = 0; h < 2u; h++) {
                     const uint32_t t = h ? s.S2[b] : s.S1[b];
                     if (t >= s.B) continue;
@@ -1039,14 +1045,14 @@ __host__ __device__ __noinline__ void vr_order(SY& sy, VrS& s, uint32_t lane, bo
     const uint32_t ck = (NN + N - 1u) / N, k0 = !on ? NN : ln * ck < NN ? ln * ck : NN, k1 = k0 + ck < NN ? k0 + ck : NN;
     uint32_t* const H = s.R + 64u * ln;
     if (on) for (uint32_t h = 0; h < VR_BUCKETS; h++) H[h] = 0u;
+    if (!by_weight) for (uint32_t k = lane; k < s.NN; k += M) { const uint32_t p = s.NP[k]; vr_add(&s.MK[s.WEB[k]], (p >> 16) - (p & 0xFFFFu) + 1u); }      // (points a web occupies)
     sy.sync();
     for (int pass = 0; pass < 2; pass++) {
         for (uint32_t k = k0; k < k1; k++) {
             if ((s.WF[k] & VR_PIN) || (vr_is_local(s, k) && (s.WF[k] & 0xFFu) != VR_MEM)) continue;
             uint64_t v = s.WT[k];
             if (!by_weight) {
-                uint32_t len = 0u;
-                for (uint32_t x = s.LSB[k]; x < s.LSB[k + 1u]; x++) { const uint32_t p = s.NP[s.LST[x]]; len += (p >> 16) - (p & 0xFFFFu) + 1u; }
+                const uint32_t len = s.MK[k];
                 v = (v << 4) / (len ? len : 1u);
             }
             uint32_t e = 0u; while ((v >> e) > 3u) e++;
@@ -1070,6 +1076,7 @@ __host__ __device__ __noinline__ void vr_order(SY& sy, VrS& s, uint32_t lane, bo
             sy.sync();
         }
     }
+    if (!by_weight) { for (uint32_t k = lane; k < NN; k += M) s.MK[k] = 0u; sy.sync(); }
 }
 
 // What the copies of web w would save in each register: SC[0..15], in every lane's view the same.
@@ -1201,10 +1208,11 @@ __host__ __device__ __noinline__ uint32_t vr_evict(SY& sy, VrS& s, uint32_t lane
     }
     more = sy.or_all(more);
     const uint32_t ok = cand & ~hard & ~more;
-    for (uint32_t r = 0; r < 16u; r++) {
+    for (uint32_t r = 0, looks = 0; r < 16u && looks < 5u; r++) {
         if (!((ok >> r) & 1u) || hi[r] == 0u) continue;
         const uint32_t a = lo[r] - 1u, b = hi[r] - 1u;
         if ((s.WF[a] | s.WF[b]) & VR_PIN) continue;
+        looks++;
         const uint32_t fa = all & ~vr_taken(sy, s, lane, a, 1u << r) & ~(1u << r);
         if (!fa) continue;
         const uint32_t fb = (a == b) ? fa : (all & ~vr_taken(sy, s, lane, b, 1u << r) & ~(1u << r));
@@ -1275,7 +1283,7 @@ __host__ __device__ __noinline__ bool vr_assign(SY& sy, VrS& s, uint32_t lane) {
             const uint32_t e = vr_evict(sy, s, lane, w, (O2_CALLER_SAVED | s.saved) & VR_GP);
             if (e != VR_MEM) { c = e; co[c] = 0u; }
         }
-        if (c == VR_MEM && !(s.mode & VR_NODISP)) { VR_COUNT_STEP(3); c = vr_displace(sy, s, lane, w, slot ? gain - (gain >> 2) : 0xFFFFFFFFu); if (c != VR_MEM) co[c] = 0u; }
+        if (c == VR_MEM && !(s.mode & VR_NODISP) && gain >= 2u * VR_ENTRY) { VR_COUNT_STEP(3); c = vr_displace(sy, s, lane, w, slot ? gain - (gain >> 2) : 0xFFFFFFFFu); if (c != VR_MEM) co[c] = 0u; }
         if (c == VR_MEM && !slot) { c = vr_clear(sy, s, lane, w); if (c != VR_MEM) co[c] = 0u; }
 #ifdef VR_WHY
         if (c == VR_MEM && !slot && getenv("VR_SIZES")) vr_stuck(s, w);
