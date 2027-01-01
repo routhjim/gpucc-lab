@@ -7408,9 +7408,10 @@ static bool arch_d_backend_pass(
             "the check did not come to an end" };
         std::vector<IrFuncMeta> hm(total_funcs);
         CUDA_CHECK(cudaMemcpy(hm.data(), d_meta, sizeof(IrFuncMeta) * total_funcs, cudaMemcpyDeviceToHost));
+        if (d_ir_facts == nullptr) out.errors.push_back({UINT32_MAX, "optimiser check: too much in one run for the front-end facts, so the stages that need them (remembered memory, ranges) did not run"});
         for (uint32_t j = 0; j < total_funcs; j++) if (hm[j].chk) {
             char b[256];
-            snprintf(b, sizeof b, "optimiser check: %s (function %u, op %u of %u, registers or slots %x)", what[hm[j].chk < 8u ? hm[j].chk : 0u], j, hm[j].chk_op, hm[j].ir_len, hm[j].chk_regs);
+            snprintf(b, sizeof b, "optimiser check: %s (code %u, function %u, op %u of %u, registers or slots %x)", what[hm[j].chk < 8u ? hm[j].chk : 0u], hm[j].chk, j, hm[j].chk_op, hm[j].ir_len, hm[j].chk_regs);
             out.errors.push_back({UINT32_MAX, b});
         }
     }

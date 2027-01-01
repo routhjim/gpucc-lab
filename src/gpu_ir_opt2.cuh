@@ -6047,10 +6047,23 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
                                            uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e, bool cuts, IrFuncMeta* fm, uint32_t what) {
     if (S == nullptr || fm == nullptr) return;
     #define O2C_X(i) S[O2S_W * (i)]
+    #define O2C_R(i) S[O2S_W * (i) + 1u]   // reachable: o2_unreach_stage leaves NOPs, which seem to fall into the code behind them
     sy.sync();
-    for (uint32_t i = c_s; i < c_e; i++) O2C_X(i) = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) { O2C_X(i) = 0u; O2C_R(i) = (i == 0u) ? 1u : 0u; }
     sy.sync();
     bool again = true;
+    for (uint32_t it = 0; again && it < 400u; it++) {
+        uint32_t my = 0u;
+        for (uint32_t i = c_s; i < c_e; i++) {
+            if (!O2C_R(i)) continue;
+            const uint32_t nx = o2_pre(ops[i], o2_du(ops[i]), n).nx, bt = nx & O2_NX_OUT;
+            if (!(nx & O2_NX_STOP) && i + 1u < n && !O2C_R(i + 1u)) { O2C_R(i + 1u) = 1u; my = 1u; }
+            if (bt && bt != O2_NX_OUT && !O2C_R(bt - 1u)) { O2C_R(bt - 1u) = 1u; my = 1u; }
+        }
+        again = sy.any(my != 0u);
+    }
+    if (!again) again = true;
+    else { o2_check_fail(fm, O2CHK_NOT_DONE, 0u, 0u); return; }
     for (uint32_t it = 0; again && it < 400u; it++) {
         uint32_t my = 0u;
         for (uint32_t i = c_e; i-- > c_s;) {
@@ -6071,11 +6084,12 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
             if (bt == 0u || bt == O2_NX_OUT) continue;
             at = bt - 1u;
         }
-        const uint32_t m = O2C_X(at) & ~L[at];
+        const uint32_t m = O2C_R(at) ? O2C_X(at) & ~L[at] : 0u;
         if (m) { o2_check_fail(fm, what, at, m); break; }
     }
     sy.sync();
     #undef O2C_X
+    #undef O2C_R
 }
 #define O2_CHECK_LIVE(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, false, fm, what); } while (0)
 #define O2_CHECK_CUTS(what) do { if (tgt & O2_TGT_CHECK) o2_check_live(sy, ops, n, L, S, c_s, c_e, true, fm, what); } while (0)
