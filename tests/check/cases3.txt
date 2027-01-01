@@ -179,3 +179,17 @@ int f(struct s *x) { return sizeof x->a; }
 -
 struct s { int a : 3; };
 int f(struct s *x) { return sizeof(x->a + 0); }
+= _Generic without a fitting type | none of the types | 1
+int f(int x) { return _Generic(x, long: 1, char *: 2); }
+-
+int f(int x, const int *p, int a[2]) { return _Generic(x, long: 1, int: 2) + _Generic((const int)1, int: 1) + _Generic(p, int *: 1, const int *: 2) + _Generic(a, int *: 1) + _Generic('a', char: 1, default: 2); }
+= an enumeration value of 1.5 | has to be an integer constant | 1
+enum { A = 1.5 };
+-
+enum { A = (int)1.5, B = A + 2, C = 'x', D = sizeof(int), E = -1, F = 1 ? 2 : 3 };
+= an enumeration value from a variable | has to be an integer constant | 2
+int v;
+enum { A = v };
+-
+int v;
+enum { A = sizeof v };

@@ -1992,7 +1992,6 @@ struct HostVfsBuilder {
             for (const char* n : {"INTMAX", "INTPTR", "PTRDIFF"}) { def(std::string(n) + "_MAX", I[3].sm); def(std::string(n) + "_WIDTH", "64"); }
             for (const char* n : {"UINTMAX", "UINTPTR", "SIZE"}) def(std::string(n) + "_MAX", I[3].um);
             for (const char* n : {"WCHAR", "SIG_ATOMIC"}) { def(std::string(n) + "_MAX", I[2].sm); def(std::string(n) + "_MIN", "(-2147483647 - 1)"); def(std::string(n) + "_WIDTH", "32"); }
-            { const char* const o[] = {"RELAXED", "CONSUME", "ACQUIRE", "RELEASE", "ACQ_REL", "SEQ_CST"}; for (int k = 0; k < 6; k++) pd += std::string("#define __ATOMIC_") + o[k] + " " + std::to_string(k) + "\n"; }
             // float, double, and long double in the 80-bit format
             static const struct { const char *n, *mant, *dig, *dd, *mine, *maxe, *min10, *max10, *max, *min, *eps, *den; } F[] = {
                 {"FLT", "24", "6", "9", "(-125)", "128", "(-37)", "38", "0x1.fffffep+127F", "0x1p-126F", "0x1p-23F", "0x1p-149F"},

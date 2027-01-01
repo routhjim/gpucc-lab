@@ -16,6 +16,8 @@
 // Done only
 //   - in a loop, when the arm is one floating-point copy, into a register or a frame slot, and up to three copies between general
 //     registers, and what it copies is one side of the compare and what it overwrites the other;
+//   - when nothing else in the loop writes the best value: `t = a / b; if (t > limit) t = limit;` is no search. That branch is mostly
+//     guessed right, and without it everything behind waits for both values (power: 6% slower);
 //   - when nothing else in the loop reads the general registers it writes. A conditional move makes its result wait for the
 //     compare; were it the address of the next load, every iteration would wait, where a guessed branch does not (seen in xz).
 // Decisions first, by every lane on the unchanged code, then the rewriting.
@@ -96,9 +98,13 @@ __device__ __noinline__ bool o2n_match(const IrOp* ops, const uint32_t* L, uint3
     for (; e < n && e - ta < O2N_SPAN; e++)
         if ((ops[e].op == IR_JMP || ops[e].op == IR_JCC) && (uint32_t)ops[e].imm <= ci) { h = (uint32_t)ops[e].imm; break; }
     if (h == n || e - h > 2u * O2N_SPAN) return false;
-    if (gdef) for (uint32_t x = h; x <= e; x++) {
-        if (x > i && x < ta) continue;
-        if (ops[x].op != IR_NOP && (o2_du(ops[x]).use & gdef)) return false;
+    for (uint32_t x = h; x <= e; x++) {
+        if ((x > i && x < ta) || ops[x].op == IR_NOP) continue;
+        const O2Du dx = o2_du(ops[x]);
+        if (dx.use & gdef) return false;
+        // the best so far is made anew in the loop: no search, but a limit put on one value
+        if (f.op == IR_MOVAPS_XX ? (dx.def & o2_x(f.r1)) != 0u && x != ci && !(dx.prop & O2P_CALL)
+                                 : o2l_is_store(ops[x].op) && ops[x].r1 == RBP && !ir_has_idx(ops[x]) && (uint32_t)ops[x].imm == (uint32_t)f.imm) return false;
     }
     // ---- the new code ----
     uint32_t m = 0u;
