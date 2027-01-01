@@ -65,7 +65,7 @@ Looked at and left:
 
 - **FreeBench neural** (83%, `Tmatrix[row][i] * v[i]` with a `float **`: "array shape"): with the row pointer taken out by hand 850M -> 441M instructions but only 248M -> 234M cycles (-5.5%):
   the sum stays in the source's order and waits for each addition. gcc: 206M. The next candidate for a small job.
-- **Shootout matrix, Stanford FloatMM** (were 3.6x and 2.6x behind): done, see [vectorize.md](vectorize.md), "A sum inside". Instructions in millions, before, now, gcc -O3: matrix 30858, 15669, 7893; FloatMM 3742, 733, 1013.
+- **Shootout matrix, Stanford FloatMM** (were 3.6x and 2.6x behind): done, see [vectorize.md](vectorize.md), "A sum inside". Instructions in millions, before, now, gcc -O3: matrix 30858, 15669 (13644 with an overlapping last vector), 7893; FloatMM 3742, 733, 1013.
 - **spectral-norm** ("call", 1.56x for gcc): belongs to the table below.
 - **oourafft, pifft** (steps of 2 or 4, "header"): complex groups of elements; gcc gets 1.18x and 1.05x from its vectoriser.
 - **Crystal_Cholesky, ludcmp** (floating-point sums over columns): 5% of the time, at most 1.1x for gcc.
@@ -81,8 +81,8 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 |---|---:|---|---|
 | BenchmarkGame spectral-norm | 4.0 | `eval_A_times_u` | inlined now; `Au[i] += ...` is loaded and stored in every pass (`Au` and `u` may overlap), gcc computes the terms, division included, two at a time and adds them in order |
 | Trimaran enc-pc1 | 2.5 | `code` | (3.3 before `GPUCC_GLOBMEM`) `lea g(%rip),r` in front of every access, 40% of the instructions: gcc has the address in the operand; a store that both arms of an `if` overwrite; 32-byte loop as two vectors |
-| BenchmarkGame recursive | 2.8 | `ack`, `tak`, `fibFP` | recursion inlined, the last call as a jump |
-| CoyoteBench huffbench | 2.5 | `compdecomp` | 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
+| BenchmarkGame recursive | 2.8, now 1.8 | `ack`, `tak`, `fibFP` | recursion inlined, the last call as a jump |
+| CoyoteBench huffbench | 2.5, now 1.15 | `compdecomp` | (before `GPUCC_BITSEL`) 1.3 times the instructions, the rest is wrong guesses: `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` is a branch on random bits, gcc has a `cmov` |
 | BitBench drop3 | 2.5 | `drop_0xx` | 1.5 times the instructions: `unsigned short` values extended after every step, `(x >> 13) >= 4` not seen as the sign of 16 bits |
 | McCat 18-imp | 2.4 | `dfilter` | conditions on the counter, one element in memory per pass |
 | Ptrdist yacr2 | 2.3 | `SegmentFree` | search over a global step |
@@ -92,10 +92,31 @@ Ratio to gcc -O3, one run each, before the last changes; cause as far as the mac
 
 ### Left from the worst programs (2027-01-01)
 
-- **huffbench**: 4.6 times gcc's wrong guesses (1.70e9 to 0.37e9). By hand first: both arms of `if (code & mask) i = 2 * i + 2; else i = 2 * i + 1;` computed, then `cmov`. Every search down a tree by bits has this form.
+- **huffbench**: done (2027-01-01), 65.9e9 to 30.1e9 cycles, gcc 26.2e9; wrong guesses 1.68e9 to 0.36e9, as gcc. A choice by one bit of data is a `cmov` now: `GPUCC_BITSEL`,
+  [combiner.md](combiner.md), "Choices by a bit". Left: 1.3 times gcc's instructions (`bout`, a `char`, is extended after every step; `k = k * 2 + 1` in two instructions).
 - **spectral-norm**: vectorise the terms of an in-order floating-point sum (`int` arithmetic, conversion, division), add them one by one. 74 refused loops have a
   floating-point reduction.
-- **recursive**: 1.9 times the instructions: values saved around every call in the frame, `movslq` of `int` arguments, the last call not a jump.
+- **recursive**: a last call of itself is a jump now ([inlining.md](inlining.md), "The last call is the function itself"), and `int` arguments are not extended any more: 1733 -> 1191 million cycles,
+  4742 -> 4337 million instructions; gcc 646 and 2555. SQLite -0.3%, Lua 0. ackermann -4% instructions (cycles the same), treesort -7% instructions, -6% cycles, towers -4% instructions (cycles the same).
+- **What calls cost** (`scripts/gccstudy/calls.py`; millions of executed instructions, sampled, gcc -O3 / gpucc before this change). Entry: saving and restoring callee-saved registers, making the frame. Across: loads and
+  stores of frame values that live over a call.
+
+  | | all | entry | across | call, ret |
+  |---|---|---|---|---|
+  | SQLite | 4146 / 5597 | 321 / 683 | 362 / 506 | 107 / 252 |
+  | Lua | 1652 / 2101 | 32 / 58 | 0 / 19 | 12 / 12 |
+  | recursive | 2553 / 4740 | 434 / 505 | 445 / 1287 | 142 / 374 |
+  | ackermann | 1063 / 2324 | 264 / 627 | 98 / 273 | 42 / 283 |
+  | McGill queens | 3563 / 8050 | 55 / 62 | 201 / 1390 | 68 / 11 |
+  | perimeter | 1735 / 3708 | 131 / 435 | 184 / 145 | 94 / 133 |
+  | richards | 3945 / 5808 | 17 / 346 | 0 / 0 | 114 / 278 |
+
+  In SQLite the three columns are 650 of the 1450 million instructions of the gap, and entry with call and return is 510 of them: functions gcc inlines (`sqlite3Parser` and the `yy_` functions, `sqlite3VdbeAddOp3`,
+  `sqlite3DbMallocRawNN`). Saved registers that live across calls are the smaller part there (144). In Lua none of it matters.
+- **Next, not started**: (1) queens, `find`: 1390 across calls and 1711 other frame accesses, by far the worst case of values not in callee-saved registers; look there first. (2) `tak` after this change: it saves five registers at
+  the entry, on the short way too (entry 505 -> 892), and still stores and loads `-0x48(%rbp)` and `-0x58(%rbp)` around each call in the inner loop. (3) `ack` pushes five registers in front of `x == 0`: saving on the
+  paths that need it does not reach this. (4) `movslq` of a value that only the next turn of the loop reads (`ack`, `add $1,%esi; movslq`). (5) fibFP keeps its values in the frame since every XMM register is
+  lost in a call; gcc has the same.
 - **Wrong code, open, older than this work**: `__asm__ volatile("addl $5, %0" : "+m"(*pi) : : "memory")` with a global `int *pi` uses `pi(%rip)`, the pointer itself, as the operand
   (not with `-fPIC`; a parameter `p` is right).
 - **Measuring**: `sweep.py` keeps the objects of an earlier run and does not see `GPUCC_*`: remove `<scratch>/b_*` before comparing two settings. MiBench typeset belongs into every round: it

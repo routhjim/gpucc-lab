@@ -11,6 +11,7 @@ ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; fail=1; }
 R=$PWD/tests/hip/grun.sh
 python3 $T/fuzz_block.py $G 1 6 > $W/fblk.log 2>&1 && ok "straight-line code: $(tail -1 $W/fblk.log)" || { bad "fuzz_block"; tail -5 $W/fblk.log; }
+python3 $T/fuzz_words.py $G 1 6 > $W/fwd.log 2>&1 && ok "lanes of 16 bits: $(tail -1 $W/fwd.log)" || { bad "fuzz_words"; tail -5 $W/fwd.log; }
 cc() { $R 120 $G "$@" 2>$W/cc.err; }   # gpucc; its stderr (the report) is kept in cc.err
 
 # 1. the instruction table: every row, several operand combinations, against objdump
@@ -120,6 +121,8 @@ gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/outer.c -o $W/ou.gc
 [ -x $W/ou.vec ] && timeout 60 $W/ou.vec | cmp -s - $W/ou.ref && [ "$(grep -c "one lane per" $W/ou.rep)" -ge 6 ] && ! grep ": no_" $W/ou.rep | grep -q "one lane per" && ok "sums inside, lanes over the loop around them" || bad "sums inside, lanes over the loop around them"
 GPUCC_VECTOR_INTERCHANGE=0 cc -fvectorize-report $T/outer.c -o $W/ou.all; [ -x $W/ou.all ] && timeout 60 $W/ou.all | cmp -s - $W/ou.ref && [ "$(grep -c "one lane per" $W/cc.err)" -ge 20 ] && ok "sums inside, every form with lanes" || bad "sums inside, every form with lanes"
 GPUCC_VECTOR_OUTER=0 cc -fvectorize-report $T/outer.c -o $W/ou.off; [ -x $W/ou.off ] && timeout 60 $W/ou.off | cmp -s - $W/ou.ref && ! grep -q "one lane per" $W/cc.err && ok "sums inside, off" || bad "sums inside, off"
+gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/outerlap.c -o $W/ol.gcc && $W/ol.gcc > $W/ol.ref; cc -fvectorize-report $T/outerlap.c -o $W/ol.vec; [ -x $W/ol.vec ] && timeout 60 $W/ol.vec | cmp -s - $W/ol.ref && [ "$(grep -c "one lane per" $W/cc.err)" -ge 25 ] && ok "sums inside, the last columns" || bad "sums inside, the last columns"
+GPUCC_VECTOR_INTERCHANGE=0 cc -fvectorize-report $T/outerlap.c -o $W/ol.all; [ -x $W/ol.all ] && timeout 60 $W/ol.all | cmp -s - $W/ol.ref && [ "$(grep -c "one lane per" $W/cc.err)" -ge 65 ] && ok "sums inside, the last columns, every form with lanes" || bad "sums inside, the last columns, every form with lanes"
 # 7b2. index temporaries, loops that count down; look-alikes stay as they are
 gcc -O1 -fwrapv -fno-strict-aliasing -w $T/index.c -o $W/ix.gcc && $W/ix.gcc > $W/ix.ref; cc -fvectorize-report $T/index.c -o $W/ix.vec; cp $W/cc.err $W/ix.rep
 [ -x $W/ix.vec ] && timeout 60 $W/ix.vec | cmp -s - $W/ix.ref && [ "$(grep -cE ": v_.*(index temporar|from the lowest element up).*elements per vector" $W/ix.rep)" = 16 ] && ! grep ": n_" $W/ix.rep | grep -q "elements per vector" && ok "index temporaries, counting down" || bad "index temporaries, counting down"

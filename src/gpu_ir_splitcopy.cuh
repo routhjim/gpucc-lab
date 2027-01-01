@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================
 // A copy of 8 bytes into a local of which only parts are read is made in two halves (O2_SW_SPLIT; GPUCC_SPLITCOPY=0 switches it off). docs/gaps.md.
-// Included by gpu_ir_opt2.cuh; opt2_run calls o2x_stage while the fact words of the accesses are still there.
+// Included by gpu_ir_opt2.cuh; opt2_run calls o2sc_stage while the fact words of the accesses are still there.
 //
 //     struct { int find; unsigned bits; } const t = table[symbol];      mov r,[table + symbol * 8]; mov [t],r;   then  mov e,[t + 4]  and  movsxd f,[t]
 //
@@ -14,13 +14,13 @@
 //   - the copy is a load and a store next to each other, and nothing volatile was named in the statement (IRF_NONVOL: the number of accesses changes);
 //   - two IR_NOP in the same straight run make room for the two ops.
 // ============================================================
-#define O2X_REACH 400u      // how far away the room may be, in IR ops
-#define O2X_LOOK  1000u     // how far the reads are looked for, in IR ops
+#define O2SC_REACH 400u      // how far away the room may be, in IR ops
+#define O2SC_LOOK  1000u     // how far the reads are looked for, in IR ops
 
 // What is read of the 8 bytes at [rbp + d], written by op j
-__device__ __noinline__ bool o2x_parts(const IrOp* ops, uint32_t n, uint32_t j, int64_t d) {
+__device__ __noinline__ bool o2sc_parts(const IrOp* ops, uint32_t n, uint32_t j, int64_t d) {
     bool upper = false;
-    for (uint32_t x = j + 1u; x < n && x - j <= O2X_LOOK; x++) {
+    for (uint32_t x = j + 1u; x < n && x - j <= O2SC_LOOK; x++) {
         const IrOp o = ops[x];
         const int64_t m = (int64_t)(int32_t)(int64_t)o.imm;
         if (o.op == IR_FRAME_KILL) { if (o.r1 == 0u && d < m) return upper; continue; }
@@ -41,7 +41,7 @@ __device__ __noinline__ bool o2x_parts(const IrOp* ops, uint32_t n, uint32_t j, 
     return upper;
 }
 // The op that loads what the store at op j writes, or n: in front of it, with nothing in between.
-__device__ __forceinline__ uint32_t o2x_load(const IrOp* ops, const uint32_t* F, uint32_t n, uint32_t j) {
+__device__ __forceinline__ uint32_t o2sc_load(const IrOp* ops, const uint32_t* F, uint32_t n, uint32_t j) {
     const IrOp s = ops[j];
     if (s.op != IR_MOV_MR64 || s.r1 != RBP || s.r2 > 15u || ir_has_idx(s) || (s.flags & 0x31u) || ((int64_t)s.imm & 3ll) || (int64_t)s.imm > -8ll || !irf_nonvol(F[j])) return n;
     uint32_t i = j;
@@ -54,9 +54,9 @@ __device__ __forceinline__ uint32_t o2x_load(const IrOp* ops, const uint32_t* F,
     return n;
 }
 // Makes room for two ops right behind op j; the ops between it and the room move.
-__device__ __noinline__ bool o2x_room(IrOp* __restrict__ ops, uint32_t* __restrict__ F, uint32_t n, uint32_t j) {
+__device__ __noinline__ bool o2sc_room(IrOp* __restrict__ ops, uint32_t* __restrict__ F, uint32_t n, uint32_t j) {
     uint32_t at[2], k = 0u;
-    for (uint32_t x = j + 1u; x < n && x - j < O2X_REACH && k < 2u; x++) {
+    for (uint32_t x = j + 1u; x < n && x - j < O2SC_REACH && k < 2u; x++) {
         if ((ops[x].flags & 1u) || ops[x].op == IR_CLABEL || (x + 1u < n && o2u_end(ops[x]))) break;
         if (ops[x].op == IR_NOP) at[k++] = x;
     }
@@ -70,11 +70,11 @@ __device__ __noinline__ bool o2x_room(IrOp* __restrict__ ops, uint32_t* __restri
 }
 // Returns whether the function changed. L and P are made anew then.
 template <class SY>
-__device__ __noinline__ bool o2x_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S,
+__device__ __noinline__ bool o2sc_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S,
                                        uint32_t* __restrict__ F, uint32_t c_s, uint32_t c_e) {
     uint32_t my = 0u;
     for (uint32_t i = c_s; i < c_e; i++) S[O2S_W * i] = 0u;      // 1: a copy to be split (an op that moves was looked at before)
-    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_MOV_MR64 && o2x_load(ops, F, n, i) != n && o2x_parts(ops, n, i, (int64_t)ops[i].imm)) { my = 1u; S[O2S_W * i] = 1u; }
+    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_MOV_MR64 && o2sc_load(ops, F, n, i) != n && o2sc_parts(ops, n, i, (int64_t)ops[i].imm)) { my = 1u; S[O2S_W * i] = 1u; }
     if (!sy.any(my != 0u)) return false;
     // (liveness is looked at in front of the first change; a run belongs to the lane that holds its first op)
     o2l_marks(sy, ops, n, c_s, c_e);
@@ -88,7 +88,7 @@ __device__ __noinline__ bool o2x_stage(SY& sy, IrOp* __restrict__ ops, uint32_t 
         // from the end back: what has moved lies behind, and L fits what is in front
         for (uint32_t j = e; j-- > t;) {
             if (!S[O2S_W * j]) continue;
-            const uint32_t i = o2x_load(ops, F, n, j);
+            const uint32_t i = o2sc_load(ops, F, n, j);
             if (i == n || i < t || j + 1u >= e) continue;
             const IrOp l = ops[i], s = ops[j];
             // the upper half first, in the same register if the address does not need it; then the lower one, or all 8 bytes again if somebody reads the register
@@ -101,7 +101,7 @@ __device__ __noinline__ bool o2x_stage(SY& sy, IrOp* __restrict__ ops, uint32_t 
                 if (k == 9u) continue;
                 T = FREE[k];
             }
-            if (!o2x_room(ops, F, n, j)) continue;
+            if (!o2sc_room(ops, F, n, j)) continue;
             IrOp a = l, b = s;
             const uint32_t fl = F[i], fs = F[j];
             a.op = IR_MOV_RM32; a.r1 = T; a.imm = (uint64_t)((int64_t)l.imm + 4); ops[i] = a;

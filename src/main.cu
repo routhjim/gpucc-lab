@@ -146,6 +146,7 @@ struct CliOpts {
     bool clone = !(getenv("GPUCC_CLONE") && getenv("GPUCC_CLONE")[0] == '0');   // one copy of a static function per set of constant arguments (clone_rewrite.hpp)
     bool vector_lap = !(getenv("GPUCC_VECTOR_LAP") && getenv("GPUCC_VECTOR_LAP")[0] == '0');      // the remainder of a loop as one overlapping vector
     bool vector_index = !(getenv("GPUCC_VECTOR_INDEX") && getenv("GPUCC_VECTOR_INDEX")[0] == '0');  // `k = i + n * j; x[k]`
+    bool vector_word = !(getenv("GPUCC_VECTOR_WORD") && getenv("GPUCC_VECTOR_WORD")[0] == '0');  // lanes of 16 bits where the values fit
     bool vector_outer = !(getenv("GPUCC_VECTOR_OUTER") && getenv("GPUCC_VECTOR_OUTER")[0] == '0');  // vectors over the loop around a sum
     bool vector_down = !(getenv("GPUCC_VECTOR_DOWN") && getenv("GPUCC_VECTOR_DOWN")[0] == '0');     // loops that count down
     bool vector_counter = !(getenv("GPUCC_VECTOR_COUNTER") && getenv("GPUCC_VECTOR_COUNTER")[0] == '0');      // the loop counter as a value, a plain number as a condition
@@ -171,7 +172,7 @@ struct CliOpts {
     bool fast_math = false, cpu_named = false, std_iso = false;   // -ffast-math; -march=znver4, -march=native or -mfma; -std=c11, -ansi and the like (not gnu11)
     // May a*b+c become one fused operation? gcc's rules; without any of these options no, so that results are those of plain x86-64.
     bool contract() const { return target.fma && !opt_level0 && (fp_contract >= 0 ? fp_contract == 1 : fast_math || (cpu_named && !std_iso)); }
-    uint8_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
+    uint16_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
     std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
     // it only takes effect in hosted builds, not with -mcmodel=kernel.
@@ -367,7 +368,7 @@ static void cli_target_finish(CliOpts& opt) {
         | inl_tune_bits(t.inline_max_toks, 32u, CF_INL_MAXTOK_SHIFT) | inl_tune_bits(t.inline_budget, 256u, CF_INL_BUDGET_SHIFT);
     gpucc_target() = t;
     gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
-    if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint8_t)strtoul(e, nullptr, 0);
+    if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint16_t)strtoul(e, nullptr, 0);
     gpucc_target_cfg_ref().fe_off = opt.fe_off;
     if (opt.contract() && cf_target_ext(opt.compile_flags)) gpucc_target_cfg_ref().isa |= TGT_FP_CONTRACT;
 }
@@ -437,17 +438,19 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-mcmodel=kernel") { opt.compile_flags |= CF_KERNEL_MODEL; }
         else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
         else if (a == "-fPIE" || a == "-fpie" || a == "-fno-PIE" || a == "-fno-pie") {   // (the code is the same: it fits both kinds of program)
-            opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+            opt.fe_off &= (uint16_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a.rfind("-fvisibility=", 0) == 0) {
             const std::string v = a.substr(13);
             if (v != "default" && v != "hidden" && v != "protected" && v != "internal") { fprintf(stderr, "gpucc: error: unknown visibility '%s'\n", v.c_str()); return false; }
             opt.visibility = v == "hidden" ? 2u : v == "protected" ? 3u : v == "internal" ? 4u : 0u;
         }
         else if (a == "-fwrapv" || a == "-fno-strict-overflow") { opt.fe_off |= FE_NO_WIDE_INDEX; }
-        else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint8_t)~FE_NO_WIDE_INDEX; }
+        else if (a == "-fno-wrapv" || a == "-fstrict-overflow") { opt.fe_off &= (uint16_t)~FE_NO_WIDE_INDEX; }
+        else if (a == "-fno-optimize-sibling-calls") { opt.fe_off |= FE_NO_TAIL_LOOP; }
+        else if (a == "-foptimize-sibling-calls") { opt.fe_off &= (uint16_t)~FE_NO_TAIL_LOOP; }
         else if (a == "-frounding-math") { opt.fe_off |= FE_NO_FP_FOLD; }
-        else if (a == "-fno-rounding-math") { opt.fe_off &= (uint8_t)~FE_NO_FP_FOLD; }
-        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint8_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+        else if (a == "-fno-rounding-math") { opt.fe_off &= (uint16_t)~FE_NO_FP_FOLD; }
+        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint16_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
         else if (a == "-fcommon") { opt.fcommon = true; }
@@ -1348,7 +1351,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
-                                          (opt.target.fma ? 0 : 128) | (opt.contract() ? 1 << 20 : 0) | (opt.fp_contract == 0 ? 1 << 21 : 0) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024) | (opt.vector_walk ? 0 : 2048) | (opt.vector_members ? 0 : 4096) | (opt.vector_counter ? 0 : 8192) | (opt.vector_lap ? 0 : 16384) | (opt.vector_block ? 0 : 65536) | (opt.vector_index ? 0 : 131072) | (opt.vector_down ? 0 : 262144) | (opt.vector_outer ? 0 : 524288)) : 0);
+                                          (opt.target.fma ? 0 : 128) | (opt.contract() ? 1 << 20 : 0) | (opt.fp_contract == 0 ? 1 << 21 : 0) | (opt.vector_interchange ? 0 : 256) | (opt.vector_tight ? 0 : 512) | (opt.clone ? 0 : 1024) | (opt.vector_walk ? 0 : 2048) | (opt.vector_members ? 0 : 4096) | (opt.vector_counter ? 0 : 8192) | (opt.vector_lap ? 0 : 16384) | (opt.vector_block ? 0 : 65536) | (opt.vector_index ? 0 : 131072) | (opt.vector_down ? 0 : 262144) | (opt.vector_outer ? 0 : 524288) | (opt.vector_word ? 0 : 1 << 22)) : 0);
         {   // small pointers: only with every file of the program in this wave
             Ptr32Request& rq = gpu_frontend_ptr32(); rq = Ptr32Request{};
             if (opt.only_if_taken) rq.none = nothing_taken;
