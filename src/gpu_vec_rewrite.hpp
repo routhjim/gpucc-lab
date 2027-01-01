@@ -213,6 +213,8 @@ struct Temp { std::string name; Kind k; int reg = -1; std::string type_text; boo
     bool assigned = true;     // while parsing: on every path of the iteration up to here
     bool mask = false;        // the condition of an `if`
 };
+static constexpr const char* IN_ORDER = "added up in the order of the source";     // (report: a floating-point sum without leave to reorder)
+
 struct Stmt {
     enum K { STORE, REDUCE, TEMPSET, ISTORE } k;
     int iref = -1;            // ISTORE: the invariant element assigned; REDUCE: the promoted element it accumulates into, or -1
@@ -225,6 +227,7 @@ struct Stmt {
     Kind lane = K_NONE;       // REDUCE: kind of the accumulator's lanes
     int temp = -1;            // TEMPSET
     bool count = false;       // REDUCE of the constant 1 under a condition
+    bool ordered = false;     // REDUCE: a floating-point sum added up in the order of the source, lane by lane
     bool sad = false;         // REDUCE: acc += abs(a[i] - b[i]) over unsigned bytes: vpsadbw on the refs sad_a, sad_b
     int sad_a = -1, sad_b = -1;
     bool cond_store = false;  // STORE made from an assignment under a condition (one source statement or two)
@@ -1309,6 +1312,19 @@ private:
     void step_cols() {
         for (auto& r : refs) if (r.col) { const std::string g = pname + std::to_string(r.group); body += g + "Q += " + g + "DV; "; }
     }
+    // The same expression over the same elements (nothing is stored while an expression is evaluated).
+    bool same_value(int a, int b) const {
+        if (a == b) return true;
+        if (a < 0 || b < 0) return false;
+        const Node &x = N[a], &y = N[b];
+        if (x.op != y.op || x.k != y.k || x.inv != y.inv || x.ref != y.ref || x.ival != y.ival || x.name != y.name || x.assign != y.assign || x.negated != y.negated) return false;
+        if (x.inv) return ntext(a) == ntext(b);
+        switch (x.op) {
+            case Node::REF: case Node::TEMP: return true;
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::NEG: case Node::CONV: case Node::ABS: return same_value(x.a, y.a) && same_value(x.b, y.b) && same_value(x.c, y.c);
+            default: return false;
+        }
+    }
     R gen(int n) {
         if (fail) return {0, false};
         const Node& nd = N[n];
@@ -1435,6 +1451,13 @@ private:
                     in = sk == K_U32 ? VI_VPMULUDQ : VI_VPMULDQ;
                 }
                 if (in < 0) { bad("operation not available for this element type"); return {0, false}; }
+                if (kfloat(k) && N[na].op != Node::REF && !N[na].inv && same_value(na, nb)) {      // (x - y) * (x - y): one difference
+                    R a = gen(na);
+                    if (fail) return {0, false};
+                    const int r = a.owned ? a.r : alloc(false);
+                    ins(body, in, L(k), r, a.r, a.r, 0);
+                    return {r, true};
+                }
                 const bool comm = nd.op != Node::SUB && nd.op != Node::DIV;
                 if (comm && foldable(na, k) && !foldable(nb, k)) std::swap(na, nb);
                 R a = gen(na);
@@ -1538,6 +1561,15 @@ private:
         if (nd.inv && nd.op != Node::CONV) return;
         if (nd.op == Node::REF) { ref_uses[nd.ref]++; return; }
         count_refs(nd.a); count_refs(nd.b); count_refs(nd.c);
+    }
+    // Is there something to compute for this value besides loading and converting it?
+    bool computes(int n) const {
+        if (n < 0 || N[n].inv) return false;
+        switch (N[n].op) {
+            case Node::ADD: case Node::SUB: case Node::MUL: case Node::DIV: case Node::SQRT: case Node::COND: return true;
+            case Node::CONV: case Node::CAST: case Node::NEG: case Node::ABS: return computes(N[n].a);
+            default: return false;
+        }
     }
     void max_size(int n, int& mx, bool under_conv) const {
         if (n < 0) return;
@@ -2538,7 +2570,15 @@ private:
                     const Kind c = kcommon(ak, N[v].k);
                     if ((st.op == 'M' || st.op == 'm') && kint(c) && ksize(c) != 4) { bad("64-bit minimum or maximum"); return false; }
                     if ((st.op == 'M' || st.op == 'm') && ksize(ak) < 4) { bad("minimum or maximum kept in 8 or 16 bits"); return false; }   // (every step would cut the value)
-                    if (kfloat(c)) { if (!opt.fp_reassoc || ak != c) { bad("floating-point reduction (needs -fvectorize-fp-reassoc)"); return false; } }
+                    if (kfloat(c)) {
+                        if (ak != c) { bad("floating-point reduction that is rounded to a narrower type"); return false; }
+                        // Without leave to reorder: the terms in vectors, their sum one lane after the other, in the order of the source.
+                        // That pays when there is something to compute besides the sum.
+                        if (!opt.fp_reassoc) {
+                            if ((st.op != '+' && st.op != '-') || st.cond >= 0 || !computes(v)) { bad("floating-point reduction (needs -fvectorize-fp-reassoc)"); return false; }
+                            st.ordered = true;
+                        }
+                    }
                     else if (!kint(ak)) { bad("accumulator type"); return false; }
                     if (c == K_F32 || c == K_F64) { if (st.op != '+' && st.op != '-' && st.op != 'M' && st.op != 'm') { bad("accumulator operation"); return false; } }
                     st.count = st.cond >= 0 && N[v].op == Node::LIT && N[v].ival == 1 && (st.op == '+' || st.op == '-') && kint(c);
@@ -2554,6 +2594,11 @@ private:
             }
             // one operation and one lane kind per accumulator; the accumulator appears nowhere else
             for (auto& a : accs) {
+                int terms = 0; bool inorder = false;
+                for (auto& st : stmts) if (st.k == Stmt::REDUCE && st.acc == a) { terms++; inorder |= st.ordered; }
+                // Elements that are not next to each other have to be put together one by one: that costs what the vector saves (durbin, gramschmidt).
+                if (inorder && std::any_of(refs.begin(), refs.end(), [](const auto& r) { return r.col; })) { bad("floating-point sum in order over elements that are not consecutive"); return false; }
+                if (inorder && terms > 1) { bad("floating-point sum of several terms an iteration"); return false; }
                 char op = 0; Kind lk = K_NONE;
                 for (auto& st : stmts) if (st.k == Stmt::REDUCE && st.acc == a) {
                     const char o = st.op == '-' ? '+' : st.op;
@@ -2632,7 +2677,7 @@ private:
                 return true;
             }
             // ---- generate: most vectors per pass first, fewer when the registers run out ----
-            const int want = !temps.empty() ? 1 : opt.unroll > 0 ? opt.unroll : (has_store ? 2 : 4);
+            const int want = !temps.empty() ? 1 : opt.unroll > 0 ? opt.unroll : std::any_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.ordered; }) ? 1 : (has_store ? 2 : 4);      // (the additions of a sum in order wait for each other whatever the number of vectors)
             for (unroll = want;; unroll >>= 1) {
                 if (generate(unroll, keep_last, vec)) break;
                 if (unroll <= 1) { bad("out of vector registers"); return false; }
@@ -2845,6 +2890,7 @@ private:
             else if (unroll > 1) what += " x" + std::to_string(unroll);
             if (sad_mode) what += " (vpsadbw)";
             what += ", " + std::to_string(refs.size()) + " array reference(s), " + std::to_string(accs.size()) + " reduction(s), ";
+            if (std::any_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.ordered; })) what += std::string(IN_ORDER) + ", ";
         } else {
             what = "loop over " + var + ": scalar loop (no vector loop: " + vec_why + "), ";
         }
@@ -2948,6 +2994,29 @@ private:
                 }
                 ins(body, VI_VPADDQ, wide ? 1 : 0, ar, ar, a, 0);
                 release(a, true);
+            } else if (st.ordered) {
+                R v = gen(st.val);
+                if (fail) return false;
+                const bool d = lk == K_F64;
+                const int add = st.op == '-' ? (d ? VI_VSUBSD : VI_VSUBSS) : (d ? VI_VADDSD : VI_VADDSS), nb = bytes(lk);
+                if (nb < 16) { bad("vector width"); return false; }
+                const int u = alloc(false);
+                auto half = [&](int x) {                              // the lanes of 16 bytes, lowest first
+                    ins(body, add, 0, ar, ar, x, 0);
+                    if (d) { ins(body, VI_VUNPCKHPD, 0, u, x, x, 0); ins(body, add, 0, ar, ar, u, 0); return; }
+                    ins(body, VI_VMOVSHDUP, 0, u, 0, x, 0); ins(body, add, 0, ar, ar, u, 0);
+                    ins(body, VI_VMOVHLPS, 0, u, x, x, 0); ins(body, add, 0, ar, ar, u, 0);
+                    ins(body, VI_VMOVSHDUP, 0, u, 0, u, 0); ins(body, add, 0, ar, ar, u, 0);
+                };
+                half(v.r);
+                if (nb == 32) {
+                    const int t = v.owned ? v.r : alloc(false);
+                    ins(body, VI_VEXTRACTF128, 1, t, v.r, 0, 1);
+                    half(t);
+                    if (!v.owned) release(t, true);
+                }
+                release(u, true); release(v.r, v.owned);
+                if (fail) return false;
             } else if (st.count) {
                 R m = gen(st.cond);
                 if (fail) return false;
@@ -3011,12 +3080,14 @@ private:
         std::map<std::string, std::vector<int>> acc_reg;
         std::map<std::string, Kind> acc_lane;
         std::map<std::string, char> acc_op;
+        std::set<std::string> in_order;                  // floating-point sums that keep the order of the source
         for (auto& st : stmts) if (st.k == Stmt::REDUCE && !acc_reg.count(st.acc)) {
             acc_lane[st.acc] = st.lane; acc_op[st.acc] = st.op == '-' ? '+' : st.op;
-            for (int c = 0; c < nacc; c++) {
+            for (int c = 0; c < (st.ordered ? 1 : nacc); c++) {
                 const int r = alloc(true);
                 if (fail) return false;
                 acc_reg[st.acc].push_back(r);
+                if (st.ordered) { in_order.insert(st.acc); ins(pre, VI_BCAST, L(st.lane), r, 0, 0, kvk(st.lane), "(" + st.acc + ")"); continue; }      // goes on with the sum so far
                 if (st.op == '&') ins(pre, VI_VPCMPEQD, wide ? 1 : 0, r, r, r, 0);
                 else if (st.op == 'M' || st.op == 'm') ins(pre, VI_BCAST, L(st.lane), r, 0, 0, kvk(st.lane), "(" + st.acc + ")");   // every lane starts at the current value
                 else ins(pre, VI_VPXOR, wide ? 1 : 0, r, r, r, 0);
@@ -3043,6 +3114,11 @@ private:
         for (auto& ir : inv_reg) release(ir.second, true);   // the invariants are dead after the loop
         if (ones_reg >= 0) release(ones_reg, true);
         for (auto& ar : acc_reg) {
+            if (in_order.count(ar.first)) {                            // the sum is complete, in the lowest lane
+                post += ar.first + " = __builtin_gpucc_vec(" + std::to_string((int)VI_OUT) + ",0,0," + std::to_string(ar.second[0]) + ",0," + std::to_string((int)kvk(acc_lane[ar.first])) + "); ";
+                release(ar.second[0], true);
+                continue;
+            }
             const Kind lk = acc_lane[ar.first];
             const char op = acc_op[ar.first];
             const bool f = kfloat(lk), q = ksize(lk) == 8;
@@ -3167,7 +3243,7 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
             if (nr.split) continue;
             const std::string tag = " @" + std::to_string(spans[x].mid_b + nr.inner_rel);
             bool vec = false;
-            for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos;
+            for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos && line.find(IN_ORDER) == std::string::npos;      // (a sum in order is not worth an exchange)
             if (!vec) drop.push_back(spans[x].orig_b);
         }
         if (drop.size() > before) { Options o = opt; o.keep_from = drop; return rewrite(src, out, o, report); }   // (each round drops at least one)
