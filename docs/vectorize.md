@@ -187,6 +187,9 @@ value is the same). Because that moves the write of `errno`, a loop with `sqrt` 
 when it touches `int` or character elements through a pointer (such an lvalue could be `errno`
 itself). `sqrt` under a condition is not recognised.
 
+**Averages of bytes** `d[i] = (a[i] + b[i] + 1) >> 1` over `unsigned char`, also nested (`(((a+b+1)>>1) + ((c+d+1)>>1) + 1) >> 1`), use
+`vpavgb`, 8 elements at a time from a count of 8 on: blocks in video code are 8 or 16 wide (x264 1.40 -> 1.31 times gcc's cycles). Test: `tests/hip/byteavg.c`.
+
 **Sums of absolute differences** `s += abs(a[i] - b[i])` over `unsigned char` elements use
 `vpsadbw`, 32 elements per vector (x264's SAD).
 
