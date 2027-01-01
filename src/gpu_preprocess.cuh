@@ -742,6 +742,13 @@ __device__ __noinline__ void pp_copy_long(char* d, const char* s, uint32_t take)
     for (; i < take; i++) d[i] = s[i];
 }
 
+// A macro name met inside its own expansion stays as it is for good, wherever its token goes afterwards (C11 6.10.3.4): into the argument
+// of another macro, through that one's expansion, into the next argument. The expander works on text, so the mark is a
+// character behind the name that counts as part of it: no macro has such a name, and nobody has to look for the mark. # and ##
+// take it off (the result of ## is a new token), and it becomes a space at the end.
+static constexpr char PP_PAINT = '\x01';
+__host__ __device__ __forceinline__ bool pp_cont_ch(unsigned char c) { return is_ident_cont_ch(c) || c == (unsigned char)PP_PAINT; }
+
 struct PpOutBuf {
     char*    buf;
     uint32_t cap;
@@ -791,7 +798,7 @@ __device__ __forceinline__ bool hideset_contains(const int32_t* hs, int hs_len, 
 // 256-byte character class LUT in constant cache (1-cycle L1C hit vs 15 serial branches!)
 // 0=PASS (emit verbatim), 1=IDENT_START (a-zA-Z_$), 2=DIGIT (0-9), 3=SPECIAL (\0,\n,\\,/,\",')
 static __device__ __constant__ const uint8_t PP_CC[256] = {
-    3,0,0,0,0,0,0,0, 0,0,3,0,0,0,0,0, // 0x00..0x0F (\0=3, \n=3)
+    3,2,0,0,0,0,0,0, 0,0,3,0,0,0,0,0, // 0x00..0x0F (\0=3, PP_PAINT=2, \n=3)
     0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, // 0x10..0x1F
     0,0,3,0,1,0,0,3, 0,0,0,0,0,0,0,3, // 0x20..0x2F ("=3, $=1, '=3, /=3)
     2,2,2,2,2,2,2,2, 2,2,0,0,0,0,0,0, // 0x30..0x3F (0-9=2)
@@ -931,6 +938,10 @@ __device__ __noinline__ void pp_ccache_store(
     ce.tag = cc->seq; ce._pad = 0u;
 }
 
+// The state in front of ch when one / stands there: a division unless ch makes it a comment. ch then counts as code like any other (a
+// parenthesis: `x/(y + z)`)
+__device__ __forceinline__ uint8_t pp_after_slash(uint8_t st, unsigned char ch) { return st == S_SLASH && ch != '/' && ch != '*' ? (uint8_t)S_CODE : st; }
+
 // Packed invariant context for pp_expand_buffer & pp_substitute_and_expand
 // (1 register instead of 28 ABI parameter registers -> slashes recursive stack spills!)
 struct PpExpCtx {
@@ -952,6 +963,7 @@ struct PpExpCtx {
     const char*        root_out_buf;
     int                min_hs_hit;
     uint64_t           call_exp_bloom[4];
+    bool               painted;      // there is a PP_PAINT in some text of this expansion
 };
 
 // Forward declaration
@@ -967,7 +979,7 @@ __device__ __noinline__ bool pp_is_clean_span(const char* s, uint32_t len) {
     if (len < 128u) return false;
     uint32_t e = len;
     while (e > 0 && is_space_ch((unsigned char)s[e - 1])) e--;
-    if (e == 0 || is_ident_cont_ch((unsigned char)s[e - 1])) return false;
+    if (e == 0 || pp_cont_ch((unsigned char)s[e - 1])) return false;
     int pd = 0;
     uint32_t i = 0;
     while (i < e) {
@@ -1036,7 +1048,7 @@ __device__ __forceinline__ bool pp_slice_needs_expand(
             k++;
             while (k < len) {
                 unsigned char nc = (unsigned char)s[k];
-                if (is_ident_cont_ch(nc) || nc == '.') {
+                if (pp_cont_ch(nc) || nc == '.') {
                     if ((!hex && (nc == 'e' || nc == 'E')) || (hex && (nc == 'p' || nc == 'P'))) {
                         k++;
                         if (k < len && (s[k] == '+' || s[k] == '-')) k++;
@@ -1051,7 +1063,7 @@ __device__ __forceinline__ bool pp_slice_needs_expand(
             uint64_t ih = 14695981039346656037ULL;
             ih ^= c; ih *= 1099511628211ULL;
             uint32_t j = k + 1;
-            while (j < len && is_ident_cont_ch((unsigned char)s[j])) {
+            while (j < len && pp_cont_ch((unsigned char)s[j])) {
                 ih ^= (unsigned char)s[j++]; ih *= 1099511628211ULL;
             }
             uint32_t ilen = j - k;
@@ -1097,6 +1109,7 @@ __device__ __noinline__ void pp_emit_arg_stringified(
         bool in_str = false, in_chr = false, prev_sp = false;
         for (uint32_t k = 0; k < al; k++) {
             char ch = a[k];
+            if (ch == PP_PAINT && !in_str && !in_chr) continue;
             if (!in_str && !in_chr && is_space_ch((unsigned char)ch)) {
                 if (!prev_sp) { dst.putc(' '); prev_sp = true; }
                 continue;
@@ -1142,6 +1155,19 @@ __device__ __forceinline__ int pp_find_param_idx(
 
 // Lean standalone template expander for VMD_FUNC_NO_RESCAN with pre-compiled VfsNrSeg segments
 // (extracted out of pp_substitute_and_expand to eliminate 140B of stack arrays from every recursive frame!)
+// An operand of ##: the token that the left side is joined to loses its mark, for together they are a new one. Joined to nothing, the left side keeps its own
+__device__ __noinline__ void pp_put_pasted(PpOutBuf& out, const char* a, uint32_t al, bool joined, bool left_paint, bool painted) {
+    if (joined && left_paint && al == 0u) { out.putc(PP_PAINT); return; }
+    if (joined && (out.len == 0u || out.len > out.cap || !is_ident_cont_ch((unsigned char)out.buf[out.len - 1u]))) joined = false;       // `, ## __VA_ARGS__` joins nothing
+    uint32_t q = 0;
+    if (joined && painted) {
+        while (q < al && is_ident_cont_ch((unsigned char)a[q])) q++;
+        out.puts(a, q);
+        if (q < al && a[q] == PP_PAINT) q++;
+    }
+    out.puts(a + q, al - q);
+}
+
 template <bool TRACK_MUT = false>
 __device__ __noinline__ void pp_expand_nr_segs(
     PpExpCtx& ctx, uint32_t line_no, const VfsMacroDef& m,
@@ -1214,7 +1240,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
         if (al > 0 && is_digit_ch((unsigned char)a[0])) {
             bool simple_num = true;
             for (uint32_t q = 1; q < al; q++) {
-                if (!is_ident_cont_ch((unsigned char)a[q])) { simple_num = false; break; }
+                if (!pp_cont_ch((unsigned char)a[q])) { simple_num = false; break; }
             }
             if (simple_num) {
                 out.puts(a, al);
@@ -1266,19 +1292,19 @@ __device__ __noinline__ void pp_substitute_and_expand(
                 int pidx = -1;
                 uint32_t j = i + 1;
                 if (is_1p) {
-                    while (j < blen && is_ident_cont_ch((unsigned char)body[j])) j++;
+                    while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
                     if (c == p0_fc && (j - i) == p0_len && (p0_len == 1u || dev_streq(p0_str, p0_len, body + i, p0_len))) {
                         pidx = 0;
                     }
                 } else if (p_fchar_mask & (1ULL << (c & 63u))) {
                     uint64_t ih = 14695981039346656037ULL;
                     ih ^= c; ih *= 1099511628211ULL;
-                    while (j < blen && is_ident_cont_ch((unsigned char)body[j])) {
+                    while (j < blen && pp_cont_ch((unsigned char)body[j])) {
                         ih ^= (unsigned char)body[j++]; ih *= 1099511628211ULL;
                     }
                     pidx = pp_find_param_idx(m, sh, body + i, j - i, ih);
                 } else {
-                    while (j < blen && is_ident_cont_ch((unsigned char)body[j])) j++;
+                    while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
                 }
                 if (pidx >= 0) {
                     if (pidx < nargs) {
@@ -1312,7 +1338,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
             }
             if (cc == 2) {
                 uint32_t j = i + 1;
-                while (j < blen && (is_ident_cont_ch((unsigned char)body[j]) || body[j] == '.')) j++;
+                while (j < blen && (pp_cont_ch((unsigned char)body[j]) || body[j] == '.')) j++;
                 out.puts(body + i, j - i);
                 i = j;
                 continue;
@@ -1363,7 +1389,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
     PpOutBuf sub{sub_buf, sub_cap - 1, 0, false};
 
     bool has_hash = (m.flags & VMD_HAS_HASH) != 0;
-    bool prev_was_paste = false;
+    bool prev_was_paste = false, left_paint = false;
     PpSpanSkip* skips = nullptr;
     int n_skips = 0;
     bool can_skip = (!TRACK_MUT && !ctx.for_if_expr);
@@ -1403,10 +1429,12 @@ __device__ __noinline__ void pp_substitute_and_expand(
             i += 2;
             while (i < blen && (body[i] == ' ' || body[i] == '\t')) i++;
             while (sub.len > 0 && sub.len <= sub.cap && (sub_buf[sub.len - 1] == ' ' || sub_buf[sub.len - 1] == '\t')) sub.len--;
+            left_paint = sub.len > 0 && sub.len <= sub.cap && sub_buf[sub.len - 1] == PP_PAINT;
+            if (left_paint) sub.len--;
             if (m.is_variadic && sub.len > 0 && sub.len <= sub.cap && sub_buf[sub.len - 1] == ',' &&
                 i < blen && is_ident_start_ch((unsigned char)body[i])) {
                 uint32_t j = i;
-                while (j < blen && is_ident_cont_ch((unsigned char)body[j])) j++;
+                while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
                 int pidx = pp_find_param_idx(m, sh, body + i, j - i, fnv1a_hash(body + i, j - i));
                 if (pidx == m.num_params) {
                     bool va_empty = (pidx >= nargs);
@@ -1427,7 +1455,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
             while (i < blen && (body[i] == ' ' || body[i] == '\t')) i++;
             if (i < blen && is_ident_start_ch((unsigned char)body[i])) {
                 uint32_t j = i;
-                while (j < blen && is_ident_cont_ch((unsigned char)body[j])) j++;
+                while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
                 int pidx = pp_find_param_idx(m, sh, body + i, j - i, fnv1a_hash(body + i, j - i));
                 if (pidx >= 0) {
                     bool v = (pidx < nargs);
@@ -1444,12 +1472,12 @@ __device__ __noinline__ void pp_substitute_and_expand(
             if (p_fchar_mask & (1ULL << (c & 63u))) {
                 uint64_t ih = 14695981039346656037ULL;
                 ih ^= c; ih *= 1099511628211ULL;
-                while (j < blen && is_ident_cont_ch((unsigned char)body[j])) {
+                while (j < blen && pp_cont_ch((unsigned char)body[j])) {
                     ih ^= (unsigned char)body[j++]; ih *= 1099511628211ULL;
                 }
                 pidx = pp_find_param_idx(m, sh, body + i, j - i, ih);
             } else {
-                while (j < blen && is_ident_cont_ch((unsigned char)body[j])) j++;
+                while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
             }
             bool np = false;
             if (has_hash) {
@@ -1457,6 +1485,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
                 while (q < blen && (body[q] == ' ' || body[q] == '\t')) q++;
                 np = (q + 1 < blen && body[q] == '#' && body[q + 1] == '#');
             }
+            const bool was_paste = prev_was_paste;
             bool paste_adj = prev_was_paste || np;
             prev_was_paste = false;
             if (pidx >= 0) {
@@ -1466,7 +1495,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
                         uint32_t al = arg_len[pidx];
                         while (al > 0 && is_space_ch((unsigned char)*a)) { a++; al--; }
                         while (al > 0 && is_space_ch((unsigned char)a[al - 1])) al--;
-                        sub.puts(a, al);
+                        pp_put_pasted(sub, a, al, was_paste, left_paint, ctx.painted);
                     } else if (pidx < 4 && arg_memo_st[pidx]) {
                         uint32_t ms = sub.len;
                         sub.puts(sub_buf + arg_memo_off[pidx], arg_memo_len[pidx]);
@@ -1527,7 +1556,7 @@ __device__ __noinline__ void pp_substitute_and_expand(
         if (is_digit_ch(c)) {
             prev_was_paste = false;
             uint32_t j = i + 1;
-            while (j < blen && (is_ident_cont_ch((unsigned char)body[j]) || body[j] == '.')) j++;
+            while (j < blen && (pp_cont_ch((unsigned char)body[j]) || body[j] == '.')) j++;
             sub.puts(body + i, j - i);
             i = j;
             continue;
@@ -1648,7 +1677,7 @@ __device__ __noinline__ void pp_follow_obj_alias(
         while (ol > 0 && is_space_ch((unsigned char)ob[ol - 1])) ol--;
         if (ol > 0 && is_ident_start_ch((unsigned char)ob[0])) {
             uint32_t q = 1;
-            while (q < ol && is_ident_cont_ch((unsigned char)ob[q])) q++;
+            while (q < ol && pp_cont_ch((unsigned char)ob[q])) q++;
             if (q == ol) {
                 uint64_t nh = fnv1a_hash(ob, ol);
                 if constexpr (TRACK_MUT) {
@@ -1703,7 +1732,7 @@ __device__ __noinline__ void pp_expand_trailing_chain(
         uint32_t te = out.len;
         while (te > out_mark && is_space_ch((unsigned char)out.buf[te - 1])) te--;
         uint32_t ts = te;
-        while (ts > out_mark && is_ident_cont_ch((unsigned char)out.buf[ts - 1])) ts--;
+        while (ts > out_mark && pp_cont_ch((unsigned char)out.buf[ts - 1])) ts--;
         if (ts >= te || !is_ident_start_ch((unsigned char)out.buf[ts])) break;
         uint32_t tlen = te - ts;
         uint64_t th = fnv1a_hash(out.buf + ts, tlen);
@@ -1789,7 +1818,7 @@ __device__ __noinline__ void pp_expand_buffer(
             uint64_t ih = 14695981039346656037ULL;
             ih ^= c; ih *= 1099511628211ULL;
             uint32_t j = i + 1;
-            while (j < in_len && is_ident_cont_ch((unsigned char)in[j])) {
+            while (j < in_len && pp_cont_ch((unsigned char)in[j])) {
                 ih ^= (unsigned char)in[j++]; ih *= 1099511628211ULL;
             }
             uint32_t ilen = j - i;
@@ -1849,8 +1878,9 @@ __device__ __noinline__ void pp_expand_buffer(
                     while (k < in_len && (in[k] == ' ' || in[k] == '\t')) k++;
                 }
                 uint32_t ns = k;
-                while (k < in_len && is_ident_cont_ch((unsigned char)in[k])) k++;
+                while (k < in_len && pp_cont_ch((unsigned char)in[k])) k++;
                 uint32_t ne = k;
+                if (ne > ns && in[ne - 1] == PP_PAINT) ne--;
                 if (paren) {
                     while (k < in_len && (in[k] == ' ' || in[k] == '\t')) k++;
                     if (k < in_len && in[k] == ')') k++;
@@ -1899,6 +1929,8 @@ __device__ __noinline__ void pp_expand_buffer(
                 int hidx = hideset_index(hideset, hs_len, mid);
                 if (hidx >= 0) {
                     if (hidx < ctx.min_hs_hit) ctx.min_hs_hit = hidx;
+                    out.puts(id, ilen); out.putc(PP_PAINT); ctx.painted = true;
+                    i = j; continue;
                 } else {
                 if (ctx.ccache) pp_exp_bloom_set(ctx.call_exp_bloom, mid);
                 const VfsMacroDef& m0 = sh.defs[st.macros[mid].def_id];
@@ -2183,7 +2215,7 @@ __device__ __noinline__ void pp_expand_buffer(
                             if (al > 0 && is_digit_ch((unsigned char)a[0])) {
                                 bool simple_num = true;
                                 for (uint32_t q = 1; q < al; q++) {
-                                    if (!is_ident_cont_ch((unsigned char)a[q])) { simple_num = false; break; }
+                                    if (!pp_cont_ch((unsigned char)a[q])) { simple_num = false; break; }
                                 }
                                 if (simple_num) {
                                     out.putc(' ');
@@ -2338,7 +2370,7 @@ __device__ __noinline__ void pp_expand_buffer(
             bool hex = (c == '0' && j < in_len && (in[j] == 'x' || in[j] == 'X'));
             while (j < in_len) {
                 unsigned char nc = (unsigned char)in[j];
-                if (is_ident_cont_ch(nc) || nc == '.') {
+                if (pp_cont_ch(nc) || nc == '.') {
                     if ((!hex && (nc == 'e' || nc == 'E')) || (hex && (nc == 'p' || nc == 'P'))) {
                         j++;
                         if (j < in_len && (in[j] == '+' || in[j] == '-')) j++;
@@ -2623,7 +2655,7 @@ __device__ __noinline__ bool pp_try_paste_suffix_ni(
     while (al > 0 && is_space_ch((unsigned char)a[al - 1])) al--;
     if (al > 0 && is_digit_ch((unsigned char)a[0])) {
         for (uint32_t q = 1; q < al; q++) {
-            if (!is_ident_cont_ch((unsigned char)a[q])) return false;
+            if (!pp_cont_ch((unsigned char)a[q])) return false;
         }
         out.puts(a, al);
         out.puts(sh.text + m.body_off + m.paste_sfx_off, m.paste_sfx_len);
@@ -2707,7 +2739,8 @@ struct PpIterFrame {
     uint8_t  pop_act;
     uint8_t  depth;
     uint8_t  sub_flags; // bit0=has_hash, bit1=prev_was_paste, bit2=has_scr_mark
-    uint16_t _pad0;
+    bool     left_paint; // the left side of the last ## had a PP_PAINT
+    uint8_t  _pad0;
 
     union {
         struct {
@@ -2905,7 +2938,7 @@ __device__ __noinline__ bool pp_iter_try_trail_hop_ni(PpExpCtx& ctx, PpIterFrame
     uint32_t te = pf.out.len;
     while (te > pf.u.scan.call_out_mark && is_space_ch((unsigned char)pf.out.buf[te - 1])) te--;
     uint32_t ts = te;
-    while (ts > pf.u.scan.call_out_mark && is_ident_cont_ch((unsigned char)pf.out.buf[ts - 1])) ts--;
+    while (ts > pf.u.scan.call_out_mark && pp_cont_ch((unsigned char)pf.out.buf[ts - 1])) ts--;
     if (ts >= te || !is_ident_start_ch((unsigned char)pf.out.buf[ts])) return false;
     uint32_t tlen = te - ts;
     uint64_t th = fnv1a_hash(pf.out.buf + ts, tlen);
@@ -2953,10 +2986,12 @@ __device__ __noinline__ void pp_iter_subst_hash_ni(
         while (i < blen && (body[i] == ' ' || body[i] == '\t')) i++;
         while (f.out.len > 0 && f.out.len <= f.out.cap &&
                (f.out.buf[f.out.len - 1] == ' ' || f.out.buf[f.out.len - 1] == '\t')) f.out.len--;
+        f.left_paint = f.out.len > 0 && f.out.len <= f.out.cap && f.out.buf[f.out.len - 1] == PP_PAINT;
+        if (f.left_paint) f.out.len--;
         if (m.is_variadic && f.out.len > 0 && f.out.len <= f.out.cap && f.out.buf[f.out.len - 1] == ',' &&
             i < blen && is_ident_start_ch((unsigned char)body[i])) {
             uint32_t j = i;
-            while (j < blen && is_ident_cont_ch((unsigned char)body[j])) j++;
+            while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
             int pidx = pp_find_param_idx(m, sh, body + i, j - i, fnv1a_hash(body + i, j - i));
             if (pidx == m.num_params) {
                 bool va_empty = (pidx >= f.u.subst.nargs);
@@ -2977,7 +3012,7 @@ __device__ __noinline__ void pp_iter_subst_hash_ni(
         while (i < blen && (body[i] == ' ' || body[i] == '\t')) i++;
         if (i < blen && is_ident_start_ch((unsigned char)body[i])) {
             uint32_t j = i;
-            while (j < blen && is_ident_cont_ch((unsigned char)body[j])) j++;
+            while (j < blen && pp_cont_ch((unsigned char)body[j])) j++;
             int pidx = pp_find_param_idx(m, sh, body + i, j - i, fnv1a_hash(body + i, j - i));
             if (pidx >= 0) {
                 bool v = (pidx < f.u.subst.nargs);
@@ -3051,7 +3086,7 @@ __device__ __forceinline__ bool pp_slice_needs_expand_fast(
         unsigned char c0 = (unsigned char)s[0];
         if (is_digit_ch(c0)) {
             uint32_t q = 1u;
-            while (q < len && (is_ident_cont_ch((unsigned char)s[q]) || s[q] == '.')) q++;
+            while (q < len && (pp_cont_ch((unsigned char)s[q]) || s[q] == '.')) q++;
             if (q == len) return false;
         } else if (is_ident_start_ch(c0) && !(c0 == '_' && len >= 8u && s[1] == '_')) {
             uint64_t h = 14695981039346656037ULL;
@@ -3059,7 +3094,7 @@ __device__ __forceinline__ bool pp_slice_needs_expand_fast(
             uint32_t q = 1u;
             while (q < len) {
                 unsigned char ch = (unsigned char)s[q];
-                if (!is_ident_cont_ch(ch)) break;
+                if (!pp_cont_ch(ch)) break;
                 h ^= ch; h *= 1099511628211ULL;
                 q++;
             }
@@ -3179,7 +3214,7 @@ __device__ __noinline__ bool pp_iter_dispatch_func_ni(
     while (pk_chk < in_len && is_space_ch((unsigned char)in[pk_chk])) pk_chk++;
     bool no_trail_paren = (pk_chk >= in_len || in[pk_chk] != '(');
 
-    if ((m.extra_flags & VMDX_SIMPLE_PASTE) && nargs >= 1 && no_trail_paren && arg_lines == 0 && !ctx.deps) {
+    if ((m.extra_flags & VMDX_SIMPLE_PASTE) && nargs >= 1 && no_trail_paren && arg_lines == 0 && !ctx.deps && !ctx.painted) {
         uint32_t a0o = fast_1p_done ? s_aoff0 : arg_off[0];
         uint32_t a0l = fast_1p_done ? s_alen0 : arg_len[0];
         const char* a = in + a0o;
@@ -3696,6 +3731,8 @@ __device__ __forceinline__ void pp_expand_iter(
                         int hidx = hideset_index(f.hs, f.hs_len, mid);
                         if (hidx >= 0) {
                             if (hidx < ctx.min_hs_hit) ctx.min_hs_hit = hidx;
+                            pp_out_puts_fast(out, id, ilen); out.putc(PP_PAINT); ctx.painted = true;
+                            i = j; continue;
                         } else {
                             if (ctx.ccache) pp_exp_bloom_set(ctx.call_exp_bloom, mid);
                             const VfsMacroDef& m0 = sh.defs[st.macros[mid].def_id];
@@ -3734,7 +3771,7 @@ __device__ __forceinline__ void pp_expand_iter(
                     bool hex = (c == '0' && j < in_len && (in[j] == 'x' || in[j] == 'X'));
                     while (j < in_len) {
                         unsigned char nc = (unsigned char)in[j];
-                        if (is_ident_cont_ch(nc) || nc == '.') {
+                        if (pp_cont_ch(nc) || nc == '.') {
                             if (ol < oc) ob[ol] = (char)nc; else out.overflow = true;
                             ol++; j++;
                             if ((!hex && (nc == 'e' || nc == 'E')) || (hex && (nc == 'p' || nc == 'P'))) {
@@ -3970,6 +4007,7 @@ __device__ __forceinline__ void pp_expand_iter(
                         while (q < blen && (body[q] == ' ' || body[q] == '\t')) q++;
                         np = (q + 1 < blen && body[q] == '#' && body[q + 1] == '#');
                     }
+                    const bool was_paste = prev_was_paste;
                     bool paste_adj = prev_was_paste || np;
                     prev_was_paste = false;
                     if (pidx >= 0) {
@@ -3979,7 +4017,7 @@ __device__ __forceinline__ void pp_expand_iter(
                                 uint32_t al = f.u.subst.arg_len[pidx];
                                 while (al > 0 && is_space_ch((unsigned char)*a)) { a++; al--; }
                                 while (al > 0 && is_space_ch((unsigned char)a[al - 1])) al--;
-                                pp_out_puts_fast(out, a, al);
+                                pp_put_pasted(out, a, al, was_paste, f.left_paint, ctx.painted);
                             } else if (pidx < 6 && f.u.subst.arg_memo_st[pidx]) {
                                 uint32_t ms = out.len;
                                 pp_out_puts_fast(out, out.buf + f.u.subst.arg_memo_off[pidx], f.u.subst.arg_memo_len[pidx]);
@@ -4052,7 +4090,7 @@ __device__ __forceinline__ void pp_expand_iter(
                     if (ol < oc) ob[ol] = (char)c; else out.overflow = true;
                     ol++;
                     uint32_t j = i + 1;
-                    while (j < blen && (is_ident_cont_ch((unsigned char)body[j]) || body[j] == '.')) {
+                    while (j < blen && (pp_cont_ch((unsigned char)body[j]) || body[j] == '.')) {
                         if (ol < oc) ob[ol] = body[j]; else out.overflow = true;
                         ol++; j++;
                     }
@@ -4240,7 +4278,7 @@ struct PpIfParser {
         if (is_ident_start_ch((unsigned char)s[p])) {
             uint32_t ns = p;
             uint64_t h = 14695981039346656037ULL;
-            while (p < n && is_ident_cont_ch((unsigned char)s[p])) {
+            while (p < n && pp_cont_ch((unsigned char)s[p])) {
                 h ^= (unsigned char)s[p++]; h *= 1099511628211ULL;
             }
             uint32_t nl = p - ns;
@@ -4258,7 +4296,7 @@ struct PpIfParser {
                 if (p < n && s[p] == '(') { par = true; p++; skip_ws(); }
                 uint32_t ms = p;
                 uint64_t mh = 14695981039346656037ULL;
-                while (p < n && is_ident_cont_ch((unsigned char)s[p])) {
+                while (p < n && pp_cont_ch((unsigned char)s[p])) {
                     mh ^= (unsigned char)s[p++]; mh *= 1099511628211ULL;
                 }
                 uint32_t ml = p - ms;
@@ -4555,7 +4593,7 @@ __device__ __noinline__ int pp_if_eval_special_func(
         while (ae > as && is_space_ch((unsigned char)cs[ae - 1])) ae--;
         uint32_t al = ae - as;
         if (al == 0 || al > 112u || !is_ident_start_ch((unsigned char)cs[as])) return 0;
-        for (uint32_t q = as + 1; q < ae; q++) if (!is_ident_cont_ch((unsigned char)cs[q])) return 0;
+        for (uint32_t q = as + 1; q < ae; q++) if (!pp_cont_ch((unsigned char)cs[q])) return 0;
         auto kcfg_def1 = [&](const char* nm, uint32_t nlen, int& ov) -> bool {
             int32_t kmid = pp_if_lookup_active(st, sh, nm, nlen, fnv1a_hash(nm, nlen));
             if (kmid < 0) { ov = 0; return true; }
@@ -4627,7 +4665,7 @@ __device__ __noinline__ int pp_if_eval_special_func(
         uint32_t al = ae - as;
         uint32_t pl = m.paste_sfx_len;
         if (al == 0 || pl + al > 120u || !is_ident_start_ch((unsigned char)cs[as])) return 0;
-        for (uint32_t q = as + 1; q < ae; q++) if (!is_ident_cont_ch((unsigned char)cs[q])) return 0;
+        for (uint32_t q = as + 1; q < ae; q++) if (!pp_cont_ch((unsigned char)cs[q])) return 0;
         char pbuf[128];
         const char* pfx = sh->text + m.body_off + m.paste_sfx_off;
         for (uint32_t q = 0; q < pl; q++) pbuf[q] = pfx[q];
@@ -4733,7 +4771,7 @@ __device__ __noinline__ bool pp_eval_if_iterative(
             if (is_ident_start_ch(c)) {
                 uint32_t ns = p;
                 uint64_t h = 14695981039346656037ULL;
-                while (p < n && is_ident_cont_ch((unsigned char)s[p])) {
+                while (p < n && pp_cont_ch((unsigned char)s[p])) {
                     h ^= (unsigned char)s[p++]; h *= 1099511628211ULL;
                 }
                 uint32_t nl = p - ns;
@@ -4743,7 +4781,7 @@ __device__ __noinline__ bool pp_eval_if_iterative(
                     if (p < n && s[p] == '(') { par = true; p++; while (p < n && is_space_ch((unsigned char)s[p])) p++; }
                     uint32_t ms = p;
                     uint64_t mh = 14695981039346656037ULL;
-                    while (p < n && is_ident_cont_ch((unsigned char)s[p])) {
+                    while (p < n && pp_cont_ch((unsigned char)s[p])) {
                         mh ^= (unsigned char)s[p++]; mh *= 1099511628211ULL;
                     }
                     uint32_t ml = p - ms;
@@ -5089,7 +5127,7 @@ __device__ __noinline__ bool pp_bc_eval_non_simple_ident_ni(
         while (al > 0 && is_space_ch((unsigned char)ab[al - 1])) al--;
         if (al == 0 || !is_ident_start_ch((unsigned char)ab[0])) break;
         uint32_t q = 1;
-        while (q < al && is_ident_cont_ch((unsigned char)ab[q])) q++;
+        while (q < al && pp_cont_ch((unsigned char)ab[q])) q++;
         if (q != al) break;
         uint64_t ah = fnv1a_hash(ab, al);
         int32_t nmid = pp_bc_lookup_global(st, sh, ab, al, ah);
@@ -5149,7 +5187,7 @@ __device__ __noinline__ bool pp_bc_eval_non_simple_ident_ni(
         // Single identifier -> resolve 2 hops of VMDX_SINGLE_IDENT / VMD_SIMPLE_INT (undef => 0!)
         if (is_ident_start_ch((unsigned char)s[0])) {
             uint32_t q = 1u;
-            while (q < sl && is_ident_cont_ch((unsigned char)s[q])) q++;
+            while (q < sl && pp_cont_ch((unsigned char)s[q])) q++;
             if (q == sl) {
                 int32_t cm = pp_bc_lookup_global(st, sh, s, sl, fnv1a_hash(s, sl));
                 if (cm < 0) { av = 0; au = false; return true; }
@@ -5504,7 +5542,7 @@ __device__ __noinline__ int64_t pp_eval_if_expr(
         if (p < e && is_ident_start_ch((unsigned char)expr[p])) {
             uint32_t ns = p;
             uint64_t h = 14695981039346656037ULL;
-            while (p < e && is_ident_cont_ch((unsigned char)expr[p])) {
+            while (p < e && pp_cont_ch((unsigned char)expr[p])) {
                 h ^= (unsigned char)expr[p++]; h *= 1099511628211ULL;
             }
             if (p == e) {
@@ -5541,7 +5579,7 @@ __device__ __noinline__ int64_t pp_eval_if_expr(
     uint32_t cap = 0;
     char* exp_buf = scr.alloc(4096, cap);
     PpOutBuf out{exp_buf, (cap > 0) ? (cap - 1) : 0, 0, false};
-    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}};
+    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false};
     pp_expand_buffer<false>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
     uint32_t actual = (out.len < cap) ? out.len : ((cap > 0) ? (cap - 1) : 0);
     int64_t res = 0;
@@ -5565,7 +5603,7 @@ __device__ __noinline__ int64_t pp_eval_if_expr_track_mut(
     uint32_t cap = 0;
     char* exp_buf = scr.alloc(4096, cap);
     PpOutBuf out{exp_buf, (cap > 0) ? (cap - 1) : 0, 0, false};
-    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, gbloom, mut_bloom, &hit_mut, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}};
+    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, gbloom, mut_bloom, &hit_mut, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false};
     pp_expand_buffer<true>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
     if (out.overflow) hit_mut = true;
     int64_t res = 0;
@@ -7007,7 +7045,7 @@ __device__ __noinline__ void pp_eval_and_record_if_fb(
     PpDepLog* dlog = (PpDepLog*)lptr;
     dlog->reset();
     PpOutBuf out{exp_buf, ecap - 1u, 0, false};
-    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, dlog, iffb.global_bloom, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}};
+    PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, dlog, iffb.global_bloom, nullptr, nullptr, file_id, st.epoch, true, false, nullptr, nullptr, nullptr, 9999, {}, false};
     pp_expand_buffer<false>(ectx, line_no, expr, expr_len, out, nullptr, 0, 0);
     bool ok = (!out.overflow && !dlog->overflow && !ectx.used_dynamic_builtin && dlog->cnt <= PP_MAX_CACHE_DEPS);
     if (ok) {
@@ -7500,7 +7538,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
                 pp_strip_comments_and_splice(s + dp, rlen, cl, cap, cln);
                 uint32_t k = 0; while (k < cln && is_space_ch((unsigned char)cl[k])) k++;
                 PpOutBuf ob{exp_inc, cap2 > 0 ? (cap2 - 1) : 0, 0, false};
-                PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, fr.file_id, st.epoch, false, false, nullptr, nullptr, nullptr, 9999, {}};
+                PpExpCtx ectx{&st, &sh, &vfs, st.bloom, &scr, nullptr, nullptr, nullptr, nullptr, fr.file_id, st.epoch, false, false, nullptr, nullptr, nullptr, 9999, {}, false};
                 pp_expand_buffer<false>(ectx, line_start_no, cl + k, cln - k, ob, nullptr, 0, 0);
                 uint32_t inc_l = (ob.len < cap2) ? ob.len : (cap2 > 0 ? cap2 - 1 : 0);
                 uint32_t z = 0; while (z < inc_l && is_space_ch((unsigned char)exp_inc[z])) z++;
@@ -7508,7 +7546,7 @@ __device__ __noinline__ void run_pp_skeleton_one(
                 {   // the expansion of a macro may end in a space that keeps tokens apart; the name of a file has none beside a slash
                     uint32_t o = 0;
                     char* const w = exp_inc + z;
-                    for (uint32_t q = 0; q < inc_l; q++) if (!(w[q] == ' ' && ((q + 1 < inc_l && w[q + 1] == '/') || (o > 0 && w[o - 1] == '/')))) w[o++] = w[q];
+                    for (uint32_t q = 0; q < inc_l; q++) if (w[q] != PP_PAINT && !(w[q] == ' ' && ((q + 1 < inc_l && w[q + 1] == '/') || (o > 0 && w[o - 1] == '/')))) w[o++] = w[q];
                     inc_l = o;
                 }
                 if (inc_l >= 2 && (inc_s[0] == '"' || inc_s[0] == '<')) {
@@ -10086,6 +10124,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '/' || ch == '\\') { my_raw = false; st = dfa_apply(dfa_char_trans(ch), st); p++; continue; }
                 if (ch == '(') { uo++; p++; continue; }
@@ -10193,6 +10232,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '(') { pdepth++; last_non_ws = '('; p++; continue; }
                 if (ch == ')') { if (pdepth > 0) pdepth--; last_non_ws = ')'; p++; continue; }
@@ -10265,6 +10305,7 @@ __device__ __forceinline__ uint32_t pp_vfs_giant_compute_splits(
             uint32_t p = s_t;
             while (p < e_t) {
                 unsigned char ch = (unsigned char)data[p];
+                st = pp_after_slash(st, ch);
                 if (st == S_CODE) {
                     if (ch == '(') { pdepth++; last_non_ws = '('; p++; continue; }
                     if (ch == ')') { if (pdepth > 0) pdepth--; last_non_ws = ')'; p++; continue; }
@@ -10511,6 +10552,7 @@ __global__ void k_vfs_giant_tile_scan(
     uint32_t p = s_t;
     while (p < e_t) {
         unsigned char ch = (unsigned char)data[p];
+        st = pp_after_slash(st, ch);
         if (st == S_CODE) {
             if (ch == '/' || ch == '\\') { my_raw = false; st = dfa_apply(dfa_char_trans(ch), st); p++; continue; }
             if (ch == '(') { uo++; p++; continue; }
@@ -10662,6 +10704,7 @@ __global__ void k_vfs_giant_tile_split(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '(') { uo++; p++; continue; }
                 if (ch == ')') { if (uo > 0) uo--; else uc++; p++; continue; }
@@ -10713,6 +10756,7 @@ __global__ void k_vfs_giant_tile_split(
         uint32_t p = s_t;
         while (p < e_t) {
             unsigned char ch = (unsigned char)data[p];
+            st = pp_after_slash(st, ch);
             if (st == S_CODE) {
                 if (ch == '(') { pdepth++; last_non_ws = '('; p++; continue; }
                 if (ch == ')') { if (pdepth > 0) pdepth--; last_non_ws = ')'; p++; continue; }
@@ -11229,9 +11273,10 @@ __global__ __launch_bounds__(1, 16) void k_pp_expand_misses(
         uint64_t soff = 0;
         const char* final_src = w_out;
         PpOutBuf out{w_out, worker_out_cap - 1u, 0, false};
-        PpExpCtx ectx{&st, &sh, &vfs, bloom, &scr, dlog, hc.global_bloom, nullptr, nullptr, c.file_id, c.epoch, false, false, my_cc, my_cc_text, w_out, 9999, {}};
+        PpExpCtx ectx{&st, &sh, &vfs, bloom, &scr, dlog, hc.global_bloom, nullptr, nullptr, c.file_id, c.epoch, false, false, my_cc, my_cc_text, w_out, 9999, {}, false};
         for (int attempt = 0; attempt < 2; attempt++) {
             pp_expand_iter(ectx, c.line_start, in_ptr, in_len, out, s_stk);
+            if (ectx.painted) for (uint32_t k = 0; k < out.len && k < out.cap; k++) if (out.buf[k] == PP_PAINT) out.buf[k] = ' ';
             out.putc('\n');
             if (attempt == 0) {
                 if (!out.overflow) {
