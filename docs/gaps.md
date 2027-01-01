@@ -175,6 +175,19 @@ The reason was not the missing SSE2 path of the row matcher. gcc's own zstd with
 loops, a hash function with nine parameters that was called at every position, and prefetches that were dropped ([inlining.md](inlining.md), "Constants in locals"). What is left in `ZSTD_RowFindBestMatch`: a 4-byte spill read
 back with 8 bytes, which waits for the store (11 million times at level 7, gcc 4), the 8-byte loop over the tags that gcc unrolls (two passes), and values kept on the stack.
 
+### SSE intrinsics: not started, what is known
+
+`<emmintrin.h>` is refused with a clear error, `__SSE2__` is not defined. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above); the reason to have them is programs that include the header without asking.
+
+- Uses in the sources of zstd, mbedtls, the speclike programs and the MultiSource suites, most frequent first: `xor_si128` 47, `aeskeygenassist_si128` 26, `slli_si128` 18, `set_epi64x` 16, `load_ps` 16,
+  `loadu_si128` 14, `clmulepi64_si128` 12, `slli_epi64` 9, `shuffle_epi32` 8, `prefetch` 7, `srli_epi64`, `add_ps` 6, `srli_si128`, `or_si128` 5, `add_epi64` 4, then 35 more with 1 to 3 each. mbedtls needs AES-NI and PCLMUL, zstd
+  `set1_epi8`, `loadu`, `cmpeq_epi8`, `movemask_epi8`. SingleSource has AVX-512 tests only.
+- Files that look at `__SSE2__` or `__SSE__`: zstd `compiler.h` and `xxhash.h`, xz `memcmplen.h` and `lz_decoder.h`, x264 `rectangle.h`, `common/x86/util.h`, `extras/cl_platform.h`, `encoder.c`, Lua's `luaconf.h` in MultiSource, `stb_image.h`. All switch code paths
+  the day the macro exists; x264's `util.h` has inline assembly behind it.
+- What exists: `IR_VEX` and its table (`src/gpu_vec_ops.hpp`, a row per instruction; the optimizer knows what each reads and writes), `__builtin_gpucc_vec` (`gen_gpucc_vec`) which makes one from a call. What does not: a vector type. 16-byte numbers
+  (`__int128`, `long double`) are addresses of 16 bytes in the code generator (`ty_is_wide`), so values would go through memory at first. Order that keeps every step correct: the types with that representation and the ABI class SSE + SSEUP for parameters and results; the
+  intrinsics as load, one `IR_VEX`, store; a pass that forwards 16-byte stores to loads; then the macros.
+
 ### Copies in halves (`GPUCC_SPLITCOPY`, on)
 
 `src/gpu_ir_splitcopy.cuh`. `T const t = table[i];` with `struct { int a; unsigned b; }` is a load and a store of 8 bytes. The local is then read in halves, so the stages that give slots a register left it in the frame,
