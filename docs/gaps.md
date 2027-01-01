@@ -17,7 +17,7 @@ Built so far: numbers 1, 3 and a part of 2, see the sections below.
 | 4 | floating-point arithmetic on constants, with `sqrt`, done by the compiler | power | 1.43 | 1.18 (-18%) | 0.7% |
 | 5 | `(a-b)*(a-b)` computes `a-b` once; **done**, but the gain came from computing the terms of the sum in vectors (docs/vectorize.md): 1.23 | kmeans | 1.64 | 1.44 (-12%) | 0.5% |
 | | | tsp | | nothing measurable | |
-| 6 | loops over 8 bytes or words with a vector of 8 | x264 | 1.38 | 1.31 (-5%) for `pixel_avg` alone | 0.2% |
+| 6 | loops over 8 bytes or words with a vector of 8; **done** for averages (`vpavgb`): 1.31 | x264 | 1.38 | 1.31 (-5%) for `pixel_avg` alone | 0.2% |
 
 (By hand for bh: both callees take a pointer, which also saves the caller's copies. gcc keeps the copies in the caller and gets 1.00, so leaving out only the callee's copy should give most of it. That was not measured by itself.)
 

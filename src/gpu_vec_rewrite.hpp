@@ -169,6 +169,7 @@ struct Node {
     enum Op { REF, SCAL, LIT, TEMP, LOOPVAR, CAST, NEG, BNOT, ADD, SUB, MUL, DIV, AND, OR, XOR, SHL, SHR,
               LT, GT, LE, GE, EQ, NE, LAND, LOR, COND, CONV, INV,
               LNOT, MASK,         // made up for if / else: the opposite of a mask, a mask kept in temps[ref]
+              AVG,                // (a + b + 1) >> 1 of two unsigned bytes
               ABS, SQRT } op;   // abs / labs / llabs / fabs / fabsf and sqrt / sqrtf of the C library (name: which)
     int a = -1, b = -1, c = -1;
     Kind k = K_NONE;          // C type of the value (comparisons and && ||: the kind of the lanes of the mask)
@@ -1312,6 +1313,33 @@ private:
     void step_cols() {
         for (auto& r : refs) if (r.col) { const std::string g = pname + std::to_string(r.group); body += g + "Q += " + g + "DV; "; }
     }
+    // `(x + y + 1) >> 1` over unsigned bytes, x and y elements or such averages themselves: its AVG node (made if `make`), -1: something else.
+    // The arithmetic is that of int and cannot overflow, and the result fits a byte: vpavgb is exactly this.
+    int avg_tree(int n, bool make, bool top = true) {
+        while (n >= 0 && N[n].op == Node::CONV && kint(N[n].k) && ksize(N[n].k) >= 4) n = N[n].a;
+        if (n < 0) return -1;
+        if (!top && N[n].op == Node::REF) return N[n].k == K_U8 && !refs[N[n].ref].col ? n : -1;
+        auto lit1 = [&](int x) { while (x >= 0 && N[x].op == Node::CONV) x = N[x].a; return x >= 0 && N[x].op == Node::LIT && N[x].ival == 1; };
+        if (N[n].op != Node::SHR || !kint(N[n].k) || ksize(N[n].k) < 4 || !lit1(N[n].b)) return -1;
+        std::vector<int> terms, todo{N[n].a}; int ones = 0;
+        while (!todo.empty()) {
+            int x = todo.back(); todo.pop_back();
+            while (x >= 0 && N[x].op == Node::CONV && kint(N[x].k) && ksize(N[x].k) >= 4) x = N[x].a;
+            if (x < 0) return -1;
+            if (N[x].op == Node::ADD) { todo.push_back(N[x].b); todo.push_back(N[x].a); }
+            else if (lit1(x)) ones++;
+            else terms.push_back(x);
+            if (terms.size() > 2) return -1;
+        }
+        if (ones != 1 || terms.size() != 2) return -1;
+        const int a = avg_tree(terms[0], make, false), b = avg_tree(terms[1], make, false);
+        if (a < 0 || b < 0) return -1;
+        if (!make) return n;
+        Node m = N[n]; m.op = Node::AVG; m.a = a; m.b = b; m.c = -1; m.k = K_U8; m.inv = false;
+        N.push_back(m);
+        return (int)N.size() - 1;
+    }
+    bool avg_mode = false;    // every statement of the loop stores such an average
     // The same expression over the same elements (nothing is stored while an expression is evaluated).
     bool same_value(int a, int b) const {
         if (a == b) return true;
@@ -1331,6 +1359,15 @@ private:
         const Kind k = nd.k;
         if (nd.inv && nd.op != Node::CONV) return invariant(ntext(n), k);
         switch (nd.op) {
+            case Node::AVG: {
+                const int nb = nd.b;
+                R a = gen(nd.a), b = gen(nb);
+                if (fail) return {0, false};
+                const int r = a.owned ? a.r : b.owned ? b.r : alloc(false);
+                ins(body, VI_VPAVGB, L(K_U8), r, a.r, b.r, 0);
+                if (a.owned && b.owned) release(b.r, true);
+                return {r, true};
+            }
             case Node::TEMP: case Node::MASK:
                 if (temps[nd.ref].reg < 0) { bad("a variable is read where it may not have been assigned in this iteration"); return {0, false}; }
                 return {temps[nd.ref].reg, false};
@@ -2546,6 +2583,8 @@ private:
             if (!all_pure) { bad("an element with invariant subscripts is assigned in a way that is not an accumulation"); return false; }
             for (auto& st : stmts) if (st.k == Stmt::REDUCE) accs.insert(st.acc);
             // typing
+            std::vector<int> roots;                   // the values before they are converted to what they are stored as
+            avg_mode = false;
             for (auto& st : stmts) {
                 // `(uint8_t)(...)` at the top of a value stored to a same-sized element is the store's own truncation
                 if (st.k == Stmt::STORE && N[st.val].op == Node::CAST && ksize(N[st.val].k) < 4 && ksize(N[st.val].k) == ksize(refs[st.ref].sym.k))
@@ -2558,6 +2597,7 @@ private:
                 int v = ty(st.val); if (v < 0) return false;
                 if (is_mask(N[v].op)) { bad("comparison result used as a number"); return false; }
                 if (st.cond >= 0) { st.cond = tymask(st.cond); if (st.cond < 0) return false; }
+                roots.push_back(v);
                 if (st.k == Stmt::STORE) {
                     const Kind ek = refs[st.ref].sym.k;
                     Kind vk = N[v].k;
@@ -2592,6 +2632,11 @@ private:
                 }
                 st.val = v;
             }
+            if (roots.size() == stmts.size() && !stmts.empty()) {
+                avg_mode = true;
+                for (size_t x = 0; x < stmts.size(); x++) avg_mode &= stmts[x].k == Stmt::STORE && stmts[x].cond < 0 && !stmts[x].cond_store && refs[stmts[x].ref].sym.k == K_U8 && !refs[stmts[x].ref].col && avg_tree(roots[x], false) >= 0;
+                if (avg_mode) for (size_t x = 0; x < stmts.size(); x++) { stmts[x].val = avg_tree(roots[x], true); stmts[x].lane = K_U8; }
+            }
             // one operation and one lane kind per accumulator; the accumulator appears nowhere else
             for (auto& a : accs) {
                 int terms = 0; bool inorder = false;
@@ -2618,7 +2663,7 @@ private:
                 if (st.k == Stmt::STORE && st.lane == refs[st.ref].sym.k) mx = std::max(mx, ksize(st.lane));
                 if (st.k == Stmt::TEMPSET) mx = std::max(mx, ksize(temps[st.temp].k));
             }
-            vf = 32 / mx;
+            vf = avg_mode ? 8 : 32 / mx;             // (averages of bytes are taken over blocks 8 or 16 wide)
             for (auto& st : stmts) if (st.k == Stmt::STORE && st.lane != refs[st.ref].sym.k && !(vf == 8 && ksize(st.lane) == 4)) { bad("narrowing store next to 64-bit values"); return false; }
             // sums of absolute differences of unsigned bytes: vpsadbw, 32 bytes per vector
             sad_mode = true;
@@ -2631,7 +2676,7 @@ private:
             // (up to 3 iterations: the code generator writes them out, and an array of that size can live in registers)
             if (const_trip >= 0 && const_trip <= 3 && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL)) { bad("constant trip count of at most 3"); return false; }
             if (const_trip >= 0) {
-                bool halvable = vf >= 4;
+                bool halvable = vf >= 4 && !avg_mode;
                 if (vf == 4) {
                     // two lanes: there is no 2-byte load, and an accumulator of two 32-bit lanes is not folded
                     for (auto& r : refs) if (ksize(r.sym.k) == 1) halvable = false;
@@ -2718,7 +2763,7 @@ private:
         const std::string id = lid;
         const std::string cv = "__gvC" + id;
         const bool trip_known = const_trip >= 1;                   // (a vector loop then exists only if the count is enough for it)
-        const long vt = vec_ok && !trip_known ? (long)opt.min_vectors * vf : 1;   // iterations the vector loop needs
+        const long vt = vec_ok && !trip_known ? (long)(avg_mode ? 1 : opt.min_vectors) * vf : 1;   // iterations the vector loop needs
 
         // ---- the guard ----
         std::string g;
@@ -2888,7 +2933,7 @@ private:
             what = "loop over " + var + ": " + std::to_string(vf) + " elements per vector";
             if (fixed) what += ", constant trip count " + std::to_string(const_trip) + ": " + std::to_string(fixed) + " vector(s) in line";
             else if (unroll > 1) what += " x" + std::to_string(unroll);
-            if (sad_mode) what += " (vpsadbw)";
+            if (sad_mode) what += " (vpsadbw)"; else if (avg_mode) what += " (vpavgb)";
             what += ", " + std::to_string(refs.size()) + " array reference(s), " + std::to_string(accs.size()) + " reduction(s), ";
             if (std::any_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.ordered; })) what += std::string(IN_ORDER) + ", ";
         } else {
@@ -2935,7 +2980,7 @@ private:
         if (n < 0) return true;
         const Node& nd = N[n];
         if (nd.inv && nd.op != Node::CONV) return true;
-        if (nd.op != Node::REF && nd.op != Node::CONV && nd.k != K_NONE && ksize(nd.k) < 4) return false;
+        if (nd.op != Node::REF && nd.op != Node::CONV && nd.op != Node::AVG && nd.k != K_NONE && ksize(nd.k) < 4) return false;
         return lanes_ok(nd.a) && lanes_ok(nd.b) && lanes_ok(nd.c);
     }
 
