@@ -45,7 +45,7 @@ GPUCC_RUN_LOG= python3 tests/check/run.py $G --steps 2 --work $W/check >$W/check
 suite c99 tests/c99_torture.c -lm
 suite kernel_features -D__GNUC__=13 -funsigned-char tests/kernel_features_test.c
 suite asm tests/asm_torture.c
-for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2; do
+for t in switch structcopy memops loopopt loops localtags inline cmov_zero slots hoist tidy absinline mathinline mathloops subscript localagg leaf rotate fold2 temps narrow addrslot ptrfold sret asmpad mayflags stages cgoto bracestr ptrstep byteload expect attrs constglob countdown coldmix combine latefold splitslot vollocal fpliteral ranges shiftimm constswitch frontexpr inlsem widestr vregs sizeofexpr overflow constcall loopmem unroll wideidx litinit listsurgery condassign int128 condarg locallabel exitret linecomment floatreload alignvar selfmacro ppstring stmtexpr_type predef rangeinit prefix ctor constaddr gotoclean sizeof_lit literals builtin_lib gotoclean2 constlocal; do
   gcc -O1 -w tests/hip/$t.c -o $W/$t.gcc -lm && $R 60 $G tests/hip/$t.c -lm -o $W/$t.gpu >/dev/null 2>&1
   # the last column of loops.c is a time: compare name and checksum only
   f=cat; [ $t = loops ] && f="awk {print\$1,\$2}"
@@ -324,6 +324,7 @@ tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { 
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }
 python3 tests/hip/fuzz_desig.py --seeds 16 "$R 120 $G" > $W/fdes.log 2>&1 && ok "$(tail -1 $W/fdes.log)" || { bad fuzz_desig; head -6 $W/fdes.log; }
 tests/hip/staticbuiltin.sh "$R 120 $G" $W > $W/sbi.log 2>&1 && ok "builtins in static initialisers" || { bad "builtins in static initialisers"; head -20 $W/sbi.log; }
+tests/hip/refusefn.sh "$R 60 $G" $W > $W/rfn.log 2>&1 && ok "nested functions and members of variable length refused" || { bad "nested functions and members of variable length refused"; cat $W/rfn.log; }
 tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }
 timeout -k 5 120 tests/hip/daemon_headers.sh $G $W > $W/dhdr.log 2>&1 && ok "daemon: headers appear and disappear" || { bad "daemon: headers appear and disappear"; cat $W/dhdr.log; }
@@ -603,6 +604,7 @@ tests/hip/ptr32_select.sh $G > $W/ptr32_select.log 2>&1 && ok "ptr32 selection: 
 GPUCC_PTR32_SPLIT=3 tests/hip/ptr32_select.sh $G > $W/ptr32_split.log 2>&1 && ok "ptr32 selection, in shares: $(grep -c '^ok' $W/ptr32_split.log) programs" || { bad "ptr32 selection, in shares"; grep FAIL $W/ptr32_split.log; }
 python3 tests/hip/fuzz_ptr32_select.py --seeds 30 $G > $W/fuzz_ptr32_select.log 2>&1 && ok "$(tail -1 $W/fuzz_ptr32_select.log)" || { bad fuzz_ptr32_select; head -5 $W/fuzz_ptr32_select.log; }
 GPUCC_PTR32_SPLIT=3 python3 tests/hip/fuzz_ptr32_select.py --start 7000 --seeds 20 $G > $W/fuzz_ptr32_split.log 2>&1 && ok "in shares: $(tail -1 $W/fuzz_ptr32_split.log)" || { bad "fuzz_ptr32_select, in shares"; head -5 $W/fuzz_ptr32_split.log; }
+GPUCC_PTR32_SPLIT=5 python3 tests/hip/fuzz_ptr32_select.py --trap 43 --start 91000 --seeds 10 $G > $W/fuzz_ptr32_43.log 2>&1 && ok "arrays through retyped memory, in shares: $(tail -1 $W/fuzz_ptr32_43.log)" || { bad "fuzz_ptr32_select --trap 43, in shares"; head -5 $W/fuzz_ptr32_43.log; }
 tests/hip/link_step.sh $G > $W/link_step.log 2>&1 && ok "link step: $(grep -c '^ok' $W/link_step.log) checks" || { bad "link step"; grep FAIL $W/link_step.log; }
 # compile time: fails when the analysis has become much slower, prints what whole programs cost
 python3 tests/hip/compile_time.py $G > $W/compile_time.log 2>&1 || bad "compile time of small pointers"; cat $W/compile_time.log
