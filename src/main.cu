@@ -122,6 +122,7 @@ struct CliOpts {
     bool ptr32_report = false;
     bool ptr32_whole = false;      // set by run_compile_and_link: these inputs are all of the program
     GpuccP32Form ptr32_form = P32_34G;   // -fptr32[=34g|10g|4g], -fno-ptr32: what the mark on a pointer means
+    bool implicit_functions = false;   // -std=gnu89, -ansi, -fpermissive ...: calling an undeclared function is a warning
     bool strict_aliasing = true;   // -fno-strict-aliasing: no type-based facts for the optimizer (docs/facts.md)
     bool vector_fp_reassoc = getenv("GPUCC_VECTOR_FP_REASSOC") && getenv("GPUCC_VECTOR_FP_REASSOC")[0] == '1';  // -fvectorize-fp-reassoc, -ffast-math
     int  vector_unroll = getenv("GPUCC_VECTOR_UNROLL") ? atoi(getenv("GPUCC_VECTOR_UNROLL")) : 0;   // vectors per pass: 1, 2, 4; 0 = chosen per loop
@@ -426,6 +427,8 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             for (uint32_t k = 0; k < 10; k++) printf("#define VK_%s %u\n", vk[k], k);
             exit(0);
         }
+        else if (a == "-std=gnu89" || a == "-std=c89" || a == "-std=gnu90" || a == "-std=c90" || a == "-std=iso9899:1990" || a == "-std=iso9899:199409" || a == "-ansi" ||
+                 a == "-fpermissive" || a == "-Wno-error=implicit-function-declaration" || a == "-Wno-implicit-function-declaration") { opt.implicit_functions = true; }
         else if (a == "-std=gnu11" || a == "-std=c11" || a == "-std=gnu17" || a == "-std=c17") { opt.is_c11 = true; }
         else if ((a == "-l" || a == "-L") && i + 1 < argc) { opt.link_flags.push_back(a + argv[++i]); }
         else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0 || a.rfind("-Wl,", 0) == 0 ||
@@ -1160,6 +1163,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             gpu_frontend_set_idle(opt.idle_cores && !no ? 1 | (opt.idle_report ? 2 : 0) | (opt.idle_linked ? 4 : 0) | (opt.strict_aliasing ? 8 : 0) : 0);
         }
         gpu_backend_set_obj_opts(opt.fcommon ? 1 : 0);
+        gpu_backend_set_implicit_functions(opt.implicit_functions);
         gpucc_fx_strict(opt.strict_aliasing);
         gpucc_p32_nocheck_ref() = !opt.ptr32_check;
         gpucc_p32_form_ref() = opt.ptr32_form;

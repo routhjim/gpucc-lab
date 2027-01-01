@@ -259,6 +259,7 @@ struct TuEnv {
     uint8_t         pack_align;     // active #pragma pack(N) alignment cap (0 = natural)
     uint8_t         pack_sp;        // #pragma pack(push/pop) stack depth
     uint8_t         pack_stk[8];
+    uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
     uint32_t        fx;             // F: what the code generator records per IR op (FXE_*, gpucc_fx_knobs())
 };
@@ -314,13 +315,21 @@ enum TuDiag : uint32_t {
     TUW_P32_LOCAL     = 1u << 24,  // warning: a 32-bit pointer is given the address of an automatic object
     TUW_P32_STATIC    = 1u << 25,  // warning: ... of a static object, string or function
     TUD_INT128        = 1u << 21,  // a use of __int128 that is not supported
-    TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (see undecl_name)
+    TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (TuEnv::undecl)
+    TUD_UNDECL_FUNC   = 1u << 23,  // ... used as a function: an error since C99, int f() before
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 
 __device__ __forceinline__ void tu_diag(TuEnv& env, uint32_t bit) {
     if (env.single_threaded) env.diag |= bit;
     else if (!(env.diag & bit)) atomicOr(&env.diag, bit);
+}
+
+// A use of the undeclared name at `off` (tagged like SymRec::name_off)
+__device__ __forceinline__ void tu_undeclared(TuEnv& env, uint32_t off, uint32_t len, bool func) {
+    uint32_t* const u = env.undecl + (func ? 0 : 2);
+    if (atomicCAS(u + 1, 0u, len) == 0u) u[0] = off;
+    tu_diag(env, func ? TUD_UNDECL_FUNC : TUD_UNDECLARED);
 }
 
 // ============================================================

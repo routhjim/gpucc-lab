@@ -4232,6 +4232,8 @@ struct FuncCompilerT {
                     }
                 }
                 diag_unknown_builtin(cur.ts->d_src + cur.ts->d_off[cur.pos - 1], nl);
+                if (in_part()) table_full();   // (the other part may have it)
+                else tu_undeclared(*env, tag_cur_off(cur.ts->d_off[cur.pos - 1]), nl, true);
                 SymRec sr{};
                 sr.name_hash = h; sr.name_off = tag_cur_off(cur.ts->d_off[cur.pos - 1]); sr.name_len = nl;
                 TypeRec ft{}; ft.kind = TY_FUNC; ft.base = TID_I32; ft.is_complete = 1; ft.size = 8; ft.align = 8;
@@ -4240,6 +4242,7 @@ struct FuncCompilerT {
                 sid = tu_add_sym(*env, env->sym_hash, sr);
                 return gen_call(sr.type_id, sid, depth + 1);
             }
+            if (in_part()) table_full(); else tu_undeclared(*env, tag_cur_off(cur.ts->d_off[cur.pos - 1]), nl, false);
             a.mov_ri64(RAX, 0);
             return {TID_I32, false, 0, 0};
         }
