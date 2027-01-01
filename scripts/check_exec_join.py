@@ -8,10 +8,19 @@ entered with no lane active, so a vector-register write between its first instru
 (LLVM 22) emits this when its register allocator inserts a copy, a reload or a rematerialised
 constant at the top of such a block. docs/amd-toolchain.md has the case this was found on.
 
-Input: the output of `llvm-objdump -d --no-show-raw-insn` for a device object, on stdin or in files.
-Exit status 1 if such a write exists.
+A second defect: a write to lanes that belong to the caller. Scalars that do not fit in scalar registers
+live in the lanes of vector registers, and those are copied with all lanes switched on
+(`s_or_saveexec_b32 sN, -1` ... `s_mov_b32 exec_lo, sN`). The register allocator can put a copy of an
+ordinary vector register between these two instructions. If its target is a callee-saved register, the
+function has saved only the lanes that were active at its entry, so the other lanes come back changed.
+A caller that keeps its return address there jumps to a wild address. Reported: every function (not a
+kernel, which has no caller) that writes a callee-saved register with all lanes on without having saved
+it with all lanes on.
 
-Not detected: the same misplacement in a block that is also entered with some lanes active. There
+Input: the output of `llvm-objdump -d --no-show-raw-insn` for a device object, on stdin or in files.
+Exit status 1 if either is found.
+
+Not detected: the first misplacement in a block that is also entered with some lanes active. There
 the write reaches those lanes and misses the others, and the code looks the same as a branch that
 was merged with a copy of the join block, which is correct.
 """
@@ -78,13 +87,46 @@ def check(lines, name):
             elif not RA_SCALAR.match(t2): break                               # ordinary code: not this pattern
     return found
 
+ALL_ON = re.compile(r'^s_(or|xor|orn2|or_not1)_saveexec_b(32|64) [^,]+, -1$|^s_mov_b(32|64) exec(_lo)?, -1$')
+SETS_EXEC = re.compile(r'^(s_\w+ exec(_lo|_hi)?,|s_\w*saveexec|v_cmpx)')
+SAVE = re.compile(r'^scratch_store_b(?:32|64|96|128) off, (v\S+),')
+
+def numbers(reg):
+    m = re.match(r'v(?:(\d+)|\[(\d+):(\d+)\])', reg)
+    return range(int(m.group(1) or m.group(2)), int(m.group(1) or m.group(3)) + 1)
+
+def check_callers_lanes(lines, name):
+    found = []; func = '?'; here = []; saved = set(); all_on = kernel = False
+    def done():
+        if not kernel: found.extend(here)      # (a kernel has no caller)
+    for line in lines:
+        m = SYM.match(line)
+        if m: done(); func = m.group(1); here = []; saved = set(); all_on = kernel = False; continue
+        m = INS.match(line)
+        if not m: continue
+        text = m.group(1)
+        if text.startswith('s_endpgm'): kernel = True; continue
+        if ALL_ON.match(text): all_on = True; continue
+        if SETS_EXEC.match(text): all_on = False; continue
+        if not all_on: continue
+        w = SAVE.match(text)
+        if w: saved.update(numbers(w.group(1))); continue
+        for part in text.split('::'):
+            if not vector_write(part): continue
+            for r in numbers(part.split()[1]):
+                if r >= 40 and r % 16 >= 8 and r not in saved: here.append((name, func, int(m.group(2), 16), text, r))   # v40-v47, v56-v63, ...
+    done()
+    return found
+
 if __name__ == '__main__':
-    bad = []
-    if len(sys.argv) > 1:
-        for p in sys.argv[1:]: bad += check(open(p, errors='replace'), p)
-    else:
-        bad = check(sys.stdin, '<stdin>')
+    bad = []; lanes = []
+    for p in sys.argv[1:] or ['<stdin>']:
+        lines = (open(p, errors='replace') if sys.argv[1:] else sys.stdin).readlines()
+        bad += check(lines, p); lanes += check_callers_lanes(lines, p)
     for (p, f, a, text, w) in bad:
         print(f'{p}: {f[:60]} at 0x{a:x}: `{text}` runs with no lane active (in front of `{w}`)')
     print(f'exec-join check: {len(bad)} vector write(s) that can never take effect')
-    sys.exit(1 if bad else 0)
+    for (p, f, a, text, r) in lanes:
+        print(f'{p}: {f[:60]} at 0x{a:x}: `{text}` runs with all lanes on and changes lanes of v{r} that belong to the caller')
+    print(f"caller's-lanes check: {len(lanes)} write(s) to lanes that were not saved")
+    sys.exit(1 if bad or lanes else 0)
