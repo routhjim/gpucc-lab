@@ -5833,6 +5833,13 @@ struct DevBuf {
     }
 };
 
+// GPUCC_FILL=<byte>: the buffers whose bytes are copied into the object start with this byte instead of whatever the memory held. An object that
+// depends on it contains bytes nobody wrote (tests/hip/sameobj.sh compares two values).
+static void fill_unwritten(void* p, size_t bytes) {
+    static const int v = getenv("GPUCC_FILL") ? (int)(strtol(getenv("GPUCC_FILL"), nullptr, 0) & 255) : -1;
+    if (v >= 0 && bytes) CUDA_CHECK(cudaMemset(p, v, bytes));
+}
+
 struct ArchDPool {
     DevBuf types, fields, params, syms, shash, thash;
     DevBuf rodata, data, drelocs, synth, envs;
@@ -6303,6 +6310,9 @@ static bool arch_d_backend_pass(
     CustomDataItem* d_all_cdata = P.cdata.ensure<CustomDataItem>(tu_cd_off[num_tus]);
     char*         d_all_asm_txt = P.asm_text.ensure<char>(tu_as_off[num_tus]);
     TuEnv*        d_envs        = P.envs.ensure<TuEnv>(num_tus);
+    fill_unwritten(d_all_rodata, tu_ro_off[num_tus]);
+    fill_unwritten(d_all_synth, (size_t)num_tus * MAX_SYNTH_TU);
+    fill_unwritten(d_all_asm_txt, tu_as_off[num_tus]);
 
     auto be_t0 = std::chrono::high_resolution_clock::now();
     // When use_pch is true, k_clone_pch_envs fills shash/thash AND zeroes ONLY unused tails [ns..max_syms) & [dsz..data_cap)!

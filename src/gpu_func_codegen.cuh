@@ -9328,7 +9328,7 @@ struct FuncCompilerT {
                         sr.section = ssec;
                         if (ssec >= SEC_FIRST_CUSTOM) sr.val = 0LL;
                         else if (ssec == SEC_DATA) sr.val = (int64_t)tu_alloc_data(*env, sz, al);
-                        else if (ssec == SEC_RODATA) sr.val = (int64_t)tu_alloc_rodata(*env, sz, al);
+                        else if (ssec == SEC_RODATA) sr.val = (int64_t)tu_alloc_rodata(*env, sz, al, true);
                         else sr.val = (int64_t)tu_alloc_bss(*env, sz, al);
                         uint32_t sym_idx = atomicAdd(&env->num_syms, 1u);
                         if (sym_idx < env->max_syms) env->syms[sym_idx] = sr;

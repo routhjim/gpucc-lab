@@ -7351,7 +7351,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         } else if (vsec == SEC_DATA) {
                             env.syms[sid].val = (int64_t)tu_alloc_data(env, sz, al);
                         } else if (vsec == SEC_RODATA) {
-                            env.syms[sid].val = (int64_t)tu_alloc_rodata(env, sz, al);
+                            env.syms[sid].val = (int64_t)tu_alloc_rodata(env, sz, al, true);
                         } else {
                             env.syms[sid].val = (int64_t)tu_alloc_bss(env, sz, al);
                         }
@@ -13068,7 +13068,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 } else if (vsec == SEC_DATA) {
                                     env.syms[sid].val = (int64_t)tu_alloc_data(env, sz, al);
                                 } else if (vsec == SEC_RODATA) {
-                                    env.syms[sid].val = (int64_t)tu_alloc_rodata(env, sz, al);
+                                    env.syms[sid].val = (int64_t)tu_alloc_rodata(env, sz, al, true);
                                 } else {
                                     env.syms[sid].val = (int64_t)tu_alloc_bss(env, sz, al);
                                 }
