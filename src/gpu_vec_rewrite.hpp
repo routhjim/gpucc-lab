@@ -3035,7 +3035,7 @@ private:
             for (char ch : lit) if (ch < '0' || ch > '9') lit.clear();
         }
         const std::string tmp = "__gvT" + id;
-        const bool exact = opt.tight && vec_ok && fixed && const_trip == (long)fixed * vf && !lit.empty();     // nothing is left behind the vectors
+        const bool exact = opt.tight && vec_ok && fixed && const_trip == (long)fixed * vf && !lit.empty() && !exact_mm;     // nothing is left behind the vectors (an exact maximum may have to run again there)
         // ---- registers kept over the enclosing loop ----
         if (exact && row.on && (row.runs || declared) && ov.empty() && !in_regs && temps.empty() && mem.empty() && !row.names.count(var)) {
             held.clear();
