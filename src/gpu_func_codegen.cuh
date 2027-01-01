@@ -4749,7 +4749,15 @@ struct FuncCompilerT {
             return {TID_VOID, false, 0, 0};
         }
         if (k == TK_BUILTIN_PREFETCH) {
-            cur.pos++; cur.skip_balanced(TK_LPAREN, TK_RPAREN);
+            cur.pos++;
+            const uint32_t lp = cur.pos;
+            cur.skip_balanced(TK_LPAREN, TK_RPAREN);
+            if (cur.pos > lp + 2u && range_may_have_se(lp + 1u, cur.pos - 1u)) {   // no code for the prefetch itself, but `prefetch(p++)` steps p
+                const uint32_t end = cur.pos;
+                cur.pos = lp + 1u;
+                gen_assign(depth + 1);
+                cur.pos = end;
+            }
             return {TID_VOID, false, 0, 0};
         }
         if (k == TK_BUILTIN_EXTRACT_RET) {
@@ -8649,8 +8657,11 @@ struct FuncCompilerT {
                         sr.type_id = decl_tid;
                         sr.kind = (env->types[decl_tid].kind == TY_FUNC) ? SYM_FUNC : SYM_VAR;
                         sr.linkage = LINK_EXTERN; sr.section = SEC_UNDEF;
-                        tu_add_sym(*env, env->sym_hash, sr);
+                        sid = tu_add_sym(*env, env->sym_hash, sr);
                     }
+                    // behind a local of the same name: in this block the name means the global
+                    if (sid >= 0 && env->syms[sid].kind == SYM_VAR && find_local(nh, cur.ts->d_src + no, nl) >= 0)
+                        add_local(nh, tag_cur_off(no), nl, env->types[env->syms[sid].type_id].is_complete ? env->syms[sid].type_id : decl_tid, sid, 1);
                 } else if (flags & SF_STATIC) {
                     // Static local variable -> emit into TU .data / .bss with unique synthetic name!
                     bool has_init = cur.match(TK_ASSIGN);

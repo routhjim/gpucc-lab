@@ -156,7 +156,9 @@ struct SymRec {
     uint8_t  is_alias;      // __attribute__((alias("...")))
     uint8_t  is_inline_asm; // small `static inline` function containing `asm` (inlined at call sites!)
     uint8_t  no_inline;     // some declaration has an attribute that keeps it out of line (k_mark_noinline)
-    uint8_t  decl_align;    // a variable: log2 of the largest alignment a declaration asked for
+    uint8_t  ctor : 4;      // __attribute__((constructor)) 1, destructor 2 (k_mark_ctor)
+    uint8_t  decl_align : 4; // a variable: log2 of the largest alignment a declaration asked for
+    uint16_t ctor_prio;     // its priority, 0: none
     int64_t  val;           // enum value, or byte offset in section, or stack offset
     int32_t  next_hash;     // hash chain link (-1 if end)
     uint32_t asm_name_off;  // optional __asm__("...") override in d_src (0 if none)
@@ -261,6 +263,8 @@ struct TuEnv {
     uint8_t         pack_align;     // active #pragma pack(N) alignment cap (0 = natural)
     uint8_t         pack_sp;        // #pragma pack(push/pop) stack depth
     uint8_t         pack_stk[8];
+    uint32_t        num_ctors;
+    uint32_t        ctors[2 * 32];  // functions with such an attribute, and where it stands (k_mark_ctor)
     uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
     uint32_t        fx;             // F: what the code generator records per IR op (FXE_*, gpucc_fx_knobs())
@@ -323,6 +327,8 @@ enum TuDiag : uint32_t {
     TUW_MS_ABI        = 1u << 29,  // ... in kernel code: a warning
     TUD_UNDECLARED    = 1u << 22,  // a name that is not declared (TuEnv::undecl)
     TUD_UNDECL_FUNC   = 1u << 23,  // ... used as a function: an error since C99, int f() before
+    TUD_CTORS         = 1u << 26,  // constructors and destructors: more than the table holds
+    TUD_CONST_INIT    = 1u << 27,  // a static initialiser that could not be evaluated
     TUD_TOP_ASM       = 1u << 14,  // more file-scope asm statements than can be recorded
 };
 

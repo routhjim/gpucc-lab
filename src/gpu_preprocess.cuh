@@ -636,6 +636,8 @@ __device__ __noinline__ int32_t pp_find_macro_epoch(
 {
     uint16_t cur = st.hash_head[(uint32_t)(h & (st.hash_cap - 1u))];
     if (cur == PP_HASH_EMPTY) return -1;
+    // the prefix of a literal (`L'1'`, `L"s"`) is no name, whatever L is defined as
+    if (len == 1u && (name[0] == 'L' || name[0] == 'u' || name[0] == 'U') && (name[1] == '\'' || name[1] == '"')) return -1;
     uint16_t tag = (uint16_t)(h >> 32);
     while (cur != PP_HASH_EMPTY) {
         const PpMacroVer& mv = st.macros[cur];
@@ -3688,6 +3690,7 @@ __device__ __forceinline__ void pp_expand_iter(
                             }
                         }
                     }
+                    if (mid >= 0 && ilen == 1u && j < in_len && (in[j] == '\'' || in[j] == '"') && (c == 'L' || c == 'u' || c == 'U')) mid = -1;   // (see pp_find_macro_epoch)
                     if (ctx.deps) {
                         if (mid >= 0) ctx.deps->record(ih, st.macros[mid].def_id);
                         else if (ctx.gbloom && in_gb) ctx.deps->record(ih, UINT32_MAX);
