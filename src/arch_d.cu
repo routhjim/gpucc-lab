@@ -1633,6 +1633,7 @@ __global__ void k_emit_ctors(TokenStreamSoA ts, const TuDesc* __restrict__ d_tus
     if (u >= num_tus) return;
     TuEnv& env = d_envs[u];
     const uint32_t n = env.num_ctors < 32u ? env.num_ctors : 32u;
+    uint32_t num = 0u;
     if (n > 1u) {   // the order is that of the definitions: where each of them stands
         int d = 0; uint32_t cand = UINT32_MAX, at = 0u;
         for (uint32_t p = d_tus[u].tok_start, e = p + d_tus[u].tok_count; p < e; p++) {
@@ -1671,14 +1672,15 @@ __global__ void k_emit_ctors(TokenStreamSoA ts, const TuDesc* __restrict__ d_tus
         if (vn == UINT32_MAX) { tu_diag(env, TUD_CTORS); return; }
         uint32_t vl = 0;
         for (const char* q = (what == 1u) ? ".Lctor" : ".Ldtor"; *q; q++) env.synth_names[vn + vl++] = *q;
-        for (uint32_t dv = 1000000000u; dv; dv /= 10u) env.synth_names[vn + vl++] = (char)('0' + (sid / dv) % 10u);
+        for (uint32_t dv = 1000000000u; dv; dv /= 10u) env.synth_names[vn + vl++] = (char)('0' + (num / dv) % 10u);      // (not sid, which depends on timing)
+        num++;
         env.synth_names[vn + vl] = '\0';
         SymRec es{};
         es.name_hash = fnv1a_hash(env.synth_names + vn, vl); es.name_off = 0x80000000u | vn; es.name_len = vl;
         es.kind = SYM_VAR; es.linkage = LINK_STATIC; es.section = sec; es.is_defined = 1; es.type_id = TID_U64; es.val = (int64_t)doff;
         const int32_t esid = tu_add_sym(env, env.sym_hash, es);
         if (esid < 0) { tu_diag(env, TUD_CTORS); return; }
-        env.cdata_items[cd] = CustomDataItem{(uint32_t)esid, doff, 8u, 8u, 0u, (uint8_t)(sec - SEC_FIRST_CUSTOM), {0, 0, 0}};
+        env.cdata_items[cd] = CustomDataItem{(uint32_t)esid, doff, 8u, 8u, 0u, (uint8_t)(sec - SEC_FIRST_CUSTOM), {1, 0, 0}};
     }
 }
 

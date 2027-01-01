@@ -79,7 +79,7 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
                 if (k == ns && ns < 8u) sd[ns++] = (int32_t)im;
                 if (k < 8u) sv[k] = o.r2 < 16u && !ir_has_idx(o) ? vn[o.r2] : 0u;
             }
-            for (uint32_t d = o2_du(o).def & 0xFFFFu; d; d &= d - 1u) { const uint32_t r = (uint32_t)__ffs((int)d) - 1u; vn[r] = fresh++; rl[r] = 0u; }
+            for (uint32_t d = o2_du(o).def & 0xFFFFu; d; d &= d - 1u) { const uint32_t r = (uint32_t)__builtin_ctz(d); vn[r] = fresh++; rl[r] = 0u; }
             continue;
         }
         if (len > 200u) len = 200u;                          // (repeated, if the op itself turns out to be)
