@@ -51,6 +51,18 @@ number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens
 Measured and left out, in the same way: inlining a static function with a single caller whatever its size (SQLite's parser: 2% slower with `yy_shift` and `yy_find_shift_action`, 1.5% faster with `sqlite3Parser` as well; kmeans 0.5%
 slower), and a limit of 160 or 256 tokens with loops for everybody (power 3.5% slower, Lua 43% slower with 160, SQLite's code 37 to 65% larger).
 
+## The last call is the function itself
+
+`return f(args);` in `f`, and `f(args);` as the last statement of a `void` function, become a jump to the start of the body: the arguments go into temporaries, then into the
+slots of the parameters (`src/gpu_cg_tailloop.cuh`, `gpu_cg_tailloop_fn.cuh`). In a copy that the inliner made, the jump goes to the start of that copy. These calls do not count as
+recursion when the levels of copies are chosen: `ack` has one call left and gets four levels. Off: `-fno-optimize-sibling-calls`, `GPUCC_FE_OFF=256`.
+
+It stays a call if the old activation could still be reached or has work left: an array, aggregate, variable-length array or clean-up in scope; anywhere in the body the address of a plain name, a compound
+literal, `alloca`, `setjmp` and the like, inline assembly; variadic functions; parameters that are not scalars; functions another definition may replace (weak, `-fPIC` with external linkage). Not done:
+`return c ? a : f(x);`, `return n * f(n - 1);`, calls of another function as a jump, functions compiled in parts. Test: `tests/hip/tailloop.c`.
+
+Together with it: arguments and results of 32 bits or less are passed as such. They used to be extended to 64 bits in front of every call and return (only hosted code with a prototype; `...` as before).
+
 ## Loops with a constant trip count
 
 `for (i = C; i < D; i++)` with an `int` counter, at most 8 iterations and at most 288 body tokens over all of them (inner

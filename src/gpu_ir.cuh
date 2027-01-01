@@ -875,7 +875,7 @@ struct X64IrRec {
     __device__ __forceinline__ void clabel(uint32_t off, uint32_t len, uint32_t inline_id = 0) {
         emit_ir(IR_CLABEL, 0, 0, ((uint64_t)len << 32) | (uint64_t)off, inline_id);
     }
-    __device__ __forceinline__ void ret()   { emit_ir(IR_RET); }
+    __device__ __forceinline__ void ret(bool half = false) { emit_ir(IR_RET, half ? 1 : 0); }   // half: the result is 32 bits or less, the rest of RAX means nothing
     __device__ __forceinline__ void leave() { emit_ir(IR_LEAVE); }
     __device__ __forceinline__ void push(uint8_t r) { emit_ir(IR_PUSH, r); }
     __device__ __forceinline__ void pop(uint8_t r)  { emit_ir(IR_POP, r); }

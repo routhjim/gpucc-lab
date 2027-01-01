@@ -2035,9 +2035,14 @@ __global__ void k_classify_trivial(
                 }
             }
             // A recursive function is inlined into itself only (try_gen_call_inline reads the number of calls from `val`).
+            uint32_t copies = self_calls;
+            if (self_calls && !self_other && !(env.tgt.fe_off & FE_NO_TAIL_LOOP)) {      // calls that become jumps make no copies
+                const uint32_t n = tl_body(f_kind, f_val, body_s, body_e, self_hash, env.types[env.types[decl_tid].base].kind == TY_VOID);
+                if (n < self_calls) copies -= n;
+            }
             if (self_other || (self_calls && ((env.tgt.fe_off & FE_NO_SELF_INLINE) ||
-                                              inl5_self_levels(env.compile_flags, tlen, self_calls) == 0u))) facts |= INLF_RECURSIVE;
-            else self_n = self_calls;
+                                              inl5_self_levels(env.compile_flags, tlen, copies) == 0u))) facts |= INLF_RECURSIVE;
+            else self_n = copies;
             if (maybe_self && self_n != 1u) facts |= INLF_BIG;
         }
         const bool self_loop = self_n == 1u && !(env.tgt.fe_off & FE_NO_WIDER_INLINE);
