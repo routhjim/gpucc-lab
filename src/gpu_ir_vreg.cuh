@@ -86,6 +86,7 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_NOCOAL    0x4u    // no recolouring for copies
 #define VR_NOSAVE    0x10u   // no register that has to be saved around calls
 #define VR_NODISP    0x20u   // no web goes to memory to make room for another
+#define VR_NOHALF    0x40u   // arms of an `if` run as often as the code around them
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
 
 // -DVR_TIME: clock at the ends of the phases of the longest function (printed with GPUCC_VREGS_STAT)
@@ -438,7 +439,7 @@ __host__ __device__ __noinline__ bool vr_freq(SY& sy, VrS& s, uint32_t lane) {
         int32_t f = 4 + (int32_t)(d > 3u ? 3u : d) - un;
         if (f < 1) f = 1;
         if (s.FQ[i] & IRF_COLD) f = 0;
-        const int32_t hh = (int32_t)h < 0 ? 0 : (int32_t)h > 4 ? 4 : (int32_t)h;
+        const int32_t hh = ((int32_t)h < 0 || (s.mode & VR_NOHALF)) ? 0 : (int32_t)h > 4 ? 4 : (int32_t)h;
         s.FQ[i] = ((4u << (2 * f)) >> hh) | 1u;
     }
     sy.sync();
