@@ -175,6 +175,30 @@ The reason was not the missing SSE2 path of the row matcher. gcc's own zstd with
 loops, a hash function with nine parameters that was called at every position, and prefetches that were dropped ([inlining.md](inlining.md), "Constants in locals"). What is left in `ZSTD_RowFindBestMatch`: a 4-byte spill read
 back with 8 bytes, which waits for the store (11 million times at level 7, gcc 4), the 8-byte loop over the tags that gcc unrolls (two passes), and values kept on the stack.
 
+### By level, and what the rules of `GPUCC_LATE2` do (2027-01-01, evening)
+
+Compiled as the other measurements here, with `-D__GNUC__=4 -D__GNUC_MINOR__=8`. **Without that gpucc needs 1.7 to 2.1 times gcc's cycles at levels 5 to 12**: zstd then takes its portable `ZSTD_countTrailingZeros32_fallback`, and its `always_inline` is gone.
+
+Instructions against gcc -O3 on 4 MB of sqlite3.c, in %, before (de75e0e), with the first rules (365bc35, which has other changes of that evening as well), and with the second batch. The mixed file (text, machine code, words; 6 MB) gives the same picture:
+
+| level | 1 | 3 | 5 | 7 | 9 | 12 | 19 | decompression |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| before | +34 | +41 | +48 | +43 | +41 | +19 | +38 | +47 |
+| 365bc35 | +23 | +31 | +30 | +24 | +23 | +6 | +38 | +48 |
+| second batch | +23 | +29 | +28 | +22 | +21 | +6 | +33 | +48 |
+
+Cycles before, lowest of eight runs in turn: +13, +13, +36, +34, +33, +27 at levels 1 to 12, +45 in decompression. Cycles afterwards were not measured as well: the machine was busy, and builds with fewer instructions came out between 14% faster and 3% slower at the same level.
+
+The rules are in [latefold.md](latefold.md). The 4-byte spill read back as 8 bytes is gone; what event 0x224 still shows in the row matcher are loads that miss the cache, and gcc has nearly as many (7 million at level 9, ours 8 to 11).
+
+**Left**, largest first:
+
+1. **Decompression.** `seqState` is a structure in the frame whose address goes into inlined helpers only; gcc keeps `bitContainer` and `bitsConsumed` in registers, we load and store them six times per sequence. `BIT_reloadDStream` stays a call because it takes the address of a `static const` object; with that object at file scope
+   it was put in line in some places and the whole got 3% more instructions and 3 to 8% more cycles, so the structure has to come first.
+2. **`ZSTD_compressBlock_opt_generic`** (level 19): 1.6 times gcc's instructions together with its price helpers. `&opt[pos]`, with 28 bytes an element, is multiplied out again behind every label.
+3. **The row matcher**: in the loop that inserts positions, the hash shift and two loads are made again every round; `ZSTD_count` is called for every candidate, with two registers saved around it.
+4. `ZSTD_encodeSequences_body` (levels 1 and 3): the tables and the states of the coder live in the frame.
+
 ### SSE intrinsics: the functions work, the macros are not defined yet
 
 `<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is defined since 2027-01-01. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
