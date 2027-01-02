@@ -59,9 +59,9 @@ __device__ __noinline__ uint32_t obo_kind(const IrOp* __restrict__ ops, uint32_t
             case IR_TEST_RM64: case IR_TEST_RM32: case IR_TEST_MI32: case IR_TEST_MI8: return OBK_BIT;
             case IR_P32_DEC: return OBK_TQ;
             case IR_CMP_RR64: return OBK_CQ + 3u;
-            case IR_CMP_RR32: return OBK_CL + 3u;
+            case IR_CMP8_RR: case IR_CMP_RR32: return OBK_CL + 3u;
             case IR_CMP_RI64: return OBK_CQ + obo_imm((int64_t)(int32_t)o.imm);
-            case IR_CMP_RI32: return OBK_CL + obo_imm((int64_t)(int32_t)o.imm);
+            case IR_CMP8_RI: case IR_CMP_RI32: return OBK_CL + obo_imm((int64_t)(int32_t)o.imm);
             case IR_CMP_RM64: case IR_CMP_MR64: return OBK_MQ + 3u;
             case IR_CMP_RM32: case IR_CMP_MR32: return OBK_ML + 3u;
             case IR_CMP_MR16: case IR_CMP_MR8: return OBK_MB + 3u;

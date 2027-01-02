@@ -303,6 +303,8 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_BZHI64: case IR_BZHI32: d.def = g1 | O2_FLAGS; d.use = g2 | O2_G((uint8_t)(o.aux & 15u)); d.prop = O2P_PURE; break;
         case IR_ROT16: case IR_ROT32: case IR_ROT64: d.def = g1; d.use = g1 | O2_G(RCX); d.prop = O2P_PURE | O2P_MAYFLAGS; break;
         case IR_BLSR64: case IR_BLSR32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
+        case IR_CMP8_RI: d.def = O2_FLAGS; d.use = g1; d.prop = O2P_PURE; break;
+        case IR_CMP8_RR: d.def = O2_FLAGS; d.use = g1 | g2; d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
         // It reads and writes whole XMM/YMM registers, and memory only through its one
         // memory operand, whose base is a general register.
@@ -4499,7 +4501,7 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_NEG64: case IR_NOT64: case IR_NEG32: case IR_NOT32:
         case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
         case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_ROL32_I: case IR_ROL64_I:
-        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64: case IR_UD2_P32: case IR_P32_DEC: case IR_ROT16: case IR_ROT32: case IR_ROT64:
+        case IR_CMP8_RI: case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64: case IR_UD2_P32: case IR_P32_DEC: case IR_ROT16: case IR_ROT32: case IR_ROT64:
             return 1u;
         case IR_SETCC: return 4u;
         case IR_MOV_RR64: case IR_MOV_RR32:
@@ -4513,7 +4515,7 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_IMUL_RR64: case IR_IMUL_RR32: case IR_IMUL_RRI64: case IR_CMOV64:
         case IR_BSR32: case IR_BSR64: case IR_BSF32: case IR_BSF64: case IR_POPCNT32: case IR_POPCNT64:
         case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
-        case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64: case IR_BLSR64: case IR_BLSR32:
+        case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64: case IR_BLSR64: case IR_BLSR32: case IR_CMP8_RR:
         case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64: case IR_MOVBE_RM32: case IR_MOVBE_RM64:
         case IR_RORX_RM32: case IR_RORX_RM64: case IR_RESTORE64:
             return 5u;
