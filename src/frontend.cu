@@ -228,6 +228,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.members = (g_vectorize_mode & 4096) == 0;
     vo.counter = (g_vectorize_mode & 8192) == 0;
     vo.lap = (g_vectorize_mode & 16384) == 0;
+    vo.ahead = (g_vectorize_mode & 32768) == 0;
     vo.index = (g_vectorize_mode & 131072) == 0;
     vo.down = (g_vectorize_mode & 262144) == 0;
     vo.outer = (g_vectorize_mode & 524288) == 0;

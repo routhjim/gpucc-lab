@@ -59,6 +59,7 @@ struct Options {
     std::vector<size_t> no_outer;    // the same for outer_sum(): the copies as written behind exchanged nests
     std::vector<size_t> keep_from;   // source offsets of nests that stay as written (their exchange gave no vector loop)
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
+    bool ahead = true;         // elements read in front of where the loop stores: `a[i] = a[i + 1]` (GPUCC_VECTOR_AHEAD=0: off)
     bool lap = true;           // the remainder as one vector that overlaps the last one (GPUCC_VECTOR_LAP=0: off)
     bool counter = true;       // the loop counter as a value: a[i] = i * k (GPUCC_VECTOR_COUNTER=0: off)
     bool members = true;       // `s->n`, `s->x[i]`, `g.tab[i]` like variables and arrays (GPUCC_VECTOR_MEMBERS=0: off)
@@ -1723,6 +1724,7 @@ private:
     // some elements twice changes nothing: every statement stores, no stored element is read, and the loop does not work in place (`d == s`,
     // which the overlap tests let pass: LAP_TEST in the text stands for that question until they are known).
     bool lap = false;
+    std::set<std::pair<size_t, size_t>> ahead_of;      // stored and read element of one pointer, the read one in front: nothing to ask at run time
     std::string part_pre, part_core;    // generate(): the last loop it made, in two parts (see rows_once)
     long lap_off = -1;                  // a constant trip count: where that vector starts
     static constexpr const char* LAP_TEST = "@LAP@";
@@ -2028,13 +2030,13 @@ private:
                     else { ins(body, load_insn(k, bytes(k)), L(k), r, 0, 0, 0, addr_two(ch.ref)); ins(body, VI_VPSRLW_I, L(k), r, r, 0, 8); }
                     return {r, true};
                 }
-                if (ch.op == Node::REF && refs[ch.ref].two && kint(k) && ksize(k) == 4) {
+                if (ch.op == Node::REF && refs[ch.ref].two && kint(k) && ksize(k) >= 4) {
                     const bool low = pair_of(ch.ref) == refs[ch.ref].off;
-                    R m = low ? invariant("255", K_I32) : R{0, false};
+                    R m = low ? invariant("255", ksize(k) == 8 ? K_I64 : K_I32) : R{0, false};
                     const int r = alloc(false);
-                    ins(body, VI_VPMOVZXWD, L(k), r, 0, 0, 0, addr_two(ch.ref));
+                    ins(body, ksize(k) == 8 ? VI_VPMOVZXWQ : VI_VPMOVZXWD, L(k), r, 0, 0, 0, addr_two(ch.ref));
                     if (low) { ins(body, VI_VPAND, L(k), r, r, m.r, 0); release(m.r, m.owned); }
-                    else ins(body, VI_VPSRLD_I, L(k), r, r, 0, 8);
+                    else ins(body, ksize(k) == 8 ? VI_VPSRLQ_I : VI_VPSRLD_I, L(k), r, r, 0, 8);
                     return {r, true};
                 }
                 if (kint(from) && kint(k)) {   // widening
@@ -2279,12 +2281,13 @@ private:
         if (n < 0) return;
         const Node& nd = N[n];
         if (!(nd.op == Node::REF && under_conv)) mx = std::max(mx, ksize(nd.k));
-        if (nd.inv && nd.op != Node::CONV) return;
+        if (nd.inv) return;                                   // (converted before the broadcast: `bytes[i] = 0` has lanes of one byte)
         const bool widen = nd.op == Node::CONV && kint(nd.k) && kint(N[nd.a].k);
         max_size(nd.a, mx, widen);
         if (nd.op != Node::SHL && nd.op != Node::SHR) max_size(nd.b, mx, false);   // a shift count is one scalar
         max_size(nd.c, mx, false);
     }
+    bool reads_ref(int n, int r) const { return n >= 0 && ((N[n].op == Node::REF && N[n].ref == r) || reads_ref(N[n].a, r) || reads_ref(N[n].b, r) || reads_ref(N[n].c, r)); }
     void names_in(int n, std::set<std::string>& out) const {
         if (n < 0) return;
         if (N[n].op == Node::SCAL) out.insert(N[n].name);
@@ -3427,7 +3430,8 @@ private:
         const Kind k = outer_class == -32 ? K_F32 : outer_class == -64 ? K_F64 : outer_class == 32 ? K_I32 : K_I64;
         const int vf0 = 32 / ksize(k);
         long left = -1;                                          // the trip count, when start and bound are literals
-        if (ho.s1 == ho.start0 + 1 && ho.s2 == ho.c0 + 3 && T[ho.start0].kind == T_NUM && T[ho.c0 + 2].kind == T_NUM) left = strtol(std::string(tx(ho.c0 + 2)).c_str(), nullptr, 0) - strtol(std::string(tx(ho.start0)).c_str(), nullptr, 0) + (ho.incl ? 1 : 0);
+        if (long a = 0, b = 0; const_int(ho.start0, ho.s1, a) && const_int(ho.c0 + 2, ho.s2, b)) left = b - a + (ho.incl ? 1 : 0);
+        else if (ho.s1 == ho.start0 + 1 && ho.s2 == ho.c0 + 3 && T[ho.start0].kind == T_NUM && T[ho.c0 + 2].kind == T_NUM) left = strtol(std::string(tx(ho.c0 + 2)).c_str(), nullptr, 0) - strtol(std::string(tx(ho.start0)).c_str(), nullptr, 0) + (ho.incl ? 1 : 0);
         const std::string kfor = "for (" + text(hi.lp + 1, hi.rp) + ") { ";
         auto passes = [&](int copies, std::string& t) {
             fail = false; free_regs = 0xFFFFu; temp_regs = 0; pre.clear(); u.inv.clear(); t.clear();
@@ -3760,6 +3764,7 @@ private:
         // cycles); larger ones are read faster row by row, by the exchanged nest (2mm, 200 x 200 double: 1.28 times the time the other way).
         const bool lanes = opt.outer && !(hi.incl && kunsigned(hi.vs.k)) && std::find(opt.no_outer.begin(), opt.no_outer.end(), (size_t)tok_off(i)) == opt.no_outer.end();
         auto count = [&](const Hdr& h) {
+            if (long a = 0, b = 0; !h.down && const_int(h.start0, h.s1, a) && const_int(h.c0 + 2, h.s2, b)) return b - a + (h.incl ? 1 : 0);
             if (h.down || h.s1 != h.start0 + 1 || h.s2 != h.c0 + 3 || T[h.start0].kind != T_NUM || T[h.c0 + 2].kind != T_NUM) return 1L << 20;
             return strtol(std::string(tx(h.c0 + 2)).c_str(), nullptr, 0) - strtol(std::string(tx(h.start0)).c_str(), nullptr, 0) + (h.incl ? 1 : 0);
         };
@@ -4288,16 +4293,11 @@ private:
         const Kind bound_k = bound_kind(bnd);
         if (bound_k == K_NONE || (down && kunsigned(bound_k))) { bad("bound type"); return false; }
         const_trip = -1;
-        {   // `i = 3; i < 16`: both ends are literals, the trip count is known here
-            auto dec = [](std::string_view v, long& o) {
-                if (v.empty() || v.size() > 7 || (v.size() > 1 && v[0] == '0')) return false;
-                o = 0;
-                for (char ch : v) { if (ch < '0' || ch > '9') return false; o = o * 10 + (ch - '0'); }
-                return true;
-            };
+        {   // `i = 3; i < 16`: both ends are constants, the trip count is known here
             long a = 0, b = 0;
-            if (!down && s1 >= lp + 3 && is(s1 - 2, "=") && is(s1 - 3, var.c_str()) && T[s1 - 1].kind == T_NUM && s2 == c0 + 3 && T[c0 + 2].kind == T_NUM &&
-                dec(tx(s1 - 1), a) && dec(tx(c0 + 2), b)) const_trip = std::max(0L, b - a + (incl ? 1 : 0));
+            uint32_t from = s1;
+            while (from > lp + 1 && !is(from - 1, "=") && !is(from - 1, ",")) from--;
+            if (!down && from >= lp + 3 && is(from - 1, "=") && is(from - 2, var.c_str()) && const_int(from, s1, a) && const_int(c0 + 2, s2, b)) const_trip = std::max(0L, b - a + (incl ? 1 : 0));
         }
         std::set<std::string> bound_names = idx_names;
         must.clear(); must_store.clear();
@@ -4611,11 +4611,22 @@ private:
             // 8- and 16-bit lanes: only moves (no arithmetic on promoted values happens in them)
             for (auto& st : stmts) if (!lanes_ok(st.val) || !lanes_ok(st.cond)) { bad("arithmetic in 8- or 16-bit lanes"); return false; }
             // the same pointer at another constant offset: an iteration would read or write what another stores
+            bool moves_down = false;
+            ahead_of.clear();
             for (size_t d = 0; d < refs.size(); d++) {
                 if (!refs[d].stored) continue;
                 for (size_t r = 0; r < refs.size(); r++) {
                     if (r == d || refs[r].group != refs[d].group) continue;
                     const long dist = refs[r].off > refs[d].off ? refs[r].off - refs[d].off : refs[d].off - refs[r].off;
+                    // `a[i] = a[i + 1]`: read before a later step stores it, and so it is in vectors, if no statement behind the store reads it
+                    if (opt.ahead && !rev && !twos && !refs[r].stored && !refs[r].col && !refs[d].col && refs[r].off > refs[d].off) {
+                        size_t last = 0, first = stmts.size();
+                        for (size_t x = 0; x < stmts.size(); x++) {
+                            if (reads_ref(stmts[x].val, (int)r) || reads_ref(stmts[x].cond, (int)r)) last = x;
+                            if (stmts[x].k == Stmt::STORE && stmts[x].ref == (int)d) first = std::min(first, x);
+                        }
+                        if (last <= first && first < stmts.size()) { moves_down = true; ahead_of.insert({d, r}); continue; }
+                    }
                     if (dist < (const_trip >= 0 ? const_trip : (long)opt.min_vectors * vf)) { bad("an iteration reads or writes an element another iteration stores (constant distance)"); return false; }
                 }
             }
@@ -4626,10 +4637,11 @@ private:
             }
             lap = opt.lap && !rev && !keep_last && !uses_counter && has_store;
             for (auto& st : stmts) if (st.k != Stmt::TEMPSET && (st.k != Stmt::STORE || refs[st.ref].loaded)) lap = false;
+            if (moves_down) lap = false;                           // (done twice, an element would come from the wrong place)
             for (auto& r : refs) if (r.col) lap = false;
             for (auto& t : temps) if (t.outer) lap = false;
             for (auto& n : N) if (n.op == Node::SQRT) lap = false;            // (it may call the library)
-            if (word_loop(keep_last, vec, unroll)) return true;
+            if (!moves_down && word_loop(keep_last, vec, unroll)) return true;
             if (fixed) {
                 if (!generate(1, keep_last, vec)) { if (why.empty()) bad("out of vector registers"); return false; }
                 return true;
@@ -4778,6 +4790,7 @@ private:
                 for (size_t r = 0; r < refs.size(); r++) {
                     if (r == d || (refs[r].stored && r < d) || covered(refs[r]) || distinct(refs[d].name, refs[d].sym, refs[r].name, refs[r].sym)) continue;
                     if (refs[r].group == refs[d].group) {
+                        if (ahead_of.count({d, r})) continue;              // (each is read before a later step stores it)
                         // the same pointer, a different constant offset: disjoint only when the loop is shorter than the distance
                         const long dist = refs[r].off > refs[d].off ? refs[r].off - refs[d].off : refs[d].off - refs[r].off;
                         test(cv + " <= " + std::to_string(dist));
@@ -4984,7 +4997,7 @@ private:
     bool lanes_ok(int n) const {
         if (n < 0 || slim_mode) return true;
         const Node& nd = N[n];
-        if (nd.inv && nd.op != Node::CONV) return true;
+        if (nd.inv) return true;
         if (nd.op != Node::REF && nd.op != Node::CONV && nd.op != Node::AVG && nd.k != K_NONE && ksize(nd.k) < 4) return false;
         return lanes_ok(nd.a) && lanes_ok(nd.b) && lanes_ok(nd.c);
     }
@@ -5372,6 +5385,32 @@ private:
         return true;
     }
     // C type of the bound expression (for the signedness of the loop condition)
+    // The tokens [p, e) are a constant of type int written with decimal numbers, + - * / % and brackets (a macro such as `150-7`): its value, from 0 to 9999999,
+    // and so for every step on the way, where one may also be negative. Anything else, a suffix or another base: false.
+    bool const_int(uint32_t p, uint32_t e, long& o) const {
+        const auto ok = [](long v) { return v > -10000000L && v < 10000000L; };
+        const auto prim = [&](auto&& self, long& v) -> bool {
+            if (p >= e) return false;
+            if (is(p, "(")) { p++; if (!self(self, v, 0) || p >= e || !is(p, ")")) return false; p++; return true; }
+            const std::string_view t = tx(p);
+            if (T[p].kind != T_NUM || t.empty() || t.size() > 7 || (t.size() > 1 && t[0] == '0')) return false;
+            v = 0;
+            for (char ch : t) { if (ch < '0' || ch > '9') return false; v = v * 10 + (ch - '0'); }
+            p++; return true;
+        };
+        const auto expr = [&](auto&& self, long& v, int mul) -> bool {       // mul: a product only
+            if (mul ? !prim(self, v) : !self(self, v, 1)) return false;
+            while (p < e && (mul ? is(p, "*") || is(p, "/") || is(p, "%") : is(p, "+") || is(p, "-"))) {
+                const char op = tx(p++)[0]; long b = 0;
+                if (mul ? !prim(self, b) : !self(self, b, 1)) return false;
+                if ((op == '/' || op == '%') && b == 0) return false;
+                v = op == '*' ? v * b : op == '/' ? v / b : op == '%' ? v % b : op == '+' ? v + b : v - b;
+                if (!ok(v)) return false;
+            }
+            return true;
+        };
+        return expr(expr, o, 0) && p == e && o >= 0;
+    }
     Kind bound_kind(int n) const {
         const Node& nd = N[n];
         switch (nd.op) {

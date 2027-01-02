@@ -50,9 +50,9 @@ done
 gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
 cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
-[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 8 ] && ok "near misses + reassoc: only the three floating-point reductions, the integer sum over a nest, the 64-bit maximum, the downward loop and two comparisons as numbers change" || bad "near misses + reassoc"
+[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 9 ] && ok "near misses + reassoc: only the three floating-point reductions, the integer sum over a nest, the 64-bit maximum, the downward loop, the one that reads ahead and two comparisons as numbers change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: \|: nm_ix_scalar: \|: nm_not: \|: nm_cmp_value: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: \|: nm_forward: \|: nm_ix_scalar: \|: nm_not: \|: nm_cmp_value: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 21 ] && ok "near misses: none vectorised, promoted or exchanged, 21 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
@@ -134,7 +134,7 @@ GPUCC_VECTOR_INDEX=0 GPUCC_VECTOR_DOWN=0 cc -fvectorize-report $T/index.c -o $W/
 for k in 1 2 3; do python3 $T/fuzz_index.py $k 60 > $W/fi$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fi$k.c -o $W/fi.gcc && $W/fi.gcc > $W/fi.ref
   rm -f $W/fi.vec; cc $W/fi$k.c -o $W/fi.vec && timeout 60 $W/fi.vec | cmp -s - $W/fi.ref && ok "60 random loops with index temporaries or counting down, seed $k" || bad "60 random loops with index temporaries, seed $k"; done
 # 7c. stepped pointers, structure members, plain char (signed and unsigned)
-for t in walk member char counter lap masknum bytes; do
+for t in walk member char counter lap constbound ahead masknum bytes; do
   gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; GPUCC_VECTOR_SCAN=1 cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep
   [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: equal to gcc" || bad "$t"; rm -f $W/wm.vec
   GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 GPUCC_VECTOR_COUNTER=0 GPUCC_VECTOR_LAP=0 cc $T/$t.c -lm -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with the switches off" || bad "$t, off"; rm -f $W/wm.vec
@@ -146,7 +146,7 @@ for s in 1 2 3; do python3 $T/fuzz_bytes.py $s 60 > $W/fby.c; gcc -O1 -fwrapv -w
 [ "$(grep -v ": main:" $W/counter.rep | grep -c "elements per vector")" -ge 24 ] && ok "counter as a value: the right loops" || bad "counter as a value: which loops"
 gcc -O1 -fwrapv -funsigned-char -w $T/char.c -o $W/wm.gcc && $W/wm.gcc > $W/wm.ref; cc -funsigned-char $T/char.c -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "char, -funsigned-char" || bad "char, -funsigned-char"
 for k in 1 2 3; do python3 $T/fuzz_walk.py $k 40 > $W/fw$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fw$k.c -o $W/fw.gcc && $W/fw.gcc > $W/fw.ref
-  rm -f $W/fw.vec; cc $W/fw$k.c -o $W/fw.vec && timeout 60 $W/fw.vec | cmp -s - $W/fw.ref && ok "40 random loops of these kinds, seed $k" || bad "40 random loops of these kinds, seed $k"; done
+  rm -f $W/fw.vec; cc -fno-strict-aliasing $W/fw$k.c -o $W/fw.vec && timeout 60 $W/fw.vec | cmp -s - $W/fw.ref && ok "40 random loops of these kinds, seed $k" || bad "40 random loops of these kinds, seed $k"; done
 
 # 6. the twelve loop kernels: checksums equal to gcc's
 gcc -O1 -w tests/hip/loops.c -o $W/loops.gcc -lm && cc -fvectorize tests/hip/loops.c -lm -o $W/loops.vec \
