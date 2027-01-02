@@ -6636,7 +6636,12 @@ static bool arch_d_backend_pass(
         if (!final_check) return 0;
         out.errors.insert(out.errors.end(), errs.begin(), errs.end());
         for (uint32_t t = 0; t < num_tus; t++) {
-            tu_diag_text(t, he[t].diag, out.errors);
+            static const struct { uint32_t bit; const char* msg; } DEEP[] = {
+                { DEEP_TYPE, "more than about 30 levels of structures or parentheses in one declaration" }, { DEEP_DIMS, "more than 12 dimensions in one declarator" },
+                { DEEP_INIT, "an initializer of a static object with more than 16 levels" }, { DEEP_ANON, "more than 32 anonymous structures or unions in each other" },
+            };
+            for (const auto& d : DEEP) if (he[t].deep & d.bit) out.errors.push_back({t, std::string("a limit of gpucc: ") + d.msg});
+            tu_diag_text(t, he[t].deep ? he[t].diag & ~(uint32_t)TUD_PARAMS : he[t].diag, out.errors);
             auto name_at = [&](const uint32_t* u) {
                 const uint32_t off = u[0], len = std::min(u[1], 200u); std::string name(len, '?');
                 const char* const src = (off & 0x80000000u) ? he[t].synth_names : (off & 0x40000000u) ? he[t].pch_src : (he[t].wave_src ? he[t].wave_src : ts.d_src);

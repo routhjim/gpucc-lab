@@ -1203,7 +1203,7 @@ struct FuncCompilerT {
                 a.frame_kill(-frame_used);
             }
             scope_depth++;
-        }
+        } else table_full();        // (pop_scope would take back the scope around it)
     }
     // The instance of a label a name means here: that of the inlined copy we are in, or of the block that declares it with `__label__`
     __device__ __noinline__ uint32_t label_id(uint64_t h, uint32_t len) const {
@@ -2342,7 +2342,8 @@ struct FuncCompilerT {
         return false;
     }
     __device__ __noinline__ void skip_dead_stmt(int depth = 0) {
-        if (depth > 128 || cur.pos >= cur.end) return;
+        if (depth > 128) { table_full(); return; }
+        if (cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
         if (k == TK_SEMI) { cur.pos++; return; }
         if (k == TK_LBRACE) { cur.skip_balanced(TK_LBRACE, TK_RBRACE); return; }
@@ -4661,7 +4662,7 @@ struct FuncCompilerT {
 
     // Evaluate lvalue address into RAX (does NOT dereference final object!)
     __device__ __noinline__ ExprVal gen_addr(int depth) {
-        if (depth > 128) return {TID_I32, true, 0, 0};
+        if (depth > 128) { table_full(); return {TID_I32, true, 0, 0}; }
         uint8_t k = cur.kind();
         if (k == TK_STAR) {
             cur.pos++;
@@ -5007,7 +5008,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ ExprVal gen_primary(int depth) {
-        if (depth > 128) return {TID_I32, false, 0, 0};
+        if (depth > 128) { table_full(); return {TID_I32, false, 0, 0}; }
         uint8_t k = cur.kind();
 
         if (k == TK_INT) {
@@ -6410,7 +6411,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ ExprVal gen_unary(int depth) {
-        if (depth > 128) return {TID_I32, false, 0, 0};
+        if (depth > 128) { table_full(); return {TID_I32, false, 0, 0}; }
         uint8_t k = cur.kind();
         if (k == TK_EXTENSION) { cur.pos++; return gen_unary(depth + 1); }
         if (k == TK_LAND && cur.kind(1) == TK_IDENT) {   // `&&label` (GNU C): see gen_computed_goto
@@ -7893,7 +7894,7 @@ struct FuncCompilerT {
             TokCursor tp{cur.ts, gs + 1u, ge, cur.dscr};
             LocalTypedefTable lt_c = get_ltabs();
             if (is_type_start(tp, *env, &lt_c)) {
-                const uint32_t ctid = parse_type_name(tp, *env, depth + 1, &lt_c);
+                const uint32_t ctid = parse_type_name(tp, *env, 0, &lt_c);
                 if (!tp.match(TK_RPAREN) || ctid >= env->max_types) return false;
                 const TypeRec& ct = env->types[ctid];
                 if (!ty_is_int(ct) || !ct.is_unsigned || (ct.size != 4u && ct.size != 8u) || ct.kind == TY_BOOL) return false;
@@ -9139,7 +9140,7 @@ struct FuncCompilerT {
     __device__ __forceinline__ bool ty_is_agg_or_array(uint32_t t) const { const uint8_t k = env->types[t].kind; return k == TY_ARRAY || k == TY_STRUCT || k == TY_UNION; }
 
     __device__ __noinline__ void gen_local_init(uint32_t tid, int32_t base_rbp_off, bool zero_done, int depth) {
-        if (depth > 128) return;
+        if (depth > 128) { table_full(); return; }
         if (ty_is_vec(env->types[tid]) && cur.kind() == TK_LBRACE) tid = tu_make_array(*env, env->types[tid].base, env->types[tid].array_len, true);
         // Strip C99 compound literal prefix `(raw_spinlock_t){...}` and parenthesized `((kernel_cap_t){...})`!
         // ONLY when initializing an aggregate/array AND the compound literal is the ENTIRE initializer (no trailing `.field` or binary ops!).
@@ -9153,7 +9154,7 @@ struct FuncCompilerT {
                 TokCursor tp{probe.ts, probe.pos + 1, probe.end, probe.dscr};
                 if (is_type_start(tp, *env, &lt_c)) {
                     probe.pos++;
-                    uint32_t ctid = parse_type_name(probe, *env, depth + 1, &lt_c);
+                    uint32_t ctid = parse_type_name(probe, *env, 0, &lt_c);
                     if (probe.match(TK_RPAREN) && probe.kind() == TK_LBRACE) {
                         uint32_t lb_pos = probe.pos;
                         probe.skip_balanced(TK_LBRACE, TK_RBRACE);
@@ -11877,7 +11878,8 @@ struct FuncCompilerT {
     __device__ __noinline__ void gen_stmt(int depth) {
         stmt_terminated = false;
         if (se_depth == 0u) { fx_plain = fx_plain_fn; a.f_nonvol(fx_plain); }   // F: a new statement (not one inside an expression)
-        if (depth > 128 || cur.pos >= cur.end) return;
+        if (depth > 128) { table_full(); return; }
+        if (cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
 
         if (k == TK_SEMI) { cur.pos++; return; }
