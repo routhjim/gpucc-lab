@@ -4683,6 +4683,7 @@ struct FuncCompilerT {
     // Evaluate lvalue address into RAX (does NOT dereference final object!)
     __device__ __noinline__ ExprVal gen_addr(int depth) {
         if (depth > 128) { table_full(); return {TID_I32, true, 0, 0}; }
+        while (cur.kind() == TK_EXTENSION) cur.pos++;      // (says nothing about the object)
         uint8_t k = cur.kind();
         if (k == TK_STAR) {
             cur.pos++;
