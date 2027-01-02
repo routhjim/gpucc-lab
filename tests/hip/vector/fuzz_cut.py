@@ -4,7 +4,8 @@ a last one that is not full, unsigned tricks, counters of every width, steps, se
 import random, sys
 R = random.Random(int(sys.argv[1])); NF = int(sys.argv[2]) if len(sys.argv) > 2 else 30
 T = ["int", "int", "int", "unsigned", "long", "unsigned long", "short", "unsigned short", "unsigned char", "signed char"]
-pick = R.choice
+pick = R.choice; cnt = [0]
+def uid(): cnt[0] += 1; return cnt[0]
 REL = ["<", "<=", ">", ">=", "==", "!="]
 def lit(): return str(pick([0, 0, 1, 1, 2, 3, 5, 8, 17, 31]))
 def inv(): return pick(["n", "n", "n - 1", "n - %s" % lit(), "m", "m + %s" % lit(), "(m / 2)", "r", "n + r", "(n >> 1)", "n - r", lit(), lit(), "-" + pick("123")])
@@ -44,7 +45,7 @@ def act(vs, d, brk):
 def body(vs, d, moved):
     o = []; vs = list(vs)
     for _ in range(R.randint(1, 4)):
-        k = R.random(); j = "j%d" % R.randint(0, 999)
+        k = R.random(); j = "j%d" % uid()
         if k < .3: o.append("if (%s) %s" % (cond(vs), act(vs, 0, True)) + (" else " + act(vs, 1, True) if R.random() < .5 else ""))
         elif k < .5:             # a clamp, in one of its spellings
             e = val(vs).replace("unsigned char", "int"); lo = "0"; hi = pick(["n - 1", "m", "n - 2"])
@@ -54,7 +55,7 @@ def body(vs, d, moved):
                            "%s %s = %s; %s = %s < %s ? %s : %s; if (%s >= n) %s = n - 1;" % (t, j, e, j, j, lo, lo, j, j, j)]))
             o.append("x += a[%s & 127]; " % j + pick(["", "b[%s & 127] += 1;" % j, "f += g[%s & 127];" % j])); vs.append(j)
         elif k < .62 and d < 2:
-            y = "k%d" % R.randint(0, 999); t = pick(["int", "int", "short", "unsigned", "long"]); up = R.random() < .8 or t == "unsigned"
+            y = "k%d" % uid(); t = pick(["int", "int", "short", "unsigned", "long"]); up = R.random() < .8 or t == "unsigned"
             lo, hi = pick([("0", "3"), ("0", "r"), ("-r", "r"), ("-1", "1"), ("0", "4")]); st = pick(["1", "1", "1", "2"])
             if t == "unsigned": lo = "0"
             w = ""; vv = vs + [y]

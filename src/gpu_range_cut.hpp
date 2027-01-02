@@ -35,6 +35,7 @@ typedef std::string_view sv;
 
 struct Options {
     uint32_t max_toks = 1000;     // largest loop that is copied
+    uint32_t max_fn = 5000;       // largest function looked at: in an interpreter's main loop the new names cost more in registers than a question does (Lua +0.4% instructions)
     bool edges = true, groups = true;
 };
 
@@ -176,7 +177,7 @@ private:
                 else if (punct(k + 1, '(') && !reserved(tx(k))) calls = true;
             }
             fns[name] = {e - i, calls, loops};
-            if (loops && worth(i, e)) { fn = std::string(name); function(mt[rp], rp, i); }
+            if (loops && e - i <= opt.max_fn && worth(i, e)) { fn = std::string(name); function(mt[rp], rp, i); }
             i = e; from = e + 1;
         }
     }
