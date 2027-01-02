@@ -26,6 +26,7 @@
 #define OGS_K     32u      // places per function
 #define OGS_ROUND 64u      // proposals looked at
 #define OGS_WARM  256u     // a chunk looks this far back for the address of an object
+#define OGS_AHEAD 5u       // a loop that would load more places than this in front leaves it to the loops inside (they would be spilled: fourinarow)
 #define OGS_LOOP  3000u    // longest loop that gets a load in front, in IR ops
 #define OGS_O(i) S[O2S_W * (i)]          // own access: place + 1 | OGS_LD / OGS_ST; later what becomes of it
 #define OGS_X(i) S[O2S_W * (i) + 1u]     // places whose content may change here        (first: lowest jump to the op)
@@ -369,7 +370,7 @@ __device__ __noinline__ bool ogs_stage(SY& sy, uint32_t lane, IrOp* __restrict__
         for (uint32_t i = t; i <= e; i++) { x |= OGS_X(i); if ((OGS_O(i) & OGS_LD) && (OGS_O(i) & 0xFFu) && !(F[i] & IRF_COLD)) ld |= 1u << ((OGS_O(i) & 0xFFu) - 1u); }
         ld &= ~x;
         for (uint32_t k = 0u; k < nc; k++) if (((ld >> k) & 1u) && !(C[k].d >= 0 && C[k].d < 64)) ld &= ~(1u << k);      // (an object may be shorter than its declaration says nothing of)
-        OGS_H(t) = ld;
+        OGS_H(t) = (uint32_t)__popc(ld) > OGS_AHEAD ? 0u : ld;
     }
     sy.sync();
     if (!ogs_forward(sy, ops, P, S, n, c_s, c_e, false)) return false;
