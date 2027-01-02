@@ -114,6 +114,14 @@ and which other processes have the GPU open (`/dev/kfd`), for example
     gpucc: another process has the GPU open: pid 12345 (bench_matmul)
 
 This path is tested with a switch that makes one allocation report failure:
-`GPUCC_TEST_FAIL_ALLOC=<k>` fails the k-th device allocation of the process. The gate uses it.
+`GPUCC_TEST_FAIL_ALLOC=<k>[:<n>]` fails n device allocations of the process from the k-th on (without `:<n>` all of them),
+`GPUCC_TEST_FAIL_LAUNCH=<k>[:<n>]` does it with kernel launches. `tests/hip/gpufail.sh` (in the gate) uses both.
+
+What happens then: gpucc waits and makes the call again, six times within 7.7 seconds, for allocations, copies, waits and
+kernel launches alike (`CUDA_CHECK`). A request of 16 MB or
+more that would leave less than `GPUCC_GPU_RESERVE_MB` (default 256) free counts as refused. After that it prints the message above, removes the objects of the command (those of
+earlier compiles too) and ends with exit status 1. Kernel launches need help for it: `kernel<<<...>>>(...)` drops the error
+that `hipLaunchKernel` returns, so until 2027-01-01 a kernel that could not start was passed over in silence and the next
+stage read old data. gpucc is now linked with `--wrap=hipLaunchKernel`, and every launch is looked at (src/main.cu).
 Do not test it by filling the GPU's memory: on the AMD driver an over-committed GPU does not refuse
 the allocation, it moves GPU buffers into system memory, and the machine runs out of that instead.

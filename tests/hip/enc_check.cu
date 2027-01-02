@@ -8,6 +8,14 @@
 #include "cuda_runtime.h"
 static inline int enc_popc(unsigned x) { return __builtin_popcount(x); }
 #define __popc enc_popc
+// device functions that optimiser stages in the included files name; never called here, but the host needs something of that name
+__attribute__((host)) static inline unsigned atomicOr(unsigned* p, unsigned v) { const unsigned o = *p; *p |= v; return o; }
+__attribute__((host)) static inline unsigned atomicAdd(unsigned* p, unsigned v) { const unsigned o = *p; *p += v; return o; }
+__attribute__((host)) static inline unsigned atomicMin(unsigned* p, unsigned v) { const unsigned o = *p; if (v < o) *p = v; return o; }
+__attribute__((host)) static inline unsigned atomicMax(unsigned* p, unsigned v) { const unsigned o = *p; if (v > o) *p = v; return o; }
+__attribute__((host)) static inline int __ffs(int v) { return __builtin_ffs(v); }
+__attribute__((host)) static inline int __ffs(unsigned v) { return __builtin_ffs((int)v); }
+__attribute__((host)) static inline unsigned __float_as_uint(float f) { unsigned u; __builtin_memcpy(&u, &f, 4); return u; }
 #undef __device__
 #define __device__ __attribute__((host)) __attribute__((device))
 #define GPUCC_PARTS 0x0010u

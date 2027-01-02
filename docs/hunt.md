@@ -210,10 +210,15 @@ Million instructions / cycles, one run each, before -> after; gcc -O3 behind it.
 | flops-1, flops-2 | floating-point loops | 8437, 4062 | the same | 5937, 2343 | |
 | BitBench drop3 | drops some of the 3-bit groups of a file | 3156 / 706 | the same | 2074 / 355 | |
 
-**`GPUCC_GLOBSLOT` is on** (since the evening of 2027-01-01; `=0` switches it off). It does not win everywhere. Measured together with the 16-pass loops against dev of 15:00, on the 49 of 174 programs whose instructions had moved by 0.3% or more in a run of an earlier version over all 174
-(that version, with `GPUCC_XADDR` on: cycles -1.01%, instructions -0.51% over all): cycles -2.8%, instructions -2.0%, every output the same. Best (cycles): enc-pc1 -42%, typeset -16%, TSVC InductionVariable -13 to -15%, TSVC ControlFlow -7 to -8%.
-Losses, instructions / cycles: dijkstra +9.9% / -3% (a global counter: `g++` is one operation in memory, and an addition and a store with the slot, but nobody waits for the store any more), TSVC CrossingThresholds (float) +7.9% / +0.5%, fourinarow +0.4% / +3.0% (three
-runs alike, in `value`), Fhourstones 3.1 +0.4% / +1.5 to +6.7%, Olden mst +0.5% / +2.2%. Tried: a slot only where the loads it saves outweigh the writes it adds, by loop depth, with `g++` counted against it: dijkstra stays as it is and enc-pc1 goes to 4586 M cycles (one run). Taken out again.
+**`GPUCC_GLOBSLOT` is on** since the evening of 2027-01-01 (`=0` switches it off). Measured together with the 16-pass loops against dev of 15:00, on the 49 of 174 programs with the clearest changes: cycles -2.8%,
+instructions -2.0%, every output the same. Switching it on brought out two wrong-code faults in the stage (1 in 100 random programs of `fuzz_front.py`; see [facts.md](facts.md)).
+Losses looked at, switch off against on, cycles / instructions:
+
+- fourinarow was +3% / +0.4% in every run, now 0 / 0. `value` reads more than ten globals in nine loops; all were loaded in front of the outermost loop, had no registers there and went to the stack. A loop that wants more
+  than five places (`OGS_AHEAD`) now leaves them to the loops inside it.
+- dijkstra -8% / +9.9%, CrossingThresholds (float) +1.8% / +7.9%, Fhourstones 3.1 +1% / +0.4%, Olden mst -10% / +0.5% (125 M cycles, single runs on a busy machine: only the instructions are worth something). In dijkstra a
+  global counter `g++` is one operation in memory and two with a slot. The others were not looked at in the code. Tried before and taken out: a slot only where the loads it saves outweigh the writes it adds, by loop depth, with `g++`
+  counted against it: dijkstra stays as it is and enc-pc1 goes back to 4586 M cycles.
 
 What is left, in this order:
 
@@ -227,4 +232,7 @@ What is left, in this order:
 2. **A loop counted by a global** (`for (g = 0; g < 32; g++) a[g] ^= c;`) is refused by the vectoriser; gcc makes 32 bytes at a time of it. On the tokens: a local counter, and the global written behind the loop.
 3. **imp `dfilter`**: needs that what `calloc` returned is a new object (only followed through copies and steps, never stored), then 1 applies.
 4. **flops-1, pi**: copies of XMM registers, and a divisor spilled to the frame although XMM registers 12 and 14 are free: made behind the XMM slot stage, which runs once. Running that stage a second time changed nothing in pi.
-5. **drop3**: not looked at. 16-bit globals: `x1a2 + i` is extended after every step (also in enc-pc1 `code`, 41 instructions against gcc's 29).
+5. **viterbi** (was 1.5x gcc's cycles): done but for 20% of the instructions, see "Constant bounds" in [vectorize.md](vectorize.md). What is left: an overlap test for each row (`param->Nways` may lie in the rows, they
+   are `unsigned char`) and the choice between two rows, which gcc guesses wrong just as often.
+6. `GPUCC_O2_CHECK=1` stops on `fuzz_globmem.py 96114` of 2027-01-01 ("the memory stage changed a value"), with the slots on or off; the program itself is right. Check or stage, not looked at.
+7. **drop3**: not looked at. 16-bit globals: `x1a2 + i` is extended after every step (also in enc-pc1 `code`, 41 instructions against gcc's 29).

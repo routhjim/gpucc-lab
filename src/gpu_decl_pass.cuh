@@ -1672,8 +1672,10 @@ struct ConstEval {
                 if (ltabs) {
                     int32_t li = ltabs->find_local_var(cur.src, cur.vals[p], cur.src + cur.offs[p], cur.lens[p]);
                     if (li >= 0) {
-                        if (ltabs->locals[li].kind == 3 || ltabs->locals[li].kind == 2 ||
-                            (!at_parse && ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
+                        const LocalVar& lv = ltabs->locals[li];
+                        // at_parse: an enumerator is a constant, a parameter or local with a number of its own (kind 3 with a slot: fixed_local) is none
+                        if ((lv.kind == 3 && !(at_parse && lv.rbp_off != 0)) || lv.kind == 2 ||
+                            (!at_parse && lv.kind == 0 && lv.known_kind == 1)) continue;
                         return false;
                     }
                 }
@@ -3685,6 +3687,10 @@ static __device__ __noinline__ bool try_parse_fast_fnptr_field_dev(
     return true;
 }
 
+static __device__ __forceinline__ void note_inline(SymRec& s, uint16_t flags, bool def) {      // see sym_binds_weak
+    if (def && (flags & SF_INLINE)) s.inl_def = 1;
+    if (!(flags & SF_INLINE) || (flags & SF_EXTERN)) s.ext_decl = 1;
+}
 // C11 6.2.2p5: a later declaration without `static` of a name that was declared `static` keeps the internal linkage. To the code behind it the
 // declaration then is one with `static` (linkage, no copy of an unused function, inlining). A function that has a body already is the GNU
 // `extern inline` one, which the real definition replaces.
@@ -7521,6 +7527,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         sr.type_id = decl_tid; sr.kind = SYM_FUNC; sr.linkage = link;
                         sr.section = fsec; sr.is_defined = 1;
                         sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
+                        note_inline(sr, dflags, true);
                         sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                         sid = tu_add_sym(env, env.sym_hash, sr);
                     } else {
@@ -7529,6 +7536,7 @@ __device__ inline void run_tu_decl_pass_dev(
                         env.syms[sid].section = fsec;
                         env.syms[sid].is_defined = 1;
                         if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
+                        note_inline(env.syms[sid], dflags, true);
                         if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                     }
 
@@ -7579,12 +7587,14 @@ __device__ inline void run_tu_decl_pass_dev(
                         sr.linkage = (dflags & SF_STATIC) ? LINK_STATIC : ((dattr.alias_len > 0) ? LINK_GLOBAL : LINK_EXTERN);
                         sr.section = SEC_UNDEF; sr.is_defined = (dattr.alias_len > 0) ? 1 : 0;
                         sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
+                        note_inline(sr, dflags, false);
                         sr.is_alias = (dattr.alias_len > 0) ? 1 + dattr.ifunc : 0;
                         sr.alias_off = dattr.alias_off; sr.alias_len = dattr.alias_len;
                         sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                         sid = tu_add_sym(env, env.sym_hash, sr);
                     } else {
                         if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
+                        note_inline(env.syms[sid], dflags, false);
                         if (dattr.alias_len > 0) {
                             env.syms[sid].is_alias = 1 + dattr.ifunc;
                             env.syms[sid].alias_off = dattr.alias_off;
@@ -9633,6 +9643,7 @@ __device__ inline void warp_flush_func_batch_inline(
                 if (ek == 1) {
                     if (s >= 0) {
                         if (env.syms[s].kind == SYM_FUNC && (qf & SF_WEAK)) env.syms[s].is_weak = 1;
+                        if (env.syms[s].kind == SYM_FUNC) note_inline(env.syms[s], qf, false);
                     } else {
                         if (io_chunk_rem == 0u) {
                             uint32_t b = atomicAdd(deferred_count, 32u);
@@ -9646,6 +9657,7 @@ __device__ inline void warp_flush_func_batch_inline(
                             sr.linkage = (qf & SF_STATIC) ? LINK_STATIC : LINK_EXTERN;
                             sr.section = SEC_UNDEF; sr.is_defined = 0;
                             sr.is_weak = (qf & SF_WEAK) ? 1 : 0;
+                            note_inline(sr, qf, false);
                             sr.val = (int64_t)didx;
                             int32_t ns = tu_add_sym(env, env.sym_hash, sr);
                             if (ns >= 0) {
@@ -9672,6 +9684,7 @@ __device__ inline void warp_flush_func_batch_inline(
                                 sr.type_id = UINT32_MAX; sr.kind = SYM_FUNC; sr.linkage = link;
                                 sr.section = SEC_TEXT; sr.is_defined = 1;
                                 sr.is_weak = (qf & SF_WEAK) ? 1 : 0;
+                                note_inline(sr, qf, true);
                                 sr.val = (int64_t)didx;
                                 s = tu_add_sym(env, env.sym_hash, sr);
                             } else {
@@ -9679,6 +9692,7 @@ __device__ inline void warp_flush_func_batch_inline(
                                 env.syms[s].type_id = UINT32_MAX; env.syms[s].linkage = link;
                                 env.syms[s].section = SEC_TEXT; env.syms[s].is_defined = 1;
                                 if (qf & SF_WEAK) env.syms[s].is_weak = 1;
+                                note_inline(env.syms[s], qf, true);
                                 env.syms[s].val = (int64_t)didx;
                                 tu_hot_update_sym(env, h, l, s, SYM_FUNC, UINT32_MAX);
                             }
@@ -9715,6 +9729,7 @@ __device__ inline void warp_flush_func_batch_inline(
     // 1. Existing prototypes: skip in O(1)!
     if (active && end_kind == 1 && sid >= 0) {
         if (qflags & SF_WEAK) env.syms[sid].is_weak = 1;
+        note_inline(env.syms[sid], qflags, false);
     }
     bool need_def  = active && ((end_kind == 1 && sid < 0) || (end_kind == 2 && body_e > end_tok));
     bool need_nsym = need_def && (sid < 0);
@@ -9794,6 +9809,7 @@ __device__ inline void warp_flush_func_batch_inline(
             dst.section    = (end_kind == 1) ? SEC_UNDEF : SEC_TEXT;
             dst.is_defined = (end_kind == 2) ? 1 : 0;
             dst.is_weak    = (qflags & SF_WEAK) ? 1 : 0;
+            note_inline(dst, qflags, end_kind == 2);
             dst.val        = (int64_t)didx;
         } else {
             // Earlier prototype upgraded to definition!
@@ -9803,6 +9819,7 @@ __device__ inline void warp_flush_func_batch_inline(
             dst.section    = SEC_TEXT;
             dst.is_defined = 1;
             if (qflags & SF_WEAK) dst.is_weak = 1;
+            note_inline(dst, qflags, true);
             dst.val        = (int64_t)didx;
         }
         if (end_kind == 2) {
@@ -12960,6 +12977,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 sr.type_id = decl_tid; sr.kind = SYM_FUNC; sr.linkage = link;
                                 sr.section = fsec; sr.is_defined = 1;
                                 sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
+                                note_inline(sr, dflags, true);
                                 sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                                 sid = tu_add_sym(env, env.sym_hash, sr);
                             } else {
@@ -12972,6 +12990,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 env.syms[sid].section = fsec;
                                 env.syms[sid].is_defined = 1;
                                 if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
+                                note_inline(env.syms[sid], dflags, true);
                                 if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                                 tu_hot_update_sym(env, nh, nl, sid, SYM_FUNC, decl_tid);
                             }
@@ -13009,12 +13028,14 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 sr.linkage = (dflags & SF_STATIC) ? LINK_STATIC : ((dattr.alias_len > 0) ? LINK_GLOBAL : LINK_EXTERN);
                                 sr.section = SEC_UNDEF; sr.is_defined = (dattr.alias_len > 0) ? 1 : 0;
                                 sr.is_weak = (dflags & SF_WEAK) ? 1 : 0;
+                                note_inline(sr, dflags, false);
                                 sr.is_alias = (dattr.alias_len > 0) ? 1 + dattr.ifunc : 0;
                                 sr.alias_off = dattr.alias_off; sr.alias_len = dattr.alias_len;
                                 sr.asm_name_off = asm_off; sr.asm_name_len = asm_len;
                                 tu_add_sym(env, env.sym_hash, sr);
                             } else {
                                 if (dflags & SF_WEAK) env.syms[sid].is_weak = 1;
+                                note_inline(env.syms[sid], dflags, false);
                                 if (dattr.alias_len > 0) {
                                     env.syms[sid].is_alias = 1 + dattr.ifunc;
                                     env.syms[sid].alias_off = dattr.alias_off;

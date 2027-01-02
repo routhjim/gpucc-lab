@@ -5793,7 +5793,7 @@ __global__ void k_mini_gas_pack(
         if (fj.sym_id < nsyms) {
             const SymRec& fs = env.syms[fj.sym_id];
             link = fs.linkage;
-            weak = fs.is_weak;
+            weak = sym_binds_weak(fs);
             if (fs.section >= SEC_FIRST_CUSTOM && (uint32_t)(fs.section - SEC_FIRST_CUSTOM) < ncs) {
                 const CustomSecRec& cs = env.custom_secs[fs.section - SEC_FIRST_CUSTOM];
                 sc_len = cs.name_len;
@@ -7745,7 +7745,7 @@ static bool arch_d_backend_pass(
         // GPUCC_SHRINK=0: every function makes its frame at the entry (gpu_ir_shrink.cuh)
         static const uint32_t s_shrk = []() { const char* e = getenv("GPUCC_SHRINK"); return (e && atoi(e) == 0) ? 0u : O2_SW_SHRINK; }();
         // GPUCC_BLOCKORDER=0: blocks stay in the order of the source (gpu_ir_blockorder.cuh)
-        static const uint32_t s_bord = []() { const char* e = getenv("GPUCC_BLOCKORDER"); return (e && atoi(e) == 0) ? 0u : O2_SW_BORDER; }();
+        static const uint32_t s_bord = []() { const char* e = getenv("GPUCC_BLOCKORDER"); const int v = e ? atoi(e) : 2; return v == 0 ? 0u : v == 1 ? O2_SW_BORDER : O2_SW_BORDER | O2_SW_BSWITCH; }();
         // GPUCC_SXDEF=0: an `int` index is sign-extended at every use (gpu_ir_sxdef.cuh)
         static const uint32_t s_sxdef = []() { const char* e = getenv("GPUCC_SXDEF"); return (e && atoi(e) == 0) ? 0u : O2_SW_SXDEF; }();
         // GPUCC_BITSEL=0: `if (code & mask) ++i;` keeps its branch (gpu_ir_bitsel.cuh); so it does when the target wants no conditional moves

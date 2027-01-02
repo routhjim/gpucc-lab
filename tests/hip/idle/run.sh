@@ -54,7 +54,7 @@ V="env GPUCC_IDLE_VERBOSE=1"
 plain_ "one CPU allowed" "regions" taskset -c 2 $V
 plain_ "GPUCC_IDLE=0" "switched off" $V GPUCC_IDLE=0
 plain_ "GPUCC_IDLE_HELPERS=0" "switched off" $V GPUCC_IDLE_HELPERS=0
-plain_ "no stack limit" "no stack limit" bash -c 'ulimit -s unlimited 2>/dev/null; exec env GPUCC_IDLE_VERBOSE=1 "$@"' x
+[ "$(ulimit -Hs)" != unlimited ] && ok "plain execution: no stack limit (not tried: this shell has a hard one)" || plain_ "no stack limit" "no stack limit" bash -c 'ulimit -s unlimited 2>/dev/null; exec env GPUCC_IDLE_VERBOSE=1 "$@"' x
 o=$(ulimit -v 20000; GPUCC_IDLE_VERBOSE=1 $W/rt plain 2>$W/rt.err); [ "$o" = "$want" ] && grep -q "could not be started" $W/rt.err && ok "a thread cannot be started" || bad "a thread cannot be started"
 # not together with -fprofile, not in kernel mode
 $R 60 $G -fidle-cores -fprofile -c $T/forms.c -o $W/p.o 2>&1 | grep -q "off for this compile: -fprofile" && ! nm $W/p.o | grep -q gpucc_ic && ok "off with -fprofile" || bad "off with -fprofile"
