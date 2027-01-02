@@ -354,7 +354,7 @@ __host__ __device__ __noinline__ void obo_graph(SY& sy, uint32_t lane, const IrO
 // How often each block runs, in integers: X[b], 65536 at the entry (at most 64 K times that). a.UF: probabilities of the conditional jumps (obo_p12). W: two words
 // per block, what leaves it by its jump (each entry of a table) and by falling into the next. One lane.
 // Unlike obo_plan, nothing is lost at the end of a loop: what goes in comes out. The rounds of a loop follow from its ways out.
-//   rule 0: at most 8 rounds; 1: at most 16; 2: always 8; 3: always 4
+//   rule 0: at most 8 rounds; 1: at most 16; 2: always 8; 3: always 4; 4: the odds were measured: what they say
 #define OBO_FNEST 24u
 __host__ __device__ __noinline__ void obo_freq(const IrOp* __restrict__ ops, const OboA& a, uint32_t* __restrict__ W, uint32_t* __restrict__ X, uint32_t rule) {
     const uint32_t nb = a.nb; uint32_t sh[OBO_FNEST], se[OBO_FNEST], sp = 0u;       // the loops around b: first block, block behind the last
@@ -381,10 +381,10 @@ __host__ __device__ __noinline__ void obo_freq(const IrOp* __restrict__ ops, con
             const uint32_t h = sh[sp - 1u], e = se[sp - 1u]; sp--;
             const uint64_t in = X[h]; uint64_t out = 0u;
             for (uint32_t c = h; c < e; c++) ways(c, [&](uint32_t t, uint32_t w) { if (t < h || t >= e) out += w; });
-            const uint32_t up = rule == 1u ? 16u : rule == 3u ? 4u : 8u;
+            const uint32_t up = rule == 4u ? 4096u : rule == 1u ? 16u : rule == 3u ? 4u : 8u;
             uint64_t k = out ? (in << 8) / out : (uint64_t)up << 8;                      // rounds, in 1/256
-            if (rule >= 2u || k > ((uint64_t)up << 8)) k = (uint64_t)up << 8;
-            if (k < 512u) k = 512u;
+            if (rule == 2u || rule == 3u || k > ((uint64_t)up << 8)) k = (uint64_t)up << 8;
+            if (k < 512u) k = rule == 4u ? (k < 256u ? 256u : k) : 512u;
             const uint64_t q = out ? (in << 16) / out : 0u;                              // what leaves, so that it is what came
             const uint32_t o0 = sp ? se[sp - 1u] : nb + 1u;
             for (uint32_t c = h; c < e; c++) {

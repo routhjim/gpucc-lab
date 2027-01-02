@@ -87,7 +87,7 @@ enum ProfUse : uint32_t {
     PROF_USE_ORDER  = 1u << 3,  // conditional jumps carry their measured odds (IrOp::r2): the order of the blocks
     PROF_USE_REGS   = 1u << 4,  // ... and the frequencies that the register allocation goes by (VR_MEAS, gpu_ir_vreg.cuh)
     PROF_USE_REGS2  = 1u << 5,  // with its other rules for functions of uneven blocks
-    PROF_USE_DEFAULT = 15u
+    PROF_USE_DEFAULT = 31u
 };
 
 struct ProfEnv {

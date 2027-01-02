@@ -134,7 +134,7 @@ costs code size), "cold or never" from 0.9 on (`GPUCC_PGO_COLD_CONF`; being wron
 
 ### Consumers
 
-Each has its own bit in the mask `GPUCC_PGO` (default 15 = all; `GPUCC_PGO=0` reads the file and changes
+Each has its own bit in the mask `GPUCC_PGO` (default 31; `GPUCC_PGO=0` reads the file and changes
 nothing). The thresholds are fields of the target table ([target.md](target.md)), named in the last
 column; the variables in the third column override them.
 
@@ -144,6 +144,8 @@ column; the variables in the third column override them.
 | 2 | **Alignment of hot loop heads** (acts in functions that get no loop alignment from the target: all of them for `generic`, those over `loop_align_max_ops` for `znver4`) | `GPUCC_PGO_LOOP_ALIGN=16`, `GPUCC_PGO_ALIGN_MIN_TRIP=4` | `hot_loop_align`, `loop_align_min_trip` |
 | 4 | **Biased `if`s stay branches** | `GPUCC_PGO_BIAS=95` (percent) | `cmov_max_ops` decides what may become a conditional move; `branch_bias_keep` |
 | 8 | **The order of the blocks** by measured odds | `GPUCC_BLOCKORDER` | |
+| 16 | **Registers** by measured frequencies | | |
+| 32 | the same, with the three other rules of [vregs.md](vregs.md), section 13 (off) | | |
 
 **Inlining by heat** (classification in `k_classify_trivial`, call sites in `try_gen_call_inline`; see
 [inlining.md](inlining.md) for the rules without a profile):
@@ -182,6 +184,13 @@ and its guess elsewhere. With measured odds it also
 * puts blocks that run in less than 2% of the calls behind the function and never into one line with those that run;
 * lets the conditional jump go the likely way where neither way out follows at once;
 * takes functions with named objects in operands (`IR_RIPMEM`), which the stage leaves alone in a plain compile.
+
+**Registers** (`VR_MEAS` in `src/gpu_ir_vreg.cuh`, [vregs.md](vregs.md)). What a value is worth a register for is counted with the frequencies of the blocks. Those from guessed
+odds are off in a plain compile, as they made some programs slower; in a function whose jumps carry measured odds they are on, without the limit of 8 rounds for a loop.
+Instructions against bit 8 alone: SQLite -1.8%, zstd -1.1%, Lua -0.5%; of 16 other programs 11 gain (SPASS from -5.5 to -14.2% against a plain compile, Pathfinder -5.3 to -8.4%,
+yacr2 +0.7 to -1.3%) and none loses more than 0.1%. Bit 32 adds nothing on top (0.0% in the mean).
+Left: entries of a jump table count alike here; and a loop with a rare arm full of values of its own still gives those values registers that the loop could use
+(tried with eight accumulators in the loop and four in an arm that never ran: the loop's stayed in memory, whatever the frequencies said).
 
 ## Predictions from a language model: `scripts/hints/`
 
