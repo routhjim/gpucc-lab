@@ -24,13 +24,27 @@ What a program can then ask for was probed one by one (161 small files: builtins
 | since gcc | missing | who uses it |
 |---|---|---|
 | any | nested functions, `_Complex`, `__builtin_apply`, `__builtin_setjmp`, `__builtin_unwind_init`, 16-byte atomics, `mode(V4SI)` | few programs, all refused |
-| 4.2 | `weakref`: the alias stays an undefined name, seen by the linker | C++ run-time headers |
 | 4.3 | `__builtin_va_arg_pack`, `__builtin_va_arg_pack_len` | glibc's `_FORTIFY_SOURCE` from `__GNUC__` 4.3 on |
 | 4.7 | `__builtin_shuffle` | code with vector types |
 | 4.8 | `__builtin_LINE`, `_FILE`, `_FUNCTION`, `__builtin_cpu_init`, `_supports`, `_is` | run-time choice of code |
 | 5, 10 | `__has_attribute`, `__has_builtin` (not defined, so `#ifdef` says no) | many headers, with a fallback |
 | 5, 11, 12 | `__builtin_addc`, `__builtin_clear_padding`, `__builtin_shufflevector` | |
 
-So 4.2.1, the number clang gives too, is the highest gpucc can honour. `__OPTIMIZE__` is not defined, which is why `_FORTIFY_SOURCE` has no effect at any version; with `-D__OPTIMIZE__` and 4.2.1 the checked calls are made and right.
+So 4.2.1, the number clang gives too, is the highest gpucc can honour. `__OPTIMIZE__` is defined with `-O1` and up (`__OPTIMIZE_SIZE__` too with `-Os`), not without `-O` and not for kernel code (its compile-time assertions would call functions that do not exist). glibc then gives `bsearch`, `tolower`, `toupper`, `atoi`, `atof`, `getc_unlocked`, `putchar_unlocked`, `htonl` in line, and `_FORTIFY_SOURCE` works: the checked calls are made and right, but `__builtin_object_size` says "unknown" everywhere, so only the `printf` family is really checked.
 
 Faults found on the way: `(__extension__ (...))` was read as a cast and its value lost (`tests/hip/extparen.c`); glibc defines `__extension__` away without `__GNUC__`, which had hidden it. Plain C99 `inline` definitions in a header were exported from every file (`tests/hip/linkage.sh`).
+
+Repaired on 2027-01-01 (`tests/hip/gnuhdr.c`, `weakref.c`, `choose.c`, `labeltab.py`):
+
+- Operands of asm statements in XMM registers (`"x"`, `"v"`, `"Y.."`; `sqrtsd`, `cvtsd2si`, `minsd` in headers): they got general registers and the assembler refused the statement. A float or double as an operand in a general register had the wrong bits.
+  x87 operands (`"t"`, `"u"`, `"f"`) were ignored without a word, now an error; vectors of 16 bytes as operands are refused.
+- `weakref("name")`: the alias stayed an undefined name.
+- `goto *tab[i]`: see `docs/computed-goto.md`.
+
+Left, in the order of use as far as it is known:
+
+1. **A function with an asm statement is not optimised at all** (`o2_du` gives `IR_INLINE_ASM` up, `gpu_ir_opt2.cuh`). Since `__GNUC__` is defined, programs take their `bswap`, `rol`, `bsr`, `mulq` from asm in headers, and every function these are put into loses register allocation and all later passes. The registers of a statement are fixed when it is made (`gen_inline_asm_stmt`), so it could be an operation with known uses, definitions and clobbers, like a call. Or the usual templates could be taken for the builtins they stand for.
+2. `vector_size` types with a scalar operand or a shift (`v * 2`, `v << 3`) are refused.
+3. An undefined weak symbol in a file that also has real asm statements comes out strong: the part that goes through `as` names it without `.weak` (`MiniAliasDesc` in `src/host_asm_emit.hpp` would be the place).
+4. `__builtin_object_size` for local and global arrays; `__builtin_addc`, `__builtin_cpu_supports`, `__builtin_setjmp`.
+5. x264, oggenc, mafft and spiff with their own makefiles were not built.

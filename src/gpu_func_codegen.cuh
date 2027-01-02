@@ -10441,7 +10441,7 @@ struct FuncCompilerT {
             int32_t  addr_slot;
             int32_t  val_slot;
             uint32_t lbl_off, lbl_len;
-            uint8_t  kind;          // 0=reg, 1=mem_reg, 2=mem_sym, 3=imm_const, 4=imm_sym, 5=cc_flag, 6=goto_lbl
+            uint8_t  kind;          // 0=reg, 1=mem_reg, 2=mem_sym, 3=imm_const, 4=imm_sym, 5=cc_flag, 6=goto_lbl, 8=XMM register
             uint8_t  reg;           // 0..15
             uint8_t  size_bytes;    // 1,2,4,8
             uint8_t  is_output;
@@ -10452,6 +10452,7 @@ struct FuncCompilerT {
             uint8_t  allow_reg;
             uint8_t  allow_mem;
             uint8_t  allow_imm;
+            uint8_t  want_xmm;      // 'x', 'v', 'Y': an XMM register (a float or a double in it)
             uint8_t  want_qreg;     // 'q'/'Q' -> prefer RAX/RCX/RDX/RBX
             uint8_t  is_reg_var;    // global register var (`current_stack_pointer` -> %rsp directly!)
             int8_t   fixed_reg;     // -1 if none, else 0..15
@@ -10462,7 +10463,7 @@ struct FuncCompilerT {
         AsmOp ops[MAX_ASM_OPS];
         int n_ops = 0;
         int n_outputs = 0;
-        uint32_t clobber_mask = 0;
+        uint32_t clobber_mask = 0, used_x = 0;      // used_x: XMM registers clobbered or given out
 
         auto parse_cc_str = [](const char* s, uint32_t l) -> uint8_t {
             if (dev_streq_cstr(s, l, "e") || dev_streq_cstr(s, l, "z")) return CC_E;
@@ -10538,7 +10539,11 @@ struct FuncCompilerT {
                     else if (ch == 'i' || ch == 'n' || ch == 'N' || ch == 'I' || ch == 'J' ||
                              ch == 'K' || ch == 'L' || ch == 'M' || ch == 'e' || ch == 'Z' || ch == 's') {
                         op.allow_imm = 1;
-                    } else if (ch >= '0' && ch <= '9') {
+                    }
+                    else if (ch == 'x' || ch == 'v') { op.want_xmm = 1; }
+                    else if (ch == 'Y') { op.want_xmm = 1; if (ci < clen && cstr[ci] >= 'a' && cstr[ci] <= 'z') ci++; }
+                    else if (ch == 't' || ch == 'u' || ch == 'f') { tu_diag(*env, TUD_LONG_DOUBLE); }
+                    else if (ch >= '0' && ch <= '9') {
                         int tidx = ch - '0';
                         while (ci < clen && cstr[ci] >= '0' && cstr[ci] <= '9') tidx = tidx * 10 + (cstr[ci++] - '0');
                         if (tidx < n_outputs) op.tied_to = (int8_t)tidx;
@@ -10595,6 +10600,7 @@ struct FuncCompilerT {
                         else if (dev_streq_cstr(r, rl, "r13") || dev_streq_cstr(r, rl, "r13d")) clobber_mask |= (1u << R13);
                         else if (dev_streq_cstr(r, rl, "r14") || dev_streq_cstr(r, rl, "r14d")) clobber_mask |= (1u << R14);
                         else if (dev_streq_cstr(r, rl, "r15") || dev_streq_cstr(r, rl, "r15d")) clobber_mask |= (1u << R15);
+                        else if (rl >= 4u && rl <= 5u && r[0] == 'x' && r[1] == 'm' && r[2] == 'm') used_x |= 1u << ((rl == 5u ? (uint32_t)(r[3] - '0') * 10u + (uint32_t)(r[4] - '0') : (uint32_t)(r[3] - '0')) & 31u);
                         if (!cur.match(TK_COMMA)) break;
                     }
                     if (cur.match(TK_COLON)) {
@@ -10696,6 +10702,12 @@ struct FuncCompilerT {
                     }
                 }
             }
+            if (op.want_xmm && !op.allow_reg) {
+                uint32_t x = 0u;
+                while (x < 15u && (used_x >> x & 1u)) x++;
+                op.kind = 8; op.reg = (uint8_t)x; used_x |= 1u << x;
+                continue;
+            }
             if (op.allow_mem && !op.allow_reg) {
                 uint32_t gsid = 0; int64_t gadd = 0;
                 if (try_extract_global_sym_expr(op.expr_s, op.expr_e, true, gsid, gadd) &&
@@ -10740,6 +10752,8 @@ struct FuncCompilerT {
             }
         }
 
+        // (a float or a double is computed in XMM0, everything else in RAX)
+        auto fp_opd = [&](uint32_t tid) { return ty_is_float(env->types[tid]); };
         // 4. Evaluate all C operand expressions into dedicated stack temp slots (ZERO reg collisions!)
         for (int i = 0; i < n_ops; i++) {
             AsmOp& op = ops[i];
@@ -10764,33 +10778,38 @@ struct FuncCompilerT {
                     op.size_bytes = (sz == 1 || sz == 2 || sz == 4 || sz == 8) ? (uint8_t)sz : 8;
                     if (op.kind == 0 && ty_is_i128(env->types[lv.type_id])) tu_diag(*env, TUD_INT128);   // (a register pair)
                     if (op.kind == 0 && env->types[lv.type_id].kind == TY_F80) tu_diag(*env, TUD_LONG_DOUBLE);   // (an x87 register)
+                    if (op.kind == 8 && (sz > 8u || ty_is_agg(env->types[lv.type_id]) || ty_is_vec(env->types[lv.type_id]))) mm_refuse();
                     op.addr_slot = alloc_stack(8, 8);
                     a.mov_mr64(RBP, op.addr_slot, RAX);
                     op.val_slot = alloc_stack(8, 8);
                     if (op.kind == 1) {
                         // mem_reg: val_slot holds the lvalue ADDRESS to load into (%reg)!
                         a.mov_mr64(RBP, op.val_slot, RAX);
-                    } else if (op.is_rw && op.kind == 0) {
+                    } else if (op.is_rw && (op.kind == 0 || op.kind == 8)) {
                         // "+r": load current value into val_slot!
                         emit_load(lv.type_id, RAX, 0, lv.addr_space);
+                        if (fp_opd(lv.type_id)) emit_store(lv.type_id, RBP, op.val_slot); else
                         a.mov_mr64(RBP, op.val_slot, RAX);
                     }
                 }
             } else {
-                if (op.kind == 0) {
+                if (op.kind == 0 || op.kind == 8) {
                     ExprVal iv = gen_assign(depth + 1);
                     uint32_t dt = ty_decay(*env, iv.type_id);
                     op.expr_tid = dt;
                     if (ty_is_i128(env->types[dt])) tu_diag(*env, TUD_INT128);
                     if (env->types[dt].kind == TY_F80) tu_diag(*env, TUD_LONG_DOUBLE);
                     uint32_t sz = env->types[dt].size;
+                    if (op.kind == 8 && (sz > 8u || ty_is_agg(env->types[dt]) || ty_is_vec(env->types[dt]))) mm_refuse();
                     op.size_bytes = (sz == 1 || sz == 2 || sz == 4 || sz == 8) ? (uint8_t)sz : 8;
                     if (op.tied_to >= 0) {
                         // Tied input overwrites output's input val_slot!
+                        if (fp_opd(dt)) emit_store(dt, RBP, ops[op.tied_to].val_slot); else
                         a.mov_mr64(RBP, ops[op.tied_to].val_slot, RAX);
                         op.val_slot = ops[op.tied_to].val_slot;
                     } else {
                         op.val_slot = alloc_stack(8, 8);
+                        if (fp_opd(dt)) emit_store(dt, RBP, op.val_slot); else
                         a.mov_mr64(RBP, op.val_slot, RAX);
                     }
                 } else if (op.kind == 1) {
@@ -10833,6 +10852,8 @@ struct FuncCompilerT {
                 if (!op.is_output || op.is_rw) {
                     a.mov_rm64(op.reg, RBP, op.val_slot);
                 }
+            } else if (op.kind == 8) {
+                if (!op.is_output || op.is_rw) a.movsd_xm(op.reg, RBP, op.val_slot);
             } else if (op.kind == 1) {
                 a.mov_rm64(op.reg, RBP, op.val_slot);
             }
@@ -10910,7 +10931,7 @@ struct FuncCompilerT {
             char mod = 0;
             if (nc == 'b' || nc == 'h' || nc == 'w' || nc == 'k' || nc == 'q' ||
                 nc == 'c' || nc == 'n' || nc == 'P' || nc == 'a' || nc == 'l' ||
-                nc == 'z' || nc == 'V' || nc == 'p') {
+                nc == 'z' || nc == 'V' || nc == 'p' || nc == 'x') {
                 mod = nc; ti++;
             }
             int op_idx = -1;
@@ -10952,6 +10973,8 @@ struct FuncCompilerT {
                 if (lbl_id > 0) { put_cstr("_i"); put_i64((int64_t)lbl_id); }
                 putc_i('_');
                 puts_i(cur.src + op.lbl_off, op.lbl_len);
+            } else if (op.kind == 8) {
+                put_cstr("%xmm"); put_i64((int64_t)op.reg);
             } else if (op.kind == 0) {
                 put_reg(op.reg, (mod == 'V') ? 'q' : mod, op.size_bytes, mod == 'V');
             } else if (op.kind == 1) {
@@ -11309,6 +11332,7 @@ struct FuncCompilerT {
             if (op.is_output && op.kind == 0 && !op.is_reg_var) {
                 a.mov_mr64(RBP, op.val_slot, op.reg);
             }
+            if (op.is_output && op.kind == 8) a.movsd_mx(RBP, op.val_slot, op.reg);
         }
 
         // 10. Restore callee-saved registers!
@@ -11322,7 +11346,8 @@ struct FuncCompilerT {
         for (int i = 0; i < n_ops; i++) {
             const AsmOp& op = ops[i];
             if (op.is_reg_var) continue;
-            if (op.is_output && (op.kind == 0 || op.kind == 5) && op.addr_slot != 0) {
+            if (op.is_output && (op.kind == 0 || op.kind == 5 || op.kind == 8) && op.addr_slot != 0) {
+                if (fp_opd(op.expr_tid)) emit_load(op.expr_tid, RBP, op.val_slot); else
                 a.mov_rm64(RAX, RBP, op.val_slot);
                 a.mov_rm64(RCX, RBP, op.addr_slot);
                 emit_store(op.expr_tid, RCX, 0, op.addr_space);
