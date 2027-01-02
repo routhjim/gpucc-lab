@@ -312,6 +312,9 @@ __host__ __device__ inline void ir_p32_stub(const IrOp& o, P32Stub& t) {
 // longer: the word stays with the index and is dropped when ops start to move, the bit moves with the
 // op. Without it an access may be volatile: it may move or become a memory operand, but it happens
 // exactly as often as in the source, at its width, and in order with every other such access.
+// r2 of a call or return: YMM registers hold arguments or the result; a vzeroupper goes in front of the instruction (o2vz_stage)
+#define IR_YMM_LIVE 1u
+#define IR_YMM_CLEAR 2u
 #define IR_FL_PLAIN 0x02u
 // Bit 32 of `imm` in IR_LEA_RIP_RELOC / IR_MOV_RIP_GOT (the symbol is in the lower half): another symbol may name the same storage.
 #define IR_SYM_SHARED (1ull << 32)
@@ -412,6 +415,8 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
 // falling through is from the marked jump, the only way out by falling through is into E, and both
 // become jumps. A pass that retargets the jump changes `imm` and not `aux`, and the mark is void.
 #define IR_COLD_MAGIC 0xC0000000u
+// `aux` of a jump that goes backward only because its block has moved (gpu_ir_blockorder.cuh): its target is no loop head.
+#define IR_NO_HEAD 0x4E480000u
 __host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32_t i, uint32_t& e) {
     const IrOp& o = ops[i];
     if ((o.aux & 0xC0000000u) != IR_COLD_MAGIC) return false;
@@ -1084,8 +1089,12 @@ struct X64IrRec {
     // ---- loop vectoriser: one IR_VEX op (operands as in src/gpu_vec_ops.hpp) ----
     __device__ __forceinline__ void vec_insn(uint32_t insn, uint32_t l, uint8_t d, uint8_t s1, uint8_t s2, uint8_t imm8,
                                              bool mem, uint8_t base, int32_t disp) {
-        emit_ir(IR_VEX, d, mem ? base : 0, (uint64_t)(int64_t)disp, vec_mk_aux(insn, l, s1, s2, imm8, mem));
+        if (insn == VI_VZEROUPPER && vec_mark) return;
+        emit_ir(IR_VEX, d, mem || VX_FORM(vec_insn_info(insn)) == VF_GGG ? base : 0, (uint64_t)(int64_t)disp, vec_mk_aux(insn, l, s1, s2, imm8, mem) | (l ? vec_mark : 0u));
     }
+    __device__ __forceinline__ bool mov_ymm(uint8_t d, uint8_t s) { if (!vec_mark) return false; emit_ir(IR_MOVAPS_XX, d, s, 0ull, 1u); return true; }      // (a copy the optimizer knows)
+    uint32_t vec_mark = 0u;      // VX_YMM: see mm32_unit
+    __device__ __forceinline__ void ymm_live() { if (pos && pos <= cap) ops[pos - 1u].r2 = IR_YMM_LIVE; }      // (the last op, a call or return)
     __device__ __forceinline__ void vec_legacy() { if (pos && pos <= cap) ops[pos - 1u].aux |= VX_LEGACY; }
     __device__ __forceinline__ void raw_bytes(const uint8_t* b, uint8_t n) {
         uint8_t p = 0;
@@ -1966,7 +1975,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o_in, const IrFuncMet
     if (ir_has_idx(o)) a.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
     switch (o.op) {
             case IR_LEA_IDX:   a.lea(o.r1, o.r2, (int32_t)(int64_t)o.imm); break;
-            case IR_MOVAPS_XX: a.movaps_xx(o.r1, o.r2); break;
+            case IR_MOVAPS_XX: if (o.aux & 1u) vec_encode(a, o.r1, 0u, 0, vec_mk_aux(VI_VMOVAPS, 1u, 0u, o.r2, 0u, false)); else a.movaps_xx(o.r1, o.r2); break;
             case IR_VEX:       vec_encode(a, o.r1, o.r2, (int32_t)(int64_t)o.imm, o.aux); break;   // loop vectoriser
             case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
             case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
@@ -1991,7 +2000,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o_in, const IrFuncMet
             case IR_UD2: a.ud2(); break;
             case IR_UD2_P32: ir_emit_ud2_p32(a, o.r1); break;
             case IR_P32_DEC: case IR_P32_ENC: ir_emit_p32(a, o); break;
-            case IR_RET: a.ret(); break;
+            case IR_RET: if (o.r2 == IR_YMM_CLEAR) vec_encode(a, 0u, 0u, 0, VI_VZEROUPPER); a.ret(); break;
             case IR_LEAVE:
                 if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage): pops instead of `leave`
                     if (o.r1 == 2) a.pop(RCX);
@@ -2112,8 +2121,8 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o_in, const IrFuncMet
             case IR_JCC:      if (o.r1 == IR_CC_JTAB) a.emit32(0u); else a.jcc_rel32(o.r1, 0); break;
             case IR_JTAB:     ir_emit_jtab(a, o.r1, o.r2); break;
             case IR_FPC:      ir_emit_fpc(a, o); break;
-            case IR_CALL_SYM: a.call_sym((uint32_t)o.imm); break;
-            case IR_CALL_R64: a.call_r64(o.r1); break;
+            case IR_CALL_SYM: if (o.r2 == IR_YMM_CLEAR) vec_encode(a, 0u, 0u, 0, VI_VZEROUPPER); a.call_sym((uint32_t)o.imm); break;
+            case IR_CALL_R64: if (o.r2 == IR_YMM_CLEAR) vec_encode(a, 0u, 0u, 0, VI_VZEROUPPER); a.call_r64(o.r1); break;
             case IR_REP_MOVSB: a.rep_movsb(); break;
             case IR_REP_STOSB: a.rep_stosb(); break;
             case IR_X87: ir_emit_x87(a, o.r1); break;
@@ -2350,7 +2359,7 @@ __device__ __noinline__ void jt_marks(uint32_t lane, const IrOp* __restrict__ op
     for (uint32_t i = lane; i < n; i += 32u) {
         if ((ops[i].op != IR_JMP && ops[i].op != IR_JCC) || (uint32_t)ops[i].imm >= n) continue;
         uint32_t* t = &w[(uint32_t)ops[i].imm];
-        const uint32_t f = ((GPUCC_VLOAD(t) & JT_POS) != i ? JT_MULTI : 0u) | ((uint32_t)ops[i].imm <= i ? JT_LOOP : 0u);
+        const uint32_t f = ((GPUCC_VLOAD(t) & JT_POS) != i ? JT_MULTI : 0u) | ((uint32_t)ops[i].imm <= i && (jt_entry(ops[i]) || ops[i].aux != IR_NO_HEAD) ? JT_LOOP : 0u);
         if (f) atomicOr(t, f);
     }
     __syncwarp();
@@ -2701,7 +2710,7 @@ __device__ inline void lower_x86_warp(
         __syncwarp();
         for (uint32_t i = lane; i < n; i += 32u) {
             uint8_t op = ops[i].op;
-            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
+            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i && ops[i].aux != IR_NO_HEAD) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
         }
         __syncwarp();
         uint32_t any = 0u;

@@ -1,0 +1,322 @@
+#pragma once
+// ============================================================
+// The order of the blocks (GPUCC_BLOCKORDER=0 switches it off). Included by gpu_ir_opt2.cuh; opt2_tail calls obo_stage last of all
+// (hosted code only). docs/gaps.md, "The order of the blocks".
+//
+// The code generator writes the arms of an `if` where the source has them, and most arms of a large program never run: the code that does
+// run lies in pieces, every piece begins behind a taken jump, and the instruction cache holds the rest as well. This stage guesses how often
+// each block runs and lays the likely way through a function in one line, the unlikely blocks behind it:
+//   1. Every conditional jump gets a probability from what can be seen of it: what is compared with what, and what the two arms do. Each
+//      observation adds its weight to the logarithm of the odds (fitted to single-stepped runs of 41 programs, not SQLite, Lua, zlib; docs/gaps.md).
+//   2. One pass in the old order turns probabilities into frequencies: 1 at the entry, a factor of 8 per loop.
+//   3. Edges, most frequent first, join two blocks into a chain where the one is still an end and the other a beginning. A jump counts more than
+//      a conditional jump of the same frequency, as it goes away altogether: a loop that is tested at its top gets its test to the bottom.
+//   4. Chains in the order of their first blocks; those that run less than OBO_COLD times per call go behind all others.
+// A jump that remains and leads to a few ops that return (OBO_DUP) is replaced by a copy of them.
+// A block keeps its ops. Its jump is inverted, dropped or added as the new neighbour asks; any order is correct, so a wrong guess costs time only.
+//
+// A jump that goes backward only because its block has moved has IR_NO_HEAD in `aux`: its target is no loop head to be aligned. (The head of a loop whose
+// test has gone to the bottom is the block behind the test, and is aligned if no block falls into it.)
+// ============================================================
+
+#define OBO_LOOP   8.0f       // rounds of a loop
+#define OBO_COLD   0.1f       // less often than this per call: behind the function
+#define OBO_DUP    4u         // ops of a return that is copied
+// what a block does (FT[b])
+#define OBO_CALL   0x1u
+#define OBO_STR    0x2u       // the address of read-only data, mostly a message
+#define OBO_RET    0x4u
+#define OBO_STORE  0x8u       // writes memory outside the frame
+#define OBO_KONST  0x10u      // a constant into the register of the result
+#define OBO_NEG    0x20u      // ... a negative one
+#define OBO_JCC    0x40u      // how it ends: a conditional jump,
+#define OBO_JMP    0x80u      // a jump,
+#define OBO_STOP   0x100u     // control does not go on,
+#define OBO_TAB    0x200u     // or a jump table; none of them: it falls into the next block
+#define OBO_UNLIK  0x400u     // __builtin_expect says that it is unlikely
+
+// Weights, in 1/32 of a unit of ln(p / (1 - p)).
+enum { OBK_TQ, OBK_TL, OBK_BIT, OBK_OP, OBK_NONE, OBK_CL, OBK_CQ = OBK_CL + 4, OBK_ML = OBK_CQ + 4, OBK_MQ = OBK_ML + 4, OBK_MB = OBK_MQ + 4, OBK_N = OBK_MB + 4 };   // the last five: with 0, a negative constant, another one, a register
+__device__ __forceinline__ int obo_kind_w(uint32_t k, bool eq) {
+    //                                 test q,  l, bits,  op, none | cmp 32: 0, neg, K, r | 64 bits         | memory, 32    | memory, 64     | memory, 8 or 16
+    static const int8_t E[OBK_N] = {  -2,   5,   1,  18,   0,    -11, -22,  -7, -15,   -27, -24,  -2, -47,    9,  -7, -21,  -9,    2,   8,  12, -16,    0,  -5,  -1,   0};
+    static const int8_t T[OBK_N] = {  -9,   0,   0,  21, -10,    -19, -28,  21,  20,   -19,  -9,  25,  26,   -9,   0,  11,  25,  -20,  -1,  10,  15,   -2,   0,   3,   0};
+    return eq ? E[k] : T[k];
+}
+__device__ __forceinline__ uint32_t obo_imm(int64_t v) { return v == 0 ? 0u : v < 0 ? 1u : 2u; }
+// What the flags at the end of a block are made from: the last op in front of op i that is no move.
+__device__ __noinline__ uint32_t obo_kind(const IrOp* __restrict__ ops, uint32_t from, uint32_t i) {
+    for (uint32_t c = 0u; i > from && c < 24u; c++) {
+        const IrOp o = ops[--i];
+        switch (o.op) {
+            case IR_TEST_RR64: return o.r1 == o.r2 ? OBK_TQ : OBK_BIT;
+            case IR_TEST_RR32: return o.r1 == o.r2 ? OBK_TL : OBK_BIT;
+            case IR_TEST_RM64: case IR_TEST_RM32: case IR_TEST_MI32: case IR_TEST_MI8: return OBK_BIT;
+            case IR_P32_DEC: return OBK_TQ;
+            case IR_CMP_RR64: return OBK_CQ + 3u;
+            case IR_CMP_RR32: return OBK_CL + 3u;
+            case IR_CMP_RI64: return OBK_CQ + obo_imm((int64_t)(int32_t)o.imm);
+            case IR_CMP_RI32: return OBK_CL + obo_imm((int64_t)(int32_t)o.imm);
+            case IR_CMP_RM64: case IR_CMP_MR64: return OBK_MQ + 3u;
+            case IR_CMP_RM32: case IR_CMP_MR32: return OBK_ML + 3u;
+            case IR_CMP_MR16: case IR_CMP_MR8: return OBK_MB + 3u;
+            case IR_CMP_MI64: return OBK_MQ + obo_imm((int64_t)(int32_t)(o.imm >> 32));
+            case IR_CMP_MI32: return OBK_ML + obo_imm((int64_t)(int32_t)(o.imm >> 32));
+            case IR_CMP_MI16: case IR_CMP_MI8: return OBK_MB + obo_imm((int64_t)(int32_t)(o.imm >> 32));
+            case IR_NOP: case IR_FRAME_KILL: case IR_LEA: case IR_LEA_IDX: case IR_LEA32: case IR_LEA_RIP_RELOC: continue;
+            default: break;
+        }
+        if (o.op <= IR_MOVSXD_RR || (o.op >= IR_MOV_MI64 && o.op <= IR_MOV_MI8) || o.op == IR_RESTORE64) continue;
+        return OBK_OP;
+    }
+    return OBK_NONE;
+}
+__device__ __forceinline__ uint32_t obo_bits(const IrOp& o) {
+    switch (o.op) {
+        case IR_CALL_SYM: case IR_CALL_R64: return OBO_CALL;
+        case IR_LEA_RIP_RELOC: return o.r2 == REL_RODATA ? OBO_STR : 0u;
+        case IR_RET: return OBO_RET | OBO_STOP;
+        case IR_LEAVE: return OBO_RET;
+        case IR_MOV_MR64: case IR_MOV_MR32: case IR_MOV_MR16: case IR_MOV_MR8: return o.r1 != RBP && o.r1 != RSP ? OBO_STORE : 0u;
+        case IR_MOV_MI64: case IR_MOV_MI32: case IR_MOV_MI16: case IR_MOV_MI8: return o.r2 != RBP && o.r2 != RSP ? OBO_STORE : 0u;
+        case IR_MOV_RI64: case IR_MOV_RI32: return o.r1 != RAX ? 0u : (int32_t)o.imm < 0 ? OBO_KONST | OBO_NEG : OBO_KONST;
+        case IR_XOR_RR32: case IR_XOR_RR64: return o.r1 == RAX && o.r2 == RAX ? OBO_KONST : 0u;
+        default: return 0u;
+    }
+}
+__device__ __forceinline__ bool obo_entry(const IrOp& o) { return o.op == IR_JCC && o.r1 == IR_CC_JTAB; }
+__device__ __forceinline__ bool obo_none(const IrOp& o) { return o.op == IR_NOP || o.op == IR_FRAME_KILL; }
+
+// Arrays of h words each, one word per block.
+struct OboA { uint32_t nb, *ST, *TO, *TG, *ORD, *NX, *CN, *MP, *NP, *FT, *DP, *LE, *UF, *PV, *LK, *HD; float *PR, *FR; };
+
+// Evidence against the arm that begins at block x, o: where the other way goes (positive: it is likely).
+__device__ __forceinline__ int obo_arm(const OboA& a, uint32_t x, uint32_t o) {
+    const uint32_t f = a.FT[x]; int z = (f & OBO_UNLIK) ? -400 : 0;
+    if (a.NP[x] != 1u) {
+        if (f & OBO_RET) z -= 18;
+        if (a.NP[x] >= 4u) z -= 18;
+        if (f & OBO_CALL) z -= 16;
+        return z;
+    }
+    uint32_t e = x, any = 0u, str = 0u, len = 0u, jcc = 0u;     // the blocks that only this arm leads to, as far as they stand together
+    do {
+        const uint32_t g = a.FT[e];
+        any |= g; if (e < x + 3u) str |= g; len += a.CN[e]; jcc += (g & OBO_JCC) ? 1u : 0u; e++;
+    } while (e < a.nb && e < x + 32u && a.MP[e] >= x && a.MP[e] < e);
+    z -= 9;
+    if (any & OBO_CALL) z -= 11;
+    if (str & OBO_STR) z -= 25;
+    if (f & OBO_STORE) z += 18;
+    if (f & OBO_KONST) z -= 17;
+    if (f & OBO_NEG) z -= 17;
+    if (len - jcc > 25u) z += 14;
+    if (jcc) z += jcc <= 2u ? 27 : 25;
+    if (e == o) z -= 5;
+    const uint32_t l = e - 1u, lf = a.FT[l];
+    if (!(lf & (OBO_JCC | OBO_STOP | OBO_TAB))) {
+        const uint32_t q = (lf & OBO_JMP) ? a.TG[l] : l + 1u;
+        if (q < a.nb) { if (a.NP[q] >= 4u) z -= 6; if (a.FT[q] & OBO_RET) z -= 8; }
+    }
+    return z;
+}
+__device__ __forceinline__ float obo_prob(const IrOp* __restrict__ ops, const OboA& a, uint32_t b) {
+    const uint32_t t = a.TG[b], s = b + 1u;
+    if (t >= a.nb || s >= a.nb) return 0.5f;
+    if (t <= b) return 0.85f;
+    int z = 1 + obo_arm(a, t, s) - obo_arm(a, s, t);
+    const bool xt = a.DP[t] < a.DP[b], xs = a.DP[s] < a.DP[b];
+    if (xt != xs) z += xt ? -12 : 12;
+    const uint32_t cc = ops[a.TO[b]].r1, k = obo_kind(ops, a.ST[b], a.TO[b]);
+    if (cc == 4u || cc == 5u) { const int w = obo_kind_w(k, true); z += cc == 4u ? w : -w; }
+    else if (cc != 10u && cc != 11u && cc > 1u) {                    // b be l le s, and ae a ge g ns
+        const bool less = cc == 2u || cc == 6u || cc == 8u || cc == 12u || cc == 14u; const int w = obo_kind_w(k, false);
+        z += less ? w : -w;
+    }
+    return 1.0f / (1.0f + expf((float)z * (-1.0f / 32.0f)));
+}
+__device__ __forceinline__ uint32_t obo_root(uint32_t* UF, uint32_t x) {
+    while (UF[x] != x) { const uint32_t p = UF[UF[x]]; UF[x] = p; x = p; }
+    return x;
+}
+// Block t is a short return: copied to where a jump to it would be.
+__device__ __forceinline__ bool obo_ret(const OboA& a, uint32_t t) {
+    return t < a.nb && (a.FT[t] & (OBO_RET | OBO_STOP)) == (OBO_RET | OBO_STOP) && !(a.FT[t] & (OBO_CALL | OBO_JCC | OBO_JMP | OBO_TAB)) && a.CN[t] <= OBO_DUP;
+}
+__device__ __forceinline__ uint32_t obo_jump(const OboA& a, uint32_t t, bool dup) { return dup && obo_ret(a, t) ? a.CN[t] : 1u; }      // the places that this takes
+#define OBO_M_DUP 0x40000000u      // in the result: returns are copied
+// One lane: frequencies, chains, the order and the new places. Returns the new length, 0: nothing changes.
+__device__ __noinline__ uint32_t obo_plan(const IrOp* __restrict__ ops, const uint32_t* __restrict__ BN, uint32_t n, uint32_t cap, const OboA& a) {
+    const uint32_t nb = a.nb;
+    for (uint32_t b = 0u; b < nb; b++) { a.FR[b] = b ? 0.0f : 1.0f; a.UF[b] = b; a.PV[b] = 0u; a.NX[b] = 0u; }
+    for (uint32_t b = 0u; b < nb; b++) {
+        float x = a.FR[b]; const uint32_t f = a.FT[b], d = a.DP[b];
+        if (a.LE[b]) { x *= OBO_LOOP; a.FR[b] = x; }
+        auto go = [&](uint32_t s, float w) {
+            if (s <= b || s >= nb) return;
+            const uint32_t ds = a.DP[s] - (a.LE[s] ? 1u : 0u);
+            for (uint32_t k = ds; k < d && k < ds + 6u; k++) w *= 1.0f / OBO_LOOP;
+            a.FR[s] += w;
+        };
+        if (f & OBO_JCC) { const float p = a.PR[b]; go(a.TG[b], x * p); go(b + 1u, x * (1.0f - p)); }
+        else if (f & OBO_JMP) go(a.TG[b], x);
+        else if (f & OBO_TAB) {
+            uint32_t c = 0u; const uint32_t j = a.TO[b];
+            while (j + c < n && obo_entry(ops[j + c])) c++;
+            for (uint32_t k = 0u; k < c; k++) if (ops[j + k].imm < (uint64_t)n) go(BN[(uint32_t)ops[j + k].imm], x / (float)c);
+        } else if (!(f & OBO_STOP)) go(b + 1u, x);
+    }
+    // edges by frequency, in steps of a factor of sqrt(2) or so; within a step those that exist already first, then in the old order
+    for (uint32_t k = 0u; k < 64u; k++) a.HD[k] = 0u;
+    for (uint32_t side = 0u; side < 2u; side++)
+        for (uint32_t b = nb; b-- != 0u;) {
+            const uint32_t f = a.FT[b]; float w = a.FR[b];
+            if (side == 0u ? !(f & (OBO_JCC | OBO_JMP)) : (f & (OBO_JMP | OBO_STOP | OBO_TAB)) != 0u) continue;
+            if (f & OBO_JCC) w *= side == 0u ? a.PR[b] : 1.0f - a.PR[b];
+            const int q = (int)(__float_as_uint(w) >> 22) - 2 * (127 - 14) + ((f & OBO_JMP) ? (a.TG[b] <= b ? 2 : 1) : 0); const uint32_t k = q < 0 ? 0u : q > 63 ? 63u : (uint32_t)q;
+            a.LK[2u * b + side] = a.HD[k]; a.HD[k] = 2u * b + side + 1u;
+        }
+    for (uint32_t k = 64u; k-- != 0u;)
+        for (uint32_t e = a.HD[k]; e != 0u; e = a.LK[e - 1u]) {
+            const uint32_t b = (e - 1u) >> 1, c = ((e - 1u) & 1u) ? b + 1u : a.TG[b];
+            if (c == 0u || c >= nb || a.NX[b] || a.PV[c]) continue;
+            const uint32_t rb = obo_root(a.UF, b), rc = obo_root(a.UF, c);
+            if (rb == rc) continue;
+            a.UF[rc] = rb; a.NX[b] = c + 1u; a.PV[c] = b + 1u;
+        }
+    uint32_t m = 0u, no = 0u; bool same = true;
+    for (uint32_t side = 0u; side < 2u; side++)
+        for (uint32_t h = 0u; h < nb; h++) {
+            if (a.PV[h]) continue;
+            bool hot = h == 0u;
+            for (uint32_t x = h + 1u; x != 0u && !hot; x = a.NX[x - 1u]) hot = a.FR[x - 1u] >= OBO_COLD;
+            if (hot != (side == 0u)) continue;
+            for (uint32_t x = h + 1u; x != 0u; x = a.NX[x - 1u]) { if (no != x - 1u) same = false; a.ORD[no++] = x - 1u; }
+        }
+    if (no != nb || same) return 0u;
+    for (uint32_t dup = 2u; dup-- != 0u;) {                     // (without copies if there is no place for them)
+        m = 0u;
+        for (uint32_t k = 0u; k < nb; k++) {
+            const uint32_t b = a.ORD[k], nx = k + 1u < nb ? a.ORD[k + 1u] : nb, f = a.FT[b];
+            a.UF[b] = m; m += a.CN[b];
+            if (f & OBO_JCC) { if (nx != b + 1u && nx != a.TG[b]) m += obo_jump(a, b + 1u, dup != 0u); }
+            else if (f & OBO_JMP) m += (nx == a.TG[b] ? 0u : obo_jump(a, a.TG[b], dup != 0u)) - 1u;
+            else if (!(f & (OBO_STOP | OBO_TAB)) && nx != b + 1u) m += obo_jump(a, b + 1u, dup != 0u);
+        }
+        if (m <= cap) return m | (dup ? OBO_M_DUP : 0u);
+    }
+    return 0u;
+}
+
+template <class SY>
+__device__ __noinline__ void obo_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S, IrFuncMeta* fm, uint32_t cap, uint32_t c_s, uint32_t c_e) {
+    if (S == nullptr || n < 48u || n >= 0x3FFFFFFFu) return;
+    o2_remark(sy, ops, n, c_s, c_e);
+    const uint32_t h = n / 2u - 1u, lanes = sy.max_all(lane + 1u);
+    
+    // (cap >= n: k_vreg has moved the ops together, and new jumps may need a few places behind them; vr_span, gpu_ir_vreg_k.cuh)
+    uint32_t* const A = S + 4u * (size_t)cap + 4u; uint32_t* const Q = (uint32_t*)P;
+    OboA a; a.ST = A; a.TO = A + h; a.TG = A + 2u * h; a.ORD = A + 3u * h; a.NX = A + 4u * h; a.CN = A + 5u * h;
+    a.MP = Q; a.NP = Q + h; a.FT = Q + 2u * h; a.PR = (float*)(Q + 3u * h); a.DP = Q + 4u * h; a.LE = Q + 5u * h;
+    a.FR = (float*)S; a.UF = S + h; a.PV = S + 2u * h; a.LK = S + 3u * h; a.HD = S + 5u * h;       // (gone when the new code is written there)
+    // block numbers
+    uint32_t cnt = 0u; bool bad = false, jcc = false;
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp o = ops[i];
+        bool lead = i == 0u || (o.flags & 1u);
+        if (i != 0u && !lead) {
+            const IrOp p = ops[i - 1u];
+            lead = (p.op == IR_JCC && !(obo_entry(p) && obo_entry(o))) || (p.op != IR_JTAB && (o2_du(p).prop & O2P_STOP));
+        }
+        if (o.op == IR_JMP || o.op == IR_JCC) {
+            if ((o.flags & 0x30u) || (o.op == IR_JCC && o.r1 > 15u && !obo_entry(o))) bad = true;
+            if (!obo_entry(o)) jcc |= o.op == IR_JCC;
+            else if (lead || i == 0u || (!obo_entry(ops[i - 1u]) && ops[i - 1u].op != IR_JTAB)) bad = true;
+        }
+        if ((o2_du(o).prop & O2P_BAIL) || o.op == IR_CLABEL || o.op == IR_INLINE_ASM || o.op == IR_ASM_BARRIER || o.op == IR_RAW_BYTES) bad = true;
+        if (o.op == IR_JTAB && (i + 1u >= n || !obo_entry(ops[i + 1u]))) bad = true;
+        cnt += lead ? 1u : 0u; L[i] = cnt;
+    }
+    const uint32_t fl = sy.or_all((bad ? 1u : 0u) | (jcc ? 4u : 0u));
+    if ((fl & 1u) || !(fl & 4u)) return;
+    if (lane < n) S[lane] = cnt;
+    sy.sync();
+    uint32_t before = 0u;
+    if (c_s < c_e) for (uint32_t k = 0u; k < lane; k++) before += S[k];
+    for (uint32_t i = c_s; i < c_e; i++) L[i] += before - 1u;
+    a.nb = sy.max_all(c_s < c_e ? before + cnt : 0u);
+    const uint32_t nb = a.nb;
+    if (nb < 4u || nb + 1u >= h) return;
+    for (uint32_t b = lane; b <= nb; b += lanes) { a.MP[b] = ~0u; a.NP[b] = 0u; a.FT[b] = 0u; a.DP[b] = 0u; a.LE[b] = 0u; a.CN[b] = 0u; a.TG[b] = nb; a.TO[b] = 0u; }
+    sy.sync();
+    auto edge = [&](uint32_t b, uint32_t s) { if (s < nb) { atomicMin(&a.MP[s], b); atomicAdd(&a.NP[s], 1u); if (s <= b) atomicMax(&a.LE[s], b + 1u); } };
+    for (uint32_t i = c_s; i < c_e; i++) {
+        const IrOp o = ops[i]; const uint32_t b = L[i];
+        if (i == 0u || L[i - 1u] != b) a.ST[b] = i;
+        if (obo_none(o)) continue;
+        atomicAdd(&a.CN[b], 1u);
+        uint32_t f = obo_bits(o);
+        if (o.op == IR_JMP || o.op == IR_JCC) {
+            const uint32_t s = o.imm < (uint64_t)n ? L[(uint32_t)o.imm] : nb;
+            if (obo_entry(o)) { if (ops[i - 1u].op == IR_JTAB) { f = OBO_TAB; a.TO[b] = i; } }
+            else {
+                f = o.op == IR_JMP ? OBO_JMP : OBO_JCC; a.TO[b] = i; a.TG[b] = s;
+                if (o.aux && o.aux == (IR_COLD_MAGIC | (uint32_t)o.imm) && s > b + 1u && b + 1u < nb) atomicOr(&a.FT[b + 1u], OBO_UNLIK);
+            }
+            edge(b, s);
+        } else if (o2_du(o).prop & O2P_STOP) f |= OBO_STOP;
+        if (f) atomicOr(&a.FT[b], f);
+    }
+    sy.sync();
+    for (uint32_t b = lane; b < nb; b += lanes) if (!(a.FT[b] & (OBO_JMP | OBO_STOP | OBO_TAB))) edge(b, b + 1u);
+    sy.sync();
+    for (uint32_t b = lane; b < nb; b += lanes) if (a.LE[b]) { atomicAdd(&a.DP[b], 1u); atomicAdd(&a.DP[a.LE[b]], ~0u); }
+    sy.sync();
+    if (lane == 0u) { uint32_t d = 0u; for (uint32_t b = 0u; b < nb; b++) { d += a.DP[b]; a.DP[b] = d; } }
+    sy.sync();
+    for (uint32_t b = lane; b < nb; b += lanes) if (a.FT[b] & OBO_JCC) a.PR[b] = obo_prob(ops, a, b);
+    sy.sync();
+    uint32_t m = 0u;
+    if (lane == 0u) m = obo_plan(ops, L, n, cap, a);
+    m = sy.max_all(m);
+    if (m == 0u) return;
+    const bool dup = (m & OBO_M_DUP) != 0u; m &= ~OBO_M_DUP;
+    // The new code. Every block's place is known (UF; it moves out of the way of the code first).
+    for (uint32_t b = lane; b < nb; b += lanes) { a.NP[b] = a.UF[b]; a.MP[b] = a.PV[b]; }
+    sy.sync();
+    IrOp* const B = (IrOp*)(((uintptr_t)S + 15u) & ~(uintptr_t)15u);
+    const uint32_t* const at = a.NP; const uint32_t end = m > n ? m : n;
+    for (uint32_t k = lane; k < nb; k += lanes) {
+        const uint32_t b = a.ORD[k], nx = k + 1u < nb ? a.ORD[k + 1u] : nb, f = a.FT[b], e = b + 1u < nb ? a.ST[b + 1u] : n;
+        uint32_t w = at[b];
+        auto jump = [&](uint8_t op, uint8_t cc, uint8_t fb, uint32_t s) {       // fb: flag bits that stay (alignment from a profile)
+            const uint32_t to = s < nb ? at[s] : end;
+            B[w] = IrOp{op, cc, 0, fb, (s > b && to <= w && (s >= a.LE[b] || a.MP[s])) ? IR_NO_HEAD : 0u, (uint64_t)to}; w++;
+        };
+        auto go = [&](uint8_t fb, uint32_t s) {                                 // a jump, or the return that it leads to
+            if (!dup || !obo_ret(a, s)) { jump(IR_JMP, 0, fb, s); return; }
+            for (uint32_t i = a.ST[s], z = s + 1u < nb ? a.ST[s + 1u] : n; i < z; i++) { IrOp o = ops[i]; if (obo_none(o)) continue; o.flags &= (uint8_t)~9u; B[w++] = o; }
+        };
+        for (uint32_t i = a.ST[b]; i < e; i++) {
+            IrOp o = ops[i];
+            if (obo_none(o)) continue;
+            o.flags &= (uint8_t)~9u;
+            if (o.op == IR_JMP || (o.op == IR_JCC && !obo_entry(o))) {
+                const uint32_t t = a.TG[b]; const uint8_t fb = t <= b ? (uint8_t)(o.flags & 0xC0u) : (uint8_t)0;
+                if (o.op == IR_JMP) { if (t != nx) go(fb, t); }
+                else if (nx == t && nx != b + 1u) jump(IR_JCC, (uint8_t)(o.r1 ^ 1u), 0u, b + 1u);
+                else { jump(IR_JCC, o.r1, fb, t); if (nx != b + 1u) go(0u, b + 1u); }
+                continue;
+            }
+            if (obo_entry(o)) o.imm = (uint64_t)(o.imm < (uint64_t)n ? at[L[(uint32_t)o.imm]] : end);
+            B[w++] = o;
+        }
+        if (!(f & (OBO_JCC | OBO_JMP | OBO_STOP | OBO_TAB)) && nx != b + 1u) go(0u, b + 1u);
+    }
+    sy.sync();
+    for (uint32_t i = lane; i < end; i += lanes) ops[i] = (i < m) ? B[i] : IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
+    if (lane == 0u && m > n) fm->ir_len = m;
+    sy.sync();
+    const uint32_t piece = (end + lanes - 1u) / lanes, r_s = lane * piece < end ? lane * piece : end;       // (the marks are still needed: ir_target_select)
+    o2_remark(sy, ops, end, r_s, r_s + piece < end ? r_s + piece : end);
+}

@@ -80,9 +80,12 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_SHRINK  0x40000u      // GPUCC_SHRINK: the frame is made where it is needed (gpu_ir_shrink.cuh)
 #define O2_SW_XVEC    0x80000u      // GPUCC_XVEC: vectors of 16 bytes stay in registers from one statement to the next (gpu_ir_xslot.cuh, gpu_ir_xvec.cuh)
 #define O2_SW_XNAN    0x100000u     // GPUCC_XVEC=3, for tests: the operands of a vector addition or multiplication do not change places (which of two NaNs comes out depends on it)
+#define O2_SW_BORDER  0x200000u     // GPUCC_BLOCKORDER: the likely way through a function in one line, unlikely blocks behind it (gpu_ir_blockorder.cuh)
+#define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=0 clears it: named objects in registers across the whole function (gpu_ir_globslot.cuh)
+#define O2_SW_XADDR   0x800000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (c.cmov_max_ops > 7 ? 7u : (uint32_t)c.cmov_max_ops) | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & (TGT_BMI1 | TGT_BMI2)) == (TGT_BMI1 | TGT_BMI2) ? 0x200u : 0u); }
@@ -298,7 +301,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_ROT16: case IR_ROT32: case IR_ROT64: d.def = g1; d.use = g1 | O2_G(RCX); d.prop = O2P_PURE | O2P_MAYFLAGS; break;
         case IR_BLSR64: case IR_BLSR32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
-        // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
+        // It reads and writes whole XMM/YMM registers, and memory only through its one
         // memory operand, whose base is a general register.
         case IR_VEX: {
             const VecDu v = vec_du(o.r1, o.r2, o.aux);
@@ -307,6 +310,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
                 if ((v.xuse >> x) & 1u) d.use |= o2_x((uint8_t)x);
             }
             d.def |= v.gdef & 0xFFFFu; d.use |= v.guse & 0xFFFFu;
+            if (vec_sets_flags(o.aux)) d.def |= O2_FLAGS;
             // Between registers, and a load from the frame or of a constant: nothing but the result. (Others stay: no pass removes or moves them.)
             // (XMM14 and 15 share a bit: writing one of them would make the other one look dead)
             if (v.xdef & 0xC000u) break;
@@ -3080,8 +3084,8 @@ __device__ __noinline__ void o2s_lay_moves(SY& sy, IrOp* __restrict__ ops, uint3
             O2S_EACH(mk, {
                 const uint8_t r = (uint8_t)O2S_UR(x, j);
                 const uint64_t d = (uint64_t)(int64_t)disp[j];
-                const uint32_t sz = ((w8 >> j) & 1u) ? 0u : ((w2 >> j) & 1u) ? 2u : (!fp && ((w1 >> j) & 1u)) ? 3u : 1u;
-                if (fp && sz == 2u) ops[w] = (k & 1u) ? IrOp{IR_VEX, r, RBP, 0, vec_mk_aux(VI_VMOVUPS_LD, 0u, 0u, 0u, 0u, true) | w1, d} : IrOp{IR_VEX, 0, RBP, 0, vec_mk_aux(VI_VMOVUPS_ST, 0u, r, 0u, 0u, true) | w1, d};
+                const uint32_t w32 = fp ? (W[O2S_W1] >> j) & 1u : 0u, sz = ((w8 >> j) & 1u) ? 0u : w32 ? 2u : ((w2 >> j) & 1u) ? 2u : (!fp && ((w1 >> j) & 1u)) ? 3u : 1u;
+                if (fp && sz == 2u) ops[w] = (k & 1u) ? IrOp{IR_VEX, r, RBP, 0, vec_mk_aux(VI_VMOVUPS_LD, w32, 0u, 0u, 0u, true) | (w32 ? VX_YMM : w1), d} : IrOp{IR_VEX, 0, RBP, 0, vec_mk_aux(VI_VMOVUPS_ST, w32, r, 0u, 0u, true) | (w32 ? VX_YMM : w1), d};
                 else if (fp) ops[w] = (k & 1u) ? IrOp{(uint8_t)(sz == 0u ? IR_MOVSD_XM : IR_MOVSS_XM), r, RBP, 0, 0u, d} : IrOp{(uint8_t)(sz == 0u ? IR_MOVSD_MX : IR_MOVSS_MX), RBP, r, 0, 0u, d};
                 else if (k & 1u) ops[w] = IrOp{(uint8_t)(sz == 0u ? IR_MOV_RM64 : sz == 1u ? IR_MOV_RM32 : sz == 2u ? IR_MOVZX_RM16 : IR_MOVZX_RM8), r, RBP, 0, 0u, d};
                 else        ops[w] = IrOp{(uint8_t)(sz == 0u ? IR_MOV_MR64 : sz == 1u ? IR_MOV_MR32 : sz == 2u ? IR_MOV_MR16 : IR_MOV_MR8), RBP, r, 0, 0u, d};
@@ -4588,8 +4592,9 @@ __host__ __device__ inline uint32_t o2l_simple(const IrOp& o, const O2Du& du, ui
     const uint32_t x = du.def & ~O2_FLAGS;
     if (x == 0u || (x & (x - 1u)) != 0u || (x & (O2L_NEVER | O2_G(RBP)))) return 0u;
     if (du.use & O2L_NEVER) return 0u;
-    if (o.op == IR_VEX) {       // (between registers, or a constant from .rodata; fma() stays as it was. Not 32 bytes: a vzeroupper in the loop ends them)
-        if (VX_AUX_L(o.aux) || ((o.aux & VX_MEM) && !vec_is_const_load(o.aux)) || vec_is_fma_scalar(VX_AUX_INSN(o.aux))) return 0u;
+    if (o.op == IR_VEX && !vec_names_d(o.aux)) return 0u;
+    if (o.op == IR_VEX) {       // (between registers, or a constant from .rodata; fma() stays as it was. 32 bytes only where no vzeroupper can be in the loop)
+        if ((VX_AUX_L(o.aux) && !(o.aux & VX_YMM)) || ((o.aux & VX_MEM) && !vec_is_const_load(o.aux)) || vec_is_fma_scalar(VX_AUX_INSN(o.aux))) return 0u;
         return x == ((x >> 17) ? o2_x(o.r1) : O2_G(o.r1)) ? x : 0u;
     }
     if (o2l_fbit(o2l_roles(o.op) & 3u, o.r1) != x) return 0u;
@@ -6115,6 +6120,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_opt2k.cuh"   // the combiner stage (o2k_stage)
 #include "gpu_ir_ranges.cuh"  // general-purpose slots again, a register per live range (o2_range_stage)
 #include "gpu_ir_loopmem.cuh" // memory a loop reads again and again, in a register (o2p_stage)
+#include "gpu_ir_globslot.cuh" // named objects in registers across the whole function (ogs_stage)
 #include "gpu_ir_invload.cuh" // loads that do not change in a loop (o2i_stage)
 #include "gpu_ir_fpfold.cuh" // floating-point arithmetic on constants (o2q_stage)
 #include "gpu_ir_p32cmp.cuh"  // small pointers compared in their stored form (o2j_stage)
@@ -6128,6 +6134,7 @@ __device__ inline bool o2m_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
 #include "gpu_ir_xslot.cuh"   // floating-point frame slots in XMM registers (o2_xslot_stage)
 #include "gpu_ir_arghome.cuh" // arguments passed in memory (o2h_stage)
 #include "gpu_ir_exit.cuh"   // early exits in front of the prologue (o2e_stage)
+#include "gpu_ir_blockorder.cuh" // the order of the blocks (obo_stage)
 #include "gpu_ir_shrink.cuh" // the frame is made where it is needed (shr_stage)
 #include "gpu_ir_latefold.cuh"   // late folding, around it (o2f_facts_stage, o2f_stage)
 
@@ -6302,7 +6309,7 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
 template <class SY>
 __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                  O2Pre* __restrict__ P, uint32_t passes, uint32_t* __restrict__ S, IrFuncMeta* fm,
-                                 uint32_t passes2, uint32_t tgt, uint32_t c_s, uint32_t c_e, int rounds_used, uint32_t sw2) {
+                                 uint32_t passes2, uint32_t tgt, uint32_t c_s, uint32_t c_e, int rounds_used, uint32_t sw2, uint32_t cap = 0u) {   // cap: places the function has in all arrays (0: n)
     if (sw2 & O2_SW_HOME) o2h_stage(sy, lane, ops, n, c_s, c_e);
     if ((sw2 & O2_SW_SEARCH) && S != nullptr) o2v_stage(sy, lane, ops, n, L, P, S, c_s, c_e);
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
@@ -6318,6 +6325,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (sw2 & O2_SW_BITSEL) obs_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FPCONST) o2w_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FMA) o2y_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_CONTRACT) != 0u);
+    if ((sw2 & O2_SW_XVEC) && S != nullptr) o2vz_stage(sy, ops, n, S, c_s, c_e);
     // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
     // holds the new targets between the step that reads other chunks' ops and the step that writes.
     if (passes & O2T_JUMPS) {
@@ -6405,6 +6413,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (!shrunk && (passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
     if (shr) shr_exits(sy, ops, n, L, fm, c_s, c_e);
     if ((sw2 & O2_SW_RIPMEM) && (passes & 6u) == 6u) { sy.sync(); o2n_stage(sy, ops, n, L, P, c_s, c_e); }
+    if ((passes & O2C_HOSTED) && (sw2 & O2_SW_BORDER)) obo_stage(sy, lane, ops, n, L, P, S, fm, cap > n ? cap : n, c_s, c_e);
 #endif
 }
 
@@ -6471,6 +6480,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     //              function that makes calls needs one more push to keep rsp aligned.
     const bool resume = (sw2 & O2_SW_RESUME) != 0u;     // k_vreg has given the slots their registers
     bool slots_done = resume || (S == nullptr) || (W == nullptr) || !(passes & 4096u);
+    bool xslots_first = false;
     bool xslots_done = (S == nullptr) || (W == nullptr) || !(tgt & O2_TGT_XSLOT);
     bool ranges_done = slots_done || F == nullptr || n > O2R_MAX_N || !(tgt & O2_TGT_RANGES);
     uint32_t range_batch = 0u;
@@ -6566,8 +6576,22 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         // Floating-point slots, once, on exact liveness: behind the general ones, in front of the stage
         // below, which would otherwise remember the slots this one renames.
         if (round >= 2 && slots_done && !xslots_done) {
-            xslots_done = true;
-            if (o2_xslot_stage(sy, lane, ops, n, L, P, S, c_s, c_e, W, (sw2 & O2_SW_XCALL) ? F : nullptr, (sw2 & O2_SW_XVEC) != 0u)) { vals_again = true; max_round = round + 3; continue; }
+            if (!xslots_first) {
+                xslots_first = true;
+                if (!(sw2 & O2_SW_XADDR) || F == nullptr || !(passes & 4u)) xslots_done = true;
+                if (o2_xslot_stage(sy, lane, ops, n, L, P, S, c_s, c_e, W, (sw2 & O2_SW_XCALL) ? F : nullptr, (sw2 & O2_SW_XVEC) != 0u)) { vals_again = true; max_round = round + 3; continue; }
+            }
+            // Then the slots whose address was taken and is no longer: they get what the others have left.
+            if (!xslots_done) {
+                xslots_done = true;
+                if (o2x_unmark(sy, ops, F, c_s, c_e)) {
+                    // (an address nobody uses any more would keep its slot in memory; L and P then describe more than is left, which is all the stage needs)
+                    o2_dce_chunk(ops, L, n, c_s, c_e);
+                    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_NOP) { P[i].use = 0u; P[i].def = 0u; }
+                    sy.sync();
+                    if (o2_xslot_stage(sy, lane, ops, n, L, P, S, c_s, c_e, W, (sw2 & O2_SW_XCALL) ? F : nullptr, (sw2 & O2_SW_XVEC) != 0u)) { vals_again = true; max_round = round + 3; continue; }
+                }
+            }
         }
         // ---- step 3 (docs/facts.md): remembered memory, once, on the code the frame-slot stage left. ----
         //      In the first round that starts with the frame slots done: its liveness is exact, and its
@@ -6794,6 +6818,9 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
 
     if ((sw2 & O2_SW_FPFOLD) && (passes & 6u) == 6u) o2q_stage(sy, ops, n, L, P, c_s, c_e);
 
+    // Named objects in slots of their own (gpu_ir_globslot.cuh). It sets fm->frame0: its slots lie below every scope, as those of the loop stage do.
+    const bool gslots = F != nullptr && S != nullptr && fm != nullptr && (sw2 & O2_SW_GSLOT) && (sw2 & O2_SW_VREG) && (passes & 6u) == 6u && ogs_stage(sy, lane, ops, n, L, P, S, F, fm, passes, c_s, c_e);
+
     // Memory a loop reads again and again, in a register (gpu_ir_loopmem.cuh): behind loop inversion, which carries the fact words
     // along, because then the body is certain to run once its first op is reached. The copies it leaves go the usual way.
     if (F != nullptr && S != nullptr && (tgt & O2_TGT_LMEM) && (passes & 6u) == 6u) {
@@ -6823,7 +6850,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     // (Not frame addresses, if k_vreg comes next: it takes a local for out of reach once its scope has ended, and an
     //  address moved out of a loop outlives the scopes inside. The mark, a segment prefix, keeps the stage off.)
     if ((sw2 & O2_SW_VREG) && fm != nullptr) {
-        if (lane == 0u) {
+        if (lane == 0u && !gslots) {
             fm->frame0 = 0u;
             for (uint32_t i = 0u; i < 16u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) fm->frame0 = (uint32_t)ops[i].imm;
         }

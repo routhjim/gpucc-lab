@@ -115,6 +115,9 @@ struct X64Asm {
     __device__ __forceinline__ bool drop_vec_store(int32_t) { return false; }
     __device__ __forceinline__ bool drop_pop_rcx() { return false; }
     __device__ __forceinline__ void vec_legacy() {}
+    uint32_t vec_mark = 0u;
+    __device__ __forceinline__ bool mov_ymm(uint8_t, uint8_t) { return false; }
+    __device__ __forceinline__ void ymm_live() {}
     __device__ __forceinline__ bool x87_unstore_left(uint32_t) { return false; }
     __device__ __forceinline__ bool try_pop_rax_load(uint32_t) { return false; }
     __device__ __forceinline__ bool c1_frame_addr(uint32_t, int32_t&, uint32_t&) const { return false; }   // (IR recorder only)

@@ -46,6 +46,20 @@ register in front of its anchor: it looks at the ops in between (`O2FSpan`).
 `x & ((1 << (n & 63)) - 1)` keeps its mask: `bzhi` takes a count of 64 to mean "all bits". A read-modify-write is only made from
 two accesses known to be ordinary (`IR_FL_PLAIN`), so volatile objects keep their separate load and store.
 
+### Part two (`GPUCC_LATE2`, `src/gpu_ir_latefold2.cuh`)
+
+Forms that inlined helpers with constant arguments leave behind, found in zstd's row matcher. One bit each:
+
+| bit | from | to |
+|---|---|---|
+| 1 | `shl X,k; mov [X + B],V`, the shift in the base | `mov [B + X*2^k],V` |
+| 2 | a cut to 32, 16 or 8 bits of a value that has no more (`x >> 8 << 4`), `x & 255` in front of a byte store, `x * 1` | nothing |
+| 4 | `x & (x - 1)`; `x > 0u`; `x >> c \| x << (-c & 31)`, also of 16 and 64 bits and to the left | `blsr` (BMI1); a test, or the flags of the operation in front; `ror` / `rol` by CL |
+| 8 | `(x << c) * K` | `x * (K << c)` |
+| 16 | `lea A,..; mov B,A; mov A,[A + x]` | `lea B,..; mov A,[B + x]` |
+
+Tests: `tests/hip/latefold2.c`, `tests/hip/fuzz_latefold2.py`.
+
 New IR ops: `IR_RMW_MR`, `IR_RMW_MI`, `IR_CMP_MR16`, `IR_CMP_MR8`, `IR_LEA32`, `IR_SHL_I32`, `IR_SHR_I32`, `IR_SAR_I32`,
 `IR_IMUL_RRI32`, `IR_BZHI64`, `IR_BZHI32`. Nothing in front of the combiner creates one.
 

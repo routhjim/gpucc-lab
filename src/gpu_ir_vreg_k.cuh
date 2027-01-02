@@ -51,9 +51,19 @@ __device__ __forceinline__ uint32_t vr_room(const VrArgs& a, uint32_t j, uint32_
     const uint32_t l0 = a.meta[j].len0, r = (l0 > n ? l0 - n : 0u) + O2V_PAD;
     return r < O2V_ROOM ? r : O2V_ROOM;
 }
+// What a function of n ops gets of the optimizer's arrays, and how long it may become: the room above, and with GPUCC_BLOCKORDER places for the
+// jumps that stage adds. Never more than its first length and O2V_PAD, which is what the arrays are made for (the IR arena has O2V_ROOM behind that).
+// Whoever reserves and whoever fills must both ask here: another function's arrays begin right behind.
+__device__ __forceinline__ uint32_t vr_span(const VrArgs& a, uint32_t j, uint32_t n) {
+    const uint32_t r = vr_room(a, j, n);
+    if (!(a.sw2 & O2_SW_BORDER)) return n + r;
+    const uint32_t l0 = a.meta[j].len0, most = (l0 > n ? l0 - n : 0u) + O2V_PAD, want = r + n / 4u;
+    return n + (want < most ? want : most);
+}
 // One function, the rest of the optimizer. On new code first what follows an allocation: copies, dead code.
 template <class SY>
 __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uint32_t off, uint32_t n, uint32_t pre, uint32_t jid, bool fresh) {
+    const uint32_t cap = vr_span(a, jid, n);
     n = o2v_pad(sy, lane, a.ir + off, n, vr_room(a, jid, n), a.meta + jid, (a.sw2 & O2_SW_SHRINK) && (a.passes & O2C_HOSTED));
     IrOp* const ops = a.ir + off; uint32_t* const L = a.L + off; O2Pre* const P = a.pre + pre;
     const uint32_t chunk = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5);
@@ -71,7 +81,7 @@ __device__ __noinline__ void vr_tail(SY& sy, uint32_t lane, const VrArgs& a, uin
             }
         }
     }
-    opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0, a.sw2);
+    opt2_tail(sy, lane, ops, n, L, P, a.passes, a.slot + O2S_W * (size_t)pre, a.meta + jid, a.passes2, a.tgt, c_s, c_e, 0, a.sw2, cap);
 }
 
 // One function, the optimizer from behind the frame-slot stage on, whose place k_vreg has taken (GPUCC_VREG_EARLY).
@@ -93,7 +103,7 @@ __global__ void k_vreg_list(VrArgs a, uint32_t tail) {
         const uint32_t k = atomicAdd(a.ctl + VRC_BIG, 1u);
         if (k >= O2_BIG_CAP) continue;            // (one of the short ones, then)
         uint32_t* e = a.ctl + VRC_LIST + VRC_ENT * k;
-        e[0] = a.meta[j].ir_off; e[1] = len; e[2] = tail ? atomicAdd(a.ctl + VRC_PRE, len + vr_room(a, j, len)) : 0u;
+        e[0] = a.meta[j].ir_off; e[1] = len; e[2] = tail ? atomicAdd(a.ctl + VRC_PRE, vr_span(a, j, len)) : 0u;
         e[3] = tail ? (vr == 3u ? 1u : 0u) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len)); e[4] = j;
         a.meta[j].vr = (uint8_t)(vr | VR_LISTED);
     }
@@ -114,7 +124,7 @@ __device__ __forceinline__ void vr_short(const VrArgs& a) {
         if (vr != 0u && !(vr & VR_LISTED) && (TAIL ? true : (vr == 1u && j >= a.lo && j < a.hi))) {
             const uint32_t off = a.meta[j].ir_off, len = a.meta[j].ir_len;
             uint32_t at = 0u;
-            if (lane == 0u) at = TAIL ? atomicAdd(a.ctl + VRC_PRE, len + vr_room(a, j, len)) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len));
+            if (lane == 0u) at = TAIL ? atomicAdd(a.ctl + VRC_PRE, vr_span(a, j, len)) : atomicAdd(a.ctl + VRC_ARENA, vr_budget(len));
             at = __shfl_sync(0xFFFFFFFFu, at, 0);
             __syncwarp();
             if (TAIL == 2) vr_rest(sy, lane, a, off, len, at, j, vr == 3u, a.work + O2S_WORK * (size_t)(blockIdx.x * 4u + (threadIdx.x >> 5)));

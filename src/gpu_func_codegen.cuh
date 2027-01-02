@@ -995,6 +995,12 @@ struct FuncCompilerT {
         over_copy(slot, size, al, tmp);
     }
     __device__ __noinline__ void over_copy(int32_t slot, uint32_t size, uint32_t al, int32_t tmp) {   // from the ordinary place tmp; changes RAX only
+        if (size <= 64u && (size & 15u) == 0u && !is_kernel_model() && cf_sse(env->compile_flags)) {
+            over_addr(slot, size, (int64_t)al << 32);
+            const uint32_t w = a.vec_mark && (size & 31u) == 0u ? 32u : 16u;
+            for (uint32_t i = 0; i < size; i += w) { mm_ld(XMM3, RBP, tmp + (int32_t)i, w); mm_st(RAX, (int32_t)i, XMM3, w); }
+            return;
+        }
         a.push(RDI); a.push(RSI); a.push(RCX);
         over_addr(slot, size, (int64_t)al << 32);
         a.mov_rr64(RDI, RAX);
@@ -1203,7 +1209,7 @@ struct FuncCompilerT {
                 a.frame_kill(-frame_used);
             }
             scope_depth++;
-        }
+        } else table_full();        // (pop_scope would take back the scope around it)
     }
     // The instance of a label a name means here: that of the inlined copy we are in, or of the block that declares it with `__label__`
     __device__ __noinline__ uint32_t label_id(uint64_t h, uint32_t len) const {
@@ -2342,7 +2348,8 @@ struct FuncCompilerT {
         return false;
     }
     __device__ __noinline__ void skip_dead_stmt(int depth = 0) {
-        if (depth > 128 || cur.pos >= cur.end) return;
+        if (depth > 128) { table_full(); return; }
+        if (cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
         if (k == TK_SEMI) { cur.pos++; return; }
         if (k == TK_LBRACE) { cur.skip_balanced(TK_LBRACE, TK_RBRACE); return; }
@@ -3749,8 +3756,11 @@ struct FuncCompilerT {
                 // being inlined further up (mutual recursion) is called instead.
                 if (!do_inline && hs.is_inline_asm == 5) {
                     const bool always = ((uint64_t)hs.val >> 63) != 0ull;
-                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32) & 0x7FFFFFFFu;   // (tables are no code; need_ir above counts them)
+                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32) & 0x1FFFFFFFu;   // (tables are no code; need_ir above counts them)
                     callee_toks -= tab_n;
+                    // Its only call; and that call stands in code of which there is one copy.
+                    bool once = (((uint64_t)hs.val >> 62) & 1ull) != 0ull;
+                    for (uint32_t i = 0; once && i < inline_depth && i < INL5_MAX_DEPTH; i++) once = (((uint64_t)env->syms[inl_active[i]].val >> 62) & 1ull) != 0ull;
                     const uint32_t budget = inl5_cap;
                     const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
                     int rej = -1;
@@ -3769,9 +3779,9 @@ struct FuncCompilerT {
                         }
                     }
                     else if (inl5_toks + callee_toks > lim) rej = 4;
-                    else if (pgo_rule == 1u) rej = 7;
+                    else if (pgo_rule == 1u || (!once && (((uint64_t)hs.val >> 61) & 1ull) != 0ull)) rej = 7;
                     else if (tab_n && !inl5_in_loop()) rej = 7;            // every copy brings its own table: only where it pays
-                    else if (pgo_rule != 2u && !always && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
+                    else if (pgo_rule != 2u && !always && !once && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
                     else {
                         for (uint32_t i = 0; i < inline_depth && i < INL5_MAX_DEPTH; i++) {
@@ -3850,7 +3860,14 @@ struct FuncCompilerT {
                 push_scope();
                 for (uint32_t i = 0; i < nparams && i < 16 && (hft.members_start + i) < env->max_params; i++) {
                     const FuncParamRec& pr = env->params[hft.members_start + i];
-                    if (pr.name_len > 0 && !over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], false)) {
+                    bool over = false;
+                    if (pr.name_len > 0 && env->types[ptids[i]].align > 16u) {        // (its scope is the body of the function that is called)
+                        const TokCursor at = cur;
+                        cur = TokCursor{hts, bs_raw, hs.body_end, cur.dscr};
+                        over = over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i]);
+                        cur = at;
+                    }
+                    if (pr.name_len > 0 && !over) {
                         const bool fixed = !tl_on && pknown[i] == 1 && !is_kernel_model() && fixed_type(ptids[i]) && never_changed(pr.name_hash, pr.name_len, hts, bs_raw, hs.body_end);
                         add_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], 0, tl_on ? 0 : pcval[i], (tl_on || fixed) ? (uint8_t)0 : pknown[i], tl_on ? -1 : pksym[i]);   // (a jump back brings other values)
                         if (fixed) fixed_local(num_locals - 1u, pcval[i]);
@@ -4483,7 +4500,8 @@ struct FuncCompilerT {
                     emit_store(atid, RBP, as.rbp_off);
                     SysvClass sc_cls = classify_sysv_agg(*env, atid);
                     as.cls_lo = sc_cls.lo; as.cls_hi = sc_cls.hi; as.n_eb = sc_cls.n_eightbytes;
-                    as.is_agg_mem = (sc_cls.n_eightbytes == 0 && sz > 0);
+                    if (sc_cls.n_eightbytes == 4 && is_var && nargs > (int)nparams) { as.n_eb = 0; as.cls_lo = as.cls_hi = SYSV_MEM; }      // (unnamed: see va_arg)
+                    as.is_agg_mem = (as.n_eb == 0 && sz > 0);
                 } else {
                     as.rbp_off = alloc_stack(8, 8);
                     if (ty_is_float(env->types[atid])) {
@@ -4577,6 +4595,7 @@ struct FuncCompilerT {
         }
 
         // Populate register arguments
+        bool ymm_args = false;
         gp_idx = 0;
         fp_idx = 0;
         if (ret_mem) {
@@ -4588,7 +4607,7 @@ struct FuncCompilerT {
             const TypeRec& at = env->types[args[i].tid];
             if (ty_is_agg(at)) {
                 if (args[i].cls_lo == SYSV_INT) a.mov_rm64(GP_REGS[gp_idx++], RBP, args[i].rbp_off);
-                else if (args[i].cls_lo == SYSV_SSE) abi_ld((uint8_t)fp_idx++, RBP, args[i].rbp_off, args[i].cls_hi, args[i].n_eb);
+                else if (args[i].cls_lo == SYSV_SSE) ymm_args |= args[i].n_eb == 4, abi_ld((uint8_t)fp_idx++, RBP, args[i].rbp_off, args[i].cls_hi, args[i].n_eb);
                 if (args[i].n_eb == 2) {
                     if (args[i].cls_hi == SYSV_INT) a.mov_rm64(GP_REGS[gp_idx++], RBP, args[i].rbp_off + 8);
                     else if (args[i].cls_hi == SYSV_SSE) a.movsd_xm((uint8_t)fp_idx++, RBP, args[i].rbp_off + 8);
@@ -4611,10 +4630,12 @@ struct FuncCompilerT {
             if (fx_ck == 1u) a.f_acc(IRF_CALL_NOWRITE);
             if (fx_ck == 3u) { a.f_acc(nargs == 0 && !ret_mem ? (IRF_CALL_NOWRITE | IRF_CALL_CONST) : IRF_CALL_NOWRITE); cc_last = a.pos + 1u; }
             a.call_sym((uint32_t)direct_sym);
+            if (ymm_args) a.ymm_live();
             if (fx_ck == 2u) fx_noret_at = a.pos;
         } else {
             a.mov_rm64(R10, RBP, fn_ptr_slot);
             a.call_r64(R10);
+            if (ymm_args) a.ymm_live();
         }
 
         // Restore original RSP!
@@ -4661,7 +4682,7 @@ struct FuncCompilerT {
 
     // Evaluate lvalue address into RAX (does NOT dereference final object!)
     __device__ __noinline__ ExprVal gen_addr(int depth) {
-        if (depth > 128) return {TID_I32, true, 0, 0};
+        if (depth > 128) { table_full(); return {TID_I32, true, 0, 0}; }
         uint8_t k = cur.kind();
         if (k == TK_STAR) {
             cur.pos++;
@@ -5007,7 +5028,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ ExprVal gen_primary(int depth) {
-        if (depth > 128) return {TID_I32, false, 0, 0};
+        if (depth > 128) { table_full(); return {TID_I32, false, 0, 0}; }
         uint8_t k = cur.kind();
 
         if (k == TK_INT) {
@@ -5434,7 +5455,7 @@ struct FuncCompilerT {
                 // or MEMORY class objects, it is in the overflow area. Result: its address in RAX.
                 uint32_t step = (vt.size + 7u) & ~7u;
                 SysvClass pc = classify_sysv_agg(*env, vtid);
-                if (pc.hi == SYSV_SSEUP) tu_diag(*env, TUD_VA_ARG_AGG);       // (the save area holds 8 bytes of each register)
+                if (pc.n_eightbytes == 4) pc = {SYSV_MEM, SYSV_MEM, 0};       // (an unnamed argument of 32 bytes is always on the stack)
                 int need_gp = 0, need_fp = 0;
                 if (pc.n_eightbytes > 0) {
                     need_gp = (pc.lo == SYSV_INT ? 1 : 0) + (pc.n_eightbytes == 2 && pc.hi == SYSV_INT ? 1 : 0);
@@ -5442,17 +5463,17 @@ struct FuncCompilerT {
                 }
                 uint32_t j_ovf1 = UINT32_MAX, j_ovf2 = UINT32_MAX, j_done = UINT32_MAX;
                 if (need_gp + need_fp > 0) {
-                    int32_t tmp = alloc_stack(16, 8);
+                    int32_t tmp = alloc_stack(16, 16);
                     if (need_gp) { a.mov_rm32(RCX, R10, 0); a.cmp_ri32(RCX, 48 - 8 * need_gp); j_ovf1 = a.jcc_rel32(CC_A); }
                     if (need_fp) { a.mov_rm32(RCX, R10, 4); a.cmp_ri32(RCX, 176 - 16 * need_fp); j_ovf2 = a.jcc_rel32(CC_A); }
-                    for (int eb = 0; eb < (int)pc.n_eightbytes; eb++) {
+                    for (int eb = 0; eb < (pc.hi == SYSV_SSEUP ? 1 : (int)pc.n_eightbytes); eb++) {
                         bool sse = ((eb == 0 ? pc.lo : pc.hi) == SYSV_SSE);
                         int32_t fld = sse ? 4 : 0;               // fp_offset : gp_offset
                         a.mov_rm32(RCX, R10, fld);
                         a.mov_rm64(RDX, R10, 16);                // reg_save_area
                         a.add_rr64(RDX, RCX);
-                        a.mov_rm64(RAX, RDX, 0);
-                        a.mov_mr64(RBP, tmp + eb * 8, RAX);
+                        if (pc.hi == SYSV_SSEUP) { mm_ld(XMM0, RDX, 0, 16); mm_st(RBP, tmp, XMM0, 16); }
+                        else { a.mov_rm64(RAX, RDX, 0); a.mov_mr64(RBP, tmp + eb * 8, RAX); }
                         a.add_ri64(RCX, sse ? 16 : 8);
                         a.mov_mr32(R10, fld, RCX);
                     }
@@ -6410,7 +6431,7 @@ struct FuncCompilerT {
     }
 
     __device__ __noinline__ ExprVal gen_unary(int depth) {
-        if (depth > 128) return {TID_I32, false, 0, 0};
+        if (depth > 128) { table_full(); return {TID_I32, false, 0, 0}; }
         uint8_t k = cur.kind();
         if (k == TK_EXTENSION) { cur.pos++; return gen_unary(depth + 1); }
         if (k == TK_LAND && cur.kind(1) == TK_IDENT) {   // `&&label` (GNU C): see gen_computed_goto
@@ -7893,7 +7914,7 @@ struct FuncCompilerT {
             TokCursor tp{cur.ts, gs + 1u, ge, cur.dscr};
             LocalTypedefTable lt_c = get_ltabs();
             if (is_type_start(tp, *env, &lt_c)) {
-                const uint32_t ctid = parse_type_name(tp, *env, depth + 1, &lt_c);
+                const uint32_t ctid = parse_type_name(tp, *env, 0, &lt_c);
                 if (!tp.match(TK_RPAREN) || ctid >= env->max_types) return false;
                 const TypeRec& ct = env->types[ctid];
                 if (!ty_is_int(ct) || !ct.is_unsigned || (ct.size != 4u && ct.size != 8u) || ct.kind == TY_BOOL) return false;
@@ -9139,7 +9160,7 @@ struct FuncCompilerT {
     __device__ __forceinline__ bool ty_is_agg_or_array(uint32_t t) const { const uint8_t k = env->types[t].kind; return k == TY_ARRAY || k == TY_STRUCT || k == TY_UNION; }
 
     __device__ __noinline__ void gen_local_init(uint32_t tid, int32_t base_rbp_off, bool zero_done, int depth) {
-        if (depth > 128) return;
+        if (depth > 128) { table_full(); return; }
         if (ty_is_vec(env->types[tid]) && cur.kind() == TK_LBRACE) tid = tu_make_array(*env, env->types[tid].base, env->types[tid].array_len, true);
         // Strip C99 compound literal prefix `(raw_spinlock_t){...}` and parenthesized `((kernel_cap_t){...})`!
         // ONLY when initializing an aggregate/array AND the compound literal is the ENTIRE initializer (no trailing `.field` or binary ops!).
@@ -9153,7 +9174,7 @@ struct FuncCompilerT {
                 TokCursor tp{probe.ts, probe.pos + 1, probe.end, probe.dscr};
                 if (is_type_start(tp, *env, &lt_c)) {
                     probe.pos++;
-                    uint32_t ctid = parse_type_name(probe, *env, depth + 1, &lt_c);
+                    uint32_t ctid = parse_type_name(probe, *env, 0, &lt_c);
                     if (probe.match(TK_RPAREN) && probe.kind() == TK_LBRACE) {
                         uint32_t lb_pos = probe.pos;
                         probe.skip_balanced(TK_LBRACE, TK_RBRACE);
@@ -11667,6 +11688,7 @@ struct FuncCompilerT {
         uint32_t trip;
         uint32_t more_s, more_e;   // the rest of the third clause, `p += n, q += m` of `i++, p += n, q += m`
         bool     arr;              // the body subscripts a local array by i
+        bool     call;             // something in the body looks like a call: written out, an `unsigned` loop or one of more than UNR_MAX_TRIP iterations gains nothing then
     };
     // Can the tokens [s, e) change the variable named like token `id`?
     __device__ __noinline__ bool unr_mutates(uint32_t s, uint32_t e, uint32_t id) const {
@@ -11698,10 +11720,11 @@ struct FuncCompilerT {
         if (n != 2u || q >= lim || __ldg(cur.kinds + q) != TK_RPAREN) return false;
         c[2] = q;
         // `[int] i = C`
-        uint32_t as = p + 2u;
+        uint32_t as = p + 2u; bool uns = false;
         while (as < c[0] && __ldg(cur.kinds + as) != TK_ASSIGN) {
             const uint8_t k = __ldg(cur.kinds + as);
-            if (as + 1u < c[0] && __ldg(cur.kinds + as + 1u) == TK_ASSIGN ? k != TK_IDENT : (k != TK_INT_KW && k != TK_REGISTER)) return false;
+            if (as + 1u < c[0] && __ldg(cur.kinds + as + 1u) == TK_ASSIGN ? k != TK_IDENT : (k != TK_INT_KW && k != TK_REGISTER && k != TK_UNSIGNED)) return false;
+            uns = uns || k == TK_UNSIGNED;
             as++;
         }
         if (as >= c[0] || as < p + 3u || __ldg(cur.kinds + as - 1u) != TK_IDENT) return false;
@@ -11739,11 +11762,12 @@ struct FuncCompilerT {
         if (u.start < 0 || u.start > 4096 || bound < 0 || bound > 4096) return false;
         int64_t v = u.start; u.trip = 0u;
         while ((rel == TK_LT) ? v < bound : (rel == TK_LE) ? v <= bound : (rel == TK_GT) ? v > bound : (rel == TK_GE) ? v >= bound : v != bound) {
-            if (++u.trip > UNR_VEC_TRIP || v < 0 || v > 8192) return false;
+            if (++u.trip > (UNR_ARR_TRIP > UNR_VEC_TRIP ? UNR_ARR_TRIP : UNR_VEC_TRIP) || v < 0 || v > 8192) return false;
             v += u.step;
         }
         u.last = v;
         if (v < 0) {
+            if (uns) return false;
             const uint32_t t = c[0] + 3u;
             if (t + 1u != c[1] || __ldg(cur.kinds + t) != TK_INT) return false;
             const char ch = cur.src[__ldg(cur.offs + t) + __ldg(cur.lens + t) - 1u];
@@ -11779,15 +11803,16 @@ struct FuncCompilerT {
             }
             toks++;
         }
-        if (u.trip > UNR_MAX_TRIP) {
-            bool vec = false;
-            for (uint32_t t = u.body_s; t < u.body_e && !vec; t++) vec = __ldg(cur.kinds + t) == TK_BUILTIN_GPUCC_MM;
-            if (!vec) return false;
-        }
+        u.call = false;
+        for (uint32_t t = u.body_s; t + 1u < u.body_e && !u.call; t++) u.call = __ldg(cur.kinds + t) == TK_IDENT && __ldg(cur.kinds + t + 1u) == TK_LPAREN;
+        if (uns && u.call) return false;
+        bool vec = false;
+        for (uint32_t t = u.body_s; t < u.body_e && !vec; t++) vec = __ldg(cur.kinds + t) == TK_BUILTIN_GPUCC_MM;
+        vec = vec && u.trip <= UNR_VEC_TRIP;
         u.cost = (toks + (cm ? u.more_e - u.more_s : 0u)) * u.trip;
         // (the elements of a local array become frame slots, which can live in registers: that is worth more code)
-        if (u.cost > UNR_MAX_TOKS && !u.arr) u.arr = unr_local_array(u.body_s, u.body_e, h);
-        return u.cost <= (u.arr ? UNR_ARR_TOKS : UNR_MAX_TOKS);
+        if ((u.cost > UNR_MAX_TOKS || (u.trip > UNR_MAX_TRIP && !vec)) && !u.arr) u.arr = unr_local_array(u.body_s, u.body_e, h);
+        return u.cost <= (vec ? UNR_VEC_TOKS : u.arr ? UNR_ARR_TOKS : UNR_MAX_TOKS) && (vec || u.trip <= UNR_MAX_TRIP || (u.arr && !u.call && u.trip <= UNR_ARR_TRIP));
     }
     // Do the tokens [s, e) subscript a local array by the variable with name hash h: `v[i]`, `v[k][i]`, `v[i * 4 + 1]`, `v[x + i * 4]`?
     __device__ __noinline__ bool unr_local_array(uint32_t s, uint32_t e, uint64_t h) const {
@@ -11824,12 +11849,12 @@ struct FuncCompilerT {
         const uint64_t h = __ldg(cur.vals + u.id);
         const uint32_t hl = __ldg(cur.lens + u.id);
         const bool decl = (u.id != cur.pos + 2u);
-        if (!decl) {     // (a counter declared in the first clause is a plain `int`)
+        if (!decl) {     // (a counter declared in the first clause is an `int` or `unsigned`)
             if (fx_vol != nullptr && fxv_has(fx_vol, h, FXV_VAR)) return false;      // (the name is declared volatile somewhere)
             if (!fx_plain_fn) return false;      // something volatile in this body: it may be the counter
             const int32_t l0 = find_local(h, nullptr, hl);
             if (l0 < 0 || sc->locals[l0].kind != 0 || sc->locals[l0].known_kind > 1) return false;   // (5: its address was taken)
-            if (sc->locals[l0].type_id != TID_I32) return false;   // (other types would need their own arithmetic on the constant)
+            if (sc->locals[l0].type_id != TID_I32 && !(sc->locals[l0].type_id == TID_U32 && u.last >= 0 && !u.call)) return false;   // (other types would need their own arithmetic on the constant)
         }
         inl5_toks += extra;
         const TokCursor at = cur;
@@ -11877,7 +11902,8 @@ struct FuncCompilerT {
     __device__ __noinline__ void gen_stmt(int depth) {
         stmt_terminated = false;
         if (se_depth == 0u) { fx_plain = fx_plain_fn; a.f_nonvol(fx_plain); }   // F: a new statement (not one inside an expression)
-        if (depth > 128 || cur.pos >= cur.end) return;
+        if (depth > 128) { table_full(); return; }
+        if (cur.pos >= cur.end) return;
         uint8_t k = cur.kind();
 
         if (k == TK_SEMI) { cur.pos++; return; }
@@ -12693,6 +12719,7 @@ struct FuncCompilerT {
         sc->fn_mark = loop_mark();
 
         // Save Register Save Area (176 bytes) for variadic functions
+        a.vec_mark = mm32_unit() ? VX_LEGACY : 0u;
         if (ft.is_variadic) {
             rsa_rbp_off = alloc_stack(176, 16);
             a.mov_mr64(RBP, rsa_rbp_off + 0,  RDI);
@@ -12702,7 +12729,7 @@ struct FuncCompilerT {
             a.mov_mr64(RBP, rsa_rbp_off + 32, R8);
             a.mov_mr64(RBP, rsa_rbp_off + 40, R9);
             if (cf_sse(env->compile_flags)) {
-                for (int x = 0; x < 8; x++) a.movsd_mx(RBP, rsa_rbp_off + 48 + x * 16, (uint8_t)x);
+                for (int x = 0; x < 8; x++) { if (va_vec()) mm_st(RBP, rsa_rbp_off + 48 + x * 16, (uint8_t)x, 16); else a.movsd_mx(RBP, rsa_rbp_off + 48 + x * 16, (uint8_t)x); }
             }
         }
 
@@ -12839,6 +12866,7 @@ struct FuncCompilerT {
         finish_realign();
         a.leave();
         a.ret(cf_hosted_opt(env->compile_flags) && ty_is_int(env->types[ret_tid]) && env->types[ret_tid].size <= 4u);
+        if (ty_is_agg(env->types[ret_tid]) && classify_sysv_agg(*env, ret_tid).n_eightbytes == 4) a.ymm_live();
 
         // Patch stack frame allocation (16-byte aligned!)
         if (par_vla_conflict()) err_code = -96;

@@ -296,6 +296,7 @@ struct TuEnv {
     uint32_t        vis_ev[2u * VIS_MAX_EVENTS];
     uint32_t        undecl[4];      // the first undeclared name used as a function (offset, length) and as anything else
     uint32_t        nobi[2];        // the name that goes with TUD_BUILTIN, the same way
+    uint32_t        deep;           // what goes with TUD_PARAMS when it is not about parameters: DEEP_* bits
     uint32_t        unsup[2];       // the name that goes with TUD_VECTOR: offset (tagged like SymRec::name_off) and length
     uint32_t        diag;           // TuDiag bits: reasons this TU's object would be wrong (host reports them)
     uint32_t        fx;             // F: what the code generator records per IR op (FXE_*, gpucc_fx_knobs())
@@ -366,6 +367,13 @@ enum TuDiag : uint32_t {
 __device__ __forceinline__ void tu_diag(TuEnv& env, uint32_t bit) {
     if (env.single_threaded) env.diag |= bit;
     else if (!(env.diag & bit)) atomicOr(&env.diag, bit);
+}
+
+// Something is nested more deeply than the declaration parser goes (TuEnv::deep; TUD_PARAMS makes it an error)
+enum : uint32_t { DEEP_TYPE = 1u, DEEP_DIMS = 2u, DEEP_INIT = 4u, DEEP_ANON = 8u };
+__device__ __noinline__ void tu_deep(const TuEnv& env, uint32_t what) {
+    TuEnv& e = const_cast<TuEnv&>(env);
+    atomicOr(&e.deep, what); atomicOr(&e.diag, (uint32_t)TUD_PARAMS);
 }
 
 // A type gpucc does not have (vector_size, a mode like TF or V4SI) is a record of its own, of kind TY_F128 with is_packed = 2: declaring a name
@@ -692,7 +700,7 @@ enum SysvEightbyte : uint8_t {
 
 // Returned in st(0): a long double, and a structure or union of 16 bytes with nothing else in it
 __device__ inline bool ty_in_st0(const TuEnv& env, uint32_t tid, int depth = 0) {
-    if (depth > 8 || tid >= env.max_types) return false;
+    if (depth > 32 || tid >= env.max_types) return false;
     const TypeRec& t = env.types[tid];
     if (t.size != 16u) return false;
     if (t.kind == TY_F80) return true;
@@ -711,11 +719,11 @@ __device__ inline bool ty_in_st0(const TuEnv& env, uint32_t tid, int depth = 0) 
 struct SysvClass {
     uint8_t lo; // bytes [0..7]
     uint8_t hi; // bytes [8..15]
-    uint8_t n_eightbytes; // 0 if MEM, 1 if <=8B, 2 if 9..16B. hi == SYSV_SSEUP: all of it is in one vector register
+    uint8_t n_eightbytes; // 0 if MEM, 1 if <=8B, 2 if 9..16B, 4 for a YMM register. hi == SYSV_SSEUP: all of it is in one vector register
 };
 
 __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t base_off, uint8_t cls[2], int depth = 0) {
-    if (depth > 8 || tid >= env.max_types) return;
+    if (depth > 32 || tid >= env.max_types) return;
     const TypeRec& t = env.types[tid];
     if (t.kind == TY_STRUCT || t.kind == TY_UNION) {
         for (uint32_t i = 0; i < t.members_count && t.members_start + i < env.max_fields; i++) {
@@ -731,7 +739,7 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
         }
         return;
     }
-    if (t.kind == TY_VEC) {                     // (one of 32 bytes: see classify_sysv_agg)
+    if (t.kind == TY_VEC) {                     // (one of 32 bytes: see sysv_ymm)
         if (base_off >= 16u) return;
         for (uint32_t eb = base_off / 8u, k = 0; eb < 2u && k < 2u; eb++, k++) {
             const uint8_t c = k ? SYSV_SSEUP : SYSV_SSE;
@@ -753,9 +761,32 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
     }
 }
 
+// A vector of 32 bytes, or a structure or union with nothing else in the eightbytes behind the first and nothing of class INTEGER in that one
+// (SSE, SSEUP, SSEUP, SSEUP): a YMM register. vec: one was found.
+__device__ inline bool sysv_ymm(const TuEnv& env, uint32_t tid, uint32_t off, bool& vec, int depth = 0) {
+    if (depth > 8 || tid >= env.max_types) return false;
+    const TypeRec& t = env.types[tid];
+    if (t.size == 0u) return true;
+    if (t.kind == TY_VEC) { if (t.size == 32u) vec = true; return off == 0u; }
+    if (t.kind == TY_STRUCT || t.kind == TY_UNION) {
+        for (uint32_t i = 0; i < t.members_count && t.members_start + i < env.max_fields; i++) {
+            const FieldRec& f = env.fields[t.members_start + i];
+            if (!sysv_ymm(env, f.type_id, off + f.offset, vec, depth + 1)) return false;
+        }
+        return true;
+    }
+    if (t.kind == TY_ARRAY) {
+        const uint32_t es = env.types[t.base].size;
+        for (uint32_t i = 0; i < t.array_len; i++) if (!sysv_ymm(env, t.base, off + i * es, vec, depth + 1)) return false;
+        return true;
+    }
+    return (t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F16) && off < 8u;
+}
+
 __device__ inline SysvClass classify_sysv_agg(const TuEnv& env, uint32_t tid) {
     const TypeRec& t = env.types[tid];
     if (t.size == 0) return {SYSV_NO_CLASS, SYSV_NO_CLASS, 0};
+    if (t.size == 32u && (env.tgt.isa & TGT_AVX2)) { bool vec = false; if (sysv_ymm(env, tid, 0u, vec) && vec) return {SYSV_SSE, SYSV_SSEUP, 4}; }
     if (t.size > 16) return {SYSV_MEM, SYSV_MEM, 0};
     uint8_t cls[2] = {SYSV_NO_CLASS, SYSV_NO_CLASS};
     sysv_merge_field(env, tid, 0, cls);
@@ -776,33 +807,40 @@ __device__ __forceinline__ const char* tu_str_ptr(const TuEnv& env, const char* 
     return (env.wave_src ? env.wave_src : d_src) + off;
 }
 
+// The member `name` of the structure or union agg_tid, also through anonymous members (up to 32 in each other), in the order of the text.
 __device__ inline bool tu_find_field(
     const TuEnv& env, const char* src, uint32_t agg_tid,
     uint64_t name_hash, const char* name, uint32_t name_len,
-    FieldRec& out_field, uint32_t& out_extra_offset, int depth = 0)
+    FieldRec& out_field, uint32_t& out_extra_offset)
 {
-    if (depth > 8 || agg_tid >= env.max_types) return false;
-    const TypeRec& t = env.types[agg_tid];
-    if (t.kind != TY_STRUCT && t.kind != TY_UNION) return false;
-    for (uint32_t i = 0; i < t.members_count && t.members_start + i < env.max_fields; i++) {
-        const FieldRec& f = env.fields[t.members_start + i];
-        if (!f.is_anon && f.name_hash == name_hash && f.name_len == name_len &&
-            dev_streq(tu_str_ptr(env, src, f.name_off), f.name_len, name, name_len)) {
-            out_field = f;
-            out_extra_offset = 0;
-            return true;
+    constexpr uint32_t LEVELS = 32u;
+    uint32_t at[LEVELS], left[LEVELS], off[LEVELS];     // per level: the next member, how many are left, the offset of the structure
+    uint32_t n = 0u, tid = agg_tid, base = 0u;
+    while (true) {
+        if (tid < env.max_types && (env.types[tid].kind == TY_STRUCT || env.types[tid].kind == TY_UNION)) {
+            if (n == LEVELS) { tu_deep(env, DEEP_ANON); return false; }
+            at[n] = env.types[tid].members_start; left[n] = env.types[tid].members_count; off[n] = base; n++;
         }
-        if (f.is_anon) {
-            FieldRec sub{};
-            uint32_t sub_off = 0;
-            if (tu_find_field(env, src, f.type_id, name_hash, name, name_len, sub, sub_off, depth + 1)) {
-                out_field = sub;
-                out_extra_offset = f.offset + sub_off;
-                return true;
+        tid = UINT32_MAX;
+        while (n > 0u && tid == UINT32_MAX) {
+            uint32_t i = at[n - 1u], e = i + left[n - 1u];
+            const uint32_t here = off[n - 1u];
+            if (e > env.max_fields) e = env.max_fields;
+            for (; i < e; i++) {
+                const FieldRec& f = env.fields[i];
+                if (f.is_anon) { tid = f.type_id; base = here + f.offset; i++; break; }
+                if (f.name_hash == name_hash && f.name_len == name_len &&
+                    dev_streq(tu_str_ptr(env, src, f.name_off), f.name_len, name, name_len)) {
+                    out_field = f;
+                    out_extra_offset = here;
+                    return true;
+                }
             }
+            if (tid == UINT32_MAX) { n--; continue; }
+            at[n - 1u] = i; left[n - 1u] = e > i ? e - i : 0u;
         }
+        if (n == 0u) return false;
     }
-    return false;
 }
 
 // ============================================================
@@ -1224,7 +1262,7 @@ __device__ inline uint8_t tu_get_or_add_custom_sec(
 // Structural type compatibility check (for C11 _Generic and __builtin_types_compatible_p)
 __device__ inline bool ty_are_compatible(const TuEnv& env, uint32_t t1, uint32_t t2, int depth = 0) {
     if (t1 == t2) return true;
-    if (depth > 8 || t1 >= env.max_types || t2 >= env.max_types) return false;
+    if (depth > 32 || t1 >= env.max_types || t2 >= env.max_types) return false;
     const TypeRec& a = env.types[t1];
     const TypeRec& b = env.types[t2];
     if ((a.kind == TY_ENUM) != (b.kind == TY_ENUM)) {      // with the integer type of its size

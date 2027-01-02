@@ -88,5 +88,5 @@ if __name__ == '__main__':
             except Exception as e: y = str(e).encode()
             if x != y:
                 bad += 1; i = next((k for k, (u, v) in enumerate(zip(x.split(b'\n'), y.split(b'\n'))) if u != v), -1)
-                print('WRONG seed %d: %s (%s)' % (s, x.split(b'\n')[i].decode(), r.stderr[:200] if r.returncode else 'output'), flush=True)
+                print('WRONG seed %d: %s (%s)' % (s, x.split(b'\n')[i].decode(), r.stderr[-300:] if r.returncode else 'output'), flush=True)
     print('%d programs, %d vector loops, %d in lanes of 16 bits, %d wrong' % (n, loops, words, bad)); sys.exit(bad > 0)
