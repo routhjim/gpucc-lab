@@ -297,6 +297,38 @@ so these tests never moved the code within its line. The means "over 8 placement
 So for Lua compare instructions, or compare cycles only between builds in which both pieces lie within one line each (`scripts/placement/runs.py -rule` on that branch tells). Subtracting the cycles with an empty op queue
 (event 0xA9) is not enough: some bad builds look nearly good by it. SQLite's `sqlite3VdbeExec` does not react to this.
 
+## 13. Frequencies from the graph of the blocks, and what they changed (2027-01-01 night)
+
+**Off by default since 2027-01-01 23:55**: over the five programs instructions level and cycles 1.3% worse (four link positions), Pathfinder +9.2% and dijkstra +9.1% instructions. `GPUCC_VREGS=<1 + bits>` switches one on: `0x40001` the frequencies, `0x80001` steps, `0x100001` several regions, `0x200001` addresses, `0x3C0001` all four.
+
+- **Frequencies** (`VR_BFREQ`, `vr_bfreq`; the old rule `vr_freq` serves when there is no room). `obo_graph` and `obo_odds` are those of the stage for the order of the blocks; `obo_freq` works in integers. The odds are halved (`z / 2`): with
+  the full ones SQLite is the same and Lua and zstd are worse, since a wrong guess costs more here than in the layout. What goes into a loop comes out of it, its rounds follow from its ways out (2 to 8; always 8 made Lua worse). No op weighs more than 2^31 / ops. A dispatch behind every handler
+  (`goto *tab[i]`) makes one loop of all handlers, not dozens nested in each other (Lua +2.7% -> +0.7% instructions).
+- **Steps** (`VR_STEP`): `lea r,[p+4]` would like r to be p, a quarter of a copy. Without it pointers changed their register in every step, and the late folding found nothing (`inflate_fast` +17%).
+- **Several regions for a saved register** (`VR_ISLES`): each of RBX, R12 .. R15 is saved around the smallest region, around the one that is entered once, or at the entry, whichever is least by frequency.
+- **Addresses of locals** (`VR_ADDR`, `vr_addrs`): a web that is always the same `lea d(%rbp)`, also through the slot of a parameter, goes; accesses name the frame, copies become the `lea`. Then variables, liveness and webs are made anew (an access of another width may have come).
+- **Blocks of functions that are taken in end their locals**: `IR_FRAME_KILL` with r1 = 3 names a range of bytes and is for this stage only, since temporaries of the calling expression may be alive. One address that got out in such a block had kept every variable that shared its bytes in memory.
+- In `gpu_ir_shrink.cuh`: what leads nowhere but to the frame is not part of the short way, so the frame is made once in front of it (`sqlite3DbMallocRawNN` had 8 such places, the limit is 6).
+
+Instructions, against the dev commit it was merged with: 174 programs -0.22% on average, same output; single runs, so the cycles of that run say nothing. SQLite -2.9% (counted exactly 5075 -> 4914 M, gcc 4039), SHA-256 -0.3%, zstd +0.6%, Lua +0.7%, **zlib +1.9%**.
+Compile time of sqlite3.c: +0 to 2%.
+
+**It also loses.** Pathfinder +9.2%, dijkstra +9.1%, McCat 17 +6.0%, bisort +4.4%, XSBench +3.4%, Fhourstones +3.0%. With all four switched off Pathfinder, bisort, `aha`, scimark2 and `recursive` are level; with steps, regions or addresses off one at a time they stay slower, so it is the frequencies (dijkstra, McCat 17 and Fhourstones not tried). Why was not looked into, except for zlib: registers in `deflate_slow` are as good as before, but the order of the blocks
+then puts a jump into its loop. That stage sorts edges in steps of a factor of 1.4, so a small change in front of a loop can tip whether its test goes to the bottom.
+
+Tried and left out: a callee-saved register priced by the most frequent place where the value lives (SQLite +0.6%, Lua +0.7%); always 8 or 4 rounds per loop; a bonus for a block that falls into the next one in the order of the blocks (level).
+
+### Left for registers, over the whole set, in order
+
+(Points: extra instructions against gcc, mean over 111 programs, docs/causes.md; counted before this section's work.)
+
+1. **Moves, 5.9** (54 programs; flops, perlin, yacr2, tsp): copies whose two sides could share a register. Not touched here.
+2. **Frame across calls, 2.9** (21 programs; analyzer, McGill queens, Dhrystone, bh). In SQLite still 158 M of the 875 M gap (367 against 209).
+3. **The programs above that became slower**; start with Pathfinder and dijkstra, small and far off. Then the steps of the block order (zlib).
+4. **Other frame accesses, 2.0** (mason, McGill queens, salsa20).
+5. **Entry and exit, 1.1** (fib2, Dhrystone, SPASS). In SQLite 81 M, mostly calls that gcc takes in.
+6. `-fprofile-use` counters are not used here. They would also show what perfect frequencies are worth, which nobody has measured.
+
 ## Design, not built: floating-point values in this stage
 
 **Checked again on 6067d1a, with `GPUCC_XCALL` and `GPUCC_FPCONST`: not worth building.** By hand, million cycles of two runs, lowest first (`handasm.py`; its new steps `frame` and `own`):

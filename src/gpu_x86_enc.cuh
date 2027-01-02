@@ -75,7 +75,7 @@ struct X64Asm {
     bool      overflow;
     uint8_t   idx_reg = 0xFFu;   // pending index register for the next memory operand (0xFF = none)
     uint8_t   idx_scale = 0;
-    bool      rip_on = false;    // the next memory operand is [rip + rip_sym + disp] (IR_RIPMEM)
+    uint8_t   rip_on = 0;        // the next memory operand is 1 [rip + rip_sym + disp] (IR_RIPMEM), 2 [rip_sym + disp + base, or index if one is pending] (IR_ABSMEM)
     uint32_t  rip_sym = 0;
 
     __device__ __forceinline__ void emit8(uint8_t b) {
@@ -167,7 +167,13 @@ struct X64Asm {
     // Emit ModR/M (+ SIB if RSP/R12) + disp for [base + disp]
     __device__ __forceinline__ void emit_mem_disp(uint8_t reg_field, uint8_t base, int32_t disp) {
         uint8_t b3 = base & 7;
-        if (rip_on) { rip_on = false; modrm(0, reg_field, 5); add_reloc(pos, rip_sym, disp - 4, R_X86_64_PC32, REL_SYM); emit32(0); return; }
+        if (rip_on == 2u) {
+            rip_on = 0;
+            if (idx_reg != 0xFFu) { const uint8_t ix = idx_reg; idx_reg = 0xFFu; modrm(0, reg_field, 4); sib(idx_scale, ix, 5); }
+            else { modrm(2, reg_field, base); if (b3 == 4) sib(0, 4, base); }
+            add_reloc(pos, rip_sym, disp, R_X86_64_32S, REL_SYM); emit32(0); return;
+        }
+        if (rip_on) { rip_on = 0; modrm(0, reg_field, 5); add_reloc(pos, rip_sym, disp - 4, R_X86_64_PC32, REL_SYM); emit32(0); return; }
         if (idx_reg != 0xFFu) {   // [base + index * 2^scale + disp]: always a SIB byte
             const uint8_t ix = idx_reg, sc = idx_scale;
             idx_reg = 0xFFu;
@@ -201,7 +207,7 @@ struct X64Asm {
     __device__ __forceinline__ void asm_barrier() {}
     __device__ __forceinline__ void inline_asm(uint32_t, uint32_t) {}
     __device__ __forceinline__ void clabel(uint32_t, uint32_t, uint32_t = 0) {}
-    __device__ __forceinline__ void frame_kill(int32_t, uint8_t = 0) {}
+    __device__ __forceinline__ void frame_kill(int32_t, uint8_t = 0, uint32_t = 0u) {}
     __device__ __forceinline__ void frame_volatile(int32_t, uint32_t) {}
     __device__ __forceinline__ void ret(bool = false) { emit8(0xC3); }
     __device__ __forceinline__ void leave() { emit8(0xC9); }

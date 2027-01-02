@@ -86,11 +86,14 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_BITFAR  0x4000000u    // GPUCC_BITSEL=1 clears it: where the tested value comes from is looked for behind joins too
 #define O2_SW_BSWITCH 0x1000000u     // GPUCC_BLOCKORDER=1 clears it: the dispatch of a `switch` is counted in front of its cases
 #define O2_SW_JUMPS   0x2000000u     // GPUCC_JUMPS=0 clears it: a jump to a question that is settled on the way goes on to the answer (gpu_ir_jumps.cuh)
-#define O2_SW_CMPJMP  0x20000000u    // GPUCC_CMPJMP=0 clears it: compares made twice, floating-point conditions (gpu_ir_cmpjmp.cuh), short tests copied to the jumps that lead to them (gpu_ir_blockorder.cuh)
+#define O2_SW_ABSMEM  0x20000000u    // the program is not position-independent: the address of a named object beside an index in the operand (gpu_ir_ripmem.cuh)
+#define O2_SW_GVN     0x8000000u     // GPUCC_GVN: values computed again over branches and joins (gpu_ir_gvn.cuh); with the next bit: how much a value must save
+#define O2_SW_GVN2    0x10000000u
+#define O2_SW_CMPJMP  0x100000000ull   // GPUCC_CMPJMP=0 clears it: compares made twice, floating-point conditions (gpu_ir_cmpjmp.cuh), short tests copied to the jumps that lead to them (gpu_ir_blockorder.cuh)   // (the lower 32 bits are full)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_CMPJMP, O2_SW_BITFAR, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_JUMPS, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
-constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
+static constexpr uint64_t O2_SW_LIST[] = {O2_SW_CMPJMP, O2_SW_GVN, O2_SW_GVN2, O2_SW_ABSMEM, O2_SW_BITFAR, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_JUMPS, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+constexpr bool o2_sw_distinct() { uint64_t seen = 0u; for (uint64_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (c.cmov_max_ops > 7 ? 7u : (uint32_t)c.cmov_max_ops) | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & (TGT_BMI1 | TGT_BMI2)) == (TGT_BMI1 | TGT_BMI2) ? 0x200u : 0u); }
 #define O2B_INV_ROOM   64u          // passes2: loop inversion makes room for the test at the bottom when the dead slots are not the last ones
@@ -6319,11 +6322,11 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
 // What comes behind the loop stage: combiner, late folding, jump clean-up, callee-saved trim, frame removal.
 #include "gpu_ir_sxdef.cuh"   // sign extensions at the definition (osx_stage)
 #include "gpu_ir_bitsel.cuh"  // a choice by one bit of data without a branch (obs_stage)
-#include "gpu_ir_ripmem.cuh"  // the address of a named object in the operand (o2n_stage)
+#include "gpu_ir_ripmem.cuh"  // the address of a named object in the operand (o2rm_stage)
 template <class SY>
 __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                  O2Pre* __restrict__ P, uint32_t passes, uint32_t* __restrict__ S, IrFuncMeta* fm,
-                                 uint32_t passes2, uint32_t tgt, uint32_t c_s, uint32_t c_e, int rounds_used, uint32_t sw2, uint32_t cap = 0u) {   // cap: places the function has in all arrays (0: n)
+                                 uint32_t passes2, uint32_t tgt, uint32_t c_s, uint32_t c_e, int rounds_used, uint64_t sw2, uint32_t cap = 0u) {   // cap: places the function has in all arrays (0: n)
     if (sw2 & O2_SW_HOME) o2h_stage(sy, lane, ops, n, c_s, c_e);
     if ((sw2 & O2_SW_SEARCH) && S != nullptr) o2v_stage(sy, lane, ops, n, L, P, S, c_s, c_e);
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
@@ -6432,7 +6435,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     const bool shrunk = shr && shr_stage(sy, lane, ops, n, L, P, S, fm, c_s, c_e);
     if (!shrunk && (passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
     if (shr) shr_exits(sy, ops, n, L, fm, c_s, c_e);
-    if ((sw2 & O2_SW_RIPMEM) && (passes & 6u) == 6u) { sy.sync(); o2n_stage(sy, ops, n, L, P, c_s, c_e); }
+    if ((sw2 & O2_SW_RIPMEM) && (passes & 6u) == 6u) { sy.sync(); o2rm_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_ABSMEM) != 0u); }
     if ((passes & O2C_HOSTED) && (sw2 & O2_SW_BORDER)) obo_stage(sy, lane, ops, n, L, P, S, fm, cap > n ? cap : n, c_s, c_e, (sw2 & O2_SW_BSWITCH) != 0u, (sw2 & O2_SW_CMPJMP) != 0u);
 #endif
 }
@@ -6442,7 +6445,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                                 O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use,
                                 uint32_t* __restrict__ S = nullptr, IrFuncMeta* fm = nullptr,
                                 uint32_t* __restrict__ W = nullptr, uint32_t passes2 = O2B_DEFAULT, uint32_t tgt = 4u,
-                                uint32_t* __restrict__ F = nullptr, uint32_t sw2 = 0u) {   // F: front-end facts, one word per op (IRF_*), or null; sw2: O2_SW_*
+                                uint32_t* __restrict__ F = nullptr, uint64_t sw2 = 0u) {   // F: front-end facts, one word per op (IRF_*), or null; sw2: O2_SW_*
     if (!(passes2 & O2B_FACTS)) F = nullptr;
     if (n < 8u || L == nullptr) return;
     if (n >= O2S_BATCH_MAX_N) passes2 &= ~O2B_SPLIT;   // (the longest functions decide the compile time)
@@ -6892,7 +6895,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     if ((sw2 & O2_SW_VREG) && fm != nullptr) {
         for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags &= (uint8_t)~0x10u;
         sy.sync();
-        if ((sw2 & O2_SW_BCSE) && S != nullptr && (passes & (1u << 22))) o2u_stage(sy, lane, ops, n, L, P, S, F, fm, c_s, c_e);
+        if ((sw2 & O2_SW_BCSE) && S != nullptr && (passes & (1u << 22))) o2u_stage(sy, lane, ops, n, L, P, S, F, W, fm, c_s, c_e, ((sw2 & O2_SW_GVN) ? 1u : 0u) | ((sw2 & O2_SW_GVN2) ? 2u : 0u), (sw2 & O2_SW_ABSMEM) != 0u);
         if (lane == 0u) fm->vr = 1u;
         sy.sync();
         return;
@@ -6904,7 +6907,7 @@ __device__ inline void opt2_warp(uint32_t lane, IrOp* __restrict__ ops, uint32_t
                                  O2Pre* __restrict__ P, uint32_t passes, uint32_t ret_use = 0u,
                                  uint32_t* __restrict__ S = nullptr, IrFuncMeta* fm = nullptr,
                                  uint32_t* __restrict__ W = nullptr, uint32_t passes2 = O2B_DEFAULT, uint32_t tgt = 4u,
-                                 uint32_t* __restrict__ F = nullptr, uint32_t sw2 = 0u) {
+                                 uint32_t* __restrict__ F = nullptr, uint64_t sw2 = 0u) {
     O2SyncWarp sy;
     opt2_run(sy, lane, ops, n, L, P, passes, ret_use, S, fm, W, passes2, tgt, F, sw2);
 }
@@ -6927,7 +6930,7 @@ __global__ void k_opt2_big(const uint32_t* __restrict__ d_list, IrOp* __restrict
                            uint32_t* __restrict__ d_opt2_slot, IrFuncMeta* __restrict__ d_meta,
                            uint32_t* __restrict__ d_opt2_work,     // O2S_WORK words per block
                            uint32_t passes2, uint32_t tgt,
-                           uint32_t* __restrict__ d_ir_facts = nullptr, uint32_t opt2_sw = 0u) {   // F: one word per op of the IR arena, or null
+                           uint32_t* __restrict__ d_ir_facts = nullptr, uint64_t opt2_sw = 0u) {   // F: one word per op of the IR arena, or null
     __shared__ uint32_t s_f[9];
     if (threadIdx.x & 31u) return;
     const uint32_t* e = d_list + O2C_ENT * blockIdx.x;

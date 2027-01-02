@@ -7,7 +7,7 @@
 //   O2H_SWAP    shl X,k; mov [X + B],V             ->  mov [B + X*2^k],V   (the shift stood in the base, not in the index; in o2k_addr)
 //   O2H_WIDTH   an extension or a mask of a value that is that narrow already: x >> 8 << 4 needs no cut to 32 bits;
 //               `x & 255` in front of a byte store; `mov S32,D; mov D,S` with only the low half of D wanted;
-//               x * 1, and x * 2^k in place
+//               x * 1, and x * 2^k in place;  64 - (n + 8);  31 - n  ->  n ^ 31 for n < 32
 //   O2H_BLSR    x & (x - 1)                        ->  blsr                (BMI1);  x > 0u  ->  x != 0
 //   O2H_BLSR    x >> c | x << (-c & 31)            ->  ror x,cl            (16, 32 and 64 bits, either direction)
 //   O2H_COPY    lea A,..; mov B,A; mov A,[A + x]   ->  lea B,..; mov A,[B + x]   (in o2k_copy)
@@ -19,6 +19,7 @@
 // An upper bound for the number of low bits of R that can be set in front of op i (64: nothing known), from the straight run above.
 __host__ __device__ inline uint32_t o2h_bits(const IrOp* ops, uint32_t c_s, uint32_t i, uint8_t R) {
     int32_t up = 0; uint32_t cap = 64u;              // the answer is min(cap, bits found + up)
+    int32_t least = 0;                               // what an `or` or `xor` further down may have set
     for (int hop = 0; hop < 6; hop++) {
         O2FSpan s;
         const uint32_t j = o2f_def(ops, c_s, i, R, s, 12);
@@ -35,7 +36,10 @@ __host__ __device__ inline uint32_t o2h_bits(const IrOp* ops, uint32_t c_s, uint
             case IR_MOVZX_RM16: own = 16u; break;
             case IR_MOVZX_RM8: case IR_SETCC: own = 8u; break;
             case IR_MOV_RM32: case IR_LEA32: case IR_ADD_RR32: case IR_SUB_RR32: case IR_ADD_RI32: case IR_SUB_RI32: case IR_IMUL_RR32: case IR_IMUL_RRI32:
-            case IR_OR_RR32: case IR_XOR_RR32: case IR_OR_RI32: case IR_XOR_RI32: case IR_AND_RR32: own = 32u; break;
+            case IR_OR_RR32: case IR_XOR_RR32: case IR_AND_RR32: own = 32u; break;
+            case IR_OR_RI32: case IR_XOR_RI32: own = 32u; from = R; break;
+            case IR_BSR32: case IR_BSF32: if (d.aux == 1u) own = 5u; break;       // (of a value that is not 0)
+            case IR_BSR64: case IR_BSF64: if (d.aux == 1u) own = 6u; break;
             case IR_AND_RI32: case IR_AND_RI64: {
                 const uint64_t m = d.op == IR_AND_RI32 ? (uint64_t)(uint32_t)d.imm : (uint64_t)(int64_t)(int32_t)(uint32_t)d.imm;
                 own = 0u; while (own < 64u && (m >> own)) own++;
@@ -46,6 +50,7 @@ __host__ __device__ inline uint32_t o2h_bits(const IrOp* ops, uint32_t c_s, uint
                 own = 0u; while (own < 64u && (m >> own)) own++;
                 break;
             }
+            case IR_VEX: if (vec_zx32(d.aux)) own = VX_AUX_INSN(d.aux) == VI_VPMOVMSKB && !VX_AUX_L(d.aux) ? 16u : 32u; break;
             case IR_SHL_I64: from = R; step = (int32_t)(d.r2 & 63u); break;
             case IR_SHR_I64: own = 64u - (d.r2 & 63u); from = R; step = -(int32_t)(d.r2 & 63u); break;
             case IR_ROT16: own = 16u; break;              // (made from a value that has no more)
@@ -55,7 +60,8 @@ __host__ __device__ inline uint32_t o2h_bits(const IrOp* ops, uint32_t c_s, uint
         }
         // own and cap are bounds of the value behind d; seen from the start they count with `up` on top
         const int32_t c = (int32_t)own + up;
-        if (own < 64u && c < (int32_t)cap) cap = c < 0 ? 0u : (uint32_t)c;
+        if (own < 64u && (c > least ? c : least) < (int32_t)cap) cap = (uint32_t)(c > least ? c : least);
+        if (d.op == IR_XOR_RI32 || d.op == IR_OR_RI32) { int32_t m = 0; while (m < 32 && ((uint32_t)d.imm >> m)) m++; if (m + up > least) least = m + up; }
         if (from >= 16u || from == RSP || from == RBP) return cap;
         // (bits pushed out at the top only make the value smaller than the sum says; one shifted away to the right is 0 and stays it)
         up += step;
@@ -130,6 +136,52 @@ __host__ __device__ inline bool o2h_width(IrOp* ops, uint32_t* L, uint32_t n, ui
         }
         default: return false;
     }
+}
+
+// ---- O2H_WIDTH at op i, `sub D,X` with D a constant and X = y + c made for it: (K - c) - y ----      (64 - (bits + 8))
+__host__ __device__ inline bool o2h_ksub(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
+    const IrOp o = ops[i];
+    const bool w64 = o.op == IR_SUB_RR64;
+    const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;
+    if ((o.flags & 0x30u) || o.r1 == o.r2 || !o2f_gpr(o.r1) || !o2f_gpr(o.r2) || (lo & (O2_FLAGS | O2_G(o.r2)))) return false;
+    O2FSpan s, t;
+    const uint32_t k = o2f_def(ops, c_s, i, o.r1, s, 10), j = o2f_def(ops, c_s, i, o.r2, t, 10);
+    if (k == 0xFFFFFFFFu || j == 0xFFFFFFFFu || (s.use & O2_G(o.r1)) || (t.use & (O2_G(o.r2) | O2_FLAGS)) || ops[k].r1 != o.r1 || (ops[k].op != IR_MOV_RI32 && ops[k].op != IR_MOV_RI64)) return false;
+    const IrOp d = ops[j];
+    if (d.r1 != o.r2 || (d.flags & 0x30u) || ir_has_idx(d)) return false;
+    int64_t c; bool lea = false;
+    switch (d.op) {
+        case IR_ADD_RI64: c = (int32_t)(uint32_t)d.imm; break;
+        case IR_ADD_RI32: if (w64) return false; c = (int32_t)(uint32_t)d.imm; break;
+        case IR_SUB_RI64: c = -(int64_t)(int32_t)(uint32_t)d.imm; break;
+        case IR_SUB_RI32: if (w64) return false; c = -(int64_t)(int32_t)(uint32_t)d.imm; break;
+        case IR_LEA: case IR_LEA32: if ((w64 && d.op == IR_LEA32) || !o2f_gpr(d.r2) || d.r2 == o.r1 || (d.r2 != o.r2 && (t.def & O2_G(d.r2)))) return false; c = (int32_t)(uint32_t)d.imm; lea = true; break;
+        default: return false;
+    }
+    const uint64_t v = (ops[k].op == IR_MOV_RI32 ? (uint64_t)(uint32_t)ops[k].imm : ops[k].imm) - (uint64_t)c;
+    if (v == 0ull || v > 0x7FFFFFFFull) return false;
+    ops[k].op = IR_MOV_RI32; ops[k].imm = v;
+    if (lea) ops[i].r2 = d.r2;
+    ops[j].op = IR_NOP;
+    return true;
+}
+
+// ---- O2H_WIDTH at op i, `sub D,X` with D a constant 2^b - 1 and X of at most b bits: X ^ D ----      (31 - __builtin_clz(x))
+__host__ __device__ inline bool o2h_kxor(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i) {
+    const IrOp o = ops[i];
+    const uint8_t D = o.r1, X = o.r2;
+    const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;
+    if ((o.flags & 0x30u) || D == X || !o2f_gpr(D) || !o2f_gpr(X) || (lo & (O2_FLAGS | O2_G(X)))) return false;
+    O2FSpan s;
+    const uint32_t k = o2f_def(ops, c_s, i, D, s, 10);
+    if (k == 0xFFFFFFFFu || (s.use & (O2_G(D) | O2_FLAGS)) || ((s.use | s.def) & O2_G(X)) || ops[k].r1 != D || (ops[k].op != IR_MOV_RI32 && ops[k].op != IR_MOV_RI64)) return false;
+    const uint64_t K = ops[k].op == IR_MOV_RI32 ? (uint64_t)(uint32_t)ops[k].imm : ops[k].imm;
+    uint32_t b = 0u; while (b < 32u && (K >> b)) b++;
+    if (K == 0ull || K > 0x7FFFFFFFull || (K & (K + 1ull)) || o2h_bits(ops, c_s, k, X) > b) return false;
+    ops[k] = IrOp{IR_XOR_RI32, X, 0, ops[k].flags, 0u, K};               // (in the place of the constant: nothing is inserted)
+    ops[i] = IrOp{IR_MOV_RR64, D, X, o.flags, 0u, 0ull};
+    if (o2k_copy(ops, L, n, c_s, c_e, i, false)) o2k_copy(ops, L, n, c_s, c_e, i, true);
+    return true;
 }
 
 // ---- O2H_BLSR at op i: `and D,T` (either way round) with T = X - 1 ----
@@ -374,6 +426,7 @@ __host__ __device__ inline void o2h_op(IrOp* ops, uint32_t* L, uint32_t n, uint3
         case IR_MOV_MR8: case IR_MOV_MR16: case IR_MOV_MR32: case IR_AND_RI32: case IR_AND_RI64: case IR_MOV_RR32: case IR_MOVZX_RR16: case IR_MOVZX_RR8: case IR_MOV_RR64:
             if (tgt & O2H_WIDTH) o2h_width(ops, L, n, c_s, c_e, i);
             break;
+        case IR_SUB_RR64: case IR_SUB_RR32: if ((tgt & O2H_WIDTH) && !o2h_kxor(ops, L, n, c_s, c_e, i)) o2h_ksub(ops, L, n, c_s, i); break;
         case IR_OR_RR64: case IR_OR_RR32: if (tgt & O2H_BLSR) o2h_rot(ops, L, n, c_s, i); break;
         case IR_AND_RR64: case IR_AND_RR32:
             if ((tgt & O2H_BLSR) && (tgt & O2_TGT_BMI2)) o2h_blsr(ops, L, n, c_s, c_e, i);

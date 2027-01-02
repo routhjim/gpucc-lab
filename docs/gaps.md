@@ -177,6 +177,32 @@ The reason was not the missing SSE2 path of the row matcher. gcc's own zstd with
 loops, a hash function with nine parameters that was called at every position, and prefetches that were dropped ([inlining.md](inlining.md), "Constants in locals"). What is left in `ZSTD_RowFindBestMatch`: a 4-byte spill read
 back with 8 bytes, which waits for the store (11 million times at level 7, gcc 4), the 8-byte loop over the tags that gcc unrolls (two passes), and values kept on the stack.
 
+### By level, and what the rules of `GPUCC_LATE2` do (2027-01-01, night)
+
+Against gcc -O3, 4 MB of sqlite3.c, in %: instructions, and cycles as the lowest of eight runs in turn. "Before" is de75e0e; "now" is dev of 22:10 with the second batch of these rules, so other changes of that evening are in it as well. A mixed file (text, machine code, words; 6 MB) gives the same picture.
+
+| level | 1 | 3 | 5 | 7 | 9 | 12 | 19 | decompression |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| instructions, before | +34 | +41 | +48 | +43 | +41 | +19 | +38 | +47 |
+| instructions, now | +23 | +29 | +28 | +22 | +21 | +6 | +33 | +48 |
+| cycles, before | +13 | +13 | +36 | +34 | +33 | +27 | not measured so | +45 |
+| cycles, now | +8 | +10 | +27 | +25 | +22 | +16 | +9 | +44 |
+
+Compiled with `-D__GNUC__=4 -D__GNUC_MINOR__=8`. Until def15e0 gpucc did not define `__GNUC__` by itself, and zstd compiled without these flags took 1.8 to 2.1 times gcc's cycles at levels 5 to 12: its bit scans were the portable `ZSTD_countTrailingZeros32_fallback`, and its `always_inline` was gone.
+
+The rules are in [latefold.md](latefold.md). Over the 174 programs, each part against the same compiler without it, instructions / cycles: copies -0.11 / -0.09%, shifts in the base of an address -0.29 / -0.04%, needless cuts -0.08 / +0.19%, `blsr`, rotates and tests -0.01 / +0.19%, shift and multiplication 0 / -0.09%;
+the second batch (`64 - (n + 8)`, `31 - clz`, multiplications and constants kept in a run) -0.18 / -0.07%. Differences in cycles of that size are noise here: programs whose instructions do not change move by 10 to 25%. Most of them: fannkuch -12% instructions, rc4 -10%, `uudecode` -6%, pcompress2 -5%.
+
+The 4-byte spill read back as 8 bytes is gone; what event 0x224 still shows in the row matcher are loads that miss the cache, and gcc has nearly as many (7 million at level 9, ours 8 to 11).
+
+**Left**, in this order:
+
+1. **Decompression**, +48% instructions, +44% cycles. `seqState` is a structure in the frame whose address goes into inlined helpers only; gcc keeps `bitContainer` and `bitsConsumed` in registers, we load and store them six times per sequence. `BIT_reloadDStream` stays a call because it takes the address of a `static const` object; with that object at file scope
+   it was put in line in some places and the whole got 3% more instructions and 3 to 8% more cycles, so the structure has to come first.
+2. **Levels 5 to 9**, +21 to +28% instructions, +22 to +27% cycles: the row matcher is 70% of them. In the loop that inserts positions, the hash shift and two loads are made again every round; `ZSTD_count` is called for every candidate, with two registers saved around it.
+3. **`ZSTD_compressBlock_opt_generic`** (level 19, +33% instructions, +9% cycles): 1.6 times gcc's instructions together with its price helpers. `&opt[pos]`, with 28 bytes an element, is multiplied out again behind every label.
+4. `ZSTD_encodeSequences_body` (levels 1 and 3, +23 and +29% instructions, +8 and +10% cycles): the tables and the states of the coder live in the frame.
+
 ### SSE intrinsics: the functions work, the macros are not defined yet
 
 `<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is defined since 2027-01-01. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
@@ -347,14 +373,11 @@ Test: `tests/hip/swcases.c`.
 Tried and left out: a jump table for up to 8 entries per case (gcc's limit; now 4, `jtab_density`). `quickscan` has 9 cases over 63 values and runs through compares. SQLite: instructions -1.4%, cycles between -0.6% and +0.7%; 11 of 174 programs change, mean +0.02%.
 
 Open, with what they are worth at most:
-- **The register stage guesses frequencies by its own, much cruder rule** (`vr_freq` in `gpu_ir_vreg.cuh`: a factor of 4 per loop, half per arm, every case of a jump table 1/64). Values across calls and saves are 300 M of the gap. The rules of the block order (`obo_prob`,
-  `obo_perm`) would serve there too. They must then be the same on the host and the GPU (`vreg_host` compares both), so in integers: probabilities from a table instead of `expf`, frequencies in fixed point. In that stage each entry of a jump table is a block of its own,
-  and weights may not pass 64 times the entry (sums of 32 bits).
-- **Addresses of locals in callee-saved registers**: `sqlite3RunParser` keeps `lea -0x9d0(%rbp)` in R12 over its whole loop (an argument of functions taken in), 14 M accesses through it and 9 M moves, and has three values in the frame for it. Accesses could name the frame
-  directly and arguments be made anew. About 40 M; no other hot function of SQLite does it.
+- (Done: frequencies of the register stage and addresses of locals in callee-saved registers; SQLite 5075 -> 4914 M, [vregs.md](vregs.md) section 13, with what is left there.)
 - **Addresses made in front of a loop that are used behind it, or in one arm**: `sqlite3RunParser` computes `&yy_default[x]` and `&yy_shift_ofst[x]` for a loop that runs once, 20 M.
-- `lea table(%rip)`: 129 M, needed as long as the code must fit position-independent programs.
-- `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M.
+- `lea table(%rip)`: 129 M; gone beside an index in programs at a fixed place since 2027-01-01 (`GPUCC_ABSADDR`, [causes.md](causes.md)).
+- `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M. Over all programs extensions are 4.4 points (docs/causes.md). Not begun. A way: the front end marks
+  signed additions of a constant (`FE_NO_WIDE_INDEX` says when they may wrap), and `osx_stage` makes such an addition a 64-bit one, for nothing, if its input is extended already and nobody wants the flags (the carry differs).
 
 ## The slowest programs of the table of 18:36 (2027-01-01, evening)
 
@@ -385,7 +408,7 @@ In this order: (1) small local arrays in registers over an unlikely call (CoMD);
 
 ## Measured and left out
 
-- **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
+- **Table addresses in programs that are not position-independent** (built since, because 174 programs say more than two: [causes.md](causes.md)). gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
   1.4% of zstd's. With it folded into the accesses in finished machine code (92 of them in 33 functions of SQLite, 5 in 3 of zstd; functions with jump tables could not be lifted): instructions -0.6% and -0.3%, cycles -0.4% and +1.6%, both inside the 1 to 2% that
   relinking alone moves. gcc itself loses 1.2% and 2.4% with `-fPIE`, but it also changes its jump tables then.
 - **Moving the elements of an array up by one** (`for (i = n; i > k; i--) a[i] = a[i - 1];`) as vectors: in none of the programs is such a loop hot. In b+tree, where it stands behind the search, the keys arrive in order; gcc leaves it scalar.
