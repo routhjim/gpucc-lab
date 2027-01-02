@@ -119,6 +119,7 @@ struct CliOpts {
     int gpu_offload = getenv("GPUCC_GPU_OFFLOAD") ? (getenv("GPUCC_GPU_OFFLOAD")[0] == '0' ? 0 : 1) : -1;   // -1: not given
     bool freestanding = false;     // -ffreestanding, -nostdlib, -nodefaultlibs
     bool opt_level0 = false;       // -O0
+    int  opt_given = 0;            // the last -O of the command: 1 any but -O0, 2 -Os, -Oz: __OPTIMIZE__, __OPTIMIZE_SIZE__
     bool offload_report = false;   // -fgpu-offload-report
     // -fidle-cores: calls proven to write nothing outside their frame may run on idle cores (docs/idle-cores.md). A
     // host-side source rewrite too; links runtime/gpucc_idle.c. -fidle-cores-report says what was and was not taken.
@@ -493,7 +494,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fptr32-check") { opt.ptr32_check = true; }
         else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
         else if (a == "-ffreestanding" || a == "-nostdlib" || a == "-nodefaultlibs") { opt.freestanding = true; }
-        else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
+        else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; opt.opt_given = opt.opt_level0 ? 0 : a == "-Os" || a == "-Oz" ? 2 : 1; }
         else if (a == "-fgpu-offload-report") { opt.offload_report = true; }      // (changes nothing in the program)
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = 0; }
         else if (a == "-fonecall") { opt.onecall = true; }
@@ -573,6 +574,13 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         } else {
             opt.inputs.push_back(a);
         }
+    }
+    // __OPTIMIZE__ with -O, where the command asks for _FORTIFY_SOURCE, which does nothing without it. Not always: the definitions that
+    // glibc then gives to put in line (tolower, bsearch, atoi, getc_unlocked) gain nothing over 174 programs (docs/real-projects.md).
+    bool fort = false; for (const auto& d : opt.defines) fort |= d.compare(0, 15, "_FORTIFY_SOURCE") == 0 && d != "_FORTIFY_SOURCE=0";
+    if (fort && opt.opt_given && !opt.gnuc.empty() && cf_hosted(opt.compile_flags)) {
+        if (opt.opt_given == 2) opt.defines.insert(opt.defines.begin(), "__OPTIMIZE_SIZE__=1");
+        opt.defines.insert(opt.defines.begin(), "__OPTIMIZE__=1");
     }
     if (opt.ptr32_form != P32_34G)      // include/gpucc_ptr32.h asks for these
         opt.defines.push_back(opt.ptr32_form == P32_OFF ? "__GPUCC_NO_PTR32__=1" : opt.ptr32_form == P32_4G ? "__GPUCC_PTR32_4G__=1" : "__GPUCC_PTR32_10G__=1");
