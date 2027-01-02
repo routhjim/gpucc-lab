@@ -74,7 +74,7 @@ __device__ __forceinline__ uint32_t o2g_form(const IrOp& o) {
     switch (o.op) {
         case IR_XOR_RR64: case IR_XOR_RR32: return 3u;
         case IR_XOR_RI64: case IR_XOR_RI32: return 4u;
-        case IR_IMUL_RRI64: return 9u;
+        case IR_IMUL_RRI64: case IR_IMUL_RRI32: return 9u;
         case IR_NEG64: case IR_NOT64: case IR_NEG32: case IR_NOT32: return 10u;
         case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32: return o.r1 != RCX ? 11u : 0u;
         case IR_LEA_RIP_RELOC: case IR_MOV_RIP_GOT: return 12u;
@@ -89,7 +89,7 @@ __device__ __forceinline__ uint32_t o2g_low(const uint32_t* S, uint32_t v) {
 }
 __device__ __forceinline__ bool o2g_op32(uint32_t op) {
     switch (op) {
-        case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_IMUL_RR32: case IR_ADD_RI32: case IR_SUB_RI32: case IR_AND_RI32: case IR_OR_RI32: case IR_XOR_RR32: case IR_XOR_RI32: case IR_NEG32: case IR_NOT32: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32: case IR_MOV_RR32: case IR_MOVZX_RR8: case IR_MOVZX_RR16: return true;
+        case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_IMUL_RR32: case IR_ADD_RI32: case IR_SUB_RI32: case IR_AND_RI32: case IR_OR_RI32: case IR_XOR_RR32: case IR_XOR_RI32: case IR_NEG32: case IR_NOT32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32: case IR_MOV_RR32: case IR_MOVZX_RR8: case IR_MOVZX_RR16: return true;
         default: return false;
     }
 }
@@ -163,7 +163,7 @@ __device__ __noinline__ bool o2g_number(IrOp* __restrict__ ops, uint32_t* __rest
             if (f == 1u && o.r1 < 16u && o.r2 < 16u) { vn[o.r1] = vn[o.r2]; rl[o.r1] = rl[o.r2]; O2G_RES(i) = vn[o.r1]; continue; }
             if (f == 2u) { a = vn[o.r2 & 15u]; len = (o.op == IR_MOV_RR32 ? 0u : 1u) + rl[o.r2 & 15u]; }
             else if (f == 3u) { a = vn[o.r1 & 15u]; b = vn[o.r2 & 15u]; len += rl[o.r1 & 15u] + rl[o.r2 & 15u]; }
-            else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
+            else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64 || o.op == IR_SHL_I32 || o.op == IR_SHR_I32 || o.op == IR_SAR_I32) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
             else if (f == 5u) { a = vn[o.r2 & 15u]; b = vn[ir_idx_reg(o)]; c = (uint32_t)im; key |= (uint32_t)ir_idx_scale(o) << 8; len += rl[o.r2 & 15u] + rl[ir_idx_reg(o)]; }
             else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
             else if (f == 9u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
@@ -171,7 +171,7 @@ __device__ __noinline__ bool o2g_number(IrOp* __restrict__ ops, uint32_t* __rest
             else if (f == 11u) { a = vn[o.r1 & 15u]; b = o2g_low(S, vn[RCX]); len += rl[o.r1 & 15u] + rl[RCX]; }
             else if (f == 12u) { a = (uint32_t)o.imm; b = o.r2; c = o.aux; len = absm ? 0u : 1u; }      // (beside an index the address costs nothing in a program at a fixed place)
             else if (f == 13u) { a = (uint32_t)im; b = (uint32_t)(im >> 32); len = 0u; }
-            if (f == 2u || (f != 0u && f < 12u && f != 5u && f != 6u && f != 9u && o2g_op32(o.op))) { a = o2g_low(S, a); if (f == 3u) b = o2g_low(S, b); }
+            if (f == 2u || (f != 0u && f < 12u && f != 5u && f != 6u && o2g_op32(o.op))) { a = o2g_low(S, a); if (f == 3u) b = o2g_low(S, b); }
             if (f == 2u && o.r2 < 16u && o.r1 < 16u && ((o.op == IR_MOV_RR32 && (o2g_ext(ops, vn[o.r2]) & 1u)) || (o.op == IR_MOVSXD_RR && (o2g_ext(ops, vn[o.r2]) & 2u)))) {   // extended already: a copy
                 const uint32_t v = vn[o.r2];
                 if (o.r1 == o.r2) ops[i] = IrOp{IR_NOP, 0, 0, (uint8_t)(o.flags & 9u), 0u, 0ull}; else ops[i].op = IR_MOV_RR64;

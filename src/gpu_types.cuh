@@ -400,7 +400,8 @@ __device__ __forceinline__ void tu_need_type(TuEnv& env, uint32_t tid, uint32_t 
 // names are reached directly.
 __device__ __forceinline__ bool sym_via_got(const TuEnv& env, const SymRec& s) {
     if (s.linkage == LINK_STATIC || s.vis == VIS_HIDDEN || s.vis == VIS_INTERNAL) return false;
-    if ((env.tgt.fe_off & FE_NONPIE) && !s.is_weak) return false;      // (the linker gives the object, or the function, a place in the program; a weak name may have none)
+    if ((env.tgt.fe_off & FE_NONPIE) && s.kind == SYM_VAR && !s.is_weak) return false;      // (the linker gives the object a place in the program; a weak name may have
+                                                                                            //  none, and a function of a library must have one address everywhere)
     return !(s.is_defined && s.section != SEC_UNDEF) || (env.tgt.fe_off & FE_PIC);
 }
 // C99 6.7.4: the definition of a function whose declarations all say `inline` and none `extern` is for this file only; the one that other files
