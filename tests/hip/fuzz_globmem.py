@@ -38,6 +38,11 @@ def one(e, seen=0):      # at most one access to the volatile object in an expre
     n = [seen]
     def f(m): n[0] += 1; return "vv" if n[0] == 1 else "7u"
     return re.sub(r"\bvv\b", f, e)
+def loc(ix, ind):      # a local is copied, then changed, and a loop brings the change back to the copy; what it holds goes to the globals
+    c = lambda: R.randrange(-3, 9); t = R.choice(["int", "short", "unsigned char", "signed char", "long"]); g = lambda: R.choice([n for n, t_, _ in G if not fp(t_)] or ["buf[0]"]); q = "q%d" % ind
+    step = R.choice(["y = x; x = %d;" % c(), "y = x; x = z; z = y;", "y = x--; if (y == %d) x = %d;" % (c(), c()), "y = x; if (%s & 1) x = %d; else x = %d;" % (ix, c(), c())])
+    return "{ %s x = %d, y = %d, z = %d; unsigned %s = %s & 7; do { %s %s %s } while (%s-- > 0); %s = y; %s ^= (x + z) & 255; }" % (
+        t, c(), c(), c(), q, ix, step, R.choice(["", "%s += y & 7;" % g(), "if (y == %d) %s;" % (c(), R.choice(["break", "continue"])), "if (y & 1) %s = y;" % g()]), R.choice(["", "%s ^= y & 255;" % g()]), q, g(), g())
 def st(ix, d, ind, loop):
     k = R.random(); p = "    " * ind
     if k < 0.6 or d == 0:
@@ -46,6 +51,7 @@ def st(ix, d, ind, loop):
         return p + ["%s = %s;" % (n, e), "%s += %s;" % (n, e), "%s++;" % n, "%s ^= %s;" % (n, e)][op]
     if k < 0.63: return p + R.choice(["cu->v += %s; cu = cu->next;" % rd(ix), "sp = hd; hd = cu; cu = sp; hd->v ^= cu->v + %s;" % ix, "cs = c0; c0 = c1; c1 = cs; *c0 += c1[1] + %s; c1[2] = *cs;" % rd(ix),
         "hd->next->v = hd->v + cu->v; hd = hd->next; %s ^= hd->v;" % G[IX][0], "cu->s[%s & 7]++; %s += cu->s[2] + hd->s[1] + cu->v;" % (ix, G[IX][0]), "if (*c0++ & 1) c1[3]++; else *c1 += c0[-1]; if (c0 > buf + 40) c0 = buf + 8;"])
+    if 0.66 <= k < 0.74 and d: return p + loc(ix, ind)
     if k < 0.66: return p + R.choice(["ext(%s);" % ix, "pb[0] = %s;" % ix, '__asm__ volatile("" : : : "memory");', "s1 = s0;"])
     if k < 0.84: return p + "if (%s & %d) {\n%s\n%s}" % (rd(ix), R.choice([1, 2, 4]), body(ix, d - 1, ind + 1, loop), p) + (" else {\n%s\n%s}" % (body(ix, d - 1, ind + 1, loop), p) if R.random() < 0.5 else "")
     if k < 0.88 and loop: return p + "if (%s %% 7 == 3) %s;" % (ix, R.choice(["break", "continue"]))

@@ -81,7 +81,7 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_XVEC    0x80000u      // GPUCC_XVEC: vectors of 16 bytes stay in registers from one statement to the next (gpu_ir_xslot.cuh, gpu_ir_xvec.cuh)
 #define O2_SW_XNAN    0x100000u     // GPUCC_XVEC=3, for tests: the operands of a vector addition or multiplication do not change places (which of two NaNs comes out depends on it)
 #define O2_SW_BORDER  0x200000u     // GPUCC_BLOCKORDER: the likely way through a function in one line, unlikely blocks behind it (gpu_ir_blockorder.cuh)
-#define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=1: named objects in registers across the whole function (gpu_ir_globslot.cuh)
+#define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=0 clears it: named objects in registers across the whole function (gpu_ir_globslot.cuh)
 #define O2_SW_XADDR   0x800000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
