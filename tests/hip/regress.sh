@@ -58,6 +58,8 @@ done
 bif=$(tests/hip/bigif.sh "$R 60 $G" $W 2>&1) && ok "long #if conditions" || bad "long #if conditions: $(echo "$bif" | head -3)"
 # The preprocessor against gcc -E on random macros that name themselves and each other
 python3 tests/hip/pp_tokens.py $G $W/ppt 200 >$W/ppt.log 2>&1 && ok "macros: $(tail -1 $W/ppt.log)" || { bad "macros"; head -6 $W/ppt.log; }
+for k in 1 2; do python3 tests/hip/labeltab.py $k > $W/lt$k.c; gcc -O1 -w $W/lt$k.c -o $W/lt$k.gcc && $R 60 $G -w $W/lt$k.c -o $W/lt$k.gpu >/dev/null 2>&1
+  [ -x $W/lt$k.gpu ] && [ "$(timeout 60 $W/lt$k.gpu)" = "$($W/lt$k.gcc)" ] && ok "goto through a table $k" || bad "goto through a table $k"; done
 # Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
 # 1..1000, 2^k, 2^k-1, 2^k+1, the extremes, negative and random ones, 32 and 64 bit, signed and unsigned,
 # must give what gcc gives, with the optimizer and without it.
@@ -379,7 +381,7 @@ GPUCC_BLOCKORDER=0 $R 60 $G -c tests/hip/loopmem.c -o $W/lm1.o >/dev/null 2>&1; 
 [ "$(for f in l_do l_sum a_other a_u32 v_vol; do lm_n lm1 $f; done | xargs) / $(for f in a_other a_u32; do lm_n lm2 $f; done | xargs)" = "2 1 3 4 4 / 4 4" ] && ok "loop memory in registers" || bad "loop memory in registers"
 [ -x $W/lm3 ] && [ "$($W/lm3)" = "$($W/loopmem.gcc)" ] && ok "loopmem [-fno-strict-aliasing]" || bad "loopmem [-fno-strict-aliasing]"
 ce_fn() { objdump -dr --no-show-raw-insn $1 | awk "/<$2>:/,/^\$/"; }
-ce_back() { ce_fn $W/ce.o $1 | awk '$2 ~ /^j/ { split($1, a, ":"); if (("0000000" $3) <= ("0000000" a[1]) && length($3) <= length(a[1])) n++ } END { print n + 0 }'; }
+ce_back() { ce_fn $W/${2:-ce.o} $1 | awk '$2 ~ /^j/ { split($1, a, ":"); if (("0000000" $3) <= ("0000000" a[1]) && length($3) <= length(a[1])) n++ } END { print n + 0 }'; }
 # The wider forms of short loops written out (tests/hip/unroll.c): backward jumps left per function (blocks in the order of the source, as above)
 GPUCC_BLOCKORDER=0 $R 60 $G -c tests/hip/unroll.c -o $W/ce.o >/dev/null 2>&1
 [ "$(for f in satd cont brk inner_brk calls; do ce_back $f; done | xargs)" = "0 0 0 0 0" ] && [ "$(for f in s_use s_loop s_bound s_move s_vol; do [ $(ce_back $f) -gt 0 ] && echo y; done | xargs)" = "y y y y y" ] && ok "short loops written out, wider forms" || bad "short loops written out, wider forms"
@@ -472,8 +474,9 @@ for v in GPUCC_FE_OFF=0 GPUCC_FE_OFF=1 GPUCC_FE_OFF=2 GPUCC_FE_OFF=4 GPUCC_EARLY
   [ -x $W/callexit.v ] && [ "$($W/callexit.gcc)" = "$(timeout 20 $W/callexit.v)" ] && ok "callexit [$v]" || bad "callexit [$v]"
 done
 $R 60 $G -c tests/hip/callexit.c -o $W/ce.o >/dev/null 2>&1; $R 60 $G -fPIC -c tests/hip/callexit.c -o $W/cep.o >/dev/null 2>&1
-for f in ex_null ex_void ex_param ex_fp ex_mem ex_flags2 sum walk; do ce_fn $W/ce.o $f | sed -n '2,7p' | grep -n -m1 -oE 'ret|push' | sed 's/.*://'; done | xargs | grep -qx 'ret ret ret ret ret ret ret ret' && ok "early exits in front of the prologue" || bad "early exits in front of the prologue"
-[ "$(for f in norm with_break with_cont with_ret idx2 unit; do ce_back $f; done | xargs)" = "0 0 0 0 0 0" ] && [ "$(for f in body_changes by_ptr is_vol nine; do [ $(ce_back $f) -gt 0 ] && echo y; done | xargs)" = "y y y y" ] && ok "short loops written out" || bad "short loops written out"
+python3 tests/hip/early_exit.py $W/ce.o ex_null ex_void ex_param ex_fp ex_mem ex_flags2 sum >/dev/null && ok "early exits in front of the prologue" || bad "early exits in front of the prologue"
+GPUCC_BLOCKORDER=0 $R 60 $G -c tests/hip/callexit.c -o $W/ceo.o >/dev/null 2>&1   # blocks in the order of the source: an arm behind the function jumps back
+[ "$(for f in norm with_break with_cont with_ret idx2 unit; do ce_back $f ceo.o; done | xargs)" = "0 0 0 0 0 0" ] && [ "$(for f in body_changes by_ptr is_vol nine; do [ $(ce_back $f ceo.o) -gt 0 ] && echo y; done | xargs)" = "y y y y" ] && ok "short loops written out" || bad "short loops written out"
 [ "$(ce_fn $W/ce.o callee_loop | grep -c 'ext_add-')" = 0 ] && [ "$(ce_fn $W/cep.o callee_loop | grep -c 'ext_add-')" -gt 0 ] && ce_fn $W/ce.o main | grep -q 'weak_f-' && ok "external functions: inlined, not with -fPIC, not weak" || bad "external functions: inlined, not with -fPIC, not weak"
 # A remembered value parked in a free register (o2m_park): with and without the ranges stage, with and without small pointers.
 for v in "park GPUCC_RANGES=2 -fno-ptr32" "park GPUCC_RANGES=0 -fno-ptr32" "park_p32 GPUCC_RANGES=0 -fptr32" "park_p32 GPUCC_RANGES=2 -fptr32" "park_p32 GPUCC_RANGES=2 -fno-ptr32"; do
@@ -808,6 +811,7 @@ TARGET_CHECK_PROGRAMS="zlib lua mbedtls sqlite" tests/hip/target_check.sh $G > $
 # provoked by the test switch that fails one allocation; the GPU's memory is never used up for a test.
 GPUCC_RUN_LOG= GPUCC_TEST_FAIL_ALLOC=7 $R 60 $G -c tests/hip/leaf.c -o $W/oom.o >$W/oom.log 2>&1; rc=$?
 [ $rc != 0 ] && [ $rc != 124 ] && grep -q "GPU out of memory: the failed request was for [0-9]* bytes" $W/oom.log && grep -q "MB free of" $W/oom.log && ok "out-of-memory report" || bad "out-of-memory report"
+gf=$(tests/hip/gpufail.sh "$G" 60 2>&1) && ok "GPU calls that fail: $(echo "$gf" | tail -1)" || { bad "GPU calls that fail"; echo "$gf" | head -5; }
 # The start-up guard: a crash of the GPU run-time while it starts (provoked by the test switch, 20 ms
 # into the start), or a start that never finishes, makes gpucc start again once, and the compile succeeds.
 rm -f $W/rt.o; GPUCC_TEST_RT_CRASH=20 $R 60 $G -c tests/hip/leaf.c -o $W/rt.o >$W/rt.log 2>&1; rc=$?

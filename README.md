@@ -44,7 +44,7 @@ The optimisations are our own work. No code is taken from GCC or LLVM.
 
 ## What has been done so far
 
-The fork started on 2026-12-30 and has more than 800 commits. In that time the average of five ordinary programs (zlib, Lua, zstd, SHA-256, SQLite) went from **6.2 times** the run time of `gcc -O3` to about **1.13 times** its cycles. Items marked *dev* came after the last release.
+The fork started on 2026-12-30 and has more than 800 commits. In that time the average of five ordinary programs (zlib, Lua, zstd, SHA-256, SQLite) went from **6.2 times** the run time of `gcc -O3` to about **1.13 times** its cycles.
 
 **The port**
 - All compiler stages run on AMD through HIP, and the same input gives the same code every time. That took the removal of several races that the original could not show.
@@ -59,14 +59,19 @@ The fork started on 2026-12-30 and has more than 800 commits. In that time the a
 | A register for each live range | Lua 1.37 → 1.20 |
 | AVX2 loop vectoriser, with sums, conditions, strided access, several sums side by side | PolyBench: from 2.86 times gcc to 0.44 |
 | Small pointers, chosen by the compiler | linked structures: 9 to 43% fewer cycles on seven Olden programs |
-| Straight-line code as vectors, 16-bit lanes | x264: first 1.11 → 0.91, then another 11% fewer cycles (*dev*) |
+| Straight-line code as vectors, 16-bit lanes | x264: first 1.11 → 0.91, then another 11% fewer cycles |
 | Choices on random data without branches | huffbench 2.2 times as fast |
 | Divisions by known values without `div` | nsieve-bits 4.98 → 1.09 |
 | Globals kept in registers, their address in the operand | flops-2 3.15 → 1.0 |
-| Recursion as a loop (*dev*) | recursive: 31% fewer cycles |
-| Sums through small functions (*dev*) | spectral-norm: a quarter of the instructions |
-| Constants followed through locals and parameters (*dev*) | zstd on real text: 30% fewer cycles |
-| Nested loops run in the order of memory, also through row pointers and structures (*dev*) | 4 to 17 times as fast on samples |
+| Recursion as a loop | recursive: 31% fewer cycles |
+| Sums through small functions | spectral-norm: a quarter of the instructions |
+| Constants followed through locals and parameters | zstd on real text: 30% fewer cycles |
+| Nested loops run in the order of memory, also through row pointers and structures | 4 to 17 times as fast on samples |
+| The likely path in one line, unlikely code behind the function | SQLite: 3% fewer cycles |
+| Globals in registers across the arms of an `if` | enc-pc1: 42% fewer cycles |
+| Loops split where a test on their counter changes its answer | image filters (McCat imp): half the instructions |
+| Late folding of shifts, rotates and bit tests | zstd levels 5 to 12: 9 to 12% fewer instructions |
+| Single-call functions inlined up to a larger size | SQLite: 2% fewer instructions |
 
 "1.37 → 1.20" means times `gcc -O3`; lower is better.
 
@@ -78,13 +83,13 @@ The fork started on 2026-12-30 and has more than 800 commits. In that time the a
 - Atomics, bit-fields of every width, enums, computed `goto`, `long double`, library functions in static initialisers, constructors, named sections.
 - Dependency files, `-fPIC`, `-shared`, visibility, preprocessing and assembler input, so that ordinary makefiles work.
 - Invalid source is refused with `file:line: error:`. The original compiled it without a word.
-- Our own headers for SSE to SSE4.1, AES and PCLMUL, each function equal to gcc's bit for bit (*dev*; not fast yet).
+- Our own headers for SSE to SSE4.2, AVX, AVX2, FMA, BMI, F16C, AES and PCLMUL. Vectors stay in registers, and programs such as zstd take their SSE2 paths.
 
 **Correctness**
 - Twelve front-end defects of the original repaired, and many more since; each has a test.
-- 26 generators of random programs, which still find faults now and then. The last two are under [Limits and known faults](#limits-and-known-faults).
+- 26 generators of random programs, which still find faults now and then. 
 
-**Being worked on now:** fast SSE/AVX intrinsics, byte and text loops as vector code, SQLite's stack accesses and branches, rules for what else to run on the GPU. After that: optimisation across files at link time.
+**Being worked on now:** zstd's match finders and decompression, which values SQLite keeps in registers, the slowest programs of the wide set, rules for what else to run on the GPU. After that: optimisation across files at link time.
 
 ## Build
 
@@ -135,11 +140,15 @@ Cycles against `gcc -O3` (gcc 16.2, its default x86-64 target; gpucc's default i
 | zlib | 3.3 | **0.98** |
 | SHA-256 (mbedTLS) | – | **1.00** |
 | Lua | 4.9 | **1.04** |
-| zstd | 16.5 | **1.34** |
-| SQLite | 3.6 | **1.35** |
+| zstd, by compression level | 16.5 | **1.15 to 1.28** |
+| SQLite | 3.6 | **1.28** |
 | PolyBench/C, 30 numerical kernels, without the GPU | – | **0.44** |
 
-On a wider set of 174 programs (LLVM test-suite, Rodinia, PolyBench and others) the average was **1.32** in the morning of 2027-01-01, so most programs are still slower than with gcc. What is missing is listed in [docs/gaps.md](docs/gaps.md) and [docs/hunt.md](docs/hunt.md); the history is in [docs/progress-amd.md](docs/progress-amd.md).
+On a wider set of 174 programs (LLVM test-suite, Rodinia, PolyBench and others) the average went from **1.32** to **1.13** during 2027-01-01: 29 are faster, 21 level and 123 slower than with gcc.
+
+Two things to keep in mind. gcc's default does not use what Zen 4 adds to x86-64, gpucc's does: with `-march=znver4`, gcc itself took about 12% fewer cycles than `gcc -O3` over 23 programs, so the distance to a tuned gcc is larger ([docs/aocc.md](docs/aocc.md)). And the gap is the number of instructions, 1.25 times gcc's, not how fast they run.
+
+ What is missing is listed in [docs/gaps.md](docs/gaps.md) and [docs/hunt.md](docs/hunt.md); the history is in [docs/progress-amd.md](docs/progress-amd.md).
 
 **Compile time**, on the same machine, measured 2026-12-31 and 2027-01-01:
 
@@ -159,8 +168,8 @@ The release of 2027-01-01, each against the same source built with gcc:
 |---|---|
 | Linux 6.12.6 | 1,977 of 1,980 C files of a reduced `defconfig` are built by gpucc; boots in QEMU with the same log as the gcc kernel (full check 2026-12-30, shorter boot check every release) |
 | PolyBench/C | 30 of 30 |
-| GCC C torture programs (execute) | 1,479 of 1,589 the same; 99 do not compile, 10 crash, 1 has another exit code |
-| LLVM test-suite, single file | 205 of 228 the same; 22 do not compile, 1 prints measured times |
+| GCC C torture programs (execute) | 1,481 of 1,589 the same; 97 do not compile, 10 crash, 1 has another exit code |
+| LLVM test-suite, single file | 210 of 228 the same; 17 do not compile, 1 prints measured times |
 | LLVM test-suite, several files | 157 of 166 the same; 7 do not compile with gpucc, 2 not with gcc |
 | zlib, Lua, zstd, mbedTLS, SQLite | same output |
 | random programs | 26 generators (`tests/hip/fuzz_*.py`), new programs every release |
@@ -172,14 +181,13 @@ tests/hip/regress.sh              # the whole round, about 30 minutes
 
 ## Limits and known faults
 
-**Wrong code in the release of 2027-01-01 (`hip-port`), fixed on `dev`:**
+**Wrong code in this release, fixed on `dev`:** when the GPU is so short of memory that it refuses to start a kernel, that step is skipped and the program can be wrong although gpucc reports success. Keep a few GB of GPU memory free, or use `dev`, which waits and then stops with an error.
 
-- `long r = 1; if (c) r = w;` with a negative `int w` loses the sign.
-- `long n = 0; for (..) n += (long)(a[i] == t);`: a comparison behind a cast, a sign or a shift counts as -1 in a vector loop. Without the cast it is right.
+No other wrong code is known. Random testing has found some in every release so far.
 
 **Not there yet:**
 
-- SSE and AVX intrinsics (`<emmintrin.h>` and the others): SSE to SSE4.1 on `dev`, AVX not yet. gpucc does not define `__SSE2__`, so programs use their plain C code.
+- AVX-512 intrinsics, and vector types of 64 bytes.
 - `-flto` has no effect. Optimisation across files needs all sources in one command.
 - `_Complex` is refused, and so is `long double` in x87 inline assembly.
 - No debug information (`-g`).
