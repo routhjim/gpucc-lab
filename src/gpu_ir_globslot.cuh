@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================
-// Named objects in registers across the whole function (O2_SW_GSLOT; GPUCC_GLOBSLOT=1 switches it on). docs/facts.md, "Named objects".
+// Named objects in registers across the whole function (O2_SW_GSLOT; GPUCC_GLOBSLOT=0 switches it off). docs/facts.md, "Named objects".
 // Included by gpu_ir_opt2.cuh; opt2_run calls ogs_stage once, behind loop inversion and in front of o2p_stage, when k_vreg comes next.
 //
 //     ax = x; if (x != 0) ax = x * bx;  tmp = ax;      with ax, tmp global
@@ -140,20 +140,21 @@ __device__ __forceinline__ bool ogs_copied(uint8_t op, uint64_t& x) {
     }
 }
 // The constant that store i writes, or a copy i gives: made by an op further up, or loaded from a place that holds one. Nothing between that op and i writes the register, and
-// every label between them is reached from between them only (OGS_A, OGS_J: lowest and highest jump to the op)
+// every label between them is reached from between them only (OGS_A, OGS_J: lowest and highest jump to the op). Behind a copy `v = u` the register u may get another
+// value, which a jump back to a label in front of the copy brings to it (`while (n--)`): from there on, the labels are asked as seen from the copy.
 __device__ __noinline__ bool ogs_const(const IrOp* __restrict__ ops, const uint32_t* __restrict__ S, const OgsPlace* C, uint32_t i, uint64_t& c) {
-    uint8_t v = ops[i].r2, by[4]; uint32_t nb = 0u, lo = 0xFFFFFFFFu;
+    uint8_t v = ops[i].r2, by[4]; uint32_t nb = 0u, lo = 0xFFFFFFFFu, at = i;
     const uint32_t w = o2m_width(ops[i].op);                 // (0: a copy)
     if (w == 0u) by[nb++] = ops[i].op;
     for (uint32_t j = i, steps = 0u; j > 0u && steps < 400u; steps++) {
-        if (OGS_A(j) != 0xFFFFFFFFu) { if (OGS_J(j) >= i) return false; if (OGS_A(j) < lo) lo = OGS_A(j); }
+        if (OGS_A(j) != 0xFFFFFFFFu) { if (OGS_J(j) >= at) return false; if (OGS_A(j) < lo) lo = OGS_A(j); }
         const IrOp q = ops[--j];
         if (q.op == IR_NOP || q.op == IR_FRAME_KILL) continue;
         if (q.op == IR_CLABEL) return false;
         if (!(o2_du(q).def & O2_G(v))) continue;
         if ((q.flags & 0x30u) || lo <= j) return false;
         uint64_t x = 0ull;
-        if (q.r2 < 16u && ogs_copied(q.op, x)) { if (nb == 4u) return false; by[nb++] = q.op; v = q.r2; continue; }
+        if (q.r2 < 16u && ogs_copied(q.op, x)) { if (nb == 4u) return false; by[nb++] = q.op; v = q.r2; at = j; lo = 0xFFFFFFFFu; continue; }
         if ((OGS_O(j) & (OGS_LD | OGS_CST)) == (OGS_LD | OGS_CST)) x = ogs_loaded(q.op, C[(OGS_O(j) & 0xFFu) - 1u].c);
         else if (q.op == IR_MOV_RI64) x = (uint64_t)q.imm;
         else if (q.op == IR_MOV_RI32) x = (uint64_t)(uint32_t)q.imm;
@@ -164,6 +165,8 @@ __device__ __noinline__ bool ogs_const(const IrOp* __restrict__ ops, const uint3
     }
     return false;
 }
+// A zero is made with `xor`, which writes the flags: not where somebody behind op i still reads them
+#define OGS_ZERO_OK(v, i) ((v) != 0ull || ((i) + 1u < n && !(L[(i) + 1u] & O2_FLAGS)))
 #define OGS_FALLS(i) (!(P[i].nx & O2_NX_STOP) && (i) + 1u < n)
 
 // The places, the same in every chunk. Returns their number.
@@ -338,7 +341,7 @@ __device__ __noinline__ bool ogs_stage(SY& sy, uint32_t lane, IrOp* __restrict__
         for (uint32_t i = c_s; i < c_e; i++) { if (OGS_H(i)) { OGS_O(i) |= OGS_CST; my_new = 1u; } OGS_H(i) = 0u; }
         if (!sy.any(my_new != 0u)) break;
         if (!ogs_forward(sy, ops, P, S, n, c_s, c_e, true)) return false;
-        for (uint32_t i = c_s; i < c_e; i++) { const uint32_t q = OGS_O(i) & 0xFFu; if (q && (OGS_O(i) & OGS_LD) && (((havec & P[i].use) >> (q - 1u)) & 1u)) OGS_O(i) |= OGS_CST; }
+        for (uint32_t i = c_s; i < c_e; i++) { const uint32_t q = OGS_O(i) & 0xFFu; if (q && (OGS_O(i) & OGS_LD) && (((havec & P[i].use) >> (q - 1u)) & 1u) && OGS_ZERO_OK(ogs_loaded(ops[i].op, C[q - 1u].c), i)) OGS_O(i) |= OGS_CST; }
         sy.sync();
     }
     // ---- a copy of a register that holds a constant since before a join (the value pass forgets there) ----
@@ -346,7 +349,7 @@ __device__ __noinline__ bool ogs_stage(SY& sy, uint32_t lane, IrOp* __restrict__
     for (uint32_t i = c_s; i < c_e; i++) {
         uint64_t c = 0ull, x = 0ull;
         OGS_H(i) = (ogs_copied(ops[i].op, x) && !(ops[i].flags & 0x30u) && ops[i].r1 < 16u && ops[i].r1 != RSP && ops[i].r1 != RBP && ops[i].r2 < 16u && ops[i].r2 != RSP && ops[i].r2 != RBP &&
-                    ogs_const(ops, S, C, i, c) && c < 0x80000000ull) ? 1u : 0u;
+                    ogs_const(ops, S, C, i, c) && c < 0x80000000ull && OGS_ZERO_OK(c, i)) ? 1u : 0u;
         OGS_V(i) = (uint32_t)c;
     }
     sy.sync();

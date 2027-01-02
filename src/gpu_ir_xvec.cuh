@@ -78,7 +78,7 @@ __device__ __noinline__ bool o2vx_load(IrOp* ops, uint32_t* L, uint32_t n, uint3
                 continue;
             }
             if (dq.def & bX) {
-                if (q.op != IR_VEX || !vec_is_plain_move(q.aux) || (q.aux & (VX_MEM | VX_STORE)) != VX_MEM || VX_AUX_L(q.aux) != VX_AUX_L(o.aux) || q.r1 != X || (q.flags & 0x30u)) break;
+                if (q.op != IR_VEX || !vec_is_plain_move(q.aux) || (q.aux & (VX_MEM | VX_STORE)) != VX_MEM || (16u << VX_AUX_L(q.aux)) < vec_src_bytes(o.aux) || q.r1 != X || (q.flags & 0x30u)) break;
                 const bool idx = (q.aux & VX_IDX) != 0u;
                 const uint32_t am = O2_G(q.r2) | (idx ? O2_G(VX_AUX_S2(q.aux)) : 0u);
                 if ((dm & am) || wr) break;
@@ -111,6 +111,62 @@ __device__ __noinline__ bool o2vx_load(IrOp* ops, uint32_t* L, uint32_t n, uint3
         }
     }
     return false;
+}
+
+// Packed fused operations come from the code generator as d = d * s1 + s2 (213), the result in the register of the first factor. Two cases save a copy:
+//   - the sum: `C = d * s1 + C` ends as `213 d,s1,C; movaps C,d`, and d is dead then: C = s1 * d + C (231);
+//   - `movaps d,A; 213 d,s1,s2` where A lives on and s1 was made for this op alone: s1 is made in d, and d = d * A + s2.
+__device__ __noinline__ void o2vx_fma(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i) {
+    const IrOp o = ops[i];
+    const uint32_t k213 = VX_AUX_INSN(o.aux);
+    if (!vec_is_fma(k213) || vec_is_fma_scalar(k213) || k213 < VI_VFMADD213PS || k213 >= VI_VFMADD231PS || (o.aux & VX_MEM) || (o.flags & 0x30u)) return;
+    const uint32_t d = o.r1, s1 = VX_AUX_S1(o.aux), C = VX_AUX_S2(o.aux);
+    if (d >= 14u || s1 >= 14u || C >= 14u || s1 == d || C == d) return;
+    const uint32_t bd = o2_x((uint8_t)d), bC = o2_x((uint8_t)C), b1 = o2_x((uint8_t)s1);
+    for (uint32_t j = i + 1u, st = 0u; j < c_e && st < O2VX_SPAN; j++, st++) {
+        const IrOp q = ops[j];
+        if ((q.flags & 1u) || q.op == IR_CLABEL) break;
+        if (q.op == IR_NOP || q.op == IR_FRAME_KILL) continue;
+        if (q.op == IR_MOVAPS_XX && q.r1 == C && q.r2 == d) {
+            if (j + 1u >= n || (L[j + 1u] & bd)) break;
+            ops[i].r1 = (uint8_t)C;
+            ops[i].aux = vec_mk_aux(k213 + 16u, VX_AUX_L(o.aux), s1, d, 0u, false) | (o.aux & VX_YMM);
+            ops[j].op = IR_NOP;
+            for (uint32_t x = i + 1u; x <= j; x++) L[x] = (L[x] & ~bd) | bC;
+            return;
+        }
+        const O2Du dq = o2_du(q);
+        if ((dq.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL)) || ((dq.use | dq.def) & (bd | bC))) break;
+    }
+    if (i + 1u >= n || (L[i + 1u] & b1) || s1 == C) return;
+    uint32_t cp = 0xFFFFFFFFu, A = 0u, dm = 0u;
+    for (uint32_t k = i, st = 0u; k > c_s && st < O2VX_SPAN; st++) {
+        if (ops[k].flags & 1u) return;
+        k--;
+        const IrOp q = ops[k];
+        if (q.op == IR_NOP || q.op == IR_FRAME_KILL) continue;
+        if (q.op == IR_CLABEL) return;
+        const O2Du dq = o2_du(q);
+        if (dq.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL)) return;
+        if (cp == 0xFFFFFFFFu && q.op == IR_MOVAPS_XX && q.r1 == d) {
+            if (q.r2 >= 14u || q.r2 == s1 || q.r2 == d || (dm & o2_x(q.r2))) return;
+            cp = k; A = q.r2; continue;
+        }
+        if (dq.def & b1) {
+            if (cp == 0xFFFFFFFFu || q.r1 != s1 || (q.flags & 0x30u) || (dq.use & (b1 | bd))) return;
+            if (q.op == IR_MOVAPS_XX) { ops[k].r1 = (uint8_t)d; goto done; }
+            if (q.op != IR_VEX || !vec_names_d(q.aux) || (VX_FLAGS(vec_insn_info(VX_AUX_INSN(q.aux))) & VXF_FMA) || vec_du(q.r1, q.r2, q.aux).xdef != (1u << s1)) return;
+            ops[k].r1 = (uint8_t)d;
+            if (vec_du(ops[k].r1, q.r2, q.aux).xdef != (1u << d)) { ops[k] = q; return; }
+            done:
+            ops[cp].op = IR_NOP;
+            ops[i].aux = (o.aux & ~(15u << 8)) | (A << 8);
+            for (uint32_t x = k + 1u; x <= i; x++) L[x] |= bd | o2_x((uint8_t)A);
+            return;
+        }
+        if ((dq.use | dq.def) & (b1 | bd)) return;
+        dm |= dq.def;
+    }
 }
 
 // The address of op i: `lea A,[B + X*s + d]` (and `add A,imm` behind it) further up in the same run, when op i is the last reader of A and nothing in
@@ -154,6 +210,34 @@ __device__ __noinline__ bool o2vx_addr(IrOp* ops, uint32_t* L, uint32_t n, uint3
     return false;
 }
 
+// The end of it, in functions with marked ops of 32 bytes (VX_YMM; no vzeroupper stands in them):
+//   - every copy of a vector register copies 32 bytes (the stages in front of this one make and change copies without asking how much of them is read);
+//   - calls and returns that a path with such an op leads to get a vzeroupper, unless a YMM register is an argument or the result.
+// Word 0 of S: the upper halves may be in use in front of the op.
+template <class SY>
+__device__ __noinline__ void o2vz_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ S, uint32_t c_s, uint32_t c_e) {
+    auto ymm = [](const IrOp& o) { return o.op == IR_VEX && VX_AUX_L(o.aux) && (o.aux & VX_YMM); };
+    uint32_t my_any = 0u;
+    for (uint32_t i = c_s; i < c_e; i++) if (ymm(ops[i])) { my_any = 1u; break; }
+    if (!sy.any(my_any != 0u)) return;
+    for (uint32_t i = c_s; i < c_e; i++) { S[O2S_W * i] = 0u; if (ops[i].op == IR_MOVAPS_XX) ops[i].aux = 1u; }
+    sy.sync();
+    bool again = true;
+    for (uint32_t it = 0u; again && it < 200u; it++) {
+        uint32_t my_ch = 0u;
+        for (uint32_t i = c_s; i < c_e; i++) {
+            const IrOp o = ops[i];
+            const bool call = o.op == IR_CALL_SYM || o.op == IR_CALL_R64;
+            if (call || !(S[O2S_W * i] || ymm(o))) continue;
+            if (o.op != IR_JMP && o.op != IR_RET && o.op != IR_UD2 && o.op != IR_UD2_P32 && i + 1u < n && !S[O2S_W * (i + 1u)]) { S[O2S_W * (i + 1u)] = 1u; my_ch = 1u; }
+            if ((o.op == IR_JMP || o.op == IR_JCC) && (uint32_t)o.imm < n && !S[O2S_W * (uint32_t)o.imm]) { S[O2S_W * (uint32_t)o.imm] = 1u; my_ch = 1u; }
+        }
+        again = sy.any(my_ch != 0u);
+    }
+    for (uint32_t i = c_s; i < c_e; i++) if ((ops[i].op == IR_CALL_SYM || ops[i].op == IR_CALL_R64 || ops[i].op == IR_RET) && S[O2S_W * i] && ops[i].r2 == 0u) ops[i].r2 = IR_YMM_CLEAR;
+    sy.sync();
+}
+
 template <class SY>
 __device__ __noinline__ void o2vx_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e, bool marks_ok, bool keep) {
     uint32_t my_any = 0u;
@@ -166,6 +250,8 @@ __device__ __noinline__ void o2vx_stage(SY& sy, IrOp* __restrict__ ops, uint32_t
     o2_dce_chunk(ops, L, n, c_s, c_e);
     sy.sync();
     if (sy.any(o2_vex_fold_chunk(ops, L, n, c_s, c_e) != 0u) && !o2l_liveness(sy, ops, n, L, P, c_s, c_e)) return;     // (addresses live longer now)
+    if (!keep) for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_VEX) o2vx_fma(ops, L, n, c_s, c_e, i);
+    sy.sync();
     for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_VEX) { o2vx_addr(ops, L, n, c_s, i); o2vx_load(ops, L, n, c_s, i, keep); }
     sy.sync();
 }

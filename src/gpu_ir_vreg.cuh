@@ -237,6 +237,12 @@ __host__ __device__ inline bool vr_decode(const VrS& s, const IrOp& o, VrOp& d) 
                 d.fd = O2_CALLER_SAVED & VR_GP; return true;
             case IR_VEX: {
                 const VecDu v = vec_du(o.r1, o.r2, o.aux);
+                const uint32_t fm = VX_FORM(vec_insn_info(VX_AUX_INSN(o.aux)));
+                if (fm >= VF_FLG) { d.fu = v.guse & VR_GP; d.fd = v.gdef & VR_GP; return true; }      // (registers no field names)
+                if (fm >= VF_GGG) {
+                    if (!(v.gdef & VR_GP) || (v.guse & ~VR_GP)) return false;
+                    d.f |= VR_D1 | VR_UI | (fm == VF_GGG ? VR_U2 : fm == VF_GDG ? VR_U1 : 0u); return true;
+                }
                 if (v.gdef) { if (!(v.gdef & VR_GP)) return false; d.f |= VR_D1; }
                 if (o.aux & VX_MEM) { if (o.r2 != RSP && o.r2 != RBP) d.f |= VR_U2; if (o.aux & VX_IDX) { if (!((VR_GP >> vr_idx(o)) & 1u)) return false; d.f |= VR_UI; } }
                 else if (v.guse) { if (!(v.guse & VR_GP)) return false; d.f |= VR_UI; }

@@ -81,7 +81,7 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_XVEC    0x80000u      // GPUCC_XVEC: vectors of 16 bytes stay in registers from one statement to the next (gpu_ir_xslot.cuh, gpu_ir_xvec.cuh)
 #define O2_SW_XNAN    0x100000u     // GPUCC_XVEC=3, for tests: the operands of a vector addition or multiplication do not change places (which of two NaNs comes out depends on it)
 #define O2_SW_BORDER  0x200000u     // GPUCC_BLOCKORDER: the likely way through a function in one line, unlikely blocks behind it (gpu_ir_blockorder.cuh)
-#define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=1: named objects in registers across the whole function (gpu_ir_globslot.cuh)
+#define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=0 clears it: named objects in registers across the whole function (gpu_ir_globslot.cuh)
 #define O2_SW_XADDR   0x800000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
@@ -301,7 +301,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_ROT16: case IR_ROT32: case IR_ROT64: d.def = g1; d.use = g1 | O2_G(RCX); d.prop = O2P_PURE | O2P_MAYFLAGS; break;
         case IR_BLSR64: case IR_BLSR32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
-        // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
+        // It reads and writes whole XMM/YMM registers, and memory only through its one
         // memory operand, whose base is a general register.
         case IR_VEX: {
             const VecDu v = vec_du(o.r1, o.r2, o.aux);
@@ -310,6 +310,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
                 if ((v.xuse >> x) & 1u) d.use |= o2_x((uint8_t)x);
             }
             d.def |= v.gdef & 0xFFFFu; d.use |= v.guse & 0xFFFFu;
+            if (vec_sets_flags(o.aux)) d.def |= O2_FLAGS;
             // Between registers, and a load from the frame or of a constant: nothing but the result. (Others stay: no pass removes or moves them.)
             // (XMM14 and 15 share a bit: writing one of them would make the other one look dead)
             if (v.xdef & 0xC000u) break;
@@ -3083,8 +3084,8 @@ __device__ __noinline__ void o2s_lay_moves(SY& sy, IrOp* __restrict__ ops, uint3
             O2S_EACH(mk, {
                 const uint8_t r = (uint8_t)O2S_UR(x, j);
                 const uint64_t d = (uint64_t)(int64_t)disp[j];
-                const uint32_t sz = ((w8 >> j) & 1u) ? 0u : ((w2 >> j) & 1u) ? 2u : (!fp && ((w1 >> j) & 1u)) ? 3u : 1u;
-                if (fp && sz == 2u) ops[w] = (k & 1u) ? IrOp{IR_VEX, r, RBP, 0, vec_mk_aux(VI_VMOVUPS_LD, 0u, 0u, 0u, 0u, true) | w1, d} : IrOp{IR_VEX, 0, RBP, 0, vec_mk_aux(VI_VMOVUPS_ST, 0u, r, 0u, 0u, true) | w1, d};
+                const uint32_t w32 = fp ? (W[O2S_W1] >> j) & 1u : 0u, sz = ((w8 >> j) & 1u) ? 0u : w32 ? 2u : ((w2 >> j) & 1u) ? 2u : (!fp && ((w1 >> j) & 1u)) ? 3u : 1u;
+                if (fp && sz == 2u) ops[w] = (k & 1u) ? IrOp{IR_VEX, r, RBP, 0, vec_mk_aux(VI_VMOVUPS_LD, w32, 0u, 0u, 0u, true) | (w32 ? VX_YMM : w1), d} : IrOp{IR_VEX, 0, RBP, 0, vec_mk_aux(VI_VMOVUPS_ST, w32, r, 0u, 0u, true) | (w32 ? VX_YMM : w1), d};
                 else if (fp) ops[w] = (k & 1u) ? IrOp{(uint8_t)(sz == 0u ? IR_MOVSD_XM : IR_MOVSS_XM), r, RBP, 0, 0u, d} : IrOp{(uint8_t)(sz == 0u ? IR_MOVSD_MX : IR_MOVSS_MX), RBP, r, 0, 0u, d};
                 else if (k & 1u) ops[w] = IrOp{(uint8_t)(sz == 0u ? IR_MOV_RM64 : sz == 1u ? IR_MOV_RM32 : sz == 2u ? IR_MOVZX_RM16 : IR_MOVZX_RM8), r, RBP, 0, 0u, d};
                 else        ops[w] = IrOp{(uint8_t)(sz == 0u ? IR_MOV_MR64 : sz == 1u ? IR_MOV_MR32 : sz == 2u ? IR_MOV_MR16 : IR_MOV_MR8), RBP, r, 0, 0u, d};
@@ -4591,8 +4592,9 @@ __host__ __device__ inline uint32_t o2l_simple(const IrOp& o, const O2Du& du, ui
     const uint32_t x = du.def & ~O2_FLAGS;
     if (x == 0u || (x & (x - 1u)) != 0u || (x & (O2L_NEVER | O2_G(RBP)))) return 0u;
     if (du.use & O2L_NEVER) return 0u;
-    if (o.op == IR_VEX) {       // (between registers, or a constant from .rodata; fma() stays as it was. Not 32 bytes: a vzeroupper in the loop ends them)
-        if (VX_AUX_L(o.aux) || ((o.aux & VX_MEM) && !vec_is_const_load(o.aux)) || vec_is_fma_scalar(VX_AUX_INSN(o.aux))) return 0u;
+    if (o.op == IR_VEX && !vec_names_d(o.aux)) return 0u;
+    if (o.op == IR_VEX) {       // (between registers, or a constant from .rodata; fma() stays as it was. 32 bytes only where no vzeroupper can be in the loop)
+        if ((VX_AUX_L(o.aux) && !(o.aux & VX_YMM)) || ((o.aux & VX_MEM) && !vec_is_const_load(o.aux)) || vec_is_fma_scalar(VX_AUX_INSN(o.aux))) return 0u;
         return x == ((x >> 17) ? o2_x(o.r1) : O2_G(o.r1)) ? x : 0u;
     }
     if (o2l_fbit(o2l_roles(o.op) & 3u, o.r1) != x) return 0u;
@@ -6323,6 +6325,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (sw2 & O2_SW_BITSEL) obs_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FPCONST) o2w_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FMA) o2y_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_CONTRACT) != 0u);
+    if ((sw2 & O2_SW_XVEC) && S != nullptr) o2vz_stage(sy, ops, n, S, c_s, c_e);
     // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
     // holds the new targets between the step that reads other chunks' ops and the step that writes.
     if (passes & O2T_JUMPS) {

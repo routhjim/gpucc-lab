@@ -1310,7 +1310,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         switch (tc.kind()) {       // the builtins that are tokens
             case TK_BUILTIN_GPUCC_MM: {                // (insn, spec, ..: see gpu_cg_mm.cuh)
                 const uint32_t q = tc.pos + 4u, rk = q < tc.end && __ldg(tc.kinds + q) == TK_INT ? (uint32_t)__ldg(tc.vals + q) & 15u : 0u;
-                res_tid = rk == 0u ? TID_VOID : rk <= 6u ? TID_M128 + rk - 1u : rk == 7u ? TID_I32 : rk == 8u ? TID_I64 : rk == 9u ? TID_F32 : TID_F64;
+                res_tid = rk == 0u ? TID_VOID : rk <= 6u ? TID_M128 + rk - 1u : rk == 7u ? TID_I32 : rk == 8u ? TID_I64 : rk == 9u ? TID_F32 : rk == 14u ? TID_U32 : rk == 15u ? TID_U64 : TID_F64;
                 break;
             }
             case TK_BUILTIN_BSWAP16: res_tid = TID_U16; break;
@@ -3678,6 +3678,37 @@ static __device__ __noinline__ bool try_parse_fast_fnptr_field_dev(
     return true;
 }
 
+// C11 6.2.2p5: a later declaration without `static` of a name that was declared `static` keeps the internal linkage. To the code behind it the
+// declaration then is one with `static` (linkage, no copy of an unused function, inlining). A function that has a body already is the GNU
+// `extern inline` one, which the real definition replaces.
+static __device__ __forceinline__ uint16_t linkage_kept(const TuEnv& env, int32_t sid, uint16_t flags) {
+    if (sid < 0 || (flags & SF_STATIC) || env.syms[sid].linkage != LINK_STATIC) return flags;
+    if (env.syms[sid].kind == SYM_FUNC ? env.syms[sid].is_defined != 0 : env.syms[sid].kind != SYM_VAR) return flags;
+    return (uint16_t)(flags | SF_STATIC);
+}
+
+// A structure with more members than its slice of the scratch buffer: the members move to env.fields, to a run of their own that is as long as
+// the rest of the body can need (one for each `;` and `,` outside brackets), so there is no limit but that of the table, which grows or is
+// reported (tu_limit_mask). Called where the next member has no room; `pos` is at or before the end of its declaration.
+struct FieldSink { FieldRec* buf; uint32_t cap; uint32_t arena; };      // arena: first index in env.fields, UINT32_MAX while in the scratch buffer
+static __device__ __noinline__ void fields_to_arena(const TokenStreamSoA& ts, TuEnv& env, FieldSink& fs, uint32_t nf, uint32_t pos, uint32_t end)
+{
+    if (fs.arena != UINT32_MAX) return;
+    uint32_t more = 2u; int d = 0;
+    for (uint32_t p = pos; p < end; p++) {
+        const uint8_t k = __ldg(ts.d_kind + p);
+        if (k == TK_LBRACE || k == TK_LPAREN || k == TK_LBRACK) d++;
+        else if (k == TK_RBRACE || k == TK_RPAREN || k == TK_RBRACK) { if (--d < 0 && k == TK_RBRACE) break; if (d < 0) d = 0; }
+        else if (d == 0 && (k == TK_SEMI || k == TK_COMMA)) more++;
+    }
+    const uint32_t need = nf + more;
+    const uint32_t at = env.single_threaded ? (env.num_fields += need, env.num_fields - need) : atomicAdd(&env.num_fields, need);
+    if (at >= env.max_fields || need > env.max_fields - at) { fs.cap = nf; fs.arena = UINT32_MAX - 1u; return; }   // num_fields is past the end now: again with a larger table, or an error
+    for (uint32_t i = 0; i < nf; i++) env.fields[at + i] = fs.buf[i];
+    for (uint32_t i = nf; i < need; i++) env.fields[at + i] = FieldRec{};
+    fs.buf = env.fields + at; fs.cap = need; fs.arena = at;
+}
+
 static __device__ __noinline__ void parse_struct_body_fields_dev(
     const TokenStreamSoA& ts, const DeferredStructDef& def, TuEnv& env, DeclScratchHdr* ds)
 {
@@ -3687,7 +3718,7 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
     uint32_t fcap  = (ds && fmark < fcap_tot) ? (fcap_tot - fmark) : 0u;
     uint32_t max_lf = (fcap < 256u) ? fcap : 256u;
     FieldRec* fbase_ptr = ds ? (ds->fbuf ? ds->fbuf : (ds->is_hdr_only ? nullptr : ((DeclScratch*)ds)->field_stack)) : nullptr;
-    FieldRec* lfields = fbase_ptr ? (fbase_ptr + fmark) : nullptr;
+    FieldSink fs{fbase_ptr ? (fbase_ptr + fmark) : nullptr, fbase_ptr ? max_lf : 0u, UINT32_MAX};
     int nf = 0;
     if (ds) ds->field_sp = fmark + max_lf;
     // The structures inside belong to the place of this one: the pragma may be another by now
@@ -3785,13 +3816,14 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                     uint32_t nt = p++;
                     uint8_t nk = (p < end_p) ? __ldg(kinds + p) : TK_EOF;
                     if (nk == TK_SEMI) {
-                        if ((uint32_t)nf < max_lf && lfields) {
+                        if ((uint32_t)nf >= fs.cap) fields_to_arena(ts, env, fs, (uint32_t)nf, cur.pos, def.rbrace + 1u);
+                        if ((uint32_t)nf < fs.cap) {
                             FieldRec f{};
                             f.type_id   = qtid;
                             f.name_hash = __ldg(cur.vals + nt);
                             f.name_off  = __ldg(cur.offs + nt);
                             f.name_len  = __ldg(cur.lens + nt);
-                            lfields[nf++] = f;
+                            fs.buf[nf++] = f;
                         }
                         cur.pos = p + 1;
                         continue;
@@ -3801,13 +3833,14 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                         __ldg(kinds + p + 3) == TK_SEMI) {
                         uint32_t alen = (uint32_t)__ldg(cur.vals + p + 1);
                         uint32_t atid = tu_make_array(env, qtid, alen, true);
-                        if ((uint32_t)nf < max_lf && lfields) {
+                        if ((uint32_t)nf >= fs.cap) fields_to_arena(ts, env, fs, (uint32_t)nf, cur.pos, def.rbrace + 1u);
+                        if ((uint32_t)nf < fs.cap) {
                             FieldRec f{};
                             f.type_id   = atid;
                             f.name_hash = __ldg(cur.vals + nt);
                             f.name_off  = __ldg(cur.offs + nt);
                             f.name_len  = __ldg(cur.lens + nt);
-                            lfields[nf++] = f;
+                            fs.buf[nf++] = f;
                         }
                         cur.pos = p + 4;
                         continue;
@@ -3817,13 +3850,14 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                     uint32_t fntid = 0, fnnt = UINT32_MAX;
                     if (try_parse_fast_fnptr_field_dev(ts, env, qtid, fp_p, end_p, false, fntid, fnnt) &&
                         fp_p < end_p && __ldg(kinds + fp_p) == TK_SEMI) {
-                        if ((uint32_t)nf < max_lf && lfields) {
+                        if ((uint32_t)nf >= fs.cap) fields_to_arena(ts, env, fs, (uint32_t)nf, cur.pos, def.rbrace + 1u);
+                        if ((uint32_t)nf < fs.cap) {
                             FieldRec f{};
                             f.type_id   = fntid;
                             f.name_hash = __ldg(cur.vals + fnnt);
                             f.name_off  = __ldg(cur.offs + fnnt);
                             f.name_len  = __ldg(cur.lens + fnnt);
-                            lfields[nf++] = f;
+                            fs.buf[nf++] = f;
                         }
                         cur.pos = fp_p + 1u;
                         continue;
@@ -3835,10 +3869,13 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
         DeclAttrInfo battr{};
         uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, 2, nullptr, &battr);
         if (cur.match(TK_SEMI)) {
-            if ((env.types[base_tid].kind == TY_STRUCT || env.types[base_tid].kind == TY_UNION) && (uint32_t)nf < max_lf && lfields) {
-                FieldRec f{}; f.type_id = base_tid; f.is_anon = 1;
-                f.offset = fa; f.pad = (ff & SF_PACKED) ? 1 : 0;
-                lfields[nf++] = f;
+            if ((env.types[base_tid].kind == TY_STRUCT || env.types[base_tid].kind == TY_UNION)) {
+                if ((uint32_t)nf >= fs.cap) fields_to_arena(ts, env, fs, (uint32_t)nf, cur.pos, def.rbrace + 1u);
+                if ((uint32_t)nf < fs.cap) {
+                    FieldRec f{}; f.type_id = base_tid; f.is_anon = 1;
+                    f.offset = fa; f.pad = (ff & SF_PACKED) ? 1 : 0;
+                    fs.buf[nf++] = f;
+                }
             }
             continue;
         }
@@ -3865,7 +3902,8 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                 skip_gnu_attrs(cur, env, dff, dfa, nullptr, nullptr, &mattr);
             }
             ftid = ty_apply_mode(env, ftid, mattr.mode); if (mattr.tls) tu_diag(env, TUD_THREAD_LOCAL);
-            if ((uint32_t)nf < max_lf && lfields) {
+            if ((uint32_t)nf >= fs.cap) fields_to_arena(ts, env, fs, (uint32_t)nf, cur.pos, def.rbrace + 1u);
+            if ((uint32_t)nf < fs.cap) {
                 FieldRec f{};
                 f.type_id = ftid;
                 f.bit_width = is_bf ? (bw == 0 ? 255 : bw) : 0;
@@ -3877,7 +3915,7 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
                 } else if (!is_bf && (env.types[ftid].kind == TY_STRUCT || env.types[ftid].kind == TY_UNION)) {
                     f.is_anon = 1;
                 }
-                lfields[nf++] = f;
+                fs.buf[nf++] = f;
             }
             if (!cur.match(TK_COMMA)) break;
             if (cur.pos == d_before) break;
@@ -3886,10 +3924,12 @@ static __device__ __noinline__ void parse_struct_body_fields_dev(
         if (cur.pos == f_before) cur.pos++;
     }
 
-    uint32_t fstart = env.single_threaded ? (env.num_fields += (uint32_t)nf, env.num_fields - (uint32_t)nf)
+    const bool own = fs.arena < UINT32_MAX - 1u;       // the members stand in env.fields already
+    uint32_t fstart = own ? fs.arena
+                    : env.single_threaded ? (env.num_fields += (uint32_t)nf, env.num_fields - (uint32_t)nf)
                                           : atomicAdd(&env.num_fields, (uint32_t)nf);
     for (int i = 0; i < nf; i++) {
-        if (fstart + (uint32_t)i < env.max_fields) env.fields[fstart + (uint32_t)i] = lfields[i];
+        if (!own && fstart + (uint32_t)i < env.max_fields) env.fields[fstart + (uint32_t)i] = fs.buf[i];
     }
     uint32_t stored_nf = (fstart < env.max_fields) ? ((fstart + (uint32_t)nf <= env.max_fields) ? (uint32_t)nf : (env.max_fields - fstart)) : 0;
     TypeRec& st = env.types[def.tid];
@@ -4062,7 +4102,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
     uint32_t want  = (depth <= 1) ? 256u : ((depth <= 3) ? 128u : 64u);
     uint32_t max_lf = (fcap < want) ? fcap : want;
     FieldRec* fbase_ptr = ds ? (ds->fbuf ? ds->fbuf : (ds->is_hdr_only ? nullptr : ((DeclScratch*)ds)->field_stack)) : nullptr;
-    FieldRec* lfields = fbase_ptr ? (fbase_ptr + fmark) : nullptr;
+    FieldSink fs{fbase_ptr ? (fbase_ptr + fmark) : nullptr, fbase_ptr ? max_lf : 0u, UINT32_MAX};
     int nf = 0;
     if (ds) ds->field_sp = fmark + max_lf; // reserve slice across nested struct parses!
 
@@ -4158,13 +4198,14 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                     uint32_t nt = p++;
                     uint8_t nk = (p < end_p) ? __ldg(kinds + p) : TK_EOF;
                     if (nk == TK_SEMI) {
-                        if ((uint32_t)nf < max_lf && lfields) {
+                        if ((uint32_t)nf >= fs.cap) fields_to_arena(*cur.ts, env, fs, (uint32_t)nf, cur.pos, cur.end);
+                        if ((uint32_t)nf < fs.cap) {
                             FieldRec f{};
                             f.type_id   = qtid;
                             f.name_hash = __ldg(cur.vals + nt);
                             f.name_off  = __ldg(cur.offs + nt);
                             f.name_len  = __ldg(cur.lens + nt);
-                            lfields[nf++] = f;
+                            fs.buf[nf++] = f;
                         }
                         cur.pos = p + 1;
                         continue;
@@ -4174,13 +4215,14 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                         __ldg(kinds + p + 3) == TK_SEMI) {
                         uint32_t alen = (uint32_t)__ldg(cur.vals + p + 1);
                         uint32_t atid = tu_make_array(env, qtid, alen, true);
-                        if ((uint32_t)nf < max_lf && lfields) {
+                        if ((uint32_t)nf >= fs.cap) fields_to_arena(*cur.ts, env, fs, (uint32_t)nf, cur.pos, cur.end);
+                        if ((uint32_t)nf < fs.cap) {
                             FieldRec f{};
                             f.type_id   = atid;
                             f.name_hash = __ldg(cur.vals + nt);
                             f.name_off  = __ldg(cur.offs + nt);
                             f.name_len  = __ldg(cur.lens + nt);
-                            lfields[nf++] = f;
+                            fs.buf[nf++] = f;
                         }
                         cur.pos = p + 4;
                         continue;
@@ -4190,13 +4232,14 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                     uint32_t fntid = 0, fnnt = UINT32_MAX;
                     if (!tag_in_function(cur) && try_parse_fast_fnptr_field_dev(*cur.ts, env, qtid, fp_p, end_p, false, fntid, fnnt) &&
                         fp_p < end_p && __ldg(kinds + fp_p) == TK_SEMI) {
-                        if ((uint32_t)nf < max_lf && lfields) {
+                        if ((uint32_t)nf >= fs.cap) fields_to_arena(*cur.ts, env, fs, (uint32_t)nf, cur.pos, cur.end);
+                        if ((uint32_t)nf < fs.cap) {
                             FieldRec f{};
                             f.type_id   = fntid;
                             f.name_hash = __ldg(cur.vals + fnnt);
                             f.name_off  = __ldg(cur.offs + fnnt);
                             f.name_len  = __ldg(cur.lens + fnnt);
-                            lfields[nf++] = f;
+                            fs.buf[nf++] = f;
                         }
                         cur.pos = fp_p + 1u;
                         continue;
@@ -4209,11 +4252,14 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
         uint32_t base_tid = parse_type_specifiers(cur, env, ff, fa, depth + 1, ltabs, &battr);
         if (cur.match(TK_SEMI)) {
             // Anonymous struct/union member!
-            if ((env.types[base_tid].kind == TY_STRUCT || env.types[base_tid].kind == TY_UNION) && (uint32_t)nf < max_lf && lfields) {
-                FieldRec f{};
-                f.type_id = base_tid; f.is_anon = 1;
-                f.offset = fa; f.pad = (ff & SF_PACKED) ? 1 : 0; // stash per-field align/packed until layout!
-                lfields[nf++] = f;
+            if ((env.types[base_tid].kind == TY_STRUCT || env.types[base_tid].kind == TY_UNION)) {
+                if ((uint32_t)nf >= fs.cap) fields_to_arena(*cur.ts, env, fs, (uint32_t)nf, cur.pos, cur.end);
+                if ((uint32_t)nf < fs.cap) {
+                    FieldRec f{};
+                    f.type_id = base_tid; f.is_anon = 1;
+                    f.offset = fa; f.pad = (ff & SF_PACKED) ? 1 : 0; // stash per-field align/packed until layout!
+                    fs.buf[nf++] = f;
+                }
             }
             continue;
         }
@@ -4245,14 +4291,15 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                         name_tok = p;
                         cur.pos = p + 1;
                         fast_ok = true;
-                        if ((uint32_t)nf < max_lf && lfields) {
+                        if ((uint32_t)nf >= fs.cap) fields_to_arena(*cur.ts, env, fs, (uint32_t)nf, cur.pos, cur.end);
+                        if ((uint32_t)nf < fs.cap) {
                             FieldRec f{};
                             f.type_id   = ftid;
                             f.offset    = dfa; f.pad = (dff & SF_PACKED) ? 1 : 0;
                             f.name_hash = __ldg(cur.vals + name_tok);
                             f.name_off  = __ldg(cur.offs + name_tok);
                             f.name_len  = __ldg(cur.lens + name_tok);
-                            lfields[nf++] = f;
+                            fs.buf[nf++] = f;
                         }
                         if (nk == TK_COMMA) { cur.pos++; continue; }
                         break;
@@ -4277,7 +4324,8 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
             }
             skip_gnu_attrs(cur, env, dff, dfa, nullptr, nullptr, &mattr);
             ftid = ty_apply_mode(env, ftid, mattr.mode); if (mattr.tls) tu_diag(env, TUD_THREAD_LOCAL);
-            if ((uint32_t)nf < max_lf && lfields) {
+            if ((uint32_t)nf >= fs.cap) fields_to_arena(*cur.ts, env, fs, (uint32_t)nf, cur.pos, cur.end);
+            if ((uint32_t)nf < fs.cap) {
                 FieldRec f{};
                 f.type_id = ftid;
                 f.bit_width = is_bf ? (bw == 0 ? 255 : bw) : 0; // 255 marks zero-width bitfield :0!
@@ -4289,7 +4337,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 } else if (!is_bf && (env.types[ftid].kind == TY_STRUCT || env.types[ftid].kind == TY_UNION)) {
                     f.is_anon = 1;
                 }
-                lfields[nf++] = f;
+                fs.buf[nf++] = f;
             }
             if (!cur.match(TK_COMMA)) break;
             if (cur.pos == d_before) break;
@@ -4308,11 +4356,13 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
     bool packed = (sflags & SF_PACKED) != 0;
 
     // Layout struct/union fields per System V AMD64 ABI (including bitfields!)
-    uint32_t fstart = env.single_threaded ? (env.num_fields += (uint32_t)nf, env.num_fields - (uint32_t)nf)
+    const bool own = fs.arena < UINT32_MAX - 1u;       // the members stand in env.fields already
+    uint32_t fstart = own ? fs.arena
+                    : env.single_threaded ? (env.num_fields += (uint32_t)nf, env.num_fields - (uint32_t)nf)
                                           : atomicAdd(&env.num_fields, (uint32_t)nf);
     for (int i = 0; i < nf; i++) {
         if (env.single_threaded) {
-            uint32_t ftid = lfields[i].type_id;
+            uint32_t ftid = fs.buf[i].type_id;
             if (ftid < env.max_types) {
                 const TypeRec& ft0 = env.types[ftid];
                 if ((!ft0.is_complete && (ft0.kind == TY_STRUCT || ft0.kind == TY_UNION) && ft0.base > 0) ||
@@ -4321,7 +4371,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
                 }
             }
         }
-        if (fstart + (uint32_t)i < env.max_fields) env.fields[fstart + (uint32_t)i] = lfields[i];
+        if (!own && fstart + (uint32_t)i < env.max_fields) env.fields[fstart + (uint32_t)i] = fs.buf[i];
     }
     uint32_t stored_nf = (fstart < env.max_fields) ? ((fstart + (uint32_t)nf <= env.max_fields) ? (uint32_t)nf : (env.max_fields - fstart)) : 0;
     TypeRec& st = env.types[tid];
@@ -7449,12 +7499,13 @@ __device__ inline void run_tu_decl_pass_dev(
                     }
                 } else if (first_decl && env.types[decl_tid].kind == TY_FUNC && cur.kind() == TK_LBRACE) {
                     // FUNCTION DEFINITION!! (GNU `extern inline` has local inline-only linkage like `static inline`!)
+                    int32_t sid = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
+                    dflags = linkage_kept(env, sid, dflags);
                     bool is_gnu_ext_inl = ((dflags & SF_EXTERN) != 0) && ((dflags & SF_INLINE) != 0);
                     uint8_t link = ((dflags & SF_STATIC) || is_gnu_ext_inl) ? LINK_STATIC : LINK_GLOBAL;
                     uint8_t fsec = (dattr.sec_len > 0)
                         ? tu_get_or_add_custom_sec(env, ts.d_src, dattr.sec_off, dattr.sec_len, true, false, false, dalign ? dalign : 16)
                         : SEC_TEXT;
-                    int32_t sid = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
                     if (sid < 0) {
                         SymRec sr{};
                         sr.name_hash = nh; sr.name_off = no; sr.name_len = nl;
@@ -7530,7 +7581,7 @@ __device__ inline void run_tu_decl_pass_dev(
                             env.syms[sid].alias_off = dattr.alias_off;
                             env.syms[sid].alias_len = dattr.alias_len;
                             env.syms[sid].is_defined = 1;
-                            if (!(dflags & SF_STATIC)) env.syms[sid].linkage = LINK_GLOBAL;
+                            if (!(linkage_kept(env, sid, dflags) & SF_STATIC)) env.syms[sid].linkage = LINK_GLOBAL;
                         }
                         if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                     }
@@ -7538,6 +7589,7 @@ __device__ inline void run_tu_decl_pass_dev(
                     // Global / static / extern / global-register variable declaration
                     bool has_init = cur.match(TK_ASSIGN);
                     bool is_alias = (dattr.alias_len > 0);
+                    dflags = linkage_kept(env, tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl), dflags);
                     bool is_reg   = ((dflags & SF_REGISTER) != 0);
                     bool is_extern = (((dflags & SF_EXTERN) != 0) && !has_init && !is_alias) || is_reg;
                     uint8_t link = is_reg ? LINK_LOCAL : ((dflags & SF_STATIC) ? LINK_STATIC : (is_extern ? LINK_EXTERN : LINK_GLOBAL));
@@ -9602,6 +9654,7 @@ __device__ inline void warp_flush_func_batch_inline(
                         }
                         if (io_chunk_rem > 0u) {
                             uint32_t didx = io_chunk_base++; io_chunk_rem--;
+                            qf = linkage_kept(env, s, qf);
                             bool is_gnu_ext_inl = ((qf & SF_EXTERN) != 0) && ((qf & SF_INLINE) != 0);
                             uint8_t link = ((qf & SF_STATIC) || is_gnu_ext_inl) ? LINK_STATIC : LINK_GLOBAL;
                             if (s < 0) {
@@ -9656,6 +9709,7 @@ __device__ inline void warp_flush_func_batch_inline(
     }
     bool need_def  = active && ((end_kind == 1 && sid < 0) || (end_kind == 2 && body_e > end_tok));
     bool need_nsym = need_def && (sid < 0);
+    if (need_def && end_kind == 2) qflags = linkage_kept(env, sid, qflags);
     bool is_gnu_ext_inl = ((qflags & SF_EXTERN) != 0) && ((qflags & SF_INLINE) != 0);
     bool is_si = (((qflags & SF_STATIC) || is_gnu_ext_inl) && (qflags & SF_INLINE) && !(qflags & SF_USED));
     bool is_sc = (((qflags & SF_STATIC) || is_gnu_ext_inl) && !(qflags & SF_USED));
@@ -12884,12 +12938,13 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                 tu_hot_update_sym(env, nh, nl, ex, SYM_TYPEDEF, decl_tid);
                             }
                         } else if (first_decl && env.types[decl_tid].kind == TY_FUNC && cur.kind() == TK_LBRACE) {
+                            int32_t sid = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
+                            dflags = linkage_kept(env, sid, dflags);
                             bool is_gnu_ext_inl = ((dflags & SF_EXTERN) != 0) && ((dflags & SF_INLINE) != 0);
                             uint8_t link = ((dflags & SF_STATIC) || is_gnu_ext_inl) ? LINK_STATIC : LINK_GLOBAL;
                             uint8_t fsec = (dattr.sec_len > 0)
                                 ? tu_get_or_add_custom_sec(env, ts.d_src, dattr.sec_off, dattr.sec_len, true, false, false, dalign ? dalign : 16)
                                 : SEC_TEXT;
-                            int32_t sid = tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl);
                             if (sid < 0) {
                                 SymRec sr{};
                                 sr.name_hash = nh; sr.name_off = no; sr.name_len = nl;
@@ -12956,13 +13011,14 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                                     env.syms[sid].alias_off = dattr.alias_off;
                                     env.syms[sid].alias_len = dattr.alias_len;
                                     env.syms[sid].is_defined = 1;
-                                    if (!(dflags & SF_STATIC)) env.syms[sid].linkage = LINK_GLOBAL;
+                                    if (!(linkage_kept(env, sid, dflags) & SF_STATIC)) env.syms[sid].linkage = LINK_GLOBAL;
                                 }
                                 if (asm_len > 0) { env.syms[sid].asm_name_off = asm_off; env.syms[sid].asm_name_len = asm_len; }
                             }
                         } else {
                             bool has_init = cur.match(TK_ASSIGN);
                             bool is_alias = (dattr.alias_len > 0);
+                            dflags = linkage_kept(env, tu_find_sym(env, ts.d_src, env.sym_hash, nh, ts.d_src + no, nl), dflags);
                             bool is_reg   = ((dflags & SF_REGISTER) != 0);
                             bool is_extern = (((dflags & SF_EXTERN) != 0) && !has_init && !is_alias) || is_reg;
                             uint8_t link = is_reg ? LINK_LOCAL : ((dflags & SF_STATIC) ? LINK_STATIC : (is_extern ? LINK_EXTERN : LINK_GLOBAL));
