@@ -37,8 +37,9 @@ struct Options {
     uint32_t max_toks = 1000;     // largest loop that is copied
     uint32_t max_fn = 5000;       // largest function looked at: in an interpreter's main loop the new names cost more in registers than a question does (Lua +0.4% instructions)
     bool edges = true, groups = true, still = true;
-    bool sums = false;          // a run of its own, the last one: places in new memory that a loop adds to
+    bool sums = true;           // places in new memory that a loop adds to (behind the cuts)
     int round = 0;
+    const std::map<std::string, int>* only = nullptr;          // look at these functions alone: 2 everything, 1 sums
 };
 
 enum NK : uint8_t { N_ID, N_NUM, N_STR, N_CALL, N_INDEX, N_MEMBER, N_DEREF, N_ADDR, N_UN, N_BIN, N_LOGIC, N_COND, N_ASSIGN, N_INC, N_COMMA, N_CAST, N_SIZE };
@@ -78,7 +79,8 @@ private:
     std::vector<uint32_t> mt; std::vector<Piece> cuts; int serial = 0, nstill = 0;
 public:
     int stills() const { return nstill; }
-    bool may_sum() const { return anywhere; }
+    std::map<std::string, int> left_;          // functions for the run after this one (see Options::only)
+
 private:
 
     std::unordered_map<sv, Kind> tds; std::unordered_set<sv> enums; std::unordered_map<sv, FnInfo> fns;
@@ -194,12 +196,15 @@ private:
                 else if (punct(k + 1, '(') && !reserved(tx(k))) { calls = true; if (is(k, "malloc") || is(k, "calloc") || is(k, "aligned_alloc")) allocs = true; }
             }
             fns[name] = {e - i, calls, loops};
-            if (loops && !opt.sums && !anywhere) anywhere = allocs || sums_in(i, e);
-            if (loops && e - i <= opt.max_fn) { const bool ch = opt.sums ? allocs || sums_in(i, e) : opt.still && choice(i, e), w = !opt.sums && (opt.edges || opt.groups) && worth(i, e); if (ch || w) { fn = std::string(name); function(mt[rp], rp, i, ch, w); } }
+            const int next = opt.only ? (opt.only->count(std::string(name)) ? opt.only->at(std::string(name)) : 0) : 2;          // 0 not this one, 1 sums only, 2 everything
+            if (loops && e - i <= opt.max_fn && next) {
+                const bool ch = opt.still && next == 2 && choice(i, e), w = next == 2 && (opt.edges || opt.groups) && worth(i, e), su = opt.sums && (allocs || sums_in(i, e));
+                if (ch || w || su) { fn = std::string(name); function(mt[rp], rp, i, ch, w, su); }
+            }
             i = e; from = e + 1;
         }
     }
-    uint32_t last_semi = 0; bool anywhere = false;
+    uint32_t last_semi = 0; 
     void enum_names(uint32_t i) {
         uint32_t q = i + 1; if (T[q].kind == T_ID) q++;
         if (!punct(q, '{') || !mt[q]) return;
@@ -264,7 +269,7 @@ private:
 
     // ---- parsing a function ----
     int new_var(sv name, Kind k, bool bad, bool param, uint32_t at) { V.push_back({name, k, bad || !kint(k), param, at}); sc.back()[name] = (int)V.size() - 1; return (int)V.size() - 1; }
-    void function(uint32_t lp, uint32_t rp, uint32_t lb, bool ch, bool cutting) {
+    void function(uint32_t lp, uint32_t rp, uint32_t lb, bool ch, bool cutting, bool su) {
         N.clear(); V.clear(); sc.assign(1, {}); taken.clear(); Y.clear(); ykey.clear();
         Stmt body;
         try {
@@ -275,10 +280,12 @@ private:
             uint32_t i = lb; body = stmt(i);
         } catch (Bad&) { return; }
         for (auto& x : N) if (x.k == N_ADDR) { int c = x.ch[0]; while (N[c].k == N_MEMBER && is(N[c].op, ".")) c = N[c].ch[0]; if (N[c].k == N_ID && N[c].sym >= 0) taken.insert(N[c].sym); }
-        if (opt.sums) { G_.made = false; fn_body = &body; std::vector<const Stmt*> ar; stores(body, ar); return; }
-        if (ch) { const int was = nstill; unchanging(body); if (nstill > was) return; }          // (the rest in the next run)
-        if (!cutting) return;
-        std::vector<const Stmt*> around; find(body, around);
+        if (ch) { const int was = nstill; unchanging(body); if (nstill > was) { if (cutting || su) left_[fn] = cutting ? 2 : 1; return; } }          // (the rest in the next run)
+        const size_t was = cuts.size(); std::vector<const Stmt*> around;
+        if (cutting) find(body, around);
+        if (!su) return;
+        if (cuts.size() > was) { left_[fn] = 1; return; }
+        G_.made = false; fn_body = &body; stores(body, around);
     }
     int mk(NK k, uint32_t b, uint32_t e, uint32_t op, std::vector<int> ch) { N.push_back({k, b, e, op, -1, std::move(ch), K_NONE}); return (int)N.size() - 1; }
     int expr(uint32_t& i) { const uint32_t b = i; int l = assign(i); while (punct(i, ',')) { uint32_t o = i++; int r = assign(i); l = mk(N_COMMA, b, i, o, {l, r}); } return l; }
@@ -1222,15 +1229,12 @@ inline int rewrite(sv src, std::string& out, const Options& opt, std::vector<std
     Pass p(src, opt, toks);
     int n = p.run(out, report);
     if (toks) { if (n) toks->clear(); else toks->swap(p.T); }
-    if (p.stills() && (opt.edges || opt.groups)) {          // the functions whose choices moved have not been looked at for the rest yet
-        Options o2 = opt; o2.still = false; std::string next; Pass q(out, o2, nullptr);
+    std::map<std::string, int> left = std::move(p.left_);
+    for (int round = 1; round < 3 && !left.empty(); round++) {          // functions in which one thing was done are read again for the next
+        Options o2 = opt; o2.round = round; o2.still = false; o2.only = &left;
+        std::string next; Pass q(out, o2, nullptr);
         if (q.run(next, report)) out = std::move(next);
-    }
-    if (opt.still && p.may_sum()) {
-        Options o2 = opt; o2.sums = true; std::string next; Pass q(n ? sv(out) : src, o2, n ? nullptr : toks);
-        const int m = q.run(next, report);
-        if (m) { out = std::move(next); if (toks) toks->clear(); } else if (!n && toks) toks->swap(q.T);
-        n += m;
+        left = std::move(q.left_);
     }
     return n;
 }
