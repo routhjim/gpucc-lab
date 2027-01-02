@@ -263,4 +263,4 @@ target table's feature fields).
 
 `if (p(m, n) && ..)` with `p` in line: each `return 0;` of `p` puts 0 into a register and jumps to the test of it. `src/gpu_ir_jumps.cuh` sends such a jump to where the test leads, over copies, extensions, tests and further jumps, as long as
 constants decide them and nothing they write is read later. The first round of the optimiser did this already (`o2_thread_chunk`), but only inside one lane's thirty-second of the function, which an inlined function seldom is.
-Ways through the top of a loop are left alone. SIBsim4 (`link_msps`): 10110 -> 5770 million cycles, 16115 -> 13715 million instructions; gcc -O3 5632 and 13268.
+Ways through the top of a loop are left alone. SIBsim4 (`link_msps`): instructions -15% (16115 -> 13715 million; gcc -O3 13268), cycles -11 to -14% in two A/B rounds on a busy machine.
