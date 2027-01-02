@@ -61,6 +61,7 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
         else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
         else if (f == 5u) { a = vn[o.r2 & 15u]; b = vn[ir_idx_reg(o)]; c = (uint32_t)im; key |= (uint32_t)ir_idx_scale(o) << 8; len += rl[o.r2 & 15u] + rl[ir_idx_reg(o)]; }
         else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
+        else if (o.op == IR_IMUL_RRI64 && !(o.flags & 0x30u)) { f = 9u; a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
         else if ((o.op == IR_LEA_RIP_RELOC || o.op == IR_MOV_RIP_GOT) && !(o.flags & 0x30u)) { f = 12u; a = (uint32_t)o.imm; b = o.r2; c = o.aux; len = 0u; }   // (for o2u_same: the same object, the same number)
         else if (o.op == IR_MOV_RM64 && o.r2 == RBP && !ir_has_idx(o) && im < -(int64_t)frame0 && (o.flags & 0x30u) == 0u) { f = 7u; a = hver; c = (uint32_t)im; }   // a hoisted value: no address leads there
         // a local read again that nothing wrote in between (not a volatile one, nor one whose address is taken). The load itself stays: dead-code removal sees to it.

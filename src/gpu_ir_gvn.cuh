@@ -93,6 +93,21 @@ __device__ __forceinline__ bool o2g_op32(uint32_t op) {
         default: return false;
     }
 }
+// What is known of the upper half of value v: 1 it is zero, 2 it repeats bit 31
+__device__ __noinline__ uint32_t o2g_ext(const IrOp* ops, uint32_t v) {
+    if (v == 0u || (v & 0xC0000000u) == 0xC0000000u || (v & 0xC0000000u) == O2U_SEEN) return 0u;
+    const bool fresh = (v >> 31) != 0u; const IrOp p = ops[fresh ? (v & 0x3FFFFFFFu) >> 4 : v - 1u];
+    if (fresh && p.r1 != (v & 15u)) return 0u;
+    switch (p.op) {
+        case IR_MOVZX_RR8: case IR_MOVZX_RR16: case IR_MOVZX_RM8: case IR_MOVZX_RM16: return 3u;
+        case IR_AND_RI32: return (int32_t)(int64_t)p.imm >= 0 ? 3u : 1u;
+        case IR_MOVSXD_RR: case IR_MOVSXD_RM: case IR_MOVSX_RR8: case IR_MOVSX_RR16: case IR_MOVSX_RM8: case IR_MOVSX_RM16: return 2u;
+        case IR_SHR_I64: return p.r2 > 32u ? 3u : p.r2 == 32u ? 1u : 0u;
+        case IR_SAR_I64: return p.r2 >= 32u ? 2u : 0u;
+        case IR_MOV_RM32: case IR_MOV_RI32: return 1u;
+        default: return o2g_op32(p.op) ? 1u : 0u;
+    }
+}
 // Does op k lie on every way to op i, and is it the run of it that i would see?
 __device__ __noinline__ bool o2g_on_way(const IrOp* ops, const O2Pre* P, uint32_t k, uint32_t i, uint32_t t) {
     uint32_t ub = i;
@@ -104,7 +119,7 @@ __device__ __noinline__ bool o2g_on_way(const IrOp* ops, const O2Pre* P, uint32_
     }
     return false;
 }
-__device__ __noinline__ bool o2g_number(const IrOp* __restrict__ ops, uint32_t* __restrict__ S, O2Pre* __restrict__ P, const uint32_t* __restrict__ F, uint32_t* __restrict__ W, uint32_t n, uint32_t frame0, const O2MCtx& cx, bool eager, bool absm) {
+__device__ __noinline__ bool o2g_number(IrOp* __restrict__ ops, uint32_t* __restrict__ S, O2Pre* __restrict__ P, const uint32_t* __restrict__ F, uint32_t* __restrict__ W, uint32_t n, uint32_t frame0, const O2MCtx& cx, bool eager, bool absm) {
     uint32_t vn[16], rl[16], ver = 0u, ring = 0u; bool twice = false;
     uint32_t* const st = W + O2G_HEADS;
     for (uint32_t h = 0u; h < O2G_HEADS; h++) W[h] = 0u;
@@ -144,6 +159,7 @@ __device__ __noinline__ bool o2g_number(const IrOp* __restrict__ ops, uint32_t* 
             if (o.op == IR_NOP || o.op == IR_FRAME_KILL) continue;
             uint32_t f = (o.flags & 0x30u) ? 0u : o2g_form(o), key = o.op, a = 0u, b = 0u, c = 0u, len = 1u;
             const int64_t im = (int64_t)o.imm;
+            if (im == 0 && o.r1 < 16u && (o.op == IR_ADD_RI64 || o.op == IR_SUB_RI64) && f == 4u) { O2G_RES(i) = vn[o.r1]; continue; }      // (the op stays: somebody may read its flags)
             if (f == 1u && o.r1 < 16u && o.r2 < 16u) { vn[o.r1] = vn[o.r2]; rl[o.r1] = rl[o.r2]; O2G_RES(i) = vn[o.r1]; continue; }
             if (f == 2u) { a = vn[o.r2 & 15u]; len = (o.op == IR_MOV_RR32 ? 0u : 1u) + rl[o.r2 & 15u]; }
             else if (f == 3u) { a = vn[o.r1 & 15u]; b = vn[o.r2 & 15u]; len += rl[o.r1 & 15u] + rl[o.r2 & 15u]; }
@@ -156,7 +172,11 @@ __device__ __noinline__ bool o2g_number(const IrOp* __restrict__ ops, uint32_t* 
             else if (f == 12u) { a = (uint32_t)o.imm; b = o.r2; c = o.aux; len = absm ? 0u : 1u; }      // (beside an index the address costs nothing in a program at a fixed place)
             else if (f == 13u) { a = (uint32_t)im; b = (uint32_t)(im >> 32); len = 0u; }
             if (f == 2u || (f != 0u && f < 12u && f != 5u && f != 6u && f != 9u && o2g_op32(o.op))) { a = o2g_low(S, a); if (f == 3u) b = o2g_low(S, b); }
-            if (o.op == IR_MOV_RR32 && f == 2u && a < O2U_SEEN && a != 0u && o2g_op32(O2U_KEY(a - 1u) & 0xFFu)) { vn[o.r1] = a; rl[o.r1] = rl[o.r2 & 15u]; O2G_RES(i) = a; continue; }   // (already so)
+            if (f == 2u && o.r2 < 16u && o.r1 < 16u && ((o.op == IR_MOV_RR32 && (o2g_ext(ops, vn[o.r2]) & 1u)) || (o.op == IR_MOVSXD_RR && (o2g_ext(ops, vn[o.r2]) & 2u)))) {   // extended already: a copy
+                const uint32_t v = vn[o.r2];
+                if (o.r1 == o.r2) ops[i] = IrOp{IR_NOP, 0, 0, (uint8_t)(o.flags & 9u), 0u, 0ull}; else ops[i].op = IR_MOV_RR64;
+                vn[o.r1] = v; rl[o.r1] = rl[o.r2]; O2G_RES(i) = o.r1 == o.r2 ? 0u : v; continue;
+            }
             if (f == 3u && a > b && o.op != IR_SUB_RR64 && o.op != IR_SUB_RR32) { const uint32_t y = a; a = b; b = y; }
             if (o.op == IR_MOV_RM64 && o.r2 == RBP && !ir_has_idx(o) && im < -(int64_t)frame0 && (o.flags & 0x30u) == 0u) { f = 7u; a = hver; c = (uint32_t)im; }
             else if ((o.op == IR_MOV_RM64 || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM) && o.r2 == RBP && !ir_has_idx(o) && !(o.flags & 0x30u) && !cx.esc_all && !((uint32_t)(int32_t)im + 0x80000000u < cx.esc_hi && cx.esc_lo < (uint32_t)(int32_t)im + 0x80000008u)) { f = 8u; a = mver; c = (uint32_t)im; len = 0u; }
@@ -216,7 +236,7 @@ __device__ __noinline__ uint32_t o2g_back(const IrOp* __restrict__ ops, const ui
             live = p.use | (live & ~p.def);
             continue;
         }
-        if (plain && !(live & O2_G(o.r1))) continue;
+        if (plain && (!(live & O2_G(o.r1)) || (o.imm == 0ull && (o.op == IR_ADD_RI64 || o.op == IR_SUB_RI64)))) continue;
         if (plain && v != 0u && v != i + 1u) {
             const uint32_t inf = O2U_INF(v - 1u), again = O2U_INF(i);
             if (again >= (eager ? 1u : 2u) && (!final || (inf >> 24) != 0u)) {
