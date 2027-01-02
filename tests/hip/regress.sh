@@ -58,6 +58,8 @@ done
 bif=$(tests/hip/bigif.sh "$R 60 $G" $W 2>&1) && ok "long #if conditions" || bad "long #if conditions: $(echo "$bif" | head -3)"
 # The preprocessor against gcc -E on random macros that name themselves and each other
 python3 tests/hip/pp_tokens.py $G $W/ppt 200 >$W/ppt.log 2>&1 && ok "macros: $(tail -1 $W/ppt.log)" || { bad "macros"; head -6 $W/ppt.log; }
+for k in 1 2; do python3 tests/hip/labeltab.py $k > $W/lt$k.c; gcc -O1 -w $W/lt$k.c -o $W/lt$k.gcc && $R 60 $G -w $W/lt$k.c -o $W/lt$k.gpu >/dev/null 2>&1
+  [ -x $W/lt$k.gpu ] && [ "$(timeout 60 $W/lt$k.gpu)" = "$($W/lt$k.gcc)" ] && ok "goto through a table $k" || bad "goto through a table $k"; done
 # Division and remainder by constants (the test is generated: tests/hip/gen_divconst.py): every divisor
 # 1..1000, 2^k, 2^k-1, 2^k+1, the extremes, negative and random ones, 32 and 64 bit, signed and unsigned,
 # must give what gcc gives, with the optimizer and without it.
