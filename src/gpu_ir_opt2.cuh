@@ -84,9 +84,10 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=0 clears it: named objects in registers across the whole function (gpu_ir_globslot.cuh)
 #define O2_SW_XADDR   0x800000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
 #define O2_SW_BSWITCH 0x1000000u     // GPUCC_BLOCKORDER=1 clears it: the dispatch of a `switch` is counted in front of its cases
+#define O2_SW_ABSMEM  0x2000000u     // the program is not position-independent: the address of a named object beside an index in the operand (gpu_ir_ripmem.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_ABSMEM, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (c.cmov_max_ops > 7 ? 7u : (uint32_t)c.cmov_max_ops) | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & (TGT_BMI1 | TGT_BMI2)) == (TGT_BMI1 | TGT_BMI2) ? 0x200u : 0u); }
@@ -6306,7 +6307,7 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
 // What comes behind the loop stage: combiner, late folding, jump clean-up, callee-saved trim, frame removal.
 #include "gpu_ir_sxdef.cuh"   // sign extensions at the definition (osx_stage)
 #include "gpu_ir_bitsel.cuh"  // a choice by one bit of data without a branch (obs_stage)
-#include "gpu_ir_ripmem.cuh"  // the address of a named object in the operand (o2n_stage)
+#include "gpu_ir_ripmem.cuh"  // the address of a named object in the operand (o2rm_stage)
 template <class SY>
 __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
                                  O2Pre* __restrict__ P, uint32_t passes, uint32_t* __restrict__ S, IrFuncMeta* fm,
@@ -6413,7 +6414,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     const bool shrunk = shr && shr_stage(sy, lane, ops, n, L, P, S, fm, c_s, c_e);
     if (!shrunk && (passes & O2C_HOSTED) && (tgt & O2_TGT_EXIT)) o2e_stage(sy, lane, ops, n, c_s, c_e);
     if (shr) shr_exits(sy, ops, n, L, fm, c_s, c_e);
-    if ((sw2 & O2_SW_RIPMEM) && (passes & 6u) == 6u) { sy.sync(); o2n_stage(sy, ops, n, L, P, c_s, c_e); }
+    if ((sw2 & O2_SW_RIPMEM) && (passes & 6u) == 6u) { sy.sync(); o2rm_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_ABSMEM) != 0u); }
     if ((passes & O2C_HOSTED) && (sw2 & O2_SW_BORDER)) obo_stage(sy, lane, ops, n, L, P, S, fm, cap > n ? cap : n, c_s, c_e, (sw2 & O2_SW_BSWITCH) != 0u);
 #endif
 }

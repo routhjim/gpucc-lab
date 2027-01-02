@@ -185,6 +185,7 @@ enum FeOff : uint16_t {
     FE_NO_WIDER_INLINE  = 1u << 7,   // the limits for inlining without their two exceptions: tables count as code, and recursive functions have the same limit as others
     FE_NO_RET_LAYOUT    = 1u << 9,   // `if (c) return x;` in a loop stays in the loop's code
     FE_NO_ONCE_INLINE   = 1u << 10,  // a static function that is used once, in a call, has the same limits for inlining as others
+    FE_NONPIE           = 1u << 12,  // (no transform) the program is not position-independent: see cli_nonpie() and O2_SW_ABSMEM
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
