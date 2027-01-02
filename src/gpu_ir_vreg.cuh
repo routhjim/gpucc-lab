@@ -473,6 +473,25 @@ __host__ __device__ __noinline__ bool vr_bfreq(SY& sy, VrS& s, uint32_t lane) {
     sy.sync();
     obo_graph(sy, lane, s.Q, m, s.c0, s.c1, L, a, true);
     const uint32_t lanes = VrLanes<SY>::N;
+    // An interpreter with a dispatch behind every handler (goto *tab[i]) jumps back from all of them to all of them. Each handler would be the head of a loop around
+    // the ones behind it, dozens deep: all these jumps are one loop.
+    uint32_t lo = 0u, hi = 0u;                                  // (~ of the first target, the block behind the last table)
+    for (uint32_t i = s.c0; i < s.c1; i++) {
+        const IrOp o = s.Q[i];
+        if (obo_entry(o) && L[(uint32_t)o.imm] <= L[i]) { if (~L[(uint32_t)o.imm] > lo) lo = ~L[(uint32_t)o.imm]; if (L[i] + 1u > hi) hi = L[i] + 1u; }
+    }
+    lo = sy.max_all(lo); hi = sy.max_all(hi);
+    if (hi) {
+        for (uint32_t b = lane; b < nb; b += lanes) { a.LE[b] = 0u; a.DP[b] = 0u; }
+        sy.sync();
+        for (uint32_t i = s.c0; i < s.c1; i++) { const IrOp o = s.Q[i]; if ((o.op == IR_JMP || o.op == IR_JCC) && !obo_entry(o) && L[(uint32_t)o.imm] <= L[i]) vr_max(&a.LE[L[(uint32_t)o.imm]], L[i] + 1u); }
+        if (lane == 0u) vr_max(&a.LE[~lo], hi);
+        sy.sync();
+        for (uint32_t b = lane; b < nb; b += lanes) if (a.LE[b]) { vr_add(&a.DP[b], 1u); if (a.LE[b] < nb) vr_add(&a.DP[a.LE[b]], ~0u); }
+        sy.sync();
+        if (lane == 0u) { uint32_t d = 0u; for (uint32_t b = 0u; b < nb; b++) { d += a.DP[b]; a.DP[b] = d; } }
+        sy.sync();
+    }
     for (uint32_t b = lane; b < nb; b += lanes) {
         int z = 0;
         if (a.FT[b] & OBO_JCC) { z = obo_odds(s.Q, a, b); if (z != OBO_BACK) z /= 2; }

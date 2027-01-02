@@ -345,14 +345,11 @@ Test: `tests/hip/swcases.c`.
 Tried and left out: a jump table for up to 8 entries per case (gcc's limit; now 4, `jtab_density`). `quickscan` has 9 cases over 63 values and runs through compares. SQLite: instructions -1.4%, cycles between -0.6% and +0.7%; 11 of 174 programs change, mean +0.02%.
 
 Open, with what they are worth at most:
-- **The register stage guesses frequencies by its own, much cruder rule** (`vr_freq` in `gpu_ir_vreg.cuh`: a factor of 4 per loop, half per arm, every case of a jump table 1/64). Values across calls and saves are 300 M of the gap. The rules of the block order (`obo_prob`,
-  `obo_perm`) would serve there too. They must then be the same on the host and the GPU (`vreg_host` compares both), so in integers: probabilities from a table instead of `expf`, frequencies in fixed point. In that stage each entry of a jump table is a block of its own,
-  and weights may not pass 64 times the entry (sums of 32 bits).
-- **Addresses of locals in callee-saved registers**: `sqlite3RunParser` keeps `lea -0x9d0(%rbp)` in R12 over its whole loop (an argument of functions taken in), 14 M accesses through it and 9 M moves, and has three values in the frame for it. Accesses could name the frame
-  directly and arguments be made anew. About 40 M; no other hot function of SQLite does it.
+- (Done: frequencies of the register stage and addresses of locals in callee-saved registers; SQLite 5075 -> 4914 M, [vregs.md](vregs.md) section 13, with what is left there.)
 - **Addresses made in front of a loop that are used behind it, or in one arm**: `sqlite3RunParser` computes `&yy_default[x]` and `&yy_shift_ofst[x]` for a loop that runs once, 20 M.
 - `lea table(%rip)`: 129 M, needed as long as the code must fit position-independent programs.
-- `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M.
+- `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M. Over all programs extensions are 4.4 points (docs/causes.md). Not begun. A way: the front end marks
+  signed additions of a constant (`FE_NO_WIDE_INDEX` says when they may wrap), and `osx_stage` makes such an addition a 64-bit one, for nothing, if its input is extended already and nobody wants the flags (the carry differs).
 
 ## Measured and left out
 
