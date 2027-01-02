@@ -6,6 +6,7 @@
 #include "gpu_offload_rewrite.hpp"
 #include "gpu_nest_rewrite.hpp"
 #include "gpu_vec_rewrite.hpp"
+#include "gpu_range_cut.hpp"
 #include "clone_rewrite.hpp"
 #include "idle_rewrite.hpp"
 #include "onecall_rewrite.hpp"
@@ -195,6 +196,8 @@ static void kernel_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num_tu
 // ---- loop vectoriser ----
 static int g_vectorize_mode = 0;
 void gpu_frontend_set_vectorize(int mode) { g_vectorize_mode = mode; }
+static int g_rangecut_mode = 0;
+void gpu_frontend_set_rangecut(int mode) { g_rangecut_mode = mode; }
 void gpu_frontend_set_unsigned_char(bool on) { g_lex_unsigned_char = on; }
 
 // Same scheme as offload_rewrite_pp: the preprocessed text comes to the host, every translation unit
@@ -228,6 +231,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.members = (g_vectorize_mode & 4096) == 0;
     vo.counter = (g_vectorize_mode & 8192) == 0;
     vo.lap = (g_vectorize_mode & 16384) == 0;
+    vo.ahead = (g_vectorize_mode & 32768) == 0;
     vo.index = (g_vectorize_mode & 131072) == 0;
     vo.down = (g_vectorize_mode & 262144) == 0;
     vo.outer = (g_vectorize_mode & 524288) == 0;
@@ -250,11 +254,16 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
         const int nc = fine && !(g_vectorize_mode & 1024) ? gpucc_clone::rewrite(src, copies, gpucc_clone::Options(), (g_vectorize_mode & 2) ? &crep : nullptr, &toks) : 0;
         if (nc > 0) src = copies;
         for (auto& r : crep) fprintf(stderr, "gpucc: clone: input %u: %s\n", t.tu_id, r.c_str());
+        // then questions about a loop's counter, asked only where the answer changes (docs/rangecut.md)
+        std::string cut; std::vector<std::string> trep; gpucc_cut::Options co; co.edges = g_rangecut_mode & 1; co.groups = g_rangecut_mode & 2;
+        const int nr = fine && (g_rangecut_mode & 3) ? gpucc_cut::rewrite(src, cut, co, (g_vectorize_mode & 2) ? &trep : nullptr, &toks) : 0;
+        if (nr > 0) src = cut;
+        for (auto& r : trep) fprintf(stderr, "gpucc: rangecut: input %u: %s\n", t.tu_id, r.c_str());
         int n = fine ? gpucc_vec::rewrite(src, piece, vo, (g_vectorize_mode & 2) ? &rep : nullptr, &toks) : 0;
         for (auto& r : rep) fprintf(stderr, "gpucc: vectorize: input %u: %s\n", t.tu_id, r.c_str());
         at = t.pp_off + t.pp_len;
         t.pp_off = (uint32_t)out.size();
-        if (n > 0) { out += piece; changed++; } else { out.append(src); changed += nc > 0; }
+        if (n > 0) { out += piece; changed++; } else { out.append(src); changed += nc > 0 || nr > 0; }
         t.pp_len = (uint32_t)out.size() - t.pp_off;
     }
     if (!changed) return;

@@ -1317,7 +1317,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         switch (tc.kind()) {       // the builtins that are tokens
             case TK_BUILTIN_GPUCC_MM: {                // (insn, spec, ..: see gpu_cg_mm.cuh)
                 const uint32_t q = tc.pos + 4u, rk = q < tc.end && __ldg(tc.kinds + q) == TK_INT ? (uint32_t)__ldg(tc.vals + q) & 15u : 0u;
-                res_tid = rk == 0u ? TID_VOID : rk <= 6u ? TID_M128 + rk - 1u : rk == 7u ? TID_I32 : rk == 8u ? TID_I64 : rk == 9u ? TID_F32 : TID_F64;
+                res_tid = rk == 0u ? TID_VOID : rk <= 6u ? TID_M128 + rk - 1u : rk == 7u ? TID_I32 : rk == 8u ? TID_I64 : rk == 9u ? TID_F32 : rk == 14u ? TID_U32 : rk == 15u ? TID_U64 : TID_F64;
                 break;
             }
             case TK_BUILTIN_BSWAP16: res_tid = TID_U16; break;

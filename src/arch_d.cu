@@ -7705,7 +7705,9 @@ static bool arch_d_backend_pass(
         // GPUCC_VREGS: registers for whole functions (docs/vregs.md). Default 1; 0: off, the older stages alone. The value is 1 + the mode bits VR_* << 1.
         static const uint32_t s_vregs = []() { const char* e = getenv("GPUCC_VREGS"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 1u; }();
         const bool vregs = (s_vregs & 1u) && s_opt2 && !(compile_flags & CF_KERNEL_MODEL);
-        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
+        // GPUCC_LATE2: the switches O2H_* (gpu_ir_latefold2.cuh), 1 swap, 2 width, 4 blsr, 8 shift and multiply, 16 copy; 0 = none
+        static const uint32_t s_late2 = []() { const char* e = getenv("GPUCC_LATE2"); return ((e ? (uint32_t)strtoul(e, nullptr, 0) : 31u) << 3) & O2H_ALL; }();
+        const uint32_t o2_tgt_w = o2_target_word(gpucc_target_cfg_ref()) | s_late2 | s_exit | s_xslot | s_lmem | s_ranges | (s_o2_check ? O2_TGT_CHECK : 0u) | (s_opt2c << 16);
         // GPUCC_VREG_EARLY=1: the stage stands in the place of the frame-slot and ranges stages, the rest of opt2 goes on behind it (k_vreg_rest);
         // 2: and once more behind the loop stage. Default 0: behind the loop stage only.
         static const uint32_t s_vr_early = []() { const char* e = getenv("GPUCC_VREG_EARLY"); return e ? (uint32_t)atoi(e) : 0u; }();
@@ -7719,8 +7721,8 @@ static bool arch_d_backend_pass(
         static const uint32_t s_bcse = []() { const char* e = getenv("GPUCC_BLOCKCSE"); return (e && atoi(e) == 0) ? 0u : O2_SW_BCSE; }();
         // GPUCC_SPLITCOPY=0: a small structure is copied 8 bytes at a time even if it is read in parts (gpu_ir_splitcopy.cuh)
         static const uint32_t s_splc = []() { const char* e = getenv("GPUCC_SPLITCOPY"); return (e && atoi(e) == 0) ? 0u : O2_SW_SPLIT; }();
-        // GPUCC_GLOBSLOT=1 (off): a global is known across the arms of an `if` and in front of loops, not along straight code only (gpu_ir_globslot.cuh; docs/hunt.md)
-        static const uint32_t s_gsl = []() { const char* e = getenv("GPUCC_GLOBSLOT"); return (e && atoi(e) != 0) ? O2_SW_GSLOT : 0u; }();
+        // GPUCC_GLOBSLOT=0: a global is known along straight code only, not across the arms of an `if` and in front of loops (gpu_ir_globslot.cuh; docs/hunt.md)
+        static const uint32_t s_gsl = []() { const char* e = getenv("GPUCC_GLOBSLOT"); return (e && atoi(e) == 0) ? 0u : O2_SW_GSLOT; }();
         // GPUCC_XADDR=1 (off): a floating-point local whose address was taken may leave memory when the address is gone (o2x_unmark; docs/hunt.md)
         static const uint32_t s_xad = []() { const char* e = getenv("GPUCC_XADDR"); return (e && atoi(e) != 0) ? O2_SW_XADDR : 0u; }();
         static const uint32_t s_fpf = []() { const char* e = getenv("GPUCC_FPFOLD"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPFOLD; }();

@@ -421,6 +421,7 @@ static constexpr uint32_t UNR_MAX_TRIP = 8u;        // iterations
 static constexpr uint32_t UNR_VEC_TRIP = 16u;       // ... when the body has intrinsics on vectors (the rounds of a cipher)
 static constexpr uint32_t UNR_ARR_TRIP = 16u;       // ... when the body subscripts a local array by the counter
 static constexpr uint32_t UNR_ARR_TOKS = 1280u;     // ... when the body subscripts a local array by the counter
+static constexpr uint32_t UNR_VEC_TOKS = 2048u;     // ... when it has intrinsics, whose macros are many tokens for one instruction
 static constexpr uint32_t UNR_MAX_TOKS = 288u;      // body tokens times iterations, inner loops multiplied out
 static constexpr uint32_t JA_CALL2 = 1u << 24;     // d_job_alive: used in more than one place of its file, or not as a call
 // Why a called function is not an inlining candidate (GPUCC_INLINE_TRACE=1 prints these per function).
