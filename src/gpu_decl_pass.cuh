@@ -772,28 +772,35 @@ __device__ inline void skip_gnu_attrs(
 }
 
 // Check if current token starts a type specifier / qualifier / storage class
-__device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs) {
-    uint8_t k = cur.kind();
+__device__ __forceinline__ bool type_start_word(uint8_t k) {
     switch (k) {
         case TK_VOID: case TK_BOOL: case TK_CHAR_KW: case TK_SHORT: case TK_INT_KW:
         case TK_LONG: case TK_FLOAT_KW: case TK_DOUBLE: case TK_SIGNED: case TK_UNSIGNED:
         case TK_STRUCT: case TK_UNION: case TK_ENUM: case TK_CONST: case TK_VOLATILE:
         case TK_RESTRICT: case TK_STATIC: case TK_EXTERN: case TK_TYPEDEF: case TK_AUTO:
-        case TK_REGISTER: case TK_INLINE: case TK_ATTRIBUTE: case TK_EXTENSION:
+        case TK_REGISTER: case TK_INLINE: case TK_ATTRIBUTE:
         case TK_TYPEOF: case TK_ALIGNAS: case TK_NORETURN: case TK_THREAD:
         case TK_BUILTIN_VA_LIST: case TK_INT128: case TK_FLOAT32: case TK_FLOAT64:
         case TK_FLOAT32X: case TK_FLOAT64X: case TK_FLOAT128: case TK_FLOAT16: case TK_COMPLEX:
             return true;
-        case TK_IDENT: {
-            uint64_t ih = cur.tok_val();
-            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return true;
-            if (ltabs && ltabs->find(cur.ts->d_src, ih, cur.tok_str(), cur.tok_len()) >= 0) return true;
-            uint32_t td_tid = 0;
-            return typedef_lookup_scoped(cur, env, ih, cur.tok_str(), cur.tok_len(), td_tid);
-        }
-        default:
-            return false;
+        default: return false;
     }
+}
+__device__ __noinline__ bool type_start_name(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs) {
+    uint64_t ih = cur.tok_val();
+    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return true;
+    if (ltabs && ltabs->find(cur.ts->d_src, ih, cur.tok_str(), cur.tok_len()) >= 0) return true;
+    uint32_t td_tid = 0;
+    return typedef_lookup_scoped(cur, env, ih, cur.tok_str(), cur.tok_len(), td_tid);
+}
+__device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs) {
+    const uint8_t k = cur.kind();
+    if (k == TK_IDENT) return type_start_name(cur, env, ltabs);
+    if (k != TK_EXTENSION) return type_start_word(k);
+    // `__extension__` stands in front of declarations and of expressions: what follows decides. `(__extension__ ({ ... }))` is no cast.
+    TokCursor c = cur;
+    while (c.kind() == TK_EXTENSION) c.pos++;
+    return c.kind() == TK_IDENT ? type_start_name(c, env, ltabs) : type_start_word(c.kind());
 }
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
@@ -1310,7 +1317,7 @@ static __device__ __noinline__ uint32_t resolve_expr_type_id(
         switch (tc.kind()) {       // the builtins that are tokens
             case TK_BUILTIN_GPUCC_MM: {                // (insn, spec, ..: see gpu_cg_mm.cuh)
                 const uint32_t q = tc.pos + 4u, rk = q < tc.end && __ldg(tc.kinds + q) == TK_INT ? (uint32_t)__ldg(tc.vals + q) & 15u : 0u;
-                res_tid = rk == 0u ? TID_VOID : rk <= 6u ? TID_M128 + rk - 1u : rk == 7u ? TID_I32 : rk == 8u ? TID_I64 : rk == 9u ? TID_F32 : TID_F64;
+                res_tid = rk == 0u ? TID_VOID : rk <= 6u ? TID_M128 + rk - 1u : rk == 7u ? TID_I32 : rk == 8u ? TID_I64 : rk == 9u ? TID_F32 : rk == 14u ? TID_U32 : rk == 15u ? TID_U64 : TID_F64;
                 break;
             }
             case TK_BUILTIN_BSWAP16: res_tid = TID_U16; break;

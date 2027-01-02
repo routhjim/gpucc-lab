@@ -175,7 +175,7 @@ static inline void emit_ir_func_body(
         }
         switch (o.op) {
             case IR_LEA_IDX: app_rm("leaq", d32, reg64(o.r2), reg64(o.r1)); break;
-            case IR_MOVAPS_XX: out.append("\tmovaps ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
+            case IR_MOVAPS_XX: if (o.aux & 1u) { out.append("\tvmovaps %ymm"); out.append(std::to_string(o.r2)); out.append(", %ymm"); out.append(std::to_string(o.r1)); out.push_back('\n'); break; } out.append("\tmovaps ", 8); app_xmm(o.r2); out.append(", ", 2); app_xmm(o.r1); out.push_back('\n'); break;
             // instruction-set extensions of the target (ir_target_select): operands in AT&T order
             case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32: {
                 const bool w = o.op == IR_SHLX64 || o.op == IR_SHRX64 || o.op == IR_SARX64;
@@ -264,7 +264,7 @@ static inline void emit_ir_func_body(
                 break;
             }
             case IR_UD2_P32: out.append("\tud2\n\t.ascii \"P32\"\n\t.byte " + std::to_string((unsigned)o.r1) + "\n"); break;
-            case IR_RET: out.append("\tret\n", 5); break;
+            case IR_RET: if (o.r2 == IR_YMM_CLEAR) out.append("\tvzeroupper\n"); out.append("\tret\n", 5); break;
             case IR_RAW_BYTES:
                 if (o.r1 > 0) {
                     out.append("\t.byte ", 7);
@@ -453,8 +453,8 @@ static inline void emit_ir_func_body(
                 out.push_back('\n');
                 break;
             }
-            case IR_CALL_SYM: out.append("\tcall ", 6); append_sym(out, o.imm); out.push_back('\n'); break;
-            case IR_CALL_R64: out.append("\tcall *", 7); out.append(reg64(o.r1)); out.push_back('\n'); break;
+            case IR_CALL_SYM: if (o.r2 == IR_YMM_CLEAR) out.append("\tvzeroupper\n"); out.append("\tcall ", 6); append_sym(out, o.imm); out.push_back('\n'); break;
+            case IR_CALL_R64: if (o.r2 == IR_YMM_CLEAR) out.append("\tvzeroupper\n"); out.append("\tcall *", 7); out.append(reg64(o.r1)); out.push_back('\n'); break;
             case IR_REP_MOVSB: out.append("\trep movsb\n", 11); break;
             case IR_REP_STOSB: out.append("\trep stosb\n", 11); break;
             case IR_X87: out.push_back('\t'); out.append(x87_rec(o.r1).text); out.push_back('\n'); break;
@@ -1037,7 +1037,7 @@ static inline bool assemble_mini_funcs_inproc(
             if (ir_has_idx(o)) enc.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
             switch (o.op) {
                 case IR_LEA_IDX:   enc.lea(o.r1, o.r2, d32); break;
-                case IR_MOVAPS_XX: enc.movaps_xx(o.r1, o.r2); break;
+                case IR_MOVAPS_XX: if (o.aux & 1u) vec_encode(enc, o.r1, 0u, 0, vec_mk_aux(VI_VMOVAPS, 1u, 0u, o.r2, 0u, false)); else enc.movaps_xx(o.r1, o.r2); break;
                 case IR_CMOV64:    enc.cmov64((uint8_t)o.imm, o.r1, o.r2); break;
                 case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
                 case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
@@ -1077,7 +1077,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_UD2_P32: ir_emit_ud2_p32(enc, o.r1); break;
                 case IR_FPC: ir_emit_fpc(enc, o); fpc_at.push_back({i, enc.pos()}); break;
                 case IR_P32_DEC: case IR_P32_ENC: ir_emit_p32(enc, o); p32_at.push_back({i, enc.pos()}); break;
-                case IR_RET: enc.ret(); break;
+                case IR_RET: if (o.r2 == IR_YMM_CLEAR) vec_encode(enc, 0u, 0u, 0, VI_VZEROUPPER); enc.ret(); break;
                 case IR_LEAVE:
                     if (o.r1 != 0) {   // core1: frameless function (o2c_frame_stage)
                         if (o.r1 == 2) enc.pop(RCX);
@@ -1225,8 +1225,8 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_JMP:      enc.jmp_rel32(); break;
                 case IR_JCC:      if (o.r1 == IR_CC_JTAB) enc.emit32(0u); else enc.jcc_rel32(o.r1); break;
                 case IR_JTAB:     ir_emit_jtab(enc, o.r1, o.r2); break;
-                case IR_CALL_SYM: enc.call_sym(elf.intern_sym(sv_from_packed(o.imm))); break;
-                case IR_CALL_R64: enc.call_r64(o.r1); break;
+                case IR_CALL_SYM: if (o.r2 == IR_YMM_CLEAR) vec_encode(enc, 0u, 0u, 0, VI_VZEROUPPER); enc.call_sym(elf.intern_sym(sv_from_packed(o.imm))); break;
+                case IR_CALL_R64: if (o.r2 == IR_YMM_CLEAR) vec_encode(enc, 0u, 0u, 0, VI_VZEROUPPER); enc.call_r64(o.r1); break;
                 case IR_REP_MOVSB: enc.rep_movsb(); break;
                 case IR_REP_STOSB: enc.rep_stosb(); break;
                 case IR_X87: ir_emit_x87(enc, o.r1); break;

@@ -314,12 +314,13 @@ __device__ __noinline__ uint32_t o2v_pad(SY& sy, uint32_t lane, IrOp* __restrict
 template <class SY>
 __device__ __noinline__ void o2v_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S,
                                        uint32_t c_s, uint32_t c_e) {
-    uint32_t my_any = 0u;
+    uint32_t my_any = 0u, my_ymm = 0u;      // (ymm: the vzeroupper behind such a loop would end values that are kept in YMM registers)
     for (uint32_t i = c_s; i < c_e; i++) {
+        if (ops[i].op == IR_VEX && VX_AUX_L(ops[i].aux) && (ops[i].aux & VX_YMM)) my_ymm = 1u;
         O2M_JMIN(i) = 0xFFFFFFFFu; O2M_JMAX(i) = 0u;
         if ((ops[i].op == IR_JMP || (ops[i].op == IR_JCC && ops[i].r1 <= 15u)) && (uint32_t)ops[i].imm < i && i - (uint32_t)ops[i].imm <= O2V_SPAN) my_any = 1u;
     }
-    if (!sy.any(my_any != 0u)) return;
+    if (!sy.any(my_any != 0u) || sy.any(my_ymm != 0u)) return;
     for (uint32_t i = c_s; i < c_e; i++)
         if ((ops[i].op == IR_JMP || ops[i].op == IR_JCC) && (uint32_t)ops[i].imm < n) { atomicMin(&O2M_JMIN((uint32_t)ops[i].imm), i); atomicMax(&O2M_JMAX((uint32_t)ops[i].imm), i); }
     if (!o2l_liveness(sy, ops, n, L, P, c_s, c_e)) return;
