@@ -673,14 +673,14 @@ private:
     uint32_t fn_b = 0, fn_e = 0;        // the tokens of its body
     // An array in the frame, or in a structure there (`local.A`), whose elements the function also uses one by one, with literal subscripts
     // (`P(A[0], A[1], ..)`): for at least half of `trip`. Written out, a short loop over it leaves every element a register of its own;
-    // a vector loop would keep the array in memory for all those uses.
+    // a vector loop would keep the array in memory for all those uses. Above UNR_MAX_TRIP the scalar copies cost more: three uses for each of them.
     bool split_array(const Ref& r, long trip, uint32_t l0, uint32_t l1) const {
         uint32_t e = r.t0;
         while (e < r.t1 && !is(e, "[")) { if (is(e, "->")) return false; e++; }
         const uint32_t n = e - r.t0;
         const Sym* b = n ? find(tx(r.t0)) : nullptr;
         if (!b || !b->local || b->param || b->ptr || r.sym.ptr || r.sym.dims < 1 || (n == 1 && !b->dims)) return false;
-        std::set<std::string> seen;
+        std::set<std::string> seen; long uses = 0;
         for (uint32_t t = fn_b; t + n < fn_e; t++) {
             if (t == l0) { t = l1 - 1; continue; }
             if (T[t].c0 != T[r.t0].c0 || !is(t + n, "[") || (t > fn_b && (is(t - 1, ".") || is(t - 1, "->")))) continue;
@@ -692,9 +692,9 @@ private:
                 for (uint32_t j = p + 1; j < m && same; j++) same = T[j].kind == T_NUM || is(j, "+") || is(j, "-") || is(j, "(") || is(j, ")") || is(j, "*");
                 subs += text(p, m + 1); p = m + 1;
             }
-            if (same) seen.insert(subs);
+            if (same) { seen.insert(subs); uses++; }
         }
-        return 2 * (long)seen.size() >= trip;
+        return 2 * (long)seen.size() >= trip && (trip <= (long)UNR_MAX_TRIP || uses >= 3 * trip);
     }
     int loop_id = 0;
     bool loop_down = false;   // the loop being read counts down
@@ -4575,7 +4575,7 @@ private:
             fixed = 0;
             // (up to 3 iterations: the code generator writes them out, and an array of that size can live in registers)
             if (const_trip >= 0 && const_trip <= 3 && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL)) { bad("constant trip count of at most 3"); return false; }
-            if (const_trip >= 0 && const_trip <= (long)UNR_MAX_TRIP && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL))
+            if (const_trip >= 0 && (const_trip <= (long)UNR_MAX_TRIP || (const_trip <= (long)UNR_ARR_TRIP && const_trip * (long)(fe - i) <= (long)UNR_ARR_TOKS)) && !(gpucc_target_cfg_ref().fe_off & FE_NO_UNROLL))
                 for (auto& r : refs) if (split_array(r, const_trip, i, fe)) { bad("a short loop over an array whose elements are used one by one"); return false; }
             if (const_trip >= 0) {
                 bool halvable = vf >= 4 && !avg_mode && !slim_mode;
