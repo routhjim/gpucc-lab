@@ -85,9 +85,11 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_XADDR   0x800000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
 #define O2_SW_BSWITCH 0x1000000u     // GPUCC_BLOCKORDER=1 clears it: the dispatch of a `switch` is counted in front of its cases
 #define O2_SW_ABSMEM  0x2000000u     // the program is not position-independent: the address of a named object beside an index in the operand (gpu_ir_ripmem.cuh)
+#define O2_SW_GVN     0x4000000u     // GPUCC_GVN: values computed again over branches and joins (gpu_ir_gvn.cuh); with the next bit: how much a value must save
+#define O2_SW_GVN2    0x8000000u
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_ABSMEM, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_GVN, O2_SW_GVN2, O2_SW_ABSMEM, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (c.cmov_max_ops > 7 ? 7u : (uint32_t)c.cmov_max_ops) | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & (TGT_BMI1 | TGT_BMI2)) == (TGT_BMI1 | TGT_BMI2) ? 0x200u : 0u); }
@@ -6869,7 +6871,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
     if ((sw2 & O2_SW_VREG) && fm != nullptr) {
         for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_LEA && ops[i].r2 == RBP) ops[i].flags &= (uint8_t)~0x10u;
         sy.sync();
-        if ((sw2 & O2_SW_BCSE) && S != nullptr && (passes & (1u << 22))) o2u_stage(sy, lane, ops, n, L, P, S, F, fm, c_s, c_e);
+        if ((sw2 & O2_SW_BCSE) && S != nullptr && (passes & (1u << 22))) o2u_stage(sy, lane, ops, n, L, P, S, F, W, fm, c_s, c_e, ((sw2 & O2_SW_GVN) ? 1u : 0u) | ((sw2 & O2_SW_GVN2) ? 2u : 0u), (sw2 & O2_SW_ABSMEM) != 0u);
         if (lane == 0u) fm->vr = 1u;
         sy.sync();
         return;
