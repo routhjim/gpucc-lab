@@ -154,6 +154,14 @@ __device__ __noinline__ bool o2x_spread(SY& sy, uint32_t n, const O2Pre* __restr
     return !again;
 }
 
+// A store of other bytes than the slot's reads nothing: whether the value in front of it is needed depends on the code behind it alone. (`for (k = 0; k < 3; k++)` written
+// out left `movl $0` in the place a `double` uses in the next scope; taken for a read, it had the double stored and loaded around it: 8 bytes loaded behind a store of 4
+// wait until both are in the cache. CoMD spent half its time there.)
+__host__ __device__ __forceinline__ bool o2x_only_stores(uint8_t p) {
+    return p == IR_MOV_MR64 || p == IR_MOV_MR32 || p == IR_MOV_MR16 || p == IR_MOV_MR8 || p == IR_MOVSD_MX || p == IR_MOVSS_MX ||
+           p == IR_MOV_MI64 || p == IR_MOV_MI32 || p == IR_MOV_MI16 || p == IR_MOV_MI8;
+}
+
 // Is op i behind the prologue (whose ops must stay where they are)?
 __host__ __device__ __forceinline__ bool o2x_body(const IrOp* ops, uint32_t i) {
     for (uint32_t k = 2u; k < i && k < 8u; k++) if (ops[k].op == IR_PROLOGUE_SUB_RSP) return true;
@@ -304,7 +312,7 @@ __device__ __noinline__ bool o2_xslot_stage(SY& sy, uint32_t lane, IrOp* __restr
                 uint32_t out = (nx & O2_NX_STOP) ? 0u : nv;
                 const uint32_t bt = nx & O2_NX_OUT;
                 if (bt && bt != O2_NX_OUT) out |= O2X_V(bt - 1u);
-                nv = (kd == O2X_ST) ? (out & ~m) : (kd == O2X_NONE) ? out : ((out | m) & ~O2X_C(i));
+                nv = (kd == O2X_ST) ? (out & ~m) : (kd == O2X_NONE) ? out : o2x_only_stores(ops[i].op) ? (out & ~O2X_C(i)) : ((out | m) & ~O2X_C(i));
                 if (nv != O2X_V(i)) { O2X_V(i) = nv; my_ch = 1u; }
             }
             again = sy.any(my_ch != 0u);

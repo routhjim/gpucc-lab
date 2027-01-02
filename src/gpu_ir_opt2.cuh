@@ -83,14 +83,15 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_BORDER  0x200000u     // GPUCC_BLOCKORDER: the likely way through a function in one line, unlikely blocks behind it (gpu_ir_blockorder.cuh)
 #define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=0 clears it: named objects in registers across the whole function (gpu_ir_globslot.cuh)
 #define O2_SW_XADDR   0x800000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
+#define O2_SW_BITFAR  0x4000000u    // GPUCC_BITSEL=1 clears it: where the tested value comes from is looked for behind joins too
 #define O2_SW_BSWITCH 0x1000000u     // GPUCC_BLOCKORDER=1 clears it: the dispatch of a `switch` is counted in front of its cases
 #define O2_SW_JUMPS   0x2000000u     // GPUCC_JUMPS=0 clears it: a jump to a question that is settled on the way goes on to the answer (gpu_ir_jumps.cuh)
-#define O2_SW_ABSMEM  0x4000000u     // the program is not position-independent: the address of a named object beside an index in the operand (gpu_ir_ripmem.cuh)
+#define O2_SW_ABSMEM  0x20000000u    // the program is not position-independent: the address of a named object beside an index in the operand (gpu_ir_ripmem.cuh)
 #define O2_SW_GVN     0x8000000u     // GPUCC_GVN: values computed again over branches and joins (gpu_ir_gvn.cuh); with the next bit: how much a value must save
 #define O2_SW_GVN2    0x10000000u
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_GVN, O2_SW_GVN2, O2_SW_ABSMEM, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_JUMPS, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_GVN, O2_SW_GVN2, O2_SW_ABSMEM, O2_SW_BITFAR, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_JUMPS, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (c.cmov_max_ops > 7 ? 7u : (uint32_t)c.cmov_max_ops) | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & (TGT_BMI1 | TGT_BMI2)) == (TGT_BMI1 | TGT_BMI2) ? 0x200u : 0u); }
@@ -322,7 +323,12 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
             if (!(o.aux & VX_MEM) ? (v.xdef | v.gdef) != 0u : (!v.store && v.xdef != 0u && (o.flags & 0x30u) == 0u && ((o.r2 == RBP && !(o.aux & VX_IDX)) || vec_is_const_load(o.aux)))) d.prop = O2P_PURE;
             break;
         }
-        default: // IR_ASM_BARRIER, IR_INLINE_ASM, IR_RAW_BYTES, anything new
+        case IR_ASM_BARRIER: case IR_INLINE_ASM: case IR_RAW_BYTES:
+            if (!ir_asm_known(o)) { d.prop = O2P_BAIL; break; }
+            d.use = o.aux & 0xFFFFu; d.def = (o.aux >> 16) | O2_FLAGS;
+            if (o.r2 & IR_ASM_XMM) { d.use |= O2_XMM_ALL; d.def |= O2_XMM_ALL; }
+            d.prop = (o.r2 & IR_ASM_REGS) ? 0u : (O2P_CALL | O2P_STACK); break;
+        default: // anything new
             d.prop = O2P_BAIL; break;
     }
     if (ir_has_idx(o)) d.use |= O2_G(ir_idx_reg(o));
@@ -379,7 +385,7 @@ constexpr O2Du o2_dsc_probe(uint8_t op, uint8_t r1, uint8_t r2, uint8_t fl, uint
 // far predicts; a difference is either one of the five known conditions or makes the op slow.
 constexpr O2Dsc o2_dsc_of(uint8_t op) {
     const O2Dsc slow{O2D_SLOW, 0u, 0u};
-    if (op == IR_VEX || op == IR_X87 || op == IR_FPC) return slow;   // (vec_du() is not a constant expression; r1 of IR_X87 is no register)
+    if (op == IR_VEX || op == IR_X87 || op == IR_FPC || ir_is_asm(op)) return slow;   // (vec_du() is not a constant expression; r1 of IR_X87 is no register)
     const uint32_t VA = O2_G(8) | O2_G(9) | o2_x(8) | o2_x(9), VB = O2_G(10) | O2_G(11) | o2_x(10) | o2_x(11);
     const O2Du a = o2_dsc_probe(op, 8, 9, 0, 0u, 1ull), b = o2_dsc_probe(op, 10, 11, 0, 0u, 1ull);
     if ((a.prop & O2P_BAIL) || (a.def & ~VA) != (b.def & ~VB) || (a.use & ~VA) != (b.use & ~VB) || a.prop != b.prop) return slow;
@@ -1749,6 +1755,7 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                 res_zx = true; break;
             case IR_CALL_SYM: case IR_REP_MOVSB: case IR_REP_STOSB: case IR_X87:
                 V.mem_clear(); break;
+            case IR_INLINE_ASM: case IR_RAW_BYTES: case IR_ASM_BARRIER: if (!(o.r2 & IR_ASM_REGS)) V.mem_clear(); break;
             // loop vectoriser: a vector store through a pointer may hit any address-taken local.
             // (Deliberately one test and nothing else: see docs/vectorize.md, "A fragile spot".)
             case IR_VEX: if (o.aux & VX_STORE) V.mem_clear(); else if (vec_zx32(o.aux)) res_zx = true; break;
@@ -5422,7 +5429,7 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
         if (du.prop & O2P_BAIL) { my |= 1u; break; }
         if (du.prop & O2P_CALL) {
             if (o.op == IR_CALL_R64 && (o.r1 == RBP || o.r1 == RSP)) { my |= 1u; break; }
-            my |= 4u;
+            if (!ir_is_asm(o.op)) my |= 4u;             // (an asm statement calls nobody: no alignment of the stack for it)
             continue;
         }
         const uint32_t sp = (du.use | du.def) & (O2_G(RSP) | O2_G(RBP));
@@ -6329,10 +6336,10 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     // (again: an `int` that is the place is a plain copy only now, and a value in the frame is part of the compare by now)
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
     if (sw2 & O2_SW_BITSEL) {
-        obs_stage(sy, ops, n, L, P, c_s, c_e);
+        obs_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_BITFAR) != 0u, fm);
         // again with the lanes' parts shifted by half: a choice that lay across a boundary was not seen
         const uint32_t ch = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5), h = ch >> 1;
-        if (n > ch) { const uint32_t a = lane ? lane * ch - h : 0u, b = lane == 31u ? n : (lane + 1u) * ch - h; obs_stage(sy, ops, n, L, P, a < n ? a : n, b < n ? b : n); }
+        if (n > ch) { const uint32_t a = lane ? lane * ch - h : 0u, b = lane == 31u ? n : (lane + 1u) * ch - h; obs_stage(sy, ops, n, L, P, a < n ? a : n, b < n ? b : n, (sw2 & O2_SW_BITFAR) != 0u, fm); }
     }
     if (sw2 & O2_SW_FPCONST) o2w_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FMA) o2y_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_CONTRACT) != 0u);
@@ -6448,7 +6455,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         if (ops[i].op == IR_RET && (ret_use & O2_FLAGS) && (passes & 1024u) && !(sw2 & O2_SW_RESUME)) ops[i].aux = ret_use;
         O2Du du = o2_du(ops[i]);
         if (du.prop & O2P_BAIL) my_bail = 1u;
-        if ((du.prop & O2P_CALL) && !(sw2 & O2_SW_RESUME)) { ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS; du = o2_du(ops[i]); }
+        if ((du.prop & O2P_CALL) && !ir_is_asm(ops[i].op) && !(sw2 & O2_SW_RESUME)) { ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS; du = o2_du(ops[i]); }
         // (after aux is final: the cached transfer function of a CALL / RET depends on it)
         P[i] = o2_pre(ops[i], du, n);
         L[i] = 0u;
@@ -6617,6 +6624,10 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             O2_CHECK_KEEP(1u);
             O2_CHECK_LIVE(O2CHK_MEM);
         }
+        // Settled jumps (gpu_ir_jumps.cuh) go over ops whose results L says nobody reads: so here, where L still covers the code. The value pass below puts one
+        // register in the place of another (`cmp eax, 3` becomes `cmp esi, 3`) and does not enter that in L (until 01-01 the stage stood behind it: wrong code).
+        bool jumped = false;
+        if (round >= 1 && S != nullptr && (passes & 256u) && (sw2 & O2_SW_JUMPS)) jumped = ojt_stage(sy, ops, L, S, n, c_s, c_e);
         if (round <= 1) {
             if (round == 1 && S != nullptr && (passes2 & O2B_SPLIT)) { o2_unreach_stage(sy, lane, ops, n, L, P, S, c_s, c_e); sy.sync(); }
             // (after the value pass of round 0 has put every frame address into one `lea`; the one of this
@@ -6710,7 +6721,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                     }
                 }
                 sy.sync();
-                if (S != nullptr && (sw2 & O2_SW_JUMPS) && ojt_stage(sy, ops, L, S, n, c_s, c_e)) rem_late++;
+                if (jumped) rem_late++;
                 const uint32_t nsel = o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes, passes2);
                 rem_late += nsel;
                 // A select reads all 64 bits of a register that nobody read so far (the arm's value in a fresh one): what was found above no longer

@@ -192,6 +192,14 @@ enum TgtIsa : uint32_t {
     TGT_FP_CONTRACT = 1u << 20,   // nor this: a*b+c may become one fused operation (-ffp-contract=fast and what implies it; needs TGT_FMA)
     TGT_JTAB_MOVE = 1u << 19,     // and a dispatch block that one jump alone leads to stands in the place of that jump (jtab_line=2)
 };
+// An asm statement (IR_INLINE_ASM, IR_RAW_BYTES, IR_ASM_BARRIER) whose effects are known: r2 = IR_ASM_KNOWN | IR_ASM_*, aux = the general registers it
+// reads | those it writes << 16 (its clobbers too). It always overwrites the flags. To the passes it is a call with registers of its own: it may read and
+// write all memory that a callee could reach; one with IR_ASM_REGS touches registers only. r2 = 0: nothing is known, and no pass runs on the function
+// (kernel code; `asm goto`; rsp, rbp or a callee-saved register among its registers; labels, sections or the stack in its text).
+#define IR_ASM_KNOWN 0xA0u
+#define IR_ASM_XMM   1u       // it reads or writes XMM registers: counts as all of them
+#define IR_ASM_REGS  2u       // no memory, not volatile
+
 // Transforms of the code generator that can be switched off (TargetCfg::fe_off; GPUCC_FE_OFF=<number>).
 enum FeOff : uint16_t {
     FE_NO_EXTERN_INLINE = 1u << 0,   // keep calls of functions with external linkage (also set by -fPIC: they may be replaced at load time)
@@ -204,8 +212,9 @@ enum FeOff : uint16_t {
     FE_NO_WIDER_INLINE  = 1u << 7,   // the limits for inlining without their two exceptions: tables count as code, and recursive functions have the same limit as others
     FE_NO_RET_LAYOUT    = 1u << 9,   // `if (c) return x;` in a loop stays in the loop's code
     FE_NO_ONCE_INLINE   = 1u << 10,  // a static function that is used once, in a call, has the same limits for inlining as others
-    FE_NONPIE           = 1u << 12,  // (no transform) the program is not position-independent: see cli_nonpie() and O2_SW_ABSMEM
+    FE_NONPIE           = 1u << 13,  // (no transform) the program is not position-independent: see cli_nonpie() and O2_SW_ABSMEM
     FE_NO_LABEL_TABLE   = 1u << 11,  // `goto *tab[i]` loads the label's number from tab and dispatches on that
+    FE_NO_ASM_OPT       = 1u << 12,  // a function with an asm statement is not optimised (what the statement reads and writes is not written down, see IR_ASM_KNOWN)
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {

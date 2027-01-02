@@ -29,16 +29,19 @@
 #define O2U_SEEN 0x40000000u
 enum : uint32_t { O2U_A_KEEP = 0u, O2U_A_DEAD, O2U_A_LOAD, O2U_A_STORE };
 
-// The plain operations: 0 no, 1 a copy, 2 r1 = f(r2), 3 r1 = f(r1, r2), 4 r1 = f(r1, constant), 5 address with index, 6 address without
+// The plain operations: 0 no, 1 a copy, 2 r1 = f(r2), 3 r1 = f(r1, r2), 4 r1 = f(r1, constant), 5 address with index, 6 address without (and r1 = r2 * constant),
+// 7 is taken below, 8 r1 = f(r1, cl)
 __device__ __forceinline__ uint32_t o2u_form(const IrOp& o) {
     switch (o.op) {
         case IR_MOV_RR64: return 1u;
         case IR_MOVSXD_RR: case IR_MOV_RR32: case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16: return 2u;
-        case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_IMUL_RR64:
+        case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_IMUL_RR64: case IR_XOR_RR64: case IR_XOR_RR32: case IR_SHLX64: case IR_SHRX64: case IR_SARX64: case IR_SHLX32: case IR_SHRX32: case IR_SARX32:
         case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_IMUL_RR32: return 3u;
         case IR_ADD_RI64: case IR_SUB_RI64: case IR_AND_RI64: case IR_OR_RI64: case IR_ADD_RI32: case IR_SUB_RI32: case IR_AND_RI32: case IR_OR_RI32:
-        case IR_XOR_RI64: case IR_XOR_RI32: case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: return 4u;
+        case IR_XOR_RI64: case IR_XOR_RI32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32:
+        case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: return 4u;
         case IR_IMUL_RRI64: case IR_IMUL_RRI32: return 6u;       // (x / 10000 and x % 10000: the quotient once)
+        case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32: return 8u;
         case IR_LEA_IDX: return ir_has_idx(o) && o.r2 != RBP && o.r2 != RSP && ir_idx_reg(o) != RBP ? 5u : 0u;
         case IR_LEA: return !ir_has_idx(o) && o.r2 != RBP && o.r2 != RSP ? 6u : 0u;
         default: return 0u;
@@ -61,6 +64,7 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
         else if (f == 3u) { a = vn[o.r1 & 15u]; b = vn[o.r2 & 15u]; len += rl[o.r1 & 15u] + rl[o.r2 & 15u]; }
         else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64 || o.op == IR_SHL_I32 || o.op == IR_SHR_I32 || o.op == IR_SAR_I32) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
         else if (f == 5u) { a = vn[o.r2 & 15u]; b = vn[ir_idx_reg(o)]; c = (uint32_t)im; key |= (uint32_t)ir_idx_scale(o) << 8; len += rl[o.r2 & 15u] + rl[ir_idx_reg(o)]; }
+        else if (f == 8u) { a = vn[o.r1 & 15u]; b = vn[RCX]; len += rl[o.r1 & 15u] + rl[RCX]; }
         else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
         else if ((o.op == IR_LEA_RIP_RELOC || o.op == IR_MOV_RIP_GOT) && !(o.flags & 0x30u)) { f = 12u; a = (uint32_t)o.imm; b = o.r2; c = o.aux; len = 0u; }   // (for o2u_same: the same object, the same number)
         else if (o.op == IR_MOV_RM64 && o.r2 == RBP && !ir_has_idx(o) && im < -(int64_t)frame0 && (o.flags & 0x30u) == 0u) { f = 7u; a = hver; c = (uint32_t)im; }   // a hoisted value: no address leads there

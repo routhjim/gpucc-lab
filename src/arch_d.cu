@@ -1754,6 +1754,37 @@ __global__ void k_mark_noinline(TokenStreamSoA ts, uint32_t n_tok, const TuDesc*
     }
 }
 
+// May a helper with this asm statement be put into its callers? Only one that the optimizer will know everything about there (IR_ASM_KNOWN): judged by its
+// strings, and no in case of doubt, because one unknown statement keeps the optimizer out of the whole caller.
+static __device__ __noinline__ bool asm_stmt_plain(const uint8_t* __restrict__ kind, const uint32_t* __restrict__ off, const uint32_t* __restrict__ len, const char* __restrict__ src, uint32_t p, uint32_t e) {
+    uint32_t q = p + 1u;
+    while (q <= e && __ldg(kind + q) != TK_LPAREN) { if (__ldg(kind + q) == TK_GOTO || __ldg(kind + q) == TK_SEMI) return false; q++; }
+    int d = 1, part = 0;
+    for (q++; q <= e && d > 0; q++) {
+        const uint8_t k = __ldg(kind + q);
+        if (k == TK_LPAREN) d++;
+        else if (k == TK_RPAREN) d--;
+        else if (k == TK_COLON && d == 1) part++;
+        if (k != TK_STR || d != 1) continue;
+        const char* s = src + __ldg(off + q); const uint32_t l = __ldg(len + q);
+        if (l > 400u) return false;
+        for (uint32_t i = 1u; i + 1u < l; i++) {
+            const char c = s[i], n = s[i + 1u], b = s[i - 1u];
+            if ((part == 1 || part == 2) && c == 'b') return false;                                                      // rbx is its caller's
+            if (c == 'b' && (n == 'x' || n == 'p')) return false;
+            if (c == 's' && n == 'p') return false;
+            if (c == 'r' && n == '1' && s[i + 2u] >= '2' && s[i + 2u] <= '5') return false;
+            if (c == 'p' && ((n == 'u' && s[i + 2u] == 's') || (n == 'o' && s[i + 2u] == 'p' && s[i + 3u] != 'c'))) return false;      // push, pop
+            if (c == 'c' && n == 'a' && s[i + 2u] == 'l') return false;
+            if (c == 'r' && n == 'e' && s[i + 2u] == 't') return false;
+            if (c == 'l' && n == 'e' && s[i + 2u] == 'a' && s[i + 3u] == 'v') return false;
+            if (c == '.' && n >= 'a' && n <= 'z') return false;
+            if (c == ':' && !(b >= '0' && b <= '9')) return false;
+        }
+    }
+    return d == 0;
+}
+
 // Stage A1 (ZERO STACK): detects `is_inline_asm == 1` (TK_ASM) and trivial `is_inline_asm == 2`
 // ONLY on functions that are ACTUALLY directly called somewhere in their TU (`d_job_alive[jid] & 4u`)!
 __global__ void k_classify_trivial(
@@ -2003,7 +2034,7 @@ __global__ void k_classify_trivial(
                         if ((k == TK_INT && __ldg(f_val + q) > INL5_ONCE_ARRAY) || k == TK_SHL || k == TK_SIZEOF) big_arr = true;
                     }
                 }
-                if (ak == TK_ASM) facts |= INLF_ASM;
+                if (ak == TK_ASM && ((env.tgt.fe_off & FE_NO_ASM_OPT) || !asm_stmt_plain(f_kind, f_off, f_len, f_src, ap, body_e))) facts |= INLF_ASM;
                 else if (ak == TK_THREAD) facts |= INLF_STATIC_LOC;
                 else if (ak == TK_STATIC) {
                     // `static const T name[...] = ...` (no pointer declarator) is a read-only table: every inlined
@@ -7751,7 +7782,7 @@ static bool arch_d_backend_pass(
         // GPUCC_SXDEF=0: an `int` index is sign-extended at every use (gpu_ir_sxdef.cuh)
         static const uint32_t s_sxdef = []() { const char* e = getenv("GPUCC_SXDEF"); return (e && atoi(e) == 0) ? 0u : O2_SW_SXDEF; }();
         // GPUCC_BITSEL=0: `if (code & mask) ++i;` keeps its branch (gpu_ir_bitsel.cuh); so it does when the target wants no conditional moves
-        static const uint32_t s_bsel = []() { const char* e = getenv("GPUCC_BITSEL"); return (e && atoi(e) == 0) ? 0u : O2_SW_BITSEL; }();
+        static const uint32_t s_bsel = []() { const char* e = getenv("GPUCC_BITSEL"); return (e && atoi(e) == 0) ? 0u : (e && atoi(e) == 1) ? O2_SW_BITSEL : O2_SW_BITSEL | O2_SW_BITFAR; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
         // GPUCC_JUMPS=0: a jump to a question that is settled on the way stops there (gpu_ir_jumps.cuh)

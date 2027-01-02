@@ -265,7 +265,7 @@ __device__ __noinline__ void obo_stage(SY& sy, uint32_t lane, IrOp* __restrict__
             else if (lead || i == 0u || (!obo_entry(ops[i - 1u]) && ops[i - 1u].op != IR_JTAB)) bad = true;
         }
         // (A function with an IR_RIPMEM, an access to a global by name, stays as it is too: taking those gained nothing in the mean and made TSVC Packing 1.8 times slower, docs/causes.md.)
-        if (((o2_du(o).prop & O2P_BAIL) && o.op != IR_ABSMEM) || o.op == IR_CLABEL || o.op == IR_INLINE_ASM || o.op == IR_ASM_BARRIER || o.op == IR_RAW_BYTES) bad = true;
+        if (((o2_du(o).prop & O2P_BAIL) && o.op != IR_ABSMEM) || o.op == IR_CLABEL) bad = true;
         if (o.op == IR_JTAB && (i + 1u >= n || !obo_entry(ops[i + 1u]))) bad = true;
         cnt += lead ? 1u : 0u; L[i] = cnt;
     }
