@@ -47,7 +47,20 @@ State 2027-01-01: every function of SSE to SSE4.2, AES, PCLMUL, POPCNT, LZCNT, B
 
 CRC: gcc joins two exclusive ors into one `vpternlog` (AVX-512), 5 cycles a step instead of 6. Dot product: gcc fuses `_mm_mul_pd` and `_mm_add_pd`; gpucc does so only for scalars, and only with `-ffp-contract=fast`.
 
-`tests/hip/mm_kernels32.c` (AVX2, FMA, BMI), million cycles / instructions for 10000 rounds: TABLE32
+`tests/hip/mm_kernels32.c` (AVX2, FMA, BMI), million cycles / instructions for 10000 rounds:
+
+| | gcc | gpucc |
+|---|---|---|
+| dot product, 4 fused sums | 20.7 / 28.5 | 21.6 / 49.9 |
+| saxpy, fused | 6.8 / 31.0 | 11.0 / 47.2 |
+| memchr | 10.7 / 26.0 | 11.1 / 26.8 |
+| bit count by table | 17.6 / 61.9 | 24.0 / 78.1 |
+| bytes to words and back | 36.9 / 123.2 | 42.2 / 175.2 |
+| Mandelbrot | 97.4 / 140.4 | 99.9 / 161.4 |
+| 4x4 matrices | 27.2 / 72.0 | 30.0 / 177.7 |
+| ChaCha rounds | 90.2 / 170.4 | 90.5 / 141.2 |
+| BMI and crc32 | 232.6 / 655.6 | 291.1 / 779.3 |
+
 `arch/x86/quants.c` of ggml (26 dot products with AVX2, same results as gcc -O3 but for one that gcc fuses): cycles 1.1 to 7 times gcc's, see below.
 
 ## Tests
