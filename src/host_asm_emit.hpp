@@ -219,6 +219,8 @@ static inline void emit_ir_func_body(
             case IR_ROT16: app_rr(o.r2 ? "rorw" : "rolw", "%cl", reg16(o.r1)); break;
             case IR_ROT32: app_rr(o.r2 ? "rorl" : "roll", "%cl", reg32(o.r1)); break;
             case IR_ROT64: app_rr(o.r2 ? "rorq" : "rolq", "%cl", reg64(o.r1)); break;
+            case IR_CMP8_RI: if ((uint8_t)o.imm == 0u) app_rr("testb", reg8(o.r1), reg8(o.r1)); else app_ri("cmpb", (int32_t)(int8_t)(uint8_t)o.imm, reg8(o.r1)); break;
+            case IR_CMP8_RR: app_rr("cmpb", reg8(o.r2), reg8(o.r1)); break;
             case IR_BLSR64: case IR_BLSR32: {
                 const bool w = o.op == IR_BLSR64;
                 out.append("\tblsr ", 6); out.append(w ? reg64(o.r2) : reg32(o.r2)); out.append(", ", 2); out.append(w ? reg64(o.r1) : reg32(o.r1)); out.push_back('\n');
@@ -1051,7 +1053,7 @@ static inline bool assemble_mini_funcs_inproc(
                 case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
                 case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
                 case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
-                case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32: case IR_BLSR64: case IR_BLSR32: case IR_ROT16: case IR_ROT32: case IR_ROT64:
+                case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32: case IR_CMP8_RI: case IR_CMP8_RR: case IR_BLSR64: case IR_BLSR32: case IR_ROT16: case IR_ROT32: case IR_ROT64:
                     ir_emit_target_op(enc, o); break;   // instruction-set extensions of the target (ir_target_select)
                 case IR_ROL32_I:   enc.rol_i(false, o.r1, o.r2); break;
                 case IR_ROL64_I:   enc.rol_i(true, o.r1, o.r2); break;

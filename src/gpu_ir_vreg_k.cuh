@@ -28,8 +28,8 @@ __global__ void k_vreg_clear(IrFuncMeta* __restrict__ d_meta, uint32_t num_jobs)
 struct VrArgs {
     IrOp* ir; IrFuncMeta* meta; uint32_t* L; O2Pre* pre; uint32_t* slot; uint32_t* facts; uint32_t* arena; uint32_t* ctl;
     uint32_t* work; uint32_t warp_works;   // O2S_WORK words per warp (4 * blocks of them), then per block
-    uint32_t sw;                          // O2_SW_* for k_vreg_rest
-    uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi, sw2;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
+    uint64_t sw;                          // O2_SW_* for k_vreg_rest
+    uint32_t passes, passes2, tgt, mode, big_min, num_jobs, lo, hi; uint64_t sw2;   // lo, hi: only jobs in [lo, hi) (GPUCC_VREGS_LO / _HI, for bisecting)
 };
 
 // One function, the stage.
