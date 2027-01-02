@@ -1,4 +1,4 @@
-// Named objects in registers across the whole function (GPUCC_GLOBSLOT=1): stores in the arms of an `if`, constants through several names, loads in front of
+// Named objects in registers across the whole function (GPUCC_GLOBSLOT=0 switches them off): stores in the arms of an `if`, constants through several names, loads in front of
 // loops; and the look-alikes where the memory must be read or written: pointers, aliases, volatile, atomics, calls, asm, longjmp, overlapping accesses.
 #include <setjmp.h>
 #include <signal.h>
@@ -49,10 +49,23 @@ N int str(int v) { gs.d[0] = v; if (v & 1) gs.d[0] = 'z'; int r = strlen(gs.d); 
 N int many(int v) { ga = v; gb = v + 1; gc = v + 2; ax = v; bx = v + 3; cx = v ^ 5; dx = v * 3; si = v - 1; tmp = v >> 1; st = v; gu = v; gl = v; if (v & 1) { ga = gb; gc ^= ax; bx += cx; dx -= si; tmp++; st += gu; gl--; }
     return ga + gb * 2 + gc * 3 + ax * 4 + bx * 5 + cx * 6 + dx * 7 + si * 8 + tmp * 9 + st * 10 + (int)gu * 11 + (int)gl * 12; }
 #define T(e) do { int r_ = (e); printf("%s %d | %d %d %d %d %d %d %d %d %ld %d %d %d\n", #e, r_, ga, gb, gc, ax, bx, cx, dx, si, gl, c8, s16, arr[3]); } while (0)
+// A register copied, then changed, and the change brought back by the loop: the copy is not the constant from in front of the loop (wrong code until 2027-01-01)
+N int cp1(int n) { int i = 0, x, r = 0; ga = n; for (;;) { x = i; i = 1; r++; if (r < n) continue; break; } ga += x; return ga + r * 10; }
+N int cp2(int n) { short i = 3; int r = 0; ga = 1; while (i--) { ga += i; if (i == n) break; r++; } ga ^= i; return ga * 100 + r; }
+N int cp3(int n) { int a = 0, b = 0, r = 0; do { b = a; a = 7; if (n & 1) ga++; r += b; } while (--n > 0); gb = b; ga = gb; return r * 100 + b + ga; }
+N int cp4(int n) { unsigned char i = 1, x = 0; ga = 5; while (i--) { x = i; ga += x; if (n-- > 2) { i = 5; n = 0; } } gb = x; return ga * 10 + gb + i; }
+N int cp5(int n) { int a = 1, b = 2, t, r = 0; ga = 3; while (n-- > 0) { t = a; a = b; b = t; if (n & 2) ga += t; r = r * 2 + t; } gb = b; return r * 100 + a * 10 + gb + ga; }
+// A zero (made by `xor`, which writes the flags) between a comparison and the choice that reads it (wrong code until 2027-01-01)
+N long fl1(int a, int v) { struct { char a; unsigned long d; } r = { 0 }; union { unsigned long q; int i[2]; } u = { .q = 0x0123456789ABCDEFul }; if (v & 1) ga++; return ((u.i[0] ? a : r.d) >= 511) * 2 + (v > 3 ? r.d : a) + r.a; }
+N int fl2(int a, int v) { ga = 0; gb = 0; if (v & 1) gc++; int x = ga, y = gb, r = a > v ? x : a; r += a == v ? y : v; r = a < 7 ? ga : r; ga = r; return r * 3 + gb; }
+// An object that may not exist is not read in front of the loop
+extern int nowhere __attribute__((weak));
+N int weakl(int n) { int r = 0; for (int i = 0; i < n; i++) { if (&nowhere) r += nowhere; r += i; } return r; }
 int main(void) {
     signal(SIGUSR1, onsig);
     for (int k = 0; k < 40; k++) { tab[k & 15] += k * 1000; code(); } printf("%d %d %d %d %d %d %d %d %d\n", ax, bx, cx, dx, si, tmp, x1a2, res, ix);
     for (int v = 0; v < 8; v++) { sel = v; T(arms(v)); T(armp(v)); T(arma(v)); T(armw(v)); T(armc(v)); T(armv(v)); T(armt(v)); T(armasm(v)); T(uni(v)); T(mem(v)); T(idx(v, v * 3)); T(idx(3, v)); T(idx(2, v)); T(ext8(v * 31 - 90)); T(cst(v));
-        T(loopr(v * 3)); T(loopw(v * 2)); T(loop2(v)); T(loopc(v * 5)); T(loopp(v * 4)); T(zero(v)); T(nest(v)); T(before(v)); T((int)addr(v)); T(dw(v)); T(jump(v)); T(sig(v)); T(sw(v)); T(go(v)); T(dbl(v)); T(farr(v, 9)); T(rd(v)); T(dead(v & 1)); T(str('a' + v)); T(many(v * 7)); }
+        T(loopr(v * 3)); T(loopw(v * 2)); T(loop2(v)); T(loopc(v * 5)); T(loopp(v * 4)); T(zero(v)); T(nest(v)); T(before(v)); T((int)addr(v)); T(dw(v)); T(jump(v)); T(sig(v)); T(sw(v)); T(go(v)); T(dbl(v)); T(farr(v, 9)); T(rd(v)); T(dead(v & 1)); T(str('a' + v)); T(many(v * 7));
+        T(cp1(v)); T(cp2(v)); T(cp3(v)); T(cp4(v)); T(cp5(v)); T(weakl(v)); T((int)fl1(v * 200, v)); T(fl2(v, 4)); T(fl2(v * 3, v)); }
     printf("%d %d\n", (int)hits, memcmp(&gs, "", 1)); return 0;
 }
