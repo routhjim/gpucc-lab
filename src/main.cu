@@ -148,7 +148,7 @@ struct CliOpts {
     bool std_c23 = false;          // -std=gnu23 ...
     bool no_warnings = false;      // -w
     std::vector<std::pair<std::string, std::string>> prefix_map;      // -ffile-prefix-map=old=new, -fmacro-prefix-map=
-    std::string gnuc = getenv("GPUCC_GNUC") ? getenv("GPUCC_GNUC") : "";      // -fgnuc-version=4.2.1: the gcc this compiler says it is; "0" or nothing: none
+    std::string gnuc = [] { const char* e = getenv("GPUCC_GNUC"); const std::string v = e ? e : "4.2.1"; return v == "0" ? std::string() : v; }();      // -fgnuc-version=4.2.1: the gcc whose extensions programs may count on (docs/real-projects.md); "0" or empty: none
     bool pp_only = false, pp_markers = true;      // -E, without -P
     bool deps = false, deps_only = false, dep_no_sys = false, dep_phony = false;      // -MD; -M; -MM and -MMD; -MP
     std::string dep_file, dep_link; std::vector<std::string> dep_targets, sys_dirs, as_flags;      // -MF; the program, if the same command links it; -MT and -MQ, as they go into the file; -isystem
