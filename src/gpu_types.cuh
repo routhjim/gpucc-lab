@@ -711,7 +711,7 @@ __device__ inline bool ty_in_st0(const TuEnv& env, uint32_t tid, int depth = 0) 
 struct SysvClass {
     uint8_t lo; // bytes [0..7]
     uint8_t hi; // bytes [8..15]
-    uint8_t n_eightbytes; // 0 if MEM, 1 if <=8B, 2 if 9..16B. hi == SYSV_SSEUP: all of it is in one vector register
+    uint8_t n_eightbytes; // 0 if MEM, 1 if <=8B, 2 if 9..16B, 4 for a YMM register. hi == SYSV_SSEUP: all of it is in one vector register
 };
 
 __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t base_off, uint8_t cls[2], int depth = 0) {
@@ -731,7 +731,7 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
         }
         return;
     }
-    if (t.kind == TY_VEC) {                     // (one of 32 bytes: see classify_sysv_agg)
+    if (t.kind == TY_VEC) {                     // (one of 32 bytes: see sysv_ymm)
         if (base_off >= 16u) return;
         for (uint32_t eb = base_off / 8u, k = 0; eb < 2u && k < 2u; eb++, k++) {
             const uint8_t c = k ? SYSV_SSEUP : SYSV_SSE;
@@ -753,9 +753,32 @@ __device__ inline void sysv_merge_field(const TuEnv& env, uint32_t tid, uint32_t
     }
 }
 
+// A vector of 32 bytes, or a structure or union with nothing else in the eightbytes behind the first and nothing of class INTEGER in that one
+// (SSE, SSEUP, SSEUP, SSEUP): a YMM register. vec: one was found.
+__device__ inline bool sysv_ymm(const TuEnv& env, uint32_t tid, uint32_t off, bool& vec, int depth = 0) {
+    if (depth > 8 || tid >= env.max_types) return false;
+    const TypeRec& t = env.types[tid];
+    if (t.size == 0u) return true;
+    if (t.kind == TY_VEC) { if (t.size == 32u) vec = true; return off == 0u; }
+    if (t.kind == TY_STRUCT || t.kind == TY_UNION) {
+        for (uint32_t i = 0; i < t.members_count && t.members_start + i < env.max_fields; i++) {
+            const FieldRec& f = env.fields[t.members_start + i];
+            if (!sysv_ymm(env, f.type_id, off + f.offset, vec, depth + 1)) return false;
+        }
+        return true;
+    }
+    if (t.kind == TY_ARRAY) {
+        const uint32_t es = env.types[t.base].size;
+        for (uint32_t i = 0; i < t.array_len; i++) if (!sysv_ymm(env, t.base, off + i * es, vec, depth + 1)) return false;
+        return true;
+    }
+    return (t.kind == TY_F32 || t.kind == TY_F64 || t.kind == TY_F16) && off < 8u;
+}
+
 __device__ inline SysvClass classify_sysv_agg(const TuEnv& env, uint32_t tid) {
     const TypeRec& t = env.types[tid];
     if (t.size == 0) return {SYSV_NO_CLASS, SYSV_NO_CLASS, 0};
+    if (t.size == 32u && (env.tgt.isa & TGT_AVX2)) { bool vec = false; if (sysv_ymm(env, tid, 0u, vec) && vec) return {SYSV_SSE, SYSV_SSEUP, 4}; }
     if (t.size > 16) return {SYSV_MEM, SYSV_MEM, 0};
     uint8_t cls[2] = {SYSV_NO_CLASS, SYSV_NO_CLASS};
     sysv_merge_field(env, tid, 0, cls);

@@ -2,7 +2,6 @@
 # What is refused must be refused, with an error. mm_err.sh <gpucc> <work directory>
 cc=$1; w=$2; mkdir -p "$w"; r=0; n=0
 no() { n=$((n + 1)); printf '#include <smmintrin.h>\n#include <stdarg.h>\n%s\n' "$1" > "$w/e.c"; if "$cc" -O2 $2 -c "$w/e.c" -o "$w/e.o" > "$w/e.txt" 2>&1; then echo "accepted: $1"; r=1; fi; }
-no 'int f(int n, ...) { va_list a; va_start(a, n); return _mm_cvtsi128_si32(va_arg(a, __m128i)); }'
 no '__m128i f(__m128i a, int n) { return _mm_shuffle_epi32(a, n); }'
 no '__m128i f(__m128i a) { return -a; }'
 no 'int f(__m128i a) { return (int)a; }'

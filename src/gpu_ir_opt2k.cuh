@@ -195,7 +195,7 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uin
         if (q.flags & 0x30u) return false;
         const bool defA = (dq.def & bA) != 0u, useA = (dq.use & bA) != 0u;
         if (defA && !zchk) { if (!o2k_zx32_def(q)) return false; zchk = true; }
-        if (defA && xm && q.op == IR_VEX && !busy && !(VX_FLAGS(vec_insn_info(VX_AUX_INSN(q.aux))) & VXF_FMA)) {
+        if (defA && xm && q.op == IR_VEX && !busy && vec_names_d(q.aux) && !(VX_FLAGS(vec_insn_info(VX_AUX_INSN(q.aux))) & VXF_FMA)) {
             // the head, which may read A and B: the register it writes is a field of its own
             if (apply) { ops[k].r1 = B; ops[i].op = IR_NOP; }
             return true;
