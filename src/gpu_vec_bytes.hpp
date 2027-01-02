@@ -479,6 +479,7 @@ inline bool Rewriter::byte_gen(bool keep_last, int copies, int low, std::string&
 // narrow: every element has 1 or 2 bytes and the work is done in lanes of that size. Otherwise after everything else failed: only counts and flags.
 inline bool Rewriter::byte_loop(bool keep_last, std::string& vec, bool narrow) {
     byte_on = false;
+    avg_mode = slim_mode = word_mode = word_both = quarter = sad_mode = two_mode = false;      // (left from the loop before, `word_mode` made stores of 8 bytes of 32)
     if (!opt.bytes || uses_counter || refs.empty()) return false;
     const std::string why0 = why;
     if (var.compare(0, 5, "__gvr") == 0) { if (keep_last) return false; for (auto& ir : irefs) if (ir.stored) return false; }      // (the upward copy of a downward loop, as in loop())
