@@ -160,6 +160,7 @@ enum IrOpcode : uint8_t {
     IR_RIPMEM,                           // a load, store or operation with a memory operand at [rip + symbol + disp]: see ir_ripmem_plain
     IR_BLSR64, IR_BLSR32,                // BMI1: r1 = r2 & (r2 - 1) (src/gpu_ir_latefold2.cuh)
     IR_ROT16, IR_ROT32, IR_ROT64,        // r1 rotated by CL to the left (r2 = 0) or right (1); 16 bits: the rest of r1 stays, 32: zero-extended
+    IR_CMP8_RI, IR_CMP8_RR,              // the low 8 bits of r1 compared with the constant imm, with those of r2 (src/gpu_ir_cmpjmp.cuh)
     IR_ABSMEM,                           // the same at [symbol + index * 2^scale + disp], in programs that are not position-independent (gpu_ir_ripmem.cuh)
     IR_FPC                               // xmm r1 = xmm r1 <r2: an operation FPC_*> the constant imm, which stands behind the function's code
 };
@@ -396,6 +397,14 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
         case IR_ROT16: e.emit8(0x66); // fall through
         case IR_ROT32: case IR_ROT64: e.rex(o.op == IR_ROT64, 0, 0, o.r1); e.emit8(0xD3); e.modrm(3, (uint8_t)(o.r2 & 1u), o.r1); return true;
         case IR_BLSR64: case IR_BLSR32: ir_emit_vex_gpr(e, 2, 0, o.op == IR_BLSR64, 0xF3, 1, o.r1, o.r2); return true;
+        case IR_CMP8_RI: case IR_CMP8_RR: {
+            const bool zero = o.op == IR_CMP8_RI && (uint8_t)o.imm == 0u; const uint8_t r = o.op == IR_CMP8_RR ? o.r2 : zero ? o.r1 : (uint8_t)0;
+            const uint8_t x = (uint8_t)((r >= 8u ? 4u : 0u) | (o.r1 >= 8u ? 1u : 0u));
+            if (x || r >= 4u || o.r1 >= 4u) e.emit8((uint8_t)(0x40u | x));        // (without it 4 to 7 are ah to bh)
+            e.emit8(zero ? 0x84 : o.op == IR_CMP8_RR ? 0x38 : 0x80); e.modrm(3, zero || o.op == IR_CMP8_RR ? r : (uint8_t)7, o.r1);
+            if (!zero && o.op == IR_CMP8_RI) e.emit8((uint8_t)o.imm);
+            return true;
+        }
         case IR_RORX_RM64: case IR_RORX_RM32: {   // VEX.LZ.F2.0F3A F0 /r ib with a memory operand
             const uint8_t ix = (e.idx_reg != 0xFFu) ? e.idx_reg : (uint8_t)0;
             e.emit8(0xC4);
@@ -1919,7 +1928,7 @@ __global__ void k_arch_d_opt_regalloc(
     uint32_t opt2_passes2 = O2B_DEFAULT,                   // GPUCC_OPT2B (see O2B_* in gpu_ir_opt2.cuh)
     uint32_t opt2_tgt = 4u,                                // o2_target_word()
     uint32_t* __restrict__ d_ir_facts = nullptr,           // F: one word per op of the IR arena (IRF_*), or null
-    uint32_t opt2_sw = 0u)                                 // O2_SW_*
+    uint64_t opt2_sw = 0u)                                 // O2_SW_*
 {
     __shared__ OptWarpSmem s_warps[4];
     uint32_t warp_id = threadIdx.x >> 5;
@@ -2013,7 +2022,7 @@ __device__ __forceinline__ void emit_one_ir_op(const IrOp& o_in, const IrFuncMet
             case IR_RORX32: case IR_RORX64: case IR_ANDN32: case IR_ANDN64:
             case IR_LZCNT32: case IR_LZCNT64: case IR_TZCNT32: case IR_TZCNT64:
             case IR_MOVBE_RM32: case IR_MOVBE_RM64: case IR_RORX_RM32: case IR_RORX_RM64:
-            case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32: case IR_BLSR64: case IR_BLSR32: case IR_ROT16: case IR_ROT32: case IR_ROT64:
+            case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI64: case IR_BZHI32: case IR_CMP8_RI: case IR_CMP8_RR: case IR_BLSR64: case IR_BLSR32: case IR_ROT16: case IR_ROT32: case IR_ROT64:
                 ir_emit_target_op(a, o); break;
             default:
                 if (ir_is_k(o.op)) { a.idx_reg = 0xFFu; ir_k_encode(a, o); }   // combiner: memory-operand ops

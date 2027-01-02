@@ -43,7 +43,12 @@ Repaired on 2027-01-01 (`tests/hip/gnuhdr.c`, `weakref.c`, `choose.c`, `labeltab
 
 Left, in the order of use as far as it is known:
 
-1. **A function with an asm statement is not optimised at all** (`o2_du` gives `IR_INLINE_ASM` up, `gpu_ir_opt2.cuh`). Since `__GNUC__` is defined, programs take their `bswap`, `rol`, `bsr`, `mulq` from asm in headers, and every function these are put into loses register allocation and all later passes. The registers of a statement are fixed when it is made (`gen_inline_asm_stmt`), so it could be an operation with known uses, definitions and clobbers, like a call. Or the usual templates could be taken for the builtins they stand for.
+1. Functions with an asm statement are optimised since 2027-01-01 (hosted code; `GPUCC_FE_OFF=4096` switches it off; test `tests/hip/asmopt.c`): the front end
+   writes down which registers the statement reads and writes (`IR_ASM_KNOWN` in `src/common.cuh`), and the passes treat it as a call with registers of its own,
+   or, if it has no operand in memory, is not volatile and has no "memory" clobber, as an operation on registers. Small helpers with such a statement are put into
+   their callers. Still left alone, with the whole function: `asm goto`, statements that name or are given `rsp`, `rbp`, `rbx`, `r12` to `r15`, and texts with pushes,
+   calls, named labels or directives. An empty statement with operands now computes them (before, `asm("" : : "r"(f()))` did not call `f`).
+   Of the 174 programs one (zstd) has such functions, and none of them is hot; this is for headers and projects, not for the set.
 2. `vector_size` types with a scalar operand or a shift (`v * 2`, `v << 3`) are refused.
 3. An undefined weak symbol in a file that also has real asm statements comes out strong: the part that goes through `as` names it without `.weak` (`MiniAliasDesc` in `src/host_asm_emit.hpp` would be the place).
 4. `__builtin_object_size` for local and global arrays; `__builtin_addc`, `__builtin_cpu_supports`, `__builtin_setjmp`.
