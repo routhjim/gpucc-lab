@@ -26,11 +26,22 @@ move by a fixed step, so that a guard that has become true stays true up to E. O
 (`(unsigned)(i - 1) < n`). 64-bit names must be below 2^60, tested at run time. Types and "never in memory" are tested again by the compiler (`VI_ISREG`).
 
 Refused: names reachable through a pointer, globals and members as bounds, labels, `static` locals, `asm`, loops of more than 1000 tokens, calls in the middle part except small functions of the file without calls of their own and a few of the library,
-comparisons with side effects other than the form above, short constant trip counts, a group loop whose only question is `==` or its own exit.
+comparisons with side effects other than the form above, short constant trip counts, a group loop with fewer than two questions of size (`==` does not count; uudecode's `decode` has one: -3.7% instructions, but +8% cycles).
 
 ## Measurements
 
-MEASUREMENTS
+By script over the sources of 1787 files (the 174 programs and others of LLVM's suite, SQLite, zstd, Lua, zlib, mbedTLS): edges 71 loops in 27 programs, groups 16 loops in 10 programs before the limit of two questions. None in zlib.
+
+Of the 174 programs about 15 change. Off against on, those with a difference in instructions:
+
+| program | instructions | cycles |
+|---|---:|---:|
+| McCat 18-imp (`dfilter`) | -49.2% | -25% |
+| BitBench drop3 | -9.8% | -2.5% |
+| TSVC ControlFlow, `float` / `double` | -6.2% / -5.9% | -8% / -9% |
+| oggenc | -0.2% | 0 |
+
+Own samples, million cycles of 200 rounds, off / on / gcc -O3: 3 x 3 filter with clamped border 2144 / 93 / 456 (the copy has no inner loop left, 8 pixels at a time).
 
 Tests: `tests/hip/vector/cut.c` (17 loops that are cut, 7 look-alikes; limits of `int` and `unsigned`, overlapping arrays, empty and short ranges) and `fuzz_cut.py <seed>`; `cut_filter.cpp` runs the pass alone, so that gcc can check its text without a GPU.
 

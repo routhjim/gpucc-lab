@@ -1089,7 +1089,7 @@ private:
                 t += "long " + S + " = 0; int " + X + " = 1; " + guard + "if (" + go + ") { " + S + " = " + lo + "; " + X + " = 0; " + E + " = (" + PT + ")" + hi + "; } } } for (;;) { for (; (" + cond_ + ") && (" + X + " || (long)" + vn + " < " + S + "); " + step_ + ") " + first +
                      " if (!(" + cond_ + ")) break; " + run + X + " = 1; }";
         } else {
-            if (!nsize && nexit < 2) return 0;          // one test for the last pass, or the loop's own end: a copy of the loop gains nothing
+            if (nsize + nexit < 2) return 0;          // one question, predicted right but once: a copy of the loop gains nothing (uudecode: -3.7% instructions, +8% cycles)
             // the test of the loop itself, as far as the guards do not say it
             std::string rest; if (lp.x >= 0) { Env e2; rest = not_implied(e2, lp.x, uniq); }
             std::string c = early; if (!rest.empty()) c += (c.empty() ? "" : " && ") + ("(" + rest + ")");
