@@ -45,7 +45,7 @@ enum NK : uint8_t { N_ID, N_NUM, N_STR, N_CALL, N_INDEX, N_MEMBER, N_DEREF, N_AD
 struct Node { NK k; uint32_t b, e, op; int sym; std::vector<int> ch; Kind ck; };     // tokens [b, e), parentheses included; op: the operator; ck: the type of a cast
 enum SK : uint8_t { S_BLOCK, S_EXPR, S_DECL, S_IF, S_FOR, S_WHILE, S_DO, S_SWITCH, S_CASE, S_LABEL, S_RETURN, S_BREAK, S_CONTINUE, S_GOTO, S_EMPTY, S_ODD };
 struct Stmt { SK k = S_EMPTY; uint32_t b = 0, e = 0; std::vector<Stmt> sub; int x = -1, step = -1, init = -1; std::vector<std::pair<int, int>> dec; bool stat = false; };
-struct Var { sv name; Kind k; bool bad, param; uint32_t at; Kind to = K_NONE; };     // bad: not a plain automatic integer; to: an automatic pointer to this kind
+struct Var { sv name; Kind k; bool bad, param; uint32_t at; Kind to = K_NONE; bool array = false; };     // bad: not a plain automatic integer; to: an automatic pointer to this kind, or an array of it
 
 struct Form { std::map<int, long> c; long k = 0; bool big = false; };      // sum of c[s] * s + k
 struct Val { bool ok = false; Form f; Kind k = K_NONE; int need = 0; std::vector<Form> ob; };      // need: f is the value only if f >= the type's minimum (1), <= its maximum (2); ob: forms that must be >= 0
@@ -78,7 +78,7 @@ private:
     std::vector<uint32_t> mt; std::vector<Piece> cuts; int serial = 0, nstill = 0;
 public:
     int stills() const { return nstill; }
-    bool allocates_any() const { return anywhere; }
+    bool may_sum() const { return anywhere; }
 private:
 
     std::unordered_map<sv, Kind> tds; std::unordered_set<sv> enums; std::unordered_map<sv, FnInfo> fns;
@@ -191,10 +191,11 @@ private:
             bool loops = false, calls = false, allocs = false;
             for (uint32_t k = i; k < e; k++) if (T[k].kind == T_ID) {
                 if ((T[k].c0 == 'f' || T[k].c0 == 'w' || T[k].c0 == 'd') && (is(k, "for") || is(k, "while") || is(k, "do"))) loops = true;
-                else if (punct(k + 1, '(') && !reserved(tx(k))) { calls = true; if (is(k, "malloc") || is(k, "calloc") || is(k, "aligned_alloc")) allocs = anywhere = true; }
+                else if (punct(k + 1, '(') && !reserved(tx(k))) { calls = true; if (is(k, "malloc") || is(k, "calloc") || is(k, "aligned_alloc")) allocs = true; }
             }
             fns[name] = {e - i, calls, loops};
-            if (loops && e - i <= opt.max_fn) { const bool ch = opt.sums ? allocs : opt.still && choice(i, e), w = !opt.sums && (opt.edges || opt.groups) && worth(i, e); if (ch || w) { fn = std::string(name); function(mt[rp], rp, i, ch, w); } }
+            if (loops && !opt.sums && !anywhere) anywhere = allocs || sums_in(i, e);
+            if (loops && e - i <= opt.max_fn) { const bool ch = opt.sums ? allocs || sums_in(i, e) : opt.still && choice(i, e), w = !opt.sums && (opt.edges || opt.groups) && worth(i, e); if (ch || w) { fn = std::string(name); function(mt[rp], rp, i, ch, w); } }
             i = e; from = e + 1;
         }
     }
@@ -221,6 +222,19 @@ private:
             uint32_t l = i + 1; if (punct(l, '(') && mt[l]) l = mt[l] + 1;
             if (punct(l, '{') && mt[l]) l = mt[l]; else while (l < e && !punct(l, ';')) l = (punct(l, '{') || punct(l, '(')) && mt[l] ? mt[l] + 1 : l + 1;
             for (uint32_t k = i + 1; k < l; k++) if (punct(k, '?')) return true;
+        }
+        return false;
+    }
+    // An array of the function, and `x[..] op= ..` or `x[..] = ..` in a loop.
+    bool sums_in(uint32_t b, uint32_t e) const {
+        bool arr = false, sum_ = false, loop = false;
+        for (uint32_t i = b + 1; i < e; i++) {
+            if (T[i].kind == T_ID && (is(i, "for") || is(i, "while") || is(i, "do"))) loop = true;
+            if (!punct(i, '[') || !mt[i]) continue;
+            const uint32_t c = mt[i] + 1;
+            if (loop && assign_op(c)) sum_ = true;
+            if (T[i - 1].kind == T_ID && (punct(c, ';') || punct(c, ',') || punct(c, '=')) && (T[i - 2].kind == T_ID ? !is(i - 2, "return") && !is(i - 2, "else") : punct(i - 2, ','))) arr = true;
+            if (arr && sum_) return true;
         }
         return false;
     }
@@ -388,6 +402,7 @@ private:
         while (!punct(i, ';')) {
             Decl d = declarator(i); if (!d.name) throw Bad();
             const int v = new_var(tx(d.name), sp.k, !d.plain || sp.odd || sp.stat, false, d.name); int x = -1; V[v].to = points_to(sp, d.name);
+            if (sp.e != K_NONE && punct(d.name + 1, '[') && !punct(close(d.name + 1) + 1, '[') && !punct(close(d.name + 1) + 1, '(') && (T[d.name - 1].kind == T_ID || punct(d.name - 1, ','))) { V[v].to = sp.e; V[v].array = true; }
             if (is(i, "=")) {
                 i++;
                 if (punct(i, '{')) { const uint32_t e = close(i); for (uint32_t k = i; k < e; k++) if (assign_op(k) ? !is(k, "=") : is(k, "++") || is(k, "--") || punct(k, '(')) throw Bad(); V[v].bad = true; i = e + 1; }
@@ -1211,7 +1226,7 @@ inline int rewrite(sv src, std::string& out, const Options& opt, std::vector<std
         Options o2 = opt; o2.still = false; std::string next; Pass q(out, o2, nullptr);
         if (q.run(next, report)) out = std::move(next);
     }
-    if (opt.still && p.allocates_any()) {
+    if (opt.still && p.may_sum()) {
         Options o2 = opt; o2.sums = true; std::string next; Pass q(n ? sv(out) : src, o2, n ? nullptr : toks);
         const int m = q.run(next, report);
         if (m) { out = std::move(next); if (toks) toks->clear(); } else if (!n && toks) toks->swap(q.T);

@@ -54,7 +54,7 @@ Testing several cells by one compare (`SegmentFree` again, with a test that all 
 ## A place in new memory (same bit, `src/gpu_loop_store.hpp`)
 
 `d = calloc(..); for (..) *d = x[l] * y[l] + *d;`: every pass waits for the store of the one before, since `x` may lie where `d` points. Not when `d` points into memory that `malloc` or `calloc` gave this call and the address has gone nowhere
-yet. Then the place is a local while the loop runs: loaded in front of it, stored behind it, both only when the loop is entered. The head of the file says what "new" means and which loops are taken. A last run over the text, behind the cuts
+yet. Then the place is a local while the loop runs: loaded in front of it, stored behind it, both only when the loop is entered. One-dimensional arrays of the function count as new memory too, until their address is passed on (`s[i] ^= t[..]` in ReedSolomon). The head of the file says what "new" means and which loops are taken. A last run over the text, behind the cuts
 at the edges. McCat imp, `dfilter`: 155 -> 75 million cycles with both (gcc -O3 85 to 121, depending on what else runs).
 
 ## Left

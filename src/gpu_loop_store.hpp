@@ -6,10 +6,10 @@
 // call and the address has gone nowhere yet: then only names made from that pointer lead there, and nobody else (no call, no other thread) can look.
 //
 // New memory: pointers of the function whose address is never taken, grouped by the assignments between them. A group is new when everything assigned to its members is an
-// allocation, a null pointer, or a member plus a number. Anything else that is done with the value (stored, passed on, cast to a number) lets it out from there on;
+// allocation, a null pointer, or a member plus a number. Arrays of the function (one dimension) are members too, new by themselves. Anything else that is done with the value (stored, passed on, cast to a number) lets it out from there on;
 // inside a loop around ours also when it stands behind. Names the parser did not see as names (initialisers in braces, odd statements) end the matter.
 //
-// The loop: innermost, left at its end or by `break` only, not entered from elsewhere; the place is read and written by a statement every pass runs first of all (so it exists), and
+// The loop: innermost, left at its end or by `break` only, not entered from elsewhere; the place is read and written by a statement every pass runs first of all, or stored by one in front of the loop (so it exists), and
 // its address does not change; no other name of the group stands in the loop.
 
 struct Group { std::vector<int> up; std::vector<char> foreign; std::vector<std::vector<uint32_t>> out; bool made = false, any = false, back = false; } G_;
@@ -78,6 +78,7 @@ bool groups(const Stmt& body) {
     for (size_t v = 0; v < m; v++) G_.up[v] = (int)v;
     bool call = false;
     for (uint32_t i = body.b; i < body.e; i++) if (T[i].kind == T_ID) { if (is(i, "malloc") || is(i, "calloc") || is(i, "aligned_alloc")) call = true; if (tx(i).find("setjmp") != sv::npos) return false; }
+    for (auto& v : V) call |= v.array;
     if (!call) return false;
     groups_of(body);
     // every token with the name of a member must be one the parser saw
@@ -107,21 +108,37 @@ void members_in(int x, std::vector<int>& o) const { if (N[x].k == N_ID && pointe
 void exprs(const Stmt& st, std::vector<int>& o) const { if (st.x >= 0) o.push_back(st.x); if (st.step >= 0) o.push_back(st.step); for (auto& d : st.dec) if (d.second >= 0) o.push_back(d.second); for (auto& c : st.sub) exprs(c, o); }
 void occurs(int x, const std::string& t, std::vector<int>& o) const { if ((N[x].k == N_INDEX || N[x].k == N_DEREF) && squeeze_ids(N[x].b, N[x].e) == t) { o.push_back(x); return; } for (int c : N[x].ch) occurs(c, t, o); }
 
-bool store_out(const Stmt& lp, const std::vector<const Stmt*>& around) {
+// The place t (node l) was read or written by a statement in front of the loop that always runs before it: so it exists, whatever the loop's own conditions say.
+bool there(const std::vector<const Stmt*>& before, const std::string& t, int l) const {
+    std::set<int> nm; names(l, nm);
+    for (size_t k = before.size(), c = 0; k-- > 0 && c < 6; c++) {
+        const Stmt& q = *before[k];
+        if (entered(q, false) || jumps(q) || q.k == S_RETURN) return false;
+        for (int v : changed(q.b, q.e)) if (nm.count(v)) return false;
+        if (q.k == S_EXPR) { int x = q.x; std::vector<int> o; if (N[x].k == N_ASSIGN) { occurs(N[x].ch[0], t, o); } if (!o.empty()) return true; }
+    }
+    return false;
+}
+bool store_out(const Stmt& lp, const std::vector<const Stmt*>& around, const std::vector<const Stmt*>& before) {
     const Stmt& body = lp.sub.back();
     if (loop_in(body) || T_count(lp) > opt.max_toks || lp.x < 0 || effects(lp.x) || !plain_names(lp.x) || entered(lp, false) || leaves_fn(body)) return false;
     const std::set<int> w0 = changed(lp.b, lp.e);
     std::vector<const Stmt*> top; if (body.k == S_BLOCK) for (auto& c : body.sub) top.push_back(&c); else top.push_back(&body);
     std::vector<int> all; exprs(lp, all);
+    struct Cand { int x; const Stmt* p; bool sure; }; std::vector<Cand> cands; bool every = true;
     for (const Stmt* p : top) {
-        if (jumps(*p)) return false;          // from here on not every pass
-        if (p->k != S_EXPR || N[p->x].k != N_ASSIGN) continue;
-        const Node& as = N[p->x]; const Node& l = N[as.ch[0]];
+        if (jumps(*p)) every = false;          // from here on not every pass
+        if (p->k == S_EXPR && N[p->x].k == N_ASSIGN) cands.push_back({p->x, p, every});
+        else { std::vector<int> in_; exprs(*p, in_); for (int x : in_) if (N[x].k == N_ASSIGN) cands.push_back({x, p, false}); }
+    }
+    for (const Cand& cand : cands) {
+        const Stmt* p = cand.p;
+        const Node& as = N[cand.x]; const Node& l = N[as.ch[0]];
         if (l.k != N_INDEX && l.k != N_DEREF) continue;
         // `v = address;` in front of it in the loop, always the same
         std::set<int> w = w0; int set_ = -1; uint32_t set_at = 0;
         std::vector<int> ms; members_in(as.ch[0], ms);
-        for (const Stmt* q : top) {
+        if (cand.sure) for (const Stmt* q : top) {
             if (q == p) break;
             if (q->k != S_EXPR || N[q->x].k != N_ASSIGN || !is(N[q->x].op, "=") || N[N[q->x].ch[0]].k != N_ID) continue;
             const int v = N[N[q->x].ch[0]].sym; int mem = -1, n = 0;
@@ -136,7 +153,7 @@ bool store_out(const Stmt& lp, const std::vector<const Stmt*>& around) {
         const std::string t = squeeze_ids(l.b, l.e);
         std::vector<int> oc; for (int x : all) occurs(x, t, oc);
         bool reads = !is(as.op, "="); { std::vector<int> r; occurs(as.ch[1], t, r); reads |= !r.empty(); }
-        if (!reads) continue;
+        if (!reads || (!cand.sure && !there(before, t, as.ch[0]))) continue;
         if (!groups(*fn_body)) return false;
         const int g = root(mem); if (G_.foreign[g]) continue;
         bool ok = true;
@@ -169,11 +186,11 @@ bool again(int x) const {
     one(one, x); for (int v : set_) if (used.count(v)) ok = false;
     return ok;
 }
-bool stores(const Stmt& st, std::vector<const Stmt*>& around) {
+bool stores(const Stmt& st, std::vector<const Stmt*>& around, const std::vector<const Stmt*>& before = {}) {
     const bool lp = st.k == S_FOR || st.k == S_WHILE || st.k == S_DO;
-    if (lp && !loop_in(st.sub.back())) return store_out(st, around);
+    if (lp && !loop_in(st.sub.back())) return store_out(st, around, before);
     if (lp) around.push_back(&st);
-    bool r = false; for (auto& c : st.sub) r |= stores(c, around);
+    bool r = false; std::vector<const Stmt*> bf; for (auto& c : st.sub) { r |= stores(c, around, bf); if (st.k == S_BLOCK) bf.push_back(&c); }
     if (lp) around.pop_back();
     return r;
 }
