@@ -81,7 +81,7 @@ def main():
         subprocess.run(['gcc', '-O1', '-fwrapv', '-w', c, '-o', W + '/g'], check=True); want = subprocess.run([W + '/g'], capture_output=True, text=True).stdout
         r = subprocess.run([run, '60', g, '-fvectorize-report', '-w', c, '-o', W + '/n'], capture_output=True, text=True); taken += r.stderr.count('straight-line code') + r.stdout.count('straight-line code')
         got = subprocess.run([W + '/n'], capture_output=True, text=True).stdout if r.returncode == 0 else 'no program: ' + r.stderr[-300:]
-        if got != want: bad += 1; print('seed %d differs: %s' % (s, c)); continue
+        if got != want: bad += 1; print('seed %d %s: %s' % (s, 'differs' if r.returncode == 0 else 'NOT COMPILED, exit status %d, %s' % (r.returncode, got[:200]), c)); continue
         os.unlink(c)
     print('%d programs, %d of %d functions in vectors, %d wrong' % (ns, taken, ns * NF, bad)); return 1 if bad else 0
 if __name__ == '__main__': sys.exit(main())
