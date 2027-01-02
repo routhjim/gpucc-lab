@@ -1672,8 +1672,10 @@ struct ConstEval {
                 if (ltabs) {
                     int32_t li = ltabs->find_local_var(cur.src, cur.vals[p], cur.src + cur.offs[p], cur.lens[p]);
                     if (li >= 0) {
-                        if (ltabs->locals[li].kind == 3 || ltabs->locals[li].kind == 2 ||
-                            (!at_parse && ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
+                        const LocalVar& lv = ltabs->locals[li];
+                        // at_parse: an enumerator is a constant, a parameter or local with a number of its own (kind 3 with a slot: fixed_local) is none
+                        if ((lv.kind == 3 && !(at_parse && lv.rbp_off != 0)) || lv.kind == 2 ||
+                            (!at_parse && lv.kind == 0 && lv.known_kind == 1)) continue;
                         return false;
                     }
                 }
