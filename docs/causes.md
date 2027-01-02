@@ -1,0 +1,41 @@
+# Where the extra instructions come from, over the whole set
+
+`scripts/gccstudy/causes.py` (2027-01-01, dev a2a2060): 175 programs compiled with gcc -O3 and gpucc, each run once under the processor's own sampler of retired operations (`opsamp.c`; precise addresses, 8000 samples or more), 20 minutes at 3 jobs on a busy machine.
+Samples become counts per block, blocks are scaled to the exact instruction count, and every instruction gets one class (`gapclass.py`, `calls.py`). Every program weighs the same: figures are % of the instructions of gcc's build. Against the exact count of SQLite
+(docs/gaps.md), in %: branches 3.4 / 3.4, arithmetic 2.8 / 2.6, repeated and in loops 3.2 / 2.9, calls 1.3 / 1.4, extensions 1.1 / 1.2, loads 1.2 / 1.1, frame across calls 3.6 / 4.9, entry and exit 1.6 / 2.6, compares 2.4 / 1.3 (with conditional moves here).
+
+Mean extra: 34% over all, 42% over the 111 programs in which vectors are under 5% of the instructions with either compiler (95 of them over 10%; an arithmetic mean, the geometric one is 1.25 over all). Of those 42 points:
+
+| cause | points | largest cause in | what is missing |
+|---|---:|---:|---|
+| registers as a whole: moves 5.9, frame across calls 2.9, other frame 2.0, entry and exit 1.1 | 11.8 | 35 | weights by block frequency (branch rfreq); copies that could share a register |
+| values made again: repeated 2.9, the same in every round of a loop 2.1, other addresses of globals 1.1 | 6.1 | 9 | value numbering over blocks; `lea table(%rip)` alone is 2.8 |
+| compares and jumps | 5.0 | 7 | 1.3 from two Dhrystones and dt |
+| extensions 3.4, `mov eax,eax` 0.8, repeated ones 0.3 | 4.4 | 7 | `int` kept extended; `movsxd` is over 1% in 48 programs |
+| arithmetic | 4.4 | 19 | |
+| loads | 2.8 | 5 | |
+| addresses (without globals) | 1.7 | 9 | |
+| library 2.3, calls 1.3, stores 1.3, jumps 0.8, constants 0.7 | 6.4 | | calls: what gcc takes in |
+
+Counted causes overlap a little: the move in front of a repeated shift counts as a move. Median programs look the same with smaller numbers (moves 2.7, arithmetic 1.9, addresses 1.3, loads 1.1, extensions 1.0).
+
+**Against docs/gcc-gap-plan.md, part 2** (judged on five programs): it filed value numbering over blocks under "not worth it here". On the wide set values made again are the largest group outside register allocation.
+
+## For the register stage
+
+% of gcc's instructions; "over 5" counts programs.
+
+| | all 175 | without vectors | over 5 | largest |
+|---|---:|---:|---:|---|
+| moves | 4.0 | 5.9 | 54 | flops_7 +55, flops_4 +50, perlin +39, yacr2 +32, tsp +29, methcall +29 |
+| frame across calls | 2.3 | 2.9 | 21 | analyzer +46, McGill queens +38, Dhrystone fldry +36, bh +21, fib2 +20, power +20 |
+| other frame accesses | 1.9 | 2.0 | 20 | mason +41, McGill queens +40, Dhrystone fldry +35, salsa20 +26, perlin +26, McCat 08 +25 |
+| entry and exit | 0.8 | 1.1 | 9 | fib2 +16, Dhrystone fldry +15, SPASS +8, yacr2 +8, Dhrystone dry +8, mst +6 |
+| all four | 9.0 | 11.8 | 82 | Dhrystone fldry +112, perlin +81, McGill queens +78, analyzer +57, flops_7 +55, flops_4 +50 |
+
+`causes.py prog DIR program` shows the functions, `causes.py list DIR program gpucc function` the hot blocks with the class of each instruction, `causes.py detail DIR` why a move is there (copy for a two-address operation 1.4, source still read in the block 1.1,
+source dead and then changed 0.8, zero extension of itself 0.8, source dead and read in the block 0.7, parameter at the entry 0.3).
+
+## Found on the way
+
+- **No block order in functions that access a global by name.** The stage that puts the address into the operand (`GPUCC_RIPMEM`) makes an op that the block order did not know, and it then left the whole function alone. Repaired.

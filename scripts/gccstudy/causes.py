@@ -137,6 +137,17 @@ def lst(d, name, l, fn, mn=1.0):
             for i in range(b, e): print("   %-12s %-7s %s%s" % (c[i], q[i].mn, ", ".join(q[i].ops), "  <" + q[i].sym + ">" if q[i].sym else ""))
 
 
+def user(q, i, e, r, out):
+    """what the address in r, made by instruction i, is used for"""
+    n = 0
+    for y in q[i + 1:e]:
+        if r in y.rd:
+            if y.mem and not y.mn.startswith("lea") and r in [G.REG[z][0] for z in (y.mem.base, y.mem.idx) if z in G.REG] and not any(o in G.REG and G.REG[o][0] == r and o is not y.ops[0] for o in y.ops): n += 1
+            else: return "argument" if y.mn == "call" else "sum or value: " + y.mn
+        if r in y.wr: return "base of accesses only" if n else "unused"
+    return "used in another block" if r in out else "base of accesses only" if n else "unused"
+
+
 def why(q, w, c):
     """a finer reason per instruction, for the classes that need one"""
     at, bl, preds, succ = G.blocks(q); use = []; df = []; r = [""] * len(q); up = {}
@@ -172,7 +183,7 @@ def why(q, w, c):
                 else: r[i] = "source dies, read in the block" if not sl else "source lives, read in the block"
                 if s == "rax" and any(y.mn == "call" for y in q[max(b, i - 3):i]) or i == b and s == "rax" and b and q[b - 1].mn == "call": r[i] = "result of a call"
                 if k == 0 and s in ("rdi", "rsi", "rdx", "rcx", "r8", "r9") and not any(s in y.wr for y in q[b:i]): r[i] = "parameter at the entry"
-            elif G.plain(x) == "lea" and x.mem: r[i] = "lea of a global" + (" + index" if x.mem.idx else "") if x.mem.base == "rip" else "lea of a local" if x.mem.stack else "lea scaled" if x.mem.idx and x.mem.scale > 1 else "lea sum" if x.mem.idx else "lea + constant"
+            elif G.plain(x) == "lea" and x.mem: r[i] = "lea of a global, " + user(q, i, e, x.wr[0], live[k]) if x.mem.base == "rip" else "lea of a local" if x.mem.stack else "lea scaled" if x.mem.idx and x.mem.scale > 1 else "lea sum" if x.mem.idx else "lea + constant"
             elif c[i] in ("arith", "extend", "address", "constant", "cmov set"): r[i] = mn + (" mem" if x.mem and mn != "lea" else " imm" if len(x.ops) > 1 and x.ops[-1] not in G.REG else "")
             elif c[i] in ("repeat", "in loop"):
                 r[i] = NAME.get(G.plain(x), G.plain(x)) + (" frame" if x.mem and x.mem.stack else "") + (" " + mn if G.plain(x) in ("arith",) else "")
