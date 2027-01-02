@@ -218,7 +218,7 @@ __device__ __noinline__ void o2y_stage(SY& sy, IrOp* __restrict__ ops, uint32_t 
     for (uint32_t i = c_s; i < c_e; i++) {
         const IrOp o = ops[i];
         if (fused(o) || (contract && (o.op == IR_MULSD || o.op == IR_MULSS || o.op == IR_MULSD_XM || o.op == IR_MULSS_XM || (o.op == IR_FPC && (o.r2 == FPC_MULSD || o.r2 == FPC_MULSS))))) my_any = 1u;
-        if (o.op == IR_INLINE_ASM || o.op == IR_RAW_BYTES || o.op == IR_ASM_BARRIER) my_asm = 1u;
+        if (ir_is_asm(o.op) && !ir_asm_known(o)) my_asm = 1u;
     }
     if (!sy.any(my_any != 0u) || sy.any(my_asm != 0u)) return;
     o2l_marks(sy, ops, n, c_s, c_e);

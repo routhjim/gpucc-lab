@@ -108,6 +108,10 @@ register of the test, `mov c,a ; and m,a` becomes `test m,c` behind the arms, or
 | the same with `x` the value the arms change (`if (crc & 1) crc = crc >> 1 ^ P; else crc >>= 1;`) | a bit of a loop counter (`if (i & 1)`): the predictor learns it |
 | | what `-fprofile-use` measured to go one way |
 
+Where the value comes from is looked for in the text in front of the test, through joins and other branches (`GPUCC_BITSEL=1`: only in the same run of code): it is a guess about data, no proof. In `if (d & 4) v += s; if (d & 2) v += s >> 1; if (d & 1) ..` the
+second test stands behind the join of the first. The sum goes into a register of its own by `lea`, and that register may be one the function saves anyway, the temporary of the arm, or the one that was tested.
+MiBench adpcm (speech decoder): wrong guesses 10.9 to 5.5 million, cycles -29%. One of its branches stays, for want of a register.
+
 Since 2027-01-01 also `if (c) x |= 1;`, whatever `c` is compared with: an arm that does nothing but set one bit. And when no register is free, the second value takes the one the test spoils (`mov c,a ; and m,a` becomes `test m,c`) or
 the one the arm works in: more values in registers had taken huffbench's coder back to 1,215 million wrong guesses. So had the place of the code: a choice across the boundary between two lanes' parts of a function was not seen; the stage runs a second time with the parts shifted by half.
 `if (x * x + y * y <= 1.0) n++;` too: a count of how often two floating-point numbers compare so, when the count is no part of an address nearby. huffbench 52,500 -> 33,200 million cycles (gcc 26,100), Misc pi 9.2 -> 0 million wrong guesses.
