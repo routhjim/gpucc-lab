@@ -870,12 +870,12 @@ struct X64IrRec {
         emit_ir(IR_INLINE_ASM, 0, what, ((uint64_t)len << 32) | (uint64_t)off, regs);
     }
     // IR_FRAME_KILL marker (no code); it must not take a pending segment prefix
-    __device__ __forceinline__ void frame_kill(int32_t below, uint8_t off = 0) {
+    __device__ __forceinline__ void frame_kill(int32_t below, uint8_t off = 0, uint32_t from = 0u) {      // off 3: only the bytes from rbp - from up to there
 #ifdef GPUCC_NO_FRAME_KILL
         return;
 #endif
         const uint8_t seg = next_seg; next_seg = 0;
-        emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below);
+        emit_ir(IR_FRAME_KILL, off, 0, (uint64_t)(int64_t)below, from);
         next_seg = seg;
     }
     // The same op as a marker for a volatile object in the frame: bytes [off, off + size) stay in memory

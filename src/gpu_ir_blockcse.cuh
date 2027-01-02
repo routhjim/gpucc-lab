@@ -12,6 +12,7 @@
 // Two steps:
 //   o2u_same    the loop stage hoists &a[i].x, &a[i].y, ... one by one, each into its slot. Of slots that are written once, in the same run, with values that
 //               differ by a constant, one stays; the constant goes into the accesses.
+//   (a multiplication by a constant counts as two operations)
 //   o2u_region  a run, from a label to the next (jumps out are allowed, calls too: a slot survives them): numbers every value computed by plain
 //               operations on general registers, finds from the end backwards where a value that is there already is needed, and keeps it when that
 //               saves enough: two operations at two places, or three at one. Only operations that are repeated count, not what a register still holds.
@@ -30,7 +31,7 @@
 enum : uint32_t { O2U_A_KEEP = 0u, O2U_A_DEAD, O2U_A_LOAD, O2U_A_STORE };
 
 // The plain operations: 0 no, 1 a copy, 2 r1 = f(r2), 3 r1 = f(r1, r2), 4 r1 = f(r1, constant), 5 address with index, 6 address without (and r1 = r2 * constant),
-// 7 is taken below, 8 r1 = f(r1, cl)
+// 7 is taken below, 8 r1 = f(r1, cl), 9 r1 = constant
 __device__ __forceinline__ uint32_t o2u_form(const IrOp& o) {
     switch (o.op) {
         case IR_MOV_RR64: return 1u;
@@ -44,6 +45,7 @@ __device__ __forceinline__ uint32_t o2u_form(const IrOp& o) {
         case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32: return 8u;
         case IR_LEA_IDX: return ir_has_idx(o) && o.r2 != RBP && o.r2 != RSP && ir_idx_reg(o) != RBP ? 5u : 0u;
         case IR_LEA: return !ir_has_idx(o) && o.r2 != RBP && o.r2 != RSP ? 6u : 0u;
+        case IR_MOV_RI64: case IR_MOV_RI32: return o.imm != 0ull && (uint32_t)o.imm != 0u ? 9u : 0u;      // (a 0 is made with `xor`, which writes EFLAGS)
         default: return 0u;
     }
 }
@@ -65,7 +67,8 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
         else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64 || o.op == IR_SHL_I32 || o.op == IR_SHR_I32 || o.op == IR_SAR_I32) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
         else if (f == 5u) { a = vn[o.r2 & 15u]; b = vn[ir_idx_reg(o)]; c = (uint32_t)im; key |= (uint32_t)ir_idx_scale(o) << 8; len += rl[o.r2 & 15u] + rl[ir_idx_reg(o)]; }
         else if (f == 8u) { a = vn[o.r1 & 15u]; b = vn[RCX]; len += rl[o.r1 & 15u] + rl[RCX]; }
-        else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
+        else if (f == 9u) { key = IR_MOV_RI64; c = (uint32_t)im; b = o.op == IR_MOV_RI32 ? 0u : (uint32_t)((uint64_t)im >> 32); }     // (`64 - n` is two operations)
+        else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u] + (o.op == IR_IMUL_RRI64 ? 1u : 0u); }   // (a multiplication counts as two: `a[i].x` with structs of 28 bytes)
         else if (o.op == IR_MOV_RM64 && o.r2 == RBP && !ir_has_idx(o) && im < -(int64_t)frame0 && (o.flags & 0x30u) == 0u) { f = 7u; a = hver; c = (uint32_t)im; }   // a hoisted value: no address leads there
         // a local read again that nothing wrote in between (not a volatile one, nor one whose address is taken). The load itself stays: dead-code removal sees to it.
         else if ((o.op == IR_MOV_RM64 || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM) && o.r2 == RBP && !ir_has_idx(o) && !(o.flags & 0x30u) && !cx.esc_all && !((uint32_t)(int32_t)im + 0x80000000u < cx.esc_hi && cx.esc_lo < (uint32_t)(int32_t)im + 0x80000008u)) { f = 8u; a = mver; c = (uint32_t)im; len = 0u; }
