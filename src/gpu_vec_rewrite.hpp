@@ -4779,6 +4779,17 @@ private:
             if ((arr(sa) && sa.local && given(b, sb)) || (arr(sb) && sb.local && given(a, sa))) return true;
             return a != b && arr(sa) && arr(sb) && (sa.local || sb.local);
         };
+        // Two pointers of which nothing is known, r read by no statement behind the one that stores d: as with one pointer (ahead_of) it is harmless when r
+        // runs in front of d, touching or not.
+        auto read_first = [&](size_t d, size_t r) {
+            if (!opt.ahead || rev || down || refs[r].stored || refs[r].col || refs[r].two || refs[d].col || refs[d].two || ksize(refs[r].sym.k) != ksize(refs[d].sym.k)) return false;
+            size_t last = 0, first = stmts.size();
+            for (size_t x = 0; x < stmts.size(); x++) {
+                if (reads_ref(stmts[x].val, (int)r) || reads_ref(stmts[x].cond, (int)r)) last = x;
+                if (stmts[x].k == Stmt::STORE && stmts[x].ref == (int)d) first = std::min(first, x);
+            }
+            return last <= first && first < stmts.size();
+        };
         std::string ov;
         int n_pairs = 0;
         auto test = [&](const std::string& t) { if (!ov.empty()) ov += " && "; ov += t; n_pairs++; };
@@ -4796,6 +4807,7 @@ private:
                         test(cv + " <= " + std::to_string(dist));
                     } else {
                         const std::string pd = at(refs[d]), pr = at(refs[r]);
+                        if (read_first(d, r)) { test("(" + pr + " >= " + pd + " || " + pr + " + " + rlen(refs[r]) + " <= " + pd + ")"); continue; }
                         // (the same start is harmless for elements of one size only: `short d[]` over `char a[]` runs ahead of what is read)
                         test("(" + (refs[r].col || refs[r].two || refs[d].two || ksize(refs[r].sym.k) != ksize(refs[d].sym.k) ? std::string() : pd + " == " + pr + " || ") + pd + " + " + rlen(refs[d]) + " <= " + pr + " || " + pr + " + " + rlen(refs[r]) + " <= " + pd + ")");
                     }
@@ -4806,7 +4818,7 @@ private:
         if (vec_ok && lap) {
             for (size_t d = 0; d < refs.size(); d++) for (size_t r = 0; r < refs.size(); r++)
                 if (r != d && refs[d].stored && refs[r].loaded && refs[r].group != refs[d].group && !distinct(refs[d].name, refs[d].sym, refs[r].name, refs[r].sym))
-                    in_place += (in_place.empty() ? "" : " && ") + at(refs[d]) + " != " + at(refs[r]);
+                    in_place += (in_place.empty() ? "" : " && ") + (read_first(d, r) ? "(" + at(refs[r]) + " < " + at(refs[d]) + " || " + at(refs[d]) + " + " + rlen(refs[d]) + " <= " + at(refs[r]) + ")" : at(refs[d]) + " != " + at(refs[r]));
             const std::string with = in_place.empty() ? "1" : in_place;
             for (size_t p = vec.find(LAP_TEST); p != std::string::npos; p = vec.find(LAP_TEST, p)) vec.replace(p, strlen(LAP_TEST), with);
         }
