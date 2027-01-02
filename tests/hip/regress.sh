@@ -411,6 +411,8 @@ tests/hip/overalign_kernel.sh "$R 60 $G" $W > $W/oak.log 2>&1 && ok "alignments 
 tests/hip/refusefn.sh "$R 60 $G" $W > $W/rfn.log 2>&1 && ok "nested functions and members of variable length refused" || { bad "nested functions and members of variable length refused"; cat $W/rfn.log; }
 tests/hip/refuseinit.sh "$R 60 $G" $W > $W/rin.log 2>&1 && ok "static initialisers that are no constants" || { bad "static initialisers that are no constants"; cat $W/rin.log; }
 python3 tests/hip/mm_all.py "$G" $W/mm > $W/mm.log 2>&1 && ok "intrinsics" || { bad "intrinsics"; cut -c1-300 $W/mm.log | head -5; }
+MM_WIDE=1 python3 tests/hip/fuzz_mm.py "$G" $W/mmf 1 12 > $W/mmf.log 2>&1 && ok "random programs of intrinsics" || { bad "random programs of intrinsics"; head -5 $W/mmf.log; }
+gcc -O1 -w -mavx2 -mfma tests/hip/mm_regs32.c -o $W/mmr.g && $R 60 "$G" -O2 tests/hip/mm_regs32.c -o $W/mmr.e && $W/mmr.g > $W/mmr.1 && $R 60 $W/mmr.e > $W/mmr.2 && cmp $W/mmr.1 $W/mmr.2 && ok "vectors of 32 bytes in registers" || bad "vectors of 32 bytes in registers"
 tests/hip/mm_abi.sh "$G" $W/mma > $W/mma.log 2>&1 && ok "vectors across files" || { bad "vectors across files"; head -5 $W/mma.log; }
 tests/hip/mm_err.sh "$G" $W/mme > $W/mme.log 2>&1 && ok "vectors refused" || { bad "vectors refused"; head -5 $W/mme.log; }
 tests/hip/c11headers.sh "$R 60 $G" $W > $W/c11h.log 2>&1 && ok "headers of C11" || { bad "headers of C11"; cat $W/c11h.log; }

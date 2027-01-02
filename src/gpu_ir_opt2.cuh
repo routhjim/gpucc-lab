@@ -4588,6 +4588,7 @@ __host__ __device__ inline uint32_t o2l_simple(const IrOp& o, const O2Du& du, ui
     const uint32_t x = du.def & ~O2_FLAGS;
     if (x == 0u || (x & (x - 1u)) != 0u || (x & (O2L_NEVER | O2_G(RBP)))) return 0u;
     if (du.use & O2L_NEVER) return 0u;
+    if (o.op == IR_VEX && !vec_names_d(o.aux)) return 0u;
     if (o.op == IR_VEX) {       // (between registers, or a constant from .rodata; fma() stays as it was. 32 bytes only where no vzeroupper can be in the loop)
         if ((VX_AUX_L(o.aux) && !(o.aux & VX_YMM)) || ((o.aux & VX_MEM) && !vec_is_const_load(o.aux)) || vec_is_fma_scalar(VX_AUX_INSN(o.aux))) return 0u;
         return x == ((x >> 17) ? o2_x(o.r1) : O2_G(o.r1)) ? x : 0u;

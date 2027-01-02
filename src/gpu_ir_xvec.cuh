@@ -153,10 +153,12 @@ __device__ __noinline__ void o2vx_fma(IrOp* ops, uint32_t* L, uint32_t n, uint32
             cp = k; A = q.r2; continue;
         }
         if (dq.def & b1) {
-            if (cp == 0xFFFFFFFFu || q.op != IR_VEX || q.r1 != s1 || (q.flags & 0x30u) || (dq.use & (b1 | bd)) || (VX_FLAGS(vec_insn_info(VX_AUX_INSN(q.aux))) & VXF_FMA) ||
-                vec_du(q.r1, q.r2, q.aux).xdef != (1u << s1)) return;
+            if (cp == 0xFFFFFFFFu || q.r1 != s1 || (q.flags & 0x30u) || (dq.use & (b1 | bd))) return;
+            if (q.op == IR_MOVAPS_XX) { ops[k].r1 = (uint8_t)d; goto done; }
+            if (q.op != IR_VEX || !vec_names_d(q.aux) || (VX_FLAGS(vec_insn_info(VX_AUX_INSN(q.aux))) & VXF_FMA) || vec_du(q.r1, q.r2, q.aux).xdef != (1u << s1)) return;
             ops[k].r1 = (uint8_t)d;
             if (vec_du(ops[k].r1, q.r2, q.aux).xdef != (1u << d)) { ops[k] = q; return; }
+            done:
             ops[cp].op = IR_NOP;
             ops[i].aux = (o.aux & ~(15u << 8)) | (A << 8);
             for (uint32_t x = k + 1u; x <= i; x++) L[x] |= bd | o2_x((uint8_t)A);

@@ -522,6 +522,8 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
 
 // The op writes a general register, as 32 bits with the upper half zero
 GPUCC_VEC_HD inline bool vec_zx32(uint32_t aux) { const uint32_t in = vec_insn_info(VX_AUX_INSN(aux)); return (VX_FORM(in) == VF_XG || VX_FORM(in) == VF_GR || (VX_FORM(in) >= VF_GGG && VX_FORM(in) <= VF_GDG) || VX_FORM(in) == VF_STRI) && !VX_W(in); }
+// Is the register the op writes the one its field d names? (pcmp?str?: no, ECX or XMM0)
+GPUCC_VEC_HD inline bool vec_names_d(uint32_t aux) { return VX_FORM(vec_insn_info(VX_AUX_INSN(aux))) < VF_FLG; }
 GPUCC_VEC_HD inline bool vec_sets_flags(uint32_t aux) { return (VX_FLAGS(vec_insn_info(VX_AUX_INSN(aux))) & VXF_EFL) != 0u; }
 
 // A move of a whole vector between a register and memory, without alignment

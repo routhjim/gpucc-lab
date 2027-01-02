@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Random programs of SSE intrinsics: nested expressions, locals kept over loops and calls, arrays, structures, unaligned memory; output against gcc.
 fuzz_mm.py <gpucc> <work directory> <first seed> <count> [options];  MM_WIDE=1: with the vectors of 32 bytes (AVX2, FMA, BMI)"""
-import os, random, subprocess, sys
+import os, random, struct, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
 import gen_mmintrin as g
 import mm_all
@@ -67,9 +67,16 @@ def prog(seed):
     o.append(" ".join("{ unsigned char b[%d]; %s; printf(\"%s \"); for (int k = 0; k < sizeof b; k++) printf(\"%%02x\", b[k]); printf(\"\\n\"); }" % (32 if t in "SDI" else 16, ST[t] % ("b", x), x) for x, t in env) + " }")
     o.append("int main(void) { unsigned x = %d; for (int i = 0; i < 512; i++) { x = x * 1103515245 + 12345; m[i] = i & 64 ? x >> 16 & 1 : x >> 16; }\n for (int i = 0; i < 6; i++) f(i * 5); { unsigned h = 0; for (int i = 0; i < 512; i++) h = h * 31 + m[i]; for (int i = 0; i < 64; i++) h = h * 31 + ((unsigned char *)gv)[i]; printf(\"%%u\\n\", h); } return 0; }" % (seed * 7 + 1))
     return "\n".join(o)
+def nan_first(x, y):
+    """Is the first difference only which NaN came out? (The factors of a fused operation may change places in gcc's code, even at -O0.)"""
+    for p, q in zip(x.split("\n"), y.split("\n")):
+        if p != q:
+            u, v = bytes.fromhex(p.split(" ")[1]), bytes.fromhex(q.split(" ")[1])
+            return any(all(a == b or (a != a and b != b) for a, b in zip(struct.unpack("<%d%s" % (len(u) // z, f), u), struct.unpack("<%d%s" % (len(v) // z, f), v))) for f, z in (("f", 4), ("d", 8)))
+    return False
 def main():
-    cc, w, s0, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]); opts = sys.argv[5:] or ["-O2"]; bad = 0
-    os.makedirs(w, exist_ok=True); os.environ["GPUCC_XVEC"] = "3"        # (additions keep the order of their operands)
+    cc, w, s0, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]); opts = sys.argv[5:] or ["-O2"]; bad = nans = 0
+    os.makedirs(w, exist_ok=True); os.environ.setdefault("GPUCC_XVEC", "3")        # (additions keep the order of their operands)
     for s in range(s0, s0 + n):
         c = os.path.join(w, "f%d.c" % s); open(c, "w").write(prog(s))
         # (-O0: with -O1 gcc may change the order of the operands, and with it which NaN comes out)
@@ -77,6 +84,8 @@ def main():
         p = subprocess.run([cc] + opts + [c, "-o", c + ".e"], capture_output=True, text=True)
         if p.returncode: print(s, "does not compile", (p.stdout + p.stderr)[:300]); bad += 1; continue
         a = subprocess.run([c + ".g"], capture_output=True, text=True, timeout=60); b = subprocess.run([c + ".e"], capture_output=True, text=True, timeout=60)
-        if a.stdout != b.stdout or a.returncode != b.returncode: print(s, "DIFFERENT", b.returncode); bad += 1
-    print("fuzz_mm: %d programs, %d bad" % (n, bad)); sys.exit(bad != 0)
+        if a.stdout != b.stdout or a.returncode != b.returncode:
+            if b.returncode == a.returncode and WIDE and nan_first(a.stdout, b.stdout): nans += 1
+            else: print(s, "DIFFERENT", b.returncode); bad += 1
+    print("fuzz_mm: %d programs, %d bad%s" % (n, bad, ", %d that differ first in which NaN a fused operation gives" % nans if nans else "")); sys.exit(bad != 0)
 if __name__ == "__main__": main()

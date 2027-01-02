@@ -160,9 +160,11 @@ def refused():
                 for v in (g.limit(f[0]) + 1, 256, -1):
                     ps = [(x, "abc"[k]) for k, x in enumerate(f[3]) if x != "c"]
                     call = iter(ps); L.append("%s t%d(%s) { return %s(%s); }" % (CT[f[2]], len(L), ", ".join("%s %s" % (CT[x], n) for x, n in ps), f[0], ", ".join(str(v) if x == "c" else next(call)[1] for x in f[3])))
-    c = os.path.join(work, "imm.c"); open(c, "w").write("#include <immintrin.h>\n" + "\n".join(L) + "\n")
-    e = subprocess.run(["gcc", "-O1"] + GCCF[1:] + ["-c", c, "-o", "/dev/null"], capture_output=True, text=True).stderr
-    bad = {int(m.group(1)) - 2 for m in re.finditer(r"t(\d+)[’'].*\n.*imm", "")} | {int(m) - 2 for m in re.findall(r"imm\.c:(\d+):\d+: (?:error|note)", e)}
+    c, bad = os.path.join(work, "imm.c"), set()
+    for _ in range(3):       # (gcc finds some only when the others are gone)
+        open(c, "w").write("#include <immintrin.h>\n" + "\n".join("" if i in bad else x for i, x in enumerate(L)) + "\n")
+        e = subprocess.run(["gcc", "-O1"] + GCCF[1:] + ["-c", c, "-o", "/dev/null"], capture_output=True, text=True).stderr
+        bad |= {int(m) - 2 for m in re.findall(r"imm\.c:(\d+):\d+:? *(?:error|note|$)", e, re.M)} | {int(m) - 2 for m in re.findall(r" at [^ ]*imm\.c:(\d+)", e)}
     def one(i):
         p = os.path.join(work, "imm%d.c" % i); open(p, "w").write("#include <immintrin.h>\n" + L[i] + "\n")
         return subprocess.run([cc, "-O2", "-c", p, "-o", p + ".o"], capture_output=True).returncode == 0
