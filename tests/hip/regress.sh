@@ -398,6 +398,7 @@ for v in "A=1" "GPUCC_OPT2=0" "GPUCC_INLINE_SMALL=0" "GPUCC_RANGES=2"; do
 done
 # Names and files that are not there are errors, and nothing else is
 tests/hip/linkage.sh "$R 60 $G" $W > $W/lnk.log 2>&1 && ok "static on the first declaration only" || { bad "static on the first declaration only"; cut -c1-200 $W/lnk.log; }
+python3 tests/hip/declimits.py $G $W > $W/dlim.log 2>&1 && ok "$(tail -1 $W/dlim.log)" || { bad "fixed limits"; cut -c1-200 $W/dlim.log; }
 tests/hip/undeclared.sh "$R 60 $G" $W > $W/und.log 2>&1 && ok "undeclared names" || { bad "undeclared names"; cat $W/und.log; }
 tests/hip/include.sh "$R 60 $G" $W > $W/inc.log 2>&1 && ok "include files" || { bad "include files"; cat $W/inc.log; }
 tests/hip/msabi.sh "$R 60 $G" $W > $W/msabi.log 2>&1 && ok "ms_abi calls refused" || { bad "ms_abi calls refused"; cat $W/msabi.log; }

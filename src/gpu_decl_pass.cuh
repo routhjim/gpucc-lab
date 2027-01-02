@@ -1778,7 +1778,7 @@ struct ConstEval {
     }
 
     __device__ int64_t eval_primary() {
-        if (depth > 32) { last_ct = 0; return 0; }
+        if (depth > 32) { last_ct = 0; failed = true; return 0; }
         uint8_t k = cur.kind();
         if (k == TK_INT) {
             uint64_t uv = cur.tok_val();
@@ -4099,6 +4099,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
         }
     }
 
+    if (depth > 48) { tu_deep(env, DEEP_TYPE); cur.skip_balanced(TK_LBRACE, TK_RBRACE); return tid; }      // (each level is a recursion)
     cur.pos++; // consume '{'
 
     // Collect fields in per-worker VRAM scratchpad (zero 8KB stack array!)
@@ -4709,7 +4710,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
     const LocalTypedefTable* ltabs,
     uint16_t* io_flags, uint16_t* io_align, DeclAttrInfo* io_attr)
 {
-    if (depth > 24) return base_tid;
+    if (depth > 32) { tu_deep(env, DEEP_TYPE); return base_tid; }      // (an expression goes to 24, and types stand in it)
     uint16_t df = 0, da = 0;
     uint16_t& rf = io_flags ? *io_flags : df;
     uint16_t& ra = io_align ? *io_align : da;
@@ -4972,6 +4973,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
             break;
         }
     }
+    if (nsuf == 12 && cur.pos < cur.end && (cur.kind() == TK_LBRACK || cur.kind() == TK_LPAREN)) tu_deep(env, DEEP_DIMS);
 
     // Apply suffixes RIGHT-TO-LEFT so `int a[4][8]` becomes array(4, array(8, int))!
     uint32_t wrapped = cur_tid;
@@ -6580,7 +6582,7 @@ static __device__ __noinline__ uint32_t emit_global_path(TokCursor& cur, TuEnv& 
 
 static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env, uint32_t data_off, uint32_t tid, int depth, uint8_t target_sec, const LocalTypedefTable* ltabs) {
     if (tid < env.max_types && ty_is_vec(env.types[tid]) && cur.kind() == TK_LBRACE) tid = tu_make_array(env, env.types[tid].base, env.types[tid].array_len, true);
-    if (depth > 16) return;
+    if (depth > 16) { tu_deep(env, DEEP_INIT); return; }
     ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
     // Strip C99 compound literal prefix `(raw_spinlock_t){...}` AND parenthesized `((kernel_cap_t){...})`!
     const TypeRec& t = env.types[tid];
