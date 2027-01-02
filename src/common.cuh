@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <atomic>
 #include "build_parts.cuh"
 
 // Loads of memory another thread may be writing in the same kernel (see hip-compat/cuda_runtime.h).
@@ -26,12 +28,29 @@
 #ifndef GPUCC_CUDA_FAIL_NOTE
 #define GPUCC_CUDA_FAIL_NOTE(err) ((void)0)
 #endif
+#ifndef GPUCC_CUDA_TRY_AGAIN
+#define GPUCC_CUDA_TRY_AGAIN(err, tries) false
+#endif
+// The end after a failed GPU call: what main.cu registered (it removes the objects of this command, so that none is left
+// half written or from an earlier compile), then exit status 1. Not by exit(): other threads may be in the middle of a GPU
+// call, and the run-time's destructors under them end in abort().
+inline void (*gpucc_fail_cleanup)() = nullptr;
+inline void gpucc_gpu_give_up() {
+    static std::atomic<int> once{0};
+    if (once.exchange(1)) for (;;) pause();      // another thread is at it
+    if (gpucc_fail_cleanup) gpucc_fail_cleanup();
+    fflush(stdout);
+    fflush(stderr);
+    _exit(1);
+}
+// (`call` is made again when the device had no memory for it: a run-time call that failed has done nothing)
 #define CUDA_CHECK(call) do { \
-    cudaError_t _err = (call); \
+    cudaError_t _err; \
+    for (int _tries = 0; (_err = (call)) != cudaSuccess && GPUCC_CUDA_TRY_AGAIN(_err, _tries); _tries++) {} \
     if (_err != cudaSuccess) { \
         fprintf(stderr, "[CUDA ERROR] %s:%d: %s (%d)\n", __FILE__, __LINE__, cudaGetErrorString(_err), (int)_err); \
         GPUCC_CUDA_FAIL_NOTE(_err); \
-        exit(1); \
+        gpucc_gpu_give_up(); \
     } \
 } while (0)
 
