@@ -230,7 +230,7 @@ measured. "Same": there is no second input, or it was used on purpose.
 | siod, obsequi, typeset, espresso, bc, SPASS | same | -14.7, -2.8, -0.3, +0.2, (+3.6), (+5.9)% | -0.8, -7.9, -1.0, -0.6, -3.1, -5.7% | -20, -27, -23, -9, -24, -44% |
 
 Figures in brackets were taken beside other jobs and not repeated alone; lud's code runs the same instructions and the same jumps. In SQLite the order of the
-blocks alone is worth 8 of the 11 points (misses of the instruction cache -31%); the rest is inlining by heat, as is most of Lua.
+blocks alone is worth about 9 of the 12 points (misses of the instruction cache -31%); the rest is inlining by heat, as is most of Lua.
 
 ## Results of 2026-12 (before the order of the blocks)
 
