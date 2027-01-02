@@ -6282,7 +6282,7 @@ static void tu_diag_text(uint32_t tu, uint32_t diag, std::vector<std::pair<uint3
         { TUD_FUNC_FAILED,   "a function is too large to compile (IR buffer, or a table of the code generator is full)" },
         { TUD_FLOAT_INIT,    "unsupported: this floating-point expression in a static initializer" },
         { TUD_COMPLEX,       "unsupported: _Complex types" },
-        { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double as an operand of an asm statement" },
+        { TUD_LONG_DOUBLE,   "unsupported: _Float128 passed to or returned from the C library or another file (gpucc computes it in double precision), or a long double or an x87 register as an operand of an asm statement" },
         { TUD_THREAD_LOCAL,  "unsupported: __thread / _Thread_local in this place" },
         { TUD_COMPUTED_GOTO, "unsupported: computed goto (&&label, goto *expr)" },
         { TUD_SYNC_BUILTIN,  "unsupported: a __sync_* or __atomic_* builtin gpucc does not have, or an atomic object that is no integer, pointer or floating type of 1, 2, 4 or 8 bytes" },
@@ -7752,7 +7752,9 @@ static bool arch_d_backend_pass(
         static const uint32_t s_bsel = []() { const char* e = getenv("GPUCC_BITSEL"); return (e && atoi(e) == 0) ? 0u : O2_SW_BITSEL; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
-        const uint32_t o2_sw2 = s_xvec | s_gsl | s_xad | s_shrk | s_bord | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
+        // GPUCC_JUMPS=0: a jump to a question that is settled on the way stops there (gpu_ir_jumps.cuh)
+        static const uint32_t s_jumps = []() { const char* e = getenv("GPUCC_JUMPS"); return (e && atoi(e) == 0) ? 0u : O2_SW_JUMPS; }();
+        const uint32_t o2_sw2 = s_jumps | s_xvec | s_gsl | s_xad | s_shrk | s_bord | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
             ((gpucc_target_cfg_ref().isa & TGT_FMA) ? O2_SW_FMA | ((gpucc_target_cfg_ref().isa & TGT_FP_CONTRACT) ? O2_SW_CONTRACT : 0u) : 0u) |
             ((gpucc_target_cfg_ref().isa & (TGT_AVX2 | TGT_BMI1 | TGT_BMI2)) == (TGT_AVX2 | TGT_BMI1 | TGT_BMI2) ? s_srch : 0u);      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);

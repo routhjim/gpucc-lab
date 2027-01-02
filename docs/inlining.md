@@ -258,3 +258,9 @@ Not done: `fmin` / `fmax` (their NaN rules need more than `minsd` / `maxsd`), th
 comparison builtins (`__builtin_isgreater`, `__builtin_isunordered`, ...), `__builtin_fpclassify`,
 `__builtin_isnormal`, and `floor` / `ceil` / `trunc` / `rint` (`roundsd` is SSE4.1: a job for the
 target table's feature fields).
+
+## Answers of small functions (`GPUCC_JUMPS`, on)
+
+`if (p(m, n) && ..)` with `p` in line: each `return 0;` of `p` puts 0 into a register and jumps to the test of it. `src/gpu_ir_jumps.cuh` sends such a jump to where the test leads, over copies, extensions, tests and further jumps, as long as
+constants decide them and nothing they write is read later. The first round of the optimiser did this already (`o2_thread_chunk`), but only inside one lane's thirty-second of the function, which an inlined function seldom is.
+Ways through the top of a loop are left alone. SIBsim4 (`link_msps`): instructions -15% (16115 -> 13715 million; gcc -O3 13268), cycles -11 to -14% in two A/B rounds on a busy machine.

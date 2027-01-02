@@ -235,4 +235,8 @@ What is left, in this order:
 5. **viterbi** (was 1.5x gcc's cycles): done but for 20% of the instructions, see "Constant bounds" in [vectorize.md](vectorize.md). What is left: an overlap test for each row (`param->Nways` may lie in the rows, they
    are `unsigned char`) and the choice between two rows, which gcc guesses wrong just as often.
 6. `GPUCC_O2_CHECK=1` stops on `fuzz_globmem.py 96114` of 2027-01-01 ("the memory stage changed a value"), with the slots on or off; the program itself is right. Check or stage, not looked at.
+8. **Loops, left by branch `loopgaps`** (2027-01-01): steps that are a variable, usually 1 (`a[i * inc]`; a copy of the loop for 1; TSVC s171, s172, s175, s122) and second counters (s125, s127, s128) are what is left of TSVC
+   InductionVariable and Symbolics. A single `lea g(%rip)` out of loops when four registers are free: built and dropped, -0.7% instructions on ReedSolomon, nothing elsewhere. `i * j` as a running sum: not built (ReedSolomon only).
+   drop3: two causes, `movzwl` after every step of 16-bit values, and eight groups that could be taken from three bytes at once. whetstone: nothing general found.
+   bisort `skiprand`: the quotient is reused now, instructions -4.3%, but cycles +5% in two rounds (cause not found; `GPUCC_BLOCKCSE=0` has them back). The -27% of the rewrite needs a copy of the loop for `seed >= 0`, not built.
 7. **drop3**: not looked at. 16-bit globals: `x1a2 + i` is extended after every step (also in enc-pc1 `code`, 41 instructions against gcc's 29).
