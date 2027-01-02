@@ -308,6 +308,10 @@ fitted without it), 61% of SQLite's. `-fprofile-use` could have the 18%.
 - a jump to a return of at most four ops is replaced by a copy of them.
 Both together: SQLite -4.2% cycles without, -6.0% with them.
 
+**With a profile** (`-fprofile-use`, [profile.md](profile.md)) the stage gets the measured odds: taken jumps of SQLite 746 to 545 M, cycles -12%.
+**Found on the way, 2027-01-02:** the stage leaves every function alone that holds an `IR_RIPMEM` (a named object in the operand, GPUCC_RIPMEM): the op came later and is unknown to
+`o2_du`. That is half of SQLite's functions, `sqlite3RunParser` among them. With a profile they are taken; `GPUCC_BLOCKORDER=3` takes them in a plain compile too.
+
 174 programs (on against off, 2 to 3 rounds): 152 change, all with the same output, cycles -0.55%, instructions -0.34%. SQLite -6.5% cycles (1.35 to 1.27 of gcc -O3), instructions -0.8%, taken jumps 874 to 822 M, requests that miss the instruction cache 284 to 253 M; zstd -2.1%,
 Lua -1.9%, zlib -1.8%, SHA-256 level; compile time of sqlite3.c the same. Measured again on the dev it was merged with (de75e0e, which moves a `return` out of a loop by itself and is 3% faster on SQLite without this stage): SQLite -3.2%, 2161 to 2093 M. The run was made in front of the last change (no alignment of a loop head that a block falls into); SQLite, zstd, Lua and zlib were measured again behind it.
 Slower there by 3 to 13%, level when measured again by hand: `mst`, `tsp`, `ft`, `voronoi`, `lists`. Really slower: `fib2` +4.5% (a recursion of a few instructions; wrong guesses of the processor 2.8 to 4.5 M), `nsieve-bits` +2 to 3% (the test in front of a loop is

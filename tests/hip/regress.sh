@@ -561,7 +561,7 @@ for t in prof prof_enc prof_as loops loopopt mayflags cgoto mathloops coldmix; d
   fi
   [ $r = 0 ] && ok "profile: $t instrumented" || bad "profile: $t instrumented"
 done
-awk 'NR == 1 { print; next } { for (i = 1; i <= NF; i++) if (split($i, kv, "=") == 2 && kv[2] ~ /^[0-9]+$/) $i = kv[1] "=" kv[2] * 2; print }' \
+awk 'NR == 1 { print; next } { for (i = 1; i <= NF; i++) if (split($i, kv, "=") == 2 && kv[1] != "sum" && kv[2] ~ /^[0-9]+$/) $i = kv[1] "=" kv[2] * 2; print }' \
   tests/hip/prof.expect > $W/prof.twice
 grep -v ' asm_fn ' $W/prof_enc.prof | sed 's/prof_enc\.c/prof.c/' > $W/prof_enc.cmp
 sed 's/prof_as\.c/prof.c/' $W/prof_as.prof > $W/prof_as.cmp
@@ -584,6 +584,19 @@ rm -f $W/po.*; $R 60 $G -fprofile tests/hip/prof_once.c -o $W/po.inst >/dev/null
 $R 60 $G -fprofile-use=$W/po.prof tests/hip/prof_once.c -o $W/po.use >/dev/null 2>&1; $W/po.use > $W/po.b 2>&1; $R 60 $G tests/hip/prof_once.c -o $W/po.def >/dev/null 2>&1
 n=$(objdump -d $W/po.def 2>/dev/null | grep -c 'call.*<\(cold_once\|heavy_once\|never_once\|small\)>'); m=$(objdump -d $W/po.use 2>/dev/null | grep -c 'call.*<\(cold_once\|heavy_once\|never_once\|small\)>')
 [ -s $W/po.prof ] && [ -s $W/po.a ] && cmp -s $W/po.a $W/po.b && [ "$m" -le "$n" ] && ok "profile-use: inlines what a plain compile does" || bad "profile-use: inlines what a plain compile does ($n, $m calls)"
+# the order of the blocks: what never ran stands behind everything that did
+rm -f $W/pr.*; gcc -O1 -w tests/hip/prof_order.c -o $W/pr.gcc; $R 60 $G -fprofile tests/hip/prof_order.c -o $W/pr.inst >/dev/null 2>&1; GPUCC_PROFILE_FILE=$W/pr.prof $W/pr.inst > $W/pr.a 2>&1
+$R 60 $G -fprofile-use=$W/pr.prof tests/hip/prof_order.c -o $W/pr.use >/dev/null 2>&1
+n=$(objdump -d $W/pr.use 2>/dev/null | awk '/<arms>:/{p=1} /^$/{p=0} p' | grep -o '0x\(5a5a\|3c3c\)000[1-7]' | awk '/5a5a/{c++} /3c3c/{if(c)bad=1; h++} END{print (h >= 5 && c >= 4 && !bad) ? "good" : "bad"}')
+[ -s $W/pr.prof ] && [ "$($W/pr.gcc)" = "$(cat $W/pr.a)" ] && [ "$($W/pr.gcc)" = "$($W/pr.use)" ] && [ "$n" = good ] && ok "profile-use: what never ran stands behind the rest" || bad "profile-use: what never ran stands behind the rest ($n)"
+# random programs: instrumented, then compiled with what they counted
+rm -rf $W/pf; mkdir -p $W/pf/i $W/pf/u; for i in $(seq 1 16); do python3 tests/hip/fuzz_front.py 7$i 40 > $W/pf/a$i.c; python3 tests/hip/fuzz_frame.py 7$i > $W/pf/b$i.c; done
+seq 1 16 | xargs -P 4 -I{} sh -c "for k in a b; do gcc -O1 -w $W/pf/\${k}{}.c -lm -o $W/pf/\${k}{}.g && timeout 30 $W/pf/\${k}{}.g > $W/pf/\${k}{}.out 2>&1; done"
+$R 200 $G -w -fprofile --outdir $W/pf/i $W/pf/*.c >/dev/null 2>&1; gcc -O1 -w -c src/rt/gpucc_prof_rt.c -o $W/pf/rt.o; n=0; m=0
+for k in a b; do for i in $(seq 1 16); do gcc $W/pf/i/$k$i.o $W/pf/rt.o -lm -o $W/pf/x 2>/dev/null && GPUCC_PROFILE_FILE=$W/pf/all.prof timeout 60 $W/pf/x 2>&1 | cmp -s - $W/pf/$k$i.out && n=$((n+1)) || echo "      $k$i differs (instrumented)"; rm -f $W/pf/x; done; done
+$R 200 $G -w -fprofile-use=$W/pf/all.prof --outdir $W/pf/u $W/pf/*.c > $W/pf/u.log 2>&1
+for k in a b; do for i in $(seq 1 16); do gcc $W/pf/u/$k$i.o -lm -o $W/pf/x 2>/dev/null && timeout 60 $W/pf/x 2>&1 | cmp -s - $W/pf/$k$i.out && m=$((m+1)) || echo "      $k$i differs (profile used)"; rm -f $W/pf/x; done; done
+[ $n = 32 ] && [ $m = 32 ] && ! grep -q "has changed" $W/pf/u.log && ok "profile: 32 random programs" || bad "profile: 32 random programs ($n, $m)"
 # The local-aggregate and frame tests again without opt2 (what the code generator emits must be right on
 # its own, and the older register promotion then sees it), and with the frame kept (GPUCC_OPT2 bit 25 off).
 for v in "GPUCC_OPT2=0" "GPUCC_OPT2=0xFDFFFFFF"; do

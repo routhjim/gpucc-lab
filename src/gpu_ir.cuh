@@ -420,6 +420,7 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
 #define IR_COLD_MAGIC 0xC0000000u
 // `aux` of a jump that goes backward only because its block has moved (gpu_ir_blockorder.cuh): its target is no loop head.
 #define IR_NO_HEAD 0x4E480000u
+__host__ __device__ inline uint8_t ir_odds_inv(uint8_t r2) { return (uint8_t)(0u - r2); }
 __host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32_t i, uint32_t& e) {
     const IrOp& o = ops[i];
     if ((o.aux & 0xC0000000u) != IR_COLD_MAGIC) return false;
@@ -892,6 +893,13 @@ struct X64IrRec {
     __device__ __forceinline__ void mark_biased(uint32_t idx) {
         if (idx < cap && idx < pos && ops[idx].op == IR_JCC) ops[idx].flags |= 0x40u;
     }
+    // -fprofile-use: how likely conditional jump `idx` is taken (prof_odds, gpu_prof.cuh), kept in `r2`. A pass that turns the jump round and
+    // gives it the other target must keep ir_odds_inv(r2); one that does not know of it loses the odds and nothing else.
+    __device__ __forceinline__ void mark_odds(uint32_t idx, uint32_t odds) {
+        if (idx < cap && idx < pos && ops[idx].op == IR_JCC && ops[idx].r1 <= 15u) ops[idx].r2 = (uint8_t)odds;
+    }
+    // ... and how often entry `idx` of a jump table is taken (prof_weight), in the same place
+    __device__ __forceinline__ void mark_weight(uint32_t idx, uint32_t w) { if (idx < cap && idx < pos && ops[idx].op == IR_JCC && ops[idx].r1 == IR_CC_JTAB) ops[idx].r2 = (uint8_t)w; }
     // cgfix: the ops between forward jump `idx` and its target (already patched in) are unlikely to run
     // (__builtin_expect): see ir_cold_mark. The mark is the target itself, kept in `aux`.
     __device__ __forceinline__ void mark_cold(uint32_t idx) {

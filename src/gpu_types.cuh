@@ -307,7 +307,7 @@ struct TuEnv {
 // -fprofile-use: the profile's entry for function symbol `sid`, and the extra IR room a hot or warm
 // function gets for the larger inlining budget (0 without a profile).
 __host__ __device__ inline const ProfEnt* prof_fn_ent(const TuEnv& env, uint32_t sid) {
-    if (!(env.prof.mode & 2u) || sid >= env.num_syms) return nullptr;
+    if (!(env.prof.mode & 2u) || sid >= env.num_syms || sid >= env.max_syms || !env.prof.sums[sid]) return nullptr;
     return prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
 }
 // Callee tokens a hot or warm function (or chunk) of `toks` body tokens may absorb with PROF_USE_INLINE:

@@ -1787,6 +1787,33 @@ static __device__ __noinline__ bool asm_stmt_plain(const uint8_t* __restrict__ k
 
 // Stage A1 (ZERO STACK): detects `is_inline_asm == 1` (TK_ASM) and trivial `is_inline_asm == 2`
 // ONLY on functions that are ACTUALLY directly called somewhere in their TU (`d_job_alive[jid] & 4u`)!
+// -fprofile, -fprofile-use: a checksum of every function's source text, as far as its sites depend on it: names, operators and the kind of everything
+// else (numbers may change, __LINE__ does with every edit above). With -fprofile-use a function with another checksum than the profile has
+// gets 0, which hides its records, and the entry is marked for the report (prof_report_changed).
+__global__ void k_prof_sums(TokenStreamSoA ts, TokenStreamSoA pch_ts, const FuncJob* __restrict__ d_flat_raw, const uint32_t* __restrict__ d_bfs_queue,
+                            uint32_t bfs_alive, TuEnv* __restrict__ d_envs) {
+    const uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= bfs_alive) return;
+    const FuncJob& fj = d_flat_raw[d_bfs_queue[idx]];
+    TuEnv& env = d_envs[fj.tu_id];
+    if (fj.sym_id >= env.max_syms) return;
+    const bool in_pch = ((fj.func_flags & 256u) != 0) && (pch_ts.d_src != nullptr);
+    const uint8_t* kind = in_pch ? pch_ts.d_kind : ts.d_kind; const uint64_t* val = in_pch ? pch_ts.d_val : ts.d_val;
+    uint64_t h = 14695981039346656037ULL;
+    for (uint32_t p = fj.body_start; p <= fj.body_end; p++) {
+        const uint8_t k = __ldg(kind + p);
+        h = (h ^ k) * 1099511628211ULL;
+        if (k == TK_IDENT) h = (h ^ __ldg(val + p)) * 1099511628211ULL;
+        h ^= h >> 29;
+    }
+    uint32_t s = (uint32_t)(h ^ (h >> 32)) | 1u;
+    if (env.prof.mode & 2u) {
+        ProfEnt* e = (ProfEnt*)prof_find(env.prof, prof_site_key(env.syms[fj.sym_id].name_hash, PROF_K_SUM, 0u, 0u));
+        if (e && e->val != s) { e->heat = PROF_SUM_CHANGED; if (!(env.prof.mode & 1u)) s = 0u; }
+    }
+    env.prof.sums[fj.sym_id] = s;
+}
+
 __global__ void k_classify_trivial(
     TokenStreamSoA ts,
     TokenStreamSoA pch_ts,
@@ -1971,7 +1998,7 @@ __global__ void k_classify_trivial(
         uint32_t pgo_max = inl5_max_toks(env.compile_flags);
         bool pgo_hot = false;
         if ((env.prof.mode & 2u) && (env.prof.use & PROF_USE_INLINE)) {
-            const ProfEnt* pe = prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
+            const ProfEnt* pe = prof_fn_ent(env, sid);
             if (prof_inline_hot(env.prof, pe)) { pgo_hot = true; if (env.prof.inl_hot_toks > pgo_max) pgo_max = env.prof.inl_hot_toks; }
             else if (pe && env.prof.inl_cold_toks && pe->heat < PROF_HEAT_WARM && pgo_max > env.prof.inl_cold_toks) pgo_max = env.prof.inl_cold_toks;
             // one call of it does so much (a loop over a whole buffer) that the call costs nothing, and the
@@ -4326,6 +4353,7 @@ __global__ void k_par_stitch(
     __shared__ int32_t  s_max_frame;
     __shared__ uint32_t s_final_ir_off;
     __shared__ int32_t  s_final_default_pos;
+    __shared__ uint32_t s_def_w;      // -fprofile-use: weight of `default`
     __shared__ uint32_t s_sw_bsearch;   // number of cases when the dispatch is a binary search, else 0
     __shared__ uint32_t s_sw_tab_range; // number of entries when the dispatch is a jump table, else 0
     __shared__ int64_t  s_sw_tab_min;   // ... and the case value of entry 0
@@ -4346,6 +4374,7 @@ __global__ void k_par_stitch(
             uint32_t cur_pos = pd.hole_ir_pos;
             int32_t max_fr = pd.skel_frame_used;
             int32_t def_pos = -1;
+            uint32_t def_w = 0u;
             uint32_t disp_ops = 0;
             uint32_t sw_total_cases = 0u;
             bool sw_all_i32 = true;
@@ -4364,7 +4393,7 @@ __global__ void k_par_stitch(
                 s_chunk_base[c] = cur_pos;
                 if (drop) continue;
                 if (pd.mode == PAR_SWITCH) {
-                    if (cr.default_pos >= 0) def_pos = (int32_t)(cur_pos + (uint32_t)cr.default_pos);
+                    if (cr.default_pos >= 0) { def_pos = (int32_t)(cur_pos + (uint32_t)cr.default_pos); def_w = cr.default_w; }
                     for (uint32_t i = 0; i < cr.num_cases; i++) {
                         int64_t v = cr.cases[i].val;
                         disp_ops += (v >= -2147483648LL && v <= 2147483647LL) ? 2u : 3u;
@@ -4413,6 +4442,7 @@ __global__ void k_par_stitch(
                 s_suffix_delta      = (int32_t)s_suffix_base - (int32_t)pd.suffix_skel_pos;
                 s_max_frame         = max_fr;
                 s_final_default_pos = def_pos;
+                s_def_w             = def_w;
 
                 uint32_t foff = atomicAdd(d_ir_bump, s_final_len + O2V_ROOM);
                 if (foff + s_final_len + O2V_ROOM <= ir_arena_cap) {
@@ -4503,7 +4533,7 @@ __global__ void k_par_stitch(
                     const ParChunkResult& cr = d_par_chunks[pd.chunk_base + c];
                     uint32_t cbase = s_chunk_base[c];
                     for (uint32_t i = 0; i < cr.num_cases && nr < N; i++) {
-                        rec[nr++] = {IR_NOP, 0, 0, 0, cbase + cr.cases[i].target_pos, (uint64_t)cr.cases[i].val};
+                        rec[nr++] = {IR_NOP, 0, (uint8_t)cr.cases[i].w, 0, cbase + cr.cases[i].target_pos, (uint64_t)cr.cases[i].val};
                     }
                 }
                 for (uint32_t gap = nr >> 1; gap > 0u; gap >>= 1) {
@@ -4529,8 +4559,9 @@ __global__ void k_par_stitch(
                     for (uint32_t k = 0; k < s_sw_tab_range; k++) {
                         const int64_t v = s_sw_tab_min + (int64_t)k;
                         while (ci < nr && (int64_t)rec[ci].imm < v) ci++;
-                        const uint32_t tgt = (ci < nr && (int64_t)rec[ci].imm == v) ? rec[ci].aux : miss;
-                        dst[wp++] = {IR_JCC, (uint8_t)IR_CC_JTAB, 0, 0, k, (uint64_t)tgt};
+                        const bool hit = ci < nr && (int64_t)rec[ci].imm == v;
+                        const uint32_t tgt = hit ? rec[ci].aux : miss;
+                        dst[wp++] = {IR_JCC, (uint8_t)IR_CC_JTAB, hit ? rec[ci].r2 : (uint8_t)s_def_w, 0, k, (uint64_t)tgt};
                     }
                     dst[wp++] = {IR_JMP, 0, 0, 0, 0, (uint64_t)miss};   // never taken; ends the table
                 }
@@ -6999,6 +7030,8 @@ static bool arch_d_backend_pass(
                 k_mark_noinline<<<(ts.total_tokens + 255u) / 256u, 256>>>(ts, ts.total_tokens, d_tus, num_tus, d_envs, false);
                 if (pch_ts.d_src && pch_ts.total_tokens) k_mark_noinline<<<(pch_ts.total_tokens + 255u) / 256u, 256>>>(pch_ts, pch_ts.total_tokens, d_tus, num_tus, d_envs, true);
             }
+            if (prof_host().instrument || !prof_host().use_file.empty()) k_prof_sums<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, bfs_alive, d_envs);
+            if (!prof_host().use_file.empty()) prof_report_changed();
             k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs);
             if (compile_flags & CF_KERNEL_MODEL) {   // wrappers of the asm helpers just found, two levels
                 k_classify_trivial<<<bg, 128>>>(ts, pch_ts, d_flat_raw, d_bfs_queue, d_job_alive, bfs_alive, d_envs, 1u);
@@ -7777,7 +7810,7 @@ static bool arch_d_backend_pass(
         // GPUCC_SHRINK=0: every function makes its frame at the entry (gpu_ir_shrink.cuh)
         static const uint32_t s_shrk = []() { const char* e = getenv("GPUCC_SHRINK"); return (e && atoi(e) == 0) ? 0u : O2_SW_SHRINK; }();
         // GPUCC_BLOCKORDER=0: blocks stay in the order of the source (gpu_ir_blockorder.cuh)
-        static const uint32_t s_bord = []() { const char* e = getenv("GPUCC_BLOCKORDER"); const int v = e ? atoi(e) : 2; return v == 0 ? 0u : v == 1 ? O2_SW_BORDER : O2_SW_BORDER | O2_SW_BSWITCH; }();
+        static const uint32_t s_bord = []() { const char* e = getenv("GPUCC_BLOCKORDER"); const int v = e ? atoi(e) : 2; return v == 0 ? 0u : v == 1 ? O2_SW_BORDER : O2_SW_BORDER | O2_SW_BSWITCH | (v >= 3 ? O2_SW_BRIP : 0u); }();
         // GPUCC_SXDEF=0: an `int` index is sign-extended at every use (gpu_ir_sxdef.cuh)
         static const uint32_t s_sxdef = []() { const char* e = getenv("GPUCC_SXDEF"); return (e && atoi(e) == 0) ? 0u : O2_SW_SXDEF; }();
         // GPUCC_BITSEL=0: `if (code & mask) ++i;` keeps its branch (gpu_ir_bitsel.cuh); so it does when the target wants no conditional moves

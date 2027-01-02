@@ -27,8 +27,8 @@
 #define PROF_MAGIC_FN   0x6770636350663146ULL
 #define PROF_MAGIC_2    0x9E3779B97F4A7C15ULL
 
-struct site_rec { uint64_t magic, magic2, fn_key; uint32_t line; uint8_t kind, seq; uint16_t pad; uint64_t c0, c1; };
-struct fn_rec   { uint64_t magic, magic2, fn_key; uint32_t file_len, name_len; };
+struct site_rec { uint64_t magic, magic2, fn_key; uint32_t line; uint8_t kind, seq; uint16_t inv; uint64_t c0, c1; };
+struct fn_rec   { uint64_t magic, magic2, fn_key; uint32_t file_len, name_len, sum, pad; };
 
 extern char __data_start[] __attribute__((weak));
 extern char _edata[] __attribute__((weak));
@@ -37,9 +37,11 @@ struct ent {                 /* one measured line */
     char *file, *func;       /* NULL file: empty slot */
     uint32_t kind, line, seq;
     uint64_t c0, c1;
+    int stale;               /* kind 1: the file holds counts of another text */
+    uint32_t sum;            /* kind 1: checksum of the function's source text */
 };
 static struct ent *tab; static size_t tab_cap, tab_n;
-struct fname { uint64_t key; char *file, *func; };
+struct fname { uint64_t key; char *file, *func; uint32_t sum; };
 static struct fname *fns; static size_t fns_cap, fns_n;
 
 static uint64_t hash_ent(const char *file, const char *func, uint32_t kind, uint32_t line, uint32_t seq) {
@@ -119,20 +121,24 @@ __attribute__((destructor)) static void gpucc_prof_write(void) {
         if (r->file_len > 64 || r->name_len > 256 || p + sizeof *r + r->file_len + r->name_len > hi) continue;
         struct fname *f = fn_get(r->fn_key, 1);
         if (!f || f->file) continue;
-        f->file = strndup((const char *)(r + 1), r->file_len);
-        f->func = strndup((const char *)(r + 1) + r->file_len, r->name_len);
+        char *file = strndup((const char *)(r + 1), r->file_len), *func = strndup((const char *)(r + 1) + r->file_len, r->name_len);
+        if (!file || !func) return;
+        struct ent *e = ent_get(file, func, 1, 0, 0);
+        if (!e) return;
+        if (e->sum && e->sum != r->sum) continue;   /* two files of one name with functions of one name: only one of them can be kept */
+        e->sum = f->sum = r->sum; f->file = file; f->func = func;
     }
     /* 2. the counters */
     size_t sites = 0;
     for (uintptr_t p = lo; p + sizeof(struct site_rec) <= hi; p += 8) {
         const struct site_rec *r = (const struct site_rec *)p;
         if (r->magic != PROF_MAGIC_SITE || r->magic2 != (PROF_MAGIC_2 ^ r->fn_key)) continue;
-        if (r->kind < 1 || r->kind > 3) continue;
+        if (r->kind < 1 || r->kind > 4) continue;
         struct fname *f = fn_get(r->fn_key, 0);
         if (!f || !f->file) continue;      /* a body from a function that was never compiled on its own */
         struct ent *e = ent_get(f->file, f->func, r->kind, r->line, r->seq);
         if (!e) return;
-        e->c0 += r->c0; e->c1 += r->c1;
+        e->c0 += r->c0; e->c1 += r->inv ? r->c0 - r->c1 : r->c1;
         sites++;
     }
     if (!sites) return;
@@ -146,6 +152,15 @@ __attribute__((destructor)) static void gpucc_prof_write(void) {
     /* 3. merge with the file: measured lines add up, every other line is kept */
     char **keep = NULL; size_t nkeep = 0, ckeep = 0; int unver = 0;
     char *linebuf = NULL; size_t lcap = 0; ssize_t len;
+    /* (first the functions whose source text is another one by now: what was counted in them is dropped) */
+    while (in && getline(&linebuf, &lcap, in) > 0) {
+        char file[256], func[512]; const char *s = strstr(linebuf, " sum=");
+        if (sscanf(linebuf, "fn %255s %511s", file, func) != 2 || !s || strstr(linebuf, "src=predicted")) continue;
+        struct ent *e = ent_get(file, func, 1, 0, 0);
+        const uint32_t sum = (uint32_t)strtoul(s + 5, NULL, 16);
+        if (e && !e->sum) e->sum = sum; else if (e && e->sum != sum) e->stale = 1;
+    }
+    if (in) rewind(in);
     while (in && (len = getline(&linebuf, &lcap, in)) > 0) {
         char *copy = strdup(linebuf);
         char *w[16]; int nw = 0;
@@ -154,7 +169,7 @@ __attribute__((destructor)) static void gpucc_prof_write(void) {
         if (nw > 0 && w[0][0] == '[') unver = strcmp(w[0], "[unverified]") == 0;
         if (nw > 0 && !strcmp(w[0], "gpucc-profile")) mine = 1;       /* the header is written anew */
         if (!unver && nw >= 3) {
-            uint32_t kind = !strcmp(w[0], "fn") ? 1 : !strcmp(w[0], "loop") ? 2 : !strcmp(w[0], "if") ? 3 : 0;
+            uint32_t kind = !strcmp(w[0], "fn") ? 1 : !strcmp(w[0], "loop") ? 2 : !strcmp(w[0], "if") ? 3 : !strcmp(w[0], "br") ? 4 : 0;
             const char *src = field(w, nw, "src");
             if (kind && (!src || !strcmp(src, "measured")) && (kind == 1 || nw >= 4)) {
                 uint32_t line = 0, seq = 0;
@@ -164,9 +179,10 @@ __attribute__((destructor)) static void gpucc_prof_write(void) {
                     line = (uint32_t)strtoul(s, &e, 10);
                     if (*e == '.') seq = (uint32_t)strtoul(e + 1, NULL, 10);
                 }
-                const char *a = field(w, nw, kind == 3 ? "reached" : "entries");
-                const char *b = field(w, nw, kind == 2 ? "iters" : "taken");
-                struct ent *e = ent_get(w[1], w[2], kind, line, seq);
+                const char *a = field(w, nw, kind == 4 ? "seen" : kind == 3 ? "reached" : "entries");
+                const char *b = field(w, nw, kind == 4 ? "true" : kind == 2 ? "iters" : "taken");
+                const struct ent *fe = ent_get(w[1], w[2], 1, 0, 0);
+                struct ent *e = (fe && fe->stale) ? NULL : ent_get(w[1], w[2], kind, line, seq);
                 if (e) { e->c0 += a ? strtoull(a, NULL, 10) : 0; e->c1 += (b && kind != 1) ? strtoull(b, NULL, 10) : 0; }
                 mine = 1;
             }
@@ -192,7 +208,11 @@ __attribute__((destructor)) static void gpucc_prof_write(void) {
     for (size_t i = 0; i < no; i++) {
         const struct ent *e = &out[i];
         if (e->kind == 1)
-            fprintf(o, "fn %s %s entries=%llu src=measured\n", e->file, e->func, (unsigned long long)e->c0);
+            fprintf(o, "fn %s %s entries=%llu sum=%08x src=measured\n", e->file, e->func, (unsigned long long)e->c0, e->sum);
+        else if (e->kind == 4) {
+            if (e->c0) fprintf(o, "br %s %s +%u.%u seen=%llu true=%llu src=measured\n", e->file, e->func, e->line, e->seq,
+                               (unsigned long long)e->c0, (unsigned long long)e->c1);
+        }
         else if (e->kind == 2)
             fprintf(o, "loop %s %s +%u.%u entries=%llu iters=%llu src=measured\n", e->file, e->func, e->line, e->seq,
                     (unsigned long long)e->c0, (unsigned long long)e->c1);

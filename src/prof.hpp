@@ -19,7 +19,8 @@ struct ProfRec {
     uint32_t    kind = 0;        // ProfKind
     std::string file, func;
     uint32_t    line = 0, seq = 0;
-    uint64_t    c0 = 0, c1 = 0;  // fn: entries; loop: entries, iterations; if: reached, taken
+    uint64_t    c0 = 0, c1 = 0;  // fn: entries; loop: entries, iterations; if: reached, taken; br: evaluated, true
+    uint32_t    sum = 0;         // fn: checksum of the source text, 0 = none
     bool        measured = true;
     double      conf = 1.0;
 };
@@ -34,6 +35,9 @@ struct ProfHost {
     std::vector<uint64_t> fn_work;       // per rec of kind fn: everything counted in the function
     ProfEnt*    d_tab = nullptr;         // device copy of all per-TU tables, one after the other
     size_t      d_cap = 0;
+    uint32_t*   d_sums = nullptr;        // TuEnv::prof.sums of all TUs
+    size_t      d_sums_cap = 0;
+    std::vector<std::string> sum_names;  // per entry of d_tab: "file function" where it is a PROF_K_SUM, else empty
 };
 inline ProfHost& prof_host() { static ProfHost h; return h; }
 
@@ -68,7 +72,7 @@ inline bool prof_load(ProfHost& h) {
         if (w[0][0] == '[') { unverified = (w[0] == "[unverified]"); continue; }
         if (unverified) continue;
         ProfRec r;
-        if (w[0] == "fn") r.kind = PROF_K_FN; else if (w[0] == "loop") r.kind = PROF_K_LOOP; else if (w[0] == "if") r.kind = PROF_K_IF; else continue;
+        if (w[0] == "fn") r.kind = PROF_K_FN; else if (w[0] == "loop") r.kind = PROF_K_LOOP; else if (w[0] == "if") r.kind = PROF_K_IF; else if (w[0] == "br") r.kind = PROF_K_BR; else continue;
         if (w.size() < (r.kind == PROF_K_FN ? 3u : 4u)) continue;
         r.file = w[1]; r.func = w[2];
         if (r.kind != PROF_K_FN) {
@@ -78,10 +82,11 @@ inline bool prof_load(ProfHost& h) {
             if (e && *e == '.') r.seq = (uint32_t)strtoul(e + 1, nullptr, 10);
         }
         std::string v;
-        const char* n0 = (r.kind == PROF_K_FN) ? "entries" : (r.kind == PROF_K_LOOP ? "entries" : "reached");
-        const char* n1 = (r.kind == PROF_K_LOOP) ? "iters" : "taken";
+        const char* n0 = (r.kind == PROF_K_FN) ? "entries" : (r.kind == PROF_K_LOOP ? "entries" : r.kind == PROF_K_BR ? "seen" : "reached");
+        const char* n1 = (r.kind == PROF_K_LOOP) ? "iters" : r.kind == PROF_K_BR ? "true" : "taken";
         if (prof_field(w, n0, v)) r.c0 = strtoull(v.c_str(), nullptr, 10);
         if (r.kind != PROF_K_FN && prof_field(w, n1, v)) r.c1 = strtoull(v.c_str(), nullptr, 10);
+        if (r.kind == PROF_K_FN && prof_field(w, "sum", v)) r.sum = (uint32_t)strtoul(v.c_str(), nullptr, 16);
         if (prof_field(w, "src", v)) r.measured = (v != "predicted");
         if (prof_field(w, "conf", v)) r.conf = atof(v.c_str());
         if (r.conf < 0.0) r.conf = 0.0; if (r.conf > 1.0) r.conf = 1.0;
@@ -101,7 +106,7 @@ inline bool prof_load(ProfHost& h) {
     h.heat.assign(n, PROF_HEAT_NEVER);
     h.fn_work.assign(n, 0);
     std::unordered_map<std::string, uint64_t> fn_w;
-    for (const ProfRec& r : h.recs) fn_w[r.file + ' ' + r.func] += (r.kind == PROF_K_LOOP) ? r.c0 + r.c1 : r.c0;
+    for (const ProfRec& r : h.recs) if (r.kind != PROF_K_BR) fn_w[r.file + ' ' + r.func] += (r.kind == PROF_K_LOOP) ? r.c0 + r.c1 : r.c0;
     for (uint32_t kind = PROF_K_FN; kind <= PROF_K_IF; kind++) {
         std::vector<std::pair<uint64_t, size_t>> v;
         long double total = 0;
@@ -136,6 +141,15 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
     ProfHost& h = prof_host();
     if (!h.instrument && h.use_file.empty()) return;
     const bool use = !h.use_file.empty() && prof_load(h);
+    h.sum_names.clear();
+    uint32_t ms = 1u; for (uint32_t t = 0; t < num_tus; t++) ms = std::max(ms, envs[t].max_syms);      // (the same for every TU)
+    const size_t ns = (size_t)ms * num_tus;
+    if (ns > h.d_sums_cap) {
+        if (h.d_sums) cudaFree(h.d_sums);
+        h.d_sums = nullptr; h.d_sums_cap = ns;
+        CUDA_CHECK(cudaMalloc(&h.d_sums, ns * sizeof(uint32_t)));
+    }
+    CUDA_CHECK(cudaMemset(h.d_sums, 0, ns * sizeof(uint32_t)));
     std::vector<ProfEnt> all;
     std::vector<uint32_t> start(num_tus + 1u, 0u);
     for (uint32_t t = 0; t < num_tus; t++) {
@@ -145,9 +159,11 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         p.salt = prof_name_hash(p.file, (uint32_t)strlen(p.file));
         p.mode = (h.instrument ? 1u : 0u) | (use ? 2u : 0u);
         start[t] = (uint32_t)all.size();
+        p.sums = h.d_sums + (size_t)t * envs[t].max_syms;
         if (!use) continue;
+        std::unordered_map<uint64_t, std::string> names;
         const TargetDesc& T = gpucc_target();   // GPUCC_PGO_* variables override these fields (target_apply_env)
-        p.use            = prof_env_num("GPUCC_PGO", PROF_USE_INLINE | PROF_USE_ALIGN | PROF_USE_BRANCH);
+        p.use            = prof_env_num("GPUCC_PGO", PROF_USE_INLINE | PROF_USE_ALIGN | PROF_USE_BRANCH | PROF_USE_ORDER);
         p.inl_hot_toks   = (uint16_t)std::min(T.inline_hot_max_toks, 8160u);
         p.inl_hot_budget = (uint16_t)std::min((T.inline_hot_budget + 255u) / 256u, 255u);
         const uint32_t la = T.hot_loop_align;
@@ -157,6 +173,7 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         p.inl_max_work   = (uint16_t)std::min(T.inline_short_call, 65535u);
         p.inl_heavy      = (uint16_t)std::min(T.inline_heavy_call, 65535u);
         p.bias_keep      = (uint8_t)std::min(std::max(T.branch_bias_keep, 51u), 100u);
+        p.bias_odds      = prof_odds(p.bias_keep, 100u - p.bias_keep);
         // A prediction is believed only when it is confident enough: "this is hot" from 0.3 on (the cost of
         // being wrong is code size), "this is cold" from 0.9 on (the cost of being wrong is speed).
         const double cold_conf = getenv("GPUCC_PGO_COLD_CONF") ? atof(getenv("GPUCC_PGO_COLD_CONF")) : 0.9;
@@ -173,14 +190,25 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
                 e.bias = (uint16_t)std::min<uint64_t>(h.fn_work[i] / std::max<uint64_t>(r.c0, 1), 0xFFFFull);
             }
             else if (r.kind == PROF_K_LOOP) e.val = r.c0 ? (uint32_t)std::min<uint64_t>(r.c1 * 16u / r.c0, 0xFFFFFFFFull) : 0u;
+            else if (r.kind == PROF_K_BR) {
+                if (!r.c0) continue;
+                if (r.seq == PROF_T_CASE) e.bias = (uint16_t)prof_weight(r.c0);
+                else e.bias = (uint16_t)prof_odds(std::min(r.c1, r.c0), r.c0 - std::min(r.c1, r.c0)); e.heat = PROF_HEAT_COLD;
+            }
             else e.bias = r.c0 ? (uint16_t)std::min<uint64_t>(r.c1 * 1000u / r.c0, 1000u) : 500;
             all.push_back(e);
+            if (r.kind == PROF_K_FN && r.measured && r.sum) {
+                ProfEnt s{}; s.key = prof_site_key(prof_name_hash(r.func.data(), (uint32_t)r.func.size()), PROF_K_SUM, 0u, 0u); s.val = r.sum; s.conf = 255;
+                names[s.key] = p.file + (" " + r.func); all.push_back(s);
+            }
         }
         std::sort(all.begin() + start[t], all.end(), [](const ProfEnt& a, const ProfEnt& b) { return a.key < b.key; });
         // one entry per key: a file-specific line and a "*" line may name the same site; keep the first
         size_t w = start[t];
         for (size_t i = start[t]; i < all.size(); i++) if (i == start[t] || all[i].key != all[w - 1].key) all[w++] = all[i];
         all.resize(w);
+        h.sum_names.resize(w);
+        for (size_t i = start[t]; i < w; i++) { auto it = names.find(all[i].key); if (it != names.end()) h.sum_names[i] = it->second; }
     }
     start[num_tus] = (uint32_t)all.size();
     if (!use || all.empty()) return;
@@ -194,4 +222,20 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         envs[t].prof.tab = h.d_tab + start[t];
         envs[t].prof.n   = start[t + 1u] - start[t];
     }
+}
+
+// After a wave: one line for every function whose source text is not the one that was measured (k_prof_sums has marked the entry).
+inline void prof_report_changed() {
+    ProfHost& h = prof_host();
+    if (h.use_file.empty() || h.sum_names.empty() || !h.d_tab) return;
+    std::vector<ProfEnt> tab(h.sum_names.size());
+    CUDA_CHECK(cudaMemcpy(tab.data(), h.d_tab, tab.size() * sizeof(ProfEnt), cudaMemcpyDeviceToHost));
+    std::vector<std::string> out;
+    for (size_t i = 0; i < tab.size(); i++) if (!h.sum_names[i].empty() && tab[i].heat == PROF_SUM_CHANGED) out.push_back(h.sum_names[i]);
+    std::sort(out.begin(), out.end());
+    for (const std::string& s : out) {
+        const size_t k = s.find(' ');
+        fprintf(stderr, "gpucc: note: %s: '%s' has changed since the profile was taken; compiled without it\n", s.substr(0, k).c_str(), s.substr(k + 1).c_str());
+    }
+    h.sum_names.clear();
 }
