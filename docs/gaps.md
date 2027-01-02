@@ -335,8 +335,8 @@ fitted without it), 61% of SQLite's. `-fprofile-use` could have the 18%.
 Both together: SQLite -4.2% cycles without, -6.0% with them.
 
 **With a profile** (`-fprofile-use`, [profile.md](profile.md)) the stage gets the measured odds: taken jumps of SQLite 746 to 545 M, cycles -12%.
-**Found on the way, 2027-01-02:** the stage leaves every function alone that holds an `IR_RIPMEM` (a named object in the operand, GPUCC_RIPMEM): the op came later and is unknown to
-`o2_du`. That is half of SQLite's functions, `sqlite3RunParser` among them. With a profile they are taken; `GPUCC_BLOCKORDER=3` takes them in a plain compile too.
+With a profile the stage also takes the functions with an `IR_RIPMEM` (half of SQLite's, `sqlite3RunParser` among them), which it leaves alone when it has to guess
+([causes.md](causes.md)).
 
 174 programs (on against off, 2 to 3 rounds): 152 change, all with the same output, cycles -0.55%, instructions -0.34%. SQLite -6.5% cycles (1.35 to 1.27 of gcc -O3), instructions -0.8%, taken jumps 874 to 822 M, requests that miss the instruction cache 284 to 253 M; zstd -2.1%,
 Lua -1.9%, zlib -1.8%, SHA-256 level; compile time of sqlite3.c the same. Measured again on the dev it was merged with (de75e0e, which moves a `return` out of a loop by itself and is 3% faster on SQLite without this stage): SQLite -3.2%, 2161 to 2093 M. The run was made in front of the last change (no alignment of a loop head that a block falls into); SQLite, zstd, Lua and zlib were measured again behind it.
@@ -379,7 +379,7 @@ Tried and left out: a jump table for up to 8 entries per case (gcc's limit; now 
 Open, with what they are worth at most:
 - (Done: frequencies of the register stage and addresses of locals in callee-saved registers; SQLite 5075 -> 4914 M, [vregs.md](vregs.md) section 13, with what is left there.)
 - **Addresses made in front of a loop that are used behind it, or in one arm**: `sqlite3RunParser` computes `&yy_default[x]` and `&yy_shift_ofst[x]` for a loop that runs once, 20 M.
-- `lea table(%rip)`: 129 M, needed as long as the code must fit position-independent programs.
+- `lea table(%rip)`: 129 M; gone beside an index in programs at a fixed place since 2027-01-01 (`GPUCC_ABSADDR`, [causes.md](causes.md)).
 - `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M. Over all programs extensions are 4.4 points (docs/causes.md). Not begun. A way: the front end marks
   signed additions of a constant (`FE_NO_WIDE_INDEX` says when they may wrap), and `osx_stage` makes such an addition a 64-bit one, for nothing, if its input is extended already and nobody wants the flags (the carry differs).
 
@@ -412,7 +412,7 @@ In this order: (1) small local arrays in registers over an unlikely call (CoMD);
 
 ## Measured and left out
 
-- **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
+- **Table addresses in programs that are not position-independent** (built since, because 174 programs say more than two: [causes.md](causes.md)). gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
   1.4% of zstd's. With it folded into the accesses in finished machine code (92 of them in 33 functions of SQLite, 5 in 3 of zstd; functions with jump tables could not be lifted): instructions -0.6% and -0.3%, cycles -0.4% and +1.6%, both inside the 1 to 2% that
   relinking alone moves. gcc itself loses 1.2% and 2.4% with `-fPIE`, but it also changes its jump tables then.
 - **Moving the elements of an array up by one** (`for (i = n; i > k; i--) a[i] = a[i - 1];`) as vectors: in none of the programs is such a loop hot. In b+tree, where it stands behind the search, the keys arrive in order; gcc leaves it scalar.

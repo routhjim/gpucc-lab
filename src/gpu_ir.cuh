@@ -160,6 +160,7 @@ enum IrOpcode : uint8_t {
     IR_RIPMEM,                           // a load, store or operation with a memory operand at [rip + symbol + disp]: see ir_ripmem_plain
     IR_BLSR64, IR_BLSR32,                // BMI1: r1 = r2 & (r2 - 1) (src/gpu_ir_latefold2.cuh)
     IR_ROT16, IR_ROT32, IR_ROT64,        // r1 rotated by CL to the left (r2 = 0) or right (1); 16 bits: the rest of r1 stays, 32: zero-extended
+    IR_ABSMEM,                           // the same at [symbol + index * 2^scale + disp], in programs that are not position-independent (gpu_ir_ripmem.cuh)
     IR_FPC                               // xmm r1 = xmm r1 <r2: an operation FPC_*> the constant imm, which stands behind the function's code
 };
 // FPC_FMASD / FPC_FMASS: a fused multiply-add whose operand in memory is the constant; aux = vec_mk_aux(instruction, 0, s1, 0, 0, false).
@@ -460,16 +461,20 @@ __host__ __device__ __forceinline__ uint64_t ir_set_disp(const IrOp& o, int64_t 
 // high half = the immediate, aux = displacement (28 bits, signed) | the register that holds the symbol's address if its lea is emitted << 28.
 // This gives the op back as it was, with that register as base.
 __host__ __device__ __forceinline__ int32_t ir_ripmem_disp(const IrOp& o) { return (int32_t)(o.aux << 4) >> 4; }
+// IR_ABSMEM: as IR_RIPMEM, but aux = displacement (20 bits, signed) | index register << 20 | scale << 24 | address register << 28. The symbol's address is
+// the 32-bit displacement (R_X86_64_32S). Scale 0: the index is encoded as the base, which is a byte shorter.
+__host__ __device__ __forceinline__ int32_t ir_absmem_disp(const IrOp& o) { return (int32_t)(o.aux << 12) >> 12; }
 __host__ __device__ __forceinline__ IrOp ir_ripmem_plain(const IrOp& o) {
-    if (o.op != IR_RIPMEM) return o;
+    if (o.op != IR_RIPMEM && o.op != IR_ABSMEM) return o;
+    const bool ab = o.op == IR_ABSMEM;
     const uint8_t op = o.r2, b = (uint8_t)(o.aux >> 28);
     const bool st = op == IR_MOV_MR64 || op == IR_MOV_MR32 || op == IR_MOV_MR16 || op == IR_MOV_MR8 || op == IR_MOVSD_MX || op == IR_MOVSS_MX;
-    const uint64_t d = (uint64_t)(int64_t)ir_ripmem_disp(o);
-    return IrOp{op, st ? b : o.r1, st ? o.r1 : b, o.flags, 0u, ir_is_k(op) ? ((o.imm & 0xFFFFFFFF00000000ull) | (uint32_t)d) : d};
+    const uint64_t d = (uint64_t)(int64_t)(ab ? ir_absmem_disp(o) : ir_ripmem_disp(o));
+    return IrOp{op, st ? b : o.r1, st ? o.r1 : b, o.flags, ab ? ir_mk_idx((uint8_t)((o.aux >> 20) & 15u), (o.aux >> 24) & 3u) : 0u, ir_is_k(op) ? ((o.imm & 0xFFFFFFFF00000000ull) | (uint32_t)d) : d};
 }
-// rip: [rip + 0] in place of the base; returns the number of bytes behind the displacement
+// at: 1 = [rip + 0] in place of the base, 2 = [index * 2^scale + 0], or [base + 0] without an index, with 4 bytes of displacement; returns the number of bytes behind the displacement
 template <class E>
-__host__ __device__ inline uint32_t ir_k_encode(E& e, const IrOp& o, bool rip = false) {
+__host__ __device__ inline uint32_t ir_k_encode(E& e, const IrOp& o, uint32_t at = 0u) {
     const uint8_t op = o.op, base = o.r2;
     const bool idx = (o.aux & 0xFFFF0000u) == IR_IDX_MAGIC;
     const uint8_t ix = (uint8_t)(o.aux & 15u), sc = (uint8_t)((o.aux >> 8) & 3u);
@@ -526,8 +531,10 @@ __host__ __device__ inline uint32_t ir_k_encode(E& e, const IrOp& o, bool rip = 
     if (rex != 0x40u || (r8 && reg >= 4u)) e.emit8(rex);   // (spl .. dil need the prefix)
     if (b0) e.emit8(b0);
     e.emit8(b1);
-    if (rip) {
-        e.emit8((uint8_t)(((reg & 7u) << 3) | 5u));
+    if (at != 0u) {
+        if (at == 1u) e.emit8((uint8_t)(((reg & 7u) << 3) | 5u));
+        else if (idx) { e.emit8((uint8_t)(((reg & 7u) << 3) | 4u)); e.emit8((uint8_t)((sc << 6) | ((ix & 7u) << 3) | 5u)); }
+        else { e.emit8((uint8_t)(0x80u | ((reg & 7u) << 3) | (base & 7u))); if ((base & 7u) == 4u) e.emit8(0x24u); }
         for (int k = 0; k < 4; k++) e.emit8(0u);
         for (uint8_t k = 0; k < immw; k++) e.emit8((uint8_t)((uint32_t)imm >> (8u * k)));
         return immw;
@@ -1973,16 +1980,29 @@ __global__ void k_arch_d_opt_regalloc(
 __device__ __forceinline__ void emit_one_ir_op(const IrOp& o_in, const IrFuncMeta& fm, X64Asm& a) {
     static const uint8_t CALLEE_REGS[5] = {RBX, R12, R13, R14, R15};
     IrOp o = o_in;
-    if (o.op == IR_RIPMEM) {
+    if (o.op == IR_ABSMEM) {
+        const int32_t d = ir_absmem_disp(o_in);
+        const uint8_t ix = (uint8_t)((o.aux >> 20) & 15u);
+        const bool one = ((o.aux >> 24) & 3u) == 0u;      // one: the index takes the place of the base
+        o.aux = (o.aux & 0x0FFFFFFFu) | (one ? (uint32_t)ix << 28 : 0u);                     // (else base register 0: no REX bit)
+        o = ir_ripmem_plain(o);
+        if (one) o.aux = 0u;
+        if (ir_is_k(o.op)) {
+            const uint32_t iw = ir_k_encode(a, o, 2u);
+            a.add_reloc(a.pos - 4u - iw, (uint32_t)o_in.imm, d, R_X86_64_32S, REL_SYM);
+            return;
+        }
+        a.rip_sym = (uint32_t)o_in.imm; a.rip_on = 2u;
+    } else if (o.op == IR_RIPMEM) {
         o.aux &= 0x0FFFFFFFu;                       // (base register 0: no REX bit)
         o = ir_ripmem_plain(o);
         const int32_t d = ir_ripmem_disp(o_in);
         if (ir_is_k(o.op)) {
-            const uint32_t iw = ir_k_encode(a, o, true);
+            const uint32_t iw = ir_k_encode(a, o, 1u);
             a.add_reloc(a.pos - 4u - iw, (uint32_t)o_in.imm, d - 4 - (int32_t)iw, R_X86_64_PC32, REL_SYM);
             return;
         }
-        a.rip_sym = (uint32_t)o_in.imm; a.rip_on = true;
+        a.rip_sym = (uint32_t)o_in.imm; a.rip_on = 1u;
     }
     if (ir_has_idx(o)) a.set_next_index(ir_idx_reg(o), ir_idx_scale(o));
     switch (o.op) {

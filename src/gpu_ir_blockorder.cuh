@@ -408,7 +408,7 @@ __host__ __device__ __noinline__ void obo_freq(const IrOp* __restrict__ ops, con
     }
 }
 template <class SY>
-__device__ __noinline__ void obo_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S, IrFuncMeta* fm, uint32_t cap, uint32_t c_s, uint32_t c_e, bool sw, bool rip) {
+__device__ __noinline__ void obo_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S, IrFuncMeta* fm, uint32_t cap, uint32_t c_s, uint32_t c_e, bool sw) {
     if (S == nullptr || n < 48u || n >= 0x3FFFFFFFu) return;
     o2_remark(sy, ops, n, c_s, c_e);
     const uint32_t h = (uint32_t)(3ull * n / 7u) - 1u, lanes = sy.max_all(lane + 1u);
@@ -432,14 +432,15 @@ __device__ __noinline__ void obo_stage(SY& sy, uint32_t lane, IrOp* __restrict__
             if (!obo_entry(o)) { jcc |= o.op == IR_JCC; meas |= o.op == IR_JCC && o.r2 != 0u; }
             else if (lead || i == 0u || (!obo_entry(ops[i - 1u]) && ops[i - 1u].op != IR_JTAB)) bad = true;
         }
+        // (A function with an IR_RIPMEM, an access to a global by name, is taken only with measured odds: with the guess it gained nothing in the mean and made TSVC Packing 1.8 times slower, docs/causes.md.)
         if (o.op == IR_RIPMEM) ripm = true;
-        else if ((o2_du(o).prop & O2P_BAIL) || o.op == IR_CLABEL) bad = true;
+        else if (((o2_du(o).prop & O2P_BAIL) && o.op != IR_ABSMEM) || o.op == IR_CLABEL) bad = true;
         if (o.op == IR_JTAB && (i + 1u >= n || !obo_entry(ops[i + 1u]))) bad = true;
         cnt += lead ? 1u : 0u; L[i] = cnt;
     }
     const uint32_t fl = sy.or_all((bad ? 1u : 0u) | (jcc ? 4u : 0u) | (meas ? 8u : 0u) | (ripm ? 16u : 0u));
     a.meas = fl & 8u;
-    if ((fl & 16u) && !a.meas && !rip) return;       // (IR_RIPMEM was an unknown op here when the weights were tried; GPUCC_BLOCKORDER=3 takes such functions too)
+    if ((fl & 16u) && !a.meas) return;
     if ((fl & 1u) || !(fl & 4u)) return;
     if (lane < n) S[lane] = cnt;
     sy.sync();

@@ -197,6 +197,7 @@ struct CliOpts {
     bool fast_math = false, cpu_named = false, std_iso = false;   // -ffast-math; -march=znver4, -march=native or -mfma; -std=c11, -ansi and the like (not gnu11)
     // May a*b+c become one fused operation? gcc's rules; without any of these options no, so that results are those of plain x86-64.
     bool contract() const { return target.fma && !opt_level0 && (fp_contract >= 0 ? fp_contract == 1 : fast_math || (cpu_named && !std_iso)); }
+    int pie = -1;                    // -fPIC, -fPIE: 1, -fno-pic, -fno-pie: 0, neither: as the system's compiler does
     uint16_t fe_off = 0;             // FeOff bits (common.cuh): GPUCC_FE_OFF, -fPIC
     std::string target_err;
     // Small-helper inlining is on by default (GPUCC_INLINE_SMALL=0 or -fno-inline-small turns it off);
@@ -383,6 +384,41 @@ static bool cli_target_begin(CliOpts& opt) {
     }
     return true;
 }
+// Does the system's compiler make position-independent programs when nobody says anything? It links our objects, so its answer is ours. Asked once, then kept
+// in a file beside the name, time and size of that compiler. Unknown: yes, such code fits everywhere.
+static bool cc_default_pie() {
+    static const bool pie = []() {
+        std::string cc; struct stat st{};
+        const char* path = getenv("PATH"); std::string ps = path ? path : "";
+        for (size_t i = 0; i <= ps.size() && cc.empty();) {
+            size_t e = ps.find(':', i); if (e == std::string::npos) e = ps.size();
+            const std::string c = ps.substr(i, e - i) + "/gcc"; i = e + 1;
+            if (access(c.c_str(), X_OK) == 0 && stat(c.c_str(), &st) == 0) cc = c;
+        }
+        if (cc.empty()) return true;
+        const std::string key = cc + " " + std::to_string((long long)st.st_mtime) + " " + std::to_string((long long)st.st_size) + " ";
+        const char* xd = getenv("XDG_CACHE_HOME"); const char* hm = getenv("HOME");
+        const std::string dir = xd && *xd ? xd : std::string(hm ? hm : "/nonexistent") + "/.cache", file = dir + "/gpucc/default-pie";
+        char b[4096];
+        if (FILE* f = fopen(file.c_str(), "r")) { const size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); if (std::string(b, n).compare(0, key.size(), key) == 0 && n > key.size()) return b[key.size()] != '0'; }
+        FILE* p = popen("gcc -dM -E -x c /dev/null 2>/dev/null", "r"); if (!p) return true;
+        std::string t; while (size_t n = fread(b, 1, sizeof b, p)) t.append(b, n);
+        if (pclose(p) != 0 || t.empty()) return true;
+        const bool r = t.find("__PIE__") != std::string::npos || t.find("__PIC__") != std::string::npos;
+        mkdir((dir + "/gpucc").c_str(), 0777);
+        const std::string tmp = file + "." + std::to_string((long long)getpid());
+        if (FILE* f = fopen(tmp.c_str(), "w")) { const std::string s = key + (r ? "1" : "0"); const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size(); if (fclose(f) != 0 || !ok || rename(tmp.c_str(), file.c_str()) != 0) unlink(tmp.c_str()); }
+        return r;
+    }();
+    return pie;
+}
+// Is this code for a program that the linker puts at a fixed address below 2 GB (GPUCC_ABSADDR=0: never)? The same conditions as gcc's.
+static bool cli_nonpie(const CliOpts& opt) {
+    static const bool off = getenv("GPUCC_ABSADDR") && atoi(getenv("GPUCC_ABSADDR")) == 0;
+    if (off || (opt.compile_flags & CF_KERNEL_MODEL) || (opt.fe_off & FE_PIC) || opt.pie == 1) return false;
+    for (const auto& f : opt.link_flags) if (f == "-shared" || f == "-pie" || f == "-static-pie") return false;
+    return opt.pie == 0 || !cc_default_pie();
+}
 // After the options: makes the table the one every stage reads, and derives what travels packed.
 static void cli_target_finish(CliOpts& opt) {
     TargetDesc& t = opt.target;
@@ -394,6 +430,7 @@ static void cli_target_finish(CliOpts& opt) {
     gpucc_target() = t;
     gpucc_target_cfg_ref() = target_cfg(t, cf_target_ext(opt.compile_flags));
     if (const char* e = getenv("GPUCC_FE_OFF")) opt.fe_off |= (uint16_t)strtoul(e, nullptr, 0);
+    opt.fe_off = (uint16_t)((opt.fe_off & ~FE_NONPIE) | (cli_nonpie(opt) ? FE_NONPIE : 0));
     gpucc_target_cfg_ref().fe_off = opt.fe_off;
     if (opt.contract() && cf_target_ext(opt.compile_flags)) gpucc_target_cfg_ref().isa |= TGT_FP_CONTRACT;
 }
@@ -462,8 +499,9 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a.rfind("-U", 0) == 0 && a.size() > 2) { opt.defines.push_back("#undef " + a.substr(2)); }
         else if ((a == "-include" || a == "-imacros") && i + 1 < argc) { opt.force_includes.push_back(argv[++i]); }
         else if (a == "-mcmodel=kernel") { opt.compile_flags |= CF_KERNEL_MODEL; }
-        else if (a == "-fPIC" || a == "-fpic") { opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
-        else if (a == "-fPIE" || a == "-fpie" || a == "-fno-PIE" || a == "-fno-pie") {   // (the code is the same: it fits both kinds of program)
+        else if (a == "-fPIC" || a == "-fpic") { opt.pie = 1; opt.fe_off |= FE_NO_EXTERN_INLINE | FE_PIC; }
+        else if (a == "-fPIE" || a == "-fpie" || a == "-fno-PIE" || a == "-fno-pie") {
+            opt.pie = a == "-fPIE" || a == "-fpie";
             opt.fe_off &= (uint16_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a.rfind("-fvisibility=", 0) == 0) {
             const std::string v = a.substr(13);
@@ -476,7 +514,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-foptimize-sibling-calls") { opt.fe_off &= (uint16_t)~FE_NO_TAIL_LOOP; }
         else if (a == "-frounding-math") { opt.fe_off |= FE_NO_FP_FOLD; }
         else if (a == "-fno-rounding-math") { opt.fe_off &= (uint16_t)~FE_NO_FP_FOLD; }
-        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.fe_off &= (uint16_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
+        else if (a == "-fno-PIC" || a == "-fno-pic") { opt.pie = 0; opt.fe_off &= (uint16_t)~(FE_NO_EXTERN_INLINE | FE_PIC); }
         else if (a == "-mno-sse" || a == "-mno-sse2") { opt.compile_flags |= CF_NO_SSE; }
         else if (a == "-funsigned-char") { opt.compile_flags |= CF_UNSIGNED_CHAR; }
         else if (a == "-fcommon") { opt.fcommon = true; }

@@ -25,7 +25,8 @@ G.ONLY = os.environ["ONLY"].split(",") if os.environ.get("ONLY") else ["sqlite",
 CS = ("rbx", "r12", "r13", "r14", "r15", "rbp")
 
 
-def split(q, w):
+def split(q, w, tag=None):
+    """tag: a list as long as q, receives calls, entry, across or frame for every such instruction"""
     at, bl, preds, succ = G.blocks(q); r = collections.Counter(); save = set(); written = set()
     for i, x in enumerate(q[:80]):                                   # where callee-saved registers go at the entry
         if x.mn == "mov" and x.store() and x.mem.stack and not x.mem.idx and x.ops[1] in CS and x.ops[1] not in written: save.add((x.mem.base, x.mem.disp))
@@ -53,9 +54,12 @@ def split(q, w):
     hot = any(frame(x) for x in q); f = reach(True) if hot and len(bl) < 3000 else {}; b = reach(False) if hot and len(bl) < 3000 else {}
     for i, x in enumerate(q):
         if not w[i]: continue
-        if x.mn in ("call", "ret"): r["calls"] += w[i]
-        elif x.mn in ("push", "pop", "leave") or x.ops[:1] == ["rsp"] or x.ops == ["rbp", "rsp"] or (frame(x) and key(x) in save and x.mn == "mov"): r["entry"] += w[i]
-        elif frame(x): r["across" if (b.get(i) if x.store() else f.get(i)) else "frame"] += w[i]
+        t = None
+        if x.mn in ("call", "ret"): t = "calls"
+        elif x.mn in ("push", "pop", "leave") or x.ops[:1] == ["rsp"] or x.ops == ["rbp", "rsp"] or (frame(x) and key(x) in save and x.mn == "mov"): t = "entry"
+        elif frame(x): t = "across" if (b.get(i) if x.store() else f.get(i)) else "frame"
+        if t: r[t] += w[i]
+        if t and tag: tag[i] = t
         r["all"] += w[i]
     return r
 
