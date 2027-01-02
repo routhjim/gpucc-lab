@@ -10,6 +10,7 @@
 // + Parallel x86-64 Lowering Kernel
 // ============================================================
 
+#define IR_CALL_SELF 1u      // r1 of IR_CALL_SYM: the function calls itself
 enum IrOpcode : uint8_t {
     IR_NOP = 0,
     IR_UD2,
@@ -54,7 +55,7 @@ enum IrOpcode : uint8_t {
     IR_SETCC,
     IR_JMP,          // target_ir_idx in imm
     IR_JCC,          // r1 = cc, target_ir_idx in imm
-    IR_CALL_SYM,     // imm = sym_id
+    IR_CALL_SYM,     // imm = sym_id; r1 = IR_CALL_SELF: of the function it stands in
     IR_CALL_R64,     // r1 = reg
     IR_REP_MOVSB,
     IR_REP_STOSB,
@@ -1031,7 +1032,7 @@ struct X64IrRec {
         last_target = target_ir_idx;
         if (br_idx < cap) ops[br_idx].imm = target_ir_idx;
     }
-    __device__ __forceinline__ void call_sym(uint32_t sym_id) { emit_ir(IR_CALL_SYM, 0, 0, sym_id); }
+    __device__ __forceinline__ void call_sym(uint32_t sym_id, bool self = false) { emit_ir(IR_CALL_SYM, self ? IR_CALL_SELF : 0u, 0, sym_id); }
     __device__ __forceinline__ void call_r64(uint8_t r) { emit_ir(IR_CALL_R64, r); }
     __device__ __forceinline__ void rep_movsb() { emit_ir(IR_REP_MOVSB); }
     __device__ __forceinline__ void rep_stosb() { emit_ir(IR_REP_STOSB); }

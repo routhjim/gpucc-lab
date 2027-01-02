@@ -4643,7 +4643,7 @@ struct FuncCompilerT {
             const uint32_t fx_ck = (env->fx & FXE_RECORD) && !ret_st0 ? fx_callee_kind((uint32_t)direct_sym) : 0u;   // F
             if (fx_ck == 1u) a.f_acc(IRF_CALL_NOWRITE);
             if (fx_ck == 3u) { a.f_acc(nargs == 0 && !ret_mem ? (IRF_CALL_NOWRITE | IRF_CALL_CONST) : IRF_CALL_NOWRITE); cc_last = a.pos + 1u; }
-            a.call_sym((uint32_t)direct_sym);
+            a.call_sym((uint32_t)direct_sym, direct_sym == (int32_t)func_sym_id);
             if (ymm_args) a.ymm_live();
             if (fx_ck == 2u) fx_noret_at = a.pos;
         } else {

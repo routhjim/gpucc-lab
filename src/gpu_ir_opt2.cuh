@@ -86,6 +86,8 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_BITFAR  0x4000000u    // GPUCC_BITSEL=1 clears it: where the tested value comes from is looked for behind joins too
 #define O2_SW_BSWITCH 0x1000000u     // GPUCC_BLOCKORDER=1 clears it: the dispatch of a `switch` is counted in front of its cases
 #define O2_SW_JUMPS   0x2000000u     // GPUCC_JUMPS=0 clears it: a jump to a question that is settled on the way goes on to the answer (gpu_ir_jumps.cuh)
+#define O2_SW_XCOPY   0x10000000u   // GPUCC_XCOPY: copies of registers that one register can serve (gpu_ir_xcopy.cuh)
+#define O2_SW_XCOPYG  0x20000000u   // ... general registers too
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
 static constexpr uint32_t O2_SW_LIST[] = {O2_SW_BITFAR, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_JUMPS, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
@@ -6315,6 +6317,7 @@ __device__ __noinline__ void o2_check_live(SY& sy, const IrOp* __restrict__ ops,
 // What comes behind the loop stage: combiner, late folding, jump clean-up, callee-saved trim, frame removal.
 #include "gpu_ir_sxdef.cuh"   // sign extensions at the definition (osx_stage)
 #include "gpu_ir_bitsel.cuh"  // a choice by one bit of data without a branch (obs_stage)
+#include "gpu_ir_xcopy.cuh"   // register copies (oxc_stage)
 #include "gpu_ir_ripmem.cuh"  // the address of a named object in the operand (o2n_stage)
 template <class SY>
 __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
@@ -6341,6 +6344,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     if (sw2 & O2_SW_FPCONST) o2w_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FMA) o2y_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_CONTRACT) != 0u);
     if ((sw2 & O2_SW_XVEC) && S != nullptr) o2vz_stage(sy, ops, n, S, c_s, c_e);
+    if (sw2 & O2_SW_XCOPY) oxc_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_XCOPYG) ? 3u : 1u);
     // tidy: `jcc A; jmp B; A:` -> `j!cc B`, then jumps to jumps. Liveness is not needed any more, so L
     // holds the new targets between the step that reads other chunks' ops and the step that writes.
     if (passes & O2T_JUMPS) {
