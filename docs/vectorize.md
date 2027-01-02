@@ -728,6 +728,7 @@ Tests: `tests/hip/vector/lap.c` (every length, in place, shifted by one), loops 
   rows of 143 bytes, ran the general loop, with its counters in memory, for each of them; now five vectors in a row: 11742 -> 7697 M instructions, cycles -25% to -35% (gcc -O3: 6437 M). `memcpy` written by hand gives 8609 M.
 - **Fills of bytes and words with a number** (`d[i] = 0`) took 8 elements per vector, because the number is an `int`; now 32 and 16.
 - **`a[i] = a[i + 1]`** (`GPUCC_VECTOR_AHEAD`, on): an element read in front of where the loop stores is read before a later step overwrites it, in vectors too, as long as no statement behind the store reads it. No test at
+  Through two pointers, or with a distance only the run knows (`a[i] = a[i + m] + b[i]`, 2027-01-01): the test lets a read range run in front of the stored one, touching or not, instead of asking that they be apart. gcc -O3 asks for that.
   run time. Not with an overlapping last vector (that would read what is already moved). The way up, `a[i + 1] = a[i]` counted down, is still refused, and so are arrays of pointers and of structures.
 
 Two older faults found by the random loops written for this: a loop over bytes inherited the mode "lanes of 16 bits" of the loop before it and stored 8 of every 32 bytes; pairs of bytes (`s[2 * i + 1]`) widened straight to 64
