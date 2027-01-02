@@ -159,10 +159,32 @@ __device__ __noinline__ bool obs_setbit(const IrOp* arm, uint32_t k) {
     }
     return sets == 1u;
 }
+// `if (x * x + y * y < 1.0) n++;`: a count of how often two floating-point numbers compare so. Only when R is no part of an address nearby: there the branch lets
+// the next load start before the comparison is done.
+__device__ __noinline__ bool obs_counts(const IrOp* ops, uint32_t n, uint32_t c_s, uint32_t i, const IrOp* arm, uint32_t k, uint8_t R) {
+    const uint32_t fi = obs_prev(ops, c_s, i, n, false);
+    if (fi == n || (ops[fi].op != IR_UCOMISD && ops[fi].op != IR_UCOMISS && ops[fi].op != IR_UCOMISD_XM && ops[fi].op != IR_UCOMISS_XM)) return false;
+    uint32_t steps = 0u;
+    for (uint32_t a = 0u; a < k; a++) {
+        const int64_t v = (int64_t)(int32_t)(uint32_t)arm[a].imm;
+        switch (arm[a].op) {
+            case IR_ADD_RI64: case IR_ADD_RI32: case IR_SUB_RI64: case IR_SUB_RI32: if (v != 1 && v != -1) return false; steps++; break;
+            case IR_LEA: case IR_LEA32: if (ir_has_idx(arm[a]) || (v != 1 && v != -1)) return false; steps++; break;
+            case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSXD_RR: break;
+            default: return false;
+        }
+    }
+    if (steps != 1u) return false;
+    for (uint32_t x = i > 200u ? i - 200u : 0u; x < n && x < i + 200u; x++) {
+        const IrOp q = ops[x];
+        if (ir_is_mem_op(q.op) && ((o2m_kind(q.op) >= 3u ? q.r1 : q.r2) == R || (ir_has_idx(q) && ir_idx_reg(q) == R))) return false;
+    }
+    return true;
+}
 __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t lo, OBSFix& fx) {
     const IrOp jc = ops[i];
     const uint32_t ta = (uint32_t)jc.imm;
-    if ((jc.r1 != 4u && jc.r1 != 5u) || (jc.flags & 0x71u) || ta <= i + 1u || ta > c_e || ta >= n || ta - i > 24u) return false;
+    if (jc.r1 > 15u || (jc.r1 & 14u) == 10u || (jc.flags & 0x71u) || ta <= i + 1u || ta > c_e || ta >= n || ta - i > 24u) return false;
     // ---- the arms: X behind the jump, Y at its target ----
     uint32_t jx = ta;                                       // the jump that ends X, when there is a Y
     do jx--; while (jx > i && (ops[jx].op == IR_NOP || ops[jx].op == IR_FRAME_KILL) && !(ops[jx].flags & 1u));
@@ -184,8 +206,9 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     uint8_t R = 0u; while (!((live >> R) & 1u)) R++;
     // (the value tested is also the one the arms change, when they read it: crc)
     uint32_t fi = n;
-    if (!obs_bit(ops, n, c_s, i, ((ux | uy) & live), fi)) {
-        if (two || !obs_setbit(X, kx)) return false;
+    const bool eq = (jc.r1 & 14u) == 4u;
+    if (!eq || !obs_bit(ops, n, c_s, i, ((ux | uy) & live), fi)) {
+        if (two || !(obs_setbit(X, kx) || obs_counts(ops, n, c_s, i, X, kx, R))) return false;
         fi = obs_prev(ops, c_s, i, n, false);
         if (fi == n || (ops[fi].flags & 0x30u) || !(o2_du(ops[fi]).def & O2_FLAGS) || (o2_du(ops[fi]).def & 0xFFFFu) || (o2_du(ops[fi]).prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL | O2P_STACK))) return false;
     }
@@ -276,7 +299,7 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
 template <class SY>
 __device__ __noinline__ void obs_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e) {
     uint32_t my_any = 0u;
-    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_JCC && (ops[i].r1 == 4u || ops[i].r1 == 5u) && (uint32_t)ops[i].imm > i && (uint32_t)ops[i].imm - i <= 24u) my_any = 1u;
+    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_JCC && ops[i].r1 <= 15u && (uint32_t)ops[i].imm > i && (uint32_t)ops[i].imm - i <= 24u) my_any = 1u;
     if (!sy.any(my_any != 0u)) return;
     o2l_marks(sy, ops, n, c_s, c_e);
     if (!o2k_liveness(sy, ops, n, L, P, c_s, c_e)) return;

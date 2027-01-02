@@ -6325,7 +6325,12 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     o2f_stage(sy, lane, ops, n, L, P, passes2, c_s, c_e, tgt);
     // (again: an `int` that is the place is a plain copy only now, and a value in the frame is part of the compare by now)
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
-    if (sw2 & O2_SW_BITSEL) obs_stage(sy, ops, n, L, P, c_s, c_e);
+    if (sw2 & O2_SW_BITSEL) {
+        obs_stage(sy, ops, n, L, P, c_s, c_e);
+        // again with the lanes' parts shifted by half: a choice that lay across a boundary was not seen
+        const uint32_t ch = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5), h = ch >> 1;
+        if (n > ch) { const uint32_t a = lane ? lane * ch - h : 0u, b = lane == 31u ? n : (lane + 1u) * ch - h; obs_stage(sy, ops, n, L, P, a < n ? a : n, b < n ? b : n); }
+    }
     if (sw2 & O2_SW_FPCONST) o2w_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FMA) o2y_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_CONTRACT) != 0u);
     if ((sw2 & O2_SW_XVEC) && S != nullptr) o2vz_stage(sy, ops, n, S, c_s, c_e);
