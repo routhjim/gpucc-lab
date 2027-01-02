@@ -11670,6 +11670,7 @@ struct FuncCompilerT {
         uint32_t trip;
         uint32_t more_s, more_e;   // the rest of the third clause, `p += n, q += m` of `i++, p += n, q += m`
         bool     arr;              // the body subscripts a local array by i
+        bool     call;             // something in the body looks like a call: written out, an `unsigned` loop or one of more than UNR_MAX_TRIP iterations gains nothing then
     };
     // Can the tokens [s, e) change the variable named like token `id`?
     __device__ __noinline__ bool unr_mutates(uint32_t s, uint32_t e, uint32_t id) const {
@@ -11701,10 +11702,11 @@ struct FuncCompilerT {
         if (n != 2u || q >= lim || __ldg(cur.kinds + q) != TK_RPAREN) return false;
         c[2] = q;
         // `[int] i = C`
-        uint32_t as = p + 2u;
+        uint32_t as = p + 2u; bool uns = false;
         while (as < c[0] && __ldg(cur.kinds + as) != TK_ASSIGN) {
             const uint8_t k = __ldg(cur.kinds + as);
-            if (as + 1u < c[0] && __ldg(cur.kinds + as + 1u) == TK_ASSIGN ? k != TK_IDENT : (k != TK_INT_KW && k != TK_REGISTER)) return false;
+            if (as + 1u < c[0] && __ldg(cur.kinds + as + 1u) == TK_ASSIGN ? k != TK_IDENT : (k != TK_INT_KW && k != TK_REGISTER && k != TK_UNSIGNED)) return false;
+            uns = uns || k == TK_UNSIGNED;
             as++;
         }
         if (as >= c[0] || as < p + 3u || __ldg(cur.kinds + as - 1u) != TK_IDENT) return false;
@@ -11742,11 +11744,12 @@ struct FuncCompilerT {
         if (u.start < 0 || u.start > 4096 || bound < 0 || bound > 4096) return false;
         int64_t v = u.start; u.trip = 0u;
         while ((rel == TK_LT) ? v < bound : (rel == TK_LE) ? v <= bound : (rel == TK_GT) ? v > bound : (rel == TK_GE) ? v >= bound : v != bound) {
-            if (++u.trip > UNR_VEC_TRIP || v < 0 || v > 8192) return false;
+            if (++u.trip > (UNR_ARR_TRIP > UNR_VEC_TRIP ? UNR_ARR_TRIP : UNR_VEC_TRIP) || v < 0 || v > 8192) return false;
             v += u.step;
         }
         u.last = v;
         if (v < 0) {
+            if (uns) return false;
             const uint32_t t = c[0] + 3u;
             if (t + 1u != c[1] || __ldg(cur.kinds + t) != TK_INT) return false;
             const char ch = cur.src[__ldg(cur.offs + t) + __ldg(cur.lens + t) - 1u];
@@ -11782,15 +11785,18 @@ struct FuncCompilerT {
             }
             toks++;
         }
+        u.call = false;
+        for (uint32_t t = u.body_s; t + 1u < u.body_e && !u.call; t++) u.call = __ldg(cur.kinds + t) == TK_IDENT && __ldg(cur.kinds + t + 1u) == TK_LPAREN;
+        if (uns && u.call) return false;
+        bool vec = false;
         if (u.trip > UNR_MAX_TRIP) {
-            bool vec = false;
             for (uint32_t t = u.body_s; t < u.body_e && !vec; t++) vec = __ldg(cur.kinds + t) == TK_BUILTIN_GPUCC_MM;
-            if (!vec) return false;
+            vec = vec && u.trip <= UNR_VEC_TRIP;
         }
         u.cost = (toks + (cm ? u.more_e - u.more_s : 0u)) * u.trip;
         // (the elements of a local array become frame slots, which can live in registers: that is worth more code)
-        if (u.cost > UNR_MAX_TOKS && !u.arr) u.arr = unr_local_array(u.body_s, u.body_e, h);
-        return u.cost <= (u.arr ? UNR_ARR_TOKS : UNR_MAX_TOKS);
+        if ((u.cost > UNR_MAX_TOKS || (u.trip > UNR_MAX_TRIP && !vec)) && !u.arr) u.arr = unr_local_array(u.body_s, u.body_e, h);
+        return u.cost <= (u.arr ? UNR_ARR_TOKS : UNR_MAX_TOKS) && (vec || u.trip <= UNR_MAX_TRIP || (u.arr && !u.call && u.trip <= UNR_ARR_TRIP));
     }
     // Do the tokens [s, e) subscript a local array by the variable with name hash h: `v[i]`, `v[k][i]`, `v[i * 4 + 1]`, `v[x + i * 4]`?
     __device__ __noinline__ bool unr_local_array(uint32_t s, uint32_t e, uint64_t h) const {
@@ -11827,12 +11833,12 @@ struct FuncCompilerT {
         const uint64_t h = __ldg(cur.vals + u.id);
         const uint32_t hl = __ldg(cur.lens + u.id);
         const bool decl = (u.id != cur.pos + 2u);
-        if (!decl) {     // (a counter declared in the first clause is a plain `int`)
+        if (!decl) {     // (a counter declared in the first clause is an `int` or `unsigned`)
             if (fx_vol != nullptr && fxv_has(fx_vol, h, FXV_VAR)) return false;      // (the name is declared volatile somewhere)
             if (!fx_plain_fn) return false;      // something volatile in this body: it may be the counter
             const int32_t l0 = find_local(h, nullptr, hl);
             if (l0 < 0 || sc->locals[l0].kind != 0 || sc->locals[l0].known_kind > 1) return false;   // (5: its address was taken)
-            if (sc->locals[l0].type_id != TID_I32) return false;   // (other types would need their own arithmetic on the constant)
+            if (sc->locals[l0].type_id != TID_I32 && !(sc->locals[l0].type_id == TID_U32 && u.last >= 0 && !u.call)) return false;   // (other types would need their own arithmetic on the constant)
         }
         inl5_toks += extra;
         const TokCursor at = cur;

@@ -71,6 +71,7 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
         }
         if (f == 0u || o.r1 > 15u) {
             const uint32_t mk = o2m_kind(o.op);
+            if (o.op != IR_MOV_MR64 && o.r1 == RBP && mk != 1u && mk != 2u && ir_is_mem_op(o.op) && im < -(int64_t)frame0) { mver++; hver++; for (uint32_t k = 0u; k < ns; k++) sv[k] = 0u; }   // (gpu_ir_globslot.cuh: narrow ones)
             if (!(mk == 1u || mk == 2u || o.op == IR_JCC || (o2_du(o).prop & (O2P_PURE | O2P_CALL)) || (mk >= 3u && (o.r1 != RBP || (!ir_has_idx(o) && im < -(int64_t)frame0))))) mver++;
             if (o.op == IR_MOV_MR64 && o.r1 == RBP && im < -(int64_t)frame0) {
                 hver++;
@@ -244,7 +245,7 @@ __device__ __noinline__ void o2u_same(SY& sy, IrOp* __restrict__ ops, uint32_t n
             const IrOp o = ops[i];
             if (!ir_is_mem_op(o.op) && o.op != IR_LEA) continue;
             const int32_t d = (int32_t)(int64_t)o.imm;
-            const bool b1 = o.r1 == RBP && o2m_kind(o.op) >= 3u, b2 = o.r2 == RBP && o2m_kind(o.op) < 3u;
+            const bool b1 = o.r1 == RBP && (o2m_kind(o.op) >= 3u || ir_is_k(o.op)), b2 = o.r2 == RBP && o2m_kind(o.op) < 3u;
             if (!(b1 || b2) || !((d > d1 - 8 && d < d1 + 8) || (d > d2 - 8 && d < d2 + 8))) continue;
             if (b1) { if (i != i1 && i != i2) bad = 1u; }
             else if (o.op != IR_MOV_RM64 || ir_has_idx(o) || (d != d1 && d != d2)) bad = 1u;
