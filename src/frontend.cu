@@ -234,7 +234,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.members = (g_vectorize_mode & 4096) == 0;
     vo.counter = (g_vectorize_mode & 8192) == 0;
     vo.lap = (g_vectorize_mode & 16384) == 0;
-    vo.ahead = (g_vector_near_mode & 1) != 0; vo.restr = (g_vector_near_mode & 2) != 0; vo.rows = (g_vector_near_mode & 8) != 0; vo.unit = (g_vector_near_mode & 16) != 0; vo.reroll = (g_vector_near_mode & 64) != 0; if (g_vector_near_mode & 4) vo.min_vectors = 1;
+    vo.near = (g_vector_near_mode & 1) != 0; vo.restr = (g_vector_near_mode & 2) != 0; vo.rows = (g_vector_near_mode & 8) != 0; vo.unit = (g_vector_near_mode & 16) != 0; vo.reroll = (g_vector_near_mode & 64) != 0; if (g_vector_near_mode & 4) vo.min_vectors = 1;
+    vo.ahead = (g_vectorize_mode & 32768) == 0;
     vo.index = (g_vectorize_mode & 131072) == 0;
     vo.down = (g_vectorize_mode & 262144) == 0;
     vo.outer = (g_vectorize_mode & 524288) == 0;

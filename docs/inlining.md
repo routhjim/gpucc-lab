@@ -57,13 +57,16 @@ A `static` function whose name stands in its file once, as a call, may have 256 
 (`JA_CALL2` in `d_job_alive`). Not with an array of more than 256 elements (or with a size that is not a plain number): a caller that calls itself would need that stack every time. The call must stand in code of which there is one copy:
 `deleteTable` of SQLite is called in one place, but that place is a small function copied into 20 others; without this condition SQLite's code grew by 145 KB, with it it shrinks by 13 KB. Off: `GPUCC_FE_OFF=1024`. Tests: `tests/hip/inlineonce.c`, `tests/hip/fuzz_once.py`.
 
-Measured on its own on 2027-01-01 and left out before the blocks were put in order (`GPUCC_BLOCKORDER`); SQLite, mean of four link positions:
+The same idea gained nothing before the blocks were put in order (`GPUCC_BLOCKORDER`, [gaps.md](gaps.md)). SQLite, mean of four link positions, lowest of 3 runs:
 
 | | instructions | cycles | text |
 |---|---:|---:|---:|
 | up to 256 tokens, no loops | -0.7% | -0.2% | -0.3% |
 | **up to 256 tokens, with loops** | -2.0% | -1.1% | -0.9% |
 | up to 1000 tokens, with loops | -1.3% | 0.0% | -0.6% |
+
+Again with the lowest of 8 runs: -2.1% and -1.8% cycles. 174 programs, rule off and on: 29 change, all with the same output, instructions -0.17% (SIBsim4 -13.4%, Shootout/hash -11.0%, SQLite -2.0%, pcompress2 -2.0%, mst +1.5%), cycles -0.08% on a busy machine, where programs with the
+same number of instructions moved by up to 37% either way. Looked at again one by one: SIBsim4 -17%, mst -8%, x264 -2%, zstd -4% (four link positions); PathFinder is slower each time (+2.6 to +6.6%, same instructions), not looked into. Compile time of sqlite3.c 948 -> 954 ms.
 
 **A member with the name of the function** (`((*x).storage_as.cons.car)` in `car` of siod) counted as a call of itself, and the function was refused as recursive.
 
@@ -72,6 +75,8 @@ call places 71; external linkage, outside a loop, longer than 32 tokens 12; shor
 
 **Not worth building**, by the same count:
 - Registers a called function of the same file does not touch, used by the caller across the call: 4 of the 261 million instructions that save and restore registers. Nearly every call chain ends in an unknown function (the allocator, a mutex, a function pointer).
+- A higher limit for all functions, now that unlikely blocks stand behind the function: 128 tokens -0.7% instructions, -0.1% cycles, +17% code; 160 tokens -1.2%, +0.2%, +37%. A limit of 64 outside loops: +0.8%, -0.3%, -8% code.
+- Fewer copies of a recursive function that has already taken in as much code of others as it has itself (`gtequal_adj_neighbor` of perimeter, four levels with `adj`, `reflect` and `child` in each): +4.6% cycles; more budget for what the copies call: +2.6%.
 - A higher limit for functions with external linkage outside loops (`car` and `cdr` of siod, `sqlite3_aggregate_context`): SQLite -0.1 to -0.2% instructions, +0.3 to +1.9% cycles, +2 to +5% code; siod no fewer instructions, +0.3 to +6% cycles.
 
 ## The last call is the function itself

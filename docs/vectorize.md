@@ -575,7 +575,7 @@ lanes of bytes; the last vector does not overlap the one before when ranges may 
 
 **Tables.** The initialiser holds at least 9 numbers and nothing else, every use of the name is a whole element that is read, and a subscript is not a constant.
 
-Tests: `tests/hip/vector/ahead.c`, `unit.c`, `reroll.c`, `tests/hip/localtable.c` (with look-alikes), random programs `fuzz_ahead.py`. Gains: [hunt.md](hunt.md), "The slowest groups".
+Tests: `tests/hip/vector/near.c`, `unit.c`, `reroll.c`, `tests/hip/localtable.c` (with look-alikes), random programs `fuzz_ahead.py`. Gains: [hunt.md](hunt.md), "The slowest groups".
 
 ## Structure members (`GPUCC_VECTOR_MEMBERS`, on)
 
@@ -748,6 +748,17 @@ involved, because the overlap tests let `d == s` pass; then the scalar loop does
 turned viterbi's copy loops into `memcpy` of 143 bytes: 2.83 -> 1.98 of gcc -O3, instructions -49%.
 
 Tests: `tests/hip/vector/lap.c` (every length, in place, shifted by one), loops with constant counts in `fuzz_walk.py`.
+
+## Constant bounds, fills, moves in place (2027-01-01)
+
+- **A bound written as an expression** (`#define MAX_history 150-7`) is a constant like a number: decimal numbers of type `int`, `+ - * / %` and brackets (`const_int()`). viterbi, a decoder for radio data that copies
+  rows of 143 bytes, ran the general loop, with its counters in memory, for each of them; now five vectors in a row: 11742 -> 7697 M instructions, cycles -25% to -35% (gcc -O3: 6437 M). `memcpy` written by hand gives 8609 M.
+- **Fills of bytes and words with a number** (`d[i] = 0`) took 8 elements per vector, because the number is an `int`; now 32 and 16.
+- **`a[i] = a[i + 1]`** (`GPUCC_VECTOR_AHEAD`, on): an element read in front of where the loop stores is read before a later step overwrites it, in vectors too, as long as no statement behind the store reads it. No test at
+  run time. Not with an overlapping last vector (that would read what is already moved). The way up, `a[i + 1] = a[i]` counted down, is still refused, and so are arrays of pointers and of structures.
+
+Two older faults found by the random loops written for this: a loop over bytes inherited the mode "lanes of 16 bits" of the loop before it and stored 8 of every 32 bytes; pairs of bytes (`s[2 * i + 1]`) widened straight to 64
+bits were read as if they were consecutive. Tests: `constbound.c`, `ahead.c`, the form `ahead` of `fuzz_walk.py`.
 
 ## Constant-size copies (`GPUCC_VECTOR_COPY=1`, off by default)
 
