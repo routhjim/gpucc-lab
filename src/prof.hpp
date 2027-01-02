@@ -14,6 +14,7 @@
 #include <vector>
 #include <unordered_map>
 #include <algorithm>
+#include <filesystem>
 
 struct ProfRec {
     uint32_t    kind = 0;        // ProfKind
@@ -29,6 +30,8 @@ struct ProfHost {
     bool        instrument = false;      // -fprofile
     std::string use_file;                // -fprofile-use=<file>
     std::vector<std::string> wave_files; // base name of each TU of the wave being compiled
+    std::string dir;                     // -fprofile: where the program is to write the profile, absolute
+    uint32_t*   d_dir = nullptr;         // device copy: a flag per TU, then the name
     bool        loaded = false;
     std::vector<ProfRec> recs;           // one per key, measured data preferred over predictions
     std::vector<uint8_t> heat;           // per rec
@@ -44,6 +47,14 @@ inline ProfHost& prof_host() { static ProfHost h; return h; }
 inline std::string prof_basename(const std::string& p) {
     size_t s = p.find_last_of('/');
     return (s == std::string::npos) ? p : p.substr(s + 1);
+}
+
+// The directory of an output file, absolute: where a program compiled with -fprofile writes gpucc.prof, and where -fprofile-use without a name looks.
+inline std::string prof_dir_of(const std::string& out) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(out.empty() ? std::string("a.out") : out, ec).parent_path();
+    const std::filesystem::path c = std::filesystem::weakly_canonical(p, ec);
+    return (ec ? p : c).string();
 }
 
 // "key=value" fields of a profile line
@@ -150,6 +161,14 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         CUDA_CHECK(cudaMalloc(&h.d_sums, ns * sizeof(uint32_t)));
     }
     CUDA_CHECK(cudaMemset(h.d_sums, 0, ns * sizeof(uint32_t)));
+    if (h.instrument && h.dir.size() <= 4096) {
+        if (h.d_dir) cudaFree(h.d_dir);
+        h.d_dir = nullptr;
+        std::vector<char> b((size_t)num_tus * 4u + h.dir.size(), 0);
+        memcpy(b.data() + (size_t)num_tus * 4u, h.dir.data(), h.dir.size());
+        CUDA_CHECK(cudaMalloc(&h.d_dir, b.size() + 4u));
+        CUDA_CHECK(cudaMemcpy(h.d_dir, b.data(), b.size(), cudaMemcpyHostToDevice));
+    }
     std::vector<ProfEnt> all;
     std::vector<uint32_t> start(num_tus + 1u, 0u);
     for (uint32_t t = 0; t < num_tus; t++) {
@@ -157,13 +176,18 @@ inline void prof_fill_envs(TuEnv* envs, uint32_t num_tus) {
         const std::string file = (t < h.wave_files.size()) ? h.wave_files[t] : std::string("?");
         snprintf(p.file, sizeof p.file, "%s", file.size() > 39 ? file.c_str() + (file.size() - 39) : file.c_str());
         p.salt = prof_name_hash(p.file, (uint32_t)strlen(p.file));
+        if (h.instrument && h.d_dir) {      // (two files of one name in two directories stay apart)
+            p.dir_len = (uint32_t)h.dir.size(); p.dir_key = (uint32_t)prof_mix64(prof_name_hash(h.dir.data(), p.dir_len)) | 1u;
+            p.dir_done = h.d_dir + t; p.dir = (const char*)(h.d_dir + num_tus);
+            p.salt ^= prof_mix64(p.dir_key);
+        }
         p.mode = (h.instrument ? 1u : 0u) | (use ? 2u : 0u);
         start[t] = (uint32_t)all.size();
         p.sums = h.d_sums + (size_t)t * envs[t].max_syms;
         if (!use) continue;
         std::unordered_map<uint64_t, std::string> names;
         const TargetDesc& T = gpucc_target();   // GPUCC_PGO_* variables override these fields (target_apply_env)
-        p.use            = prof_env_num("GPUCC_PGO", PROF_USE_INLINE | PROF_USE_ALIGN | PROF_USE_BRANCH | PROF_USE_ORDER);
+        p.use            = prof_env_num("GPUCC_PGO", PROF_USE_DEFAULT);
         p.inl_hot_toks   = (uint16_t)std::min(T.inline_hot_max_toks, 8160u);
         p.inl_hot_budget = (uint16_t)std::min((T.inline_hot_budget + 255u) / 256u, 255u);
         const uint32_t la = T.hot_loop_align;
@@ -233,9 +257,11 @@ inline void prof_report_changed() {
     std::vector<std::string> out;
     for (size_t i = 0; i < tab.size(); i++) if (!h.sum_names[i].empty() && tab[i].heat == PROF_SUM_CHANGED) out.push_back(h.sum_names[i]);
     std::sort(out.begin(), out.end());
+    size_t shown = 0;
     for (const std::string& s : out) {
         const size_t k = s.find(' ');
-        fprintf(stderr, "gpucc: note: %s: '%s' has changed since the profile was taken; compiled without it\n", s.substr(0, k).c_str(), s.substr(k + 1).c_str());
+        if (++shown > 10) { fprintf(stderr, "gpucc: note: ... and %zu more functions\n", out.size() - 10); break; }
+        fprintf(stderr, "gpucc: note: %s: '%s' is not as it was when the profile was taken (edited, or other options); compiled without its counts\n", s.substr(0, k).c_str(), s.substr(k + 1).c_str());
     }
     h.sum_names.clear();
 }

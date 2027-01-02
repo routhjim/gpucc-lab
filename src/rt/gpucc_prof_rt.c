@@ -8,7 +8,7 @@
  * ProfFnRec in src/gpu_prof.cuh). When the program ends (return from main or exit(); not _exit(),
  * abort() or a fatal signal) this file finds the records between __data_start and _edata by their
  * magic numbers, adds the counts to the measured lines already in the profile file and rewrites it.
- * File: $GPUCC_PROFILE_FILE, default ./gpucc.prof. Lines it does not own (predictions, the
+ * File: $GPUCC_PROFILE_FILE; without it gpucc.prof in the directory the objects were written to, one for each. Lines it does not own (predictions, the
  * [unverified] section, comments) are kept as they are.
  *
  * Limits: only the main executable is scanned (no shared objects). Counters are plain 64-bit adds
@@ -25,10 +25,12 @@
 
 #define PROF_MAGIC_SITE 0x6770636350663153ULL
 #define PROF_MAGIC_FN   0x6770636350663146ULL
+#define PROF_MAGIC_DIR  0x6770636350663144ULL
 #define PROF_MAGIC_2    0x9E3779B97F4A7C15ULL
 
 struct site_rec { uint64_t magic, magic2, fn_key; uint32_t line; uint8_t kind, seq; uint16_t inv; uint64_t c0, c1; };
-struct fn_rec   { uint64_t magic, magic2, fn_key; uint32_t file_len, name_len, sum, pad; };
+struct fn_rec   { uint64_t magic, magic2, fn_key; uint32_t file_len, name_len, sum, dir; };
+struct dir_rec  { uint64_t magic, magic2, key, len; };
 
 extern char __data_start[] __attribute__((weak));
 extern char _edata[] __attribute__((weak));
@@ -109,15 +111,14 @@ static const char *field(char **w, int nw, const char *name) {
     return NULL;
 }
 
-__attribute__((destructor)) static void gpucc_prof_write(void) {
-    static int done;
-    if (done || !__data_start || !_edata) return;
-    done = 1;
+/* The counts of the objects with directory `dir` (any != 0: of all) go to the file `path`, or to ./gpucc.prof where that cannot be written. */
+static void write_one(uintptr_t lo, uintptr_t hi, uint32_t dir, int any, const char *path) {
+    tab = NULL; tab_cap = tab_n = 0; fns = NULL; fns_cap = fns_n = 0;
     /* 1. the name of every instrumented function */
-    uintptr_t lo = ((uintptr_t)__data_start + 7) & ~(uintptr_t)7, hi = (uintptr_t)_edata;
     for (uintptr_t p = lo; p + sizeof(struct fn_rec) <= hi; p += 8) {
         const struct fn_rec *r = (const struct fn_rec *)p;
         if (r->magic != PROF_MAGIC_FN || r->magic2 != (PROF_MAGIC_2 ^ r->fn_key)) continue;
+        if (!any && r->dir != dir) continue;
         if (r->file_len > 64 || r->name_len > 256 || p + sizeof *r + r->file_len + r->name_len > hi) continue;
         struct fname *f = fn_get(r->fn_key, 1);
         if (!f || f->file) continue;
@@ -143,9 +144,11 @@ __attribute__((destructor)) static void gpucc_prof_write(void) {
     }
     if (!sites) return;
 
-    const char *path = getenv("GPUCC_PROFILE_FILE");
-    if (!path || !*path) path = "gpucc.prof";
     int fd = open(path, O_RDWR | O_CREAT, 0666);
+    if (fd < 0 && strcmp(path, "gpucc.prof")) {
+        fprintf(stderr, "gpucc profile: cannot write %s, using ./gpucc.prof\n", path);
+        fd = open(path = "gpucc.prof", O_RDWR | O_CREAT, 0666);
+    }
     if (fd < 0) { fprintf(stderr, "gpucc profile: cannot open %s\n", path); return; }
     flock(fd, LOCK_EX);
     FILE *in = fdopen(dup(fd), "r");
@@ -222,4 +225,29 @@ __attribute__((destructor)) static void gpucc_prof_write(void) {
     }
     for (; k < nkeep; k++) fputs(keep[k], o);
     fclose(o);                                   /* closes fd: releases the lock */
+}
+
+__attribute__((destructor)) static void gpucc_prof_write(void) {
+    static int done;
+    if (done || !__data_start || !_edata) return;
+    done = 1;
+    const uintptr_t lo = ((uintptr_t)__data_start + 7) & ~(uintptr_t)7, hi = (uintptr_t)_edata;
+    const char *path = getenv("GPUCC_PROFILE_FILE");
+    if (path && *path) { write_one(lo, hi, 0, 1, path); return; }
+    /* one file per directory that objects were written to */
+    uint32_t *seen = NULL; size_t n = 0;
+    for (uintptr_t p = lo; p + sizeof(struct dir_rec) <= hi; p += 8) {
+        const struct dir_rec *r = (const struct dir_rec *)p;
+        if (r->magic != PROF_MAGIC_DIR || r->magic2 != (PROF_MAGIC_2 ^ r->key) || r->len > 4096 || p + sizeof *r + r->len > hi) continue;
+        size_t i = 0;
+        while (i < n && seen[i] != (uint32_t)r->key) i++;
+        if (i < n) continue;
+        uint32_t *ns = realloc(seen, (n + 1) * sizeof *ns);
+        char *name = malloc(r->len + 16);
+        if (!ns || !name) return;
+        seen = ns; seen[n++] = (uint32_t)r->key;
+        memcpy(name, r + 1, r->len); strcpy(name + r->len, "/gpucc.prof");
+        write_one(lo, hi, (uint32_t)r->key, 0, name);
+    }
+    if (!n) write_one(lo, hi, 0, 1, "gpucc.prof");
 }

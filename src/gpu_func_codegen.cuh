@@ -523,13 +523,23 @@ struct FuncCompilerT {
         if (off == 0u) off = tu_alloc_data(*env, bytes, 8u);
         if (off != 0u && off + bytes <= env->data_cap) {
             ProfFnRec* r = (ProfFnRec*)(env->data + off);
-            const uint64_t fk = prof_fn_key(s.name_hash, env->prof.salt, env->prof.sums[func_sym_id]); r->sum = env->prof.sums[func_sym_id]; r->pad = 0u;
+            const uint64_t fk = prof_fn_key(s.name_hash, env->prof.salt, env->prof.sums[func_sym_id]); r->sum = env->prof.sums[func_sym_id]; r->dir = env->prof.dir_key;
             char* d = (char*)(r + 1);
             const char* nm = tu_str_ptr(*env, cur.ts->d_src, s.name_off);
             for (uint32_t i = 0; i < fl; i++) d[i] = env->prof.file[i];
             for (uint32_t i = 0; i < nl; i++) d[fl + i] = nm[i];
             r->fn_key = fk; r->file_len = fl; r->name_len = nl;
             r->magic2 = PROF_MAGIC_2 ^ fk; r->magic = PROF_MAGIC_FN;
+        }
+        if (env->prof.dir_len && atomicExch(env->prof.dir_done, 1u) == 0u) {
+            const uint32_t db = (uint32_t)sizeof(ProfDirRec) + env->prof.dir_len;
+            off = tu_alloc_data(*env, db, 8u);
+            if (off == 0u) off = tu_alloc_data(*env, db, 8u);
+            if (off != 0u && off + db <= env->data_cap) {
+                ProfDirRec* r = (ProfDirRec*)(env->data + off);
+                for (uint32_t i = 0; i < env->prof.dir_len; i++) ((char*)(r + 1))[i] = env->prof.dir[i];
+                r->key = env->prof.dir_key; r->len = env->prof.dir_len; r->magic2 = PROF_MAGIC_2 ^ r->key; r->magic = PROF_MAGIC_DIR;
+            }
         }
         pgo_count(pgo_site(PROF_K_FN, cur.pos));
     }
@@ -3462,7 +3472,7 @@ struct FuncCompilerT {
     // At a `case` or `default` (the cursor behind its colon). -fprofile: counted. -fprofile-use: its weight.
     __device__ __noinline__ uint32_t pgo_case() {
         if (env->prof.mode & 1u) return 0u;
-        if (!(env->prof.mode & 2u) || !(env->prof.use & PROF_USE_ORDER)) return 0u;
+        if (!(env->prof.mode & 2u) || !(env->prof.use & (PROF_USE_ORDER | PROF_USE_REGS | PROF_USE_REGS2))) return 0u;
         uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
         if (fs == UINT32_MAX) return 0u;
         const ProfEnt* fe = prof_fn_ent(*env, fs);
@@ -3479,7 +3489,7 @@ struct FuncCompilerT {
     }
     __device__ __noinline__ void pgo_jump(uint32_t j, uint32_t pos, bool jump_if_zero, uint32_t tag, uint32_t c) {
         if (c != UINT32_MAX) a.prof_inc(c + 8u);
-        if (!(env->prof.mode & 2u) || !(env->prof.use & PROF_USE_ORDER)) return;
+        if (!(env->prof.mode & 2u) || !(env->prof.use & (PROF_USE_ORDER | PROF_USE_REGS | PROF_USE_REGS2))) return;
         uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
         if (fs == UINT32_MAX || fs >= env->max_syms || !env->prof.sums[fs]) return;
         const ProfEnt* pe = prof_find(env->prof, prof_site_key(env->syms[fs].name_hash, PROF_K_BR, pos - tok0, tag));

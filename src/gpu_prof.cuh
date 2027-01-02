@@ -33,6 +33,7 @@ enum ProfTag : uint32_t { PROF_T_OTHER, PROF_T_LHS, PROF_T_RHS, PROF_T_COND, PRO
 // Records in .data, 8-byte aligned. Their first words never occur by accident: two 64-bit constants.
 #define PROF_MAGIC_SITE 0x6770636350663153ULL   // "S1fPccpg"
 #define PROF_MAGIC_FN   0x6770636350663146ULL   // "F1fPccpg"
+#define PROF_MAGIC_DIR  0x6770636350663144ULL   // "D1fPccpg"
 #define PROF_MAGIC_2    0x9E3779B97F4A7C15ULL
 
 struct ProfSiteRec {            // 48 bytes
@@ -51,7 +52,14 @@ struct ProfFnRec {              // 40 bytes + file[file_len] + name[name_len], p
     uint64_t fn_key;
     uint32_t file_len;
     uint32_t name_len;
-    uint32_t sum, pad;          // checksum of the function's source text (k_prof_sums)
+    uint32_t sum;               // checksum of the function's source text (k_prof_sums)
+    uint32_t dir;               // ProfDirRec::key
+};
+struct ProfDirRec {             // 32 bytes + name[len], padded to 8; one per TU: the directory its profile goes to
+    uint64_t magic;             // PROF_MAGIC_DIR
+    uint64_t magic2;            // PROF_MAGIC_2 ^ key
+    uint64_t key;
+    uint64_t len;
 };
 
 // One line of the profile as the code generator sees it.
@@ -77,6 +85,9 @@ enum ProfUse : uint32_t {
     PROF_USE_ALIGN  = 1u << 1,  // align the heads of hot loops
     PROF_USE_BRANCH = 1u << 2,  // if-conversion by measured bias
     PROF_USE_ORDER  = 1u << 3,  // conditional jumps carry their measured odds (IrOp::r2): the order of the blocks
+    PROF_USE_REGS   = 1u << 4,  // ... and the frequencies that the register allocation goes by (VR_MEAS, gpu_ir_vreg.cuh)
+    PROF_USE_REGS2  = 1u << 5,  // with its other rules for functions of uneven blocks
+    PROF_USE_DEFAULT = 15u
 };
 
 struct ProfEnv {
@@ -95,6 +106,9 @@ struct ProfEnv {
     uint16_t       inl_heavy;       // a callee that averages at least this many counted events per call is never inlined (0 = off)
     uint16_t       inl_max_work;    // a callee gets the hot limits only up to this many counted events per call (0 = any)
     char           file[40];    // base name of the TU's source file, NUL padded
+    const char*    dir;         // -fprofile: directory of the object (or program), absolute
+    uint32_t       dir_len, dir_key;
+    uint32_t*      dir_done;    // 0 until a function of the TU has written the ProfDirRec
     uint32_t*      sums;        // per symbol: checksum of the function's source text; 0 = the profile does not fit it (k_prof_sums)
 };
 

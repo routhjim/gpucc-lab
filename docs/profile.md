@@ -4,9 +4,21 @@ gpucc compiles a program in a fraction of a second, so "compile, run, see what w
 with better choices" costs almost nothing. This is the optional layer that does it. Without either
 option the compiler's output is unchanged, byte for byte.
 
-    gpucc -fprofile prog.c -o prog.inst        # counters at functions, loops and ifs
-    ./prog.inst typical-input                  # writes ./gpucc.prof when it ends (GPUCC_PROFILE_FILE=<path>)
-    gpucc -fprofile-use=gpucc.prof prog.c -o prog
+    gpucc -fprofile prog.c -o prog             # counters at functions, loops and conditions
+    ./prog typical-input                       # adds its counts to gpucc.prof beside prog when it ends
+    gpucc -fprofile-use prog.c -o prog         # compiled again with them
+
+With a build system the same way: `make CFLAGS="-O2 -fprofile" LDFLAGS=-fprofile`, run, remove the objects (not `gpucc.prof`), `make CFLAGS="-O2 -fprofile-use"`.
+
+**Where the file is.** An instrumented object knows the directory it was written to (with compile and link in one step, that of the program), and the
+program writes one `gpucc.prof` into each such directory, whatever its own working directory is. `-fprofile-use` without a name looks in the
+directory of its output. `GPUCC_PROFILE_FILE=<path>` sends all counts of a run to one file; `-fprofile-use=<file or directory>` names it. Where the
+directory cannot be written, the program says so and writes `./gpucc.prof`; where no file is found, the compiler says so and compiles without.
+
+**When the source changes.** The profile need not be thrown away. A function whose text is no longer the one that was counted is compiled without the
+profile, with one line of notice (ten at most, then their number); all others keep theirs. The next instrumented run replaces its counts.
+The same happens to a function that the compiler itself writes anew before it compiles it, which it does not do with `-fprofile`: one with a loop nest
+that goes to the GPU ([gpu-offload.md](gpu-offload.md)), or any function of a program with small pointers (`-fptr32`).
 
 The same file format carries **predictions**: counts that somebody (a person, a language model reading
 the source, see `scripts/hints/`) expects, written before any run. Measured and predicted lines can
@@ -308,6 +320,28 @@ repetitions on the merged compiler, fresh profiles, default knobs (run time / `.
 Every program is 3 to 8 % faster with its measured profile and none is slower, but no single figure
 clears the 10 % that the noise demands. The train/test table was not measured again on the merged
 compiler.
+
+## Should a plain compile use a profile by itself?
+
+It does not: without one of the two options nothing is written, read or looked for. Whether `gpucc x.c` should pick up a `gpucc.prof` that lies
+beside its output is for the user of this project to decide. What it would take:
+
+* **Reading.** One line in the driver: set `prof_use_auto` when the file exists, and stay silent when it does not. A cost of one `stat` per output directory.
+* **Writing** without a second compile would need counters in every plain program. They cost 4 to 37% of the run time, so that part is out; sampling the running program
+  (`perf`, with the branch records of Zen 4) has no cost worth mentioning but needs rights that not every machine gives and a map from addresses back to conditions.
+  So somebody has to ask for the instrumented build once in any case.
+
+What could go wrong:
+
+* **Builds stop being reproducible.** The same source, compiler and options give other code depending on a file that is in no command line and in no dependency
+  list. Two machines build different binaries; a distribution cannot verify its packages; `ccache` and `make` do not see the file and hand out stale objects.
+* **Errors that come and go.** A program with undefined behaviour, or a fault in the compiler, shows itself with one profile and not with another, and a report "fails
+  with gpucc x.c" can no longer be repeated by somebody else without the file.
+* **A profile of the wrong run.** A test run with errors injected, or of one rare mode, stays in the directory and shapes every later build. Counts add up over runs, so it does not fade.
+* **Trust.** Whoever can write to the output directory shapes the code. Counts cannot make the code wrong, only slow: every order of the blocks and every choice of inlining is correct.
+
+A middle way would be an environment variable, `GPUCC_PROFILE=auto`, that a user sets once for himself: nothing changes for others, and a build that must be reproducible clears
+it. If a plain compile did pick the file up, it should say so in one line each time, and `-fno-profile-use` and `SOURCE_DATE_EPOCH` in the environment should both turn it off.
 
 ## Limits and open ends
 

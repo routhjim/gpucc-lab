@@ -596,7 +596,22 @@ $R 200 $G -w -fprofile --outdir $W/pf/i $W/pf/*.c >/dev/null 2>&1; gcc -O1 -w -c
 for k in a b; do for i in $(seq 1 16); do gcc $W/pf/i/$k$i.o $W/pf/rt.o -lm -o $W/pf/x 2>/dev/null && GPUCC_PROFILE_FILE=$W/pf/all.prof timeout 60 $W/pf/x 2>&1 | cmp -s - $W/pf/$k$i.out && n=$((n+1)) || echo "      $k$i differs (instrumented)"; rm -f $W/pf/x; done; done
 $R 200 $G -w -fprofile-use=$W/pf/all.prof --outdir $W/pf/u $W/pf/*.c > $W/pf/u.log 2>&1
 for k in a b; do for i in $(seq 1 16); do gcc $W/pf/u/$k$i.o -lm -o $W/pf/x 2>/dev/null && timeout 60 $W/pf/x 2>&1 | cmp -s - $W/pf/$k$i.out && m=$((m+1)) || echo "      $k$i differs (profile used)"; rm -f $W/pf/x; done; done
-[ $n = 32 ] && [ $m = 32 ] && ! grep -q "has changed" $W/pf/u.log && ok "profile: 32 random programs" || bad "profile: 32 random programs ($n, $m)"
+[ $n = 32 ] && [ $m = 32 ] && ! grep -q "is not as it was" $W/pf/u.log && ok "profile: 32 random programs" || bad "profile: 32 random programs ($n, $m)"
+# without names: the counts go to gpucc.prof beside the objects, -fprofile-use finds them there, a changed function is left out with one line,
+# and a compile without the option takes no notice of the file
+ap=$W/ap; rm -rf $ap; mkdir -p $ap/o $ap/run $ap/away; cp tests/hip/prof_order.c $ap/po.c; tx() { objcopy -O binary --only-section=.text $1 $1.text 2>/dev/null; cat $1.text; }
+$R 60 $G -fprofile -c $ap/po.c -o $ap/o/po.o >/dev/null 2>&1; $R 60 $G -fprofile $ap/o/po.o -o $ap/prog >/dev/null 2>&1; (cd $ap/run && ../prog > ../a.txt 2>&1)
+$R 60 $G -fprofile-use -c $ap/po.c -o $ap/o/u.o > $ap/u.log 2>&1; $R 60 $G -fprofile-use=$ap/o/gpucc.prof -c $ap/po.c -o $ap/away/u.o >/dev/null 2>&1
+$R 60 $G -c $ap/po.c -o $ap/o/p.o > $ap/p.log 2>&1; $R 60 $G -c $ap/po.c -o $ap/away/p.o >/dev/null 2>&1; r=""
+[ -s $ap/o/gpucc.prof ] && [ -z "$(ls $ap/run)" ] && [ "$(cat $ap/a.txt)" = "$($W/pr.gcc)" ] || r="$r place"
+[ -s $ap/o/u.o ] && [ ! -s $ap/u.log ] && cmp -s <(tx $ap/o/u.o) <(tx $ap/away/u.o) && ! cmp -s <(tx $ap/o/u.o) <(tx $ap/o/p.o) || r="$r found"
+[ -s $ap/o/p.o ] && [ ! -s $ap/p.log ] && cmp -s <(tx $ap/o/p.o) <(tx $ap/away/p.o) || r="$r plain"
+sed -i 's/do { for (unsigned i = 0/do { h++; for (unsigned i = 0/' $ap/po.c; $R 60 $G -fprofile-use -c $ap/po.c -o $ap/o/c.o > $ap/c.log 2>&1
+[ "$(wc -l < $ap/c.log)" = 1 ] && grep -q "'rounds' is not as it was" $ap/c.log || r="$r notice"
+$R 60 $G -fprofile -c $ap/po.c -o $ap/o/po.o >/dev/null 2>&1; $R 60 $G -fprofile $ap/o/po.o -o $ap/prog >/dev/null 2>&1; (cd $ap/run && ../prog > /dev/null 2>&1)
+grep -q "^fn po.c rounds entries=50 " $ap/o/gpucc.prof && grep -q "^fn po.c arms entries=2 " $ap/o/gpucc.prof || r="$r again"
+$R 60 $G -fprofile-use -c $ap/po.c -o $ap/away/n.o > $ap/n.log 2>&1; [ -s $ap/away/n.o ] && [ "$(wc -l < $ap/n.log)" = 1 ] && cmp -s <(tx $ap/away/n.o) <($R 60 $G -c $ap/po.c -o $ap/away/m.o >/dev/null 2>&1; tx $ap/away/m.o) || r="$r missing"
+[ -z "$r" ] && ok "profile: beside the objects, found without a name" || bad "profile: beside the objects, found without a name:$r"
 # The local-aggregate and frame tests again without opt2 (what the code generator emits must be right on
 # its own, and the older register promotion then sees it), and with the frame kept (GPUCC_OPT2 bit 25 off).
 for v in "GPUCC_OPT2=0" "GPUCC_OPT2=0xFDFFFFFF"; do
