@@ -22,6 +22,7 @@ static constexpr uint32_t FC_MAX_SWITCHES = 32;
 static constexpr uint32_t FC_MAX_LOOPS    = 64;
 static constexpr uint32_t FC_MAX_LABELS   = 512;
 static constexpr uint32_t FC_MAX_GOTOS    = 1024;
+static constexpr uint32_t FC_MAX_CGTAB    = 512;    // entries of a table that `goto *tab[i]` reads
 static constexpr uint32_t FC_MAX_ALABELS  = 384;    // labels of one function whose address is taken (&&label)
 static constexpr uint32_t FC_MAX_RETS     = 512;
 
@@ -169,6 +170,7 @@ struct FuncScratch {
     uint32_t          if_end_jmps[512];
     ConstMemoEntry    const_memo[256];
     FnALabel          alabels[FC_MAX_ALABELS];
+    uint16_t          cg_map[FC_MAX_CGTAB];   // the table of `goto *tab[i]`: for every i the label's number (see cg_table)
     struct LocalLabel { uint64_t hash; uint32_t len, id, owner, depth; } llab[32];   // `__label__ x;`: x in this block is a label of its own
     uint32_t          num_llab; bool llab_addr;
     char              asm_tpl[FC_ASM_TPL_CAP];    // one inline-asm template, decoded
@@ -361,6 +363,8 @@ struct FuncCompilerT {
     uint32_t     num_gotos;
     uint32_t     num_alabels;      // computed goto: see scan_addr_labels / gen_computed_goto
     uint32_t     cg_entries;       // table entries emitted so far for `goto *` statements
+    uint64_t     cgt_h; uint32_t cgt_l, cgt_n, cgt_tok;     // the table in sc->cg_map: its name, entries (0: no such table), token of its declaration
+    uint32_t     cg_shared_tab, cgt_shared_tok, cgt_shared_nm, cgt_shared_n;   // like cg_shared_head, for jumps with the index of that table in RAX
     uint32_t     cg_shared_head;   // newest `goto *` that jumps to the function's one shared dispatcher (they are
                                    // chained through their target fields until it exists), UINT32_MAX: none
     uint32_t     fn_tok_start, fn_tok_end;   // tokens of the whole function body (also in a part compiled on its own)
@@ -10026,6 +10030,7 @@ struct FuncCompilerT {
     __device__ __noinline__ void scan_addr_labels(uint32_t s, uint32_t e) {
         sc->num_llab = 0u; sc->llab_addr = false;
         num_alabels = 0; cg_entries = 0; cg_shared_head = UINT32_MAX;
+        cgt_h = 0ull; cgt_l = cgt_n = cgt_tok = 0u; cg_shared_tab = UINT32_MAX; cgt_shared_tok = 0u;
         sc->dscr.fn_alabels = sc->alabels; sc->dscr.fn_num_alabels = 0;
         // Names that stand in front of a `:` anywhere in the body, as a 256-bit filter, built when the
         // first `) && name` is met: almost every such name is a variable, and looking for its `name:`
@@ -10098,8 +10103,101 @@ struct FuncCompilerT {
         a.ud2();
     }
 
+    // `goto *tab[i];` where tab is an array of this function that is nothing but `{ &&a, &&b, [7] = &&c, [8 ... 15] = &&d }` and is
+    // named nowhere else than in such jumps: nothing can change it, and its contents are known here. The dispatch then goes by i itself,
+    // with the jump table in the order of tab. That saves the load of the label's number, and the check of it (an i outside of tab is
+    // undefined). Interpreters are written like this (Lua, CPython, QuickJS, Ruby).
+    // tok: the name. Leaves the table in sc->cg_map and returns its number of entries, 0: another kind of table.
+    __device__ __noinline__ uint32_t cg_table(uint32_t tok) {
+        const uint64_t h = __ldg(cur.vals + tok); const uint32_t l = __ldg(cur.lens + tok);
+        if (cgt_l == l && cgt_h == h) return cgt_n;
+        cgt_h = h; cgt_l = l; cgt_n = 0u; cgt_tok = 0u;
+        const uint32_t* dm = cur.ts->d_match;
+        if (!dm || cur.ts != fn_ts || tok < fn_tok_start || tok >= fn_tok_end || !cf_hosted_opt(env->compile_flags) || (env->tgt.fe_off & FE_NO_LABEL_TABLE)) return 0u;
+        uint32_t decl = 0u;
+        for (uint32_t p = fn_tok_start + 1u; p < fn_tok_end; p++) {
+            if (__ldg(cur.kinds + p) != TK_IDENT || __ldg(cur.vals + p) != h || __ldg(cur.lens + p) != l) continue;
+            const uint32_t m = __ldg(cur.kinds + p + 1u) == TK_LBRACK ? __ldg(dm + p + 1u) : UINT32_MAX;
+            if (m >= fn_tok_end) return 0u;
+            uint32_t q = p - 1u, e = m + 1u;
+            while (q > fn_tok_start && __ldg(cur.kinds + q) == TK_LPAREN && __ldg(cur.kinds + e) == TK_RPAREN) { q--; e++; }
+            if (__ldg(cur.kinds + q) == TK_STAR && __ldg(cur.kinds + q - 1u) == TK_GOTO && __ldg(cur.kinds + e) == TK_SEMI) continue;
+            if (decl || __ldg(cur.kinds + m + 1u) != TK_ASSIGN || __ldg(cur.kinds + m + 2u) != TK_LBRACE) return 0u;
+            decl = m + 2u;
+        }
+        if (!decl) return 0u;
+        const uint32_t end = __ldg(dm + decl);
+        if (end >= fn_tok_end) return 0u;
+        for (uint32_t i = 0; i < FC_MAX_CGTAB; i++) sc->cg_map[i] = 0u;
+        const uint32_t keep = cur.pos, keep_end = cur.end;
+        uint32_t n = 0u; int64_t at = 0; bool ok = true;
+        cur.pos = decl + 1u;
+        while (ok && cur.pos < end) {
+            int64_t last = at;
+            if (cur.kind() == TK_LBRACK) {
+                const uint32_t close = __ldg(dm + cur.pos);
+                LocalTypedefTable lt = get_ltabs();
+                cur.pos++;
+                at = last = eval_const_expr_lt(cur, *env, &lt, 0);
+                if (cur.kind() == TK_ELLIPSIS) { cur.pos++; last = eval_const_expr_lt(cur, *env, &lt, 0); }
+                if (cur.pos != close || __ldg(cur.kinds + close + 1u) != TK_ASSIGN) { ok = false; break; }
+                cur.pos = close + 2u;
+            }
+            if (cur.kind() != TK_LAND || cur.kind(1) != TK_IDENT || at < 0 || last < at || last >= (int64_t)FC_MAX_CGTAB) { ok = false; break; }
+            const uint64_t lh = __ldg(cur.vals + cur.pos + 1u); const uint32_t ll = __ldg(cur.lens + cur.pos + 1u);
+            uint32_t k = 0u;
+            if (at > 0 && sc->cg_map[at - 1]) { const uint32_t g = sc->cg_map[at - 1]; if (g < num_alabels && sc->alabels[g].hash == lh && sc->alabels[g].len == ll) k = g; }   // (mostly the next one)
+            while (k < num_alabels && !(sc->alabels[k].hash == lh && sc->alabels[k].len == ll)) k++;
+            if (k >= num_alabels) { ok = false; break; }
+            for (; at <= last; at++) sc->cg_map[at] = (uint16_t)(k + 1u);
+            if ((uint32_t)at > n) n = (uint32_t)at;
+            cur.pos += 2u;
+            if (cur.pos < end && !cur.match(TK_COMMA)) ok = false;
+        }
+        cur.pos = keep; cur.end = keep_end;
+        cgt_tok = decl; cgt_n = ok ? n : 0u;
+        return cgt_n;
+    }
+    // The dispatch by the index of the table in sc->cg_map, in RAX
+    __device__ __noinline__ void emit_table_dispatch() {
+        const uint32_t n = cgt_n;
+        if (sc->llab_addr || num_gotos + n > FC_MAX_GOTOS) { tu_diag(*env, TUD_COMPUTED_GOTO); return; }
+        cg_entries += n + 3u;
+        a.jtab(RAX, RCX);
+        const uint32_t trap = a.pos + n + 1u;          // behind the entries and the closing jump
+        for (uint32_t i = 0; i < n; i++) {
+            const uint32_t e = a.jtab_ent(i), k = sc->cg_map[i];
+            if (k) sc->gotos[num_gotos++] = {sc->alabels[k - 1u].hash, sc->alabels[k - 1u].off, sc->alabels[k - 1u].len, e, cur_inline_id};
+            else a.patch_branch(e, trap);
+        }
+        a.patch_branch(a.jmp_rel32(), trap);
+        a.ud2();
+    }
+
     // `goto *expr;` with the cursor behind the `*`.
     __device__ __noinline__ void gen_computed_goto(int depth) {
+#ifdef GPUCC_ARCH_D_ONLY
+        uint32_t nm = cur.pos;
+        while (nm + 1u < cur.end && __ldg(cur.kinds + nm) == TK_LPAREN) nm++;
+        if (nm + 1u < cur.end && __ldg(cur.kinds + nm) == TK_IDENT && __ldg(cur.kinds + nm + 1u) == TK_LBRACK && cf_jump_tables(env->compile_flags) &&
+            find_local(__ldg(cur.vals + nm), nullptr, __ldg(cur.lens + nm)) >= 0 && cg_table(nm) != 0u && !sc->llab_addr) {
+            const uint32_t m = __ldg(cur.ts->d_match + nm + 1u);
+            const bool own = num_gotos + 2u * (cgt_n + num_alabels) + 32u <= FC_MAX_GOTOS && cg_entries + cgt_n + 6u <= fn_tok_end - fn_tok_start + 64u;
+            if (own || (!par_in_chunk && (cg_shared_tab == UINT32_MAX ? num_gotos + cgt_n + 2u * num_alabels + 32u <= FC_MAX_GOTOS : cgt_shared_tok == cgt_tok))) {
+                cur.pos = nm + 2u;
+                const ExprVal iv = gen_subscript(depth + 1);
+                emit_cast(iv.type_id, TID_I64);
+                cur.pos = m + 1u;
+                while (cur.kind() == TK_RPAREN) cur.pos++;
+                a.frame_kill(0, 1);
+                if (own) { emit_table_dispatch(); return; }
+                const uint32_t j = a.jmp_rel32();
+                a.patch_branch(j, cg_shared_tab);
+                cg_shared_tab = j; cgt_shared_tok = cgt_tok; cgt_shared_nm = nm; cgt_shared_n = cgt_n;
+                return;
+            }
+        }
+#endif
         gen_expr(depth + 1);
         // Any address-taken label may be the target, also one behind us whose block has ended: the frame
         // markers (see label_back_unsafe) are off for this function.
@@ -10109,7 +10207,7 @@ struct FuncCompilerT {
         // A table at the jump itself (one indirect branch per `goto *`, as interpreters want) while the
         // function's goto list and IR budget have room; after that the jumps share one dispatcher at the
         // end of the function. A part compiled on its own (par_in_chunk) cannot reach that one.
-        const bool room = num_gotos + 2u * n + 16u <= FC_MAX_GOTOS && cg_entries + n + 6u <= body + 64u;
+        const bool room = num_gotos + 2u * (n + (cg_shared_tab != UINT32_MAX ? cgt_shared_n : 0u)) + 16u <= FC_MAX_GOTOS && cg_entries + n + 6u <= body + 64u;
 #ifdef GPUCC_ARCH_D_ONLY
         if (par_in_chunk && !room) { par_chunk_abort = true; return; }
 #endif
@@ -12832,6 +12930,18 @@ struct FuncCompilerT {
         }
 #endif
 
+#ifdef GPUCC_ARCH_D_ONLY
+        if (cg_shared_tab != UINT32_MAX) {
+            const uint32_t skip = a.jmp_rel32();
+            for (uint32_t j = cg_shared_tab; j != UINT32_MAX && j < a.cap; ) {
+                const uint32_t prev = (uint32_t)a.ops[j].imm;
+                a.patch_branch(j, a.pos);
+                j = prev;
+            }
+            if (cg_table(cgt_shared_nm) == 0u || cgt_tok != cgt_shared_tok) tu_diag(*env, TUD_COMPUTED_GOTO); else emit_table_dispatch();
+            a.patch_branch(skip, a.pos);
+        }
+#endif
         // Patch all goto statements to their target labels (scoped by inline_id so multiple inlined helpers don't collide!)
         for (uint32_t g = 0; g < num_gotos; g++) {
             const GotoPatch& gp = sc->gotos[g];
