@@ -69,6 +69,7 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
         else if (f == 8u) { a = vn[o.r1 & 15u]; b = vn[RCX]; len += rl[o.r1 & 15u] + rl[RCX]; }
         else if (f == 9u) { key = IR_MOV_RI64; c = (uint32_t)im; b = o.op == IR_MOV_RI32 ? 0u : (uint32_t)((uint64_t)im >> 32); }     // (`64 - n` is two operations)
         else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u] + (o.op == IR_IMUL_RRI64 ? 1u : 0u); }   // (a multiplication counts as two: `a[i].x` with structs of 28 bytes)
+        else if ((o.op == IR_LEA_RIP_RELOC || o.op == IR_MOV_RIP_GOT) && !(o.flags & 0x30u)) { f = 12u; a = (uint32_t)o.imm; b = o.r2; c = o.aux; len = 0u; }   // (for o2u_same: the same object, the same number)
         else if (o.op == IR_MOV_RM64 && o.r2 == RBP && !ir_has_idx(o) && im < -(int64_t)frame0 && (o.flags & 0x30u) == 0u) { f = 7u; a = hver; c = (uint32_t)im; }   // a hoisted value: no address leads there
         // a local read again that nothing wrote in between (not a volatile one, nor one whose address is taken). The load itself stays: dead-code removal sees to it.
         else if ((o.op == IR_MOV_RM64 || o.op == IR_MOV_RM32 || o.op == IR_MOVSXD_RM) && o.r2 == RBP && !ir_has_idx(o) && !(o.flags & 0x30u) && !cx.esc_all && !((uint32_t)(int32_t)im + 0x80000000u < cx.esc_hi && cx.esc_lo < (uint32_t)(int32_t)im + 0x80000008u)) { f = 8u; a = mver; c = (uint32_t)im; len = 0u; }
@@ -266,9 +267,10 @@ __device__ __noinline__ void o2u_same(SY& sy, IrOp* __restrict__ ops, uint32_t n
         sy.sync();
     }
 }
+#include "gpu_ir_gvn.cuh"   // the same over labels (o2g_func)
 template <class SY>
 __device__ __noinline__ void o2u_stage(SY& sy, uint32_t lane, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t* __restrict__ S,
-                                       uint32_t* __restrict__ F, IrFuncMeta* fm, uint32_t c_s, uint32_t c_e) {
+                                       uint32_t* __restrict__ F, uint32_t* __restrict__ W, IrFuncMeta* fm, uint32_t c_s, uint32_t c_e, uint32_t gvn, bool absm) {
     uint32_t my_f = 0u;
     if (lane == 0u && c_e >= 8u && ops[0].op == IR_PUSH && ops[0].r1 == RBP && ops[1].op == IR_MOV_RR64 && ops[1].r1 == RBP && ops[1].r2 == RSP)
         for (uint32_t i = 2u; i < 8u; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP && ops[i].imm < 0x10000000ull && (ops[i].imm & 15ull) == 0ull) { my_f = (uint32_t)ops[i].imm + 1u; break; }
@@ -285,7 +287,9 @@ __device__ __noinline__ void o2u_stage(SY& sy, uint32_t lane, IrOp* __restrict__
     if (f1 - 1u > frame0) { o2u_same(sy, ops, n, L, S, c_s, c_e, frame0, cx); sy.sync(); }
     // (a run belongs to the lane that holds its first op; the ends are found before anything moves, and moving keeps labels where they are)
     uint32_t my_ns = 0u;
-    for (uint32_t t = c_s; t < c_e; t++) {
+    const bool whole = gvn != 0u && n <= O2G_MAXN && W != nullptr;
+    if (whole && lane == 0u) my_ns = o2g_func(ops, L, P, S, F, W, n, frame0, f1 - 1u, cx, gvn, absm);
+    for (uint32_t t = c_s; t < c_e && !whole; t++) {
         if (t != 0u && !(ops[t].flags & 1u) && ops[t].op != IR_CLABEL) continue;
         uint32_t e = t + 1u;
         if (o2u_end(ops[t])) continue;

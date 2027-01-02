@@ -17,7 +17,10 @@ t() { rm -f $W/pl.x; "$G" -w "${@:2}" -o $W/pl.x > $W/pl.log 2>&1; local k=$(rea
 t $D $W/pl.c; t $D $W/pl1.c $W/pl2.c
 for s in "$W/pl.c" "$W/pl1.c $W/pl2.c"; do t DYN -pie $s; t DYN -fPIE -pie $s; t EXEC -no-pie $s; t EXEC -fno-pie -no-pie $s; done
 gcc -w -static-pie $W/pl.c -o $W/pl.s 2>/dev/null && t DYN -static-pie $W/pl.c
-# an object made without any option goes into both; -fno-pie is for programs: the switch keeps its table (kernel code has none)
-"$G" -w -c $W/pl.c -o $W/pl.o >/dev/null 2>&1; for l in -pie -no-pie; do gcc $l $W/pl.o -o $W/pl.x 2>/dev/null && $W/pl.x | cmp -s - $W/pl.ref || { b=$((b+1)); echo "wrong: gcc $l"; }; done
+# an object goes where gcc's goes: made with -fPIE into both, made without an option into what gcc links by itself; -fno-pie is for programs: absolute
+# addresses, and the switch keeps its table (kernel code has none)
+for c in "-fPIE:-pie" "-fPIE:-no-pie" ":" "-fno-pie:-no-pie"; do "$G" -w ${c%%:*} -c $W/pl.c -o $W/pl.o >/dev/null 2>&1; rm -f $W/pl.x; gcc ${c#*:} $W/pl.o -o $W/pl.x 2>/dev/null && $W/pl.x | cmp -s - $W/pl.ref || { b=$((b+1)); echo "wrong: object $c"; }; done
+A() { "$G" -w $1 -c $W/pl.c -o $W/pl.o >/dev/null 2>&1; n=$(objdump -dr $W/pl.o | grep -c 'R_X86_64_32S'); [ "$n" -gt 0 ] && n=1; [ "$n" = $2 ] || { b=$((b+1)); echo "wrong: absolute addresses with '$1': $n"; }; }
+A -fno-pie 1; A -fPIE 0; A -fPIC 0; [ $D = EXEC ] && A "" 1 || A "" 0
 for o in "-fno-pie:1" "-fno-PIE:1" "-mcmodel=kernel:0"; do "$G" -w ${o%:*} -c $W/pl.c -o $W/pl.o >/dev/null 2>&1; n=$(objdump -d $W/pl.o | awk '/<sw>:/,/^$/' | grep -cE 'jmp +\*'); [ "$n" -gt 0 ] && n=1; [ "$n" = ${o##*:} ] || { b=$((b+1)); echo "wrong: ${o%:*}: jump table $n"; }; done
 [ $b = 0 ] && echo "pielink: all right" || echo "pielink: $b wrong"; exit $((b != 0))

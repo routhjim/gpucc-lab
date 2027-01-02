@@ -7772,6 +7772,8 @@ static bool arch_d_backend_pass(
         static const uint32_t s_p32cmp = []() { const char* e = getenv("GPUCC_P32CMP"); return (e && atoi(e) == 0) ? 0u : O2_SW_P32CMP; }();
         // GPUCC_GLOBMEM=0: nothing is remembered of the memory of named objects from one access to the next (o2m_stage, o2p_stage)
         static const uint32_t s_gmem = []() { const char* e = getenv("GPUCC_GLOBMEM"); return (e && atoi(e) == 0) ? 0u : O2_SW_GLOBMEM; }();
+        // GPUCC_GVN=0: a value is looked for only in its own run of code; 1 .. 3: how soon one is kept (gpu_ir_gvn.cuh)
+        static const uint32_t s_gvn = []() { const char* e = getenv("GPUCC_GVN"); const int v = e ? atoi(e) : 1; return ((v & 1) ? O2_SW_GVN : 0u) | ((v & 2) ? O2_SW_GVN2 : 0u); }();
         // GPUCC_RIPMEM=0: the address of a global is made in a register for every access (gpu_ir_ripmem.cuh)
         static const uint32_t s_ripm = []() { const char* e = getenv("GPUCC_RIPMEM"); return (e && atoi(e) == 0) ? 0u : O2_SW_RIPMEM; }();
         // GPUCC_SHRINK=0: every function makes its frame at the entry (gpu_ir_shrink.cuh)
@@ -7786,7 +7788,7 @@ static bool arch_d_backend_pass(
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
         // GPUCC_JUMPS=0: a jump to a question that is settled on the way stops there (gpu_ir_jumps.cuh)
         static const uint32_t s_jumps = []() { const char* e = getenv("GPUCC_JUMPS"); return (e && atoi(e) == 0) ? 0u : O2_SW_JUMPS; }();
-        const uint32_t o2_sw2 = s_jumps | s_xvec | s_gsl | s_xad | s_shrk | s_bord | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
+        const uint32_t o2_sw2 = s_jumps | ((gpucc_target_cfg_ref().fe_off & FE_NONPIE) ? O2_SW_ABSMEM : 0u) | s_gvn | s_xvec | s_gsl | s_xad | s_shrk | s_bord | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
             ((gpucc_target_cfg_ref().isa & TGT_FMA) ? O2_SW_FMA | ((gpucc_target_cfg_ref().isa & TGT_FP_CONTRACT) ? O2_SW_CONTRACT : 0u) : 0u) |
             ((gpucc_target_cfg_ref().isa & (TGT_AVX2 | TGT_BMI1 | TGT_BMI2)) == (TGT_AVX2 | TGT_BMI1 | TGT_BMI2) ? s_srch : 0u);      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);
