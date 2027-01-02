@@ -379,6 +379,8 @@ mst without 97 to 126, with 101 to 125 (means 106 and 113): the position moves i
 
 **What was in the way in CoMD**: `movl $0` of a loop counter that had been written out lay in the place of a `double`; the stage that puts doubles into registers took the store for a read and put a store and a load of 8 bytes around it. A load of 8 bytes behind a store of 4 waits: 48% of the samples.
 
+**Slower with it**: TSVC Expansion (double) +14% cycles with 8.5% fewer instructions (alone on the machine; +11 to +12% in two runs over all programs; `float` +2%). Cause not looked for: compare its loops with `GPUCC_VECTOR_NEAR=0` and one bit at a time. ReedSolomon and adpcm execute 1 to 4% more instructions and are faster.
+
 In this order: (1) small local arrays in registers over an unlikely call (CoMD); (2) conditional table look-ups as vectors (SimpleMOC); (3) miniGMG's time outside the program; (4) `test r, constant` (adpcm); (5) coupled counters, `j++; a[j] = ..; j++; a[j] = ..;` (TSVC InductionVariable, 1.5 to 1.8).
 
 ## Measured and left out
