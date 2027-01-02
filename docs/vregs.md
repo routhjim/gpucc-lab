@@ -316,8 +316,29 @@ Compile time of sqlite3.c: +0 to 2%.
 **Cycles do not follow** (measured after it was shipped; lowest of 3 at each of four link positions, mean, dev before -> after, of gcc -O3): SQLite 1.239 -> 1.236, zlib 0.923 -> 0.940, Lua 1.124 -> 1.155, zstd 1.196 -> 1.224, SHA-256 0.979 -> 0.981. With the four parts
 switched off in the same build: 1.230, 0.923, 1.133, 1.242, 0.984. So over the five it is a loss of about 1.3%, in zstd no more than placement moves. `VR_BASE_MODE 0x48000200` (with its `static_assert`) is the old behaviour.
 
-**It also loses.** Pathfinder +9.2%, dijkstra +9.1%, McCat 17 +6.0%, bisort +4.4%, XSBench +3.4%, Fhourstones +3.0%. With all four switched off Pathfinder, bisort, `aha`, scimark2 and `recursive` are level; with steps, regions or addresses off one at a time they stay slower, so it is the frequencies (dijkstra, McCat 17 and Fhourstones not tried). Why was not looked into, except for zlib: registers in `deflate_slow` are as good as before, but the order of the blocks
-then puts a jump into its loop. That stage sorts edges in steps of a factor of 1.4, so a small change in front of a loop can tip whether its test goes to the bottom.
+**It also lost**: Pathfinder +9.2%, bisort +4.6%, tsp +3.5%, XSBench +3.4%, zlib +3.1%, Fhourstones +3.0%. Switched off for a few hours; on again with the repairs below.
+
+### Each part alone, and what was wrong with the frequencies (2027-01-02)
+
+174 programs, instructions against all four off (`tools/iab.py`, exact counts, one run):
+
+| part | mean | programs 0.5% better / worse | largest |
+|---|---:|---|---|
+| frequencies `0x40001` | -0.19% | 34 / 22 | lavaMD -7.6, fib2 -5.0, SPASS -4.6; Pathfinder +9.2, bisort +4.6 |
+| steps `0x80001` | -0.00% | 1 / 0 | lists -1.0 |
+| several regions `0x100001` | +0.03% | 0 / 1 | fannkuch +5.0 with the old frequencies only |
+| addresses `0x200001` | -0.01% | 1 / 0 | SQLite -1.1 |
+| all four | -0.21% | 36 / 22 | |
+
+So only the frequencies had losers, by wrong guesses:
+
+- **A function that calls itself** (`IR_CALL_SELF`, `vr_self`): each start of it makes less than one such call on average, or it would never end. A loop around such a call is taken once per start, and the arms that lead to one become
+  less likely until the sum is at most one. In Pathfinder `findNextLabel` the samples show just that: 0.92 recursive calls per start, where the guess had been two rounds and more of everything in the loop.
+- **Ways out**: an arm that only returns is the rare one (half a unit of log odds).
+- **The mean of both rules** (`vr_guess`): the graph and the old rule are far off in different programs. On the first 70 programs, all with the two repairs above: graph alone -0.36%, 18 better / 15 worse, bisort +4.9; geometric mean -0.25%, 18 / 7;
+  arithmetic mean **-0.45%, 18 / 4**. At least 3 rounds per loop instead of 2: siod +3.9%.
+- **Stores in front of calls that change nothing** (`VR_KNOWN`, `GPUCC_VREGS=0x201` switches it off; `vr_known`). A value saved around several calls was stored in front of each. Its place has it behind the first, until an op writes the value;
+  a forward analysis over the blocks finds where the store can go, and the same count decides whether stores behind the definitions (`VR_SAVEDEF`) would be fewer. Test: `tests/hip/regsaves.c`.
 
 Tried and left out: a callee-saved register priced by the most frequent place where the value lives (SQLite +0.6%, Lua +0.7%); always 8 or 4 rounds per loop; a bonus for a block that falls into the next one in the order of the blocks (level).
 
@@ -325,12 +346,40 @@ Tried and left out: a callee-saved register priced by the most frequent place wh
 
 (Points: extra instructions against gcc, mean over 111 programs, docs/causes.md; counted before this section's work.)
 
+(1, 3 and part of 2 done, see above and section 14.)
+
 1. **Moves, 5.9** (54 programs; flops, perlin, yacr2, tsp): copies whose two sides could share a register. Not touched here.
 2. **Frame across calls, 2.9** (21 programs; analyzer, McGill queens, Dhrystone, bh). In SQLite still 158 M of the 875 M gap (367 against 209).
 3. **The programs above that became slower**; start with Pathfinder and dijkstra, small and far off. Then the steps of the block order (zlib).
 4. **Other frame accesses, 2.0** (mason, McGill queens, salsa20).
 5. **Entry and exit, 1.1** (fib2, Dhrystone, SPASS). In SQLite 81 M, mostly calls that gcc takes in.
 6. `-fprofile-use` counters are not used here. They would also show what perfect frequencies are worth, which nobody has measured.
+
+## 14. Copies that one register can serve (`GPUCC_XCOPY=0` switches it off, `1` XMM registers only; `src/gpu_ir_xcopy.cuh`)
+
+Half of the 5.9 points of moves are XMM copies (3.0; general registers 2.9), in few programs but there 20 to 55% of the instructions (flops, n-body, tsp, perlin). By reason (`causes.py detail`, points above gcc): copy for a two-address operation whose source lives on
+2.1, source read again in the block 1.25, source dead and then changed 0.9, zero extension of itself 0.74, source dead and read in the block 0.7. Behind every stage that makes or folds ops, in each run of code (labels end it, conditional jumps do not):
+
+- `movaps D,S; op D,T` with a commutative op and T dead behind it: `op T,S`, and T for D from there on, or T's value is made in D from its beginning.
+- `movsd D,[m]; op D,T`, the same: `op T,[m]`, if nothing in between writes memory.
+- S dead behind the copy: one register for both, whichever is free as long as the two live.
+- Neither written while D lives: the readers of D read S.
+
+An op gets a new name only if `o2_du` says that it reads and writes exactly the renamed register; small pointers' two forms (`IR_P32_ENC`) are left alone. Faults found while building it, both by the 174 programs and not by the test: the last op of a run is a jump, so what
+lives behind it is what lives at its target; a shift count of the same number as the register was renamed with it. Test: `tests/hip/xcopy.c`.
+
+**Results**, 174 programs against the same build with sections 13 and 14 switched off (exact instruction counts, one run, outputs all the same):
+
+| | mean | 0.5% better / worse | best | worst |
+|---|---:|---|---|---|
+| section 13 alone | -0.38% | 33 / 13 | fib2 -9.0, lavaMD -8.5, SPASS -5.4 | tsp +3.7 (gone with the copies), recursive +2.8 |
+| with XMM copies | -3.34% | 97 / 6 | flops_7 -36, flops_4 -34, bisect -28, n-body -21 | recursive +2.4, whetstone +1.1 |
+| with general registers | **-3.50%** | 103 / 5 | the same, drop3 -8.6 | recursive +2.4, whetstone +1.1 |
+
+Cycles follow much less, since the core renames copies away: n-body 1.218 -> 1.191 G (lowest of three, measured alone) at 21% fewer instructions; over all about -0.8% in the noise of a busy machine. Compile time of sqlite3.c 1.14 to 1.18 s on and off.
+160 random programs the same as gcc's; host and GPU agree on lvm.c, sqlite3.c and regsaves.c.
+
+**Left for moves**: zero extensions of itself (`mov eax,eax`, 0.74; extensions, docs/causes.md); copies over the end of a loop; `mov R,A; shr R,k; and R,1; jne` and `mov; and 31; mov 1; shl; and` are bit tests (`test A,1<<k`, `bt`), nsieve-bits and 8b10b are full of them.
 
 ## Design, not built: floating-point values in this stage
 
