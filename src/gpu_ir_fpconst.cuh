@@ -125,7 +125,7 @@ __device__ __noinline__ void o2w_stage(SY& sy, IrOp* __restrict__ ops, uint32_t 
     uint32_t my_any = 0u, my_asm = 0u;
     for (uint32_t i = c_s; i < c_e; i++) {
         if (ops[i].op == IR_MOVQ_XR || ops[i].op == IR_MOVD_XR) my_any = 1u;
-        if (ops[i].op == IR_INLINE_ASM || ops[i].op == IR_RAW_BYTES || ops[i].op == IR_ASM_BARRIER) my_asm = 1u;
+        if (ir_is_asm(ops[i].op) && !ir_asm_known(ops[i])) my_asm = 1u;
     }
     if (!sy.any(my_any != 0u) || sy.any(my_asm != 0u)) return;
     o2l_marks(sy, ops, n, c_s, c_e);

@@ -319,7 +319,12 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
             if (!(o.aux & VX_MEM) ? (v.xdef | v.gdef) != 0u : (!v.store && v.xdef != 0u && (o.flags & 0x30u) == 0u && ((o.r2 == RBP && !(o.aux & VX_IDX)) || vec_is_const_load(o.aux)))) d.prop = O2P_PURE;
             break;
         }
-        default: // IR_ASM_BARRIER, IR_INLINE_ASM, IR_RAW_BYTES, anything new
+        case IR_ASM_BARRIER: case IR_INLINE_ASM: case IR_RAW_BYTES:
+            if (!ir_asm_known(o)) { d.prop = O2P_BAIL; break; }
+            d.use = o.aux & 0xFFFFu; d.def = (o.aux >> 16) | O2_FLAGS;
+            if (o.r2 & IR_ASM_XMM) { d.use |= O2_XMM_ALL; d.def |= O2_XMM_ALL; }
+            d.prop = (o.r2 & IR_ASM_REGS) ? 0u : (O2P_CALL | O2P_STACK); break;
+        default: // anything new
             d.prop = O2P_BAIL; break;
     }
     if (ir_has_idx(o)) d.use |= O2_G(ir_idx_reg(o));
@@ -376,7 +381,7 @@ constexpr O2Du o2_dsc_probe(uint8_t op, uint8_t r1, uint8_t r2, uint8_t fl, uint
 // far predicts; a difference is either one of the five known conditions or makes the op slow.
 constexpr O2Dsc o2_dsc_of(uint8_t op) {
     const O2Dsc slow{O2D_SLOW, 0u, 0u};
-    if (op == IR_VEX || op == IR_X87 || op == IR_FPC) return slow;   // (vec_du() is not a constant expression; r1 of IR_X87 is no register)
+    if (op == IR_VEX || op == IR_X87 || op == IR_FPC || ir_is_asm(op)) return slow;   // (vec_du() is not a constant expression; r1 of IR_X87 is no register)
     const uint32_t VA = O2_G(8) | O2_G(9) | o2_x(8) | o2_x(9), VB = O2_G(10) | O2_G(11) | o2_x(10) | o2_x(11);
     const O2Du a = o2_dsc_probe(op, 8, 9, 0, 0u, 1ull), b = o2_dsc_probe(op, 10, 11, 0, 0u, 1ull);
     if ((a.prop & O2P_BAIL) || (a.def & ~VA) != (b.def & ~VB) || (a.use & ~VA) != (b.use & ~VB) || a.prop != b.prop) return slow;
@@ -1746,6 +1751,7 @@ __host__ __device__ inline void o2_values_chunk(IrOp* ops, const uint32_t* L, ui
                 res_zx = true; break;
             case IR_CALL_SYM: case IR_REP_MOVSB: case IR_REP_STOSB: case IR_X87:
                 V.mem_clear(); break;
+            case IR_INLINE_ASM: case IR_RAW_BYTES: case IR_ASM_BARRIER: if (!(o.r2 & IR_ASM_REGS)) V.mem_clear(); break;
             // loop vectoriser: a vector store through a pointer may hit any address-taken local.
             // (Deliberately one test and nothing else: see docs/vectorize.md, "A fragile spot".)
             case IR_VEX: if (o.aux & VX_STORE) V.mem_clear(); else if (vec_zx32(o.aux)) res_zx = true; break;
@@ -5419,7 +5425,7 @@ __device__ inline void o2c_frame_stage(SY& sy, uint32_t lane, IrOp* __restrict__
         if (du.prop & O2P_BAIL) { my |= 1u; break; }
         if (du.prop & O2P_CALL) {
             if (o.op == IR_CALL_R64 && (o.r1 == RBP || o.r1 == RSP)) { my |= 1u; break; }
-            my |= 4u;
+            if (!ir_is_asm(o.op)) my |= 4u;             // (an asm statement calls nobody: no alignment of the stack for it)
             continue;
         }
         const uint32_t sp = (du.use | du.def) & (O2_G(RSP) | O2_G(RBP));
@@ -6445,7 +6451,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
         if (ops[i].op == IR_RET && (ret_use & O2_FLAGS) && (passes & 1024u) && !(sw2 & O2_SW_RESUME)) ops[i].aux = ret_use;
         O2Du du = o2_du(ops[i]);
         if (du.prop & O2P_BAIL) my_bail = 1u;
-        if ((du.prop & O2P_CALL) && !(sw2 & O2_SW_RESUME)) { ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS; du = o2_du(ops[i]); }
+        if ((du.prop & O2P_CALL) && !ir_is_asm(ops[i].op) && !(sw2 & O2_SW_RESUME)) { ops[i].aux = o2_call_arg_regs(ops, i) | O2_FLAGS; du = o2_du(ops[i]); }
         // (after aux is final: the cached transfer function of a CALL / RET depends on it)
         P[i] = o2_pre(ops[i], du, n);
         L[i] = 0u;
