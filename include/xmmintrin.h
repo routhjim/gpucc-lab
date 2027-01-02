@@ -42,7 +42,7 @@ enum _mm_hint { _MM_HINT_ET0 = 7, _MM_HINT_ET1 = 6, _MM_HINT_T0 = 3, _MM_HINT_T1
 #define _mm_movehl_ps(a, b) __builtin_gpucc_mm(61, 0x111u, a, b)
 #define _mm_movelh_ps(a, b) __builtin_gpucc_mm(226, 0x111u, a, b)
 #define _mm_move_ss(a, b) __builtin_gpucc_mm(217, 0x111u, a, b)
-#define _mm_shuffle_ps(a, b, c) __builtin_gpucc_mm(64, 0xff00c111u, a, b, c)
+#define _mm_shuffle_ps(a, b, c) __builtin_gpucc_mm(64, 0xff00c111u, a, b, (c) & 255)
 #define _mm_movemask_ps(a) __builtin_gpucc_mm(231, 0x17u, a)
 #define _mm_load_ps(a) __builtin_gpucc_mm(5, 0xb1u, a)
 #define _mm_loadu_ps(a) __builtin_gpucc_mm(5, 0xb1u, a)

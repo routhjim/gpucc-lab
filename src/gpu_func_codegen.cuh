@@ -995,6 +995,12 @@ struct FuncCompilerT {
         over_copy(slot, size, al, tmp);
     }
     __device__ __noinline__ void over_copy(int32_t slot, uint32_t size, uint32_t al, int32_t tmp) {   // from the ordinary place tmp; changes RAX only
+        if (size <= 64u && (size & 15u) == 0u && !is_kernel_model() && cf_sse(env->compile_flags)) {
+            over_addr(slot, size, (int64_t)al << 32);
+            const uint32_t w = a.vec_mark && (size & 31u) == 0u ? 32u : 16u;
+            for (uint32_t i = 0; i < size; i += w) { mm_ld(XMM3, RBP, tmp + (int32_t)i, w); mm_st(RAX, (int32_t)i, XMM3, w); }
+            return;
+        }
         a.push(RDI); a.push(RSI); a.push(RCX);
         over_addr(slot, size, (int64_t)al << 32);
         a.mov_rr64(RDI, RAX);
@@ -3850,7 +3856,14 @@ struct FuncCompilerT {
                 push_scope();
                 for (uint32_t i = 0; i < nparams && i < 16 && (hft.members_start + i) < env->max_params; i++) {
                     const FuncParamRec& pr = env->params[hft.members_start + i];
-                    if (pr.name_len > 0 && !over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], false)) {
+                    bool over = false;
+                    if (pr.name_len > 0 && env->types[ptids[i]].align > 16u) {        // (its scope is the body of the function that is called)
+                        const TokCursor at = cur;
+                        cur = TokCursor{hts, bs_raw, hs.body_end, cur.dscr};
+                        over = over_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i]);
+                        cur = at;
+                    }
+                    if (pr.name_len > 0 && !over) {
                         const bool fixed = !tl_on && pknown[i] == 1 && !is_kernel_model() && fixed_type(ptids[i]) && never_changed(pr.name_hash, pr.name_len, hts, bs_raw, hs.body_end);
                         add_local(pr.name_hash, pr.name_off, pr.name_len, ptids[i], pslot[i], 0, tl_on ? 0 : pcval[i], (tl_on || fixed) ? (uint8_t)0 : pknown[i], tl_on ? -1 : pksym[i]);   // (a jump back brings other values)
                         if (fixed) fixed_local(num_locals - 1u, pcval[i]);

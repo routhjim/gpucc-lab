@@ -14,9 +14,11 @@ FLAG = {"e": 1, "b": 2, "a": 3, "s": 4, "o": 5}      # the result is this flag: 
 
 # The largest immediate, where it is not 255 (docs: what the instruction uses; gcc refuses the same)
 LIM = {1: "extract_epi64 insert_epi64 insertf128_ps insertf128_pd insertf128_si256 extractf128_ps extractf128_pd extractf128_si256 inserti128_si256 extracti128_si256".split(),
-       3: "extract_epi32 insert_epi32 extract_ps blend_pd shuffle_pd permute_pd".split(), 7: "extract_epi16 insert_epi16".split(),
-       15: "extract_epi8 insert_epi8 blend_ps round_ps round_pd round_ss round_sd 256blend_pd 256shuffle_pd 256permute_pd 256round_ps 256round_pd blend_epi32".split(),
+       3: "extract_epi32 insert_epi32 extract_ps blend_pd".split(), 7: "extract_epi16 insert_epi16".split(),
+       15: "extract_epi8 insert_epi8 blend_ps round_ps round_pd round_ss round_sd 256blend_pd 256round_ps 256round_pd".split(),
        31: "cmp_ps cmp_pd cmp_ss cmp_sd 256cmp_ps 256cmp_pd".split()}
+# These take any constant and use its low 8 bits, as with gcc
+MASKED = ["_mm_" + n for n in "shuffle_ps shuffle_pd shuffle_epi32 shufflelo_epi16 shufflehi_epi16".split()] + ["_mm256_shuffle_ps", "_mm256_shuffle_pd"]
 def limit(name):
     n = name[4:] if name.startswith("_mm_") else "256" + name[7:]
     for k, v in LIM.items():
@@ -364,7 +366,7 @@ def macro(row):
     spec = KIND[res] | imm << 24 | (1 << 16 if any(x in "SDI" for x in res + args) and not w16 else 0) | cond << 17
     ps = [chr(97 + i) for i in range(len(args))]
     for i, x in enumerate(reversed(args) if swap else args): spec |= KIND[x] << (4 + 4 * i if i < 3 else 20)
-    return "#define %s(%s) __builtin_gpucc_mm(%d, 0x%xu, %s)" % (name, ", ".join(ps), NUM[insn], spec, ", ".join(reversed(ps) if swap else ps))
+    return "#define %s(%s) __builtin_gpucc_mm(%d, 0x%xu, %s)" % (name, ", ".join(ps), NUM[insn], spec, ", ".join("(%s) & 255" % p if x == "c" and name in MASKED else p for p, x in (reversed(list(zip(ps, args))) if swap else zip(ps, args))))
 def setter(name, res, el, n, fwd=0, splat=0):
     ps = ["a%d" % i for i in range(1 if splat else n)]
     spec = KIND[res] | el << 4 | fwd << 16 | splat << 17

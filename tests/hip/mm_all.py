@@ -170,7 +170,7 @@ def refused():
         return subprocess.run([cc, "-O2", "-c", p, "-o", p + ".o"], capture_output=True).returncode == 0
     with ThreadPoolExecutor(3) as ex: ours = list(ex.map(one, range(len(L))))
     w = [L[i] for i in range(len(L)) if (i in bad) == ours[i]]
-    print("immediates out of range:", len(L), "gcc refuses", len(bad), "different:", len(w)); [print("   ", x) for x in w[:12]]
+    print("immediates out of range:", len(L), "gcc refuses", len(bad), "different:", len(w)); [print("   ", x) for x in w[:24]]
     return bool(w)
 def main():
     cc, work, opts = sys.argv[1], sys.argv[2], sys.argv[3:]
