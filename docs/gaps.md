@@ -356,6 +356,31 @@ Open, with what they are worth at most:
 - `lea table(%rip)`: 129 M, needed as long as the code must fit position-independent programs.
 - `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M.
 
+## The slowest programs of the table of 18:36 (2027-01-01, evening)
+
+Million cycles, gcc -O3 / dev before / now. Not all from one run: the machine was shared, and the memory-bound programs move by 20% and more between runs (gcc's CoMD 3486 to 5098). Rules: [vectorize.md](vectorize.md), "Reads ahead of the store"; [combiner.md](combiner.md), "Choices by a bit".
+All of it together, 174 programs: cycles -2.9%, instructions -5.0%, 110 programs change, every output the same.
+
+| program | what it does | gcc / before / now | largest cause left | next |
+|---|---|---|---|---|
+| SimpleMOC | neutron transport, loops of 10 `float` | 2167 / 4350 / 3151 | one load of 32 bytes behind eight stores of 4 (`expVal`, filled by a scalar loop) has 23% of all samples; gcc has the same stall with loads of 16 bytes, 27% of its samples | make the table look-up `interpolateTable` (an `if` and a table of two columns) a vector loop; then half a vector (4 `float`) for what is left of 10 |
+| CoMD | molecular dynamics | 3486 / 6812 / 5309 | 12715 against 8584 M instructions: `real3 dr` stays in the frame, each element stored and loaded twice in the distance test, and `s->atoms->r` is loaded anew for each of the three coordinates | elements of a small local array in registers although a call follows on the unlikely way; then the repeated loads |
+| miniGMG | multigrid solver | 883 / 1125 / 1064 | half of our samples (546 M, gcc 236) lie outside the program's own code, in libc or the kernel; `smooth` itself is faster than gcc's (301 to 428). 4.4 against 0.2 M wrong guesses | find out which library function that is and who calls it; not looked at |
+| adpcm | speech decoder | 134 / 383 / 272 | one branch on a random bit stays (`if (d & 2) v += s >> 1`), 5.5 against 0.1 M wrong guesses | there is no free register for the test: an IR op `test r, constant` would spare it |
+| matmul 4x4 | product of 4 by 4 matrices | 1571 / 3859 / 1455 | none, ahead of gcc | |
+| TSVC Equivalencing (float) | loops over overlapping parts of one array | 767 / 2293 / 1385 | `s424`, 42% of the samples: not looked at | |
+| PathFinder | searches signatures in graphs | 3212 / 3527 / 3509 | 11505 against 9526 M instructions; not profiled | profile |
+| XSBench | table look-ups of a reactor code | 5349 / 5512 / the same | mostly waits for memory | nothing: 1.03, the 1.71 was the busy machine |
+| mst | spanning tree over hash tables | 81 / 106 to 113 / the same | 208 against 136 M instructions, in `HashLookup` | compare that loop |
+| treeadd, em3d | sum over a tree; graph of random neighbours | 2338 / 268; 4643 / 2040 | fair: treeadd adds up the same unchanged tree 100 times and prints the last sum, and a call without side effects whose inputs do not change runs once. em3d's search of an array for a pointer runs 32 bytes at a time | |
+
+**XSBench, CoMD and mst were not slower because of a change of that day.** XSBench and CoMD had the same instructions as in the morning or fewer. Inlining of functions with one call place (`GPUCC_FE_OFF=1024` off), alone on the machine, six link positions, lowest of 6 and 3 runs:
+mst without 97 to 126, with 101 to 125 (means 106 and 113): the position moves it more than the rule. PathFinder 3445 to 3625 and 3463 to 3558 (3527 and 3509), the same 11505 M instructions: no effect.
+
+**What was in the way in CoMD**: `movl $0` of a loop counter that had been written out lay in the place of a `double`; the stage that puts doubles into registers took the store for a read and put a store and a load of 8 bytes around it. A load of 8 bytes behind a store of 4 waits: 48% of the samples.
+
+In this order: (1) small local arrays in registers over an unlikely call (CoMD); (2) conditional table look-ups as vectors (SimpleMOC); (3) miniGMG's time outside the program; (4) `test r, constant` (adpcm); (5) coupled counters, `j++; a[j] = ..; j++; a[j] = ..;` (TSVC InductionVariable, 1.5 to 1.8).
+
 ## Measured and left out
 
 - **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
