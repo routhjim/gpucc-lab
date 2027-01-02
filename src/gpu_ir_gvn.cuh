@@ -166,7 +166,7 @@ __device__ __noinline__ bool o2g_number(IrOp* __restrict__ ops, uint32_t* __rest
             else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64 || o.op == IR_SHL_I32 || o.op == IR_SHR_I32 || o.op == IR_SAR_I32) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
             else if (f == 5u) { a = vn[o.r2 & 15u]; b = vn[ir_idx_reg(o)]; c = (uint32_t)im; key |= (uint32_t)ir_idx_scale(o) << 8; len += rl[o.r2 & 15u] + rl[ir_idx_reg(o)]; }
             else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
-            else if (f == 9u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
+            else if (f == 9u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u] + 1u; }      // (a multiplication counts as two)
             else if (f == 10u) { a = vn[o.r1 & 15u]; len += rl[o.r1 & 15u]; }
             else if (f == 11u) { a = vn[o.r1 & 15u]; b = o2g_low(S, vn[RCX]); len += rl[o.r1 & 15u] + rl[RCX]; }
             else if (f == 12u) { a = (uint32_t)o.imm; b = o.r2; c = o.aux; len = absm ? 0u : 1u; }      // (beside an index the address costs nothing in a program at a fixed place)

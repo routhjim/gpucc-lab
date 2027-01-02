@@ -53,7 +53,7 @@ Forms that inlined helpers with constant arguments leave behind, found in zstd's
 | bit | from | to |
 |---|---|---|
 | 1 | `shl X,k; mov [X + B],V`, the shift in the base | `mov [B + X*2^k],V` |
-| 2 | a cut to 32, 16 or 8 bits of a value that has no more (`x >> 8 << 4`), `x & 255` in front of a byte store, `x * 1` | nothing |
+| 2 | a cut to 32, 16 or 8 bits of a value that has no more (`x >> 8 << 4`), `x & 255` in front of a byte store, `x * 1`; `64 - (n + 8)`; `31 - n` for n below 32, as in `31 - __builtin_clz(x)` | nothing; `56 - n`; `n ^ 31` |
 | 4 | `x & (x - 1)`; `x > 0u`; `x >> c \| x << (-c & 31)`, also of 16 and 64 bits and to the left | `blsr` (BMI1); a test, or the flags of the operation in front; `ror` / `rol` by CL |
 | 8 | `(x << c) * K` | `x * (K << c)` |
 | 16 | `lea A,..; mov B,A; mov A,[A + x]` | `lea B,..; mov A,[B + x]` |

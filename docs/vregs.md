@@ -299,7 +299,7 @@ So for Lua compare instructions, or compare cycles only between builds in which 
 
 ## 13. Frequencies from the graph of the blocks, and what they changed (2027-01-01 night)
 
-All on by default; `GPUCC_VREGS=<1 + bits>` switches one off: `0x40001` the frequencies, `0x80001` steps, `0x100001` several regions, `0x200001` addresses, `0x3C0001` all four.
+**Off by default since 2027-01-01 23:55**: over the five programs instructions level and cycles 1.3% worse (four link positions), Pathfinder +9.2% and dijkstra +9.1% instructions. `GPUCC_VREGS=<1 + bits>` switches one on: `0x40001` the frequencies, `0x80001` steps, `0x100001` several regions, `0x200001` addresses, `0x3C0001` all four.
 
 - **Frequencies** (`VR_BFREQ`, `vr_bfreq`; the old rule `vr_freq` serves when there is no room). `obo_graph` and `obo_odds` are those of the stage for the order of the blocks; `obo_freq` works in integers. The odds are halved (`z / 2`): with
   the full ones SQLite is the same and Lua and zstd are worse, since a wrong guess costs more here than in the layout. What goes into a loop comes out of it, its rounds follow from its ways out (2 to 8; always 8 made Lua worse). No op weighs more than 2^31 / ops. A dispatch behind every handler
