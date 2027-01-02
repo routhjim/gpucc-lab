@@ -20,9 +20,12 @@ static u64 seed = 88172645463325252ull; static u64 rnd(void) { seed ^= seed << 1
 LV = 0
 V = ["a", "b", "c", "d", "h", "t"]
 def val(d=0):
-    k = R.randrange(20)
+    k = R.randrange(23)
     if k < 6 or d > 3: return R.choice(V)
     if k == 6: return str(R.choice([1, 2, 3, 7, 8, 15, 16, 31, 63, 64, 255, 256, 65535, 4294967295])) + "u"
+    if k == 20: return "(%d - (u32)__builtin_clz((u32)%s | 1))" % (R.choice([31, 31, 30, 32, 63]), val(d + 1))
+    if k == 21: return "(%d - (%s & %d))" % (R.choice([31, 63, 15, 255, 64]), val(d + 1), R.choice([15, 31, 63, 7]))
+    if k == 22: return "((u64)%s >> ((%d - ((%s & 15) + %d)) & 63))" % (R.choice(V), R.choice([64, 32, 40]), R.choice(V), R.randrange(1, 9))
     if k == 7: return "(%s %s %d)" % (val(d + 1), R.choice(["<<", ">>"]), R.randrange(1, 31))
     if k == 8: return "(%s)(%s)" % (R.choice(U), val(d + 1))
     if k == 9: return "((%s << %d) * %s)" % (R.choice(["(u64)" + R.choice(V), R.choice(V)]), R.choice([1, 2, 3, 8, 16, 24, 31]), R.choice(["0xcf1bbcdcbbull", "2654435761u", "0x9e3779b185ebca87ull", "3u", "0x80000000u", "0x8000000000000000ull", "65536u", "1u"]))

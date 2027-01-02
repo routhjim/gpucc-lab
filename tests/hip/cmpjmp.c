@@ -1,5 +1,5 @@
 /* Compares and jumps in the finished code (GPUCC_CMPJMP=0 switches the stage off): floating-point == and != as conditions, compares whose flags are
- * still there, short tests copied to the jumps that lead to them. With look-alikes that must stay. Output as from gcc. */
+ * still there, short tests copied to the jumps that lead to them, 8-bit values. With look-alikes that must stay. Output as from gcc. */
 #include <stdio.h>
 #include <math.h>
 typedef unsigned u32;
@@ -38,6 +38,16 @@ NI int pack(const int *a, int n, int *o) { int i, m = 0; for (i = 0; i < n; i++)
 NI int two(int n) { int i = 0, j = 0, s = 0; for (;;) { if (i >= n) break; i += 2; s += i; for (j = i; j > 0; j -= 3) { if (j == 7) goto next; s += j & 5; } s++; next:; } return s; }
 NI int dispatch(const unsigned char *p) { int a = 0, b = 1; for (;;) switch (*p++) { case 0: return a * 31 + b; case 1: a++; break; case 2: if (a > b) { b += 2; break; } a += b; break; case 3: if (!(b -= 1)) b = 9; break; case 4: a ^= b; break; case 5: while (a > 50) a -= 7; break; default: b++; } }
 
+/* 4. 8-bit values extended for a compare alone */
+NI int b1(unsigned x) { unsigned char c = x >> 3; if (c > 4) return 1; if (c == 0) return 2; return 3; }
+NI int b2(int x) { signed char c = x * 5; if (c < -7) return 1; if (c >= 100) return 2; return c < 0 ? 4 : 3; }
+NI int b3(unsigned x, unsigned y) { unsigned char c = x + y, d = x ^ y; return c < d ? 1 : c == d ? 2 : 3; }
+NI int b4(int x, int y) { signed char c = x + y, d = x - y; if (c <= d) return d + 1; return 300; }
+NI int b5(const char *a, const char *b, int n) { int i, r = 0; for (i = 0; i < n; i++) { if (a[i] < b[i + 1]) r++; if ((unsigned char)a[i] >= (unsigned char)b[i]) r += 3; if (a[i] != b[n - i]) r ^= 8; } return r; }
+NI int b6(unsigned char *p, int k) { unsigned char c = p[0]; p[0] = k; if (c == p[1]) return 1; if (c > (unsigned char)k) return 2; return c; }
+NI int b7(unsigned x) { unsigned char c = x; return c < 200u && (signed char)c > -20; }
+NI int b8(unsigned a, unsigned b, unsigned c, unsigned d, unsigned e, unsigned f) { int r = 0; if ((unsigned char)f == 9) r = 1; if ((signed char)e < (signed char)d) r += 2; if ((unsigned char)b <= (unsigned char)c) r += 4; if ((signed char)a < 0) r += 8; return r; }
+
 int main(void) {
     static const double D[] = {0.0, -0.0, 1.5, -1.5, 7.0, NAN, INFINITY, -INFINITY, 1e-310}; int i, j, q = 0, x, y; volatile int w = 4;
     for (i = 0; i < 9; i++) { mix(zero(D[i])); mix((u32)(4 * loop(D + i, 9 - i))); for (j = 0; j < 9; j++) { mix(ne(D[i], D[j])); mix(eq(D[i], D[j])); mix(nef((float)D[i], (float)D[j], 6)); mix(both(D[i], D[j], &q)); mix(q); mix(land(D[i], D[j], D[(i + j) % 9])); mix(unord(D[i], D[j])); } } show("fp");
@@ -47,5 +57,7 @@ int main(void) {
     { struct l n[30]; for (i = 0; i < 30; i++) { n[i].n = i < 29 ? &n[i + 1] : 0; n[i].v = i * 7 % 11; n[i].m = i * 5 % 3; } mix(walk(n, 0)); mix(walk(n, 1)); mix(walk(n, 1)); for (i = 0; i < 30; i++) mix(n[i].v + n[i].m); }
     { int a[90], o[90]; for (i = 0; i < 90; i++) a[i] = i * 37 % 91; mix(pack(a, 90, o)); mix(o[5]); mix(heap(a, 90)); mix(shell(a, 90)); for (i = 0; i < 90; i++) mix(a[i]); q = 0; mix(scan("one two  three\nfour\n\n five ", &q)); mix(q); for (i = 0; i < 20; i++) mix(two(i)); }
     { unsigned char p[60]; for (j = 0; j < 20; j++) { for (i = 0; i < 59; i++) p[i] = 1 + (i * (j + 3) + j) % 6; p[59] = 0; mix(dispatch(p)); } } show("loops");
+    for (i = -300; i < 300; i += 7) { mix(b1(i)); mix(b2(i)); mix(b7(i)); for (j = -130; j < 135; j += 11) { unsigned char p[2]; mix(b3(i, j)); mix(b4(i, j)); p[0] = i; p[1] = j; mix(b6(p, j)); mix(b8(i, j, i + 1, j * 3, i ^ j, i + j)); } }
+    mix(b5("The quick \xff\x80 brown\x7f fox", "the Quick \x80\xff Brown\x80 dog..", 22)); show("bytes");
     return 0;
 }
