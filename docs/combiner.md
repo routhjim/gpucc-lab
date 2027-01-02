@@ -108,6 +108,9 @@ register of the test, `mov c,a ; and m,a` becomes `test m,c` behind the arms, or
 | the same with `x` the value the arms change (`if (crc & 1) crc = crc >> 1 ^ P; else crc >>= 1;`) | a bit of a loop counter (`if (i & 1)`): the predictor learns it |
 | | what `-fprofile-use` measured to go one way |
 
+Since 2027-01-01 also `if (c) x |= 1;`, whatever `c` is compared with: an arm that does nothing but set one bit. And when no register is free, the second value takes the one the test spoils (`mov c,a ; and m,a` becomes `test m,c`) or
+the one the arm works in: more values in registers had taken huffbench's coder back to 1,215 million wrong guesses.
+
 Measured, million (one machine, shared with other work):
 
 | program | cycles, off / on | wrong guesses, off / on | gcc -O3 |

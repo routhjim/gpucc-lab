@@ -11,6 +11,7 @@
 // is mostly right. The compiler does not see the data, so only conditions that look like data are taken:
 //   - a test of one bit: `and` / `test` of two different values, or of a value and a power of two, read by == 0 or != 0 only;
 //   - the value tested was loaded from memory just before (not a scalar of the frame), or it is the value that the arms change (crc);
+//     or the arm does nothing but set one bit (`if (carry) x |= 1;`);
 //     a bit of a loop counter (`if (i & 1)`), a null test, a limit, an error code keep their branch.
 // The arms: up to OBS_ARM ops without effects, in one result register; no load but of a scalar in the frame, nothing slow.
 // Decisions first, by every lane on the unchanged code, then the rewriting.
@@ -144,6 +145,20 @@ __device__ __noinline__ bool obs_bit(const IrOp* ops, uint32_t n, uint32_t c_s, 
     }
     return (w & result) != 0u;
 }
+// `if (carry) x |= 1;`: an arm that only sets one bit of its result. What decides it is data, whatever it is compared with.
+__device__ __noinline__ bool obs_setbit(const IrOp* arm, uint32_t k) {
+    uint32_t sets = 0u;
+    for (uint32_t a = 0u; a < k; a++) switch (arm[a].op) {
+        case IR_OR_RI64: case IR_OR_RI32: {
+            const uint64_t v = arm[a].op == IR_OR_RI32 ? (uint64_t)(uint32_t)arm[a].imm : arm[a].imm;
+            if (v == 0ull || (v & (v - 1ull)) != 0ull) return false;
+            sets++; break;
+        }
+        case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16: case IR_MOVSXD_RR: break;
+        default: return false;
+    }
+    return sets == 1u;
+}
 __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t lo, OBSFix& fx) {
     const IrOp jc = ops[i];
     const uint32_t ta = (uint32_t)jc.imm;
@@ -169,7 +184,11 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     uint8_t R = 0u; while (!((live >> R) & 1u)) R++;
     // (the value tested is also the one the arms change, when they read it: crc)
     uint32_t fi = n;
-    if (!obs_bit(ops, n, c_s, i, ((ux | uy) & live), fi)) return false;
+    if (!obs_bit(ops, n, c_s, i, ((ux | uy) & live), fi)) {
+        if (two || !obs_setbit(X, kx)) return false;
+        fi = obs_prev(ops, c_s, i, n, false);
+        if (fi == n || (ops[fi].flags & 0x30u) || !(o2_du(ops[fi]).def & O2_FLAGS) || (o2_du(ops[fi]).def & 0xFFFFu) || (o2_du(ops[fi]).prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL | O2P_STACK))) return false;
+    }
     if (fi < lo) return false;
     if (two) {                                              // nobody else may come to Y
         for (uint32_t x = 0u; x < n; x++)
@@ -184,6 +203,18 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     const O2Du dp = o2_du(p);
     uint8_t T = 0xFFu, T2 = 0xFFu;
     for (int c = 0; c < 9; c++) if (!((lt | dx | dy | ux | uy | df.use | df.def | dp.use | dp.def) & O2_G(cand[c]))) { if (T == 0xFFu) T = cand[c]; else { T2 = cand[c]; break; } }
+    // none left: the one the test itself spoils (`mov c,a ; and m,a`, read by the jump alone), behind the test or with the test on c
+    if (T == 0xFFu && f.r1 < 16u && (df.def & O2_G(f.r1)) && !((lt | dx | dy | ux | uy) & O2_G(f.r1)) && p.op == IR_MOV_RR64 && p.r1 == f.r1) T = f.r1;
+    // or one the arm works in and is through with when it makes the result (`movsbq dil,rax ; or 1,eax ; movsbq al,rdi`: the last into rax)
+    for (uint32_t d = (T == 0xFFu && !two) ? dx & 0xFFFFu & ~(lt | O2_G(R) | O2_G(RBP) | O2_G(RSP)) : 0u; d != 0u; d &= d - 1u) {
+        const uint8_t c = (uint8_t)__builtin_ctz(d);
+        if ((df.use & O2_G(c)) && c != f.r1) continue;
+        uint32_t s = 0u;
+        while (s < kx && !(o2_du(X[s]).def & O2_G(R))) s++;
+        bool ok = s < kx && !(o2_du(X[s]).use & O2_G(R)) && !(o2_du(X[s]).def & O2_G(c));
+        for (uint32_t a = s + 1u; a < kx && ok; a++) if ((o2_du(X[a]).use | o2_du(X[a]).def) & O2_G(c)) ok = false;
+        if (ok) { T = c; break; }
+    }
     if (T == 0xFFu) return false;
     // ---- the new code: the renamed arm, the other one, the test if they spoil the flags, the move ----
     IrOp* const nw = fx.nw + 1;                             // (the first place: for the value tested, see below)
