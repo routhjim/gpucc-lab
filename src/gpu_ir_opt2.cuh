@@ -46,7 +46,7 @@
 #define O2B_SPLIT      (1u << 15)   // passes2: frame slots may change between register and memory along the way; address slots by flow
 #define O2B_CSR_TRIM   16u          // passes2: no save / restore for a callee-saved register nobody names at the end
 // What the optimizer knows of the target table, one word: cmov_max_ops, and whether the core renames memory.
-#define O2_TGT_CMOV(t)    ((t) & 7u)          // bits 3-6: GPUCC_LATE2 (gpu_ir_latefold2.cuh)
+#define O2_TGT_CMOV(t)    ((t) & 7u)          // bits 3-7: GPUCC_LATE2 (gpu_ir_latefold2.cuh)
 #define O2_TGT_MEM_RENAME 0x100u
 #define O2_TGT_EXIT  0x800u         // not the target: o2e_stage is on (GPUCC_EARLY_EXIT=0: off)
 #define O2_TGT_XSLOT 0x400u         // not the target: o2_xslot_stage is on (both pass masks are full)
@@ -295,6 +295,7 @@ __host__ __device__ constexpr inline O2Du o2_du_ref(const IrOp& o) {
         case IR_IMUL_RRI32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         case IR_RESTORE64: d.def = g1; d.use = g2; break;       // (nothing may remove it)
         case IR_BZHI64: case IR_BZHI32: d.def = g1 | O2_FLAGS; d.use = g2 | O2_G((uint8_t)(o.aux & 15u)); d.prop = O2P_PURE; break;
+        case IR_ROT16: case IR_ROT32: case IR_ROT64: d.def = g1; d.use = g1 | O2_G(RCX); d.prop = O2P_PURE | O2P_MAYFLAGS; break;
         case IR_BLSR64: case IR_BLSR32: d.def = g1 | O2_FLAGS; d.use = g2; d.prop = O2P_PURE; break;
         // ---- loop vectoriser: a VEX-encoded vector instruction (src/gpu_vec_ops.hpp) ----
         // It reads and writes whole XMM/YMM registers, never EFLAGS, and memory only through its one
@@ -4485,7 +4486,7 @@ __host__ __device__ inline uint32_t o2l_roles(uint8_t op) {
         case IR_NEG64: case IR_NOT64: case IR_NEG32: case IR_NOT32:
         case IR_SHL_CL64: case IR_SHR_CL64: case IR_SAR_CL64: case IR_SHL_CL32: case IR_SHR_CL32: case IR_SAR_CL32:
         case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_ROL32_I: case IR_ROL64_I:
-        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64: case IR_UD2_P32: case IR_P32_DEC:
+        case IR_CALL_R64: case IR_BSWAP32: case IR_BSWAP64: case IR_UD2_P32: case IR_P32_DEC: case IR_ROT16: case IR_ROT32: case IR_ROT64:
             return 1u;
         case IR_SETCC: return 4u;
         case IR_MOV_RR64: case IR_MOV_RR32:

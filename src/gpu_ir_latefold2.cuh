@@ -9,9 +9,11 @@
 //               `x & 255` in front of a byte store; `mov S32,D; mov D,S` with only the low half of D wanted;
 //               x * 1, and x * 2^k in place
 //   O2H_BLSR    x & (x - 1)                        ->  blsr                (BMI1);  x > 0u  ->  x != 0
+//   O2H_BLSR    x >> c | x << (-c & 31)            ->  ror x,cl            (16, 32 and 64 bits, either direction)
+//   O2H_COPY    lea A,..; mov B,A; mov A,[A + x]   ->  lea B,..; mov A,[B + x]   (in o2k_copy)
 //   O2H_MULSH   (x << c) * K                       ->  x * (K << c)
 //
-// Switch: GPUCC_LATE2, one bit each (1, 2, 4, 8). Test: tests/hip/latefold2.c, tests/hip/fuzz_latefold2.py.
+// Switch: GPUCC_LATE2, one bit each (1 swap, 2 width, 4 blsr and rotates, 8 shift and multiply, 16 copy). Test: tests/hip/latefold2.c, tests/hip/fuzz_latefold2.py.
 // ============================================================
 
 // An upper bound for the number of low bits of R that can be set in front of op i (64: nothing known), from the straight run above.
@@ -46,7 +48,8 @@ __host__ __device__ inline uint32_t o2h_bits(const IrOp* ops, uint32_t c_s, uint
             }
             case IR_SHL_I64: from = R; step = (int32_t)(d.r2 & 63u); break;
             case IR_SHR_I64: own = 64u - (d.r2 & 63u); from = R; step = -(int32_t)(d.r2 & 63u); break;
-            case IR_SHL_I32: own = 32u; break;
+            case IR_ROT16: own = 16u; break;              // (made from a value that has no more)
+            case IR_SHL_I32: case IR_ROT32: own = 32u; break;
             case IR_SHR_I32: own = 32u - (d.r2 & 31u); break;
             default: break;
         }
@@ -217,6 +220,150 @@ __host__ __device__ inline bool o2h_mulsh(IrOp* ops, const uint32_t* L, uint32_t
     return false;
 }
 
+// ---- O2H_ROT at op i: `or D,E`, one of them x << n, the other x >> m, with n + m the width or n = -m modulo the width ----
+//     x >> c | x << (-c & 31),   x << c | x >> (32 - c),   (u16)(x << (-c & 15)) | x >> (c & 15)
+// The shifts, and the operations that make the second count, become one rotate by CL.
+// r is not written between the ops a and b (a < b, the same straight run).
+__host__ __device__ inline bool o2h_same(const IrOp* ops, uint32_t a, uint32_t b, uint8_t r) {
+    if (a > b) { const uint32_t t = a; a = b; b = t; }
+    if (b - a > 48u) return false;
+    for (uint32_t k = b; k > a + 1u;) {
+        if (ops[k].flags & 1u) return false;
+        k--;
+        if (ops[k].op == IR_NOP || ops[k].op == IR_FRAME_KILL) continue;
+        const O2Du d = o2_du(ops[k]);
+        if (ops[k].op == IR_CLABEL || (d.prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL)) || (d.def & O2_G(r))) return false;
+    }
+    return a == b || !(ops[a + 1u].flags & 1u);
+}
+struct O2HCount { uint8_t reg; uint32_t at; bool neg, cut; uint32_t op[8], n; };
+// What CL holds at the shift p: +-reg (as it was at op `at`) modulo w. op: what makes it.
+__host__ __device__ inline bool o2h_count(const IrOp* ops, uint32_t c_s, uint32_t p, uint32_t w, O2HCount& c) {
+    c.reg = 0xFFu; c.at = 0u; c.neg = false; c.cut = false; c.n = 0u;
+    bool arith = false, need = false;       // need: R was negated in place, what it was before must come from elsewhere
+    uint8_t R = RCX;
+    uint32_t pos = p;
+    for (int hop = 0; hop < 6; hop++) {
+        O2FSpan s;
+        const uint32_t j = o2f_def(ops, c_s, pos, R, s, 10);
+        const bool got = j != 0xFFFFFFFFu && ops[j].r1 == R && !(ops[j].flags & 0x30u);
+        if (R == RCX && (!got || (s.use & O2_G(RCX)))) return false;
+        const IrOp d = got ? ops[j] : IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
+        bool on = false;
+        switch (d.op) {
+            case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSXD_RR: case IR_MOVZX_RR8: case IR_MOVZX_RR16:
+                if (!(R == RCX || need) || !o2f_gpr(d.r2) || d.r2 == RCX) break;
+                need = false;
+                if (!arith && !c.cut && o2h_bits(ops, c_s, j, d.r2) <= (w == 16u ? 4u : 5u)) c.cut = true;
+                c.op[c.n++] = j; R = d.r2; c.reg = R; c.at = j; on = true;
+                break;
+            case IR_AND_RI32: case IR_AND_RI64:
+                if ((uint32_t)d.imm != w - 1u) break;
+                if (!arith) c.cut = true;
+                c.op[c.n++] = j; c.reg = R; c.at = j; on = true;
+                break;
+            case IR_NEG32: case IR_NEG64: need = true; c.neg = !c.neg; arith = true; c.op[c.n++] = j; c.reg = R; c.at = j; on = true; break;
+            case IR_SUB_RR32: case IR_SUB_RR64: {
+                if (!o2f_gpr(d.r2) || d.r2 == R || d.r2 == RCX) break;
+                O2FSpan t;
+                const uint32_t m = o2f_def(ops, c_s, j, R, t, 10);
+                if (m == 0xFFFFFFFFu || (t.use & O2_G(R)) || (ops[m].op != IR_MOV_RI32 && ops[m].op != IR_MOV_RI64) || ops[m].r1 != R || ((uint32_t)ops[m].imm & (w - 1u))) break;
+                c.op[c.n++] = j; c.op[c.n++] = m; c.neg = !c.neg; c.reg = d.r2; c.at = j;
+                return true;
+            }
+            default: break;
+        }
+        if (!on || c.n >= 6u) return !need && c.reg != 0xFFu && c.reg != RCX;
+        pos = j;
+    }
+    return false;
+}
+// The value op k leaves in its register is read by nobody up to op i and behind it, except by the ops of the two counts.
+__host__ __device__ inline bool o2h_unread(const IrOp* ops, uint32_t k, uint32_t i, uint32_t lo, const O2HCount& a, const O2HCount& b) {
+    const uint8_t R = ops[k].r1;
+    for (uint32_t x = k + 1u; x <= i; x++) {
+        if (ops[x].op == IR_NOP) continue;
+        bool own = false;
+        for (uint32_t q = 0u; q < a.n; q++) own |= a.op[q] == x;
+        for (uint32_t q = 0u; q < b.n; q++) own |= b.op[q] == x;
+        const O2Du d = o2_du(ops[x]);
+        if (!own && (d.use & O2_G(R))) return false;
+        if ((d.def & ~d.use) & O2_G(R)) return true;
+    }
+    return !(lo & O2_G(R));
+}
+__host__ __device__ inline bool o2h_rot(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
+    const IrOp o = ops[i];
+    const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;
+    if ((o.flags & 0x30u) || o.r1 == o.r2 || !o2f_gpr(o.r1) || !o2f_gpr(o.r2) || o.r1 == RCX || o.r2 == RCX || (lo & (O2_FLAGS | O2_G(RCX) | O2_G(o.r2)))) return false;
+    for (int t = 0; t < 2; t++) {
+        const uint8_t A = t ? o.r2 : o.r1, B = t ? o.r1 : o.r2;        // A = x << n, B = x >> m
+        O2FSpan s, u;
+        uint32_t pa = o2f_def(ops, c_s, i, A, s, 16), cut = 0xFFFFFFFFu, w = 0u;
+        if (pa == 0xFFFFFFFFu || (s.use & O2_G(A))) continue;
+        if ((ops[pa].op == IR_MOVZX_RR16 && ops[pa].r1 == A && ops[pa].r2 == A) || (ops[pa].op == IR_AND_RI32 && (uint32_t)ops[pa].imm == 0xFFFFu)) {
+            cut = pa; w = 16u;
+            pa = o2f_def(ops, c_s, cut, A, s, 16);
+            if (pa == 0xFFFFFFFFu || (s.use & O2_G(A))) continue;
+        }
+        if (ops[pa].op == IR_SHL_CL32) { if (!w) w = 32u; } else if (ops[pa].op == IR_SHL_CL64) { if (w) continue; w = 64u; } else continue;
+        const uint32_t pb = o2f_def(ops, c_s, i, B, u, 20);
+        if (pb == 0xFFFFFFFFu || (u.use & O2_G(B)) || ops[pa].r1 != A || ops[pb].r1 != B) continue;
+        const uint8_t bo = ops[pb].op;
+        if (!(bo == (w == 64u ? IR_SHR_CL64 : IR_SHR_CL32) || (w == 16u && bo == IR_SAR_CL32))) continue;
+        if (w == 64u ? o.op != IR_OR_RR64 : w == 32u ? false : o2h_bits(ops, c_s, pb, B) > 16u || o2h_bits(ops, c_s, pa, A) > 16u) continue;
+        // the same x
+        const uint32_t da = o2f_def(ops, c_s, pa, A, s, 24), db = o2f_def(ops, c_s, pb, B, u, 24);
+        const bool ca = da != 0xFFFFFFFFu && !(s.use & O2_G(A)) && (ops[da].op == IR_MOV_RR64 || (ops[da].op == IR_MOV_RR32 && w != 64u)) && ops[da].r1 == A;
+        const bool cb = db != 0xFFFFFFFFu && !(u.use & O2_G(B)) && (ops[db].op == IR_MOV_RR64 || (ops[db].op == IR_MOV_RR32 && w != 64u)) && ops[db].r1 == B;
+        uint32_t drop = 0xFFFFFFFFu;                                      // the copy, when it is E that was copied
+        if (cb && ops[db].r2 == A && db < pa && o2h_same(ops, db, pa, A)) { if (B == o.r2) drop = db; }
+        else if (ca && ops[da].r2 == B && da < pb && o2h_same(ops, da, pb, B)) { if (A == o.r2) drop = da; }
+        else if (ca && cb && ops[da].r2 == ops[db].r2 && o2f_gpr(ops[da].r2) && o2h_same(ops, da, db, ops[da].r2)) drop = A == o.r2 ? da : db;
+        else if (w == 16u && da != 0xFFFFFFFFu && db != 0xFFFFFFFFu && !(s.use & O2_G(A)) && !(u.use & O2_G(B)) && ops[da].op == IR_MOVZX_RR16 && ops[db].op == IR_MOVZX_RR16 && ops[da].r1 == A &&
+                 ops[db].r1 == B && ops[da].r2 == ops[db].r2 && ops[da].r2 != A && ops[da].r2 != B && o2h_same(ops, da, db, ops[da].r2)) drop = A == o.r2 ? da : db;
+        else continue;
+        O2HCount ka, kb;
+        if (!o2h_count(ops, c_s, pa, w, ka) || !o2h_count(ops, c_s, pb, w, kb)) continue;
+        if (ka.reg != kb.reg || ka.neg == kb.neg || ka.reg == A || ka.reg == B || !o2h_same(ops, ka.at, kb.at, ka.reg)) continue;
+        if (w == 16u && !(ka.cut && kb.cut)) continue;
+        const uint32_t at = pa > pb ? pa : pb;                            // the count goes into the place of the later shift
+        const uint32_t from = ka.at < kb.at ? ka.at : kb.at;
+        if (!o2h_same(ops, from, at, ka.reg)) continue;
+        bool ok = true;
+        uint32_t first = drop != 0xFFFFFFFFu && drop < from ? drop : from;
+        for (uint32_t k = 0u; k < ka.n; k++) if (ka.op[k] < first) first = ka.op[k];
+        for (uint32_t k = 0u; k < kb.n; k++) if (kb.op[k] < first) first = kb.op[k];
+        for (uint32_t k = first; k < i && ok; k++) {
+            if (ops[k].op == IR_NOP) continue;
+            const O2Du d = o2_du(ops[k]);
+            if (d.use & O2_FLAGS) ok = false;
+            bool own = k == pa || k == pb;
+            for (uint32_t q = 0u; q < ka.n; q++) own |= ka.op[q] == k;
+            for (uint32_t q = 0u; q < kb.n; q++) own |= kb.op[q] == k;
+            if (!own && ((d.use | d.def) & O2_G(RCX))) ok = false;
+        }
+        if (!ok) continue;
+        // (what makes the counts goes where nobody else reads it; from the back, so that the readers are gone)
+        uint32_t gone = 0u;
+        for (uint32_t k = 0u; k < ka.n; k++) if (ops[ka.op[k]].r1 == RCX || o2h_unread(ops, ka.op[k], i, lo, ka, kb)) gone |= 1u << k;
+        for (uint32_t k = 0u; k < kb.n; k++) if (ops[kb.op[k]].r1 == RCX || o2h_unread(ops, kb.op[k], i, lo, ka, kb)) gone |= 256u << k;
+        for (uint32_t k = 1u; k < ka.n; k++) if (!(gone & (1u << (k - 1u))) && ops[ka.op[k]].r1 == ops[ka.op[k - 1u]].r1) gone &= ~(1u << k);
+        for (uint32_t k = 1u; k < kb.n; k++) if (!(gone & (256u << (k - 1u))) && ops[kb.op[k]].r1 == ops[kb.op[k - 1u]].r1) gone &= ~(256u << k);
+        for (uint32_t k = 0u; k < ka.n; k++) if (gone & (1u << k)) ops[ka.op[k]].op = IR_NOP;
+        for (uint32_t k = 0u; k < kb.n; k++) if (gone & (256u << k)) ops[kb.op[k]].op = IR_NOP;
+        ops[pa].op = IR_NOP; ops[pb].op = IR_NOP;
+        if (cut != 0xFFFFFFFFu) ops[cut].op = IR_NOP;
+        if (drop != 0xFFFFFFFFu) ops[drop].op = IR_NOP;
+        ops[at] = IrOp{IR_MOV_RR32, RCX, ka.reg, ops[at].flags, 0u, 0ull};
+        ops[i] = IrOp{(uint8_t)(w == 16u ? IR_ROT16 : w == 32u ? IR_ROT32 : IR_ROT64), o.r1, (uint8_t)(ka.neg ? 1u : 0u), o.flags, 0u, 0ull};   // (n = c: left)
+        for (uint32_t x = from + 1u; x <= at; x++) L[x] |= O2_G(ka.reg);
+        for (uint32_t x = at + 1u; x <= i; x++) L[x] |= O2_G(RCX);
+        return true;
+    }
+    return false;
+}
+
 __host__ __device__ inline void o2h_op(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t tgt) {
     switch (ops[i].op) {
         case IR_IMUL_RR64: case IR_IMUL_RR32: if (tgt & O2H_MULSH) o2h_mulsh(ops, L, n, c_s, i); break;
@@ -227,6 +374,7 @@ __host__ __device__ inline void o2h_op(IrOp* ops, uint32_t* L, uint32_t n, uint3
         case IR_MOV_MR8: case IR_MOV_MR16: case IR_MOV_MR32: case IR_AND_RI32: case IR_AND_RI64: case IR_MOV_RR32: case IR_MOVZX_RR16: case IR_MOVZX_RR8: case IR_MOV_RR64:
             if (tgt & O2H_WIDTH) o2h_width(ops, L, n, c_s, c_e, i);
             break;
+        case IR_OR_RR64: case IR_OR_RR32: if (tgt & O2H_BLSR) o2h_rot(ops, L, n, c_s, i); break;
         case IR_AND_RR64: case IR_AND_RR32:
             if ((tgt & O2H_BLSR) && (tgt & O2_TGT_BMI2)) o2h_blsr(ops, L, n, c_s, c_e, i);
             break;

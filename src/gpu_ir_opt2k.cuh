@@ -68,7 +68,8 @@
 #define O2H_WIDTH 0x10u
 #define O2H_BLSR  0x20u
 #define O2H_MULSH 0x40u
-#define O2H_ALL   0x78u
+#define O2H_COPY  0x80u
+#define O2H_ALL   0xF8u
 
 __host__ __device__ __forceinline__ uint32_t o2k_bit(bool xm, uint8_t r) { return xm ? o2_x(r) : O2_G(r); }
 
@@ -135,7 +136,7 @@ __host__ __device__ __forceinline__ bool o2k_zx32_def(const IrOp& q) {
 // Runs twice: with apply == false it only decides, with apply == true it repeats the same walk and
 // writes (no list of ops to keep in between). Returns whether the rewrite is possible / was done.
 __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
-                                         uint32_t i, bool apply) {
+                                         uint32_t i, bool apply, bool over = false) {
     const IrOp o = ops[i];
     const bool xm = (o.op == IR_MOVAPS_XX), z32 = (o.op == IR_MOV_RR32);
     const uint8_t B = o.r1, A = o.r2;
@@ -164,6 +165,16 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uin
                 lastu = k;
                 if (dq.def & bA) { dead = true; break; }
                 if (dq.def & bB) b_gone = true;
+            } else if (over && !xm && (dq.use & bA) && (dq.def & bA)) {
+                // `mov A,[A + ..]`, an extension in place (O2H_COPY, gpu_ir_latefold2.cuh): it reads B, and what the copy read dies here
+                IrOp t = q;
+                if (q.r2 == A) t.r2 = B;
+                if (ir_has_idx(q) && ir_idx_reg(q) == A) t.aux = ir_mk_idx(B, ir_idx_scale(q));
+                if (b_gone || ((dq.use | dq.def) & bB)) return false;
+                const O2Du e = o2_du(t);
+                if (e.use != ((dq.use & ~bA) | bB) || e.def != dq.def || (dq.prop & (O2P_BRANCH | O2P_CALL | O2P_STOP))) return false;
+                if (apply) ops[k] = t;
+                lastu = k; dead = true; break;
             } else if (dq.use & bA) {
                 IrOp t;
                 if (b_gone || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
@@ -1009,7 +1020,8 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
         if (o.op == IR_NOP) continue;
         const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;
         if (o.op == IR_MOV_RR64 || o.op == IR_MOV_RR32 || o.op == IR_MOVAPS_XX) {
-            if ((passes2 & O2K_COPY) && o2k_copy(ops, L, n, c_s, c_e, i, false)) { o2k_copy(ops, L, n, c_s, c_e, i, true); nchg++; continue; }
+            const bool over = (tgt & O2H_COPY) != 0u;
+            if ((passes2 & O2K_COPY) && o2k_copy(ops, L, n, c_s, c_e, i, false, over)) { o2k_copy(ops, L, n, c_s, c_e, i, true, over); nchg++; continue; }
             // the restore of a saved value
             if ((passes2 & O2K_SWAP) && o.op != IR_MOV_RR32 && !(o.flags & 0x31u)) {
                 const bool xm = (o.op == IR_MOVAPS_XX);
