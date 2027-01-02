@@ -28,5 +28,9 @@ int main(int argc, char **argv) {
     printf("%d %d %s\n", p[0], p == q, (__extension__ ("text")));
     if ((__extension__ ({ int r = argc; r; })) && !(__extension__ (argc - 1))) printf("yes\n");
     for (int i = (__extension__ ({ 1; })); i < (__extension__ ({ 4; })); i++) printf("%d ", i);
+    int c = 7, d = 9, *r = & __extension__ (c), *t = &(__extension__ d), *u = & __extension__ __extension__ (v.a);
+    printf("\n%d %d %d ", *r, *t, *u);
+    __extension__ (c) = 5; *& __extension__ (d) = 3; (__extension__ (c))++; (__extension__ v).d = 8; (__extension__ p)[1] = 4; ++__extension__ (d);
+    printf("%d %d %lld %d %zu\n", c, d, v.d, p[1], sizeof(__extension__ (c)));
     return (__extension__ ({ argc - 1; }));
 }
