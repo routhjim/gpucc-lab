@@ -575,9 +575,10 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             opt.inputs.push_back(a);
         }
     }
-    // With -O glibc's headers give definitions to put in line: bsearch, tolower, atoi, getc_unlocked, htonl. Not for kernel code
-    // (its compile-time assertions then become calls of functions that do not exist, unless everything is folded as gcc does).
-    if (opt.opt_given && !opt.gnuc.empty() && cf_hosted(opt.compile_flags)) {
+    // __OPTIMIZE__ with -O, where the command asks for _FORTIFY_SOURCE, which does nothing without it. Not always: the definitions that
+    // glibc then gives to put in line (tolower, bsearch, atoi, getc_unlocked) gain nothing over 174 programs (docs/real-projects.md).
+    bool fort = false; for (const auto& d : opt.defines) fort |= d.compare(0, 15, "_FORTIFY_SOURCE") == 0 && d != "_FORTIFY_SOURCE=0";
+    if (fort && opt.opt_given && !opt.gnuc.empty() && cf_hosted(opt.compile_flags)) {
         if (opt.opt_given == 2) opt.defines.insert(opt.defines.begin(), "__OPTIMIZE_SIZE__=1");
         opt.defines.insert(opt.defines.begin(), "__OPTIMIZE__=1");
     }
