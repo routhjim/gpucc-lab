@@ -4,9 +4,21 @@ gpucc compiles a program in a fraction of a second, so "compile, run, see what w
 with better choices" costs almost nothing. This is the optional layer that does it. Without either
 option the compiler's output is unchanged, byte for byte.
 
-    gpucc -fprofile prog.c -o prog.inst        # counters at functions, loops and ifs
-    ./prog.inst typical-input                  # writes ./gpucc.prof when it ends (GPUCC_PROFILE_FILE=<path>)
-    gpucc -fprofile-use=gpucc.prof prog.c -o prog
+    gpucc -fprofile prog.c -o prog             # counters at functions, loops and conditions
+    ./prog typical-input                       # adds its counts to gpucc.prof beside prog when it ends
+    gpucc -fprofile-use prog.c -o prog         # compiled again with them
+
+With a build system the same way: `make CFLAGS="-O2 -fprofile" LDFLAGS=-fprofile`, run, remove the objects (not `gpucc.prof`), `make CFLAGS="-O2 -fprofile-use"`.
+
+**Where the file is.** An instrumented object knows the directory it was written to (with compile and link in one step, that of the program), and the
+program writes one `gpucc.prof` into each such directory, whatever its own working directory is. `-fprofile-use` without a name looks in the
+directory of its output. `GPUCC_PROFILE_FILE=<path>` sends all counts of a run to one file; `-fprofile-use=<file or directory>` names it. Where the
+directory cannot be written, the program says so and writes `./gpucc.prof`; where no file is found, the compiler says so and compiles without.
+
+**When the source changes.** The profile need not be thrown away. A function whose text is no longer the one that was counted is compiled without the
+profile, with one line of notice (ten at most, then their number); all others keep theirs. The next instrumented run replaces its counts.
+The same happens to a function that the compiler itself writes anew before it compiles it, which it does not do with `-fprofile`: one with a loop nest
+that goes to the GPU ([gpu-offload.md](gpu-offload.md)), or any function of a program with small pointers (`-fptr32`).
 
 The same file format carries **predictions**: counts that somebody (a person, a language model reading
 the source, see `scripts/hints/`) expects, written before any run. Measured and predicted lines can
@@ -31,6 +43,13 @@ a comment line.
 | `fn <file> <function>` | | `entries`: times the function was entered, inlined copies included |
 | `loop <file> <function> +<line>[.<seq>]` | the `for` / `while` / `do` keyword | `entries`: times the loop statement was reached; `iters`: times its body ran. Average trip count = iters / entries |
 | `if <file> <function> +<line>[.<seq>]` | the `if` keyword | `reached`, `taken` (condition true); not taken = reached - taken |
+| `br <file> <function> +<token>.<place>` | one conditional jump: an operand of `&&` or `||`, the condition of `?:`, `if` or a loop; or a `case` | `seen`: times it was evaluated, `true`: times it was true. Of a `case` or `default` only `seen`: times control came to it |
+
+A `br` line is keyed by the number of tokens from the function's opening brace to the token behind the condition, and by its place in the
+syntax (`ProfTag` in `src/gpu_prof.cuh`), as one token can stand behind several. Only lines with a count are written. Since such a key means nothing in a
+changed function, the `fn` line carries `sum=<checksum>` of the function's text: names, operators and the kind of all other tokens (numbers may
+change, as `__LINE__` does with every edit above). A function with another checksum is compiled without the profile, and a run drops what the
+file holds of the old one. A line without `sum` (a prediction) is believed.
 
 A loop's exit branch needs no record of its own: it is taken `entries` times (less the exits through
 `break`, `return` and `goto`) and not taken `iters` times.
@@ -115,7 +134,7 @@ costs code size), "cold or never" from 0.9 on (`GPUCC_PGO_COLD_CONF`; being wron
 
 ### Consumers
 
-Each has its own bit in the mask `GPUCC_PGO` (default 7 = all; `GPUCC_PGO=0` reads the file and changes
+Each has its own bit in the mask `GPUCC_PGO` (default 31; `GPUCC_PGO=0` reads the file and changes
 nothing). The thresholds are fields of the target table ([target.md](target.md)), named in the last
 column; the variables in the third column override them.
 
@@ -124,6 +143,9 @@ column; the variables in the third column override them.
 | 1 | **Inlining by heat** | `GPUCC_PGO_INLINE_TOKS=384`, `GPUCC_PGO_INLINE_BUDGET=8192`, `GPUCC_PGO_INLINE_WORK=64`, `GPUCC_PGO_HEAVY=0`, `GPUCC_PGO_COLD_TOKS=0` | `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks` |
 | 2 | **Alignment of hot loop heads** (acts in functions that get no loop alignment from the target: all of them for `generic`, those over `loop_align_max_ops` for `znver4`) | `GPUCC_PGO_LOOP_ALIGN=16`, `GPUCC_PGO_ALIGN_MIN_TRIP=4` | `hot_loop_align`, `loop_align_min_trip` |
 | 4 | **Biased `if`s stay branches** | `GPUCC_PGO_BIAS=95` (percent) | `cmov_max_ops` decides what may become a conditional move; `branch_bias_keep` |
+| 8 | **The order of the blocks** by measured odds | `GPUCC_BLOCKORDER` | |
+| 16 | **Registers** by measured frequencies | | |
+| 32 | the same, with the three other rules of [vregs.md](vregs.md), section 13 (off) | | |
 
 **Inlining by heat** (classification in `k_classify_trivial`, call sites in `try_gen_call_inline`; see
 [inlining.md](inlining.md) for the rules without a profile):
@@ -151,8 +173,24 @@ one padding computation that also applies their `GPUCC_FUNC_PAD` bias.
 
 **Biased ifs**: the `if`'s conditional jump gets flag bit 6 when the profile says the `if` is warm or hot
 and goes one way in at least `GPUCC_PGO_BIAS` percent of its runs; `o2_ifconv_chunk` then leaves it a
-branch. Moving the unlikely arm out of line is not done: IR positions are branch targets and cannot be
-reordered after generation.
+branch. The same goes for the operands of `&&` and `||` and for `?:`.
+
+**The order of the blocks** (`src/gpu_ir_blockorder.cuh`, [gaps.md](gaps.md)). Every conditional jump the code generator makes from a condition gets
+its measured odds in the `r2` field of its IR op, 128 + 10 ln(p / (1 - p)) in one byte; the entries of a jump table get the weight of their case. The
+field is free in a jump, so the optimizer carries it along without knowing of it; the three places that turn a jump round turn it round as
+well, and a jump that an optimization makes up has none. The stage for the order of the blocks then uses the measured odds where it has them
+and its guess elsewhere. With measured odds it also
+* works out how often each loop goes round instead of assuming 8 times;
+* puts blocks that run in less than 2% of the calls behind the function and never into one line with those that run;
+* lets the conditional jump go the likely way where neither way out follows at once;
+* takes functions with named objects in operands (`IR_RIPMEM`), which the stage leaves alone in a plain compile.
+
+**Registers** (`VR_MEAS` in `src/gpu_ir_vreg.cuh`, [vregs.md](vregs.md)). What a value is worth a register for is counted with the frequencies of the blocks. Those from guessed
+odds are off in a plain compile, as they made some programs slower; in a function whose jumps carry measured odds they are on, without the limit of 8 rounds for a loop.
+Instructions against bit 8 alone: SQLite -1.8%, zstd -1.1%, Lua -0.5%; of 16 other programs 11 gain (SPASS from -5.5 to -14.2% against a plain compile, Pathfinder -5.3 to -8.4%,
+yacr2 +0.7 to -1.3%) and none loses more than 0.1%. Bit 32 adds nothing on top (0.0% in the mean).
+Left: entries of a jump table count alike here; and a loop with a rare arm full of values of its own still gives those values registers that the loop could use
+(tried with eight accumulators in the loop and four in an arm that never ran: the loop's stayed in memory, whatever the frequencies said).
 
 ## Predictions from a language model: `scripts/hints/`
 
@@ -194,7 +232,28 @@ is 2,000 short ones; every per-sequence function and loop was predicted three or
 cold, and 38 % of the measured work sits in functions the hints called never-run. Since "cold" claims
 below 0.9 confidence are not used, that error cost nothing in the build.
 
-## Results
+## Results of 2027-01-02: the order of the blocks
+
+Cycles and instructions against a plain compile, lowest of three to five runs, the first four programs at two link positions (mean); two builds of the same code
+differ by 1 to 3% on this machine, single runs by far more. "Other": the profile comes from another input than the one
+measured. "Same": there is no second input, or it was used on purpose.
+
+| | profile | cycles | instructions | taken jumps |
+|---|---|---:|---:|---:|
+| SQLite, bulk inserts | other (indexes, joins, updates) | -11.2% | -5.0% | -25% |
+| SQLite, bulk inserts | same | -11.9% | -5.2% | -27% |
+| Lua, sorting, strings, metatables | other (`fib`) | -2.6% | +0.3% | -2% |
+| Lua, sorting, strings, metatables | same | -24.9% | -16.8% | -45% |
+| zstd, other data and levels | other | -4.7% | -0.2% | -6% |
+| zstd, other data and levels | same | -7.5% | -2.7% | -40% |
+| mbedTLS | other | 0.0% | 0.0% | +2% |
+| kmeans, x264, particlefilter, lud | other | -7.0, -5.2, -0.1, (+5.7)% | -0.2, -1.1, +1.9, 0.0% | -15, -32, +9, 0% |
+| siod, obsequi, typeset, espresso, bc, SPASS | same | -14.7, -2.8, -0.3, +0.2, (+3.6), (+5.9)% | -0.8, -7.9, -1.0, -0.6, -3.1, -5.7% | -20, -27, -23, -9, -24, -44% |
+
+Figures in brackets were taken beside other jobs and not repeated alone; lud's code runs the same instructions and the same jumps. In SQLite the order of the
+blocks alone is worth about 9 of the 12 points (misses of the instruction cache -31%); the rest is inlining by heat, as is most of Lua.
+
+## Results of 2026-12 (before the order of the blocks)
 
 RX 7900 XTX, Ryzen 9 8945HX, runs pinned to one core under the machine-wide timing lock, minimum of
 five runs, variants interleaved (`scripts/profile/pgo_bench.py`). Other jobs were running on the
@@ -271,6 +330,28 @@ Every program is 3 to 8 % faster with its measured profile and none is slower, b
 clears the 10 % that the noise demands. The train/test table was not measured again on the merged
 compiler.
 
+## Should a plain compile use a profile by itself?
+
+It does not: without one of the two options nothing is written, read or looked for. Whether `gpucc x.c` should pick up a `gpucc.prof` that lies
+beside its output is for the user of this project to decide. What it would take:
+
+* **Reading.** One line in the driver: set `prof_use_auto` when the file exists, and stay silent when it does not. A cost of one `stat` per output directory.
+* **Writing** without a second compile would need counters in every plain program. They cost 4 to 37% of the run time, so that part is out; sampling the running program
+  (`perf`, with the branch records of Zen 4) has no cost worth mentioning but needs rights that not every machine gives and a map from addresses back to conditions.
+  So somebody has to ask for the instrumented build once in any case.
+
+What could go wrong:
+
+* **Builds stop being reproducible.** The same source, compiler and options give other code depending on a file that is in no command line and in no dependency
+  list. Two machines build different binaries; a distribution cannot verify its packages; `ccache` and `make` do not see the file and hand out stale objects.
+* **Errors that come and go.** A program with undefined behaviour, or a fault in the compiler, shows itself with one profile and not with another, and a report "fails
+  with gpucc x.c" can no longer be repeated by somebody else without the file.
+* **A profile of the wrong run.** A test run with errors injected, or of one rare mode, stays in the directory and shapes every later build. Counts add up over runs, so it does not fade.
+* **Trust.** Whoever can write to the output directory shapes the code. Counts cannot make the code wrong, only slow: every order of the blocks and every choice of inlining is correct.
+
+A middle way would be an environment variable, `GPUCC_PROFILE=auto`, that a user sets once for himself: nothing changes for others, and a build that must be reproducible clears
+it. If a plain compile did pick the file up, it should say so in one line each time, and `-fno-profile-use` and `SOURCE_DATE_EPOCH` in the environment should both turn it off.
+
 ## Limits and open ends
 
 * Keys are positions in preprocessed text, not file lines (see above).
@@ -280,6 +361,6 @@ compiler.
 * Thresholds are read with `getenv` in the compiling process: a resident daemon uses its own environment,
   not the client's.
 * Not consumed yet: loop trip counts (unrolling, choosing between a counted loop and a pointer loop),
-  call counts per call site (only per callee), the `[unverified]` section, block placement.
+  call counts per call site (only per callee), the `[unverified]` section.
 * Not measured: programs with threads or `fork`, `-mcmodel=kernel` builds, the lean parser, a profile
   merged from several workloads, predictions from a model other than Claude.

@@ -1,11 +1,15 @@
 gpucc-profile 1
-fn prof.c clamp entries=1073 src=measured
+fn prof.c clamp entries=1073 sum=efe8ceb7 src=measured
 if prof.c clamp +1.0 reached=1073 taken=100 src=measured
 if prof.c clamp +2.0 reached=973 taken=673 src=measured
-fn prof.c collatz entries=50 src=measured
+br prof.c clamp +7.5 seen=1073 true=100 src=measured
+br prof.c clamp +16.5 seen=973 true=673 src=measured
+fn prof.c collatz entries=50 sum=6aaad4a1 src=measured
 loop prof.c collatz +2.0 entries=50 iters=1840 src=measured
 if prof.c collatz +3.0 reached=1840 taken=599 src=measured
-fn prof.c kinds entries=50 src=measured
+br prof.c collatz +12.6 seen=1890 true=1840 src=measured
+br prof.c collatz +19.5 seen=1840 true=599 src=measured
+fn prof.c kinds entries=50 sum=b3204c35 src=measured
 loop prof.c kinds +2.0 entries=50 iters=1073 src=measured
 if prof.c kinds +3.0 reached=1073 taken=374 src=measured
 if prof.c kinds +4.0 reached=699 taken=362 src=measured
@@ -15,9 +19,19 @@ if prof.c kinds +6.1 reached=1073 taken=512 src=measured
 loop prof.c kinds +8.0 entries=50 iters=1073 src=measured
 loop prof.c kinds +9.0 entries=50 iters=923 src=measured
 if prof.c kinds +9.0 reached=923 taken=50 src=measured
-fn prof.c main entries=1 src=measured
+br prof.c kinds +21.6 seen=1123 true=1073 src=measured
+br prof.c kinds +34.5 seen=1073 true=374 src=measured
+br prof.c kinds +47.5 seen=699 true=362 src=measured
+br prof.c kinds +64.5 seen=1073 true=524 src=measured
+br prof.c kinds +74.5 seen=1073 true=512 src=measured
+br prof.c kinds +84.6 seen=1073 true=0 src=measured
+br prof.c kinds +109.6 seen=1073 true=1023 src=measured
+br prof.c kinds +122.5 seen=923 true=50 src=measured
+fn prof.c main entries=1 sum=fa0a4fcd src=measured
 loop prof.c main +3.0 entries=1 iters=50 src=measured
 if prof.c main +7.0 reached=1 taken=0 src=measured
-fn prof.c mix entries=50 src=measured
-fn prof.c never_called entries=0 src=measured
+br prof.c main +21.6 seen=51 true=50 src=measured
+br prof.c main +66.5 seen=1 true=0 src=measured
+fn prof.c mix entries=50 sum=01a19177 src=measured
+fn prof.c never_called entries=0 sum=aefd721b src=measured
 loop prof.c never_called +1.0 entries=0 iters=0 src=measured
