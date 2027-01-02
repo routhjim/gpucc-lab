@@ -14,6 +14,9 @@
 //     P C jmp          for every other cut
 // So nothing ever goes back from the long part to the short one, and each op knows whether there is a frame.
 //
+// What leads nowhere but to a cut is no short way: a first walk finds the ops of the short part from which no return can be reached without a cut, and the cut goes
+// in front of them. (Otherwise `if (big) return slow(..)` has as many cuts as `slow`, taken in, has places that need the frame.)
+//
 // The short part often reads a parameter in the saved register it has moved to. There it gets r10, r11 (no parameter comes in
 // these) or one that the long part never reads, and the prologue's place moves it on.
 //
@@ -35,6 +38,7 @@
 #define SHR_F_JUMP  8u        // a cut, reached by a jump
 #define SHR_F_CUT   12u
 #define SHR_F_C     16u
+#define SHR_F_NOWAY 128u      // leads to a cut only
 #define SHR_F_RET   64u       // a register stored to the frame in front of the exit that loads it again: only the `ret` is left
 #define SHR_CJ      0x100000000ull   // in `imm` of a new jump: it stands in the long part
 
@@ -116,7 +120,7 @@ __device__ __forceinline__ bool shr_renamed(IrOp& o, const ShrRen& z) {
 #else
 #define SHR_NO return 0u
 #endif
-__device__ __noinline__ uint32_t shr_plan(const IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t* __restrict__ HM, uint32_t* __restrict__ KM, IrOp* __restrict__ B, bool one_restore) {
+__device__ __noinline__ uint32_t shr_plan(const IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, uint32_t* __restrict__ HM, uint32_t* __restrict__ KM, IrOp* __restrict__ B, bool one_restore, bool look) {      // look: only find SHR_F_NOWAY; 0: there is none
     IrOp pc[3u + SHR_C]; uint32_t np = 0u;
     uint32_t i = 0u; bool flags_kept = false;
     for (;; i++) {
@@ -151,22 +155,23 @@ __device__ __noinline__ uint32_t shr_plan(const IrOp* __restrict__ ops, uint32_t
         else {
             const O2Du du = o2_du(o);
             if (o.op == IR_CLABEL || o.op == IR_PROLOGUE_SUB_RSP) SHR_NO;
-            bool need = shr_need(o, du);
-            if (need && first && np < 3u + SHR_C && shr_later(o, du) && !(du.def & later)) {
+            bool need = shr_need(o, du); const bool noway = (f & SHR_F_NOWAY) != 0u;
+            if (need && !noway && first && np < 3u + SHR_C && shr_later(o, du) && !(du.def & later)) {
                 pc[np] = o; pc[np].flags &= (uint8_t)~9u; csrc[np] = du.use & ~SHR_FRAME; np++; later |= du.def; L[i] = SHR_F_C; i++; continue;
             }
             // reads what C would have written by now, and that is all
             const uint32_t dd = du.use & SHR_FRAME;
-            if (need && dd && !(dd & ~later) && !(du.def & SHR_FRAME) && !(du.prop & (O2P_CALL | O2P_BAIL)) && o.op != IR_P32_ENC) {
+            if (need && !noway && dd && !(dd & ~later) && !(du.def & SHR_FRAME) && !(du.prop & (O2P_CALL | O2P_BAIL)) && o.op != IR_P32_ENC) {
                 bool ok = true;
                 for (uint32_t d = 0u; d < 16u; d++) if ((dd & O2_G(d)) && !own(d)) ok = false;
                 IrOp t = o;
                 if (ok && shr_renamed(t, z)) need = false;
             }
-            if (need && shr_undone(ops, n, i)) { if (++hot > SHR_HOT) SHR_NO; L[i] = SHR_F_HOT | SHR_F_RET; ret = stop = true; }
+            need |= noway;
+            if (need && !noway && shr_undone(ops, n, i)) { if (++hot > SHR_HOT) SHR_NO; L[i] = SHR_F_HOT | SHR_F_RET; ret = stop = true; }
             else if (need) {
-                if (first || nc >= SHR_CUTS || (!flags_kept && !shr_flags_dead(ops, n, i))) SHR_NO;
-                L[i] = fall ? SHR_F_FALL : SHR_F_JUMP; cut[nc++] = i; stop = true;
+                if (first || (!look && (nc >= SHR_CUTS || (!flags_kept && !shr_flags_dead(ops, n, i))))) SHR_NO;
+                L[i] = fall ? SHR_F_FALL : SHR_F_JUMP; if (!look) cut[nc] = i; nc++; stop = true;
             } else {
                 seen |= du.use | du.def;
                 for (uint32_t k = p_end; k < np; k++) if (du.def & csrc[k]) {     // the source is gone by the time C runs
@@ -187,6 +192,24 @@ __device__ __noinline__ uint32_t shr_plan(const IrOp* __restrict__ ops, uint32_t
         i = st[--ns]; fall = false; first = false;
     }
     if (!ret || nc == 0u) SHR_NO;
+    if (look) {                // HM: a return can be reached from here
+        uint32_t a = n, e = 0u, no = 0u;
+        for (uint32_t k = 0u; k < n; k++) { HM[k] = 0u; if (L[k] & (SHR_F_HOT | SHR_F_C)) { if (k < a) a = k; e = k + 1u; } }
+        bool again = true;
+        for (uint32_t c = 0u; again && c < 12u; c++) {
+            again = false;
+            for (uint32_t k = e; k-- > a;) {
+                if (HM[k] || !(L[k] & (SHR_F_HOT | SHR_F_C))) continue;
+                const IrOp o = ops[k]; const uint32_t prop = o2_du(o).prop; uint32_t x = 0u;
+                if (o.op == IR_RET || (L[k] & SHR_F_RET)) x = 1u;
+                if (o.op == IR_JMP || o.op == IR_JCC) { const uint32_t t = shr_skip(ops, n, (uint32_t)o.imm); if (t < n) x |= HM[t]; }
+                if (!(prop & O2P_STOP)) { const uint32_t t = shr_skip(ops, n, k + 1u); if (t < n) x |= HM[t]; }
+                if (x) { HM[k] = 1u; again = true; }
+            }
+        }
+        for (uint32_t k = 0u; k < n; k++) { const bool x = !again && (L[k] & SHR_F_HOT) && !HM[k]; L[k] = x ? SHR_F_NOWAY : 0u; no += x ? 1u : 0u; }
+        return no;
+    }
     // the long part
     uint32_t lo = n, hi = 0u, reads = 0u;
     for (uint32_t k = 0u; k < nc; k++) { L[cut[k]] |= SHR_F_COLD; if (cut[k] < lo) lo = cut[k]; }
@@ -291,7 +314,12 @@ __device__ __noinline__ bool shr_stage(SY& sy, uint32_t lane, IrOp* __restrict__
     sy.sync();
     IrOp* const B = (IrOp*)(((uintptr_t)S + 15u) & ~(uintptr_t)15u);      // (28 bytes for every op)
     uint32_t m = 0u;
-    if (lane == 0u) m = shr_plan(ops, n, L, (uint32_t*)P, (uint32_t*)P + n, B, __popc((uint32_t)fm->used_callee_mask & 31u) <= 1);
+    if (lane == 0u) {
+        const bool one = __popc((uint32_t)fm->used_callee_mask & 31u) <= 1;
+        m = shr_plan(ops, n, L, (uint32_t*)P, (uint32_t*)P + n, B, one, true);
+        if (m && !(m & 0x80000000u)) { m = shr_plan(ops, n, L, (uint32_t*)P, (uint32_t*)P + n, B, one, false); if (m & 0x80000000u) m = 0u; } else m = 0u;
+        if (!m) { for (uint32_t k = 0u; k < n; k++) L[k] = 0u; m = shr_plan(ops, n, L, (uint32_t*)P, (uint32_t*)P + n, B, one, false); }
+    }
     m = sy.max_all(m);
 #ifdef SHR_DIAG      // the line that gave up goes into the frame size (code to look at, not to run)
     if (m & 0x80000000u) { if (lane == 0u) for (uint32_t i = 0u; i < 20u && i < n; i++) if (ops[i].op == IR_PROLOGUE_SUB_RSP) ops[i].imm += (uint64_t)(m & 0xFFFu) << 16; m = 0u; sy.sync(); }
