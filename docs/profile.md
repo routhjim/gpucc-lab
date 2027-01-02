@@ -253,6 +253,13 @@ measured. "Same": there is no second input, or it was used on purpose.
 Figures in brackets were taken beside other jobs and not repeated alone; lud's code runs the same instructions and the same jumps. In SQLite the order of the
 blocks alone is worth about 9 of the 12 points (misses of the instruction cache -31%); the rest is inlining by heat, as is most of Lua.
 
+With registers by frequency as well, on dev of 2027-01-02 00:33 (five runs, nothing else measured meanwhile, two link positions; the same binary read up to 25% too slow for a
+minute at a time, so a single odd figure means nothing): SQLite instructions -7.2% and cycles -12% with the profile of the other workload, -7.4% and -12% with its own; Lua +0.2%
+and -4%, -17.2% and -26%; zstd -0.3% and -3%, +1.6% and -3% (at the second position the plain build was slow).
+
+The counters of the conditions made the instrumented program slower: cycles 2.2 times a plain build for SQLite, 1.9 for Lua, 3.0 for zstd (it was 1.04 to 1.37 without them).
+Most of it could go: the count in front of a condition can be derived from others, and a counter in an inner loop kept in a register.
+
 ## Results of 2026-12 (before the order of the blocks)
 
 RX 7900 XTX, Ryzen 9 8945HX, runs pinned to one core under the machine-wide timing lock, minimum of
@@ -336,7 +343,7 @@ It does not: without one of the two options nothing is written, read or looked f
 beside its output is for the user of this project to decide. What it would take:
 
 * **Reading.** One line in the driver: set `prof_use_auto` when the file exists, and stay silent when it does not. A cost of one `stat` per output directory.
-* **Writing** without a second compile would need counters in every plain program. They cost 4 to 37% of the run time, so that part is out; sampling the running program
+* **Writing** without a second compile would need counters in every plain program. They cost a factor of 2 to 3, so that part is out; sampling the running program
   (`perf`, with the branch records of Zen 4) has no cost worth mentioning but needs rights that not every machine gives and a map from addresses back to conditions.
   So somebody has to ask for the instrumented build once in any case.
 
@@ -355,6 +362,10 @@ it. If a plain compile did pick the file up, it should say so in one line each t
 ## Limits and open ends
 
 * Keys are positions in preprocessed text, not file lines (see above).
+* A function that is inlined has one set of counts for all its copies.
+* A loop inlined by heat can cost: zstd with its own profile runs 1.6% more instructions than a plain build, from bit 1 alone.
+* The stage that moves the saving of registers behind early exits (`gpu_ir_shrink.cuh`) still goes by its guess of what is rare; it runs in front of the order of the blocks and could
+  read the same odds.
 * On the base this branch started from, `gpucc` only warned when the IR arena overflowed and exited 0
   with an incomplete object; the profile's larger inlining budget ran into that before it was capped
   at the growth the arena is sized for. `hip-port` has since made a function that does not fit an error.
