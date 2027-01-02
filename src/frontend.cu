@@ -198,6 +198,8 @@ static int g_vectorize_mode = 0;
 void gpu_frontend_set_vectorize(int mode) { g_vectorize_mode = mode; }
 static int g_rangecut_mode = 0;
 void gpu_frontend_set_rangecut(int mode) { g_rangecut_mode = mode; }
+static int g_vector_near_mode = 0;
+void gpu_frontend_set_vector_near(int mode) { g_vector_near_mode = mode; }
 void gpu_frontend_set_unsigned_char(bool on) { g_lex_unsigned_char = on; }
 
 // Same scheme as offload_rewrite_pp: the preprocessed text comes to the host, every translation unit
@@ -231,6 +233,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.members = (g_vectorize_mode & 4096) == 0;
     vo.counter = (g_vectorize_mode & 8192) == 0;
     vo.lap = (g_vectorize_mode & 16384) == 0;
+    vo.ahead = (g_vector_near_mode & 1) != 0; vo.restr = (g_vector_near_mode & 2) != 0; vo.rows = (g_vector_near_mode & 8) != 0; vo.unit = (g_vector_near_mode & 16) != 0; if (g_vector_near_mode & 4) vo.min_vectors = 1;
     vo.index = (g_vectorize_mode & 131072) == 0;
     vo.down = (g_vectorize_mode & 262144) == 0;
     vo.outer = (g_vectorize_mode & 524288) == 0;

@@ -7742,7 +7742,7 @@ static bool arch_d_backend_pass(
         // GPUCC_SXDEF=0: an `int` index is sign-extended at every use (gpu_ir_sxdef.cuh)
         static const uint32_t s_sxdef = []() { const char* e = getenv("GPUCC_SXDEF"); return (e && atoi(e) == 0) ? 0u : O2_SW_SXDEF; }();
         // GPUCC_BITSEL=0: `if (code & mask) ++i;` keeps its branch (gpu_ir_bitsel.cuh); so it does when the target wants no conditional moves
-        static const uint32_t s_bsel = []() { const char* e = getenv("GPUCC_BITSEL"); return (e && atoi(e) == 0) ? 0u : O2_SW_BITSEL; }();
+        static const uint32_t s_bsel = []() { const char* e = getenv("GPUCC_BITSEL"); return (e && atoi(e) == 0) ? 0u : (e && atoi(e) == 1) ? O2_SW_BITSEL : O2_SW_BITSEL | O2_SW_BITFAR; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
         const uint32_t o2_sw2 = s_xvec | s_gsl | s_xad | s_shrk | s_bord | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |

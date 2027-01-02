@@ -83,6 +83,7 @@ __device__ __noinline__ bool obs_rename(const IrOp* arm, uint32_t k, uint8_t R, 
         const int64_t v = (int64_t)(int32_t)(uint32_t)q.imm;
         if (q.op == IR_ADD_RI64 || q.op == IR_ADD_RI32) { nw[m++] = IrOp{(uint8_t)(q.op == IR_ADD_RI64 ? IR_LEA : IR_LEA32), T, R, 0, 0u, (uint64_t)v}; continue; }
         if ((q.op == IR_SUB_RI64 || q.op == IR_SUB_RI32) && v != -2147483648ll) { nw[m++] = IrOp{(uint8_t)(q.op == IR_SUB_RI64 ? IR_LEA : IR_LEA32), T, R, 0, 0u, (uint64_t)-v}; continue; }
+        if ((q.op == IR_ADD_RR64 || q.op == IR_ADD_RR32) && q.r2 != RSP && q.r2 != R) { nw[m++] = IrOp{(uint8_t)(q.op == IR_ADD_RR64 ? IR_LEA_IDX : IR_LEA32), T, R, 0, ir_mk_idx(q.r2, 0u), 0ull}; continue; }
         t.r1 = T;
         const O2Du dt = o2_du(t);
         if (dt.use == d.use && dt.prop == d.prop && dt.def == ((d.def & ~O2_G(R)) | O2_G(T))) { nw[m++] = t; continue; }
@@ -92,8 +93,17 @@ __device__ __noinline__ bool obs_rename(const IrOp* arm, uint32_t k, uint8_t R, 
     }
     return started;
 }
+// The op in front of `at` in the text, whatever jumps in between: only to guess what kind of value is tested, never to prove anything.
+__device__ __forceinline__ uint32_t obs_before(const IrOp* ops, uint32_t c_s, uint32_t at, uint32_t none) {
+    while (at > c_s) {
+        at--;
+        const uint8_t p = ops[at].op;
+        if (p != IR_NOP && p != IR_FRAME_KILL && p != IR_CLABEL) return at;
+    }
+    return none;
+}
 // Is the condition of the jump at i one bit of a value that looks like data? fi = the op that sets the flags.
-__device__ __noinline__ bool obs_bit(const IrOp* ops, uint32_t n, uint32_t c_s, uint32_t i, uint32_t result, uint32_t& fi) {
+__device__ __noinline__ bool obs_bit(const IrOp* ops, uint32_t n, uint32_t c_s, uint32_t i, uint32_t result, bool far, uint32_t& fi) {
     fi = obs_prev(ops, c_s, i, n, false);
     if (fi == n || (ops[fi].flags & 0x30u)) return false;
     uint32_t at = fi;
@@ -101,8 +111,8 @@ __device__ __noinline__ bool obs_bit(const IrOp* ops, uint32_t n, uint32_t c_s, 
     if ((f.op == IR_TEST_RR64 || f.op == IR_TEST_RR32) && f.r1 == f.r2) {      // the `and` may stand further up
         const uint8_t r = f.r1;
         for (uint32_t c = 0u;; c++) {
-            at = obs_prev(ops, c_s, at, n, true);
-            if (at == n || c == 4u) return false;
+            at = far ? obs_before(ops, c_s, at, n) : obs_prev(ops, c_s, at, n, true);
+            if (at == n || c == (far ? 24u : 4u)) return false;
             f = ops[at];
             const O2Du d = o2_du(f);
             if (d.prop & (O2P_BAIL | O2P_STOP | O2P_CALL)) return false;
@@ -130,8 +140,8 @@ __device__ __noinline__ bool obs_bit(const IrOp* ops, uint32_t n, uint32_t c_s, 
     }
     if (mem && (f.r2 != RBP || ir_has_idx(f))) return true;
     // where the value comes from
-    for (uint32_t c = 0u; c < 16u && w != 0u; c++) {
-        at = obs_prev(ops, c_s, at, n, true);
+    for (uint32_t c = 0u; c < (far ? 40u : 16u) && w != 0u; c++) {
+        at = far ? obs_before(ops, c_s, at, n) : obs_prev(ops, c_s, at, n, true);
         if (at == n) break;
         const IrOp q = ops[at];
         const O2Du d = o2_du(q);
@@ -144,7 +154,7 @@ __device__ __noinline__ bool obs_bit(const IrOp* ops, uint32_t n, uint32_t c_s, 
     }
     return (w & result) != 0u;
 }
-__device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t lo, OBSFix& fx) {
+__device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t lo, bool far, uint32_t saved, OBSFix& fx) {
     const IrOp jc = ops[i];
     const uint32_t ta = (uint32_t)jc.imm;
     if ((jc.r1 != 4u && jc.r1 != 5u) || (jc.flags & 0x71u) || ta <= i + 1u || ta > c_e || ta >= n || ta - i > 24u) return false;
@@ -169,7 +179,7 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     uint8_t R = 0u; while (!((live >> R) & 1u)) R++;
     // (the value tested is also the one the arms change, when they read it: crc)
     uint32_t fi = n;
-    if (!obs_bit(ops, n, c_s, i, ((ux | uy) & live), fi)) return false;
+    if (!obs_bit(ops, n, c_s, i, ((ux | uy) & live), far, fi)) return false;
     if (fi < lo) return false;
     if (two) {                                              // nobody else may come to Y
         for (uint32_t x = 0u; x < n; x++)
@@ -178,12 +188,22 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     const IrOp f = ops[fi];
     const O2Du df = o2_du(f);
     // ---- a register for the second value, and one for the value tested ----
-    const uint8_t cand[9] = {R11, R10, R9, R8, RDI, RSI, RDX, RCX, RAX};
+    // (saved: registers the function has to restore anyway, since they are in its mask)
+    const uint8_t cand[14] = {R11, R10, R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15};
     const uint32_t pi = obs_prev(ops, c_s, fi, n, false);
     const IrOp p = (pi != n && pi >= lo) ? ops[pi] : IrOp{IR_NOP, 0, 0, 0, 0u, 0ull};
     const O2Du dp = o2_du(p);
     uint8_t T = 0xFFu, T2 = 0xFFu;
-    for (int c = 0; c < 9; c++) if (!((lt | dx | dy | ux | uy | df.use | df.def | dp.use | dp.def) & O2_G(cand[c]))) { if (T == 0xFFu) T = cand[c]; else { T2 = cand[c]; break; } }
+    if (far && !two) {                                      // `.. ; add a, R` with a dead behind it: the sum may stand in a
+        const IrOp q = X[kx - 1u];
+        bool ok = (q.op == IR_ADD_RR64 || q.op == IR_ADD_RR32) && q.r1 == R && q.r2 != R && q.r2 < 16u && q.r2 != RSP && q.r2 != RBP && !(lt & O2_G(q.r2)) && (dx & O2_G(q.r2));
+        for (uint32_t a = 0u; a + 1u < kx && ok; a++) if (o2_du(X[a]).def & O2_G(R)) ok = false;
+        if (ok) T = q.r2;
+    }
+    for (int c = 0; c < 14; c++) if ((c < 9 || (saved & O2_G(cand[c]))) && !((lt | dx | dy | ux | uy | df.use | df.def | dp.use | dp.def) & O2_G(cand[c]))) { if (T == 0xFFu) T = cand[c]; else { T2 = cand[c]; break; } }
+    bool tight = false;                                     // T is a register of the test itself: only while the test stays in front
+    if (T == 0xFFu && far)
+        for (int c = 0; c < 9; c++) if (!((lt | dx | dy | ux | uy) & O2_G(cand[c]))) { T = cand[c]; tight = true; break; }
     if (T == 0xFFu) return false;
     // ---- the new code: the renamed arm, the other one, the test if they spoil the flags, the move ----
     IrOp* const nw = fx.nw + 1;                             // (the first place: for the value tested, see below)
@@ -198,6 +218,7 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     }
     uint32_t first = i;
     bool front = false;
+    if ((dn & O2_FLAGS) && tight) return false;
     if (dn & O2_FLAGS) {
         IrOp t = f;
         first = fi;
@@ -243,15 +264,17 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     return true;
 }
 template <class SY>
-__device__ __noinline__ void obs_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e) {
+__device__ __noinline__ void obs_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e, bool far, const IrFuncMeta* fm) {
     uint32_t my_any = 0u;
     for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_JCC && (ops[i].r1 == 4u || ops[i].r1 == 5u) && (uint32_t)ops[i].imm > i && (uint32_t)ops[i].imm - i <= 24u) my_any = 1u;
     if (!sy.any(my_any != 0u)) return;
     o2l_marks(sy, ops, n, c_s, c_e);
     if (!o2k_liveness(sy, ops, n, L, P, c_s, c_e)) return;
+    const uint32_t cm = far && fm ? (uint32_t)fm->used_callee_mask : 0u;      // (what the function restores at its end anyway)
+    const uint32_t saved = ((cm & 1u) ? O2_G(RBX) : 0u) | ((cm & 2u) ? O2_G(R12) : 0u) | ((cm & 4u) ? O2_G(R13) : 0u) | ((cm & 8u) ? O2_G(R14) : 0u) | ((cm & 16u) ? O2_G(R15) : 0u);
     OBSFix fx[OBS_MAX]; uint32_t nf = 0u, lo = c_s;
     for (uint32_t i = c_s; i < c_e && nf < OBS_MAX; i++)
-        if (ops[i].op == IR_JCC && obs_match(ops, L, n, c_s, c_e, i, lo, fx[nf])) { lo = fx[nf].to; i = lo - 1u; nf++; }
+        if (ops[i].op == IR_JCC && obs_match(ops, L, n, c_s, c_e, i, lo, far, saved, fx[nf])) { lo = fx[nf].to; i = lo - 1u; nf++; }
     sy.sync();
     for (uint32_t k = 0u; k < nf; k++) {
         const OBSFix& q = fx[k];
