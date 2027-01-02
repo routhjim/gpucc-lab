@@ -174,6 +174,8 @@ struct SymRec {
     uint8_t  no_inline : 1; // some declaration has an attribute that keeps it out of line (k_mark_noinline)
     uint8_t  tls : 1;       // thread-local: an offset from fs:0 (emit_sym_addr), in .tdata or .tbss
     uint8_t  vis : 3;       // visibility (k_mark_vis, k_apply_vis): 0 not said, or VIS_*
+    uint8_t  inl_def : 1;   // a function: its definition says `inline` ...
+    uint8_t  ext_decl : 1;  // ... and some declaration does not, or says `extern`: see sym_binds_weak
     uint8_t  ctor : 4;      // __attribute__((constructor)) 1, destructor 2 (k_mark_ctor)
     uint8_t  decl_align : 4; // a variable: log2 of the largest alignment a declaration asked for
     uint16_t ctor_prio;     // its priority, 0: none
@@ -400,6 +402,10 @@ __device__ __forceinline__ bool sym_via_got(const TuEnv& env, const SymRec& s) {
     if (s.linkage == LINK_STATIC || s.vis == VIS_HIDDEN || s.vis == VIS_INTERNAL) return false;
     return !(s.is_defined && s.section != SEC_UNDEF) || (env.tgt.fe_off & FE_PIC);
 }
+// C99 6.7.4: the definition of a function whose declarations all say `inline` and none `extern` is for this file only; the one that other files
+// use stands elsewhere. Code for it is kept (something here may call it), under a weak name: a header with such functions may be in any
+// number of files.
+__device__ __forceinline__ bool sym_binds_weak(const SymRec& s) { return s.is_weak != 0 || (s.kind == SYM_FUNC && s.inl_def && !s.ext_decl && s.linkage == LINK_GLOBAL); }
 // May another symbol name the same storage? (An alias does, and a name given in assembler or a weak one may; of a pair one is marked.)
 __device__ __forceinline__ bool sym_shared(const SymRec& s) { return s.is_alias != 0 || s.asm_name_len != 0u || s.is_weak != 0; }
 // A use of the undeclared name at `off` (tagged like SymRec::name_off)

@@ -47,4 +47,22 @@ for o in "-O2" "-O2 -fPIC" "-O0"; do
     [ "$c" = gcc ] && want=$($W/lnk.x) || { got=$($W/lnk.x); [ "$got" = "$want" ] || { echo "$o: $got, gcc $want"; bad=1; }; }
   done
 done
+# C99 6.7.4: a header with plain `inline` functions, in two files; one of them (or a third) has the external definition
+cat > $W/inh.h <<'C'
+inline int tw(int v) { return v * 2 + 1; }
+inline int th(int v);
+inline int th(int v) { return tw(v) * 3; }
+inline __attribute__((always_inline)) int fo(int v) { return v + 4; }
+C
+echo '#include "inh.h"
+int a(int v) { return tw(v) + th(v) + fo(v); } int (*pa)(int) = tw; int main(void); int b(int); extern int (*pb)(int);
+#include <stdio.h>
+int main(void) { printf("%d %d %d %d\n", a(3), b(4), pa(5), pa == pb); return 0; }' > $W/in1.c
+echo '#include "inh.h"
+extern inline int tw(int v); int th(int v); extern int fo(int);
+int b(int v) { return tw(v) - th(v) + fo(v); } int (*pb)(int) = tw;' > $W/in2.c
+for o in "-O2" "-O2 -fPIC" "-O0"; do for c in gcc "$G"; do
+  rm -f $W/in.x; $c -w $o -c $W/in1.c -o $W/in1.o && $c -w $o -c $W/in2.c -o $W/in2.o && gcc $W/in1.o $W/in2.o -o $W/in.x 2> $W/lnk.err || { echo "$c $o inline: $(head -2 $W/lnk.err)"; bad=1; continue; }
+  [ "$c" = gcc ] && want=$($W/in.x) || { got=$($W/in.x); [ "$got" = "$want" ] || { echo "$o inline: $got, gcc $want"; bad=1; }; }
+done; [ "$(nm $W/in2.o | awk '$2 == "T"' | wc -l)" = 4 ] || { echo "$o inline: external definitions: $(nm $W/in2.o | tr '\n' ' ')"; bad=1; }; done
 [ $bad = 0 ] && echo "linkage: all right"; exit $bad

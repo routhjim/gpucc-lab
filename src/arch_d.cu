@@ -5793,7 +5793,7 @@ __global__ void k_mini_gas_pack(
         if (fj.sym_id < nsyms) {
             const SymRec& fs = env.syms[fj.sym_id];
             link = fs.linkage;
-            weak = fs.is_weak;
+            weak = sym_binds_weak(fs);
             if (fs.section >= SEC_FIRST_CUSTOM && (uint32_t)(fs.section - SEC_FIRST_CUSTOM) < ncs) {
                 const CustomSecRec& cs = env.custom_secs[fs.section - SEC_FIRST_CUSTOM];
                 sc_len = cs.name_len;
