@@ -338,7 +338,7 @@ calls 56, compares 51, other frame accesses 49, extensions 49, loads 44, stores 
 
 **Frequencies in a `switch`** (`GPUCC_BLOCKORDER=2`, the default; 1: as before). The dispatch stands behind its cases, so its jumps went backward: the stage for the order of the blocks took every case for a loop, no frequency reached any of them, and loops
 inside cases kept their test at the top with a jump at the bottom (`sqlite3GetToken`, `yy_reduce`, `sqlite3VdbeExec`, `sqlite3RunParser` all have such a dispatch). `obo_perm` counts the dispatch in front of the cases. SQLite, lowest cycles at each of
-four link positions: 2052, 2083, 2067, 2060 -> 2014, 1985, 2038, 2035 M (-2.3%), instructions -0.2%, jumps taken 503 to 481 M; one more position, in the run over the 174 programs, gave only -0.4%. Over the 174 programs it is level: 30 change, same output, cycles +0.04%,
+four link positions: 2052, 2083, 2067, 2060 -> 2014, 1985, 2038, 2035 M (-2.3%), instructions -0.2%, jumps taken 503 to 481 M; two more positions gave less: -0.4% in the run over the 174 programs, and +1% in `scripts/quick.py` (1.28 to 1.29 of gcc -O3), so the gain is about 1 to 2% and smaller than what placement alone moves. Over the 174 programs it is level: 30 change, same output, cycles +0.04%,
 instructions 0.00%; the outliers (miniGMG, SIBsim4, `perimeter`, zlib) change sign from run to run, `perimeter` was slower by 1 to 2% in all three. Compile time the same. Dividing the frequency of a large table by 8 instead of by its entries is no better (2018, 2023, 2044, 2022).
 Test: `tests/hip/swcases.c`.
 
