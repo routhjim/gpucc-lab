@@ -255,8 +255,8 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
         if (nc > 0) src = copies;
         for (auto& r : crep) fprintf(stderr, "gpucc: clone: input %u: %s\n", t.tu_id, r.c_str());
         // then questions about a loop's counter, asked only where the answer changes (docs/rangecut.md)
-        std::string cut; std::vector<std::string> trep; gpucc_cut::Options co; co.edges = g_rangecut_mode & 1; co.groups = g_rangecut_mode & 2;
-        const int nr = fine && (g_rangecut_mode & 3) ? gpucc_cut::rewrite(src, cut, co, (g_vectorize_mode & 2) ? &trep : nullptr, &toks) : 0;
+        std::string cut; std::vector<std::string> trep; gpucc_cut::Options co; co.edges = g_rangecut_mode & 1; co.groups = g_rangecut_mode & 2; co.still = g_rangecut_mode & 4;
+        const int nr = fine && (g_rangecut_mode & 7) ? gpucc_cut::rewrite(src, cut, co, (g_vectorize_mode & 2) ? &trep : nullptr, &toks) : 0;
         if (nr > 0) src = cut;
         for (auto& r : trep) fprintf(stderr, "gpucc: rangecut: input %u: %s\n", t.tu_id, r.c_str());
         int n = fine ? gpucc_vec::rewrite(src, piece, vo, (g_vectorize_mode & 2) ? &rep : nullptr, &toks) : 0;
