@@ -6614,6 +6614,10 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
             O2_CHECK_KEEP(1u);
             O2_CHECK_LIVE(O2CHK_MEM);
         }
+        // Settled jumps (gpu_ir_jumps.cuh) go over ops whose results L says nobody reads: so here, where L still covers the code. The value pass below puts one
+        // register in the place of another (`cmp eax, 3` becomes `cmp esi, 3`) and does not enter that in L (until 01-01 the stage stood behind it: wrong code).
+        bool jumped = false;
+        if (round >= 1 && S != nullptr && (passes & 256u) && (sw2 & O2_SW_JUMPS)) jumped = ojt_stage(sy, ops, L, S, n, c_s, c_e);
         if (round <= 1) {
             if (round == 1 && S != nullptr && (passes2 & O2B_SPLIT)) { o2_unreach_stage(sy, lane, ops, n, L, P, S, c_s, c_e); sy.sync(); }
             // (after the value pass of round 0 has put every frame address into one `lea`; the one of this
@@ -6707,7 +6711,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                     }
                 }
                 sy.sync();
-                if (S != nullptr && (sw2 & O2_SW_JUMPS) && ojt_stage(sy, ops, L, S, n, c_s, c_e)) rem_late++;
+                if (jumped) rem_late++;
                 const uint32_t nsel = o2_ifconv_chunk(ops, L, n, c_s, c_e, nup, passes, passes2);
                 rem_late += nsel;
                 // A select reads all 64 bits of a register that nobody read so far (the arm's value in a fresh one): what was found above no longer
