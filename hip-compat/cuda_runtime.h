@@ -15,12 +15,22 @@ namespace cub = hipcub;
 // to expose code that relies on fresh allocations being zero.
 inline size_t gpucc_hip_last_req = 0;        // size of the most recent allocation request
 inline size_t gpucc_hip_live_bytes = 0;      // device bytes handed out by this process so far (frees not subtracted)
-// Test switch: GPUCC_TEST_FAIL_ALLOC=<k> makes the k-th device allocation of the process (counted
-// from 1) report out of memory without asking the device. This is how the out-of-memory report is
-// tested; the GPU's memory is never exhausted for a test (an over-committed device takes system
+// Test switches: GPUCC_TEST_FAIL_ALLOC=<k>[:<n>] makes n device allocations of the process, from the k-th
+// (counted from 1) on, report out of memory without asking the device; without :<n> all from the k-th on.
+// GPUCC_TEST_FAIL_LAUNCH=<k>[:<n>] does the same with kernel launches. This is how the out-of-memory paths
+// are tested; the GPU's memory is never exhausted for a test (an over-committed device takes system
 // memory with it).
-inline long gpucc_hip_alloc_seq = 0;
-inline long gpucc_hip_fail_at = -1;          // -1: environment not read yet
+#include <atomic>
+struct GpuccTestFail {
+    long from = 0, to = 0;                   // from 0: off
+    std::atomic<long> seq{0};
+    explicit GpuccTestFail(const char* name) {
+        const char* f = getenv(name); if (!f) return;
+        char* e = nullptr; from = strtol(f, &e, 10); if (from <= 0) { from = 0; return; }
+        to = *e == ':' ? from + atol(e + 1) : 0x7fffffffL;
+    }
+    bool now() { if (!from) return false; const long s = ++seq; return s >= from && s < to; }
+};
 // Test switch: GPUCC_TEST_FILL=<byte> fills every allocation, device and pinned host, with that byte: the code
 // gpucc writes must not depend on it (tests/hip/batch/run.sh).
 static inline int gpucc_hip_fill() {
@@ -29,8 +39,16 @@ static inline int gpucc_hip_fill() {
 }
 static inline hipError_t gpucc_hip_malloc(void** p, size_t n) {
     gpucc_hip_last_req = n;
-    if (gpucc_hip_fail_at < 0) { const char* f = getenv("GPUCC_TEST_FAIL_ALLOC"); gpucc_hip_fail_at = f ? atol(f) : 0; if (gpucc_hip_fail_at < 0) gpucc_hip_fail_at = 0; }
-    if (++gpucc_hip_alloc_seq == gpucc_hip_fail_at) { *p = nullptr; return hipErrorOutOfMemory; }
+    static GpuccTestFail test("GPUCC_TEST_FAIL_ALLOC");
+    if (test.now()) { *p = nullptr; return hipErrorOutOfMemory; }
+    // An over-committed device does not always refuse: it moves memory that others use into system memory, the desktop's
+    // too. So a large request that would not leave GPUCC_GPU_RESERVE_MB (default 256) free counts as refused (and is made
+    // again after a while, see gpucc_hip_wait_memory).
+    if (n >= ((size_t)16 << 20)) {
+        static const size_t reserve = []() { const char* r = getenv("GPUCC_GPU_RESERVE_MB"); return (r && *r ? (size_t)strtoul(r, nullptr, 10) : (size_t)256) << 20; }();
+        size_t fr = 0, tot = 0;
+        if (hipMemGetInfo(&fr, &tot) == hipSuccess && fr < n + reserve) { *p = nullptr; return hipErrorOutOfMemory; }
+    }
     hipError_t e = hipMalloc(p, n);
     if (e == hipSuccess) gpucc_hip_live_bytes += n;
 #ifdef GPUCC_ZERO_MALLOC
@@ -96,6 +114,15 @@ static inline void gpucc_hip_fail_note(hipError_t err) {
     else fprintf(stderr, "gpucc: gpucc processes take turns on the GPU (GPUCC_GPU_LOCK); programs that use the GPU directly do not, unless they are run under the same lock\n");
 }
 #define GPUCC_CUDA_FAIL_NOTE(err) gpucc_hip_fail_note(err)
+// A call that the device had no memory for: wait and say whether to try again. Other programs often need the
+// memory for a moment only. Six tries, 7.7 s in all.
+static inline bool gpucc_hip_wait_memory(hipError_t err, int tries) {
+    static const unsigned ms[] = { 200, 500, 1000, 2000, 4000 };
+    if (err != hipErrorOutOfMemory || tries >= 5) return false;
+    usleep(ms[tries] * 1000u);
+    return true;
+}
+#define GPUCC_CUDA_TRY_AGAIN(err, tries) gpucc_hip_wait_memory(err, tries)
 #define cudaFreeHost hipHostFree
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync
