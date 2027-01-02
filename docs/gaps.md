@@ -330,6 +330,30 @@ Also nothing: voting between equal tests of a program, known names (`exit`, `fpr
 
 An earlier build let functions grow past the places reserved for them and ended in GPU page faults (2027-01-01 15:49): whoever changes how long a function may become asks `vr_span`, both when reserving and when filling.
 
+## SQLite: what is left, counted again (2027-01-01 evening, dev ceadb6b)
+
+Exact counts (`scripts/gccstudy/step.c`, `exactdiff.py`), million instructions, gcc -O3 / gpucc 4029 / 5068. What we have more: in the frame across calls 196, branches 138, repeated 115, arithmetic 105, entry and exit 104, addresses 78, moves 65,
+calls 56, compares 51, other frame accesses 49, extensions 49, loads 44, stores 28. Register moves are no longer a cause of their own (460 against 395; followed through the code, 9 are dead and 10 could be propagated away). By function: `sqlite3RunParser`
+161, `quickscan` 98 (shell.c), `yy_reduce` 86, `sqlite3VdbeExec` 64, `sqlite3VdbeAddOp3` 47, `sqlite3GetToken` 43; the rest are functions gcc takes in.
+
+**Frequencies in a `switch`** (`GPUCC_BLOCKORDER=2`, the default; 1: as before). The dispatch stands behind its cases, so its jumps went backward: the stage for the order of the blocks took every case for a loop, no frequency reached any of them, and loops
+inside cases kept their test at the top with a jump at the bottom (`sqlite3GetToken`, `yy_reduce`, `sqlite3VdbeExec`, `sqlite3RunParser` all have such a dispatch). `obo_perm` counts the dispatch in front of the cases. SQLite, lowest cycles at each of
+four link positions: 2052, 2083, 2067, 2060 -> 2014, 1985, 2038, 2035 M (-2.3%), instructions -0.2%, jumps taken 503 to 481 M; two more positions gave less: -0.4% in the run over the 174 programs, and +1% in `scripts/quick.py` (1.28 to 1.29 of gcc -O3), so the gain is about 1 to 2% and smaller than what placement alone moves. Over the 174 programs it is level: 30 change, same output, cycles +0.04%,
+instructions 0.00%; the outliers (miniGMG, SIBsim4, `perimeter`, zlib) change sign from run to run, `perimeter` was slower by 1 to 2% in all three. Compile time the same. Dividing the frequency of a large table by 8 instead of by its entries is no better (2018, 2023, 2044, 2022).
+Test: `tests/hip/swcases.c`.
+
+Tried and left out: a jump table for up to 8 entries per case (gcc's limit; now 4, `jtab_density`). `quickscan` has 9 cases over 63 values and runs through compares. SQLite: instructions -1.4%, cycles between -0.6% and +0.7%; 11 of 174 programs change, mean +0.02%.
+
+Open, with what they are worth at most:
+- **The register stage guesses frequencies by its own, much cruder rule** (`vr_freq` in `gpu_ir_vreg.cuh`: a factor of 4 per loop, half per arm, every case of a jump table 1/64). Values across calls and saves are 300 M of the gap. The rules of the block order (`obo_prob`,
+  `obo_perm`) would serve there too. They must then be the same on the host and the GPU (`vreg_host` compares both), so in integers: probabilities from a table instead of `expf`, frequencies in fixed point. In that stage each entry of a jump table is a block of its own,
+  and weights may not pass 64 times the entry (sums of 32 bits).
+- **Addresses of locals in callee-saved registers**: `sqlite3RunParser` keeps `lea -0x9d0(%rbp)` in R12 over its whole loop (an argument of functions taken in), 14 M accesses through it and 9 M moves, and has three values in the frame for it. Accesses could name the frame
+  directly and arguments be made anew. About 40 M; no other hot function of SQLite does it.
+- **Addresses made in front of a loop that are used behind it, or in one arm**: `sqlite3RunParser` computes `&yy_default[x]` and `&yy_shift_ofst[x]` for a loop that runs once, 20 M.
+- `lea table(%rip)`: 129 M, needed as long as the code must fit position-independent programs.
+- `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M.
+
 ## Measured and left out
 
 - **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
