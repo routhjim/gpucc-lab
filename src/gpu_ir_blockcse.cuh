@@ -37,9 +37,10 @@ __device__ __forceinline__ uint32_t o2u_form(const IrOp& o) {
         case IR_ADD_RR64: case IR_SUB_RR64: case IR_AND_RR64: case IR_OR_RR64: case IR_IMUL_RR64:
         case IR_ADD_RR32: case IR_SUB_RR32: case IR_AND_RR32: case IR_OR_RR32: case IR_IMUL_RR32: return 3u;
         case IR_ADD_RI64: case IR_SUB_RI64: case IR_AND_RI64: case IR_OR_RI64: case IR_ADD_RI32: case IR_SUB_RI32: case IR_AND_RI32: case IR_OR_RI32:
-        case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: return 4u;
+        case IR_XOR_RI64: case IR_XOR_RI32: case IR_SHL_I64: case IR_SHR_I64: case IR_SAR_I64: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: return 4u;
+        case IR_IMUL_RRI64: case IR_IMUL_RRI32: return 6u;       // (x / 10000 and x % 10000: the quotient once)
         case IR_LEA_IDX: return ir_has_idx(o) && o.r2 != RBP && o.r2 != RSP && ir_idx_reg(o) != RBP ? 5u : 0u;
-        case IR_LEA: return o.r2 != RBP && o.r2 != RSP ? 6u : 0u;
+        case IR_LEA: return !ir_has_idx(o) && o.r2 != RBP && o.r2 != RSP ? 6u : 0u;
         default: return 0u;
     }
 }
@@ -58,7 +59,7 @@ __device__ __noinline__ bool o2u_number(const IrOp* ops, uint32_t* __restrict__ 
         if (f == 1u && o.r1 < 16u && o.r2 < 16u) { vn[o.r1] = vn[o.r2]; rl[o.r1] = rl[o.r2]; continue; }
         if (f == 2u) { a = vn[o.r2 & 15u]; len = (o.op == IR_MOV_RR32 ? 0u : 1u) + rl[o.r2 & 15u]; }   // (a copy costs nothing: `mov; add` is one lea)
         else if (f == 3u) { a = vn[o.r1 & 15u]; b = vn[o.r2 & 15u]; len += rl[o.r1 & 15u] + rl[o.r2 & 15u]; }
-        else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
+        else if (f == 4u) { a = vn[o.r1 & 15u]; c = (o.op == IR_SHL_I64 || o.op == IR_SHR_I64 || o.op == IR_SAR_I64 || o.op == IR_SHL_I32 || o.op == IR_SHR_I32 || o.op == IR_SAR_I32) ? o.r2 : (uint32_t)im; len += rl[o.r1 & 15u]; }
         else if (f == 5u) { a = vn[o.r2 & 15u]; b = vn[ir_idx_reg(o)]; c = (uint32_t)im; key |= (uint32_t)ir_idx_scale(o) << 8; len += rl[o.r2 & 15u] + rl[ir_idx_reg(o)]; }
         else if (f == 6u) { a = vn[o.r2 & 15u]; c = (uint32_t)im; len += rl[o.r2 & 15u]; }
         else if (o.op == IR_MOV_RM64 && o.r2 == RBP && !ir_has_idx(o) && im < -(int64_t)frame0 && (o.flags & 0x30u) == 0u) { f = 7u; a = hver; c = (uint32_t)im; }   // a hoisted value: no address leads there
