@@ -14,6 +14,10 @@ Figures (2027-01-01, 174 programs): the first version changed 101 programs, mean
 and the empty ops that align it ran in every round, because the test still fell into it. Repaired (`OBO_MANY`); then on 15 chosen programs: heapsort -12.1%, Treesort -7.0%, nbench -2.1%,
 Lua -1.0%, SQLite -0.2%, ks level, none above +0.5%. SQLite: compile time the same, code +0.8%.
 
+All 174 programs with the repaired version (before the merge with value numbering): 103 change, instructions -0.34%, none above +0.5%; cycles +0.83% on a busy machine, median of the changed ones +0.1%.
+The twelve worst in cycles run again one at a time: -0.44%, eight of them level or faster. Open: heapsort (-12% instructions, cycles -2.6, -2.3, +10.2, +7.3% in four runs) and Olden mst (+19.6, then +9.2% at -0.5% instructions):
+look at where the copied tests put the branches.
+
 **What the scan says about the 5.0 points of `docs/causes.md`**: the classical small forms add up to about 1.5 points. The rest of the extra compares and branches
 is code that runs more often: loops gcc writes out or turns into something else, conditions it joins. Largest: both Dhrystones (Func2, Proc0, Proc2), dt (gcc runs its loop two elements at a time),
 yacr2 `SegmentFree`, ks, llubenchmark, Treesort `Insert`, enc-pc1, `ack`.
