@@ -564,7 +564,7 @@ struct FuncCompilerT {
     __device__ inline uint32_t pgo_inline_rule(int32_t callee, uint32_t callee_toks) const {
         if (!(env->prof.mode & 2u) || !(env->prof.use & PROF_USE_INLINE)) return 0u;
         const bool caller_hot = pgo_heat >= PROF_HEAT_WARM;
-        if (pgo_heat != 0 && !caller_hot && callee_toks > env->prof.inl_cold_toks) return 1u;
+        if (env->prof.inl_cold_toks && pgo_heat != 0 && !caller_hot && callee_toks > env->prof.inl_cold_toks) return 1u;
         const ProfEnt* ce = prof_fn_ent(*env, (uint32_t)callee);
         const bool callee_hot = prof_inline_hot(env->prof, ce);
         if (callee_toks > inl5_max_toks(env->compile_flags) && !(caller_hot && callee_hot)) return 1u;
@@ -3776,14 +3776,14 @@ struct FuncCompilerT {
                         // Copies of a recursive function inside itself, the same number of levels everywhere. Not
                         // into other functions, and not from within another inlined body (which would multiply them).
                         rej = 6;
-                        if (self_n != 0u && direct_sym == (int32_t)func_sym_id && !inl5_chunk && pgo_rule != 1u &&
+                        if (self_n != 0u && direct_sym == (int32_t)func_sym_id && !inl5_chunk &&
                             inline_depth < inl5_self_levels(env->compile_flags, callee_toks + 1u, self_n)) {
                             rej = -1;
                             for (uint32_t i = 0; i < inline_depth; i++) if (inl_active[i] != direct_sym) rej = 6;
                         }
                     }
                     else if (inl5_toks + callee_toks > lim) rej = 4;
-                    else if (pgo_rule == 1u || (!once && (((uint64_t)hs.val >> 61) & 1ull) != 0ull)) rej = 7;
+                    else if ((pgo_rule == 1u && !once && !always) || (!once && (((uint64_t)hs.val >> 61) & 1ull) != 0ull)) rej = 7;
                     else if (tab_n && !inl5_in_loop()) rej = 7;            // every copy brings its own table: only where it pays
                     else if (pgo_rule != 2u && !always && !once && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;

@@ -121,7 +121,7 @@ column; the variables in the third column override them.
 
 | Bit | Consumer | Knobs and defaults | Target-table field |
 |---|---|---|---|
-| 1 | **Inlining by heat** | `GPUCC_PGO_INLINE_TOKS=384`, `GPUCC_PGO_INLINE_BUDGET=8192`, `GPUCC_PGO_INLINE_WORK=64`, `GPUCC_PGO_HEAVY=1024`, `GPUCC_PGO_COLD_TOKS=24` | `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks` |
+| 1 | **Inlining by heat** | `GPUCC_PGO_INLINE_TOKS=384`, `GPUCC_PGO_INLINE_BUDGET=8192`, `GPUCC_PGO_INLINE_WORK=64`, `GPUCC_PGO_HEAVY=0`, `GPUCC_PGO_COLD_TOKS=0` | `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks` |
 | 2 | **Alignment of hot loop heads** (acts in functions that get no loop alignment from the target: all of them for `generic`, those over `loop_align_max_ops` for `znver4`) | `GPUCC_PGO_LOOP_ALIGN=16`, `GPUCC_PGO_ALIGN_MIN_TRIP=4` | `hot_loop_align`, `loop_align_min_trip` |
 | 4 | **Biased `if`s stay branches** | `GPUCC_PGO_BIAS=95` (percent) | `cmov_max_ops` decides what may become a conditional move; `branch_bias_keep` |
 
@@ -132,13 +132,13 @@ column; the variables in the third column override them.
   events per call), may be inlined up to `GPUCC_PGO_INLINE_TOKS` tokens, loops included, into callers that
   are hot or warm; such callers get the budget `min(GPUCC_PGO_INLINE_BUDGET, 256 + 7 x own tokens)` and are
   not held to the "only inside a loop" limit;
-* a function whose calls each do at least `GPUCC_PGO_HEAVY` counted events (a loop over a whole buffer)
-  is not inlined at all: the call costs nothing next to the loop, and the loop gets better registers in
-  a function of its own than as a part of its caller;
-* a function that is cold or never ran is inlined, and inlines others, only up to `GPUCC_PGO_COLD_TOKS`
-  tokens. This is what makes the code smaller, and it is the one rule that can cost speed when the
-  program is later run on something the profile did not cover (see the train/test table);
-  `GPUCC_PGO_COLD_TOKS=96` turns it off.
+* nothing that a plain compile inlines is refused because of the profile. In particular a function with one call place in its file
+  goes into its caller whether the profile calls it hot, cold or never run.
+
+Two rules that inline less were the default until 2027-01-01 and are now off, since a later run on other data paid for them (the
+train/test table below was made with them): `GPUCC_PGO_COLD_TOKS=24` lets a cold or never-run function be inlined, and inline others,
+only up to that many tokens, which makes the code smaller (SQLite -10%, Lua -10%); `GPUCC_PGO_HEAVY=1024` never inlines a
+function whose calls each do that many counted events.
 
 **Alignment**: the code generator puts a two-bit alignment code on the IR op of a hot loop's back edge
 (`IrOp.flags` bits 6-7); `lower_x86_warp` pads the target of such a jump with multi-byte NOPs. The padding
