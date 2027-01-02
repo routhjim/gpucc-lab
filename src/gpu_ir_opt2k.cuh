@@ -64,6 +64,12 @@
 #define O2K_ALL  (O2K_COPY | O2K_SWAP | O2K_MEM | O2K_IMM | O2K_ADDR | O2K_IFC | O2K_EXT)
 // Longest arm (in ops) that o2k_ifc can run unconditionally; the target table's cmov_max_ops lowers it.
 #define O2K_IFC_MAX 4u
+#define O2H_SWAP  0x08u     // bits of the `tgt` word, GPUCC_LATE2 (gpu_ir_latefold2.cuh)
+#define O2H_WIDTH 0x10u
+#define O2H_BLSR  0x20u
+#define O2H_MULSH 0x40u
+#define O2H_COPY  0x80u
+#define O2H_ALL   0xF8u
 
 __host__ __device__ __forceinline__ uint32_t o2k_bit(bool xm, uint8_t r) { return xm ? o2_x(r) : O2_G(r); }
 
@@ -119,7 +125,7 @@ __host__ __device__ __forceinline__ bool o2k_zx32_def(const IrOp& q) {
         case IR_MOV_RM32: case IR_MOVZX_RM8: case IR_MOVZX_RM16: case IR_MOVZX_RR8: case IR_MOVZX_RR16:
         case IR_MOV_RI32: case IR_SETCC: case IR_ROL32_I: case IR_BSWAP32: case IR_POPCNT32:
         case IR_ADD_RM32: case IR_OR_RM32: case IR_AND_RM32: case IR_SUB_RM32: case IR_XOR_RM32: case IR_IMUL_RM32:
-        case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI32:
+        case IR_LEA32: case IR_SHL_I32: case IR_SHR_I32: case IR_SAR_I32: case IR_IMUL_RRI32: case IR_BZHI32: case IR_BLSR32:
             return true;
         case IR_MOV_RI64: return q.imm <= 0xFFFFFFFFull;
         default: return false;
@@ -130,7 +136,7 @@ __host__ __device__ __forceinline__ bool o2k_zx32_def(const IrOp& q) {
 // Runs twice: with apply == false it only decides, with apply == true it repeats the same walk and
 // writes (no list of ops to keep in between). Returns whether the rewrite is possible / was done.
 __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e,
-                                         uint32_t i, bool apply) {
+                                         uint32_t i, bool apply, bool over = false) {
     const IrOp o = ops[i];
     const bool xm = (o.op == IR_MOVAPS_XX), z32 = (o.op == IR_MOV_RR32);
     const uint8_t B = o.r1, A = o.r2;
@@ -159,6 +165,16 @@ __host__ __device__ inline bool o2k_copy(IrOp* ops, uint32_t* L, uint32_t n, uin
                 lastu = k;
                 if (dq.def & bA) { dead = true; break; }
                 if (dq.def & bB) b_gone = true;
+            } else if (over && !xm && (dq.use & bA) && (dq.def & bA)) {
+                // `mov A,[A + ..]`, an extension in place (O2H_COPY, gpu_ir_latefold2.cuh): it reads B, and what the copy read dies here
+                IrOp t = q;
+                if (q.r2 == A) t.r2 = B;
+                if (ir_has_idx(q) && ir_idx_reg(q) == A) t.aux = ir_mk_idx(B, ir_idx_scale(q));
+                if (b_gone || ((dq.use | dq.def) & bB)) return false;
+                const O2Du e = o2_du(t);
+                if (e.use != ((dq.use & ~bA) | bB) || e.def != dq.def || (dq.prop & (O2P_BRANCH | O2P_CALL | O2P_STOP))) return false;
+                if (apply) ops[k] = t;
+                lastu = k; dead = true; break;
             } else if (dq.use & bA) {
                 IrOp t;
                 if (b_gone || (dq.def & bA) || ((dq.use | dq.def) & bB) || !o2k_ren(q, dq, A, B, xm, t)) return false;
@@ -449,7 +465,7 @@ __host__ __device__ inline uint32_t o2k_find_def(const IrOp* ops, uint32_t c_s, 
 // The op that computes the base (index) register is folded into the operand and removed when op i is
 // the only reader of what it computed: nothing reads the register in between, and behind op i it is
 // dead or op i has rewritten it. An `add` or `shl` that goes had to leave EFLAGS dead.
-__host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i) {
+__host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t i, bool swap) {
     const IrOp o = ops[i];
     const bool is_lea = (o.op == IR_LEA);
     const bool st_g = (o.op == IR_MOV_MR64 || o.op == IR_MOV_MR32 || o.op == IR_MOV_MR16 || o.op == IR_MOV_MR8);
@@ -476,6 +492,12 @@ __host__ __device__ inline bool o2k_addr(IrOp* ops, const uint32_t* L, uint32_t 
     bool chg = false;
     for (int rep = 0; rep < 4; rep++) {
         bool step = false;
+        if (swap && idx && sc == 0u && base < 16u && base != RSP && base != RBP && base != other && X != base && X != RSP) {
+            // [b + x] with b = y << 1..3 made for it (O2H_SWAP, gpu_ir_latefold2.cuh): the two change places, and the shift goes into the scale below
+            uint32_t dm = 0u;
+            const uint32_t j = o2k_find_def(ops, c_s, i, base, dm);
+            if (j != 0xFFFFFFFFu && ops[j].op == IR_SHL_I64 && ops[j].r1 == base && (ops[j].r2 & 63u) - 1u < 3u) { const uint8_t t = base; base = X; X = t; }
+        }
         if (base < 16u && base != RSP && base != RBP && base != other && !(idx && X == base) &&
             (!(lo & O2_G(base)) || (udef & O2_G(base)))) {
             uint32_t dm = 0u;
@@ -998,7 +1020,8 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
         if (o.op == IR_NOP) continue;
         const uint32_t lo = (i + 1u < n) ? L[i + 1u] : O2_ALL;
         if (o.op == IR_MOV_RR64 || o.op == IR_MOV_RR32 || o.op == IR_MOVAPS_XX) {
-            if ((passes2 & O2K_COPY) && o2k_copy(ops, L, n, c_s, c_e, i, false)) { o2k_copy(ops, L, n, c_s, c_e, i, true); nchg++; continue; }
+            const bool over = (tgt & O2H_COPY) != 0u;
+            if ((passes2 & O2K_COPY) && o2k_copy(ops, L, n, c_s, c_e, i, false, over)) { o2k_copy(ops, L, n, c_s, c_e, i, true, over); nchg++; continue; }
             // the restore of a saved value
             if ((passes2 & O2K_SWAP) && o.op != IR_MOV_RR32 && !(o.flags & 0x31u)) {
                 const bool xm = (o.op == IR_MOVAPS_XX);
@@ -1025,7 +1048,7 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
             }
         }
         if ((passes2 & O2K_EXT) && o2k_ext(ops, L, n, c_s, i)) nchg++;
-        if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i)) nchg++;
+        if ((passes2 & O2K_ADDR) && o2k_addr(ops, L, n, c_s, i, (tgt & O2H_SWAP) != 0u)) nchg++;
         if ((passes2 & (O2K_MEM | O2K_IMM)) && o2k_fold(ops, L, n, c_s, c_e, i, passes2, frame_ren)) nchg++;
         if (late) o2f_op(ops, L, n, c_s, c_e, i, tgt);
     }

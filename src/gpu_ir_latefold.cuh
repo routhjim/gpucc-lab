@@ -719,10 +719,13 @@ __host__ __device__ inline bool o2f_ext2(IrOp* ops, const uint32_t* L, uint32_t 
     return true;
 }
 
+#include "gpu_ir_latefold2.cuh"
+
 __host__ __device__ inline void o2f_op(IrOp* ops, uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t tgt) {
     const uint32_t sw = O2_TGT_FOLD(tgt);
     if (sw & O2F_FACTS) o2f_ext2(ops, L, n, c_s, i);
     if (sw & O2F_STFWD) o2f_stfwd(ops, L, c_s, i);
+    if (tgt & O2H_ALL) o2h_op(ops, L, n, c_s, c_e, i, tgt);
     const uint8_t op = ops[i].op;
     switch (op) {
         case IR_MOV_RR64: case IR_MOV_RR32:
