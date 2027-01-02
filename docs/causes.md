@@ -41,10 +41,10 @@ source dead and then changed 0.8, zero extension of itself 0.8, source dead and 
 **Addresses in the operand** (`GPUCC_ABSADDR=0` switches it off; `FE_NONPIE`, `IR_ABSMEM`, `src/gpu_ir_ripmem.cuh`). `mov table(,%rcx,4)` in place of `lea table(%rip),R; mov (R,%rcx,4)`, where gcc does it too: no `-fPIC`, `-fPIE`, `-pie`, `-static-pie`, `-shared`,
 not the kernel model, and the system's gcc makes fixed programs by default (asked once, kept in `~/.cache/gpucc/default-pie`) or `-fno-pie` is given. Objects then link where gcc's do and no longer in a `-pie` program without `-fPIE`. Variables of
 other files are reached directly as well; weak names and functions of other files still come from the table of addresses (a function of a library must have one address everywhere, and `lea f(%rip)` does not give that; `tests/hip/pic.sh` shows it).
-`GPUCC_ABSADDR=0` against on, 174 programs: instructions -1.2%; best sieve -18, 3des -15, aha -12, dijkstra and typeset about -10%. docs/gaps.md had left it out after looking at SQLite and zstd.
+`GPUCC_ABSADDR=0` against on, 174 programs, all with the same output: instructions -1.14%; best sieve -17, 3des -15, aha -14, typeset -12%; worse huffbench +7.8, AMGmk +3.4, hash +2.1%, not looked into. docs/gaps.md had left it out after looking at SQLite and zstd.
 
 **Value numbering over blocks** (`GPUCC_GVN=0` switches it off; `src/gpu_ir_gvn.cuh`, on functions of up to 12000 IR ops, no compile time that could be measured on sqlite3.c: 1.00 to 1.03 s on and off). How it finds what is known at a label is described in the file. Also there:
-32-bit operations see through extensions, extensions that change nothing go, and every `lea` of an object and every constant has one number. 174 programs: instructions -0.4% on top, 63 of them by more than 0.5% with the addresses; best url -15, imp -12, fourinarow -11%.
+32-bit operations see through extensions, extensions that change nothing go, and every `lea` of an object and every constant has one number. 174 programs: -1.49% for both together, 54 of them by more than 0.5%, 6 worse by as much (CoMD +1.8% from this one); best url -15, imp -14, bmm -8%.
 `GPUCC_GVN=2` and `3` keep values that save less: the same mean, but 28 programs over 0.5% worse instead of 12 (a value of one operation costs a copy or a register), so 1 is the default.
 
 **Measured and left out: the block order for functions that access a global by name.** The op of `GPUCC_RIPMEM` is unknown to `src/gpu_ir_blockorder.cuh`, which leaves every function alone that holds one, by accident. Letting it in (one condition in `obo_stage`):
@@ -53,7 +53,8 @@ function costs two taken jumps in every round); then it is worth 1 to 2% on the 
 
 With these two (and the block order, which hardly changes counts) the table reads, without vectors: 42.0 -> 36.8 points; repeated 2.9 -> 1.3, in loops 2.1 -> 1.3, addresses 2.8 -> 1.6, moves 5.9 -> 5.6, arithmetic 4.4 -> 3.9, extensions 3.4 -> 3.4.
 
-CYCLES
+Cycles were measured on 24 programs only (the largest changes in both directions and the big ones), not on all 174: mean -0.7%, instructions -4.9%. imp -14, 3des, url, obsequi, aha and SPASS about -5, typeset -3, lua -1.7, zstd -0.2, zlib +0.5, SQLite +1.7, bmm +2.9%.
+bisort and hash came out between -9 and +27% in repeated runs of the same two programs with the same instructions, so nothing can be said about them. A `lea` is cheap: sieve runs 17% fewer instructions in 1% fewer cycles.
 
 ## Left, in order, and how it could be built
 
