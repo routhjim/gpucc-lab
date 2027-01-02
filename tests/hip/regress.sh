@@ -579,6 +579,11 @@ done
 GPUCC_PGO=0 $R 60 $G -fprofile-use=$W/prof.prof -c tests/hip/prof.c -o $W/prof.use0.o >/dev/null 2>&1; $R 60 $G -c tests/hip/prof.c -o $W/prof.def.o >/dev/null 2>&1
 objcopy -O binary --only-section=.text $W/prof.use0.o $W/prof.use0.text 2>/dev/null; objcopy -O binary --only-section=.text $W/prof.def.o $W/prof.def.text 2>/dev/null
 [ -s $W/prof.def.text ] && cmp -s $W/prof.use0.text $W/prof.def.text && ok "profile-use: consumers off = plain compile" || bad "profile-use: consumers off = plain compile"
+# and with them on, a compile with a profile inlines no less than a plain one (functions with one call place, cold and heavy callees)
+rm -f $W/po.*; $R 60 $G -fprofile tests/hip/prof_once.c -o $W/po.inst >/dev/null 2>&1; GPUCC_PROFILE_FILE=$W/po.prof $W/po.inst > $W/po.a 2>&1
+$R 60 $G -fprofile-use=$W/po.prof tests/hip/prof_once.c -o $W/po.use >/dev/null 2>&1; $W/po.use > $W/po.b 2>&1; $R 60 $G tests/hip/prof_once.c -o $W/po.def >/dev/null 2>&1
+n=$(objdump -d $W/po.def 2>/dev/null | grep -c 'call.*<\(cold_once\|heavy_once\|never_once\|small\)>'); m=$(objdump -d $W/po.use 2>/dev/null | grep -c 'call.*<\(cold_once\|heavy_once\|never_once\|small\)>')
+[ -s $W/po.prof ] && [ -s $W/po.a ] && cmp -s $W/po.a $W/po.b && [ "$m" -le "$n" ] && ok "profile-use: inlines what a plain compile does" || bad "profile-use: inlines what a plain compile does ($n, $m calls)"
 # The local-aggregate and frame tests again without opt2 (what the code generator emits must be right on
 # its own, and the older register promotion then sees it), and with the frame kept (GPUCC_OPT2 bit 25 off).
 for v in "GPUCC_OPT2=0" "GPUCC_OPT2=0xFDFFFFFF"; do

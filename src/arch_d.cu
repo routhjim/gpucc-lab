@@ -1935,13 +1935,14 @@ __global__ void k_classify_trivial(
         uint32_t facts = is_si ? 0u : (uint32_t)INLF_NO_INLINE;
         if (tlen < 4u || __ldg(f_kind + body_s) != TK_LBRACE) facts |= INLF_SHAPE;
         // -fprofile-use, inlining by heat (docs/profile.md): a function the profile ranks hot or warm may
-        // be larger and may contain loops; one that is cold or never ran is inlined only when tiny.
+        // be larger and may contain loops. Whatever a plain compile inlines is inlined with a profile too, unless
+        // GPUCC_PGO_COLD_TOKS or GPUCC_PGO_HEAVY (both off by default) ask for less.
         uint32_t pgo_max = inl5_max_toks(env.compile_flags);
         bool pgo_hot = false;
         if ((env.prof.mode & 2u) && (env.prof.use & PROF_USE_INLINE)) {
             const ProfEnt* pe = prof_find(env.prof, prof_site_key(env.syms[sid].name_hash, PROF_K_FN, 0u, 0u));
             if (prof_inline_hot(env.prof, pe)) { pgo_hot = true; if (env.prof.inl_hot_toks > pgo_max) pgo_max = env.prof.inl_hot_toks; }
-            else if (pe && pe->heat < PROF_HEAT_WARM && pgo_max > env.prof.inl_cold_toks) pgo_max = env.prof.inl_cold_toks;
+            else if (pe && env.prof.inl_cold_toks && pe->heat < PROF_HEAT_WARM && pgo_max > env.prof.inl_cold_toks) pgo_max = env.prof.inl_cold_toks;
             // one call of it does so much (a loop over a whole buffer) that the call costs nothing, and the
             // loop gets better registers in a function of its own than as part of its caller
             if (pe && env.prof.inl_heavy && pe->bias >= env.prof.inl_heavy) pgo_max = 0u;
@@ -1973,7 +1974,7 @@ __global__ void k_classify_trivial(
         }
         if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
         // the only call in the file: the copy replaces the function, so the code does not grow
-        bool once = !is_ext && !(d_job_alive[jid] & JA_CALL2) && !pgo_hot && !(env.prof.mode & 3u) && !(env.tgt.fe_off & FE_NO_ONCE_INLINE) && tlen <= INL5_ONCE_TOKS;
+        bool once = !is_ext && !(d_job_alive[jid] & JA_CALL2) && !(env.prof.mode & 1u) && !(env.tgt.fe_off & FE_NO_ONCE_INLINE) && tlen <= INL5_ONCE_TOKS;
         bool once_only = once && tlen > pgo_max;      // too long for any other reason
         if (once_only) pgo_max = INL5_ONCE_TOKS;
         uint32_t self_n = 0u;

@@ -109,8 +109,8 @@
     X(inline_hot_max_toks, 384, 384, "profile: largest body of a hot or warm function inlined")        \
     X(inline_hot_budget, 8192, 8192, "profile: callee tokens a hot or warm function may absorb")       \
     X(inline_short_call, 64, 64, "profile: a call doing at most this many counted events is short")    \
-    X(inline_heavy_call, 1024, 1024, "profile: a function doing this many events per call is never inlined") \
-    X(inline_cold_max_toks, 24, 24, "profile: largest body inlined into or from cold code")            \
+    X(inline_heavy_call, 0, 0, "profile: a function doing this many events per call is never inlined (0: no such rule)") \
+    X(inline_cold_max_toks, 0, 0, "profile: largest body inlined into or from cold code (0: as elsewhere)") \
     X(hot_loop_align, 16,   16, "profile: alignment of hot loop heads in functions without loop_align")           \
     X(loop_align_min_trip, 4, 4, "profile: a loop is aligned from this many passes per entry on")      \
     X(branch_bias_keep, 95, 95, "profile: an `if` this many percent one-sided stays a branch")
