@@ -810,6 +810,7 @@ TARGET_CHECK_PROGRAMS="zlib lua mbedtls sqlite" tests/hip/target_check.sh $G > $
 # provoked by the test switch that fails one allocation; the GPU's memory is never used up for a test.
 GPUCC_RUN_LOG= GPUCC_TEST_FAIL_ALLOC=7 $R 60 $G -c tests/hip/leaf.c -o $W/oom.o >$W/oom.log 2>&1; rc=$?
 [ $rc != 0 ] && [ $rc != 124 ] && grep -q "GPU out of memory: the failed request was for [0-9]* bytes" $W/oom.log && grep -q "MB free of" $W/oom.log && ok "out-of-memory report" || bad "out-of-memory report"
+gf=$(tests/hip/gpufail.sh "$G" 60 2>&1) && ok "GPU calls that fail: $(echo "$gf" | tail -1)" || { bad "GPU calls that fail"; echo "$gf" | head -5; }
 # The start-up guard: a crash of the GPU run-time while it starts (provoked by the test switch, 20 ms
 # into the start), or a start that never finishes, makes gpucc start again once, and the compile succeeds.
 rm -f $W/rt.o; GPUCC_TEST_RT_CRASH=20 $R 60 $G -c tests/hip/leaf.c -o $W/rt.o >$W/rt.log 2>&1; rc=$?
