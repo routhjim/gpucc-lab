@@ -308,6 +308,8 @@ struct X64Asm {
     }
     __device__ __forceinline__ void mark_align(uint32_t, uint8_t) {}   // only the IR recorder keeps alignment requests
     __device__ __forceinline__ void mark_biased(uint32_t) {}
+    __device__ __forceinline__ void mark_odds(uint32_t, uint32_t) {}
+    __device__ __forceinline__ void mark_weight(uint32_t, uint32_t) {}
     __device__ __forceinline__ void mark_cold(uint32_t) {}     // cgfix (IR recorder only)
     // -fprofile counter: `add qword [rip + .data + data_off], 1` (IR_PROF_INC)
     __device__ __forceinline__ void prof_inc(uint32_t data_off) {

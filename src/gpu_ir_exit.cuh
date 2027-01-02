@@ -93,7 +93,7 @@ __device__ __noinline__ uint32_t o2e_plan(const IrOp* __restrict__ ops, uint32_t
         const IrOp j = ops[i];
         if (j.r1 > 15u || (j.flags & 0x30u) || j.aux != 0u) break;
         const uint32_t tgt = (uint32_t)j.imm;
-        IrOp x[4], ret{}; uint32_t nx = 0u, behind = 0u, cont = 0u; uint8_t cc = 0;
+        IrOp x[4], ret{}; uint32_t nx = 0u, behind = 0u, cont = 0u; uint8_t cc = 0, odds = j.r2;
         if (tgt <= i || tgt >= n) break;
         bool form = false;
         if (o2e_path(ops, n, i + 1u, cdef, x, nx, ret, behind)) {
@@ -106,7 +106,7 @@ __device__ __noinline__ uint32_t o2e_plan(const IrOp* __restrict__ ops, uint32_t
             // `jcc exit`: the slots up to the next op of the body
             uint32_t k = i + 1u;
             while (k < n && k < O2E_WIN && o2e_nop(ops[k]) && !(ops[k].flags & 1u)) k++;
-            form = true; win = cont = k; cc = (uint8_t)(j.r1 ^ 1u);
+            form = true; win = cont = k; cc = (uint8_t)(j.r1 ^ 1u); odds = ir_odds_inv(odds);
         }
         if (!form) { win = 0u; break; }
         no = 0u;
@@ -125,7 +125,7 @@ __device__ __noinline__ uint32_t o2e_plan(const IrOp* __restrict__ ops, uint32_t
         if (!dead) { win = 0u; break; }
         (void)fi;
         out[no++] = f;
-        out[no++] = IrOp{IR_JCC, cc, 0, 1u, 0u, 0ull};      // (target filled in below)
+        out[no++] = IrOp{IR_JCC, cc, odds, 1u, 0u, 0ull};      // (target filled in below)
         for (uint32_t k = 0; k < nx; k++) out[no++] = x[k];
         out[no++] = ret;
         out[1].imm = (uint64_t)no; out[1].flags = 0u;

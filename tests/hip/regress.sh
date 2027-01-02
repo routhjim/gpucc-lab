@@ -561,7 +561,7 @@ for t in prof prof_enc prof_as loops loopopt mayflags cgoto mathloops coldmix; d
   fi
   [ $r = 0 ] && ok "profile: $t instrumented" || bad "profile: $t instrumented"
 done
-awk 'NR == 1 { print; next } { for (i = 1; i <= NF; i++) if (split($i, kv, "=") == 2 && kv[2] ~ /^[0-9]+$/) $i = kv[1] "=" kv[2] * 2; print }' \
+awk 'NR == 1 { print; next } { for (i = 1; i <= NF; i++) if (split($i, kv, "=") == 2 && kv[1] != "sum" && kv[2] ~ /^[0-9]+$/) $i = kv[1] "=" kv[2] * 2; print }' \
   tests/hip/prof.expect > $W/prof.twice
 grep -v ' asm_fn ' $W/prof_enc.prof | sed 's/prof_enc\.c/prof.c/' > $W/prof_enc.cmp
 sed 's/prof_as\.c/prof.c/' $W/prof_as.prof > $W/prof_as.cmp
@@ -571,7 +571,7 @@ cmp -s $W/prof.twice $W/prof.prof && cmp -s $W/prof.twice $W/prof_enc.cmp && cmp
 # consumers switched off the code is the code of a plain compile.
 (sed 's/src=measured/src=predicted conf=0.95/' $W/prof.prof; echo '[unverified]'; echo 'noalias prof.c kinds +2 a=x b=i conf=0.5') > $W/prof.hints
 for t in prof loops loopopt; do
-  for v in "GPUCC_PGO=7:$W/$t.prof" "GPUCC_PGO_LOOP_ALIGN=64:$W/$t.prof" "GPUCC_PGO_INLINE_TOKS=2048:$W/$t.prof" "GPUCC_PGO=7:$W/prof.hints"; do
+  for v in "GPUCC_PGO=7:$W/$t.prof" "GPUCC_PGO=63:$W/$t.prof" "GPUCC_PGO=31:$W/$t.prof" "GPUCC_PGO_LOOP_ALIGN=64:$W/$t.prof" "GPUCC_PGO_INLINE_TOKS=2048:$W/$t.prof" "GPUCC_PGO=7:$W/prof.hints"; do
     rm -f $W/$t.use; env ${v%%:*} $R 60 $G -fprofile-use=${v#*:} tests/hip/$t.c -lm -o $W/$t.use >/dev/null 2>&1
     [ -x $W/$t.use ] && [ "$($W/$t.use | awk '{print $1, $2}')" = "$($W/$t.gcc | awk '{print $1, $2}')" ] && ok "profile-use: $t [${v%%:*} ${v##*/}]" || bad "profile-use: $t [${v%%:*} ${v##*/}]"
   done
@@ -584,6 +584,37 @@ rm -f $W/po.*; $R 60 $G -fprofile tests/hip/prof_once.c -o $W/po.inst >/dev/null
 $R 60 $G -fprofile-use=$W/po.prof tests/hip/prof_once.c -o $W/po.use >/dev/null 2>&1; $W/po.use > $W/po.b 2>&1; $R 60 $G tests/hip/prof_once.c -o $W/po.def >/dev/null 2>&1
 n=$(objdump -d $W/po.def 2>/dev/null | grep -c 'call.*<\(cold_once\|heavy_once\|never_once\|small\)>'); m=$(objdump -d $W/po.use 2>/dev/null | grep -c 'call.*<\(cold_once\|heavy_once\|never_once\|small\)>')
 [ -s $W/po.prof ] && [ -s $W/po.a ] && cmp -s $W/po.a $W/po.b && [ "$m" -le "$n" ] && ok "profile-use: inlines what a plain compile does" || bad "profile-use: inlines what a plain compile does ($n, $m calls)"
+# the order of the blocks: what never ran stands behind everything that did
+rm -f $W/pr.*; gcc -O1 -w tests/hip/prof_order.c -o $W/pr.gcc; $R 60 $G -fprofile tests/hip/prof_order.c -o $W/pr.inst >/dev/null 2>&1; GPUCC_PROFILE_FILE=$W/pr.prof $W/pr.inst > $W/pr.a 2>&1
+$R 60 $G -fprofile-use=$W/pr.prof tests/hip/prof_order.c -o $W/pr.use >/dev/null 2>&1
+n=$(objdump -d $W/pr.use 2>/dev/null | awk '/<arms>:/{p=1} /^$/{p=0} p' | grep -o '0x\(5a5a\|3c3c\)000[1-7]' | awk '/5a5a/{c++} /3c3c/{if(c)bad=1; h++} END{print (h >= 5 && c >= 4 && !bad) ? "good" : "bad"}')
+[ -s $W/pr.prof ] && [ "$($W/pr.gcc)" = "$(cat $W/pr.a)" ] && [ "$($W/pr.gcc)" = "$($W/pr.use)" ] && [ "$n" = good ] && ok "profile-use: what never ran stands behind the rest" || bad "profile-use: what never ran stands behind the rest ($n)"
+# registers by measured frequencies: other code, same result
+GPUCC_PGO=15 $R 60 $G -fprofile-use=$W/pr.prof tests/hip/prof_order.c -o $W/pr.15 >/dev/null 2>&1; GPUCC_PGO=31 $R 60 $G -fprofile-use=$W/pr.prof tests/hip/prof_order.c -o $W/pr.31 >/dev/null 2>&1
+[ "$($W/pr.15)" = "$($W/pr.gcc)" ] && [ "$($W/pr.31)" = "$($W/pr.gcc)" ] && ! cmp -s <(objdump -d $W/pr.15 | tail -n +4) <(objdump -d $W/pr.31 | tail -n +4) && ok "profile-use: registers by measured frequencies" || bad "profile-use: registers by measured frequencies"
+# random programs: instrumented, then compiled with what they counted
+rm -rf $W/pf; mkdir -p $W/pf/i $W/pf/u; for i in $(seq 1 16); do python3 tests/hip/fuzz_front.py 7$i 40 > $W/pf/a$i.c; python3 tests/hip/fuzz_frame.py 7$i > $W/pf/b$i.c; done
+seq 1 16 | xargs -P 4 -I{} sh -c "for k in a b; do gcc -O1 -w $W/pf/\${k}{}.c -lm -o $W/pf/\${k}{}.g && timeout 30 $W/pf/\${k}{}.g > $W/pf/\${k}{}.out 2>&1; done"
+$R 200 $G -w -fprofile --outdir $W/pf/i $W/pf/*.c >/dev/null 2>&1; gcc -O1 -w -c src/rt/gpucc_prof_rt.c -o $W/pf/rt.o; n=0; m=0
+for k in a b; do for i in $(seq 1 16); do gcc $W/pf/i/$k$i.o $W/pf/rt.o -lm -o $W/pf/x 2>/dev/null && GPUCC_PROFILE_FILE=$W/pf/all.prof timeout 60 $W/pf/x 2>&1 | cmp -s - $W/pf/$k$i.out && n=$((n+1)) || echo "      $k$i differs (instrumented)"; rm -f $W/pf/x; done; done
+$R 200 $G -w -fprofile-use=$W/pf/all.prof --outdir $W/pf/u $W/pf/*.c > $W/pf/u.log 2>&1
+for k in a b; do for i in $(seq 1 16); do gcc $W/pf/u/$k$i.o -lm -o $W/pf/x 2>/dev/null && timeout 60 $W/pf/x 2>&1 | cmp -s - $W/pf/$k$i.out && m=$((m+1)) || echo "      $k$i differs (profile used)"; rm -f $W/pf/x; done; done
+[ $n = 32 ] && [ $m = 32 ] && ! grep -q "is not as it was" $W/pf/u.log && ok "profile: 32 random programs" || bad "profile: 32 random programs ($n, $m)"
+# without names: the counts go to gpucc.prof beside the objects, -fprofile-use finds them there, a changed function is left out with one line,
+# and a compile without the option takes no notice of the file
+ap=$W/ap; rm -rf $ap; mkdir -p $ap/o $ap/run $ap/away; cp tests/hip/prof_order.c $ap/po.c; tx() { objcopy -O binary --only-section=.text $1 $1.text 2>/dev/null; cat $1.text; }
+$R 60 $G -fprofile -c $ap/po.c -o $ap/o/po.o >/dev/null 2>&1; $R 60 $G -fprofile $ap/o/po.o -o $ap/prog >/dev/null 2>&1; (cd $ap/run && ../prog > ../a.txt 2>&1)
+$R 60 $G -fprofile-use -c $ap/po.c -o $ap/o/u.o > $ap/u.log 2>&1; $R 60 $G -fprofile-use=$ap/o/gpucc.prof -c $ap/po.c -o $ap/away/u.o >/dev/null 2>&1
+$R 60 $G -c $ap/po.c -o $ap/o/p.o > $ap/p.log 2>&1; $R 60 $G -c $ap/po.c -o $ap/away/p.o >/dev/null 2>&1; r=""
+[ -s $ap/o/gpucc.prof ] && [ -z "$(ls $ap/run)" ] && [ "$(cat $ap/a.txt)" = "$($W/pr.gcc)" ] || r="$r place"
+[ -s $ap/o/u.o ] && [ ! -s $ap/u.log ] && cmp -s <(tx $ap/o/u.o) <(tx $ap/away/u.o) && ! cmp -s <(tx $ap/o/u.o) <(tx $ap/o/p.o) || r="$r found"
+[ -s $ap/o/p.o ] && [ ! -s $ap/p.log ] && cmp -s <(tx $ap/o/p.o) <(tx $ap/away/p.o) || r="$r plain"
+sed -i 's/do { for (unsigned i = 0/do { h++; for (unsigned i = 0/' $ap/po.c; $R 60 $G -fprofile-use -c $ap/po.c -o $ap/o/c.o > $ap/c.log 2>&1
+[ "$(wc -l < $ap/c.log)" = 1 ] && grep -q "'rounds' is not as it was" $ap/c.log || r="$r notice"
+$R 60 $G -fprofile -c $ap/po.c -o $ap/o/po.o >/dev/null 2>&1; $R 60 $G -fprofile $ap/o/po.o -o $ap/prog >/dev/null 2>&1; (cd $ap/run && ../prog > /dev/null 2>&1)
+grep -q "^fn po.c rounds entries=50 " $ap/o/gpucc.prof && grep -q "^fn po.c arms entries=2 " $ap/o/gpucc.prof || r="$r again"
+$R 60 $G -fprofile-use -c $ap/po.c -o $ap/away/n.o > $ap/n.log 2>&1; [ -s $ap/away/n.o ] && [ "$(wc -l < $ap/n.log)" = 1 ] && cmp -s <(tx $ap/away/n.o) <($R 60 $G -c $ap/po.c -o $ap/away/m.o >/dev/null 2>&1; tx $ap/away/m.o) || r="$r missing"
+[ -z "$r" ] && ok "profile: beside the objects, found without a name" || bad "profile: beside the objects, found without a name:$r"
 # The local-aggregate and frame tests again without opt2 (what the code generator emits must be right on
 # its own, and the older register promotion then sees it), and with the frame kept (GPUCC_OPT2 bit 25 off).
 for v in "GPUCC_OPT2=0" "GPUCC_OPT2=0xFDFFFFFF"; do

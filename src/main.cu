@@ -188,6 +188,8 @@ struct CliOpts {
     bool show_help = false;
     bool prof_instrument = false;   // -fprofile: plant counters (docs/profile.md)
     std::string prof_use;           // -fprofile-use=<file>
+    bool prof_use_auto = false;     // -fprofile-use: gpucc.prof in the directory of the output
+    std::string prof_dir;           // that directory, where the objects are temporary files (compile and link)
     // CPU the output is tuned for (src/target_desc.hpp). This lab build defaults to znver4: output may
     // use Zen 4 instruction sets. --target=generic, -march=x86-64 or GPUCC_TARGET=generic for portable output.
     // Consumers of the vector fields must still honour -mno-sse / -mcmodel=kernel.
@@ -330,6 +332,9 @@ static void print_usage(FILE* fp) {
         "  -include <header>      Force-include header before compilation\n"
         "  -l<lib>, -L<dir>       Pass library / search path to linker\n"
         "  --profile              Print per-stage GPU pipeline timings\n"
+        "  -fprofile              Count what runs: the program adds its counts to gpucc.prof in the directory of its objects\n"
+        "                         ($GPUCC_PROFILE_FILE: to that file)\n"
+        "  -fprofile-use[=<file>] Compile with those counts; without a name gpucc.prof in the directory of the output (docs/profile.md)\n"
         "  -fptr32                Store pointers in 4 bytes where that pays (docs/ptr32.md), when all files of the program\n"
         "                         are in one invocation. Experimental: off by default, wrong choices are still being found;\n"
         "                         -fptr32-report says what was taken and why not\n"
@@ -445,7 +450,12 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         if (a == "-dumpmachine") { puts("x86_64-pc-linux-gnu"); fflush(stdout); _exit(0); }
         if (a == "--print-prof-rt") { printf("%s\n", resolve_prof_rt().c_str()); exit(0); }
         if (a == "-fprofile") { opt.prof_instrument = true; continue; }
-        if (a.rfind("-fprofile-use=", 0) == 0) { opt.prof_use = a.substr(14); continue; }
+        if (a == "-fprofile-use") { opt.prof_use_auto = true; opt.prof_use.clear(); continue; }
+        if (a.rfind("-fprofile-use=", 0) == 0) {
+            opt.prof_use = a.substr(14); opt.prof_use_auto = opt.prof_use.empty();
+            if (std::filesystem::is_directory(opt.prof_use)) opt.prof_use += "/gpucc.prof";
+            continue;
+        }
         if (a == "--print-target") { opt.print_target = true; continue; }
         if (a.rfind("--target=", 0) == 0) {   // our own syntax, strict: preset and/or field=value list
             if (!target_parse(opt.target, a.substr(9), opt.target_err)) return false;
@@ -1425,7 +1435,11 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
         CompileProfile wp{};
         {   // -fprofile / -fprofile-use: what the back end needs to know about this wave (prof.hpp)
             ProfHost& ph = prof_host();
-            if (ph.use_file != opt.prof_use) { ph.use_file = opt.prof_use; ph.loaded = false; ph.recs.clear(); ph.heat.clear(); }
+            const bool prof_any = opt.prof_instrument || opt.prof_use_auto;
+            const std::string dir = !prof_any ? std::string() : !opt.prof_dir.empty() ? opt.prof_dir : prof_dir_of(!opt.emit_archive.empty() ? opt.emit_archive : all_out_paths[w_start]);
+            const std::string use = opt.prof_use_auto ? dir + "/gpucc.prof" : opt.prof_use;
+            ph.dir = opt.prof_instrument ? dir : std::string();
+            if (ph.use_file != use) { ph.use_file = use; ph.loaded = false; ph.recs.clear(); ph.heat.clear(); }
             ph.instrument = opt.prof_instrument;
             ph.wave_files.clear();
             if (ph.instrument || !ph.use_file.empty())
@@ -2100,6 +2114,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     comp_opt.idle_linked = std::find(opt.link_flags.begin(), opt.link_flags.end(), "-shared") == opt.link_flags.end();
     comp_opt.out_file.clear(); if (opt.deps) comp_opt.dep_link = opt.out_file.empty() ? "a.out" : opt.out_file;
     comp_opt.out_dir = tmp_dir;
+    if (opt.prof_instrument || opt.prof_use_auto) comp_opt.prof_dir = prof_dir_of(opt.out_file);
     g_doomed_dir = tmp_dir;
 
     // Prevent run_compile from calling _exit(0) before we invoke the linker

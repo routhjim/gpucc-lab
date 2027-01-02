@@ -101,6 +101,8 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_REPACK_MAX 8000u
 #define VR_NEAR      0x40000000u // loads of a slot that stayed in memory read a register that still has the value (vr_near)
 #define VR_BFREQ     0x20000u    // frequencies from the graph of the blocks (vr_bfreq)
+#define VR_MEAS      0x80000000u // -fprofile-use: VR_BFREQ in functions whose jumps carry measured odds (VR_MEAS2: and VR_STEP, VR_ISLES, VR_ADDR)
+#define VR_MEAS2     0x80u
 #define VR_STEP      0x40000u    // `lea r,[p+4]` and the like: r should be p (a quarter of a copy)
 #define VR_ISLES     0x80000u    // a callee-saved register may be saved and loaded several times on one way through the function, if that is less often
 #define VR_ADDR      0x100000u   // the address of a local is made where it is used, not kept in a register or a slot (vr_addrs)
@@ -524,13 +526,14 @@ __host__ __device__ __noinline__ bool vr_bfreq(SY& sy, VrS& s, uint32_t lane) {
     uint32_t self = 0u;
     for (uint32_t b = lane; b < nb; b += lanes) a.PV[b] = 0u;
     sy.sync();
-    for (uint32_t i = s.c0; i < s.c1; i++) if (s.Q[i].op == IR_CALL_SYM && s.Q[i].r1 == IR_CALL_SELF) { vr_add(&a.PV[L[i]], 1u); self = 1u; }
+    if (!(s.mode & VR_MEAS)) for (uint32_t i = s.c0; i < s.c1; i++) if (s.Q[i].op == IR_CALL_SYM && s.Q[i].r1 == IR_CALL_SELF) { vr_add(&a.PV[L[i]], 1u); self = 1u; }
     self = sy.max_all(self);
     for (uint32_t b = lane; b < nb; b += lanes) {
         int z = 0;
         if (a.FT[b] & OBO_JCC) {
+            const bool meas = s.Q[a.TO[b]].r2 != 0u;            // (-fprofile-use: counted, not guessed)
             z = obo_odds(s.Q, a, b);
-            if (z != OBO_BACK) {
+            if (z != OBO_BACK && !meas) {
                 z /= 2;
                 const uint32_t t = a.TG[b], f = a.next(b);      // (a way out is the rare case)
                 if (t < nb && f < nb) { const bool xt = vr_exits(s, a.ST[t]), xf = vr_exits(s, a.ST[f]); if (xt != xf) z += xt ? -16 : 16; }
@@ -539,7 +542,7 @@ __host__ __device__ __noinline__ bool vr_bfreq(SY& sy, VrS& s, uint32_t lane) {
         a.UF[b] = obo_p12(z);
     }
     sy.sync();
-    if (lane == 0u) { obo_freq(s.Q, a, W, X, 0u, self ? a.PV : nullptr); if (self) vr_self(s, a, W, X); }
+    if (lane == 0u) { obo_freq(s.Q, a, W, X, (s.mode & VR_MEAS) ? 4u : 0u, self ? a.PV : nullptr); if (self) vr_self(s, a, W, X); }
     sy.sync();
     sy.sync();
     const uint32_t lim = 0x7FFFFFFFu / m, fmax = lim > 1024u * VR_ENTRY_W ? 1024u * VR_ENTRY_W : lim;
@@ -625,6 +628,7 @@ __host__ __device__ __noinline__ bool vr_freq(SY& sy, VrS& s, uint32_t lane) {
 template <class SY>
 __host__ __device__ __noinline__ bool vr_guess(SY& sy, VrS& s, uint32_t lane) {
     if (!(s.mode & VR_BFREQ)) return vr_freq(sy, s, lane);
+    if (s.mode & VR_MEAS) return vr_bfreq(sy, s, lane) || vr_freq(sy, s, lane);      // (counts need no second opinion)
     const uint32_t top0 = s.top; uint32_t *const F0 = s.get(s.m), *const F1 = s.get(s.m);
     if (s.full()) { sy.sync(); s.top = top0; return vr_freq(sy, s, lane); }
     for (uint32_t i = s.c0; i < s.c1; i++) F0[i] = s.FQ[i];
@@ -2618,6 +2622,11 @@ __host__ __device__ __noinline__ uint32_t vr_run(SY& sy, uint32_t lane, IrOp* op
     uint32_t r = vr_compact(sy, s, lane, ops, F, POS, c_s, c_e);
     if (r != VR_OK) return r;
     VR_LAP(1);
+    if (s.mode & VR_MEAS) {
+        uint32_t q = 0u;
+        for (uint32_t i = s.c0; i < s.c1; i++) { const IrOp o = s.Q[i]; if (o.op == IR_JCC && o.r1 <= 15u && o.r2) q = 1u; }
+        if (sy.or_all(q)) s.mode |= VR_BFREQ | ((s.mode & VR_MEAS2) ? VR_STEP | VR_ADDR | ((s.mode & VR_LAZY) && !(s.mode & VR_NOCLAIM) ? VR_ISLES : 0u) : 0u); else s.mode &= ~VR_MEAS;
+    }
     if (!vr_guess(sy, s, lane)) return VR_ROOM;
     VR_LAP(2);
     if ((s.mode & VR_FAINT) && !vr_faint(sy, s, lane)) return VR_ROOM;

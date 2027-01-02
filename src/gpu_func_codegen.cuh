@@ -30,6 +30,7 @@ struct SwitchCaseRec {
     int64_t  val;
     uint32_t target_pos;  // code offset of case body
     uint64_t span;        // `case lo ... hi` in one record: hi - lo (0: one value)
+    uint32_t w;           // -fprofile-use: its weight (prof_weight; 0: not known)
 };
 
 struct SwitchFrame {
@@ -40,6 +41,7 @@ struct SwitchFrame {
     uint32_t break_start;
     uint32_t expr_tid;
     int32_t  expr_slot;    // rbp offset holding switch value
+    uint32_t default_w;    // -fprofile-use: weight of `default`
 };
 
 struct LoopFrame {
@@ -238,6 +240,7 @@ struct ParChunkResult {
     uint32_t ir_len;
     int32_t  frame_used;
     int32_t  default_pos;
+    uint32_t default_w;    // (SwitchFrame)
     uint32_t num_cases;
     uint32_t num_breaks;
     uint32_t num_exits;
@@ -484,29 +487,29 @@ struct FuncCompilerT {
     // -fprofile-use: the profile's entry for the site at token `pos`, or for function `fs` (kind PROF_K_FN).
     __device__ __noinline__ const ProfEnt* pgo_lookup(uint32_t kind, uint32_t pos) {
         uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
-        if (fs == UINT32_MAX) return nullptr;
+        if (fs == UINT32_MAX || fs >= env->max_syms || !env->prof.sums[fs]) return nullptr;
         uint32_t seq = 0u, line = 0u;
         if (kind != PROF_K_FN) line = pgo_line(fs, tok0, pos, kind, seq);
         return prof_find(env->prof, prof_site_key(env->syms[fs].name_hash, kind, line, seq));
     }
     __device__ inline const ProfEnt* pgo_lookup_fn(uint32_t fs) const {
-        if (fs >= env->num_syms) return nullptr;
-        return prof_find(env->prof, prof_site_key(env->syms[fs].name_hash, PROF_K_FN, 0u, 0u));
+        return prof_fn_ent(*env, fs);
     }
     // -fprofile: a new counter record for the site at token `pos`. Returns the .data offset of its first
     // counter (the second one is 8 bytes on), or UINT32_MAX when there is no room.
-    __device__ __noinline__ uint32_t pgo_site(uint32_t kind, uint32_t pos) {
+    __device__ __noinline__ uint32_t pgo_site(uint32_t kind, uint32_t pos, uint32_t tag = 0u, uint32_t inv = 0u) {
         uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
-        if (fs == UINT32_MAX || !env->data) return UINT32_MAX;
-        uint32_t seq = 0u, line = 0u;
-        if (kind != PROF_K_FN) line = pgo_line(fs, tok0, pos, kind, seq);
+        if (fs == UINT32_MAX || fs >= env->max_syms || !env->data) return UINT32_MAX;
+        uint32_t seq = tag, line = pos - tok0;
+        if (kind == PROF_K_FN) line = 0u;
+        else if (kind != PROF_K_BR) line = pgo_line(fs, tok0, pos, kind, seq);
         uint32_t off = tu_alloc_data(*env, (uint32_t)sizeof(ProfSiteRec), 8u);
         if (off == 0u) off = tu_alloc_data(*env, (uint32_t)sizeof(ProfSiteRec), 8u);   // 0 also means "full"
         if (off == 0u || off + (uint32_t)sizeof(ProfSiteRec) > env->data_cap) return UINT32_MAX;
         ProfSiteRec* r = (ProfSiteRec*)(env->data + off);
-        const uint64_t fk = prof_fn_key(env->syms[fs].name_hash, env->prof.salt);
+        const uint64_t fk = prof_fn_key(env->syms[fs].name_hash, env->prof.salt, env->prof.sums[fs]);
         r->magic = PROF_MAGIC_SITE; r->magic2 = PROF_MAGIC_2 ^ fk; r->fn_key = fk;
-        r->line = line; r->kind = (uint8_t)kind; r->seq = (uint8_t)seq; r->pad = 0;
+        r->line = line; r->kind = (uint8_t)kind; r->seq = (uint8_t)seq; r->inv = (uint16_t)inv;
         r->c0 = 0ULL; r->c1 = 0ULL;
         return off + 32u;
     }
@@ -520,13 +523,23 @@ struct FuncCompilerT {
         if (off == 0u) off = tu_alloc_data(*env, bytes, 8u);
         if (off != 0u && off + bytes <= env->data_cap) {
             ProfFnRec* r = (ProfFnRec*)(env->data + off);
-            const uint64_t fk = prof_fn_key(s.name_hash, env->prof.salt);
+            const uint64_t fk = prof_fn_key(s.name_hash, env->prof.salt, env->prof.sums[func_sym_id]); r->sum = env->prof.sums[func_sym_id]; r->dir = env->prof.dir_key;
             char* d = (char*)(r + 1);
             const char* nm = tu_str_ptr(*env, cur.ts->d_src, s.name_off);
             for (uint32_t i = 0; i < fl; i++) d[i] = env->prof.file[i];
             for (uint32_t i = 0; i < nl; i++) d[fl + i] = nm[i];
             r->fn_key = fk; r->file_len = fl; r->name_len = nl;
             r->magic2 = PROF_MAGIC_2 ^ fk; r->magic = PROF_MAGIC_FN;
+        }
+        if (env->prof.dir_len && atomicExch(env->prof.dir_done, 1u) == 0u) {
+            const uint32_t db = (uint32_t)sizeof(ProfDirRec) + env->prof.dir_len;
+            off = tu_alloc_data(*env, db, 8u);
+            if (off == 0u) off = tu_alloc_data(*env, db, 8u);
+            if (off != 0u && off + db <= env->data_cap) {
+                ProfDirRec* r = (ProfDirRec*)(env->data + off);
+                for (uint32_t i = 0; i < env->prof.dir_len; i++) ((char*)(r + 1))[i] = env->prof.dir[i];
+                r->key = env->prof.dir_key; r->len = env->prof.dir_len; r->magic2 = PROF_MAGIC_2 ^ r->key; r->magic = PROF_MAGIC_DIR;
+            }
         }
         pgo_count(pgo_site(PROF_K_FN, cur.pos));
     }
@@ -2296,8 +2309,20 @@ struct FuncCompilerT {
         if (t.size == 4u) return t.is_unsigned ? (int64_t)(uint32_t)v : (int64_t)(int32_t)v;
         return v;
     }
+    // -fprofile-use: the odds of a jump taken by some of the cases in front of it, from their weights (0: not known)
+    __device__ __noinline__ float sw_sum(const SwitchCaseRec* cs, uint32_t lo, uint32_t hi) const {
+        float s = 0.0f;
+        for (uint32_t i = lo; i < hi; i++) if (cs[i].w > 1u && (i + 1u >= hi || cs[i + 1u].target_pos != cs[i].target_pos)) s += exp2f((float)cs[i].w * 0.25f - 0.5f);
+        return s;
+    }
+    __device__ __noinline__ void sw_odds(uint32_t j, float yes, float no) {
+        if (yes == 0.0f || no == 0.0f) { a.mark_odds(j, yes != 0.0f ? 255u : no != 0.0f ? 1u : 0u); return; }
+        const float z = 128.5f + 10.0f * logf(yes / no);
+        a.mark_odds(j, (uint32_t)(z < 2.0f ? 2.0f : z > 254.0f ? 254.0f : z));
+    }
     // One comparison (or range check) and jump per recorded case, RAX = the switch value
-    __device__ __noinline__ void sw_case_chain(uint32_t from, uint32_t cnt) {
+    __device__ __noinline__ void sw_case_chain(uint32_t from, uint32_t cnt, uint32_t def_w = 0u) {
+        const float def = def_w > 1u ? exp2f((float)def_w * 0.25f - 0.5f) : 0.0f;
         for (uint32_t i = from; i < from + cnt; i++) {
             const SwitchCaseRec& cr = sc->cases[i];
             uint8_t cc = CC_E;
@@ -2316,6 +2341,7 @@ struct FuncCompilerT {
             }
             const uint32_t jm = a.jcc_rel32(cc);
             a.patch_branch(jm, cr.target_pos);
+            if (cr.w) sw_odds(jm, sw_sum(&cr, 0u, 1u), sw_sum(sc->cases, i + 1u, from + cnt) + def);
         }
     }
     // Records a case of the innermost switch. With the table full, the cases so far get their part of the dispatch here, in the
@@ -2335,7 +2361,7 @@ struct FuncCompilerT {
             a.patch_branch(over, a.pos);
             num_cases = sf.case_start; sf.case_count = 0u;
             const uint32_t at = a.pos;
-            sc->cases[num_cases++] = {r.val, at, r.span}; sf.case_count++;
+            sc->cases[num_cases++] = {r.val, at, r.span, r.w}; sf.case_count++;
             return;
         }
         sc->cases[num_cases++] = r;
@@ -3441,7 +3467,40 @@ struct FuncCompilerT {
         a.test_rr64(RAX, RAX);
         return a.jcc_rel32(jump_if_zero ? CC_E : CC_NE);
     }
-    __device__ __forceinline__ uint32_t emit_branch_cond(uint32_t tid, bool jump_if_zero) {
+    // With -fprofile the condition is counted in front of its test and behind the jump where that is not taken; no flags are live at either place.
+    // With -fprofile-use the jump gets its measured odds.
+    // At a `case` or `default` (the cursor behind its colon). -fprofile: counted. -fprofile-use: its weight.
+    __device__ __noinline__ uint32_t pgo_case() {
+        if (env->prof.mode & 1u) return 0u;
+        if (!(env->prof.mode & 2u) || !(env->prof.use & (PROF_USE_ORDER | PROF_USE_REGS | PROF_USE_REGS2))) return 0u;
+        uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
+        if (fs == UINT32_MAX) return 0u;
+        const ProfEnt* fe = prof_fn_ent(*env, fs);
+        if (!fe || fe->conf != 255u || fe->heat <= PROF_HEAT_NEVER) return 0u;
+        const ProfEnt* pe = prof_find(env->prof, prof_site_key(env->syms[fs].name_hash, PROF_K_BR, cur.pos - tok0, PROF_T_CASE));
+        return pe ? pe->bias : 1u;
+    }
+    __device__ __noinline__ uint32_t pgo_branch(uint32_t tid, bool jump_if_zero, uint32_t tag) {
+        const uint32_t pos = cur.pos, c = (env->prof.mode & 1u) ? pgo_site(PROF_K_BR, pos, tag, jump_if_zero ? 0u : 1u) : UINT32_MAX;
+        pgo_count(c);
+        const uint32_t j = emit_branch_cond_slow(tid, jump_if_zero);
+        pgo_jump(j, pos, jump_if_zero, tag, c);
+        return j;
+    }
+    __device__ __noinline__ void pgo_jump(uint32_t j, uint32_t pos, bool jump_if_zero, uint32_t tag, uint32_t c) {
+        if (c != UINT32_MAX) a.prof_inc(c + 8u);
+        if (!(env->prof.mode & 2u) || !(env->prof.use & (PROF_USE_ORDER | PROF_USE_REGS | PROF_USE_REGS2))) return;
+        uint32_t tok0 = 0u; const uint32_t fs = pgo_fn(tok0);
+        if (fs == UINT32_MAX || fs >= env->max_syms || !env->prof.sums[fs]) return;
+        const ProfEnt* pe = prof_find(env->prof, prof_site_key(env->syms[fs].name_hash, PROF_K_BR, pos - tok0, tag));
+        if (!pe || !pe->bias) return;
+        a.mark_odds(j, jump_if_zero ? 256u - pe->bias : pe->bias);
+        // predicted well: it stays a branch (the same share as in pgo_if_biased, as odds)
+        if (tag == PROF_T_LOOP || !(env->prof.use & PROF_USE_BRANCH) || (pe->bias > 256u - env->prof.bias_odds && pe->bias < env->prof.bias_odds)) return;
+        a.mark_biased(j);
+    }
+    __device__ __forceinline__ uint32_t emit_branch_cond(uint32_t tid, bool jump_if_zero, uint32_t tag = PROF_T_OTHER) {
+        if (env->prof.mode) return pgo_branch(tid, jump_if_zero, tag);
         const TypeRec& t = env->types[tid];
         if (!ty_is_float(t) && !ty_is_wide(t)) {
             a.test_rr64(RAX, RAX);
@@ -8392,11 +8451,11 @@ struct FuncCompilerT {
                         while (cur.pos < cur.end && (cur.kind() == TK_LAND || cur.kind() == TK_LOR)) {
                             bool is_and = (cur.kind() == TK_LAND);
                             cur.pos++;
-                            uint32_t j_sc = emit_branch_cond(ty_decay(*env, lhs.type_id), is_and);
+                            uint32_t j_sc = emit_branch_cond(ty_decay(*env, lhs.type_id), is_and, PROF_T_LHS);
                             branch_depth++;   // (may not run: nothing assigned in it becomes a known constant)
                             ExprVal rv = gen_binop(is_and ? 3 : 2, depth + 1);
                             branch_depth--;
-                            uint32_t j_sc2 = emit_branch_cond(ty_decay(*env, rv.type_id), is_and);
+                            uint32_t j_sc2 = emit_branch_cond(ty_decay(*env, rv.type_id), is_and, PROF_T_RHS);
                             a.mov_ri32(RAX, is_and ? 1 : 0);
                             uint32_t j_end = a.jmp_rel32();
                             a.patch_branch(j_sc, a.pos); a.patch_branch(j_sc2, a.pos);
@@ -8456,12 +8515,12 @@ struct FuncCompilerT {
                     }
                     lhs_known_bool = -1;
                     need_bool_norm = false;
-                    uint32_t j_false = emit_branch_cond(ltid, true);
+                    uint32_t j_false = emit_branch_cond(ltid, true, PROF_T_LHS);
                     clause_tok_s = cur.pos;
                     branch_depth++;   // (may not run: nothing assigned in it becomes a known constant)
                     ExprVal rhs = gen_binop(prec + 1, depth + 1);
                     branch_depth--;
-                    uint32_t j_false2 = emit_branch_cond(ty_decay(*env, rhs.type_id), true);
+                    uint32_t j_false2 = emit_branch_cond(ty_decay(*env, rhs.type_id), true, PROF_T_RHS);
                     a.mov_ri32(RAX, 1);
                     uint32_t j_end = a.jmp_rel32();
                     a.patch_branch(j_false, a.pos);
@@ -8511,12 +8570,12 @@ struct FuncCompilerT {
                     }
                     lhs_known_bool = -1;
                     need_bool_norm = false;
-                    uint32_t j_true = emit_branch_cond(ltid, false);
+                    uint32_t j_true = emit_branch_cond(ltid, false, PROF_T_LHS);
                     clause_tok_s = cur.pos;
                     branch_depth++;   // (may not run: nothing assigned in it becomes a known constant)
                     ExprVal rhs = gen_binop(prec + 1, depth + 1);
                     branch_depth--;
-                    uint32_t j_true2 = emit_branch_cond(ty_decay(*env, rhs.type_id), false);
+                    uint32_t j_true2 = emit_branch_cond(ty_decay(*env, rhs.type_id), false, PROF_T_RHS);
                     a.mov_ri32(RAX, 0);
                     uint32_t j_end = a.jmp_rel32();
                     a.patch_branch(j_true, a.pos);
@@ -8617,7 +8676,7 @@ struct FuncCompilerT {
         }
 
         if (need_bool_norm) {
-            uint32_t j_zero = emit_branch_cond(ty_decay(*env, lhs.type_id), true);
+            uint32_t j_zero = emit_branch_cond(ty_decay(*env, lhs.type_id), true, PROF_T_NORM);
             a.mov_ri32(RAX, 1);
             uint32_t j_end = a.jmp_rel32();
             a.patch_branch(j_zero, a.pos);
@@ -8710,7 +8769,7 @@ struct FuncCompilerT {
             }
         }
 
-        uint32_t j_false = emit_branch_cond(ty_decay(*env, c.type_id), true);
+        uint32_t j_false = emit_branch_cond(ty_decay(*env, c.type_id), true, PROF_T_COND);
         ExprVal tv;
         const uint32_t ts = cur.pos;
         if (cur.kind() == TK_COLON) {
@@ -11546,13 +11605,17 @@ struct FuncCompilerT {
         const TypeRec& lt = env->types[ltid];
         if (sc->locals[li].known_kind == 1) { sc->locals[li].known_kind = 0; const_memo_epoch++; }
         const int32_t slot = sc->locals[li].rbp_off;
+        const uint32_t pgo_c = (env->prof.mode & 1u) ? pgo_site(PROF_K_BR, cur.pos, PROF_T_LOOP, jump_if_false ? 0u : 1u) : UINT32_MAX;
+        pgo_count(pgo_c);
         emit_load(ltid, RBP, slot);
         if (lt.size == 8u) a.sub_ri64(RAX, 1); else a.sub_ri32(RAX, 1);
         emit_store(ltid, RBP, slot);
         // false: the old value was 0 (borrow), or for a signed `> 0` it was <= 0 (less)
         const bool sgn = (form == 1u) && !lt.is_unsigned;
         const uint8_t cc_false = sgn ? CC_L : CC_B, cc_true = sgn ? CC_GE : CC_AE;
-        return a.jcc_rel32(jump_if_false ? cc_false : cc_true);
+        const uint32_t j = a.jcc_rel32(jump_if_false ? cc_false : cc_true);
+        if (env->prof.mode) pgo_jump(j, cur.pos, jump_if_false, PROF_T_LOOP, pgo_c);
+        return j;
     }
 
     // ---- cgfix: __builtin_expect on the condition of an `if` ----
@@ -11816,6 +11879,7 @@ struct FuncCompilerT {
                     while (ci < sw_nc && sw_cs[ci].val < v) ci++;
                     const uint32_t e = a.jtab_ent((uint32_t)k);
                     a.patch_branch(e, (ci < sw_nc && sw_cs[ci].val == v) ? sw_cs[ci].target_pos : miss);
+                    if (env->prof.mode & 2u) a.mark_weight(e, (ci < sw_nc && sw_cs[ci].val == v) ? sw_cs[ci].w : sf.default_w);
                 }
                 a.patch_branch(ja, miss);
                 const uint32_t jd = a.jmp_rel32();    // never taken; ends the table for the control-flow passes
@@ -11840,6 +11904,10 @@ struct FuncCompilerT {
                         uint32_t je = a.jcc_rel32(CC_E);
                         a.patch_branch(je, sw_cs[mid].target_pos);
                         uint32_t jl = a.jcc_rel32(CC_L);
+                        if (sw_cs[mid].w) {
+                            const float l = sw_sum(sw_cs, lo, mid), m = sw_sum(sw_cs, mid, mid + 1u), h = sw_sum(sw_cs, mid + 1u, hi);
+                            sw_odds(je, m, l + h); sw_odds(jl, l, h);
+                        }
                         st_lo[sp] = lo; st_hi[sp] = mid; st_patch[sp] = jl; sp++;   // smaller half: emitted later
                         lo = mid + 1u;
                     }
@@ -11847,13 +11915,14 @@ struct FuncCompilerT {
                         a.cmp_ri64(RAX, (int32_t)sw_cs[i].val);
                         uint32_t jm = a.jcc_rel32(CC_E);
                         a.patch_branch(jm, sw_cs[i].target_pos);
+                        if (sw_cs[i].w) sw_odds(jm, sw_sum(sw_cs, i, i + 1u), sw_sum(sw_cs, i + 1u, hi) + (sf.default_w > 1u ? exp2f((float)sf.default_w * 0.25f - 0.5f) : 0.0f));
                     }
                     uint32_t jd = a.jmp_rel32();   // no case in this leaf matched
                     if (sf.default_pos >= 0) a.patch_branch(jd, (uint32_t)sf.default_pos);
                     else note_break_of(sf.break_start, jd);
                 }
             } else {
-            sw_case_chain(sf.case_start, sf.case_count);
+            sw_case_chain(sf.case_start, sf.case_count, sf.default_w);
             if (sf.default_pos >= 0) {
                 uint32_t jd = a.jmp_rel32();
                 a.patch_branch(jd, (uint32_t)sf.default_pos);
@@ -12256,14 +12325,15 @@ struct FuncCompilerT {
                     }
                     cur.match(TK_COLON);
                     if (switch_depth > 0) {
-                        const uint32_t etid = sc->switches[switch_depth - 1].expr_tid;
+                        const uint32_t etid = sc->switches[switch_depth - 1].expr_tid, pgo_w = env->prof.mode ? pgo_case() : 0u;
                         // Both ends in the type of the switch; empty when they come out the wrong way round (`-1 ... 1`, unsigned)
                         const int64_t clo = sw_case_conv(etid, val), chi = sw_case_conv(etid, val_hi);
                         if (env->types[etid].is_unsigned ? (uint64_t)clo > (uint64_t)chi : clo > chi) continue;
                         const uint64_t span = (uint64_t)chi - (uint64_t)clo;
-                        if (span < 256ull || (in_part() && span < 4096ull)) for (uint64_t c = 0; c <= span; c++) sw_note_case({clo + (int64_t)c, a.pos, 0ull});
+                        if (span < 256ull || (in_part() && span < 4096ull)) for (uint64_t c = 0; c <= span; c++) sw_note_case({clo + (int64_t)c, a.pos, 0ull, pgo_w});
                         else if (in_part()) table_full();
-                        else sw_note_case({clo, a.pos, span});
+                        else sw_note_case({clo, a.pos, span, pgo_w});
+                        if (env->prof.mode & 1u) pgo_count(pgo_site(PROF_K_BR, cur.pos, PROF_T_CASE));
                     }
                     continue;
                 }
@@ -12272,6 +12342,8 @@ struct FuncCompilerT {
                     cur.match(TK_COLON);
                     if (switch_depth > 0) {
                         sc->switches[switch_depth - 1].default_pos = (int32_t)a.pos;
+                        if (env->prof.mode) sc->switches[switch_depth - 1].default_w = pgo_case();
+                        if (env->prof.mode & 1u) pgo_count(pgo_site(PROF_K_BR, cur.pos, PROF_T_CASE));
                     }
                     continue;
                 }
@@ -12420,9 +12492,12 @@ struct FuncCompilerT {
                             uint8_t ltk = env->types[ltid].kind;
                             if ((ltk >= TY_BOOL && ltk <= TY_U64) || ltk == TY_PTR || ltk == TY_ENUM) {
                                 emit_load(ltid, RBP, sc->locals[li].rbp_off);
+                                const uint32_t pgo_c = (env->prof.mode & 1u) ? pgo_site(PROF_K_BR, end_p, PROF_T_IF, neg_cond ? 1u : 0u) : UINT32_MAX;
+                                pgo_count(pgo_c);
                                 a.test_rr64(RAX, RAX);
                                 j_else = a.jcc_rel32(neg_cond ? CC_NE : CC_E);
                                 cur.pos = end_p;
+                                if (env->prof.mode) pgo_jump(j_else, end_p, !neg_cond, PROF_T_IF, pgo_c);      // (the value tested: true is not 0)
                                 fast_if = true;
                             }
                         }
@@ -12431,7 +12506,7 @@ struct FuncCompilerT {
                 if (!fast_if) {
                     ExprVal cv = gen_expr(depth + 1);
                     cur.match(TK_RPAREN);
-                    j_else = emit_branch_cond(ty_decay(*env, cv.type_id), true);
+                    j_else = emit_branch_cond(ty_decay(*env, cv.type_id), true, PROF_T_IF);
                 }
                 branch_depth++;
                 if (pgo_biased) a.mark_biased(j_else);
@@ -12510,7 +12585,7 @@ struct FuncCompilerT {
             else {
             ExprVal cv = gen_expr(depth + 1);
             cur.match(TK_RPAREN);
-            j_exit = emit_branch_cond(ty_decay(*env, cv.type_id), true);
+            j_exit = emit_branch_cond(ty_decay(*env, cv.type_id), true, PROF_T_LOOP);
             }
 
             uint32_t b_start = num_breaks, c_start = num_conts;
@@ -12563,7 +12638,7 @@ struct FuncCompilerT {
             else {
             ExprVal cv = gen_expr(depth + 1);
             cur.match(TK_RPAREN); cur.match(TK_SEMI);
-            j_back = emit_branch_cond(ty_decay(*env, cv.type_id), false);
+            j_back = emit_branch_cond(ty_decay(*env, cv.type_id), false, PROF_T_LOOP);
             }
             a.patch_branch(j_back, loop_top);
             if (pgo_al && j_back != UINT32_MAX) a.mark_align(j_back, pgo_al);
@@ -12598,7 +12673,7 @@ struct FuncCompilerT {
             uint32_t j_exit = UINT32_MAX;
             if (cur.kind() != TK_SEMI) {
                 ExprVal cv = gen_expr(depth + 1);
-                j_exit = emit_branch_cond(ty_decay(*env, cv.type_id), true);
+                j_exit = emit_branch_cond(ty_decay(*env, cv.type_id), true, PROF_T_LOOP);
             }
             cur.match(TK_SEMI);
 
@@ -13354,6 +13429,7 @@ struct FuncCompilerT {
         res.ir_len      = a.pos;
         res.frame_used  = max_frame_used;
         res.default_pos = (pd.mode == PAR_SWITCH) ? sc->switches[0].default_pos : -1;
+        res.default_w   = (pd.mode == PAR_SWITCH) ? sc->switches[0].default_w : 0u;
         res.num_cases   = nc;
         res.num_breaks  = num_breaks;
         res.num_conts   = num_conts;

@@ -6367,7 +6367,7 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
             bool gap = true;
             for (uint32_t k = x + 1u; k < tA; k++) if (ops[k].op != IR_NOP) { gap = false; break; }
             if (!gap) continue;
-            ops[i].r1 = (uint8_t)(jc.r1 ^ 1u); ops[i].imm = ops[x].imm;
+            ops[i].r1 = (uint8_t)(jc.r1 ^ 1u); ops[i].r2 = ir_odds_inv(jc.r2); ops[i].imm = ops[x].imm;
             ops[x].op = IR_NOP;
         }
         sy.sync();
@@ -6831,7 +6831,7 @@ __device__ inline void opt2_run(SY& sy, uint32_t lane, IrOp* __restrict__ ops, u
                 ops[s0 + (uint32_t)c] = q;
                 if (F != nullptr) F[s0 + (uint32_t)c] = F[hx[c]];
             }
-            ops[i] = IrOp{IR_JCC, (uint8_t)(ops[hj].r1 ^ 1u), 0, (uint8_t)(ops[i].flags & 1u), 0u, (uint64_t)(hj + 1u)};
+            ops[i] = IrOp{IR_JCC, (uint8_t)(ops[hj].r1 ^ 1u), ir_odds_inv(ops[hj].r2), (uint8_t)(ops[i].flags & 1u), 0u, (uint64_t)(hj + 1u)};
             my_inv = 1u;
         }
         if (sy.any(my_inv != 0u)) {
