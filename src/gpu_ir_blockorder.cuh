@@ -46,10 +46,11 @@ __host__ __device__ __forceinline__ int obo_kind_w(uint32_t k, bool eq) {
     return eq ? E[k] : T[k];
 }
 __host__ __device__ __forceinline__ uint32_t obo_imm(int64_t v) { return v == 0 ? 0u : v < 0 ? 1u : 2u; }
+__host__ __device__ __forceinline__ IrOp obo_op(const IrOp& o) { return o.op == IR_RIPMEM ? ir_ripmem_plain(o) : o; }      // (an IR_ABSMEM is an op like any other here: the weights were tried so)
 // What the flags at the end of a block are made from: the last op in front of op i that is no move.
 __host__ __device__ __noinline__ uint32_t obo_kind(const IrOp* __restrict__ ops, uint32_t from, uint32_t i) {
     for (uint32_t c = 0u; i > from && c < 24u; c++) {
-        const IrOp o = ir_ripmem_plain(ops[--i]);
+        const IrOp o = obo_op(ops[--i]);
         switch (o.op) {
             case IR_TEST_RR64: return o.r1 == o.r2 ? OBK_TQ : OBK_BIT;
             case IR_TEST_RR32: return o.r1 == o.r2 ? OBK_TL : OBK_BIT;
@@ -320,7 +321,7 @@ __host__ __device__ __noinline__ void obo_graph(SY& sy, uint32_t lane, const IrO
             if (i + 1u >= n || L[i + 1u] != b) a.EN[b] = i + 1u;
             if (obo_none(o)) continue;
             vr_add(&a.CN[b], 1u);
-            uint32_t f = obo_bits(ir_ripmem_plain(o));
+            uint32_t f = obo_bits(obo_op(o));
             if (o.op == IR_JMP || o.op == IR_JCC) {
                 const uint32_t s = o.imm < (uint64_t)n ? L[(uint32_t)o.imm] : nb;
                 if (obo_entry(o)) { if (ops[i - 1u].op == IR_JTAB) { f = OBO_TAB; a.TO[b] = i; } }
