@@ -1972,6 +1972,10 @@ __global__ void k_classify_trivial(
             }
         }
         if (cg_always && pgo_max < 1024u) pgo_max = 1024u;
+        // the only call in the file: the copy replaces the function, so the code does not grow
+        bool once = !is_ext && !(d_job_alive[jid] & JA_CALL2) && !pgo_hot && !(env.prof.mode & 3u) && !(env.tgt.fe_off & FE_NO_ONCE_INLINE) && tlen <= INL5_ONCE_TOKS;
+        bool once_only = once && tlen > pgo_max;      // too long for any other reason
+        if (once_only) pgo_max = INL5_ONCE_TOKS;
         uint32_t self_n = 0u;
         const uint32_t tab_n = (tlen > pgo_max && tlen <= INL5_TABLE_TOKS && !(env.tgt.fe_off & FE_NO_WIDER_INLINE)) ? cls_table_toks(f_kind, body_s, body_e) : 0u;
         // A function that calls itself from one place is only ever copied into itself (below), so it may be larger and contain a loop.
@@ -1989,9 +1993,16 @@ __global__ void k_classify_trivial(
                                H_VF = decl_fnv1a_cstr("vfork"), H_GC = decl_fnv1a_cstr("getcontext"), H_SJ5 = decl_fnv1a_cstr("__builtin_setjmp");
             const uint64_t self_hash = env.syms[sid].name_hash;
             uint32_t self_calls = 0u;
+            bool big_arr = false;
             bool self_other = false;    // the name is used in another way than `name(...)`
             for (uint32_t ap = body_s; ap <= body_e; ap++) {
                 uint8_t ak = __ldg(f_kind + ap);
+                if (ak == TK_LBRACK && once) {
+                    for (uint32_t q = ap + 1u; q < body_e && q < ap + 12u && __ldg(f_kind + q) != TK_RBRACK; q++) {
+                        const uint8_t k = __ldg(f_kind + q);
+                        if ((k == TK_INT && __ldg(f_val + q) > INL5_ONCE_ARRAY) || k == TK_SHL || k == TK_SIZEOF) big_arr = true;
+                    }
+                }
                 if (ak == TK_ASM) facts |= INLF_ASM;
                 else if (ak == TK_THREAD) facts |= INLF_STATIC_LOC;
                 else if (ak == TK_STATIC) {
@@ -2043,6 +2054,8 @@ __global__ void k_classify_trivial(
                 else if (ak == TK_BUILTIN_ALLOCA || ak == TK_BUILTIN_RET_ADDR || ak == TK_BUILTIN_FRAME_ADDR) facts |= INLF_ALLOCA;
                 else if (ak == TK_IDENT) {
                     uint64_t ah = __ldg(f_val + ap);
+                    const uint8_t pk = __ldg(f_kind + ap - 1u);
+                    if (pk == TK_DOT || pk == TK_ARROW) continue;      // a member may have any name, this function's own too (`CAR(x)` of siod in `car`)
                     if (ah == self_hash) {
                         if (ap + 1u <= body_e && __ldg(f_kind + ap + 1u) == TK_LPAREN) self_calls++; else self_other = true;
                     }
@@ -2064,13 +2077,15 @@ __global__ void k_classify_trivial(
                                               inl5_self_levels(env.compile_flags, tlen, copies) == 0u))) facts |= INLF_RECURSIVE;
             else self_n = copies;
             if (maybe_self && self_n != 1u) facts |= INLF_BIG;
+            if (big_arr) { if (once_only) facts |= INLF_BIG; once = false; }
         }
+        if (once && (facts & INLF_LOOP) && !cg_always) once_only = true;
         const bool self_loop = self_n == 1u && !(env.tgt.fe_off & FE_NO_WIDER_INLINE);
-        if ((facts & INLF_LOOP) && !self_loop && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
+        if ((facts & INLF_LOOP) && !self_loop && !once && !(env.compile_flags & CF_INLINE_LOOPS) && !pgo_hot && !cg_always) facts |= INLF_LOOP_BIG;
         d_job_alive[jid] |= facts << 8;     // read back only by the GPUCC_INLINE_TRACE dump
         if (!(facts & INLF_REJECT)) {
             env.syms[sid].is_inline_asm = 5;
-            env.syms[sid].val = (int64_t)((uint64_t)self_n | ((uint64_t)tab_n << 32) | (cg_always ? 1ull << 63 : 0ull));     // (read by try_gen_call_inline)
+            env.syms[sid].val = (int64_t)((uint64_t)self_n | ((uint64_t)tab_n << 32) | (cg_always ? 1ull << 63 : 0ull) | (once ? 1ull << 62 : 0ull) | (once_only ? 1ull << 61 : 0ull));     // (read by try_gen_call_inline)
             env.syms[sid].body_start = body_s | pch_body_bit;
             env.syms[sid].body_end   = body_e;
             if (tlen > 16u) return;
@@ -2933,7 +2948,7 @@ __global__ void k_reach_expand_block(
                 bool is_def_proto = (tjid == UINT32_MAX) && (s.kind == SYM_FUNC) && (s.type_id == UINT32_MAX) && (d_def_claimed != nullptr);
                 if (tjid != UINT32_MAX || is_def_proto) {
                     bool is_direct_call = is_builtin_fn || (p + 1 <= be && __ldg(f_kind + p + 1) == TK_LPAREN);
-                    if (tjid != UINT32_MAX && is_direct_call && (d_job_alive[tjid] & 5u) == 5u) break;
+                    if (tjid != UINT32_MAX && is_direct_call && (d_job_alive[tjid] & (5u | JA_CALL2)) == (5u | JA_CALL2)) break;
                     if (is_def_proto) {
                         uint32_t didx = (uint32_t)s.val;
                         if (didx < max_deferred && (__ldg(d_def_claimed + (didx >> 5)) & (1u << (didx & 31u))) != 0u) break;
@@ -2943,8 +2958,9 @@ __global__ void k_reach_expand_block(
                     if (dev_streq(sname, len, cmp_t, len)) {
                         if (tjid != UINT32_MAX) {
                             if (is_direct_call) {
-                                if ((d_job_alive[tjid] & 4u) == 0u) atomicOr(&d_job_alive[tjid], 4u);
+                                if (atomicOr(&d_job_alive[tjid], 4u) & 4u) atomicOr(&d_job_alive[tjid], JA_CALL2);
                             } else {
+                                atomicOr(&d_job_alive[tjid], JA_CALL2);
                                 if (env.syms[cur].is_referenced == 0) {
                                     d_envs[tu_id].syms[cur].is_referenced = 1;
                                 }
@@ -7698,6 +7714,10 @@ static bool arch_d_backend_pass(
         static const uint32_t s_bcse = []() { const char* e = getenv("GPUCC_BLOCKCSE"); return (e && atoi(e) == 0) ? 0u : O2_SW_BCSE; }();
         // GPUCC_SPLITCOPY=0: a small structure is copied 8 bytes at a time even if it is read in parts (gpu_ir_splitcopy.cuh)
         static const uint32_t s_splc = []() { const char* e = getenv("GPUCC_SPLITCOPY"); return (e && atoi(e) == 0) ? 0u : O2_SW_SPLIT; }();
+        // GPUCC_GLOBSLOT=1 (off): a global is known across the arms of an `if` and in front of loops, not along straight code only (gpu_ir_globslot.cuh; docs/hunt.md)
+        static const uint32_t s_gsl = []() { const char* e = getenv("GPUCC_GLOBSLOT"); return (e && atoi(e) != 0) ? O2_SW_GSLOT : 0u; }();
+        // GPUCC_XADDR=1 (off): a floating-point local whose address was taken may leave memory when the address is gone (o2x_unmark; docs/hunt.md)
+        static const uint32_t s_xad = []() { const char* e = getenv("GPUCC_XADDR"); return (e && atoi(e) != 0) ? O2_SW_XADDR : 0u; }();
         static const uint32_t s_fpf = []() { const char* e = getenv("GPUCC_FPFOLD"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPFOLD; }();
         // GPUCC_ARGHOME=0: an argument passed in memory is used from the function's own frame (gpu_ir_arghome.cuh)
         static const uint32_t s_home = []() { const char* e = getenv("GPUCC_ARGHOME"); return (e && atoi(e) == 0) ? 0u : O2_SW_HOME; }();
@@ -7725,7 +7745,7 @@ static bool arch_d_backend_pass(
         static const uint32_t s_bsel = []() { const char* e = getenv("GPUCC_BITSEL"); return (e && atoi(e) == 0) ? 0u : O2_SW_BITSEL; }();
         // GPUCC_FPCONST=0: floating-point constants are made in general registers (gpu_ir_fpconst.cuh)
         static const uint32_t s_fpconst = []() { const char* e = getenv("GPUCC_FPCONST"); return (e && atoi(e) == 0) ? 0u : O2_SW_FPCONST; }();
-        const uint32_t o2_sw2 = s_xvec | s_shrk | s_bord | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
+        const uint32_t o2_sw2 = s_xvec | s_gsl | s_xad | s_shrk | s_bord | s_sxdef | s_fpconst | s_splc | s_gmem | s_ripm | (gpucc_target_cfg_ref().cmov_max_ops >= 2 ? s_bsel : 0u) | (vr_early ? O2_SW_EARLY : vregs ? O2_SW_VREG : 0u) | s_invld | s_fmin | s_home | ((gpucc_target_cfg_ref().fe_off & FE_NO_FP_FOLD) ? 0u : s_fpf) | s_p32cmp | s_xcall | s_xmem | s_bcse |
             ((gpucc_target_cfg_ref().isa & TGT_FMA) ? O2_SW_FMA | ((gpucc_target_cfg_ref().isa & TGT_FP_CONTRACT) ? O2_SW_CONTRACT : 0u) : 0u) |
             ((gpucc_target_cfg_ref().isa & (TGT_AVX2 | TGT_BMI1 | TGT_BMI2)) == (TGT_AVX2 | TGT_BMI1 | TGT_BMI2) ? s_srch : 0u);      // the second word of switches (O2_SW_*)
         if (vregs) k_vreg_clear<<<(total_funcs + 255u) / 256u, 256>>>(d_meta, total_funcs);

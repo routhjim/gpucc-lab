@@ -51,6 +51,29 @@ number of levels only, and nobody else's does. `walksub` of Olden bh (129 tokens
 Measured and left out, in the same way: inlining a static function with a single caller whatever its size (SQLite's parser: 2% slower with `yy_shift` and `yy_find_shift_action`, 1.5% faster with `sqlite3Parser` as well; kmeans 0.5%
 slower), and a limit of 160 or 256 tokens with loops for everybody (power 3.5% slower, Lua 43% slower with 160, SQLite's code 37 to 65% larger).
 
+## Functions with one call place
+
+A `static` function whose name stands in its file once, as a call, may have 256 tokens and loops (`INL5_ONCE_TOKS`): its copy takes the place of the function. The uses are counted in the walk over the live functions
+(`JA_CALL2` in `d_job_alive`). Not with an array of more than 256 elements (or with a size that is not a plain number): a caller that calls itself would need that stack every time. The call must stand in code of which there is one copy:
+`deleteTable` of SQLite is called in one place, but that place is a small function copied into 20 others; without this condition SQLite's code grew by 145 KB, with it it shrinks by 13 KB. Off: `GPUCC_FE_OFF=1024`. Tests: `tests/hip/inlineonce.c`, `tests/hip/fuzz_once.py`.
+
+Measured on its own on 2027-01-01 and left out before the blocks were put in order (`GPUCC_BLOCKORDER`); SQLite, mean of four link positions:
+
+| | instructions | cycles | text |
+|---|---:|---:|---:|
+| up to 256 tokens, no loops | -0.7% | -0.2% | -0.3% |
+| **up to 256 tokens, with loops** | -2.0% | -1.1% | -0.9% |
+| up to 1000 tokens, with loops | -1.3% | 0.0% | -0.6% |
+
+**A member with the name of the function** (`((*x).storage_as.cons.car)` in `car` of siod) counted as a call of itself, and the function was refused as recursive.
+
+**What gcc inlines in SQLite and we did not** (dev 6acdd23, every instruction counted, millions of calls): 106 calls against 62. Entry, exit and call of the difference, million instructions of 5197 (gcc 4029): one call place, with a loop 88, without 37; longer than 96 tokens with several
+call places 71; external linkage, outside a loop, longer than 32 tokens 12; short with a loop 8; a `static` local 1.
+
+**Not worth building**, by the same count:
+- Registers a called function of the same file does not touch, used by the caller across the call: 4 of the 261 million instructions that save and restore registers. Nearly every call chain ends in an unknown function (the allocator, a mutex, a function pointer).
+- A higher limit for functions with external linkage outside loops (`car` and `cdr` of siod, `sqlite3_aggregate_context`): SQLite -0.1 to -0.2% instructions, +0.3 to +1.9% cycles, +2 to +5% code; siod no fewer instructions, +0.3 to +6% cycles.
+
 ## The last call is the function itself
 
 `return f(args);` in `f`, and `f(args);` as the last statement of a `void` function, become a jump to the start of the body: the arguments go into temporaries, then into the
@@ -71,7 +94,9 @@ constant. `d[i]` of a local array is then a frame slot that can live in a regist
 
 - **Larger bodies over a local array.** When the body subscripts a local array by `i`, up to 1280 tokens may come out (`UNR_ARR_TOKS`).
   The subscript may be any short sum or product with `i` in it (`d[i * 4 + 3]`), and the array may be a parameter of an inlined function that got a local array.
-  Test: `tests/hip/smallarr.c`. x264's `sub4x4_dct`: 22.4 -> 16.0 ns (gcc's scalar code 10.4); what is left is 32 values for 16 registers.
+  Such a loop may have up to 16 iterations (`UNR_ARR_TRIP`), with an `int` or `unsigned` counter, if it makes no calls; the vectoriser leaves it alone when the function also uses at least half as many of the array's elements one by one (`x[4] ^= ...`): salsa20
+  60079 -> 56582 M instructions, 16964 -> 14039 M cycles (gcc -O3: 42327, 13814).
+  Test: `tests/hip/smallarr.c`, `tests/hip/xaddr.c`. x264's `sub4x4_dct`: 22.4 -> 16.0 ns (gcc's scalar code 10.4); what is left is 32 values for 16 registers.
 - **The third clause may go on** behind the step (`i++, p += n, q += m`): that part runs behind each copy, also after
   `continue`, and must not mention `i`.
 - **`do { ... } while (0)`** from a macro is no loop.

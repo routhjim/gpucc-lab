@@ -227,6 +227,13 @@ the loop loads and stores in front of it, and they are places like any other. fl
 `GPUCC_O2_CHECK=1` computes the address of a named object, so it follows values through one from register to register. The random programs use aliases;
 gcc from -O1 on may miss that two such names are one object, so build the reference with `-DNO_ALIAS` (the alias is then a macro).
 
+**Across the arms of an `if`, and over the whole function** (`GPUCC_GLOBSLOT=1`, off, see [hunt.md](hunt.md); `src/gpu_ir_globslot.cuh`; tests `globslot.c`, `fuzz_globmem.py`). `ax = x; if (x != 0) ax = x * bx; tmp = ax;` with globals: the store in the
+arm ends at the join what is remembered. Up to 32 places (an object, an offset, one width; general registers) get a frame slot beside their memory, and `k_vreg` gives the slot a register. Forward over the flow of control: where
+does the slot hold what the memory holds; a load there reads the slot, every other access writes it too if somebody reads it later, and where only the way into a loop lacks the value it is loaded in front of the loop. Backward: where is
+the place stored again on every way before anything can read it; a store there goes. No store is added or moved. A place that holds one constant on every way gives its loads that constant, and so do copies of a register set before a join.
+Accesses of class 0 (volatile, atomic), calls, asm and everything the stage does not know end the forward part and need the memory; so do pointers by `irf_may_alias()`, and names that may share storage. An index stays in its object. Functions with
+vector code are left alone.
+
 A store is only removed if, since it, there was no load that may overlap, no call, no jump and no
 jump target.
 
