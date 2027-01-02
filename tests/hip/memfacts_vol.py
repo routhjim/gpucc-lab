@@ -22,10 +22,11 @@ jcc = 0
 for line in out.splitlines():
     m = re.match(r"^[0-9a-f]+ <(\w+)>:", line)
     if m:
-        fn = m.group(1); acc[fn] = []; jcc = 0; continue
+        fn = m.group(1); acc[fn] = []; jcc = 0; ret = False; continue
     if fn is None or "\t" not in line: continue
     ins = line.split("\t", 2)[-1]
-    if ins.startswith("ret"): fn = None; continue   # (what follows is padding)
+    if ins.startswith("ret"): ret = True; continue   # (arms moved behind the function may follow, or padding)
+    if ret and re.match(r"int3|add\s+%al,\(%rax\)", ins): fn = None; continue   # the end: zeros, or constants behind int3
     if ins.startswith("j") and not ins.startswith("jmp"): jcc += 1; continue
     if ins.startswith(("lea", "nop", "push", "pop", "call", "jmp")): continue
     m = re.search(r"(-?0x[0-9a-f]+)?\((%r(?!bp|sp|ip)\w+)[,)]", ins)
