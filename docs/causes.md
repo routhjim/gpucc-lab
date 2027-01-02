@@ -44,7 +44,7 @@ other files are reached directly as well; weak names and functions of other file
 `GPUCC_ABSADDR=0` against on, 174 programs, all with the same output: instructions -1.14%; best sieve -17, 3des -15, aha -14, typeset -12%; worse huffbench +7.8, AMGmk +3.4, hash +2.1%, not looked into. docs/gaps.md had left it out after looking at SQLite and zstd.
 
 **Value numbering over blocks** (`GPUCC_GVN=0` switches it off; `src/gpu_ir_gvn.cuh`, on functions of up to 12000 IR ops, no compile time that could be measured on sqlite3.c: 1.00 to 1.03 s on and off). How it finds what is known at a label is described in the file. Also there:
-32-bit operations see through extensions, extensions that change nothing go, and every `lea` of an object and every constant has one number. 174 programs: -1.49% for both together, 54 of them by more than 0.5%, 6 worse by as much (CoMD +1.8% from this one); best url -15, imp -14, bmm -8%.
+32-bit operations see through extensions, extensions that change nothing go, and every `lea` of an object and every constant has one number. 174 programs: -1.48% for both together, 56 of them by more than 0.5%, 6 worse by as much (CoMD and nsieve_bits about +1.4% from this one); best url -15, imp -14, bmm -8%.
 `GPUCC_GVN=2` and `3` keep values that save less: the same mean, but 28 programs over 0.5% worse instead of 12 (a value of one operation costs a copy or a register), so 1 is the default.
 
 **Measured and left out: the block order for functions that access a global by name.** The op of `GPUCC_RIPMEM` is unknown to `src/gpu_ir_blockorder.cuh`, which leaves every function alone that holds one, by accident. Letting it in (one condition in `obo_stage`):
