@@ -83,11 +83,12 @@ static_assert(((O2_TGT_MEM_RENAME | 0x200u | O2_TGT_XSLOT | O2_TGT_EXIT | O2_TGT
 #define O2_SW_BORDER  0x200000u     // GPUCC_BLOCKORDER: the likely way through a function in one line, unlikely blocks behind it (gpu_ir_blockorder.cuh)
 #define O2_SW_GSLOT   0x400000u     // GPUCC_GLOBSLOT=0 clears it: named objects in registers across the whole function (gpu_ir_globslot.cuh)
 #define O2_SW_XADDR   0x800000u     // GPUCC_XADDR=1: floating-point locals whose address was taken and is no longer (o2x_unmark)
+#define O2_SW_BITFAR  0x4000000u    // GPUCC_BITSEL=1 clears it: where the tested value comes from is looked for behind joins too
 #define O2_SW_BSWITCH 0x1000000u     // GPUCC_BLOCKORDER=1 clears it: the dispatch of a `switch` is counted in front of its cases
 #define O2_SW_JUMPS   0x2000000u     // GPUCC_JUMPS=0 clears it: a jump to a question that is settled on the way goes on to the answer (gpu_ir_jumps.cuh)
 #define O2_SW_EARLY   0x40000000u   // GPUCC_VREG_EARLY: opt2_run stops in front of the frame-slot stage, k_vreg takes its place
 #define O2_SW_RESUME  0x80000000u   // ... and goes on behind it
-static constexpr uint32_t O2_SW_LIST[] = {O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_JUMPS, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
+static constexpr uint32_t O2_SW_LIST[] = {O2_SW_BITFAR, O2_SW_GSLOT, O2_SW_XADDR, O2_SW_XNAN, O2_SW_XVEC, O2_SW_SXDEF, O2_SW_VREG, O2_SW_INVLD, O2_SW_FMIN, O2_SW_HOME, O2_SW_FPFOLD, O2_SW_P32CMP, O2_SW_XCALL, O2_SW_FPCONST, O2_SW_SEARCH, O2_SW_BCSE, O2_SW_GLOBMEM, O2_SW_XMEM, O2_SW_RIPMEM, O2_SW_FMA, O2_SW_CONTRACT, O2_SW_BITSEL, O2_SW_SPLIT, O2_SW_SHRINK, O2_SW_BORDER, O2_SW_BSWITCH, O2_SW_JUMPS, O2_SW_EARLY, O2_SW_RESUME};      // all of them: add yours
 constexpr bool o2_sw_distinct() { uint32_t seen = 0u; for (uint32_t x : O2_SW_LIST) { if (!x || (x & (x - 1u)) || (seen & x)) return false; seen |= x; } return true; }
 static_assert(o2_sw_distinct(), "O2_SW_* flags overlap, or one is not a single bit");
 __host__ __forceinline__ uint32_t o2_target_word(const TargetCfg& c) { return (c.cmov_max_ops > 7 ? 7u : (uint32_t)c.cmov_max_ops) | ((c.isa & TGT_MEM_RENAME) ? O2_TGT_MEM_RENAME : 0u) | ((c.isa & (TGT_BMI1 | TGT_BMI2)) == (TGT_BMI1 | TGT_BMI2) ? 0x200u : 0u); }
@@ -6326,10 +6327,10 @@ __device__ inline void opt2_tail(SY& sy, uint32_t lane, IrOp* __restrict__ ops, 
     // (again: an `int` that is the place is a plain copy only now, and a value in the frame is part of the compare by now)
     if (sw2 & O2_SW_FMIN) o2n_stage(sy, ops, n, L, P, c_s, c_e, (passes & (1u << 20)) && S != nullptr && n <= O2L_PMASK);
     if (sw2 & O2_SW_BITSEL) {
-        obs_stage(sy, ops, n, L, P, c_s, c_e);
+        obs_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_BITFAR) != 0u, fm);
         // again with the lanes' parts shifted by half: a choice that lay across a boundary was not seen
         const uint32_t ch = (((n + 31u) >> 5) < 192u) ? 192u : ((n + 31u) >> 5), h = ch >> 1;
-        if (n > ch) { const uint32_t a = lane ? lane * ch - h : 0u, b = lane == 31u ? n : (lane + 1u) * ch - h; obs_stage(sy, ops, n, L, P, a < n ? a : n, b < n ? b : n); }
+        if (n > ch) { const uint32_t a = lane ? lane * ch - h : 0u, b = lane == 31u ? n : (lane + 1u) * ch - h; obs_stage(sy, ops, n, L, P, a < n ? a : n, b < n ? b : n, (sw2 & O2_SW_BITFAR) != 0u, fm); }
     }
     if (sw2 & O2_SW_FPCONST) o2w_stage(sy, ops, n, L, P, c_s, c_e);
     if (sw2 & O2_SW_FMA) o2y_stage(sy, ops, n, L, P, c_s, c_e, (sw2 & O2_SW_CONTRACT) != 0u);
