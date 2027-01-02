@@ -26,11 +26,11 @@ move by a fixed step, so that a guard that has become true stays true up to E. O
 (`(unsigned)(i - 1) < n`). 64-bit names must be below 2^60, tested at run time. Types and "never in memory" are tested again by the compiler (`VI_ISREG`).
 
 Refused: names reachable through a pointer, globals and members as bounds, labels, `static` locals, `asm`, loops of more than 1000 tokens, calls in the middle part except small functions of the file without calls of their own and a few of the library,
-comparisons with side effects other than the form above, short constant trip counts, a group loop with fewer than two questions of size (`==` does not count; uudecode's `decode` has one: -3.7% instructions, but +8% cycles).
+comparisons with side effects other than the form above, short constant trip counts, a loop with one question and a `break` or `continue` (SIBsim4 `greedy`: +5% cycles), a group loop with fewer than two questions of size (`==` does not count; uudecode's `decode` has one: -3.7% instructions, but +8% cycles).
 
 ## Measurements
 
-By script over the sources of 1787 files (the 174 programs and others of LLVM's suite, SQLite, zstd, Lua, zlib, mbedTLS): edges 71 loops in 27 programs, groups 16 loops in 10 programs before the limit of two questions. None in zlib.
+By script over the sources of 1787 files (the 174 programs and others of LLVM's suite, SQLite, zstd, Lua, zlib, mbedTLS): edges 71 loops in 27 programs, groups 6 loops in 6 programs. None in zlib.
 
 Of the 174 programs about 15 change. Off against on, those with a difference in instructions:
 

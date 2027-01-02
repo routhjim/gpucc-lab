@@ -1073,6 +1073,7 @@ private:
         fwd.clear(); alias.clear(); named.clear(); dead.clear(); bury(body); forward(lp, body, counted ? cnt : -1); simplify(body, false, false);
         const std::string clean = render(body.b, body.e), cstep = lp.step >= 0 ? render(N[lp.step].b, N[lp.step].e) : "";
         names_.clear();
+        if (counted && hot < 2 && !depth_ && jumps(body)) return 0;       // one question in a loop that may leave early: never a vector loop, often over before the middle (SIBsim4 `greedy`: +5% cycles)
         if (counted) {
             const Kind vk = V[cnt].k, pk = kpromote(vk), ck = kcommon(pk, kpromote(B.k)); const std::string PT = cname(pk), bt = "(" + text(N[N[lp.x].ch[1]].b, N[N[lp.x].ch[1]].e) + ")"; const bool incl = rel == "<=";
             if (B.f.c.empty() && inits.count(cnt) && inits[cnt].c.empty() && B.f.k - inits[cnt].k < (depth_ ? 8 : 16) * by) return 0;
