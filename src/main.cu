@@ -171,6 +171,7 @@ struct CliOpts {
     bool vector_word = !(getenv("GPUCC_VECTOR_WORD") && getenv("GPUCC_VECTOR_WORD")[0] == '0');  // lanes of 16 bits where the values fit
     bool vector_outer = !(getenv("GPUCC_VECTOR_OUTER") && getenv("GPUCC_VECTOR_OUTER")[0] == '0');  // vectors over the loop around a sum
     int  rangecut = getenv("GPUCC_RANGECUT") ? atoi(getenv("GPUCC_RANGECUT")) & 7 : 7;   // questions about a counter only where the answer changes (gpu_range_cut.hpp): 1 edges, 2 groups, 4 choices that do not change
+    int  vector_near = getenv("GPUCC_VECTOR_NEAR") ? atoi(getenv("GPUCC_VECTOR_NEAR")) & 127 : 127;   // 1: a loop may read ahead of its stores, 2: `restrict`, 4: one vector is enough to enter the vector loop, 8: rows through pointers, 16: a loop of its own for a step of 1, 32: tables in functions built once, 64: statements alike as one vector
     int  vector_order = getenv("GPUCC_VECTOR_ORDER") ? atoi(getenv("GPUCC_VECTOR_ORDER")) & 63 : 63;   // nests over flat matrices, rows, members (gpu_loop_order.hpp): one bit per form
     bool vector_down = !(getenv("GPUCC_VECTOR_DOWN") && getenv("GPUCC_VECTOR_DOWN")[0] == '0');     // loops that count down
     bool vector_counter = !(getenv("GPUCC_VECTOR_COUNTER") && getenv("GPUCC_VECTOR_COUNTER")[0] == '0');      // the loop counter as a value, a plain number as a condition
@@ -1424,6 +1425,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             fprintf(stderr, "gpucc: vectorize: off for this compile: %s\n",
                     !cf_vectorize(opt.compile_flags) ? "-mno-sse / kernel mode" : "the target has no 256-bit AVX2 (fields avx2, vector_bits)");
         gpu_frontend_set_rangecut(opt.opt_level0 ? 0 : opt.rangecut);
+        gpu_frontend_set_vector_near(opt.vector_near);
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
