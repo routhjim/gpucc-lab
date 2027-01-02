@@ -174,7 +174,7 @@ enum TgtIsa : uint32_t {
     TGT_JTAB_MOVE = 1u << 19,     // and a dispatch block that one jump alone leads to stands in the place of that jump (jtab_line=2)
 };
 // Transforms of the code generator that can be switched off (TargetCfg::fe_off; GPUCC_FE_OFF=<number>).
-enum FeOff : uint8_t {
+enum FeOff : uint16_t {
     FE_NO_EXTERN_INLINE = 1u << 0,   // keep calls of functions with external linkage (also set by -fPIC: they may be replaced at load time)
     FE_NO_SELF_INLINE   = 1u << 1,   // no copies of a recursive function inside itself
     FE_NO_UNROLL        = 1u << 2,   // short loops with a constant trip count stay loops
@@ -183,6 +183,7 @@ enum FeOff : uint8_t {
     FE_PIC              = 1u << 6,   // (no transform) -fPIC, -fpic: code for a shared library, see sym_via_got()
     FE_NO_TAIL_LOOP     = 1u << 8,   // a function that ends in a call of itself calls itself (also set by -fno-optimize-sibling-calls)
     FE_NO_WIDER_INLINE  = 1u << 7,   // the limits for inlining without their two exceptions: tables count as code, and recursive functions have the same limit as others
+    FE_NO_RET_LAYOUT    = 1u << 9,   // `if (c) return x;` in a loop stays in the loop's code
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
@@ -414,6 +415,7 @@ inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks, bo
 }
 // Short loops with a constant trip count (try_unroll_for): limits.
 static constexpr uint32_t UNR_MAX_TRIP = 8u;        // iterations
+static constexpr uint32_t UNR_VEC_TRIP = 16u;       // ... when the body has intrinsics on vectors (the rounds of a cipher)
 static constexpr uint32_t UNR_ARR_TRIP = 16u;       // ... when the body subscripts a local array by the counter
 static constexpr uint32_t UNR_ARR_TOKS = 1280u;     // ... when the body subscripts a local array by the counter
 static constexpr uint32_t UNR_MAX_TOKS = 288u;      // body tokens times iterations, inner loops multiplied out

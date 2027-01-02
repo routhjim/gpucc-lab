@@ -71,7 +71,7 @@ constant. `d[i]` of a local array is then a frame slot that can live in a regist
 
 - **Larger bodies over a local array.** When the body subscripts a local array by `i`, up to 1280 tokens may come out (`UNR_ARR_TOKS`).
   The subscript may be any short sum or product with `i` in it (`d[i * 4 + 3]`), and the array may be a parameter of an inlined function that got a local array.
-  Such a loop may have up to 16 iterations (`UNR_ARR_TRIP`), with an `int` or `unsigned` counter; the vectoriser leaves it alone when the function also uses at least half as many of the array's elements one by one (`x[4] ^= ...`): salsa20
+  Such a loop may have up to 16 iterations (`UNR_ARR_TRIP`), with an `int` or `unsigned` counter, if it makes no calls; the vectoriser leaves it alone when the function also uses at least half as many of the array's elements one by one (`x[4] ^= ...`): salsa20
   60079 -> 56582 M instructions, 16964 -> 14039 M cycles (gcc -O3: 42327, 13814).
   Test: `tests/hip/smallarr.c`, `tests/hip/xaddr.c`. x264's `sub4x4_dct`: 22.4 -> 16.0 ns (gcc's scalar code 10.4); what is left is 32 values for 16 registers.
 - **The third clause may go on** behind the step (`i++, p += n, q += m`): that part runs behind each copy, also after

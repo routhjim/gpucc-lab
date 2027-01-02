@@ -407,6 +407,8 @@ __host__ __device__ inline bool ir_emit_target_op(E& e, const IrOp& o) {
 // falling through is from the marked jump, the only way out by falling through is into E, and both
 // become jumps. A pass that retargets the jump changes `imm` and not `aux`, and the mark is void.
 #define IR_COLD_MAGIC 0xC0000000u
+// `aux` of a jump that goes backward only because its block has moved (gpu_ir_blockorder.cuh): its target is no loop head.
+#define IR_NO_HEAD 0x4E480000u
 __host__ __device__ inline bool ir_cold_mark(const IrOp* ops, uint32_t n, uint32_t i, uint32_t& e) {
     const IrOp& o = ops[i];
     if ((o.aux & 0xC0000000u) != IR_COLD_MAGIC) return false;
@@ -2345,7 +2347,7 @@ __device__ __noinline__ void jt_marks(uint32_t lane, const IrOp* __restrict__ op
     for (uint32_t i = lane; i < n; i += 32u) {
         if ((ops[i].op != IR_JMP && ops[i].op != IR_JCC) || (uint32_t)ops[i].imm >= n) continue;
         uint32_t* t = &w[(uint32_t)ops[i].imm];
-        const uint32_t f = ((GPUCC_VLOAD(t) & JT_POS) != i ? JT_MULTI : 0u) | ((uint32_t)ops[i].imm <= i ? JT_LOOP : 0u);
+        const uint32_t f = ((GPUCC_VLOAD(t) & JT_POS) != i ? JT_MULTI : 0u) | ((uint32_t)ops[i].imm <= i && (jt_entry(ops[i]) || ops[i].aux != IR_NO_HEAD) ? JT_LOOP : 0u);
         if (f) atomicOr(t, f);
     }
     __syncwarp();
@@ -2566,9 +2568,10 @@ __host__ __device__ inline void jt_nops(E& a, uint32_t k) {
 // nn = n on the lane that does the work and 0 on the others. `write`: record ir_pos and fill in the jumps
 // that end the regions. Out of line and with one call of emit_one_ir_op, so that the lowering of
 // functions without marks is the code it was.
+template <class PAD>
 __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t n, uint32_t nn, const IrFuncMeta& fm,
-                                          X64Asm& as, uint32_t* __restrict__ ir_pos, uint32_t write, bool pads = false) {
-    // write: 0 = sizes only, 1 = code, 2 = sizes, and the positions into the low bits of the words (jt_place). pads: the words hold padding (code only)
+                                          X64Asm& as, uint32_t* __restrict__ ir_pos, uint32_t write, bool pads, const PAD& head) {
+    // write: 0 = sizes only, 1 = code, 2 = sizes, and the positions into the low bits of the words (jt_place). pads: the words hold padding (code only). head(i, pos): bytes in front of op i, the head of a loop
     uint32_t i = 0u, phase = 0u, reg_e = 0u;
     uint8_t last = IR_NOP;
     while (true) {
@@ -2577,7 +2580,7 @@ __device__ __noinline__ void ir_cold_walk(const IrOp* __restrict__ ops, uint32_t
         if (phase == 0u) {                                  // everything outside the regions
             if (i >= nn) { phase = 1u; i = 0u; reg_e = 0u; if (nn == 0u) break; continue; }
             uint32_t e = 0u;
-            if (pads) jt_nops(as, (ir_pos[i] >> 24) & 63u);
+            if (pads) jt_nops(as, (ir_pos[i] >> 24) & 63u); else jt_nops(as, head(i, as.pos));
             if (write) ir_pos[i] = write == 2u ? ((ir_pos[i] & JT_FLAGS) | as.pos) : as.pos;
             if (ir_cold_mark(ops, n, i, e)) {
                 if (ops[i].op == IR_JCC) { q = ops[i]; q.r1 ^= 1u; have = true; }   // inverted, to the region (an IR_JMP: nothing)
@@ -2695,7 +2698,7 @@ __device__ inline void lower_x86_warp(
         __syncwarp();
         for (uint32_t i = lane; i < n; i += 32u) {
             uint8_t op = ops[i].op;
-            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
+            if ((op == IR_JMP || op == IR_JCC) && (uint32_t)ops[i].imm <= i && ops[i].aux != IR_NO_HEAD) atomicMin(&ir_pos[(uint32_t)ops[i].imm], i - (uint32_t)ops[i].imm + 1u);
         }
         __syncwarp();
         uint32_t any = 0u;
@@ -2743,8 +2746,8 @@ __device__ inline void lower_x86_warp(
     };
 
     // cgfix: a function with regions marked unlikely (ir_cold_mark) is lowered by lane 0 in layout
-    // order: everything else first, the regions behind it (ir_cold_walk; loop heads are not padded in
-    // such a function). GPUCC_NO_COLD_LAYOUT=1 (TGT_NO_COLD_LAYOUT in the target word) switches the layout off.
+    // order: everything else first, the regions behind it (ir_cold_walk; loop heads outside the regions are
+    // padded, unless the function has a jump table). GPUCC_NO_COLD_LAYOUT=1 (TGT_NO_COLD_LAYOUT in the target word) switches the layout off.
     uint32_t cg_cold = 0u;
     if (!(tgt.isa & TGT_NO_COLD_LAYOUT)) {
         for (uint32_t i = lane; i < n; i += 32u) {
@@ -2753,6 +2756,7 @@ __device__ inline void lower_x86_warp(
         }
     }
     cg_cold = __ballot_sync(0xFFFFFFFFu, cg_cold != 0u);
+    auto cold_pad = [&](uint32_t i, uint32_t pos) -> uint32_t { return ((la_on || pgo_al) && !jt && ir_pos[i]) ? loop_pad(i, pos) : 0u; };
     // Small pointers: lane 0 lowers the function and puts the stubs behind it.
     uint32_t p32 = 0u;
     for (uint32_t i = lane; i < n; i += 32u) if (ir_is_p32(ops[i].op)) p32 = 1u;
@@ -2776,7 +2780,7 @@ __device__ inline void lower_x86_warp(
     X64Asm sizer{nullptr, 0, 0, nullptr, 0, 0, false};
     if (cg_cold) {   // cgfix (c_e is n on lane 0 and 0 on the others; an assembler of its own, so that `sizer` stays in registers)
         X64Asm cg_sz{nullptr, 0, 0, nullptr, 0, 0, false};
-        ir_cold_walk(ops, n, c_e, fm, cg_sz, ir_pos, jt ? 2u : 0u);
+        ir_cold_walk(ops, n, c_e, fm, cg_sz, ir_pos, jt ? 2u : 0u, false, cold_pad);
         sizer.pos = cg_sz.pos; sizer.num_relocs = cg_sz.num_relocs;
     } else
     for (uint32_t i = c_s; i < c_e; i++) {
@@ -2832,7 +2836,7 @@ __device__ inline void lower_x86_warp(
     X64Asm a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
     if (cg_cold) {   // cgfix
         X64Asm cg_a{d_code_arena + code_off, my_code_off, tot_code, d_reloc_arena + rel_off, my_rel_off, tot_rel, false};
-        ir_cold_walk(ops, n, c_e, fm, cg_a, ir_pos, 1u, jt != 0u);
+        ir_cold_walk(ops, n, c_e, fm, cg_a, ir_pos, 1u, jt != 0u, cold_pad);
     } else
     for (uint32_t i = c_s; i < c_e; i++) {
         if ((la_on || pgo_al) && ir_pos[i]) {

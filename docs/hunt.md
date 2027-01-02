@@ -203,14 +203,17 @@ Million instructions / cycles, one run each, before -> after; gcc -O3 behind it.
 
 | program | what it does | before | after | gcc -O3 | rule |
 |---|---|---|---|---|---|
-| enc-pc1 | a cipher of 1991 that keeps every variable in a global | 8072 / 3915 | 6627 / 2258 | 3172 / 1935 | `GPUCC_GLOBSLOT`, [facts.md](facts.md) |
+| enc-pc1 | a cipher of 1991 that keeps every variable in a global | 8072 / 3915 | the same; 6627 / 2258 with `GPUCC_GLOBSLOT=1` | 3172 / 1935 | [facts.md](facts.md) |
 | salsa20 | stream cipher, 16 words mixed in 20 rounds | 60079 / 16964 | 56582 / 14039 | 42327 / 13814 | loops of up to 16 passes written out, [inlining.md](inlining.md) |
 | pi | pi from random points | 1871 / 2035 | the same; 1671 / 1912 with `GPUCC_XADDR=1` | 1200 / 1367 | [vregs.md](vregs.md) |
 | McCat imp | edge filter for images | 796 / 204 | the same | 350 / 86 | |
 | flops-1, flops-2 | floating-point loops | 8437, 4062 | the same | 5937, 2343 | |
 | BitBench drop3 | drops some of the 3-bit groups of a file | 3156 / 706 | the same | 2074 / 355 | |
 
-All of it over the 174 programs: see the end of this section.
+**`GPUCC_GLOBSLOT=1` is built, tested and off**, because it does not win everywhere. Measured together with the 16-pass loops against dev of 15:00, on the 49 of 174 programs whose instructions had moved by 0.3% or more in a run of an earlier version over all 174
+(that version, with `GPUCC_XADDR` on: cycles -1.01%, instructions -0.51% over all): cycles -2.8%, instructions -2.0%, every output the same. Best (cycles): enc-pc1 -42%, typeset -16%, TSVC InductionVariable -13 to -15%, TSVC ControlFlow -7 to -8%.
+Losses, instructions / cycles: dijkstra +9.9% / -3% (a global counter: `g++` is one operation in memory, and an addition and a store with the slot, but nobody waits for the store any more), TSVC CrossingThresholds (float) +7.9% / +0.5%, fourinarow +0.4% / +3.0% (three
+runs alike, in `value`), Fhourstones 3.1 +0.4% / +1.5 to +6.7%, Olden mst +0.5% / +2.2%. Tried: a slot only where the loads it saves outweigh the writes it adds, by loop depth, with `g++` counted against it: dijkstra stays as it is and enc-pc1 goes to 4586 M cycles (one run). Taken out again.
 
 What is left, in this order:
 

@@ -177,7 +177,7 @@ back with 8 bytes, which waits for the store (11 million times at level 7, gcc 4
 
 ### SSE intrinsics: the functions work, the macros are not defined yet
 
-`<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is not defined. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
+`<emmintrin.h>` and the headers up to `<smmintrin.h>` and `<wmmintrin.h>` are there and tested ([intrinsics.md](intrinsics.md), with what is next). `__SSE2__` is defined since 2027-01-01. By speed they are worth little in zstd (2 to 4% of instructions, measured with gcc, see above).
 
 - Uses in the sources of zstd, mbedtls, the speclike programs and the MultiSource suites, most frequent first: `xor_si128` 47, `aeskeygenassist_si128` 26, `slli_si128` 18, `set_epi64x` 16, `load_ps` 16,
   `loadu_si128` 14, `clmulepi64_si128` 12, `slli_epi64` 9, `shuffle_epi32` 8, `prefetch` 7, `srli_epi64`, `add_ps` 6, `srli_si128`, `or_si128` 5, `add_epi64` 4, then 35 more with 1 to 3 each. mbedtls needs AES-NI and PCLMUL, zstd
@@ -281,6 +281,54 @@ With `yy_shift` and `yy_find_shift_action` inlined by hand on top: -4.3% instruc
 
 **Left**: (1) `luaD_precall` (2% of Lua) and `tak`-like functions put values of the short way into saved registers although no call is near: the register stage would have to know which way is short. (2) `Ack` (4.6% of ackermann's instructions) is not taken; not looked into, probably more than
 six places that need the frame. (3) The rest of SQLite's gap by class, millions: frame 276, branches 206 (101 of them unconditional jumps, before this change), moves 150, arithmetic 121, addresses 85, extensions 75. (4) McGill queens `find`, 3100 million frame accesses: not started.
+
+## The order of the blocks (`GPUCC_BLOCKORDER`)
+
+Exact counts on dev be40a07 (two small runs, difference times 750), million instructions, gcc -O3 / gpucc: all 4029 / 5310. By class, what we have more: entry and exit 160, moves 131, arithmetic 113, across calls 108, conditional jumps 105,
+calls 96, addresses 86, unconditional jumps 74, extensions 70, loads 66, repeated in loops 64, repeated 57, compares 53, stores 35, other frame accesses 34. The parser (five functions) has 364 of the 1281, `quickscan` 98, `sqlite3VdbeExec` 63.
+
+The cycles are lost elsewhere. gcc takes 611 million jumps, we 874; of ours 280 are forward conditional jumps that are mostly taken (gcc 155) and 110 unconditional ones forward (gcc 18). Requests that miss the instruction cache: 171 against 278 million.
+By hand, on the assembly output (`-S`, reassembled; mean of four link positions, million cycles; gcc 1650 to 1666):
+
+| | cycles | instructions | taken jumps |
+|---|---:|---:|---:|
+| as it is | 2191 to 2204 | 5828 | 888 |
+| short jumps (gas; text -11%) | -0.6 to +0.7% | -0.6% | 888 |
+| blocks that never ran behind the function | -13.6% | -0.5% | 685 |
+| best order, with the measured edges | -18.0% | -1.9% | 543 |
+| order guessed, weights fitted to other programs only | -2.3 to -4.0% | -0.7% | 800 |
+
+So short jumps are not worth building, and the order of the blocks is the largest single item found in SQLite. Its limit is the guess: with what the machine code shows, 71% of the branches of 43 programs are guessed right (each program by weights
+fitted without it), 61% of SQLite's. `-fprofile-use` could have the 18%.
+
+`src/gpu_ir_blockorder.cuh` does it, last of all in `opt2_tail`, with weights fitted to 41 programs (without SQLite, Lua, zlib). Besides the order:
+- a jump counts more than a conditional jump of the same frequency when blocks are joined, since it goes away altogether. So a loop tested at its top gets the test to its bottom (instructions -0.6% instead of -0.3% in the model below);
+- a jump to a return of at most four ops is replaced by a copy of them.
+Both together: SQLite -4.2% cycles without, -6.0% with them.
+
+174 programs (on against off, 2 to 3 rounds): 152 change, all with the same output, cycles -0.55%, instructions -0.34%. SQLite -6.5% cycles (1.35 to 1.27 of gcc -O3), instructions -0.8%, taken jumps 874 to 822 M, requests that miss the instruction cache 284 to 253 M; zstd -2.1%,
+Lua -1.9%, zlib -1.8%, SHA-256 level; compile time of sqlite3.c the same. Measured again on the dev it was merged with (de75e0e, which moves a `return` out of a loop by itself and is 3% faster on SQLite without this stage): SQLite -3.2%, 2161 to 2093 M. The run was made in front of the last change (no alignment of a loop head that a block falls into); SQLite, zstd, Lua and zlib were measured again behind it.
+Slower there by 3 to 13%, level when measured again by hand: `mst`, `tsp`, `ft`, `voronoi`, `lists`. Really slower: `fib2` +4.5% (a recursion of a few instructions; wrong guesses of the processor 2.8 to 4.5 M), `nsieve-bits` +2 to 3% (the test in front of a loop is
+guessed to skip the loop). Not looked at: `srad` +4%, `XSBench` +4%, `LinearDependence_dbl` +3%, `Shootout/hash` +3% (too noisy to tell).
+A weight for "this arm begins a loop" (fitted: +0.94) repairs `nsieve-bits` in principle, but in the model below 9 programs gain, 9 lose and the mean goes from 0.738 to 0.750: left out.
+
+**What does not help the guess** (a model of the layout over 43 programs with measured edges: taken jumps, lines of 64 bytes that hold code which ran; source order = 1, these weights 0.74, the measured edges 0.51):
+| | taken jumps |
+|---|---:|
+| as built | 0.743 |
+| use of the tested register in the arm, where the tested value comes from (call, load, argument), same target as the branch in front | 0.743 to 0.755 |
+| branches weighted by how often they ran (powers 0.25 to 1) | 0.745 to 0.771 |
+| other limits for cold code, loop factors 4 to 16, finer or coarser frequency steps, old order preferred | 0.739 to 0.818 |
+| boosted trees instead of weights (combinations of everything; guessed right 70.1 instead of 71.4%) | not run |
+Also nothing: voting between equal tests of a program, known names (`exit`, `fprintf`), how often a function is called in the text, pairs of features. What is wrong in SQLite is particular to it (the limits of its tables, flags of its cells), not a class of tests.
+
+**Functions that never ran, in a section of their own** (by hand, measured): no gain, with the blocks as they are or with cold blocks moved (1906 and 1950 M cycles). So whether a function is called from cold places only need not be known.
+
+**Entry and exit**: of the 160 M instructions, 90 are `mov rbp, rsp` and `leave` in 45 M calls, the rest mostly 48 M calls that gcc takes in. gcc with a frame pointer is as fast on SQLite (docs/common-gaps.md), so the first part is not worth a stage.
+
+**Values across calls** (108 M) belong to the register stages and are open. The guess of this stage would be of use there: a value need not stay out of the caller-saved registers because of a call in an unlikely arm.
+
+An earlier build let functions grow past the places reserved for them and ended in GPU page faults (2027-01-01 15:49): whoever changes how long a function may become asks `vr_span`, both when reserving and when filling.
 
 ## Measured and left out
 
