@@ -105,10 +105,11 @@ enum { VR_OK = 0, VR_NOTHING, VR_BIGM, VR_OPS, VR_JUMP, VR_ROOM, VR_LIVE, VR_WAL
 #define VR_ISLES     0x80000u    // a callee-saved register may be saved and loaded several times on one way through the function, if that is less often
 #define VR_ADDR      0x100000u   // the address of a local is made where it is used, not kept in a register or a slot (vr_addrs)
 #define VR_NOPOST    0x8u    // no copy propagation and dead code removal behind the stage (testing)
-#define VR_BASE_MODE 0x481E0200     // on by default: VR_LAZY (GPUCC_VREGS=0x401 turns it off), VR_BFREQ (0x40001), VR_STEP (0x80001), VR_ISLES (0x100001), VR_ADDR (0x200001), VR_NEAR (0x80000001), VR_LATE (0x10000001) (the gate reads the number for the host tool)
+// Off by default: VR_BFREQ (GPUCC_VREGS=0x40001 turns it on), VR_STEP (0x80001), VR_ISLES (0x100001), VR_ADDR (0x200001), 0x3C0001 all four (docs/vregs.md section 13)
+#define VR_BASE_MODE 0x48000200     // on by default: VR_LAZY (GPUCC_VREGS=0x401 turns it off), VR_NEAR (0x80000001), VR_LATE (0x10000001) (the gate reads the number for the host tool)
 #define VR_EARLY_MODE 0x7F000C00    // what GPUCC_VREG_EARLY turns on (the gate reads the number for the host tool)
 static_assert(VR_EARLY_MODE == (VR_FACTS | VR_SPLIT | VR_SHARE | VR_SPARE | VR_SINK | VR_LATE | VR_FAINT | VR_REPACK | VR_NEAR), "VR_EARLY_MODE");
-static_assert(VR_BASE_MODE == (VR_LAZY | VR_BFREQ | VR_STEP | VR_ISLES | VR_ADDR | VR_NEAR | VR_LATE), "VR_BASE_MODE");
+static_assert(VR_BASE_MODE == (VR_LAZY | VR_NEAR | VR_LATE), "VR_BASE_MODE");
 
 // -DVR_TIME: clock at the ends of the phases of the longest function (printed with GPUCC_VREGS_STAT)
 #if defined(VR_TIME) && (defined(__HIP_DEVICE_COMPILE__) || defined(__CUDA_ARCH__))
