@@ -256,7 +256,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
         std::vector<std::string> crep;
         const bool fine = t.error_code == 0 && t.pp_len > 0;
         std::string tabs;      // tables in functions that are only read (GPUCC_VECTOR_NEAR bit 32)
-        const int nt = fine && (g_vector_near_mode & 32) ? gpucc_carr::rewrite(src, tabs, &toks) : 0;
+        const int nt = fine && (g_vector_near_mode & 32) ? gpucc_carr::rewrite(src, tabs, nullptr) : 0;
         if (nt > 0) { src = tabs; if (g_vectorize_mode & 2) fprintf(stderr, "gpucc: tables: input %u: %d local array(s) built once\n", t.tu_id, nt); }
         const int nc = fine && !(g_vectorize_mode & 1024) ? gpucc_clone::rewrite(src, copies, gpucc_clone::Options(), (g_vectorize_mode & 2) ? &crep : nullptr, &toks) : 0;
         if (nc > 0) src = copies;
