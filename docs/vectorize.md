@@ -575,7 +575,7 @@ lanes of bytes; the last vector does not overlap the one before when ranges may 
 
 **Tables.** The initialiser holds at least 9 numbers and nothing else, every use of the name is a whole element that is read, and a subscript is not a constant.
 
-Tests: `tests/hip/vector/near.c`, `unit.c`, `reroll.c`, `tests/hip/localtable.c` (with look-alikes), random programs `fuzz_ahead.py`. Gains: [hunt.md](hunt.md), "The slowest groups".
+Tests: `tests/hip/vector/near.c`, `unit.c`, `reroll.c`, `tests/hip/vector/localtable.c` (with look-alikes), random programs `fuzz_ahead.py`. Gains: [hunt.md](hunt.md), "The slowest groups".
 
 ## Structure members (`GPUCC_VECTOR_MEMBERS`, on)
 
