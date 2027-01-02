@@ -37,6 +37,8 @@
 #define OBO_TAB    0x200u     // or a jump table; none of them: it falls into the next block
 #define OBO_FIX    0x800u     // has an op that is not copied
 #define OBO_HOT    0x1000u    // runs at least OBO_COLD times per call
+#define OBO_ONE    0x2000u    // one way leads here from the same loop or one further in,
+#define OBO_MANY   0x4000u    // or several
 #define OBO_TEST   5u         // ops of a test that is copied, in a loop
 #define OBO_UNLIK  0x400u     // __builtin_expect says that it is unlikely
 
@@ -214,6 +216,11 @@ __device__ __noinline__ uint32_t obo_plan(const IrOp* __restrict__ ops, const ui
             for (uint32_t x = h + 1u; x != 0u; x = a.NX[x - 1u]) { if (no != x - 1u) same = false; a.ORD[no++] = x - 1u; }
         }
     if (no != nb) return 0u;
+    for (uint32_t b = 0u; b < nb; b++) {
+        auto way = [&](uint32_t s) { if (s < nb && a.DP[b] >= a.DP[s]) a.FT[s] |= (a.FT[s] & OBO_ONE) ? OBO_MANY : OBO_ONE; };
+        if (a.FT[b] & (OBO_JCC | OBO_JMP)) way(a.TG[b]);
+        if (!(a.FT[b] & (OBO_JMP | OBO_STOP | OBO_TAB))) way(a.next(b));
+    }
     for (uint32_t b = 0u; b < nb; b++) if (a.FR[b] >= OBO_COLD) a.FT[b] |= OBO_HOT;      // (FR is gone when the code is written)
     if (same) {                                                  // (nothing moves: is there a test to copy?)
         bool any = false;
@@ -367,6 +374,8 @@ __device__ __noinline__ void obo_stage(SY& sy, uint32_t lane, IrOp* __restrict__
                 uint32_t x = a.TG[s], y = a.next(s); const bool near = nx < nb && (x == nx || y == nx);
                 if (near ? x == nx : a.PR[s] < 0.5f) { const uint32_t t = x; x = y; y = t; cc ^= 1u; }
                 jump(IR_JCC, cc, 0u, x);
+                // (the test itself still runs in the loop and falls into x: no room in between to align x, the empty ops there would run every time)
+                if ((a.FT[s] & OBO_MANY) && B[w - 1u].imm <= (uint64_t)(w - 1u)) B[w - 1u].aux = IR_NO_HEAD;
                 if (near) return;
                 if (!obo_ret(a, y)) { jump(IR_JMP, 0, 0u, y); return; }
                 s = y;

@@ -164,13 +164,18 @@ __device__ __noinline__ void ocj_narrow(IrOp* __restrict__ ops, const uint32_t* 
 template <class SY>
 __device__ __noinline__ void ocj_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e) {
     uint32_t my_fp = 0u, my_x = 0u;
+    o2_remark(sy, ops, n, c_s, c_e);                    // (jumps have gone since the marks were set)
     for (uint32_t i = c_s; i < c_e; i++) {
         const uint8_t op = ops[i].op;
         if (op == IR_SETCC && (ops[i].r1 == CC_P || ops[i].r1 == CC_NP)) my_fp = 1u;
         else if (op == IR_MOVSX_RR8 || op == IR_MOVZX_RR8 || op == IR_MOVSX_RM8 || op == IR_MOVZX_RM8) my_x = 1u;
     }
-    if (sy.any((my_fp | my_x) != 0u) && o2k_liveness(sy, ops, n, L, P, c_s, c_e))
-        for (uint32_t i = c_s; i < c_e; i++) { if (ops[i].op == IR_SETCC) ocj_fpcond(ops, L, n, c_e, i); else if (my_x && ocj_cmp(ops[i].op)) ocj_narrow(ops, L, n, c_s, c_e, i); }
+    if (sy.any((my_fp | my_x) != 0u) && o2k_liveness(sy, ops, n, L, P, c_s, c_e)) {
+        // (a condition may begin in one lane's part and end in the next one: two of them never share an op, and the other changes wait)
+        if (my_fp) for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_SETCC) ocj_fpcond(ops, L, n, i + 24u < n ? i + 24u : n, i);
+        if (sy.any(my_fp != 0u)) o2_remark(sy, ops, n, c_s, c_e);
+        if (my_x) for (uint32_t i = c_s; i < c_e; i++) if (ocj_cmp(ops[i].op)) ocj_narrow(ops, L, n, c_s, c_e, i);
+    }
     sy.sync();
     // (liveness is not needed any more: L is W of ocj_again, and P holds what it found until every lane has read the code)
     for (uint32_t i = c_s; i < c_e; i++) { L[i] = 0u; P[i].nx = 0u; }
