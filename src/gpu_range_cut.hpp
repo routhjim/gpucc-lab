@@ -289,6 +289,10 @@ private:
         if (punct(i, '(')) { i++; if (punct(i, '{')) throw Bad(); l = expr(i); need(i, ")"); N[l].b = b; N[l].e = i; }
         else if (T[i].kind == T_NUM) { i++; l = mk(N_NUM, b, i, b, {}); }
         else if (T[i].kind == T_STR && T[i].c0 != '#') { while (T[i].kind == T_STR && T[i].c0 != '#') i++; l = mk(N_STR, b, i, b, {}); }
+        else if (is(i, "_Generic") && punct(i + 1, '(')) {          // (the tests in front of a loop that may run on the GPU) nobody looks inside, as long as it stores and calls nothing
+            const uint32_t e = close(i + 1); for (uint32_t k = i + 2; k < e; k++) if (assign_op(k) || is(k, "++") || is(k, "--") || (punct(k, '(') && T[k - 1].kind == T_ID)) throw Bad();
+            i = e + 1; l = mk(N_STR, b, i, b, {});
+        }
         else if (T[i].kind == T_ID && !reserved(tx(i))) { i++; l = mk(N_ID, b, i, b, {}); N[l].sym = local(tx(b)); }
         else throw Bad();
         for (;;) {
@@ -413,7 +417,7 @@ private:
     std::map<int, long> delta;                     // variables that change by a fixed amount in every pass
     std::map<int, int> dec;                        // node -> what it is taken to give
     std::set<int> banned;
-    struct Guard { Form g; int node; bool hot; };
+    struct Guard { Form g; int node; bool hot; }; int nsize = 0, nexit = 0;      // questions of size that do not leave the loop, and those that do
     std::vector<Guard> guards; int hot = 0; std::vector<Env> conts; std::set<int> inner_ok;
     struct Around { int var = -1; Form init; bool has_init = false; Form h; bool has_h = false; long step = 0; };   // h: >= 0 as long as the loop goes on
     std::vector<Around> outer; Around self; int depth = 0;
@@ -629,7 +633,7 @@ private:
         for (auto& h : obs) if (h.big || (h.c.empty() && h.k < 0)) ok = false;
         bool moves = false; for (auto& c : g.c) { if (Y[c.first].t == Sm::START) moves = true; for (auto& w : outer) if (Y[c.first].t == Sm::INV && Y[c.first].var == w.var && w.var >= 0) moves = true; }
         if (!ok || (!moves && !g.c.empty())) return;
-        dec[x] = val; const bool h = !has_loop; if (h) hot++;
+        dec[x] = val; const bool h = !has_loop; if (h) { hot++; if (leave) nexit++; else if (o[0] == '<' || o[0] == '>') nsize++; }
         if (!always(g)) guards.push_back({g, x, h}); for (auto& q : obs) if (!q.c.empty() && !always(q)) guards.push_back({q, x, false});
     }
     bool always(const Form& g) const { for (auto& c : g.c) if (c.second < 0 || !kunsigned(Y[c.first].k)) return false; return g.k >= 0; }
@@ -977,7 +981,7 @@ private:
         { Env e; self.has_h = goes_on(e, lp.x, self.h); }
         dec.clear();
         for (int round = 0; round < 8; round++) {
-            dec.clear(); guards.clear(); hot = 0; plain_calls = true; counters.clear(); deciding = true;
+            dec.clear(); guards.clear(); hot = nsize = nexit = 0; plain_calls = true; counters.clear(); deciding = true;
             Env e; pass(e); deciding = false;
             if (!hot || !plain_calls) return false;
             std::vector<int> drop; const int r = plan(lp, body, out, drop);
@@ -1009,10 +1013,10 @@ private:
             for (auto& c : g.c) { syms.insert(c.first); if (Y[c.first].t == Sm::START) { auto q = delta.find(Y[c.first].var); if (q == delta.end()) { drop = src[u.first]; return -1; } d += c.second * q->second; nst++; st = c.first; } }
             if (counted) {
                 // everything that moves as so many times the counter: w = w0 + r * (v - v0), and here v0 and w0 are the values in front of the loop
-                long a = 0; Form g0 = g; bool ok = true;
-                for (auto& c : g.c) if (Y[c.first].t == Sm::START) { const long dw = delta[Y[c.first].var]; if (dw % by) { ok = false; break; } const long r = dw / by; a += c.second * r; if (c.first != cy) g0.c[cy] -= c.second * r; else g0.c.erase(cy), g0.c[cy] += c.second - c.second * r; }
+                long a = 0, at0 = 0; Form g0 = g; g0.c.erase(cy); bool ok = true;      // at0: how often v0 itself stands in what does not move
+                for (auto& c : g.c) if (Y[c.first].t == Sm::START) { const long dw = delta[Y[c.first].var]; if (dw % by) { ok = false; break; } const long r = dw / by; a += c.second * r; if (c.first != cy) at0 -= c.second * r; }      // (the counter: r = 1, v0 cancels)
                 if (!ok) { drop = src[u.first]; return -1; }
-                if (g0.c.count(cy) && !g0.c[cy]) g0.c.erase(cy);
+                if (at0) g0.c[cy] = at0;
                 const std::string t = form_text(g0), A = num_text(a < 0 ? -a : a);
                 if (!a) tests.push_back(t + " >= 0");
                 else {
@@ -1057,7 +1061,7 @@ private:
         // ---- the texts ----
         const std::string init = lp.k == S_FOR ? text(lp.sub[0].b, lp.sub[0].e) + " " : ""; 
         const std::string cond_ = lp.x >= 0 ? text(N[lp.x].b, N[lp.x].e) : "", step_ = lp.step >= 0 ? text(N[lp.step].b, N[lp.step].e) : "";
-        used_break = false; reps.clear(); names_.clear(); on_break = "goto " + lab + ";";
+        used_break = false; reps.clear(); names_.clear(); alias.clear(); named.clear(); on_break = "goto " + lab + ";";
         std::string first = text(body.b, body.e), t; 
         if (counted && nlate) { exits(body); first = render(body.b, body.e); reps.clear(); }
         const int depth_ = deepest(body); std::string vn;
@@ -1070,7 +1074,7 @@ private:
         names_.clear();
         if (counted) {
             const Kind vk = V[cnt].k, pk = kpromote(vk), ck = kcommon(pk, kpromote(B.k)); const std::string PT = cname(pk), bt = "(" + text(N[N[lp.x].ch[1]].b, N[N[lp.x].ch[1]].e) + ")"; const bool incl = rel == "<=";
-            if (B.f.c.empty() && inits.count(cnt) && inits[cnt].c.empty() && B.f.k - inits[cnt].k < 8 * by) return 0;
+            if (B.f.c.empty() && inits.count(cnt) && inits[cnt].c.empty() && B.f.k - inits[cnt].k < (depth_ ? 8 : 16) * by) return 0;
             std::string guard = "if (" + ct + ") { if (" + rt + ") { long " + lo + " = (long)" + vn + ", " + hi + " = (long)" + bt + (incl ? " + 1" : "") + "; " + decl;
             std::string go = hi + " - " + lo + " >= " + std::to_string((depth_ ? 4 : 8) * by) + "L"; if (ksize(vk) < 8 && vk != K_I32) go += " && " + hi + " + " + std::to_string(by) + "L <= " + num_text(kmax(vk)); else if (vk == K_I32 && ksize(ck) == 8) go += " && " + hi + " <= " + num_text(kmax(vk));
             const std::string run = "{ " + PT + " " + C + "; " + before + "for (" + C + " = " + vn + "; " + C + " < " + E + "; " + cstep + ") " + clean + vn + " = " + C + "; " + after + "} ";
@@ -1084,6 +1088,7 @@ private:
                 t += "long " + S + " = 0; int " + X + " = 1; " + guard + "if (" + go + ") { " + S + " = " + lo + "; " + X + " = 0; " + E + " = (" + PT + ")" + hi + "; } } } for (;;) { for (; (" + cond_ + ") && (" + X + " || (long)" + vn + " < " + S + "); " + step_ + ") " + first +
                      " if (!(" + cond_ + ")) break; " + run + X + " = 1; }";
         } else {
+            if (!nsize && nexit < 2) return 0;          // one test for the last pass, or the loop's own end: a copy of the loop gains nothing
             // the test of the loop itself, as far as the guards do not say it
             std::string rest; if (lp.x >= 0) { Env e2; rest = not_implied(e2, lp.x, uniq); }
             std::string c = early; if (!rest.empty()) c += (c.empty() ? "" : " && ") + ("(" + rest + ")");

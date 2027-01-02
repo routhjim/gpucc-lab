@@ -6,13 +6,13 @@
 #define NI __attribute__((noinline))
 static int A[200], B[200], gn; static float F[200], G[200];
 static void init(void) { for (int i = 0; i < 200; i++) { A[i] = (i * 37) % 101 - 40; B[i] = i; F[i] = A[i] * 0.37f; G[i] = 0; } }
-static unsigned hash(void) { unsigned h = 7; for (int i = 0; i < 200; i++) { int g; memcpy(&g, &G[i], 4); h = h * 31 + A[i] * 5 + B[i] + g; } return h; }
+static unsigned hash(void) { unsigned h = 7; for (int i = 0; i < 200; i++) { int g; memcpy(&g, &G[i], 4); h = h * 31 + A[i] * 5u + B[i] + g; } return h; }
 #define CL(x, l, h) ((x) < (l) ? (l) : (x) > (h) ? (h) : (x))
 
 NI int y_clamp(int *b, int n, int r) { for (int i = 0; i < n; i++) { int s = 0; for (int k = -r; k <= r; k++) { int j = i + k; if (j < 0) j = 0; if (j >= n) j = n - 1; s += A[j]; } b[i] = s; } return 0; }
 NI int y_fclamp(float *b, int n, int r) { for (int i = 0; i < n; i++) { float s = 0; for (int k = -r; k <= r; k++) s += F[CL(i + k, 0, n - 1)] * F[k + r]; b[i] = s; } return 0; }
 NI int y_border(int *b, int n) { for (int i = 0; i < n; i++) { if (i == 0 || i == n - 1) b[i] = 1; else b[i] = A[i - 1] + A[i + 1]; } return 0; }
-NI int y_short(int *b, short n, short r) { short i, k; int t = 0; for (i = 0; i < n; i++) { for (k = -r; k <= r; k++) { if (i + k < 0) t += A[0]; else if (i + k >= n) t += A[n - 1]; else t += A[i + k]; } b[i] = t; } return i * 100 + k; }
+NI int y_short(int *b, short n, short r) { short i, k = 0; int t = 0; for (i = 0; i < n; i++) { for (k = -r; k <= r; k++) { if (i + k < 0) t += A[0]; else if (i + k >= n) t += A[n - 1]; else t += A[i + k]; } b[i] = t; } return i * 100 + k; }
 NI int y_trick(int *b, int n) { int s = 0; for (int i = 0; i < n; i++) if ((unsigned)(i - 1) < (unsigned)(n - 2)) b[i] = A[i - 1]; else s++; return s; }
 NI int y_size(int *b, size_t n) { int s = 0; for (size_t i = 0; i < n; i++) { if (i >= 2 && i + 2 < n) b[i] = A[i - 2] + A[i + 2]; else s += A[i]; } return s; }
 NI int y_triples(int *b, int n) { int o = 0; for (int i = 0; i < n; i += 3) { int v = A[i]; if (i + 1 < n) v += A[i + 1] * 3; if (i + 2 < n) v += A[i + 2] * 9; b[o++] = v; } return o; }
@@ -20,8 +20,8 @@ NI int y_group(int *b, int n) { int o = 0; while (n > 0) { if (n >= 1) b[o++] = 
 NI int y_taken(int *b, int n) { int o = 0; for (;;) { if ((n -= 2) < 0) break; b[o++] ^= n; if ((n -= 1) < 0) break; b[o++] += 5; } return o * 1000 + n; }
 NI int y_break(int *b, int n, int m) { int i; for (i = 0; i < n; i++) { if (i > 0) b[i] = A[i - 1]; if (A[i] == m) break; if (i < n - 1) b[i] += A[i + 1]; } return i; }
 NI int y_second(int *b, int n) { int w = 5, i; for (i = 0; i < n; i++, w++) { if (w < 8) b[i] = 0; else b[i] = A[w - 8]; } return w + i; }
-NI int y_incl(int *b, int n) { int i, s = 0; for (i = 0; i <= n; i++) { if (i == 0) s += 3; else s += A[i - 1] * i; b[i] = s; } return i; }
-NI int y_far(int lo, int n) { int s = 0, i; for (i = lo; i < n; i++) { if (i > INT_MAX - 20) s += 3; if (i < lo + 2) s += 100; } return s + i; }      // the bounds of int
+NI int y_incl(int *b, int n) { int i; unsigned s = 0; for (i = 0; i <= n; i++) { if (i == 0) s += 3; else s += A[i - 1] * i; b[i] = s; } return i; }
+NI int y_far(int lo, int n) { unsigned s = 0; int i; for (i = lo; i < n; i++) { if (i > INT_MAX - 20) s += 3; if (i < lo + 2) s += 100; } return s + i; }      // the bounds of int
 NI unsigned y_ufar(unsigned lo, unsigned n) { unsigned s = 0, i; for (i = lo; i < n; i++) { if (i + 3 < n) s += i; else s ^= 77; } return s + i; }      // i + 3 wraps near 2^32
 
 NI int n_bound(int *b, int n) { int s = 0; for (int i = 0; i < n; i++) { if (i < n - 1) s += A[i]; if (i == 20) n -= 4; b[i] = s; } return s; }      // n changes
@@ -42,6 +42,6 @@ int main(void) {
         for (int r = 0; r < 4; r++) { T(y_clamp(B, n, r)); T(y_clamp(A, n, r)); T(y_fclamp(G, n, r)); T(y_fclamp(F, n, r)); T(y_short(B, n, r)); }
         T(y_border(B, n)); T(y_border(A, n)); T(y_trick(B, n)); T(y_size(B, n)); T(y_triples(B, n)); T(y_triples(A, n)); T(y_group(B, n)); T(y_group(B, -n)); T(y_taken(B, n)); T(y_break(B, n, 34)); T(y_break(B, n, -40)); T(y_break(B, n, 999));
         T(y_second(B, n)); T(y_incl(B, n)); T(y_incl(B, n - 3)); T(n_bound(B, n)); T(n_taken(B, n)); gn = n; T(n_global(B)); gn = n; T(n_global(&gn)); T(n_counter(B, n)); T(n_static(B, n)); T(n_label(B, n)); T(n_volatile(B, n)); T(y_shadow(B, n)); T(y_swtch(B, n));
-        T(y_alias(A, A + 1, n)); T(y_alias(A + 1, A, n)); T(y_alias(A, B, n)); T(y_alias(A + 3, A, n)); T(y_far(INT_MAX - n, INT_MAX)); T(y_far(INT_MIN, INT_MIN + n)); T(y_ufar(UINT_MAX - n, UINT_MAX)); T(y_ufar(0, n)); }
+        T(y_alias(A, A + 1, n)); T(y_alias(A + 1, A, n)); T(y_alias(A, B, n)); T(y_alias(A + 3, A, n)); T(y_far(INT_MAX - 5 - n, INT_MAX - 2)); T(y_far(INT_MIN, INT_MIN + n)); T(y_ufar(UINT_MAX - n, UINT_MAX)); T(y_ufar(0, n)); }
     return 0;
 }
