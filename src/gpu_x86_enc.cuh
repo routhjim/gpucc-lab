@@ -436,7 +436,7 @@ struct X64Asm {
         int32_t rel = (int32_t)target_pos - (int32_t)(disp_at + 4);
         patch32(disp_at, (uint32_t)rel);
     }
-    __device__ __forceinline__ void call_sym(uint32_t sym_id) {
+    __device__ __forceinline__ void call_sym(uint32_t sym_id, bool = false) {
         emit8(0xE8);
         add_reloc(pos, sym_id, -4, R_X86_64_PLT32, REL_SYM);
         emit32(0);

@@ -1074,10 +1074,7 @@ __host__ __device__ __attribute__((noinline)) uint32_t o2k_chunk(IrOp* ops, uint
 // liveness after one or two sweeps, where a start from nothing needs about one sweep per chunk that
 // a long-lived register crosses.
 template <class SY>
-__device__ inline bool o2k_liveness(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
-                                    O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e) {
-    for (uint32_t i = c_s; i < c_e; i++) P[i] = o2_pre(ops[i], o2_du(ops[i]), n);
-    sy.sync();
+__device__ inline bool o2k_livefix(SY& sy, uint32_t n, uint32_t* __restrict__ L, const O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e) {      // L from what the ops read and write (P)
     bool again = true;
     uint32_t iters = 0u;
     while (again && iters < 200u) {
@@ -1095,6 +1092,13 @@ __device__ inline bool o2k_liveness(SY& sy, IrOp* __restrict__ ops, uint32_t n, 
         iters++;
     }
     return !again;
+}
+template <class SY>
+__device__ inline bool o2k_liveness(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L,
+                                    O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e) {
+    for (uint32_t i = c_s; i < c_e; i++) P[i] = o2_pre(ops[i], o2_du(ops[i]), n);
+    sy.sync();
+    return o2k_livefix(sy, n, L, P, c_s, c_e);
 }
 
 // The stage: liveness, one sweep. Called once from opt2_run, behind the loop stage. marks_ok: the

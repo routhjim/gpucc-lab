@@ -387,7 +387,7 @@ __host__ __device__ __noinline__ void obo_graph(SY& sy, uint32_t lane, const IrO
 // Unlike obo_plan, nothing is lost at the end of a loop: what goes in comes out. The rounds of a loop follow from its ways out.
 //   rule 0: at most 8 rounds; 1: at most 16; 2: always 8; 3: always 4; 4: the odds were measured: what they say
 #define OBO_FNEST 24u
-__host__ __device__ __noinline__ void obo_freq(const IrOp* __restrict__ ops, const OboA& a, uint32_t* __restrict__ W, uint32_t* __restrict__ X, uint32_t rule) {
+__host__ __device__ __noinline__ void obo_freq(const IrOp* __restrict__ ops, const OboA& a, uint32_t* __restrict__ W, uint32_t* __restrict__ X, uint32_t rule, const uint32_t* SELF = nullptr) {
     const uint32_t nb = a.nb; uint32_t sh[OBO_FNEST], se[OBO_FNEST], sp = 0u;       // the loops around b: first block, block behind the last
     for (uint32_t b = 0u; b < nb; b++) { X[b] = b ? 0u : 65536u; W[2u * b] = 0u; W[2u * b + 1u] = 0u; }
     const uint32_t most = 0x10000000u;
@@ -416,6 +416,7 @@ __host__ __device__ __noinline__ void obo_freq(const IrOp* __restrict__ ops, con
             uint64_t k = out ? (in << 8) / out : (uint64_t)up << 8;                      // rounds, in 1/256
             if (rule == 2u || rule == 3u || k > ((uint64_t)up << 8)) k = (uint64_t)up << 8;
             if (k < 512u) k = rule == 4u ? (k < 256u ? 256u : k) : 512u;
+            if (SELF) { uint32_t c = h; while (c < e && !SELF[c]) c++; if (c < e) k = 256u; }      // (the function calls itself there: one round each time, or it would never end)
             const uint64_t q = out ? (in << 16) / out : 0u;                              // what leaves, so that it is what came
             const uint32_t o0 = sp ? se[sp - 1u] : nb + 1u;
             for (uint32_t c = h; c < e; c++) {
